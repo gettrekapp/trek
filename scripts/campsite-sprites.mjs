@@ -45,6 +45,8 @@ function hasAlpha(bytes) {
 }
 
 const COLOUR = /^#[0-9a-f]{6}$/
+/** Palette colours that may be null */
+const NULLABLE = new Set(['pineRust', 'snow'])
 
 /**
  * sprites.json's key colours and colour lists, each a lowercase #rrggbb: the app matches key colours
@@ -76,6 +78,13 @@ function checkColours(meta) {
   ])
     walk(path.join('.'), at(path))
   for (const [sign, s] of Object.entries(meta.signs ?? {})) walk(`signs.${sign}.key`, s?.key)
+  // The palettes' colours (the scenery's keys recolour to them): numbers and flags are not colours, and
+  // pineRust and snow may be null (no rust, no snow)
+  for (const [name, palette] of Object.entries(meta.palettes ?? {}))
+    for (const [k, v] of Object.entries(palette ?? {})) {
+      if (typeof v === 'number' || typeof v === 'boolean' || (v === null && NULLABLE.has(k))) continue
+      check(`palettes.${name}.${k}`, v)
+    }
 }
 
 /** { meta: sprites.json, sheets: { name: SheetData } } */

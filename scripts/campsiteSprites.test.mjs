@@ -64,7 +64,7 @@ test('readSheets refuses a PNG that sprites.json does not list (a stray copy)', 
   }
 })
 
-test('readSheets refuses a key colour that is not lowercase #rrggbb, naming the field', () => {
+test('readSheets refuses a key or palette colour that is not lowercase #rrggbb, naming the field (palettes: numbers and flags skipped, pineRust and snow may be null)', () => {
   const base = () => ({
     version: 1,
     sheets: {},
@@ -72,7 +72,8 @@ test('readSheets refuses a key colour that is not lowercase #rrggbb, naming the 
     tent: { keys: ['#c08a2e', '#9c6f22'], colors: [['#c08a2e', '#9c6f22']] },
     signs: { attention: { sheet: 'ui/a', key: '#e2a336' } },
     lights: { sheet: 'b', key: '#ffd27a', colors: ['#ffd27a'], unlit: '#4a4552' },
-    scenery: { keys: { ridgeTop: '#2b2436', peakTop: '#352c47' }, flowers: { bloomKey: '#b98aa8', blooms: ['#b98aa8'] } }
+    scenery: { keys: { ridgeTop: '#2b2436', peakTop: '#352c47' }, flowers: { bloomKey: '#b98aa8', blooms: ['#b98aa8'] } },
+    palettes: { dusk: { sky: '#1a1622', starAlpha: 0.5, pineRust: null, snow: null, lights: true }, winter: { sky: '#1a1622', pineRust: '#8a4b2a', snow: '#e8eef2' } }
   })
   const cases = [
     [(m) => (m.hiker.keys.jacket = '#D97757'), /hiker\.keys\.jacket/],
@@ -86,7 +87,11 @@ test('readSheets refuses a key colour that is not lowercase #rrggbb, naming the 
     [(m) => (m.lights.colors[0] = null), /lights\.colors\[0\]/],
     [(m) => (m.scenery.keys.peakTop = '#352C47'), /scenery\.keys\.peakTop/],
     [(m) => (m.scenery.flowers.bloomKey = '#B98AA8'), /scenery\.flowers\.bloomKey/],
-    [(m) => (m.scenery.flowers.blooms[0] = '#b98aa8ff'), /scenery\.flowers\.blooms\[0\]/]
+    [(m) => (m.scenery.flowers.blooms[0] = '#b98aa8ff'), /scenery\.flowers\.blooms\[0\]/],
+    [(m) => (m.palettes.dusk.sky = '#1A1622'), /palettes\.dusk\.sky/],
+    [(m) => (m.palettes.winter.snow = '#eee'), /palettes\.winter\.snow/],
+    [(m) => (m.palettes.dusk.sky = null), /palettes\.dusk\.sky/],
+    [(m) => (m.palettes.dusk.ledge = 'slate'), /palettes\.dusk\.ledge/]
   ]
   const ok = folder(base(), {})
   try {
@@ -337,4 +342,38 @@ test("the server's camp loads spriteMeta.gen.ts, never the sheets in sprites.gen
   assert.deepEqual(load('../plugins/campsite/server/index.ts'), ['spriteMeta.gen.ts'])
   // The hook does see the sheets when they load
   assert.ok(load('../plugins/campsite/shared/pixels.ts').includes('sprites.gen.ts'))
+})
+
+// sprites.json's `scale` is informational: the code draws each group at its own constant, so the listed scale must match it
+import { BUILDING_SCALE } from '../plugins/campsite/shared/buildingPixels.ts'
+import { DOG_SCALE } from '../plugins/campsite/shared/dog.ts'
+import { ANIMAL_SCALE } from '../plugins/campsite/shared/animalPixels.ts'
+import { HEART_SCALE, signBoxes } from '../plugins/campsite/shared/stage.ts'
+import { HIKER_W as HIKER_DRAWN_W } from '../plugins/campsite/shared/layout.ts'
+import { sheetRects } from '../plugins/campsite/shared/spriteData.ts'
+
+test("each sheet's listed scale is the scale the code draws it at (BUILDING_SCALE, DOG_SCALE, ANIMAL_SCALE, HEART_SCALE, the hikers' and signs' 3×, else 1×)", () => {
+  const signScale = (sign) => {
+    const r = sheetRects(META.signs[sign].sheet)[0]
+    return signBoxes(sign, '#000000')[0].w / r.w
+  }
+  const drawnAt = (name) => {
+    if (name.startsWith('hikers/')) return HIKER_DRAWN_W / HIKER_W
+    if (name.startsWith('dog/')) return DOG_SCALE
+    if (name.startsWith('animals/')) return ANIMAL_SCALE
+    if (name === 'ui/heart') return HEART_SCALE
+    const sign = Object.keys(META.signs).find((s) => META.signs[s].sheet === name)
+    if (sign) return signScale(sign)
+    // Buildings and the noticeboard at BUILDING_SCALE; the fire rings, the bulb and the popover's icons (scaled to fit) at 1×
+    if (name.startsWith('buildings/') && !name.startsWith('buildings/fire-ring-') && !name.startsWith('buildings/icons/') && name !== META.lights.sheet) return BUILDING_SCALE
+    return 1
+  }
+  for (const [name, entry] of Object.entries(META.sheets)) assert.equal(entry.scale, drawnAt(name), name)
+})
+
+test("a building's tiers keep tier 1's size (it is placed by its tier-1 footprint)", () => {
+  for (const [id, sheets] of Object.entries(META.buildings)) {
+    const { w, h } = META.sheets[sheets[0]]
+    for (const s of sheets) assert.deepEqual([META.sheets[s].w, META.sheets[s].h], [w, h], `${id}: ${s}`)
+  }
 })

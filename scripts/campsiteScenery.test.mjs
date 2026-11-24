@@ -11,27 +11,22 @@ import { PALETTES, paletteAt } from '../plugins/campsite/shared/world.ts'
 const K = META.scenery.keys
 const KEY_FIELDS = { sky: 'sky', stars: 'stars', moon: 'moon', ridge: 'ridge', peak: 'peak', ledge: 'ledge', path: 'path', pine: 'pineLight', ground: 'ground', groundEdge: 'groundEdge', trail: 'trail' }
 
-test("the scenery's keys: thirteen, all distinct, each the dusk palette's own colour (ridgeTop and peakTop their own)", () => {
+test("the scenery's keys: thirteen, all distinct (the palettes are free to change; the keys only name what each recolours)", () => {
   assert.equal(Object.keys(K).length, 13)
   assert.equal(new Set(Object.values(K)).size, 13)
-  for (const [key, field] of Object.entries(KEY_FIELDS)) assert.equal(K[key], PALETTES.dusk[field], key)
-  assert.ok(![K.ridgeTop, K.peakTop].some((c) => Object.values(PALETTES.dusk).includes(c)), 'the snow-line keys are no palette colour')
 })
 
-test('paletteMap: at dusk every key to itself, but ridgeTop and peakTop to the ridge and the peak; winter sends them to snow', () => {
-  const dusk = paletteMap(PALETTES.dusk)
-  for (const [key, c] of Object.entries(K)) {
-    if (key === 'ridgeTop') assert.equal(dusk[c], PALETTES.dusk.ridge)
-    else if (key === 'peakTop') assert.equal(dusk[c], PALETTES.dusk.peak)
-    else assert.equal(dusk[c], c, key)
+test("paletteMap: in every palette each key to its palette colour, ridgeTop and peakTop to the ridge and the peak; winter sends them to snow", () => {
+  for (const [name, p] of Object.entries(PALETTES)) {
+    const map = paletteMap(p)
+    for (const [key, field] of Object.entries(KEY_FIELDS)) assert.equal(map[K[key]], p[field], `${name}: ${key}`)
+    assert.deepEqual([map[K.ridgeTop], map[K.peakTop]], [p.snow ?? p.ridge, p.snow ?? p.peak], name)
   }
   const winter = paletteAt('dusk', 'night', 0, 'winter')
   assert.ok(winter.snow)
   const w = paletteMap(winter)
   assert.deepEqual([w[K.ridgeTop], w[K.peakTop]], [winter.snow, winter.snow])
   assert.equal(w[K.ridge], winter.ridge)
-  const day = paletteMap(PALETTES.day)
-  for (const [key, field] of Object.entries(KEY_FIELDS)) assert.equal(day[K[key]], PALETTES.day[field], key)
 })
 
 test('the key colours are painted where they are recoloured: the ridge (and its snow line), the peak, the ground, the sky pieces, the pines', () => {

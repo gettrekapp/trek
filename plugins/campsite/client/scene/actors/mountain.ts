@@ -41,15 +41,16 @@ export class MountainActor implements Actor {
 
   sync(s: StageSnapshot, t: number): void {
     const room = s.layout.width - s.edges.reserve.left - s.edges.reserve.right
-    const p = s.palette
+    const map = paletteMap(s.palette)
     const m = s.layout.width > 0 ? mountain(s.layout.fireX, room) : null
-    const key = m ? `${m.sheet}:${m.x}:${p.peak}:${p.ledge}:${p.path}:${p.snow}` : ''
+    // Every scenery key's colour, so any key painted into a mountain sheet follows the palette
+    const key = m ? `${m.sheet}:${m.x}:${Object.entries(map).join(',')}` : ''
     if (key !== this.key) {
       this.key = key
       this.m = m
       this.peak.visible = m !== null
       if (m) {
-        this.peak.texture = this.sheets.get(m.sheet, 0, paletteMap(p))
+        this.peak.texture = this.sheets.get(m.sheet, 0, map)
         this.peak.position.set(m.x, m.y)
       }
       this.sheets.swap()

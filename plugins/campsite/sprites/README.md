@@ -12,7 +12,9 @@ Pixelorama, Photoshop with nearest-neighbour). The app draws everything from the
   Hikers also draw elsewhere at other sizes: 1× on tabs and in the collapsed campsite's row, 2× on a
   terminal's button row and on cards (the camper card, the popover's crew rows), 3× in a crew
   member's view. The popover's building icons are scaled whole to fit its 40×24 slot, whatever
-  their `scale`.
+  their `scale`. `scale` is informational: the draw scales are constants in the code
+  (`BUILDING_SCALE`, `DOG_SCALE`, `ANIMAL_SCALE`, `HEART_SCALE`, the hikers' and signs' 3×), so
+  editing it changes nothing on screen; a test checks each sheet's `scale` matches its constant.
 - **Every sheet is listed in `sprites.json`'s `sheets`, with one frame's size:** `w` and `h` (px).
   If you resize a PNG, change its `w`/`h` there too; a PNG whose size isn't `w × frames` by `h` is
   refused.
@@ -31,7 +33,8 @@ Pixelorama, Photoshop with nearest-neighbour). The app draws everything from the
   forget.
 - **Tests guard the structure** the app relies on (`scripts/campsiteSprites.test.mjs`): every hiker
   sheet 12×16, a body sheet per pose with the pose's frames, every hat and kit piece, two frames per
-  animal, the mountain's ledges inside its sheet, distinct key colours. Run `npm test` after a big
+  animal, the mountain's ledges inside its sheet, distinct key colours, each `scale` matching the
+  code's, a building's tiers the same size. Run `npm test` after a big
   edit.
 
 ## Key colours (recoloured by the app)
@@ -98,6 +101,11 @@ strip pixels (the strip is 112 tall). `scenery/ridge.png` and `scenery/ground.pn
   the room the strip's middle leaves (the narrowest when none does). Each width carries its ledges
   (where flags stand, one per stage) and cairn spot in `scenery.mountains`: move a ledge in the
   art, move it there too.
+- **The tent and the log**: resizing `scenery/tent.png` or `scenery/log.png` means changing `TENT_W`
+  or `LOG_W` in `plugins/campsite/shared/layout.ts` and the tent's or log's `x` offset in
+  `scenery.tent` / `scenery.log` (half its width, negative) too; a test fails until they match.
+- **Buildings**: every tier of a building (`buildings.<id>`) keeps tier 1's size: the camp lays the
+  buildings out by tier 1's size, so a larger tier would overlap its neighbours. A test checks it.
 - **The fire ring**: tiers 2 and 3 of the fire upgrade are `buildings/fire-ring-2.png` and
   `buildings/fire-ring-3.png`, placed by `scenery.fire.rings`; tier 1 has no ring.
 - **Spring's flowers**: `scenery/flower.png` and `scenery/flower-tall.png` (every

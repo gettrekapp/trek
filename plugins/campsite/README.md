@@ -209,6 +209,7 @@ answer the new snapshot; `journal`, a member's journal; `trailLog`, a project's 
 The sprites in `sprites/` are the source of all the campsite's art: editable PNGs plus
 `sprites.json` (frame sizes, key colours, colour lists, palettes, placements; see
 `sprites/README.md`). `npm run campsite:sprites` decodes them into `shared/sprites.gen.ts` and
-`shared/spriteMeta.gen.ts`; nothing in the code draws art of its own. Edit a PNG, regenerate and
+`shared/spriteMeta.gen.ts`; nearly all the art comes from them (a few effects are still drawn in
+code: the string lights' wire, the summit's sparks, the fire's glow and the fog). Edit a PNG, regenerate and
 reload the app to see it, or compare renders without the app: `npm run campsite:render -- <dir>
 --freeze` before and after, then `node scripts/campsite-render-diff.mjs <before> <after> --out <dir>`.

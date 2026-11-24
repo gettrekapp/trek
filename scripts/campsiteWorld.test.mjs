@@ -1,5 +1,5 @@
 // scripts/campsiteWorld.test.mjs — the world around the camp (campsite part 3d-1): the time of day,
-// the seasons, the backdrop's palettes (dusk exactly as before), the weather from a project's trails
+// the seasons, the backdrop's palettes (sprites.json's), the weather from a project's trails
 // and last activity, and the snow caps' clipping; camp version 5 (the trails' checks, each project's
 // last activity).
 import test from 'node:test'
@@ -7,6 +7,7 @@ import assert from 'node:assert/strict'
 import { isCamp, migrateCamp, newCamp, snapshot } from '../plugins/campsite/shared/camp.ts'
 import { weatherBadge } from '../plugins/campsite/shared/campView.ts'
 import { ACTIVE_STEP_MS, applyActivity, restore, tick } from '../plugins/campsite/shared/economy.ts'
+import { META } from '../plugins/campsite/shared/spriteMeta.gen.ts'
 import { trailEvent } from '../plugins/campsite/shared/trails.ts'
 import { BLEND_MIN, CHECKS_RAIN_MS, DUSK, DUSK_WORLD, PALETTES, QUIET_MS, mix, paletteAt, phaseAt, seasonAt, weatherOf, worldAt, worldKey, worldPalette } from '../plugins/campsite/shared/world.ts'
 
@@ -46,29 +47,11 @@ test('seasonAt: northern by the month, southern six months on, off none; an inva
   assert.equal(seasonAt(new Date(NaN), 'north'), null)
 })
 
-test("paletteAt: dusk with no season is exactly the strip's colours before 3d", () => {
+test("paletteAt: dusk with no season is sprites.json's dusk palette as it is (free to edit), with every palette's fields", () => {
   assert.equal(paletteAt('dusk', 'night', 0, null), PALETTES.dusk)
-  assert.deepEqual(PALETTES.dusk, {
-    sky: '#1a1622',
-    stars: '#5a5068',
-    starAlpha: 1,
-    moreStars: 0,
-    moon: '#f0c9a0',
-    bite: 1,
-    ridge: '#272031',
-    peak: '#2f2740',
-    ledge: '#463c5c',
-    path: '#3d3450',
-    pineLight: '#1e1a27',
-    pineDark: '#17141d',
-    pineRust: null,
-    ground: '#16141b',
-    groundEdge: '#2c2536',
-    trail: '#221e2a',
-    snow: null,
-    glow: 1,
-    lights: true
-  })
+  assert.deepEqual(PALETTES.dusk, META.palettes.dusk)
+  const fields = ['sky', 'stars', 'starAlpha', 'moreStars', 'moon', 'bite', 'ridge', 'peak', 'ledge', 'path', 'pineLight', 'pineDark', 'pineRust', 'ground', 'groundEdge', 'trail', 'snow', 'glow', 'lights']
+  for (const [name, p] of Object.entries(PALETTES)) assert.deepEqual(Object.keys(p).sort(), [...fields].sort(), name)
   assert.equal(worldPalette(DUSK_WORLD), PALETTES.dusk)
 })
 
