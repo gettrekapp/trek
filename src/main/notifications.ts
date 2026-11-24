@@ -11,6 +11,8 @@ import { createAttention, type Attention, type AttentionEvent } from './attentio
 import { dismissRequest, notificationText, shouldNotify, wantsAlert, type FocusedWindow } from './attentionRules'
 import { getAppServer, serverLink } from './appServers'
 import { appSettings } from './appSettings'
+import { appWindowFor } from './devPageRules'
+import { isDevPageWindow } from './devPages'
 import { focusedWindowTarget, showServerSession } from './windows'
 import type { AttentionChanged, SessionSelect } from '../shared/types'
 
@@ -38,9 +40,9 @@ function focused(): FocusedWindow | null {
   return { target: win.target, viewing: viewing.get(win.webContentsId) ?? [] }
 }
 
-/** The alert sound plays in a renderer: the focused window, else any. None open, no sound. */
+/** The alert sound plays in a renderer: the focused app window, else any (never a dev page's). None open, no sound. */
 function playAlert(): void {
-  const win = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows().find((w) => !w.isDestroyed())
+  const win = appWindowFor(BrowserWindow.getFocusedWindow(), BrowserWindow.getAllWindows().filter((w) => !w.isDestroyed()), isDevPageWindow)
   if (win && !win.webContents.isDestroyed()) win.webContents.send('attention:alert')
 }
 

@@ -115,11 +115,6 @@ export type Sign = 'attention' | 'decision'
 export const SIGN_TEXT: Readonly<Record<Sign, string>> = { attention: '!', decision: '?' }
 /** The core's tokens, with their values as fallbacks */
 export const SIGN_COLORS: Readonly<Record<Sign, string>> = { attention: 'var(--attention, #e2a336)', decision: 'var(--decision, #b18cff)' }
-/** Each glyph's filled cells, [x, y] on a 3×5 grid */
-export const SIGN_GLYPHS: Readonly<Record<Sign, readonly (readonly [number, number])[]>> = {
-  attention: [[1, 0], [1, 1], [1, 2], [1, 4]],
-  decision: [[0, 0], [1, 0], [2, 0], [2, 1], [1, 2], [1, 4]]
-}
 
 export interface Stance {
   pose: Pose

@@ -4,7 +4,8 @@
 import 'pixi.js/unsafe-eval'
 import { Container, Sprite } from 'pixi.js'
 import { DOG_GRID, DOG_SCALE, DOG_W, dogPixels } from '../../../shared/dog.ts'
-import { FEET_Y, dogAdvance, dogFrameAt, dogHalt, dogInit, dogPet, dogPoseAt, dogResize, dogX, heartAt, heartPixels, type DogState } from '../../../shared/stage.ts'
+import { FEET_Y, dogAdvance, dogFrameAt, dogHalt, dogInit, dogPet, dogPoseAt, dogResize, dogX, HEART_SCALE, heartAt, type DogState } from '../../../shared/stage.ts'
+import { sheetTexture } from '../spriteTextures.ts'
 import type { TextureCache } from '../textures.ts'
 import { place, type Actor, type StageSnapshot } from './types.ts'
 
@@ -59,7 +60,7 @@ export class DogActor implements Actor {
   pet(t: number): boolean {
     if (!this.state) return false
     this.state = dogPet(this.state, t)
-    const sprite = new Sprite(this.textures.get('heart', 7, 6, heartPixels))
+    const sprite = new Sprite(sheetTexture(this.textures, 'ui/heart'))
     sprite.anchor.set(0.5, 1)
     this.root.addChild(sprite)
     this.hearts.push({ start: t, sprite })
@@ -95,7 +96,7 @@ export class DogActor implements Actor {
       const pose = still ? { dy: 0, alpha: 1, scale: 1 } : at
       h.sprite.position.set(0, top + pose.dy)
       h.sprite.alpha = pose.alpha
-      h.sprite.scale.set(2 * pose.scale)
+      h.sprite.scale.set(HEART_SCALE * pose.scale)
       return true
     })
   }

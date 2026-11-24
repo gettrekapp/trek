@@ -1,6 +1,7 @@
 // scripts/campsiteDog.test.mjs — the camp dog: its pixels per pose, and where it runs next.
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { FIRE_EXTENT } from '../plugins/campsite/shared/fireSize.ts'
 import { DOG_EDGE, DOG_FRAMES, DOG_GRID, DOG_MIN_TRIP, DOG_POSES, DOG_REST_MS, DOG_SPEED, dogPixels, dogStart, dogTrip } from '../plugins/campsite/shared/dog.ts'
 
 /** A rand that hands out the given numbers in turn */
@@ -57,13 +58,14 @@ test('the rest after a run is between the shortest and the longest', () => {
   assert.equal(dogTrip(seq(0.9, 0.5, 0.5), 100, 1000).restMs, (DOG_REST_MS[0] + DOG_REST_MS[1]) / 2)
 })
 
-test('some trips go to the fire, on the side the dog comes from', () => {
-  assert.equal(dogTrip(seq(0.1, 0.9, 0.5), 100, 1000, 500).x, 456)
-  assert.equal(dogTrip(seq(0.1, 0.1, 0.5), 900, 1000, 500).x, 544)
+test('some trips go to the fire, on the side the dog comes from: 6 px past its widest reach (44 px today)', () => {
+  const side = FIRE_EXTENT + 6
+  assert.equal(dogTrip(seq(0.1, 0.9, 0.5), 100, 1000, 500).x, 500 - side)
+  assert.equal(dogTrip(seq(0.1, 0.1, 0.5), 900, 1000, 500).x, 500 + side)
   // No fire lit: anywhere
   assert.equal(dogTrip(seq(0.1, 0.5, 0.5), 100, 1000).x, 500)
   // Already beside the fire: somewhere else
-  assert.notEqual(dogTrip(seq(0.1, 0.9, 0.5), 456, 1000, 500).x, 456)
+  assert.notEqual(dogTrip(seq(0.1, 0.9, 0.5), 500 - side, 1000, 500).x, 500 - side)
 })
 
 test('a strip too narrow to run in: the dog stays, inside it', () => {

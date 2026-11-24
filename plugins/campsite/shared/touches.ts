@@ -5,33 +5,54 @@
 // still at fixed places, and still bands. Pure.
 import type { Edges } from './campEdges.ts'
 import { HIKER_W, LOG_W, TENT_W, type CampLayout } from './layout.ts'
-import { GROUND_Y, type Box } from './stage.ts'
+import { META } from './spriteMeta.gen.ts'
+import { FIRE_EXTENT } from './fireSize.ts'
+import { placedBox } from './spriteScale.ts'
+import { GROUND_Y } from './stage.ts'
 import type { World } from './world.ts'
 
-/** Spring's flowers: a stem and a 2×2 bloom in muted colours, every FLOWER_EVERY px where nothing stands */
-const FLOWER_EVERY = 13
+/** Spring's flowers: a stem and a 2×2 bloom in muted colours (scenery/flower*), every FLOWER_EVERY px where nothing stands */
+export const FLOWER_EVERY = 13
 const FLOWER_MAX = 40
-const BLOOMS: readonly string[] = ['#b98aa8', '#c9b46e', '#8fa2c6', '#c78f7a']
-const STEM = '#4c6e43'
 /** Kept clear around a camp, a hiker or the fire (px either side) */
 const FLOWER_CLEAR = 4
-/** The fire and the "+n waiting" button over it */
-const FIRE_CLEAR = 34
+/** The fire and the "+n waiting" button over it: the fire's widest reach less 4 px (34 today; a flower may stand by the widest ring's outer stones, as always) */
+const FIRE_CLEAR = FIRE_EXTENT - 4
+
+/** A flower's sprite: its sheet, its box's top-left (strip px), drawn mirrored or not, its bloom's colour */
+export interface Flower {
+  sheet: string
+  x: number
+  y: number
+  mirrored: boolean
+  /** Strip px per cell: its sheet's scale */
+  scale: number
+  /** The bloom key → this flower's bloom */
+  map: Readonly<Record<string, string>>
+}
 
 /** Spring's flowers on the ground line, in the middle between the buildings, clear of every tent, the log, each hiker and the fire */
-export function flowers(layout: CampLayout, edges: Pick<Edges, 'reserve'>): Box[] {
+export function flowers(layout: CampLayout, edges: Pick<Edges, 'reserve'>): Flower[] {
+  const f = META.scenery.flowers
   const taken: [number, number][] = [[layout.fireX - FIRE_CLEAR, layout.fireX + FIRE_CLEAR]]
   for (const t of layout.tents) taken.push([t.x - TENT_W / 2, t.x + TENT_W / 2])
   if (layout.log) taken.push([layout.log.x - LOG_W / 2, layout.log.x + LOG_W / 2])
   for (const h of layout.hikers) taken.push([h.x - HIKER_W / 2, h.x + HIKER_W / 2])
   const left = edges.reserve.left + 6
   const right = layout.width - edges.reserve.right - 6
-  const out: Box[] = []
-  for (let i = 0, x = left; x < right && out.length < FLOWER_MAX * 2; i++, x += FLOWER_EVERY) {
+  const out: Flower[] = []
+  for (let i = 0, x = left; x < right && out.length < FLOWER_MAX; i++, x += FLOWER_EVERY) {
+    // The stem's x
     const fx = Math.round(x + ((i * 7) % 5))
-    if (fx + 2 > right || taken.some(([a, b]) => fx + 2 > a - FLOWER_CLEAR && fx < b + FLOWER_CLEAR)) continue
-    const tall = i % 3 === 0 ? 1 : 0
-    out.push({ x: fx, y: GROUND_Y - 1 - tall, w: 1, h: 3 + tall, fill: STEM }, { x: fx - (i % 2), y: GROUND_Y - 3 - tall, w: 2, h: 2, fill: BLOOMS[i % BLOOMS.length] })
+    const tall = i % f.tallEvery === 0
+    const sheet = tall ? f.tall : f.short
+    // Its box at its scale, its bottom on the ground where the 1× art's is
+    const box = placedBox({ sheet, x: 0, y: tall ? f.y.tall : f.y.short }, 'bottom-left')
+    const mirrored = i % 2 === 1
+    // Mirrored, its stem (column 0) is its last column: the box moves left so the stem stays at fx
+    const bx = mirrored ? fx - box.w + box.scale : fx
+    if (bx < left || bx + box.w > right || taken.some(([a, b]) => bx + box.w > a - FLOWER_CLEAR && bx < b + FLOWER_CLEAR)) continue
+    out.push({ sheet, x: bx, y: box.y, mirrored, scale: box.scale, map: { [f.bloomKey]: f.blooms[i % f.blooms.length] } })
   }
   return out
 }
@@ -141,12 +162,12 @@ export function stepPool(pool: Particle[], kind: ParticleKind, dt: number, t: nu
 /** A firefly's glow at t, 0.2–1 (still: 0.8) */
 export const fireflyAlpha = (p: Pick<Particle, 'phase'>, t: number, still: boolean): number => (still ? 0.8 : 0.2 + 0.8 * (0.5 + 0.5 * Math.sin(t / 450 + p.phase * 3)))
 
-/** How each kind is drawn: its size (px), slant (radians), colour and alpha */
-export const PARTICLE_LOOK: Readonly<Record<ParticleKind, { w: number; h: number; rotation: number; fill: string; alpha: number }>> = {
-  rain: { w: 1, h: 6, rotation: 0.33, fill: '#8d9db3', alpha: 0.45 },
-  snow: { w: 2, h: 2, rotation: 0, fill: '#dfe5ec', alpha: 0.75 },
-  leaf: { w: 2, h: 2, rotation: 0.6, fill: '#b0643a', alpha: 0.85 },
-  firefly: { w: 2, h: 2, rotation: 0, fill: '#e3ec8a', alpha: 1 }
+/** How each kind is drawn (its sprite, sprites.json's scenery.particles, at its own size): its slant (radians) and alpha */
+export const PARTICLE_LOOK: Readonly<Record<ParticleKind, { rotation: number; alpha: number }>> = {
+  rain: { rotation: 0.33, alpha: 0.45 },
+  snow: { rotation: 0, alpha: 0.75 },
+  leaf: { rotation: 0.6, alpha: 0.85 },
+  firefly: { rotation: 0, alpha: 1 }
 }
 
 /** Fog's bands, low over the camp: each two copies wide across the strip, drifting (still under reduced motion) */

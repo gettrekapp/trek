@@ -5,14 +5,15 @@
 // (part 5) has a button too. If Pixi can't start (no WebGL), a note and a plain row of tab-size hikers instead.
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { PluginSession } from '../../../../src/shared/plugins/client.ts'
-import { BUILDING_SCALE, SIGNPOST_PLANK } from '../../shared/buildingPixels.ts'
+import { SIGNPOST_PLANK, buildingScale } from '../../shared/buildingPixels.ts'
 import type { CampSnapshot } from '../../shared/camp.ts'
 import type { Edges } from '../../shared/campEdges.ts'
 import { animalLabel, cairnText, camperLabel, flagLabel, placedTitle, signpostText } from '../../shared/campView.ts'
 import type { BuildingId } from '../../shared/catalog.ts'
 import { crewLabel } from '../../shared/crew.ts'
 import type { Crossing } from '../../shared/crossing.ts'
-import type { CampLayout } from '../../shared/layout.ts'
+import { DOG_H, DOG_W } from '../../shared/dog.ts'
+import { HIKER_STRIP_H, HIKER_W, type CampLayout } from '../../shared/layout.ts'
 import { cairnBox, flagSpots, flagTargets, moreBox, mountain, type FlagTrail } from '../../shared/mountain.ts'
 import { choreFor, hikerTooltip, liveTool, type HikerTool } from '../../shared/pose.ts'
 import { STAGE_H } from '../../shared/stage.ts'
@@ -182,7 +183,7 @@ export function PixiStrip({ layout, edges, built, sessions, camp, kits, trails, 
               <span
                 className="cs-signpost-text"
                 aria-hidden="true"
-                style={{ left: SIGNPOST_PLANK.x * BUILDING_SCALE, top: SIGNPOST_PLANK.y * BUILDING_SCALE, width: SIGNPOST_PLANK.w * BUILDING_SCALE, height: SIGNPOST_PLANK.h * BUILDING_SCALE }}
+                style={{ left: SIGNPOST_PLANK.x * buildingScale('signpost'), top: SIGNPOST_PLANK.y * buildingScale('signpost'), width: SIGNPOST_PLANK.w * buildingScale('signpost'), height: SIGNPOST_PLANK.h * buildingScale('signpost'), lineHeight: `${SIGNPOST_PLANK.h * buildingScale('signpost')}px` }}
               >
                 {signpostText(allTrails)}
               </span>
@@ -243,7 +244,7 @@ export function PixiStrip({ layout, edges, built, sessions, camp, kits, trails, 
       )}
       {/* Under the camps' badges, the dog and the hikers (z-index 0; a swimmer over the lake's button, which would hide it): the stage moves it over the animal */}
       {stage && animal && <AnimalButton key={animal.seq} stage={stage} crossing={animal.crossing} expanded={animalOpen} onAnimal={onAnimal} onGone={onAnimalGone} />}
-      {stage && showDog && <button ref={(el) => stage.bindDog(el)} className="cs-dog" title="Pet the dog" aria-label="Pet the dog" onClick={() => stage.petDog()} />}
+      {stage && showDog && <button ref={(el) => stage.bindDog(el)} className="cs-dog" style={{ width: DOG_W, height: DOG_H }} title="Pet the dog" aria-label="Pet the dog" onClick={() => stage.petDog()} />}
       {stage &&
         layout.hikers.map((h) => {
           const s = byId.get(h.terminalId)
@@ -254,6 +255,7 @@ export function PixiStrip({ layout, edges, built, sessions, camp, kits, trails, 
               key={h.terminalId}
               ref={(el) => stage.bindTarget(h.terminalId, el)}
               className={`cs-camp-hiker${h.place === 'inside' ? ' inside' : ''}`}
+              style={{ width: HIKER_W, height: HIKER_STRIP_H }}
               data-terminal={s.terminalId}
               data-label={camperLabel(camp, s) || undefined}
               aria-label={hikerTooltip(s, choreFor(s.terminalId, now, tool), camp ? crewLabel(camp, s.terminalId) : undefined, tool)}

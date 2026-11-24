@@ -186,7 +186,7 @@ test("campCounts: the camp button's wood, and its markers after the first summit
   assert.equal(campSummary([s('w1'), s('w2')], 3), 'Campsite · 2 hikers · +3 camps not shown')
 })
 
-test('hikers at 3×: each is whole inside the strip, none overlaps another, and those at the fire clear its hearth', () => {
+test('hikers at their scale (HIKER_W): each is whole inside the strip, none overlaps another, and those at the fire clear its hearth', () => {
   const crowd = [s('w1'), s('w1'), s('w1'), s('w2'), s('w2'), s('w3'), s(null), s(null), s('w1', { status: 'attention' }), s('w2', { decision: true }), s('w3', { status: 'attention' })]
   for (const sessions of [crowd, crowd.slice(0, 4), [...crowd, ...Array.from({ length: 12 }, (_, i) => s(`x${i % 5}`))]]) {
     for (const width of [480, 600, 800, 1000, 1400, 2000]) {

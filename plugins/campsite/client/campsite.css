@@ -278,11 +278,11 @@
   /* width: TENT_W, inline (Tent.tsx) */
   z-index: 1;
 }
-/* Across the tent's peak: 60–76 px above the strip's bottom, clear of a 3× hiker's hat in front (58 px) and of the header (from 82 px) */
+/* Across the tent's peak, 2 px above the hat of a hiker in front (its bottom: HIKER_STRIP_H above the tent's, inline from Tent.tsx;
+   with 3× hikers 60–76 px above the strip's bottom, clear of the header from 82 px) */
 .cs-tent-sign {
   position: absolute;
   left: 50%;
-  bottom: 48px;
   transform: translateX(-50%);
   max-width: 94px;
   overflow: hidden;
@@ -447,13 +447,11 @@
 .cs-row-status.decision {
   color: var(--decision, #b18cff);
 }
-/* Over a hiker's sprite (CampStage moves it every frame): invisible, but it takes the click, the focus ring and the tooltip */
+/* Over a hiker's sprite (CampStage moves it every frame): invisible, but it takes the click, the focus ring and the tooltip; its size is the sprite's (HIKER_W × HIKER_STRIP_H, inline) */
 .cs-camp-hiker {
   position: absolute;
   left: 0;
   bottom: 10px;
-  width: 36px;
-  height: 48px;
   background: none;
   border: none;
   padding: 0;
@@ -501,13 +499,11 @@
   transform: translate(-50%, calc(-100% - 4px));
   z-index: 40;
 }
-/* Over the dog's sprite (CampStage moves it), before the hikers so a click on a hiker is never the dog's */
+/* Over the dog's sprite (CampStage moves it), before the hikers so a click on a hiker is never the dog's; its size is the sprite's (DOG_W × DOG_H, inline) */
 .cs-dog {
   position: absolute;
   left: 0;
   bottom: 10px;
-  width: 36px;
-  height: 24px;
   background: none;
   border: none;
   padding: 0;
@@ -1022,7 +1018,8 @@
   display: block;
   overflow: hidden;
   color: #2a1c10;
-  font: 700 9px/20px ui-monospace, 'SF Mono', Menlo, monospace;
+  /* line-height: the plank's height at the signpost's scale, inline (PixiStrip) */
+  font: 700 9px ui-monospace, 'SF Mono', Menlo, monospace;
   text-align: center;
   white-space: nowrap;
   pointer-events: none;

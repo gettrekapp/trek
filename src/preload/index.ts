@@ -167,6 +167,11 @@ const api = {
   cancelDialog: (dialogId: string): Promise<void> => ipcRenderer.invoke('dialog:cancel', dialogId),
   showError: (title: string, message: string): Promise<void> =>
     ipcRenderer.invoke('dialog:error', title, message),
+  /**
+   * `npm run dev` only: opens plugins/<pluginId>/dev/<page>.html in a window of its own (true when it
+   * opened or focused one). Main has no handler in a build, so the call rejects there.
+   */
+  openDevPage: (pluginId: string, page: string): Promise<boolean> => ipcRenderer.invoke('dev:openPage', pluginId, page),
 
 
   // Menu events

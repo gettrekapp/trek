@@ -6,9 +6,10 @@
 // (bindTarget, bindDog, bindAnimal) are moved by the actors every frame to stand over their sprites, so names,
 // focus and clicks stay DOM. Timing and geometry come from shared/stage.ts.
 import 'pixi.js/unsafe-eval'
-import { Application, Graphics } from 'pixi.js'
+import { Application, Container, Sprite } from 'pixi.js'
 import type { CampLayout } from '../../shared/layout.ts'
-import { SKY, STAGE_H, logBox, tentShapes } from '../../shared/stage.ts'
+import { logPiece, tentPiece, type Piece } from '../../shared/scenery.ts'
+import { SKY, STAGE_H } from '../../shared/stage.ts'
 import { BuildingsActor } from './actors/buildings.ts'
 import { DogActor } from './actors/dog.ts'
 import { FireActor } from './actors/fire.ts'
@@ -18,7 +19,7 @@ import { ParticlesActor } from './actors/particles.ts'
 import type { SignColors, StageSnapshot } from './actors/types.ts'
 import { WildlifeActor } from './actors/wildlife.ts'
 import { WorldActor } from './actors/world.ts'
-import { drawShapes } from './draw.ts'
+import { SheetSet } from './spriteTextures.ts'
 import { TextureCache } from './textures.ts'
 
 export type { SignColors, StageSnapshot } from './actors/types.ts'
@@ -57,7 +58,12 @@ export class CampStage {
 
   private readonly app: Application
   private readonly textures = new TextureCache()
-  private readonly camps = new Graphics()
+  /** The tents and Global's log */
+  private readonly camps = new Container()
+  /** The tents' textures, in their worktrees' colours (a gone worktree's freed) */
+  private readonly campSheets = new SheetSet(this.textures)
+  /** Where the tents and the log were drawn */
+  private campsKey = ''
   /** The backdrop (the mountain stands between its sky and its land), spring's flowers, fog */
   private readonly world: WorldActor
   private readonly particles: ParticlesActor
@@ -190,14 +196,21 @@ export class CampStage {
     this.app.renderer.resize(Math.max(1, width), STAGE_H)
   }
 
-  /** The tents and Global's log */
+  /** The tents and Global's log, as sprites (redrawn only when one moves, comes or goes) */
   private drawCamps(layout: CampLayout): void {
-    this.camps.clear()
-    for (const tent of layout.tents) drawShapes(this.camps, tentShapes(tent.x, tent.worktreeId))
-    if (layout.log) {
-      const b = logBox(layout.log.x)
-      this.camps.roundRect(b.x, b.y, b.w, b.h, 3).fill(b.fill)
+    const pieces: Piece[] = layout.tents.map((tent) => tentPiece(tent.x, tent.worktreeId))
+    if (layout.log) pieces.push(logPiece(layout.log.x))
+    const key = JSON.stringify(pieces)
+    if (key === this.campsKey) return
+    this.campsKey = key
+    for (const child of this.camps.removeChildren()) child.destroy()
+    for (const piece of pieces) {
+      const sprite = new Sprite(this.campSheets.get(piece.sheet, 0, piece.map))
+      sprite.position.set(piece.x, piece.y)
+      sprite.scale.set(piece.scale)
+      this.camps.addChild(sprite)
     }
+    this.campSheets.swap()
   }
 
   /** Every frame (and after each update): each actor draws */

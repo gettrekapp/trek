@@ -8,7 +8,7 @@
 // first on the left and the signpost first on the right, then the outermost (on the left the tower,
 // narrow, goes last). Pure.
 import type { PluginSession } from '../../../src/shared/plugins/client.ts'
-import { BUILDING_SCALE, BUILDING_SIZE, artBottom, type PlacedId } from './buildingPixels.ts'
+import { artBottom, buildingDrawn, type PlacedId } from './buildingPixels.ts'
 import type { BuildingId } from './catalog.ts'
 import { campLayout, type CampLayout } from './layout.ts'
 
@@ -42,7 +42,7 @@ export const MIDDLE_MIN = 480
 
 type Item = Omit<Placed, 'x'>
 
-const item = (id: PlacedId, tier: number, key: string): Item => ({ id, tier, key, w: BUILDING_SIZE[id].w * BUILDING_SCALE, h: BUILDING_SIZE[id].h * BUILDING_SCALE, bottom: artBottom(id) })
+const item = (id: PlacedId, tier: number, key: string): Item => ({ id, tier, key, ...buildingDrawn(id), bottom: artBottom(id) })
 /** The px an end's items keep, outermost first: the edge's pad, the items and their gaps, the clear before the middle */
 const spanOf = (items: readonly Item[]): number => (items.length === 0 ? 0 : EDGE_PAD + items.reduce((sum, i) => sum + i.w, 0) + GAP * (items.length - 1) + MIDDLE_CLEAR)
 

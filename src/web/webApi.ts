@@ -199,6 +199,8 @@ export function createWebApi(Socket: BrowserSocketClass = WebSocket as unknown a
     confirm: (opts) => webDialogs.confirm(opts),
     confirmWithCheckbox: (opts) => webDialogs.confirmWithCheckbox(opts),
     showError: (title, message) => webDialogs.showError(title, message),
+    // Plugins' dev pages are the Electron app's (`npm run dev`)
+    openDevPage: async () => false,
     cancelDialog: async (dialogId) => cancelDialogById(dialogId),
     onMenu: none
   }

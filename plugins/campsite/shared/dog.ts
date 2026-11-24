@@ -1,73 +1,21 @@
-// The camp dog: its pixels on a 12×8 grid (facing right; the client flips it), and where it runs
+// The camp dog: its pixels (sprites dog/<pose>) (facing right; the client flips it), and where it runs
 // next. It belongs to no session and does nothing but run about and get petted. Pure.
 import type { Rect } from './pixels.ts'
+import { sheetRects, sheetSize } from './spriteData.ts'
+import { FIRE_EXTENT } from './fireSize.ts'
+import { sheetScale } from './spriteScale.ts'
 
 export const DOG_POSES = ['run', 'sit', 'happy'] as const
 export type DogPose = (typeof DOG_POSES)[number]
 export const DOG_FRAMES: Readonly<Record<DogPose, 2>> = { run: 2, sit: 2, happy: 2 }
-export const DOG_GRID = { w: 12, h: 8 } as const
-/** At camp, 3× the grid, as the hikers */
-export const DOG_SCALE = 3
+export const DOG_GRID = { w: sheetSize('dog/run').w, h: sheetSize('dog/run').h } as const
+/** At camp, its sheets' scale (sprites.json; every dog/* sheet shares it) */
+export const DOG_SCALE = sheetScale('dog/run')
+/** Its size on the strip (px) */
 export const DOG_W = DOG_GRID.w * DOG_SCALE
+export const DOG_H = DOG_GRID.h * DOG_SCALE
 
-const COAT = '#c98a4b'
-const DARK = '#8a5a2c'
-const CREAM = '#f0e2c4'
-const NOSE = '#111111'
-const BANDANA = '#c94f3d'
-const TONGUE = '#f08a9c'
-
-export function dogPixels(pose: DogPose, frame = 0): Rect[] {
-  const out: Rect[] = []
-  const r = (x: number, y: number, w: number, h: number, fill: string): void => {
-    out.push({ x, y, w, h, fill })
-  }
-  if (pose === 'run') {
-    // Stretched out, then gathered: a gallop in two frames
-    r(1, 3, 7, 3, COAT)
-    r(2, 5, 5, 1, CREAM)
-    r(7, 1, 3, 3, COAT)
-    r(10, 2, 2, 2, CREAM)
-    r(11, 2, 1, 1, NOSE)
-    r(9, 2, 1, 1, NOSE)
-    r(7, 0, 1, 3, DARK)
-    r(6, 3, 1, 2, BANDANA)
-    if (frame === 0) {
-      r(0, 2, 1, 1, COAT)
-      r(0, 6, 2, 1, COAT)
-      r(0, 7, 1, 1, DARK)
-      r(7, 6, 2, 1, COAT)
-      r(9, 7, 1, 1, DARK)
-    } else {
-      r(0, 3, 1, 1, COAT)
-      r(2, 6, 1, 1, COAT)
-      r(3, 7, 1, 1, DARK)
-      r(6, 6, 1, 1, COAT)
-      r(5, 7, 1, 1, DARK)
-    }
-    return out
-  }
-  // Sitting, the tail wagging between the frames; petted, the tongue is out
-  r(3, 4, 4, 4, COAT)
-  r(6, 3, 2, 5, COAT)
-  r(7, 4, 1, 3, CREAM)
-  r(6, 0, 4, 3, COAT)
-  r(10, 1, 2, 2, CREAM)
-  r(11, 1, 1, 1, NOSE)
-  r(8, 1, 1, 1, NOSE)
-  r(6, 0, 1, 3, DARK)
-  r(6, 3, 2, 1, BANDANA)
-  r(7, 7, 2, 1, CREAM)
-  r(3, 7, 2, 1, DARK)
-  if (frame === 0) {
-    r(2, 6, 1, 1, COAT)
-    r(1, 5, 1, 1, COAT)
-  } else {
-    r(1, 7, 2, 1, COAT)
-  }
-  if (pose === 'happy') r(10, 3, 1, 1, TONGUE)
-  return out
-}
+export const dogPixels = (pose: DogPose, frame = 0): Rect[] => sheetRects(`dog/${pose}`, frame)
 
 /** How close to the strip's edges the dog runs */
 export const DOG_EDGE = 24
@@ -79,8 +27,8 @@ export const DOG_SPEED = 130
 export const DOG_REST_MS: readonly [number, number] = [1500, 6000]
 /** How often a trip goes to the fire, when it is lit */
 const FIRE_ODDS = 0.25
-/** Beside the fire, clear of its stones */
-const FIRE_SIDE = 44
+/** Beside the fire, clear of its stones: its widest reach and 6 px (44 today) */
+const FIRE_SIDE = FIRE_EXTENT + 6
 
 export interface DogTrip {
   /** Where it runs to: its middle, in px from the strip's left edge */

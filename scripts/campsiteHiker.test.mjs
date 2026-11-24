@@ -4,7 +4,8 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { HATS, JACKETS, NEUTRAL_JACKET, PANTS, fnv1a, kitKey, kitOf, lookFor, withKit } from '../plugins/campsite/shared/hiker.ts'
 import { FRAMES, POSES, pixels, shade } from '../plugins/campsite/shared/pixels.ts'
-import { CHORES, CHORE_NAMES, SIGN_COLORS, SIGN_GLYPHS, SIGN_TEXT, TOOL_CHORES, TOOL_FRESH_MS, TOOL_STALE_MS, choreFor, choreText, hikerDoing, hikerLabel, hikerTooltip, indicatorState, indicatorTitle, isWaiting, liveTool, stanceFor, statusText, statusTitle, toolWords } from '../plugins/campsite/shared/pose.ts'
+import { META, cellsOf, sheetSize } from '../plugins/campsite/shared/spriteData.ts'
+import { CHORES, CHORE_NAMES, SIGN_COLORS, SIGN_TEXT, TOOL_CHORES, TOOL_FRESH_MS, TOOL_STALE_MS, choreFor, choreText, hikerDoing, hikerLabel, hikerTooltip, indicatorState, indicatorTitle, isWaiting, liveTool, stanceFor, statusText, statusTitle, toolWords } from '../plugins/campsite/shared/pose.ts'
 
 test('fnv1a: the 32-bit FNV-1a of the text', () => {
   assert.equal(fnv1a(''), 0x811c9dc5)
@@ -94,8 +95,19 @@ test('pixels: a sleeper lies down, low and full width, in a bag the color of its
   assert.ok(asleep.filter((r) => r.fill !== '#b9b4c6').every((r) => r.y >= 11), 'everything but the z is in the bottom 5 rows')
   assert.equal(Math.min(...asleep.map((r) => r.x)), 0)
   assert.equal(right(asleep), 12)
-  assert.ok(asleep.some((r) => r.fill === bare.jacket && r.w === 8), 'the bag')
-  assert.equal(pixels(bare, 'sleep', 1).length, asleep.length + 3)
+  // As cells (the rects are the sprite's runs, so their shapes aren't the point): a row of the bag
+  // holds at least 7 jacket cells, and frame 1 adds z cells above and changes nothing else
+  const grid = (rects) => {
+    const cells = Array(12 * 16).fill(null)
+    for (const r of rects) for (let y = r.y; y < r.y + r.h; y++) for (let x = r.x; x < r.x + r.w; x++) cells[y * 12 + x] = r.fill
+    return cells
+  }
+  const g0 = grid(asleep)
+  const g1 = grid(pixels(bare, 'sleep', 1))
+  assert.ok([...Array(16).keys()].some((y) => g0.slice(y * 12, y * 12 + 12).filter((c) => c === bare.jacket).length >= 7), 'the bag')
+  const zed = (g) => g.filter((c) => c === '#b9b4c6').length
+  assert.ok(zed(g1) > zed(g0), 'a second z on frame 1')
+  assert.ok(g0.every((c, i) => c === g1[i] || (c === null && g1[i] === '#b9b4c6')), 'frame 1 only adds z')
 })
 
 test('pixels: sleeves and the hem are the shaded jacket; pants and a bedroll show; wave, sleep and fire have two frames', () => {
@@ -125,13 +137,30 @@ test('stanceFor: each status; a decision waves with its own sign, and wins over 
   assert.equal(isWaiting(session()), false)
 })
 
-test("signs: '!' and '?' on a 3×5 grid, in the core's attention and decision colors", () => {
+test("signs: '!' and '?' on a 3×5 grid inside a 5×7 board, in the core's attention and decision colors", () => {
   assert.deepEqual(SIGN_TEXT, { attention: '!', decision: '?' })
   assert.equal(SIGN_COLORS.attention, 'var(--attention, #e2a336)')
   assert.equal(SIGN_COLORS.decision, 'var(--decision, #b18cff)')
-  for (const cells of Object.values(SIGN_GLYPHS)) for (const [x, y] of cells) assert.ok(x >= 0 && x < 3 && y >= 0 && y < 5)
-  assert.deepEqual(SIGN_GLYPHS.attention, [[1, 0], [1, 1], [1, 2], [1, 4]])
-  assert.deepEqual(SIGN_GLYPHS.decision, [[0, 0], [1, 0], [2, 0], [2, 1], [1, 2], [1, 4]])
+  // The sign sheets: the board in its key colour (the core's token's fallback), the glyph's cells one in from each edge
+  const glyph = (sign) => {
+    const { sheet, key } = META.signs[sign]
+    const { w, h } = sheetSize(sheet)
+    assert.deepEqual([w, h], [5, 7], sign)
+    const cells = cellsOf(sheet, 0)
+    const out = []
+    for (let y = 0; y < h; y++)
+      for (let x = 0; x < w; x++) {
+        const c = cells[y * w + x]
+        if (c === key) continue
+        assert.equal(c, '#111113', `${sign} ${x},${y}`)
+        out.push([x - 1, y - 1])
+      }
+    return out
+  }
+  assert.equal(META.signs.attention.key, '#e2a336')
+  assert.equal(META.signs.decision.key, '#b18cff')
+  assert.deepEqual(glyph('attention'), [[1, 0], [1, 1], [1, 2], [1, 4]])
+  assert.deepEqual(glyph('decision'), [[0, 0], [1, 0], [2, 0], [2, 1], [1, 2], [1, 4]])
 })
 
 test('choreFor: stable for at least 20 s at a time, and it changes over ten minutes', () => {

@@ -33,7 +33,7 @@ import { createRoot } from 'react-dom/client'
 import { PluginHostContext, type ClientPluginHost, type PluginSession } from '../../../src/shared/plugins/client.ts'
 import '../client/campsite.css'
 import { Campsite } from '../client/Campsite.tsx'
-import { ANIMAL_SCALE, animalPixels, animalSize } from '../shared/animalPixels.ts'
+import { animalPixels, animalScale, animalSize } from '../shared/animalPixels.ts'
 import { newCamp, snapshot } from '../shared/camp.ts'
 import { lookFor, withKit } from '../shared/hiker.ts'
 import { notesOf } from '../shared/notes.ts'
@@ -302,7 +302,7 @@ function Sheet(): React.JSX.Element {
           <div key={s.id} style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 4, padding: 6, background: '#221e2a' }}>
             <div style={{ display: 'flex', alignItems: 'flex-end', gap: 12, height: 60, borderBottom: '3px solid #2c2536' }}>
               {([0, 1] as const).map((f) => (
-                <svg key={f} width={w * ANIMAL_SCALE} height={h * ANIMAL_SCALE} viewBox={`0 0 ${w} ${h}`} shapeRendering="crispEdges">
+                <svg key={f} width={w * animalScale(s.id)} height={h * animalScale(s.id)} viewBox={`0 0 ${w} ${h}`} shapeRendering="crispEdges">
                   {animalPixels(s.id, f).map((r, i) => (
                     <rect key={i} x={r.x} y={r.y} width={r.w} height={r.h} fill={r.fill} />
                   ))}

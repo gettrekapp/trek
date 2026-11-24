@@ -2,21 +2,24 @@
 // too). The provider picks the jacket; everything else comes from the id. A crew member's gear
 // (campsite part 3b) is worn over it: `withKit`. Pure.
 import { GEAR_SLOTS, type GearTiers } from './catalog.ts'
+import { META } from './spriteMeta.gen.ts'
 
 export const HATS = ['beanie', 'bucket', 'cap', 'headlamp', 'none'] as const
 export type Hat = (typeof HATS)[number]
 const GEARS = ['pole', 'map', 'mug', 'compass'] as const
 export type Gear = (typeof GEARS)[number]
 
-const HAT_COLORS = ['#c94f3d', '#3a6ea5', '#b9a77a', '#d4a017', '#6b7a3a', '#7a4a6b'] as const
-const HAIRS = ['#3b2a1a', '#e0b050', '#8a3b1c', '#222222', '#bbbbbb'] as const
-const SKINS = ['#f2c9a0', '#d9a066', '#a86b3c', '#6e4527'] as const
-const PACKS = ['#6b7a3a', '#8a5a2b', '#4a5d7a', '#c08a2e', '#7a4a6b', '#3f6f6a'] as const
-// A step lighter than the old fixed #3b4254, so legs hold against a dark tab and the strip
-export const PANTS = ['#566178', '#6a6e55', '#77634f', '#4d6a7c'] as const
+// The colour lists live in sprites/sprites.json (hiker.colors). Changing a list's length there
+// reshuffles every existing hiker (lookFor picks by index)
+const COLORS = META.hiker.colors
+export const HAT_COLORS: readonly string[] = COLORS.hatColors
+export const HAIRS: readonly string[] = COLORS.hairs
+export const SKINS: readonly string[] = COLORS.skins
+export const PACKS: readonly string[] = COLORS.packs
+export const PANTS: readonly string[] = COLORS.pants
 
-export const JACKETS: Readonly<Record<string, string>> = { claude: '#d97757', codex: '#3fae6a', gemini: '#4c8df6', grok: '#8f96a0' }
-export const NEUTRAL_JACKET = '#a08a6a'
+export const JACKETS: Readonly<Record<string, string>> = COLORS.jackets
+export const NEUTRAL_JACKET: string = COLORS.neutralJacket
 
 export interface Look {
   jacket: string
@@ -58,7 +61,7 @@ export function lookFor(terminalId: string, provider: string): Look {
   const next = generator(fnv1a(terminalId))
   const pick = <T>(list: readonly T[]): T => list[Math.floor(next() * list.length)]
   // A fixed order of draws: adding a field later goes at the end, so existing hikers keep their looks.
-  // Changing the length of a palette list (HATS, HAIRS, …) reshuffles every existing hiker too.
+  // Changing the length of a palette list (HATS, or HAIRS, … in sprites.json) reshuffles every existing hiker too.
   const hat = pick(HATS)
   const hatColor = pick(HAT_COLORS)
   const hair = pick(HAIRS)

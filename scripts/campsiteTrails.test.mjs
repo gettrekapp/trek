@@ -7,7 +7,8 @@ import { isCamp, migrateCamp, newCamp, snapshot } from '../plugins/campsite/shar
 import { SIGNPOST_HINT, cairnText, dayText, flagLabel, forText, historyText, meterLabel, signpostText, summitLine, trailGroups, trailStatus } from '../plugins/campsite/shared/campView.ts'
 import { applyActivity, restore } from '../plugins/campsite/shared/economy.ts'
 import { tentColors } from '../plugins/campsite/shared/layout.ts'
-import { CAIRN_GRID, CLIMB_MS, FLAG, LEDGE_MAX, LEDGE_Y, MORE_W, MOUNTAIN_FILL, PEAK_HALF, PEAK_TOP, PLANTED, PLANT_WAIT_MS, SPARK_MS, SUMMIT_FRESH_MS, FLAG_PAD, cairnBox, cairnRects, climbAt, flagBox, flagRects, flagSpots, flagTargets, flagsKey, flagsOf, moreBox, mountain, peakClear, sparksAt } from '../plugins/campsite/shared/mountain.ts'
+import { CAIRN, CAIRN_GRID, CLIMB_MS, FLAG, FLAG_GRID, PLANTED_GRID, LEDGE_MAX, MORE_W, PLANTED, PLANT_WAIT_MS, SPARK_MS, SUMMIT_FRESH_MS, FLAG_PAD, cairnBox, cairnRects, climbAt, flagBox, flagRects, flagSpots, flagTargets, flagsKey, flagsOf, moreBox, mountain, peakClear, sparksAt } from '../plugins/campsite/shared/mountain.ts'
+import { META, cellsOf, sheetSize } from '../plugins/campsite/shared/spriteData.ts'
 import { CAIRN_AT, STAGES, STAGE_HINTS, SUMMIT, SUMMIT_HOLD_MS, TRAIL_LOG_MAX, cairnSize, freshOf, isTrail, isTrailRecord, reconcile, trailEvent, trailKey, trailLogOf, trailProjects, trailsOn } from '../plugins/campsite/shared/trails.ts'
 
 const T0 = 1_800_000_000_000
@@ -309,12 +310,31 @@ test('cairnSize: none below 1 summit, then sizes 1–6 at 1, 3, 10, 25, 50 and 1
   assert.deepEqual([0, 1, 2, 3, 9, 10, 24, 25, 49, 50, 99, 100, 500].map(cairnSize), [0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6])
 })
 
+/** Rects on a w×h grid → each cell's colour (null: clear), later rects over earlier */
+const gridOf = (rects, w, h) => {
+  const cells = Array.from({ length: h }, () => Array(w).fill(null))
+  for (const r of rects) for (let y = r.y; y < r.y + r.h; y++) for (let x = r.x; x < r.x + r.w; x++) cells[y][x] = r.fill
+  return cells
+}
 const inside = (rects, grid) => rects.every((r) => r.x >= 0 && r.y >= 0 && r.w > 0 && r.h > 0 && r.x + r.w <= grid.w && r.y + r.h <= grid.h && /^#[0-9a-f]{6}$/.test(r.fill))
 const ft = (worktreeId, stage) => ({ worktreeId, branch: `feature/${worktreeId}`, stage })
+/** Each stage's ledge height (the same in every width) */
+const LEDGE_Y = META.scenery.mountains[0].ledges.map((l) => l.y)
+/** The mountain's widths, widest first */
+const WIDTHS = [...META.scenery.mountains].sort((a, b) => b.room - a.room)
+/** A drawn mountain's cell at strip (x, y) (null: clear or off its sheet) */
+const peakCell = (m, x, y) => {
+  const { w, h } = sheetSize(m.sheet)
+  const cx = x - m.x
+  const cy = y - m.y
+  return cx < 0 || cy < 0 || cx >= w || cy >= h ? null : cellsOf(m.sheet)[cy * w + cx]
+}
 
 test("mountain: a peak behind the fire, five ledges above the waiting hikers' signs (the trailhead lowest, then up the zigzag to the summit in the middle)", () => {
   const m = mountain(600, 800)
+  assert.equal(m.sheet, 'trails/mountain-l')
   assert.deepEqual(m.ledges.map((l) => l.y), [...LEDGE_Y])
+  for (const v of WIDTHS) assert.deepEqual(v.ledges.map((l) => l.y), [...LEDGE_Y], `${v.sheet}: the same heights`)
   assert.ok(LEDGE_Y.every((y, i) => y <= 30 && (i === 0 || y < LEDGE_Y[i - 1])), "at or above the signs at the fire (y 30), climbing")
   assert.ok(LEDGE_Y[SUMMIT] - PLANTED.h >= 0, 'a planted flag stays on the strip')
   assert.ok([0, 2].every((i) => m.ledges[i].x + m.ledges[i].w <= 600) && m.ledges[1].x >= 600, 'the zigzag: left of the middle, then right, then left')
@@ -322,22 +342,54 @@ test("mountain: a peak behind the fire, five ledges above the waiting hikers' si
   assert.ok(Math.abs(summit.x + summit.w / 2 - 600) <= 1, 'the summit in the middle')
   assert.deepEqual(m.ledges.slice(0, 4).map((l) => l.holds), [6, 6, 6, 6])
   assert.ok(summit.holds >= 2)
-  const xs = m.peak.points.filter((_, i) => i % 2 === 0)
-  const ys = m.peak.points.filter((_, i) => i % 2 === 1)
-  assert.deepEqual([Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)], [600 - PEAK_HALF, 600 + PEAK_HALF, PEAK_TOP, 98])
-  assert.equal(m.peak.fill, MOUNTAIN_FILL)
-  assert.ok(m.path.length > 10 && m.path.every((b) => b.y >= PEAK_TOP && b.y <= 30))
+  // The sheet: 400 px wide, centred on the fire, from y 4 down to the ground line
+  const { w, h } = sheetSize(m.sheet)
+  assert.deepEqual([m.x, m.x + w, m.y, m.y + h], [400, 800, 4, 98])
+  assert.ok(m.sheet.startsWith('trails/mountain-'))
+  const keys = META.scenery.keys
+  assert.ok(new Set(cellsOf(m.sheet)).has(keys.peak) && new Set(cellsOf(m.sheet)).has(keys.path), 'the peak and its path in their keys')
   assert.deepEqual(mountain(700, 800).ledges.map((l) => l.x - 100), m.ledges.map((l) => l.x), 'it moves with the fire')
+  assert.deepEqual([mountain(700, 800).x - 100, mountain(700, 800).cairn.x - 100], [m.x, m.cairn.x])
 })
 
-test('mountain: a narrow middle scales the peak sideways (never dropped); its ledges hold fewer flags, at least one', () => {
-  const wide = mountain(200, 800)
+test('mountain: the widest of its five widths that fits the middle (the narrowest below them all, never dropped); its ledges hold fewer flags, at least one', () => {
+  assert.equal(WIDTHS.length, 5)
+  for (const [i, v] of WIDTHS.entries()) {
+    assert.equal(mountain(500, v.room).sheet, v.sheet, `${v.room} px: ${v.sheet}`)
+    assert.equal(mountain(500, v.room + 1).sheet, v.sheet)
+    if (i > 0) assert.equal(mountain(500, WIDTHS[i - 1].room - 1).sheet, v.sheet, `just under ${WIDTHS[i - 1].room} px: ${v.sheet}`)
+    // Each width fits its room
+    assert.ok(sheetSize(v.sheet).w <= v.room, `${v.sheet} is no wider than its room`)
+  }
+  assert.equal(mountain(500, 10_000).sheet, WIDTHS[0].sheet)
+  const narrowest = WIDTHS.at(-1).sheet
+  assert.deepEqual([mountain(50, 40).sheet, mountain(50, 0).sheet, mountain(50, WIDTHS.at(-1).room - 1).sheet], [narrowest, narrowest, narrowest])
+  const span = (m) => sheetSize(m.sheet).w
+  assert.ok(span(mountain(150, 300)) < span(mountain(200, 800)))
   const narrow = mountain(150, 300)
-  const span = (m) => Math.max(...m.peak.points.filter((_, i) => i % 2 === 0)) - Math.min(...m.peak.points.filter((_, i) => i % 2 === 0))
-  assert.ok(span(narrow) < span(wide))
   assert.deepEqual(narrow.ledges.map((l) => l.y), [...LEDGE_Y], 'the heights stay')
-  assert.ok(narrow.ledges.every((l) => l.holds >= 1 && l.holds <= LEDGE_MAX))
+  for (const v of WIDTHS) {
+    const m = mountain(300, v.room)
+    assert.ok(m.ledges.every((l) => l.holds >= 1 && l.holds <= LEDGE_MAX), v.sheet)
+    // A ledge holds what fits along it
+    for (const l of m.ledges) assert.ok(l.holds * ((l.stage === SUMMIT ? PLANTED.w : FLAG.w) + 1) - 1 <= l.w, `${v.sheet} ledge ${l.stage}`)
+  }
   assert.ok(mountain(50, 40).ledges.every((l) => l.holds >= 1), 'even a sliver')
+})
+
+test('mountain: in every width the flags stand on the drawn ledges (each ledge a lip in the ledge colour, the trailhead\'s under the cairn too) and the cairn on the trailhead\'s shelf', () => {
+  const ledge = META.scenery.keys.ledge
+  for (const v of WIDTHS) {
+    const m = mountain(300, v.room)
+    for (const l of m.ledges) {
+      const from = l.stage === 0 ? m.cairn.x : l.x
+      for (let x = from; x < l.x + l.w; x++) assert.equal(peakCell(m, x, l.y), ledge, `${v.sheet} ledge ${l.stage}: the lip at ${x - m.x}, ${l.y - m.y}`)
+      // Above the lip, where its flags stand: the peak (no lip, nothing clear)
+      for (let x = l.x; x < l.x + l.w; x++) assert.ok(![null, ledge].includes(peakCell(m, x, l.y - 1)), `${v.sheet} ledge ${l.stage}: the peak over its lip at ${x - m.x}`)
+    }
+    // The cairn's foot on the trailhead's height
+    assert.equal(cairnBox(m).y + cairnBox(m).h, m.ledges[0].y)
+  }
 })
 
 test('flagSpots: side by side on their ledge, oldest first, planted at the summit; past what a ledge holds, "+n" after its last flag', () => {
@@ -359,10 +411,18 @@ test('flagSpots: side by side on their ledge, oldest first, planted at the summi
 
 test("flags: a pole and a cloth in the worktree's tent colours, 5×7 (7×11 planted), on their grids", () => {
   const flag = flagRects('w1', false)
-  assert.ok(inside(flag, FLAG))
-  assert.deepEqual([flag[1].fill, flag[2].fill], [...tentColors('w1')])
-  assert.ok(inside(flagRects('w1', true), PLANTED))
-  assert.deepEqual([FLAG.w, FLAG.h, PLANTED.w, PLANTED.h], [5, 7, 7, 11])
+  assert.ok(inside(flag, FLAG_GRID))
+  // The pole down the left column, the cloth to its right: its rows in the tent's main colour, then its shade
+  const cells = gridOf(flag, FLAG_GRID.w, FLAG_GRID.h)
+  assert.equal(new Set(cells.map((row) => row[0])).size, 1, 'a pole the full height')
+  const cloth = cells.map((row) => [...new Set(row.slice(1))]).filter((c) => c[0] !== null)
+  assert.deepEqual(cloth.map((c) => c.length), cloth.map(() => 1), 'each cloth row one colour')
+  assert.deepEqual([...new Set(cloth.map((c) => c[0]))], [...tentColors('w1')])
+  assert.ok(inside(flagRects('w1', true), PLANTED_GRID))
+  assert.deepEqual([FLAG_GRID.w, FLAG_GRID.h, PLANTED_GRID.w, PLANTED_GRID.h], [5, 7, 7, 11])
+  // On the strip, each at its sheet's scale
+  const scale = (n) => META.sheets[n].scale ?? 1
+  assert.deepEqual([FLAG.w, FLAG.h, PLANTED.w, PLANTED.h], [5 * scale('trails/flag'), 7 * scale('trails/flag'), 7 * scale('trails/flag-planted'), 11 * scale('trails/flag-planted')])
 })
 
 test('the climb: eased from the last ledge to the peak over 1.5 s, then planted; sparks rise from the fire for 3 s', () => {
@@ -393,22 +453,22 @@ test("the cairn: nothing at size 0, then size n stacks n + 1 rows of stones; it 
   for (let n = 1; n <= 6; n++) {
     const rects = cairnRects(n)
     assert.ok(inside(rects, CAIRN_GRID), `size ${n}`)
-    assert.equal(new Set(rects.map((r) => r.y)).size, n + 1, `size ${n}: ${n + 1} rows`)
+    // n + 1 rows of stones, each 2 px high, stacked from the floor
+    const ys = new Set(rects.flatMap((r) => Array.from({ length: r.h }, (_, i) => r.y + i)))
+    assert.equal(ys.size, 2 * (n + 1), `size ${n}: ${n + 1} rows`)
+    assert.equal(Math.min(...ys), CAIRN_GRID.h - 2 * (n + 1), `size ${n}: stacked from its floor`)
     assert.equal(Math.max(...rects.map((r) => r.y + r.h)), CAIRN_GRID.h, `size ${n}: on its grid's floor`)
   }
   for (const [fireX, room] of [[500, 800], [300, 600], [150, 300], [50, 40]]) {
     const m = mountain(fireX, room)
     const box = cairnBox(m)
     const head = m.ledges[0]
-    assert.deepEqual([box.w, box.h, box.y + box.h], [CAIRN_GRID.w, CAIRN_GRID.h, LEDGE_Y[0]], `${room}: 1×, standing on the trailhead's height`)
+    assert.deepEqual([box.w, box.h, box.y + box.h], [CAIRN.w, CAIRN.h, LEDGE_Y[0]], `${room}: at its sheet's scale, standing on the trailhead's height`)
     assert.equal(head.x - (box.x + box.w), 3, `${room}: 3 px before the trailhead's first flag`)
     // The first left waiting hiker (36 px wide at fireX − 48) and its sign reach no higher than y 30; the tents' signs from 48
     assert.ok(box.y + box.h <= 30, `${room}: above the waiting hikers' signs and the tents`)
-    // Its shelf: the peak's outline reaches under it, and the trailhead's lip runs under it
-    const xs = m.peak.points.filter((_, i) => i % 2 === 0)
-    assert.ok(Math.min(...xs.filter((_, i) => m.peak.points[2 * i + 1] === LEDGE_Y[0])) <= box.x - 1, `${room}: the shelf under it`)
-    const lip = m.path.find((b) => b.y === LEDGE_Y[0] && b.w > 1)
-    assert.ok(lip.x <= box.x && lip.x + lip.w >= head.x + head.w, `${room}: the lip from the cairn to the last flag`)
+    // Its shelf: the trailhead's lip runs from under it to the ledge's end
+    for (let x = box.x; x < head.x + head.w; x++) assert.equal(peakCell(m, x, LEDGE_Y[0]), META.scenery.keys.ledge, `${room}: the lip under the cairn and the flags at ${x}`)
   }
   assert.deepEqual(cairnBox(mountain(600, 800)), { ...cairnBox(mountain(500, 800)), x: cairnBox(mountain(500, 800)).x + 100 }, 'it moves with the fire')
 })
@@ -468,16 +528,14 @@ test("trailGroups: this project's trails first, then every other project's by na
 const meets = (a, b) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h
 const busy = (n) => [...Array.from({ length: n }, (_, i) => ft(`h${i}`, 0)), ...Array.from({ length: n }, (_, i) => ft(`w${i}`, 1)), ...Array.from({ length: n }, (_, i) => ft(`r${i}`, 2)), ...Array.from({ length: n }, (_, i) => ft(`f${i}`, 3)), ...Array.from({ length: n }, (_, i) => ft(`p${i}`, SUMMIT))]
 
-test("flagSpots places nothing where it meets a flag, a \"+n\" or the cairn (the false summit under planted flags; a narrow middle); from 360 px every ledge shows a flag and every trail is shown or counted", () => {
-  for (const [room, n] of [1600, 800, 440, 360, 200, 132, 40].flatMap((room) => [1, 2, 3, 6, 8].map((n) => [room, n]))) {
+test("flagSpots places nothing where it meets a flag, a \"+n\" or the cairn (the false summit under planted flags; a narrow middle); from 360 px every ledge shows a flag and from 198 px every trail is shown or counted", () => {
+  for (const [room, n] of [1600, 800, 440, 439, 360, 308, 200, 198, 132, 40].flatMap((room) => [1, 2, 3, 6, 8].map((n) => [room, n]))) {
     const m = mountain(room / 2, room)
     const spots = flagSpots(m, busy(n))
     const boxes = [cairnBox(m), ...spots.more.map(moreBox), ...spots.flags.map((f) => ({ ...flagBox(f), w: flagBox(f).w + 1 }))]
     for (let i = 0; i < boxes.length; i++) for (let j = i + 1; j < boxes.length; j++) assert.ok(!meets(boxes[i], boxes[j]), `room ${room}: ${JSON.stringify(boxes[i])} meets ${JSON.stringify(boxes[j])}`)
-    if (room >= 360) {
-      assert.equal(spots.flags.length + spots.more.reduce((k, x) => k + x.count, 0), 5 * n, `room ${room}, ${n} a ledge: every trail is a flag or counted`)
-      assert.deepEqual([...new Set(spots.flags.map((f) => f.stage))], [0, 1, 2, 3, SUMMIT], `room ${room}, ${n} a ledge: every ledge shows a flag`)
-    }
+    if (room >= 198) assert.equal(spots.flags.length + spots.more.reduce((k, x) => k + x.count, 0), 5 * n, `room ${room}, ${n} a ledge: every trail is a flag or counted`)
+    if (room >= 360) assert.deepEqual([...new Set(spots.flags.map((f) => f.stage))], [0, 1, 2, 3, SUMMIT], `room ${room}, ${n} a ledge: every ledge shows a flag`)
     assert.deepEqual(spots.flags.map((f) => f.stage), [...spots.flags.map((f) => f.stage)].sort((a, b) => a - b), 'in ledge order')
   }
   // Full width, two planted: the false summit's first spot is under the second, so its first flag moves along
@@ -500,8 +558,8 @@ const spreads = (counts) => {
   return out.filter((t) => t.length > 0)
 }
 
-test('flagSpots: from 132 px (up to 9 a ledge) and from 235 px (any number) every trail is a flag or counted, however the trails are spread; nothing meets, and nothing sits left of the cairn and the ledges', () => {
-  for (const [from, counts] of [[132, [1, 2, 8, 9]], [235, [1, 10, 12, 30]]]) {
+test('flagSpots: from 132 px (up to 9 a ledge) and from 198 px (any number) every trail is a flag or counted, however the trails are spread; nothing meets, and nothing sits left of the cairn and the ledges', () => {
+  for (const [from, counts] of [[132, [1, 2, 8, 9]], [198, [1, 10, 12, 30]]]) {
     const cases = spreads(counts)
     for (let room = from; room <= 1600; room += room < from + 80 ? 1 : 37) {
       const m = mountain(room / 2, room)
@@ -515,8 +573,8 @@ test('flagSpots: from 132 px (up to 9 a ledge) and from 235 px (any number) ever
       }
     }
   }
-  // Below that, a narrow middle can drop a ledge's trails (the known gap, spec: planning departures)
-  const m = mountain(234 / 2, 234)
+  // Below that (the narrowest width), a narrow middle can drop a ledge's trails (the known gap, spec: planning departures)
+  const m = mountain(197 / 2, 197)
   assert.ok(spreads([1, 10, 12, 30]).some((t) => { const spots = flagSpots(m, t); return spots.flags.length + spots.more.reduce((k, x) => k + x.count, 0) < t.length }))
 })
 

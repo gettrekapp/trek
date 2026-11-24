@@ -3,10 +3,13 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { lookFor } from '../plugins/campsite/shared/hiker.ts'
-import { tentColors } from '../plugins/campsite/shared/layout.ts'
-import { SIGN_GLYPHS } from '../plugins/campsite/shared/pose.ts'
+import { HIKER_SCALE, HIKER_W, tentColors } from '../plugins/campsite/shared/layout.ts'
+import { FIRE_EXTENT } from '../plugins/campsite/shared/fireSize.ts'
 import { FRAMES, POSES, pixels } from '../plugins/campsite/shared/pixels.ts'
-import { backdrop, FEET_Y, fireParts, INSIDE_FEET_Y, logBox, signBoxes, tentShapes, departed, DOG_HAPPY_MS, DOG_SETTLE_MS, dogAdvance, dogFrameAt, dogHalt, dogInit, dogPet, dogPoseAt, dogResize, dogX, flameScale, frameAt, greyscale, heartAt, heartPixels, motionAt, offstage, rasterize, reconcileMovers, rgb, signAlpha, walkAt, WALK_MS } from '../plugins/campsite/shared/stage.ts'
+import { backdropPieces, firePieces, logPiece, tentPiece } from '../plugins/campsite/shared/scenery.ts'
+import { META, cellsOf, sheetSize } from '../plugins/campsite/shared/spriteData.ts'
+import { PALETTES } from '../plugins/campsite/shared/world.ts'
+import { FEET_Y, GROUND_Y, glowBox, INSIDE_FEET_Y, signBoxes, departed, DOG_HAPPY_MS, DOG_SETTLE_MS, dogAdvance, dogFrameAt, dogHalt, dogInit, dogPet, dogPoseAt, dogResize, dogX, flameScale, frameAt, greyscale, heartAt, heartPixels, motionAt, offstage, rasterize, reconcileMovers, rgb, signAlpha, walkAt, WALK_MS } from '../plugins/campsite/shared/stage.ts'
 
 /** A rand that hands out the given numbers in turn */
 const seq = (...values) => {
@@ -117,9 +120,9 @@ test("a pet's heart pops up, rises and fades over a second", () => {
 const W = 1000
 const settled = (spots) => reconcileMovers(new Map(), spots, W, 0, { first: true, instant: false })
 
-test('offstage is past the nearer edge', () => {
-  assert.equal(offstage(100, W), -54)
-  assert.equal(offstage(700, W), 1054)
+test('offstage is past the nearer edge, a hiker and a half beyond it', () => {
+  assert.equal(offstage(100, W), -1.5 * HIKER_W)
+  assert.equal(offstage(700, W), W + 1.5 * HIKER_W)
 })
 
 test("the stage's first layout: everyone appears in place", () => {
@@ -131,9 +134,10 @@ test("the stage's first layout: everyone appears in place", () => {
 test('a new hiker walks in from the nearer edge, in WALK_MS', () => {
   const m = reconcileMovers(settled([]), [{ terminalId: 'a', x: 300 }], W, 1000, { first: false, instant: false })
   const a = m.get('a')
-  assert.deepEqual(a.walk, { from: -54, to: 300, start: 1000 })
+  const off = -1.5 * HIKER_W
+  assert.deepEqual(a.walk, { from: off, to: 300, start: 1000 })
   assert.equal(a.facingLeft, false)
-  assert.deepEqual(walkAt(a.walk, 1000 + WALK_MS / 2), { x: 123, walking: true })
+  assert.deepEqual(walkAt(a.walk, 1000 + WALK_MS / 2), { x: (off + 300) / 2, walking: true })
   assert.deepEqual(walkAt(a.walk, 1000 + WALK_MS), { x: 300, walking: false })
 })
 
@@ -156,7 +160,7 @@ test('a gone hiker walks off to the nearer edge, then is dropped', () => {
   const gone = reconcileMovers(settled([{ terminalId: 'a', x: 700 }]), [], W, 100, { first: false, instant: false })
   const a = gone.get('a')
   assert.equal(a.leaving, true)
-  assert.deepEqual(a.walk, { from: 700, to: 1054, start: 100 })
+  assert.deepEqual(a.walk, { from: 700, to: W + 1.5 * HIKER_W, start: 100 })
   assert.equal(departed(a, 100 + WALK_MS - 1), false)
   assert.equal(departed(a, 100 + WALK_MS), true)
   assert.equal(reconcileMovers(gone, [], W, 100 + WALK_MS, { first: false, instant: false }).has('a'), false)
@@ -166,7 +170,8 @@ test('a leaving hiker back under its id turns round', () => {
   const gone = reconcileMovers(settled([{ terminalId: 'a', x: 700 }]), [], W, 100, { first: false, instant: false })
   const back = reconcileMovers(gone, [{ terminalId: 'a', x: 700 }], W, 700, { first: false, instant: false }).get('a')
   assert.equal(back.leaving, false)
-  assert.deepEqual(back.walk, { from: 877, to: 700, start: 700 })
+  // Halfway off (700 → W + 1.5 hikers) when it turns round
+  assert.deepEqual(back.walk, { from: (700 + W + 1.5 * HIKER_W) / 2, to: 700, start: 700 })
   assert.equal(back.facingLeft, true)
 })
 
@@ -237,50 +242,87 @@ test('feet: 10 px above the strip’s bottom; inside a tent, 14', () => {
   assert.equal(INSIDE_FEET_Y, 98)
 })
 
-test('the backdrop: stars, a crescent moon, a ridge, 16 pines on the ground line, and the ground', () => {
-  const b = backdrop(1000)
-  assert.equal(b.stars.length, 10)
-  assert.deepEqual(b.stars[0], { x: 70, y: 14, w: 2, h: 2, fill: '#5a5068' })
+/** A piece's box on the strip */
+/** A piece's box on the strip: its sheet at its scale */
+const boxOf = (p) => ({ x: p.x, y: p.y, w: sheetSize(p.sheet).w * p.scale, h: sheetSize(p.sheet).h * p.scale })
+const boxW = (p) => sheetSize(p.sheet).w * p.scale
+
+test('the backdrop: stars, a crescent moon, ridge tiles, 16 pines on the ground line, and ground tiles', () => {
+  const b = backdropPieces(1000, PALETTES.dusk)
+  const stars = b.filter((p) => p.sheet === 'scenery/star')
+  assert.equal(stars.length, 10)
+  assert.deepEqual(boxOf(stars[0]), { x: 70, y: 14, w: 2, h: 2 })
   // Left of the header's counts at the right end (180 px kept); 9% in from the right on a strip wide enough
-  assert.deepEqual(b.moon, { x: 826, y: 18, r: 6, fill: '#f0c9a0' })
-  assert.deepEqual(b.bite, { x: 830, y: 15, r: 5, fill: '#1a1622' })
-  assert.equal(backdrop(3000).moon.x, 3000 - 270 - 12 + 6)
-  assert.deepEqual(b.ridge.points.slice(0, 2), [0, 98])
-  assert.deepEqual(b.ridge.points.slice(-2), [1000, 98])
-  for (let i = 1; i < b.ridge.points.length; i += 2) assert.ok(b.ridge.points[i] >= 52 && b.ridge.points[i] <= 98)
-  assert.equal(b.pines.length, 16)
-  for (const p of b.pines) assert.equal(Math.max(...p.points.filter((_, i) => i % 2 === 1)), 98)
-  assert.equal(Math.min(...b.pines[0].points.filter((_, i) => i % 2 === 1)), 70)
-  assert.deepEqual(b.ground[0], { x: 0, y: 98, w: 1000, h: 14, fill: '#16141b' })
+  const moon = b.find((p) => p.sheet === 'scenery/moon')
+  assert.deepEqual(boxOf(moon), { x: 820, y: 12, w: 12, h: 12 })
+  assert.deepEqual(boxOf(b.find((p) => p.sheet === 'scenery/moon-bite')), { x: 820, y: 12, w: 12, h: 12 }, 'the bite over the disc')
+  assert.equal(backdropPieces(3000, PALETTES.dusk).find((p) => p.sheet === 'scenery/moon').x, 3000 - 270 - 12)
+  const ridge = b.filter((p) => p.sheet === 'scenery/ridge')
+  // From y 52 at 1× (taller at a larger scale), down to the ground line
+  for (const r of ridge) assert.deepEqual([boxOf(r).y, boxOf(r).y + boxOf(r).h], [GROUND_Y - boxOf(r).h, GROUND_Y], 'the ridge down to the ground line')
+  const pines = b.filter((p) => p.sheet.startsWith('scenery/pine-'))
+  assert.equal(pines.length, 16)
+  for (const p of pines) assert.equal(p.y + boxOf(p).h, GROUND_Y, `${p.sheet} stands on the ground line`)
+  assert.equal(pines[0].y, 68)
+  const ground = b.filter((p) => p.sheet === 'scenery/ground')
+  // From the ground line at 1× (higher at a larger scale) to the bottom
+  assert.ok(ground.length > 0 && ground.every((g) => g.y + boxOf(g).h === 112 && g.y === 112 - boxOf(g).h), 'the ground down to the bottom')
+  if (ground[0].scale === 1) assert.equal(ground[0].y, GROUND_Y)
+  assert.deepEqual([ground[0].x, ground.at(-1).x + boxW(ground.at(-1)) >= 1000], [0, true])
 })
 
 test('the fire: a 46 px hearth on the feet line, three flames on it, two embers, and the glow', () => {
-  const f = fireParts(500)
-  assert.equal(f.hearth[0].x, 477)
-  assert.equal(f.hearth.at(-1).x + f.hearth.at(-1).w, 523)
-  for (const b of f.hearth) assert.equal(b.y + b.h, 102)
-  assert.deepEqual(f.flames.map((b) => [b.x, b.y + b.h, b.h]), [[490, 96, 12], [497, 96, 20], [504, 96, 10]])
-  assert.deepEqual(f.embers.map((b) => [b.x, b.y]), [[506, 67], [494, 60]])
-  assert.deepEqual(f.glow, { x: 430, y: 52, w: 140, h: 100 })
+  const f = firePieces(500)
+  assert.deepEqual(boxOf(f.hearth), { x: 477, y: 96, w: 46, h: 6 })
+  assert.equal(f.hearth.y + sheetSize(f.hearth.sheet).h, FEET_Y)
+  assert.deepEqual(f.flames.map((p) => [p.x, p.y + sheetSize(p.sheet).h, sheetSize(p.sheet).h]), [[490, 96, 12], [497, 96, 20], [504, 96, 10]])
+  assert.deepEqual(f.embers.map((p) => [p.x, p.y]), [[506, 67], [494, 60]])
+  // 32 px past the fire's widest reach either side (140×100 today: fire-ring-3 reaches 38), 100 tall to 140 wide, hanging 40 px below the bottom
+  const glowW = 2 * FIRE_EXTENT + 64
+  const glowH = Math.round((glowW * 100) / 140)
+  assert.deepEqual(glowBox(500), { x: 500 - glowW / 2, y: 112 + 40 - glowH, w: glowW, h: glowH })
 })
 
-test("a tent: two faces in its worktree's colors and a door, 84×52 standing 12 px up", () => {
+test("a tent: 84×52 standing 12 px up, its two faces in its worktree's colors and a door", () => {
   const [left, right] = tentColors('wt-1')
-  const [a, b, door] = tentShapes(300, 'wt-1')
-  assert.deepEqual(a, { points: [258, 100, 300, 48, 300, 100], fill: left })
-  assert.deepEqual(b, { points: [300, 48, 342, 100, 300, 100], fill: right })
-  assert.deepEqual(door, { points: [292, 100, 300, 72, 308, 100], fill: '#1f160b' })
+  const t = tentPiece(300, 'wt-1')
+  assert.deepEqual(boxOf(t), { x: 258, y: 48, w: 84, h: 52 })
+  const cells = cellsOf(t.sheet).map((c) => (c === null ? null : (t.map[c] ?? c)))
+  const at = (x, y) => cells[y * 84 + x]
+  // Bottom row: the left face, the door in the middle, the right face; the peak at the top
+  assert.deepEqual([at(0, 51), at(42, 51), at(83, 51)], [left, '#1f160b', right])
+  assert.equal(at(41, 1), left)
+  assert.equal(at(42, 1), right)
+  assert.equal(at(0, 0), null)
 })
 
 test('the log, 72×6 on the feet line', () => {
-  assert.deepEqual(logBox(200), { x: 164, y: 96, w: 72, h: 6, fill: '#5a3a22' })
+  assert.deepEqual(boxOf(logPiece(200)), { x: 164, y: 96, w: 72, h: 6 })
+  assert.ok(cellsOf('scenery/log').every((c) => c === null || c === '#5a3a22'))
 })
 
 test("a sign: a board over the head and its glyph's cells, from the hiker's top-left", () => {
-  const boxes = signBoxes('attention', '#e2a336')
-  assert.deepEqual(boxes[0], { x: 10.5, y: -24, w: 15, h: 21, fill: '#e2a336' })
-  assert.equal(boxes.length, 1 + SIGN_GLYPHS.attention.length)
-  assert.deepEqual(boxes[1], { x: 16.5, y: -21, w: 3, h: 3, fill: '#111113' })
+  // Every cell of the boxes (its sheet's scale s), by its strip px: the 5×7 board centred on the hiker, its bottom a hiker cell
+  // above the head (at 3× and a 3× hiker: 15×21 px at (10.5, -24)), in the colour asked for; the '!' in #111113
+  const sheet = META.sheets[META.signs.attention.sheet]
+  const s = sheet.scale ?? 1
+  const left = HIKER_W / 2 - (sheet.w * s) / 2
+  const top = -HIKER_SCALE - sheet.h * s
+  const cells = new Map()
+  for (const b of signBoxes('attention', '#123456'))
+    for (let y = b.y; y < b.y + b.h; y += s) for (let x = b.x; x < b.x + b.w; x += s) cells.set(`${x},${y}`, b.fill)
+  const glyph = new Set([[1, 0], [1, 1], [1, 2], [1, 4]].map(([gx, gy]) => `${left + (1 + gx) * s},${top + (1 + gy) * s}`))
+  const want = new Map()
+  for (let cy = 0; cy < sheet.h; cy++)
+    for (let cx = 0; cx < sheet.w; cx++) {
+      const k = `${left + cx * s},${top + cy * s}`
+      want.set(k, glyph.has(k) ? '#111113' : '#123456')
+    }
+  assert.deepEqual(cells, want)
+  // Layered: the board's boxes cover the whole board first, so the glyph draws over it (the sign fades translucent)
+  const boxes = signBoxes('attention', '#123456')
+  const board = boxes.slice(0, boxes.findIndex((b) => b.fill !== '#123456'))
+  assert.equal(board.reduce((n, b) => n + b.w * b.h, 0), sheet.w * s * sheet.h * s)
 })
 
 test('a dog whose run and rest both ended long ago goes straight on to its next trip', () => {
@@ -314,9 +356,9 @@ test('a strip too narrow to run in leaves the dog sitting', () => {
 })
 
 test('a zero-width backdrop has no NaN', () => {
-  const b = backdrop(0)
-  const nums = [...b.stars.flatMap((x) => [x.x, x.y, x.w, x.h]), ...[b.moon, b.bite].flatMap((c) => [c.x, c.y, c.r]), ...b.ridge.points, ...b.pines.flatMap((p) => p.points), ...b.ground.flatMap((x) => [x.x, x.y, x.w, x.h])]
-  assert.ok(nums.length > 0 && nums.every((n) => Number.isFinite(n)))
+  const b = backdropPieces(0, PALETTES.dusk)
+  assert.ok(b.length > 0 && b.every((p) => Number.isFinite(p.x) && Number.isFinite(p.y)))
+  assert.ok(!b.some((p) => p.sheet === 'scenery/ridge' || p.sheet === 'scenery/ground'), 'no tiles on an empty strip')
 })
 
 test('between the buildings: the dog starts, wanders and is stopped inside [left, right]', () => {
