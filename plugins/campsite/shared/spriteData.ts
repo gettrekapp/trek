@@ -4,7 +4,7 @@
 import type { Gear, Look } from './hiker.ts'
 import type { Pose, Rect } from './pixels.ts'
 import { META, SHEETS } from './sprites.gen.ts'
-import { composeHiker, decodeSheet, gridRects, type Cells } from './sprites.ts'
+import { HIKER_H, HIKER_W, composeHiker, decodeSheet, gridRects, type Cells } from './sprites.ts'
 
 export { META }
 
@@ -18,7 +18,7 @@ export function sheetSize(name: string): { w: number; h: number; frames: number 
   return { w: s.w, h: s.h, frames: s.frames }
 }
 
-/** A frame's cells (frames wrap around) */
+/** A frame's cells (frames wrap around, negative ones too; a fraction is truncated) */
 export function cellsOf(name: string, frame = 0): Cells {
   let frames = decoded.get(name)
   if (!frames) {
@@ -26,7 +26,8 @@ export function cellsOf(name: string, frame = 0): Cells {
     frames = decodeSheet(SHEETS[name])
     decoded.set(name, frames)
   }
-  return frames[frame % frames.length]
+  const n = frames.length
+  return frames[((Math.trunc(frame) % n) + n) % n]
 }
 
 /** A frame as rects, colours mapped (a key → its colour) */
@@ -39,4 +40,4 @@ const source = (name: string, frame: number): Cells | null => (hasSheet(name) ? 
 
 export const hikerCells = (look: Look, pose: Pose, frame = 0, gear?: Gear | 'none'): (string | null)[] => composeHiker(source, META.hiker, look, pose, frame, gear)
 
-export const hikerRects = (look: Look, pose: Pose, frame = 0, gear?: Gear | 'none'): Rect[] => gridRects(hikerCells(look, pose, frame, gear), 12, 16)
+export const hikerRects = (look: Look, pose: Pose, frame = 0, gear?: Gear | 'none'): Rect[] => gridRects(hikerCells(look, pose, frame, gear), HIKER_W, HIKER_H)

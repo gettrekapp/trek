@@ -64,6 +64,48 @@ test('readSheets refuses a PNG that sprites.json does not list (a stray copy)', 
   }
 })
 
+test('readSheets refuses a key colour that is not lowercase #rrggbb, naming the field', () => {
+  const base = () => ({
+    version: 1,
+    sheets: {},
+    hiker: { keys: { jacket: '#d97757' }, colors: { hairs: ['#3b2a1a'], jackets: { claude: '#d97757' }, neutralJacket: '#a08a6a' } },
+    tent: { keys: ['#c08a2e', '#9c6f22'], colors: [['#c08a2e', '#9c6f22']] },
+    signs: { attention: { sheet: 'ui/a', key: '#e2a336' } },
+    lights: { sheet: 'b', key: '#ffd27a', colors: ['#ffd27a'], unlit: '#4a4552' },
+    scenery: { keys: { ridgeTop: '#2b2436', peakTop: '#352c47' }, flowers: { bloomKey: '#b98aa8', blooms: ['#b98aa8'] } }
+  })
+  const cases = [
+    [(m) => (m.hiker.keys.jacket = '#D97757'), /hiker\.keys\.jacket/],
+    [(m) => (m.hiker.colors.hairs[0] = '#3b2a1'), /hiker\.colors\.hairs\[0\]/],
+    [(m) => (m.hiker.colors.jackets.claude = 'orange'), /hiker\.colors\.jackets\.claude/],
+    [(m) => (m.hiker.colors.neutralJacket = '#A08A6A'), /hiker\.colors\.neutralJacket/],
+    [(m) => (m.tent.keys[1] = '#9C6F22'), /tent\.keys\[1\]/],
+    [(m) => (m.tent.colors[0][0] = '#fff'), /tent\.colors\[0\]\[0\]/],
+    [(m) => (m.signs.attention.key = 'E2A336'), /signs\.attention\.key/],
+    [(m) => (m.lights.unlit = '#4A4552'), /lights\.unlit/],
+    [(m) => (m.lights.colors[0] = null), /lights\.colors\[0\]/],
+    [(m) => (m.scenery.keys.peakTop = '#352C47'), /scenery\.keys\.peakTop/],
+    [(m) => (m.scenery.flowers.bloomKey = '#B98AA8'), /scenery\.flowers\.bloomKey/],
+    [(m) => (m.scenery.flowers.blooms[0] = '#b98aa8ff'), /scenery\.flowers\.blooms\[0\]/]
+  ]
+  const ok = folder(base(), {})
+  try {
+    assert.doesNotThrow(() => readSheets(ok))
+  } finally {
+    rmSync(ok, { recursive: true, force: true })
+  }
+  for (const [spoil, field] of cases) {
+    const m = base()
+    spoil(m)
+    const dir = folder(m, {})
+    try {
+      assert.throws(() => readSheets(dir), (e) => field.test(e.message) && /lowercase #rrggbb/.test(e.message), String(field))
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  }
+})
+
 test('readSheets refuses a PNG with no alpha channel (RGB or grey without tRNS)', () => {
   const dir = folder({ version: 1, sheets: { rgb: { w: 2, h: 1 }, grey: { w: 2, h: 1 } } }, {})
   try {
@@ -81,14 +123,20 @@ test('readSheets refuses a PNG with no alpha channel (RGB or grey without tRNS)'
   }
 })
 
-test('the generator runs from a symlinked path (--check really checks)', () => {
+test('the generator runs from a symlinked path (--check really checks)', (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'campsite-sprites-link-'))
   try {
     const link = join(dir, 'gen.mjs')
-    symlinkSync(join(import.meta.dirname, 'campsite-sprites.mjs'), link)
-    // Run, it says something: up to date, stale, or why it can't read the folder. Skipped, it says nothing
+    try {
+      symlinkSync(join(import.meta.dirname, 'campsite-sprites.mjs'), link)
+    } catch (e) {
+      // Windows without Developer Mode can't make symlinks
+      if (e.code === 'EPERM') return t.skip('symlinks need privileges here')
+      throw e
+    }
+    // Run, it says up to date or stale. Skipped (the entry check failing), it says nothing
     const run = spawnSync(process.execPath, [link, '--check'], { encoding: 'utf8' })
-    assert.match(run.stdout + run.stderr, /campsite sprites|sprites\.json|ENOENT/)
+    assert.match(run.stdout + run.stderr, /campsite sprites: (up to date|sprites\.gen\.ts is stale)/)
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
@@ -121,6 +169,9 @@ import { GENERATED, buildGenerated } from './campsite-sprites.mjs'
 import { META, SHEETS } from '../plugins/campsite/shared/sprites.gen.ts'
 import { hasSheet, hikerRects, sheetRects, sheetSize } from '../plugins/campsite/shared/spriteData.ts'
 import { sweepHikers } from './campsite-sprites/hikerSweep.mjs'
+import { hikerPart } from './campsite-sprites/hikerLayers.mjs'
+import { artPart } from './campsite-sprites/art.mjs'
+import { sceneryPart } from './campsite-sprites/scenery.mjs'
 import { heartPixels, rasterize } from '../plugins/campsite/shared/stage.ts'
 import { DOG_GRID, DOG_POSES, dogPixels } from '../plugins/campsite/shared/dog.ts'
 import { ANIMAL_IDS, animalPixels, animalSize } from '../plugins/campsite/shared/animalPixels.ts'
@@ -180,6 +231,17 @@ test('the colour lists and palettes are the code\'s, at the same lengths and ord
 })
 
 // Parity with the code that draws today. Removed in part 2, when the sprites become the source.
+test('the sprites are the exporter\'s: every sheet\'s frames and scale, and the meta', () => {
+  const parts = [hikerPart(), artPart(), sceneryPart()]
+  const sheets = parts.flatMap((p) => p.sheets)
+  assert.deepEqual(new Set(sheets.map((s) => s.name)), new Set(Object.keys(SHEETS)))
+  for (const { name, frames, scale } of sheets) {
+    assert.deepEqual(decodeSheet(SHEETS[name]), frames.map((f) => f.cells), name)
+    assert.equal(META.sheets[name].scale, scale, `${name}'s scale`)
+  }
+  for (const part of parts) for (const k of Object.keys(part.meta)) assert.deepEqual(META[k], JSON.parse(JSON.stringify(part.meta[k])), k)
+})
+
 test('the sprites draw every hiker as the code does', () => {
   assert.ok(sweepHikers(hikerRects) > 100_000)
 })

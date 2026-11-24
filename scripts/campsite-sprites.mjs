@@ -41,9 +41,44 @@ function hasAlpha(bytes) {
   return false
 }
 
+const COLOUR = /^#[0-9a-f]{6}$/
+
+/**
+ * sprites.json's key colours and colour lists, each a lowercase #rrggbb: the app matches key colours
+ * against the PNGs' pixels (read as lowercase #rrggbb), so '#D97757' or '#fff' would never match
+ */
+function checkColours(meta) {
+  const at = (path) => path.reduce((o, k) => (o == null ? undefined : o[k]), meta)
+  const check = (field, value) => {
+    if (typeof value !== 'string' || !COLOUR.test(value)) throw new Error(`sprites.json's ${field} is ${JSON.stringify(value)}; use a lowercase #rrggbb colour`)
+  }
+  /** A colour, a list of them (or of lists), or a record of them, at path; absent is fine */
+  const walk = (field, value) => {
+    if (value === undefined) return
+    if (Array.isArray(value)) value.forEach((v, i) => walk(`${field}[${i}]`, v))
+    else if (value !== null && typeof value === 'object') for (const [k, v] of Object.entries(value)) walk(`${field}.${k}`, v)
+    else check(field, value)
+  }
+  for (const path of [
+    ['hiker', 'keys'],
+    ['hiker', 'colors'],
+    ['tent', 'keys'],
+    ['tent', 'colors'],
+    ['lights', 'key'],
+    ['lights', 'colors'],
+    ['lights', 'unlit'],
+    ['scenery', 'keys'],
+    ['scenery', 'flowers', 'bloomKey'],
+    ['scenery', 'flowers', 'blooms']
+  ])
+    walk(path.join('.'), at(path))
+  for (const [sign, s] of Object.entries(meta.signs ?? {})) walk(`signs.${sign}.key`, s?.key)
+}
+
 /** { meta: sprites.json, sheets: { name: SheetData } } */
 export function readSheets(dir = SPRITES) {
   const meta = JSON.parse(readFileSync(join(dir, 'sprites.json'), 'utf8'))
+  checkColours(meta)
   const listed = meta.sheets ?? {}
   const found = names(dir)
   for (const name of Object.keys(listed)) if (!found.includes(name)) throw new Error(`sprites.json lists ${name}, but there is no ${name}.png; add the PNG or remove ${name} from sprites.json's sheets`)

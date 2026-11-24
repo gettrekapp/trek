@@ -137,8 +137,8 @@ export function gridRects(cells: Cells, w: number, h: number, map?: Readonly<Rec
 /** A sheet's frame by name (frame wraps around its frames); null when there is no such sheet */
 export type SheetSource = (name: string, frame: number) => Cells | null
 
-const HIKER_W = 12
-const HIKER_H = 16
+export const HIKER_W = 12
+export const HIKER_H = 16
 
 /** What a look turns each hiker key colour into: its own colours, its kit's pack and boots, a tier-3 boot's red lace, a sleeper's cap */
 export function hikerMap(meta: Pick<HikerMeta, 'keys' | 'colors'>, look: Look): Record<string, string> {
