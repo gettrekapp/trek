@@ -4,6 +4,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { lookFor } from '../plugins/campsite/shared/hiker.ts'
 import { HIKER_SCALE, HIKER_W, tentColors } from '../plugins/campsite/shared/layout.ts'
+import { FIRE_EXTENT } from '../plugins/campsite/shared/fireSize.ts'
 import { FRAMES, POSES, pixels } from '../plugins/campsite/shared/pixels.ts'
 import { backdropPieces, firePieces, logPiece, tentPiece } from '../plugins/campsite/shared/scenery.ts'
 import { META, cellsOf, sheetSize } from '../plugins/campsite/shared/spriteData.ts'
@@ -133,9 +134,10 @@ test("the stage's first layout: everyone appears in place", () => {
 test('a new hiker walks in from the nearer edge, in WALK_MS', () => {
   const m = reconcileMovers(settled([]), [{ terminalId: 'a', x: 300 }], W, 1000, { first: false, instant: false })
   const a = m.get('a')
-  assert.deepEqual(a.walk, { from: -54, to: 300, start: 1000 })
+  const off = -1.5 * HIKER_W
+  assert.deepEqual(a.walk, { from: off, to: 300, start: 1000 })
   assert.equal(a.facingLeft, false)
-  assert.deepEqual(walkAt(a.walk, 1000 + WALK_MS / 2), { x: 123, walking: true })
+  assert.deepEqual(walkAt(a.walk, 1000 + WALK_MS / 2), { x: (off + 300) / 2, walking: true })
   assert.deepEqual(walkAt(a.walk, 1000 + WALK_MS), { x: 300, walking: false })
 })
 
@@ -158,7 +160,7 @@ test('a gone hiker walks off to the nearer edge, then is dropped', () => {
   const gone = reconcileMovers(settled([{ terminalId: 'a', x: 700 }]), [], W, 100, { first: false, instant: false })
   const a = gone.get('a')
   assert.equal(a.leaving, true)
-  assert.deepEqual(a.walk, { from: 700, to: 1054, start: 100 })
+  assert.deepEqual(a.walk, { from: 700, to: W + 1.5 * HIKER_W, start: 100 })
   assert.equal(departed(a, 100 + WALK_MS - 1), false)
   assert.equal(departed(a, 100 + WALK_MS), true)
   assert.equal(reconcileMovers(gone, [], W, 100 + WALK_MS, { first: false, instant: false }).has('a'), false)
@@ -168,7 +170,8 @@ test('a leaving hiker back under its id turns round', () => {
   const gone = reconcileMovers(settled([{ terminalId: 'a', x: 700 }]), [], W, 100, { first: false, instant: false })
   const back = reconcileMovers(gone, [{ terminalId: 'a', x: 700 }], W, 700, { first: false, instant: false }).get('a')
   assert.equal(back.leaving, false)
-  assert.deepEqual(back.walk, { from: 877, to: 700, start: 700 })
+  // Halfway off (700 → W + 1.5 hikers) when it turns round
+  assert.deepEqual(back.walk, { from: (700 + W + 1.5 * HIKER_W) / 2, to: 700, start: 700 })
   assert.equal(back.facingLeft, true)
 })
 
@@ -255,13 +258,16 @@ test('the backdrop: stars, a crescent moon, ridge tiles, 16 pines on the ground 
   assert.deepEqual(boxOf(b.find((p) => p.sheet === 'scenery/moon-bite')), { x: 820, y: 12, w: 12, h: 12 }, 'the bite over the disc')
   assert.equal(backdropPieces(3000, PALETTES.dusk).find((p) => p.sheet === 'scenery/moon').x, 3000 - 270 - 12)
   const ridge = b.filter((p) => p.sheet === 'scenery/ridge')
-  for (const r of ridge) assert.deepEqual([boxOf(r).y, boxOf(r).y + boxOf(r).h], [52, GROUND_Y], 'the ridge from y 52 down to the ground line')
+  // From y 52 at 1× (taller at a larger scale), down to the ground line
+  for (const r of ridge) assert.deepEqual([boxOf(r).y, boxOf(r).y + boxOf(r).h], [GROUND_Y - boxOf(r).h, GROUND_Y], 'the ridge down to the ground line')
   const pines = b.filter((p) => p.sheet.startsWith('scenery/pine-'))
   assert.equal(pines.length, 16)
-  for (const p of pines) assert.equal(p.y + sheetSize(p.sheet).h, GROUND_Y, `${p.sheet} stands on the ground line`)
+  for (const p of pines) assert.equal(p.y + boxOf(p).h, GROUND_Y, `${p.sheet} stands on the ground line`)
   assert.equal(pines[0].y, 68)
   const ground = b.filter((p) => p.sheet === 'scenery/ground')
-  assert.ok(ground.length > 0 && ground.every((g) => g.y === GROUND_Y && g.y + sheetSize(g.sheet).h === 112), 'the ground from the ground line to the bottom')
+  // From the ground line at 1× (higher at a larger scale) to the bottom
+  assert.ok(ground.length > 0 && ground.every((g) => g.y + boxOf(g).h === 112 && g.y === 112 - boxOf(g).h), 'the ground down to the bottom')
+  if (ground[0].scale === 1) assert.equal(ground[0].y, GROUND_Y)
   assert.deepEqual([ground[0].x, ground.at(-1).x + boxW(ground.at(-1)) >= 1000], [0, true])
 })
 
@@ -271,7 +277,10 @@ test('the fire: a 46 px hearth on the feet line, three flames on it, two embers,
   assert.equal(f.hearth.y + sheetSize(f.hearth.sheet).h, FEET_Y)
   assert.deepEqual(f.flames.map((p) => [p.x, p.y + sheetSize(p.sheet).h, sheetSize(p.sheet).h]), [[490, 96, 12], [497, 96, 20], [504, 96, 10]])
   assert.deepEqual(f.embers.map((p) => [p.x, p.y]), [[506, 67], [494, 60]])
-  assert.deepEqual(glowBox(500), { x: 430, y: 52, w: 140, h: 100 })
+  // 32 px past the fire's widest reach either side (140×100 today: fire-ring-3 reaches 38), 100 tall to 140 wide, hanging 40 px below the bottom
+  const glowW = 2 * FIRE_EXTENT + 64
+  const glowH = Math.round((glowW * 100) / 140)
+  assert.deepEqual(glowBox(500), { x: 500 - glowW / 2, y: 112 + 40 - glowH, w: glowW, h: glowH })
 })
 
 test("a tent: 84×52 standing 12 px up, its two faces in its worktree's colors and a door", () => {

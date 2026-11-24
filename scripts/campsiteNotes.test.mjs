@@ -11,6 +11,7 @@ import { CAMP_VERSION, isCamp, migrateCamp, newCamp, snapshot } from '../plugins
 import { restore } from '../plugins/campsite/shared/economy.ts'
 import { postReport, trailEvent, trailKey, trailLogOf } from '../plugins/campsite/shared/trails.ts'
 import { BOARD_H, BOARD_W, boardSpot } from '../plugins/campsite/shared/board.ts'
+import { FIRE_HALF } from '../plugins/campsite/shared/crossing.ts'
 import { BOARD_SCALE, BOARD_SIZE, artBottom, boardArt } from '../plugins/campsite/shared/buildingPixels.ts'
 import { placeBuildings } from '../plugins/campsite/shared/campEdges.ts'
 import { HIKER_W, LOG_W, TENT_W, campLayout } from '../plugins/campsite/shared/layout.ts'
@@ -289,7 +290,7 @@ test('boardSpot: on the tents\' line just left of the fire when that is free; cl
   // An empty camp: just left of the fire
   const empty = campLayout([], 1200)
   const spot = boardSpot(empty, [])
-  assert.deepEqual(spot, { x: empty.fireX - 40 - 6 - BOARD_W, w: BOARD_W, h: BOARD_H, bottom: artBottom('signpost') })
+  assert.deepEqual(spot, { x: empty.fireX - FIRE_HALF - 6 - BOARD_W, w: BOARD_W, h: BOARD_H, bottom: artBottom('signpost') })
   // Global's log is just left of the fire: the board goes to the nearest free stretch, clear of everything
   const sessions = [at(1, 'api'), at(2, 'api', 'attention'), at(3, 'web', 'done'), at(4, null, 'idle'), at(5, 'web', 'complete'), at(6, null)]
   const edges = placeBuildings({ lights: 1, fire: 3, garden: 2, lake: 2, cabins: 3, shed: 2, signpost: 1, tower: 0 }, 1600, sessions)
@@ -298,7 +299,7 @@ test('boardSpot: on the tents\' line just left of the fire when that is free; cl
   const busy = boardSpot(layout, placed)
   assert.notEqual(busy, null)
   const spans = [
-    { from: layout.fireX - 40, to: layout.fireX + 40 },
+    { from: layout.fireX - FIRE_HALF, to: layout.fireX + FIRE_HALF },
     ...layout.tents.map((t) => ({ from: t.x - TENT_W / 2, to: t.x + TENT_W / 2 })),
     { from: layout.log.x - LOG_W / 2, to: layout.log.x + LOG_W / 2 },
     ...layout.hikers.map((h) => ({ from: h.x - HIKER_W / 2, to: h.x + HIKER_W / 2 })),
@@ -306,13 +307,14 @@ test('boardSpot: on the tents\' line just left of the fire when that is free; cl
   ]
   assert.ok(clearOf(busy, spans), JSON.stringify({ busy, spans }))
   // Of the free stretches, the one nearest to just left of the fire: no free spot is nearer
-  const want = layout.fireX - 40 - 6 - BOARD_W
+  const want = layout.fireX - FIRE_HALF - 6 - BOARD_W
   for (let x = 8; x + BOARD_W <= 1600 - 8; x++) if (clearOf({ x, w: BOARD_W }, spans)) assert.ok(Math.abs(x - want) >= Math.abs(busy.x - want), `${x} is nearer than ${busy.x}`)
   // What the caller adds to avoid (the empty camp's line of text) is avoided too
   const avoided = boardSpot(empty, [], [{ from: 400, to: 800 }])
   assert.ok(avoided.x + BOARD_W + 6 <= 400, `left of the text: ${avoided.x}`)
-  // Its spot (426) taken: the nearest that fits, left of what is in the way (366, 60 px off), not right of the fire (546, 120 px off)
-  assert.equal(boardSpot({ width: 1000, fireX: 500, tents: [], log: null, hikers: [] }, [], [{ from: 400, to: 452 }]).x, 366)
+  // Its spot (426 today) taken: the nearest that fits, left of what is in the way (366, 60 px off), not right of the fire (546, 120 px off)
+  const own = 500 - FIRE_HALF - 6 - BOARD_W
+  assert.equal(boardSpot({ width: 1000, fireX: 500, tents: [], log: null, hikers: [] }, [], [{ from: own - 26, to: own + 26 }]).x, own - 26 - 6 - BOARD_W)
   assert.equal(boardSpot({ width: 400, fireX: 200, tents: [], log: null, hikers: [] }, [], [{ from: 8, to: 392 }]), null, 'no room at all')
   assert.equal(boardSpot({ width: 100, fireX: 50, tents: [], log: null, hikers: [] }, []), null, 'the fire leaves no stretch wide enough')
 })

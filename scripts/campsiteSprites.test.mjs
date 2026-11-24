@@ -442,8 +442,11 @@ test("the strip draws each sheet at its listed scale: the dog, each animal, each
   assert.deepEqual([cairnBox(m).w, cairnBox(m).h], [CAIRN.w, CAIRN.h])
   // The scenery: every piece carries its sheet's scale; the ridge and the ground tile at their drawn width; the tent and the log at theirs
   for (const piece of [...backdropPieces(1200, PALETTES.dusk), tentPiece(300, 'wt'), logPiece(200), ...Object.values(firePieces(400)).flat()]) assert.equal(piece.scale, scaleOfSheet(piece.sheet), piece.sheet)
-  const ridge = backdropPieces(1200, PALETTES.dusk).filter((p) => p.sheet === META.scenery.ridge.sheet)
-  assert.equal(ridge[1].x - ridge[0].x, META.sheets[META.scenery.ridge.sheet].w * scaleOfSheet(META.scenery.ridge.sheet))
+  const ridgeW = META.sheets[META.scenery.ridge.sheet].w * scaleOfSheet(META.scenery.ridge.sheet)
+  // Wide enough for two tiles whatever the scale
+  const ridge = backdropPieces(ridgeW + 10, PALETTES.dusk).filter((p) => p.sheet === META.scenery.ridge.sheet)
+  assert.equal(ridge.length, 2)
+  assert.equal(ridge[1].x - ridge[0].x, ridgeW)
   assert.equal(TENT_W, META.sheets[META.scenery.tent.sheet].w * scaleOfSheet(META.scenery.tent.sheet))
   assert.equal(LOG_W, META.sheets[META.scenery.log.sheet].w * scaleOfSheet(META.scenery.log.sheet))
   // The fire ring and the bulb

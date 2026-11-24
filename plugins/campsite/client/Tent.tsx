@@ -4,7 +4,7 @@
 // not inside the tent's stacking context).
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { usePluginHost, type PluginSession } from '../../../src/shared/plugins/client.ts'
-import { LOG_W, TENT_W, campTone, popoverLeft, signText, tentBadge, type CampTent, type FireSide } from '../shared/layout.ts'
+import { HIKER_STRIP_H, LOG_W, TENT_W, campTone, popoverLeft, signText, tentBadge, type CampTent, type FireSide } from '../shared/layout.ts'
 import { SIGN_TEXT, choreFor, hikerLabel, stanceFor, statusText } from '../shared/pose.ts'
 import { Hiker } from './Hiker.tsx'
 import { useHikerLook, useTool } from './hooks.ts'
@@ -23,7 +23,8 @@ export function Tent({ tent, grouped, open, onToggle }: Props): React.JSX.Elemen
       {grouped ? (
         <CampBadge camp={tent} name={signText(tent.name)} title={tent.name} open={open} onToggle={onToggle} />
       ) : (
-        <span className="cs-tent-sign" title={tent.name}>
+        // Its bottom 2 px over a hiker's hat in front: the hiker's feet are 2 px under the tent's bottom
+        <span className="cs-tent-sign" style={{ bottom: HIKER_STRIP_H }} title={tent.name}>
           {signText(tent.name)}
         </span>
       )}

@@ -183,7 +183,7 @@ export function PixiStrip({ layout, edges, built, sessions, camp, kits, trails, 
               <span
                 className="cs-signpost-text"
                 aria-hidden="true"
-                style={{ left: SIGNPOST_PLANK.x * buildingScale('signpost'), top: SIGNPOST_PLANK.y * buildingScale('signpost'), width: SIGNPOST_PLANK.w * buildingScale('signpost'), height: SIGNPOST_PLANK.h * buildingScale('signpost') }}
+                style={{ left: SIGNPOST_PLANK.x * buildingScale('signpost'), top: SIGNPOST_PLANK.y * buildingScale('signpost'), width: SIGNPOST_PLANK.w * buildingScale('signpost'), height: SIGNPOST_PLANK.h * buildingScale('signpost'), lineHeight: `${SIGNPOST_PLANK.h * buildingScale('signpost')}px` }}
               >
                 {signpostText(allTrails)}
               </span>

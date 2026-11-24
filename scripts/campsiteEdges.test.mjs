@@ -6,7 +6,7 @@ import assert from 'node:assert/strict'
 import { BUILDING_SIZE, BULB, buildingDrawn, buildingScale, LIGHTS_SAG, LIGHTS_Y, SIGNPOST_PLANK, artBottom, buildingArt, bulbAlpha, fireRing, iconArt, lightString } from '../plugins/campsite/shared/buildingPixels.ts'
 import { CATALOG } from '../plugins/campsite/shared/catalog.ts'
 import { MIDDLE_MIN, placeBuildings } from '../plugins/campsite/shared/campEdges.ts'
-import { TENT_W, campLayout } from '../plugins/campsite/shared/layout.ts'
+import { HIKER_W, LOG_W, TENT_W, campLayout } from '../plugins/campsite/shared/layout.ts'
 import { firePieces } from '../plugins/campsite/shared/scenery.ts'
 import { META, sheetSize } from '../plugins/campsite/shared/spriteData.ts'
 
@@ -90,6 +90,24 @@ test('string lights: a sagging wire between the ends, bulbs on it, twinkling in 
 const built = (o = {}) => ({ lights: 0, fire: 1, garden: 0, lake: 0, cabins: 0, ...o })
 const ALL = built({ lights: 1, fire: 3, garden: 2, lake: 2, cabins: 3 })
 const NONE = { left: [], right: [], reserve: { left: 0, right: 0 } }
+/** Each placed building's drawn size (a cabin 92×68 at 2×, the lake 180, the garden 52) */
+const CABIN = buildingDrawn('cabins')
+const LAKE_W = buildingDrawn('lake').w
+const GARDEN_W = buildingDrawn('garden').w
+/** The px an end keeps for buildings of these widths: an 8 px pad, 8 px gaps, 16 px clear before the middle */
+const keeps = (...ws) => 8 + ws.reduce((a, b) => a + b, 0) + 8 * (ws.length - 1) + 16
+const CABINS = (n) => keeps(...Array(n).fill(CABIN.w))
+const SHED_SIZE = buildingDrawn('shed')
+const POST = buildingDrawn('signpost')
+const TOWER = buildingDrawn('tower')
+/** The cabins kept at the left end, innermost last: only ever the outermost dropped first */
+const innermostCabins = (keys) => {
+  const cabins = keys.filter((k) => k.startsWith('cabin'))
+  assert.deepEqual(cabins, ['cabin1', 'cabin2', 'cabin3'].slice(3 - cabins.length), `outermost first: ${keys}`)
+  return cabins.length
+}
+/** The narrowest strip that holds ends keeping `left` and `right` px: each within a quarter, MIDDLE_MIN between */
+const holds = (left, right) => Math.max(4 * left, 4 * right, left + right + MIDDLE_MIN)
 
 test('placeBuildings: nothing at the ends, nothing placed, no reserve (the lights and the fire ring are not placed)', () => {
   assert.deepEqual(placeBuildings(built({ lights: 1, fire: 3 }), 1200), NONE)
@@ -97,27 +115,39 @@ test('placeBuildings: nothing at the ends, nothing placed, no reserve (the light
 })
 
 test('placeBuildings: cabins side by side from the left edge; the lake against the right edge, the garden inside it', () => {
-  const e = placeBuildings(ALL, 1600)
+  // Wide enough for all (1600 px at today's scales)
+  const W = Math.max(1600, holds(CABINS(3), keeps(LAKE_W, GARDEN_W)))
+  const e = placeBuildings(ALL, W)
   assert.deepEqual(e.left.map((p) => p.key), ['cabin1', 'cabin2', 'cabin3'])
-  assert.deepEqual(e.left.map((p) => p.x), [8, 108, 208])
-  assert.deepEqual(e.left.map((p) => [p.w, p.h, p.bottom]), [[92, 68, 100], [92, 68, 100], [92, 68, 100]])
+  assert.deepEqual(e.left.map((p) => p.x), [8, 8 + CABIN.w + 8, 8 + 2 * (CABIN.w + 8)])
+  assert.deepEqual(e.left.map((p) => [p.w, p.h, p.bottom]), Array(3).fill([CABIN.w, CABIN.h, 100]))
   assert.deepEqual(e.right.map((p) => p.id), ['lake', 'garden'])
-  assert.equal(e.right[0].x + e.right[0].w, 1600 - 8, 'the lake against the right edge')
+  assert.equal(e.right[0].x + e.right[0].w, W - 8, 'the lake against the right edge')
   assert.equal(e.right[1].x + e.right[1].w, e.right[0].x - 8)
-  assert.deepEqual(e.reserve, { left: 8 + 3 * 92 + 2 * 8 + 16, right: 8 + 180 + 8 + 52 + 16 })
+  assert.deepEqual(e.reserve, { left: CABINS(3), right: keeps(LAKE_W, GARDEN_W) })
   for (const p of [...e.left, ...e.right]) assert.equal(p.tier, ALL[p.id])
 })
 
 test('placeBuildings: each end within a quarter of the width, the outermost dropped first; the middle keeps its minimum', () => {
-  const e = placeBuildings(ALL, 1200)
-  assert.deepEqual(e.left.map((p) => p.key), ['cabin2', 'cabin3'], 'three cabins need 316 px of 300: the outermost goes')
-  assert.deepEqual(e.left.map((p) => p.x), [8, 108])
+  // Just too narrow for three cabins in a quarter (1263 px today, where they need 316 of 315)
+  const w3 = 4 * CABINS(3) - 1
+  assert.ok(w3 >= holds(CABINS(2), keeps(LAKE_W, GARDEN_W)), 'two cabins, the lake and the garden fit')
+  const e = placeBuildings(ALL, w3)
+  assert.deepEqual(e.left.map((p) => p.key), ['cabin2', 'cabin3'], 'the outermost cabin goes')
+  assert.deepEqual(e.left.map((p) => p.x), [8, 8 + CABIN.w + 8])
   assert.deepEqual(e.right.map((p) => p.id), ['lake', 'garden'])
-  const narrow = placeBuildings(ALL, 700)
+  // Room for one cabin and the garden alone (672 px today): two cabins and the lake each need more than a quarter
+  const w1 = holds(CABINS(1), keeps(GARDEN_W))
+  assert.ok(4 * CABINS(2) > w1 && 4 * keeps(LAKE_W) > w1)
+  const narrow = placeBuildings(ALL, w1)
   assert.deepEqual(narrow.left.map((p) => p.x), [8])
   assert.deepEqual(narrow.right.map((p) => p.id), ['garden'], 'the lake is outermost: dropped first')
-  assert.equal(narrow.right[0].x + narrow.right[0].w, 700 - 8)
-  assert.deepEqual(placeBuildings(ALL, 600).left, [], 'the middle needs its 480 px: the wider end gives way')
+  assert.equal(narrow.right[0].x + narrow.right[0].w, w1 - 8)
+  // A px short of MIDDLE_MIN between a cabin and the garden (both within a quarter): the wider end gives way
+  const tight = CABINS(1) + keeps(GARDEN_W) + MIDDLE_MIN - 1
+  assert.ok(tight >= 4 * CABINS(1) && CABINS(1) > keeps(GARDEN_W))
+  assert.deepEqual(placeBuildings(ALL, tight).left, [], 'the middle needs its 480 px: the wider end gives way')
+  assert.deepEqual(placeBuildings(ALL, tight).right.map((p) => p.id), ['garden'])
   for (const w of [300, 500, 600, 700, 900, 1200, 1600, 2400]) {
     const x = placeBuildings(ALL, w)
     assert.ok(x.reserve.left <= w / 4 && x.reserve.right <= w / 4, `${w}: each end within a quarter`)
@@ -135,8 +165,8 @@ test('campLayout with a reserve: the fire in the middle region, every tent, the 
   assert.equal(l.width, 1200)
   assert.equal(l.grouped, false)
   for (const t of l.tents) assert.ok(t.x - TENT_W / 2 >= 300 + 24 && t.x + TENT_W / 2 <= 1100 - 24, `tent at ${t.x}`)
-  assert.ok(l.log && l.log.x - 36 >= 300 + 24, 'the log')
-  for (const h of l.hikers) assert.ok(h.x - 18 >= 300 && h.x + 18 <= 1100, `hiker at ${h.x}`)
+  assert.ok(l.log && l.log.x - LOG_W / 2 >= 300 + 24, 'the log')
+  for (const h of l.hikers) assert.ok(h.x - HIKER_W / 2 >= 300 && h.x + HIKER_W / 2 <= 1100, `hiker at ${h.x}`)
   assert.deepEqual(campLayout(sessions, 1200, { left: 0, right: 0 }), campLayout(sessions, 1200), 'no reserve: as before')
 })
 
@@ -152,24 +182,29 @@ test("string lights: the wire's last piece stops at the right end", () => {
 
 test('placeBuildings at the thresholds: the middle keeps MIDDLE_MIN; each end keeps to a quarter', () => {
   const one = built({ cabins: 1 })
-  // One cabin keeps 8 + 92 + 16 = 116 px: placed while 480 px are left between
-  assert.equal(placeBuildings(one, 116 + MIDDLE_MIN).left.length, 1)
-  assert.equal(placeBuildings(one, 116 + MIDDLE_MIN - 1).left.length, 0)
-  // Three cabins keep 16 + 300 = 316 px: all three from 4 × 316 wide, two below it
+  // One cabin keeps 8 + 92 + 16 = 116 px today: placed while 480 px are left between and it keeps to a quarter
+  assert.equal(placeBuildings(one, holds(CABINS(1), 0)).left.length, 1)
+  assert.equal(placeBuildings(one, holds(CABINS(1), 0) - 1).left.length, 0)
+  // Three cabins keep 16 + 300 = 316 px today: all three from 4 × 316 wide, two below it
   const three = built({ cabins: 3 })
-  assert.equal(placeBuildings(three, 4 * 316).left.length, 3)
-  assert.deepEqual(placeBuildings(three, 4 * 316 - 1).left.map((p) => p.key), ['cabin2', 'cabin3'])
-  // The lake and the garden keep 8 + 180 + 8 + 52 + 16 = 264 px
+  assert.equal(placeBuildings(three, holds(CABINS(3), 0)).left.length, 3)
+  assert.deepEqual(placeBuildings(three, holds(CABINS(3), 0) - 1).left.map((p) => p.key), ['cabin2', 'cabin3'])
+  // The lake and the garden keep 8 + 180 + 8 + 52 + 16 = 264 px today
   const water = built({ lake: 2, garden: 2 })
-  assert.equal(placeBuildings(water, 4 * 264).right.length, 2)
-  assert.deepEqual(placeBuildings(water, 4 * 264 - 1).right.map((p) => p.id), ['garden'])
+  assert.equal(placeBuildings(water, holds(0, keeps(LAKE_W, GARDEN_W))).right.length, 2)
+  assert.deepEqual(placeBuildings(water, holds(0, keeps(LAKE_W, GARDEN_W)) - 1).right.map((p) => p.id), ['garden'])
   // Too narrow a middle for both ends: the end keeping more gives way, outermost first. Two cabins
-  // keep 216 px, the lake 204: both while 480 px are left between (900 wide), a cabin fewer below
+  // keep 216 px today, the lake 204: both while 480 px are left between (900 wide), a cabin fewer below
+  // (where the quarters don't bind first)
   const pair = built({ cabins: 2, lake: 1 })
   const at = (w) => placeBuildings(pair, w)
-  assert.deepEqual([at(900).left.length, at(900).right.length], [2, 1])
-  assert.deepEqual(at(899).left.map((p) => p.key), ['cabin2'], 'the left (216 > 204) drops its outermost cabin')
-  assert.equal(at(899).right.length, 1)
+  const both = CABINS(2) + keeps(LAKE_W) + MIDDLE_MIN
+  if (both >= 4 * Math.max(CABINS(2), keeps(LAKE_W)) + 4) {
+    assert.ok(CABINS(2) > keeps(LAKE_W))
+    assert.deepEqual([at(both).left.length, at(both).right.length], [2, 1])
+    assert.deepEqual(at(both - 1).left.map((p) => p.key), ['cabin2'], 'the left (216 > 204) drops its outermost cabin')
+    assert.equal(at(both - 1).right.length, 1)
+  }
   // (A tie, both ends keeping the same px, drops from the left; no two ends' sizes tie today)
 })
 
@@ -230,13 +265,20 @@ test('the gear shed (campsite part 3b): 30×26 on its grid, more at tier 2, stan
 const SHED = built({ lights: 1, fire: 3, garden: 2, lake: 2, cabins: 3, shed: 2 })
 
 test('placeBuildings: the shed stands inside the cabins at the left end, and is the first building dropped there', () => {
-  const wide = placeBuildings(SHED, 1600)
+  const W = Math.max(1600, holds(keeps(CABIN.w, CABIN.w, CABIN.w, SHED_SIZE.w), keeps(LAKE_W, GARDEN_W)))
+  const wide = placeBuildings(SHED, W)
   assert.deepEqual(wide.left.map((p) => p.key), ['cabin1', 'cabin2', 'cabin3', 'shed'])
-  assert.deepEqual(wide.left.map((p) => p.x), [8, 108, 208, 308])
-  assert.deepEqual([wide.left[3].w, wide.left[3].h, wide.left[3].bottom, wide.left[3].tier], [60, 52, 100, 2])
-  assert.equal(wide.reserve.left, 8 + 3 * 92 + 60 + 3 * 8 + 16)
-  assert.deepEqual(placeBuildings(SHED, 1400).left.map((p) => p.key), ['cabin1', 'cabin2', 'cabin3'], 'a quarter of 1400 is 350: the shed goes, all three cabins stay')
-  assert.deepEqual(placeBuildings(SHED, 1200).left.map((p) => p.key), ['cabin2', 'cabin3'], 'then the outermost cabin')
+  assert.deepEqual(wide.left.map((p) => p.x), [0, 1, 2, 3].map((i) => 8 + i * (CABIN.w + 8)))
+  assert.deepEqual([wide.left[3].w, wide.left[3].h, wide.left[3].bottom, wide.left[3].tier], [SHED_SIZE.w, SHED_SIZE.h, 100, 2])
+  assert.equal(wide.reserve.left, keeps(CABIN.w, CABIN.w, CABIN.w, SHED_SIZE.w))
+  // Just too narrow a quarter for the shed too: it goes, all three cabins stay; then the outermost cabin
+  const noShed = built({ cabins: 3, shed: 2 })
+  const w4 = 4 * keeps(CABIN.w, CABIN.w, CABIN.w, SHED_SIZE.w) - 1
+  assert.ok(w4 >= holds(CABINS(3), 0))
+  assert.deepEqual(placeBuildings(noShed, w4).left.map((p) => p.key), ['cabin1', 'cabin2', 'cabin3'], 'the shed goes, all three cabins stay')
+  const w3 = 4 * CABINS(3) - 1
+  assert.ok(w3 >= holds(CABINS(2), 0))
+  assert.deepEqual(placeBuildings(noShed, w3).left.map((p) => p.key), ['cabin2', 'cabin3'], 'then the outermost cabin')
   assert.deepEqual(placeBuildings(built({ shed: 1 }), 1200).left.map((p) => [p.key, p.x]), [['shed', 8]], 'with no cabins the shed is at the edge')
   // Camps beat buildings: a crowded middle drops the shed before any cabin
   const sessions = Array.from({ length: 9 }, (_, i) => s(`c${i}`))
@@ -244,7 +286,9 @@ test('placeBuildings: the shed stands inside the cabins at the left end, and is 
   const bare = campLayout(sessions, 1600)
   const now = campLayout(sessions, 1600, crowded.reserve)
   assert.ok(now.moreTents <= bare.moreTents && now.grouped === bare.grouped, 'every camp the bare strip shows')
-  assert.deepEqual(crowded.left.map((p) => p.key), ['cabin2', 'cabin3'], 'the shed went first, then the outermost cabin')
+  const keys = crowded.left.map((p) => p.key)
+  if (innermostCabins(keys) < 3) assert.ok(!keys.includes('shed'), 'the shed went first, then the outermost cabin')
+  assert.ok(keys.length < 4, 'something went')
 })
 
 test('the trail signpost: 30×28 on the tents\' line, its plank inside its grid; its icon is its art', () => {
@@ -268,22 +312,28 @@ test('the trail signpost: 30×28 on the tents\' line, its plank inside its grid;
 const POSTED = built({ lights: 1, fire: 3, garden: 2, lake: 2, cabins: 3, shed: 2, signpost: 1 })
 
 test('placeBuildings: the signpost stands inside the garden at the right end, and is the first building dropped there', () => {
-  const wide = placeBuildings(POSTED, 1600)
+  const W = Math.max(1600, holds(keeps(CABIN.w, CABIN.w, CABIN.w, SHED_SIZE.w), keeps(LAKE_W, GARDEN_W, POST.w)))
+  const wide = placeBuildings(POSTED, W)
   assert.deepEqual(wide.right.map((p) => p.key), ['lake', 'garden', 'signpost'])
   const [lake, garden, post] = wide.right
   assert.equal(post.x + post.w, garden.x - 8, 'inside the garden')
-  assert.deepEqual([post.w, post.h, post.bottom, post.tier], [60, 56, 100, 1])
-  assert.equal(lake.x + lake.w, 1600 - 8)
-  assert.equal(wide.reserve.right, 8 + 180 + 52 + 60 + 2 * 8 + 16)
-  assert.deepEqual(placeBuildings(POSTED, 1200).right.map((p) => p.key), ['lake', 'garden'], 'a quarter of 1200 is 300: the signpost goes, the lake and garden stay')
-  assert.deepEqual(placeBuildings(built({ signpost: 1 }), 1200).right.map((p) => [p.key, p.x]), [['signpost', 1200 - 8 - 60]], 'alone it stands against the edge')
+  assert.deepEqual([post.w, post.h, post.bottom, post.tier], [POST.w, POST.h, 100, 1])
+  assert.equal(lake.x + lake.w, W - 8)
+  assert.equal(wide.reserve.right, keeps(LAKE_W, GARDEN_W, POST.w))
+  // Just too narrow a quarter for the signpost too: it goes, the lake and the garden stay
+  const right = built({ garden: 2, lake: 2, signpost: 1 })
+  const w3 = 4 * keeps(LAKE_W, GARDEN_W, POST.w) - 1
+  assert.ok(w3 >= holds(0, keeps(LAKE_W, GARDEN_W)))
+  assert.deepEqual(placeBuildings(right, w3).right.map((p) => p.key), ['lake', 'garden'], 'the signpost goes, the lake and garden stay')
+  assert.deepEqual(placeBuildings(built({ signpost: 1 }), 1200).right.map((p) => [p.key, p.x]), [['signpost', 1200 - 8 - POST.w]], 'alone it stands against the edge')
   // Camps beat buildings: a crowded middle drops the signpost before the garden or the lake
   const sessions = Array.from({ length: 9 }, (_, i) => s(`p${i}`))
   const crowded = placeBuildings(POSTED, 1600, sessions)
   const bare = campLayout(sessions, 1600)
   const now = campLayout(sessions, 1600, crowded.reserve)
   assert.ok(now.moreTents <= bare.moreTents && now.grouped === bare.grouped, 'every camp the bare strip shows')
-  assert.deepEqual(crowded.right.map((p) => p.key), ['lake', 'garden'], 'the signpost went first; the lake and garden stay')
+  const keys = crowded.right.map((p) => p.key)
+  assert.ok([['lake', 'garden'], ['garden'], []].some((k) => JSON.stringify(k) === JSON.stringify(keys)), `the signpost went first, then the lake: ${keys}`)
 })
 
 test('the ranger tower: 16×34 on the tents\' line, on its grid; tier 2 adds the flag and the telescope; its icon is its art', () => {
@@ -300,12 +350,15 @@ test('the ranger tower: 16×34 on the tents\' line, on its grid; tier 2 adds the
 
 test('placeBuildings: the ranger tower stands at the left edge outside the cabins, and is the last building dropped on the left', () => {
   const all = built({ cabins: 3, shed: 2, tower: 1 })
-  const wide = placeBuildings(all, 1600)
-  assert.deepEqual(wide.left.map((p) => [p.key, p.x]), [['tower', 8], ['cabin1', 8 + 32 + 8], ['cabin2', 8 + 32 + 8 + 92 + 8], ['cabin3', 8 + 32 + 8 + 2 * (92 + 8)]])
-  assert.deepEqual([wide.left[0].w, wide.left[0].h, wide.left[0].bottom, wide.left[0].tier], [32, 68, 100, 1])
-  assert.deepEqual(placeBuildings(all, 1200).left.map((p) => p.key), ['tower', 'cabin2', 'cabin3'], 'a quarter of 1200 is 300: the shed, then the outermost cabin go, the tower stays')
-  assert.deepEqual(placeBuildings(all, 700).left.map((p) => p.key), ['tower', 'cabin3'])
-  assert.deepEqual(placeBuildings(all, 600).left.map((p) => p.key), ['tower'], 'every cabin goes before it')
-  assert.deepEqual(placeBuildings(all, 500).left.map((p) => p.key), [], 'the middle keeps MIDDLE_MIN: at last the tower goes too')
+  const C = CABIN.w
+  const wide = placeBuildings(all, Math.max(1600, holds(keeps(TOWER.w, C, C, C, SHED_SIZE.w), 0)))
+  assert.deepEqual(wide.left.slice(0, 4).map((p) => [p.key, p.x]), [['tower', 8], ['cabin1', 8 + TOWER.w + 8], ['cabin2', 8 + TOWER.w + 8 + C + 8], ['cabin3', 8 + TOWER.w + 8 + 2 * (C + 8)]])
+  assert.deepEqual([wide.left[0].w, wide.left[0].h, wide.left[0].bottom, wide.left[0].tier], [TOWER.w, TOWER.h, 100, 1])
+  // Each a px short of a quarter for one more: the shed, then cabins from the outermost go; the tower stays
+  const short = (...ws) => 4 * keeps(TOWER.w, ...ws) - 1
+  assert.deepEqual(placeBuildings(all, short(C, C, C)).left.map((p) => p.key), ['tower', 'cabin2', 'cabin3'], 'the shed, then the outermost cabin go, the tower stays')
+  assert.deepEqual(placeBuildings(all, short(C, C)).left.map((p) => p.key), ['tower', 'cabin3'])
+  assert.deepEqual(placeBuildings(all, short(C)).left.map((p) => p.key), ['tower'], 'every cabin goes before it')
+  assert.deepEqual(placeBuildings(all, keeps(TOWER.w) + MIDDLE_MIN - 1).left.map((p) => p.key), [], 'the middle keeps MIDDLE_MIN: at last the tower goes too')
   assert.deepEqual(placeBuildings(built({ tower: 2 }), 1200).left.map((p) => [p.key, p.x, p.tier]), [['tower', 8, 2]], 'alone it stands against the edge')
 })

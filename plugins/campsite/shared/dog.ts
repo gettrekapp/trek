@@ -2,6 +2,7 @@
 // next. It belongs to no session and does nothing but run about and get petted. Pure.
 import type { Rect } from './pixels.ts'
 import { sheetRects, sheetSize } from './spriteData.ts'
+import { FIRE_EXTENT } from './fireSize.ts'
 import { sheetScale } from './spriteScale.ts'
 
 export const DOG_POSES = ['run', 'sit', 'happy'] as const
@@ -26,8 +27,8 @@ export const DOG_SPEED = 130
 export const DOG_REST_MS: readonly [number, number] = [1500, 6000]
 /** How often a trip goes to the fire, when it is lit */
 const FIRE_ODDS = 0.25
-/** Beside the fire, clear of its stones */
-const FIRE_SIDE = 44
+/** Beside the fire, clear of its stones: its widest reach and 6 px (44 today) */
+const FIRE_SIDE = FIRE_EXTENT + 6
 
 export interface DogTrip {
   /** Where it runs to: its middle, in px from the strip's left edge */

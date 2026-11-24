@@ -80,7 +80,7 @@ export class FireActor implements Actor {
     if (this.placed) {
       const g = s.palette.glow
       const box = glowBox(s.layout.fireX)
-      this.glow.scale.set(g)
+      this.glow.setSize(box.w * g, box.h * g)
       this.glow.position.set(box.x + (box.w * (1 - g)) / 2, box.y + (box.h * (1 - g)) / 2)
     }
     const lit = s.sessions.length > 0

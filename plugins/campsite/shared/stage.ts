@@ -6,6 +6,7 @@ import { FRAMES, type Pose, type Rect } from './pixels.ts'
 import { HIKER_SCALE, HIKER_W, type CampHikerSpot } from './layout.ts'
 import type { Sign } from './pose.ts'
 import { META, sheetRects, sheetSize } from './spriteData.ts'
+import { FIRE_EXTENT } from './fireSize.ts'
 import { sheetScale } from './spriteScale.ts'
 import { PALETTES } from './world.ts'
 
@@ -265,8 +266,11 @@ export interface Box {
 /** The ground line: the ridge's and the pines' feet (the ground's sprite starts here) */
 export const GROUND_Y = STAGE_H - 14
 
-/** Where the fire's glow (140×100, its gradient) goes: its box hangs 40 px below the strip's bottom, as the CSS had it */
-export const glowBox = (fireX: number): { x: number; y: number; w: number; h: number } => ({ x: fireX - 70, y: STAGE_H + 40 - 100, w: 140, h: 100 })
+/** The glow's size: 32 px past the fire's widest reach either side (140 px today), 100 tall to its 140 wide */
+const GLOW_W = 2 * FIRE_EXTENT + 64
+const GLOW_H = Math.round((GLOW_W * 100) / 140)
+/** Where the fire's glow (its gradient; 140×100 today) goes: centred on the fire, its box hanging 40 px below the strip's bottom, as the CSS had it */
+export const glowBox = (fireX: number): { x: number; y: number; w: number; h: number } => ({ x: fireX - GLOW_W / 2, y: STAGE_H + 40 - GLOW_H, w: GLOW_W, h: GLOW_H })
 
 /**
  * A waiting hiker's sign at its sheet's scale, from the hiker's top-left: its board over the head

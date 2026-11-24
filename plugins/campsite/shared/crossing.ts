@@ -7,6 +7,8 @@
 // so the caller's dice decide. Strip px; the sprite is anchored at its bottom middle. Also which
 // `sighting` events a window shows (`admit`). Pure.
 import { animalDrawn, hasArt } from './animalPixels.ts'
+import { buildingScale } from './buildingPixels.ts'
+import { FIRE_EXTENT } from './fireSize.ts'
 import type { Placed } from './campEdges.ts'
 import { LOG_W, TENT_W, type CampLayout } from './layout.ts'
 import { GROUND_Y, STAGE_H } from './stage.ts'
@@ -22,13 +24,13 @@ export const PAUSE_MS = 3000
 export const STILL_MS = 10_000
 export const SWIM_MS = 20_000
 const FADE_MS = 1000
-/** The lake's dock (its first 48 px at tier 2) and its reeds (from 168 px): a swimmer's middle stays between, clear of both */
-const DOCK_END = 48
-const REEDS_START = 168
+/** The lake's dock (its first 24 cells at tier 2) and its reeds (from cell 84), in its art's cells: a swimmer's middle stays between, clear of both, at the lake's scale */
+const DOCK_END_CELLS = 24
+const REEDS_START_CELLS = 84
 /** A still walker keeps this far from the strip's ends */
 const EDGE = 8
-/** The fire ring's half width (its widest tier) */
-export const FIRE_HALF = 40
+/** The fire's half width: its widest reach (its widest ring tier, at its scale) and 2 px */
+export const FIRE_HALF = FIRE_EXTENT + 2
 
 /** A stretch of the strip, px (from ≤ to) */
 export interface Span {
@@ -136,8 +138,11 @@ export function crossing(id: string, dir: 'left' | 'right', width: number, lake:
   const base = { species: id, move: def.move, dir, w, h, still }
   if (def.move === 'swimmer') {
     if (!lake) return null
-    // Clear of the dock (the lake's inner end at tier 2) and the reeds (its outer end)
-    const x = Math.round(Math.min(lake.x + REEDS_START - w / 2, Math.max(lake.x + DOCK_END + w / 2, lake.x + lake.w * (0.35 + 0.35 * r))))
+    // Clear of the dock (the lake's inner end at tier 2) and the reeds (its outer end) where it fits, and always whole on the lake
+    // (one wider than the lake: its middle)
+    const s = buildingScale('lake')
+    const between = Math.min(lake.x + REEDS_START_CELLS * s - w / 2, Math.max(lake.x + DOCK_END_CELLS * s + w / 2, lake.x + lake.w * (0.35 + 0.35 * r)))
+    const x = Math.round(w >= lake.w ? lake.x + lake.w / 2 : Math.min(lake.x + lake.w - w / 2, Math.max(lake.x + w / 2, between)))
     return { ...base, ms: still ? STILL_MS : SWIM_MS, fromX: x, toX: x, y: SWIM_Y, pauseAt: null }
   }
   const y = def.move === 'walker' ? WALK_Y : FLY_TOP + h

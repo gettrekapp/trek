@@ -50,11 +50,15 @@ test('pineMap: a light pine in pineLight, a dark one in pineDark, a rust one in 
 })
 
 test('backdropPieces: the ridge and the ground tile [0, width) edge to edge; 16 pines; back to front; the stars, the moon and its bite in the sky', () => {
-  for (const width of [1, 15, 16, 599, 600, 601, 1000, 2400]) {
+  // Around a tile's drawn width (its sheet's at its scale; the ground's 16 px and the ridge's 600 at 1×) and past it
+  const tileW = (sheet) => sheetSize(sheet).w * (META.sheets[sheet].scale ?? 1)
+  const ground = tileW('scenery/ground')
+  const ridge = tileW('scenery/ridge')
+  for (const width of [1, ground - 1, ground, ridge - 1, ridge, ridge + 1, 1000, 2400]) {
     const b = backdropPieces(width, PALETTES.dusk)
     for (const sheet of ['scenery/ridge', 'scenery/ground']) {
       const tiles = b.filter((p) => p.sheet === sheet)
-      const w = sheetSize(sheet).w
+      const w = tileW(sheet)
       assert.equal(tiles[0].x, 0, `${width}: ${sheet} from 0`)
       tiles.forEach((t, i) => i > 0 && assert.equal(t.x, tiles[i - 1].x + w, `${width}: ${sheet} without gaps`))
       assert.ok(tiles.at(-1).x < width && tiles.at(-1).x + w >= width, `${width}: ${sheet} to the end, no tile past it`)

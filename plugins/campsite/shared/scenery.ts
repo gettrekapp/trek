@@ -1,10 +1,14 @@
 // The strip's scenery from its sprites (campsite pixel sprites, part 2): the recolour map a world's
 // palette makes of the scenery's key colours (sprites.json's `scenery.keys`), and where every piece of
 // the backdrop goes for a strip `width`, and the tents, the log and the fire. The client draws each as a
-// sprite at its sheet's scale (from its top-left: the positions are strip px). Pure.
+// sprite at its sheet's scale. sprites.json places each piece's art as it sits at 1× (its top-left);
+// at another scale it grows from a fixed point of that box (spriteScale.ts's placedBox): its bottom
+// middle for what stands on the ground or round the fire (pines, tents, the log, the hearth, flames,
+// embers), its middle for the stars and the moon, its bottom left for the ridge's and the ground's
+// tiles. Pure.
 import { tentColors } from './layout.ts'
 import { META } from './spriteMeta.gen.ts'
-import { sheetScale } from './spriteScale.ts'
+import { placedBox, type Anchor } from './spriteScale.ts'
 import type { Palette } from './world.ts'
 
 export interface Piece {
@@ -58,21 +62,21 @@ export function backdropPieces(width: number, p: Readonly<Palette>): Piece[] {
   const star =
     (alpha: number) =>
     ([left, top]: readonly [number, number]): void => {
-      if (alpha > 0) out.push({ sheet: s.star, x: Math.round((left * width) / 100), y: top, map, alpha, scale: sheetScale(s.star) })
+      if (alpha > 0) out.push(piece({ sheet: s.star, x: Math.round((left * width) / 100), y: top }, 0, map, 'centre', alpha))
     }
   s.stars.forEach(star(p.starAlpha))
   s.moreStars.forEach(star(p.moreStars))
   const moonLeft = Math.min(Math.round(width - 0.09 * width) - 12, width - MOON_CLEAR)
-  out.push({ sheet: s.moon.sheet, x: moonLeft + s.moon.x, y: s.moon.y, map, alpha: 1, scale: sheetScale(s.moon.sheet) })
-  if (p.bite > 0) out.push({ sheet: s.moon.bite, x: moonLeft + s.moon.x, y: s.moon.y, map, alpha: Math.min(1, p.bite), scale: sheetScale(s.moon.bite) })
-  /** A sheet repeated across the strip, a tile its drawn width apart */
-  const tiles = (piece: { sheet: string; x: number; y: number }): void => {
-    const scale = sheetScale(piece.sheet)
-    const tileW = META.sheets[piece.sheet].w * scale
-    for (let x = piece.x; x < width; x += tileW) out.push({ sheet: piece.sheet, x, y: piece.y, map, alpha: 1, scale })
+  out.push(piece(s.moon, moonLeft, map, 'centre'))
+  if (p.bite > 0) out.push(piece({ ...s.moon, sheet: s.moon.bite }, moonLeft, map, 'centre', Math.min(1, p.bite)))
+  /** A sheet repeated across the strip from its bottom left, a tile its drawn width apart */
+  const tiles = (at: { sheet: string; x: number; y: number }): void => {
+    const first = piece(at, 0, map, 'bottom-left')
+    const tileW = META.sheets[at.sheet].w * first.scale
+    for (let x = first.x; x < width; x += tileW) out.push({ ...first, x })
   }
   tiles(s.ridge)
-  for (const pine of s.pines) out.push({ sheet: pine.sheet, x: Math.round((pine.left * width) / 100) + pine.x, y: pine.y, map: pineMap(p, pine.tone, pine.rust), alpha: 1, scale: sheetScale(pine.sheet) })
+  for (const pine of s.pines) out.push(piece(pine, Math.round((pine.left * width) / 100), pineMap(p, pine.tone, pine.rust)))
   tiles(s.ground)
   return out
 }
@@ -81,7 +85,12 @@ export function backdropPieces(width: number, p: Readonly<Palette>): Piece[] {
 export const inSky = (piece: Pick<Piece, 'sheet'>): boolean => piece.sheet === META.scenery.star || piece.sheet === META.scenery.moon.sheet || piece.sheet === META.scenery.moon.bite
 
 const NO_MAP: Readonly<Record<string, string>> = Object.freeze({})
-const at = (piece: { sheet: string; x: number; y: number }, x: number, map = NO_MAP): Piece => ({ sheet: piece.sheet, x: x + piece.x, y: piece.y, map, alpha: 1, scale: sheetScale(piece.sheet) })
+/** A placed piece `dx` px along (from its anchor: the fire's middle, a tent's), at its scale, grown from `anchor` */
+function piece(placed: { sheet: string; x: number; y: number }, dx: number, map: Readonly<Record<string, string>> = NO_MAP, anchor: Anchor = 'bottom-centre', alpha = 1): Piece {
+  const b = placedBox(placed, anchor)
+  return { sheet: placed.sheet, x: dx + b.x, y: b.y, map, alpha, scale: b.scale }
+}
+const at = (placed: { sheet: string; x: number; y: number }, x: number, map = NO_MAP): Piece => piece(placed, x, map)
 
 /** A worktree's tent at x (its middle), its two faces in the worktree's colours */
 export function tentPiece(x: number, worktreeId: string): Piece {

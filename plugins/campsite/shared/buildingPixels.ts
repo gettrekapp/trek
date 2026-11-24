@@ -12,7 +12,7 @@
 import type { BuildingId } from './catalog.ts'
 import type { Rect } from './pixels.ts'
 import { META, sheetRects, sheetSize } from './spriteData.ts'
-import { sheetScale } from './spriteScale.ts'
+import { placedBox, sheetScale } from './spriteScale.ts'
 import { STAGE_H, type Box } from './stage.ts'
 
 /** The buildings placed at the strip's ends */
@@ -56,12 +56,12 @@ export const SIGNPOST_PLANK = { x: 1, y: 3, w: 26, h: 10 } as const
 /** A placed building's art for a tier (past its last tier, its last; below 1, its first) */
 export const buildingArt = (id: PlacedId, tier: number): Art => art(tierSheet(META.buildings, id, tier))
 
-/** The fire ring's extra stones (strip px) around the hearth at fireX: none at tier 1, a ring at 2, a wider one at 3; its sheet at its scale from the ring's top-left */
+/** The fire ring's extra stones (strip px) around the hearth at fireX: none at tier 1, a ring at 2, a wider one at 3; its sheet at its scale, grown from its bottom middle */
 export function fireRing(fireX: number, tier: number): Box[] {
   const ring = META.scenery.fire.rings[String(Math.min(3, tier))]
   if (!ring || tier < 2) return []
-  const s = sheetScale(ring.sheet)
-  return sheetRects(ring.sheet).map((r) => ({ ...r, x: fireX + ring.x + r.x * s, y: ring.y + r.y * s, w: r.w * s, h: r.h * s }))
+  const b = placedBox(ring)
+  return sheetRects(ring.sheet).map((r) => ({ ...r, x: fireX + b.x + r.x * b.scale, y: b.y + r.y * b.scale, w: r.w * b.scale, h: r.h * b.scale }))
 }
 
 /** Where the lights hang (strip px): anchors on LIGHTS_Y, sagging LIGHTS_SAG between them, every ~LIGHTS_SWAG px */

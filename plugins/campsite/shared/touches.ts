@@ -6,7 +6,8 @@
 import type { Edges } from './campEdges.ts'
 import { HIKER_W, LOG_W, TENT_W, type CampLayout } from './layout.ts'
 import { META } from './spriteMeta.gen.ts'
-import { sheetScale } from './spriteScale.ts'
+import { FIRE_EXTENT } from './fireSize.ts'
+import { placedBox } from './spriteScale.ts'
 import { GROUND_Y } from './stage.ts'
 import type { World } from './world.ts'
 
@@ -15,8 +16,8 @@ export const FLOWER_EVERY = 13
 const FLOWER_MAX = 40
 /** Kept clear around a camp, a hiker or the fire (px either side) */
 const FLOWER_CLEAR = 4
-/** The fire and the "+n waiting" button over it */
-const FIRE_CLEAR = 34
+/** The fire and the "+n waiting" button over it: the fire's widest reach less 4 px (34 today; a flower may stand by the widest ring's outer stones, as always) */
+const FIRE_CLEAR = FIRE_EXTENT - 4
 
 /** A flower's sprite: its sheet, its box's top-left (strip px), drawn mirrored or not, its bloom's colour */
 export interface Flower {
@@ -45,12 +46,13 @@ export function flowers(layout: CampLayout, edges: Pick<Edges, 'reserve'>): Flow
     const fx = Math.round(x + ((i * 7) % 5))
     const tall = i % f.tallEvery === 0
     const sheet = tall ? f.tall : f.short
-    const scale = sheetScale(sheet)
-    const w = META.sheets[sheet].w * scale
-    if (fx + w > right || taken.some(([a, b]) => fx + w > a - FLOWER_CLEAR && fx < b + FLOWER_CLEAR)) continue
+    // Its box at its scale, its bottom on the ground where the 1× art's is
+    const box = placedBox({ sheet, x: 0, y: tall ? f.y.tall : f.y.short }, 'bottom-left')
     const mirrored = i % 2 === 1
     // Mirrored, its stem (column 0) is its last column: the box moves left so the stem stays at fx
-    out.push({ sheet, x: mirrored ? fx - w + scale : fx, y: tall ? f.y.tall : f.y.short, mirrored, scale, map: { [f.bloomKey]: f.blooms[i % f.blooms.length] } })
+    const bx = mirrored ? fx - box.w + box.scale : fx
+    if (bx < left || bx + box.w > right || taken.some(([a, b]) => bx + box.w > a - FLOWER_CLEAR && bx < b + FLOWER_CLEAR)) continue
+    out.push({ sheet, x: bx, y: box.y, mirrored, scale: box.scale, map: { [f.bloomKey]: f.blooms[i % f.blooms.length] } })
   }
   return out
 }

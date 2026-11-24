@@ -7,13 +7,14 @@
 // climb and the sparks that rise from the fire; and the cairn of summits at the trailhead, on a
 // shelf of the peak's left flank before the first ledge's flags. The peak is a sprite in one of five
 // widths (trails/mountain-*, sprites.json's scenery.mountains, each with its ledges and cairn spot):
-// the widest that fits the middle; it is never dropped. Each sheet draws at its scale (sprites.json):
-// a mountain's ledges and cairn spot are in its art at 1× and scale with it about its top-left. The
+// the widest that fits the middle (its `room` grown by what its scale adds to its width); it is never
+// dropped. Each sheet draws at its scale (sprites.json): a mountain grows from the bottom middle of
+// its 1× box (on the ground line, centred on the fire), its ledges and cairn spot with it. The
 // header's controls leave the peak's flags and the cairn clear (peakClear). Pure.
 import { tentColors } from './layout.ts'
 import type { Rect } from './pixels.ts'
 import { META, sheetRects, sheetSize } from './spriteData.ts'
-import { sheetScale } from './spriteScale.ts'
+import { placedBox, sheetScale } from './spriteScale.ts'
 import { FEET_Y, type Box } from './stage.ts'
 import { SUMMIT } from './trails.ts'
 
@@ -67,18 +68,24 @@ export const CAIRN_SCALE = sheetScale('trails/cairn-1')
 export const CAIRN = drawnOf('trails/cairn-1')
 const CAIRN_MAX = Object.keys(META.sheets).filter((n) => n.startsWith('trails/cairn-')).length
 
+/** The middle's room a mountain width needs: its `room`, plus what its scale adds to its 1× width */
+export const mountainRoom = (v: { sheet: string; room: number }): number => v.room + META.sheets[v.sheet].w * (sheetScale(v.sheet) - 1)
+
 /** The widest of the mountain's widths that fits the middle's `room` (the narrowest when none does), behind the fire at `fireX` */
 export function mountain(fireX: number, room: number): Mountain {
-  const variants = [...META.scenery.mountains].sort((a, b) => b.room - a.room)
-  const v = variants.find((m) => m.room <= room) ?? variants[variants.length - 1]
-  // A spot in the art (sprites.json's px at 1×, from the fire) at the sheet's scale about its top-left
-  const s = sheetScale(v.sheet)
-  const sx = (x: number): number => fireX + v.x + (x - v.x) * s
-  const sy = (y: number): number => v.y + (y - v.y) * s
+  const variants = [...META.scenery.mountains].sort((a, b) => mountainRoom(b) - mountainRoom(a))
+  const v = variants.find((m) => mountainRoom(m) <= room) ?? variants[variants.length - 1]
+  // A spot in the art (sprites.json's px at 1×, from the fire) moved with the art as it grows from its 1× box's bottom middle
+  const box = placedBox(v)
+  const s = box.scale
+  const ax = v.x + META.sheets[v.sheet].w / 2
+  const ay = v.y + META.sheets[v.sheet].h
+  const sx = (x: number): number => fireX + ax + (x - ax) * s
+  const sy = (y: number): number => ay + (y - ay) * s
   return {
     sheet: v.sheet,
-    x: fireX + v.x,
-    y: v.y,
+    x: fireX + box.x,
+    y: box.y,
     scale: s,
     ledges: v.ledges.map((l) => ({ ...l, x: sx(l.x), y: sy(l.y), w: l.w * s })),
     cairn: { x: sx(v.cairn.x), y: sy(v.cairn.y) }

@@ -278,11 +278,11 @@
   /* width: TENT_W, inline (Tent.tsx) */
   z-index: 1;
 }
-/* Across the tent's peak: 60–76 px above the strip's bottom, clear of a 3× hiker's hat in front (58 px) and of the header (from 82 px) */
+/* Across the tent's peak, 2 px above the hat of a hiker in front (its bottom: HIKER_STRIP_H above the tent's, inline from Tent.tsx;
+   with 3× hikers 60–76 px above the strip's bottom, clear of the header from 82 px) */
 .cs-tent-sign {
   position: absolute;
   left: 50%;
-  bottom: 48px;
   transform: translateX(-50%);
   max-width: 94px;
   overflow: hidden;
@@ -1018,7 +1018,8 @@
   display: block;
   overflow: hidden;
   color: #2a1c10;
-  font: 700 9px/20px ui-monospace, 'SF Mono', Menlo, monospace;
+  /* line-height: the plank's height at the signpost's scale, inline (PixiStrip) */
+  font: 700 9px ui-monospace, 'SF Mono', Menlo, monospace;
   text-align: center;
   white-space: nowrap;
   pointer-events: none;

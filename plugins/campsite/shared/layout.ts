@@ -9,6 +9,7 @@ import type { PluginSession } from '../../../src/shared/plugins/client.ts'
 import { fnv1a } from './hiker.ts'
 import { isWaiting, type Sign } from './pose.ts'
 import { META } from './spriteMeta.gen.ts'
+import { FIRE_EXTENT, HEARTH_HALF } from './fireSize.ts'
 import { sheetScale } from './spriteScale.ts'
 
 /** A hiker at camp: the hiker sheets' scale (sprites.json; every hikers/* sheet shares it, they're composed into one sprite) */
@@ -16,13 +17,15 @@ export const HIKER_SCALE = sheetScale('hikers/body/stand')
 /** A hiker's size at camp (px): its 12×16 grid at HIKER_SCALE */
 export const HIKER_W = META.sheets['hikers/body/stand'].w * HIKER_SCALE
 export const HIKER_STRIP_H = META.sheets['hikers/body/stand'].h * HIKER_SCALE
-const SLOT = 40
+/** A hiker's pitch: its width and a 4 px gap */
+const SLOT = HIKER_W + 4
 /** The tent's and the log's widths at camp (px): their sheets at their scales */
 export const TENT_W = META.sheets[META.scenery.tent.sheet].w * sheetScale(META.scenery.tent.sheet)
 export const LOG_W = META.sheets[META.scenery.log.sheet].w * sheetScale(META.scenery.log.sheet)
 const GAP = 16
 const PAD = 24
-const FIRE_CLEAR = 28
+/** From the fire's middle to the first waiting hiker's slot: the hearth's reach and 5 px (28 at 1×) */
+const FIRE_CLEAR = HEARTH_HALF + 5
 export const MAX_SPREAD = 12
 /** Strip px kept at each end (the camp's buildings, campEdges.ts); the fire and the camps go between */
 export interface Reserve {
@@ -104,7 +107,8 @@ function attempt(sessions: readonly PluginSession[], groups: Group[], global: Gr
     const side = i % 2 === 0 ? 1 : -1
     hikers.push({ terminalId: s.terminalId, x: fireX + side * (FIRE_CLEAR + SLOT / 2 + Math.floor(i / 2) * SLOT), place: 'fire' })
   })
-  const fireHalf = FIRE_CLEAR + Math.ceil(waiting.length / 2) * SLOT
+  // The camps keep clear of the waiting hikers, and their edges 6 px clear of the fire's widest ring (as today's 28 + GAP does)
+  const fireHalf = Math.max(FIRE_CLEAR + Math.ceil(waiting.length / 2) * SLOT, FIRE_EXTENT + 6 - GAP)
   let right = fireX + fireHalf + GAP
   let left = fireX - fireHalf - GAP
   const fitsRight = (w: number): boolean => right + w <= hi - PAD
