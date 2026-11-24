@@ -8,14 +8,33 @@ Pixelorama, Photoshop with nearest-neighbour). The app draws everything from the
 ## The rules
 
 - **1 image pixel = 1 art cell.** The app scales up with nearest-neighbour; `sprites.json`'s
-  `sheets.<name>.scale` says by how much on the strip (hikers, the dog, animals and the waiting signs
-  3×; buildings, the noticeboard and the heart 2×; the fire rings, the bulb, trails and scenery 1×).
-  Hikers also draw elsewhere at other sizes: 1× on tabs and in the collapsed campsite's row, 2× on a
-  terminal's button row and on cards (the camper card, the popover's crew rows), 3× in a crew
-  member's view. The popover's building icons are scaled whole to fit its 40×24 slot, whatever
-  their `scale`. `scale` is informational: the draw scales are constants in the code
-  (`BUILDING_SCALE`, `DOG_SCALE`, `ANIMAL_SCALE`, `HEART_SCALE`, the hikers' and signs' 3×), so
-  editing it changes nothing on screen; a test checks each sheet's `scale` matches its constant.
+  `sheets.<name>.scale` sets how big the sheet draws on the strip: each cell becomes `scale` × `scale`
+  strip px (today the hikers, animals and the waiting signs 3×; buildings, the noticeboard and the
+  heart 2×; the dog, the fire rings, the bulb, trails and scenery 1×). Change it, regenerate
+  and reload, and the sprite draws bigger or smaller, its click target with it (the dog's, a hiker's,
+  an animal's, a building's, the board's, a flag's and the cairn's buttons follow the drawn size).
+  Left out, it's 1. It must be a number above 0, else `npm run campsite:sprites` refuses it.
+  Whole numbers are best: nearest-neighbour stretches pixels unevenly at a non-integer scale (at 1.5
+  some cells come out 1 px and some 2 px).
+- **Sheets drawn as one share a scale** (`npm run campsite:sprites` refuses them otherwise, naming the
+  two that differ): every `dog/*` sheet; every `hikers/*` sheet (they're composed into one hiker);
+  every `trails/cairn-*` size; each building's tiers (`buildings.<id>` in `sprites.json`); and the
+  noticeboard's two (`buildings/board`, `buildings/board-unread`). Everything else scales on its own:
+  each animal, each sign, each flag, each pine, each flame.
+- **What `scale` moves along with the size:** a hiker's width (`HIKER_W`) spaces the hikers and keeps
+  flowers and the noticeboard clear of them; a building's drawn size is its footprint at the strip's
+  ends; an animal's drawn size is its crossing's box; the tent's and the log's drawn widths are
+  `TENT_W` and `LOG_W` (their `scenery.tent` / `scenery.log` `x` must still be minus half of it, a
+  test checks); a sign sits centred over its hiker, a hiker cell above the head. Placements in
+  `sprites.json` (`scenery.*` `x`/`y`, the fire ring's spot) are strip px of the piece's top-left and
+  don't scale; a mountain's ledges and cairn spot are spots in its art and scale with it about its
+  top-left.
+- **Not the strip:** hikers also draw elsewhere at their own sizes, whatever `scale`: 1× on tabs and
+  in the collapsed campsite's row, 2× on a terminal's button row and on cards (the camper card, the
+  popover's crew rows), 3× in a crew member's view. The popover's building icons are scaled whole to
+  fit its 40×24 slot. `scenery.mountains[].scale` is something else: a note of each width's size
+  against the widest, which the code doesn't read (the sheet's own `sheets.<name>.scale` is what
+  draws it).
 - **Every sheet is listed in `sprites.json`'s `sheets`, with one frame's size:** `w` and `h` (px).
   If you resize a PNG, change its `w`/`h` there too; a PNG whose size isn't `w × frames` by `h` is
   refused.
@@ -36,8 +55,8 @@ Pixelorama, Photoshop with nearest-neighbour). The app draws everything from the
   the test scene below).
 - **Tests guard the structure** the app relies on (`scripts/campsiteSprites.test.mjs`): every hiker
   sheet 12×16, a body sheet per pose with the pose's frames, every hat and kit piece, two frames per
-  animal, the mountain's ledges inside its sheet, distinct key colours, each `scale` matching the
-  code's, a building's tiers the same size. Run `npm test` after a big
+  animal, the mountain's ledges inside its sheet, distinct key colours, every `scale` above 0 and
+  shared where it must be, each sprite drawn at its sheet's `scale`, a building's tiers the same size. Run `npm test` after a big
   edit.
 
 ## Key colours (recoloured by the app)
@@ -100,13 +119,15 @@ strip pixels (the strip is 112 tall). `scenery/ridge.png` and `scenery/ground.pn
 (keep the ridge's left and right edges matching).
 
 - **The mountain** comes in five fixed widths, `trails/mountain-{xs,s,m,ml,l}.png` (120, 180, 280,
-  328 and 400 px); it is never scaled. The app draws the widest whose `scenery.mountains[].room` fits
+  328 and 400 px at their `scale` of 1); it is never scaled to fit (its sheet's `scale` is honoured
+  like any other, its ledges and cairn spot with it). The app draws the widest whose `scenery.mountains[].room` fits
   the room the strip's middle leaves (the narrowest when none does). Each width carries its ledges
   (where flags stand, one per stage) and cairn spot in `scenery.mountains`: move a ledge in the
   art, move it there too.
-- **The tent and the log**: resizing `scenery/tent.png` or `scenery/log.png` means changing `TENT_W`
-  or `LOG_W` in `plugins/campsite/shared/layout.ts` and the tent's or log's `x` offset in
-  `scenery.tent` / `scenery.log` (half its width, negative) too; a test fails until they match.
+- **The tent and the log**: `TENT_W` and `LOG_W` (`plugins/campsite/shared/layout.ts`) follow
+  `scenery/tent.png`'s and `scenery/log.png`'s width at their `scale`. Resizing either (or changing its
+  `scale`) means changing the tent's or log's `x` offset in `scenery.tent` / `scenery.log` (half its
+  drawn width, negative) too; a test fails until they match.
 - **Buildings**: every tier of a building (`buildings.<id>`) keeps tier 1's size: the camp lays the
   buildings out by tier 1's size, so a larger tier would overlap its neighbours. A test checks it.
 - **The fire ring**: tiers 2 and 3 of the fire upgrade are `buildings/fire-ring-2.png` and
