@@ -21,14 +21,26 @@ Pixelorama, Photoshop with nearest-neighbour). The app draws everything from the
   every `trails/cairn-*` size; each building's tiers (`buildings.<id>` in `sprites.json`); and the
   noticeboard's two (`buildings/board`, `buildings/board-unread`). Everything else scales on its own:
   each animal, each sign, each flag, each pine, each flame.
-- **What `scale` moves along with the size:** a hiker's width (`HIKER_W`) spaces the hikers and keeps
-  flowers and the noticeboard clear of them; a building's drawn size is its footprint at the strip's
-  ends; an animal's drawn size is its crossing's box; the tent's and the log's drawn widths are
-  `TENT_W` and `LOG_W` (their `scenery.tent` / `scenery.log` `x` must still be minus half of it, a
-  test checks); a sign sits centred over its hiker, a hiker cell above the head. Placements in
-  `sprites.json` (`scenery.*` `x`/`y`, the fire ring's spot) are strip px of the piece's top-left and
-  don't scale; a mountain's ledges and cairn spot are spots in its art and scale with it about its
-  top-left.
+- **What `scale` moves along with the size:** a hiker's width (`HIKER_W`) sets the hikers' pitch
+  (`HIKER_W` + 4) and keeps flowers and the noticeboard clear of them, and a tent's sign sits just over
+  a hiker's hat; a building's drawn size is its footprint at the strip's ends (the lake's dock and
+  reeds, which a swimmer keeps clear of, scale with it, and a swimmer always stays on the lake); an
+  animal's drawn size is its crossing's box; the tent's and the log's drawn widths are `TENT_W` and
+  `LOG_W`; a sign sits centred over its hiker, a hiker cell above the head; the fire's reach (the
+  hearth's and the widest ring's drawn half width) sets what keeps clear of it: the waiting hikers
+  (the hearth's reach + 5 px), the camps, the board, a still animal, the flowers, the dog's spot
+  beside it and the glow's size.
+- **Placements grow from a fixed point.** `sprites.json`'s placements (`scenery.*` `x`/`y`, the fire's
+  pieces and rings, the mountains) give the art's top-left as it sits at 1×. At another scale a piece
+  grows from a point of that 1× box: its bottom middle for what stands on the ground or round the
+  fire (pines, tents, the log, the hearth, flames, embers, the fire rings, flowers, the mountain), its
+  middle for the stars and the moon, its bottom left for the ridge's and the ground's tiles. So a
+  bigger tent still stands on the ground, centred where it was, and you don't edit its `x`/`y`. A
+  mountain's ledges and cairn spot are spots in its 1× art and move with it.
+- **The strip is 112 px tall.** Art that grows taller than the space above its feet runs off the
+  strip's top (a 34-cell tower at 3×, a 94-px mountain at 2×). Hikers above 3× reach higher too: a
+  waiting hiker's sign then reaches into the header's band (the top 30 px), and a tent's sign above the
+  header's line; nothing moves them out of the way.
 - **Not the strip:** hikers also draw elsewhere at their own sizes, whatever `scale`: 1× on tabs and
   in the collapsed campsite's row, 2× on a terminal's button row and on cards (the camper card, the
   popover's crew rows), 3× in a crew member's view. The popover's building icons are scaled whole to
@@ -120,18 +132,22 @@ strip pixels (the strip is 112 tall). `scenery/ridge.png` and `scenery/ground.pn
 
 - **The mountain** comes in five fixed widths, `trails/mountain-{xs,s,m,ml,l}.png` (120, 180, 280,
   328 and 400 px at their `scale` of 1); it is never scaled to fit (its sheet's `scale` is honoured
-  like any other, its ledges and cairn spot with it). The app draws the widest whose `scenery.mountains[].room` fits
-  the room the strip's middle leaves (the narrowest when none does). Each width carries its ledges
+  like any other, growing from its bottom middle, its ledges and cairn spot with it). The app draws
+  the widest whose room fits the room the strip's middle leaves (the narrowest when none does): its
+  `scenery.mountains[].room`, plus what its scale adds to its width (`room` + `w` × (`scale` − 1)). Each width carries its ledges
   (where flags stand, one per stage) and cairn spot in `scenery.mountains`: move a ledge in the
   art, move it there too.
 - **The tent and the log**: `TENT_W` and `LOG_W` (`plugins/campsite/shared/layout.ts`) follow
-  `scenery/tent.png`'s and `scenery/log.png`'s width at their `scale`. Resizing either (or changing its
-  `scale`) means changing the tent's or log's `x` offset in `scenery.tent` / `scenery.log` (half its
-  drawn width, negative) too; a test fails until they match.
+  `scenery/tent.png`'s and `scenery/log.png`'s width at their `scale`. Resizing either PNG means
+  changing the tent's or log's `x` offset in `scenery.tent` / `scenery.log` (half its 1× width,
+  negative) too; a test fails until they match. Changing its `scale` needs no edit: it grows from its
+  bottom middle.
 - **Buildings**: every tier of a building (`buildings.<id>`) keeps tier 1's size: the camp lays the
   buildings out by tier 1's size, so a larger tier would overlap its neighbours. A test checks it.
 - **The fire ring**: tiers 2 and 3 of the fire upgrade are `buildings/fire-ring-2.png` and
-  `buildings/fire-ring-3.png`, placed by `scenery.fire.rings`; tier 1 has no ring.
+  `buildings/fire-ring-3.png`, placed by `scenery.fire.rings` (centred on the fire: `x` minus half its
+  1× width) and grown from their bottom middle; tier 1 has no ring. The widest ring's drawn half width
+  (or the hearth's, if wider) is the fire's reach: what the camp keeps clear of.
 - **Spring's flowers**: `scenery/flower.png` and `scenery/flower-tall.png` (every
   `scenery.flowers.tallEvery`-th flower is tall), the stem in column 0. Flowers alternate: the odd
   ones are drawn mirrored (one pixel left, blooming the other way), so draw the flower leaning right.
