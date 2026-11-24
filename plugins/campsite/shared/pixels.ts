@@ -2,19 +2,15 @@
 // them as SVG; two-frame poses alternate by CSS. A crew member's gear (the look's `kit`, campsite
 // part 3b) shows on it: a bigger pack by tier, boots by tier, a tier hat in place of the look's, and
 // a tool strapped to the pack. Pure.
+import { shade, type Rect } from './cells.ts'
 import type { Gear, Look } from './hiker.ts'
+
+export type { Rect } from './cells.ts'
+export { shade } from './cells.ts'
 
 export const POSES = ['stand', 'walk', 'wave', 'cheer', 'sit', 'sleep', 'map', 'chop', 'tent', 'fire', 'binoculars', 'radio', 'think'] as const
 export type Pose = (typeof POSES)[number]
 export const FRAMES: Readonly<Record<Pose, 1 | 2>> = { stand: 1, walk: 2, wave: 2, cheer: 1, sit: 1, sleep: 2, map: 1, chop: 2, tent: 2, fire: 2, binoculars: 1, radio: 2, think: 1 }
-
-export interface Rect {
-  x: number
-  y: number
-  w: number
-  h: number
-  fill: string
-}
 
 const BOOT = '#6b4528'
 const EYE = '#111111'
@@ -55,10 +51,6 @@ const ALPINE_BRIM = '#2e4430'
 const FEATHER = '#e6e1d3'
 const GOLD = '#e0b84a'
 
-/** A hex color with each channel × 0.76: sleeves and hems, so arms do not merge into the torso */
-export function shade(hex: string): string {
-  return '#' + [1, 3, 5].map((i) => Math.round(parseInt(hex.slice(i, i + 2), 16) * 0.76).toString(16).padStart(2, '0')).join('')
-}
 
 /** Rows the upper body drops: sitting is clearly lower than standing; chores at the ground crouch */
 const DROP: Partial<Record<Pose, number>> = { sit: 2, tent: 1, fire: 1, think: 2 }

@@ -2,7 +2,8 @@
 // holds (scripts/campsite-sprites.mjs decodes plugins/campsite/sprites/ into it), a sheet's frames as
 // cells, and cells as rects. Pure.
 import type { Gear, Look } from './hiker.ts'
-import { shade, type Pose, type Rect } from './pixels.ts'
+import { shade, type Rect } from './cells.ts'
+import type { Pose } from './pixels.ts'
 import type { Palette, Phase } from './world.ts'
 
 /** One sheet: frames of w×h side by side; `cells` row by row across the whole strip, one character a cell ('.' empty, else an index into `palette`) */
