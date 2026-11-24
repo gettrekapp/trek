@@ -1,35 +1,59 @@
 // scripts/campsite-render-diff.mjs — compares two campsite render folders (npm run campsite:render --
 // <dir> --freeze) shot by shot: how many pixels changed and where. With --out <dir> it writes, per
 // changed shot, <name>-diff.png (the after shot dimmed, changed pixels magenta) and <name>-pair.png
-// (before above after). Exit 1 when a shot is missing on either side or the sizes differ.
-// Usage: node scripts/campsite-render-diff.mjs <before> <after> [--out <dir>] [--only=<prefix>]
+// (before above after). --only <prefix> compares only the shots whose names start with it. Prints
+// "<n> shots, <k> changed" (a shot missing on either side or of another size counts as changed);
+// exits 0 when none changed, 1 when any did, and 2 on bad arguments.
+// Usage: node scripts/campsite-render-diff.mjs <before> <after> [--out <dir>] [--only <prefix>]
+//        (--out=<dir> and --only=<prefix> work too)
 import { existsSync, mkdirSync, readdirSync } from 'node:fs'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { readPng, writePng } from './campsite-sprites/png.mjs'
 
-const args = process.argv.slice(2)
-const [before, after] = args.filter((a) => !a.startsWith('--') && args[args.indexOf(a) - 1] !== '--out')
-const outAt = args.indexOf('--out')
-const out = outAt >= 0 ? args[outAt + 1] : null
-const only = args.find((a) => a.startsWith('--only='))?.slice(7) ?? ''
-if (!before || !after) {
-  console.error('usage: node scripts/campsite-render-diff.mjs <before> <after> [--out <dir>] [--only=<prefix>]')
+const USAGE = 'usage: node scripts/campsite-render-diff.mjs <before> <after> [--out <dir>] [--only <prefix>]'
+function fail(message) {
+  console.error(`${message}\n${USAGE}`)
   process.exit(2)
 }
+
+/** { before, after, out, only } from the command line, in one pass */
+function parse(argv) {
+  const dirs = []
+  const opts = { out: null, only: '' }
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i]
+    if (!arg.startsWith('--')) {
+      dirs.push(arg)
+      continue
+    }
+    const eq = arg.indexOf('=')
+    const name = eq < 0 ? arg.slice(2) : arg.slice(2, eq)
+    if (name !== 'out' && name !== 'only') fail(`unknown option ${arg}`)
+    const value = eq < 0 ? argv[++i] : arg.slice(eq + 1)
+    if (value === undefined || value === '' || (eq < 0 && value.startsWith('--'))) fail(`--${name} needs a value`)
+    opts[name] = value
+  }
+  if (dirs.length !== 2) fail(dirs.length < 2 ? 'need a before and an after folder' : `too many folders: ${dirs.join(' ')}`)
+  const [before, after] = dirs
+  if (resolve(before) === resolve(after)) fail(`before and after are the same folder (${before})`)
+  for (const d of dirs) if (!existsSync(d)) fail(`no such folder: ${d}`)
+  return { before, after, ...opts }
+}
+
+const { before, after, out, only } = parse(process.argv.slice(2))
 const shots = [...new Set([...readdirSync(before), ...readdirSync(after)])].filter((f) => f.endsWith('.png') && f.startsWith(only)).sort()
-let bad = false
 let changedShots = 0
 for (const f of shots) {
   if (!existsSync(join(before, f)) || !existsSync(join(after, f))) {
     console.log(`${f}: missing ${existsSync(join(before, f)) ? 'after' : 'before'}`)
-    bad = true
+    changedShots++
     continue
   }
   const a = readPng(join(before, f))
   const b = readPng(join(after, f))
   if (a.width !== b.width || a.height !== b.height) {
     console.log(`${f}: size ${a.width}×${a.height} → ${b.width}×${b.height}`)
-    bad = true
+    changedShots++
     continue
   }
   let n = 0
@@ -62,4 +86,4 @@ for (const f of shots) {
   writePng(join(out, `${name}-pair.png`), a.width, a.height * 2, pair)
 }
 console.log(`${shots.length} shots, ${changedShots} changed`)
-process.exit(bad ? 1 : 0)
+process.exit(changedShots > 0 ? 1 : 0)
