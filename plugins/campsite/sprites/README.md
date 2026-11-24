@@ -1,8 +1,8 @@
 # Campsite sprites
 
 Every piece of the campsite's art, as PNGs you can edit in any pixel editor (Aseprite, Piskel,
-Pixelorama, Photoshop with nearest-neighbour). Status: part 1 exported these from the code; until
-part 2 lands the app still draws from code, so edits here don't show yet.
+Pixelorama, Photoshop with nearest-neighbour). The app draws everything from these: edit a PNG (or
+`sprites.json`), run `npm run campsite:sprites` and reload the app, and the change shows.
 
 ## The rules
 
@@ -25,9 +25,14 @@ part 2 lands the app still draws from code, so edits here don't show yet.
 - **Pixels are fully opaque or fully clear.** Partial alpha is refused.
 - **At most 62 colours per sheet.**
 - **After editing, regenerate:** `npm run campsite:sprites` (or `npm run campsite:sprites -- --watch`
-  while you work). That writes `plugins/campsite/shared/sprites.gen.ts`; a test fails if you forget.
-- Don't run `npm run campsite:sprites:export` again: it rewrites this folder from the code (it
-  refuses unless given `--force`).
+  while you work), then reload the app. That writes `plugins/campsite/shared/sprites.gen.ts` (the
+  sheets) and `plugins/campsite/shared/spriteMeta.gen.ts` (`sprites.json` alone, which the server
+  reads without loading the sheets); `npm run campsite:sprites -- --check` and a test fail if you
+  forget.
+- **Tests guard the structure** the app relies on (`scripts/campsiteSprites.test.mjs`): every hiker
+  sheet 12×16, a body sheet per pose with the pose's frames, every hat and kit piece, two frames per
+  animal, the mountain's ledges inside its sheet, distinct key colours. Run `npm test` after a big
+  edit.
 
 ## Key colours (recoloured by the app)
 
@@ -37,20 +42,24 @@ Some colours are slots the app swaps; paint with exactly the key colour to keep 
 |---|---|---|
 | Hikers | `hiker.keys`: jacket, sleeve, skin, hair, hatColor, pack, packShade, pants, boot, lace, cap | the session's look: provider jacket (sleeve = jacket × 0.76), picked skin/hair/hat/pack/pants, gear tiers' pack and boots, a tier-3 boot's lace (else the boot colour), the sleeper's cap |
 | Tents and flags | `tent.keys` (two faces) | the worktree's pair from `tent.colors` |
-| Scenery (`scenery/*` and `trails/mountain-*` only) | the dusk colours in `palettes.dusk` (ridge, peak, ledge, path, pineLight, ground, groundEdge, trail, stars, moon, sky), plus `scenery.keys.ridgeTop` / `peakTop` | the time of day's palette (`palettes`), with the season's touch; ridgeTop/peakTop are the ridge/peak colour, snow in winter |
+| Scenery (`scenery/*` and `trails/mountain-*` only) | `scenery.keys`: sky, stars, moon, ridge, ridgeTop, peak, peakTop, ledge, path, pine, ground, groundEdge, trail | the time of day's palette (`palettes`), with the season's touch; ridgeTop/peakTop are the ridge/peak colour, snow in winter; pine is the pine's light, dark or rust colour |
 | Flowers | `scenery.flowers.bloomKey` | each flower's bloom, from `scenery.flowers.blooms` |
 | Signs | `signs.<sign>.key` (the board; where it sits over the hiker's head is set in code) | the theme's attention / decision colour |
 | String lights | `lights.key` | each bulb's colour in `lights.colors`, or `lights.unlit` by day |
 
 Any other colour is drawn as it is. The palette's recolouring touches only the `scenery/*` and
-`trails/mountain-*` sheets: a dusk colour in a building, a hiker or a flag stays as painted.
+`trails/mountain-*` sheets: a scenery key colour in a building, a hiker or a flag stays as painted.
+
+`scenery.keys` are separate from `palettes` on purpose: the keys are the colours painted in the
+sheets, the palettes are what they turn into at each time of day. Edit any palette freely (dusk
+included); change a key only together with every scenery sheet painted in it.
 
 Write every colour in `sprites.json` as lowercase `#rrggbb`; `npm run campsite:sprites` refuses any
 other spelling (`#D97757`, `#fff`), which would never match a pixel.
 
-The pines (`scenery/pine-*.png`) are painted in the `pineLight` key only. Each pine's
-`scenery.pines[].tone` picks whether it's drawn in the palette's light or dark pine colour (and
-`rust` marks the ones autumn turns rust), so don't paint in `pineDark`: it isn't a key there.
+The pines (`scenery/pine-*.png`) are painted in the `scenery.keys.pine` key only. Each pine's
+`scenery.pines[].tone` picks whether it's drawn in the palette's light (`pineLight`) or dark
+(`pineDark`) pine colour, and `rust` marks the ones autumn turns rust.
 
 The key colours are real colours, not placeholders: the hiker keys are the default look's own
 (an orange jacket, a blue hat, an olive pack…), so the sheets look like a hiker while you edit. That
@@ -84,11 +93,29 @@ the fire and the mountain, a tent's or the log's middle, the moon's left, a pine
 strip pixels (the strip is 112 tall). `scenery/ridge.png` and `scenery/ground.png` repeat sideways
 (keep the ridge's left and right edges matching).
 
-- **The mountain** comes in four widths, `trails/mountain-{xs,s,m,l}.png`, for narrower and wider
-  windows; each carries its ledges (where flags stand) and cairn spot in `scenery.mountains`: move a
-  ledge in the art, move it there too.
+- **The mountain** comes in four fixed widths, `trails/mountain-{xs,s,m,l}.png` (120, 180, 280
+  and 400 px); it is never scaled. The app draws the widest whose `scenery.mountains[].room` fits
+  the room the strip's middle leaves (the narrowest when none does). Each width carries its ledges
+  (where flags stand, one per stage) and cairn spot in `scenery.mountains`: move a ledge in the
+  art, move it there too.
 - **The fire ring**: tiers 2 and 3 of the fire upgrade are `buildings/fire-ring-2.png` and
   `buildings/fire-ring-3.png`, placed by `scenery.fire.rings`; tier 1 has no ring.
 - **Spring's flowers**: `scenery/flower.png` and `scenery/flower-tall.png` (every
   `scenery.flowers.tallEvery`-th flower is tall), the stem in column 0. Flowers alternate: the odd
   ones are drawn mirrored (one pixel left, blooming the other way), so draw the flower leaning right.
+
+## Seeing a change without the app
+
+The render tools draw the strip in headless Chrome, frozen (no animation), in a set of shots
+(widths, times of day, seasons, the camper card…):
+
+```sh
+npm run campsite:render -- .campsite-render/before --freeze   # before your edit
+# edit, then npm run campsite:sprites
+npm run campsite:render -- .campsite-render/after --freeze
+node scripts/campsite-render-diff.mjs .campsite-render/before .campsite-render/after --out .campsite-render/diff
+```
+
+The diff prints each changed shot's pixel count and bounds and `<n> shots, <k> changed` (exit 1
+when any changed); `--out` writes `<shot>-diff.png` (changes in magenta) and `<shot>-pair.png`
+(before above after), and `--only <prefix>` compares just the shots whose names start with it.
