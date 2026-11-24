@@ -12,10 +12,10 @@ import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createServer } from 'vite'
-import { devPagePath, devPages, regenerateSprites } from './vite-plugin-dev-pages.mjs'
+import { devPagePath, devPages, regenerateSprites, spriteWatcher } from './vite-plugin-dev-pages.mjs'
 import { buildGenerated } from './campsite-sprites.mjs'
 import { writePng } from './campsite-sprites/png.mjs'
-import { devPageUrl, isDevServerUrl } from '../src/main/devPageRules.ts'
+import { appWindowFor, devPageUrl, isDevServerUrl } from '../src/main/devPageRules.ts'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const DEV = join(root, 'plugins/campsite/dev')
@@ -140,6 +140,146 @@ test('devPages on a Vite server: serves a dev page with its module script at /@f
     assert.ok(!res.body.includes('"electron-vite"'), `${path} served the repo's package.json`)
     assert.ok(!(res.status === 200 && res.body.includes('Campsite harness')), `${path} served a dev page`)
   }
+  // Anything under the prefix that isn't a page is a 404, never the app's index.html (the SPA fallback)
+  for (const path of ['/__plugin-dev/campsite/missing.html', '/__plugin-dev/campsite/harness.tsx', '/__plugin-dev/campsite/', '/__plugin-dev/nope/index.html', '/__plugin-dev/', '/__plugin-dev/campsite/../../package.json']) {
+    const res = await get(port, path)
+    assert.equal(res.status, 404, path)
+    assert.ok(!res.body.includes('<div id="root">') && !res.body.includes('/@vite/client'), `${path} served the app's page`)
+  }
+})
+
+/** Timers the test runs by hand: `tick()` fires the pending one */
+function fakeTimers() {
+  let next = 1
+  const pending = new Map()
+  return {
+    setTimer: (fn, ms) => {
+      const id = next++
+      pending.set(id, { fn, ms })
+      return id
+    },
+    clearTimer: (id) => pending.delete(id),
+    get count() {
+      return pending.size
+    },
+    async tick() {
+      const all = [...pending.entries()]
+      pending.clear()
+      for (const [, { fn }] of all) fn()
+      // Let the run's promise chain settle
+      for (let i = 0; i < 10; i++) await Promise.resolve()
+    }
+  }
+}
+
+/** A watcher on a fake folder, with a regenerate that answers from `results` in turn */
+function watcherWith(results) {
+  const timers = fakeTimers()
+  const sent = []
+  const invalidated = []
+  const runs = { n: 0 }
+  const folder = resolve('/tmp/fake-plugin/sprites')
+  const watcher = spriteWatcher({
+    folders: [folder],
+    regenerate: async () => results[Math.min(runs.n++, results.length - 1)],
+    send: (p) => sent.push(p),
+    invalidate: (files) => invalidated.push(...files),
+    setTimer: timers.setTimer,
+    clearTimer: timers.clearTimer,
+    log: quiet
+  })
+  return { watcher, timers, sent, invalidated, runs, png: join(folder, 'a.png') }
+}
+const GEN = resolve('/tmp/fake-plugin/shared/sprites.gen.ts')
+const META_GEN = resolve('/tmp/fake-plugin/shared/spriteMeta.gen.ts')
+const good = (wrote = []) => ({ wrote, files: [GEN, META_GEN] })
+const bad = { error: new Error('animals/fox.png is 3×3, not 16×12') }
+const types = (sent) => sent.map((p) => p.type)
+
+test('spriteWatcher: two changes within the delay run once; a change outside the folders runs nothing', async () => {
+  const { watcher, timers, runs, png } = watcherWith([good()])
+  watcher.changed(png)
+  watcher.changed(png)
+  assert.equal(timers.count, 1, 'the second change replaced the first timer')
+  await timers.tick()
+  assert.equal(runs.n, 1)
+  watcher.changed(resolve('/tmp/fake-plugin/shared/sprites.gen.ts'))
+  watcher.changed(resolve('/tmp/elsewhere/a.png'))
+  assert.equal(timers.count, 0)
+})
+
+test('spriteWatcher: an error sends the overlay, re-sent to a window that connects, until a good run reloads', async () => {
+  const { watcher, timers, sent, png } = watcherWith([bad, good()])
+  watcher.changed(png)
+  await timers.tick()
+  assert.deepEqual(types(sent), ['error'])
+  assert.match(sent[0].err.message, /^Sprites: animals\/fox\.png/)
+  assert.equal(watcher.failed, true)
+  // A window reloaded (Cmd+R) while still broken: the overlay again, to that window
+  const toSocket = []
+  watcher.connected((p) => toSocket.push(p))
+  assert.deepEqual(toSocket, [sent[0]])
+  // The fix undid the change: nothing written, but a reload clears the overlay
+  watcher.changed(png)
+  await timers.tick()
+  assert.deepEqual(types(sent), ['error', 'full-reload'])
+  assert.equal(watcher.failed, false)
+  watcher.connected((p) => toSocket.push(p))
+  assert.equal(toSocket.length, 1, 'nothing re-sent once fixed')
+})
+
+test('spriteWatcher: a good run with writes invalidates them and reloads exactly once; with none, nothing', async () => {
+  const { watcher, timers, sent, invalidated, png } = watcherWith([good([GEN, META_GEN]), good()])
+  watcher.changed(png)
+  await timers.tick()
+  assert.deepEqual(types(sent), ['full-reload'])
+  assert.deepEqual(invalidated, [GEN, META_GEN])
+  assert.ok(watcher.generated.has(GEN) && watcher.generated.has(META_GEN), 'handleHotUpdate drops their updates')
+  watcher.changed(png)
+  await timers.tick()
+  assert.deepEqual(types(sent), ['full-reload'], 'an unchanged run reloads nothing')
+})
+
+test('spriteWatcher: start() runs once (stale files fixed at start); a change during a run runs again after it', async () => {
+  const timers = fakeTimers()
+  let release
+  const gate = new Promise((r) => (release = r))
+  let n = 0
+  const sent = []
+  const watcher = spriteWatcher({
+    folders: [resolve('/tmp/fake-plugin/sprites')],
+    regenerate: async () => {
+      n++
+      if (n === 1) await gate
+      return good(n === 1 ? [GEN] : [])
+    },
+    send: (p) => sent.push(p),
+    setTimer: timers.setTimer,
+    clearTimer: timers.clearTimer,
+    log: quiet
+  })
+  watcher.start()
+  await timers.tick()
+  assert.equal(n, 1)
+  void watcher.run()
+  assert.equal(n, 1, 'waits for the run going')
+  release()
+  await watcher.run()
+  assert.equal(n, 2)
+  assert.deepEqual(types(sent), ['full-reload'])
+  watcher.changed(resolve('/tmp/fake-plugin/sprites/x.png'))
+  watcher.dispose()
+  assert.equal(timers.count, 0, 'dispose clears the timer')
+})
+
+test('appWindowFor: the focused window unless a dev page, else the first app window', () => {
+  const isDev = (w) => w.startsWith('dev')
+  assert.equal(appWindowFor('a', ['a', 'b'], isDev), 'a')
+  assert.equal(appWindowFor(null, ['a', 'b'], isDev), 'a', 'no dev window: focused ?? all[0], as before')
+  assert.equal(appWindowFor('dev1', ['dev1', 'b'], isDev), 'b')
+  assert.equal(appWindowFor(null, ['dev1', 'b'], isDev), 'b')
+  assert.equal(appWindowFor('dev1', ['dev1'], isDev), undefined)
+  assert.equal(appWindowFor(null, [], isDev), undefined)
 })
 test('devPageUrl: only from the dev server, and only simple names', () => {
   assert.equal(devPageUrl(null, 'campsite', 'scene'), null)
@@ -190,7 +330,8 @@ test('sceneState: a state round-trips through its query, and the default is an e
   const states = [
     { ...DEFAULT_SCENE, tab: 'gallery', zoom: 9 },
     { ...DEFAULT_SCENE, scenario: 'grouped', time: 'night', month: 1, seasons: 'south', weather: 'rain', built: false, tower: 2, trails: false, geared: true, dog: false, notes: 'many', tool: 'delegate', animal: 'deer', dir: 'right', freeze: true, width: 900 },
-    { ...DEFAULT_SCENE, scenario: 'empty', time: 'dawn', month: 7, seasons: 'off', weather: 'fog', notes: 'read', tool: 'think', width: 360, zoom: 2 }
+    { ...DEFAULT_SCENE, scenario: 'empty', time: 'dawn', month: 7, seasons: 'off', weather: 'fog', notes: 'read', tool: 'think', width: 360, zoom: 2 },
+    { ...DEFAULT_SCENE, tool: 'other', animal: 'stag' }
   ]
   for (const s of states) assert.deepEqual(sceneFromQuery(sceneToQuery(s)), s)
   assert.deepEqual(sceneFromQuery(`?${sceneToQuery(states[1])}`), states[1], 'a leading ? is fine')
@@ -207,6 +348,19 @@ test('sceneState: garbage gives the defaults, and the width and zoom are clamped
   assert.equal(sceneFromQuery('zoom=1').zoom, 2)
   assert.equal(sceneFromQuery('zoom=40').zoom, 12)
   assert.equal(sceneFromQuery('animal=fox').animal, 'fox')
+  assert.equal(sceneFromQuery('tool=other').tool, 'other')
+})
+
+test("sceneState: the animals are wildlife.ts's species that have a sheet, in the field guide's order", async () => {
+  const { ANIMALS } = await import('../plugins/campsite/dev/sceneState.ts')
+  const { SPECIES } = await import('../plugins/campsite/shared/wildlife.ts')
+  const { META } = await import('../plugins/campsite/shared/spriteMeta.gen.ts')
+  const withSheet = SPECIES.map((s) => s.id).filter((id) => `animals/${id}` in META.sheets)
+  assert.deepEqual(ANIMALS, withSheet)
+  assert.ok(ANIMALS.length > 0 && ANIMALS.includes('deer'))
+  // Every animal sheet is a species (none dropped by the intersection)
+  const sheets = Object.keys(META.sheets).filter((n) => n.startsWith('animals/')).map((n) => n.slice('animals/'.length))
+  assert.deepEqual([...ANIMALS].sort(), sheets.sort())
 })
 
 test("sceneState: the harness's query for the Scene tab's iframe", async () => {

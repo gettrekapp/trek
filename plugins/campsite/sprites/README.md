@@ -32,7 +32,8 @@ Pixelorama, Photoshop with nearest-neighbour). The app draws everything from the
   sheets) and `plugins/campsite/shared/spriteMeta.gen.ts` (`sprites.json` alone, which the server
   reads without loading the sheets); `npm run campsite:sprites -- --check` and a test fail if you
   forget. While `npm run dev` runs there's no need: its dev server regenerates on every save
-  (`scripts/vite-plugin-dev-pages.mjs`) and reloads the app's windows.
+  (`scripts/vite-plugin-dev-pages.mjs`) and reloads all its windows, the main Trek window too (see
+  the test scene below).
 - **Tests guard the structure** the app relies on (`scripts/campsiteSprites.test.mjs`): every hiker
   sheet 12×16, a body sheet per pose with the pose's frames, every hat and kit piece, two frames per
   animal, the mountain's ledges inside its sheet, distinct key colours, each `scale` matching the
@@ -127,10 +128,16 @@ window with two tabs:
   each colour: the scenery and mountains in each palette (dawn, day, dusk, night, winter, autumn),
   tents and flags in each tent colour, the signs, the bulbs, the flowers' blooms.
 
-Saving a PNG (or `sprites.json`) in this folder regenerates the sprites and reloads the window (and
-the app's), keeping the controls as they were. A sheet that breaks a rule (a wrong size, say) shows
-in Vite's error overlay, naming the file, until you fix it. The button exists only under
-`npm run dev`, never in a build. To check the page without the app:
+Saving a PNG (or `sprites.json`) in this folder regenerates the sprites and reloads every window
+of the dev server, keeping the test scene's controls as they were. That includes the main Trek
+window: a draft you haven't saved there (a note, a review comment) is lost, so save it first. The
+dev server also regenerates once as it starts, so generated files left stale are fixed. A sheet that
+breaks a rule (a wrong size, say) shows in Vite's error overlay, naming the file, until you fix it:
+a reload (Cmd+R) shows the overlay again while the sheet is still broken, and the save that fixes it
+reloads the windows and clears it. Edits to the generator itself (`scripts/campsite-sprites.mjs` and
+the files it imports) or to `shared/sprites.ts` need a restart of `npm run dev`: the dev server loads
+the generator once. Generated files written by hand (`npm run campsite:sprites`) while it runs show
+on the next reload. The button exists only under `npm run dev`, never in a build. To check the page without the app:
 `node scripts/campsite-scene-check.mjs` loads both tabs in headless Chrome and screenshots them into
 `.campsite-render/scene/`.
 
