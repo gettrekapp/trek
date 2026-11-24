@@ -7,9 +7,12 @@ part 2 lands the app still draws from code, so edits here don't show yet.
 ## The rules
 
 - **1 image pixel = 1 art cell.** The app scales up with nearest-neighbour; `sprites.json`'s
-  `sheets.<name>.scale` says by how much (hikers, the dog, animals and the waiting signs 3×;
-  buildings, the noticeboard and the heart 2×; the fire rings, the bulb, the popover icons, trails and
-  scenery 1×).
+  `sheets.<name>.scale` says by how much on the strip (hikers, the dog, animals and the waiting signs
+  3×; buildings, the noticeboard and the heart 2×; the fire rings, the bulb, trails and scenery 1×).
+  Hikers also draw elsewhere at other sizes: 1× on tabs and in the collapsed campsite's row, 2× on a
+  terminal's button row and on cards (the camper card, the popover's crew rows), 3× in a crew
+  member's view. The popover's building icons are scaled whole to fit its 40×24 slot, whatever
+  their `scale`.
 - **Every sheet is listed in `sprites.json`'s `sheets`, with one frame's size:** `w` and `h` (px).
   If you resize a PNG, change its `w`/`h` there too; a PNG whose size isn't `w × frames` by `h` is
   refused.
@@ -34,12 +37,20 @@ Some colours are slots the app swaps; paint with exactly the key colour to keep 
 |---|---|---|
 | Hikers | `hiker.keys`: jacket, sleeve, skin, hair, hatColor, pack, packShade, pants, boot, lace, cap | the session's look: provider jacket (sleeve = jacket × 0.76), picked skin/hair/hat/pack/pants, gear tiers' pack and boots, a tier-3 boot's lace (else the boot colour), the sleeper's cap |
 | Tents and flags | `tent.keys` (two faces) | the worktree's pair from `tent.colors` |
-| Scenery | the dusk colours in `palettes.dusk` (ridge, peak, ledge, path, pineLight, ground, groundEdge, trail, stars, moon, sky), plus `scenery.keys.ridgeTop` / `peakTop` | the time of day's palette (`palettes`), with the season's touch; ridgeTop/peakTop are the ridge/peak colour, snow in winter |
+| Scenery (`scenery/*` and `trails/mountain-*` only) | the dusk colours in `palettes.dusk` (ridge, peak, ledge, path, pineLight, ground, groundEdge, trail, stars, moon, sky), plus `scenery.keys.ridgeTop` / `peakTop` | the time of day's palette (`palettes`), with the season's touch; ridgeTop/peakTop are the ridge/peak colour, snow in winter |
 | Flowers | `scenery.flowers.bloomKey` | each flower's bloom, from `scenery.flowers.blooms` |
-| Signs | `signs.<sign>.key` | the theme's attention / decision colour |
+| Signs | `signs.<sign>.key` (the board; where it sits over the hiker's head is set in code) | the theme's attention / decision colour |
 | String lights | `lights.key` | each bulb's colour in `lights.colors`, or `lights.unlit` by day |
 
-Any other colour is drawn as it is.
+Any other colour is drawn as it is. The palette's recolouring touches only the `scenery/*` and
+`trails/mountain-*` sheets: a dusk colour in a building, a hiker or a flag stays as painted.
+
+Write every colour in `sprites.json` as lowercase `#rrggbb`; `npm run campsite:sprites` refuses any
+other spelling (`#D97757`, `#fff`), which would never match a pixel.
+
+The pines (`scenery/pine-*.png`) are painted in the `pineLight` key only. Each pine's
+`scenery.pines[].tone` picks whether it's drawn in the palette's light or dark pine colour (and
+`rust` marks the ones autumn turns rust), so don't paint in `pineDark`: it isn't a key there.
 
 The key colours are real colours, not placeholders: the hiker keys are the default look's own
 (an orange jacket, a blue hat, an olive pack…), so the sheets look like a hiker while you edit. That
