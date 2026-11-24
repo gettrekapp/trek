@@ -2,24 +2,24 @@
 // species, two frames of one size, on their grids.
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { ANIMAL_IDS, ANIMAL_SCALE, animalPixels, animalRows, animalSize, hasArt } from '../plugins/campsite/shared/animalPixels.ts'
+import { ANIMAL_IDS, ANIMAL_SCALE, animalPixels, animalSize, hasArt } from '../plugins/campsite/shared/animalPixels.ts'
+import { cellsOf, sheetSize } from '../plugins/campsite/shared/spriteData.ts'
 import { SPECIES } from '../plugins/campsite/shared/wildlife.ts'
 
-test('a sprite for every species and none other; two frames of one size, every row as wide, every rect on the grid in a #rrggbb colour', () => {
+test('a sprite for every species and none other; two frames of one size, every rect on the grid in a #rrggbb colour', () => {
   assert.deepEqual([...ANIMAL_IDS].sort(), SPECIES.map((s) => s.id).sort())
   assert.equal(ANIMAL_SCALE, 3)
   for (const { id } of SPECIES) {
     assert.ok(hasArt(id))
     const { w, h } = animalSize(id)
+    assert.equal(sheetSize(`animals/${id}`).frames, 2, `${id}: two frames`)
     for (const frame of [0, 1]) {
-      const rows = animalRows(id, frame)
-      assert.equal(rows.length, h, `${id} ${frame}: ${h} rows`)
-      assert.ok(rows.every((r) => r.length === w), `${id} ${frame}: every row ${w} wide`)
+      assert.equal(cellsOf(`animals/${id}`, frame).length, w * h, `${id} ${frame}: ${w}×${h} cells`)
       const rects = animalPixels(id, frame)
       assert.ok(rects.length > 0)
       assert.ok(rects.every((r) => r.x >= 0 && r.y >= 0 && r.w > 0 && r.h === 1 && r.x + r.w <= w && r.y < h && /^#[0-9a-f]{6}$/.test(r.fill)), `${id} ${frame} on its grid`)
     }
-    assert.notDeepEqual(animalRows(id, 1), animalRows(id, 0), `${id}: the two frames differ`)
+    assert.notDeepEqual(cellsOf(`animals/${id}`, 1), cellsOf(`animals/${id}`, 0), `${id}: the two frames differ`)
   }
   assert.equal(hasArt('dragon'), false)
 })
@@ -40,7 +40,7 @@ test('sizes: small animals about 10×8, deer and elk about 20×16, moose and bea
   }
 })
 
-test('animalPixels: a row\'s runs of one letter are one rect; "." is nothing', () => {
+test('animalPixels: a row\'s runs of one colour are one rect; a clear cell is nothing', () => {
   const rects = animalPixels('frog', 0)
   // '..KF.KF.' on row 0
   assert.deepEqual(rects.filter((r) => r.y === 0).map((r) => [r.x, r.w]), [[2, 1], [3, 1], [5, 1], [6, 1]])

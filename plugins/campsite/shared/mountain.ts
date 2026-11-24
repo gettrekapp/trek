@@ -10,6 +10,7 @@
 // (peakClear). Pure.
 import { tentColors } from './layout.ts'
 import type { Rect } from './pixels.ts'
+import { META, sheetRects, sheetSize } from './spriteData.ts'
 import { FEET_Y, STAGE_H, type Box, type Shape } from './stage.ts'
 import { SUMMIT } from './trails.ts'
 import { capsAbove, type Palette } from './world.ts'
@@ -22,8 +23,12 @@ const PEAK_FOOT = STAGE_H - 14
 /** Each stage's ledge (the y the flags stand on): all at or above y 30, where a waiting hiker's sign at the fire reaches (the tents' signs from 48, the lights from 36) */
 export const LEDGE_Y: readonly number[] = [30, 26, 22, 18, 13]
 /** A flag, 5×7 (a pole and its cloth), one px apart on a ledge; a planted one at the summit, 7×11 */
-export const FLAG = { w: 5, h: 7 } as const
-export const PLANTED = { w: 7, h: 11 } as const
+const sizeOf = (sheet: string): { w: number; h: number } => {
+  const { w, h } = sheetSize(sheet)
+  return { w, h }
+}
+export const FLAG = sizeOf('trails/flag')
+export const PLANTED = sizeOf('trails/flag-planted')
 const FLAG_GAP = 1
 /** The most flags a ledge holds before "+n" */
 export const LEDGE_MAX = 6
@@ -32,7 +37,6 @@ export const LEDGE_FILL = '#463c5c'
 export const PATH_FILL = '#3d3450'
 /** Winter's snow on the peak reaches down to this y */
 export const PEAK_SNOW_Y = PEAK_TOP + 8
-const POLE = '#b8b0c8'
 
 export interface Ledge {
   stage: number
@@ -53,7 +57,8 @@ export interface Mountain {
 }
 
 /** The cairn's grid, drawn at 1× (as the flags are): stones in rows, the widest at the bottom */
-export const CAIRN_GRID = { w: 10, h: 14 } as const
+export const CAIRN_GRID = sizeOf('trails/cairn-1')
+const CAIRN_MAX = Object.keys(META.sheets).filter((n) => n.startsWith('trails/cairn-')).length
 /** Between the cairn and the trailhead's first flag */
 const CAIRN_GAP = 3
 
@@ -269,16 +274,11 @@ export function flagTargets(m: Mountain, spots: { flags: readonly FlagSpot[]; mo
   return boxes
 }
 
-/** A flag's pixels on its own grid (5×7, or 7×11 planted): a pole, a cloth in its worktree's tent colours */
+/** A flag's pixels on its own grid (trails/flag, or trails/flag-planted): a pole, a cloth in its worktree's tent colours */
 export function flagRects(worktreeId: string, planted: boolean): Rect[] {
   const [main, shade] = tentColors(worktreeId)
-  const { w, h } = planted ? PLANTED : FLAG
-  const cloth = planted ? 3 : 2
-  return [
-    { x: 0, y: 0, w: 1, h, fill: POLE },
-    { x: 1, y: 0, w: w - 1, h: cloth, fill: main },
-    { x: 1, y: cloth, w: w - 1, h: 1, fill: shade }
-  ]
+  const [k0, k1] = META.tent.keys
+  return sheetRects(planted ? 'trails/flag-planted' : 'trails/flag', 0, { [k0]: main, [k1]: shade })
 }
 
 /** A flag's box on the strip (its foot on its ledge) */
@@ -325,21 +325,8 @@ export function sparksAt(fireX: number, age: number): Spark[] {
   return out
 }
 
-const CAIRN_ROWS: readonly number[] = [10, 8, 7, 5, 4, 3, 2]
-const CAIRN_STONES: readonly string[] = ['#5c5c66', '#4c4c55', '#66666f']
-/** A cairn of size 1–6 (cairnSize): size n stacks n + 1 rows of stones; none at 0 */
-export function cairnRects(size: number): Rect[] {
-  const rows = size <= 0 ? 0 : Math.min(size, CAIRN_ROWS.length - 1) + 1
-  const out: Rect[] = []
-  for (let i = 0; i < rows; i++) {
-    const w = CAIRN_ROWS[i]
-    const x = Math.floor((CAIRN_GRID.w - w) / 2) + (i % 2)
-    const y = CAIRN_GRID.h - 2 * (i + 1)
-    out.push({ x: Math.min(x, CAIRN_GRID.w - w), y, w, h: 2, fill: CAIRN_STONES[i % CAIRN_STONES.length] })
-    out.push({ x: Math.min(x, CAIRN_GRID.w - w), y, w: 1, h: 1, fill: '#7a7a84' })
-  }
-  return out
-}
+/** A cairn of size 1–6 (cairnSize; trails/cairn-<size>, the largest past it); none at 0 */
+export const cairnRects = (size: number): Rect[] => (size <= 0 ? [] : sheetRects(`trails/cairn-${Math.min(size, CAIRN_MAX)}`))
 /** Where the cairn stands (strip px): on the trailhead's shelf, left of its flags, above the waiting hikers' signs and the tents */
 export function cairnBox(m: Pick<Mountain, 'cairn'>): { x: number; y: number; w: number; h: number } {
   return { x: m.cairn.x, y: m.cairn.y - CAIRN_GRID.h, w: CAIRN_GRID.w, h: CAIRN_GRID.h }

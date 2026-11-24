@@ -4,7 +4,6 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { lookFor } from '../plugins/campsite/shared/hiker.ts'
 import { tentColors } from '../plugins/campsite/shared/layout.ts'
-import { SIGN_GLYPHS } from '../plugins/campsite/shared/pose.ts'
 import { FRAMES, POSES, pixels } from '../plugins/campsite/shared/pixels.ts'
 import { backdrop, FEET_Y, fireParts, INSIDE_FEET_Y, logBox, signBoxes, tentShapes, departed, DOG_HAPPY_MS, DOG_SETTLE_MS, dogAdvance, dogFrameAt, dogHalt, dogInit, dogPet, dogPoseAt, dogResize, dogX, flameScale, frameAt, greyscale, heartAt, heartPixels, motionAt, offstage, rasterize, reconcileMovers, rgb, signAlpha, walkAt, WALK_MS } from '../plugins/campsite/shared/stage.ts'
 
@@ -277,10 +276,18 @@ test('the log, 72×6 on the feet line', () => {
 })
 
 test("a sign: a board over the head and its glyph's cells, from the hiker's top-left", () => {
-  const boxes = signBoxes('attention', '#e2a336')
-  assert.deepEqual(boxes[0], { x: 10.5, y: -24, w: 15, h: 21, fill: '#e2a336' })
-  assert.equal(boxes.length, 1 + SIGN_GLYPHS.attention.length)
-  assert.deepEqual(boxes[1], { x: 16.5, y: -21, w: 3, h: 3, fill: '#111113' })
+  // Every 3×3 cell of the boxes, by its strip px: the 15×21 board at (10.5, -24) in the colour asked for, the '!' in #111113
+  const cells = new Map()
+  for (const b of signBoxes('attention', '#123456'))
+    for (let y = b.y; y < b.y + b.h; y += 3) for (let x = b.x; x < b.x + b.w; x += 3) cells.set(`${x},${y}`, b.fill)
+  const glyph = new Set([[1, 0], [1, 1], [1, 2], [1, 4]].map(([gx, gy]) => `${(4.5 + gx) * 3},${(-7 + gy) * 3}`))
+  const want = new Map()
+  for (let y = -24; y < -3; y += 3) for (let x = 10.5; x < 25.5; x += 3) want.set(`${x},${y}`, glyph.has(`${x},${y}`) ? '#111113' : '#123456')
+  assert.deepEqual(cells, want)
+  // Layered: the board's boxes cover all 15×21 px first, so the glyph draws over it (the sign fades translucent)
+  const boxes = signBoxes('attention', '#123456')
+  const board = boxes.slice(0, boxes.findIndex((b) => b.fill !== '#123456'))
+  assert.equal(board.reduce((n, b) => n + b.w * b.h, 0), 15 * 21)
 })
 
 test('a dog whose run and rest both ended long ago goes straight on to its next trip', () => {

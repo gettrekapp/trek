@@ -1,18 +1,18 @@
 // The camp's buildings on the Pixi strip (campsite part 3a): a sprite for each building placed at
 // the ends (campEdges.ts), kept by its key and tier and moved when the ends change, and the string
-// lights across the middle: the wire drawn once, and a sprite per bulb (one white texture, tinted)
-// whose alpha twinkles (still under reduced motion), lit from dusk to dawn (by day dark bulbs, part
+// lights across the middle: the wire drawn once, and a sprite per bulb (the bulb sprite, its key
+// recoloured to the bulb's colour) whose alpha twinkles (still under reduced motion), lit from dusk to dawn (by day dark bulbs, part
 // 3d-1). Both are rebuilt only when what they show changes. The noticeboard (part 5) stands among
 // them, read or unread. A building whose texture can't be made is skipped: the strip still works.
 import 'pixi.js/unsafe-eval'
-import { Container, Graphics, Sprite } from 'pixi.js'
+import { Container, Graphics, Sprite, type Texture } from 'pixi.js'
+import { META } from '../../../shared/spriteData.ts'
 import { BUILDING_SCALE, UNLIT, boardArt, buildingArt, bulbAlpha, lightString, type Art } from '../../../shared/buildingPixels.ts'
 import type { Placed } from '../../../shared/campEdges.ts'
 import { drawBoxes } from '../draw.ts'
+import { sheetTexture } from '../spriteTextures.ts'
 import type { TextureCache } from '../textures.ts'
 import type { Actor, StageSnapshot } from './types.ts'
-
-const WHITE = [{ x: 0, y: 0, w: 2, h: 2, fill: '#ffffff' }]
 
 export class BuildingsActor implements Actor {
   /** Under everything but the backdrop */
@@ -68,10 +68,8 @@ export class BuildingsActor implements Actor {
       if (lit) {
         const lights = lightString(left, right)
         drawBoxes(this.wire, lights.wire)
-        const white = this.textures.get('bulb', 2, 2, () => WHITE)
         for (const b of lights.bulbs) {
-          const bulb = new Sprite(white)
-          bulb.tint = this.lightsOn ? b.fill : UNLIT
+          const bulb = new Sprite(this.bulb(this.lightsOn ? b.fill : UNLIT))
           bulb.position.set(b.x, b.y)
           bulb.setSize(b.w, b.h)
           this.bulbs.addChild(bulb)
@@ -82,7 +80,7 @@ export class BuildingsActor implements Actor {
     if (s.palette.lights !== this.lightsOn) {
       this.lightsOn = s.palette.lights
       this.bulbs.children.forEach((bulb, i) => {
-        ;(bulb as Sprite).tint = this.lightsOn ? this.fills[i] : UNLIT
+        ;(bulb as Sprite).texture = this.bulb(this.lightsOn ? this.fills[i] : UNLIT)
       })
     }
   }
@@ -96,6 +94,11 @@ export class BuildingsActor implements Actor {
   destroy(): void {
     this.placed.clear()
     this.board = null
+  }
+
+  /** The bulb's texture in a colour (its key cells recoloured) */
+  private bulb(color: string): Texture {
+    return sheetTexture(this.textures, META.lights.sheet, 0, { [META.lights.key]: color })
   }
 
   /** The noticeboard: made (or its art swapped) when it appears or its unread note comes or goes, moved with the layout, gone with null */

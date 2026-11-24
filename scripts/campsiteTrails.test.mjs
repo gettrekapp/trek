@@ -309,6 +309,12 @@ test('cairnSize: none below 1 summit, then sizes 1–6 at 1, 3, 10, 25, 50 and 1
   assert.deepEqual([0, 1, 2, 3, 9, 10, 24, 25, 49, 50, 99, 100, 500].map(cairnSize), [0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6])
 })
 
+/** Rects on a w×h grid → each cell's colour (null: clear), later rects over earlier */
+const gridOf = (rects, w, h) => {
+  const cells = Array.from({ length: h }, () => Array(w).fill(null))
+  for (const r of rects) for (let y = r.y; y < r.y + r.h; y++) for (let x = r.x; x < r.x + r.w; x++) cells[y][x] = r.fill
+  return cells
+}
 const inside = (rects, grid) => rects.every((r) => r.x >= 0 && r.y >= 0 && r.w > 0 && r.h > 0 && r.x + r.w <= grid.w && r.y + r.h <= grid.h && /^#[0-9a-f]{6}$/.test(r.fill))
 const ft = (worktreeId, stage) => ({ worktreeId, branch: `feature/${worktreeId}`, stage })
 
@@ -360,7 +366,12 @@ test('flagSpots: side by side on their ledge, oldest first, planted at the summi
 test("flags: a pole and a cloth in the worktree's tent colours, 5×7 (7×11 planted), on their grids", () => {
   const flag = flagRects('w1', false)
   assert.ok(inside(flag, FLAG))
-  assert.deepEqual([flag[1].fill, flag[2].fill], [...tentColors('w1')])
+  // The pole down the left column, the cloth to its right: its rows in the tent's main colour, then its shade
+  const cells = gridOf(flag, FLAG.w, FLAG.h)
+  assert.equal(new Set(cells.map((row) => row[0])).size, 1, 'a pole the full height')
+  const cloth = cells.map((row) => [...new Set(row.slice(1))]).filter((c) => c[0] !== null)
+  assert.deepEqual(cloth.map((c) => c.length), cloth.map(() => 1), 'each cloth row one colour')
+  assert.deepEqual([...new Set(cloth.map((c) => c[0]))], [...tentColors('w1')])
   assert.ok(inside(flagRects('w1', true), PLANTED))
   assert.deepEqual([FLAG.w, FLAG.h, PLANTED.w, PLANTED.h], [5, 7, 7, 11])
 })
@@ -393,7 +404,10 @@ test("the cairn: nothing at size 0, then size n stacks n + 1 rows of stones; it 
   for (let n = 1; n <= 6; n++) {
     const rects = cairnRects(n)
     assert.ok(inside(rects, CAIRN_GRID), `size ${n}`)
-    assert.equal(new Set(rects.map((r) => r.y)).size, n + 1, `size ${n}: ${n + 1} rows`)
+    // n + 1 rows of stones, each 2 px high, stacked from the floor
+    const ys = new Set(rects.flatMap((r) => Array.from({ length: r.h }, (_, i) => r.y + i)))
+    assert.equal(ys.size, 2 * (n + 1), `size ${n}: ${n + 1} rows`)
+    assert.equal(Math.min(...ys), CAIRN_GRID.h - 2 * (n + 1), `size ${n}: stacked from its floor`)
     assert.equal(Math.max(...rects.map((r) => r.y + r.h)), CAIRN_GRID.h, `size ${n}: on its grid's floor`)
   }
   for (const [fireX, room] of [[500, 800], [300, 600], [150, 300], [50, 40]]) {

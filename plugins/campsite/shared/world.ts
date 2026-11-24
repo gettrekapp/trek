@@ -5,6 +5,7 @@
 // checks fail, snow in winter, fog after 12 quiet hours). Looks only: nothing here pays. The wall
 // clock in another time zone, for the server's wildlife (part 3d-2). Pure.
 import { HOUR_MS } from './catalog.ts'
+import { META } from './spriteData.ts'
 
 export type Phase = 'dawn' | 'day' | 'dusk' | 'night'
 /** In order through a day */
@@ -130,93 +131,8 @@ function freezeAll(palettes: Record<Phase, Palette>): Readonly<Record<Phase, Rea
   return Object.freeze(palettes)
 }
 
-/** Each phase's palette. Dusk is the strip's colours before part 3d, exactly. Frozen (each palette holds only strings, numbers and booleans, so that is all the way down): paletteAt hands them out as they are */
-export const PALETTES: Readonly<Record<Phase, Readonly<Palette>>> = freezeAll({
-  dusk: {
-    sky: '#1a1622',
-    stars: '#5a5068',
-    starAlpha: 1,
-    moreStars: 0,
-    moon: '#f0c9a0',
-    bite: 1,
-    ridge: '#272031',
-    peak: '#2f2740',
-    ledge: '#463c5c',
-    path: '#3d3450',
-    pineLight: '#1e1a27',
-    pineDark: '#17141d',
-    pineRust: null,
-    ground: '#16141b',
-    groundEdge: '#2c2536',
-    trail: '#221e2a',
-    snow: null,
-    glow: 1,
-    lights: true
-  },
-  night: {
-    sky: '#0e0d15',
-    stars: '#6a6482',
-    starAlpha: 1,
-    moreStars: 1,
-    moon: '#d9dce6',
-    bite: 1,
-    ridge: '#1a1723',
-    peak: '#221e2e',
-    ledge: '#373149',
-    path: '#2f2a3f',
-    pineLight: '#14121b',
-    pineDark: '#0f0d14',
-    pineRust: null,
-    ground: '#0f0e13',
-    groundEdge: '#1f1c28',
-    trail: '#17151e',
-    snow: null,
-    glow: 1.35,
-    lights: true
-  },
-  dawn: {
-    sky: '#3a2e3c',
-    stars: '#6a5e74',
-    starAlpha: 0.45,
-    moreStars: 0,
-    moon: '#efd3b6',
-    bite: 1,
-    ridge: '#352d3e',
-    peak: '#41384e',
-    ledge: '#5a4e6c',
-    path: '#4f445f',
-    pineLight: '#26212e',
-    pineDark: '#1f1b25',
-    pineRust: null,
-    ground: '#1f1b23',
-    groundEdge: '#3a3141',
-    trail: '#2a2530',
-    snow: null,
-    glow: 0.85,
-    lights: true
-  },
-  day: {
-    sky: '#36404e',
-    stars: '#5a5068',
-    starAlpha: 0,
-    moreStars: 0,
-    moon: '#e6e0c6',
-    bite: 0,
-    ridge: '#414b59',
-    peak: '#4d5867',
-    ledge: '#66717f',
-    path: '#5c6775',
-    pineLight: '#2f3b33',
-    pineDark: '#28322b',
-    pineRust: null,
-    ground: '#262c25',
-    groundEdge: '#3a4636',
-    trail: '#30372e',
-    snow: null,
-    glow: 0.6,
-    lights: false
-  }
-})
+/** Each phase's palette (sprites.json's palettes). Dusk is the strip's colours before part 3d, exactly. Frozen (each palette holds only strings, numbers and booleans, so that is all the way down): paletteAt hands them out as they are */
+export const PALETTES: Readonly<Record<Phase, Readonly<Palette>>> = freezeAll(structuredClone(META.palettes))
 
 const hex2 = (n: number): string => Math.round(Math.min(255, Math.max(0, n))).toString(16).padStart(2, '0')
 /** '#rrggbb' → [r, g, b] */

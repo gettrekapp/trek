@@ -8,6 +8,13 @@ import { CATALOG } from '../plugins/campsite/shared/catalog.ts'
 import { MIDDLE_MIN, placeBuildings } from '../plugins/campsite/shared/campEdges.ts'
 import { TENT_W, campLayout } from '../plugins/campsite/shared/layout.ts'
 
+/** Rects on a w×h grid → each cell's colour (null: clear), later rects over earlier */
+const gridOf = (rects, w, h) => {
+  const cells = Array.from({ length: h }, () => Array(w).fill(null))
+  for (const r of rects) for (let y = r.y; y < r.y + r.h; y++) for (let x = r.x; x < r.x + r.w; x++) cells[y][x] = r.fill
+  return cells
+}
+
 const onGrid = (art) => art.rects.every((r) => r.x >= 0 && r.y >= 0 && r.w > 0 && r.h > 0 && r.x + r.w <= art.w && r.y + r.h <= art.h && /^#[0-9a-f]{6}$/.test(r.fill))
 
 test('building art: cabins 46×34, the lake 90×10 (its dock at tier 2), the garden 26×14 (plot, then beds); every rect on its grid', () => {
@@ -227,7 +234,15 @@ test('the trail signpost: 30×28 on the tents\' line, its plank inside its grid;
   assert.deepEqual([art.w, art.h], [30, 28])
   assert.ok(onGrid(art))
   assert.ok(SIGNPOST_PLANK.x + SIGNPOST_PLANK.w <= art.w && SIGNPOST_PLANK.y + SIGNPOST_PLANK.h <= art.h)
-  assert.ok(art.rects.some((r) => r.x === SIGNPOST_PLANK.x && r.y === SIGNPOST_PLANK.y && r.w === SIGNPOST_PLANK.w && r.h === SIGNPOST_PLANK.h), 'the plank is one blank board')
+  // The plank is one blank board: one colour over its whole box but its darker underside row
+  const cells = gridOf(art.rects, art.w, art.h)
+  const { x, y, w, h } = SIGNPOST_PLANK
+  const board = new Set()
+  for (let py = y; py < y + h - 1; py++) for (let px = x; px < x + w; px++) board.add(cells[py][px])
+  assert.equal(board.size, 1, 'the plank is one blank board')
+  const underside = new Set(cells[y + h - 1].slice(x, x + w))
+  assert.equal(underside.size, 1, 'its underside one colour')
+  assert.notEqual([...underside][0], [...board][0], 'its underside darker')
   assert.equal(artBottom('signpost'), 100)
   assert.deepEqual(iconArt('signpost', 1), art)
 })

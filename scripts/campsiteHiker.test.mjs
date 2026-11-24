@@ -4,7 +4,8 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { HATS, JACKETS, NEUTRAL_JACKET, PANTS, fnv1a, kitKey, kitOf, lookFor, withKit } from '../plugins/campsite/shared/hiker.ts'
 import { FRAMES, POSES, pixels, shade } from '../plugins/campsite/shared/pixels.ts'
-import { CHORES, CHORE_NAMES, SIGN_COLORS, SIGN_GLYPHS, SIGN_TEXT, TOOL_CHORES, TOOL_FRESH_MS, TOOL_STALE_MS, choreFor, choreText, hikerDoing, hikerLabel, hikerTooltip, indicatorState, indicatorTitle, isWaiting, liveTool, stanceFor, statusText, statusTitle, toolWords } from '../plugins/campsite/shared/pose.ts'
+import { META, cellsOf, sheetSize } from '../plugins/campsite/shared/spriteData.ts'
+import { CHORES, CHORE_NAMES, SIGN_COLORS, SIGN_TEXT, TOOL_CHORES, TOOL_FRESH_MS, TOOL_STALE_MS, choreFor, choreText, hikerDoing, hikerLabel, hikerTooltip, indicatorState, indicatorTitle, isWaiting, liveTool, stanceFor, statusText, statusTitle, toolWords } from '../plugins/campsite/shared/pose.ts'
 
 test('fnv1a: the 32-bit FNV-1a of the text', () => {
   assert.equal(fnv1a(''), 0x811c9dc5)
@@ -136,13 +137,30 @@ test('stanceFor: each status; a decision waves with its own sign, and wins over 
   assert.equal(isWaiting(session()), false)
 })
 
-test("signs: '!' and '?' on a 3×5 grid, in the core's attention and decision colors", () => {
+test("signs: '!' and '?' on a 3×5 grid inside a 5×7 board, in the core's attention and decision colors", () => {
   assert.deepEqual(SIGN_TEXT, { attention: '!', decision: '?' })
   assert.equal(SIGN_COLORS.attention, 'var(--attention, #e2a336)')
   assert.equal(SIGN_COLORS.decision, 'var(--decision, #b18cff)')
-  for (const cells of Object.values(SIGN_GLYPHS)) for (const [x, y] of cells) assert.ok(x >= 0 && x < 3 && y >= 0 && y < 5)
-  assert.deepEqual(SIGN_GLYPHS.attention, [[1, 0], [1, 1], [1, 2], [1, 4]])
-  assert.deepEqual(SIGN_GLYPHS.decision, [[0, 0], [1, 0], [2, 0], [2, 1], [1, 2], [1, 4]])
+  // The sign sheets: the board in its key colour (the core's token's fallback), the glyph's cells one in from each edge
+  const glyph = (sign) => {
+    const { sheet, key } = META.signs[sign]
+    const { w, h } = sheetSize(sheet)
+    assert.deepEqual([w, h], [5, 7], sign)
+    const cells = cellsOf(sheet, 0)
+    const out = []
+    for (let y = 0; y < h; y++)
+      for (let x = 0; x < w; x++) {
+        const c = cells[y * w + x]
+        if (c === key) continue
+        assert.equal(c, '#111113', `${sign} ${x},${y}`)
+        out.push([x - 1, y - 1])
+      }
+    return out
+  }
+  assert.equal(META.signs.attention.key, '#e2a336')
+  assert.equal(META.signs.decision.key, '#b18cff')
+  assert.deepEqual(glyph('attention'), [[1, 0], [1, 1], [1, 2], [1, 4]])
+  assert.deepEqual(glyph('decision'), [[0, 0], [1, 0], [2, 0], [2, 1], [1, 2], [1, 4]])
 })
 
 test('choreFor: stable for at least 20 s at a time, and it changes over ten minutes', () => {

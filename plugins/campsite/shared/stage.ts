@@ -4,7 +4,8 @@
 import { dogStart, dogTrip, type DogPose } from './dog.ts'
 import { FRAMES, type Pose, type Rect } from './pixels.ts'
 import { HIKER_W, LOG_W, TENT_W, tentColors, type CampHikerSpot } from './layout.ts'
-import { SIGN_GLYPHS, type Sign } from './pose.ts'
+import type { Sign } from './pose.ts'
+import { META, sheetRects } from './spriteData.ts'
 import { PALETTES, capsAbove, type Palette } from './world.ts'
 
 /** The strip's height (px) */
@@ -120,19 +121,10 @@ export function heartAt(age: number): { dy: number; alpha: number; scale: number
   return { dy: -2 - 20 * q, alpha: 1 - q, scale: 1 }
 }
 
-/** A 7×6 pixel heart, [x, y, width] per run of cells */
-const HEART_ROWS: readonly (readonly [number, number, number])[] = [
-  [1, 0, 2],
-  [4, 0, 2],
-  [0, 1, 7],
-  [0, 2, 7],
-  [1, 3, 5],
-  [2, 4, 3],
-  [3, 5, 1]
-]
 /** The heart draws at this scale (its cells are 2×2 px) */
 export const HEART_SCALE = 2
-export const heartPixels = (): Rect[] => HEART_ROWS.map(([x, y, w]) => ({ x, y, w, h: 1, fill: '#ff6b8a' }))
+/** The pet's heart (ui/heart) */
+export const heartPixels = (): Rect[] => sheetRects('ui/heart')
 
 /** A walk takes this long however far it goes (the old CSS transition's 1.2 s) */
 export const WALK_MS = 1200
@@ -408,7 +400,14 @@ export function tentShapes(x: number, worktreeId: string): Shape[] {
 /** Global's log at x (its middle); drawn with 3 px round corners */
 export const logBox = (x: number): Box => ({ x: x - LOG_W / 2, y: FEET_Y - 6, w: LOG_W, h: 6, fill: '#5a3a22' })
 
-/** A waiting hiker's sign at 3×: a 5×7 board over the head and its glyph, from the hiker's top-left (px) */
+/**
+ * A waiting hiker's sign at 3×: its board over the head (3.5 cells right, 8 up of the hiker's grid)
+ * in `color` under the whole sprite, then its other cells (the glyph) over it. Layered, not side by
+ * side: the sign is drawn translucent while it fades, and the glyph blends over the board.
+ */
 export function signBoxes(sign: Sign, color: string): Box[] {
-  return [{ x: 10.5, y: -24, w: 15, h: 21, fill: color }, ...SIGN_GLYPHS[sign].map(([gx, gy]) => ({ x: (4.5 + gx) * 3, y: (-7 + gy) * 3, w: 3, h: 3, fill: '#111113' }))]
+  const { sheet, key } = META.signs[sign]
+  const rects = sheetRects(sheet)
+  const box = (r: Rect, fill: string): Box => ({ x: (3.5 + r.x) * 3, y: (-8 + r.y) * 3, w: r.w * 3, h: r.h * 3, fill })
+  return [...rects.map((r) => box(r, color)), ...rects.filter((r) => r.fill !== key).map((r) => box(r, r.fill))]
 }

@@ -8,6 +8,7 @@
 import type { PluginSession } from '../../../src/shared/plugins/client.ts'
 import { fnv1a } from './hiker.ts'
 import { isWaiting, type Sign } from './pose.ts'
+import { META } from './spriteData.ts'
 
 /** A hiker at camp, 3× the 12 px grid */
 export const HIKER_W = 36
@@ -158,13 +159,8 @@ export function campTone(camp: Pick<CampTent, 'waiting' | 'deciding'>): Sign | n
   return camp.deciding > 0 ? 'decision' : camp.waiting > 0 ? 'attention' : null
 }
 
-/** Tent colors, [left face, right face]: ochre, moss, slate, plum */
-export const TENT_COLORS: readonly (readonly [string, string])[] = [
-  ['#c08a2e', '#9c6f22'],
-  ['#6b7a3a', '#55622c'],
-  ['#4a5d7a', '#3a4a63'],
-  ['#7a4a6b', '#613a55']
-]
+/** Tent colors, [left face, right face] (sprites.json's tent.colors): ochre, moss, slate, plum */
+export const TENT_COLORS: readonly (readonly [string, string])[] = META.tent.colors
 /** A worktree's tent keeps its color */
 export function tentColors(worktreeId: string): readonly [string, string] {
   return TENT_COLORS[fnv1a(worktreeId) % TENT_COLORS.length]

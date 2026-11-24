@@ -3,7 +3,8 @@
 import { memo } from 'react'
 import type { Gear, Look } from '../shared/hiker.ts'
 import { FRAMES, pixels, type Pose } from '../shared/pixels.ts'
-import { SIGN_COLORS, SIGN_GLYPHS, type Sign } from '../shared/pose.ts'
+import { SIGN_COLORS, type Sign } from '../shared/pose.ts'
+import { META, sheetRects } from '../shared/spriteData.ts'
 
 const MOTION: Partial<Record<Pose, string>> = {
   stand: 'cs-bob',
@@ -44,12 +45,15 @@ export const Hiker = memo(function Hiker({ look, pose, gear, scale, label, grey 
       aria-hidden={decorative || undefined}
     >
       {sign && scale > 1 && (
-        // A 5×7 board over the head; its glyph on a 3×5 grid, one unit in from each edge
+        // The sign's board over the head (3.5 cells right, 8 up); its key colour is the theme's token
         <g className="cs-sign">
-          <rect x={3.5} y={-8} width={5} height={7} style={{ fill: SIGN_COLORS[sign] }} />
-          {SIGN_GLYPHS[sign].map(([x, y]) => (
-            <rect key={`${x},${y}`} x={4.5 + x} y={-7 + y} width={1} height={1} fill="#111113" />
-          ))}
+          {sheetRects(META.signs[sign].sheet).map((r, i) =>
+            r.fill === META.signs[sign].key ? (
+              <rect key={i} x={3.5 + r.x} y={-8 + r.y} width={r.w} height={r.h} style={{ fill: SIGN_COLORS[sign] }} />
+            ) : (
+              <rect key={i} x={3.5 + r.x} y={-8 + r.y} width={r.w} height={r.h} fill={r.fill} />
+            )
+          )}
         </g>
       )}
       {Array.from({ length: frames }, (_, f) => (

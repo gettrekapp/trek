@@ -265,7 +265,16 @@ test('the board\'s art: 14×16 at the buildings\' scale, inside its grid; unread
   const unread = boardArt(true).rects
   assert.equal(read.some((r) => r.fill === '#ff4d3d'), false, 'no red pin when read')
   assert.equal(unread.some((r) => r.fill === '#ff4d3d'), true)
-  assert.deepEqual(unread.slice(0, read.length - 4), read.slice(0, read.length - 4), 'the same board under the fresh note')
+  // The same board under the fresh note (x 5–9, y 3–8) and its pin (x 6–7, y 2–3): every other cell alike
+  const cells = (rects) => {
+    const g = Array.from({ length: 16 }, () => Array(14).fill(null))
+    for (const r of rects) for (let y = r.y; y < r.y + r.h; y++) for (let x = r.x; x < r.x + r.w; x++) g[y][x] = r.fill
+    return g
+  }
+  const [a, b] = [cells(read), cells(unread)]
+  const under = (x, y) => (x >= 5 && x <= 9 && y >= 3 && y <= 8) || (x >= 6 && x <= 7 && y >= 2 && y <= 3)
+  for (let y = 0; y < 16; y++) for (let x = 0; x < 14; x++) if (!under(x, y)) assert.equal(b[y][x], a[y][x], `the same board under the fresh note at ${x},${y}`)
+  assert.equal(b[2][6], '#ff4d3d', 'the pin above the frame\'s top')
 })
 
 /** A session for the layout */
