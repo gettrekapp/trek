@@ -101,7 +101,8 @@ export function renderModule({ meta, sheets }) {
 
 export const buildGenerated = (dir = SPRITES) => renderModule(readSheets(dir))
 
-const current = () => (existsSync(GENERATED) ? readFileSync(GENERATED, 'utf8') : '')
+/** The generated file as it is, CRs dropped (a Windows checkout may hold CRLF; we write LF) */
+const current = () => (existsSync(GENERATED) ? readFileSync(GENERATED, 'utf8').replace(/\r/g, '') : '')
 
 function write() {
   const text = buildGenerated()

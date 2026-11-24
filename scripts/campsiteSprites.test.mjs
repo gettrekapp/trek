@@ -115,3 +115,102 @@ test('gridRects joins runs of a colour in a row, mapping colours', () => {
     { x: 0, y: 1, w: 1, h: 1, fill: '#333333' }
   ])
 })
+
+// ---- The real sprites (plugins/campsite/sprites/, decoded into sprites.gen.ts) ----
+import { GENERATED, buildGenerated } from './campsite-sprites.mjs'
+import { META, SHEETS } from '../plugins/campsite/shared/sprites.gen.ts'
+import { hasSheet, hikerRects, sheetRects, sheetSize } from '../plugins/campsite/shared/spriteData.ts'
+import { sweepHikers } from './campsite-sprites/hikerSweep.mjs'
+import { heartPixels, rasterize } from '../plugins/campsite/shared/stage.ts'
+import { DOG_GRID, DOG_POSES, dogPixels } from '../plugins/campsite/shared/dog.ts'
+import { ANIMAL_IDS, animalPixels, animalSize } from '../plugins/campsite/shared/animalPixels.ts'
+import { BOARD_SIZE, boardArt, buildingArt, iconArt } from '../plugins/campsite/shared/buildingPixels.ts'
+import { BUILDING_IDS, building } from '../plugins/campsite/shared/catalog.ts'
+import { CAIRN_GRID, FLAG, PLANTED, cairnRects, flagRects } from '../plugins/campsite/shared/mountain.ts'
+import { tentColors } from '../plugins/campsite/shared/layout.ts'
+import { HAIRS, HAT_COLORS, JACKETS, NEUTRAL_JACKET, PACKS, PANTS, SKINS } from '../plugins/campsite/shared/hiker.ts'
+import { KIT_BOOTS, KIT_HATS, KIT_PACKS } from '../plugins/campsite/shared/pixels.ts'
+import { PALETTES } from '../plugins/campsite/shared/world.ts'
+
+const drawsAs = (a, b, w, h, what) => assert.ok(Buffer.from(rasterize(a, w, h)).equals(Buffer.from(rasterize(b, w, h))), what)
+
+test('sprites.gen.ts is current with plugins/campsite/sprites/ (run `npm run campsite:sprites`)', () => {
+  assert.equal(readFileSync(GENERATED, 'utf8').replace(/\r/g, ''), buildGenerated())
+})
+
+test('every sheet sprites.json names elsewhere exists', () => {
+  const named = [
+    ...Object.values(META.buildings).flat(),
+    ...Object.values(META.icons).flat(),
+    META.lights.sheet,
+    ...Object.values(META.signs).map((s) => s.sheet),
+    META.scenery.star,
+    META.scenery.moon.sheet,
+    META.scenery.moon.bite,
+    META.scenery.ridge.sheet,
+    META.scenery.ground.sheet,
+    META.scenery.tent.sheet,
+    META.scenery.log.sheet,
+    ...META.scenery.pines.map((p) => p.sheet),
+    META.scenery.fire.hearth.sheet,
+    ...META.scenery.fire.flames.map((p) => p.sheet),
+    ...META.scenery.fire.embers.map((p) => p.sheet),
+    ...Object.values(META.scenery.fire.rings).map((p) => p.sheet),
+    ...META.scenery.mountains.map((m) => m.sheet),
+    META.scenery.flowers.short,
+    META.scenery.flowers.tall,
+    ...Object.values(META.scenery.particles)
+  ]
+  for (const name of named) assert.ok(hasSheet(name), name)
+  for (const name of Object.keys(META.sheets)) assert.ok(hasSheet(name), name)
+  assert.equal(Object.keys(SHEETS).length, Object.keys(META.sheets).length)
+})
+
+test('the colour lists and palettes are the code\'s, at the same lengths and order', () => {
+  const c = META.hiker.colors
+  assert.deepEqual(c.hatColors, [...HAT_COLORS])
+  assert.deepEqual(c.hairs, [...HAIRS])
+  assert.deepEqual(c.skins, [...SKINS])
+  assert.deepEqual(c.packs, [...PACKS])
+  assert.deepEqual(c.pants, [...PANTS])
+  assert.deepEqual(c.jackets, { ...JACKETS })
+  assert.equal(c.neutralJacket, NEUTRAL_JACKET)
+  assert.deepEqual([c.kitPacks, c.kitBoots, c.kitHats], [[...KIT_PACKS], [...KIT_BOOTS], [...KIT_HATS]])
+  assert.deepEqual(META.palettes, PALETTES)
+})
+
+// Parity with the code that draws today. Removed in part 2, when the sprites become the source.
+test('the sprites draw every hiker as the code does', () => {
+  assert.ok(sweepHikers(hikerRects) > 100_000)
+})
+
+test('the sprites draw the dog, wildlife, buildings, icons, board, flags, cairns and heart as the code does', () => {
+  for (const pose of DOG_POSES) for (const f of [0, 1]) drawsAs(sheetRects(`dog/${pose}`, f), dogPixels(pose, f), DOG_GRID.w, DOG_GRID.h, `dog ${pose} ${f}`)
+  for (const id of ANIMAL_IDS) {
+    const { w, h } = animalSize(id)
+    for (const f of [0, 1]) drawsAs(sheetRects(`animals/${id}`, f), animalPixels(id, f), w, h, `${id} ${f}`)
+  }
+  for (const [id, tiers] of Object.entries(META.buildings))
+    tiers.forEach((name, i) => {
+      const art = buildingArt(id, i + 1)
+      assert.deepEqual(sheetSize(name), { w: art.w, h: art.h, frames: 1 })
+      drawsAs(sheetRects(name), art.rects, art.w, art.h, `${id} ${i + 1}`)
+    })
+  for (const id of BUILDING_IDS)
+    for (let t = 1; t <= building(id).tiers.length; t++) {
+      const art = iconArt(id, t)
+      drawsAs(sheetRects(META.icons[id][t - 1]), art.rects, art.w, art.h, `icon ${id} ${t}`)
+    }
+  drawsAs(sheetRects('buildings/board'), boardArt(false).rects, BOARD_SIZE.w, BOARD_SIZE.h, 'board')
+  drawsAs(sheetRects('buildings/board-unread'), boardArt(true).rects, BOARD_SIZE.w, BOARD_SIZE.h, 'board unread')
+  const [k0, k1] = META.tent.keys
+  for (const id of ['a', 'feature/x', 'wt-7', 'main']) {
+    const [main, shade] = tentColors(id)
+    drawsAs(sheetRects('trails/flag', 0, { [k0]: main, [k1]: shade }), flagRects(id, false), FLAG.w, FLAG.h, `flag ${id}`)
+    drawsAs(sheetRects('trails/flag-planted', 0, { [k0]: main, [k1]: shade }), flagRects(id, true), PLANTED.w, PLANTED.h, `planted ${id}`)
+  }
+  for (let n = 1; n <= 6; n++) drawsAs(sheetRects(`trails/cairn-${n}`), cairnRects(n), CAIRN_GRID.w, CAIRN_GRID.h, `cairn ${n}`)
+  // The heart's sheet is its 7×6 grid (it draws at HEART_SCALE)
+  assert.deepEqual(sheetSize('ui/heart'), { w: 7, h: 6, frames: 1 })
+  drawsAs(sheetRects('ui/heart'), heartPixels(), 7, 6, 'heart')
+})

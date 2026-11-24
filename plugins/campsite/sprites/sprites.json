@@ -1,0 +1,1440 @@
+{
+  "version": 1,
+  "sheets": {
+    "animals/bat": {
+      "w": 13,
+      "h": 5,
+      "frames": 2,
+      "scale": 3
+    },
+    "animals/bear": {
+      "w": 22,
+      "h": 14,
+      "frames": 2,
+      "scale": 3
+    },
+    "animals/beaver": {
+      "w": 12,
+      "h": 4,
+      "frames": 2,
+      "scale": 3
+    },
+    "animals/chipmunk": {
+      "w": 9,
+      "h": 6,
+      "frames": 2,
+      "scale": 3
+    },
+    "animals/deer": {
+      "w": 20,
+      "h": 16,
+      "frames": 2,
+      "scale": 3
+    },
+    "animals/duck": {
+      "w": 10,
+      "h": 7,
+      "frames": 2,
+      "scale": 3
+    },
+    "animals/elk": {
+      "w": 22,
+      "h": 17,
+      "frames": 2,
+      "scale": 3
+    },
+    "animals/fox": {
+      "w": 15,
+      "h": 8,
+      "frames": 2,
+      "scale": 3
+    },
+    "animals/frog": {
+      "w": 8,
+      "h": 4,
+      "frames": 2,
+      "scale": 3
+    },
+    "animals/hawk": {
+      "w": 16,
+      "h": 8,
+      "frames": 2,
+      "scale": 3
+    },
+    "animals/heron": {
+      "w": 12,
+      "h": 16,
+      "frames": 2,
+      "scale": 3
+    },
+    "animals/lynx": {
+      "w": 14,
+      "h": 11,
+      "frames": 2,
+      "scale": 3
+    },
+    "animals/marmot": {
+      "w": 11,
+      "h": 8,
+      "frames": 2,
+      "scale": 3
+    },
+    "animals/moose": {
+      "w": 24,
+      "h": 18,
+      "frames": 2,
+      "scale": 3
+    },
+    "animals/otter": {
+      "w": 14,
+      "h": 4,
+      "frames": 2,
+      "scale": 3
+    },
+    "animals/owl": {
+      "w": 11,
+      "h": 9,
+      "frames": 2,
+      "scale": 3
+    },
+    "animals/porcupine": {
+      "w": 12,
+      "h": 8,
+      "frames": 2,
+      "scale": 3
+    },
+    "animals/rabbit": {
+      "w": 10,
+      "h": 10,
+      "frames": 2,
+      "scale": 3
+    },
+    "animals/raccoon": {
+      "w": 13,
+      "h": 8,
+      "frames": 2,
+      "scale": 3
+    },
+    "animals/skunk": {
+      "w": 13,
+      "h": 7,
+      "frames": 2,
+      "scale": 3
+    },
+    "animals/squirrel": {
+      "w": 10,
+      "h": 8,
+      "frames": 2,
+      "scale": 3
+    },
+    "animals/stag": {
+      "w": 20,
+      "h": 16,
+      "frames": 2,
+      "scale": 3
+    },
+    "animals/wolf": {
+      "w": 18,
+      "h": 11,
+      "frames": 2,
+      "scale": 3
+    },
+    "animals/woodpecker": {
+      "w": 12,
+      "h": 8,
+      "frames": 2,
+      "scale": 3
+    },
+    "buildings/board": {
+      "w": 14,
+      "h": 16,
+      "scale": 2
+    },
+    "buildings/board-unread": {
+      "w": 14,
+      "h": 16,
+      "scale": 2
+    },
+    "buildings/bulb": {
+      "w": 2,
+      "h": 2,
+      "scale": 1
+    },
+    "buildings/cabins-1": {
+      "w": 46,
+      "h": 34,
+      "scale": 2
+    },
+    "buildings/fire-ring-2": {
+      "w": 60,
+      "h": 8,
+      "scale": 1
+    },
+    "buildings/fire-ring-3": {
+      "w": 76,
+      "h": 11,
+      "scale": 1
+    },
+    "buildings/garden-1": {
+      "w": 26,
+      "h": 14,
+      "scale": 2
+    },
+    "buildings/garden-2": {
+      "w": 26,
+      "h": 14,
+      "scale": 2
+    },
+    "buildings/icons/fire-1": {
+      "w": 24,
+      "h": 12,
+      "scale": 1
+    },
+    "buildings/icons/fire-2": {
+      "w": 24,
+      "h": 12,
+      "scale": 1
+    },
+    "buildings/icons/fire-3": {
+      "w": 24,
+      "h": 12,
+      "scale": 1
+    },
+    "buildings/icons/lake-1": {
+      "w": 40,
+      "h": 10,
+      "scale": 1
+    },
+    "buildings/icons/lake-2": {
+      "w": 40,
+      "h": 10,
+      "scale": 1
+    },
+    "buildings/icons/lights-1": {
+      "w": 24,
+      "h": 6,
+      "scale": 1
+    },
+    "buildings/lake-1": {
+      "w": 90,
+      "h": 10,
+      "scale": 2
+    },
+    "buildings/lake-2": {
+      "w": 90,
+      "h": 10,
+      "scale": 2
+    },
+    "buildings/shed-1": {
+      "w": 30,
+      "h": 26,
+      "scale": 2
+    },
+    "buildings/shed-2": {
+      "w": 30,
+      "h": 26,
+      "scale": 2
+    },
+    "buildings/signpost-1": {
+      "w": 30,
+      "h": 28,
+      "scale": 2
+    },
+    "buildings/tower-1": {
+      "w": 16,
+      "h": 34,
+      "scale": 2
+    },
+    "buildings/tower-2": {
+      "w": 16,
+      "h": 34,
+      "scale": 2
+    },
+    "dog/happy": {
+      "w": 12,
+      "h": 8,
+      "frames": 2,
+      "scale": 3
+    },
+    "dog/run": {
+      "w": 12,
+      "h": 8,
+      "frames": 2,
+      "scale": 3
+    },
+    "dog/sit": {
+      "w": 12,
+      "h": 8,
+      "frames": 2,
+      "scale": 3
+    },
+    "hikers/beard": {
+      "w": 12,
+      "h": 16,
+      "scale": 3
+    },
+    "hikers/body/binoculars": {
+      "w": 12,
+      "h": 16,
+      "scale": 3
+    },
+    "hikers/body/cheer": {
+      "w": 12,
+      "h": 16,
+      "scale": 3
+    },
+    "hikers/body/chop": {
+      "w": 12,
+      "h": 16,
+      "frames": 2,
+      "scale": 3
+    },
+    "hikers/body/fire": {
+      "w": 12,
+      "h": 16,
+      "frames": 2,
+      "scale": 3
+    },
+    "hikers/body/map": {
+      "w": 12,
+      "h": 16,
+      "scale": 3
+    },
+    "hikers/body/radio": {
+      "w": 12,
+      "h": 16,
+      "frames": 2,
+      "scale": 3
+    },
+    "hikers/body/sit": {
+      "w": 12,
+      "h": 16,
+      "scale": 3
+    },
+    "hikers/body/stand": {
+      "w": 12,
+      "h": 16,
+      "scale": 3
+    },
+    "hikers/body/tent": {
+      "w": 12,
+      "h": 16,
+      "frames": 2,
+      "scale": 3
+    },
+    "hikers/body/think": {
+      "w": 12,
+      "h": 16,
+      "scale": 3
+    },
+    "hikers/body/walk": {
+      "w": 12,
+      "h": 16,
+      "frames": 2,
+      "scale": 3
+    },
+    "hikers/body/wave": {
+      "w": 12,
+      "h": 16,
+      "frames": 2,
+      "scale": 3
+    },
+    "hikers/front/binoculars": {
+      "w": 12,
+      "h": 16,
+      "scale": 3
+    },
+    "hikers/front/cheer": {
+      "w": 12,
+      "h": 16,
+      "scale": 3
+    },
+    "hikers/front/chop": {
+      "w": 12,
+      "h": 16,
+      "frames": 2,
+      "scale": 3
+    },
+    "hikers/front/radio": {
+      "w": 12,
+      "h": 16,
+      "frames": 2,
+      "scale": 3
+    },
+    "hikers/hats/beanie": {
+      "w": 12,
+      "h": 16,
+      "scale": 3
+    },
+    "hikers/hats/bucket": {
+      "w": 12,
+      "h": 16,
+      "scale": 3
+    },
+    "hikers/hats/cap": {
+      "w": 12,
+      "h": 16,
+      "scale": 3
+    },
+    "hikers/hats/headlamp": {
+      "w": 12,
+      "h": 16,
+      "scale": 3
+    },
+    "hikers/hats/none": {
+      "w": 12,
+      "h": 16,
+      "scale": 3
+    },
+    "hikers/held/compass": {
+      "w": 12,
+      "h": 16,
+      "frames": 3,
+      "scale": 3
+    },
+    "hikers/held/map": {
+      "w": 12,
+      "h": 16,
+      "frames": 3,
+      "scale": 3
+    },
+    "hikers/held/mug": {
+      "w": 12,
+      "h": 16,
+      "frames": 3,
+      "scale": 3
+    },
+    "hikers/held/pole": {
+      "w": 12,
+      "h": 16,
+      "frames": 3,
+      "scale": 3
+    },
+    "hikers/kit/hat-1": {
+      "w": 12,
+      "h": 16,
+      "scale": 3
+    },
+    "hikers/kit/hat-2": {
+      "w": 12,
+      "h": 16,
+      "scale": 3
+    },
+    "hikers/kit/hat-3": {
+      "w": 12,
+      "h": 16,
+      "scale": 3
+    },
+    "hikers/kit/pack": {
+      "w": 12,
+      "h": 16,
+      "scale": 3
+    },
+    "hikers/kit/tool-1": {
+      "w": 12,
+      "h": 16,
+      "scale": 3
+    },
+    "hikers/kit/tool-2": {
+      "w": 12,
+      "h": 16,
+      "scale": 3
+    },
+    "hikers/kit/tool-3": {
+      "w": 12,
+      "h": 16,
+      "scale": 3
+    },
+    "hikers/pack": {
+      "w": 12,
+      "h": 16,
+      "scale": 3
+    },
+    "hikers/sleep": {
+      "w": 12,
+      "h": 16,
+      "frames": 2,
+      "scale": 3
+    },
+    "scenery/ember-1": {
+      "w": 2,
+      "h": 2,
+      "scale": 1
+    },
+    "scenery/ember-2": {
+      "w": 2,
+      "h": 2,
+      "scale": 1
+    },
+    "scenery/firefly": {
+      "w": 2,
+      "h": 2,
+      "scale": 1
+    },
+    "scenery/flame-1": {
+      "w": 6,
+      "h": 12,
+      "scale": 1
+    },
+    "scenery/flame-2": {
+      "w": 6,
+      "h": 20,
+      "scale": 1
+    },
+    "scenery/flame-3": {
+      "w": 6,
+      "h": 10,
+      "scale": 1
+    },
+    "scenery/flower": {
+      "w": 2,
+      "h": 5,
+      "scale": 1
+    },
+    "scenery/flower-tall": {
+      "w": 2,
+      "h": 6,
+      "scale": 1
+    },
+    "scenery/ground": {
+      "w": 16,
+      "h": 14,
+      "scale": 1
+    },
+    "scenery/hearth": {
+      "w": 46,
+      "h": 6,
+      "scale": 1
+    },
+    "scenery/leaf": {
+      "w": 2,
+      "h": 2,
+      "scale": 1
+    },
+    "scenery/log": {
+      "w": 72,
+      "h": 6,
+      "scale": 1
+    },
+    "scenery/moon": {
+      "w": 12,
+      "h": 12,
+      "scale": 1
+    },
+    "scenery/moon-bite": {
+      "w": 12,
+      "h": 12,
+      "scale": 1
+    },
+    "scenery/pine-30": {
+      "w": 19,
+      "h": 30,
+      "scale": 1
+    },
+    "scenery/pine-37": {
+      "w": 23,
+      "h": 37,
+      "scale": 1
+    },
+    "scenery/pine-44": {
+      "w": 27,
+      "h": 44,
+      "scale": 1
+    },
+    "scenery/pine-50": {
+      "w": 31,
+      "h": 50,
+      "scale": 1
+    },
+    "scenery/rain": {
+      "w": 1,
+      "h": 6,
+      "scale": 1
+    },
+    "scenery/ridge": {
+      "w": 600,
+      "h": 46,
+      "scale": 1
+    },
+    "scenery/snow": {
+      "w": 2,
+      "h": 2,
+      "scale": 1
+    },
+    "scenery/star": {
+      "w": 2,
+      "h": 2,
+      "scale": 1
+    },
+    "scenery/tent": {
+      "w": 84,
+      "h": 52,
+      "scale": 1
+    },
+    "trails/cairn-1": {
+      "w": 10,
+      "h": 14,
+      "scale": 1
+    },
+    "trails/cairn-2": {
+      "w": 10,
+      "h": 14,
+      "scale": 1
+    },
+    "trails/cairn-3": {
+      "w": 10,
+      "h": 14,
+      "scale": 1
+    },
+    "trails/cairn-4": {
+      "w": 10,
+      "h": 14,
+      "scale": 1
+    },
+    "trails/cairn-5": {
+      "w": 10,
+      "h": 14,
+      "scale": 1
+    },
+    "trails/cairn-6": {
+      "w": 10,
+      "h": 14,
+      "scale": 1
+    },
+    "trails/flag": {
+      "w": 5,
+      "h": 7,
+      "scale": 1
+    },
+    "trails/flag-planted": {
+      "w": 7,
+      "h": 11,
+      "scale": 1
+    },
+    "trails/mountain-l": {
+      "w": 400,
+      "h": 94,
+      "scale": 1
+    },
+    "trails/mountain-m": {
+      "w": 280,
+      "h": 94,
+      "scale": 1
+    },
+    "trails/mountain-s": {
+      "w": 180,
+      "h": 94,
+      "scale": 1
+    },
+    "trails/mountain-xs": {
+      "w": 120,
+      "h": 94,
+      "scale": 1
+    },
+    "ui/heart": {
+      "w": 7,
+      "h": 6,
+      "scale": 2
+    },
+    "ui/sign-attention": {
+      "w": 5,
+      "h": 7,
+      "scale": 3
+    },
+    "ui/sign-decision": {
+      "w": 5,
+      "h": 7,
+      "scale": 3
+    }
+  },
+  "hiker": {
+    "keys": {
+      "jacket": "#d97757",
+      "sleeve": "#a55a42",
+      "skin": "#f2c9a0",
+      "hair": "#3b2a1a",
+      "hatColor": "#3a6ea5",
+      "pack": "#6b7a3a",
+      "packShade": "#515d2c",
+      "pants": "#566178",
+      "boot": "#6b4528",
+      "lace": "#d8423a",
+      "cap": "#7a4a6b"
+    },
+    "drop": {
+      "sit": 2,
+      "tent": 1,
+      "fire": 1,
+      "think": 2
+    },
+    "colors": {
+      "hatColors": [
+        "#c94f3d",
+        "#3a6ea5",
+        "#b9a77a",
+        "#d4a017",
+        "#6b7a3a",
+        "#7a4a6b"
+      ],
+      "hairs": [
+        "#3b2a1a",
+        "#e0b050",
+        "#8a3b1c",
+        "#222222",
+        "#bbbbbb"
+      ],
+      "skins": [
+        "#f2c9a0",
+        "#d9a066",
+        "#a86b3c",
+        "#6e4527"
+      ],
+      "packs": [
+        "#6b7a3a",
+        "#8a5a2b",
+        "#4a5d7a",
+        "#c08a2e",
+        "#7a4a6b",
+        "#3f6f6a"
+      ],
+      "pants": [
+        "#566178",
+        "#6a6e55",
+        "#77634f",
+        "#4d6a7c"
+      ],
+      "jackets": {
+        "claude": "#d97757",
+        "codex": "#3fae6a",
+        "gemini": "#4c8df6",
+        "grok": "#8f96a0"
+      },
+      "neutralJacket": "#a08a6a",
+      "kitPacks": [
+        "#c8a46a",
+        "#3f6b3a",
+        "#a8323a"
+      ],
+      "kitBoots": [
+        "#8a5a2b",
+        "#1e1e24",
+        "#1e1e24"
+      ],
+      "kitHats": [
+        "#b9a77a",
+        "#8a6a3a",
+        "#3f5a3a"
+      ]
+    }
+  },
+  "buildings": {
+    "cabins": [
+      "buildings/cabins-1",
+      "buildings/cabins-1",
+      "buildings/cabins-1"
+    ],
+    "lake": [
+      "buildings/lake-1",
+      "buildings/lake-2"
+    ],
+    "garden": [
+      "buildings/garden-1",
+      "buildings/garden-2"
+    ],
+    "shed": [
+      "buildings/shed-1",
+      "buildings/shed-2"
+    ],
+    "signpost": [
+      "buildings/signpost-1"
+    ],
+    "tower": [
+      "buildings/tower-1",
+      "buildings/tower-2"
+    ]
+  },
+  "icons": {
+    "lights": [
+      "buildings/icons/lights-1"
+    ],
+    "fire": [
+      "buildings/icons/fire-1",
+      "buildings/icons/fire-2",
+      "buildings/icons/fire-3"
+    ],
+    "garden": [
+      "buildings/garden-1",
+      "buildings/garden-2"
+    ],
+    "lake": [
+      "buildings/icons/lake-1",
+      "buildings/icons/lake-2"
+    ],
+    "cabins": [
+      "buildings/cabins-1",
+      "buildings/cabins-1",
+      "buildings/cabins-1"
+    ],
+    "shed": [
+      "buildings/shed-1",
+      "buildings/shed-2"
+    ],
+    "signpost": [
+      "buildings/signpost-1"
+    ],
+    "tower": [
+      "buildings/tower-1",
+      "buildings/tower-2"
+    ]
+  },
+  "lights": {
+    "sheet": "buildings/bulb",
+    "key": "#ffd27a",
+    "colors": [
+      "#ffd27a",
+      "#ff8a5c",
+      "#9fd3ff",
+      "#b8f28a"
+    ],
+    "unlit": "#4a4552"
+  },
+  "signs": {
+    "attention": {
+      "sheet": "ui/sign-attention",
+      "key": "#e2a336"
+    },
+    "decision": {
+      "sheet": "ui/sign-decision",
+      "key": "#b18cff"
+    }
+  },
+  "tent": {
+    "keys": [
+      "#c08a2e",
+      "#9c6f22"
+    ],
+    "colors": [
+      [
+        "#c08a2e",
+        "#9c6f22"
+      ],
+      [
+        "#6b7a3a",
+        "#55622c"
+      ],
+      [
+        "#4a5d7a",
+        "#3a4a63"
+      ],
+      [
+        "#7a4a6b",
+        "#613a55"
+      ]
+    ]
+  },
+  "palettes": {
+    "dusk": {
+      "sky": "#1a1622",
+      "stars": "#5a5068",
+      "starAlpha": 1,
+      "moreStars": 0,
+      "moon": "#f0c9a0",
+      "bite": 1,
+      "ridge": "#272031",
+      "peak": "#2f2740",
+      "ledge": "#463c5c",
+      "path": "#3d3450",
+      "pineLight": "#1e1a27",
+      "pineDark": "#17141d",
+      "pineRust": null,
+      "ground": "#16141b",
+      "groundEdge": "#2c2536",
+      "trail": "#221e2a",
+      "snow": null,
+      "glow": 1,
+      "lights": true
+    },
+    "night": {
+      "sky": "#0e0d15",
+      "stars": "#6a6482",
+      "starAlpha": 1,
+      "moreStars": 1,
+      "moon": "#d9dce6",
+      "bite": 1,
+      "ridge": "#1a1723",
+      "peak": "#221e2e",
+      "ledge": "#373149",
+      "path": "#2f2a3f",
+      "pineLight": "#14121b",
+      "pineDark": "#0f0d14",
+      "pineRust": null,
+      "ground": "#0f0e13",
+      "groundEdge": "#1f1c28",
+      "trail": "#17151e",
+      "snow": null,
+      "glow": 1.35,
+      "lights": true
+    },
+    "dawn": {
+      "sky": "#3a2e3c",
+      "stars": "#6a5e74",
+      "starAlpha": 0.45,
+      "moreStars": 0,
+      "moon": "#efd3b6",
+      "bite": 1,
+      "ridge": "#352d3e",
+      "peak": "#41384e",
+      "ledge": "#5a4e6c",
+      "path": "#4f445f",
+      "pineLight": "#26212e",
+      "pineDark": "#1f1b25",
+      "pineRust": null,
+      "ground": "#1f1b23",
+      "groundEdge": "#3a3141",
+      "trail": "#2a2530",
+      "snow": null,
+      "glow": 0.85,
+      "lights": true
+    },
+    "day": {
+      "sky": "#36404e",
+      "stars": "#5a5068",
+      "starAlpha": 0,
+      "moreStars": 0,
+      "moon": "#e6e0c6",
+      "bite": 0,
+      "ridge": "#414b59",
+      "peak": "#4d5867",
+      "ledge": "#66717f",
+      "path": "#5c6775",
+      "pineLight": "#2f3b33",
+      "pineDark": "#28322b",
+      "pineRust": null,
+      "ground": "#262c25",
+      "groundEdge": "#3a4636",
+      "trail": "#30372e",
+      "snow": null,
+      "glow": 0.6,
+      "lights": false
+    }
+  },
+  "scenery": {
+    "keys": {
+      "ridgeTop": "#2b2436",
+      "peakTop": "#352c47"
+    },
+    "star": "scenery/star",
+    "stars": [
+      [
+        7,
+        14
+      ],
+      [
+        16,
+        8
+      ],
+      [
+        23,
+        30
+      ],
+      [
+        34,
+        18
+      ],
+      [
+        41,
+        10
+      ],
+      [
+        55,
+        16
+      ],
+      [
+        63,
+        22
+      ],
+      [
+        74,
+        8
+      ],
+      [
+        82,
+        26
+      ],
+      [
+        96,
+        20
+      ]
+    ],
+    "moreStars": [
+      [
+        3,
+        24
+      ],
+      [
+        11,
+        30
+      ],
+      [
+        19,
+        12
+      ],
+      [
+        28,
+        6
+      ],
+      [
+        38,
+        26
+      ],
+      [
+        47,
+        10
+      ],
+      [
+        51,
+        28
+      ],
+      [
+        59,
+        8
+      ],
+      [
+        68,
+        14
+      ],
+      [
+        78,
+        30
+      ],
+      [
+        88,
+        12
+      ],
+      [
+        92,
+        32
+      ]
+    ],
+    "moon": {
+      "sheet": "scenery/moon",
+      "bite": "scenery/moon-bite",
+      "x": 0,
+      "y": 12
+    },
+    "ridge": {
+      "sheet": "scenery/ridge",
+      "x": 0,
+      "y": 52
+    },
+    "ground": {
+      "sheet": "scenery/ground",
+      "x": 0,
+      "y": 98
+    },
+    "pines": [
+      {
+        "left": 1,
+        "sheet": "scenery/pine-30",
+        "x": 0,
+        "y": 68,
+        "tone": "dark",
+        "rust": true
+      },
+      {
+        "left": 3.5,
+        "sheet": "scenery/pine-44",
+        "x": 0,
+        "y": 54,
+        "tone": "light",
+        "rust": false
+      },
+      {
+        "left": 6.5,
+        "sheet": "scenery/pine-37",
+        "x": 0,
+        "y": 61,
+        "tone": "dark",
+        "rust": false
+      },
+      {
+        "left": 10,
+        "sheet": "scenery/pine-30",
+        "x": 0,
+        "y": 68,
+        "tone": "light",
+        "rust": true
+      },
+      {
+        "left": 14,
+        "sheet": "scenery/pine-50",
+        "x": 0,
+        "y": 48,
+        "tone": "dark",
+        "rust": false
+      },
+      {
+        "left": 19,
+        "sheet": "scenery/pine-44",
+        "x": 0,
+        "y": 54,
+        "tone": "light",
+        "rust": false
+      },
+      {
+        "left": 27,
+        "sheet": "scenery/pine-37",
+        "x": 0,
+        "y": 61,
+        "tone": "dark",
+        "rust": true
+      },
+      {
+        "left": 36,
+        "sheet": "scenery/pine-50",
+        "x": 0,
+        "y": 48,
+        "tone": "light",
+        "rust": false
+      },
+      {
+        "left": 59,
+        "sheet": "scenery/pine-44",
+        "x": 0,
+        "y": 54,
+        "tone": "dark",
+        "rust": false
+      },
+      {
+        "left": 66,
+        "sheet": "scenery/pine-37",
+        "x": 0,
+        "y": 61,
+        "tone": "light",
+        "rust": true
+      },
+      {
+        "left": 74,
+        "sheet": "scenery/pine-30",
+        "x": 0,
+        "y": 68,
+        "tone": "dark",
+        "rust": false
+      },
+      {
+        "left": 81,
+        "sheet": "scenery/pine-44",
+        "x": 0,
+        "y": 54,
+        "tone": "light",
+        "rust": false
+      },
+      {
+        "left": 86,
+        "sheet": "scenery/pine-37",
+        "x": 0,
+        "y": 61,
+        "tone": "dark",
+        "rust": true
+      },
+      {
+        "left": 90,
+        "sheet": "scenery/pine-30",
+        "x": 0,
+        "y": 68,
+        "tone": "light",
+        "rust": false
+      },
+      {
+        "left": 93.5,
+        "sheet": "scenery/pine-50",
+        "x": 0,
+        "y": 48,
+        "tone": "dark",
+        "rust": false
+      },
+      {
+        "left": 97,
+        "sheet": "scenery/pine-44",
+        "x": 0,
+        "y": 54,
+        "tone": "light",
+        "rust": true
+      }
+    ],
+    "tent": {
+      "sheet": "scenery/tent",
+      "x": -42,
+      "y": 48
+    },
+    "log": {
+      "sheet": "scenery/log",
+      "x": -36,
+      "y": 96
+    },
+    "fire": {
+      "hearth": {
+        "sheet": "scenery/hearth",
+        "x": -23,
+        "y": 96
+      },
+      "flames": [
+        {
+          "sheet": "scenery/flame-1",
+          "x": -10,
+          "y": 84
+        },
+        {
+          "sheet": "scenery/flame-2",
+          "x": -3,
+          "y": 76
+        },
+        {
+          "sheet": "scenery/flame-3",
+          "x": 4,
+          "y": 86
+        }
+      ],
+      "embers": [
+        {
+          "sheet": "scenery/ember-1",
+          "x": 6,
+          "y": 67
+        },
+        {
+          "sheet": "scenery/ember-2",
+          "x": -6,
+          "y": 60
+        }
+      ],
+      "rings": {
+        "2": {
+          "sheet": "buildings/fire-ring-2",
+          "x": -30,
+          "y": 97
+        },
+        "3": {
+          "sheet": "buildings/fire-ring-3",
+          "x": -38,
+          "y": 95
+        }
+      }
+    },
+    "mountains": [
+      {
+        "sheet": "trails/mountain-l",
+        "x": -200,
+        "y": 4,
+        "room": 440,
+        "scale": 1,
+        "ledges": [
+          {
+            "stage": 0,
+            "x": -53,
+            "y": 30,
+            "w": 35,
+            "holds": 6
+          },
+          {
+            "stage": 1,
+            "x": 10,
+            "y": 26,
+            "w": 35,
+            "holds": 6
+          },
+          {
+            "stage": 2,
+            "x": -36,
+            "y": 22,
+            "w": 35,
+            "holds": 6
+          },
+          {
+            "stage": 3,
+            "x": -7,
+            "y": 18,
+            "w": 35,
+            "holds": 6
+          },
+          {
+            "stage": 4,
+            "x": -15,
+            "y": 13,
+            "w": 31,
+            "holds": 4
+          }
+        ],
+        "cairn": {
+          "x": -66,
+          "y": 30
+        }
+      },
+      {
+        "sheet": "trails/mountain-m",
+        "x": -140,
+        "y": 4,
+        "room": 308,
+        "scale": 0.7,
+        "ledges": [
+          {
+            "stage": 0,
+            "x": -37,
+            "y": 30,
+            "w": 35,
+            "holds": 6
+          },
+          {
+            "stage": 1,
+            "x": -4,
+            "y": 26,
+            "w": 35,
+            "holds": 6
+          },
+          {
+            "stage": 2,
+            "x": -25,
+            "y": 22,
+            "w": 35,
+            "holds": 6
+          },
+          {
+            "stage": 3,
+            "x": -16,
+            "y": 18,
+            "w": 35,
+            "holds": 6
+          },
+          {
+            "stage": 4,
+            "x": -7,
+            "y": 13,
+            "w": 15,
+            "holds": 2
+          }
+        ],
+        "cairn": {
+          "x": -50,
+          "y": 30
+        }
+      },
+      {
+        "sheet": "trails/mountain-s",
+        "x": -90,
+        "y": 4,
+        "room": 198,
+        "scale": 0.45,
+        "ledges": [
+          {
+            "stage": 0,
+            "x": -23,
+            "y": 30,
+            "w": 35,
+            "holds": 6
+          },
+          {
+            "stage": 1,
+            "x": -16,
+            "y": 26,
+            "w": 35,
+            "holds": 6
+          },
+          {
+            "stage": 2,
+            "x": -15,
+            "y": 22,
+            "w": 29,
+            "holds": 5
+          },
+          {
+            "stage": 3,
+            "x": -6,
+            "y": 18,
+            "w": 17,
+            "holds": 3
+          },
+          {
+            "stage": 4,
+            "x": -3,
+            "y": 13,
+            "w": 7,
+            "holds": 1
+          }
+        ],
+        "cairn": {
+          "x": -36,
+          "y": 30
+        }
+      },
+      {
+        "sheet": "trails/mountain-xs",
+        "x": -60,
+        "y": 4,
+        "room": 132,
+        "scale": 0.3,
+        "ledges": [
+          {
+            "stage": 0,
+            "x": -15,
+            "y": 30,
+            "w": 29,
+            "holds": 5
+          },
+          {
+            "stage": 1,
+            "x": -11,
+            "y": 26,
+            "w": 23,
+            "holds": 4
+          },
+          {
+            "stage": 2,
+            "x": -9,
+            "y": 22,
+            "w": 17,
+            "holds": 3
+          },
+          {
+            "stage": 3,
+            "x": -4,
+            "y": 18,
+            "w": 11,
+            "holds": 2
+          },
+          {
+            "stage": 4,
+            "x": -3,
+            "y": 13,
+            "w": 7,
+            "holds": 1
+          }
+        ],
+        "cairn": {
+          "x": -28,
+          "y": 30
+        }
+      }
+    ],
+    "flowers": {
+      "short": "scenery/flower",
+      "tall": "scenery/flower-tall",
+      "bloomKey": "#b98aa8",
+      "blooms": [
+        "#b98aa8",
+        "#c9b46e",
+        "#8fa2c6",
+        "#c78f7a"
+      ],
+      "tallEvery": 3,
+      "y": {
+        "short": 95,
+        "tall": 94
+      }
+    },
+    "particles": {
+      "rain": "scenery/rain",
+      "snow": "scenery/snow",
+      "leaf": "scenery/leaf",
+      "firefly": "scenery/firefly"
+    }
+  }
+}
