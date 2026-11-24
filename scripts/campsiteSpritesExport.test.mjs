@@ -144,6 +144,8 @@ import { TENT_COLORS, tentColors } from '../plugins/campsite/shared/layout.ts'
 import { ANIMAL_IDS } from '../plugins/campsite/shared/animalPixels.ts'
 import { DOG_POSES } from '../plugins/campsite/shared/dog.ts'
 import { SIGN_GLYPHS } from '../plugins/campsite/shared/pose.ts'
+import { UNLIT } from '../plugins/campsite/shared/buildingPixels.ts'
+import { HEART_SCALE } from '../plugins/campsite/shared/stage.ts'
 
 test('art: every dog pose and species has two frames; buildings and icons map every tier to a sheet', () => {
   const { sheets, meta } = artPart()
@@ -176,12 +178,21 @@ test('art: flags are in the tent key colours; signs are a key board with the gly
     assert.deepEqual(glyph.sort(), SIGN_GLYPHS[sign].map((p) => [...p]).sort())
   }
   assert.deepEqual(meta.lights.colors, ['#ffd27a', '#ff8a5c', '#9fd3ff', '#b8f28a'])
+  assert.equal(meta.lights.unlit, UNLIT)
+  assert.equal(UNLIT, '#4a4552')
+})
+
+test('art: the heart\'s sheet draws at the dog\'s HEART_SCALE (2×)', () => {
+  const heart = artPart().sheets.find((s) => s.name === 'ui/heart')
+  assert.equal(HEART_SCALE, 2)
+  assert.equal(heart.scale, HEART_SCALE)
 })
 
 import { MOUNTAINS, PINE_SIZES, RIDGE_TILE, SCENERY_KEYS, sceneryPart } from './campsite-sprites/scenery.mjs'
-import { PEAK_HALF, mountain } from '../plugins/campsite/shared/mountain.ts'
+import { PEAK_HALF, mountain, mountainLook } from '../plugins/campsite/shared/mountain.ts'
 import { fireRing } from '../plugins/campsite/shared/buildingPixels.ts'
-import { FEET_Y, GROUND_Y, PINES, STAGE_H, fireParts } from '../plugins/campsite/shared/stage.ts'
+import { FEET_Y, GROUND_Y, PINES, STAGE_H, backdrop, fireParts, logBox, tentShapes } from '../plugins/campsite/shared/stage.ts'
+import { BLOOMS, FLOWER_EVERY, flowers } from '../plugins/campsite/shared/touches.ts'
 import { PALETTES } from '../plugins/campsite/shared/world.ts'
 
 const FIRE_AT = 500
@@ -209,6 +220,8 @@ test('scenery: the hearth, flames, embers and rings sit where fireParts and fire
 test('scenery: each mountain width carries mountain()\'s ledges and cairn at its room', () => {
   const { meta } = sceneryPart()
   assert.equal(meta.scenery.mountains.length, MOUNTAINS.length)
+  // Down to mountain()'s least scale, 0.3
+  assert.deepEqual(meta.scenery.mountains.map((v) => [v.sheet, v.room]), [['trails/mountain-l', 440], ['trails/mountain-m', 308], ['trails/mountain-s', 198], ['trails/mountain-xs', 132]])
   for (const v of meta.scenery.mountains) {
     const m = mountain(FIRE_AT, v.room)
     assert.equal(v.room, Math.round(v.scale * (2 * PEAK_HALF + 40)))
@@ -238,4 +251,111 @@ test('scenery: the ridge tile repeats seamlessly; pines come in PINE_SIZES; keys
   for (const kind of ['rain', 'snow', 'leaf', 'firefly']) assert.ok(byName.has(meta.scenery.particles[kind]), kind)
   assert.ok(byName.has(meta.scenery.moon.sheet) && byName.has(meta.scenery.moon.bite))
   assert.equal(meta.scenery.log.y, FEET_Y - 6)
+})
+
+/** Cells of a strip grid, those in columns where keep(x) holds */
+const cellsWhere = (g, keep) => g.cells.map((c, i) => (keep(i % g.w) ? c : null))
+
+test('scenery: each mountain width draws mountainLook()\'s peak and path at another anchor (peakTop as the peak)', () => {
+  const { sheets, meta } = sceneryPart()
+  const byName = new Map(sheets.map((s) => [s.name, s]))
+  const dusk = PALETTES.dusk
+  for (const v of meta.scenery.mountains) {
+    const look = mountainLook(mountain(FIRE_AT, v.room), dusk)
+    const want = grid(1000, STAGE_H)
+    for (const s of look.shapes) fillPolygon(want, s.points, s.fill)
+    paint(want, look.path)
+    const got = recolor(onStrip(byName, v, FIRE_AT), { [SCENERY_KEYS.peakTop]: dusk.peak })
+    assert.ok(sameGrid(got, want), v.sheet)
+  }
+})
+
+test('scenery: the tent, recoloured from its keys, draws tentShapes() for a worktree of other colours', () => {
+  const { sheets, meta } = sceneryPart()
+  const byName = new Map(sheets.map((s) => [s.name, s]))
+  const id = ['wt-a', 'wt-b', 'wt-c', 'wt-d', 'wt-e'].find((w) => tentColors(w) !== TENT_COLORS[0])
+  assert.ok(id)
+  const [a, b] = tentColors(id)
+  const x = 333
+  const want = grid(1000, STAGE_H)
+  for (const s of tentShapes(x, id)) fillPolygon(want, s.points, s.fill)
+  const got = recolor(onStrip(byName, meta.scenery.tent, x), { [TENT_COLORS[0][0]]: a, [TENT_COLORS[0][1]]: b })
+  assert.ok(sameGrid(got, want))
+})
+
+test('scenery: the log is logBox() less its four corner cells', () => {
+  const { sheets, meta } = sceneryPart()
+  const byName = new Map(sheets.map((s) => [s.name, s]))
+  const x = 401
+  const lb = logBox(x)
+  const want = rectsGrid([lb], 1000, STAGE_H)
+  for (const [cx, cy] of [[lb.x, lb.y], [lb.x + lb.w - 1, lb.y], [lb.x, lb.y + lb.h - 1], [lb.x + lb.w - 1, lb.y + lb.h - 1]]) want.cells[cy * 1000 + cx] = null
+  assert.ok(sameGrid(onStrip(byName, meta.scenery.log, x), want))
+})
+
+test('scenery: the moon\'s disc and bite are backdrop()\'s circles, crisp, the bite only inside the disc', () => {
+  const { sheets, meta } = sceneryPart()
+  const byName = new Map(sheets.map((s) => [s.name, s]))
+  const w = 1500
+  const b = backdrop(w)
+  const inCircle = (c, x, y) => (x + 0.5 - c.x) ** 2 + (y + 0.5 - c.y) ** 2 <= c.r ** 2
+  const disc = grid(w, STAGE_H)
+  const bite = grid(w, STAGE_H)
+  for (let y = 0; y < STAGE_H; y++)
+    for (let x = 0; x < w; x++) {
+      if (!inCircle(b.moon, x, y)) continue
+      disc.cells[y * w + x] = b.moon.fill
+      if (inCircle(b.bite, x, y)) bite.cells[y * w + x] = b.bite.fill
+    }
+  // Placed from the moon's left
+  const left = b.moon.x - b.moon.r
+  const m = meta.scenery.moon
+  assert.ok(sameGrid(onStrip(byName, m, left, w), disc))
+  assert.ok(sameGrid(onStrip(byName, { sheet: m.bite, x: m.x, y: m.y }, left, w), bite))
+})
+
+test('scenery: the ridge tile is backdrop(RIDGE_TILE)\'s ridge, crisp, but for its evened seam (ridgeTop as the ridge)', () => {
+  const { sheets, meta } = sceneryPart()
+  const byName = new Map(sheets.map((s) => [s.name, s]))
+  const r = backdrop(RIDGE_TILE).ridge
+  const want = fillPolygon(grid(RIDGE_TILE, STAGE_H), r.points, r.fill)
+  const got = recolor(onStrip(byName, meta.scenery.ridge, 0, RIDGE_TILE), { [SCENERY_KEYS.ridgeTop]: r.fill })
+  // The tile's last stretch (95% to 100%) ends at its first point's height instead
+  const seam = 0.95 * RIDGE_TILE
+  assert.deepEqual(cellsWhere(got, (x) => x < seam), cellsWhere(want, (x) => x < seam))
+  assert.ok(want.cells.filter(Boolean).length > 10_000)
+})
+
+test('scenery: spring\'s flowers, placed by the meta, draw as flowers() does', () => {
+  const { sheets, meta } = sceneryPart()
+  const byName = new Map(sheets.map((s) => [s.name, s]))
+  const fl = meta.scenery.flowers
+  assert.deepEqual(fl.blooms, [...BLOOMS])
+  assert.equal(fl.bloomKey, BLOOMS[0])
+  const W = 1200
+  const edges = { reserve: { left: 40, right: 60 } }
+  const layout = { width: W, fireX: 600, grouped: false, tents: [{ x: 300 }], log: { x: 900 }, hikers: [{ x: 750 }], moreTents: 0, moreWaiting: 0 }
+  const boxes = flowers(layout, edges)
+  assert.ok(boxes.length >= 40)
+  const left = edges.reserve.left + 6
+  const got = grid(W, STAGE_H)
+  for (let k = 0; k < boxes.length; k += 2) {
+    const x = boxes[k].x
+    const i = Math.floor((x - left) / FLOWER_EVERY)
+    const tall = i % fl.tallEvery === 0
+    const s = byName.get(tall ? fl.tall : fl.short).frames[0]
+    const y = tall ? fl.y.tall : fl.y.short
+    const mirror = i % 2 === 1
+    const sx = mirror ? x - 1 : x
+    const bloom = fl.blooms[i % fl.blooms.length]
+    s.cells.forEach((c, n) => {
+      if (c === null) return
+      const cx = n % s.w
+      const cy = Math.floor(n / s.w)
+      got.cells[(y + cy) * W + sx + (mirror ? s.w - 1 - cx : cx)] = c === fl.bloomKey ? bloom : c
+    })
+  }
+  assert.ok(sameGrid(got, rectsGrid(boxes, W, STAGE_H)))
+  // Both heights, both leans, every bloom colour were drawn
+  assert.ok(new Set(boxes.filter((b) => b.h === 2).map((b) => b.fill)).size === BLOOMS.length)
 })

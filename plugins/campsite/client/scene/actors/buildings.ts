@@ -6,15 +6,13 @@
 // them, read or unread. A building whose texture can't be made is skipped: the strip still works.
 import 'pixi.js/unsafe-eval'
 import { Container, Graphics, Sprite } from 'pixi.js'
-import { BUILDING_SCALE, boardArt, buildingArt, bulbAlpha, lightString, type Art } from '../../../shared/buildingPixels.ts'
+import { BUILDING_SCALE, UNLIT, boardArt, buildingArt, bulbAlpha, lightString, type Art } from '../../../shared/buildingPixels.ts'
 import type { Placed } from '../../../shared/campEdges.ts'
 import { drawBoxes } from '../draw.ts'
 import type { TextureCache } from '../textures.ts'
 import type { Actor, StageSnapshot } from './types.ts'
 
 const WHITE = [{ x: 0, y: 0, w: 2, h: 2, fill: '#ffffff' }]
-/** A bulb by day */
-const UNLIT = '#4a4552'
 
 export class BuildingsActor implements Actor {
   /** Under everything but the backdrop */

@@ -66,6 +66,8 @@ const PAPER_OLD = '#b9ae94'
 const PAPER = '#f4ecd6'
 const INK = '#8a8070'
 const PIN = '#ff4d3d'
+/** A bulb by day, unlit */
+export const UNLIT = '#4a4552'
 export const BULB_COLORS: readonly string[] = ['#ffd27a', '#ff8a5c', '#9fd3ff', '#b8f28a']
 
 /** Collects rects */

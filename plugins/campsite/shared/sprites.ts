@@ -70,6 +70,13 @@ export interface SceneryMeta {
   log: Placed
   fire: { hearth: Placed; flames: Placed[]; embers: Placed[]; rings: Record<string, Placed> }
   mountains: MountainVariant[]
+  /**
+   * Spring's flowers. Flower i along the ground (flowers()'s count, from the left) with its stem at x:
+   * the tall sheet when i % tallEvery is 0, else the short one, at y[tall or short]; its bloom (the
+   * bloomKey cells) in blooms[i % blooms.length]; an even i drawn at x, an odd one mirrored at x − 1
+   * (its bloom leans left of the stem)
+   */
+  flowers: { short: string; tall: string; bloomKey: string; blooms: string[]; tallEvery: number; y: { short: number; tall: number } }
   particles: Record<'rain' | 'snow' | 'leaf' | 'firefly', string>
 }
 
@@ -84,7 +91,8 @@ export interface SpriteMeta {
   /** A building's sheet for each tier (index tier − 1) */
   buildings: Record<string, string[]>
   icons: Record<string, string[]>
-  lights: { sheet: string; key: string; colors: string[] }
+  /** The string lights' bulb, lit in `colors` (its `key` cells recoloured), by day in `unlit` */
+  lights: { sheet: string; key: string; colors: string[]; unlit: string }
   signs: Record<'attention' | 'decision', { sheet: string; key: string }>
   scenery: SceneryMeta
   palettes: Record<Phase, Palette>

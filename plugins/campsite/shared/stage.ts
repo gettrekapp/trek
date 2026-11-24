@@ -130,6 +130,8 @@ const HEART_ROWS: readonly (readonly [number, number, number])[] = [
   [2, 4, 3],
   [3, 5, 1]
 ]
+/** The heart draws at this scale (its cells are 2×2 px) */
+export const HEART_SCALE = 2
 export const heartPixels = (): Rect[] => HEART_ROWS.map(([x, y, w]) => ({ x, y, w, h: 1, fill: '#ff6b8a' }))
 
 /** A walk takes this long however far it goes (the old CSS transition's 1.2 s) */

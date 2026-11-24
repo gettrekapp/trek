@@ -2,12 +2,13 @@
 // what code draws as shapes today, rasterized crisp at 1× in the dusk palette (each colour a key the
 // world's palette recolours), and where each piece goes (sprites.json's `scenery`). The ridge becomes
 // a 600 px tile that repeats (its ends evened to match), the 16 pines use 4 heights, and the mountain
-// comes in 3 widths, each with its ledges and cairn.
+// comes in 4 widths (down to mountain()'s narrowest), each with its ledges and cairn; spring's flowers
+// are a short and a tall sheet, the bloom in a key colour.
 import { fireRing } from '../../plugins/campsite/shared/buildingPixels.ts'
 import { LOG_W, TENT_COLORS, TENT_W, tentColors } from '../../plugins/campsite/shared/layout.ts'
 import { PEAK_HALF, PEAK_SNOW_Y, mountain } from '../../plugins/campsite/shared/mountain.ts'
 import { GROUND_Y, MORE_STARS, PINE, PINES, RIDGE, RIDGE_H, RIDGE_SNOW_Y, STAGE_H, STARS, fireParts, logBox, tentShapes } from '../../plugins/campsite/shared/stage.ts'
-import { PARTICLE_LOOK } from '../../plugins/campsite/shared/touches.ts'
+import { BLOOMS, PARTICLE_LOOK, STEM } from '../../plugins/campsite/shared/touches.ts'
 import { PALETTES } from '../../plugins/campsite/shared/world.ts'
 import { bounds, fillPolygon, grid, paint } from './raster.mjs'
 
@@ -16,11 +17,12 @@ const DUSK = PALETTES.dusk
 export const SCENERY_KEYS = { ridgeTop: '#2b2436', peakTop: '#352c47' }
 export const RIDGE_TILE = 600
 export const PINE_SIZES = [30, 37, 44, 50]
-/** [label, scale]: mountain-l at full size, then narrower windows' */
+/** [label, scale]: mountain-l at full size, then narrower windows', down to mountain()'s least scale (0.3) */
 export const MOUNTAINS = [
   ['l', 1],
   ['m', 0.7],
-  ['s', 0.45]
+  ['s', 0.45],
+  ['xs', 0.3]
 ]
 const FIRE = 1000
 const TENT_ID = 'tent'
@@ -110,6 +112,17 @@ export function sceneryPart() {
     const sheet = add(`trails/mountain-${label}`, g)
     return { sheet, x: b.x - FIRE, y: b.y, room, scale, ledges: m.ledges.map((l) => ({ stage: l.stage, x: l.x - FIRE, y: l.y, w: l.w, holds: l.holds })), cairn: { x: m.cairn.x - FIRE, y: m.cairn.y } }
   })
+  // Spring's flowers (touches.ts's flowers()): a 2×2 bloom over a stem in its left column, the stem 3 px
+  // or (tall) 4; the bloom in BLOOMS[0], a key for each flower's own bloom colour
+  const flower = (tall) => paint(grid(2, 5 + tall), [{ x: 0, y: 2, w: 1, h: 3 + tall, fill: STEM }, { x: 0, y: 0, w: 2, h: 2, fill: BLOOMS[0] }])
+  const flowers = {
+    short: add('scenery/flower', flower(0)),
+    tall: add('scenery/flower-tall', flower(1)),
+    bloomKey: BLOOMS[0],
+    blooms: [...BLOOMS],
+    tallEvery: 3,
+    y: { short: GROUND_Y - 3, tall: GROUND_Y - 4 }
+  }
   // What falls or drifts: each its cells (rotation and alpha stay in code)
   const particles = {}
   for (const [kind, look] of Object.entries(PARTICLE_LOOK)) particles[kind] = add(`scenery/${kind}`, paint(grid(look.w, look.h), [{ x: 0, y: 0, w: look.w, h: look.h, fill: look.fill }]))
@@ -131,6 +144,7 @@ export function sceneryPart() {
         log: { sheet: 'scenery/log', x: -LOG_W / 2, y: lb.y },
         fire,
         mountains,
+        flowers,
         particles
       }
     }

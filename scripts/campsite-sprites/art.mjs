@@ -2,13 +2,13 @@
 // pixel sprites, part 1): the dog, the wildlife, the buildings by tier and their icons, the
 // noticeboard, a string-light bulb, the trails' flags and cairns, the dog's heart, the waiting signs.
 import { ANIMAL_IDS, ANIMAL_SCALE, animalPixels, animalSize } from '../../plugins/campsite/shared/animalPixels.ts'
-import { BOARD_SIZE, BUILDING_SCALE, BULB_COLORS, boardArt, buildingArt, iconArt } from '../../plugins/campsite/shared/buildingPixels.ts'
+import { BOARD_SIZE, BUILDING_SCALE, BULB_COLORS, UNLIT, boardArt, buildingArt, iconArt } from '../../plugins/campsite/shared/buildingPixels.ts'
 import { BUILDING_IDS, building } from '../../plugins/campsite/shared/catalog.ts'
 import { DOG_GRID, DOG_POSES, DOG_SCALE, dogPixels } from '../../plugins/campsite/shared/dog.ts'
 import { TENT_COLORS, tentColors } from '../../plugins/campsite/shared/layout.ts'
 import { CAIRN_GRID, FLAG, PLANTED, cairnRects, flagRects } from '../../plugins/campsite/shared/mountain.ts'
 import { SIGN_GLYPHS } from '../../plugins/campsite/shared/pose.ts'
-import { heartPixels } from '../../plugins/campsite/shared/stage.ts'
+import { HEART_SCALE, heartPixels } from '../../plugins/campsite/shared/stage.ts'
 import { recolor, rectsGrid, sameGrid } from './raster.mjs'
 
 const PLACED = ['cabins', 'lake', 'garden', 'shed', 'signpost', 'tower']
@@ -53,11 +53,11 @@ export function artPart() {
   add('trails/flag', [recolor(rectsGrid(flagRects('flag', false), FLAG.w, FLAG.h), toKeys)], 1)
   add('trails/flag-planted', [recolor(rectsGrid(flagRects('flag', true), PLANTED.w, PLANTED.h), toKeys)], 1)
   for (let n = 1; n <= CAIRN_MAX; n++) add(`trails/cairn-${n}`, [rectsGrid(cairnRects(n), CAIRN_GRID.w, CAIRN_GRID.h)], 1)
-  add('ui/heart', [rectsGrid(heartPixels(), 7, 6)], 3)
+  add('ui/heart', [rectsGrid(heartPixels(), 7, 6)], HEART_SCALE)
   const signs = {}
   for (const [sign, key] of Object.entries(SIGN_KEYS)) {
     const cells = [{ x: 0, y: 0, w: 5, h: 7, fill: key }, ...SIGN_GLYPHS[sign].map(([x, y]) => ({ x: 1 + x, y: 1 + y, w: 1, h: 1, fill: GLYPH }))]
     signs[sign] = { sheet: add(`ui/sign-${sign}`, [rectsGrid(cells, 5, 7)], 3), key }
   }
-  return { sheets, meta: { buildings, icons, lights: { sheet: 'buildings/bulb', key: BULB_COLORS[0], colors: [...BULB_COLORS] }, signs } }
+  return { sheets, meta: { buildings, icons, lights: { sheet: 'buildings/bulb', key: BULB_COLORS[0], colors: [...BULB_COLORS], unlit: UNLIT }, signs } }
 }

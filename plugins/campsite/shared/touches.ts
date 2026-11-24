@@ -9,10 +9,10 @@ import { GROUND_Y, type Box } from './stage.ts'
 import type { World } from './world.ts'
 
 /** Spring's flowers: a stem and a 2×2 bloom in muted colours, every FLOWER_EVERY px where nothing stands */
-const FLOWER_EVERY = 13
+export const FLOWER_EVERY = 13
 const FLOWER_MAX = 40
-const BLOOMS: readonly string[] = ['#b98aa8', '#c9b46e', '#8fa2c6', '#c78f7a']
-const STEM = '#4c6e43'
+export const BLOOMS: readonly string[] = ['#b98aa8', '#c9b46e', '#8fa2c6', '#c78f7a']
+export const STEM = '#4c6e43'
 /** Kept clear around a camp, a hiker or the fire (px either side) */
 const FLOWER_CLEAR = 4
 /** The fire and the "+n waiting" button over it */

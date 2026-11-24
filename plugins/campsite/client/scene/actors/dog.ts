@@ -4,7 +4,7 @@
 import 'pixi.js/unsafe-eval'
 import { Container, Sprite } from 'pixi.js'
 import { DOG_GRID, DOG_SCALE, DOG_W, dogPixels } from '../../../shared/dog.ts'
-import { FEET_Y, dogAdvance, dogFrameAt, dogHalt, dogInit, dogPet, dogPoseAt, dogResize, dogX, heartAt, heartPixels, type DogState } from '../../../shared/stage.ts'
+import { FEET_Y, dogAdvance, dogFrameAt, dogHalt, dogInit, dogPet, dogPoseAt, dogResize, dogX, HEART_SCALE, heartAt, heartPixels, type DogState } from '../../../shared/stage.ts'
 import type { TextureCache } from '../textures.ts'
 import { place, type Actor, type StageSnapshot } from './types.ts'
 
@@ -95,7 +95,7 @@ export class DogActor implements Actor {
       const pose = still ? { dy: 0, alpha: 1, scale: 1 } : at
       h.sprite.position.set(0, top + pose.dy)
       h.sprite.alpha = pose.alpha
-      h.sprite.scale.set(2 * pose.scale)
+      h.sprite.scale.set(HEART_SCALE * pose.scale)
       return true
     })
   }
