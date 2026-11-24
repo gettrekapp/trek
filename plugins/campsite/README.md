@@ -200,3 +200,8 @@ Besides the host's session view (`sessions`, `onSessionsChanged`, `selectedTermi
 `focusSession`), it has ten methods (`state`, the camp's snapshot; `build`, `recruit`, `gear` and `pin`, which
 answer the new snapshot; `journal`, a member's journal; `trailLog`, a project's ended trails and its open trails' reports; `notes`, a project's noticeboard; `seen`, sent on load and every 5 minutes while a window and its strip are shown;
 `awaySeen`, the card's dismiss), five events (`state`, sent when the snapshot changes; `summit`, when a merge first paid summits a trail; `sighting`, to one project's windows when an animal is seen there; `tool`, to one project's windows when a session's latest tool call changes or goes; `note`, to one project's windows when an agent pins a note) and two MCP tools (`camp_note`, `camp_trail_report`).
+
+## Art
+
+All the campsite's art is in `sprites/` as editable PNGs (see `sprites/README.md`), decoded into
+`shared/sprites.gen.ts` by `npm run campsite:sprites`.
