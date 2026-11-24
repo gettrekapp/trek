@@ -1,7 +1,8 @@
 // The campsite's sprites as data (pixel sprites, part 1): the types the generated sprites.gen.ts
 // holds (scripts/campsite-sprites.mjs decodes plugins/campsite/sprites/ into it), a sheet's frames as
 // cells, and cells as rects. Pure.
-import type { Rect } from './pixels.ts'
+import type { Gear, Look } from './hiker.ts'
+import { shade, type Pose, type Rect } from './pixels.ts'
 import type { Palette, Phase } from './world.ts'
 
 /** One sheet: frames of w×h side by side; `cells` row by row across the whole strip, one character a cell ('.' empty, else an index into `palette`) */
@@ -120,5 +121,76 @@ export function gridRects(cells: Cells, w: number, h: number, map?: Readonly<Rec
       x = end
     }
   }
+  return out
+}
+
+/** A sheet's frame by name (frame wraps around its frames); null when there is no such sheet */
+export type SheetSource = (name: string, frame: number) => Cells | null
+
+const HIKER_W = 12
+const HIKER_H = 16
+
+/** What a look turns each hiker key colour into: its own colours, its kit's pack and boots, a tier-3 boot's red lace, a sleeper's cap */
+export function hikerMap(meta: Pick<HikerMeta, 'keys' | 'colors'>, look: Look): Record<string, string> {
+  const { keys, colors } = meta
+  const kit = look.kit
+  const pack = kit && kit.pack > 0 ? colors.kitPacks[kit.pack - 1] : look.pack
+  const boot = kit && kit.boots > 0 ? colors.kitBoots[kit.boots - 1] : keys.boot
+  const cap = kit && kit.hat > 0 ? colors.kitHats[kit.hat - 1] : look.hat === 'none' || look.hat === 'headlamp' ? look.hair : look.hatColor
+  return {
+    [keys.jacket]: look.jacket,
+    [keys.sleeve]: shade(look.jacket),
+    [keys.skin]: look.skin,
+    [keys.hair]: look.hair,
+    [keys.hatColor]: look.hatColor,
+    [keys.pack]: pack,
+    [keys.packShade]: shade(pack),
+    [keys.pants]: look.pants,
+    [keys.boot]: boot,
+    [keys.lace]: kit?.boots === 3 ? keys.lace : boot,
+    [keys.cap]: cap
+  }
+}
+
+/** Paints a layer's cells over `out`, mapped, moved down `dy` rows (clipped) */
+function over(out: (string | null)[], cells: Cells, map: Readonly<Record<string, string>>, dy = 0): void {
+  for (let y = 0; y < HIKER_H; y++) {
+    const ty = y + dy
+    if (ty < 0 || ty >= HIKER_H) continue
+    for (let x = 0; x < HIKER_W; x++) {
+      const c = cells[y * HIKER_W + x]
+      if (c !== null) out[ty * HIKER_W + x] = Object.hasOwn(map, c) ? map[c] : c
+    }
+  }
+}
+
+/**
+ * A hiker's 12×16 cells, composed from its sheets: pack, body, beard, hat, tool, front, held (sleep:
+ * its own sheet). `gear`: what the hands hold instead of the look's own ('none': empty-handed; by
+ * default the look's gear standing or walking, else nothing)
+ */
+export function composeHiker(get: SheetSource, meta: Pick<HikerMeta, 'keys' | 'colors' | 'drop'>, look: Look, pose: Pose, frame = 0, gear?: Gear | 'none'): (string | null)[] {
+  const need = (name: string, f = 0): Cells => {
+    const cells = get(name, f)
+    if (!cells) throw new Error(`campsite: no sprite ${name}`)
+    return cells
+  }
+  const map = hikerMap(meta, look)
+  const out: (string | null)[] = new Array(HIKER_W * HIKER_H).fill(null)
+  if (pose === 'sleep') {
+    over(out, need('hikers/sleep', frame), map)
+    return out
+  }
+  const d = meta.drop[pose] ?? 0
+  const kit = look.kit
+  over(out, need(kit && kit.pack > 0 ? 'hikers/kit/pack' : 'hikers/pack'), map, d)
+  over(out, need(`hikers/body/${pose}`, frame), map)
+  if (look.beard) over(out, need('hikers/beard'), map, d)
+  over(out, need(kit && kit.hat > 0 ? `hikers/kit/hat-${kit.hat}` : `hikers/hats/${look.hat}`), map, d)
+  if (kit && kit.tool > 0) over(out, need(`hikers/kit/tool-${kit.tool}`), map, d)
+  const front = get(`hikers/front/${pose}`, frame)
+  if (front) over(out, front, map)
+  const held = gear ?? (pose === 'stand' || pose === 'walk' ? look.gear : 'none')
+  if (held !== 'none') over(out, need(`hikers/held/${held}`, d), map)
   return out
 }

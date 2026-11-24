@@ -44,10 +44,10 @@ const LED_OFF = '#6e3a30'
 // Gear by tier (1–3): packs tan, forest green, crimson; boots brown, black, black with red laces;
 // hats a bucket hat, a ranger hat, an alpine hat with a feather; tools a trekking pole, an ice axe, a
 // gold ice axe
-const KIT_PACKS: readonly string[] = ['#c8a46a', '#3f6b3a', '#a8323a']
-const KIT_BOOTS: readonly string[] = ['#8a5a2b', '#1e1e24', '#1e1e24']
+export const KIT_PACKS: readonly string[] = ['#c8a46a', '#3f6b3a', '#a8323a']
+export const KIT_BOOTS: readonly string[] = ['#8a5a2b', '#1e1e24', '#1e1e24']
 const LACE = '#d8423a'
-const KIT_HATS: readonly string[] = ['#b9a77a', '#8a6a3a', '#3f5a3a']
+export const KIT_HATS: readonly string[] = ['#b9a77a', '#8a6a3a', '#3f5a3a']
 const BUCKET_BAND = '#8a7a52'
 const RANGER_CREASE = '#6e5230'
 const LEATHER = '#5a3a1e'

@@ -51,3 +51,39 @@ test('a PNG round-trips its cells, empty cells fully clear', () => {
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+import { DROP, KEYS, hikerPart } from './campsite-sprites/hikerLayers.mjs'
+import { GEARS, sweepHikers } from './campsite-sprites/hikerSweep.mjs'
+import { composeHiker, gridRects } from '../plugins/campsite/shared/sprites.ts'
+import { FRAMES, POSES } from '../plugins/campsite/shared/pixels.ts'
+import { HATS } from '../plugins/campsite/shared/hiker.ts'
+
+test('hiker layers: the key colours are distinct, and the drop table is the code\'s', () => {
+  assert.equal(new Set(Object.values(KEYS)).size, Object.keys(KEYS).length)
+  assert.deepEqual(DROP, { sit: 2, tent: 1, fire: 1, think: 2 })
+})
+
+test('hiker layers: the sheets there are, their frames', () => {
+  const { sheets } = hikerPart()
+  const byName = new Map(sheets.map((s) => [s.name, s]))
+  for (const pose of POSES) if (pose !== 'sleep') assert.equal(byName.get(`hikers/body/${pose}`).frames.length, FRAMES[pose], pose)
+  assert.equal(byName.get('hikers/sleep').frames.length, 2)
+  for (const hat of HATS) assert.ok(byName.has(`hikers/hats/${hat}`), hat)
+  for (const n of [1, 2, 3]) for (const k of ['hat', 'tool']) assert.ok(byName.has(`hikers/kit/${k}-${n}`))
+  for (const g of GEARS) assert.equal(byName.get(`hikers/held/${g}`).frames.length, 3)
+  for (const name of ['hikers/pack', 'hikers/kit/pack', 'hikers/beard']) assert.ok(byName.has(name), name)
+  // Props drawn over a hat today: chop's axe and the radio's antenna; cheer's smile over a beard
+  for (const pose of ['chop', 'radio', 'cheer']) assert.ok(byName.has(`hikers/front/${pose}`), pose)
+  for (const s of sheets) assert.equal(s.scale, 3, s.name)
+})
+
+test('hiker layers recompose into every hiker the code draws', () => {
+  const { sheets, meta } = hikerPart()
+  const byName = new Map(sheets.map((s) => [s.name, s.frames]))
+  const get = (name, frame) => {
+    const frames = byName.get(name)
+    return frames ? frames[frame % frames.length].cells : null
+  }
+  const n = sweepHikers((look, pose, f, gear) => gridRects(composeHiker(get, meta.hiker, look, pose, f, gear), 12, 16))
+  assert.ok(n > 100_000, `${n} hikers checked`)
+})

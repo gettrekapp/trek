@@ -8,10 +8,10 @@ export type Hat = (typeof HATS)[number]
 const GEARS = ['pole', 'map', 'mug', 'compass'] as const
 export type Gear = (typeof GEARS)[number]
 
-const HAT_COLORS = ['#c94f3d', '#3a6ea5', '#b9a77a', '#d4a017', '#6b7a3a', '#7a4a6b'] as const
-const HAIRS = ['#3b2a1a', '#e0b050', '#8a3b1c', '#222222', '#bbbbbb'] as const
-const SKINS = ['#f2c9a0', '#d9a066', '#a86b3c', '#6e4527'] as const
-const PACKS = ['#6b7a3a', '#8a5a2b', '#4a5d7a', '#c08a2e', '#7a4a6b', '#3f6f6a'] as const
+export const HAT_COLORS = ['#c94f3d', '#3a6ea5', '#b9a77a', '#d4a017', '#6b7a3a', '#7a4a6b'] as const
+export const HAIRS = ['#3b2a1a', '#e0b050', '#8a3b1c', '#222222', '#bbbbbb'] as const
+export const SKINS = ['#f2c9a0', '#d9a066', '#a86b3c', '#6e4527'] as const
+export const PACKS = ['#6b7a3a', '#8a5a2b', '#4a5d7a', '#c08a2e', '#7a4a6b', '#3f6f6a'] as const
 // A step lighter than the old fixed #3b4254, so legs hold against a dark tab and the strip
 export const PANTS = ['#566178', '#6a6e55', '#77634f', '#4d6a7c'] as const
 
