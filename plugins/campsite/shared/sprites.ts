@@ -55,9 +55,14 @@ export interface MountainVariant extends Placed {
   cairn: { x: number; y: number }
 }
 
+export type SceneryKey = 'sky' | 'stars' | 'moon' | 'ridge' | 'ridgeTop' | 'peak' | 'peakTop' | 'ledge' | 'path' | 'pine' | 'ground' | 'groundEdge' | 'trail'
+
 export interface SceneryMeta {
-  /** Above the snow line: the ridge's and the peak's own colour, snow in winter */
-  keys: { ridgeTop: string; peakTop: string }
+  /**
+   * The scenery's key colours (the dusk palette's), each recoloured to the world's palette (shared/scenery.ts);
+   * ridgeTop and peakTop: above the snow line, the ridge's and the peak's own colour, snow in winter
+   */
+  keys: Readonly<Record<SceneryKey, string>>
   star: string
   /** [left %, top px] */
   stars: [number, number][]

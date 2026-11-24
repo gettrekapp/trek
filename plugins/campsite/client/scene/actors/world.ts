@@ -1,15 +1,17 @@
-// The world on the Pixi strip (campsite part 3d-1): the backdrop in the world's palette (the sky
-// behind the mountain; the ridge with winter's snow, the pines and the ground in front of it),
-// redrawn only when the strip's width or the world's key changes (never per frame); spring's flowers
-// on the ground, redrawn with the layout; and fog's bands low over the camp, drifting (still under
-// reduced motion).
+// The world on the Pixi strip (campsite part 3d-1): the backdrop's sprites in the world's palette
+// (shared/scenery.ts: the sky's colour, its stars and the moon behind the mountain; the ridge's tiles
+// with winter's snow, the pines and the ground's tiles in front of it), redrawn only when the strip's
+// width or the world's key changes (never per frame); spring's flowers on the ground, redrawn with
+// the layout; and fog's bands low over the camp, drifting (still under reduced motion).
 import 'pixi.js/unsafe-eval'
 import { Container, Graphics, Sprite } from 'pixi.js'
 import type { CampLayout } from '../../../shared/layout.ts'
-import { STAGE_H, backdrop } from '../../../shared/stage.ts'
+import { backdropPieces, inSky, type Piece } from '../../../shared/scenery.ts'
+import { sheetSize } from '../../../shared/spriteData.ts'
+import { STAGE_H } from '../../../shared/stage.ts'
 import { FOG_BANDS, flowers, fogWidth, fogX } from '../../../shared/touches.ts'
 import { worldKey } from '../../../shared/world.ts'
-import { drawBackdrop, drawBoxes } from '../draw.ts'
+import { SheetSet, sheetTexture } from '../spriteTextures.ts'
 import type { TextureCache } from '../textures.ts'
 import type { Actor, StageSnapshot } from './types.ts'
 
@@ -17,13 +19,20 @@ import type { Actor, StageSnapshot } from './types.ts'
 const FOG = '#b4b8c4'
 const FOG_NIGHT = 0.7
 
+/** Empties a layer of sprites */
+const clearSprites = (c: Container): void => {
+  for (const child of c.removeChildren()) child.destroy()
+}
+
 export class WorldActor implements Actor {
-  /** The sky, behind the mountain */
-  readonly sky = new Graphics()
+  /** The sky, behind the mountain: its colour, then the stars, the moon and its bite */
+  readonly sky = new Container()
+  private readonly skyFill = new Graphics()
+  private readonly skyPieces = new Container()
   /** The ridge, the pines and the ground, in front of the mountain */
-  readonly land = new Graphics()
+  readonly land = new Container()
   /** Spring's flowers, on the ground (under the buildings and the camps) */
-  readonly ground = new Graphics()
+  readonly ground = new Container()
   /** Fog's bands, over the camp */
   readonly fog = new Container()
   /** Two sprites a band */
@@ -33,8 +42,14 @@ export class WorldActor implements Actor {
   /** The layout and season the flowers were drawn for */
   private flowersFor: CampLayout | null = null
   private spring = false
+  private readonly textures: TextureCache
+  /** The backdrop's textures, in the palette of the moment (freed as it changes) */
+  private readonly sheets: SheetSet
 
   constructor(textures: TextureCache) {
+    this.textures = textures
+    this.sheets = new SheetSet(textures)
+    this.sky.addChild(this.skyFill, this.skyPieces)
     for (const band of FOG_BANDS) {
       for (let copy = 0; copy < 2; copy++) {
         const sprite = new Sprite(textures.fog())
@@ -53,7 +68,7 @@ export class WorldActor implements Actor {
     if (key !== this.key) {
       this.key = key
       this.width = width
-      drawBackdrop(this.sky, this.land, backdrop(width, s.palette), width, STAGE_H)
+      this.drawBackdrop(width, s)
       const night = s.world.phase === 'night' ? FOG_NIGHT : 1
       this.bands.forEach((sprite, i) => {
         const band = FOG_BANDS[i >> 1]
@@ -67,9 +82,32 @@ export class WorldActor implements Actor {
     if (s.layout !== this.flowersFor || spring !== this.spring) {
       this.flowersFor = s.layout
       this.spring = spring
-      this.ground.clear()
-      if (spring) drawBoxes(this.ground, flowers(s.layout, s.edges))
+      clearSprites(this.ground)
+      if (spring)
+        for (const f of flowers(s.layout, s.edges)) {
+          const sprite = new Sprite(sheetTexture(this.textures, f.sheet, 0, f.map))
+          // Mirrored about its box: scaled −1 from its right edge
+          if (f.mirrored) sprite.scale.x = -1
+          sprite.position.set(f.mirrored ? f.x + sheetSize(f.sheet).w : f.x, f.y)
+          this.ground.addChild(sprite)
+        }
     }
+  }
+
+  /** The sky's colour over the strip, and a sprite per backdrop piece: the sky's behind the mountain, the rest in front, each in drawing order */
+  private drawBackdrop(width: number, s: StageSnapshot): void {
+    this.skyFill.clear()
+    this.skyFill.rect(0, 0, width, STAGE_H).fill(s.palette.sky)
+    clearSprites(this.skyPieces)
+    clearSprites(this.land)
+    const place = (piece: Piece): Sprite => {
+      const sprite = new Sprite(this.sheets.get(piece.sheet, 0, piece.map))
+      sprite.position.set(piece.x, piece.y)
+      sprite.alpha = piece.alpha
+      return sprite
+    }
+    for (const piece of backdropPieces(width, s.palette)) (inSky(piece) ? this.skyPieces : this.land).addChild(place(piece))
+    this.sheets.swap()
   }
 
   frame(t: number, still: boolean): void {

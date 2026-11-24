@@ -1,24 +1,27 @@
 // The trails' mountain on the Pixi strip (campsite part 3c): the peak and its zigzag path behind the
-// fire (redrawn when the fire or the middle moves), and a sprite per trail of the window's project,
+// fire, a sprite of the width that fits the middle (redrawn when the fire, the width or the palette changes), and a sprite per trail of the window's project,
 // a flag in its worktree's tent colours on its stage's ledge (shared/mountain.ts), and the cairn of
 // summits on the trailhead's shelf. A summit climbs: once the summited flag is planted, it goes from
 // where it last stood below the summit up to the peak over CLIMB_MS (reduced motion: it is simply
 // there). Under the ridge and the pines. Its colours follow the world's palette, with snow on its top
-// in winter (part 3d-1).
+// in winter (part 3d-1; shared/scenery.ts's paletteMap).
 import 'pixi.js/unsafe-eval'
-import { Container, Graphics, Sprite } from 'pixi.js'
-import { CAIRN_GRID, CLIMB_MS, FLAG, PLANTED, PLANT_WAIT_MS, cairnBox, cairnRects, climbAt, flagBox, flagRects, flagSpots, mountain, mountainLook, type FlagSpot, type Mountain } from '../../../shared/mountain.ts'
+import { Container, Sprite } from 'pixi.js'
+import { CAIRN_GRID, CLIMB_MS, FLAG, PLANTED, PLANT_WAIT_MS, cairnBox, cairnRects, climbAt, flagBox, flagRects, flagSpots, mountain, type FlagSpot, type Mountain } from '../../../shared/mountain.ts'
+import { paletteMap } from '../../../shared/scenery.ts'
 import { SUMMIT, cairnSize } from '../../../shared/trails.ts'
-import { drawBoxes, drawShapes } from '../draw.ts'
+import { SheetSet } from '../spriteTextures.ts'
 import type { TextureCache } from '../textures.ts'
 import type { Actor, StageSnapshot } from './types.ts'
 
 export class MountainActor implements Actor {
   readonly root = new Container()
-  private readonly peak = new Graphics()
+  private readonly peak = new Sprite()
   private readonly flags = new Container()
   private readonly cairn = new Sprite()
   private readonly textures: TextureCache
+  /** The peak's texture, in the palette of the moment (freed as it changes) */
+  private readonly sheets: SheetSet
   private key = ''
   private m: Mountain | null = null
   private spots: FlagSpot[] = []
@@ -32,22 +35,24 @@ export class MountainActor implements Actor {
 
   constructor(textures: TextureCache) {
     this.textures = textures
+    this.sheets = new SheetSet(textures)
     this.root.addChild(this.peak, this.cairn, this.flags)
   }
 
   sync(s: StageSnapshot, t: number): void {
     const room = s.layout.width - s.edges.reserve.left - s.edges.reserve.right
     const p = s.palette
-    const key = `${s.layout.fireX}:${room}:${p.peak}:${p.ledge}:${p.path}:${p.snow}`
+    const m = s.layout.width > 0 ? mountain(s.layout.fireX, room) : null
+    const key = m ? `${m.sheet}:${m.x}:${p.peak}:${p.ledge}:${p.path}:${p.snow}` : ''
     if (key !== this.key) {
       this.key = key
-      this.peak.clear()
-      this.m = s.layout.width > 0 ? mountain(s.layout.fireX, room) : null
-      if (this.m) {
-        const look = mountainLook(this.m, p)
-        drawShapes(this.peak, look.shapes)
-        drawBoxes(this.peak, look.path)
+      this.m = m
+      this.peak.visible = m !== null
+      if (m) {
+        this.peak.texture = this.sheets.get(m.sheet, 0, paletteMap(p))
+        this.peak.position.set(m.x, m.y)
       }
+      this.sheets.swap()
     }
     const size = this.m ? cairnSize(s.summits) : 0
     this.cairn.visible = size > 0

@@ -1,27 +1,32 @@
-// The campfire on the Pixi strip: its hearth and embers (redrawn when the fire moves), three flames
-// that flicker, and the glow under the camp. Lit (embers and glow) while anyone is at camp. The fire
-// ring's tiers (part 3a) add stones around the hearth. Sparks rise from it for a few seconds after a
+// The campfire on the Pixi strip, from its sprites (shared/scenery.ts's firePieces): its hearth and
+// embers (moved when the fire moves), three flames that flicker (each scaled up from its bottom),
+// and the glow under the camp. Lit (embers and glow) while anyone is at camp. The fire ring's tiers (part 3a) add stones around the hearth. Sparks rise from it for a few seconds after a
 // summit (part 3c; not under reduced motion). The glow's size follows the time of day (part 3d-1).
 import 'pixi.js/unsafe-eval'
 import { Container, Graphics, Sprite } from 'pixi.js'
 import { fireRing } from '../../../shared/buildingPixels.ts'
 import { SPARK_MS, sparksAt } from '../../../shared/mountain.ts'
-import { fireParts, flameScale, type FireParts } from '../../../shared/stage.ts'
+import { firePieces } from '../../../shared/scenery.ts'
+import { sheetSize } from '../../../shared/spriteData.ts'
+import { flameScale, glowBox } from '../../../shared/stage.ts'
 import { drawBoxes } from '../draw.ts'
+import { sheetTexture } from '../spriteTextures.ts'
 import type { TextureCache } from '../textures.ts'
 import type { Actor, StageSnapshot } from './types.ts'
 
 export class FireActor implements Actor {
   /** The glow, a layer of its own under the tents */
   readonly glow: Sprite
-  /** The hearth, flames and embers */
+  /** The hearth (and the ring's stones over it), flames and embers */
   readonly root = new Container()
-  private readonly hearth = new Graphics()
-  private readonly flames = new Graphics()
-  private readonly embers = new Graphics()
+  private readonly hearth: Sprite
+  private readonly ring = new Graphics()
+  private readonly flames: Sprite[]
+  private readonly embers = new Container()
   private readonly sparks = new Graphics()
   private hearthKey = ''
-  private parts: FireParts | null = null
+  /** The fire's pieces have been placed */
+  private placed = false
   private snapshot: StageSnapshot | null = null
   private seq: number | null = null
   /** When the last summit's sparks started (null: none rising) */
@@ -31,7 +36,17 @@ export class FireActor implements Actor {
 
   constructor(textures: TextureCache) {
     this.glow = new Sprite(textures.glow())
-    this.root.addChild(this.hearth, this.flames, this.embers, this.sparks)
+    const pieces = firePieces(0)
+    this.hearth = new Sprite(sheetTexture(textures, pieces.hearth.sheet))
+    // Anchored at their bottoms: a flame grows upward from where it stands
+    this.flames = pieces.flames.map((f) => {
+      const sprite = new Sprite(sheetTexture(textures, f.sheet))
+      sprite.anchor.set(0, 1)
+      sprite.visible = false
+      return sprite
+    })
+    for (const e of pieces.embers) this.embers.addChild(new Sprite(sheetTexture(textures, e.sheet)))
+    this.root.addChild(this.hearth, this.ring, ...this.flames, this.embers, this.sparks)
   }
 
   sync(s: StageSnapshot, t: number): void {
@@ -44,16 +59,18 @@ export class FireActor implements Actor {
     const hearthKey = `${s.layout.fireX}:${tier}`
     if (hearthKey !== this.hearthKey) {
       this.hearthKey = hearthKey
-      this.parts = fireParts(s.layout.fireX)
-      this.hearth.clear()
-      drawBoxes(this.hearth, [...this.parts.hearth, ...fireRing(s.layout.fireX, tier)])
-      this.embers.clear()
-      drawBoxes(this.embers, this.parts.embers)
+      const pieces = firePieces(s.layout.fireX)
+      this.hearth.position.set(pieces.hearth.x, pieces.hearth.y)
+      this.ring.clear()
+      drawBoxes(this.ring, fireRing(s.layout.fireX, tier))
+      pieces.embers.forEach((e, i) => this.embers.children[i].position.set(e.x, e.y))
+      pieces.flames.forEach((f, i) => this.flames[i].position.set(f.x, f.y + sheetSize(f.sheet).h))
+      this.placed = true
     }
     // The glow reaches further at night, less by day (part 3d-1): scaled about its middle (×1 at dusk, where it always was)
-    if (this.parts) {
+    if (this.placed) {
       const g = s.palette.glow
-      const box = this.parts.glow
+      const box = glowBox(s.layout.fireX)
       this.glow.scale.set(g)
       this.glow.position.set(box.x + (box.w * (1 - g)) / 2, box.y + (box.h * (1 - g)) / 2)
     }
@@ -76,17 +93,16 @@ export class FireActor implements Actor {
           this.sparked = true
         }
     }
-    this.flames.clear()
     const s = this.snapshot
-    if (!s || s.sessions.length === 0 || !this.parts) return
-    this.parts.flames.forEach((f, i) => {
-      const h = f.h * (still ? 1 : flameScale(i, t))
-      this.flames.rect(f.x, f.y + f.h - h, f.w, h).fill(f.fill)
+    const lit = !!s && s.sessions.length > 0 && this.placed
+    this.flames.forEach((sprite, i) => {
+      sprite.visible = lit
+      if (lit) sprite.scale.y = still ? 1 : flameScale(i, t)
     })
   }
 
   destroy(): void {
-    this.parts = null
+    this.placed = false
     this.snapshot = null
   }
 }

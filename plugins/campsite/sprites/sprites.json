@@ -920,8 +920,19 @@
   },
   "scenery": {
     "keys": {
+      "sky": "#1a1622",
+      "stars": "#5a5068",
+      "moon": "#f0c9a0",
+      "ridge": "#272031",
       "ridgeTop": "#2b2436",
-      "peakTop": "#352c47"
+      "peak": "#2f2740",
+      "peakTop": "#352c47",
+      "ledge": "#463c5c",
+      "path": "#3d3450",
+      "pine": "#1e1a27",
+      "ground": "#16141b",
+      "groundEdge": "#2c2536",
+      "trail": "#221e2a"
     },
     "star": "scenery/star",
     "stars": [

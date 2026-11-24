@@ -7,6 +7,8 @@ import { BUILDING_SCALE, BUILDING_SIZE, LIGHTS_SAG, LIGHTS_Y, SIGNPOST_PLANK, ar
 import { CATALOG } from '../plugins/campsite/shared/catalog.ts'
 import { MIDDLE_MIN, placeBuildings } from '../plugins/campsite/shared/campEdges.ts'
 import { TENT_W, campLayout } from '../plugins/campsite/shared/layout.ts'
+import { firePieces } from '../plugins/campsite/shared/scenery.ts'
+import { sheetSize } from '../plugins/campsite/shared/spriteData.ts'
 
 /** Rects on a w×h grid → each cell's colour (null: clear), later rects over earlier */
 const gridOf = (rects, w, h) => {
@@ -50,7 +52,8 @@ test("fire ring: nothing extra at tier 1, a ring around today's hearth at 2, a w
   assert.ok(two.length > 0 && three.length > two.length)
   const span = (bs) => [Math.min(...bs.map((b) => b.x)), Math.max(...bs.map((b) => b.x + b.w))]
   assert.ok(span(three)[0] < span(two)[0] && span(three)[1] > span(two)[1])
-  assert.ok(span(two)[0] < 500 - 23 && span(two)[1] > 500 + 23, "outside today's 46 px hearth")
+  const hearth = firePieces(500).hearth
+  assert.ok(span(two)[0] < hearth.x && span(two)[1] > hearth.x + sheetSize(hearth.sheet).w, 'outside the hearth')
   assert.deepEqual(fireRing(600, 2).map((b) => b.x - 100), two.map((b) => b.x), 'it moves with the fire')
 })
 

@@ -5,7 +5,10 @@ import assert from 'node:assert/strict'
 import { lookFor } from '../plugins/campsite/shared/hiker.ts'
 import { tentColors } from '../plugins/campsite/shared/layout.ts'
 import { FRAMES, POSES, pixels } from '../plugins/campsite/shared/pixels.ts'
-import { backdrop, FEET_Y, fireParts, INSIDE_FEET_Y, logBox, signBoxes, tentShapes, departed, DOG_HAPPY_MS, DOG_SETTLE_MS, dogAdvance, dogFrameAt, dogHalt, dogInit, dogPet, dogPoseAt, dogResize, dogX, flameScale, frameAt, greyscale, heartAt, heartPixels, motionAt, offstage, rasterize, reconcileMovers, rgb, signAlpha, walkAt, WALK_MS } from '../plugins/campsite/shared/stage.ts'
+import { backdropPieces, firePieces, logPiece, tentPiece } from '../plugins/campsite/shared/scenery.ts'
+import { cellsOf, sheetSize } from '../plugins/campsite/shared/spriteData.ts'
+import { PALETTES } from '../plugins/campsite/shared/world.ts'
+import { FEET_Y, GROUND_Y, glowBox, INSIDE_FEET_Y, signBoxes, departed, DOG_HAPPY_MS, DOG_SETTLE_MS, dogAdvance, dogFrameAt, dogHalt, dogInit, dogPet, dogPoseAt, dogResize, dogX, flameScale, frameAt, greyscale, heartAt, heartPixels, motionAt, offstage, rasterize, reconcileMovers, rgb, signAlpha, walkAt, WALK_MS } from '../plugins/campsite/shared/stage.ts'
 
 /** A rand that hands out the given numbers in turn */
 const seq = (...values) => {
@@ -236,43 +239,56 @@ test('feet: 10 px above the strip’s bottom; inside a tent, 14', () => {
   assert.equal(INSIDE_FEET_Y, 98)
 })
 
-test('the backdrop: stars, a crescent moon, a ridge, 16 pines on the ground line, and the ground', () => {
-  const b = backdrop(1000)
-  assert.equal(b.stars.length, 10)
-  assert.deepEqual(b.stars[0], { x: 70, y: 14, w: 2, h: 2, fill: '#5a5068' })
+/** A piece's box on the strip */
+const boxOf = (p) => ({ x: p.x, y: p.y, w: sheetSize(p.sheet).w, h: sheetSize(p.sheet).h })
+const boxW = (p) => sheetSize(p.sheet).w
+
+test('the backdrop: stars, a crescent moon, ridge tiles, 16 pines on the ground line, and ground tiles', () => {
+  const b = backdropPieces(1000, PALETTES.dusk)
+  const stars = b.filter((p) => p.sheet === 'scenery/star')
+  assert.equal(stars.length, 10)
+  assert.deepEqual(boxOf(stars[0]), { x: 70, y: 14, w: 2, h: 2 })
   // Left of the header's counts at the right end (180 px kept); 9% in from the right on a strip wide enough
-  assert.deepEqual(b.moon, { x: 826, y: 18, r: 6, fill: '#f0c9a0' })
-  assert.deepEqual(b.bite, { x: 830, y: 15, r: 5, fill: '#1a1622' })
-  assert.equal(backdrop(3000).moon.x, 3000 - 270 - 12 + 6)
-  assert.deepEqual(b.ridge.points.slice(0, 2), [0, 98])
-  assert.deepEqual(b.ridge.points.slice(-2), [1000, 98])
-  for (let i = 1; i < b.ridge.points.length; i += 2) assert.ok(b.ridge.points[i] >= 52 && b.ridge.points[i] <= 98)
-  assert.equal(b.pines.length, 16)
-  for (const p of b.pines) assert.equal(Math.max(...p.points.filter((_, i) => i % 2 === 1)), 98)
-  assert.equal(Math.min(...b.pines[0].points.filter((_, i) => i % 2 === 1)), 70)
-  assert.deepEqual(b.ground[0], { x: 0, y: 98, w: 1000, h: 14, fill: '#16141b' })
+  const moon = b.find((p) => p.sheet === 'scenery/moon')
+  assert.deepEqual(boxOf(moon), { x: 820, y: 12, w: 12, h: 12 })
+  assert.deepEqual(boxOf(b.find((p) => p.sheet === 'scenery/moon-bite')), { x: 820, y: 12, w: 12, h: 12 }, 'the bite over the disc')
+  assert.equal(backdropPieces(3000, PALETTES.dusk).find((p) => p.sheet === 'scenery/moon').x, 3000 - 270 - 12)
+  const ridge = b.filter((p) => p.sheet === 'scenery/ridge')
+  for (const r of ridge) assert.deepEqual([boxOf(r).y, boxOf(r).y + boxOf(r).h], [52, GROUND_Y], 'the ridge from y 52 down to the ground line')
+  const pines = b.filter((p) => p.sheet.startsWith('scenery/pine-'))
+  assert.equal(pines.length, 16)
+  for (const p of pines) assert.equal(p.y + sheetSize(p.sheet).h, GROUND_Y, `${p.sheet} stands on the ground line`)
+  assert.equal(pines[0].y, 68)
+  const ground = b.filter((p) => p.sheet === 'scenery/ground')
+  assert.ok(ground.length > 0 && ground.every((g) => g.y === GROUND_Y && g.y + sheetSize(g.sheet).h === 112), 'the ground from the ground line to the bottom')
+  assert.deepEqual([ground[0].x, ground.at(-1).x + boxW(ground.at(-1)) >= 1000], [0, true])
 })
 
 test('the fire: a 46 px hearth on the feet line, three flames on it, two embers, and the glow', () => {
-  const f = fireParts(500)
-  assert.equal(f.hearth[0].x, 477)
-  assert.equal(f.hearth.at(-1).x + f.hearth.at(-1).w, 523)
-  for (const b of f.hearth) assert.equal(b.y + b.h, 102)
-  assert.deepEqual(f.flames.map((b) => [b.x, b.y + b.h, b.h]), [[490, 96, 12], [497, 96, 20], [504, 96, 10]])
-  assert.deepEqual(f.embers.map((b) => [b.x, b.y]), [[506, 67], [494, 60]])
-  assert.deepEqual(f.glow, { x: 430, y: 52, w: 140, h: 100 })
+  const f = firePieces(500)
+  assert.deepEqual(boxOf(f.hearth), { x: 477, y: 96, w: 46, h: 6 })
+  assert.equal(f.hearth.y + sheetSize(f.hearth.sheet).h, FEET_Y)
+  assert.deepEqual(f.flames.map((p) => [p.x, p.y + sheetSize(p.sheet).h, sheetSize(p.sheet).h]), [[490, 96, 12], [497, 96, 20], [504, 96, 10]])
+  assert.deepEqual(f.embers.map((p) => [p.x, p.y]), [[506, 67], [494, 60]])
+  assert.deepEqual(glowBox(500), { x: 430, y: 52, w: 140, h: 100 })
 })
 
-test("a tent: two faces in its worktree's colors and a door, 84×52 standing 12 px up", () => {
+test("a tent: 84×52 standing 12 px up, its two faces in its worktree's colors and a door", () => {
   const [left, right] = tentColors('wt-1')
-  const [a, b, door] = tentShapes(300, 'wt-1')
-  assert.deepEqual(a, { points: [258, 100, 300, 48, 300, 100], fill: left })
-  assert.deepEqual(b, { points: [300, 48, 342, 100, 300, 100], fill: right })
-  assert.deepEqual(door, { points: [292, 100, 300, 72, 308, 100], fill: '#1f160b' })
+  const t = tentPiece(300, 'wt-1')
+  assert.deepEqual(boxOf(t), { x: 258, y: 48, w: 84, h: 52 })
+  const cells = cellsOf(t.sheet).map((c) => (c === null ? null : (t.map[c] ?? c)))
+  const at = (x, y) => cells[y * 84 + x]
+  // Bottom row: the left face, the door in the middle, the right face; the peak at the top
+  assert.deepEqual([at(0, 51), at(42, 51), at(83, 51)], [left, '#1f160b', right])
+  assert.equal(at(41, 1), left)
+  assert.equal(at(42, 1), right)
+  assert.equal(at(0, 0), null)
 })
 
 test('the log, 72×6 on the feet line', () => {
-  assert.deepEqual(logBox(200), { x: 164, y: 96, w: 72, h: 6, fill: '#5a3a22' })
+  assert.deepEqual(boxOf(logPiece(200)), { x: 164, y: 96, w: 72, h: 6 })
+  assert.ok(cellsOf('scenery/log').every((c) => c === null || c === '#5a3a22'))
 })
 
 test("a sign: a board over the head and its glyph's cells, from the hiker's top-left", () => {
@@ -321,9 +337,9 @@ test('a strip too narrow to run in leaves the dog sitting', () => {
 })
 
 test('a zero-width backdrop has no NaN', () => {
-  const b = backdrop(0)
-  const nums = [...b.stars.flatMap((x) => [x.x, x.y, x.w, x.h]), ...[b.moon, b.bite].flatMap((c) => [c.x, c.y, c.r]), ...b.ridge.points, ...b.pines.flatMap((p) => p.points), ...b.ground.flatMap((x) => [x.x, x.y, x.w, x.h])]
-  assert.ok(nums.length > 0 && nums.every((n) => Number.isFinite(n)))
+  const b = backdropPieces(0, PALETTES.dusk)
+  assert.ok(b.length > 0 && b.every((p) => Number.isFinite(p.x) && Number.isFinite(p.y)))
+  assert.ok(!b.some((p) => p.sheet === 'scenery/ridge' || p.sheet === 'scenery/ground'), 'no tiles on an empty strip')
 })
 
 test('between the buildings: the dog starts, wanders and is stopped inside [left, right]', () => {

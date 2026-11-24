@@ -5,23 +5,16 @@
 // (side by side, "+n" past what a ledge shows; a larger, planted flag at the summit; nothing placed
 // over another flag, a "+n" or the cairn, and each flag's button kept clear of the others); a summit's
 // climb and the sparks that rise from the fire; and the cairn of summits at the trailhead, on a
-// shelf of the peak's left flank before the first ledge's flags. Narrow middles scale the peak
-// sideways; it is never dropped. The header's controls leave the peak's flags and the cairn clear
-// (peakClear). Pure.
+// shelf of the peak's left flank before the first ledge's flags. The peak is a sprite in one of four
+// widths (trails/mountain-*, sprites.json's scenery.mountains, each with its ledges and cairn spot):
+// the widest that fits the middle; it is never dropped. The header's controls leave the peak's flags
+// and the cairn clear (peakClear). Pure.
 import { tentColors } from './layout.ts'
 import type { Rect } from './pixels.ts'
 import { META, sheetRects, sheetSize } from './spriteData.ts'
-import { FEET_Y, STAGE_H, type Box, type Shape } from './stage.ts'
+import { FEET_Y, type Box } from './stage.ts'
 import { SUMMIT } from './trails.ts'
-import { capsAbove, type Palette } from './world.ts'
 
-/** The peak's half-width at its foot (strip px), at full size */
-export const PEAK_HALF = 200
-/** Its top and foot (the backdrop's ground line) */
-export const PEAK_TOP = 4
-const PEAK_FOOT = STAGE_H - 14
-/** Each stage's ledge (the y the flags stand on): all at or above y 30, where a waiting hiker's sign at the fire reaches (the tents' signs from 48, the lights from 36) */
-export const LEDGE_Y: readonly number[] = [30, 26, 22, 18, 13]
 /** A flag, 5×7 (a pole and its cloth), one px apart on a ledge; a planted one at the summit, 7×11 */
 const sizeOf = (sheet: string): { w: number; h: number } => {
   const { w, h } = sheetSize(sheet)
@@ -32,11 +25,6 @@ export const PLANTED = sizeOf('trails/flag-planted')
 const FLAG_GAP = 1
 /** The most flags a ledge holds before "+n" */
 export const LEDGE_MAX = 6
-export const MOUNTAIN_FILL = '#2f2740'
-export const LEDGE_FILL = '#463c5c'
-export const PATH_FILL = '#3d3450'
-/** Winter's snow on the peak reaches down to this y */
-export const PEAK_SNOW_Y = PEAK_TOP + 8
 
 export interface Ledge {
   stage: number
@@ -48,9 +36,10 @@ export interface Ledge {
   holds: number
 }
 export interface Mountain {
-  peak: Shape
-  /** The path's dots and the ledges' lips, in drawing order */
-  path: Box[]
+  /** The width drawn: its sheet and top-left (strip px); its path and the ledges' lips are in the sheet */
+  sheet: string
+  x: number
+  y: number
   ledges: Ledge[]
   /** The cairn's spot at the trailhead: its left edge and the y it stands on (the first ledge's) */
   cairn: { x: number; y: number }
@@ -59,59 +48,17 @@ export interface Mountain {
 /** The cairn's grid, drawn at 1× (as the flags are): stones in rows, the widest at the bottom */
 export const CAIRN_GRID = sizeOf('trails/cairn-1')
 const CAIRN_MAX = Object.keys(META.sheets).filter((n) => n.startsWith('trails/cairn-')).length
-/** Between the cairn and the trailhead's first flag */
-const CAIRN_GAP = 3
 
-/** The peak behind the fire at `fireX`, in a middle `room` px wide (narrower than the peak: scaled sideways) */
+/** The widest of the mountain's widths that fits the middle's `room` (the narrowest when none does), behind the fire at `fireX` */
 export function mountain(fireX: number, room: number): Mountain {
-  const s = Math.max(0.3, Math.min(1, room / (2 * PEAK_HALF + 40)))
-  const half = (y: number): number => (s * PEAK_HALF * (y - PEAK_TOP)) / (PEAK_FOOT - PEAK_TOP)
-  const at = (y: number, side: -1 | 1, jog = 0): number[] => [Math.round(fireX + side * (half(y) + jog * s)), y]
-  // The trailhead's shelf: the left flank juts out at the first ledge's height, room for the cairn
-  // beyond the flank's edge (so the trailhead keeps its flags and their "+n" stays left of the next ledge's)
-  const head = LEDGE_Y[0]
-  const flank = at(head, -1)
-  const cairn = { x: flank[0] - CAIRN_GAP + 2 - CAIRN_GRID.w, y: head }
-  const peak: Shape = {
-    points: [...at(PEAK_FOOT, -1), ...at(64, -1, 10), ...at(52, -1), cairn.x - 2, head, ...flank, ...at(PEAK_TOP + 2, -1, 2), ...at(PEAK_TOP, -1), ...at(PEAK_TOP, 1), ...at(PEAK_TOP + 3, 1, 3), ...at(44, 1, 6), ...at(58, 1), ...at(PEAK_FOOT, 1)],
-    fill: MOUNTAIN_FILL
-  }
-  const ledges: Ledge[] = LEDGE_Y.map((y, stage) => {
-    const room = Math.max(FLAG.w, Math.floor(2 * half(y) - 4))
-    const pitch = stage === SUMMIT ? PLANTED.w + FLAG_GAP : FLAG.w + FLAG_GAP
-    const holds = Math.max(1, Math.min(LEDGE_MAX, Math.floor((room + FLAG_GAP) / pitch)))
-    const w = Math.min(room, holds * pitch - FLAG_GAP)
-    // The trailhead on the left, then right, left, right; the summit in the middle
-    const x = stage === SUMMIT ? Math.round(fireX - w / 2) : stage % 2 === 0 ? Math.round(fireX - half(y) + 2) : Math.round(fireX + half(y) - 2 - w)
-    return { stage, x, y, w, holds }
-  })
-  const path: Box[] = []
-  for (let i = 0; i + 1 < ledges.length; i++) {
-    const a = ledges[i]
-    const b = ledges[i + 1]
-    // From the ledge's inner end up to the next one's
-    const ax = a.stage % 2 === 0 ? a.x + a.w : a.x
-    const bx = b.stage === SUMMIT ? b.x + b.w / 2 : b.stage % 2 === 0 ? b.x + b.w : b.x
-    const steps = Math.max(1, Math.round(Math.hypot(bx - ax, b.y - a.y) / 3))
-    for (let k = 1; k < steps; k++) path.push({ x: Math.round(ax + ((bx - ax) * k) / steps), y: Math.round(a.y + ((b.y - a.y) * k) / steps), w: 1, h: 1, fill: PATH_FILL })
-  }
-  // The lips; the trailhead's runs under the cairn too
-  for (const l of ledges) {
-    const x0 = l.stage === 0 ? cairn.x - 1 : l.x - 1
-    path.push({ x: x0, y: l.y, w: l.x + l.w + 1 - x0, h: 1, fill: LEDGE_FILL })
-  }
-  return { peak, path, ledges, cairn }
-}
-
-/**
- * The peak and its path in the world's colours (part 3d-1), and winter's snow on its top (drawn
- * over the peak, under the flags). The dusk palette with no season gives them back as they were
- */
-export function mountainLook(m: Pick<Mountain, 'peak' | 'path'>, c: Pick<Palette, 'peak' | 'ledge' | 'path' | 'snow'>): { shapes: Shape[]; path: Box[] } {
-  const snow = c.snow
+  const variants = [...META.scenery.mountains].sort((a, b) => b.room - a.room)
+  const v = variants.find((m) => m.room <= room) ?? variants[variants.length - 1]
   return {
-    shapes: [{ points: m.peak.points, fill: c.peak }, ...(snow === null ? [] : capsAbove(m.peak.points, PEAK_SNOW_Y).map((points) => ({ points, fill: snow })))],
-    path: m.path.map((b) => ({ ...b, fill: b.fill === LEDGE_FILL ? c.ledge : c.path }))
+    sheet: v.sheet,
+    x: fireX + v.x,
+    y: v.y,
+    ledges: v.ledges.map((l) => ({ ...l, x: fireX + l.x })),
+    cairn: { x: fireX + v.cairn.x, y: v.cairn.y }
   }
 }
 
