@@ -181,6 +181,11 @@ export interface ClientPluginHost {
    * (Local's) or the static list. Rejects on a server without `agentInfo`.
    */
   agentModels(agentId: string): Promise<AgentModel[]>
+  /**
+   * Dev only: undefined outside `npm run dev`. Opens this plugin's dev page `page`
+   * (plugins/<id>/dev/<page>.html; a lowercase name) in a window of its own, or focuses it.
+   */
+  openDevPage?(page: string): void
 }
 
 export interface SessionIndicatorProps {

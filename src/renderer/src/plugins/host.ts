@@ -64,6 +64,12 @@ const NO_COMPONENTS: ClientPluginHost['components'] = { SettingText: () => null,
 /** A host without the window's project (a test's): one object, so it is a stable snapshot. */
 const NO_VALUES: Readonly<Record<string, string>> = Object.freeze({})
 
+/**
+ * Whether the renderer runs from Vite's dev server (`npm run dev`): plugins' dev pages exist only
+ * there. False in a build, and in node's tests (no import.meta.env).
+ */
+const DEV = (import.meta as ImportMeta & { env?: { DEV?: boolean } }).env?.DEV === true
+
 /** The longest a plugin's request may wait (plugins E3): an hour. */
 export const MAX_PLUGIN_TIMEOUT_MS = 60 * 60_000
 
@@ -164,6 +170,12 @@ export function createClientHost(manifest: PluginManifest, backend: WindowBacken
         throw new Error("This server can't list an agent's models: update it")
       }
       return backend.agents.models(String(agentId))
-    }
+    },
+    // Dev only (undefined in a build): main opens plugins/<id>/dev/<page>.html in its own window.
+    openDevPage: DEV
+      ? (page) => {
+          window.api.openDevPage(id, String(page)).catch((err: unknown) => console.error(`[plugins] ${id}: opening dev page ${String(page)} failed`, err))
+        }
+      : undefined
   }
 }

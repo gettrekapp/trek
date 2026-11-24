@@ -13,6 +13,7 @@ function setDockIcon(): void {
   if (!icon.isEmpty()) app.dock.setIcon(icon)
 }
 import { registerAppIpc } from './appIpc'
+import { registerDevPages } from './devPages'
 import { registerKeyringNotice } from './keyringNotice'
 import { closeServerLinks, registerAppServerHandlers } from './appServers'
 import { attentionHooks, closeAttention, registerAttentionHandlers } from './notifications'
@@ -260,6 +261,8 @@ app.whenReady().then(async () => {
   void removeStaleMcpConfigs()
   registerWindowHandlers()
   registerAppIpc()
+  // `npm run dev` only: plugins' dev pages in windows of their own
+  registerDevPages()
   registerKeyringNotice()
   registerImportHandlers()
   registerAppSettingsHandlers()

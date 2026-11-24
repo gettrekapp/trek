@@ -1,6 +1,7 @@
 // scripts/devPages.test.mjs — plugins' dev pages under `npm run dev`: the dev server's path resolver
 // and sprite step (scripts/vite-plugin-dev-pages.mjs, and the plugin on a real Vite server), and the
-// main process's check of a page to open (src/main/devPageRules.ts).
+// main process's check of a page to open and its window's navigation (src/main/devPageRules.ts), and
+// that a plugin's host has no openDevPage outside the dev server.
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -12,6 +13,7 @@ import { createServer } from 'vite'
 import { devPagePath, devPages, regenerateSprites } from './vite-plugin-dev-pages.mjs'
 import { buildGenerated } from './campsite-sprites.mjs'
 import { writePng } from './campsite-sprites/png.mjs'
+import { devPageUrl, isDevServerUrl } from '../src/main/devPageRules.ts'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const DEV = join(root, 'plugins/campsite/dev')
@@ -136,4 +138,45 @@ test('devPages on a Vite server: serves a dev page with its module script at /@f
     assert.ok(!res.body.includes('"electron-vite"'), `${path} served the repo's package.json`)
     assert.ok(!(res.status === 200 && res.body.includes('Campsite harness')), `${path} served a dev page`)
   }
+})
+test('devPageUrl: only from the dev server, and only simple names', () => {
+  assert.equal(devPageUrl(null, 'campsite', 'scene'), null)
+  assert.equal(devPageUrl('', 'campsite', 'scene'), null)
+  for (const [id, page] of [
+    ['campsite', '../x'],
+    ['campsite', 'Scene'],
+    ['campsite', 'a/b'],
+    ['campsite', 'scene.html'],
+    ['../x', 'scene'],
+    ['Campsite', 'scene'],
+    ['', 'scene'],
+    ['campsite', ''],
+    [1, 'scene'],
+    ['campsite', null],
+    [{}, []]
+  ])
+    assert.equal(devPageUrl('http://localhost:5173', id, page), null, `${String(id)} ${String(page)}`)
+  assert.equal(devPageUrl('http://localhost:5173', 'campsite', 'scene'), 'http://localhost:5173/__plugin-dev/campsite/scene.html')
+  assert.equal(devPageUrl('http://localhost:5173/', 'campsite', 'scene'), 'http://localhost:5173/__plugin-dev/campsite/scene.html')
+})
+
+test("isDevServerUrl: a dev page's window stays on the dev server's origin", () => {
+  const dev = 'http://localhost:5173'
+  assert.equal(isDevServerUrl('http://localhost:5173/__plugin-dev/campsite/scene.html?tab=gallery', dev), true)
+  assert.equal(isDevServerUrl('http://localhost:5173/', dev), true)
+  for (const url of ['http://localhost:5174/', 'https://localhost:5173/', 'http://127.0.0.1:5173/', 'https://example.com/', 'file:///etc/passwd', 'javascript:alert(1)', 'not a url'])
+    assert.equal(isDevServerUrl(url, dev), false, url)
+  assert.equal(isDevServerUrl('file:///x', 'file:///x'), false, 'a dev URL that is not http(s)')
+  assert.equal(isDevServerUrl('http://localhost:5173/', 'nonsense'), false)
+})
+
+test('host.openDevPage: undefined outside the dev server (node has no import.meta.env)', async () => {
+  const { createClientHost } = await import('../src/renderer/src/plugins/host.ts')
+  const backend = { plugins: { projectId: 'p1', request: async () => ({}), onEvent: () => () => {}, onConnected: () => () => {}, welcome: () => undefined } }
+  const host = createClientHost({ id: 'campsite', version: '1.0.0', name: 'Campsite', description: '' }, backend, {
+    appSettings: { get: async () => ({ plugins: {} }), update: async () => ({ plugins: {} }), onChanged: () => () => {} },
+    terminalLabel: (t) => t,
+    currentBackend: () => backend
+  })
+  assert.equal(host.openDevPage, undefined)
 })
