@@ -127,3 +127,65 @@ test('art: flags are in the tent key colours; signs are a key board with the gly
   }
   assert.deepEqual(meta.lights.colors, ['#ffd27a', '#ff8a5c', '#9fd3ff', '#b8f28a'])
 })
+
+import { MOUNTAINS, PINE_SIZES, RIDGE_TILE, SCENERY_KEYS, sceneryPart } from './campsite-sprites/scenery.mjs'
+import { PEAK_HALF, mountain } from '../plugins/campsite/shared/mountain.ts'
+import { fireRing } from '../plugins/campsite/shared/buildingPixels.ts'
+import { FEET_Y, GROUND_Y, PINES, STAGE_H, fireParts } from '../plugins/campsite/shared/stage.ts'
+import { PALETTES } from '../plugins/campsite/shared/world.ts'
+
+const FIRE_AT = 500
+/** A placed piece's cells drawn onto a strip-sized grid at the anchor ax */
+function onStrip(byName, placed, ax, w = 1000) {
+  const g = grid(w, STAGE_H)
+  const s = byName.get(placed.sheet).frames[0]
+  s.cells.forEach((c, i) => {
+    if (c !== null) g.cells[(placed.y + Math.floor(i / s.w)) * w + ax + placed.x + (i % s.w)] = c
+  })
+  return g
+}
+
+test('scenery: the hearth, flames, embers and rings sit where fireParts and fireRing put them', () => {
+  const { sheets, meta } = sceneryPart()
+  const byName = new Map(sheets.map((s) => [s.name, s]))
+  const fp = fireParts(FIRE_AT)
+  const f = meta.scenery.fire
+  assert.ok(sameGrid(onStrip(byName, f.hearth, FIRE_AT), rectsGrid(fp.hearth, 1000, STAGE_H)))
+  fp.flames.forEach((b, i) => assert.ok(sameGrid(onStrip(byName, f.flames[i], FIRE_AT), rectsGrid([b], 1000, STAGE_H)), `flame ${i}`))
+  fp.embers.forEach((b, i) => assert.ok(sameGrid(onStrip(byName, f.embers[i], FIRE_AT), rectsGrid([b], 1000, STAGE_H)), `ember ${i}`))
+  for (const tier of [2, 3]) assert.ok(sameGrid(onStrip(byName, f.rings[tier], FIRE_AT), rectsGrid(fireRing(FIRE_AT, tier), 1000, STAGE_H)), `ring ${tier}`)
+})
+
+test('scenery: each mountain width carries mountain()\'s ledges and cairn at its room', () => {
+  const { meta } = sceneryPart()
+  assert.equal(meta.scenery.mountains.length, MOUNTAINS.length)
+  for (const v of meta.scenery.mountains) {
+    const m = mountain(FIRE_AT, v.room)
+    assert.equal(v.room, Math.round(v.scale * (2 * PEAK_HALF + 40)))
+    assert.deepEqual(v.ledges, m.ledges.map((l) => ({ stage: l.stage, x: l.x - FIRE_AT, y: l.y, w: l.w, holds: l.holds })))
+    assert.deepEqual(v.cairn, { x: m.cairn.x - FIRE_AT, y: m.cairn.y })
+  }
+})
+
+test('scenery: the ridge tile repeats seamlessly; pines come in PINE_SIZES; keys and palettes', () => {
+  const { sheets, meta } = sceneryPart()
+  const byName = new Map(sheets.map((s) => [s.name, s]))
+  const ridge = byName.get('scenery/ridge').frames[0]
+  assert.equal(ridge.w, RIDGE_TILE)
+  for (let y = 0; y < ridge.h; y++) assert.equal(!!ridge.cells[y * ridge.w], !!ridge.cells[y * ridge.w + ridge.w - 1], `row ${y}`)
+  assert.ok(ridge.cells.includes(SCENERY_KEYS.ridgeTop) && ridge.cells.includes(PALETTES.dusk.ridge))
+  assert.equal(meta.scenery.pines.length, PINES.length)
+  for (const p of meta.scenery.pines) {
+    assert.ok(PINE_SIZES.some((h) => p.sheet === `scenery/pine-${h}`), p.sheet)
+    assert.equal(p.y + byName.get(p.sheet).frames[0].h, GROUND_Y)
+  }
+  assert.equal(meta.scenery.ground.y, GROUND_Y)
+  assert.equal(byName.get(meta.scenery.ground.sheet).frames[0].h, STAGE_H - GROUND_Y)
+  assert.deepEqual(meta.palettes, PALETTES)
+  const tent = byName.get('scenery/tent').frames[0]
+  assert.ok(tent.cells.includes(TENT_COLORS[0][0]) && tent.cells.includes(TENT_COLORS[0][1]) && tent.cells.includes('#1f160b'))
+  assert.equal(meta.scenery.tent.y + tent.h, STAGE_H - 12)
+  for (const kind of ['rain', 'snow', 'leaf', 'firefly']) assert.ok(byName.has(meta.scenery.particles[kind]), kind)
+  assert.ok(byName.has(meta.scenery.moon.sheet) && byName.has(meta.scenery.moon.bite))
+  assert.equal(meta.scenery.log.y, FEET_Y - 6)
+})

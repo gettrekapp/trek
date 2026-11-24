@@ -280,21 +280,21 @@ export interface Circle {
 }
 
 /** [left %, top px] */
-const STARS: readonly (readonly [number, number])[] = [[7, 14], [16, 8], [23, 30], [34, 18], [41, 10], [55, 16], [63, 22], [74, 8], [82, 26], [96, 20]]
+export const STARS: readonly (readonly [number, number])[] = [[7, 14], [16, 8], [23, 30], [34, 18], [41, 10], [55, 16], [63, 22], [74, 8], [82, 26], [96, 20]]
 /** The night's extra stars, between the others */
-const MORE_STARS: readonly (readonly [number, number])[] = [[3, 24], [11, 30], [19, 12], [28, 6], [38, 26], [47, 10], [51, 28], [59, 8], [68, 14], [78, 30], [88, 12], [92, 32]]
+export const MORE_STARS: readonly (readonly [number, number])[] = [[3, 24], [11, 30], [19, 12], [28, 6], [38, 26], [47, 10], [51, 28], [59, 8], [68, 14], [78, 30], [88, 12], [92, 32]]
 /** A treeline along the back, clear of the fire in the middle (nothing between 40% and 56%) */
-const PINES = [1, 3.5, 6.5, 10, 14, 19, 27, 36, 59, 66, 74, 81, 86, 90, 93.5, 97].map((left, i) => {
+export const PINES = [1, 3.5, 6.5, 10, 14, 19, 27, 36, 59, 66, 74, 81, 86, 90, 93.5, 97].map((left, i) => {
   const height = 28 + ((i * 17) % 24)
   return { left, height, width: Math.round(height * 0.62), light: i % 2 === 1 }
 })
 /** [x %, y %] of the ridge's box */
-const RIDGE: readonly (readonly [number, number])[] = [[0, 100], [0, 60], [8, 30], [15, 55], [24, 15], [33, 60], [42, 40], [52, 70], [61, 25], [70, 55], [79, 20], [88, 60], [95, 35], [100, 55], [100, 100]]
+export const RIDGE: readonly (readonly [number, number])[] = [[0, 100], [0, 60], [8, 30], [15, 55], [24, 15], [33, 60], [42, 40], [52, 70], [61, 25], [70, 55], [79, 20], [88, 60], [95, 35], [100, 55], [100, 100]]
 /** [x %, y %] of a pine's box */
-const PINE: readonly (readonly [number, number])[] = [[50, 0], [80, 40], [65, 40], [95, 78], [58, 78], [58, 100], [42, 100], [42, 78], [5, 78], [35, 40], [20, 40]]
+export const PINE: readonly (readonly [number, number])[] = [[50, 0], [80, 40], [65, 40], [95, 78], [58, 78], [58, 100], [42, 100], [42, 78], [5, 78], [35, 40], [20, 40]]
 /** The ground line: the ridge's and the pines' feet */
 export const GROUND_Y = STAGE_H - 14
-const RIDGE_H = 46
+export const RIDGE_H = 46
 /** Winter's snow covers the ridge's tops above this y (its four highest) */
 export const RIDGE_SNOW_Y = 65
 
