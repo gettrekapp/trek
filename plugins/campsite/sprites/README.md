@@ -2,7 +2,8 @@
 
 Every piece of the campsite's art, as PNGs you can edit in any pixel editor (Aseprite, Piskel,
 Pixelorama, Photoshop with nearest-neighbour). The app draws everything from these: edit a PNG (or
-`sprites.json`), run `npm run campsite:sprites` and reload the app, and the change shows.
+`sprites.json`), run `npm run campsite:sprites` and reload the app, and the change shows. Under
+`npm run dev` it's quicker: the test scene (below) regenerates and reloads on save.
 
 ## The rules
 
@@ -30,7 +31,8 @@ Pixelorama, Photoshop with nearest-neighbour). The app draws everything from the
   while you work), then reload the app. That writes `plugins/campsite/shared/sprites.gen.ts` (the
   sheets) and `plugins/campsite/shared/spriteMeta.gen.ts` (`sprites.json` alone, which the server
   reads without loading the sheets); `npm run campsite:sprites -- --check` and a test fail if you
-  forget.
+  forget. While `npm run dev` runs there's no need: its dev server regenerates on every save
+  (`scripts/vite-plugin-dev-pages.mjs`) and reloads the app's windows.
 - **Tests guard the structure** the app relies on (`scripts/campsiteSprites.test.mjs`): every hiker
   sheet 12×16, a body sheet per pose with the pose's frames, every hat and kit piece, two frames per
   animal, the mountain's ledges inside its sheet, distinct key colours, each `scale` matching the
@@ -111,6 +113,26 @@ strip pixels (the strip is 112 tall). `scenery/ridge.png` and `scenery/ground.pn
 - **Spring's flowers**: `scenery/flower.png` and `scenery/flower-tall.png` (every
   `scenery.flowers.tallEvery`-th flower is tall), the stem in column 0. Flowers alternate: the odd
   ones are drawn mirrored (one pixel left, blooming the other way), so draw the flower leaning right.
+
+## The test scene (under `npm run dev`)
+
+With the app running from `npm run dev`, **Settings → Plugins → Campsite → Open test scene** opens a
+window with two tabs:
+
+- **Scene:** the real strip (the render harness, `dev/index.html`) in any state: scenario, time of
+  day and month, seasons, weather, buildings, ranger tower, trails, geared crew, the dog, notes, a
+  tool call, an animal's crossing, frozen clocks, and the width (360–2400 px).
+- **Gallery:** every sheet enlarged (2–12×), grouped by folder, with every frame. The hikers are
+  composed in four looks (one per provider jacket) and gear tiers 1–3, and the recoloured sheets show
+  each colour: the scenery and mountains in each palette (dawn, day, dusk, night, winter, autumn),
+  tents and flags in each tent colour, the signs, the bulbs, the flowers' blooms.
+
+Saving a PNG (or `sprites.json`) in this folder regenerates the sprites and reloads the window (and
+the app's), keeping the controls as they were. A sheet that breaks a rule (a wrong size, say) shows
+in Vite's error overlay, naming the file, until you fix it. The button exists only under
+`npm run dev`, never in a build. To check the page without the app:
+`node scripts/campsite-scene-check.mjs` loads both tabs in headless Chrome and screenshots them into
+`.campsite-render/scene/`.
 
 ## Seeing a change without the app
 

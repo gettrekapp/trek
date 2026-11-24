@@ -1,6 +1,7 @@
 // The campsite's Settings section: per-app switches for the strip, the terminal's hiker and the camp dog
 // (turning the plugin off for the project hides everything, tab hikers included), and the world's
 // sky and seasons (part 3d-1). Rows as the voice plugin's; the choices as the claude plugin's select.
+// Under `npm run dev` only (host.openDevPage), a button opens the test scene (plugins/campsite/dev/scene.html).
 import { usePluginHost } from '../../../src/shared/plugins/client.ts'
 import type { CampsitePrefs } from '../shared/prefs.ts'
 import { usePrefs } from './hooks.ts'
@@ -55,6 +56,17 @@ export function CampsiteSettings(): React.JSX.Element {
           </select>
         </div>
       ))}
+      {host.openDevPage && (
+        <div className="settings-row">
+          <span className="settings-label">
+            <span className="settings-name">Test scene (dev)</span>
+            <span className="settings-desc">Every sprite and the strip in any state. Reloads when a sprite is saved.</span>
+          </span>
+          <button className="btn" onClick={() => host.openDevPage?.('scene')}>
+            Open test scene
+          </button>
+        </div>
+      )}
     </>
   )
 }
