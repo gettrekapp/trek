@@ -185,7 +185,7 @@ allows far more.
   - `campEdges.ts`: where buildings stand at the strip's ends, and the middle left for the tents
   - `buildingPixels.ts`: the buildings' pixels by tier (the ranger tower's too), the noticeboard's (read and unread), the fire ring's stones, the string lights, the popover's icons, all from their sprites
   - `trails.ts`: the trails' stages, what moves them (`trailEvent`), `reconcile` with a project's worktrees, the history, the cairn's size, a trail's report (`postReport`)
-  - `mountain.ts`: which of the peak's four fixed widths fits the middle (the widest that fits; its sprite carries the path, and `sprites.json` its ledges and cairn spot), the flags' places and pixels, the summit's climb and sparks, the cairn's pixels and place
+  - `mountain.ts`: which of the peak's five fixed widths fits the middle (the widest that fits; its sprite carries the path, and `sprites.json` its ledges and cairn spot), the flags' places and pixels, the summit's climb and sparks, the cairn's pixels and place
   - `world.ts`: the time of day (`phaseAt`), the season (`seasonAt`), the scenery's palettes (`paletteAt`, from `sprites.json`'s `palettes`; dusk is the strip's colours before 3d), the weather (`weatherOf`), the world's key, the wall clock in another time zone (`zonedDate`)
   - `wildlife.ts`: the 24 species and their gates, the draw (`pickSpecies`), the minute's roll and its odds, the guide, the last sightings, the windows' clock
   - `animalPixels.ts`: each species' two frames, from its sprite (`animals/<id>`)

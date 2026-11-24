@@ -303,7 +303,7 @@ test('every species in wildlife.ts has a sheet with 2 frames', () => {
 })
 
 test("every mountain width's ledges (one per stage) and cairn lie within its sheet's box", () => {
-  assert.equal(META.scenery.mountains.length, 4)
+  assert.equal(META.scenery.mountains.length, 5)
   for (const m of META.scenery.mountains) {
     const { w, h } = listed(m.sheet)
     const inside = (x, y, width, what) => {

@@ -93,8 +93,8 @@ the fire and the mountain, a tent's or the log's middle, the moon's left, a pine
 strip pixels (the strip is 112 tall). `scenery/ridge.png` and `scenery/ground.png` repeat sideways
 (keep the ridge's left and right edges matching).
 
-- **The mountain** comes in four fixed widths, `trails/mountain-{xs,s,m,l}.png` (120, 180, 280
-  and 400 px); it is never scaled. The app draws the widest whose `scenery.mountains[].room` fits
+- **The mountain** comes in five fixed widths, `trails/mountain-{xs,s,m,ml,l}.png` (120, 180, 280,
+  328 and 400 px); it is never scaled. The app draws the widest whose `scenery.mountains[].room` fits
   the room the strip's middle leaves (the narrowest when none does). Each width carries its ledges
   (where flags stand, one per stage) and cairn spot in `scenery.mountains`: move a ledge in the
   art, move it there too.

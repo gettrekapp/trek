@@ -352,8 +352,8 @@ test("mountain: a peak behind the fire, five ledges above the waiting hikers' si
   assert.deepEqual([mountain(700, 800).x - 100, mountain(700, 800).cairn.x - 100], [m.x, m.cairn.x])
 })
 
-test('mountain: the widest of its four widths that fits the middle (the narrowest below them all, never dropped); its ledges hold fewer flags, at least one', () => {
-  assert.equal(WIDTHS.length, 4)
+test('mountain: the widest of its five widths that fits the middle (the narrowest below them all, never dropped); its ledges hold fewer flags, at least one', () => {
+  assert.equal(WIDTHS.length, 5)
   for (const [i, v] of WIDTHS.entries()) {
     assert.equal(mountain(500, v.room).sheet, v.sheet, `${v.room} px: ${v.sheet}`)
     assert.equal(mountain(500, v.room + 1).sheet, v.sheet)
@@ -525,17 +525,14 @@ test("trailGroups: this project's trails first, then every other project's by na
 const meets = (a, b) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h
 const busy = (n) => [...Array.from({ length: n }, (_, i) => ft(`h${i}`, 0)), ...Array.from({ length: n }, (_, i) => ft(`w${i}`, 1)), ...Array.from({ length: n }, (_, i) => ft(`r${i}`, 2)), ...Array.from({ length: n }, (_, i) => ft(`f${i}`, 3)), ...Array.from({ length: n }, (_, i) => ft(`p${i}`, SUMMIT))]
 
-test("flagSpots places nothing where it meets a flag, a \"+n\" or the cairn (the false summit under planted flags; a narrow middle); from the widest width's 440 px every ledge shows a flag and every trail is shown or counted", () => {
+test("flagSpots places nothing where it meets a flag, a \"+n\" or the cairn (the false summit under planted flags; a narrow middle); from 360 px every ledge shows a flag and from 198 px every trail is shown or counted", () => {
   for (const [room, n] of [1600, 800, 440, 439, 360, 308, 200, 198, 132, 40].flatMap((room) => [1, 2, 3, 6, 8].map((n) => [room, n]))) {
     const m = mountain(room / 2, room)
     const spots = flagSpots(m, busy(n))
     const boxes = [cairnBox(m), ...spots.more.map(moreBox), ...spots.flags.map((f) => ({ ...flagBox(f), w: flagBox(f).w + 1 }))]
     for (let i = 0; i < boxes.length; i++) for (let j = i + 1; j < boxes.length; j++) assert.ok(!meets(boxes[i], boxes[j]), `room ${room}: ${JSON.stringify(boxes[i])} meets ${JSON.stringify(boxes[j])}`)
     if (room >= 198) assert.equal(spots.flags.length + spots.more.reduce((k, x) => k + x.count, 0), 5 * n, `room ${room}, ${n} a ledge: every trail is a flag or counted`)
-    if (room >= 440) {
-      assert.equal(spots.flags.length + spots.more.reduce((k, x) => k + x.count, 0), 5 * n, `room ${room}, ${n} a ledge: every trail is a flag or counted`)
-      assert.deepEqual([...new Set(spots.flags.map((f) => f.stage))], [0, 1, 2, 3, SUMMIT], `room ${room}, ${n} a ledge: every ledge shows a flag`)
-    }
+    if (room >= 360) assert.deepEqual([...new Set(spots.flags.map((f) => f.stage))], [0, 1, 2, 3, SUMMIT], `room ${room}, ${n} a ledge: every ledge shows a flag`)
     assert.deepEqual(spots.flags.map((f) => f.stage), [...spots.flags.map((f) => f.stage)].sort((a, b) => a - b), 'in ledge order')
   }
   // Full width, two planted: the false summit's first spot is under the second, so its first flag moves along

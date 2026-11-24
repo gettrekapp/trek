@@ -5,7 +5,7 @@
 // (side by side, "+n" past what a ledge shows; a larger, planted flag at the summit; nothing placed
 // over another flag, a "+n" or the cairn, and each flag's button kept clear of the others); a summit's
 // climb and the sparks that rise from the fire; and the cairn of summits at the trailhead, on a
-// shelf of the peak's left flank before the first ledge's flags. The peak is a sprite in one of four
+// shelf of the peak's left flank before the first ledge's flags. The peak is a sprite in one of five
 // widths (trails/mountain-*, sprites.json's scenery.mountains, each with its ledges and cairn spot):
 // the widest that fits the middle; it is never dropped. The header's controls leave the peak's flags
 // and the cairn clear (peakClear). Pure.
