@@ -9,7 +9,7 @@ import { animalDrawn } from '../plugins/campsite/shared/animalPixels.ts'
 import { boardSpot } from '../plugins/campsite/shared/board.ts'
 import { buildingDrawn, fireRing } from '../plugins/campsite/shared/buildingPixels.ts'
 import { placeBuildings } from '../plugins/campsite/shared/campEdges.ts'
-import { FIRE_HALF, crossing, occupiedSpans } from '../plugins/campsite/shared/crossing.ts'
+import { FIRE_HALF, crossing, crossingAt, occupiedSpans, stillSpot } from '../plugins/campsite/shared/crossing.ts'
 import { FIRE_EXTENT, HEARTH_HALF } from '../plugins/campsite/shared/fireSize.ts'
 import { HIKER_W, LOG_W, TENT_W, campLayout } from '../plugins/campsite/shared/layout.ts'
 import { cairnBox, flagSpots, flagBox, mountain, mountainRoom } from '../plugins/campsite/shared/mountain.ts'
@@ -123,6 +123,24 @@ for (const sessions of crowds) {
         for (const o of taken) assert.ok(!meets(span, o), `${at}: a flower ${JSON.stringify(span)} over ${JSON.stringify(o)}`)
         assert.ok(f.y + META.sheets[f.sheet].h * f.scale <= STAGE_H, `${at}: a flower on the strip`)
       }
+      // A walker on the treeline: standing still (reduced motion) and at its pause, clear of every tent,
+      // the log, the fire, a building and every hiker's drawn box, wherever a gap fits it (its button takes a click there)
+      const occupied = occupiedSpans(l, placed)
+      const blockers = [...occupied, ...hikerSpans, ...camps, ...placed.map((p) => ({ from: p.x, to: p.x + p.w }))]
+      for (const sp of SPECIES.filter((x) => x.move === 'walker'))
+        for (const dir of ['left', 'right'])
+          for (const r of [0, 0.02, 0.5, 1]) {
+            const w = animalDrawn(sp.id).w
+            const spot = stillSpot(width, w, occupied, 0)
+            const fits = spot !== null && blockers.every((o) => !meets({ from: spot - w / 2 + 0.5, to: spot + w / 2 - 0.5 }, o))
+            if (!fits) continue
+            const still = crossing(sp.id, dir, width, null, r, true, occupied)
+            const walk = crossing(sp.id, dir, width, null, r, false, occupied)
+            for (const [what, x] of [['still', still.fromX], ['pausing', crossingAt(walk, walk.pauseAt + 1).x]]) {
+              const box = { from: x - w / 2 + 1, to: x + w / 2 - 1 }
+              for (const o of blockers) assert.ok(!meets(box, o), `${at}: a ${what} ${sp.id} (${dir}, r ${r}) at ${x} over ${JSON.stringify(o)}`)
+            }
+          }
       // A swimmer whole on the lake
       const lake = placed.find((p) => p.id === 'lake')
       if (lake)

@@ -83,11 +83,12 @@ const SHOTS = [
   { name: 'tower-narrow', scenario: 'few', built: 'out', tower: 2, width: 700 },
   // Animals, caught partway (?age; ?r the crossing's die): a mule deer pausing on the treeline between the shed and the camp; a hawk by
   // day under the header, clear of every trail's flag; a mallard on the lake; a raccoon at night (a
-  // shade darker); a fox standing still (reduced motion)
+  // shade darker), at its pause (a walker pauses in the clear; mid-walk it may pass behind a building);
+  // a fox standing still (reduced motion)
   { name: 'animal-walker', scenario: 'few', built: 'out', width: 1600, animal: 'deer', r: 0.02, age: 4500 },
   { name: 'animal-flier', scenario: 'few', built: 'out', trails: 'all', width: 1600, at: '2026-11-23T12:00', seasons: 'off', animal: 'hawk', r: 1, age: 7450 },
   { name: 'animal-swimmer', scenario: 'few', built: 'out', width: 1600, animal: 'duck', age: 5000 },
-  { name: 'animal-night', scenario: 'few', built: 'out', width: 1600, at: '2026-11-23T22:00', seasons: 'off', animal: 'raccoon', dir: 'right', age: 4000 },
+  { name: 'animal-night', scenario: 'few', built: 'out', width: 1600, at: '2026-11-23T22:00', seasons: 'off', animal: 'raccoon', dir: 'right', age: 8000 },
   { name: 'animal-reduced', scenario: 'few', built: 'out', width: 1600, animal: 'fox', reduced: true },
   // The field guide, opened from the deer's button (its card focused): five seen, three new, no tower (the rares need it)
   { name: 'guide-tab', scenario: 'few', built: 'out', width: 1600, guide: 'some', animal: 'deer', r: 0.02, age: 4500, guideFrom: 'animal', height: 1000 },

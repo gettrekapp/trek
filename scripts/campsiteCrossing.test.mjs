@@ -4,7 +4,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { FIRE_HALF, FLY_TOP, PAUSE_MS, STILL_MS, SWIM_MS, SWIM_Y, WALK_Y, admit, crossing, crossingAt, occupiedSpans, stillSpot } from '../plugins/campsite/shared/crossing.ts'
-import { LOG_W, TENT_W } from '../plugins/campsite/shared/layout.ts'
+import { HIKER_W, LOG_W, TENT_W } from '../plugins/campsite/shared/layout.ts'
 import { animalDrawn } from '../plugins/campsite/shared/animalPixels.ts'
 import { buildingDrawn, buildingScale } from '../plugins/campsite/shared/buildingPixels.ts'
 import { GROUND_Y, STAGE_H } from '../plugins/campsite/shared/stage.ts'
@@ -133,4 +133,24 @@ test('admit: a sighting for this project, a known species and edge, shown only o
   assert.equal(admit(e, { ...view, shown: false }, false), null, 'the strip off')
   assert.equal(admit(e, { ...view, collapsed: true }, false), null, 'collapsed')
   assert.equal(admit(e, { ...view, width: 0 }, false), null, 'not measured')
+})
+
+test('a walker pauses in the clear: its pause moves to the nearest spot clear of what stands in front; none clear: where it would', () => {
+  // 30–70% along (r 0.5: half way, 500 on a 1000 px strip) is over the fire: it pauses beside it instead
+  const busy = [{ from: 450, to: 550 }]
+  const c = crossing('deer', 'left', 1000, null, 0.5, false, busy)
+  const x = crossingAt(c, c.pauseAt + 1).x
+  assert.ok(Math.abs(x - (450 - c.w / 2)) <= 0.5, `beside the fire: ${x}`)
+  assert.equal(crossingAt(c, c.pauseAt + PAUSE_MS - 1).x, x, 'it stays there for its pause')
+  // Clear already: as before
+  assert.deepEqual(crossing('deer', 'left', 1000, null, 0.5, false, [{ from: 100, to: 200 }]), crossing('deer', 'left', 1000, null, 0.5, false))
+  // Nowhere clear: where it would have paused
+  assert.deepEqual(crossing('deer', 'left', 1000, null, 0.5, false, [{ from: 0, to: 1000 }]).pauseAt, crossing('deer', 'left', 1000, null, 0.5, false).pauseAt)
+})
+
+test("occupiedSpans counts the hikers out in front (a camp's hikers spread past its tent), not those inside", () => {
+  const layout = { width: 1000, fireX: 500, tents: [{ x: 700 }], log: null, hikers: [{ terminalId: 'a', x: 640, place: 'tent' }, { terminalId: 'b', x: 700, place: 'inside' }] }
+  const spans = occupiedSpans(layout, [])
+  assert.deepEqual(spans.at(-1), { from: 640 - HIKER_W / 2, to: 640 + HIKER_W / 2 })
+  assert.equal(spans.length, 3)
 })

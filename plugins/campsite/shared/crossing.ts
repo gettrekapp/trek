@@ -1,6 +1,6 @@
 // An animal on the strip (campsite part 3d-2): where a sighting's animal goes and for how long. A
 // walker crosses the treeline (just behind the tents and hikers) from its edge to the other in
-// 15–25 s, pausing once for 3 s; a flier crosses the sky between the header and the ridge (clear of
+// 15–25 s, pausing once for 3 s (in a gap clear of what stands in front, where one fits); a flier crosses the sky between the header and the ridge (clear of
 // the peak's flags) in 8–12 s; a swimmer comes up at the lake, bobs for 20 s and goes (none without
 // a placed lake). Under reduced motion it stands still at one spot for 10 s (a walker in a gap
 // clear of the tents, the log, the fire and the buildings). `r` (0–1) picks the length and the spot,
@@ -10,7 +10,7 @@ import { animalDrawn, hasArt } from './animalPixels.ts'
 import { buildingScale } from './buildingPixels.ts'
 import { FIRE_EXTENT } from './fireSize.ts'
 import type { Placed } from './campEdges.ts'
-import { LOG_W, TENT_W, type CampLayout } from './layout.ts'
+import { HIKER_W, LOG_W, TENT_W, type CampLayout } from './layout.ts'
 import { GROUND_Y, STAGE_H } from './stage.ts'
 import { species, type Move } from './wildlife.ts'
 
@@ -67,21 +67,26 @@ export interface AnimalPose {
   flip: boolean
 }
 
-/** What in front of a walker hides it: the tents, Global's log, the fire and the placed buildings */
-export function occupiedSpans(layout: Pick<CampLayout, 'width' | 'fireX' | 'tents' | 'log'>, placed: readonly Pick<Placed, 'x' | 'w'>[]): Span[] {
+/**
+ * What in front of a walker hides it: the tents, Global's log, the fire, the placed buildings and the
+ * hikers out in front (a camp's hikers spread wider than its tent or log once there are enough of
+ * them, or they're drawn large)
+ */
+export function occupiedSpans(layout: Pick<CampLayout, 'width' | 'fireX' | 'tents' | 'log'> & { hikers?: CampLayout['hikers'] }, placed: readonly Pick<Placed, 'x' | 'w'>[]): Span[] {
   if (layout.width <= 0) return []
   const out: Span[] = [{ from: layout.fireX - FIRE_HALF, to: layout.fireX + FIRE_HALF }]
   for (const t of layout.tents) out.push({ from: t.x - TENT_W / 2, to: t.x + TENT_W / 2 })
   if (layout.log) out.push({ from: layout.log.x - LOG_W / 2, to: layout.log.x + LOG_W / 2 })
   for (const p of placed) out.push({ from: p.x, to: p.x + p.w })
+  for (const h of layout.hikers ?? []) if (h.place !== 'inside') out.push({ from: h.x - HIKER_W / 2, to: h.x + HIKER_W / 2 })
   return out
 }
 
-/** A still walker's middle (`w` wide) on a strip `width` wide, in a gap clear of `occupied`: `r` picks along every spot that fits; none fits: the widest gap's middle; no gap: null */
-export function stillSpot(width: number, w: number, occupied: readonly Span[], r: number): number | null {
+/** The middles (ranges) that keep a `w`-wide animal whole in a gap of the strip clear of `occupied`, EDGE px in from the ends; and the gaps */
+function clearRanges(width: number, w: number, occupied: readonly Span[]): { fits: Span[]; gaps: Span[] } {
   const lo = EDGE
   const hi = width - EDGE
-  if (hi <= lo) return null
+  if (hi <= lo) return { fits: [], gaps: [] }
   const spans = occupied
     .map((s) => ({ from: Math.max(lo, s.from), to: Math.min(hi, s.to) }))
     .filter((s) => s.to > s.from)
@@ -93,8 +98,29 @@ export function stillSpot(width: number, w: number, occupied: readonly Span[], r
     at = Math.max(at, s.to)
   }
   if (hi > at) gaps.push({ from: at, to: hi })
+  return { fits: gaps.filter((g) => g.to - g.from >= w).map((g) => ({ from: g.from + w / 2, to: g.to - w / 2 })), gaps }
+}
+
+/** The middle nearest `x` that keeps a `w`-wide animal clear of `occupied` (x itself when it is clear, or nothing fits) */
+export function nearestClear(width: number, w: number, occupied: readonly Span[], x: number): number {
+  const { fits } = clearRanges(width, w, occupied)
+  let best = x
+  let off = Infinity
+  for (const f of fits) {
+    const at = Math.min(Math.max(x, f.from), f.to)
+    if (Math.abs(at - x) < off) {
+      off = Math.abs(at - x)
+      best = at
+    }
+  }
+  return best
+}
+
+/** A still walker's middle (`w` wide) on a strip `width` wide, in a gap clear of `occupied`: `r` picks along every spot that fits; none fits: the widest gap's middle; no gap: null */
+export function stillSpot(width: number, w: number, occupied: readonly Span[], r: number): number | null {
+  if (width - EDGE <= EDGE) return null
   // The middles that keep it whole in a gap
-  const fits = gaps.filter((g) => g.to - g.from >= w).map((g) => ({ from: g.from + w / 2, to: g.to - w / 2 }))
+  const { fits, gaps } = clearRanges(width, w, occupied)
   if (fits.length > 0) {
     const total = fits.reduce((sum, f) => sum + (f.to - f.from), 0)
     let left = Math.min(1, Math.max(0, r)) * total
@@ -156,7 +182,12 @@ export function crossing(id: string, dir: 'left' | 'right', width: number, lake:
   const toX = dir === 'left' ? width + off : -off
   if (def.move === 'flier') return { ...base, ms: Math.round(8000 + 4000 * r), fromX, toX, y, pauseAt: null }
   const ms = Math.round(15_000 + 10_000 * r)
-  return { ...base, ms, fromX, toX, y, pauseAt: Math.round((0.3 + 0.4 * r) * (ms - PAUSE_MS)) }
+  const moving = ms - PAUSE_MS
+  // It pauses 30–70% of the way along, or at the nearest spot clear of what stands in front (`occupied`), so its button can be clicked there
+  const at = Math.round((0.3 + 0.4 * r) * moving)
+  const x = fromX + ((toX - fromX) * at) / moving
+  const clear = nearestClear(width, w, occupied, x)
+  return { ...base, ms, fromX, toX, y, pauseAt: clear === x ? at : Math.round(((clear - fromX) / (toX - fromX)) * moving) }
 }
 
 /** Where a crossing's animal is `age` ms in (null once it is over) */
