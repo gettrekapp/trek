@@ -166,16 +166,29 @@ function over(out: (string | null)[], cells: Cells, map: Readonly<Record<string,
   }
 }
 
+/** Paints the body's cells (mapped) where a front mask has a cell: what the body draws over an overlay */
+function mask(out: (string | null)[], front: Cells, body: Cells, map: Readonly<Record<string, string>>): void {
+  for (let i = 0; i < HIKER_W * HIKER_H; i++) {
+    const c = body[i]
+    if (front[i] !== null && c !== null) out[i] = Object.hasOwn(map, c) ? map[c] : c
+  }
+}
+
 /**
  * A hiker's 12×16 cells, composed from its sheets: pack, body, beard, hat, tool, front, held (sleep:
- * its own sheet). `gear`: what the hands hold instead of the look's own ('none': empty-handed; by
- * default the look's gear standing or walking, else nothing)
+ * its own sheet). The front sheet is a mask: where it has a cell, the body's cell goes back over the
+ * overlays. `gear`: what the hands hold instead of the look's own ('none': empty-handed; by default
+ * the look's gear standing or walking, else nothing)
  */
 export function composeHiker(get: SheetSource, meta: Pick<HikerMeta, 'keys' | 'colors' | 'drop'>, look: Look, pose: Pose, frame = 0, gear?: Gear | 'none'): (string | null)[] {
+  const sized = (name: string, cells: Cells): Cells => {
+    if (cells.length !== HIKER_W * HIKER_H) throw new Error(`campsite: sprite ${name} has ${cells.length} cells, not ${HIKER_W}×${HIKER_H}`)
+    return cells
+  }
   const need = (name: string, f = 0): Cells => {
     const cells = get(name, f)
     if (!cells) throw new Error(`campsite: no sprite ${name}`)
-    return cells
+    return sized(name, cells)
   }
   const map = hikerMap(meta, look)
   const out: (string | null)[] = new Array(HIKER_W * HIKER_H).fill(null)
@@ -183,16 +196,20 @@ export function composeHiker(get: SheetSource, meta: Pick<HikerMeta, 'keys' | 'c
     over(out, need('hikers/sleep', frame), map)
     return out
   }
+  // The cap key is the sleeper's: elsewhere that colour is the sheet's own
+  const standing: Record<string, string> = { ...map }
+  delete standing[meta.keys.cap]
   const d = meta.drop[pose] ?? 0
   const kit = look.kit
-  over(out, need(kit && kit.pack > 0 ? 'hikers/kit/pack' : 'hikers/pack'), map, d)
-  over(out, need(`hikers/body/${pose}`, frame), map)
-  if (look.beard) over(out, need('hikers/beard'), map, d)
-  over(out, need(kit && kit.hat > 0 ? `hikers/kit/hat-${kit.hat}` : `hikers/hats/${look.hat}`), map, d)
-  if (kit && kit.tool > 0) over(out, need(`hikers/kit/tool-${kit.tool}`), map, d)
+  over(out, need(kit && kit.pack > 0 ? 'hikers/kit/pack' : 'hikers/pack'), standing, d)
+  const body = need(`hikers/body/${pose}`, frame)
+  over(out, body, standing)
+  if (look.beard) over(out, need('hikers/beard'), standing, d)
+  over(out, need(kit && kit.hat > 0 ? `hikers/kit/hat-${kit.hat}` : `hikers/hats/${look.hat}`), standing, d)
+  if (kit && kit.tool > 0) over(out, need(`hikers/kit/tool-${kit.tool}`), standing, d)
   const front = get(`hikers/front/${pose}`, frame)
-  if (front) over(out, front, map)
+  if (front) mask(out, sized(`hikers/front/${pose}`, front), body, standing)
   const held = gear ?? (pose === 'stand' || pose === 'walk' ? look.gear : 'none')
-  if (held !== 'none') over(out, need(`hikers/held/${held}`, d), map)
+  if (held !== 'none') over(out, need(`hikers/held/${held}`, d), standing)
   return out
 }

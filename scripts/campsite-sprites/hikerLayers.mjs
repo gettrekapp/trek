@@ -127,17 +127,26 @@ function front(pose, f) {
   return g
 }
 
-/** No fixed colour may equal a key (composeHiker would recolour it): cells that stay put between a key look and an alt look are fixed */
+/**
+ * No fixed colour may equal a key (composeHiker would recolour it): cells that stay put between a key
+ * look and an alt look are fixed. The alt look keeps the code's boots, so boot and lace cells are
+ * checked against a look with kit boots instead: a boot-coloured cell they don't change is fixed, and
+ * without tier-3 boots there is no lace at all.
+ */
 function checkKeys() {
   const keyset = new Set(Object.values(KEYS))
   for (const c of FIXED) if (keyset.has(c.toLowerCase())) throw new Error(`fixed colour ${c} is a hiker key`)
   for (const hat of HATS)
     for (const pose of POSES)
       for (let f = 0; f < FRAMES[pose]; f++) {
-        const a = draw(keyLook({ hat, beard: true, hatColor: pose === 'sleep' ? K.cap : K.hatColor }), pose, f)
+        const look = { hat, beard: true, hatColor: pose === 'sleep' ? K.cap : K.hatColor }
+        const a = draw(keyLook(look), pose, f)
         const b = draw(altLook({ hat, beard: true }), pose, f)
+        const booted = draw(keyLook({ ...look, kit: kit(0, 1, 0, 0) }), pose, f)
         a.cells.forEach((c, i) => {
-          if (c !== null && c === b.cells[i] && keyset.has(c) && c !== K.boot && c !== K.lace) throw new Error(`${pose} ${f}: fixed cell ${i} is the key colour ${c}`)
+          if (c === null || !keyset.has(c)) return
+          const fixed = c === K.boot ? booted.cells[i] === c : c === K.lace ? true : c === b.cells[i]
+          if (fixed) throw new Error(`${pose} ${f}: fixed cell ${i} is the key colour ${c}`)
         })
       }
 }

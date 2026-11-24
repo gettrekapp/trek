@@ -88,6 +88,56 @@ test('hiker layers recompose into every hiker the code draws', () => {
   assert.ok(n > 100_000, `${n} hikers checked`)
 })
 
+/** A get() over the real hiker sheets, with some sheets' first frame replaced by cells */
+function hikerSource(over = {}) {
+  const byName = new Map(hikerPart().sheets.map((s) => [s.name, s.frames]))
+  return (name, frame) => {
+    if (Object.hasOwn(over, name)) return over[name]
+    const frames = byName.get(name)
+    return frames ? frames[frame % frames.length].cells : null
+  }
+}
+const plainLook = { jacket: KEYS.jacket, hat: 'cap', hatColor: KEYS.hatColor, hair: KEYS.hair, skin: KEYS.skin, beard: false, pack: KEYS.pack, gear: 'pole', pants: KEYS.pants }
+
+test('composeHiker: the front sheet is a mask, drawing the body\'s cell, never its own colour', () => {
+  const { meta } = hikerPart()
+  const base = hikerSource()
+  // chop's front: a cell where the body draws over the hat; give it a stale colour
+  const front = [...base('hikers/front/chop', 0)]
+  const i = front.findIndex((c) => c !== null)
+  assert.ok(i >= 0)
+  const body = base('hikers/body/chop', 0)
+  assert.notEqual(body[i], null)
+  front[i] = '#123456'
+  const look = { ...plainLook, jacket: '#a1b2c3' }
+  const want = composeHiker(base, meta.hiker, look, 'chop', 0)
+  const got = composeHiker(hikerSource({ 'hikers/front/chop': front }), meta.hiker, look, 'chop', 0)
+  assert.deepEqual(got, want)
+  assert.ok(!got.includes('#123456'))
+  // A mask cell where the body has none draws nothing over the overlay
+  const empty = new Array(12 * 16).fill(null)
+  const bare = [...empty]
+  const hat = base('hikers/hats/cap', 0)
+  const j = hat.findIndex((c, k) => c !== null && body[k] === null)
+  bare[j] = '#123456'
+  const withMask = composeHiker(hikerSource({ 'hikers/front/chop': bare }), meta.hiker, look, 'chop', 0)
+  assert.equal(withMask[j], look.hatColor)
+})
+
+test('composeHiker: refuses a sheet that is not 12×16; the cap key maps only in the sleeper', () => {
+  const { meta } = hikerPart()
+  assert.throws(() => composeHiker(hikerSource({ 'hikers/body/stand': new Array(12 * 15).fill(null) }), meta.hiker, plainLook, 'stand', 0), /sprite hikers\/body\/stand has 180 cells, not 12×16/)
+  assert.throws(() => composeHiker(hikerSource({ 'hikers/front/chop': [null] }), meta.hiker, plainLook, 'chop', 0), /sprite hikers\/front\/chop/)
+  // A plum (cap key) pixel a user paints on a hat stays plum standing; the sleeper's cap is recoloured
+  const hat = [...hikerSource()('hikers/hats/cap', 0)]
+  const k = hat.findIndex((c) => c !== null)
+  hat[k] = KEYS.cap
+  const look = { ...plainLook, hatColor: '#0f0f0f' }
+  assert.equal(composeHiker(hikerSource({ 'hikers/hats/cap': hat }), meta.hiker, look, 'stand', 0)[k], KEYS.cap)
+  const sleep = composeHiker(hikerSource(), meta.hiker, look, 'sleep', 0)
+  assert.ok(sleep.includes('#0f0f0f') && !sleep.includes(KEYS.cap))
+})
+
 import { artPart } from './campsite-sprites/art.mjs'
 import { BUILDING_IDS, building } from '../plugins/campsite/shared/catalog.ts'
 import { TENT_COLORS, tentColors } from '../plugins/campsite/shared/layout.ts'
