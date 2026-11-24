@@ -1,7 +1,9 @@
 // scripts/devPages.test.mjs — plugins' dev pages under `npm run dev`: the dev server's path resolver
 // and sprite step (scripts/vite-plugin-dev-pages.mjs, and the plugin on a real Vite server), and the
-// main process's check of a page to open and its window's navigation (src/main/devPageRules.ts), and
-// that a plugin's host has no openDevPage outside the dev server.
+// main process's check of a page to open and its window's navigation (src/main/devPageRules.ts),
+// that a plugin's host has no openDevPage outside the dev server, and the campsite's test scene's URL
+// state and harness query (plugins/campsite/dev/sceneState.ts; the page itself:
+// scripts/campsite-scene-check.mjs, which needs Chrome).
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -179,4 +181,44 @@ test('host.openDevPage: undefined outside the dev server (node has no import.met
     currentBackend: () => backend
   })
   assert.equal(host.openDevPage, undefined)
+})
+
+test('sceneState: a state round-trips through its query, and the default is an empty query', async () => {
+  const { DEFAULT_SCENE, sceneFromQuery, sceneToQuery } = await import('../plugins/campsite/dev/sceneState.ts')
+  assert.equal(sceneToQuery(DEFAULT_SCENE), '')
+  assert.deepEqual(sceneFromQuery(''), DEFAULT_SCENE)
+  const states = [
+    { ...DEFAULT_SCENE, tab: 'gallery', zoom: 9 },
+    { ...DEFAULT_SCENE, scenario: 'grouped', time: 'night', month: 1, seasons: 'south', weather: 'rain', built: false, tower: 2, trails: false, geared: true, dog: false, notes: 'many', tool: 'delegate', animal: 'deer', dir: 'right', freeze: true, width: 900 },
+    { ...DEFAULT_SCENE, scenario: 'empty', time: 'dawn', month: 7, seasons: 'off', weather: 'fog', notes: 'read', tool: 'think', width: 360, zoom: 2 }
+  ]
+  for (const s of states) assert.deepEqual(sceneFromQuery(sceneToQuery(s)), s)
+  assert.deepEqual(sceneFromQuery(`?${sceneToQuery(states[1])}`), states[1], 'a leading ? is fine')
+})
+
+test('sceneState: garbage gives the defaults, and the width and zoom are clamped', async () => {
+  const { DEFAULT_SCENE, sceneFromQuery } = await import('../plugins/campsite/dev/sceneState.ts')
+  const junk = 'tab=x&scenario=lots&time=noon&month=13&seasons=east&weather=snow&built=maybe&tower=3&trails=2&geared=yes&dog=&notes=all&tool=fly&animal=dragon&dir=up&freeze=y&width=abc&zoom=-'
+  assert.deepEqual(sceneFromQuery(junk), DEFAULT_SCENE)
+  assert.equal(sceneFromQuery('month=0').month, DEFAULT_SCENE.month)
+  assert.equal(sceneFromQuery('month=2.5').month, DEFAULT_SCENE.month)
+  assert.equal(sceneFromQuery('width=10').width, 360)
+  assert.equal(sceneFromQuery('width=99999').width, 2400)
+  assert.equal(sceneFromQuery('zoom=1').zoom, 2)
+  assert.equal(sceneFromQuery('zoom=40').zoom, 12)
+  assert.equal(sceneFromQuery('animal=fox').animal, 'fox')
+})
+
+test("sceneState: the harness's query for the Scene tab's iframe", async () => {
+  const { DEFAULT_SCENE, harnessQuery } = await import('../plugins/campsite/dev/sceneState.ts')
+  assert.equal(harnessQuery(DEFAULT_SCENE), 'scenario=few&built=out&trails=all')
+  assert.equal(harnessQuery({ ...DEFAULT_SCENE, time: 'night', month: 1, weather: 'rain' }), 'scenario=few&built=out&trails=all&at=2026-01-15T22:00&seasons=north&weather=rain')
+  assert.equal(
+    harnessQuery({ ...DEFAULT_SCENE, scenario: 'exited', dog: false, built: false, tower: 2, trails: false, geared: true, notes: 'some', tool: 'mcp', animal: 'hawk', dir: 'right', freeze: true, time: 'dawn', month: 10, seasons: 'off', weather: 'fog' }),
+    'scenario=exited&dog=0&tower=2&crew=geared&notes=some&tool=mcp&animal=hawk&dir=right&freeze=1&at=2026-10-15T06:30&seasons=off&weather=fog'
+  )
+  // Always dusk: no clock, so the seasons are left out (the harness ignores them without ?at), the weather kept
+  assert.equal(harnessQuery({ ...DEFAULT_SCENE, seasons: 'south', weather: 'fog', tab: 'gallery', zoom: 3, width: 700 }), 'scenario=few&built=out&trails=all&weather=fog')
+  assert.equal(harnessQuery({ ...DEFAULT_SCENE, time: 'day', month: 4 }), 'scenario=few&built=out&trails=all&at=2026-04-15T12:00&seasons=north')
+  assert.equal(harnessQuery({ ...DEFAULT_SCENE, time: 'evening' }), 'scenario=few&built=out&trails=all&at=2026-11-15T18:00&seasons=north')
 })
