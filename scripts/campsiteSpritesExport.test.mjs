@@ -87,3 +87,43 @@ test('hiker layers recompose into every hiker the code draws', () => {
   const n = sweepHikers((look, pose, f, gear) => gridRects(composeHiker(get, meta.hiker, look, pose, f, gear), 12, 16))
   assert.ok(n > 100_000, `${n} hikers checked`)
 })
+
+import { artPart } from './campsite-sprites/art.mjs'
+import { BUILDING_IDS, building } from '../plugins/campsite/shared/catalog.ts'
+import { TENT_COLORS, tentColors } from '../plugins/campsite/shared/layout.ts'
+import { ANIMAL_IDS } from '../plugins/campsite/shared/animalPixels.ts'
+import { DOG_POSES } from '../plugins/campsite/shared/dog.ts'
+import { SIGN_GLYPHS } from '../plugins/campsite/shared/pose.ts'
+
+test('art: every dog pose and species has two frames; buildings and icons map every tier to a sheet', () => {
+  const { sheets, meta } = artPart()
+  const byName = new Map(sheets.map((s) => [s.name, s]))
+  for (const pose of DOG_POSES) assert.equal(byName.get(`dog/${pose}`).frames.length, 2)
+  for (const id of ANIMAL_IDS) assert.equal(byName.get(`animals/${id}`).frames.length, 2)
+  for (const id of ['cabins', 'lake', 'garden', 'shed', 'signpost', 'tower']) {
+    assert.equal(meta.buildings[id].length, building(id).tiers.length, id)
+    for (const name of meta.buildings[id]) assert.ok(byName.has(name), name)
+  }
+  for (const id of BUILDING_IDS) for (const name of meta.icons[id]) assert.ok(byName.has(name), name)
+  // All three cabin tiers draw alike: one sheet; the cabins' icon is that sheet too
+  assert.deepEqual(meta.buildings.cabins, ['buildings/cabins-1', 'buildings/cabins-1', 'buildings/cabins-1'])
+  assert.equal(meta.icons.cabins[0], 'buildings/cabins-1')
+  for (const name of ['buildings/board', 'buildings/board-unread', 'buildings/bulb', 'trails/flag', 'trails/flag-planted', 'ui/heart']) assert.ok(byName.has(name), name)
+  for (let n = 1; n <= 6; n++) assert.ok(byName.has(`trails/cairn-${n}`))
+})
+
+test('art: flags are in the tent key colours; signs are a key board with the glyph inside', () => {
+  const { sheets, meta } = artPart()
+  const byName = new Map(sheets.map((s) => [s.name, s]))
+  const colors = new Set(byName.get('trails/flag').frames[0].cells.filter(Boolean))
+  assert.ok(colors.has(TENT_COLORS[0][0]) && colors.has(TENT_COLORS[0][1]))
+  assert.ok(!colors.has(tentColors('flag')[0]) || tentColors('flag')[0] === TENT_COLORS[0][0])
+  for (const sign of ['attention', 'decision']) {
+    const g = byName.get(meta.signs[sign].sheet).frames[0]
+    assert.equal(g.w, 5)
+    assert.equal(g.h, 7)
+    const glyph = g.cells.flatMap((c, i) => (c === '#111113' ? [[(i % 5) - 1, Math.floor(i / 5) - 1]] : []))
+    assert.deepEqual(glyph.sort(), SIGN_GLYPHS[sign].map((p) => [...p]).sort())
+  }
+  assert.deepEqual(meta.lights.colors, ['#ffd27a', '#ff8a5c', '#9fd3ff', '#b8f28a'])
+})
