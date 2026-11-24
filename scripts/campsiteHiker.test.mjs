@@ -94,8 +94,19 @@ test('pixels: a sleeper lies down, low and full width, in a bag the color of its
   assert.ok(asleep.filter((r) => r.fill !== '#b9b4c6').every((r) => r.y >= 11), 'everything but the z is in the bottom 5 rows')
   assert.equal(Math.min(...asleep.map((r) => r.x)), 0)
   assert.equal(right(asleep), 12)
-  assert.ok(asleep.some((r) => r.fill === bare.jacket && r.w === 8), 'the bag')
-  assert.equal(pixels(bare, 'sleep', 1).length, asleep.length + 3)
+  // As cells (the rects are the sprite's runs, so their shapes aren't the point): a row of the bag
+  // holds at least 7 jacket cells, and frame 1 adds z cells above and changes nothing else
+  const grid = (rects) => {
+    const cells = Array(12 * 16).fill(null)
+    for (const r of rects) for (let y = r.y; y < r.y + r.h; y++) for (let x = r.x; x < r.x + r.w; x++) cells[y * 12 + x] = r.fill
+    return cells
+  }
+  const g0 = grid(asleep)
+  const g1 = grid(pixels(bare, 'sleep', 1))
+  assert.ok([...Array(16).keys()].some((y) => g0.slice(y * 12, y * 12 + 12).filter((c) => c === bare.jacket).length >= 7), 'the bag')
+  const zed = (g) => g.filter((c) => c === '#b9b4c6').length
+  assert.ok(zed(g1) > zed(g0), 'a second z on frame 1')
+  assert.ok(g0.every((c, i) => c === g1[i] || (c === null && g1[i] === '#b9b4c6')), 'frame 1 only adds z')
 })
 
 test('pixels: sleeves and the hem are the shaded jacket; pants and a bedroll show; wave, sleep and fire have two frames', () => {
