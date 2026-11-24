@@ -11,9 +11,10 @@ import { CAMP_VERSION, isCamp, migrateCamp, newCamp, snapshot } from '../plugins
 import { restore } from '../plugins/campsite/shared/economy.ts'
 import { postReport, trailEvent, trailKey, trailLogOf } from '../plugins/campsite/shared/trails.ts'
 import { BOARD_H, BOARD_W, boardSpot } from '../plugins/campsite/shared/board.ts'
-import { BOARD_SIZE, BUILDING_SCALE, artBottom, boardArt } from '../plugins/campsite/shared/buildingPixels.ts'
+import { BOARD_SCALE, BOARD_SIZE, artBottom, boardArt } from '../plugins/campsite/shared/buildingPixels.ts'
 import { placeBuildings } from '../plugins/campsite/shared/campEdges.ts'
 import { HIKER_W, LOG_W, TENT_W, campLayout } from '../plugins/campsite/shared/layout.ts'
+import { META } from '../plugins/campsite/shared/spriteMeta.gen.ts'
 
 const T0 = 1_800_000_000_000
 
@@ -253,9 +254,10 @@ test('postReport: a worktree\'s open trail keeps its latest report; none without
   assert.deepEqual(trailLogOf(camp, { projectId: 'other' }).reports, { z: { summary: 'elsewhere', at: T0 } })
 })
 
-test('the board\'s art: 14×16 at the buildings\' scale, inside its grid; unread adds the fresh note and its red pin', () => {
+test('the board\'s art: 14×16 at its sheet\'s scale, inside its grid; unread adds the fresh note and its red pin', () => {
   assert.deepEqual(BOARD_SIZE, { w: 14, h: 16 })
-  assert.deepEqual([BOARD_W, BOARD_H], [14 * BUILDING_SCALE, 16 * BUILDING_SCALE])
+  assert.equal(BOARD_SCALE, META.sheets['buildings/board'].scale ?? 1)
+  assert.deepEqual([BOARD_W, BOARD_H], [14 * BOARD_SCALE, 16 * BOARD_SCALE])
   for (const unread of [false, true]) {
     const art = boardArt(unread)
     assert.deepEqual([art.w, art.h], [14, 16])

@@ -7,7 +7,7 @@
 // in winter (part 3d-1; shared/scenery.ts's paletteMap).
 import 'pixi.js/unsafe-eval'
 import { Container, Sprite } from 'pixi.js'
-import { CAIRN_GRID, CLIMB_MS, FLAG, PLANTED, PLANT_WAIT_MS, cairnBox, cairnRects, climbAt, flagBox, flagRects, flagSpots, mountain, type FlagSpot, type Mountain } from '../../../shared/mountain.ts'
+import { CAIRN_GRID, CAIRN_SCALE, CLIMB_MS, FLAG_GRID, FLAG_SCALE, PLANTED, PLANTED_GRID, PLANTED_SCALE, PLANT_WAIT_MS, cairnBox, cairnRects, climbAt, flagBox, flagRects, flagSpots, mountain, type FlagSpot, type Mountain } from '../../../shared/mountain.ts'
 import { paletteMap } from '../../../shared/scenery.ts'
 import { SUMMIT, cairnSize } from '../../../shared/trails.ts'
 import { SheetSet } from '../spriteTextures.ts'
@@ -52,6 +52,7 @@ export class MountainActor implements Actor {
       if (m) {
         this.peak.texture = this.sheets.get(m.sheet, 0, map)
         this.peak.position.set(m.x, m.y)
+        this.peak.scale.set(m.scale)
       }
       this.sheets.swap()
     }
@@ -61,6 +62,7 @@ export class MountainActor implements Actor {
       this.cairn.texture = this.textures.get(`cairn:${size}`, CAIRN_GRID.w, CAIRN_GRID.h, () => cairnRects(size))
       const box = cairnBox(this.m)
       this.cairn.position.set(box.x, box.y)
+      this.cairn.scale.set(CAIRN_SCALE)
     }
     this.spots = this.m ? flagSpots(this.m, s.trails).flags : []
     const want = new Set(this.spots.map((f) => `${f.worktreeId}:${f.planted}`))
@@ -77,8 +79,9 @@ export class MountainActor implements Actor {
     for (const f of this.spots) {
       const k = `${f.worktreeId}:${f.planted}`
       if (!this.sprites.has(k)) {
-        const { w, h } = f.planted ? PLANTED : FLAG
+        const { w, h } = f.planted ? PLANTED_GRID : FLAG_GRID
         const sprite = new Sprite(this.textures.get(`flag:${k}`, w, h, () => flagRects(f.worktreeId, f.planted)))
+        sprite.scale.set(f.planted ? PLANTED_SCALE : FLAG_SCALE)
         this.sprites.set(k, sprite)
         this.flags.addChild(sprite)
       }

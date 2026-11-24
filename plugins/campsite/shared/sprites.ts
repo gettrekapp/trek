@@ -49,7 +49,7 @@ export interface HikerMeta {
 export interface MountainVariant extends Placed {
   /** The middle's room (px) this width is made for */
   room: number
-  /** Its scale against the widest */
+  /** Its size against the widest: a note, never read (its sheet's `scale` in `sheets` is what it draws at) */
   scale: number
   ledges: { stage: number; x: number; y: number; w: number; holds: number }[]
   cairn: { x: number; y: number }
@@ -86,11 +86,42 @@ export interface SceneryMeta {
   particles: Record<'rain' | 'snow' | 'leaf' | 'firefly', string>
 }
 
+/** A sheet's entry in sprites.json */
+export interface SheetMeta {
+  w: number
+  h: number
+  frames?: number
+  scale?: number
+}
+
+/** The scale a sheet draws at on the strip: its `scale`, 1 when left out */
+export const scaleOf = (entry: Pick<SheetMeta, 'scale'>): number => entry.scale ?? 1
+
+/**
+ * The sheets that must share one scale, each group with its name: the dog's poses (one sprite, its
+ * size fixed), the hiker's layers (composed into one sprite), the cairn's sizes (one box on the
+ * shelf), each building's tiers (placed by tier 1's footprint) and the noticeboard's two looks. Only
+ * the groups with two or more sheets listed.
+ */
+export function scaleGroups(meta: { sheets: Readonly<Record<string, SheetMeta>>; buildings?: Readonly<Record<string, readonly string[]>> }): [string, string[]][] {
+  const names = Object.keys(meta.sheets)
+  const under = (prefix: string): string[] => names.filter((n) => n.startsWith(prefix))
+  const listed = (sheets: readonly string[]): string[] => [...new Set(sheets)].filter((n) => Object.hasOwn(meta.sheets, n))
+  const groups: [string, string[]][] = [
+    ['the dog (dog/*)', under('dog/')],
+    ['the hiker (hikers/*)', under('hikers/')],
+    ['the cairn (trails/cairn-*)', under('trails/cairn-')],
+    ['the noticeboard (buildings/board, buildings/board-unread)', listed(['buildings/board', 'buildings/board-unread'])]
+  ]
+  for (const [id, tiers] of Object.entries(meta.buildings ?? {})) groups.push([`buildings.${id}'s tiers`, listed(tiers)])
+  return groups.filter(([, sheets]) => sheets.length > 1)
+}
+
 /** sprites.json */
 export interface SpriteMeta {
   version: number
-  /** Each sheet: one frame's size, its frames (1 when left out), the scale it draws at */
-  sheets: Record<string, { w: number; h: number; frames?: number; scale?: number }>
+  /** Each sheet: one frame's size, its frames (1 when left out), the scale it draws at on the strip (1 when left out; sheetScale) */
+  sheets: Record<string, SheetMeta>
   hiker: HikerMeta
   /** Tents and flags: their two key colours, and the colours a worktree picks from */
   tent: { keys: [string, string]; colors: [string, string][] }

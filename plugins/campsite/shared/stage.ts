@@ -3,9 +3,10 @@
 // it. Coordinates are px from the strip's top-left; the strip is STAGE_H tall. Pure.
 import { dogStart, dogTrip, type DogPose } from './dog.ts'
 import { FRAMES, type Pose, type Rect } from './pixels.ts'
-import { HIKER_W, type CampHikerSpot } from './layout.ts'
+import { HIKER_SCALE, HIKER_W, type CampHikerSpot } from './layout.ts'
 import type { Sign } from './pose.ts'
-import { META, sheetRects } from './spriteData.ts'
+import { META, sheetRects, sheetSize } from './spriteData.ts'
+import { sheetScale } from './spriteScale.ts'
 import { PALETTES } from './world.ts'
 
 /** The strip's height (px) */
@@ -121,15 +122,15 @@ export function heartAt(age: number): { dy: number; alpha: number; scale: number
   return { dy: -2 - 20 * q, alpha: 1 - q, scale: 1 }
 }
 
-/** The heart draws at this scale (its cells are 2×2 px) */
-export const HEART_SCALE = 2
+/** The heart draws at its sheet's scale (sprites.json) */
+export const HEART_SCALE = sheetScale('ui/heart')
 /** The pet's heart (ui/heart) */
 export const heartPixels = (): Rect[] => sheetRects('ui/heart')
 
 /** A walk takes this long however far it goes (the old CSS transition's 1.2 s) */
 export const WALK_MS = 1200
-/** Off the strip, past the edge nearer `x` */
-export const offstage = (x: number, width: number): number => (x < width / 2 ? -(HIKER_W / 2) * 3 : width + (HIKER_W / 2) * 3)
+/** Off the strip, past the edge nearer `x`: a hiker and a half (HIKER_W, at the hikers' scale) beyond it */
+export const offstage = (x: number, width: number): number => (x < width / 2 ? -1.5 * HIKER_W : width + 1.5 * HIKER_W)
 
 /** From `from` to `to` (px), starting at `start` (ms) */
 export interface Walk {
@@ -268,13 +269,18 @@ export const GROUND_Y = STAGE_H - 14
 export const glowBox = (fireX: number): { x: number; y: number; w: number; h: number } => ({ x: fireX - 70, y: STAGE_H + 40 - 100, w: 140, h: 100 })
 
 /**
- * A waiting hiker's sign at 3×: its board over the head (3.5 cells right, 8 up of the hiker's grid)
- * in `color` under the whole sprite, then its other cells (the glyph) over it. Layered, not side by
- * side: the sign is drawn translucent while it fades, and the glyph blends over the board.
+ * A waiting hiker's sign at its sheet's scale, from the hiker's top-left: its board over the head
+ * (centred on the hiker, its bottom a hiker cell above the head) in `color` under the whole sprite,
+ * then its other cells (the glyph) over it. Layered, not side by side: the sign is drawn translucent
+ * while it fades, and the glyph blends over the board.
  */
 export function signBoxes(sign: Sign, color: string): Box[] {
   const { sheet, key } = META.signs[sign]
   const rects = sheetRects(sheet)
-  const box = (r: Rect, fill: string): Box => ({ x: (3.5 + r.x) * 3, y: (-8 + r.y) * 3, w: r.w * 3, h: r.h * 3, fill })
+  const s = sheetScale(sheet)
+  const { w, h } = sheetSize(sheet)
+  const left = HIKER_W / 2 - (w * s) / 2
+  const top = -HIKER_SCALE - h * s
+  const box = (r: Rect, fill: string): Box => ({ x: left + r.x * s, y: top + r.y * s, w: r.w * s, h: r.h * s, fill })
   return [...rects.map((r) => box(r, color)), ...rects.filter((r) => r.fill !== key).map((r) => box(r, r.fill))]
 }

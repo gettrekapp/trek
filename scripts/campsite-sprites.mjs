@@ -7,7 +7,7 @@
 import { existsSync, readFileSync, readdirSync, realpathSync, watch, writeFileSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { ALPHABET } from '../plugins/campsite/shared/sprites.ts'
+import { ALPHABET, scaleGroups, scaleOf } from '../plugins/campsite/shared/sprites.ts'
 import { readPng } from './campsite-sprites/png.mjs'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
@@ -87,10 +87,30 @@ function checkColours(meta) {
     }
 }
 
+/**
+ * Each sheet's `scale` (strip px per cell; 1 when left out) a number above 0, and the sheets that are
+ * drawn as one (scaleGroups: the dog, the hiker's layers, the cairn, a building's tiers, the
+ * noticeboard) at one scale
+ */
+function checkScales(meta) {
+  for (const [name, entry] of Object.entries(meta.sheets ?? {})) {
+    if (entry?.scale === undefined) continue
+    if (typeof entry.scale !== 'number' || !Number.isFinite(entry.scale) || entry.scale <= 0)
+      throw new Error(`sprites.json's ${name} has scale ${JSON.stringify(entry.scale)}; use a number above 0 (a whole number keeps the pixels even)`)
+  }
+  for (const [group, sheets] of scaleGroups({ sheets: meta.sheets ?? {}, buildings: meta.buildings })) {
+    const first = sheets[0]
+    const other = sheets.find((n) => scaleOf(meta.sheets[n]) !== scaleOf(meta.sheets[first]))
+    if (other)
+      throw new Error(`sprites.json: ${group} must share one scale, but ${first} has ${scaleOf(meta.sheets[first])} and ${other} has ${scaleOf(meta.sheets[other])}; give them the same scale`)
+  }
+}
+
 /** { meta: sprites.json, sheets: { name: SheetData } } */
 export function readSheets(dir = SPRITES) {
   const meta = JSON.parse(readFileSync(join(dir, 'sprites.json'), 'utf8'))
   checkColours(meta)
+  checkScales(meta)
   const listed = meta.sheets ?? {}
   const found = names(dir)
   for (const name of Object.keys(listed)) if (!found.includes(name)) throw new Error(`sprites.json lists ${name}, but there is no ${name}.png; add the PNG or remove ${name} from sprites.json's sheets`)

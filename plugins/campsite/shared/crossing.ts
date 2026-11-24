@@ -6,7 +6,7 @@
 // clear of the tents, the log, the fire and the buildings). `r` (0–1) picks the length and the spot,
 // so the caller's dice decide. Strip px; the sprite is anchored at its bottom middle. Also which
 // `sighting` events a window shows (`admit`). Pure.
-import { ANIMAL_SCALE, animalSize, hasArt } from './animalPixels.ts'
+import { animalDrawn, hasArt } from './animalPixels.ts'
 import type { Placed } from './campEdges.ts'
 import { LOG_W, TENT_W, type CampLayout } from './layout.ts'
 import { GROUND_Y, STAGE_H } from './stage.ts'
@@ -132,9 +132,7 @@ export function admit(e: { projectId?: unknown; species?: unknown; dir?: unknown
 export function crossing(id: string, dir: 'left' | 'right', width: number, lake: { x: number; w: number } | null, r: number, still: boolean, occupied: readonly Span[] = []): Crossing | null {
   const def = species(id)
   if (!def || !hasArt(id)) return null
-  const grid = animalSize(id)
-  const w = grid.w * ANIMAL_SCALE
-  const h = grid.h * ANIMAL_SCALE
+  const { w, h } = animalDrawn(id)
   const base = { species: id, move: def.move, dir, w, h, still }
   if (def.move === 'swimmer') {
     if (!lake) return null

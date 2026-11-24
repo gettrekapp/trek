@@ -2,16 +2,19 @@
 // species, two frames of one size, on their grids.
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { ANIMAL_IDS, ANIMAL_SCALE, animalPixels, animalSize, hasArt } from '../plugins/campsite/shared/animalPixels.ts'
-import { cellsOf, sheetSize } from '../plugins/campsite/shared/spriteData.ts'
+import { ANIMAL_IDS, animalDrawn, animalPixels, animalScale, animalSize, hasArt } from '../plugins/campsite/shared/animalPixels.ts'
+import { META, cellsOf, sheetSize } from '../plugins/campsite/shared/spriteData.ts'
 import { SPECIES } from '../plugins/campsite/shared/wildlife.ts'
 
 test('a sprite for every species and none other; two frames of one size, every rect on the grid in a #rrggbb colour', () => {
   assert.deepEqual([...ANIMAL_IDS].sort(), SPECIES.map((s) => s.id).sort())
-  assert.equal(ANIMAL_SCALE, 3)
   for (const { id } of SPECIES) {
     assert.ok(hasArt(id))
     const { w, h } = animalSize(id)
+    // Each species at its own sheet's scale (sprites.json)
+    const scale = META.sheets[`animals/${id}`].scale ?? 1
+    assert.equal(animalScale(id), scale, `${id}: its sheet's scale`)
+    assert.deepEqual(animalDrawn(id), { w: w * scale, h: h * scale }, `${id}: drawn at its scale`)
     assert.equal(sheetSize(`animals/${id}`).frames, 2, `${id}: two frames`)
     for (const frame of [0, 1]) {
       assert.equal(cellsOf(`animals/${id}`, frame).length, w * h, `${id} ${frame}: ${w}×${h} cells`)

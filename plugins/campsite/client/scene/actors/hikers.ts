@@ -5,7 +5,7 @@ import 'pixi.js/unsafe-eval'
 import { Container, Graphics, Sprite } from 'pixi.js'
 import type { PluginSession } from '../../../../../src/shared/plugins/client.ts'
 import { kitOf, lookFor, withKit, type Look } from '../../../shared/hiker.ts'
-import { HIKER_W, type Place } from '../../../shared/layout.ts'
+import { HIKER_SCALE, HIKER_STRIP_H, HIKER_W, type Place } from '../../../shared/layout.ts'
 import { pixels } from '../../../shared/pixels.ts'
 import { choreFor, stanceFor, type Sign, type Stance } from '../../../shared/pose.ts'
 import { FEET_Y, INSIDE_FEET_Y, POSE_MOTION, STILL, departed, frameAt, motionAt, reconcileMovers, signAlpha, signBoxes, walkAt, type Mover } from '../../../shared/stage.ts'
@@ -13,8 +13,7 @@ import { drawBoxes } from '../draw.ts'
 import type { TextureCache } from '../textures.ts'
 import { place, type Actor, type SignColors, type StageSnapshot } from './types.ts'
 
-const SCALE = HIKER_W / 12
-const HIKER_H = 16 * SCALE
+const SCALE = HIKER_SCALE
 const WALK: Stance = { pose: 'walk', grey: false, sign: null }
 
 interface Hiker {
@@ -147,7 +146,7 @@ export class HikersActor implements Actor {
       if (stance.sign) drawBoxes(a.sign, signBoxes(stance.sign, this.colors[stance.sign]))
       a.signKind = stance.sign
     }
-    a.sign.position.set(-HIKER_W / 2, -HIKER_H + motion.dy)
+    a.sign.position.set(-HIKER_W / 2, -HIKER_STRIP_H + motion.dy)
     a.sign.alpha = still ? 1 : signAlpha(t)
     const el = this.targets.get(a.session.terminalId)
     if (el) place(el, x, HIKER_W)

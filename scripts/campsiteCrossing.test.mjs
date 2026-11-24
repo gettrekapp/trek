@@ -5,6 +5,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { FLY_TOP, PAUSE_MS, STILL_MS, SWIM_MS, SWIM_Y, WALK_Y, admit, crossing, crossingAt, occupiedSpans, stillSpot } from '../plugins/campsite/shared/crossing.ts'
 import { LOG_W, TENT_W } from '../plugins/campsite/shared/layout.ts'
+import { animalDrawn } from '../plugins/campsite/shared/animalPixels.ts'
 import { GROUND_Y, STAGE_H } from '../plugins/campsite/shared/stage.ts'
 
 const LAKE = { x: 1400, w: 180 }
@@ -12,7 +13,9 @@ const LAKE = { x: 1400, w: 180 }
 test('a walker: from its edge to the other in 15–25 s on the treeline, pausing once for 3 s; it faces where it goes', () => {
   assert.equal(WALK_Y, GROUND_Y - 2)
   const c = crossing('deer', 'left', 1200, null, 0.5, false)
-  assert.deepEqual([c.move, c.ms, c.w, c.h, c.y, c.fromX, c.toX], ['walker', 20_000, 60, 48, WALK_Y, -34, 1234])
+  // Its box is its sheet at its scale; it starts and ends 4 px past the edges
+  const { w, h } = animalDrawn('deer')
+  assert.deepEqual([c.move, c.ms, c.w, c.h, c.y, c.fromX, c.toX], ['walker', 20_000, w, h, WALK_Y, -(w / 2 + 4), 1200 + w / 2 + 4])
   assert.equal(c.pauseAt, Math.round(0.5 * (20_000 - PAUSE_MS)))
   assert.equal(crossing('deer', 'left', 1200, null, 0, false).ms, 15_000)
   assert.equal(crossing('deer', 'left', 1200, null, 1, false).ms, 25_000)

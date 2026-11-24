@@ -3,12 +3,12 @@
 // middle that campLayout gets.
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { BUILDING_SCALE, BUILDING_SIZE, LIGHTS_SAG, LIGHTS_Y, SIGNPOST_PLANK, artBottom, buildingArt, bulbAlpha, fireRing, iconArt, lightString } from '../plugins/campsite/shared/buildingPixels.ts'
+import { BUILDING_SIZE, BULB, buildingDrawn, buildingScale, LIGHTS_SAG, LIGHTS_Y, SIGNPOST_PLANK, artBottom, buildingArt, bulbAlpha, fireRing, iconArt, lightString } from '../plugins/campsite/shared/buildingPixels.ts'
 import { CATALOG } from '../plugins/campsite/shared/catalog.ts'
 import { MIDDLE_MIN, placeBuildings } from '../plugins/campsite/shared/campEdges.ts'
 import { TENT_W, campLayout } from '../plugins/campsite/shared/layout.ts'
 import { firePieces } from '../plugins/campsite/shared/scenery.ts'
-import { sheetSize } from '../plugins/campsite/shared/spriteData.ts'
+import { META, sheetSize } from '../plugins/campsite/shared/spriteData.ts'
 
 /** Rects on a w×h grid → each cell's colour (null: clear), later rects over earlier */
 const gridOf = (rects, w, h) => {
@@ -28,7 +28,13 @@ test('building art: cabins 46×34, the lake 90×10 (its dock at tier 2), the gar
   }
   assert.ok(buildingArt('lake', 2).rects.length > buildingArt('lake', 1).rects.length, 'the dock adds planks')
   assert.notDeepEqual(buildingArt('garden', 2).rects, buildingArt('garden', 1).rects)
-  assert.equal(BUILDING_SCALE, 2)
+  // Each building at its sheets' scale (sprites.json); its footprint is tier 1's grid at that scale
+  for (const id of Object.keys(BUILDING_SIZE)) {
+    const scale = META.sheets[META.buildings[id][0]].scale ?? 1
+    assert.equal(buildingScale(id), scale, id)
+    assert.deepEqual(buildingDrawn(id), { w: BUILDING_SIZE[id].w * scale, h: BUILDING_SIZE[id].h * scale }, id)
+    for (const tier of [1, 2, 3]) assert.equal(buildingArt(id, tier).scale, scale, `${id} ${tier}`)
+  }
   assert.equal(artBottom('cabins'), 100)
   assert.equal(artBottom('garden'), 100)
   assert.equal(artBottom('lake'), 112)
@@ -55,6 +61,11 @@ test("fire ring: nothing extra at tier 1, a ring around today's hearth at 2, a w
   const hearth = firePieces(500).hearth
   assert.ok(span(two)[0] < hearth.x && span(two)[1] > hearth.x + sheetSize(hearth.sheet).w, 'outside the hearth')
   assert.deepEqual(fireRing(600, 2).map((b) => b.x - 100), two.map((b) => b.x), 'it moves with the fire')
+  // Its sheet at its scale (sprites.json) from the ring's spot
+  const ring = META.scenery.fire.rings['2']
+  const s = META.sheets[ring.sheet].scale ?? 1
+  assert.deepEqual([Math.min(...two.map((b) => b.x)) >= 500 + ring.x, Math.max(...two.map((b) => b.x + b.w)) <= 500 + ring.x + META.sheets[ring.sheet].w * s], [true, true])
+  assert.ok(two.every((b) => b.h === s), 'each row a cell tall at its scale')
 })
 
 test('string lights: a sagging wire between the ends, bulbs on it, twinkling in steps', () => {
@@ -64,6 +75,10 @@ test('string lights: a sagging wire between the ends, bulbs on it, twinkling in 
     assert.ok(b.x >= 100 && b.x + b.w <= 702, `x ${b.x}`)
     assert.ok(b.y >= LIGHTS_Y && b.y + b.h <= LIGHTS_Y + LIGHTS_SAG + 3, `y ${b.y}`)
   }
+  // A bulb is its sheet at its scale
+  const bulb = META.sheets[META.lights.sheet]
+  assert.deepEqual(BULB, { w: bulb.w * (bulb.scale ?? 1), h: bulb.h * (bulb.scale ?? 1) })
+  assert.ok(s.bulbs.every((b) => b.w === BULB.w && b.h === BULB.h))
   assert.ok(s.wire.some((b) => b.y > LIGHTS_Y), 'it sags')
   assert.ok(s.wire.some((b) => b.y === LIGHTS_Y), 'between anchors')
   assert.deepEqual(lightString(100, 700), s)

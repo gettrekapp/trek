@@ -7,7 +7,7 @@
 import 'pixi.js/unsafe-eval'
 import { Container, Graphics, Sprite, type Texture } from 'pixi.js'
 import { META } from '../../../shared/spriteData.ts'
-import { BUILDING_SCALE, UNLIT, boardArt, buildingArt, bulbAlpha, lightString, type Art } from '../../../shared/buildingPixels.ts'
+import { UNLIT, boardArt, buildingArt, bulbAlpha, lightString, type Art } from '../../../shared/buildingPixels.ts'
 import type { Placed } from '../../../shared/campEdges.ts'
 import { drawBoxes } from '../draw.ts'
 import { sheetTexture } from '../spriteTextures.ts'
@@ -129,12 +129,12 @@ export class BuildingsActor implements Actor {
     return this.art(`building:${p.id}:${p.tier}`, art, p.key)
   }
 
-  /** A sprite of `art` at the buildings' scale, anchored at its bottom left; null (and a warning) when its texture can't be made */
+  /** A sprite of `art` at its scale, anchored at its bottom left; null (and a warning) when its texture can't be made */
   private art(key: string, art: Art, what: string): Sprite | null {
     try {
       const sprite = new Sprite(this.textures.get(key, art.w, art.h, () => art.rects))
       sprite.anchor.set(0, 1)
-      sprite.scale.set(BUILDING_SCALE)
+      sprite.scale.set(art.scale)
       return sprite
     } catch (err) {
       console.warn('[campsite] a building could not be drawn', what, err)

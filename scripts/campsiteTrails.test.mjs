@@ -7,7 +7,7 @@ import { isCamp, migrateCamp, newCamp, snapshot } from '../plugins/campsite/shar
 import { SIGNPOST_HINT, cairnText, dayText, flagLabel, forText, historyText, meterLabel, signpostText, summitLine, trailGroups, trailStatus } from '../plugins/campsite/shared/campView.ts'
 import { applyActivity, restore } from '../plugins/campsite/shared/economy.ts'
 import { tentColors } from '../plugins/campsite/shared/layout.ts'
-import { CAIRN_GRID, CLIMB_MS, FLAG, LEDGE_MAX, MORE_W, PLANTED, PLANT_WAIT_MS, SPARK_MS, SUMMIT_FRESH_MS, FLAG_PAD, cairnBox, cairnRects, climbAt, flagBox, flagRects, flagSpots, flagTargets, flagsKey, flagsOf, moreBox, mountain, peakClear, sparksAt } from '../plugins/campsite/shared/mountain.ts'
+import { CAIRN, CAIRN_GRID, CLIMB_MS, FLAG, FLAG_GRID, PLANTED_GRID, LEDGE_MAX, MORE_W, PLANTED, PLANT_WAIT_MS, SPARK_MS, SUMMIT_FRESH_MS, FLAG_PAD, cairnBox, cairnRects, climbAt, flagBox, flagRects, flagSpots, flagTargets, flagsKey, flagsOf, moreBox, mountain, peakClear, sparksAt } from '../plugins/campsite/shared/mountain.ts'
 import { META, cellsOf, sheetSize } from '../plugins/campsite/shared/spriteData.ts'
 import { CAIRN_AT, STAGES, STAGE_HINTS, SUMMIT, SUMMIT_HOLD_MS, TRAIL_LOG_MAX, cairnSize, freshOf, isTrail, isTrailRecord, reconcile, trailEvent, trailKey, trailLogOf, trailProjects, trailsOn } from '../plugins/campsite/shared/trails.ts'
 
@@ -411,15 +411,18 @@ test('flagSpots: side by side on their ledge, oldest first, planted at the summi
 
 test("flags: a pole and a cloth in the worktree's tent colours, 5×7 (7×11 planted), on their grids", () => {
   const flag = flagRects('w1', false)
-  assert.ok(inside(flag, FLAG))
+  assert.ok(inside(flag, FLAG_GRID))
   // The pole down the left column, the cloth to its right: its rows in the tent's main colour, then its shade
-  const cells = gridOf(flag, FLAG.w, FLAG.h)
+  const cells = gridOf(flag, FLAG_GRID.w, FLAG_GRID.h)
   assert.equal(new Set(cells.map((row) => row[0])).size, 1, 'a pole the full height')
   const cloth = cells.map((row) => [...new Set(row.slice(1))]).filter((c) => c[0] !== null)
   assert.deepEqual(cloth.map((c) => c.length), cloth.map(() => 1), 'each cloth row one colour')
   assert.deepEqual([...new Set(cloth.map((c) => c[0]))], [...tentColors('w1')])
-  assert.ok(inside(flagRects('w1', true), PLANTED))
-  assert.deepEqual([FLAG.w, FLAG.h, PLANTED.w, PLANTED.h], [5, 7, 7, 11])
+  assert.ok(inside(flagRects('w1', true), PLANTED_GRID))
+  assert.deepEqual([FLAG_GRID.w, FLAG_GRID.h, PLANTED_GRID.w, PLANTED_GRID.h], [5, 7, 7, 11])
+  // On the strip, each at its sheet's scale
+  const scale = (n) => META.sheets[n].scale ?? 1
+  assert.deepEqual([FLAG.w, FLAG.h, PLANTED.w, PLANTED.h], [5 * scale('trails/flag'), 7 * scale('trails/flag'), 7 * scale('trails/flag-planted'), 11 * scale('trails/flag-planted')])
 })
 
 test('the climb: eased from the last ledge to the peak over 1.5 s, then planted; sparks rise from the fire for 3 s', () => {
@@ -460,7 +463,7 @@ test("the cairn: nothing at size 0, then size n stacks n + 1 rows of stones; it 
     const m = mountain(fireX, room)
     const box = cairnBox(m)
     const head = m.ledges[0]
-    assert.deepEqual([box.w, box.h, box.y + box.h], [CAIRN_GRID.w, CAIRN_GRID.h, LEDGE_Y[0]], `${room}: 1×, standing on the trailhead's height`)
+    assert.deepEqual([box.w, box.h, box.y + box.h], [CAIRN.w, CAIRN.h, LEDGE_Y[0]], `${room}: at its sheet's scale, standing on the trailhead's height`)
     assert.equal(head.x - (box.x + box.w), 3, `${room}: 3 px before the trailhead's first flag`)
     // The first left waiting hiker (36 px wide at fireX − 48) and its sign reach no higher than y 30; the tents' signs from 48
     assert.ok(box.y + box.h <= 30, `${room}: above the waiting hikers' signs and the tents`)

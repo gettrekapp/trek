@@ -7,21 +7,34 @@
 // climb and the sparks that rise from the fire; and the cairn of summits at the trailhead, on a
 // shelf of the peak's left flank before the first ledge's flags. The peak is a sprite in one of five
 // widths (trails/mountain-*, sprites.json's scenery.mountains, each with its ledges and cairn spot):
-// the widest that fits the middle; it is never dropped. The header's controls leave the peak's flags
-// and the cairn clear (peakClear). Pure.
+// the widest that fits the middle; it is never dropped. Each sheet draws at its scale (sprites.json):
+// a mountain's ledges and cairn spot are in its art at 1× and scale with it about its top-left. The
+// header's controls leave the peak's flags and the cairn clear (peakClear). Pure.
 import { tentColors } from './layout.ts'
 import type { Rect } from './pixels.ts'
 import { META, sheetRects, sheetSize } from './spriteData.ts'
+import { sheetScale } from './spriteScale.ts'
 import { FEET_Y, type Box } from './stage.ts'
 import { SUMMIT } from './trails.ts'
 
-/** A flag, 5×7 (a pole and its cloth), one px apart on a ledge; a planted one at the summit, 7×11 */
 const sizeOf = (sheet: string): { w: number; h: number } => {
   const { w, h } = sheetSize(sheet)
   return { w, h }
 }
-export const FLAG = sizeOf('trails/flag')
-export const PLANTED = sizeOf('trails/flag-planted')
+/** A sheet's size on the strip (px): its grid at its scale */
+const drawnOf = (sheet: string): { w: number; h: number } => {
+  const { w, h } = sizeOf(sheet)
+  const s = sheetScale(sheet)
+  return { w: w * s, h: h * s }
+}
+/** A flag's grid, 5×7 (a pole and its cloth); a planted one's at the summit, 7×11 */
+export const FLAG_GRID = sizeOf('trails/flag')
+export const PLANTED_GRID = sizeOf('trails/flag-planted')
+/** A flag on the strip (its grid at its sheet's scale), one px apart on a ledge; a planted one at the summit */
+export const FLAG = drawnOf('trails/flag')
+export const PLANTED = drawnOf('trails/flag-planted')
+export const FLAG_SCALE = sheetScale('trails/flag')
+export const PLANTED_SCALE = sheetScale('trails/flag-planted')
 const FLAG_GAP = 1
 /** The most flags a ledge holds before "+n" */
 export const LEDGE_MAX = 6
@@ -40,25 +53,35 @@ export interface Mountain {
   sheet: string
   x: number
   y: number
+  /** Its sheet's scale (the ledges and the cairn spot below are already scaled) */
+  scale: number
   ledges: Ledge[]
   /** The cairn's spot at the trailhead: its left edge and the y it stands on (the first ledge's) */
   cairn: { x: number; y: number }
 }
 
-/** The cairn's grid, drawn at 1× (as the flags are): stones in rows, the widest at the bottom */
+/** The cairn's grid: stones in rows, the widest at the bottom (every size's sheet the same grid and scale) */
 export const CAIRN_GRID = sizeOf('trails/cairn-1')
+export const CAIRN_SCALE = sheetScale('trails/cairn-1')
+/** The cairn on the strip (px) */
+export const CAIRN = drawnOf('trails/cairn-1')
 const CAIRN_MAX = Object.keys(META.sheets).filter((n) => n.startsWith('trails/cairn-')).length
 
 /** The widest of the mountain's widths that fits the middle's `room` (the narrowest when none does), behind the fire at `fireX` */
 export function mountain(fireX: number, room: number): Mountain {
   const variants = [...META.scenery.mountains].sort((a, b) => b.room - a.room)
   const v = variants.find((m) => m.room <= room) ?? variants[variants.length - 1]
+  // A spot in the art (sprites.json's px at 1×, from the fire) at the sheet's scale about its top-left
+  const s = sheetScale(v.sheet)
+  const sx = (x: number): number => fireX + v.x + (x - v.x) * s
+  const sy = (y: number): number => v.y + (y - v.y) * s
   return {
     sheet: v.sheet,
     x: fireX + v.x,
     y: v.y,
-    ledges: v.ledges.map((l) => ({ ...l, x: fireX + l.x })),
-    cairn: { x: fireX + v.cairn.x, y: v.cairn.y }
+    scale: s,
+    ledges: v.ledges.map((l) => ({ ...l, x: sx(l.x), y: sy(l.y), w: l.w * s })),
+    cairn: { x: sx(v.cairn.x), y: sy(v.cairn.y) }
   }
 }
 
@@ -276,7 +299,7 @@ export function sparksAt(fireX: number, age: number): Spark[] {
 export const cairnRects = (size: number): Rect[] => (size <= 0 ? [] : sheetRects(`trails/cairn-${Math.min(size, CAIRN_MAX)}`))
 /** Where the cairn stands (strip px): on the trailhead's shelf, left of its flags, above the waiting hikers' signs and the tents */
 export function cairnBox(m: Pick<Mountain, 'cairn'>): { x: number; y: number; w: number; h: number } {
-  return { x: m.cairn.x, y: m.cairn.y - CAIRN_GRID.h, w: CAIRN_GRID.w, h: CAIRN_GRID.h }
+  return { x: m.cairn.x, y: m.cairn.y - CAIRN.h, w: CAIRN.w, h: CAIRN.h }
 }
 
 /** The window's project's trails as one string (JSON of [worktreeId, branch, stage], oldest first): the same while none of its flags change */

@@ -3,10 +3,10 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { lookFor } from '../plugins/campsite/shared/hiker.ts'
-import { tentColors } from '../plugins/campsite/shared/layout.ts'
+import { HIKER_SCALE, HIKER_W, tentColors } from '../plugins/campsite/shared/layout.ts'
 import { FRAMES, POSES, pixels } from '../plugins/campsite/shared/pixels.ts'
 import { backdropPieces, firePieces, logPiece, tentPiece } from '../plugins/campsite/shared/scenery.ts'
-import { cellsOf, sheetSize } from '../plugins/campsite/shared/spriteData.ts'
+import { META, cellsOf, sheetSize } from '../plugins/campsite/shared/spriteData.ts'
 import { PALETTES } from '../plugins/campsite/shared/world.ts'
 import { FEET_Y, GROUND_Y, glowBox, INSIDE_FEET_Y, signBoxes, departed, DOG_HAPPY_MS, DOG_SETTLE_MS, dogAdvance, dogFrameAt, dogHalt, dogInit, dogPet, dogPoseAt, dogResize, dogX, flameScale, frameAt, greyscale, heartAt, heartPixels, motionAt, offstage, rasterize, reconcileMovers, rgb, signAlpha, walkAt, WALK_MS } from '../plugins/campsite/shared/stage.ts'
 
@@ -119,9 +119,9 @@ test("a pet's heart pops up, rises and fades over a second", () => {
 const W = 1000
 const settled = (spots) => reconcileMovers(new Map(), spots, W, 0, { first: true, instant: false })
 
-test('offstage is past the nearer edge', () => {
-  assert.equal(offstage(100, W), -54)
-  assert.equal(offstage(700, W), 1054)
+test('offstage is past the nearer edge, a hiker and a half beyond it', () => {
+  assert.equal(offstage(100, W), -1.5 * HIKER_W)
+  assert.equal(offstage(700, W), W + 1.5 * HIKER_W)
 })
 
 test("the stage's first layout: everyone appears in place", () => {
@@ -240,8 +240,9 @@ test('feet: 10 px above the strip’s bottom; inside a tent, 14', () => {
 })
 
 /** A piece's box on the strip */
-const boxOf = (p) => ({ x: p.x, y: p.y, w: sheetSize(p.sheet).w, h: sheetSize(p.sheet).h })
-const boxW = (p) => sheetSize(p.sheet).w
+/** A piece's box on the strip: its sheet at its scale */
+const boxOf = (p) => ({ x: p.x, y: p.y, w: sheetSize(p.sheet).w * p.scale, h: sheetSize(p.sheet).h * p.scale })
+const boxW = (p) => sheetSize(p.sheet).w * p.scale
 
 test('the backdrop: stars, a crescent moon, ridge tiles, 16 pines on the ground line, and ground tiles', () => {
   const b = backdropPieces(1000, PALETTES.dusk)
@@ -292,18 +293,27 @@ test('the log, 72×6 on the feet line', () => {
 })
 
 test("a sign: a board over the head and its glyph's cells, from the hiker's top-left", () => {
-  // Every 3×3 cell of the boxes, by its strip px: the 15×21 board at (10.5, -24) in the colour asked for, the '!' in #111113
+  // Every cell of the boxes (its sheet's scale s), by its strip px: the 5×7 board centred on the hiker, its bottom a hiker cell
+  // above the head (at 3× and a 3× hiker: 15×21 px at (10.5, -24)), in the colour asked for; the '!' in #111113
+  const sheet = META.sheets[META.signs.attention.sheet]
+  const s = sheet.scale ?? 1
+  const left = HIKER_W / 2 - (sheet.w * s) / 2
+  const top = -HIKER_SCALE - sheet.h * s
   const cells = new Map()
   for (const b of signBoxes('attention', '#123456'))
-    for (let y = b.y; y < b.y + b.h; y += 3) for (let x = b.x; x < b.x + b.w; x += 3) cells.set(`${x},${y}`, b.fill)
-  const glyph = new Set([[1, 0], [1, 1], [1, 2], [1, 4]].map(([gx, gy]) => `${(4.5 + gx) * 3},${(-7 + gy) * 3}`))
+    for (let y = b.y; y < b.y + b.h; y += s) for (let x = b.x; x < b.x + b.w; x += s) cells.set(`${x},${y}`, b.fill)
+  const glyph = new Set([[1, 0], [1, 1], [1, 2], [1, 4]].map(([gx, gy]) => `${left + (1 + gx) * s},${top + (1 + gy) * s}`))
   const want = new Map()
-  for (let y = -24; y < -3; y += 3) for (let x = 10.5; x < 25.5; x += 3) want.set(`${x},${y}`, glyph.has(`${x},${y}`) ? '#111113' : '#123456')
+  for (let cy = 0; cy < sheet.h; cy++)
+    for (let cx = 0; cx < sheet.w; cx++) {
+      const k = `${left + cx * s},${top + cy * s}`
+      want.set(k, glyph.has(k) ? '#111113' : '#123456')
+    }
   assert.deepEqual(cells, want)
-  // Layered: the board's boxes cover all 15×21 px first, so the glyph draws over it (the sign fades translucent)
+  // Layered: the board's boxes cover the whole board first, so the glyph draws over it (the sign fades translucent)
   const boxes = signBoxes('attention', '#123456')
   const board = boxes.slice(0, boxes.findIndex((b) => b.fill !== '#123456'))
-  assert.equal(board.reduce((n, b) => n + b.w * b.h, 0), 15 * 21)
+  assert.equal(board.reduce((n, b) => n + b.w * b.h, 0), sheet.w * s * sheet.h * s)
 })
 
 test('a dog whose run and rest both ended long ago goes straight on to its next trip', () => {

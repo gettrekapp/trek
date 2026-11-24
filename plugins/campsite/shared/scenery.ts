@@ -1,9 +1,10 @@
 // The strip's scenery from its sprites (campsite pixel sprites, part 2): the recolour map a world's
 // palette makes of the scenery's key colours (sprites.json's `scenery.keys`), and where every piece of
 // the backdrop goes for a strip `width`, and the tents, the log and the fire. The client draws each as a
-// sprite. Pure.
+// sprite at its sheet's scale (from its top-left: the positions are strip px). Pure.
 import { tentColors } from './layout.ts'
 import { META } from './spriteMeta.gen.ts'
+import { sheetScale } from './spriteScale.ts'
 import type { Palette } from './world.ts'
 
 export interface Piece {
@@ -14,6 +15,8 @@ export interface Piece {
   map: Readonly<Record<string, string>>
   /** 1 unless faded (the stars by day, the moon's bite) */
   alpha: number
+  /** Strip px per cell: its sheet's scale */
+  scale: number
 }
 
 type SceneryKeys = typeof META.scenery.keys
@@ -55,19 +58,22 @@ export function backdropPieces(width: number, p: Readonly<Palette>): Piece[] {
   const star =
     (alpha: number) =>
     ([left, top]: readonly [number, number]): void => {
-      if (alpha > 0) out.push({ sheet: s.star, x: Math.round((left * width) / 100), y: top, map, alpha })
+      if (alpha > 0) out.push({ sheet: s.star, x: Math.round((left * width) / 100), y: top, map, alpha, scale: sheetScale(s.star) })
     }
   s.stars.forEach(star(p.starAlpha))
   s.moreStars.forEach(star(p.moreStars))
   const moonLeft = Math.min(Math.round(width - 0.09 * width) - 12, width - MOON_CLEAR)
-  out.push({ sheet: s.moon.sheet, x: moonLeft + s.moon.x, y: s.moon.y, map, alpha: 1 })
-  if (p.bite > 0) out.push({ sheet: s.moon.bite, x: moonLeft + s.moon.x, y: s.moon.y, map, alpha: Math.min(1, p.bite) })
-  const tiles = (piece: { sheet: string; x: number; y: number }, tileW: number): void => {
-    for (let x = piece.x; x < width; x += tileW) out.push({ sheet: piece.sheet, x, y: piece.y, map, alpha: 1 })
+  out.push({ sheet: s.moon.sheet, x: moonLeft + s.moon.x, y: s.moon.y, map, alpha: 1, scale: sheetScale(s.moon.sheet) })
+  if (p.bite > 0) out.push({ sheet: s.moon.bite, x: moonLeft + s.moon.x, y: s.moon.y, map, alpha: Math.min(1, p.bite), scale: sheetScale(s.moon.bite) })
+  /** A sheet repeated across the strip, a tile its drawn width apart */
+  const tiles = (piece: { sheet: string; x: number; y: number }): void => {
+    const scale = sheetScale(piece.sheet)
+    const tileW = META.sheets[piece.sheet].w * scale
+    for (let x = piece.x; x < width; x += tileW) out.push({ sheet: piece.sheet, x, y: piece.y, map, alpha: 1, scale })
   }
-  tiles(s.ridge, META.sheets[s.ridge.sheet].w)
-  for (const pine of s.pines) out.push({ sheet: pine.sheet, x: Math.round((pine.left * width) / 100) + pine.x, y: pine.y, map: pineMap(p, pine.tone, pine.rust), alpha: 1 })
-  tiles(s.ground, META.sheets[s.ground.sheet].w)
+  tiles(s.ridge)
+  for (const pine of s.pines) out.push({ sheet: pine.sheet, x: Math.round((pine.left * width) / 100) + pine.x, y: pine.y, map: pineMap(p, pine.tone, pine.rust), alpha: 1, scale: sheetScale(pine.sheet) })
+  tiles(s.ground)
   return out
 }
 
@@ -75,7 +81,7 @@ export function backdropPieces(width: number, p: Readonly<Palette>): Piece[] {
 export const inSky = (piece: Pick<Piece, 'sheet'>): boolean => piece.sheet === META.scenery.star || piece.sheet === META.scenery.moon.sheet || piece.sheet === META.scenery.moon.bite
 
 const NO_MAP: Readonly<Record<string, string>> = Object.freeze({})
-const at = (piece: { sheet: string; x: number; y: number }, x: number, map = NO_MAP): Piece => ({ sheet: piece.sheet, x: x + piece.x, y: piece.y, map, alpha: 1 })
+const at = (piece: { sheet: string; x: number; y: number }, x: number, map = NO_MAP): Piece => ({ sheet: piece.sheet, x: x + piece.x, y: piece.y, map, alpha: 1, scale: sheetScale(piece.sheet) })
 
 /** A worktree's tent at x (its middle), its two faces in the worktree's colours */
 export function tentPiece(x: number, worktreeId: string): Piece {

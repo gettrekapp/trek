@@ -2,14 +2,17 @@
 // next. It belongs to no session and does nothing but run about and get petted. Pure.
 import type { Rect } from './pixels.ts'
 import { sheetRects, sheetSize } from './spriteData.ts'
+import { sheetScale } from './spriteScale.ts'
 
 export const DOG_POSES = ['run', 'sit', 'happy'] as const
 export type DogPose = (typeof DOG_POSES)[number]
 export const DOG_FRAMES: Readonly<Record<DogPose, 2>> = { run: 2, sit: 2, happy: 2 }
 export const DOG_GRID = { w: sheetSize('dog/run').w, h: sheetSize('dog/run').h } as const
-/** At camp, 3× the grid, as the hikers */
-export const DOG_SCALE = 3
+/** At camp, its sheets' scale (sprites.json; every dog/* sheet shares it) */
+export const DOG_SCALE = sheetScale('dog/run')
+/** Its size on the strip (px) */
 export const DOG_W = DOG_GRID.w * DOG_SCALE
+export const DOG_H = DOG_GRID.h * DOG_SCALE
 
 export const dogPixels = (pose: DogPose, frame = 0): Rect[] => sheetRects(`dog/${pose}`, frame)
 

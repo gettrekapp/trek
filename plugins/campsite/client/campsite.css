@@ -447,13 +447,11 @@
 .cs-row-status.decision {
   color: var(--decision, #b18cff);
 }
-/* Over a hiker's sprite (CampStage moves it every frame): invisible, but it takes the click, the focus ring and the tooltip */
+/* Over a hiker's sprite (CampStage moves it every frame): invisible, but it takes the click, the focus ring and the tooltip; its size is the sprite's (HIKER_W × HIKER_STRIP_H, inline) */
 .cs-camp-hiker {
   position: absolute;
   left: 0;
   bottom: 10px;
-  width: 36px;
-  height: 48px;
   background: none;
   border: none;
   padding: 0;
@@ -501,13 +499,11 @@
   transform: translate(-50%, calc(-100% - 4px));
   z-index: 40;
 }
-/* Over the dog's sprite (CampStage moves it), before the hikers so a click on a hiker is never the dog's */
+/* Over the dog's sprite (CampStage moves it), before the hikers so a click on a hiker is never the dog's; its size is the sprite's (DOG_W × DOG_H, inline) */
 .cs-dog {
   position: absolute;
   left: 0;
   bottom: 10px;
-  width: 36px;
-  height: 24px;
   background: none;
   border: none;
   padding: 0;

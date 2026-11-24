@@ -85,14 +85,14 @@ test('backdropPieces: no bite by day (a full disc), no stars where starAlpha is 
   assert.ok(bite && bite.alpha > 0 && bite.alpha < 1)
 })
 
-test("the tents, the log and the fire: TENT_W and LOG_W are their sheets' widths; each placed from its middle", () => {
-  assert.equal(sheetSize(META.scenery.tent.sheet).w, TENT_W)
-  assert.equal(sheetSize(META.scenery.log.sheet).w, LOG_W)
+test("the tents, the log and the fire: TENT_W and LOG_W are their sheets' widths at their scales; each placed from its middle", () => {
+  assert.equal(sheetSize(META.scenery.tent.sheet).w * (META.sheets[META.scenery.tent.sheet].scale ?? 1), TENT_W)
+  assert.equal(sheetSize(META.scenery.log.sheet).w * (META.sheets[META.scenery.log.sheet].scale ?? 1), LOG_W)
   const t = tentPiece(300, 'wt-1')
   assert.equal(t.x + TENT_W / 2, 300)
   assert.deepEqual(Object.keys(t.map), [...META.tent.keys])
   assert.equal(logPiece(200).x + LOG_W / 2, 200)
   const f = firePieces(500)
-  assert.equal(f.hearth.x + sheetSize(f.hearth.sheet).w / 2, 500, 'the hearth centred on the fire')
+  assert.equal(f.hearth.x + (sheetSize(f.hearth.sheet).w * f.hearth.scale) / 2, 500, 'the hearth centred on the fire')
   assert.deepEqual(firePieces(600).flames.map((p) => p.x - 100), f.flames.map((p) => p.x), 'it moves with the fire')
 })

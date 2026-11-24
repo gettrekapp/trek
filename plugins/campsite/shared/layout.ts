@@ -9,12 +9,17 @@ import type { PluginSession } from '../../../src/shared/plugins/client.ts'
 import { fnv1a } from './hiker.ts'
 import { isWaiting, type Sign } from './pose.ts'
 import { META } from './spriteMeta.gen.ts'
+import { sheetScale } from './spriteScale.ts'
 
-/** A hiker at camp, 3× the 12 px grid */
-export const HIKER_W = 36
+/** A hiker at camp: the hiker sheets' scale (sprites.json; every hikers/* sheet shares it, they're composed into one sprite) */
+export const HIKER_SCALE = sheetScale('hikers/body/stand')
+/** A hiker's size at camp (px): its 12×16 grid at HIKER_SCALE */
+export const HIKER_W = META.sheets['hikers/body/stand'].w * HIKER_SCALE
+export const HIKER_STRIP_H = META.sheets['hikers/body/stand'].h * HIKER_SCALE
 const SLOT = 40
-export const TENT_W = 84
-export const LOG_W = 72
+/** The tent's and the log's widths at camp (px): their sheets at their scales */
+export const TENT_W = META.sheets[META.scenery.tent.sheet].w * sheetScale(META.scenery.tent.sheet)
+export const LOG_W = META.sheets[META.scenery.log.sheet].w * sheetScale(META.scenery.log.sheet)
 const GAP = 16
 const PAD = 24
 const FIRE_CLEAR = 28

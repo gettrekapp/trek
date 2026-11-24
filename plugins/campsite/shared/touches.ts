@@ -6,6 +6,7 @@
 import type { Edges } from './campEdges.ts'
 import { HIKER_W, LOG_W, TENT_W, type CampLayout } from './layout.ts'
 import { META } from './spriteMeta.gen.ts'
+import { sheetScale } from './spriteScale.ts'
 import { GROUND_Y } from './stage.ts'
 import type { World } from './world.ts'
 
@@ -23,6 +24,8 @@ export interface Flower {
   x: number
   y: number
   mirrored: boolean
+  /** Strip px per cell: its sheet's scale */
+  scale: number
   /** The bloom key → this flower's bloom */
   map: Readonly<Record<string, string>>
 }
@@ -40,10 +43,14 @@ export function flowers(layout: CampLayout, edges: Pick<Edges, 'reserve'>): Flow
   for (let i = 0, x = left; x < right && out.length < FLOWER_MAX; i++, x += FLOWER_EVERY) {
     // The stem's x
     const fx = Math.round(x + ((i * 7) % 5))
-    if (fx + 2 > right || taken.some(([a, b]) => fx + 2 > a - FLOWER_CLEAR && fx < b + FLOWER_CLEAR)) continue
     const tall = i % f.tallEvery === 0
+    const sheet = tall ? f.tall : f.short
+    const scale = sheetScale(sheet)
+    const w = META.sheets[sheet].w * scale
+    if (fx + w > right || taken.some(([a, b]) => fx + w > a - FLOWER_CLEAR && fx < b + FLOWER_CLEAR)) continue
     const mirrored = i % 2 === 1
-    out.push({ sheet: tall ? f.tall : f.short, x: mirrored ? fx - 1 : fx, y: tall ? f.y.tall : f.y.short, mirrored, map: { [f.bloomKey]: f.blooms[i % f.blooms.length] } })
+    // Mirrored, its stem (column 0) is its last column: the box moves left so the stem stays at fx
+    out.push({ sheet, x: mirrored ? fx - w + scale : fx, y: tall ? f.y.tall : f.y.short, mirrored, scale, map: { [f.bloomKey]: f.blooms[i % f.blooms.length] } })
   }
   return out
 }

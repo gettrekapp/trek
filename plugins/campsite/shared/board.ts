@@ -2,14 +2,14 @@
 // middle, as near as it fits to just left of the fire, never over a tent, Global's log, the fire, a
 // hiker or a building (shared/crossing.ts's occupiedSpans, and the hikers), with CLEAR px either side;
 // none when no stretch is wide enough (the notes stay in the popover). Pure.
-import { BOARD_SIZE, BUILDING_SCALE, artBottom } from './buildingPixels.ts'
+import { BOARD_SCALE, BOARD_SIZE, artBottom } from './buildingPixels.ts'
 import type { Placed } from './campEdges.ts'
 import { FIRE_HALF, occupiedSpans, type Span } from './crossing.ts'
 import { HIKER_W, type CampLayout } from './layout.ts'
 
 /** The board on the strip, px */
-export const BOARD_W = BOARD_SIZE.w * BUILDING_SCALE
-export const BOARD_H = BOARD_SIZE.h * BUILDING_SCALE
+export const BOARD_W = BOARD_SIZE.w * BOARD_SCALE
+export const BOARD_H = BOARD_SIZE.h * BOARD_SCALE
 /** Kept clear on either side of it, and from the strip's ends */
 const CLEAR = 6
 const EDGE = 8

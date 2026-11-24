@@ -5,7 +5,7 @@
 // button (the field guide) is moved over it every frame; hidden once its crossing is over.
 import 'pixi.js/unsafe-eval'
 import { Container, Sprite, type Texture } from 'pixi.js'
-import { ANIMAL_SCALE, animalPixels, animalSize } from '../../../shared/animalPixels.ts'
+import { animalPixels, animalScale, animalSize } from '../../../shared/animalPixels.ts'
 import { crossingAt, type Crossing } from '../../../shared/crossing.ts'
 import { STAGE_H } from '../../../shared/stage.ts'
 import type { TextureCache } from '../textures.ts'
@@ -51,7 +51,8 @@ export class WildlifeActor implements Actor {
       this.start = t
       const { w, h } = animalSize(c.species)
       this.frames = [this.textures.get(`animal:${c.species}:0`, w, h, () => animalPixels(c.species, 0)), this.textures.get(`animal:${c.species}:1`, w, h, () => animalPixels(c.species, 1))]
-      this.sprite.scale.set(c.dir === 'right' ? -ANIMAL_SCALE : ANIMAL_SCALE, ANIMAL_SCALE)
+      const scale = animalScale(c.species)
+      this.sprite.scale.set(c.dir === 'right' ? -scale : scale, scale)
       this.unplace()
       const layer = c.move === 'walker' ? this.back : c.move === 'swimmer' ? this.water : this.sky
       if (this.sprite.parent !== layer) layer.addChild(this.sprite)

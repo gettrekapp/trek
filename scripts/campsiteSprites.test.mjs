@@ -344,31 +344,112 @@ test("the server's camp loads spriteMeta.gen.ts, never the sheets in sprites.gen
   assert.ok(load('../plugins/campsite/shared/pixels.ts').includes('sprites.gen.ts'))
 })
 
-// sprites.json's `scale` is informational: the code draws each group at its own constant, so the listed scale must match it
-import { BUILDING_SCALE } from '../plugins/campsite/shared/buildingPixels.ts'
-import { DOG_SCALE } from '../plugins/campsite/shared/dog.ts'
-import { ANIMAL_SCALE } from '../plugins/campsite/shared/animalPixels.ts'
-import { HEART_SCALE, signBoxes } from '../plugins/campsite/shared/stage.ts'
-import { HIKER_W as HIKER_DRAWN_W } from '../plugins/campsite/shared/layout.ts'
+// sprites.json's `scale` sets how big each sheet draws on the strip: the code reads it (sheetScale), never a constant of its own
+import { BOARD_SCALE, BULB, buildingDrawn, buildingScale, fireRing } from '../plugins/campsite/shared/buildingPixels.ts'
+import { BOARD_H, BOARD_W } from '../plugins/campsite/shared/board.ts'
+import { DOG_GRID, DOG_H, DOG_SCALE, DOG_W } from '../plugins/campsite/shared/dog.ts'
+import { animalDrawn, animalSize } from '../plugins/campsite/shared/animalPixels.ts'
+import { HEART_SCALE, offstage, signBoxes } from '../plugins/campsite/shared/stage.ts'
+import { HIKER_SCALE, HIKER_STRIP_H, HIKER_W as HIKER_DRAWN_W, LOG_W, TENT_W } from '../plugins/campsite/shared/layout.ts'
 import { sheetRects } from '../plugins/campsite/shared/spriteData.ts'
+import { sheetScale } from '../plugins/campsite/shared/spriteScale.ts'
+import { scaleGroups } from '../plugins/campsite/shared/sprites.ts'
+import { CAIRN, FLAG, PLANTED, cairnBox, mountain } from '../plugins/campsite/shared/mountain.ts'
+import { backdropPieces, firePieces, logPiece, tentPiece } from '../plugins/campsite/shared/scenery.ts'
+import { PALETTES } from '../plugins/campsite/shared/world.ts'
 
-test("each sheet's listed scale is the scale the code draws it at (BUILDING_SCALE, DOG_SCALE, ANIMAL_SCALE, HEART_SCALE, the hikers' and signs' 3×, else 1×)", () => {
-  const signScale = (sign) => {
-    const r = sheetRects(META.signs[sign].sheet)[0]
-    return signBoxes(sign, '#000000')[0].w / r.w
+const scaleOfSheet = (name) => META.sheets[name].scale ?? 1
+
+test("every sheet's scale is a number above 0; the sheets drawn as one share a scale (the dog, the hiker's layers, the cairn, each building's tiers, the noticeboard)", () => {
+  for (const [name, entry] of Object.entries(META.sheets)) {
+    if (entry.scale === undefined) continue
+    assert.ok(typeof entry.scale === 'number' && Number.isFinite(entry.scale) && entry.scale > 0, `${name}: ${entry.scale}`)
   }
-  const drawnAt = (name) => {
-    if (name.startsWith('hikers/')) return HIKER_DRAWN_W / HIKER_W
-    if (name.startsWith('dog/')) return DOG_SCALE
-    if (name.startsWith('animals/')) return ANIMAL_SCALE
-    if (name === 'ui/heart') return HEART_SCALE
-    const sign = Object.keys(META.signs).find((s) => META.signs[s].sheet === name)
-    if (sign) return signScale(sign)
-    // Buildings and the noticeboard at BUILDING_SCALE; the fire rings, the bulb and the popover's icons (scaled to fit) at 1×
-    if (name.startsWith('buildings/') && !name.startsWith('buildings/fire-ring-') && !name.startsWith('buildings/icons/') && name !== META.lights.sheet) return BUILDING_SCALE
-    return 1
+  const groups = new Map(scaleGroups(META))
+  for (const [group, sheets] of groups) assert.equal(new Set(sheets.map(scaleOfSheet)).size, 1, group)
+  // Every group is there
+  assert.ok(groups.get('the dog (dog/*)').length >= 3)
+  assert.ok(groups.get('the hiker (hikers/*)').length > 10)
+  assert.equal(groups.get('the noticeboard (buildings/board, buildings/board-unread)').length, 2)
+  for (const id of ['lake', 'garden', 'shed', 'tower']) assert.ok(groups.has(`buildings.${id}'s tiers`), id)
+})
+
+test('readSheets refuses a scale that is not a number above 0, and sheets drawn as one at different scales', () => {
+  const a = rectsGrid([{ x: 0, y: 0, w: 1, h: 1, fill: '#111111' }], 1, 1)
+  for (const bad of [0, -2, 'big', null, true]) {
+    const dir = folder({ version: 1, sheets: { s: { w: 1, h: 1, scale: bad } } }, { s: a })
+    try {
+      assert.throws(() => readSheets(dir), new RegExp(`sprites\\.json's s has scale ${JSON.stringify(bad).replace(/"/g, '"')}; use a number above 0`), String(bad))
+    } finally {
+      rmSync(dir, { recursive: true })
+    }
   }
-  for (const [name, entry] of Object.entries(META.sheets)) assert.equal(entry.scale, drawnAt(name), name)
+  const mixed = folder({ version: 1, sheets: { 'dog/run': { w: 1, h: 1, scale: 3 }, 'dog/sit': { w: 1, h: 1, scale: 2 } } }, { 'dog/run': a, 'dog/sit': a })
+  const tiers = folder({ version: 1, buildings: { shed: ['b/shed-1', 'b/shed-2'] }, sheets: { 'b/shed-1': { w: 1, h: 1, scale: 2 }, 'b/shed-2': { w: 1, h: 1 } } }, { 'b/shed-1': a, 'b/shed-2': a })
+  const fine = folder({ version: 1, sheets: { 'dog/run': { w: 1, h: 1, scale: 1.5 }, 'dog/sit': { w: 1, h: 1, scale: 1.5 }, other: { w: 1, h: 1, scale: 4 } } }, { 'dog/run': a, 'dog/sit': a, other: a })
+  try {
+    assert.throws(() => readSheets(mixed), /sprites\.json: the dog \(dog\/\*\) must share one scale, but dog\/run has 3 and dog\/sit has 2/)
+    assert.throws(() => readSheets(tiers), /buildings\.shed's tiers must share one scale, but b\/shed-1 has 2 and b\/shed-2 has 1/)
+    assert.doesNotThrow(() => readSheets(fine))
+  } finally {
+    for (const d of [mixed, tiers, fine]) rmSync(d, { recursive: true })
+  }
+})
+
+test("the strip draws each sheet at its listed scale: the dog, each animal, each building and the board, the heart, the hikers, the signs, the trails and the scenery", () => {
+  assert.equal(sheetScale('dog/run'), scaleOfSheet('dog/run'))
+  assert.throws(() => sheetScale('no/such'), /no sprite no\/such/)
+  // The dog
+  assert.equal(DOG_SCALE, scaleOfSheet('dog/run'))
+  assert.deepEqual([DOG_W, DOG_H], [META.sheets['dog/run'].w * DOG_SCALE, META.sheets['dog/run'].h * DOG_SCALE])
+  assert.deepEqual([DOG_GRID.w, DOG_GRID.h], [META.sheets['dog/run'].w, META.sheets['dog/run'].h])
+  // Each animal at its own scale
+  for (const name of Object.keys(META.sheets).filter((n) => n.startsWith('animals/'))) {
+    const id = name.slice('animals/'.length)
+    assert.deepEqual(animalDrawn(id), { w: animalSize(id).w * scaleOfSheet(name), h: animalSize(id).h * scaleOfSheet(name) }, id)
+  }
+  // Each building's footprint, and the board
+  for (const [id, sheets] of Object.entries(META.buildings)) {
+    assert.equal(buildingScale(id), scaleOfSheet(sheets[0]), id)
+    assert.deepEqual(buildingDrawn(id), { w: META.sheets[sheets[0]].w * scaleOfSheet(sheets[0]), h: META.sheets[sheets[0]].h * scaleOfSheet(sheets[0]) }, id)
+  }
+  assert.equal(BOARD_SCALE, scaleOfSheet('buildings/board'))
+  assert.deepEqual([BOARD_W, BOARD_H], [META.sheets['buildings/board'].w * BOARD_SCALE, META.sheets['buildings/board'].h * BOARD_SCALE])
+  // The heart
+  assert.equal(HEART_SCALE, scaleOfSheet('ui/heart'))
+  // The hikers: their 12×16 grid at the hiker sheets' scale; they walk off a hiker and a half past the edge
+  assert.equal(HIKER_SCALE, scaleOfSheet('hikers/body/stand'))
+  assert.deepEqual([HIKER_DRAWN_W, HIKER_STRIP_H], [HIKER_W * HIKER_SCALE, HIKER_H * HIKER_SCALE])
+  assert.equal(offstage(10, 800), -1.5 * HIKER_DRAWN_W)
+  // The signs: each at its sheet's scale, centred over the hiker, a hiker cell above its head
+  for (const sign of Object.keys(META.signs)) {
+    const sheet = META.signs[sign].sheet
+    const s = scaleOfSheet(sheet)
+    const r = sheetRects(sheet)[0]
+    const b = signBoxes(sign, '#000000')
+    assert.equal(b[0].w, r.w * s, sign)
+    const left = Math.min(...b.map((x) => x.x))
+    const right = Math.max(...b.map((x) => x.x + x.w))
+    assert.ok(left >= HIKER_DRAWN_W / 2 - (META.sheets[sheet].w * s) / 2 && right <= HIKER_DRAWN_W / 2 + (META.sheets[sheet].w * s) / 2, sign)
+    assert.ok(Math.max(...b.map((x) => x.y + x.h)) <= -HIKER_SCALE, `${sign}: above the head`)
+  }
+  // The trails: the flags and the cairn
+  assert.deepEqual(FLAG, { w: META.sheets['trails/flag'].w * scaleOfSheet('trails/flag'), h: META.sheets['trails/flag'].h * scaleOfSheet('trails/flag') })
+  assert.deepEqual(PLANTED, { w: META.sheets['trails/flag-planted'].w * scaleOfSheet('trails/flag-planted'), h: META.sheets['trails/flag-planted'].h * scaleOfSheet('trails/flag-planted') })
+  assert.deepEqual(CAIRN, { w: META.sheets['trails/cairn-1'].w * scaleOfSheet('trails/cairn-1'), h: META.sheets['trails/cairn-1'].h * scaleOfSheet('trails/cairn-1') })
+  const m = mountain(500, 2000)
+  assert.equal(m.scale, scaleOfSheet(m.sheet))
+  assert.deepEqual([cairnBox(m).w, cairnBox(m).h], [CAIRN.w, CAIRN.h])
+  // The scenery: every piece carries its sheet's scale; the ridge and the ground tile at their drawn width; the tent and the log at theirs
+  for (const piece of [...backdropPieces(1200, PALETTES.dusk), tentPiece(300, 'wt'), logPiece(200), ...Object.values(firePieces(400)).flat()]) assert.equal(piece.scale, scaleOfSheet(piece.sheet), piece.sheet)
+  const ridge = backdropPieces(1200, PALETTES.dusk).filter((p) => p.sheet === META.scenery.ridge.sheet)
+  assert.equal(ridge[1].x - ridge[0].x, META.sheets[META.scenery.ridge.sheet].w * scaleOfSheet(META.scenery.ridge.sheet))
+  assert.equal(TENT_W, META.sheets[META.scenery.tent.sheet].w * scaleOfSheet(META.scenery.tent.sheet))
+  assert.equal(LOG_W, META.sheets[META.scenery.log.sheet].w * scaleOfSheet(META.scenery.log.sheet))
+  // The fire ring and the bulb
+  const ring = META.scenery.fire.rings['2']
+  assert.ok(fireRing(500, 2).every((b) => b.h === scaleOfSheet(ring.sheet)))
+  assert.deepEqual(BULB, { w: META.sheets[META.lights.sheet].w * scaleOfSheet(META.lights.sheet), h: META.sheets[META.lights.sheet].h * scaleOfSheet(META.lights.sheet) })
 })
 
 test("a building's tiers keep tier 1's size (it is placed by its tier-1 footprint)", () => {

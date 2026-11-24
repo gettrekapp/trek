@@ -6,6 +6,7 @@
 import 'pixi.js/unsafe-eval'
 import { Container, Sprite } from 'pixi.js'
 import { META, sheetSize } from '../../../shared/spriteData.ts'
+import { sheetScale } from '../../../shared/spriteScale.ts'
 import { PARTICLE_LOOK, PARTICLE_MAX, fireflyAlpha, newPool, particlesFor, seedPool, stepPool, type ParticleKind } from '../../../shared/touches.ts'
 import { sheetTexture } from '../spriteTextures.ts'
 import type { TextureCache } from '../textures.ts'
@@ -51,9 +52,10 @@ export class ParticlesActor implements Actor {
     const sheet = META.scenery.particles[want.kind]
     const texture = sheetTexture(this.textures, sheet)
     const { w, h } = sheetSize(sheet)
+    const scale = sheetScale(sheet)
     for (const sprite of this.sprites) {
       sprite.texture = texture
-      sprite.setSize(w, h)
+      sprite.setSize(w * scale, h * scale)
       sprite.rotation = look.rotation
       sprite.alpha = look.alpha
     }

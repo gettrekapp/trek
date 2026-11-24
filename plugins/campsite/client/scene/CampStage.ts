@@ -207,6 +207,7 @@ export class CampStage {
     for (const piece of pieces) {
       const sprite = new Sprite(this.campSheets.get(piece.sheet, 0, piece.map))
       sprite.position.set(piece.x, piece.y)
+      sprite.scale.set(piece.scale)
       this.camps.addChild(sprite)
     }
     this.campSheets.swap()

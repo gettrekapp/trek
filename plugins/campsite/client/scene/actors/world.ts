@@ -87,8 +87,8 @@ export class WorldActor implements Actor {
         for (const f of flowers(s.layout, s.edges)) {
           const sprite = new Sprite(sheetTexture(this.textures, f.sheet, 0, f.map))
           // Mirrored about its box: scaled −1 from its right edge
-          if (f.mirrored) sprite.scale.x = -1
-          sprite.position.set(f.mirrored ? f.x + sheetSize(f.sheet).w : f.x, f.y)
+          sprite.scale.set(f.mirrored ? -f.scale : f.scale, f.scale)
+          sprite.position.set(f.mirrored ? f.x + sheetSize(f.sheet).w * f.scale : f.x, f.y)
           this.ground.addChild(sprite)
         }
     }
@@ -103,6 +103,7 @@ export class WorldActor implements Actor {
     const place = (piece: Piece): Sprite => {
       const sprite = new Sprite(this.sheets.get(piece.sheet, 0, piece.map))
       sprite.position.set(piece.x, piece.y)
+      sprite.scale.set(piece.scale)
       sprite.alpha = piece.alpha
       return sprite
     }
