@@ -2,15 +2,15 @@
 // per cell, frames side by side, and sprites.json) into plugins/campsite/shared/sprites.gen.ts, which
 // the plugin imports. Run after editing a sprite: `npm run campsite:sprites` (`-- --watch` to keep
 // regenerating while you edit; `-- --check` fails when the generated file is stale).
-import { existsSync, readFileSync, readdirSync, watch, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, readdirSync, realpathSync, watch, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { ALPHABET } from '../plugins/campsite/shared/sprites.ts'
 import { readPng } from './campsite-sprites/png.mjs'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 export const SPRITES = join(root, 'plugins/campsite/sprites')
 export const GENERATED = join(root, 'plugins/campsite/shared/sprites.gen.ts')
-const ALPHABET = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789'
 const hex = (n) => n.toString(16).padStart(2, '0')
 
 /** Every PNG under dir as its name ('hikers/body/walk'), sorted */
@@ -24,16 +24,41 @@ function names(dir, prefix = '') {
   return out.sort()
 }
 
+/**
+ * Whether a PNG file can hold clear pixels: an alpha channel (colour types 4 and 6) or a tRNS chunk.
+ * Without either, pngjs reads every pixel as opaque, so a cleared cell would come back white.
+ */
+function hasAlpha(bytes) {
+  const type = bytes[25]
+  if (type === 4 || type === 6) return true
+  for (let at = 8; at + 8 <= bytes.length; ) {
+    const len = bytes.readUInt32BE(at)
+    const kind = bytes.toString('latin1', at + 4, at + 8)
+    if (kind === 'tRNS') return true
+    if (kind === 'IDAT' || kind === 'IEND') return false
+    at += 12 + len
+  }
+  return false
+}
+
 /** { meta: sprites.json, sheets: { name: SheetData } } */
 export function readSheets(dir = SPRITES) {
   const meta = JSON.parse(readFileSync(join(dir, 'sprites.json'), 'utf8'))
+  const listed = meta.sheets ?? {}
   const found = names(dir)
-  for (const name of Object.keys(meta.sheets ?? {})) if (!found.includes(name)) throw new Error(`sprites.json lists ${name}, but there is no ${name}.png`)
+  for (const name of Object.keys(listed)) if (!found.includes(name)) throw new Error(`sprites.json lists ${name}, but there is no ${name}.png; add the PNG or remove ${name} from sprites.json's sheets`)
   const sheets = {}
   for (const name of found) {
-    const { width, height, data } = readPng(join(dir, `${name}.png`))
-    const frames = meta.sheets?.[name]?.frames ?? 1
-    if (width % frames !== 0) throw new Error(`${name}.png is ${width} px wide: not ${frames} equal frames`)
+    const file = `${name}.png`
+    const entry = listed[name]
+    if (!entry) throw new Error(`${file} is not in sprites.json's sheets; delete it (an editor's copy?) or add "${name}": { "w", "h", "frames" } to sprites.json`)
+    const { w, h } = entry
+    const frames = entry.frames ?? 1
+    if (!Number.isInteger(w) || !Number.isInteger(h) || w <= 0 || h <= 0) throw new Error(`sprites.json's ${name} needs a frame size: whole-number "w" and "h" (px)`)
+    const bytes = readFileSync(join(dir, file))
+    if (!hasAlpha(bytes)) throw new Error(`${file} has no alpha channel, so its clear cells would turn opaque; save it as RGBA (or grey + alpha)`)
+    const { width, height, data } = readPng(join(dir, file))
+    if (width !== w * frames || height !== h) throw new Error(`${file} is ${width}×${height} px, but sprites.json says ${frames} frame${frames === 1 ? '' : 's'} of ${w}×${h} (${w * frames}×${h}); resize the PNG or fix ${name} in sprites.json`)
     const palette = []
     const index = new Map()
     let cells = ''
@@ -43,18 +68,18 @@ export function readSheets(dir = SPRITES) {
         cells += '.'
         continue
       }
-      if (a !== 255) throw new Error(`${name}.png: pixel ${i % width},${Math.floor(i / width)} is partly transparent (alpha ${a}); use fully opaque or fully clear pixels`)
+      if (a !== 255) throw new Error(`${file}: pixel ${i % width},${Math.floor(i / width)} is partly transparent (alpha ${a}); use fully opaque or fully clear pixels`)
       const c = `#${hex(data[i * 4])}${hex(data[i * 4 + 1])}${hex(data[i * 4 + 2])}`
       let k = index.get(c)
       if (k === undefined) {
-        if (palette.length === ALPHABET.length) throw new Error(`${name}.png has more than ${ALPHABET.length} colours`)
+        if (palette.length === ALPHABET.length) throw new Error(`${file} has more than ${ALPHABET.length} colours; use fewer`)
         k = palette.length
         palette.push(c)
         index.set(c, k)
       }
       cells += ALPHABET[k]
     }
-    sheets[name] = { w: width / frames, h: height, frames, palette, cells }
+    sheets[name] = { w, h, frames, palette, cells }
   }
   return { meta, sheets }
 }
@@ -85,7 +110,7 @@ function write() {
   console.log(`campsite sprites: wrote ${GENERATED}`)
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {
   const args = process.argv.slice(2)
   if (args.includes('--check')) {
     if (buildGenerated() !== current()) {

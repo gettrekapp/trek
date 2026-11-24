@@ -76,7 +76,8 @@ export interface SceneryMeta {
 /** sprites.json */
 export interface SpriteMeta {
   version: number
-  sheets: Record<string, { frames?: number; scale?: number }>
+  /** Each sheet: one frame's size, its frames (1 when left out), the scale it draws at */
+  sheets: Record<string, { w: number; h: number; frames?: number; scale?: number }>
   hiker: HikerMeta
   /** Tents and flags: their two key colours, and the colours a worktree picks from */
   tent: { keys: [string, string]; colors: [string, string][] }
@@ -89,7 +90,8 @@ export interface SpriteMeta {
   palettes: Record<Phase, Palette>
 }
 
-const ALPHABET = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789'
+/** A cell's character in SheetData.cells: its colour's index in the palette ('.' is empty) */
+export const ALPHABET = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789'
 const INDEX: Readonly<Record<string, number>> = Object.fromEntries([...ALPHABET].map((c, i) => [c, i]))
 
 /** A sheet's frames, each its cells */
