@@ -1,7 +1,10 @@
 // The test scene's state (plugins/campsite/dev/scene.tsx): what its controls are set to, kept in the
 // page's URL so a reload (a sprite saved) comes back the same, and the harness URL (index.html) the
 // Scene tab's iframe shows (its params: harness.tsx's header). Pure.
+// wildlife.ts's runtime imports are world.ts, catalog.ts and spriteMeta.gen.ts: never sprites.gen.ts,
+// so this stays importable in node (scripts/devPages.test.mjs)
 import { META } from '../shared/spriteMeta.gen.ts'
+import { SPECIES } from '../shared/wildlife.ts'
 
 export const TABS = ['scene', 'gallery'] as const
 export const SCENARIOS = ['few', 'grouped', 'empty', 'exited'] as const
@@ -10,13 +13,10 @@ export const SEASONS = ['north', 'south', 'off'] as const
 export const WEATHERS = ['clear', 'rain', 'fog'] as const
 export const TOWERS = [0, 1, 2] as const
 export const NOTES = ['none', 'some', 'read', 'many'] as const
-export const TOOLS = ['none', 'read', 'edit', 'run', 'delegate', 'web', 'mcp', 'think'] as const
+export const TOOLS = ['none', 'read', 'edit', 'run', 'delegate', 'web', 'mcp', 'other', 'think'] as const
 export const DIRS = ['left', 'right'] as const
-/** The species with a sheet (sprites/animals/<id>.png) */
-export const ANIMALS: readonly string[] = Object.keys(META.sheets)
-  .filter((name) => name.startsWith('animals/'))
-  .map((name) => name.slice('animals/'.length))
-  .sort()
+/** The wildlife's species (shared/wildlife.ts) that have a sheet (sprites/animals/<id>.png), in the field guide's order */
+export const ANIMALS: readonly string[] = SPECIES.map((s) => s.id).filter((id) => Object.hasOwn(META.sheets, `animals/${id}`))
 
 export const WIDTH_MIN = 360
 export const WIDTH_MAX = 2400

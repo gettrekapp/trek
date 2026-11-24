@@ -13,7 +13,7 @@ function setDockIcon(): void {
   if (!icon.isEmpty()) app.dock.setIcon(icon)
 }
 import { registerAppIpc } from './appIpc'
-import { registerDevPages } from './devPages'
+import { appWindow, appWindows, isDevPageWindow, registerDevPages } from './devPages'
 import { registerKeyringNotice } from './keyringNotice'
 import { closeServerLinks, registerAppServerHandlers } from './appServers'
 import { attentionHooks, closeAttention, registerAttentionHandlers } from './notifications'
@@ -84,7 +84,7 @@ if (!ownsInstance) {
     const files = trekprojArgs(argv, cwd, isFile)
     for (const path of files) openOrQueue(path)
     if (files.length > 0 || !opensReady) return
-    const win = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0]
+    const win = appWindow()
     if (!win) {
       createWindow()
       return
@@ -104,12 +104,14 @@ app.on('open-file', (event, path) => {
 })
 
 function sendToFocused(channel: string): void {
-  ;(BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0])?.webContents.send(channel)
+  appWindow()?.webContents.send(channel)
 }
 
 /** File → New Project… / Open on Server…: the start screen's view, in the focused window if it is empty, else in a new one. */
 function startView(view: 'new-project' | 'open-on-server'): void {
-  const focused = BrowserWindow.getFocusedWindow()
+  const win = BrowserWindow.getFocusedWindow()
+  // A focused dev page's window is not the app's: the view opens in a new window
+  const focused = win && !isDevPageWindow(win) ? win : null
   if (focused && !windowHasProject(focused.webContents)) showStartView(focused.webContents, view)
   else createWindow({ menu: view })
 }
@@ -290,13 +292,15 @@ app.whenReady().then(async () => {
   opensReady = true
   // Nothing came back and nothing opened (no windows last time, restore off, an import that
   // failed or landed nothing): the app still shows one empty window.
-  if (BrowserWindow.getAllWindows().length === 0) createWindow()
+  if (appWindows().length === 0) createWindow()
 
+  // A dev page's window open alone (npm run dev) is no app window: the Dock click opens one
   app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) createWindow()
+    if (appWindows().length === 0) createWindow()
   })
 })
 
+// Every window, dev pages' too: on Windows/Linux those close with the last app window (devPages.ts)
 app.on('window-all-closed', () => {
   // A quit in progress finishes on its own once closeAllForQuit returns.
   if (process.platform !== 'darwin' && !isQuitting()) app.quit()

@@ -98,6 +98,17 @@ function Pixels({ rects, w, h, zoom, bg }: { rects: readonly Rect[]; w: number; 
 const FIT_W = 1240
 const fitZoom = (w: number, zoom: number, variants: number): number => Math.max(1, Math.min(zoom, Math.floor((variants > 1 ? FIT_W / 2 : FIT_W) / w)))
 
+/**
+ * The rects for a key, computed once: the gallery's sheets and hikers per (sheet or look, frame,
+ * variant), so a zoom change only repaints. A sprite saved reloads the page, which empties it.
+ */
+const rectCache = new Map<string, readonly Rect[]>()
+function cachedRects(key: string, make: () => readonly Rect[]): readonly Rect[] {
+  let rects = rectCache.get(key)
+  if (!rects) rectCache.set(key, (rects = make()))
+  return rects
+}
+
 interface Variant {
   name: string
   map?: Readonly<Record<string, string>>
@@ -116,7 +127,7 @@ function Sheet({ name, zoom, variants, note, fitZ }: { name: string; zoom: numbe
           <div key={v.name} className="sc-variant">
             <div className="sc-frames">
               {Array.from({ length: frames }, (_, f) => (
-                <Pixels key={f} rects={sheetRects(name, f, v.map)} w={w} h={h} zoom={z} bg={v.bg} />
+                <Pixels key={f} rects={cachedRects(`${name}\0${f}\0${v.name}`, () => sheetRects(name, f, v.map))} w={w} h={h} zoom={z} bg={v.bg} />
               ))}
             </div>
             {variants && <span className="sc-variant-name">{v.name}</span>}
@@ -160,7 +171,7 @@ function Hikers({ zoom }: { zoom: number }): React.JSX.Element {
         <span key={label} className="sc-row-name">
           {label}
         </span>,
-        ...CELLS.map(({ pose, frame }) => <Pixels key={`${label}${pose}${frame}`} rects={pixels(look, pose, frame)} w={HIKER_W} h={HIKER_H} zoom={zoom} bg="#2c2536" />)
+        ...CELLS.map(({ pose, frame }) => <Pixels key={`${label}${pose}${frame}`} rects={cachedRects(`hiker\0${label}\0${pose}\0${frame}`, () => pixels(look, pose, frame))} w={HIKER_W} h={HIKER_H} zoom={zoom} bg="#2c2536" />)
       ])}
     </div>
   )

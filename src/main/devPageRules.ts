@@ -16,3 +16,12 @@ export function isDevServerUrl(url: string, devUrl: string): boolean {
     return false
   }
 }
+
+/**
+ * The app window an app action goes to: the focused one, else the first, skipping dev page windows
+ * (`isDev`). With no dev window open it is `focused ?? all[0]`, as before dev pages.
+ */
+export function appWindowFor<W>(focused: W | null, all: readonly W[], isDev: (win: W) => boolean): W | undefined {
+  if (focused && !isDev(focused)) return focused
+  return all.find((win) => !isDev(win))
+}
