@@ -8,7 +8,7 @@ import { isCamp, migrateCamp, newCamp, snapshot } from '../plugins/campsite/shar
 import { weatherBadge } from '../plugins/campsite/shared/campView.ts'
 import { ACTIVE_STEP_MS, applyActivity, restore, tick } from '../plugins/campsite/shared/economy.ts'
 import { trailEvent } from '../plugins/campsite/shared/trails.ts'
-import { BLEND_MIN, CHECKS_RAIN_MS, DUSK, DUSK_WORLD, PALETTES, QUIET_MS, capsAbove, mix, paletteAt, phaseAt, seasonAt, weatherOf, worldAt, worldKey, worldPalette } from '../plugins/campsite/shared/world.ts'
+import { BLEND_MIN, CHECKS_RAIN_MS, DUSK, DUSK_WORLD, PALETTES, QUIET_MS, mix, paletteAt, phaseAt, seasonAt, weatherOf, worldAt, worldKey, worldPalette } from '../plugins/campsite/shared/world.ts'
 
 const H = 3_600_000
 /** A local time on 2026-11-23 */
@@ -163,18 +163,6 @@ test('worldAt: the clock or always dusk; the blend in sixteenths; the season by 
   assert.equal(worldKey(worldAt(at(16, 40).getTime(), 'clock', 'north', 'clear')), worldKey(worldAt(at(16, 40, 30).getTime(), 'clock', 'north', 'clear')))
   assert.notEqual(worldKey(worldAt(noon, 'clock', 'north', 'clear')), worldKey(worldAt(noon, 'clock', 'north', 'fog')))
   assert.equal(worldKey(DUSK_WORLD), 'dusk>night:0:none:clear')
-})
-
-test('capsAbove: each top of a polygon above the cut, as its own polygon; none when nothing reaches above; a polygon wholly above whole', () => {
-  // Two peaks (at x 10 and 30) over a base at y 20
-  const ridge = [0, 20, 10, 0, 20, 10, 30, 2, 40, 20]
-  const caps = capsAbove(ridge, 5)
-  assert.equal(caps.length, 2)
-  assert.deepEqual(caps[0], [7.5, 5, 10, 0, 15, 5])
-  assert.deepEqual(caps[1].slice(2, 4), [30, 2])
-  assert.ok(caps.every((c) => c.length >= 6 && c.every((v, i) => i % 2 === 0 || v <= 5)))
-  assert.deepEqual(capsAbove(ridge, -1), [])
-  assert.deepEqual(capsAbove(ridge, 30), [ridge])
 })
 
 /** A version 4 camp.json, as 3c wrote it, with one trail */

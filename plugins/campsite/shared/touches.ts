@@ -5,7 +5,7 @@
 // still at fixed places, and still bands. Pure.
 import type { Edges } from './campEdges.ts'
 import { HIKER_W, LOG_W, TENT_W, type CampLayout } from './layout.ts'
-import { META } from './spriteData.ts'
+import { META } from './spriteMeta.gen.ts'
 import { GROUND_Y } from './stage.ts'
 import type { World } from './world.ts'
 

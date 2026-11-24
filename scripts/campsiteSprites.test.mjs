@@ -1,5 +1,5 @@
 // scripts/campsiteSprites.test.mjs — the campsite's sprites (plugins/campsite/sprites/): the generator
-// that decodes the folder into shared/sprites.gen.ts, the codec, and the real sprites.
+// that decodes the folder into shared/sprites.gen.ts and spriteMeta.gen.ts, the codec, and the real sprites.
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
@@ -7,7 +7,7 @@ import { spawnSync } from 'node:child_process'
 import { PNG } from 'pngjs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { readSheets, renderModule } from './campsite-sprites.mjs'
+import { readSheets, renderMeta, renderModule } from './campsite-sprites.mjs'
 import { writePng } from './campsite-sprites/png.mjs'
 import { rectsGrid, strip, toRgba } from './campsite-sprites/raster.mjs'
 import { decodeSheet, gridRects } from '../plugins/campsite/shared/sprites.ts'
@@ -136,21 +136,27 @@ test('the generator runs from a symlinked path (--check really checks)', (t) => 
     }
     // Run, it says up to date or stale. Skipped (the entry check failing), it says nothing
     const run = spawnSync(process.execPath, [link, '--check'], { encoding: 'utf8' })
-    assert.match(run.stdout + run.stderr, /campsite sprites: (up to date|sprites\.gen\.ts is stale)/)
+    assert.match(run.stdout + run.stderr, /campsite sprites: (up to date|.*\.gen\.ts (is|are) stale)/)
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
 })
 
-test('renderModule writes SHEETS and META, the same text every time', () => {
+test('renderModule writes SHEETS and re-exports META; renderMeta writes META alone; the same text every time', () => {
   const dir = folder({ version: 1, sheets: { a: { w: 1, h: 1 } } }, { a: rectsGrid([{ x: 0, y: 0, w: 1, h: 1, fill: '#111111' }], 1, 1) })
   try {
     const text = renderModule(readSheets(dir))
     assert.match(text, /^\/\/ GENERATED/)
     assert.match(text, /export const SHEETS/)
     assert.match(text, /"a": \{"w":1,"h":1,"frames":1,"palette":\["#111111"\],"cells":"a"\}/)
-    assert.match(text, /export const META: SpriteMeta = \{/)
+    assert.match(text, /^export \{ META \} from '\.\/spriteMeta\.gen\.ts'$/m)
+    assert.doesNotMatch(text, /export const META/)
     assert.equal(renderModule(readSheets(dir)), text)
+    const meta = renderMeta(readSheets(dir))
+    assert.match(meta, /^\/\/ GENERATED/)
+    assert.match(meta, /export const META: SpriteMeta = \{/)
+    assert.doesNotMatch(meta, /SHEETS|"cells"/)
+    assert.equal(renderMeta(readSheets(dir)), meta)
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
@@ -165,12 +171,14 @@ test('gridRects joins runs of a colour in a row, mapping colours', () => {
 })
 
 // ---- The real sprites (plugins/campsite/sprites/, decoded into sprites.gen.ts) ----
-import { GENERATED, buildGenerated } from './campsite-sprites.mjs'
+import { GENERATED, GENERATED_META, buildGenerated } from './campsite-sprites.mjs'
 import { META, SHEETS } from '../plugins/campsite/shared/sprites.gen.ts'
-import { hasSheet, hikerRects } from '../plugins/campsite/shared/spriteData.ts'
+import { hasSheet } from '../plugins/campsite/shared/spriteData.ts'
 
-test('sprites.gen.ts is current with plugins/campsite/sprites/ (run `npm run campsite:sprites`)', () => {
-  assert.equal(readFileSync(GENERATED, 'utf8').replace(/\r/g, ''), buildGenerated())
+test('sprites.gen.ts and spriteMeta.gen.ts are current with plugins/campsite/sprites/ (run `npm run campsite:sprites`)', () => {
+  const built = buildGenerated()
+  assert.deepEqual(built.map(([file]) => file), [GENERATED, GENERATED_META])
+  for (const [file, text] of built) assert.equal(readFileSync(file, 'utf8').replace(/\r/g, ''), text, file)
 })
 
 test('every sheet sprites.json names elsewhere exists', () => {
@@ -203,10 +211,130 @@ test('every sheet sprites.json names elsewhere exists', () => {
 
 // The hikers draw from the sprites (pixel sprites, part 2); the render gate (scripts/campsite-render-diff.mjs) checks what they look like
 import { pixels } from '../plugins/campsite/shared/pixels.ts'
-import { lookFor } from '../plugins/campsite/shared/hiker.ts'
+import { lookFor, withKit } from '../plugins/campsite/shared/hiker.ts'
 
-test('pixels() draws from the sprites, the same array for the same hiker', () => {
+test('pixels() draws a geared look in its kit pack colour; the same (memoised) drawing whatever order the kit tiers come in', () => {
   const look = lookFor('t-42', 'claude')
-  for (const pose of ['stand', 'walk', 'sleep', 'chop']) assert.deepEqual(pixels(look, pose, 1), hikerRects(look, pose, 1))
-  assert.equal(pixels(look, 'stand', 0), pixels({ ...look }, 'stand', 0))
+  const fills = (rects) => new Set(rects.map((r) => r.fill))
+  const kitPack = META.hiker.colors.kitPacks[1]
+  assert.ok(fills(pixels(look, 'stand')).has(look.pack))
+  assert.ok(!fills(pixels(look, 'stand')).has(kitPack))
+  const geared = withKit(look, { pack: 2, boots: 1, hat: 3, tool: 2 })
+  for (const pose of ['stand', 'walk', 'chop']) {
+    assert.ok(fills(pixels(geared, pose)).has(kitPack), pose)
+    assert.ok(!fills(pixels(geared, pose)).has(look.pack), pose)
+  }
+  const reordered = withKit(look, { tool: 2, hat: 3, boots: 1, pack: 2 })
+  assert.notEqual(JSON.stringify(reordered), JSON.stringify(geared))
+  assert.deepEqual(pixels(reordered, 'walk', 1), pixels(geared, 'walk', 1))
+  assert.equal(pixels(reordered, 'walk', 1), pixels(geared, 'walk', 1))
+  assert.notDeepEqual(pixels(geared, 'walk', 1), pixels(look, 'walk', 1))
+})
+
+// ---- The sprites' structure: what the app needs of the folder, so an edit can't quietly break it ----
+import { FRAMES, POSES } from '../plugins/campsite/shared/pixels.ts'
+import { HATS } from '../plugins/campsite/shared/hiker.ts'
+import { BUILDING_IDS } from '../plugins/campsite/shared/catalog.ts'
+import { SPECIES } from '../plugins/campsite/shared/wildlife.ts'
+import { SUMMIT } from '../plugins/campsite/shared/trails.ts'
+import { HIKER_H, HIKER_W } from '../plugins/campsite/shared/sprites.ts'
+
+/** A sheet's size and frames as sprites.json lists them (frames default to 1) */
+const listed = (name) => ({ w: META.sheets[name].w, h: META.sheets[name].h, frames: META.sheets[name].frames ?? 1 })
+
+test('every hiker sheet is 12×16 per frame', () => {
+  const hikers = Object.keys(META.sheets).filter((n) => n.startsWith('hikers/'))
+  assert.ok(hikers.length > 0)
+  assert.deepEqual([HIKER_W, HIKER_H], [12, 16])
+  for (const name of hikers) {
+    assert.deepEqual([META.sheets[name].w, META.sheets[name].h], [12, 16], name)
+    assert.equal(SHEETS[name].cells.length, 12 * 16 * SHEETS[name].frames, name)
+  }
+})
+
+test("every pose but sleep has a body sheet with the pose's frames; a front mask, where there is one, matches", () => {
+  for (const pose of POSES) {
+    if (pose === 'sleep') continue
+    assert.ok(hasSheet(`hikers/body/${pose}`), pose)
+    assert.equal(listed(`hikers/body/${pose}`).frames, FRAMES[pose], pose)
+    if (hasSheet(`hikers/front/${pose}`)) assert.equal(listed(`hikers/front/${pose}`).frames, FRAMES[pose], `front ${pose}`)
+  }
+  for (const name of Object.keys(META.sheets).filter((n) => /^hikers\/(body|front)\//.test(n))) assert.ok(POSES.includes(name.split('/')[2]), `${name} is no pose`)
+})
+
+test('every hat, the kit (hats and tools 1–3, its pack), the pack, the beard, the held gear (3 frames) and sleep (2 frames) have sheets', () => {
+  for (const hat of HATS) assert.ok(hasSheet(`hikers/hats/${hat}`), hat)
+  for (const tier of [1, 2, 3]) {
+    assert.ok(hasSheet(`hikers/kit/hat-${tier}`), `kit hat ${tier}`)
+    assert.ok(hasSheet(`hikers/kit/tool-${tier}`), `kit tool ${tier}`)
+  }
+  for (const name of ['hikers/pack', 'hikers/kit/pack', 'hikers/beard']) assert.equal(listed(name).frames, 1, name)
+  for (const gear of ['pole', 'map', 'mug', 'compass']) assert.equal(listed(`hikers/held/${gear}`).frames, 3, gear)
+  assert.equal(listed('hikers/sleep').frames, 2)
+  assert.equal(META.hiker.colors.kitPacks.length, 3)
+})
+
+test("each building's and icon's tier list is non-empty and names existing sheets", () => {
+  const placed = ['cabins', 'lake', 'garden', 'shed', 'signpost', 'tower']
+  for (const [table, ids] of [
+    [META.buildings, placed],
+    [META.icons, BUILDING_IDS]
+  ]) {
+    for (const id of ids) {
+      assert.ok(Array.isArray(table[id]) && table[id].length > 0, id)
+      for (const sheet of table[id]) assert.ok(hasSheet(sheet), `${id}: ${sheet}`)
+    }
+  }
+})
+
+test('the tent keys, the scenery keys and the hiker keys are each distinct colours', () => {
+  for (const [what, keys] of [
+    ['tent.keys', META.tent.keys],
+    ['scenery.keys', Object.values(META.scenery.keys)],
+    ['hiker.keys', Object.values(META.hiker.keys)]
+  ]) {
+    assert.ok(keys.length > 1, what)
+    assert.equal(new Set(keys).size, keys.length, `${what} repeats a colour`)
+  }
+})
+
+test('every species in wildlife.ts has a sheet with 2 frames', () => {
+  for (const s of SPECIES) assert.equal(listed(`animals/${s.id}`).frames, 2, s.id)
+})
+
+test("every mountain width's ledges (one per stage) and cairn lie within its sheet's box", () => {
+  assert.equal(META.scenery.mountains.length, 4)
+  for (const m of META.scenery.mountains) {
+    const { w, h } = listed(m.sheet)
+    const inside = (x, y, width, what) => {
+      assert.ok(x >= m.x && x + width <= m.x + w, `${m.sheet} ${what}: x ${x}–${x + width} outside ${m.x}–${m.x + w}`)
+      assert.ok(y >= m.y && y <= m.y + h, `${m.sheet} ${what}: y ${y} outside ${m.y}–${m.y + h}`)
+    }
+    assert.deepEqual(
+      m.ledges.map((l) => l.stage),
+      Array.from({ length: SUMMIT + 1 }, (_, i) => i),
+      m.sheet
+    )
+    for (const l of m.ledges) inside(l.x, l.y, l.w, `ledge ${l.stage}`)
+    inside(m.cairn.x, m.cairn.y, 0, 'cairn')
+  }
+})
+
+test("the server's camp loads spriteMeta.gen.ts, never the sheets in sprites.gen.ts", async (t) => {
+  const { registerHooks } = await import('node:module')
+  if (typeof registerHooks !== 'function') return t.skip('module.registerHooks needs Node 22.15+')
+  const hook = [
+    "import { registerHooks } from 'node:module'",
+    'const seen = []',
+    'registerHooks({ load(url, ctx, next) { seen.push(url); return next(url, ctx) } })',
+    "process.on('exit', () => console.log(JSON.stringify(seen.filter((u) => u.endsWith('.gen.ts')).map((u) => u.split('/').pop()))))"
+  ].join('\n')
+  const load = (entry) => {
+    const run = spawnSync(process.execPath, ['--no-warnings', '--import', `data:text/javascript,${encodeURIComponent(hook)}`, '--input-type=module', '-e', `await import(${JSON.stringify(new URL(entry, import.meta.url).href)})`], { encoding: 'utf8' })
+    assert.equal(run.status, 0, run.stderr)
+    return JSON.parse(run.stdout.trim().split('\n').pop())
+  }
+  assert.deepEqual(load('../plugins/campsite/server/index.ts'), ['spriteMeta.gen.ts'])
+  // The hook does see the sheets when they load
+  assert.ok(load('../plugins/campsite/shared/pixels.ts').includes('sprites.gen.ts'))
 })

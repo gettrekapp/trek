@@ -7,3 +7,4 @@
 scripts/fixtures/cmd-shim/** -text
 # Generated, compared byte for byte by `npm run campsite:sprites -- --check`: keep LF everywhere.
 plugins/campsite/shared/sprites.gen.ts text eol=lf
+plugins/campsite/shared/spriteMeta.gen.ts text eol=lf

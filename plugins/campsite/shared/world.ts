@@ -5,7 +5,7 @@
 // checks fail, snow in winter, fog after 12 quiet hours). Looks only: nothing here pays. The wall
 // clock in another time zone, for the server's wildlife (part 3d-2). Pure.
 import { HOUR_MS } from './catalog.ts'
-import { META } from './spriteData.ts'
+import { META } from './spriteMeta.gen.ts'
 
 export type Phase = 'dawn' | 'day' | 'dusk' | 'night'
 /** In order through a day */
@@ -247,40 +247,3 @@ export const worldKey = (w: World): string => `${w.phase}>${w.next}:${w.blend}:$
 
 /** The backdrop's colours for a world (may be one of the frozen PALETTES: read only) */
 export const worldPalette = (w: World): Readonly<Palette> => weathered(paletteAt(w.phase, w.next, w.blend, w.season), w.weather)
-
-/**
- * The parts of a polygon (x, y pairs) above y = `cut`, each its own polygon (the ridge has several
- * tops): the snow on them. A polygon wholly above is returned whole
- */
-export function capsAbove(points: readonly number[], cut: number): number[][] {
-  const n = points.length / 2
-  let start = -1
-  for (let i = 0; i < n; i++) {
-    if (points[2 * i + 1] > cut) {
-      start = i
-      break
-    }
-  }
-  if (start < 0) return n >= 3 ? [[...points]] : []
-  const caps: number[][] = []
-  let cap: number[] | null = null
-  for (let k = 0; k < n; k++) {
-    const i = (start + k) % n
-    const j = (i + 1) % n
-    const ax = points[2 * i]
-    const ay = points[2 * i + 1]
-    const bx = points[2 * j]
-    const by = points[2 * j + 1]
-    if (cap) cap.push(ax, ay)
-    if (ay > cut !== by > cut) {
-      const x = ax + ((bx - ax) * (cut - ay)) / (by - ay)
-      if (by <= cut) cap = [x, cut]
-      else if (cap) {
-        cap.push(x, cut)
-        if (cap.length >= 6) caps.push(cap)
-        cap = null
-      }
-    }
-  }
-  return caps
-}

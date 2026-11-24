@@ -3,7 +3,8 @@
 // its layers. Frames decode once, on first use. Pure.
 import type { Gear, Look } from './hiker.ts'
 import type { Pose, Rect } from './pixels.ts'
-import { META, SHEETS } from './sprites.gen.ts'
+import { SHEETS } from './sprites.gen.ts'
+import { META } from './spriteMeta.gen.ts'
 import { HIKER_H, HIKER_W, composeHiker, decodeSheet, gridRects, type Cells } from './sprites.ts'
 
 export { META }

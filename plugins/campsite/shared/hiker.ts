@@ -2,7 +2,7 @@
 // too). The provider picks the jacket; everything else comes from the id. A crew member's gear
 // (campsite part 3b) is worn over it: `withKit`. Pure.
 import { GEAR_SLOTS, type GearTiers } from './catalog.ts'
-import { META } from './spriteData.ts'
+import { META } from './spriteMeta.gen.ts'
 
 export const HATS = ['beanie', 'bucket', 'cap', 'headlamp', 'none'] as const
 export type Hat = (typeof HATS)[number]

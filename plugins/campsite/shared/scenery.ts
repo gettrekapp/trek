@@ -3,7 +3,7 @@
 // the backdrop goes for a strip `width`, and the tents, the log and the fire. The client draws each as a
 // sprite. Pure.
 import { tentColors } from './layout.ts'
-import { META } from './spriteData.ts'
+import { META } from './spriteMeta.gen.ts'
 import type { Palette } from './world.ts'
 
 export interface Piece {

@@ -8,7 +8,7 @@
 import type { PluginSession } from '../../../src/shared/plugins/client.ts'
 import { fnv1a } from './hiker.ts'
 import { isWaiting, type Sign } from './pose.ts'
-import { META } from './spriteData.ts'
+import { META } from './spriteMeta.gen.ts'
 
 /** A hiker at camp, 3× the 12 px grid */
 export const HIKER_W = 36
