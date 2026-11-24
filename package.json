@@ -20,6 +20,8 @@
     "start": "electron-vite preview",
     "typecheck": "tsc --noEmit",
     "campsite:render": "node scripts/campsite-render.mjs",
+    "campsite:sprites": "node scripts/campsite-sprites.mjs",
+    "campsite:sprites:export": "node scripts/campsite-sprites-export.mjs",
     "test": "node --test --test-timeout=600000 scripts/*.test.mjs",
     "test:bot-sandbox-mac": "TREK_SANDBOX_APP_TEST=1 node --test scripts/botSandboxMac.test.mjs",
     "test:bot-sandbox-linux": "node scripts/bot-sandbox-linux.mjs",
