@@ -255,22 +255,22 @@ export const META: SpriteMeta = {
       "scale": 2
     },
     "dog/happy": {
-      "w": 12,
-      "h": 8,
+      "w": 24,
+      "h": 16,
       "frames": 2,
-      "scale": 3
+      "scale": 1
     },
     "dog/run": {
-      "w": 12,
-      "h": 8,
+      "w": 24,
+      "h": 16,
       "frames": 2,
-      "scale": 3
+      "scale": 1
     },
     "dog/sit": {
-      "w": 12,
-      "h": 8,
+      "w": 24,
+      "h": 16,
       "frames": 2,
-      "scale": 3
+      "scale": 1
     },
     "hikers/beard": {
       "w": 12,
