@@ -69,7 +69,7 @@ typealias GeometryListener = @Sendable (_ udid: String, _ geometry: SimulatorDis
 
 /// How long one input op may run before it fails with "input timed out". The first HID connect after a boot can
 /// take ~40 s, as can typing 4096 characters; the server's timeout for `input` is a little longer.
-let inputDeadline: TimeInterval = 40
+let inputDeadline: TimeInterval = 50
 
 private struct InputTimedOut: Error {}
 
@@ -225,8 +225,16 @@ actor InputHub {
       do {
         try await send(sim, .touch(direction: .down, x: point.x, y: point.y), retry: !finger)
       } catch {
-        devices[udid]?.fingerDown = false
+        // A cancelled (timed-out) op writes no state: later ops own it now.
+        if !Task.isCancelled { devices[udid]?.fingerDown = false }
         throw error
+      }
+      if Task.isCancelled {
+        // The deadline passed while the down was sent, so its op has already failed and the viewer won't send an up
+        // for it: lift the finger here, best effort, and leave the state to later ops. Sent from a fresh Task, which
+        // isn't cancelled: idb checks cancellation before sending.
+        await Task { try? await self.send(sim, .touch(direction: .up, x: point.x, y: point.y), retry: false) }.value
+        return
       }
       // The device may have left booted (and its finger been forgotten) while the down was sent.
       guard sim.state == .booted else { return }
@@ -266,7 +274,7 @@ actor InputHub {
     if devices[udid]?.follower == nil { devices[udid, default: Device()].follower = follow(sim) }
     if let g = devices[udid]?.geometry { return g.pointSize }
     if let g = try? await sim.displays.configuration().activeGeometry() {
-      if sim.state == .booted, devices[udid]?.follower != nil, devices[udid]?.geometry == nil { devices[udid]?.geometry = g }
+      if !Task.isCancelled, sim.state == .booted, devices[udid]?.follower != nil, devices[udid]?.geometry == nil { devices[udid]?.geometry = g }
       return g.pointSize
     }
     guard let screen = sim.screenInfo, screen.scale > 0 else { throw TrekSimError.failed("\(udid) has no screen info") }
