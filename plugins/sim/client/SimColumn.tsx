@@ -1,14 +1,15 @@
 // The Simulator column beside a worktree's terminal (iOS Simulator S1b-1): one controller per mounted worktree,
 // its state as a header and a body (the live canvas, or a message). The logic is controller.ts's and view.ts's.
-// S2: the canvas drives the simulator (pointer = one finger, wheel = swipe, keys and paste while it has focus; Esc
-// leaves), and the header has Home, Rotate and a ⋯ menu of hardware buttons. Event → message logic: inputController.ts.
+// S2: the canvas drives the simulator (pointer = one finger, wheel = swipe, keys and paste while it has focus — Tab
+// included; Esc leaves and gives the keyboard back to Trek), and the header has Home, Rotate and a ⋯ menu of hardware
+// buttons. Event → message logic (and the keyboard shortcut rules): inputController.ts.
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { usePluginHost, type WorktreeSlotProps } from '../../../src/shared/plugins/client.ts'
 import type { SimButton, SimOrientation } from '../shared/input.ts'
 import { createSimApi, openSimStream } from './api.ts'
 import { createSimController, type SimController, type SimViewState } from './controller.ts'
 import { onRepoDeviceChange } from './devices.ts'
-import { createInputHandlers, rotateNext, type InputHandlers } from './inputController.ts'
+import { createInputHandlers, currentOrientation, pictureMatches, rotateNext, type InputHandlers } from './inputController.ts'
 import { frameFraction, wheelPixels } from './pointer.ts'
 import { keepsLastFrame, simColumnView, UNMAPPED_TEXT } from './view.ts'
 
@@ -17,13 +18,22 @@ const noSubscribe = (): (() => void) => () => {}
 const initialState = (): SimViewState => INITIAL
 
 /** The parts of a WebCodecs VideoFrame drawn here */
-interface Frame { close(): void }
+interface Frame { close(): void; displayWidth?: number; displayHeight?: number }
 
-/** Draws a frame over the whole canvas, then closes it (a frame holds decoder memory) */
+/**
+ * Draws a frame over the whole canvas, then closes it (a frame holds decoder memory). The canvas takes the frame's
+ * size (React doesn't set it), so after a rotation the old picture stays until the first frame at the new size.
+ */
 function drawFrame(canvas: HTMLCanvasElement | null, frame: Frame): void {
   try {
     const ctx = canvas?.getContext('2d')
-    if (canvas && ctx) ctx.drawImage(frame as unknown as CanvasImageSource, 0, 0, canvas.width, canvas.height)
+    if (!canvas || !ctx) return
+    const { displayWidth: w, displayHeight: h } = frame
+    if (w && h && (canvas.width !== w || canvas.height !== h)) {
+      canvas.width = w
+      canvas.height = h
+    }
+    ctx.drawImage(frame as unknown as CanvasImageSource, 0, 0, canvas.width, canvas.height)
   } finally {
     frame.close()
   }
@@ -52,6 +62,12 @@ function pictureAt(canvas: HTMLCanvasElement, clientX: number, clientY: number, 
   }
 }
 
+/** Cmd is the shortcut modifier on macOS (and iPadOS, which reports itself as a Mac); Control elsewhere */
+function isMacPlatform(): boolean {
+  const nav = globalThis.navigator as (Navigator & { userAgentData?: { platform?: string } }) | undefined
+  return /mac|iphone|ipad/i.test(nav?.userAgentData?.platform || nav?.platform || '')
+}
+
 /** Keyed by worktree, so nothing (controller, last frame, size) carries over from the previous one */
 export function SimColumn(props: WorktreeSlotProps): React.JSX.Element {
   return <SimColumnBody key={props.worktree.id} {...props} />
@@ -64,9 +80,15 @@ function SimColumnBody({ worktree }: WorktreeSlotProps): React.JSX.Element {
   const [canvasEl, setCanvasEl] = useState<HTMLCanvasElement | null>(null)
   // A frame decoded before the canvas mounted (the format and the first frame can beat React's commit): drawn on mount
   const pendingFrame = useRef<Frame | null>(null)
+  // The size a newly mounted canvas starts at (frames resize it after that)
+  const sizeRef = useRef<{ width: number; height: number } | null>(null)
   const setCanvas = useCallback((canvas: HTMLCanvasElement | null) => {
     canvasRef.current = canvas
     setCanvasEl(canvas)
+    if (canvas && sizeRef.current) {
+      canvas.width = sizeRef.current.width
+      canvas.height = sizeRef.current.height
+    }
     const frame = pendingFrame.current
     if (canvas && frame) {
       pendingFrame.current = null
@@ -83,7 +105,8 @@ function SimColumnBody({ worktree }: WorktreeSlotProps): React.JSX.Element {
     raf: (fn) => window.requestAnimationFrame(fn),
     cancelRaf: (id) => window.cancelAnimationFrame(id as number),
     setTimeout: (fn, ms) => window.setTimeout(fn, ms),
-    clearTimeout: (id) => window.clearTimeout(id as number)
+    clearTimeout: (id) => window.clearTimeout(id as number),
+    mac: isMacPlatform()
   })
   const handlers = handlersRef.current
   // Declared before the controller's effect, so on unmount the finger and keys are lifted before the stream closes
@@ -134,10 +157,20 @@ function SimColumnBody({ worktree }: WorktreeSlotProps): React.JSX.Element {
     const canvas = canvasRef.current
     if (!keep && canvas) canvas.getContext('2d')?.clearRect(0, 0, canvas.width, canvas.height)
   }, [keep])
-  // The canvas keeps the last stream's size while it reconnects
+  // The first format mounts the canvas at its size; from then on the frames size it (it keeps the last stream's
+  // picture and size while it reconnects or rotates)
   const [size, setSize] = useState<{ width: number; height: number } | null>(null)
   if (state.kind === 'streaming' && (size?.width !== state.format.width || size?.height !== state.format.height)) {
     setSize({ width: state.format.width, height: state.format.height })
+  }
+  sizeRef.current = size
+  const liveFormat = state.kind === 'streaming' ? state.format : null
+  const liveFormatRef = useRef(liveFormat)
+  liveFormatRef.current = liveFormat
+  /** The canvas shows the current stream's picture (not the one from before a rotation) */
+  const pictureCurrent = (canvas: HTMLCanvasElement): boolean => {
+    const format = liveFormatRef.current
+    return format !== null && pictureMatches(canvas, format)
   }
   const view = worktree.id
     ? simColumnView(state, keep)
@@ -145,6 +178,14 @@ function SimColumnBody({ worktree }: WorktreeSlotProps): React.JSX.Element {
   const inputEnabled = view.inputEnabled
   const inputEnabledRef = useRef(inputEnabled)
   inputEnabledRef.current = inputEnabled
+  // Not live: keys are left alone, and whatever was down is released
+  useEffect(() => handlers.setEnabled(inputEnabled), [handlers, inputEnabled])
+  // A hidden canvas gives the keyboard back
+  const canvasHidden = view.canvas === 'hidden'
+  useEffect(() => {
+    const canvas = canvasRef.current
+    if (canvasHidden && canvas && document.activeElement === canvas) canvas.blur()
+  }, [canvasHidden])
 
   const [focused, setFocused] = useState(false)
   // The orientation last asked for (the server doesn't say which way the device faces)
@@ -157,6 +198,8 @@ function SimColumnBody({ worktree }: WorktreeSlotProps): React.JSX.Element {
     const onWheel = (e: WheelEvent): void => {
       if (!inputEnabledRef.current) return
       e.preventDefault()
+      // A pinch (ctrlKey on a trackpad) is not a swipe; nor is a scroll over a picture from before a rotation
+      if (e.ctrlKey || !pictureCurrent(canvasEl)) return
       const { p, css } = pictureAt(canvasEl, e.clientX, e.clientY, false)
       handlers.wheel(p, wheelPixels(e.deltaX, e.deltaMode, css.width), wheelPixels(e.deltaY, e.deltaMode, css.height), css)
     }
@@ -168,6 +211,7 @@ function SimColumnBody({ worktree }: WorktreeSlotProps): React.JSX.Element {
     if (!inputEnabled || e.button !== 0 || !e.isPrimary) return
     const canvas = e.currentTarget
     canvas.focus({ preventScroll: true })
+    if (!pictureCurrent(canvas)) return
     // A down outside the picture (the letterbox) is not a touch
     if (!handlers.pointerDown(pictureAt(canvas, e.clientX, e.clientY, false).p)) return
     e.preventDefault()
@@ -177,7 +221,10 @@ function SimColumnBody({ worktree }: WorktreeSlotProps): React.JSX.Element {
   const onPointerMove = (e: React.PointerEvent<HTMLCanvasElement>): void => {
     if (e.pointerId !== activePointer.current || !handlers.pointerActive()) return
     const { p } = pictureAt(e.currentTarget, e.clientX, e.clientY, true)
-    if (p) handlers.pointerMove(p)
+    if (!p) return
+    // The primary button came up where the canvas didn't see it: that was the up
+    handlers.pointerMove(p, e.buttons)
+    if (!handlers.pointerActive()) activePointer.current = null
   }
   const onPointerUp = (e: React.PointerEvent<HTMLCanvasElement>): void => {
     if (e.pointerId !== activePointer.current) return
@@ -202,7 +249,7 @@ function SimColumnBody({ worktree }: WorktreeSlotProps): React.JSX.Element {
   }
   const onPaste = (e: React.ClipboardEvent<HTMLCanvasElement>): void => {
     e.preventDefault()
-    if (inputEnabled) handlers.paste(e.clipboardData.getData('text/plain'))
+    handlers.paste(e.clipboardData.getData('text/plain'))
   }
   const onBlur = (): void => {
     setFocused(false)
@@ -210,7 +257,7 @@ function SimColumnBody({ worktree }: WorktreeSlotProps): React.JSX.Element {
   }
   const pressButton = (name: SimButton): void => controller?.input({ t: 'button', name })
   const rotate = (shift: boolean): void => {
-    const to = rotateNext(orientation, shift)
+    const to = rotateNext(currentOrientation(orientation, liveFormat), shift)
     setOrientation(to)
     controller?.input({ t: 'rotate', to })
   }
@@ -260,8 +307,6 @@ function SimColumnBody({ worktree }: WorktreeSlotProps): React.JSX.Element {
             tabIndex={0}
             className={`sim-canvas${view.canvas === 'dim' ? ' dim' : ''}${inputEnabled ? ' live' : ''}`}
             hidden={view.canvas === 'hidden'}
-            width={size.width}
-            height={size.height}
             onPointerDown={onPointerDown}
             onPointerMove={onPointerMove}
             onPointerUp={onPointerUp}
@@ -272,7 +317,7 @@ function SimColumnBody({ worktree }: WorktreeSlotProps): React.JSX.Element {
             onPaste={onPaste}
             onFocus={() => setFocused(true)}
             onBlur={onBlur}
-            onContextMenu={(e) => e.preventDefault()}
+            onContextMenu={(e) => { if (inputEnabled) e.preventDefault() }}
           />
         )}
         {(view.message || view.spinner) && (
@@ -304,6 +349,8 @@ function SimMenu({ disabled, onPress }: { disabled: boolean; onPress: (name: Sim
   const toggleRef = useRef<HTMLButtonElement | null>(null)
   const menuRef = useRef<HTMLDivElement | null>(null)
   const isOpen = open && !disabled
+  // Disabled (the stream went away) closes it, so it doesn't pop back open later
+  useEffect(() => { if (disabled) setOpen(false) }, [disabled])
 
   useEffect(() => {
     if (!isOpen) return

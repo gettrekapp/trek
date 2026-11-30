@@ -240,7 +240,46 @@ test('clear with lift sends one up where the finger was, then drops the state', 
   queue.clear('U1', { lift: true })
   queue.viewerGone('U1', 1) // the finger is already lifted: no second up
   await s.drain()
-  queue.clear('U1', { lift: true }) // no finger now: nothing
+  queue.clear('U1', { lift: true }) // no finger or keys now: nothing
   await s.drain()
-  assert.deepEqual(s.events(), [down(0.1, 0.1), up(0.4, 0.5)])
+  // viewer 2's key was down (as queued): released too
+  assert.deepEqual(s.events(), [down(0.1, 0.1), up(0.4, 0.5), key(4, 'up')])
+})
+
+test('viewerGone releases the keys that viewer holds down, not the others\'', async () => {
+  const s = fakeSend(); const queue = createInputQueue({ send: s.send, log: fakeLog() })
+  queue.push('U1', 1, key(0xe1)) // in flight
+  queue.push('U1', 1, key(4))
+  queue.push('U1', 1, key(4, 'up'))
+  queue.push('U1', 1, key(5))
+  queue.push('U1', 2, key(6))
+  queue.viewerGone('U1', 1)
+  queue.viewerGone('U1', 1) // already released: nothing more
+  await s.drain()
+  assert.deepEqual(s.events(), [key(0xe1), key(4), key(4, 'up'), key(5), key(6), key(0xe1, 'up'), key(5, 'up')])
+})
+
+test('clear without lift forgets the keys; with lift releases every viewer\'s keys', async () => {
+  const s = fakeSend(); const queue = createInputQueue({ send: s.send, log: fakeLog() })
+  queue.push('U1', 1, key(4))
+  await s.drain()
+  queue.clear('U1')
+  queue.viewerGone('U1', 1)
+  await s.drain()
+  assert.deepEqual(s.events(), [key(4)])
+  queue.push('U1', 1, key(7))
+  queue.push('U1', 2, key(8))
+  await s.drain()
+  queue.clear('U1', { lift: true })
+  await s.drain()
+  assert.deepEqual(s.events().slice(3), [key(7, 'up'), key(8, 'up')])
+})
+
+test('a key up is never refused at the cap', async () => {
+  const s = fakeSend(); const queue = createInputQueue({ send: s.send, log: fakeLog() })
+  queue.push('U1', 1, key(4)) // in flight
+  for (let i = 0; i < MAX_QUEUED; i++) queue.push('U1', 2, key(5))
+  queue.push('U1', 1, key(4, 'up'))
+  await s.drain()
+  assert.deepEqual(s.events().at(-1), key(4, 'up'))
 })

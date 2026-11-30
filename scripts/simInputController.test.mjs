@@ -1,12 +1,12 @@
 // scripts/simInputController.test.mjs — the Simulator column's event → input message logic (S2 input): pointer
-// down/move/up with moves coalesced per animation frame, the wheel swipe, keys (repeat, Escape, paste shortcut, blur),
-// paste, and rotateNext.
+// down/move/up with moves coalesced per animation frame, the wheel swipe, keys (repeat, Escape, modifiers, the shortcut
+// combo rule per platform, IME, blur), paste, not-live, rotateNext, currentOrientation and pictureMatches.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { createInputHandlers, rotateNext } from '../plugins/sim/client/inputController.ts'
+import { createInputHandlers, currentOrientation, pictureMatches, rotateNext } from '../plugins/sim/client/inputController.ts'
 import { MAX_TEXT } from '../plugins/sim/shared/input.ts'
 
-function setup() {
+function setup({ mac = true, enabled = true } = {}) {
   const sent = []
   let nextId = 1
   const frames = new Map()
@@ -16,8 +16,10 @@ function setup() {
     raf: (fn) => { const id = nextId++; frames.set(id, fn); return id },
     cancelRaf: (id) => { frames.delete(id) },
     setTimeout: (fn) => { const id = nextId++; timers.set(id, fn); return id },
-    clearTimeout: (id) => { timers.delete(id) }
+    clearTimeout: (id) => { timers.delete(id) },
+    mac
   })
+  h.setEnabled(enabled)
   const flushFrame = () => { const fs = [...frames.values()]; frames.clear(); for (const f of fs) f() }
   const fireTimers = () => { const ts = [...timers.values()]; timers.clear(); for (const f of ts) f() }
   return { h, sent, frames, timers, flushFrame, fireTimers }
@@ -95,40 +97,121 @@ test('wheel: down at the point, moves by the deltas, up after idle; a real point
   assert.deepEqual(t.sent.at(-1), touch('move', 0.5, 0.4))
 })
 
-test('keys: down/up with HID usages; auto-repeat and unknown keys ignored (not handled)', () => {
+const k = (code, extra = {}) => ({ code, repeat: false, metaKey: false, ctrlKey: false, altKey: false, shiftKey: false, ...extra })
+
+test('keys: down/up with HID usages; auto-repeat swallowed; unknown keys and ups without a down ignored', () => {
   const t = setup()
-  assert.equal(t.h.keyDown({ code: 'KeyA', repeat: false }), 'handled')
-  assert.equal(t.h.keyDown({ code: 'KeyA', repeat: true }), 'handled', 'a repeat is swallowed, not sent')
-  assert.equal(t.h.keyUp({ code: 'KeyA' }), 'handled')
+  assert.equal(t.h.keyDown(k('KeyA')), 'handled')
+  assert.equal(t.h.keyDown(k('KeyA', { repeat: true })), 'handled', 'a repeat is swallowed, not sent')
+  assert.equal(t.h.keyUp(k('KeyA')), 'handled')
   assert.deepEqual(t.sent, [key('down', 0x04), key('up', 0x04)])
-  assert.equal(t.h.keyDown({ code: 'NumpadMultiply', repeat: false }), 'ignored')
-  assert.equal(t.h.keyUp({ code: 'NumpadMultiply' }), 'ignored')
-  assert.equal(t.h.keyUp({ code: 'KeyB' }), 'ignored', 'an up without a down is not sent')
-  assert.equal(t.sent.length, 2)
+  assert.equal(t.h.keyDown(k('NumpadMultiply')), 'ignored')
+  assert.equal(t.h.keyUp(k('NumpadMultiply')), 'ignored')
+  assert.equal(t.h.keyUp(k('KeyB')), 'ignored', 'an up without a down is not sent')
+  assert.equal(t.h.keyDown(k('KeyB', { repeat: true })), 'ignored', 'a repeat of a key never taken')
+  assert.equal(t.h.keyDown(k('Tab')), 'handled', 'Tab goes to the simulator')
+  assert.deepEqual(t.sent.at(-1), key('down', 0x2b))
 })
 
-test('keys: Escape is not sent (the column blurs); Cmd/Ctrl+V is left for paste', () => {
+test('keys: Escape is not sent (the column blurs), live or not', () => {
   const t = setup()
-  assert.equal(t.h.keyDown({ code: 'Escape', repeat: false }), 'escape')
-  assert.equal(t.h.keyUp({ code: 'Escape' }), 'ignored')
-  assert.equal(t.h.keyDown({ code: 'KeyV', repeat: false, metaKey: true }), 'ignored')
-  assert.equal(t.h.keyDown({ code: 'KeyV', repeat: false, ctrlKey: true }), 'ignored')
-  assert.equal(t.h.keyUp({ code: 'KeyV' }), 'ignored')
+  assert.equal(t.h.keyDown(k('Escape')), 'escape')
+  assert.equal(t.h.keyUp(k('Escape')), 'ignored')
+  const off = setup({ enabled: false })
+  assert.equal(off.h.keyDown(k('Escape')), 'escape')
+  assert.deepEqual([...t.sent, ...off.sent], [])
+})
+
+test('keys: an IME composing (isComposing / keyCode 229) is left alone', () => {
+  const t = setup()
+  assert.equal(t.h.keyDown(k('KeyA', { isComposing: true })), 'ignored')
+  assert.equal(t.h.keyDown(k('KeyA', { keyCode: 229 })), 'ignored')
   assert.deepEqual(t.sent, [])
 })
 
-test('blur releases the keys still down, once', () => {
+test('modifiers alone are not sent; Shift goes down right before the key and up when released', () => {
   const t = setup()
-  t.h.keyDown({ code: 'ShiftLeft', repeat: false })
-  t.h.keyDown({ code: 'KeyQ', repeat: false })
+  assert.equal(t.h.keyDown(k('ShiftLeft', { shiftKey: true })), 'handled')
+  assert.deepEqual(t.sent, [], 'not sent on its own')
+  t.h.keyDown(k('KeyQ', { shiftKey: true }))
+  assert.deepEqual(t.sent, [key('down', 0xe1), key('down', 0x14)])
+  t.h.keyDown(k('KeyW', { shiftKey: true }))
+  assert.deepEqual(t.sent.at(-1), key('down', 0x1a), 'Shift is already down: not again')
+  t.h.keyUp(k('KeyQ', { shiftKey: true }))
+  t.h.keyUp(k('KeyW', { shiftKey: true }))
+  assert.equal(t.h.keyUp(k('ShiftLeft')), 'handled')
+  assert.deepEqual(t.sent.slice(3), [key('up', 0x14), key('up', 0x1a), key('up', 0xe1)])
+  // Shift tapped alone: nothing at all
+  const u = setup()
+  u.h.keyDown(k('ShiftRight', { shiftKey: true }))
+  u.h.keyUp(k('ShiftRight'))
+  assert.deepEqual(u.sent, [])
+})
+
+test('modifiers: the right-hand key is sent as itself; a flag without its keydown uses the left one', () => {
+  const t = setup()
+  t.h.keyDown(k('AltRight', { altKey: true }))
+  t.h.keyDown(k('KeyE', { altKey: true }))
+  assert.deepEqual(t.sent, [key('down', 0xe6), key('down', 0x08)])
+  const u = setup()
+  u.h.keyDown(k('KeyE', { shiftKey: true })) // Shift went down before the canvas had focus
+  assert.deepEqual(u.sent, [key('down', 0xe1), key('down', 0x08)])
+  // released outside the window: the next key brings the device's Shift up first
+  u.h.keyUp(k('KeyE'))
+  u.h.keyDown(k('KeyF'))
+  assert.deepEqual(u.sent.slice(2), [key('up', 0x08), key('up', 0xe1), key('down', 0x09)])
+})
+
+test('macOS: Cmd+A/C/X/Z are one Cmd combo on the device; other Cmd combos (and Cmd+V) are left to Trek', () => {
+  const t = setup({ mac: true })
+  assert.equal(t.h.keyDown(k('MetaLeft', { metaKey: true })), 'ignored', "Cmd's own down is left alone")
+  assert.equal(t.h.keyDown(k('KeyC', { metaKey: true })), 'handled')
+  assert.deepEqual(t.sent, [key('down', 0xe3), key('down', 0x06), key('up', 0x06), key('up', 0xe3)])
+  assert.equal(t.h.keyDown(k('KeyC', { metaKey: true, repeat: true })), 'handled', 'its repeat is swallowed')
+  assert.equal(t.h.keyUp(k('KeyC', { metaKey: true })), 'handled', 'its up is ours, nothing sent')
+  for (const code of ['KeyW', 'KeyT', 'KeyN', 'KeyO', 'KeyJ', 'KeyQ', 'Comma', 'KeyV', 'Digit1']) {
+    assert.equal(t.h.keyDown(k(code, { metaKey: true })), 'ignored', code)
+    assert.equal(t.h.keyUp(k(code, { metaKey: true })), 'ignored', code)
+  }
+  t.h.keyUp(k('MetaLeft'))
+  assert.equal(t.sent.length, 4, 'Cmd never held on the device')
+  // Cmd+Shift+Z: Shift goes down first and stays until released
+  const u = setup({ mac: true })
+  u.h.keyDown(k('ShiftLeft', { shiftKey: true, metaKey: true }))
+  u.h.keyDown(k('KeyZ', { shiftKey: true, metaKey: true }))
+  assert.deepEqual(u.sent, [key('down', 0xe1), key('down', 0xe3), key('down', 0x1d), key('up', 0x1d), key('up', 0xe3)])
+  // Control on macOS is an ordinary modifier: sent with the key
+  const v = setup({ mac: true })
+  v.h.keyDown(k('ControlLeft', { ctrlKey: true }))
+  assert.equal(v.h.keyDown(k('KeyW', { ctrlKey: true })), 'handled')
+  assert.deepEqual(v.sent, [key('down', 0xe0), key('down', 0x1a)])
+})
+
+test('Windows/Linux: Control is the shortcut modifier (combo sends Cmd); Control+W is left to Trek', () => {
+  const t = setup({ mac: false })
+  assert.equal(t.h.keyDown(k('ControlLeft', { ctrlKey: true })), 'ignored')
+  assert.equal(t.h.keyDown(k('KeyA', { ctrlKey: true })), 'handled')
+  assert.deepEqual(t.sent, [key('down', 0xe3), key('down', 0x04), key('up', 0x04), key('up', 0xe3)])
+  assert.equal(t.h.keyDown(k('KeyW', { ctrlKey: true })), 'ignored')
+  assert.equal(t.h.keyDown(k('KeyV', { ctrlKey: true })), 'ignored')
+  assert.equal(t.sent.length, 4)
+  // Meta (the Windows key) is not the shortcut there: a plain key goes through
+  assert.equal(t.h.keyDown(k('KeyW', { metaKey: true })), 'handled')
+})
+
+test('blur releases everything down on the device, once', () => {
+  const t = setup()
+  t.h.keyDown(k('ShiftLeft', { shiftKey: true }))
+  t.h.keyDown(k('KeyQ', { shiftKey: true }))
   t.h.blur()
   assert.deepEqual(t.sent.slice(2), [key('up', 0xe1), key('up', 0x14)])
   t.h.blur()
   assert.equal(t.sent.length, 4)
-  assert.equal(t.h.keyUp({ code: 'KeyQ' }), 'ignored')
+  assert.equal(t.h.keyUp(k('KeyQ')), 'ignored')
+  assert.equal(t.h.keyUp(k('ShiftLeft')), 'ignored')
 })
 
-test('paste: text truncated to MAX_TEXT; empty skipped', () => {
+test('paste: text truncated to MAX_TEXT; empty skipped; modifiers down on the device go up first', () => {
   const t = setup()
   assert.equal(t.h.paste(''), false)
   assert.equal(t.h.paste('hi'), true)
@@ -136,11 +219,47 @@ test('paste: text truncated to MAX_TEXT; empty skipped', () => {
   assert.deepEqual(t.sent[0], { t: 'text', text: 'hi' })
   assert.equal(t.sent[1].text.length, MAX_TEXT)
   assert.equal(t.sent.length, 2)
+  const u = setup()
+  u.h.keyDown(k('KeyA', { shiftKey: true }))
+  u.h.paste('yo')
+  assert.deepEqual(u.sent.slice(2), [key('up', 0xe1), { t: 'text', text: 'yo' }])
+  // still held here: the next key brings it down again
+  u.h.keyUp(k('KeyA', { shiftKey: true }))
+  u.h.keyDown(k('KeyB', { shiftKey: true }))
+  assert.deepEqual(u.sent.slice(5), [key('down', 0xe1), key('down', 0x05)])
+})
+
+test('not live: keys, paste, pointer and wheel are ignored; going not-live releases keys and the finger', () => {
+  const off = setup({ enabled: false })
+  assert.equal(off.h.keyDown(k('KeyA')), 'ignored')
+  assert.equal(off.h.keyDown(k('ShiftLeft', { shiftKey: true })), 'ignored')
+  assert.equal(off.h.paste('x'), false)
+  assert.equal(off.h.pointerDown({ x: 0.5, y: 0.5 }), false)
+  off.h.wheel({ x: 0.5, y: 0.5 }, 0, 10, { width: 100, height: 100 })
+  assert.deepEqual(off.sent, [])
+  const t = setup()
+  t.h.keyDown(k('KeyA'))
+  t.h.pointerDown({ x: 0.1, y: 0.1 })
+  t.h.setEnabled(false)
+  assert.deepEqual(t.sent.slice(2), [touch('up', 0.1, 0.1), key('up', 0x04)])
+  assert.equal(t.h.pointerActive(), false)
+  t.h.setEnabled(false)
+  assert.equal(t.sent.length, 4)
+})
+
+test('pointer move without the primary button down → up there', () => {
+  const t = setup()
+  t.h.pointerDown({ x: 0.1, y: 0.1 })
+  t.h.pointerMove({ x: 0.2, y: 0.2 }, 1)
+  t.h.pointerMove({ x: 0.3, y: 0.3 }, 0)
+  assert.deepEqual(t.sent.slice(1), [touch('up', 0.3, 0.3)])
+  assert.equal(t.frames.size, 0)
+  assert.equal(t.h.pointerActive(), false)
 })
 
 test('dispose: lifts the finger, the wheel swipe and the keys; cancels the frame', () => {
   const t = setup()
-  t.h.keyDown({ code: 'KeyA', repeat: false })
+  t.h.keyDown(k('KeyA'))
   t.h.pointerDown({ x: 0.1, y: 0.1 })
   t.h.pointerMove({ x: 0.2, y: 0.2 })
   t.h.dispose()
@@ -161,4 +280,21 @@ test('rotateNext: portrait ↔ landscapeLeft; Shift goes to landscapeRight (and 
   assert.equal(rotateNext('portrait', true), 'landscapeRight')
   assert.equal(rotateNext('landscapeLeft', true), 'landscapeRight')
   assert.equal(rotateNext('landscapeRight', true), 'portrait')
+})
+
+test('currentOrientation: the stored one unless the picture is the other shape', () => {
+  assert.equal(currentOrientation('portrait', { width: 590, height: 1278 }), 'portrait')
+  assert.equal(currentOrientation('landscapeRight', { width: 1278, height: 590 }), 'landscapeRight')
+  assert.equal(currentOrientation('portrait', { width: 1278, height: 590 }), 'landscapeLeft')
+  assert.equal(currentOrientation('landscapeLeft', { width: 590, height: 1278 }), 'portrait')
+  assert.equal(currentOrientation('portraitUpsideDown', { width: 590, height: 1278 }), 'portraitUpsideDown')
+  assert.equal(currentOrientation('landscapeLeft', null), 'landscapeLeft')
+})
+
+test('pictureMatches: same size (a little slack); the other shape or a different size does not', () => {
+  assert.equal(pictureMatches({ width: 590, height: 1278 }, { width: 590, height: 1278 }), true)
+  assert.equal(pictureMatches({ width: 590, height: 1280 }, { width: 590, height: 1278 }), true)
+  assert.equal(pictureMatches({ width: 590, height: 1278 }, { width: 1278, height: 590 }), false)
+  assert.equal(pictureMatches({ width: 300, height: 150 }, { width: 590, height: 1278 }), false)
+  assert.equal(pictureMatches({ width: 800, height: 1278 }, { width: 590, height: 1278 }), false)
 })

@@ -2,6 +2,13 @@
 // from the pointer (moves coalesced to one per animation frame, the latest wins), the wheel as a synthetic swipe, keys
 // as HID usages while the canvas has focus, and paste as text. SimColumn.tsx maps DOM events to frame fractions and
 // calls in; `send` goes to the controller, which drops anything while the stream isn't live.
+//
+// Keys, while the canvas has focus and the stream is live: every mapped key goes to the simulator — Tab and the arrows
+// too (focus stays on the canvas) — except Escape, which leaves (the column blurs the canvas). Modifiers are not sent
+// on their own: Shift, Alt (and Control on macOS) go down on the device right before the next key that needs them, and
+// up when released. The platform's shortcut modifier (Cmd on macOS, Control elsewhere) is never held on the device:
+// with it, only A, C, X and Z go to the simulator, each as one Cmd combo (Cmd down, key down, key up, Cmd up); every
+// other combo is left to Trek (Cmd+W, Cmd+T, …) and Cmd+V to the paste event.
 import { truncateText, type SimInput, type SimOrientation } from '../shared/input.ts'
 import { usageFor } from './keymap.ts'
 import { createWheelSwipe } from './pointer.ts'
@@ -14,22 +21,38 @@ export interface InputHandlerDeps {
   cancelRaf(id: unknown): void
   setTimeout(fn: () => void, ms: number): unknown
   clearTimeout(id: unknown): void
+  /** macOS: Cmd is the shortcut modifier (Control otherwise) */
+  mac: boolean
 }
 
 /** The KeyboardEvent fields read here */
-export interface KeyLike { code: string; repeat?: boolean; metaKey?: boolean; ctrlKey?: boolean }
+export interface KeyLike {
+  code: string
+  repeat?: boolean
+  metaKey?: boolean
+  ctrlKey?: boolean
+  altKey?: boolean
+  shiftKey?: boolean
+  isComposing?: boolean
+  keyCode?: number
+}
 
 /**
- * 'handled': sent (or a swallowed auto-repeat) — preventDefault. 'escape': not sent — the column blurs the canvas.
- * 'ignored': not a key the simulator gets (or the paste shortcut) — leave the event alone.
+ * 'handled': sent (or swallowed) — preventDefault. 'escape': not sent — the column blurs the canvas.
+ * 'ignored': not for the simulator (not live, an IME, a Trek shortcut, Cmd+V) — leave the event alone.
  */
 export type KeyResult = 'handled' | 'escape' | 'ignored'
 
 export interface InputHandlers {
+  /** Live (streaming with a frame) or not; going not-live releases everything */
+  setEnabled(enabled: boolean): void
   /** A primary-button down at a frame fraction (null: outside the picture, ignored). True when a touch began. */
   pointerDown(p: Point | null): boolean
-  /** While a touch is down: the clamped fraction; sent on the next animation frame */
-  pointerMove(p: Point): void
+  /**
+   * While a touch is down: the clamped fraction; sent on the next animation frame. `buttons` (PointerEvent.buttons):
+   * without the primary button the touch ends here (an up the canvas never saw).
+   */
+  pointerMove(p: Point, buttons?: number): void
   /** Up, cancel or lost capture: at `p`, or the last point without one. No-op without a touch. */
   pointerUp(p?: Point): void
   pointerActive(): boolean
@@ -40,7 +63,7 @@ export interface InputHandlers {
   wheel(p: Point | null, deltaX: number, deltaY: number, frameCss: { width: number; height: number }): void
   keyDown(e: KeyLike): KeyResult
   keyUp(e: KeyLike): KeyResult
-  /** The canvas lost focus: key-ups for the keys still down */
+  /** The canvas lost focus: key-ups for everything down on the device */
   blur(): void
   /** True when something was sent */
   paste(text: string): boolean
@@ -48,13 +71,34 @@ export interface InputHandlers {
   dispose(): void
 }
 
+const CMD = 0xe3
+const COMBO_KEYS = new Set(['KeyA', 'KeyC', 'KeyX', 'KeyZ'])
+const isModifier = (usage: number): boolean => usage >= 0xe0 && usage <= 0xe7
+type ModFlag = 'shiftKey' | 'altKey' | 'ctrlKey' | 'metaKey'
+/** Each modifier's flag and its usages, left first */
+const MODIFIERS: Array<{ flag: ModFlag; usages: [number, number] }> = [
+  { flag: 'ctrlKey', usages: [0xe0, 0xe4] },
+  { flag: 'shiftKey', usages: [0xe1, 0xe5] },
+  { flag: 'altKey', usages: [0xe2, 0xe6] },
+  { flag: 'metaKey', usages: [0xe3, 0xe7] }
+]
+
 export function createInputHandlers(deps: InputHandlerDeps): InputHandlers {
   const swipe = createWheelSwipe({ send: deps.send, setTimeout: deps.setTimeout, clearTimeout: deps.clearTimeout })
+  const shortcutFlag: ModFlag = deps.mac ? 'metaKey' : 'ctrlKey'
+  /** Modifiers that go to the device with the next key: Shift, Alt, and Control on macOS */
+  const shortcutUsages: number[] = MODIFIERS.find((m) => m.flag === shortcutFlag)!.usages
+  const sentModifiers = MODIFIERS.filter((m) => m.flag === 'shiftKey' || m.flag === 'altKey' || (deps.mac && m.flag === 'ctrlKey'))
+  let enabled = false
   let finger: Point | null = null
   let pendingMove: Point | null = null
   let frame: unknown = null
-  /** usage → down; insertion order is the release order */
-  const keysDown = new Set<number>()
+  /** Usages down on the device; insertion order is the release order */
+  const deviceDown = new Set<number>()
+  /** Modifier usages held here (not necessarily sent) */
+  const held = new Set<number>()
+  /** Non-modifier keys whose down was taken (sent, or sent as a combo): their repeats and ups are ours */
+  const taken = new Set<number>()
 
   const cancelFrame = (): void => {
     if (frame !== null) deps.cancelRaf(frame)
@@ -76,54 +120,110 @@ export function createInputHandlers(deps: InputHandlerDeps): InputHandlers {
     finger = null
     deps.send({ t: 'touch', phase: 'up', x: at.x, y: at.y })
   }
+  const keyDownOnDevice = (usage: number): void => {
+    deviceDown.add(usage)
+    deps.send({ t: 'key', dir: 'down', usage })
+  }
+  const keyUpOnDevice = (usage: number): void => {
+    if (!deviceDown.delete(usage)) return
+    deps.send({ t: 'key', dir: 'up', usage })
+  }
   const releaseKeys = (): void => {
-    const keys = [...keysDown]
-    keysDown.clear()
+    const keys = [...deviceDown]
+    deviceDown.clear()
+    held.clear()
+    taken.clear()
     for (const usage of keys) deps.send({ t: 'key', dir: 'up', usage })
   }
+  /** Before a key goes down: the device's Shift/Alt(/Control) match the event's flags */
+  const syncModifiers = (e: KeyLike): void => {
+    for (const { flag, usages } of sentModifiers) {
+      if (e[flag]) {
+        const mine = usages.filter((u) => held.has(u))
+        if (mine.length === 0) { held.add(usages[0]); mine.push(usages[0]) }
+        for (const u of mine) if (!deviceDown.has(u)) keyDownOnDevice(u)
+      } else {
+        // Released where we didn't see it (outside the window)
+        for (const u of usages) { held.delete(u); keyUpOnDevice(u) }
+      }
+    }
+  }
+  const releaseModifiersOnDevice = (): void => {
+    for (const u of [...deviceDown]) if (isModifier(u)) keyUpOnDevice(u)
+  }
 
-  return {
+  const handlers: InputHandlers = {
+    setEnabled(next) {
+      if (enabled === next) return
+      enabled = next
+      if (!next) handlers.dispose()
+    },
     pointerDown(p) {
-      if (!p || finger) return false
+      if (!enabled || !p || finger) return false
       swipe.end()
       finger = p
       deps.send({ t: 'touch', phase: 'down', x: p.x, y: p.y })
       return true
     },
-    pointerMove(p) {
+    pointerMove(p, buttons) {
       if (!finger) return
+      if (buttons !== undefined && (buttons & 1) === 0) { lift(p); return }
       pendingMove = p
       if (frame === null) frame = deps.raf(flushMove)
     },
     pointerUp: lift,
     pointerActive: () => finger !== null,
     wheel(p, deltaX, deltaY, frameCss) {
-      if (finger || (!p && !swipe.active())) return
+      if (!enabled || finger || (!p && !swipe.active())) return
       swipe.wheel(p ?? { x: 0, y: 0 }, deltaX, deltaY, frameCss)
     },
     keyDown(e) {
+      // An IME is composing: the keys are its own
+      if (e.isComposing || e.keyCode === 229) return 'ignored'
       if (e.code === 'Escape') return 'escape'
-      // Cmd/Ctrl+V stays a paste (the paste event sends the text)
-      if (e.code === 'KeyV' && (e.metaKey || e.ctrlKey)) return 'ignored'
+      if (!enabled) return 'ignored'
       const usage = usageFor(e.code)
       if (usage === null) return 'ignored'
-      // iOS repeats a held key itself
-      if (e.repeat || keysDown.has(usage)) return 'handled'
-      keysDown.add(usage)
-      deps.send({ t: 'key', dir: 'down', usage })
+      if (isModifier(usage)) {
+        // Held here; sent with the next key that needs it. The shortcut modifier's own down is left alone (Trek's menus).
+        held.add(usage)
+        return shortcutUsages.includes(usage) ? 'ignored' : 'handled'
+      }
+      if (e.repeat || taken.has(usage)) return taken.has(usage) ? 'handled' : 'ignored'
+      if (e[shortcutFlag]) {
+        if (!COMBO_KEYS.has(e.code)) return 'ignored'
+        taken.add(usage)
+        syncModifiers(e)
+        deps.send({ t: 'key', dir: 'down', usage: CMD })
+        deps.send({ t: 'key', dir: 'down', usage })
+        deps.send({ t: 'key', dir: 'up', usage })
+        deps.send({ t: 'key', dir: 'up', usage: CMD })
+        return 'handled'
+      }
+      taken.add(usage)
+      syncModifiers(e)
+      keyDownOnDevice(usage)
       return 'handled'
     },
     keyUp(e) {
       const usage = usageFor(e.code)
-      if (usage === null || !keysDown.has(usage)) return 'ignored'
-      keysDown.delete(usage)
-      deps.send({ t: 'key', dir: 'up', usage })
+      if (usage === null) return 'ignored'
+      if (isModifier(usage)) {
+        const was = held.delete(usage) || deviceDown.has(usage)
+        keyUpOnDevice(usage)
+        return was ? 'handled' : 'ignored'
+      }
+      if (!taken.delete(usage)) return 'ignored'
+      keyUpOnDevice(usage)
       return 'handled'
     },
     blur: releaseKeys,
     paste(text) {
+      if (!enabled) return false
       const t = truncateText(text)
       if (!t) return false
+      // Typed text must not arrive with Shift or Alt held on the device
+      releaseModifiersOnDevice()
       deps.send({ t: 'text', text: t })
       return true
     },
@@ -133,10 +233,34 @@ export function createInputHandlers(deps: InputHandlerDeps): InputHandlers {
       releaseKeys()
     }
   }
+  return handlers
 }
 
 /** The Rotate button: portrait ↔ landscapeLeft; with Shift, to landscapeRight (and from there back to portrait) */
 export function rotateNext(current: SimOrientation, shift: boolean): SimOrientation {
   if (shift) return current === 'landscapeRight' ? 'portrait' : 'landscapeRight'
   return current === 'portrait' || current === 'portraitUpsideDown' ? 'landscapeLeft' : 'portrait'
+}
+
+/**
+ * The orientation the device is in: the one last asked for, unless the picture's shape says otherwise (a rotation
+ * that failed, or one made elsewhere) — then portrait or landscapeLeft by the shape.
+ */
+export function currentOrientation(stored: SimOrientation, format: { width: number; height: number } | null): SimOrientation {
+  if (!format || format.width === format.height) return stored
+  const landscape = format.width > format.height
+  const storedLandscape = stored === 'landscapeLeft' || stored === 'landscapeRight'
+  if (landscape === storedLandscape) return stored
+  return landscape ? 'landscapeLeft' : 'portrait'
+}
+
+/**
+ * The canvas shows the current stream's picture: after a rotation the canvas keeps the old picture (and size) until
+ * the first frame at the new size draws, and a touch on it would land in the wrong place. A few pixels of slack for
+ * a decoder that crops differently from the format.
+ */
+export function pictureMatches(canvas: { width: number; height: number }, format: { width: number; height: number }): boolean {
+  const SLACK = 16
+  if ((canvas.width > canvas.height) !== (format.width > format.height) && canvas.width !== canvas.height && format.width !== format.height) return false
+  return Math.abs(canvas.width - format.width) <= SLACK && Math.abs(canvas.height - format.height) <= SLACK
 }
