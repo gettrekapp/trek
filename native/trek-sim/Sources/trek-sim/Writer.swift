@@ -43,6 +43,12 @@ final class FrameWriter: @unchecked Sendable {
     return true
   }
 
+  /// Video frames queued but not yet written (what the encoder's back-pressure check reads).
+  var queuedVideoCount: Int {
+    lock.lock(); defer { lock.unlock() }
+    return queuedVideo
+  }
+
   /// Waits for every queued frame to be written.
   func flush() { queue.sync {} }
 }
