@@ -103,6 +103,22 @@ test('a crash restarts it with back-off; too many crashes gives up with the last
   assert.equal((await h.ready()).ok, false)
 })
 
+test('onExit fires on every crash, gaveUp on the last; not on stop', async (t) => {
+  const { h } = helperFor(t, { FAKE_SIM_CRASH_AFTER_MS: '30' })
+  const exits = []
+  h.onExit((e) => exits.push(e.gaveUp))
+  void h.ready()
+  assert.ok(await until(() => exits.includes(true)))
+  assert.deepEqual(exits, [false, false, true])
+  const { h: other } = helperFor(t)
+  const otherExits = []
+  other.onExit((e) => otherExits.push(e))
+  await other.ready()
+  other.stop()
+  await new Promise((r) => setTimeout(r, 100))
+  assert.deepEqual(otherExits, [])
+})
+
 test('stop resolves waiting ready() and rejects pending requests', async (t) => {
   const { h } = helperFor(t)
   await h.ready()

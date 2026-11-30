@@ -1,6 +1,7 @@
 // /sim/stream (iOS Simulator S1a): one trek-sim stream per device, fanned out to its viewers. Each viewer starts at
 // a keyframe; a viewer more than HIGH_WATER behind drops frames until the next keyframe (asking for one once it has
-// drained below LOW_WATER).
+// drained below LOW_WATER). The format message goes out again only when the codec changes; a size change (rotation)
+// isn't followed yet (S2). trek-sim says no streamEnded when it crashes, so its exit ends every stream.
 import type { PluginStreamContext, PluginStreamSocket, ServerPluginHost } from '../../../src/shared/plugins/server.ts'
 import { encodeStreamChunk } from '../shared/frames.ts'
 import type { Helper } from './helper.ts'
@@ -21,7 +22,17 @@ interface Viewer {
   wantsKeyRequest: boolean
   sentFormat: boolean
 }
-interface DeviceStream { udid: string; streamId: number; width: number; height: number; codec?: string; viewers: Set<Viewer>; starting: Promise<void> }
+interface DeviceStream {
+  udid: string
+  streamId: number
+  width: number
+  height: number
+  codec?: string
+  viewers: Set<Viewer>
+  /** streamStart's request; `started` once it answered */
+  starting: Promise<void>
+  started: boolean
+}
 
 /** `text` cut to at most MAX_REASON_BYTES of UTF-8, at a character boundary */
 export function closeReason(text: string): string {
@@ -51,7 +62,7 @@ export function codecFromKeyFrame(au: Uint8Array): string | undefined {
 
 export function createStreams(
   host: Pick<ServerPluginHost, 'log' | 'isEnabled'>,
-  helper: Pick<Helper, 'request' | 'onVideo' | 'onEvent'>,
+  helper: Pick<Helper, 'request' | 'onVideo' | 'onEvent' | 'onExit'>,
   devices: Pick<Devices, 'forWorktree'>
 ) {
   const byUdid = new Map<string, DeviceStream>()
@@ -70,11 +81,21 @@ export function createStreams(
     viewer.socket.send(JSON.stringify({ type: 'format', codec: stream.codec, width: stream.width, height: stream.height, udid: stream.udid }))
   }
   const askKeyFrame = (stream: DeviceStream): void => {
+    // Before streamStart answers there's no stream to ask (and its first frame is a keyframe anyway).
+    if (!stream.started) return
     void helper.request('keyFrame', { streamId: stream.streamId }).catch((err) => host.log.warn(`sim: keyFrame: ${messageOf(err)}`))
   }
   const stop = (stream: DeviceStream): void => {
     forget(stream)
-    void helper.request('streamStop', { streamId: stream.streamId }).catch((err) => host.log.warn(`sim: streamStop: ${messageOf(err)}`))
+    // Disposed: the helper is stopped next, and its streams with it.
+    if (disposed) return
+    const send = (): void => {
+      if (disposed) return
+      void helper.request('streamStop', { streamId: stream.streamId }).catch((err) => host.log.warn(`sim: streamStop: ${messageOf(err)}`))
+    }
+    // trek-sim runs each request on its own, so a streamStop sent now could overtake the streamStart.
+    if (stream.started) send()
+    else stream.starting.then(send, () => {})
   }
 
   helper.onVideo((frame) => {
@@ -118,6 +139,11 @@ export function createStreams(
     if (!stream) return
     forget(stream)
     for (const v of [...stream.viewers]) v.socket.close(4004, 'stream ended')
+  })
+  helper.onExit(({ gaveUp }) => {
+    const all = [...byId.values()]
+    for (const s of all) forget(s)
+    for (const s of all) for (const v of [...s.viewers]) v.socket.close(gaveUp ? 4005 : 4004, gaveUp ? 'trek-sim stopped' : 'trek-sim restarted')
   })
 
   const accept = (socket: PluginStreamSocket, ctx: PluginStreamContext): void => {
@@ -168,9 +194,11 @@ export function createStreams(
           width: 0,
           height: 0,
           viewers: new Set(),
+          started: false,
           starting: helper.request('streamStart', { udid: device.udid, streamId, scale: SCALE, fps: FPS }).then((r: { width: number; height: number }) => {
             created.width = r.width
             created.height = r.height
+            created.started = true
           })
         }
         byUdid.set(created.udid, created)

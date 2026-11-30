@@ -5,12 +5,14 @@ import assert from 'node:assert/strict'
 import { createStreams } from '../plugins/sim/server/streams.ts'
 
 function fakeHelper() {
-  const video = new Set(); const events = new Set(); const requests = []
+  const video = new Set(); const events = new Set(); const exits = new Set(); const requests = []
   return {
     requests,
     request: async (op, params) => { requests.push({ op, ...params }); return op === 'streamStart' ? { width: 604, height: 1312 } : {} },
     onVideo: (l) => { video.add(l); return () => video.delete(l) },
     onEvent: (l) => { events.add(l); return () => events.delete(l) },
+    onExit: (l) => { exits.add(l); return () => exits.delete(l) },
+    emitExit: (e) => { for (const l of exits) l(e) },
     emitVideo: (f) => { for (const l of video) l(f) },
     emitEvent: (e) => { for (const l of events) l(e) }
   }
@@ -190,15 +192,84 @@ test('a viewer that leaves while its device is looked up starts nothing', async 
   assert.equal(helper.requests.length, 0)
 })
 
-test('closeAll closes every viewer with 1001 and stops each helper stream once', async () => {
+test('closeAll closes every viewer with 1001 and asks the (about to stop) helper for nothing', async () => {
   const helper = fakeHelper(); const streams = createStreams(host(), helper, devicesFor())
   const a = fakeSocket(); const b = fakeSocket()
   streams.accept(a, q('projectId=p&worktreeId=w')); streams.accept(b, q('projectId=p&worktreeId=w')); await tick()
   streams.closeAll(); await tick()
   assert.equal(a.closed.code, 1001)
   assert.equal(b.closed.code, 1001)
-  assert.equal(helper.requests.filter((r) => r.op === 'streamStop').length, 1)
+  assert.equal(helper.requests.filter((r) => r.op === 'streamStop').length, 0)
   const late = fakeSocket()
   streams.accept(late, q('projectId=p&worktreeId=w')); await tick()
   assert.equal(late.closed.code, 1001)
+})
+
+/** A helper whose streamStart answers only when the test says so (the request is recorded when it is sent) */
+function deferredStartHelper() {
+  const helper = fakeHelper()
+  const inner = helper.request
+  const answers = []
+  helper.request = (op, params) => {
+    if (op !== 'streamStart') return inner(op, params)
+    helper.requests.push({ op, ...params })
+    return new Promise((resolve, reject) => answers.push({ answer: () => resolve({ width: 604, height: 1312 }), fail: (err) => reject(err) }))
+  }
+  return { helper, answers }
+}
+
+test('the last viewer leaving before streamStart answers: streamStop waits for the start', async () => {
+  const { helper, answers } = deferredStartHelper()
+  const streams = createStreams(host(), helper, devicesFor())
+  const s = fakeSocket()
+  streams.accept(s, q('projectId=p&worktreeId=w')); await tick()
+  assert.equal(answers.length, 1)
+  s.close(1000); await tick()
+  assert.ok(!helper.requests.some((r) => r.op === 'streamStop'), 'not before the start answered')
+  answers[0].answer(); await tick(); await tick()
+  const ops = helper.requests.map((r) => r.op)
+  assert.deepEqual(ops, ['streamStart', 'streamStop'])
+})
+
+test('a stream whose start fails after its viewers left sends no streamStop', async () => {
+  const { helper, answers } = deferredStartHelper()
+  const streams = createStreams(host(), helper, devicesFor())
+  const s = fakeSocket()
+  streams.accept(s, q('projectId=p&worktreeId=w')); await tick()
+  s.close(1000)
+  answers[0].fail(Object.assign(new Error('no'), { code: 'FAILED' })); await tick(); await tick()
+  assert.deepEqual(helper.requests.map((r) => r.op), ['streamStart'])
+})
+
+test('a viewer joining before streamStart answers asks for no keyframe', async () => {
+  const { helper, answers } = deferredStartHelper()
+  const streams = createStreams(host(), helper, devicesFor())
+  const a = fakeSocket(); const b = fakeSocket()
+  streams.accept(a, q('projectId=p&worktreeId=w')); await tick()
+  streams.accept(b, q('projectId=p&worktreeId=w')); await tick()
+  answers[0].answer(); await tick()
+  assert.deepEqual(helper.requests.map((r) => r.op), ['streamStart'])
+  helper.emitVideo({ streamId: 1, key: true, timestampMicros: 1n, au: KEY })
+  assert.equal(a.sent.length, 2)
+  assert.equal(b.sent.length, 2)
+})
+
+test('a helper exit closes every viewer (4004 restarted, 4005 gave up); a new viewer gets a fresh streamStart', async () => {
+  const helper = fakeHelper(); const streams = createStreams(host(), helper, devicesFor())
+  const a = fakeSocket()
+  streams.accept(a, q('projectId=p&worktreeId=w')); await tick()
+  const first = helper.requests.find((r) => r.op === 'streamStart').streamId
+  helper.emitExit({ gaveUp: false })
+  assert.deepEqual(a.closed, { code: 4004, reason: 'trek-sim restarted' })
+  assert.ok(!helper.requests.some((r) => r.op === 'streamStop'), 'the dead stream is not stopped')
+  // the old stream's frames are ignored
+  helper.emitVideo({ streamId: first, key: true, timestampMicros: 1n, au: KEY })
+  const b = fakeSocket()
+  streams.accept(b, q('projectId=p&worktreeId=w')); await tick()
+  const starts = helper.requests.filter((r) => r.op === 'streamStart')
+  assert.equal(starts.length, 2)
+  assert.notEqual(starts[1].streamId, first)
+  assert.ok(!helper.requests.some((r) => r.op === 'keyFrame'))
+  helper.emitExit({ gaveUp: true })
+  assert.deepEqual(b.closed, { code: 4005, reason: 'trek-sim stopped' })
 })

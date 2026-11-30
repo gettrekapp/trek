@@ -8,6 +8,8 @@ export interface HelperStatus { ok: boolean; problem?: string; helperVersion?: s
 export interface VideoFrame { streamId: number; key: boolean; timestampMicros: bigint; au: Uint8Array }
 export interface HelperEvent { event: string; [key: string]: unknown }
 export type HelperError = Error & { code: string }
+/** A running trek-sim exited (not by stop()). `gaveUp`: it won't be restarted (too many crashes, or its hello said it can't run). */
+export interface HelperExit { gaveUp: boolean }
 
 export interface HelperOptions {
   command: string
@@ -44,6 +46,7 @@ export function createHelper(options: HelperOptions) {
   const eventListeners = new Set<(e: HelperEvent) => void>()
   const videoListeners = new Set<(f: VideoFrame) => void>()
   const restartListeners = new Set<(n: number) => void>()
+  const exitListeners = new Set<(e: HelperExit) => void>()
   let readyWaiters: Array<(s: HelperStatus) => void> = []
 
   const settleReady = (s: HelperStatus): void => {
@@ -160,10 +163,15 @@ export function createHelper(options: HelperOptions) {
         gaveUp = `trek-sim stopped after ${limit.count} crashes${lastStderr ? `: ${lastStderr}` : ''}`
         options.log.warn(gaveUp)
         settleReady({ ok: false, problem: gaveUp })
+        notify(exitListeners, { gaveUp: true }, 'exit')
         return
       }
-      if (!wasReady && status && !status.ok) return // hello said it can't run: don't loop
+      if (!wasReady && status && !status.ok) {
+        notify(exitListeners, { gaveUp: true }, 'exit')
+        return // hello said it can't run: don't loop
+      }
       status = undefined
+      notify(exitListeners, { gaveUp: false }, 'exit')
       const delay = backoff[Math.min(crashes.length - 1, backoff.length - 1)] ?? 1000
       options.log.warn(`trek-sim exited (${signal ?? code}); restarting in ${delay} ms`)
       restartTimer = setTimeout(() => {
@@ -206,6 +214,8 @@ export function createHelper(options: HelperOptions) {
     onEvent(l: (e: HelperEvent) => void) { eventListeners.add(l); return () => eventListeners.delete(l) },
     onVideo(l: (f: VideoFrame) => void) { videoListeners.add(l); return () => videoListeners.delete(l) },
     onRestart(l: (n: number) => void) { restartListeners.add(l); return () => restartListeners.delete(l) },
+    /** Every exit of a running trek-sim that stop() didn't cause; its streams are gone (it says no streamEnded) */
+    onExit(l: (e: HelperExit) => void) { exitListeners.add(l); return () => exitListeners.delete(l) },
     stop(): void {
       stopped = true
       if (restartTimer) clearTimeout(restartTimer)
