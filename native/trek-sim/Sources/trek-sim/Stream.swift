@@ -9,15 +9,31 @@ import FBVideoCore
 final class StreamConsumer: DataConsumer, @unchecked Sendable {
   let streamId: UInt32
   private let start = DispatchTime.now().uptimeNanoseconds
+  private let lock = NSLock()
+  private weak var stream: SimulatorVideoStream?
+
   init(streamId: UInt32) { self.streamId = streamId }
 
+  /// Set once idb has created the stream, so a dropped frame can ask it for a keyframe.
+  func attach(_ stream: SimulatorVideoStream) {
+    lock.lock(); self.stream = stream; lock.unlock()
+  }
+
   /// idb's encoder checks this before encoding each frame and skips the frame (owing a keyframe if one was due)
-  /// when more than 2 are unwritten, so a slow stdout drops frames instead of growing a queue or blocking.
+  /// when more than 2 are unwritten, so a slow stdout drops frames instead of growing a queue or blocking. The
+  /// count is shared by every stream, because they all share one stdout.
   var consumption: DataConsumption { .queued(unprocessed: FrameWriter.shared.queuedVideoCount) }
 
   func consumeData(_ data: Data) {
     let micros = (DispatchTime.now().uptimeNanoseconds - start) / 1000
-    FrameWriter.shared.video(encodeVideoPayload(streamId: streamId, key: containsIDR(data), timestampMicros: micros, au: data))
+    let sent = FrameWriter.shared.video(
+      encodeVideoPayload(streamId: streamId, key: containsIDR(data), timestampMicros: micros, au: data))
+    if !sent {
+      // An encoded frame was dropped after the fact (the writer's cap), so later P-frames reference a frame the
+      // client never got: ask for a keyframe to resync.
+      lock.lock(); let stream = self.stream; lock.unlock()
+      stream?.requestKeyFrame()
+    }
   }
 
   func consumeEndOfFile() {}
@@ -40,8 +56,17 @@ func containsIDR(_ au: Data) -> Bool {
   }
 }
 
-/// H.264 streams by stream id. A stream that stops on its own (the framebuffer went away) sends `streamEnded`;
-/// one stopped by `streamStop` doesn't; one stopped by `shutdown` (`stopAll(udid:)`) does.
+/// The server's streamStart timeout is 15 s; give up a little earlier so the reply says why.
+let streamStartTimeout: Duration = .seconds(12)
+
+private enum StartOutcome: Sendable {
+  case started(any VideoStreamOperation)
+  case failed(any Error)
+  case timedOut
+}
+
+/// H.264 streams by stream id. `streamStop` ends a stream quietly; `stopAll(udid:)` (shutdown, or the device
+/// leaving `booted` by any route) sends `streamEnded` for each.
 actor StreamHub {
   private struct Running {
     let udid: String
@@ -55,15 +80,46 @@ actor StreamHub {
     let config = VideoStreamConfiguration(
       format: .compressedVideo(withCodec: .h264, transport: .annexB),
       framesPerSecond: fps, rateControl: .quality(0.2), scaleFactor: scale, keyFrameRate: 2)
-    let op = try await sim.videoStream.create(configuration: config, to: StreamConsumer(streamId: streamId))
+    let consumer = StreamConsumer(streamId: streamId)
+    let op = try await createWithDeadline(sim: sim, config: config, consumer: consumer)
     if running[streamId] != nil {
       // Another start for the same id won the race while this one awaited.
       try? await op.stopStreaming()
       throw TrekSimError.badState("stream \(streamId) is already running")
     }
+    if let stream = op as? SimulatorVideoStream { consumer.attach(stream) }
     running[streamId] = Running(udid: sim.udid, operation: op)
     watchEnd(streamId: streamId, operation: op)
     return outputSize(widthPixels: Int(screen.widthPixels), heightPixels: Int(screen.heightPixels), scale: scale)
+  }
+
+  /// `videoStream.create` waits for the first surface with no deadline. Race it against `streamStartTimeout`;
+  /// on timeout the create is cancelled (idb fails the pending start with CancellationError). A create that still
+  /// finishes after losing the race is stopped, so no stream leaks.
+  private nonisolated func createWithDeadline(
+    sim: Simulator, config: VideoStreamConfiguration, consumer: StreamConsumer
+  ) async throws -> any VideoStreamOperation {
+    let outcome = await withTaskGroup(of: StartOutcome.self) { group -> StartOutcome in
+      group.addTask {
+        do { return .started(try await sim.videoStream.create(configuration: config, to: consumer)) }
+        catch { return .failed(error) }
+      }
+      group.addTask {
+        try? await Task.sleep(for: streamStartTimeout)
+        return .timedOut
+      }
+      let first = await group.next() ?? .timedOut
+      group.cancelAll()
+      for await late in group {
+        if case let .started(op) = late, case .timedOut = first { try? await op.stopStreaming() }
+      }
+      return first
+    }
+    switch outcome {
+    case let .started(op): return op
+    case let .failed(error): throw error
+    case .timedOut: throw TrekSimError.failed("no screen after \(streamStartTimeout.components.seconds) s")
+    }
   }
 
   func stop(streamId: UInt32) async {
@@ -73,6 +129,7 @@ actor StreamHub {
 
   func stopAll(udid: String) async {
     for (id, r) in running where r.udid == udid {
+      guard running[id] != nil else { continue } // a concurrent stopAll got it first
       await stop(streamId: id)
       sendEvent("streamEnded", ["streamId": Int(id)])
     }
@@ -95,6 +152,9 @@ actor StreamHub {
     sendEvent("streamEnded", fields)
   }
 
+  /// A backstop: today idb's `awaitCompletion` returns only after `stopStreaming` (and never throws), so streams
+  /// end through `stop`/`stopAll`, which remove the id first and make `ended` a no-op. Kept for a future idb whose
+  /// stream can end on its own, and the error branch for one whose completion can fail.
   private nonisolated func watchEnd(streamId: UInt32, operation: any VideoStreamOperation) {
     Task {
       do {

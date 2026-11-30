@@ -28,8 +28,11 @@ final class DeviceHub: @unchecked Sendable {
 
   /// Device state events come from idb's set delegate: `SimulatorSet` registers a CoreSimulator notifier for every
   /// device state change and calls `targetUpdated` on the main queue. The set holds the delegate weakly, so the hub
-  /// keeps it. Each state is sent once per change (the delegate can repeat).
-  func startStateEvents() {
+  /// keeps it. Each state is sent once per change (the delegate can repeat). A device leaving `booted` (shut down
+  /// inside or outside Trek) ends its streams: idb's stream never ends on its own, it would keep encoding the
+  /// last surface.
+  func startStateEvents(streams: StreamHub) {
+    stateEvents.streams = streams
     stateEvents.seed(control.set.allSimulators)
     control.set.delegate = stateEvents
   }
@@ -38,6 +41,7 @@ final class DeviceHub: @unchecked Sendable {
 private final class StateEvents: TargetSetDelegate, @unchecked Sendable {
   private let lock = NSLock()
   private var last: [String: String] = [:]
+  var streams: StreamHub?
 
   func seed(_ sims: [Simulator]) {
     lock.lock(); defer { lock.unlock() }
@@ -48,15 +52,25 @@ private final class StateEvents: TargetSetDelegate, @unchecked Sendable {
     guard let sim = target as? Simulator else { return }
     let state = stateName(sim.state)
     lock.lock()
-    let changed = last[sim.udid] != state
+    let previous = last[sim.udid]
     last[sim.udid] = state
     lock.unlock()
-    if changed { sendEvent("deviceState", ["udid": sim.udid, "state": state]) }
+    guard previous != state else { return }
+    sendEvent("deviceState", ["udid": sim.udid, "state": state])
+    if state != "booted", let streams {
+      let udid = sim.udid
+      // Idempotent with shutdown's own stopAll: stop removes a stream's id before anything else.
+      Task { await streams.stopAll(udid: udid) }
+    }
   }
 
   func targetAdded(_ targetInfo: any TargetInfo, in targetSet: any TargetSet) { report(targetInfo) }
   func targetRemoved(_ targetInfo: any TargetInfo, in targetSet: any TargetSet) {
     lock.lock(); last[targetInfo.udid] = nil; lock.unlock()
+    if let streams {
+      let udid = targetInfo.udid
+      Task { await streams.stopAll(udid: udid) }
+    }
   }
   func targetUpdated(_ targetInfo: any TargetInfo, in targetSet: any TargetSet) { report(targetInfo) }
 }

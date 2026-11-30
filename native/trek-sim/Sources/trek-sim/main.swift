@@ -35,7 +35,7 @@ import FBControlCore
       return
     }
     let streams = StreamHub()
-    hub.startStateEvents()
+    hub.startStateEvents(streams: streams)
     var decoder = FrameDecoder()
     for await chunk in stdinChunks() {
       let incoming: [Incoming]
