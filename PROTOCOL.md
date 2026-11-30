@@ -53,7 +53,11 @@ plugin serves (the `sim` plugin's `/sim/stream`) goes to that plugin; everything
 URL that cannot be parsed, goes to the main socket. A stream socket takes the same `hello` (token,
 `Authorization` header, web cookie; no pairing codes, and the Local server's token is refused on
 the phone listener) and heartbeat, then the plugin sends text and binary frames as its README says,
-with no events and no requests. `4003` is a refused `hello`; the other codes are the plugin's.
+with no events and no requests. Close codes, from the server: `4001` no `hello` in 5 s or a first frame
+that is not one, `4002` unsupported `protocolVersion`, `1002` invalid JSON or `hello`, `1003` a binary
+frame from the client, `4003` bad token (after 500 ms) or one revoked (or a web sign-out), `1011` the
+plugin's stream failed to start or asked for an invalid close code, `1001` the server shutting down or
+phone access turned off; any other code is the plugin's (`sim`: `4004`, `4005`).
 A binary frame from a client is refused on both kinds of socket.
 
 ## Requests

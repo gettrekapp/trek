@@ -16,7 +16,11 @@ const candidatesHere = (): string[] =>
         resolve(dirname(fileURLToPath(metaUrl)), '../../../bin/trek-sim'),
         resolve(dirname(fileURLToPath(metaUrl)), '../../../native/trek-sim/.build/release/trek-sim') // dev
       ]
-    : [resolve(__dirname, 'bin/trek-sim'), resolve(__dirname, '../bin/trek-sim')] // packaged (S1b settles where)
+    : [
+        resolve(__dirname, 'bin/trek-sim'), // packaged (S1b settles where)
+        resolve(__dirname, '../bin/trek-sim'),
+        resolve(__dirname, '../../native/trek-sim/.build/release/trek-sim') // dev: the app runs out/server/trek-server.cjs
+      ]
 
 /** `candidates` is for tests. A TREK_SIM_PATH that isn't absolute fails closed: '' is no command, so spawn refuses it. */
 export function resolveHelperCommand(host: Pick<ServerPluginHost, 'testCommand'>, candidates: readonly string[] = candidatesHere()): string {

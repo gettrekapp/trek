@@ -49,7 +49,8 @@ const result = await build({
   },
   // The test build's line also gives it a build id no release build has (the id is a hash of this text).
   banner: { js: testUpdate ? '#!/usr/bin/env node\n// A test build of trek-server (TREK_SERVER_TEST_UPDATE): not for release.' : '#!/usr/bin/env node' },
-  // sessions/nativePty.ts reads import.meta.url only where `require` is missing (never in this bundle).
+  // sessions/nativePty.ts reads import.meta.url only where `require` is missing (never in this bundle), and
+  // plugins/sim/server/helperPath.ts only checks that it is a string (it is not here: it falls back to __dirname).
   logOverride: { 'empty-import-meta': 'silent' },
   write: false,
   logLevel: 'info'
