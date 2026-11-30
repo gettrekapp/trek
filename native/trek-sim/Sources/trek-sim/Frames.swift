@@ -14,13 +14,23 @@ struct Request: @unchecked Sendable {
   let fields: [String: Any]
 }
 
+/// One decoded JSON frame from the server.
+enum Incoming {
+  case request(Request)
+  /// An integer id but no string op: answered with FAILED.
+  case invalid(id: Int, message: String)
+  /// No integer id, so nothing can be answered: logged and dropped.
+  case unanswerable(String)
+}
+
 struct FrameDecoder {
   private var buffer = Data()
 
-  /// Returns whole requests; throws on a malformed frame or request (trek-sim then exits 2).
-  mutating func push(_ chunk: Data) throws -> [Request] {
+  /// Returns whole frames; throws only on a framing error (length, kind, bad JSON, not an object), after which
+  /// trek-sim exits 2.
+  mutating func push(_ chunk: Data) throws -> [Incoming] {
     buffer.append(chunk)
-    var out: [Request] = []
+    var out: [Incoming] = []
     while buffer.count >= 4 {
       let start = buffer.startIndex
       let length = Int(buffer[start..<(start + 4)].reduce(UInt32(0)) { ($0 << 8) | UInt32($1) })
@@ -33,10 +43,15 @@ struct FrameDecoder {
       let parsed: Any
       do { parsed = try JSONSerialization.jsonObject(with: payload) } catch { throw TrekSimError.protocolError("bad JSON") }
       guard let obj = parsed as? [String: Any] else { throw TrekSimError.protocolError("a JSON frame that is not an object") }
-      guard let id = obj["id"] as? Int, let op = obj["op"] as? String else {
-        throw TrekSimError.protocolError("a request without an integer id and a string op")
+      if let id = obj["id"] as? Int {
+        if let op = obj["op"] as? String {
+          out.append(.request(Request(id: id, op: op, fields: obj)))
+        } else {
+          out.append(.invalid(id: id, message: "op must be a string"))
+        }
+      } else {
+        out.append(.unanswerable("a request without an integer id"))
       }
-      out.append(Request(id: id, op: op, fields: obj))
     }
     return out
   }

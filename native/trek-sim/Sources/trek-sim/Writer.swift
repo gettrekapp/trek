@@ -7,21 +7,29 @@ final class FrameWriter: @unchecked Sendable {
   private let queue = DispatchQueue(label: "trek-sim.stdout")
   private let lock = NSLock()
   private var queuedVideo = 0
-  private var fd: Int32 = STDOUT_FILENO
+  private let fd: Int32
   let maxQueuedVideo = 8
 
-  /// Keeps the real stdout for frames only and points fd 1 at stderr, so a stray print or NSLog-to-stdout from
-  /// idb or CoreSimulator can never corrupt the frame stream. Call once, first thing.
-  func takeStdout() {
-    let saved = dup(STDOUT_FILENO)
-    guard saved >= 0 else { return }
-    fd = saved
-    dup2(STDERR_FILENO, STDOUT_FILENO)
+  /// Keeps the real stdout (close-on-exec, so children never inherit it) for frames only and points fd 1 at
+  /// stderr, so a stray print or NSLog-to-stdout from idb or CoreSimulator can never corrupt the frame stream.
+  /// `main` touches `shared` first thing so this runs before anything else can write.
+  private init() {
+    let saved = fcntl(STDOUT_FILENO, F_DUPFD_CLOEXEC, 3)
+    if saved >= 0 {
+      fd = saved
+      dup2(STDERR_FILENO, STDOUT_FILENO)
+    } else {
+      fd = STDOUT_FILENO
+      logError("could not keep stdout apart (errno \(errno)); frames go to fd 1")
+    }
   }
 
   func json(_ object: [String: Any]) {
-    guard let data = try? JSONSerialization.data(withJSONObject: object) else {
+    guard JSONSerialization.isValidJSONObject(object), let data = try? JSONSerialization.data(withJSONObject: object) else {
       logError("could not encode \(object)")
+      if let id = object["id"] as? Int {
+        json(["id": id, "ok": false, "error": ["code": "FAILED", "message": "could not encode the reply"]])
+      }
       return
     }
     let frame = encodeFrame(kind: .json, payload: data)
@@ -60,8 +68,11 @@ private func writeAll(_ fd: Int32, _ data: Data) {
     while offset < raw.count {
       let n = write(fd, base.advanced(by: offset), raw.count - offset)
       if n < 0 {
-        if errno == EINTR { continue }
-        exit(0) // the server closed our stdout: we're done
+        let e = errno
+        if e == EINTR { continue }
+        // The server closed our stdout (EPIPE): we're done. Anything else is logged first.
+        if e != EPIPE { logError("frame write failed (errno \(e))") }
+        _exit(0)
       }
       offset += n
     }

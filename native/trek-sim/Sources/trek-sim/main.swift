@@ -6,7 +6,7 @@ import FBControlCore
 @main struct TrekSim {
   static func main() async {
     signal(SIGPIPE, SIG_IGN)
-    FrameWriter.shared.takeStdout()
+    _ = FrameWriter.shared // moves stdout aside before anything can write to it
     let logger = ControlCoreGlobalConfiguration.systemLogger(
       writingToStderr: true, debugLogging: ProcessInfo.processInfo.environment["TREK_SIM_DEBUG"] == "1")
     ControlCoreGlobalConfiguration.defaultLogger = logger
@@ -38,13 +38,22 @@ import FBControlCore
     hub.startStateEvents()
     var decoder = FrameDecoder()
     for await chunk in stdinChunks() {
-      let requests: [Request]
-      do { requests = try decoder.push(chunk) } catch {
+      let incoming: [Incoming]
+      do { incoming = try decoder.push(chunk) } catch {
         logError("\(error)")
         FrameWriter.shared.flush()
         exit(2)
       }
-      for request in requests { Task { await handle(request, hub: hub, streams: streams) } }
+      for item in incoming {
+        switch item {
+        case let .request(request):
+          Task { await handle(request, hub: hub, streams: streams) }
+        case let .invalid(id, message):
+          FrameWriter.shared.json(["id": id, "ok": false, "error": ["code": "FAILED", "message": message]])
+        case let .unanswerable(message):
+          logError("dropped \(message)")
+        }
+      }
     }
     await streams.stopEverything()
     FrameWriter.shared.flush()

@@ -1,4 +1,5 @@
 import Foundation
+import FBControlCore
 
 let helperVersion = "1.0.0"
 let minimumXcodeMajor = 27
@@ -13,22 +14,12 @@ struct HelloInfo {
   var coreSimulatorVersion: String?
 }
 
-/// The selected developer dir: DEVELOPER_DIR, then xcode-select's link, then `xcode-select --print-path`.
+/// The developer dir idb loads SimulatorKit and friends from: its own resolver (xcode_select_link, then
+/// `xcode-select -p`, symlinks resolved, Command Line Tools rejected; "" when there is no Xcode). DEVELOPER_DIR is
+/// deliberately not consulted, because idb doesn't.
 func developerDirectory() -> String? {
-  if let env = ProcessInfo.processInfo.environment["DEVELOPER_DIR"], !env.isEmpty { return env }
-  if let link = try? FileManager.default.destinationOfSymbolicLink(atPath: "/var/db/xcode_select_link") { return link }
-  let p = Process()
-  p.executableURL = URL(fileURLWithPath: "/usr/bin/xcode-select")
-  p.arguments = ["--print-path"]
-  let pipe = Pipe()
-  p.standardOutput = pipe
-  p.standardError = FileHandle.nullDevice
-  guard (try? p.run()) != nil else { return nil }
-  let data = pipe.fileHandleForReading.readDataToEndOfFile()
-  p.waitUntilExit()
-  guard p.terminationStatus == 0 else { return nil }
-  let path = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-  return path.isEmpty ? nil : path
+  let dir = XcodeConfiguration.developerDirectory
+  return dir.isEmpty ? nil : dir
 }
 
 func plistString(_ path: String, _ key: String) -> String? {
@@ -36,12 +27,11 @@ func plistString(_ path: String, _ key: String) -> String? {
 }
 
 func checkHost() -> HelloInfo {
-  let env = ProcessInfo.processInfo.environment
   guard let dev = developerDirectory(), !dev.contains("CommandLineTools") else {
     return HelloInfo(ok: false, problem: "Needs Xcode \(minimumXcodeMajor) or later (no Xcode is selected; run xcode-select -s /Applications/Xcode.app)")
   }
   // TREK_SIM_XCODE_INFO_PLIST is for tests only: it stands in for <Xcode.app>/Contents/Info.plist.
-  let xcodePlist = env["TREK_SIM_XCODE_INFO_PLIST"] ?? ((dev as NSString).deletingLastPathComponent + "/Info.plist")
+  let xcodePlist = ProcessInfo.processInfo.environment["TREK_SIM_XCODE_INFO_PLIST"] ?? ((dev as NSString).deletingLastPathComponent + "/Info.plist")
   let xcode = plistString(xcodePlist, "CFBundleShortVersionString")
   let coreSim = plistString(coreSimulatorInfoPlist, "CFBundleVersion")
   var info = HelloInfo(ok: true, xcodeVersion: xcode, xcodePath: dev, coreSimulatorVersion: coreSim)
