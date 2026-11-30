@@ -26,6 +26,7 @@ import type { ProjectState } from './projects/state'
 import type { ProjectStore } from './projects/store'
 import { publishServerState } from './serverState.ts'
 import { activeTokenHashes, listTokens, matchToken } from './tokens.ts'
+import { authenticateHello, type HelloAuthDeps } from './streamAuth.ts'
 import { PairingCodes, PairingLimiter, redeemForPhone } from './pairing.ts'
 import { TopicHub, type Subscriber } from './topicHub.ts'
 import { dispatchV2, isCoreMethod, responseRev } from './v2.ts'
@@ -320,6 +321,13 @@ export function startServer(
     : undefined
   if (web) webSignIns = new WebSocketSignIns(web.sessions, (ws) => closeRevoked(ws, 'signed out'))
   const signedOut = (key: string): void => webSignIns?.signedOut(key)
+  /** The hello's token check, shared by the main socket and plugin streams (streamAuth.ts) */
+  const authDeps: HelloAuthDeps = {
+    matchToken: (token) => matchToken(store.config, token),
+    webSessionLive: (key) => web?.sessions.has(key, Date.now()) === true,
+    tokenByHash: (hash) => listTokens(store.config).find((t) => t.hash === hash),
+    localTokenName: LOCAL_TOKEN_NAME
+  }
   // Phone pairing (6a). Failed redeems have their own limit, per address (nothing shared with the
   // web sign-in's). On the local server a phone reaches it only through the phone listener below.
   const pairing = new PairingCodes()
@@ -660,23 +668,18 @@ export function startServer(
           paired = { token: outcome.token, name: outcome.name }
           console.log(`[auth] paired a phone as token "${outcome.name}" from ${address}${outcome.pairedBy ? ` (code from token "${outcome.pairedBy}")` : ''}`)
         }
-        // An empty frame token falls back to the Authorization header, then to the web sign-in:
-        // its session must still be live and its token still listed.
-        const token = paired?.token || (frame.token as string | undefined) || headerToken
-        const entry = token
-          ? matchToken(store.config, token)
-          : webSession && web?.sessions.has(webSession.key, Date.now())
-            ? listTokens(store.config).find((t) => t.hash === webSession.tokenHash)
-            : undefined
-        // The app's own token never signs in through the phone listener: a local.json that leaked
-        // is of no use from the tailnet.
-        const localTokenOnPhoneListener = entry !== undefined && viaPhoneListener && entry.name === LOCAL_TOKEN_NAME
-        if (!entry || localTokenOnPhoneListener) {
-          console.warn(`[auth] rejected connection from ${req.socket.remoteAddress}${localTokenOnPhoneListener ? ' (the local token, on the phone listener)' : ''}`)
+        const auth = authenticateHello(
+          { pairedToken: paired?.token, frameToken: frame.token as string | undefined, headerToken, webSession, viaPhoneListener },
+          authDeps
+        )
+        if (!auth.ok) {
+          console.warn(`[auth] rejected connection from ${req.socket.remoteAddress}${auth.localTokenOnPhoneListener ? ' (the local token, on the phone listener)' : ''}`)
           rejected = true
           rejectTimer = setTimeout(() => ws.close(CLOSE_UNAUTHORIZED, 'unauthorized'), BAD_TOKEN_CLOSE_DELAY_MS)
           return
         }
+        const entry = auth.entry
+        const token = auth.token
         protocolVersion = frame.protocolVersion
         authed.set(ws, entry.hash)
         disconnectCaller = plugins?.connect(caller, (event, payload) => events.send(event, payload))
