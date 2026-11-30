@@ -22,19 +22,27 @@ function helperFor(t, env = {}, more = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'trek-simhelper-'))
   t.after(() => removeDir(dir))
   const logs = []
+  const spawns = []
+  // The helper's timers are unref'd (a real server has other handles); keep the test process alive while it waits.
+  const keep = setInterval(() => {}, 50)
+  t.after(() => clearInterval(keep))
   // POSIX won't run a non-executable .mjs directly (Task 1 finding): run the fake through Node.
   const h = createHelper({
     command: process.execPath,
     args: [FAKE],
     cwd: dir,
-    spawn: (cmd, args, opts) => spawnCommand(cmd, args, { ...opts, env: { ...opts.env, ...env } }),
+    spawn: async (cmd, args, opts) => {
+      const p = await spawnCommand(cmd, args, { ...opts, env: { ...opts.env, ...env } })
+      spawns.push(p)
+      return p
+    },
     log: { info: (m) => logs.push(m), warn: (m) => logs.push(m) },
     backoffMs: [10, 20, 40],
     crashLimit: { count: 3, windowMs: 2000 },
     ...more
   })
   t.after(() => h.stop())
-  return { h, logs }
+  return { h, logs, spawns }
 }
 
 test('hello ok → ready; list answers', async (t) => {
@@ -104,4 +112,83 @@ test('stop resolves waiting ready() and rejects pending requests', async (t) => 
   h.stop()
   await caught
   assert.equal((await h.ready()).ok, false)
+})
+
+test('concurrent first calls spawn exactly one helper', async (t) => {
+  const { h, spawns } = helperFor(t)
+  const [a, b, list] = await Promise.all([h.ready(), h.ready(), h.request('list', {})])
+  assert.equal(a.ok && b.ok, true)
+  assert.equal(list.devices[0].udid, 'U1')
+  assert.equal(spawns.length, 1)
+})
+
+test('after a crash, concurrent callers share one restart; a pending request fails and the next succeeds', async (t) => {
+  const { h, spawns } = helperFor(t, { FAKE_SIM_CRASH_AFTER_MS: '300' }, { crashLimit: { count: 10, windowMs: 5000 } })
+  await h.ready()
+  const pending = h.request('neverAnswered', {}, { timeoutMs: 10_000 })
+  await assert.rejects(pending, (err) => err.code === 'FAILED')
+  const [a, b, list] = await Promise.all([h.ready(), h.ready(), h.request('list', {})])
+  assert.equal(a.ok && b.ok, true)
+  assert.equal(list.devices[0].udid, 'U1')
+  assert.equal(spawns.length, 2)
+})
+
+test('no hello in time → the helper is killed and restarted', async (t) => {
+  const { h, spawns } = helperFor(t, {}, { command: process.execPath, args: ['-e', 'setInterval(()=>{},1000)'], helloTimeoutMs: 100 })
+  const restarts = []
+  h.onRestart((n) => restarts.push(n))
+  void h.ready()
+  assert.ok(await until(() => restarts.length >= 1))
+  assert.ok(spawns.length >= 2)
+})
+
+test('a protocol error kills the helper and it restarts', async (t) => {
+  const script = `
+const body = Buffer.from(JSON.stringify({ event: 'hello', ok: true }))
+const head = Buffer.alloc(5); head.writeUInt32BE(1 + body.length, 0); head[4] = 0x4a
+process.stdout.write(Buffer.concat([head, body]))
+setTimeout(() => process.stdout.write(Buffer.from([0xff, 0xff, 0xff, 0xff, 0x4a, 0])), 50)
+setInterval(() => {}, 1000)`
+  const { h, logs, spawns } = helperFor(t, {}, { args: ['-e', script], crashLimit: { count: 20, windowMs: 5000 } })
+  const restarts = []
+  h.onRestart((n) => restarts.push(n))
+  assert.equal((await h.ready()).ok, true)
+  assert.ok(await until(() => restarts.length >= 1))
+  assert.ok(logs.some((m) => /too large|restarting it/.test(m)))
+  assert.ok(spawns.length >= 2)
+})
+
+test('stop during back-off: no restart afterwards', async (t) => {
+  const { h, logs, spawns } = helperFor(t, { FAKE_SIM_CRASH_AFTER_MS: '30' }, { backoffMs: [200] })
+  void h.ready()
+  assert.ok(await until(() => logs.some((m) => /restarting in/.test(m))))
+  h.stop()
+  await new Promise((r) => setTimeout(r, 400))
+  assert.equal(spawns.length, 1)
+})
+
+test('stop during a pending spawn kills the program', async (t) => {
+  let release
+  const gate = new Promise((r) => { release = r })
+  const started = []
+  const { h } = helperFor(t, {}, {
+    spawn: async (cmd, args, opts) => {
+      const p = await spawnCommand(cmd, args, opts)
+      started.push(p)
+      await gate
+      return p
+    }
+  })
+  void h.ready()
+  assert.ok(await until(() => started.length === 1))
+  h.stop()
+  release()
+  await started[0].done
+  assert.equal(h.status().ok, false)
+})
+
+test('a request too large to encode fails with FAILED', async (t) => {
+  const { h } = helperFor(t)
+  await h.ready()
+  await assert.rejects(h.request('list', { pad: 'x'.repeat(17 * 1024 * 1024) }), (err) => err.code === 'FAILED')
 })
