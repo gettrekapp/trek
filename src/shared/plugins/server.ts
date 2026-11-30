@@ -98,6 +98,14 @@ export interface SpawnOptions {
    * terminal doesn't reach it. `signal` and kill() still end it. Default false.
    */
   outlive?: boolean
+  /**
+   * Only for a built-in plugin (iOS Simulator S1a: trek-sim's framed protocol). Its stdin is a pipe
+   * (SpawnedProgram.stdin) and its stdout comes as Buffers to `onStdout`, not as text to onOutput
+   * (stderr still goes to onOutput as text). Not with `detached`. Default false.
+   */
+  binaryStdio?: boolean
+  /** With binaryStdio: each chunk of its stdout, as bytes. A throw is logged once and the output keeps coming. */
+  onStdout?(chunk: Buffer): void
 }
 
 export interface SpawnedProgram {
@@ -106,6 +114,8 @@ export interface SpawnedProgram {
   done: Promise<{ code: number | null; signal: string | null }>
   /** POSIX: SIGTERM to its whole process group, SIGKILL 3 s later if it is still there. Windows: the program only. */
   kill(): void
+  /** With binaryStdio: its stdin. write() returns false when the pipe is full (wait for 'drain' isn't offered: keep writes small). */
+  stdin?: { write(data: Uint8Array): boolean; end(): void }
 }
 
 /** A pull request host's server half (plugins P3): what the core's watch, `pr.resolve` and the MCP tools ask it. */

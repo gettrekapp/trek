@@ -175,6 +175,10 @@ export interface SpawnCommandOptions {
   warn?: (message: string) => void
   /** No stdio, unref'd: it outlives the server */
   detached?: boolean
+  /** stdin is a pipe (SpawnedCommand.stdin) and stdout goes to onStdout as Buffers; stderr still goes to onOutput. Not with `detached`. */
+  binaryStdio?: boolean
+  /** With binaryStdio: each chunk of its stdout, as bytes. A throw is warned (once) and the output keeps coming. */
+  onStdout?: (chunk: Buffer) => void
   /** For tests: how the command is read (a Windows .mjs stub); the process group follows the real OS */
   platform?: NodeJS.Platform
 }
@@ -189,6 +193,8 @@ export interface SpawnedCommand {
    */
   stopped: Promise<void>
   kill(): void
+  /** With binaryStdio: its stdin */
+  stdin?: { write(data: Uint8Array): boolean; end(): void }
 }
 
 /** How often stopped looks for the killed group */
@@ -213,6 +219,8 @@ export function spawnCommand(command: string, args: readonly string[], options: 
   const problem = commandProblem(command, args, platform)
   if (problem) return Promise.reject(problem)
   if (options.detached && options.onOutput) return Promise.reject(new Error('a detached program has no output to follow: its stdout and stderr go nowhere'))
+  if (options.binaryStdio && options.detached) return Promise.reject(new Error('a detached program has no stdio: binaryStdio needs a pipe'))
+  if (options.onStdout && !options.binaryStdio) return Promise.reject(new Error('onStdout needs binaryStdio'))
   if (options.signal?.aborted) return Promise.reject(stopped(command))
   if (statSync(options.cwd, { throwIfNoEntry: false })?.isDirectory() !== true) return Promise.reject(new Error(`${options.cwd} does not exist`))
   const viaNode = throughNode(command, platform)
@@ -229,7 +237,7 @@ export function spawnCommand(command: string, args: readonly string[], options: 
           env: childEnv(options.env, viaNode),
           // POSIX: its own process group, so kill() reaches its grandchildren; only a detached one is unref'd.
           detached: options.detached === true || posix,
-          stdio: options.detached ? 'ignore' : ['ignore', 'pipe', 'pipe']
+          stdio: options.detached ? 'ignore' : [options.binaryStdio ? 'pipe' : 'ignore', 'pipe', 'pipe']
         })
       )
     } catch (err) {
@@ -318,10 +326,24 @@ export function spawnCommand(command: string, args: readonly string[], options: 
       }
       // Read even with no onOutput: an unread pipe would stall the child once it fills.
       for (const stream of ['stdout', 'stderr'] as const) {
-        child[stream]?.setEncoding('utf8')
-        child[stream]?.on('data', (chunk: string) => deliver(stream, chunk))
-        child[stream]?.on('error', () => {})
+        const pipe = child[stream]
+        if (stream === 'stdout' && options.binaryStdio) {
+          pipe?.on('data', (chunk: Buffer) => {
+            try {
+              options.onStdout?.(chunk)
+            } catch (err) {
+              if (warned) return
+              warned = true
+              ;(options.warn ?? console.warn)(`${command}'s output handler failed: ${err instanceof Error ? err.message : String(err)}`)
+            }
+          })
+        } else {
+          pipe?.setEncoding('utf8')
+          pipe?.on('data', (chunk: string) => deliver(stream, chunk))
+        }
+        pipe?.on('error', () => {})
       }
+      child.stdin?.on('error', () => {})
     }
     child.on('error', (err: NodeJS.ErrnoException) => {
       // Only before 'spawn' (it never started); a later one (a failed kill) is not the caller's to see.
@@ -340,7 +362,10 @@ export function spawnCommand(command: string, args: readonly string[], options: 
       }
       options.signal?.addEventListener('abort', kill, { once: true })
       void done.then(() => options.signal?.removeEventListener('abort', kill))
-      resolve({ pid: child.pid!, done, stopped: groupStopped, kill })
+      const stdin = options.binaryStdio && child.stdin
+        ? { write: (data: Uint8Array) => child.stdin!.write(data), end: () => child.stdin!.end() }
+        : undefined
+      resolve({ pid: child.pid!, done, stopped: groupStopped, kill, ...(stdin ? { stdin } : {}) })
     })
   })
 }

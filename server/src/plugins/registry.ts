@@ -336,17 +336,20 @@ export function createPluginRegistry(options: PluginRegistryOptions): PluginRegi
         // and the dispose doesn't wait for it.
         const outlives = detached || opts.outlive === true
         const signal = outlives ? opts.signal : opts.signal ? AbortSignal.any([opts.signal, abort.signal]) : abort.signal
-        const { pid, done, stopped, kill } = await spawnCommand(command, args, {
+        const { pid, done, stopped, kill, stdin } = await spawnCommand(command, args, {
           cwd,
           env: opts.env,
           signal,
           detached,
           onOutput: opts.onOutput,
+          // Built-in plugins only (the registry holds no others), as outlive
+          binaryStdio: opts.binaryStdio,
+          onStdout: opts.onStdout,
           warn: (message) => warn(`[plugin ${manifest.id}] ${message}`)
         })
         if (!outlives) track(stopped)
         // stopped is the host's own: the plugin gets what SpawnedProgram names.
-        return { pid, done, kill }
+        return { pid, done, kill, ...(stdin ? { stdin } : {}) }
       },
       testCommand: (envName, fallback) => commandFromEnv(envName, env[envName], fallback, warn),
       emit: (projectId, event, data) => (enabled(projectId, manifest.id) ? options.hub.emit(projectTopic(projectId), `${manifest.id}.${event}`, data) : 0),
