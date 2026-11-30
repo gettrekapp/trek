@@ -234,7 +234,7 @@ test('a refused connect reports one 1006 close', async () => {
   assert.deepEqual(events, [{ owner, socketId, type: 'close', code: 1006, reason: 'connection failed' }])
 })
 
-test('closeForServer closes that entry\'s streams; the page hears each close', async () => {
+test('closeForServer closes that entry\'s streams; the page hears each close at once, as 1012 (restart)', async () => {
   const { relay, events } = setup({ entries: { s1: 'ws://a:1', s2: 'ws://b:1' }, tokens: {} })
   const owner = {}
   await relay.open(owner, req())
@@ -242,8 +242,22 @@ test('closeForServer closes that entry\'s streams; the page hears each close', a
   relay.closeForServer('s1', 'server removed')
   assert.deepEqual(FakeSocket.all[0].closed, { code: 1000, reason: 'server removed' })
   assert.equal(FakeSocket.all[1].closed, null)
+  assert.deepEqual(events.map((e) => [e.type, e.code, e.reason]), [['close', 1012, 'server removed']])
+  // the socket's own close later is not a second one
   FakeSocket.all[0].emitClose(1000, 'server removed')
-  assert.deepEqual(events.map((e) => [e.type, e.code]), [['close', 1000]])
+  assert.equal(events.length, 1)
+})
+
+test('only the first text the renderer sends (the hello) gets the token', async () => {
+  const { relay } = setup()
+  const owner = {}
+  const { socketId } = await relay.open(owner, req())
+  const ws = FakeSocket.all[0]
+  ws.emitOpen()
+  relay.send(owner, socketId, '{"type":"hello","token":""}')
+  relay.send(owner, socketId, '{"type":"hello","token":""}')
+  relay.send(owner, socketId, '{"type":"input","token":""}')
+  assert.deepEqual(ws.sent.map((t) => JSON.parse(t).token), ['T', '', ''])
 })
 
 test('binary from the renderer is refused', async () => {

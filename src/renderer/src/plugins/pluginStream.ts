@@ -19,7 +19,7 @@ export interface StreamTransport {
 
 /** This server has no such stream: it answered the hello with `welcome`. */
 export const NO_STREAM_CODE = 4100
-/** The window's connection to the server is gone or not available (a refused open, a failed connect, no backend). */
+/** The window's connection to the server is gone or not available (a refused open, no backend, the plugin turned off). */
 export const UNAVAILABLE_CODE = 4101
 /** Consumed binary bytes are acked in steps of this (the relay's budget is 2 MiB). */
 export const ACK_BYTES = 256 * 1024
@@ -146,8 +146,8 @@ const asBytes = (data: unknown): Uint8Array | null =>
 
 /**
  * Opens `/<pluginId>/<name>?<query>` on the transport. A bad name or query throws here (a plugin's bug); every
- * other failure is a close: 4101 for a refused open or a socket that never opened, 4100 for a server without the
- * stream, else the server's code.
+ * other failure is a close: 4101 for a refused open, 1006 for a socket that never opened (a failed connect, worth
+ * retrying while the window's main connection is up), 4100 for a server without the stream, else the server's code.
  */
 export function openPluginStream(opts: OpenPluginStreamOptions): PluginStream {
   const { transport } = opts
@@ -225,11 +225,11 @@ export function openPluginStream(opts: OpenPluginStreamOptions): PluginStream {
         return
       }
       case 'close':
-        // A socket that never opened is a connection that failed: the window can't reach the server.
+        // A socket that never opened is a connect that failed (1006, as a dropped one): the plugin may retry it.
         finish(
           opened
             ? { code: typeof event.code === 'number' ? event.code : 1006, reason: typeof event.reason === 'string' ? event.reason : '' }
-            : { code: UNAVAILABLE_CODE, reason: typeof event.reason === 'string' && event.reason ? event.reason : 'connection failed' }
+            : { code: 1006, reason: typeof event.reason === 'string' && event.reason ? event.reason : 'connection failed' }
         )
         return
     }

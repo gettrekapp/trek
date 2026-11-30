@@ -1,5 +1,6 @@
 // scripts/pluginStream.test.mjs — a plugin's stream over the window's v2Stream transport (iOS Simulator S1b-1):
-// the hello once the socket opens, welcome → 4100, acks, one close, close() silences, refusals → 4101, the tracker,
+// the hello once the socket opens, welcome → 4100, acks, one close, close() silences, refusals → 4101, a socket that
+// never opened → 1006 (retryable), the tracker,
 // and host.openStream fixing the plugin id and closing its streams.
 import test from 'node:test'
 import assert from 'node:assert/strict'
@@ -59,11 +60,11 @@ test('opens the plugin path with the query and sends the hello only after open, 
   assert.equal(calls.length, 2, 'one hello')
 })
 
-test('a close heard before open() resolves is replayed as a failed connect: 4101', async () => {
+test('a close heard before open() resolves is replayed as a failed connect: 1006', async () => {
   const { transport } = fakeTransport({ events: [{ socketId: 's1', type: 'close', code: 1006, reason: 'connection failed' }] })
   const got = record(open(transport))
   await tick()
-  assert.deepEqual(got.close, [{ code: 4101, reason: 'connection failed' }])
+  assert.deepEqual(got.close, [{ code: 1006, reason: 'connection failed' }])
 })
 
 test("only open and close are held before open() resolves; other sockets' frames never arrive", async () => {
@@ -172,12 +173,17 @@ test('the server close fires onClose once with its code; nothing after it', asyn
   assert.equal(listeners.size, 0, 'unsubscribed from the transport')
 })
 
-test('a close before open is a failed connect: 4101', async () => {
+test('a close before open is a failed connect: 1006 (not 4101: the window may still be connected), whatever code the transport gave', async () => {
   const { transport, calls, emit } = fakeTransport()
   const got = record(open(transport))
   await tick()
   emit({ type: 'close', code: 1006, reason: 'connection failed' })
-  assert.deepEqual(got.close, [{ code: 4101, reason: 'connection failed' }])
+  assert.deepEqual(got.close, [{ code: 1006, reason: 'connection failed' }])
+  const other = fakeTransport()
+  const got2 = record(open(other.transport))
+  await tick()
+  other.emit({ type: 'close', code: 1002, reason: '' })
+  assert.deepEqual(got2.close, [{ code: 1006, reason: 'connection failed' }])
   assert.equal(calls.filter((c) => c[0] === 'send').length, 0)
 })
 

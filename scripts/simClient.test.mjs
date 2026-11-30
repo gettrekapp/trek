@@ -3,7 +3,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { deviceStateLabel, devicesByRuntime, projectDeviceOf, withProjectDevice } from '../plugins/sim/client/devices.ts'
+import { deviceStateLabel, devicesByRuntime, onRepoDeviceChange, projectDeviceOf, withProjectDevice } from '../plugins/sim/client/devices.ts'
 import { CHOOSE_DEVICE_TEXT, keepsLastFrame, simColumnView } from '../plugins/sim/client/view.ts'
 
 // builtin.client.ts pulls in .tsx client halves, which plain Node can't load: its array literal, read as text.
@@ -131,4 +131,31 @@ test('simColumnView: each state has its message, spinner and buttons', () => {
   assert.equal(failed.retry, true)
   assert.equal(failed.headerAction, 'boot', 'a shut-down device can still be booted from an error')
   assert.equal(simColumnView({ kind: 'error', message: 'x', device: null, busy: null }, false).headerAction, null)
+})
+
+test("onRepoDeviceChange: fires when the worktree's repository's projectDevice changes, not for other changes", () => {
+  let repos = [{ id: 'r1', settings: {} }, { id: 'r2', settings: { projectDevice: 'X' } }]
+  const listeners = new Set()
+  const host = { repos: () => repos, onReposChanged: (f) => { listeners.add(f); return () => listeners.delete(f) } }
+  const changed = () => { for (const f of [...listeners]) f() }
+  let n = 0
+  const off = onRepoDeviceChange(host, 'r1', () => n++)
+  changed()
+  assert.equal(n, 0)
+  repos = [{ id: 'r1', settings: { projectDevice: 'A' } }, repos[1]]
+  changed()
+  assert.equal(n, 1)
+  repos = [repos[0], { id: 'r2', settings: { projectDevice: 'Y' } }] // another repository
+  changed()
+  assert.equal(n, 1)
+  repos = [{ id: 'r1', settings: { projectDevice: 'B', other: 1 } }, repos[1]]
+  changed()
+  assert.equal(n, 2)
+  repos = [{ id: 'r1', settings: {} }, repos[1]] // None
+  changed()
+  assert.equal(n, 3)
+  off()
+  repos = [{ id: 'r1', settings: { projectDevice: 'C' } }, repos[1]]
+  changed()
+  assert.equal(n, 3)
 })

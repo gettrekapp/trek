@@ -63,7 +63,11 @@ where the plugin isn't available on its OS) routes the path to the main socket a
 `welcome`: a client that gets a `welcome` on a stream socket closes it and treats it as "no stream". So a plugin
 stream's first text frame must never be `{"type":"welcome"…}`. A plugin stream's binary messages must also start
 with a `u32be` flags word whose bit 0 is the keyframe flag: the desktop app's relay (which keeps the server token out
-of the renderer) drops delta chunks under backpressure by it, and forwards only keyframes until the next one.
+of the renderer) drops delta chunks under backpressure by it: once it has dropped one, it drops deltas until the
+next keyframe. The relay itself reports, as close codes the page hears: `1006` for a socket that never opened (a
+failed connect), `1012` when the app's server entry is removed or re-pointed, and `4101` "renderer not reading" when
+it stopped a stream whose renderer had acked nothing for 30 s while 2 MiB or more waited; a client may reconnect
+after any of these (with a back-off).
 
 ## Requests
 

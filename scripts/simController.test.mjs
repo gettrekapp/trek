@@ -785,3 +785,65 @@ test('Boot and Shut down supersede a check in flight: its stale answer is ignore
   u.api.shutdownResult.resolve({})
   await q
 })
+
+// --- final review
+
+test("close 4101 'renderer not reading' → reconnect with the back-off, not an error", async () => {
+  const t = setup()
+  await t.c.start()
+  t.last().text(JSON.stringify(FORMAT))
+  t.last().serverClose(4101, 'renderer not reading')
+  await flush()
+  assert.equal(t.c.getState().kind, 'connecting')
+  assert.deepEqual(t.clock.pending(), [1000])
+  t.clock.advance(1000)
+  await flush()
+  assert.equal(t.streams.length, 2)
+  assert.equal(t.openCount(), 1)
+})
+
+test('a stream that never opened (1006 connection failed) retries with the back-off', async () => {
+  const t = setup()
+  await t.c.start()
+  t.last().serverClose(1006, 'connection failed')
+  await flush()
+  assert.equal(t.c.getState().kind, 'connecting')
+  t.clock.advance(1000)
+  await flush()
+  assert.equal(t.openCount(), 1)
+})
+
+test('noDevice → a device chosen in Settings → refresh() streams it', async () => {
+  const t = setup({ device: null })
+  await t.c.start()
+  assert.equal(t.c.getState().kind, 'noDevice')
+  t.api.deviceResult = dev('booted', 'U2')
+  await t.c.refresh()
+  assert.equal(t.c.getState().kind, 'connecting')
+  assert.equal(t.c.getState().device.udid, 'U2')
+  assert.equal(t.openCount(), 1)
+})
+
+test('device A booted → device B booted: the stream switches to B; B shut down closes it; events follow B', async () => {
+  const t = setup()
+  await t.c.start()
+  t.last().text(JSON.stringify(FORMAT))
+  const a = t.last()
+  t.api.deviceResult = dev('booted', 'U2')
+  await t.c.refresh()
+  assert.equal(a.closed, true)
+  assert.equal(t.streams.length, 2)
+  assert.equal(t.openCount(), 1)
+  assert.equal(t.c.getState().kind, 'connecting')
+  assert.equal(t.c.getState().device.udid, 'U2')
+  t.deviceEvent('U1', 'shutdown') // the old device: ignored
+  assert.equal(t.openCount(), 1)
+
+  const u = setup()
+  await u.c.start()
+  u.api.deviceResult = dev('shutdown', 'U2')
+  await u.c.refresh()
+  assert.equal(u.openCount(), 0)
+  assert.equal(u.c.getState().kind, 'shutdown')
+  assert.equal(u.c.getState().device.udid, 'U2')
+})

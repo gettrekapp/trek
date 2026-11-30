@@ -56,25 +56,10 @@ export function PluginWorktreeSlot({
   openPanel?: (panelId: `plugin:${string}`) => void
 }): React.JSX.Element {
   const entries = useSlotEntries(name)
-  // A chip re-renders when its column opens or closes.
-  useSyncExternalStore(sides.subscribe, sides.version)
   return (
     <>
       {entries.map((e) => {
-        if (name === 'worktreeChip') {
-          const Chip = e.plugin.slots!.worktreeChip!
-          const side = sideOf(e)
-          return (
-            <PluginScope key={e.key} entry={e}>
-              <Chip
-                worktree={worktree}
-                openPanel={() => openPanel?.(pluginSlotId(e.plugin.manifest.id))}
-                toggleSide={() => side?.toggle()}
-                sideOpen={side?.read().open ?? false}
-              />
-            </PluginScope>
-          )
-        }
+        if (name === 'worktreeChip') return <PluginChip key={e.key} entry={e} worktree={worktree} openPanel={openPanel} />
         const Slot = e.plugin.slots![name]!
         return (
           <PluginScope key={e.key} entry={e}>
@@ -83,6 +68,31 @@ export function PluginWorktreeSlot({
         )
       })}
     </>
+  )
+}
+
+/** A plugin's worktree chip; it alone re-renders when its side column opens or closes. */
+function PluginChip({
+  entry,
+  worktree,
+  openPanel
+}: {
+  entry: PluginEntry
+  worktree: PluginWorktree
+  openPanel?: (panelId: `plugin:${string}`) => void
+}): React.JSX.Element {
+  useSyncExternalStore(sides.subscribe, sides.version)
+  const Chip = entry.plugin.slots!.worktreeChip!
+  const side = sideOf(entry)
+  return (
+    <PluginScope entry={entry}>
+      <Chip
+        worktree={worktree}
+        openPanel={() => openPanel?.(pluginSlotId(entry.plugin.manifest.id))}
+        toggleSide={() => side?.toggle()}
+        sideOpen={side?.read().open ?? false}
+      />
+    </PluginScope>
   )
 }
 

@@ -71,7 +71,8 @@ const defaultDecoder = (deps: Pick<DecoderDeps, 'onFrame' | 'onError'>): SimDeco
   return createWebCodecsDecoder({ VideoDecoder: g.VideoDecoder, EncodedVideoChunk: g.EncodedVideoChunk, ...deps })
 }
 
-interface OpenStream { stream: PluginStream; decoder: SimDecoder; off: Array<() => void> }
+/** The open stream: `udid` is the device it shows */
+interface OpenStream { stream: PluginStream; decoder: SimDecoder; off: Array<() => void>; udid: string | undefined }
 
 interface CheckOptions {
   /** Ask sim.status first */
@@ -166,7 +167,7 @@ export function createSimController(deps: SimControllerDeps): SimController {
           scheduleBackoff(openNow)
         }
       })
-      const o: OpenStream = { stream: s, decoder, off: [] }
+      const o: OpenStream = { stream: s, decoder, off: [], udid: device?.udid }
       open = o
       current = o
       o.off.push(
@@ -200,6 +201,12 @@ export function createSimController(deps: SimControllerDeps): SimController {
     emit({ kind: 'connecting' })
   }
 
+  /** Connecting; checks again after the back-off (and at once on refresh()) */
+  const reconnect = (): void => {
+    emit({ kind: 'connecting' })
+    scheduleBackoff(() => void check({ withStatus: true, reconnecting: true }))
+  }
+
   const onServerClose = ({ code, reason }: PluginStreamClose): void => {
     switch (code) {
       case 4100:
@@ -219,13 +226,13 @@ export function createSimController(deps: SimControllerDeps): SimController {
         return
       case 4101:
         if (reason === 'plugin turned off') { epoch++; device = null; emit({ kind: 'off' }); return }
+        if (reason === 'renderer not reading') { reconnect(); return }
         emit({ kind: 'error', message: 'Not connected to the server' })
         return
       case 1001:
-      case 1006:
+      case 1006: // a dropped connection, or a connect that failed
       case 1012: // the server went away or restarted: the window reconnects and calls refresh(); retry meanwhile
-        emit({ kind: 'connecting' })
-        scheduleBackoff(() => void check({ withStatus: true, reconnecting: true }))
+        reconnect()
         return
       default:
         emit({ kind: 'error', message: reason ? `The simulator stream closed: ${reason}` : `The simulator stream closed (${code})` })
@@ -234,6 +241,8 @@ export function createSimController(deps: SimControllerDeps): SimController {
 
   const applyDevice = (viaBackoff: boolean): void => {
     const s = device?.state
+    // The repository's device changed (Settings): the stream of the old one goes
+    if (current && current.udid !== device?.udid) closeStream()
     if (s === 'booted') {
       if (current) {
         if (state.kind !== 'streaming') emit({ kind: 'connecting' })

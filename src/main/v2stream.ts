@@ -68,6 +68,8 @@ interface Stream<Owner> extends RelayEntry<Owner> {
   refusingSince: number | null
   /** A non-ArrayBuffer binary message was already warned about */
   warned: boolean
+  /** The first text the renderer sent (the hello, which alone carries the token) has gone */
+  helloSent: boolean
 }
 
 export function createStreamRelay<Owner extends object>(deps: StreamRelayDeps<Owner>) {
@@ -150,7 +152,7 @@ export function createStreamRelay<Owner extends object>(deps: StreamRelayDeps<Ow
     } catch (err) {
       return refuse(`Could not open a socket: ${err instanceof Error ? err.message : String(err)}`)
     }
-    const s: Stream<Owner> = { id: newId(), serverEntryId, owner, ws, token, budget: createBudget(), refusingSince: null, warned: false }
+    const s: Stream<Owner> = { id: newId(), serverEntryId, owner, ws, token, budget: createBudget(), refusingSince: null, warned: false, helloSent: false }
     streams.add(s)
     let opened = false
     ws.addEventListener('open', () => {
@@ -180,14 +182,16 @@ export function createStreamRelay<Owner extends object>(deps: StreamRelayDeps<Ow
   return {
     open,
 
-    /** Text only: a renderer's binary, or a text past the server's frame limit, is dropped. */
+    /** Text only: a renderer's binary, or a text past the server's frame limit, is dropped. The token goes into the first (the hello) only. */
     send(owner: Owner, socketId: unknown, text: unknown): void {
       const s = streams.owned(socketId, owner)
       if (!s || typeof text !== 'string') return
       if (Buffer.byteLength(text, 'utf8') > MAX_STREAM_TEXT_BYTES) return
       if (s.ws.readyState !== OPEN) return
+      const out = s.helloSent ? text : withToken(text, s.token)
+      s.helloSent = true
       try {
-        s.ws.send(withToken(text, s.token))
+        s.ws.send(out)
       } catch {
         // closing: the close event follows
       }
@@ -217,9 +221,12 @@ export function createStreamRelay<Owner extends object>(deps: StreamRelayDeps<Ow
       }
     },
 
-    /** An app server entry was removed or re-pointed: each page sees its streams close. */
+    /** An app server entry was removed or re-pointed: each page hears its streams close at once with 1012 (restart: reconnect later). */
     closeForServer(serverEntryId: string, reason: string): void {
-      for (const s of streams.forServer(serverEntryId)) closeSocket(s, 1000, reason)
+      for (const s of streams.forServer(serverEntryId)) {
+        end(s, 1012, reason)
+        closeSocket(s, 1000, reason)
+      }
     }
   }
 }
