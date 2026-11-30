@@ -34,8 +34,10 @@ import FBControlCore
       FrameWriter.shared.flush()
       return
     }
-    let streams = StreamHub()
-    hub.startStateEvents(streams: streams)
+    let inputs = InputHub(logger: logger)
+    let streams = StreamHub(inputs: inputs)
+    await inputs.setGeometryListener { udid, geometry in await streams.geometryChanged(udid: udid, geometry: geometry) }
+    hub.startStateEvents(streams: streams, inputs: inputs)
     var decoder = FrameDecoder()
     for await chunk in stdinChunks() {
       let incoming: [Incoming]
@@ -47,7 +49,7 @@ import FBControlCore
       for item in incoming {
         switch item {
         case let .request(request):
-          Task { await handle(request, hub: hub, streams: streams) }
+          Task { await handle(request, hub: hub, streams: streams, inputs: inputs) }
         case let .invalid(id, message):
           FrameWriter.shared.json(["id": id, "ok": false, "error": ["code": "FAILED", "message": message]])
         case let .unanswerable(message):

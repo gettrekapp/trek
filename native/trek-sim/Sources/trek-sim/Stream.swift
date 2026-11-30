@@ -66,13 +66,22 @@ private enum StartOutcome: Sendable {
 }
 
 /// H.264 streams by stream id. `streamStop` ends a stream quietly; `stopAll(udid:)` (shutdown, or the device
-/// leaving `booted` by any route) sends `streamEnded` for each.
+/// leaving `booted` by any route) sends `streamEnded` for each. A rotation that changes a stream's encoded size
+/// sends `streamResized`.
 actor StreamHub {
   private struct Running {
     let udid: String
     let operation: any VideoStreamOperation
+    let scale: Double
+    /// The encoded size last reported (streamStart's reply, then streamResized).
+    var size: (width: Int, height: Int)
+    /// Holds one of `inputs`' prepares for its device, released when the stream ends.
+    var prepared = false
   }
   private var running: [UInt32: Running] = [:]
+  private let inputs: InputHub
+
+  init(inputs: InputHub) { self.inputs = inputs }
 
   func start(sim: Simulator, streamId: UInt32, scale: Double, fps: Int) async throws -> (width: Int, height: Int) {
     if running[streamId] != nil { throw TrekSimError.badState("stream \(streamId) is already running") }
@@ -88,7 +97,8 @@ actor StreamHub {
       throw TrekSimError.badState("stream \(streamId) is already running")
     }
     if let stream = op as? SimulatorVideoStream { consumer.attach(stream) }
-    running[streamId] = Running(udid: sim.udid, operation: op)
+    var size = outputSize(widthPixels: Int(screen.widthPixels), heightPixels: Int(screen.heightPixels), scale: scale)
+    running[streamId] = Running(udid: sim.udid, operation: op, scale: scale, size: size)
     // Register first, then check, with no await between: CoreSimulator updates the state before it notifies, so
     // either this check sees the device leaving `booted`, or the state event's stopAll reaches the actor after
     // the stream is registered and stops it.
@@ -97,7 +107,30 @@ actor StreamHub {
       throw TrekSimError.badState("\(sim.udid) left booted while its stream started")
     }
     watchEnd(streamId: streamId, operation: op)
-    return outputSize(widthPixels: Int(screen.widthPixels), heightPixels: Int(screen.heightPixels), scale: scale)
+    // Warm input and follow the display. A geometry already known (another stream of this device) gives the
+    // rotated size now; otherwise a rotated device's first geometry soon follows as streamResized.
+    let known = await inputs.prepare(sim: sim)
+    guard running[streamId] != nil else {
+      // Stopped while preparing.
+      await inputs.release(udid: sim.udid)
+      return size
+    }
+    running[streamId]?.prepared = true
+    if let known {
+      size = encodedSize(known, scale: scale)
+      running[streamId]?.size = size
+    }
+    return size
+  }
+
+  /// A device's display geometry changed: report each of its streams whose encoded size changed with it.
+  func geometryChanged(udid: String, geometry: SimulatorDisplayGeometry) {
+    for (id, r) in running where r.udid == udid {
+      let size = encodedSize(geometry, scale: r.scale)
+      guard size != r.size else { continue }
+      running[id]?.size = size
+      sendEvent("streamResized", ["streamId": Int(id), "width": size.width, "height": size.height])
+    }
   }
 
   /// `videoStream.create` waits for the first surface with no deadline. Race it against `streamStartTimeout`;
@@ -131,6 +164,7 @@ actor StreamHub {
 
   func stop(streamId: UInt32) async {
     guard let r = running.removeValue(forKey: streamId) else { return }
+    if r.prepared { await inputs.release(udid: r.udid) }
     do { try await r.operation.stopStreaming() } catch { logError("stream \(streamId) stop: \(error)") }
   }
 
@@ -152,8 +186,9 @@ actor StreamHub {
     stream.requestKeyFrame()
   }
 
-  private func ended(streamId: UInt32, error: (any Error)?) {
-    guard running.removeValue(forKey: streamId) != nil else { return } // stopped by us
+  private func ended(streamId: UInt32, error: (any Error)?) async {
+    guard let r = running.removeValue(forKey: streamId) else { return } // stopped by us
+    if r.prepared { await inputs.release(udid: r.udid) }
     var fields: [String: Any] = ["streamId": Int(streamId)]
     if let error { fields["error"] = String(describing: error) }
     sendEvent("streamEnded", fields)
