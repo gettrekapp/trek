@@ -200,3 +200,47 @@ test('clear drops queued items and the finger', async () => {
   await s.drain()
   assert.deepEqual(s.events(), [down(0.1, 0.1), down(0.5, 0.5)])
 })
+
+test('an up is never refused at the cap: the finger is lifted and free again', async () => {
+  const s = fakeSend(); const queue = createInputQueue({ send: s.send, log: fakeLog() })
+  queue.push('U1', 1, down(0.2, 0.3)) // in flight
+  for (let i = 0; i < MAX_QUEUED; i++) queue.push('U1', 2, key(5))
+  queue.push('U1', 1, up(0.2, 0.3))
+  await s.drain()
+  assert.deepEqual(s.events().at(-1), up(0.2, 0.3))
+  queue.push('U1', 2, down(0.6, 0.6))
+  await s.drain()
+  assert.deepEqual(s.events().at(-1), down(0.6, 0.6))
+})
+
+test('the overflow warning comes again once the queue has drained below half', async () => {
+  const s = fakeSend(); const log = fakeLog(); const queue = createInputQueue({ send: s.send, log })
+  const overflow = () => { for (let i = 0; i <= MAX_QUEUED + 1; i++) queue.push('U1', 1, key(5)) }
+  overflow(); overflow()
+  assert.equal(log.warns.length, 1)
+  await s.drain()
+  overflow()
+  assert.equal(log.warns.length, 2)
+})
+
+test('after clear, an up from the viewer that held the finger is ignored', async () => {
+  const s = fakeSend(); const queue = createInputQueue({ send: s.send, log: fakeLog() })
+  queue.push('U1', 1, down(0.1, 0.1))
+  queue.clear('U1')
+  queue.push('U1', 1, up(0.1, 0.1))
+  await s.drain()
+  assert.deepEqual(s.events(), [down(0.1, 0.1)])
+})
+
+test('clear with lift sends one up where the finger was, then drops the state', async () => {
+  const s = fakeSend(); const queue = createInputQueue({ send: s.send, log: fakeLog() })
+  queue.push('U1', 1, down(0.1, 0.1)) // in flight
+  queue.push('U1', 1, move(0.4, 0.5))
+  queue.push('U1', 2, key(4))
+  queue.clear('U1', { lift: true })
+  queue.viewerGone('U1', 1) // the finger is already lifted: no second up
+  await s.drain()
+  queue.clear('U1', { lift: true }) // no finger now: nothing
+  await s.drain()
+  assert.deepEqual(s.events(), [down(0.1, 0.1), up(0.4, 0.5)])
+})

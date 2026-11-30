@@ -2,7 +2,8 @@
 // device. One request is in flight per device and the rest wait in order. A pointer move replaces a move the same
 // viewer has queued behind it (only the newest position matters); downs, ups, keys, text, buttons and rotations are
 // never coalesced. A device has one finger: the first viewer to press holds it until it lifts (or leaves), and the
-// other viewers' touches are ignored meanwhile.
+// other viewers' touches are ignored meanwhile. An `up` is never refused, even past the cap: a refused one would leave
+// the finger down.
 import type { SimInput } from '../shared/input.ts'
 
 /** Items waiting per device, not counting the one in flight */
@@ -15,7 +16,7 @@ interface DeviceQueue {
   busy: boolean
   /** Who holds the device's finger, and where it was last put */
   finger?: { viewerId: number; x: number; y: number }
-  /** The queue overflowed and said so (once until cleared) */
+  /** The queue overflowed and said so (again only once it has drained below half, or was cleared) */
   warnedFull: boolean
   /** When a failed send was last logged */
   failureLoggedAt?: number
@@ -48,6 +49,7 @@ export function createInputQueue(options: InputQueueOptions) {
     q.busy = true
     try {
       for (let item = q.items.shift(); item; item = q.items.shift()) {
+        if (q.items.length < MAX_QUEUED / 2) q.warnedFull = false
         try {
           await options.send(udid, item.event)
         } catch (err) {
@@ -92,7 +94,7 @@ export function createInputQueue(options: InputQueueOptions) {
       if (event.t === 'touch') {
         const held = q.finger
         if (event.phase === 'down' ? held && held.viewerId !== viewerId : held?.viewerId !== viewerId) return
-        if (!enqueue(udid, q, { viewerId, event })) return
+        if (!enqueue(udid, q, { viewerId, event }, event.phase === 'up')) return
         q.finger = event.phase === 'up' ? undefined : { viewerId, x: event.x, y: event.y }
         return
       }
@@ -108,13 +110,18 @@ export function createInputQueue(options: InputQueueOptions) {
       q.finger = undefined
       enqueue(udid, q, { viewerId, event: { t: 'touch', phase: 'up', x: finger.x, y: finger.y } }, true)
     },
-    /** The device's stream ended (or it isn't booted): queued input and the finger are dropped */
-    clear(udid: string): void {
+    /**
+     * The device's stream ended (or it isn't booted): queued input and the finger are dropped. `lift`: the device is
+     * still there, so a held finger is lifted where it was first.
+     */
+    clear(udid: string, opts: { lift?: boolean } = {}): void {
       const q = queues.get(udid)
       if (!q) return
+      const finger = q.finger
       q.items = []
       q.finger = undefined
       q.warnedFull = false
+      if (opts.lift && finger) enqueue(udid, q, { viewerId: finger.viewerId, event: { t: 'touch', phase: 'up', x: finger.x, y: finger.y } }, true)
     }
   }
 }

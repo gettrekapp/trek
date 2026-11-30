@@ -80,12 +80,12 @@ const decoder = new FrameDecoder((frame) => {
     case 'input':
       if (process.env.FAKE_SIM_INPUT_LOG) appendFileSync(process.env.FAKE_SIM_INPUT_LOG, JSON.stringify(frame.json) + '\n')
       if (!d || d.state !== 'booted') return fail(id, 'NOT_FOUND', `no booted device ${udid}`)
-      // As trek-sim: a rotation remounts the device's streams at the new size, starting at a keyframe.
+      // As trek-sim: a rotation changes the device's streams' size and says so with streamResized. It sends no
+      // keyframe of its own for it (the server asks for one).
       if (event?.t === 'rotate') {
         for (const [sid, s] of streams) {
           if (s.udid !== udid) continue
           ;[s.width, s.height] = [s.height, s.width]
-          s.wantKey = true
           send({ event: 'streamResized', streamId: sid, width: s.width, height: s.height })
         }
       }

@@ -45,6 +45,8 @@ interface DeviceStream {
   epoch: number
   /** When a joining viewer last asked for a keyframe */
   joinKeyAt?: number
+  /** trek-sim said the size changed (streamResized): streamStart's reply, if it comes later, is stale */
+  resized?: boolean
 }
 
 /** `text` cut to at most MAX_REASON_BYTES of UTF-8, at a character boundary */
@@ -76,7 +78,7 @@ export function codecFromKeyFrame(au: Uint8Array): string | undefined {
 export function createStreams(
   host: Pick<ServerPluginHost, 'log' | 'isEnabled'>,
   helper: Pick<Helper, 'request' | 'onVideo' | 'onEvent' | 'onExit'>,
-  devices: Pick<Devices, 'forWorktree'>,
+  devices: Pick<Devices, 'forWorktree' | 'state'>,
   options: { now?: () => number } = {}
 ) {
   const now = options.now ?? Date.now
@@ -163,24 +165,29 @@ export function createStreams(
       if (typeof width !== 'number' || typeof height !== 'number' || width <= 0 || height <= 0) return
       stream.width = width
       stream.height = height
-      // Each viewer reconfigures its decoder for the new size, then starts again at trek-sim's next keyframe.
+      stream.resized = true
+      // Each viewer reconfigures its decoder for the new size, then starts again at the next keyframe. trek-sim
+      // doesn't send one for a resize (the new size's first IDR may even have come before this event), so ask.
       for (const v of stream.viewers) {
         v.sentFormat = false
         v.waitingForKey = true
         sendFormat(stream, v)
       }
+      askKeyFrame(stream)
       return
     }
     if (e.event !== 'streamEnded') return
     forget(stream)
-    // Before the viewers close: a finger held on a stream that's gone isn't lifted.
-    input.clear(stream.udid)
+    // Before the viewers close (their viewerGone then finds no finger): a device still booted gets its finger lifted;
+    // one that left booted has nothing to lift.
+    input.clear(stream.udid, { lift: devices.state(stream.udid) === 'booted' })
     for (const v of [...stream.viewers]) v.socket.close(4004, 'stream ended')
   })
   helper.onExit(({ gaveUp }) => {
     helperExits++
     const all = [...byId.values()]
     for (const s of all) forget(s)
+    // trek-sim's HID connections went with it: nothing to lift.
     for (const s of all) input.clear(s.udid)
     for (const s of all) for (const v of [...s.viewers]) v.socket.close(gaveUp ? 4005 : 4004, gaveUp ? 'trek-sim stopped' : 'trek-sim restarted')
   })
@@ -228,7 +235,8 @@ export function createStreams(
         return
       }
       if (device.state !== 'booted') {
-        input.clear(device.udid)
+        // A live stream's queue is its own to clear (streamEnded).
+        if (!byUdid.has(device.udid)) input.clear(device.udid)
         socket.close(4004, 'not booted')
         return
       }
@@ -244,9 +252,14 @@ export function createStreams(
           started: false,
           epoch: helperExits,
           starting: helper.request('streamStart', { udid: device.udid, streamId, scale: SCALE, fps: FPS }).then((r: { width: number; height: number }) => {
-            created.width = r.width
-            created.height = r.height
             created.started = true
+            if (!created.resized) {
+              created.width = r.width
+              created.height = r.height
+              return
+            }
+            // Resized before the reply: its size is newer, and the keyframe its viewers wait for wasn't asked yet.
+            if (byId.get(created.streamId) === created) askKeyFrame(created)
           })
         }
         byUdid.set(created.udid, created)
