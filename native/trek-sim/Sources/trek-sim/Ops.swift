@@ -9,10 +9,11 @@ func handle(_ request: Request, hub: DeviceHub, streams: StreamHub) async {
     case "list":
       result = ["devices": hub.list()]
     case "boot":
+      let received = DispatchTime.now()
       let sim = try hub.simulator(try string(request, "udid"))
       switch sim.state {
       case .booted: break
-      case .shutdown: try await boot(sim)
+      case .shutdown: try await boot(sim, started: received)
       default: throw TrekSimError.badState("\(sim.udid) is \(stateName(sim.state))")
       }
       result = [:]
@@ -71,15 +72,54 @@ func double(_ r: Request, _ k: String, _ d: Double) throws -> Double {
   return n.doubleValue
 }
 
-/// The server's boot timeout is 120 s; give up a little earlier so the reply says why.
-let bootUsableTimeout: TimeInterval = 110
+/// The server's boot timeout is 180 s; the whole boot (CoreSimulator's boot, reaching `booted`, then usable) gets
+/// one budget a little under it, so the reply says why.
+let bootBudget: TimeInterval = 170
 
-/// Boots without `.verifyUsable` (that wait has no deadline), then waits for usable with one.
-func boot(_ sim: Simulator) async throws {
-  try await sim.lifecycle.boot(SimulatorBootConfiguration(options: [], environment: [:]))
+/// Boots without `.verifyUsable` (that wait has no deadline), racing idb's boot against the budget, then waits for
+/// usable with what's left of it. `started` is when the boot request arrived.
+func boot(_ sim: Simulator, started: DispatchTime) async throws {
+  let elapsed = { Double(DispatchTime.now().uptimeNanoseconds - started.uptimeNanoseconds) / 1e9 }
+  let budgetError = TrekSimError.failed("\(sim.udid) did not boot in \(Int(bootBudget)) s")
+  try await withDeadline(seconds: bootBudget - elapsed(), timeoutError: budgetError) {
+    try await sim.lifecycle.boot(SimulatorBootConfiguration(options: [], environment: [:]))
+  }
   do {
-    try await sim.lifecycle.resolveUsable(deadline: PollDeadline(timeout: bootUsableTimeout, waitingFor: "\(sim.udid) to be usable"))
+    try await sim.lifecycle.resolveUsable(
+      deadline: PollDeadline(timeout: max(1, bootBudget - elapsed()), waitingFor: "\(sim.udid) to be usable"))
   } catch is PollTimeoutError {
-    throw TrekSimError.failed("\(sim.udid) not usable after \(Int(bootUsableTimeout)) s")
+    throw budgetError
+  }
+}
+
+/// Runs `body`, throwing `timeoutError` if it hasn't finished in `seconds`. Unlike a task group this doesn't wait
+/// for a body that ignores cancellation: the body is cancelled and left to finish in the background.
+func withDeadline(seconds: TimeInterval, timeoutError: any Error, _ body: @escaping @Sendable () async throws -> Void) async throws {
+  let once = OneShot()
+  try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
+    let work = Task {
+      do { try await body(); once.run { continuation.resume() } }
+      catch { once.run { continuation.resume(throwing: error) } }
+    }
+    Task {
+      try? await Task.sleep(for: .seconds(max(0, seconds)))
+      once.run {
+        work.cancel()
+        continuation.resume(throwing: timeoutError)
+      }
+    }
+  }
+}
+
+/// Runs the first closure given to `run` and ignores the rest.
+final class OneShot: @unchecked Sendable {
+  private let lock = NSLock()
+  private var done = false
+  func run(_ action: () -> Void) {
+    lock.lock()
+    let first = !done
+    done = true
+    lock.unlock()
+    if first { action() }
   }
 }
