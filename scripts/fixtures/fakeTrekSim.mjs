@@ -31,8 +31,13 @@ const decoder = new FrameDecoder((frame) => {
     case 'boot':
       if (!d) return fail(id, 'NOT_FOUND', `no device ${udid}`)
       if (d.state === 'booted') return reply(id, {})
+      if (d.state === 'booting') return fail(id, 'BAD_STATE', 'already booting')
       setState(d, 'booting')
-      return setTimeout(() => { setState(d, 'booted'); reply(id, {}) }, 20)
+      return setTimeout(() => {
+        if (d.state !== 'booting') return fail(id, 'BAD_STATE', 'shut down during boot')
+        setState(d, 'booted')
+        reply(id, {})
+      }, 20)
     case 'shutdown':
       if (!d) return fail(id, 'NOT_FOUND', `no device ${udid}`)
       setState(d, 'shutdown')
@@ -41,6 +46,9 @@ const decoder = new FrameDecoder((frame) => {
     case 'streamStart': {
       if (!d) return fail(id, 'NOT_FOUND', `no device ${udid}`)
       if (d.state !== 'booted') return fail(id, 'BAD_STATE', 'not booted')
+      if (typeof streamId !== 'number') return fail(id, 'FAILED', 'streamId required')
+      const old = streams.get(streamId)
+      if (old) clearInterval(old.timer)
       let n = 0
       const s = { udid, wantKey: true, timer: setInterval(() => {
         const key = s.wantKey || n % 60 === 0
