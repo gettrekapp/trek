@@ -1,7 +1,16 @@
 // plugins/sim/shared/input.ts
 // Viewer input on /sim/stream (iOS Simulator S2): JSON text messages from the column to the server, forwarded to
 // trek-sim's `input` op. Touch coordinates are fractions (0…1) of the current video frame, top-left origin.
+// Counts UTF-16 code units (String.length), not code points.
 export const MAX_TEXT = 4096
+// Cut to at most `max` UTF-16 units without splitting a surrogate pair (no lone surrogate at the end).
+export function truncateText(text: string, max = MAX_TEXT): string {
+  if (text.length <= max) return text
+  let end = max
+  const last = text.charCodeAt(end - 1)
+  if (end > 0 && last >= 0xd800 && last <= 0xdbff) end--
+  return text.slice(0, end)
+}
 export const BUTTONS = ['home', 'lock', 'side', 'siri', 'volumeUp', 'volumeDown', 'shake'] as const
 export const ORIENTATIONS = ['portrait', 'portraitUpsideDown', 'landscapeLeft', 'landscapeRight'] as const
 export type SimButton = (typeof BUTTONS)[number]

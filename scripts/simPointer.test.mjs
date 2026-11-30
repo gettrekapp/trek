@@ -1,7 +1,7 @@
 // scripts/simPointer.test.mjs — pointer → frame fractions and the wheel-to-swipe synthesizer (S2 input).
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { frameFraction, clamp01, createWheelSwipe } from '../plugins/sim/client/pointer.ts'
+import { frameFraction, clamp01, wheelPixels, createWheelSwipe } from '../plugins/sim/client/pointer.ts'
 
 const approx = (a, b) => assert.ok(Math.abs(a - b) < 1e-9, `${a} ≈ ${b}`)
 
@@ -97,4 +97,30 @@ test('wheel swipe: end() lifts an active swipe immediately, no-op when idle', ()
   assert.equal(timers.size, 0)
   sw.end(); assert.equal(sent.filter((m) => m.phase === 'up').length, 1)
   assert.equal(sw.active(), false)
+})
+
+test('wheelPixels: pixels pass through, lines are 16px, pages the page size', () => {
+  assert.equal(wheelPixels(5, 0, 800), 5)
+  assert.equal(wheelPixels(3, 1, 800), 48)
+  assert.equal(wheelPixels(-2, 2, 800), -1600)
+})
+
+test('wheel swipe: non-finite deltas count as 0', () => {
+  const { sw, sent } = rig()
+  wheel(sw, { x: 0.5, y: 0.5 }, NaN, Infinity)
+  assert.deepEqual(sent[1], { t: 'touch', phase: 'move', x: 0.5, y: 0.5 })
+})
+
+test('frameFraction: edges land exactly, clamp option keeps outside points', () => {
+  const canvas = { left: 0, top: 0, width: 300, height: 200 }
+  const frame = { width: 100, height: 200 } // image x 100..200
+  assert.deepEqual(frameFraction(200, 200, canvas, frame), { x: 1, y: 1 })
+  assert.deepEqual(frameFraction(100, 0, canvas, frame), { x: 0, y: 0 })
+  assert.equal(frameFraction(250, 100, canvas, frame), null)
+  assert.deepEqual(frameFraction(250, 100, canvas, frame, { clamp: true }), { x: 1, y: 0.5 })
+  assert.deepEqual(frameFraction(0, -50, canvas, frame, { clamp: true }), { x: 0, y: 0 })
+  // float-rounded right edge
+  const c2 = { left: 0.1, top: 0, width: 0.3, height: 1 }
+  const r = frameFraction(0.1 + 0.3, 0.5, c2, { width: 1, height: 1 }, {})
+  assert.ok(r === null || r.x <= 1)
 })
