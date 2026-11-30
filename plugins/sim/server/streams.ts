@@ -32,6 +32,8 @@ interface DeviceStream {
   /** streamStart's request; `started` once it answered */
   starting: Promise<void>
   started: boolean
+  /** helper exits before this stream was created: after another exit, trek-sim's stream is gone */
+  epoch: number
 }
 
 /** `text` cut to at most MAX_REASON_BYTES of UTF-8, at a character boundary */
@@ -69,6 +71,7 @@ export function createStreams(
   const byId = new Map<number, DeviceStream>()
   let nextStreamId = 1
   let disposed = false
+  let helperExits = 0
 
   const forget = (stream: DeviceStream): void => {
     if (byUdid.get(stream.udid) === stream) byUdid.delete(stream.udid)
@@ -89,13 +92,15 @@ export function createStreams(
     forget(stream)
     // Disposed: the helper is stopped next, and its streams with it.
     if (disposed) return
-    const send = (): void => {
-      if (disposed) return
+    const send = (err?: unknown): void => {
+      // Gone with the helper, or never sent (the helper wasn't running).
+      if (disposed || helperExits !== stream.epoch || (err as { code?: string } | undefined)?.code === 'UNAVAILABLE') return
       void helper.request('streamStop', { streamId: stream.streamId }).catch((err) => host.log.warn(`sim: streamStop: ${messageOf(err)}`))
     }
-    // trek-sim runs each request on its own, so a streamStop sent now could overtake the streamStart.
+    // trek-sim runs each request on its own, so a streamStop sent now could overtake the streamStart. A start that
+    // failed here (say it timed out) may still succeed in trek-sim, so it is stopped too (an unknown id answers {}).
     if (stream.started) send()
-    else stream.starting.then(send, () => {})
+    else stream.starting.then(() => send(), send)
   }
 
   helper.onVideo((frame) => {
@@ -141,6 +146,7 @@ export function createStreams(
     for (const v of [...stream.viewers]) v.socket.close(4004, 'stream ended')
   })
   helper.onExit(({ gaveUp }) => {
+    helperExits++
     const all = [...byId.values()]
     for (const s of all) forget(s)
     for (const s of all) for (const v of [...s.viewers]) v.socket.close(gaveUp ? 4005 : 4004, gaveUp ? 'trek-sim stopped' : 'trek-sim restarted')
@@ -195,6 +201,7 @@ export function createStreams(
           height: 0,
           viewers: new Set(),
           started: false,
+          epoch: helperExits,
           starting: helper.request('streamStart', { udid: device.udid, streamId, scale: SCALE, fps: FPS }).then((r: { width: number; height: number }) => {
             created.width = r.width
             created.height = r.height
@@ -213,7 +220,7 @@ export function createStreams(
         await s.starting
       } catch (err) {
         if (byId.get(s.streamId) === s) {
-          forget(s)
+          stop(s)
           const code = (err as { code?: string }).code === 'UNAVAILABLE' ? 4005 : 4004
           for (const v of [...s.viewers]) v.socket.close(code, reasonOf(err))
         }

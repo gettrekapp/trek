@@ -231,13 +231,57 @@ test('the last viewer leaving before streamStart answers: streamStop waits for t
   assert.deepEqual(ops, ['streamStart', 'streamStop'])
 })
 
-test('a stream whose start fails after its viewers left sends no streamStop', async () => {
+test('a start that times out after its viewers left is still stopped (trek-sim may start it late)', async () => {
   const { helper, answers } = deferredStartHelper()
   const streams = createStreams(host(), helper, devicesFor())
   const s = fakeSocket()
   streams.accept(s, q('projectId=p&worktreeId=w')); await tick()
   s.close(1000)
-  answers[0].fail(Object.assign(new Error('no'), { code: 'FAILED' })); await tick(); await tick()
+  answers[0].fail(Object.assign(new Error('trek-sim did not answer streamStart'), { code: 'TIMEOUT' })); await tick(); await tick()
+  assert.deepEqual(helper.requests.map((r) => r.op), ['streamStart', 'streamStop'])
+  assert.equal(helper.requests[1].streamId, helper.requests[0].streamId)
+})
+
+test('a start that times out with viewers watching closes them 4004 and stops the stream', async () => {
+  const { helper, answers } = deferredStartHelper()
+  const streams = createStreams(host(), helper, devicesFor())
+  const s = fakeSocket()
+  streams.accept(s, q('projectId=p&worktreeId=w')); await tick()
+  answers[0].fail(Object.assign(new Error('timed out'), { code: 'TIMEOUT' })); await tick(); await tick()
+  assert.deepEqual(s.closed, { code: 4004, reason: 'timed out' })
+  assert.deepEqual(helper.requests.map((r) => r.op), ['streamStart', 'streamStop'])
+})
+
+test('a pending start that fails because the helper exited sends no streamStop', async () => {
+  const { helper, answers } = deferredStartHelper()
+  const streams = createStreams(host(), helper, devicesFor())
+  const s = fakeSocket()
+  streams.accept(s, q('projectId=p&worktreeId=w')); await tick()
+  s.close(1000)
+  // as the real helper does: pending requests are rejected, then the exit listeners run, in the same tick
+  answers[0].fail(Object.assign(new Error('trek-sim stopped'), { code: 'FAILED' }))
+  helper.emitExit({ gaveUp: false })
+  await tick(); await tick()
+  assert.deepEqual(helper.requests.map((r) => r.op), ['streamStart'])
+})
+
+test('a start refused because the helper is unavailable sends no streamStop', async () => {
+  const { helper, answers } = deferredStartHelper()
+  const streams = createStreams(host(), helper, devicesFor())
+  const s = fakeSocket()
+  streams.accept(s, q('projectId=p&worktreeId=w')); await tick()
+  answers[0].fail(Object.assign(new Error('Needs Xcode 27'), { code: 'UNAVAILABLE' })); await tick(); await tick()
+  assert.equal(s.closed.code, 4005)
+  assert.deepEqual(helper.requests.map((r) => r.op), ['streamStart'])
+})
+
+test('a pending start that fails after dispose sends no streamStop', async () => {
+  const { helper, answers } = deferredStartHelper()
+  const streams = createStreams(host(), helper, devicesFor())
+  const s = fakeSocket()
+  streams.accept(s, q('projectId=p&worktreeId=w')); await tick()
+  streams.closeAll()
+  answers[0].fail(Object.assign(new Error('trek-sim stopped'), { code: 'FAILED' })); await tick(); await tick()
   assert.deepEqual(helper.requests.map((r) => r.op), ['streamStart'])
 })
 
