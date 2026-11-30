@@ -153,8 +153,9 @@ jobs:
       - name: Build (npm run build)
         run: npm run build
       # The trek-sim job's signed, notarized binary, where package.json's build.mac.extraResources
-      # takes it from (electron-builder fails on a missing file). electron-builder re-signs it with
-      # the app (entitlements.mac.inherit.plist, which has its disable-library-validation).
+      # takes it from. electron-builder only warns about a missing extraResources file, so the step
+      # before it checks. electron-builder re-signs it with the app (entitlements.mac.inherit.plist,
+      # which has its disable-library-validation).
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: trek-sim
@@ -184,6 +185,8 @@ jobs:
         run: |
           # The signing keychain, the notary credentials and notarize(), removed however the step ends.
           source scripts/macos-signing.sh
+          # electron-builder would only warn and build an app without it.
+          test -x build/bin/trek-sim || { echo "::error::build/bin/trek-sim missing"; exit 1; }
           npx electron-builder --mac --arm64 --publish never
 
           dmg="dist/Trek-$VERSION-arm64.dmg"
@@ -194,6 +197,7 @@ jobs:
           set -euo pipefail
           app=dist/mac-arm64/Trek.app
           dmg="dist/Trek-$VERSION-arm64.dmg"
+          test -x "$app/Contents/Resources/bin/trek-sim" || { echo "::error::Trek.app has no executable Contents/Resources/bin/trek-sim"; exit 1; }
           test -d "$app" && test -f "$dmg"
           codesign --verify --deep --strict --verbose=2 "$app"
           # Each output is captured, then grepped from a here-string: `cmd | grep -q` under pipefail
@@ -221,7 +225,6 @@ jobs:
           [ "$found" -gt 0 ] || { echo "::error::no native files under app.asar.unpacked: node-pty is missing"; exit 1; }
           # trek-sim, the iOS Simulator plugin's helper: executable, signed with the hardened runtime, arm64.
           sim="$app/Contents/Resources/bin/trek-sim"
-          [ -f "$sim" ] && [ -x "$sim" ] || { echo "::error::$sim is missing or not executable"; exit 1; }
           codesign --verify --strict --verbose=2 "$sim"
           sig=$(codesign -dv "$sim" 2>&1)
           grep -Eq 'flags=.*runtime' <<<"$sig" || { echo "::error::$sim is not signed with the hardened runtime"; exit 1; }
@@ -230,6 +233,11 @@ jobs:
           echo "signed: Resources/bin/trek-sim ($archs)"
           xcrun stapler validate "$app"
           spctl --assess --type execute --verbose=4 "$app"
+          # Gatekeeper on trek-sim itself: `--type execute` rejects a bare executable ("does not seem
+          # to be an app"), so its own signature is the context, as in server-tarball-smoke.mjs.
+          gk=$(spctl --assess --type open --context context:primary-signature -vv "$sim" 2>&1) || { echo "$gk"; echo "::error::Gatekeeper rejects $sim"; exit 1; }
+          echo "$gk"
+          grep -q 'source=Notarized Developer ID' <<<"$gk" || { echo "::error::Gatekeeper does not see $sim as notarized"; exit 1; }
           # The dmg carries its own notarization ticket.
           xcrun stapler validate "$dmg"
           # The app inside the dmg is the stapled one.
