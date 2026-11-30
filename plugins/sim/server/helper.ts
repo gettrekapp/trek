@@ -19,10 +19,12 @@ export interface HelperOptions {
   backoffMs?: number[]
   crashLimit?: { count: number; windowMs: number }
   timeoutMs?: { default: number }
+  /** How long a started helper may take to say hello before it is killed (and restarted); default 20 s */
+  helloTimeoutMs?: number
 }
 
 const helperError = (code: string, message: string): HelperError => Object.assign(new Error(message), { code })
-const SLOW_OPS: Record<string, number> = { boot: 120_000, shutdown: 60_000 }
+const SLOW_OPS: Record<string, number> = { boot: 120_000, shutdown: 60_000, streamStart: 15_000 }
 
 export function createHelper(options: HelperOptions) {
   const backoff = options.backoffMs ?? [1000, 2000, 5000, 10_000, 30_000]
@@ -32,6 +34,8 @@ export function createHelper(options: HelperOptions) {
   let status: HelperStatus | undefined
   let gaveUp: string | undefined
   let stopped = false
+  let starting = false
+  let helloTimer: NodeJS.Timeout | undefined
   let nextId = 1
   let lastStderr = ''
   let restartTimer: NodeJS.Timeout | undefined
@@ -43,6 +47,8 @@ export function createHelper(options: HelperOptions) {
   let readyWaiters: Array<(s: HelperStatus) => void> = []
 
   const settleReady = (s: HelperStatus): void => {
+    if (helloTimer) clearTimeout(helloTimer)
+    helloTimer = undefined
     status = s
     const waiters = readyWaiters
     readyWaiters = []
@@ -92,9 +98,22 @@ export function createHelper(options: HelperOptions) {
   }
 
   const start = async (): Promise<void> => {
-    if (stopped || gaveUp) return
-    const decoder = new FrameDecoder(onFrame)
-    let spawned: SpawnedProgram
+    if (stopped || gaveUp || starting || program) return
+    starting = true
+    try {
+      await spawnOne()
+    } finally {
+      starting = false
+    }
+  }
+
+  const spawnOne = async (): Promise<void> => {
+    // Frames from a stopped helper or a superseded process are dropped
+    const decoder = new FrameDecoder((frame) => {
+      if (stopped || program !== spawned) return
+      onFrame(frame)
+    })
+    let spawned: SpawnedProgram | undefined
     try {
       spawned = await options.spawn(options.command, options.args ?? [], {
         cwd: options.cwd,
@@ -117,11 +136,20 @@ export function createHelper(options: HelperOptions) {
       settleReady({ ok: false, problem: `trek-sim could not start: ${err instanceof Error ? err.message : String(err)}` })
       return
     }
-    if (stopped) { spawned.kill(); return }
-    program = spawned
-    void spawned.done.then(({ code, signal }) => {
-      if (program !== spawned) return
+    const mine = spawned!
+    if (stopped) { mine.kill(); return }
+    program = mine
+    helloTimer = setTimeout(() => {
+      helloTimer = undefined
+      options.log.warn('trek-sim did not say hello in time; restarting it')
+      mine.kill()
+    }, options.helloTimeoutMs ?? 20_000)
+    helloTimer.unref()
+    void mine.done.then(({ code, signal }) => {
+      if (program !== mine) return
       program = undefined
+      if (helloTimer) clearTimeout(helloTimer)
+      helloTimer = undefined
       const wasReady = status?.ok === true
       failPending(helperError('FAILED', 'trek-sim stopped'))
       if (stopped) return
@@ -154,7 +182,7 @@ export function createHelper(options: HelperOptions) {
       if (gaveUp) return Promise.resolve({ ok: false, problem: gaveUp })
       if (status) return Promise.resolve(status)
       const waiting = new Promise<HelperStatus>((resolve) => readyWaiters.push(resolve))
-      if (!program && !restartTimer) void start()
+      if (!program && !restartTimer && !starting) void start()
       return waiting
     },
     status(): HelperStatus {
@@ -182,6 +210,8 @@ export function createHelper(options: HelperOptions) {
       stopped = true
       if (restartTimer) clearTimeout(restartTimer)
       restartTimer = undefined
+      if (helloTimer) clearTimeout(helloTimer)
+      helloTimer = undefined
       failPending(helperError('FAILED', 'trek-sim stopped'))
       settleReady({ ok: false, problem: 'trek-sim was stopped' })
       const p = program
