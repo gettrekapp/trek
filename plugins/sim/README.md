@@ -132,10 +132,17 @@ Known limits: view-only (input is S2); one side column at a time; a rotation or 
 ## Helper
 
 `native/trek-sim` is a SwiftPM package (`npm run sim:build`, binary `native/trek-sim/.build/release/trek-sim`). The
-server finds it in this order: `TREK_SIM_PATH` (an absolute path; a relative one is refused), then the first
-existing of these, then `trek-sim` on PATH. Run from source: `<repo>/bin/trek-sim`, then the dev build above. In the
-bundled server (`trek-server.cjs`, which the app runs from `out/server`): `bin/trek-sim` and `../bin/trek-sim` beside
-the bundle, then the dev build at `../../native/trek-sim/.build/release/trek-sim`. S1b decides the packaged location. `TREK_SIM_DEBUG=1` makes
+server finds it in this order, first existing wins:
+
+| Run mode | Candidates, in order |
+| --- | --- |
+| any | `TREK_SIM_PATH` (an absolute path; a relative one is refused) |
+| Trek.app (`Resources/app.asar/out/server/trek-server.cjs`) | `Trek.app/Contents/Resources/bin/trek-sim` (outside the asar; spawn can't run a file inside it) |
+| server tarball / bundle (`trek-server.cjs`) | `bin/trek-sim` beside the bundle, `../bin/trek-sim`, then the dev builds at `../../native/trek-sim/.build/release/trek-sim` and `.build/apple/Products/Release/trek-sim` |
+| from source | `<repo>/bin/trek-sim`, then the same two dev builds (`sim:build`, `sim:build:universal`) |
+| last | `trek-sim` on PATH |
+
+Candidates inside an `app.asar` path are never used. `TREK_SIM_DEBUG=1` makes
 it log CoreSimulator detail to stderr. One helper runs per server, started on first use and restarted with back-off
 when it crashes. It talks length-prefixed JSON and video frames on stdio. It links a vendored copy of Facebook's idb
 (commit 6109eb239979a5ff2550f86502307d0afb5c6889, MIT; `native/trek-sim/vendor/idb`).
