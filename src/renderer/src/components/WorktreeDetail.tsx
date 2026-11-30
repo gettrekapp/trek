@@ -13,7 +13,7 @@ import { usePrProviders } from '../plugins/usePrProviders'
 import { prLabel, prOwner } from '../../../shared/plugins/pullRequests.ts'
 import { cycleTab, focusInGlobalPanel, focusTerminal, tabCycleStep } from '../terminals'
 import { getBackend } from '../backend'
-import { PluginPanels, PluginWorktreeSlot, usePluginPanels } from '../plugins/WorktreeSlots'
+import { PluginPanels, PluginWorktreeSide, PluginWorktreeSlot, usePluginPanels, useWorktreeSide } from '../plugins/WorktreeSlots'
 import { pluginWorktreeOf } from '../plugins/projectView'
 import { runDot as runMenuDot } from '../plugins/slots'
 import { useFeatures } from '../useFeatures'
@@ -218,6 +218,8 @@ export function WorktreeDetail({
     [info?.path, info?.repoId, info?.branch, info?.isMain, info?.prunable, project]
   )
   const pluginPanels = usePluginPanels(pluginWorktree)
+  // The plugin column beside the terminal card, if one is open (S1b-1).
+  const sideEntry = useWorktreeSide()
   // A plugin's panel whose entry went (the plugin switched off, or it left this worktree out): back to the sessions.
   useEffect(() => {
     if (panel.startsWith('plugin:') && !pluginPanels.some((p) => p.panelId === panel)) setPanel('sessions')
@@ -940,82 +942,85 @@ export function WorktreeDetail({
         )}
       </div>
 
-      <div className="terminal-card">
-        {order.map((id) => (
-          <TerminalPane
-            key={id}
-            terminalId={id}
-            visible={panel === 'sessions' && id === activeId && !projectPage}
+      <div className={`detail-body${pluginWorktree && sideEntry ? ' has-side' : ''}`}>
+        <div className="terminal-card">
+          {order.map((id) => (
+            <TerminalPane
+              key={id}
+              terminalId={id}
+              visible={panel === 'sessions' && id === activeId && !projectPage}
+            />
+          ))}
+          {panel === 'sessions' && order.length === 0 && (
+            <div className="no-session">
+              {dormant.length > 0 && instance ? (
+                <>
+                  <span>
+                    Unloaded — {dormant.length} saved session
+                    {dormant.length === 1 ? '' : 's'}: {dormant.map((t) => t.title).join(', ')}
+                  </span>
+                  <button
+                    className="btn btn-accent"
+                    disabled={offline || missing}
+                    onClick={() => void getBackend().worktrees.load(instance.id)}
+                  >
+                    Load session{dormant.length === 1 ? '' : 's'}
+                  </button>
+                  <span className="no-session-hint">
+                    {missing
+                      ? 'Its directory is gone on the server: delete the worktree to drop it.'
+                      : 'Loading resumes each session where it left off.'}
+                  </span>
+                </>
+              ) : (
+                <>
+                  <span>No session in this worktree yet.</span>
+                  <button
+                    className="btn btn-accent"
+                    disabled={offline || missing}
+                    onClick={() =>
+                      void getBackend().sessions.start(
+                        instance ? { worktreeId: instance.id } : { path: info.path }
+                      )
+                    }
+                  >
+                    Start session
+                  </button>
+                </>
+              )}
+            </div>
+          )}
+          <ChangesPanel
+            key={info.path}
+            visible={panel === 'changes'}
+            paused={offline}
+            state={changesState}
+            path={info.path}
+            source={changesSource}
+            onSource={setChangesSource}
+            review={{
+              enabled: features.review,
+              needsUpdate: !features.review && !offline,
+              draft: repo.worktreeReviews?.[info.path],
+              targets: reviewTargets,
+              noTargets: loaded ? 'Start a session in this worktree to send the review to' : 'Load the worktree to send the review to one of its sessions',
+              offline
+            }}
           />
-        ))}
-        {panel === 'sessions' && order.length === 0 && (
-          <div className="no-session">
-            {dormant.length > 0 && instance ? (
-              <>
-                <span>
-                  Unloaded — {dormant.length} saved session
-                  {dormant.length === 1 ? '' : 's'}: {dormant.map((t) => t.title).join(', ')}
-                </span>
-                <button
-                  className="btn btn-accent"
-                  disabled={offline || missing}
-                  onClick={() => void getBackend().worktrees.load(instance.id)}
-                >
-                  Load session{dormant.length === 1 ? '' : 's'}
-                </button>
-                <span className="no-session-hint">
-                  {missing
-                    ? 'Its directory is gone on the server: delete the worktree to drop it.'
-                    : 'Loading resumes each session where it left off.'}
-                </span>
-              </>
-            ) : (
-              <>
-                <span>No session in this worktree yet.</span>
-                <button
-                  className="btn btn-accent"
-                  disabled={offline || missing}
-                  onClick={() =>
-                    void getBackend().sessions.start(
-                      instance ? { worktreeId: instance.id } : { path: info.path }
-                    )
-                  }
-                >
-                  Start session
-                </button>
-              </>
-            )}
-          </div>
-        )}
-        <ChangesPanel
-          key={info.path}
-          visible={panel === 'changes'}
-          paused={offline}
-          state={changesState}
-          path={info.path}
-          source={changesSource}
-          onSource={setChangesSource}
-          review={{
-            enabled: features.review,
-            needsUpdate: !features.review && !offline,
-            draft: repo.worktreeReviews?.[info.path],
-            targets: reviewTargets,
-            noTargets: loaded ? 'Start a session in this worktree to send the review to' : 'Load the worktree to send the review to one of its sessions',
-            offline
-          }}
-        />
-        <NotesPanel visible={panel === 'notes'} repoId={repo.id} noteKey={noteKey} />
-        {features.history && info.branch && <HistoryPanel visible={panel === 'history'} repoId={repo.id} branch={info.branch} />}
-        {showDocker && <DockerPanel key={repo.id} visible={panel === 'docker'} />}
-        {pluginWorktree && <PluginPanels worktree={pluginWorktree} panels={pluginPanels} open={panel} />}
-        {showStack && stack && (
-          <StackPanel
-            visible={panel === 'stack'}
-            worktreePath={info.path}
-            status={stack}
-            onChanged={refreshStack}
-          />
-        )}
+          <NotesPanel visible={panel === 'notes'} repoId={repo.id} noteKey={noteKey} />
+          {features.history && info.branch && <HistoryPanel visible={panel === 'history'} repoId={repo.id} branch={info.branch} />}
+          {showDocker && <DockerPanel key={repo.id} visible={panel === 'docker'} />}
+          {pluginWorktree && <PluginPanels worktree={pluginWorktree} panels={pluginPanels} open={panel} />}
+          {showStack && stack && (
+            <StackPanel
+              visible={panel === 'stack'}
+              worktreePath={info.path}
+              status={stack}
+              onChanged={refreshStack}
+            />
+          )}
+        </div>
+        {pluginWorktree && <PluginWorktreeSide worktree={pluginWorktree} />}
       </div>
 
       {showTicket && info.branch && (

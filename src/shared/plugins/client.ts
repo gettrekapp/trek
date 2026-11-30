@@ -99,6 +99,31 @@ export interface PluginSession {
   branch: string | null
 }
 
+/** How a plugin stream ended */
+export interface PluginStreamClose {
+  code: number
+  reason: string
+}
+
+/** A plugin's stream socket (`/<id>/<name>`); see ClientPluginHost.openStream */
+export interface PluginStream {
+  /** Text frames after the hello (JSON the plugin parses); returns the unsubscribe */
+  onText(listener: (text: string) => void): () => void
+  /** Binary frames, one per message; returns the unsubscribe */
+  onBinary(listener: (data: Uint8Array) => void): () => void
+  /**
+   * Fires once. code 4100 = this server has no such stream (it answered the hello with `welcome`). 4101 = refused
+   * before it opened (no connection to the server in this window, too many streams, a bad path), the plugin was
+   * turned off (reason 'plugin turned off'), or the desktop relay stopped a stream whose renderer wasn't reading
+   * (reason 'renderer not reading': retry). A socket that never opened, a network drop or a server restart arrives
+   * as 1006 / 1001 / 1012 (the desktop relay reports 1012 when the server entry is removed or re-pointed): retry
+   * with a back-off, and open a new stream when the host reports a change (onChanged, which a reconnect fires).
+   * Otherwise the server's own close code.
+   */
+  onClose(listener: (close: PluginStreamClose) => void): () => void
+  close(): void
+}
+
 export interface ClientPluginHost {
   readonly id: string
   /** The window's project */
@@ -126,6 +151,13 @@ export interface ClientPluginHost {
     /** A change made in any window; returns the unsubscribe */
     onChange(listener: (prefs: Record<string, PluginPrefValue>) => void): () => void
   }
+  /**
+   * Opens this plugin's stream `/<id>/<name>` on the window's server (S1b-1). Reaches only this plugin's own
+   * endpoint; the host sends the hello itself. When the plugin is turned off the stream closes with
+   * `{code: 4101, reason: 'plugin turned off'}`; when the window's project or server changes it is closed silently
+   * (no close event: the plugin's components unmount with the window's project).
+   */
+  openStream(name: string, query: Record<string, string>): PluginStream
   /** A session's label as the window shows it ("Claude 2", the worktree's name) */
   terminalLabel(terminalId: string): string
   /**
@@ -203,6 +235,19 @@ export interface WorktreeSlotProps {
   worktree: PluginWorktree
 }
 
+/** A right-docked column beside a worktree's terminal, with a drag handle and a per-project width and collapse state (S1b-1) */
+export interface WorktreeSideSlot {
+  /** The column's title (its toggle's label) */
+  title: string
+  /** Initial width, px */
+  defaultWidth: number
+  /** Narrowest the drag handle allows, px */
+  minWidth: number
+  /** Widest the drag handle allows, px */
+  maxWidth: number
+  Component: FC<WorktreeSlotProps>
+}
+
 /** An entry in a worktree's Run menu and the panel it opens (plugins E3) */
 export interface WorktreePanelSlot {
   /**
@@ -272,7 +317,9 @@ export interface ClientPlugin {
     /** An entry in a worktree's Run menu, between Docker and Stack, and the panel it opens (plugins E3) */
     worktreePanel?: WorktreePanelSlot
     /** In a worktree's header, after its git chip (plugins E3); `openPanel` opens the plugin's worktreePanel */
-    worktreeChip?: FC<WorktreeSlotProps & { openPanel(): void }>
+    worktreeChip?: FC<WorktreeSlotProps & { openPanel(): void; toggleSide(): void; sideOpen: boolean }>
+    /** A column beside the worktree's terminal; the chip's `toggleSide` and `sideOpen` show and hide it (S1b-1) */
+    worktreeSide?: WorktreeSideSlot
     /** On a worktree's sidebar row, after its PR (plugins E3) */
     sidebarBadge?: FC<WorktreeSlotProps>
     /** `<dt>`/`<dd>` pairs in a worktree's hover card, after Git (plugins E3) */

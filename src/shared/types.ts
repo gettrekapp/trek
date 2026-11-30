@@ -249,6 +249,25 @@ export interface SessionSelect {
  */
 export type V2SocketOpenResult = { ok: true; socketId: string } | { ok: false; removed: boolean; reason: string }
 
+/** A plugin stream socket the renderer asks main to open (src/main/v2stream.ts): `path` is `/<plugin id>/<name>`. */
+export interface V2StreamOpenRequest {
+  serverEntryId: string
+  path: string
+  /** URL-encoded, as streamQuery() makes it */
+  query: string
+}
+
+export type V2StreamOpenResult = V2SocketOpenResult
+
+/** Main → renderer on `v2stream:event`: `close` comes once, and never after the page closed the stream itself. */
+export interface StreamRelayEvent {
+  socketId: string
+  type: 'open' | 'text' | 'binary' | 'close'
+  data?: string | Uint8Array
+  code?: number
+  reason?: string
+}
+
 /** The result of a one-shot v2 connection test. */
 export interface AppServerTest {
   status: string

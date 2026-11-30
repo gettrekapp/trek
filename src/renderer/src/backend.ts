@@ -14,6 +14,8 @@
 // reject; the v2 backend skips the dialog for NOT_CONNECTED, which the offline window already shows.
 import { NO_FEATURES, type BackendFeatures } from './backendFeatures.ts'
 import { errorText } from './v2/errors.ts'
+import { unavailableStream } from './plugins/pluginStream.ts'
+import type { PluginStream } from '../../shared/plugins/client.ts'
 import type { LlmSelection } from '../../shared/providers/types'
 import type { AgentModel } from '../../shared/plugins/agents'
 import type {
@@ -284,6 +286,11 @@ export interface WindowBackend {
     onEvent(event: string, listener: (payload: unknown) => void): () => void
     /** Each time the window's connection comes up (a reconnect too); returns the unsubscribe */
     onConnected(listener: () => void): () => void
+    /**
+     * A plugin's stream `/<pluginId>/<name>` on the window's server (S1b-1; pluginStream.ts); closes with 4101 when
+     * the window has no server connection. Throws for a bad name or query.
+     */
+    openStream(pluginId: string, name: string, query: Record<string, string>): PluginStream
   }
 }
 
@@ -354,7 +361,7 @@ export const idleBackend: WindowBackend = {
     promptFailed: (title, err) => void window.api.showError(title, String(err)),
     inline: (err) => errorText(err)
   },
-  plugins: { projectId: null, welcome: () => undefined, request: noProject, worktreeId: () => undefined, onEvent: () => () => {}, onConnected: () => () => {} }
+  plugins: { projectId: null, welcome: () => undefined, request: noProject, worktreeId: () => undefined, onEvent: () => () => {}, onConnected: () => () => {}, openStream: () => unavailableStream('No project is open in this window') }
 }
 
 let current: WindowBackend = idleBackend

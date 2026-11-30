@@ -2,13 +2,14 @@
 // on the window's backend, its per-app preferences in the app settings, the window's session
 // labels, its read-only session view (campsite), and its project's repositories and core's dialogs
 // (plugins E3). One per (backend, plugin): a window that moves to another server or project gets new ones.
-import type { ClientPluginHost, PluginConfirmPrompt, PluginRepo, PluginSession } from '../../../shared/plugins/client.ts'
+import type { ClientPluginHost, PluginConfirmPrompt, PluginRepo, PluginSession, PluginStreamClose } from '../../../shared/plugins/client.ts'
 import type { PluginManifest, PluginPrefValue, PluginSettingValues } from '../../../shared/plugins/manifest.ts'
 import type { AppSettings, AppSettingsPatch } from '../../../shared/appSettings.ts'
 import type { WindowBackend } from '../backend'
 import { CAPABILITY } from '../../../shared/protocolV2.ts'
-import { changedFor, forProject } from './presence.ts'
+import { changedFor, forProject, pluginActive, type PluginStatus } from './presence.ts'
 import { ticketInfoStore, type TicketInfoStore } from './ticketInfo.ts'
+import { createStreamTracker } from './pluginStream.ts'
 
 export interface AppSettingsApi {
   get(): Promise<AppSettings>
@@ -87,14 +88,36 @@ const confirmFields = (prompt: PluginConfirmPrompt): PluginConfirmPrompt => ({
   confirmLabel: String(prompt.confirmLabel)
 })
 
+/** Each host's open streams (S1b-1), closed by closeHostStreams */
+const hostStreams = new WeakMap<ClientPluginHost, ReturnType<typeof createStreamTracker>>()
+
+/**
+ * Closes the streams a plugin opened through `host`; with `report`, their close listeners hear it, else nothing
+ * follows. The host stays usable.
+ */
+export function closeHostStreams(host: ClientPluginHost, report?: PluginStreamClose): void {
+  hostStreams.get(host)?.closeAll(report ? { report } : {})
+}
+
+/** The close a plugin's streams report when it is turned off */
+export const PLUGIN_OFF_CLOSE: PluginStreamClose = Object.freeze({ code: 4101, reason: 'plugin turned off' })
+
+/** A plugin no longer active in the window ends its streams with PLUGIN_OFF_CLOSE (PluginRuntimes runs it). */
+export function closeInactiveStreams(entries: readonly { status: PluginStatus; host: ClientPluginHost }[]): void {
+  for (const e of entries) if (!pluginActive(e.status)) closeHostStreams(e.host, PLUGIN_OFF_CLOSE)
+}
+
 export function createClientHost(manifest: PluginManifest, backend: WindowBackend, deps: HostDeps): ClientPluginHost {
   const { id } = manifest
   const projectId = backend.plugins.projectId ?? ''
   /** The project settings the plugin's manifest declares: the only ones its host reads or writes */
   const settingKeys = Object.keys(manifest.projectSettings ?? {})
-  return {
+  const streams = createStreamTracker()
+  const host: ClientPluginHost = {
     id,
     projectId,
+    // Only this plugin's own `/<id>/<name>`: the host fixes the id, the backend adds the window's server.
+    openStream: (name, query) => streams.track(backend.plugins.openStream(id, String(name), { ...query })),
     request: <T>(method: string, params: Record<string, unknown> = {}, options?: { timeoutMs?: number }) =>
       backend.plugins.request(`${id}.${method}`, params, requestOptions(options)) as Promise<T>,
     onEvent: <T>(event: string, listener: (data: T) => void) =>
@@ -178,4 +201,6 @@ export function createClientHost(manifest: PluginManifest, backend: WindowBacken
         }
       : undefined
   }
+  hostStreams.set(host, streams)
+  return host
 }

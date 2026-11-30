@@ -60,7 +60,14 @@ plugin's stream failed to start or asked for an invalid close code, `1001` the s
 phone access turned off; any other code is the plugin's (`sim`: `4004`, `4005`).
 A binary frame from a client is refused on both kinds of socket. A server without that stream (an older one, or one
 where the plugin isn't available on its OS) routes the path to the main socket and answers the `hello` with a
-`welcome`: a client that gets a `welcome` on a stream socket closes it and treats it as "no stream".
+`welcome`: a client that gets a `welcome` on a stream socket closes it and treats it as "no stream". So a plugin
+stream's first text frame must never be `{"type":"welcome"…}`. A plugin stream's binary messages must also start
+with a `u32be` flags word whose bit 0 is the keyframe flag: the desktop app's relay (which keeps the server token out
+of the renderer) drops delta chunks under backpressure by it: once it has dropped one, it drops deltas until the
+next keyframe. The relay itself reports, as close codes the page hears: `1006` for a socket that never opened (a
+failed connect), `1012` when the app's server entry is removed or re-pointed, and `4101` "renderer not reading" when
+it stopped a stream whose renderer had acked nothing for 30 s while 2 MiB or more waited; a client may reconnect
+after any of these (with a back-off).
 
 ## Requests
 

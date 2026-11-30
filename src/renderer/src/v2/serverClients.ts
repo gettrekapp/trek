@@ -8,11 +8,15 @@ import { version } from '../../../../package.json'
 
 let registry: ServerRegistry | null = null
 
+/** The hello's client name and version: the window's connection's, and its plugin streams' (pluginStream.ts) */
+export const CLIENT_NAME = 'trek-desktop'
+export const CLIENT_VERSION: string = version
+
 function servers(): ServerRegistry {
   registry ??= new ServerRegistry({
     createSocket: ipcSocketFactory(window.api.v2Socket),
-    client: 'trek-desktop',
-    clientVersion: version
+    client: CLIENT_NAME,
+    clientVersion: CLIENT_VERSION
   })
   return registry
 }

@@ -31,6 +31,7 @@ import {
 } from './localServer'
 import { localStatusLabel } from '../shared/appServerRules.ts'
 import { registerV2Relay } from './v2relay'
+import { registerStreamRelay } from './v2streamIpc'
 import { importFromMenu, offerFirstLaunchImport, openFromOs, registerImportHandlers } from './importUi'
 import { fixPath } from './env'
 import { removeStaleMcpConfigs } from './staleMcpConfigs'
@@ -286,6 +287,7 @@ app.whenReady().then(async () => {
   const attention = attentionHooks()
   registerAppServerHandlers({ linked: attention.linked, unlinked: attention.unlinked, listChanged: attention.relabel })
   registerV2Relay()
+  registerStreamRelay()
   registerLocalServerHandlers()
   startAppUpdates({ prepareQuit })
   buildMenu()

@@ -10,6 +10,7 @@ import { voiceClientPlugin } from './voice/client/index.tsx'
 import { linearClientPlugin } from './linear/client/index.tsx'
 import { azureDevOpsClientPlugin } from './azure-devops/client/index.ts'
 import { githubClientPlugin } from './github/client/index.ts'
+import { simClientPlugin } from './sim/client/index.tsx'
 import { colimaClientPlugin } from './colima/client/index.tsx'
 import { campsiteClientPlugin } from './campsite/client/index.tsx'
 
@@ -23,6 +24,7 @@ export const BUILTIN_CLIENT_PLUGINS: readonly ClientPlugin[] = [
   linearClientPlugin,
   azureDevOpsClientPlugin,
   githubClientPlugin,
+  simClientPlugin,
   colimaClientPlugin,
   campsiteClientPlugin
 ]

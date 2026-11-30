@@ -29,7 +29,8 @@ import {
 } from './appServersRules'
 import { SERVER_REMOVED_MESSAGE, globalSocketFactory, pairingLink } from '../shared/client/index.ts'
 import { probeServer } from './appServerProbe'
-import { closeForServer } from './v2relay'
+import { closeForServer as closeRelaySockets } from './v2relay'
+import { closeStreamsForServer } from './v2streamIpc'
 import { checkLocalServer, localEntry, localServerUrl, localToken, onLocalServerChanged } from './localServer'
 import { LOCAL_ENTRY_ID } from './localServerRules'
 import { isLocalEntryId, isLoopbackUrl, phoneAccessLabel, phonePairingAddress } from '../shared/appServerRules.ts'
@@ -39,6 +40,12 @@ import { NOT_CONNECTED, applyServerUpdate } from './applyServerUpdate'
 import type { PhoneAccess, UpdateStatus } from '../shared/protocolV2.ts'
 import type { RegisteredServer } from '../shared/client/index.ts'
 import type { AppServerInfo, AppServerPairing, AppServersChanged, AppServerTest } from '../shared/types'
+
+/** Relay sockets and plugin streams on an entry's old URL close; each page sees the close. */
+function closeForServer(serverEntryId: string, reason: string): void {
+  closeRelaySockets(serverEntryId, reason)
+  closeStreamsForServer(serverEntryId, reason)
+}
 
 const FILE_NAME = 'app-servers.json'
 
