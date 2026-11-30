@@ -1,7 +1,8 @@
 // Plugin streams from the web client (iOS Simulator S1b-1): the page opens /<id>/<name> on its own origin, so the
 // browser sends the HttpOnly session cookie and a same-origin Origin (server.ts acceptStream reads both). Same
 // surface and event semantics as the desktop relay (src/main/v2stream.ts) from the renderer's point of view; the
-// hello's token stays '' (the cookie authenticates), and there is no byte budget, so `ack` does nothing.
+// hello's token stays '' (the cookie authenticates). Known gap: there is no relay backpressure on the web (the page
+// owns the socket, `ack` does nothing); the sim client's decoder drops deltas when its queue grows.
 import { streamQuery, streamUrl } from '../shared/plugins/streamPath.ts'
 import type { RendererApi } from '../preload/index'
 
@@ -10,7 +11,8 @@ type StreamEvent = Parameters<Parameters<V2StreamApi['onEvent']>[0]>[0]
 
 /** What this needs of the browser's WebSocket. */
 export interface StreamBrowserSocket {
-  binaryType: string
+  /** A real WebSocket has it; the injected class may not (browserRelay's BrowserSocket), so it is optional. */
+  binaryType?: string
   onopen: ((e: unknown) => void) | null
   onmessage: ((e: { data: unknown }) => void) | null
   onerror: ((e: unknown) => void) | null
@@ -25,6 +27,8 @@ export type StreamSocketClass = new (url: string) => StreamBrowserSocket
 const STREAM_PATH_RE = /^\/[a-z][a-z0-9-]{0,31}\/[A-Za-z0-9_-]{1,64}$/
 /** The server's frame limit for stream sockets (v2stream.ts MAX_STREAM_TEXT_BYTES). */
 const MAX_TEXT_BYTES = 64 * 1024
+/** Per page, as the desktop RelayTable (v2relayRules.ts MAX_SOCKETS_PER_OWNER). */
+const MAX_SOCKETS = 16
 
 export function browserStream(locationUrl: () => string, Socket: StreamSocketClass): V2StreamApi {
   const sockets = new Map<string, StreamBrowserSocket>()
@@ -52,6 +56,7 @@ export function browserStream(locationUrl: () => string, Socket: StreamSocketCla
       } catch (err) {
         return refuse(`Bad stream query: ${err instanceof Error ? err.message : String(err)}`)
       }
+      if (sockets.size >= MAX_SOCKETS) return refuse('Too many sockets for this window')
       const socketId = `web-stream-${++next}`
       let ws: StreamBrowserSocket
       try {

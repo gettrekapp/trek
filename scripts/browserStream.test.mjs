@@ -53,6 +53,40 @@ test('open: ids come from a counter; bad path or query is refused with no socket
   assert.equal(FakeSocket.made.length, 0)
 })
 
+test('refusal reasons', async () => {
+  const { api } = setup()
+  assert.equal((await api.open(req({ path: '/x' }))).reason, 'Bad stream path')
+  assert.equal((await api.open(req({ query: 5 }))).reason, 'Bad stream query')
+  assert.match((await api.open(req({ query: 'bad-key=1' }))).reason, /^Bad stream query: /)
+})
+
+test('a base-path page URL still gives the absolute stream path', async () => {
+  const { api } = setup('https://h/p/abc')
+  await api.open(req({ query: '' }))
+  assert.equal(FakeSocket.made[0].url, 'wss://h/sim/stream')
+})
+
+test('cap: 16 open sockets per page, a closed one frees a slot', async () => {
+  const { api } = setup()
+  const ids = []
+  for (let i = 0; i < 16; i++) ids.push((await api.open(req())).socketId)
+  const r = await api.open(req())
+  assert.deepEqual([r.ok, r.reason], [false, 'Too many sockets for this window'])
+  assert.equal(FakeSocket.made.length, 16)
+  api.close(ids[0])
+  assert.equal((await api.open(req())).ok, true)
+})
+
+test('events after a server-initiated close are ignored', async () => {
+  const { api, events } = setup()
+  await api.open(req())
+  const ws = FakeSocket.made[0]
+  ws.onclose({ code: 1000, reason: '' })
+  ws.onopen({})
+  ws.onmessage({ data: 'late' })
+  assert.deepEqual(events.map((e) => e.type), ['close'])
+})
+
 test('events: open, text, binary as Uint8Array, one close', async () => {
   const { api, events } = setup()
   const { socketId } = await api.open(req())
