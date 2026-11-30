@@ -9,7 +9,7 @@ import { allBranchTickets, allWorktrees, GLOBAL_WORKTREE_ID, useAppStore } from 
 import { revealTerminal, terminalLabel } from '../terminals'
 import { SettingNumber, SettingText } from '../components/SettingText'
 import type { ProjectFile, WorktreeInstance } from '../../../shared/types'
-import { closeHostStreams, createClientHost, type HostDeps } from './host'
+import { closeInactiveStreams, createClientHost, type HostDeps } from './host'
 import { unavailableStream } from './pluginStream.ts'
 import { cachedProjectSettings, cachedRepos } from './projectView'
 import { pluginActive, pluginRequired, pluginStatus, type PluginStatus } from './presence'
@@ -245,10 +245,8 @@ export function PluginScope({ entry, fallback, children }: { entry: PluginEntry;
 /** Each active plugin's Runtime, remounted when the window's backend changes (keyed on the backend, not its project id: another server with the same project id remounts too). */
 export function PluginRuntimes(): React.JSX.Element {
   const entries = usePluginEntries()
-  // A plugin turned off loses the streams it opened (its components unmount; this catches one left open).
-  useEffect(() => {
-    for (const e of entries) if (!pluginActive(e.status)) closeHostStreams(e.host)
-  }, [entries])
+  // A plugin turned off ends the streams it opened, each with a 4101 close its listeners hear.
+  useEffect(() => closeInactiveStreams(entries), [entries])
   return (
     <>
       {entries

@@ -160,11 +160,13 @@ export function openPluginStream(opts: OpenPluginStreamOptions): PluginStream {
   let opened = false
   let firstText = true
   let unacked = 0
+  let warnedBinary = false
 
   const off = transport.onEvent((event) => {
     if (core.ended()) return
     if (socketId === null) {
-      early?.push(event)
+      // Only open and close can come before open() resolves: the server sends nothing until it has the hello.
+      if (event.type === 'open' || event.type === 'close') early?.push(event)
       return
     }
     if (event.socketId === socketId) handle(event)
@@ -206,7 +208,13 @@ export function openPluginStream(opts: OpenPluginStreamOptions): PluginStream {
       }
       case 'binary': {
         const data = asBytes(event.data)
-        if (!data) return
+        if (!data) {
+          if (!warnedBinary) {
+            warnedBinary = true
+            console.warn(`[plugin stream] ${path}: a binary frame that is not bytes was dropped`)
+          }
+          return
+        }
         core.binary(data)
         if (core.ended()) return
         unacked += data.byteLength
@@ -266,34 +274,44 @@ export function openPluginStream(opts: OpenPluginStreamOptions): PluginStream {
   })
 }
 
+/** A tracked stream: closed with a close event reported (`report`), or silently (null) */
+type TrackedEnd = (report: PluginStreamClose | null) => void
+
 /** The streams one owner (a plugin's host, a window's backend) opened, closed together when it goes. */
 export function createStreamTracker() {
-  const open = new Set<PluginStream>()
+  const open = new Map<PluginStream, TrackedEnd>()
   return {
     /** Tracks `stream` until it closes; returns it with close() also untracking it */
     track(stream: PluginStream): PluginStream {
-      open.add(stream)
-      stream.onClose(() => open.delete(stream))
-      return {
-        onText: (listener) => stream.onText(listener),
-        onBinary: (listener) => stream.onBinary(listener),
-        onClose: (listener) => stream.onClose(listener),
-        close: () => {
-          open.delete(stream)
-          stream.close()
-        }
-      }
-    },
-    /** Closes every tracked stream (no close event follows) */
-    closeAll(): void {
-      for (const stream of [...open]) {
-        open.delete(stream)
+      const core = streamCore()
+      const end: TrackedEnd = (report) => {
+        open.delete(wrapped)
         try {
           stream.close()
         } catch (err) {
           console.warn('[plugin stream] closing a stream threw', err)
         }
+        if (report) core.finish(report)
+        else core.silence()
       }
+      const wrapped = core.stream(() => {
+        if (!core.ended()) end(null)
+      })
+      open.set(wrapped, end)
+      stream.onText((text) => core.text(text))
+      stream.onBinary((data) => core.binary(data))
+      stream.onClose((close) => {
+        open.delete(wrapped)
+        core.finish(close)
+      })
+      return wrapped
+    },
+    /**
+     * Closes every tracked stream: with `report`, each one's close listeners hear it (a plugin turned off);
+     * without, nothing follows (the window left the project, its plugin components unmount with it).
+     */
+    closeAll(options: { report?: PluginStreamClose } = {}): void {
+      for (const end of [...open.values()]) end(options.report ?? null)
     },
     size: (): number => open.size
   }

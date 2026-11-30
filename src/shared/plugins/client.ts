@@ -113,7 +113,9 @@ export interface PluginStream {
   onBinary(listener: (data: Uint8Array) => void): () => void
   /**
    * Fires once. code 4100 = this server has no such stream (it answered the hello with `welcome`); 4101 = the
-   * window's connection to the server is gone / not available; otherwise the server's close code.
+   * window's connection to the server is gone / not available; otherwise the server's close code. Once a stream
+   * has opened, a network drop or a server restart arrives as the transport's or server's code (1006, 1001,
+   * 1012…), not 4101: a plugin opens a new stream when the host reports a change (onChanged, which a reconnect fires).
    */
   onClose(listener: (close: PluginStreamClose) => void): () => void
   close(): void
@@ -148,8 +150,9 @@ export interface ClientPluginHost {
   }
   /**
    * Opens this plugin's stream `/<id>/<name>` on the window's server (S1b-1). Reaches only this plugin's own
-   * endpoint; the host sends the hello itself. The stream is closed when the window's project changes or the
-   * plugin is turned off.
+   * endpoint; the host sends the hello itself. When the plugin is turned off the stream closes with
+   * `{code: 4101, reason: 'plugin turned off'}`; when the window's project or server changes it is closed silently
+   * (no close event: the plugin's components unmount with the window's project).
    */
   openStream(name: string, query: Record<string, string>): PluginStream
   /** A session's label as the window shows it ("Claude 2", the worktree's name) */

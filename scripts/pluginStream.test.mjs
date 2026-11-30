@@ -4,7 +4,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { ACK_BYTES, createStreamTracker, openPluginStream, unavailableStream } from '../src/renderer/src/plugins/pluginStream.ts'
-import { closeHostStreams, createClientHost } from '../src/renderer/src/plugins/host.ts'
+import { closeHostStreams, closeInactiveStreams, createClientHost, PLUGIN_OFF_CLOSE } from '../src/renderer/src/plugins/host.ts'
+import { createV2Backend } from '../src/renderer/src/v2/backendV2.ts'
 
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0))
 
@@ -56,6 +57,56 @@ test('opens the plugin path with the query and sends the hello only after open, 
   assert.deepEqual(JSON.parse(text), { type: 'hello', protocolVersion: 2, client: 'trek-desktop', clientVersion: '1.2.3', token: '' })
   emit({ type: 'open' })
   assert.equal(calls.length, 2, 'one hello')
+})
+
+test('a close heard before open() resolves is replayed as a failed connect: 4101', async () => {
+  const { transport } = fakeTransport({ events: [{ socketId: 's1', type: 'close', code: 1006, reason: 'connection failed' }] })
+  const got = record(open(transport))
+  await tick()
+  assert.deepEqual(got.close, [{ code: 4101, reason: 'connection failed' }])
+})
+
+test("only open and close are held before open() resolves; other sockets' frames never arrive", async () => {
+  const { transport, calls, emit } = fakeTransport({
+    events: [
+      { socketId: 's1', type: 'text', data: 'early' },
+      { socketId: 's1', type: 'binary', data: new Uint8Array(4) },
+      { socketId: 'other', type: 'close', code: 1000, reason: '' }
+    ]
+  })
+  const got = record(open(transport))
+  await tick()
+  emit({ type: 'open' })
+  emit({ socketId: 'other', type: 'text', data: 'x' })
+  emit({ socketId: 'other', type: 'binary', data: new Uint8Array(ACK_BYTES) })
+  assert.deepEqual(got, { text: [], binary: [], close: [] })
+  assert.equal(calls.filter((c) => c[0] === 'ack').length, 0)
+})
+
+test('binary that is not bytes is dropped, warned once, and not acked', async (t) => {
+  const warn = t.mock.method(console, 'warn', () => {})
+  const { transport, calls, emit } = fakeTransport()
+  const got = record(open(transport))
+  await tick()
+  emit({ type: 'open' })
+  emit({ type: 'binary', data: 'nope' })
+  emit({ type: 'binary', data: [1, 2] })
+  assert.deepEqual(got.binary, [])
+  assert.equal(warn.mock.callCount(), 1)
+  assert.equal(calls.filter((c) => c[0] === 'ack').length, 0)
+})
+
+test('a close listener added after a server close hears it once', async () => {
+  const { transport, emit } = fakeTransport()
+  const stream = open(transport)
+  await tick()
+  emit({ type: 'open' })
+  emit({ type: 'close', code: 1012, reason: 'restart' })
+  const later = []
+  stream.onClose((c) => later.push(c))
+  await tick()
+  await tick()
+  assert.deepEqual(later, [{ code: 1012, reason: 'restart' }])
 })
 
 test('events heard before open() resolves are replayed, others ignored', async () => {
@@ -221,6 +272,61 @@ test('the tracker closes what is open and forgets what closed', async () => {
   assert.ok(b)
 })
 
+test('the tracker can close with a reported close: the socket goes, then listeners hear it once', async () => {
+  const { transport, calls, emit } = fakeTransport()
+  const tracker = createStreamTracker()
+  const stream = tracker.track(open(transport))
+  const got = record(stream)
+  await tick()
+  emit({ type: 'open' })
+  emit({ type: 'text', data: 'a' })
+  tracker.closeAll({ report: { code: 4101, reason: 'plugin turned off' } })
+  assert.deepEqual(calls.at(-1), ['close', 's1'])
+  emit({ type: 'text', data: 'b' })
+  emit({ type: 'close', code: 1000, reason: '' })
+  assert.deepEqual(got.text, ['a'])
+  assert.deepEqual(got.close, [{ code: 4101, reason: 'plugin turned off' }])
+  assert.equal(tracker.size(), 0)
+  stream.close()
+  tracker.closeAll({ report: { code: 4101, reason: 'again' } })
+  assert.equal(got.close.length, 1)
+})
+
+const backendDeps = (extra = {}) => {
+  const leaveHooks = []
+  let left = false
+  const backend = createV2Backend({ projectId: 'p1', onLeave: (run) => void leaveHooks.push(run), left: () => left, ...extra })
+  const leave = () => {
+    for (const run of leaveHooks.splice(0)) run()
+    left = true
+  }
+  return { backend, leave }
+}
+
+test('the v2 backend: no openStream dep or a left window → 4101; leaving closes its streams silently', async () => {
+  const none = record(backendDeps().backend.plugins.openStream('sim', 'stream', {}))
+  const { transport, calls, emit } = fakeTransport()
+  const opened = []
+  const { backend, leave } = backendDeps({
+    openStream: (pluginId, name, query) => {
+      opened.push([pluginId, name, query])
+      return open(transport, { pluginId, name, query })
+    }
+  })
+  const live = record(backend.plugins.openStream('sim', 'stream', { udid: 'U1' }))
+  await tick()
+  emit({ type: 'open' })
+  leave()
+  assert.deepEqual(calls.at(-1), ['close', 's1'])
+  emit({ type: 'close', code: 1000, reason: '' })
+  const after = record(backend.plugins.openStream('sim', 'stream', {}))
+  await tick()
+  assert.deepEqual(opened, [['sim', 'stream', { udid: 'U1' }]])
+  assert.deepEqual(none.close.map((c) => c.code), [4101])
+  assert.deepEqual(live.close, [])
+  assert.deepEqual(after.close.map((c) => c.code), [4101])
+})
+
 test('host.openStream fixes the plugin id, copies the query, and closes its streams on dispose', async () => {
   const opened = []
   const fake = () => {
@@ -256,4 +362,26 @@ test('host.openStream fixes the plugin id, copies the query, and closes its stre
   assert.equal(opened[0].s.closed, 1, 'a closed stream is not closed again')
   assert.equal(opened[1].s.closed, 1)
   closeHostStreams({})
+})
+
+test('closeInactiveStreams ends a turned-off plugin\'s streams with 4101 plugin turned off, and leaves active ones', async () => {
+  const { transport, emit } = fakeTransport()
+  const appSettings = { get: async () => ({ plugins: {} }), update: async () => ({ plugins: {} }), onChanged: () => () => {} }
+  const backendFor = () => ({
+    plugins: { projectId: 'p1', welcome: () => undefined, request: async () => null, worktreeId: () => undefined, onEvent: () => () => {}, onConnected: () => () => {}, openStream: (pluginId, name, query) => open(transport, { pluginId, name, query }) }
+  })
+  const mk = (id) => {
+    const backend = backendFor()
+    return createClientHost({ id, version: '1', name: id, description: '', defaultEnabled: true }, backend, { appSettings, terminalLabel: String, currentBackend: () => backend })
+  }
+  const off = mk('sim')
+  const on = mk('other')
+  const offGot = record(off.openStream('stream', {}))
+  const onGot = record(on.openStream('stream', {}))
+  await tick()
+  emit({ type: 'open' })
+  closeInactiveStreams([{ status: 'off', host: off }, { status: 'on', host: on }, { status: 'legacy', host: on }])
+  assert.deepEqual(offGot.close, [{ code: 4101, reason: 'plugin turned off' }])
+  assert.deepEqual(PLUGIN_OFF_CLOSE, { code: 4101, reason: 'plugin turned off' })
+  assert.deepEqual(onGot.close, [])
 })

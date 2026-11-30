@@ -60,7 +60,8 @@ plugin's stream failed to start or asked for an invalid close code, `1001` the s
 phone access turned off; any other code is the plugin's (`sim`: `4004`, `4005`).
 A binary frame from a client is refused on both kinds of socket. A server without that stream (an older one, or one
 where the plugin isn't available on its OS) routes the path to the main socket and answers the `hello` with a
-`welcome`: a client that gets a `welcome` on a stream socket closes it and treats it as "no stream".
+`welcome`: a client that gets a `welcome` on a stream socket closes it and treats it as "no stream". So a plugin
+stream's first text frame must never be `{"type":"welcome"…}`.
 
 ## Requests
 
