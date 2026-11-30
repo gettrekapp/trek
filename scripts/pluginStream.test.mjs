@@ -20,7 +20,10 @@ function fakeTransport({ result = { ok: true, socketId: 's1' }, events = [] } = 
       if (result instanceof Error) throw result
       return result
     },
-    send: (id, text) => void calls.push(['send', id, text]),
+    // the real transports drop a text over 64 KiB (UTF-8)
+    send: (id, text) => {
+      if (Buffer.byteLength(text) <= 64 * 1024) calls.push(['send', id, text])
+    },
     ack: (id, bytes) => void calls.push(['ack', id, bytes]),
     close: (id) => void calls.push(['close', id]),
     onEvent: (cb) => {
@@ -405,7 +408,9 @@ test('send: dropped before open, forwarded in order after the hello, dropped aft
   const sends = calls.filter((c) => c[0] === 'send')
   assert.deepEqual(sends.slice(1), [['send', 's1', 'a'], ['send', 's1', 'b']])
   assert.equal(JSON.parse(sends[0][2]).type, 'hello')
-  stream.send('x'.repeat(100 * 1024))
+  const before = calls.length
+  assert.doesNotThrow(() => stream.send('x'.repeat(100 * 1024)))
+  assert.equal(calls.length, before, 'the oversize text never reached the socket')
   stream.close()
   const n = calls.length
   stream.send('after silent close')
@@ -419,7 +424,7 @@ test('send: dropped before open, forwarded in order after the hello, dropped aft
   s2.send('after server close')
   assert.equal(second.calls.length, m)
   // a throwing transport send is logged, not thrown
-  t.mock.method(console, 'warn', () => {})
+  const warn = t.mock.method(console, 'warn', () => {})
   const third = fakeTransport()
   const s3 = open(third.transport)
   await tick()
@@ -428,6 +433,30 @@ test('send: dropped before open, forwarded in order after the hello, dropped aft
     throw new Error('big')
   }
   assert.doesNotThrow(() => s3.send('y'))
+  assert.equal(warn.mock.callCount(), 1)
+})
+
+test('send after the 4100 welcome close is dropped', async () => {
+  const { transport, calls, emit } = fakeTransport()
+  const stream = open(transport)
+  await tick()
+  emit({ type: 'open' })
+  emit({ type: 'text', data: JSON.stringify({ type: 'welcome' }) })
+  const n = calls.length
+  stream.send('late')
+  assert.equal(calls.length, n)
+})
+
+test('send after the tracker closes with a report (plugin turned off) is dropped', async () => {
+  const { transport, calls, emit } = fakeTransport()
+  const tracker = createStreamTracker()
+  const stream = tracker.track(open(transport))
+  await tick()
+  emit({ type: 'open' })
+  tracker.closeAll({ report: PLUGIN_OFF_CLOSE })
+  const n = calls.length
+  stream.send('late')
+  assert.equal(calls.length, n)
 })
 
 test('send is a no-op on unavailableStream and is forwarded by the tracker', async () => {
