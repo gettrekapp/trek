@@ -168,7 +168,7 @@ test('macOS: Cmd+A/C/X/Z are one Cmd combo on the device; other Cmd combos (and 
   assert.equal(t.h.keyDown(k('KeyC', { metaKey: true })), 'handled')
   assert.deepEqual(t.sent, [key('down', 0xe3), key('down', 0x06), key('up', 0x06), key('up', 0xe3)])
   assert.equal(t.h.keyDown(k('KeyC', { metaKey: true, repeat: true })), 'handled', 'its repeat is swallowed')
-  assert.equal(t.h.keyUp(k('KeyC', { metaKey: true })), 'handled', 'its up is ours, nothing sent')
+  assert.equal(t.h.keyUp(k('KeyC', { metaKey: true })), 'ignored', 'its up sends nothing')
   for (const code of ['KeyW', 'KeyT', 'KeyN', 'KeyO', 'KeyJ', 'KeyQ', 'Comma', 'KeyV', 'Digit1']) {
     assert.equal(t.h.keyDown(k(code, { metaKey: true })), 'ignored', code)
     assert.equal(t.h.keyUp(k(code, { metaKey: true })), 'ignored', code)
@@ -297,4 +297,53 @@ test('pictureMatches: same size (a little slack); the other shape or a different
   assert.equal(pictureMatches({ width: 590, height: 1278 }, { width: 1278, height: 590 }), false)
   assert.equal(pictureMatches({ width: 300, height: 150 }, { width: 590, height: 1278 }), false)
   assert.equal(pictureMatches({ width: 800, height: 1278 }, { width: 590, height: 1278 }), false)
+})
+
+test('macOS: after Cmd+A the next plain A is typed (no keyup comes for a letter released under Cmd)', () => {
+  const t = setup({ mac: true })
+  t.h.keyDown(k('MetaLeft', { metaKey: true }))
+  t.h.keyDown(k('KeyA', { metaKey: true }))
+  assert.equal(t.h.keyDown(k('KeyA', { metaKey: true, repeat: true })), 'handled', 'a combo repeat is swallowed')
+  t.h.keyUp(k('MetaLeft'))
+  // (no keyup for A)
+  assert.equal(t.h.keyDown(k('KeyA')), 'handled')
+  assert.deepEqual(t.sent.slice(4), [key('down', 0x04)])
+})
+
+test('macOS: a letter held when Cmd goes down is released on the device then', () => {
+  const t = setup({ mac: true })
+  t.h.keyDown(k('KeyJ'))
+  t.h.keyDown(k('MetaLeft', { metaKey: true }))
+  assert.deepEqual(t.sent, [key('down', 0x0d), key('up', 0x0d)])
+  t.h.keyUp(k('MetaLeft'))
+  assert.equal(t.h.keyUp(k('KeyJ')), 'ignored', 'already up')
+  assert.equal(t.h.keyDown(k('KeyJ')), 'handled', 'and typed again on the next press')
+  assert.deepEqual(t.sent.at(-1), key('down', 0x0d))
+})
+
+test('a modifier sent as its left usage for a right-hand flag is released when the key held goes up', () => {
+  const t = setup()
+  // ShiftRight held before focus: KeyE brings ShiftLeft down
+  t.h.keyDown(k('KeyE', { shiftKey: true }))
+  t.h.keyUp(k('KeyE', { shiftKey: true }))
+  t.h.keyUp(k('ShiftRight'))
+  assert.deepEqual(t.sent, [key('down', 0xe1), key('down', 0x08), key('up', 0x08), key('up', 0xe1)])
+  // both sides held: one released keeps the other down
+  const u = setup()
+  u.h.keyDown(k('ShiftLeft', { shiftKey: true }))
+  u.h.keyDown(k('ShiftRight', { shiftKey: true }))
+  u.h.keyDown(k('KeyE', { shiftKey: true }))
+  u.h.keyUp(k('ShiftLeft', { shiftKey: true }))
+  assert.equal(u.sent.filter((m) => m.dir === 'up').length, 1)
+  u.h.keyUp(k('ShiftRight'))
+  assert.deepEqual(u.sent.at(-1), key('up', 0xe5))
+})
+
+test('Windows: AltGr (Control+Alt with AltGraph) types, it is not a shortcut', () => {
+  const t = setup({ mac: false })
+  const altGr = { ctrlKey: true, altKey: true, getModifierState: (m) => m === 'AltGraph' }
+  assert.equal(t.h.keyDown(k('KeyQ', altGr)), 'handled')
+  assert.deepEqual(t.sent, [key('down', 0xe2), key('down', 0x14)])
+  assert.equal(t.h.keyDown(k('KeyA', altGr)), 'handled', 'not a Cmd combo either')
+  assert.deepEqual(t.sent.at(-1), key('down', 0x04))
 })

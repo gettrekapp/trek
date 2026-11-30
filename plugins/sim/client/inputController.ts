@@ -35,6 +35,8 @@ export interface KeyLike {
   shiftKey?: boolean
   isComposing?: boolean
   keyCode?: number
+  /** AltGr on Windows arrives as Control+Alt: it types characters, it is not a shortcut */
+  getModifierState?(key: string): boolean
 }
 
 /**
@@ -140,7 +142,8 @@ export function createInputHandlers(deps: InputHandlerDeps): InputHandlers {
     for (const { flag, usages } of sentModifiers) {
       if (e[flag]) {
         const mine = usages.filter((u) => held.has(u))
-        if (mine.length === 0) { held.add(usages[0]); mine.push(usages[0]) }
+        // Held before the canvas had focus (its keydown unseen): the left usage stands in, not marked held here
+        if (mine.length === 0) mine.push(usages[0])
         for (const u of mine) if (!deviceDown.has(u)) keyDownOnDevice(u)
       } else {
         // Released where we didn't see it (outside the window)
@@ -187,12 +190,16 @@ export function createInputHandlers(deps: InputHandlerDeps): InputHandlers {
       if (isModifier(usage)) {
         // Held here; sent with the next key that needs it. The shortcut modifier's own down is left alone (Trek's menus).
         held.add(usage)
-        return shortcutUsages.includes(usage) ? 'ignored' : 'handled'
+        if (!shortcutUsages.includes(usage)) return 'handled'
+        // Keys held from before: their ups are lost under the shortcut modifier on macOS, so they go up now
+        for (const u of [...deviceDown]) if (!isModifier(u)) keyUpOnDevice(u)
+        taken.clear()
+        return 'ignored'
       }
-      if (e.repeat || taken.has(usage)) return taken.has(usage) ? 'handled' : 'ignored'
-      if (e[shortcutFlag]) {
-        if (!COMBO_KEYS.has(e.code)) return 'ignored'
-        taken.add(usage)
+      const shortcut = e[shortcutFlag] === true && e.getModifierState?.('AltGraph') !== true
+      // A combo key is never `taken`: macOS sends no keyup for a letter released while Cmd is down
+      if (shortcut && COMBO_KEYS.has(e.code)) {
+        if (e.repeat) return 'handled'
         syncModifiers(e)
         deps.send({ t: 'key', dir: 'down', usage: CMD })
         deps.send({ t: 'key', dir: 'down', usage })
@@ -200,6 +207,8 @@ export function createInputHandlers(deps: InputHandlerDeps): InputHandlers {
         deps.send({ t: 'key', dir: 'up', usage: CMD })
         return 'handled'
       }
+      if (e.repeat || taken.has(usage)) return taken.has(usage) ? 'handled' : 'ignored'
+      if (shortcut) return 'ignored'
       taken.add(usage)
       syncModifiers(e)
       keyDownOnDevice(usage)
@@ -210,7 +219,10 @@ export function createInputHandlers(deps: InputHandlerDeps): InputHandlers {
       if (usage === null) return 'ignored'
       if (isModifier(usage)) {
         const was = held.delete(usage) || deviceDown.has(usage)
-        keyUpOnDevice(usage)
+        // Once neither side is held here, neither stays down on the device (one may have been sent for the other)
+        const pair = MODIFIERS.find((m) => m.usages.includes(usage))!.usages
+        if (!pair.some((u) => held.has(u))) for (const u of pair) keyUpOnDevice(u)
+        else keyUpOnDevice(usage)
         return was ? 'handled' : 'ignored'
       }
       if (!taken.delete(usage)) return 'ignored'
