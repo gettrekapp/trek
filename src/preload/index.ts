@@ -7,6 +7,9 @@ import type {
   AttentionChanged,
   SessionSelect,
   V2SocketOpenResult,
+  V2StreamOpenRequest,
+  V2StreamOpenResult,
+  StreamRelayEvent,
   AppServerPairing,
   AppServerTest,
   InitialWindowState,
@@ -139,6 +142,15 @@ const api = {
         reason?: string
       }) => void
     ): (() => void) => subscribe('v2socket:event', callback)
+  },
+  // Plugin stream sockets (/<plugin id>/<name>) relayed through main: text both ways, binary from the server only.
+  // `ack` returns the bytes of binary frames the page has consumed, so main keeps sending (v2stream.ts).
+  v2Stream: {
+    open: (req: V2StreamOpenRequest): Promise<V2StreamOpenResult> => ipcRenderer.invoke('v2stream:open', req),
+    send: (socketId: string, text: string): void => ipcRenderer.send('v2stream:send', { socketId, text }),
+    ack: (socketId: string, bytes: number): void => ipcRenderer.send('v2stream:ack', { socketId, bytes }),
+    close: (socketId: string): void => ipcRenderer.send('v2stream:close', { socketId }),
+    onEvent: (callback: (event: StreamRelayEvent) => void): (() => void) => subscribe('v2stream:event', callback)
   },
 
   // Dialogs

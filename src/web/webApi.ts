@@ -196,6 +196,14 @@ export function createWebApi(Socket: BrowserSocketClass = WebSocket as unknown a
       onAlert: none
     },
     v2Socket: browserRelay(() => socketUrl(window.location), Socket),
+    // Plugin streams in the page come in S1b-1 Task 4 (browserStream.ts); until then every open is refused.
+    v2Stream: {
+      open: async () => ({ ok: false, removed: false, reason: NOT_HERE }),
+      send: () => {},
+      ack: () => {},
+      close: () => {},
+      onEvent: none
+    },
     confirm: (opts) => webDialogs.confirm(opts),
     confirmWithCheckbox: (opts) => webDialogs.confirmWithCheckbox(opts),
     showError: (title, message) => webDialogs.showError(title, message),
