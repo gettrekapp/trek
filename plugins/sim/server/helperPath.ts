@@ -1,5 +1,6 @@
-// Where trek-sim is: TREK_SIM_PATH (tests, dev; an absolute path), else next to the server's install (S1b packages it
-// there), else the dev build in native/trek-sim/.build/release, else a bare `trek-sim` on PATH.
+// Where trek-sim is: TREK_SIM_PATH (tests, dev; an absolute path), else next to the server's install (the app's
+// Contents/Resources/bin, a tarball's bin/), else the dev build in native/trek-sim/.build/release, else a bare
+// `trek-sim` on PATH. plugins/sim/README.md → Helper has the table per run mode.
 import { existsSync } from 'node:fs'
 import { dirname, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -32,8 +33,6 @@ export function helperCandidates({ dir, esmRoot }: { dir: string; esmRoot?: stri
   return list.filter((c) => !insideAsar(c))
 }
 
-// The sources run as ES modules (node --test, tsx): import.meta.url is the file. In the server's CommonJS bundle
-// esbuild leaves it undefined and `__dirname` is the bundle's folder.
 const candidatesHere = (): string[] =>
   typeof metaUrl === 'string'
     ? helperCandidates({ dir: '', esmRoot: resolve(dirname(fileURLToPath(metaUrl)), '../../..') })

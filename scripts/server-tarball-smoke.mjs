@@ -109,7 +109,7 @@ if (notarized) {
 }
 const sim = join(dir, 'bin', 'trek-sim')
 if (!simTarget(os, arch)) check(`no bin/trek-sim (it ships in the darwin-arm64 tarball only)`, !existsSync(sim))
-else if (!existsSync(sim)) check('bin/trek-sim is there', !expectSim, 'missing, and --expect-sim was given')
+else if (!existsSync(sim)) check(expectSim ? 'bin/trek-sim is there' : 'no bin/trek-sim (no --expect-sim)', !expectSim, 'missing, and --expect-sim was given')
 else {
   check('bin/trek-sim is a regular file (not a symlink)', lstatSync(sim).isFile())
   const problem = simBinaryProblem(sim)

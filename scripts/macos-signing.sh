@@ -1,5 +1,5 @@
 # scripts/macos-signing.sh — sourced (bash) by the release workflow's macOS signing steps: the
-# Trek.app job and the macOS trek-server tarball jobs. Needs, in the environment:
+# trek-sim job, the Trek.app job and the macOS trek-server tarball jobs. Needs, in the environment:
 #   CSC_LINK, CSC_KEY_PASSWORD   the Developer ID Application certificate (.p12, base64) and its password
 #   APPLE_API_KEY_P8, APPLE_API_KEY_ID, APPLE_API_ISSUER   (an App Store Connect API key), or
 #   APPLE_ID, APPLE_APP_SPECIFIC_PASSWORD, APPLE_TEAM_ID
