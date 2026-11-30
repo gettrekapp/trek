@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { spawnCommand } from '../server/src/plugins/run.ts'
 import { createHelper } from '../plugins/sim/server/helper.ts'
-import { removeDir } from './testPlatform.mjs'
+import { removeDirWhenFree } from './testPlatform.mjs'
 
 const FAKE = join(import.meta.dirname, 'fixtures', 'fakeTrekSim.mjs')
 
@@ -20,12 +20,10 @@ async function until(fn, ms = 4000) {
 
 function helperFor(t, env = {}, more = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'trek-simhelper-'))
-  t.after(() => removeDir(dir))
   const logs = []
   const spawns = []
   // The helper's timers are unref'd (a real server has other handles); keep the test process alive while it waits.
   const keep = setInterval(() => {}, 50)
-  t.after(() => clearInterval(keep))
   // POSIX won't run a non-executable .mjs directly (Task 1 finding): run the fake through Node.
   const h = createHelper({
     command: process.execPath,
@@ -41,7 +39,14 @@ function helperFor(t, env = {}, more = {}) {
     crashLimit: { count: 3, windowMs: 2000 },
     ...more
   })
-  t.after(() => h.stop())
+  // One hook, in this order: on Windows the dir stays busy (EBUSY) until the programs in it exit, and a hook that
+  // throws stops the hooks after it.
+  t.after(async () => {
+    h.stop()
+    clearInterval(keep)
+    await Promise.all(spawns.map((p) => p.done))
+    await removeDirWhenFree(dir)
+  })
   return { h, logs, spawns }
 }
 

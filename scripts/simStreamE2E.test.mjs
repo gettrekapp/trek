@@ -9,7 +9,7 @@ import { mkdtempSync, realpathSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { removeDirWhenFree } from './testPlatform.mjs'
+import { darwinOnly, removeDirWhenFree } from './testPlatform.mjs'
 import { saveConfig } from '../server/src/config.ts'
 import { ConfigStore } from '../server/src/configStore.ts'
 import { ProjectState } from '../server/src/projects/state.ts'
@@ -108,7 +108,7 @@ async function startSimServer(t) {
   return { token, open, request, projectId, worktreeId, repoId: repo.id }
 }
 
-test('/sim/stream on a real server: hello, then format, then a keyframe chunk', { skip: process.platform !== 'darwin' && 'the sim plugin is macOS only' }, async (t) => {
+test('/sim/stream on a real server: hello, then format, then a keyframe chunk', { skip: darwinOnly('a real server lists the sim plugin only on macOS') }, async (t) => {
   const s = await startSimServer(t)
   const ids = { projectId: s.projectId, worktreeId: s.worktreeId }
   await s.request('sim.boot', ids)
@@ -124,7 +124,7 @@ test('/sim/stream on a real server: hello, then format, then a keyframe chunk', 
   await v.closed
 })
 
-test('/sim/stream on a real server: a shut-down device closes with 4004, the plugin off with 4005', { skip: process.platform !== 'darwin' && 'the sim plugin is macOS only' }, async (t) => {
+test('/sim/stream on a real server: a shut-down device closes with 4004, the plugin off with 4005', { skip: darwinOnly('a real server lists the sim plugin only on macOS') }, async (t) => {
   const s = await startSimServer(t)
   const path = `/sim/stream?projectId=${encodeURIComponent(s.projectId)}&worktreeId=${encodeURIComponent(s.worktreeId)}`
   const off = s.open(path)

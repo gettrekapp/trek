@@ -18,7 +18,7 @@ import { MCP_TOOLS } from '../server/src/mcp/tools.ts'
 import { BUILTIN_SERVER_PLUGINS } from '../plugins/builtin.server.ts'
 import { SIM_MANIFEST } from '../plugins/sim/manifest.ts'
 import { setupSim } from '../plugins/sim/server/index.ts'
-import { removeDir } from './testPlatform.mjs'
+import { removeDir, removeDirWhenFree } from './testPlatform.mjs'
 
 process.env.GIT_CONFIG_GLOBAL = '/dev/null'
 process.env.GIT_CONFIG_NOSYSTEM = '1'
@@ -96,13 +96,15 @@ async function simHarness(t, { env = {}, projectDevice = 'U1' } = {}) {
     isCoreMethod,
     coreToolNames: [],
     paths: pluginPathChecks({ projects, store, poller }),
-    warn: () => {}
+    warn: () => {},
+    // The sim plugin is macOS only; its server half runs anywhere over the fake helper, so Linux and Windows CI test it.
+    platform: 'darwin'
   })
   t.after(async () => {
     await registry.dispose()
     poller.stop()
     store.close()
-    removeDir(dir)
+    await removeDirWhenFree(dir)
   })
   const ctx = { store, hub, subscriber: { send: () => {} }, projects, poller, sessions: { blockPath: () => () => {}, refreshAttention: () => {} }, caller: 'main', events: { send: () => {} }, plugins: registry }
   const call = (method, params) => dispatchV2(method, params, ctx)
