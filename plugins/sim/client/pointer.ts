@@ -1,7 +1,8 @@
 // Pointer mapping for the simulator picture, and a wheel-to-swipe synthesizer.
 
-// Local structural type; switch to `SimInput` from ../shared/input.ts once it lands.
-type TouchMessage = { t: 'touch'; phase: 'down' | 'move' | 'up'; x: number; y: number }
+import type { SimInput } from '../shared/input.ts'
+
+type TouchMessage = Extract<SimInput, { t: 'touch' }>
 
 // Where a pointer lands on the simulator picture: the canvas shows the frame scaled to fit (object-fit: contain), so
 // map through the letterboxed image rect. Returns fractions of the frame, or null outside it.
