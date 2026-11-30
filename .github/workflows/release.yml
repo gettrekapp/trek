@@ -197,8 +197,8 @@ jobs:
           set -euo pipefail
           app=dist/mac-arm64/Trek.app
           dmg="dist/Trek-$VERSION-arm64.dmg"
-          test -x "$app/Contents/Resources/bin/trek-sim" || { echo "::error::Trek.app has no executable Contents/Resources/bin/trek-sim"; exit 1; }
           test -d "$app" && test -f "$dmg"
+          test -x "$app/Contents/Resources/bin/trek-sim" || { echo "::error::Trek.app has no executable Contents/Resources/bin/trek-sim"; exit 1; }
           codesign --verify --deep --strict --verbose=2 "$app"
           # Each output is captured, then grepped from a here-string: `cmd | grep -q` under pipefail
           # can fail when grep exits at its first match and cmd gets SIGPIPE.
@@ -516,16 +516,32 @@ jobs:
         with:
           node-version: ${{ env.NODE_VERSION }}
       # trek-sim links Xcode 27's private CoreSimulator/SimulatorKit headers: no other Xcode builds it.
+      # The newest stable Xcode_27*.app (sort -V would put Xcode_27.1_beta above Xcode_27.0.1, so
+      # betas and release candidates are left out first); with none, /Applications/Xcode.app when
+      # it is Xcode 27. "No Xcode 27 on this runner": see docs/RELEASING.md.
       - name: Select Xcode 27
         run: |
           shopt -s nullglob
-          xcodes=(/Applications/Xcode_27*.app)
-          if [ ${#xcodes[@]} -eq 0 ]; then
+          found=(/Applications/Xcode_27*.app)
+          stable=()
+          for x in "${found[@]}"; do
+            grep -qiE 'beta|release_candidate|_rc' <<<"${x##*/}" || stable+=("$x")
+          done
+          xc=
+          if [ ${#stable[@]} -gt 0 ]; then
+            xc=$(printf '%s\n' "${stable[@]}" | sort -V | tail -1)
+          elif [ ${#found[@]} -gt 0 ]; then
+            echo "::error::No stable Xcode 27 on this runner, only prereleases: ${found[*]}"
+            exit 1
+          elif [ -d /Applications/Xcode.app ]; then
+            v=$(DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcodebuild -version 2>/dev/null || true)
+            if grep -q '^Xcode 27\.' <<<"$v"; then xc=/Applications/Xcode.app; fi
+          fi
+          if [ -z "$xc" ]; then
             all=(/Applications/Xcode*.app)
-            echo "::error::No Xcode 27 on this runner: ${all[*]}"
+            echo "::error::No Xcode 27 on this runner (it has: ${all[*]}). Pin runs-on to an image that has it; see docs/RELEASING.md."
             exit 1
           fi
-          xc=$(printf '%s\n' "${xcodes[@]}" | sort -V | tail -1)
           sudo xcode-select -s "$xc/Contents/Developer"
           xcodebuild -version
       - name: Build (npm run sim:build)
@@ -565,6 +581,11 @@ jobs:
           grep -q 'com.apple.security.cs.disable-library-validation' <<<"$entitlements" || { echo "::error::trek-sim lacks its entitlements"; exit 1; }
           ditto -c -k --keepParent "$sim" "$RUNNER_TEMP/trek-sim.zip"
           notarize "$RUNNER_TEMP/trek-sim.zip"
+          # Early word from Gatekeeper (the tarball smoke and mac-app check again): `--type execute`
+          # rejects a bare executable, so its own signature is the context.
+          gk=$(spctl --assess --type open --context context:primary-signature -vv "$sim" 2>&1) || { echo "$gk"; echo "::error::Gatekeeper rejects trek-sim"; exit 1; }
+          echo "$gk"
+          grep -q 'source=Notarized Developer ID' <<<"$gk" || { echo "::error::Gatekeeper does not see trek-sim as notarized"; exit 1; }
       # The signed binary itself, not the zip: only this run's mac-app and server-mac use it.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -798,6 +819,7 @@ jobs:
           - \`Trek-$VERSION-linux-x64.deb\`, \`Trek-$VERSION-linux-arm64.deb\`: the desktop app for Ubuntu 22.04+ and Debian 12+. Install with \`sudo apt install ./Trek-$VERSION-linux-<arch>.deb\` (see docs/LINUX.md). \`latest-linux*.yml\` is what an installed Trek checks for a newer version.
           - \`Trek-$VERSION-win-x64.exe\`: the desktop app for Windows 10 and 11 (x64); installs for your user (no admin) and updates itself. Not code-signed yet: Windows SmartScreen asks once, choose More info → Run anyway. Its \`.blockmap\` and \`latest.yml\` are what an installed Trek downloads to update.
           - \`trek-server-$VERSION-<os>-<arch>.tar.gz\`: trek-server for macOS and Linux (x64, arm64); needs Node.js 22 or later. Unpack it and run \`bin/trek-server\` (see its README.md).
+          - The iOS Simulator plugin's helper (\`trek-sim\`) is inside the Apple silicon app and \`trek-server-$VERSION-darwin-arm64.tar.gz\`; it needs an Apple silicon Mac with Xcode 27.
           - \`trek-server-$VERSION-win32-x64.zip\`: trek-server for Windows (x64); needs Node.js 22 or later. Unzip it and run \`bin\\trek-server\` (see its README.md and docs/WINDOWS.md).
           - \`trek-relay-$VERSION.cjs\`: the push relay (\`node trek-relay-$VERSION.cjs start --config <file>\`); see relay/README.md.
           - \`SHA256SUMS\`: \`sha256sum -c SHA256SUMS\` (\`shasum -a 256 -c SHA256SUMS\` on macOS). \`SHA256SUMS.sig\`, when present, is its Ed25519 signature: what \`trek-server update\` verifies before it installs a release.
