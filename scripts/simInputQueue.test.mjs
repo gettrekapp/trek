@@ -1,0 +1,202 @@
+// scripts/simInputQueue.test.mjs — the sim plugin's per-device input queue (iOS Simulator S2): one request in flight,
+// move coalescing, one finger per device, lifting a gone viewer's finger, the cap, throttled failure logs, clear.
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { createInputQueue, MAX_QUEUED } from '../plugins/sim/server/inputQueue.ts'
+
+/** A send that records each call and settles only when the test says so */
+function fakeSend() {
+  const calls = []
+  const send = (udid, event) => new Promise((resolve, reject) => calls.push({ udid, event, resolve, reject }))
+  /** Answers the oldest unsettled call and lets the queue move on */
+  const settle = async (err) => {
+    const c = calls.find((x) => !x.done)
+    c.done = true
+    if (err) c.reject(err)
+    else c.resolve()
+    await new Promise((r) => setTimeout(r, 0))
+  }
+  const drain = async () => { while (calls.some((c) => !c.done)) await settle() }
+  return { calls, send, settle, drain, events: () => calls.map((c) => c.event) }
+}
+function fakeLog() {
+  const warns = []
+  return { warns, info() {}, warn: (m) => warns.push(m) }
+}
+const down = (x, y) => ({ t: 'touch', phase: 'down', x, y })
+const move = (x, y) => ({ t: 'touch', phase: 'move', x, y })
+const up = (x, y) => ({ t: 'touch', phase: 'up', x, y })
+const key = (usage, dir = 'down') => ({ t: 'key', dir, usage })
+
+test('one request in flight per device; items go in order', async () => {
+  const s = fakeSend(); const queue = createInputQueue({ send: s.send, log: fakeLog() })
+  queue.push('U1', 1, key(4))
+  queue.push('U1', 1, key(4, 'up'))
+  queue.push('U1', 1, { t: 'text', text: 'hi' })
+  queue.push('U1', 1, { t: 'button', name: 'home' })
+  assert.equal(s.calls.length, 1, 'one in flight')
+  assert.equal(s.calls[0].udid, 'U1')
+  await s.drain()
+  assert.deepEqual(s.events(), [key(4), key(4, 'up'), { t: 'text', text: 'hi' }, { t: 'button', name: 'home' }])
+})
+
+test('devices have their own queues', async () => {
+  const s = fakeSend(); const queue = createInputQueue({ send: s.send, log: fakeLog() })
+  queue.push('U1', 1, key(4))
+  queue.push('U2', 2, key(5))
+  assert.deepEqual(s.calls.map((c) => c.udid), ['U1', 'U2'])
+})
+
+test('consecutive queued moves coalesce to the newest; downs and ups never do', async () => {
+  const s = fakeSend(); const queue = createInputQueue({ send: s.send, log: fakeLog() })
+  queue.push('U1', 1, down(0.1, 0.1)) // in flight
+  queue.push('U1', 1, move(0.2, 0.2))
+  queue.push('U1', 1, move(0.3, 0.3))
+  queue.push('U1', 1, move(0.4, 0.4))
+  queue.push('U1', 1, up(0.4, 0.4))
+  queue.push('U1', 1, down(0.5, 0.5))
+  queue.push('U1', 1, up(0.5, 0.5))
+  await s.drain()
+  assert.deepEqual(s.events(), [down(0.1, 0.1), move(0.4, 0.4), up(0.4, 0.4), down(0.5, 0.5), up(0.5, 0.5)])
+})
+
+test('a move in flight is not replaced; the next one queues behind it', async () => {
+  const s = fakeSend(); const queue = createInputQueue({ send: s.send, log: fakeLog() })
+  queue.push('U1', 1, down(0, 0)); await s.settle()
+  queue.push('U1', 1, move(0.1, 0.1)) // in flight
+  queue.push('U1', 1, move(0.2, 0.2))
+  await s.drain()
+  assert.deepEqual(s.events(), [down(0, 0), move(0.1, 0.1), move(0.2, 0.2)])
+})
+
+test('keys and text between moves are kept, and the moves around them stay apart', async () => {
+  const s = fakeSend(); const queue = createInputQueue({ send: s.send, log: fakeLog() })
+  queue.push('U1', 1, down(0, 0))
+  queue.push('U1', 1, move(0.1, 0.1))
+  queue.push('U1', 2, key(4))
+  queue.push('U1', 1, move(0.2, 0.2))
+  queue.push('U1', 1, move(0.3, 0.3))
+  await s.drain()
+  assert.deepEqual(s.events(), [down(0, 0), move(0.1, 0.1), key(4), move(0.3, 0.3)])
+})
+
+test('one finger per device: another viewer\'s down, move and up are ignored while the first holds it', async () => {
+  const s = fakeSend(); const queue = createInputQueue({ send: s.send, log: fakeLog() })
+  queue.push('U1', 1, down(0.1, 0.1))
+  queue.push('U1', 2, down(0.9, 0.9))
+  queue.push('U1', 2, move(0.8, 0.8))
+  queue.push('U1', 2, up(0.8, 0.8))
+  queue.push('U1', 1, up(0.2, 0.2))
+  // the finger is free again: viewer 2 may press now
+  queue.push('U1', 2, down(0.7, 0.7))
+  queue.push('U1', 2, up(0.7, 0.7))
+  await s.drain()
+  assert.deepEqual(s.events(), [down(0.1, 0.1), up(0.2, 0.2), down(0.7, 0.7), up(0.7, 0.7)])
+})
+
+test('a move or up with no finger down is ignored; other viewers\' keys still go', async () => {
+  const s = fakeSend(); const queue = createInputQueue({ send: s.send, log: fakeLog() })
+  queue.push('U1', 1, move(0.1, 0.1))
+  queue.push('U1', 1, up(0.1, 0.1))
+  queue.push('U1', 1, down(0.1, 0.1))
+  queue.push('U1', 2, key(4))
+  await s.drain()
+  assert.deepEqual(s.events(), [down(0.1, 0.1), key(4)])
+})
+
+test('viewerGone lifts its finger at the last position and drops its queued moves', async () => {
+  const s = fakeSend(); const queue = createInputQueue({ send: s.send, log: fakeLog() })
+  queue.push('U1', 1, down(0.1, 0.1)) // in flight
+  queue.push('U1', 1, move(0.2, 0.2))
+  queue.push('U1', 2, key(4))
+  queue.push('U1', 1, move(0.3, 0.3))
+  queue.viewerGone('U1', 1)
+  // another viewer can take the finger now
+  queue.push('U1', 2, down(0.5, 0.5))
+  await s.drain()
+  assert.deepEqual(s.events(), [down(0.1, 0.1), key(4), up(0.3, 0.3), down(0.5, 0.5)])
+})
+
+test('viewerGone for a viewer without the finger sends nothing', async () => {
+  const s = fakeSend(); const queue = createInputQueue({ send: s.send, log: fakeLog() })
+  queue.push('U1', 1, down(0.1, 0.1))
+  queue.viewerGone('U1', 2)
+  queue.viewerGone('U9', 1)
+  await s.drain()
+  assert.deepEqual(s.events(), [down(0.1, 0.1)])
+})
+
+test(`the cap: past ${MAX_QUEUED} queued items new moves are dropped first, then others refused, with one warning`, async () => {
+  const s = fakeSend(); const log = fakeLog(); const queue = createInputQueue({ send: s.send, log })
+  queue.push('U1', 1, key(4)) // in flight
+  queue.push('U1', 1, down(0, 0))
+  for (let i = 0; i < MAX_QUEUED - 2; i++) queue.push('U1', 1, key(5))
+  queue.push('U1', 1, move(0.5, 0.5)) // the last queued item: fills the queue
+  queue.push('U1', 1, move(0.6, 0.6)) // coalesces into it: no growth
+  queue.push('U1', 1, key(6)) // full: takes the queued move's place
+  queue.push('U1', 1, move(0.7, 0.7)) // full: dropped
+  queue.push('U1', 1, key(7)) // full, no move to drop: refused
+  queue.push('U1', 1, key(8)) // refused
+  assert.equal(log.warns.length, 1, log.warns.join('\n'))
+  assert.match(log.warns[0], /U1/)
+  await s.drain()
+  const events = s.events()
+  assert.equal(events.length, MAX_QUEUED + 1)
+  assert.deepEqual(events.at(-1), key(6))
+  assert.ok(!events.some((e) => e.t === 'touch' && e.phase === 'move'))
+  assert.ok(!events.some((e) => e.usage === 7 || e.usage === 8))
+})
+
+test('viewerGone\'s up gets in even when the queue is full', async () => {
+  const s = fakeSend(); const queue = createInputQueue({ send: s.send, log: fakeLog() })
+  queue.push('U1', 1, down(0.2, 0.3)) // in flight
+  for (let i = 0; i < MAX_QUEUED; i++) queue.push('U1', 2, key(5))
+  queue.viewerGone('U1', 1)
+  await s.drain()
+  assert.deepEqual(s.events().at(-1), up(0.2, 0.3))
+})
+
+test('send failures are logged at most once a minute per device; the queue goes on', async () => {
+  let clock = 0
+  const s = fakeSend(); const log = fakeLog()
+  const queue = createInputQueue({ send: s.send, log, now: () => clock })
+  queue.push('U1', 1, key(4)); queue.push('U1', 1, key(5)); queue.push('U2', 1, key(6))
+  await s.settle(new Error('boom 1'))
+  await s.settle(new Error('boom U2'))
+  await s.settle(new Error('boom 2'))
+  assert.equal(log.warns.length, 2, log.warns.join('\n'))
+  assert.match(log.warns[0], /U1.*boom 1/)
+  assert.match(log.warns[1], /U2.*boom U2/)
+  clock += 59_999
+  queue.push('U1', 1, key(7)); await s.settle(new Error('boom 3'))
+  assert.equal(log.warns.length, 2)
+  clock += 1
+  queue.push('U1', 1, key(8)); await s.settle(new Error('boom 4'))
+  assert.equal(log.warns.length, 3)
+  assert.match(log.warns[2], /boom 4/)
+  queue.push('U1', 1, key(9)); await s.settle()
+  assert.deepEqual(s.events().map((e) => e.usage), [4, 6, 5, 7, 8, 9])
+})
+
+test('a send that throws synchronously is logged and the queue goes on', async () => {
+  const sent = []; const log = fakeLog()
+  const queue = createInputQueue({ send: async (udid, e) => { if (e.usage === 4) throw new Error('sync'); sent.push(e) }, log })
+  queue.push('U1', 1, key(4)); queue.push('U1', 1, key(5))
+  await new Promise((r) => setTimeout(r, 0))
+  assert.deepEqual(sent, [key(5)])
+  assert.equal(log.warns.length, 1)
+})
+
+test('clear drops queued items and the finger', async () => {
+  const s = fakeSend(); const queue = createInputQueue({ send: s.send, log: fakeLog() })
+  queue.push('U1', 1, down(0.1, 0.1)) // in flight
+  queue.push('U1', 1, move(0.2, 0.2))
+  queue.push('U1', 1, key(4))
+  queue.clear('U1')
+  // no finger: nothing to lift, and another viewer may press
+  queue.viewerGone('U1', 1)
+  queue.push('U1', 2, down(0.5, 0.5))
+  assert.equal(s.calls.length, 1, 'still one in flight')
+  await s.drain()
+  assert.deepEqual(s.events(), [down(0.1, 0.1), down(0.5, 0.5)])
+})

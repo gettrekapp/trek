@@ -1,0 +1,122 @@
+// The sim plugin's input queue (iOS Simulator S2): viewer input on its way to trek-sim's `input` op, one queue per
+// device. One request is in flight per device and the rest wait in order. A pointer move replaces a move the same
+// viewer has queued behind it (only the newest position matters); downs, ups, keys, text, buttons and rotations are
+// never coalesced. A device has one finger: the first viewer to press holds it until it lifts (or leaves), and the
+// other viewers' touches are ignored meanwhile.
+import type { SimInput } from '../shared/input.ts'
+
+/** Items waiting per device, not counting the one in flight */
+export const MAX_QUEUED = 256
+const FAILURE_LOG_MS = 60_000
+
+interface Item { viewerId: number; event: SimInput }
+interface DeviceQueue {
+  items: Item[]
+  busy: boolean
+  /** Who holds the device's finger, and where it was last put */
+  finger?: { viewerId: number; x: number; y: number }
+  /** The queue overflowed and said so (once until cleared) */
+  warnedFull: boolean
+  /** When a failed send was last logged */
+  failureLoggedAt?: number
+}
+
+export interface InputQueueOptions {
+  send(udid: string, event: SimInput): Promise<void>
+  log: { warn(message: string): void }
+  now?: () => number
+}
+
+const isMove = (item: Item | undefined): boolean => item?.event.t === 'touch' && item.event.phase === 'move'
+const messageOf = (err: unknown): string => (err instanceof Error ? err.message : String(err))
+
+export function createInputQueue(options: InputQueueOptions) {
+  const now = options.now ?? Date.now
+  const queues = new Map<string, DeviceQueue>()
+
+  const queueFor = (udid: string): DeviceQueue => {
+    let q = queues.get(udid)
+    if (!q) {
+      q = { items: [], busy: false, warnedFull: false }
+      queues.set(udid, q)
+    }
+    return q
+  }
+
+  const pump = async (udid: string, q: DeviceQueue): Promise<void> => {
+    if (q.busy) return
+    q.busy = true
+    try {
+      for (let item = q.items.shift(); item; item = q.items.shift()) {
+        try {
+          await options.send(udid, item.event)
+        } catch (err) {
+          const at = now()
+          if (q.failureLoggedAt === undefined || at - q.failureLoggedAt >= FAILURE_LOG_MS) {
+            q.failureLoggedAt = at
+            options.log.warn(`sim: input to ${udid} failed: ${messageOf(err)}`)
+          }
+        }
+      }
+    } finally {
+      q.busy = false
+    }
+  }
+
+  /** Adds `item` within the cap (`force`: past it too); false if it was refused */
+  const enqueue = (udid: string, q: DeviceQueue, item: Item, force = false): boolean => {
+    const last = q.items.at(-1)
+    if (isMove(item) && isMove(last) && last!.viewerId === item.viewerId) {
+      q.items[q.items.length - 1] = item
+      return true
+    }
+    if (q.items.length >= MAX_QUEUED && !force) {
+      if (!q.warnedFull) {
+        q.warnedFull = true
+        options.log.warn(`sim: input to ${udid} is backed up (${MAX_QUEUED} waiting); dropping input`)
+      }
+      // A new move is dropped; anything else takes a queued move's place, or is refused when there is none.
+      if (isMove(item)) return false
+      const at = q.items.findIndex(isMove)
+      if (at < 0) return false
+      q.items.splice(at, 1)
+    }
+    q.items.push(item)
+    void pump(udid, q)
+    return true
+  }
+
+  return {
+    push(udid: string, viewerId: number, event: SimInput): void {
+      const q = queueFor(udid)
+      if (event.t === 'touch') {
+        const held = q.finger
+        if (event.phase === 'down' ? held && held.viewerId !== viewerId : held?.viewerId !== viewerId) return
+        if (!enqueue(udid, q, { viewerId, event })) return
+        q.finger = event.phase === 'up' ? undefined : { viewerId, x: event.x, y: event.y }
+        return
+      }
+      enqueue(udid, q, { viewerId, event })
+    },
+    /** `viewerId` left: its queued moves go, and a finger it held is lifted where it was */
+    viewerGone(udid: string, viewerId: number): void {
+      const q = queues.get(udid)
+      if (!q) return
+      q.items = q.items.filter((item) => !(item.viewerId === viewerId && isMove(item)))
+      const finger = q.finger
+      if (finger?.viewerId !== viewerId) return
+      q.finger = undefined
+      enqueue(udid, q, { viewerId, event: { t: 'touch', phase: 'up', x: finger.x, y: finger.y } }, true)
+    },
+    /** The device's stream ended (or it isn't booted): queued input and the finger are dropped */
+    clear(udid: string): void {
+      const q = queues.get(udid)
+      if (!q) return
+      q.items = []
+      q.finger = undefined
+      q.warnedFull = false
+    }
+  }
+}
+
+export type InputQueue = ReturnType<typeof createInputQueue>

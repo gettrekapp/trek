@@ -2,6 +2,8 @@
 // A stand-in for trek-sim (iOS Simulator S1a tests). Run it as `node scripts/fixtures/fakeTrekSim.mjs`. Env:
 //   FAKE_SIM_HELLO=ok|noxcode   FAKE_SIM_CRASH_AFTER_MS=<n>   FAKE_SIM_DEVICES=<json array>
 //   FAKE_SIM_FPS=<n> (default 30)   FAKE_SIM_BOOT_MS=<n> (default 20)   FAKE_SIM_BOOT_NOT_FOUND=1
+//   FAKE_SIM_INPUT_LOG=<path>: each `input` request is appended to it as a JSON line (S2)
+import { appendFileSync } from 'node:fs'
 import { encodeJson, encodeVideo, FrameDecoder, KIND_JSON } from '../../plugins/sim/shared/frames.ts'
 
 const out = (buf) => process.stdout.write(buf)
@@ -30,7 +32,7 @@ const setState = (d, state) => {
 
 const decoder = new FrameDecoder((frame) => {
   if (frame.kind !== KIND_JSON) return
-  const { id, op, udid, streamId } = frame.json
+  const { id, op, udid, streamId, event } = frame.json
   const d = devices.find((x) => x.udid === udid)
   switch (op) {
     case 'list': return reply(id, { devices })
@@ -55,14 +57,14 @@ const decoder = new FrameDecoder((frame) => {
       if (typeof streamId !== 'number') return fail(id, 'FAILED', 'streamId required')
       if (streams.has(streamId)) return fail(id, 'BAD_STATE', `stream ${streamId} is running`)
       let n = 0
-      const s = { udid, wantKey: true, timer: setInterval(() => {
+      const s = { udid, wantKey: true, width: 604, height: 1312, timer: setInterval(() => {
         const key = s.wantKey || n % 60 === 0
         s.wantKey = false
         out(encodeVideo(streamId, key, BigInt(n * 33333), key ? SPS_PPS_IDR : P_SLICE))
         n++
       }, 1000 / Number(process.env.FAKE_SIM_FPS ?? 30)) }
       streams.set(streamId, s)
-      return reply(id, { width: 604, height: 1312 })
+      return reply(id, { width: s.width, height: s.height })
     }
     case 'streamStop': {
       const s = streams.get(streamId)
@@ -75,6 +77,19 @@ const decoder = new FrameDecoder((frame) => {
       s.wantKey = true
       return reply(id, {})
     }
+    case 'input':
+      if (process.env.FAKE_SIM_INPUT_LOG) appendFileSync(process.env.FAKE_SIM_INPUT_LOG, JSON.stringify(frame.json) + '\n')
+      if (!d || d.state !== 'booted') return fail(id, 'NOT_FOUND', `no booted device ${udid}`)
+      // As trek-sim: a rotation remounts the device's streams at the new size, starting at a keyframe.
+      if (event?.t === 'rotate') {
+        for (const [sid, s] of streams) {
+          if (s.udid !== udid) continue
+          ;[s.width, s.height] = [s.height, s.width]
+          s.wantKey = true
+          send({ event: 'streamResized', streamId: sid, width: s.width, height: s.height })
+        }
+      }
+      return reply(id, {})
     case 'neverAnswered': return // lets tests exercise the request timeout
     default: return fail(id, 'FAILED', `unknown op ${op}`)
   }
