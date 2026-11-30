@@ -1,0 +1,531 @@
+// scripts/simController.test.mjs — the sim client's view-state controller for one worktree (S1b-1), driven with
+// fakes for the sim.* methods, the stream, the sim.device event and the decoder, and a fake clock: one test (or a
+// few) per rule in the plan's controller list.
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { createSimController } from '../plugins/sim/client/controller.ts'
+
+const flush = () => new Promise((r) => setImmediate(r))
+
+const dev = (state, udid = 'U1') => ({ udid, name: 'iPhone 17', state, runtime: 'iOS 27.0', deviceType: 'iPhone 17' })
+const toolError = (reason, message = `tool ${reason}`) => Object.assign(new Error(message), { code: 'TOOL_ERROR', details: { reason } })
+
+function fakeClock() {
+  let t = 0
+  let next = 1
+  const timers = new Map()
+  return {
+    now: () => t,
+    setTimeout: (fn, ms) => { const id = next++; timers.set(id, { at: t + ms, fn }); return id },
+    clearTimeout: (id) => { timers.delete(id) },
+    pending: () => [...timers.values()].map((x) => x.at - t),
+    advance(ms) {
+      t += ms
+      for (;;) {
+        const due = [...timers.entries()].filter(([, x]) => x.at <= t).sort((a, b) => a[1].at - b[1].at)[0]
+        if (!due) break
+        timers.delete(due[0])
+        due[1].fn()
+      }
+    }
+  }
+}
+
+function fakeStream() {
+  const l = { text: new Set(), binary: new Set(), close: new Set() }
+  const s = {
+    closed: false,
+    onText: (f) => { l.text.add(f); return () => l.text.delete(f) },
+    onBinary: (f) => { l.binary.add(f); return () => l.binary.delete(f) },
+    onClose: (f) => { l.close.add(f); return () => l.close.delete(f) },
+    // A real stream may report its own close: the controller must not take it for the server's
+    close() { if (s.closed) return; s.closed = true; for (const f of [...l.close]) f({ code: 1000, reason: 'closed' }) },
+    text: (t) => { for (const f of [...l.text]) f(t) },
+    binary: (b) => { for (const f of [...l.binary]) f(b) },
+    serverClose(code, reason = '') { s.closed = true; for (const f of [...l.close]) f({ code, reason }) }
+  }
+  return s
+}
+
+function chunk(flags, ts) {
+  const out = new Uint8Array(14)
+  const v = new DataView(out.buffer)
+  v.setUint32(0, flags)
+  v.setBigUint64(4, BigInt(ts))
+  out[12] = 0x65; out[13] = 1
+  return out
+}
+
+const FORMAT = { type: 'format', codec: 'avc1.64002A', width: 590, height: 1278, udid: 'U1' }
+
+function setup({ status = { available: true }, device = dev('booted') } = {}) {
+  const clock = fakeClock()
+  const calls = []
+  const api = {
+    statusResult: status,
+    deviceResult: device,
+    bootResult: null,
+    shutdownResult: null,
+    async status() { calls.push('status'); if (api.statusResult instanceof Error) throw api.statusResult; return api.statusResult },
+    async worktreeDevice(wt) {
+      calls.push(`worktreeDevice:${wt}`)
+      if (api.deviceResult instanceof Error) throw api.deviceResult
+      return api.deviceResult ? { udid: api.deviceResult.udid, device: api.deviceResult } : { udid: null, device: null }
+    },
+    boot(wt) { calls.push(`boot:${wt}`); return new Promise((resolve, reject) => { api.bootResult = { resolve, reject } }) },
+    shutdown(wt) { calls.push(`shutdown:${wt}`); return new Promise((resolve, reject) => { api.shutdownResult = { resolve, reject } }) }
+  }
+  const streams = []
+  const openStream = (wt) => { calls.push(`openStream:${wt}`); const s = fakeStream(); streams.push(s); return s }
+  const deviceListeners = new Set()
+  const decoders = []
+  const createDecoder = ({ onFrame, onError }) => {
+    const d = { configured: [], pushed: [], closed: false, onFrame, onError, configure: async (f) => { d.configured.push(f) }, push: (c) => d.pushed.push(c), close: () => { d.closed = true } }
+    decoders.push(d)
+    return d
+  }
+  const frames = []
+  const c = createSimController({
+    worktreeId: 'W1',
+    api,
+    openStream,
+    onDeviceEvent: (f) => { deviceListeners.add(f); return () => deviceListeners.delete(f) },
+    createDecoder,
+    onFrame: (fr) => frames.push(fr),
+    now: clock.now,
+    setTimeout: clock.setTimeout,
+    clearTimeout: clock.clearTimeout
+  })
+  const states = []
+  c.subscribe(() => states.push(c.getState()))
+  const deviceEvent = (udid, state) => { for (const f of [...deviceListeners]) f({ udid, state }) }
+  const openCount = () => streams.filter((s) => !s.closed).length
+  return { c, api, clock, calls, streams, decoders, frames, states, deviceEvent, deviceListeners, openCount, last: () => streams.at(-1) }
+}
+
+// --- start()
+
+test('start: not available → unavailable with the problem', async () => {
+  const t = setup({ status: { available: false, problem: 'Needs Xcode 27 or later' } })
+  await t.c.start()
+  assert.deepEqual(t.c.getState(), { kind: 'unavailable', problem: 'Needs Xcode 27 or later', device: null, busy: null })
+  assert.deepEqual(t.calls, ['status'])
+})
+
+test('start: no chosen device → noDevice; TOOL_ERROR off → off; TOOL_ERROR unavailable → unavailable', async () => {
+  const a = setup({ device: null })
+  await a.c.start()
+  assert.equal(a.c.getState().kind, 'noDevice')
+  const b = setup({ device: toolError('off') })
+  await b.c.start()
+  assert.equal(b.c.getState().kind, 'off')
+  const c = setup({ device: toolError('unavailable', 'trek-sim gave up') })
+  await c.c.start()
+  assert.deepEqual(c.c.getState(), { kind: 'unavailable', problem: 'trek-sim gave up', device: null, busy: null })
+  const d = setup({ device: Object.assign(new Error('Unknown worktree'), { code: 'NOT_FOUND' }) })
+  await d.c.start()
+  assert.equal(d.c.getState().kind, 'error')
+  assert.equal(d.c.getState().message, 'Unknown worktree')
+})
+
+test('start: booted → connecting with the stream open for this worktree; booting → booting; otherwise shutdown', async () => {
+  const a = setup()
+  await a.c.start()
+  assert.equal(a.c.getState().kind, 'connecting')
+  assert.equal(a.c.getState().device.udid, 'U1')
+  assert.deepEqual(a.calls, ['status', 'worktreeDevice:W1', 'openStream:W1'])
+  assert.equal(a.openCount(), 1)
+  const b = setup({ device: dev('booting') })
+  await b.c.start()
+  assert.equal(b.c.getState().kind, 'booting')
+  assert.equal(b.streams.length, 0)
+  for (const s of ['shutdown', 'shuttingDown', 'unknown']) {
+    const c = setup({ device: dev(s) })
+    await c.c.start()
+    assert.equal(c.c.getState().kind, 'shutdown', s)
+    assert.equal(c.streams.length, 0)
+  }
+})
+
+// --- the stream
+
+test('stream: format → decoder.configure and streaming; binary → decoder.push; frames reach onFrame', async () => {
+  const t = setup()
+  await t.c.start()
+  const s = t.last()
+  s.binary(chunk(1, 1)) // before format: still handed to the decoder (it drops until configured)
+  s.text(JSON.stringify(FORMAT))
+  const d = t.decoders[0]
+  assert.deepEqual(d.configured, [{ codec: 'avc1.64002A', width: 590, height: 1278, udid: 'U1' }])
+  const st = t.c.getState()
+  assert.equal(st.kind, 'streaming')
+  assert.deepEqual(st.format, { codec: 'avc1.64002A', width: 590, height: 1278, udid: 'U1' })
+  s.binary(chunk(1, 77))
+  s.binary(chunk(0, 78))
+  s.binary(new Uint8Array(3)) // too short: ignored
+  s.text('not json') // ignored
+  assert.deepEqual(d.pushed.map((c) => [c.key, c.timestampMicros]), [[true, 1], [true, 77], [false, 78]])
+  d.onFrame('F')
+  assert.deepEqual(t.frames, ['F'])
+})
+
+// --- close codes
+
+test('close 4100 → noStream; nothing reopens', async () => {
+  const t = setup()
+  await t.c.start()
+  t.last().serverClose(4100, 'no such stream')
+  await flush()
+  assert.equal(t.c.getState().kind, 'noStream')
+  t.clock.advance(60_000)
+  assert.equal(t.streams.length, 1)
+  assert.equal(t.decoders[0].closed, true)
+})
+
+test('close 4004 not booted / stream ended / trek-sim restarted → re-check the device: shutdown or booting', async () => {
+  for (const [reason, state, kind] of [['not booted', 'shutdown', 'shutdown'], ['stream ended', 'booting', 'booting'], ['trek-sim restarted', 'shutdown', 'shutdown']]) {
+    const t = setup()
+    await t.c.start()
+    t.api.deviceResult = dev(state)
+    t.last().serverClose(4004, reason)
+    await flush()
+    assert.equal(t.c.getState().kind, kind, reason)
+    assert.equal(t.calls.filter((c) => c.startsWith('worktreeDevice')).length, 2)
+    t.clock.advance(60_000)
+    assert.equal(t.streams.length, 1)
+  }
+})
+
+test('close 4004 with the device still booted → reopen after 1 s, 2 s, 5 s … capped at 30 s; a long stream resets it', async () => {
+  const t = setup()
+  await t.c.start()
+  const delays = []
+  for (let i = 0; i < 8; i++) {
+    t.last().serverClose(4004, 'stream ended')
+    await flush()
+    assert.equal(t.c.getState().kind, 'connecting')
+    assert.equal(t.openCount(), 0)
+    const [d] = t.clock.pending()
+    delays.push(d)
+    t.clock.advance(d)
+    assert.equal(t.openCount(), 1)
+  }
+  assert.deepEqual(delays, [1000, 2000, 5000, 10_000, 20_000, 30_000, 30_000, 30_000])
+  // streaming for a while, then it ends: back to 1 s
+  t.last().text(JSON.stringify(FORMAT))
+  t.clock.advance(15_000)
+  t.last().serverClose(4004, 'stream ended')
+  await flush()
+  assert.deepEqual(t.clock.pending(), [1000])
+})
+
+test('close 4005 → status() again: unavailable or off', async () => {
+  const a = setup()
+  await a.c.start()
+  a.api.statusResult = { available: false, problem: 'trek-sim stopped' }
+  a.last().serverClose(4005, 'trek-sim stopped')
+  await flush()
+  assert.deepEqual(a.c.getState(), { kind: 'unavailable', problem: 'trek-sim stopped', device: null, busy: null })
+  assert.equal(a.calls.filter((c) => c === 'status').length, 2)
+
+  const b = setup()
+  await b.c.start()
+  b.api.deviceResult = toolError('off')
+  b.last().serverClose(4005, 'the iOS Simulator plugin is off for this project')
+  await flush()
+  assert.equal(b.c.getState().kind, 'off')
+  b.clock.advance(60_000)
+  assert.equal(b.streams.length, 1)
+})
+
+test('close 4003 → error "Not signed in to this server"', async () => {
+  const t = setup()
+  await t.c.start()
+  t.last().serverClose(4003, 'bad token')
+  await flush()
+  assert.equal(t.c.getState().kind, 'error')
+  assert.equal(t.c.getState().message, 'Not signed in to this server')
+  t.clock.advance(60_000)
+  assert.equal(t.streams.length, 1)
+})
+
+test('close 4101 → error "Not connected"; retry() starts again', async () => {
+  const t = setup()
+  await t.c.start()
+  t.last().serverClose(4101, 'not connected')
+  await flush()
+  assert.equal(t.c.getState().kind, 'error')
+  assert.equal(t.c.getState().message, 'Not connected')
+  t.clock.advance(60_000)
+  assert.equal(t.streams.length, 1)
+  await t.c.retry()
+  assert.equal(t.c.getState().kind, 'connecting')
+  assert.equal(t.streams.length, 2)
+  assert.equal(t.openCount(), 1)
+})
+
+test('close 1001 / 1006 / 1012 → reconnecting (connecting, last frame kept); refresh() reopens at once', async () => {
+  for (const code of [1001, 1006, 1012]) {
+    const t = setup()
+    await t.c.start()
+    t.last().text(JSON.stringify(FORMAT))
+    t.last().serverClose(code, '')
+    await flush()
+    assert.equal(t.c.getState().kind, 'connecting', String(code))
+    assert.equal(t.openCount(), 0)
+    // the window's onChanged → refresh(): a fresh check and the stream again, the back-off retry cancelled
+    await t.c.refresh()
+    assert.equal(t.streams.length, 2)
+    assert.equal(t.openCount(), 1)
+    assert.deepEqual(t.clock.pending(), [])
+  }
+})
+
+test('close 1006 without onChanged → back-off retries (1 s, 2 s, 5 s …) re-check and reopen', async () => {
+  const t = setup()
+  await t.c.start()
+  t.last().serverClose(1006, '')
+  await flush()
+  assert.deepEqual(t.clock.pending(), [1000])
+  t.api.statusResult = new Error('not connected to the server') // still down when the first retry runs
+  t.clock.advance(1000)
+  await flush()
+  assert.equal(t.c.getState().kind, 'connecting')
+  assert.equal(t.streams.length, 1)
+  assert.deepEqual(t.clock.pending(), [2000])
+  t.api.statusResult = { available: true }
+  t.clock.advance(2000)
+  await flush()
+  assert.equal(t.streams.length, 2)
+  assert.equal(t.openCount(), 1)
+  assert.equal(t.calls.filter((c) => c === 'status').length, 3)
+})
+
+test('close 4101 plugin turned off → off; refresh() decides again', async () => {
+  const t = setup()
+  await t.c.start()
+  t.last().serverClose(4101, 'plugin turned off')
+  await flush()
+  assert.equal(t.c.getState().kind, 'off')
+  t.clock.advance(60_000)
+  assert.equal(t.streams.length, 1)
+})
+
+test('close 1011 or another code → error with the reason', async () => {
+  const t = setup()
+  await t.c.start()
+  t.last().serverClose(1011, 'the stream failed to start')
+  await flush()
+  assert.equal(t.c.getState().kind, 'error')
+  assert.equal(t.c.getState().message, 'the stream failed to start')
+})
+
+// --- sim.device
+
+test('sim.device: another udid is ignored; booted while not streaming opens the stream; leaving booted closes it', async () => {
+  const t = setup({ device: dev('shutdown') })
+  await t.c.start()
+  t.deviceEvent('OTHER', 'booted')
+  assert.equal(t.c.getState().kind, 'shutdown')
+  assert.equal(t.streams.length, 0)
+  t.deviceEvent('U1', 'booting')
+  assert.equal(t.c.getState().kind, 'booting')
+  assert.equal(t.c.getState().device.state, 'booting')
+  t.deviceEvent('U1', 'booted')
+  assert.equal(t.c.getState().kind, 'connecting')
+  assert.equal(t.openCount(), 1)
+  t.deviceEvent('U1', 'booted') // again: still one stream
+  assert.equal(t.streams.length, 1)
+  t.last().text(JSON.stringify(FORMAT))
+  t.deviceEvent('U1', 'shuttingDown')
+  assert.equal(t.c.getState().kind, 'shutdown')
+  assert.equal(t.openCount(), 0)
+  assert.equal(t.decoders[0].closed, true)
+  t.deviceEvent('U1', 'shutdown')
+  assert.equal(t.c.getState().kind, 'shutdown')
+  // the stream's own close report after the controller closed it changes nothing
+  await flush()
+  assert.equal(t.c.getState().kind, 'shutdown')
+})
+
+test('sim.device booted cuts short a pending reopen; noDevice/off/noStream ignore events', async () => {
+  const t = setup()
+  await t.c.start()
+  t.last().serverClose(4004, 'stream ended')
+  await flush()
+  assert.equal(t.clock.pending().length, 1)
+  t.deviceEvent('U1', 'booted')
+  assert.equal(t.openCount(), 1)
+  assert.deepEqual(t.clock.pending(), [])
+
+  const n = setup()
+  await n.c.start()
+  n.last().serverClose(4100, '')
+  await flush()
+  n.deviceEvent('U1', 'booted')
+  assert.equal(n.c.getState().kind, 'noStream')
+  assert.equal(n.streams.length, 1)
+})
+
+// --- boot() / shutdown()
+
+test('boot(): booting, then the stream once it resolves; an error is shown as error{message}', async () => {
+  const t = setup({ device: dev('shutdown') })
+  await t.c.start()
+  const p = t.c.boot()
+  assert.equal(t.c.getState().kind, 'booting')
+  assert.equal(t.c.getState().busy, 'boot')
+  assert.deepEqual(t.calls.at(-1), 'boot:W1')
+  t.api.bootResult.resolve({})
+  await p
+  assert.equal(t.c.getState().kind, 'connecting')
+  assert.equal(t.c.getState().busy, null)
+  assert.equal(t.openCount(), 1)
+
+  const e = setup({ device: dev('shutdown') })
+  await e.c.start()
+  const q = e.c.boot()
+  e.api.bootResult.reject(toolError('timeout', 'Booting took too long'))
+  await q
+  assert.deepEqual(e.c.getState(), { kind: 'error', message: 'Booting took too long', device: dev('shutdown'), busy: null })
+})
+
+test('boot() racing a booted event still opens one stream', async () => {
+  const t = setup({ device: dev('shutdown') })
+  await t.c.start()
+  const p = t.c.boot()
+  t.deviceEvent('U1', 'booted')
+  t.api.bootResult.resolve({})
+  await p
+  assert.equal(t.streams.length, 1)
+  assert.equal(t.openCount(), 1)
+})
+
+test('shutdown(): closes the stream, then shutdown; an error is shown as error{message}', async () => {
+  const t = setup()
+  await t.c.start()
+  const p = t.c.shutdown()
+  assert.equal(t.openCount(), 0)
+  assert.equal(t.c.getState().busy, 'shutdown')
+  assert.equal(t.calls.at(-1), 'shutdown:W1')
+  t.api.shutdownResult.resolve({})
+  await p
+  assert.equal(t.c.getState().kind, 'shutdown')
+  assert.equal(t.c.getState().busy, null)
+
+  const e = setup()
+  await e.c.start()
+  const q = e.c.shutdown()
+  e.api.shutdownResult.reject(Object.assign(new Error('Not booted'), { code: 'CONFLICT', details: { reason: 'bad-state' } }))
+  await q
+  assert.equal(e.c.getState().kind, 'error')
+  assert.equal(e.c.getState().message, 'Not booted')
+})
+
+// --- refresh() / stop()
+
+test('refresh() re-runs start(); a stale start result is dropped', async () => {
+  const t = setup({ device: dev('shutdown') })
+  await t.c.start()
+  t.api.deviceResult = dev('booted')
+  await t.c.refresh()
+  assert.equal(t.c.getState().kind, 'connecting')
+  assert.equal(t.calls.filter((c) => c === 'status').length, 2)
+  // a refresh while streaming keeps the open stream
+  await t.c.refresh()
+  assert.equal(t.streams.length, 1)
+
+  const s = setup({ device: dev('shutdown') })
+  const first = s.c.start()
+  s.api.deviceResult = dev('booting')
+  const second = s.c.refresh()
+  await Promise.all([first, second])
+  assert.equal(s.c.getState().kind, 'booting')
+})
+
+test('stop() closes the stream, cancels timers and ignores later events and results', async () => {
+  const t = setup()
+  await t.c.start()
+  t.last().serverClose(4004, 'stream ended')
+  await flush()
+  assert.equal(t.clock.pending().length, 1)
+  t.c.stop()
+  assert.deepEqual(t.clock.pending(), [])
+  assert.equal(t.deviceListeners.size, 0)
+  t.clock.advance(60_000)
+  assert.equal(t.streams.length, 1)
+
+  const u = setup()
+  await u.c.start()
+  const s = u.last()
+  u.c.stop()
+  assert.equal(s.closed, true)
+  assert.equal(u.decoders[0].closed, true)
+  // a start still in flight when stopped opens nothing
+  const v = setup()
+  const p = v.c.start()
+  v.c.stop()
+  await p
+  assert.equal(v.streams.length, 0)
+})
+
+// --- one stream at most
+
+test('never more than one stream open at a time', async () => {
+  const t = setup()
+  let max = 0
+  const track = () => { max = Math.max(max, t.openCount()) }
+  t.c.subscribe(track)
+  await t.c.start()
+  t.deviceEvent('U1', 'booted')
+  await t.c.refresh()
+  await t.c.retry()
+  t.last().serverClose(4004, 'trek-sim restarted')
+  await flush()
+  t.deviceEvent('U1', 'booted')
+  t.clock.advance(60_000)
+  const p = t.c.boot()
+  t.api.bootResult.resolve({})
+  await p
+  track()
+  assert.equal(max, 1)
+  assert.equal(t.openCount(), 1)
+})
+
+// --- the decoder
+
+test('decoder unsupported → unsupported and the stream closed; another decode error reopens after a back-off', async () => {
+  const t = setup()
+  await t.c.start()
+  t.last().text(JSON.stringify(FORMAT))
+  t.decoders[0].onError('unsupported')
+  assert.equal(t.c.getState().kind, 'unsupported')
+  assert.equal(t.openCount(), 0)
+  t.clock.advance(60_000)
+  assert.equal(t.streams.length, 1)
+
+  const e = setup()
+  await e.c.start()
+  e.last().text(JSON.stringify(FORMAT))
+  e.decoders[0].onError('EncodingError: bad bitstream')
+  assert.equal(e.c.getState().kind, 'connecting')
+  assert.equal(e.openCount(), 0)
+  assert.deepEqual(e.clock.pending(), [1000])
+  e.clock.advance(1000)
+  assert.equal(e.openCount(), 1)
+  // a late error from the old decoder changes nothing
+  e.decoders[0].onError('late')
+  assert.equal(e.openCount(), 1)
+})
+
+test('subscribe returns its unsubscribe', async () => {
+  const t = setup()
+  let n = 0
+  const off = t.c.subscribe(() => n++)
+  await t.c.start()
+  const seen = n
+  assert.ok(seen > 0)
+  off()
+  t.deviceEvent('U1', 'shutdown')
+  assert.equal(n, seen)
+})

@@ -1,0 +1,351 @@
+// The Simulator column's view state for one worktree (iOS Simulator S1b-1): from sim.status, sim.worktreeDevice,
+// the sim.device event and the worktree's /sim/stream, which it owns (at most one open at a time). Everything it
+// touches is injected (requests, stream, event, decoder, clock), so it runs under node --test. Its lifetime is
+// the mounted column's: start() on mount, stop() on unmount, refresh() when the host's onChanged fires (the
+// window's streams end silently when it leaves the project, so nothing here outlives the column).
+import { parseChunk, parseFormat, type StreamFormat } from './chunks.ts'
+import { createDecoder as createWebCodecsDecoder, type DecoderDeps, type SimDecoder } from './decoder.ts'
+import { errorCode, errorMessage, errorReason, type SimApi, type SimDevice, type SimDeviceEvent } from './api.ts'
+import type { PluginStream, PluginStreamClose } from '../../../src/shared/plugins/client.ts'
+
+export type SimViewKind =
+  | { kind: 'unavailable'; problem: string }
+  | { kind: 'off' }
+  | { kind: 'noDevice' }
+  | { kind: 'shutdown' }
+  | { kind: 'booting' }
+  /** Opening the stream, or waiting to reopen it (keep the last frame, grayed) */
+  | { kind: 'connecting' }
+  | { kind: 'streaming'; format: StreamFormat }
+  /** The server has no /sim/stream */
+  | { kind: 'noStream' }
+  /** No WebCodecs, or not this codec */
+  | { kind: 'unsupported' }
+  | { kind: 'error'; message: string }
+
+export type SimViewState = SimViewKind & {
+  /** The worktree's simulator, once known */
+  device: SimDevice | null
+  /** A Boot or Shut down the user asked for is in flight */
+  busy: 'boot' | 'shutdown' | null
+}
+
+export interface SimControllerDeps {
+  worktreeId: string
+  api: Pick<SimApi, 'status' | 'worktreeDevice' | 'boot' | 'shutdown'>
+  /** The worktree's /sim/stream (api.ts openSimStream) */
+  openStream(worktreeId: string): PluginStream
+  /** Subscribes to sim.device; returns the unsubscribe */
+  onDeviceEvent(listener: (event: SimDeviceEvent) => void): () => void
+  /** Default: WebCodecs from globalThis */
+  createDecoder?: (deps: Pick<DecoderDeps, 'onFrame' | 'onError'>) => SimDecoder
+  /** A decoded VideoFrame: the receiver draws and closes it */
+  onFrame?(frame: unknown): void
+  now(): number
+  setTimeout(fn: () => void, ms: number): unknown
+  clearTimeout(id: unknown): void
+}
+
+export interface SimController {
+  getState(): SimViewState
+  /** Returns the unsubscribe */
+  subscribe(listener: () => void): () => void
+  start(): Promise<void>
+  refresh(): Promise<void>
+  retry(): Promise<void>
+  stop(): void
+  boot(): Promise<void>
+  shutdown(): Promise<void>
+}
+
+/** Reopen delays after a stream ends while the device stays booted, or the connection drops */
+const BACKOFF_MS = [1000, 2000, 5000, 10_000, 20_000, 30_000]
+/** A stream that streamed this long starts the back-off over */
+const BACKOFF_RESET_AFTER_MS = 10_000
+
+const defaultDecoder = (deps: Pick<DecoderDeps, 'onFrame' | 'onError'>): SimDecoder => {
+  const g = globalThis as unknown as Partial<Pick<DecoderDeps, 'VideoDecoder' | 'EncodedVideoChunk'>>
+  return createWebCodecsDecoder({ VideoDecoder: g.VideoDecoder, EncodedVideoChunk: g.EncodedVideoChunk, ...deps })
+}
+
+interface OpenStream { stream: PluginStream; decoder: SimDecoder; off: Array<() => void> }
+
+interface CheckOptions {
+  /** Ask sim.status first */
+  withStatus: boolean
+  /** A booted device's stream reopens after the back-off, not at once */
+  viaBackoff?: boolean
+  /** The connection dropped: a failed request keeps retrying with the back-off */
+  reconnecting?: boolean
+}
+
+export function createSimController(deps: SimControllerDeps): SimController {
+  const makeDecoder = deps.createDecoder ?? defaultDecoder
+  const listeners = new Set<() => void>()
+  let state: SimViewState = { kind: 'connecting', device: null, busy: null }
+  let device: SimDevice | null = null
+  let busy: SimViewState['busy'] = null
+  let current: OpenStream | null = null
+  let timer: unknown = null
+  let attempts = 0
+  let streamingSince: number | null = null
+  let generation = 0
+  let alive = false
+  let offDevice: (() => void) | null = null
+
+  const emit = (kind: SimViewKind): void => {
+    state = { ...kind, device, busy }
+    for (const l of [...listeners]) l()
+  }
+  /** Re-emits the current kind with the latest device and busy */
+  const reemit = (): void => {
+    const { device: _d, busy: _b, ...kind } = state
+    emit(kind as SimViewKind)
+  }
+
+  const cancelTimer = (): void => {
+    if (timer !== null) deps.clearTimeout(timer)
+    timer = null
+  }
+
+  const scheduleBackoff = (fn: () => void): void => {
+    cancelTimer()
+    if (streamingSince !== null && deps.now() - streamingSince >= BACKOFF_RESET_AFTER_MS) attempts = 0
+    streamingSince = null
+    const delay = BACKOFF_MS[Math.min(attempts, BACKOFF_MS.length - 1)]
+    attempts++
+    timer = deps.setTimeout(() => {
+      timer = null
+      if (alive) fn()
+    }, delay)
+  }
+
+  const closeStream = (): void => {
+    const open = current
+    if (!open) return
+    current = null
+    for (const off of open.off) off()
+    open.decoder.close()
+    open.stream.close()
+  }
+
+  const openNow = (): void => {
+    cancelTimer()
+    closeStream()
+    const stream = deps.openStream(deps.worktreeId)
+    const decoder = makeDecoder({
+      onFrame: (frame) => { if (current?.stream === stream) deps.onFrame?.(frame) },
+      onError: (message) => {
+        if (current?.stream !== stream) return
+        closeStream()
+        if (message === 'unsupported') { cancelTimer(); emit({ kind: 'unsupported' }); return }
+        // The new stream starts at a keyframe
+        emit({ kind: 'connecting' })
+        scheduleBackoff(openNow)
+      }
+    })
+    const open: OpenStream = { stream, decoder, off: [] }
+    current = open
+    open.off.push(
+      stream.onText((text) => {
+        if (current !== open) return
+        const format = parseFormat(text)
+        if (!format) return
+        void decoder.configure(format)
+        if (state.kind !== 'streaming') streamingSince = deps.now()
+        emit({ kind: 'streaming', format })
+      }),
+      stream.onBinary((data) => {
+        if (current !== open) return
+        const chunk = parseChunk(data)
+        if (chunk) decoder.push(chunk)
+      }),
+      stream.onClose((close) => {
+        if (current !== open) return
+        current = null
+        for (const off of open.off) off()
+        decoder.close()
+        onServerClose(close)
+      })
+    )
+    emit({ kind: 'connecting' })
+  }
+
+  const onServerClose = ({ code, reason }: PluginStreamClose): void => {
+    switch (code) {
+      case 4100:
+        cancelTimer()
+        emit({ kind: 'noStream' })
+        return
+      case 4004: // not booted, stream ended, trek-sim restarted, …: what is the device doing now?
+        emit({ kind: 'connecting' })
+        void check({ withStatus: false, viaBackoff: true })
+        return
+      case 4005: // off, or trek-sim unavailable or stopped
+        emit({ kind: 'connecting' })
+        void check({ withStatus: true, viaBackoff: true })
+        return
+      case 4003:
+        emit({ kind: 'error', message: 'Not signed in to this server' })
+        return
+      case 4101:
+        if (reason === 'plugin turned off') { device = null; emit({ kind: 'off' }); return }
+        emit({ kind: 'error', message: 'Not connected' })
+        return
+      case 1001:
+      case 1006:
+      case 1012: // the server went away or restarted: the window reconnects and calls refresh(); retry meanwhile
+        emit({ kind: 'connecting' })
+        scheduleBackoff(() => void check({ withStatus: true, reconnecting: true }))
+        return
+      default:
+        emit({ kind: 'error', message: reason || `The simulator stream closed (${code})` })
+    }
+  }
+
+  const applyDevice = (viaBackoff: boolean): void => {
+    const s = device?.state
+    if (s === 'booted') {
+      if (current) {
+        if (state.kind !== 'streaming') emit({ kind: 'connecting' })
+        else reemit()
+        return
+      }
+      if (viaBackoff) {
+        emit({ kind: 'connecting' })
+        scheduleBackoff(openNow)
+      } else {
+        openNow()
+      }
+      return
+    }
+    cancelTimer()
+    closeStream()
+    emit({ kind: s === 'booting' ? 'booting' : 'shutdown' })
+  }
+
+  const check = async (options: CheckOptions): Promise<void> => {
+    const gen = ++generation
+    cancelTimer()
+    const stale = (): boolean => !alive || gen !== generation
+    try {
+      if (options.withStatus) {
+        const status = await deps.api.status()
+        if (stale()) return
+        if (!status.available) {
+          closeStream()
+          device = null
+          emit({ kind: 'unavailable', problem: status.problem ?? 'The iOS Simulator is not available on this server' })
+          return
+        }
+      }
+      const result = await deps.api.worktreeDevice(deps.worktreeId)
+      if (stale()) return
+      device = result.device
+      if (!device) {
+        closeStream()
+        emit({ kind: 'noDevice' })
+        return
+      }
+      applyDevice(options.viaBackoff === true)
+    } catch (err) {
+      if (stale()) return
+      const reason = errorCode(err) === 'TOOL_ERROR' ? errorReason(err) : undefined
+      if (reason === 'off') {
+        closeStream()
+        device = null
+        emit({ kind: 'off' })
+      } else if (reason === 'unavailable') {
+        closeStream()
+        device = null
+        emit({ kind: 'unavailable', problem: errorMessage(err) })
+      } else if (options.reconnecting) {
+        emit({ kind: 'connecting' })
+        scheduleBackoff(() => void check(options))
+      } else {
+        closeStream()
+        emit({ kind: 'error', message: errorMessage(err) })
+      }
+    }
+  }
+
+  const onDevice = (event: SimDeviceEvent): void => {
+    if (!alive || !device || !event || event.udid !== device.udid) return
+    device = { ...device, state: event.state }
+    const k = state.kind
+    if (k === 'unavailable' || k === 'off' || k === 'noDevice') return
+    if (k === 'noStream' || k === 'unsupported' || busy === 'shutdown') { reemit(); return }
+    if (event.state === 'booted') {
+      if (current) reemit()
+      else openNow()
+      return
+    }
+    cancelTimer()
+    closeStream()
+    emit({ kind: event.state === 'booting' ? 'booting' : 'shutdown' })
+  }
+
+  const start = (): Promise<void> => {
+    alive = true
+    offDevice ??= deps.onDeviceEvent(onDevice)
+    attempts = 0
+    return check({ withStatus: true })
+  }
+
+  return {
+    getState: () => state,
+    subscribe(listener) {
+      listeners.add(listener)
+      return () => { listeners.delete(listener) }
+    },
+    start,
+    refresh: start,
+    retry: start,
+    stop() {
+      alive = false
+      generation++
+      cancelTimer()
+      closeStream()
+      offDevice?.()
+      offDevice = null
+    },
+    async boot() {
+      if (!alive || !device) return
+      cancelTimer()
+      busy = 'boot'
+      emit({ kind: 'booting' })
+      try {
+        await deps.api.boot(deps.worktreeId)
+      } catch (err) {
+        if (!alive) return
+        busy = null
+        emit({ kind: 'error', message: errorMessage(err) })
+        return
+      }
+      if (!alive) return
+      busy = null
+      if (device) device = { ...device, state: 'booted' }
+      if (current) reemit()
+      else openNow()
+    },
+    async shutdown() {
+      if (!alive || !device) return
+      cancelTimer()
+      closeStream()
+      busy = 'shutdown'
+      emit({ kind: 'shutdown' })
+      try {
+        await deps.api.shutdown(deps.worktreeId)
+      } catch (err) {
+        if (!alive) return
+        busy = null
+        emit({ kind: 'error', message: errorMessage(err) })
+        return
+      }
+      if (!alive) return
+      busy = null
+      if (device) device = { ...device, state: 'shutdown' }
+      emit({ kind: 'shutdown' })
+    }
+  }
+}
