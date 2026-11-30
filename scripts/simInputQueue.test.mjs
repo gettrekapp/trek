@@ -275,6 +275,21 @@ test('clear without lift forgets the keys; with lift releases every viewer\'s ke
   assert.deepEqual(s.events().slice(3), [key(7, 'up'), key(8, 'up')])
 })
 
+test('a key up for a key the viewer never pressed is dropped (not forced past the cap); another viewer\'s key stays down', async () => {
+  const s = fakeSend(); const queue = createInputQueue({ send: s.send, log: fakeLog() })
+  queue.push('U1', 1, key(4)) // in flight
+  queue.push('U1', 2, key(9, 'up')) // never pressed: dropped
+  queue.push('U1', 2, key(4, 'up')) // viewer 1's key: not viewer 2's to release
+  for (let i = 0; i < MAX_QUEUED; i++) queue.push('U1', 2, key(5))
+  queue.push('U1', 2, key(7, 'up')) // past the cap, never pressed: not forced
+  await s.drain()
+  const ups = s.events().filter((e) => e.dir === 'up')
+  assert.deepEqual(ups, [])
+  queue.viewerGone('U1', 1)
+  await s.drain()
+  assert.deepEqual(s.events().at(-1), key(4, 'up'), "viewer 1's key is still released when it leaves")
+})
+
 test('a key up is never refused at the cap', async () => {
   const s = fakeSend(); const queue = createInputQueue({ send: s.send, log: fakeLog() })
   queue.push('U1', 1, key(4)) // in flight

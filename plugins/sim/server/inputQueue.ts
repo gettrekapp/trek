@@ -111,9 +111,11 @@ export function createInputQueue(options: InputQueueOptions) {
       if (event.t === 'key') {
         const down = q.keys.get(viewerId)
         if (event.dir === 'up') {
+          // Only an up for a key this viewer holds is forced past the cap; one it never pressed is dropped
+          if (!down?.has(event.usage)) return
           if (!enqueue(udid, q, { viewerId, event }, true)) return
-          down?.delete(event.usage)
-          if (down?.size === 0) q.keys.delete(viewerId)
+          down.delete(event.usage)
+          if (down.size === 0) q.keys.delete(viewerId)
           return
         }
         if (!enqueue(udid, q, { viewerId, event })) return

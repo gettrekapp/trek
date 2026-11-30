@@ -3,7 +3,7 @@
 // combo rule per platform, IME, blur), paste, not-live, rotateNext, currentOrientation and pictureMatches.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { createInputHandlers, currentOrientation, pictureMatches, rotateNext } from '../plugins/sim/client/inputController.ts'
+import { createInputHandlers, currentOrientation, INITIAL_ROTATE, pictureMatches, rotateNext, shapeOf } from '../plugins/sim/client/inputController.ts'
 import { MAX_TEXT } from '../plugins/sim/shared/input.ts'
 
 function setup({ mac = true, enabled = true } = {}) {
@@ -282,13 +282,34 @@ test('rotateNext: portrait ↔ landscapeLeft; Shift goes to landscapeRight (and 
   assert.equal(rotateNext('landscapeRight', true), 'portrait')
 })
 
-test('currentOrientation: the stored one unless the picture is the other shape', () => {
-  assert.equal(currentOrientation('portrait', { width: 590, height: 1278 }), 'portrait')
-  assert.equal(currentOrientation('landscapeRight', { width: 1278, height: 590 }), 'landscapeRight')
-  assert.equal(currentOrientation('portrait', { width: 1278, height: 590 }), 'landscapeLeft')
-  assert.equal(currentOrientation('landscapeLeft', { width: 590, height: 1278 }), 'portrait')
-  assert.equal(currentOrientation('portraitUpsideDown', { width: 590, height: 1278 }), 'portraitUpsideDown')
-  assert.equal(currentOrientation('landscapeLeft', null), 'landscapeLeft')
+test('currentOrientation: the stored one unless a picture of the other shape arrived since the request', () => {
+  const P = { width: 590, height: 1278 }, L = { width: 1278, height: 590 }
+  // nothing asked yet: the picture decides
+  assert.equal(currentOrientation(INITIAL_ROTATE, P), 'portrait')
+  assert.equal(currentOrientation(INITIAL_ROTATE, L), 'landscapeLeft')
+  // asked from portrait, the picture turned: as asked
+  assert.equal(currentOrientation({ to: 'landscapeRight', shapeAtRequest: 'portrait' }, L), 'landscapeRight')
+  // asked from portrait, a portrait-only screen didn't turn: still as asked (the device turned)
+  assert.equal(currentOrientation({ to: 'landscapeLeft', shapeAtRequest: 'portrait' }, P), 'landscapeLeft')
+  // turned back to portrait elsewhere after the picture had turned: the shape decides
+  assert.equal(currentOrientation({ to: 'landscapeLeft', shapeAtRequest: 'landscape' }, P), 'portrait')
+  assert.equal(currentOrientation({ to: 'portrait', shapeAtRequest: 'portrait' }, L), 'landscapeLeft')
+  assert.equal(currentOrientation({ to: 'portraitUpsideDown', shapeAtRequest: 'landscape' }, P), 'portraitUpsideDown')
+  assert.equal(currentOrientation({ to: 'landscapeLeft', shapeAtRequest: null }, null), 'landscapeLeft')
+})
+
+test('Rotate on a portrait-only screen alternates (no resize comes): landscapeLeft, portrait, landscapeLeft', () => {
+  const P = { width: 590, height: 1278 }
+  let last = INITIAL_ROTATE
+  const seq = []
+  for (let i = 0; i < 3; i++) {
+    const to = rotateNext(currentOrientation(last, P), false)
+    last = { to, shapeAtRequest: shapeOf(P) }
+    seq.push(to)
+  }
+  assert.deepEqual(seq, ['landscapeLeft', 'portrait', 'landscapeLeft'])
+  assert.equal(shapeOf({ width: 10, height: 10 }), null)
+  assert.equal(shapeOf(null), null)
 })
 
 test('pictureMatches: same size (a little slack); the other shape or a different size does not', () => {

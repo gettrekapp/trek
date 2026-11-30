@@ -254,16 +254,25 @@ export function rotateNext(current: SimOrientation, shift: boolean): SimOrientat
   return current === 'portrait' || current === 'portraitUpsideDown' ? 'landscapeLeft' : 'portrait'
 }
 
+export type PictureShape = 'portrait' | 'landscape'
+export const shapeOf = (format: { width: number; height: number } | null): PictureShape | null =>
+  !format || format.width === format.height ? null : format.width > format.height ? 'landscape' : 'portrait'
+
+/** The last Rotate asked for, and the picture's shape when it was asked (null: none asked yet) */
+export interface RotateRequest { to: SimOrientation; shapeAtRequest: PictureShape | null }
+export const INITIAL_ROTATE: RotateRequest = { to: 'portrait', shapeAtRequest: null }
+
 /**
- * The orientation the device is in: the one last asked for, unless the picture's shape says otherwise (a rotation
- * that failed, or one made elsewhere) — then portrait or landscapeLeft by the shape.
+ * The orientation the device is in: the one last asked for, unless a picture of another shape arrived since (a
+ * rotation made elsewhere, or one that failed) — then portrait or landscapeLeft by the shape. A picture that kept its
+ * shape says nothing: a portrait-only screen (the home screen, a portrait-locked app) doesn't turn, but the device did.
  */
-export function currentOrientation(stored: SimOrientation, format: { width: number; height: number } | null): SimOrientation {
-  if (!format || format.width === format.height) return stored
-  const landscape = format.width > format.height
-  const storedLandscape = stored === 'landscapeLeft' || stored === 'landscapeRight'
-  if (landscape === storedLandscape) return stored
-  return landscape ? 'landscapeLeft' : 'portrait'
+export function currentOrientation(last: RotateRequest, format: { width: number; height: number } | null): SimOrientation {
+  const shape = shapeOf(format)
+  if (!shape || shape === last.shapeAtRequest) return last.to
+  const storedLandscape = last.to === 'landscapeLeft' || last.to === 'landscapeRight'
+  if ((shape === 'landscape') === storedLandscape) return last.to
+  return shape === 'landscape' ? 'landscapeLeft' : 'portrait'
 }
 
 /**

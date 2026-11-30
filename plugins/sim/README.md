@@ -56,7 +56,7 @@ once it has drained). Viewers joining a running stream share one keyframe reques
 |---|---|
 | `4001` | no `hello` in 5 s, or a first frame that is not one |
 | `4002` | unsupported `protocolVersion` |
-| `1002` / `1003` | invalid JSON or `hello` / a binary frame from the client |
+| `1002` / `1003` | `1002`: the first message isn't a valid `hello` (bad JSON or fields); `1003`: a binary message from the client, at any time. Text after the hello is the plugin's (sim ignores what isn't valid input) |
 | `4003` | bad token (after 500 ms), or a revoked one or web sign-out |
 | `4004` | sim: no device chosen or it is gone, unknown worktree, not booted, the stream ended, trek-sim restarted, the stream failed to start, or an unexpected error |
 | `4005` | sim: the plugin is off for the project, `projectId` missing or unknown, or trek-sim is unavailable or stopped |
@@ -130,8 +130,9 @@ Known limits: one side column at a time; no screenshots or MCP tools yet.
 
 ## Input
 
-Viewers send input as JSON text messages on `/sim/stream` after the `hello` (anything else from the client is a
-`1002`/`1003` close as before; a malformed or unknown input message is ignored). Touch coordinates are fractions of
+Viewers send input as JSON text messages on `/sim/stream` after the `hello`. After the hello, a text message that
+isn't valid input (bad JSON, an unknown `t`, a field out of range) is ignored; only a binary message from the client
+closes the stream (`1003`). Input is also dropped once the plugin is turned off for the project. Touch coordinates are fractions of
 the current video frame, top-left origin. Validation is `shared/input.ts` (`parseInput`).
 
 | Message | Fields | Rules |
@@ -152,7 +153,8 @@ that opens the stream.
 - A `touch move` replaces a `move` from the same viewer queued right behind it; nothing else is coalesced.
 - A device has one finger: the first viewer to press holds it until it lifts, and other viewers' touches are ignored
   meanwhile. Keys are tracked per viewer.
-- An `up` (touch or key) is never refused, even past the cap: a refused one would leave a finger or key down.
+- An `up` (touch or key) is never refused, even past the cap: a refused one would leave a finger or key down. A key
+  `up` gets that only for a key the same viewer holds; an up for a key it never pressed is dropped.
 - A viewer that leaves has its queued moves dropped, its finger lifted where it was and its held keys released.
 - When a stream ends, queued input, the finger and the held keys are dropped; if the device is still booted the finger
   is lifted and the keys released first. A device that isn't booted has nothing to lift.
@@ -165,8 +167,10 @@ that opens the stream.
 
 **trek-sim.** The `input` op takes `{udid, event}` with the same event shapes. `text` is typed through the
 simulator's keyboard layout; a character it can't type fails the op ("can't type character N on the … keyboard
-layout") and nothing is typed. When a stream starts, trek-sim also turns the hardware keyboard on for the device
-(a persistent per-device simulator setting: it outlives Trek and hides the software keyboard). The event
+layout") and nothing is typed: the viewer isn't told (input is fire-and-forget), the server logs it (at most once a
+minute per device). When a stream starts, trek-sim also turns the hardware keyboard on for the device. That setting
+persists per device: it outlives Trek (and the stream) and keeps the software keyboard hidden until it is turned off
+in the simulator (I/O → Keyboard → Connect Hardware Keyboard). The event
 `streamResized {streamId, width, height}` says the encoded size changed (a rotation). The server then updates the
 stream's size, re-sends `format` to every viewer (each reconfigures its decoder and starts again at a keyframe) and
 asks trek-sim for a keyframe, since trek-sim sends none for a resize.
@@ -188,7 +192,7 @@ are disabled and anything sent is dropped.
   undo). Cmd/Ctrl+V pastes the clipboard's text as `text` (cut to 4096 units). A character the simulator's keyboard
   layout can't type is refused by the op (see above).
 - Header buttons: Home; Rotate (portrait to landscape left and back; Shift-click goes the other way, to landscape
-  right); and a ⋯ menu with Lock, Side button, Siri, Volume up, Volume down and Shake.
+  right; the column remembers what it asked for, since a portrait-only screen turns the device but not the picture); and a ⋯ menu with Lock, Side button, Siri, Volume up, Volume down and Shake.
 
 ## Settings
 

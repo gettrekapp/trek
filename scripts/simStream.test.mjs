@@ -535,3 +535,15 @@ test('a streamResized before streamStart answers wins over the reply\'s size; a 
   assert.equal(format.width, 1312)
   assert.equal(format.height, 604)
 })
+
+test('input is dropped once the plugin is off for the project (after the stream opened)', async () => {
+  const helper = fakeHelper()
+  let enabled = true
+  const streams = createStreams({ log: { info() {}, warn() {} }, isEnabled: () => enabled }, helper, devicesFor())
+  const { s } = await watching(streams, helper)
+  s.message({ t: 'button', name: 'home' })
+  enabled = false
+  s.message({ t: 'button', name: 'lock' })
+  for (let i = 0; i < 10; i++) await tick()
+  assert.deepEqual(inputs(helper).map((r) => r.event.name), ['home'])
+})

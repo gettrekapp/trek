@@ -5,11 +5,11 @@
 // buttons. Event → message logic (and the keyboard shortcut rules): inputController.ts.
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { usePluginHost, type WorktreeSlotProps } from '../../../src/shared/plugins/client.ts'
-import type { SimButton, SimOrientation } from '../shared/input.ts'
+import type { SimButton } from '../shared/input.ts'
 import { createSimApi, openSimStream } from './api.ts'
 import { createSimController, type SimController, type SimViewState } from './controller.ts'
 import { onRepoDeviceChange } from './devices.ts'
-import { createInputHandlers, currentOrientation, pictureMatches, rotateNext, type InputHandlers } from './inputController.ts'
+import { createInputHandlers, currentOrientation, INITIAL_ROTATE, pictureMatches, rotateNext, shapeOf, type InputHandlers, type RotateRequest } from './inputController.ts'
 import { frameFraction, wheelPixels } from './pointer.ts'
 import { keepsLastFrame, simColumnView, UNMAPPED_TEXT } from './view.ts'
 
@@ -189,7 +189,7 @@ function SimColumnBody({ worktree }: WorktreeSlotProps): React.JSX.Element {
 
   const [focused, setFocused] = useState(false)
   // The orientation last asked for (the server doesn't say which way the device faces)
-  const [orientation, setOrientation] = useState<SimOrientation>('portrait')
+  const [lastRotate, setLastRotate] = useState<RotateRequest>(INITIAL_ROTATE)
   const activePointer = useRef<number | null>(null)
 
   // Trackpad scroll → a swipe. React's onWheel is passive, so preventDefault needs a listener of our own.
@@ -257,8 +257,8 @@ function SimColumnBody({ worktree }: WorktreeSlotProps): React.JSX.Element {
   }
   const pressButton = (name: SimButton): void => controller?.input({ t: 'button', name })
   const rotate = (shift: boolean): void => {
-    const to = rotateNext(currentOrientation(orientation, liveFormat), shift)
-    setOrientation(to)
+    const to = rotateNext(currentOrientation(lastRotate, liveFormat), shift)
+    setLastRotate({ to, shapeAtRequest: shapeOf(liveFormat) })
     controller?.input({ t: 'rotate', to })
   }
 

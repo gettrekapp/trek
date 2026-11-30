@@ -196,9 +196,12 @@ export function createStreams(
     const viewer: Viewer = { id: nextViewerId++, socket, waitingForKey: true, wantsKeyRequest: false, sentFormat: false, hadFormat: false }
     let stream: DeviceStream | undefined
     let closed = false
+    const projectId = ctx.query.get('projectId')
     // Registered before any await: a listener registered after the socket closed never fires.
     socket.onMessage((text) => {
       if (!stream || !viewer.hadFormat || byId.get(stream.streamId) !== stream) return
+      // The plugin turned off for the project after the stream opened
+      if (!projectId || !host.isEnabled(projectId)) return
       const event = parseInput(text)
       if (event) input.push(stream.udid, viewer.id, event)
     })
@@ -214,7 +217,6 @@ export function createStreams(
       socket.close(1001, 'server shutting down')
       return
     }
-    const projectId = ctx.query.get('projectId')
     // The server doesn't gate streams by project, and the query is the client's.
     if (!projectId || !host.isEnabled(projectId)) {
       socket.close(4005, 'the iOS Simulator plugin is off for this project')
