@@ -349,6 +349,8 @@ export function createSimController(deps: SimControllerDeps): SimController {
     async boot() {
       if (!alive || !device || device.state === 'shuttingDown') return
       const at = epoch
+      // A check in flight would answer from before this action
+      generation++
       cancelTimer()
       busy = 'boot'
       emit({ kind: 'booting' })
@@ -372,6 +374,8 @@ export function createSimController(deps: SimControllerDeps): SimController {
     async shutdown() {
       if (!alive || !device) return
       const at = epoch
+      // A check in flight would answer from before this action
+      generation++
       cancelTimer()
       closeStream()
       busy = 'shutdown'

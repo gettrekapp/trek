@@ -740,3 +740,28 @@ test('a close clears the streaming time: a short stream after a long one does no
   await flush()
   assert.deepEqual(t.clock.pending(), [5000])
 })
+
+test('Boot and Shut down supersede a check in flight: its stale answer is ignored', async () => {
+  const t = setup({ device: dev('shutdown') })
+  await t.c.start()
+  const r = t.c.refresh() // will answer 'shutdown'
+  const kinds = []
+  t.c.subscribe(() => kinds.push(t.c.getState().kind))
+  const p = t.c.boot()
+  await r
+  assert.equal(t.c.getState().kind, 'booting')
+  assert.deepEqual(kinds, ['booting'])
+  t.api.bootResult.resolve({})
+  t.deviceEvent('U1', 'booted')
+  await p
+
+  const u = setup()
+  await u.c.start()
+  const r2 = u.c.refresh() // will answer 'booted': would reopen the stream
+  const q = u.c.shutdown()
+  await r2
+  assert.equal(u.openCount(), 0)
+  assert.equal(u.c.getState().busy, 'shutdown')
+  u.api.shutdownResult.resolve({})
+  await q
+})
