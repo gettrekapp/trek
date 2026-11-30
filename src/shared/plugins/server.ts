@@ -83,7 +83,7 @@ export interface SpawnOptions {
   env?: Record<string, string>
   /** Kills the program when it aborts */
   signal?: AbortSignal
-  /** Each chunk of its output as it comes (UTF-8); not with `detached`. A throw is logged once and the output keeps coming. */
+  /** Each chunk of its output as it comes (UTF-8); not with `detached`. A throw is warned once (per handler) and the output keeps coming. */
   onOutput?(stream: 'stdout' | 'stderr', chunk: string): void
   /**
    * Outlives the plugin and the server (no stdio): keep its pid yourself (a data file) to end it
@@ -104,8 +104,8 @@ export interface SpawnOptions {
    * (stderr still goes to onOutput as text). Not with `detached`. Default false.
    */
   binaryStdio?: boolean
-  /** With binaryStdio: each chunk of its stdout, as bytes. A throw is logged once and the output keeps coming. */
-  onStdout?(chunk: Buffer): void
+  /** With binaryStdio: each chunk of its stdout, as bytes. A throw is warned once (per handler) and the output keeps coming. */
+  onStdout?(chunk: Uint8Array): void
 }
 
 export interface SpawnedProgram {
@@ -114,7 +114,11 @@ export interface SpawnedProgram {
   done: Promise<{ code: number | null; signal: string | null }>
   /** POSIX: SIGTERM to its whole process group, SIGKILL 3 s later if it is still there. Windows: the program only. */
   kill(): void
-  /** With binaryStdio: its stdin. write() returns false when the pipe is full (wait for 'drain' isn't offered: keep writes small). */
+  /**
+   * With binaryStdio: its stdin. write() returns false when the pipe is full or closed; once the
+   * program has exited (`done`) writes are dropped silently and never throw. end() twice is harmless.
+   * There is no drain hook: keep writes small, and see a dead program through `done`.
+   */
   stdin?: { write(data: Uint8Array): boolean; end(): void }
 }
 

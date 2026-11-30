@@ -169,7 +169,7 @@ export interface SpawnCommandOptions {
   env?: Record<string, string>
   /** Ends the child when it aborts */
   signal?: AbortSignal
-  /** Each chunk of its output, as UTF-8, as it comes; not with `detached`. A throw is warned (once) and the output keeps coming. */
+  /** Each chunk of its output, as UTF-8, as it comes; not with `detached`. A throw is warned once (per handler) and the output keeps coming. */
   onOutput?: (stream: 'stdout' | 'stderr', chunk: string) => void
   /** Where a throwing onOutput is reported; default console.warn */
   warn?: (message: string) => void
@@ -177,7 +177,7 @@ export interface SpawnCommandOptions {
   detached?: boolean
   /** stdin is a pipe (SpawnedCommand.stdin) and stdout goes to onStdout as Buffers; stderr still goes to onOutput. Not with `detached`. */
   binaryStdio?: boolean
-  /** With binaryStdio: each chunk of its stdout, as bytes. A throw is warned (once) and the output keeps coming. */
+  /** With binaryStdio: each chunk of its stdout, as bytes. A throw is warned once (per handler) and the output keeps coming. */
   onStdout?: (chunk: Buffer) => void
   /** For tests: how the command is read (a Windows .mjs stub); the process group follows the real OS */
   platform?: NodeJS.Platform
@@ -314,29 +314,26 @@ export function spawnCommand(command: string, args: readonly string[], options: 
       }, SPAWN_KILL_GRACE_MS)
     }
     if (!options.detached) {
-      let warned = false
-      const deliver = (stream: 'stdout' | 'stderr', chunk: string): void => {
-        try {
-          options.onOutput?.(stream, chunk)
-        } catch (err) {
-          if (warned) return
-          warned = true
-          ;(options.warn ?? console.warn)(`${command}'s output handler failed: ${err instanceof Error ? err.message : String(err)}`)
+      // One guarded call per handler: a throw is warned (once, naming the handler) and the output keeps coming.
+      const guarded = <A extends unknown[]>(name: string, handler: ((...args: A) => void) | undefined): ((...args: A) => void) => {
+        let warned = false
+        return (...args) => {
+          try {
+            handler?.(...args)
+          } catch (err) {
+            if (warned) return
+            warned = true
+            ;(options.warn ?? console.warn)(`${command}'s ${name} handler failed: ${err instanceof Error ? err.message : String(err)}`)
+          }
         }
       }
+      const deliver = guarded('onOutput', options.onOutput)
+      const deliverStdout = guarded('onStdout', options.onStdout)
       // Read even with no onOutput: an unread pipe would stall the child once it fills.
       for (const stream of ['stdout', 'stderr'] as const) {
         const pipe = child[stream]
         if (stream === 'stdout' && options.binaryStdio) {
-          pipe?.on('data', (chunk: Buffer) => {
-            try {
-              options.onStdout?.(chunk)
-            } catch (err) {
-              if (warned) return
-              warned = true
-              ;(options.warn ?? console.warn)(`${command}'s output handler failed: ${err instanceof Error ? err.message : String(err)}`)
-            }
-          })
+          pipe?.on('data', (chunk: Buffer) => deliverStdout(chunk))
         } else {
           pipe?.setEncoding('utf8')
           pipe?.on('data', (chunk: string) => deliver(stream, chunk))

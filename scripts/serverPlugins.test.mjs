@@ -642,7 +642,7 @@ test('host.spawn binaryStdio: stdin is a pipe, stdout reaches onStdout as Buffer
   assert.ok(child.stdin, 'the plugin gets stdin')
   const payload = Buffer.from([0, 0xff, 0x4a, 1])
   child.stdin.write(payload)
-  for (const until = Date.now() + 5000; Buffer.concat(chunks).length < payload.length && Date.now() < until; ) await new Promise((r) => setTimeout(r, 20))
+  for (const until = Date.now() + 5000; (Buffer.concat(chunks).length < payload.length || err !== 'up\n') && Date.now() < until; ) await new Promise((r) => setTimeout(r, 20))
   assert.ok(chunks.every((c) => Buffer.isBuffer(c)))
   assert.deepEqual(Buffer.concat(chunks), payload)
   assert.equal(err, 'up\n')
