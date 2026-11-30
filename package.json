@@ -108,6 +108,12 @@
       "gatekeeperAssess": false,
       "entitlements": "build/entitlements.mac.plist",
       "entitlementsInherit": "build/entitlements.mac.inherit.plist",
+      "extraResources": [
+        {
+          "from": "build/bin/trek-sim",
+          "to": "bin/trek-sim"
+        }
+      ],
       "extendInfo": {
         "NSAppleEventsUsageDescription": "Trek Dev switches to an already-open Chrome tab when opening a link."
       },

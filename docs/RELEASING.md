@@ -100,6 +100,19 @@ code-signed: electron-builder advises against it (`dmg.sign`), and the stapled t
 Gatekeeper checks. If Apple ever refuses an unsigned dmg, set `"dmg": { "sign": true }` in
 `package.json`'s `build`.
 
+The app carries `trek-sim`, the iOS Simulator plugin's helper, at `Contents/Resources/bin/trek-sim`
+(`package.json`'s `build.mac.extraResources`, from `build/bin/trek-sim`; outside `app.asar`, which
+nothing can execute from). electron-builder signs it with the app (hardened runtime,
+`entitlements.mac.inherit.plist`, whose `disable-library-validation` lets it load Apple's private
+CoreSimulator frameworks) and notarizes it with the app. `build/bin/` is gitignored and nothing
+fills it on its own: electron-builder fails on the missing file, so the release workflow (and
+anyone running `npm run dist` by hand) builds and copies it first, on an Apple silicon Mac with
+Xcode 27:
+
+```sh
+npm run sim:build && mkdir -p build/bin && cp native/trek-sim/.build/release/trek-sim build/bin/
+```
+
 **The trek-server tarballs** come from `scripts/package-server.mjs`, run on a native runner of
 each platform (node-pty is built for the platform it runs on: compiled from source on Linux,
 node-pty's own prebuild on macOS). Each holds one folder: `bin/trek-server` (a sh launcher that
