@@ -7,6 +7,7 @@ import { parseChunk, parseFormat, type StreamFormat } from './chunks.ts'
 import { closeFrame, createDecoder as createWebCodecsDecoder, type DecoderDeps, type SimDecoder } from './decoder.ts'
 import { errorCode, errorMessage, errorReason, type SimApi, type SimDevice, type SimDeviceEvent } from './api.ts'
 import type { PluginStream, PluginStreamClose } from '../../../src/shared/plugins/client.ts'
+import type { SimInput } from '../shared/input.ts'
 
 export type SimViewKind =
   | { kind: 'unavailable'; problem: string }
@@ -57,6 +58,8 @@ export interface SimController {
   stop(): void
   boot(): Promise<void>
   shutdown(): Promise<void>
+  /** Sends a viewer input message up the open stream while it is live (streaming with a frame); otherwise dropped */
+  input(msg: SimInput): void
 }
 
 /** Reopen delays after a stream ends while the device stays booted, or the connection drops */
@@ -175,6 +178,7 @@ export function createSimController(deps: SimControllerDeps): SimController {
           if (current !== o) return
           const format = parseFormat(text)
           if (!format) return
+          // Re-sent with a new size after a rotation: the decoder reconfigures (a keyframe follows) and the picture stays
           void decoder.configure(format)
           // It may have failed at once (no WebCodecs): the stream is gone then
           if (current !== o) return
@@ -346,6 +350,11 @@ export function createSimController(deps: SimControllerDeps): SimController {
     start,
     refresh: start,
     retry: start,
+    input(msg) {
+      const open = current
+      if (!open || state.kind !== 'streaming' || !state.hasFrame) return
+      try { open.stream.send(JSON.stringify(msg)) } catch { /* fire-and-forget: a closing stream drops it */ }
+    },
     stop() {
       alive = false
       generation++

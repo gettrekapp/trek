@@ -133,6 +133,15 @@ test('simColumnView: each state has its message, spinner and buttons', () => {
   assert.equal(simColumnView({ kind: 'error', message: 'x', device: null, busy: null }, false).headerAction, null)
 })
 
+test('simColumnView: inputEnabled only while streaming with a frame', () => {
+  assert.equal(simColumnView(live(true), false).inputEnabled, true)
+  assert.equal(simColumnView(live(true), true).inputEnabled, true)
+  assert.equal(simColumnView(live(false), true).inputEnabled, false, 'not before the first frame')
+  assert.equal(simColumnView(st('connecting'), true).inputEnabled, false, 'not while reconnecting over the dim frame')
+  for (const kind of ['shutdown', 'booting', 'noStream', 'unsupported', 'off', 'noDevice']) assert.equal(simColumnView(st(kind), false).inputEnabled, false, kind)
+  assert.equal(simColumnView(st('error', { message: 'x' }), false).inputEnabled, false)
+})
+
 test("onRepoDeviceChange: fires when the worktree's repository's projectDevice changes, not for other changes", () => {
   let repos = [{ id: 'r1', settings: {} }, { id: 'r2', settings: { projectDevice: 'X' } }]
   const listeners = new Set()

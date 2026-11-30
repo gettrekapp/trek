@@ -38,10 +38,6 @@
   text-overflow: ellipsis;
 }
 
-.sim-header .sim-button {
-  margin-left: auto;
-}
-
 .sim-button {
   flex: none;
   height: 24px;
@@ -80,6 +76,25 @@
   width: 100%;
   height: 100%;
   object-fit: contain;
+}
+
+.sim-canvas:focus {
+  outline: none;
+}
+
+/* Keyboard focus sends typing to the simulator: make it obvious */
+.sim-canvas:focus-visible,
+.sim-canvas.live:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+/* Live: the pointer is a finger (no page scroll or pinch, no text selection) */
+.sim-canvas.live {
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  cursor: pointer;
 }
 
 .sim-canvas[hidden] {
@@ -123,6 +138,55 @@
   to {
     transform: rotate(360deg);
   }
+}
+
+.sim-hint {
+  flex: none;
+  padding: 4px 12px 6px;
+  color: var(--text-muted);
+  font-size: 11.5px;
+  text-align: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sim-menu-root {
+  position: relative;
+  flex: none;
+}
+
+.sim-menu {
+  position: absolute;
+  top: calc(100% + 4px);
+  right: 0;
+  z-index: 10;
+  display: flex;
+  flex-direction: column;
+  min-width: 140px;
+  padding: 4px;
+  border-radius: 8px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-lighter);
+  box-shadow: 0 6px 18px rgb(0 0 0 / 0.3);
+}
+
+.sim-menu-item {
+  border: none;
+  background: none;
+  color: var(--text);
+  font-size: 12px;
+  font-family: inherit;
+  text-align: left;
+  padding: 5px 10px;
+  border-radius: 5px;
+  cursor: pointer;
+}
+
+.sim-menu-item:hover,
+.sim-menu-item:focus-visible {
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  outline: none;
 }
 
 .sim-chip {

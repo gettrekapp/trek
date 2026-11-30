@@ -847,3 +847,62 @@ test('device A booted → device B booted: the stream switches to B; B shut down
   assert.equal(u.c.getState().kind, 'shutdown')
   assert.equal(u.c.getState().device.udid, 'U2')
 })
+
+// --- input (S2)
+
+function sendable(s) {
+  s.sent = []
+  s.send = (text) => { if (!s.closed) s.sent.push(text) }
+  return s
+}
+
+test('input: dropped unless streaming with a frame; then sent as JSON on the open stream', async () => {
+  const t = setup()
+  const msg = { t: 'button', name: 'home' }
+  t.c.input(msg) // nothing open yet
+  await t.c.start()
+  const s = sendable(t.last())
+  t.c.input(msg) // connecting
+  s.text(JSON.stringify(FORMAT))
+  t.c.input(msg) // streaming, no frame yet
+  assert.deepEqual(s.sent, [])
+  t.decoders[0].onFrame({ close() {} })
+  t.c.input(msg)
+  t.c.input({ t: 'touch', phase: 'down', x: 0.5, y: 0.25 })
+  assert.deepEqual(s.sent.map((x) => JSON.parse(x)), [msg, { t: 'touch', phase: 'down', x: 0.5, y: 0.25 }])
+  // The stream drops: reconnecting, input dropped again
+  s.serverClose(1006)
+  t.c.input(msg)
+  assert.equal(s.sent.length, 2)
+})
+
+test('input: a stream whose send throws does not throw out of input()', async () => {
+  const t = setup()
+  await t.c.start()
+  const s = t.last()
+  s.send = () => { throw new Error('closed') }
+  s.text(JSON.stringify(FORMAT))
+  t.decoders[0].onFrame({ close() {} })
+  assert.doesNotThrow(() => t.c.input({ t: 'button', name: 'home' }))
+})
+
+test('a format with a new size (rotation) reconfigures the decoder and updates the format; the picture stays', async () => {
+  const t = setup()
+  await t.c.start()
+  const s = sendable(t.last())
+  s.text(JSON.stringify(FORMAT))
+  t.decoders[0].onFrame({ close() {} })
+  const rotated = { ...FORMAT, width: 1278, height: 590 }
+  s.text(JSON.stringify(rotated))
+  const d = t.decoders[0]
+  assert.equal(t.decoders.length, 1, 'same decoder, reconfigured')
+  assert.deepEqual(d.configured.at(-1), { codec: FORMAT.codec, width: 1278, height: 590, udid: 'U1' })
+  const st = t.c.getState()
+  assert.equal(st.kind, 'streaming')
+  assert.deepEqual([st.format.width, st.format.height], [1278, 590])
+  assert.equal(st.hasFrame, true)
+  assert.equal(t.openCount(), 1, 'the stream stays open')
+  // input still flows
+  t.c.input({ t: 'rotate', to: 'portrait' })
+  assert.equal(s.sent.length, 1)
+})

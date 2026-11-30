@@ -22,6 +22,8 @@ export interface SimColumnView {
   retry: boolean
   /** live: the stream draws; dim: the last frame, grayed, while reconnecting; hidden: no canvas */
   canvas: 'live' | 'dim' | 'hidden'
+  /** The canvas and the Home, Rotate and ⋯ buttons drive the simulator: streaming with a frame */
+  inputEnabled: boolean
 }
 
 /** Whether the column still has a frame worth showing: set by a decoded frame, kept while reconnecting, dropped otherwise. */
@@ -50,7 +52,8 @@ export function simColumnView(state: SimViewState, hadFrames: boolean): SimColum
     spinner: false,
     bootButton: false,
     retry: false,
-    canvas: 'hidden'
+    canvas: 'hidden',
+    inputEnabled: false
   }
   switch (state.kind) {
     case 'unavailable':
@@ -73,7 +76,7 @@ export function simColumnView(state: SimViewState, hadFrames: boolean): SimColum
       // Until the first frame decodes, the spinner (over the last frame, if any)
       return !state.hasFrame
         ? { ...base, status: 'Connecting…', spinner: true, canvas: hadFrames ? 'dim' : 'live' }
-        : { ...base, status: 'Live', canvas: 'live' }
+        : { ...base, status: 'Live', canvas: 'live', inputEnabled: true }
     case 'noStream':
       return { ...base, message: "This server can't stream the simulator (update trek-server)" }
     case 'unsupported':
