@@ -149,7 +149,10 @@ export interface PluginRegistry {
   legacyCapabilities(): string[]
   /** The plugin method this name calls, if a plugin has it */
   handler(method: string): ((params: unknown, caller?: string) => Promise<unknown>) | undefined
-  /** The stream a built-in plugin serves at this URL path (`/<id>/<name>`), if any */
+  /**
+   * The stream a built-in plugin serves at this URL path (`/<id>/<name>`), if any. `path` is the URL's pathname
+   * without the query (the caller strips it); no trailing slash.
+   */
   stream(path: string): PluginStreamHandler | undefined
   /** A connection's sender for host.emitTo, under its caller id (plugins E1); returns the disconnect */
   connect(caller: string, send: (event: string, payload: unknown) => void): () => void

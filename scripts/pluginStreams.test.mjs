@@ -64,10 +64,11 @@ function setup(t, plugins, { projects = { p1: project('p1'), p2: project('p2', {
 
 test("a built-in plugin's stream is found at /<id>/<name>", (t) => {
   const seen = []
-  const plugin = { manifest: manifest('sim'), setup: () => ({ handlers: {}, streams: { stream: (socket, ctx) => seen.push(ctx) } }) }
+  const stream = (socket, ctx) => seen.push(ctx)
+  const plugin = { manifest: manifest('sim'), setup: () => ({ handlers: {}, streams: { stream } }) }
   const { registry } = setup(t, [plugin])
   const handler = registry.stream('/sim/stream')
-  assert.equal(typeof handler, 'function')
+  assert.equal(handler, stream)
   handler({ send() {}, close() {}, onMessage() {}, onClose() {}, bufferedAmount: () => 0 }, { caller: 'c1', query: new URLSearchParams('projectId=p1') })
   assert.equal(seen[0].caller, 'c1')
   assert.equal(seen[0].query.get('projectId'), 'p1')
@@ -76,4 +77,12 @@ test("a built-in plugin's stream is found at /<id>/<name>", (t) => {
   assert.equal(registry.stream('/'), undefined)
   assert.equal(registry.stream('/sim/stream/extra'), undefined)
   assert.equal(registry.stream('/sim/toString'), undefined)
+  assert.equal(registry.stream('/sim/stream/'), undefined)
+  assert.equal(registry.stream('/sim/stream?x=1'), undefined)
+})
+
+test('a plugin with handlers but no streams serves no stream', (t) => {
+  const plugin = { manifest: manifest('sim'), setup: () => ({ handlers: { 'sim.list': async () => [] } }) }
+  const { registry } = setup(t, [plugin])
+  assert.equal(registry.stream('/sim/stream'), undefined)
 })

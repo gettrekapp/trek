@@ -334,13 +334,19 @@ export interface PluginInstance {
   /**
    * WebSocket endpoints at `/<id>/<name>` on the server's HTTP listener(s), with the same hello and token check as
    * the main socket (PROTOCOL.md, "Plugin streams"). A built-in plugin's only, by construction: the server's registry
-   * is built only from BUILTIN_SERVER_PLUGINS (like `outlive` and `binaryStdio`), so there is no runtime gate.
+   * is built only from BUILTIN_SERVER_PLUGINS (like `outlive` and `binaryStdio`), so there is no runtime gate. The
+   * server doesn't check that the plugin is on for any project: `query` is client-supplied, so a handler that serves
+   * project data checks host.isEnabled(projectId) and the worktree itself.
    */
   streams?: Record<string, PluginStreamHandler>
   dispose?(): void
 }
 
-/** A WebSocket a plugin serves (plugins: iOS Simulator S1a), already past the hello and token check. */
+/**
+ * A WebSocket a plugin serves (plugins: iOS Simulator S1a), already past the hello and token check. A handler or
+ * listener that throws is logged; a throwing handler closes the socket with 1011. Register listeners synchronously in
+ * the handler (onClose registered after the socket closed never fires). close() twice is harmless.
+ */
 export interface PluginStreamSocket {
   /** A binary message (Uint8Array) or a text one (string). Dropped once the socket is closed. */
   send(data: Uint8Array | string): void
@@ -355,7 +361,10 @@ export interface PluginStreamSocket {
 export interface PluginStreamContext {
   /** The connection id, as PluginCallContext.caller */
   caller: string
-  /** The URL's query */
+  /**
+   * The URL's query. The server doesn't check that the plugin is on for any project: `query` is client-supplied, so a
+   * handler that serves project data checks host.isEnabled(projectId) and the worktree itself.
+   */
   query: URLSearchParams
 }
 

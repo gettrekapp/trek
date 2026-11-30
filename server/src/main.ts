@@ -404,9 +404,9 @@ const server = startServer(
   }
 )
 store.watch()
-// First in line: the WebSocket server (ws) hands the HTTP server's errors on to its own 'error'
-// event, which nobody listens to, so behind it this would never run: the error would be thrown
-// instead, and a port in use would look like a crash (to the user, and to the launcher).
+// First in line, so a port in use is reported and exits rather than looking like a crash (to the
+// user, and to the launcher). (The WebSocket servers are detached, noServer, so they no longer
+// hand the HTTP server's errors on to an 'error' event nobody listens to.)
 server.httpServer.prependListener('error', (err: NodeJS.ErrnoException) => {
   if (err.code === 'EADDRINUSE') {
     console.error(`Port ${port} on ${host} is already in use (is trek-daemon or another trek-server still running?)`)
