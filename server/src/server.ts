@@ -456,7 +456,8 @@ export function startServer(
    * A built-in plugin's stream (iOS Simulator S1a): the main socket's hello and token check, then the
    * socket is the plugin's. It never pairs and never hears the main socket's events.
    */
-  const acceptStream = (ws: WebSocket, req: IncomingMessage, handler: PluginStreamHandler): void => {
+  const acceptStream = (ws: WebSocket, req: IncomingMessage, url: URL, handler: PluginStreamHandler): void => {
+    const stopHeartbeat = startHeartbeat(ws, () => webSignIns?.used(ws, Date.now()))
     const caller = `stream-${randomUUID()}`
     const viaPhoneListener = phoneRequests.has(req)
     const headerToken = bearerToken(req.headers.authorization)
@@ -476,7 +477,21 @@ export function startServer(
       send: (data: Uint8Array | string): void => {
         if (ws.readyState === WebSocket.OPEN) ws.send(data, { binary: typeof data !== 'string' })
       },
-      close: (code?: number, reason?: string): void => ws.close(code, reason),
+      // Checked first: ws throws on a bad code or reason after it has marked the socket CLOSING,
+      // so a second close() would do nothing and the socket would hang.
+      close: (code?: number, reason?: string): void => {
+        if (!validStreamClose(code, reason)) {
+          console.warn(`[stream] a plugin closed its stream with a bad code or reason (${String(code)}); closing with 1011`)
+          ws.close(1011, 'internal error')
+          return
+        }
+        try {
+          ws.close(code, reason)
+        } catch (err) {
+          console.warn('[stream] closing a plugin stream failed:', err)
+          ws.terminate()
+        }
+      },
       onMessage: (listener: (text: string) => void): void => {
         messageListeners.push(listener)
       },
@@ -520,7 +535,6 @@ export function startServer(
       signedIn = true
       streamAuthed.set(ws, auth.entry.hash)
       if (!auth.token && webSession !== undefined) webSignIns?.add(ws, webSession.key, Date.now())
-      const url = new URL(req.url ?? '/', 'http://x')
       try {
         handler(socket, { caller, query: url.searchParams })
       } catch (err) {
@@ -550,6 +564,7 @@ export function startServer(
     })
     ws.on('close', () => {
       clearTimeout(helloTimer)
+      stopHeartbeat()
       clearTimeout(rejectTimer)
       clearTimeout(revokeTimers.get(ws))
       revokeTimers.delete(ws)
@@ -571,11 +586,13 @@ export function startServer(
    * else (any path, as before) to the main socket. `track`: the phone listener's note of its sockets.
    */
   const routeUpgrade = (req: IncomingMessage, socket: Duplex, head: Buffer, track?: (ws: WebSocket) => void): void => {
-    const handler = plugins?.stream(new URL(req.url ?? '/', 'http://x').pathname)
-    if (handler) {
+    // An unparsable target goes to the main socket, as every upgrade did before plugin streams.
+    const url = requestUrl(req)
+    const handler = url ? plugins?.stream(url.pathname) : undefined
+    if (url && handler) {
       streamWss.handleUpgrade(req, socket, head, (ws) => {
         track?.(ws)
-        acceptStream(ws, req, handler)
+        acceptStream(ws, req, url, handler)
       })
       return
     }
@@ -673,7 +690,6 @@ export function startServer(
   wss.on('connection', (ws, req) => {
     /** Set once hello is accepted. */
     let protocolVersion: number | undefined
-    let missedPongs = 0
     /** Set when hello is rejected: every later frame is ignored until the delayed close. */
     let rejected = false
     /** The token this connection signed in with (a web session's, for a browser): `pairing.create` records it as pairedBy */
@@ -723,17 +739,7 @@ export function startServer(
       if (protocolVersion === undefined) ws.close(CLOSE_HELLO_TIMEOUT, 'no hello')
     }, HELLO_TIMEOUT_MS)
 
-    const heartbeat = setInterval(() => {
-      if (ws.readyState !== WebSocket.OPEN) return
-      missedPongs += 1
-      if (missedPongs > 2) {
-        ws.terminate()
-        return
-      }
-      ws.ping()
-    }, HEARTBEAT_INTERVAL_MS)
-    ws.on('pong', () => {
-      missedPongs = 0
+    const stopHeartbeat = startHeartbeat(ws, () => {
       // A phone that answers is awake: what it was sent so far reached it.
       const phoneToken = connectedTokens.get(ws)
       if (phoneToken !== undefined) pusher?.heardFrom(phoneToken)
@@ -931,7 +937,7 @@ export function startServer(
       clearTimeout(rejectTimer)
       clearTimeout(revokeTimers.get(ws))
       revokeTimers.delete(ws)
-      clearInterval(heartbeat)
+      stopHeartbeat()
       authed.delete(ws)
       disconnectCaller?.()
       localSockets.delete(ws)
@@ -1035,6 +1041,43 @@ export function startServer(
   }
 
   return trek
+}
+
+/**
+ * Pings the socket every HEARTBEAT_INTERVAL_MS and terminates it after more than two pings go unanswered;
+ * `onPong` hears each answer. Returns the stop, for the socket's close.
+ */
+function startHeartbeat(ws: WebSocket, onPong?: () => void): () => void {
+  let missedPongs = 0
+  const heartbeat = setInterval(() => {
+    if (ws.readyState !== WebSocket.OPEN) return
+    missedPongs += 1
+    if (missedPongs > 2) {
+      ws.terminate()
+      return
+    }
+    ws.ping()
+  }, HEARTBEAT_INTERVAL_MS)
+  ws.on('pong', () => {
+    missedPongs = 0
+    onPong?.()
+  })
+  return () => clearInterval(heartbeat)
+}
+
+/** A close a plugin may ask for: code 1000 or 3000-4999 (or none), reason at most 123 bytes of UTF-8 */
+function validStreamClose(code: number | undefined, reason: string | undefined): boolean {
+  if (code !== undefined && code !== 1000 && !(Number.isInteger(code) && code >= 3000 && code <= 4999)) return false
+  return reason === undefined || (typeof reason === 'string' && Buffer.byteLength(reason) <= 123)
+}
+
+/** The request's URL, or undefined for a target that doesn't parse (an absolute-form one with a bad port, say) */
+function requestUrl(req: IncomingMessage): URL | undefined {
+  try {
+    return new URL(req.url ?? '/', 'http://x')
+  } catch {
+    return undefined
+  }
 }
 
 function sendFrame(ws: WebSocket, frame: ServerFrameV2): void {
