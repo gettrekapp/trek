@@ -89,6 +89,13 @@ actor StreamHub {
     }
     if let stream = op as? SimulatorVideoStream { consumer.attach(stream) }
     running[streamId] = Running(udid: sim.udid, operation: op)
+    // Register first, then check, with no await between: CoreSimulator updates the state before it notifies, so
+    // either this check sees the device leaving `booted`, or the state event's stopAll reaches the actor after
+    // the stream is registered and stops it.
+    guard sim.state == .booted else {
+      await stop(streamId: streamId)
+      throw TrekSimError.badState("\(sim.udid) left booted while its stream started")
+    }
     watchEnd(streamId: streamId, operation: op)
     return outputSize(widthPixels: Int(screen.widthPixels), heightPixels: Int(screen.heightPixels), scale: scale)
   }

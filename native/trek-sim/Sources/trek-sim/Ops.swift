@@ -56,7 +56,7 @@ func string(_ r: Request, _ k: String) throws -> String {
 }
 
 func streamIdField(_ r: Request) throws -> UInt32 {
-  guard let v = r.fields["streamId"] as? Int, let id = UInt32(exactly: v) else {
+  guard let v = integerField(r.fields["streamId"]), let id = UInt32(exactly: v) else {
     throw TrekSimError.failed("streamId must be an integer from 0 to 4294967295")
   }
   return id

@@ -43,7 +43,7 @@ struct FrameDecoder {
       let parsed: Any
       do { parsed = try JSONSerialization.jsonObject(with: payload) } catch { throw TrekSimError.protocolError("bad JSON") }
       guard let obj = parsed as? [String: Any] else { throw TrekSimError.protocolError("a JSON frame that is not an object") }
-      if let id = obj["id"] as? Int {
+      if let id = integerField(obj["id"]) {
         if let op = obj["op"] as? String {
           out.append(.request(Request(id: id, op: op, fields: obj)))
         } else {
@@ -55,6 +55,12 @@ struct FrameDecoder {
     }
     return out
   }
+}
+
+/// A JSON integer (an NSNumber that isn't a boolean and has no fraction), or nil.
+func integerField(_ value: Any?) -> Int? {
+  guard let n = value as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID() else { return nil }
+  return value as? Int
 }
 
 func encodeFrame(kind: FrameKind, payload: Data) -> Data {
