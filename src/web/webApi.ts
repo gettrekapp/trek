@@ -16,6 +16,7 @@ import { dismissRequest } from '../main/attentionRules.ts'
 import { DEFAULT_APP_SETTINGS, parseAppSettings, type AppSettings, type AppSettingsPatch } from '../shared/appSettings.ts'
 import type { AppServerLink, AppServersChanged, AttentionChanged, AttentionItem } from '../shared/types.ts'
 import type { RendererApi } from '../preload/index'
+import { browserStream, type StreamSocketClass } from './browserStream.ts'
 import { browserRelay, socketUrl, type BrowserSocketClass } from './browserRelay.ts'
 import { cancelDialogById, webDialogs } from './dialogQueue.ts'
 
@@ -196,14 +197,7 @@ export function createWebApi(Socket: BrowserSocketClass = WebSocket as unknown a
       onAlert: none
     },
     v2Socket: browserRelay(() => socketUrl(window.location), Socket),
-    // Plugin streams in the page come in S1b-1 Task 4 (browserStream.ts); until then every open is refused.
-    v2Stream: {
-      open: async () => ({ ok: false, removed: false, reason: NOT_HERE }),
-      send: () => {},
-      ack: () => {},
-      close: () => {},
-      onEvent: none
-    },
+    v2Stream: browserStream(() => window.location.href, Socket as unknown as StreamSocketClass),
     confirm: (opts) => webDialogs.confirm(opts),
     confirmWithCheckbox: (opts) => webDialogs.confirmWithCheckbox(opts),
     showError: (title, message) => webDialogs.showError(title, message),
