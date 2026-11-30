@@ -27,7 +27,7 @@ import {
 import { restoreEntries, splitRestore } from './importRules'
 import { LOCAL_SERVER_DISABLED } from './localServer'
 import { fileKey, readMigrated } from './migrated'
-import { pinAt, pinFor, unpin } from './windowLayouts'
+import { flushWindowLayouts, pinAt, pinFor, unpin } from './windowLayouts'
 
 // icon.png is extracted from AppIcon.icns (the packaging icon) — nativeImage
 // needs a PNG for the runtime dock icon.
@@ -99,7 +99,10 @@ export function placeWindow(win: BrowserWindow, bounds: WindowBounds): void {
   if (win.isMinimized()) win.restore()
   if (win.isFullScreen()) {
     win.once('leave-full-screen', () => {
-      if (!win.isDestroyed()) win.setBounds(bounds)
+      if (win.isDestroyed()) return
+      // A window maximised before full screen comes back maximised (Windows; zoomed on macOS).
+      if (win.isMaximized()) win.unmaximize()
+      win.setBounds(bounds)
     })
     win.setFullScreen(false)
     return
@@ -377,6 +380,7 @@ export async function closeAllForQuit(): Promise<boolean> {
     }
   }
   await writeOpenWindows(quit.entries)
+  await flushWindowLayouts()
   return true
 }
 
@@ -492,10 +496,13 @@ function stateOf(win: BaseWindow | undefined | null): WindowState | undefined {
   return w ? [...windows.values()].find((s) => s.win === w) : undefined
 }
 
-/** Window → Snap Back: every open pinned window goes back to its pin. Unpinned windows stay. */
+/**
+ * Window → Snap Back: every open pinned window goes back to its pin. Unpinned windows stay, and,
+ * as with Arrange Windows, a minimised or full-screen window is left as it is.
+ */
 export function snapBack(): void {
   for (const state of windows.values()) {
-    if (!state.target || state.win.isDestroyed()) continue
+    if (!state.target || state.win.isDestroyed() || state.win.isMinimized() || state.win.isFullScreen()) continue
     const pin = pinFor(state.target)
     if (pin) placeWindow(state.win, pin)
   }

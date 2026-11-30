@@ -289,12 +289,13 @@ app.whenReady().then(async () => {
   // Not awaited: restored Local windows show Connecting until it answers, then follow its URL.
   void superviseLocalServer()
   handOverIntegrationsToLocal()
+  // Pins decide where windows open, so they are read before anything can open one (the import
+  // prompt below leaves the menus and notifications live). A failure leaves no pins.
+  await loadWindowLayouts().catch((err) => console.error('[windowLayouts] could not load window-layouts.json', err))
   // Once, before the windows come back: those on .trekproj files then come back on their projects.
   await offerFirstLaunchImport().catch((err) => console.error('[import] the first-launch prompt failed', err))
   // No empty window yet: a .trekproj that launched the app, or that arrives during the restore,
   // opens its projects in windows of their own (4d M-6).
-  // Pins decide where restored windows go, so they are read first. A failure leaves no pins.
-  await loadWindowLayouts().catch((err) => console.error('[windowLayouts] could not load window-layouts.json', err))
   await restoreWindows()
   // A file that arrives while these run is queued too, so none is still opening when the check
   // below counts the windows (4e-2 Risk 6): one that arrives afterwards opens on its own.

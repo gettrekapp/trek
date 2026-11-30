@@ -58,3 +58,8 @@ export function unpin(target: ServerTarget): void {
   const next = clearPin(current, currentDisplays(), target, new Date().toISOString())
   if (next !== current) save(next)
 }
+
+/** At quit, after the windows have closed: a pin made just before quitting is on disk. */
+export function flushWindowLayouts(): Promise<void> {
+  return writeChain
+}
