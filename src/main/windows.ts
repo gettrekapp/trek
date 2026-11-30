@@ -193,7 +193,7 @@ export async function openServerTarget(
       createWindow({ initialTarget: target, bounds: pinFor(target) ?? opts.bounds })
       await remember()
       return { opened: false }
-    case 'use-sender':
+    case 'use-sender': {
       claimTarget(sender!, target)
       // An empty window taking a pinned project goes to the project's pin.
       const pin = pinFor(target)
@@ -202,6 +202,7 @@ export async function openServerTarget(
       if (opts.announce) sender!.send('window:showServer', { serverEntryId: target.serverEntryId, projectId: target.projectId })
       await remember()
       return { opened: true }
+    }
   }
 }
 
