@@ -2,7 +2,8 @@
 // trek-server-<version>-<os>-<arch>.tar.gz (a .zip on Windows), run with a system Node >= 22.
 //
 //   npm run build:web && npm --prefix server run build     (server/dist: the .cjs, build.json, web-client)
-//   node scripts/package-server.mjs [--out <dir>] [--sign <identity> | --sign-azure]   (default: dist-release/)
+//   node scripts/package-server.mjs [--out <dir>] [--sign <identity> | --sign-azure] [--sim <trek-sim>]
+//                                                          (default: dist-release/)
 //   node scripts/server-tarball-smoke.mjs <tarball>        (unpacks it and runs it)
 //
 // The tarball holds one folder, trek-server-<version>-<os>-<arch>/:
@@ -19,6 +20,7 @@
 //                          prebuild on macOS and Windows (there: ConPTY's conpty.node,
 //                          conpty_console_list.node and conpty/, and winpty's files for Windows
 //                          builds before 18309, which have no ConPTY)
+//   bin/trek-sim           darwin-arm64 only, with --sim: the iOS Simulator plugin's helper
 //   package.json, README.md, trek-server.service (not on Windows)
 //
 // node-pty is a Node-API addon, so the tarball works with any Node >= 22 on the same os/arch. It
@@ -33,6 +35,14 @@
 // unpacked from a browser download) unless it is signed and notarized; the release workflow
 // notarizes the signed files after this (see docs/RELEASING.md). Unsigned, node-pty keeps the
 // ad-hoc signature its linker gave it, which runs only when not quarantined.
+//
+// --sim <path> (darwin-arm64 only): copies that trek-sim (`npm run sim:build`) to bin/trek-sim, byte for byte: the
+// release workflow has already signed it (Developer ID, the hardened runtime, build/entitlements.trek-sim.plist) and
+// notarized it, and re-signing would change the bytes the notarization covers. It must be an executable, arm64-only
+// Mach-O; with --sign it must also pass `codesign --verify --strict` with the hardened runtime. trek-sim needs Xcode
+// 27, which runs only on Apple silicon, so the darwin-x64 tarball carries none and --sim is refused there. Without
+// --sim a darwin-arm64 tarball is built anyway (a warning says so), and its iOS Simulator plugin says trek-sim isn't
+// installed. See scripts/serverTarballSim.mjs.
 //
 // --sign-azure (Windows): signs bin\trek-server.ps1 with Azure Trusted Signing before zipping, as
 // electron-builder signs the app (the TrustedSigning PowerShell module's Invoke-TrustedSigning,
@@ -49,6 +59,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { POSIX_LAUNCHER, WIN_LAUNCHER, WIN_PS_LAUNCHER } from './serverLaunchers.mjs'
+import { NO_SIM_WARNING, simBinaryProblem, simRefusal, simSignatureProblem, simTarget } from './serverTarballSim.mjs'
 
 const root = fileURLToPath(new URL('..', import.meta.url))
 const dist = join(root, 'server', 'dist')
@@ -87,6 +98,17 @@ const ARCH = { x64: 'x64', arm64: 'arm64' }[process.arch]
 if (!OS || !ARCH) fail(`no trek-server tarball for ${process.platform}-${process.arch} (darwin and linux, x64 and arm64; win32 x64)`)
 const WINDOWS = OS === 'win32'
 if (WINDOWS && ARCH !== 'x64') fail('Windows: x64 only (node-pty has no tested arm64 build here)')
+
+const simAt = process.argv.indexOf('--sim')
+const simPath = simAt >= 0 ? resolve(process.argv[simAt + 1] ?? fail('--sim needs the path of a trek-sim')) : undefined
+if (simPath !== undefined) {
+  const refused = simRefusal(process.platform, process.arch)
+  if (refused) fail(refused)
+  const problem = simBinaryProblem(simPath) ?? (signIdentity !== undefined ? simSignatureProblem(simPath) : null)
+  if (problem) fail(`--sim: ${problem}`)
+} else if (simTarget(process.platform, process.arch)) {
+  console.warn(`package-server: ${NO_SIM_WARNING}`)
+}
 
 for (const need of ['trek-server.cjs', 'build.json', 'web-client/index.html']) {
   if (!existsSync(join(dist, need))) fail(`server/dist/${need} is missing: run \`npm run build:web && npm --prefix server run build\` first`)
@@ -129,6 +151,11 @@ try {
     if (signAzure) signScript(join(dir, 'bin', 'trek-server.ps1'))
   }
   else writeFileSync(join(dir, 'bin', 'trek-server'), POSIX_LAUNCHER, { mode: 0o755 })
+  if (simPath !== undefined) {
+    // Unchanged: its signature and notarization cover these bytes (no codesign here, even with --sign).
+    cpSync(simPath, join(dir, 'bin', 'trek-sim'))
+    chmodSync(join(dir, 'bin', 'trek-sim'), 0o755)
+  }
   writeFileSync(join(dir, 'README.md'), readme(name, version, build))
 
   // node-pty for this platform. A clean environment for npm: no build-from-source override left

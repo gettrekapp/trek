@@ -4,7 +4,7 @@
 // name and build.json, a pty from its own node-pty, the launcher through a symlink, a `start` that
 // listens on loopback and answers a WebSocket upgrade, and SIGTERM stopping it.
 //
-//   node scripts/server-tarball-smoke.mjs [--notarized] dist-release/trek-server-<version>-<os>-<arch>.tar.gz
+//   node scripts/server-tarball-smoke.mjs [--notarized] [--expect-sim] dist-release/trek-server-<version>-<os>-<arch>.tar.gz
 //   node scripts/server-tarball-smoke.mjs dist-release/trek-server-<version>-win32-x64.zip   (on Windows)
 //
 // On Windows: bin\trek-server.cmd (run through cmd.exe) and bin\trek-server.ps1 (powershell.exe), ConPTY's files in node-pty, a pty running
@@ -14,6 +14,12 @@
 // a Developer ID Application signature with the hardened runtime, and the tarball is quarantined
 // before it is unpacked, as a browser download is (tar passes the flag on to every file), so the
 // pty check below is Gatekeeper's: macOS loads a quarantined native module only if it is notarized.
+//
+// trek-sim (scripts/serverTarballSim.mjs): a darwin-arm64 tarball's bin/trek-sim, when there, is an executable,
+// arm64-only Mach-O, and with --notarized it is quarantined, passes `codesign --verify --strict` with the hardened
+// runtime, and Gatekeeper accepts it as notarized (spctl; it is never run here: it would start CoreSimulator).
+// --expect-sim (darwin-arm64 only; the release workflow passes it) makes a missing one a failure. Every other
+// tarball must have none.
 import './smokeGh.mjs'
 import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
@@ -21,14 +27,16 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFile
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { basename, join, resolve } from 'node:path'
+import { simBinaryProblem, simTarget } from './serverTarballSim.mjs'
 
 const args = process.argv.slice(2)
 const notarized = args.includes('--notarized')
-const positional = args.filter((a) => a !== '--notarized')
+const expectSim = args.includes('--expect-sim')
+const positional = args.filter((a) => a !== '--notarized' && a !== '--expect-sim')
 const tarball = positional.length === 1 && resolve(positional[0])
 const named = tarball && basename(tarball).match(/^trek-server-(.+)-(?:(darwin|linux)-(x64|arm64)\.tar\.gz|(win32)-(x64)\.zip)$/)
 if (!named || !existsSync(tarball)) {
-  console.error('usage: node scripts/server-tarball-smoke.mjs [--notarized] <path>/trek-server-<version>-<os>-<arch>.tar.gz (or -win32-x64.zip)')
+  console.error('usage: node scripts/server-tarball-smoke.mjs [--notarized] [--expect-sim] <path>/trek-server-<version>-<os>-<arch>.tar.gz (or -win32-x64.zip)')
   process.exit(2)
 }
 const windows = named[4] === 'win32'
@@ -37,6 +45,10 @@ const os = named[2] ?? named[4]
 const arch = named[3] ?? named[5]
 if (notarized && os !== 'darwin') {
   console.error('--notarized is for the macOS tarballs')
+  process.exit(2)
+}
+if (expectSim && !simTarget(os, arch)) {
+  console.error('--expect-sim is for the darwin-arm64 tarball (trek-sim needs Xcode 27, which runs only on Apple silicon)')
   process.exit(2)
 }
 
@@ -93,6 +105,26 @@ if (notarized) {
     const sig = spawnSync('codesign', ['-dv', '--verbose=4', file], { encoding: 'utf8' }).stderr
     check(`${short} is signed with a Developer ID Application certificate`, /^Authority=Developer ID Application/m.test(sig), sig)
     check(`${short} is signed with the hardened runtime and a timestamp`, /flags=.*runtime/.test(sig) && /^Timestamp=/m.test(sig), sig)
+  }
+}
+const sim = join(dir, 'bin', 'trek-sim')
+if (!simTarget(os, arch)) check(`no bin/trek-sim (it ships in the darwin-arm64 tarball only)`, !existsSync(sim))
+else if (!existsSync(sim)) check('bin/trek-sim is there', !expectSim, 'missing, and --expect-sim was given')
+else {
+  const problem = simBinaryProblem(sim)
+  check('bin/trek-sim is an executable, arm64-only Mach-O', problem === null, problem ?? '')
+  if (notarized) {
+    const xattr = spawnSync('xattr', ['-p', 'com.apple.quarantine', sim], { encoding: 'utf8' })
+    check('bin/trek-sim is quarantined, as an unpacked download is', xattr.status === 0 && xattr.stdout.trim() !== '', xattr.stderr)
+    const verify = spawnSync('codesign', ['--verify', '--strict', '--verbose=2', sim], { encoding: 'utf8' })
+    check('bin/trek-sim passes codesign --verify --strict', verify.status === 0, verify.stderr)
+    const sig = spawnSync('codesign', ['-dv', '--verbose=4', sim], { encoding: 'utf8' }).stderr
+    check('bin/trek-sim is signed with a Developer ID Application certificate', /^Authority=Developer ID Application/m.test(sig), sig)
+    check('bin/trek-sim is signed with the hardened runtime and a timestamp', /flags=.*runtime/.test(sig) && /^Timestamp=/m.test(sig), sig)
+    // `--type execute` rejects any bare executable ("does not seem to be an app"); a plain file's Gatekeeper
+    // assessment is `--type open` with its own signature as the context.
+    const gk = spawnSync('spctl', ['--assess', '--type', 'open', '--context', 'context:primary-signature', '-vv', sim], { encoding: 'utf8' })
+    check('Gatekeeper accepts bin/trek-sim as notarized', gk.status === 0 && /source=Notarized Developer ID/.test(gk.stderr), gk.stderr)
   }
 }
 if (!windows) check('bin/trek-server is executable', (statSync(join(dir, 'bin', 'trek-server')).mode & 0o111) === 0o111)

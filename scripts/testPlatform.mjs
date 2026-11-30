@@ -4,6 +4,7 @@
 //   test('…', { skip: posixOnly('a POSIX shell') }, () => …)
 //   test('…', { skip: windowsOnly('ConPTY') }, () => …)
 //   test('…', { skip: darwinOnly('the sim plugin') }, () => …)
+//   test('…', { skip: darwinArm64Only('trek-sim') }, () => …)
 
 import { execFileSync } from 'node:child_process'
 import { rmSync } from 'node:fs'
@@ -66,3 +67,6 @@ export const windowsOnly = (reason) => (process.platform !== 'win32' ? `Windows 
 
 /** Run only on macOS, for what only macOS has (a real server lists a macOS-only plugin as unavailable elsewhere). */
 export const darwinOnly = (reason) => (process.platform !== 'darwin' ? `macOS only: ${reason}` : false)
+
+/** Run only on an Apple silicon Mac, for what only runs there (trek-sim: Xcode 27 is Apple-silicon only). */
+export const darwinArm64Only = (reason) => (process.platform !== 'darwin' || process.arch !== 'arm64' ? `Apple silicon macOS only: ${reason}` : false)
