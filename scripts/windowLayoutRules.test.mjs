@@ -1,7 +1,7 @@
 // scripts/windowLayoutRules.test.mjs
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { DEFAULT_GRID, EMPTY_LAYOUTS, fingerprint, matchSetup, parseWindowLayouts, snapshotScreens, boundsToSpot, spotToBounds } from '../src/main/windowLayoutRules.ts'
+import { DEFAULT_GRID, EMPTY_LAYOUTS, fingerprint, matchSetup, parseWindowLayouts, snapshotScreens, boundsToSpot, spotToBounds, clearPin, ensureSetup, pinWindowAt, pinnedBounds } from '../src/main/windowLayoutRules.ts'
 
 const target = (projectId) => ({ kind: 'server', serverEntryId: 'local', projectId })
 const screen = (key, over = {}) => ({
@@ -171,4 +171,52 @@ test('boundsToSpot gives a window at least one cell, and clamps it to the screen
 test('a snapped spot goes back to bounds that snap to the same spot', () => {
   const spot = boundsToSpot({ x: 340, y: 230, width: 500, height: 400 }, shot)
   assert.deepEqual(boundsToSpot(spotToBounds(spot.rect, area), shot), spot)
+})
+
+const NOW = '2026-11-30T12:00:00.000Z'
+
+test('ensureSetup adds the connected setup, and refreshes it when it is there', () => {
+  const first = ensureSetup(EMPTY_LAYOUTS, [laptop, dellRight], NOW)
+  assert.equal(first.file.setups.length, 1)
+  assert.deepEqual([first.setup.fingerprint, first.setup.name, first.setup.lastSeen], [fingerprint([laptop, dellRight]), '2 screens', NOW])
+  const later = ensureSetup(first.file, [laptop, dellRight], '2026-12-01T00:00:00.000Z')
+  assert.equal(later.file.setups.length, 1)
+  assert.equal(later.setup.lastSeen, '2026-12-01T00:00:00.000Z')
+})
+
+test('a new setup borrows the closest one’s pins and layouts, on the matching screens', () => {
+  const pinned = pinWindowAt(EMPTY_LAYOUTS, [laptop, dellRight], target('p1'), { x: 1512, y: 25, width: 960, height: 1055 }, 2, NOW).file
+  const now = [laptop, display(9, 1512, 0)]
+  const { file, setup } = ensureSetup(pinned, now, NOW)
+  assert.equal(file.setups.length, 2)
+  assert.deepEqual(setup.pins.map((p) => p.spot.screen), ['9'])
+})
+
+test('pinWindowAt pins a window where it is, snapped, and says where that is', () => {
+  const { file, bounds } = pinWindowAt(EMPTY_LAYOUTS, [laptop, dellRight], target('p1'), { x: 1520, y: 30, width: 950, height: 1040 }, 2, NOW)
+  assert.deepEqual(bounds, { x: 1512, y: 25, width: 960, height: 1055 }) // the Dell's left half
+  assert.deepEqual(file.setups[0].pins, [{ target: target('p1'), spot: { screen: '2', rect: { x: 0, y: 0, w: 0.5, h: 1 } } }])
+  assert.deepEqual(pinnedBounds(file, [laptop, dellRight], target('p1')), bounds)
+  // Pinning again replaces the pin.
+  const again = pinWindowAt(file, [laptop, dellRight], target('p1'), laptop.workArea, 1, NOW).file
+  assert.deepEqual(again.setups[0].pins.map((p) => p.spot.screen), ['1'])
+})
+
+test('pinnedBounds is null for a project with no pin on the connected setup', () => {
+  const { file } = pinWindowAt(EMPTY_LAYOUTS, [laptop, dellRight], target('p1'), laptop.workArea, 1, NOW)
+  assert.equal(pinnedBounds(file, [laptop, dellRight], target('p2')), null)
+  assert.equal(pinnedBounds(EMPTY_LAYOUTS, [laptop], target('p1')), null)
+})
+
+test('a pin on a screen that is gone opens on the primary screen, at the same fractions', () => {
+  const { file } = pinWindowAt(EMPTY_LAYOUTS, [laptop, dellRight], target('p1'), { x: 1512, y: 25, width: 960, height: 1055 }, 2, NOW)
+  // Only the laptop now: a new setup, borrowed from the desk one, whose Dell has no match.
+  assert.deepEqual(pinnedBounds(file, [laptop], target('p1')), { x: 0, y: 38, width: 756, height: 944 })
+})
+
+test('clearPin unpins, and leaves the file as it is when there was no pin', () => {
+  const { file } = pinWindowAt(EMPTY_LAYOUTS, [laptop, dellRight], target('p1'), laptop.workArea, 1, NOW)
+  const cleared = clearPin(file, [laptop, dellRight], target('p1'), NOW)
+  assert.deepEqual(cleared.setups[0].pins, [])
+  assert.equal(clearPin(EMPTY_LAYOUTS, [laptop], target('p1'), NOW), EMPTY_LAYOUTS)
 })

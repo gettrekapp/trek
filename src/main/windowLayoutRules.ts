@@ -295,3 +295,89 @@ export function boundsToSpot(bounds: WindowBounds, screen: Pick<ScreenSnapshot, 
   const [y, h] = snapAxis(wa.y, wa.height, grid.rows, bounds.y, bounds.height)
   return { screen: screen.key, rect: { x, y, w, h } }
 }
+
+// ---- Pins ------------------------------------------------------------------
+
+function primaryKey(displays: DisplayInfo[]): string {
+  return screenKey(displays.find((d) => d.primary) ?? displays[0])
+}
+
+function replaceSetup(file: WindowLayoutsFile, setup: DisplaySetup): WindowLayoutsFile {
+  const others = file.setups.filter((s) => s.fingerprint !== setup.fingerprint)
+  return { version: 1, setups: [...others, setup] }
+}
+
+/**
+ * The file with the connected setup in it, and that setup. A setup seen before gets fresh screen
+ * snapshots and lastSeen. A new one borrows the closest setup's pins and layouts, moved onto the
+ * screens that match (the primary screen for the others).
+ */
+export function ensureSetup(file: WindowLayoutsFile, displays: DisplayInfo[], nowIso: string): { file: WindowLayoutsFile; setup: DisplaySetup } {
+  const match = matchSetup(file.setups, displays)
+  if (match?.exact) {
+    const setup: DisplaySetup = { ...match.setup, screens: snapshotScreens(displays, match.setup.screens), lastSeen: nowIso }
+    return { file: replaceSetup(file, setup), setup }
+  }
+  const fallback = primaryKey(displays)
+  const move = (p: Placement): Placement => ({
+    target: p.target,
+    spot: { screen: match?.screenMap.get(p.spot.screen) ?? fallback, rect: { ...p.spot.rect } }
+  })
+  const previous = match
+    ? match.setup.screens.flatMap((s) => {
+        const key = match.screenMap.get(s.key)
+        return key ? [{ ...s, key }] : []
+      })
+    : []
+  const setup: DisplaySetup = {
+    fingerprint: fingerprint(displays),
+    name: defaultSetupName(displays),
+    screens: snapshotScreens(displays, previous),
+    pins: match ? match.setup.pins.map(move) : [],
+    layouts: match ? match.setup.layouts.map((l) => ({ ...l, placements: l.placements.map(move) })) : [],
+    lastSeen: nowIso
+  }
+  return { file: replaceSetup(file, setup), setup }
+}
+
+/**
+ * Where a pinned project opens on the connected displays, or null when it has no pin. The
+ * connected setup's own pins count when it has been seen before; otherwise the closest setup's.
+ * A pin whose screen has no match opens on the primary screen.
+ */
+export function pinnedBounds(file: WindowLayoutsFile, displays: DisplayInfo[], target: ServerTarget): WindowBounds | null {
+  if (displays.length === 0) return null
+  const match = matchSetup(file.setups, displays)
+  const pin = match?.setup.pins.find((p) => sameTarget(p.target, target))
+  if (!match || !pin) return null
+  const key = match.screenMap.get(pin.spot.screen) ?? primaryKey(displays)
+  const display = displays.find((d) => screenKey(d) === key) ?? displays[0]
+  return spotToBounds(pin.spot.rect, display.workArea)
+}
+
+/**
+ * Pins a project's window to where it is: its bounds snapped to the grid of the display it is on
+ * (`displayId`). Returns the file and the bounds the window should take.
+ */
+export function pinWindowAt(
+  file: WindowLayoutsFile,
+  displays: DisplayInfo[],
+  target: ServerTarget,
+  bounds: WindowBounds,
+  displayId: number,
+  nowIso: string
+): { file: WindowLayoutsFile; bounds: WindowBounds } {
+  const ensured = ensureSetup(file, displays, nowIso)
+  const shot = ensured.setup.screens.find((s) => s.key === String(displayId)) ?? ensured.setup.screens.find((s) => s.primary) ?? ensured.setup.screens[0]
+  const spot = boundsToSpot(bounds, shot)
+  const setup: DisplaySetup = { ...ensured.setup, pins: [...ensured.setup.pins.filter((p) => !sameTarget(p.target, target)), { target, spot }] }
+  return { file: replaceSetup(ensured.file, setup), bounds: spotToBounds(spot.rect, shot.workArea) }
+}
+
+/** Unpins a project on the connected setup. The file is returned as it was when the project had no pin. */
+export function clearPin(file: WindowLayoutsFile, displays: DisplayInfo[], target: ServerTarget, nowIso: string): WindowLayoutsFile {
+  if (pinnedBounds(file, displays, target) === null) return file
+  const ensured = ensureSetup(file, displays, nowIso)
+  const setup: DisplaySetup = { ...ensured.setup, pins: ensured.setup.pins.filter((p) => !sameTarget(p.target, target)) }
+  return replaceSetup(ensured.file, setup)
+}
