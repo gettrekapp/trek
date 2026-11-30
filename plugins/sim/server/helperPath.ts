@@ -24,7 +24,7 @@ export function helperCandidates({ dir, esmRoot }: { dir: string; esmRoot?: stri
   const list = esmRoot
     ? [resolve(esmRoot, 'bin/trek-sim'), ...DEV_BUILDS.map((d) => resolve(esmRoot, 'native/trek-sim', d))]
     : [
-        ...(dir.split(sep).includes('app.asar') ? [resolve(dir, '../../../bin/trek-sim')] : []), // Trek.app
+        ...(insideAsar(dir) ? [resolve(dir, '../../../bin/trek-sim')] : []), // Trek.app
         resolve(dir, 'bin/trek-sim'), // server tarball
         resolve(dir, '../bin/trek-sim'),
         ...DEV_BUILDS.map((d) => resolve(dir, '../../native/trek-sim', d)) // dev: the app runs out/server/trek-server.cjs
