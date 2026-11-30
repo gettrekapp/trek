@@ -3,6 +3,8 @@ out/
 dist/
 .DS_Store
 dist-release/
+# trek-sim for Trek.app (mac.extraResources); CI copies it here before electron-builder
+build/bin/
 
 # Local design specs and plans (not tracked)
 docs/superpowers/

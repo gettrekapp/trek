@@ -55,7 +55,7 @@ async function startSimServer(t) {
     token = addToken(config, 'sim-stream-test')
   })
   const files = new ProjectStore(join(dir, 'projects'))
-  const simPlugin = { manifest: SIM_MANIFEST, setup: (host) => setupSim(host, { helperCommand: process.execPath, helperArgs: [FAKE] }) }
+  const simPlugin = { manifest: SIM_MANIFEST, setup: (host) => setupSim(host, { helperCommand: process.execPath, helperArgs: [FAKE], machine: { platform: 'darwin', arch: 'arm64' } }) }
   const trek = startServer(
     store,
     '1.0.0',

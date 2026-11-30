@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  trek-sim (native/trek-sim), the iOS Simulator plugin's helper: the release workflow signs the darwin-arm64 server
+  tarball's bin/trek-sim with the hardened runtime and this plist only. Trek.app's copy
+  (Contents/Resources/bin/trek-sim) is signed by electron-builder with mac.entitlementsInherit
+  (entitlements.mac.inherit.plist) instead, which is broader: it also allows JIT and unsigned executable memory.
+-->
+<plist version="1.0">
+<dict>
+  <!-- trek-sim loads Apple's private CoreSimulator/SimulatorKit frameworks from /Library/Developer and Xcode.app -->
+  <key>com.apple.security.cs.disable-library-validation</key>
+  <true/>
+</dict>
+</plist>

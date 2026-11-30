@@ -40,9 +40,10 @@ version (0.2.0 today). A version with a prerelease part (`0.3.0-rc.1`) makes a p
 
 3. Watch **Actions → Release**. It takes the longest of: the Electron smokes (about an hour), the
    signed apps (notarization usually takes 5–15 minutes), the server tarballs.
-   The `mac-app`, `server-mac`, `windows-app` (its `signed` job), `server-win` and `release` jobs run in the `release` environment: if you gave
+   The `trek-sim`, `mac-app`, `server-mac`, `windows-app` (its `signed` job), `server-win` and `release` jobs run in the `release` environment: if you gave
    it a required reviewer, each waits for an approval (**Review deployments** on the run's page)
-   before it starts. `mac-app`, `server-mac`, `windows-app` and `server-win` ask at the start of the run; `release` asks once
+   before it starts. `trek-sim`, `windows-app` and `server-win` ask at the start of the run, `mac-app` and `server-mac` once
+   `trek-sim` (the signed iOS Simulator helper they ship) is done; `release` asks once
    everything else is green, so a release needs one more approval at its end, before the draft
    is made.
 4. Before the first Linux release, once the run is green, run the manual checklist in
@@ -64,15 +65,15 @@ left as they were. It refuses to touch a release that is already published.
 
 | Artifact | Built on | Checked by |
 | --- | --- | --- |
-| `Trek-X.Y.Z-arm64.dmg` | macos-latest (arm64) | `codesign --verify --deep --strict`; a Developer ID Application signature with the hardened runtime and the entitlements; every Mach-O under `app.asar.unpacked` (node-pty's `pty.node` and `spawn-helper`) signed with the hardened runtime and `spawn-helper` executable; `stapler validate` and `spctl --assess` on the app, `stapler validate` on the notarized dmg and on the app inside it; then `local-server-smoke.mjs --packaged` and `local-app-smoke.mjs --packaged` on the signed app |
+| `Trek-X.Y.Z-arm64.dmg` | macos-latest (arm64) | `codesign --verify --deep --strict`; a Developer ID Application signature with the hardened runtime and the entitlements; every Mach-O under `app.asar.unpacked` (node-pty's `pty.node` and `spawn-helper`) signed with the hardened runtime and `spawn-helper` executable; `stapler validate` and `spctl --assess` on the app, `stapler validate` on the notarized dmg and on the app inside it; `Contents/Resources/bin/trek-sim` (from the `trek-sim` job, re-signed with the app): executable, `codesign --verify --strict` with the hardened runtime, `lipo -archs` exactly `arm64`, and Gatekeeper (`spctl --assess --type open --context context:primary-signature`) sees it as Notarized Developer ID; then `local-server-smoke.mjs --packaged` and `local-app-smoke.mjs --packaged` on the signed app |
 | `Trek-X.Y.Z-arm64.zip`, `Trek-X.Y.Z-arm64.zip.blockmap`, `latest-mac.yml` | macos-latest (arm64), the same build as the dmg | the built `dist/mac-arm64/Trek.app`: `Contents/Resources/app-update.yml` exists and names the repository; the zip and its block map exist; the app unzipped: `codesign --verify --deep --strict`, `stapler validate`, `spctl --assess`; `scripts/latest-mac-yml.mjs` drops the dmg's entry from `latest-mac.yml` and checks the zip's size and SHA-512 against it |
 | `Trek-X.Y.Z-linux-x64.deb`, `latest-linux.yml` | ubuntu-22.04 (`linux-app.yml`) | `dpkg-deb` checks (package name `trek`, version, architecture, the files, `pty.node` built for the architecture, no foreign prebuilds); `apt install` of the deb; then `local-server-smoke.mjs --packaged /opt/Trek` and `local-app-smoke.mjs --packaged /opt/Trek` under xvfb. `latest-linux.yml` is the update feed |
 | `Trek-X.Y.Z-linux-arm64.deb`, `latest-linux-arm64.yml` | ubuntu-22.04-arm (`linux-app.yml`) | 〃 |
 | `Trek-X.Y.Z-win-x64.exe` | windows-latest (`windows-app.yml`) | the installer, `latest.yml` and `Trek.exe` exist; node-pty's win32-x64 `conpty.node` is in the app and no other platform's prebuild; when signing is on (all seven secrets), the installer and every Trek-built `.exe`, `.dll` and `.node` carry a valid signature from `AZURE_SIGNING_PUBLISHER`, and any other `.exe`/`.dll`/`.node` a valid one; then the installer runs silently into `%LOCALAPPDATA%\Programs\trek`, the installed files are checked again, `local-server-smoke.mjs --packaged` and `local-app-smoke.mjs --packaged` run on the installed app, and it is uninstalled silently |
 | `Trek-X.Y.Z-win-x64.exe.blockmap` | windows-latest, the same build | exists; a Trek that has updated before downloads only the blocks that changed |
 | `latest.yml` | windows-latest, the same build | exists and names the installer; the app's `app-update.yml` names the repository. It is the update feed |
-| `trek-server-X.Y.Z-darwin-arm64.tar.gz` | macos-latest | `codesign` (in `package-server.mjs --sign`) and `notarytool` on node-pty's `pty.node` and `spawn-helper`; `scripts/server-tarball-smoke.mjs --notarized` (Developer ID, hardened runtime, timestamp; unpacked quarantined) |
-| `trek-server-X.Y.Z-darwin-x64.tar.gz` | macos-15-intel | 〃 |
+| `trek-server-X.Y.Z-darwin-arm64.tar.gz` | macos-latest | `codesign` (in `package-server.mjs --sign`) and `notarytool` on node-pty's `pty.node` and `spawn-helper`; `bin/trek-sim` from the `trek-sim` job (`package-server.mjs --sim`, copied unchanged after its signature is checked); `scripts/server-tarball-smoke.mjs --notarized --expect-sim` (Developer ID, hardened runtime, timestamp; unpacked quarantined; `bin/trek-sim` there, a regular arm64-only Mach-O, signed with the hardened runtime and seen by Gatekeeper as Notarized Developer ID) |
+| `trek-server-X.Y.Z-darwin-x64.tar.gz` | macos-15-intel | the same, without trek-sim: it carries no `bin/trek-sim` (Xcode 27 is Apple silicon only), and its smoke fails if one is there |
 | `trek-server-X.Y.Z-linux-x64.tar.gz` | ubuntu-22.04 | `scripts/server-tarball-smoke.mjs` |
 | `trek-server-X.Y.Z-linux-arm64.tar.gz` | ubuntu-22.04-arm | 〃 |
 | `trek-server-X.Y.Z-win32-x64.zip` | windows-latest (the `server-win` job, in the `release` environment) | `bin\trek-server.ps1` signed with Azure Trusted Signing (`package-server.mjs --sign-azure`) and checked signed inside the zip, when all seven Azure secrets are set; unsigned (with a warning) when none are, a failure when only some; the zip unpacked and run |
@@ -99,6 +100,21 @@ Gatekeeper asking Apple; `stapler validate` checks both tickets. The dmg itself 
 code-signed: electron-builder advises against it (`dmg.sign`), and the stapled ticket is what
 Gatekeeper checks. If Apple ever refuses an unsigned dmg, set `"dmg": { "sign": true }` in
 `package.json`'s `build`.
+
+The app carries `trek-sim`, the iOS Simulator plugin's helper, at `Contents/Resources/bin/trek-sim`
+(`package.json`'s `build.mac.extraResources`, from `build/bin/trek-sim`; outside `app.asar`, which
+nothing can execute from). electron-builder signs it with the app (hardened runtime,
+`entitlements.mac.inherit.plist`, whose `disable-library-validation` lets it load Apple's private
+CoreSimulator frameworks) and notarizes it with the app. `build/bin/` is gitignored and nothing
+fills it on its own. electron-builder does not fail on a missing `extraResources` file (it only
+warns, and builds an app without trek-sim), so the release workflow guards it: `test -x
+build/bin/trek-sim` before packaging and `test -x` on `Contents/Resources/bin/trek-sim` in the
+built app after. Anyone running `npm run dist` by hand builds and copies it first, on an Apple
+silicon Mac with Xcode 27:
+
+```sh
+npm run sim:build && mkdir -p build/bin && cp native/trek-sim/.build/release/trek-sim build/bin/
+```
 
 **The trek-server tarballs** come from `scripts/package-server.mjs`, run on a native runner of
 each platform (node-pty is built for the platform it runs on: compiled from source on Linux,
@@ -140,6 +156,20 @@ clear the flag). So `package-server.mjs --sign 'Developer ID Application'` signs
 (a zip of node-pty's native folder; a bare Mach-O cannot be stapled, so Gatekeeper fetches the
 ticket online on first load). `server-tarball-smoke.mjs --notarized` then checks both signatures
 and unpacks a quarantined copy, so its pty check and `start` go through Gatekeeper.
+
+The darwin-arm64 tarball also carries `bin/trek-sim`, the iOS Simulator plugin's helper. The
+`trek-sim` job builds it once (`npm run sim:build` with Xcode 27 on an Apple silicon runner; arm64
+only), signs it (Developer ID, hardened runtime, `build/entitlements.trek-sim.plist`), notarizes
+it on its own and checks Gatekeeper accepts it. `server-mac` copies that exact file in with
+`package-server.mjs --sim` without re-signing it (re-signing would change the bytes the
+notarization covers; with `--sign` it only checks the signature), and the smoke's `--expect-sim`
+checks it. `mac-app` puts the same file in Trek.app, where electron-builder re-signs it with the
+app. The darwin-x64 tarball has none.
+
+If the `trek-sim` job fails with **"No Xcode 27 on this runner"**, the `macos-latest` image does
+not have a stable Xcode 27 yet (it skips betas and release candidates). Find an image label that
+has one in GitHub's runner-images list (github.com/actions/runner-images, the macOS image's
+"Xcode" table; e.g. a `macos-26` or `macos-27` label, arm64) and pin the job's `runs-on` to it.
 
 To build and check one locally (for this machine's platform):
 
@@ -291,7 +321,7 @@ https, so the leaked key alone does not let anyone install something on them.
 ## One-time GitHub setup
 
 The signing and notarization secrets live in a GitHub **environment** named `release`, not in the
-repository's secrets: only the `mac-app`, `server-mac`, `windows-app` (`signed`), `server-win` and `release` jobs name that environment
+repository's secrets: only the `trek-sim`, `mac-app`, `server-mac`, `windows-app` (`signed`), `server-win` and `release` jobs name that environment
 (`release` for the key that signs `SHA256SUMS`, which only its signing step is given), and the
 environment only lets a `v*` tag use it, so no branch, pull request or other workflow can read
 them. A tag ruleset then limits who can create a `v*` tag.
@@ -302,8 +332,9 @@ them. A tag ruleset then limits who can create a `v*` tag.
      tag rule** → Ref type **Tag**, name pattern `v*`. (Leave no branch rule: the release runs
      only on tags.)
    - Optional: **Required reviewers** → add yourself (or the release managers). Each job that
-     names the environment then waits for an approval on each release run: `mac-app`,
-     `server-mac`, `windows-app` and `server-win` when the run starts (they can be approved together), and `release` at the end,
+     names the environment then waits for an approval on each release run: `trek-sim`,
+     `windows-app` and `server-win` when the run starts (they can be approved together), `mac-app` and `server-mac` once
+     `trek-sim` is done, and `release` at the end,
      when everything else has passed. Leave *Prevent self-review* off if you are the only
      reviewer and you push the tags yourself.
    - Optional: leave *Allow administrators to bypass configured protection rules* unchecked.
