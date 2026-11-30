@@ -178,10 +178,20 @@ test('helper unavailable: status says why; boot is TOOL_ERROR unavailable', asyn
 })
 
 test('booting a booting device is CONFLICT bad-state', async (t) => {
-  const s = await simHarness(t)
+  const s = await simHarness(t, { env: { FAKE_SIM_BOOT_MS: '1000' } })
   const ids = { projectId: s.projectId, worktreeId: s.worktreeId }
   const first = s.callRaw('sim.boot', ids)
   await s.waitFor(() => s.events.some((e) => e.payload.state === 'booting'))
   s.refused(await s.callRaw('sim.boot', ids), 'CONFLICT', 'bad-state')
   assert.equal((await first).ok, true)
+})
+
+test('a stale project device: worktreeDevice says null', async (t) => {
+  const s = await simHarness(t, { projectDevice: 'GONE' })
+  assert.deepEqual(await s.call('sim.worktreeDevice', { projectId: s.projectId, worktreeId: s.worktreeId }), { udid: null, device: null })
+})
+
+test('the helper saying NOT_FOUND for a listed device is NOT_FOUND no-device', async (t) => {
+  const s = await simHarness(t, { env: { FAKE_SIM_BOOT_NOT_FOUND: '1' } })
+  s.refused(await s.callRaw('sim.boot', { projectId: s.projectId, worktreeId: s.worktreeId }), 'NOT_FOUND', 'no-device')
 })

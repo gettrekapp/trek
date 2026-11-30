@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // A stand-in for trek-sim (iOS Simulator S1a tests). Run it as `node scripts/fixtures/fakeTrekSim.mjs`. Env:
 //   FAKE_SIM_HELLO=ok|noxcode   FAKE_SIM_CRASH_AFTER_MS=<n>   FAKE_SIM_DEVICES=<json array>
-//   FAKE_SIM_FPS=<n> (default 30)
+//   FAKE_SIM_FPS=<n> (default 30)   FAKE_SIM_BOOT_MS=<n> (default 20)   FAKE_SIM_BOOT_NOT_FOUND=1
 import { encodeJson, encodeVideo, FrameDecoder, KIND_JSON } from '../../plugins/sim/shared/frames.ts'
 
 const out = (buf) => process.stdout.write(buf)
@@ -30,6 +30,7 @@ const decoder = new FrameDecoder((frame) => {
     case 'list': return reply(id, { devices })
     case 'boot':
       if (!d) return fail(id, 'NOT_FOUND', `no device ${udid}`)
+      if (process.env.FAKE_SIM_BOOT_NOT_FOUND) return fail(id, 'NOT_FOUND', `no device ${udid}`)
       if (d.state === 'booted') return reply(id, {})
       if (d.state === 'booting') return fail(id, 'BAD_STATE', 'already booting')
       setState(d, 'booting')
@@ -37,7 +38,7 @@ const decoder = new FrameDecoder((frame) => {
         if (d.state !== 'booting') return fail(id, 'BAD_STATE', 'shut down during boot')
         setState(d, 'booted')
         reply(id, {})
-      }, 20)
+      }, Number(process.env.FAKE_SIM_BOOT_MS ?? 20))
     case 'shutdown':
       if (!d) return fail(id, 'NOT_FOUND', `no device ${udid}`)
       setState(d, 'shutdown')

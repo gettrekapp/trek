@@ -11,8 +11,10 @@ export function createDevices(host: ServerPluginHost, helper: Helper) {
     states.set(e.udid, e.state)
     host.emitAll('device', { udid: e.udid, state: e.state })
   })
+  helper.onRestart(() => states.clear())
   const list = async (): Promise<SimDevice[]> => {
     const { devices } = await viaHelper(() => helper.request('list', {}))
+    if (!Array.isArray(devices)) throw pluginError('TOOL_ERROR', 'trek-sim sent a bad device list', { reason: 'failed' })
     for (const d of devices as SimDevice[]) states.set(d.udid, d.state)
     return devices
   }
