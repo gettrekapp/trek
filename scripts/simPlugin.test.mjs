@@ -17,7 +17,7 @@ import { dispatchV2, isCoreMethod } from '../server/src/v2.ts'
 import { MCP_TOOLS } from '../server/src/mcp/tools.ts'
 import { BUILTIN_SERVER_PLUGINS } from '../plugins/builtin.server.ts'
 import { SIM_MANIFEST } from '../plugins/sim/manifest.ts'
-import { setupSim } from '../plugins/sim/server/index.ts'
+import { machineProblem, NEEDS_APPLE_SILICON, setupSim } from '../plugins/sim/server/index.ts'
 import { removeDir, removeDirWhenFree } from './testPlatform.mjs'
 
 process.env.GIT_CONFIG_GLOBAL = '/dev/null'
@@ -71,7 +71,7 @@ test('sim is available on darwin', (t) => {
 })
 
 /** A project over a real repo and worktree, the sim plugin on a registry with the fake helper, and the project's events. */
-async function simHarness(t, { env = {}, projectDevice = 'U1' } = {}) {
+async function simHarness(t, { env = {}, projectDevice = 'U1', machine = { platform: 'darwin', arch: 'arm64' }, helperCommand = process.execPath } = {}) {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'trek-sim-harness-')))
   const a = join(dir, 'repos', 'a')
   execFileSync('git', ['init', '-q', '-b', 'main', a], { env: gitEnv })
@@ -88,7 +88,7 @@ async function simHarness(t, { env = {}, projectDevice = 'U1' } = {}) {
   const data = join(dir, 'data')
   mkdirSync(data)
   const registry = createPluginRegistry({
-    plugins: [{ manifest: SIM_MANIFEST, setup: (host) => setupSim(host, { helperCommand: process.execPath, helperArgs: [FAKE], spawnEnv: env }) }],
+    plugins: [{ manifest: SIM_MANIFEST, setup: (host) => setupSim(host, { helperCommand, helperArgs: [FAKE], spawnEnv: env, machine }) }],
     secretsFile: join(dir, 'secrets.json'),
     dataDir: data,
     hub,
@@ -177,6 +177,25 @@ test('helper unavailable: status says why; boot is TOOL_ERROR unavailable', asyn
   assert.equal(st.available, false)
   assert.match(st.problem, /Xcode 27/)
   s.refused(await s.callRaw('sim.boot', { projectId: s.projectId, worktreeId: s.worktreeId }), 'TOOL_ERROR', 'unavailable')
+})
+
+test('only an Intel Mac is refused up front', () => {
+  assert.equal(machineProblem({ platform: 'darwin', arch: 'x64' }), NEEDS_APPLE_SILICON)
+  assert.equal(machineProblem({ platform: 'darwin', arch: 'arm64' }), undefined)
+  assert.equal(machineProblem({ platform: 'linux', arch: 'x64' }), undefined)
+  assert.match(NEEDS_APPLE_SILICON, /^The iOS Simulator needs an Apple silicon Mac \(Xcode 27 runs only on Apple silicon\)$/)
+})
+
+test('an Intel Mac: status says Apple silicon without spawning trek-sim; the other methods are TOOL_ERROR unavailable', async (t) => {
+  // A helper command that can't run: had it been spawned, the problem would say so instead.
+  const s = await simHarness(t, { machine: { platform: 'darwin', arch: 'x64' }, helperCommand: '/nonexistent/trek-sim' })
+  assert.deepEqual(await s.call('sim.status', {}), { available: false, problem: NEEDS_APPLE_SILICON })
+  const ids = { projectId: s.projectId, worktreeId: s.worktreeId }
+  for (const [method, params] of [['sim.devices', {}], ['sim.boot', ids], ['sim.shutdown', ids]]) {
+    const res = await s.callRaw(method, params)
+    s.refused(res, 'TOOL_ERROR', 'unavailable')
+    assert.equal(res.error.message, NEEDS_APPLE_SILICON)
+  }
 })
 
 test('booting a booting device is CONFLICT bad-state', async (t) => {

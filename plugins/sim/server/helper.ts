@@ -260,3 +260,19 @@ export function createHelper(options: HelperOptions) {
 }
 
 export type Helper = ReturnType<typeof createHelper>
+
+/** A helper that never starts: ready() and every request say `problem` (an Intel Mac, where Xcode 27 can't run) */
+export function unavailableHelper(problem: string): Helper {
+  const status: HelperStatus = { ok: false, problem }
+  const none = () => () => false
+  return {
+    ready: async () => status,
+    status: () => status,
+    request: async () => { throw helperError('UNAVAILABLE', problem) },
+    onEvent: none,
+    onVideo: none,
+    onRestart: none,
+    onExit: none,
+    stop: () => {}
+  }
+}

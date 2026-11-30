@@ -2,7 +2,11 @@
 
 The server drives the Mac's iOS simulators through the Swift helper `trek-sim` and streams a device's screen to
 clients over `/sim/stream`. macOS only, and it needs Xcode 27 or later (CoreSimulator 1155.4 or later); any other
-server lists the plugin as not available and has no `sim.*` methods. S1a is the server half, S1b-1 the client column
+server lists the plugin as not available and has no `sim.*` methods. Apple silicon only: Xcode 27, CoreSimulator and
+SimulatorKit have no x86_64 slice, so `trek-sim` is built arm64 only and ships only in the darwin-arm64 server tarball
+and the (arm64) app. On an Intel Mac the plugin never starts `trek-sim`: `sim.status` says `available: false` with
+"The iOS Simulator needs an Apple silicon Mac (Xcode 27 runs only on Apple silicon)", and the other `sim.*` methods
+are `TOOL_ERROR` `unavailable` with that text. S1a is the server half, S1b-1 the client column
 (below): view-only, with no input, screenshots or MCP tools yet.
 
 ## Wire
@@ -131,15 +135,15 @@ Known limits: view-only (input is S2); one side column at a time; a rotation or 
 
 ## Helper
 
-`native/trek-sim` is a SwiftPM package (`npm run sim:build`, binary `native/trek-sim/.build/release/trek-sim`). The
+`native/trek-sim` is a SwiftPM package (`npm run sim:build`, binary `native/trek-sim/.build/release/trek-sim`, arm64). The
 server finds it in this order, first existing wins:
 
 | Run mode | Candidates, in order |
 | --- | --- |
 | any | `TREK_SIM_PATH` (an absolute path; a relative one is refused) |
 | Trek.app (`Resources/app.asar/out/server/trek-server.cjs`) | `Trek.app/Contents/Resources/bin/trek-sim` (outside the asar; spawn can't run a file inside it) |
-| server tarball / bundle (`trek-server.cjs`) | `bin/trek-sim` beside the bundle, `../bin/trek-sim`, then the dev builds at `../../native/trek-sim/.build/release/trek-sim` and `.build/apple/Products/Release/trek-sim` |
-| from source | `<repo>/bin/trek-sim`, then the same two dev builds (`sim:build`, `sim:build:universal`) |
+| server tarball / bundle (`trek-server.cjs`) | `bin/trek-sim` beside the bundle, `../bin/trek-sim`, then the dev build at `../../native/trek-sim/.build/release/trek-sim` |
+| from source | `<repo>/bin/trek-sim`, then the same dev build (`npm run sim:build`) |
 | last | `trek-sim` on PATH |
 
 Candidates inside an `app.asar` path are never used. `TREK_SIM_DEBUG=1` makes

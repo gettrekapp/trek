@@ -42,15 +42,13 @@ test('server tarball: <root>/bin/trek-sim first', { skip }, () => {
   assert.equal(helperCandidates({ dir: '/opt/trek-server-x' })[0], '/opt/trek-server-x/bin/trek-sim')
 })
 
-test('dev lists: .build/release before the universal build, in the bundle and in source runs', { skip }, () => {
-  const order = (list) => {
-    const r = list.findIndex((c) => c.endsWith('.build/release/trek-sim'))
-    const u = list.findIndex((c) => c.endsWith('.build/apple/Products/Release/trek-sim'))
-    assert.ok(r >= 0 && u > r)
-  }
-  order(helperCandidates({ dir: '/repo/out/server' }))
-  order(helperCandidates({ dir: '', esmRoot: '/repo' }))
-  assert.equal(helperCandidates({ dir: '', esmRoot: '/repo' })[0], '/repo/bin/trek-sim')
+test('dev: the one .build/release build, last, in the bundle and in source runs', { skip }, () => {
+  assert.deepEqual(helperCandidates({ dir: '/repo/out/server' }), [
+    '/repo/out/server/bin/trek-sim',
+    '/repo/out/bin/trek-sim',
+    '/repo/native/trek-sim/.build/release/trek-sim'
+  ])
+  assert.deepEqual(helperCandidates({ dir: '', esmRoot: '/repo' }), ['/repo/bin/trek-sim', '/repo/native/trek-sim/.build/release/trek-sim'])
 })
 
 test('TREK_SIM_PATH still wins over a candidate that exists', { skip }, () => {

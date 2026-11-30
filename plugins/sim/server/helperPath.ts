@@ -1,5 +1,5 @@
 // Where trek-sim is: TREK_SIM_PATH (tests, dev; an absolute path), else next to the server's install (S1b packages it
-// there), else the dev builds in native/trek-sim/.build (release, then the universal one), else a bare `trek-sim` on PATH.
+// there), else the dev build in native/trek-sim/.build/release, else a bare `trek-sim` on PATH.
 import { existsSync } from 'node:fs'
 import { dirname, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -11,7 +11,7 @@ import type { ServerPluginHost } from '../../../src/shared/plugins/server.ts'
 // @ts-ignore TS1470
 const metaUrl: unknown = import.meta.url
 
-const DEV_BUILDS = ['.build/release/trek-sim', '.build/apple/Products/Release/trek-sim'] // sim:build, sim:build:universal
+const DEV_BUILD = '.build/release/trek-sim' // npm run sim:build (arm64 only: Xcode 27 runs only on Apple silicon)
 // spawn can't execute a file inside an asar archive (`app.asar.unpacked` is a different segment and is fine).
 const insideAsar = (p: string): boolean => p.split(sep).includes('app.asar')
 
@@ -22,12 +22,12 @@ const insideAsar = (p: string): boolean => p.split(sep).includes('app.asar')
  */
 export function helperCandidates({ dir, esmRoot }: { dir: string; esmRoot?: string }): string[] {
   const list = esmRoot
-    ? [resolve(esmRoot, 'bin/trek-sim'), ...DEV_BUILDS.map((d) => resolve(esmRoot, 'native/trek-sim', d))]
+    ? [resolve(esmRoot, 'bin/trek-sim'), resolve(esmRoot, 'native/trek-sim', DEV_BUILD)]
     : [
         ...(insideAsar(dir) ? [resolve(dir, '../../../bin/trek-sim')] : []), // Trek.app
         resolve(dir, 'bin/trek-sim'), // server tarball
         resolve(dir, '../bin/trek-sim'),
-        ...DEV_BUILDS.map((d) => resolve(dir, '../../native/trek-sim', d)) // dev: the app runs out/server/trek-server.cjs
+        resolve(dir, '../../native/trek-sim', DEV_BUILD) // dev: the app runs out/server/trek-server.cjs
       ]
   return list.filter((c) => !insideAsar(c))
 }

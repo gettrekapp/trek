@@ -4,16 +4,32 @@ import { defineServerPlugin, type PluginInstance, type ServerPluginHost } from '
 import { SIM_MANIFEST } from '../manifest.ts'
 import { createDevices } from './devices.ts'
 import { simHandlers } from './handlers.ts'
-import { createHelper } from './helper.ts'
+import { createHelper, unavailableHelper } from './helper.ts'
 import { createStreams } from './streams.ts'
 import { resolveHelperCommand } from './helperPath.ts'
 
-/** Tests run the fake helper (`node fakeTrekSim.mjs`) and script it through `spawnEnv` */
-export interface SimOptions { helperCommand?: string; helperArgs?: string[]; spawnEnv?: Record<string, string> }
+/**
+ * Tests run the fake helper (`node fakeTrekSim.mjs`) and script it through `spawnEnv`; `machine` stands in for
+ * process.platform and process.arch.
+ */
+export interface SimOptions {
+  helperCommand?: string
+  helperArgs?: string[]
+  spawnEnv?: Record<string, string>
+  machine?: { platform: string; arch: string }
+}
+
+export const NEEDS_APPLE_SILICON = 'The iOS Simulator needs an Apple silicon Mac (Xcode 27 runs only on Apple silicon)'
+
+/** Why trek-sim can't run on this machine before trying it: an Intel Mac (trek-sim ships arm64 only) */
+export function machineProblem(machine: { platform: string; arch: string }): string | undefined {
+  return machine.platform === 'darwin' && machine.arch !== 'arm64' ? NEEDS_APPLE_SILICON : undefined
+}
 
 export function setupSim(host: ServerPluginHost, options: SimOptions = {}): PluginInstance {
   const cwd = dirname(host.dataFile('devices.json'))
-  const helper = createHelper({
+  const problem = machineProblem(options.machine ?? { platform: process.platform, arch: process.arch })
+  const helper = problem ? unavailableHelper(problem) : createHelper({
     command: options.helperCommand ?? resolveHelperCommand(host),
     ...(options.helperArgs ? { args: options.helperArgs } : {}),
     cwd,
