@@ -106,9 +106,11 @@ The app carries `trek-sim`, the iOS Simulator plugin's helper, at `Contents/Reso
 nothing can execute from). electron-builder signs it with the app (hardened runtime,
 `entitlements.mac.inherit.plist`, whose `disable-library-validation` lets it load Apple's private
 CoreSimulator frameworks) and notarizes it with the app. `build/bin/` is gitignored and nothing
-fills it on its own: electron-builder fails on the missing file, so the release workflow (and
-anyone running `npm run dist` by hand) builds and copies it first, on an Apple silicon Mac with
-Xcode 27:
+fills it on its own. electron-builder does not fail on a missing `extraResources` file (it only
+warns, and builds an app without trek-sim), so the release workflow guards it: `test -x
+build/bin/trek-sim` before packaging and `test -x` on `Contents/Resources/bin/trek-sim` in the
+built app after. Anyone running `npm run dist` by hand builds and copies it first, on an Apple
+silicon Mac with Xcode 27:
 
 ```sh
 npm run sim:build && mkdir -p build/bin && cp native/trek-sim/.build/release/trek-sim build/bin/

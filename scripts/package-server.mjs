@@ -39,7 +39,8 @@
 // --sim <path> (darwin-arm64 only): copies that trek-sim (`npm run sim:build`) to bin/trek-sim, byte for byte: the
 // release workflow has already signed it (Developer ID, the hardened runtime, build/entitlements.trek-sim.plist) and
 // notarized it, and re-signing would change the bytes the notarization covers. It must be an executable, arm64-only
-// Mach-O; with --sign it must also pass `codesign --verify --strict` with the hardened runtime. trek-sim needs Xcode
+// Mach-O; with --sign (a release) it must also pass `codesign --verify --strict`, signed with a Developer ID
+// Application certificate and the hardened runtime, checked before anything is signed. trek-sim needs Xcode
 // 27, which runs only on Apple silicon, so the darwin-x64 tarball carries none and --sim is refused there. Without
 // --sim a darwin-arm64 tarball is built anyway (a warning says so), and its iOS Simulator plugin says trek-sim isn't
 // installed. See scripts/serverTarballSim.mjs.
@@ -59,7 +60,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { POSIX_LAUNCHER, WIN_LAUNCHER, WIN_PS_LAUNCHER } from './serverLaunchers.mjs'
-import { NO_SIM_WARNING, simBinaryProblem, simRefusal, simSignatureProblem, simTarget } from './serverTarballSim.mjs'
+import { NO_SIM_WARNING, copySim, simBinaryProblem, simRefusal, simSignatureProblem, simTarget } from './serverTarballSim.mjs'
 
 const root = fileURLToPath(new URL('..', import.meta.url))
 const dist = join(root, 'server', 'dist')
@@ -152,9 +153,8 @@ try {
   }
   else writeFileSync(join(dir, 'bin', 'trek-server'), POSIX_LAUNCHER, { mode: 0o755 })
   if (simPath !== undefined) {
-    // Unchanged: its signature and notarization cover these bytes (no codesign here, even with --sign).
-    cpSync(simPath, join(dir, 'bin', 'trek-sim'))
-    chmodSync(join(dir, 'bin', 'trek-sim'), 0o755)
+    // Unchanged, as a regular file (no codesign here, even with --sign).
+    copySim(simPath, join(dir, 'bin', 'trek-sim'))
   }
   writeFileSync(join(dir, 'README.md'), readme(name, version, build))
 
@@ -293,7 +293,9 @@ guide (configuration, tokens, TLS, the web client).
   node-pty is included, built for ${OS}-${ARCH}.
 - \`git\`, and the agent CLIs you use (\`claude\`, \`codex\`, …), installed and signed in as the
   user the server runs as.
-
+${simPath === undefined ? '' : `- \`bin/trek-sim\` (darwin-arm64 only) is the iOS Simulator plugin's helper; it needs Xcode 27 and
+  the server finds it here, so it never needs to be on PATH.
+`}
 ## Run
 ${WINDOWS ? windowsRun(name) : ''}${WINDOWS ? '' : `
 \`\`\`sh

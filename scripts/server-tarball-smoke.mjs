@@ -23,7 +23,7 @@
 import './smokeGh.mjs'
 import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { basename, join, resolve } from 'node:path'
@@ -111,6 +111,7 @@ const sim = join(dir, 'bin', 'trek-sim')
 if (!simTarget(os, arch)) check(`no bin/trek-sim (it ships in the darwin-arm64 tarball only)`, !existsSync(sim))
 else if (!existsSync(sim)) check('bin/trek-sim is there', !expectSim, 'missing, and --expect-sim was given')
 else {
+  check('bin/trek-sim is a regular file (not a symlink)', lstatSync(sim).isFile())
   const problem = simBinaryProblem(sim)
   check('bin/trek-sim is an executable, arm64-only Mach-O', problem === null, problem ?? '')
   if (notarized) {

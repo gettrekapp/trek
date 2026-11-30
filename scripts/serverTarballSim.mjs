@@ -6,7 +6,7 @@
 // The release workflow builds, signs (Developer ID, hardened runtime, build/entitlements.trek-sim.plist) and
 // notarizes trek-sim once; package-server copies those exact bytes and never re-signs them.
 import { spawnSync } from 'node:child_process'
-import { accessSync, constants, statSync } from 'node:fs'
+import { accessSync, chmodSync, constants, copyFileSync, statSync } from 'node:fs'
 
 /** The target a tarball carries trek-sim for: the platform and arch it is packaged on (and for). */
 export const simTarget = (platform, arch) => platform === 'darwin' && arch === 'arm64'
@@ -48,14 +48,17 @@ export function simBinaryProblem(path, { archs = machoArchs } = {}) {
 }
 
 /**
- * Why a signed trek-sim's signature won't do, or null: `codesign --verify --strict` passes and it carries the hardened
- * runtime (notarization needs it). `codesign` runs the tool (tests pass their own).
+ * Why trek-sim's signature won't do for a release (package-server --sign), or null: `codesign --verify --strict`
+ * passes, it is signed with a Developer ID Application certificate (ad-hoc won't do) and carries the hardened runtime
+ * (notarization needs both). It only reads signatures: no identity, no keychain. `codesign` runs the tool (tests pass
+ * their own).
  */
 export function simSignatureProblem(path, { codesign = runCodesign } = {}) {
   const verify = codesign(['--verify', '--strict', '--verbose=2', path])
   if (verify.status !== 0) return `${path} fails codesign --verify --strict:\n${verify.stderr.trim()}`
   const details = codesign(['-dv', '--verbose=4', path])
   if (details.status !== 0) return `codesign -dv ${path} failed:\n${details.stderr.trim()}`
+  if (!/^Authority=Developer ID Application/m.test(details.stderr)) return `${path} is not signed with a Developer ID Application certificate (ad-hoc or another kind won't do for a release)`
   if (!/flags=0x\w*\(.*runtime.*\)/.test(details.stderr)) return `${path} is not signed with the hardened runtime (codesign -dv shows no runtime flag)`
   return null
 }
@@ -63,6 +66,16 @@ export function simSignatureProblem(path, { codesign = runCodesign } = {}) {
 const runCodesign = (args) => {
   const r = spawnSync('codesign', args, { encoding: 'utf8' })
   return { status: r.status, stderr: r.stderr ?? '' }
+}
+
+/**
+ * Copies trek-sim into the tarball's folder byte for byte (its signature and notarization cover those bytes; nothing
+ * re-signs it), as a regular file with mode 0755 even when `from` is a symlink (cpSync would copy the link itself,
+ * dangling once tarred).
+ */
+export function copySim(from, to) {
+  copyFileSync(from, to)
+  chmodSync(to, 0o755)
 }
 
 /** The warning package-server prints once for a darwin-arm64 tarball built without `--sim`. */

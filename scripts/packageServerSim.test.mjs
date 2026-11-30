@@ -4,11 +4,11 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
+import { chmodSync, copyFileSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { NO_SIM_WARNING, machoArchs, simBinaryProblem, simRefusal, simSignatureProblem, simTarget } from './serverTarballSim.mjs'
+import { NO_SIM_WARNING, copySim, machoArchs, simBinaryProblem, simRefusal, simSignatureProblem, simTarget } from './serverTarballSim.mjs'
 import { darwinArm64Only, posixOnly, removeDir } from './testPlatform.mjs'
 
 const root = fileURLToPath(new URL('..', import.meta.url))
@@ -53,14 +53,32 @@ test('simBinaryProblem: only an arm64-only Mach-O will do', () => {
   assert.match(simBinaryProblem(path, { archs: () => ['arm64e'] }), /is arm64e, not arm64 only/)
 })
 
-test('simSignatureProblem: needs codesign --verify --strict and the hardened runtime', () => {
-  const codesign = (verify, flags) => (args) =>
-    args[0] === '--verify' ? { status: verify ? 0 : 1, stderr: verify ? 'valid on disk' : 'code object is not signed at all' } : { status: 0, stderr: `CodeDirectory v=20500 size=1 flags=${flags} hashes=1+7` }
+test('simSignatureProblem: a release needs codesign --verify --strict, Developer ID and the hardened runtime', () => {
+  const DEV_ID = 'Authority=Developer ID Application: Example (TEAM123456)\nAuthority=Developer ID Certification Authority\n'
+  const codesign = (verify, flags, authority = DEV_ID) => (args) =>
+    args[0] === '--verify'
+      ? { status: verify ? 0 : 1, stderr: verify ? 'valid on disk' : 'code object is not signed at all' }
+      : { status: 0, stderr: `CodeDirectory v=20500 size=1 flags=${flags} hashes=1+7\n${authority}` }
   assert.equal(simSignatureProblem('/x/trek-sim', { codesign: codesign(true, '0x10000(runtime)') }), null)
-  assert.equal(simSignatureProblem('/x/trek-sim', { codesign: codesign(true, '0x10002(adhoc,runtime)') }), null)
   assert.match(simSignatureProblem('/x/trek-sim', { codesign: codesign(false, '0x10000(runtime)') }), /fails codesign --verify --strict:\ncode object is not signed/)
-  assert.match(simSignatureProblem('/x/trek-sim', { codesign: codesign(true, '0x2(adhoc)') }), /not signed with the hardened runtime/)
+  // Ad-hoc (no Authority lines), even with the hardened runtime, or another kind of certificate: not a release.
+  assert.match(simSignatureProblem('/x/trek-sim', { codesign: codesign(true, '0x10002(adhoc,runtime)', 'Signature=adhoc\n') }), /not signed with a Developer ID Application certificate/)
+  assert.match(simSignatureProblem('/x/trek-sim', { codesign: codesign(true, '0x10000(runtime)', 'Authority=Apple Development: someone (ABC)\n') }), /not signed with a Developer ID Application certificate/)
   assert.match(simSignatureProblem('/x/trek-sim', { codesign: codesign(true, '0x0(none)') }), /not signed with the hardened runtime/)
+})
+
+test('copySim: a regular, executable file with the same bytes, even from a symlink', { skip: posixOnly('symlinks and execute bits') }, () => {
+  const real = file('real-trek-sim', 0o700, 'trek-sim bytes\n')
+  const link = join(tmp, 'linked-trek-sim')
+  symlinkSync(real, link)
+  // package-server validates what the link points at, and copies that.
+  assert.equal(simBinaryProblem(link, { archs: () => ['arm64'] }), null)
+  const copy = join(tmp, 'copied-trek-sim')
+  copySim(link, copy)
+  assert.equal(lstatSync(copy).isFile(), true)
+  assert.equal(lstatSync(copy).isSymbolicLink(), false)
+  assert.equal(statSync(copy).mode & 0o777, 0o755)
+  assert.equal(readFileSync(copy, 'utf8'), 'trek-sim bytes\n')
 })
 
 test('package-server refuses a --sim it cannot ship, before it packages anything', () => {
@@ -95,7 +113,7 @@ test('real Mach-Os: lipo says what an arm64 build and a universal one are', { sk
   assert.match(simBinaryProblem(file('script.sh', 0o755, '#!/bin/sh\n')), /is not a Mach-O/)
 })
 
-test('real signatures: ad-hoc with the hardened runtime passes, without it fails', { skip: darwinArm64Only('codesign') }, () => {
+test('real signatures: ad-hoc never passes the release check, with or without the hardened runtime', { skip: darwinArm64Only('codesign') }, () => {
   const src = join(tmp, 'sig.c')
   writeFileSync(src, 'int main(void) { return 0; }\n')
   const plain = join(tmp, 'sig-plain')
@@ -105,6 +123,28 @@ test('real signatures: ad-hoc with the hardened runtime passes, without it fails
   assert.equal(spawnSync('codesign', ['--force', '-s', '-', plain]).status, 0)
   const entitlements = join(root, 'build', 'entitlements.trek-sim.plist')
   assert.equal(spawnSync('codesign', ['--force', '-s', '-', '--options', 'runtime', '--entitlements', entitlements, hardened]).status, 0)
-  assert.match(simSignatureProblem(plain), /not signed with the hardened runtime/)
-  assert.equal(simSignatureProblem(hardened), null)
+  assert.match(simSignatureProblem(plain), /not signed with a Developer ID Application certificate/)
+  assert.match(simSignatureProblem(hardened), /not signed with a Developer ID Application certificate/)
+})
+
+test('package-server --sign checks --sim\'s signature first, and never signs anything when it fails', { skip: darwinArm64Only('codesign') }, () => {
+  const src = join(tmp, 'unsigned.c')
+  writeFileSync(src, 'int main(void) { return 0; }\n')
+  const sim = join(tmp, 'unsigned-trek-sim') // the linker's ad-hoc signature only
+  assert.equal(spawnSync('cc', ['-arch', 'arm64', '-o', sim, src]).status, 0)
+  // A codesign on PATH that logs each call and refuses to sign: a call with --sign would show in the log (and fail).
+  const shim = join(tmp, 'shim')
+  mkdirSync(shim)
+  const log = join(tmp, 'codesign.log')
+  writeFileSync(log, '')
+  writeFileSync(join(shim, 'codesign'), `#!/bin/sh\necho "$*" >> '${log}'\nfor a in "$@"; do [ "$a" = --sign ] && exit 99; done\nexec /usr/bin/codesign "$@"\n`, { mode: 0o755 })
+  const r = spawnSync(process.execPath, [join(root, 'scripts', 'package-server.mjs'), '--out', join(tmp, 'out-sign'), '--sign', 'Trek Test Not An Identity', '--sim', sim], {
+    encoding: 'utf8',
+    // No keychain to reach even if something did try: CSC_KEYCHAIN names one that doesn't exist.
+    env: { ...process.env, PATH: `${shim}:${process.env.PATH}`, CSC_KEYCHAIN: join(tmp, 'no-such.keychain') }
+  })
+  assert.equal(r.status, 1, r.stderr)
+  assert.match(r.stderr, /^package-server: --sim: .* is not signed with a Developer ID Application certificate/)
+  const calls = readFileSync(log, 'utf8').trim().split('\n')
+  assert.ok(calls.length >= 1 && calls.every((c) => !/(^| )--sign( |$)/.test(c) && !/--keychain/.test(c)), calls.join('\n'))
 })
