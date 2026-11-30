@@ -4,11 +4,18 @@
 // renderer acks, so a renderer that falls behind loses delta frames, not memory. Mirrors v2relay.ts (owner
 // tracking, refusals, the per-window cap); this core is free of Electron so it can be tested with a fake socket
 // (v2streamIpc.ts wires it to ipcMain). Never log a token here.
+//
+// Main validates only the `/<id>/<name>` shape of a path: which plugin may open which stream is enforced by the
+// renderer's plugin host (openStream builds the path from the calling plugin's own id), the same trust level as
+// v2Socket, where the renderer already speaks the whole protocol with the window's token.
+//
+// When main drops deltas, the picture freezes until the next keyframe (the sim encoder sends one every 2 s); main
+// does not ask the server for one.
 import { randomUUID } from 'node:crypto'
 import { withToken } from './appServersRules.ts'
 import { isLocalEntryId } from '../shared/appServerRules.ts'
 import { streamQuery, streamUrl } from '../shared/plugins/streamPath.ts'
-import { createBudget } from './streamRelayRules.ts'
+import { STREAM_HIGH_WATER, createBudget } from './streamRelayRules.ts'
 import { RelayTable, goneRefusal, relayRefusal, type RelayEntry } from './v2relayRules.ts'
 import type { StreamRelayEvent, V2StreamOpenRequest, V2StreamOpenResult } from '../shared/types.ts'
 
@@ -18,7 +25,7 @@ const STREAM_PATH_RE = /^\/[a-z][a-z0-9-]{0,31}\/[A-Za-z0-9_-]{1,64}$/
 /** The server's maxPayload for stream sockets (server/src/server.ts MAX_STREAM_FRAME_BYTES): a larger text would only get the socket closed. */
 export const MAX_STREAM_TEXT_BYTES = 64 * 1024
 
-/** A renderer that has not acked for this long while its stream's frames are being refused is not reading. */
+/** A renderer that has not acked for this long while frames are refused with its budget over the high-water mark is not reading. */
 export const STALL_MS = 30_000
 export const STALL_CODE = 4101
 
@@ -57,8 +64,10 @@ interface Stream<Owner> extends RelayEntry<Owner> {
   ws: StreamSocket
   token: string
   budget: ReturnType<typeof createBudget>
-  /** When binary frames began being refused with no ack since, or null. */
+  /** When binary frames began being refused with the budget over the high-water mark and no ack since, or null. */
   refusingSince: number | null
+  /** A non-ArrayBuffer binary message was already warned about */
+  warned: boolean
 }
 
 export function createStreamRelay<Owner extends object>(deps: StreamRelayDeps<Owner>) {
@@ -93,6 +102,11 @@ export function createStreamRelay<Owner extends object>(deps: StreamRelayDeps<Ow
     if (s.budget.admit(chunk)) {
       s.refusingSince = null
       emit(s, { type: 'binary', data: chunk })
+      return
+    }
+    // Under the mark, a refusal is only a delta waiting for its keyframe: the renderer has kept up.
+    if (s.budget.unacked() < STREAM_HIGH_WATER) {
+      s.refusingSince = null
       return
     }
     const t = now()
@@ -136,7 +150,7 @@ export function createStreamRelay<Owner extends object>(deps: StreamRelayDeps<Ow
     } catch (err) {
       return refuse(`Could not open a socket: ${err instanceof Error ? err.message : String(err)}`)
     }
-    const s: Stream<Owner> = { id: newId(), serverEntryId, owner, ws, token, budget: createBudget(), refusingSince: null }
+    const s: Stream<Owner> = { id: newId(), serverEntryId, owner, ws, token, budget: createBudget(), refusingSince: null, warned: false }
     streams.add(s)
     let opened = false
     ws.addEventListener('open', () => {
@@ -146,6 +160,10 @@ export function createStreamRelay<Owner extends object>(deps: StreamRelayDeps<Ow
     ws.addEventListener('message', (e) => {
       if (typeof e.data === 'string') emit(s, { type: 'text', data: e.data })
       else if (e.data instanceof ArrayBuffer) onBinary(s, e.data)
+      else if (!s.warned) {
+        s.warned = true
+        console.warn(`v2stream: dropping a binary message that is not an ArrayBuffer (stream ${s.id})`)
+      }
     })
     ws.addEventListener('error', () => {
       // Node's WebSocket fires error with no close on a refused connect: report the close ourselves.

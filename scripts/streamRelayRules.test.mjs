@@ -67,3 +67,21 @@ test('streamUrl: IPv6, userinfo, port, http mapping, bad inputs', () => {
   assert.throws(() => streamUrl('file:///x', '/a/b', ''), /host|scheme/)
   assert.throws(() => streamUrl('ws://', '/a/b', ''), /./)
 })
+
+test('unacked() reports bytes sent minus acked; acks never exceed what was sent', () => {
+  const b = createBudget(10, 40)
+  const delta = new Uint8Array(10)
+  assert.equal(b.unacked(), 0)
+  b.ack(1000) // a pre-ack banks nothing
+  assert.equal(b.unacked(), 0)
+  assert.equal(b.admit(delta), true)
+  assert.equal(b.unacked(), 10) // the pre-ack did not cover it
+  assert.equal(b.admit(delta), false) // at the mark
+  b.ack(4)
+  assert.equal(b.unacked(), 6)
+  b.ack(1000)
+  assert.equal(b.unacked(), 0)
+  const key = new Uint8Array(10); key[3] = 1
+  assert.equal(b.admit(key), true)
+  assert.equal(b.unacked(), 10) // the surplus ack was not kept either
+})

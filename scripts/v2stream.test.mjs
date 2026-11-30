@@ -273,8 +273,8 @@ test('a renderer that stops acking while frames are refused for 30 s gets its st
   const { socketId } = await relay.open(owner, req())
   const ws = FakeSocket.all[0]
   ws.emitOpen()
-  const delta = new Uint8Array(STREAM_HIGH_WATER)
-  ws.emitMessage(delta.slice().buffer) // fills the budget
+  const delta = new Uint8Array(STREAM_HIGH_WATER + 1024)
+  ws.emitMessage(delta.slice().buffer) // fills the budget past the mark
   ws.emitMessage(delta.slice().buffer) // refused at t=0
   t = 29_000
   ws.emitMessage(delta.slice().buffer)
@@ -300,4 +300,71 @@ test('a renderer text over the stream frame limit is dropped', async () => {
   relay.send(owner, socketId, 'x'.repeat(64 * 1024 + 1))
   relay.send(owner, socketId, 'x'.repeat(64 * 1024))
   assert.equal(ws.sent.length, 1)
+})
+
+test('a renderer that has acked everything is not closed while deltas wait over 30 s for a keyframe', async () => {
+  FakeSocket.all = []
+  const events = []
+  let t = 0
+  const relay = createStreamRelay({
+    WebSocket: FakeSocket,
+    entries: { get: () => ({ url: 'ws://h:1' }), removing: () => false, token: async () => 'T' },
+    send: (owner, event) => events.push(event),
+    alive: () => true,
+    watch: () => {},
+    now: () => t
+  })
+  const owner = {}
+  const { socketId } = await relay.open(owner, req())
+  const ws = FakeSocket.all[0]
+  ws.emitOpen()
+  const delta = new Uint8Array(64 * 1024)
+  for (let i = 0; i <= STREAM_HIGH_WATER / delta.length; i++) ws.emitMessage(delta.slice().buffer) // over the mark
+  ws.emitMessage(delta.slice().buffer) // refused: now waiting for a keyframe, clock running
+  relay.ack(owner, socketId, STREAM_HIGH_WATER * 2) // caught up (acks only what was sent)
+  for (t = 0; t <= 60_000; t += 1_000) ws.emitMessage(delta.slice().buffer) // deltas only, all refused
+  assert.equal(ws.closed, null)
+  assert.deepEqual(events.filter((e) => e.type === 'close'), [])
+  ws.emitMessage(key(16).buffer)
+  assert.equal(events.at(-1).type, 'binary')
+})
+
+test('an error event after open does not close the stream early', async () => {
+  const { relay, events } = setup()
+  const owner = {}
+  const { socketId } = await relay.open(owner, req())
+  const ws = FakeSocket.all[0]
+  ws.emitOpen()
+  ws.emitError()
+  assert.equal(ws.closed, null)
+  assert.deepEqual(events.map((e) => e.type), ['open'])
+  ws.emitMessage('still here')
+  ws.emitClose(1011, 'boom')
+  assert.deepEqual(events.slice(1), [
+    { owner, socketId, type: 'text', data: 'still here' },
+    { owner, socketId, type: 'close', code: 1011, reason: 'boom' }
+  ])
+})
+
+test('closeForServer then send delivers no hello', async () => {
+  const { relay } = setup()
+  const owner = {}
+  const { socketId } = await relay.open(owner, req())
+  const ws = FakeSocket.all[0]
+  ws.emitOpen()
+  relay.closeForServer('s1', 'server removed')
+  relay.send(owner, socketId, '{"type":"hello","token":""}')
+  assert.deepEqual(ws.sent, [])
+})
+
+test('a non-ArrayBuffer binary message is dropped with one warning per stream', async (t) => {
+  const warn = t.mock.method(console, 'warn', () => {})
+  const { relay, events } = setup()
+  await relay.open({}, req())
+  const ws = FakeSocket.all[0]
+  ws.emitOpen()
+  ws.emitMessage(new Uint8Array([0, 0, 0, 1])) // a view, not an ArrayBuffer
+  ws.emitMessage({ size: 4 })
+  assert.equal(warn.mock.callCount(), 1)
+  assert.deepEqual(events.map((e) => e.type), ['open'])
 })

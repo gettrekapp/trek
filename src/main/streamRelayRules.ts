@@ -12,9 +12,16 @@ export function isKeyChunk(chunk: Uint8Array): boolean {
 
 /** Bytes forwarded to the renderer but not yet acked. Over the mark, deltas wait for the next keyframe. */
 export function createBudget(highWater = STREAM_HIGH_WATER, hardCap = 4 * highWater) {
+  // Cumulative: an ack never takes back more than was sent, so the renderer cannot bank credit ahead.
+  let sent = 0
+  let acked = 0
   let unacked = 0
   let waitingForKey = false
   return {
+    /** Bytes forwarded and not yet acked */
+    unacked(): number {
+      return unacked
+    },
     admit(chunk: Uint8Array): boolean {
       if (unacked >= hardCap) {
         waitingForKey = true
@@ -27,12 +34,14 @@ export function createBudget(highWater = STREAM_HIGH_WATER, hardCap = 4 * highWa
         return false
       }
       waitingForKey = false
-      unacked += chunk.length
+      sent += chunk.length
+      unacked = sent - acked
       return true
     },
     ack(bytes: number): void {
       if (!Number.isFinite(bytes) || bytes <= 0) return
-      unacked = Math.max(0, unacked - bytes)
+      acked = Math.min(sent, acked + bytes)
+      unacked = sent - acked
     }
   }
 }
