@@ -32,7 +32,7 @@ export interface HelperOptions {
 
 const helperError = (code: string, message: string): HelperError => Object.assign(new Error(message), { code })
 // boot: trek-sim caps a cold boot at 170 s.
-const SLOW_OPS: Record<string, number> = { boot: 180_000, shutdown: 60_000, streamStart: 15_000 }
+const SLOW_OPS: Record<string, number> = { boot: 180_000, shutdown: 60_000, streamStart: 15_000, input: 45_000 }
 
 export function createHelper(options: HelperOptions) {
   const backoff = options.backoffMs ?? [1000, 2000, 5000, 10_000, 30_000]

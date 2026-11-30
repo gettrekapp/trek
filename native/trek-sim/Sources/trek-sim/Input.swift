@@ -67,6 +67,12 @@ func parseInputEvent(_ raw: Any?) throws -> InputEvent {
 /// Called, in order, with each new settled geometry of a device's active display.
 typealias GeometryListener = @Sendable (_ udid: String, _ geometry: SimulatorDisplayGeometry) async -> Void
 
+/// How long one input op may run before it fails with "input timed out". The first HID connect after a boot can
+/// take ~40 s, as can typing 4096 characters; the server's timeout for `input` is a little longer.
+let inputDeadline: TimeInterval = 40
+
+private struct InputTimedOut: Error {}
+
 /// Per device: a warm HID connection, a follower of the display configuration (the rotation-aware point size), the
 /// finger state, and a FIFO so one device's ops never interleave while different devices' ops run in parallel.
 actor InputHub {
@@ -77,6 +83,8 @@ actor InputHub {
     var follower: Task<Void, Never>?
     var geometry: SimulatorDisplayGeometry?
     var fingerDown = false
+    /// Where the finger went down or last moved, in points, so an up can be sent there when the size can't be read.
+    var lastTouch: CGPoint?
     /// The last op queued for this device; the next one waits for it.
     var tail: Task<Void, Never>?
   }
@@ -89,8 +97,8 @@ actor InputHub {
   func setGeometryListener(_ l: @escaping GeometryListener) { listener = l }
 
   /// Gets a device ready for input when a stream starts: connects HID in the background (the first connect can
-  /// take tens of seconds), turns the hardware keyboard on (so key presses reach the focused field instead of the
-  /// software keyboard), and follows the display geometry. Returns the geometry already known, if any.
+  /// take tens of seconds), turns the hardware keyboard on, and follows the display geometry. Returns the geometry
+  /// already known, if any.
   func prepare(sim: Simulator) -> SimulatorDisplayGeometry? {
     let udid = sim.udid
     var d = devices[udid] ?? Device()
@@ -101,8 +109,14 @@ actor InputHub {
     devices[udid] = d
     if first {
       let logger = logger
+      // Memoized by idb, so an input op that connects meanwhile shares this connect.
       Task {
         do { _ = try await sim.hid.connect() } catch { logger.log("\(udid) HID warm-up: \(error)") }
+      }
+      // Hardware keyboard on: a persistent per-device setting (it outlives Trek and hides the software keyboard),
+      // so key presses and typed text go to the focused field. Queued like an input op, so text sent right after
+      // streamStart can't race it.
+      _ = enqueue(udid: udid) {
         do { try await sim.preferences.apply(.hardwareKeyboard(true)) } catch { logError("\(udid) hardware keyboard: \(error)") }
       }
     }
@@ -121,14 +135,17 @@ actor InputHub {
     devices[udid]?.geometry = nil
   }
 
-  /// The device left `booted`: idb has dropped its HID connection, and any finger is gone with it.
+  /// The device left `booted`: idb has dropped its HID connection, and any finger is gone with it. The FIFO starts
+  /// afresh, so an op still hung on the old boot can't hold up the next boot's ops.
   func deviceLeftBooted(udid: String) {
     guard var d = devices[udid] else { return }
     d.follower?.cancel()
     d.follower = nil
     d.geometry = nil
     d.fingerDown = false
+    d.lastTouch = nil
     d.prepared = false
+    d.tail = nil
     devices[udid] = d
   }
 
@@ -152,16 +169,28 @@ actor InputHub {
     return listener
   }
 
-  /// Queues `event` behind the device's earlier ops and waits for it.
-  func handle(sim: Simulator, event: InputEvent) async throws {
-    let udid = sim.udid
+  /// Runs `work` after the device's earlier ops, within `inputDeadline`. Ops for one device run strictly in the
+  /// order they reach the actor. Requests each run in their own Task (main.swift), so two sent at once could reach
+  /// it in either order: the FIFO relies on the server keeping one input request in flight per device.
+  private func enqueue(udid: String, _ work: @escaping @Sendable () async throws -> Void) -> Task<Void, any Error> {
     let previous = devices[udid]?.tail
     let op = Task {
       await previous?.value
-      try await self.perform(sim: sim, event: event)
+      do {
+        // withDeadline doesn't wait for work that ignores cancellation, so a hung op can't wedge the FIFO.
+        try await withDeadline(seconds: inputDeadline, timeoutError: InputTimedOut(), work)
+      } catch is InputTimedOut {
+        throw TrekSimError.failed("input timed out")
+      }
     }
     devices[udid, default: Device()].tail = Task { _ = try? await op.value }
-    do { try await op.value } catch let e as TrekSimError { throw e } catch {
+    return op
+  }
+
+  /// Queues `event` behind the device's earlier ops and waits for it.
+  func handle(sim: Simulator, event: InputEvent) async throws {
+    let op = enqueue(udid: sim.udid) { try await self.perform(sim: sim, event: event) }
+    do { try await op.value } catch let e as TrekSimError { throw e } catch let e as SimulatorStateError { throw e } catch {
       throw TrekSimError.failed((error as? any LocalizedError)?.errorDescription ?? String(describing: error))
     }
   }
@@ -175,24 +204,36 @@ actor InputHub {
       // A move without a finger down (its down failed, or the device rebooted mid-drag) is dropped rather than
       // starting a touch halfway through a drag; an up without one has nothing to lift.
       if phase != .down, !finger { return }
-      let size = try await pointSize(sim)
-      let px = x * size.width, py = y * size.height
       if phase == .up {
         devices[udid]?.fingerDown = false
-        try await send(sim, .touch(direction: .up, x: px, y: py))
-      } else {
-        // A move is another down at the new point; a down while one is down moves it.
-        do {
-          try await send(sim, .touch(direction: .down, x: px, y: py))
-          devices[udid, default: Device()].fingerDown = true
-        } catch {
-          // idb lifts a failed operation's contacts.
-          devices[udid]?.fingerDown = false
-          throw error
+        let last = devices[udid]?.lastTouch
+        let point: CGPoint
+        if let size = try? await pointSize(sim) {
+          point = CGPoint(x: x * size.width, y: y * size.height)
+        } else if let last {
+          point = last
+        } else {
+          throw TrekSimError.failed("\(udid) has no screen size")
         }
+        try await send(sim, .touch(direction: .up, x: point.x, y: point.y), retry: false)
+        return
       }
+      let size = try await pointSize(sim)
+      let point = CGPoint(x: x * size.width, y: y * size.height)
+      // A move is another down at the new point; a down while one is down moves it. Only a fresh down is safe to
+      // resend: idb lifts a failed operation's contacts, so a resent move would start a new touch (a stray tap).
+      do {
+        try await send(sim, .touch(direction: .down, x: point.x, y: point.y), retry: !finger)
+      } catch {
+        devices[udid]?.fingerDown = false
+        throw error
+      }
+      // The device may have left booted (and its finger been forgotten) while the down was sent.
+      guard sim.state == .booted else { return }
+      devices[udid, default: Device()].fingerDown = true
+      devices[udid]?.lastTouch = point
     case let .key(down, usage):
-      try await send(sim, .keyboard(direction: down ? .down : .up, keyCode: usage))
+      try await send(sim, .keyboard(direction: down ? .down : .up, keyCode: usage), retry: true)
     case let .text(text):
       let typing: SimulatorHIDEvent
       do { typing = try await sim.keyboard.typingEvent(for: text, layout: nil) } catch let SimulatorHIDError
@@ -200,14 +241,16 @@ actor InputHub {
       {
         throw TrekSimError.badState("can't type character \(offset + 1) on the \(layout) keyboard layout")
       }
-      try await send(sim, typing)
+      // Never resent: a failure partway through would type the start twice.
+      try await send(sim, typing, retry: false)
     case let .button(b):
+      // Never resent: a home press repeated opens the app switcher.
       switch b {
-      case .home: try await send(sim, .shortButtonPress(.homeButton))
-      case .side: try await send(sim, .shortButtonPress(.sideButton))
-      case .siri: try await send(sim, .shortButtonPress(.siri))
-      case .volumeUp: try await send(sim, .shortButtonPress(.volumeUp))
-      case .volumeDown: try await send(sim, .shortButtonPress(.volumeDown))
+      case .home: try await send(sim, .shortButtonPress(.homeButton), retry: false)
+      case .side: try await send(sim, .shortButtonPress(.sideButton), retry: false)
+      case .siri: try await send(sim, .shortButtonPress(.siri), retry: false)
+      case .volumeUp: try await send(sim, .shortButtonPress(.volumeUp), retry: false)
+      case .volumeDown: try await send(sim, .shortButtonPress(.volumeDown), retry: false)
       case .lock: try await sim.hardware.lock()
       case .shake: try await sim.hardware.shake()
       }
@@ -223,7 +266,7 @@ actor InputHub {
     if devices[udid]?.follower == nil { devices[udid, default: Device()].follower = follow(sim) }
     if let g = devices[udid]?.geometry { return g.pointSize }
     if let g = try? await sim.displays.configuration().activeGeometry() {
-      if devices[udid]?.geometry == nil { devices[udid]?.geometry = g }
+      if sim.state == .booted, devices[udid]?.follower != nil, devices[udid]?.geometry == nil { devices[udid]?.geometry = g }
       return g.pointSize
     }
     guard let screen = sim.screenInfo, screen.scale > 0 else { throw TrekSimError.failed("\(udid) has no screen info") }
@@ -232,17 +275,33 @@ actor InputHub {
 
   /// Sends one event on the shared HID connection without waiting for the guest to drain it (a per-event drain
   /// sleeps 80 ms). idb drops the connection on device state changes, so it's fetched per op (memoized, cheap when
-  /// warm); a failed send is retried once on a fresh connection.
-  private func send(_ sim: Simulator, _ event: SimulatorHIDEvent) async throws {
+  /// warm); a failed connect isn't retried. A send that fails because the connection broke drops the connection,
+  /// and is resent once on a fresh one when `retry` says resending can't repeat what already reached the guest.
+  private func send(_ sim: Simulator, _ event: SimulatorHIDEvent, retry: Bool) async throws {
+    let hid = try await sim.hid.connect()
     do {
-      try await sim.hid.connect().send(event: event, logger: logger, drain: .onClose)
-    } catch is CancellationError {
-      throw CancellationError()
-    } catch {
-      logger.log("\(sim.udid) HID send failed, reconnecting: \(error)")
+      try await hid.send(event: event, logger: logger, drain: .onClose)
+    } catch where isConnectionError(error) {
+      logger.log("\(sim.udid) HID connection broke\(retry ? ", resending" : ""): \(error)")
       await sim.hid.disconnect()
+      guard retry else { throw error }
       try await sim.hid.connect().send(event: event, logger: logger, drain: .onClose)
     }
+  }
+}
+
+/// Whether a HID send failed because its connection to the guest broke (worth a fresh connection), rather than
+/// for the event itself or the display (e.g. `SimulatorDisplayError.changed`).
+func isConnectionError(_ error: any Error) -> Bool {
+  guard let e = error as? SimulatorHIDError else { return false }
+  switch e {
+  case .clientDisposed, .dtuhidGestureInterrupted, .dtuhidConnectionInvalidated, .dtuhidUnresponsive,
+    .dtuhidConnectionFailed, .dtuhidServiceUnavailable, .purpleWorkspacePortUnavailable, .machSendFailed:
+    return true
+  case let .cleanupFailed(cause, _):
+    return isConnectionError(cause)
+  default:
+    return false
   }
 }
 

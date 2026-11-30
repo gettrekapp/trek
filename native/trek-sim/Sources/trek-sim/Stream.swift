@@ -120,7 +120,8 @@ actor StreamHub {
       size = encodedSize(known, scale: scale)
       running[streamId]?.size = size
     }
-    return size
+    // A rotation while preparing may already have moved the size on (and sent streamResized).
+    return running[streamId]?.size ?? size
   }
 
   /// A device's display geometry changed: report each of its streams whose encoded size changed with it.
