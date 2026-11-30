@@ -1,13 +1,15 @@
 // The plugins' worktree slots in a project window (plugins E3): the Run menu's entries and their
-// panels, the header chips, the sidebar badges, the hover card's rows and the Settings tabs. Each
+// panels, the header chips, the sidebar badges, the hover card's rows, the Settings tabs and the
+// column beside the terminal (S1b-1). Each
 // plugin component in its host and error boundary (PluginScope); the rules are slots.ts's.
-import { useMemo, useSyncExternalStore } from 'react'
+import { useMemo, useState, useSyncExternalStore } from 'react'
 import type { PluginWorktree } from '../../../shared/plugins/client.ts'
 import { PluginScope, usePluginEntries, type PluginEntry } from './PluginHost'
 import { pluginActive } from './presence'
 import { panelEntries, pluginSlotId, subscribeAll, type PluginPanel } from './slots'
+import { clampWidth, pickSideSlot, sideStore, type SideState } from './sideColumn'
 
-type WorktreeSlot = 'worktreePanel' | 'worktreeChip' | 'sidebarBadge' | 'hoverRow' | 'repoSettings'
+type WorktreeSlot = 'worktreePanel' | 'worktreeChip' | 'sidebarBadge' | 'hoverRow' | 'repoSettings' | 'worktreeSide'
 
 /** The active plugins that fill a slot, in built-in order. */
 export function useSlotEntries(name: WorktreeSlot): PluginEntry[] {
@@ -54,14 +56,22 @@ export function PluginWorktreeSlot({
   openPanel?: (panelId: `plugin:${string}`) => void
 }): React.JSX.Element {
   const entries = useSlotEntries(name)
+  // A chip re-renders when its column opens or closes.
+  useSyncExternalStore(sides.subscribe, sides.version)
   return (
     <>
       {entries.map((e) => {
         if (name === 'worktreeChip') {
           const Chip = e.plugin.slots!.worktreeChip!
+          const side = sideOf(e)
           return (
             <PluginScope key={e.key} entry={e}>
-              <Chip worktree={worktree} openPanel={() => openPanel?.(pluginSlotId(e.plugin.manifest.id))} toggleSide={() => {}} sideOpen={false} />
+              <Chip
+                worktree={worktree}
+                openPanel={() => openPanel?.(pluginSlotId(e.plugin.manifest.id))}
+                toggleSide={() => side?.toggle()}
+                sideOpen={side?.read().open ?? false}
+              />
             </PluginScope>
           )
         }
@@ -73,6 +83,72 @@ export function PluginWorktreeSlot({
         )
       })}
     </>
+  )
+}
+
+/** The window's storage for the side columns; an unreachable localStorage reads as the defaults (sideState catches). */
+const sides = sideStore({
+  getItem: (key) => localStorage.getItem(key),
+  setItem: (key, value) => localStorage.setItem(key, value)
+})
+
+/** A plugin's side column state in its project, or undefined for a plugin without one */
+function sideOf(entry: PluginEntry): SideState | undefined {
+  const slot = entry.plugin.slots?.worktreeSide
+  return slot && sides.state(entry.plugin.manifest.id, entry.host.projectId, slot)
+}
+
+/** The plugin whose column shows beside the worktree's terminal: the first active one whose column is open. */
+export function useWorktreeSide(): PluginEntry | undefined {
+  const entries = useSlotEntries('worktreeSide')
+  useSyncExternalStore(sides.subscribe, sides.version)
+  return pickSideSlot(entries, (e) => sideOf(e)?.read().open ?? false)
+}
+
+/** The open side column beside the worktree's terminal (`.detail-body`'s second child), with a drag handle on its left edge. */
+export function PluginWorktreeSide({ worktree }: { worktree: PluginWorktree }): React.JSX.Element | null {
+  const entry = useWorktreeSide()
+  // The width while dragging; the stored one otherwise.
+  const [dragWidth, setDragWidth] = useState<number | null>(null)
+  if (!entry) return null
+  const slot = entry.plugin.slots!.worktreeSide!
+  const state = sideOf(entry)!
+  const width = dragWidth ?? state.read().width
+  const Component = slot.Component
+
+  const startResize = (e: React.MouseEvent<HTMLDivElement>): void => {
+    e.preventDefault()
+    const row = e.currentTarget.parentElement?.parentElement
+    const rowWidth = (): number => row?.getBoundingClientRect().width ?? Infinity
+    const startX = e.clientX
+    const startWidth = width
+    const startRow = rowWidth()
+    let latest = startWidth
+    const onMove = (ev: MouseEvent): void => {
+      latest = clampWidth(startWidth + startX - ev.clientX, slot, startRow)
+      setDragWidth(latest)
+    }
+    const onUp = (): void => {
+      window.removeEventListener('mousemove', onMove)
+      window.removeEventListener('mouseup', onUp)
+      document.body.classList.remove('resizing-col')
+      state.setWidth(clampWidth(latest, slot, rowWidth()))
+      setDragWidth(null)
+    }
+    document.body.classList.add('resizing-col')
+    window.addEventListener('mousemove', onMove)
+    window.addEventListener('mouseup', onUp)
+  }
+
+  return (
+    <aside className="worktree-side" style={{ width }} aria-label={slot.title}>
+      <div className="side-resize" onMouseDown={startResize} title={`Resize ${slot.title}`} />
+      <div className="worktree-side-body">
+        <PluginScope key={entry.key} entry={entry}>
+          <Component worktree={worktree} />
+        </PluginScope>
+      </div>
+    </aside>
   )
 }
 

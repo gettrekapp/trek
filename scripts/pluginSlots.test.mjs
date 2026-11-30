@@ -8,6 +8,7 @@ import assert from 'node:assert/strict'
 import { activeSlotEntries, firstActiveSlot, panelEntries, pluginSlotId, runDot, subscribeAll } from '../src/renderer/src/plugins/slots.ts'
 import { DIM_AFTER_KEY_MS, overlayDimmed } from '../src/renderer/src/plugins/overlayDim.ts'
 import { cachedRepos, pluginReposOf, pluginWorktreeOf } from '../src/renderer/src/plugins/projectView.ts'
+import { pickSideSlot } from '../src/renderer/src/plugins/sideColumn.ts'
 
 const entry = (id, status, slots) => ({ plugin: { manifest: { id }, slots }, status, host: {}, key: id })
 const Comp = () => null
@@ -27,6 +28,16 @@ test('firstActiveSlot: the first active one, or undefined', () => {
   const entries = [entry('a', 'missing', { sessionIndicator: Comp }), entry('b', 'on', { sessionIndicator: Comp }), entry('c', 'on', { sessionIndicator: Comp })]
   assert.equal(firstActiveSlot(entries, 'sessionIndicator')?.plugin.manifest.id, 'b')
   assert.equal(firstActiveSlot([], 'sessionIndicator'), undefined)
+})
+
+test('pickSideSlot: the first active plugin whose worktreeSide is open; inactive ones never show', () => {
+  const side = { title: 'S', defaultWidth: 300, minWidth: 200, maxWidth: 600, Component: Comp }
+  const entries = [entry('off', 'off', { worktreeSide: side }), entry('none', 'on', {}), entry('a', 'on', { worktreeSide: side }), entry('b', 'legacy', { worktreeSide: side })]
+  const open = (ids) => (e) => ids.includes(e.plugin.manifest.id)
+  assert.equal(pickSideSlot(entries, open(['off', 'none', 'a', 'b']))?.plugin.manifest.id, 'a')
+  assert.equal(pickSideSlot(entries, open(['b']))?.plugin.manifest.id, 'b')
+  assert.equal(pickSideSlot(entries, open(['off'])), undefined)
+  assert.equal(pickSideSlot(entries, open([])), undefined)
 })
 
 test('overlayDimmed: while scrolled back, or while typing (held 3 s after a key)', () => {
