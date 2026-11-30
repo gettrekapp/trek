@@ -17,6 +17,9 @@
 //     window still loading, the view once it has loaded (main hands it over at boot, sends nothing);
 //   - Window → Arrange Windows tiles the windows over the display's work area, and a second run
 //     moves nothing; a window can be as small as 480x320, with no horizontal overflow;
+//   - Window → Pin Window Here pins beta to its snapped spot (window-layouts.json has it), Snap Back
+//     returns it after it has moved, Unpin Window takes a pin away; after a relaunch beta opens at
+//     its pin even though it was moved before quitting;
 //   - a hidden sidebar (its button, and View → Toggle Sidebar's channel) is recorded with its
 //     window and is still hidden after a relaunch and a reload;
 //   - File → Toggle Global Panel's channel (toggle-global-panel) opens and closes the Global panel;
@@ -437,6 +440,44 @@ try {
   // (macOS, Linux); on Windows the frame's borders take some of the 480 (innerWidth is less).
   check('a modal is capped to the window (448 of 480 wide) and sits inside it', modalFits.slice(0, 2), [modalFits[2] - 32, true])
 
+  // ---- Pins and Snap Back ----------------------------------------------------------------------------------
+
+  const windowMenu = (label, title) =>
+    app.evaluate(({ BrowserWindow, Menu }, { label, title }) => {
+      const win = BrowserWindow.getAllWindows().find((w) => w.getTitle() === title)
+      const item = Menu.getApplicationMenu().items.flatMap((i) => i.submenu?.items ?? []).find((i) => i.label === label)
+      item.click(undefined, win, win?.webContents)
+    }, { label, title })
+  const boundsOf = (title) => app.evaluate(({ BrowserWindow }, title) => BrowserWindow.getAllWindows().find((w) => w.getTitle() === title)?.getBounds() ?? null, title)
+  const moveBy = (title, dx, dy) =>
+    app.evaluate(({ BrowserWindow }, { title, dx, dy }) => {
+      const win = BrowserWindow.getAllWindows().find((w) => w.getTitle() === title)
+      const b = win.getBounds()
+      win.setBounds({ ...b, x: b.x + dx, y: b.y + dy })
+    }, { title, dx, dy })
+  const layoutsPath = join(userData, 'window-layouts.json')
+  const pinsOnFile = () => (existsSync(layoutsPath) ? JSON.parse(readFileSync(layoutsPath, 'utf8')).setups.flatMap((s) => s.pins.map((p) => p.target.projectId)).sort() : [])
+
+  check(
+    'the Window menu has Pin Window Here, Unpin Window and Snap Back',
+    await app.evaluate(({ Menu }) => Menu.getApplicationMenu().items.flatMap((i) => i.submenu?.items ?? []).map((i) => i.label).filter((l) => ['Pin Window Here', 'Unpin Window', 'Snap Back'].includes(l))),
+    ['Pin Window Here', 'Unpin Window', 'Snap Back']
+  )
+  await windowMenu('Pin Window Here', 'beta')
+  check('Pin Window Here records beta’s pin', await until(pinsOnFile, [ids.beta]), [ids.beta])
+  await sleep(300) // placeWindow has set the snapped bounds
+  const betaPin = await boundsOf('beta')
+  await moveBy('beta', 37, 23)
+  check('beta moved off its pin', JSON.stringify(await boundsOf('beta')) !== JSON.stringify(betaPin), true)
+  await windowMenu('Snap Back', 'beta')
+  check('Snap Back puts beta back on its pin', await until(() => boundsOf('beta'), betaPin, 5000), betaPin)
+  await windowMenu('Pin Window Here', 'alpha')
+  check('alpha pinned as well', await until(pinsOnFile, [ids.alpha, ids.beta].sort()), [ids.alpha, ids.beta].sort())
+  await windowMenu('Unpin Window', 'alpha')
+  check('Unpin Window takes alpha’s pin away', await until(pinsOnFile, [ids.beta]), [ids.beta])
+  // Moved before the quit: the relaunch must still open beta at its pin.
+  await moveBy('beta', 41, 29)
+
   // ---- The sidebar hides ----------------------------------------------------------------------------------------
 
   const betaPage = await pageFor(ids.beta)
@@ -520,6 +561,7 @@ try {
   check('and keeps its target across a reload', await until(() => mainTarget(rm), missingTarget), missingTarget)
   const bounds = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find((w) => w.getTitle() === 'alpha')?.getBounds() ?? null)
   check(`alpha keeps its size (set ${alphaSize.set.join('x')} in a ${alphaSize.area.join('x')} work area)`, bounds && [bounds.width, bounds.height], alphaSize.set)
+  check('beta comes back at its pin, not where it was at quit', await until(() => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find((w) => w.getTitle() === 'beta')?.getBounds() ?? null), betaPin), betaPin)
   check("and lists its session again (it ran on the server meanwhile)", await until(() => sessionsIn(ra), [sa]), [sa])
   await ra.reload()
   await ra.waitForLoadState('domcontentloaded')

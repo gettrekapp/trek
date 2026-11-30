@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, screen, type WebContents } from 'electron'
+import { app, BaseWindow, BrowserWindow, dialog, ipcMain, screen, type WebContents } from 'electron'
 import { access, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { InitialWindowState, SessionSelect } from '../shared/types'
@@ -27,6 +27,7 @@ import {
 import { restoreEntries, splitRestore } from './importRules'
 import { LOCAL_SERVER_DISABLED } from './localServer'
 import { fileKey, readMigrated } from './migrated'
+import { flushWindowLayouts, pinAt, pinFor, unpin } from './windowLayouts'
 
 // icon.png is extracted from AppIcon.icns (the packaging icon) — nativeImage
 // needs a PNG for the runtime dock icon.
@@ -89,6 +90,28 @@ export function focusWindow(win: BrowserWindow): void {
 }
 
 /**
+ * Puts a window at `bounds`: a minimised window is restored and a maximised one unmaximised first.
+ * A full-screen window leaves full screen first, and since that animates on macOS, it is placed
+ * once it has left.
+ */
+export function placeWindow(win: BrowserWindow, bounds: WindowBounds): void {
+  if (win.isDestroyed()) return
+  if (win.isMinimized()) win.restore()
+  if (win.isFullScreen()) {
+    win.once('leave-full-screen', () => {
+      if (win.isDestroyed()) return
+      // A window maximised before full screen comes back maximised (Windows; zoomed on macOS).
+      if (win.isMaximized()) win.unmaximize()
+      win.setBounds(bounds)
+    })
+    win.setFullScreen(false)
+    return
+  }
+  if (win.isMaximized()) win.unmaximize()
+  win.setBounds(bounds)
+}
+
+/**
  * The focused window, for attention's notifications: its webContents id and the
  * server project it shows (null for an empty window). Null when no window of the
  * app has focus.
@@ -126,7 +149,7 @@ export function showServerSession(serverEntryId: string, projectId: string, sele
       holder!.pendingSelect = select
       return
     case 'open': {
-      const win = createWindow({ initialTarget: target })
+      const win = createWindow({ initialTarget: target, bounds: pinFor(target) ?? undefined })
       windows.get(win.webContents.id)!.pendingSelect = select
     }
   }
@@ -170,15 +193,19 @@ export async function openServerTarget(
       focusWindow(holder!.win)
       return { opened: false }
     case 'new-window':
-      createWindow({ initialTarget: target, bounds: opts.bounds })
+      createWindow({ initialTarget: target, bounds: pinFor(target) ?? opts.bounds })
       await remember()
       return { opened: false }
-    case 'use-sender':
+    case 'use-sender': {
       claimTarget(sender!, target)
+      // An empty window taking a pinned project goes to the project's pin.
+      const pin = pinFor(target)
+      if (pin && state) placeWindow(state.win, pin)
       // A main-side open (an import): the window hears it here, not from an IPC reply.
       if (opts.announce) sender!.send('window:showServer', { serverEntryId: target.serverEntryId, projectId: target.projectId })
       await remember()
       return { opened: true }
+    }
   }
 }
 
@@ -353,6 +380,7 @@ export async function closeAllForQuit(): Promise<boolean> {
     }
   }
   await writeOpenWindows(quit.entries)
+  await flushWindowLayouts()
   return true
 }
 
@@ -421,7 +449,8 @@ export async function restoreWindows(): Promise<number> {
     // A server window comes back even if its entry is gone: it shows "Server removed".
     const win = createWindow({
       initialTarget: target,
-      bounds: bounds && boundsOnScreen(bounds, workAreas) ? bounds : undefined,
+      // A pin on this monitor setup wins over where the window was at quit.
+      bounds: pinFor(target) ?? (bounds && boundsOnScreen(bounds, workAreas) ? bounds : undefined),
       sidebarHidden
     })
     restored++
@@ -458,6 +487,39 @@ export function arrangeWindows(): void {
       if (tile && !win.isDestroyed()) win.setBounds(tile)
     }
   }
+}
+
+// ---- Pins ------------------------------------------------------------------
+
+function stateOf(win: BaseWindow | undefined | null): WindowState | undefined {
+  const w = win ?? BrowserWindow.getFocusedWindow()
+  return w ? [...windows.values()].find((s) => s.win === w) : undefined
+}
+
+/**
+ * Window → Snap Back: every open pinned window goes back to its pin. Unpinned windows stay, and,
+ * as with Arrange Windows, a minimised or full-screen window is left as it is.
+ */
+export function snapBack(): void {
+  for (const state of windows.values()) {
+    if (!state.target || state.win.isDestroyed() || state.win.isMinimized() || state.win.isFullScreen()) continue
+    const pin = pinFor(state.target)
+    if (pin) placeWindow(state.win, pin)
+  }
+}
+
+/** Window → Pin Window Here: pins the window's project to its spot, snapped to the grid, and moves it onto the snapped spot. */
+export function pinWindow(win: BaseWindow | undefined | null): void {
+  const state = stateOf(win)
+  if (!state?.target || state.win.isDestroyed()) return
+  const bounds = state.win.isMaximized() || state.win.isFullScreen() ? state.win.getNormalBounds() : state.win.getBounds()
+  placeWindow(state.win, pinAt(state.target, bounds))
+}
+
+/** Window → Unpin Window: the project opens where it was last again. */
+export function unpinWindow(win: BaseWindow | undefined | null): void {
+  const state = stateOf(win)
+  if (state?.target) unpin(state.target)
 }
 
 // ---- IPC -------------------------------------------------------------------
