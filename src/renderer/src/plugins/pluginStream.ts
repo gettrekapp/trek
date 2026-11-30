@@ -96,7 +96,7 @@ function streamCore() {
       binaries.clear()
       closes.clear()
     },
-    stream(close: () => void): PluginStream {
+    stream(close: () => void, send: (text: string) => void = () => {}): PluginStream {
       return {
         onText: (listener) => (ended === null ? texts.add(listener) : () => {}),
         onBinary: (listener) => (ended === null ? binaries.add(listener) : () => {}),
@@ -117,6 +117,9 @@ function streamCore() {
           return () => {
             off = true
           }
+        },
+        send: (text) => {
+          if (ended === null) send(text)
         },
         close
       }
@@ -265,13 +268,24 @@ export function openPluginStream(opts: OpenPluginStreamOptions): PluginStream {
     (err: unknown) => refused(err instanceof Error ? err.message : String(err))
   )
 
-  return core.stream(() => {
-    if (core.ended()) return
-    off()
-    core.silence()
-    early = null
-    if (socketId !== null) transport.close(socketId)
-  })
+  return core.stream(
+    () => {
+      if (core.ended()) return
+      off()
+      core.silence()
+      early = null
+      if (socketId !== null) transport.close(socketId)
+    },
+    (text) => {
+      // Dropped until the hello is out (both transports drop a send before open) and after the stream ended.
+      if (!opened || socketId === null || core.ended()) return
+      try {
+        transport.send(socketId, text)
+      } catch (err) {
+        console.warn(`[plugin stream] ${path}: a send failed`, err)
+      }
+    }
+  )
 }
 
 /** A tracked stream: closed with a close event reported (`report`), or silently (null) */
@@ -294,9 +308,12 @@ export function createStreamTracker() {
         if (report) core.finish(report)
         else core.silence()
       }
-      const wrapped = core.stream(() => {
-        if (!core.ended()) end(null)
-      })
+      const wrapped = core.stream(
+        () => {
+          if (!core.ended()) end(null)
+        },
+        (text) => stream.send(text)
+      )
       open.set(wrapped, end)
       stream.onText((text) => core.text(text))
       stream.onBinary((data) => core.binary(data))

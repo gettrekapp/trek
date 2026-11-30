@@ -391,3 +391,57 @@ test('closeInactiveStreams ends a turned-off plugin\'s streams with 4101 plugin 
   assert.deepEqual(PLUGIN_OFF_CLOSE, { code: 4101, reason: 'plugin turned off' })
   assert.deepEqual(onGot.close, [])
 })
+
+test('send: dropped before open, forwarded in order after the hello, dropped after close, oversize does not throw', async (t) => {
+  const { transport, calls, emit } = fakeTransport()
+  const stream = open(transport)
+  stream.send('too early')
+  await tick()
+  stream.send('still early')
+  assert.equal(calls.filter((c) => c[0] === 'send').length, 0)
+  emit({ type: 'open' })
+  stream.send('a')
+  stream.send('b')
+  const sends = calls.filter((c) => c[0] === 'send')
+  assert.deepEqual(sends.slice(1), [['send', 's1', 'a'], ['send', 's1', 'b']])
+  assert.equal(JSON.parse(sends[0][2]).type, 'hello')
+  stream.send('x'.repeat(100 * 1024))
+  stream.close()
+  const n = calls.length
+  stream.send('after silent close')
+  assert.equal(calls.length, n)
+  const second = fakeTransport()
+  const s2 = open(second.transport)
+  await tick()
+  second.emit({ type: 'open' })
+  second.emit({ type: 'close', code: 1000, reason: '' })
+  const m = second.calls.length
+  s2.send('after server close')
+  assert.equal(second.calls.length, m)
+  // a throwing transport send is logged, not thrown
+  t.mock.method(console, 'warn', () => {})
+  const third = fakeTransport()
+  const s3 = open(third.transport)
+  await tick()
+  third.emit({ type: 'open' })
+  third.transport.send = () => {
+    throw new Error('big')
+  }
+  assert.doesNotThrow(() => s3.send('y'))
+})
+
+test('send is a no-op on unavailableStream and is forwarded by the tracker', async () => {
+  const u = unavailableStream('gone')
+  assert.doesNotThrow(() => u.send('x'))
+  const { transport, calls, emit } = fakeTransport()
+  const tracker = createStreamTracker()
+  const s = tracker.track(open(transport))
+  await tick()
+  emit({ type: 'open' })
+  s.send('hi')
+  assert.deepEqual(calls.at(-1), ['send', 's1', 'hi'])
+  s.close()
+  const n = calls.length
+  s.send('late')
+  assert.equal(calls.length, n)
+})

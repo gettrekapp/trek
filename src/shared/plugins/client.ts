@@ -121,6 +121,11 @@ export interface PluginStream {
    * Otherwise the server's own close code.
    */
   onClose(listener: (close: PluginStreamClose) => void): () => void
+  /**
+   * Sends a text frame to the plugin's stream (UTF-8, at most 64 KiB; the transport drops a larger one). A no-op
+   * until the stream is open and after it closed.
+   */
+  send(text: string): void
   close(): void
 }
 
