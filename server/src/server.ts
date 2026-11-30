@@ -1065,9 +1065,9 @@ function startHeartbeat(ws: WebSocket, onPong?: () => void): () => void {
   return () => clearInterval(heartbeat)
 }
 
-/** A close a plugin may ask for: code 1000 or 3000-4999 (or none), reason at most 123 bytes of UTF-8 */
+/** A close a plugin may ask for: code 1000, 1001 or 3000-4999 (or none), reason at most 123 bytes of UTF-8 */
 function validStreamClose(code: number | undefined, reason: string | undefined): boolean {
-  if (code !== undefined && code !== 1000 && !(Number.isInteger(code) && code >= 3000 && code <= 4999)) return false
+  if (code !== undefined && code !== 1000 && code !== 1001 && !(Number.isInteger(code) && code >= 3000 && code <= 4999)) return false
   return reason === undefined || (typeof reason === 'string' && Buffer.byteLength(reason) <= 123)
 }
 

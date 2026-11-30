@@ -44,6 +44,9 @@ const testStreamPlugin = {
       boom: () => {
         throw new Error('handler boom')
       },
+      goingaway: (socket) => {
+        setTimeout(() => socket.close(1001, 'server shutting down'), 10)
+      },
       badclose: (socket) => {
         // 1005 is reserved (never sent): ws throws on it
         setTimeout(() => socket.close(1005, 'bad'), 10)
@@ -374,4 +377,14 @@ test('the local token never opens a stream through the phone listener (it does o
   await until(() => direct.messages.length >= 2, 'format and binary on the main listener')
   direct.ws.close()
   await app.request('phoneAccess.set', { enabled: false })
+})
+
+test('a plugin may close its stream with 1001', async (t) => {
+  const { token, open } = await startTestServer(t)
+  const s = open('/tst/goingaway')
+  await s.opened
+  s.ws.send(hello(token))
+  const [code, reason] = await s.closed
+  assert.equal(code, 1001)
+  assert.equal(String(reason), 'server shutting down')
 })

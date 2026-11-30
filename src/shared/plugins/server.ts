@@ -351,7 +351,7 @@ export interface PluginStreamSocket {
   /** A binary message (Uint8Array) or a text one (string). Dropped once the socket is closed. */
   send(data: Uint8Array | string): void
   /**
-   * `code`: 1000 or 3000-4999; `reason`: at most 123 bytes of UTF-8. A bad one is logged and the socket closes with
+   * `code`: 1000, 1001 or 3000-4999; `reason`: at most 123 bytes of UTF-8. A bad one is logged and the socket closes with
    * 1011 instead.
    */
   close(code?: number, reason?: string): void
