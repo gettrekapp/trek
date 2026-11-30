@@ -123,8 +123,8 @@ actor InputHub {
     return d.geometry
   }
 
-  /// Undoes one `prepare`. When no stream needs the device's geometry any more the follower stops (input restarts
-  /// it if it needs one).
+  /// Undoes one `prepare`. When no stream needs the device's geometry any more the follower stops (input then
+  /// reads the size once per touch).
   func release(udid: String) {
     guard var d = devices[udid] else { return }
     d.streams = max(0, d.streams - 1)
@@ -267,16 +267,15 @@ actor InputHub {
     }
   }
 
-  /// The active display's interface size in points (rotation-aware): the followed geometry, else a fresh read,
-  /// else the screen's pixels over its scale (portrait).
+  /// The active display's interface size in points (rotation-aware): the followed geometry, else a one-off read,
+  /// else the screen's pixels over its scale (portrait). A follower runs only while a stream holds the device (so
+  /// none outlives the last stream); a one-off read is never stored, so it can't stop the follower's first value
+  /// from reaching the streams.
   private func pointSize(_ sim: Simulator) async throws -> CGSize {
     let udid = sim.udid
-    if devices[udid]?.follower == nil { devices[udid, default: Device()].follower = follow(sim) }
+    if let d = devices[udid], d.streams > 0, d.follower == nil { devices[udid]?.follower = follow(sim) }
     if let g = devices[udid]?.geometry { return g.pointSize }
-    if let g = try? await sim.displays.configuration().activeGeometry() {
-      if !Task.isCancelled, sim.state == .booted, devices[udid]?.follower != nil, devices[udid]?.geometry == nil { devices[udid]?.geometry = g }
-      return g.pointSize
-    }
+    if let g = try? await sim.displays.configuration().activeGeometry() { return g.pointSize }
     guard let screen = sim.screenInfo, screen.scale > 0 else { throw TrekSimError.failed("\(udid) has no screen info") }
     return CGSize(width: Double(screen.widthPixels) / Double(screen.scale), height: Double(screen.heightPixels) / Double(screen.scale))
   }

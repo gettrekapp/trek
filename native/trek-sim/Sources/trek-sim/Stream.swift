@@ -109,6 +109,7 @@ actor StreamHub {
     watchEnd(streamId: streamId, operation: op)
     // Warm input and follow the display. A geometry already known (another stream of this device) gives the
     // rotated size now; otherwise a rotated device's first geometry soon follows as streamResized.
+    let registered = size
     let known = await inputs.prepare(sim: sim)
     guard running[streamId] != nil else {
       // Stopped while preparing.
@@ -116,7 +117,8 @@ actor StreamHub {
       return size
     }
     running[streamId]?.prepared = true
-    if let known {
+    // Unless a geometryChanged during the await already set a newer size.
+    if let known, let current = running[streamId]?.size, current == registered {
       size = encodedSize(known, scale: scale)
       running[streamId]?.size = size
     }
