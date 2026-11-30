@@ -23,10 +23,15 @@ export function streamQuery(query: Record<string, unknown>): string {
   return params.toString()
 }
 
-/** ws(s)://<entry host>/<path>?<query>: always the absolute path (the server routes /<id>/<name> by absolute path). */
+/**
+ * ws(s)://<entry host>/<path>?<query>: always the absolute path (the server routes /<id>/<name> by absolute path),
+ * so a proxy path prefix on the entry URL is dropped on purpose; userinfo is dropped too.
+ */
 export function streamUrl(entryUrl: string, path: string, query: string): string {
   if (!path.startsWith('/')) throw new Error('stream path must be absolute')
   const base = new URL(entryUrl)
+  if (!['http:', 'https:', 'ws:', 'wss:'].includes(base.protocol)) throw new Error(`bad stream scheme ${base.protocol}`)
+  if (!base.host) throw new Error('stream entry has no host')
   const scheme = base.protocol === 'https:' || base.protocol === 'wss:' ? 'wss:' : 'ws:'
   return `${scheme}//${base.host}${path}${query ? `?${query}` : ''}`
 }

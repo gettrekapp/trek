@@ -29,3 +29,41 @@ test('the budget drops deltas over the high-water mark until a keyframe, and ack
   assert.equal(b.admit(key), true)          // a keyframe resumes
   assert.equal(b.admit(delta), true)
 })
+
+test('the hard cap refuses keyframes too until acks and a key', () => {
+  const b = createBudget(10, 40)
+  const delta = new Uint8Array(10)
+  const key = new Uint8Array(10); key[3] = 1
+  assert.equal(b.admit(key), true)
+  for (let i = 0; i < 3; i++) assert.equal(b.admit(key), true) // keys pass over the high-water mark, up to the cap
+  assert.equal(b.admit(key), false) // 40 unacked
+  assert.equal(b.admit(delta), false)
+  b.ack(10)
+  assert.equal(b.admit(delta), false) // waiting for a key
+  assert.equal(b.admit(key), true)
+})
+
+test('acks ignore NaN, infinity, zero and negatives; partial acks subtract', () => {
+  const b = createBudget(10, 40)
+  const key = new Uint8Array(10); key[3] = 1
+  for (let i = 0; i < 4; i++) b.admit(key)
+  for (const bad of [NaN, -5, 0, Infinity]) b.ack(bad)
+  assert.equal(b.admit(key), false)
+  b.ack(5)
+  assert.equal(b.admit(key), true) // 35 + 10 admitted, over cap now
+  assert.equal(b.admit(key), false)
+})
+
+test('isKeyChunk edge cases', () => {
+  assert.equal(isKeyChunk(new Uint8Array([0, 0, 0, 1])), true)
+  assert.equal(isKeyChunk(new Uint8Array([])), false)
+})
+
+test('streamUrl: IPv6, userinfo, port, http mapping, bad inputs', () => {
+  assert.equal(streamUrl('ws://[::1]:4100', '/sim/stream', ''), 'ws://[::1]:4100/sim/stream')
+  assert.equal(streamUrl('ws://user:pw@h:5/x', '/a/b', ''), 'ws://h:5/a/b')
+  assert.equal(streamUrl('http://h:8080', '/a/b', ''), 'ws://h:8080/a/b')
+  assert.throws(() => streamUrl('ftp://h', '/a/b', ''), /scheme/)
+  assert.throws(() => streamUrl('file:///x', '/a/b', ''), /host|scheme/)
+  assert.throws(() => streamUrl('ws://', '/a/b', ''), /./)
+})

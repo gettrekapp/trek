@@ -14,3 +14,10 @@ test('the query keeps only string values with safe keys, sorted', () => {
   assert.throws(() => streamQuery({ k: 1 }), /query value/)
   assert.throws(() => streamQuery(Object.fromEntries(Array.from({ length: 17 }, (_, i) => [`k${i}`, 'v']))), /too many/)
 })
+
+test('query values round-trip special characters; exactly 16 keys passes', () => {
+  const value = 'a&b=c%d é☃'
+  const q = streamQuery({ k: value })
+  assert.equal(new URLSearchParams(q).get('k'), value)
+  assert.doesNotThrow(() => streamQuery(Object.fromEntries(Array.from({ length: 16 }, (_, i) => [`k${i}`, 'v']))))
+})
