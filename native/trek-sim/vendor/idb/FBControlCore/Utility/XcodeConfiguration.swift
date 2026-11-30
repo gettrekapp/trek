@@ -1,0 +1,77 @@
+/*
+ * Copyright (c) Meta Platforms, Inc. and affiliates.
+ *
+ * This source code is licensed under the MIT license found in the
+ * LICENSE file in the root directory of this source tree.
+ */
+
+import Foundation
+
+public enum XcodeConfiguration {
+
+  // MARK: - Public Properties
+
+  public static let developerDirectory: String = {
+    (try? XcodeDirectory.resolveDeveloperDirectory()) ?? ""
+  }()
+
+  public static let contentsDirectory: String = {
+    (developerDirectory as NSString).deletingLastPathComponent
+  }()
+
+  public static let xcodeVersionNumber: NSDecimalNumber = {
+    let versionString = XcodeConfiguration.readValue(forKey: "CFBundleShortVersionString", fromPlistAtPath: XcodeConfiguration.xcodeInfoPlistPath)
+    return NSDecimalNumber(string: versionString as? String)
+  }()
+
+  public static let xcodeVersion: OperatingSystemVersion = {
+    return OSVersion.operatingSystemVersion(fromName: xcodeVersionNumber.stringValue)
+  }()
+
+  public static let iosSDKVersion: String = {
+    return XcodeConfiguration.readValue(forKey: "Version", fromPlistAtPath: XcodeConfiguration.iPhoneSimulatorPlatformInfoPlistPath) as? String ?? ""
+  }()
+
+  public static let simulatorApp: BundleDescriptor = {
+    let path = simulatorApplicationPath
+    guard let bundle = Bundle(path: path) else {
+      fatalError("Could not load Simulator.app bundle at '\(path)'")
+    }
+    let name =
+      (bundle.infoDictionary?["CFBundleName"] as? String)
+      ?? (bundle.infoDictionary?["CFBundleExecutable"] as? String)
+      ?? ((path as NSString).deletingPathExtension as NSString).lastPathComponent
+    let identifier = bundle.bundleIdentifier ?? "com.apple.iphonesimulator"
+    // The binary is never needed.
+    return BundleDescriptor(name: name, identifier: identifier, path: path, binary: nil)
+  }()
+
+  private static var simulatorApplicationPath: String {
+    // Xcode 27 renamed Simulator.app to DeviceHub.app and moved it from
+    // Contents/Developer/Applications to Contents/Applications. Prefer the new
+    // location, falling back to the legacy Simulator.app for Xcode <= 26.
+    let deviceHubPath = (contentsDirectory as NSString).appendingPathComponent("Applications/DeviceHub.app")
+    if FileManager.default.fileExists(atPath: deviceHubPath) {
+      return deviceHubPath
+    }
+    return (developerDirectory as NSString).appendingPathComponent("Applications/Simulator.app")
+  }
+
+  private static var iPhoneSimulatorPlatformInfoPlistPath: String {
+    (developerDirectory as NSString).appendingPathComponent("Platforms/iPhoneSimulator.platform/Info.plist")
+  }
+
+  private static var xcodeInfoPlistPath: String {
+    ((developerDirectory as NSString).deletingLastPathComponent as NSString).appendingPathComponent("Info.plist")
+  }
+
+  // Must not assert: hosts without a full Xcode resolve an empty developer directory, and these
+  // statics run at process startup.
+  static func readValue(forKey key: String, fromPlistAtPath plistPath: String) -> Any? {
+    guard let infoPlist = NSDictionary(contentsOfFile: plistPath) else {
+      return nil
+    }
+    return infoPlist[key]
+  }
+
+}

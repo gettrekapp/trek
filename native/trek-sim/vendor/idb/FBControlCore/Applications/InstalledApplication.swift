@@ -1,0 +1,120 @@
+/*
+ * Copyright (c) Meta Platforms, Inc. and affiliates.
+ *
+ * This source code is licensed under the MIT license found in the
+ * LICENSE file in the root directory of this source tree.
+ */
+
+import Foundation
+
+private let installTypeStringUnknown = "unknown"
+private let installTypeStringSystem = "system"
+private let installTypeStringMac = "mac"
+private let installTypeStringUser = "user"
+private let installTypeStringUserEnterprise = "user_enterprise"
+private let installTypeStringUserDevelopment = "user_development"
+
+/// How an application came to be installed.
+public enum ApplicationInstallType: Sendable {
+  /// The Application is unknown.
+  case unknown
+  /// The Application is part of the Operating System.
+  case system
+  /// The Application is part of macOS.
+  case mac
+  /// The Application has been installed by the user.
+  case user
+  /// The Application has been installed by the user and signed with a distribution certificate.
+  case userEnterprise
+  /// The Application has been installed by the user and signed with a development certificate.
+  case userDevelopment
+}
+
+/// Keys of the application info dictionary.
+public struct ApplicationInstallInfoKey: RawRepresentable, Sendable {
+  public let rawValue: String
+  public init(rawValue: String) {
+    self.rawValue = rawValue
+  }
+
+  public static let applicationType = ApplicationInstallInfoKey(rawValue: "ApplicationType")
+  public static let bundleIdentifier = ApplicationInstallInfoKey(rawValue: "CFBundleIdentifier")
+  public static let bundleName = ApplicationInstallInfoKey(rawValue: "CFBundleName")
+  public static let path = ApplicationInstallInfoKey(rawValue: "Path")
+  public static let signerIdentity = ApplicationInstallInfoKey(rawValue: "SignerIdentity")
+}
+
+public struct InstalledApplication: Hashable, Sendable, CustomStringConvertible {
+
+  public let bundle: BundleDescriptor
+  public let installType: ApplicationInstallType
+  public let dataContainer: String?
+
+  public var installTypeString: String {
+    InstalledApplication.string(from: installType)
+  }
+
+  public init(bundle: BundleDescriptor, installType: ApplicationInstallType, dataContainer: String?) {
+    self.bundle = bundle
+    self.installType = installType
+    self.dataContainer = dataContainer
+  }
+
+  public init(bundle: BundleDescriptor, installTypeString: String?, signerIdentity: String?, dataContainer: String?) {
+    let installType = InstalledApplication.installType(from: installTypeString, signerIdentity: signerIdentity)
+    self.init(bundle: bundle, installType: installType, dataContainer: dataContainer)
+  }
+
+  /// The data container takes part in equality but not in the hash, so two applications
+  /// that differ only by their container are unequal and share a hash bucket.
+  public func hash(into hasher: inout Hasher) {
+    hasher.combine(bundle)
+    hasher.combine(installType)
+  }
+
+  public static func == (lhs: InstalledApplication, rhs: InstalledApplication) -> Bool {
+    lhs.bundle == rhs.bundle
+      && lhs.installType == rhs.installType
+      && lhs.dataContainer == rhs.dataContainer
+  }
+
+  public var description: String {
+    "Bundle \(bundle.description) | Install Type \(installTypeString) | Container \(dataContainer ?? "nil")"
+  }
+
+  // MARK: - Install Type Mapping
+
+  public static func string(from installType: ApplicationInstallType) -> String {
+    switch installType {
+    case .user: return installTypeStringUser
+    case .userDevelopment: return installTypeStringUserDevelopment
+    case .userEnterprise: return installTypeStringUserEnterprise
+    case .system: return installTypeStringSystem
+    case .mac: return installTypeStringMac
+    case .unknown: return installTypeStringUnknown
+    }
+  }
+
+  public static func installType(from installTypeString: String?, signerIdentity: String?) -> ApplicationInstallType {
+    guard let installTypeString = installTypeString?.lowercased() else {
+      return .unknown
+    }
+    if installTypeString == installTypeStringSystem {
+      return .system
+    }
+    if installTypeString == installTypeStringUser {
+      if let signerIdentity {
+        if signerIdentity.contains("iPhone Distribution") {
+          return .userEnterprise
+        } else if signerIdentity.contains("iPhone Developer") || signerIdentity.contains("Apple Development") {
+          return .userDevelopment
+        }
+      }
+      return .user
+    }
+    if installTypeString == installTypeStringMac {
+      return .mac
+    }
+    return .unknown
+  }
+}
