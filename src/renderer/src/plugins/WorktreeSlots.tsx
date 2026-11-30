@@ -2,7 +2,7 @@
 // panels, the header chips, the sidebar badges, the hover card's rows, the Settings tabs and the
 // column beside the terminal (S1b-1). Each
 // plugin component in its host and error boundary (PluginScope); the rules are slots.ts's.
-import { useMemo, useState, useSyncExternalStore } from 'react'
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { PluginWorktree } from '../../../shared/plugins/client.ts'
 import { PluginScope, usePluginEntries, type PluginEntry } from './PluginHost'
 import { pluginActive } from './presence'
@@ -87,10 +87,22 @@ export function PluginWorktreeSlot({
 }
 
 /** The window's storage for the side columns; an unreachable localStorage reads as the defaults (sideState catches). */
-const sides = sideStore({
-  getItem: (key) => localStorage.getItem(key),
-  setItem: (key, value) => localStorage.setItem(key, value)
-})
+const sides = sideStore(
+  {
+    getItem: (key) => localStorage.getItem(key),
+    setItem: (key, value) => localStorage.setItem(key, value)
+  },
+  // Another window of the app opening, closing or resizing a column.
+  (onKey) => {
+    const onStorage = (e: StorageEvent): void => onKey(e.key)
+    window.addEventListener('storage', onStorage)
+    return () => window.removeEventListener('storage', onStorage)
+  }
+)
+
+/** Arrow keys on the handle move it this far (Shift: KEY_STEP_BIG) */
+const KEY_STEP = 16
+const KEY_STEP_BIG = 64
 
 /** A plugin's side column state in its project, or undefined for a plugin without one */
 function sideOf(entry: PluginEntry): SideState | undefined {
@@ -110,16 +122,23 @@ export function PluginWorktreeSide({ worktree }: { worktree: PluginWorktree }): 
   const entry = useWorktreeSide()
   // The width while dragging; the stored one otherwise.
   const [dragWidth, setDragWidth] = useState<number | null>(null)
+  // A drag's listeners and body class, taken down if the column goes mid-drag.
+  const endDrag = useRef<(() => void) | null>(null)
+  useEffect(() => () => endDrag.current?.(), [])
   if (!entry) return null
   const slot = entry.plugin.slots!.worktreeSide!
   const state = sideOf(entry)!
   const width = dragWidth ?? state.read().width
   const Component = slot.Component
 
+  /** The `.detail-body` row's width (the handle's aside's parent) */
+  const rowWidthOf = (handle: HTMLElement): number => handle.parentElement?.parentElement?.getBoundingClientRect().width ?? Infinity
+
   const startResize = (e: React.MouseEvent<HTMLDivElement>): void => {
     e.preventDefault()
-    const row = e.currentTarget.parentElement?.parentElement
-    const rowWidth = (): number => row?.getBoundingClientRect().width ?? Infinity
+    endDrag.current?.()
+    const handle = e.currentTarget
+    const rowWidth = (): number => rowWidthOf(handle)
     const startX = e.clientX
     const startWidth = width
     const startRow = rowWidth()
@@ -128,21 +147,47 @@ export function PluginWorktreeSide({ worktree }: { worktree: PluginWorktree }): 
       latest = clampWidth(startWidth + startX - ev.clientX, slot, startRow)
       setDragWidth(latest)
     }
-    const onUp = (): void => {
+    const cleanup = (): void => {
       window.removeEventListener('mousemove', onMove)
       window.removeEventListener('mouseup', onUp)
       document.body.classList.remove('resizing-col')
-      state.setWidth(clampWidth(latest, slot, rowWidth()))
+      endDrag.current = null
+    }
+    const onUp = (): void => {
+      cleanup()
+      const final = clampWidth(latest, slot, rowWidth())
+      if (final !== startWidth) state.setWidth(final)
       setDragWidth(null)
     }
+    endDrag.current = cleanup
     document.body.classList.add('resizing-col')
     window.addEventListener('mousemove', onMove)
     window.addEventListener('mouseup', onUp)
   }
 
+  const onKeyDown = (e: React.KeyboardEvent<HTMLDivElement>): void => {
+    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return
+    e.preventDefault()
+    const step = (e.shiftKey ? KEY_STEP_BIG : KEY_STEP) * (e.key === 'ArrowLeft' ? 1 : -1)
+    const next = clampWidth(width + step, slot, rowWidthOf(e.currentTarget))
+    if (next !== width) state.setWidth(next)
+  }
+
   return (
     <aside className="worktree-side" style={{ width }} aria-label={slot.title}>
-      <div className="side-resize" onMouseDown={startResize} title={`Resize ${slot.title}`} />
+      <div
+        className="side-resize"
+        role="separator"
+        aria-orientation="vertical"
+        aria-label={`Resize ${slot.title}`}
+        aria-valuenow={Math.round(width)}
+        aria-valuemin={slot.minWidth}
+        aria-valuemax={slot.maxWidth}
+        tabIndex={0}
+        title={`Resize ${slot.title}`}
+        onMouseDown={startResize}
+        onKeyDown={onKeyDown}
+      />
       <div className="worktree-side-body">
         <PluginScope key={entry.key} entry={entry}>
           <Component worktree={worktree} />

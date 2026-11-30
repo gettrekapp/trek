@@ -1829,8 +1829,9 @@ button:disabled {
   display: flex;
   flex-direction: column;
   min-width: 0;
-  /* The terminal card keeps 320 px and its gutter even before a drag clamps the stored width */
-  max-width: calc(100% - 344px);
+  /* The terminal card keeps 320 px and the gutters (24 + 12 + 24) even before a drag clamps the
+     stored width: sideColumn.ts's TERMINAL_RESERVE */
+  max-width: calc(100% - 380px);
 }
 
 /* Rounded and clipped inside, so the drag handle can sit in the gutter left of the column */
@@ -1853,7 +1854,8 @@ button:disabled {
   z-index: 2;
 }
 
-.side-resize:hover {
+.side-resize:hover,
+.side-resize:focus-visible {
   background: var(--accent);
   opacity: 0.5;
 }

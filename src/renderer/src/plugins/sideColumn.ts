@@ -25,9 +25,16 @@ export interface SideState {
   toggle(): void
 }
 
-/** The terminal card keeps 320 px plus the 24 px gutter; within that, min/max from the slot. */
+/**
+ * The row's width the column never takes: the terminal card's 320 px, its 24 px left gutter, the
+ * 12 px between it and the column (`.has-side`), and the column's 24 px right gutter. styles.css's
+ * `.worktree-side` max-width says the same.
+ */
+export const TERMINAL_RESERVE = 320 + 24 + 12 + 24
+
+/** The terminal card keeps its 320 px and the gutters; within that, min/max from the slot. */
 export function clampWidth(width: number, slot: { minWidth: number; maxWidth: number }, rowWidth: number): number {
-  const upper = Math.max(0, Math.min(slot.maxWidth, rowWidth - 344))
+  const upper = Math.max(0, Math.min(slot.maxWidth, rowWidth - TERMINAL_RESERVE))
   return Math.max(Math.min(slot.minWidth, upper), Math.min(width, upper))
 }
 
@@ -70,9 +77,16 @@ export interface SideStore {
   version(): number
 }
 
-export function sideStore(storage: SideStorage): SideStore {
+/** Calls `onKey` with each storage key another window changed (null: storage cleared); returns the unwatch */
+export type WatchStorage = (onKey: (key: string | null) => void) => () => void
+
+const KEY_PREFIX = 'trek.worktreeSide.'
+
+/** `watch` (the window's `storage` event) is held only while something subscribes. */
+export function sideStore(storage: SideStorage, watch?: WatchStorage): SideStore {
   const listeners = new Set<() => void>()
   let version = 0
+  let unwatch: (() => void) | undefined
   const changed = (): void => {
     version++
     for (const listener of [...listeners]) listener()
@@ -81,7 +95,16 @@ export function sideStore(storage: SideStorage): SideStore {
     state: (pluginId, projectId, slot) => sideState(storage, pluginId, projectId, slot, changed),
     subscribe(listener) {
       listeners.add(listener)
-      return () => listeners.delete(listener)
+      if (listeners.size === 1 && watch) {
+        unwatch = watch((key) => {
+          if (key === null || key.startsWith(KEY_PREFIX)) changed()
+        })
+      }
+      return () => {
+        if (!listeners.delete(listener) || listeners.size > 0) return
+        unwatch?.()
+        unwatch = undefined
+      }
     },
     version: () => version
   }
