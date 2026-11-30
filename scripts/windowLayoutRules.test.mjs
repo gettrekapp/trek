@@ -162,10 +162,24 @@ test('boundsToSpot snaps to the nearest grid lines', () => {
   assert.deepEqual(boundsToSpot({ x: 110, y: 60, width: 610, height: 790 }, shot), { screen: '1', rect: { x: 0, y: 0, w: 3 / 6, h: 4 / 4 } })
 })
 
-test('boundsToSpot gives a window at least one cell, and clamps it to the screen', () => {
-  assert.deepEqual(boundsToSpot({ x: 700, y: 450, width: 10, height: 10 }, shot).rect, { x: 3 / 6, y: 2 / 4, w: 1 / 6, h: 1 / 4 })
-  assert.deepEqual(boundsToSpot({ x: -5000, y: -5000, width: 100, height: 100 }, shot).rect, { x: 0, y: 0, w: 1 / 6, h: 1 / 4 })
-  assert.deepEqual(boundsToSpot({ x: 5000, y: 5000, width: 100, height: 100 }, shot).rect, { x: 5 / 6, y: 3 / 4, w: 1 / 6, h: 1 / 4 })
+test('boundsToSpot gives a window the cells its minimum size needs, and clamps it to the screen', () => {
+  // The 1200x800 area at 6x4: a 480x320 minimum needs 3 columns and 2 rows.
+  assert.deepEqual(boundsToSpot({ x: 700, y: 450, width: 10, height: 10 }, shot).rect, { x: 3 / 6, y: 2 / 4, w: 3 / 6, h: 2 / 4 })
+  assert.deepEqual(boundsToSpot({ x: -5000, y: -5000, width: 100, height: 100 }, shot).rect, { x: 0, y: 0, w: 3 / 6, h: 2 / 4 })
+  assert.deepEqual(boundsToSpot({ x: 5000, y: 5000, width: 100, height: 100 }, shot).rect, { x: 3 / 6, y: 2 / 4, w: 3 / 6, h: 2 / 4 })
+})
+
+test('a clamped spot round-trips unchanged', () => {
+  const spot = boundsToSpot({ x: 5000, y: 5000, width: 100, height: 100 }, shot)
+  assert.deepEqual(boundsToSpot(spotToBounds(spot.rect, area), shot), spot)
+})
+
+test('spots that abut give bounds that abut', () => {
+  const wa = { x: 0, y: 0, width: 2000, height: 1000 }
+  const [a, b, c] = [0, 1 / 3, 2 / 3].map((x) => spotToBounds({ x, y: 0, w: 1 / 3, h: 1 }, wa))
+  assert.equal(a.x + a.width, b.x)
+  assert.equal(b.x + b.width, c.x)
+  assert.equal(c.x + c.width, 2000)
 })
 
 test('a snapped spot goes back to bounds that snap to the same spot', () => {
@@ -219,4 +233,41 @@ test('clearPin unpins, and leaves the file as it is when there was no pin', () =
   const cleared = clearPin(file, [laptop, dellRight], target('p1'), NOW)
   assert.deepEqual(cleared.setups[0].pins, [])
   assert.equal(clearPin(EMPTY_LAYOUTS, [laptop], target('p1'), NOW), EMPTY_LAYOUTS)
+})
+
+test('ensureSetup and pinWindowAt with no displays change nothing', () => {
+  assert.equal(ensureSetup(EMPTY_LAYOUTS, [], NOW).setup, null)
+  const b = { x: 1, y: 2, width: 600, height: 400 }
+  const r = pinWindowAt(EMPTY_LAYOUTS, [], target('p1'), b, 1, NOW)
+  assert.equal(r.file, EMPTY_LAYOUTS)
+  assert.deepEqual(r.bounds, b)
+})
+
+test('EMPTY_LAYOUTS is frozen', () => {
+  assert.ok(Object.isFrozen(EMPTY_LAYOUTS) && Object.isFrozen(EMPTY_LAYOUTS.setups))
+})
+
+test('a new setup borrows layouts onto the matching screens, keeping their label and grid', () => {
+  const base = pinWindowAt(EMPTY_LAYOUTS, [laptop, dellRight], target('p1'), laptop.workArea, 1, NOW).file
+  const desk = base.setups[0]
+  desk.screens = desk.screens.map((s) => (s.key === '2' ? { ...s, label: 'Desk', grid: { cols: 8, rows: 4 } } : s))
+  desk.layouts = [{ id: 'l1', name: 'L', placements: [{ target: target('p2'), spot: { screen: '2', rect: { x: 0, y: 0, w: 0.5, h: 1 } } }] }]
+  const { setup } = ensureSetup(base, [laptop, display(9, 1512, 0)], NOW)
+  assert.deepEqual(setup.layouts[0].placements.map((p) => p.spot.screen), ['9'])
+  const nine = setup.screens.find((s) => s.key === '9')
+  assert.deepEqual([nine.label, nine.grid], ['Desk', { cols: 8, rows: 4 }])
+})
+
+test('a borrowed pin on a screen with no match goes to the primary screen', () => {
+  const { file } = pinWindowAt(EMPTY_LAYOUTS, [laptop, dellRight], target('p1'), { x: 1512, y: 25, width: 960, height: 1055 }, 2, NOW)
+  assert.deepEqual(ensureSetup(file, [laptop], NOW).setup.pins.map((p) => p.spot.screen), ['1'])
+})
+
+test('clearPin on a setup not seen before makes it without the pin, and leaves the old one alone', () => {
+  const { file } = pinWindowAt(EMPTY_LAYOUTS, [laptop, dellRight], target('p1'), laptop.workArea, 1, NOW)
+  const now = [laptop, display(9, 1512, 0)]
+  const cleared = clearPin(file, now, target('p1'), NOW)
+  assert.equal(cleared.setups.length, 2)
+  assert.equal(pinnedBounds(cleared, now, target('p1')), null)
+  assert.equal(cleared.setups.find((s) => s.fingerprint === fingerprint([laptop, dellRight])).pins.length, 1)
 })

@@ -77,7 +77,8 @@ export interface WindowLayoutsFile {
   setups: DisplaySetup[]
 }
 
-export const EMPTY_LAYOUTS: WindowLayoutsFile = { version: 1, setups: [] }
+/** Shared and frozen: parse and ensureSetup build new files rather than editing this one. */
+export const EMPTY_LAYOUTS = Object.freeze({ version: 1 as const, setups: Object.freeze([] as DisplaySetup[]) }) as unknown as WindowLayoutsFile
 
 // ---- Parsing ---------------------------------------------------------------
 
@@ -262,10 +263,11 @@ export function matchSetup(setups: DisplaySetup[], displays: DisplayInfo[]): Set
 
 // ---- Spots -----------------------------------------------------------------
 
-/** One axis of spotToBounds: at least `min` long (no longer than `total`), and inside the span. */
+/** One axis of spotToBounds: at least `min` long (no longer than `total`), and inside the span. Both edges are rounded, so spans that abut stay abutting. */
 function spanOf(start: number, total: number, from: number, size: number, min: number): { at: number; len: number } {
-  const len = Math.min(total, Math.max(min, Math.round(size * total)))
   const at = Math.round(start + from * total)
+  const end = Math.round(start + (from + size) * total)
+  const len = Math.min(total, Math.max(min, end - at))
   return { at: Math.max(start, Math.min(at, start + total - len)), len }
 }
 
@@ -276,14 +278,18 @@ export function spotToBounds(rect: Rect, workArea: WindowBounds): WindowBounds {
   return { x: x.at, y: y.at, width: x.len, height: y.len }
 }
 
-/** One axis of boundsToSpot: the nearest grid lines, at least one cell apart, inside the screen. */
-function snapAxis(start: number, total: number, cells: number, from: number, len: number): [number, number] {
+/** One axis of boundsToSpot: the nearest grid lines, at least one cell and the window minimum apart, inside the screen. */
+function snapAxis(start: number, total: number, cells: number, from: number, len: number, min: number): [number, number] {
   const line = (v: number): number => Math.max(0, Math.min(cells, Math.round(((v - start) / total) * cells)))
+  const need = Math.min(cells, Math.max(1, Math.ceil((min * cells) / total)))
   let a = line(from)
   let b = line(from + len)
-  if (b <= a) {
-    a = Math.min(a, cells - 1)
-    b = a + 1
+  if (b - a < need) {
+    b = a + need
+    if (b > cells) {
+      a = cells - need
+      b = cells
+    }
   }
   return [a / cells, (b - a) / cells]
 }
@@ -291,8 +297,8 @@ function snapAxis(start: number, total: number, cells: number, from: number, len
 /** A window's bounds as a spot on a screen, snapped to the screen's grid. */
 export function boundsToSpot(bounds: WindowBounds, screen: Pick<ScreenSnapshot, 'key' | 'workArea' | 'grid'>): Spot {
   const { workArea: wa, grid } = screen
-  const [x, w] = snapAxis(wa.x, wa.width, grid.cols, bounds.x, bounds.width)
-  const [y, h] = snapAxis(wa.y, wa.height, grid.rows, bounds.y, bounds.height)
+  const [x, w] = snapAxis(wa.x, wa.width, grid.cols, bounds.x, bounds.width, MIN_WINDOW_WIDTH)
+  const [y, h] = snapAxis(wa.y, wa.height, grid.rows, bounds.y, bounds.height, MIN_WINDOW_HEIGHT)
   return { screen: screen.key, rect: { x, y, w, h } }
 }
 
@@ -312,7 +318,8 @@ function replaceSetup(file: WindowLayoutsFile, setup: DisplaySetup): WindowLayou
  * snapshots and lastSeen. A new one borrows the closest setup's pins and layouts, moved onto the
  * screens that match (the primary screen for the others).
  */
-export function ensureSetup(file: WindowLayoutsFile, displays: DisplayInfo[], nowIso: string): { file: WindowLayoutsFile; setup: DisplaySetup } {
+export function ensureSetup(file: WindowLayoutsFile, displays: DisplayInfo[], nowIso: string): { file: WindowLayoutsFile; setup: DisplaySetup | null } {
+  if (displays.length === 0) return { file, setup: null }
   const match = matchSetup(file.setups, displays)
   if (match?.exact) {
     const setup: DisplaySetup = { ...match.setup, screens: snapshotScreens(displays, match.setup.screens), lastSeen: nowIso }
@@ -368,6 +375,7 @@ export function pinWindowAt(
   nowIso: string
 ): { file: WindowLayoutsFile; bounds: WindowBounds } {
   const ensured = ensureSetup(file, displays, nowIso)
+  if (!ensured.setup) return { file, bounds }
   const shot = ensured.setup.screens.find((s) => s.key === String(displayId)) ?? ensured.setup.screens.find((s) => s.primary) ?? ensured.setup.screens[0]
   const spot = boundsToSpot(bounds, shot)
   const setup: DisplaySetup = { ...ensured.setup, pins: [...ensured.setup.pins.filter((p) => !sameTarget(p.target, target)), { target, spot }] }
@@ -378,6 +386,7 @@ export function pinWindowAt(
 export function clearPin(file: WindowLayoutsFile, displays: DisplayInfo[], target: ServerTarget, nowIso: string): WindowLayoutsFile {
   if (pinnedBounds(file, displays, target) === null) return file
   const ensured = ensureSetup(file, displays, nowIso)
+  if (!ensured.setup) return file
   const setup: DisplaySetup = { ...ensured.setup, pins: ensured.setup.pins.filter((p) => !sameTarget(p.target, target)) }
   return replaceSetup(ensured.file, setup)
 }
