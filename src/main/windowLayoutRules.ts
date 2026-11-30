@@ -179,3 +179,83 @@ export function parseWindowLayouts(raw: unknown): WindowLayoutsFile {
   }
   return { version: 1, setups }
 }
+
+// ---- Setups ----------------------------------------------------------------
+
+export function screenKey(d: DisplayInfo): string {
+  return String(d.id)
+}
+
+/** Which screens are connected: each display's id, size, scale and place, sorted. */
+export function fingerprint(displays: DisplayInfo[]): string {
+  return displays
+    .map((d) => `${d.id}:${d.bounds.width}x${d.bounds.height}@${d.scaleFactor}+${d.bounds.x},${d.bounds.y}`)
+    .sort()
+    .join('|')
+}
+
+export function defaultSetupName(displays: DisplayInfo[]): string {
+  return `${displays.length} screen${displays.length === 1 ? '' : 's'}`
+}
+
+/** The displays as a setup keeps them. A screen seen before keeps its label and grid. */
+export function snapshotScreens(displays: DisplayInfo[], previous: ScreenSnapshot[] = []): ScreenSnapshot[] {
+  return displays.map((d, i) => {
+    const prev = previous.find((s) => s.key === screenKey(d))
+    return {
+      key: screenKey(d),
+      label: prev?.label ?? (d.label || `Screen ${i + 1}`),
+      bounds: { ...d.bounds },
+      workArea: { ...d.workArea },
+      scaleFactor: d.scaleFactor,
+      primary: d.primary,
+      grid: prev ? { ...prev.grid } : { ...DEFAULT_GRID }
+    }
+  })
+}
+
+export interface SetupMatch {
+  setup: DisplaySetup
+  /** The setup is the one connected now (same fingerprint), not borrowed. */
+  exact: boolean
+  /** The setup's screen key → the connected display's key, for every screen that matched. */
+  screenMap: Map<string, string>
+}
+
+function primaryBounds(list: { bounds: WindowBounds; primary: boolean }[]): WindowBounds | undefined {
+  return (list.find((x) => x.primary) ?? list[0])?.bounds
+}
+
+/** A screen's size and its place relative to the primary screen. */
+function shape(b: WindowBounds, primary: WindowBounds): string {
+  return `${b.width}x${b.height}+${b.x - primary.x},${b.y - primary.y}`
+}
+
+/**
+ * The setup for the connected displays: the one with their fingerprint, or else the closest one
+ * (the most screens with the same size and place relative to the primary screen; ties go to the
+ * setup seen last). Null when no screen of any setup matches.
+ */
+export function matchSetup(setups: DisplaySetup[], displays: DisplayInfo[]): SetupMatch | null {
+  const fp = fingerprint(displays)
+  const exact = setups.find((s) => s.fingerprint === fp)
+  if (exact) return { setup: exact, exact: true, screenMap: new Map(exact.screens.map((s) => [s.key, s.key])) }
+  const nowPrimary = primaryBounds(displays)
+  if (!nowPrimary) return null
+  let best: { setup: DisplaySetup; map: Map<string, string> } | null = null
+  for (const setup of setups) {
+    const thenPrimary = primaryBounds(setup.screens)
+    if (!thenPrimary) continue
+    const free = [...displays]
+    const map = new Map<string, string>()
+    for (const s of setup.screens) {
+      const i = free.findIndex((d) => shape(d.bounds, nowPrimary) === shape(s.bounds, thenPrimary))
+      if (i < 0) continue
+      map.set(s.key, screenKey(free[i]))
+      free.splice(i, 1)
+    }
+    if (map.size === 0) continue
+    if (!best || map.size > best.map.size || (map.size === best.map.size && setup.lastSeen > best.setup.lastSeen)) best = { setup, map }
+  }
+  return best ? { setup: best.setup, exact: false, screenMap: best.map } : null
+}

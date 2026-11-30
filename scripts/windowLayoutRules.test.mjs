@@ -1,7 +1,7 @@
 // scripts/windowLayoutRules.test.mjs
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { DEFAULT_GRID, EMPTY_LAYOUTS, parseWindowLayouts } from '../src/main/windowLayoutRules.ts'
+import { DEFAULT_GRID, EMPTY_LAYOUTS, fingerprint, matchSetup, parseWindowLayouts, snapshotScreens } from '../src/main/windowLayoutRules.ts'
 
 const target = (projectId) => ({ kind: 'server', serverEntryId: 'local', projectId })
 const screen = (key, over = {}) => ({
@@ -73,4 +73,70 @@ test('parseWindowLayouts keeps only the first default layout of a setup', () => 
 test('a bad grid reads as the default one', () => {
   const parsed = parseWindowLayouts({ version: 1, setups: [setup({ screens: [screen('1', { grid: { cols: 0, rows: 2.5 } })] })] })
   assert.deepEqual(parsed.setups[0].screens[0].grid, DEFAULT_GRID)
+})
+const display = (id, x, y, over = {}) => ({
+  id,
+  label: `D${id}`,
+  bounds: { x, y, width: 1920, height: 1080 },
+  workArea: { x, y: y + 25, width: 1920, height: 1055 },
+  scaleFactor: 1,
+  primary: false,
+  ...over
+})
+const laptop = display(1, 0, 0, { primary: true, bounds: { x: 0, y: 0, width: 1512, height: 982 }, workArea: { x: 0, y: 38, width: 1512, height: 944 }, scaleFactor: 2 })
+const dellRight = display(2, 1512, 0)
+
+test('fingerprint is the same whatever order the displays come in', () => {
+  assert.equal(fingerprint([laptop, dellRight]), fingerprint([dellRight, laptop]))
+  assert.notEqual(fingerprint([laptop]), fingerprint([laptop, dellRight]))
+  assert.notEqual(fingerprint([laptop, dellRight]), fingerprint([laptop, display(2, -1920, 0)]))
+})
+
+test('snapshotScreens keeps a screen’s grid and label from before', () => {
+  const before = [{ ...snapshotScreens([dellRight])[0], label: 'Desk', grid: { cols: 8, rows: 4 } }]
+  const [shot] = snapshotScreens([dellRight], before)
+  assert.deepEqual([shot.key, shot.label, shot.grid], ['2', 'Desk', { cols: 8, rows: 4 }])
+  assert.deepEqual(snapshotScreens([laptop])[0].grid, DEFAULT_GRID)
+  assert.equal(snapshotScreens([{ ...laptop, label: '' }])[0].label, 'Screen 1')
+})
+
+const setupOf = (displays, over = {}) => ({
+  fingerprint: fingerprint(displays),
+  name: 'x',
+  screens: snapshotScreens(displays),
+  pins: [],
+  layouts: [],
+  lastSeen: '2026-11-01T00:00:00.000Z',
+  ...over
+})
+
+test('matchSetup finds the setup with the same fingerprint, screen keys as they are', () => {
+  const desk = setupOf([laptop, dellRight])
+  const m = matchSetup([setupOf([laptop]), desk], [dellRight, laptop])
+  assert.equal(m.setup, desk)
+  assert.equal(m.exact, true)
+  assert.deepEqual([...m.screenMap], [['1', '1'], ['2', '2']])
+})
+
+test('matchSetup borrows the closest setup when this one is new, by size and place', () => {
+  const desk = setupOf([laptop, dellRight])
+  // The same two screens, but the Dell has a new display id (another port).
+  const now = [laptop, display(9, 1512, 0)]
+  const m = matchSetup([desk], now)
+  assert.equal(m.exact, false)
+  assert.deepEqual([...m.screenMap], [['1', '1'], ['2', '9']])
+})
+
+test('matchSetup prefers more matching screens, then the setup seen last', () => {
+  const old = setupOf([laptop], { lastSeen: '2026-01-01T00:00:00.000Z' })
+  const recent = setupOf([laptop], { fingerprint: 'other', lastSeen: '2026-11-01T00:00:00.000Z' })
+  const desk = setupOf([laptop, dellRight])
+  const now = [laptop, display(9, 1512, 0)]
+  assert.equal(matchSetup([old, recent, desk], now).setup, desk)
+  assert.equal(matchSetup([old, recent], [laptop, display(7, -800, 0, { bounds: { x: -800, y: 0, width: 800, height: 600 } })]).setup, recent)
+})
+
+test('matchSetup finds nothing when no screen matches', () => {
+  assert.equal(matchSetup([setupOf([dellRight, display(3, 1920, 0)])], [laptop]), null)
+  assert.equal(matchSetup([], [laptop]), null)
 })
