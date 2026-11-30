@@ -113,7 +113,8 @@ export interface PluginStream {
   onBinary(listener: (data: Uint8Array) => void): () => void
   /**
    * Fires once. code 4100 = this server has no such stream (it answered the hello with `welcome`); 4101 = the
-   * window's connection to the server is gone / not available; otherwise the server's close code. Once a stream
+   * window's connection to the server is gone / not available, or the desktop relay stopped a stream whose renderer
+   * wasn't reading (reason 'renderer not reading'); otherwise the server's close code. Once a stream
    * has opened, a network drop or a server restart arrives as the transport's or server's code (1006, 1001,
    * 1012…), not 4101: a plugin opens a new stream when the host reports a change (onChanged, which a reconnect fires).
    */

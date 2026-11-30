@@ -2,8 +2,8 @@
 
 The server drives the Mac's iOS simulators through the Swift helper `trek-sim` and streams a device's screen to
 clients over `/sim/stream`. macOS only, and it needs Xcode 27 or later (CoreSimulator 1155.4 or later); any other
-server lists the plugin as not available and has no `sim.*` methods. S1a is the server half: no client UI yet, and
-no input, screenshots or MCP tools.
+server lists the plugin as not available and has no `sim.*` methods. S1a is the server half, S1b-1 the client column
+(below): view-only, with no input, screenshots or MCP tools yet.
 
 ## Wire
 
@@ -59,6 +59,70 @@ once it has drained). Viewers joining a running stream share one keyframe reques
 | `1011` | the server: the stream failed to start or asked for an invalid close code |
 | `1001` | the server is shutting down, or phone access was turned off |
 
+## Client
+
+`client/` is the plugin's client half, shown by the desktop app and the web client (not the phone app).
+
+**The column.** While the plugin is on, a Simulator chip (a phone outline) sits in each worktree's header; it
+toggles the Simulator column, a `worktreeSide` slot beside the terminal. Only one side column shows at a time (the
+first open one). Whether it is open and how wide (default 380 px, 260 to 720, and always leaving the terminal 320 px)
+is remembered per project in the window's storage. Drag the handle on its left edge to resize it, or focus it and use
+Left/Right (16 px, 64 px with Shift). The column is per worktree: switching worktrees starts a fresh one. Its header
+shows the device's name, its state, and a Boot or Shut down button where that fits; a worktree the server doesn't
+know yet shows "This worktree isn't known to the server yet".
+
+**Settings → Simulator.** Pick the repository's simulator from the server Mac's devices, grouped by runtime (newest
+first), or None. It writes `projectDevice` through `repo.setPluginSettings` (see Wire and Settings). A device that
+is gone shows as "Missing (udid)" with a warning; an unavailable simulator shows its reason.
+
+**What the column shows.**
+
+| State | Shown |
+|---|---|
+| Unavailable | the `sim.status` problem (wrong Xcode, no helper, gave up after crashes) |
+| Off | "The iOS Simulator plugin is off for this project" |
+| No device | "Choose a device in Settings → Simulator" |
+| Shut down | "The simulator is shut down" with Boot; "Shutting down…" with a spinner while it does |
+| Booting | "Booting…" with a spinner |
+| Connecting | "Connecting…" with a spinner; once a frame has been drawn, the last frame stays, grayed, with "Reconnecting…" |
+| Live | the canvas; until the first frame decodes, the spinner (over the last frame, if there is one) |
+| No stream | "This server can't stream the simulator (update trek-server)" |
+| Unsupported | "This browser can't play the simulator (WebCodecs/H.264)" |
+| Error | the message, with Retry |
+
+The stream's close code decides the next state:
+
+| Close | The column |
+|---|---|
+| `4100` (the server answered the `hello` with `welcome`: no `/sim/stream`) | No stream |
+| `4101`, "plugin turned off" | Off |
+| `4101`, any other reason (the window can't reach the server, or main stopped relaying to a renderer that wasn't reading) | Error "Not connected to the server" |
+| `4003` | Error "Not signed in to this server" |
+| `4004` | Connecting; the device is asked about again (not booted, stream ended, trek-sim restarted) and the stream reopens after the back-off if it is booted |
+| `4005` | Connecting; `sim.status` is asked first (plugin off, or trek-sim unavailable or stopped) |
+| `1001`, `1006`, `1012` (the server went away or restarted) | Connecting; retried with the back-off, a failed request included |
+| anything else | Error "The simulator stream closed: reason" (or the code), with Retry |
+
+Back-off: 1, 2, 5, 10, 20, then 30 s between tries; a stream that stayed up 10 s starts it over. A device event
+(`sim.device`) that says the device booted opens the stream at once, one that says it shut down closes it.
+
+Decoding: after a decode error the decoder restarts from the next keyframe; three failures in a row with no frame
+between show Error "Couldn't decode the simulator stream" (Retry reconnects). WebCodecs missing or not accepting the
+codec shows Unsupported. WebCodecs exists only in a secure context (HTTPS or loopback): a web client served over
+plain HTTP from another host shows "This browser can't play the simulator".
+
+**Transport.** The plugin's `host.openStream('stream', {projectId, worktreeId})` sends the `hello` itself. On the
+desktop the socket lives in the main process, which relays it: the server token never reaches the renderer. The
+renderer acks the bytes it has consumed; main forwards at most 2 MiB unacked, drops deltas past that (and, once it
+has, every delta until the next keyframe), refuses even keyframes at 8 MiB, and closes a stream whose renderer
+has acked nothing for 30 s with `4101`. It finds keyframes by bit 0 of each chunk's first `u32be` (see PROTOCOL.md).
+The web client opens the socket from the page to its own origin, which the session cookie authenticates; it has no
+relay backpressure, so the decoder drops deltas itself when more than 8 chunks wait to decode. After any drop the
+picture can freeze until the next keyframe (trek-sim sends one every 2 s).
+
+Known limits: view-only (input is S2); one side column at a time; a rotation or size change doesn't re-send the
+`format` yet (the server sends one only when the codec changes), so the picture can keep its old size.
+
 ## Settings
 
 `projectDevice` (a simulator's UDID), per repository, in the plugin's repository settings.
@@ -79,6 +143,6 @@ not part of `npm test`).
 
 ## Code
 
-`manifest.ts`; `shared/` (helper frame and stream chunk encoding); `server/` (`helper.ts` the process and its
+`manifest.ts`; `client/` (`SimColumn.tsx`, `SimChip.tsx`, `DeviceSettings.tsx`, `controller.ts` the state machine, `view.ts` what each state shows, `decoder.ts` WebCodecs, `api.ts`); `shared/` (helper frame and stream chunk encoding); `server/` (`helper.ts` the process and its
 requests, `devices.ts` the device list and worktree lookup, `handlers.ts` the `sim.*` methods, `streams.ts` the
 `/sim/stream` fan-out, `helperPath.ts`, `index.ts`).
