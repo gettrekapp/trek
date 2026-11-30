@@ -61,7 +61,7 @@ export function PluginWorktreeSlot({
           const Chip = e.plugin.slots!.worktreeChip!
           return (
             <PluginScope key={e.key} entry={e}>
-              <Chip worktree={worktree} openPanel={() => openPanel?.(pluginSlotId(e.plugin.manifest.id))} />
+              <Chip worktree={worktree} openPanel={() => openPanel?.(pluginSlotId(e.plugin.manifest.id))} toggleSide={() => {}} sideOpen={false} />
             </PluginScope>
           )
         }

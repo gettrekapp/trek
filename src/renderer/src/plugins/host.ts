@@ -95,6 +95,9 @@ export function createClientHost(manifest: PluginManifest, backend: WindowBacken
   return {
     id,
     projectId,
+    openStream: () => {
+      throw new Error('openStream lands in Task 5')
+    },
     request: <T>(method: string, params: Record<string, unknown> = {}, options?: { timeoutMs?: number }) =>
       backend.plugins.request(`${id}.${method}`, params, requestOptions(options)) as Promise<T>,
     onEvent: <T>(event: string, listener: (data: T) => void) =>
