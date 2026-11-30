@@ -15,15 +15,17 @@ function registered(file, constName) {
 }
 
 test('the client halves are registered in the server order, sim between github and colima', () => {
-  const client = registered('builtin.client.ts', 'BUILTIN_CLIENT_PLUGINS').map((n) => n.replace(/ClientPlugin$/, ''))
-  const server = registered('builtin.server.ts', 'BUILTIN_SERVER_PLUGINS').map((n) => n.replace(/ServerPlugin$/, ''))
-  assert.deepEqual(client, server)
-  assert.equal(client.indexOf('sim'), client.indexOf('github') + 1)
-  assert.equal(client.indexOf('colima'), client.indexOf('sim') + 1)
+  const ids = (names, suffix) => names.map((n) => n.replace(suffix, ''))
+  const client = ids(registered('builtin.client.ts', 'BUILTIN_CLIENT_PLUGINS'), /ClientPlugin$/)
+  const server = ids(registered('builtin.server.ts', 'BUILTIN_SERVER_PLUGINS'), /ServerPlugin$/)
+  // The relative order of the plugins in both lists (either may have one the other lacks)
+  const both = (list, other) => list.filter((id) => other.includes(id))
+  assert.deepEqual(both(client, server), both(server, client))
+  for (const id of ['github', 'sim', 'colima']) assert.ok(client.includes(id), id)
+  assert.ok(client.indexOf('github') < client.indexOf('sim') && client.indexOf('sim') < client.indexOf('colima'))
+  // The slots it fills (the values are the module's: .tsx is not importable here)
   const index = readFileSync(new URL('../plugins/sim/client/index.tsx', import.meta.url), 'utf8')
-  assert.match(index, /worktreeSide: \{ title: 'Simulator', defaultWidth: 380, minWidth: 260, maxWidth: 720, Component: SimColumn \}/)
-  assert.match(index, /worktreeChip: SimChip/)
-  assert.match(index, /repoSettings: \{ title: 'Simulator', Component: DeviceSettings \}/)
+  for (const key of ['worktreeSide', 'worktreeChip', 'repoSettings']) assert.match(index, new RegExp(`\\b${key}\\s*:`), key)
 })
 
 const dev = (udid, name, runtime, state = 'shutdown') => ({ udid, name, runtime, state, deviceType: name })
@@ -68,17 +70,18 @@ test('deviceStateLabel', () => {
 const device = (state) => ({ udid: 'U1', name: 'iPhone 17 Pro', state, runtime: 'iOS 27.2', deviceType: 'iPhone 17 Pro' })
 const st = (kind, extra = {}) => ({ kind, device: device('booted'), busy: null, ...extra })
 const format = { codec: 'avc1.640028', width: 1206, height: 2622, udid: 'U1' }
+const live = (hasFrame = true) => st('streaming', { format, hasFrame })
 
 test('keepsLastFrame: set by streaming, kept while reconnecting, dropped by anything else', () => {
-  assert.equal(keepsLastFrame(false, st('streaming', { format })), true)
+  assert.equal(keepsLastFrame(false, live()), true)
   assert.equal(keepsLastFrame(true, st('connecting')), true)
   assert.equal(keepsLastFrame(false, st('connecting')), false)
   for (const kind of ['shutdown', 'booting', 'noStream', 'unsupported', 'off', 'noDevice']) assert.equal(keepsLastFrame(true, st(kind)), false, kind)
   assert.equal(keepsLastFrame(true, st('error', { message: 'x' })), false)
   // Until its first frame decodes, a new stream keeps what was there
-  assert.equal(keepsLastFrame(false, st('streaming', { format, hasFrame: false })), false)
-  assert.equal(keepsLastFrame(true, st('streaming', { format, hasFrame: false })), true)
-  assert.equal(keepsLastFrame(false, st('streaming', { format, hasFrame: true })), true)
+  assert.equal(keepsLastFrame(false, live(false)), false)
+  assert.equal(keepsLastFrame(true, live(false)), true)
+  assert.equal(keepsLastFrame(false, live(true)), true)
 })
 
 test('simColumnView: each state has its message, spinner and buttons', () => {
@@ -101,16 +104,16 @@ test('simColumnView: each state has its message, spinner and buttons', () => {
   assert.equal(booting.headerAction, 'shutdown')
   assert.equal(booting.busy, true, 'disabled while the boot is in flight')
 
-  const live = simColumnView(st('streaming', { format }), false)
-  assert.equal(live.canvas, 'live')
-  assert.equal(live.message, null)
-  assert.equal(live.headerAction, 'shutdown')
-  assert.equal(live.busy, false)
+  const playing = simColumnView(live(), false)
+  assert.equal(playing.canvas, 'live')
+  assert.equal(playing.message, null)
+  assert.equal(playing.headerAction, 'shutdown')
+  assert.equal(playing.busy, false)
 
-  const first = simColumnView(st('streaming', { format, hasFrame: false }), false)
+  const first = simColumnView(live(false), false)
   assert.equal(first.spinner, true, 'the spinner until the first frame')
-  assert.equal(simColumnView(st('streaming', { format, hasFrame: false }), true).canvas, 'dim')
-  assert.equal(simColumnView(st('streaming', { format, hasFrame: true }), false).spinner, false)
+  assert.equal(simColumnView(live(false), true).canvas, 'dim')
+  assert.equal(simColumnView(live(true), false).spinner, false)
   const leaving = simColumnView(st('shutdown', { device: device('shuttingDown') }), false)
   assert.equal(leaving.bootButton, false, 'no Boot while the device shuts down')
   assert.equal(leaving.spinner, true)

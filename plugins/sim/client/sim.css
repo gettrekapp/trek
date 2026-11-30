@@ -139,7 +139,13 @@
 }
 
 .sim-chip.open {
-  background: rgba(10, 141, 255, 0.18);
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+}
+
+.sim-button:focus-visible,
+.sim-chip:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
 }
 
 @media (prefers-reduced-motion: reduce) {

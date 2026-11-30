@@ -4,6 +4,7 @@ import type { SimViewState } from './controller.ts'
 import { deviceStateLabel } from './devices.ts'
 
 export const CHOOSE_DEVICE_TEXT = 'Choose a device in Settings → Simulator'
+export const UNMAPPED_TEXT = "This worktree isn't known to the server yet"
 
 export interface SimColumnView {
   /** The header's state text */
@@ -25,7 +26,7 @@ export interface SimColumnView {
 
 /** Whether the column still has a frame worth showing: set by a decoded frame, kept while reconnecting, dropped otherwise. */
 export function keepsLastFrame(hadFrames: boolean, state: SimViewState): boolean {
-  if (state.kind === 'streaming') return 'hasFrame' in state && state.hasFrame === false ? hadFrames : true
+  if (state.kind === 'streaming') return state.hasFrame || hadFrames
   if (state.kind === 'connecting') return hadFrames
   return false
 }
@@ -70,7 +71,7 @@ export function simColumnView(state: SimViewState, hadFrames: boolean): SimColum
         : { ...base, status: 'Connecting…', message: 'Connecting…', spinner: true }
     case 'streaming':
       // Until the first frame decodes, the spinner (over the last frame, if any)
-      return 'hasFrame' in state && state.hasFrame === false
+      return !state.hasFrame
         ? { ...base, status: 'Connecting…', spinner: true, canvas: hadFrames ? 'dim' : 'live' }
         : { ...base, status: 'Live', canvas: 'live' }
     case 'noStream':

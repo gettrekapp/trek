@@ -709,6 +709,26 @@ test('shuttingDown shows as shutdown with the device state, and Boot does nothin
   assert.equal(t.calls.some((c) => c.startsWith('boot')), false)
 })
 
+test('a second Boot or Shut down while one is in flight does nothing (double-click)', async () => {
+  const t = setup({ device: dev('shutdown') })
+  await t.c.start()
+  const p = t.c.boot()
+  await t.c.boot()
+  await t.c.shutdown()
+  assert.deepEqual(t.calls.filter((c) => c.startsWith('boot') || c.startsWith('shutdown')), ['boot:W1'])
+  assert.equal(t.c.getState().busy, 'boot')
+  t.api.bootResult.resolve({})
+  await p
+  await flush()
+  const q = t.c.shutdown()
+  await t.c.shutdown()
+  await t.c.boot()
+  assert.deepEqual(t.calls.filter((c) => c.startsWith('boot') || c.startsWith('shutdown')), ['boot:W1', 'shutdown:W1'])
+  t.api.shutdownResult.resolve({})
+  await q
+  assert.equal(t.c.getState().busy, null)
+})
+
 test('refresh while streaming: a passing worktreeDevice failure keeps the stream; off tears it down', async () => {
   const t = setup()
   await t.c.start()

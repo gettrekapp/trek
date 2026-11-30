@@ -15,18 +15,23 @@ export function DeviceSettings({ repo }: { repo: PluginRepo }): React.JSX.Elemen
   useEffect(() => {
     const api = createSimApi(host)
     let alive = true
+    // Only the newest load may write: an older one answering late would show stale devices
+    let seq = 0
+    // A device added or removed on the server shows on the next onChanged (or when the tab opens again)
     const load = async (): Promise<void> => {
+      const mine = ++seq
+      const current = (): boolean => alive && mine === seq
       try {
         const s = await api.status()
-        if (!alive) return
+        if (!current()) return
         setStatus(s)
         if (!s.available) { setDevices(null); setError(null); return }
         const { devices } = await api.devices()
-        if (!alive) return
+        if (!current()) return
         setDevices(devices)
         setError(null)
       } catch (err) {
-        if (alive) setError(errorMessage(err))
+        if (current()) setError(errorMessage(err))
       }
     }
     void load()

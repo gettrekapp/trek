@@ -4,7 +4,7 @@ import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { usePluginHost, type WorktreeSlotProps } from '../../../src/shared/plugins/client.ts'
 import { createSimApi, openSimStream } from './api.ts'
 import { createSimController, type SimController, type SimViewState } from './controller.ts'
-import { keepsLastFrame, simColumnView } from './view.ts'
+import { keepsLastFrame, simColumnView, UNMAPPED_TEXT } from './view.ts'
 
 const INITIAL: SimViewState = { kind: 'connecting', device: null, busy: null }
 const noSubscribe = (): (() => void) => () => {}
@@ -13,7 +13,12 @@ const initialState = (): SimViewState => INITIAL
 /** The parts of a WebCodecs VideoFrame drawn here */
 interface Frame { close(): void }
 
-export function SimColumn({ worktree }: WorktreeSlotProps): React.JSX.Element {
+/** Keyed by worktree, so nothing (controller, last frame, size) carries over from the previous one */
+export function SimColumn(props: WorktreeSlotProps): React.JSX.Element {
+  return <SimColumnBody key={props.worktree.id} {...props} />
+}
+
+function SimColumnBody({ worktree }: WorktreeSlotProps): React.JSX.Element {
   const host = usePluginHost()
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
   const [controller, setController] = useState<SimController | null>(null)
@@ -63,13 +68,15 @@ export function SimColumn({ worktree }: WorktreeSlotProps): React.JSX.Element {
   if (state.kind === 'streaming' && (size?.width !== state.format.width || size?.height !== state.format.height)) {
     setSize({ width: state.format.width, height: state.format.height })
   }
-  const view = simColumnView(state, keep)
+  const view = worktree.id
+    ? simColumnView(state, keep)
+    : { ...simColumnView(state, false), status: '', message: UNMAPPED_TEXT, spinner: false, headerAction: null }
 
   return (
     <div className="sim-column">
       <div className="sim-header">
         <span className="sim-device" title={state.device?.udid}>{state.device?.name ?? 'Simulator'}</span>
-        {view.status && <span className="sim-status">{view.status}</span>}
+        <span className="sim-status" role="status">{view.status}</span>
         {view.headerAction === 'boot' && (
           <button type="button" className="sim-button" disabled={view.busy} onClick={() => void controller?.boot()}>
             Boot
@@ -86,6 +93,8 @@ export function SimColumn({ worktree }: WorktreeSlotProps): React.JSX.Element {
         {size && (
           <canvas
             ref={canvasRef}
+            role="img"
+            aria-label={state.device ? `${state.device.name} screen` : 'Simulator screen'}
             className={`sim-canvas${view.canvas === 'dim' ? ' dim' : ''}`}
             hidden={view.canvas === 'hidden'}
             width={size.width}
