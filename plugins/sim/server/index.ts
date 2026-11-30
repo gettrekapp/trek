@@ -14,7 +14,7 @@ export interface SimOptions { helperCommand?: string; helperArgs?: string[]; spa
 export function setupSim(host: ServerPluginHost, options: SimOptions = {}): PluginInstance {
   const cwd = dirname(host.dataFile('devices.json'))
   const helper = createHelper({
-    command: options.helperCommand ?? resolveHelperCommand(),
+    command: options.helperCommand ?? resolveHelperCommand(host),
     ...(options.helperArgs ? { args: options.helperArgs } : {}),
     cwd,
     spawn: (command, args, spawnOptions) =>

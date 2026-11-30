@@ -13,7 +13,7 @@ is checked before the token, so a stale one gets no bad-token delay, and no fram
 sent before the close. An old v1 Trek desktop does not stop on `4002`: it keeps
 reconnecting with backoff, so it must be updated to talk to this server.
 
-- **Transport:** WebSocket, JSON **text frames only**.
+- **Transport:** WebSocket, JSON **text frames only** on the main socket (a binary frame from a client is refused on every socket; a built-in plugin's stream socket sends binary frames to the client, see Handshake).
 - **TLS:** the server itself binds loopback; a reverse proxy (Caddy) terminates
   `wss://`. Clients must use `wss://` for anything non-loopback.
 - **Auth:** bearer token, either as an `Authorization: Bearer <token>` header on the
@@ -47,6 +47,14 @@ reconnecting with backoff, so it must be updated to talk to this server.
    | `1002` | malformed JSON or frame |
    | `1003` | binary frame |
    | `1011` | internal error |
+
+**Plugin stream sockets.** Upgrades are routed by path: `/<id>/<name>` of a stream a built-in
+plugin serves (the `sim` plugin's `/sim/stream`) goes to that plugin; everything else, including a
+URL that cannot be parsed, goes to the main socket. A stream socket takes the same `hello` (token,
+`Authorization` header, web cookie; no pairing codes, and the Local server's token is refused on
+the phone listener) and heartbeat, then the plugin sends text and binary frames as its README says,
+with no events and no requests. `4003` is a refused `hello`; the other codes are the plugin's.
+A binary frame from a client is refused on both kinds of socket.
 
 ## Requests
 
@@ -1148,6 +1156,7 @@ links nowhere. A server older than plugins handled Linear (its `linear` capabili
 | `linear` | [The Linear plugin](plugins/linear/README.md): `linear.*`, Linear tickets, `linearWorkspace` |
 | `azure-devops` | [The Azure DevOps plugin](plugins/azure-devops/README.md): Azure DevOps tickets, `azureDevOpsBaseUrl` |
 | `campsite` | [The campsite plugin](plugins/campsite/README.md): none; client only (hikers for the sessions), listed for its per-project switch |
+| `sim` | [The iOS Simulator plugin](plugins/sim/README.md): `sim.*`, `sim.device`, `/sim/stream` |
 
 ### Installed plugins
 
