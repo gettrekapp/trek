@@ -83,7 +83,7 @@ export interface SpawnOptions {
   env?: Record<string, string>
   /** Kills the program when it aborts */
   signal?: AbortSignal
-  /** Each chunk of its output as it comes (UTF-8); not with `detached`. A throw is logged once and the output keeps coming. */
+  /** Each chunk of its output as it comes (UTF-8); not with `detached`. A throw is warned once (per handler) and the output keeps coming. */
   onOutput?(stream: 'stdout' | 'stderr', chunk: string): void
   /**
    * Outlives the plugin and the server (no stdio): keep its pid yourself (a data file) to end it
@@ -98,6 +98,14 @@ export interface SpawnOptions {
    * terminal doesn't reach it. `signal` and kill() still end it. Default false.
    */
   outlive?: boolean
+  /**
+   * Only for a built-in plugin (iOS Simulator S1a: trek-sim's framed protocol). Its stdin is a pipe
+   * (SpawnedProgram.stdin) and its stdout comes as Buffers to `onStdout`, not as text to onOutput
+   * (stderr still goes to onOutput as text). Not with `detached`. Default false.
+   */
+  binaryStdio?: boolean
+  /** With binaryStdio: each chunk of its stdout, as bytes. A throw is warned once (per handler) and the output keeps coming. */
+  onStdout?(chunk: Uint8Array): void
 }
 
 export interface SpawnedProgram {
@@ -106,6 +114,12 @@ export interface SpawnedProgram {
   done: Promise<{ code: number | null; signal: string | null }>
   /** POSIX: SIGTERM to its whole process group, SIGKILL 3 s later if it is still there. Windows: the program only. */
   kill(): void
+  /**
+   * With binaryStdio: its stdin. write() returns false when the pipe is full or closed; once the
+   * program has exited (`done`) writes are dropped silently and never throw. end() twice is harmless.
+   * There is no drain hook: keep writes small, and see a dead program through `done`.
+   */
+  stdin?: { write(data: Uint8Array): boolean; end(): void }
 }
 
 /** A pull request host's server half (plugins P3): what the core's watch, `pr.resolve` and the MCP tools ask it. */
@@ -317,8 +331,48 @@ export interface PluginInstance {
   agentProviders?: AgentProvider[]
   /** A value for one of the manifest's `projectSettings` keys (already the declared kind): its problem, or null */
   checkProjectSetting?(key: string, value: string): string | null
+  /**
+   * WebSocket endpoints at `/<id>/<name>` on the server's HTTP listener(s), with the same hello and token check as
+   * the main socket (PROTOCOL.md, "Plugin streams"). A built-in plugin's only, by construction: the server's registry
+   * is built only from BUILTIN_SERVER_PLUGINS (like `outlive` and `binaryStdio`), so there is no runtime gate. The
+   * server doesn't check that the plugin is on for any project: `query` is client-supplied, so a handler that serves
+   * project data checks host.isEnabled(projectId) and the worktree itself.
+   */
+  streams?: Record<string, PluginStreamHandler>
   dispose?(): void
 }
+
+/**
+ * A WebSocket a plugin serves (plugins: iOS Simulator S1a), already past the hello and token check. A handler or
+ * listener that throws is logged; a throwing handler closes the socket with 1011. Register listeners synchronously in
+ * the handler (onClose registered after the socket closed never fires). close() twice is harmless.
+ */
+export interface PluginStreamSocket {
+  /** A binary message (Uint8Array) or a text one (string). Dropped once the socket is closed. */
+  send(data: Uint8Array | string): void
+  /**
+   * `code`: 1000, 1001 or 3000-4999; `reason`: at most 123 bytes of UTF-8. A bad one is logged and the socket closes with
+   * 1011 instead.
+   */
+  close(code?: number, reason?: string): void
+  /** Text messages from the client (binary ones close the socket with 1003) */
+  onMessage(listener: (text: string) => void): void
+  onClose(listener: () => void): void
+  /** Bytes queued but not yet sent */
+  bufferedAmount(): number
+}
+
+export interface PluginStreamContext {
+  /** The connection id, as PluginCallContext.caller */
+  caller: string
+  /**
+   * The URL's query. The server doesn't check that the plugin is on for any project: `query` is client-supplied, so a
+   * handler that serves project data checks host.isEnabled(projectId) and the worktree itself.
+   */
+  query: URLSearchParams
+}
+
+export type PluginStreamHandler = (socket: PluginStreamSocket, ctx: PluginStreamContext) => void
 
 export interface ServerPlugin {
   manifest: PluginManifest

@@ -13,7 +13,7 @@ is checked before the token, so a stale one gets no bad-token delay, and no fram
 sent before the close. An old v1 Trek desktop does not stop on `4002`: it keeps
 reconnecting with backoff, so it must be updated to talk to this server.
 
-- **Transport:** WebSocket, JSON **text frames only**.
+- **Transport:** WebSocket, JSON **text frames only** on the main socket (a built-in plugin's stream socket also sends binary frames to the client, see Handshake).
 - **TLS:** the server itself binds loopback; a reverse proxy (Caddy) terminates
   `wss://`. Clients must use `wss://` for anything non-loopback.
 - **Auth:** bearer token, either as an `Authorization: Bearer <token>` header on the
@@ -47,6 +47,20 @@ reconnecting with backoff, so it must be updated to talk to this server.
    | `1002` | malformed JSON or frame |
    | `1003` | binary frame |
    | `1011` | internal error |
+
+**Plugin stream sockets.** Upgrades are routed by path: `/<id>/<name>` of a stream a built-in
+plugin serves (the `sim` plugin's `/sim/stream`) goes to that plugin; everything else, including a
+URL that cannot be parsed, goes to the main socket. A stream socket takes the same `hello` (token,
+`Authorization` header, web cookie; no pairing codes, and the Local server's token is refused on
+the phone listener) and heartbeat, then the plugin sends text and binary frames as its README says,
+with no events and no requests. Close codes, from the server: `4001` no `hello` in 5 s or a first frame
+that is not one, `4002` unsupported `protocolVersion`, `1002` invalid JSON or `hello`, `1003` a binary
+frame from the client, `4003` bad token (after 500 ms) or one revoked (or a web sign-out), `1011` the
+plugin's stream failed to start or asked for an invalid close code, `1001` the server shutting down or
+phone access turned off; any other code is the plugin's (`sim`: `4004`, `4005`).
+A binary frame from a client is refused on both kinds of socket. A server without that stream (an older one, or one
+where the plugin isn't available on its OS) routes the path to the main socket and answers the `hello` with a
+`welcome`: a client that gets a `welcome` on a stream socket closes it and treats it as "no stream".
 
 ## Requests
 
@@ -1148,6 +1162,7 @@ links nowhere. A server older than plugins handled Linear (its `linear` capabili
 | `linear` | [The Linear plugin](plugins/linear/README.md): `linear.*`, Linear tickets, `linearWorkspace` |
 | `azure-devops` | [The Azure DevOps plugin](plugins/azure-devops/README.md): Azure DevOps tickets, `azureDevOpsBaseUrl` |
 | `campsite` | [The campsite plugin](plugins/campsite/README.md): none; client only (hikers for the sessions), listed for its per-project switch |
+| `sim` | [The iOS Simulator plugin](plugins/sim/README.md): `sim.*`, `sim.device`, `/sim/stream` |
 
 ### Installed plugins
 

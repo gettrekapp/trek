@@ -18,7 +18,7 @@ import {
   type PluginSettingValues
 } from '../../../src/shared/plugins/manifest.ts'
 import { agentProblem, type AgentProvider } from '../../../src/shared/plugins/agents.ts'
-import type { PluginHandler, PluginInstance, PluginMcpTool, PrServerProvider, ServerPlugin, ServerPluginHost, WorktreeLifecycle } from '../../../src/shared/plugins/server.ts'
+import type { PluginHandler, PluginInstance, PluginStreamHandler, PluginMcpTool, PrServerProvider, ServerPlugin, ServerPluginHost, WorktreeLifecycle } from '../../../src/shared/plugins/server.ts'
 import type { TicketProvider } from '../../../src/shared/plugins/tickets.ts'
 import type { ActivityEvent } from '../../../src/shared/plugins/activity.ts'
 import { isCoreSettingsKey, type PluginSettingRules } from '../projects/settings.ts'
@@ -149,6 +149,11 @@ export interface PluginRegistry {
   legacyCapabilities(): string[]
   /** The plugin method this name calls, if a plugin has it */
   handler(method: string): ((params: unknown, caller?: string) => Promise<unknown>) | undefined
+  /**
+   * The stream a built-in plugin serves at this URL path (`/<id>/<name>`), if any. `path` is the URL's pathname
+   * without the query (the caller strips it); no trailing slash.
+   */
+  stream(path: string): PluginStreamHandler | undefined
   /** A connection's sender for host.emitTo, under its caller id (plugins E1); returns the disconnect */
   connect(caller: string, send: (event: string, payload: unknown) => void): () => void
   enabled(projectId: string, id: string): boolean
@@ -336,17 +341,20 @@ export function createPluginRegistry(options: PluginRegistryOptions): PluginRegi
         // and the dispose doesn't wait for it.
         const outlives = detached || opts.outlive === true
         const signal = outlives ? opts.signal : opts.signal ? AbortSignal.any([opts.signal, abort.signal]) : abort.signal
-        const { pid, done, stopped, kill } = await spawnCommand(command, args, {
+        const { pid, done, stopped, kill, stdin } = await spawnCommand(command, args, {
           cwd,
           env: opts.env,
           signal,
           detached,
           onOutput: opts.onOutput,
+          // Built-in plugins only (the registry holds no others), as outlive
+          binaryStdio: opts.binaryStdio,
+          onStdout: opts.onStdout,
           warn: (message) => warn(`[plugin ${manifest.id}] ${message}`)
         })
         if (!outlives) track(stopped)
         // stopped is the host's own: the plugin gets what SpawnedProgram names.
-        return { pid, done, kill }
+        return { pid, done, kill, ...(stdin ? { stdin } : {}) }
       },
       testCommand: (envName, fallback) => commandFromEnv(envName, env[envName], fallback, warn),
       emit: (projectId, event, data) => (enabled(projectId, manifest.id) ? options.hub.emit(projectTopic(projectId), `${manifest.id}.${event}`, data) : 0),
@@ -564,6 +572,12 @@ export function createPluginRegistry(options: PluginRegistryOptions): PluginRegi
       ...unavailable.map((m) => ({ id: m.id, version: m.version, defaultEnabled: m.defaultEnabled, available: false as const }))
     ],
     legacyCapabilities: () => [...entries.values()].flatMap((e) => legacyCapabilitiesOf(e.manifest)),
+    stream: (path) => {
+      const match = /^\/([a-z][a-z0-9-]{0,31})\/([A-Za-z0-9_-]{1,64})$/.exec(path)
+      if (!match) return undefined
+      const streams = entries.get(match[1])?.instance.streams
+      return streams && Object.hasOwn(streams, match[2]) ? streams[match[2]] : undefined
+    },
     handler: (method) => {
       const dot = method.indexOf('.')
       if (dot <= 0) return undefined

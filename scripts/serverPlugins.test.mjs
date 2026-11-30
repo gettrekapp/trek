@@ -621,6 +621,36 @@ test('host.spawn outlive (plugins E2): dispose neither signals the child nor wai
   assert.ok(end.code !== 0 || end.signal !== null, "the plugin's kill() still ends it")
 })
 
+test('host.spawn binaryStdio: stdin is a pipe, stdout reaches onStdout as Buffers, stderr stays text; dispose ends it', async (t) => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'trek-spawn-binary-')))
+  t.after(() => removeDir(root))
+  const repoPath = join(root, 'app')
+  mkdirSync(repoPath)
+  const repo = { id: 'r1', name: 'app', path: repoPath, branchData: {}, worktrees: [{ id: 'w1', path: repoPath, isMain: true, sessions: [] }] }
+  let host
+  const runner = { manifest: manifest('runner'), setup: (h) => ((host = h), { handlers: {} }) }
+  const { registry } = setup(t, [runner], { projects: { p1: { ...project('p1'), repositories: [repo] } } })
+  const chunks = []
+  let err = ''
+  const script = 'process.stderr.write("up\\n"); process.stdin.on("data", (b) => process.stdout.write(b))'
+  const child = await host.spawn(process.execPath, ['-e', script], {
+    cwd: repoPath,
+    binaryStdio: true,
+    onStdout: (c) => chunks.push(c),
+    onOutput: (s, text) => { if (s === 'stderr') err += text }
+  })
+  assert.ok(child.stdin, 'the plugin gets stdin')
+  const payload = Buffer.from([0, 0xff, 0x4a, 1])
+  child.stdin.write(payload)
+  for (const until = Date.now() + 5000; (Buffer.concat(chunks).length < payload.length || err !== 'up\n') && Date.now() < until; ) await new Promise((r) => setTimeout(r, 20))
+  assert.ok(chunks.every((c) => Buffer.isBuffer(c)))
+  assert.deepEqual(Buffer.concat(chunks), payload)
+  assert.equal(err, 'up\n')
+  await registry.dispose()
+  const end = await child.done
+  assert.ok(end.code !== 0 || end.signal !== null, "the plugin's dispose ends it as any spawned program")
+})
+
 test("emitTo (plugins E1): a plugin's event to the connection that sent the request (ctx.caller); an unknown or closed caller is a no-op; only its own events", async (t) => {
   let host
   const teller = {

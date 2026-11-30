@@ -1,6 +1,7 @@
 import { createServer, type IncomingMessage, type Server } from 'node:http'
 import { randomUUID } from 'node:crypto'
 import type { Socket } from 'node:net'
+import type { Duplex } from 'node:stream'
 import { LOCAL_TOKEN_NAME } from '../../src/shared/localServer.ts'
 import { createPhoneAccess, phoneAccessOf, type PhoneAccessControl } from './phoneAccess.ts'
 import { PhoneListener, type PhoneListenerState } from './phoneListener.ts'
@@ -26,6 +27,7 @@ import type { ProjectState } from './projects/state'
 import type { ProjectStore } from './projects/store'
 import { publishServerState } from './serverState.ts'
 import { activeTokenHashes, listTokens, matchToken } from './tokens.ts'
+import { authenticateHello, type HelloAuthDeps } from './streamAuth.ts'
 import { PairingCodes, PairingLimiter, redeemForPhone } from './pairing.ts'
 import { TopicHub, type Subscriber } from './topicHub.ts'
 import { dispatchV2, isCoreMethod, responseRev } from './v2.ts'
@@ -38,7 +40,7 @@ import { startMcpListener, type McpListener } from './mcp/listener.ts'
 import { coreTools, createToolCaller, type ToolCall, MCP_INSTRUCTIONS, MCP_TOOLS } from './mcp/tools.ts'
 import { createEventSink, type Machine } from './integrations/machineHandlers.ts'
 import { agentIntegrations, type Integrations } from './integrations/integrations.ts'
-import type { ServerPlugin } from '../../src/shared/plugins/server.ts'
+import type { PluginStreamHandler, ServerPlugin } from '../../src/shared/plugins/server.ts'
 import { projectTopic } from '../../src/shared/model/topics.ts'
 import { legacyCapabilitiesOf, type PluginPresence } from '../../src/shared/plugins/manifest.ts'
 import { createPluginRegistry, type PluginRegistry } from './plugins/registry.ts'
@@ -76,6 +78,8 @@ export const PHONE_CLIENT = 'trek-mobile'
 const REVOKE_TERMINATE_MS = 1000
 /** Largest accepted WebSocket frame. */
 const MAX_FRAME_BYTES = 16 * 1024 * 1024
+/** Largest frame a client sends on a plugin stream (its hello and small text requests) */
+const MAX_STREAM_FRAME_BYTES = 64 * 1024
 
 export interface TrekServer {
   httpServer: Server
@@ -293,11 +297,17 @@ export function startServer(
 
   /** The token hash each authenticated socket used, so revoking a token closes its sockets. */
   const authed = new Map<WebSocket, string>()
+  /**
+   * The token hash each authenticated plugin stream socket used: revoked like `authed`, kept apart so a stream never
+   * hears the main socket's events.
+   */
+  const streamAuthed = new Map<WebSocket, string>()
   /** Revoked sockets that have not finished closing yet; terminated if the close handshake stalls. */
   const revokeTimers = new Map<WebSocket, NodeJS.Timeout>()
   /** Closes a socket whose sign-in ended (4003), terminating it if the close handshake stalls. */
   const closeRevoked = (ws: WebSocket, reason: string): void => {
     authed.delete(ws)
+    streamAuthed.delete(ws)
     ws.close(CLOSE_UNAUTHORIZED, reason)
     revokeTimers.set(
       ws,
@@ -320,6 +330,13 @@ export function startServer(
     : undefined
   if (web) webSignIns = new WebSocketSignIns(web.sessions, (ws) => closeRevoked(ws, 'signed out'))
   const signedOut = (key: string): void => webSignIns?.signedOut(key)
+  /** The hello's token check, shared by the main socket and plugin streams (streamAuth.ts) */
+  const authDeps: HelloAuthDeps = {
+    matchToken: (token) => matchToken(store.config, token),
+    webSessionLive: (key) => web?.sessions.has(key, Date.now()) === true,
+    tokenByHash: (hash) => listTokens(store.config).find((t) => t.hash === hash),
+    localTokenName: LOCAL_TOKEN_NAME
+  }
   // Phone pairing (6a). Failed redeems have their own limit, per address (nothing shared with the
   // web sign-in's). On the local server a phone reaches it only through the phone listener below.
   const pairing = new PairingCodes()
@@ -341,6 +358,11 @@ export function startServer(
     for (const [ws, hash] of authed) {
       if (active.has(hash)) continue
       console.warn('[auth] token revoked; closing its connection')
+      closeRevoked(ws, 'token revoked')
+    }
+    for (const [ws, hash] of streamAuthed) {
+      if (active.has(hash)) continue
+      console.warn('[auth] token revoked; closing its plugin stream')
       closeRevoked(ws, 'token revoked')
     }
   }
@@ -406,21 +428,22 @@ export function startServer(
           res.end('trek-server: WebSocket only\n')
         }
   )
-  const wss = new WebSocketServer({
-    server: httpServer,
-    maxPayload: MAX_FRAME_BYTES,
-    // With the web client on, a browser page from another site never gets a socket (cross-site
-    // WebSocket hijacking): a request with an Origin must come from this host. The app's relay and
-    // the CLI clients send no Origin. The Host isn't checked: behind the proxy it is the proxy's
-    // name, and a page on a DNS name rebound to loopback never has the host-only cookie.
-    verifyClient: web
-      ? (info, done) => {
-          const origin = info.req.headers.origin
-          if (origin !== undefined && !sameOrigin(origin, info.req.headers.host)) done(false, 403, 'Forbidden')
-          else done(true)
-        }
-      : undefined
-  })
+  // With the web client on, a browser page from another site never gets a socket (cross-site
+  // WebSocket hijacking): a request with an Origin must come from this host. The app's relay and
+  // the CLI clients send no Origin. The Host isn't checked: behind the proxy it is the proxy's
+  // name, and a page on a DNS name rebound to loopback never has the host-only cookie.
+  const verifyClient: NonNullable<ConstructorParameters<typeof WebSocketServer>[0]>['verifyClient'] = web
+    ? (info, done) => {
+        const origin = info.req.headers.origin
+        if (origin !== undefined && !sameOrigin(origin, info.req.headers.host)) done(false, 403, 'Forbidden')
+        else done(true)
+      }
+    : undefined
+  // Both detached (noServer), and upgrades routed by path below: a `server` with a `path` would
+  // answer every other path 400, and the main socket takes any path, as it always has.
+  const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_FRAME_BYTES, verifyClient })
+  /** Built-in plugins' streams (`/<id>/<name>`, iOS Simulator S1a) */
+  const streamWss = new WebSocketServer({ noServer: true, maxPayload: MAX_STREAM_FRAME_BYTES, verifyClient })
 
   // The local server's listener for phones: a second HTTP server per address, whose upgrades go to
   // the same WebSocket server, so a phone gets the same protocol. Requests that came in through it
@@ -428,6 +451,157 @@ export function startServer(
   const phoneRequests = new WeakSet<IncomingMessage>()
   /** Connections signed in with the `local` token: they hear `phoneAccess.changed` */
   const localSockets = new Set<WebSocket>()
+
+  /**
+   * A built-in plugin's stream (iOS Simulator S1a): the main socket's hello and token check, then the
+   * socket is the plugin's. It never pairs and never hears the main socket's events.
+   */
+  const acceptStream = (ws: WebSocket, req: IncomingMessage, url: URL, handler: PluginStreamHandler): void => {
+    const stopHeartbeat = startHeartbeat(ws, () => webSignIns?.used(ws, Date.now()))
+    const caller = `stream-${randomUUID()}`
+    const viaPhoneListener = phoneRequests.has(req)
+    const headerToken = bearerToken(req.headers.authorization)
+    const webSession =
+      web && sameOrigin(req.headers.origin, req.headers.host)
+        ? web.sessions.lookup(parseCookies(req.headers.cookie).get(SESSION_COOKIE), Date.now())
+        : undefined
+    let signedIn = false
+    let rejected = false
+    let rejectTimer: NodeJS.Timeout | undefined
+    const messageListeners: Array<(text: string) => void> = []
+    const closeListeners: Array<() => void> = []
+    const helloTimer = setTimeout(() => {
+      if (!signedIn && !rejected) ws.close(CLOSE_HELLO_TIMEOUT, 'no hello')
+    }, HELLO_TIMEOUT_MS)
+    const socket = {
+      send: (data: Uint8Array | string): void => {
+        if (ws.readyState === WebSocket.OPEN) ws.send(data, { binary: typeof data !== 'string' })
+      },
+      // Checked first: ws throws on a bad code or reason after it has marked the socket CLOSING,
+      // so a second close() would do nothing and the socket would hang.
+      close: (code?: number, reason?: string): void => {
+        if (!validStreamClose(code, reason)) {
+          console.warn(`[stream] a plugin closed its stream with a bad code or reason (${String(code)}); closing with 1011`)
+          ws.close(1011, 'internal error')
+          return
+        }
+        try {
+          ws.close(code, reason)
+        } catch (err) {
+          console.warn('[stream] closing a plugin stream failed:', err)
+          ws.terminate()
+        }
+      },
+      onMessage: (listener: (text: string) => void): void => {
+        messageListeners.push(listener)
+      },
+      onClose: (listener: () => void): void => {
+        closeListeners.push(listener)
+      },
+      bufferedAmount: (): number => ws.bufferedAmount
+    }
+    const onHello = (text: string): void => {
+      let frame: unknown
+      try {
+        frame = JSON.parse(text)
+      } catch {
+        ws.close(1002, 'invalid JSON')
+        return
+      }
+      if (!isRecord(frame) || typeof frame.type !== 'string') {
+        ws.close(1002, 'invalid frame')
+        return
+      }
+      if (frame.type !== 'hello') {
+        ws.close(CLOSE_HELLO_TIMEOUT, 'hello first')
+        return
+      }
+      clearTimeout(helloTimer)
+      if (typeof frame.protocolVersion !== 'number' || (frame.token !== undefined && typeof frame.token !== 'string')) {
+        ws.close(1002, 'invalid hello')
+        return
+      }
+      if (!SUPPORTED_PROTOCOL_VERSIONS.includes(frame.protocolVersion)) {
+        ws.close(CLOSE_UNSUPPORTED_VERSION, frame.protocolVersion < PROTOCOL_VERSION_V2 ? CLOSE_REASON_UPGRADE_CLIENT : 'unsupported protocol version')
+        return
+      }
+      const auth = authenticateHello({ frameToken: frame.token as string | undefined, headerToken, webSession, viaPhoneListener }, authDeps)
+      if (!auth.ok) {
+        console.warn(`[auth] rejected a plugin stream from ${req.socket.remoteAddress}${auth.localTokenOnPhoneListener ? ' (the local token, on the phone listener)' : ''}`)
+        rejected = true
+        rejectTimer = setTimeout(() => ws.close(CLOSE_UNAUTHORIZED, 'unauthorized'), BAD_TOKEN_CLOSE_DELAY_MS)
+        return
+      }
+      signedIn = true
+      streamAuthed.set(ws, auth.entry.hash)
+      if (!auth.token && webSession !== undefined) webSignIns?.add(ws, webSession.key, Date.now())
+      try {
+        handler(socket, { caller, query: url.searchParams })
+      } catch (err) {
+        console.warn(`[stream] the plugin stream at ${url.pathname} failed to start:`, err)
+        if (ws.readyState === WebSocket.OPEN) ws.close(1011, 'internal error')
+      }
+    }
+    ws.on('message', (raw: RawData, isBinary: boolean) => {
+      if (rejected || ws.readyState !== WebSocket.OPEN) return
+      if (isBinary) {
+        ws.close(1003, 'text frames only')
+        return
+      }
+      const text = raw.toString()
+      if (!signedIn) {
+        onHello(text)
+        return
+      }
+      if (!streamAuthed.has(ws)) return
+      for (const listener of messageListeners) {
+        try {
+          listener(text)
+        } catch (err) {
+          console.warn('[stream] a message listener failed:', err)
+        }
+      }
+    })
+    ws.on('close', () => {
+      clearTimeout(helloTimer)
+      stopHeartbeat()
+      clearTimeout(rejectTimer)
+      clearTimeout(revokeTimers.get(ws))
+      revokeTimers.delete(ws)
+      streamAuthed.delete(ws)
+      webSignIns?.delete(ws)
+      for (const listener of closeListeners) {
+        try {
+          listener()
+        } catch (err) {
+          console.warn('[stream] a close listener failed:', err)
+        }
+      }
+    })
+    ws.on('error', () => {})
+  }
+
+  /**
+   * Every upgrade, from either listener: a built-in plugin's stream path to its stream, anything
+   * else (any path, as before) to the main socket. `track`: the phone listener's note of its sockets.
+   */
+  const routeUpgrade = (req: IncomingMessage, socket: Duplex, head: Buffer, track?: (ws: WebSocket) => void): void => {
+    // An unparsable target goes to the main socket, as every upgrade did before plugin streams.
+    const url = requestUrl(req)
+    const handler = url ? plugins?.stream(url.pathname) : undefined
+    if (url && handler) {
+      streamWss.handleUpgrade(req, socket, head, (ws) => {
+        track?.(ws)
+        acceptStream(ws, req, url, handler)
+      })
+      return
+    }
+    wss.handleUpgrade(req, socket, head, (ws) => {
+      track?.(ws)
+      wss.emit('connection', ws, req)
+    })
+  }
+  httpServer.on('upgrade', (req, socket, head) => routeUpgrade(req, socket, head))
   const listenForPhones = (host: string, port: number): Promise<{ close(): void }> =>
     new Promise((resolve, reject) => {
       const server = createServer((_req, res) => {
@@ -443,13 +617,13 @@ export function startServer(
         sockets.add(socket)
         socket.on('close', () => sockets.delete(socket))
       })
+      const track = (ws: WebSocket): void => {
+        webSockets.add(ws)
+        ws.on('close', () => webSockets.delete(ws))
+      }
       server.on('upgrade', (req, socket, head) => {
         phoneRequests.add(req)
-        wss.handleUpgrade(req, socket, head, (ws) => {
-          webSockets.add(ws)
-          ws.on('close', () => webSockets.delete(ws))
-          wss.emit('connection', ws, req)
-        })
+        routeUpgrade(req, socket, head, track)
       })
       server.once('error', reject)
       server.listen(port, host, () => {
@@ -516,7 +690,6 @@ export function startServer(
   wss.on('connection', (ws, req) => {
     /** Set once hello is accepted. */
     let protocolVersion: number | undefined
-    let missedPongs = 0
     /** Set when hello is rejected: every later frame is ignored until the delayed close. */
     let rejected = false
     /** The token this connection signed in with (a web session's, for a browser): `pairing.create` records it as pairedBy */
@@ -566,17 +739,7 @@ export function startServer(
       if (protocolVersion === undefined) ws.close(CLOSE_HELLO_TIMEOUT, 'no hello')
     }, HELLO_TIMEOUT_MS)
 
-    const heartbeat = setInterval(() => {
-      if (ws.readyState !== WebSocket.OPEN) return
-      missedPongs += 1
-      if (missedPongs > 2) {
-        ws.terminate()
-        return
-      }
-      ws.ping()
-    }, HEARTBEAT_INTERVAL_MS)
-    ws.on('pong', () => {
-      missedPongs = 0
+    const stopHeartbeat = startHeartbeat(ws, () => {
       // A phone that answers is awake: what it was sent so far reached it.
       const phoneToken = connectedTokens.get(ws)
       if (phoneToken !== undefined) pusher?.heardFrom(phoneToken)
@@ -660,23 +823,18 @@ export function startServer(
           paired = { token: outcome.token, name: outcome.name }
           console.log(`[auth] paired a phone as token "${outcome.name}" from ${address}${outcome.pairedBy ? ` (code from token "${outcome.pairedBy}")` : ''}`)
         }
-        // An empty frame token falls back to the Authorization header, then to the web sign-in:
-        // its session must still be live and its token still listed.
-        const token = paired?.token || (frame.token as string | undefined) || headerToken
-        const entry = token
-          ? matchToken(store.config, token)
-          : webSession && web?.sessions.has(webSession.key, Date.now())
-            ? listTokens(store.config).find((t) => t.hash === webSession.tokenHash)
-            : undefined
-        // The app's own token never signs in through the phone listener: a local.json that leaked
-        // is of no use from the tailnet.
-        const localTokenOnPhoneListener = entry !== undefined && viaPhoneListener && entry.name === LOCAL_TOKEN_NAME
-        if (!entry || localTokenOnPhoneListener) {
-          console.warn(`[auth] rejected connection from ${req.socket.remoteAddress}${localTokenOnPhoneListener ? ' (the local token, on the phone listener)' : ''}`)
+        const auth = authenticateHello(
+          { pairedToken: paired?.token, frameToken: frame.token as string | undefined, headerToken, webSession, viaPhoneListener },
+          authDeps
+        )
+        if (!auth.ok) {
+          console.warn(`[auth] rejected connection from ${req.socket.remoteAddress}${auth.localTokenOnPhoneListener ? ' (the local token, on the phone listener)' : ''}`)
           rejected = true
           rejectTimer = setTimeout(() => ws.close(CLOSE_UNAUTHORIZED, 'unauthorized'), BAD_TOKEN_CLOSE_DELAY_MS)
           return
         }
+        const entry = auth.entry
+        const token = auth.token
         protocolVersion = frame.protocolVersion
         authed.set(ws, entry.hash)
         disconnectCaller = plugins?.connect(caller, (event, payload) => events.send(event, payload))
@@ -779,7 +937,7 @@ export function startServer(
       clearTimeout(rejectTimer)
       clearTimeout(revokeTimers.get(ws))
       revokeTimers.delete(ws)
-      clearInterval(heartbeat)
+      stopHeartbeat()
       authed.delete(ws)
       disconnectCaller?.()
       localSockets.delete(ws)
@@ -873,14 +1031,53 @@ export function startServer(
       if (authed.has(ws)) sendFrame(ws, { type: 'event', event: 'daemon.shutdown', payload })
       ws.close(1001, 'server shutting down')
     }
+    for (const ws of streamWss.clients) ws.close(1001, 'server shutting down')
     // After the loop above, so a phone gets the same frames as everyone else before its listener ends.
     phoneListener?.stop()
     wss.close()
+    streamWss.close()
     httpServer.close()
     return Promise.all([cleared, pluginsStopped]).then(() => undefined)
   }
 
   return trek
+}
+
+/**
+ * Pings the socket every HEARTBEAT_INTERVAL_MS and terminates it after more than two pings go unanswered;
+ * `onPong` hears each answer. Returns the stop, for the socket's close.
+ */
+function startHeartbeat(ws: WebSocket, onPong?: () => void): () => void {
+  let missedPongs = 0
+  const heartbeat = setInterval(() => {
+    if (ws.readyState !== WebSocket.OPEN) return
+    missedPongs += 1
+    if (missedPongs > 2) {
+      ws.terminate()
+      return
+    }
+    ws.ping()
+  }, HEARTBEAT_INTERVAL_MS)
+  ws.on('pong', () => {
+    missedPongs = 0
+    onPong?.()
+  })
+  return () => clearInterval(heartbeat)
+}
+
+/** A close a plugin may ask for: code 1000, 1001 or 3000-4999 (or none), reason at most 123 bytes of UTF-8 */
+function validStreamClose(code: number | undefined, reason: string | undefined): boolean {
+  if (code !== undefined && code !== 1000 && code !== 1001 && !(Number.isInteger(code) && code >= 3000 && code <= 4999)) return false
+  return reason === undefined || (typeof reason === 'string' && Buffer.byteLength(reason) <= 123)
+}
+
+/** The request's URL, or undefined for a target that doesn't parse (an absolute-form one with a bad port, say) */
+function requestUrl(req: IncomingMessage): URL | undefined {
+  try {
+    return new URL(req.url ?? '/', 'http://x')
+  } catch {
+    return undefined
+  }
 }
 
 function sendFrame(ws: WebSocket, frame: ServerFrameV2): void {

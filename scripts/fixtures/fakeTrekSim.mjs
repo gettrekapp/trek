@@ -1,0 +1,83 @@
+#!/usr/bin/env node
+// A stand-in for trek-sim (iOS Simulator S1a tests). Run it as `node scripts/fixtures/fakeTrekSim.mjs`. Env:
+//   FAKE_SIM_HELLO=ok|noxcode   FAKE_SIM_CRASH_AFTER_MS=<n>   FAKE_SIM_DEVICES=<json array>
+//   FAKE_SIM_FPS=<n> (default 30)   FAKE_SIM_BOOT_MS=<n> (default 20)   FAKE_SIM_BOOT_NOT_FOUND=1
+import { encodeJson, encodeVideo, FrameDecoder, KIND_JSON } from '../../plugins/sim/shared/frames.ts'
+
+const out = (buf) => process.stdout.write(buf)
+const send = (obj) => out(encodeJson(obj))
+const devices = JSON.parse(process.env.FAKE_SIM_DEVICES ?? '[{"udid":"U1","name":"iPhone 17 Pro","state":"shutdown","runtime":"iOS 27.2","deviceType":"iPhone 17 Pro"}]')
+const streams = new Map()
+const SPS_PPS_IDR = Buffer.from([0, 0, 0, 1, 0x67, 0x64, 0, 0x32, 0, 0, 0, 1, 0x68, 1, 0, 0, 0, 1, 0x65, 0xaa])
+const P_SLICE = Buffer.from([0, 0, 0, 1, 0x41, 0xbb])
+
+if (process.env.FAKE_SIM_HELLO === 'noxcode') {
+  send({ event: 'hello', ok: false, helperVersion: 'fake', problem: 'Needs Xcode 27 or later (found 26.1.1)' })
+} else {
+  send({ event: 'hello', ok: true, helperVersion: 'fake', xcodeVersion: '27.2', xcodePath: '/Applications/Xcode.app/Contents/Developer', coreSimulatorVersion: '1174.21' })
+}
+if (process.env.FAKE_SIM_CRASH_AFTER_MS) setTimeout(() => process.exit(3), Number(process.env.FAKE_SIM_CRASH_AFTER_MS))
+
+const reply = (id, result) => send({ id, ok: true, result })
+const fail = (id, code, message) => send({ id, ok: false, error: { code, message } })
+const setState = (d, state) => {
+  d.state = state
+  send({ event: 'deviceState', udid: d.udid, state })
+  // As trek-sim: a device's streams end when it stops being booted.
+  if (state === 'booted') return
+  for (const [sid, s] of streams) if (s.udid === d.udid) { clearInterval(s.timer); streams.delete(sid); send({ event: 'streamEnded', streamId: sid }) }
+}
+
+const decoder = new FrameDecoder((frame) => {
+  if (frame.kind !== KIND_JSON) return
+  const { id, op, udid, streamId } = frame.json
+  const d = devices.find((x) => x.udid === udid)
+  switch (op) {
+    case 'list': return reply(id, { devices })
+    case 'boot':
+      if (!d) return fail(id, 'NOT_FOUND', `no device ${udid}`)
+      if (process.env.FAKE_SIM_BOOT_NOT_FOUND) return fail(id, 'NOT_FOUND', `no device ${udid}`)
+      if (d.state === 'booted') return reply(id, {})
+      if (d.state === 'booting') return fail(id, 'BAD_STATE', 'already booting')
+      setState(d, 'booting')
+      return setTimeout(() => {
+        if (d.state !== 'booting') return fail(id, 'BAD_STATE', 'shut down during boot')
+        setState(d, 'booted')
+        reply(id, {})
+      }, Number(process.env.FAKE_SIM_BOOT_MS ?? 20))
+    case 'shutdown':
+      if (!d) return fail(id, 'NOT_FOUND', `no device ${udid}`)
+      setState(d, 'shutdown')
+      return reply(id, {})
+    case 'streamStart': {
+      if (!d) return fail(id, 'NOT_FOUND', `no device ${udid}`)
+      if (d.state !== 'booted') return fail(id, 'BAD_STATE', 'not booted')
+      if (typeof streamId !== 'number') return fail(id, 'FAILED', 'streamId required')
+      if (streams.has(streamId)) return fail(id, 'BAD_STATE', `stream ${streamId} is running`)
+      let n = 0
+      const s = { udid, wantKey: true, timer: setInterval(() => {
+        const key = s.wantKey || n % 60 === 0
+        s.wantKey = false
+        out(encodeVideo(streamId, key, BigInt(n * 33333), key ? SPS_PPS_IDR : P_SLICE))
+        n++
+      }, 1000 / Number(process.env.FAKE_SIM_FPS ?? 30)) }
+      streams.set(streamId, s)
+      return reply(id, { width: 604, height: 1312 })
+    }
+    case 'streamStop': {
+      const s = streams.get(streamId)
+      if (s) { clearInterval(s.timer); streams.delete(streamId) }
+      return reply(id, {})
+    }
+    case 'keyFrame': {
+      const s = streams.get(streamId)
+      if (!s) return fail(id, 'NOT_FOUND', 'no stream')
+      s.wantKey = true
+      return reply(id, {})
+    }
+    case 'neverAnswered': return // lets tests exercise the request timeout
+    default: return fail(id, 'FAILED', `unknown op ${op}`)
+  }
+})
+process.stdin.on('data', (chunk) => decoder.push(chunk))
+process.stdin.on('end', () => process.exit(0))

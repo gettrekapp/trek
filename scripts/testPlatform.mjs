@@ -3,6 +3,7 @@
 //
 //   test('…', { skip: posixOnly('a POSIX shell') }, () => …)
 //   test('…', { skip: windowsOnly('ConPTY') }, () => …)
+//   test('…', { skip: darwinOnly('the sim plugin') }, () => …)
 
 import { execFileSync } from 'node:child_process'
 import { rmSync } from 'node:fs'
@@ -62,3 +63,6 @@ export const posixOnly = (reason) => (process.platform === 'win32' ? `POSIX only
 
 /** Run only on Windows (the windows-latest CI job), for what only Windows has. */
 export const windowsOnly = (reason) => (process.platform !== 'win32' ? `Windows only: ${reason}` : false)
+
+/** Run only on macOS, for what only macOS has (a real server lists a macOS-only plugin as unavailable elsewhere). */
+export const darwinOnly = (reason) => (process.platform !== 'darwin' ? `macOS only: ${reason}` : false)

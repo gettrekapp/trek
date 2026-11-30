@@ -1,0 +1,50 @@
+import Foundation
+import FBControlCore
+
+let helperVersion = "1.0.0"
+let minimumXcodeMajor = 27
+let firstDTUHIDCoreSimulator = "1155.4"
+let coreSimulatorInfoPlist = "/Library/Developer/PrivateFrameworks/CoreSimulator.framework/Versions/A/Resources/Info.plist"
+
+struct HelloInfo {
+  var ok: Bool
+  var problem: String?
+  var xcodeVersion: String?
+  var xcodePath: String?
+  var coreSimulatorVersion: String?
+}
+
+/// The developer dir idb loads SimulatorKit and friends from: its own resolver (xcode_select_link, then
+/// `xcode-select -p`, symlinks resolved, Command Line Tools rejected; "" when there is no Xcode). DEVELOPER_DIR is
+/// deliberately not consulted, because idb doesn't.
+func developerDirectory() -> String? {
+  let dir = XcodeConfiguration.developerDirectory
+  return dir.isEmpty ? nil : dir
+}
+
+func plistString(_ path: String, _ key: String) -> String? {
+  (NSDictionary(contentsOfFile: path) as? [String: Any])?[key] as? String
+}
+
+func checkHost() -> HelloInfo {
+  guard let dev = developerDirectory(), !dev.contains("CommandLineTools") else {
+    return HelloInfo(ok: false, problem: "Needs Xcode \(minimumXcodeMajor) or later (no Xcode is selected; run xcode-select -s /Applications/Xcode.app)")
+  }
+  // TREK_SIM_XCODE_INFO_PLIST is for tests only: it stands in for <Xcode.app>/Contents/Info.plist.
+  let xcodePlist = ProcessInfo.processInfo.environment["TREK_SIM_XCODE_INFO_PLIST"] ?? ((dev as NSString).deletingLastPathComponent + "/Info.plist")
+  let xcode = plistString(xcodePlist, "CFBundleShortVersionString")
+  let coreSim = plistString(coreSimulatorInfoPlist, "CFBundleVersion")
+  var info = HelloInfo(ok: true, xcodeVersion: xcode, xcodePath: dev, coreSimulatorVersion: coreSim)
+  let major = Int(xcode?.split(separator: ".").first ?? "") ?? 0
+  if major < minimumXcodeMajor {
+    info.ok = false
+    info.problem = "Needs Xcode \(minimumXcodeMajor) or later (found \(xcode ?? "none"))"
+  } else if let coreSim, coreSim.compare(firstDTUHIDCoreSimulator, options: .numeric) == .orderedAscending {
+    info.ok = false
+    info.problem = "Needs CoreSimulator \(firstDTUHIDCoreSimulator) or later (found \(coreSim)); open Xcode once to finish its install"
+  } else if coreSim == nil {
+    info.ok = false
+    info.problem = "CoreSimulator is not installed; open Xcode once to finish its install"
+  }
+  return info
+}
