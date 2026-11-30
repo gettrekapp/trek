@@ -259,3 +259,39 @@ export function matchSetup(setups: DisplaySetup[], displays: DisplayInfo[]): Set
   }
   return best ? { setup: best.setup, exact: false, screenMap: best.map } : null
 }
+
+// ---- Spots -----------------------------------------------------------------
+
+/** One axis of spotToBounds: at least `min` long (no longer than `total`), and inside the span. */
+function spanOf(start: number, total: number, from: number, size: number, min: number): { at: number; len: number } {
+  const len = Math.min(total, Math.max(min, Math.round(size * total)))
+  const at = Math.round(start + from * total)
+  return { at: Math.max(start, Math.min(at, start + total - len)), len }
+}
+
+/** The bounds a rectangle of fractions takes in a work area: never under the window minimum, never outside it. */
+export function spotToBounds(rect: Rect, workArea: WindowBounds): WindowBounds {
+  const x = spanOf(workArea.x, workArea.width, rect.x, rect.w, MIN_WINDOW_WIDTH)
+  const y = spanOf(workArea.y, workArea.height, rect.y, rect.h, MIN_WINDOW_HEIGHT)
+  return { x: x.at, y: y.at, width: x.len, height: y.len }
+}
+
+/** One axis of boundsToSpot: the nearest grid lines, at least one cell apart, inside the screen. */
+function snapAxis(start: number, total: number, cells: number, from: number, len: number): [number, number] {
+  const line = (v: number): number => Math.max(0, Math.min(cells, Math.round(((v - start) / total) * cells)))
+  let a = line(from)
+  let b = line(from + len)
+  if (b <= a) {
+    a = Math.min(a, cells - 1)
+    b = a + 1
+  }
+  return [a / cells, (b - a) / cells]
+}
+
+/** A window's bounds as a spot on a screen, snapped to the screen's grid. */
+export function boundsToSpot(bounds: WindowBounds, screen: Pick<ScreenSnapshot, 'key' | 'workArea' | 'grid'>): Spot {
+  const { workArea: wa, grid } = screen
+  const [x, w] = snapAxis(wa.x, wa.width, grid.cols, bounds.x, bounds.width)
+  const [y, h] = snapAxis(wa.y, wa.height, grid.rows, bounds.y, bounds.height)
+  return { screen: screen.key, rect: { x, y, w, h } }
+}

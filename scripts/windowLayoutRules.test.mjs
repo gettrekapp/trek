@@ -1,7 +1,7 @@
 // scripts/windowLayoutRules.test.mjs
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { DEFAULT_GRID, EMPTY_LAYOUTS, fingerprint, matchSetup, parseWindowLayouts, snapshotScreens } from '../src/main/windowLayoutRules.ts'
+import { DEFAULT_GRID, EMPTY_LAYOUTS, fingerprint, matchSetup, parseWindowLayouts, snapshotScreens, boundsToSpot, spotToBounds } from '../src/main/windowLayoutRules.ts'
 
 const target = (projectId) => ({ kind: 'server', serverEntryId: 'local', projectId })
 const screen = (key, over = {}) => ({
@@ -139,4 +139,36 @@ test('matchSetup prefers more matching screens, then the setup seen last', () =>
 test('matchSetup finds nothing when no screen matches', () => {
   assert.equal(matchSetup([setupOf([dellRight, display(3, 1920, 0)])], [laptop]), null)
   assert.equal(matchSetup([], [laptop]), null)
+})
+
+const area = { x: 100, y: 50, width: 1200, height: 800 }
+
+test('spotToBounds turns fractions into the work area’s pixels', () => {
+  assert.deepEqual(spotToBounds({ x: 0, y: 0, w: 0.5, h: 1 }, area), { x: 100, y: 50, width: 600, height: 800 })
+  assert.deepEqual(spotToBounds({ x: 0.5, y: 0.5, w: 0.5, h: 0.5 }, area), { x: 700, y: 450, width: 600, height: 400 })
+})
+
+test('spotToBounds keeps the window minimum, inside the work area', () => {
+  const b = spotToBounds({ x: 5 / 6, y: 0.75, w: 1 / 6, h: 0.25 }, area) // 200x200 asked
+  assert.deepEqual(b, { x: 100 + 1200 - 480, y: 50 + 800 - 320, width: 480, height: 320 })
+  // A work area smaller than the minimum: the window takes all of it.
+  assert.deepEqual(spotToBounds({ x: 0, y: 0, w: 1, h: 1 }, { x: 0, y: 0, width: 400, height: 300 }), { x: 0, y: 0, width: 400, height: 300 })
+})
+
+const shot = { key: '1', workArea: area, grid: { cols: 6, rows: 4 } }
+
+test('boundsToSpot snaps to the nearest grid lines', () => {
+  // 610 wide from x=110: edges at 10/1200 and 620/1200 of the width → cells 0 and 3 of 6.
+  assert.deepEqual(boundsToSpot({ x: 110, y: 60, width: 610, height: 790 }, shot), { screen: '1', rect: { x: 0, y: 0, w: 3 / 6, h: 4 / 4 } })
+})
+
+test('boundsToSpot gives a window at least one cell, and clamps it to the screen', () => {
+  assert.deepEqual(boundsToSpot({ x: 700, y: 450, width: 10, height: 10 }, shot).rect, { x: 3 / 6, y: 2 / 4, w: 1 / 6, h: 1 / 4 })
+  assert.deepEqual(boundsToSpot({ x: -5000, y: -5000, width: 100, height: 100 }, shot).rect, { x: 0, y: 0, w: 1 / 6, h: 1 / 4 })
+  assert.deepEqual(boundsToSpot({ x: 5000, y: 5000, width: 100, height: 100 }, shot).rect, { x: 5 / 6, y: 3 / 4, w: 1 / 6, h: 1 / 4 })
+})
+
+test('a snapped spot goes back to bounds that snap to the same spot', () => {
+  const spot = boundsToSpot({ x: 340, y: 230, width: 500, height: 400 }, shot)
+  assert.deepEqual(boundsToSpot(spotToBounds(spot.rect, area), shot), spot)
 })
