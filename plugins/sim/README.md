@@ -20,7 +20,10 @@ Methods take `{projectId, worktreeId}` unless noted. A worktree uses its reposit
 `BAD_REQUEST` is a malformed project or worktree id; `NOT_FOUND` without a reason an unknown project or worktree.
 For `sim.boot` and `sim.shutdown`, `NOT_FOUND` with `details.reason: 'no-device'` means the worktree exists but has
 no chosen device, or it is gone. `CONFLICT` carries `reason: 'bad-state'`. `TOOL_ERROR` carries `details.reason`:
-`unavailable` (no usable helper: wrong Xcode, not installed, gave up after repeated crashes), `timeout`, or `failed`.
+`off` (the plugin is off for the project), `unavailable` (no usable helper: wrong Xcode, not installed, gave up after
+repeated crashes), `timeout`, or `failed`. A helper that couldn't start or whose hello said it can't run is tried
+again on a call 30 s later (after Xcode is installed or trek-sim built); one that gave up after crashes is not.
+`sim.boot` waits up to 180 s (a cold boot; trek-sim caps it at 170 s).
 
 There is no `sim.setProjectDevice`: a client writes the setting with core's
 `repo.setPluginSettings {projectId, repoId, pluginId: 'sim', values: {projectDevice}}`.
@@ -37,8 +40,13 @@ no pairing codes, and the Local server's token is refused on the phone listener)
 - text `{"type":"format","codec":"avc1.…","width":W,"height":H,"udid":…}`; again only when the codec changes;
 - binary messages, one per access unit: `u32be flags` (bit 0 = keyframe) · `u64be timestampMicros` · H.264 Annex-B AU.
 
+A server without the stream (an older one, or one where the plugin isn't available on its OS) treats the path as the
+main socket and answers the `hello` with a `welcome`: a client that gets a `welcome` here closes the socket and treats
+it as "no stream".
+
 Each viewer starts at a keyframe. A viewer more than 512 KiB behind skips to the next keyframe (one is requested
-once it has drained). In S1a the stream is fixed at 0.5 scale and 30 fps. Heartbeat is the main socket's.
+once it has drained). Viewers joining a running stream share one keyframe request per 500 ms. In S1a the stream is fixed at 0.5 scale and
+30 fps, and `format` is re-sent only on a codec change (a size change, such as rotation, comes in S2). Heartbeat is the main socket's.
 
 | Close code | Meaning |
 |---|---|
@@ -46,7 +54,7 @@ once it has drained). In S1a the stream is fixed at 0.5 scale and 30 fps. Heartb
 | `4002` | unsupported `protocolVersion` |
 | `1002` / `1003` | invalid JSON or `hello` / a binary frame from the client |
 | `4003` | bad token (after 500 ms), or a revoked one or web sign-out |
-| `4004` | sim: no device chosen or it is gone, unknown project or worktree, not booted, the stream ended, trek-sim restarted, the stream failed to start, or an unexpected error |
+| `4004` | sim: no device chosen or it is gone, unknown worktree, not booted, the stream ended, trek-sim restarted, the stream failed to start, or an unexpected error |
 | `4005` | sim: the plugin is off for the project, `projectId` missing or unknown, or trek-sim is unavailable or stopped |
 | `1011` | the server: the stream failed to start or asked for an invalid close code |
 | `1001` | the server is shutting down, or phone access was turned off |

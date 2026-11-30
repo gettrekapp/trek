@@ -213,3 +213,56 @@ test('a request too large to encode fails with FAILED', async (t) => {
   await h.ready()
   await assert.rejects(h.request('list', { pad: 'x'.repeat(17 * 1024 * 1024) }), (err) => err.code === 'FAILED')
 })
+
+test('trek-sim missing → "not installed"; ready() tries again after the retry delay', async (t) => {
+  let attempts = 0
+  const { h } = helperFor(t, {}, {
+    command: join(tmpdir(), 'no-such-dir-trek-sim', 'trek-sim'),
+    args: [],
+    retryAfterMs: 50,
+    spawn: async (cmd, args, opts) => { attempts++; return spawnCommand(cmd, args, opts) }
+  })
+  const first = await h.ready()
+  assert.equal(first.ok, false)
+  assert.equal(first.problem, 'trek-sim is not installed (build it with npm run sim:build, or set TREK_SIM_PATH)')
+  await h.ready()
+  assert.equal(attempts, 1, 'not before the delay')
+  await new Promise((r) => setTimeout(r, 80))
+  assert.equal((await h.ready()).ok, false)
+  assert.equal(attempts, 2)
+})
+
+test('hello ok: false → ready() tries again after the retry delay (Xcode installed meanwhile)', async (t) => {
+  const env = { FAKE_SIM_HELLO: 'noxcode' }
+  const { h, spawns } = helperFor(t, env, { retryAfterMs: 50 })
+  assert.equal((await h.ready()).ok, false)
+  delete env.FAKE_SIM_HELLO
+  assert.equal((await h.ready()).ok, false, 'not before the delay')
+  await new Promise((r) => setTimeout(r, 80))
+  assert.equal((await h.ready()).ok, true)
+  assert.equal(spawns.length, 2)
+  const { devices } = await h.request('list', {})
+  assert.equal(devices[0].udid, 'U1')
+})
+
+test('no retry once it gave up after repeated crashes', async (t) => {
+  const { h, spawns } = helperFor(t, { FAKE_SIM_CRASH_AFTER_MS: '30' }, { retryAfterMs: 0 })
+  void h.ready()
+  assert.ok(await until(() => /stopped after 3 crashes/.test(h.status().problem ?? '')))
+  const before = spawns.length
+  assert.equal((await h.ready()).ok, false)
+  await new Promise((r) => setTimeout(r, 50))
+  assert.equal(spawns.length, before)
+})
+
+test('the fake, as trek-sim: a running streamId is BAD_STATE; shutting a device down ends its streams', async (t) => {
+  const { h } = helperFor(t)
+  await h.ready()
+  const ended = []
+  h.onEvent((e) => { if (e.event === 'streamEnded') ended.push(e.streamId) })
+  await h.request('boot', { udid: 'U1' })
+  await h.request('streamStart', { udid: 'U1', streamId: 7, scale: 0.5, fps: 30 })
+  await assert.rejects(h.request('streamStart', { udid: 'U1', streamId: 7, scale: 0.5, fps: 30 }), (err) => err.code === 'BAD_STATE')
+  await h.request('shutdown', { udid: 'U1' })
+  assert.ok(await until(() => ended.includes(7)))
+})

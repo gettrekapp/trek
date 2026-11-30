@@ -317,3 +317,26 @@ test('a helper exit closes every viewer (4004 restarted, 4005 gave up); a new vi
   helper.emitExit({ gaveUp: true })
   assert.deepEqual(b.closed, { code: 4005, reason: 'trek-sim stopped' })
 })
+
+test('joining viewers share one keyFrame request per 500 ms', async () => {
+  let clock = 1000
+  const helper = fakeHelper(); const streams = createStreams(host(), helper, devicesFor(), { now: () => clock })
+  const keyFrames = () => helper.requests.filter((r) => r.op === 'keyFrame').length
+  const first = fakeSocket()
+  streams.accept(first, q('projectId=p&worktreeId=w')); await tick()
+  for (let i = 0; i < 3; i++) { streams.accept(fakeSocket(), q('projectId=p&worktreeId=w')); await tick() }
+  assert.equal(keyFrames(), 1)
+  clock += 499
+  streams.accept(fakeSocket(), q('projectId=p&worktreeId=w')); await tick()
+  assert.equal(keyFrames(), 1)
+  clock += 1
+  streams.accept(fakeSocket(), q('projectId=p&worktreeId=w')); await tick()
+  assert.equal(keyFrames(), 2)
+})
+
+test('a device lookup refused as off closes with 4005', async () => {
+  const s = fakeSocket()
+  const devices = { forWorktree: async () => { throw Object.assign(new Error('The iOS Simulator plugin is off for this project'), { details: { reason: 'off' } }) } }
+  createStreams(host(), fakeHelper(), devices).accept(s, q('projectId=p&worktreeId=w')); await tick()
+  assert.equal(s.closed.code, 4005)
+})

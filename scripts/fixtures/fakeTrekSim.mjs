@@ -20,7 +20,13 @@ if (process.env.FAKE_SIM_CRASH_AFTER_MS) setTimeout(() => process.exit(3), Numbe
 
 const reply = (id, result) => send({ id, ok: true, result })
 const fail = (id, code, message) => send({ id, ok: false, error: { code, message } })
-const setState = (d, state) => { d.state = state; send({ event: 'deviceState', udid: d.udid, state }) }
+const setState = (d, state) => {
+  d.state = state
+  send({ event: 'deviceState', udid: d.udid, state })
+  // As trek-sim: a device's streams end when it stops being booted.
+  if (state === 'booted') return
+  for (const [sid, s] of streams) if (s.udid === d.udid) { clearInterval(s.timer); streams.delete(sid); send({ event: 'streamEnded', streamId: sid }) }
+}
 
 const decoder = new FrameDecoder((frame) => {
   if (frame.kind !== KIND_JSON) return
@@ -42,14 +48,12 @@ const decoder = new FrameDecoder((frame) => {
     case 'shutdown':
       if (!d) return fail(id, 'NOT_FOUND', `no device ${udid}`)
       setState(d, 'shutdown')
-      for (const [sid, s] of streams) if (s.udid === udid) { clearInterval(s.timer); streams.delete(sid); send({ event: 'streamEnded', streamId: sid }) }
       return reply(id, {})
     case 'streamStart': {
       if (!d) return fail(id, 'NOT_FOUND', `no device ${udid}`)
       if (d.state !== 'booted') return fail(id, 'BAD_STATE', 'not booted')
       if (typeof streamId !== 'number') return fail(id, 'FAILED', 'streamId required')
-      const old = streams.get(streamId)
-      if (old) clearInterval(old.timer)
+      if (streams.has(streamId)) return fail(id, 'BAD_STATE', `stream ${streamId} is running`)
       let n = 0
       const s = { udid, wantKey: true, timer: setInterval(() => {
         const key = s.wantKey || n % 60 === 0

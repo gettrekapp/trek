@@ -23,10 +23,16 @@ export interface HelperOptions {
   timeoutMs?: { default: number }
   /** How long a started helper may take to say hello before it is killed (and restarted); default 20 s */
   helloTimeoutMs?: number
+  /**
+   * After a start that failed (the program didn't spawn, or its hello said it can't run), how long ready() keeps that
+   * answer before trying again (Xcode installed or trek-sim built meanwhile); default 30 s. Not after giving up.
+   */
+  retryAfterMs?: number
 }
 
 const helperError = (code: string, message: string): HelperError => Object.assign(new Error(message), { code })
-const SLOW_OPS: Record<string, number> = { boot: 120_000, shutdown: 60_000, streamStart: 15_000 }
+// boot: trek-sim caps a cold boot at 170 s.
+const SLOW_OPS: Record<string, number> = { boot: 180_000, shutdown: 60_000, streamStart: 15_000 }
 
 export function createHelper(options: HelperOptions) {
   const backoff = options.backoffMs ?? [1000, 2000, 5000, 10_000, 30_000]
@@ -41,6 +47,9 @@ export function createHelper(options: HelperOptions) {
   let nextId = 1
   let lastStderr = ''
   let restartTimer: NodeJS.Timeout | undefined
+  /** When the last start failed (no spawn, or hello ok: false), for ready()'s retry */
+  let failedAt: number | undefined
+  const retryAfterMs = options.retryAfterMs ?? 30_000
   const crashes: number[] = []
   const pending = new Map<number, { resolve(v: any): void; reject(e: HelperError): void; timer: NodeJS.Timeout }>()
   const eventListeners = new Set<(e: HelperEvent) => void>()
@@ -87,6 +96,7 @@ export function createHelper(options: HelperOptions) {
       return
     }
     if (json.event === 'hello') {
+      if (json.ok !== true) failedAt = Date.now()
       settleReady({
         ok: json.ok === true,
         ...(typeof json.problem === 'string' ? { problem: json.problem } : {}),
@@ -136,7 +146,14 @@ export function createHelper(options: HelperOptions) {
         }
       })
     } catch (err) {
-      settleReady({ ok: false, problem: `trek-sim could not start: ${err instanceof Error ? err.message : String(err)}` })
+      failedAt = Date.now()
+      const missing = (err as { code?: string }).code === 'ENOENT'
+      settleReady({
+        ok: false,
+        problem: missing
+          ? 'trek-sim is not installed (build it with npm run sim:build, or set TREK_SIM_PATH)'
+          : `trek-sim could not start: ${err instanceof Error ? err.message : String(err)}`
+      })
       return
     }
     const mine = spawned!
@@ -188,11 +205,21 @@ export function createHelper(options: HelperOptions) {
     ready(): Promise<HelperStatus> {
       if (stopped) return Promise.resolve({ ok: false, problem: 'trek-sim was stopped' })
       if (gaveUp) return Promise.resolve({ ok: false, problem: gaveUp })
+      if (status && !status.ok && failedAt !== undefined && Date.now() - failedAt >= retryAfterMs && !restartTimer && !starting) {
+        // Try again: drop the failed answer, and a program whose hello said it can't run (its exit is then ignored).
+        failedAt = undefined
+        status = undefined
+        const old = program
+        program = undefined
+        old?.stdin?.end()
+        old?.kill()
+      }
       if (status) return Promise.resolve(status)
       const waiting = new Promise<HelperStatus>((resolve) => readyWaiters.push(resolve))
       if (!program && !restartTimer && !starting) void start()
       return waiting
     },
+    /** Without starting it (kept for S1b and tests; the server's sim.status uses ready()) */
     status(): HelperStatus {
       return gaveUp ? { ok: false, problem: gaveUp } : status ?? { ok: false, problem: 'trek-sim is starting' }
     },

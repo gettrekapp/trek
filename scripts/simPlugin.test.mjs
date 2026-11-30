@@ -197,3 +197,12 @@ test('the helper saying NOT_FOUND for a listed device is NOT_FOUND no-device', a
   const s = await simHarness(t, { env: { FAKE_SIM_BOOT_NOT_FOUND: '1' } })
   s.refused(await s.callRaw('sim.boot', { projectId: s.projectId, worktreeId: s.worktreeId }), 'NOT_FOUND', 'no-device')
 })
+
+test('the plugin off for the project: boot and worktreeDevice are TOOL_ERROR off, before any helper call', async (t) => {
+  const s = await simHarness(t)
+  await s.call('project.updateSettings', { projectId: s.projectId, settings: { plugins: { sim: { enabled: false } } } })
+  const ids = { projectId: s.projectId, worktreeId: s.worktreeId }
+  s.refused(await s.callRaw('sim.boot', ids), 'TOOL_ERROR', 'off')
+  s.refused(await s.callRaw('sim.worktreeDevice', ids), 'TOOL_ERROR', 'off')
+  assert.ok(!s.events.some((e) => e.event === 'sim.device'), 'nothing booted')
+})

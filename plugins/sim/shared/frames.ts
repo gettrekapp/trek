@@ -104,7 +104,7 @@ export function encodeStreamChunk(key: boolean, timestampMicros: bigint, au: Uin
   return out
 }
 
-/** Whether an Annex-B access unit holds an IDR slice (NAL type 5). */
+/** Whether an Annex-B access unit holds an IDR slice (NAL type 5). Kept for S1b and tests (trek-sim flags keyframes). */
 export function isKeyFrameAU(au: Uint8Array): boolean {
   for (let i = 0; i + 3 < au.length; i++) {
     if (au[i] === 0 && au[i + 1] === 0 && au[i + 2] === 1) {

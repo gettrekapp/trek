@@ -8,6 +8,8 @@ import type { Helper } from './helper.ts'
 import type { Devices } from './devices.ts'
 
 const HIGH_WATER = 512 * 1024
+/** Viewers joining a running stream share one keyFrame request per this long */
+const JOIN_KEY_FRAME_MS = 500
 const LOW_WATER = 128 * 1024
 const SCALE = 0.5
 const FPS = 30
@@ -34,6 +36,8 @@ interface DeviceStream {
   started: boolean
   /** helper exits before this stream was created: after another exit, trek-sim's stream is gone */
   epoch: number
+  /** When a joining viewer last asked for a keyframe */
+  joinKeyAt?: number
 }
 
 /** `text` cut to at most MAX_REASON_BYTES of UTF-8, at a character boundary */
@@ -65,8 +69,10 @@ export function codecFromKeyFrame(au: Uint8Array): string | undefined {
 export function createStreams(
   host: Pick<ServerPluginHost, 'log' | 'isEnabled'>,
   helper: Pick<Helper, 'request' | 'onVideo' | 'onEvent' | 'onExit'>,
-  devices: Pick<Devices, 'forWorktree'>
+  devices: Pick<Devices, 'forWorktree'>,
+  options: { now?: () => number } = {}
 ) {
+  const now = options.now ?? Date.now
   const byUdid = new Map<string, DeviceStream>()
   const byId = new Map<number, DeviceStream>()
   let nextStreamId = 1
@@ -178,8 +184,8 @@ export function createStreams(
       try {
         device = await devices.forWorktree(projectId, ctx.query.get('worktreeId'))
       } catch (err) {
-        const unavailable = (err as { details?: { reason?: string } }).details?.reason === 'unavailable'
-        socket.close(unavailable ? 4005 : 4004, reasonOf(err))
+        const reason = (err as { details?: { reason?: string } }).details?.reason
+        socket.close(reason === 'unavailable' || reason === 'off' ? 4005 : 4004, reasonOf(err))
         return
       }
       if (closed) return
@@ -211,7 +217,9 @@ export function createStreams(
         byUdid.set(created.udid, created)
         byId.set(created.streamId, created)
         s = created
-      } else {
+      } else if (s.joinKeyAt === undefined || now() - s.joinKeyAt >= JOIN_KEY_FRAME_MS) {
+        // A burst of joins (a reconnect, several windows) shares one: its keyframe starts them all.
+        if (s.started) s.joinKeyAt = now()
         askKeyFrame(s)
       }
       stream = s

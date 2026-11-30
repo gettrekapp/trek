@@ -23,12 +23,15 @@ export function createDevices(host: ServerPluginHost, helper: Helper) {
     /** The device a worktree uses (S1: its repository's project device), checked against the helper's list */
     async forWorktree(projectId: unknown, worktreeId: unknown): Promise<SimDevice> {
       const wt = await host.checkedWorktree(projectId, worktreeId)
+      // Core doesn't gate plugin methods by project: the switch is checked here, before any helper call.
+      if (!host.isEnabled(projectId as string)) throw pluginError('TOOL_ERROR', 'The iOS Simulator plugin is off for this project', { reason: 'off' })
       const udid = host.repoSettings(projectId as string, wt.repoId).projectDevice
       if (typeof udid !== 'string' || udid === '') throw pluginError('NOT_FOUND', 'No simulator is chosen for this repository', { reason: 'no-device' })
       const device = (await list()).find((d) => d.udid === udid)
       if (!device) throw pluginError('NOT_FOUND', 'The chosen simulator no longer exists', { reason: 'no-device' })
       return device
     },
+    /** The last state seen (kept for S1b and tests) */
     state: (udid: string): string | undefined => states.get(udid)
   }
 }
