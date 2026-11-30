@@ -41,6 +41,8 @@ import type { TerminalMeta } from '../store'
 import type { EventPayloadsV2, MethodNameV2, MethodParamsV2, MethodResultsV2, TopicRev } from '../../../shared/protocolV2'
 import type { RevResult } from '../../../shared/client/connection'
 import type { GitWorktreeInfo, ProjectFile, Repository, SessionSelect } from '../../../shared/types'
+import type { PluginStream } from '../../../shared/plugins/client.ts'
+import { createStreamTracker, unavailableStream } from '../plugins/pluginStream.ts'
 
 /** `timeoutMs`: for the long ones (an environment's first boot, a compose run): the SDK's default is a minute */
 export type V2Request = <M extends MethodNameV2>(method: M, params: MethodParamsV2[M], options?: { timeoutMs?: number }) => Promise<MethodResultsV2[M]>
@@ -198,6 +200,8 @@ export interface V2BackendDeps {
   selectSession(select: SessionSelect, options?: { revealOnly?: boolean }): void
   /** A failure only a developer sees (the console) */
   log(message: string, err?: unknown): void
+  /** Opens a plugin's stream on the window's server entry (pluginStream.ts); absent: every stream closes 4101 */
+  openStream?(pluginId: string, name: string, query: Record<string, string>): PluginStream
 }
 
 /**
@@ -238,6 +242,9 @@ const CONTAINER_MS = 3 * 60_000
 const NOT_REGISTERED = "Registered on the server but it isn't visible here yet — try again."
 
 export function createV2Backend(deps: V2BackendDeps): WindowBackend {
+  /** The plugins' open streams, closed when the window leaves */
+  const streams = createStreamTracker()
+  deps.onLeave(() => streams.closeAll())
   const { projectId, request, requestWithRev } = deps
   const ids = (): V2IdMap => deps.ids() ?? { worktrees: {}, worktreeByPath: {}, sessions: {}, legacyByWorktree: {} }
 
@@ -1060,7 +1067,10 @@ export function createV2Backend(deps: V2BackendDeps): WindowBackend {
         return legacyId === undefined ? undefined : ids().worktrees[legacyId]?.worktreeId
       },
       onEvent: (event, listener) => (deps.onEvent as unknown as (e: string, l: (payload: unknown) => void) => () => void)(event, listener),
-      onConnected: (listener) => deps.onConnected(listener)
+      onConnected: (listener) => deps.onConnected(listener),
+      // Closed (silently) when the window leaves the project: their plugin components unmount with it.
+      openStream: (pluginId, name, query) =>
+        deps.left() || !deps.openStream ? unavailableStream('The window is not connected to a server') : streams.track(deps.openStream(pluginId, name, query))
     }
   }
   return backend

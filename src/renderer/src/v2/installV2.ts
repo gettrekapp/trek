@@ -13,12 +13,13 @@ import { windowEventSubscriber } from './windowEvents'
 import { createV2Backend, type V2Request, type V2RequestWithRev } from './backendV2'
 import { v2SetterOverrides } from './setterOverrides'
 import { applyV2Project, clearV2Projection, setV2ProjectionOptions, setV2ProjectOverlay, v2Ids } from './applyProjection'
-import { registeredServerEntry } from './serverClients'
+import { CLIENT_NAME, CLIENT_VERSION, registeredServerEntry } from './serverClients'
 import { cancelRepoPath, requestRepoPath } from './repoPathPrompt'
 import { cancelTeardown, requestTeardown } from './teardownPrompt'
 import { editReporter, errorCode, errorText } from './errors'
 import { requestSessionSelect } from '../attentionSelect'
 import { agentsRetryDelay, agentsStale, pluginProjectKeys, windowAgentsKey } from './sessionChoices'
+import { openPluginStream } from '../plugins/pluginStream.ts'
 import { BUILTIN_CLIENT_PLUGINS } from '../../../../plugins/builtin.client.ts'
 import { createNoteDrafts, setV2NoteDrafts } from './noteDrafts'
 import { createSettingsWriter, type ConflictChoice } from './settingsWriter'
@@ -173,7 +174,10 @@ export function installV2Window(entryId: string, projectId: string): V2Window {
     },
     windowFocused: () => document.hasFocus(),
     selectSession: requestSessionSelect,
-    log: (message, err) => console.error(`[server window] ${message}`, err ?? '')
+    log: (message, err) => console.error(`[server window] ${message}`, err ?? ''),
+    // Main (desktop) or the page (web) opens the socket on this entry; the hello's token stays '' either way.
+    openStream: (pluginId, name, query) =>
+      openPluginStream({ transport: window.api.v2Stream, serverEntryId: entryId, pluginId, name, query, client: CLIENT_NAME, clientVersion: CLIENT_VERSION })
   })
 
   // Settings edits: one compare-and-set per field, shown as pending (the overlay) until the

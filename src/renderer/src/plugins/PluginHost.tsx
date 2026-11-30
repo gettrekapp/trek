@@ -1,7 +1,7 @@
 // The project window's plugins (plugin system phase 1): each built-in plugin's Runtime and slot
 // components, mounted where the window's server has the plugin and it is on for the project, each
 // inside its host and an error boundary (a plugin that throws hides its own UI, not the window's).
-import { Component, useMemo, useSyncExternalStore, type ReactNode } from 'react'
+import { Component, useEffect, useMemo, useSyncExternalStore, type ReactNode } from 'react'
 import { PluginHostContext, type ClientPlugin, type ClientPluginHost, type MultiSlotName, type PluginRepo, type PluginSlotProps } from '../../../shared/plugins/client.ts'
 import { BUILTIN_CLIENT_PLUGINS } from '../../../../plugins/builtin.client.ts'
 import { getBackend, subscribeBackend, type WindowBackend } from '../backend'
@@ -9,7 +9,8 @@ import { allBranchTickets, allWorktrees, GLOBAL_WORKTREE_ID, useAppStore } from 
 import { revealTerminal, terminalLabel } from '../terminals'
 import { SettingNumber, SettingText } from '../components/SettingText'
 import type { ProjectFile, WorktreeInstance } from '../../../shared/types'
-import { createClientHost, type HostDeps } from './host'
+import { closeHostStreams, createClientHost, type HostDeps } from './host'
+import { unavailableStream } from './pluginStream.ts'
 import { cachedProjectSettings, cachedRepos } from './projectView'
 import { pluginActive, pluginRequired, pluginStatus, type PluginStatus } from './presence'
 import { sessionsSource, type SessionsSource } from './sessions.ts'
@@ -156,6 +157,7 @@ export function themeEntry(backend: WindowBackend, plugin: ClientPlugin): Plugin
       ...createClientHost(plugin.manifest, backend, hostDeps()),
       request: () => Promise.reject(new Error('A theme has no server half to ask')),
       onEvent: () => () => {},
+      openStream: () => unavailableStream('A theme has no server half to stream from'),
       setTicketInfo: () => {},
       repos: () => THEME_REPOS,
       onReposChanged: () => () => {},
@@ -243,6 +245,10 @@ export function PluginScope({ entry, fallback, children }: { entry: PluginEntry;
 /** Each active plugin's Runtime, remounted when the window's backend changes (keyed on the backend, not its project id: another server with the same project id remounts too). */
 export function PluginRuntimes(): React.JSX.Element {
   const entries = usePluginEntries()
+  // A plugin turned off loses the streams it opened (its components unmount; this catches one left open).
+  useEffect(() => {
+    for (const e of entries) if (!pluginActive(e.status)) closeHostStreams(e.host)
+  }, [entries])
   return (
     <>
       {entries
