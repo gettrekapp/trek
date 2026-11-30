@@ -22,3 +22,11 @@ export function streamQuery(query: Record<string, unknown>): string {
   }
   return params.toString()
 }
+
+/** ws(s)://<entry host>/<path>?<query>: always the absolute path (the server routes /<id>/<name> by absolute path). */
+export function streamUrl(entryUrl: string, path: string, query: string): string {
+  if (!path.startsWith('/')) throw new Error('stream path must be absolute')
+  const base = new URL(entryUrl)
+  const scheme = base.protocol === 'https:' || base.protocol === 'wss:' ? 'wss:' : 'ws:'
+  return `${scheme}//${base.host}${path}${query ? `?${query}` : ''}`
+}
