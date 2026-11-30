@@ -5,12 +5,21 @@ export const KIND_VIDEO = 0x56
 export const MAX_FRAME_BYTES = 16 * 1024 * 1024
 const VIDEO_HEADER_BYTES = 16
 
+/**
+ * A decoded frame. For a video frame, `au` is a view into the decoder's internal buffer, valid only during the
+ * `onFrame` call. Copy it (`Buffer.from(au)`) to keep it past the callback.
+ */
 export type HelperFrame =
   | { kind: typeof KIND_JSON; json: Record<string, unknown> }
   | { kind: typeof KIND_VIDEO; streamId: number; key: boolean; timestampMicros: bigint; au: Uint8Array }
 
+function assertFits(frameBytes: number): void {
+  if (frameBytes > MAX_FRAME_BYTES) throw new Error(`trek-sim frame too large (${frameBytes} bytes)`)
+}
+
 export function encodeJson(value: Record<string, unknown>): Buffer {
   const body = Buffer.from(JSON.stringify(value), 'utf8')
+  assertFits(1 + body.length)
   const out = Buffer.alloc(5 + body.length)
   out.writeUInt32BE(1 + body.length, 0)
   out[4] = KIND_JSON
@@ -19,6 +28,7 @@ export function encodeJson(value: Record<string, unknown>): Buffer {
 }
 
 export function encodeVideo(streamId: number, key: boolean, timestampMicros: bigint, au: Uint8Array): Buffer {
+  assertFits(1 + VIDEO_HEADER_BYTES + au.length)
   const out = Buffer.alloc(5 + VIDEO_HEADER_BYTES + au.length)
   out.writeUInt32BE(1 + VIDEO_HEADER_BYTES + au.length, 0)
   out[4] = KIND_VIDEO
@@ -29,14 +39,29 @@ export function encodeVideo(streamId: number, key: boolean, timestampMicros: big
   return out
 }
 
-/** Collects stdout chunks and calls `onFrame` per whole frame. A malformed frame throws (the caller restarts the helper). */
+/**
+ * Collects stdout chunks and calls `onFrame` per whole frame. A malformed frame throws (the caller restarts the
+ * helper). After a throw the decoder is dead: later `push` calls do nothing, so a dying helper's trailing output
+ * does not throw again. `onFrame` must not throw: a throw from it surfaces from `push` as a protocol error.
+ */
 export class FrameDecoder {
   #buf: Buffer = Buffer.alloc(0)
   #onFrame: (frame: HelperFrame) => void
+  #failed = false
   constructor(onFrame: (frame: HelperFrame) => void) {
     this.#onFrame = onFrame
   }
   push(chunk: Uint8Array): void {
+    if (this.#failed) return
+    try {
+      this.#drain(chunk)
+    } catch (err) {
+      this.#failed = true
+      this.#buf = Buffer.alloc(0)
+      throw err
+    }
+  }
+  #drain(chunk: Uint8Array): void {
     this.#buf = this.#buf.length === 0 ? Buffer.from(chunk) : Buffer.concat([this.#buf, chunk])
     while (this.#buf.length >= 4) {
       const length = this.#buf.readUInt32BE(0)
