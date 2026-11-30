@@ -5,9 +5,14 @@
 #   version      the tag matches the three package.json versions
 #   ci           ci.yml (typecheck, unit tests, build, Node smokes, the phone's export)   ┐ gate
 #   macos-smokes macos-smokes.yml (the Electron smokes, macOS and Linux, one at a time)   ┘
+#   trek-sim     the iOS Simulator plugin's helper (native/trek-sim), built once with Xcode 27 on
+#                an Apple silicon runner (arm64 only: Xcode 27's CoreSimulator is Apple-silicon
+#                only), signed (Developer ID, hardened runtime, build/entitlements.trek-sim.plist)
+#                and notarized; not a release file itself: mac-app and the darwin-arm64 leg of
+#                server-mac ship that exact binary
 #   mac-app      Trek-X.Y.Z-arm64.dmg: the app signed (Developer ID), hardened runtime, notarized
 #                and stapled, and the dmg notarized and stapled too; verified, then the
-#                packaged-app smokes run against it. It and server-mac are the only jobs that use
+#                packaged-app smokes run against it. It, trek-sim and server-mac are the only jobs that use
 #                the Apple signing secrets: they live in the `release` environment (limited to v*
 #                tags), not the repository, as the Windows ones (windows-app, server-win) do. `release` names that environment too, for the key
 #                that signs SHA256SUMS.
@@ -30,7 +35,8 @@
 #                environment for that
 #   server-mac   trek-server-X.Y.Z-darwin-<arch>.tar.gz the same way, with node-pty's pty.node and
 #                spawn-helper signed (Developer ID, hardened runtime) and notarized, the smoke
-#                unpacking it quarantined as a browser download is (--notarized)
+#                unpacking it quarantined as a browser download is (--notarized); darwin-arm64
+#                also carries trek-sim in bin/ (--sim, and the smoke's --expect-sim), darwin-x64 none
 #   relay        trek-relay-X.Y.Z.cjs (+ .sha256)
 #   release      SHA256SUMS over everything, SHA256SUMS.sig (its signature, for trek-server update)
 #                when the signing key is set up, then `gh release create --draft` (a re-run that
@@ -96,12 +102,12 @@ jobs:
 
   mac-app:
     name: Trek.app (signed, notarized)
-    needs: version
+    needs: [version, trek-sim]
     runs-on: macos-latest
     timeout-minutes: 120
     # The signing and notarization secrets are the `release` environment's (docs/RELEASING.md):
-    # only jobs that name it, on a v* tag it allows, can read them (this one, server-mac, and
-    # release for the update signing key).
+    # only jobs that name it, on a v* tag it allows, can read them (this one, trek-sim,
+    # server-mac, and release for the update signing key).
     environment: release
     permissions:
       contents: read
@@ -146,6 +152,17 @@ jobs:
       - run: npm ci --no-audit --no-fund
       - name: Build (npm run build)
         run: npm run build
+      # The trek-sim job's signed, notarized binary, where package.json's build.mac.extraResources
+      # takes it from (electron-builder fails on a missing file). electron-builder re-signs it with
+      # the app (entitlements.mac.inherit.plist, which has its disable-library-validation).
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: trek-sim
+          path: build/bin
+      - name: trek-sim is in build/bin
+        run: |
+          chmod +x build/bin/trek-sim
+          ls -l build/bin/trek-sim
       # electron-builder: rebuilds node-pty for Electron, signs every Mach-O in the app (Electron's
       # helpers and frameworks, node-pty's pty.node and spawn-helper in app.asar.unpacked) with the
       # hardened runtime and build/entitlements.mac*.plist, notarizes the app and staples it, then
@@ -172,7 +189,7 @@ jobs:
           dmg="dist/Trek-$VERSION-arm64.dmg"
           notarize "$dmg"
           xcrun stapler staple "$dmg"
-      - name: Verify the signature, hardened runtime, notarization and node-pty
+      - name: Verify the signature, hardened runtime, notarization, node-pty and trek-sim
         run: |
           set -euo pipefail
           app=dist/mac-arm64/Trek.app
@@ -202,6 +219,15 @@ jobs:
             fi
           done < <(find "$unpacked" -type f)
           [ "$found" -gt 0 ] || { echo "::error::no native files under app.asar.unpacked: node-pty is missing"; exit 1; }
+          # trek-sim, the iOS Simulator plugin's helper: executable, signed with the hardened runtime, arm64.
+          sim="$app/Contents/Resources/bin/trek-sim"
+          [ -f "$sim" ] && [ -x "$sim" ] || { echo "::error::$sim is missing or not executable"; exit 1; }
+          codesign --verify --strict --verbose=2 "$sim"
+          sig=$(codesign -dv "$sim" 2>&1)
+          grep -Eq 'flags=.*runtime' <<<"$sig" || { echo "::error::$sim is not signed with the hardened runtime"; exit 1; }
+          archs=$(lipo -archs "$sim")
+          [ "$archs" = arm64 ] || { echo "::error::$sim is '$archs', not arm64"; exit 1; }
+          echo "signed: Resources/bin/trek-sim ($archs)"
           xcrun stapler validate "$app"
           spctl --assess --type execute --verbose=4 "$app"
           # The dmg carries its own notarization ticket.
@@ -437,6 +463,108 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  # trek-sim, built once and signed once: mac-app and server-mac's darwin-arm64 leg ship this exact
+  # file. Xcode 27 (and the CoreSimulator/SimulatorKit it links) runs only on Apple silicon, so
+  # it is arm64 only and the darwin-x64 tarball carries none.
+  trek-sim:
+    name: trek-sim (signed, notarized)
+    needs: version
+    runs-on: macos-latest
+    timeout-minutes: 60
+    # The signing secrets, as for mac-app.
+    environment: release
+    permissions:
+      contents: read
+    steps:
+      # Signed now, or not at all: the app and the arm64 tarball ship this binary as it leaves here.
+      - name: Signing and notarization secrets are set
+        env:
+          HAS_CSC_LINK: ${{ secrets.CSC_LINK != '' }}
+          HAS_CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD != '' }}
+          HAS_API_KEY: ${{ secrets.APPLE_API_KEY_P8 != '' && secrets.APPLE_API_KEY_ID != '' && secrets.APPLE_API_ISSUER != '' }}
+          HAS_ANY_API_KEY: ${{ secrets.APPLE_API_KEY_P8 != '' || secrets.APPLE_API_KEY_ID != '' || secrets.APPLE_API_ISSUER != '' }}
+          HAS_APPLE_ID: ${{ secrets.APPLE_ID != '' && secrets.APPLE_APP_SPECIFIC_PASSWORD != '' && secrets.APPLE_TEAM_ID != '' }}
+        run: |
+          missing=()
+          [ "$HAS_CSC_LINK" = true ] || missing+=("CSC_LINK (the Developer ID Application certificate, .p12, base64)")
+          [ "$HAS_CSC_KEY_PASSWORD" = true ] || missing+=("CSC_KEY_PASSWORD (the .p12's password)")
+          if [ "$HAS_API_KEY" != true ] && [ "$HAS_APPLE_ID" != true ]; then
+            if [ "$HAS_ANY_API_KEY" = true ]; then
+              missing+=("all three of APPLE_API_KEY_P8, APPLE_API_KEY_ID and APPLE_API_ISSUER (only some are set)")
+            else
+              missing+=("APPLE_API_KEY_P8 + APPLE_API_KEY_ID + APPLE_API_ISSUER (App Store Connect API key; or APPLE_ID + APPLE_APP_SPECIFIC_PASSWORD + APPLE_TEAM_ID)")
+            fi
+          fi
+          if [ ${#missing[@]} -gt 0 ]; then
+            echo "::error title=Release not signed::trek-sim ships signed and notarized in Trek.app and the darwin-arm64 trek-server tarball, and the release refuses to ship it unsigned. Missing secrets in the release environment: ${missing[*]}. See docs/RELEASING.md."
+            exit 1
+          fi
+          if [ "$HAS_API_KEY" = true ]; then echo "Notarizing with the App Store Connect API key"; else echo "Notarizing with the Apple ID"; fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # npm runs sim:build (only swift, so no npm ci); macos-signing.sh's notarize() uses node.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      # trek-sim links Xcode 27's private CoreSimulator/SimulatorKit headers: no other Xcode builds it.
+      - name: Select Xcode 27
+        run: |
+          shopt -s nullglob
+          xcodes=(/Applications/Xcode_27*.app)
+          if [ ${#xcodes[@]} -eq 0 ]; then
+            all=(/Applications/Xcode*.app)
+            echo "::error::No Xcode 27 on this runner: ${all[*]}"
+            exit 1
+          fi
+          xc=$(printf '%s\n' "${xcodes[@]}" | sort -V | tail -1)
+          sudo xcode-select -s "$xc/Contents/Developer"
+          xcodebuild -version
+      - name: Build (npm run sim:build)
+        run: |
+          set -euo pipefail
+          npm run sim:build
+          archs=$(lipo -archs native/trek-sim/.build/release/trek-sim)
+          [ "$archs" = arm64 ] || { echo "::error::trek-sim is '$archs', not arm64"; exit 1; }
+          # .build/release is a symlink into .build/arm64-apple-macosx: sign a plain copy.
+          mkdir -p "$RUNNER_TEMP/trek-sim"
+          cp native/trek-sim/.build/release/trek-sim "$RUNNER_TEMP/trek-sim/trek-sim"
+      # Its own entitlements (disable-library-validation, for Apple's private frameworks). The
+      # notary takes a zip; a bare Mach-O cannot be stapled, so Gatekeeper fetches the ticket online
+      # on first run, as for node-pty in the tarballs.
+      - name: Sign and notarize
+        env:
+          CSC_LINK: ${{ secrets.CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          # The signing keychain, the notary credentials and notarize(), removed however the step ends.
+          source scripts/macos-signing.sh
+          sim="$RUNNER_TEMP/trek-sim/trek-sim"
+          codesign --force --options runtime --timestamp --entitlements build/entitlements.trek-sim.plist \
+            --sign 'Developer ID Application' --keychain "$CSC_KEYCHAIN" "$sim"
+          codesign --verify --strict --verbose=2 "$sim"
+          info=$(codesign -dv --verbose=4 "$sim" 2>&1)
+          grep -E '^(Identifier|Authority|TeamIdentifier|Timestamp|CodeDirectory)' <<<"$info"
+          grep -q '^Authority=Developer ID Application' <<<"$info" || { echo "::error::trek-sim is not signed with a Developer ID Application certificate"; exit 1; }
+          grep -Eq 'flags=.*runtime' <<<"$info" || { echo "::error::trek-sim is not signed with the hardened runtime"; exit 1; }
+          entitlements=$(codesign -d --entitlements - "$sim" 2>/dev/null)
+          grep -q 'com.apple.security.cs.disable-library-validation' <<<"$entitlements" || { echo "::error::trek-sim lacks its entitlements"; exit 1; }
+          ditto -c -k --keepParent "$sim" "$RUNNER_TEMP/trek-sim.zip"
+          notarize "$RUNNER_TEMP/trek-sim.zip"
+      # The signed binary itself, not the zip: only this run's mac-app and server-mac use it.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: trek-sim
+          path: ${{ runner.temp }}/trek-sim/trek-sim
+          if-no-files-found: error
+          retention-days: 1
+
   # The macOS tarballs: node-pty's pty.node and spawn-helper signed (Developer ID, hardened runtime)
   # and notarized. A browser download is quarantined and tar passes that on to every file it
   # unpacks; macOS then loads a quarantined native module only if it is notarized ("library load
@@ -445,7 +573,7 @@ jobs:
   # tarball quarantined (--notarized), so its pty check is Gatekeeper's.
   server-mac:
     name: trek-server ${{ matrix.target }} (signed, notarized)
-    needs: version
+    needs: [version, trek-sim]
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     # The signing secrets, as for mac-app.
@@ -502,6 +630,18 @@ jobs:
         run: |
           npm run build:web
           npm --prefix server run build
+      # The trek-sim job's signed, notarized binary, for bin/trek-sim (darwin-arm64 only: the
+      # darwin-x64 tarball carries none, and its smoke checks that).
+      - if: matrix.target == 'darwin-arm64'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: trek-sim
+          path: ${{ runner.temp }}/trek-sim
+      - if: matrix.target == 'darwin-arm64'
+        name: trek-sim is downloaded
+        run: |
+          chmod +x "$RUNNER_TEMP/trek-sim/trek-sim"
+          ls -l "$RUNNER_TEMP/trek-sim/trek-sim"
       - name: Package, sign and notarize
         env:
           CSC_LINK: ${{ secrets.CSC_LINK }}
@@ -515,7 +655,12 @@ jobs:
         run: |
           # The signing keychain, the notary credentials and notarize(), removed however the step ends.
           source scripts/macos-signing.sh
-          node scripts/package-server.mjs --out dist-release --sign 'Developer ID Application'
+          # --sim copies the already signed trek-sim as it is (with --sign it checks the signature).
+          if [ "${{ matrix.target }}" = darwin-arm64 ]; then
+            node scripts/package-server.mjs --out dist-release --sign 'Developer ID Application' --sim "$RUNNER_TEMP/trek-sim/trek-sim"
+          else
+            node scripts/package-server.mjs --out dist-release --sign 'Developer ID Application'
+          fi
           tarball="dist-release/trek-server-$VERSION-${{ matrix.target }}.tar.gz"
           test -f "$tarball"
           # The notary takes a zip; its ticket is for the signed files (their code hashes), so the
@@ -526,7 +671,12 @@ jobs:
           native=$(dirname "$(find "$unpacked" -path '*/node-pty/*' -name pty.node)")
           ditto -c -k --keepParent "$native" "$RUNNER_TEMP/node-pty-native.zip"
           notarize "$RUNNER_TEMP/node-pty-native.zip"
-      - name: Unpack it quarantined and run it
+      - if: matrix.target == 'darwin-arm64'
+        name: Unpack it quarantined and run it
+        run: node scripts/server-tarball-smoke.mjs --notarized --expect-sim "dist-release/trek-server-$VERSION-${{ matrix.target }}.tar.gz"
+      # darwin-x64: the smoke fails by itself if a trek-sim is there.
+      - if: matrix.target != 'darwin-arm64'
+        name: Unpack it quarantined and run it
         run: node scripts/server-tarball-smoke.mjs --notarized "dist-release/trek-server-$VERSION-${{ matrix.target }}.tar.gz"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -573,7 +723,7 @@ jobs:
 
   release:
     name: Draft GitHub Release
-    needs: [version, ci, macos-smokes, mac-app, linux-app, windows-app, server, server-win, server-mac, relay]
+    needs: [version, ci, macos-smokes, trek-sim, mac-app, linux-app, windows-app, server, server-win, server-mac, relay]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     # The key that signs SHA256SUMS is the `release` environment's too (docs/RELEASING.md): only
@@ -601,6 +751,9 @@ jobs:
         with:
           path: artifacts
           merge-multiple: true
+      # The trek-sim artifact is not a release file: it ships inside Trek.app and the darwin-arm64 tarball.
+      - name: Leave out trek-sim
+        run: rm -f artifacts/trek-sim
       - name: SHA256SUMS
         working-directory: artifacts
         run: |

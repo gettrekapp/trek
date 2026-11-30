@@ -40,9 +40,10 @@ version (0.2.0 today). A version with a prerelease part (`0.3.0-rc.1`) makes a p
 
 3. Watch **Actions → Release**. It takes the longest of: the Electron smokes (about an hour), the
    signed apps (notarization usually takes 5–15 minutes), the server tarballs.
-   The `mac-app`, `server-mac`, `windows-app` (its `signed` job), `server-win` and `release` jobs run in the `release` environment: if you gave
+   The `trek-sim`, `mac-app`, `server-mac`, `windows-app` (its `signed` job), `server-win` and `release` jobs run in the `release` environment: if you gave
    it a required reviewer, each waits for an approval (**Review deployments** on the run's page)
-   before it starts. `mac-app`, `server-mac`, `windows-app` and `server-win` ask at the start of the run; `release` asks once
+   before it starts. `trek-sim`, `windows-app` and `server-win` ask at the start of the run, `mac-app` and `server-mac` once
+   `trek-sim` (the signed iOS Simulator helper they ship) is done; `release` asks once
    everything else is green, so a release needs one more approval at its end, before the draft
    is made.
 4. Before the first Linux release, once the run is green, run the manual checklist in
@@ -304,7 +305,7 @@ https, so the leaked key alone does not let anyone install something on them.
 ## One-time GitHub setup
 
 The signing and notarization secrets live in a GitHub **environment** named `release`, not in the
-repository's secrets: only the `mac-app`, `server-mac`, `windows-app` (`signed`), `server-win` and `release` jobs name that environment
+repository's secrets: only the `trek-sim`, `mac-app`, `server-mac`, `windows-app` (`signed`), `server-win` and `release` jobs name that environment
 (`release` for the key that signs `SHA256SUMS`, which only its signing step is given), and the
 environment only lets a `v*` tag use it, so no branch, pull request or other workflow can read
 them. A tag ruleset then limits who can create a `v*` tag.
@@ -315,8 +316,9 @@ them. A tag ruleset then limits who can create a `v*` tag.
      tag rule** → Ref type **Tag**, name pattern `v*`. (Leave no branch rule: the release runs
      only on tags.)
    - Optional: **Required reviewers** → add yourself (or the release managers). Each job that
-     names the environment then waits for an approval on each release run: `mac-app`,
-     `server-mac`, `windows-app` and `server-win` when the run starts (they can be approved together), and `release` at the end,
+     names the environment then waits for an approval on each release run: `trek-sim`,
+     `windows-app` and `server-win` when the run starts (they can be approved together), `mac-app` and `server-mac` once
+     `trek-sim` is done, and `release` at the end,
      when everything else has passed. Leave *Prevent self-review* off if you are the only
      reviewer and you push the tags yourself.
    - Optional: leave *Allow administrators to bypass configured protection rules* unchecked.
