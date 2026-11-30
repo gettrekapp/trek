@@ -331,8 +331,35 @@ export interface PluginInstance {
   agentProviders?: AgentProvider[]
   /** A value for one of the manifest's `projectSettings` keys (already the declared kind): its problem, or null */
   checkProjectSetting?(key: string, value: string): string | null
+  /**
+   * WebSocket endpoints at `/<id>/<name>` on the server's HTTP listener(s), with the same hello and token check as
+   * the main socket (PROTOCOL.md, "Plugin streams"). A built-in plugin's only, by construction: the server's registry
+   * is built only from BUILTIN_SERVER_PLUGINS (like `outlive` and `binaryStdio`), so there is no runtime gate.
+   */
+  streams?: Record<string, PluginStreamHandler>
   dispose?(): void
 }
+
+/** A WebSocket a plugin serves (plugins: iOS Simulator S1a), already past the hello and token check. */
+export interface PluginStreamSocket {
+  /** A binary message (Uint8Array) or a text one (string). Dropped once the socket is closed. */
+  send(data: Uint8Array | string): void
+  close(code?: number, reason?: string): void
+  /** Text messages from the client (binary ones close the socket with 1003) */
+  onMessage(listener: (text: string) => void): void
+  onClose(listener: () => void): void
+  /** Bytes queued but not yet sent */
+  bufferedAmount(): number
+}
+
+export interface PluginStreamContext {
+  /** The connection id, as PluginCallContext.caller */
+  caller: string
+  /** The URL's query */
+  query: URLSearchParams
+}
+
+export type PluginStreamHandler = (socket: PluginStreamSocket, ctx: PluginStreamContext) => void
 
 export interface ServerPlugin {
   manifest: PluginManifest
