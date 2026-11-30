@@ -249,13 +249,13 @@ test('close 4003 → error "Not signed in to this server"', async () => {
   assert.equal(t.streams.length, 1)
 })
 
-test('close 4101 → error "Not connected"; retry() starts again', async () => {
+test('close 4101 (before or after open) → error "Not connected to the server"; retry() starts again', async () => {
   const t = setup()
   await t.c.start()
   t.last().serverClose(4101, 'not connected')
   await flush()
   assert.equal(t.c.getState().kind, 'error')
-  assert.equal(t.c.getState().message, 'Not connected')
+  assert.equal(t.c.getState().message, 'Not connected to the server')
   t.clock.advance(60_000)
   assert.equal(t.streams.length, 1)
   await t.c.retry()
@@ -317,7 +317,12 @@ test('close 1011 or another code → error with the reason', async () => {
   t.last().serverClose(1011, 'the stream failed to start')
   await flush()
   assert.equal(t.c.getState().kind, 'error')
-  assert.equal(t.c.getState().message, 'the stream failed to start')
+  assert.equal(t.c.getState().message, 'The simulator stream closed: the stream failed to start')
+  const u = setup()
+  await u.c.start()
+  u.last().serverClose(4999, '')
+  await flush()
+  assert.equal(u.c.getState().message, 'The simulator stream closed (4999)')
 })
 
 // --- sim.device
@@ -369,15 +374,17 @@ test('sim.device booted cuts short a pending reopen; noDevice/off/noStream ignor
 
 // --- boot() / shutdown()
 
-test('boot(): booting, then the stream once it resolves; an error is shown as error{message}', async () => {
+test('boot(): booting, then the stream once it resolves (asking the server when no booted event came); an error is shown as error{message}', async () => {
   const t = setup({ device: dev('shutdown') })
   await t.c.start()
   const p = t.c.boot()
   assert.equal(t.c.getState().kind, 'booting')
   assert.equal(t.c.getState().busy, 'boot')
   assert.deepEqual(t.calls.at(-1), 'boot:W1')
+  t.api.deviceResult = dev('booted')
   t.api.bootResult.resolve({})
   await p
+  assert.equal(t.calls.at(-2), 'worktreeDevice:W1')
   assert.equal(t.c.getState().kind, 'connecting')
   assert.equal(t.c.getState().busy, null)
   assert.equal(t.openCount(), 1)
@@ -528,4 +535,208 @@ test('subscribe returns its unsubscribe', async () => {
   off()
   t.deviceEvent('U1', 'shutdown')
   assert.equal(n, seen)
+})
+
+// --- review fixes
+
+test('no WebCodecs (the real decoder, VideoDecoder undefined) → unsupported, never streaming', async () => {
+  const { createDecoder } = await import('../plugins/sim/client/decoder.ts')
+  const t = setup()
+  // a controller with the real decoder and nothing to decode with
+  const clock = fakeClock()
+  const streams = []
+  const c = createSimController({
+    worktreeId: 'W1',
+    api: t.api,
+    openStream: () => { const s = fakeStream(); streams.push(s); return s },
+    onDeviceEvent: () => () => {},
+    createDecoder: (d) => createDecoder({ VideoDecoder: undefined, EncodedVideoChunk: undefined, ...d }),
+    now: clock.now,
+    setTimeout: clock.setTimeout,
+    clearTimeout: clock.clearTimeout
+  })
+  const kinds = []
+  c.subscribe(() => kinds.push(c.getState().kind))
+  await c.start()
+  streams[0].text(JSON.stringify(FORMAT))
+  await flush()
+  assert.equal(c.getState().kind, 'unsupported')
+  assert.equal(kinds.includes('streaming'), false)
+  assert.equal(streams[0].closed, true)
+})
+
+test('streaming: hasFrame false until the first decoded frame, then one update', async () => {
+  const t = setup()
+  await t.c.start()
+  t.last().text(JSON.stringify(FORMAT))
+  assert.equal(t.c.getState().hasFrame, false)
+  const before = t.states.length
+  t.decoders[0].onFrame({ close() {} })
+  assert.equal(t.c.getState().hasFrame, true)
+  assert.equal(t.states.length, before + 1)
+  t.decoders[0].onFrame({ close() {} })
+  assert.equal(t.states.length, before + 1)
+  // a new format keeps the picture
+  t.last().text(JSON.stringify({ ...FORMAT, codec: 'avc1.640028' }))
+  assert.equal(t.c.getState().hasFrame, true)
+})
+
+test('a frame nobody takes is closed: from a stale stream, without onFrame, or when onFrame throws', async () => {
+  const frame = () => { const f = { closed: false, close() { f.closed = true } }; return f }
+  const t = setup()
+  await t.c.start()
+  const old = t.decoders[0]
+  t.c.stop()
+  const a = frame()
+  old.onFrame(a)
+  assert.equal(a.closed, true)
+  assert.deepEqual(t.frames, [])
+
+  const clock = fakeClock()
+  const decs = []
+  const mk = (onFrame) => createSimController({
+    worktreeId: 'W1', api: setup().api, openStream: () => fakeStream(), onDeviceEvent: () => () => {},
+    createDecoder: (d) => { const x = { ...d, configure: async () => {}, push() {}, close() {} }; decs.push(x); return x },
+    onFrame, now: clock.now, setTimeout: clock.setTimeout, clearTimeout: clock.clearTimeout
+  })
+  const none = mk(undefined)
+  await none.start()
+  const b = frame()
+  decs.at(-1).onFrame(b)
+  assert.equal(b.closed, true)
+  const throwing = mk(() => { throw new Error('draw failed') })
+  await throwing.start()
+  const c = frame()
+  decs.at(-1).onFrame(c)
+  assert.equal(c.closed, true)
+})
+
+test('boot resolving after the plugin turned off changes nothing', async () => {
+  const t = setup({ device: dev('shutdown') })
+  await t.c.start()
+  const p = t.c.boot()
+  t.api.deviceResult = toolError('off')
+  await t.c.refresh()
+  assert.equal(t.c.getState().kind, 'off')
+  t.api.bootResult.resolve({})
+  await p
+  assert.equal(t.c.getState().kind, 'off')
+  assert.equal(t.c.getState().busy, null)
+  assert.equal(t.streams.length, 0)
+})
+
+test('refresh during shutdown: the late shutdown answer re-checks, so its stream is closed', async () => {
+  const t = setup()
+  await t.c.start()
+  const p = t.c.shutdown()
+  await t.c.refresh() // the device is still booted: a stream again
+  assert.equal(t.openCount(), 1)
+  t.api.deviceResult = dev('shutdown')
+  t.api.shutdownResult.resolve({})
+  await p
+  assert.equal(t.c.getState().kind, 'shutdown')
+  assert.equal(t.c.getState().busy, null)
+  assert.equal(t.openCount(), 0)
+})
+
+test('shutdown success cancels a pending reopen and closes a stream a booted event opened', async () => {
+  const t = setup()
+  await t.c.start()
+  const p = t.c.shutdown()
+  t.api.shutdownResult.resolve({})
+  await p
+  assert.equal(t.openCount(), 0)
+  assert.deepEqual(t.clock.pending(), [])
+  assert.equal(t.c.getState().device.state, 'shutdown')
+})
+
+test('a device event that acts drops an older check still in flight', async () => {
+  const t = setup({ device: dev('shutdown') })
+  await t.c.start()
+  const p = t.c.refresh() // will answer 'shutdown'
+  t.deviceEvent('U1', 'booted')
+  await p
+  assert.equal(t.c.getState().kind, 'connecting')
+  assert.equal(t.openCount(), 1)
+})
+
+test('openStream or the decoder throwing → error, nothing left open', async () => {
+  const t = setup()
+  const c = createSimController({
+    worktreeId: 'W1', api: t.api, openStream: () => { throw new Error('no stream API') }, onDeviceEvent: () => () => {},
+    createDecoder: () => { throw new Error('x') }, now: t.clock.now, setTimeout: t.clock.setTimeout, clearTimeout: t.clock.clearTimeout
+  })
+  await c.start()
+  assert.deepEqual([c.getState().kind, c.getState().message], ['error', 'no stream API'])
+  const streams = []
+  const d = createSimController({
+    worktreeId: 'W1', api: t.api, openStream: () => { const s = fakeStream(); streams.push(s); return s }, onDeviceEvent: () => () => {},
+    createDecoder: () => { throw new Error('decoder broke') }, now: t.clock.now, setTimeout: t.clock.setTimeout, clearTimeout: t.clock.clearTimeout
+  })
+  await d.start()
+  assert.deepEqual([d.getState().kind, d.getState().message], ['error', 'decoder broke'])
+  assert.equal(streams[0].closed, true)
+})
+
+test('3 decode failures in a row with no frame → error; a frame between resets the count', async () => {
+  const t = setup()
+  await t.c.start()
+  for (let i = 0; i < 2; i++) {
+    t.last().text(JSON.stringify(FORMAT))
+    t.decoders.at(-1).onError('EncodingError')
+    t.clock.advance(t.clock.pending()[0])
+  }
+  t.last().text(JSON.stringify(FORMAT))
+  t.decoders.at(-1).onFrame({ close() {} })
+  t.decoders.at(-1).onError('EncodingError') // 1 since the frame
+  assert.equal(t.c.getState().kind, 'connecting')
+  t.clock.advance(t.clock.pending()[0])
+  t.decoders.at(-1).onError('EncodingError') // 2
+  assert.equal(t.c.getState().kind, 'connecting')
+  t.clock.advance(t.clock.pending()[0])
+  t.decoders.at(-1).onError('EncodingError')
+  assert.deepEqual([t.c.getState().kind, t.c.getState().message], ['error', "Couldn't decode the simulator stream"])
+  assert.equal(t.openCount(), 0)
+  assert.deepEqual(t.clock.pending(), [])
+})
+
+test('shuttingDown shows as shutdown with the device state, and Boot does nothing then', async () => {
+  const t = setup({ device: dev('shuttingDown') })
+  await t.c.start()
+  assert.equal(t.c.getState().kind, 'shutdown')
+  assert.equal(t.c.getState().device.state, 'shuttingDown')
+  await t.c.boot()
+  assert.equal(t.calls.some((c) => c.startsWith('boot')), false)
+})
+
+test('refresh while streaming: a passing worktreeDevice failure keeps the stream; off tears it down', async () => {
+  const t = setup()
+  await t.c.start()
+  t.last().text(JSON.stringify(FORMAT))
+  t.api.deviceResult = Object.assign(new Error('not connected to the server'), { code: 'NOT_CONNECTED' })
+  await t.c.refresh()
+  assert.equal(t.c.getState().kind, 'streaming')
+  assert.equal(t.openCount(), 1)
+  t.api.deviceResult = toolError('off')
+  await t.c.refresh()
+  assert.equal(t.c.getState().kind, 'off')
+  assert.equal(t.openCount(), 0)
+})
+
+test('a close clears the streaming time: a short stream after a long one does not reset the back-off', async () => {
+  const t = setup()
+  await t.c.start()
+  t.last().text(JSON.stringify(FORMAT))
+  t.clock.advance(15_000)
+  t.last().serverClose(4004, 'stream ended') // long: 1 s
+  await flush()
+  assert.deepEqual(t.clock.pending(), [1000])
+  t.clock.advance(1000)
+  t.last().serverClose(4004, 'stream ended') // short, no format: 2 s
+  await flush()
+  t.clock.advance(15_000) // time passing while closed doesn't count as streaming
+  assert.equal(t.openCount(), 1)
+  t.last().serverClose(4004, 'stream ended')
+  await flush()
+  assert.deepEqual(t.clock.pending(), [5000])
 })

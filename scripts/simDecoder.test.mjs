@@ -173,3 +173,87 @@ test('of two overlapping configures, only the later one makes a decoder', async 
   assert.equal(t.instances.length, 1)
   assert.equal(t.instances[0].configs[0].codec, 'avc1.640028')
 })
+
+function lateSupport(f) {
+  const waits = []
+  f.VideoDecoder.isConfigSupported = (config) => new Promise((resolve) => waits.push(() => resolve({ supported: true, config })))
+  return waits
+}
+
+test('chunks from the latest keyframe wait while the support check is pending and are decoded after it', async () => {
+  const f = fakes()
+  const waits = lateSupport(f)
+  const d = createDecoder({ VideoDecoder: f.VideoDecoder, EncodedVideoChunk: f.EncodedVideoChunk, onFrame() {}, onError() {} })
+  const p = d.configure(FORMAT)
+  d.push(delta(0)) // before any keyframe: dropped
+  d.push(key(1))
+  d.push(delta(2))
+  d.push(key(3)) // a newer keyframe starts over
+  d.push(delta(4))
+  waits[0]()
+  await p
+  assert.deepEqual(f.instances[0].decoded.map((c) => [c.type, c.timestamp]), [['key', 3], ['delta', 4]])
+  d.push(delta(5))
+  assert.deepEqual(f.instances[0].decoded.map((c) => c.timestamp), [3, 4, 5])
+})
+
+test('while a reconfigure is pending, chunks wait for the new decoder instead of the old one', async () => {
+  const f = fakes()
+  const d = createDecoder({ VideoDecoder: f.VideoDecoder, EncodedVideoChunk: f.EncodedVideoChunk, onFrame() {}, onError() {} })
+  await d.configure(FORMAT)
+  d.push(key(1))
+  const waits = lateSupport(f)
+  const p = d.configure({ ...FORMAT, codec: 'avc1.640028' })
+  d.push(key(2))
+  d.push(delta(3))
+  waits[0]()
+  await p
+  assert.deepEqual(f.instances[0].decoded.map((c) => c.timestamp), [1])
+  assert.deepEqual(f.instances[1].decoded.map((c) => c.timestamp), [2, 3])
+})
+
+test('what waits is capped: past 60 chunks it is dropped until the next keyframe', async () => {
+  const f = fakes()
+  const waits = lateSupport(f)
+  const d = createDecoder({ VideoDecoder: f.VideoDecoder, EncodedVideoChunk: f.EncodedVideoChunk, onFrame() {}, onError() {} })
+  const p = d.configure(FORMAT)
+  d.push(key(0))
+  for (let i = 1; i <= 60; i++) d.push(delta(i))
+  waits[0]()
+  await p
+  assert.deepEqual(f.instances[0].decoded, [])
+  // and by bytes: a keyframe then a delta over 512 KiB
+  const g = fakes()
+  const w2 = lateSupport(g)
+  const e = createDecoder({ VideoDecoder: g.VideoDecoder, EncodedVideoChunk: g.EncodedVideoChunk, onFrame() {}, onError() {} })
+  const q = e.configure(FORMAT)
+  e.push(key(0))
+  e.push({ key: false, timestampMicros: 1, au: new Uint8Array(512 * 1024) })
+  w2[0]()
+  await q
+  assert.deepEqual(g.instances[0].decoded, [])
+})
+
+test('a frame whose onFrame throws, or one from a replaced or closed decoder, is closed', async () => {
+  const f = fakes()
+  const d = createDecoder({ VideoDecoder: f.VideoDecoder, EncodedVideoChunk: f.EncodedVideoChunk, onFrame() { throw new Error('draw failed') }, onError() {} })
+  await d.configure(FORMAT)
+  const frame = () => { const fr = { closed: false, close() { fr.closed = true } }; return fr }
+  const a = frame()
+  f.instances[0].init.output(a)
+  assert.equal(a.closed, true)
+
+  const seen = []
+  const g = fakes()
+  const e = createDecoder({ VideoDecoder: g.VideoDecoder, EncodedVideoChunk: g.EncodedVideoChunk, onFrame: (fr) => seen.push(fr), onError() {} })
+  await e.configure(FORMAT)
+  await e.configure({ ...FORMAT, codec: 'avc1.640028' })
+  const b = frame()
+  g.instances[0].init.output(b) // the replaced decoder's late frame
+  assert.equal(b.closed, true)
+  e.close()
+  const c = frame()
+  g.instances[1].init.output(c)
+  assert.equal(c.closed, true)
+  assert.deepEqual(seen, [])
+})

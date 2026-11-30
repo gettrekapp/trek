@@ -1,7 +1,9 @@
 // The sim client's H.264 decode controller (iOS Simulator S1b-1) over WebCodecs, injected so tests need none:
 // one VideoDecoder per codec and size, configured for Annex-B (no `description`) and low latency. Chunks are
 // dropped until a keyframe after each (re)configure, while the decode queue is backed up (deltas until the next
-// keyframe), and after a decode error (on a fresh decoder). No WebCodecs or an unsupported codec → 'unsupported'.
+// keyframe), and after a decode error (on a fresh decoder). While a configure checks support, chunks from the
+// latest keyframe are kept and decoded once the decoder exists, so the stream's first keyframe isn't lost. No
+// WebCodecs or an unsupported codec → 'unsupported'. A frame no one takes is closed.
 import type { StreamChunk, StreamFormat } from './chunks.ts'
 
 export interface VideoDecoderConfigLike { codec: string; codedWidth: number; codedHeight: number; optimizeForLatency: boolean }
@@ -35,6 +37,14 @@ export interface SimDecoder {
 
 /** Over this many queued chunks, deltas are dropped until the next keyframe */
 const MAX_QUEUE = 8
+/** What is kept from the latest keyframe while a configure is pending */
+const PENDING_MAX_CHUNKS = 60
+const PENDING_MAX_BYTES = 512 * 1024
+
+/** Closes a VideoFrame (anything with close()) */
+export const closeFrame = (frame: unknown): void => {
+  try { (frame as { close?: () => void } | null)?.close?.() } catch { /* already closed */ }
+}
 
 export function createDecoder(deps: DecoderDeps): SimDecoder {
   let decoder: VideoDecoderLike | null = null
@@ -42,6 +52,10 @@ export function createDecoder(deps: DecoderDeps): SimDecoder {
   let waitingKey = true
   let generation = 0
   let closed = false
+  /** A configure is checking support: chunks wait in `pending` */
+  let configuring = false
+  let pending: StreamChunk[] = []
+  let pendingBytes = 0
 
   const closeDecoder = (): void => {
     const d = decoder
@@ -54,7 +68,10 @@ export function createDecoder(deps: DecoderDeps): SimDecoder {
   const make = (cfg: VideoDecoderConfigLike): void => {
     const VD = deps.VideoDecoder as VideoDecoderClassLike
     const d: VideoDecoderLike = new VD({
-      output: (frame) => deps.onFrame(frame),
+      output: (frame) => {
+        if (closed || d !== decoder) { closeFrame(frame); return }
+        try { deps.onFrame(frame) } catch { closeFrame(frame) }
+      },
       error: (err) => { if (d === decoder) fail(err) }
     })
     decoder = d
@@ -78,30 +95,53 @@ export function createDecoder(deps: DecoderDeps): SimDecoder {
       const cfg: VideoDecoderConfigLike = { codec: format.codec, codedWidth: format.width, codedHeight: format.height, optimizeForLatency: true }
       if (decoder && config && config.codec === cfg.codec && config.codedWidth === cfg.codedWidth && config.codedHeight === cfg.codedHeight) return
       const gen = ++generation
+      configuring = true
       let supported = false
       try { supported = (await deps.VideoDecoder.isConfigSupported(cfg)).supported === true } catch { supported = false }
       if (closed || gen !== generation) return
+      configuring = false
+      const replay = pending
+      pending = []
+      pendingBytes = 0
       closeDecoder()
       config = cfg
       if (!supported) { config = null; deps.onError('unsupported'); return }
-      try { make(cfg) } catch (err) { fail(err) }
+      try { make(cfg) } catch (err) { fail(err); return }
+      for (const chunk of replay) push(chunk)
     },
     push(chunk) {
-      const d = decoder
-      if (closed || !d || !deps.EncodedVideoChunk) return
-      if (!chunk.key && (waitingKey || d.decodeQueueSize > MAX_QUEUE)) { waitingKey = true; return }
-      try {
-        d.decode(new deps.EncodedVideoChunk({ type: chunk.key ? 'key' : 'delta', timestamp: chunk.timestampMicros, data: chunk.au }))
-        waitingKey = false
-      } catch (err) {
-        fail(err)
+      if (closed) return
+      if (configuring) {
+        if (chunk.key) { pending = [chunk]; pendingBytes = chunk.au.byteLength; return }
+        if (pending.length === 0) return
+        if (pending.length >= PENDING_MAX_CHUNKS || pendingBytes + chunk.au.byteLength > PENDING_MAX_BYTES) { pending = []; pendingBytes = 0; return }
+        pending.push(chunk)
+        pendingBytes += chunk.au.byteLength
+        return
       }
+      push(chunk)
     },
     close() {
       closed = true
       generation++
+      configuring = false
+      pending = []
+      pendingBytes = 0
       closeDecoder()
       config = null
+    }
+  }
+
+  /** Decodes one chunk now (none is configuring) */
+  function push(chunk: StreamChunk): void {
+    const d = decoder
+    if (closed || !d || !deps.EncodedVideoChunk) return
+    if (!chunk.key && (waitingKey || d.decodeQueueSize > MAX_QUEUE)) { waitingKey = true; return }
+    try {
+      d.decode(new deps.EncodedVideoChunk({ type: chunk.key ? 'key' : 'delta', timestamp: chunk.timestampMicros, data: chunk.au }))
+      waitingKey = false
+    } catch (err) {
+      fail(err)
     }
   }
 }
