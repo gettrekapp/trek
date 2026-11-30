@@ -40,11 +40,15 @@ import {
   closeAllForQuit,
   createWindow,
   isQuitting,
+  pinWindow,
   registerWindowHandlers,
   restoreWindows,
   showStartView,
+  snapBack,
+  unpinWindow,
   windowHasProject
 } from './windows'
+import { loadWindowLayouts } from './windowLayouts'
 
 /**
  * .trekproj files the OS asked to open (Finder or the Dock on macOS; argv on Linux, of this launch
@@ -245,6 +249,15 @@ function buildMenu(): void {
           accelerator: isMac ? 'Cmd+Alt+A' : undefined,
           click: () => arrangeWindows()
         },
+        { type: 'separator' },
+        { label: 'Pin Window Here', click: (_item, win) => pinWindow(win) },
+        { label: 'Unpin Window', click: (_item, win) => unpinWindow(win) },
+        {
+          label: 'Snap Back',
+          // macOS only, like Arrange Windows.
+          accelerator: isMac ? 'Cmd+Alt+S' : undefined,
+          click: () => snapBack()
+        },
         ...(isMac ? [{ type: 'separator' as const }, { role: 'front' as const }] : [])
       ]
     }
@@ -280,6 +293,8 @@ app.whenReady().then(async () => {
   await offerFirstLaunchImport().catch((err) => console.error('[import] the first-launch prompt failed', err))
   // No empty window yet: a .trekproj that launched the app, or that arrives during the restore,
   // opens its projects in windows of their own (4d M-6).
+  // Pins decide where restored windows go, so they are read first. A failure leaves no pins.
+  await loadWindowLayouts().catch((err) => console.error('[windowLayouts] could not load window-layouts.json', err))
   await restoreWindows()
   // A file that arrives while these run is queued too, so none is still opening when the check
   // below counts the windows (4e-2 Risk 6): one that arrives afterwards opens on its own.
