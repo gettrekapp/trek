@@ -3,6 +3,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { parseAppMessage, parsePageMessage, SIM_METHODS } from '../apps/mobile/src/sim/bridge.ts'
+import { createBridgeApi, REQUEST_GRACE_MS } from '../apps/mobile/src/sim/bridgeApi.ts'
+import { pageView } from '../apps/mobile/src/sim/pageView.ts'
+import { BOOT_TIMEOUT_MS } from '../plugins/sim/client/api.ts'
 
 test('app → page messages are checked; anything else is null', () => {
   const start = { type: 'start', url: 'ws://100.64.0.2:4000', token: 't', projectId: 'p', worktreeId: 'w', clientVersion: '0.1.0' }
@@ -32,4 +35,61 @@ test('page → app messages are checked; only the four sim methods can be reques
   assert.deepEqual(parsePageMessage('{"type":"log","message":"x"}'), { type: 'log', message: 'x' })
   assert.equal(parsePageMessage('not json'), null)
   assert.equal(parsePageMessage('{"type":"nope"}'), null)
+})
+
+function fakeClock() {
+  let t = 0, next = 0
+  const timers = new Map()
+  return {
+    setTimeout: (fn, ms) => { const id = ++next; timers.set(id, { at: t + ms, fn }); return id },
+    clearTimeout: (id) => void timers.delete(id),
+    advance(ms) { t += ms; for (const [id, x] of [...timers]) if (x.at <= t) { timers.delete(id); x.fn() } },
+    pending: () => timers.size
+  }
+}
+
+test('bridged api: each call posts a request and settles on its reply; errors keep code and reason', async () => {
+  const posted = [], clock = fakeClock()
+  const api = createBridgeApi({ post: (m) => posted.push(m), ...clock })
+  const status = api.status()
+  const dev = api.worktreeDevice('w1')
+  assert.deepEqual(posted, [{ type: 'request', id: 1, method: 'status' }, { type: 'request', id: 2, method: 'worktreeDevice' }])
+  api.reply({ type: 'reply', id: 2, ok: false, error: { message: 'off', code: 'TOOL_ERROR', reason: 'off' } })
+  api.reply({ type: 'reply', id: 1, ok: true, result: { available: true } })
+  assert.deepEqual(await status, { available: true })
+  await assert.rejects(dev, (e) => e.message === 'off' && e.code === 'TOOL_ERROR' && e.details.reason === 'off')
+  api.reply({ type: 'reply', id: 99, ok: true, result: 1 }) // unknown id: ignored
+  await assert.rejects(api.setOwn('w1', true), /phone/)
+  assert.equal(clock.pending(), 0)
+})
+
+test('bridged api: a request with no reply times out after its method timeout plus grace', async () => {
+  const clock = fakeClock()
+  const api = createBridgeApi({ post: () => {}, ...clock })
+  const boot = api.boot('w1')
+  clock.advance(BOOT_TIMEOUT_MS + REQUEST_GRACE_MS - 1)
+  let settled = false
+  boot.catch(() => {}).finally(() => { settled = true })
+  await Promise.resolve()
+  assert.equal(settled, false)
+  clock.advance(1)
+  await assert.rejects(boot, (e) => e.code === 'TIMEOUT')
+})
+
+test('bridged api: close() rejects what is in flight', async () => {
+  const api = createBridgeApi({ post: () => {}, ...fakeClock() })
+  const s = api.status()
+  api.close()
+  await assert.rejects(s, (e) => e.code === 'NOT_CONNECTED')
+})
+
+test("page view: the header's part of the column's view, with the device's name and Own", () => {
+  const device = { udid: 'U', name: 'iPhone 17 Pro', state: 'booted', runtime: 'r', deviceType: 'd' }
+  const base = { device, busy: null, own: true, sharedWith: 0, ownProblem: null, ownBusy: null, ownError: null }
+  assert.deepEqual(pageView({ kind: 'streaming', format: { codec: 'avc1.42e01f', width: 1, height: 1, udid: 'U' }, hasFrame: true, ...base }, true),
+    { kind: 'streaming', status: 'Live', headerAction: 'shutdown', busy: false, deviceName: 'iPhone 17 Pro', own: true })
+  assert.deepEqual(pageView({ kind: 'shutdown', ...base, device: { ...device, state: 'shutdown' }, own: false }, false),
+    { kind: 'shutdown', status: 'Shut down', headerAction: null, busy: false, deviceName: 'iPhone 17 Pro', own: false })
+  assert.deepEqual(pageView({ kind: 'noDevice', ...base, device: null }, false),
+    { kind: 'noDevice', status: 'No device', headerAction: null, busy: false, deviceName: null, own: true })
 })
