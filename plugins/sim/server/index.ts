@@ -6,6 +6,8 @@ import { createDevices } from './devices.ts'
 import { simHandlers } from './handlers.ts'
 import { createHelper, unavailableHelper } from './helper.ts'
 import { createOwned } from './owned.ts'
+import { simLifecycle } from './lifecycle.ts'
+import { sweepOrphans } from './sweep.ts'
 import { createStreams } from './streams.ts'
 import { resolveHelperCommand } from './helperPath.ts'
 
@@ -20,7 +22,16 @@ export interface SimOptions {
   machine?: { platform: string; arch: string }
   /** Stands in for /sim/stream's viewer count per device (the boot limit's "nobody is watching") */
   viewers?: (udid: string) => number
+  /** How long after setup the orphan sweep runs (default SWEEP_DELAY_MS) */
+  sweepDelayMs?: number
 }
+
+/**
+ * The orphan sweep waits this long after setup. Projects (with their saved worktree rows) are loaded before plugins
+ * are set up, but the rows are as last saved: the git poller's first pass (within a second or two of start) marks a
+ * worktree removed outside Trek missing, and brings back one whose volume is mounted again. The sweep goes after it.
+ */
+export const SWEEP_DELAY_MS = 15_000
 
 export const NEEDS_APPLE_SILICON = 'The iOS Simulator needs an Apple silicon Mac (Xcode 27 runs only on Apple silicon)'
 
@@ -44,10 +55,24 @@ export function setupSim(host: ServerPluginHost, options: SimOptions = {}): Plug
   const devices = createDevices(host, helper, owned)
   const streams = createStreams(host, helper, devices)
   devices.setViewers(options.viewers ?? streams.viewers)
+  const log = (m: string): void => host.log.warn(m)
+  const emitOwned = (projectId: string, worktreeId: string): void => void host.emit(projectId, 'owned', { projectId, worktreeId })
+  const lifecycle = simLifecycle({ host, owned, devices, log, emit: emitOwned })
+  // A remove with sim:destroy unticked runs no teardown: the removal itself says to forget the device.
+  host.onActivity((event) => {
+    if (event.kind === 'worktree.removed') void lifecycle.removed(event).catch((err) => log(`[sim] after a remove: ${err instanceof Error ? err.message : String(err)}`))
+  })
+  // Not on a machine where trek-sim can't run (nothing to list or delete with); only when there is something to sweep.
+  const sweepTimer = !problem && owned.all().length > 0
+    ? setTimeout(() => void sweepOrphans({ host, owned, devices, listed: () => devices.list(), log }), options.sweepDelayMs ?? SWEEP_DELAY_MS)
+    : undefined
+  sweepTimer?.unref?.()
   return {
     handlers: simHandlers(helper, devices),
     streams: { stream: streams.accept },
+    worktreeLifecycle: lifecycle,
     dispose: () => {
+      clearTimeout(sweepTimer)
       streams.closeAll()
       helper.stop()
     }

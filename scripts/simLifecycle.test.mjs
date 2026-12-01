@@ -1,0 +1,149 @@
+// scripts/simLifecycle.test.mjs — a worktree's own simulator in its teardown, an unticked remove, and the start-up
+// orphan sweep (iOS Simulator S3), over a fake host and helper.
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { mkdtempSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { createOwned } from '../plugins/sim/server/owned.ts'
+import { createDevices } from '../plugins/sim/server/devices.ts'
+import { simLifecycle, destroyLabel } from '../plugins/sim/server/lifecycle.ts'
+import { sweepOrphans } from '../plugins/sim/server/sweep.ts'
+
+const wt = (over = {}) => ({ id: 'w1', repoId: 'r', repoPath: '/r', path: '/r-b', branch: 'b', present: true, ...over })
+const ctx = { projectId: 'p', caller: 'main' }
+
+/** owned + devices over a fake helper (`fail`: op → error code) and host (`worktrees`, the project device U1) */
+function rig({ fail = {}, worktrees = () => [wt()], projectDevice = 'U1' } = {}) {
+  const owned = createOwned({ file: join(mkdtempSync(join(tmpdir(), 'trek-sim-lc-')), 'devices.json'), log: () => {} })
+  const calls = []
+  const helper = {
+    request: async (op, params) => {
+      calls.push({ op, ...params })
+      if (fail[op]) throw Object.assign(new Error(`${op} ${fail[op]}`), { code: fail[op] })
+      return {}
+    },
+    onEvent: () => () => {},
+    onRestart: () => () => {}
+  }
+  const logs = []
+  const emitted = []
+  const host = {
+    repos: () => [{ id: 'r', path: '/r', name: 'a' }],
+    repoSettings: () => ({ projectDevice }),
+    worktrees,
+    emit: (projectId, event, data) => (emitted.push({ projectId, event, data }), 1),
+    emitAll: () => 0,
+    log: { info: (m) => logs.push(m), warn: (m) => logs.push(m) }
+  }
+  const devices = createDevices(host, helper, owned)
+  const deps = { host, owned, devices, log: (m) => logs.push(m), emit: (projectId, worktreeId) => emitted.push({ projectId, worktreeId }) }
+  return { owned, devices, calls, logs, emitted, host, deps, lc: simLifecycle(deps) }
+}
+const add = (o, udid, over = {}) => o.add({ udid, projectId: 'p', repoId: 'r', branch: 'b', name: `Trek – a – ${udid}`, ...over })
+
+test('plan: a destroy item only for a branch with an own device, on remove and move, not promote; no helper call', async () => {
+  const r = rig()
+  assert.deepEqual(await r.lc.plan(ctx, wt(), 'remove'), [])
+  add(r.owned, 'C1')
+  assert.deepEqual(await r.lc.plan(ctx, wt(), 'remove'), [{ id: 'destroy', label: destroyLabel('Trek – a – C1'), checked: true }])
+  assert.equal(destroyLabel('n'), 'Delete this worktree\'s simulator “n”')
+  assert.equal((await r.lc.plan(ctx, wt(), 'move')).length, 1)
+  assert.deepEqual(await r.lc.plan(ctx, wt(), 'promote'), [])
+  assert.deepEqual(await r.lc.plan(ctx, wt({ branch: null }), 'remove'), [])
+  assert.deepEqual(await r.lc.plan({ projectId: 'other', caller: 'main' }, wt(), 'remove'), [])
+  assert.deepEqual(r.calls, [])
+})
+
+test('teardown ticked: deletes the device and the record; a missing device counts as deleted', async () => {
+  const r = rig()
+  add(r.owned, 'C1')
+  await r.lc.teardown(ctx, wt(), 'remove', ['destroy'])
+  assert.deepEqual(r.calls, [{ op: 'delete', udid: 'C1' }])
+  assert.equal(r.owned.all().length, 0)
+  assert.deepEqual(r.emitted, [{ projectId: 'p', worktreeId: 'w1' }])
+  const r2 = rig({ fail: { delete: 'NOT_FOUND' } })
+  add(r2.owned, 'C2')
+  await r2.lc.teardown(ctx, wt(), 'move', ['destroy'])
+  assert.equal(r2.owned.all().length, 0)
+})
+
+test('teardown: a failed delete never throws; the record stays for the sweep, and a later remove event keeps it', async () => {
+  const r = rig({ fail: { delete: 'UNAVAILABLE' }, worktrees: () => [] })
+  add(r.owned, 'C1')
+  await r.lc.teardown(ctx, wt(), 'remove', ['destroy'])
+  assert.equal(r.owned.all().length, 1)
+  assert.match(r.logs.join('\n'), /couldn't delete/)
+  await r.lc.removed({ kind: 'worktree.removed', projectId: 'p', repoId: 'r', worktreeId: 'w1', branch: 'b', at: 1 })
+  assert.equal(r.owned.all().length, 1, 'kept for the sweep')
+})
+
+test('teardown never deletes a project device', async () => {
+  const r = rig()
+  add(r.owned, 'U1')
+  await r.lc.teardown(ctx, wt(), 'remove', ['destroy'])
+  assert.deepEqual(r.calls, [])
+  assert.equal(r.owned.all().length, 0)
+})
+
+test('an unticked remove (worktree.removed, no teardown): Trek forgets the device and leaves it on the Mac', async () => {
+  const r = rig({ worktrees: () => [] })
+  add(r.owned, 'C1')
+  await r.lc.removed({ kind: 'worktree.removed', projectId: 'p', repoId: 'r', worktreeId: 'w1', branch: 'b', at: 1 })
+  assert.deepEqual(r.calls, [])
+  assert.equal(r.owned.all().length, 0)
+  assert.deepEqual(r.emitted, [{ projectId: 'p', worktreeId: 'w1' }])
+})
+
+test('worktree.removed keeps the record while another present worktree has the branch, and ignores other events', async () => {
+  const r = rig({ worktrees: () => [wt({ id: 'w2' })] })
+  add(r.owned, 'C1')
+  await r.lc.removed({ kind: 'worktree.removed', projectId: 'p', repoId: 'r', worktreeId: 'w1', branch: 'b', at: 1 })
+  await r.lc.removed({ kind: 'worktree.created', projectId: 'p', repoId: 'r', worktreeId: 'w1', branch: 'b', at: 1 })
+  assert.equal(r.owned.all().length, 1)
+})
+
+test('sweep: deletes records whose project is gone or with no present worktree on the branch; keeps the rest', async () => {
+  const r = rig({
+    worktrees: (projectId) => {
+      if (projectId !== 'p') throw Object.assign(new Error('no project'), { code: 'NOT_FOUND' })
+      return [wt(), wt({ id: 'w2', branch: 'missing', present: false })]
+    }
+  })
+  add(r.owned, 'K')
+  add(r.owned, 'G', { branch: 'gone' })
+  add(r.owned, 'M', { branch: 'missing' })
+  add(r.owned, 'P', { projectId: 'nope' })
+  await sweepOrphans({ ...r.deps, listed: async () => [{ udid: 'K' }, { udid: 'G' }, { udid: 'M' }, { udid: 'P' }] })
+  assert.deepEqual(r.calls.map((c) => c.udid).sort(), ['G', 'M', 'P'])
+  assert.deepEqual(r.owned.all().map((x) => x.udid), ['K'])
+})
+
+test('sweep: a record whose device is gone is dropped without a delete; a failed delete keeps the record', async () => {
+  const r = rig({ fail: { delete: 'FAILED' }, worktrees: () => [] })
+  add(r.owned, 'X', { branch: 'gone' })
+  add(r.owned, 'Y', { branch: 'gone2' })
+  await sweepOrphans({ ...r.deps, listed: async () => [{ udid: 'Y' }] })
+  assert.deepEqual(r.calls.map((c) => c.udid), ['Y'])
+  assert.deepEqual(r.owned.all().map((x) => x.udid), ['Y'])
+})
+
+test('sweep: the helper unavailable (list fails) changes nothing; a project device is never deleted', async () => {
+  const r = rig({ worktrees: () => [] })
+  add(r.owned, 'X', { branch: 'gone' })
+  await sweepOrphans({ ...r.deps, listed: async () => { throw new Error('unavailable') } })
+  assert.equal(r.owned.all().length, 1)
+  const r2 = rig({ worktrees: () => [] })
+  add(r2.owned, 'U1', { branch: 'gone' })
+  await sweepOrphans({ ...r2.deps, listed: async () => [{ udid: 'U1' }] })
+  assert.deepEqual(r2.calls, [])
+  assert.equal(r2.owned.all().length, 0)
+})
+
+test('sweep: a worktrees() failure other than NOT_FOUND keeps the record', async () => {
+  const r = rig({ worktrees: () => { throw new Error('boom') } })
+  add(r.owned, 'X')
+  await sweepOrphans({ ...r.deps, listed: async () => [{ udid: 'X' }] })
+  assert.deepEqual(r.calls, [])
+  assert.equal(r.owned.all().length, 1)
+})

@@ -13,6 +13,7 @@ import { pluginPathChecks } from '../server/src/plugins/coreChecks.ts'
 import { createPluginRegistry } from '../server/src/plugins/registry.ts'
 import { ProjectState } from '../server/src/projects/state.ts'
 import { TopicHub } from '../server/src/topicHub.ts'
+import { createActivityFeed } from '../server/src/activity.ts'
 import { dispatchV2, isCoreMethod } from '../server/src/v2.ts'
 import { MCP_TOOLS } from '../server/src/mcp/tools.ts'
 import { BUILTIN_SERVER_PLUGINS } from '../plugins/builtin.server.ts'
@@ -90,8 +91,9 @@ async function simHarness(t, { env = {}, projectDevice = 'U1', machine = { platf
   mkdirSync(data)
   const helperLogFile = join(dir, 'helper.log')
   const forgetFile = join(dir, 'forget.txt')
-  const registry = createPluginRegistry({
-    plugins: [{ manifest: SIM_MANIFEST, setup: (host) => setupSim(host, { helperCommand, helperArgs: [FAKE], spawnEnv: { FAKE_SIM_LOG: helperLogFile, FAKE_SIM_FORGET_FILE: forgetFile, ...env }, machine, ...(viewers ? { viewers } : {}) }) }],
+  const activity = createActivityFeed({ warn: () => {} })
+  const makeRegistry = () => createPluginRegistry({
+    plugins: [{ manifest: SIM_MANIFEST, setup: (host) => setupSim(host, { helperCommand, helperArgs: [FAKE], spawnEnv: { FAKE_SIM_LOG: helperLogFile, FAKE_SIM_FORGET_FILE: forgetFile, ...env }, machine, sweepDelayMs: 0, ...(viewers ? { viewers } : {}) }) }],
     secretsFile: join(dir, 'secrets.json'),
     dataDir: data,
     hub,
@@ -101,15 +103,17 @@ async function simHarness(t, { env = {}, projectDevice = 'U1', machine = { platf
     paths: pluginPathChecks({ projects, store, poller }),
     warn: () => {},
     // The sim plugin is macOS only; its server half runs anywhere over the fake helper, so Linux and Windows CI test it.
-    platform: 'darwin'
+    platform: 'darwin',
+    activity
   })
+  let registry = makeRegistry()
   t.after(async () => {
     await registry.dispose()
     poller.stop()
     store.close()
     await removeDirWhenFree(dir)
   })
-  const ctx = { store, hub, subscriber: { send: () => {} }, projects, poller, sessions: { blockPath: () => () => {}, refreshAttention: () => {} }, caller: 'main', events: { send: () => {} }, plugins: registry }
+  const ctx = { store, hub, subscriber: { send: () => {} }, projects, poller, sessions: { blockPath: () => () => {}, refreshAttention: () => {} }, caller: 'main', events: { send: () => {} }, plugins: registry, activity }
   const call = (method, params) => dispatchV2(method, params, ctx)
   const created = await call('project.create', { name: 'P', repositories: [{ path: a }] })
   const projectId = created.result.projectId
@@ -135,6 +139,14 @@ async function simHarness(t, { env = {}, projectDevice = 'U1', machine = { platf
     repoId: repo.id,
     /** Devices deleted outside Trek from now on (the fake leaves them out and answers NOT_FOUND) */
     forget: (...udids) => writeFileSync(forgetFile, udids.join(',')),
+    devicesFile,
+    /** A server restart: the plugin disposed, `before` run, the plugin set up again over the same data */
+    restart: async (before) => {
+      await registry.dispose()
+      before?.()
+      registry = makeRegistry()
+      ctx.plugins = registry
+    },
     /** The requests the fake helper got, in order */
     helperLog: () => (existsSync(helperLogFile) ? readFileSync(helperLogFile, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []),
     /** The own-device records in devices.json */
@@ -500,4 +512,60 @@ test('a failed shutdown of the one making room still boots the asked device', as
   assert.ok(s.helperLog().some((r) => r.op === 'shutdown' && r.udid === u['feature-x']))
   assert.equal(await stateOf(s, u['feature-x']), 'booted')
   assert.equal(await stateOf(s, u['feature-y']), 'booted')
+})
+
+// iOS Simulator S3: teardown and the start-up sweep.
+
+test('remove with sim:destroy ticked: the own device and its record are gone', async (t) => {
+  const s = await simHarness(t)
+  const ids = { projectId: s.projectId, worktreeId: s.worktreeId }
+  const on = await s.call('sim.setOwn', { ...ids, own: true })
+  const { items } = await s.call('worktree.teardownPlan', { ...ids, op: 'remove' })
+  const item = items.find((i) => i.id === 'sim:destroy')
+  assert.ok(item, JSON.stringify(items))
+  assert.equal(item.checked, true)
+  assert.equal(item.label, 'Delete this worktree\'s simulator “Trek – a – feature-x”')
+  await s.call('worktree.remove', { ...ids, teardown: ['sim:destroy'] })
+  assert.ok(!(await s.call('sim.devices', {})).devices.some((d) => d.udid === on.udid))
+  assert.deepEqual(s.ownRecords(), [])
+  assert.ok(s.events.some((e) => e.event === 'sim.owned' && e.payload.worktreeId === s.worktreeId && s.helperLog().some((r) => r.op === 'delete')))
+})
+
+test('remove with sim:destroy unticked: Trek forgets the device, which stays', async (t) => {
+  const s = await simHarness(t)
+  const ids = { projectId: s.projectId, worktreeId: s.worktreeId }
+  const on = await s.call('sim.setOwn', { ...ids, own: true })
+  await s.call('worktree.remove', { ...ids, teardown: [] })
+  await s.waitFor(() => s.ownRecords().length === 0)
+  assert.ok(!s.helperLog().some((r) => r.op === 'delete'))
+  const kept = (await s.call('sim.devices', {})).devices.find((d) => d.udid === on.udid)
+  assert.ok(kept)
+  assert.equal(kept.owned, undefined)
+})
+
+test('a promote plan has no sim item', async (t) => {
+  const s = await simHarness(t)
+  const ids = { projectId: s.projectId, worktreeId: s.worktreeId }
+  await s.call('sim.setOwn', { ...ids, own: true })
+  const { items } = await s.call('worktree.teardownPlan', { ...ids, op: 'promote' })
+  assert.ok(!items.some((i) => i.id.startsWith('sim:')), JSON.stringify(items))
+})
+
+test('on start, an own device whose branch has no worktree is deleted; a live one is kept', async (t) => {
+  const devicesEnv = JSON.stringify([
+    { udid: 'U1', name: 'iPhone 17 Pro', state: 'shutdown', runtime: 'iOS 27.2', deviceType: 'iPhone 17 Pro' },
+    { udid: 'U2', name: 'Trek – a – gone', state: 'shutdown', runtime: 'iOS 27.2', deviceType: 'iPhone 17 Pro' },
+    { udid: 'U3', name: 'Trek – a – feature-x', state: 'shutdown', runtime: 'iOS 27.2', deviceType: 'iPhone 17 Pro' }
+  ])
+  const s = await simHarness(t, { env: { FAKE_SIM_DEVICES: devicesEnv } })
+  const rec = (udid, branch) => ({ udid, projectId: s.projectId, repoId: s.repoId, branch, name: `Trek – a – ${branch}`, createdAt: 1, lastUsed: 1 })
+  await s.restart(() => {
+    mkdirSync(join(s.devicesFile, '..'), { recursive: true })
+    writeFileSync(s.devicesFile, JSON.stringify({ version: 1, bootLimit: 3, own: [rec('U2', 'gone'), rec('U3', 'feature-x')] }))
+  })
+  await s.waitFor(() => s.helperLog().some((r) => r.op === 'delete'))
+  await s.waitFor(() => s.ownRecords().length === 1)
+  assert.deepEqual(s.helperLog().filter((r) => r.op === 'delete').map((r) => r.udid), ['U2'])
+  assert.deepEqual(s.ownRecords().map((r) => r.udid), ['U3'])
+  assert.equal((await s.call('sim.worktreeDevice', { projectId: s.projectId, worktreeId: s.worktreeId })).udid, 'U3')
 })
