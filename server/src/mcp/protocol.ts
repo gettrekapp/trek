@@ -2,6 +2,8 @@
 // initialize, ping, tools/list and tools/call; notifications get 202; batches work;
 // plain JSON responses, no SSE or Mcp-Session-Id.
 
+import { isMcpContent, type McpContentItem } from '../../../src/shared/plugins/server.ts'
+
 export const SUPPORTED_VERSIONS = ['2025-06-18', '2025-03-26', '2024-11-05']
 
 export const MAX_BATCH = 50
@@ -27,6 +29,20 @@ interface Message {
   id?: string | number | null
   method?: string
   params?: Record<string, unknown>
+}
+
+const MAX_CONTENT_ITEMS = 8
+
+/** A plugin tool's content items (iOS Simulator S4), checked: 1 to 8, each text or a PNG/JPEG image */
+function validContent(content: unknown): content is McpContentItem[] {
+  if (!Array.isArray(content) || content.length === 0 || content.length > MAX_CONTENT_ITEMS) return false
+  return content.every((item: unknown) => {
+    if (typeof item !== 'object' || item === null) return false
+    const i = item as Record<string, unknown>
+    if (i.type === 'text') return typeof i.text === 'string'
+    if (i.type === 'image') return typeof i.data === 'string' && (i.mimeType === 'image/png' || i.mimeType === 'image/jpeg')
+    return false
+  })
 }
 
 const reply = (id: Message['id'], result: unknown) => ({ jsonrpc: '2.0', id, result })
@@ -59,6 +75,10 @@ async function handleMessage(msg: Message, ctx: McpContext, signal?: AbortSignal
         : {}
       try {
         const result = await ctx.call(name, args, signal)
+        if (isMcpContent(result)) {
+          if (!validContent(result.content)) return reply(msg.id, { content: [{ type: 'text', text: 'bad tool content' }], isError: true })
+          return reply(msg.id, { content: result.content, isError: false })
+        }
         return reply(msg.id, { content: [{ type: 'text', text: JSON.stringify(result ?? null, null, 2) }], isError: false })
       } catch (err) {
         return reply(msg.id, { content: [{ type: 'text', text: err instanceof Error ? err.message : String(err) }], isError: true })
