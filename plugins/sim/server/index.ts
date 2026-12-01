@@ -75,8 +75,8 @@ export function setupSim(host: ServerPluginHost, options: SimOptions = {}): Plug
   return {
     handlers: simHandlers(helper, devices),
     streams: { stream: streams.accept },
-    mcpTools: simTools({ host, helper, devices, agent }),
-    mcpInstructions: SIM_MCP_INSTRUCTIONS,
+    // Not on a machine where trek-sim can't run: tools that could only fail aren't offered
+    ...(problem ? {} : { mcpTools: simTools({ host, helper, devices, agent }), mcpInstructions: SIM_MCP_INSTRUCTIONS }),
     worktreeLifecycle: lifecycle,
     // TREK_SIM_UDID (S3): the worktree's device at session start, from the registry and settings only (no helper
     // call, no check that it still exists; sim_device in S4 is the live answer).

@@ -7,10 +7,10 @@ const CODEX_EFFORTS = ['minimal', 'low', 'medium', 'high']
 /** The headers file Codex's helper prints: `<mcp dir>/<projectId>.codex.json`, as before plugins A1. */
 export const CODEX_MCP_SUFFIX = '.codex.json'
 
-/** `-c key=value` override; the value is TOML, and a JSON string is a valid TOML basic string. */
 /** The longest a trek-dev tool call may take on Codex's side: promote_to_primary's 15 minutes, and a margin */
 export const CODEX_TOOL_TIMEOUT_SEC = 930
 
+/** `-c key=value` override; the value is TOML, and a JSON string is a valid TOML basic string. */
 function config(key: string, value: string): LaunchArg[] {
   const safe = value.replace(/[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g, '\ufffd')
   const toml = JSON.stringify(safe).replace(/\x7f/g, '\\u007f')

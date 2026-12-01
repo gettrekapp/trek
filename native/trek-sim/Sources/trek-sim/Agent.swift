@@ -98,7 +98,7 @@ func describeUi(_ sim: Simulator, hub: DeviceHub) async throws -> (elements: [[S
       break
     } catch AccessibilityError.noTranslationObject where DispatchTime.now().uptimeNanoseconds - started < 6_000_000_000 {
       // SpringBoard not answering yet (a fresh device's first boot takes longer to settle). Each failed read
-      // waits idb's 5 s element timeout, so this tries at most twice within the server's 20 s.
+      // waits idb's 5 s element timeout, so this tries at most twice within the tools' 30 s.
       try await Task.sleep(for: .seconds(1))
     }
   }

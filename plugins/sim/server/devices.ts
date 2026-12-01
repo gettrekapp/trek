@@ -9,6 +9,8 @@ export interface SimDevice { udid: string; name: string; state: string; runtime:
 
 export const NEEDS_BRANCH = 'Own simulators need a branch'
 export const CHOOSE_FIRST = "Choose the repository's simulator first"
+/** How long after an agent's input the boot limit treats the device as watched (S4) */
+export const AGENT_WATCH_MS = 60_000
 
 export interface WorktreeDeviceAnswer {
   udid: string | null
@@ -24,6 +26,8 @@ export function createDevices(host: ServerPluginHost, helper: Helper, owned: Own
   // The boot limit's checks run one at a time, server-wide; devices Trek is booting count as booted until settled.
   let roomChain: Promise<void> = Promise.resolve()
   const starting = new Map<string, symbol>()
+  /** When an agent last sent input to each device (S4): the boot limit counts it as watched for a while */
+  const agentInputAt = new Map<string, number>()
   helper.onEvent((e) => {
     if (e.event !== 'deviceState' || typeof e.udid !== 'string' || typeof e.state !== 'string') return
     states.set(e.udid, e.state)
@@ -228,7 +232,8 @@ export function createDevices(host: ServerPluginHost, helper: Helper, owned: Own
     setViewers(fn: (udid: string) => number): void { viewers = fn },
     /**
      * Before Trek boots `udid`: an own device past the boot limit shuts down (never deletes) the other booted or
-     * booting own devices, ones nobody is watching first, then the least recently used. Project devices aren't counted
+     * booting own devices, ones nobody is watching first (an agent's input in the last minute counts as watching),
+     * then the least recently used. Project devices aren't counted
      * or shut down. A failed shutdown is logged and the boot goes on. Devices booted outside Trek count when listed
      * booted; the limit is only enforced here, at Trek's own boots. One check at a time, server-wide; a device Trek is
      * booting counts until its boot settles: call the returned `settled` when it does.
@@ -240,7 +245,8 @@ export function createDevices(host: ServerPluginHost, helper: Helper, owned: Own
         const listed = await list()
         const booted = owned.all().filter((r) => r.udid !== udid && !isProjectDevice(r.projectId, r.udid) &&
           (starting.has(r.udid) || listed.some((d) => d.udid === r.udid && (d.state === 'booted' || d.state === 'booting'))))
-        const watched = (u: string): number => (viewers(u) > 0 ? 1 : 0)
+        const at = Date.now()
+        const watched = (u: string): number => (viewers(u) > 0 || at - (agentInputAt.get(u) ?? -Infinity) < AGENT_WATCH_MS ? 1 : 0)
         const order = [...booted].sort((a, b) => watched(a.udid) - watched(b.udid) || a.lastUsed - b.lastUsed)
         const limit = owned.bootLimit()
         for (const r of order.slice(0, Math.max(0, booted.length - (limit - 1)))) {
@@ -265,8 +271,13 @@ export function createDevices(host: ServerPluginHost, helper: Helper, owned: Own
       host.changed()
       return limit
     },
-    /** A viewer opened an own device's stream */
+    /** A viewer opened an own device's stream, or an agent used it (S4) */
     touch: (udid: string): void => owned.touch(udid),
+    /** An agent sent input to the device (S4): watched, for the boot limit, for the next minute; and used */
+    agentInput(udid: string): void {
+      agentInputAt.set(udid, Date.now())
+      owned.touch(udid)
+    },
     /** The last state seen (kept for S1b and tests) */
     state: (udid: string): string | undefined => states.get(udid)
   }

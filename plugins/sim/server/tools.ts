@@ -19,7 +19,7 @@ export const NO_FILE_URLS = "file:// URLs aren't opened; use https:// or an app 
 /** describeUi right after a boot waits for accessibility (up to ~18 s on a device) */
 const DESCRIBE_TIMEOUT_MS = 30_000
 const BUTTON_NAMES = ['home', 'lock', 'siri', 'volumeUp', 'volumeDown', 'shake'] as const
-const IDENTIFIER = /^[A-Za-z0-9._-]+$/
+const IDENTIFIER = /^[A-Za-z0-9._-]{1,255}$/
 const SWIPE_MS = { min: 50, max: 3000, default: 300 }
 const LOG_SECONDS = { min: 1, max: 300, default: 60 }
 const LOG_LINES = { min: 1, max: 1000, default: 100 }
@@ -63,6 +63,8 @@ async function sim<T>(fn: () => Promise<T>): Promise<T> {
       if (/not booted/i.test(message)) throw pluginError('CONFLICT', NOT_BOOTED, { reason: 'not-booted' })
       throw pluginError('CONFLICT', message, { reason: 'bad-state' })
     }
+    // The input op answers NOT_FOUND "no booted device" for a device that left booted
+    if (code === 'NOT_FOUND' && /not booted|no booted/i.test(message)) throw pluginError('CONFLICT', NOT_BOOTED, { reason: 'not-booted' })
     if (code === 'UNAVAILABLE' || code === 'TIMEOUT' || code === 'FAILED') throw pluginError('TOOL_ERROR', message)
     throw err
   }
@@ -76,7 +78,7 @@ function compactUi(ui: any): Record<string, unknown> {
     const f = e?.frame
     return {
       role: e?.role,
-      label: e?.label,
+      ...(typeof e?.label === 'string' && e.label.trim() === '' ? {} : { label: e?.label }),
       ...(e?.value === undefined || e?.value === null || e?.value === '' ? {} : { value: e.value }),
       ...(f ? { frame: { x: tenth(f.x), y: tenth(f.y), width: tenth(f.width), height: tenth(f.height) } } : {})
     }
@@ -90,7 +92,7 @@ const answerView = (a: WorktreeDeviceAnswer) => (a.device ? deviceView(a.device,
 export function simTools(deps: {
   host: Pick<ServerPluginHost, 'session' | 'worktree'>
   helper: Pick<Helper, 'request'>
-  devices: Pick<Devices, 'forWorktree' | 'ensureRoom' | 'setOwn'>
+  devices: Pick<Devices, 'forWorktree' | 'ensureRoom' | 'setOwn' | 'touch' | 'agentInput'>
   agent: AgentInput
 }): PluginMcpTool[] {
   const { host, helper, devices, agent } = deps
@@ -101,9 +103,12 @@ export function simTools(deps: {
     if (!worktreeId) throw pluginError('BAD_REQUEST', GLOBAL_REFUSED)
     return worktreeId
   }
+  /** The caller's worktree and device; an agent's use counts as use for the boot limit's least recently used */
   const target = async (projectId: string, args: Record<string, unknown>) => {
     const worktreeId = worktreeOf(projectId, args)
-    return { worktreeId, ...(await devices.forWorktree(projectId, worktreeId)) }
+    const found = await devices.forWorktree(projectId, worktreeId)
+    devices.touch(found.device.udid)
+    return { worktreeId, ...found }
   }
   /** The caller's device, booted */
   const booted = async (projectId: string, args: Record<string, unknown>) => {
@@ -125,13 +130,14 @@ export function simTools(deps: {
         const worktreeId = worktreeOf(ctx.projectId, args)
         try {
           const { device, own } = await devices.forWorktree(ctx.projectId, worktreeId)
+          devices.touch(device.udid)
           return deviceView(device, own)
         } catch (err) {
           if ((err as { details?: { reason?: string } }).details?.reason === 'no-device') return { udid: null, problem: (err as Error).message }
           throw err
         }
       }),
-    tool('sim_boot', "Boots your worktree's simulator (it shows in the Simulator column); {udid, state}.", schema(),
+    tool('sim_boot', "Boots your worktree's simulator (it shows in the Simulator column); {udid, state}. Booting an own simulator past the server's boot limit shuts down another worktree's own simulator first (one nobody is using, else the least recently used).", schema(),
       async (args, ctx) => {
         const { device } = await target(ctx.projectId, args)
         await sim(() => bootDevice(helper, devices, device.udid))
@@ -175,6 +181,7 @@ export function simTools(deps: {
         const { device } = await booted(ctx.projectId, args)
         let x = args.x, y = args.y
         if (byLabel) ({ x, y } = await labelled(device.udid, args.label as string))
+        devices.agentInput(device.udid)
         await sim(() => agent.tap(ctx.projectId, device.udid, x, y))
         return { x, y }
       }),
@@ -184,13 +191,15 @@ export function simTools(deps: {
         const ms = args.durationMs ?? SWIPE_MS.default
         if (!wholeIn(ms, SWIPE_MS.min, SWIPE_MS.max)) throw pluginError('BAD_REQUEST', `durationMs must be a whole number from ${SWIPE_MS.min} to ${SWIPE_MS.max}`)
         const { device } = await booted(ctx.projectId, args)
+        devices.agentInput(device.udid)
         await sim(() => agent.swipe(ctx.projectId, device.udid, args.from, args.to, ms))
         return {}
       }),
     tool('sim_type', `Types text into the focused field (at most ${MAX_TEXT} UTF-16 units); {skipped: n} when some characters can't be typed on the keyboard layout.`,
-      schema({ text: { type: 'string', minLength: 1, maxLength: MAX_TEXT } }, ['text']),
+      schema({ text: { type: 'string', minLength: 1, maxLength: MAX_TEXT, description: `At most ${MAX_TEXT} UTF-16 units (the server checks; JSON Schema counts code points)` } }, ['text']),
       async (args, ctx) => {
         const { device } = await booted(ctx.projectId, args)
+        devices.agentInput(device.udid)
         const reply = (await sim(() => agent.type(device.udid, args.text))) as { skipped?: unknown } | null
         return isNumber(reply?.skipped) && reply.skipped > 0 ? { skipped: reply.skipped } : {}
       }),
@@ -199,6 +208,7 @@ export function simTools(deps: {
       async (args, ctx) => {
         if (!(BUTTON_NAMES as readonly unknown[]).includes(args.button)) throw pluginError('BAD_REQUEST', `button must be one of ${BUTTON_NAMES.join(', ')}`)
         const { device } = await booted(ctx.projectId, args)
+        devices.agentInput(device.udid)
         await sim(() => agent.press(device.udid, args.button))
         return {}
       }),
@@ -206,9 +216,11 @@ export function simTools(deps: {
       schema({ url: { type: 'string' } }, ['url']),
       async (args, ctx) => {
         if (typeof args.url !== 'string' || !URL.canParse(args.url)) throw pluginError('BAD_REQUEST', 'url must be an absolute URL (https://…, or an app scheme like myapp://…)')
-        if (new URL(args.url).protocol === 'file:') throw pluginError('BAD_REQUEST', NO_FILE_URLS)
+        const url = new URL(args.url)
+        if (url.protocol === 'file:') throw pluginError('BAD_REQUEST', NO_FILE_URLS)
         const { device } = await booted(ctx.projectId, args)
-        await request('openUrl', { udid: device.udid, url: args.url })
+        // As parsed: what was checked is what opens
+        await request('openUrl', { udid: device.udid, url: url.href })
         return {}
       }),
     tool('sim_install_app', 'Installs a simulator build (a .app directory inside your worktree, absolute or relative to it, e.g. from xcodebuild -derivedDataPath build); {bundleId}.',

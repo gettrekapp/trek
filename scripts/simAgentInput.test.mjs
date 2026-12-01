@@ -139,7 +139,7 @@ test("one agent gesture at a time: a tap or swipe during another session's swipe
   const { helper, agent, queue } = setup()
   const swiping = agent.swipe('p1', 'U1', { x: 0, y: 0 }, { x: 402, y: 0 }, 160)
   await new Promise((r) => setTimeout(r, 0))
-  assert.equal(queue.fingerHeldBy('U1'), AGENT_VIEWER)
+  assert.ok(queue.fingerHeldBy('U1') < 0, 'a gesture holds it as its own negative viewer')
   await assert.rejects(agent.tap('p1', 'U1', 10, 10), (e) => e.code === 'CONFLICT' && e.message === ANOTHER_AGENT)
   await assert.rejects(agent.swipe('p1', 'U1', { x: 1, y: 1 }, { x: 2, y: 2 }, 32), (e) => e.code === 'CONFLICT' && e.message === ANOTHER_AGENT)
   await swiping
@@ -154,5 +154,33 @@ test('a throwing emit fails neither a tap nor a swipe, and the finger is lifted'
   await agent.tap('p1', 'U1', 10, 10)
   await agent.swipe('p1', 'U1', { x: 0, y: 0 }, { x: 10, y: 0 }, 32)
   assert.deepEqual(helper.inputs().map((e) => e.phase), ['down', 'up', 'down', 'move', 'move', 'up'])
+  assert.equal(queue.fingerHeldBy('U1'), undefined)
+})
+
+test('each gesture is its own viewer: one after another get different ids, and each lifts only its own finger', async () => {
+  const { agent, queue } = setup()
+  const seen = []
+  const push = queue.push
+  queue.push = (udid, viewer, event) => { if (event.t === 'touch') seen.push([viewer, event.phase]); return push(udid, viewer, event) }
+  await agent.tap('p1', 'U1', 1, 1)
+  await agent.swipe('p1', 'U1', { x: 0, y: 0 }, { x: 10, y: 0 }, 16)
+  const ids = [...new Set(seen.map(([v]) => v))]
+  assert.equal(ids.length, 2)
+  assert.ok(ids.every((v) => v < 0))
+  assert.deepEqual(seen.filter(([v]) => v === ids[0]).map(([, p]) => p), ['down', 'up'])
+  assert.deepEqual(seen.filter(([v]) => v === ids[1]).map(([, p]) => p), ['down', 'move', 'up'])
+})
+
+test("the stream closing mid-swipe (the device still booted) leaves the agent's swipe alone: it completes", async () => {
+  const { helper, agent, queue } = setup()
+  const swiping = agent.swipe('p1', 'U1', { x: 0, y: 0 }, { x: 402, y: 0 }, 160)
+  await new Promise((r) => setTimeout(r, 0))
+  assert.ok(queue.fingerHeldBy('U1') < 0)
+  queue.clear('U1', { lift: true })
+  assert.ok(queue.fingerHeldBy('U1') < 0, 'still the agent\'s')
+  await swiping
+  const phases = helper.inputs().map((e) => e.phase)
+  assert.deepEqual([phases[0], phases.at(-1), phases.filter((p) => p === 'up').length], ['down', 'up', 1])
+  assert.equal(helper.inputs().at(-1).x, 1)
   assert.equal(queue.fingerHeldBy('U1'), undefined)
 })

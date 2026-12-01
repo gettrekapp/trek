@@ -16,9 +16,12 @@ import type { SimInput } from '../shared/input.ts'
 
 /** Items waiting per device, not counting the one in flight */
 export const MAX_QUEUED = 256
-/** The agent's viewer id (S4); stream viewers count from 1 */
+/** The agents' viewer id for text and buttons (S4); each agent gesture takes its own negative id. Stream viewers count from 1 */
 export const AGENT_VIEWER = 0
+/** An agent's viewer id (0 or below), not a stream viewer's */
+export const isAgentViewer = (viewerId: number): boolean => viewerId < 1
 export const TOUCHING = 'The person is touching the simulator; try again in a moment'
+export const ANOTHER_AGENT = 'Another agent is touching the simulator; try again in a moment'
 const TOUCH_ENDED = 'The touch ended (the stream stopped?)'
 const BACKED_UP = "The simulator's input is backed up; try again in a moment"
 const STOPPED = 'The simulator stopped taking input (did it shut down?)'
@@ -148,7 +151,7 @@ export function createInputQueue(options: InputQueueOptions) {
       if (event.t === 'touch') {
         const held = q.finger
         if (event.phase !== 'down' && !held) return refused(TOUCH_ENDED)
-        if (held && held.viewerId !== viewerId) return refused(TOUCHING)
+        if (held && held.viewerId !== viewerId) return refused(isAgentViewer(held.viewerId) ? ANOTHER_AGENT : TOUCHING)
         if (!enqueue(udid, q, item, event.phase === 'up')) return refused(BACKED_UP)
         q.finger = event.phase === 'up' ? undefined : { viewerId, x: event.x, y: event.y }
         return result
@@ -191,20 +194,33 @@ export function createInputQueue(options: InputQueueOptions) {
       releaseKeys(udid, q, viewerId)
     },
     /**
-     * The device's stream ended (or it isn't booted): queued input, the finger and the keys down are dropped. `lift`:
-     * the device is still there, so a held finger is lifted where it was, and the keys down are released.
+     * The device's stream ended, or it isn't booted. Without `lift` (it left booted): queued input, the finger and the
+     * keys down are dropped (what waited rejects). `lift` (the device is still booted; only the stream is gone): the
+     * stream viewers' queued input goes, a finger one of them held is lifted where it was and their keys are released;
+     * agents' input and an agent's finger are left alone (S4: an agent needs no stream).
      */
     clear(udid: string, opts: { lift?: boolean } = {}): void {
       const q = queues.get(udid)
       if (!q) return
       const finger = q.finger
-      for (const item of q.items) fail(item, pluginError('TOOL_ERROR', STOPPED))
-      q.items = []
-      q.finger = undefined
       q.warnedFull = false
-      if (opts.lift && finger) enqueue(udid, q, { viewerId: finger.viewerId, event: { t: 'touch', phase: 'up', x: finger.x, y: finger.y }, waiters: [] }, true)
-      if (opts.lift) for (const viewerId of [...q.keys.keys()]) releaseKeys(udid, q, viewerId)
-      q.keys.clear()
+      if (!opts.lift) {
+        for (const item of q.items) fail(item, pluginError('TOOL_ERROR', STOPPED))
+        q.items = []
+        q.finger = undefined
+        q.keys.clear()
+        return
+      }
+      q.items = q.items.filter((item) => {
+        if (isAgentViewer(item.viewerId)) return true
+        fail(item, pluginError('TOOL_ERROR', STOPPED))
+        return false
+      })
+      if (finger && !isAgentViewer(finger.viewerId)) {
+        q.finger = undefined
+        enqueue(udid, q, { viewerId: finger.viewerId, event: { t: 'touch', phase: 'up', x: finger.x, y: finger.y }, waiters: [] }, true)
+      }
+      for (const viewerId of [...q.keys.keys()]) if (!isAgentViewer(viewerId)) releaseKeys(udid, q, viewerId)
     }
   }
 }

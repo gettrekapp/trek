@@ -236,7 +236,8 @@ are disabled and anything sent is dropped.
 
 ## Agent tools
 
-S4: MCP tools (on the project's trek-dev MCP, listed only in projects where the plugin is on) that let an agent session
+S4: MCP tools (on the project's trek-dev MCP, listed only in projects where the plugin is on, and never on a machine
+where trek-sim can't run: an Intel Mac) that let an agent session
 look at and drive its worktree's simulator: the worktree's own simulator when it has one, else its repository's
 project device, as the column. The MCP token is per project, so every tool takes `terminalId` (required; the session's
 `$TREK_TERMINAL_ID`) and acts on that session's worktree. A Global session has no worktree: refused with "The Global
@@ -254,11 +255,11 @@ queue's 0–1 fractions with trek-sim's rotation-aware `screenInfo`; after a rot
 | Tool | Args (besides `terminalId`) | Result | Bot tier |
 |---|---|---|---|
 | `sim_device` | none | `{udid, name, runtime, deviceType, state, own}`, or `{udid: null, problem}` when the worktree has no device | free |
-| `sim_boot` | none | `{udid, state: 'booted'}`, through the boot limit like the column's Boot | always ask |
+| `sim_boot` | none | `{udid, state: 'booted'}`, through the boot limit like the column's Boot (it may shut down another worktree's own simulator, the least recently used one nobody is watching) | always ask |
 | `sim_shutdown` | none | `{udid, state: 'shutdown'}` | always ask |
 | `sim_use_own_device` | `own` (boolean) | as `sim_device`, after `sim.setOwn` | always ask |
 | `sim_screenshot` | `maxWidth?` (64–4096) | two content items: a PNG image, then text `{width, height, pointWidth, pointHeight}` (the image's size and the screen's points) | free |
-| `sim_describe_ui` | none | compact JSON text `{width, height, elements: [{role, label, value?, frame: {x, y, width, height}}], truncated?}` in points, at most 1000 elements; empty values left out, frames to 0.1 point | free |
+| `sim_describe_ui` | none | compact JSON text `{width, height, elements: [{role, label, value?, frame: {x, y, width, height}}], truncated?}` in points, at most 1000 elements; empty values and blank labels left out, frames to 0.1 point | free |
 | `sim_tap` | `x` and `y` (points), or `label` | `{x, y}`: the point tapped | always ask |
 | `sim_swipe` | `from {x, y}`, `to {x, y}`; `durationMs?` (50–3000, default 300) | `{}` | always ask |
 | `sim_type` | `text` (1–4096 UTF-16 units) | `{}`, or `{skipped: n}` for characters the keyboard layout can't type | always ask |
@@ -276,28 +277,35 @@ MCP result shape). The tiers are the bot's policy
 - **Not booted.** Every tool but `sim_device`, `sim_boot`, `sim_shutdown` and `sim_use_own_device` needs the device
   booted, and says "The simulator isn't booted; call sim_boot" otherwise (nothing auto-boots). trek-sim's own
   `BAD_STATE` answers the same when it says not booted (the device shut down meanwhile), "The simulator is still
-  booting; try again in a moment" during a boot, and trek-sim's message otherwise.
-- **The shared finger.** Taps and swipes go through the column's per-device input queue as one more viewer: one finger
-  per device, first come. While the person holds the finger (or another agent session is mid-gesture: every agent
-  shares one viewer), a tap or swipe is refused: "The person is touching the simulator; try again in a moment" /
+  booting; try again in a moment" during a boot, and trek-sim's message otherwise. An input that finds the device no
+  longer booted (trek-sim's `NOT_FOUND` "no booted device") answers "isn't booted" too.
+- **The shared finger.** Taps and swipes go through the column's per-device input queue (with no stream needed): one
+  finger per device, first come. Each agent gesture is a viewer of its own (ids below 1; stream viewers count from 1),
+  so a gesture lifts only its own finger. While the person holds the finger, or another agent's gesture does (one agent
+  gesture at a time per device), a tap or swipe is refused: "The person is touching the simulator; try again in a moment" /
   "Another agent is touching the simulator; try again in a moment". Text and buttons never conflict over the finger,
   but like any input they are refused when the device's input is backed up. Once an agent's down went in, its up is
-  always sent, even when a move fails. A swipe moves every ~16 ms along the line.
+  always sent, even when a move fails. A swipe moves every ~16 ms along the line. Closing the column (the stream ends
+  while the device stays booted) lifts the person's finger and drops the viewers' queued input but leaves agents'
+  input and an agent's finger alone; a device that leaves booted drops everything.
 - **Tap by label.** `sim_tap {label}` reads `describeUi` and takes the elements (with a non-empty frame) whose label is
   exactly `label`. One: its frame's centre is tapped. None: "No element is labelled “…”", with up to 10 similar labels
   (case-insensitive contains). Several: "N elements are labelled “…”; tap one by point: Button at (40, 600) 120×44; …".
 - **Install path.** The path and the worktree are both `realpath`ed, and the app must be strictly inside the worktree
   (`isInside`) and a directory ending `.app`; else `PATH_DENIED` ("The app must be inside this worktree …", "… is not a
-  .app directory"). A symlink pointing out is refused by where it leads. trek-sim is given the checked realpath, so
-  swapping a link after the check changes nothing; what the bundle holds (symlinks inside the `.app` included) is not
-  checked: a session that can write the worktree can put anything in its own build anyway.
+  .app directory"). A symlink pointing out is refused by where it leads, and trek-sim is given the checked realpath.
+  This is defence in depth, not a boundary proof against races: a session that can write the worktree could still
+  swap a directory on the checked path between the check and the install, and what the bundle holds (symlinks inside
+  the `.app` included) is not checked; it can put anything in its own build anyway.
 - **Logs.** `process` (an exact process name) and `bundleId` (an installed app's, turned into its executable name by
-  trek-sim) must be letters, digits, `.`, `_` or `-`: they go into `log show`'s predicate, never free text. Without a
+  trek-sim) must be 1–255 letters, digits, `.`, `_` or `-`: they go into `log show`'s predicate, never free text. Without a
   filter a long window can take ~25 s; a filter is much faster. `truncated` when lines were left out; `timedOut` when
   `log show` was stopped early (the newest lines are the ones missing). Every line costs the agent's context: the tool
   says to ask for only as many as it needs.
 - **URLs.** `sim_open_url` takes any absolute URL but `file:` ("file:// URLs aren't opened; use https:// or an app
-  scheme").
+  scheme"), and opens it as parsed (normalized), so what was checked is what opens.
+- **Use.** Every tool call counts as using the device for the boot limit's least recently used, and an agent's input
+  (tap, swipe, type, press) counts as watching it for the next minute (see Boot limit).
 - **The first look after a boot.** An accessibility read within ~2 s of a boot breaks the device's accessibility until
   its next boot, so trek-sim waits for a device booted moments ago before reading it, and refuses a boot still in
   flight ("The simulator is still booting; try again in a moment"). The first `sim_describe_ui` (or label tap) after
@@ -351,7 +359,8 @@ clone: CoreSimulator refuses to clone a booted device, and the project device us
 **Boot limit.** Server-wide (it is about the Mac's memory), a whole number from 1 to 10, default 3. Before Trek boots
 an own simulator (`sim.boot`), the other own simulators that are booted or booting (or being booted by Trek) count;
 at the limit, Trek shuts down (never deletes) as many as it takes: ones nobody is watching first (no `/sim/stream`
-viewer), then the least recently used. Used means made, booted by Trek, or a viewer opening its stream. Project
+viewer, and no agent input in the last minute), then the least recently used. Used means made, booted by Trek, a
+viewer opening its stream, or an agent tool call on it. Project
 devices are never counted or shut down. A failed shutdown is logged and the boot goes on. The checks run one at a
 time across the server. Devices booted outside Trek count when listed booted, but the limit is only applied at Trek's
 own boots.
