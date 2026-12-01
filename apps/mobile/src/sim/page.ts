@@ -1,15 +1,17 @@
 // The Simulator screen's WebView page (iOS Simulator S5): the desktop column's controller (plugins/sim/client/
 // controller.ts) on a real WebSocket to /sim/stream (the phone's token in the hello), WebCodecs drawing on a canvas
 // that fits the page, the column's own message/spinner texts, and agent touch markers. View-only: no input is ever
-// sent. sim.* requests and events go through the app (bridge.ts); the header is the app's (it gets `state`).
+// sent. sim.* requests and events go through the app (bridge.ts); the header is the app's (it gets `state`). At
+// `start` the page narrows its CSP to the server's origin and takes the mount's session: its requests carry it, and a
+// reply with another session (meant for an earlier page) is ignored.
 // Bundled by scripts/build-terminal.mjs into simHtml.generated.ts (DOM only: no Node built-ins, no Buffer).
 import { createSimController, type SimController, type SimViewState } from '../../../../plugins/sim/client/controller.ts'
 import { keepsLastFrame, simColumnView } from '../../../../plugins/sim/client/view.ts'
-import { MARKER_MS, markerStyle, parseAgentTouch, pictureRect, swipeStyle } from '../../../../plugins/sim/client/markers.ts'
+import { AGENT_BADGE_MS, MARKER_MS, markerStyle, parseAgentTouch, pictureRect, swipeStyle } from '../../../../plugins/sim/client/markers.ts'
 import { pictureMatches } from '../../../../plugins/sim/client/inputController.ts'
 import { openPluginStream } from '../../../../src/renderer/src/plugins/pluginStream.ts'
 import { browserStream, type StreamSocketClass } from '../../../../src/web/browserStream.ts'
-import { parseAppMessage, type AppMessage, type PageMessage } from './bridge.ts'
+import { parseAppMessage, startPolicy, type AppMessage, type PageMessage } from './bridge.ts'
 import { createBridgeApi, type BridgeApi } from './bridgeApi.ts'
 import { pageView } from './pageView.ts'
 
@@ -52,6 +54,13 @@ const deviceListeners = new Set<(e: { udid: string; state: string }) => void>()
 let offState: (() => void) | null = null
 let hadFrames = false
 let lastPosted = ''
+/** This page's session (the app's nonce for the mount, from `start`): replies with another are not ours */
+let session: string | null = null
+/** An agent touched the device lately: the header says "Agent" */
+let agent = false
+let agentTimer: number | undefined
+/** The policy set at the first start (a later one would only narrow it further: CSPs add up) */
+let policySet = false
 
 function render(state: SimViewState): void {
   const keep = keepsLastFrame(hadFrames, state)
@@ -72,7 +81,7 @@ function render(state: SimViewState): void {
   canvas.hidden = v.canvas === 'hidden'
   canvas.classList.toggle('dim', v.canvas === 'dim')
   if (v.canvas !== 'live') markers.replaceChildren()
-  const view = pageView(state, hadFrames)
+  const view = pageView(state, hadFrames, agent)
   const key = JSON.stringify(view)
   if (key !== lastPosted) {
     lastPosted = key
@@ -89,14 +98,34 @@ function stop(): void {
   api = null
   deviceListeners.clear()
   markers.replaceChildren()
+  window.clearTimeout(agentTimer)
+  agent = false
+  session = null
+}
+
+/** Connections only to the server's origin, before the token-bearing socket opens */
+function narrowPolicy(entryUrl: string): void {
+  if (policySet) return
+  policySet = true
+  const meta = document.createElement('meta')
+  meta.httpEquiv = 'Content-Security-Policy'
+  meta.content = startPolicy(entryUrl)
+  document.head.appendChild(meta)
 }
 
 function start(m: Extract<AppMessage, { type: 'start' }>): void {
   stop()
+  narrowPolicy(m.url)
+  session = m.session
+  const ours = m.session
   hadFrames = false
   lastPosted = ''
   canvas.getContext('2d')?.clearRect(0, 0, canvas.width, canvas.height)
-  const bridge = createBridgeApi({ post, setTimeout: (fn, ms) => window.setTimeout(fn, ms), clearTimeout: (id) => window.clearTimeout(id as number) })
+  const bridge = createBridgeApi({
+    post: (r) => post({ ...r, session: ours }),
+    setTimeout: (fn, ms) => window.setTimeout(fn, ms),
+    clearTimeout: (id) => window.clearTimeout(id as number)
+  })
   api = bridge
   // The page's own socket to the server the app is paired with (entry URL → ws(s)://host/sim/stream)
   const transport = browserStream(() => m.url, WebSocket as unknown as StreamSocketClass)
@@ -153,6 +182,14 @@ function showMarker(data: unknown): void {
   markers.appendChild(el)
   // animationend may never come (no animations): a timer removes it
   window.setTimeout(() => el.remove(), MARKER_MS + 400)
+  // As the desktop column: the header says "Agent" for a while after each marker
+  window.clearTimeout(agentTimer)
+  agent = true
+  agentTimer = window.setTimeout(() => {
+    agent = false
+    if (controller) render(controller.getState())
+  }, AGENT_BADGE_MS)
+  render(state)
 }
 
 window.__trek = (raw: unknown): void => {
@@ -163,7 +200,7 @@ window.__trek = (raw: unknown): void => {
       start(m)
       return
     case 'reply':
-      api?.reply(m)
+      if (m.session === session) api?.reply(m)
       return
     case 'device':
       for (const l of [...deviceListeners]) l(m.event)
@@ -176,6 +213,7 @@ window.__trek = (raw: unknown): void => {
       if (m.action === 'boot') void controller.boot()
       else if (m.action === 'shutdown') void controller.shutdown()
       else if (m.action === 'retry') void controller.retry()
+      else if (m.action === 'recheck') void controller.recheck()
       else void controller.refresh()
       return
   }

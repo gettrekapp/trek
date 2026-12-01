@@ -3,11 +3,13 @@
 // connection). A reply that never comes fails TIMEOUT a little after the server's own wait; close() fails what is
 // in flight NOT_CONNECTED. Errors keep `code` and `details.reason`, as controller.ts reads them. Pure.
 import { BOOT_TIMEOUT_MS, SHUTDOWN_TIMEOUT_MS, type SimApi } from '../../../../plugins/sim/client/api.ts'
+import { DEFAULT_REQUEST_TIMEOUT_MS } from '../../../../src/shared/client/connection.ts'
 import type { AppMessage, SimMethod } from './bridge.ts'
 
 /** Past the app's own timeout for the request, before the page gives up on a reply */
 export const REQUEST_GRACE_MS = 5_000
-const DEFAULT_TIMEOUT_MS = 30_000
+/** status and worktreeDevice go with no timeout of their own: the app's connection's default */
+const DEFAULT_TIMEOUT_MS = DEFAULT_REQUEST_TIMEOUT_MS
 const TIMEOUTS: Record<SimMethod, number> = { status: DEFAULT_TIMEOUT_MS, worktreeDevice: DEFAULT_TIMEOUT_MS, boot: BOOT_TIMEOUT_MS, shutdown: SHUTDOWN_TIMEOUT_MS }
 
 export interface BridgeApiDeps {

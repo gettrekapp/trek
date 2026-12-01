@@ -1,9 +1,11 @@
 // A worktree's simulator on the phone or tablet (iOS Simulator S5): view-only. The picture is a WebView page
 // (src/sim/page.ts: the desktop column's controller, its own /sim/stream socket, WebCodecs) that asks the app for
 // the sim.* requests it needs and hears sim.device and sim.agentTouch through it (src/sim/bridge.ts). The header
-// shows the device, its state, Own or Project, and Boot or Shut down (Retry after an error). The page lives only
-// while the screen is focused and the app is active: leaving or backgrounding closes the stream, coming back opens
-// a fresh one. The demo server has no simulator.
+// shows the device, its state, Own or Project, "Agent" after an agent's touch, and Boot or Shut down (Retry after an
+// error). The page lives only while the screen is focused and the app isn't in the background: leaving or
+// backgrounding closes the stream, coming back opens a fresh one. As the desktop column, the page checks again when
+// the connection comes back, when the repository's project device changes, and on this project's sim.owned (the
+// screen holds the project topic itself, so those reach it). The demo server has no simulator.
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { AppState, StyleSheet, Text, View } from 'react-native'
 import { Stack, useFocusEffect, useLocalSearchParams } from 'expo-router'
@@ -11,9 +13,10 @@ import { WebView as RNWebView, type WebViewMessageEvent } from 'react-native-web
 import type { ServerConnection } from '../../../../../src/shared.ts'
 import { SIM_HTML } from '../../../../../src/sim/simHtml.generated.ts'
 import { parsePageMessage, type AppMessage, type PageView } from '../../../../../src/sim/bridge.ts'
-import { headerButton, simRequest } from '../../../../../src/logic/sim.ts'
+import { appStillThere, headerButton, simEventMessage, simRequest, simRowVisible, worktreeProjectDevice } from '../../../../../src/logic/sim.ts'
 import { isDemoUrl } from '../../../../../src/demo/index.ts'
-import { errorMessage, useConnectionNotice, useServer } from '../../../../../src/state/hooks.ts'
+import { CLIENT_VERSION } from '../../../../../src/state/ServersProvider.tsx'
+import { errorMessage, useConnectionNotice, useServer, useTopic } from '../../../../../src/state/hooks.ts'
 import { Button } from '../../../../../src/ui/Button.tsx'
 import { colors, ui } from '../../../../../src/ui/theme.ts'
 
@@ -22,8 +25,6 @@ interface WebViewHandle {
 }
 // The package types WebView as a function component without its ref; at run time it forwards one.
 const WebView = RNWebView as unknown as React.ComponentType<React.ComponentProps<typeof RNWebView> & { ref?: React.Ref<WebViewHandle> }>
-/** As the app's own connection says it (state/ServersProvider.tsx) */
-const CLIENT_VERSION = '0.1.0'
 const SOURCE = { html: SIM_HTML }
 
 /** sim.* are a plugin's methods, not in the core protocol's typed table (as state/teardown.ts asks env.list) */
@@ -34,14 +35,24 @@ export default function SimulatorScreen(): React.JSX.Element {
   const { serverId, projectId, worktreeId } = useLocalSearchParams<{ serverId: string; projectId: string; worktreeId: string }>()
   const server = useServer(serverId)
   const notice = useConnectionNotice(serverId)
+  // Held here, whatever else is mounted: the project's events (sim.owned) come with it, and its repositories say
+  // the project device
+  const topic = useTopic(serverId, `project:${projectId}`)
+  const project = topic.state === 'ready' ? topic.snapshot : null
   const web = useRef<WebViewHandle>(null)
   const [view, setView] = useState<PageView | null>(null)
   const [focused, setFocused] = useState(false)
-  const [active, setActive] = useState(AppState.currentState === 'active')
+  const [active, setActive] = useState(appStillThere(AppState.currentState))
   // A new key remounts the page (a fresh stream): each time the screen or the app comes back, and when the
   // WebView's content process died (iOS) or its renderer went (Android)
   const [mount, setMount] = useState(0)
+  /** The page now on screen; a request's answer goes back only to the page that asked */
+  const mountRef = useRef(mount)
+  mountRef.current = mount
+  /** The current page's session (sent in its `start`) */
+  const sessionRef = useRef<string | null>(null)
   const remount = useCallback(() => {
+    sessionRef.current = null
     setView(null)
     setMount((n) => n + 1)
   }, [])
@@ -56,7 +67,7 @@ export default function SimulatorScreen(): React.JSX.Element {
   const activeRef = useRef(active)
   useEffect(() => {
     const sub = AppState.addEventListener('change', (s) => {
-      const now = s === 'active'
+      const now = appStillThere(s)
       if (now && !activeRef.current) remount()
       activeRef.current = now
       setActive(now)
@@ -64,22 +75,34 @@ export default function SimulatorScreen(): React.JSX.Element {
     return () => sub.remove()
   }, [remount])
   const demo = !!server && isDemoUrl(server.entry.url)
-  const live = focused && active && !!server && !demo
+  // The plugin turned off for the project (or the server dropped it): no page. Unknown until the project comes.
+  const pluginOff = !!project && !simRowVisible(server?.connection.welcome, project.settings)
+  const live = focused && active && !!server && !demo && !pluginOff
 
   const send = useCallback((m: AppMessage) => {
     web.current?.injectJavaScript(`window.__trek && window.__trek(${JSON.stringify(m)});true;`)
   }, [])
 
-  // sim.device and sim.agentTouch from the app's connection, to the page (one naming another project is not ours)
+  // sim.device and sim.agentTouch (they carry no projectId: a device is the machine's) and this project's sim.owned
+  // (as `recheck`) from the app's connection, to the page
   useEffect(() => {
     if (!server || !live) return
     return server.connection.on('event', ({ event, payload }) => {
-      const named = payload && typeof payload === 'object' ? (payload as { projectId?: unknown }).projectId : undefined
-      if (typeof named === 'string' && named !== projectId) return
-      if (event === 'sim.device') send({ type: 'device', event: payload as { udid: string; state: string } })
-      else if (event === 'sim.agentTouch') send({ type: 'agentTouch', event: payload })
+      const m = simEventMessage(event, payload, projectId)
+      if (m) send(m)
     })
   }, [server, live, projectId, send])
+
+  // A device chosen in Settings → Simulator for the worktree's repository: neither an event nor the connection says
+  // so, but the project topic does (as the desktop column's onRepoDeviceChange)
+  const projectDevice = project ? worktreeProjectDevice(project.repositories, worktreeId) : undefined
+  const lastDevice = useRef<string | null | undefined>(undefined)
+  useEffect(() => {
+    if (projectDevice === undefined) return
+    const before = lastDevice.current
+    lastDevice.current = projectDevice
+    if (live && before !== undefined && before !== projectDevice) send({ type: 'action', action: 'refresh' })
+  }, [projectDevice, live, send])
 
   // The connection came back: the page checks again (as the desktop column's onChanged on a reconnect)
   useEffect(() => {
@@ -94,17 +117,29 @@ export default function SimulatorScreen(): React.JSX.Element {
       const m = parsePageMessage(e.nativeEvent.data)
       if (!m || !server) return
       if (m.type === 'ready') {
-        send({ type: 'start', url: server.entry.url, token: server.entry.token, projectId, worktreeId, clientVersion: CLIENT_VERSION })
+        // A nonce per page: its requests carry it back, and a reply goes only to the page with it
+        const session = `${mountRef.current}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`
+        sessionRef.current = session
+        send({ type: 'start', session, url: server.entry.url, token: server.entry.token, projectId, worktreeId, clientVersion: CLIENT_VERSION })
       } else if (m.type === 'request') {
+        // Not this page's (an earlier one's, still posting): nothing to answer
+        if (m.session !== sessionRef.current) return
+        const at = mountRef.current
+        const { session } = m
+        // The answer goes back only while the page that asked is still the one on screen
+        const reply = (message: AppMessage): void => {
+          if (mountRef.current === at && sessionRef.current === session) send(message)
+        }
         const r = simRequest(m.method, projectId, worktreeId)
         pluginRequest(server.connection)
           .request(r.method, r.params, r.timeoutMs ? { timeoutMs: r.timeoutMs } : undefined)
           .then(
-            (result) => send({ type: 'reply', id: m.id, ok: true, result }),
+            (result) => reply({ type: 'reply', session, id: m.id, ok: true, result }),
             (err: unknown) => {
               const coded = err as { code?: unknown; details?: { reason?: unknown } } | null
-              send({
+              reply({
                 type: 'reply',
+                session,
                 id: m.id,
                 ok: false,
                 error: {
@@ -137,6 +172,7 @@ export default function SimulatorScreen(): React.JSX.Element {
             {[view?.status, view?.deviceName ? (view.own ? 'Own device' : 'Project device') : null].filter(Boolean).join(' · ')}
           </Text>
         </View>
+        {view?.agent ? <Text style={styles.badge}>Agent</Text> : null}
         {button ? <Button label={button.label} disabled={button.disabled} ghost={button.action === 'shutdown'} onPress={() => send({ type: 'action', action: button.action })} /> : null}
         {retry ? <Button label="Retry" ghost onPress={() => send({ type: 'action', action: 'retry' })} /> : null}
       </View>
@@ -144,6 +180,10 @@ export default function SimulatorScreen(): React.JSX.Element {
         {demo ? (
           <View style={ui.pad}>
             <Text style={ui.muted}>The demo has no simulator.</Text>
+          </View>
+        ) : pluginOff ? (
+          <View style={ui.pad}>
+            <Text style={ui.muted}>The iOS Simulator plugin is off for this project.</Text>
           </View>
         ) : live ? (
           <WebView
@@ -169,7 +209,7 @@ export default function SimulatorScreen(): React.JSX.Element {
           />
         ) : null}
       </View>
-      {demo ? null : <Text style={styles.foot}>Touch the simulator from the desktop app.</Text>}
+      {demo || pluginOff ? null : <Text style={styles.foot}>Touch the simulator from the desktop app.</Text>}
     </View>
   )
 }
@@ -186,5 +226,15 @@ const styles = StyleSheet.create({
   },
   name: { color: colors.text, fontSize: 16, fontWeight: '600' },
   sub: { color: colors.muted, fontSize: 13, marginTop: 2 },
+  badge: {
+    color: '#ffffff',
+    backgroundColor: colors.accent,
+    fontSize: 12,
+    fontWeight: '600',
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    borderRadius: 4,
+    overflow: 'hidden'
+  },
   foot: { color: colors.muted, fontSize: 12, textAlign: 'center', paddingVertical: 8 }
 })
