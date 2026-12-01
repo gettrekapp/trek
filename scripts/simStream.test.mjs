@@ -17,7 +17,7 @@ function fakeHelper() {
     emitEvent: (e) => { for (const l of events) l(e) }
   }
 }
-const devicesFor = (state = 'booted') => ({ forWorktree: async () => ({ udid: 'U1', name: 'iPhone', state, runtime: '', deviceType: '' }), state: () => state })
+const devicesFor = (state = 'booted') => ({ forWorktree: async () => ({ device: { udid: 'U1', name: 'iPhone', state, runtime: '', deviceType: '' }, own: false }), state: () => state, touch: () => {} })
 function fakeSocket() {
   const sent = []; let closed; const onClose = []; const onMessage = []; let buffered = 0
   return { sent, get closed() { return closed }, setBuffered: (n) => { buffered = n },
@@ -186,7 +186,7 @@ test('no device → 4004; helper unavailable → 4005; the reason is at most 123
 test('a viewer that leaves while its device is looked up starts nothing', async () => {
   const helper = fakeHelper()
   let resolve
-  const devices = { forWorktree: () => new Promise((r) => { resolve = () => r({ udid: 'U1', name: '', state: 'booted', runtime: '', deviceType: '' }) }) }
+  const devices = { forWorktree: () => new Promise((r) => { resolve = () => r({ device: { udid: 'U1', name: '', state: 'booted', runtime: '', deviceType: '' }, own: false }) }) }
   const s = fakeSocket()
   createStreams(host(), helper, devices).accept(s, q('projectId=p&worktreeId=w'))
   s.close(1000)
@@ -418,7 +418,8 @@ test('the last viewer leaving mid-drag: the up goes before the stream stops', as
 /** Devices whose last-seen state the test sets */
 function mutableDevices() {
   const d = { current: 'booted' }
-  d.forWorktree = async () => ({ udid: 'U1', name: '', state: d.current, runtime: '', deviceType: '' })
+  d.forWorktree = async () => ({ device: { udid: 'U1', name: '', state: d.current, runtime: '', deviceType: '' }, own: false })
+  d.touch = () => {}
   d.state = () => d.current
   return d
 }

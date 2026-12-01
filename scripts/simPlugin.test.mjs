@@ -3,7 +3,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { saveConfig } from '../server/src/config.ts'
@@ -87,8 +87,9 @@ async function simHarness(t, { env = {}, projectDevice = 'U1', machine = { platf
   const poller = new GitPoller({ projects, hub, registry: () => store.config.repos, onHealth: () => {} })
   const data = join(dir, 'data')
   mkdirSync(data)
+  const helperLogFile = join(dir, 'helper.log')
   const registry = createPluginRegistry({
-    plugins: [{ manifest: SIM_MANIFEST, setup: (host) => setupSim(host, { helperCommand, helperArgs: [FAKE], spawnEnv: env, machine }) }],
+    plugins: [{ manifest: SIM_MANIFEST, setup: (host) => setupSim(host, { helperCommand, helperArgs: [FAKE], spawnEnv: { FAKE_SIM_LOG: helperLogFile, ...env }, machine }) }],
     secretsFile: join(dir, 'secrets.json'),
     dataDir: data,
     hub,
@@ -112,17 +113,27 @@ async function simHarness(t, { env = {}, projectDevice = 'U1', machine = { platf
   const projectId = created.result.projectId
   await poller.refresh(a)
   const repo = projects.require(projectId).repositories[0]
-  const worktreeId = repo.worktrees.find((w) => w.path === `${a}-feature-x`).id
+  const wtId = (path) => projects.require(projectId).repositories[0].worktrees.find((w) => w.path === path).id
+  const worktreeId = wtId(`${a}-feature-x`)
   if (projectDevice) {
     const set = await call('repo.setPluginSettings', { projectId, repoId: repo.id, pluginId: 'sim', values: { projectDevice } })
     assert.equal(set.ok, true, JSON.stringify(set))
   }
   const events = []
   hub.subscribe(`project:${projectId}`, { send: () => {}, event: (event, payload) => (events.push({ event, payload }), true) })
+  const devicesFile = join(data, 'plugins', 'sim', 'devices.json')
   return {
     projectId,
     worktreeId,
     events,
+    a,
+    poller,
+    wtId,
+    mainId: wtId(a),
+    /** The requests the fake helper got, in order */
+    helperLog: () => (existsSync(helperLogFile) ? readFileSync(helperLogFile, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []),
+    /** The own-device records in devices.json */
+    ownRecords: () => (existsSync(devicesFile) ? JSON.parse(readFileSync(devicesFile, 'utf8')).own : []),
     callRaw: (method, params) => call(method, params),
     call: async (method, params) => {
       const res = await call(method, params)
@@ -162,7 +173,7 @@ test('worktreeDevice, boot, shutdown and the sim.device event', async (t) => {
 test('no project device: worktreeDevice says null, boot is NOT_FOUND no-device', async (t) => {
   const s = await simHarness(t, { projectDevice: '' })
   const ids = { projectId: s.projectId, worktreeId: s.worktreeId }
-  assert.deepEqual(await s.call('sim.worktreeDevice', ids), { udid: null, device: null })
+  assert.deepEqual(await s.call('sim.worktreeDevice', ids), { udid: null, device: null, own: false, sharedWith: 0, ownProblem: "Choose the repository's simulator first" })
   s.refused(await s.callRaw('sim.boot', ids), 'NOT_FOUND', 'no-device')
 })
 
@@ -209,7 +220,7 @@ test('booting a booting device is CONFLICT bad-state', async (t) => {
 
 test('a stale project device: worktreeDevice says null', async (t) => {
   const s = await simHarness(t, { projectDevice: 'GONE' })
-  assert.deepEqual(await s.call('sim.worktreeDevice', { projectId: s.projectId, worktreeId: s.worktreeId }), { udid: null, device: null })
+  assert.deepEqual(await s.call('sim.worktreeDevice', { projectId: s.projectId, worktreeId: s.worktreeId }), { udid: null, device: null, own: false, sharedWith: 0, ownProblem: "Choose the repository's simulator first" })
 })
 
 test('the helper saying NOT_FOUND for a listed device is NOT_FOUND no-device', async (t) => {
@@ -224,4 +235,157 @@ test('the plugin off for the project: boot and worktreeDevice are TOOL_ERROR off
   s.refused(await s.callRaw('sim.boot', ids), 'TOOL_ERROR', 'off')
   s.refused(await s.callRaw('sim.worktreeDevice', ids), 'TOOL_ERROR', 'off')
   assert.ok(!s.events.some((e) => e.event === 'sim.device'), 'nothing booted')
+})
+
+// iOS Simulator S3: a worktree's own simulator.
+
+const ownedEvents = (s, worktreeId) => s.events.filter((e) => e.event === 'sim.owned' && e.payload.worktreeId === worktreeId)
+
+test('own on: a fresh device like the project device, named for the branch; own again is the same; off is back on U1', async (t) => {
+  const s = await simHarness(t)
+  const ids = { projectId: s.projectId, worktreeId: s.worktreeId }
+  const before = await s.call('sim.worktreeDevice', ids)
+  assert.equal(before.own, false)
+  assert.equal(before.udid, 'U1')
+  assert.equal(before.ownProblem, undefined)
+  const on = await s.call('sim.setOwn', { ...ids, own: true })
+  assert.equal(on.own, true)
+  assert.notEqual(on.udid, 'U1')
+  assert.equal(on.device.name, 'Trek – a – feature-x')
+  assert.equal(on.device.deviceType, 'iPhone 17 Pro')
+  assert.equal(on.device.runtime, 'iOS 27.2')
+  assert.equal(on.sharedWith, 0)
+  const create = s.helperLog().find((r) => r.op === 'create')
+  assert.equal(create.fromUdid, 'U1')
+  assert.equal(create.name, 'Trek – a – feature-x')
+  const wd = await s.call('sim.worktreeDevice', ids)
+  assert.equal(wd.udid, on.udid)
+  assert.equal(wd.own, true)
+  assert.equal((await s.call('sim.setOwn', { ...ids, own: true })).udid, on.udid)
+  assert.equal(s.helperLog().filter((r) => r.op === 'create').length, 1)
+  const { devices } = await s.call('sim.devices', {})
+  assert.equal(devices.find((d) => d.udid === on.udid).owned, true)
+  assert.equal(devices.find((d) => d.udid === 'U1').owned, undefined)
+  assert.equal(ownedEvents(s, s.worktreeId).length, 1)
+  assert.deepEqual(s.ownRecords().map((r) => [r.udid, r.projectId, r.branch, r.name]), [[on.udid, s.projectId, 'feature-x', 'Trek – a – feature-x']])
+  const off = await s.call('sim.setOwn', { ...ids, own: false })
+  assert.equal(off.own, false)
+  assert.equal(off.udid, 'U1')
+  assert.ok(!(await s.call('sim.devices', {})).devices.some((d) => d.udid === on.udid))
+  assert.deepEqual(s.helperLog().filter((r) => r.op === 'delete').map((r) => r.udid), [on.udid])
+  assert.equal(ownedEvents(s, s.worktreeId).length, 2)
+  assert.deepEqual(s.ownRecords(), [])
+  assert.equal((await s.call('sim.setOwn', { ...ids, own: false })).own, false)
+  assert.equal(s.helperLog().filter((r) => r.op === 'delete').length, 1)
+})
+
+test('own on without a project device is NOT_FOUND no-device; ownProblem says choose one first', async (t) => {
+  const s = await simHarness(t, { projectDevice: '' })
+  const ids = { projectId: s.projectId, worktreeId: s.worktreeId }
+  const res = await s.callRaw('sim.setOwn', { ...ids, own: true })
+  s.refused(res, 'NOT_FOUND', 'no-device')
+  assert.equal(res.error.message, "Choose the repository's simulator first")
+  assert.equal((await s.call('sim.worktreeDevice', ids)).ownProblem, "Choose the repository's simulator first")
+  assert.ok(!s.helperLog().some((r) => r.op === 'create'))
+})
+
+test('own on with a stale project device is NOT_FOUND no-device', async (t) => {
+  const s = await simHarness(t, { projectDevice: 'GONE' })
+  s.refused(await s.callRaw('sim.setOwn', { projectId: s.projectId, worktreeId: s.worktreeId, own: true }), 'NOT_FOUND', 'no-device')
+})
+
+test('a detached worktree: own on is CONFLICT no-branch; ownProblem says it needs a branch', async (t) => {
+  const s = await simHarness(t)
+  git(`${s.a}-feature-x`, 'checkout', '-q', '--detach')
+  await s.poller.refresh(s.a)
+  const ids = { projectId: s.projectId, worktreeId: s.wtId(`${s.a}-feature-x`) }
+  s.refused(await s.callRaw('sim.setOwn', { ...ids, own: true }), 'CONFLICT', 'no-branch')
+  const wd = await s.call('sim.worktreeDevice', ids)
+  assert.equal(wd.ownProblem, 'Own simulators need a branch')
+  assert.equal(wd.udid, 'U1')
+  assert.equal((await s.call('sim.setOwn', { ...ids, own: false })).own, false)
+})
+
+test('own not a boolean is BAD_REQUEST', async (t) => {
+  const s = await simHarness(t)
+  for (const own of [undefined, 'true', 1]) s.refused(await s.callRaw('sim.setOwn', { projectId: s.projectId, worktreeId: s.worktreeId, own }), 'BAD_REQUEST')
+})
+
+test('sharedWith counts the other worktrees on the project device', async (t) => {
+  const s = await simHarness(t)
+  const main = { projectId: s.projectId, worktreeId: s.mainId }
+  const fx = { projectId: s.projectId, worktreeId: s.worktreeId }
+  assert.equal((await s.call('sim.worktreeDevice', fx)).sharedWith, 1)
+  assert.equal((await s.call('sim.worktreeDevice', main)).sharedWith, 1)
+  await s.call('sim.setOwn', { ...fx, own: true })
+  assert.equal((await s.call('sim.worktreeDevice', main)).sharedWith, 0)
+  assert.equal((await s.call('sim.worktreeDevice', fx)).sharedWith, 0)
+})
+
+test('an own device gone outside Trek: dropped, the worktree is back on the project device', async (t) => {
+  // The fake forgets CREATED-1 as soon as it makes it: the next list no longer has it.
+  const s = await simHarness(t, { env: { FAKE_SIM_FORGET: 'CREATED-1' } })
+  const ids = { projectId: s.projectId, worktreeId: s.worktreeId }
+  const res = await s.call('sim.setOwn', { ...ids, own: true })
+  assert.equal(s.helperLog().filter((r) => r.op === 'create').length, 1)
+  assert.equal(res.own, false)
+  assert.equal(res.udid, 'U1')
+  assert.deepEqual(s.ownRecords(), [])
+  assert.equal(ownedEvents(s, s.worktreeId).length, 2, 'created, then dropped')
+  const wd = await s.call('sim.worktreeDevice', ids)
+  assert.equal(wd.own, false)
+  assert.equal(wd.udid, 'U1')
+})
+
+test('a failed create records nothing', async (t) => {
+  const s = await simHarness(t, { env: { FAKE_SIM_CREATE_FAIL: '1' } })
+  const ids = { projectId: s.projectId, worktreeId: s.worktreeId }
+  s.refused(await s.callRaw('sim.setOwn', { ...ids, own: true }), 'TOOL_ERROR', 'failed')
+  assert.deepEqual(s.ownRecords(), [])
+  assert.equal((await s.call('sim.worktreeDevice', ids)).own, false)
+  assert.equal(ownedEvents(s, s.worktreeId).length, 0)
+})
+
+test('two own-ons at once make one device', async (t) => {
+  const s = await simHarness(t)
+  const ids = { projectId: s.projectId, worktreeId: s.worktreeId, own: true }
+  const [one, two] = await Promise.all([s.call('sim.setOwn', ids), s.call('sim.setOwn', ids)])
+  assert.equal(one.udid, two.udid)
+  assert.equal(s.helperLog().filter((r) => r.op === 'create').length, 1)
+  assert.equal(s.ownRecords().length, 1)
+})
+
+test('a failed call does not wedge the next one', async (t) => {
+  const s = await simHarness(t, { projectDevice: 'GONE' })
+  const ids = { projectId: s.projectId, worktreeId: s.worktreeId, own: true }
+  s.refused(await s.callRaw('sim.setOwn', ids), 'NOT_FOUND', 'no-device')
+  s.refused(await s.callRaw('sim.setOwn', ids), 'NOT_FOUND', 'no-device')
+})
+
+test('the plugin off for the project: setOwn is TOOL_ERROR off, before any helper call', async (t) => {
+  const s = await simHarness(t)
+  await s.call('project.updateSettings', { projectId: s.projectId, settings: { plugins: { sim: { enabled: false } } } })
+  s.refused(await s.callRaw('sim.setOwn', { projectId: s.projectId, worktreeId: s.worktreeId, own: true }), 'TOOL_ERROR', 'off')
+  assert.ok(!s.helperLog().some((r) => r.op === 'create' || r.op === 'list'))
+})
+
+test('a failed delete keeps the record: still own', async (t) => {
+  const s = await simHarness(t, { env: { FAKE_SIM_DELETE_FAIL: '1' } })
+  const ids = { projectId: s.projectId, worktreeId: s.worktreeId }
+  const on = await s.call('sim.setOwn', { ...ids, own: true })
+  s.refused(await s.callRaw('sim.setOwn', { ...ids, own: false }), 'TOOL_ERROR', 'failed')
+  assert.deepEqual(s.ownRecords().map((r) => r.udid), [on.udid])
+  const wd = await s.call('sim.worktreeDevice', ids)
+  assert.equal(wd.own, true)
+  assert.equal(wd.udid, on.udid)
+})
+
+test('the own device is what boot and shutdown act on', async (t) => {
+  const s = await simHarness(t)
+  const ids = { projectId: s.projectId, worktreeId: s.worktreeId }
+  const on = await s.call('sim.setOwn', { ...ids, own: true })
+  await s.call('sim.boot', ids)
+  assert.deepEqual(s.helperLog().filter((r) => r.op === 'boot').map((r) => r.udid), [on.udid])
+  await s.call('sim.boot', { projectId: s.projectId, worktreeId: s.mainId })
+  assert.deepEqual(s.helperLog().filter((r) => r.op === 'boot').map((r) => r.udid), [on.udid, 'U1'])
 })

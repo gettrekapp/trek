@@ -5,6 +5,7 @@ import { SIM_MANIFEST } from '../manifest.ts'
 import { createDevices } from './devices.ts'
 import { simHandlers } from './handlers.ts'
 import { createHelper, unavailableHelper } from './helper.ts'
+import { createOwned } from './owned.ts'
 import { createStreams } from './streams.ts'
 import { resolveHelperCommand } from './helperPath.ts'
 
@@ -37,7 +38,8 @@ export function setupSim(host: ServerPluginHost, options: SimOptions = {}): Plug
       host.spawn(command, args, options.spawnEnv ? { ...spawnOptions, env: { ...spawnOptions.env, ...options.spawnEnv } } : spawnOptions),
     log: host.log
   })
-  const devices = createDevices(host, helper)
+  const owned = createOwned({ file: host.dataFile('devices.json'), log: (m) => host.log.warn(m) })
+  const devices = createDevices(host, helper, owned)
   const streams = createStreams(host, helper, devices)
   return {
     handlers: simHandlers(helper, devices),

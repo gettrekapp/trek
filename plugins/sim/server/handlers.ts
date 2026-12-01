@@ -15,22 +15,15 @@ export function simHandlers(helper: Helper, devices: Devices): Record<string, Pl
       }
     },
     devices: async () => ({ devices: await devices.list() }),
-    worktreeDevice: async (p) => {
-      try {
-        const d = await devices.forWorktree(p.projectId, p.worktreeId)
-        return { udid: d.udid, device: d }
-      } catch (err) {
-        if ((err as { details?: { reason?: string } }).details?.reason === 'no-device') return { udid: null, device: null }
-        throw err
-      }
-    },
+    worktreeDevice: async (p) => ({ ...(await devices.describe(p.projectId, p.worktreeId)) }),
+    setOwn: async (p) => ({ ...(await devices.setOwn(p.projectId, p.worktreeId, p.own)) }),
     boot: async (p) => {
-      const d = await devices.forWorktree(p.projectId, p.worktreeId)
+      const { device: d } = await devices.forWorktree(p.projectId, p.worktreeId)
       await viaHelper(() => helper.request('boot', { udid: d.udid }))
       return {}
     },
     shutdown: async (p) => {
-      const d = await devices.forWorktree(p.projectId, p.worktreeId)
+      const { device: d } = await devices.forWorktree(p.projectId, p.worktreeId)
       await viaHelper(() => helper.request('shutdown', { udid: d.udid }))
       return {}
     }

@@ -1,10 +1,24 @@
 // The simulators the helper knows (iOS Simulator S1a): the list, the last state of each, and which one a worktree uses.
-import { pluginError, type ServerPluginHost } from '../../../src/shared/plugins/server.ts'
+// S3: a worktree's own simulator, ahead of its repository's project device.
+import { basename } from 'node:path'
+import { pluginError, type PluginWorktree, type ServerPluginHost } from '../../../src/shared/plugins/server.ts'
 import type { Helper } from './helper.ts'
+import { ownName, type Owned } from './owned.ts'
 
-export interface SimDevice { udid: string; name: string; state: string; runtime: string; deviceType: string }
+export interface SimDevice { udid: string; name: string; state: string; runtime: string; deviceType: string; owned?: boolean }
 
-export function createDevices(host: ServerPluginHost, helper: Helper) {
+export const NEEDS_BRANCH = 'Own simulators need a branch'
+export const CHOOSE_FIRST = "Choose the repository's simulator first"
+
+export interface WorktreeDeviceAnswer {
+  udid: string | null
+  device: SimDevice | null
+  own: boolean
+  sharedWith: number
+  ownProblem?: string
+}
+
+export function createDevices(host: ServerPluginHost, helper: Helper, owned: Owned) {
   const states = new Map<string, string>()
   helper.onEvent((e) => {
     if (e.event !== 'deviceState' || typeof e.udid !== 'string' || typeof e.state !== 'string') return
@@ -12,25 +26,140 @@ export function createDevices(host: ServerPluginHost, helper: Helper) {
     host.emitAll('device', { udid: e.udid, state: e.state })
   })
   helper.onRestart(() => states.clear())
+  // Which own-ons each list was asked after: a device made after the list was asked for (an own-on racing it) isn't
+  // missing from it. Records read from devices.json are generation 0.
+  let generation = 0
+  const madeAt = new Map<string, number>()
+  const askedAt = new WeakMap<readonly SimDevice[], number>()
   const list = async (): Promise<SimDevice[]> => {
+    const asked = generation
     const { devices } = await viaHelper(() => helper.request('list', {}))
     if (!Array.isArray(devices)) throw pluginError('TOOL_ERROR', 'trek-sim sent a bad device list', { reason: 'failed' })
-    for (const d of devices as SimDevice[]) states.set(d.udid, d.state)
+    for (const d of devices as SimDevice[]) {
+      states.set(d.udid, d.state)
+      if (owned.byUdid(d.udid)) d.owned = true
+    }
+    askedAt.set(devices, asked)
     return devices
   }
+
+  /** The worktree, checked, with the plugin on for its project */
+  const checked = async (projectId: unknown, worktreeId: unknown): Promise<PluginWorktree> => {
+    const wt = await host.checkedWorktree(projectId, worktreeId)
+    // Core doesn't gate plugin methods by project: the switch is checked here, before any helper call.
+    if (!host.isEnabled(projectId as string)) throw pluginError('TOOL_ERROR', 'The iOS Simulator plugin is off for this project', { reason: 'off' })
+    return wt
+  }
+  const projectDeviceUdid = (projectId: string, repoId: string): string | undefined => {
+    const udid = host.repoSettings(projectId, repoId).projectDevice
+    return typeof udid === 'string' && udid !== '' ? udid : undefined
+  }
+  const ownRecord = (projectId: string, wt: PluginWorktree) => (wt.branch ? owned.find(projectId, wt.repoId, wt.branch) : undefined)
+
+  /**
+   * The worktree's own device from `listed`. A recorded device the helper no longer lists was deleted outside Trek: its
+   * record is dropped and the worktree is back on the project device.
+   */
+  const ownOf = (projectId: string, wt: PluginWorktree, listed: readonly SimDevice[]): SimDevice | undefined => {
+    const record = ownRecord(projectId, wt)
+    if (!record) return undefined
+    const device = listed.find((d) => d.udid === record.udid)
+    if (device) return device
+    const asked = askedAt.get(listed)
+    if (asked === undefined || (madeAt.get(record.udid) ?? 0) > asked) return undefined
+    owned.remove(record.udid)
+    madeAt.delete(record.udid)
+    host.log.info(`[sim] the own simulator ${record.name} (${record.udid}) is gone; ${record.branch} is back on the project device`)
+    host.emit(projectId, 'owned', { projectId, worktreeId: wt.id })
+    return undefined
+  }
+
+  /** What sim.worktreeDevice answers */
+  const describe = async (projectId: unknown, worktreeId: unknown): Promise<WorktreeDeviceAnswer> => {
+    const wt = await checked(projectId, worktreeId)
+    const pid = projectId as string
+    const pdUdid = projectDeviceUdid(pid, wt.repoId)
+    // No helper call when there is nothing to look up.
+    const listed = ownRecord(pid, wt) || pdUdid ? await list() : []
+    const own = ownOf(pid, wt, listed)
+    const projectDevice = pdUdid ? listed.find((d) => d.udid === pdUdid) : undefined
+    const device = own ?? projectDevice ?? null
+    const sharedWith = own || !projectDevice ? 0 : host.worktrees(pid).filter((w) =>
+      w.present && w.repoId === wt.repoId && w.id !== wt.id && !(w.branch && owned.find(pid, w.repoId, w.branch))).length
+    const ownProblem = !wt.branch ? NEEDS_BRANCH : !own && !projectDevice ? CHOOSE_FIRST : undefined
+    return { udid: device?.udid ?? null, device, own: !!own, sharedWith, ...(ownProblem ? { ownProblem } : {}) }
+  }
+
+  // setOwn runs one at a time per project + repository + branch: two concurrent ons make one device, two offs one
+  // delete. A failed call doesn't wedge the chain. Not serialized against boot/shutdown of the same udid: a delete
+  // during a boot is the helper's to refuse or finish.
+  const chains = new Map<string, Promise<unknown>>()
+  const serial = <T>(key: string, fn: () => Promise<T>): Promise<T> => {
+    const run = (chains.get(key) ?? Promise.resolve()).then(fn)
+    const tail = run.catch(() => {})
+    chains.set(key, tail)
+    void tail.then(() => { if (chains.get(key) === tail) chains.delete(key) })
+    return run
+  }
+
   return {
     list,
-    /** The device a worktree uses (S1: its repository's project device), checked against the helper's list */
-    async forWorktree(projectId: unknown, worktreeId: unknown): Promise<SimDevice> {
-      const wt = await host.checkedWorktree(projectId, worktreeId)
-      // Core doesn't gate plugin methods by project: the switch is checked here, before any helper call.
-      if (!host.isEnabled(projectId as string)) throw pluginError('TOOL_ERROR', 'The iOS Simulator plugin is off for this project', { reason: 'off' })
-      const udid = host.repoSettings(projectId as string, wt.repoId).projectDevice
-      if (typeof udid !== 'string' || udid === '') throw pluginError('NOT_FOUND', 'No simulator is chosen for this repository', { reason: 'no-device' })
-      const device = (await list()).find((d) => d.udid === udid)
+    /** The device a worktree uses: its own one, else its repository's project device, checked against the helper's list */
+    async forWorktree(projectId: unknown, worktreeId: unknown): Promise<{ device: SimDevice; own: boolean }> {
+      const wt = await checked(projectId, worktreeId)
+      const pid = projectId as string
+      const udid = projectDeviceUdid(pid, wt.repoId)
+      if (!ownRecord(pid, wt) && !udid) throw pluginError('NOT_FOUND', 'No simulator is chosen for this repository', { reason: 'no-device' })
+      const listed = await list()
+      const own = ownOf(pid, wt, listed)
+      if (own) return { device: own, own: true }
+      if (!udid) throw pluginError('NOT_FOUND', 'No simulator is chosen for this repository', { reason: 'no-device' })
+      const device = listed.find((d) => d.udid === udid)
       if (!device) throw pluginError('NOT_FOUND', 'The chosen simulator no longer exists', { reason: 'no-device' })
-      return device
+      return { device, own: false }
     },
+    describe,
+    /** Turns the worktree's own simulator on (a fresh device like the project device) or off (deletes it); idempotent */
+    async setOwn(projectId: unknown, worktreeId: unknown, on: unknown): Promise<WorktreeDeviceAnswer> {
+      if (typeof on !== 'boolean') throw pluginError('BAD_REQUEST', 'own must be true or false')
+      const wt = await checked(projectId, worktreeId)
+      const pid = projectId as string
+      const branch = wt.branch
+      if (!branch) {
+        if (on) throw pluginError('CONFLICT', NEEDS_BRANCH, { reason: 'no-branch' })
+        return describe(projectId, worktreeId)
+      }
+      await serial(`${pid}\0${wt.repoId}\0${branch}`, async () => {
+        if (on) {
+          const listed = await list()
+          if (ownOf(pid, wt, listed)) return
+          const pdUdid = projectDeviceUdid(pid, wt.repoId)
+          const from = pdUdid ? listed.find((d) => d.udid === pdUdid) : undefined
+          if (!from) throw pluginError('NOT_FOUND', CHOOSE_FIRST, { reason: 'no-device' })
+          const repoName = host.repos(pid).find((r) => r.id === wt.repoId)?.name ?? basename(wt.repoPath)
+          const name = ownName(repoName, branch)
+          const { device } = await viaHelper(() => helper.request('create', { fromUdid: from.udid, name }))
+          const udid = (device as { udid?: unknown } | undefined)?.udid
+          if (typeof udid !== 'string' || udid === '') throw pluginError('TOOL_ERROR', 'trek-sim sent a bad device', { reason: 'failed' })
+          madeAt.set(udid, ++generation)
+          owned.add({ udid, projectId: pid, repoId: wt.repoId, branch, name })
+          host.emit(pid, 'owned', { projectId: pid, worktreeId: wt.id })
+          return
+        }
+        const record = owned.find(pid, wt.repoId, branch)
+        if (!record) return
+        // Only ever a recorded udid. NOT_FOUND: already gone, which is what was asked; any other failure keeps the record.
+        await viaHelper(() => helper.request('delete', { udid: record.udid }).catch((err: { code?: string }) => {
+          if (err?.code !== 'NOT_FOUND') throw err
+        }))
+        owned.remove(record.udid)
+        madeAt.delete(record.udid)
+        host.emit(pid, 'owned', { projectId: pid, worktreeId: wt.id })
+      })
+      return describe(projectId, worktreeId)
+    },
+    /** A viewer opened an own device's stream */
+    touch: (udid: string): void => owned.touch(udid),
     /** The last state seen (kept for S1b and tests) */
     state: (udid: string): string | undefined => states.get(udid)
   }

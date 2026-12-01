@@ -5,12 +5,15 @@
 //   FAKE_SIM_INPUT_LOG=<path>: each `input` request is appended to it as a JSON line (S2)
 //   FAKE_SIM_CREATE_FAIL=1 / FAKE_SIM_DELETE_FAIL=1: those ops fail with FAILED (S3)
 //   FAKE_SIM_LOG=<path>: every request appended to it as a JSON line (S3)
+//   FAKE_SIM_FORGET=<udid,udid>: devices gone outside Trek: left out of list and missing (NOT_FOUND) for every op,
+//     even one the fake has just created (S3)
 import { appendFileSync } from 'node:fs'
 import { encodeJson, encodeVideo, FrameDecoder, KIND_JSON } from '../../plugins/sim/shared/frames.ts'
 
 const out = (buf) => process.stdout.write(buf)
 const send = (obj) => out(encodeJson(obj))
 const devices = JSON.parse(process.env.FAKE_SIM_DEVICES ?? '[{"udid":"U1","name":"iPhone 17 Pro","state":"shutdown","runtime":"iOS 27.2","deviceType":"iPhone 17 Pro"}]')
+const forgotten = new Set((process.env.FAKE_SIM_FORGET ?? '').split(',').filter(Boolean))
 const streams = new Map()
 let made = 0
 const SPS_PPS_IDR = Buffer.from([0, 0, 0, 1, 0x67, 0x64, 0, 0x32, 0, 0, 0, 1, 0x68, 1, 0, 0, 0, 1, 0x65, 0xaa])
@@ -37,9 +40,9 @@ const decoder = new FrameDecoder((frame) => {
   if (frame.kind !== KIND_JSON) return
   if (process.env.FAKE_SIM_LOG) appendFileSync(process.env.FAKE_SIM_LOG, JSON.stringify(frame.json) + '\n')
   const { id, op, udid, streamId, event } = frame.json
-  const d = devices.find((x) => x.udid === udid)
+  const d = forgotten.has(udid) ? undefined : devices.find((x) => x.udid === udid)
   switch (op) {
-    case 'list': return reply(id, { devices })
+    case 'list': return reply(id, { devices: devices.filter((x) => !forgotten.has(x.udid)) })
     case 'boot':
       if (!d) return fail(id, 'NOT_FOUND', `no device ${udid}`)
       if (process.env.FAKE_SIM_BOOT_NOT_FOUND) return fail(id, 'NOT_FOUND', `no device ${udid}`)
@@ -59,7 +62,7 @@ const decoder = new FrameDecoder((frame) => {
       // As trek-sim: a missing or empty string field is FAILED "<field> is required".
       if (!frame.json.fromUdid) return fail(id, 'FAILED', 'fromUdid is required')
       if (!frame.json.name) return fail(id, 'FAILED', 'name is required')
-      const src = devices.find((x) => x.udid === frame.json.fromUdid)
+      const src = forgotten.has(frame.json.fromUdid) ? undefined : devices.find((x) => x.udid === frame.json.fromUdid)
       if (!src) return fail(id, 'NOT_FOUND', `no device ${frame.json.fromUdid}`)
       if (process.env.FAKE_SIM_CREATE_FAIL) return fail(id, 'FAILED', 'create failed')
       const d2 = { udid: `CREATED-${++made}`, name: frame.json.name, state: 'shutdown', runtime: src.runtime, deviceType: src.deviceType }
