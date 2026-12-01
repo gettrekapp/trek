@@ -23,10 +23,13 @@ interface DeviceQueue {
   warnedFull: boolean
   /** When a failed send was last logged */
   failureLoggedAt?: number
+  /** When characters trek-sim couldn't type were last logged */
+  skipLoggedAt?: number
 }
 
 export interface InputQueueOptions {
-  send(udid: string, event: SimInput): Promise<void>
+  /** trek-sim's reply; `{skipped: n}` for a `text` with characters the layout can't type (they were left out) */
+  send(udid: string, event: SimInput): Promise<unknown>
   log: { warn(message: string): void }
   now?: () => number
 }
@@ -54,7 +57,15 @@ export function createInputQueue(options: InputQueueOptions) {
       for (let item = q.items.shift(); item; item = q.items.shift()) {
         if (q.items.length < MAX_QUEUED / 2) q.warnedFull = false
         try {
-          await options.send(udid, item.event)
+          const reply = await options.send(udid, item.event)
+          const skipped = (reply as { skipped?: unknown } | null | undefined)?.skipped
+          if (typeof skipped === 'number' && skipped > 0) {
+            const at = now()
+            if (q.skipLoggedAt === undefined || at - q.skipLoggedAt >= FAILURE_LOG_MS) {
+              q.skipLoggedAt = at
+              options.log.warn(`sim: ${udid} couldn't type ${skipped} character${skipped === 1 ? '' : 's'} on its keyboard layout (left out)`)
+            }
+          }
         } catch (err) {
           const at = now()
           if (q.failureLoggedAt === undefined || at - q.failureLoggedAt >= FAILURE_LOG_MS) {

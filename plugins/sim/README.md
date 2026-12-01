@@ -140,7 +140,7 @@ the current video frame, top-left origin. Validation is `shared/input.ts` (`pars
 | `touch` | `{t:'touch', phase, x, y}` | `phase` `down`, `move` or `up`; `x`, `y` finite, 0 to 1 |
 | `key` | `{t:'key', dir, usage}` | `dir` `down` or `up`; `usage` an integer HID keyboard-page usage, 0x04 to 0xE7 (modifiers are 0xE0 to 0xE7) |
 | `text` | `{t:'text', text}` | a non-empty string, at most 4096 UTF-16 units (`String.length`); typed as characters |
-| `button` | `{t:'button', name}` | `home`, `lock`, `side`, `siri`, `volumeUp`, `volumeDown`, `shake` |
+| `button` | `{t:'button', name}` | `home`, `lock`, `side`, `siri`, `volumeUp`, `volumeDown`, `shake` (`lock` and `side` both press the side button) |
 | `rotate` | `{t:'rotate', to}` | `portrait`, `portraitUpsideDown`, `landscapeLeft`, `landscapeRight` |
 
 Anyone who can see a device can control it: input has no permission of its own, it is the viewing permission
@@ -166,9 +166,11 @@ that opens the stream.
   4096 characters.
 
 **trek-sim.** The `input` op takes `{udid, event}` with the same event shapes. `text` is typed through the
-simulator's keyboard layout; a character it can't type fails the op ("can't type character N on the … keyboard
-layout") and nothing is typed: the viewer isn't told (input is fire-and-forget), the server logs it (at most once a
-minute per device). When a stream starts, trek-sim also turns the hardware keyboard on for the device. That setting
+simulator's keyboard layout; characters it can't type (an emoji, say) are skipped and the rest is typed. The reply
+says how many were left out (`{skipped: n}`); the viewer isn't told (input is fire-and-forget), and the server logs a
+skip at most once a minute per device, as it does a failed send. `lock` presses the side button (the separate lock
+path does nothing on iOS 27), so it is the same as `side`: a press locks the device, and a second one while locked
+turns the screen on, as on the hardware. When a stream starts, trek-sim also turns the hardware keyboard on for the device. That setting
 persists per device: it outlives Trek (and the stream) and keeps the software keyboard hidden until it is turned off
 in the simulator (I/O → Keyboard → Connect Hardware Keyboard). The event
 `streamResized {streamId, width, height}` says the encoded size changed (a rotation). The server then updates the
@@ -186,13 +188,15 @@ are disabled and anything sent is dropped.
   Losing focus releases every key held.
 - Keys go as HID usages from the physical key (`KeyboardEvent.code`; letters, digits, F1 to F12, punctuation,
   navigation, modifiers). Shift, Alt (and Control on macOS) go down on the device just before the next key that
-  needs them.
+  needs them. The simulator doesn't repeat a held key, so each of the OS's repeats is sent as an up and a down (the
+  key stays down): holding Backspace keeps deleting.
 - The shortcut rule: the shortcut modifier (Cmd on macOS, Ctrl on Windows and Linux) is never held on the device.
   Combos with it go to Trek, except A, C, X and Z, which become a Cmd combo on the device (select all, copy, cut,
-  undo). Cmd/Ctrl+V pastes the clipboard's text as `text` (cut to 4096 units). A character the simulator's keyboard
-  layout can't type is refused by the op (see above).
+  undo); their repeats are not sent. Cmd/Ctrl+V pastes the clipboard's text as `text` (cut to 4096 units); characters
+  the simulator's keyboard layout can't type are left out (see above).
 - Header buttons: Home; Rotate (portrait to landscape left and back; Shift-click goes the other way, to landscape
-  right; the column remembers what it asked for, since a portrait-only screen turns the device but not the picture); and a ⋯ menu with Lock, Side button, Siri, Volume up, Volume down and Shake.
+  right; the column remembers what it asked for, since a portrait-only screen turns the device but not the picture); and a ⋯ menu with Lock (the side
+  button), Siri, Volume up, Volume down and Shake.
 
 ## Settings
 

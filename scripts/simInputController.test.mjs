@@ -99,10 +99,9 @@ test('wheel: down at the point, moves by the deltas, up after idle; a real point
 
 const k = (code, extra = {}) => ({ code, repeat: false, metaKey: false, ctrlKey: false, altKey: false, shiftKey: false, ...extra })
 
-test('keys: down/up with HID usages; auto-repeat swallowed; unknown keys and ups without a down ignored', () => {
+test('keys: down/up with HID usages; unknown keys and ups without a down ignored', () => {
   const t = setup()
   assert.equal(t.h.keyDown(k('KeyA')), 'handled')
-  assert.equal(t.h.keyDown(k('KeyA', { repeat: true })), 'handled', 'a repeat is swallowed, not sent')
   assert.equal(t.h.keyUp(k('KeyA')), 'handled')
   assert.deepEqual(t.sent, [key('down', 0x04), key('up', 0x04)])
   assert.equal(t.h.keyDown(k('NumpadMultiply')), 'ignored')
@@ -367,4 +366,24 @@ test('Windows: AltGr (Control+Alt with AltGraph) types, it is not a shortcut', (
   assert.deepEqual(t.sent, [key('down', 0xe2), key('down', 0x14)])
   assert.equal(t.h.keyDown(k('KeyA', altGr)), 'handled', 'not a Cmd combo either')
   assert.deepEqual(t.sent.at(-1), key('down', 0x04))
+})
+
+test('a held key repeats on the device: each OS repeat is an up then a down (the simulator does not repeat)', () => {
+  const t = setup()
+  t.h.keyDown(k('Backspace'))
+  assert.equal(t.h.keyDown(k('Backspace', { repeat: true })), 'handled')
+  assert.equal(t.h.keyDown(k('Backspace', { repeat: true })), 'handled')
+  assert.equal(t.h.keyUp(k('Backspace')), 'handled')
+  assert.deepEqual(t.sent, [
+    key('down', 0x2a), key('up', 0x2a), key('down', 0x2a), key('up', 0x2a), key('down', 0x2a), key('up', 0x2a)
+  ])
+  // with Shift held: Shift stays down across the repeats
+  const u = setup()
+  u.h.keyDown(k('ShiftLeft', { shiftKey: true }))
+  u.h.keyDown(k('KeyX', { shiftKey: true }))
+  u.h.keyDown(k('KeyX', { shiftKey: true, repeat: true }))
+  assert.deepEqual(u.sent, [key('down', 0xe1), key('down', 0x1b), key('up', 0x1b), key('down', 0x1b)])
+  // blur after repeats releases it once
+  u.h.blur()
+  assert.deepEqual(u.sent.slice(4), [key('up', 0xe1), key('up', 0x1b)])
 })

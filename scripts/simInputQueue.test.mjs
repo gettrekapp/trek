@@ -298,3 +298,34 @@ test('a key up is never refused at the cap', async () => {
   await s.drain()
   assert.deepEqual(s.events().at(-1), key(4, 'up'))
 })
+
+test('a repeat (up then down) keeps the key held for the viewer: released when it leaves', async () => {
+  const s = fakeSend(); const queue = createInputQueue({ send: s.send, log: fakeLog() })
+  queue.push('U1', 1, key(0x2a))
+  queue.push('U1', 1, key(0x2a, 'up'))
+  queue.push('U1', 1, key(0x2a))
+  queue.push('U1', 1, key(0x2a, 'up'))
+  queue.push('U1', 1, key(0x2a))
+  queue.viewerGone('U1', 1)
+  await s.drain()
+  assert.deepEqual(s.events(), [key(0x2a), key(0x2a, 'up'), key(0x2a), key(0x2a, 'up'), key(0x2a), key(0x2a, 'up')])
+})
+
+test('a reply with skipped characters is logged at most once a minute per device', async () => {
+  let t = 0
+  const log = fakeLog()
+  const replies = [{ skipped: 2 }, { skipped: 1 }, {}, { skipped: 0 }, { skipped: 3 }]
+  const sent = []
+  const queue = createInputQueue({ send: async (udid, e) => { sent.push(e); return replies.shift() }, log, now: () => t })
+  const flush = () => new Promise((r) => setTimeout(r, 0))
+  queue.push('U1', 1, { t: 'text', text: 'a😀😀' }); await flush()
+  queue.push('U1', 1, { t: 'text', text: '😀' }); await flush()
+  queue.push('U1', 1, { t: 'text', text: 'ok' }); await flush()
+  queue.push('U1', 1, { t: 'text', text: 'ok' }); await flush()
+  assert.equal(log.warns.length, 1)
+  assert.match(log.warns[0], /U1 couldn't type 2 characters/)
+  t = 60_000
+  queue.push('U1', 1, { t: 'text', text: '😀😀😀' }); await flush()
+  assert.equal(log.warns.length, 2)
+  assert.match(log.warns[1], /3 characters/)
+})

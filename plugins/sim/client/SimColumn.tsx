@@ -41,7 +41,6 @@ function drawFrame(canvas: HTMLCanvasElement | null, frame: Frame): void {
 
 const MENU_BUTTONS: Array<{ name: SimButton; label: string }> = [
   { name: 'lock', label: 'Lock' },
-  { name: 'side', label: 'Side button' },
   { name: 'siri', label: 'Siri' },
   { name: 'volumeUp', label: 'Volume up' },
   { name: 'volumeDown', label: 'Volume down' },

@@ -207,7 +207,16 @@ export function createInputHandlers(deps: InputHandlerDeps): InputHandlers {
         deps.send({ t: 'key', dir: 'up', usage: CMD })
         return 'handled'
       }
-      if (e.repeat || taken.has(usage)) return taken.has(usage) ? 'handled' : 'ignored'
+      if (e.repeat || taken.has(usage)) {
+        if (!taken.has(usage)) return 'ignored'
+        // The simulator doesn't repeat a held HID key: each OS repeat is an up and a down (the key stays down)
+        if (e.repeat) {
+          keyUpOnDevice(usage)
+          syncModifiers(e)
+          keyDownOnDevice(usage)
+        }
+        return 'handled'
+      }
       if (shortcut) return 'ignored'
       taken.add(usage)
       syncModifiers(e)
