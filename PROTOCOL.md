@@ -1169,7 +1169,7 @@ links nowhere. A server older than plugins handled Linear (its `linear` capabili
 | `linear` | [The Linear plugin](plugins/linear/README.md): `linear.*`, Linear tickets, `linearWorkspace` |
 | `azure-devops` | [The Azure DevOps plugin](plugins/azure-devops/README.md): Azure DevOps tickets, `azureDevOpsBaseUrl` |
 | `campsite` | [The campsite plugin](plugins/campsite/README.md): none; client only (hikers for the sessions), listed for its per-project switch |
-| `sim` | [The iOS Simulator plugin](plugins/sim/README.md): `sim.*` (a worktree's own simulator: `sim.setOwn`; the boot limit), `sim.device`, `sim.owned`, `/sim/stream` (video out, input messages in), the `sim:destroy` teardown item, `TREK_SIM_UDID`, `projectDevice` |
+| `sim` | [The iOS Simulator plugin](plugins/sim/README.md): `sim.*` (a worktree's own simulator: `sim.setOwn`; the boot limit), `sim.device`, `sim.owned`, `sim.agentTouch`, `/sim/stream` (video out, input messages in), the `sim_*` MCP tools, the `sim:destroy` teardown item, `TREK_SIM_UDID`, `projectDevice` |
 
 ### Installed plugins
 
@@ -2299,6 +2299,7 @@ or `null`, and `watchingPullRequest` says the server watches the branch's pull r
 | `save_session_type` | `id?`, `name?`, `systemPrompt?`, `initialMessage?`, `llm?` (`{provider, model?, effort?}` or `null`) | the saved type |
 | `delete_session_type` | `sessionType` (id or name) | `{deleted: <name>}` |
 | `speak_summary` | The voice plugin's, listed only in projects where it is on: see [the voice plugin](plugins/voice/README.md) | |
+| `sim_device`, `sim_boot`, `sim_shutdown`, `sim_use_own_device`, `sim_screenshot`, `sim_describe_ui`, `sim_tap`, `sim_swipe`, `sim_type`, `sim_press`, `sim_open_url`, `sim_install_app`, `sim_launch_app`, `sim_logs` | The iOS Simulator plugin's, listed only in projects where it is on (a macOS server): each takes `terminalId` and acts on that session's worktree's simulator (a Global session is refused), in device points; see [the iOS Simulator plugin](plugins/sim/README.md#agent-tools) | `sim_screenshot` answers an image and a text item |
 | `get_stack` | `worktree` | `{available: false}`, or `{available: true, name, state, containers, ports, urls, logins}`; `state` is `starting`, `running`, `stopping` or `stopped` |
 | `start_stack` | `worktree`; `starter?` (boolean) | the stack as `get_stack` describes it, once `stack.sh up` is started; `BAD_REQUEST` when it is not stopped |
 | `stop_stack` | `worktree` | the stack once `stack.sh down` exited 0; else `BAD_REQUEST` naming the code |
