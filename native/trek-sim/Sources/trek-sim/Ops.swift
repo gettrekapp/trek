@@ -30,6 +30,8 @@ func handle(_ request: Request, hub: DeviceHub, streams: StreamHub, inputs: Inpu
       let sim = try hub.simulator(try string(request, "udid"))
       await streams.stopAll(udid: sim.udid)
       try await hub.delete(sim)
+      hub.forget(udid: sim.udid)
+      await inputs.forget(udid: sim.udid)
       result = [:]
     case "streamStart":
       let streamId = try streamIdField(request)

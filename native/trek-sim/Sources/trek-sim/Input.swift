@@ -149,6 +149,12 @@ actor InputHub {
     devices[udid] = d
   }
 
+  /// The device was deleted: stop its follower and drop everything kept for it.
+  func forget(udid: String) {
+    devices[udid]?.follower?.cancel()
+    devices[udid] = nil
+  }
+
   private func follow(_ sim: Simulator) -> Task<Void, Never> {
     let udid = sim.udid
     let configurations = sim.displays.configurations()

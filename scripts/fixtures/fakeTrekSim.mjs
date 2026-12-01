@@ -56,15 +56,19 @@ const decoder = new FrameDecoder((frame) => {
       setState(d, 'shutdown')
       return reply(id, {})
     case 'create': {
+      // As trek-sim: a missing or empty string field is FAILED "<field> is required".
+      if (!frame.json.fromUdid) return fail(id, 'FAILED', 'fromUdid is required')
+      if (!frame.json.name) return fail(id, 'FAILED', 'name is required')
       const src = devices.find((x) => x.udid === frame.json.fromUdid)
       if (!src) return fail(id, 'NOT_FOUND', `no device ${frame.json.fromUdid}`)
       if (process.env.FAKE_SIM_CREATE_FAIL) return fail(id, 'FAILED', 'create failed')
-      const d2 = { udid: `C${++made}`, name: frame.json.name, state: 'shutdown', runtime: src.runtime, deviceType: src.deviceType }
+      const d2 = { udid: `CREATED-${++made}`, name: frame.json.name, state: 'shutdown', runtime: src.runtime, deviceType: src.deviceType }
       devices.push(d2)
       // No deviceState event: the real trek-sim sends none for a new device until its first state change.
       return reply(id, { device: d2 })
     }
     case 'delete': {
+      if (!udid) return fail(id, 'FAILED', 'udid is required')
       if (!d) return fail(id, 'NOT_FOUND', `no device ${udid}`)
       if (process.env.FAKE_SIM_DELETE_FAIL) return fail(id, 'FAILED', 'delete failed')
       if (d.state !== 'shutdown') setState(d, 'shutdown')
