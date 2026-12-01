@@ -1,12 +1,15 @@
 // The worktrees' own simulators (iOS Simulator S3): <dataDir>/plugins/sim/devices.json, keyed by project, repository
 // and branch (a worktree's id changes on promote; its branch doesn't), plus the server-wide boot limit.
-import { readFileSync, renameSync } from 'node:fs'
+import { readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { writeFileAtomic } from '../../../src/shared/plugins/server.ts'
 
 export interface OwnRecord { udid: string; projectId: string; repoId: string; branch: string; name: string; createdAt: number; lastUsed: number }
 export const DEFAULT_BOOT_LIMIT = 3
 const MAX_NAME = 100
-export const ownName = (repo: string, branch: string): string => `Trek – ${repo} – ${branch}`.slice(0, MAX_NAME)
+/** By code points, so a character outside the BMP is never cut in half */
+export const ownName = (repo: string, branch: string): string => Array.from(`Trek – ${repo} – ${branch}`).slice(0, MAX_NAME).join('')
+/** A touch within this of the saved lastUsed changes memory only */
+const TOUCH_SAVE_MS = 60_000
 const isRecord = (r: unknown): r is OwnRecord => {
   const o = r as Record<string, unknown> | null
   return !!o && ['udid', 'projectId', 'repoId', 'branch', 'name'].every((k) => typeof o[k] === 'string' && o[k] !== '') &&
@@ -19,16 +22,32 @@ export function createOwned(options: { file: string; now?: () => number; log: (m
   let own: OwnRecord[] = []
   let limit = DEFAULT_BOOT_LIMIT
   try {
-    const data = JSON.parse(readFileSync(options.file, 'utf8')) as { own?: unknown; bootLimit?: unknown }
+    const text = readFileSync(options.file, 'utf8')
+    const data = JSON.parse(text) as { own?: unknown; bootLimit?: unknown }
     own = Array.isArray(data.own) ? data.own.filter(isRecord) : []
     if (validLimit(data.bootLimit)) limit = data.bootLimit
+    if (!Array.isArray(data.own) || own.length !== data.own.length) {
+      // Records were dropped: the original is kept before the next save overwrites it.
+      options.log(`[sim] devices.json had records Trek couldn't read; the original is kept as devices.json.bad`)
+      try { writeFileSync(`${options.file}.bad`, text, { mode: 0o600 }) } catch (e) { options.log(`[sim] could not write devices.json.bad: ${(e as Error).message}`) }
+    }
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
       options.log(`[sim] devices.json is unreadable (${(err as Error).message}); set aside as devices.json.bad, starting empty`)
       try { renameSync(options.file, `${options.file}.bad`) } catch {}
     }
   }
-  const save = (): void => writeFileAtomic(options.file, JSON.stringify({ version: 1, bootLimit: limit, own }, null, 1), 0o600)
+  /** The lastUsed last written, per udid */
+  const savedUse = new Map(own.map((r) => [r.udid, r.lastUsed]))
+  // Memory is authoritative: a failed save is logged, and the next one writes everything.
+  const save = (): void => {
+    try {
+      writeFileAtomic(options.file, JSON.stringify({ version: 1, bootLimit: limit, own }, null, 1), 0o600)
+      for (const r of own) savedUse.set(r.udid, r.lastUsed)
+    } catch (err) {
+      options.log(`[sim] could not save devices.json: ${(err as Error).message}`)
+    }
+  }
   return {
     all: (): readonly OwnRecord[] => own,
     find: (projectId: string, repoId: string, branch: string): OwnRecord | undefined =>
@@ -44,13 +63,14 @@ export function createOwned(options: { file: string; now?: () => number; log: (m
     remove(udid: string): void {
       if (!own.some((r) => r.udid === udid)) return
       own = own.filter((r) => r.udid !== udid)
+      savedUse.delete(udid)
       save()
     },
     touch(udid: string): void {
       const r = own.find((x) => x.udid === udid)
       if (!r) return
       r.lastUsed = now()
-      save()
+      if (r.lastUsed - (savedUse.get(udid) ?? 0) >= TOUCH_SAVE_MS) save()
     },
     bootLimit: (): number => limit,
     setBootLimit(n: unknown): number {

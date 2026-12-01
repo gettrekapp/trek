@@ -7,13 +7,21 @@
 //   FAKE_SIM_LOG=<path>: every request appended to it as a JSON line (S3)
 //   FAKE_SIM_FORGET=<udid,udid>: devices gone outside Trek: left out of list and missing (NOT_FOUND) for every op,
 //     even one the fake has just created (S3)
-import { appendFileSync } from 'node:fs'
+//   FAKE_SIM_FORGET_FILE=<path>: the same, read from that file (comma-separated) on every request, so a test can
+//     make a device go missing partway through (S3)
+import { appendFileSync, existsSync, readFileSync } from 'node:fs'
 import { encodeJson, encodeVideo, FrameDecoder, KIND_JSON } from '../../plugins/sim/shared/frames.ts'
 
 const out = (buf) => process.stdout.write(buf)
 const send = (obj) => out(encodeJson(obj))
 const devices = JSON.parse(process.env.FAKE_SIM_DEVICES ?? '[{"udid":"U1","name":"iPhone 17 Pro","state":"shutdown","runtime":"iOS 27.2","deviceType":"iPhone 17 Pro"}]')
-const forgotten = new Set((process.env.FAKE_SIM_FORGET ?? '').split(',').filter(Boolean))
+const forgottenFromEnv = (process.env.FAKE_SIM_FORGET ?? '').split(',').filter(Boolean)
+let forgotten = new Set(forgottenFromEnv)
+const readForgotten = () => {
+  const file = process.env.FAKE_SIM_FORGET_FILE
+  if (!file || !existsSync(file)) return
+  forgotten = new Set([...forgottenFromEnv, ...readFileSync(file, 'utf8').trim().split(',').filter(Boolean)])
+}
 const streams = new Map()
 let made = 0
 const SPS_PPS_IDR = Buffer.from([0, 0, 0, 1, 0x67, 0x64, 0, 0x32, 0, 0, 0, 1, 0x68, 1, 0, 0, 0, 1, 0x65, 0xaa])
@@ -39,6 +47,7 @@ const setState = (d, state) => {
 const decoder = new FrameDecoder((frame) => {
   if (frame.kind !== KIND_JSON) return
   if (process.env.FAKE_SIM_LOG) appendFileSync(process.env.FAKE_SIM_LOG, JSON.stringify(frame.json) + '\n')
+  readForgotten()
   const { id, op, udid, streamId, event } = frame.json
   const d = forgotten.has(udid) ? undefined : devices.find((x) => x.udid === udid)
   switch (op) {

@@ -3,7 +3,7 @@
 import { basename } from 'node:path'
 import { pluginError, type PluginWorktree, type ServerPluginHost } from '../../../src/shared/plugins/server.ts'
 import type { Helper } from './helper.ts'
-import { ownName, type Owned } from './owned.ts'
+import { ownName, type Owned, type OwnRecord } from './owned.ts'
 
 export interface SimDevice { udid: string; name: string; state: string; runtime: string; deviceType: string; owned?: boolean }
 
@@ -54,6 +54,14 @@ export function createDevices(host: ServerPluginHost, helper: Helper, owned: Own
     const udid = host.repoSettings(projectId, repoId).projectDevice
     return typeof udid === 'string' && udid !== '' ? udid : undefined
   }
+  /** Drops a record (the device itself is left alone) */
+  const forget = (udid: string): void => {
+    owned.remove(udid)
+    madeAt.delete(udid)
+  }
+  /** Some repository's project device in the project: never deleted, whatever a record says */
+  const isProjectDevice = (projectId: string, udid: string): boolean =>
+    host.repos(projectId).some((r) => projectDeviceUdid(projectId, r.id) === udid)
   const ownRecord = (projectId: string, wt: PluginWorktree) => (wt.branch ? owned.find(projectId, wt.repoId, wt.branch) : undefined)
 
   /**
@@ -67,8 +75,7 @@ export function createDevices(host: ServerPluginHost, helper: Helper, owned: Own
     if (device) return device
     const asked = askedAt.get(listed)
     if (asked === undefined || (madeAt.get(record.udid) ?? 0) > asked) return undefined
-    owned.remove(record.udid)
-    madeAt.delete(record.udid)
+    forget(record.udid)
     host.log.info(`[sim] the own simulator ${record.name} (${record.udid}) is gone; ${record.branch} is back on the project device`)
     host.emit(projectId, 'owned', { projectId, worktreeId: wt.id })
     return undefined
@@ -84,22 +91,45 @@ export function createDevices(host: ServerPluginHost, helper: Helper, owned: Own
     const own = ownOf(pid, wt, listed)
     const projectDevice = pdUdid ? listed.find((d) => d.udid === pdUdid) : undefined
     const device = own ?? projectDevice ?? null
+    // Another worktree counts unless it has an own device the helper lists (a gone one is back on the project device).
+    const onOwn = (w: PluginWorktree): boolean => {
+      const r = w.branch ? owned.find(pid, w.repoId, w.branch) : undefined
+      return !!r && listed.some((d) => d.udid === r.udid)
+    }
     const sharedWith = own || !projectDevice ? 0 : host.worktrees(pid).filter((w) =>
-      w.present && w.repoId === wt.repoId && w.id !== wt.id && !(w.branch && owned.find(pid, w.repoId, w.branch))).length
+      w.present && w.repoId === wt.repoId && w.id !== wt.id && !onOwn(w)).length
     const ownProblem = !wt.branch ? NEEDS_BRANCH : !own && !projectDevice ? CHOOSE_FIRST : undefined
     return { udid: device?.udid ?? null, device, own: !!own, sharedWith, ...(ownProblem ? { ownProblem } : {}) }
   }
 
-  // setOwn runs one at a time per project + repository + branch: two concurrent ons make one device, two offs one
-  // delete. A failed call doesn't wedge the chain. Not serialized against boot/shutdown of the same udid: a delete
-  // during a boot is the helper's to refuse or finish.
+  // Own-device changes run one at a time per project + repository + branch (setOwn, and the lifecycle and sweep through
+  // withKey): two concurrent ons make one device, two offs one delete. A failed call doesn't wedge the chain. Not
+  // serialized against boot/shutdown of the same udid: a delete during a boot is the helper's to refuse or finish.
   const chains = new Map<string, Promise<unknown>>()
-  const serial = <T>(key: string, fn: () => Promise<T>): Promise<T> => {
+  const withKey = <T>(projectId: string, repoId: string, branch: string, fn: () => Promise<T>): Promise<T> => {
+    const key = `${projectId}\0${repoId}\0${branch}`
     const run = (chains.get(key) ?? Promise.resolve()).then(fn)
     const tail = run.catch(() => {})
     chains.set(key, tail)
     void tail.then(() => { if (chains.get(key) === tail) chains.delete(key) })
     return run
+  }
+
+  /**
+   * Deletes a recorded own device and forgets it. Only ever a record's udid, and never a repository's project device
+   * (that record is just forgotten). NOT_FOUND: already gone, which is what was asked; any other failure throws and
+   * keeps the record. Call it inside withKey for the record's key.
+   */
+  const deleteOwn = async (record: OwnRecord): Promise<void> => {
+    if (isProjectDevice(record.projectId, record.udid)) {
+      host.log.warn(`[sim] ${record.name} (${record.udid}) is a project device now; Trek forgets it as ${record.branch}'s own simulator but won't delete it`)
+      forget(record.udid)
+      return
+    }
+    await viaHelper(() => helper.request('delete', { udid: record.udid }).catch((err: { code?: string }) => {
+      if (err?.code !== 'NOT_FOUND') throw err
+    }))
+    forget(record.udid)
   }
 
   return {
@@ -129,7 +159,7 @@ export function createDevices(host: ServerPluginHost, helper: Helper, owned: Own
         if (on) throw pluginError('CONFLICT', NEEDS_BRANCH, { reason: 'no-branch' })
         return describe(projectId, worktreeId)
       }
-      await serial(`${pid}\0${wt.repoId}\0${branch}`, async () => {
+      await withKey(pid, wt.repoId, branch, async () => {
         if (on) {
           const listed = await list()
           if (ownOf(pid, wt, listed)) return
@@ -138,9 +168,21 @@ export function createDevices(host: ServerPluginHost, helper: Helper, owned: Own
           if (!from) throw pluginError('NOT_FOUND', CHOOSE_FIRST, { reason: 'no-device' })
           const repoName = host.repos(pid).find((r) => r.id === wt.repoId)?.name ?? basename(wt.repoPath)
           const name = ownName(repoName, branch)
-          const { device } = await viaHelper(() => helper.request('create', { fromUdid: from.udid, name }))
+          // A failed or timed-out create may still have made the device; it isn't recorded, so Trek never deletes it.
+          const strayNote = (why: string): void =>
+            host.log.warn(`[sim] creating ${name} for ${branch} failed (${why}); it may have been made; Trek won't delete it`)
+          let device: unknown
+          try {
+            ;({ device } = await viaHelper(() => helper.request('create', { fromUdid: from.udid, name })))
+          } catch (err) {
+            strayNote(err instanceof Error ? err.message : String(err))
+            throw err
+          }
           const udid = (device as { udid?: unknown } | undefined)?.udid
-          if (typeof udid !== 'string' || udid === '') throw pluginError('TOOL_ERROR', 'trek-sim sent a bad device', { reason: 'failed' })
+          if (typeof udid !== 'string' || udid === '') {
+            strayNote('trek-sim sent a bad device')
+            throw pluginError('TOOL_ERROR', 'trek-sim sent a bad device', { reason: 'failed' })
+          }
           madeAt.set(udid, ++generation)
           owned.add({ udid, projectId: pid, repoId: wt.repoId, branch, name })
           host.emit(pid, 'owned', { projectId: pid, worktreeId: wt.id })
@@ -148,16 +190,15 @@ export function createDevices(host: ServerPluginHost, helper: Helper, owned: Own
         }
         const record = owned.find(pid, wt.repoId, branch)
         if (!record) return
-        // Only ever a recorded udid. NOT_FOUND: already gone, which is what was asked; any other failure keeps the record.
-        await viaHelper(() => helper.request('delete', { udid: record.udid }).catch((err: { code?: string }) => {
-          if (err?.code !== 'NOT_FOUND') throw err
-        }))
-        owned.remove(record.udid)
-        madeAt.delete(record.udid)
+        await deleteOwn(record)
         host.emit(pid, 'owned', { projectId: pid, worktreeId: wt.id })
       })
       return describe(projectId, worktreeId)
     },
+    withKey,
+    deleteOwn,
+    forget,
+    isProjectDevice,
     /** A viewer opened an own device's stream */
     touch: (udid: string): void => owned.touch(udid),
     /** The last state seen (kept for S1b and tests) */

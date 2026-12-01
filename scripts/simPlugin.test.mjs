@@ -88,8 +88,9 @@ async function simHarness(t, { env = {}, projectDevice = 'U1', machine = { platf
   const data = join(dir, 'data')
   mkdirSync(data)
   const helperLogFile = join(dir, 'helper.log')
+  const forgetFile = join(dir, 'forget.txt')
   const registry = createPluginRegistry({
-    plugins: [{ manifest: SIM_MANIFEST, setup: (host) => setupSim(host, { helperCommand, helperArgs: [FAKE], spawnEnv: { FAKE_SIM_LOG: helperLogFile, ...env }, machine }) }],
+    plugins: [{ manifest: SIM_MANIFEST, setup: (host) => setupSim(host, { helperCommand, helperArgs: [FAKE], spawnEnv: { FAKE_SIM_LOG: helperLogFile, FAKE_SIM_FORGET_FILE: forgetFile, ...env }, machine }) }],
     secretsFile: join(dir, 'secrets.json'),
     dataDir: data,
     hub,
@@ -130,6 +131,9 @@ async function simHarness(t, { env = {}, projectDevice = 'U1', machine = { platf
     poller,
     wtId,
     mainId: wtId(a),
+    repoId: repo.id,
+    /** Devices deleted outside Trek from now on (the fake leaves them out and answers NOT_FOUND) */
+    forget: (...udids) => writeFileSync(forgetFile, udids.join(',')),
     /** The requests the fake helper got, in order */
     helperLog: () => (existsSync(helperLogFile) ? readFileSync(helperLogFile, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []),
     /** The own-device records in devices.json */
@@ -388,4 +392,38 @@ test('the own device is what boot and shutdown act on', async (t) => {
   assert.deepEqual(s.helperLog().filter((r) => r.op === 'boot').map((r) => r.udid), [on.udid])
   await s.call('sim.boot', { projectId: s.projectId, worktreeId: s.mainId })
   assert.deepEqual(s.helperLog().filter((r) => r.op === 'boot').map((r) => r.udid), [on.udid, 'U1'])
+})
+
+test('own off after the device went outside Trek: succeeds, the record is gone', async (t) => {
+  const s = await simHarness(t)
+  const ids = { projectId: s.projectId, worktreeId: s.worktreeId }
+  const on = await s.call('sim.setOwn', { ...ids, own: true })
+  s.forget(on.udid)
+  const off = await s.call('sim.setOwn', { ...ids, own: false })
+  assert.equal(off.own, false)
+  assert.equal(off.udid, 'U1')
+  assert.deepEqual(s.ownRecords(), [])
+  // The off path asks for the delete; the helper's NOT_FOUND counts as gone.
+  assert.deepEqual(s.helperLog().filter((r) => r.op === 'delete').map((r) => r.udid), [on.udid])
+})
+
+test('own off never deletes a device that is now the project device: the record is forgotten', async (t) => {
+  const s = await simHarness(t)
+  const ids = { projectId: s.projectId, worktreeId: s.worktreeId }
+  const on = await s.call('sim.setOwn', { ...ids, own: true })
+  await s.call('repo.setPluginSettings', { projectId: s.projectId, repoId: s.repoId, pluginId: 'sim', values: { projectDevice: on.udid } })
+  const off = await s.call('sim.setOwn', { ...ids, own: false })
+  assert.equal(off.own, false)
+  assert.equal(off.udid, on.udid, 'back on the project device, which is that one')
+  assert.ok(!s.helperLog().some((r) => r.op === 'delete'))
+  assert.deepEqual(s.ownRecords(), [])
+  assert.ok((await s.call('sim.devices', {})).devices.some((d) => d.udid === on.udid))
+})
+
+test('sharedWith: another worktree whose own device is gone counts as sharing', async (t) => {
+  const s = await simHarness(t)
+  const on = await s.call('sim.setOwn', { projectId: s.projectId, worktreeId: s.worktreeId, own: true })
+  assert.equal((await s.call('sim.worktreeDevice', { projectId: s.projectId, worktreeId: s.mainId })).sharedWith, 0)
+  s.forget(on.udid)
+  assert.equal((await s.call('sim.worktreeDevice', { projectId: s.projectId, worktreeId: s.mainId })).sharedWith, 1)
 })

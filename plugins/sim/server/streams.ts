@@ -274,7 +274,10 @@ export function createStreams(
       }
       stream = s
       s.viewers.add(viewer)
-      if (own) devices.touch(device.udid)
+      if (own) {
+        // Bookkeeping only: it never closes the stream.
+        try { devices.touch(device.udid) } catch (err) { host.log.warn(`sim: touching ${device.udid}: ${messageOf(err)}`) }
+      }
       try {
         await s.starting
       } catch (err) {
