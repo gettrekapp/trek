@@ -71,7 +71,7 @@ test('sim is available on darwin', (t) => {
 })
 
 /** A project over a real repo and worktree, the sim plugin on a registry with the fake helper, and the project's events. */
-async function simHarness(t, { env = {}, projectDevice = 'U1', machine = { platform: 'darwin', arch: 'arm64' }, helperCommand = process.execPath } = {}) {
+async function simHarness(t, { env = {}, projectDevice = 'U1', machine = { platform: 'darwin', arch: 'arm64' }, helperCommand = process.execPath, branches = [], viewers } = {}) {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'trek-sim-harness-')))
   const a = join(dir, 'repos', 'a')
   execFileSync('git', ['init', '-q', '-b', 'main', a], { env: gitEnv })
@@ -79,6 +79,7 @@ async function simHarness(t, { env = {}, projectDevice = 'U1', machine = { platf
   git(a, 'add', '.')
   git(a, 'commit', '-q', '-m', 'init')
   git(a, 'worktree', 'add', '-q', '-b', 'feature-x', `${a}-feature-x`)
+  for (const b of branches) git(a, 'worktree', 'add', '-q', '-b', b, `${a}-${b}`)
   const configPath = join(dir, 'config.json')
   saveConfig(configPath, { serverId: 'sid', name: 'box', repos: [{ id: 'a', name: 'a', path: a }] })
   const store = new ConfigStore(configPath)
@@ -90,7 +91,7 @@ async function simHarness(t, { env = {}, projectDevice = 'U1', machine = { platf
   const helperLogFile = join(dir, 'helper.log')
   const forgetFile = join(dir, 'forget.txt')
   const registry = createPluginRegistry({
-    plugins: [{ manifest: SIM_MANIFEST, setup: (host) => setupSim(host, { helperCommand, helperArgs: [FAKE], spawnEnv: { FAKE_SIM_LOG: helperLogFile, FAKE_SIM_FORGET_FILE: forgetFile, ...env }, machine }) }],
+    plugins: [{ manifest: SIM_MANIFEST, setup: (host) => setupSim(host, { helperCommand, helperArgs: [FAKE], spawnEnv: { FAKE_SIM_LOG: helperLogFile, FAKE_SIM_FORGET_FILE: forgetFile, ...env }, machine, ...(viewers ? { viewers } : {}) }) }],
     secretsFile: join(dir, 'secrets.json'),
     dataDir: data,
     hub,
@@ -426,4 +427,77 @@ test('sharedWith: another worktree whose own device is gone counts as sharing', 
   assert.equal((await s.call('sim.worktreeDevice', { projectId: s.projectId, worktreeId: s.mainId })).sharedWith, 0)
   s.forget(on.udid)
   assert.equal((await s.call('sim.worktreeDevice', { projectId: s.projectId, worktreeId: s.mainId })).sharedWith, 1)
+})
+
+// iOS Simulator S3: the boot limit.
+
+test('sim.bootLimit and sim.setBootLimit: default 3, whole numbers 1–10', async (t) => {
+  const s = await simHarness(t)
+  assert.deepEqual(await s.call('sim.bootLimit', {}), { limit: 3 })
+  assert.deepEqual(await s.call('sim.setBootLimit', { limit: 1 }), { limit: 1 })
+  assert.deepEqual(await s.call('sim.bootLimit', {}), { limit: 1 })
+  for (const limit of [0, 11, 1.5, '2', undefined]) s.refused(await s.callRaw('sim.setBootLimit', { limit }), 'BAD_REQUEST')
+  assert.deepEqual(await s.call('sim.bootLimit', {}), { limit: 1 })
+})
+
+/** Own devices for the given worktree paths' branches: their udids by branch */
+async function ownFor(s, branches) {
+  const udids = {}
+  for (const b of branches) udids[b] = (await s.call('sim.setOwn', { projectId: s.projectId, worktreeId: s.wtId(`${s.a}-${b}`), own: true })).udid
+  return udids
+}
+const stateOf = async (s, udid) => (await s.call('sim.devices', {})).devices.find((d) => d.udid === udid).state
+const bootWt = (s, path) => s.call('sim.boot', { projectId: s.projectId, worktreeId: s.wtId(path) })
+const tickMs = () => new Promise((r) => setTimeout(r, 5))
+
+test('limit 1: booting a second own device shuts the first down; the project device is never counted or shut', async (t) => {
+  const s = await simHarness(t, { branches: ['feature-y'] })
+  await s.call('sim.setBootLimit', { limit: 1 })
+  const u = await ownFor(s, ['feature-x', 'feature-y'])
+  await bootWt(s, s.a)
+  assert.equal(await stateOf(s, 'U1'), 'booted')
+  await bootWt(s, `${s.a}-feature-x`)
+  assert.equal(await stateOf(s, u['feature-x']), 'booted')
+  assert.ok(!s.helperLog().some((r) => r.op === 'shutdown'), 'room for one own device beside the project device')
+  await bootWt(s, `${s.a}-feature-y`)
+  const ops = s.helperLog().filter((r) => r.op === 'shutdown' || r.op === 'boot').map((r) => `${r.op} ${r.udid}`)
+  assert.deepEqual(ops, ['boot U1', `boot ${u['feature-x']}`, `shutdown ${u['feature-x']}`, `boot ${u['feature-y']}`])
+  assert.equal(await stateOf(s, u['feature-x']), 'shutdown')
+  assert.equal(await stateOf(s, u['feature-y']), 'booted')
+  assert.equal(await stateOf(s, 'U1'), 'booted')
+})
+
+test('the limit shuts an own device nobody is watching first, then the least recently used', async (t) => {
+  const watched = new Set()
+  const s = await simHarness(t, { branches: ['feature-y', 'feature-z'], viewers: (udid) => (watched.has(udid) ? 1 : 0) })
+  await s.call('sim.setBootLimit', { limit: 2 })
+  const u = await ownFor(s, ['feature-x', 'feature-y', 'feature-z'])
+  await bootWt(s, `${s.a}-feature-x`)
+  await tickMs()
+  await bootWt(s, `${s.a}-feature-y`)
+  await tickMs()
+  watched.add(u['feature-x'])
+  await bootWt(s, `${s.a}-feature-z`)
+  // x is the least recently used, but watched: y goes.
+  assert.equal(await stateOf(s, u['feature-y']), 'shutdown')
+  assert.equal(await stateOf(s, u['feature-x']), 'booted')
+  assert.equal(await stateOf(s, u['feature-z']), 'booted')
+  watched.clear()
+  await tickMs()
+  await bootWt(s, `${s.a}-feature-y`)
+  // Nobody watched: x (booted before z) goes.
+  assert.equal(await stateOf(s, u['feature-x']), 'shutdown')
+  assert.equal(await stateOf(s, u['feature-z']), 'booted')
+  assert.equal(await stateOf(s, u['feature-y']), 'booted')
+})
+
+test('a failed shutdown of the one making room still boots the asked device', async (t) => {
+  const s = await simHarness(t, { branches: ['feature-y'], env: { FAKE_SIM_SHUTDOWN_FAIL: '1' } })
+  await s.call('sim.setBootLimit', { limit: 1 })
+  const u = await ownFor(s, ['feature-x', 'feature-y'])
+  await bootWt(s, `${s.a}-feature-x`)
+  await bootWt(s, `${s.a}-feature-y`)
+  assert.ok(s.helperLog().some((r) => r.op === 'shutdown' && r.udid === u['feature-x']))
+  assert.equal(await stateOf(s, u['feature-x']), 'booted')
+  assert.equal(await stateOf(s, u['feature-y']), 'booted')
 })

@@ -18,6 +18,8 @@ export interface SimOptions {
   helperArgs?: string[]
   spawnEnv?: Record<string, string>
   machine?: { platform: string; arch: string }
+  /** Stands in for /sim/stream's viewer count per device (the boot limit's "nobody is watching") */
+  viewers?: (udid: string) => number
 }
 
 export const NEEDS_APPLE_SILICON = 'The iOS Simulator needs an Apple silicon Mac (Xcode 27 runs only on Apple silicon)'
@@ -41,6 +43,7 @@ export function setupSim(host: ServerPluginHost, options: SimOptions = {}): Plug
   const owned = createOwned({ file: host.dataFile('devices.json'), log: (m) => host.log.warn(m) })
   const devices = createDevices(host, helper, owned)
   const streams = createStreams(host, helper, devices)
+  devices.setViewers(options.viewers ?? streams.viewers)
   return {
     handlers: simHandlers(helper, devices),
     streams: { stream: streams.accept },

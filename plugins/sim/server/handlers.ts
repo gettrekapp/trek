@@ -17,8 +17,11 @@ export function simHandlers(helper: Helper, devices: Devices): Record<string, Pl
     devices: async () => ({ devices: await devices.list() }),
     worktreeDevice: async (p) => ({ ...(await devices.describe(p.projectId, p.worktreeId)) }),
     setOwn: async (p) => ({ ...(await devices.setOwn(p.projectId, p.worktreeId, p.own)) }),
+    bootLimit: async () => ({ limit: devices.bootLimit() }),
+    setBootLimit: async (p) => ({ limit: devices.setBootLimit(p.limit) }),
     boot: async (p) => {
       const { device: d } = await devices.forWorktree(p.projectId, p.worktreeId)
+      await devices.ensureRoom(d.udid)
       await viaHelper(() => helper.request('boot', { udid: d.udid }))
       return {}
     },

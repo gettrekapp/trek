@@ -20,6 +20,7 @@ export interface WorktreeDeviceAnswer {
 
 export function createDevices(host: ServerPluginHost, helper: Helper, owned: Owned) {
   const states = new Map<string, string>()
+  let viewers: (udid: string) => number = () => 0
   helper.onEvent((e) => {
     if (e.event !== 'deviceState' || typeof e.udid !== 'string' || typeof e.state !== 'string') return
     states.set(e.udid, e.state)
@@ -199,6 +200,38 @@ export function createDevices(host: ServerPluginHost, helper: Helper, owned: Own
     deleteOwn,
     forget,
     isProjectDevice,
+    /** Where the viewer counts come from (/sim/stream's, once it exists; a test's override) */
+    setViewers(fn: (udid: string) => number): void { viewers = fn },
+    /**
+     * Before Trek boots `udid`: an own device past the boot limit shuts down (never deletes) the other booted own
+     * devices, ones nobody is watching first, then the least recently used. Project devices aren't counted or shut
+     * down. A failed shutdown is logged and the boot goes on. Devices booted outside Trek count when listed booted;
+     * the limit is only enforced here, at Trek's own boots.
+     */
+    async ensureRoom(udid: string): Promise<void> {
+      if (!owned.byUdid(udid)) return
+      owned.touch(udid)
+      const listed = await list()
+      const booted = owned.all().filter((r) => r.udid !== udid && listed.some((d) => d.udid === r.udid && d.state === 'booted'))
+      const watched = (u: string): number => (viewers(u) > 0 ? 1 : 0)
+      const order = [...booted].sort((a, b) => watched(a.udid) - watched(b.udid) || a.lastUsed - b.lastUsed)
+      const limit = owned.bootLimit()
+      for (const r of order.slice(0, Math.max(0, booted.length - (limit - 1)))) {
+        try {
+          await viaHelper(() => helper.request('shutdown', { udid: r.udid }))
+          host.log.info(`[sim] boot limit ${limit}: shut down ${r.name} (${r.udid})`)
+        } catch (err) {
+          host.log.warn(`[sim] boot limit ${limit}: couldn't shut down ${r.name} (${r.udid}): ${err instanceof Error ? err.message : String(err)}`)
+        }
+      }
+    },
+    bootLimit: (): number => owned.bootLimit(),
+    setBootLimit(n: unknown): number {
+      let limit: number
+      try { limit = owned.setBootLimit(n) } catch (err) { throw pluginError('BAD_REQUEST', (err as Error).message) }
+      host.changed()
+      return limit
+    },
     /** A viewer opened an own device's stream */
     touch: (udid: string): void => owned.touch(udid),
     /** The last state seen (kept for S1b and tests) */

@@ -5,6 +5,7 @@
 //   FAKE_SIM_INPUT_LOG=<path>: each `input` request is appended to it as a JSON line (S2)
 //   FAKE_SIM_CREATE_FAIL=1 / FAKE_SIM_DELETE_FAIL=1: those ops fail with FAILED (S3)
 //   FAKE_SIM_LOG=<path>: every request appended to it as a JSON line (S3)
+//   FAKE_SIM_SHUTDOWN_FAIL=1: shutdown fails with FAILED (S3)
 //   FAKE_SIM_FORGET=<udid,udid>: devices gone outside Trek: left out of list and missing (NOT_FOUND) for every op,
 //     even one the fake has just created (S3)
 //   FAKE_SIM_FORGET_FILE=<path>: the same, read from that file (comma-separated) on every request, so a test can
@@ -65,6 +66,7 @@ const decoder = new FrameDecoder((frame) => {
       }, Number(process.env.FAKE_SIM_BOOT_MS ?? 20))
     case 'shutdown':
       if (!d) return fail(id, 'NOT_FOUND', `no device ${udid}`)
+      if (process.env.FAKE_SIM_SHUTDOWN_FAIL) return fail(id, 'FAILED', 'shutdown failed')
       setState(d, 'shutdown')
       return reply(id, {})
     case 'create': {
