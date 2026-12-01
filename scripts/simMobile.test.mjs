@@ -6,6 +6,8 @@ import { parseAppMessage, parsePageMessage, SIM_METHODS } from '../apps/mobile/s
 import { createBridgeApi, REQUEST_GRACE_MS } from '../apps/mobile/src/sim/bridgeApi.ts'
 import { pageView } from '../apps/mobile/src/sim/pageView.ts'
 import { BOOT_TIMEOUT_MS } from '../plugins/sim/client/api.ts'
+import { headerButton, simRequest, simRowVisible } from '../apps/mobile/src/logic/sim.ts'
+import * as routes from '../apps/mobile/src/logic/routes.ts'
 
 test('app → page messages are checked; anything else is null', () => {
   const start = { type: 'start', url: 'ws://100.64.0.2:4000', token: 't', projectId: 'p', worktreeId: 'w', clientVersion: '0.1.0' }
@@ -93,3 +95,34 @@ test("page view: the header's part of the column's view, with the device's name 
   assert.deepEqual(pageView({ kind: 'noDevice', ...base, device: null }, false),
     { kind: 'noDevice', status: 'No device', headerAction: null, busy: false, deviceName: null, own: true })
 })
+
+test('the Simulator row: only when the sim plugin is listed, available and on for the project', () => {
+  const listed = { id: 'sim', version: '1.0.0', defaultEnabled: true }
+  assert.equal(simRowVisible({ plugins: [listed] }, {}), true)
+  assert.equal(simRowVisible({ plugins: [listed] }, { plugins: { sim: { enabled: false } } }), false)
+  assert.equal(simRowVisible({ plugins: [{ ...listed, available: false }] }, {}), false)
+  assert.equal(simRowVisible({ plugins: [] }, {}), false)
+  assert.equal(simRowVisible({}, {}), false, 'a server older than plugins has no sim')
+  assert.equal(simRowVisible(undefined, {}), false)
+  assert.equal(simRowVisible({ plugins: [{ ...listed, type: 'theme' }] }, {}), false, "an installed plugin's entry is never the built-in")
+})
+
+test('page requests map to the wire: the method, the params and the desktop timeouts', () => {
+  assert.deepEqual(simRequest('status', 'p', 'w'), { method: 'sim.status', params: {}, timeoutMs: undefined })
+  assert.deepEqual(simRequest('worktreeDevice', 'p', 'w'), { method: 'sim.worktreeDevice', params: { projectId: 'p', worktreeId: 'w' }, timeoutMs: undefined })
+  assert.deepEqual(simRequest('boot', 'p', 'w'), { method: 'sim.boot', params: { projectId: 'p', worktreeId: 'w' }, timeoutMs: 190_000 })
+  assert.deepEqual(simRequest('shutdown', 'p', 'w'), { method: 'sim.shutdown', params: { projectId: 'p', worktreeId: 'w' }, timeoutMs: 70_000 })
+})
+
+test('the header button: Boot for a shut-down device, Shut down for a booted one, none otherwise', () => {
+  const v = { kind: 'shutdown', status: 'Shut down', headerAction: null, busy: false, deviceName: 'X', own: false }
+  assert.deepEqual(headerButton(v), { action: 'boot', label: 'Boot', disabled: false })
+  assert.deepEqual(headerButton({ ...v, kind: 'streaming', headerAction: 'shutdown', busy: true }), { action: 'shutdown', label: 'Shut down', disabled: true })
+  assert.equal(headerButton({ ...v, kind: 'noDevice' }), null)
+  assert.equal(headerButton(null), null)
+})
+
+test('simulatorRoute', () => {
+  assert.deepEqual(routes.simulatorRoute('s', 'p', 'w'), { pathname: '/project/[serverId]/[projectId]/simulator/[worktreeId]', params: { serverId: 's', projectId: 'p', worktreeId: 'w' } })
+})
+

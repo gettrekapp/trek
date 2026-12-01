@@ -10,6 +10,7 @@ export const projectRoute = (serverId: string, projectId: string) => ({ pathname
 export const worktreeRoute = (serverId: string, projectId: string, worktreeId: string) => ({ pathname: `${P}/worktree/[worktreeId]` as const, params: { serverId, projectId, worktreeId } })
 export const sessionRoute = (serverId: string, projectId: string, sessionId: string) => ({ pathname: `${P}/session/[sessionId]` as const, params: { serverId, projectId, sessionId } })
 export const changesRoute = (serverId: string, projectId: string, worktreeId: string) => ({ pathname: `${P}/changes/[worktreeId]` as const, params: { serverId, projectId, worktreeId } })
+export const simulatorRoute = (serverId: string, projectId: string, worktreeId: string) => ({ pathname: `${P}/simulator/[worktreeId]` as const, params: { serverId, projectId, worktreeId } })
 export const historyRoute = (serverId: string, projectId: string, repoId: string, branch: string) => ({ pathname: `${P}/history/[repoId]` as const, params: { serverId, projectId, repoId, branch: branchParam(branch) } })
 export const addWorktreeRoute = (serverId: string, projectId: string, repoId: string) => ({ pathname: `${P}/add-worktree/[repoId]` as const, params: { serverId, projectId, repoId } })
 export const automationsRoute = (serverId: string, projectId: string) => ({ pathname: `${P}/automations` as const, params: { serverId, projectId } as Base })
