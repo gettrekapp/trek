@@ -3,8 +3,8 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { deviceStateLabel, devicesByRuntime, onRepoDeviceChange, projectDeviceOf, withProjectDevice } from '../plugins/sim/client/devices.ts'
-import { CHOOSE_DEVICE_TEXT, keepsLastFrame, simColumnView } from '../plugins/sim/client/view.ts'
+import { deviceStateLabel, devicesByRuntime, onRepoDeviceChange, parseBootLimit, pickableDevices, projectDeviceOf, sharedLabel, withProjectDevice } from '../plugins/sim/client/devices.ts'
+import { CHOOSE_DEVICE_TEXT, keepsLastFrame, OWN_OFF_TITLE, ownToggleView, simColumnView } from '../plugins/sim/client/view.ts'
 
 // builtin.client.ts pulls in .tsx client halves, which plain Node can't load: its array literal, read as text.
 function registered(file, constName) {
@@ -167,4 +167,57 @@ test("onRepoDeviceChange: fires when the worktree's repository's projectDevice c
   repos = [{ id: 'r1', settings: { projectDevice: 'C' } }, repos[1]]
   changed()
   assert.equal(n, 3)
+})
+
+// --- Own simulator (S3)
+
+test('sharedLabel: singular for one worktree', () => {
+  assert.equal(sharedLabel(1), 'Shared with 1 worktree')
+  assert.equal(sharedLabel(3), 'Shared with 3 worktrees')
+})
+
+test("pickableDevices: Trek's own devices left out, except the chosen one", () => {
+  const list = [dev('a', 'iPhone 17', 'iOS 27.2'), { ...dev('b', 'Trek – app – main', 'iOS 27.2'), owned: true }, { ...dev('c', 'Trek – app – x', 'iOS 27.2'), owned: true }]
+  assert.deepEqual(pickableDevices(list, null).map((d) => d.udid), ['a'])
+  assert.deepEqual(pickableDevices(list, 'c').map((d) => d.udid), ['a', 'c'])
+  assert.deepEqual(pickableDevices(list, 'a').map((d) => d.udid), ['a'])
+})
+
+test('parseBootLimit: a whole number 1 to 10, else null', () => {
+  assert.equal(parseBootLimit('1'), 1)
+  assert.equal(parseBootLimit(' 10 '), 10)
+  assert.equal(parseBootLimit('3'), 3)
+  for (const bad of ['', '0', '11', '2.5', '-1', 'abc', '1e1', ' ']) assert.equal(parseBootLimit(bad), null, JSON.stringify(bad))
+})
+
+const ownState = (over = {}) => ({ kind: 'shutdown', device: device('shutdown'), busy: null, own: false, sharedWith: 0, ownProblem: null, ownBusy: null, ownError: null, ...over })
+
+test('ownToggleView: shown with a device or a problem; pressed when own; busy labels; shared count when not own', () => {
+  const off = ownToggleView(ownState({ sharedWith: 2 }))
+  assert.equal(off.show, true)
+  assert.equal(off.pressed, false)
+  assert.equal(off.disabled, false)
+  assert.equal(off.label, 'Own simulator')
+  assert.equal(off.title, OWN_OFF_TITLE)
+  assert.equal(OWN_OFF_TITLE, "Give this worktree its own simulator (a new, empty device like the repository's)")
+  assert.equal(off.shared, 'Shared with 2 worktrees')
+
+  const on = ownToggleView(ownState({ own: true, sharedWith: 2 }))
+  assert.equal(on.pressed, true)
+  assert.equal(on.shared, null, 'not shared when own')
+
+  assert.equal(ownToggleView(ownState({ sharedWith: 0 })).shared, null)
+  assert.equal(ownToggleView(ownState({ ownBusy: 'on' })).label, 'Making…')
+  assert.equal(ownToggleView(ownState({ ownBusy: 'on' })).disabled, true)
+  assert.equal(ownToggleView(ownState({ own: true, ownBusy: 'off' })).label, 'Deleting…')
+
+  const problem = ownToggleView(ownState({ kind: 'noDevice', device: null, ownProblem: "Choose the repository's simulator first" }))
+  assert.equal(problem.show, true)
+  assert.equal(problem.disabled, true)
+  assert.equal(problem.title, "Choose the repository's simulator first")
+
+  assert.equal(ownToggleView(ownState({ kind: 'noDevice', device: null })).show, false)
+  assert.equal(ownToggleView(ownState({ kind: 'off', device: null })).show, false)
+  assert.equal(ownToggleView(ownState({ kind: 'unavailable', problem: 'x', device: null })).show, false)
+  assert.equal(ownToggleView(ownState({ ownError: 'boom' })).error, 'boom')
 })

@@ -1,7 +1,7 @@
 // What the Simulator column shows for a view state (iOS Simulator S1b-1): the header's status and button, the
 // body's message, spinner and buttons, and whether the canvas shows. Pure; SimColumn.tsx renders it.
 import type { SimViewState } from './controller.ts'
-import { deviceStateLabel } from './devices.ts'
+import { deviceStateLabel, sharedLabel } from './devices.ts'
 
 export const CHOOSE_DEVICE_TEXT = 'Choose a device in Settings → Simulator'
 export const UNMAPPED_TEXT = "This worktree isn't known to the server yet"
@@ -83,5 +83,39 @@ export function simColumnView(state: SimViewState, hadFrames: boolean): SimColum
       return { ...base, message: "This browser can't play the simulator (WebCodecs/H.264)" }
     case 'error':
       return { ...base, status: 'Error', message: state.message, retry: true }
+  }
+}
+
+export const OWN_OFF_TITLE = "Give this worktree its own simulator (a new, empty device like the repository's)"
+export const OWN_ON_TITLE = "This worktree's own simulator: turning it off deletes it"
+
+/** The header's Own simulator toggle (S3) and the notes beside it */
+export interface OwnToggleView {
+  /** A device is resolved, or there is a reason Own can't be turned on */
+  show: boolean
+  pressed: boolean
+  disabled: boolean
+  /** "Own simulator", "Making…" or "Deleting…" */
+  label: string
+  title: string
+  /** "Shared with N worktrees" when on the repository's simulator with others, else null */
+  shared: string | null
+  /** The last setOwn's failure */
+  error: string | null
+}
+
+export function ownToggleView(state: SimViewState): OwnToggleView {
+  const usable = state.kind !== 'unavailable' && state.kind !== 'off'
+  const show = usable && (state.device !== null || state.ownProblem !== null)
+  const busy = state.ownBusy !== null
+  return {
+    show,
+    pressed: state.own,
+    // A problem only stops turning it on: an own device can always be deleted
+    disabled: busy || (state.ownProblem !== null && !state.own),
+    label: state.ownBusy === 'on' ? 'Making…' : state.ownBusy === 'off' ? 'Deleting…' : 'Own simulator',
+    title: state.ownProblem ?? (state.own ? OWN_ON_TITLE : OWN_OFF_TITLE),
+    shared: show && !state.own && state.sharedWith > 0 ? sharedLabel(state.sharedWith) : null,
+    error: state.ownError
   }
 }

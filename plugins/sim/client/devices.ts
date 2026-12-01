@@ -83,3 +83,24 @@ const STATE_LABELS: Record<string, string> = {
 export function deviceStateLabel(state: string): string {
   return STATE_LABELS[state] ?? (state === 'unknown' || !state ? 'Unknown' : state)
 }
+
+/** The column's note for a worktree on the repository's shared simulator ("Shared with 2 worktrees") */
+export function sharedLabel(n: number): string {
+  return `Shared with ${n} worktree${n === 1 ? '' : 's'}`
+}
+
+/** The devices Settings → Simulator offers: Trek's own devices left out, except the one already chosen */
+export function pickableDevices(devices: readonly SimDevice[], chosen: string | null): SimDevice[] {
+  return devices.filter((d) => !d.owned || d.udid === chosen)
+}
+
+export const BOOT_LIMIT_MIN = 1
+export const BOOT_LIMIT_MAX = 10
+
+/** The typed "Own simulators booted at once": a whole number 1 to 10, or null */
+export function parseBootLimit(text: string): number | null {
+  const t = text.trim()
+  if (!/^\d+$/.test(t)) return null
+  const n = Number(t)
+  return n >= BOOT_LIMIT_MIN && n <= BOOT_LIMIT_MAX ? n : null
+}

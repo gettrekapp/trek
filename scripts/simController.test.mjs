@@ -56,6 +56,9 @@ function chunk(flags, ts) {
   return out
 }
 
+/** The Own fields of a state with no worktreeDevice answer behind it */
+const NO_OWN = { own: false, sharedWith: 0, ownProblem: null, ownBusy: null, ownError: null }
+
 const FORMAT = { type: 'format', codec: 'avc1.64002A', width: 590, height: 1278, udid: 'U1' }
 
 function setup({ status = { available: true }, device = dev('booted') } = {}) {
@@ -66,12 +69,16 @@ function setup({ status = { available: true }, device = dev('booted') } = {}) {
     deviceResult: device,
     bootResult: null,
     shutdownResult: null,
+    setOwnResult: null,
+    /** Merged into each worktreeDevice answer ({own, sharedWith, ownProblem}) */
+    ownInfo: {},
     async status() { calls.push('status'); if (api.statusResult instanceof Error) throw api.statusResult; return api.statusResult },
     async worktreeDevice(wt) {
       calls.push(`worktreeDevice:${wt}`)
       if (api.deviceResult instanceof Error) throw api.deviceResult
-      return api.deviceResult ? { udid: api.deviceResult.udid, device: api.deviceResult } : { udid: null, device: null }
+      return { ...(api.deviceResult ? { udid: api.deviceResult.udid, device: api.deviceResult } : { udid: null, device: null }), ...api.ownInfo }
     },
+    setOwn(wt, own) { calls.push(`setOwn:${wt}:${own}`); return new Promise((resolve, reject) => { api.setOwnResult = { resolve, reject } }) },
     boot(wt) { calls.push(`boot:${wt}`); return new Promise((resolve, reject) => { api.bootResult = { resolve, reject } }) },
     shutdown(wt) { calls.push(`shutdown:${wt}`); return new Promise((resolve, reject) => { api.shutdownResult = { resolve, reject } }) }
   }
@@ -108,7 +115,7 @@ function setup({ status = { available: true }, device = dev('booted') } = {}) {
 test('start: not available → unavailable with the problem', async () => {
   const t = setup({ status: { available: false, problem: 'Needs Xcode 27 or later' } })
   await t.c.start()
-  assert.deepEqual(t.c.getState(), { kind: 'unavailable', problem: 'Needs Xcode 27 or later', device: null, busy: null })
+  assert.deepEqual(t.c.getState(), { kind: 'unavailable', problem: 'Needs Xcode 27 or later', device: null, busy: null , ...NO_OWN })
   assert.deepEqual(t.calls, ['status'])
 })
 
@@ -121,7 +128,7 @@ test('start: no chosen device → noDevice; TOOL_ERROR off → off; TOOL_ERROR u
   assert.equal(b.c.getState().kind, 'off')
   const c = setup({ device: toolError('unavailable', 'trek-sim gave up') })
   await c.c.start()
-  assert.deepEqual(c.c.getState(), { kind: 'unavailable', problem: 'trek-sim gave up', device: null, busy: null })
+  assert.deepEqual(c.c.getState(), { kind: 'unavailable', problem: 'trek-sim gave up', device: null, busy: null , ...NO_OWN })
   const d = setup({ device: Object.assign(new Error('Unknown worktree'), { code: 'NOT_FOUND' }) })
   await d.c.start()
   assert.equal(d.c.getState().kind, 'error')
@@ -225,7 +232,7 @@ test('close 4005 → status() again: unavailable or off', async () => {
   a.api.statusResult = { available: false, problem: 'trek-sim stopped' }
   a.last().serverClose(4005, 'trek-sim stopped')
   await flush()
-  assert.deepEqual(a.c.getState(), { kind: 'unavailable', problem: 'trek-sim stopped', device: null, busy: null })
+  assert.deepEqual(a.c.getState(), { kind: 'unavailable', problem: 'trek-sim stopped', device: null, busy: null , ...NO_OWN })
   assert.equal(a.calls.filter((c) => c === 'status').length, 2)
 
   const b = setup()
@@ -394,7 +401,7 @@ test('boot(): booting, then the stream once it resolves (asking the server when 
   const q = e.c.boot()
   e.api.bootResult.reject(toolError('timeout', 'Booting took too long'))
   await q
-  assert.deepEqual(e.c.getState(), { kind: 'error', message: 'Booting took too long', device: dev('shutdown'), busy: null })
+  assert.deepEqual(e.c.getState(), { kind: 'error', message: 'Booting took too long', device: dev('shutdown'), busy: null , ...NO_OWN })
 })
 
 test('boot() racing a booted event still opens one stream', async () => {
@@ -905,4 +912,129 @@ test('a format with a new size (rotation) reconfigures the decoder and updates t
   // input still flows
   t.c.input({ t: 'rotate', to: 'portrait' })
   assert.equal(s.sent.length, 1)
+})
+
+// --- Own simulator (S3)
+
+test('own: each worktreeDevice answer sets own, sharedWith and ownProblem on the state', async () => {
+  const t = setup()
+  t.api.ownInfo = { own: false, sharedWith: 2 }
+  await t.c.start()
+  assert.equal(t.c.getState().own, false)
+  assert.equal(t.c.getState().sharedWith, 2)
+  assert.equal(t.c.getState().ownProblem, null)
+  t.api.ownInfo = { own: true, sharedWith: 0 }
+  await t.c.refresh()
+  assert.equal(t.c.getState().own, true)
+  assert.equal(t.c.getState().sharedWith, 0)
+  // No device: the problem still shows (the toggle explains itself)
+  const n = setup({ device: null })
+  n.api.ownInfo = { own: false, sharedWith: 0, ownProblem: "Choose the repository's simulator first" }
+  await n.c.start()
+  assert.equal(n.c.getState().kind, 'noDevice')
+  assert.equal(n.c.getState().ownProblem, "Choose the repository's simulator first")
+  // Off and unavailable forget them
+  n.api.deviceResult = toolError('off')
+  await n.c.refresh()
+  assert.equal(n.c.getState().ownProblem, null)
+})
+
+test('setOwn: busy while pending, a second call ignored; success re-checks and the column moves to the new device', async () => {
+  const t = setup({ device: dev('booted', 'U1') })
+  t.api.ownInfo = { own: false, sharedWith: 1 }
+  await t.c.start()
+  t.last().text(JSON.stringify(FORMAT))
+  assert.equal(t.c.getState().kind, 'streaming')
+  const first = t.last()
+  const p = t.c.setOwn(true)
+  assert.equal(t.c.getState().ownBusy, 'on')
+  void t.c.setOwn(true)
+  void t.c.setOwn(false)
+  assert.equal(t.calls.filter((c) => c.startsWith('setOwn')).length, 1)
+  assert.ok(t.calls.includes('setOwn:W1:true'))
+  // The new own device: fresh, shut down
+  t.api.deviceResult = dev('shutdown', 'U2')
+  t.api.ownInfo = { own: true, sharedWith: 0 }
+  t.api.setOwnResult.resolve({ udid: 'U2', device: dev('shutdown', 'U2'), own: true, sharedWith: 0 })
+  await p
+  const s = t.c.getState()
+  assert.equal(s.ownBusy, null)
+  assert.equal(s.own, true)
+  assert.equal(s.sharedWith, 0)
+  assert.equal(s.device.udid, 'U2')
+  assert.equal(s.kind, 'shutdown')
+  assert.ok(first.closed, "the old device's stream closed")
+  assert.equal(t.openCount(), 0)
+})
+
+test('setOwn: a udid change to a booted device closes the old stream and opens a new one', async () => {
+  const t = setup({ device: dev('booted', 'U1') })
+  await t.c.start()
+  t.last().text(JSON.stringify(FORMAT))
+  const first = t.last()
+  const p = t.c.setOwn(true)
+  t.api.deviceResult = dev('booted', 'U2')
+  t.api.ownInfo = { own: true, sharedWith: 0 }
+  t.api.setOwnResult.resolve({})
+  await p
+  assert.ok(first.closed)
+  assert.equal(t.streams.length, 2)
+  assert.equal(t.openCount(), 1)
+  assert.equal(t.c.getState().kind, 'connecting')
+  assert.equal(t.c.getState().device.udid, 'U2')
+  // The old device's events no longer move the column
+  t.deviceEvent('U1', 'shutdown')
+  assert.equal(t.c.getState().kind, 'connecting')
+})
+
+test('setOwn: off → Deleting; back on the repository device', async () => {
+  const t = setup({ device: dev('shutdown', 'U2') })
+  t.api.ownInfo = { own: true, sharedWith: 0 }
+  await t.c.start()
+  const p = t.c.setOwn(false)
+  assert.equal(t.c.getState().ownBusy, 'off')
+  assert.ok(t.calls.includes('setOwn:W1:false'))
+  t.api.deviceResult = dev('booted', 'U1')
+  t.api.ownInfo = { own: false, sharedWith: 3 }
+  t.api.setOwnResult.resolve({})
+  await p
+  assert.equal(t.c.getState().own, false)
+  assert.equal(t.c.getState().sharedWith, 3)
+  assert.equal(t.c.getState().device.udid, 'U1')
+  assert.equal(t.openCount(), 1)
+})
+
+test('setOwn: a failure sets ownError and clears busy; the stream stays; a later successful check clears it', async () => {
+  const t = setup({ device: dev('booted', 'U1') })
+  await t.c.start()
+  t.last().text(JSON.stringify(FORMAT))
+  const p = t.c.setOwn(true)
+  t.api.setOwnResult.reject(new Error("Couldn't create the simulator"))
+  await p
+  const s = t.c.getState()
+  assert.equal(s.ownBusy, null)
+  assert.equal(s.ownError, "Couldn't create the simulator")
+  assert.equal(s.kind, 'streaming')
+  assert.equal(t.openCount(), 1)
+  // A new attempt is allowed
+  const q = t.c.setOwn(true)
+  assert.equal(t.c.getState().ownBusy, 'on')
+  t.api.setOwnResult.reject(new Error('again'))
+  await q
+  assert.equal(t.c.getState().ownError, 'again')
+  await t.c.refresh()
+  assert.equal(t.c.getState().ownError, null)
+})
+
+test('setOwn: nothing after stop(); not before start()', async () => {
+  const t = setup()
+  await t.c.setOwn(true)
+  assert.ok(!t.calls.some((c) => c.startsWith('setOwn')))
+  await t.c.start()
+  const p = t.c.setOwn(true)
+  t.c.stop()
+  const before = t.calls.length
+  t.api.setOwnResult.resolve({})
+  await p
+  assert.equal(t.calls.length, before, 'no re-check after stop')
 })

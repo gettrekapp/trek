@@ -13,8 +13,10 @@
 .sim-header {
   flex: none;
   display: flex;
+  /* At the column's narrowest the Own toggle and the buttons go to a second line rather than overflow */
+  flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: 4px 8px;
   min-height: 36px;
   padding: 4px 8px 4px 12px;
   border-bottom: 1px solid var(--border);
@@ -31,7 +33,8 @@
 }
 
 .sim-status {
-  flex: 1;
+  flex: 1 1 auto;
+  min-width: 0;
   color: var(--text-muted);
   white-space: nowrap;
   overflow: hidden;
@@ -58,6 +61,73 @@
 .sim-button:disabled {
   opacity: 0.5;
   cursor: default;
+}
+
+/* Own simulator (S3) */
+.sim-own[aria-pressed='true'] {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 22%, var(--bg-lighter));
+}
+
+.sim-own-confirm {
+  flex: 0 1 auto;
+  max-width: 100%;
+  display: inline-flex;
+  /* The question and its buttons are wider than the narrowest column: the buttons go under it */
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+}
+
+.sim-own-question {
+  color: var(--text);
+  white-space: nowrap;
+}
+
+.sim-button.sim-danger {
+  border-color: var(--danger);
+  color: var(--danger);
+}
+
+.sim-button.sim-danger:hover:not(:disabled) {
+  border-color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 16%, var(--bg-lighter));
+}
+
+.sim-shared {
+  flex: 0 1 auto;
+  min-width: 0;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Its own line under the header's controls */
+.sim-own-error {
+  flex: 1 1 100%;
+  color: var(--attention);
+  font-size: 11.5px;
+  overflow-wrap: anywhere;
+}
+
+/* Settings → Simulator's boot limit: as the other settings' number inputs */
+.sim-number {
+  flex: none;
+  align-self: center;
+  width: 72px;
+  background: var(--bg);
+  border: 1px solid var(--bg-lighter);
+  border-radius: 6px;
+  color: var(--text);
+  padding: 5px 8px;
+  font-size: 12px;
+  font-family: inherit;
+}
+
+.sim-number:focus {
+  outline: none;
+  border-color: var(--accent);
 }
 
 .sim-body {
