@@ -4,7 +4,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { AGENT_VIEWER, createInputQueue, TOUCHING } from '../plugins/sim/server/inputQueue.ts'
-import { ANOTHER_AGENT, createAgentInput, MAX_SWIPE_MS } from '../plugins/sim/server/agentInput.ts'
+import { ANOTHER_AGENT, createAgentInput, MAX_SWIPE_MS, TYPE_SETTLE_MS } from '../plugins/sim/server/agentInput.ts'
 
 /** A helper whose screen is 402×874 points; `input` answers at once unless `failInput` says otherwise */
 function fakeHelper({ screen = { width: 402, height: 874 }, failInput } = {}) {
@@ -125,11 +125,12 @@ test("a failed tap is trek-sim's error and no marker; when a swipe's down fails 
 })
 
 test('text and buttons go as the agent and never conflict with a held finger', async () => {
-  const { helper, queue, agent } = setup()
+  const { helper, queue, agent, waits } = setup()
   queue.push('U1', 1, { t: 'touch', phase: 'down', x: 0.2, y: 0.2 })
   assert.deepEqual(await agent.type('U1', 'hello'), {})
+  assert.deepEqual(waits, [TYPE_SETTLE_MS], 'typed text gets time to show before the agent looks')
   await agent.press('U1', 'home')
-  assert.deepEqual(helper.inputs().slice(1), [{ t: 'text', text: 'hello' }, { t: 'button', name: 'home' }])
+  assert.deepEqual(helper.inputs().slice(1), [{ t: 'text', text: 'hello', settle: true }, { t: 'button', name: 'home' }])
   await assert.rejects(agent.type('U1', ''), (e) => e.code === 'BAD_REQUEST')
   await assert.rejects(agent.type('U1', 'x'.repeat(4097)), (e) => e.code === 'BAD_REQUEST')
   await assert.rejects(agent.type('U1', 5), (e) => e.code === 'BAD_REQUEST')
