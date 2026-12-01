@@ -187,15 +187,20 @@ actor InputHub {
     return op
   }
 
-  /// Queues `event` behind the device's earlier ops and waits for it.
-  func handle(sim: Simulator, event: InputEvent) async throws {
-    let op = enqueue(udid: sim.udid) { try await self.perform(sim: sim, event: event) }
-    do { try await op.value } catch let e as TrekSimError { throw e } catch let e as SimulatorStateError { throw e } catch {
+  /// Queues `event` behind the device's earlier ops and waits for it. Returns how many characters of a text op the
+  /// keyboard layout couldn't type (0 otherwise).
+  func handle(sim: Simulator, event: InputEvent) async throws -> Int {
+    let skipped = SkipCount()
+    let op = enqueue(udid: sim.udid) { try await self.perform(sim: sim, event: event, skipped: skipped) }
+    do {
+      try await op.value
+      return skipped.value
+    } catch let e as TrekSimError { throw e } catch let e as SimulatorStateError { throw e } catch {
       throw TrekSimError.failed((error as? any LocalizedError)?.errorDescription ?? String(describing: error))
     }
   }
 
-  private func perform(sim: Simulator, event: InputEvent) async throws {
+  private func perform(sim: Simulator, event: InputEvent, skipped: SkipCount) async throws {
     let udid = sim.udid
     guard sim.state == .booted else { throw TrekSimError.notFound("\(udid) is not booted") }
     switch event {
@@ -243,14 +248,10 @@ actor InputHub {
     case let .key(down, usage):
       try await send(sim, .keyboard(direction: down ? .down : .up, keyCode: usage), retry: true)
     case let .text(text):
-      let typing: SimulatorHIDEvent
-      do { typing = try await sim.keyboard.typingEvent(for: text, layout: nil) } catch let SimulatorHIDError
-        .characterNotOnKeyboardLayout(offset, layout)
-      {
-        throw TrekSimError.badState("can't type character \(offset + 1) on the \(layout) keyboard layout")
-      }
-      // Never resent: a failure partway through would type the start twice.
-      try await send(sim, typing, retry: false)
+      let (typing, untypable) = try await typableRuns(sim, text)
+      skipped.value = untypable
+      // One send for every run, never resent: a failure partway through would type the start twice.
+      if !typing.isEmpty { try await send(sim, .composite(typing), retry: false) }
     case let .button(b):
       // Never resent: a home press repeated opens the app switcher.
       switch b {
@@ -259,12 +260,46 @@ actor InputHub {
       case .siri: try await send(sim, .shortButtonPress(.siri), retry: false)
       case .volumeUp: try await send(sim, .shortButtonPress(.volumeUp), retry: false)
       case .volumeDown: try await send(sim, .shortButtonPress(.volumeDown), retry: false)
-      case .lock: try await sim.hardware.lock()
+      // The side button, as on the hardware: idb's purple lock event does nothing on iOS 27.
+      case .lock: try await send(sim, .shortButtonPress(.sideButton), retry: false)
       case .shake: try await sim.hardware.shake()
       }
     case let .rotate(to):
       try await sim.orientation.set(to)
     }
+  }
+
+  /// The key presses for `text`, skipping the characters the keyboard layout can't type (emoji, say): each failure's
+  /// offset splits the text into the run before it, which is typed, and that character, which is skipped. Only builds
+  /// events; nothing is sent. Returns the events and how many characters were skipped.
+  private func typableRuns(_ sim: Simulator, _ text: String) async throws -> ([SimulatorHIDEvent], Int) {
+    // idb counts the offset in characters of the text's NFC form.
+    let chars = Array(text.precomposedStringWithCanonicalMapping)
+    var events: [SimulatorHIDEvent] = []
+    var skipped = 0
+    var start = 0
+    // Read from the first failure (the active hardware layout's name), so later runs skip idb's ~1 s layout read.
+    var layout: SimulatorKeyboardLayout?
+    while start < chars.count {
+      var end = chars.count
+      while true {
+        do {
+          events.append(try await sim.keyboard.typingEvent(for: String(chars[start..<end]), layout: layout))
+          start = end
+          break
+        } catch let SimulatorHIDError.characterNotOnKeyboardLayout(offset, name) {
+          if layout == nil { layout = SimulatorKeyboardLayout(name: name) }
+          let bad = start + min(max(offset, 0), end - start - 1)
+          if bad == start {
+            skipped += 1
+            start += 1
+            break
+          }
+          end = bad // type the run before it, then come back to it
+        }
+      }
+    }
+    return (events, skipped)
   }
 
   /// The active display's interface size in points (rotation-aware): the followed geometry, else a one-off read,
@@ -294,6 +329,16 @@ actor InputHub {
       guard retry else { throw error }
       try await sim.hid.connect().send(event: event, logger: logger, drain: .onClose)
     }
+  }
+}
+
+/// How many characters a text op skipped; written by the op, read by `handle` once the op has finished.
+final class SkipCount: @unchecked Sendable {
+  private let lock = NSLock()
+  private var n = 0
+  var value: Int {
+    get { lock.lock(); defer { lock.unlock() }; return n }
+    set { lock.lock(); n = newValue; lock.unlock() }
   }
 }
 

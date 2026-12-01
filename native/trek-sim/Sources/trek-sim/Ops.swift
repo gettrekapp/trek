@@ -38,8 +38,9 @@ func handle(_ request: Request, hub: DeviceHub, streams: StreamHub, inputs: Inpu
     case "input":
       let event = try parseInputEvent(request.fields["event"])
       let sim = try hub.simulator(try string(request, "udid"))
-      try await inputs.handle(sim: sim, event: event)
-      result = [:]
+      // `{skipped: n}` when text had characters the keyboard layout can't type (they're left out).
+      let skipped = try await inputs.handle(sim: sim, event: event)
+      result = skipped > 0 ? ["skipped": skipped] : [:]
     case "keyFrame":
       try await streams.requestKeyFrame(streamId: try streamIdField(request))
       result = [:]
