@@ -17,6 +17,8 @@ export type SimButton = (typeof BUTTONS)[number]
 export type SimOrientation = (typeof ORIENTATIONS)[number]
 export type SimInput =
   | { t: 'touch'; phase: 'down' | 'move' | 'up'; x: number; y: number }
+  // A whole tap (S4, agents): trek-sim sends down, a ~50 ms hold and up as one HID send, so it can't become a long press
+  | { t: 'tap'; x: number; y: number }
   | { t: 'key'; dir: 'down' | 'up'; usage: number }
   | { t: 'text'; text: string }
   | { t: 'button'; name: SimButton }
@@ -33,6 +35,8 @@ export function parseInput(raw: string): SimInput | null {
     case 'touch':
       return (o.phase === 'down' || o.phase === 'move' || o.phase === 'up') && unit(o.x) && unit(o.y)
         ? { t: 'touch', phase: o.phase, x: o.x, y: o.y } : null
+    case 'tap':
+      return unit(o.x) && unit(o.y) ? { t: 'tap', x: o.x, y: o.y } : null
     case 'key':
       return (o.dir === 'down' || o.dir === 'up') && Number.isInteger(o.usage) && (o.usage as number) >= 0x04 && (o.usage as number) <= 0xe7
         ? { t: 'key', dir: o.dir, usage: o.usage as number } : null

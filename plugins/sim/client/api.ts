@@ -13,6 +13,8 @@ export interface SimStatus { available: boolean; problem?: string; xcodeVersion?
 export interface SimWorktreeDevice { udid: string | null; device: SimDevice | null; own?: boolean; sharedWith?: number; ownProblem?: string }
 /** The `sim.device` event */
 export interface SimDeviceEvent { udid: string; state: string }
+/** The `sim.agentTouch` event (S4): where an agent tapped or swiped, in fractions 0–1 of the picture */
+export interface SimAgentTouchEvent { udid: string; x: number; y: number; kind: 'tap' | 'swipe'; toX?: number; toY?: number }
 /** The `sim.owned` event: a worktree's own device was made, deleted, forgotten or dropped */
 export interface SimOwnedEvent { projectId: string; worktreeId: string }
 

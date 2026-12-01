@@ -15,7 +15,8 @@ import { dispatchV2, isCoreMethod } from '../server/src/v2.ts'
 import { mcpContext } from '../server/src/plugins/mcp.ts'
 import { welcomeCapabilities } from '../server/src/capabilities.ts'
 import { MCP_INSTRUCTIONS, MCP_TOOLS } from '../server/src/mcp/tools.ts'
-import { pluginError } from '../src/shared/plugins/server.ts'
+import { isMcpContent, mcpContent, pluginError } from '../src/shared/plugins/server.ts'
+import { handleMcpBody } from '../server/src/mcp/protocol.ts'
 import { applySettingsPatch, isSettingsKey, PLUGIN_OWNED_SETTINGS, validateSettings } from '../server/src/projects/settings.ts'
 import { BUILTIN_SERVER_PLUGINS } from '../plugins/builtin.server.ts'
 import { posixOnly, removeDir } from './testPlatform.mjs'
@@ -198,6 +199,26 @@ test("MCP: a plugin's tools and instructions only in projects where it is on; it
   assert.equal(mcpContext('p1', core, undefined, MCP_TOOLS).tools, MCP_TOOLS)
 })
 
+test("MCP: a plugin tool's content items (an image) come back from tools/call as they are; a plain result is JSON text", async (t) => {
+  const items = [{ type: 'image', data: 'iVBORw0KGgo=', mimeType: 'image/png' }, { type: 'text', text: '{"w":1}' }]
+  const { plugin } = echoPlugin({
+    instance: {
+      mcpTools: [
+        { definition: { name: 'echo_shot', description: 'A picture', inputSchema: { type: 'object' } }, call: () => mcpContent(items) },
+        { definition: { name: 'echo_tool', description: 'Echoes', inputSchema: { type: 'object' } }, call: (args) => ({ args }) },
+        { definition: { name: 'echo_fail', description: 'Fails', inputSchema: { type: 'object' } }, call: () => { throw pluginError('BAD_STATE', 'not booted') } }
+      ]
+    }
+  })
+  const { registry } = setup(t, [plugin])
+  const ctx = { serverVersion: '0', ...mcpContext('p1', async () => null, registry, MCP_TOOLS) }
+  assert.equal(isMcpContent(await ctx.call('echo_shot', {})), true, 'the registry wrapper keeps the marker')
+  const call = async (name) => (await handleMcpBody(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: { a: 1 } } }), ctx)).json.result
+  assert.deepEqual(await call('echo_shot'), { content: items, isError: false })
+  assert.deepEqual(await call('echo_tool'), { content: [{ type: 'text', text: JSON.stringify({ args: { a: 1 } }, null, 2) }], isError: false })
+  assert.deepEqual(await call('echo_fail'), { content: [{ type: 'text', text: 'not booted' }], isError: true })
+})
+
 test("session prompts: those of the plugins on in the project, joined; one that throws is left out", (t) => {
   const quiet = { manifest: manifest('second'), setup: () => ({ handlers: {}, sessionPrompt: () => '  SECOND  ' }) }
   const broken = {
@@ -276,8 +297,8 @@ test("the host: emit only where on, as <id>.<event>; subscribers; the session lo
   assert.equal(host.subscriberCount('p1'), 2)
   assert.equal(host.isEnabled('p1'), true)
   assert.equal(host.isEnabled('p2'), false)
-  assert.deepEqual(host.session('p1', 's1'), { sessionId: 's1', global: false })
-  assert.deepEqual(host.session('p1', 'g1'), { sessionId: 'g1', global: true })
+  assert.deepEqual(host.session('p1', 's1'), { sessionId: 's1', global: false, worktreeId: 'w1' })
+  assert.deepEqual(host.session('p1', 'g1'), { sessionId: 'g1', global: true, worktreeId: null })
   assert.throws(() => host.session('p1', ''), (err) => err.code === 'BAD_REQUEST')
   assert.throws(() => host.session('p1', 'nope'), (err) => err.code === 'NOT_FOUND')
   assert.throws(() => host.session('gone', 's1'), (err) => err.code === 'NOT_FOUND')

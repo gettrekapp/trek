@@ -2,6 +2,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { handleMcpBody, MAX_BATCH } from '../server/src/mcp/protocol.ts'
+import { mcpContent } from '../src/shared/plugins/server.ts'
 
 const tools = [{ name: 'echo', description: 'Echo', inputSchema: { type: 'object', properties: {} } }]
 const ctx = {
@@ -92,4 +93,55 @@ test('tools/call passes the request signal to the tool', async () => {
   await handleMcpBody(body({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'echo', arguments: {} } }), withSignal, signal)
   await handleMcpBody(body([{ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'echo', arguments: {} } }]), withSignal, signal)
   assert.deepEqual(seen, [signal, signal])
+})
+
+test('tools/call: a result of MCP content items goes out as that content; invalid items are an error result', async (t) => {
+  t.mock.method(console, 'warn', () => {})
+  const image = { type: 'image', data: 'iVBORw0KGgo=', mimeType: 'image/png' }
+  const jpeg = { type: 'image', data: '/9j/', mimeType: 'image/jpeg' }
+  const text = { type: 'text', text: 'hi' }
+  const answer = (result) => ({ ...ctx, tools: [{ name: 'shot', description: '', inputSchema: { type: 'object' } }], call: async () => result })
+  const call = async (result) => (await handleMcpBody(body({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'shot', arguments: {} } }), answer(result))).json.result
+  assert.deepEqual(await call(mcpContent([image, text])), { content: [image, text], isError: false })
+  assert.deepEqual(await call(mcpContent([jpeg])), { content: [jpeg], isError: false })
+  assert.deepEqual(await call(mcpContent(Array.from({ length: 8 }, () => text))), { content: Array.from({ length: 8 }, () => text), isError: false })
+  // Only the marker makes content: a look-alike plain object is still JSON text.
+  assert.deepEqual(await call({ content: [text] }), { content: [{ type: 'text', text: JSON.stringify({ content: [text] }, null, 2) }], isError: false })
+  const bad = { content: [{ type: 'text', text: 'bad tool content' }], isError: true }
+  for (const items of [
+    [],
+    Array.from({ length: 9 }, () => text),
+    [{ type: 'audio', data: 'x', mimeType: 'audio/wav' }],
+    [{ type: 'image', data: 5, mimeType: 'image/png' }],
+    [{ type: 'image', data: 'x', mimeType: 'image/gif' }],
+    [{ type: 'text', text: 7 }],
+    [null]
+  ]) assert.deepEqual(await call(mcpContent(items)), bad, JSON.stringify(items))
+  assert.deepEqual(await call(mcpContent('nope')), bad)
+})
+
+test('tools/call: content items are rebuilt, capped and only kept with the marker; a bad one is logged', async (t) => {
+  const warn = t.mock.method(console, 'warn', () => {})
+  const answer = (result) => ({ ...ctx, tools: [{ name: 'shot', description: '', inputSchema: { type: 'object' } }], call: async () => result })
+  const call = async (result) => (await handleMcpBody(body({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'shot', arguments: {} } }), answer(result))).json.result
+  const bad = { content: [{ type: 'text', text: 'bad tool content' }], isError: true }
+  // Only the listed keys go out.
+  assert.deepEqual(await call(mcpContent([{ type: 'image', data: 'AA==', mimeType: 'image/png', extra: 1 }, { type: 'text', text: 'hi', annotations: {} }])), {
+    content: [{ type: 'image', data: 'AA==', mimeType: 'image/png' }, { type: 'text', text: 'hi' }],
+    isError: false
+  })
+  // A copy through JSON loses the marker: JSON text.
+  const copy = JSON.parse(JSON.stringify(mcpContent([{ type: 'text', text: 'hi' }])))
+  assert.deepEqual(await call(copy), { content: [{ type: 'text', text: JSON.stringify(copy, null, 2) }], isError: false })
+  // The caps: 8,000,000 characters an image, 16,000,000 in all.
+  const big = 'A'.repeat(8_000_000)
+  assert.equal((await call(mcpContent([{ type: 'image', data: big, mimeType: 'image/png' }]))).isError, false)
+  assert.deepEqual(await call(mcpContent([{ type: 'image', data: big + 'A', mimeType: 'image/png' }])), bad)
+  assert.equal((await call(mcpContent([{ type: 'image', data: big, mimeType: 'image/png' }, { type: 'image', data: big, mimeType: 'image/png' }]))).isError, false)
+  assert.deepEqual(await call(mcpContent([{ type: 'image', data: big, mimeType: 'image/png' }, { type: 'image', data: big, mimeType: 'image/png' }, { type: 'text', text: 'x' }])), bad)
+  const warned = warn.mock.calls.map((c) => c.arguments[0])
+  assert.equal(warned.length, 2)
+  for (const w of warned) assert.match(w, /^\[mcp\] shot: bad tool content \(.+\)$/)
+  assert.match(warned[0], /image/)
+  assert.match(warned[1], /16000000|total/)
 })

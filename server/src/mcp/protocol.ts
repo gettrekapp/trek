@@ -2,6 +2,8 @@
 // initialize, ping, tools/list and tools/call; notifications get 202; batches work;
 // plain JSON responses, no SSE or Mcp-Session-Id.
 
+import { isMcpContent, type McpContentItem } from '../../../src/shared/plugins/server.ts'
+
 export const SUPPORTED_VERSIONS = ['2025-06-18', '2025-03-26', '2024-11-05']
 
 export const MAX_BATCH = 50
@@ -27,6 +29,37 @@ interface Message {
   id?: string | number | null
   method?: string
   params?: Record<string, unknown>
+}
+
+const MAX_CONTENT_ITEMS = 8
+const MAX_IMAGE_CHARS = 8_000_000
+const MAX_CONTENT_CHARS = 16_000_000
+
+/**
+ * A plugin tool's content items (iOS Simulator S4), checked and rebuilt with only their own keys:
+ * 1 to 8, each text or a base64 PNG/JPEG image of at most 8,000,000 characters, 16,000,000 in all.
+ * A string is why they are refused.
+ */
+function checkedContent(content: unknown): McpContentItem[] | string {
+  if (!Array.isArray(content)) return 'not a list'
+  if (content.length === 0 || content.length > MAX_CONTENT_ITEMS) return `${content.length} items, not 1 to ${MAX_CONTENT_ITEMS}`
+  const items: McpContentItem[] = []
+  let total = 0
+  for (const [index, item] of content.entries()) {
+    const i = typeof item === 'object' && item !== null ? (item as Record<string, unknown>) : {}
+    if (i.type === 'text' && typeof i.text === 'string') {
+      items.push({ type: 'text', text: i.text })
+      total += i.text.length
+    } else if (i.type === 'image' && typeof i.data === 'string' && (i.mimeType === 'image/png' || i.mimeType === 'image/jpeg')) {
+      if (i.data.length > MAX_IMAGE_CHARS) return `item ${index}: an image over ${MAX_IMAGE_CHARS} characters`
+      items.push({ type: 'image', data: i.data, mimeType: i.mimeType })
+      total += i.data.length
+    } else {
+      return `item ${index}: not text or a PNG/JPEG image`
+    }
+  }
+  if (total > MAX_CONTENT_CHARS) return `over ${MAX_CONTENT_CHARS} characters in total`
+  return items
 }
 
 const reply = (id: Message['id'], result: unknown) => ({ jsonrpc: '2.0', id, result })
@@ -59,6 +92,14 @@ async function handleMessage(msg: Message, ctx: McpContext, signal?: AbortSignal
         : {}
       try {
         const result = await ctx.call(name, args, signal)
+        if (isMcpContent(result)) {
+          const content = checkedContent(result.content)
+          if (typeof content === 'string') {
+            console.warn(`[mcp] ${name}: bad tool content (${content})`)
+            return reply(msg.id, { content: [{ type: 'text', text: 'bad tool content' }], isError: true })
+          }
+          return reply(msg.id, { content, isError: false })
+        }
         return reply(msg.id, { content: [{ type: 'text', text: JSON.stringify(result ?? null, null, 2) }], isError: false })
       } catch (err) {
         return reply(msg.id, { content: [{ type: 'text', text: err instanceof Error ? err.message : String(err) }], isError: true })

@@ -13,7 +13,11 @@ func handle(_ request: Request, hub: DeviceHub, streams: StreamHub, inputs: Inpu
       let sim = try hub.simulator(try string(request, "udid"))
       switch sim.state {
       case .booted: break
-      case .shutdown: try await boot(sim, started: received)
+      case .shutdown:
+        hub.bootStarted(sim.udid)
+        defer { hub.bootEnded(sim.udid) }
+        try await boot(sim, started: received)
+        hub.bootFinished(sim.udid)
       default: throw TrekSimError.badState("\(sim.udid) is \(stateName(sim.state))")
       }
       result = [:]
@@ -52,6 +56,42 @@ func handle(_ request: Request, hub: DeviceHub, streams: StreamHub, inputs: Inpu
       // `{skipped: n}` when text had characters the keyboard layout can't type (they're left out).
       let skipped = try await inputs.handle(sim: sim, event: event)
       result = skipped > 0 ? ["skipped": skipped] : [:]
+    case "screenInfo":
+      result = pointSizeResult(try await inputs.pointSize(try bootedSimulator(hub, request)))
+    case "screenshot":
+      let maxWidth = try optionalInteger(request, "maxWidth", 64...4096)
+      result = try await screenshot(try bootedSimulator(hub, request), maxWidth: maxWidth)
+    case "describeUi":
+      let sim = try bootedSimulator(hub, request)
+      let ui = try await describeUi(sim, hub: hub)
+      let size = try await inputs.pointSize(sim)
+      var r = pointSizeResult(size)
+      r["elements"] = ui.elements
+      if ui.truncated { r["truncated"] = true }
+      result = r
+    case "openUrl":
+      let url = try string(request, "url")
+      try await openUrl(try bootedSimulator(hub, request), url)
+      result = [:]
+    case "install":
+      let path = try string(request, "path")
+      result = ["bundleId": try await install(try bootedSimulator(hub, request), path: path)]
+    case "launch":
+      let bundleId = try identifierField(request, "bundleId")
+      let relaunch = try bool(request, "relaunch", false)
+      result = ["pid": try await launch(try bootedSimulator(hub, request), bundleId: bundleId, relaunch: relaunch)]
+    case "logs":
+      let seconds = try optionalInteger(request, "seconds", 1...600) ?? 60
+      let lines = try optionalInteger(request, "lines", 1...1000) ?? 100
+      let process = request.fields["process"] == nil ? nil : try identifierField(request, "process")
+      let bundleId = request.fields["bundleId"] == nil ? nil : try identifierField(request, "bundleId")
+      if process != nil, bundleId != nil { throw TrekSimError.failed("give process or bundleId, not both") }
+      let sim = try bootedSimulator(hub, request)
+      let name = try await bundleId.asyncMap { try await executableName(sim, bundleId: $0) } ?? process
+      let out = try await logs(sim, seconds: seconds, lines: lines, process: name)
+      var r: [String: Any] = ["text": out.text, "truncated": out.truncated]
+      if out.timedOut { r["timedOut"] = true }
+      result = r
     case "keyFrame":
       try await streams.requestKeyFrame(streamId: try streamIdField(request))
       result = [:]
@@ -78,6 +118,36 @@ func streamIdField(_ r: Request) throws -> UInt32 {
     throw TrekSimError.failed("streamId must be an integer from 0 to 4294967295")
   }
   return id
+}
+
+/// A process name or bundle id: letters, digits, '.', '_' and '-' only (it may go in a log predicate).
+func identifierField(_ r: Request, _ k: String) throws -> String {
+  let v = try string(r, k)
+  guard isLogIdentifier(v) else { throw TrekSimError.failed("\(k) must be letters, digits, '.', '_' or '-'") }
+  return v
+}
+
+/// A boolean field, or `d` when absent; anything else present is an error.
+func bool(_ r: Request, _ k: String, _ d: Bool) throws -> Bool {
+  guard let raw = r.fields[k] else { return d }
+  guard let n = raw as? NSNumber, CFGetTypeID(n) == CFBooleanGetTypeID() else { throw TrekSimError.failed("\(k) must be true or false") }
+  return n.boolValue
+}
+
+extension Optional {
+  func asyncMap<T>(_ f: (Wrapped) async throws -> T) async rethrows -> T? {
+    guard let v = self else { return nil }
+    return try await f(v)
+  }
+}
+
+/// A whole-number field in `range`, or nil when absent; anything else present is an error.
+func optionalInteger(_ r: Request, _ k: String, _ range: ClosedRange<Int>) throws -> Int? {
+  guard let raw = r.fields[k] else { return nil }
+  guard let v = integerField(raw), range.contains(v) else {
+    throw TrekSimError.failed("\(k) must be a whole number from \(range.lowerBound) to \(range.upperBound)")
+  }
+  return v
 }
 
 /// A number field, or `d` when absent; anything else present is an error.

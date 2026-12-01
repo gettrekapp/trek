@@ -408,7 +408,7 @@ export function createPluginRegistry(options: PluginRegistryOptions): PluginRegi
       session: (projectId, terminalId) => {
         if (typeof terminalId !== 'string' || !terminalId) throw codedError('BAD_REQUEST', 'terminalId is required')
         const found = findSession(options.projects.require(projectId), terminalId)
-        return { sessionId: found.session.id, global: !found.worktree }
+        return { sessionId: found.session.id, global: !found.worktree, worktreeId: found.worktree?.id ?? null }
       },
       projectName: (projectId) => options.projects.require(projectId).name,
       worktrees: (projectId) => options.projects.require(projectId).repositories.flatMap((r) => r.worktrees.map((w) => pluginWorktree(r, w))),

@@ -298,6 +298,8 @@ export function createStreams(
 
   return {
     accept,
+    /** The per-device input queue the viewers' input goes through; an agent's input shares it (S4: one finger per device) */
+    input,
     /** How many viewers the device's stream has now */
     viewers: (udid: string): number => byUdid.get(udid)?.viewers.size ?? 0,
     /** Dispose: every viewer closes with 1001 and every helper stream stops */

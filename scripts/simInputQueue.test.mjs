@@ -1,8 +1,9 @@
 // scripts/simInputQueue.test.mjs — the sim plugin's per-device input queue (iOS Simulator S2): one request in flight,
-// move coalescing, one finger per device, lifting a gone viewer's finger, the cap, throttled failure logs, clear.
+// move coalescing, one finger per device, lifting a gone viewer's finger, the cap, throttled failure logs, clear;
+// what each push settles with (S4: the agent waits for its input).
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { createInputQueue, MAX_QUEUED } from '../plugins/sim/server/inputQueue.ts'
+import { AGENT_VIEWER, ANOTHER_AGENT, createInputQueue, MAX_QUEUED, TOUCHING } from '../plugins/sim/server/inputQueue.ts'
 
 /** A send that records each call and settles only when the test says so */
 function fakeSend() {
@@ -26,6 +27,7 @@ function fakeLog() {
 const down = (x, y) => ({ t: 'touch', phase: 'down', x, y })
 const move = (x, y) => ({ t: 'touch', phase: 'move', x, y })
 const up = (x, y) => ({ t: 'touch', phase: 'up', x, y })
+const up_ = up
 const key = (usage, dir = 'down') => ({ t: 'key', dir, usage })
 
 test('one request in flight per device; items go in order', async () => {
@@ -328,4 +330,187 @@ test('a reply with skipped characters is logged at most once a minute per device
   queue.push('U1', 1, { t: 'text', text: '😀😀😀' }); await flush()
   assert.equal(log.warns.length, 2)
   assert.match(log.warns[1], /3 characters/)
+})
+
+/** Fails the test on any unhandled rejection while `fn` runs (the stream's fire-and-forget pushes must stay safe) */
+async function noUnhandled(t, fn) {
+  const seen = []
+  const on = (reason) => seen.push(reason)
+  process.on('unhandledRejection', on)
+  t.after(() => process.off('unhandledRejection', on))
+  await fn()
+  await new Promise((r) => setTimeout(r, 10))
+  assert.deepEqual(seen, [])
+}
+
+test("a push settles with trek-sim's reply, or rejects with its error", async (t) => {
+  await noUnhandled(t, async () => {
+    const s = fakeSend(); const queue = createInputQueue({ send: s.send, log: fakeLog() })
+    const a = queue.push('U1', AGENT_VIEWER, { t: 'text', text: 'hi' })
+    const b = queue.push('U1', AGENT_VIEWER, { t: 'button', name: 'home' })
+    s.calls[0].resolve({ skipped: 0 }); s.calls[0].done = true
+    assert.deepEqual(await a, { skipped: 0 })
+    await new Promise((r) => setTimeout(r, 0))
+    const err = Object.assign(new Error('not booted'), { code: 'BAD_STATE' })
+    s.calls[1].reject(err); s.calls[1].done = true
+    await assert.rejects(b, (e) => e === err)
+  })
+})
+
+test("a down refused because another viewer holds the finger rejects CONFLICT; the stream's ignored pushes stay safe", async (t) => {
+  await noUnhandled(t, async () => {
+    const s = fakeSend(); const queue = createInputQueue({ send: s.send, log: fakeLog() })
+    queue.push('U1', 1, down(0.1, 0.1))
+    queue.push('U1', 2, down(0.5, 0.5)) // the stream's caller ignores the promise: no unhandled rejection
+    queue.push('U1', 2, up(0.5, 0.5))
+    await assert.rejects(queue.push('U1', AGENT_VIEWER, down(0.5, 0.5)), (e) => e.code === 'CONFLICT' && e.message === TOUCHING)
+    await assert.rejects(queue.push('U1', AGENT_VIEWER, move(0.5, 0.5)), (e) => e.code === 'CONFLICT' && e.message === TOUCHING)
+    assert.equal(queue.fingerHeldBy('U1'), 1)
+    queue.push('U1', 1, up(0.1, 0.1))
+    await s.drain()
+    assert.equal(queue.fingerHeldBy('U1'), undefined)
+    const ok = queue.push('U1', AGENT_VIEWER, down(0.5, 0.5))
+    assert.equal(queue.fingerHeldBy('U1'), AGENT_VIEWER)
+    await s.drain()
+    await ok
+  })
+})
+
+test('a move coalesced away settles when the move that replaced it is sent', async () => {
+  const s = fakeSend(); const queue = createInputQueue({ send: s.send, log: fakeLog() })
+  const d = queue.push('U1', AGENT_VIEWER, down(0.1, 0.1))
+  const m1 = queue.push('U1', AGENT_VIEWER, move(0.2, 0.2))
+  const m2 = queue.push('U1', AGENT_VIEWER, move(0.3, 0.3))
+  let m1Done = false
+  m1.then(() => { m1Done = true })
+  await s.settle()
+  await d
+  assert.equal(m1Done, false, 'not before its replacement is sent')
+  s.calls[1].resolve('moved'); s.calls[1].done = true
+  assert.deepEqual(await Promise.all([m1, m2]), ['moved', 'moved'])
+  assert.deepEqual(s.events(), [down(0.1, 0.1), move(0.3, 0.3)])
+})
+
+test('a key up for a key not held settles at once; refused at the cap rejects CONFLICT; clear rejects what waited', async (t) => {
+  await noUnhandled(t, async () => {
+    const s = fakeSend(); const queue = createInputQueue({ send: s.send, log: fakeLog() })
+    assert.equal(await queue.push('U1', AGENT_VIEWER, key(4, 'up')), undefined)
+    queue.push('U1', 1, { t: 'text', text: 'first' })
+    for (let i = 0; i < MAX_QUEUED; i++) queue.push('U1', 1, { t: 'text', text: String(i) })
+    await assert.rejects(queue.push('U1', AGENT_VIEWER, { t: 'text', text: 'late' }), (e) => e.code === 'CONFLICT' && /backed up/.test(e.message))
+    const waiting = queue.push('U1', AGENT_VIEWER, key(5, 'up'))
+    assert.equal(await waiting, undefined)
+    queue.clear('U1')
+    // The ones the stream queued (ignored) are rejected too, safely.
+    await s.drain()
+  })
+  await noUnhandled(t, async () => {
+    const s = fakeSend(); const queue = createInputQueue({ send: s.send, log: fakeLog() })
+    queue.push('U1', 1, { t: 'text', text: 'in flight' })
+    const queued = queue.push('U1', AGENT_VIEWER, { t: 'text', text: 'waits' })
+    queue.clear('U1')
+    await assert.rejects(queued, (e) => e.code === 'TOOL_ERROR' && /stopped taking input/.test(e.message))
+    await s.drain()
+  })
+})
+
+test("viewerGone's dropped moves settle", async () => {
+  const s = fakeSend(); const queue = createInputQueue({ send: s.send, log: fakeLog() })
+  queue.push('U1', 1, { t: 'text', text: 'busy' })
+  queue.push('U1', AGENT_VIEWER, down(0.1, 0.1))
+  const m = queue.push('U1', AGENT_VIEWER, move(0.2, 0.2))
+  queue.push('U1', 1, key(4))
+  queue.viewerGone('U1', AGENT_VIEWER)
+  await s.drain()
+  assert.equal(await m, undefined)
+})
+
+test('a move or up when nobody holds the finger says the touch ended', async (t) => {
+  await noUnhandled(t, async () => {
+    const s = fakeSend(); const queue = createInputQueue({ send: s.send, log: fakeLog() })
+    for (const e of [move(0.1, 0.1), up(0.1, 0.1)]) {
+      await assert.rejects(queue.push('U1', AGENT_VIEWER, e), (err) => err.code === 'CONFLICT' && err.message === 'The touch ended (the stream stopped?)')
+    }
+    queue.push('U1', 1, move(0.1, 0.1)) // the stream's ignored push stays safe
+    assert.equal(s.calls.length, 0)
+  })
+})
+
+test("clear with lift (the stream ended, the device still booted) leaves agents' input and an agent's finger alone", async (t) => {
+  await noUnhandled(t, async () => {
+    const s = fakeSend(); const queue = createInputQueue({ send: s.send, log: fakeLog() })
+    queue.push('U1', 1, key(4))
+    queue.push('U1', -1, down(0.1, 0.1))
+    const viewerText = queue.push('U1', 1, { t: 'text', text: 'viewer' })
+    const agentText = queue.push('U1', AGENT_VIEWER, { t: 'text', text: 'agent' })
+    queue.clear('U1', { lift: true })
+    await assert.rejects(viewerText, (e) => e.code === 'TOOL_ERROR')
+    assert.equal(queue.fingerHeldBy('U1'), -1)
+    const up = queue.push('U1', -1, up_(0.1, 0.1))
+    await s.drain()
+    await agentText
+    await up
+    assert.deepEqual(s.events(), [key(4), down(0.1, 0.1), { t: 'text', text: 'agent' }, key(4, 'up'), up_(0.1, 0.1)])
+  })
+})
+
+test("clear with lift lifts a person's finger but keeps an agent's queued text; without lift everything goes", async (t) => {
+  await noUnhandled(t, async () => {
+    const s = fakeSend(); const queue = createInputQueue({ send: s.send, log: fakeLog() })
+    queue.push('U1', 1, down(0.3, 0.3))
+    const agentText = queue.push('U1', AGENT_VIEWER, { t: 'text', text: 'agent' })
+    queue.clear('U1', { lift: true })
+    assert.equal(queue.fingerHeldBy('U1'), undefined)
+    await s.drain()
+    await agentText
+    assert.deepEqual(s.events(), [down(0.3, 0.3), { t: 'text', text: 'agent' }, up_(0.3, 0.3)])
+    queue.push('U1', -2, down(0.5, 0.5))
+    const waiting = queue.push('U1', -2, move(0.6, 0.6))
+    queue.clear('U1')
+    await assert.rejects(waiting, (e) => e.code === 'TOOL_ERROR')
+    assert.equal(queue.fingerHeldBy('U1'), undefined)
+    await s.drain()
+  })
+})
+
+test("a touch refused because another agent's gesture holds the finger says so", async (t) => {
+  await noUnhandled(t, async () => {
+    const s = fakeSend(); const queue = createInputQueue({ send: s.send, log: fakeLog() })
+    queue.push('U1', -1, down(0.1, 0.1))
+    await assert.rejects(queue.push('U1', -2, down(0.2, 0.2)), (e) => e.code === 'CONFLICT' && e.message === ANOTHER_AGENT)
+    await assert.rejects(queue.push('U1', 1, down(0.2, 0.2)), (e) => e.code === 'CONFLICT' && e.message === ANOTHER_AGENT)
+    await s.drain()
+  })
+})
+
+test('a tap: refused while anyone holds the finger (the person, another agent, its own viewer), never holds it, never coalesced', async (t) => {
+  await noUnhandled(t, async () => {
+    const s = fakeSend(); const queue = createInputQueue({ send: s.send, log: fakeLog() })
+    const tap = (x, y) => ({ t: 'tap', x, y })
+    queue.push('U1', 1, down(0.1, 0.1))
+    await assert.rejects(queue.push('U1', -1, tap(0.5, 0.5)), (e) => e.code === 'CONFLICT' && e.message === TOUCHING)
+    await assert.rejects(queue.push('U1', 1, tap(0.5, 0.5)), (e) => e.code === 'CONFLICT' && e.message === TOUCHING)
+    queue.push('U1', 1, up(0.1, 0.1))
+    queue.push('U1', -2, down(0.2, 0.2))
+    await assert.rejects(queue.push('U1', -3, tap(0.5, 0.5)), (e) => e.code === 'CONFLICT' && e.message === ANOTHER_AGENT)
+    queue.push('U1', -2, up(0.2, 0.2))
+    // Free: two taps in a row both go, and neither holds the finger.
+    const a = queue.push('U1', -4, tap(0.3, 0.3))
+    const b = queue.push('U1', -4, tap(0.4, 0.4))
+    assert.equal(queue.fingerHeldBy('U1'), undefined)
+    await s.drain()
+    await Promise.all([a, b])
+    assert.deepEqual(s.events(), [down(0.1, 0.1), up(0.1, 0.1), down(0.2, 0.2), up(0.2, 0.2), tap(0.3, 0.3), tap(0.4, 0.4)])
+  })
+})
+
+test('a tap past the cap is refused, not dropped silently', async (t) => {
+  await noUnhandled(t, async () => {
+    const s = fakeSend(); const queue = createInputQueue({ send: s.send, log: fakeLog() })
+    queue.push('U1', 1, { t: 'text', text: 'first' })
+    for (let i = 0; i < MAX_QUEUED; i++) queue.push('U1', 1, { t: 'text', text: String(i) })
+    await assert.rejects(queue.push('U1', -1, { t: 'tap', x: 0.5, y: 0.5 }), (e) => e.code === 'CONFLICT' && /backed up/.test(e.message))
+    queue.clear('U1')
+    await s.drain()
+  })
 })

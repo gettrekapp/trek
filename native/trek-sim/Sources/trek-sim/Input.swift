@@ -11,6 +11,8 @@ enum InputEvent: Sendable {
   enum Phase: String, Sendable { case down, move, up }
   enum Button: String, Sendable { case home, lock, side, siri, volumeUp, volumeDown, shake }
   case touch(Phase, x: Double, y: Double)
+  /// A whole tap: down, a short hold, up, in one HID send (S4, agents), so slow ops can't stretch it to a long press.
+  case tap(x: Double, y: Double)
   case key(down: Bool, usage: UInt32)
   case text(String)
   case button(Button)
@@ -38,6 +40,8 @@ func parseInputEvent(_ raw: Any?) throws -> InputEvent {
       throw bad("phase must be down, move or up")
     }
     return .touch(p, x: try unit("x"), y: try unit("y"))
+  case "tap":
+    return .tap(x: try unit("x"), y: try unit("y"))
   case "key":
     let dir = o["dir"] as? String
     guard dir == "down" || dir == "up" else { throw bad("dir must be down or up") }
@@ -71,6 +75,13 @@ typealias GeometryListener = @Sendable (_ udid: String, _ geometry: SimulatorDis
 /// take ~40 s, as can typing 4096 characters; the server's timeout for `input` is a little longer.
 let inputDeadline: TimeInterval = 50
 
+/// How long a `tap` holds the finger down: well under iOS's long press (~500 ms).
+let tapHold: TimeInterval = 0.05
+
+/// A device that gets input with no stream open is kept ready for input (as a stream does) until this long after its
+/// last input, so back-to-back agent ops don't each pay for a HID connect and an XPC read of the screen size.
+let idleHoldSeconds: Double = 60
+
 private struct InputTimedOut: Error {}
 
 /// Per device: a warm HID connection, a follower of the display configuration (the rotation-aware point size), the
@@ -87,6 +98,11 @@ actor InputHub {
     var lastTouch: CGPoint?
     /// The last op queued for this device; the next one waits for it.
     var tail: Task<Void, Never>?
+    /// Whether input holds one of the device's prepares (counted in `streams`), until `idleHoldSeconds` after the
+    /// last input; `idleGeneration` tells the latest timer apart from ones it replaced.
+    var idleHold = false
+    var idleTimer: Task<Void, Never>?
+    var idleGeneration = 0
   }
   private var devices: [String: Device] = [:]
   private let logger: any ControlCoreLogger
@@ -146,13 +162,46 @@ actor InputHub {
     d.lastTouch = nil
     d.prepared = false
     d.tail = nil
+    if d.idleHold {
+      d.idleHold = false
+      d.idleTimer?.cancel()
+      d.idleTimer = nil
+      d.streams = max(0, d.streams - 1)
+    }
     devices[udid] = d
   }
 
   /// The device was deleted: stop its follower and drop everything kept for it.
   func forget(udid: String) {
     devices[udid]?.follower?.cancel()
+    devices[udid]?.idleTimer?.cancel()
     devices[udid] = nil
+  }
+
+  /// Keeps a booted device prepared for input until `idleHoldSeconds` after this input (one prepare, however many
+  /// inputs; streams starting and stopping meanwhile hold and release their own).
+  private func holdWarm(_ sim: Simulator) {
+    let udid = sim.udid
+    guard sim.state == .booted else { return }
+    if devices[udid]?.idleHold != true {
+      _ = prepare(sim: sim)
+      devices[udid]?.idleHold = true
+    }
+    devices[udid]?.idleTimer?.cancel()
+    let generation = (devices[udid]?.idleGeneration ?? 0) + 1
+    devices[udid]?.idleGeneration = generation
+    devices[udid]?.idleTimer = Task { [weak self] in
+      try? await Task.sleep(for: .seconds(idleHoldSeconds))
+      guard !Task.isCancelled else { return }
+      await self?.endIdleHold(udid: udid, generation: generation)
+    }
+  }
+
+  private func endIdleHold(udid: String, generation: Int) {
+    guard let d = devices[udid], d.idleHold, d.idleGeneration == generation else { return }
+    devices[udid]?.idleHold = false
+    devices[udid]?.idleTimer = nil
+    release(udid: udid)
   }
 
   private func follow(_ sim: Simulator) -> Task<Void, Never> {
@@ -197,6 +246,7 @@ actor InputHub {
   /// keyboard layout couldn't type (0 otherwise).
   func handle(sim: Simulator, event: InputEvent) async throws -> Int {
     let skipped = SkipCount()
+    holdWarm(sim)
     let op = enqueue(udid: sim.udid) { try await self.perform(sim: sim, event: event, skipped: skipped) }
     do {
       try await op.value
@@ -251,6 +301,15 @@ actor InputHub {
       guard sim.state == .booted else { return }
       devices[udid, default: Device()].fingerDown = true
       devices[udid]?.lastTouch = point
+    case let .tap(x, y):
+      // Never over a finger that's down (the person's drag): the server's queue keeps one finger per device.
+      if devices[udid]?.fingerDown == true { throw TrekSimError.badState("\(udid) has a finger down") }
+      let size = try await pointSize(sim)
+      let px = x * size.width, py = y * size.height
+      // Never resent: a resent tap is two taps.
+      try await send(sim, .composite([
+        .touch(direction: .down, x: px, y: py), .delay(tapHold), .touch(direction: .up, x: px, y: py),
+      ]), retry: false)
     case let .key(down, usage):
       try await send(sim, .keyboard(direction: down ? .down : .up, keyCode: usage), retry: true)
     case let .text(text):
@@ -312,7 +371,7 @@ actor InputHub {
   /// else the screen's pixels over its scale (portrait). A follower runs only while a stream holds the device (so
   /// none outlives the last stream); a one-off read is never stored, so it can't stop the follower's first value
   /// from reaching the streams.
-  private func pointSize(_ sim: Simulator) async throws -> CGSize {
+  func pointSize(_ sim: Simulator) async throws -> CGSize {
     let udid = sim.udid
     if let d = devices[udid], d.streams > 0, d.follower == nil { devices[udid]?.follower = follow(sim) }
     if let g = devices[udid]?.geometry { return g.pointSize }

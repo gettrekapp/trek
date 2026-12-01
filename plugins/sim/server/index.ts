@@ -1,7 +1,9 @@
-// The iOS Simulator plugin's server side (iOS Simulator S1a): trek-sim, the sim.* methods, /sim/stream.
+// The iOS Simulator plugin's server side (iOS Simulator S1a): trek-sim, the sim.* methods, /sim/stream; S4: the MCP
+// tools agents drive the worktree's simulator with.
 import { dirname } from 'node:path'
 import { defineServerPlugin, type PluginInstance, type ServerPluginHost } from '../../../src/shared/plugins/server.ts'
 import { SIM_MANIFEST } from '../manifest.ts'
+import { createAgentInput } from './agentInput.ts'
 import { createDevices } from './devices.ts'
 import { simHandlers } from './handlers.ts'
 import { createHelper, unavailableHelper } from './helper.ts'
@@ -10,6 +12,7 @@ import { simLifecycle } from './lifecycle.ts'
 import { sweepOrphans } from './sweep.ts'
 import { createStreams } from './streams.ts'
 import { resolveHelperCommand } from './helperPath.ts'
+import { SIM_MCP_INSTRUCTIONS, simTools } from './tools.ts'
 
 /**
  * Tests run the fake helper (`node fakeTrekSim.mjs`) and script it through `spawnEnv`; `machine` stands in for
@@ -55,6 +58,8 @@ export function setupSim(host: ServerPluginHost, options: SimOptions = {}): Plug
   const devices = createDevices(host, helper, owned)
   const streams = createStreams(host, helper, devices)
   devices.setViewers(options.viewers ?? streams.viewers)
+  // An agent's taps and swipes go through the viewers' queue: one finger per device
+  const agent = createAgentInput({ queue: streams.input, helper, emit: (projectId, event, payload) => void host.emit(projectId, event, payload) })
   const log = (m: string): void => host.log.warn(m)
   const emitOwned = (projectId: string, worktreeId: string): void => void host.emit(projectId, 'owned', { projectId, worktreeId })
   const lifecycle = simLifecycle({ host, owned, devices, log, emit: emitOwned })
@@ -70,6 +75,8 @@ export function setupSim(host: ServerPluginHost, options: SimOptions = {}): Plug
   return {
     handlers: simHandlers(helper, devices),
     streams: { stream: streams.accept },
+    // Not on a machine where trek-sim can't run: tools that could only fail aren't offered
+    ...(problem ? {} : { mcpTools: simTools({ host, helper, devices, agent }), mcpInstructions: SIM_MCP_INSTRUCTIONS }),
     worktreeLifecycle: lifecycle,
     // TREK_SIM_UDID (S3): the worktree's device at session start, from the registry and settings only (no helper
     // call, no check that it still exists; sim_device in S4 is the live answer).

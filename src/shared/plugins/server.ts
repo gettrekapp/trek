@@ -237,8 +237,11 @@ export interface ServerPluginHost {
   isEnabled(projectId: string): boolean
   /** Tells every connection the plugin's server-wide state changed (a key, its config): `plugins.changed { id }` */
   changed(): void
-  /** The session `terminalId` names in the project; BAD_REQUEST without one, NOT_FOUND when there is none */
-  session(projectId: string, terminalId: unknown): { sessionId: string; global: boolean }
+  /**
+   * The session `terminalId` names in the project, with its worktree's id (null for a Global session;
+   * iOS Simulator S4); BAD_REQUEST without one, NOT_FOUND when there is none
+   */
+  session(projectId: string, terminalId: unknown): { sessionId: string; global: boolean; worktreeId: string | null }
   /** The project's name (campsite part 3b); NOT_FOUND for a project that is not there */
   projectName(projectId: string): string
   /** The project's worktrees, every repository's, in order (plugins E1); NOT_FOUND for a project that is not there */
@@ -300,9 +303,22 @@ export interface PluginToolDefinition {
   inputSchema: Record<string, unknown>
 }
 
+export type McpContentItem = { type: 'text'; text: string } | { type: 'image'; data: string; mimeType: 'image/png' | 'image/jpeg' }
+const MCP_CONTENT = Symbol.for('trek.mcpContent')
+export interface McpContent {
+  readonly [MCP_CONTENT]: true
+  readonly content: readonly McpContentItem[]
+}
+/**
+ * A tool result sent as MCP content items (an image, say) instead of JSON text (iOS Simulator S4):
+ * 1 to 8 items, each text or a base64 PNG/JPEG image; anything else is the error result "bad tool content".
+ */
+export const mcpContent = (content: McpContentItem[]): McpContent => ({ [MCP_CONTENT]: true, content })
+export const isMcpContent = (v: unknown): v is McpContent => typeof v === 'object' && v !== null && (v as Record<symbol, unknown>)[MCP_CONTENT] === true
+
 export interface PluginMcpTool {
   definition: PluginToolDefinition
-  /** Runs in a project where the plugin is on; a throw is the tool's error result */
+  /** Runs in a project where the plugin is on; a throw is the tool's error result; `mcpContent(...)` sends content items, anything else goes as JSON text */
   call(args: Record<string, unknown>, ctx: { projectId: string; signal?: AbortSignal }): unknown
 }
 

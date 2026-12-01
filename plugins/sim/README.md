@@ -8,7 +8,8 @@ and the (arm64) app. On an Intel Mac the plugin never starts `trek-sim`: `sim.st
 "The iOS Simulator needs an Apple silicon Mac (Xcode 27 runs only on Apple silicon)", and the other `sim.*` methods
 are `TOOL_ERROR` `unavailable` with that text. S1a is the server half, S1b-1 the client column
 (below), S2 input (touch, keyboard, buttons, rotation; see Input), S3 a worktree's own simulator, the boot limit
-and `TREK_SIM_UDID` (see Own simulators and Session env). Screenshots and MCP tools are not built yet.
+and `TREK_SIM_UDID` (see Own simulators and Session env), S4 the MCP tools agents see and drive the worktree's
+simulator with (see Agent tools).
 
 ## Wire
 
@@ -55,6 +56,10 @@ project where the plugin is on.
 
 Event `sim.owned {projectId, worktreeId}`: that worktree's own simulator was made, deleted, forgotten or dropped
 (gone outside Trek). Sent to the project's windows, where the plugin is on; a client asks `sim.worktreeDevice` again.
+
+Event `sim.agentTouch {udid, x, y, kind, toX?, toY?}` (S4): an agent tapped (`kind: 'tap'`, once the tap went through)
+or started a swipe (`kind: 'swipe'`, from `x, y` to `toX, toY`) on that device. Coordinates are fractions 0–1 of the
+picture. Sent to the project's windows, where the plugin is on; the column draws it (see Agent tools).
 
 ## Stream
 
@@ -157,7 +162,7 @@ The web client opens the socket from the page to its own origin, which the sessi
 relay backpressure, so the decoder drops deltas itself when more than 8 chunks wait to decode. After any drop the
 picture can freeze until the next keyframe (trek-sim sends one every 2 s).
 
-Known limits: one side column at a time; no screenshots or MCP tools yet.
+Known limits: one side column at a time.
 
 ## Input
 
@@ -169,6 +174,7 @@ the current video frame, top-left origin. Validation is `shared/input.ts` (`pars
 | Message | Fields | Rules |
 |---|---|---|
 | `touch` | `{t:'touch', phase, x, y}` | `phase` `down`, `move` or `up`; `x`, `y` finite, 0 to 1 |
+| `tap` | `{t:'tap', x, y}` | a whole tap (S4, what agents send): trek-sim sends down, a ~50 ms hold and up in one HID send; `x`, `y` as `touch` |
 | `key` | `{t:'key', dir, usage}` | `dir` `down` or `up`; `usage` an integer HID keyboard-page usage, 0x04 to 0xE7 (modifiers are 0xE0 to 0xE7) |
 | `text` | `{t:'text', text}` | a non-empty string, at most 4096 UTF-16 units (`String.length`); typed as characters |
 | `button` | `{t:'button', name}` | `home`, `lock`, `side`, `siri`, `volumeUp`, `volumeDown`, `shake` (`lock` and `side` both press the side button) |
@@ -183,12 +189,14 @@ that opens the stream.
 - One request is in flight per device; the rest wait in order.
 - A `touch move` replaces a `move` from the same viewer queued right behind it; nothing else is coalesced.
 - A device has one finger: the first viewer to press holds it until it lifts, and other viewers' touches are ignored
-  meanwhile. Keys are tracked per viewer.
+  meanwhile. A `tap` is refused while anyone's finger is down (its own viewer's too) and never holds the finger; taps
+  are not coalesced. Keys are tracked per viewer.
 - An `up` (touch or key) is never refused, even past the cap: a refused one would leave a finger or key down. A key
   `up` gets that only for a key the same viewer holds; an up for a key it never pressed is dropped.
 - A viewer that leaves has its queued moves dropped, its finger lifted where it was and its held keys released.
-- When a stream ends, queued input, the finger and the held keys are dropped; if the device is still booted the finger
-  is lifted and the keys released first. A device that isn't booted has nothing to lift.
+- When a stream ends and the device is still booted, the stream viewers' queued input is dropped, a finger one of them
+  held is lifted and their keys released; agents' input and an agent's finger are left alone (S4). A device that isn't
+  booted any more has everything dropped and nothing to lift.
 - Cap: 256 waiting per device (not counting the one in flight). Past it a new move is dropped and any other message
   takes a queued move's place, or is refused when there is none. It logs once, and again only after the queue has
   drained below half. A failed send is logged at most once a minute per device and the queue goes on.
@@ -228,6 +236,88 @@ are disabled and anything sent is dropped.
 - Header buttons: Home; Rotate (portrait to landscape left and back; Shift-click goes the other way, to landscape
   right; the column remembers what it asked for, since a portrait-only screen turns the device but not the picture); and a ⋯ menu with Lock (the side
   button), Siri, Volume up, Volume down and Shake.
+
+## Agent tools
+
+S4: MCP tools (on the project's trek-dev MCP, listed only in projects where the plugin is on, and never on a machine
+where trek-sim can't run: an Intel Mac) that let an agent session
+look at and drive its worktree's simulator: the worktree's own simulator when it has one, else its repository's
+project device, as the column. The MCP token is per project, so every tool takes `terminalId` (required; the session's
+`$TREK_TERMINAL_ID`) and acts on that session's worktree. A Global session has no worktree: refused with "The Global
+session has no worktree; the simulator tools act on a worktree's simulator". An unknown terminal is "No session with id
+…". `terminalId` only picks the worktree: any session in the project can name any other session's (the same trust as
+`send_keys`, since the token is the project's). The tools' instructions (appended to the MCP's): "The sim_* tools see and drive this worktree's iOS simulator
+(pass your $TREK_TERMINAL_ID): sim_screenshot and sim_describe_ui to look (coordinates are points),
+sim_tap/sim_swipe/sim_type/sim_press to act, sim_install_app and sim_launch_app for your build; TREK_SIM_UDID is the
+device for xcodebuild/simctl."
+
+**Coordinates are device points**: the space `sim_describe_ui`'s frames are in, and a `sim_screenshot` at its default
+size (one pixel per point), so an agent taps what it sees at its pixel position. The server turns points into the input
+queue's 0–1 fractions with trek-sim's rotation-aware `screenInfo`; after a rotation the agent takes a new screenshot.
+
+| Tool | Args (besides `terminalId`) | Result | Bot tier |
+|---|---|---|---|
+| `sim_device` | none | `{udid, name, runtime, deviceType, state, own}`, or `{udid: null, problem}` when the worktree has no device | free |
+| `sim_boot` | none | `{udid, state: 'booted'}`, through the boot limit like the column's Boot (it may shut down another worktree's own simulator, the least recently used one nobody is watching) | always ask |
+| `sim_shutdown` | none | `{udid, state: 'shutdown'}` | always ask |
+| `sim_use_own_device` | `own` (boolean) | as `sim_device`, after `sim.setOwn` | always ask |
+| `sim_screenshot` | `maxWidth?` (64–4096) | two content items: a PNG image, then text `{width, height, pointWidth, pointHeight}` (the image's size and the screen's points) | free |
+| `sim_describe_ui` | none | compact JSON text `{width, height, elements: [{role, label, value?, frame: {x, y, width, height}}], truncated?}` in points, at most 1000 elements; empty values and blank labels left out, frames to 0.1 point | free |
+| `sim_tap` | `x` and `y` (points), or `label` | `{x, y}`: the point tapped | always ask |
+| `sim_swipe` | `from {x, y}`, `to {x, y}`; `durationMs?` (50–3000, default 300) | `{}` | always ask |
+| `sim_type` | `text` (1–4096 UTF-16 units) | `{}`, or `{skipped: n}` for characters the keyboard layout can't type | always ask |
+| `sim_press` | `button`: `home`, `lock`, `siri`, `volumeUp`, `volumeDown` or `shake` | `{}` | always ask |
+| `sim_open_url` | `url` (absolute: `https://…` or an app scheme; `file:` refused) | `{}` | always ask |
+| `sim_install_app` | `path` (a `.app` directory inside the worktree, absolute or relative to it) | `{bundleId}` | always ask |
+| `sim_launch_app` | `bundleId`; `relaunch?` (kill it first if it is running) | `{pid}` | always ask |
+| `sim_logs` | `lines?` (1–1000, default 100), `seconds?` (1–300, default 60), `process?` or `bundleId?` (not both) | two text items: `{truncated, timedOut?}` as JSON, then the lines as plain text | free |
+
+Results are JSON text except `sim_screenshot`'s, `sim_describe_ui`'s and `sim_logs`' content items (see PROTOCOL.md's
+MCP result shape). The tiers are the bot's policy
+(`src/host/bot/policy.ts`): the four that only look are free, the rest always need the user's approval whatever
+`POLICY.json` says.
+
+- **Not booted.** Every tool but `sim_device`, `sim_boot`, `sim_shutdown` and `sim_use_own_device` needs the device
+  booted, and says "The simulator isn't booted; call sim_boot" otherwise (nothing auto-boots). trek-sim's own
+  `BAD_STATE` answers the same when it says not booted (the device shut down meanwhile), "The simulator is still
+  booting; try again in a moment" during a boot, and trek-sim's message otherwise. An input that finds the device no
+  longer booted (trek-sim's `NOT_FOUND` "no booted device") answers "isn't booted" too.
+- **The shared finger.** Taps and swipes go through the column's per-device input queue (with no stream needed): one
+  finger per device, first come. Each agent gesture is a viewer of its own (ids below 1; stream viewers count from 1),
+  so a gesture lifts only its own finger. A tap is one `tap` event (down, a ~50 ms hold and up sent together, so it can't
+  turn into a long press); a swipe is down, moves and up. While the person holds the finger, or another agent's gesture
+  does (one agent gesture at a time per device), a tap or swipe is refused: "The person is touching the simulator; try again in a moment" /
+  "Another agent is touching the simulator; try again in a moment". Text and buttons never conflict over the finger,
+  but like any input they are refused when the device's input is backed up. Once a swipe's down went in, its up is
+  always sent, even when a move fails. A swipe moves every ~16 ms along the line. Closing the column (the stream ends
+  while the device stays booted) lifts the person's finger and drops the viewers' queued input but leaves agents'
+  input and an agent's finger alone; a device that leaves booted drops everything.
+- **Tap by label.** `sim_tap {label}` reads `describeUi` and takes the elements (with a non-empty frame) whose label is
+  exactly `label`. One: its frame's centre is tapped. None: "No element is labelled “…”", with up to 10 similar labels
+  (case-insensitive contains). Several: "N elements are labelled “…”; tap one by point: Button at (40, 600) 120×44; …".
+- **Install path.** The path and the worktree are both `realpath`ed, and the app must be strictly inside the worktree
+  (`isInside`) and a directory ending `.app`; else `PATH_DENIED` ("The app must be inside this worktree …", "… is not a
+  .app directory"). A symlink pointing out is refused by where it leads, and trek-sim is given the checked realpath.
+  This is defence in depth, not a boundary proof against races: a session that can write the worktree could still
+  swap a directory on the checked path between the check and the install, and what the bundle holds (symlinks inside
+  the `.app` included) is not checked; it can put anything in its own build anyway.
+- **Logs.** `process` (an exact process name) and `bundleId` (an installed app's, turned into its executable name by
+  trek-sim) must be 1–255 letters, digits, `.`, `_` or `-`: they go into `log show`'s predicate, never free text. Without a
+  filter a long window can take ~25 s; a filter is much faster. `truncated` when lines were left out; `timedOut` when
+  `log show` was stopped early (the newest lines are the ones missing). Every line costs the agent's context: the tool
+  says to ask for only as many as it needs.
+- **URLs.** `sim_open_url` takes any absolute URL but `file:` ("file:// URLs aren't opened; use https:// or an app
+  scheme"), and opens it as parsed (normalized), so what was checked is what opens.
+- **Use.** Every tool call counts as using the device for the boot limit's least recently used, and an agent's input
+  (tap, swipe, type, press) counts as watching it for the next minute (see Boot limit).
+- **The first look after a boot.** An accessibility read within ~2 s of a boot breaks the device's accessibility until
+  its next boot, so trek-sim waits for a device booted moments ago before reading it, and refuses a boot still in
+  flight ("The simulator is still booting; try again in a moment"). The first `sim_describe_ui` (or label tap) after
+  `sim_boot` can take ~20 s; the tool waits up to 30 s. Codex sessions get `mcp_servers.trek-dev.tool_timeout_sec=930`
+  so its own per-call limit doesn't cut a slow tool short.
+- **Markers.** Each tap, and each swipe once its down went in, emits `sim.agentTouch`; the column draws a ring (tap) or
+  a line with an end ring (swipe) over the live picture of that device, fading over ~600 ms, and the header says
+  "Agent" for 2 s. Nothing is drawn while the column isn't showing that device live.
 
 ## Settings
 
@@ -273,7 +363,8 @@ clone: CoreSimulator refuses to clone a booted device, and the project device us
 **Boot limit.** Server-wide (it is about the Mac's memory), a whole number from 1 to 10, default 3. Before Trek boots
 an own simulator (`sim.boot`), the other own simulators that are booted or booting (or being booted by Trek) count;
 at the limit, Trek shuts down (never deletes) as many as it takes: ones nobody is watching first (no `/sim/stream`
-viewer), then the least recently used. Used means made, booted by Trek, or a viewer opening its stream. Project
+viewer, and no agent input in the last minute), then the least recently used. Used means made, booted by Trek, a
+viewer opening its stream, or an agent tool call on it. Project
 devices are never counted or shut down. A failed shutdown is logged and the boot goes on. The checks run one at a
 time across the server. Devices booted outside Trek count when listed booted, but the limit is only applied at Trek's
 own boots.
@@ -323,6 +414,21 @@ new device); `delete {udid}` → `{}`, which ends the device's streams, shuts it
 is missing). The server waits up to 120 s for each. A create that fails or times out may still have made the device:
 it isn't recorded, so Trek never deletes it (logged with the name).
 
+S4 ops (the agent tools'), all `NOT_FOUND` for a missing device and `BAD_STATE` "not booted" when it isn't booted:
+
+| Op | Params | Result |
+|---|---|---|
+| `screenInfo` | `{udid}` | `{width, height}`: the screen in points, rotation-aware |
+| `screenshot` | `{udid, maxWidth?}` | `{png, width, height}`: base64 PNG at the point size, or `maxWidth` (64–4096) wide when narrower (aspect kept, never scaled up); works while a stream runs |
+| `describeUi` | `{udid}` | `{width, height, elements, truncated?}`: the frontmost app's accessibility tree, flattened depth-first, elements without a usable frame left out, at most 1000; waits for a just-booted device to settle, `BAD_STATE` "still booting" during a boot |
+| `openUrl` | `{udid, url}` | `{}`; `FAILED` for a URL that isn't absolute |
+| `install` | `{udid, path}` | `{bundleId}`; `FAILED` unless `path` names an existing `.app` directory |
+| `launch` | `{udid, bundleId, relaunch?}` | `{pid}`; `NOT_FOUND` when it isn't installed |
+| `logs` | `{udid, seconds?, lines?, process?, bundleId?}` | `{text, truncated, timedOut?}`: `log show --last <seconds>s --style compact` in the simulator (seconds 1–600, default 60; lines 1–1000, default 100) |
+
+The server's timeouts (`SLOW_OPS` in `helper.ts`): `screenshot` 15 s, `describeUi` 20 s (the tools pass 30 s),
+`openUrl` 20 s, `install` 120 s, `launch` 60 s, `logs` 30 s; `screenInfo` the default 5 s.
+
 `npm run sim:smoke` boots a throwaway simulator with the real helper, streams for 3 s and deletes it (macOS, Xcode 27;
 not part of `npm test`).
 
@@ -331,5 +437,6 @@ not part of `npm test`).
 `manifest.ts`; `client/` (`SimColumn.tsx`, `SimChip.tsx`, `DeviceSettings.tsx`, `controller.ts` the state machine, `view.ts` what each state shows, `inputController.ts` and `keymap.ts` and `pointer.ts` input, `decoder.ts` WebCodecs, `api.ts`); `shared/` (helper frame and stream chunk encoding, `input.ts` input messages); `server/` (`helper.ts` the process and its
 requests, `devices.ts` the device list, worktree lookup, Own on/off and the boot limit, `owned.ts` the
 `devices.json` records, `lifecycle.ts` the teardown, `sweep.ts` the start-up sweep, `handlers.ts` the `sim.*`
-methods, `streams.ts` the `/sim/stream` fan-out, `inputQueue.ts` the per-device input queue, `helperPath.ts`,
-`index.ts`).
+methods, `streams.ts` the `/sim/stream` fan-out, `inputQueue.ts` the per-device input queue (shared by the viewers
+and agents), `agentInput.ts` agents' taps, swipes, text and buttons in points, `tools.ts` the MCP tools,
+`helperPath.ts`, `index.ts`); `client/markers.ts` places `sim.agentTouch` over the picture.

@@ -3,6 +3,16 @@ import type { PluginHandler } from '../../../src/shared/plugins/server.ts'
 import type { Helper } from './helper.ts'
 import { viaHelper, type Devices } from './devices.ts'
 
+/** Boots `udid` through the boot limit (an own device may shut others down first); the column's Boot and sim_boot (S4) */
+export async function bootDevice(helper: Pick<Helper, 'request'>, devices: Pick<Devices, 'ensureRoom'>, udid: string): Promise<void> {
+  const settled = await devices.ensureRoom(udid)
+  try {
+    await viaHelper(() => helper.request('boot', { udid }))
+  } finally {
+    settled()
+  }
+}
+
 export function simHandlers(helper: Helper, devices: Devices): Record<string, PluginHandler> {
   return {
     status: async () => {
@@ -21,12 +31,7 @@ export function simHandlers(helper: Helper, devices: Devices): Record<string, Pl
     setBootLimit: async (p) => ({ limit: devices.setBootLimit(p.limit) }),
     boot: async (p) => {
       const { device: d } = await devices.forWorktree(p.projectId, p.worktreeId)
-      const settled = await devices.ensureRoom(d.udid)
-      try {
-        await viaHelper(() => helper.request('boot', { udid: d.udid }))
-      } finally {
-        settled()
-      }
+      await bootDevice(helper, devices, d.udid)
       return {}
     },
     shutdown: async (p) => {
