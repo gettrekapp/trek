@@ -94,3 +94,22 @@ test('ownName: Trek – repo – branch, at most 100 characters', () => {
   assert.equal(Array.from(cut).length, 100)
   assert.ok(!/[\uD800-\uDBFF]$/.test(cut))
 })
+
+test('worktreeId and goneSince are kept; markGone and clearGone save', () => {
+  const file = tmp()
+  let now = 1000
+  const o = createOwned({ file, now: () => now, log: () => {} })
+  o.add(rec({ worktreeId: 'w1' }))
+  assert.equal(createOwned({ file, log: () => {} }).byUdid('C1').worktreeId, 'w1')
+  now = 2000
+  o.markGone('C1')
+  assert.equal(createOwned({ file, log: () => {} }).byUdid('C1').goneSince, 2000)
+  now = 3000
+  o.markGone('C1')
+  assert.equal(o.byUdid('C1').goneSince, 2000, 'the first time stays')
+  o.clearGone('C1')
+  assert.equal(createOwned({ file, log: () => {} }).byUdid('C1').goneSince, undefined)
+  // An old record without them still loads
+  writeFileSync(file, JSON.stringify({ version: 1, own: [{ ...rec(), createdAt: 1, lastUsed: 1 }, { ...rec({ udid: 'C2' }), createdAt: 1, lastUsed: 1, worktreeId: 5 }] }))
+  assert.deepEqual(createOwned({ file, log: () => {} }).all().map((r) => r.udid), ['C1'])
+})

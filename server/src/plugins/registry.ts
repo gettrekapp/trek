@@ -31,7 +31,7 @@ import { createSecretFile } from '../secrets.ts'
 import { findSession } from '../sessions/locate.ts'
 import { commandFromEnv, runCommand, spawnCommand, SPAWN_KILL_GRACE_MS } from './run.ts'
 import { realOrResolved } from '../repos.ts'
-import { pluginRepo, pluginWorktree } from './worktrees.ts'
+import { pluginRepo, pluginWorktree, pluginWorktreeIn } from './worktrees.ts'
 import { anyBusy, busyReason } from '../teardown/teardown.ts'
 import type { TopicHub } from '../topicHub'
 
@@ -413,11 +413,9 @@ export function createPluginRegistry(options: PluginRegistryOptions): PluginRegi
       projectName: (projectId) => options.projects.require(projectId).name,
       worktrees: (projectId) => options.projects.require(projectId).repositories.flatMap((r) => r.worktrees.map((w) => pluginWorktree(r, w))),
       worktree: (projectId, worktreeId) => {
-        for (const repo of options.projects.require(projectId).repositories) {
-          const found = repo.worktrees.find((w) => w.id === worktreeId)
-          if (found) return pluginWorktree(repo, found)
-        }
-        throw codedError('NOT_FOUND', `No worktree with id "${worktreeId}" in this project`)
+        const found = pluginWorktreeIn(options.projects.require(projectId), worktreeId)
+        if (!found) throw codedError('NOT_FOUND', `No worktree with id "${worktreeId}" in this project`)
+        return found
       },
       repos: (projectId) => options.projects.require(projectId).repositories.map(pluginRepo),
       repoSettings: (projectId, repoId) => ownValues(repoIn(options.projects.require(projectId), repoId).pluginSettings, manifest.id),
@@ -560,11 +558,7 @@ export function createPluginRegistry(options: PluginRegistryOptions): PluginRegi
     } catch {
       return undefined
     }
-    for (const repo of project.repositories) {
-      const found = repo.worktrees.find((w) => w.id === worktreeId)
-      if (found) return pluginWorktree(repo, found)
-    }
-    return undefined
+    return pluginWorktreeIn(project, worktreeId)
   }
 
   const settingRules: PluginSettingRules = {

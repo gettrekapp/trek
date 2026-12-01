@@ -12,4 +12,13 @@ export const pluginWorktree = (repo: Repository, worktree: Worktree): PluginWork
   present: worktree.missing !== true
 })
 
+/** The project's worktree `worktreeId` as a plugin sees it; undefined when it has none (host.worktree, sessionEnv) */
+export function pluginWorktreeIn(project: { repositories: readonly Repository[] }, worktreeId: string): PluginWorktree | undefined {
+  for (const repo of project.repositories) {
+    const found = repo.worktrees.find((w) => w.id === worktreeId)
+    if (found) return pluginWorktree(repo, found)
+  }
+  return undefined
+}
+
 export const pluginRepo = (repo: Repository): PluginRepo => ({ id: repo.id, path: repo.path, name: repo.name })

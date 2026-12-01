@@ -27,6 +27,9 @@ export function simLifecycle(deps: LifecycleDeps): WorktreeLifecycle & { removed
     // Cheap: the registry only, no helper call.
     plan: async (ctx, wt, op) => {
       const rec = op === 'promote' ? undefined : recordOf(ctx, wt)
+      // Each remove dialog (and runTeardown, before a teardown) plans again: an old failed delete's mark goes, so it
+      // can't keep a later unticked remove from forgetting the device.
+      if (rec) retry.delete(rec.udid)
       return rec ? [{ id: 'destroy', label: destroyLabel(rec.name), checked: true }] : []
     },
     teardown: async (ctx, wt, op, ids) => {

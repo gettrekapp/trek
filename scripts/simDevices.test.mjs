@@ -10,7 +10,7 @@ import { createOwned } from '../plugins/sim/server/owned.ts'
 
 const U1 = { udid: 'U1', name: 'iPhone', state: 'shutdown', runtime: 'iOS 27.2', deviceType: 'iPhone 17 Pro' }
 
-function rig({ projectDevice = 'U1' } = {}) {
+function rig({ projectDevice = 'U1', busy = [], settings = {} } = {}) {
   const owned = createOwned({ file: join(mkdtempSync(join(tmpdir(), 'trek-sim-devices-')), 'devices.json'), log: () => {} })
   const listed = [{ ...U1 }]
   const requests = []
@@ -47,8 +47,12 @@ function rig({ projectDevice = 'U1' } = {}) {
   const host = {
     checkedWorktree: async () => wt,
     isEnabled: () => true,
-    repoSettings: () => ({ projectDevice }),
-    repos: () => [{ id: 'r', path: '/x/a', name: 'a' }],
+    repoSettings: (projectId) => (projectId in settings ? settings[projectId] : { projectDevice }),
+    repos: (projectId) => {
+      if (projectId === 'gone') throw Object.assign(new Error('no project'), { code: 'NOT_FOUND' })
+      return [{ id: 'r', path: '/x/a', name: 'a' }]
+    },
+    busyWorktrees: () => busy,
     worktrees: () => [wt],
     emit: () => 1,
     emitAll: () => 0,
@@ -106,4 +110,29 @@ test('withKey runs one call at a time per key, and a failure does not wedge it',
   await assert.rejects(second, /x/)
   await third
   assert.deepEqual(order, ['other', 1, 2, 3])
+})
+
+test('setOwn on is CONFLICT busy while the worktree is held for a remove, move or promote', async () => {
+  const r = rig({ busy: [{ projectId: 'p', worktree: { id: 'w1' }, reason: 'this worktree is busy: removing it' }] })
+  await assert.rejects(r.devices.setOwn('p', 'w1', true), (err) => err.code === 'CONFLICT' && err.details?.reason === 'busy' && /removing it/.test(err.message))
+  assert.ok(!r.requests.some((q) => q.op === 'create'))
+})
+
+test('a record carries its worktree id; setOwn off forgets the deleted device\'s state', async () => {
+  const r = rig()
+  const on = await r.devices.setOwn('p', 'w1', true)
+  assert.equal(r.owned.byUdid(on.udid).worktreeId, 'w1')
+  await r.devices.list()
+  assert.equal(r.devices.state(on.udid), 'shutdown')
+  await r.devices.setOwn('p', 'w1', false)
+  assert.equal(r.devices.state(on.udid), undefined)
+})
+
+test('isProjectDevice looks at every project a record belongs to', async () => {
+  const r = rig({ settings: { q: { projectDevice: 'Q1' } } })
+  r.owned.add({ udid: 'X', projectId: 'q', repoId: 'r', branch: 'b', name: 'n' })
+  r.owned.add({ udid: 'Y', projectId: 'gone', repoId: 'r', branch: 'b', name: 'n' })
+  assert.equal(r.devices.isProjectDevice('p', 'Q1'), true, "q's project device, asked about from p")
+  assert.equal(r.devices.isProjectDevice('p', 'U1'), true)
+  assert.equal(r.devices.isProjectDevice('gone', 'Z'), false)
 })

@@ -3,7 +3,19 @@
 import { readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { writeFileAtomic } from '../../../src/shared/plugins/server.ts'
 
-export interface OwnRecord { udid: string; projectId: string; repoId: string; branch: string; name: string; createdAt: number; lastUsed: number }
+export interface OwnRecord {
+  udid: string
+  projectId: string
+  repoId: string
+  branch: string
+  name: string
+  createdAt: number
+  lastUsed: number
+  /** The worktree it was made for (left out in records from before it was kept): the sweep keeps it while that row is there */
+  worktreeId?: string
+  /** When a start-up sweep first found its project missing; cleared once the project is found */
+  goneSince?: number
+}
 export const DEFAULT_BOOT_LIMIT = 3
 const MAX_NAME = 100
 /** By code points, so a character outside the BMP is never cut in half */
@@ -13,7 +25,9 @@ const TOUCH_SAVE_MS = 60_000
 const isRecord = (r: unknown): r is OwnRecord => {
   const o = r as Record<string, unknown> | null
   return !!o && ['udid', 'projectId', 'repoId', 'branch', 'name'].every((k) => typeof o[k] === 'string' && o[k] !== '') &&
-    Number.isFinite(o.createdAt) && Number.isFinite(o.lastUsed)
+    Number.isFinite(o.createdAt) && Number.isFinite(o.lastUsed) &&
+    (o.worktreeId === undefined || (typeof o.worktreeId === 'string' && o.worktreeId !== '')) &&
+    (o.goneSince === undefined || Number.isFinite(o.goneSince))
 }
 const validLimit = (n: unknown): n is number => Number.isInteger(n) && (n as number) >= 1 && (n as number) <= 10
 
@@ -53,7 +67,7 @@ export function createOwned(options: { file: string; now?: () => number; log: (m
     find: (projectId: string, repoId: string, branch: string): OwnRecord | undefined =>
       own.find((r) => r.projectId === projectId && r.repoId === repoId && r.branch === branch),
     byUdid: (udid: string): OwnRecord | undefined => own.find((r) => r.udid === udid),
-    add(r: Omit<OwnRecord, 'createdAt' | 'lastUsed'>): OwnRecord {
+    add(r: Omit<OwnRecord, 'createdAt' | 'lastUsed' | 'goneSince'>): OwnRecord {
       const t = now()
       const full = { ...r, createdAt: t, lastUsed: t }
       own = [...own.filter((x) => x.udid !== r.udid), full]
@@ -71,6 +85,19 @@ export function createOwned(options: { file: string; now?: () => number; log: (m
       if (!r) return
       r.lastUsed = now()
       if (r.lastUsed - (savedUse.get(udid) ?? 0) >= TOUCH_SAVE_MS) save()
+    },
+    /** The record's project was not found (the first time only is kept) */
+    markGone(udid: string, at: number = now()): void {
+      const r = own.find((x) => x.udid === udid)
+      if (!r || r.goneSince !== undefined) return
+      r.goneSince = at
+      save()
+    },
+    clearGone(udid: string): void {
+      const r = own.find((x) => x.udid === udid)
+      if (!r || r.goneSince === undefined) return
+      delete r.goneSince
+      save()
     },
     bootLimit: (): number => limit,
     setBootLimit(n: unknown): number {

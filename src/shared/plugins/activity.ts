@@ -19,7 +19,8 @@
 //   session.closed.
 // - pr.linked: a branch's pull request link set or changed. Unlinking is not reported.
 // - worktree.created / worktree.removed: worktrees made or removed through Trek, not ones git's own
-//   commands add or remove outside it (those only show up as the poller lists them).
+//   commands add or remove outside it (those only show up as the poller lists them). A move's source
+//   (move.finish, once the worktree is on the other server) is a worktree.removed too.
 
 import type { AgentTool } from './agents.ts'
 

@@ -64,16 +64,24 @@ export function createDevices(host: ServerPluginHost, helper: Helper, owned: Own
     madeAt.delete(udid)
   }
   /** Some repository's project device in the project: never deleted, whatever a record says */
+  /**
+   * Some repository's project device, in `projectId` or any project a record belongs to (the server has no list of
+   * projects for a plugin): never deleted or shut down by the limit, whatever a record says.
+   */
   const isProjectDevice = (projectId: string, udid: string): boolean => {
-    let repos
-    try {
-      repos = host.repos(projectId)
-    } catch (err) {
-      // The project is gone: nothing there is its project device.
-      if ((err as { code?: string }).code === 'NOT_FOUND') return false
-      throw err
+    const projects = new Set([projectId, ...owned.all().map((r) => r.projectId)])
+    for (const p of projects) {
+      let repos
+      try {
+        repos = host.repos(p)
+      } catch (err) {
+        // A project that is gone has no project devices.
+        if ((err as { code?: string }).code === 'NOT_FOUND') continue
+        throw err
+      }
+      if (repos.some((r) => projectDeviceUdid(p, r.id) === udid)) return true
     }
-    return repos.some((r) => projectDeviceUdid(projectId, r.id) === udid)
+    return false
   }
   const ownRecord = (projectId: string, wt: PluginWorktree) => (wt.branch ? owned.find(projectId, wt.repoId, wt.branch) : undefined)
 
@@ -142,6 +150,7 @@ export function createDevices(host: ServerPluginHost, helper: Helper, owned: Own
     await viaHelper(() => helper.request('delete', { udid: record.udid }).catch((err: { code?: string }) => {
       if (err?.code !== 'NOT_FOUND') throw err
     }))
+    states.delete(record.udid)
     forget(record.udid)
   }
 
@@ -174,6 +183,9 @@ export function createDevices(host: ServerPluginHost, helper: Helper, owned: Own
       }
       await withKey(pid, wt.repoId, branch, async () => {
         if (on) {
+          // Not while core holds the worktree for a remove, move or promote: its teardown plan is being made or run.
+          const held = host.busyWorktrees().find((b) => b.projectId === pid && b.worktree.id === wt.id)
+          if (held) throw pluginError('CONFLICT', held.reason, { reason: 'busy' })
           const listed = await list()
           if (ownOf(pid, wt, listed)) return
           const pdUdid = projectDeviceUdid(pid, wt.repoId)
@@ -197,7 +209,7 @@ export function createDevices(host: ServerPluginHost, helper: Helper, owned: Own
             throw pluginError('TOOL_ERROR', 'trek-sim sent a bad device', { reason: 'failed' })
           }
           madeAt.set(udid, ++generation)
-          owned.add({ udid, projectId: pid, repoId: wt.repoId, branch, name })
+          owned.add({ udid, projectId: pid, repoId: wt.repoId, branch, name, worktreeId: wt.id })
           host.emit(pid, 'owned', { projectId: pid, worktreeId: wt.id })
           return
         }

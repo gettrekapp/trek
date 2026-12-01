@@ -110,7 +110,7 @@ test('worktree.removed keeps the record while another present worktree has the b
   assert.equal(r.owned.all().length, 1)
 })
 
-test('sweep: deletes records whose project is gone or with no worktree row on the branch; a missing row keeps its device', async () => {
+test('sweep: deletes records with no worktree row on the branch; a missing row keeps its device', async () => {
   const r = rig({
     worktrees: (projectId) => {
       if (projectId !== 'p') throw Object.assign(new Error('no project'), { code: 'NOT_FOUND' })
@@ -120,10 +120,8 @@ test('sweep: deletes records whose project is gone or with no worktree row on th
   add(r.owned, 'K')
   add(r.owned, 'G', { branch: 'gone' })
   add(r.owned, 'M', { branch: 'missing' })
-  add(r.owned, 'P', { projectId: 'nope' })
-  await sweepOrphans({ ...r.deps, listed: async () => [{ udid: 'K' }, { udid: 'G' }, { udid: 'M' }, { udid: 'P' }] })
-  // P's project is gone (host.repos throws NOT_FOUND too): still deleted.
-  assert.deepEqual(r.calls.map((c) => c.udid).sort(), ['G', 'P'])
+  await sweepOrphans({ ...r.deps, listed: async () => [{ udid: 'K' }, { udid: 'G' }, { udid: 'M' }] })
+  assert.deepEqual(r.calls.map((c) => c.udid).sort(), ['G'])
   assert.deepEqual(r.owned.all().map((x) => x.udid), ['K', 'M'])
 })
 
@@ -163,4 +161,64 @@ test('sweep: the plugin off for the project: a gone worktree\'s device is forgot
   assert.deepEqual(r.calls, [])
   assert.equal(r.owned.all().length, 0)
   assert.match(r.logs.join('\n'), /off/)
+})
+
+test('sweep: a row that switched branch (its worktree id) or any detached row of the repository keeps the device', async () => {
+  const switched = rig({ worktrees: () => [wt({ id: 'w1', branch: 'other' })] })
+  add(switched.owned, 'S', { worktreeId: 'w1' })
+  await sweepOrphans({ ...switched.deps, listed: async () => [{ udid: 'S' }] })
+  assert.deepEqual(switched.calls, [])
+  assert.equal(switched.owned.all().length, 1)
+  const detached = rig({ worktrees: () => [wt({ id: 'w7', branch: null })] })
+  add(detached.owned, 'D')
+  await sweepOrphans({ ...detached.deps, listed: async () => [{ udid: 'D' }] })
+  assert.deepEqual(detached.calls, [])
+  assert.equal(detached.owned.all().length, 1)
+  // Another repository's detached row doesn't count.
+  const elsewhere = rig({ worktrees: () => [wt({ id: 'w7', repoId: 'r2', branch: null })] })
+  add(elsewhere.owned, 'E')
+  await sweepOrphans({ ...elsewhere.deps, listed: async () => [{ udid: 'E' }] })
+  assert.deepEqual(elsewhere.calls.map((c) => c.udid), ['E'])
+})
+
+test('sweep: a project not found is only deleted when still gone at a start 24 h after it was first missed', async () => {
+  let projectThere = false
+  const r = rig({
+    worktrees: (projectId) => {
+      if (projectId !== 'p' || !projectThere) throw Object.assign(new Error('no project'), { code: 'NOT_FOUND' })
+      return [wt()]
+    }
+  })
+  add(r.owned, 'P', { branch: 'gone' })
+  const listed = async () => [{ udid: 'P' }]
+  const H = 3_600_000
+  await sweepOrphans({ ...r.deps, listed, now: () => 1000 })
+  assert.deepEqual(r.calls, [])
+  assert.equal(r.owned.byUdid('P').goneSince, 1000)
+  await sweepOrphans({ ...r.deps, listed, now: () => 1000 + 23 * H })
+  assert.deepEqual(r.calls, [])
+  // Found again: the mark is cleared (the branch has no row: deleted as an ordinary orphan would be, so give it one)
+  projectThere = true
+  r.owned.remove('P')
+  add(r.owned, 'P', { branch: 'b' })
+  r.owned.markGone('P')
+  await sweepOrphans({ ...r.deps, listed, now: () => 2000 })
+  assert.equal(r.owned.byUdid('P').goneSince, undefined)
+  projectThere = false
+  await sweepOrphans({ ...r.deps, listed, now: () => 5000 })
+  assert.equal(r.owned.byUdid('P').goneSince, 5000)
+  await sweepOrphans({ ...r.deps, listed, now: () => 5000 + 25 * H })
+  assert.deepEqual(r.calls.map((c) => c.udid), ['P'])
+  assert.equal(r.owned.all().length, 0)
+})
+
+test('a failed ticked delete with no remove after it, then a re-planned unticked remove: the record is forgotten', async () => {
+  const r = rig({ fail: { delete: 'UNAVAILABLE' }, worktrees: () => [] })
+  add(r.owned, 'C1')
+  await r.lc.teardown(ctx, wt(), 'remove', ['destroy'])
+  assert.equal(r.owned.all().length, 1)
+  // (git refused the remove: no worktree.removed.) The next remove dialog plans again, unticked:
+  assert.equal((await r.lc.plan(ctx, wt(), 'remove')).length, 1)
+  await r.lc.removed({ kind: 'worktree.removed', projectId: 'p', repoId: 'r', worktreeId: 'w1', branch: 'b', at: 3 })
+  assert.equal(r.owned.all().length, 0)
 })

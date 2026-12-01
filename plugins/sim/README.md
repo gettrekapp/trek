@@ -20,7 +20,7 @@ repository's project device (see Own simulators and Settings).
 | `sim.status` (`{}`) | `{available, problem?, xcodeVersion?, helperVersion?}` | none (a helper that can't run says why in `problem`) |
 | `sim.devices` (`{}`) | `{devices: [{udid, name, state, runtime, deviceType, owned?}]}` (`state`: `shutdown`, `booting`, `booted`, `shuttingDown`, `unknown`; `owned: true` on a worktree's own simulator) | `TOOL_ERROR` |
 | `sim.worktreeDevice` | `{udid, device, own, sharedWith, ownProblem?}` (below); `udid` and `device` both `null` when the worktree has neither an own simulator nor a chosen device, or it is gone | `BAD_REQUEST`, `NOT_FOUND`, `TOOL_ERROR` |
-| `sim.setOwn` (`{projectId, worktreeId, own}`) | as `sim.worktreeDevice`, after the change | `BAD_REQUEST` (`own` not a boolean), `CONFLICT` `no-branch`, `NOT_FOUND` `no-device`, `TOOL_ERROR` |
+| `sim.setOwn` (`{projectId, worktreeId, own}`) | as `sim.worktreeDevice`, after the change | `BAD_REQUEST` (`own` not a boolean), `CONFLICT` `no-branch` or `busy`, `NOT_FOUND` `no-device`, `TOOL_ERROR` |
 | `sim.boot` | `{}` once booted | `BAD_REQUEST`, `NOT_FOUND`, `CONFLICT` (bad state), `TOOL_ERROR` |
 | `sim.shutdown` | `{}` | as `sim.boot` |
 | `sim.bootLimit` (`{}`) | `{limit}` | none |
@@ -41,7 +41,8 @@ sharing); 0 when this worktree is on its own one or has no device. `ownProblem` 
 "Own simulators need a branch" (a detached worktree), else "Choose the repository's simulator first" (no project
 device, or the chosen one is gone); left out when Own can be turned on, and when it is on already.
 
-`sim.setOwn` is idempotent. `own: true` makes the device (`CONFLICT` `no-branch` when detached; `NOT_FOUND`
+`sim.setOwn` is idempotent. `own: true` makes the device (`CONFLICT` `no-branch` when detached, `CONFLICT` `busy`
+while the worktree is held for a remove, move or promote; `NOT_FOUND`
 `no-device` "Choose the repository's simulator first" without a listed project device); `own: false` deletes it. Two
 calls at once for one branch make one device. `TOOL_ERROR` `off` comes before any helper call. `sim.setBootLimit`
 tells every connection the plugin changed (`plugins.changed`).
@@ -241,27 +242,33 @@ clone: CoreSimulator refuses to clone a booted device, and the project device us
 (apps, settings, data).
 
 - **Keyed by branch.** A record is project + repository + branch, not the worktree id, so the device follows a
-  promote. A detached worktree can't have one. A worktree switched to another branch is back on the project device
-  (or that branch's own one), and its old branch's device is left to the next start's sweep.
+  promote (the record also keeps the id of the worktree it was made for). A detached worktree can't have one. A
+  worktree switched to another branch is back on the project device (or that branch's own one); its old branch's
+  device stays while that worktree's row is there, and goes at the first start's sweep after the row is gone.
 - **Own off** deletes the device (the column asks first). A device that has since become a repository's project
   device is never deleted: Trek forgets it instead.
 - **Gone outside Trek.** A recorded device the helper no longer lists is dropped at the next lookup: the worktree is
   back on the project device, logged, with `sim.owned`.
 - **Teardown.** Before a remove or a move (not a promote: the branch carries on), the confirm lists `sim:destroy`,
-  "Delete this worktree's simulator “<name>”", ticked. Ticked: the device is deleted; a failure never blocks the
-  remove (logged, and the record is kept for the sweep). Unticked: Trek forgets the device and it stays on the Mac
+  "Delete this worktree's simulator “<name>”", ticked. Ticked: the device is deleted. A failed delete never blocks
+  the remove: the remove still goes through and its result still lists the item as done (core can't tell), the
+  failure is logged as a warning, and the record is kept, so the device is deleted at the next start where trek-sim
+  works. Unticked: Trek forgets the device and it stays on the Mac
   as an ordinary simulator. The forget comes from the `worktree.removed` activity (`worktree.remove` and
   `move.finish` both send it), once no present worktree of the repository has the branch; where the plugin is off
   for the project that activity isn't heard, and the sweep forgets it instead.
 - **The sweep.** 15 s after the server starts (after the git poller's first pass has corrected the saved worktree
-  rows), when there are records and trek-sim can run on the machine. A record stays while its repository has a
-  worktree row on the branch, present or missing (a missing row's device is kept: removing the row through Trek
-  offers the delete). Otherwise (the row was dropped outside a Trek remove, the project is gone, the worktree is on
-  another branch) the device is deleted, or only forgotten where the plugin is off for the project. A recorded device
-  that no longer exists is dropped. The helper unavailable: nothing changes. A failed delete keeps the record for the
-  next start.
-- **Only Trek's own.** `delete` is only ever sent for a recorded udid, never for a repository's project device (that
-  record is forgotten instead). Changes for one branch run one at a time (Own on/off, teardown, sweep).
+  rows), when there are records and trek-sim can run on the machine. A record stays while its project has the row it
+  was made for (on any branch), or its repository has a row on the branch or any detached row (a rebase, bisect or
+  `checkout <sha>` in progress), present or missing (a missing row's device is kept: removing the row through Trek
+  offers the delete). Otherwise (the rows were dropped outside a Trek remove) the device is deleted, or only
+  forgotten where the plugin is off for the project. A project that isn't found may be one whose file failed to load
+  this time: the record is marked (`goneSince`) and its device deleted only at a later start that still can't find
+  the project a day after the mark; a start that finds it clears the mark. A recorded device that no longer exists is
+  dropped. The helper unavailable: nothing changes. A failed delete keeps the record for the next start.
+- **Only Trek's own.** `delete` is only ever sent for a recorded udid, never for a repository's project device (of
+  any project a record belongs to; that record is forgotten instead). Changes for one branch run one at a time (Own
+  on/off, teardown, sweep). Own on is `CONFLICT` `busy` while the worktree is held for a remove, move or promote.
 
 **Boot limit.** Server-wide (it is about the Mac's memory), a whole number from 1 to 10, default 3. Before Trek boots
 an own simulator (`sim.boot`), the other own simulators that are booted or booting (or being booted by Trek) count;
@@ -276,9 +283,10 @@ own boots.
 ```json
 { "version": 1, "bootLimit": 3,
   "own": [{ "udid": "…", "projectId": "…", "repoId": "…", "branch": "feature-x", "name": "Trek – a – feature-x",
-            "createdAt": 1764580000000, "lastUsed": 1764580000000 }] }
+            "createdAt": 1764580000000, "lastUsed": 1764580000000, "worktreeId": "…", "goneSince": 1764580000000 }] }
 ```
 
+`worktreeId` is left out of records made before it was kept; `goneSince` is there only while the project is missing.
 A file that can't be read is set aside as `devices.json.bad` and Trek starts with no records; one with records Trek
 can't read keeps the rest, and the original is copied to `devices.json.bad` first. `lastUsed` is saved at most once
 a minute per device. A failed save is logged; what the server holds stays in effect and the next save writes it all.
@@ -286,8 +294,8 @@ a minute per device. A failed save is logged; what the server holds stays in eff
 ## Session env
 
 An agent session in a worktree of a project where the plugin is on starts with `TREK_SIM_UDID`: the worktree's own
-simulator when it has one, else its repository's project device; left out when there is neither, or on a machine
-where trek-sim can't run (S3, the plugins' `sessionEnv` hook; a plugin's names must start `TREK_<ID>_`, here
+simulator when it has one, else its repository's project device; left out when there is neither, or on an Intel Mac
+(where trek-sim can't run) (S3, the plugins' `sessionEnv` hook; a plugin's names must start `TREK_<ID>_`, here
 `TREK_SIM_`). It is read at launch from the plugin's records and settings, with no helper call and no check that the
 device still exists.
 
