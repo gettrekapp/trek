@@ -2,7 +2,8 @@
 // A stand-in for trek-sim (iOS Simulator S1a tests). Run it as `node scripts/fixtures/fakeTrekSim.mjs`. Env:
 //   FAKE_SIM_HELLO=ok|noxcode   FAKE_SIM_CRASH_AFTER_MS=<n>   FAKE_SIM_DEVICES=<json array>
 //   FAKE_SIM_FPS=<n> (default 30)   FAKE_SIM_BOOT_MS=<n> (default 20)   FAKE_SIM_BOOT_NOT_FOUND=1
-//   FAKE_SIM_INPUT_LOG=<path>: each `input` request is appended to it as a JSON line (S2)
+//   FAKE_SIM_INPUT_LOG=<path>: each `input` request is appended to it as a JSON line (S2), a `tap` event too (S4);
+//     events aren't validated (the server's parseInput is)
 //   FAKE_SIM_CREATE_FAIL=1 / FAKE_SIM_DELETE_FAIL=1: those ops fail with FAILED (S3)
 //   FAKE_SIM_LOG=<path>: every request appended to it as a JSON line (S3)
 //   FAKE_SIM_SHUTDOWN_FAIL=1: shutdown fails with FAILED (S3)

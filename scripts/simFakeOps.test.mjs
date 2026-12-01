@@ -237,3 +237,14 @@ test('agent ops check their fields before the device, as trek-sim does', async (
   await assert.rejects(h.request('openUrl', { udid: 'U1', url: 'not a url' }), code('BAD_STATE'))
   await assert.rejects(h.request('install', { udid: 'nope', path: '/w/App.ipa' }), code('NOT_FOUND'))
 })
+
+test('input tap: answered for a booted device and recorded in FAKE_SIM_INPUT_LOG', async (t) => {
+  let log
+  const { h } = helperFor(t, (dir) => ({ FAKE_SIM_INPUT_LOG: (log = join(dir, 'input.jsonl')) }))
+  await h.ready()
+  await assert.rejects(h.request('input', { udid: 'U1', event: { t: 'tap', x: 0.5, y: 0.5 } }), code('NOT_FOUND'))
+  await h.request('boot', { udid: 'U1' })
+  assert.deepEqual(await h.request('input', { udid: 'U1', event: { t: 'tap', x: 0.845, y: 0.497 } }), {})
+  const lines = readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l))
+  assert.deepEqual(lines.at(-1).event, { t: 'tap', x: 0.845, y: 0.497 })
+})

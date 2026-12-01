@@ -8,6 +8,7 @@ test('valid messages parse to the same shape', () => {
     { t: 'touch', phase: 'down', x: 0, y: 1 },
     { t: 'touch', phase: 'move', x: 0.5, y: 0.25 },
     { t: 'touch', phase: 'up', x: 1, y: 0 },
+    { t: 'tap', x: 0.845, y: 0.497 },
     { t: 'key', dir: 'down', usage: 0x04 },
     { t: 'key', dir: 'up', usage: 0xe3 },
     { t: 'text', text: 'hello' },
@@ -20,6 +21,8 @@ test('invalid messages are null', () => {
   for (const raw of [
     'nope', '[]', 'null', '{}',
     JSON.stringify({ t: 'touch', phase: 'tap', x: 0, y: 0 }),
+    JSON.stringify({ t: 'tap', x: 1.5, y: 0 }),
+    JSON.stringify({ t: 'tap', x: 0.5 }),
     JSON.stringify({ t: 'touch', phase: 'down', x: -0.01, y: 0 }),
     JSON.stringify({ t: 'touch', phase: 'down', x: 0, y: 1.01 }),
     JSON.stringify({ t: 'touch', phase: 'down', x: 'a', y: 0 }),

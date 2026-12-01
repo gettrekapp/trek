@@ -18,8 +18,17 @@ final class DeviceHub: @unchecked Sendable {
     control = try SimulatorControlBootstrap(configuration: SimulatorControlConfiguration(deviceSetPath: nil, logger: logger))
   }
 
+  /// idb's registry holds each `Simulator` weakly, and its HID connection and command cache hang off it: with
+  /// nothing else holding it (no stream), every op got a fresh one and paid a new HID connect (0.6–3.5 s), which
+  /// stretched a down→up into a long press. Kept here until the device is deleted.
+  private let retainLock = NSLock()
+  private var retained: [String: Simulator] = [:]
+
   func simulator(_ udid: String) throws -> Simulator {
     guard let sim = control.set.simulator(withUDID: udid) else { throw TrekSimError.notFound("no simulator \(udid)") }
+    retainLock.lock()
+    retained[sim.udid] = sim
+    retainLock.unlock()
     return sim
   }
 
@@ -79,6 +88,9 @@ final class DeviceHub: @unchecked Sendable {
   /// Drops what the state events remember about a deleted device (idb never reports a removal, see StateEvents).
   func forget(udid: String) {
     stateEvents.forget(udid)
+    retainLock.lock()
+    retained[udid] = nil
+    retainLock.unlock()
   }
 
   /// Device state events come from idb's set delegate: `SimulatorSet` registers a CoreSimulator notifier for every
