@@ -1,3 +1,4 @@
+@unsafe @preconcurrency import CoreSimulator
 import Foundation
 import FBControlCore
 import FBSimulatorControl
@@ -24,6 +25,31 @@ final class DeviceHub: @unchecked Sendable {
 
   func list() -> [[String: Any]] {
     control.set.allSimulators.map(describe)
+  }
+
+  /// A new shut-down device with `source`'s device type and runtime, named `name` (S3: a worktree's own simulator).
+  /// CoreSimulator can't clone a booted device (code 405), and the project device usually is, so it's made fresh.
+  /// idb's `SimulatorSet.createSimulator` can't take a name, so this calls CoreSimulator directly.
+  func create(like source: Simulator, name: String) async throws -> Simulator {
+    let set = control.set
+    let deviceType = source.device.deviceType
+    let runtime = source.device.runtime
+    let made: SimDevice = try await withCheckedThrowingContinuation { (c: CheckedContinuation<SimDevice, any Error>) in
+      set.deviceSet.createDeviceAsync(withType: deviceType, runtime: runtime, name: name, completionQueue: set.asyncQueue) { error, device in
+        if let device { c.resume(returning: device) } else { c.resume(throwing: error ?? TrekSimError.failed("CoreSimulator made no device")) }
+      }
+    }
+    let udid = made.udid.uuidString
+    for _ in 0..<50 {
+      if let sim = set.simulator(withUDID: udid) { return sim }
+      try await Task.sleep(for: .milliseconds(100))
+    }
+    throw TrekSimError.failed("the new device \(udid) did not appear in the device set")
+  }
+
+  /// Shuts `sim` down and deletes it (idb's `SimulatorSet.delete` shuts down first, then waits for it to leave the set).
+  func delete(_ sim: Simulator) async throws {
+    try await control.set.delete(sim)
   }
 
   /// Device state events come from idb's set delegate: `SimulatorSet` registers a CoreSimulator notifier for every
