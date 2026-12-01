@@ -14,6 +14,8 @@ func handle(_ request: Request, hub: DeviceHub, streams: StreamHub, inputs: Inpu
       switch sim.state {
       case .booted: break
       case .shutdown:
+        hub.bootStarted(sim.udid)
+        defer { hub.bootEnded(sim.udid) }
         try await boot(sim, started: received)
         hub.bootFinished(sim.udid)
       default: throw TrekSimError.badState("\(sim.udid) is \(stateName(sim.state))")
@@ -61,8 +63,8 @@ func handle(_ request: Request, hub: DeviceHub, streams: StreamHub, inputs: Inpu
       result = try await screenshot(try bootedSimulator(hub, request), maxWidth: maxWidth)
     case "describeUi":
       let sim = try bootedSimulator(hub, request)
+      let ui = try await describeUi(sim, hub: hub)
       let size = try await inputs.pointSize(sim)
-      let ui = try await describeUi(sim, bootedAt: hub.bootedAt(sim.udid))
       var r = pointSizeResult(size)
       r["elements"] = ui.elements
       if ui.truncated { r["truncated"] = true }
@@ -87,7 +89,9 @@ func handle(_ request: Request, hub: DeviceHub, streams: StreamHub, inputs: Inpu
       let sim = try bootedSimulator(hub, request)
       let name = try await bundleId.asyncMap { try await executableName(sim, bundleId: $0) } ?? process
       let out = try await logs(sim, seconds: seconds, lines: lines, process: name)
-      result = ["text": out.text, "truncated": out.truncated]
+      var r: [String: Any] = ["text": out.text, "truncated": out.truncated]
+      if out.timedOut { r["timedOut"] = true }
+      result = r
     case "keyFrame":
       try await streams.requestKeyFrame(streamId: try streamIdField(request))
       result = [:]

@@ -7,7 +7,7 @@
 // asks first, inline), and a worktree on the repository's shared device says how many others share it.
 // S4: where an agent tapped or swiped (`sim.agentTouch`) shows over the live picture as a fading ring or line, and the
 // header says "Agent" for a moment. Placement: markers.ts.
-import { useCallback, useEffect, useId, useRef, useState, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { usePluginHost, type WorktreeSlotProps } from '../../../src/shared/plugins/client.ts'
 import type { SimButton } from '../shared/input.ts'
 import { createSimApi, openSimStream, type SimOwnedEvent } from './api.ts'
@@ -188,7 +188,7 @@ function SimColumnBody({ worktree }: WorktreeSlotProps): React.JSX.Element {
     return format !== null && pictureMatches(canvas, format)
   }
   const stateRef = useRef(state)
-  stateRef.current = state
+  useLayoutEffect(() => { stateRef.current = state })
 
   // An agent's touches (S4): only over a live picture of this column's device
   const [markers, setMarkers] = useState<Marker[]>([])
@@ -208,10 +208,15 @@ function SimColumnBody({ worktree }: WorktreeSlotProps): React.JSX.Element {
       const canvas = canvasRef.current
       const current = stateRef.current
       if (!e || !canvas || canvas.hidden || current.kind !== 'streaming' || current.device?.udid !== e.udid || !pictureCurrent(canvas)) return
-      const rect = pictureRect({ width: canvas.clientWidth, height: canvas.clientHeight }, { width: canvas.width, height: canvas.height })
+      const body = canvas.closest('.sim-body')
+      if (!body) return
+      // As pointer.ts places touches: the picture fits the canvas's bounding box
+      const c = canvas.getBoundingClientRect()
+      const rect = pictureRect({ width: c.width, height: c.height }, { width: canvas.width, height: canvas.height })
       if (!rect) return
-      // Within the body: the canvas sits inside its padding
-      const inBody = { ...rect, left: rect.left + canvas.offsetLeft, top: rect.top + canvas.offsetTop }
+      // Within the body (the markers layer fills its padding box)
+      const b = body.getBoundingClientRect()
+      const inBody = { ...rect, left: rect.left + c.left - b.left - body.clientLeft, top: rect.top + c.top - b.top - body.clientTop }
       const id = nextId++
       const marker: Marker = e.kind === 'swipe'
         ? (() => {

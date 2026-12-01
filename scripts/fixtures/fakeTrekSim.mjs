@@ -158,13 +158,16 @@ const decoder = new FrameDecoder((frame) => {
     case 'install':
     case 'launch':
     case 'logs': {
+      // In trek-sim's order: the op's own fields, then the device, then checks that need it.
       const j = frame.json
-      if (!udid) return fail(id, 'FAILED', 'udid is required')
       const bad = agentFieldProblem(op, j)
       if (bad) return fail(id, 'FAILED', bad)
-      if (!d) return fail(id, 'NOT_FOUND', `no simulator ${udid}`)
-      if (d.state !== 'booted') return fail(id, 'BAD_STATE', `${udid} is not booted`)
-      if (op === 'openUrl') return reply(id, {})
+      const notReady = deviceProblem(udid, d)
+      if (notReady) return fail(id, ...notReady)
+      if (op === 'openUrl') {
+        try { new URL(j.url) } catch { return fail(id, 'FAILED', 'url must be an absolute URL') }
+        return reply(id, {})
+      }
       if (op === 'install') return j.path.endsWith('.app') ? reply(id, { bundleId: 'com.example.app' }) : fail(id, 'FAILED', 'path must be an existing .app directory')
       if (op === 'launch') return reply(id, { pid: 4242 })
       const lines = j.lines ?? 100
@@ -175,16 +178,15 @@ const decoder = new FrameDecoder((frame) => {
     case 'screenInfo':
     case 'screenshot':
     case 'describeUi': {
-      if (!udid) return fail(id, 'FAILED', 'udid is required')
-      if (!d) return fail(id, 'NOT_FOUND', `no simulator ${udid}`)
-      if (d.state !== 'booted') return fail(id, 'BAD_STATE', `${udid} is not booted`)
+      const { maxWidth } = frame.json
+      if (op === 'screenshot' && maxWidth !== undefined && !wholeIn(maxWidth, 64, 4096)) {
+        return fail(id, 'FAILED', 'maxWidth must be a whole number from 64 to 4096')
+      }
+      const notReady = deviceProblem(udid, d)
+      if (notReady) return fail(id, ...notReady)
       const size = pointSize(d)
       if (op === 'screenInfo') return reply(id, size)
       if (op === 'describeUi') return reply(id, { ...size, elements: process.env.FAKE_SIM_UI ? JSON.parse(process.env.FAKE_SIM_UI) : DEFAULT_UI })
-      const { maxWidth } = frame.json
-      if (maxWidth !== undefined && !(Number.isInteger(maxWidth) && maxWidth >= 64 && maxWidth <= 4096)) {
-        return fail(id, 'FAILED', 'maxWidth must be a whole number from 64 to 4096')
-      }
       if (maxWidth === undefined || maxWidth >= size.width) return reply(id, { png: TINY_PNG, ...size })
       return reply(id, { png: TINY_PNG, width: maxWidth, height: Math.max(1, Math.round((maxWidth * size.height) / size.width)) })
     }
@@ -192,19 +194,25 @@ const decoder = new FrameDecoder((frame) => {
     default: return fail(id, 'FAILED', `unknown op ${op}`)
   }
 })
-// The field checks trek-sim makes before it looks at the device (S4).
+// trek-sim's checks of the device an agent op names (S4): [code, message], or undefined when it's booted.
+function deviceProblem(udid, d) {
+  if (typeof udid !== 'string' || udid === '') return ['FAILED', 'udid is required']
+  if (!d) return ['NOT_FOUND', `no simulator ${udid}`]
+  if (d.state !== 'booted') return ['BAD_STATE', `${udid} is not booted`]
+}
+
+// The field checks trek-sim makes before it looks at the device (S4), in its order.
 function agentFieldProblem(op, j) {
   const str = (k) => typeof j[k] === 'string' && j[k] !== ''
   const ident = (k) => (str(k) ? (IDENTIFIER.test(j[k]) ? undefined : `${k} must be letters, digits, '.', '_' or '-'`) : `${k} is required`)
   switch (op) {
     case 'openUrl':
-      if (!str('url')) return 'url is required'
-      try { new URL(j.url) } catch { return 'url must be an absolute URL' }
-      return
+      return str('url') ? undefined : 'url is required'
     case 'install': return str('path') ? undefined : 'path is required'
     case 'launch':
+      if (ident('bundleId')) return ident('bundleId')
       if (j.relaunch !== undefined && typeof j.relaunch !== 'boolean') return 'relaunch must be true or false'
-      return ident('bundleId')
+      return
     case 'logs':
       if (j.seconds !== undefined && !wholeIn(j.seconds, 1, 600)) return 'seconds must be a whole number from 1 to 600'
       if (j.lines !== undefined && !wholeIn(j.lines, 1, 1000)) return 'lines must be a whole number from 1 to 1000'

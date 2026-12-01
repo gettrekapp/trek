@@ -69,6 +69,13 @@ final class DeviceHub: @unchecked Sendable {
     stateEvents.bootFinished(udid)
   }
 
+  /// A `boot` op for `udid` started / ended (ended runs whether it succeeded or not).
+  func bootStarted(_ udid: String) { stateEvents.bootStarted(udid) }
+  func bootEnded(_ udid: String) { stateEvents.bootEnded(udid) }
+
+  /// Whether a `boot` op for `udid` is in flight.
+  func isBooting(_ udid: String) -> Bool { stateEvents.isBooting(udid) }
+
   /// Drops what the state events remember about a deleted device (idb never reports a removal, see StateEvents).
   func forget(udid: String) {
     stateEvents.forget(udid)
@@ -91,6 +98,7 @@ private final class StateEvents: TargetSetDelegate, @unchecked Sendable {
   private let lock = NSLock()
   private var last: [String: String] = [:]
   private var booted: [String: DispatchTime] = [:]
+  private var booting: [String: Int] = [:]
   var streams: StreamHub?
   var inputs: InputHub?
 
@@ -128,6 +136,21 @@ private final class StateEvents: TargetSetDelegate, @unchecked Sendable {
 
   func bootFinished(_ udid: String) {
     lock.lock(); booted[udid] = .now(); lock.unlock()
+  }
+
+  func bootStarted(_ udid: String) {
+    lock.lock(); booting[udid, default: 0] += 1; lock.unlock()
+  }
+
+  func bootEnded(_ udid: String) {
+    lock.lock(); defer { lock.unlock() }
+    let n = (booting[udid] ?? 1) - 1
+    booting[udid] = n > 0 ? n : nil
+  }
+
+  func isBooting(_ udid: String) -> Bool {
+    lock.lock(); defer { lock.unlock() }
+    return booting[udid] != nil
   }
 
   func targetAdded(_ targetInfo: any TargetInfo, in targetSet: any TargetSet) { report(targetInfo) }

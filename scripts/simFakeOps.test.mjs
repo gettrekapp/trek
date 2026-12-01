@@ -221,3 +221,19 @@ test('logs: the last `lines` canned lines of the process, truncated when cut; ba
     await assert.rejects(h.request('logs', { udid: 'U1', ...fields }), (e) => e.code === 'FAILED' && re.test(e.message))
   }
 })
+
+test('agent ops check their fields before the device, as trek-sim does', async (t) => {
+  const { h } = helperFor(t)
+  await h.ready()
+  // U1 is shut down and "nope" is missing: a bad field still wins
+  for (const udid of ['U1', 'nope', undefined]) {
+    await assert.rejects(h.request('screenshot', { udid, maxWidth: 10 }), (e) => e.code === 'FAILED' && /maxWidth/.test(e.message))
+    await assert.rejects(h.request('openUrl', { udid }), (e) => e.code === 'FAILED' && /url is required/.test(e.message))
+    await assert.rejects(h.request('install', { udid }), (e) => e.code === 'FAILED' && /path is required/.test(e.message))
+    await assert.rejects(h.request('launch', { udid, bundleId: 'a b', relaunch: 1 }), (e) => e.code === 'FAILED' && /bundleId must be/.test(e.message))
+    await assert.rejects(h.request('logs', { udid, lines: 0 }), (e) => e.code === 'FAILED' && /lines/.test(e.message))
+  }
+  // A check that needs the device comes after it
+  await assert.rejects(h.request('openUrl', { udid: 'U1', url: 'not a url' }), code('BAD_STATE'))
+  await assert.rejects(h.request('install', { udid: 'nope', path: '/w/App.ipa' }), code('NOT_FOUND'))
+})
