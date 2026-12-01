@@ -157,8 +157,9 @@ export default function SimulatorScreen(): React.JSX.Element {
     [server, projectId, worktreeId, send]
   )
 
-  const button = headerButton(view)
-  const retry = view?.kind === 'error'
+  // No page (the plugin turned off, the demo, the screen hidden): the last view's Boot or Shut down would do nothing
+  const button = live ? headerButton(view) : null
+  const retry = live && view?.kind === 'error'
   return (
     <View style={ui.screen}>
       <Stack.Screen options={{ title: 'Simulator' }} />
