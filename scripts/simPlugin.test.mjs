@@ -530,7 +530,8 @@ test('remove with sim:destroy ticked: the own device and its record are gone', a
   await s.call('worktree.remove', { ...ids, teardown: ['sim:destroy'] })
   assert.ok(!(await s.call('sim.devices', {})).devices.some((d) => d.udid === on.udid))
   assert.deepEqual(s.ownRecords(), [])
-  assert.ok(s.events.some((e) => e.event === 'sim.owned' && e.payload.worktreeId === s.worktreeId && s.helperLog().some((r) => r.op === 'delete')))
+  assert.deepEqual(s.helperLog().filter((r) => r.op === 'delete').map((r) => r.udid), [on.udid])
+  assert.equal(ownedEvents(s, s.worktreeId).length, 2, 'created, then deleted')
 })
 
 test('remove with sim:destroy unticked: Trek forgets the device, which stays', async (t) => {
@@ -596,4 +597,42 @@ test('sessionEnv: no project device and no own device is nothing', async (t) => 
 test('sessionEnv: nothing where trek-sim cannot run (an Intel Mac)', async (t) => {
   const s = await simHarness(t, { machine: { platform: 'darwin', arch: 'x64' }, helperCommand: '/nonexistent/trek-sim' })
   assert.deepEqual(s.registry().sessionEnv(s.projectId, s.worktreeId), {})
+})
+
+test('two own boots at once with limit 1: one ends up booted', async (t) => {
+  const s = await simHarness(t, { branches: ['feature-y'], env: { FAKE_SIM_BOOT_MS: '200' } })
+  await s.call('sim.setBootLimit', { limit: 1 })
+  const u = await ownFor(s, ['feature-x', 'feature-y'])
+  await Promise.all([
+    s.callRaw('sim.boot', { projectId: s.projectId, worktreeId: s.wtId(`${s.a}-feature-x`) }),
+    s.callRaw('sim.boot', { projectId: s.projectId, worktreeId: s.wtId(`${s.a}-feature-y`) })
+  ])
+  const states = [await stateOf(s, u['feature-x']), await stateOf(s, u['feature-y'])]
+  assert.equal(states.filter((x) => x === 'booted').length, 1, JSON.stringify(states))
+})
+
+test('a booting own device counts against the limit', async (t) => {
+  const s = await simHarness(t, { branches: ['feature-y'], env: { FAKE_SIM_BOOT_MS: '400' } })
+  await s.call('sim.setBootLimit', { limit: 1 })
+  const u = await ownFor(s, ['feature-x', 'feature-y'])
+  const first = s.callRaw('sim.boot', { projectId: s.projectId, worktreeId: s.wtId(`${s.a}-feature-x`) })
+  await s.waitFor(() => s.events.some((e) => e.event === 'sim.device' && e.payload.udid === u['feature-x'] && e.payload.state === 'booting'))
+  await bootWt(s, `${s.a}-feature-y`)
+  await first
+  assert.ok(s.helperLog().some((r) => r.op === 'shutdown' && r.udid === u['feature-x']))
+  assert.equal(await stateOf(s, u['feature-y']), 'booted')
+})
+
+test('the limit never shuts down a project device, even one with an own record', async (t) => {
+  const s = await simHarness(t, { branches: ['feature-y'] })
+  await s.call('sim.setBootLimit', { limit: 1 })
+  const u = await ownFor(s, ['feature-x', 'feature-y'])
+  // feature-x's device made the repository's simulator: the main checkout boots it.
+  await s.call('repo.setPluginSettings', { projectId: s.projectId, repoId: s.repoId, pluginId: 'sim', values: { projectDevice: u['feature-x'] } })
+  await bootWt(s, s.a)
+  assert.equal(await stateOf(s, u['feature-x']), 'booted')
+  await bootWt(s, `${s.a}-feature-y`)
+  assert.ok(!s.helperLog().some((r) => r.op === 'shutdown'))
+  assert.equal(await stateOf(s, u['feature-x']), 'booted')
+  assert.equal(await stateOf(s, u['feature-y']), 'booted')
 })

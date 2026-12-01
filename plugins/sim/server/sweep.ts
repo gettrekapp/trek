@@ -1,13 +1,16 @@
-// The start-up sweep (iOS Simulator S3): an own simulator whose project is gone, or whose repository has no present
-// worktree on its branch, is deleted; one whose device no longer exists is dropped. Only devices in the registry are
-// ever deleted, and never a project device (deleteOwn). The helper unavailable: nothing changes (the next start tries
-// again). A worktree switched to another branch loses its old branch's own device here.
+// The start-up sweep (iOS Simulator S3): an own simulator whose project is gone, or whose repository has no worktree
+// row on its branch, is deleted; one whose device no longer exists is dropped. A row that is still there but missing
+// (its folder gone, a volume unmounted) keeps its device: removing the row through Trek offers the delete. So what
+// is swept is rows dropped outside a Trek remove (a worktree removed by git and its row dropped, a project removed) and
+// a worktree switched to another branch (its old branch's device). Only devices in the registry are ever deleted,
+// never a project device (deleteOwn), and where the plugin is off for the project they are only forgotten. The helper
+// unavailable: nothing changes (the next start tries again).
 import type { ServerPluginHost } from '../../../src/shared/plugins/server.ts'
 import type { Devices } from './devices.ts'
 import type { Owned } from './owned.ts'
 
 export async function sweepOrphans(deps: {
-  host: Pick<ServerPluginHost, 'worktrees'>
+  host: Pick<ServerPluginHost, 'worktrees' | 'isEnabled'>
   owned: Owned
   devices: Pick<Devices, 'withKey' | 'deleteOwn' | 'forget'>
   listed: () => Promise<readonly { udid: string }[]>
@@ -28,7 +31,7 @@ export async function sweepOrphans(deps: {
       if (!rec) return
       let alive: boolean
       try {
-        alive = deps.host.worktrees(rec.projectId).some((w) => w.present && w.repoId === rec.repoId && w.branch === rec.branch)
+        alive = deps.host.worktrees(rec.projectId).some((w) => w.repoId === rec.repoId && w.branch === rec.branch)
       } catch (err) {
         // NOT_FOUND: the project is gone. Anything else: keep it, the next start looks again.
         if ((err as { code?: string }).code !== 'NOT_FOUND') {
@@ -41,6 +44,11 @@ export async function sweepOrphans(deps: {
       if (!listed.some((d) => d.udid === rec.udid)) {
         deps.devices.forget(rec.udid)
         deps.log(`[sim] orphan sweep: ${rec.name} (${rec.udid}) no longer exists; record dropped`)
+        return
+      }
+      if (!deps.host.isEnabled(rec.projectId)) {
+        deps.devices.forget(rec.udid)
+        deps.log(`[sim] orphan sweep: the iOS Simulator plugin is off for its project; Trek forgets ${rec.name} (${rec.udid}), which stays on the Mac`)
         return
       }
       try {

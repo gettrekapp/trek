@@ -21,6 +21,9 @@ export interface WorktreeDeviceAnswer {
 export function createDevices(host: ServerPluginHost, helper: Helper, owned: Owned) {
   const states = new Map<string, string>()
   let viewers: (udid: string) => number = () => 0
+  // The boot limit's checks run one at a time, server-wide; devices Trek is booting count as booted until settled.
+  let roomChain: Promise<void> = Promise.resolve()
+  const starting = new Map<string, symbol>()
   helper.onEvent((e) => {
     if (e.event !== 'deviceState' || typeof e.udid !== 'string' || typeof e.state !== 'string') return
     states.set(e.udid, e.state)
@@ -61,8 +64,17 @@ export function createDevices(host: ServerPluginHost, helper: Helper, owned: Own
     madeAt.delete(udid)
   }
   /** Some repository's project device in the project: never deleted, whatever a record says */
-  const isProjectDevice = (projectId: string, udid: string): boolean =>
-    host.repos(projectId).some((r) => projectDeviceUdid(projectId, r.id) === udid)
+  const isProjectDevice = (projectId: string, udid: string): boolean => {
+    let repos
+    try {
+      repos = host.repos(projectId)
+    } catch (err) {
+      // The project is gone: nothing there is its project device.
+      if ((err as { code?: string }).code === 'NOT_FOUND') return false
+      throw err
+    }
+    return repos.some((r) => projectDeviceUdid(projectId, r.id) === udid)
+  }
   const ownRecord = (projectId: string, wt: PluginWorktree) => (wt.branch ? owned.find(projectId, wt.repoId, wt.branch) : undefined)
 
   /**
@@ -203,27 +215,36 @@ export function createDevices(host: ServerPluginHost, helper: Helper, owned: Own
     /** Where the viewer counts come from (/sim/stream's, once it exists; a test's override) */
     setViewers(fn: (udid: string) => number): void { viewers = fn },
     /**
-     * Before Trek boots `udid`: an own device past the boot limit shuts down (never deletes) the other booted own
-     * devices, ones nobody is watching first, then the least recently used. Project devices aren't counted or shut
-     * down. A failed shutdown is logged and the boot goes on. Devices booted outside Trek count when listed booted;
-     * the limit is only enforced here, at Trek's own boots.
+     * Before Trek boots `udid`: an own device past the boot limit shuts down (never deletes) the other booted or
+     * booting own devices, ones nobody is watching first, then the least recently used. Project devices aren't counted
+     * or shut down. A failed shutdown is logged and the boot goes on. Devices booted outside Trek count when listed
+     * booted; the limit is only enforced here, at Trek's own boots. One check at a time, server-wide; a device Trek is
+     * booting counts until its boot settles: call the returned `settled` when it does.
      */
-    async ensureRoom(udid: string): Promise<void> {
-      if (!owned.byUdid(udid)) return
-      owned.touch(udid)
-      const listed = await list()
-      const booted = owned.all().filter((r) => r.udid !== udid && listed.some((d) => d.udid === r.udid && d.state === 'booted'))
-      const watched = (u: string): number => (viewers(u) > 0 ? 1 : 0)
-      const order = [...booted].sort((a, b) => watched(a.udid) - watched(b.udid) || a.lastUsed - b.lastUsed)
-      const limit = owned.bootLimit()
-      for (const r of order.slice(0, Math.max(0, booted.length - (limit - 1)))) {
-        try {
-          await viaHelper(() => helper.request('shutdown', { udid: r.udid }))
-          host.log.info(`[sim] boot limit ${limit}: shut down ${r.name} (${r.udid})`)
-        } catch (err) {
-          host.log.warn(`[sim] boot limit ${limit}: couldn't shut down ${r.name} (${r.udid}): ${err instanceof Error ? err.message : String(err)}`)
+    async ensureRoom(udid: string): Promise<() => void> {
+      if (!owned.byUdid(udid)) return () => {}
+      const run = roomChain.then(async () => {
+        owned.touch(udid)
+        const listed = await list()
+        const booted = owned.all().filter((r) => r.udid !== udid && !isProjectDevice(r.projectId, r.udid) &&
+          (starting.has(r.udid) || listed.some((d) => d.udid === r.udid && (d.state === 'booted' || d.state === 'booting'))))
+        const watched = (u: string): number => (viewers(u) > 0 ? 1 : 0)
+        const order = [...booted].sort((a, b) => watched(a.udid) - watched(b.udid) || a.lastUsed - b.lastUsed)
+        const limit = owned.bootLimit()
+        for (const r of order.slice(0, Math.max(0, booted.length - (limit - 1)))) {
+          try {
+            await viaHelper(() => helper.request('shutdown', { udid: r.udid }))
+            host.log.info(`[sim] boot limit ${limit}: shut down ${r.name} (${r.udid})`)
+          } catch (err) {
+            host.log.warn(`[sim] boot limit ${limit}: couldn't shut down ${r.name} (${r.udid}): ${err instanceof Error ? err.message : String(err)}`)
+          }
         }
-      }
+        const mark = Symbol(udid)
+        starting.set(udid, mark)
+        return () => { if (starting.get(udid) === mark) starting.delete(udid) }
+      })
+      roomChain = run.then(() => {}, () => {})
+      return run
     },
     bootLimit: (): number => owned.bootLimit(),
     setBootLimit(n: unknown): number {

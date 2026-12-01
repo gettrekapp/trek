@@ -566,6 +566,9 @@ export const moveHandlers: Record<string, Handler> = {
     })
     if (watched) ctx.prWatch?.forget(requireString(p.projectId, 'projectId'), repo.id, branch)
     recordHistory(ctx, requireString(p.projectId, 'projectId'), repo.id, branch, [{ kind: 'moved.out', ...(toServer ? { to: { text: toServer } } : {}) }])
+    // The source is gone from this server, as worktree.remove's (plugins hear it: the sim plugin forgets an own
+    // simulator whose sim:destroy wasn't ticked, campsite closes the trail).
+    ctx.activity?.emit({ kind: 'worktree.removed', projectId: requireString(p.projectId, 'projectId'), at: Date.now(), repoId: repo.id, worktreeId: worktree.id, branch })
     ctx.sessions.refreshAttention()
     return null
   },

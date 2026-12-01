@@ -53,7 +53,8 @@ export function simLifecycle(deps: LifecycleDeps): WorktreeLifecycle & { removed
       const { projectId, repoId, branch, worktreeId } = event
       await devices.withKey(projectId, repoId, branch, async () => {
         const rec = owned.find(projectId, repoId, branch)
-        if (!rec || retry.has(rec.udid)) return
+        // One-shot: the remove right after a failed ticked delete leaves the record for the sweep; a later one doesn't.
+        if (!rec || retry.delete(rec.udid)) return
         let others: boolean
         try {
           others = deps.host.worktrees(projectId).some((w) => w.present && w.repoId === repoId && w.branch === branch)
