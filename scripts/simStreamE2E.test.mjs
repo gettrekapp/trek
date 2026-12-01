@@ -5,7 +5,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { once } from 'node:events'
-import { mkdtempSync, realpathSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -39,7 +39,7 @@ async function until(fn, what = 'the condition') {
 const hello = (token) => JSON.stringify({ type: 'hello', protocolVersion: 2, client: 'test', clientVersion: '0', token })
 
 /** A real server with the sim plugin over the fake helper, a project over one repo and its worktree, and a token. */
-async function startSimServer(t) {
+async function startSimServer(t, spawnEnv) {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'trek-sim-stream-')))
   const a = join(dir, 'repos', 'a')
   execFileSync('git', ['init', '-q', '-b', 'main', a], { env: gitEnv })
@@ -55,7 +55,7 @@ async function startSimServer(t) {
     token = addToken(config, 'sim-stream-test')
   })
   const files = new ProjectStore(join(dir, 'projects'))
-  const simPlugin = { manifest: SIM_MANIFEST, setup: (host) => setupSim(host, { helperCommand: process.execPath, helperArgs: [FAKE], machine: { platform: 'darwin', arch: 'arm64' } }) }
+  const simPlugin = { manifest: SIM_MANIFEST, setup: (host) => setupSim(host, { helperCommand: process.execPath, helperArgs: [FAKE], spawnEnv, machine: { platform: 'darwin', arch: 'arm64' } }) }
   const trek = startServer(
     store,
     '1.0.0',
@@ -105,7 +105,7 @@ async function startSimServer(t) {
   const repo = trek.projects.require(projectId).repositories[0]
   const worktreeId = repo.worktrees.find((w) => w.path === `${a}-feature-x`).id
   await request('repo.setPluginSettings', { projectId, repoId: repo.id, pluginId: 'sim', values: { projectDevice: 'U1' } })
-  return { token, open, request, projectId, worktreeId, repoId: repo.id }
+  return { dir, token, open, request, projectId, worktreeId, repoId: repo.id }
 }
 
 test('/sim/stream on a real server: hello, then format, then a keyframe chunk', { skip: darwinOnly('a real server lists the sim plugin only on macOS') }, async (t) => {
@@ -138,4 +138,32 @@ test('/sim/stream on a real server: a shut-down device closes with 4004, the plu
   await disabled.opened
   disabled.ws.send(hello(s.token))
   assert.equal((await disabled.closed)[0], 4005)
+})
+
+test('/sim/stream on a real server: viewer input reaches trek-sim; a rotation re-sends the format', { skip: darwinOnly('a real server lists the sim plugin only on macOS') }, async (t) => {
+  const log = join(realpathSync(mkdtempSync(join(tmpdir(), 'trek-sim-input-'))), 'input.jsonl')
+  t.after(() => removeDirWhenFree(join(log, '..')))
+  const s = await startSimServer(t, { FAKE_SIM_INPUT_LOG: log })
+  await s.request('sim.boot', { projectId: s.projectId, worktreeId: s.worktreeId })
+  const v = s.open(`/sim/stream?projectId=${encodeURIComponent(s.projectId)}&worktreeId=${encodeURIComponent(s.worktreeId)}`)
+  await v.opened
+  v.ws.send(hello(s.token))
+  await until(() => v.messages.length >= 2, 'format and a chunk')
+  const events = [
+    { t: 'touch', phase: 'down', x: 0.25, y: 0.5 },
+    { t: 'touch', phase: 'up', x: 0.25, y: 0.5 },
+    { t: 'rotate', to: 'landscapeLeft' }
+  ]
+  for (const e of events) v.ws.send(JSON.stringify(e))
+  const logged = () => (existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l)) : [])
+  await until(() => logged().length === 3, 'three input requests')
+  assert.deepEqual(logged().map((r) => ({ op: r.op, udid: r.udid, event: r.event })), events.map((event) => ({ op: 'input', udid: 'U1', event })))
+  const formats = () => v.messages.filter((m) => typeof m === 'string').map((m) => JSON.parse(m))
+  await until(() => formats().length === 2, 'a second format')
+  assert.deepEqual(formats()[1], { type: 'format', codec: 'avc1.640032', width: 1312, height: 604, udid: 'U1' })
+  const at = v.messages.indexOf(v.messages.filter((m) => typeof m === 'string')[1])
+  await until(() => v.messages.length > at + 1, 'a chunk after it')
+  assert.equal(v.messages[at + 1].readUInt32BE(0), 1, 'the next chunk is a keyframe')
+  v.ws.close()
+  await v.closed
 })

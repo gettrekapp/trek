@@ -31,7 +31,9 @@ let package = Package(
     idb("FBSimulatorAX", deps: ["FBControlCore", "FBControlCoreObjC", "FBSimulatorBridgeProtocol", "FBSimulatorControl", "FBSimulatorServices", "SimulatorIPC"]),
     .executableTarget(
       name: "trek-sim",
-      dependencies: ["FBControlCore", "FBSimulatorControl", "FBSimulatorVideo", "FBVideoCore", "FBSimulatorAX"],
+      dependencies: [
+        "FBControlCore", "FBSimulatorControl", "FBSimulatorVideo", "FBVideoCore", "FBSimulatorAX", "FBSimulatorServices",
+      ],
       path: "Sources/trek-sim",
       swiftSettings: privateModules + [.unsafeFlags(["-parse-as-library"])],
       linkerSettings: [

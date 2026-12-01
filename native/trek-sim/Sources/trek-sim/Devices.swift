@@ -31,8 +31,9 @@ final class DeviceHub: @unchecked Sendable {
   /// keeps it. Each state is sent once per change (the delegate can repeat). A device leaving `booted` (shut down
   /// inside or outside Trek) ends its streams: idb's stream never ends on its own, it would keep encoding the
   /// last surface.
-  func startStateEvents(streams: StreamHub) {
+  func startStateEvents(streams: StreamHub, inputs: InputHub) {
     stateEvents.streams = streams
+    stateEvents.inputs = inputs
     stateEvents.seed(control.set.allSimulators)
     control.set.delegate = stateEvents
   }
@@ -42,6 +43,7 @@ private final class StateEvents: TargetSetDelegate, @unchecked Sendable {
   private let lock = NSLock()
   private var last: [String: String] = [:]
   var streams: StreamHub?
+  var inputs: InputHub?
 
   func seed(_ sims: [Simulator]) {
     lock.lock(); defer { lock.unlock() }
@@ -57,20 +59,20 @@ private final class StateEvents: TargetSetDelegate, @unchecked Sendable {
     lock.unlock()
     guard previous != state else { return }
     sendEvent("deviceState", ["udid": sim.udid, "state": state])
-    if state != "booted", let streams {
+    if state != "booted" {
       let udid = sim.udid
       // Idempotent with shutdown's own stopAll: stop removes a stream's id before anything else.
-      Task { await streams.stopAll(udid: udid) }
+      if let streams { Task { await streams.stopAll(udid: udid) } }
+      if let inputs { Task { await inputs.deviceLeftBooted(udid: udid) } }
     }
   }
 
   func targetAdded(_ targetInfo: any TargetInfo, in targetSet: any TargetSet) { report(targetInfo) }
   func targetRemoved(_ targetInfo: any TargetInfo, in targetSet: any TargetSet) {
     lock.lock(); last[targetInfo.udid] = nil; lock.unlock()
-    if let streams {
-      let udid = targetInfo.udid
-      Task { await streams.stopAll(udid: udid) }
-    }
+    let udid = targetInfo.udid
+    if let streams { Task { await streams.stopAll(udid: udid) } }
+    if let inputs { Task { await inputs.deviceLeftBooted(udid: udid) } }
   }
   func targetUpdated(_ targetInfo: any TargetInfo, in targetSet: any TargetSet) { report(targetInfo) }
 }

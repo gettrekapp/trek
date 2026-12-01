@@ -19,11 +19,13 @@ function fakeHelper() {
 }
 const devicesFor = (state = 'booted') => ({ forWorktree: async () => ({ udid: 'U1', name: 'iPhone', state, runtime: '', deviceType: '' }), state: () => state })
 function fakeSocket() {
-  const sent = []; let closed; const onClose = []; let buffered = 0
+  const sent = []; let closed; const onClose = []; const onMessage = []; let buffered = 0
   return { sent, get closed() { return closed }, setBuffered: (n) => { buffered = n },
+    /** The client sends a text message */
+    message: (text) => onMessage.forEach((l) => l(typeof text === 'string' ? text : JSON.stringify(text))),
     send: (d) => sent.push(d),
     close: (code, reason) => { if (closed) return; closed = { code, reason }; onClose.forEach((l) => l()) },
-    onMessage() {}, onClose: (l) => onClose.push(l), bufferedAmount: () => buffered }
+    onMessage: (l) => onMessage.push(l), onClose: (l) => onClose.push(l), bufferedAmount: () => buffered }
 }
 const host = (enabled = true) => ({ log: { info() {}, warn() {} }, isEnabled: () => enabled })
 const KEY = new Uint8Array([0, 0, 0, 1, 0x67, 0x64, 0x00, 0x32, 0, 0, 0, 1, 0x68, 1, 0, 0, 0, 1, 0x65, 1])
@@ -339,4 +341,209 @@ test('a device lookup refused as off closes with 4005', async () => {
   const devices = { forWorktree: async () => { throw Object.assign(new Error('The iOS Simulator plugin is off for this project'), { details: { reason: 'off' } }) } }
   createStreams(host(), fakeHelper(), devices).accept(s, q('projectId=p&worktreeId=w')); await tick()
   assert.equal(s.closed.code, 4005)
+})
+
+// --- input (S2) ---
+
+const inputs = (helper) => helper.requests.filter((r) => r.op === 'input')
+/** A viewer that has its format (the stream's first keyframe went out) */
+async function watching(streams, helper) {
+  const s = fakeSocket()
+  streams.accept(s, q('projectId=p&worktreeId=w')); await tick()
+  const { streamId } = helper.requests.find((r) => r.op === 'streamStart')
+  helper.emitVideo({ streamId, key: true, timestampMicros: 1n, au: KEY })
+  return { s, streamId }
+}
+
+test('a viewer\'s input reaches the helper as input requests, in order', async () => {
+  const helper = fakeHelper(); const streams = createStreams(host(), helper, devicesFor())
+  const { s } = await watching(streams, helper)
+  const msgs = [
+    { t: 'touch', phase: 'down', x: 0.1, y: 0.2 },
+    { t: 'touch', phase: 'up', x: 0.1, y: 0.2 },
+    { t: 'key', dir: 'down', usage: 4 },
+    { t: 'text', text: 'hi' },
+    { t: 'button', name: 'home' }
+  ]
+  for (const m of msgs) s.message(m)
+  for (let i = 0; i < 10; i++) await tick()
+  assert.deepEqual(inputs(helper), msgs.map((event) => ({ op: 'input', udid: 'U1', event })))
+})
+
+test('invalid input and input before the format are ignored', async () => {
+  const { helper, answers } = deferredStartHelper()
+  const streams = createStreams(host(), helper, devicesFor())
+  const s = fakeSocket()
+  streams.accept(s, q('projectId=p&worktreeId=w'))
+  s.message({ t: 'button', name: 'home' }) // before the device is known
+  await tick()
+  s.message({ t: 'button', name: 'home' }) // before streamStart answered
+  answers[0].answer(); await tick(); await tick()
+  s.message({ t: 'button', name: 'home' }) // no keyframe yet: no codec, no format
+  assert.equal(s.sent.length, 0)
+  helper.emitVideo({ streamId: 1, key: true, timestampMicros: 1n, au: KEY })
+  for (const bad of ['nope', '{}', { t: 'touch', phase: 'down', x: 2, y: 0 }, { t: 'button', name: 'applePay' }]) s.message(bad)
+  s.message({ t: 'button', name: 'lock' })
+  for (let i = 0; i < 5; i++) await tick()
+  assert.deepEqual(inputs(helper), [{ op: 'input', udid: 'U1', event: { t: 'button', name: 'lock' } }])
+})
+
+test('closing a viewer mid-drag lifts its finger where it was', async () => {
+  const helper = fakeHelper(); const streams = createStreams(host(), helper, devicesFor())
+  const { s: a } = await watching(streams, helper)
+  const b = fakeSocket()
+  streams.accept(b, q('projectId=p&worktreeId=w')); await tick()
+  a.message({ t: 'touch', phase: 'down', x: 0.1, y: 0.1 })
+  a.message({ t: 'touch', phase: 'move', x: 0.3, y: 0.4 })
+  a.close(1000)
+  for (let i = 0; i < 10; i++) await tick()
+  assert.deepEqual(inputs(helper).map((r) => r.event), [
+    { t: 'touch', phase: 'down', x: 0.1, y: 0.1 },
+    // the move was still queued behind the down: dropped, and the finger lifted at its position
+    { t: 'touch', phase: 'up', x: 0.3, y: 0.4 }
+  ])
+})
+
+test('the last viewer leaving mid-drag: the up goes before the stream stops', async () => {
+  const helper = fakeHelper(); const streams = createStreams(host(), helper, devicesFor())
+  const { s } = await watching(streams, helper)
+  s.message({ t: 'touch', phase: 'down', x: 0.5, y: 0.5 })
+  await tick()
+  s.close(1000)
+  for (let i = 0; i < 10; i++) await tick()
+  const ops = helper.requests.map((r) => (r.op === 'input' ? r.event.phase : r.op))
+  assert.deepEqual(ops, ['streamStart', 'down', 'up', 'streamStop'])
+})
+
+/** Devices whose last-seen state the test sets */
+function mutableDevices() {
+  const d = { current: 'booted' }
+  d.forWorktree = async () => ({ udid: 'U1', name: '', state: d.current, runtime: '', deviceType: '' })
+  d.state = () => d.current
+  return d
+}
+
+test('a stream that ends on a device still booted lifts the held finger once', async () => {
+  const helper = fakeHelper(); const streams = createStreams(host(), helper, mutableDevices())
+  const { s, streamId } = await watching(streams, helper)
+  s.message({ t: 'touch', phase: 'down', x: 0.5, y: 0.25 })
+  helper.emitEvent({ event: 'streamEnded', streamId })
+  assert.equal(s.closed.code, 4004)
+  for (let i = 0; i < 10; i++) await tick()
+  assert.deepEqual(inputs(helper).map((r) => r.event), [
+    { t: 'touch', phase: 'down', x: 0.5, y: 0.25 },
+    { t: 'touch', phase: 'up', x: 0.5, y: 0.25 }
+  ])
+})
+
+test('a stream that ends because its device left booted drops the finger: no up', async () => {
+  const devices = mutableDevices()
+  const helper = fakeHelper(); const streams = createStreams(host(), helper, devices)
+  const { s, streamId } = await watching(streams, helper)
+  s.message({ t: 'touch', phase: 'down', x: 0.5, y: 0.5 })
+  devices.current = 'shutdown'
+  helper.emitEvent({ event: 'streamEnded', streamId })
+  assert.equal(s.closed.code, 4004)
+  for (let i = 0; i < 10; i++) await tick()
+  assert.deepEqual(inputs(helper).map((r) => r.event.phase), ['down'])
+})
+
+test('a helper exit drops the held finger too', async () => {
+  const helper = fakeHelper(); const streams = createStreams(host(), helper, devicesFor())
+  const { s } = await watching(streams, helper)
+  s.message({ t: 'touch', phase: 'down', x: 0.5, y: 0.5 })
+  helper.emitExit({ gaveUp: false })
+  assert.equal(s.closed.code, 4004)
+  for (let i = 0; i < 10; i++) await tick()
+  assert.deepEqual(inputs(helper).map((r) => r.event.phase), ['down'])
+})
+
+test('a "not booted" connect leaves a live stream\'s finger alone', async () => {
+  const devices = mutableDevices()
+  const helper = fakeHelper(); const streams = createStreams(host(), helper, devices)
+  const { s } = await watching(streams, helper)
+  s.message({ t: 'touch', phase: 'down', x: 0.5, y: 0.5 })
+  // a stale lookup says U1 is shut down while its stream is still live
+  devices.current = 'shutdown'
+  const late = fakeSocket()
+  streams.accept(late, q('projectId=p&worktreeId=w')); await tick()
+  assert.equal(late.closed.code, 4004)
+  s.close(1000)
+  for (let i = 0; i < 10; i++) await tick()
+  assert.deepEqual(inputs(helper).map((r) => r.event.phase), ['down', 'up'])
+})
+
+test('streamResized re-sends the format with the new size; viewers restart at the next keyframe', async () => {
+  const helper = fakeHelper(); const streams = createStreams(host(), helper, devicesFor())
+  const { s: a, streamId } = await watching(streams, helper)
+  const b = fakeSocket()
+  streams.accept(b, q('projectId=p&worktreeId=w')); await tick()
+  helper.emitVideo({ streamId, key: false, timestampMicros: 2n, au: DELTA })
+  const keyFrames = () => helper.requests.filter((r) => r.op === 'keyFrame').length
+  const asked = keyFrames()
+  helper.emitEvent({ event: 'streamResized', streamId, width: 1312, height: 604 })
+  await tick()
+  assert.equal(keyFrames(), asked + 1, 'a keyframe asked for')
+  for (const v of [a, b]) {
+    const last = v.sent.at(-1)
+    assert.equal(typeof last, 'string')
+    assert.deepEqual(JSON.parse(last), { type: 'format', codec: 'avc1.640032', width: 1312, height: 604, udid: 'U1' })
+  }
+  const counts = () => [a.sent.length, b.sent.length]
+  const before = counts()
+  helper.emitVideo({ streamId, key: false, timestampMicros: 3n, au: DELTA })
+  assert.deepEqual(counts(), before, 'deltas wait for the keyframe')
+  helper.emitVideo({ streamId, key: true, timestampMicros: 4n, au: KEY })
+  assert.deepEqual(counts(), before.map((n) => n + 1), 'the keyframe, no second format')
+  // a viewer joining now gets the new size
+  const c = fakeSocket()
+  streams.accept(c, q('projectId=p&worktreeId=w')); await tick()
+  assert.equal(JSON.parse(c.sent[0]).width, 1312)
+  // unknown streams and bad sizes are ignored
+  helper.emitEvent({ event: 'streamResized', streamId: 99, width: 10, height: 10 })
+  helper.emitEvent({ event: 'streamResized', streamId, width: 'x', height: 10 })
+  assert.equal(c.sent.length, 1)
+})
+
+test('a resize whose keyframe came before streamResized: viewers recover at the keyframe asked for', async () => {
+  const helper = fakeHelper(); const streams = createStreams(host(), helper, devicesFor())
+  const { s, streamId } = await watching(streams, helper)
+  // trek-sim's first frame at the new size (an IDR) beats the event
+  helper.emitVideo({ streamId, key: true, timestampMicros: 2n, au: KEY })
+  helper.emitEvent({ event: 'streamResized', streamId, width: 1312, height: 604 })
+  await tick()
+  assert.ok(helper.requests.some((r) => r.op === 'keyFrame' && r.streamId === streamId))
+  const before = s.sent.length
+  helper.emitVideo({ streamId, key: false, timestampMicros: 3n, au: DELTA })
+  assert.equal(s.sent.length, before)
+  helper.emitVideo({ streamId, key: true, timestampMicros: 4n, au: KEY })
+  assert.equal(s.sent.length, before + 1)
+  assert.equal(Buffer.from(s.sent.at(-1)).readUInt32BE(0), 1)
+})
+
+test('a streamResized before streamStart answers wins over the reply\'s size; a keyframe is asked once started', async () => {
+  const { helper, answers } = deferredStartHelper()
+  const streams = createStreams(host(), helper, devicesFor())
+  const s = fakeSocket()
+  streams.accept(s, q('projectId=p&worktreeId=w')); await tick()
+  helper.emitEvent({ event: 'streamResized', streamId: 1, width: 1312, height: 604 })
+  assert.ok(!helper.requests.some((r) => r.op === 'keyFrame'), 'nothing to ask before the start')
+  answers[0].answer(); await tick(); await tick()
+  assert.ok(helper.requests.some((r) => r.op === 'keyFrame' && r.streamId === 1))
+  helper.emitVideo({ streamId: 1, key: true, timestampMicros: 1n, au: KEY })
+  const format = JSON.parse(s.sent[0])
+  assert.equal(format.width, 1312)
+  assert.equal(format.height, 604)
+})
+
+test('input is dropped once the plugin is off for the project (after the stream opened)', async () => {
+  const helper = fakeHelper()
+  let enabled = true
+  const streams = createStreams({ log: { info() {}, warn() {} }, isEnabled: () => enabled }, helper, devicesFor())
+  const { s } = await watching(streams, helper)
+  s.message({ t: 'button', name: 'home' })
+  enabled = false
+  s.message({ t: 'button', name: 'lock' })
+  for (let i = 0; i < 10; i++) await tick()
+  assert.deepEqual(inputs(helper).map((r) => r.event.name), ['home'])
 })

@@ -7,7 +7,7 @@ SimulatorKit have no x86_64 slice, so `trek-sim` is built arm64 only and ships o
 and the (arm64) app. On an Intel Mac the plugin never starts `trek-sim`: `sim.status` says `available: false` with
 "The iOS Simulator needs an Apple silicon Mac (Xcode 27 runs only on Apple silicon)", and the other `sim.*` methods
 are `TOOL_ERROR` `unavailable` with that text. S1a is the server half, S1b-1 the client column
-(below): view-only, with no input, screenshots or MCP tools yet.
+(below), S2 input (touch, keyboard, buttons, rotation; see Input). Screenshots and MCP tools are not built yet.
 
 ## Wire
 
@@ -41,7 +41,7 @@ project where the plugin is on.
 a text `hello` (with a numeric `protocolVersion`, 2) within 5 s, with the main socket's rules (token, `Authorization` header, or the web sign-in cookie;
 no pairing codes, and the Local server's token is refused on the phone listener). The server then sends:
 
-- text `{"type":"format","codec":"avc1.…","width":W,"height":H,"udid":…}`; again only when the codec changes;
+- text `{"type":"format","codec":"avc1.…","width":W,"height":H,"udid":…}`; again when the codec or the size changes (see Input, rotation);
 - binary messages, one per access unit: `u32be flags` (bit 0 = keyframe) · `u64be timestampMicros` · H.264 Annex-B AU.
 
 A server without the stream (an older one, or one where the plugin isn't available on its OS) treats the path as the
@@ -49,14 +49,14 @@ main socket and answers the `hello` with a `welcome`: a client that gets a `welc
 it as "no stream".
 
 Each viewer starts at a keyframe. A viewer more than 512 KiB behind skips to the next keyframe (one is requested
-once it has drained). Viewers joining a running stream share one keyframe request per 500 ms. In S1a the stream is fixed at 0.5 scale and
-30 fps, and `format` is re-sent only on a codec change (a size change, such as rotation, comes in S2). Heartbeat is the main socket's.
+once it has drained). Viewers joining a running stream share one keyframe request per 500 ms. The stream is fixed at 0.5 scale and
+30 fps. Heartbeat is the main socket's.
 
 | Close code | Meaning |
 |---|---|
 | `4001` | no `hello` in 5 s, or a first frame that is not one |
 | `4002` | unsupported `protocolVersion` |
-| `1002` / `1003` | invalid JSON or `hello` / a binary frame from the client |
+| `1002` / `1003` | `1002`: the first message isn't a valid `hello` (bad JSON or fields); `1003`: a binary message from the client, at any time. Text after the hello is the plugin's (sim ignores what isn't valid input) |
 | `4003` | bad token (after 500 ms), or a revoked one or web sign-out |
 | `4004` | sim: no device chosen or it is gone, unknown worktree, not booted, the stream ended, trek-sim restarted, the stream failed to start, or an unexpected error |
 | `4005` | sim: the plugin is off for the project, `projectId` missing or unknown, or trek-sim is unavailable or stopped |
@@ -126,8 +126,77 @@ The web client opens the socket from the page to its own origin, which the sessi
 relay backpressure, so the decoder drops deltas itself when more than 8 chunks wait to decode. After any drop the
 picture can freeze until the next keyframe (trek-sim sends one every 2 s).
 
-Known limits: view-only (input is S2); one side column at a time; a rotation or size change doesn't re-send the
-`format` yet (the server sends one only when the codec changes), so the picture can keep its old size.
+Known limits: one side column at a time; no screenshots or MCP tools yet.
+
+## Input
+
+Viewers send input as JSON text messages on `/sim/stream` after the `hello`. After the hello, a text message that
+isn't valid input (bad JSON, an unknown `t`, a field out of range) is ignored; only a binary message from the client
+closes the stream (`1003`). Input is also dropped once the plugin is turned off for the project. Touch coordinates are fractions of
+the current video frame, top-left origin. Validation is `shared/input.ts` (`parseInput`).
+
+| Message | Fields | Rules |
+|---|---|---|
+| `touch` | `{t:'touch', phase, x, y}` | `phase` `down`, `move` or `up`; `x`, `y` finite, 0 to 1 |
+| `key` | `{t:'key', dir, usage}` | `dir` `down` or `up`; `usage` an integer HID keyboard-page usage, 0x04 to 0xE7 (modifiers are 0xE0 to 0xE7) |
+| `text` | `{t:'text', text}` | a non-empty string, at most 4096 UTF-16 units (`String.length`); typed as characters |
+| `button` | `{t:'button', name}` | `home`, `lock`, `side`, `siri`, `volumeUp`, `volumeDown`, `shake` (`lock` and `side` both press the side button) |
+| `rotate` | `{t:'rotate', to}` | `portrait`, `portraitUpsideDown`, `landscapeLeft`, `landscapeRight` |
+
+Anyone who can see a device can control it: input has no permission of its own, it is the viewing permission
+that opens the stream.
+
+**The queue.** `server/inputQueue.ts` keeps one queue per device, shared by all its viewers, in front of trek-sim's
+`input` op (one request per message, `{udid, event}`).
+
+- One request is in flight per device; the rest wait in order.
+- A `touch move` replaces a `move` from the same viewer queued right behind it; nothing else is coalesced.
+- A device has one finger: the first viewer to press holds it until it lifts, and other viewers' touches are ignored
+  meanwhile. Keys are tracked per viewer.
+- An `up` (touch or key) is never refused, even past the cap: a refused one would leave a finger or key down. A key
+  `up` gets that only for a key the same viewer holds; an up for a key it never pressed is dropped.
+- A viewer that leaves has its queued moves dropped, its finger lifted where it was and its held keys released.
+- When a stream ends, queued input, the finger and the held keys are dropped; if the device is still booted the finger
+  is lifted and the keys released first. A device that isn't booted has nothing to lift.
+- Cap: 256 waiting per device (not counting the one in flight). Past it a new move is dropped and any other message
+  takes a queued move's place, or is refused when there is none. It logs once, and again only after the queue has
+  drained below half. A failed send is logged at most once a minute per device and the queue goes on.
+- Timeouts: the server waits 55 s for an `input` reply, trek-sim 50 s for the op. The first touch after a boot can
+  wait for the HID connection (about 40 s; trek-sim warms it in the background when a stream starts), as can typing
+  4096 characters.
+
+**trek-sim.** The `input` op takes `{udid, event}` with the same event shapes. `text` is typed through the
+simulator's keyboard layout; characters it can't type (an emoji, say) are skipped and the rest is typed. The reply
+says how many were left out (`{skipped: n}`); the viewer isn't told (input is fire-and-forget), and the server logs a
+skip at most once a minute per device, as it does a failed send. `lock` presses the side button (the separate lock
+path does nothing on iOS 27), so it is the same as `side`: a press locks the device, and a second one while locked
+turns the screen on, as on the hardware. When a stream starts, trek-sim also turns the hardware keyboard on for the device. That setting
+persists per device: it outlives Trek (and the stream) and keeps the software keyboard hidden until it is turned off
+in the simulator (I/O → Keyboard → Connect Hardware Keyboard). The event
+`streamResized {streamId, width, height}` says the encoded size changed (a rotation). The server then updates the
+stream's size, re-sends `format` to every viewer (each reconfigures its decoder and starts again at a keyframe) and
+asks trek-sim for a keyframe, since trek-sim sends none for a resize.
+
+**The column.** While the stream is live and a frame has drawn, the picture takes input; otherwise the header buttons
+are disabled and anything sent is dropped.
+
+- Click and drag are a touch (primary button, moves coalesced to one per animation frame; a drag that leaves the
+  picture goes on, clamped to its edge). A trackpad scroll is a swipe (a virtual finger that lifts 120 ms after the
+  last wheel event); a pinch is ignored. No touch starts from a picture left over from before a rotation.
+- Click focuses the picture, and typing goes to the simulator ("Typing goes to the simulator — Esc to leave" shows
+  while it has focus). Esc leaves (gives the keyboard back to Trek); Tab goes to the simulator, as do the arrows.
+  Losing focus releases every key held.
+- Keys go as HID usages from the physical key (`KeyboardEvent.code`; letters, digits, F1 to F12, punctuation,
+  navigation, modifiers). Shift, Alt (and Control on macOS) go down on the device just before the next key that
+  needs them. The simulator doesn't repeat a held key, so each of the OS's repeats is sent as an up and a down (the
+  key stays down): holding Backspace keeps deleting.
+- The shortcut rule: the shortcut modifier (Cmd on macOS, Ctrl on Windows and Linux) is never held on the device.
+  Combos with it go to Trek, except A, C, X and Z, which become a Cmd combo on the device (select all, copy, cut,
+  undo); their repeats are not sent. Cmd/Ctrl+V pastes the clipboard's text as `text` (cut to 4096 units); characters
+  the simulator's keyboard layout can't type are left out (see above).
+- Header buttons: Home; Rotate (portrait to landscape left and back; Shift-click goes the other way, to landscape
+  right; the column remembers what it asked for, since a portrait-only screen turns the device but not the picture); and a ⋯ menu with Lock (the side
+  button), Siri, Volume up, Volume down and Shake.
 
 ## Settings
 
@@ -156,6 +225,6 @@ not part of `npm test`).
 
 ## Code
 
-`manifest.ts`; `client/` (`SimColumn.tsx`, `SimChip.tsx`, `DeviceSettings.tsx`, `controller.ts` the state machine, `view.ts` what each state shows, `decoder.ts` WebCodecs, `api.ts`); `shared/` (helper frame and stream chunk encoding); `server/` (`helper.ts` the process and its
+`manifest.ts`; `client/` (`SimColumn.tsx`, `SimChip.tsx`, `DeviceSettings.tsx`, `controller.ts` the state machine, `view.ts` what each state shows, `inputController.ts` and `keymap.ts` and `pointer.ts` input, `decoder.ts` WebCodecs, `api.ts`); `shared/` (helper frame and stream chunk encoding, `input.ts` input messages); `server/` (`helper.ts` the process and its
 requests, `devices.ts` the device list and worktree lookup, `handlers.ts` the `sim.*` methods, `streams.ts` the
-`/sim/stream` fan-out, `helperPath.ts`, `index.ts`).
+`/sim/stream` fan-out, `inputQueue.ts` the per-device input queue, `helperPath.ts`, `index.ts`).

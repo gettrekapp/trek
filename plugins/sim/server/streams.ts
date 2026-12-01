@@ -1,9 +1,13 @@
 // /sim/stream (iOS Simulator S1a): one trek-sim stream per device, fanned out to its viewers. Each viewer starts at
 // a keyframe; a viewer more than HIGH_WATER behind drops frames until the next keyframe (asking for one once it has
-// drained below LOW_WATER). The format message goes out again only when the codec changes; a size change (rotation)
-// isn't followed yet (S2). trek-sim says no streamEnded when it crashes, so its exit ends every stream.
+// drained below LOW_WATER). The format message goes out again when the codec or the size (rotation: trek-sim's
+// streamResized) changes. trek-sim says no streamEnded when it crashes, so its exit ends every stream.
+// Viewers send input up the same socket (S2): JSON text messages, through a per-device queue to trek-sim's `input` op,
+// once the viewer has its format (touch coordinates are fractions of the frame it describes).
 import type { PluginStreamContext, PluginStreamSocket, ServerPluginHost } from '../../../src/shared/plugins/server.ts'
 import { encodeStreamChunk } from '../shared/frames.ts'
+import { parseInput } from '../shared/input.ts'
+import { createInputQueue } from './inputQueue.ts'
 import type { Helper } from './helper.ts'
 import type { Devices } from './devices.ts'
 
@@ -17,12 +21,15 @@ const FPS = 30
 const MAX_REASON_BYTES = 123
 
 interface Viewer {
+  id: number
   socket: PluginStreamSocket
   /** Skipping frames until the next keyframe (a new viewer, or one that fell behind) */
   waitingForKey: boolean
   /** Fell behind and hasn't yet asked the helper for a keyframe */
   wantsKeyRequest: boolean
   sentFormat: boolean
+  /** Has had a format: its input means something */
+  hadFormat: boolean
 }
 interface DeviceStream {
   udid: string
@@ -38,6 +45,8 @@ interface DeviceStream {
   epoch: number
   /** When a joining viewer last asked for a keyframe */
   joinKeyAt?: number
+  /** trek-sim said the size changed (streamResized): streamStart's reply, if it comes later, is stale */
+  resized?: boolean
 }
 
 /** `text` cut to at most MAX_REASON_BYTES of UTF-8, at a character boundary */
@@ -69,7 +78,7 @@ export function codecFromKeyFrame(au: Uint8Array): string | undefined {
 export function createStreams(
   host: Pick<ServerPluginHost, 'log' | 'isEnabled'>,
   helper: Pick<Helper, 'request' | 'onVideo' | 'onEvent' | 'onExit'>,
-  devices: Pick<Devices, 'forWorktree'>,
+  devices: Pick<Devices, 'forWorktree' | 'state'>,
   options: { now?: () => number } = {}
 ) {
   const now = options.now ?? Date.now
@@ -78,6 +87,8 @@ export function createStreams(
   let nextStreamId = 1
   let disposed = false
   let helperExits = 0
+  let nextViewerId = 1
+  const input = createInputQueue({ send: (udid, event) => helper.request('input', { udid, event }), log: host.log })
 
   const forget = (stream: DeviceStream): void => {
     if (byUdid.get(stream.udid) === stream) byUdid.delete(stream.udid)
@@ -87,6 +98,7 @@ export function createStreams(
     // Both the codec (first keyframe) and the size (streamStart's reply) must be known.
     if (viewer.sentFormat || !stream.codec || !stream.width) return
     viewer.sentFormat = true
+    viewer.hadFormat = true
     viewer.socket.send(JSON.stringify({ type: 'format', codec: stream.codec, width: stream.width, height: stream.height, udid: stream.udid }))
   }
   const askKeyFrame = (stream: DeviceStream): void => {
@@ -145,27 +157,59 @@ export function createStreams(
     }
   })
   helper.onEvent((e) => {
-    if (e.event !== 'streamEnded' || typeof e.streamId !== 'number') return
+    if (typeof e.streamId !== 'number') return
     const stream = byId.get(e.streamId)
     if (!stream) return
+    if (e.event === 'streamResized') {
+      const { width, height } = e
+      if (typeof width !== 'number' || typeof height !== 'number' || width <= 0 || height <= 0) return
+      stream.width = width
+      stream.height = height
+      stream.resized = true
+      // Each viewer reconfigures its decoder for the new size, then starts again at the next keyframe. trek-sim
+      // doesn't send one for a resize (the new size's first IDR may even have come before this event), so ask.
+      for (const v of stream.viewers) {
+        v.sentFormat = false
+        v.waitingForKey = true
+        sendFormat(stream, v)
+      }
+      askKeyFrame(stream)
+      return
+    }
+    if (e.event !== 'streamEnded') return
     forget(stream)
+    // Before the viewers close (their viewerGone then finds no finger): a device still booted gets its finger lifted;
+    // one that left booted has nothing to lift.
+    input.clear(stream.udid, { lift: devices.state(stream.udid) === 'booted' })
     for (const v of [...stream.viewers]) v.socket.close(4004, 'stream ended')
   })
   helper.onExit(({ gaveUp }) => {
     helperExits++
     const all = [...byId.values()]
     for (const s of all) forget(s)
+    // trek-sim's HID connections went with it: nothing to lift.
+    for (const s of all) input.clear(s.udid)
     for (const s of all) for (const v of [...s.viewers]) v.socket.close(gaveUp ? 4005 : 4004, gaveUp ? 'trek-sim stopped' : 'trek-sim restarted')
   })
 
   const accept = (socket: PluginStreamSocket, ctx: PluginStreamContext): void => {
-    const viewer: Viewer = { socket, waitingForKey: true, wantsKeyRequest: false, sentFormat: false }
+    const viewer: Viewer = { id: nextViewerId++, socket, waitingForKey: true, wantsKeyRequest: false, sentFormat: false, hadFormat: false }
     let stream: DeviceStream | undefined
     let closed = false
+    const projectId = ctx.query.get('projectId')
     // Registered before any await: a listener registered after the socket closed never fires.
+    socket.onMessage((text) => {
+      if (!stream || !viewer.hadFormat || byId.get(stream.streamId) !== stream) return
+      // The plugin turned off for the project after the stream opened
+      if (!projectId || !host.isEnabled(projectId)) return
+      const event = parseInput(text)
+      if (event) input.push(stream.udid, viewer.id, event)
+    })
     socket.onClose(() => {
       closed = true
       if (!stream) return
+      // Before the stream stops: a finger this viewer held is lifted first.
+      input.viewerGone(stream.udid, viewer.id)
       stream.viewers.delete(viewer)
       if (stream.viewers.size === 0 && byId.get(stream.streamId) === stream) stop(stream)
     })
@@ -173,7 +217,6 @@ export function createStreams(
       socket.close(1001, 'server shutting down')
       return
     }
-    const projectId = ctx.query.get('projectId')
     // The server doesn't gate streams by project, and the query is the client's.
     if (!projectId || !host.isEnabled(projectId)) {
       socket.close(4005, 'the iOS Simulator plugin is off for this project')
@@ -194,6 +237,8 @@ export function createStreams(
         return
       }
       if (device.state !== 'booted') {
+        // A live stream's queue is its own to clear (streamEnded).
+        if (!byUdid.has(device.udid)) input.clear(device.udid)
         socket.close(4004, 'not booted')
         return
       }
@@ -209,9 +254,14 @@ export function createStreams(
           started: false,
           epoch: helperExits,
           starting: helper.request('streamStart', { udid: device.udid, streamId, scale: SCALE, fps: FPS }).then((r: { width: number; height: number }) => {
-            created.width = r.width
-            created.height = r.height
             created.started = true
+            if (!created.resized) {
+              created.width = r.width
+              created.height = r.height
+              return
+            }
+            // Resized before the reply: its size is newer, and the keyframe its viewers wait for wasn't asked yet.
+            if (byId.get(created.streamId) === created) askKeyFrame(created)
           })
         }
         byUdid.set(created.udid, created)

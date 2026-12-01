@@ -2,7 +2,7 @@ import Foundation
 import FBControlCore
 import FBSimulatorControl
 
-func handle(_ request: Request, hub: DeviceHub, streams: StreamHub) async {
+func handle(_ request: Request, hub: DeviceHub, streams: StreamHub, inputs: InputHub) async {
   do {
     let result: [String: Any]
     switch request.op {
@@ -35,6 +35,12 @@ func handle(_ request: Request, hub: DeviceHub, streams: StreamHub) async {
     case "streamStop":
       await streams.stop(streamId: try streamIdField(request))
       result = [:]
+    case "input":
+      let event = try parseInputEvent(request.fields["event"])
+      let sim = try hub.simulator(try string(request, "udid"))
+      // `{skipped: n}` when text had characters the keyboard layout can't type (they're left out).
+      let skipped = try await inputs.handle(sim: sim, event: event)
+      result = skipped > 0 ? ["skipped": skipped] : [:]
     case "keyFrame":
       try await streams.requestKeyFrame(streamId: try streamIdField(request))
       result = [:]
