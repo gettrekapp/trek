@@ -363,7 +363,7 @@ test("a down refused because another viewer holds the finger rejects CONFLICT; t
     queue.push('U1', 2, down(0.5, 0.5)) // the stream's caller ignores the promise: no unhandled rejection
     queue.push('U1', 2, up(0.5, 0.5))
     await assert.rejects(queue.push('U1', AGENT_VIEWER, down(0.5, 0.5)), (e) => e.code === 'CONFLICT' && e.message === TOUCHING)
-    await assert.rejects(queue.push('U1', AGENT_VIEWER, move(0.5, 0.5)), (e) => e.code === 'CONFLICT')
+    await assert.rejects(queue.push('U1', AGENT_VIEWER, move(0.5, 0.5)), (e) => e.code === 'CONFLICT' && e.message === TOUCHING)
     assert.equal(queue.fingerHeldBy('U1'), 1)
     queue.push('U1', 1, up(0.1, 0.1))
     await s.drain()
@@ -422,4 +422,15 @@ test("viewerGone's dropped moves settle", async () => {
   queue.viewerGone('U1', AGENT_VIEWER)
   await s.drain()
   assert.equal(await m, undefined)
+})
+
+test('a move or up when nobody holds the finger says the touch ended', async (t) => {
+  await noUnhandled(t, async () => {
+    const s = fakeSend(); const queue = createInputQueue({ send: s.send, log: fakeLog() })
+    for (const e of [move(0.1, 0.1), up(0.1, 0.1)]) {
+      await assert.rejects(queue.push('U1', AGENT_VIEWER, e), (err) => err.code === 'CONFLICT' && err.message === 'The touch ended (the stream stopped?)')
+    }
+    queue.push('U1', 1, move(0.1, 0.1)) // the stream's ignored push stays safe
+    assert.equal(s.calls.length, 0)
+  })
 })

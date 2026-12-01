@@ -7,7 +7,8 @@
 // ends) has its keys released like its finger.
 //
 // A push settles with trek-sim's reply (S4: an agent waits for its input) or rejects with its error; a touch refused
-// because another viewer holds the finger, or input refused at the cap, rejects CONFLICT. A move coalesced away settles
+// because another viewer holds the finger, or input refused at the cap, rejects CONFLICT (a move or up when nobody
+// holds the finger rejects CONFLICT too, saying the touch ended). A move coalesced away settles
 // with the move that replaced it; one dropped (its viewer left, or at the cap) settles with nothing; input dropped by
 // `clear` rejects. Every promise has a handler attached already, so a caller may ignore it (the stream does).
 import { pluginError } from '../../../src/shared/plugins/server.ts'
@@ -18,6 +19,7 @@ export const MAX_QUEUED = 256
 /** The agent's viewer id (S4); stream viewers count from 1 */
 export const AGENT_VIEWER = 0
 export const TOUCHING = 'The person is touching the simulator; try again in a moment'
+const TOUCH_ENDED = 'The touch ended (the stream stopped?)'
 const BACKED_UP = "The simulator's input is backed up; try again in a moment"
 const STOPPED = 'The simulator stopped taking input (did it shut down?)'
 const FAILURE_LOG_MS = 60_000
@@ -145,7 +147,8 @@ export function createInputQueue(options: InputQueueOptions) {
       const result = outcome(item)
       if (event.t === 'touch') {
         const held = q.finger
-        if (event.phase === 'down' ? held && held.viewerId !== viewerId : held?.viewerId !== viewerId) return refused(TOUCHING)
+        if (event.phase !== 'down' && !held) return refused(TOUCH_ENDED)
+        if (held && held.viewerId !== viewerId) return refused(TOUCHING)
         if (!enqueue(udid, q, item, event.phase === 'up')) return refused(BACKED_UP)
         q.finger = event.phase === 'up' ? undefined : { viewerId, x: event.x, y: event.y }
         return result

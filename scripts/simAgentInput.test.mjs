@@ -4,7 +4,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { AGENT_VIEWER, createInputQueue, TOUCHING } from '../plugins/sim/server/inputQueue.ts'
-import { createAgentInput } from '../plugins/sim/server/agentInput.ts'
+import { ANOTHER_AGENT, createAgentInput, MAX_SWIPE_MS } from '../plugins/sim/server/agentInput.ts'
 
 /** A helper whose screen is 402×874 points; `input` answers at once unless `failInput` says otherwise */
 function fakeHelper({ screen = { width: 402, height: 874 }, failInput } = {}) {
@@ -28,12 +28,12 @@ function fakeHelper({ screen = { width: 402, height: 874 }, failInput } = {}) {
   }
 }
 
-function setup(helperOptions) {
+function setup(helperOptions, { emit } = {}) {
   const helper = fakeHelper(helperOptions)
   const queue = createInputQueue({ send: (udid, event) => helper.request('input', { udid, event }), log: { warn() {} } })
   const emitted = []
   const waits = []
-  const agent = createAgentInput({ queue, helper, emit: (projectId, event, payload) => emitted.push([projectId, event, payload]), wait: (ms) => { waits.push(ms); return new Promise((r) => setTimeout(r, 0)) } })
+  const agent = createAgentInput({ queue, helper, emit: emit ?? ((projectId, event, payload) => emitted.push([projectId, event, payload])), wait: (ms) => { waits.push(ms); return new Promise((r) => setTimeout(r, 0)) } })
   return { helper, queue, agent, emitted, waits }
 }
 
@@ -96,7 +96,9 @@ test('a swipe: down, a move every ~16 ms along the line, up at the end; a swipe 
 
 test('a bad duration or point shape is BAD_REQUEST', async () => {
   const { agent } = setup()
-  for (const ms of [-1, 10_001, NaN, '100']) {
+  assert.equal(MAX_SWIPE_MS, 3000)
+  await setup().agent.swipe('p1', 'U1', { x: 1, y: 1 }, { x: 2, y: 2 }, 0)
+  for (const ms of [-1, 3001, NaN, '100']) {
     await assert.rejects(agent.swipe('p1', 'U1', { x: 1, y: 1 }, { x: 2, y: 2 }, ms), (e) => e.code === 'BAD_REQUEST', String(ms))
   }
   await assert.rejects(agent.swipe('p1', 'U1', null, { x: 2, y: 2 }, 100), (e) => e.code === 'BAD_REQUEST')
@@ -131,4 +133,26 @@ test('text and buttons go as the agent and never conflict with a held finger', a
   await assert.rejects(agent.type('U1', 5), (e) => e.code === 'BAD_REQUEST')
   await assert.rejects(agent.press('U1', 'power'), (e) => e.code === 'BAD_REQUEST' && /home/.test(e.message))
   assert.equal(AGENT_VIEWER, 0, 'no stream viewer has id 0 (they count from 1)')
+})
+
+test("one agent gesture at a time: a tap or swipe during another session's swipe is refused, and the swipe completes", async () => {
+  const { helper, agent, queue } = setup()
+  const swiping = agent.swipe('p1', 'U1', { x: 0, y: 0 }, { x: 402, y: 0 }, 160)
+  await new Promise((r) => setTimeout(r, 0))
+  assert.equal(queue.fingerHeldBy('U1'), AGENT_VIEWER)
+  await assert.rejects(agent.tap('p1', 'U1', 10, 10), (e) => e.code === 'CONFLICT' && e.message === ANOTHER_AGENT)
+  await assert.rejects(agent.swipe('p1', 'U1', { x: 1, y: 1 }, { x: 2, y: 2 }, 32), (e) => e.code === 'CONFLICT' && e.message === ANOTHER_AGENT)
+  await swiping
+  const phases = helper.inputs().map((e) => e.phase)
+  assert.deepEqual([phases[0], phases.at(-1), phases.filter((p) => p === 'down').length], ['down', 'up', 1])
+  assert.equal(queue.fingerHeldBy('U1'), undefined)
+  await agent.tap('p1', 'U1', 10, 10)
+})
+
+test('a throwing emit fails neither a tap nor a swipe, and the finger is lifted', async () => {
+  const { helper, agent, queue } = setup(undefined, { emit: () => { throw new Error('no windows') } })
+  await agent.tap('p1', 'U1', 10, 10)
+  await agent.swipe('p1', 'U1', { x: 0, y: 0 }, { x: 10, y: 0 }, 32)
+  assert.deepEqual(helper.inputs().map((e) => e.phase), ['down', 'up', 'down', 'move', 'move', 'up'])
+  assert.equal(queue.fingerHeldBy('U1'), undefined)
 })
