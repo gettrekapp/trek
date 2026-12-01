@@ -2203,9 +2203,10 @@ starts with the server and is closed at shutdown.
 - A tool call's result is `{content: [{type: "text", text: <JSON of the result,
   indented by 2>}], isError: false}`. A plugin tool may instead return content
   items (`mcpContent(...)`): 1 to 8 of them, each `{type: "text", text}` or a
-  base64 image `{type: "image", data, mimeType: "image/png" | "image/jpeg"}`, sent
-  as the result's `content` as they are; items that are not that are the error
-  result "bad tool content". A tool that fails answers `isError: true`
+  base64 image `{type: "image", data, mimeType: "image/png" | "image/jpeg"}` of at
+  most 8,000,000 characters, 16,000,000 characters in all, sent as the result's
+  `content` with only those keys; items that are not that are the error result
+  "bad tool content" (the server logs why). A tool that fails answers `isError: true`
   with the error message as the text (the wire code is not carried). An unlisted
   tool is the JSON-RPC error `-32602` "Unknown tool: <name>".
 

@@ -205,7 +205,8 @@ test("MCP: a plugin tool's content items (an image) come back from tools/call as
     instance: {
       mcpTools: [
         { definition: { name: 'echo_shot', description: 'A picture', inputSchema: { type: 'object' } }, call: () => mcpContent(items) },
-        { definition: { name: 'echo_tool', description: 'Echoes', inputSchema: { type: 'object' } }, call: (args) => ({ args }) }
+        { definition: { name: 'echo_tool', description: 'Echoes', inputSchema: { type: 'object' } }, call: (args) => ({ args }) },
+        { definition: { name: 'echo_fail', description: 'Fails', inputSchema: { type: 'object' } }, call: () => { throw pluginError('BAD_STATE', 'not booted') } }
       ]
     }
   })
@@ -215,6 +216,7 @@ test("MCP: a plugin tool's content items (an image) come back from tools/call as
   const call = async (name) => (await handleMcpBody(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: { a: 1 } } }), ctx)).json.result
   assert.deepEqual(await call('echo_shot'), { content: items, isError: false })
   assert.deepEqual(await call('echo_tool'), { content: [{ type: 'text', text: JSON.stringify({ args: { a: 1 } }, null, 2) }], isError: false })
+  assert.deepEqual(await call('echo_fail'), { content: [{ type: 'text', text: 'not booted' }], isError: true })
 })
 
 test("session prompts: those of the plugins on in the project, joined; one that throws is left out", (t) => {
