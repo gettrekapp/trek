@@ -1,12 +1,12 @@
 // A worktree (6a): its branch's tag, ticket, pull request and git state on one line; its pull
 // request's notice (ui/PrNotice.tsx); its sessions first (ui/SessionList.tsx), each a row with its
 // state mark, a decision answered in place, and Restart and Close behind its ⋯; New session (agent
-// and session type); then a short list: Changes (its review), Branch details (ui/BranchDetails.tsx:
-// tag, custom tags, note, ticket, pull request and its watch), Load or Unload sessions, Promote to
-// primary (the main checkout: Promote branch to worktree; both need the server's `promote`), and
-// Remove worktree (not for the main checkout). On a server older than plugins E1, with the
-// worktree's dev stack or Docker VM running, only the desktop can promote or remove it. Its path
-// is at the bottom.
+// and session type); then a short list: Changes (its review), Simulator (when the server's iOS
+// Simulator plugin is on), Branch details (ui/BranchDetails.tsx: tag, custom tags, note, ticket,
+// pull request and its watch), Load or Unload sessions, Promote to primary (the main checkout:
+// Promote branch to worktree; both need the server's `promote`), and Remove worktree (not for the
+// main checkout). On a server older than plugins E1, with the worktree's dev stack or Docker VM
+// running, only the desktop can promote or remove it. Its path is at the bottom.
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { KeyboardAvoidingView, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
 import { router, Stack, useFocusEffect, useLocalSearchParams } from 'expo-router'
@@ -34,7 +34,8 @@ import { branchParts, type BranchPart } from '../../../../../src/logic/worktreeL
 import { rowGit } from '../../../../../src/logic/worktreeRow.ts'
 import { refusedAsDirty, removeQuestion, removeWorktree, teardownRemove } from '../../../../../src/logic/worktrees.ts'
 import { demoteBranch, promoteWorktree, type PromoteFlowOutcome } from '../../../../../src/logic/promote.ts'
-import { changesRoute, projectRoute, sessionRoute, worktreeRoute } from '../../../../../src/logic/routes.ts'
+import { changesRoute, projectRoute, sessionRoute, simulatorRoute, worktreeRoute } from '../../../../../src/logic/routes.ts'
+import { simRowVisible } from '../../../../../src/logic/sim.ts'
 import { errorMessage, useConnectionNotice, useServer, useTopic } from '../../../../../src/state/hooks.ts'
 import { useServers } from '../../../../../src/state/ServersProvider.tsx'
 import { TEARDOWN_UNCHECKED, teardownBlocker, teardownPlan } from '../../../../../src/state/teardown.ts'
@@ -459,6 +460,12 @@ export default function WorktreeScreen(): React.JSX.Element {
               <Text style={{ flex: 1, color: colors.text, fontSize: 15 }}>Changes</Text>
               <Text style={{ color: colors.muted, fontSize: 15 }}>›</Text>
             </Pressable>
+            {project && simRowVisible(server?.connection.welcome, project.settings) ? (
+              <Pressable accessibilityRole="button" style={listRow} onPress={() => router.push(simulatorRoute(serverId, projectId, worktreeId))}>
+                <Text style={{ flex: 1, color: colors.text, fontSize: 15 }}>Simulator</Text>
+                <Text style={{ color: colors.muted, fontSize: 15 }}>›</Text>
+              </Pressable>
+            ) : null}
             {project && found && worktree.branch ? (
               <>
                 <Pressable accessibilityRole="button" accessibilityState={{ expanded: branchOpen }} style={listRow} onPress={() => setBranchOpen((o) => !o)}>
