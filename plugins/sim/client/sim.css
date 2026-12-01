@@ -298,8 +298,82 @@
   outline-offset: 1px;
 }
 
+/* S4: the header says "Agent" for a moment after an agent touches the simulator */
+.sim-agent {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--accent) 22%, transparent);
+  color: var(--text);
+  font-size: 11px;
+}
+
+/* S4: where an agent touched, over the picture; never in the way of the pointer */
+.sim-markers {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.sim-marker {
+  position: absolute;
+  inset: 0;
+  animation: sim-marker-fade 600ms ease-out forwards;
+}
+
+.sim-marker-tap,
+.sim-marker-end {
+  inset: auto;
+  width: 28px;
+  height: 28px;
+  margin: -14px 0 0 -14px;
+  border: 3px solid var(--accent);
+  border-radius: 50%;
+  box-sizing: border-box;
+}
+
+.sim-marker-tap {
+  animation: sim-marker-fade 600ms ease-out forwards, sim-marker-grow 600ms ease-out forwards;
+}
+
+.sim-marker-end {
+  position: absolute;
+}
+
+.sim-marker-line {
+  position: absolute;
+  height: 3px;
+  margin-top: -1.5px;
+  border-radius: 2px;
+  background: var(--accent);
+  transform-origin: 0 50%;
+}
+
+@keyframes sim-marker-fade {
+  from {
+    opacity: 0.9;
+  }
+  to {
+    opacity: 0;
+  }
+}
+
+@keyframes sim-marker-grow {
+  from {
+    transform: scale(0.6);
+  }
+  to {
+    transform: scale(1.4);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .sim-spinner {
     animation: none;
+  }
+  /* Still fades (it is how a marker goes away), without growing */
+  .sim-marker-tap {
+    animation: sim-marker-fade 600ms ease-out forwards;
   }
 }

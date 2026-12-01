@@ -5,6 +5,8 @@
 // buttons. Event → message logic (and the keyboard shortcut rules): inputController.ts.
 // S3: the header's Own simulator toggle gives the worktree its own device (turning it off deletes that device, so it
 // asks first, inline), and a worktree on the repository's shared device says how many others share it.
+// S4: where an agent tapped or swiped (`sim.agentTouch`) shows over the live picture as a fading ring or line, and the
+// header says "Agent" for a moment. Placement: markers.ts.
 import { useCallback, useEffect, useId, useRef, useState, useSyncExternalStore } from 'react'
 import { usePluginHost, type WorktreeSlotProps } from '../../../src/shared/plugins/client.ts'
 import type { SimButton } from '../shared/input.ts'
@@ -12,6 +14,7 @@ import { createSimApi, openSimStream, type SimOwnedEvent } from './api.ts'
 import { createSimController, NO_OWN, type SimController, type SimViewState } from './controller.ts'
 import { onRepoDeviceChange } from './devices.ts'
 import { createInputHandlers, currentOrientation, INITIAL_ROTATE, pictureMatches, rotateNext, shapeOf, type InputHandlers, type RotateRequest } from './inputController.ts'
+import { AGENT_BADGE_MS, MARKER_MS, markerStyle, parseAgentTouch, pictureRect, swipeStyle } from './markers.ts'
 import { frameFraction, wheelPixels } from './pointer.ts'
 import { keepsLastFrame, ownToggleView, simColumnView, UNMAPPED_TEXT, type OwnToggleView } from './view.ts'
 
@@ -62,6 +65,11 @@ function pictureAt(canvas: HTMLCanvasElement, clientX: number, clientY: number, 
     css: { width: frame.width * scale, height: frame.height * scale }
   }
 }
+
+/** An agent's touch on screen, in CSS px within the column body */
+type Marker =
+  | { id: number; kind: 'tap'; left: number; top: number }
+  | { id: number; kind: 'swipe'; left: number; top: number; length: number; angle: number; endLeft: number; endTop: number }
 
 /** Cmd is the shortcut modifier on macOS (and iPadOS, which reports itself as a Mac); Control elsewhere */
 function isMacPlatform(): boolean {
@@ -179,6 +187,55 @@ function SimColumnBody({ worktree }: WorktreeSlotProps): React.JSX.Element {
     const format = liveFormatRef.current
     return format !== null && pictureMatches(canvas, format)
   }
+  const stateRef = useRef(state)
+  stateRef.current = state
+
+  // An agent's touches (S4): only over a live picture of this column's device
+  const [markers, setMarkers] = useState<Marker[]>([])
+  const [agentBadge, setAgentBadge] = useState(false)
+  const removeMarker = useCallback((id: number) => setMarkers((all) => all.filter((m) => m.id !== id)), [])
+  useEffect(() => {
+    let nextId = 1
+    const timers = new Set<number>()
+    let badgeTimer: number | undefined
+    const later = (fn: () => void, ms: number): number => {
+      const t = window.setTimeout(() => { timers.delete(t); fn() }, ms)
+      timers.add(t)
+      return t
+    }
+    const off = host.onEvent('agentTouch', (data) => {
+      const e = parseAgentTouch(data)
+      const canvas = canvasRef.current
+      const current = stateRef.current
+      if (!e || !canvas || canvas.hidden || current.kind !== 'streaming' || current.device?.udid !== e.udid || !pictureCurrent(canvas)) return
+      const rect = pictureRect({ width: canvas.clientWidth, height: canvas.clientHeight }, { width: canvas.width, height: canvas.height })
+      if (!rect) return
+      // Within the body: the canvas sits inside its padding
+      const inBody = { ...rect, left: rect.left + canvas.offsetLeft, top: rect.top + canvas.offsetTop }
+      const id = nextId++
+      const marker: Marker = e.kind === 'swipe'
+        ? (() => {
+            const line = swipeStyle(inBody, e.x, e.y, e.toX ?? e.x, e.toY ?? e.y)
+            const end = markerStyle(inBody, e.toX ?? e.x, e.toY ?? e.y)
+            return { id, kind: 'swipe', ...line, endLeft: end.left, endTop: end.top }
+          })()
+        : { id, kind: 'tap', ...markerStyle(inBody, e.x, e.y) }
+      setMarkers((all) => [...all, marker])
+      // animationend removes it; this is for when it never comes (a hidden window, no animations)
+      later(() => removeMarker(id), MARKER_MS + 400)
+      setAgentBadge(true)
+      if (badgeTimer !== undefined) { window.clearTimeout(badgeTimer); timers.delete(badgeTimer) }
+      badgeTimer = later(() => setAgentBadge(false), AGENT_BADGE_MS)
+    })
+    return () => {
+      off()
+      for (const t of timers) window.clearTimeout(t)
+    }
+  }, [host, removeMarker])
+  // Not live any more: nothing of the old picture's touches stays
+  const streaming = state.kind === 'streaming'
+  useEffect(() => { if (!streaming) setMarkers([]) }, [streaming])
+
   const ownView = ownToggleView(state)
   const view = worktree.id
     ? simColumnView(state, keep)
@@ -274,6 +331,7 @@ function SimColumnBody({ worktree }: WorktreeSlotProps): React.JSX.Element {
     <div className="sim-column">
       <div className="sim-header">
         <span className="sim-device" title={state.device?.udid}>{state.device?.name ?? 'Simulator'}</span>
+        {agentBadge && <span className="sim-agent" title="An agent is touching the simulator">Agent</span>}
         <span className="sim-status" role="status">{view.status}</span>
         {worktree.id && ownView.show && (
           <OwnToggle view={ownView} onSet={(own) => void controller?.setOwn(own)} />
@@ -340,6 +398,20 @@ function SimColumnBody({ worktree }: WorktreeSlotProps): React.JSX.Element {
             onBlur={onBlur}
             onContextMenu={(e) => { if (inputEnabled) e.preventDefault() }}
           />
+        )}
+        {markers.length > 0 && (
+          <div className="sim-markers" aria-hidden="true">
+            {markers.map((m) =>
+              m.kind === 'tap' ? (
+                <span key={m.id} className="sim-marker sim-marker-tap" style={{ left: m.left, top: m.top }} onAnimationEnd={() => removeMarker(m.id)} />
+              ) : (
+                <span key={m.id} className="sim-marker sim-marker-swipe" onAnimationEnd={() => removeMarker(m.id)}>
+                  <span className="sim-marker-line" style={{ left: m.left, top: m.top, width: m.length, transform: `rotate(${m.angle}deg)` }} />
+                  <span className="sim-marker-end" style={{ left: m.endLeft, top: m.endTop }} />
+                </span>
+              )
+            )}
+          </div>
         )}
         {(view.message || view.spinner) && (
           <div className={`sim-message${view.canvas !== 'hidden' ? ' over' : ''}`}>

@@ -1,9 +1,11 @@
 // scripts/simClient.test.mjs — the sim client's registration and its pure UI helpers (iOS Simulator S1b-1): the
-// Settings device list (devices.ts) and what the Simulator column shows for each view state (view.ts).
+// Settings device list (devices.ts) and what the Simulator column shows for each view state (view.ts); S4: where an
+// agent's touch markers go over the letterboxed picture (markers.ts).
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { deviceStateLabel, devicesByRuntime, onRepoDeviceChange, parseBootLimit, pickableDevices, projectDeviceOf, sharedLabel, withProjectDevice } from '../plugins/sim/client/devices.ts'
+import { markerStyle, parseAgentTouch, pictureRect, swipeStyle } from '../plugins/sim/client/markers.ts'
 import { CHOOSE_DEVICE_TEXT, keepsLastFrame, OWN_OFF_TITLE, ownToggleView, simColumnView } from '../plugins/sim/client/view.ts'
 
 // builtin.client.ts pulls in .tsx client halves, which plain Node can't load: its array literal, read as text.
@@ -235,4 +237,46 @@ test('simColumnView: Boot / Shut down disabled and no input while Own changes', 
   assert.equal(down.busy, true, 'the body Boot is disabled too')
   assert.equal(simColumnView(ownState(), false).busy, false)
   assert.equal(simColumnView({ ...live(true), ownBusy: null }, false).inputEnabled, true)
+})
+
+test('pictureRect: the picture inside the canvas box (object-fit: contain), letterboxed either way', () => {
+  // A portrait 402×874 frame in a wide box: bars left and right.
+  assert.deepEqual(pictureRect({ width: 600, height: 437 }, { width: 804, height: 1748 }), { left: 199.5, top: 0, width: 201, height: 437 })
+  // The same device rotated (874×402) in a tall box: bars top and bottom.
+  assert.deepEqual(pictureRect({ width: 437, height: 600 }, { width: 1748, height: 804 }), { left: 0, top: 199.5, width: 437, height: 201 })
+  // Exactly the aspect: no bars.
+  assert.deepEqual(pictureRect({ width: 201, height: 437 }, { width: 402, height: 874 }), { left: 0, top: 0, width: 201, height: 437 })
+  for (const [box, frame] of [[{ width: 0, height: 10 }, { width: 1, height: 1 }], [{ width: 10, height: 10 }, { width: 0, height: 1 }]]) {
+    assert.equal(pictureRect(box, frame), null)
+  }
+})
+
+test('markerStyle: a fraction of the picture as CSS px within the canvas box', () => {
+  const portrait = pictureRect({ width: 600, height: 437 }, { width: 804, height: 1748 })
+  assert.deepEqual(markerStyle(portrait, 0, 0), { left: 199.5, top: 0 })
+  assert.deepEqual(markerStyle(portrait, 0.5, 0.5), { left: 300, top: 218.5 })
+  assert.deepEqual(markerStyle(portrait, 1, 1), { left: 400.5, top: 437 })
+  const landscape = pictureRect({ width: 437, height: 600 }, { width: 1748, height: 804 })
+  assert.deepEqual(markerStyle(landscape, 1, 0), { left: 437, top: 199.5 })
+  // Out of range is clamped to the picture.
+  assert.deepEqual(markerStyle(portrait, -1, 2), { left: 199.5, top: 437 })
+})
+
+test('swipeStyle: the line from the start, its length and angle in the picture', () => {
+  const rect = { left: 10, top: 20, width: 200, height: 400 }
+  assert.deepEqual(swipeStyle(rect, 0, 0, 1, 0), { left: 10, top: 20, length: 200, angle: 0 })
+  assert.deepEqual(swipeStyle(rect, 0.5, 1, 0.5, 0), { left: 110, top: 420, length: 400, angle: -90 })
+  const diag = swipeStyle(rect, 0, 0, 1, 1)
+  assert.ok(Math.abs(diag.length - Math.hypot(200, 400)) < 1e-9)
+  assert.ok(Math.abs(diag.angle - (Math.atan2(400, 200) * 180) / Math.PI) < 1e-9)
+})
+
+test('parseAgentTouch: a tap or a swipe in fractions; anything else is ignored', () => {
+  assert.deepEqual(parseAgentTouch({ udid: 'U1', x: 0.5, y: 0.25, kind: 'tap' }), { udid: 'U1', x: 0.5, y: 0.25, kind: 'tap' })
+  assert.deepEqual(parseAgentTouch({ udid: 'U1', x: 0, y: 0, toX: 1, toY: 1, kind: 'swipe' }), { udid: 'U1', x: 0, y: 0, toX: 1, toY: 1, kind: 'swipe' })
+  assert.deepEqual(parseAgentTouch({ udid: 'U1', x: 0, y: 0, toX: 1, toY: 1, kind: 'tap' }), { udid: 'U1', x: 0, y: 0, kind: 'tap' })
+  for (const bad of [null, 'x', {}, { udid: '', x: 0, y: 0, kind: 'tap' }, { udid: 'U1', x: 1.5, y: 0, kind: 'tap' }, { udid: 'U1', x: 0, y: NaN, kind: 'tap' },
+    { udid: 'U1', x: 0, y: 0, kind: 'down' }, { udid: 'U1', x: 0, y: 0, kind: 'swipe' }, { udid: 'U1', x: 0, y: 0, toX: 2, toY: 0, kind: 'swipe' }]) {
+    assert.equal(parseAgentTouch(bad), null, JSON.stringify(bad))
+  }
 })
