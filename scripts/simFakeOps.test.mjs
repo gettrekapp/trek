@@ -162,3 +162,62 @@ test('describeUi: the default home-screen list (one Settings, two OK), or FAKE_S
   await h2.request('boot', { udid: 'U1' })
   assert.deepEqual((await h2.request('describeUi', { udid: 'U1' })).elements, custom)
 })
+
+test('openUrl, install, launch, logs: NOT_FOUND for a missing device, BAD_STATE until booted', async (t) => {
+  const { h } = helperFor(t)
+  await h.ready()
+  const params = { openUrl: { url: 'https://example.com' }, install: { path: '/w/App.app' }, launch: { bundleId: 'com.example.app' }, logs: {} }
+  for (const [op, p] of Object.entries(params)) {
+    await assert.rejects(h.request(op, { udid: 'nope', ...p }), code('NOT_FOUND'))
+    await assert.rejects(h.request(op, { udid: 'U1', ...p }), (e) => e.code === 'BAD_STATE' && /not booted/.test(e.message))
+  }
+})
+
+test('openUrl: an absolute URL, recorded in FAKE_SIM_LOG; anything else FAILED', async (t) => {
+  let log
+  const { h } = helperFor(t, (dir) => ({ FAKE_SIM_LOG: (log = join(dir, 'requests.jsonl')) }))
+  await h.ready()
+  await h.request('boot', { udid: 'U1' })
+  assert.deepEqual(await h.request('openUrl', { udid: 'U1', url: 'https://example.com/a?b=1' }), {})
+  await assert.rejects(h.request('openUrl', { udid: 'U1', url: 'not a url' }), (e) => e.code === 'FAILED' && /absolute URL/.test(e.message))
+  await assert.rejects(h.request('openUrl', { udid: 'U1' }), (e) => e.code === 'FAILED' && /url is required/.test(e.message))
+  const opened = readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l)).filter((l) => l.op === 'openUrl')
+  assert.equal(opened[0].url, 'https://example.com/a?b=1')
+})
+
+test('install a .app path → its bundle id, else FAILED; launch → a pid; bad fields FAILED', async (t) => {
+  const { h } = helperFor(t)
+  await h.ready()
+  await h.request('boot', { udid: 'U1' })
+  assert.deepEqual(await h.request('install', { udid: 'U1', path: '/w/build/App.app' }), { bundleId: 'com.example.app' })
+  await assert.rejects(h.request('install', { udid: 'U1', path: '/w/build/App.ipa' }), (e) => e.code === 'FAILED' && /\.app directory/.test(e.message))
+  await assert.rejects(h.request('install', { udid: 'U1' }), (e) => e.code === 'FAILED' && /path is required/.test(e.message))
+  assert.deepEqual(await h.request('launch', { udid: 'U1', bundleId: 'com.example.app' }), { pid: 4242 })
+  assert.deepEqual(await h.request('launch', { udid: 'U1', bundleId: 'com.example.app', relaunch: true }), { pid: 4242 })
+  await assert.rejects(h.request('launch', { udid: 'U1', bundleId: 'com.example.app', relaunch: 'yes' }), (e) => e.code === 'FAILED' && /relaunch/.test(e.message))
+  await assert.rejects(h.request('launch', { udid: 'U1', bundleId: 'a" OR 1' }), (e) => e.code === 'FAILED' && /bundleId must be/.test(e.message))
+  await assert.rejects(h.request('launch', { udid: 'U1' }), (e) => e.code === 'FAILED' && /bundleId is required/.test(e.message))
+})
+
+test('logs: the last `lines` canned lines of the process, truncated when cut; bad fields FAILED', async (t) => {
+  const { h } = helperFor(t)
+  await h.ready()
+  await h.request('boot', { udid: 'U1' })
+  const dflt = await h.request('logs', { udid: 'U1' })
+  assert.equal(dflt.text.split('\n').length, 100)
+  assert.equal(dflt.truncated, true)
+  assert.match(dflt.text.split('\n').at(-1), /fake log line 150$/)
+  const sb = await h.request('logs', { udid: 'U1', process: 'SpringBoard', lines: 20, seconds: 30 })
+  assert.equal(sb.text.split('\n').length, 20)
+  assert.ok(sb.text.split('\n').every((l) => / SpringBoard\[/.test(l)))
+  const app = await h.request('logs', { udid: 'U1', bundleId: 'com.example.App', lines: 1000 })
+  assert.equal(app.text.split('\n').length, 150)
+  assert.equal(app.truncated, false)
+  assert.match(app.text, / App\[/)
+  for (const [fields, re] of [
+    [{ seconds: 0 }, /seconds/], [{ seconds: 601 }, /seconds/], [{ lines: 0 }, /lines/], [{ lines: 1001 }, /lines/], [{ lines: 2.5 }, /lines/],
+    [{ process: 'x" OR 1' }, /process must be/], [{ bundleId: 'a b' }, /bundleId must be/], [{ process: 'A', bundleId: 'b.c' }, /not both/],
+  ]) {
+    await assert.rejects(h.request('logs', { udid: 'U1', ...fields }), (e) => e.code === 'FAILED' && re.test(e.message))
+  }
+})

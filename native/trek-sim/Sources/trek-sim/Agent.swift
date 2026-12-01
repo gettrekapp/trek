@@ -71,8 +71,9 @@ let axSettle: Double = 7
 /// host accessibility backend (no guest helper): ~3 s the first time after a boot, tens of ms after.
 ///
 /// An accessibility read within ~2 s of a boot finishing leaves the device's accessibility service answering "no
-/// frontmost application" until the next boot (iOS 27.2; 3.5 s after was fine), so a device that reached booted
-/// less than `axSettle` ago is waited for first. A device booted before this process saw it is taken as settled.
+/// frontmost application" until the next boot (iOS 27.2; 3.5 s after was fine), so a device booted less than
+/// `axSettle` ago (`DeviceHub.bootedAt`) is waited for first. A device booted before this process saw it is taken
+/// as settled.
 func describeUi(_ sim: Simulator, bootedAt: DispatchTime?) async throws -> (elements: [[String: Any]], truncated: Bool) {
   if let bootedAt {
     let since = Double(DispatchTime.now().uptimeNanoseconds - bootedAt.uptimeNanoseconds) / 1e9
@@ -120,4 +121,125 @@ private func text(of value: AccessibilityAttributeValue) -> String {
     guard let data = try? JSONEncoder().encode(value), let s = String(data: data, encoding: .utf8) else { return "" }
     return s
   }
+}
+
+// MARK: - openUrl, install, launch
+
+func openUrl(_ sim: Simulator, _ raw: String) async throws {
+  guard let url = URL(string: raw), let scheme = url.scheme, !scheme.isEmpty else {
+    throw TrekSimError.failed("url must be an absolute URL")
+  }
+  try await sim.lifecycle.open(url)
+}
+
+/// Installs the `.app` directory at `path` (the server has checked it lies inside the worktree); returns its bundle id.
+func install(_ sim: Simulator, path: String) async throws -> String {
+  var isDirectory: ObjCBool = false
+  guard path.hasSuffix(".app"), FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory), isDirectory.boolValue else {
+    throw TrekSimError.failed("path must be an existing .app directory")
+  }
+  return try await sim.application.install(atPath: path).bundle.identifier
+}
+
+/// Launches an installed app (brought forward if it's running, or killed and started afresh with `relaunch`).
+func launch(_ sim: Simulator, bundleId: String, relaunch: Bool) async throws -> Int {
+  let config = ApplicationLaunchConfiguration(
+    bundleID: bundleId, bundleName: nil, arguments: [], environment: [:], waitForDebugger: false,
+    launchMode: relaunch ? .relaunchIfRunning : .foregroundIfRunning)
+  do {
+    return Int(try await sim.application.launch(config).processIdentifier)
+  } catch SimulatorApplicationLaunchError.launchingUninstalledApplication {
+    throw TrekSimError.notFound("\(bundleId) is not installed")
+  }
+}
+
+// MARK: - logs
+
+/// What may go in a log predicate: process names and bundle ids, never free text.
+func isLogIdentifier(_ s: String) -> Bool {
+  !s.isEmpty && s.utf8.count <= 255 && s.unicodeScalars.allSatisfy { c in
+    (c >= "A" && c <= "Z") || (c >= "a" && c <= "z") || (c >= "0" && c <= "9") || c == "." || c == "_" || c == "-"
+  }
+}
+
+/// The installed app's executable name (its process name), from its Info.plist.
+func executableName(_ sim: Simulator, bundleId: String) async throws -> String {
+  let app: InstalledApplication
+  do { app = try await sim.application.installed(bundleID: bundleId) } catch {
+    throw TrekSimError.notFound("\(bundleId) is not installed")
+  }
+  let plist = URL(fileURLWithPath: app.bundle.path).appendingPathComponent("Info.plist")
+  let info = (try? Data(contentsOf: plist)).flatMap { try? PropertyListSerialization.propertyList(from: $0, format: nil) } as? [String: Any]
+  guard let name = (info?["CFBundleExecutable"] as? String) ?? app.bundle.binary.map({ ($0.path as NSString).lastPathComponent }) else {
+    throw TrekSimError.failed("\(bundleId) has no executable name")
+  }
+  return name
+}
+
+/// The server's logs timeout is 30 s; give up a little earlier so the reply says why.
+let logsDeadline: TimeInterval = 25
+/// Output kept while `log show` runs: the tail only (the oldest is dropped past this).
+let maxLogBytes = 8 * 1024 * 1024
+
+/// The device's unified log for the last `seconds`, in the compact style, optionally only `process`'s lines:
+/// the runtime's own `log show` run inside the simulator. Keeps the last `lines` lines.
+func logs(_ sim: Simulator, seconds: Int, lines: Int, process: String?) async throws -> (text: String, truncated: Bool) {
+  var args = ["show", "--last", "\(seconds)s", "--style", "compact"]
+  if let process {
+    guard isLogIdentifier(process) else { throw TrekSimError.failed("process must be letters, digits, '.', '_' or '-'") }
+    args += ["--predicate", "process == \"\(process)\""]
+  }
+  let sink = LogSink(limit: maxLogBytes)
+  guard let op = try await sim.log.tail(arguments: args, consumer: sink) as? ProcessLogOperation else {
+    throw TrekSimError.failed("log show did not start")
+  }
+  let process = op.process
+  do {
+    try await withDeadline(seconds: logsDeadline, timeoutError: TrekSimError.failed("log show took longer than \(Int(logsDeadline)) s")) {
+      let status = try await process.terminationStatus
+      guard ExitPolicy.mustExitZero.accepts(status) else { throw TrekSimError.failed("log show failed (\(status))") }
+    }
+  } catch {
+    _ = await process.terminate(gracePeriod: 1)
+    throw error
+  }
+  // The exit can come before the last output is read.
+  for _ in 0..<40 where !sink.ended { try await Task.sleep(for: .milliseconds(50)) }
+  var all = String(decoding: sink.data, as: UTF8.self).split(separator: "\n", omittingEmptySubsequences: true)
+  // The compact style's column header.
+  if let first = all.first, first.hasPrefix("Timestamp") { all.removeFirst() }
+  let truncated = sink.dropped || all.count > lines
+  return (all.suffix(lines).joined(separator: "\n"), truncated)
+}
+
+/// Collects a subprocess's stdout, keeping at most `limit` bytes (the newest, cut at a line start).
+final class LogSink: DataConsumer, @unchecked Sendable {
+  private let lock = NSLock()
+  private var buffer = Data()
+  private var droppedAny = false
+  private var eof = false
+  private let limit: Int
+
+  init(limit: Int) { self.limit = limit }
+
+  var consumption: DataConsumption { .synchronous }
+
+  func consumeData(_ data: Data) {
+    lock.lock(); defer { lock.unlock() }
+    buffer.append(data)
+    guard buffer.count > limit else { return }
+    // Keep the newest half, from a line start.
+    var cut = buffer.count - limit / 2
+    if let nl = buffer[cut...].firstIndex(of: UInt8(ascii: "\n")) { cut = nl + 1 }
+    buffer = Data(buffer[cut...])
+    droppedAny = true
+  }
+
+  func consumeEndOfFile() {
+    lock.lock(); eof = true; lock.unlock()
+  }
+
+  var data: Data { lock.lock(); defer { lock.unlock() }; return buffer }
+  var dropped: Bool { lock.lock(); defer { lock.unlock() }; return droppedAny }
+  var ended: Bool { lock.lock(); defer { lock.unlock() }; return eof }
 }

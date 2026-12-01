@@ -58,9 +58,15 @@ final class DeviceHub: @unchecked Sendable {
     try await control.set.delete(sim)
   }
 
-  /// When this process saw `udid` become booted, or nil when it was booted before (or isn't booted).
+  /// When this process saw `udid` become booted, or its `boot` op finish (usable can come well after booted),
+  /// whichever is later; nil when it was booted before this process saw it (or isn't booted).
   func bootedAt(_ udid: String) -> DispatchTime? {
     stateEvents.bootedAt(udid)
+  }
+
+  /// The `boot` op finished: the device is usable now.
+  func bootFinished(_ udid: String) {
+    stateEvents.bootFinished(udid)
   }
 
   /// Drops what the state events remember about a deleted device (idb never reports a removal, see StateEvents).
@@ -118,6 +124,10 @@ private final class StateEvents: TargetSetDelegate, @unchecked Sendable {
   func bootedAt(_ udid: String) -> DispatchTime? {
     lock.lock(); defer { lock.unlock() }
     return booted[udid]
+  }
+
+  func bootFinished(_ udid: String) {
+    lock.lock(); booted[udid] = .now(); lock.unlock()
   }
 
   func targetAdded(_ targetInfo: any TargetInfo, in targetSet: any TargetSet) { report(targetInfo) }

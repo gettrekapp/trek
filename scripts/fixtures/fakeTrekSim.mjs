@@ -15,7 +15,11 @@
 // Agent ops (S4), all BAD_STATE "not booted" for a device that isn't booted and NOT_FOUND for a missing one:
 //   screenInfo → {width: 402, height: 874} points (swapped while rotated to landscape); screenshot {maxWidth?} → a real
 //   2×2 PNG with width/height as trek-sim gives them (the point size, or maxWidth 64–4096 when narrower, aspect kept);
-//   describeUi → {width, height, elements}.
+//   describeUi → {width, height, elements}; openUrl {url} → {} (an absolute URL, else FAILED; see FAKE_SIM_LOG for what
+//   was opened); install {path} → {bundleId: 'com.example.app'} for a path ending .app (not checked on disk), else
+//   FAILED; launch {bundleId, relaunch?} → {pid: 4242} (any valid id counts as installed); logs {seconds?, lines?,
+//   process?, bundleId?} → {text, truncated}: the last `lines` (default 100) of 150 canned lines from the process
+//   (the bundle id's last part for bundleId), truncated when some were left out. Bad fields are FAILED as in trek-sim.
 import { appendFileSync, existsSync, readFileSync } from 'node:fs'
 import { encodeJson, encodeVideo, FrameDecoder, KIND_JSON } from '../../plugins/sim/shared/frames.ts'
 
@@ -44,6 +48,9 @@ const DEFAULT_UI = [
   { role: 'Button', label: 'OK', value: '', frame: rect(240, 600, 120, 44) },
   { role: 'Slider', label: 'Search', value: 'Page 1 of 2', frame: rect(162, 703.7, 78, 30) },
 ]
+const IDENTIFIER = /^[A-Za-z0-9._-]+$/
+const FAKE_LOG_LINES = 150
+const wholeIn = (v, lo, hi) => Number.isInteger(v) && v >= lo && v <= hi
 const pointSize = (d) => (d.landscape ? { width: 874, height: 402 } : { width: 402, height: 874 })
 
 if (process.env.FAKE_SIM_HELLO === 'noxcode') {
@@ -147,6 +154,24 @@ const decoder = new FrameDecoder((frame) => {
         }
       }
       return reply(id, {})
+    case 'openUrl':
+    case 'install':
+    case 'launch':
+    case 'logs': {
+      const j = frame.json
+      if (!udid) return fail(id, 'FAILED', 'udid is required')
+      const bad = agentFieldProblem(op, j)
+      if (bad) return fail(id, 'FAILED', bad)
+      if (!d) return fail(id, 'NOT_FOUND', `no simulator ${udid}`)
+      if (d.state !== 'booted') return fail(id, 'BAD_STATE', `${udid} is not booted`)
+      if (op === 'openUrl') return reply(id, {})
+      if (op === 'install') return j.path.endsWith('.app') ? reply(id, { bundleId: 'com.example.app' }) : fail(id, 'FAILED', 'path must be an existing .app directory')
+      if (op === 'launch') return reply(id, { pid: 4242 })
+      const lines = j.lines ?? 100
+      const proc = j.process ?? (j.bundleId ? j.bundleId.split('.').at(-1) : undefined)
+      const all = Array.from({ length: FAKE_LOG_LINES }, (_, i) => `2026-12-01 12:00:${String(i % 60).padStart(2, '0')}.000 Df ${proc ?? 'SpringBoard'}[100:200] fake log line ${i + 1}`)
+      return reply(id, { text: all.slice(-lines).join('\n'), truncated: lines < FAKE_LOG_LINES })
+    }
     case 'screenInfo':
     case 'screenshot':
     case 'describeUi': {
@@ -167,5 +192,27 @@ const decoder = new FrameDecoder((frame) => {
     default: return fail(id, 'FAILED', `unknown op ${op}`)
   }
 })
+// The field checks trek-sim makes before it looks at the device (S4).
+function agentFieldProblem(op, j) {
+  const str = (k) => typeof j[k] === 'string' && j[k] !== ''
+  const ident = (k) => (str(k) ? (IDENTIFIER.test(j[k]) ? undefined : `${k} must be letters, digits, '.', '_' or '-'`) : `${k} is required`)
+  switch (op) {
+    case 'openUrl':
+      if (!str('url')) return 'url is required'
+      try { new URL(j.url) } catch { return 'url must be an absolute URL' }
+      return
+    case 'install': return str('path') ? undefined : 'path is required'
+    case 'launch':
+      if (j.relaunch !== undefined && typeof j.relaunch !== 'boolean') return 'relaunch must be true or false'
+      return ident('bundleId')
+    case 'logs':
+      if (j.seconds !== undefined && !wholeIn(j.seconds, 1, 600)) return 'seconds must be a whole number from 1 to 600'
+      if (j.lines !== undefined && !wholeIn(j.lines, 1, 1000)) return 'lines must be a whole number from 1 to 1000'
+      if (j.process !== undefined && ident('process')) return ident('process')
+      if (j.bundleId !== undefined && ident('bundleId')) return ident('bundleId')
+      if (j.process !== undefined && j.bundleId !== undefined) return 'give process or bundleId, not both'
+  }
+}
+
 process.stdin.on('data', (chunk) => decoder.push(chunk))
 process.stdin.on('end', () => process.exit(0))
