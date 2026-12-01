@@ -312,7 +312,7 @@ actor InputHub {
   /// else the screen's pixels over its scale (portrait). A follower runs only while a stream holds the device (so
   /// none outlives the last stream); a one-off read is never stored, so it can't stop the follower's first value
   /// from reaching the streams.
-  private func pointSize(_ sim: Simulator) async throws -> CGSize {
+  func pointSize(_ sim: Simulator) async throws -> CGSize {
     let udid = sim.udid
     if let d = devices[udid], d.streams > 0, d.follower == nil { devices[udid]?.follower = follow(sim) }
     if let g = devices[udid]?.geometry { return g.pointSize }

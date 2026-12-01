@@ -1,4 +1,4 @@
-// The fake trek-sim's create/delete ops and FAKE_SIM_LOG (S3), checked against what the real helper does.
+// The fake trek-sim's create/delete ops and FAKE_SIM_LOG (S3) and its agent ops (S4), checked against what the real helper does.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtempSync, readFileSync } from 'node:fs'
@@ -101,4 +101,64 @@ test('FAKE_SIM_LOG gets one JSON line per request', async (t) => {
   const lines = readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l))
   assert.deepEqual(lines.map((l) => l.op), ['list', 'create', 'delete'])
   assert.equal(lines[1].name, 'x')
+})
+
+const PNG_SIGNATURE = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])
+
+test('screenInfo, screenshot, describeUi: NOT_FOUND for a missing device, BAD_STATE until booted', async (t) => {
+  const { h } = helperFor(t)
+  await h.ready()
+  for (const op of ['screenInfo', 'screenshot', 'describeUi']) {
+    await assert.rejects(h.request(op, { udid: 'nope' }), code('NOT_FOUND'))
+    await assert.rejects(h.request(op, { udid: 'U1' }), (e) => e.code === 'BAD_STATE' && /not booted/.test(e.message))
+    await assert.rejects(h.request(op, {}), (e) => e.code === 'FAILED' && /udid is required/.test(e.message))
+  }
+})
+
+test('screenInfo: points, swapped while landscape', async (t) => {
+  const { h } = helperFor(t)
+  await h.ready()
+  await h.request('boot', { udid: 'U1' })
+  assert.deepEqual(await h.request('screenInfo', { udid: 'U1' }), { width: 402, height: 874 })
+  await h.request('input', { udid: 'U1', event: { t: 'rotate', to: 'landscapeLeft' } })
+  assert.deepEqual(await h.request('screenInfo', { udid: 'U1' }), { width: 874, height: 402 })
+  await h.request('input', { udid: 'U1', event: { t: 'rotate', to: 'portrait' } })
+  assert.deepEqual(await h.request('screenInfo', { udid: 'U1' }), { width: 402, height: 874 })
+})
+
+test('screenshot: a real PNG at the point size; maxWidth narrows it (aspect kept), never widens; bad maxWidth FAILED', async (t) => {
+  const { h } = helperFor(t)
+  await h.ready()
+  await h.request('boot', { udid: 'U1' })
+  const full = await h.request('screenshot', { udid: 'U1' })
+  assert.deepEqual([full.width, full.height], [402, 874])
+  const bytes = Buffer.from(full.png, 'base64')
+  assert.deepEqual(bytes.subarray(0, 8), PNG_SIGNATURE)
+  assert.deepEqual([bytes.readUInt32BE(16), bytes.readUInt32BE(20)], [2, 2]) // IHDR width, height
+  const small = await h.request('screenshot', { udid: 'U1', maxWidth: 200 })
+  assert.deepEqual([small.width, small.height], [200, 435])
+  const wide = await h.request('screenshot', { udid: 'U1', maxWidth: 4096 })
+  assert.deepEqual([wide.width, wide.height], [402, 874])
+  for (const maxWidth of [63, 4097, 100.5, '200']) {
+    await assert.rejects(h.request('screenshot', { udid: 'U1', maxWidth }), (e) => e.code === 'FAILED' && /maxWidth/.test(e.message))
+  }
+})
+
+test('describeUi: the default home-screen list (one Settings, two OK), or FAKE_SIM_UI', async (t) => {
+  const { h } = helperFor(t)
+  await h.ready()
+  await h.request('boot', { udid: 'U1' })
+  const ui = await h.request('describeUi', { udid: 'U1' })
+  assert.deepEqual([ui.width, ui.height], [402, 874])
+  assert.equal(ui.elements.filter((e) => e.label === 'Settings').length, 1)
+  assert.equal(ui.elements.filter((e) => e.label === 'OK').length, 2)
+  for (const e of ui.elements) {
+    assert.deepEqual(Object.keys(e).sort(), ['frame', 'label', 'role', 'value'])
+    assert.ok(e.frame.width > 0 && e.frame.height > 0)
+  }
+  const custom = [{ role: 'Button', label: 'Go', value: '', frame: { x: 1, y: 2, width: 3, height: 4 } }]
+  const { h: h2 } = helperFor(t, { FAKE_SIM_UI: JSON.stringify(custom) })
+  await h2.ready()
+  await h2.request('boot', { udid: 'U1' })
+  assert.deepEqual((await h2.request('describeUi', { udid: 'U1' })).elements, custom)
 })

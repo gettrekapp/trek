@@ -52,6 +52,19 @@ func handle(_ request: Request, hub: DeviceHub, streams: StreamHub, inputs: Inpu
       // `{skipped: n}` when text had characters the keyboard layout can't type (they're left out).
       let skipped = try await inputs.handle(sim: sim, event: event)
       result = skipped > 0 ? ["skipped": skipped] : [:]
+    case "screenInfo":
+      result = pointSizeResult(try await inputs.pointSize(try bootedSimulator(hub, request)))
+    case "screenshot":
+      let maxWidth = try optionalInteger(request, "maxWidth", 64...4096)
+      result = try await screenshot(try bootedSimulator(hub, request), maxWidth: maxWidth)
+    case "describeUi":
+      let sim = try bootedSimulator(hub, request)
+      let size = try await inputs.pointSize(sim)
+      let ui = try await describeUi(sim, bootedAt: hub.bootedAt(sim.udid))
+      var r = pointSizeResult(size)
+      r["elements"] = ui.elements
+      if ui.truncated { r["truncated"] = true }
+      result = r
     case "keyFrame":
       try await streams.requestKeyFrame(streamId: try streamIdField(request))
       result = [:]
@@ -78,6 +91,15 @@ func streamIdField(_ r: Request) throws -> UInt32 {
     throw TrekSimError.failed("streamId must be an integer from 0 to 4294967295")
   }
   return id
+}
+
+/// A whole-number field in `range`, or nil when absent; anything else present is an error.
+func optionalInteger(_ r: Request, _ k: String, _ range: ClosedRange<Int>) throws -> Int? {
+  guard let raw = r.fields[k] else { return nil }
+  guard let v = integerField(raw), range.contains(v) else {
+    throw TrekSimError.failed("\(k) must be a whole number from \(range.lowerBound) to \(range.upperBound)")
+  }
+  return v
 }
 
 /// A number field, or `d` when absent; anything else present is an error.

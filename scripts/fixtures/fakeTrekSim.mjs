@@ -10,6 +10,12 @@
 //     even one the fake has just created (S3)
 //   FAKE_SIM_FORGET_FILE=<path>: the same, read from that file (comma-separated) on every request, so a test can
 //     make a device go missing partway through (S3)
+//   FAKE_SIM_UI=<json array>: describeUi's elements ({role, label, value, frame: {x, y, width, height}}); the default
+//     is a home-screen-like list with one "Settings" button and two "OK" buttons (S4)
+// Agent ops (S4), all BAD_STATE "not booted" for a device that isn't booted and NOT_FOUND for a missing one:
+//   screenInfo → {width: 402, height: 874} points (swapped while rotated to landscape); screenshot {maxWidth?} → a real
+//   2×2 PNG with width/height as trek-sim gives them (the point size, or maxWidth 64–4096 when narrower, aspect kept);
+//   describeUi → {width, height, elements}.
 import { appendFileSync, existsSync, readFileSync } from 'node:fs'
 import { encodeJson, encodeVideo, FrameDecoder, KIND_JSON } from '../../plugins/sim/shared/frames.ts'
 
@@ -27,6 +33,18 @@ const streams = new Map()
 let made = 0
 const SPS_PPS_IDR = Buffer.from([0, 0, 0, 1, 0x67, 0x64, 0, 0x32, 0, 0, 0, 1, 0x68, 1, 0, 0, 0, 1, 0x65, 0xaa])
 const P_SLICE = Buffer.from([0, 0, 0, 1, 0x41, 0xbb])
+// A valid 2×2 RGB PNG (red, blue / black, white).
+const TINY_PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFElEQVR4nGP4z8DAAMIM/////w8AH+4F+7C4l8kAAAAASUVORK5CYII='
+const rect = (x, y, width, height) => ({ x, y, width, height })
+const DEFAULT_UI = [
+  { role: 'Application', label: ' ', value: '', frame: rect(0, 0, 402, 874) },
+  { role: 'Button', label: 'Photos', value: '', frame: rect(120.7, 288.7, 68, 90.7) },
+  { role: 'Button', label: 'Settings', value: '', frame: rect(305.7, 389, 68.3, 90.7) },
+  { role: 'Button', label: 'OK', value: '', frame: rect(40, 600, 120, 44) },
+  { role: 'Button', label: 'OK', value: '', frame: rect(240, 600, 120, 44) },
+  { role: 'Slider', label: 'Search', value: 'Page 1 of 2', frame: rect(162, 703.7, 78, 30) },
+]
+const pointSize = (d) => (d.landscape ? { width: 874, height: 402 } : { width: 402, height: 874 })
 
 if (process.env.FAKE_SIM_HELLO === 'noxcode') {
   send({ event: 'hello', ok: false, helperVersion: 'fake', problem: 'Needs Xcode 27 or later (found 26.1.1)' })
@@ -121,6 +139,7 @@ const decoder = new FrameDecoder((frame) => {
       // As trek-sim: a rotation changes the device's streams' size and says so with streamResized. It sends no
       // keyframe of its own for it (the server asks for one).
       if (event?.t === 'rotate') {
+        d.landscape = String(event.to).startsWith('landscape')
         for (const [sid, s] of streams) {
           if (s.udid !== udid) continue
           ;[s.width, s.height] = [s.height, s.width]
@@ -128,6 +147,22 @@ const decoder = new FrameDecoder((frame) => {
         }
       }
       return reply(id, {})
+    case 'screenInfo':
+    case 'screenshot':
+    case 'describeUi': {
+      if (!udid) return fail(id, 'FAILED', 'udid is required')
+      if (!d) return fail(id, 'NOT_FOUND', `no simulator ${udid}`)
+      if (d.state !== 'booted') return fail(id, 'BAD_STATE', `${udid} is not booted`)
+      const size = pointSize(d)
+      if (op === 'screenInfo') return reply(id, size)
+      if (op === 'describeUi') return reply(id, { ...size, elements: process.env.FAKE_SIM_UI ? JSON.parse(process.env.FAKE_SIM_UI) : DEFAULT_UI })
+      const { maxWidth } = frame.json
+      if (maxWidth !== undefined && !(Number.isInteger(maxWidth) && maxWidth >= 64 && maxWidth <= 4096)) {
+        return fail(id, 'FAILED', 'maxWidth must be a whole number from 64 to 4096')
+      }
+      if (maxWidth === undefined || maxWidth >= size.width) return reply(id, { png: TINY_PNG, ...size })
+      return reply(id, { png: TINY_PNG, width: maxWidth, height: Math.max(1, Math.round((maxWidth * size.height) / size.width)) })
+    }
     case 'neverAnswered': return // lets tests exercise the request timeout
     default: return fail(id, 'FAILED', `unknown op ${op}`)
   }
