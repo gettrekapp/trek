@@ -1169,7 +1169,7 @@ links nowhere. A server older than plugins handled Linear (its `linear` capabili
 | `linear` | [The Linear plugin](plugins/linear/README.md): `linear.*`, Linear tickets, `linearWorkspace` |
 | `azure-devops` | [The Azure DevOps plugin](plugins/azure-devops/README.md): Azure DevOps tickets, `azureDevOpsBaseUrl` |
 | `campsite` | [The campsite plugin](plugins/campsite/README.md): none; client only (hikers for the sessions), listed for its per-project switch |
-| `sim` | [The iOS Simulator plugin](plugins/sim/README.md): `sim.*`, `sim.device`, `/sim/stream` (video out, input messages in) |
+| `sim` | [The iOS Simulator plugin](plugins/sim/README.md): `sim.*` (a worktree's own simulator: `sim.setOwn`; the boot limit), `sim.device`, `sim.owned`, `/sim/stream` (video out, input messages in), the `sim:destroy` teardown item, `TREK_SIM_UDID`, `projectDevice` |
 
 ### Installed plugins
 

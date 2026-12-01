@@ -7,33 +7,53 @@ SimulatorKit have no x86_64 slice, so `trek-sim` is built arm64 only and ships o
 and the (arm64) app. On an Intel Mac the plugin never starts `trek-sim`: `sim.status` says `available: false` with
 "The iOS Simulator needs an Apple silicon Mac (Xcode 27 runs only on Apple silicon)", and the other `sim.*` methods
 are `TOOL_ERROR` `unavailable` with that text. S1a is the server half, S1b-1 the client column
-(below), S2 input (touch, keyboard, buttons, rotation; see Input). Screenshots and MCP tools are not built yet.
+(below), S2 input (touch, keyboard, buttons, rotation; see Input), S3 a worktree's own simulator, the boot limit
+and `TREK_SIM_UDID` (see Own simulators and Session env). Screenshots and MCP tools are not built yet.
 
 ## Wire
 
-Methods take `{projectId, worktreeId}` unless noted. A worktree uses its repository's project device (see Settings).
+Methods take `{projectId, worktreeId}` unless noted. A worktree uses its own simulator when it has one, else its
+repository's project device (see Own simulators and Settings).
 
 | Method | Result | Errors |
 |---|---|---|
 | `sim.status` (`{}`) | `{available, problem?, xcodeVersion?, helperVersion?}` | none (a helper that can't run says why in `problem`) |
-| `sim.devices` (`{}`) | `{devices: [{udid, name, state, runtime, deviceType}]}` (`state`: `shutdown`, `booting`, `booted`, `shuttingDown`, `unknown`) | `TOOL_ERROR` |
-| `sim.worktreeDevice` | `{udid, device}`, both `null` when the worktree has no chosen device or it is gone | `BAD_REQUEST`, `NOT_FOUND`, `TOOL_ERROR` |
+| `sim.devices` (`{}`) | `{devices: [{udid, name, state, runtime, deviceType, owned?}]}` (`state`: `shutdown`, `booting`, `booted`, `shuttingDown`, `unknown`; `owned: true` on a worktree's own simulator) | `TOOL_ERROR` |
+| `sim.worktreeDevice` | `{udid, device, own, sharedWith, ownProblem?}` (below); `udid` and `device` both `null` when the worktree has neither an own simulator nor a chosen device, or it is gone | `BAD_REQUEST`, `NOT_FOUND`, `TOOL_ERROR` |
+| `sim.setOwn` (`{projectId, worktreeId, own}`) | as `sim.worktreeDevice`, after the change | `BAD_REQUEST` (`own` not a boolean), `CONFLICT` `no-branch`, `NOT_FOUND` `no-device`, `TOOL_ERROR` |
 | `sim.boot` | `{}` once booted | `BAD_REQUEST`, `NOT_FOUND`, `CONFLICT` (bad state), `TOOL_ERROR` |
 | `sim.shutdown` | `{}` | as `sim.boot` |
+| `sim.bootLimit` (`{}`) | `{limit}` | none |
+| `sim.setBootLimit` (`{limit}`) | `{limit}` | `BAD_REQUEST` unless a whole number from 1 to 10 |
 
 `BAD_REQUEST` is a malformed project or worktree id; `NOT_FOUND` without a reason an unknown project or worktree.
 For `sim.boot` and `sim.shutdown`, `NOT_FOUND` with `details.reason: 'no-device'` means the worktree exists but has
-no chosen device, or it is gone. `CONFLICT` carries `reason: 'bad-state'`. `TOOL_ERROR` carries `details.reason`:
+neither an own simulator nor a chosen device, or the chosen one is gone. `CONFLICT` carries `reason: 'bad-state'`. `TOOL_ERROR` carries `details.reason`:
 `off` (the plugin is off for the project), `unavailable` (no usable helper: wrong Xcode, not installed, gave up after
 repeated crashes), `timeout`, or `failed`. A helper that couldn't start or whose hello said it can't run is tried
 again on a call 30 s later (after Xcode is installed or trek-sim built); one that gave up after crashes is not.
-`sim.boot` waits up to 180 s (a cold boot; trek-sim caps it at 170 s).
+`sim.boot` waits up to 180 s (a cold boot; trek-sim caps it at 170 s). Booting an own simulator first applies the
+boot limit (see Own simulators).
+
+`sim.worktreeDevice`'s fields: `own` says the device is the worktree's own simulator. `sharedWith` counts the
+repository's other present worktrees on the project device (a worktree whose own simulator is gone counts as
+sharing); 0 when this worktree is on its own one or has no device. `ownProblem` says why Own can't be turned on:
+"Own simulators need a branch" (a detached worktree), else "Choose the repository's simulator first" (no project
+device, or the chosen one is gone); left out when Own can be turned on, and when it is on already.
+
+`sim.setOwn` is idempotent. `own: true` makes the device (`CONFLICT` `no-branch` when detached; `NOT_FOUND`
+`no-device` "Choose the repository's simulator first" without a listed project device); `own: false` deletes it. Two
+calls at once for one branch make one device. `TOOL_ERROR` `off` comes before any helper call. `sim.setBootLimit`
+tells every connection the plugin changed (`plugins.changed`).
 
 There is no `sim.setProjectDevice`: a client writes the setting with core's
 `repo.setPluginSettings {projectId, repoId, pluginId: 'sim', values: {projectDevice}}`.
 
 Event `sim.device {udid, state}`: a simulator changed state (anywhere: Xcode, `simctl` or Trek). Sent to every
 project where the plugin is on.
+
+Event `sim.owned {projectId, worktreeId}`: that worktree's own simulator was made, deleted, forgotten or dropped
+(gone outside Trek). Sent to the project's windows, where the plugin is on; a client asks `sim.worktreeDevice` again.
 
 ## Stream
 
@@ -75,8 +95,18 @@ Left/Right (16 px, 64 px with Shift). The column is per worktree: switching work
 shows the device's name, its state, and a Boot or Shut down button where that fits; a worktree the server doesn't
 know yet shows "This worktree isn't known to the server yet".
 
+**Own simulator (S3).** Once the worktree has a device, or a reason it can't have its own, the header shows an
+Own simulator toggle ("Making…" and "Deleting…" while a change runs). Turning it on makes the worktree's own device
+and the column moves to it. Turning it off deletes that device, so it asks first in place: "Delete own simulator?"
+with Delete and Cancel (Escape cancels). While Own can't be turned on, the toggle is disabled with `ownProblem` as its
+tooltip (it can always be turned off). A failure shows beside it until the next successful check. A worktree on the
+repository's device with others shows "Shared with N worktrees" (they all see the same screen). The column follows
+`sim.owned` from any window or the server.
+
 **Settings → Simulator.** Pick the repository's simulator from the server Mac's devices, grouped by runtime (newest
-first), or None. It writes `projectDevice` through `repo.setPluginSettings` (see Wire and Settings). A device that
+first), or None. Worktrees' own simulators are left out of the list (unless one is already the chosen device).
+Below it, "Own simulators booted at once" reads and sets the server's boot limit (1 to 10; for every project on the
+server), saved on blur or Enter. It writes `projectDevice` through `repo.setPluginSettings` (see Wire and Settings). A device that
 is gone shows as "Missing (udid)" with a warning; an unavailable simulator shows its reason. An open column notices
 the change (the window's repository settings, not a server event) and switches to the new device's state and stream.
 
@@ -200,14 +230,66 @@ are disabled and anything sent is dropped.
 
 ## Settings
 
-`projectDevice` (a simulator's UDID), per repository, in the plugin's repository settings.
+`projectDevice` (a simulator's UDID), per repository, in the plugin's repository settings: the device every worktree
+of the repository uses unless it has its own simulator. The boot limit is server-wide, in `devices.json` (below).
+
+## Own simulators
+
+A worktree can have its own simulator (S3): a **fresh, empty** device with the project device's device type and
+runtime (the same model and iOS version), named `Trek – <repo> – <branch>` (at most 100 characters). It is not a
+clone: CoreSimulator refuses to clone a booted device, and the project device usually is one. Nothing is copied
+(apps, settings, data).
+
+- **Keyed by branch.** A record is project + repository + branch, not the worktree id, so the device follows a
+  promote. A detached worktree can't have one. A worktree switched to another branch is back on the project device
+  (or that branch's own one), and its old branch's device is left to the next start's sweep.
+- **Own off** deletes the device (the column asks first). A device that has since become a repository's project
+  device is never deleted: Trek forgets it instead.
+- **Gone outside Trek.** A recorded device the helper no longer lists is dropped at the next lookup: the worktree is
+  back on the project device, logged, with `sim.owned`.
+- **Teardown.** Before a remove or a move (not a promote: the branch carries on), the confirm lists `sim:destroy`,
+  "Delete this worktree's simulator “<name>”", ticked. Ticked: the device is deleted; a failure never blocks the
+  remove (logged, and the record is kept for the sweep). Unticked: Trek forgets the device and it stays on the Mac
+  as an ordinary simulator. The forget comes from the `worktree.removed` activity (`worktree.remove` and
+  `move.finish` both send it), once no present worktree of the repository has the branch; where the plugin is off
+  for the project that activity isn't heard, and the sweep forgets it instead.
+- **The sweep.** 15 s after the server starts (after the git poller's first pass has corrected the saved worktree
+  rows), when there are records and trek-sim can run on the machine. A record stays while its repository has a
+  worktree row on the branch, present or missing (a missing row's device is kept: removing the row through Trek
+  offers the delete). Otherwise (the row was dropped outside a Trek remove, the project is gone, the worktree is on
+  another branch) the device is deleted, or only forgotten where the plugin is off for the project. A recorded device
+  that no longer exists is dropped. The helper unavailable: nothing changes. A failed delete keeps the record for the
+  next start.
+- **Only Trek's own.** `delete` is only ever sent for a recorded udid, never for a repository's project device (that
+  record is forgotten instead). Changes for one branch run one at a time (Own on/off, teardown, sweep).
+
+**Boot limit.** Server-wide (it is about the Mac's memory), a whole number from 1 to 10, default 3. Before Trek boots
+an own simulator (`sim.boot`), the other own simulators that are booted or booting (or being booted by Trek) count;
+at the limit, Trek shuts down (never deletes) as many as it takes: ones nobody is watching first (no `/sim/stream`
+viewer), then the least recently used. Used means made, booted by Trek, or a viewer opening its stream. Project
+devices are never counted or shut down. A failed shutdown is logged and the boot goes on. The checks run one at a
+time across the server. Devices booted outside Trek count when listed booted, but the limit is only applied at Trek's
+own boots.
+
+**`devices.json`** (`<dataDir>/plugins/sim/devices.json`, 0600, written atomically):
+
+```json
+{ "version": 1, "bootLimit": 3,
+  "own": [{ "udid": "…", "projectId": "…", "repoId": "…", "branch": "feature-x", "name": "Trek – a – feature-x",
+            "createdAt": 1764580000000, "lastUsed": 1764580000000 }] }
+```
+
+A file that can't be read is set aside as `devices.json.bad` and Trek starts with no records; one with records Trek
+can't read keeps the rest, and the original is copied to `devices.json.bad` first. `lastUsed` is saved at most once
+a minute per device. A failed save is logged; what the server holds stays in effect and the next save writes it all.
 
 ## Session env
 
 An agent session in a worktree of a project where the plugin is on starts with `TREK_SIM_UDID`: the worktree's own
-simulator when it has one, else its repository's project device; left out when there is neither (S3, the plugins'
-`sessionEnv` hook). It is read at launch from the plugin's records and settings, with no helper call and no check
-that the device still exists.
+simulator when it has one, else its repository's project device; left out when there is neither, or on a machine
+where trek-sim can't run (S3, the plugins' `sessionEnv` hook; a plugin's names must start `TREK_<ID>_`, here
+`TREK_SIM_`). It is read at launch from the plugin's records and settings, with no helper call and no check that the
+device still exists.
 
 ## Helper
 
@@ -227,11 +309,19 @@ it log CoreSimulator detail to stderr. One helper runs per server, started on fi
 when it crashes. It talks length-prefixed JSON and video frames on stdio. It links a vendored copy of Facebook's idb
 (commit 6109eb239979a5ff2550f86502307d0afb5c6889, MIT; `native/trek-sim/vendor/idb`).
 
+S3 ops: `create {fromUdid, name}` → `{device: {udid, name, state, runtime, deviceType}}`, a new shut-down device
+with `fromUdid`'s device type and runtime (`NOT_FOUND` when `fromUdid` is missing; it sends no `deviceState` for the
+new device); `delete {udid}` → `{}`, which ends the device's streams, shuts it down and deletes it (`NOT_FOUND` when it
+is missing). The server waits up to 120 s for each. A create that fails or times out may still have made the device:
+it isn't recorded, so Trek never deletes it (logged with the name).
+
 `npm run sim:smoke` boots a throwaway simulator with the real helper, streams for 3 s and deletes it (macOS, Xcode 27;
 not part of `npm test`).
 
 ## Code
 
 `manifest.ts`; `client/` (`SimColumn.tsx`, `SimChip.tsx`, `DeviceSettings.tsx`, `controller.ts` the state machine, `view.ts` what each state shows, `inputController.ts` and `keymap.ts` and `pointer.ts` input, `decoder.ts` WebCodecs, `api.ts`); `shared/` (helper frame and stream chunk encoding, `input.ts` input messages); `server/` (`helper.ts` the process and its
-requests, `devices.ts` the device list and worktree lookup, `handlers.ts` the `sim.*` methods, `streams.ts` the
-`/sim/stream` fan-out, `inputQueue.ts` the per-device input queue, `helperPath.ts`, `index.ts`).
+requests, `devices.ts` the device list, worktree lookup, Own on/off and the boot limit, `owned.ts` the
+`devices.json` records, `lifecycle.ts` the teardown, `sweep.ts` the start-up sweep, `handlers.ts` the `sim.*`
+methods, `streams.ts` the `/sim/stream` fan-out, `inputQueue.ts` the per-device input queue, `helperPath.ts`,
+`index.ts`).
