@@ -153,7 +153,8 @@ test("start: the plugins' env (sessionEnv, S3) under core's TREK_* and the agent
   const asked = []
   const pluginEnv = (projectId, worktreeId) => {
     asked.push([projectId, worktreeId])
-    return { TREK_SIM_UDID: 'U1', TREK_WORKTREE_ID: 'evil', SHARED: 'plugin' }
+    // The registry drops a TREK_WORKTREE_ID; the manager would keep core's anyway.
+    return { TREK_SIM_UDID: asked.length === 1 ? 'U1' : 'U2', TREK_WORKTREE_ID: 'evil', SHARED: 'plugin' }
   }
   // Claude with an env of its own: the provider's value wins over a plugin's.
   const agents = (store) => createAgentRegistry({
@@ -173,6 +174,13 @@ test("start: the plugins' env (sessionEnv, S3) under core's TREK_* and the agent
   s.sessions.start({ projectId: s.projectId, worktreeId: null, ...size })
   assert.equal(s.spawned[1].opts.env.TREK_SIM_UDID, undefined)
   assert.equal(asked.length, 1, 'not asked for a Global session')
+  // A restart reads it again.
+  const sessionId = s.wx().sessions[0].id
+  s.spawned[0].exit(0)
+  s.sessions.restart({ projectId: s.projectId, sessionId, ...size })
+  assert.equal(asked.length, 2)
+  assert.equal(s.spawned[2].opts.env.TREK_SIM_UDID, 'U2')
+  assert.equal(s.spawned[2].opts.env.TREK_WORKTREE_ID, 'wx')
 })
 
 test('start: a pluginEnv that throws does not stop the launch', (t) => {

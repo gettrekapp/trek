@@ -62,8 +62,9 @@ const PASSTHROUGH: ReadonlySet<string> = new Set(['BAD_REQUEST', 'NOT_FOUND', 'C
 
 /** A plugin's failing onActivity listener is logged at most this often */
 const ACTIVITY_WARN_MS = 60_000
-/** A usable session env variable name from a plugin (sessionEnv, iOS Simulator S3) */
-const ENV_NAME = /^[A-Z][A-Z0-9_]*$/
+/** The prefix of a plugin's session env variables (sessionEnv, iOS Simulator S3): TREK_<ID>_, sim's TREK_SIM_ */
+const envPrefix = (id: string): string => `TREK_${id.toUpperCase().replace(/[^A-Z0-9]/g, '_')}_`
+const ENV_REST = /^[A-Z0-9_]+$/
 /** How long dispose waits for the plugins' children (plugins E2): past the SIGKILL that follows their SIGTERM. */
 export const PLUGIN_STOP_MS = SPAWN_KILL_GRACE_MS + 500
 
@@ -550,6 +551,7 @@ export function createPluginRegistry(options: PluginRegistryOptions): PluginRegi
   }
 
   const on = (projectId: string): Entry[] => [...entries.values()].filter((e) => enabled(projectId, e.manifest.id))
+  const envWarned = new Set<string>()
   /** host.worktree's lookup, undefined for a project or worktree that is not there */
   const findPluginWorktree = (projectId: string, worktreeId: string): PluginWorktree | undefined => {
     let project
@@ -656,6 +658,14 @@ export function createPluginRegistry(options: PluginRegistryOptions): PluginRegi
       const worktree = findPluginWorktree(projectId, worktreeId)
       if (!worktree) return env
       for (const e of asking) {
+        const prefix = envPrefix(e.manifest.id)
+        // Once per plugin and variable, not at every launch.
+        const leftOut = (name: string, why: string): void => {
+          const key = `${e.manifest.id}\0${name}`
+          if (envWarned.has(key)) return
+          envWarned.add(key)
+          warn(`[plugin ${e.manifest.id}] its session env variable ${JSON.stringify(name)} is left out: ${why}`)
+        }
         let vars: Record<string, string> | undefined
         try {
           vars = e.instance.sessionEnv!(projectId, worktree)
@@ -665,9 +675,9 @@ export function createPluginRegistry(options: PluginRegistryOptions): PluginRegi
         }
         if (vars === undefined || vars === null || typeof vars !== 'object') continue
         for (const [name, value] of Object.entries(vars)) {
-          if (!ENV_NAME.test(name)) warn(`[plugin ${e.manifest.id}] its session env variable ${JSON.stringify(name)} is left out: not a usable name`)
-          else if (typeof value !== 'string') warn(`[plugin ${e.manifest.id}] its session env variable ${name} is left out: its value is not a string`)
-          else if (Object.hasOwn(env, name)) warn(`[plugin ${e.manifest.id}] its session env variable ${name} is left out: another plugin set it first`)
+          if (!name.startsWith(prefix) || !ENV_REST.test(name.slice(prefix.length))) leftOut(name, `a plugin's names are ${prefix}<NAME>`)
+          else if (typeof value !== 'string') leftOut(name, 'its value is not a string')
+          else if (Object.hasOwn(env, name)) leftOut(name, 'another plugin set it first')
           else env[name] = value
         }
       }

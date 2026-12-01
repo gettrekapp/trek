@@ -592,3 +592,8 @@ test('sessionEnv: no project device and no own device is nothing', async (t) => 
   const s = await simHarness(t, { projectDevice: '' })
   assert.deepEqual(s.registry().sessionEnv(s.projectId, s.worktreeId), {})
 })
+
+test('sessionEnv: nothing where trek-sim cannot run (an Intel Mac)', async (t) => {
+  const s = await simHarness(t, { machine: { platform: 'darwin', arch: 'x64' }, helperCommand: '/nonexistent/trek-sim' })
+  assert.deepEqual(s.registry().sessionEnv(s.projectId, s.worktreeId), {})
+})

@@ -74,6 +74,7 @@ export function setupSim(host: ServerPluginHost, options: SimOptions = {}): Plug
     // TREK_SIM_UDID (S3): the worktree's device at session start, from the registry and settings only (no helper
     // call, no check that it still exists; sim_device in S4 is the live answer).
     sessionEnv: (projectId, wt) => {
+      if (problem) return undefined
       const own = wt.branch ? owned.find(projectId, wt.repoId, wt.branch) : undefined
       const udid = own?.udid ?? host.repoSettings(projectId, wt.repoId).projectDevice
       return typeof udid === 'string' && udid !== '' ? { TREK_SIM_UDID: udid } : undefined

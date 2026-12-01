@@ -1932,11 +1932,14 @@ and shell aliases work as they do when typed into a terminal. On Windows it is
 
 **Environment.** The pty gets the agent's env (from its plugin) plus `TREK_SESSION_ID` and
 `TREK_TERMINAL_ID` (both the session id). A worktree session also gets
-`TREK_WORKTREE_ID` and `TREK_WORKTREE_PATH`. An agent's env cannot override these. A worktree
-session also gets the variables of the plugins on in its project (their `sessionEnv`, read at each
-launch; a name the agent's env also sets keeps the agent's value, and the first plugin wins over a
-later one): the iOS Simulator plugin's `TREK_SIM_UDID` is the worktree's simulator (its own one, else
-its repository's project device), left out when it has none.
+`TREK_WORKTREE_ID` and `TREK_WORKTREE_PATH`. Neither an agent's env nor a plugin's can override
+these. A worktree session also gets the variables of the plugins on in its project (their
+`sessionEnv`, read at each launch, a restart too). A plugin's names must start `TREK_<ID>_` (its id
+upper-cased, anything not a letter or digit as `_`); any other name is left out with a warning, once
+per plugin and name. A name the agent's env also sets keeps the agent's value, and the first plugin
+wins over a later one. The iOS Simulator plugin's `TREK_SIM_UDID` is the worktree's simulator (its
+own one, else its repository's project device), left out when it has none or the plugin can't run on
+the machine.
 
 **Global sessions** run in the first repository's main worktree, with the other
 repositories as additional directories, and get the project's `globalSystemPrompt`.
