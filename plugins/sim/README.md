@@ -9,7 +9,7 @@ and the (arm64) app. On an Intel Mac the plugin never starts `trek-sim`: `sim.st
 are `TOOL_ERROR` `unavailable` with that text. S1a is the server half, S1b-1 the client column
 (below), S2 input (touch, keyboard, buttons, rotation; see Input), S3 a worktree's own simulator, the boot limit
 and `TREK_SIM_UDID` (see Own simulators and Session env), S4 the MCP tools agents see and drive the worktree's
-simulator with (see Agent tools).
+simulator with (see Agent tools), S5 watching it from the phone and tablet app (see Phone and tablet).
 
 ## Wire
 
@@ -163,6 +163,55 @@ relay backpressure, so the decoder drops deltas itself when more than 8 chunks w
 picture can freeze until the next keyframe (trek-sim sends one every 2 s).
 
 Known limits: one side column at a time.
+
+## Phone and tablet (S5)
+
+The phone and tablet app (`apps/mobile`) shows a worktree's simulator on its own Simulator screen, opened from the
+worktree screen's Simulator row. It is **view-only**: the picture, agents' touch markers, and Boot or Shut down; no
+touch, keyboard, button or rotation input, and Own is set from the desktop.
+
+**What's reused.** The picture is a WebView page (`apps/mobile/src/sim/page.ts`, bundled by the app's
+`scripts/build-terminal.mjs`) running the desktop column's own code: `client/controller.ts` (the state machine and
+its close-code table above), `client/view.ts`, `client/decoder.ts` (WebCodecs), `client/markers.ts`, and the web
+client's `src/web/browserStream.ts` transport. The column's texts are kept, with the phone's own words for
+"Unsupported" and "No device".
+
+**The stream.** The page opens `/sim/stream` itself, a real WebSocket from the WebView to the server the app is paired
+with, and sends the phone's token in the `hello` (`openPluginStream`'s `token`). At start it narrows its
+Content-Security-Policy to `connect-src` the server's own origin, so the token-bearing socket can go nowhere else.
+The page is an inline `about:blank` page, so its upgrade carries `Origin: null`: with the web client on, a plugin
+stream's upgrade takes exactly that Origin (the main socket still refuses it; PROTOCOL.md, "The socket"). Such a
+socket is never signed in by the web session cookie (the cookie counts only with this host's Origin), so it needs
+the token.
+
+**Requests and events go through the app.** The page has no main socket: its four `sim.*` requests (`status`,
+`worktreeDevice`, `boot`, `shutdown`) are posted to the app, which sends them on its own connection with the
+desktop's timeouts and posts the reply back (`apps/mobile/src/sim/bridge.ts`, `bridgeApi.ts`). Each page gets a
+session nonce at start, carried on its requests and the replies, so a reply meant for an earlier page never settles a
+request on a new one. The app forwards `sim.device` and `sim.agentTouch`, and this project's `sim.owned` as a recheck;
+it holds the project topic itself so those reach it. As the column, the page checks again when the app's connection
+comes back and when the worktree's repository's project device changes (the project topic's repository settings). The
+header (device, state, Own or Project device, "Agent" for 2 s after an agent's touch, Boot or Shut down, Retry) is
+the app's, from the view the page posts.
+
+**The row.** The worktree screen shows the Simulator row when the server lists the built-in `sim` plugin as
+available (a macOS Apple silicon server) and it is on for the project; there is no `sim.status` call for it. A
+server that can't run it (no Xcode 27) shows its problem on the Simulator screen. If the plugin is turned off while
+the screen is open, it shows "The iOS Simulator plugin is off for this project." The demo server has no simulator.
+
+**Lifecycle.** The page, and its stream, live only while the screen is focused and the app isn't in the background:
+leaving the screen or backgrounding the app closes the stream, and coming back loads a fresh page and stream. An
+inactive app (Control Center, a call's banner) keeps it. A WebView whose content process died (iOS) or whose renderer
+went (Android) is loaded again.
+
+**WebCodecs.** Decoding needs WebCodecs H.264 in the WebView: iOS 16.4 or later (WKWebView), and Android's System
+WebView. Without it the screen shows "This device can't decode the simulator's video". Checked on iOS 27.2 (Safari on
+an iPhone 17 Pro simulator): `VideoDecoder` present, `avc1.42E01F` and `avc1.640028` supported, `ws://` binary
+frames over loopback and the LAN.
+
+**View-only is the app's rule, not the server's.** The phone app never sends input frames, but the server doesn't know
+a phone's stream from any other: a client holding a token can send input on `/sim/stream`, as the desktop and web
+clients do.
 
 ## Input
 
@@ -442,4 +491,6 @@ requests, `devices.ts` the device list, worktree lookup, Own on/off and the boot
 `devices.json` records, `lifecycle.ts` the teardown, `sweep.ts` the start-up sweep, `handlers.ts` the `sim.*`
 methods, `streams.ts` the `/sim/stream` fan-out, `inputQueue.ts` the per-device input queue (shared by the viewers
 and agents), `agentInput.ts` agents' taps, swipes, text and buttons in points, `tools.ts` the MCP tools,
-`helperPath.ts`, `index.ts`); `client/markers.ts` places `sim.agentTouch` over the picture.
+`helperPath.ts`, `index.ts`); `client/markers.ts` places `sim.agentTouch` over the picture. The phone's
+Simulator screen is in `apps/mobile` (`src/sim/` the WebView page and its bridge, `src/logic/sim.ts`, and
+`app/project/[serverId]/[projectId]/simulator/[worktreeId].tsx`).
