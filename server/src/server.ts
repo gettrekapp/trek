@@ -431,20 +431,30 @@ export function startServer(
   )
   // With the web client on, a browser page from another site never gets a socket (cross-site
   // WebSocket hijacking): a request with an Origin must come from this host. The app's relay and
-  // the CLI clients send no Origin. The Host isn't checked: behind the proxy it is the proxy's
-  // name, and a page on a DNS name rebound to loopback never has the host-only cookie.
-  const verifyClient: NonNullable<ConstructorParameters<typeof WebSocketServer>[0]>['verifyClient'] = web
-    ? (info, done) => {
-        const origin = info.req.headers.origin
-        if (origin !== undefined && !sameOrigin(origin, info.req.headers.host)) done(false, 403, 'Forbidden')
-        else done(true)
-      }
-    : undefined
+  // the CLI clients send no Origin; plugin streams also take `Origin: null` (below). The Host isn't
+  // checked: behind the proxy it is the proxy's name, and a page on a DNS name rebound to loopback
+  // never has the host-only cookie.
+  type VerifyClient = NonNullable<ConstructorParameters<typeof WebSocketServer>[0]>['verifyClient']
+  const originCheck = (allowNull: boolean): VerifyClient =>
+    web
+      ? (info, done) => {
+          const origin = info.req.headers.origin
+          if (origin !== undefined && !(allowNull && origin === 'null') && !sameOrigin(origin, info.req.headers.host)) {
+            done(false, 403, 'Forbidden')
+          } else done(true)
+        }
+      : undefined
   // Both detached (noServer), and upgrades routed by path below: a `server` with a `path` would
   // answer every other path 400, and the main socket takes any path, as it always has.
-  const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_FRAME_BYTES, verifyClient })
-  /** Built-in plugins' streams (`/<id>/<name>`, iOS Simulator S1a) */
-  const streamWss = new WebSocketServer({ noServer: true, maxPayload: MAX_STREAM_FRAME_BYTES, verifyClient })
+  const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_FRAME_BYTES, verifyClient: originCheck(false) })
+  /**
+   * Built-in plugins' streams (`/<id>/<name>`, iOS Simulator S1a). These also take exactly
+   * `Origin: null` (iOS Simulator S5): the phone app's WebView page is an inline about:blank page,
+   * which sends it. That stays safe because `acceptStream` uses the web session cookie only when the
+   * Origin is same-origin (`sameOrigin('null', …)` is false), so a null-origin socket signs in only
+   * with a token, in its hello or its Authorization header, as any non-browser client does.
+   */
+  const streamWss = new WebSocketServer({ noServer: true, maxPayload: MAX_STREAM_FRAME_BYTES, verifyClient: originCheck(true) })
 
   // The local server's listener for phones: a second HTTP server per address, whose upgrades go to
   // the same WebSocket server, so a phone gets the same protocol. Requests that came in through it
