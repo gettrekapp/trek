@@ -61,7 +61,7 @@ const decoder = new FrameDecoder((frame) => {
       if (process.env.FAKE_SIM_CREATE_FAIL) return fail(id, 'FAILED', 'create failed')
       const d2 = { udid: `C${++made}`, name: frame.json.name, state: 'shutdown', runtime: src.runtime, deviceType: src.deviceType }
       devices.push(d2)
-      send({ event: 'deviceState', udid: d2.udid, state: 'shutdown' })
+      // No deviceState event: the real trek-sim sends none for a new device until its first state change.
       return reply(id, { device: d2 })
     }
     case 'delete': {
