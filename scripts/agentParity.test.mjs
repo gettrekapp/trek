@@ -2,6 +2,8 @@
 // core gave before (scripts/fixtures/agent-launch-golden.json, written in plugins A1 Task 5 from
 // the pre-A1 code, whose generator went with it), for every agent, option set and server platform. Same inputs, same command
 // line, same head and args, same env.
+// Since then only one deliberate change: Codex's MCP launches gained `-c 'mcp_servers.trek-dev.tool_timeout_sec=930'`
+// after the headers helper (iOS Simulator S4: Codex's per-call limit was shorter than Trek's slow tools).
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtempSync, readFileSync } from 'node:fs'

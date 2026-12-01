@@ -22,8 +22,10 @@ import { dispatchV2, isCoreMethod } from '../server/src/v2.ts'
 import { MCP_TOOLS } from '../server/src/mcp/tools.ts'
 import { SIM_MANIFEST } from '../plugins/sim/manifest.ts'
 import { setupSim } from '../plugins/sim/server/index.ts'
-import { SIM_TOOL_NAMES } from '../plugins/sim/server/tools.ts'
-import { removeDirWhenFree } from './testPlatform.mjs'
+import { createAgentInput } from '../plugins/sim/server/agentInput.ts'
+import { createInputQueue } from '../plugins/sim/server/inputQueue.ts'
+import { SIM_TOOL_NAMES, simTools } from '../plugins/sim/server/tools.ts'
+import { removeDir, removeDirWhenFree } from './testPlatform.mjs'
 
 process.env.GIT_CONFIG_GLOBAL = '/dev/null'
 process.env.GIT_CONFIG_NOSYSTEM = '1'
@@ -128,6 +130,9 @@ test('the tools are listed only where the plugin is on, with the instructions', 
   assert.match((await s.rpc('initialize', {})).result.instructions, /The sim_\* tools see and drive this worktree's iOS simulator/)
   await s.call('project.updateSettings', { projectId: s.projectId, settings: { plugins: { sim: { enabled: false } } } })
   assert.equal((await s.rpc('tools/list', {})).result.tools.some((x) => x.name.startsWith('sim_')), false)
+  const off = await s.rpc('tools/call', { name: 'sim_device', arguments: { terminalId: 'T1' } })
+  assert.equal(off.error.code, -32602)
+  assert.match(off.error.message, /Unknown tool: sim_device/)
 })
 
 test('the caller: a Global session is refused, an unknown or missing terminal too', async (t) => {
@@ -143,6 +148,16 @@ test("sim_device, sim_boot, sim_shutdown; the worktree's device and its state", 
   assert.deepEqual(await s.tool('sim_boot'), { udid: 'U1', state: 'booted' })
   assert.equal((await s.tool('sim_device')).state, 'booted')
   assert.deepEqual(await s.tool('sim_shutdown'), { udid: 'U1', state: 'shutdown' })
+})
+
+test('an own device: sim_use_own_device on, then sim_boot boots that device, not the shared one', async (t) => {
+  const s = await harness(t)
+  const own = await s.tool('sim_use_own_device', { own: true })
+  assert.deepEqual([own.own, own.state], [true, 'shutdown'])
+  assert.deepEqual(await s.tool('sim_boot'), { udid: own.udid, state: 'booted' })
+  assert.deepEqual(s.helperLog().filter((r) => r.op === 'boot').map((r) => r.udid), [own.udid])
+  const now = await s.tool('sim_device')
+  assert.deepEqual([now.udid, now.own, now.state], [own.udid, true, 'booted'])
 })
 
 test('sim_device with no device chosen says why; the others refuse', async (t) => {
@@ -187,9 +202,22 @@ test('sim_screenshot is an image and a text item with the sizes; maxWidth scales
 test('sim_describe_ui answers the elements in points', async (t) => {
   const s = await harness(t)
   await s.tool('sim_boot')
-  const ui = await s.tool('sim_describe_ui')
+  const raw = await s.raw('sim_describe_ui')
+  assert.equal(raw.content.length, 1)
+  assert.ok(!raw.content[0].text.includes('\n'), 'compact JSON')
+  const ui = JSON.parse(raw.content[0].text)
   assert.deepEqual([ui.width, ui.height], [402, 874])
-  assert.ok(ui.elements.some((e) => e.label === 'Settings'))
+  // Empty values left out, frames to 0.1 point.
+  assert.deepEqual(ui.elements.find((e) => e.label === 'Settings'), { role: 'Button', label: 'Settings', frame: { x: 305.7, y: 389, width: 68.3, height: 90.7 } })
+  assert.deepEqual(ui.elements.find((e) => e.label === 'Search'), { role: 'Slider', label: 'Search', value: 'Page 1 of 2', frame: { x: 162, y: 703.7, width: 78, height: 30 } })
+})
+
+test('sim_describe_ui rounds frames to 0.1 point and keeps values that are not empty', async (t) => {
+  const elements = [{ role: 'Button', label: 'A', value: null, frame: { x: 1.04, y: 2.06, width: 3.333, height: 4.449 } }, { role: 'Text', label: 'B', value: 7, frame: { x: 0, y: 0, width: 1, height: 1 } }]
+  const s = await harness(t, { env: { FAKE_SIM_UI: JSON.stringify(elements) } })
+  await s.tool('sim_boot')
+  const ui = await s.tool('sim_describe_ui')
+  assert.deepEqual(ui.elements, [{ role: 'Button', label: 'A', frame: { x: 1, y: 2.1, width: 3.3, height: 4.4 } }, { role: 'Text', label: 'B', value: 7, frame: { x: 0, y: 0, width: 1, height: 1 } }])
 })
 
 test("sim_tap at a point: the agent's down and up in fractions, and a tap marker", async (t) => {
@@ -241,10 +269,15 @@ test('sim_open_url, sim_launch_app and sim_logs', async (t) => {
   assert.deepEqual(await s.tool('sim_open_url', { url: 'https://example.com' }), {})
   assert.ok(s.helperLog().some((r) => r.op === 'openUrl' && r.url === 'https://example.com'))
   assert.match(await s.refused('sim_open_url', { url: 'not a url' }), /url/)
+  assert.equal(await s.refused('sim_open_url', { url: 'file:///etc/hosts' }), "file:// URLs aren't opened; use https:// or an app scheme")
+  assert.equal(await s.refused('sim_open_url', { url: 'FILE:///etc/hosts' }), "file:// URLs aren't opened; use https:// or an app scheme")
   assert.deepEqual(await s.tool('sim_launch_app', { bundleId: 'com.example.app', relaunch: true }), { pid: 4242 })
-  const logs = await s.tool('sim_logs', { lines: 5, process: 'SpringBoard' })
-  assert.equal(logs.text.split('\n').length, 5)
-  assert.equal(logs.truncated, true)
+  // The facts as compact JSON, then the log as plain lines.
+  const logs = await s.raw('sim_logs', { lines: 5, process: 'SpringBoard' })
+  assert.equal(logs.isError, false)
+  assert.deepEqual(JSON.parse(logs.content[0].text), { truncated: true })
+  assert.equal(logs.content[1].text.split('\n').length, 5)
+  assert.match(logs.content[1].text, /SpringBoard/)
   const asked = s.helperLog().filter((r) => r.op === 'logs').at(-1)
   assert.deepEqual([asked.seconds, asked.lines, asked.process], [60, 5, 'SpringBoard'])
   assert.match(await s.refused('sim_logs', { seconds: 301 }), /seconds/)
@@ -259,7 +292,9 @@ test('sim_install_app: a .app inside the worktree; outside it, through a symlink
   mkdirSync(app, { recursive: true })
   assert.deepEqual(await s.tool('sim_install_app', { path: app }), { bundleId: 'com.example.app' })
   assert.deepEqual(await s.tool('sim_install_app', { path: 'build/Hello.app' }), { bundleId: 'com.example.app' }, 'relative to the worktree')
-  const outside = join(realpathSync(mkdtempSync(join(tmpdir(), 'trek-sim-out-'))), 'Out.app')
+  const outsideDir = realpathSync(mkdtempSync(join(tmpdir(), 'trek-sim-out-')))
+  t.after(() => removeDir(outsideDir))
+  const outside = join(outsideDir, 'Out.app')
   mkdirSync(outside)
   assert.match(await s.refused('sim_install_app', { path: outside }), /inside this worktree/)
   symlinkSync(outside, join(s.wtPath, 'Link.app'))
@@ -268,4 +303,49 @@ test('sim_install_app: a .app inside the worktree; outside it, through a symlink
   assert.match(await s.refused('sim_install_app', { path: join(s.wtPath, 'build', 'NotAnApp') }), /\.app/)
   assert.match(await s.refused('sim_install_app', { path: join(s.wtPath, 'Missing.app') }), /no such|doesn't exist/i)
   assert.equal(s.helperLog().filter((r) => r.op === 'install').length, 2)
+})
+
+/** The tools over fakes: a booted U1 in worktree W1 (session T1), and a real input queue */
+function unit({ helperError } = {}) {
+  const sent = []
+  const helper = {
+    request: async (op, params) => {
+      if (helperError) throw helperError
+      if (op === 'screenInfo') return { width: 402, height: 874 }
+      if (op === 'input') sent.push(params.event)
+      return {}
+    }
+  }
+  const queue = createInputQueue({ send: (udid, event) => helper.request('input', { udid, event }), log: { warn() {} } })
+  const host = {
+    session: (projectId, terminalId) => ({ sessionId: terminalId, global: false, worktreeId: 'W1' }),
+    worktree: () => ({ id: 'W1', path: '/nowhere' })
+  }
+  const devices = {
+    forWorktree: async () => ({ device: { udid: 'U1', name: 'iPhone', state: 'booted', runtime: 'iOS', deviceType: 'iPhone' }, own: false }),
+    ensureRoom: async () => () => {},
+    setOwn: async () => ({})
+  }
+  const agent = createAgentInput({ queue, helper, emit: () => {} })
+  const tools = Object.fromEntries(simTools({ host, helper, devices, agent }).map((tool) => [tool.definition.name, tool]))
+  return { sent, queue, call: (name, args) => tools[name].call({ terminalId: 'T1', ...args }, { projectId: 'p1' }) }
+}
+
+test("a tap or swipe while the person holds the finger is refused at the tool, and the person's touch is left alone", async () => {
+  const u = unit()
+  u.queue.push('U1', 1, { t: 'touch', phase: 'down', x: 0.2, y: 0.2 })
+  await assert.rejects(u.call('sim_tap', { x: 10, y: 10 }), (e) => e.code === 'CONFLICT' && e.message === 'The person is touching the simulator; try again in a moment')
+  await assert.rejects(u.call('sim_swipe', { from: { x: 1, y: 1 }, to: { x: 2, y: 2 }, durationMs: 50 }), (e) => e.code === 'CONFLICT' && /The person is touching/.test(e.message))
+  assert.deepEqual(await u.call('sim_type', { text: 'hi' }), {})
+  assert.deepEqual(u.sent, [{ t: 'touch', phase: 'down', x: 0.2, y: 0.2 }, { t: 'text', text: 'hi' }])
+  assert.equal(u.queue.fingerHeldBy('U1'), 1)
+})
+
+test("trek-sim's BAD_STATE: not booted says call sim_boot; still booting says to try again", async () => {
+  const notBooted = unit({ helperError: Object.assign(new Error('U1 is not booted'), { code: 'BAD_STATE' }) })
+  await assert.rejects(notBooted.call('sim_describe_ui', {}), (e) => e.code === 'CONFLICT' && e.message === "The simulator isn't booted; call sim_boot")
+  const booting = unit({ helperError: Object.assign(new Error('U1 is still booting'), { code: 'BAD_STATE' }) })
+  await assert.rejects(booting.call('sim_describe_ui', {}), (e) => e.code === 'CONFLICT' && e.message === 'The simulator is still booting; try again in a moment')
+  const other = unit({ helperError: Object.assign(new Error('shut down during boot'), { code: 'BAD_STATE' }) })
+  await assert.rejects(other.call('sim_describe_ui', {}), (e) => e.code === 'CONFLICT' && e.message === 'shut down during boot')
 })

@@ -160,6 +160,7 @@ test('codex: a new session with everything', () => {
     `codex --full-auto --model='gpt-5-codex' -c 'model_reasoning_effort="high"' ` +
       `-c 'mcp_servers.trek-dev.url="http://127.0.0.1:5000/mcp"' ` +
       `-c 'mcp_servers.trek-dev.http_headers_helper="/bin/cat '\\''/u/mcp-codex-1.json'\\''"' ` +
+      `-c 'mcp_servers.trek-dev.tool_timeout_sec=930' ` +
       `-c 'developer_instructions="Be \\"brief\\""' --add-dir '/other' -- 'hi'`
   )
   // The token is in neither the environment nor argv: any process of this user can read both.
@@ -194,7 +195,8 @@ test('codex on win32: the headers helper is `type "…"`, one argv entry', () =>
   assert.deepEqual(argvOf(spec.args), [
     '--full-auto',
     '-c', 'mcp_servers.trek-dev.url="http://127.0.0.1:5000/mcp"',
-    '-c', 'mcp_servers.trek-dev.http_headers_helper="type \\"C:\\\\Users\\\\me\\\\mcp\\\\p1.codex.json\\""'
+    '-c', 'mcp_servers.trek-dev.http_headers_helper="type \\"C:\\\\Users\\\\me\\\\mcp\\\\p1.codex.json\\""',
+    '-c', 'mcp_servers.trek-dev.tool_timeout_sec=930'
   ])
 })
 

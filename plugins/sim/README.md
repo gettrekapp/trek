@@ -241,7 +241,8 @@ look at and drive its worktree's simulator: the worktree's own simulator when it
 project device, as the column. The MCP token is per project, so every tool takes `terminalId` (required; the session's
 `$TREK_TERMINAL_ID`) and acts on that session's worktree. A Global session has no worktree: refused with "The Global
 session has no worktree; the simulator tools act on a worktree's simulator". An unknown terminal is "No session with id
-…". The tools' instructions (appended to the MCP's): "The sim_* tools see and drive this worktree's iOS simulator
+…". `terminalId` only picks the worktree: any session in the project can name any other session's (the same trust as
+`send_keys`, since the token is the project's). The tools' instructions (appended to the MCP's): "The sim_* tools see and drive this worktree's iOS simulator
 (pass your $TREK_TERMINAL_ID): sim_screenshot and sim_describe_ui to look (coordinates are points),
 sim_tap/sim_swipe/sim_type/sim_press to act, sim_install_app and sim_launch_app for your build; TREK_SIM_UDID is the
 device for xcodebuild/simctl."
@@ -257,23 +258,25 @@ queue's 0–1 fractions with trek-sim's rotation-aware `screenInfo`; after a rot
 | `sim_shutdown` | none | `{udid, state: 'shutdown'}` | always ask |
 | `sim_use_own_device` | `own` (boolean) | as `sim_device`, after `sim.setOwn` | always ask |
 | `sim_screenshot` | `maxWidth?` (64–4096) | two content items: a PNG image, then text `{width, height, pointWidth, pointHeight}` (the image's size and the screen's points) | free |
-| `sim_describe_ui` | none | `{width, height, elements: [{role, label, value, frame: {x, y, width, height}}], truncated?}` in points, at most 1000 elements | free |
+| `sim_describe_ui` | none | compact JSON text `{width, height, elements: [{role, label, value?, frame: {x, y, width, height}}], truncated?}` in points, at most 1000 elements; empty values left out, frames to 0.1 point | free |
 | `sim_tap` | `x` and `y` (points), or `label` | `{x, y}`: the point tapped | always ask |
 | `sim_swipe` | `from {x, y}`, `to {x, y}`; `durationMs?` (50–3000, default 300) | `{}` | always ask |
 | `sim_type` | `text` (1–4096 UTF-16 units) | `{}`, or `{skipped: n}` for characters the keyboard layout can't type | always ask |
 | `sim_press` | `button`: `home`, `lock`, `siri`, `volumeUp`, `volumeDown` or `shake` | `{}` | always ask |
-| `sim_open_url` | `url` (absolute: `https://…` or an app scheme) | `{}` | always ask |
+| `sim_open_url` | `url` (absolute: `https://…` or an app scheme; `file:` refused) | `{}` | always ask |
 | `sim_install_app` | `path` (a `.app` directory inside the worktree, absolute or relative to it) | `{bundleId}` | always ask |
 | `sim_launch_app` | `bundleId`; `relaunch?` (kill it first if it is running) | `{pid}` | always ask |
-| `sim_logs` | `lines?` (1–1000, default 100), `seconds?` (1–300, default 60), `process?` or `bundleId?` (not both) | `{text, truncated, timedOut?}` | free |
+| `sim_logs` | `lines?` (1–1000, default 100), `seconds?` (1–300, default 60), `process?` or `bundleId?` (not both) | two text items: `{truncated, timedOut?}` as JSON, then the lines as plain text | free |
 
-Results are JSON text except `sim_screenshot`'s (see PROTOCOL.md's MCP result shape). The tiers are the bot's policy
+Results are JSON text except `sim_screenshot`'s, `sim_describe_ui`'s and `sim_logs`' content items (see PROTOCOL.md's
+MCP result shape). The tiers are the bot's policy
 (`src/host/bot/policy.ts`): the four that only look are free, the rest always need the user's approval whatever
 `POLICY.json` says.
 
 - **Not booted.** Every tool but `sim_device`, `sim_boot`, `sim_shutdown` and `sim_use_own_device` needs the device
   booted, and says "The simulator isn't booted; call sim_boot" otherwise (nothing auto-boots). trek-sim's own
-  `BAD_STATE` (the device shut down meanwhile, or still booting) answers the same.
+  `BAD_STATE` answers the same when it says not booted (the device shut down meanwhile), "The simulator is still
+  booting; try again in a moment" during a boot, and trek-sim's message otherwise.
 - **The shared finger.** Taps and swipes go through the column's per-device input queue as one more viewer: one finger
   per device, first come. While the person holds the finger (or another agent session is mid-gesture: every agent
   shares one viewer), a tap or swipe is refused: "The person is touching the simulator; try again in a moment" /
@@ -285,15 +288,21 @@ Results are JSON text except `sim_screenshot`'s (see PROTOCOL.md's MCP result sh
   (case-insensitive contains). Several: "N elements are labelled “…”; tap one by point: Button at (40, 600) 120×44; …".
 - **Install path.** The path and the worktree are both `realpath`ed, and the app must be strictly inside the worktree
   (`isInside`) and a directory ending `.app`; else `PATH_DENIED` ("The app must be inside this worktree …", "… is not a
-  .app directory"). A symlink pointing out is refused by where it leads. trek-sim is given the checked realpath.
+  .app directory"). A symlink pointing out is refused by where it leads. trek-sim is given the checked realpath, so
+  swapping a link after the check changes nothing; what the bundle holds (symlinks inside the `.app` included) is not
+  checked: a session that can write the worktree can put anything in its own build anyway.
 - **Logs.** `process` (an exact process name) and `bundleId` (an installed app's, turned into its executable name by
   trek-sim) must be letters, digits, `.`, `_` or `-`: they go into `log show`'s predicate, never free text. Without a
   filter a long window can take ~25 s; a filter is much faster. `truncated` when lines were left out; `timedOut` when
-  `log show` was stopped early (the newest lines are the ones missing).
+  `log show` was stopped early (the newest lines are the ones missing). Every line costs the agent's context: the tool
+  says to ask for only as many as it needs.
+- **URLs.** `sim_open_url` takes any absolute URL but `file:` ("file:// URLs aren't opened; use https:// or an app
+  scheme").
 - **The first look after a boot.** An accessibility read within ~2 s of a boot breaks the device's accessibility until
   its next boot, so trek-sim waits for a device booted moments ago before reading it, and refuses a boot still in
-  flight ("still booting"). The first `sim_describe_ui` (or label tap) after `sim_boot` can take ~20 s; the tool waits
-  up to 30 s.
+  flight ("The simulator is still booting; try again in a moment"). The first `sim_describe_ui` (or label tap) after
+  `sim_boot` can take ~20 s; the tool waits up to 30 s. Codex sessions get `mcp_servers.trek-dev.tool_timeout_sec=930`
+  so its own per-call limit doesn't cut a slow tool short.
 - **Markers.** Each tap, and each swipe once its down went in, emits `sim.agentTouch`; the column draws a ring (tap) or
   a line with an end ring (swipe) over the live picture of that device, fading over ~600 ms, and the header says
   "Agent" for 2 s. Nothing is drawn while the column isn't showing that device live.

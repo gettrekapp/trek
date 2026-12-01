@@ -14,6 +14,8 @@ import type { Helper } from './helper.ts'
 
 export const GLOBAL_REFUSED = "The Global session has no worktree; the simulator tools act on a worktree's simulator"
 export const NOT_BOOTED = "The simulator isn't booted; call sim_boot"
+export const STILL_BOOTING = 'The simulator is still booting; try again in a moment'
+export const NO_FILE_URLS = "file:// URLs aren't opened; use https:// or an app scheme"
 /** describeUi right after a boot waits for accessibility (up to ~18 s on a device) */
 const DESCRIBE_TIMEOUT_MS = 30_000
 const BUTTON_NAMES = ['home', 'lock', 'siri', 'volumeUp', 'volumeDown', 'shake'] as const
@@ -56,13 +58,32 @@ async function sim<T>(fn: () => Promise<T>): Promise<T> {
   } catch (err) {
     const code = (err as { code?: unknown } | null)?.code
     const message = err instanceof Error ? err.message : String(err)
-    if (code === 'BAD_STATE') throw pluginError('CONFLICT', NOT_BOOTED, { reason: 'not-booted' })
+    if (code === 'BAD_STATE') {
+      if (/still booting/i.test(message)) throw pluginError('CONFLICT', STILL_BOOTING, { reason: 'booting' })
+      if (/not booted/i.test(message)) throw pluginError('CONFLICT', NOT_BOOTED, { reason: 'not-booted' })
+      throw pluginError('CONFLICT', message, { reason: 'bad-state' })
+    }
     if (code === 'UNAVAILABLE' || code === 'TIMEOUT' || code === 'FAILED') throw pluginError('TOOL_ERROR', message)
     throw err
   }
 }
 
 /** What sim_device answers for a device */
+const tenth = (n: unknown): unknown => (isNumber(n) ? Math.round(n * 10) / 10 : n)
+/** describeUi's answer, smaller for an agent's context: empty values left out, frames to 0.1 point */
+function compactUi(ui: any): Record<string, unknown> {
+  const elements = (Array.isArray(ui?.elements) ? ui.elements : []).map((e: Element) => {
+    const f = e?.frame
+    return {
+      role: e?.role,
+      label: e?.label,
+      ...(e?.value === undefined || e?.value === null || e?.value === '' ? {} : { value: e.value }),
+      ...(f ? { frame: { x: tenth(f.x), y: tenth(f.y), width: tenth(f.width), height: tenth(f.height) } } : {})
+    }
+  })
+  return { width: ui?.width, height: ui?.height, elements, ...(ui?.truncated ? { truncated: true } : {}) }
+}
+
 const deviceView = (device: SimDevice, own: boolean) => ({ udid: device.udid, name: device.name, runtime: device.runtime, deviceType: device.deviceType, state: device.state, own })
 const answerView = (a: WorktreeDeviceAnswer) => (a.device ? deviceView(a.device, a.own) : { udid: null, problem: a.ownProblem ?? 'No simulator is chosen for this repository' })
 
@@ -138,11 +159,12 @@ export function simTools(deps: {
           { type: 'text', text: JSON.stringify({ width: shot.width, height: shot.height, pointWidth: points?.width, pointHeight: points?.height }) }
         ])
       }),
-    tool('sim_describe_ui', "The screen's accessibility elements, flattened: {width, height, elements: [{role, label, value, frame: {x, y, width, height}}]} in points (at most 1000). The first call after sim_boot can take ~20 s.",
+    tool('sim_describe_ui', "The screen's accessibility elements, flattened, as compact JSON: {width, height, elements: [{role, label, value?, frame: {x, y, width, height}}], truncated?} in points (at most 1000; empty values left out). The first call after sim_boot can take ~20 s.",
       schema(),
       async (args, ctx) => {
         const { device } = await booted(ctx.projectId, args)
-        return request('describeUi', { udid: device.udid }, { timeoutMs: DESCRIBE_TIMEOUT_MS })
+        const ui = await request('describeUi', { udid: device.udid }, { timeoutMs: DESCRIBE_TIMEOUT_MS })
+        return mcpContent([{ type: 'text', text: JSON.stringify(compactUi(ui)) }])
       }),
     tool('sim_tap', 'Taps at {x, y} in points, or the element whose accessibility label is exactly `label` (its frame\'s centre); answers the point tapped. Refused while the person is touching the simulator.',
       schema({ x: { type: 'number' }, y: { type: 'number' }, label: { type: 'string' } }),
@@ -184,6 +206,7 @@ export function simTools(deps: {
       schema({ url: { type: 'string' } }, ['url']),
       async (args, ctx) => {
         if (typeof args.url !== 'string' || !URL.canParse(args.url)) throw pluginError('BAD_REQUEST', 'url must be an absolute URL (https://…, or an app scheme like myapp://…)')
+        if (new URL(args.url).protocol === 'file:') throw pluginError('BAD_REQUEST', NO_FILE_URLS)
         const { device } = await booted(ctx.projectId, args)
         await request('openUrl', { udid: device.udid, url: args.url })
         return {}
@@ -204,7 +227,7 @@ export function simTools(deps: {
         const { device } = await booted(ctx.projectId, args)
         return request('launch', { udid: device.udid, bundleId: args.bundleId, ...(args.relaunch !== undefined ? { relaunch: args.relaunch } : {}) })
       }),
-    tool('sim_logs', `The device log's last lines (default ${LOG_LINES.default}, up to ${LOG_LINES.max}) over the last seconds (default ${LOG_SECONDS.default}, up to ${LOG_SECONDS.max}): {text, truncated}. Filter by process (an exact process name) or bundleId (an installed app's): a filter is much faster than the whole log.`,
+    tool('sim_logs', `The device log's last lines (default ${LOG_LINES.default}, up to ${LOG_LINES.max}) over the last seconds (default ${LOG_SECONDS.default}, up to ${LOG_SECONDS.max}): {text, truncated}. Filter by process (an exact process name) or bundleId (an installed app's): a filter is much faster than the whole log. Answers the facts as JSON, then the lines as plain text; ask for only as many lines as you need (every line costs context).`,
       schema({
         lines: { type: 'integer', minimum: LOG_LINES.min, maximum: LOG_LINES.max },
         seconds: { type: 'integer', minimum: LOG_SECONDS.min, maximum: LOG_SECONDS.max },
@@ -223,11 +246,16 @@ export function simTools(deps: {
         }
         if (args.process !== undefined && args.bundleId !== undefined) throw pluginError('BAD_REQUEST', 'Give process or bundleId, not both')
         const { device } = await booted(ctx.projectId, args)
-        return request('logs', {
+        const out = await request('logs', {
           udid: device.udid, seconds, lines,
           ...(args.process !== undefined ? { process: args.process } : {}),
           ...(args.bundleId !== undefined ? { bundleId: args.bundleId } : {})
         })
+        if (typeof out?.text !== 'string') throw pluginError('TOOL_ERROR', 'trek-sim sent a bad log')
+        return mcpContent([
+          { type: 'text', text: JSON.stringify({ truncated: out.truncated === true, ...(out.timedOut ? { timedOut: true } : {}) }) },
+          { type: 'text', text: out.text }
+        ])
       })
   ]
 

@@ -8,6 +8,9 @@ const CODEX_EFFORTS = ['minimal', 'low', 'medium', 'high']
 export const CODEX_MCP_SUFFIX = '.codex.json'
 
 /** `-c key=value` override; the value is TOML, and a JSON string is a valid TOML basic string. */
+/** The longest a trek-dev tool call may take on Codex's side: promote_to_primary's 15 minutes, and a margin */
+export const CODEX_TOOL_TIMEOUT_SEC = 930
+
 function config(key: string, value: string): LaunchArg[] {
   const safe = value.replace(/[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g, '\ufffd')
   const toml = JSON.stringify(safe).replace(/\x7f/g, '\\u007f')
@@ -79,7 +82,10 @@ export const codexAgent: AgentProvider = {
     if (o.mcp && headers) {
       args.push(
         ...config('mcp_servers.trek-dev.url', o.mcp.url),
-        ...config('mcp_servers.trek-dev.http_headers_helper', codexHeadersHelper(headers, o.platform))
+        ...config('mcp_servers.trek-dev.http_headers_helper', codexHeadersHelper(headers, o.platform)),
+        // Codex's own per-call limit (60 s by default) is shorter than Trek's slow tools: sim_boot 180 s,
+        // wait_for_sessions 600 s, promote_to_primary up to 15 minutes. A TOML number, not a string.
+        word('-c'), quoted(`mcp_servers.trek-dev.tool_timeout_sec=${CODEX_TOOL_TIMEOUT_SEC}`)
       )
     }
     if (o.systemPrompt) args.push(...config('developer_instructions', o.systemPrompt))
