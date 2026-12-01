@@ -231,11 +231,11 @@ test('sim_describe_ui rounds frames to 0.1 point and keeps values that are not e
   assert.deepEqual(ui.elements, [{ role: 'Button', label: 'A', frame: { x: 1, y: 2.1, width: 3.3, height: 4.4 } }, { role: 'Text', label: 'B', value: 7, frame: { x: 0, y: 0, width: 1, height: 1 } }])
 })
 
-test("sim_tap at a point: the agent's down and up in fractions, and a tap marker", async (t) => {
+test("sim_tap at a point: one tap event in fractions, and a tap marker", async (t) => {
   const s = await harness(t)
   await s.tool('sim_boot')
   assert.deepEqual(await s.tool('sim_tap', { x: 201, y: 437 }), { x: 201, y: 437 })
-  assert.deepEqual(s.inputs(), [{ t: 'touch', phase: 'down', x: 0.5, y: 0.5 }, { t: 'touch', phase: 'up', x: 0.5, y: 0.5 }])
+  assert.deepEqual(s.inputs(), [{ t: 'tap', x: 0.5, y: 0.5 }])
   assert.deepEqual(s.markers(), [{ udid: 'U1', x: 0.5, y: 0.5, kind: 'tap' }])
   assert.match(await s.refused('sim_tap', { x: 500, y: 10 }), /outside the screen \(402×874 points\)/)
   assert.match(await s.refused('sim_tap', {}), /x and y, or label/)
@@ -247,7 +247,8 @@ test('sim_tap by label: one match taps its centre; none lists near ones; several
   await s.tool('sim_boot')
   const settings = await s.tool('sim_tap', { label: 'Settings' })
   assert.deepEqual(settings, { x: 305.7 + 68.3 / 2, y: 389 + 90.7 / 2 })
-  assert.equal(s.inputs().length, 2)
+  assert.equal(s.inputs().length, 1)
+  assert.equal(s.inputs()[0].t, 'tap')
   const none = await s.refused('sim_tap', { label: 'settings app' })
   assert.match(none, /No element is labelled “settings app”/)
   const near = await s.refused('sim_tap', { label: 'sett' })
@@ -256,7 +257,7 @@ test('sim_tap by label: one match taps its centre; none lists near ones; several
   assert.match(many, /2 elements are labelled “OK”/)
   assert.match(many, /Button at \(40, 600\) 120×44/)
   assert.match(many, /Button at \(240, 600\) 120×44/)
-  assert.equal(s.inputs().length, 2, 'nothing more was tapped')
+  assert.equal(s.inputs().length, 1, 'nothing more was tapped')
 })
 
 test('sim_swipe: down, moves and up with a swipe marker; sim_type and sim_press go through', async (t) => {

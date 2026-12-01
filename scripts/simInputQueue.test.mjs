@@ -482,3 +482,35 @@ test("a touch refused because another agent's gesture holds the finger says so",
     await s.drain()
   })
 })
+
+test('a tap: refused while anyone holds the finger (the person, another agent, its own viewer), never holds it, never coalesced', async (t) => {
+  await noUnhandled(t, async () => {
+    const s = fakeSend(); const queue = createInputQueue({ send: s.send, log: fakeLog() })
+    const tap = (x, y) => ({ t: 'tap', x, y })
+    queue.push('U1', 1, down(0.1, 0.1))
+    await assert.rejects(queue.push('U1', -1, tap(0.5, 0.5)), (e) => e.code === 'CONFLICT' && e.message === TOUCHING)
+    await assert.rejects(queue.push('U1', 1, tap(0.5, 0.5)), (e) => e.code === 'CONFLICT' && e.message === TOUCHING)
+    queue.push('U1', 1, up(0.1, 0.1))
+    queue.push('U1', -2, down(0.2, 0.2))
+    await assert.rejects(queue.push('U1', -3, tap(0.5, 0.5)), (e) => e.code === 'CONFLICT' && e.message === ANOTHER_AGENT)
+    queue.push('U1', -2, up(0.2, 0.2))
+    // Free: two taps in a row both go, and neither holds the finger.
+    const a = queue.push('U1', -4, tap(0.3, 0.3))
+    const b = queue.push('U1', -4, tap(0.4, 0.4))
+    assert.equal(queue.fingerHeldBy('U1'), undefined)
+    await s.drain()
+    await Promise.all([a, b])
+    assert.deepEqual(s.events(), [down(0.1, 0.1), up(0.1, 0.1), down(0.2, 0.2), up(0.2, 0.2), tap(0.3, 0.3), tap(0.4, 0.4)])
+  })
+})
+
+test('a tap past the cap is refused, not dropped silently', async (t) => {
+  await noUnhandled(t, async () => {
+    const s = fakeSend(); const queue = createInputQueue({ send: s.send, log: fakeLog() })
+    queue.push('U1', 1, { t: 'text', text: 'first' })
+    for (let i = 0; i < MAX_QUEUED; i++) queue.push('U1', 1, { t: 'text', text: String(i) })
+    await assert.rejects(queue.push('U1', -1, { t: 'tap', x: 0.5, y: 0.5 }), (e) => e.code === 'CONFLICT' && /backed up/.test(e.message))
+    queue.clear('U1')
+    await s.drain()
+  })
+})

@@ -174,6 +174,7 @@ the current video frame, top-left origin. Validation is `shared/input.ts` (`pars
 | Message | Fields | Rules |
 |---|---|---|
 | `touch` | `{t:'touch', phase, x, y}` | `phase` `down`, `move` or `up`; `x`, `y` finite, 0 to 1 |
+| `tap` | `{t:'tap', x, y}` | a whole tap (S4, what agents send): trek-sim sends down, a ~50 ms hold and up in one HID send; `x`, `y` as `touch` |
 | `key` | `{t:'key', dir, usage}` | `dir` `down` or `up`; `usage` an integer HID keyboard-page usage, 0x04 to 0xE7 (modifiers are 0xE0 to 0xE7) |
 | `text` | `{t:'text', text}` | a non-empty string, at most 4096 UTF-16 units (`String.length`); typed as characters |
 | `button` | `{t:'button', name}` | `home`, `lock`, `side`, `siri`, `volumeUp`, `volumeDown`, `shake` (`lock` and `side` both press the side button) |
@@ -188,12 +189,14 @@ that opens the stream.
 - One request is in flight per device; the rest wait in order.
 - A `touch move` replaces a `move` from the same viewer queued right behind it; nothing else is coalesced.
 - A device has one finger: the first viewer to press holds it until it lifts, and other viewers' touches are ignored
-  meanwhile. Keys are tracked per viewer.
+  meanwhile. A `tap` is refused while anyone's finger is down (its own viewer's too) and never holds the finger; taps
+  are not coalesced. Keys are tracked per viewer.
 - An `up` (touch or key) is never refused, even past the cap: a refused one would leave a finger or key down. A key
   `up` gets that only for a key the same viewer holds; an up for a key it never pressed is dropped.
 - A viewer that leaves has its queued moves dropped, its finger lifted where it was and its held keys released.
-- When a stream ends, queued input, the finger and the held keys are dropped; if the device is still booted the finger
-  is lifted and the keys released first. A device that isn't booted has nothing to lift.
+- When a stream ends and the device is still booted, the stream viewers' queued input is dropped, a finger one of them
+  held is lifted and their keys released; agents' input and an agent's finger are left alone (S4). A device that isn't
+  booted any more has everything dropped and nothing to lift.
 - Cap: 256 waiting per device (not counting the one in flight). Past it a new move is dropped and any other message
   takes a queued move's place, or is refused when there is none. It logs once, and again only after the queue has
   drained below half. A failed send is logged at most once a minute per device and the queue goes on.
@@ -281,10 +284,11 @@ MCP result shape). The tiers are the bot's policy
   longer booted (trek-sim's `NOT_FOUND` "no booted device") answers "isn't booted" too.
 - **The shared finger.** Taps and swipes go through the column's per-device input queue (with no stream needed): one
   finger per device, first come. Each agent gesture is a viewer of its own (ids below 1; stream viewers count from 1),
-  so a gesture lifts only its own finger. While the person holds the finger, or another agent's gesture does (one agent
-  gesture at a time per device), a tap or swipe is refused: "The person is touching the simulator; try again in a moment" /
+  so a gesture lifts only its own finger. A tap is one `tap` event (down, a ~50 ms hold and up sent together, so it can't
+  turn into a long press); a swipe is down, moves and up. While the person holds the finger, or another agent's gesture
+  does (one agent gesture at a time per device), a tap or swipe is refused: "The person is touching the simulator; try again in a moment" /
   "Another agent is touching the simulator; try again in a moment". Text and buttons never conflict over the finger,
-  but like any input they are refused when the device's input is backed up. Once an agent's down went in, its up is
+  but like any input they are refused when the device's input is backed up. Once a swipe's down went in, its up is
   always sent, even when a move fails. A swipe moves every ~16 ms along the line. Closing the column (the stream ends
   while the device stays booted) lifts the person's finger and drops the viewers' queued input but leaves agents'
   input and an agent's finger alone; a device that leaves booted drops everything.

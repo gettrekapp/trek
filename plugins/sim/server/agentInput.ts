@@ -1,10 +1,11 @@
 // An agent's input to a simulator (iOS Simulator S4): taps and swipes in device points (the accessibility frames'
 // space), turned into the input queue's 0–1 fractions with trek-sim's rotation-aware `screenInfo`, and text and
-// buttons. They go through the person's queue as the agent viewer: one finger per device, first come, so while the
-// person holds it (or another agent session is mid-gesture: one agent gesture at a time per device) a tap or swipe is refused
-// CONFLICT. Text and buttons never conflict over the finger, but like any input they can be refused CONFLICT when the
-// device's input is backed up. Once a touch has gone down its up is always sent. Each tap or swipe tells the project's windows where it touched (`sim.agentTouch`, fractions)
-// so the column can draw it.
+// buttons. They go through the person's queue, each gesture as a viewer of its own: one finger per device, first come,
+// so while the person holds it (or another agent's gesture does: one agent gesture at a time per device) a tap or
+// swipe is refused CONFLICT. A tap is one `tap` event (trek-sim sends down, a ~50 ms hold and up together); a swipe is
+// down, moves and up, and once its down has gone in its up is always sent. Text and buttons never conflict over the
+// finger, but like any input they can be refused CONFLICT when the device's input is backed up. Each tap or swipe tells
+// the project's windows where it touched (`sim.agentTouch`, fractions) so the column can draw it.
 import { pluginError } from '../../../src/shared/plugins/server.ts'
 import { BUTTONS, MAX_TEXT, type SimButton, type SimInput } from '../shared/input.ts'
 import { AGENT_VIEWER, ANOTHER_AGENT, isAgentViewer, type InputQueue } from './inputQueue.ts'
@@ -89,14 +90,8 @@ export function createAgentInput(options: AgentInputOptions) {
     async tap(projectId: string, udid: string, x: unknown, y: unknown): Promise<void> {
       const at = fractionOf({ x, y }, await screen(udid))
       notMidGesture(udid)
-      const viewer = gestureId()
-      // Both go in at once: the up follows the down whatever trek-sim answers it.
-      const [down, up] = await Promise.allSettled([touch(udid, viewer, 'down', at), touch(udid, viewer, 'up', at)])
-      if (down.status === 'rejected') {
-        await lift(udid, viewer, at)
-        throw down.reason
-      }
-      if (up.status === 'rejected') throw up.reason
+      // One tap event: trek-sim sends down, a ~50 ms hold and up together, so it can't turn into a long press
+      await queue.push(udid, gestureId(), { t: 'tap', x: at.x, y: at.y })
       mark(projectId, { udid, x: at.x, y: at.y, kind: 'tap' })
     },
 

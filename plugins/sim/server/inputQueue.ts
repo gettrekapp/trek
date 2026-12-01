@@ -6,6 +6,8 @@
 // one would leave the finger or the key down. Keys are tracked per viewer, so a viewer that leaves (or a stream that
 // ends) has its keys released like its finger.
 //
+// A `tap` (down, hold and up in one trek-sim send, S4) is refused while anyone's finger is down and never holds it.
+//
 // A push settles with trek-sim's reply (S4: an agent waits for its input) or rejects with its error; a touch refused
 // because another viewer holds the finger, or input refused at the cap, rejects CONFLICT (a move or up when nobody
 // holds the finger rejects CONFLICT too, saying the touch ended). A move coalesced away settles
@@ -155,6 +157,12 @@ export function createInputQueue(options: InputQueueOptions) {
         if (!enqueue(udid, q, item, event.phase === 'up')) return refused(BACKED_UP)
         q.finger = event.phase === 'up' ? undefined : { viewerId, x: event.x, y: event.y }
         return result
+      }
+      if (event.t === 'tap') {
+        // A whole tap (S4): only while nobody's finger is down (trek-sim refuses one then); it never holds the finger
+        const held = q.finger
+        if (held) return refused(isAgentViewer(held.viewerId) ? ANOTHER_AGENT : TOUCHING)
+        return enqueue(udid, q, item) ? result : refused(BACKED_UP)
       }
       if (event.t === 'key') {
         const down = q.keys.get(viewerId)

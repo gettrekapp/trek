@@ -37,15 +37,16 @@ function setup(helperOptions, { emit } = {}) {
   return { helper, queue, agent, emitted, waits }
 }
 
-test('a tap in points goes down then up as fractions of the screen, with a tap marker', async () => {
-  const { helper, agent, emitted } = setup()
+test('a tap in points is one tap event in fractions of the screen, with a tap marker; it never holds the finger', async () => {
+  const { helper, agent, emitted, queue } = setup()
   await agent.tap('p1', 'U1', 201, 437)
   assert.deepEqual(helper.requests[0], { op: 'screenInfo', params: { udid: 'U1' } })
-  assert.deepEqual(helper.inputs(), [{ t: 'touch', phase: 'down', x: 0.5, y: 0.5 }, { t: 'touch', phase: 'up', x: 0.5, y: 0.5 }])
+  assert.deepEqual(helper.inputs(), [{ t: 'tap', x: 0.5, y: 0.5 }])
   assert.deepEqual(emitted, [['p1', 'agentTouch', { udid: 'U1', x: 0.5, y: 0.5, kind: 'tap' }]])
+  assert.equal(queue.fingerHeldBy('U1'), undefined)
   // The edges are on the screen.
   await agent.tap('p1', 'U1', 0, 874)
-  assert.deepEqual(helper.inputs().slice(2), [{ t: 'touch', phase: 'down', x: 0, y: 1 }, { t: 'touch', phase: 'up', x: 0, y: 1 }])
+  assert.deepEqual(helper.inputs().slice(1), [{ t: 'tap', x: 0, y: 1 }])
 })
 
 test('a point outside the screen, or not a number, is BAD_REQUEST and nothing is sent', async () => {
@@ -113,13 +114,14 @@ test('when a move fails the up is still sent and the finger is free again', asyn
   assert.equal(queue.fingerHeldBy('U1'), undefined)
 })
 
-test('when the down fails the up is still sent', async () => {
+test("a failed tap is trek-sim's error and no marker; when a swipe's down fails its up is still sent", async () => {
   const broke = new Error('input broke')
-  const { helper, agent, queue } = setup({ failInput: (e) => (e.phase === 'down' ? broke : undefined) })
+  const { helper, agent, queue, emitted } = setup({ failInput: (e) => (e.t === 'tap' || e.phase === 'down' ? broke : undefined) })
   await assert.rejects(agent.tap('p1', 'U1', 1, 1), (e) => e === broke)
   await assert.rejects(agent.swipe('p1', 'U1', { x: 0, y: 0 }, { x: 10, y: 0 }, 32), (e) => e === broke)
-  assert.deepEqual(helper.inputs().map((e) => e.phase), ['down', 'up', 'down', 'up'])
+  assert.deepEqual(helper.inputs().map((e) => e.phase ?? e.t), ['tap', 'down', 'up'])
   assert.equal(queue.fingerHeldBy('U1'), undefined)
+  assert.deepEqual(emitted, [])
 })
 
 test('text and buttons go as the agent and never conflict with a held finger', async () => {
@@ -153,7 +155,7 @@ test('a throwing emit fails neither a tap nor a swipe, and the finger is lifted'
   const { helper, agent, queue } = setup(undefined, { emit: () => { throw new Error('no windows') } })
   await agent.tap('p1', 'U1', 10, 10)
   await agent.swipe('p1', 'U1', { x: 0, y: 0 }, { x: 10, y: 0 }, 32)
-  assert.deepEqual(helper.inputs().map((e) => e.phase), ['down', 'up', 'down', 'move', 'move', 'up'])
+  assert.deepEqual(helper.inputs().map((e) => e.phase ?? e.t), ['tap', 'down', 'move', 'move', 'up'])
   assert.equal(queue.fingerHeldBy('U1'), undefined)
 })
 
@@ -161,13 +163,13 @@ test('each gesture is its own viewer: one after another get different ids, and e
   const { agent, queue } = setup()
   const seen = []
   const push = queue.push
-  queue.push = (udid, viewer, event) => { if (event.t === 'touch') seen.push([viewer, event.phase]); return push(udid, viewer, event) }
+  queue.push = (udid, viewer, event) => { if (event.t === 'touch' || event.t === 'tap') seen.push([viewer, event.phase ?? event.t]); return push(udid, viewer, event) }
   await agent.tap('p1', 'U1', 1, 1)
   await agent.swipe('p1', 'U1', { x: 0, y: 0 }, { x: 10, y: 0 }, 16)
   const ids = [...new Set(seen.map(([v]) => v))]
   assert.equal(ids.length, 2)
   assert.ok(ids.every((v) => v < 0))
-  assert.deepEqual(seen.filter(([v]) => v === ids[0]).map(([, p]) => p), ['down', 'up'])
+  assert.deepEqual(seen.filter(([v]) => v === ids[0]).map(([, p]) => p), ['tap'])
   assert.deepEqual(seen.filter(([v]) => v === ids[1]).map(([, p]) => p), ['down', 'move', 'up'])
 })
 
