@@ -17,7 +17,7 @@ function fakeHelper() {
     emitEvent: (e) => { for (const l of events) l(e) }
   }
 }
-const devicesFor = (state = 'booted') => ({ forWorktree: async () => ({ udid: 'U1', name: 'iPhone', state, runtime: '', deviceType: '' }), state: () => state })
+const devicesFor = (state = 'booted') => ({ forWorktree: async () => ({ device: { udid: 'U1', name: 'iPhone', state, runtime: '', deviceType: '' }, own: false }), state: () => state, touch: () => {} })
 function fakeSocket() {
   const sent = []; let closed; const onClose = []; const onMessage = []; let buffered = 0
   return { sent, get closed() { return closed }, setBuffered: (n) => { buffered = n },
@@ -186,7 +186,7 @@ test('no device → 4004; helper unavailable → 4005; the reason is at most 123
 test('a viewer that leaves while its device is looked up starts nothing', async () => {
   const helper = fakeHelper()
   let resolve
-  const devices = { forWorktree: () => new Promise((r) => { resolve = () => r({ udid: 'U1', name: '', state: 'booted', runtime: '', deviceType: '' }) }) }
+  const devices = { forWorktree: () => new Promise((r) => { resolve = () => r({ device: { udid: 'U1', name: '', state: 'booted', runtime: '', deviceType: '' }, own: false }) }) }
   const s = fakeSocket()
   createStreams(host(), helper, devices).accept(s, q('projectId=p&worktreeId=w'))
   s.close(1000)
@@ -418,7 +418,8 @@ test('the last viewer leaving mid-drag: the up goes before the stream stops', as
 /** Devices whose last-seen state the test sets */
 function mutableDevices() {
   const d = { current: 'booted' }
-  d.forWorktree = async () => ({ udid: 'U1', name: '', state: d.current, runtime: '', deviceType: '' })
+  d.forWorktree = async () => ({ device: { udid: 'U1', name: '', state: d.current, runtime: '', deviceType: '' }, own: false })
+  d.touch = () => {}
   d.state = () => d.current
   return d
 }
@@ -546,4 +547,40 @@ test('input is dropped once the plugin is off for the project (after the stream 
   s.message({ t: 'button', name: 'lock' })
   for (let i = 0; i < 10; i++) await tick()
   assert.deepEqual(inputs(helper).map((r) => r.event.name), ['home'])
+})
+
+test('an own device: the viewer touches it; a failing touch is logged and the stream goes on', async () => {
+  const helper = fakeHelper()
+  const touched = []
+  const devices = { ...devicesFor(), forWorktree: async () => ({ device: { udid: 'C1', name: '', state: 'booted', runtime: '', deviceType: '' }, own: true }), touch: (u) => { touched.push(u) } }
+  const streams = createStreams(host(), helper, devices)
+  const s = fakeSocket()
+  streams.accept(s, q('projectId=p&worktreeId=w')); await tick()
+  assert.deepEqual(touched, ['C1'])
+  const warns = []
+  const failing = { ...devices, touch: () => { throw new Error('disk full') } }
+  const s2 = fakeSocket()
+  createStreams({ ...host(), log: { info() {}, warn: (m) => warns.push(m) } }, fakeHelper(), failing).accept(s2, q('projectId=p&worktreeId=w')); await tick()
+  assert.equal(s2.closed, undefined)
+  assert.match(warns.join('\n'), /disk full/)
+})
+
+test('a shared device is not touched', async () => {
+  let touched = 0
+  const devices = { ...devicesFor(), touch: () => { touched++ } }
+  createStreams(host(), fakeHelper(), devices).accept(fakeSocket(), q('projectId=p&worktreeId=w')); await tick()
+  assert.equal(touched, 0)
+})
+
+test('viewers(udid) counts the viewers of the device', async () => {
+  const streams = createStreams(host(), fakeHelper(), devicesFor())
+  assert.equal(streams.viewers('U1'), 0)
+  const a = fakeSocket(); const b = fakeSocket()
+  streams.accept(a, q('projectId=p&worktreeId=w')); await tick()
+  streams.accept(b, q('projectId=p&worktreeId=w')); await tick()
+  assert.equal(streams.viewers('U1'), 2)
+  a.close(); await tick()
+  assert.equal(streams.viewers('U1'), 1)
+  b.close(); await tick()
+  assert.equal(streams.viewers('U1'), 0)
 })

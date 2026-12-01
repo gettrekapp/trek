@@ -22,6 +22,17 @@ func handle(_ request: Request, hub: DeviceHub, streams: StreamHub, inputs: Inpu
       await streams.stopAll(udid: sim.udid)
       if sim.state != .shutdown { try await sim.power.shutdown() }
       result = [:]
+    case "create":
+      let source = try hub.simulator(try string(request, "fromUdid"))
+      let sim = try await hub.create(like: source, name: try string(request, "name"))
+      result = ["device": describe(sim)]
+    case "delete":
+      let sim = try hub.simulator(try string(request, "udid"))
+      await streams.stopAll(udid: sim.udid)
+      try await hub.delete(sim)
+      hub.forget(udid: sim.udid)
+      await inputs.forget(udid: sim.udid)
+      result = [:]
     case "streamStart":
       let streamId = try streamIdField(request)
       let scale = try double(request, "scale", 0.5)

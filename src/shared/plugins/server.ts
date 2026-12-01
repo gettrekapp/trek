@@ -315,6 +315,15 @@ export interface PluginInstance {
   mcpInstructions?: string
   /** Added to the launch prompt of an agent session with the MCP tools, in those projects */
   sessionPrompt?(projectId: string): string | undefined
+  /**
+   * Variables for the environment of an agent session in one of the project's worktrees, in the projects where the
+   * plugin is on (iOS Simulator S3: TREK_SIM_UDID). Names must be TREK_<ID>_<NAME> (<ID> the plugin id upper-cased,
+   * anything not a letter or digit as _; [A-Z0-9_] after it), values strings; any other name (PATH, NODE_OPTIONS,
+   * core's TREK_*) is dropped with a warning. Core's TREK_SESSION_ID, TREK_TERMINAL_ID and TREK_WORKTREE_* win, then
+   * the agent provider's own env, then plugins in registration order. Called at each launch, synchronously: keep it
+   * cheap. A throw is logged and skipped.
+   */
+  sessionEnv?(projectId: string, worktree: PluginWorktree): Record<string, string> | undefined
   /** A ticket tracker (phase 2): `set_worktree_ticket` parses through it in the projects where the plugin is on */
   ticketProvider?: TicketProvider
   /** A pull request host (plugins P3): the watch, `pr.resolve` and the PR tools go through it in the projects where the plugin is on */

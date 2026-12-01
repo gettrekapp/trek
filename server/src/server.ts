@@ -245,6 +245,7 @@ export function startServer(
     hub,
     mcpAccess: access ? (projectId) => access.accessFor(projectId) : undefined,
     pluginPrompt: (projectId) => plugins?.sessionPrompt(projectId),
+    pluginEnv: (projectId, worktreeId) => plugins?.sessionEnv(projectId, worktreeId) ?? {},
     onSessionExit: (p) => pusher?.notify({ kind: 'session-stopped', ...p }),
     activity
   })

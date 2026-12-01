@@ -3,17 +3,19 @@
 // S2: the canvas drives the simulator (pointer = one finger, wheel = swipe, keys and paste while it has focus — Tab
 // included; Esc leaves and gives the keyboard back to Trek), and the header has Home, Rotate and a ⋯ menu of hardware
 // buttons. Event → message logic (and the keyboard shortcut rules): inputController.ts.
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
+// S3: the header's Own simulator toggle gives the worktree its own device (turning it off deletes that device, so it
+// asks first, inline), and a worktree on the repository's shared device says how many others share it.
+import { useCallback, useEffect, useId, useRef, useState, useSyncExternalStore } from 'react'
 import { usePluginHost, type WorktreeSlotProps } from '../../../src/shared/plugins/client.ts'
 import type { SimButton } from '../shared/input.ts'
-import { createSimApi, openSimStream } from './api.ts'
-import { createSimController, type SimController, type SimViewState } from './controller.ts'
+import { createSimApi, openSimStream, type SimOwnedEvent } from './api.ts'
+import { createSimController, NO_OWN, type SimController, type SimViewState } from './controller.ts'
 import { onRepoDeviceChange } from './devices.ts'
 import { createInputHandlers, currentOrientation, INITIAL_ROTATE, pictureMatches, rotateNext, shapeOf, type InputHandlers, type RotateRequest } from './inputController.ts'
 import { frameFraction, wheelPixels } from './pointer.ts'
-import { keepsLastFrame, simColumnView, UNMAPPED_TEXT } from './view.ts'
+import { keepsLastFrame, ownToggleView, simColumnView, UNMAPPED_TEXT, type OwnToggleView } from './view.ts'
 
-const INITIAL: SimViewState = { kind: 'connecting', device: null, busy: null }
+const INITIAL: SimViewState = { kind: 'connecting', device: null, busy: null, ...NO_OWN }
 const noSubscribe = (): (() => void) => () => {}
 const initialState = (): SimViewState => INITIAL
 
@@ -137,9 +139,15 @@ function SimColumnBody({ worktree }: WorktreeSlotProps): React.JSX.Element {
     const offChanged = host.onChanged(() => void c.refresh())
     // A device chosen in Settings → Simulator: neither onChanged nor an event says so
     const offDevice = onRepoDeviceChange(host, worktree.repoId, () => void c.refresh())
+    // A worktree's own device was made, deleted, forgotten or dropped (here, in another window, or by the server):
+    // this worktree's device, or the count sharing the repository's, may have changed
+    const offOwned = host.onEvent<SimOwnedEvent>('owned', (e) => {
+      if (e && e.projectId === host.projectId) void c.recheck()
+    })
     return () => {
       offChanged()
       offDevice()
+      offOwned()
       c.stop()
       pendingFrame.current?.close()
       pendingFrame.current = null
@@ -171,6 +179,7 @@ function SimColumnBody({ worktree }: WorktreeSlotProps): React.JSX.Element {
     const format = liveFormatRef.current
     return format !== null && pictureMatches(canvas, format)
   }
+  const ownView = ownToggleView(state)
   const view = worktree.id
     ? simColumnView(state, keep)
     : { ...simColumnView(state, false), status: '', message: UNMAPPED_TEXT, spinner: false, headerAction: null, inputEnabled: false }
@@ -266,6 +275,14 @@ function SimColumnBody({ worktree }: WorktreeSlotProps): React.JSX.Element {
       <div className="sim-header">
         <span className="sim-device" title={state.device?.udid}>{state.device?.name ?? 'Simulator'}</span>
         <span className="sim-status" role="status">{view.status}</span>
+        {worktree.id && ownView.show && (
+          <OwnToggle view={ownView} onSet={(own) => void controller?.setOwn(own)} />
+        )}
+        {worktree.id && ownView.shared && (
+          <span className="sim-shared" title="Worktrees on the repository's simulator see the same screen">
+            {ownView.shared}
+          </span>
+        )}
         {view.headerAction === 'shutdown' && (
           <>
             <button type="button" className="sim-button" disabled={!inputEnabled} onClick={() => pressButton('home')}>
@@ -292,6 +309,11 @@ function SimColumnBody({ worktree }: WorktreeSlotProps): React.JSX.Element {
           <button type="button" className="sim-button" disabled={view.busy} onClick={() => void controller?.shutdown()}>
             Shut down
           </button>
+        )}
+        {worktree.id && ownView.error && (
+          <span className="sim-own-error" role="alert">
+            {ownView.error}
+          </span>
         )}
       </div>
       <div className="sim-body">
@@ -338,6 +360,107 @@ function SimColumnBody({ worktree }: WorktreeSlotProps): React.JSX.Element {
       </div>
       {focused && view.canvas !== 'hidden' && <div className="sim-hint">Typing goes to the simulator — Esc to leave</div>}
     </div>
+  )
+}
+
+/**
+ * The Own simulator toggle. Turning it off deletes the device, so it asks first in place: "Delete own simulator?"
+ * with Delete and Cancel. Escape, focus leaving the question or a click outside it cancels.
+ */
+function OwnToggle({ view, onSet }: { view: OwnToggleView; onSet: (own: boolean) => void }): React.JSX.Element {
+  const [confirming, setConfirming] = useState(false)
+  const rootRef = useRef<HTMLSpanElement | null>(null)
+  const toggleRef = useRef<HTMLButtonElement | null>(null)
+  const cancelRef = useRef<HTMLButtonElement | null>(null)
+  /** Focus goes back to the toggle once it can take it (after Delete it is disabled until the device is gone) */
+  const refocus = useRef(false)
+  const questionId = useId()
+  // Own went off elsewhere, or a change is in flight: nothing left to confirm
+  const asking = confirming && view.pressed && !view.disabled
+  useEffect(() => { if (confirming && !asking) setConfirming(false) }, [confirming, asking])
+  useEffect(() => {
+    if (asking) cancelRef.current?.focus()
+    else if (refocus.current && !view.disabled && toggleRef.current) {
+      refocus.current = false
+      // Only if the focus is still nowhere: the user may have moved on while the device was deleted
+      const active = document.activeElement
+      if (!active || active === document.body) toggleRef.current.focus()
+    }
+  }, [asking, view.disabled])
+  // A click outside the question cancels it (focus goes where the click put it)
+  useEffect(() => {
+    if (!asking) return
+    const onDown = (e: PointerEvent): void => {
+      if (!rootRef.current?.contains(e.target as Node)) setConfirming(false)
+    }
+    document.addEventListener('pointerdown', onDown, true)
+    return () => document.removeEventListener('pointerdown', onDown, true)
+  }, [asking])
+
+  const cancel = (): void => {
+    refocus.current = true
+    setConfirming(false)
+  }
+
+  if (asking) {
+    return (
+      <span
+        ref={rootRef}
+        className="sim-own-confirm"
+        role="group"
+        aria-labelledby={questionId}
+        onKeyDown={(e) => {
+          if (e.key !== 'Escape') return
+          e.preventDefault()
+          e.stopPropagation()
+          cancel()
+        }}
+        onBlur={(e) => {
+          // Focus left the question (Tab away, or elsewhere): cancelled, focus stays where it went
+          const next = e.relatedTarget as Node | null
+          if (!next || !e.currentTarget.contains(next)) setConfirming(false)
+        }}
+      >
+        <span id={questionId} className="sim-own-question">Delete own simulator?</span>
+        <button
+          type="button"
+          className="sim-button sim-danger"
+          onClick={() => {
+            refocus.current = true
+            setConfirming(false)
+            onSet(false)
+          }}
+        >
+          Delete
+        </button>
+        <button ref={cancelRef} type="button" className="sim-button" onClick={cancel}>
+          Cancel
+        </button>
+      </span>
+    )
+  }
+  return (
+    <span className="sim-own-wrap">
+      <button
+        ref={toggleRef}
+        type="button"
+        className="sim-button sim-own"
+        aria-pressed={view.pressed}
+        aria-busy={view.busy || undefined}
+        disabled={view.disabled}
+        title={view.title}
+        onClick={() => {
+          if (view.pressed) setConfirming(true)
+          else onSet(true)
+        }}
+      >
+        {view.label}
+      </button>
+      {/* Always there (empty when idle), so a screen reader announces the change */}
+      <span className="sim-own-progress" aria-live="polite">
+        {view.progress ?? ''}
+      </span>
+    </span>
   )
 }
 

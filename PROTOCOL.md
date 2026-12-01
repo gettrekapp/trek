@@ -1111,8 +1111,8 @@ core namespace. Its errors reach the client as `BAD_REQUEST`, `NOT_FOUND`, `CONF
 **On or off per project.** A project's `plugins` setting (`project.updateSettings`) is `{<id>:
 {enabled: boolean}}`; a plugin it doesn't name uses its default (the voice plugin's is on). Its
 methods answer whatever a project's setting (a key or a config is the server's); where it is off,
-its MCP tools are not listed (a call is an unknown tool), its MCP instructions and session prompt
-are left out, and it sends that project no events. A change shows at an agent's next `tools/list`,
+its MCP tools are not listed (a call is an unknown tool), its MCP instructions, session prompt and
+session env variables are left out, and it sends that project no events. A change shows at an agent's next `tools/list`,
 and in the prompt of the sessions started after it (the server sends no MCP `listChanged`: an agent
 that listed a tool before it was switched off gets an unknown-tool error if it calls it). A server
 older than plugins has no per-project setting: its voice (the legacy capability) is on in every project.
@@ -1169,7 +1169,7 @@ links nowhere. A server older than plugins handled Linear (its `linear` capabili
 | `linear` | [The Linear plugin](plugins/linear/README.md): `linear.*`, Linear tickets, `linearWorkspace` |
 | `azure-devops` | [The Azure DevOps plugin](plugins/azure-devops/README.md): Azure DevOps tickets, `azureDevOpsBaseUrl` |
 | `campsite` | [The campsite plugin](plugins/campsite/README.md): none; client only (hikers for the sessions), listed for its per-project switch |
-| `sim` | [The iOS Simulator plugin](plugins/sim/README.md): `sim.*`, `sim.device`, `/sim/stream` (video out, input messages in) |
+| `sim` | [The iOS Simulator plugin](plugins/sim/README.md): `sim.*` (a worktree's own simulator: `sim.setOwn`; the boot limit), `sim.device`, `sim.owned`, `/sim/stream` (video out, input messages in), the `sim:destroy` teardown item, `TREK_SIM_UDID`, `projectDevice` |
 
 ### Installed plugins
 
@@ -1932,7 +1932,14 @@ and shell aliases work as they do when typed into a terminal. On Windows it is
 
 **Environment.** The pty gets the agent's env (from its plugin) plus `TREK_SESSION_ID` and
 `TREK_TERMINAL_ID` (both the session id). A worktree session also gets
-`TREK_WORKTREE_ID` and `TREK_WORKTREE_PATH`. An agent's env cannot override these.
+`TREK_WORKTREE_ID` and `TREK_WORKTREE_PATH`. Neither an agent's env nor a plugin's can override
+these. A worktree session also gets the variables of the plugins on in its project (their
+`sessionEnv`, read at each launch, a restart too). A plugin's names must start `TREK_<ID>_` (its id
+upper-cased, anything not a letter or digit as `_`); any other name is left out with a warning, once
+per plugin and name. A name the agent's env also sets keeps the agent's value, and the first plugin
+wins over a later one. The iOS Simulator plugin's `TREK_SIM_UDID` is the worktree's simulator (its
+own one, else its repository's project device), left out when it has none or the plugin can't run on
+the machine.
 
 **Global sessions** run in the first repository's main worktree, with the other
 repositories as additional directories, and get the project's `globalSystemPrompt`.

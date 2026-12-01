@@ -78,7 +78,7 @@ export function codecFromKeyFrame(au: Uint8Array): string | undefined {
 export function createStreams(
   host: Pick<ServerPluginHost, 'log' | 'isEnabled'>,
   helper: Pick<Helper, 'request' | 'onVideo' | 'onEvent' | 'onExit'>,
-  devices: Pick<Devices, 'forWorktree' | 'state'>,
+  devices: Pick<Devices, 'forWorktree' | 'state' | 'touch'>,
   options: { now?: () => number } = {}
 ) {
   const now = options.now ?? Date.now
@@ -223,9 +223,9 @@ export function createStreams(
       return
     }
     void (async () => {
-      let device
+      let device, own
       try {
-        device = await devices.forWorktree(projectId, ctx.query.get('worktreeId'))
+        ;({ device, own } = await devices.forWorktree(projectId, ctx.query.get('worktreeId')))
       } catch (err) {
         const reason = (err as { details?: { reason?: string } }).details?.reason
         socket.close(reason === 'unavailable' || reason === 'off' ? 4005 : 4004, reasonOf(err))
@@ -274,6 +274,10 @@ export function createStreams(
       }
       stream = s
       s.viewers.add(viewer)
+      if (own) {
+        // Bookkeeping only: it never closes the stream.
+        try { devices.touch(device.udid) } catch (err) { host.log.warn(`sim: touching ${device.udid}: ${messageOf(err)}`) }
+      }
       try {
         await s.starting
       } catch (err) {
@@ -294,6 +298,8 @@ export function createStreams(
 
   return {
     accept,
+    /** How many viewers the device's stream has now */
+    viewers: (udid: string): number => byUdid.get(udid)?.viewers.size ?? 0,
     /** Dispose: every viewer closes with 1001 and every helper stream stops */
     closeAll(): void {
       disposed = true

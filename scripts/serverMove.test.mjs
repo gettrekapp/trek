@@ -68,13 +68,14 @@ async function server(t, dir, name, clone, prWatchable = true, providers = [crea
     refreshAttention: () => {}
   }
   const history = new HistoryStore(join(dir, `${name}-history`))
-  const call = (method, params) => dispatchV2(method, params, { store, hub, subscriber: { send: () => {} }, projects, poller, sessions, prWatch, history, plugins: { prProviders: () => providers, lifecycles: () => lifecycles } })
+  const activity = []
+  const call = (method, params) => dispatchV2(method, params, { store, hub, subscriber: { send: () => {} }, projects, poller, sessions, prWatch, history, activity: { emit: (e) => activity.push(e) }, plugins: { prProviders: () => providers, lifecycles: () => lifecycles } })
   const created = await call('project.create', { name: `P-${name}`, repositories: [{ path: clone }] })
   const projectId = created.result.projectId
   await poller.refresh(clone)
   const project = () => projects.require(projectId)
   const repoId = project().repositories[0].id
-  return { call, projects, poller, projectId, repoId, project, forgotten, polled, clone, history, sessions }
+  return { call, projects, poller, projectId, repoId, project, forgotten, polled, clone, history, sessions, activity }
 }
 
 async function setup(t, { lifecycles = [], lifecyclesB = [] } = {}) {
@@ -1155,4 +1156,21 @@ test('move.unreceive removes every history folder the receive created, not only 
   const res = await s.B.call('move.unreceive', { projectId: s.B.projectId, repoId: s.B.repoId, undoToken: received.result.undoToken })
   assert.equal(res.ok, true, JSON.stringify(res))
   for (const id of [CLAUDE_ID, FRESH_ID]) assert.ok(!existsSync(folderOf(target, id)), `${id}'s folder goes`)
+})
+
+test('move.finish tells the activity feed the source worktree was removed; verifyOnly does not', async (t) => {
+  const s = await setup(t)
+  const exported = await s.A.call('move.export', s.ref)
+  assert.equal(exported.ok, true, JSON.stringify(exported))
+  const checked = await s.A.call('move.finish', { ...s.ref, fingerprint: exported.result.fingerprint, verifyOnly: true })
+  assert.equal(checked.ok, true, JSON.stringify(checked))
+  assert.ok(!s.A.activity.some((e) => e.kind === 'worktree.removed'))
+  await move(s)
+  const removed = s.A.activity.filter((e) => e.kind === 'worktree.removed')
+  assert.equal(removed.length, 1)
+  assert.equal(removed[0].projectId, s.A.projectId)
+  assert.equal(removed[0].repoId, s.A.repoId)
+  assert.equal(removed[0].worktreeId, s.worktreeId)
+  assert.equal(removed[0].branch, 'feat')
+  assert.equal(typeof removed[0].at, 'number')
 })

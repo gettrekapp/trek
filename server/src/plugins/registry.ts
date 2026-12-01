@@ -18,7 +18,7 @@ import {
   type PluginSettingValues
 } from '../../../src/shared/plugins/manifest.ts'
 import { agentProblem, type AgentProvider } from '../../../src/shared/plugins/agents.ts'
-import type { PluginHandler, PluginInstance, PluginStreamHandler, PluginMcpTool, PrServerProvider, ServerPlugin, ServerPluginHost, WorktreeLifecycle } from '../../../src/shared/plugins/server.ts'
+import type { PluginHandler, PluginInstance, PluginStreamHandler, PluginMcpTool, PluginWorktree, PrServerProvider, ServerPlugin, ServerPluginHost, WorktreeLifecycle } from '../../../src/shared/plugins/server.ts'
 import type { TicketProvider } from '../../../src/shared/plugins/tickets.ts'
 import type { ActivityEvent } from '../../../src/shared/plugins/activity.ts'
 import { isCoreSettingsKey, type PluginSettingRules } from '../projects/settings.ts'
@@ -31,7 +31,7 @@ import { createSecretFile } from '../secrets.ts'
 import { findSession } from '../sessions/locate.ts'
 import { commandFromEnv, runCommand, spawnCommand, SPAWN_KILL_GRACE_MS } from './run.ts'
 import { realOrResolved } from '../repos.ts'
-import { pluginRepo, pluginWorktree } from './worktrees.ts'
+import { pluginRepo, pluginWorktree, pluginWorktreeIn } from './worktrees.ts'
 import { anyBusy, busyReason } from '../teardown/teardown.ts'
 import type { TopicHub } from '../topicHub'
 
@@ -62,6 +62,9 @@ const PASSTHROUGH: ReadonlySet<string> = new Set(['BAD_REQUEST', 'NOT_FOUND', 'C
 
 /** A plugin's failing onActivity listener is logged at most this often */
 const ACTIVITY_WARN_MS = 60_000
+/** The prefix of a plugin's session env variables (sessionEnv, iOS Simulator S3): TREK_<ID>_, sim's TREK_SIM_ */
+const envPrefix = (id: string): string => `TREK_${id.toUpperCase().replace(/[^A-Z0-9]/g, '_')}_`
+const ENV_REST = /^[A-Z0-9_]+$/
 /** How long dispose waits for the plugins' children (plugins E2): past the SIGKILL that follows their SIGTERM. */
 export const PLUGIN_STOP_MS = SPAWN_KILL_GRACE_MS + 500
 
@@ -163,6 +166,8 @@ export interface PluginRegistry {
   instructions(projectId: string): string
   /** Their session prompts, joined; undefined when none */
   sessionPrompt(projectId: string): string | undefined
+  /** Their variables for a worktree session's env, merged (first plugin wins; bad names and values left out); {} when none (iOS Simulator S3) */
+  sessionEnv(projectId: string, worktreeId: string): Record<string, string>
   /** The ticket providers of the plugins on in the project, in registration order (phase 2) */
   ticketProviders(projectId: string): TicketProvider[]
   /** The PR providers of the plugins on in the project, in registration order (plugins P3) */
@@ -408,11 +413,9 @@ export function createPluginRegistry(options: PluginRegistryOptions): PluginRegi
       projectName: (projectId) => options.projects.require(projectId).name,
       worktrees: (projectId) => options.projects.require(projectId).repositories.flatMap((r) => r.worktrees.map((w) => pluginWorktree(r, w))),
       worktree: (projectId, worktreeId) => {
-        for (const repo of options.projects.require(projectId).repositories) {
-          const found = repo.worktrees.find((w) => w.id === worktreeId)
-          if (found) return pluginWorktree(repo, found)
-        }
-        throw codedError('NOT_FOUND', `No worktree with id "${worktreeId}" in this project`)
+        const found = pluginWorktreeIn(options.projects.require(projectId), worktreeId)
+        if (!found) throw codedError('NOT_FOUND', `No worktree with id "${worktreeId}" in this project`)
+        return found
       },
       repos: (projectId) => options.projects.require(projectId).repositories.map(pluginRepo),
       repoSettings: (projectId, repoId) => ownValues(repoIn(options.projects.require(projectId), repoId).pluginSettings, manifest.id),
@@ -546,6 +549,17 @@ export function createPluginRegistry(options: PluginRegistryOptions): PluginRegi
   }
 
   const on = (projectId: string): Entry[] => [...entries.values()].filter((e) => enabled(projectId, e.manifest.id))
+  const envWarned = new Set<string>()
+  /** host.worktree's lookup, undefined for a project or worktree that is not there */
+  const findPluginWorktree = (projectId: string, worktreeId: string): PluginWorktree | undefined => {
+    let project
+    try {
+      project = options.projects.require(projectId)
+    } catch {
+      return undefined
+    }
+    return pluginWorktreeIn(project, worktreeId)
+  }
 
   const settingRules: PluginSettingRules = {
     kind: (key) => {
@@ -630,6 +644,38 @@ export function createPluginRegistry(options: PluginRegistryOptions): PluginRegi
         }
       })
       return prompts.length > 0 ? prompts.join('\n\n') : undefined
+    },
+    sessionEnv: (projectId, worktreeId) => {
+      const env: Record<string, string> = {}
+      const asking = on(projectId).filter((e) => e.instance.sessionEnv)
+      if (asking.length === 0) return env
+      const worktree = findPluginWorktree(projectId, worktreeId)
+      if (!worktree) return env
+      for (const e of asking) {
+        const prefix = envPrefix(e.manifest.id)
+        // Once per plugin and variable, not at every launch.
+        const leftOut = (name: string, why: string): void => {
+          const key = `${e.manifest.id}\0${name}`
+          if (envWarned.has(key)) return
+          envWarned.add(key)
+          warn(`[plugin ${e.manifest.id}] its session env variable ${JSON.stringify(name)} is left out: ${why}`)
+        }
+        let vars: Record<string, string> | undefined
+        try {
+          vars = e.instance.sessionEnv!(projectId, worktree)
+        } catch (err) {
+          warn(`[plugin ${e.manifest.id}] its session env failed: ${err instanceof Error ? err.message : String(err)}`)
+          continue
+        }
+        if (vars === undefined || vars === null || typeof vars !== 'object') continue
+        for (const [name, value] of Object.entries(vars)) {
+          if (!name.startsWith(prefix) || !ENV_REST.test(name.slice(prefix.length))) leftOut(name, `a plugin's names are ${prefix}<NAME>`)
+          else if (typeof value !== 'string') leftOut(name, 'its value is not a string')
+          else if (Object.hasOwn(env, name)) leftOut(name, 'another plugin set it first')
+          else env[name] = value
+        }
+      }
+      return env
     },
     ticketProviders: (projectId) => on(projectId).flatMap((e) => (e.instance.ticketProvider ? [e.instance.ticketProvider] : [])),
     prProviders: (projectId) => on(projectId).flatMap((e) => (e.instance.prProvider ? [e.instance.prProvider] : [])),

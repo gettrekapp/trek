@@ -30,11 +30,27 @@ export type SimViewState = SimViewKind & {
   device: SimDevice | null
   /** A Boot or Shut down the user asked for is in flight */
   busy: 'boot' | 'shutdown' | null
+} & SimOwnState
+
+/** The worktree's Own simulator (S3), from the last worktreeDevice answer */
+export interface SimOwnState {
+  /** The worktree has its own simulator */
+  own: boolean
+  /** The repository's other worktrees on the shared device (0 when own) */
+  sharedWith: number
+  /** Why Own can't be turned on, or null */
+  ownProblem: string | null
+  /** A setOwn in flight: 'on' while the device is made, 'off' while it is deleted */
+  ownBusy: 'on' | 'off' | null
+  /** The last setOwn's failure, until the next setOwn */
+  ownError: string | null
 }
+
+export const NO_OWN: SimOwnState = { own: false, sharedWith: 0, ownProblem: null, ownBusy: null, ownError: null }
 
 export interface SimControllerDeps {
   worktreeId: string
-  api: Pick<SimApi, 'status' | 'worktreeDevice' | 'boot' | 'shutdown'>
+  api: Pick<SimApi, 'status' | 'worktreeDevice' | 'boot' | 'shutdown' | 'setOwn'>
   /** The worktree's /sim/stream (api.ts openSimStream) */
   openStream(worktreeId: string): PluginStream
   /** Subscribes to sim.device; returns the unsubscribe */
@@ -58,6 +74,14 @@ export interface SimController {
   stop(): void
   boot(): Promise<void>
   shutdown(): Promise<void>
+  /**
+   * Gives the worktree its own simulator, or deletes it (S3); then checks again, so the column moves to the
+   * worktree's device now (after a failure too: the server may have got part way). Ignored while it, a Boot or a
+   * Shut down is in flight.
+   */
+  setOwn(own: boolean): Promise<void>
+  /** Asks sim.worktreeDevice again (no status): another worktree's own device changed, so the shared count may have */
+  recheck(): Promise<void>
   /** Sends a viewer input message up the open stream while it is live (streaming with a frame); otherwise dropped */
   input(msg: SimInput): void
 }
@@ -89,9 +113,12 @@ interface CheckOptions {
 export function createSimController(deps: SimControllerDeps): SimController {
   const makeDecoder = deps.createDecoder ?? defaultDecoder
   const listeners = new Set<() => void>()
-  let state: SimViewState = { kind: 'connecting', device: null, busy: null }
+  let state: SimViewState = { kind: 'connecting', device: null, busy: null, ...NO_OWN }
   let device: SimDevice | null = null
   let busy: SimViewState['busy'] = null
+  let ownInfo: Pick<SimOwnState, 'own' | 'sharedWith' | 'ownProblem'> = { own: false, sharedWith: 0, ownProblem: null }
+  let ownBusy: SimOwnState['ownBusy'] = null
+  let ownError: string | null = null
   let current: OpenStream | null = null
   let timer: unknown = null
   let attempts = 0
@@ -105,12 +132,12 @@ export function createSimController(deps: SimControllerDeps): SimController {
   let offDevice: (() => void) | null = null
 
   const emit = (kind: SimViewKind): void => {
-    state = { ...kind, device, busy }
+    state = { ...kind, device, busy, ...ownInfo, ownBusy, ownError }
     for (const l of [...listeners]) l()
   }
   /** Re-emits the current kind with the latest device and busy */
   const reemit = (): void => {
-    const { device: _d, busy: _b, ...kind } = state
+    const { device: _d, busy: _b, own: _o, sharedWith: _s, ownProblem: _p, ownBusy: _ob, ownError: _oe, ...kind } = state
     emit(kind as SimViewKind)
   }
 
@@ -229,7 +256,7 @@ export function createSimController(deps: SimControllerDeps): SimController {
         emit({ kind: 'error', message: 'Not signed in to this server' })
         return
       case 4101:
-        if (reason === 'plugin turned off') { epoch++; device = null; emit({ kind: 'off' }); return }
+        if (reason === 'plugin turned off') { epoch++; device = null; forgetOwn(); emit({ kind: 'off' }); return }
         if (reason === 'renderer not reading') { reconnect(); return }
         emit({ kind: 'error', message: 'Not connected to the server' })
         return
@@ -243,9 +270,14 @@ export function createSimController(deps: SimControllerDeps): SimController {
     }
   }
 
+  /** Off or unavailable: no Own toggle to show */
+  const forgetOwn = (): void => {
+    ownInfo = { own: false, sharedWith: 0, ownProblem: null }
+  }
+
   const applyDevice = (viaBackoff: boolean): void => {
     const s = device?.state
-    // The repository's device changed (Settings): the stream of the old one goes
+    // The worktree's device changed (Settings, or Own turned on or off): the stream of the old one goes
     if (current && current.udid !== device?.udid) closeStream()
     if (s === 'booted') {
       if (current) {
@@ -277,6 +309,7 @@ export function createSimController(deps: SimControllerDeps): SimController {
         if (!status.available) {
           closeStream()
           device = null
+          forgetOwn()
           emit({ kind: 'unavailable', problem: status.problem ?? 'The iOS Simulator is not available on this server' })
           return
         }
@@ -284,6 +317,11 @@ export function createSimController(deps: SimControllerDeps): SimController {
       const result = await deps.api.worktreeDevice(deps.worktreeId)
       if (stale()) return
       device = result.device
+      ownInfo = {
+        own: result.own === true,
+        sharedWith: typeof result.sharedWith === 'number' ? result.sharedWith : 0,
+        ownProblem: typeof result.ownProblem === 'string' && result.ownProblem ? result.ownProblem : null
+      }
       if (!device) {
         closeStream()
         emit({ kind: 'noDevice' })
@@ -296,10 +334,12 @@ export function createSimController(deps: SimControllerDeps): SimController {
       if (reason === 'off') {
         closeStream()
         device = null
+        forgetOwn()
         emit({ kind: 'off' })
       } else if (reason === 'unavailable') {
         closeStream()
         device = null
+        forgetOwn()
         emit({ kind: 'unavailable', problem: errorMessage(err) })
       } else if (current) {
         // A passing failure (the connection blinked): the stream that works stays
@@ -352,7 +392,8 @@ export function createSimController(deps: SimControllerDeps): SimController {
     retry: start,
     input(msg) {
       const open = current
-      if (!open || state.kind !== 'streaming' || !state.hasFrame) return
+      // Not while Own changes: the device is about to change under it
+      if (!open || state.kind !== 'streaming' || !state.hasFrame || ownBusy) return
       try { open.stream.send(JSON.stringify(msg)) } catch { /* fire-and-forget: a closing stream drops it */ }
     },
     stop() {
@@ -366,7 +407,7 @@ export function createSimController(deps: SimControllerDeps): SimController {
     },
     async boot() {
       // busy: a second click while one is in flight
-      if (!alive || !device || busy || device.state === 'shuttingDown') return
+      if (!alive || !device || busy || ownBusy || device.state === 'shuttingDown') return
       const at = epoch
       // A check in flight would answer from before this action
       generation++
@@ -390,8 +431,31 @@ export function createSimController(deps: SimControllerDeps): SimController {
       else if (device?.state === 'booted') openNow()
       else await check({ withStatus: false })
     },
+    async setOwn(own) {
+      if (!alive || ownBusy || busy) return
+      // A Boot or Shut down answer from before is about the old device: it re-checks
+      epoch++
+      ownBusy = own ? 'on' : 'off'
+      ownError = null
+      reemit()
+      try {
+        await deps.api.setOwn(deps.worktreeId, own)
+      } catch (err) {
+        if (!alive) return
+        ownBusy = null
+        ownError = errorMessage(err)
+        reemit()
+        await check({ withStatus: false })
+        return
+      }
+      if (!alive) return
+      ownBusy = null
+      await check({ withStatus: false })
+    },
+    // A stream waiting to reopen keeps its back-off
+    recheck: () => (alive ? check({ withStatus: false, viaBackoff: true }) : Promise.resolve()),
     async shutdown() {
-      if (!alive || !device || busy) return
+      if (!alive || !device || busy || ownBusy) return
       const at = epoch
       // A check in flight would answer from before this action
       generation++

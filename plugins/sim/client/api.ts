@@ -3,15 +3,24 @@ import type { ClientPluginHost, PluginStream } from '../../../src/shared/plugins
 
 export type SimDeviceState = 'shutdown' | 'booting' | 'booted' | 'shuttingDown' | 'unknown'
 
-export interface SimDevice { udid: string; name: string; state: SimDeviceState | string; runtime: string; deviceType: string }
+/** `owned`: one of Trek's own devices (a worktree's Own simulator) */
+export interface SimDevice { udid: string; name: string; state: SimDeviceState | string; runtime: string; deviceType: string; owned?: boolean }
 export interface SimStatus { available: boolean; problem?: string; xcodeVersion?: string; helperVersion?: string }
-export interface SimWorktreeDevice { udid: string | null; device: SimDevice | null }
+/**
+ * `own`: the worktree has its own simulator; `sharedWith`: the repository's other worktrees on the shared device;
+ * `ownProblem`: why Own can't be turned on (absent when it can, or it is on)
+ */
+export interface SimWorktreeDevice { udid: string | null; device: SimDevice | null; own?: boolean; sharedWith?: number; ownProblem?: string }
 /** The `sim.device` event */
 export interface SimDeviceEvent { udid: string; state: string }
+/** The `sim.owned` event: a worktree's own device was made, deleted, forgotten or dropped */
+export interface SimOwnedEvent { projectId: string; worktreeId: string }
 
 /** sim.boot waits up to 180 s on the server: a little longer here */
 export const BOOT_TIMEOUT_MS = 190_000
 export const SHUTDOWN_TIMEOUT_MS = 70_000
+/** sim.setOwn waits up to 120 s on the server for the device to be made or deleted */
+export const SET_OWN_TIMEOUT_MS = 130_000
 
 export interface SimApi {
   status(): Promise<SimStatus>
@@ -19,6 +28,9 @@ export interface SimApi {
   worktreeDevice(worktreeId: string): Promise<SimWorktreeDevice>
   boot(worktreeId: string): Promise<unknown>
   shutdown(worktreeId: string): Promise<unknown>
+  setOwn(worktreeId: string, own: boolean): Promise<SimWorktreeDevice>
+  bootLimit(): Promise<{ limit: number }>
+  setBootLimit(limit: number): Promise<{ limit: number }>
 }
 
 export function createSimApi(host: Pick<ClientPluginHost, 'request' | 'projectId'>): SimApi {
@@ -28,7 +40,10 @@ export function createSimApi(host: Pick<ClientPluginHost, 'request' | 'projectId
     devices: () => host.request<{ devices: SimDevice[] }>('devices', {}),
     worktreeDevice: (worktreeId) => host.request<SimWorktreeDevice>('worktreeDevice', at(worktreeId)),
     boot: (worktreeId) => host.request('boot', at(worktreeId), { timeoutMs: BOOT_TIMEOUT_MS }),
-    shutdown: (worktreeId) => host.request('shutdown', at(worktreeId), { timeoutMs: SHUTDOWN_TIMEOUT_MS })
+    shutdown: (worktreeId) => host.request('shutdown', at(worktreeId), { timeoutMs: SHUTDOWN_TIMEOUT_MS }),
+    setOwn: (worktreeId, own) => host.request<SimWorktreeDevice>('setOwn', { ...at(worktreeId), own }, { timeoutMs: SET_OWN_TIMEOUT_MS }),
+    bootLimit: () => host.request<{ limit: number }>('bootLimit', {}),
+    setBootLimit: (limit) => host.request<{ limit: number }>('setBootLimit', { limit })
   }
 }
 

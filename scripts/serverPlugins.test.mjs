@@ -216,6 +216,54 @@ test("session prompts: those of the plugins on in the project, joined; one that 
   assert.equal(setup(t, [quiet]).registry.sessionPrompt('gone'), undefined)
 })
 
+test("session env (S3): the plugins' TREK_<ID>_ variables merged where they are on; throws, other names and bad values left out once; first wins", (t) => {
+  const repo = { id: 'r1', name: 'app', path: '/r/app', branchData: {}, worktrees: [{ id: 'w1', path: '/r/app-x', branch: 'x', isMain: false, sessions: [] }] }
+  const seen = []
+  const env = (id, vars, more = {}) => ({
+    manifest: manifest(id, more),
+    setup: () => ({ handlers: {}, sessionEnv: (projectId, wt) => { seen.push([id, projectId, wt]); return typeof vars === 'function' ? vars() : vars } })
+  })
+  const plugins = [
+    env('echo', { TREK_ECHO_A: '1', TREK_ECHO_SHARED: 'echo' }),
+    // Another plugin's prefix (twice: echo's set it first anyway), core's names, the host's, bad shapes and values.
+    env('second', {
+      TREK_SECOND_B: '2', TREK_ECHO_SHARED: 'second', TREK_ECHO_OTHER: 'x', PATH: '/evil', NODE_OPTIONS: '--require x',
+      TREK_WORKTREE_ID: 'evil', TREK_SESSION_ID: 'evil', TREK_SECOND_lower: 'x', TREK_SECOND_: 'x', 'TREK_SECOND_BAD-NAME': 'x',
+      TREK_SECOND_NUM: 3, TREK_SECOND_NIL: null
+    }),
+    env('my-plug', { TREK_MY_PLUG_C: '4', TREK_MY_PLUGC: 'x' }),
+    env('broken', () => { throw new Error('unreadable') }),
+    env('none', undefined),
+    env('off', { TREK_OFF_C: '3' }, { defaultEnabled: false })
+  ]
+  const { registry, warnings } = setup(t, plugins, {
+    projects: { p1: { ...project('p1'), repositories: [repo] }, p2: { ...project('p2', { echo: { enabled: false } }), repositories: [repo] } }
+  })
+  assert.deepEqual(registry.sessionEnv('p1', 'w1'), { TREK_ECHO_A: '1', TREK_ECHO_SHARED: 'echo', TREK_SECOND_B: '2', TREK_MY_PLUG_C: '4' })
+  assert.deepEqual(seen[0], ['echo', 'p1', { id: 'w1', repoId: 'r1', repoPath: '/r/app', path: '/r/app-x', branch: 'x', present: true }])
+  assert.equal(seen.some(([id]) => id === 'off'), false, 'a plugin off in the project is not asked')
+  const w = warnings.join('\n')
+  assert.match(w, /broken.*session env failed: unreadable/)
+  const leftOut = (id, name) => warnings.some((m) => m.startsWith(`[plugin ${id}]`) && m.includes(`"${name}" is left out`))
+  for (const name of ['TREK_ECHO_SHARED', 'TREK_ECHO_OTHER', 'PATH', 'NODE_OPTIONS', 'TREK_WORKTREE_ID', 'TREK_SESSION_ID', 'TREK_SECOND_lower', 'TREK_SECOND_', 'TREK_SECOND_BAD-NAME']) {
+    assert.ok(leftOut('second', name), name)
+  }
+  assert.match(w, /second.*"PATH".*TREK_SECOND_<NAME>/)
+  for (const name of ['TREK_SECOND_NUM', 'TREK_SECOND_NIL']) assert.match(w, new RegExp(`second.*${name}.*not a string`), name)
+  assert.match(w, /my-plug.*TREK_MY_PLUGC.*TREK_MY_PLUG_<NAME>/)
+  // Once per plugin and name: another launch warns again only for the throw.
+  const count = warnings.length
+  registry.sessionEnv('p1', 'w1')
+  assert.deepEqual(warnings.slice(count).map((m) => /session env failed/.test(m)), [true])
+  // Off in p2: echo's variables are not there; second's own TREK_ECHO_SHARED is still not its name.
+  assert.deepEqual(registry.sessionEnv('p2', 'w1'), { TREK_SECOND_B: '2', TREK_MY_PLUG_C: '4' })
+  // An unknown worktree or project: nothing, and nobody is asked.
+  const asked = seen.length
+  assert.deepEqual(registry.sessionEnv('p1', 'nope'), {})
+  assert.deepEqual(registry.sessionEnv('gone', 'w1'), {})
+  assert.equal(seen.length, asked)
+})
+
 test("the host: emit only where on, as <id>.<event>; subscribers; the session lookup", (t) => {
   const { plugin, seen } = echoPlugin()
   const hub = fakeHub({ 'project:p1': 2, 'project:p2': 1 })
