@@ -198,6 +198,7 @@ test('ownToggleView: shown with a device or a problem; pressed when own; busy la
   assert.equal(off.pressed, false)
   assert.equal(off.disabled, false)
   assert.equal(off.label, 'Own simulator')
+  assert.equal(off.progress, null)
   assert.equal(off.title, OWN_OFF_TITLE)
   assert.equal(OWN_OFF_TITLE, "Give this worktree its own simulator (a new, empty device like the repository's)")
   assert.equal(off.shared, 'Shared with 2 worktrees')
@@ -207,9 +208,13 @@ test('ownToggleView: shown with a device or a problem; pressed when own; busy la
   assert.equal(on.shared, null, 'not shared when own')
 
   assert.equal(ownToggleView(ownState({ sharedWith: 0 })).shared, null)
-  assert.equal(ownToggleView(ownState({ ownBusy: 'on' })).label, 'Making…')
+  // The name stays; the progress is beside it
+  assert.equal(ownToggleView(ownState({ ownBusy: 'on' })).label, 'Own simulator')
+  assert.equal(ownToggleView(ownState({ ownBusy: 'on' })).progress, 'Making…')
   assert.equal(ownToggleView(ownState({ ownBusy: 'on' })).disabled, true)
-  assert.equal(ownToggleView(ownState({ own: true, ownBusy: 'off' })).label, 'Deleting…')
+  assert.equal(ownToggleView(ownState({ own: true, ownBusy: 'off' })).progress, 'Deleting…')
+  assert.equal(ownToggleView(ownState({ busy: 'boot' })).disabled, true, 'not while a Boot is in flight')
+  assert.equal(ownToggleView(ownState({ busy: 'shutdown', own: true })).disabled, true)
 
   const problem = ownToggleView(ownState({ kind: 'noDevice', device: null, ownProblem: "Choose the repository's simulator first" }))
   assert.equal(problem.show, true)
@@ -220,4 +225,14 @@ test('ownToggleView: shown with a device or a problem; pressed when own; busy la
   assert.equal(ownToggleView(ownState({ kind: 'off', device: null })).show, false)
   assert.equal(ownToggleView(ownState({ kind: 'unavailable', problem: 'x', device: null })).show, false)
   assert.equal(ownToggleView(ownState({ ownError: 'boom' })).error, 'boom')
+})
+
+test('simColumnView: Boot / Shut down disabled and no input while Own changes', () => {
+  const changing = simColumnView({ ...live(true), ...ownState({ kind: 'streaming', format, hasFrame: true, device: device('booted'), ownBusy: 'on' }) }, false)
+  assert.equal(changing.inputEnabled, false)
+  assert.equal(changing.busy, true)
+  const down = simColumnView(ownState({ ownBusy: 'off' }), false)
+  assert.equal(down.busy, true, 'the body Boot is disabled too')
+  assert.equal(simColumnView(ownState(), false).busy, false)
+  assert.equal(simColumnView({ ...live(true), ownBusy: null }, false).inputEnabled, true)
 })

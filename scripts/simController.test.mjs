@@ -1016,14 +1016,79 @@ test('setOwn: a failure sets ownError and clears busy; the stream stays; a later
   assert.equal(s.ownError, "Couldn't create the simulator")
   assert.equal(s.kind, 'streaming')
   assert.equal(t.openCount(), 1)
-  // A new attempt is allowed
+  // A new attempt is allowed; it clears the old error
   const q = t.c.setOwn(true)
   assert.equal(t.c.getState().ownBusy, 'on')
+  assert.equal(t.c.getState().ownError, null)
   t.api.setOwnResult.reject(new Error('again'))
   await q
   assert.equal(t.c.getState().ownError, 'again')
+  // A check keeps it; a successful setOwn clears it
   await t.c.refresh()
+  assert.equal(t.c.getState().ownError, 'again')
+  const r = t.c.setOwn(true)
+  t.api.setOwnResult.resolve({})
+  await r
   assert.equal(t.c.getState().ownError, null)
+})
+
+test('setOwn: a failure re-checks the device (it may have changed anyway)', async () => {
+  const t = setup({ device: dev('shutdown', 'U1') })
+  await t.c.start()
+  const p = t.c.setOwn(true)
+  // The server made the device, then the request failed (it timed out here)
+  t.api.deviceResult = dev('shutdown', 'U2')
+  t.api.ownInfo = { own: true, sharedWith: 0 }
+  const before = t.calls.filter((c) => c.startsWith('worktreeDevice')).length
+  t.api.setOwnResult.reject(new Error('timed out'))
+  await p
+  await flush()
+  assert.equal(t.calls.filter((c) => c.startsWith('worktreeDevice')).length, before + 1)
+  assert.equal(t.c.getState().device.udid, 'U2')
+  assert.equal(t.c.getState().own, true)
+  assert.equal(t.c.getState().ownError, 'timed out', 'the error stays visible')
+})
+
+test('setOwn and Boot / Shut down exclude each other; input is dropped while Own changes', async () => {
+  const t = setup({ device: dev('shutdown', 'U1') })
+  await t.c.start()
+  const b = t.c.boot()
+  await t.c.setOwn(true)
+  assert.ok(!t.calls.some((c) => c.startsWith('setOwn')), 'no setOwn while a Boot is in flight')
+  assert.equal(t.c.getState().ownBusy, null)
+  t.deviceEvent('U1', 'booted')
+  t.api.bootResult.resolve({})
+  await b
+
+  const u = setup({ device: dev('booted', 'U1') })
+  await u.c.start()
+  u.last().text(JSON.stringify(FORMAT))
+  const sent = []
+  u.last().send = (m) => sent.push(m)
+  u.decoders.at(-1).onFrame({ close() {} })
+  assert.equal(u.c.getState().hasFrame, true)
+  u.c.input({ t: 'button', name: 'home' })
+  assert.equal(sent.length, 1)
+  const p = u.c.setOwn(true)
+  u.c.input({ t: 'button', name: 'home' })
+  assert.equal(sent.length, 1, 'input dropped while Own changes')
+  await u.c.boot()
+  await u.c.shutdown()
+  assert.ok(!u.calls.some((c) => c.startsWith('boot') || c.startsWith('shutdown')), 'no Boot or Shut down while Own changes')
+  u.api.setOwnResult.resolve({})
+  await p
+})
+
+test('recheck: one worktreeDevice call (no status), e.g. for another worktree\'s owned event', async () => {
+  const t = setup()
+  t.api.ownInfo = { own: false, sharedWith: 1 }
+  await t.c.start()
+  t.api.ownInfo = { own: false, sharedWith: 2 }
+  const before = t.calls.length
+  await t.c.recheck()
+  assert.deepEqual(t.calls.slice(before), ['worktreeDevice:W1'])
+  assert.equal(t.c.getState().sharedWith, 2)
+  assert.equal(t.openCount(), 1, 'the stream stays')
 })
 
 test('setOwn: nothing after stop(); not before start()', async () => {

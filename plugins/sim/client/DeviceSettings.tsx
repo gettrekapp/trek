@@ -174,6 +174,8 @@ function BootLimitRow(): React.JSX.Element {
         onFocus={() => {
           cancelled.current = false
           setDraft(limit === null ? '' : String(limit))
+          // The text it complained about is gone (reverted): a fresh try
+          setError((e) => (e === BOOT_LIMIT_ERROR ? null : e))
         }}
         onChange={(e) => setDraft(e.target.value)}
         onBlur={() => {

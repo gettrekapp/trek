@@ -42,7 +42,7 @@ export interface SimOwnState {
   ownProblem: string | null
   /** A setOwn in flight: 'on' while the device is made, 'off' while it is deleted */
   ownBusy: 'on' | 'off' | null
-  /** The last setOwn's failure, until a check succeeds */
+  /** The last setOwn's failure, until the next setOwn */
   ownError: string | null
 }
 
@@ -76,9 +76,12 @@ export interface SimController {
   shutdown(): Promise<void>
   /**
    * Gives the worktree its own simulator, or deletes it (S3); then checks again, so the column moves to the
-   * worktree's device now. A call while one is in flight is ignored.
+   * worktree's device now (after a failure too: the server may have got part way). Ignored while it, a Boot or a
+   * Shut down is in flight.
    */
   setOwn(own: boolean): Promise<void>
+  /** Asks sim.worktreeDevice again (no status): another worktree's own device changed, so the shared count may have */
+  recheck(): Promise<void>
   /** Sends a viewer input message up the open stream while it is live (streaming with a frame); otherwise dropped */
   input(msg: SimInput): void
 }
@@ -319,7 +322,6 @@ export function createSimController(deps: SimControllerDeps): SimController {
         sharedWith: typeof result.sharedWith === 'number' ? result.sharedWith : 0,
         ownProblem: typeof result.ownProblem === 'string' && result.ownProblem ? result.ownProblem : null
       }
-      ownError = null
       if (!device) {
         closeStream()
         emit({ kind: 'noDevice' })
@@ -390,7 +392,8 @@ export function createSimController(deps: SimControllerDeps): SimController {
     retry: start,
     input(msg) {
       const open = current
-      if (!open || state.kind !== 'streaming' || !state.hasFrame) return
+      // Not while Own changes: the device is about to change under it
+      if (!open || state.kind !== 'streaming' || !state.hasFrame || ownBusy) return
       try { open.stream.send(JSON.stringify(msg)) } catch { /* fire-and-forget: a closing stream drops it */ }
     },
     stop() {
@@ -404,7 +407,7 @@ export function createSimController(deps: SimControllerDeps): SimController {
     },
     async boot() {
       // busy: a second click while one is in flight
-      if (!alive || !device || busy || device.state === 'shuttingDown') return
+      if (!alive || !device || busy || ownBusy || device.state === 'shuttingDown') return
       const at = epoch
       // A check in flight would answer from before this action
       generation++
@@ -429,7 +432,7 @@ export function createSimController(deps: SimControllerDeps): SimController {
       else await check({ withStatus: false })
     },
     async setOwn(own) {
-      if (!alive || ownBusy) return
+      if (!alive || ownBusy || busy) return
       // A Boot or Shut down answer from before is about the old device: it re-checks
       epoch++
       ownBusy = own ? 'on' : 'off'
@@ -442,14 +445,17 @@ export function createSimController(deps: SimControllerDeps): SimController {
         ownBusy = null
         ownError = errorMessage(err)
         reemit()
+        await check({ withStatus: false })
         return
       }
       if (!alive) return
       ownBusy = null
       await check({ withStatus: false })
     },
+    // A stream waiting to reopen keeps its back-off
+    recheck: () => (alive ? check({ withStatus: false, viaBackoff: true }) : Promise.resolve()),
     async shutdown() {
-      if (!alive || !device || busy) return
+      if (!alive || !device || busy || ownBusy) return
       const at = epoch
       // A check in flight would answer from before this action
       generation++

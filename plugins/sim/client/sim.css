@@ -69,6 +69,22 @@
   background: color-mix(in srgb, var(--accent) 22%, var(--bg-lighter));
 }
 
+.sim-own-wrap {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+}
+
+/* A live region: kept in the tree when empty (no gap then), so its text is announced */
+.sim-own-progress {
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.sim-own-progress:not(:empty) {
+  margin-left: 6px;
+}
+
 .sim-own-confirm {
   flex: 0 1 auto;
   max-width: 100%;
