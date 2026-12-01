@@ -63,6 +63,14 @@ test('opens the plugin path with the query and sends the hello only after open, 
   assert.equal(calls.length, 2, 'one hello')
 })
 
+test("the hello carries the caller's token when given one (the phone's page has no cookie)", async () => {
+  const { transport, calls, emit } = fakeTransport()
+  record(open(transport, { token: 'phone-token' }))
+  await tick()
+  emit({ type: 'open' })
+  assert.equal(JSON.parse(calls[1][2]).token, 'phone-token')
+})
+
 test('a close heard before open() resolves is replayed as a failed connect: 1006', async () => {
   const { transport } = fakeTransport({ events: [{ socketId: 's1', type: 'close', code: 1006, reason: 'connection failed' }] })
   const got = record(open(transport))
