@@ -216,6 +216,39 @@ test("session prompts: those of the plugins on in the project, joined; one that 
   assert.equal(setup(t, [quiet]).registry.sessionPrompt('gone'), undefined)
 })
 
+test("session env (S3): the plugins' variables merged where they are on; throws, bad names and values left out; first wins", (t) => {
+  const repo = { id: 'r1', name: 'app', path: '/r/app', branchData: {}, worktrees: [{ id: 'w1', path: '/r/app-x', branch: 'x', isMain: false, sessions: [] }] }
+  const seen = []
+  const env = (id, vars, more = {}) => ({
+    manifest: manifest(id, more),
+    setup: () => ({ handlers: {}, sessionEnv: (projectId, wt) => { seen.push([id, projectId, wt]); return typeof vars === 'function' ? vars() : vars } })
+  })
+  const plugins = [
+    env('echo', { ECHO_A: '1', SHARED: 'echo' }),
+    env('second', { SECOND_B: '2', SHARED: 'second', lower: 'x', '1BAD': 'x', 'BAD-NAME': 'x', NUM: 3, NIL: null }),
+    env('broken', () => { throw new Error('unreadable') }),
+    env('none', undefined),
+    env('off', { OFF_C: '3' }, { defaultEnabled: false })
+  ]
+  const { registry, warnings } = setup(t, plugins, {
+    projects: { p1: { ...project('p1'), repositories: [repo] }, p2: { ...project('p2', { echo: { enabled: false } }), repositories: [repo] } }
+  })
+  assert.deepEqual(registry.sessionEnv('p1', 'w1'), { ECHO_A: '1', SHARED: 'echo', SECOND_B: '2' })
+  assert.deepEqual(seen[0], ['echo', 'p1', { id: 'w1', repoId: 'r1', repoPath: '/r/app', path: '/r/app-x', branch: 'x', present: true }])
+  assert.equal(seen.some(([id]) => id === 'off'), false, 'a plugin off in the project is not asked')
+  const w = warnings.join('\n')
+  assert.match(w, /broken.*session env failed: unreadable/)
+  assert.match(w, /second.*SHARED.*another plugin/)
+  for (const name of ['lower', '1BAD', 'BAD-NAME', 'NUM', 'NIL']) assert.match(w, new RegExp(`second.*${name}`), name)
+  // Off in p2: echo's variables are not there.
+  assert.deepEqual(registry.sessionEnv('p2', 'w1'), { SECOND_B: '2', SHARED: 'second' })
+  // An unknown worktree or project: nothing, and nobody is asked.
+  const asked = seen.length
+  assert.deepEqual(registry.sessionEnv('p1', 'nope'), {})
+  assert.deepEqual(registry.sessionEnv('gone', 'w1'), {})
+  assert.equal(seen.length, asked)
+})
+
 test("the host: emit only where on, as <id>.<event>; subscribers; the session lookup", (t) => {
   const { plugin, seen } = echoPlugin()
   const hub = fakeHub({ 'project:p1': 2, 'project:p2': 1 })

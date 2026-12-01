@@ -71,7 +71,7 @@ const tick = () => new Promise((r) => setImmediate(r))
 /** The agent command a spawn ran (the shell's -c argument). */
 const cmd = (proc) => proc.opts.args.at(-1)
 
-function setup(t, { llm, maxSessions, mcpAccess, activity, commandExists, platform = 'linux', enabled, agents = (store) => builtinAgents({ serverConfig: (id) => store.agentServerConfig(id), enabled }) } = {}) {
+function setup(t, { llm, maxSessions, mcpAccess, pluginEnv, activity, commandExists, platform = 'linux', enabled, agents = (store) => builtinAgents({ serverConfig: (id) => store.agentServerConfig(id), enabled }) } = {}) {
   const dir = real(mkdtempSync(join(tmpdir(), 'trek-sessions-')))
   t.after(() => removeDir(dir))
   const a = join(dir, 'repos', 'a')
@@ -97,7 +97,7 @@ function setup(t, { llm, maxSessions, mcpAccess, activity, commandExists, platfo
   // A POSIX server's launches (a login shell's -c, which `cmd` reads) on any OS: winLaunch.ts's
   // Windows launches are checked in serverWinLaunch.test.mjs.
   const sessions = new SessionManager({
-    projects, store, hub, spawner: fake.spawner, now: () => clock.t, mcpAccess, activity, commandExists, platform,
+    projects, store, hub, spawner: fake.spawner, now: () => clock.t, mcpAccess, pluginEnv, activity, commandExists, platform,
     agents: agents(store),
     discover: async (cwd, ageMs, exclude, agentId) => {
       discoveries.push({ cwd, ageMs, exclude, agentId })
@@ -147,6 +147,41 @@ test('start: spawns the agent in the worktree, records the session and loads the
   assert.equal(proc.opts.env.TREK_SESSION_ID, sessionId)
   assert.equal(proc.opts.env.TREK_WORKTREE_ID, 'wx')
   assert.equal(s.sessions.terminals.has(ptyId), true)
+})
+
+test("start: the plugins' env (sessionEnv, S3) under core's TREK_* and the agent's own env; none for a Global session", (t) => {
+  const asked = []
+  const pluginEnv = (projectId, worktreeId) => {
+    asked.push([projectId, worktreeId])
+    return { TREK_SIM_UDID: 'U1', TREK_WORKTREE_ID: 'evil', SHARED: 'plugin' }
+  }
+  // Claude with an env of its own: the provider's value wins over a plugin's.
+  const agents = (store) => createAgentRegistry({
+    serverConfig: (id) => store.agentServerConfig(id),
+    agents: builtinAgentEntries().map((e) => e.agent.id !== 'claude' ? e : {
+      ...e,
+      agent: { ...e.agent, buildLaunch: (opts, config) => ({ ...e.agent.buildLaunch(opts, config), env: { SHARED: 'agent' } }) }
+    })
+  })
+  const s = setup(t, { pluginEnv, agents })
+  s.sessions.start({ projectId: s.projectId, worktreeId: 'wx', ...size })
+  const env = s.spawned[0].opts.env
+  assert.equal(env.TREK_SIM_UDID, 'U1')
+  assert.equal(env.TREK_WORKTREE_ID, 'wx')
+  assert.equal(env.SHARED, 'agent')
+  assert.deepEqual(asked, [[s.projectId, 'wx']])
+  s.sessions.start({ projectId: s.projectId, worktreeId: null, ...size })
+  assert.equal(s.spawned[1].opts.env.TREK_SIM_UDID, undefined)
+  assert.equal(asked.length, 1, 'not asked for a Global session')
+})
+
+test('start: a pluginEnv that throws does not stop the launch', (t) => {
+  const errors = t.mock.method(console, 'error', () => {})
+  const s = setup(t, { pluginEnv: () => { throw new Error('boom') } })
+  s.sessions.start({ projectId: s.projectId, worktreeId: 'wx', ...size })
+  assert.equal(s.spawned.length, 1)
+  assert.equal(s.spawned[0].opts.env.TREK_WORKTREE_ID, 'wx')
+  assert.ok(errors.mock.calls.length >= 1)
 })
 
 test('start: titles, session types, LLM resolution and refusals', (t) => {

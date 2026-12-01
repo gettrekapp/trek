@@ -68,6 +68,8 @@ export interface SessionManagerDeps {
   mcpAccess?: (projectId: string) => McpAccess | undefined
   /** Added to the prompt of a session that has the MCP tools: the plugins' prompts in its project (plugin system phase 1) */
   pluginPrompt?: (projectId: string) => string | undefined
+  /** Added to the env of a worktree session: the plugins' variables in its project (iOS Simulator S3); core's TREK_* and the agent's own env win */
+  pluginEnv?: (projectId: string, worktreeId: string) => Record<string, string>
   /** Whether a program is installed (server.agents); default platformCommandExists for `platform` (the login shell, or Windows' launch lookup) */
   commandExists?: (binary: string) => Promise<boolean>
   /** A session's process ended by itself (not closed, restarted or unloaded): the push (6b) */
@@ -910,11 +912,19 @@ export class SessionManager {
       this.deps.agents,
       this.deps.platform ?? process.platform
     )
+    let pluginEnv: Record<string, string> = {}
+    if (worktree) {
+      try {
+        pluginEnv = this.deps.pluginEnv?.(projectId, worktree.id) ?? {}
+      } catch (err) {
+        console.error(`The plugins' env for session ${sessionId} unavailable; launching it without`, err)
+      }
+    }
     const ptyId = this.newId()
     this.terminals.spawn(ptyId, {
       ...sessionProcess(spec, cwd, this.deps.platform),
       cwd,
-      env: sessionEnv(session.id, worktree ? { id: worktree.id, path: worktree.path } : undefined, spec.env ?? {}, this.deps.platform),
+      env: sessionEnv(session.id, worktree ? { id: worktree.id, path: worktree.path } : undefined, { ...pluginEnv, ...(spec.env ?? {}) }, this.deps.platform),
       cols: run.cols,
       rows: run.rows
     })

@@ -202,6 +202,13 @@ are disabled and anything sent is dropped.
 
 `projectDevice` (a simulator's UDID), per repository, in the plugin's repository settings.
 
+## Session env
+
+An agent session in a worktree of a project where the plugin is on starts with `TREK_SIM_UDID`: the worktree's own
+simulator when it has one, else its repository's project device; left out when there is neither (S3, the plugins'
+`sessionEnv` hook). It is read at launch from the plugin's records and settings, with no helper call and no check
+that the device still exists.
+
 ## Helper
 
 `native/trek-sim` is a SwiftPM package (`npm run sim:build`, binary `native/trek-sim/.build/release/trek-sim`, arm64). The

@@ -151,6 +151,8 @@ async function simHarness(t, { env = {}, projectDevice = 'U1', machine = { platf
     helperLog: () => (existsSync(helperLogFile) ? readFileSync(helperLogFile, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []),
     /** The own-device records in devices.json */
     ownRecords: () => (existsSync(devicesFile) ? JSON.parse(readFileSync(devicesFile, 'utf8')).own : []),
+    /** The plugin registry now (a restart makes a new one) */
+    registry: () => registry,
     callRaw: (method, params) => call(method, params),
     call: async (method, params) => {
       const res = await call(method, params)
@@ -568,4 +570,25 @@ test('on start, an own device whose branch has no worktree is deleted; a live on
   assert.deepEqual(s.helperLog().filter((r) => r.op === 'delete').map((r) => r.udid), ['U2'])
   assert.deepEqual(s.ownRecords().map((r) => r.udid), ['U3'])
   assert.equal((await s.call('sim.worktreeDevice', { projectId: s.projectId, worktreeId: s.worktreeId })).udid, 'U3')
+})
+
+// iOS Simulator S3: TREK_SIM_UDID in a worktree session's env (sessionEnv).
+
+test("sessionEnv: TREK_SIM_UDID is the worktree's device (its own one when on); nothing without one or with the plugin off", async (t) => {
+  const s = await simHarness(t)
+  const ids = { projectId: s.projectId, worktreeId: s.worktreeId }
+  assert.deepEqual(s.registry().sessionEnv(s.projectId, s.worktreeId), { TREK_SIM_UDID: 'U1' })
+  assert.deepEqual(s.registry().sessionEnv(s.projectId, s.mainId), { TREK_SIM_UDID: 'U1' })
+  const on = await s.call('sim.setOwn', { ...ids, own: true })
+  const opsBefore = s.helperLog().length
+  assert.deepEqual(s.registry().sessionEnv(s.projectId, s.worktreeId), { TREK_SIM_UDID: on.udid })
+  assert.deepEqual(s.registry().sessionEnv(s.projectId, s.mainId), { TREK_SIM_UDID: 'U1' }, 'only that worktree has it')
+  assert.equal(s.helperLog().length, opsBefore, 'no helper call')
+  await s.call('project.updateSettings', { projectId: s.projectId, settings: { plugins: { sim: { enabled: false } } } })
+  assert.deepEqual(s.registry().sessionEnv(s.projectId, s.worktreeId), {})
+})
+
+test('sessionEnv: no project device and no own device is nothing', async (t) => {
+  const s = await simHarness(t, { projectDevice: '' })
+  assert.deepEqual(s.registry().sessionEnv(s.projectId, s.worktreeId), {})
 })

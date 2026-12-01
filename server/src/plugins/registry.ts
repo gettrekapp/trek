@@ -18,7 +18,7 @@ import {
   type PluginSettingValues
 } from '../../../src/shared/plugins/manifest.ts'
 import { agentProblem, type AgentProvider } from '../../../src/shared/plugins/agents.ts'
-import type { PluginHandler, PluginInstance, PluginStreamHandler, PluginMcpTool, PrServerProvider, ServerPlugin, ServerPluginHost, WorktreeLifecycle } from '../../../src/shared/plugins/server.ts'
+import type { PluginHandler, PluginInstance, PluginStreamHandler, PluginMcpTool, PluginWorktree, PrServerProvider, ServerPlugin, ServerPluginHost, WorktreeLifecycle } from '../../../src/shared/plugins/server.ts'
 import type { TicketProvider } from '../../../src/shared/plugins/tickets.ts'
 import type { ActivityEvent } from '../../../src/shared/plugins/activity.ts'
 import { isCoreSettingsKey, type PluginSettingRules } from '../projects/settings.ts'
@@ -62,6 +62,8 @@ const PASSTHROUGH: ReadonlySet<string> = new Set(['BAD_REQUEST', 'NOT_FOUND', 'C
 
 /** A plugin's failing onActivity listener is logged at most this often */
 const ACTIVITY_WARN_MS = 60_000
+/** A usable session env variable name from a plugin (sessionEnv, iOS Simulator S3) */
+const ENV_NAME = /^[A-Z][A-Z0-9_]*$/
 /** How long dispose waits for the plugins' children (plugins E2): past the SIGKILL that follows their SIGTERM. */
 export const PLUGIN_STOP_MS = SPAWN_KILL_GRACE_MS + 500
 
@@ -163,6 +165,8 @@ export interface PluginRegistry {
   instructions(projectId: string): string
   /** Their session prompts, joined; undefined when none */
   sessionPrompt(projectId: string): string | undefined
+  /** Their variables for a worktree session's env, merged (first plugin wins; bad names and values left out); {} when none (iOS Simulator S3) */
+  sessionEnv(projectId: string, worktreeId: string): Record<string, string>
   /** The ticket providers of the plugins on in the project, in registration order (phase 2) */
   ticketProviders(projectId: string): TicketProvider[]
   /** The PR providers of the plugins on in the project, in registration order (plugins P3) */
@@ -546,6 +550,20 @@ export function createPluginRegistry(options: PluginRegistryOptions): PluginRegi
   }
 
   const on = (projectId: string): Entry[] => [...entries.values()].filter((e) => enabled(projectId, e.manifest.id))
+  /** host.worktree's lookup, undefined for a project or worktree that is not there */
+  const findPluginWorktree = (projectId: string, worktreeId: string): PluginWorktree | undefined => {
+    let project
+    try {
+      project = options.projects.require(projectId)
+    } catch {
+      return undefined
+    }
+    for (const repo of project.repositories) {
+      const found = repo.worktrees.find((w) => w.id === worktreeId)
+      if (found) return pluginWorktree(repo, found)
+    }
+    return undefined
+  }
 
   const settingRules: PluginSettingRules = {
     kind: (key) => {
@@ -630,6 +648,30 @@ export function createPluginRegistry(options: PluginRegistryOptions): PluginRegi
         }
       })
       return prompts.length > 0 ? prompts.join('\n\n') : undefined
+    },
+    sessionEnv: (projectId, worktreeId) => {
+      const env: Record<string, string> = {}
+      const asking = on(projectId).filter((e) => e.instance.sessionEnv)
+      if (asking.length === 0) return env
+      const worktree = findPluginWorktree(projectId, worktreeId)
+      if (!worktree) return env
+      for (const e of asking) {
+        let vars: Record<string, string> | undefined
+        try {
+          vars = e.instance.sessionEnv!(projectId, worktree)
+        } catch (err) {
+          warn(`[plugin ${e.manifest.id}] its session env failed: ${err instanceof Error ? err.message : String(err)}`)
+          continue
+        }
+        if (vars === undefined || vars === null || typeof vars !== 'object') continue
+        for (const [name, value] of Object.entries(vars)) {
+          if (!ENV_NAME.test(name)) warn(`[plugin ${e.manifest.id}] its session env variable ${JSON.stringify(name)} is left out: not a usable name`)
+          else if (typeof value !== 'string') warn(`[plugin ${e.manifest.id}] its session env variable ${name} is left out: its value is not a string`)
+          else if (Object.hasOwn(env, name)) warn(`[plugin ${e.manifest.id}] its session env variable ${name} is left out: another plugin set it first`)
+          else env[name] = value
+        }
+      }
+      return env
     },
     ticketProviders: (projectId) => on(projectId).flatMap((e) => (e.instance.ticketProvider ? [e.instance.ticketProvider] : [])),
     prProviders: (projectId) => on(projectId).flatMap((e) => (e.instance.prProvider ? [e.instance.prProvider] : [])),
