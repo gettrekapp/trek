@@ -20,7 +20,8 @@ export type SimInput =
   // A whole tap (S4, agents): trek-sim sends down, a ~50 ms hold and up as one HID send, so it can't become a long press
   | { t: 'tap'; x: number; y: number }
   | { t: 'key'; dir: 'down' | 'up'; usage: number }
-  | { t: 'text'; text: string }
+  // `settle` (S4, agents only; viewers' text never has it): trek-sim replies once the guest has taken the keys
+  | { t: 'text'; text: string; settle?: true }
   | { t: 'button'; name: SimButton }
   | { t: 'rotate'; to: SimOrientation }
 

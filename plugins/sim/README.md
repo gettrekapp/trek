@@ -205,7 +205,10 @@ that opens the stream.
   4096 characters.
 
 **trek-sim.** The `input` op takes `{udid, event}` with the same event shapes. `text` is typed through the
-simulator's keyboard layout; characters it can't type (an emoji, say) are skipped and the rest is typed. The reply
+simulator's keyboard layout; characters it can't type (an emoji, say) are skipped and the rest is typed. With
+`settle: true` (agents' `sim_type`; the column never sends it) trek-sim replies only once the guest has taken the keys
+(about 80 ms more), and the tool waits another 700 ms: a field's first text can take ~600 ms to show, and an agent
+that looks right away and sees an empty field types it again. The reply
 says how many were left out (`{skipped: n}`); the viewer isn't told (input is fire-and-forget), and the server logs a
 skip at most once a minute per device, as it does a failed send. `lock` presses the side button (the separate lock
 path does nothing on iOS 27), so it is the same as `side`: a press locks the device, and a second one while locked

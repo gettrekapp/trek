@@ -14,7 +14,8 @@ enum InputEvent: Sendable {
   /// A whole tap: down, a short hold, up, in one HID send (S4, agents), so slow ops can't stretch it to a long press.
   case tap(x: Double, y: Double)
   case key(down: Bool, usage: UInt32)
-  case text(String)
+  /// `settle`: wait for the guest to take the keys before replying (agents look right after); the column doesn't.
+  case text(String, settle: Bool)
   case button(Button)
   case rotate(SimulatorDeviceOrientation)
 }
@@ -54,7 +55,7 @@ func parseInputEvent(_ raw: Any?) throws -> InputEvent {
     guard let text = o["text"] as? String, text.utf16.count >= 1, text.utf16.count <= maxInputText else {
       throw bad("text must be 1 to \(maxInputText) characters")
     }
-    return .text(text)
+    return .text(text, settle: o["settle"] as? Bool ?? false)
   case "button":
     guard let b = (o["name"] as? String).flatMap(InputEvent.Button.init(rawValue:)) else {
       throw bad("unknown button")
@@ -312,11 +313,11 @@ actor InputHub {
       ]), retry: false)
     case let .key(down, usage):
       try await send(sim, .keyboard(direction: down ? .down : .up, keyCode: usage), retry: true)
-    case let .text(text):
+    case let .text(text, settle):
       let (typing, untypable) = try await typableRuns(sim, text)
       skipped.value = untypable
       // One send for every run, never resent: a failure partway through would type the start twice.
-      if !typing.isEmpty { try await send(sim, .composite(typing), retry: false) }
+      if !typing.isEmpty { try await send(sim, .composite(typing), retry: false, drain: settle ? .perEvent : .onClose) }
     case let .button(b):
       // Never resent: a home press repeated opens the app switcher.
       switch b {
@@ -380,19 +381,19 @@ actor InputHub {
     return CGSize(width: Double(screen.widthPixels) / Double(screen.scale), height: Double(screen.heightPixels) / Double(screen.scale))
   }
 
-  /// Sends one event on the shared HID connection without waiting for the guest to drain it (a per-event drain
-  /// sleeps 80 ms). idb drops the connection on device state changes, so it's fetched per op (memoized, cheap when
+  /// Sends one event on the shared HID connection, by default without waiting for the guest to drain it (a
+  /// per-event drain sleeps 80 ms). idb drops the connection on device state changes, so it's fetched per op (memoized, cheap when
   /// warm); a failed connect isn't retried. A send that fails because the connection broke drops the connection,
   /// and is resent once on a fresh one when `retry` says resending can't repeat what already reached the guest.
-  private func send(_ sim: Simulator, _ event: SimulatorHIDEvent, retry: Bool) async throws {
+  private func send(_ sim: Simulator, _ event: SimulatorHIDEvent, retry: Bool, drain: SimulatorHIDDrain = .onClose) async throws {
     let hid = try await sim.hid.connect()
     do {
-      try await hid.send(event: event, logger: logger, drain: .onClose)
+      try await hid.send(event: event, logger: logger, drain: drain)
     } catch where isConnectionError(error) {
       logger.log("\(sim.udid) HID connection broke\(retry ? ", resending" : ""): \(error)")
       await sim.hid.disconnect()
       guard retry else { throw error }
-      try await sim.hid.connect().send(event: event, logger: logger, drain: .onClose)
+      try await sim.hid.connect().send(event: event, logger: logger, drain: drain)
     }
   }
 }

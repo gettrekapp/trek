@@ -271,7 +271,7 @@ test('sim_swipe: down, moves and up with a swipe marker; sim_type and sim_press 
   assert.match(await s.refused('sim_swipe', { from: { x: 1, y: 1 }, to: { x: 2, y: 2 }, durationMs: 10 }), /durationMs/)
   assert.deepEqual(await s.tool('sim_type', { text: 'hello' }), {})
   assert.deepEqual(await s.tool('sim_press', { button: 'home' }), {})
-  assert.deepEqual(s.inputs().slice(-2), [{ t: 'text', text: 'hello' }, { t: 'button', name: 'home' }])
+  assert.deepEqual(s.inputs().slice(-2), [{ t: 'text', text: 'hello', settle: true }, { t: 'button', name: 'home' }])
   assert.match(await s.refused('sim_press', { button: 'power' }), /button/)
 })
 
@@ -353,7 +353,7 @@ test("a tap or swipe while the person holds the finger is refused at the tool, a
   await assert.rejects(u.call('sim_tap', { x: 10, y: 10 }), (e) => e.code === 'CONFLICT' && e.message === 'The person is touching the simulator; try again in a moment')
   await assert.rejects(u.call('sim_swipe', { from: { x: 1, y: 1 }, to: { x: 2, y: 2 }, durationMs: 50 }), (e) => e.code === 'CONFLICT' && /The person is touching/.test(e.message))
   assert.deepEqual(await u.call('sim_type', { text: 'hi' }), {})
-  assert.deepEqual(u.sent, [{ t: 'touch', phase: 'down', x: 0.2, y: 0.2 }, { t: 'text', text: 'hi' }])
+  assert.deepEqual(u.sent, [{ t: 'touch', phase: 'down', x: 0.2, y: 0.2 }, { t: 'text', text: 'hi', settle: true }])
   assert.equal(u.queue.fingerHeldBy('U1'), 1)
 })
 

@@ -15,6 +15,11 @@ export { ANOTHER_AGENT }
 /** How often a swipe moves the finger */
 export const SWIPE_STEP_MS = 16
 export const MAX_SWIPE_MS = 3_000
+/**
+ * After typed text is in (trek-sim drains it), how long to wait before replying: a field's first text can take
+ * ~600 ms more to show, and an agent that looks right away and sees nothing types it again
+ */
+export const TYPE_SETTLE_MS = 700
 
 export interface Point { x: number; y: number }
 
@@ -136,12 +141,18 @@ export function createAgentInput(options: AgentInputOptions) {
       if (failure) throw failure.err
     },
 
-    /** Types `text` (the queue's `text` event); trek-sim's reply (`skipped` characters it couldn't type). Never conflicts over the finger; CONFLICT when input is backed up */
+    /**
+     * Types `text` (the queue's `text` event, settled) and waits TYPE_SETTLE_MS so it shows before the agent looks;
+     * trek-sim's reply (`skipped` characters it couldn't type). Never conflicts over the finger; CONFLICT when input
+     * is backed up
+     */
     async type(udid: string, text: unknown): Promise<unknown> {
       if (typeof text !== 'string' || text.length === 0 || text.length > MAX_TEXT) {
         throw pluginError('BAD_REQUEST', `text must be 1 to ${MAX_TEXT} characters`)
       }
-      return queue.push(udid, AGENT_VIEWER, { t: 'text', text })
+      const reply = await queue.push(udid, AGENT_VIEWER, { t: 'text', text, settle: true })
+      await wait(TYPE_SETTLE_MS)
+      return reply
     },
 
     /** Presses a hardware button. Never conflicts over the finger; CONFLICT when input is backed up */
