@@ -36,7 +36,8 @@ import { stackState, stackUrls, stripAnsi } from '../../../src/shared/stacks.ts'
 import type { StackStatus } from '../../../src/shared/types'
 import { MAX_INITIAL_LOG } from '../../../src/host/stackService.ts'
 import { HISTORY_PAGE_SIZE, MAX_HISTORY_REASON, type HistoryActor, type HistoryPage } from '../../../src/shared/model/history.ts'
-import { actorLabel, describeEvent } from '../../../src/shared/historyText.ts'
+import { actorLabel, describeEvent, subjectLabel } from '../../../src/shared/historyText.ts'
+import { DEFAULT_HISTORY_LEVEL, HISTORY_FEED_TYPES, subjectType } from '../../../src/shared/historyLevel.ts'
 import type { Attribution } from '../history/record.ts'
 import type { HistoryStore } from '../history/store.ts'
 import type { PrWatcher } from '../prWatch/watcher.ts'
@@ -56,7 +57,7 @@ const WORKTREE_PARAM = {
     'Worktree id, path, branch or name, as returned by list_worktrees. A branch or name in several repositories is an error: pass the path.'
 }
 const TERMINAL_PARAM = { type: 'string', description: 'Session terminalId from list_worktrees' }
-/** Entries get_worktree_history returns when no limit is given */
+/** Entries get_worktree_history and get_project_history return when no limit is given */
 const DEFAULT_HISTORY_TOOL_LIMIT = 20
 
 /** On every tool that changes a worktree: who asks and why, for the worktree's history */
@@ -508,6 +509,20 @@ export function coreTools(agentIds: readonly string[], mcpAgentIds: readonly str
       }
     },
     {
+      name: 'get_project_history',
+      description:
+        "Read the whole project's history, newest first: worktree changes (as get_worktree_history), automations created, edited, enabled, disabled, deleted and run, tasks created, edited, completed, reopened, archived, deleted and started, and sessions started, closed and asking for decisions — each with who did it and the reason given. level: 1 milestones only, 2 changes (default), 3 everything (session entries and skipped runs are level 3).",
+      inputSchema: {
+        type: 'object',
+        properties: {
+          level: { type: 'number', description: '1 milestones, 2 changes (default), 3 everything' },
+          types: { type: 'array', items: { type: 'string', enum: [...HISTORY_FEED_TYPES] }, description: 'Only these kinds of subject (default all)' },
+          worktree: { ...WORKTREE_PARAM, description: "Only what happened on this worktree's branch, sessions and started tasks there included (optional)" },
+          limit: { type: 'number', description: `Entries to return (default ${DEFAULT_HISTORY_TOOL_LIMIT}, max ${HISTORY_PAGE_SIZE})` }
+        }
+      }
+    },
+    {
       name: 'promote_to_primary',
       description:
         "Ask the user to promote a worktree to the primary checkout: its branch is checked out in the repository's main checkout (which must have no uncommitted changes), its own uncommitted work is carried there, and the worktree is removed. Its Claude and local-model sessions move to the main checkout and resume; others are closed. Every Trek window with this project open shows a confirmation; the call waits (up to 15 minutes) for the user's answer and fails if they decline, if the promote fails, or if no window has the project open. A second call for the same worktree while one waits gets the same answer. Returns the main checkout in the same shape as a list_worktrees entry. Pass your $TREK_TERMINAL_ID as terminalId so the dialog can say who asked. If you run in the worktree being promoted, you are stopped and resumed in the main checkout, so this call never returns to you: a prompt saying how it went is queued in your session's Queue panel instead (not sent; the user sends it).",
@@ -614,7 +629,7 @@ export function coreTools(agentIds: readonly string[], mcpAgentIds: readonly str
 export const MCP_TOOLS: ToolDefinition[] = coreTools([], [])
 
 export const MCP_INSTRUCTIONS =
-  "Controls this Trek project on the Trek server; every tool acts on this project only. Each git worktree can run agent sessions (Claude, Codex, Gemini, Grok or a local model); use list_worktrees to see them, create_worktree to add one, start_session/send_prompt to delegate work or run a skill in a worktree (list_session_types for specialised session types such as reviews), and wait_for_sessions and read_terminal to follow progress; rename_session labels a session, mark_session_complete marks its work finished, and restart_session brings back one whose agent exited. The set_worktree_* tools record a branch's workflow tag, custom tags, note, ticket and pull request (pass reason and your $TREK_TERMINAL_ID so the worktree's history says why and who; get_worktree_history reads it), get_pull_request reads that pull request's state, checks and reviews now, and watch_pull_request has the server follow them and its merge state. get_review_comments reads the draft line comments on a worktree's changes (the user's and agents'); add_review_comment leaves one under a line of the diff for the user to read in the Changes tab, and remove_review_comment takes back one an agent wrote. get_stack/start_stack/stop_stack/read_stack_log run a worktree's dev stack on the server's machine. promote_to_primary asks the user to check a worktree's branch out in the main checkout (they confirm in a Trek window). list_automations, save_automation, delete_automation and run_automation manage the project's automations (scheduled prompts that run unattended in their own Global session); a run can be followed with wait_for_sessions and read_terminal. A session can find itself with get_current_session, passing its $TREK_TERMINAL_ID; get_selected_worktree says which worktree and session the user is looking at, and focus_session shows them one. list_tasks, get_task, save_task, complete_task and archive_task read and edit the project's task list (the user's to-dos on the Tasks page): help the user define a task with save_task, and mark one done with complete_task when its work is finished. Any session that stops to ask the user to make a decision should call request_decision so Trek flags it."
+  "Controls this Trek project on the Trek server; every tool acts on this project only. Each git worktree can run agent sessions (Claude, Codex, Gemini, Grok or a local model); use list_worktrees to see them, create_worktree to add one, start_session/send_prompt to delegate work or run a skill in a worktree (list_session_types for specialised session types such as reviews), and wait_for_sessions and read_terminal to follow progress; rename_session labels a session, mark_session_complete marks its work finished, and restart_session brings back one whose agent exited. The set_worktree_* tools record a branch's workflow tag, custom tags, note, ticket and pull request (pass reason and your $TREK_TERMINAL_ID so the worktree's history says why and who; get_worktree_history reads it, and get_project_history reads the whole project's history: worktrees, automations, tasks and sessions), get_pull_request reads that pull request's state, checks and reviews now, and watch_pull_request has the server follow them and its merge state. get_review_comments reads the draft line comments on a worktree's changes (the user's and agents'); add_review_comment leaves one under a line of the diff for the user to read in the Changes tab, and remove_review_comment takes back one an agent wrote. get_stack/start_stack/stop_stack/read_stack_log run a worktree's dev stack on the server's machine. promote_to_primary asks the user to check a worktree's branch out in the main checkout (they confirm in a Trek window). list_automations, save_automation, delete_automation and run_automation manage the project's automations (scheduled prompts that run unattended in their own Global session); a run can be followed with wait_for_sessions and read_terminal. A session can find itself with get_current_session, passing its $TREK_TERMINAL_ID; get_selected_worktree says which worktree and session the user is looking at, and focus_session shows them one. list_tasks, get_task, save_task, complete_task and archive_task read and edit the project's task list (the user's to-dos on the Tasks page): help the user define a task with save_task, and mark one done with complete_task when its work is finished. Any session that stops to ask the user to make a decision should call request_decision so Trek flags it."
 
 export interface ToolDeps {
   /** The worktree history: what the tools change is recorded as theirs */
@@ -1279,6 +1294,33 @@ export function createToolCaller(deps: ToolDeps): (projectId: string) => ToolCal
             by: e.actor.kind === 'user' ? 'the user' : actorLabel(e.actor),
             ...(e.reason ? { reason: e.reason } : {})
           }))
+        }
+      },
+
+      get_project_history: async (args, project) => {
+        const level = args.level === undefined ? DEFAULT_HISTORY_LEVEL : args.level
+        const limit = Math.min(Math.max(Math.floor(Number(args.limit)) || DEFAULT_HISTORY_TOOL_LIMIT, 1), HISTORY_PAGE_SIZE)
+        const params: Record<string, unknown> = { level, limit, ...(args.types !== undefined ? { types: args.types } : {}) }
+        if (args.worktree !== undefined) {
+          const { repo, branch } = branchOf(project, args.worktree)
+          Object.assign(params, { scope: 'feed', repoId: repo.id, branch })
+        }
+        const page = (await v2('history.list', params)) as HistoryPage
+        return {
+          more: page.more,
+          entries: page.events.map((e) => {
+            const worktree = e.branch ?? e.context?.branch
+            return {
+              at: new Date(e.at).toISOString(),
+              type: subjectType(e),
+              subject: subjectLabel(e),
+              change: describeEvent(e),
+              by: e.actor.kind === 'user' ? 'the user' : actorLabel(e.actor),
+              ...(e.reason ? { reason: e.reason } : {}),
+              ...(e.detail ? { detail: e.detail } : {}),
+              ...(worktree ? { worktree } : {})
+            }
+          })
         }
       },
 
