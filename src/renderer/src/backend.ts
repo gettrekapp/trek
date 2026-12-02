@@ -73,8 +73,6 @@ export interface WindowBackend {
     start(target: SessionTarget, sessionType?: SessionType, llm?: LlmSelection): Promise<string | null>
     /** A new Global panel tab: resolves its terminal id, or null when none started */
     startGlobal(): Promise<string | null>
-    /** The Global panel opened with no tabs: resume the saved ones, or start one */
-    openGlobal(): Promise<void>
     restart(terminalId: string): Promise<void>
     /** Ends the session for good, wherever it runs */
     close(terminalId: string): Promise<void>
@@ -309,7 +307,6 @@ export const idleBackend: WindowBackend = {
   sessions: {
     start: noProject,
     startGlobal: noProject,
-    openGlobal: noProject,
     restart: noProject,
     close: noProject,
     rename: noProject,

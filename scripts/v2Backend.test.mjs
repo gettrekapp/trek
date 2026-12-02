@@ -392,35 +392,32 @@ test('start, restart and close report a refusal and resolve; NOT_CONNECTED is no
   assert.deepEqual(offline.reports, [])
 })
 
-test('openGlobal starts one session only when there are none, and never twice at once', async () => {
-  const { backend, calls, st } = setup({ replies: { 'session.start': { sessionId: 'g1', ptyId: 'pg' } } })
-  await Promise.all([backend.sessions.openGlobal(), backend.sessions.openGlobal()])
-  assert.deepEqual(calls, [['session.start', { projectId: 'p1', worktreeId: null, ...V2_START_SIZE }]])
-  // Only automation run tabs: they do not count, the drawer still gets a normal tab.
-  st.terminalOrder = { __global__: ['r1'] }
-  st.terminals = { r1: { id: 'r1', worktreeId: '__global__', title: 'Daily · 09:00', sessionId: 'x', status: 'idle', context: { kind: 'automation', automationId: 'a1' } } }
-  await backend.sessions.openGlobal()
-  assert.equal(calls.length, 2)
-  st.terminalOrder = { __global__: ['r1', 'g1'] }
-  st.terminals.g1 = { id: 'g1', worktreeId: '__global__', title: 'Claude', sessionId: 'g1', status: 'idle' }
-  await backend.sessions.openGlobal()
-  assert.equal(calls.length, 2)
-  // A new tab (+) always starts one.
-  await backend.sessions.startGlobal()
-  assert.equal(calls.length, 3)
+test('closing the last Global tab starts none: zero Global tabs is a state of its own', async () => {
+  const g1 = { id: 'g1', worktreeId: '__global__', title: 'Claude', sessionId: 'g1', status: 'idle' }
+  const { backend, calls, st } = setup({
+    replies: { 'session.start': { sessionId: 'g2', ptyId: 'pg' } },
+    state: { terminals: { g1 }, terminalOrder: { __global__: ['g1'] }, activeTerminal: { __global__: 'g1' }, globalPanelOpen: true }
+  })
+  // Nothing on the backend starts a Global tab by itself: only the + (startGlobal) does.
+  assert.equal('openGlobal' in backend.sessions, false)
+  await backend.sessions.close('g1')
+  // The server's patch drops the tab: the drawer is open with none.
+  st.terminalOrder = { __global__: [] }
+  st.terminals = {}
+  st.activeTerminal = {}
+  assert.deepEqual(calls, [['session.close', { projectId: 'p1', sessionId: 'g1' }]])
+  // The + starts one, once, however fast it is pressed.
+  await Promise.all([backend.sessions.startGlobal(), backend.sessions.startGlobal()])
+  assert.deepEqual(calls.slice(1), [['session.start', { projectId: 'p1', worktreeId: null, ...V2_START_SIZE }]])
 })
 
 test('a failed global start rejects and clears the shared promise', async () => {
   let n = 0
   const replies = { 'session.start': () => (n++ === 0 ? new CodedError('CAPACITY', 'full') : { sessionId: 'g1', ptyId: 'pg' }) }
   const { backend, calls } = setup({ replies })
-  await assert.rejects(backend.sessions.openGlobal(), { code: 'CAPACITY' })
-  await backend.sessions.openGlobal()
-  assert.equal(calls.length, 2)
-  n = 0
   await assert.rejects(backend.sessions.startGlobal(), { code: 'CAPACITY' })
   await backend.sessions.startGlobal()
-  assert.equal(calls.length, 4)
+  assert.equal(calls.length, 2)
 })
 
 test('restart sends the terminal size (or the default), then focuses', async () => {

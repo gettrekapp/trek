@@ -27,7 +27,7 @@
 //     typing is echoed by the fake agent; the shown pane sizes the pty while a tab that was never
 //     shown leaves another client's 150x50 alone; quit and Restart; queue a prompt and send it;
 //     set a tag and a note, and a note set by another client shows in the open panel; the History tab (the tag and note changes, a live entry); the Changes tab and a diff; the Global panel (the server has MCP)
-//     starts exactly one session and has no bot tab; Delete worktree removes it on the server.
+//     opens empty (just the +), the + starts exactly one session, closing it leaves none, and it has no bot tab; Delete worktree removes it on the server.
 //   - 3c-3b: a tab rename sends the title it started from; removing a queued prompt sends
 //     session.dequeue; a decision asked through the server's MCP shows on the tab and in the bell,
 //     a dismiss clears it on the server, and so does typing an answer; the New session menu lists
@@ -1250,20 +1250,30 @@ try {
     await sidebar.locator('.sidebar-nav-row', { hasText: 'Add repository…' }).isDisabled()
   ], [0, false, false])
 
-  // ---- 7b. The Global panel: the server has MCP, so it is offered; opening it starts one session.
+  // ---- 7b. The Global panel: the server has MCP, so it is offered. Opening it starts nothing (just
+  // the +); the + starts one session, and closing the last tab leaves none, not a new one.
   check('the SDK connection is back too', await until(() => live.status, 'connected', 20_000), 'connected')
   check('and the note typed as it dropped reaches the server', await until(async () => (await branchData()).note, 'typed as the link drops'), 'typed as the link drops')
   check('with no "Could not save the note" dialog', (await dialogs()).slice(dialogsAtDrop), [])
   await w1.locator('.server-window .global-bar').click()
   const globalTabs = w1.locator('.server-window .global-tab')
+  const globalAdd = w1.locator('.server-window .global-tab-add')
+  await globalAdd.waitFor({ timeout: 10_000 })
+  await sleep(1500)
+  check('opening the Global panel with no tabs starts none: just the +', [await globalTabs.count(), (await projectNow()).globalSessions.length, await globalAdd.isEnabled()], [0, 0, true])
+  await globalAdd.click()
   await globalTabs.first().waitFor({ timeout: 10_000 })
-  // The panel asks again on every render with no tabs: it must not start a second one.
   await sleep(1500)
   const globals = (await projectNow()).globalSessions
-  check('opening the Global panel starts one session on the server', [await globalTabs.count(), globals.length], [1, 1])
+  check('the + starts one session on the server', [await globalTabs.count(), globals.length], [1, 1])
   check('a server window has no bot tab', await w1.locator('.server-window .bot-tab').count(), 0)
   check('the Global bar names the agent the server starts there', await w1.locator('.server-window .global-title').textContent(), 'Global · Claude')
   check("the Global session runs with the server's MCP tools", await until(async () => (await term(globals[0].id)).includes('--mcp-config'), true), true)
+  await globalTabs.first().locator('.session-tab-close').click()
+  check('closing the last Global tab closes it on the server', await until(async () => (await projectNow()).globalSessions.length, 0), 0)
+  await sleep(1500)
+  check('…and starts no new one: the panel is left with just the +', [await globalTabs.count(), (await projectNow()).globalSessions.length, await globalAdd.count()], [0, 0, 1])
+  if (process.env.SHOT_DIR) await w1.screenshot({ path: join(process.env.SHOT_DIR, 'global-empty.png') })
   await w1.locator('.server-window .global-bar').click()
 
   // ---- 7c. Attention across windows (3d): main's list in another project's bell, one OS

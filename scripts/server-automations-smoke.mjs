@@ -293,8 +293,11 @@ try {
   const store = (fn) => win.evaluate(fn)
   check('the window shows the renewed run tab', await until(() => store(() => window.__store.getState().terminals[Object.keys(window.__store.getState().terminals).find((id) => window.__store.getState().terminals[id].context)]?.title ?? null), RUN_TITLE), RUN_TITLE)
   await win.locator('.global-bar').click()
-  // Its only Global tab is the run tab: opening the drawer still starts a normal one.
-  check('opening the drawer starts a normal tab beside the run tab', await until(async () => (await project()).globalSessions.filter((s) => !s.context).length, 1), 1)
+  // Its only Global tab is the run tab: the sessions strip is empty, just the +, which starts a normal one.
+  check('opening the drawer starts no tab: the sessions strip has only its +', await until(async () => [await strip.count(), await win.locator('.global-tab-add').count()], [0, 1]), [0, 1])
+  check('…and none on the server', (await project()).globalSessions.filter((s) => !s.context).length, 0)
+  await win.locator('.global-tab-add').click()
+  check('the + starts a normal tab beside the run tab', await until(async () => (await project()).globalSessions.filter((s) => !s.context).length, 1), 1)
   const normalTitle = await until(async () => (await stripTitles()).length, 1).then(stripTitles)
   check('the sessions strip has the normal tab, not the run tab', [normalTitle.length, normalTitle.includes(RUN_TITLE)], [1, false])
   check('the Automations toggle counts the run tab', await until(() => toggleBtn.textContent().catch(() => null), 'Automations (1)'), 'Automations (1)')

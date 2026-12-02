@@ -71,8 +71,9 @@ export function GlobalSessions({ readOnly = false }: Props): React.JSX.Element {
   const [draft, setDraft] = useState('')
   /** The title the rename started from: a server window refuses it if the title changed meanwhile */
   const [editFrom, setEditFrom] = useState('')
-  // Automations' run tabs live in their own view: the sessions strip, its count and its
-  // auto-started first tab are the normal tabs only. Attention and decisions count every tab.
+  // Automations' run tabs live in their own view: the sessions strip and its count are the
+  // normal tabs only. Attention and decisions count every tab. Nothing starts a tab by itself:
+  // with none (all closed, or a window restored without any) the strip shows just its +.
   const flags = viewFlags(order, terminals, decisions)
   const tabsView: GlobalTabView = view === 'automations' ? 'automations' : 'sessions'
   const viewIds = tabsInView(order, terminals, tabsView)
@@ -103,13 +104,6 @@ export function GlobalSessions({ readOnly = false }: Props): React.JSX.Element {
   }, [view, showAutomations])
 
   useEffect(() => {
-    if (!open || hasTabs || view !== 'sessions' || offline || readOnly) return
-    setError(null)
-    const backend = getBackend()
-    backend.sessions.openGlobal().catch((err) => setError(backend.errors.inline(err)))
-  }, [open, hasTabs, view, offline, readOnly])
-
-  useEffect(() => {
     const onKeyDown = (e: KeyboardEvent): void => {
       const step = tabCycleStep(e)
       if (!step || !focusInGlobalPanel()) return
@@ -133,9 +127,7 @@ export function GlobalSessions({ readOnly = false }: Props): React.JSX.Element {
 
   const newTab = (): void => {
     if (offline || readOnly) return
-    const viewChanged = view !== 'sessions'
     useAppStore.getState().setGlobalView('sessions')
-    if (!hasTabs && viewChanged) return // the effect above opens the first session on this change of view
     setError(null)
     const backend = getBackend()
     backend.sessions.startGlobal().catch((err) => setError(backend.errors.inline(err)))

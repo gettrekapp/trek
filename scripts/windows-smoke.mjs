@@ -507,13 +507,11 @@ try {
   check('alpha’s Global panel starts closed', await globalOf(alphaPage), [false, false])
   await sendGlobal()
   check('the menu’s toggle-global-panel channel opens the Global panel', await until(() => globalOf(alphaPage), [true, true]), [true, true])
-  // An empty Global panel opens a Global session (the fake agent): it waits for it, so the panel's
-  // start is not left in flight, and closes it, so alpha's sessions after the relaunch are as before.
-  const globalOpened = await until(async () => (await sessionsIn(alphaPage)).filter((id) => !alphaBefore.includes(id)).length, 1)
+  // An empty Global panel starts no session: it shows just its +.
+  await sleep(1500)
+  check('the empty Global panel starts no session, and shows its +', [await sessionsIn(alphaPage), await alphaPage.locator('.global-tab-add').count()], [alphaBefore, 1])
   await sendGlobal()
   check('and closes it again', await until(() => globalOf(alphaPage), [false, false]), [false, false])
-  for (const id of (await sessionsIn(alphaPage)).filter((id) => !alphaBefore.includes(id))) await sdk.request('session.close', { projectId: ids.alpha, sessionId: id })
-  check('the Global session it opened is closed again', [globalOpened, await until(() => sessionsIn(alphaPage), alphaBefore)], [1, alphaBefore])
 
   // ---- Quit, relaunch: the windows come back -------------------------------------------------------------
 
@@ -566,6 +564,13 @@ try {
   await ra.reload()
   await ra.waitForLoadState('domcontentloaded')
   check('the target survives a reload', await until(() => targetOf(ra), ids.alpha), ids.alpha)
+  // Restored with no Global tabs: its Global panel opens empty, with just the +, and starts none.
+  await until(() => sessionsIn(ra), [sa])
+  await ra.evaluate(() => window.__store.getState().setGlobalPanelOpen(true))
+  check('the restored window’s Global panel opens with no tabs', await until(() => globalOf(ra), [true, true]), [true, true])
+  await sleep(1500)
+  check('…just its +, and no session started', [await ra.locator('.global-tab').count(), await ra.locator('.global-tab-add').count(), await sessionsIn(ra)], [0, 1, [sa]])
+  await ra.evaluate(() => window.__store.getState().setGlobalPanelOpen(false))
   check('beta comes back with its sidebar hidden, alpha with it shown', [await until(() => sidebarOf(rb), [0, 1]), await until(() => sidebarOf(ra), [1, 0])], [[0, 1], [1, 0]])
   await rb.reload()
   await rb.waitForLoadState('domcontentloaded')

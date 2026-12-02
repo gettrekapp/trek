@@ -28,7 +28,6 @@ import {
 import { v2Features, type BackendFeatures } from '../backendFeatures.ts'
 import type { PluginPresence } from '../../../shared/plugins/manifest.ts'
 import { V2_GLOBAL_WORKTREE_ID, v2WorktreeOrder, type V2IdMap } from './projector.ts'
-import { hasNormalTabs } from '../globalTabs.ts'
 import { selectionOf, selectionReporter, type SelectionState } from './uiSelection.ts'
 import { errorCode, errorText, PROMPT_NOT_CONFIRMED, withPromptText } from './errors.ts'
 import { CAPABILITY } from '../../../shared/protocolV2.ts'
@@ -409,18 +408,6 @@ export function createV2Backend(deps: V2BackendDeps): WindowBackend {
           return showStarted(started)
         }),
       startGlobal,
-      // Only when there are none, and never twice: the panel asks again on every
-      // render with no tabs, and the new session's patch is still on its way.
-      // Automations' run tabs do not count: they live in the drawer's own view.
-      openGlobal: async () => {
-        if (globalStart) {
-          await globalStart
-          return
-        }
-        const s = deps.state()
-        if (hasNormalTabs(s.terminalOrder[V2_GLOBAL_WORKTREE_ID] ?? [], s.terminals)) return
-        await startGlobal()
-      },
       restart: (terminalId) =>
         reported('Could not restart the session', undefined, async () => {
           const size = deps.termSize(terminalId) ?? V2_START_SIZE

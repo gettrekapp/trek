@@ -18,11 +18,6 @@ export function tabsInView(order: readonly string[], terminals: Metas, view: Glo
   return order.filter((id) => terminals[id] && tabView(terminals[id]) === view)
 }
 
-/** Whether there is a normal tab: the drawer starts a first one when there is none, whatever the automations have. */
-export function hasNormalTabs(order: readonly string[], terminals: Metas): boolean {
-  return tabsInView(order, terminals, 'sessions').length > 0
-}
-
 /** The tab a view shows: the active one if it is the view's, else the one it showed last, else its last tab. */
 export function viewTab(
   view: GlobalTabView,

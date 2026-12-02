@@ -1,7 +1,7 @@
 // scripts/globalTabs.test.mjs — which Global tabs the drawer shows in its sessions view and which in its Automations view.
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { cycleInView, hasNormalTabs, tabView, tabsInView, viewFlags, viewTab } from '../src/renderer/src/globalTabs.ts'
+import { cycleInView, tabView, tabsInView, viewFlags, viewTab } from '../src/renderer/src/globalTabs.ts'
 
 const auto = (id) => ({ kind: 'automation', automationId: id })
 const t = (id, over = {}) => ({ id, worktreeId: '__global__', title: id, sessionId: id, status: 'idle', ...over })
@@ -23,12 +23,6 @@ test('tabsInView keeps the tab order and skips ids without a meta', () => {
   assert.deepEqual(tabsInView(order, terminals, 'sessions'), ['g1', 'g2'])
   assert.deepEqual(tabsInView(order, terminals, 'automations'), ['r1', 'r2'])
   assert.deepEqual(tabsInView([...order, 'gone'], terminals, 'sessions'), ['g1', 'g2'])
-})
-
-test('hasNormalTabs ignores automation tabs (the auto-start of a first Global tab)', () => {
-  assert.equal(hasNormalTabs(order, terminals), true)
-  assert.equal(hasNormalTabs(['r1', 'r2'], terminals), false)
-  assert.equal(hasNormalTabs([], terminals), false)
 })
 
 test('viewTab: the active tab when it is in the view, else the remembered one, else the view\'s last', () => {
