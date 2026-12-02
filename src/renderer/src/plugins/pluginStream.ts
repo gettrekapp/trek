@@ -33,6 +33,11 @@ export interface OpenPluginStreamOptions {
   /** The hello's client and clientVersion, as the window's connection sends them */
   client: string
   clientVersion: string
+  /**
+   * The hello's token (S5: the phone's WebView page, which has no cookie and no relay). Default '': the desktop
+   * relay and the web page's cookie authenticate instead.
+   */
+  token?: string
 }
 
 type Listener<T> = (value: T) => void
@@ -193,7 +198,7 @@ export function openPluginStream(opts: OpenPluginStreamOptions): PluginStream {
       case 'open': {
         if (opened) return
         opened = true
-        const hello = { type: 'hello', protocolVersion: PROTOCOL_VERSION_V2, client: opts.client, clientVersion: opts.clientVersion, token: '' }
+        const hello = { type: 'hello', protocolVersion: PROTOCOL_VERSION_V2, client: opts.client, clientVersion: opts.clientVersion, token: opts.token ?? '' }
         transport.send(id, JSON.stringify(hello))
         return
       }

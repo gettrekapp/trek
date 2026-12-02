@@ -5,7 +5,8 @@ Android: what needs you on every paired trek-server, sessions and their terminal
 prompts, quick buttons, decisions, Changes with its review (line comments on a diff, sent to
 a session), adding, removing and promoting worktrees, a branch's tag, custom tags, note, ticket and pull
 request, the pull request's watch and its notices, a branch's history, a project's automations
-(their runs, Run now, on and off, name and prompt, missed runs), and pushes while it is closed.
+(their runs, Run now, on and off, name and prompt, missed runs), a worktree's iOS simulator (view-only,
+with Boot and Shut down), and pushes while it is closed.
 The repo's README ("Phone companion") says what it does; PROTOCOL.md ("Phone pairing") how it
 signs in.
 
@@ -51,6 +52,17 @@ run of the app only; if it never saw that pty (the app was started since, or the
 was never opened on the phone) it restarts at **80×24**, as `session.restart` needs a size.
 The desktop's window resizes it to its own size as soon as it attaches.
 
+## The Simulator
+
+A worktree's Simulator row (when the server's built-in `sim` plugin is available and on for the
+project) opens the Simulator screen: the worktree's iOS simulator, view-only, with Boot or Shut
+down and "Agent" after an agent's touch. The picture is a second WebView page
+(`src/sim/page.ts`) running the desktop column's own controller and decoder; it opens the
+server's `/sim/stream` itself with the server's token, decodes with WebCodecs (iOS 16.4+,
+Android System WebView), and asks the app for its `sim.*` requests and events
+(`src/sim/bridge.ts`). The page lives while the screen is focused and the app isn't in the
+background. `plugins/sim/README.md` ("Phone and tablet (S5)") has the details.
+
 ## Plain ws:// on Android
 
 `ws://` (to a private address only: `src/logic/serverUrl.ts`) needs cleartext traffic,
@@ -77,13 +89,17 @@ npm run typecheck
 npm run export         # JS bundles for iOS and Android into dist/ (no device needed)
 ```
 
-`postinstall`, `typecheck` and `export` first run `scripts/build-terminal.mjs`, which writes
-`src/terminal/terminalHtml.generated.ts` (gitignored): the session screen's WebView page,
+`postinstall`, `typecheck` and `export` first run `scripts/build-terminal.mjs`, which builds both
+WebView pages (gitignored): `src/terminal/terminalHtml.generated.ts`, the session screen's page,
 xterm.js and `src/terminal/page.js` inlined into one HTML string whose CSP allows nothing
-from outside it.
+from outside it; and `src/sim/simHtml.generated.ts`, the Simulator screen's page, `src/sim/page.ts`
+and what it imports from the repo (`plugins/sim/client`, the web client's stream transport)
+bundled into one inline script whose CSP allows only WebSocket connections (narrowed to the
+server's origin when it starts). The bundle uses the app's own `esbuild` devDependency: EAS
+installs this app alone, without the repo root's `node_modules`.
 
 The app's pure modules (`src/logic/`) are tested from the repo root
-(`scripts/mobileLogic.test.mjs`, part of `npm test`).
+(`scripts/mobileLogic.test.mjs`, and `scripts/simMobile.test.mjs` for the Simulator's, part of `npm test`).
 
 ## Push (6b)
 

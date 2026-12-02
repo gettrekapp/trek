@@ -938,7 +938,11 @@ must come from this host (the `Origin`'s host and port equal the `Host` header's
 is not compared, since the proxy terminates TLS), else it is refused with HTTP
 `403` before any frame: a page on another site never gets a socket (cross-site
 WebSocket hijacking). Clients that send no `Origin` (the app's relay, the CLI, the SDK
-in Node) are unaffected. At `hello`, a frame with no token and no `Authorization` header
+in Node) are unaffected. A plugin stream's upgrade (`/<id>/<name>`) also takes exactly
+`Origin: null`: the phone app's Simulator page (iOS Simulator S5) is an inline
+`about:blank` WebView page, which sends it. Such a socket is never signed in by the
+cookie (`null` is not this host's `Origin`), so it needs a token, in its `hello` or an
+`Authorization` header; the main socket still refuses `Origin: null`. At `hello`, a frame with no token and no `Authorization` header
 is signed in by the session cookie when the upgrade carried this host's `Origin` and the
 session is live and its token still listed; the `welcome` is the same as a token's.
 Anything else is `4003` as for a bad token.

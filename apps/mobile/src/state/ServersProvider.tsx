@@ -44,6 +44,9 @@ export function useServers(): ServersValue {
   return value
 }
 
+/** The app's client version in its hellos (its main connections, and the Simulator page's stream) */
+export const CLIENT_VERSION = '0.1.0'
+
 export function ServersProvider({ children }: { children: ReactNode }): React.JSX.Element {
   // The demo server lives as long as its entry: reconnects (background and back) reach the same one.
   const demoRef = useRef<DemoServer | null>(null)
@@ -52,7 +55,7 @@ export function ServersProvider({ children }: { children: ReactNode }): React.JS
     return demoRef.current
   }, [])
   const registry = useMemo(
-    () => new ServerRegistry({ createSocket: createDemoSocketFactory(globalSocketFactory, demoServer), client: 'trek-mobile', clientVersion: '0.1.0' }),
+    () => new ServerRegistry({ createSocket: createDemoSocketFactory(globalSocketFactory, demoServer), client: 'trek-mobile', clientVersion: CLIENT_VERSION }),
     [demoServer]
   )
   const [saved, setSaved] = useState<SavedServer[]>([])

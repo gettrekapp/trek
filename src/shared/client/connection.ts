@@ -104,7 +104,7 @@ const BACKOFF_MIN_MS = 1000
 const BACKOFF_MAX_MS = 30_000
 const PING_INTERVAL_MS = 15_000
 const PING_TIMEOUT_MS = 10_000
-const DEFAULT_REQUEST_TIMEOUT_MS = 60_000
+export const DEFAULT_REQUEST_TIMEOUT_MS = 60_000
 /** Our own close code for a socket we give up on (failed ping or hello); any non-auth, non-version code reconnects. */
 const CLOSE_ABANDONED = 4000
 /**

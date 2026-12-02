@@ -10,3 +10,7 @@ build/bin/
 docs/superpowers/
 .superpowers/
 .campsite-render/
+
+# The phone app's Simulator WebView page (apps/mobile/scripts/build-terminal.mjs). Ignored here, not in
+# apps/mobile/.gitignore: that file is part of the app's native fingerprint (OTA runtime version).
+apps/mobile/src/sim/simHtml.generated.ts

@@ -76,10 +76,10 @@ const freePort = () =>
   })
 
 /**
- * A server with the test plugin and one token, on a port the OS picks. `local`: a Local server with phone access
+ * A server with the test plugin and one token, (`web`) with the web client on, on a port the OS picks. `local`: a Local server with phone access
  * (its Tailscale address stood in for by 127.0.0.1) and the `local` token, as serverPhoneListener.test.mjs.
  */
-async function startTestServer(t, { local = false } = {}) {
+async function startTestServer(t, { local = false, web = false } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'trek-stream-socket-'))
   const configPath = join(dir, 'config.json')
   saveConfig(configPath, { repos: [] })
@@ -98,6 +98,7 @@ async function startTestServer(t, { local = false } = {}) {
     {
       sweepStaleMoves: false,
       plugins: { list: [testStreamPlugin], secretsFile: join(dir, 'secrets.json'), dataDir: dir, env: {} },
+      ...(web ? { web: { bundle: new Map() } } : {}),
       ...(local ? { local: true, onStopRequest: () => {}, phoneAccess: { address: () => '127.0.0.1', recheckMs: 3_600_000 } } : {})
     }
   )
@@ -128,7 +129,20 @@ async function startTestServer(t, { local = false } = {}) {
     const messages = []
     ws.on('message', (data, isBinary) => messages.push(isBinary ? [...data] : data.toString()))
     ws.on('error', () => {})
-    return { ws, messages, opened: once(ws, 'open'), closed: once(ws, 'close') }
+    /** The HTTP status of a refused upgrade */
+    const refused = new Promise((resolve) =>
+      ws.on('unexpected-response', (_req, res) => {
+        resolve(res.statusCode)
+        // With this listener ws leaves the refused handshake to us: end it, so `opened` and `closed` settle.
+        ws.terminate()
+      })
+    )
+    const opened = once(ws, 'open')
+    const closed = once(ws, 'close')
+    // A refused upgrade errors both: awaiting them still throws, but an un-awaited one is no unhandled rejection.
+    opened.catch(() => {})
+    closed.catch(() => {})
+    return { ws, messages, opened, closed, refused }
   }
   const revoke = () => store.update((config) => revokeToken(config, 'stream-test'))
   /** A main socket, signed in with `withToken`: its `request(method, params)` answers */
@@ -387,4 +401,42 @@ test('a plugin may close its stream with 1001', async (t) => {
   const [code, reason] = await s.closed
   assert.equal(code, 1001)
   assert.equal(String(reason), 'server shutting down')
+})
+
+// ---- The web client on: the Origin rule (iOS Simulator S5) ---------------------------------------
+// The phone app's Simulator page is an inline about:blank WebView page: its socket sends `Origin: null`.
+
+test('with web on, a stream upgrade with Origin: null and a good token in its hello signs in', async (t) => {
+  const { token, open } = await startTestServer(t, { web: true })
+  const s = open('/tst/echo', { origin: 'null' })
+  await s.opened
+  s.ws.send(hello(token))
+  await until(() => s.messages.length >= 2, 'format and binary')
+  s.ws.send('hi')
+  await until(() => s.messages.includes('echo:hi'), 'the echo')
+  s.ws.close()
+})
+
+test('with web on, a stream upgrade from another site is still refused 403', async (t) => {
+  const { open } = await startTestServer(t, { web: true })
+  const s = open('/tst/echo', { origin: 'https://evil.example' })
+  assert.equal(await s.refused, 403)
+})
+
+test('with web on, a stream upgrade with Origin: null and no token, or a bad one, is closed unauthorized', async (t) => {
+  const { open } = await startTestServer(t, { web: true })
+  for (const bad of [undefined, 'nope']) {
+    const s = open('/tst/echo', { origin: 'null' })
+    await s.opened
+    s.ws.send(hello(bad))
+    const [code] = await s.closed
+    assert.equal(code, 4003)
+    assert.deepEqual(s.messages, [])
+  }
+})
+
+test('with web on, the main socket with Origin: null is still refused 403', async (t) => {
+  const { open } = await startTestServer(t, { web: true })
+  const s = open('/', { origin: 'null' })
+  assert.equal(await s.refused, 403)
 })
