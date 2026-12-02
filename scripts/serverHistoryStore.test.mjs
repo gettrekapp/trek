@@ -5,6 +5,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, statSync, readFileSync, 
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { HistoryStore } from '../server/src/history/store.ts'
+import { isHistoryEvent, sanitizeHistoryEvent } from '../src/shared/model/history.ts'
 import { posixOnly, removeDir } from './testPlatform.mjs'
 
 function dirFor(t) {
@@ -234,4 +235,115 @@ test('import: an id repeated in the batch is kept once; an at in the future is c
   assert.equal(events.length, 2)
   assert.equal(events[0].kind, 'created', 'the first of the repeated id')
   assert.ok(events[1].at >= before && events[1].at <= Date.now())
+})
+
+test('subject events: valid without repo/branch, with optional context, and sanitized keeping subject and detail', () => {
+  const base = { id: 's1', at: 1, kind: 'task.completed', actor: { kind: 'user' }, subject: { type: 'task', id: 't1', name: 'Fix it' } }
+  assert.equal(isHistoryEvent(base), true)
+  assert.equal(isHistoryEvent({ ...base, context: { repoId: 'r', branch: 'feat' }, detail: 'd' }), true)
+  assert.equal(isHistoryEvent({ ...base, context: { repoId: 'r', branch: '' } }), false)
+  assert.equal(isHistoryEvent({ ...base, repoId: 'r', branch: 'feat' }), false, 'no top-level repoId/branch on a subject event')
+  assert.equal(isHistoryEvent({ ...base, subject: { ...base.subject, id: 'a\0b' } }), false)
+  assert.deepEqual(sanitizeHistoryEvent({ ...base, context: { repoId: 'r', branch: 'feat', x: 1 } }), { ...base, context: { repoId: 'r', branch: 'feat' } })
+  assert.equal(isHistoryEvent({ ...base, subject: { type: 'nope', id: 't1', name: 'x' } }), false)
+  assert.equal(isHistoryEvent({ ...base, subject: { type: 'task', id: '', name: 'x' } }), false)
+  assert.equal(isHistoryEvent({ ...base, detail: 'x'.repeat(2001) }), false)
+  // A worktree event still needs repoId and branch
+  assert.equal(isHistoryEvent({ id: 'w', at: 1, kind: 'created', actor: { kind: 'user' } }), false)
+  // A worktree kind cannot carry a subject, and a subject kind needs one
+  assert.equal(isHistoryEvent({ ...base, kind: 'created' }), false)
+  assert.equal(isHistoryEvent({ id: 'x', at: 1, repoId: 'r', branch: 'b', kind: 'task.completed', actor: { kind: 'user' } }), false)
+  assert.deepEqual(sanitizeHistoryEvent({ ...base, detail: 'd', extra: 1 }), { ...base, detail: 'd' })
+})
+
+const sev = (type, sid, over = {}) => ({ id: `e${++n}`, at: n, kind: type === 'task' ? 'task.created' : type === 'automation' ? 'automation.created' : 'session.started', actor: { kind: 'user' }, subject: { type, id: sid, name: sid }, ...over })
+
+test('subject events are kept per subject, survive a reload, and stay out of branch lists', (t) => {
+  const dir = dirFor(t)
+  const store = new HistoryStore(dir, { maxPerBranch: 2 })
+  const w = ev()
+  const tasks = [sev('task', 't1'), sev('task', 't1'), sev('task', 't1')]
+  store.record('p', w)
+  for (const e of tasks) store.record('p', e)
+  const sessionInFeat = sev('session', 's1', { context: { repoId: 'r', branch: 'feat' } })
+  store.record('p', sessionInFeat)
+  assert.deepEqual(store.list('p', 'r', 'feat').events.map((e) => e.id), [w.id], 'branch list is worktree-only')
+  const again = new HistoryStore(dir, { maxPerBranch: 2 })
+  assert.deepEqual(again.feed('p').events.map((e) => e.id), [sessionInFeat.id, tasks[2].id, tasks[1].id, w.id], 'the cap applies per subject')
+})
+
+test('feed filters by level, types, repo/branch and actor, and pages with before', (t) => {
+  const store = new HistoryStore(dirFor(t))
+  const created = ev({ kind: 'created' })                                  // level 1, worktree
+  const status = ev({ kind: 'status', actor: { kind: 'mcp' } })            // level 2
+  const watch = ev({ kind: 'prWatch.on', actor: { kind: 'trek' } })        // level 3
+  const task = sev('task', 't1')                                           // level 2
+  const sess = sev('session', 's1', { context: { repoId: 'r', branch: 'feat' } })       // level 3
+  const other = ev({ kind: 'created', branch: 'other' })                   // level 1
+  for (const e of [created, status, watch, task, sess, other]) store.record('p', e)
+  const ids = (page) => page.events.map((e) => e.id)
+  assert.deepEqual(ids(store.feed('p', { level: 1 })), [other.id, created.id])
+  assert.deepEqual(ids(store.feed('p', { level: 2 })), [other.id, task.id, status.id, created.id])
+  assert.deepEqual(ids(store.feed('p', { types: ['task', 'session'] })), [sess.id, task.id])
+  assert.deepEqual(ids(store.feed('p', { repoId: 'r', branch: 'feat' })), [sess.id, watch.id, status.id, created.id])
+  assert.deepEqual(ids(store.feed('p', { repoId: 'r' })), [other.id, sess.id, watch.id, status.id, created.id])
+  assert.deepEqual(ids(store.feed('p', { actor: 'mcp' })), [status.id])
+  const first = store.feed('p', { limit: 2 })
+  assert.deepEqual(ids(first), [other.id, sess.id])
+  assert.equal(first.more, true)
+  const second = store.feed('p', { limit: 2, before: sess.id })
+  assert.deepEqual(ids(second), [task.id, watch.id])
+  assert.deepEqual(store.feed('p', { before: 'gone' }), { events: [], more: false })
+  assert.deepEqual(store.feed('none'), { events: [], more: false })
+})
+
+test('importEvents merges in time order and skips ids already there', (t) => {
+  const dir = dirFor(t)
+  const store = new HistoryStore(dir)
+  const later = sev('automation', 'a1', { at: 100 })
+  store.record('p', later)
+  const early = sev('automation', 'a1', { id: 'run:a1:5', at: 5, kind: 'automation.run', to: { text: 'ran' } })
+  assert.deepEqual(store.importEvents('p', [early, early, later]), ['run:a1:5'])
+  assert.deepEqual(store.importEvents('p', [early]), [])
+  assert.deepEqual(new HistoryStore(dir).feed('p').events.map((e) => e.id), [later.id, 'run:a1:5'])
+})
+
+test('dropRepo keeps subject events whose context names that repo', (t) => {
+  const store = new HistoryStore(dirFor(t))
+  const w = ev(), s = sev('session', 's9', { context: { repoId: 'r', branch: 'feat' } })
+  store.record('p', w)
+  store.record('p', s)
+  store.dropRepo('p', 'r')
+  assert.deepEqual(store.feed('p').events.map((e) => e.id), [s.id])
+})
+
+test('a file mixing old worktree lines and new subject lines loads', (t) => {
+  const dir = dirFor(t)
+  mkdirSync(dir, { recursive: true })
+  const old = ev(), sub = sev('task', 't1')
+  writeFileSync(join(dir, 'p.jsonl'), JSON.stringify(old) + '\n' + JSON.stringify(sub) + '\n')
+  const store = new HistoryStore(dir)
+  assert.deepEqual(store.feed('p').events.map((e) => e.id), [sub.id, old.id])
+  assert.deepEqual(store.list('p', 'r', 'feat').events.map((e) => e.id), [old.id])
+})
+
+test('import (a move) takes worktree events only', (t) => {
+  const store = new HistoryStore(dirFor(t))
+  const w = ev({ branch: 'x' }), s = sev('task', 't1')
+  assert.deepEqual(store.import('p', 'r', 'feat', [s, w]), [w.id])
+  assert.deepEqual(store.feed('p').events.map((e) => e.id), [w.id])
+})
+
+test('compaction keeps same-millisecond events in recording order across keys, and prunes the order map', (t) => {
+  const dir = dirFor(t)
+  const store = new HistoryStore(dir)
+  const evs = [ev({ at: 50, branch: 'a' }), sev('task', 't1', { at: 50 }), ev({ at: 50, branch: 'b' }), sev('task', 't2', { at: 50 }), ev({ at: 50, branch: 'a' })]
+  for (const e of evs) store.record('p', e)
+  const before = store.feed('p').events.map((e) => e.id)
+  assert.deepEqual(before, evs.map((e) => e.id).reverse())
+  store.remove('p', 'r', 'b', [evs[2].id]) // forces a compaction
+  const expected = before.filter((id) => id !== evs[2].id)
+  assert.deepEqual(store.feed('p').events.map((e) => e.id), expected)
+  assert.deepEqual(new HistoryStore(dir).feed('p').events.map((e) => e.id), expected)
+  assert.equal(store.projects.get('p').order.has(evs[2].id), false)
 })

@@ -146,6 +146,7 @@ new optional field needs no capability: its absence says enough.
 | `automations` | Per-project scheduled prompts (see [Automations](#automations)): `automation.save`, `automation.delete`, `automation.runNow`, `automation.resolveMissed`, and `Project.automations` |
 | `tasks` | Per-project tasks (see [Tasks](#tasks)): `task.save`, `task.setCompleted`, `task.setArchived`, `task.delete`, `task.reorder`, `task.start`, `Project.tasks` and the `tasksEnabled` setting. Without it a client shows no Tasks page |
 | `history` | `history.list` and the `history.added` event (the worktree history, see [Worktree history](#worktree-history)) |
+| `projectHistory` | `history.list`'s project feed (no branch, or `scope: 'feed'`), and automation, task and session entries in the history (see [Project history](#project-history)); a client without it hides the project's History page |
 | `ui` | Clients say what they show (see [What a client shows](#what-a-client-shows)): `ui.report`, the event `ui.focus`, and the MCP tools `get_selected_worktree` and `focus_session` |
 | `mcpTools` | `mcpTools.list`: the MCP tools a session can call, Trek's and the other servers' configured for Claude Code on the server's machine (see [MCP tools a session can call](#mcp-tools-a-session-can-call)) |
 | `pairing` | Phone pairing (see [Phone pairing](#phone-pairing)): `pairing.create`, and a `pairingCode` redeemed at `hello`. Every server; a phone reaches the local one only through its phone listener (`phoneAccess`) |
@@ -1846,6 +1847,55 @@ A promote that answers promote_to_primary is the asking MCP call's.
 - Not recorded: changes made outside Trek (git on the command line, or the poller noticing them),
   and the branch data of a project import.
 
+### Project history
+
+With the `projectHistory` capability the same store (and file) also keeps what happens to the
+project's automations, tasks and sessions, and `history.list` serves the whole project as one feed.
+
+A subject event carries `subject: {type, id, name}` (`type` `automation`, `task` or `session`;
+`name` as it was then, at most 200 characters) and never top-level `repoId`/`branch`. Its optional
+`context: {repoId, branch}` names the worktree it happened in (a session's worktree, the branch a
+task was started on), apart from `repoId`/`branch` so a panel that filters by those never shows it.
+Optional `detail`: a one-line extra (an automation run's trigger and error), at most 2000 characters.
+Each subject keeps its newest 500 entries, like a branch, so a frequently run automation's oldest
+runs and lifecycle entries (`automation.created`, `automation.edited`, ...) roll off.
+
+| kind | recorded by | to / detail |
+|---|---|---|
+| `automation.created`, `automation.edited`, `automation.enabled`, `automation.disabled`, `automation.deleted` | `automation.save` (created; or edited when anything but `enabled` changed, plus enabled / disabled when `enabled` flipped; an unchanged save records nothing), `automation.delete` | |
+| `automation.run` | the scheduler's runs: `schedule` and `missed` as `trek`, `automation.runNow` with the request's actor and reason (`run_automation`: the calling session); past runs in `Automation.history` are imported at server start (ids `run:<automationId>:<at>`) | to.text `ran` / `failed` / `skipped`; detail: the trigger and the error |
+| `task.created`, `task.edited`, `task.completed`, `task.reopened`, `task.archived`, `task.unarchived`, `task.deleted` | `task.save`, `task.setCompleted`, `task.setArchived`, `task.delete` (a call that changes nothing records nothing; not `task.reorder`) | |
+| `task.started` | `task.start` (context: the new branch), even when its session fails to start | |
+| `session.started`, `session.closed` | `session.start` and `task.start`'s session, `session.close` (context: the worktree; none for a Global session; an automation's run tab is not recorded) | |
+| `session.decision` | a session asking the user to decide (`request_decision`), as that session (`mcp` actor) | |
+
+`automation.edited` and `task.edited` fold like note edits (the same actor within 5 minutes of the
+subject's newest edit updates that entry).
+
+- `history.list {projectId, level?, types?, repoId?, branch?, scope?, actor?, before?, limit?}` →
+  `{events, more}`, newest first. With `repoId` and `branch` and no `scope` it is the branch's own
+  history (above; the other parameters are ignored). Otherwise it is the project feed: `level` 1–3
+  (default 3), `types` a non-empty list of `worktree`, `automation`, `task`, `session`, `repoId` the
+  repository's events (a subject event by its `context`), `branch` that branch's, subject events
+  with that context included (`branch` needs `repoId`; to filter the feed by branch, pass
+  `scope: 'feed'`: without it, `repoId` + `branch` is the branch's own history), `actor` `user`,
+  `mcp` or `trek`, and `before` / `limit` as above, both counted in the filtered list. `scope` other
+  than `'feed'`, a `branch` without `repoId`, an empty `types` or a bad filter is `BAD_REQUEST`.
+- Levels are the client's meaning, computed from each entry (`src/shared/historyLevel.ts`), never
+  stored; a view at level N shows entries of level N or lower (default view 2):
+
+  | level | kinds |
+  |---|---|
+  | 1 Milestones | `created`, `removed`, `promoted`, `demoted`, `moved.out`, `moved.in`; `pr` set; `prWatch.off` with an ending (merged / closed); `task.completed`, `task.started`; `automation.created`, `automation.deleted`; `automation.run` that failed |
+  | 2 Changes | `status`, `label.*`, `note`, `ticket`, `pr` unlinked; `task.created`, `task.edited`, `task.reopened`, `task.archived`, `task.unarchived`, `task.deleted`; `automation.edited`, `automation.enabled`, `automation.disabled`; `automation.run` that ran |
+  | 3 Everything | `prWatch.on`, `prWatch.off` without an ending, `automation.run` skipped, `session.*`, and any kind a client does not know |
+
+- `history.added` carries subject events too. An older client that filters it by `repoId` and
+  `branch` ignores them.
+- Moves carry worktree events only; removing a repository drops its worktree events, while subject
+  events keep their `context`.
+- Downgrade: an older server skips subject lines as unknown and drops them at its next compaction.
+
 ## Sessions
 
 A session is one agent running in a pty on the server. The agents are the ones
@@ -2298,7 +2348,8 @@ or `null`, and `watchingPullRequest` says the server watches the branch's pull r
 | `get_review_comments` | `worktree` | `{worktree, revision, comments: [{id, file, side, line, lineText, comment, by, agent, source, sourceLabel, outdated}]}`: the worktree's draft review (see [Changes tab review](#changes-tab-review)); `revision: null` and no comments without one. Read-only. `by` is `the user`, the writing session's title, or `an agent`; `agent` is true for a comment an agent wrote (a session can be titled anything). `outdated` is worked out now against each comment's own source (one `worktree.diff` per source, of only the files commented on in it, with its path checks and limits, at most 5 sources): `true` when its file has no patch there or its line no longer reads the same, `null` when that diff could not be read (a commit gone, a missing worktree) or past the fifth source. Because it reads only the commented files, `outdated` does not depend on the full diff's 8 MiB size cap or git's rename limit, so it can differ from what the Changes tab shows when the whole diff hits either |
 | `add_review_comment` | `worktree`, `file`, `line`, `comment`; `side?` (`new`, the default, or `old` for a removed line); `source?` (default the branch against its base); `terminalId?` (names the session on the comment) | `{worktree, revision, comment}`, the comment as `get_review_comments` gives it. The line's text is read from the file's patch in that source (`worktree.diff`), then `review.add` with its limits; `BAD_REQUEST` when the file has no patch there or the patch shows no such line on that side |
 | `remove_review_comment` | `worktree`, `id` | `{worktree, removed}`; through `review.remove`; `BAD_REQUEST` for a comment the user wrote (one without `by`), `NOT_FOUND` for an unknown id |
-| `get_worktree_history` | `worktree`; `limit?` (default 20, at most 100) | `{branch, more, entries: [{at, change, by, reason?}]}`, newest first; `by` is `the user`, an MCP session or `Trek` |
+| `get_worktree_history` | `worktree`; `limit?` (default 20, at most 100); `before?` (an entry's `id`: only older entries) | `{branch, more, entries: [{id, at, change, by, reason?}]}`, newest first; `by` is `the user`, an MCP session or `Trek` |
+| `get_project_history` | `level?` (1 milestones, 2 changes, the default, or 3 everything); `types?` (any of `worktree`, `automation`, `task`, `session`); `worktree?` (only that branch's entries, sessions and started tasks there included); `limit?` (default 20, at most 100); `before?` (an entry's `id`: only older entries) | `{more, entries: [{id, at, type, subject, change, by, reason?, detail?, worktree?}]}`, newest first, through `history.list`'s project feed (see [Project history](#project-history)); `subject` is the branch, automation, task or session name as it was; `worktree` the entry's branch; `level` may be a numeric string (`"2"`); a bad `level`, `types` or `before` is `BAD_REQUEST` |
 | `list_session_types` | none | an array of `{id, name, systemPrompt, initialMessage?, llm?}` (no icon) |
 | `save_session_type` | `id?`, `name?`, `systemPrompt?`, `initialMessage?`, `llm?` (`{provider, model?, effort?}` or `null`) | the saved type |
 | `delete_session_type` | `sessionType` (id or name) | `{deleted: <name>}` |
@@ -2312,7 +2363,7 @@ or `null`, and `watchingPullRequest` says the server watches the branch's pull r
 | `list_automations` | none | automation entries: `{id, name, prompt, cron, timezone, enabled, llm?, nextRun?, missed?: {since, count}, runSession?: {terminalId, status}, history: [{at, trigger, outcome, error?}]}`; times are ISO; `nextRun` is absent when disabled (or when a stored cron no longer parses); `history` is newest first, at most 20 |
 | `save_automation` | `automation?` (omit to create); `name?`, `prompt?`, `cron?` (all three needed to create); `timezone?` (create: the server machine's); `enabled?` (create: true); `llm?` (`null` = the Global agent) | the saved automation entry; an update changes only what is passed; through `automation.save`, with its checks |
 | `delete_automation` | `automation` | `{deleted: name}`; through `automation.delete`: its run tab stays, as a normal Global session |
-| `run_automation` | `automation`; `terminalId?` (the caller's session) | `{terminalId}` of its run tab; through `automation.runNow`, recorded as a `manual` run; `CONFLICT` while the tab is busy with the previous run, and when `terminalId` is that run tab itself (a run can't start its own automation again; nothing is recorded) |
+| `run_automation` | `automation`; `terminalId?` (the caller's session); `reason?` | `{terminalId}` of its run tab; through `automation.runNow`, recorded as a `manual` run (its `automation.run` history entry names the calling session and keeps the reason); `CONFLICT` while the tab is busy with the previous run, and when `terminalId` is that run tab itself (a run can't start its own automation again; nothing is recorded) |
 | `list_tasks` | `filter?` (`open`, the default; `completed`, which leaves out archived ones; `archived`; `all`) | task entries in list order: `{id, title, status?, createdAt, updatedAt, completedAt?, archivedAt?, startCount}` (times as ISO strings); `BAD_REQUEST` for another filter; `TOOL_ERROR` while Tasks is off in the project (see [Tasks](#tasks)) |
 | `get_task` | `task` (id or title, case-insensitive) | the task with `details?` and `starts: [{at, repositoryId, worktreeId, branch, terminalId?}]` instead of `startCount`; `NOT_FOUND` for an unknown task, `BAD_REQUEST` for a title several tasks share (the message lists their ids) |
 | `save_task` | `task?` (omit to create); `title?` (needed to create), `details?`, `status?`; `""` clears details or status, an argument left out keeps the task's value | the saved task as `get_task` shows it; through `task.save`, with `expectedUpdatedAt` the task's `updatedAt` as the tool read it, so `CONFLICT` if it changed meanwhile; `CAPACITY` past 500 tasks |

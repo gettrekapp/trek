@@ -2,7 +2,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { isHistoryEvent, MAX_HISTORY_REASON } from '../src/shared/model/history.ts'
-import { actorLabel, describeEvent, describeParts, groupByDay, historyDay, mergeHistory } from '../src/shared/historyText.ts'
+import { actorLabel, describeEvent, describeParts, groupByDay, historyDay, mergeHistory, subjectLabel } from '../src/shared/historyText.ts'
 
 const ev = (over = {}) => ({ id: 'e1', at: 1000, repoId: 'r', branch: 'feat', kind: 'created', actor: { kind: 'user' }, ...over })
 
@@ -81,4 +81,33 @@ test('mergeHistory: union by id (the later `at` wins), newest first', () => {
 test('an unknown kind from a newer server reads as itself; Azure DevOps PRs read as #N', () => {
   assert.deepEqual(describeParts(ev({ kind: 'future.kind' })), ['future.kind'])
   assert.equal(describeEvent(ev({ kind: 'pr', to: { text: 'https://dev.azure.com/o/p/_git/r/pullrequest/7' } })), 'PR set to #7')
+})
+
+const sub = (kind, type, over = {}) => ({ id: 'x', at: 1, kind, actor: { kind: 'user' }, subject: { type, id: 'i', name: 'Nightly' }, ...over })
+
+test('describeEvent for subject kinds', () => {
+  assert.equal(describeEvent(sub('automation.created', 'automation')), 'Automation created')
+  assert.equal(describeEvent(sub('automation.edited', 'automation')), 'Automation edited')
+  assert.equal(describeEvent(sub('automation.enabled', 'automation')), 'Automation enabled')
+  assert.equal(describeEvent(sub('automation.disabled', 'automation')), 'Automation disabled')
+  assert.equal(describeEvent(sub('automation.deleted', 'automation')), 'Automation deleted')
+  assert.equal(describeEvent(sub('automation.run', 'automation', { to: { text: 'ran' } })), 'Automation ran')
+  assert.equal(describeEvent(sub('automation.run', 'automation', { to: { text: 'failed' } })), 'Automation run failed')
+  assert.equal(describeEvent(sub('automation.run', 'automation', { to: { text: 'skipped' } })), 'Automation run skipped')
+  assert.equal(describeEvent(sub('task.created', 'task')), 'Task created')
+  assert.equal(describeEvent(sub('task.edited', 'task')), 'Task edited')
+  assert.equal(describeEvent(sub('task.completed', 'task')), 'Task completed')
+  assert.equal(describeEvent(sub('task.reopened', 'task')), 'Task reopened')
+  assert.equal(describeEvent(sub('task.archived', 'task')), 'Task archived')
+  assert.equal(describeEvent(sub('task.unarchived', 'task')), 'Task unarchived')
+  assert.equal(describeEvent(sub('task.deleted', 'task')), 'Task deleted')
+  assert.equal(describeEvent(sub('task.started', 'task', { context: { repoId: 'r', branch: 'task/fix-it' } })), 'Task started on task/fix-it')
+  assert.equal(describeEvent(sub('session.started', 'session')), 'Session started')
+  assert.equal(describeEvent(sub('session.closed', 'session')), 'Session closed')
+  assert.equal(describeEvent(sub('session.decision', 'session')), 'Asked for a decision')
+})
+
+test('subjectLabel: the branch, else the subject name', () => {
+  assert.equal(subjectLabel({ id: 'x', at: 1, repoId: 'r', branch: 'feat', kind: 'created', actor: { kind: 'user' } }), 'feat')
+  assert.equal(subjectLabel(sub('task.created', 'task')), 'Nightly')
 })

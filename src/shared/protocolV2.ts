@@ -275,6 +275,8 @@ export const CAPABILITY = {
   promote: 'promote',
   /** Worktree history: `history.list`, and the `history.added` event on the project topic */
   history: 'history',
+  /** Project history (All History): `history.list` without a branch (or with `scope: 'feed'`) is the project feed, and automation, task and session entries are recorded */
+  projectHistory: 'projectHistory',
   /** Clients say what they show (`ui.report`) and can be asked to show a session (`ui.focus`): the MCP tools get_selected_worktree and focus_session */
   ui: 'ui',
   /** `mcpTools.list`: Trek's MCP tools and the other servers' configured for Claude Code on the server's machine */
@@ -539,7 +541,22 @@ export interface MethodParamsV2 {
    * through the project's PR providers, with its head branch (plugins P3, `prResolve`).
    */
   'pr.resolve': RepoRef & { input: string }
-  'history.list': BranchRef & { before?: string; limit?: number }
+  /**
+   * A branch's history (`repoId` + `branch`), or the project feed (`projectHistory`): no branch, or
+   * `scope: 'feed'` with `repoId` + `branch` as a filter; `level`, `types`, `actor` narrow the feed.
+   */
+  'history.list':
+    | (BranchRef & { before?: string; limit?: number })
+    | (ProjectRef & {
+        scope?: 'feed'
+        repoId?: string
+        branch?: string
+        level?: 1 | 2 | 3
+        types?: readonly ('worktree' | 'automation' | 'task' | 'session')[]
+        actor?: 'user' | 'mcp' | 'trek'
+        before?: string
+        limit?: number
+      })
   'mcpTools.list': { projectId: string; refresh?: boolean; servers?: boolean }
   /** Clears the worktree's pull request notice */
   'prWatch.dismiss': WorktreeRef

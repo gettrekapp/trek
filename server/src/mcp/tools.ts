@@ -36,7 +36,8 @@ import { stackState, stackUrls, stripAnsi } from '../../../src/shared/stacks.ts'
 import type { StackStatus } from '../../../src/shared/types'
 import { MAX_INITIAL_LOG } from '../../../src/host/stackService.ts'
 import { HISTORY_PAGE_SIZE, MAX_HISTORY_REASON, type HistoryActor, type HistoryPage } from '../../../src/shared/model/history.ts'
-import { actorLabel, describeEvent } from '../../../src/shared/historyText.ts'
+import { actorLabel, describeEvent, subjectLabel } from '../../../src/shared/historyText.ts'
+import { DEFAULT_HISTORY_LEVEL, HISTORY_FEED_TYPES, subjectType } from '../../../src/shared/historyLevel.ts'
 import type { Attribution } from '../history/record.ts'
 import type { HistoryStore } from '../history/store.ts'
 import type { PrWatcher } from '../prWatch/watcher.ts'
@@ -56,7 +57,7 @@ const WORKTREE_PARAM = {
     'Worktree id, path, branch or name, as returned by list_worktrees. A branch or name in several repositories is an error: pass the path.'
 }
 const TERMINAL_PARAM = { type: 'string', description: 'Session terminalId from list_worktrees' }
-/** Entries get_worktree_history returns when no limit is given */
+/** Entries get_worktree_history and get_project_history return when no limit is given */
 const DEFAULT_HISTORY_TOOL_LIMIT = 20
 
 /** On every tool that changes a worktree: who asks and why, for the worktree's history */
@@ -503,8 +504,27 @@ export function coreTools(agentIds: readonly string[], mcpAgentIds: readonly str
         "Read a worktree branch's history, newest first: when its workflow tag, custom tags, note, ticket or pull request changed, when its PR watch started or ended, and when it was created, removed, promoted or moved — each with who did it (the user, an MCP call and its session, or Trek itself) and the reason given.",
       inputSchema: {
         type: 'object',
-        properties: { worktree: WORKTREE_PARAM, limit: { type: 'number', description: `Entries to return (default ${DEFAULT_HISTORY_TOOL_LIMIT}, max ${HISTORY_PAGE_SIZE})` } },
+        properties: {
+          worktree: WORKTREE_PARAM,
+          limit: { type: 'number', description: `Entries to return (default ${DEFAULT_HISTORY_TOOL_LIMIT}, max ${HISTORY_PAGE_SIZE})` },
+          before: { type: 'string', description: 'An entry id from an earlier answer: only older entries (to page)' }
+        },
         required: ['worktree']
+      }
+    },
+    {
+      name: 'get_project_history',
+      description:
+        "Read the whole project's history, newest first: worktree changes (as get_worktree_history), automations created, edited, enabled, disabled, deleted and run, tasks created, edited, completed, reopened, archived, deleted and started, and sessions started, closed and asking for decisions — each with who did it and the reason given. level: 1 milestones only, 2 changes (default), 3 everything (session entries and skipped runs are level 3).",
+      inputSchema: {
+        type: 'object',
+        properties: {
+          level: { type: 'number', description: '1 milestones, 2 changes (default), 3 everything' },
+          types: { type: 'array', items: { type: 'string', enum: [...HISTORY_FEED_TYPES] }, description: 'Only these kinds of subject (default all)' },
+          worktree: { ...WORKTREE_PARAM, description: "Only what happened on this worktree's branch, sessions and started tasks there included (optional)" },
+          limit: { type: 'number', description: `Entries to return (default ${DEFAULT_HISTORY_TOOL_LIMIT}, max ${HISTORY_PAGE_SIZE})` },
+          before: { type: 'string', description: 'An entry id from an earlier answer: only older entries (to page)' }
+        }
       }
     },
     {
@@ -564,7 +584,9 @@ export function coreTools(agentIds: readonly string[], mcpAgentIds: readonly str
         type: 'object',
         properties: {
           automation: AUTOMATION_PARAM,
-          terminalId: { type: 'string', description: "Value of $TREK_TERMINAL_ID. An automation's own run session is refused; any other caller runs it." }
+          ...ATTRIBUTION_PARAMS,
+          reason: { type: 'string', description: `Why you are running it, in a sentence; shown on the run in the project's history (at most ${MAX_HISTORY_REASON} characters)` },
+          terminalId: { type: 'string', description: "Value of $TREK_TERMINAL_ID, so the run's history entry names your session. An automation's own run session is refused; any other caller runs it." }
         },
         required: ['automation']
       }
@@ -614,7 +636,7 @@ export function coreTools(agentIds: readonly string[], mcpAgentIds: readonly str
 export const MCP_TOOLS: ToolDefinition[] = coreTools([], [])
 
 export const MCP_INSTRUCTIONS =
-  "Controls this Trek project on the Trek server; every tool acts on this project only. Each git worktree can run agent sessions (Claude, Codex, Gemini, Grok or a local model); use list_worktrees to see them, create_worktree to add one, start_session/send_prompt to delegate work or run a skill in a worktree (list_session_types for specialised session types such as reviews), and wait_for_sessions and read_terminal to follow progress; rename_session labels a session, mark_session_complete marks its work finished, and restart_session brings back one whose agent exited. The set_worktree_* tools record a branch's workflow tag, custom tags, note, ticket and pull request (pass reason and your $TREK_TERMINAL_ID so the worktree's history says why and who; get_worktree_history reads it), get_pull_request reads that pull request's state, checks and reviews now, and watch_pull_request has the server follow them and its merge state. get_review_comments reads the draft line comments on a worktree's changes (the user's and agents'); add_review_comment leaves one under a line of the diff for the user to read in the Changes tab, and remove_review_comment takes back one an agent wrote. get_stack/start_stack/stop_stack/read_stack_log run a worktree's dev stack on the server's machine. promote_to_primary asks the user to check a worktree's branch out in the main checkout (they confirm in a Trek window). list_automations, save_automation, delete_automation and run_automation manage the project's automations (scheduled prompts that run unattended in their own Global session, shown as the automation's console on the Automations page); a run can be followed with wait_for_sessions and read_terminal. A session can find itself with get_current_session, passing its $TREK_TERMINAL_ID; get_selected_worktree says which worktree and session the user is looking at, and focus_session shows them one. list_tasks, get_task, save_task, complete_task and archive_task read and edit the project's task list (the user's to-dos on the Tasks page): help the user define a task with save_task, and mark one done with complete_task when its work is finished. Any session that stops to ask the user to make a decision should call request_decision so Trek flags it."
+  "Controls this Trek project on the Trek server; every tool acts on this project only. Each git worktree can run agent sessions (Claude, Codex, Gemini, Grok or a local model); use list_worktrees to see them, create_worktree to add one, start_session/send_prompt to delegate work or run a skill in a worktree (list_session_types for specialised session types such as reviews), and wait_for_sessions and read_terminal to follow progress; rename_session labels a session, mark_session_complete marks its work finished, and restart_session brings back one whose agent exited. The set_worktree_* tools record a branch's workflow tag, custom tags, note, ticket and pull request (pass reason and your $TREK_TERMINAL_ID so the worktree's history says why and who; get_worktree_history reads it, and get_project_history reads the whole project's history: worktrees, automations, tasks and sessions), get_pull_request reads that pull request's state, checks and reviews now, and watch_pull_request has the server follow them and its merge state. get_review_comments reads the draft line comments on a worktree's changes (the user's and agents'); add_review_comment leaves one under a line of the diff for the user to read in the Changes tab, and remove_review_comment takes back one an agent wrote. get_stack/start_stack/stop_stack/read_stack_log run a worktree's dev stack on the server's machine. promote_to_primary asks the user to check a worktree's branch out in the main checkout (they confirm in a Trek window). list_automations, save_automation, delete_automation and run_automation manage the project's automations (scheduled prompts that run unattended in their own Global session, shown as the automation's console on the Automations page); a run can be followed with wait_for_sessions and read_terminal. A session can find itself with get_current_session, passing its $TREK_TERMINAL_ID; get_selected_worktree says which worktree and session the user is looking at, and focus_session shows them one. list_tasks, get_task, save_task, complete_task and archive_task read and edit the project's task list (the user's to-dos on the Tasks page): help the user define a task with save_task, and mark one done with complete_task when its work is finished. Any session that stops to ask the user to make a decision should call request_decision so Trek flags it."
 
 export interface ToolDeps {
   /** The worktree history: what the tools change is recorded as theirs */
@@ -1268,17 +1290,52 @@ export function createToolCaller(deps: ToolDeps): (projectId: string) => ToolCal
       get_worktree_history: async (args, project) => {
         const { repo, branch } = branchOf(project, args.worktree)
         const limit = Math.min(Math.max(Math.floor(Number(args.limit)) || DEFAULT_HISTORY_TOOL_LIMIT, 1), HISTORY_PAGE_SIZE)
-        const page = (await v2('history.list', { repoId: repo.id, branch, limit })) as HistoryPage
+        const page = (await v2('history.list', { repoId: repo.id, branch, limit, ...(args.before !== undefined ? { before: args.before } : {}) })) as HistoryPage
         return {
           branch,
           more: page.more,
           entries: page.events.map((e) => ({
+            id: e.id,
             at: new Date(e.at).toISOString(),
             change: describeEvent(e),
             // "You" would read as the calling agent; name the user plainly.
             by: e.actor.kind === 'user' ? 'the user' : actorLabel(e.actor),
             ...(e.reason ? { reason: e.reason } : {})
           }))
+        }
+      },
+
+      get_project_history: async (args, project) => {
+        // A level given as a string ("2") is read as its number; history.list refuses anything but 1, 2 or 3.
+        const level = args.level === undefined ? DEFAULT_HISTORY_LEVEL : Number(args.level)
+        const limit = Math.min(Math.max(Math.floor(Number(args.limit)) || DEFAULT_HISTORY_TOOL_LIMIT, 1), HISTORY_PAGE_SIZE)
+        const params: Record<string, unknown> = {
+          level,
+          limit,
+          ...(args.types !== undefined ? { types: args.types } : {}),
+          ...(args.before !== undefined ? { before: args.before } : {})
+        }
+        if (args.worktree !== undefined) {
+          const { repo, branch } = branchOf(project, args.worktree)
+          Object.assign(params, { scope: 'feed', repoId: repo.id, branch })
+        }
+        const page = (await v2('history.list', params)) as HistoryPage
+        return {
+          more: page.more,
+          entries: page.events.map((e) => {
+            const worktree = e.branch ?? e.context?.branch
+            return {
+              id: e.id,
+              at: new Date(e.at).toISOString(),
+              type: subjectType(e),
+              subject: subjectLabel(e),
+              change: describeEvent(e),
+              by: e.actor.kind === 'user' ? 'the user' : actorLabel(e.actor),
+              ...(e.reason ? { reason: e.reason } : {}),
+              ...(e.detail ? { detail: e.detail } : {}),
+              ...(worktree ? { worktree } : {})
+            }
+          })
         }
       },
 
@@ -1373,7 +1430,8 @@ export function createToolCaller(deps: ToolDeps): (projectId: string) => ToolCal
         if (caller && runTab?.id === caller) {
           throw codedError('CONFLICT', `${automation.name} can't run itself again: that would end this session. It runs again on its schedule, or another session can run it`)
         }
-        const { sessionId } = (await v2('automation.runNow', { automationId: automation.id })) as { sessionId: string }
+        // The run's history entry names the calling session and its reason.
+        const { sessionId } = (await v2('automation.runNow', { automationId: automation.id }, attributionOf(args, project))) as { sessionId: string }
         return { terminalId: sessionId }
       },
 

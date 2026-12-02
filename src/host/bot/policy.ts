@@ -40,6 +40,8 @@ const FREE_TOOLS = new Set([
   'set_worktree_ticket', 'set_worktree_pull_request', 'request_approval',
   'get_review_comments', 'add_review_comment', 'remove_review_comment', 'get_pull_request',
   'list_tasks', 'get_task', 'save_task', 'complete_task', 'archive_task',
+  // Read-only: the worktree's and the project's history
+  'get_worktree_history', 'get_project_history',
   // The sim plugin's (iOS Simulator S4): looking at the worktree's simulator
   'sim_device', 'sim_screenshot', 'sim_describe_ui', 'sim_logs'
 ])

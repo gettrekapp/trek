@@ -65,6 +65,18 @@ export interface CreateWorktreeRequest {
   prUrl?: string
 }
 
+/** `history.feed`'s filters: each one given narrows the project feed (PROTOCOL.md, "Project history") */
+export interface HistoryFeedQuery {
+  level?: 1 | 2 | 3
+  types?: readonly ('worktree' | 'automation' | 'task' | 'session')[]
+  repoId?: string
+  /** With `repoId`: that branch's worktree and the subject events in it */
+  branch?: string
+  actor?: 'user' | 'mcp' | 'trek'
+  before?: string
+  limit?: number
+}
+
 export interface WindowBackend {
   readonly kind: 'idle' | 'v2'
   readonly features: BackendFeatures
@@ -230,6 +242,8 @@ export interface WindowBackend {
   readonly history: {
     /** A branch's history, newest first: a page, older than the entry `before` names when given */
     list(repoId: string, branch: string, before?: string): Promise<HistoryPage>
+    /** The project's history (the `projectHistory` feature), newest first, filtered; a page older than `before` */
+    feed(query: HistoryFeedQuery): Promise<HistoryPage>
     /** Each new entry of the window's project (or a newer version of one, same id); returns the unsubscribe */
     onRecorded(listener: (event: HistoryEvent) => void): () => void
   }
@@ -352,7 +366,7 @@ export const idleBackend: WindowBackend = {
   pullRequests: { resolve: noProject },
   automations: { save: noProject, remove: noProject, runNow: noProject, resolveMissed: noProject },
   tasks: { save: noProject, setCompleted: noProject, setArchived: noProject, remove: noProject, reorder: noProject, start: noProject },
-  history: { list: noProject, onRecorded: () => () => {} },
+  history: { list: noProject, feed: noProject, onRecorded: () => () => {} },
   mcpTools: { list: noProject, trek: noProject },
   repos: { add: noProject, remove: noProject },
   errors: {

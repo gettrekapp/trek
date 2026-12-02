@@ -48,6 +48,24 @@ export function describeParts(e: HistoryEvent): HistoryPart[] {
       return to ? ['Moved to ', to] : ['Moved to another server']
     case 'moved.in':
       return from ? ['Moved in from ', from] : ['Moved in from another server']
+    case 'automation.created': return ['Automation created']
+    case 'automation.edited': return ['Automation edited']
+    case 'automation.enabled': return ['Automation enabled']
+    case 'automation.disabled': return ['Automation disabled']
+    case 'automation.deleted': return ['Automation deleted']
+    case 'automation.run':
+      return [to?.text === 'failed' ? 'Automation run failed' : to?.text === 'skipped' ? 'Automation run skipped' : 'Automation ran']
+    case 'task.created': return ['Task created']
+    case 'task.edited': return ['Task edited']
+    case 'task.completed': return ['Task completed']
+    case 'task.reopened': return ['Task reopened']
+    case 'task.archived': return ['Task archived']
+    case 'task.unarchived': return ['Task unarchived']
+    case 'task.deleted': return ['Task deleted']
+    case 'task.started': return e.context?.branch ? [`Task started on ${e.context.branch}`] : ['Task started']
+    case 'session.started': return ['Session started']
+    case 'session.closed': return ['Session closed']
+    case 'session.decision': return ['Asked for a decision']
     default:
       // A newer server's kind must not break an older client
       return [String((e as { kind: unknown }).kind)]
@@ -58,6 +76,11 @@ export function describeEvent(e: HistoryEvent): string {
   return describeParts(e)
     .map((part) => (typeof part === 'string' ? part : part.text))
     .join('')
+}
+
+/** What an entry is about: its branch, or the automation, task or session's name then */
+export function subjectLabel(e: HistoryEvent): string {
+  return e.subject ? e.subject.name : (e.branch ?? '')
 }
 
 export function actorLabel(actor: HistoryActor): string {

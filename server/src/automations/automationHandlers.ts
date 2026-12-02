@@ -1,7 +1,10 @@
 // Automations' v2 methods: saving, deleting and running one now, and the missed-runs answer a
 // window sends (PROTOCOL.md, "Automations"). Every change is on the project (`automations`), so
 // the project topic carries it to every window.
+import type { Automation } from '../../../src/shared/model/types'
 import { codedError } from '../errors.ts'
+import { deepEqual } from '../../../src/shared/sync/jsonDiff.ts'
+import { recordSubject } from '../history/record.ts'
 import { requireString } from '../validate.ts'
 import type { V2Context } from '../v2.ts'
 import { MAX_AUTOMATIONS, checkInput, clearMissed, deleteAutomation, saveAutomation } from './model.ts'
@@ -21,27 +24,51 @@ function idList(value: unknown, field: string): string[] {
   return value
 }
 
+/** What a save changed: created, or edited (name, prompt, schedule, agent) and/or enabled/disabled */
+function recordAutomationSave(ctx: V2Context, projectId: string, before: Automation | undefined, saved: Automation): void {
+  const subject = { type: 'automation' as const, id: saved.id, name: saved.name }
+  if (!before) {
+    recordSubject(ctx, projectId, subject, 'automation.created')
+    return
+  }
+  const edited =
+    before.name !== saved.name || before.prompt !== saved.prompt ||
+    !deepEqual(before.schedule, saved.schedule) || !deepEqual(before.llm ?? null, saved.llm ?? null)
+  if (edited) recordSubject(ctx, projectId, subject, 'automation.edited')
+  if (before.enabled !== saved.enabled) recordSubject(ctx, projectId, subject, saved.enabled ? 'automation.enabled' : 'automation.disabled')
+}
+
 export const automationHandlers: Record<string, Handler> = {
   'automation.save': (p, ctx) => {
     const s = scheduler(ctx)
     const now = s.now()
     const agents = ctx.sessions.agentRegistry
-    return ctx.projects.apply(p.projectId, (d) => {
+    let before: Automation | undefined
+    let saved: Automation | undefined
+    const result = ctx.projects.apply(p.projectId, (d) => {
       // Checked against the stored automation: its own agent, unchanged, passes even when the server lacks it.
       const input = checkInput(p.automation, now, agents, (id) => d.automations?.find((a) => a.id === id)?.llm)
       // An agent turned off in the project is refused only when the automation takes it now (plugins
       // A1b): one that already had it stays editable (to disable it, say). Its runs fail meanwhile.
-      const before = input.id === undefined ? undefined : d.automations?.find((a) => a.id === input.id)
-      if (input.llm && input.llm.provider !== before?.llm?.provider) agents.checkOn(d.id, input.llm.provider)
+      const stored = input.id === undefined ? undefined : d.automations?.find((a) => a.id === input.id)
+      if (input.llm && input.llm.provider !== stored?.llm?.provider) agents.checkOn(d.id, input.llm.provider)
       const { list, id } = saveAutomation(d.automations ?? [], input, now, ctx.projects.newId)
       d.automations = list
+      // Copies: the draft is not ours once apply returns
+      before = stored && structuredClone(stored)
+      saved = structuredClone(list.find((a) => a.id === id))
       return { id }
     })
+    // Only once the save went through: a refused one records nothing
+    if (saved) recordAutomationSave(ctx, p.projectId, before, saved)
+    return result
   },
 
   'automation.delete': (p, ctx) => {
     const id = requireString(p.automationId, 'automationId')
+    let name = id
     ctx.projects.apply(p.projectId, (d) => {
+      name = d.automations?.find((a) => a.id === id)?.name ?? id
       const list = deleteAutomation(d.automations ?? [], id)
       if (list.length > 0) d.automations = list
       else delete d.automations
@@ -50,12 +77,13 @@ export const automationHandlers: Record<string, Handler> = {
         if (s.context?.kind === 'automation' && s.context.automationId === id) delete s.context
       }
     })
+    recordSubject(ctx, p.projectId, { type: 'automation', id, name }, 'automation.deleted')
     return null
   },
 
   'automation.runNow': (p, ctx) => {
     const id = requireString(p.automationId, 'automationId')
-    const { run, error } = scheduler(ctx).run(requireString(p.projectId, 'projectId'), id, 'manual')
+    const { run, error } = scheduler(ctx).run(requireString(p.projectId, 'projectId'), id, 'manual', undefined, ctx.attribution)
     if (error !== undefined) throw error
     return { sessionId: run.sessionId }
   },

@@ -2135,7 +2135,7 @@ import { MAX_AUTOMATION_NAME as SERVER_MAX_AUTOMATION_NAME, MAX_AUTOMATION_PROMP
 import { AutomationScheduler } from '../server/src/automations/scheduler.ts'
 import { historyHandlers } from '../server/src/history/historyHandlers.ts'
 import { createGithubPrProvider } from '../plugins/github/server/provider.ts'
-import { HISTORY_KINDS } from '../src/shared/model/history.ts'
+import { WORKTREE_KINDS } from '../src/shared/model/history.ts'
 import { FOREGROUND_CHECK_INTERVAL_MS, bannerVisible, pendingKey, shouldCheck, shouldFetch } from '../apps/mobile/src/logic/updates.ts'
 
 /** Monday 2026-01-05 12:00 UTC: 07:00 in New York, 21:00 in Tokyo. */
@@ -2552,8 +2552,8 @@ test('history: every kind of entry is worded as the History panel words it', () 
   ]
   const row = (over) => historyDays([hEvent(over)], H_NOW)[0].rows[0]
   for (const [over, text] of cases) assert.equal(row(over).text, text, JSON.stringify(over))
-  // Every kind the model defines has a case above.
-  for (const kind of HISTORY_KINDS) assert.ok(cases.some(([over]) => over.kind === kind), kind)
+  // Every worktree kind has a case above (the branch panel shows no subject events; their wording: historyText.test.mjs).
+  for (const kind of WORKTREE_KINDS) assert.ok(cases.some(([over]) => over.kind === kind), kind)
   // A tag is a part with its colour then, for a chip; the words around it are strings.
   assert.deepEqual(row({ kind: 'status', to: tag }).parts, ['Status set to ', tag])
 })

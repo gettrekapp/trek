@@ -1,0 +1,60 @@
+// The History page's pure parts: its filters, the feed query they make, whether a live entry
+// belongs, and where a subject chip leads. Pure: imported by tests.
+import { DEFAULT_HISTORY_LEVEL, HISTORY_FEED_TYPES, historyLevel, subjectType, type HistoryFeedType, type HistoryLevel } from '../../shared/historyLevel.ts'
+import type { HistoryEvent } from '../../shared/model/history'
+import type { HistoryFeedQuery } from './backend'
+
+export type HistoryActorFilter = 'user' | 'mcp' | 'trek'
+
+export interface HistoryFilters {
+  level: HistoryLevel
+  /** At least one */
+  types: readonly HistoryFeedType[]
+  repoId: string | null
+  /** Only with `repoId` */
+  branch: string | null
+  actor: HistoryActorFilter | null
+}
+
+export const DEFAULT_FILTERS: HistoryFilters = { level: DEFAULT_HISTORY_LEVEL, types: [...HISTORY_FEED_TYPES], repoId: null, branch: null, actor: null }
+
+/** The feed request for these filters: only what narrows, plus the level */
+export function feedQuery(f: HistoryFilters, before?: string): HistoryFeedQuery {
+  return {
+    level: f.level,
+    ...(f.types.length < HISTORY_FEED_TYPES.length ? { types: f.types } : {}),
+    ...(f.repoId ? { repoId: f.repoId } : {}),
+    ...(f.repoId && f.branch ? { branch: f.branch } : {}),
+    ...(f.actor ? { actor: f.actor } : {}),
+    ...(before ? { before } : {})
+  }
+}
+
+/** Whether a live entry (`history.added`) belongs in the list these filters show */
+export function matchesFilters(e: HistoryEvent, f: HistoryFilters): boolean {
+  const repoId = e.subject ? e.context?.repoId : e.repoId
+  const branch = e.subject ? e.context?.branch : e.branch
+  return (
+    historyLevel(e) <= f.level &&
+    f.types.includes(subjectType(e)) &&
+    (f.repoId === null || repoId === f.repoId) &&
+    (f.repoId === null || f.branch === null || branch === f.branch) &&
+    (f.actor === null || e.actor.kind === f.actor)
+  )
+}
+
+export type SubjectTarget =
+  | { kind: 'worktree'; repoId: string; branch: string }
+  | { kind: 'page'; page: 'automations' | 'tasks' }
+  | { kind: 'session'; sessionId: string }
+
+/** Where an entry's subject chip leads, if anywhere */
+export function subjectTarget(e: HistoryEvent): SubjectTarget | null {
+  if (!e.subject) return e.repoId && e.branch ? { kind: 'worktree', repoId: e.repoId, branch: e.branch } : null
+  if (e.subject.type === 'automation') return { kind: 'page', page: 'automations' }
+  if (e.subject.type === 'task') return { kind: 'page', page: 'tasks' }
+  return { kind: 'session', sessionId: e.subject.id }
+}
+
+/** Changes whenever the filters do: the list reloads on it */
+export const filtersKey = (f: HistoryFilters): string => JSON.stringify([f.level, [...f.types].sort(), f.repoId, f.branch, f.actor])

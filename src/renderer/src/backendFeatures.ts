@@ -16,6 +16,7 @@ export type FeatureName =
   | 'automations'
   | 'tasks'
   | 'history'
+  | 'projectHistory'
   | 'mcpTools'
   | 'settingsEdit'
   | 'globalPanel'
@@ -38,6 +39,7 @@ export const FEATURE_NAMES: readonly FeatureName[] = [
   'automations',
   'tasks',
   'history',
+  'projectHistory',
   'mcpTools',
   'settingsEdit',
   'globalPanel',
@@ -59,6 +61,7 @@ export const NO_FEATURES: BackendFeatures = Object.fromEntries(FEATURE_NAMES.map
  * - Automations need `automations`: an older server has no `automation.*`.
  * - Tasks need `tasks`: an older server has no `task.*`.
  * - The History tab needs `history`: an older server records nothing.
+ * - The History page needs `projectHistory`: an older server keeps branch history only.
  * - The quick button editor's MCP tool list needs `mcpTools`: an older server has no `mcpTools.list`.
  * - Asking the server for a pull request's head branch (Add Worktree) needs `prResolve`: an older
  *   server has no `pr.resolve`, and the worktree falls back to `pr/<n>`.
@@ -93,6 +96,7 @@ export const V2_FEATURES: BackendFeatures = {
   automations: true,
   tasks: true,
   history: true,
+  projectHistory: true,
   mcpTools: true,
   settingsEdit: true,
   globalPanel: true,
@@ -119,6 +123,7 @@ const CAPABILITY_FOR: Partial<Record<FeatureName, string>> = {
   automations: 'automations',
   tasks: 'tasks',
   history: 'history',
+  projectHistory: 'projectHistory',
   mcpTools: 'mcpTools',
   prResolve: 'prResolve'
 }

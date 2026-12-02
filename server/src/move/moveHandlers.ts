@@ -33,7 +33,7 @@ import {
 } from '../../../src/shared/move.ts'
 import { sanitizeAgentSelection } from '../../../src/shared/agents/selection.ts'
 import type { AgentRegistry } from '../agents/registry.ts'
-import { MAX_HISTORY_PER_BRANCH, sanitizeHistoryEvent, type HistoryEvent } from '../../../src/shared/model/history.ts'
+import { MAX_HISTORY_PER_BRANCH, isWorktreeEvent, sanitizeHistoryEvent, type HistoryEvent } from '../../../src/shared/model/history.ts'
 import { pluginSettingsShapeProblem, type PluginSettingValues } from '../../../src/shared/plugins/manifest.ts'
 import { LEGACY_ENV_PLUGIN, migrateBranchEnv } from '../projects/legacyEnv.ts'
 import { codedError } from '../errors.ts'
@@ -63,7 +63,7 @@ const bad = (message: string): Error => codedError('BAD_REQUEST', message)
 function checkHistory(value: unknown): { events: HistoryEvent[]; unreadable: number; overCap: number } {
   if (value === undefined) return { events: [], unreadable: 0, overCap: 0 }
   if (!Array.isArray(value)) throw bad('history must be a list of history events')
-  const valid = value.map(sanitizeHistoryEvent).filter((e): e is HistoryEvent => e !== null)
+  const valid = value.map(sanitizeHistoryEvent).filter((e): e is HistoryEvent => e !== null && isWorktreeEvent(e))
   const events = valid.slice(-MAX_HISTORY_PER_BRANCH)
   return { events, unreadable: value.length - valid.length, overCap: valid.length - events.length }
 }
