@@ -22,7 +22,7 @@ test('an empty window has no feature (4e: no file windows)', () => {
 
 test('a server window can have settings editing, the Global panel, the server\'s features and this machine\'s', () => {
   const on = FEATURE_NAMES.filter((name) => V2_FEATURES[name])
-  assert.deepEqual(on, ['docker', 'stacks', 'skills', 'prWatch', 'review', 'moveWorktree', 'reveal', 'openInEditor', 'promote', 'ui', 'automations', 'tasks', 'history', 'mcpTools', 'settingsEdit', 'globalPanel', 'prResolve'])
+  assert.deepEqual(on, ['docker', 'stacks', 'skills', 'prWatch', 'review', 'moveWorktree', 'reveal', 'openInEditor', 'promote', 'ui', 'automations', 'tasks', 'history', 'projectHistory', 'mcpTools', 'settingsEdit', 'globalPanel', 'prResolve'])
 })
 
 test('moving a worktree to another server follows move (5d)', () => {
@@ -137,4 +137,10 @@ test('tasks follow the tasks capability', () => {
 test('history needs the history capability', () => {
   assert.equal(v2Features(['history']).history, true)
   assert.equal(v2Features([]).history, false)
+})
+
+test('the History page needs the projectHistory capability', () => {
+  assert.equal(v2Features(['history', 'projectHistory']).projectHistory, true)
+  assert.equal(v2Features(['history']).projectHistory, false)
+  assert.equal(v2Features([]).projectHistory, false)
 })

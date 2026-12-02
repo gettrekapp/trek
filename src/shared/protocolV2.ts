@@ -541,7 +541,20 @@ export interface MethodParamsV2 {
    * through the project's PR providers, with its head branch (plugins P3, `prResolve`).
    */
   'pr.resolve': RepoRef & { input: string }
-  'history.list': BranchRef & { before?: string; limit?: number }
+  /**
+   * A branch's history (`repoId` + `branch`), or the project feed (`projectHistory`): no branch, or
+   * `scope: 'feed'` with `repoId` + `branch` as a filter; `level`, `types`, `actor` narrow the feed.
+   */
+  'history.list': ProjectRef & {
+    repoId?: string
+    branch?: string
+    scope?: 'feed'
+    level?: 1 | 2 | 3
+    types?: readonly ('worktree' | 'automation' | 'task' | 'session')[]
+    actor?: 'user' | 'mcp' | 'trek'
+    before?: string
+    limit?: number
+  }
   'mcpTools.list': { projectId: string; refresh?: boolean; servers?: boolean }
   /** Clears the worktree's pull request notice */
   'prWatch.dismiss': WorktreeRef
