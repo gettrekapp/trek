@@ -53,7 +53,7 @@ function bump(camp: Camp, cap: string, limit: number, at: number): boolean {
 
 /**
  * Adds a reward (at `at`) unless its key was paid before. One credited to a session's member grows
- * by its gear's bonus first, and the member's XP is the wood credited (day hikers, automations, the
+ * by its gear's bonus first, and the member's XP is the wood credited (day hikers, the
  * garden and fishing have no member, so no bonus).
  */
 function pay(camp: Camp, r: Reward, out: Reward[], at: number): boolean {
@@ -126,16 +126,18 @@ const launchOf = (e: { worktreeId: string | null; provider?: string; sessionType
 /** One activity event's effect on the camp (its trails, and its project's last activity, too); what it paid. `where` names projects and worktrees for the journal */
 export function applyActivity(camp: Camp, e: ActivityEvent, now: number, rules: Rules = RULES, where: Where = NO_WHERE): Reward[] {
   const out: Reward[] = []
+  // An automation's run tab is not the camp's: no hiker, trail, wood, wait or activity. A member
+  // stored for one before that rule is let go.
+  if ('terminalId' in e && e.automation) {
+    release(camp, e.terminalId, now)
+    return out
+  }
   trailEvent(camp, e, now)
   stampActive(camp, e.projectId, now)
   switch (e.kind) {
     case 'session.started':
-      // An automation's run tab is always a day hiker (one stored before that rule is let go)
-      if (e.automation) release(camp, e.terminalId, now)
-      else {
-        noteKinds(camp, launchOf(e), now, e.projectId, where)
-        assign(camp, e.terminalId, e.projectId, now, launchOf(e), where)
-      }
+      noteKinds(camp, launchOf(e), now, e.projectId, where)
+      assign(camp, e.terminalId, e.projectId, now, launchOf(e), where)
       break
     case 'session.status': {
       const id = e.terminalId
@@ -149,7 +151,7 @@ export function applyActivity(camp: Camp, e: ActivityEvent, now: number, rules: 
       // A live session with no member (it started while the campsite was off there, or as a day
       // hiker when the crew was out) gets a free one, if any, on its next change only a running agent
       // makes; assign keeps a member it has and changes nothing when nobody is free
-      else if (!e.automation && LIVE_CAUSES.has(e.cause)) assign(camp, id, e.projectId, now, launchOf(e), where)
+      else if (LIVE_CAUSES.has(e.cause)) assign(camp, id, e.projectId, now, launchOf(e), where)
       if (e.to === 'working') camp.spans[id] = { start: now, paid: 0, project: e.projectId }
       // Before the wait is cleared: it says how long the hiker waited
       if (e.from === 'attention' && e.cause === 'input') answer(camp, id, now, rules, out)

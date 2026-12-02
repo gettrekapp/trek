@@ -10,7 +10,7 @@ server) wood and trail markers, which the strip's header counts (`🪵 340 · �
 borrows a named crew member while its agent runs, whom its hikers' tooltips name (`Aspen · Lv 2
 Trailblazer`, or `Day hiker` when the crew is all out). A member comes back to camp when the agent
 stops (it exits, its worktree is unloaded, a promote moves it, or the session closes), and the next
-launch borrows one again; an automation's run tab always gets a day hiker (it still earns wood).
+launch borrows one again. An automation's run tab is not at camp at all: no hiker, no wood, no trail.
 Commits earn wood as new commits on a worktree's head, however they got there (a commit, a pull, a
 fast-forward merge); a head that moves anywhere else (a rewrite, a reset back) earns nothing.
 
@@ -31,7 +31,7 @@ The crew has depth (part 3b). The **gear shed** (250 wood, then 800 wood and a m
 the cabins at the strip's left end (the first building a narrow window drops) and lets members buy
 gear: a pack, boots, a hat and a tool, three tiers each (60, 200 and 500 wood; tier 2 needs Lv 3,
 tier 3 the shed's second tier and Lv 5). Each item adds 2, 4 or 6% to the wood credited to that
-member's sessions (+24% fully geared; day hikers, automations, the garden and fishing get none), and
+member's sessions (+24% fully geared; day hikers, the garden and fishing get none), and
 shows on its hiker everywhere: the strip, the tab and the terminal bar. In the Crew tab each member is
 a button that opens its view: its portrait, its bonus, what it goes out on (any session, or a session
 type or agent the camp saw start a session in the last 30 days: a pinned member goes out only on

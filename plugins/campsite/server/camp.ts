@@ -368,6 +368,18 @@ export function createCampServer(host: CampHost, o: CampServerOptions = {}): Plu
       if (s.kind === 'session.closed') sessionFacts.delete(s.terminalId)
       else sessionFacts.set(s.terminalId, { projectId: s.projectId, worktreeId: s.worktreeId, provider: s.provider })
     }
+    // An automation's run tab is not the camp's: no hiker, no chores, no pay. Only a member stored
+    // for one before that rule goes back to camp (applyActivity lets it go).
+    if ('terminalId' in e && e.automation) {
+      if (disposed || !Object.hasOwn(camp.assignments, e.terminalId)) return
+      try {
+        applyActivity(camp, e, now(), rules, where)
+        changed()
+      } catch (err) {
+        warn(e.kind, err)
+      }
+      return
+    }
     // A tool call is the hiker's chore only: not the camp's (no pay, no last activity, no save)
     if (e.kind === 'session.tool') {
       if (disposed) return

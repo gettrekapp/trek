@@ -10,15 +10,18 @@ import { kitOf, lookFor, withKit, type Look } from '../shared/hiker.ts'
 import type { HikerTool } from '../shared/pose.ts'
 import type { CampsitePrefKey, CampsitePrefs } from '../shared/prefs.ts'
 import type { Hemisphere } from '../shared/world.ts'
+import { campers } from '../shared/campers.ts'
 import { campStore, type NotesState } from './campStore.ts'
 import { prefsStore, type PrefsSnapshot } from './prefsStore.ts'
 
+/** The sessions at camp: the host's, less the automations' run tabs */
 export function useSessions(host: ClientPluginHost): readonly PluginSession[] {
-  return useSyncExternalStore(host.onSessionsChanged, host.sessions)
+  return useSyncExternalStore(host.onSessionsChanged, () => campers(host.sessions()))
 }
 
+/** A session at camp; undefined for an automation's run tab (no hiker on its bar either) */
 export function useSession(host: ClientPluginHost, terminalId: string): PluginSession | undefined {
-  return useSyncExternalStore(host.onSessionsChanged, () => host.sessions().find((s) => s.terminalId === terminalId))
+  return useSyncExternalStore(host.onSessionsChanged, () => campers(host.sessions()).find((s) => s.terminalId === terminalId))
 }
 
 export function useSelected(host: ClientPluginHost): string | null {

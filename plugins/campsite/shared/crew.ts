@@ -1,7 +1,7 @@
 // The camp's crew (campsite parts 2 and 3b): named hikers a session borrows while its agent runs. A
 // launch gets a free member: first one pinned to the session's type, then one pinned to its agent,
-// then the longest-rested unpinned one; with none it is a day hiker (no member, no XP), and an
-// automation's run tab always is one. A member comes back to camp when the agent stops (exits, is
+// then the longest-rested unpinned one; with none it is a day hiker (no member, no XP). An
+// automation's run tab is not at camp at all (economy.ts). A member comes back to camp when the agent stops (exits, is
 // stopped by Trek, or the session closes), and its journal notes the trip. A member earns XP equal to
 // the wood credited to its session. Pure.
 import type { ActivitySessionType } from '../../../src/shared/plugins/activity.ts'
