@@ -2,9 +2,11 @@
 // project topic carries it to every window. Each refuses while the project has Tasks off.
 import { existsSync } from 'node:fs'
 import * as gitService from '../../../src/host/gitService.ts'
+import type { HistoryKind, HistorySubject } from '../../../src/shared/model/history.ts'
 import type { Task } from '../../../src/shared/model/types'
 import { slugifyTaskTitle, taskBranchName, taskPrompt } from '../../../src/shared/tasks.ts'
 import { codedError, isPassthroughCode } from '../errors.ts'
+import { recordSubject, type SubjectExtra } from '../history/record.ts'
 import { repoIn } from '../projects/model.ts'
 import { requireBoolean, requireString } from '../validate.ts'
 import type { V2Context } from '../v2.ts'
@@ -47,6 +49,22 @@ export function withTasks<T>(ctx: V2Context, projectId: unknown, change: (list: 
   })
 }
 
+/** A task as the history names it: its title as stored now (or `title`, for one about to go) */
+function taskSubject(ctx: V2Context, projectId: string, id: string, title?: string): HistorySubject {
+  return { type: 'task', id, name: title ?? ctx.projects.require(projectId).tasks?.find((t) => t.id === id)?.title ?? id }
+}
+
+/** Records a task change once it went through; never throws */
+function recordTask(ctx: V2Context, projectId: string, id: string, kind: HistoryKind, title?: string, extra?: SubjectExtra): void {
+  try {
+    recordSubject(ctx, projectId, taskSubject(ctx, projectId, id, title), kind, extra)
+  } catch (err) {
+    console.warn(`[history] could not record ${kind} on task ${id}: ${(err as Error).message}`)
+  }
+}
+
+const sameText = (a: Task, b: Task): boolean => a.title === b.title && a.details === b.details && a.status === b.status
+
 /** A task session's terminal size until a window shows it (as start_session's). */
 const START_COLS = 120
 const START_ROWS = 32
@@ -65,27 +83,49 @@ export const taskHandlers: Record<string, Handler> = {
   'task.save': (p, ctx) => {
     const input = checkTaskInput(p.task)
     const expected = expectedUpdatedAt(p.expectedUpdatedAt)
-    return withTasks(ctx, p.projectId, (list) => {
+    let kind: HistoryKind | undefined
+    const result = withTasks(ctx, p.projectId, (list) => {
       const { list: next, id, updatedAt } = saveTask(list, input, Date.now(), ctx.projects.newId, expected)
+      const before = input.id === undefined ? undefined : list.find((t) => t.id === id)
+      const after = next.find((t) => t.id === id)
+      kind = !before ? 'task.created' : after && !sameText(before, after) ? 'task.edited' : undefined
       return { list: next, result: { id, updatedAt } }
     })
+    if (kind) recordTask(ctx, p.projectId, result.id, kind)
+    return result
   },
 
   'task.setCompleted': (p, ctx) => {
     const id = requireString(p.taskId, 'taskId')
     const completed = requireBoolean(p.completed, 'completed')
-    return withTasks(ctx, p.projectId, (list) => ({ list: setTaskCompleted(list, id, completed, Date.now()), result: null }))
+    const changed = withTasks(ctx, p.projectId, (list) => {
+      const next = setTaskCompleted(list, id, completed, Date.now())
+      return { list: next, result: next !== list }
+    })
+    if (changed) recordTask(ctx, p.projectId, id, completed ? 'task.completed' : 'task.reopened')
+    return null
   },
 
   'task.setArchived': (p, ctx) => {
     const id = requireString(p.taskId, 'taskId')
     const archived = requireBoolean(p.archived, 'archived')
-    return withTasks(ctx, p.projectId, (list) => ({ list: setTaskArchived(list, id, archived, Date.now()), result: null }))
+    const changed = withTasks(ctx, p.projectId, (list) => {
+      const next = setTaskArchived(list, id, archived, Date.now())
+      return { list: next, result: next !== list }
+    })
+    if (changed) recordTask(ctx, p.projectId, id, archived ? 'task.archived' : 'task.unarchived')
+    return null
   },
 
   'task.delete': (p, ctx) => {
     const id = requireString(p.taskId, 'taskId')
-    return withTasks(ctx, p.projectId, (list) => ({ list: deleteTask(list, id), result: null }))
+    let title: string | undefined
+    withTasks(ctx, p.projectId, (list) => {
+      title = list.find((t) => t.id === id)?.title
+      return { list: deleteTask(list, id), result: null }
+    })
+    recordTask(ctx, p.projectId, id, 'task.deleted', title)
+    return null
   },
 
   'task.reorder': (p, ctx) => withTasks(ctx, p.projectId, (list) => ({ list: reorderTasks(list, p.taskIds), result: null })),
@@ -111,6 +151,8 @@ export const taskHandlers: Record<string, Handler> = {
       worktreeId: string
       linkWarnings?: string[]
     }
+    // Started once the worktree exists, whether or not its session then starts
+    recordTask(ctx, projectId, taskId, 'task.started', task.title, { context: { repoId: repo.id, branch } })
     let sessionId: string | undefined
     let failure: unknown
     try {

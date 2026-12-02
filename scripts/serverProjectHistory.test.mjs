@@ -148,3 +148,109 @@ test('automation runs: manual with the request attribution, schedule as trek, id
   migrateAutomationRuns(s.history, s.projects.all())
   assert.equal(s.events().length, 2)
 })
+
+// --- Tasks (Task 7) ---
+import { execFileSync } from 'node:child_process'
+import { saveConfig } from '../server/src/config.ts'
+import { ConfigStore } from '../server/src/configStore.ts'
+import { GitPoller } from '../server/src/git/poller.ts'
+
+function taskSetup(t) {
+  const history = storeFor(t)
+  const hub = new TopicHub()
+  const project = { id: 'p1', name: 'Demo', settings: {}, globalSessions: [], repositories: [] }
+  const projects = new ProjectState({ hub, store: { save() {}, remove() {} }, onSummariesChange() {} }, [project])
+  const call = (method, params, attribution) => unwrap(dispatchV2(method, { projectId: 'p1', ...params }, { hub, projects, history, ...(attribution ? { attribution } : {}) }))
+  return { history, call, events: () => history.feed('p1').events }
+}
+
+test('task changes: created, edited (quick edits folded), completed/reopened, archived/unarchived, deleted', (t) => {
+  const s = taskSetup(t)
+  const { id } = s.call('task.save', { task: { title: 'Fix it' } })
+  assert.deepEqual(s.events().map((e) => [e.kind, e.subject, e.actor]), [['task.created', { type: 'task', id, name: 'Fix it' }, { kind: 'user' }]])
+  s.call('task.save', { task: { id, title: 'Fix it now' } })
+  s.call('task.save', { task: { id, title: 'Fix it now', details: 'quickly' } })
+  assert.deepEqual(s.events().map((e) => e.kind), ['task.edited', 'task.created'], 'two quick saves: one entry')
+  s.call('task.setCompleted', { taskId: id, completed: true }, MCP)
+  assert.deepEqual([s.events()[0].kind, s.events()[0].actor.kind], ['task.completed', 'mcp'])
+  s.call('task.setCompleted', { taskId: id, completed: true })
+  assert.equal(s.events().length, 3, 'already completed: nothing')
+  s.call('task.setCompleted', { taskId: id, completed: false })
+  s.call('task.setArchived', { taskId: id, archived: true })
+  s.call('task.setArchived', { taskId: id, archived: false })
+  s.call('task.setArchived', { taskId: id, archived: true })
+  const { id: other } = s.call('task.save', { task: { title: 'Other' } })
+  const before = s.events().length
+  s.call('task.reorder', { taskIds: [other, id] })
+  assert.equal(s.events().length, before, 'reorder records nothing')
+  s.call('task.delete', { taskId: id })
+  assert.deepEqual(s.events().map((e) => [e.kind, e.subject.name]).slice(0, 6), [
+    ['task.deleted', 'Fix it now'], ['task.created', 'Other'], ['task.archived', 'Fix it now'],
+    ['task.unarchived', 'Fix it now'], ['task.archived', 'Fix it now'], ['task.reopened', 'Fix it now']
+  ])
+})
+
+test('a refused task change records nothing', (t) => {
+  const s = taskSetup(t)
+  const { id } = s.call('task.save', { task: { title: 'Fix it' } })
+  assert.throws(() => s.call('task.save', { task: { id: 'nope', title: 'x' } }))
+  assert.throws(() => s.call('task.save', { task: { title: '' } }))
+  assert.throws(() => s.call('task.setCompleted', { taskId: 'nope', completed: true }))
+  assert.throws(() => s.call('task.setArchived', { taskId: 'nope', archived: true }))
+  assert.throws(() => s.call('task.delete', { taskId: id }), 'not archived')
+  assert.throws(() => s.call('task.delete', { taskId: 'nope' }))
+  assert.equal(s.events().length, 1)
+})
+
+const gitEnv = {
+  ...process.env,
+  GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1',
+  GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t'
+}
+
+async function taskStartSetup(t, { startFails = false } = {}) {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'trek-project-history-start-')))
+  t.after(() => removeDir(dir))
+  const repoPath = join(dir, 'repos', 'r0')
+  execFileSync('git', ['init', '-q', '-b', 'main', repoPath], { env: gitEnv })
+  execFileSync('git', ['-C', repoPath, 'commit', '--allow-empty', '-q', '-m', 'init'], { env: gitEnv })
+  const configPath = join(dir, 'config.json')
+  saveConfig(configPath, { serverId: 'sid', name: 'box', repos: [{ id: 'r0', name: 'r0', path: repoPath }] })
+  const store = new ConfigStore(configPath)
+  const hub = new TopicHub()
+  const projects = new ProjectState({ hub, store: { save: () => {}, remove: () => {} }, onSummariesChange: () => {} })
+  const poller = new GitPoller({ projects, hub, registry: () => store.config.repos, onHealth: () => {}, onAttentionChange: () => {} })
+  t.after(() => { poller.stop(); store.close() })
+  const history = new HistoryStore(join(dir, 'history'))
+  const sessions = {
+    refreshAttention() {},
+    blockPath: () => () => {},
+    agentRegistry: AGENTS,
+    assertRoomFor: () => {},
+    start: (p) => {
+      if (startFails) throw Object.assign(new Error('a project holds at most 500 sessions; close some first'), { code: 'CAPACITY' })
+      return { sessionId: 's1', ptyId: 'pty1' }
+    }
+  }
+  const plugins = { prProviders: () => [], handler: () => undefined }
+  const call = (method, params, attribution) => dispatchV2(method, params, { store, hub, subscriber: { send() {} }, projects, poller, sessions, plugins, history, ...(attribution ? { attribution } : {}) })
+  const created = await call('project.create', { name: 'P', repositories: [{ path: repoPath }] })
+  const projectId = created.result.projectId
+  await poller.refresh(repoPath)
+  const repoId = projects.require(projectId).repositories[0].id
+  return { call, projectId, repoId, events: () => history.feed(projectId, { types: ['task'] }).events }
+}
+
+test('task.start records task.started with the new branch as context, even when its session fails', async (t) => {
+  for (const startFails of [false, true]) {
+    const s = await taskStartSetup(t, { startFails })
+    const taskId = (await s.call('task.save', { projectId: s.projectId, task: { title: 'Fix the login bug' } })).result.id
+    const res = await s.call('task.start', { projectId: s.projectId, taskId, repositoryId: s.repoId }, MCP)
+    assert.equal(res.ok, !startFails, JSON.stringify(res))
+    const [e] = s.events()
+    assert.deepEqual([e.kind, e.subject.name, e.context, e.repoId, e.branch, e.actor.kind], ['task.started', 'Fix the login bug', { repoId: s.repoId, branch: 'task/fix-the-login-bug' }, undefined, undefined, 'mcp'])
+    const refused = await s.call('task.start', { projectId: s.projectId, taskId: 'nope', repositoryId: s.repoId })
+    assert.equal(refused.ok, false)
+    assert.equal(s.events().filter((x) => x.kind === 'task.started').length, 1)
+  }
+})
