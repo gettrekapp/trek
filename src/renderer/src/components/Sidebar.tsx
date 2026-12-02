@@ -113,7 +113,7 @@ function PrNoticeFlag({ title }: { title: string }): React.JSX.Element {
 }
 
 /** The footer rows' icons: one line weight and one column, in the row's own colour. */
-function NavIcon({ name }: { name: 'add' | 'notes' | 'tasks' | 'automations' | 'settings' }): React.JSX.Element {
+function NavIcon({ name }: { name: 'add' | 'notes' | 'tasks' | 'history' | 'automations' | 'settings' }): React.JSX.Element {
   return (
     <svg className="sidebar-nav-icon" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
       {name === 'add' && <path d="M8 3v10M3 8h10" />}
@@ -122,6 +122,14 @@ function NavIcon({ name }: { name: 'add' | 'notes' | 'tasks' | 'automations' | '
         <>
           <rect x="2.5" y="2.5" width="11" height="11" rx="2" />
           <path d="M5.2 8.2l2 2 3.8-4.2" />
+        </>
+      )}
+      {name === 'history' && (
+        <>
+          {/* A clock turned back: the Automations clock's face with a rewind arrow */}
+          <path d="M2.7 8a5.3 5.3 0 1 0 1.6-3.8" />
+          <path d="M2.4 2.6v2.6H5" />
+          <path d="M8 5.2v3l1.9 1.2" />
         </>
       )}
       {name === 'automations' && (
@@ -832,6 +840,16 @@ export function Sidebar({ worktrees, onAdd }: Props): React.JSX.Element {
             <NavIcon name="tasks" />
             <span className="sidebar-nav-label">Tasks</span>
             {openTasks > 0 && <span className="sidebar-nav-count">{openTasks}</span>}
+          </button>
+        )}
+        {features.projectHistory && (
+          <button
+            className={`sidebar-nav-row ${projectPage === 'history' ? 'active' : ''}`}
+            title="History: everything that changed in this project"
+            onClick={() => toggleProjectPage('history')}
+          >
+            <NavIcon name="history" />
+            <span className="sidebar-nav-label">History</span>
           </button>
         )}
         {features.automations && (

@@ -978,6 +978,17 @@ export function createV2Backend(deps: V2BackendDeps): WindowBackend {
     },
     history: {
       list: async (repoId, branch, before) => request('history.list', { ...branchRef(repoId, branch), ...(before ? { before } : {}) }),
+      feed: async (q) =>
+        request('history.list', {
+          projectId,
+          ...(q.level ? { level: q.level } : {}),
+          ...(q.types ? { types: q.types } : {}),
+          ...(q.repoId ? { repoId: q.repoId } : {}),
+          ...(q.repoId && q.branch ? { scope: 'feed' as const, branch: q.branch } : {}),
+          ...(q.actor ? { actor: q.actor } : {}),
+          ...(q.before ? { before: q.before } : {}),
+          ...(q.limit ? { limit: q.limit } : {})
+        }),
       onRecorded: (listener) =>
         deps.onEvent('history.added', (event) => {
           if (event.projectId === projectId) listener(event.event)

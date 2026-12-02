@@ -14,7 +14,8 @@ import { MCP_TOOLS, coreTools, createToolCaller } from '../server/src/mcp/tools.
 import { ProjectState } from '../server/src/projects/state.ts'
 import { SessionManager } from '../server/src/sessions/manager.ts'
 import { AutomationScheduler } from '../server/src/automations/scheduler.ts'
-import { BY_USER, recordHistory } from '../server/src/history/record.ts'
+import { BY_TREK, BY_USER, recordHistory, recordSubject } from '../server/src/history/record.ts'
+import { describeEvent } from '../src/shared/historyText.ts'
 import { HistoryStore } from '../server/src/history/store.ts'
 import { TopicHub } from '../server/src/topicHub.ts'
 import { UiSelections } from '../server/src/ui/selections.ts'
@@ -134,7 +135,7 @@ async function toolSetup(t, opts = {}) {
   // `automations: false` in opts leaves it out, as a server without one.
   // `automationsNow` is the scheduler's clock, for tests that move it.
   const { automations: withAutomations = true, automationsNow, extraPlugins: _extraPlugins, ...callerOpts } = opts
-  const automations = withAutomations ? new AutomationScheduler({ projects, sessions, now: automationsNow }) : undefined
+  const automations = withAutomations ? new AutomationScheduler({ projects, sessions, history, now: automationsNow }) : undefined
   // What the clients show (ui.report); `selections: undefined` in opts leaves it out, as a server without it.
   const selections = new UiSelections(hub)
   const callerFor = createToolCaller({ store, hub, projects, poller, sessions, plugins, history, automations, selections, pollMs: 5, graceMs: 10, readyTimeouts: { firstOutputMs: 200, settleMs: 200 }, ...callerOpts })
@@ -151,7 +152,7 @@ async function toolSetup(t, opts = {}) {
 // speak_summary is the voice plugin's since plugin system phase 1 (scripts/voicePlugin.test.mjs).
 test('the tool list matches decision 5', () => {
   assert.deepEqual(MCP_TOOLS.map((t) => t.name).sort(), [
-    'add_review_comment', 'archive_task', 'close_session', 'complete_task', 'create_worktree', 'delete_automation', 'delete_session_type', 'enqueue_prompt', 'focus_session', 'get_current_session', 'get_pull_request', 'get_review_comments', 'get_selected_worktree', 'get_stack', 'get_task', 'get_worktree_history',
+    'add_review_comment', 'archive_task', 'close_session', 'complete_task', 'create_worktree', 'delete_automation', 'delete_session_type', 'enqueue_prompt', 'focus_session', 'get_current_session', 'get_project_history', 'get_pull_request', 'get_review_comments', 'get_selected_worktree', 'get_stack', 'get_task', 'get_worktree_history',
     'list_automations', 'list_session_types', 'list_tasks', 'list_worktrees', 'load_worktree', 'mark_session_complete', 'promote_to_primary', 'read_stack_log', 'read_terminal', 'remove_queued_prompt', 'remove_review_comment', 'remove_worktree',
     'rename_session', 'request_decision', 'restart_session', 'run_automation', 'save_automation', 'save_session_type', 'save_task', 'send_keys', 'send_prompt', 'set_worktree_custom_tag', 'set_worktree_note',
     'set_worktree_pull_request', 'set_worktree_tag', 'set_worktree_ticket', 'start_session', 'start_stack', 'stop_stack', 'unload_worktree',
@@ -813,8 +814,10 @@ test('history: MCP changes record MCP, the session named by terminalId and the r
   const read = await s.call('get_worktree_history', { worktree: 'main', limit: 1 })
   assert.equal(read.branch, 'main')
   assert.equal(read.more, true)
-  assert.deepEqual(read.entries.map(({ at, ...rest }) => rest), [{ change: 'Note added', by: 'MCP' }])
+  assert.deepEqual(read.entries.map(({ at, id, ...rest }) => rest), [{ change: 'Note added', by: 'MCP' }])
   assert.match(read.entries[0].at, /^\d{4}-\d\d-\d\dT/)
+  const older = await s.call('get_worktree_history', { worktree: 'main', before: read.entries[0].id })
+  assert.deepEqual([older.entries.map((e) => e.change), older.more], [[describeEvent(events[1])], false])
 })
 
 test('every changing tool takes reason and terminalId', () => {
@@ -830,6 +833,41 @@ test('history: get_worktree_history names the user plainly, not "You"', async (t
   recordHistory({ history: s.history }, s.projectId, repoId, 'main', [{ kind: 'note', to: { text: 'hi' } }], BY_USER)
   const read = await s.call('get_worktree_history', { worktree: 'main' })
   assert.deepEqual(read.entries.map((e) => e.by), ['the user'])
+})
+
+test('history: get_project_history reads the project feed by level, types and worktree', async (t) => {
+  const s = await toolSetup(t)
+  const repoId = s.projects.require(s.projectId).repositories[0].id
+  const ctx = { history: s.history }
+  recordHistory(ctx, s.projectId, repoId, 'main', [{ kind: 'created', to: { text: '/x' } }], BY_USER, 1000)
+  recordSubject(ctx, s.projectId, { type: 'task', id: 't1', name: 'Fix it' }, 'task.completed', {}, { actor: { kind: 'mcp', sessionTitle: 'Claude' }, reason: 'done' }, 2000)
+  recordSubject(ctx, s.projectId, { type: 'session', id: 's1', name: 'Claude' }, 'session.started', { context: { repoId, branch: 'main' } }, BY_USER, 3000)
+  recordSubject(ctx, s.projectId, { type: 'automation', id: 'a1', name: 'Nightly' }, 'automation.run', { to: { text: 'failed' }, detail: 'schedule · CAPACITY' }, BY_TREK, 4000)
+  recordSubject(ctx, s.projectId, { type: 'session', id: 's2', name: 'Elsewhere' }, 'session.started', { context: { repoId, branch: 'other' } }, BY_USER, 5000)
+  const read = async (args) => (await s.call('get_project_history', args))
+  const subjects = async (args) => (await read(args)).entries.map((e) => e.subject)
+  const def = await read({})
+  assert.equal(def.more, false)
+  assert.deepEqual(def.entries.map(({ at, id, ...rest }) => rest), [
+    { type: 'automation', subject: 'Nightly', change: describeEvent(s.history.feed(s.projectId, { types: ['automation'] }).events[0]), by: 'Trek', detail: 'schedule · CAPACITY' },
+    { type: 'task', subject: 'Fix it', change: describeEvent(s.history.feed(s.projectId, { types: ['task'] }).events[0]), by: 'MCP · Claude', reason: 'done' },
+    { type: 'worktree', subject: 'main', change: describeEvent(s.history.feed(s.projectId, { types: ['worktree'] }).events[0]), by: 'the user', worktree: 'main' }
+  ])
+  assert.equal(def.entries[0].at, new Date(4000).toISOString())
+  assert.deepEqual(await subjects({ level: 3 }), ['Elsewhere', 'Nightly', 'Claude', 'Fix it', 'main'])
+  assert.deepEqual(await subjects({ level: 1, types: ['task'] }), ['Fix it'])
+  assert.deepEqual(await subjects({ level: 3, worktree: 'main' }), ['Claude', 'main'])
+  assert.equal((await read({ level: 3, worktree: 'main' })).entries[0].worktree, 'main', "a session names its context's branch")
+  const one = await read({ level: 3, limit: 1 })
+  assert.deepEqual([one.entries.length, one.more], [1, true])
+  assert.equal(typeof one.entries[0].id, 'string')
+  const next = await read({ level: 3, limit: 1, before: one.entries[0].id })
+  assert.deepEqual([next.entries.map((e) => e.subject), next.more], [['Nightly'], true])
+  assert.deepEqual((await read({ level: '1' })).entries.map((e) => e.subject), ['Nightly', 'Fix it', 'main'], 'a level given as a string')
+  await assert.rejects(read({ level: '4' }), (e) => e.code === 'BAD_REQUEST')
+  await assert.rejects(read({ before: 5 }), (e) => e.code === 'BAD_REQUEST')
+  await assert.rejects(read({ level: 4 }), (e) => e.code === 'BAD_REQUEST')
+  await assert.rejects(read({ types: ['bogus'] }), (e) => e.code === 'BAD_REQUEST')
 })
 
 test('history: create_worktree and remove_worktree record created and removed as MCP; a bad reason changes nothing', async (t) => {
@@ -932,6 +970,25 @@ test('run_automation runs it in its run tab and records the run; a busy tab is C
   ;[listed] = await s.call('list_automations', {})
   assert.deepEqual(listed.history.map((r) => [r.trigger, r.outcome]), [['manual', 'skipped'], ['manual', 'ran']])
   assert.ok(listed.history[0].error, 'the skip says why')
+})
+
+test('history: run_automation names the calling session; save_task and save_automation record as MCP', async (t) => {
+  const s = await toolSetup(t)
+  const terminalId = 'term-1'
+  s.projects.apply(s.projectId, (d) => {
+    d.repositories[0].worktrees[0].sessions.push({ id: terminalId, title: 'Fix login', llm: { provider: 'claude' }, queue: [], status: 'idle' })
+  })
+  await s.call('save_automation', MORNING)
+  await s.call('run_automation', { automation: 'Morning', terminalId, reason: '  checking the fix  ' })
+  const [run, created] = s.history.feed(s.projectId, { types: ['automation'] }).events
+  assert.deepEqual([run.kind, run.actor, run.reason], ['automation.run', { kind: 'mcp', terminalId, sessionTitle: 'Fix login' }, 'checking the fix'])
+  const props = MCP_TOOLS.find((tool) => tool.name === 'run_automation').inputSchema.properties
+  assert.ok(props.reason && props.terminalId)
+  await assert.rejects(s.call('run_automation', { automation: 'Morning', reason: 5 }), /reason must be a string/)
+  assert.deepEqual([created.kind, created.actor], ['automation.created', { kind: 'mcp' }])
+  await s.call('save_task', { title: 'Fix login' })
+  const [task] = s.history.feed(s.projectId, { types: ['task'] }).events
+  assert.deepEqual([task.kind, task.subject.name, task.actor], ['task.created', 'Fix login', { kind: 'mcp' }])
 })
 
 test('the automation tools say so on a server without automations', async (t) => {

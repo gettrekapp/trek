@@ -1129,7 +1129,8 @@ button:disabled {
    over a page still closes on a click on the page. */
 .workspace-main > .settings-panel,
 .workspace-main > .automations-panel,
-.workspace-main > .tasks-panel {
+.workspace-main > .tasks-panel,
+.workspace-main > .history-page {
   z-index: 10;
 }
 
@@ -3628,6 +3629,40 @@ body.resizing-col {
 .history-more {
   align-self: center;
 }
+
+/* ─── History page (the project's history) ───────────────────────────── */
+/* The page around the panel's rows: header and filters as on the Tasks and Automations pages. */
+.history-page { position: absolute; inset: 0; flex-direction: column; gap: 10px; padding: 16px; background: var(--bg-darker); overflow: hidden; }
+.history-page button:focus-visible, .history-page select:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.history-page-header { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; }
+.history-page-header h2 { margin: 0; }
+.history-page .history-list { padding: 0; }
+/* The level switch: one outlined control, the chosen part filled with the accent tint. */
+.history-level { display: inline-flex; margin-left: auto; border: 1px solid var(--surface); border-radius: 6px; overflow: hidden; }
+.history-level button { padding: 4px 12px; border: 0; border-left: 1px solid var(--surface); background: transparent; color: var(--text); font: inherit; font-size: 12px; cursor: pointer; }
+.history-level button:first-child { border-left: 0; }
+.history-level button:hover:not(.active) { background: var(--bg-lighter); }
+.history-level button.active { background: color-mix(in srgb, var(--accent) 18%, transparent); color: var(--text); }
+.history-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.history-types { display: inline-flex; flex-wrap: wrap; gap: 6px; }
+.history-type { padding: 3px 10px; border-radius: 12px; border: 1px solid var(--surface); background: transparent; color: var(--text-muted); font: inherit; font-size: 12px; cursor: pointer; }
+.history-type:hover { border-color: var(--accent); }
+.history-type.active { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 18%, transparent); color: var(--text); }
+.history-filters select { height: 26px; max-width: 220px; padding: 0 6px; border-radius: 6px; border: 1px solid var(--surface); background: var(--bg-lighter); color: var(--text); font-family: inherit; font-size: 12px; color-scheme: dark; }
+.history-filters select:focus { outline: none; border-color: var(--accent); }
+/* A row's subject: what the entry is about; a button to it while it is there. */
+.history-subject { display: inline-flex; align-items: center; gap: 5px; max-width: 260px; margin-right: 8px; padding: 1px 8px; border-radius: 8px; border: 1px solid var(--surface); background: var(--bg-lighter); color: var(--text); font: inherit; font-size: 12px; cursor: pointer; }
+.history-subject:hover:not(:disabled) { border-color: var(--accent); }
+.history-subject:disabled { cursor: default; color: var(--text-muted); }
+.history-subject::before { content: ''; flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--text-muted); }
+.history-subject-worktree::before { background: var(--accent); }
+.history-subject-automation::before { background: var(--attention); }
+.history-subject-task::before { background: var(--done); }
+.history-subject-session::before { background: var(--decision); }
+.history-subject-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.history-context { margin-left: 6px; font-size: 12px; }
+.history-detail { margin-top: 2px; opacity: 0.65; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; }
+.history-empty .link-button { font-size: inherit; }
 
 /* ─── Settings panel ───────────────────────────────────────────────────── */
 
