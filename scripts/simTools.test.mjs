@@ -86,12 +86,13 @@ async function harness(t, { env = {}, projectDevice = 'U1', machine = { platform
   await poller.refresh(a)
   const repo = projects.require(projectId).repositories[0]
   // git may spell a path differently from ours (forward slashes, an 8.3 name on Windows): compare real paths.
-  const worktreeId = repo.worktrees.find((w) => samePath(realpathSync.native(w.path), realpathSync.native(wtPath))).id
+  const atPath = (path) => (w) => samePath(realpathSync.native(w.path), realpathSync.native(path))
+  const worktreeId = repo.worktrees.find(atPath(wtPath)).id
   if (projectDevice) await call('repo.setPluginSettings', { projectId, repoId: repo.id, pluginId: 'sim', values: { projectDevice } })
   projects.apply(projectId, (d) => {
     d.repositories[0].worktrees.find((w) => w.id === worktreeId).sessions.push(session('T1'))
     // T-<branch> in each extra worktree
-    for (const b of branches) d.repositories[0].worktrees.find((w) => w.path === `${a}-${b}`).sessions.push(session(`T-${b}`))
+    for (const b of branches) d.repositories[0].worktrees.find(atPath(`${a}-${b}`)).sessions.push(session(`T-${b}`))
     d.globalSessions.push(session('G1'))
   })
   const events = []
