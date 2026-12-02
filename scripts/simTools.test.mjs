@@ -25,6 +25,7 @@ import { setupSim } from '../plugins/sim/server/index.ts'
 import { createAgentInput } from '../plugins/sim/server/agentInput.ts'
 import { createInputQueue } from '../plugins/sim/server/inputQueue.ts'
 import { SIM_TOOL_NAMES, simTools } from '../plugins/sim/server/tools.ts'
+import { samePath } from '../src/host/pathContainment.ts'
 import { removeDir, removeDirWhenFree } from './testPlatform.mjs'
 
 process.env.GIT_CONFIG_GLOBAL = '/dev/null'
@@ -84,7 +85,8 @@ async function harness(t, { env = {}, projectDevice = 'U1', machine = { platform
   const { projectId } = await call('project.create', { name: 'P', repositories: [{ path: a }] })
   await poller.refresh(a)
   const repo = projects.require(projectId).repositories[0]
-  const worktreeId = repo.worktrees.find((w) => w.path === wtPath).id
+  // git may spell a path differently from ours (forward slashes, an 8.3 name on Windows): compare real paths.
+  const worktreeId = repo.worktrees.find((w) => samePath(realpathSync.native(w.path), realpathSync.native(wtPath))).id
   if (projectDevice) await call('repo.setPluginSettings', { projectId, repoId: repo.id, pluginId: 'sim', values: { projectDevice } })
   projects.apply(projectId, (d) => {
     d.repositories[0].worktrees.find((w) => w.id === worktreeId).sessions.push(session('T1'))
@@ -311,7 +313,7 @@ test('sim_install_app: a .app inside the worktree; outside it, through a symlink
   const outside = join(outsideDir, 'Out.app')
   mkdirSync(outside)
   assert.match(await s.refused('sim_install_app', { path: outside }), /inside this worktree/)
-  symlinkSync(outside, join(s.wtPath, 'Link.app'))
+  symlinkSync(outside, join(s.wtPath, 'Link.app'), process.platform === 'win32' ? 'junction' : 'dir')
   assert.match(await s.refused('sim_install_app', { path: join(s.wtPath, 'Link.app') }), /inside this worktree/)
   mkdirSync(join(s.wtPath, 'build', 'NotAnApp'))
   assert.match(await s.refused('sim_install_app', { path: join(s.wtPath, 'build', 'NotAnApp') }), /\.app/)

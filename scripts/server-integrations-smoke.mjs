@@ -261,9 +261,11 @@ try {
   sdk.connect()
   await until(() => sdk.status, 'connected', 5000)
   check('the server says linear, voice and skills, and is not a local one', ['linear', 'voice', 'skills', 'local'].map((c) => sdk.welcome?.capabilities.includes(c)), [true, true, true, false])
-  // The plugins it set up in registration order, then those not for its platform (env on Windows).
-  const agentPlugins = ['claude', 'codex', 'gemini', 'grok']
-  const pluginIds = process.platform === 'win32' ? [...agentPlugins, 'voice', 'linear', 'azure-devops', 'github', 'campsite', 'env'] : [...agentPlugins, 'voice', 'linear', 'azure-devops', 'github', 'env', 'campsite']
+  // The plugins it set up in registration order, then those not for its platform in registration order (sim off
+  // macOS, env on Windows).
+  const hasSim = process.platform === 'darwin', hasEnv = process.platform !== 'win32'
+  const pluginIds = ['claude', 'codex', 'gemini', 'grok', 'voice', 'linear', 'azure-devops', 'github',
+    ...(hasSim ? ['sim'] : []), ...(hasEnv ? ['env'] : []), 'campsite', ...(hasSim ? [] : ['sim']), ...(hasEnv ? [] : ['env'])]
   check(`and lists its plugins: ${pluginIds.join(', ')}`, sdk.welcome?.plugins?.map((p) => p.id), pluginIds)
   const { projectId } = await sdk.request('project.create', { name: 'integrations', repositories: [{ path: repo }] })
   const topic = `project:${projectId}`

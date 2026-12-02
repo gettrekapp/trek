@@ -19,6 +19,7 @@ import { MCP_TOOLS } from '../server/src/mcp/tools.ts'
 import { BUILTIN_SERVER_PLUGINS } from '../plugins/builtin.server.ts'
 import { SIM_MANIFEST } from '../plugins/sim/manifest.ts'
 import { machineProblem, NEEDS_APPLE_SILICON, setupSim } from '../plugins/sim/server/index.ts'
+import { samePath } from '../src/host/pathContainment.ts'
 import { removeDir, removeDirWhenFree } from './testPlatform.mjs'
 
 process.env.GIT_CONFIG_GLOBAL = '/dev/null'
@@ -119,7 +120,8 @@ async function simHarness(t, { env = {}, projectDevice = 'U1', machine = { platf
   const projectId = created.result.projectId
   await poller.refresh(a)
   const repo = projects.require(projectId).repositories[0]
-  const wtId = (path) => projects.require(projectId).repositories[0].worktrees.find((w) => w.path === path).id
+  // git may spell a path differently from ours (forward slashes, an 8.3 name on Windows): compare real paths.
+  const wtId = (path) => projects.require(projectId).repositories[0].worktrees.find((w) => samePath(realpathSync.native(w.path), realpathSync.native(path))).id
   const worktreeId = wtId(`${a}-feature-x`)
   if (projectDevice) {
     const set = await call('repo.setPluginSettings', { projectId, repoId: repo.id, pluginId: 'sim', values: { projectDevice } })

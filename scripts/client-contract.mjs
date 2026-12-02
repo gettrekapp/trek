@@ -132,11 +132,15 @@ const BUILTIN_PLUGINS = [
   { id: 'linear', version: '1.0.0', defaultEnabled: true },
   { id: 'azure-devops', version: '1.0.0', defaultEnabled: true },
   { id: 'github', version: '1.0.0', defaultEnabled: true },
+  // The iOS Simulator (registered before env): set up on macOS only; elsewhere it is listed unavailable, after the
+  // ones set up, in registration order.
+  ...(process.platform === 'darwin' ? [{ id: 'sim', version: '1.0.0', defaultEnabled: true }] : []),
   // Colima environments (plugins E2): registered everywhere, set up only on macOS and Linux.
   ...(process.platform === 'win32' ? [] : [{ id: 'env', version: '1.0.0', defaultEnabled: true }]),
   // The campsite (pixel hikers on tabs, terminals and a strip): client-only, on by default.
   { id: 'campsite', version: '1.0.0', defaultEnabled: true },
-  // On Windows env is not set up, so it comes last.
+  ...(process.platform === 'darwin' ? [] : [{ id: 'sim', version: '1.0.0', defaultEnabled: true, available: false }]),
+  // On Windows env is not set up either, so it comes last.
   ...(process.platform === 'win32' ? [{ id: 'env', version: '1.0.0', defaultEnabled: true, available: false }] : [])
 ]
 const PLUGIN_IDS = BUILTIN_PLUGINS.map((p) => p.id).join(', ')
