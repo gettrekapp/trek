@@ -14,7 +14,8 @@ import { CAPABILITY } from '../../src/shared/protocolV2.ts'
  * `push.status`, a phone's relay grant for background push. `automations`: `automation.*` and `Project.automations`.
  * `tasks`: `task.*`, `Project.tasks` and the `tasksEnabled` setting.
  * `history`: `history.list` and the
- * `history.added` event, the worktree history. `ui`: `ui.report` and the `ui.focus` event, what
+ * `history.added` event, the worktree history. `projectHistory` (All History): `history.list`'s
+ * project feed (no branch, or `scope: 'feed'`), and automation, task and session entries. `ui`: `ui.report` and the `ui.focus` event, what
  * each client shows, for the MCP tools get_selected_worktree and focus_session. `mcpTools`:
  * `mcpTools.list`, the tools a session can call (Trek's and the other configured MCP servers').
  * `worktreeTeardown` (plugins E1): the server tears a worktree's dev stack, VM and plugins' parts
@@ -36,6 +37,7 @@ export const STATIC_CAPABILITIES: readonly string[] = [
   CAPABILITY.automations,
   CAPABILITY.tasks,
   CAPABILITY.history,
+  CAPABILITY.projectHistory,
   CAPABILITY.ui,
   CAPABILITY.mcpTools,
   CAPABILITY.worktreeTeardown,

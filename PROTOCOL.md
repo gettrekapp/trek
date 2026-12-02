@@ -146,6 +146,7 @@ new optional field needs no capability: its absence says enough.
 | `automations` | Per-project scheduled prompts (see [Automations](#automations)): `automation.save`, `automation.delete`, `automation.runNow`, `automation.resolveMissed`, and `Project.automations` |
 | `tasks` | Per-project tasks (see [Tasks](#tasks)): `task.save`, `task.setCompleted`, `task.setArchived`, `task.delete`, `task.reorder`, `task.start`, `Project.tasks` and the `tasksEnabled` setting. Without it a client shows no Tasks page |
 | `history` | `history.list` and the `history.added` event (the worktree history, see [Worktree history](#worktree-history)) |
+| `projectHistory` | `history.list`'s project feed (no branch, or `scope: 'feed'`), and automation, task and session entries in the history (see [Project history](#project-history)); a client without it hides the project's History page |
 | `ui` | Clients say what they show (see [What a client shows](#what-a-client-shows)): `ui.report`, the event `ui.focus`, and the MCP tools `get_selected_worktree` and `focus_session` |
 | `mcpTools` | `mcpTools.list`: the MCP tools a session can call, Trek's and the other servers' configured for Claude Code on the server's machine (see [MCP tools a session can call](#mcp-tools-a-session-can-call)) |
 | `pairing` | Phone pairing (see [Phone pairing](#phone-pairing)): `pairing.create`, and a `pairingCode` redeemed at `hello`. Every server; a phone reaches the local one only through its phone listener (`phoneAccess`) |
@@ -1845,6 +1846,54 @@ A promote that answers promote_to_primary is the asking MCP call's.
   covered by `moved.in` only (no `status` or `label.*` entries).
 - Not recorded: changes made outside Trek (git on the command line, or the poller noticing them),
   and the branch data of a project import.
+
+### Project history
+
+With the `projectHistory` capability the same store (and file) also keeps what happens to the
+project's automations, tasks and sessions, and `history.list` serves the whole project as one feed.
+
+A subject event carries `subject: {type, id, name}` (`type` `automation`, `task` or `session`;
+`name` as it was then, at most 200 characters) and never top-level `repoId`/`branch`. Its optional
+`context: {repoId, branch}` names the worktree it happened in (a session's worktree, the branch a
+task was started on), apart from `repoId`/`branch` so a panel that filters by those never shows it.
+Optional `detail`: a one-line extra (an automation run's trigger and error), at most 2000 characters.
+Each subject keeps its newest 500 entries, like a branch, so a frequently run automation's oldest
+runs and lifecycle entries (`automation.created`, `automation.edited`, ...) roll off.
+
+| kind | recorded by | to / detail |
+|---|---|---|
+| `automation.created`, `automation.edited`, `automation.enabled`, `automation.disabled`, `automation.deleted` | `automation.save` (created; or edited when anything but `enabled` changed, plus enabled / disabled when `enabled` flipped; an unchanged save records nothing), `automation.delete` | |
+| `automation.run` | the scheduler's runs: `schedule` and `missed` as `trek`, `automation.runNow` with the request's actor; past runs in `Automation.history` are imported at server start (ids `run:<automationId>:<at>`) | to.text `ran` / `failed` / `skipped`; detail: the trigger and the error |
+| `task.created`, `task.edited`, `task.completed`, `task.reopened`, `task.archived`, `task.unarchived`, `task.deleted` | `task.save`, `task.setCompleted`, `task.setArchived`, `task.delete` (a call that changes nothing records nothing; not `task.reorder`) | |
+| `task.started` | `task.start` (context: the new branch), even when its session fails to start | |
+| `session.started`, `session.closed` | `session.start` and `task.start`'s session, `session.close` (context: the worktree; none for a Global session; an automation's run tab is not recorded) | |
+| `session.decision` | a session asking the user to decide (`request_decision`), as that session (`mcp` actor) | |
+
+`automation.edited` and `task.edited` fold like note edits (the same actor within 5 minutes of the
+subject's newest edit updates that entry).
+
+- `history.list {projectId, level?, types?, repoId?, branch?, scope?, actor?, before?, limit?}` →
+  `{events, more}`, newest first. With `repoId` and `branch` and no `scope` it is the branch's own
+  history (above; the other parameters are ignored). Otherwise it is the project feed: `level` 1–3
+  (default 3), `types` a list of `worktree`, `automation`, `task`, `session`, `repoId` the
+  repository's events (a subject event by its `context`), `branch` (needs `repoId`; without
+  `scope: 'feed'` only with it) that branch's, subject events with that context included, `actor`
+  `user`, `mcp` or `trek`, and `before` / `limit` as above, both counted in the filtered list.
+  `scope` other than `'feed'`, a `branch` without `repoId` or a bad filter is `BAD_REQUEST`.
+- Levels are the client's meaning, computed from each entry (`src/shared/historyLevel.ts`), never
+  stored; a view at level N shows entries of level N or lower (default view 2):
+
+  | level | kinds |
+  |---|---|
+  | 1 Milestones | `created`, `removed`, `promoted`, `demoted`, `moved.out`, `moved.in`; `pr` set; `prWatch.off` with an ending (merged / closed); `task.completed`, `task.started`; `automation.created`, `automation.deleted`; `automation.run` that failed |
+  | 2 Changes | `status`, `label.*`, `note`, `ticket`, `pr` unlinked; `task.created`, `task.edited`, `task.reopened`, `task.archived`, `task.unarchived`, `task.deleted`; `automation.edited`, `automation.enabled`, `automation.disabled`; `automation.run` that ran |
+  | 3 Everything | `prWatch.on`, `prWatch.off` without an ending, `automation.run` skipped, `session.*`, and any kind a client does not know |
+
+- `history.added` carries subject events too. An older client that filters it by `repoId` and
+  `branch` ignores them.
+- Moves carry worktree events only; removing a repository drops its worktree events, while subject
+  events keep their `context`.
+- Downgrade: an older server skips subject lines as unknown and drops them at its next compaction.
 
 ## Sessions
 

@@ -318,3 +318,74 @@ test('session.start and session.close through dispatch record with the request a
     ['session.started', 'Claude', { repoId: 'r1', branch: 'feat' }, 'mcp']
   ])
 })
+
+// --- history.list's project feed (Task 9) ---
+import { welcomeCapabilities } from '../server/src/capabilities.ts'
+
+/** A project on a real repo with a history store; `call` throws a refusal. */
+async function feedSetup(t) {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'trek-project-history-feed-')))
+  t.after(() => removeDir(dir))
+  const a = join(dir, 'repos', 'a')
+  execFileSync('git', ['init', '-q', '-b', 'main', a], { env: gitEnv })
+  execFileSync('git', ['-C', a, 'commit', '--allow-empty', '-q', '-m', 'init'], { env: gitEnv })
+  const configPath = join(dir, 'config.json')
+  saveConfig(configPath, { serverId: 'sid', name: 'box', repos: [{ id: 'a', name: 'a', path: a }] })
+  const store = new ConfigStore(configPath)
+  const hub = new TopicHub()
+  const projects = new ProjectState({ hub, store: { save: () => {}, remove: () => {} }, onSummariesChange: () => {} })
+  const poller = new GitPoller({ projects, hub, registry: () => store.config.repos, onHealth: () => {} })
+  t.after(() => { poller.stop(); store.close() })
+  const history = new HistoryStore(join(dir, 'history'))
+  const sessions = { forgetProject() {}, forgetRepo() {}, forgetGlobal() {}, refreshAttention() {}, blockPath: () => () => {} }
+  const ctx = { store, hub, subscriber: { send() {} }, projects, poller, sessions, terminal: { send() {}, bufferedAmount: () => 0 }, history, plugins: { prProviders: () => [] } }
+  const call = async (method, params, extra = {}) => {
+    const outcome = await dispatchV2(method, params, { ...ctx, ...extra })
+    if (!outcome.ok) throw Object.assign(new Error(outcome.error.message), { code: outcome.error.code })
+    return outcome.result
+  }
+  const { projectId } = await call('project.create', { name: 'P', repositories: [{ path: a }] })
+  await poller.refresh(a)
+  const repoId = projects.require(projectId).repositories[0].id
+  await call('worktree.create', { projectId, repoId, branch: 'feat', createBranch: true })
+  recordSubject(ctx, projectId, { type: 'task', id: 't1', name: 'Fix it' }, 'task.completed')
+  recordSubject(ctx, projectId, { type: 'session', id: 's1', name: 'Claude' }, 'session.started', { context: { repoId, branch: 'feat' } })
+  return { call, ctx, projectId, repoId, history }
+}
+const bad = (e) => e.code === 'BAD_REQUEST'
+
+test('history.list without a branch is the project feed, filtered by level, types, repoId and actor', async (t) => {
+  const s = await feedSetup(t)
+  const kinds = async (p) => (await s.call('history.list', { projectId: s.projectId, ...p })).events.map((e) => e.kind)
+  assert.deepEqual(await kinds({}), ['session.started', 'task.completed', 'created'])
+  assert.deepEqual(await kinds({ level: 1 }), ['task.completed', 'created'])
+  assert.deepEqual(await kinds({ types: ['task'] }), ['task.completed'])
+  assert.deepEqual(await kinds({ repoId: s.repoId }), ['session.started', 'created'])
+  assert.deepEqual(await kinds({ actor: 'trek' }), [])
+  const page = await s.call('history.list', { projectId: s.projectId, limit: 1 })
+  assert.equal(page.more, true)
+  assert.deepEqual(await kinds({ before: page.events[0].id }), ['task.completed', 'created'])
+  await assert.rejects(kinds({ branch: 'feat' }), bad)
+  await assert.rejects(kinds({ level: 4 }), bad)
+  await assert.rejects(kinds({ types: ['bogus'] }), bad)
+  await assert.rejects(kinds({ types: 'task' }), bad)
+  await assert.rejects(kinds({ actor: 'x' }), bad)
+  await assert.rejects(kinds({ limit: 0 }), bad)
+  await assert.rejects(kinds({ repoId: 'nope' }), (e) => e.code === 'NOT_FOUND')
+  assert.deepEqual(await s.call('history.list', { projectId: s.projectId }, { history: undefined }), { events: [], more: false })
+})
+
+test('history.list with repoId and branch is the branch\'s own history; scope feed makes it the branch-scoped project feed', async (t) => {
+  const s = await feedSetup(t)
+  const kinds = async (p) => (await s.call('history.list', { projectId: s.projectId, repoId: s.repoId, branch: 'feat', ...p })).events.map((e) => e.kind)
+  assert.deepEqual(await kinds({ level: 4, types: ['bogus'] }), ['created'], 'per-branch mode ignores feed-only params')
+  assert.deepEqual(await kinds({ scope: 'feed' }), ['session.started', 'created'])
+  assert.deepEqual(await kinds({ scope: 'feed', level: 2 }), ['created'])
+  await assert.rejects(kinds({ scope: 'feed', level: 4 }), bad)
+  await assert.rejects(kinds({ scope: 'bogus' }), bad)
+  await assert.rejects(s.call('history.list', { projectId: s.projectId, scope: 'feed', branch: 'feat' }), bad)
+})
+
+test('the welcome lists the projectHistory capability', () => {
+  assert.ok(welcomeCapabilities(false).includes('projectHistory'))
+})

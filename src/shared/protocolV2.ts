@@ -275,6 +275,8 @@ export const CAPABILITY = {
   promote: 'promote',
   /** Worktree history: `history.list`, and the `history.added` event on the project topic */
   history: 'history',
+  /** Project history (All History): `history.list` without a branch (or with `scope: 'feed'`) is the project feed, and automation, task and session entries are recorded */
+  projectHistory: 'projectHistory',
   /** Clients say what they show (`ui.report`) and can be asked to show a session (`ui.focus`): the MCP tools get_selected_worktree and focus_session */
   ui: 'ui',
   /** `mcpTools.list`: Trek's MCP tools and the other servers' configured for Claude Code on the server's machine */
