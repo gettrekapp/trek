@@ -3,16 +3,16 @@
 // backendV2.ts's followSelection carries it out.
 import type { SessionContext } from '../../../shared/model/types'
 import { V2_GLOBAL_WORKTREE_ID, type V2IdMap } from './projector.ts'
-import { tabView } from '../globalTabs.ts'
+import { consoleTab, isRunTab, type ConsoleState } from '../automationConsole.ts'
 
 /** The part of the store the selection is read from. */
-export interface SelectionState {
+export interface SelectionState extends ConsoleState {
   activeWorktreeId: string | null
   /** The sidebar's row, by path: a worktree with no instance has no `activeWorktreeId` */
   selected: { path: string } | null
   /** A project page (Settings, Automations, All Notes) shown over the worktree detail */
   projectPage: unknown
-  terminals: Readonly<Record<string, { worktreeId: string; context?: SessionContext } | undefined>>
+  terminals: Readonly<Record<string, { worktreeId: string; status: string; context?: SessionContext } | undefined>>
   activeTerminal: Readonly<Record<string, string | undefined>>
   globalPanelOpen: boolean
   globalView: string
@@ -24,24 +24,27 @@ export interface UiSelection {
   sessionId: string | null
 }
 
-/** The Global panel's tab, while the panel is open on the view that tab belongs to (as sessionSelect.ts's sessionsInView). */
+/** The Global panel's tab, while the panel is open on its sessions and the tab is one it shows (as sessionSelect.ts's sessionsInView). */
 function globalTab(s: SelectionState, ids: V2IdMap): string | null {
   if (!s.globalPanelOpen || s.globalView === 'bot') return null
   const tab = s.activeTerminal[V2_GLOBAL_WORKTREE_ID]
   const meta = tab === undefined ? undefined : s.terminals[tab]
   if (tab === undefined || !meta || meta.worktreeId !== V2_GLOBAL_WORKTREE_ID) return null
-  return tabView(meta) === s.globalView && ids.sessions[tab] ? tab : null
+  return !isRunTab(meta) && ids.sessions[tab] ? tab : null
 }
 
 /**
  * The worktree in the detail pane and its active tab, as v2 ids; the Global panel's tab alone
- * while the panel is open with one (the session the user types in). Null for whatever the id
- * map does not know (a pending or local-only terminal), and for the worktree under a project page.
+ * while the panel is open with one (the session the user types in), else the Automations page's
+ * run console while it shows one. Null for whatever the id map does not know (a pending or
+ * local-only terminal), and for the worktree under a project page.
  */
 export function selectionOf(s: SelectionState, ids: V2IdMap | null): UiSelection {
   if (!ids) return { worktreeId: null, sessionId: null }
   const global = globalTab(s, ids)
   if (global !== null) return { worktreeId: null, sessionId: global }
+  const run = consoleTab(s)
+  if (run !== null && ids.sessions[run]) return { worktreeId: null, sessionId: run }
   if (s.projectPage) return { worktreeId: null, sessionId: null }
   // The store's id (a main checkout's is `__primary__:<repoId>`), or the selected row's by its path.
   const legacyId = s.activeWorktreeId ?? (s.selected ? ids.worktreeByPath[s.selected.path] : undefined)

@@ -14,6 +14,7 @@ import { unavailableStream } from './pluginStream.ts'
 import { cachedProjectSettings, cachedRepos } from './projectView'
 import { pluginActive, pluginRequired, pluginStatus, type PluginStatus } from './presence'
 import { sessionsSource, type SessionsSource } from './sessions.ts'
+import { consoleTab } from '../automationConsole'
 import { activeSlotEntries } from './slots.ts'
 
 export interface PluginEntry {
@@ -59,7 +60,8 @@ function windowSessions(): SessionsSource {
         decisions: s.decisions,
         activeWorktreeId: s.activeWorktreeId,
         activeTerminal: s.activeTerminal,
-        globalPanelOpen: s.globalPanelOpen
+        globalPanelOpen: s.globalPanelOpen,
+        consoleTab: consoleTab(s)
       }
     }, useAppStore.subscribe)
   }

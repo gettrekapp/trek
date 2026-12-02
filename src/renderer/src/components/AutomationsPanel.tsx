@@ -1,10 +1,11 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { Automation } from '../../../shared/model/types'
 import { describeCron, formatWall } from '../../../shared/cron'
-import { GLOBAL_WORKTREE_ID, useAppStore, type TerminalMeta } from '../store'
+import { useAppStore, type TerminalMeta } from '../store'
 import { getBackend } from '../backend'
 import { focusTerminal } from '../terminals'
-import { tabView } from '../globalTabs'
+import { runMarks, runTabOf, type RunMarks } from '../automationConsole'
+import { TerminalPane } from './TerminalPane'
 import {
   SKIPPED_ERROR,
   TRIGGER_LABELS,
@@ -31,7 +32,7 @@ interface Props {
 const NONE: Automation[] = []
 
 const HOW_RUNS_WORK =
-  "Each automation has one Global run tab, under the drawer's Automations view: every run starts it afresh with the prompt, and a run is skipped while the last is still working."
+  "Each automation has one run console, in its detail here: every run starts it afresh with the prompt, and a run is skipped while the last is still working."
 
 /** A state mark's meaning, for a screen reader. */
 const STATE_WORDS: Record<AutomationState, string> = {
@@ -43,20 +44,21 @@ const STATE_WORDS: Record<AutomationState, string> = {
   waiting: 'Last run started'
 }
 
-/** Selects a run's tab, opening the Global panel on the tab's view (Automations, unless its automation was deleted). */
-function showRun(sessionId: string): void {
-  const s = useAppStore.getState()
-  s.setGlobalPanelOpen(true)
-  s.setGlobalView(tabView(s.terminals[sessionId]))
-  s.setActiveTerminal(GLOBAL_WORKTREE_ID, sessionId)
-  focusTerminal(sessionId)
+/** Shows an automation's run console: the page on that automation, the console scrolled into view and focused. */
+function showConsole(automationId: string, sessionId: string): void {
+  useAppStore.getState().showAutomation(automationId)
+  // Once the detail shows that automation's console.
+  requestAnimationFrame(() => {
+    document.querySelector(`.automation-console[data-session="${CSS.escape(sessionId)}"]`)?.scrollIntoView({ block: 'nearest' })
+    focusTerminal(sessionId)
+  })
 }
 
-/** The session of the newest run that ran, while its tab still exists: the only run whose output is kept. */
+/** The newest run that ran, while its run tab is still there: the only run whose output is kept, in the console. */
 function openableRun(a: Automation, terminals: Record<string, TerminalMeta>): { index: number; sessionId: string } | null {
   const index = a.history.findIndex((h) => h.outcome === 'ran')
   const sessionId = index >= 0 ? a.history[index].sessionId : undefined
-  return sessionId && terminals[sessionId] ? { index, sessionId } : null
+  return sessionId && terminals[sessionId] && runTabOf(a.id, terminals) === sessionId ? { index, sessionId } : null
 }
 
 function StateMark({ state }: { state: AutomationState }): React.JSX.Element {
@@ -67,21 +69,55 @@ function StateMark({ state }: { state: AutomationState }): React.JSX.Element {
   )
 }
 
+/** The run console's call for the user, on its row: a decision asked, or the agent waiting. */
+function RunMark({ marks }: { marks: RunMarks }): React.JSX.Element | null {
+  if (marks.decision) {
+    return (
+      <span className="automation-run-mark decision" role="img" aria-label="Its run needs a decision" title="Its run needs a decision">
+        ⚑
+      </span>
+    )
+  }
+  if (marks.attention) return <span className="automation-run-mark attention" role="img" aria-label="Its run needs you" title="Its run needs you" />
+  return null
+}
+
+/** The automation's run tab, live: the run's agent, which the user can type to. */
+function RunConsole({ a, runTab, visible }: { a: Automation; runTab: string | undefined; visible: boolean }): React.JSX.Element {
+  return (
+    <section className="automation-section" aria-label="Console">
+      <h4>
+        Console <span className="muted">The latest run, live. Each run starts it afresh.</span>
+      </h4>
+      {runTab ? (
+        <div className="automation-console" data-session={runTab}>
+          <TerminalPane key={runTab} terminalId={runTab} visible={visible} global noFocusOnShow />
+        </div>
+      ) : (
+        <p className="automation-console-empty muted">{a.history.length === 0 ? 'No run yet. Run now starts one here.' : 'Its console was closed. The next run opens a new one here.'}</p>
+      )}
+    </section>
+  )
+}
+
 interface DetailProps {
   a: Automation
   state: AutomationState
   now: number
   offline: boolean
   terminals: Record<string, TerminalMeta>
+  /** The page shows: the console's pane is visible */
+  visible: boolean
   onRun: () => void
   onEdit: () => void
 }
 
 /** One automation in full: when it runs, how the last run went, its prompt and its history. */
-function AutomationDetail({ a, state, now, offline, terminals, onRun, onEdit }: DetailProps): React.JSX.Element {
+function AutomationDetail({ a, state, now, offline, terminals, visible, onRun, onEdit }: DetailProps): React.JSX.Element {
   const next = nextRunFact(a, now)
   const catalog = useAgentCatalog()
   const openable = openableRun(a, terminals)
+  const runTab = runTabOf(a.id, terminals)
   const running = state === 'running'
   return (
     <>
@@ -112,8 +148,8 @@ function AutomationDetail({ a, state, now, offline, terminals, onRun, onEdit }: 
           <span className="muted">Last run</span>
           <strong>{lastRunLabel(a).replace(/^Last: /, '')}</strong>
           {openable && openable.index === 0 && (
-            <button className="link-button" onClick={() => showRun(openable.sessionId)}>
-              Open its tab
+            <button className="link-button" onClick={() => showConsole(a.id, openable.sessionId)}>
+              Show console
             </button>
           )}
         </div>
@@ -123,13 +159,14 @@ function AutomationDetail({ a, state, now, offline, terminals, onRun, onEdit }: 
           <AgentNote llm={a.llm} />
         </div>
       </div>
+      <RunConsole a={a} runTab={runTab} visible={visible} />
       <section className="automation-section" aria-label="Prompt">
         <h4>Prompt</h4>
         <p className="automation-prompt">{a.prompt}</p>
       </section>
       <section className="automation-section" aria-label="History">
         <h4>
-          History <span className="muted">The last 20 runs. Only the newest run&apos;s output is kept, in its tab.</span>
+          History <span className="muted">The last 20 runs. Only the newest run&apos;s output is kept, in the console.</span>
         </h4>
         {a.history.length === 0 ? (
           <p className="muted">No runs yet.</p>
@@ -154,8 +191,8 @@ function AutomationDetail({ a, state, now, offline, terminals, onRun, onEdit }: 
                         {openable?.index === i && (
                           <>
                             {' · '}
-                            <button className="link-button" onClick={() => showRun(openable.sessionId)}>
-                              Open tab
+                            <button className="link-button" onClick={() => showConsole(a.id, openable.sessionId)}>
+                              Show console
                             </button>
                           </>
                         )}
@@ -184,9 +221,12 @@ function AutomationDetail({ a, state, now, offline, terminals, onRun, onEdit }: 
 export function AutomationsPanel({ visible }: Props): React.JSX.Element {
   const automations = useAppStore((s) => s.project?.automations ?? NONE)
   const terminals = useAppStore((s) => s.terminals)
+  const decisions = useAppStore((s) => s.decisions)
   const offline = useAppStore((s) => s.serverOffline)
   const [editing, setEditing] = useState<string | 'new' | null>(null)
-  const [chosen, setChosen] = useState<string | null>(null)
+  // In the store: a reveal (a notification, focus_session) picks the automation whose run console it shows.
+  const chosen = useAppStore((s) => s.automationChosen)
+  const setChosen = useAppStore((s) => s.setAutomationChosen)
   const [error, setError] = useState<string | null>(null)
   // The rows count down to their next run: once a minute while the page shows.
   const [now, setNow] = useState(() => Date.now())
@@ -201,6 +241,14 @@ export function AutomationsPanel({ visible }: Props): React.JSX.Element {
   const running = runningAutomations(terminals)
   const selected = rows.find((a) => a.id === chosen) ?? rows[0]
   const pane = useListDetail({ hasSelection: selected !== undefined || editing === 'new', scroller: '.automations-panel', selectedRow: '.ld-row.selected .ld-row-main' })
+  // Shown from elsewhere (a notification, Run now, focus_session): a narrow page shows the detail, with its console.
+  const shown = useAppStore((s) => s.automationShown)
+  const handledShown = useRef(shown)
+  useEffect(() => {
+    if (shown === handledShown.current) return
+    handledShown.current = shown
+    pane.open()
+  })
   const paused = automations.filter((a) => !a.enabled).length
   const banner = missedBanner(automations)
 
@@ -220,7 +268,7 @@ export function AutomationsPanel({ visible }: Props): React.JSX.Element {
     return act(() => getBackend().automations.save({ id: a.id, name: a.name, prompt: a.prompt, schedule: a.schedule, enabled: !a.enabled, llm: a.llm ?? null }))
   }
   // A busy run tab (its last run still working) refuses with CONFLICT: the run is skipped.
-  const runNow = (a: Automation): Promise<void> => act(async () => showRun(await getBackend().automations.runNow(a.id)), runNowError)
+  const runNow = (a: Automation): Promise<void> => act(async () => showConsole(a.id, await getBackend().automations.runNow(a.id)), runNowError)
 
   const choose = (id: string): void => {
     setChosen(id)
@@ -327,7 +375,10 @@ export function AutomationsPanel({ visible }: Props): React.JSX.Element {
                   <button type="button" className="ld-row-main" aria-current={isSelected ? 'true' : undefined} onClick={() => choose(a.id)}>
                     <StateMark state={state} />
                     <span className="ld-row-text">
-                      <span className="ld-row-name">{a.name}</span>
+                      <span className="ld-row-name">
+                        {a.name}
+                        <RunMark marks={runMarks(a.id, terminals, decisions)} />
+                      </span>
                       {/* The line is cut short where the list is narrow: its title has it whole. */}
                       <span className={`ld-row-line automation-line ${line.tone}`} title={line.text}>
                         {line.text}
@@ -358,6 +409,7 @@ export function AutomationsPanel({ visible }: Props): React.JSX.Element {
                     now={now}
                     offline={offline}
                     terminals={terminals}
+                    visible={visible}
                     onRun={() => void runNow(selected)}
                     onEdit={() => startEditing(selected.id)}
                   />

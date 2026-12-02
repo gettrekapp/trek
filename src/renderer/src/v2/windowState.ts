@@ -31,6 +31,7 @@ export const EMPTY: Partial<AppState> = {
 export const VIEW_RESET: Partial<AppState> = {
   globalPanelOpen: false,
   globalView: 'sessions',
+  automationChosen: null,
   botView: OFF_VIEW,
   botEvents: []
 }

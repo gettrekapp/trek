@@ -9,7 +9,8 @@ import { runningMoveDetail } from './v2/moveFlow'
 import { PluginRuntimes, PluginSlot } from './plugins/PluginHost'
 import { ThemeHost } from './plugins/ThemeHost'
 import { titleBarForeground } from '../../shared/appearance'
-import { tabView } from './globalTabs'
+import { isDrawerTab } from './globalTabs'
+import { consoleTab } from './automationConsole'
 import { toggleSidebar } from './sidebarToggle'
 import { UpdateIndicator } from './components/UpdateIndicator'
 
@@ -46,9 +47,13 @@ export default function App(): React.JSX.Element {
         if (state.serverOffline) return
         if (focusInGlobalPanel()) {
           // On the Bot tab the active session is hidden, so there is no tab here to close;
-          // nor when the active tab is the other view's (the shown view has none).
+          // nor when the active tab is a run tab (the drawer doesn't show those).
           const id = state.globalView !== 'bot' ? state.activeTerminal[GLOBAL_WORKTREE_ID] : undefined
-          if (id && tabView(state.terminals[id]) === state.globalView) void getBackend().sessions.close(id)
+          if (isDrawerTab(id, state.terminals)) void getBackend().sessions.close(id)
+        } else if (document.activeElement?.closest('.automation-console')) {
+          // The Automations page's run console: its run tab closes (the next run opens a new one).
+          const id = consoleTab(state)
+          if (id) void getBackend().sessions.close(id)
         } else if (state.activeWorktreeId) {
           const id = state.activeTerminal[state.activeWorktreeId]
           if (id) void getBackend().sessions.close(id)

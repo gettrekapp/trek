@@ -136,7 +136,7 @@ export function tagStyle(tag: WorktreeTag): React.CSSProperties {
 /** repoId is stamped on selection, so a row that later vanishes still has a repository. */
 export type SelectedWorktree = WorktreeLocator & { repoId?: string }
 
-export type GlobalView = 'sessions' | 'automations' | 'bot'
+export type GlobalView = 'sessions' | 'bot'
 
 export interface TerminalMeta {
   id: string
@@ -182,6 +182,13 @@ export interface AppState {
   /** Opens the page, or closes it when it is the one open */
   toggleProjectPage: (page: ProjectPage) => void
   closeProjectPage: () => void
+  /** The automation the Automations page shows (null: the list's first); its run tab is the page's console */
+  automationChosen: string | null
+  setAutomationChosen: (id: string | null) => void
+  /** Opens the Automations page on that automation (its run console) */
+  showAutomation: (id: string) => void
+  /** Bumped by each showAutomation: a narrow page opens its detail pane for it */
+  automationShown: number
   /** The start screen opens on Connect with this server picked (once), after Pick another project. */
   connectServerId: string | null
   setConnectServerId: (id: string | null) => void
@@ -214,7 +221,7 @@ export interface AppState {
   globalPanelOpen: boolean
   /** This window's sidebar is hidden (View → Toggle Sidebar). Main remembers it per window. */
   sidebarHidden: boolean
-  /** The Global drawer's view: its normal tabs, the automations' run tabs, or the bot */
+  /** The Global drawer's view: its tabs (not the automations' run tabs: those show on the Automations page), or the bot */
   globalView: GlobalView
   /** The missed-runs set the user closed the modal on (MissedRunsModal); null: show it whenever there is one */
   missedDismissedKey: string | null
@@ -339,6 +346,10 @@ export const useAppStore = create<AppState>((set) => ({
   projectPage: null,
   toggleProjectPage: (page) => set((state) => ({ projectPage: nextProjectPage(state.projectPage, page) })),
   closeProjectPage: () => set({ projectPage: null }),
+  automationChosen: null,
+  setAutomationChosen: (automationChosen) => set({ automationChosen }),
+  showAutomation: (id) => set((state) => ({ projectPage: 'automations', automationChosen: id, automationShown: state.automationShown + 1 })),
+  automationShown: 0,
   setServerLink: (serverLink) =>
     set((state) => {
       const serverOffline = serverLink !== 'connected'

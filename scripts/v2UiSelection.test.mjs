@@ -30,6 +30,8 @@ const state = (more = {}) => ({
   activeTerminal: { w2: 's1', [PRIMARY]: 'sm' },
   globalPanelOpen: false,
   globalView: 'sessions',
+  automationChosen: null,
+  project: { automations: [{ id: 'auto1', enabled: true }] },
   ...more
 })
 
@@ -69,10 +71,13 @@ test('the Global panel open with a tab reports that tab and no worktree; open wi
   assert.deepEqual(selectionOf(state({ activeTerminal: { w2: 's1', [GLOBAL]: 'g1' } }), ids()), { worktreeId: 'w2', sessionId: 's1' })
 })
 
-test('the Global panel shows a tab only in the view it belongs to, and none in the bot view', () => {
+test("the Global panel shows no run tab, and none in the bot view; the Automations page's console is its run tab", () => {
   const open = { globalPanelOpen: true, activeTerminal: { w2: 's1', [GLOBAL]: 'a1' } }
-  assert.deepEqual(selectionOf(state({ ...open, globalView: 'automations' }), ids()), { worktreeId: null, sessionId: 'a1' })
   assert.deepEqual(selectionOf(state({ ...open, globalView: 'sessions' }), ids()), { worktreeId: 'w2', sessionId: 's1' })
+  assert.deepEqual(selectionOf(state({ projectPage: 'automations' }), ids()), { worktreeId: null, sessionId: 'a1' })
+  assert.deepEqual(selectionOf(state({ projectPage: 'automations', project: { automations: [] } }), ids()), { worktreeId: null, sessionId: null })
+  // The drawer's tab first: it is the session the user types in.
+  assert.deepEqual(selectionOf(state({ projectPage: 'automations', globalPanelOpen: true, activeTerminal: { [GLOBAL]: 'g1' } }), ids()), { worktreeId: null, sessionId: 'g1' })
   assert.deepEqual(selectionOf(state({ ...open, globalView: 'bot', activeTerminal: { w2: 's1', [GLOBAL]: 'g1' } }), ids()), { worktreeId: 'w2', sessionId: 's1' })
 })
 

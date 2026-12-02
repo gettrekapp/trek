@@ -55,11 +55,13 @@ interface Props {
   global?: boolean
   /** Why the pane restarts nothing (the read-only Global panel); unset, it may */
   readOnly?: string
+  /** Showing the pane leaves the keyboard focus where it is (the Automations page's console: a row click picks it) */
+  noFocusOnShow?: boolean
 }
 
 const QUICK_BUTTON_MIME = 'application/x-trek-quick-button'
 
-export function TerminalPane({ terminalId, visible, global = false, readOnly }: Props): React.JSX.Element {
+export function TerminalPane({ terminalId, visible, global = false, readOnly, noFocusOnShow = false }: Props): React.JSX.Element {
   const ref = useRef<HTMLDivElement>(null)
   const status = useAppStore((s) => s.terminals[terminalId]?.status)
   // Subscribed so the restart label follows the session's agent.
@@ -217,10 +219,10 @@ export function TerminalPane({ terminalId, visible, global = false, readOnly }: 
         // A server window's pty keeps the last resizer's size: claim it on every show (it fits too).
         if (!sendV2Size(terminalId)) fitTerminal(terminalId)
         // Shown for an agent's focus_session: the user's caret and the session's attention stay as they are.
-        if (!isQuietReveal(terminalId)) focusTerminal(terminalId)
+        if (!noFocusOnShow && !isQuietReveal(terminalId)) focusTerminal(terminalId)
       })
     }
-  }, [visible, terminalId])
+  }, [visible, terminalId, noFocusOnShow])
 
   // A hidden pane leaves no modal behind (they render outside the pane, so would stay shown).
   useEffect(() => {

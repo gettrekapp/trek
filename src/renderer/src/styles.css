@@ -5640,20 +5640,16 @@ body.resizing-row {
   background: rgba(255, 255, 255, 0.08);
 }
 
-/* The Global drawer's Automations view toggle: at the strip's end, beside the tabs it switches between. */
-.global-tab.automations-tab {
-  margin-left: auto;
-  flex: 0 0 auto;
-}
-
-.automations-tab-dot {
+/* The sidebar's Automations row: a run console needs the user (attention, or a decision). */
+.sidebar-nav-dot {
+  flex: 0 0 7px;
   width: 7px;
   height: 7px;
   border-radius: 50%;
   background: var(--attention);
 }
 
-.automations-tab-dot.decision {
+.sidebar-nav-dot.decision {
   background: var(--decision);
 }
 
@@ -6558,6 +6554,13 @@ body.resizing-row {
 .automation-history td { padding: 7px 12px; border-top: 1px solid var(--bg-lighter); vertical-align: top; overflow-wrap: break-word; }
 /* In a narrow pane the cells wrap rather than push Open tab out of sight; a date is not broken in two. */
 .automation-history td:first-child { white-space: nowrap; }
+/* The run console: the run tab's terminal, in a frame of its own (the pane fills it). */
+.automation-console { position: relative; display: flex; height: clamp(280px, 52vh, 640px); border: 1px solid var(--bg-lighter); border-radius: 8px; background: var(--bg-darker); overflow: hidden; }
+.automation-console-empty { margin: 0; padding: 14px 12px; border: 1px dashed var(--surface); border-radius: 8px; font-size: 12px; }
+/* A row's run that needs the user: a decision's flag, or an attention dot, after its name. */
+.automation-run-mark { display: inline-block; margin-left: 6px; vertical-align: middle; }
+.automation-run-mark.attention { width: 7px; height: 7px; border-radius: 50%; background: var(--attention); }
+.automation-run-mark.decision { color: var(--decision); font-size: 11px; line-height: 1; }
 /* The editor is a plain form: a quiet label column and dark fields, with no card around each row. */
 .automation-editor { display: flex; flex-direction: column; gap: 14px; max-width: 720px; --automation-label: 84px; }
 .automation-editor h2 { margin: 0 0 6px; }

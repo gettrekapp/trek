@@ -23,7 +23,7 @@ import {
   type XtermWindowsPty
 } from './v2/terminalSync'
 import { errorCode, errorText } from './v2/errors'
-import { tabView } from './globalTabs'
+import { isRunTab } from './automationConsole'
 import { quietReveals } from './v2/sessionSelect'
 import { osc52Text } from './v2/osc52'
 
@@ -193,9 +193,13 @@ export function revealTerminal(id: string, options: { quiet?: boolean } = {}): v
   }
   const meta = store.terminals[id]
   if (!meta) return
+  if (isRunTab(meta) && meta.context) {
+    // An automation's run tab is its automation's console, on the Automations page.
+    store.showAutomation(meta.context.automationId)
+    return
+  }
   if (meta.worktreeId === GLOBAL_WORKTREE_ID) {
-    // An automation's run tab is in the drawer's Automations view.
-    store.setGlobalView(tabView(meta))
+    store.setGlobalView('sessions')
     store.setGlobalPanelOpen(true)
   } else {
     store.setActiveWorktree(meta.worktreeId)
