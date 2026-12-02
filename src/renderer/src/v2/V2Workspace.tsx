@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState } from 'react'
 import { GLOBAL_WORKTREE_ID, mergedWorktrees, selectedWorktreeInfo, useAppStore } from '../store'
 import { globalPanelMode } from '../backendFeatures'
+import { drawerTabs } from '../globalTabs'
 import { useFeatures } from '../useFeatures'
 import { getBackend } from '../backend'
 import { Sidebar } from '../components/Sidebar'
@@ -42,7 +43,8 @@ export function V2Workspace(): React.JSX.Element {
   useEffect(() => {
     if (!tasksOn && projectPage === 'tasks') useAppStore.getState().closeProjectPage()
   }, [tasksOn, projectPage])
-  const globalTabs = useAppStore((s) => s.terminalOrder[GLOBAL_WORKTREE_ID]?.length ?? 0)
+  // The drawer's tabs: automations' run tabs show on the Automations page.
+  const globalTabs = useAppStore((s) => drawerTabs(s.terminalOrder[GLOBAL_WORKTREE_ID] ?? [], s.terminals).length)
   const globalMode = globalPanelMode(features, globalTabs)
   // promote_to_primary (5e): an agent's request shows this window's promote confirmation. Started
   // here, once the window's connection exists, by the first render with the feature; the backend

@@ -44,13 +44,29 @@ const STATE_WORDS: Record<AutomationState, string> = {
   waiting: 'Last run started'
 }
 
+/** How long a new run tab (Run now after its console was closed) is waited for, to focus it. */
+const NEW_TAB_WAIT_MS = 10_000
+
 /** Shows an automation's run console: the page on that automation, the console scrolled into view and focused. */
 function showConsole(automationId: string, sessionId: string): void {
   useAppStore.getState().showAutomation(automationId)
-  // Once the detail shows that automation's console.
-  requestAnimationFrame(() => {
-    document.querySelector(`.automation-console[data-session="${CSS.escape(sessionId)}"]`)?.scrollIntoView({ block: 'nearest' })
-    focusTerminal(sessionId)
+  // Once the detail shows that automation's console: a run tab Run now just opened may not be in yet.
+  const focus = (): void => {
+    requestAnimationFrame(() => {
+      document.querySelector(`.automation-console[data-session="${CSS.escape(sessionId)}"]`)?.scrollIntoView({ block: 'nearest' })
+      focusTerminal(sessionId)
+    })
+  }
+  if (useAppStore.getState().terminals[sessionId]) {
+    focus()
+    return
+  }
+  const timer = setTimeout(() => off(), NEW_TAB_WAIT_MS)
+  const off = useAppStore.subscribe((s) => {
+    if (!s.terminals[sessionId]) return
+    off()
+    clearTimeout(timer)
+    focus()
   })
 }
 
@@ -301,6 +317,10 @@ export function AutomationsPanel({ visible }: Props): React.JSX.Element {
     }
   }, [deletedElsewhere])
   const editorOpen = !!editing && !deletedElsewhere
+  // No console while the editor holds the detail: it is not in view, nor the selection.
+  useEffect(() => {
+    useAppStore.getState().setAutomationEditing(editorOpen)
+  }, [editorOpen])
   const empty = automations.length === 0 && !editorOpen
 
   // Closing the editor unmounts the button that had the focus, which would drop it to the page:

@@ -189,6 +189,9 @@ export interface AppState {
   showAutomation: (id: string) => void
   /** Bumped by each showAutomation: a narrow page opens its detail pane for it */
   automationShown: number
+  /** The Automations page's editor is open, in the detail's place: no run console shows */
+  automationEditing: boolean
+  setAutomationEditing: (editing: boolean) => void
   /** The start screen opens on Connect with this server picked (once), after Pick another project. */
   connectServerId: string | null
   setConnectServerId: (id: string | null) => void
@@ -350,6 +353,8 @@ export const useAppStore = create<AppState>((set) => ({
   setAutomationChosen: (automationChosen) => set({ automationChosen }),
   showAutomation: (id) => set((state) => ({ projectPage: 'automations', automationChosen: id, automationShown: state.automationShown + 1 })),
   automationShown: 0,
+  automationEditing: false,
+  setAutomationEditing: (automationEditing) => set({ automationEditing }),
   setServerLink: (serverLink) =>
     set((state) => {
       const serverOffline = serverLink !== 'connected'

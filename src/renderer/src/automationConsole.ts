@@ -33,13 +33,15 @@ export function shownAutomationId(automations: readonly { id: string; enabled: b
 export interface ConsoleState {
   projectPage: unknown
   automationChosen: string | null
+  /** The page's editor is open in the detail's place (no console then); absent: closed */
+  automationEditing?: boolean
   project: { automations?: readonly { id: string; enabled: boolean }[] } | null
   terminals: Metas
 }
 
-/** The run tab the Automations page shows now: the shown automation's, while the page is open; else null. */
+/** The run tab the Automations page shows now: the shown automation's, while the page is open on its detail; else null. */
 export function consoleTab(s: ConsoleState): string | null {
-  if (s.projectPage !== 'automations') return null
+  if (s.projectPage !== 'automations' || s.automationEditing) return null
   const shown = shownAutomationId(s.project?.automations, s.automationChosen)
   return (shown !== undefined && runTabOf(shown, s.terminals)) || null
 }

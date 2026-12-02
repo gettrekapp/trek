@@ -141,6 +141,7 @@ export function registerAttentionHandlers(): void {
   ipcMain.on('attention:viewing', (event, sessionIds: unknown) => {
     forgetViewing(event.sender)
     const ids = Array.isArray(sessionIds) ? sessionIds.filter((id): id is string => typeof id === 'string' && id !== '') : []
-    viewing.set(event.sender.id, ids.slice(0, 2))
+    // The worktree's tab, the Global drawer's and the Automations page's run console.
+    viewing.set(event.sender.id, ids.slice(0, 3))
   })
 }

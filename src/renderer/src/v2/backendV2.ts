@@ -411,7 +411,7 @@ export function createV2Backend(deps: V2BackendDeps): WindowBackend {
       startGlobal,
       // Only when there are none, and never twice: the panel asks again on every
       // render with no tabs, and the new session's patch is still on its way.
-      // Automations' run tabs do not count: they live in the drawer's own view.
+      // Automations' run tabs do not count: they show on the Automations page.
       openGlobal: async () => {
         if (globalStart) {
           await globalStart

@@ -84,6 +84,10 @@ test("in view: the selected worktree's tab, and the open Global panel's", () => 
   assert.deepEqual(sessionsInView(state({ ...run, projectPage: 'automations', automationChosen: 'gone' })), ['s1', 'g1'], "the list's first")
   assert.deepEqual(sessionsInView(state({ ...run, projectPage: 'settings' })), ['s1'])
   assert.deepEqual(sessionsInView(state({ projectPage: 'automations' })), ['s1'], 'no run tab: no console')
+  // The worktree's tab, the drawer's and the console, all three (main keeps three).
+  const three = { terminals: { ...run.terminals, g2: { worktreeId: '__global__' } }, activeTerminal: { 'r1:w1': 's1', __global__: 'g2' } }
+  assert.deepEqual(sessionsInView(state({ ...three, globalPanelOpen: true, projectPage: 'automations' })), ['s1', 'g2', 'g1'])
+  assert.deepEqual(sessionsInView(state({ ...run, projectPage: 'automations', automationEditing: true })), ['s1'], 'the editor holds the detail')
   assert.deepEqual(sessionsInView(state({ activeWorktreeId: null })), [])
   assert.deepEqual(sessionsInView(state({ serverWindow: null, globalPanelOpen: true })), [], 'a file window reports none')
   assert.equal(sameIds(['a', 'b'], ['a', 'b']), true)

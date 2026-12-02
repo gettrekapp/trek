@@ -1473,3 +1473,29 @@ test('agents (5): after dispose the tools refuse (the camp is closing)', (t) => 
   inst.dispose()
   assert.throws(() => note({ text: 'late' }), (err) => err.code === 'CONFLICT')
 })
+
+test("an automation's run tab is not at camp: its tool calls send nothing, its events change and save nothing; a member stored for it goes back", async (t) => {
+  const h = fakeHost(t, { sessions: new Set(['run', 'old']) })
+  const clock = manual()
+  const now = T0
+  const inst = createCampServer(h.host, { rand: noSightings, now: () => now, seed: () => 1, schedule: clock.schedule, interval: () => ({ clear() {} }), minuteMs: 60_000 })
+  t.after(() => inst.dispose?.())
+  const run = { projectId: 'p', at: now, terminalId: 'run', worktreeId: null, automation: true, provider: 'claude', sessionType: null }
+  const before = await inst.handlers.state({}, {})
+  h.fire({ ...run, kind: 'session.started' })
+  h.fire({ ...run, kind: 'session.status', from: 'idle', to: 'working', cause: 'output' })
+  h.fire({ ...run, kind: 'session.tool', tool: { kind: 'edit', label: 'x.ts' } })
+  h.fire({ ...run, kind: 'session.status', from: 'working', to: 'attention', cause: 'bell' })
+  clock.run()
+  assert.deepEqual(h.sent, [], 'no tool note')
+  assert.deepEqual(h.emitted, [], 'no state change to send')
+  assert.equal(existsSync(h.host.dataFile('camp.json')), false, 'nothing saved')
+  assert.deepEqual(await inst.handlers.state({}, {}), before)
+  // A member stored for a session before it was told apart as a run tab: let go on its next event.
+  h.fire({ projectId: 'p', at: now, terminalId: 'old', worktreeId: 'w', automation: false, provider: 'claude', sessionType: null, kind: 'session.started' })
+  assert.ok(Object.hasOwn((await inst.handlers.state({}, {})).assignments, 'old'))
+  h.fire({ projectId: 'p', at: now, terminalId: 'old', worktreeId: null, automation: true, provider: 'claude', sessionType: null, kind: 'session.status', from: 'idle', to: 'working', cause: 'output' })
+  assert.equal(Object.hasOwn((await inst.handlers.state({}, {})).assignments, 'old'), false)
+  clock.run()
+  assert.ok(existsSync(h.host.dataFile('camp.json')), 'the release is saved')
+})

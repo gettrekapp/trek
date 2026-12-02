@@ -86,8 +86,9 @@ export function GlobalSessions({ readOnly = false }: Props): React.JSX.Element {
     const next = ids[ids.length - 1]
     if (next === undefined) return
     useAppStore.getState().setActiveTerminal(GLOBAL_WORKTREE_ID, next)
-    // As selectTab: the shown tab takes focus, which clears its attention.
-    if (open) focusTerminal(next)
+    // As selectTab: the shown tab takes focus, which clears its attention; not from the
+    // Automations page's run console, where the user may be typing.
+    if (open && !document.activeElement?.closest('.automation-console')) focusTerminal(next)
   }, [open, view, shownId, order, terminals])
 
   useEffect(() => {

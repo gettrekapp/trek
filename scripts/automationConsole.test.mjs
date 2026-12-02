@@ -45,6 +45,7 @@ test('consoleTab: the shown run tab only while the Automations page is open', ()
   assert.equal(consoleTab({ ...base, projectPage: 'settings' }), null)
   assert.equal(consoleTab({ ...base, projectPage: null }), null)
   assert.equal(consoleTab({ ...base, project: null }), null)
+  assert.equal(consoleTab({ ...base, automationEditing: true }), null, 'the editor in the detail’s place')
 })
 
 test("runMarks and runFlags: attention and decisions of the run tabs only", () => {
