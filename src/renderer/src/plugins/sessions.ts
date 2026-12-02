@@ -9,12 +9,14 @@ export interface SessionInput {
   worktrees: readonly { id: string; name: string; branch?: string }[]
   /** The Global panel's worktree id (GLOBAL_WORKTREE_ID) */
   globalId: string
-  terminals: Readonly<Record<string, { id: string; worktreeId: string; title: string; status: string; llm?: { provider: string } }>>
+  terminals: Readonly<Record<string, { id: string; worktreeId: string; title: string; status: string; llm?: { provider: string }; context?: { kind: string } }>>
   terminalOrder: Readonly<Record<string, readonly string[]>>
   decisions: Readonly<Record<string, unknown>>
   activeWorktreeId: string | null
   activeTerminal: Readonly<Record<string, string>>
   globalPanelOpen: boolean
+  /** The run tab the Automations page shows (automationConsole.ts's consoleTab), or null */
+  consoleTab: string | null
 }
 
 export function pluginSessions(input: SessionInput): PluginSession[] {
@@ -31,7 +33,8 @@ export function pluginSessions(input: SessionInput): PluginSession[] {
         decision: Object.hasOwn(input.decisions, id),
         worktreeId: worktree ? worktree.id : null,
         worktreeName: worktree ? worktree.name : null,
-        branch: worktree ? (worktree.branch ?? null) : null
+        branch: worktree ? (worktree.branch ?? null) : null,
+        automation: meta.context?.kind === 'automation'
       })
     }
   }
@@ -41,10 +44,15 @@ export function pluginSessions(input: SessionInput): PluginSession[] {
 }
 
 export function selectedTerminal(input: SessionInput): string | null {
-  const worktreeId = input.globalPanelOpen ? input.globalId : input.activeWorktreeId
-  if (!worktreeId) return null
-  const id = input.activeTerminal[worktreeId]
-  return id && Object.hasOwn(input.terminals, id) ? id : null
+  const known = (id: string | null | undefined): id is string => !!id && Object.hasOwn(input.terminals, id)
+  if (input.globalPanelOpen) {
+    const id = input.activeTerminal[input.globalId]
+    // The drawer shows normal tabs only: an active run tab is not what it shows.
+    return known(id) && input.terminals[id].context?.kind !== 'automation' ? id : null
+  }
+  if (known(input.consoleTab)) return input.consoleTab
+  const id = input.activeWorktreeId ? input.activeTerminal[input.activeWorktreeId] : undefined
+  return known(id) ? id : null
 }
 
 export interface SessionsSource {

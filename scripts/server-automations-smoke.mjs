@@ -6,8 +6,8 @@
 // clock file (TREK_SERVER_AUTOMATION_CLOCK_FILE) this script advances; ticks every second. No real
 // Claude, gh or network. The built app runs with a temp HOME and --user-data-dir. Checks: validation,
 // an on-time run, missed runs, the missed-runs modal, the Automations page (toggle, editor), runNow,
-// the Global drawer's Automations view (the run tab out of the sessions strip, the toggle, the
-// panel's "Open tab" link, a renewed run's clean screen), delete.
+// the run console in the automation's detail (a renewed run's clean screen, Show console), the Global
+// drawer without run tabs, delete.
 // Every run reuses the automation's one run tab (a Global session with its context): the first opens
 // it, the later ones renew it — the same session id, a new title, the fake agent launched again with
 // the prompt. (The fake agent's one line of output settles to idle, so runs renew rather than skip.)
@@ -285,46 +285,46 @@ try {
   check('runNow launches the agent again with the prompt', await until(launches, 3), 3)
   check('the history has every run', (await automation()).history.map((r) => [r.trigger, r.outcome, r.sessionId]), [['manual', 'ran', tabId], ['missed', 'ran', tabId], ['schedule', 'ran', tabId]])
 
-  // ---- 6. The Global drawer's Automations view ------------------------------------------------------
+  // ---- 6. The run console on the Automations page; the Global drawer without run tabs ---------------
   const RUN_TITLE = 'Smoke run · 11:04'
-  const strip = win.locator('.global-tabs .global-tab:not(.automations-tab) .global-tab-title')
+  const strip = win.locator('.global-tabs .global-tab .global-tab-title')
   const stripTitles = () => strip.allTextContents()
-  const toggleBtn = win.locator('.global-tabs .automations-tab')
   const store = (fn) => win.evaluate(fn)
   check('the window shows the renewed run tab', await until(() => store(() => window.__store.getState().terminals[Object.keys(window.__store.getState().terminals).find((id) => window.__store.getState().terminals[id].context)]?.title ?? null), RUN_TITLE), RUN_TITLE)
+  // The selected "Morning" never ran: its detail says where its console will be.
+  check('an automation that never ran has no console yet', [await panel.locator('.automation-console').count(), await panel.locator('.automation-console-empty').textContent()], [0, 'No run yet. Run now starts one here.'])
+  const smokeRow = panel.locator('.automation-row', { hasText: 'Smoke run' })
+  await smokeRow.locator('.ld-row-main').click()
+  const consoleBox = panel.locator(`.automation-console[data-session="${tabId}"]`)
+  check("the selected automation's detail holds its run tab's console", await until(() => consoleBox.locator('.terminal-pane:visible').count(), 1), 1)
+  // Renewed twice since this window attached (the missed run, then runNow): each renew starts a
+  // clean screen, so one launch's output shows, with no "[restarted]" line from a resume.
+  const screen = () => consoleBox.locator('.terminal-pane:visible .xterm-rows').textContent().catch(() => '')
+  await until(async () => (await screen()).includes('FAKE_AGENT'), true)
+  const shown = await screen()
+  check('a renewed run console shows only the new run', [shown.split('FAKE_AGENT').length - 1, shown.includes('[restarted]')], [1, false])
+  check('selecting the row leaves the keyboard focus out of the console', await win.evaluate(() => !!document.activeElement?.closest('.automation-console')), false)
+  await panel.locator('.automation-history button.link-button', { hasText: 'Show console' }).first().click()
+  check("the history's Show console focuses the console", await until(() => win.evaluate(() => !!document.activeElement?.closest('.automation-console')), true), true)
+  check('the Automations page stays open', await until(() => store(() => window.__store.getState().projectPage), 'automations'), 'automations')
+
   await win.locator('.global-bar').click()
-  // Its only Global tab is the run tab: the sessions strip is empty, just the +, which starts a normal one.
-  check('opening the drawer starts no tab: the sessions strip has only its +', await until(async () => [await strip.count(), await win.locator('.global-tab-add').count()], [0, 1]), [0, 1])
+  // Its only Global tab is the run tab, which the drawer does not show: just the +, which starts a normal one.
+  check('opening the drawer starts no tab: it has only its +', await until(async () => [await strip.count(), await win.locator('.global-tab-add').count()], [0, 1]), [0, 1])
   check('…and none on the server', (await project()).globalSessions.filter((s) => !s.context).length, 0)
   await win.locator('.global-tab-add').click()
   check('the + starts a normal tab beside the run tab', await until(async () => (await project()).globalSessions.filter((s) => !s.context).length, 1), 1)
   const normalTitle = await until(async () => (await stripTitles()).length, 1).then(stripTitles)
-  check('the sessions strip has the normal tab, not the run tab', [normalTitle.length, normalTitle.includes(RUN_TITLE)], [1, false])
-  check('the Automations toggle counts the run tab', await until(() => toggleBtn.textContent().catch(() => null), 'Automations (1)'), 'Automations (1)')
-  check('the sessions view has the new-tab button', await win.locator('.global-tab-add').count(), 1)
-  await toggleBtn.click()
-  check('the toggle shows the run tab strip', await until(stripTitles, [RUN_TITLE]), [RUN_TITLE])
-  check('the Automations view has no new-tab button', await win.locator('.global-tab-add').count(), 0)
-  check('its run tab is the active one', await until(() => win.locator('.global-tabs .global-tab.active:not(.automations-tab) .global-tab-title').textContent().catch(() => null), RUN_TITLE), RUN_TITLE)
-  // Renewed twice since this window attached (the missed run, then runNow): each renew starts a
-  // clean screen, so one launch's output shows, with no "[restarted]" line from a resume.
-  const screen = () => win.locator('.global-terminal .terminal-pane:visible .xterm-rows').textContent().catch(() => '')
-  await until(async () => (await screen()).includes('FAKE_AGENT'), true)
-  const shown = await screen()
-  check('a renewed run tab shows only the new run', [shown.split('FAKE_AGENT').length - 1, shown.includes('[restarted]')], [1, false])
-  // Back to the sessions, then the panel's history link opens the run tab in the Automations view.
-  await toggleBtn.click()
-  check('the toggle goes back to the sessions', await until(stripTitles, normalTitle), normalTitle)
-  const smokeRow = panel.locator('.automation-row', { hasText: 'Smoke run' })
-  await smokeRow.locator('.ld-row-main').click()
-  await panel.locator('.automation-history button.link-button', { hasText: 'Open tab' }).first().click()
-  check("the history's open tab selects the run tab in the Automations view", await until(() => store(() => [window.__store.getState().globalView, window.__store.getState().activeTerminal.__global__]), ['automations', tabId]), ['automations', tabId])
-  check('…and the strip shows it active', await until(() => win.locator('.global-tabs .global-tab.active:not(.automations-tab) .global-tab-title').textContent().catch(() => null), RUN_TITLE), RUN_TITLE)
+  check('the drawer has the normal tab, not the run tab', [normalTitle.length, normalTitle.includes(RUN_TITLE)], [1, false])
+  check('the drawer has no Automations view toggle', await win.locator('.global-tabs .automations-tab').count(), 0)
+  check("the drawer's bar counts only its normal tabs", await until(() => win.locator('.global-bar .global-hint').textContent().catch(() => null), '1 session'), '1 session')
+  check('the run tab has no pane in the drawer', await win.locator(`.global-terminal .terminal-pane`).count(), 1)
+  await win.locator('.global-bar').click()
 
   await sdk.request('automation.delete', { projectId, automationId: autoId })
   const tabs = (await project()).globalSessions.filter((s) => s.id === tabId).map((s) => [s.id, s.context ?? null])
   check('delete removes it; its tab stays, without context', [(await automation()) ?? null, tabs], [null, [[tabId, null]]])
-  check('the deleted automation\'s tab joins the sessions strip; the toggle goes', await until(async () => [(await stripTitles()).includes(RUN_TITLE), await toggleBtn.count()], [true, 0]), [true, 0])
+  check("the deleted automation's tab joins the drawer, and leaves the page", await until(async () => [(await stripTitles()).includes(RUN_TITLE), await panel.locator('.automation-console').count()], [true, 0]), [true, 0])
   check('no page errors', pageErrors, [])
   const held = await win.evaluate(() => [JSON.stringify(window.__store.getState()), document.documentElement.outerHTML].join('\n'))
   check("the renderer's store and page never hold the server token", held.includes(token), false)

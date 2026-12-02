@@ -73,6 +73,8 @@ export interface PluginSession {
   worktreeId: string | null
   worktreeName: string | null
   branch: string | null
+  /** An automation's run tab (a Global session that runs the automation unattended; it shows on the Automations page) */
+  automation: boolean
 }
 
 /** The host API (the members without React are PluginHostCore's, clientCore.ts) */

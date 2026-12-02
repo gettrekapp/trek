@@ -67,6 +67,9 @@ const state = (more = {}) => ({
   activeWorktreeId: 'r1:w1',
   globalPanelOpen: false,
   globalView: 'sessions',
+  projectPage: null,
+  automationChosen: null,
+  project: { automations: [{ id: 'a', enabled: true }] },
   ...more
 })
 
@@ -74,11 +77,17 @@ test("in view: the selected worktree's tab, and the open Global panel's", () => 
   assert.deepEqual(sessionsInView(state()), ['s1'])
   assert.deepEqual(sessionsInView(state({ globalPanelOpen: true })), ['s1', 'g1'])
   assert.deepEqual(sessionsInView(state({ globalPanelOpen: true, globalView: 'bot' })), ['s1'])
-  // The Automations view shows its active run tab; a tab of the other view is not shown.
+  // A run tab is not the drawer's: it is in view as the Automations page's console.
   const run = { terminals: { s1: { worktreeId: 'r1:w1' }, g1: { worktreeId: '__global__', context: { kind: 'automation', automationId: 'a' } } } }
-  assert.deepEqual(sessionsInView(state({ ...run, globalPanelOpen: true, globalView: 'automations' })), ['s1', 'g1'])
   assert.deepEqual(sessionsInView(state({ ...run, globalPanelOpen: true })), ['s1'])
-  assert.deepEqual(sessionsInView(state({ globalPanelOpen: true, globalView: 'automations' })), ['s1'])
+  assert.deepEqual(sessionsInView(state({ ...run, projectPage: 'automations' })), ['s1', 'g1'])
+  assert.deepEqual(sessionsInView(state({ ...run, projectPage: 'automations', automationChosen: 'gone' })), ['s1', 'g1'], "the list's first")
+  assert.deepEqual(sessionsInView(state({ ...run, projectPage: 'settings' })), ['s1'])
+  assert.deepEqual(sessionsInView(state({ projectPage: 'automations' })), ['s1'], 'no run tab: no console')
+  // The worktree's tab, the drawer's and the console, all three (main keeps three).
+  const three = { terminals: { ...run.terminals, g2: { worktreeId: '__global__' } }, activeTerminal: { 'r1:w1': 's1', __global__: 'g2' } }
+  assert.deepEqual(sessionsInView(state({ ...three, globalPanelOpen: true, projectPage: 'automations' })), ['s1', 'g2', 'g1'])
+  assert.deepEqual(sessionsInView(state({ ...run, projectPage: 'automations', automationEditing: true })), ['s1'], 'the editor holds the detail')
   assert.deepEqual(sessionsInView(state({ activeWorktreeId: null })), [])
   assert.deepEqual(sessionsInView(state({ serverWindow: null, globalPanelOpen: true })), [], 'a file window reports none')
   assert.equal(sameIds(['a', 'b'], ['a', 'b']), true)

@@ -285,7 +285,7 @@ test('the bonus: wood credited to a geared member\'s session grows by its percen
   assert.equal(marked[0].wood, 12.4, 'an outcome credited to the session: 10 + 24%')
 })
 
-test('the bonus: not for day hikers, automations, the garden or fishing, nor for pull requests (no session)', () => {
+test('the bonus: not for day hikers, the garden or fishing, nor for pull requests (no session); automations earn nothing', () => {
   const camp = newCamp(1, T0)
   for (const m of camp.crew) m.gear = { pack: 3, boots: 3, hat: 3, tool: 3 }
   for (const id of ['t1', 't2', 't3']) applyActivity(camp, ev('session.started', id), T0)
@@ -294,7 +294,7 @@ test('the bonus: not for day hikers, automations, the garden or fishing, nor for
   assert.equal(applyActivity(camp, ev('session.status', 'day', { from: 'working', to: 'done', cause: 'quiet' }), T0 + M)[0].wood, warmthFactor(0.5, 1), 'a day hiker')
   applyActivity(camp, ev('session.started', 'run', { automation: true, worktreeId: null }), T0)
   applyActivity(camp, ev('session.status', 'run', { automation: true, worktreeId: null, from: 'idle', to: 'working', cause: 'output' }), T0)
-  assert.equal(applyActivity(camp, ev('session.status', 'run', { automation: true, worktreeId: null, from: 'working', to: 'done', cause: 'quiet' }), T0 + M)[0].wood, warmthFactor(0.5, 1), 'an automation')
+  assert.deepEqual(applyActivity(camp, ev('session.status', 'run', { automation: true, worktreeId: null, from: 'working', to: 'done', cause: 'quiet' }), T0 + M), [], 'an automation earns nothing')
   assert.equal(applyActivity(camp, { kind: 'pr.linked', projectId: 'p', at: T0, repoId: 'r1', branch: 'feature/x', url: 'u' }, T0)[0].wood, 20)
   const rested = newCamp(2, T0)
   for (const m of rested.crew) m.gear = { pack: 3, boots: 3, hat: 3, tool: 3 }

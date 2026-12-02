@@ -86,14 +86,18 @@ test('session.stopped (an unload, a promote, Global sessions stopped) frees the 
   assert.equal(camp.crew.find((m) => m.id === member).restedAt, T0 + 5)
 })
 
-test("an automation's run tab never gets a member, but its minutes still earn wood", () => {
+test("an automation's run tab is not the camp's: no member, no wood, no wait, no activity", () => {
   const camp = newCamp(1, T0)
+  const wood = camp.wood
   applyActivity(camp, started('run', T0, true), T0)
   assert.deepEqual(camp.assignments, {})
   applyActivity(camp, S('run', 'idle', 'working', 'output', T0, true), T0)
   assert.deepEqual(camp.assignments, {}, 'not lazily either')
-  applyActivity(camp, S('run', 'working', 'idle', 'quiet', T0 + 2 * M, true), T0 + 2 * M)
-  assert.equal(camp.wood, 2 * 1.25)
+  assert.deepEqual(camp.spans, {})
+  assert.deepEqual(applyActivity(camp, S('run', 'working', 'attention', 'bell', T0 + 2 * M, true), T0 + 2 * M), [])
+  assert.equal(camp.wood, wood)
+  assert.deepEqual(camp.waiting, {})
+  assert.deepEqual(camp.lastActive, {}, 'its project is not stamped active')
   assert.ok(camp.crew.every((m) => m.xp === 0))
   // One stored before automations were told apart is let go on its next launch
   camp.assignments.run = { crew: camp.crew[0].id, project: 'p' }

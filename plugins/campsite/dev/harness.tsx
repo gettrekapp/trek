@@ -51,6 +51,7 @@ const s = (n: number, status: PluginSession['status'], worktree: string | null, 
   worktreeId: worktree,
   worktreeName: worktree,
   branch: worktree ? `feature/${worktree}` : null,
+  automation: false,
   ...extra
 })
 

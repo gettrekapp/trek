@@ -23,6 +23,7 @@ import { getBackend } from '../backend'
 import { useFeatures } from '../useFeatures'
 import { openTaskCount } from '../tasks'
 import { missedRows } from '../automations'
+import { runFlags } from '../automationConsole'
 import {
   ATTENTION_GROUP_LABELS,
   attentionGroup,
@@ -164,6 +165,9 @@ export function Sidebar({ worktrees, onAdd }: Props): React.JSX.Element {
   const openTasks = openTaskCount(project.tasks)
   const noteCount = project.repositories.reduce((n, r) => n + Object.keys(r.branchNotes ?? {}).length, 0)
   const missedCount = missedRows(project.automations).length
+  // A run console waiting on the user: the Automations row says so (the Global drawer no longer shows run tabs).
+  const runDecisions = useAppStore((s) => runFlags(s.terminals, s.decisions).decisions)
+  const runAttention = useAppStore((s) => runFlags(s.terminals, s.decisions).attention)
   // The window's connection is down: its commands are disabled until it is back.
   const offline = useAppStore((s) => s.serverOffline)
   const [filter, setFilter] = useState('')
@@ -838,6 +842,12 @@ export function Sidebar({ worktrees, onAdd }: Props): React.JSX.Element {
           >
             <NavIcon name="automations" />
             <span className="sidebar-nav-label">Automations</span>
+            {(runDecisions > 0 || runAttention) && (
+              <span
+                className={`sidebar-nav-dot ${runDecisions > 0 ? 'decision' : 'attention'}`}
+                title={runDecisions > 0 ? 'An automation’s run needs a decision' : 'An automation’s run needs you'}
+              />
+            )}
             {automationCount > 0 && <span className="sidebar-nav-count">{automationCount}</span>}
             {missedCount > 0 && (
               <span

@@ -23,13 +23,14 @@ const input = (over = {}) => ({
   activeWorktreeId: 'w2',
   activeTerminal: { w2: 'a', [G]: 'c' },
   globalPanelOpen: false,
+  consoleTab: null,
   ...over
 })
 
 test('pluginSessions: worktrees in order, each in tab order, then Global; unknown ids skipped', () => {
   const list = pluginSessions(input())
   assert.deepEqual(list.map((s) => s.terminalId), ['b', 'd', 'a', 'c'])
-  assert.deepEqual(list[0], { terminalId: 'b', label: 'Codex', provider: 'codex', status: 'attention', decision: false, worktreeId: 'w1', worktreeName: 'main', branch: 'main' })
+  assert.deepEqual(list[0], { terminalId: 'b', label: 'Codex', provider: 'codex', status: 'attention', decision: false, worktreeId: 'w1', worktreeName: 'main', branch: 'main', automation: false })
   assert.equal(list[1].decision, true)
   assert.equal(list[2].provider, 'claude', 'no llm: Claude')
   assert.deepEqual([list[3].worktreeId, list[3].worktreeName, list[3].branch], [null, null, null])
@@ -49,6 +50,16 @@ test("selectedTerminal: the active worktree's tab, the Global panel's while it i
   assert.equal(selectedTerminal(input({ globalPanelOpen: true })), 'c')
   assert.equal(selectedTerminal(input({ activeWorktreeId: null })), null)
   assert.equal(selectedTerminal(input({ activeTerminal: { w2: 'gone' } })), null)
+})
+
+test("an automation's run tab is flagged; it is selected as the Automations page's console, never as the drawer's tab", () => {
+  const terminals = { ...input().terminals, r: { id: 'r', worktreeId: G, title: 'Nightly', status: 'working', context: { kind: 'automation', automationId: 'n' } } }
+  const over = { terminals, terminalOrder: { w1: ['b'], w2: ['a'], [G]: ['c', 'r'] } }
+  const list = pluginSessions(input(over))
+  assert.deepEqual(list.map((s) => [s.terminalId, s.automation]), [['b', false], ['a', false], ['c', false], ['r', true]])
+  assert.equal(selectedTerminal(input({ ...over, consoleTab: 'r' })), 'r')
+  assert.equal(selectedTerminal(input({ ...over, consoleTab: 'r', globalPanelOpen: true })), 'c', 'the open drawer first')
+  assert.equal(selectedTerminal(input({ ...over, globalPanelOpen: true, activeTerminal: { [G]: 'r' } })), null)
 })
 
 test('sessionsSource: the same array until a change; listeners hear only real changes', () => {

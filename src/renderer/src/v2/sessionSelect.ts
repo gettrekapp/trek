@@ -4,7 +4,7 @@
 import type { SessionSelect } from '../../../shared/types'
 import type { SessionContext } from '../../../shared/model/types'
 import { V2_GLOBAL_WORKTREE_ID } from './projector.ts'
-import { tabView } from '../globalTabs.ts'
+import { isRunTab, consoleTab, type ConsoleState } from '../automationConsole.ts'
 
 export interface SelectView {
   /** The server project this window shows (null while it boots, or in an empty window) */
@@ -67,9 +67,9 @@ export function quietReveals(now: () => number): QuietReveals {
   }
 }
 
-export interface ViewState {
+export interface ViewState extends ConsoleState {
   serverWindow: unknown
-  terminals: Readonly<Record<string, { worktreeId: string; context?: SessionContext }>>
+  terminals: Readonly<Record<string, { worktreeId: string; status: string; context?: SessionContext }>>
   activeTerminal: Readonly<Record<string, string | undefined>>
   activeWorktreeId: string | null
   globalPanelOpen: boolean
@@ -78,8 +78,8 @@ export interface ViewState {
 
 /**
  * The sessions a server window shows (as terminals.ts's isTerminalInView, less
- * the focus, which main checks): the selected worktree's active tab, and the
- * Global panel's while it is open on its sessions or its automations' run tabs. An empty window reports none.
+ * the focus, which main checks): the selected worktree's active tab, the
+ * Global panel's while it is open on its sessions, and the Automations page's run console. An empty window reports none.
  */
 export function sessionsInView(s: ViewState): string[] {
   if (!s.serverWindow) return []
@@ -87,8 +87,10 @@ export function sessionsInView(s: ViewState): string[] {
   const tab = s.activeWorktreeId ? s.activeTerminal[s.activeWorktreeId] : undefined
   if (tab && s.terminals[tab]?.worktreeId === s.activeWorktreeId) out.push(tab)
   const global = s.globalPanelOpen && s.globalView !== 'bot' ? s.activeTerminal[V2_GLOBAL_WORKTREE_ID] : undefined
-  // Only a tab of the view shown: the active one may be the other view's while that view has none.
-  if (global && s.terminals[global] && tabView(s.terminals[global]) === s.globalView) out.push(global)
+  // Only a tab the drawer shows: the active one may be a run tab while the drawer has no other.
+  if (global && s.terminals[global] && !isRunTab(s.terminals[global])) out.push(global)
+  const run = consoleTab(s)
+  if (run !== null && !out.includes(run)) out.push(run)
   return out
 }
 
