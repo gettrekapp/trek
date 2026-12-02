@@ -79,6 +79,8 @@ import { createHash, randomBytes } from 'node:crypto'
 import { ServerConnection, globalSocketFactory } from '../src/shared/client/index.ts'
 import { fileURLToPath } from 'node:url'
 import { SERVER_HAS_ENVS, NO_ENVS } from './smokeShell.mjs'
+// The iOS Simulator plugin is set up on macOS servers only: a Simulator settings tab there, unavailable elsewhere.
+const SERVER_HAS_SIM = process.platform === 'darwin'
 import { realPath } from '../src/host/pathContainment.ts'
 import { writeFakeAgent, ARGS } from './fakeAgent.mjs'
 
@@ -1050,7 +1052,7 @@ try {
   // Environments too since 5a: the server runs them on its own machine.
   // Not on Windows, whose server has no environments: no Environments tab there.
   check("a server window's Settings show the project's tabs, General first", [await settingsTabNames(settings), await settings.locator('.settings-tab.active').textContent()], [
-    ['General', 'Agents', 'Sessions', 'Worktrees', ...(SERVER_HAS_ENVS ? ['Environments'] : []), 'Plugins'],
+    ['General', 'Agents', 'Sessions', 'Worktrees', ...(SERVER_HAS_SIM ? ['Simulator'] : []), ...(SERVER_HAS_ENVS ? ['Environments'] : []), 'Plugins'],
     'General'
   ])
   const tabHeadings = async (name) => {
@@ -1077,10 +1079,13 @@ try {
     ['Worktree tags', 'Custom tags', 'Linked directories'],
     ...(SERVER_HAS_ENVS ? [['Environments']] : []),
     // The agent plugins first (plugins A2); the selected first row is Claude Code, with its own section.
-    [['Plugins'], SERVER_HAS_ENVS
-      ? ['Claude Code', 'Codex', 'Gemini', 'Grok', 'Voice summaries', 'Linear', 'Azure DevOps', 'GitHub', 'Colima environments', 'Campsite']
-      // Windows: the env plugin isn't available there, so it is grouped after the plugins that are.
-      : ['Claude Code', 'Codex', 'Gemini', 'Grok', 'Voice summaries', 'Linear', 'Azure DevOps', 'GitHub', 'Campsite', 'Colima environments'], ['Claude Code']],
+    // Plugins not available on the server's platform are grouped after those that are, in registration order
+    // (the iOS Simulator before Colima environments).
+    [['Plugins'], [
+      'Claude Code', 'Codex', 'Gemini', 'Grok', 'Voice summaries', 'Linear', 'Azure DevOps', 'GitHub',
+      ...(SERVER_HAS_SIM ? ['iOS Simulator'] : []), ...(SERVER_HAS_ENVS ? ['Colima environments'] : []), 'Campsite',
+      ...(SERVER_HAS_SIM ? [] : ['iOS Simulator']), ...(SERVER_HAS_ENVS ? [] : ['Colima environments'])
+    ], ['Claude Code']],
     // "Saved tokens" is there only when tokens are stored unencrypted (a Linux runner without a keyring).
     // Tasks' switch (per project) sits after Appearance.
     ['Appearance', 'Tasks', 'Notifications', 'Local server', ...(tokensUnencrypted ? ['Saved tokens'] : [])]
