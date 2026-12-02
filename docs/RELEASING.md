@@ -166,10 +166,10 @@ notarization covers; with `--sign` it only checks the signature), and the smoke'
 checks it. `mac-app` puts the same file in Trek.app, where electron-builder re-signs it with the
 app. The darwin-x64 tarball has none.
 
-If the `trek-sim` job fails with **"No Xcode 27 on this runner"**, the `macos-latest` image does
-not have a stable Xcode 27 yet (it skips betas and release candidates). Find an image label that
-has one in GitHub's runner-images list (github.com/actions/runner-images, the macOS image's
-"Xcode" table; e.g. a `macos-26` or `macos-27` label, arm64) and pin the job's `runs-on` to it.
+The job runs on GitHub's `xcode-27` image (macOS 27, arm64), since `macos-latest` (macOS 26) has
+no Xcode 27; it picks the newest stable Xcode 27 there. If it fails with **"No Xcode 27 on this
+runner"**, the image changed: find a label that has one in GitHub's runner-images list
+(github.com/actions/runner-images, each macOS image's "Xcode" table) and pin `runs-on` to it.
 
 To build and check one locally (for this machine's platform):
 

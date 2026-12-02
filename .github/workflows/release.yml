@@ -477,7 +477,8 @@ jobs:
   trek-sim:
     name: trek-sim (signed, notarized)
     needs: version
-    runs-on: macos-latest
+    # GitHub's Xcode 27 image (macOS 27, arm64; Xcode 27.0-27.2): macos-latest (macOS 26) has no Xcode 27.
+    runs-on: xcode-27
     timeout-minutes: 60
     # The signing secrets, as for mac-app.
     environment: release
