@@ -25,7 +25,9 @@ interface Loaded {
   lines: number
 }
 
-const keyOf = (repoId: string, branch: string): string => `${repoId}\0${branch}`
+const branchKey = (repoId: string, branch: string): string => `${repoId}\0${branch}`
+/** A worktree event's branch key, or `${type}:${id}` for a subject event (no NUL, so never a branch key) */
+const keyOfEvent = (e: HistoryEvent): string => (e.subject ? `${e.subject.type}:${e.subject.id}` : branchKey(e.repoId as string, e.branch as string))
 
 export class HistoryStore {
   private readonly dir: string
@@ -80,13 +82,13 @@ export class HistoryStore {
 
   /** The branch's newest event */
   latest(projectId: string, repoId: string, branch: string): HistoryEvent | undefined {
-    const list = this.load(projectId).branches.get(keyOf(repoId, branch))
+    const list = this.load(projectId).branches.get(branchKey(repoId, branch))
     return list?.[list.length - 1]
   }
 
   /** Newest first: `limit` events older than `before` (an event id; an unknown one gives none) */
   list(projectId: string, repoId: string, branch: string, options: { before?: string; limit?: number } = {}): HistoryPage {
-    const all = this.load(projectId).branches.get(keyOf(repoId, branch)) ?? []
+    const all = this.load(projectId).branches.get(branchKey(repoId, branch)) ?? []
     let end = all.length
     if (options.before !== undefined) {
       const at = all.findIndex((e) => e.id === options.before)
@@ -99,7 +101,7 @@ export class HistoryStore {
 
   /** Every event of a branch, oldest first (a move carries them) */
   branch(projectId: string, repoId: string, branch: string): HistoryEvent[] {
-    return [...(this.load(projectId).branches.get(keyOf(repoId, branch)) ?? [])]
+    return [...(this.load(projectId).branches.get(branchKey(repoId, branch)) ?? [])]
   }
 
   /** A move's events, re-keyed to this repository and branch; ids already here (or repeated in the batch) are skipped, and each `at` is capped at now. The ids added. */
@@ -116,7 +118,7 @@ export class HistoryStore {
     }).map((e) => ({ ...e, at: Math.min(e.at, now), repoId, branch }))
     if (added.length === 0) return []
     const merged = [...current, ...added].sort((a, b) => a.at - b.at).slice(-this.max)
-    loaded.branches.set(keyOf(repoId, branch), merged)
+    loaded.branches.set(branchKey(repoId, branch), merged)
     this.compact(projectId)
     return added.map((e) => e.id)
   }
@@ -125,7 +127,7 @@ export class HistoryStore {
   remove(projectId: string, repoId: string, branch: string, ids: readonly string[]): void {
     if (ids.length === 0) return
     const loaded = this.load(projectId)
-    const key = keyOf(repoId, branch)
+    const key = branchKey(repoId, branch)
     const drop = new Set(ids)
     const had = loaded.branches.get(key) ?? []
     const left = had.filter((e) => !drop.has(e.id))
@@ -210,7 +212,7 @@ export class HistoryStore {
   }
 
   private put(loaded: Loaded, event: HistoryEvent): void {
-    const key = keyOf(event.repoId, event.branch)
+    const key = keyOfEvent(event)
     const list = loaded.branches.get(key) ?? []
     const at = list.findIndex((e) => e.id === event.id)
     if (at >= 0) list.splice(at, 1)

@@ -5,6 +5,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, statSync, readFileSync, 
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { HistoryStore } from '../server/src/history/store.ts'
+import { isHistoryEvent, sanitizeHistoryEvent } from '../src/shared/model/history.ts'
 import { posixOnly, removeDir } from './testPlatform.mjs'
 
 function dirFor(t) {
@@ -234,4 +235,19 @@ test('import: an id repeated in the batch is kept once; an at in the future is c
   assert.equal(events.length, 2)
   assert.equal(events[0].kind, 'created', 'the first of the repeated id')
   assert.ok(events[1].at >= before && events[1].at <= Date.now())
+})
+
+test('subject events: valid without repo/branch, with optional context, and sanitized keeping subject and detail', () => {
+  const base = { id: 's1', at: 1, kind: 'task.completed', actor: { kind: 'user' }, subject: { type: 'task', id: 't1', name: 'Fix it' } }
+  assert.equal(isHistoryEvent(base), true)
+  assert.equal(isHistoryEvent({ ...base, repoId: 'r', branch: 'feat', detail: 'd' }), true)
+  assert.equal(isHistoryEvent({ ...base, subject: { type: 'nope', id: 't1', name: 'x' } }), false)
+  assert.equal(isHistoryEvent({ ...base, subject: { type: 'task', id: '', name: 'x' } }), false)
+  assert.equal(isHistoryEvent({ ...base, detail: 'x'.repeat(2001) }), false)
+  // A worktree event still needs repoId and branch
+  assert.equal(isHistoryEvent({ id: 'w', at: 1, kind: 'created', actor: { kind: 'user' } }), false)
+  // A worktree kind cannot carry a subject, and a subject kind needs one
+  assert.equal(isHistoryEvent({ ...base, kind: 'created' }), false)
+  assert.equal(isHistoryEvent({ id: 'x', at: 1, repoId: 'r', branch: 'b', kind: 'task.completed', actor: { kind: 'user' } }), false)
+  assert.deepEqual(sanitizeHistoryEvent({ ...base, detail: 'd', extra: 1 }), { ...base, detail: 'd' })
 })

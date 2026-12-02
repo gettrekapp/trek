@@ -2,24 +2,30 @@
 // it and why. Kept per (repository, branch) on the server, apart from the project, so it survives
 // the worktree being removed and re-created and never grows the project's patches.
 
-export const HISTORY_KINDS = [
-  'created',
-  'removed',
-  'status',
-  'label.added',
-  'label.removed',
-  'note',
-  'ticket',
-  'pr',
-  'prWatch.on',
-  'prWatch.off',
-  'promoted',
-  'demoted',
-  'moved.out',
-  'moved.in'
+/** Kinds of a worktree (branch) event: no subject, repoId and branch required */
+export const WORKTREE_KINDS = [
+  'created', 'removed', 'status', 'label.added', 'label.removed', 'note', 'ticket', 'pr',
+  'prWatch.on', 'prWatch.off', 'promoted', 'demoted', 'moved.out', 'moved.in'
 ] as const
 
-export type HistoryKind = (typeof HISTORY_KINDS)[number]
+export const SUBJECT_KINDS = {
+  automation: ['automation.created', 'automation.edited', 'automation.enabled', 'automation.disabled', 'automation.deleted', 'automation.run'],
+  task: ['task.created', 'task.edited', 'task.completed', 'task.reopened', 'task.archived', 'task.unarchived', 'task.deleted', 'task.started'],
+  session: ['session.started', 'session.closed', 'session.decision']
+} as const
+
+export type SubjectType = keyof typeof SUBJECT_KINDS
+export const SUBJECT_TYPES = Object.keys(SUBJECT_KINDS) as SubjectType[]
+
+export const HISTORY_KINDS = [...WORKTREE_KINDS, ...SUBJECT_TYPES.flatMap((t) => SUBJECT_KINDS[t])] as const
+export type HistoryKind = (typeof WORKTREE_KINDS)[number] | (typeof SUBJECT_KINDS)[SubjectType][number]
+
+/** What a non-worktree event is about, named as it was then */
+export interface HistorySubject {
+  type: SubjectType
+  id: string
+  name: string
+}
 
 /** Who made a change: a Trek client's user, an MCP call (and its session, when it said), or Trek itself */
 export type HistoryActor =
@@ -39,8 +45,13 @@ export interface HistoryEvent {
   id: string
   /** Epoch ms */
   at: number
-  repoId: string
-  branch: string
+  /** A worktree event's repository and branch; on a subject event, optional context (a session's worktree, a task's started branch) */
+  repoId?: string
+  branch?: string
+  /** Absent: a worktree event */
+  subject?: HistorySubject
+  /** A one-line extra: an automation run's trigger and error */
+  detail?: string
   kind: HistoryKind
   actor: HistoryActor
   /** Why, as the MCP caller said it (trimmed, at most MAX_HISTORY_REASON characters) */
@@ -48,6 +59,9 @@ export interface HistoryEvent {
   from?: HistoryValue
   to?: HistoryValue
 }
+
+export type WorktreeHistoryEvent = HistoryEvent & { repoId: string; branch: string; subject?: undefined }
+export const isWorktreeEvent = (e: HistoryEvent): e is WorktreeHistoryEvent => e.subject === undefined
 
 /** `history.list`: newest first; `more` while older entries remain */
 export interface HistoryPage {
@@ -86,20 +100,32 @@ function isActor(v: unknown): boolean {
   return v.kind === 'mcp' && optionalString(v.terminalId) && optionalString(v.sessionTitle)
 }
 
+function isSubject(v: unknown): v is HistorySubject {
+  return isObject(v) && typeof v.type === 'string' && (SUBJECT_TYPES as string[]).includes(v.type) &&
+    typeof v.id === 'string' && v.id !== '' && v.id.length <= MAX_HISTORY_FIELD &&
+    typeof v.name === 'string' && v.name.length <= MAX_HISTORY_FIELD
+}
+
 /** The shape check for an event read from disk or carried by a move. */
 export function isHistoryEvent(v: unknown): v is HistoryEvent {
   if (!isObject(v)) return false
-  return (
+  const common =
     typeof v.id === 'string' && v.id !== '' && v.id.length <= MAX_HISTORY_FIELD &&
     typeof v.at === 'number' && Number.isFinite(v.at) &&
-    typeof v.repoId === 'string' &&
-    typeof v.branch === 'string' && v.branch !== '' &&
-    (HISTORY_KINDS as readonly unknown[]).includes(v.kind) &&
     isActor(v.actor) &&
     (v.reason === undefined || (typeof v.reason === 'string' && v.reason.length <= MAX_HISTORY_REASON)) &&
-    isValue(v.from) &&
-    isValue(v.to)
-  )
+    (v.detail === undefined || (typeof v.detail === 'string' && v.detail.length <= MAX_VALUE_TEXT)) &&
+    isValue(v.from) && isValue(v.to)
+  if (!common) return false
+  if (v.subject === undefined) {
+    return typeof v.repoId === 'string' && typeof v.branch === 'string' && v.branch !== '' &&
+      (WORKTREE_KINDS as readonly unknown[]).includes(v.kind)
+  }
+  if (!isSubject(v.subject)) return false
+  if (!(SUBJECT_KINDS[v.subject.type] as readonly unknown[]).includes(v.kind)) return false
+  // Context: both or neither
+  if (v.repoId === undefined && v.branch === undefined) return true
+  return typeof v.repoId === 'string' && typeof v.branch === 'string' && v.branch !== ''
 }
 
 const valueOf = (v: HistoryValue | undefined): { value?: HistoryValue } => {
@@ -118,8 +144,12 @@ export function sanitizeHistoryEvent(v: unknown): HistoryEvent | null {
   const from = valueOf(v.from).value
   const to = valueOf(v.to).value
   return {
-    id: v.id, at: v.at, repoId: v.repoId, branch: v.branch, kind: v.kind, actor,
+    id: v.id, at: v.at, kind: v.kind, actor,
+    ...(v.repoId !== undefined ? { repoId: v.repoId } : {}),
+    ...(v.branch !== undefined ? { branch: v.branch } : {}),
+    ...(v.subject ? { subject: { type: v.subject.type, id: v.subject.id, name: v.subject.name } } : {}),
     ...(v.reason !== undefined ? { reason: v.reason } : {}),
+    ...(v.detail !== undefined ? { detail: v.detail } : {}),
     ...(from ? { from } : {}),
     ...(to ? { to } : {})
   }
