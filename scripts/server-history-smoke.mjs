@@ -84,12 +84,8 @@ dialog.showMessageBox = async (...args) => {
   globalThis.__dialogs.push({ type: o.type ?? null, message: o.message })
   return { response: 0, checkboxChecked: false }
 }
-// main's OS notifications are recorded, not shown; the smoke clicks one through __notes[i].n.
-globalThis.__notes = []
-Notification.isSupported = () => true
-Notification.prototype.show = function () {
-  globalThis.__notes.push({ title: this.title, body: this.body, n: this })
-}
+// main's OS notifications are not shown.
+Notification.prototype.show = function () {}
 `
 )
 
@@ -145,7 +141,7 @@ const connect = async (url, client) => {
 }
 
 try {
-  // ---- 1. The server, with a stub gh signed in, and a project on it --------------------------------
+  // ---- 1. The server (gh stubbed as signed out: smokeGh.mjs), and a project on it-----------------------
 
   const port = await freePort()
   await new Promise((resolve, reject) => {
@@ -189,6 +185,9 @@ try {
   const snap = await project()
   const appRepoId = snap.repositories[0].id
   const libRepoId = snap.repositories[1].id
+  // More than a page (100) of older entries, so the page has Load older.
+  const BULK = 101
+  for (let i = 0; i < BULK; i++) await sdk.request('task.save', { projectId, task: { title: `Bulk ${i}` } })
   const { id: docsTaskId } = await sdk.request('task.save', { projectId, task: { title: 'Write the docs' } })
   await sdk.request('task.setCompleted', { projectId, taskId: docsTaskId, completed: true })
   await sdk.request('worktree.create', { projectId, repoId: appRepoId, branch: 'feature-x', createBranch: true })
@@ -243,6 +242,11 @@ try {
   check("a worktree row's chip names the branch", await chip('status').textContent(), 'feature-x')
   check('…and is a worktree chip', await chip('status').evaluate((el) => el.classList.contains('history-subject-worktree')), true)
   check('session rows are hidden at Changes', (await kinds()).some((k) => k.startsWith('session.')), false)
+  const loadOlder = page.locator('.history-more')
+  check('a page of 100 rows, with Load older', [(await kinds()).length, await loadOlder.isVisible()], [100, true])
+  await loadOlder.click()
+  check('Load older brings the rest, and goes', await until(async () => [(await kinds()).length > 100, await loadOlder.count()], [true, 0]), [true, 0])
+  check('…down to the first bulk task', await until(() => page.locator('.history-subject', { hasText: /^Bulk 0$/ }).count(), 1), 1)
 
   const shot = process.env.HISTORY_SMOKE_SCREENSHOT
   if (shot) await win.screenshot({ path: shot })
@@ -265,7 +269,8 @@ try {
     const have = await kinds()
     return have.length > 0 && have.every((k) => k.startsWith('task.'))
   }, true), true)
-  await typeChip('Tasks').click()
+  check('…and is marked aria-disabled', await typeChip('Tasks').getAttribute('aria-disabled'), 'true')
+  await typeChip('Tasks').click({ force: true })
   check('the last chip on stays on', await page.locator('.history-types button[aria-pressed="true"]').allTextContents(), ['Tasks'])
   for (const label of ['Worktrees', 'Automations', 'Sessions']) await typeChip(label).click()
   check('every type back on', await until(() => hasKinds(changes), true), true)

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { getBackend } from '../backend'
 import { instanceForInfo, mergedWorktrees, tagStyle, useAppStore } from '../store'
 import { revealTerminal } from '../terminals'
+import { useFeatures } from '../useFeatures'
 import { actorLabel, describeParts, groupByDay, mergeHistory, subjectLabel } from '../../../shared/historyText'
 import { HISTORY_FEED_TYPES, HISTORY_LEVELS, historyLevel, subjectType, type HistoryFeedType } from '../../../shared/historyLevel'
 import type { HistoryEvent } from '../../../shared/model/history'
@@ -23,12 +24,25 @@ const ACTORS: { value: HistoryActorFilter | ''; label: string }[] = [
 /** Each project's filters, kept while the window lives: closing the page and coming back keeps them. */
 const filtersByProject = new Map<string, HistoryFilters>()
 
-/** Where a subject chip leads now, as words for its title; null when it leads nowhere (gone, or nothing to show). */
-function chipDestination(target: SubjectTarget | null, worktrees: readonly GitWorktreeInfo[], sessions: Readonly<Record<string, unknown>>): string | null {
+/** What a chip can lead to in this window right now */
+interface ChipWorld {
+  worktrees: readonly GitWorktreeInfo[]
+  sessions: Readonly<Record<string, unknown>>
+  /** The Tasks page is there (the feature, and Tasks on for the project) */
+  tasks: boolean
+  /** The Automations page is there */
+  automations: boolean
+}
+
+/** Where a subject chip leads now, as words for its title; null when it leads nowhere (gone, or a page this window lacks). */
+function chipDestination(target: SubjectTarget | null, world: ChipWorld): string | null {
   if (!target) return null
-  if (target.kind === 'worktree') return worktrees.some((w) => w.repoId === target.repoId && w.branch === target.branch) ? `Show the worktree ${target.branch}` : null
-  if (target.kind === 'page') return target.page === 'automations' ? 'Open Automations' : 'Open Tasks'
-  return Object.hasOwn(sessions, target.sessionId) ? 'Show this session' : null
+  if (target.kind === 'worktree') return world.worktrees.some((w) => w.repoId === target.repoId && w.branch === target.branch) ? `Show the worktree ${target.branch}` : null
+  if (target.kind === 'page') {
+    if (target.page === 'automations') return world.automations ? 'Open Automations' : null
+    return world.tasks ? 'Open Tasks' : null
+  }
+  return Object.hasOwn(world.sessions, target.sessionId) ? 'Show this session' : null
 }
 
 /**
@@ -43,7 +57,19 @@ export function HistoryPage({ visible }: Props): React.JSX.Element {
   const terminals = useAppStore((s) => s.terminals)
   const offline = useAppStore((s) => s.serverOffline)
   const projectId = useAppStore((s) => (s.serverWindow ? `${s.serverWindow.serverEntryId}\n${s.serverWindow.projectId}` : ''))
-  const [filters, setFiltersState] = useState<HistoryFilters>(() => filtersByProject.get(projectId) ?? DEFAULT_FILTERS)
+  const features = useFeatures()
+  const tasksOn = useAppStore((s) => features.tasks && s.project?.tasksEnabled !== false)
+  const [chosen, setFiltersState] = useState<HistoryFilters>(() => filtersByProject.get(projectId) ?? DEFAULT_FILTERS)
+  const repositories = project?.repositories ?? []
+  // A repository chosen earlier and since removed: the filter falls back to every repository, so the
+  // feed is never asked about a repository the server no longer has.
+  const staleRepo = chosen.repoId !== null && project !== null && !repositories.some((r) => r.id === chosen.repoId)
+  const filters: HistoryFilters = staleRepo ? { ...chosen, repoId: null, branch: null } : chosen
+  useEffect(() => {
+    if (staleRepo) filtersByProject.set(projectId, filters)
+    // `filters` follows `staleRepo` and `chosen`.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [staleRepo, projectId])
   const [events, setEvents] = useState<HistoryEvent[]>([])
   const [more, setMore] = useState(false)
   const [loading, setLoading] = useState(false)
@@ -75,6 +101,8 @@ export function HistoryPage({ visible }: Props): React.JSX.Element {
     setLoading(true)
     const off = backend.history.onRecorded((event) => {
       if (matchesFilters(event, filters)) setEvents((list) => mergeHistory(list, [event]))
+      // A newer version of a listed entry that no longer matches (an edit coalesced into it): it goes.
+      else setEvents((list) => (list.some((e) => e.id === event.id) ? list.filter((e) => e.id !== event.id) : list))
     })
     backend.history
       .feed(feedQuery(filters))
@@ -123,7 +151,6 @@ export function HistoryPage({ visible }: Props): React.JSX.Element {
       })
   }
 
-  const repositories = project?.repositories ?? []
   const worktrees = project ? mergedWorktrees(project, hostWorktrees) : []
   const branches = filters.repoId ? [...new Set(worktrees.filter((w) => w.repoId === filters.repoId && w.branch).map((w) => w.branch as string))].sort() : []
   const severalRepos = repositories.length > 1
@@ -171,6 +198,7 @@ export function HistoryPage({ visible }: Props): React.JSX.Element {
                 key={type}
                 className={`history-type history-type-${type}${on ? ' active' : ''}`}
                 aria-pressed={on}
+                aria-disabled={on && filters.types.length === 1 ? true : undefined}
                 title={on && filters.types.length === 1 ? 'At least one kind stays shown' : undefined}
                 onClick={() => toggleType(type)}
               >
@@ -239,7 +267,7 @@ export function HistoryPage({ visible }: Props): React.JSX.Element {
             {group.events.map((e) => {
               const type = subjectType(e)
               const target = subjectTarget(e)
-              const destination = chipDestination(target, worktrees, terminals)
+              const destination = chipDestination(target, { worktrees, sessions: terminals, tasks: tasksOn, automations: features.automations })
               // Task started names its branch already.
               const where = e.subject && e.kind !== 'task.started' ? e.context : undefined
               const repo = severalRepos ? repoName(e.subject ? e.context?.repoId : e.repoId) : undefined

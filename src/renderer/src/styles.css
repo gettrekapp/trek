@@ -1129,7 +1129,8 @@ button:disabled {
    over a page still closes on a click on the page. */
 .workspace-main > .settings-panel,
 .workspace-main > .automations-panel,
-.workspace-main > .tasks-panel {
+.workspace-main > .tasks-panel,
+.workspace-main > .history-page {
   z-index: 10;
 }
 
