@@ -101,7 +101,7 @@ test('describeEvent for subject kinds', () => {
   assert.equal(describeEvent(sub('task.archived', 'task')), 'Task archived')
   assert.equal(describeEvent(sub('task.unarchived', 'task')), 'Task unarchived')
   assert.equal(describeEvent(sub('task.deleted', 'task')), 'Task deleted')
-  assert.equal(describeEvent(sub('task.started', 'task', { repoId: 'r', branch: 'task/fix-it' })), 'Task started on task/fix-it')
+  assert.equal(describeEvent(sub('task.started', 'task', { context: { repoId: 'r', branch: 'task/fix-it' } })), 'Task started on task/fix-it')
   assert.equal(describeEvent(sub('session.started', 'session')), 'Session started')
   assert.equal(describeEvent(sub('session.closed', 'session')), 'Session closed')
   assert.equal(describeEvent(sub('session.decision', 'session')), 'Asked for a decision')

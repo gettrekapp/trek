@@ -62,7 +62,7 @@ export function describeParts(e: HistoryEvent): HistoryPart[] {
     case 'task.archived': return ['Task archived']
     case 'task.unarchived': return ['Task unarchived']
     case 'task.deleted': return ['Task deleted']
-    case 'task.started': return e.branch ? [`Task started on ${e.branch}`] : ['Task started']
+    case 'task.started': return e.context?.branch ? [`Task started on ${e.context.branch}`] : ['Task started']
     case 'session.started': return ['Session started']
     case 'session.closed': return ['Session closed']
     case 'session.decision': return ['Asked for a decision']

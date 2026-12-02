@@ -116,7 +116,7 @@ export function recordSubject(
   const store = ctx.history
   if (!store) return
   try {
-    const reason = attribution.reason?.slice(0, MAX_HISTORY_REASON)
+    const reason = attribution.reason?.slice(0, MAX_HISTORY_REASON) || undefined
     const actor = clampActor(attribution.actor)
     const clamped: HistorySubject = { type: subject.type, id: subject.id.slice(0, MAX_HISTORY_FIELD), name: subject.name.slice(0, MAX_HISTORY_FIELD) }
     const latest = EDIT_KINDS.has(kind) ? store.latestOf(projectId, clamped.type, clamped.id) : undefined
@@ -127,7 +127,7 @@ export function recordSubject(
       kind,
       actor,
       subject: clamped,
-      ...(extra.context ? { repoId: extra.context.repoId, branch: extra.context.branch } : {}),
+      ...(extra.context && extra.context.branch ? { context: { repoId: extra.context.repoId, branch: extra.context.branch } } : {}),
       ...(reason ? { reason } : {}),
       ...(extra.detail ? { detail: extra.detail.slice(0, MAX_VALUE_TEXT) } : {}),
       ...(extra.from ? { from: clampValue(extra.from) } : {}),

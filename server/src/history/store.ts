@@ -7,8 +7,8 @@
 import { appendFileSync, mkdirSync, readFileSync, unlinkSync } from 'node:fs'
 import { join } from 'node:path'
 import { writeFileAtomic } from '../../../src/host/atomicWrite.ts'
-import { historyLevel, subjectType } from '../../../src/shared/historyLevel.ts'
-import { HISTORY_PAGE_SIZE, MAX_HISTORY_PER_BRANCH, isHistoryEvent, type HistoryEvent, type HistoryPage } from '../../../src/shared/model/history.ts'
+import { historyLevel, subjectType, type HistoryFeedType } from '../../../src/shared/historyLevel.ts'
+import { HISTORY_PAGE_SIZE, MAX_HISTORY_PER_BRANCH, isHistoryEvent, isWorktreeEvent, type HistoryEvent, type HistoryPage } from '../../../src/shared/model/history.ts'
 import type { HealthWarning } from '../../../src/shared/model/types'
 
 export interface HistoryStoreOptions {
@@ -21,7 +21,7 @@ export interface HistoryStoreOptions {
 }
 
 interface Loaded {
-  /** `${repoId}\0${branch}` → its events, oldest first */
+  /** `${repoId}\0${branch}` (a worktree's events) or `${type}:${id}` (a subject's) → its events, oldest first */
   branches: Map<string, HistoryEvent[]>
   /** Lines in the file */
   lines: number
@@ -32,7 +32,7 @@ interface Loaded {
 
 export interface FeedOptions {
   level?: 1 | 2 | 3
-  types?: readonly string[]
+  types?: readonly HistoryFeedType[]
   repoId?: string
   branch?: string
   actor?: 'user' | 'mcp' | 'trek'
@@ -128,8 +128,8 @@ export class HistoryStore {
     const all = [...loaded.branches.values()].flat().filter((e) =>
       historyLevel(e) <= level &&
       (!options.types || options.types.includes(subjectType(e))) &&
-      (options.repoId === undefined || e.repoId === options.repoId) &&
-      (options.branch === undefined || e.branch === options.branch) &&
+      (options.repoId === undefined || (e.repoId ?? e.context?.repoId) === options.repoId) &&
+      (options.branch === undefined || (e.branch ?? e.context?.branch) === options.branch) &&
       (options.actor === undefined || e.actor.kind === options.actor)
     ).sort((a, b) => b.at - a.at || seqOf(b) - seqOf(a))
     let start = 0
@@ -156,7 +156,7 @@ export class HistoryStore {
     const now = Date.now()
     // Each id once (the first), and never later than now: a source with a fast clock must not sort after this server's newer entries.
     const added = events.filter((e) => {
-      if (have.has(e.id)) return false
+      if (!isWorktreeEvent(e) || have.has(e.id)) return false
       have.add(e.id)
       return true
     }).map((e) => ({ ...e, at: Math.min(e.at, now), repoId, branch }))
@@ -284,7 +284,7 @@ export class HistoryStore {
     const at = list.findIndex((e) => e.id === event.id)
     if (at >= 0) list.splice(at, 1)
     list.push(event)
-    if (list.length > this.max) list.splice(0, list.length - this.max)
+    if (list.length > this.max) for (const gone of list.splice(0, list.length - this.max)) loaded.order.delete(gone.id)
     loaded.branches.set(key, list)
     loaded.order.set(event.id, ++loaded.seq)
   }
@@ -297,8 +297,12 @@ export class HistoryStore {
 
   private compact(projectId: string): void {
     const loaded = this.load(projectId)
+    const seqOf = (e: HistoryEvent): number => loaded.order.get(e.id) ?? 0
+    const events = [...loaded.branches.values()].flat().sort((a, b) => a.at - b.at || seqOf(a) - seqOf(b))
+    // The order map holds only live events (the cap, remove and dropRepo leave ids behind)
+    const live = new Set(events.map((e) => e.id))
+    for (const id of loaded.order.keys()) if (!live.has(id)) loaded.order.delete(id)
     if (this.readFailed.has(projectId)) return
-    const events = [...loaded.branches.values()].flat().sort((a, b) => a.at - b.at)
     const ok = this.write(projectId, () => {
       mkdirSync(this.dir, { recursive: true, mode: 0o700 })
       writeFileAtomic(this.file(projectId), events.map((e) => JSON.stringify(e) + '\n').join(''), 0o600)

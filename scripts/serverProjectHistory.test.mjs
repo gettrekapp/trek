@@ -21,7 +21,7 @@ test('recordSubject records with the context attribution, an explicit one, and c
   recordSubject({ history }, 'p', subject, 'task.started', { context: { repoId: 'r', branch: 'task/fix-it' } }, BY_TREK)
   const [started, created] = history.feed('p').events
   assert.deepEqual([created.kind, created.actor, created.subject], ['task.created', { kind: 'user' }, subject])
-  assert.deepEqual([started.kind, started.actor, started.repoId, started.branch], ['task.started', { kind: 'trek' }, 'r', 'task/fix-it'])
+  assert.deepEqual([started.kind, started.actor, started.context, started.repoId], ['task.started', { kind: 'trek' }, { repoId: 'r', branch: 'task/fix-it' }, undefined])
   recordSubject({}, 'p', subject, 'task.created') // no store: nothing, no throw
 })
 
@@ -43,4 +43,11 @@ test('recordSubject clamps the name and detail', (t) => {
   const [e] = history.feed('p').events
   assert.equal(e.subject.name.length, 200)
   assert.equal(e.detail.length, 2000)
+})
+
+test('recordSubject drops an empty-branch context and an empty reason instead of failing', (t) => {
+  const history = storeFor(t)
+  recordSubject({ history }, 'p', subject, 'task.started', { context: { repoId: 'r', branch: '' } }, { actor: { kind: 'user' }, reason: '' })
+  const [e] = history.feed('p').events
+  assert.deepEqual([e.context, e.reason], [undefined, undefined])
 })

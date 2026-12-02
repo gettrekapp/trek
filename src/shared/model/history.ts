@@ -45,9 +45,11 @@ export interface HistoryEvent {
   id: string
   /** Epoch ms */
   at: number
-  /** A worktree event's repository and branch; on a subject event, optional context (a session's worktree, a task's started branch) */
+  /** A worktree event's repository and branch; never on a subject event (see `context`) */
   repoId?: string
   branch?: string
+  /** A subject event's worktree (a session's worktree, a task's started branch); kept apart from repoId/branch so panels that filter by those never show subject events */
+  context?: { repoId: string; branch: string }
   /** Absent: a worktree event */
   subject?: HistorySubject
   /** A one-line extra: an automation run's trigger and error */
@@ -102,7 +104,7 @@ function isActor(v: unknown): boolean {
 
 function isSubject(v: unknown): v is HistorySubject {
   return isObject(v) && typeof v.type === 'string' && (SUBJECT_TYPES as string[]).includes(v.type) &&
-    typeof v.id === 'string' && v.id !== '' && v.id.length <= MAX_HISTORY_FIELD &&
+    typeof v.id === 'string' && v.id !== '' && v.id.length <= MAX_HISTORY_FIELD && !v.id.includes('\0') &&
     typeof v.name === 'string' && v.name.length <= MAX_HISTORY_FIELD
 }
 
@@ -123,9 +125,9 @@ export function isHistoryEvent(v: unknown): v is HistoryEvent {
   }
   if (!isSubject(v.subject)) return false
   if (!(SUBJECT_KINDS[v.subject.type] as readonly unknown[]).includes(v.kind)) return false
-  // Context: both or neither
-  if (v.repoId === undefined && v.branch === undefined) return true
-  return typeof v.repoId === 'string' && typeof v.branch === 'string' && v.branch !== ''
+  if (v.repoId !== undefined || v.branch !== undefined) return false
+  if (v.context === undefined) return true
+  return isObject(v.context) && typeof v.context.repoId === 'string' && typeof v.context.branch === 'string' && v.context.branch !== ''
 }
 
 const valueOf = (v: HistoryValue | undefined): { value?: HistoryValue } => {
@@ -147,6 +149,7 @@ export function sanitizeHistoryEvent(v: unknown): HistoryEvent | null {
     id: v.id, at: v.at, kind: v.kind, actor,
     ...(v.repoId !== undefined ? { repoId: v.repoId } : {}),
     ...(v.branch !== undefined ? { branch: v.branch } : {}),
+    ...(v.context ? { context: { repoId: v.context.repoId, branch: v.context.branch } } : {}),
     ...(v.subject ? { subject: { type: v.subject.type, id: v.subject.id, name: v.subject.name } } : {}),
     ...(v.reason !== undefined ? { reason: v.reason } : {}),
     ...(v.detail !== undefined ? { detail: v.detail } : {}),
