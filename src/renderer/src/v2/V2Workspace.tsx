@@ -13,6 +13,7 @@ import { SettingsPanel } from '../components/SettingsPanel'
 import { AllNotesPanel } from '../components/AllNotesPanel'
 import { AutomationsPanel } from '../components/AutomationsPanel'
 import { TasksPanel } from '../components/TasksPanel'
+import { HistoryPage } from '../components/HistoryPage'
 import { PluginSlot } from '../plugins/PluginHost'
 import { answerRepoPath, cancelRepoPath, useRepoPathRequest } from './repoPathPrompt'
 import { defaultTeardown, teardownBlocking } from '../../../shared/teardown'
@@ -42,6 +43,11 @@ export function V2Workspace(): React.JSX.Element {
   useEffect(() => {
     if (!tasksOn && projectPage === 'tasks') useAppStore.getState().closeProjectPage()
   }, [tasksOn, projectPage])
+  // A server without the project feed (an older one, after a reconnect): no History page.
+  const historyOn = features.projectHistory
+  useEffect(() => {
+    if (!historyOn && projectPage === 'history') useAppStore.getState().closeProjectPage()
+  }, [historyOn, projectPage])
   const globalTabs = useAppStore((s) => s.terminalOrder[GLOBAL_WORKTREE_ID]?.length ?? 0)
   const globalMode = globalPanelMode(features, globalTabs)
   // promote_to_primary (5e): an agent's request shows this window's promote confirmation. Started
@@ -101,6 +107,7 @@ export function V2Workspace(): React.JSX.Element {
           <AllNotesPanel visible={projectPage === 'notes'} worktrees={worktrees} />
           {features.settingsEdit && <SettingsPanel visible={projectPage === 'settings'} />}
           {tasksOn && <TasksPanel visible={projectPage === 'tasks'} />}
+          {features.projectHistory && <HistoryPage visible={projectPage === 'history'} />}
           {features.automations && <AutomationsPanel visible={projectPage === 'automations'} />}
         </div>
         {addRepoId && <AddWorktreeModal repoId={addRepoId} onClose={() => setAddRepoId(null)} />}
