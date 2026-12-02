@@ -39,7 +39,7 @@ const foldNote = (first: HistoryValue | undefined, next: HistoryValue | undefine
   next?.text === 'cleared' ? next : first?.text === 'added' ? first : next
 
 /** Entries keep ids, colours and session names at most MAX_HISTORY_FIELD long (isHistoryEvent refuses longer) */
-function clampActor(actor: HistoryActor): HistoryActor {
+export function clampActor(actor: HistoryActor): HistoryActor {
   if (actor.kind !== 'mcp') return actor
   return {
     kind: 'mcp',

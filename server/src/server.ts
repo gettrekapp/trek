@@ -52,6 +52,7 @@ import { installedIdReserved } from './plugins/reserved.ts'
 import { mcpContext } from './plugins/mcp.ts'
 import { PrWatcher } from './prWatch/watcher.ts'
 import { AutomationScheduler } from './automations/scheduler.ts'
+import { migrateAutomationRuns } from './history/migrate.ts'
 import { HistoryStore } from './history/store.ts'
 import { PromoteRequests } from './promote/requests.ts'
 import { UiSelections } from './ui/selections.ts'
@@ -267,9 +268,12 @@ export function startServer(
       })
     : undefined
   prWatch?.start()
+  // The automations' past runs, from before the project history kept them (each once: their ids are fixed)
+  if (history) migrateAutomationRuns(history, projects.all())
   const automations = new AutomationScheduler({
     projects,
     sessions,
+    history,
     tickMs: options.automations?.tickMs,
     now: options.automations?.now,
     log: (message) => console.error(message)

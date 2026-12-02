@@ -11,6 +11,9 @@ import type { Automation, AutomationMissed, AutomationRun, Project, Session, Ses
 import { formatWall, parseCron, slotSpan } from '../../../src/shared/cron.ts'
 import type { LlmSelection } from '../../../src/shared/providers/types'
 import { codedError } from '../errors.ts'
+import { runEvent } from '../history/migrate.ts'
+import { BY_USER, clampActor, type Attribution } from '../history/record.ts'
+import type { HistoryStore } from '../history/store.ts'
 import type { ProjectState } from '../projects/state.ts'
 import { MAX_TITLE_LENGTH } from '../sessions/limits.ts'
 
@@ -90,6 +93,8 @@ export interface AutomationSchedulerDeps {
     start(p: StartGlobal, options: { context: SessionContext }): { sessionId: string; ptyId: string }
     renew(p: RenewSession): { ptyId: string }
   }
+  /** Where each run is recorded (`automation.run`); without it nothing is */
+  history?: HistoryStore
   now?: () => number
   tickMs?: number
   log?: (message: string) => void
@@ -158,9 +163,10 @@ export class AutomationScheduler {
 
   /**
    * Runs the automation now in its run tab (opened, or renewed) and records it; skips it while the
-   * tab is busy. `error`: why it failed (as thrown) or was skipped (CONFLICT).
+   * tab is busy. `error`: why it failed (as thrown) or was skipped (CONFLICT). A manual run is the
+   * `attribution`'s (the user when absent); a scheduled or missed one is Trek's.
    */
-  run(projectId: string, automationId: string, trigger: AutomationRun['trigger'], slot?: number): { run: AutomationRun; error?: unknown } {
+  run(projectId: string, automationId: string, trigger: AutomationRun['trigger'], slot?: number, attribution?: Attribution): { run: AutomationRun; error?: unknown } {
     const project = this.deps.projects.require(projectId)
     const a = project.automations?.find((x) => x.id === automationId)
     if (!a) throw codedError('NOT_FOUND', `No automation with id "${automationId}"`)
@@ -199,6 +205,11 @@ export class AutomationScheduler {
       const target = d.automations?.find((x) => x.id === automationId)
       if (target) target.history = [run, ...target.history].slice(0, AUTOMATION_HISTORY)
     })
+    try {
+      this.deps.history?.record(projectId, runEvent(a, run, trigger === 'manual' ? clampActor((attribution ?? BY_USER).actor) : { kind: 'trek' }))
+    } catch (err) {
+      this.deps.log?.(`automations: ${projectId}/${automationId}: run not recorded in the history: ${(err as Error).message}`)
+    }
     return error === undefined ? { run } : { run, error }
   }
 }
