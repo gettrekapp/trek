@@ -1,11 +1,13 @@
-// Each project's worktree history: `<dir>/<projectId>.jsonl`, one HistoryEvent per line, appended.
-// A line whose id was seen before replaces that event and makes it the branch's newest (a note
-// edit folded into the entry before it). Each branch keeps its newest `maxPerBranch` events; the
+// Each project's history: `<dir>/<projectId>.jsonl`, one HistoryEvent per line, appended. Worktree
+// events are kept per branch, and automation/task/session events per subject (`${type}:${id}`).
+// A line whose id was seen before replaces that event and makes it its key's newest (a note
+// edit folded into the entry before it). Each key keeps its newest `maxPerBranch` events; the
 // file is rewritten once it holds more than twice as many lines as live events (+50). A failed
 // write is a health warning and never throws: the history must never block the change it records.
 import { appendFileSync, mkdirSync, readFileSync, unlinkSync } from 'node:fs'
 import { join } from 'node:path'
 import { writeFileAtomic } from '../../../src/host/atomicWrite.ts'
+import { historyLevel, subjectType } from '../../../src/shared/historyLevel.ts'
 import { HISTORY_PAGE_SIZE, MAX_HISTORY_PER_BRANCH, isHistoryEvent, type HistoryEvent, type HistoryPage } from '../../../src/shared/model/history.ts'
 import type { HealthWarning } from '../../../src/shared/model/types'
 
@@ -23,6 +25,19 @@ interface Loaded {
   branches: Map<string, HistoryEvent[]>
   /** Lines in the file */
   lines: number
+  /** event id → the order it was put in, to keep events of one millisecond in recording order */
+  order: Map<string, number>
+  seq: number
+}
+
+export interface FeedOptions {
+  level?: 1 | 2 | 3
+  types?: readonly string[]
+  repoId?: string
+  branch?: string
+  actor?: 'user' | 'mcp' | 'trek'
+  before?: string
+  limit?: number
 }
 
 const branchKey = (repoId: string, branch: string): string => `${repoId}\0${branch}`
@@ -99,6 +114,35 @@ export class HistoryStore {
     return { events: all.slice(start, end).reverse(), more: start > 0 }
   }
 
+  /** A subject's newest event */
+  latestOf(projectId: string, type: string, id: string): HistoryEvent | undefined {
+    const list = this.load(projectId).branches.get(`${type}:${id}`)
+    return list?.[list.length - 1]
+  }
+
+  /** Every event of the project, newest first, filtered; `before` an event id of the same filtered list (unknown: none) */
+  feed(projectId: string, options: FeedOptions = {}): HistoryPage {
+    const loaded = this.load(projectId)
+    const level = options.level ?? 3
+    const seqOf = (e: HistoryEvent): number => loaded.order.get(e.id) ?? 0
+    const all = [...loaded.branches.values()].flat().filter((e) =>
+      historyLevel(e) <= level &&
+      (!options.types || options.types.includes(subjectType(e))) &&
+      (options.repoId === undefined || e.repoId === options.repoId) &&
+      (options.branch === undefined || e.branch === options.branch) &&
+      (options.actor === undefined || e.actor.kind === options.actor)
+    ).sort((a, b) => b.at - a.at || seqOf(b) - seqOf(a))
+    let start = 0
+    if (options.before !== undefined) {
+      const at = all.findIndex((e) => e.id === options.before)
+      if (at < 0) return { events: [], more: false }
+      start = at + 1
+    }
+    const asked = Number.isFinite(options.limit) ? Math.floor(options.limit as number) : HISTORY_PAGE_SIZE
+    const size = Math.min(Math.max(asked, 1), HISTORY_PAGE_SIZE)
+    return { events: all.slice(start, start + size), more: start + size < all.length }
+  }
+
   /** Every event of a branch, oldest first (a move carries them) */
   branch(projectId: string, repoId: string, branch: string): HistoryEvent[] {
     return [...(this.load(projectId).branches.get(branchKey(repoId, branch)) ?? [])]
@@ -119,6 +163,29 @@ export class HistoryStore {
     if (added.length === 0) return []
     const merged = [...current, ...added].sort((a, b) => a.at - b.at).slice(-this.max)
     loaded.branches.set(branchKey(repoId, branch), merged)
+    for (const e of added) loaded.order.set(e.id, ++loaded.seq)
+    this.compact(projectId)
+    return added.map((e) => e.id)
+  }
+
+  /** Pre-made events (the automation-run migration), each put under its key in time order; ids already in the project (or repeated) are skipped. The ids added. */
+  importEvents(projectId: string, events: readonly HistoryEvent[]): string[] {
+    const loaded = this.load(projectId)
+    const have = new Set([...loaded.branches.values()].flat().map((e) => e.id))
+    const added: HistoryEvent[] = []
+    for (const e of events) {
+      if (!isHistoryEvent(e) || have.has(e.id)) continue
+      have.add(e.id)
+      added.push(e)
+    }
+    if (added.length === 0) return []
+    added.sort((a, b) => a.at - b.at)
+    for (const e of added) {
+      const key = keyOfEvent(e)
+      const merged = [...(loaded.branches.get(key) ?? []), e].sort((a, b) => a.at - b.at).slice(-this.max)
+      loaded.branches.set(key, merged)
+      loaded.order.set(e.id, ++loaded.seq)
+    }
     this.compact(projectId)
     return added.map((e) => e.id)
   }
@@ -182,7 +249,7 @@ export class HistoryStore {
   private load(projectId: string): Loaded {
     const cached = this.projects.get(projectId)
     if (cached) return cached
-    const loaded: Loaded = { branches: new Map(), lines: 0 }
+    const loaded: Loaded = { branches: new Map(), lines: 0, order: new Map(), seq: 0 }
     let text = ''
     try {
       text = readFileSync(this.file(projectId), 'utf8')
@@ -219,6 +286,7 @@ export class HistoryStore {
     list.push(event)
     if (list.length > this.max) list.splice(0, list.length - this.max)
     loaded.branches.set(key, list)
+    loaded.order.set(event.id, ++loaded.seq)
   }
 
   private live(loaded: Loaded): number {
