@@ -388,6 +388,7 @@ test('history.list without a branch is the project feed, filtered by level, type
   await assert.rejects(kinds({ level: 4 }), bad)
   await assert.rejects(kinds({ types: ['bogus'] }), bad)
   await assert.rejects(kinds({ types: 'task' }), bad)
+  await assert.rejects(kinds({ types: [] }), (e) => bad(e) && /at least one/.test(e.message))
   await assert.rejects(kinds({ actor: 'x' }), bad)
   await assert.rejects(kinds({ limit: 0 }), bad)
   await assert.rejects(kinds({ repoId: 'nope' }), (e) => e.code === 'NOT_FOUND')

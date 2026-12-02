@@ -504,7 +504,11 @@ export function coreTools(agentIds: readonly string[], mcpAgentIds: readonly str
         "Read a worktree branch's history, newest first: when its workflow tag, custom tags, note, ticket or pull request changed, when its PR watch started or ended, and when it was created, removed, promoted or moved — each with who did it (the user, an MCP call and its session, or Trek itself) and the reason given.",
       inputSchema: {
         type: 'object',
-        properties: { worktree: WORKTREE_PARAM, limit: { type: 'number', description: `Entries to return (default ${DEFAULT_HISTORY_TOOL_LIMIT}, max ${HISTORY_PAGE_SIZE})` } },
+        properties: {
+          worktree: WORKTREE_PARAM,
+          limit: { type: 'number', description: `Entries to return (default ${DEFAULT_HISTORY_TOOL_LIMIT}, max ${HISTORY_PAGE_SIZE})` },
+          before: { type: 'string', description: 'An entry id from an earlier answer: only older entries (to page)' }
+        },
         required: ['worktree']
       }
     },
@@ -518,7 +522,8 @@ export function coreTools(agentIds: readonly string[], mcpAgentIds: readonly str
           level: { type: 'number', description: '1 milestones, 2 changes (default), 3 everything' },
           types: { type: 'array', items: { type: 'string', enum: [...HISTORY_FEED_TYPES] }, description: 'Only these kinds of subject (default all)' },
           worktree: { ...WORKTREE_PARAM, description: "Only what happened on this worktree's branch, sessions and started tasks there included (optional)" },
-          limit: { type: 'number', description: `Entries to return (default ${DEFAULT_HISTORY_TOOL_LIMIT}, max ${HISTORY_PAGE_SIZE})` }
+          limit: { type: 'number', description: `Entries to return (default ${DEFAULT_HISTORY_TOOL_LIMIT}, max ${HISTORY_PAGE_SIZE})` },
+          before: { type: 'string', description: 'An entry id from an earlier answer: only older entries (to page)' }
         }
       }
     },
@@ -579,7 +584,9 @@ export function coreTools(agentIds: readonly string[], mcpAgentIds: readonly str
         type: 'object',
         properties: {
           automation: AUTOMATION_PARAM,
-          terminalId: { type: 'string', description: "Value of $TREK_TERMINAL_ID. An automation's own run session is refused; any other caller runs it." }
+          ...ATTRIBUTION_PARAMS,
+          reason: { type: 'string', description: `Why you are running it, in a sentence; shown on the run in the project's history (at most ${MAX_HISTORY_REASON} characters)` },
+          terminalId: { type: 'string', description: "Value of $TREK_TERMINAL_ID, so the run's history entry names your session. An automation's own run session is refused; any other caller runs it." }
         },
         required: ['automation']
       }
@@ -1283,11 +1290,12 @@ export function createToolCaller(deps: ToolDeps): (projectId: string) => ToolCal
       get_worktree_history: async (args, project) => {
         const { repo, branch } = branchOf(project, args.worktree)
         const limit = Math.min(Math.max(Math.floor(Number(args.limit)) || DEFAULT_HISTORY_TOOL_LIMIT, 1), HISTORY_PAGE_SIZE)
-        const page = (await v2('history.list', { repoId: repo.id, branch, limit })) as HistoryPage
+        const page = (await v2('history.list', { repoId: repo.id, branch, limit, ...(args.before !== undefined ? { before: args.before } : {}) })) as HistoryPage
         return {
           branch,
           more: page.more,
           entries: page.events.map((e) => ({
+            id: e.id,
             at: new Date(e.at).toISOString(),
             change: describeEvent(e),
             // "You" would read as the calling agent; name the user plainly.
@@ -1298,9 +1306,15 @@ export function createToolCaller(deps: ToolDeps): (projectId: string) => ToolCal
       },
 
       get_project_history: async (args, project) => {
-        const level = args.level === undefined ? DEFAULT_HISTORY_LEVEL : args.level
+        // A level given as a string ("2") is read as its number; history.list refuses anything but 1, 2 or 3.
+        const level = args.level === undefined ? DEFAULT_HISTORY_LEVEL : Number(args.level)
         const limit = Math.min(Math.max(Math.floor(Number(args.limit)) || DEFAULT_HISTORY_TOOL_LIMIT, 1), HISTORY_PAGE_SIZE)
-        const params: Record<string, unknown> = { level, limit, ...(args.types !== undefined ? { types: args.types } : {}) }
+        const params: Record<string, unknown> = {
+          level,
+          limit,
+          ...(args.types !== undefined ? { types: args.types } : {}),
+          ...(args.before !== undefined ? { before: args.before } : {})
+        }
         if (args.worktree !== undefined) {
           const { repo, branch } = branchOf(project, args.worktree)
           Object.assign(params, { scope: 'feed', repoId: repo.id, branch })
@@ -1311,6 +1325,7 @@ export function createToolCaller(deps: ToolDeps): (projectId: string) => ToolCal
           entries: page.events.map((e) => {
             const worktree = e.branch ?? e.context?.branch
             return {
+              id: e.id,
               at: new Date(e.at).toISOString(),
               type: subjectType(e),
               subject: subjectLabel(e),
@@ -1415,8 +1430,8 @@ export function createToolCaller(deps: ToolDeps): (projectId: string) => ToolCal
         if (caller && runTab?.id === caller) {
           throw codedError('CONFLICT', `${automation.name} can't run itself again: that would end this session. It runs again on its schedule, or another session can run it`)
         }
-        // The run's history entry names the calling session.
-        const { sessionId } = (await v2('automation.runNow', { automationId: automation.id }, attributionOf({ terminalId: args.terminalId }, project))) as { sessionId: string }
+        // The run's history entry names the calling session and its reason.
+        const { sessionId } = (await v2('automation.runNow', { automationId: automation.id }, attributionOf(args, project))) as { sessionId: string }
         return { terminalId: sessionId }
       },
 

@@ -814,8 +814,10 @@ test('history: MCP changes record MCP, the session named by terminalId and the r
   const read = await s.call('get_worktree_history', { worktree: 'main', limit: 1 })
   assert.equal(read.branch, 'main')
   assert.equal(read.more, true)
-  assert.deepEqual(read.entries.map(({ at, ...rest }) => rest), [{ change: 'Note added', by: 'MCP' }])
+  assert.deepEqual(read.entries.map(({ at, id, ...rest }) => rest), [{ change: 'Note added', by: 'MCP' }])
   assert.match(read.entries[0].at, /^\d{4}-\d\d-\d\dT/)
+  const older = await s.call('get_worktree_history', { worktree: 'main', before: read.entries[0].id })
+  assert.deepEqual([older.entries.map((e) => e.change), older.more], [[describeEvent(events[1])], false])
 })
 
 test('every changing tool takes reason and terminalId', () => {
@@ -846,7 +848,7 @@ test('history: get_project_history reads the project feed by level, types and wo
   const subjects = async (args) => (await read(args)).entries.map((e) => e.subject)
   const def = await read({})
   assert.equal(def.more, false)
-  assert.deepEqual(def.entries.map(({ at, ...rest }) => rest), [
+  assert.deepEqual(def.entries.map(({ at, id, ...rest }) => rest), [
     { type: 'automation', subject: 'Nightly', change: describeEvent(s.history.feed(s.projectId, { types: ['automation'] }).events[0]), by: 'Trek', detail: 'schedule · CAPACITY' },
     { type: 'task', subject: 'Fix it', change: describeEvent(s.history.feed(s.projectId, { types: ['task'] }).events[0]), by: 'MCP · Claude', reason: 'done' },
     { type: 'worktree', subject: 'main', change: describeEvent(s.history.feed(s.projectId, { types: ['worktree'] }).events[0]), by: 'the user', worktree: 'main' }
@@ -858,6 +860,12 @@ test('history: get_project_history reads the project feed by level, types and wo
   assert.equal((await read({ level: 3, worktree: 'main' })).entries[0].worktree, 'main', "a session names its context's branch")
   const one = await read({ level: 3, limit: 1 })
   assert.deepEqual([one.entries.length, one.more], [1, true])
+  assert.equal(typeof one.entries[0].id, 'string')
+  const next = await read({ level: 3, limit: 1, before: one.entries[0].id })
+  assert.deepEqual([next.entries.map((e) => e.subject), next.more], [['Nightly'], true])
+  assert.deepEqual((await read({ level: '1' })).entries.map((e) => e.subject), ['Nightly', 'Fix it', 'main'], 'a level given as a string')
+  await assert.rejects(read({ level: '4' }), (e) => e.code === 'BAD_REQUEST')
+  await assert.rejects(read({ before: 5 }), (e) => e.code === 'BAD_REQUEST')
   await assert.rejects(read({ level: 4 }), (e) => e.code === 'BAD_REQUEST')
   await assert.rejects(read({ types: ['bogus'] }), (e) => e.code === 'BAD_REQUEST')
 })
@@ -971,9 +979,12 @@ test('history: run_automation names the calling session; save_task and save_auto
     d.repositories[0].worktrees[0].sessions.push({ id: terminalId, title: 'Fix login', llm: { provider: 'claude' }, queue: [], status: 'idle' })
   })
   await s.call('save_automation', MORNING)
-  await s.call('run_automation', { automation: 'Morning', terminalId })
+  await s.call('run_automation', { automation: 'Morning', terminalId, reason: '  checking the fix  ' })
   const [run, created] = s.history.feed(s.projectId, { types: ['automation'] }).events
-  assert.deepEqual([run.kind, run.actor], ['automation.run', { kind: 'mcp', terminalId, sessionTitle: 'Fix login' }])
+  assert.deepEqual([run.kind, run.actor, run.reason], ['automation.run', { kind: 'mcp', terminalId, sessionTitle: 'Fix login' }, 'checking the fix'])
+  const props = MCP_TOOLS.find((tool) => tool.name === 'run_automation').inputSchema.properties
+  assert.ok(props.reason && props.terminalId)
+  await assert.rejects(s.call('run_automation', { automation: 'Morning', reason: 5 }), /reason must be a string/)
   assert.deepEqual([created.kind, created.actor], ['automation.created', { kind: 'mcp' }])
   await s.call('save_task', { title: 'Fix login' })
   const [task] = s.history.feed(s.projectId, { types: ['task'] }).events

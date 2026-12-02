@@ -34,6 +34,7 @@ export const historyHandlers: Record<string, Handler> = {
     if (p.types !== undefined && (!Array.isArray(p.types) || p.types.some((t: unknown) => !(HISTORY_FEED_TYPES as readonly unknown[]).includes(t)))) {
       throw bad(`types must be a list of ${HISTORY_FEED_TYPES.join(', ')}`)
     }
+    if (p.types?.length === 0) throw bad(`types must name at least one of ${HISTORY_FEED_TYPES.join(', ')}`)
     if (p.actor !== undefined && !ACTORS.includes(p.actor)) throw bad('actor must be user, mcp or trek')
     const repoId = p.repoId === undefined ? undefined : repoIn(project, p.repoId).id
     const branch = p.branch === undefined ? undefined : requireBranch(p.branch)
