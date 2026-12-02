@@ -4,10 +4,8 @@
 // hello's token stays '' (the cookie authenticates). Known gap: there is no relay backpressure on the web (the page
 // owns the socket, `ack` does nothing); the sim client's decoder drops deltas when its queue grows.
 import { streamQuery, streamUrl } from '../shared/plugins/streamPath.ts'
-import type { RendererApi } from '../preload/index'
+import type { StreamRelayEvent as StreamEvent, V2StreamApi } from '../shared/types.ts'
 
-export type V2StreamApi = RendererApi['v2Stream']
-type StreamEvent = Parameters<Parameters<V2StreamApi['onEvent']>[0]>[0]
 
 /** What this needs of the browser's WebSocket. */
 export interface StreamBrowserSocket {

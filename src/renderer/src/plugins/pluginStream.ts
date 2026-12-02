@@ -5,7 +5,7 @@
 // consumed binary bytes so the desktop relay keeps sending, and fires one close. Listeners that throw are logged.
 import { PROTOCOL_VERSION_V2 } from '../../../shared/protocolV2.ts'
 import { streamPath, streamQuery } from '../../../shared/plugins/streamPath.ts'
-import type { PluginStream, PluginStreamClose } from '../../../shared/plugins/client.ts'
+import type { PluginStream, PluginStreamClose } from '../../../shared/plugins/clientCore.ts'
 import type { StreamRelayEvent, V2StreamOpenRequest, V2StreamOpenResult } from '../../../shared/types.ts'
 
 /** The window's `v2Stream` (preload or web client): what this uses of it. */

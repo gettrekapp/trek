@@ -268,6 +268,20 @@ export interface StreamRelayEvent {
   reason?: string
 }
 
+/**
+ * The renderer's plugin stream surface (window.api.v2Stream): the desktop relay through main, or browserStream on the
+ * web and in the phone's simulator page. Here, not in the preload, so code outside Electron can name it.
+ */
+export interface V2StreamApi {
+  open(req: V2StreamOpenRequest): Promise<V2StreamOpenResult>
+  send(socketId: string, text: string): void
+  /** The bytes of binary frames the page has consumed, so main keeps sending */
+  ack(socketId: string, bytes: number): void
+  close(socketId: string): void
+  /** Returns the unsubscribe */
+  onEvent(callback: (event: StreamRelayEvent) => void): () => void
+}
+
 /** The result of a one-shot v2 connection test. */
 export interface AppServerTest {
   status: string

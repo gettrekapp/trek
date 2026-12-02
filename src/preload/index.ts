@@ -10,6 +10,7 @@ import type {
   V2StreamOpenRequest,
   V2StreamOpenResult,
   StreamRelayEvent,
+  V2StreamApi,
   AppServerPairing,
   AppServerTest,
   InitialWindowState,
@@ -151,7 +152,7 @@ const api = {
     ack: (socketId: string, bytes: number): void => ipcRenderer.send('v2stream:ack', { socketId, bytes }),
     close: (socketId: string): void => ipcRenderer.send('v2stream:close', { socketId }),
     onEvent: (callback: (event: StreamRelayEvent) => void): (() => void) => subscribe('v2stream:event', callback)
-  },
+  } satisfies V2StreamApi,
 
   // Dialogs
   /** Resolves true for the confirm button; `cancelLabel` renames Cancel, `defaultCancel` makes it the default. */

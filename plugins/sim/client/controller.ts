@@ -6,7 +6,7 @@
 import { parseChunk, parseFormat, type StreamFormat } from './chunks.ts'
 import { closeFrame, createDecoder as createWebCodecsDecoder, type DecoderDeps, type SimDecoder } from './decoder.ts'
 import { errorCode, errorMessage, errorReason, type SimApi, type SimDevice, type SimDeviceEvent } from './api.ts'
-import type { PluginStream, PluginStreamClose } from '../../../src/shared/plugins/client.ts'
+import type { PluginStream, PluginStreamClose } from '../../../src/shared/plugins/clientCore.ts'
 import type { SimInput } from '../shared/input.ts'
 
 export type SimViewKind =
