@@ -1,15 +1,16 @@
 // The automations' past runs (Automation.history, the newest 20) imported into the project history
 // at server start. Ids are `run:<automationId>:<at>`, the ones the scheduler gives new runs, so a
 // run is never in the history twice and running this at every start is harmless.
-import { MAX_HISTORY_FIELD, MAX_VALUE_TEXT, type HistoryActor, type HistoryEvent } from '../../../src/shared/model/history.ts'
+import { MAX_HISTORY_FIELD, MAX_HISTORY_REASON, MAX_VALUE_TEXT, type HistoryActor, type HistoryEvent } from '../../../src/shared/model/history.ts'
 import type { AutomationRun } from '../../../src/shared/model/types'
 import type { HistoryStore } from './store.ts'
 
 export const runEventId = (automationId: string, at: number): string => `run:${automationId}:${at}`
 export const runDetail = (run: Pick<AutomationRun, 'trigger' | 'error'>): string => (run.error ? `${run.trigger} · ${run.error}` : run.trigger)
 
-/** An automation run's history entry */
-export function runEvent(a: { id: string; name: string }, run: AutomationRun, actor: HistoryActor): HistoryEvent {
+/** An automation run's history entry; `reason`: a manual run's, as its caller gave it (clamped) */
+export function runEvent(a: { id: string; name: string }, run: AutomationRun, actor: HistoryActor, reason?: string): HistoryEvent {
+  const why = reason?.trim().slice(0, MAX_HISTORY_REASON)
   return {
     id: runEventId(a.id, run.at).slice(0, MAX_HISTORY_FIELD),
     at: run.at,
@@ -17,7 +18,8 @@ export function runEvent(a: { id: string; name: string }, run: AutomationRun, ac
     actor,
     subject: { type: 'automation', id: a.id.slice(0, MAX_HISTORY_FIELD), name: a.name.slice(0, MAX_HISTORY_FIELD) },
     to: { text: run.outcome },
-    detail: runDetail(run).slice(0, MAX_VALUE_TEXT)
+    detail: runDetail(run).slice(0, MAX_VALUE_TEXT),
+    ...(why ? { reason: why } : {})
   }
 }
 

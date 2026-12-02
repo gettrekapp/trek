@@ -149,6 +149,24 @@ test('automation runs: manual with the request attribution, schedule as trek, id
   assert.equal(s.events().length, 2)
 })
 
+test('a manual run keeps the request\'s reason, clamped', (t) => {
+  const s = automationSetup(t, [{ id: 'a', name: 'Nightly', prompt: 'Triage', schedule: { cron: '*/5 * * * *', tz: 'UTC' }, enabled: true, createdAt: T0, lastSlot: T0, history: [] }])
+  s.call('automation.runNow', { automationId: 'a' }, { ...MCP, reason: 'checking the fix' })
+  assert.equal(s.events()[0].reason, 'checking the fix')
+  s.advance(60_000)
+  s.scheduler.run('p1', 'a', 'schedule', T0 + 60_000)
+  assert.equal(s.events()[0].reason, undefined, 'a scheduled run has no reason')
+  s.advance(60_000)
+  s.call('automation.runNow', { automationId: 'a' }, { ...MCP, reason: 'r'.repeat(900) })
+  assert.equal(s.events()[0].reason.length, 500)
+})
+
+test('an automation saved with the same values in another key order records nothing', (t) => {
+  const s = automationSetup(t, [{ id: 'a', name: 'Nightly', prompt: 'Triage', schedule: { tz: 'UTC', cron: '*/5 * * * *' }, llm: { model: 'opus', provider: 'claude' }, enabled: true, createdAt: T0, lastSlot: T0, history: [] }])
+  s.call('automation.save', { automation: { id: 'a', name: 'Nightly', prompt: 'Triage', schedule: { cron: '*/5 * * * *', tz: 'UTC' }, llm: { provider: 'claude', model: 'opus' }, enabled: true } })
+  assert.deepEqual(s.events(), [])
+})
+
 // --- Tasks (Task 7) ---
 import { execFileSync } from 'node:child_process'
 import { saveConfig } from '../server/src/config.ts'
@@ -271,6 +289,7 @@ test('session started/closed: worktree context, Global without, automation run t
   recordSessionStarted({ history }, project, 'g1')
   recordSessionStarted({ history }, project, 'run1')
   recordSessionStarted({ history }, project, 'gone') // unknown: nothing, no throw
+  recordSessionStarted({ history }, () => { throw new Error('project gone') }, 's1') // a lookup that throws: nothing, no throw
   recordSessionClosed({ history, attribution: MCP }, project, { session: project.repositories[0].worktrees[0].sessions[0], worktree: project.repositories[0].worktrees[0], repo: project.repositories[0] })
   const events = history.feed('p').events
   assert.deepEqual(events.map((e) => [e.kind, e.subject.id, e.context?.branch, e.context?.repoId, e.actor.kind]), [

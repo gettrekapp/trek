@@ -135,7 +135,7 @@ async function toolSetup(t, opts = {}) {
   // `automations: false` in opts leaves it out, as a server without one.
   // `automationsNow` is the scheduler's clock, for tests that move it.
   const { automations: withAutomations = true, automationsNow, extraPlugins: _extraPlugins, ...callerOpts } = opts
-  const automations = withAutomations ? new AutomationScheduler({ projects, sessions, now: automationsNow }) : undefined
+  const automations = withAutomations ? new AutomationScheduler({ projects, sessions, history, now: automationsNow }) : undefined
   // What the clients show (ui.report); `selections: undefined` in opts leaves it out, as a server without it.
   const selections = new UiSelections(hub)
   const callerFor = createToolCaller({ store, hub, projects, poller, sessions, plugins, history, automations, selections, pollMs: 5, graceMs: 10, readyTimeouts: { firstOutputMs: 200, settleMs: 200 }, ...callerOpts })
@@ -962,6 +962,22 @@ test('run_automation runs it in its run tab and records the run; a busy tab is C
   ;[listed] = await s.call('list_automations', {})
   assert.deepEqual(listed.history.map((r) => [r.trigger, r.outcome]), [['manual', 'skipped'], ['manual', 'ran']])
   assert.ok(listed.history[0].error, 'the skip says why')
+})
+
+test('history: run_automation names the calling session; save_task and save_automation record as MCP', async (t) => {
+  const s = await toolSetup(t)
+  const terminalId = 'term-1'
+  s.projects.apply(s.projectId, (d) => {
+    d.repositories[0].worktrees[0].sessions.push({ id: terminalId, title: 'Fix login', llm: { provider: 'claude' }, queue: [], status: 'idle' })
+  })
+  await s.call('save_automation', MORNING)
+  await s.call('run_automation', { automation: 'Morning', terminalId })
+  const [run, created] = s.history.feed(s.projectId, { types: ['automation'] }).events
+  assert.deepEqual([run.kind, run.actor], ['automation.run', { kind: 'mcp', terminalId, sessionTitle: 'Fix login' }])
+  assert.deepEqual([created.kind, created.actor], ['automation.created', { kind: 'mcp' }])
+  await s.call('save_task', { title: 'Fix login' })
+  const [task] = s.history.feed(s.projectId, { types: ['task'] }).events
+  assert.deepEqual([task.kind, task.subject.name, task.actor], ['task.created', 'Fix login', { kind: 'mcp' }])
 })
 
 test('the automation tools say so on a server without automations', async (t) => {

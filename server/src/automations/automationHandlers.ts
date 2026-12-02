@@ -3,6 +3,7 @@
 // the project topic carries it to every window.
 import type { Automation } from '../../../src/shared/model/types'
 import { codedError } from '../errors.ts'
+import { deepEqual } from '../../../src/shared/sync/jsonDiff.ts'
 import { recordSubject } from '../history/record.ts'
 import { requireString } from '../validate.ts'
 import type { V2Context } from '../v2.ts'
@@ -32,8 +33,7 @@ function recordAutomationSave(ctx: V2Context, projectId: string, before: Automat
   }
   const edited =
     before.name !== saved.name || before.prompt !== saved.prompt ||
-    JSON.stringify(before.schedule) !== JSON.stringify(saved.schedule) ||
-    JSON.stringify(before.llm ?? null) !== JSON.stringify(saved.llm ?? null)
+    !deepEqual(before.schedule, saved.schedule) || !deepEqual(before.llm ?? null, saved.llm ?? null)
   if (edited) recordSubject(ctx, projectId, subject, 'automation.edited')
   if (before.enabled !== saved.enabled) recordSubject(ctx, projectId, subject, saved.enabled ? 'automation.enabled' : 'automation.disabled')
 }

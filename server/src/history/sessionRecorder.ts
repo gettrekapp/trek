@@ -25,9 +25,10 @@ function record(ctx: Recorder, project: Project, found: FoundSession, kind: Sess
   )
 }
 
-/** After a session started: looked up in `project` as it is now */
-export function recordSessionStarted(ctx: Recorder, project: Project, sessionId: string): void {
+/** After a session started: looked up in `project` as it is now (a function: looked up here, so a project gone meanwhile can't throw out) */
+export function recordSessionStarted(ctx: Recorder, projectOf: Project | (() => Project), sessionId: string): void {
   try {
+    const project = typeof projectOf === 'function' ? projectOf() : projectOf
     record(ctx, project, findSession(project, sessionId), 'session.started')
   } catch (err) {
     console.warn(`[history] session start not recorded: ${(err as Error).message}`)

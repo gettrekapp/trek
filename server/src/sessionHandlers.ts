@@ -25,7 +25,7 @@ function ptyOf(ctx: V2Context, p: any): string {
 export const sessionHandlers: Record<string, Handler> = {
   'session.start': (p, ctx) => {
     const result = ctx.sessions.start(p)
-    recordSessionStarted(ctx, ctx.projects.require(p.projectId), result.sessionId)
+    recordSessionStarted(ctx, () => ctx.projects.require(p.projectId), result.sessionId)
     return result
   },
   'session.restart': (p, ctx) => ctx.sessions.restart(p),

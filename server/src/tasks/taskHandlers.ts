@@ -169,7 +169,7 @@ export const taskHandlers: Record<string, Handler> = {
     } catch (err) {
       failure = err
     }
-    if (sessionId) recordSessionStarted(ctx, ctx.projects.require(projectId), sessionId)
+    if (sessionId) recordSessionStarted(ctx, () => ctx.projects.require(projectId), sessionId)
     // The task may have changed (or gone) during the git work: record on what is there now.
     ctx.projects.apply(projectId, (d) => {
       if (!d.tasks?.some((t) => t.id === taskId)) return

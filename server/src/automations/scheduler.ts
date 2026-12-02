@@ -164,7 +164,7 @@ export class AutomationScheduler {
   /**
    * Runs the automation now in its run tab (opened, or renewed) and records it; skips it while the
    * tab is busy. `error`: why it failed (as thrown) or was skipped (CONFLICT). A manual run is the
-   * `attribution`'s (the user when absent); a scheduled or missed one is Trek's.
+   * `attribution`'s, its reason included (the user when absent); a scheduled or missed one is Trek's.
    */
   run(projectId: string, automationId: string, trigger: AutomationRun['trigger'], slot?: number, attribution?: Attribution): { run: AutomationRun; error?: unknown } {
     const project = this.deps.projects.require(projectId)
@@ -206,7 +206,8 @@ export class AutomationScheduler {
       if (target) target.history = [run, ...target.history].slice(0, AUTOMATION_HISTORY)
     })
     try {
-      this.deps.history?.record(projectId, runEvent(a, run, trigger === 'manual' ? clampActor((attribution ?? BY_USER).actor) : { kind: 'trek' }))
+      const manual = trigger === 'manual' ? (attribution ?? BY_USER) : undefined
+      this.deps.history?.record(projectId, runEvent(a, run, manual ? clampActor(manual.actor) : { kind: 'trek' }, manual?.reason))
     } catch (err) {
       this.deps.log?.(`automations: ${projectId}/${automationId}: run not recorded in the history: ${(err as Error).message}`)
     }

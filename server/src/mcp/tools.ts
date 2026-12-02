@@ -1415,7 +1415,8 @@ export function createToolCaller(deps: ToolDeps): (projectId: string) => ToolCal
         if (caller && runTab?.id === caller) {
           throw codedError('CONFLICT', `${automation.name} can't run itself again: that would end this session. It runs again on its schedule, or another session can run it`)
         }
-        const { sessionId } = (await v2('automation.runNow', { automationId: automation.id })) as { sessionId: string }
+        // The run's history entry names the calling session.
+        const { sessionId } = (await v2('automation.runNow', { automationId: automation.id }, attributionOf({ terminalId: args.terminalId }, project))) as { sessionId: string }
         return { terminalId: sessionId }
       },
 
