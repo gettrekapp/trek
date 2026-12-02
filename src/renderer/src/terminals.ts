@@ -26,6 +26,7 @@ import { errorCode, errorText } from './v2/errors'
 import { tabView } from './globalTabs'
 import { quietReveals } from './v2/sessionSelect'
 import { osc52Text } from './v2/osc52'
+import { terminalLinkHandler } from './v2/terminalLinks'
 
 /**
  * Owns the live xterm instances of a server window's sessions. These live
@@ -112,6 +113,7 @@ function newXterm(): { term: Terminal; fit: FitAddon } {
     scrollback: 10000,
     allowProposedApi: true,
     macOptionIsMeta: true,
+    linkHandler: terminalLinkHandler(),
     theme: THEME
   })
   const fit = new FitAddon()
