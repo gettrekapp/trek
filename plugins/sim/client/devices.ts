@@ -1,5 +1,5 @@
 // Settings → Simulator's device list and the setting it writes (iOS Simulator S1b-1). Pure.
-import type { ClientPluginHost } from '../../../src/shared/plugins/client.ts'
+import type { PluginHostCore } from '../../../src/shared/plugins/clientCore.ts'
 import type { PluginSettingValues } from '../../../src/shared/plugins/manifest.ts'
 import type { SimDevice } from './api.ts'
 
@@ -58,7 +58,7 @@ export function projectDeviceOf(settings: Readonly<PluginSettingValues>): string
  * Calls `listener` when the repository's chosen device changes (Settings → Simulator; neither onChanged nor an
  * event says so). Returns the unsubscribe.
  */
-export function onRepoDeviceChange(host: Pick<ClientPluginHost, 'repos' | 'onReposChanged'>, repoId: string, listener: () => void): () => void {
+export function onRepoDeviceChange(host: Pick<PluginHostCore, 'repos' | 'onReposChanged'>, repoId: string, listener: () => void): () => void {
   const current = (): string | null => {
     const repo = host.repos().find((r) => r.id === repoId)
     return repo ? projectDeviceOf(repo.settings) : null

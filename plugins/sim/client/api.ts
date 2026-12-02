@@ -1,5 +1,5 @@
 // The sim client's typed `sim.*` requests and stream (iOS Simulator S1b-1); see plugins/sim/README.md "Wire".
-import type { ClientPluginHost, PluginStream } from '../../../src/shared/plugins/client.ts'
+import type { PluginHostCore, PluginStream } from '../../../src/shared/plugins/clientCore.ts'
 
 export type SimDeviceState = 'shutdown' | 'booting' | 'booted' | 'shuttingDown' | 'unknown'
 
@@ -35,7 +35,7 @@ export interface SimApi {
   setBootLimit(limit: number): Promise<{ limit: number }>
 }
 
-export function createSimApi(host: Pick<ClientPluginHost, 'request' | 'projectId'>): SimApi {
+export function createSimApi(host: Pick<PluginHostCore, 'request' | 'projectId'>): SimApi {
   const at = (worktreeId: string) => ({ projectId: host.projectId, worktreeId })
   return {
     status: () => host.request<SimStatus>('status', {}),
@@ -50,7 +50,7 @@ export function createSimApi(host: Pick<ClientPluginHost, 'request' | 'projectId
 }
 
 /** The worktree's `/sim/stream` */
-export function openSimStream(host: Pick<ClientPluginHost, 'openStream' | 'projectId'>, worktreeId: string): PluginStream {
+export function openSimStream(host: Pick<PluginHostCore, 'openStream' | 'projectId'>, worktreeId: string): PluginStream {
   return host.openStream('stream', { projectId: host.projectId, worktreeId })
 }
 
