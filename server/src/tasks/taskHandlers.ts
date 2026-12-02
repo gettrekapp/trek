@@ -7,6 +7,7 @@ import type { Task } from '../../../src/shared/model/types'
 import { slugifyTaskTitle, taskBranchName, taskPrompt } from '../../../src/shared/tasks.ts'
 import { codedError, isPassthroughCode } from '../errors.ts'
 import { recordSubject, type SubjectExtra } from '../history/record.ts'
+import { recordSessionStarted } from '../history/sessionRecorder.ts'
 import { repoIn } from '../projects/model.ts'
 import { requireBoolean, requireString } from '../validate.ts'
 import type { V2Context } from '../v2.ts'
@@ -168,6 +169,7 @@ export const taskHandlers: Record<string, Handler> = {
     } catch (err) {
       failure = err
     }
+    if (sessionId) recordSessionStarted(ctx, ctx.projects.require(projectId), sessionId)
     // The task may have changed (or gone) during the git work: record on what is there now.
     ctx.projects.apply(projectId, (d) => {
       if (!d.tasks?.some((t) => t.id === taskId)) return

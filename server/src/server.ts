@@ -53,6 +53,7 @@ import { mcpContext } from './plugins/mcp.ts'
 import { PrWatcher } from './prWatch/watcher.ts'
 import { AutomationScheduler } from './automations/scheduler.ts'
 import { migrateAutomationRuns } from './history/migrate.ts'
+import { decisionRecorder } from './history/sessionRecorder.ts'
 import { HistoryStore } from './history/store.ts'
 import { PromoteRequests } from './promote/requests.ts'
 import { UiSelections } from './ui/selections.ts'
@@ -188,6 +189,16 @@ export function startServer(
       })
     : undefined
   const projects = projectsSetup.create(hub, () => refreshServerTopic())
+  // Each decision a session asks, in the project history as that session
+  if (history) {
+    activity.subscribe(decisionRecorder(history, (id) => {
+      try {
+        return projects.require(id)
+      } catch {
+        return undefined
+      }
+    }))
+  }
   store.setUsage((repo) => projects.usage(repo.path))
   const poller = new GitPoller({
     projects,

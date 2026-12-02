@@ -1,6 +1,8 @@
 // v2 session commands, worktree load/unload and the terminal stream. Thin
 // wrappers: the logic lives in SessionManager and TerminalHost.
 import { codedError } from './errors.ts'
+import { recordSessionClosed, recordSessionStarted } from './history/sessionRecorder.ts'
+import { findSession } from './sessions/locate.ts'
 import { requireString } from './validate.ts'
 import type { V2Context } from './v2.ts'
 import { MAX_PTY_WRITE } from './sessions/limits.ts'
@@ -21,9 +23,20 @@ function ptyOf(ctx: V2Context, p: any): string {
 }
 
 export const sessionHandlers: Record<string, Handler> = {
-  'session.start': (p, ctx) => ctx.sessions.start(p),
+  'session.start': (p, ctx) => {
+    const result = ctx.sessions.start(p)
+    recordSessionStarted(ctx, ctx.projects.require(p.projectId), result.sessionId)
+    return result
+  },
   'session.restart': (p, ctx) => ctx.sessions.restart(p),
-  'session.close': (p, ctx) => ctx.sessions.close(p),
+  'session.close': (p, ctx) => {
+    // Looked up first (the close removes it); an unknown one is the NOT_FOUND close would throw
+    const project = ctx.projects.require(p.projectId)
+    const found = findSession(project, p.sessionId)
+    const result = ctx.sessions.close(p)
+    recordSessionClosed(ctx, project, found)
+    return result
+  },
   'session.rename': (p, ctx) => ctx.sessions.rename(p),
   'session.sendPrompt': (p, ctx) => ctx.sessions.sendPrompt(p),
   'session.enqueue': (p, ctx) => ctx.sessions.enqueue(p),

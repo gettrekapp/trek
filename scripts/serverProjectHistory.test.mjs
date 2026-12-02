@@ -254,3 +254,67 @@ test('task.start records task.started with the new branch as context, even when 
     assert.equal(s.events().filter((x) => x.kind === 'task.started').length, 1)
   }
 })
+
+// --- Sessions and decisions (Task 8) ---
+import { recordSessionStarted, recordSessionClosed, decisionRecorder } from '../server/src/history/sessionRecorder.ts'
+
+const projectWith = () => ({
+  id: 'p',
+  globalSessions: [{ id: 'g1', title: 'Global chat' }, { id: 'run1', title: 'Nightly run', context: { kind: 'automation', automationId: 'a1' } }],
+  repositories: [{ id: 'r', worktrees: [{ id: 'w', branch: 'feat', sessions: [{ id: 's1', title: 'Claude' }] }] }]
+})
+
+test('session started/closed: worktree context, Global without, automation run tabs skipped', (t) => {
+  const history = storeFor(t)
+  const project = projectWith()
+  recordSessionStarted({ history }, project, 's1')
+  recordSessionStarted({ history }, project, 'g1')
+  recordSessionStarted({ history }, project, 'run1')
+  recordSessionStarted({ history }, project, 'gone') // unknown: nothing, no throw
+  recordSessionClosed({ history, attribution: MCP }, project, { session: project.repositories[0].worktrees[0].sessions[0], worktree: project.repositories[0].worktrees[0], repo: project.repositories[0] })
+  const events = history.feed('p').events
+  assert.deepEqual(events.map((e) => [e.kind, e.subject.id, e.context?.branch, e.context?.repoId, e.actor.kind]), [
+    ['session.closed', 's1', 'feat', 'r', 'mcp'], ['session.started', 'g1', undefined, undefined, 'user'], ['session.started', 's1', 'feat', 'r', 'user']
+  ])
+})
+
+test('decisionRecorder records an asked decision as the session itself', (t) => {
+  const history = storeFor(t)
+  const project = projectWith()
+  const listen = decisionRecorder(history, (id) => (id === 'p' ? project : undefined))
+  listen({ kind: 'session.decision', projectId: 'p', terminalId: 's1', state: 'asked', automation: false, at: 5 })
+  listen({ kind: 'session.decision', projectId: 'p', terminalId: 's1', state: 'answered', automation: false, at: 6 })
+  listen({ kind: 'session.started', projectId: 'p', terminalId: 's1', automation: false, at: 7 })
+  listen({ kind: 'session.decision', projectId: 'p', terminalId: 'run1', state: 'asked', automation: true, at: 8 })
+  listen({ kind: 'session.decision', projectId: 'p', terminalId: 'gone', state: 'asked', automation: false, at: 9 })
+  listen({ kind: 'session.decision', projectId: 'other', terminalId: 's1', state: 'asked', automation: false, at: 10 })
+  const events = history.feed('p').events
+  assert.equal(events.length, 1)
+  assert.deepEqual([events[0].kind, events[0].at, events[0].actor, events[0].subject.name, events[0].context?.branch], ['session.decision', 5, { kind: 'mcp', terminalId: 's1', sessionTitle: 'Claude' }, 'Claude', 'feat'])
+})
+
+test('session.start and session.close through dispatch record with the request attribution; a refused close records nothing', (t) => {
+  const history = storeFor(t)
+  const hub = new TopicHub()
+  const project = { id: 'p1', name: 'Demo', settings: {}, globalSessions: [], repositories: [{ id: 'r1', name: 'app', path: '/repo', branchData: {}, worktrees: [{ id: 'w1', branch: 'feat', path: '/repo', sessions: [] }] }] }
+  const projects = new ProjectState({ hub, store: { save() {}, remove() {} }, onSummariesChange() {} }, [project])
+  const sessions = {
+    start: (p) => {
+      projects.apply(p.projectId, (d) => { d.repositories[0].worktrees[0].sessions.push({ id: 's1', title: p.title, llm: { provider: 'claude' }, queue: [], status: 'idle' }) })
+      return { sessionId: 's1', ptyId: 'pty1' }
+    },
+    close: (p) => {
+      projects.apply(p.projectId, (d) => { d.repositories[0].worktrees[0].sessions = d.repositories[0].worktrees[0].sessions.filter((s) => s.id !== p.sessionId) })
+      return null
+    }
+  }
+  const call = (method, params, attribution) => unwrap(dispatchV2(method, { projectId: 'p1', ...params }, { hub, projects, sessions, history, ...(attribution ? { attribution } : {}) }))
+  call('session.start', { worktreeId: 'w1', title: 'Claude' }, MCP)
+  assert.throws(() => call('session.close', { sessionId: 'nope' }))
+  call('session.close', { sessionId: 's1' })
+  const events = history.feed('p1').events
+  assert.deepEqual(events.map((e) => [e.kind, e.subject.name, e.context, e.actor.kind]), [
+    ['session.closed', 'Claude', { repoId: 'r1', branch: 'feat' }, 'user'],
+    ['session.started', 'Claude', { repoId: 'r1', branch: 'feat' }, 'mcp']
+  ])
+})
