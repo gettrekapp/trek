@@ -43,6 +43,25 @@ test('saveWorkflow: create, update bumps version; graph errors force enabled off
   assert.equal(code(() => saveWorkflow(list, checkWorkflowInput(draft({ id: 'nope' })), T0, newId)), 'NOT_FOUND: No workflow with id "nope"')
 })
 
+test('saveWorkflow: expectedVersion; a save identical to the stored workflow keeps its version', () => {
+  const { list, id } = saveWorkflow([], checkWorkflowInput(draft()), T0, newId)
+  const renamed = saveWorkflow(list, checkWorkflowInput(draft({ id, name: 'Renamed' })), T0 + 1, newId, 1)
+  assert.deepEqual([renamed.list[0].version, renamed.list[0].name, renamed.changed], [2, 'Renamed', true])
+  assert.equal(code(() => saveWorkflow(renamed.list, checkWorkflowInput(draft({ id, name: 'Again' })), T0 + 2, newId, 1)),
+    'CONFLICT: the workflow was changed elsewhere (version 2, expected 1): reload it')
+  assert.match(code(() => saveWorkflow(renamed.list, checkWorkflowInput(draft({ id: 'gone' })), T0 + 2, newId, 1)), /^CONFLICT/)
+  const omitted = saveWorkflow(renamed.list, checkWorkflowInput(draft({ id, name: 'Third' })), T0 + 3, newId)
+  assert.equal(omitted.list[0].version, 3)
+  const same = saveWorkflow(omitted.list, checkWorkflowInput(draft({ id, name: 'Third' })), T0 + 9, newId, 3)
+  assert.equal(same.changed, false)
+  assert.equal(same.list, omitted.list)
+  assert.deepEqual([same.list[0].version, same.list[0].updatedAt, same.id], [3, T0 + 3, id])
+  // Broken and asked enabled is stored disabled: saving it again is still identical
+  const broken = saveWorkflow(same.list, checkWorkflowInput(draft({ id, name: 'Third', edges: [] })), T0 + 10, newId)
+  const again = saveWorkflow(broken.list, checkWorkflowInput(draft({ id, name: 'Third', edges: [] })), T0 + 11, newId)
+  assert.deepEqual([again.changed, again.list[0].version, again.problems.length > 0], [false, 4, true])
+})
+
 test('saveWorkflow: capacity; deleteWorkflow', () => {
   const many = Array.from({ length: MAX_WORKFLOWS }, (_, i) => ({ id: `x${i}` }))
   assert.match(code(() => saveWorkflow(many, checkWorkflowInput(draft()), T0, newId)), /^CAPACITY/)

@@ -519,7 +519,7 @@ export interface MethodParamsV2 {
   'automation.delete': ProjectRef & { automationId: string }
   'automation.runNow': ProjectRef & { automationId: string }
   'automation.resolveMissed': ProjectRef & { run: string[]; dismiss: string[] }
-  'workflow.save': ProjectRef & { workflow: WorkflowInputDraft }
+  'workflow.save': ProjectRef & { workflow: WorkflowInputDraft; expectedVersion?: number }
   'workflow.delete': ProjectRef & { workflowId: string }
   'workflow.run': ProjectRef & { workflowId: string; worktreeId?: string | null; inputs?: Record<string, unknown> }
   'workflowRun.list': ProjectRef & { workflowId?: string; limit?: number }

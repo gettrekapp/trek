@@ -165,6 +165,43 @@ test('a run started over MCP is triggered by mcp', async () => {
   assert.deepEqual((await s.call('workflowRun.get', { runId })).result.run.trigger, { kind: 'manual', by: 'mcp' })
 })
 
+test('workflow.save: expectedVersion matches, is stale (CONFLICT), or is left out; an identical save keeps the version', async () => {
+  const s = setup()
+  const { id } = (await s.call('workflow.save', { workflow: draft() })).result
+  const matched = await s.call('workflow.save', { workflow: draft({ id, name: 'Ship it' }), expectedVersion: 1 })
+  assert.deepEqual([matched.ok, matched.result.version], [true, 2])
+  const stale = await s.call('workflow.save', { workflow: draft({ id, name: 'Other' }), expectedVersion: 1 })
+  assert.deepEqual([stale.error.code, stale.error.message], ['CONFLICT', 'the workflow was changed elsewhere (version 2, expected 1): reload it'])
+  assert.equal(s.projects.require('p1').workflows[0].name, 'Ship it')
+  assert.equal((await s.call('workflow.save', { workflow: draft({ id: 'gone' }), expectedVersion: 1 })).error.code, 'CONFLICT')
+  for (const expectedVersion of [0, 1.5, '1', null]) {
+    assert.equal((await s.call('workflow.save', { workflow: draft({ id }), expectedVersion })).error.code, 'BAD_REQUEST', String(expectedVersion))
+    assert.equal((await s.call('workflow.save', { workflow: draft(), expectedVersion })).error.code, 'BAD_REQUEST', String(expectedVersion))
+  }
+  const created = await s.call('workflow.save', { workflow: draft({ name: 'New' }), expectedVersion: 7 })
+  assert.deepEqual([created.ok, created.result.version], [true, 1])
+  const omitted = await s.call('workflow.save', { workflow: draft({ id, name: 'Ship 3' }) })
+  assert.equal(omitted.result.version, 3)
+  const before = structuredClone(s.projects.require('p1').workflows.find((w) => w.id === id))
+  const kinds = s.kinds().length
+  const same = await s.call('workflow.save', { workflow: draft({ id, name: 'Ship 3' }), expectedVersion: 3 })
+  assert.deepEqual(same.result, { id, version: 3, problems: [] })
+  assert.deepEqual(s.projects.require('p1').workflows.find((w) => w.id === id), before)
+  assert.equal(s.kinds().length, kinds)
+})
+
+test('workflowRun.list summaries carry who started the run', async () => {
+  const s = setup()
+  const { id } = (await s.call('workflow.save', { workflow: draft({ settings: { concurrency: 'parallel' } }) })).result
+  const byUser = (await s.call('workflow.run', { workflowId: id, worktreeId: 'wt1' })).result.runId
+  await s.workflows.settled('p1', byUser)
+  const byMcp = (await s.call('workflow.run', { workflowId: id, worktreeId: 'wt1' }, MCP)).result.runId
+  await s.workflows.settled('p1', byMcp)
+  const runs = (await s.call('workflowRun.list', { workflowId: id })).result.runs
+  assert.deepEqual(Object.fromEntries(runs.map((r) => [r.id, r.by])), { [byUser]: 'user', [byMcp]: 'mcp' })
+  assert.equal(s.projects.require('p1').workflows[0].lastRun.by, 'mcp')
+})
+
 test('a string run input over 10000 characters is refused', async () => {
   const s = setup()
   const { id } = (await s.call('workflow.save', { workflow: draft({ inputs: [{ key: 'note', label: 'Note', type: 'string', required: false }] }) })).result

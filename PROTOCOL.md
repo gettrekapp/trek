@@ -1416,7 +1416,10 @@ step records never grow its patches: newest first, the last 50 ended runs per wo
 **Graph.** A `Workflow` is `{id, name, description?, enabled, version, inputs, nodes, edges,
 settings, createdAt, updatedAt, lastRun?}`. `name` 1-80 characters, `description` at most 500,
 at most 50 workflows per project (`CAPACITY`), 200 nodes, 400 edges and 20 inputs. `version` is 1
-on create and bumped by every save.
+on create and bumped by every save that changes the workflow; a save whose stored result would be
+identical (same name, description, `enabled` after the server's forcing, inputs, nodes with their
+positions, edges and settings) changes nothing: no new `version` or `updatedAt`, no history, and it
+returns the current `id`, `version` and `problems`.
 
 - A **node** is `{id, kind, position: {x, y}, config, onError?}`; `id` is a letter then letters,
   digits or `_` (at most 40), unique in the workflow, and read as `steps.<id>`; `config` is an object
@@ -1474,7 +1477,11 @@ Create worktree that succeeded on every path in.
 
 `workflow.save` never refuses a graph for its problems (a window saves as the user edits): it returns
 them, and a workflow with any error is stored `enabled: false`. A malformed draft (a bad id, an unknown
-kind, a missing field, a limit above) is `BAD_REQUEST`. A run keeps a snapshot of the graph it started with.
+kind, a missing field, a limit above) is `BAD_REQUEST`. With `expectedVersion` (a positive integer) an
+update is refused with `CONFLICT` (`the workflow was changed elsewhere (version <stored>, expected
+<given>): reload it`) when the stored workflow's `version` differs or the workflow is gone; left out, a
+save overwrites whatever is stored. A create ignores it (once it is a positive integer). A run keeps a
+snapshot of the graph it started with.
 
 **Expressions and templates.** An `if` condition is an expression: literals (text in `"…"` or `'…'`,
 numbers, `true`, `false`, `null`), property paths, `[a, b]` lists (only after `in`), `== != < > <= >=`,
@@ -1537,8 +1544,9 @@ at the timeout or a stop). A long-running server belongs in the worktree's stack
 'trek'}, status, steps, wait?, error?, startedAt, updatedAt, endedAt?}`. `subject` is `{repositoryId,
 worktreeId}` or `null`; Create worktree sets it. `concurrencyKey` is the worktree id the run started
 on (or `null`) and never changes. `trigger.by` is the caller's actor. A `WorkflowRunSummary` (in the
-project and in `workflowRun.list`) is `{id, workflowId, status, subject, startedAt, updatedAt,
-endedAt?, nodeId?, error?}`, `nodeId` the step it is on or ended at.
+project and in `workflowRun.list`) is `{id, workflowId, status, subject, by, startedAt, updatedAt,
+endedAt?, nodeId?, error?}`, `by` the run's `trigger.by` (who started it) and `nodeId` the step it is
+on or ended at.
 
 `status`: `queued` (held by `concurrency: queue`), `running`, `waiting` (parked on `wait`),
 `succeeded`, `failed` (`error` is `<nodeId>: <message>`), `cancelled`. A run goes `queued` →
@@ -1566,7 +1574,7 @@ step`.
 
 | Method | Params | Result |
 |---|---|---|
-| `workflow.save` | `{projectId, workflow}`. `workflow` is `{id?, name, description?, enabled, inputs, nodes, edges, settings}`: no `id` creates, an `id` updates (`NOT_FOUND` if unknown) | `{id, version, problems}`. `BAD_REQUEST` for a malformed draft, `CAPACITY` at 50 workflows. `lastRun` is kept; a save whose problems include an error stores `enabled: false` |
+| `workflow.save` | `{projectId, workflow, expectedVersion?}`. `workflow` is `{id?, name, description?, enabled, inputs, nodes, edges, settings}`: no `id` creates, an `id` updates (`NOT_FOUND` if unknown) | `{id, version, problems}`. `BAD_REQUEST` for a malformed draft or an `expectedVersion` that is not a positive integer, `CAPACITY` at 50 workflows, `CONFLICT` for an update whose `expectedVersion` differs from the stored `version` (or whose workflow is gone). `lastRun` is kept; a save whose problems include an error stores `enabled: false`; a save identical to the stored workflow keeps its `version` and `updatedAt` |
 | `workflow.delete` | `{projectId, workflowId}` | `null`; its runs are removed. `NOT_FOUND` for an unknown workflow, `CONFLICT` while a run of it is queued, running or waiting (cancel it first) |
 | `workflow.run` | `{projectId, workflowId, worktreeId?, inputs?}` | `{runId, status}` (`running`, or `queued`) as soon as the run has started, not ended. `worktreeId` (`null` or absent: none) names a worktree of the project, its repository is found by the server. `BAD_REQUEST` for a disabled workflow, one with problems, no worktree where the trigger needs one, a worktree with no branch checked out (`the worktree has no branch checked out`), or bad `inputs` (a key that is not an input, a missing required one, the wrong type); `NOT_FOUND` for an unknown workflow or worktree; `CONFLICT` for `skip` while another run is going; `TOOL_ERROR` when the server runs no workflows |
 | `workflowRun.list` | `{projectId, workflowId?, limit?}` (1-200, default 50; else `BAD_REQUEST`) | `{runs: WorkflowRunSummary[]}`, newest first, active ones included |

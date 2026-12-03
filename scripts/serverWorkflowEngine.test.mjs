@@ -53,6 +53,7 @@ test('a run follows the ports and ends; summaries and store follow', async () =>
   assert.equal(run.status, 'succeeded')
   assert.deepEqual(run.steps.map((x) => [x.nodeId, x.status, x.port]), [['t', 'succeeded', 'next'], ['if', 'succeeded', 'true'], ['ok', 'succeeded', '']])
   assert.equal(s.project().workflows[0].lastRun.status, 'succeeded')
+  assert.equal(s.project().workflows[0].lastRun.by, 'user')
   assert.equal(s.project().workflowRuns, undefined)
   assert.equal(s.runs.get('p1', run.id).status, 'succeeded')
   const failed = await s.engine.settled('p1', s.engine.start('p1', 'w1', { subject: SUBJECT, inputs: { go: false }, by: 'user' }).id)

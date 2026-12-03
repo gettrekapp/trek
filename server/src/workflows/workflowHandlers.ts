@@ -42,24 +42,34 @@ function recordSave(ctx: V2Context, projectId: string, before: Workflow | undefi
   else if (before.enabled && !askedEnabled) recordSubject(ctx, projectId, subject, 'workflow.disabled')
 }
 
+/** `expectedVersion`: absent, or a positive integer */
+function expectedVersion(value: unknown): number | undefined {
+  if (value === undefined) return undefined
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < 1) throw codedError('BAD_REQUEST', 'expectedVersion must be a positive integer')
+  return value
+}
+
 const now = (ctx: V2Context): number => ctx.workflows?.now() ?? Date.now()
 
 export const workflowHandlers: Record<string, Handler> = {
   'workflow.save': (p, ctx) => {
     const projectId = requireString(p.projectId, 'projectId')
     const input = checkWorkflowInput(p.workflow)
+    const expected = expectedVersion(p.expectedVersion)
     let before: Workflow | undefined
     let saved: Workflow | undefined
     const result = ctx.projects.apply(projectId, (d) => {
       const stored = input.id === undefined ? undefined : d.workflows?.find((w) => w.id === input.id)
-      const { list, id, problems } = saveWorkflow(d.workflows ?? [], input, now(ctx), ctx.projects.newId)
+      const { list, id, problems, changed } = saveWorkflow(d.workflows ?? [], input, now(ctx), ctx.projects.newId, input.id === undefined ? undefined : expected)
+      const version = list.find((w) => w.id === id)!.version
+      if (!changed) return { id, version, problems }
       d.workflows = list
       // Copies: the draft is not ours once apply returns
       before = stored && structuredClone(stored)
       saved = structuredClone(list.find((w) => w.id === id))
-      return { id, version: saved!.version, problems }
+      return { id, version, problems }
     })
-    // Only once the save went through: a refused one records nothing
+    // Only once the save went through and changed something: a refused or identical one records nothing
     if (saved) recordSave(ctx, projectId, before, saved, input.enabled)
     return result
   },

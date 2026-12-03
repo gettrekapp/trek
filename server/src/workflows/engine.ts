@@ -476,7 +476,7 @@ export class WorkflowEngine {
 export function summaryOf(r: WorkflowRun): WorkflowRunSummary {
   const nodeId = r.steps.at(-1)?.nodeId
   return {
-    id: r.id, workflowId: r.workflowId, status: r.status, subject: r.subject, startedAt: r.startedAt, updatedAt: r.updatedAt,
+    id: r.id, workflowId: r.workflowId, status: r.status, subject: r.subject, by: r.trigger.by, startedAt: r.startedAt, updatedAt: r.updatedAt,
     ...(r.endedAt !== undefined ? { endedAt: r.endedAt } : {}), ...(nodeId ? { nodeId } : {}), ...(r.error ? { error: r.error } : {})
   }
 }

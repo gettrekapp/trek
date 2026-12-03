@@ -7,6 +7,7 @@ import {
 } from '../../../src/shared/model/workflows.ts'
 import { isNodeKind } from '../../../src/shared/workflows/registry.ts'
 import { hasErrors, validateWorkflow } from '../../../src/shared/workflows/validate.ts'
+import { deepEqual } from '../../../src/shared/sync/jsonDiff.ts'
 import { codedError } from '../errors.ts'
 
 const bad = (message: string): Error => codedError('BAD_REQUEST', message)
@@ -111,9 +112,14 @@ export function findWorkflow(list: readonly Workflow[], id: string): Workflow {
   return w
 }
 
+/**
+ * Creates (no id) or updates one. `expectedVersion`, when given, must match the stored workflow's
+ * (an update only). A save that would store what is already there changes nothing (`changed` false):
+ * its version, updatedAt and the list stay as they were.
+ */
 export function saveWorkflow(
-  list: readonly Workflow[], input: WorkflowInputDraft, now: number, newId: () => string
-): { list: Workflow[]; id: string; problems: WorkflowProblem[] } {
+  list: readonly Workflow[], input: WorkflowInputDraft, now: number, newId: () => string, expectedVersion?: number
+): { list: Workflow[]; id: string; problems: WorkflowProblem[]; changed: boolean } {
   const problems = validateWorkflow(input)
   const enabled = input.enabled && !hasErrors(problems)
   const fields = {
@@ -123,14 +129,23 @@ export function saveWorkflow(
   if (input.id === undefined) {
     if (list.length >= MAX_WORKFLOWS) throw codedError('CAPACITY', `a project holds at most ${MAX_WORKFLOWS} workflows`)
     const created: Workflow = { id: newId(), ...fields, version: 1, createdAt: now, updatedAt: now }
-    return { list: [...list, created], id: created.id, problems }
+    return { list: [...list, created], id: created.id, problems, changed: true }
+  }
+  const stored = list.find((w) => w.id === input.id)
+  if (expectedVersion !== undefined && stored?.version !== expectedVersion) {
+    throw codedError('CONFLICT', `the workflow was changed elsewhere (version ${stored ? stored.version : 'none'}, expected ${expectedVersion}): reload it`)
   }
   const before = findWorkflow(list, input.id)
+  const storedFields = {
+    name: before.name, ...(before.description ? { description: before.description } : {}), enabled: before.enabled,
+    inputs: before.inputs, nodes: before.nodes, edges: before.edges, settings: before.settings
+  }
+  if (deepEqual(storedFields, fields)) return { list: list as Workflow[], id: before.id, problems, changed: false }
   const saved: Workflow = {
     id: before.id, ...fields, version: before.version + 1, createdAt: before.createdAt, updatedAt: now,
     ...(before.lastRun ? { lastRun: before.lastRun } : {})
   }
-  return { list: list.map((w) => (w.id === saved.id ? saved : w)), id: saved.id, problems }
+  return { list: list.map((w) => (w.id === saved.id ? saved : w)), id: saved.id, problems, changed: true }
 }
 
 export function deleteWorkflow(list: readonly Workflow[], id: string): Workflow[] {

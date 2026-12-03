@@ -64,12 +64,14 @@ export interface WorkflowSettings {
 
 export type RunStatus = 'queued' | 'running' | 'waiting' | 'succeeded' | 'failed' | 'cancelled'
 
-/** What the project carries of a run: enough for lists and for a window to refetch the run */
+/** What the project carries of a run: enough for lists (who started it, where it is) and for a window to refetch the run */
 export interface WorkflowRunSummary {
   id: string
   workflowId: string
   status: RunStatus
   subject: RunSubject | null
+  /** Who started it: the run's `trigger.by` */
+  by: 'user' | 'mcp' | 'trek'
   startedAt: number
   /** Bumped by every change to the run */
   updatedAt: number
