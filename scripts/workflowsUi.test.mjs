@@ -9,7 +9,6 @@ import {
   deleteErrorText,
   draftFromWorkflow,
   duplicateDraft,
-  editorOutline,
   initialRunForm,
   initialWorktree,
   inputsFormError,
@@ -244,39 +243,6 @@ test('initialWorktree: the asked row, else the selected one, else the first; non
   assert.equal(initialWorktree(choices, undefined, '/r-b'), '/r-b')
   assert.equal(initialWorktree(choices, '/nowhere', undefined), '/r')
   assert.equal(initialWorktree([], undefined, undefined), '')
-})
-
-test('editorOutline: from the trigger along its ports, then the steps it cannot reach; problems on their step', () => {
-  const w = {
-    inputs: [],
-    nodes: [
-      { id: 'loose', kind: 'logic.wait', position: { x: 0, y: 0 }, config: { minutes: 5 } },
-      { id: 'done', kind: 'logic.end', position: { x: 0, y: 0 }, config: {} },
-      { id: 'check', kind: 'logic.if', position: { x: 0, y: 0 }, config: { condition: 'trigger.by == "user"' } },
-      trigger(),
-      { id: 'build', kind: 'action.shell', position: { x: 0, y: 0 }, config: { command: 'npm test\nnpm run lint' } }
-    ],
-    edges: [
-      { id: 'a', from: { node: 'trigger', port: 'next' }, to: { node: 'check' } },
-      { id: 'b', from: { node: 'check', port: 'false' }, to: { node: 'done' } },
-      { id: 'c', from: { node: 'check', port: 'true' }, to: { node: 'build' } }
-    ]
-  }
-  const { steps, general } = editorOutline(w, validateWorkflow(w))
-  assert.deepEqual(steps.map((s) => [s.node.id, s.label, s.reachable]), [
-    ['trigger', 'Run by hand', true],
-    ['check', 'If', true],
-    ['build', 'Run command', true],
-    ['done', 'End', true],
-    ['loose', 'Wait', false]
-  ])
-  assert.deepEqual(steps[1].next, [{ port: 'true', to: 'build' }, { port: 'false', to: 'done' }])
-  assert.equal(steps[2].summary, 'npm test')
-  assert.deepEqual(steps[2].problems.map((p) => p.message), ["next isn't connected: connect it to the next step or to End"])
-  assert.deepEqual(steps[4].problems.map((p) => p.severity), ['warning'])
-  assert.deepEqual(general, [])
-  const empty = { inputs: [], nodes: [], edges: [] }
-  assert.deepEqual(editorOutline(empty, validateWorkflow(empty)).general.map((p) => p.message), ['no trigger: add Run by hand'])
 })
 
 test('nodeSummary: one line per kind', () => {

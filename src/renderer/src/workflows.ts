@@ -1,10 +1,10 @@
 // The Workflows page's pure helpers (PROTOCOL.md, "Workflows"): its rows, the drafts it saves, the
-// Settings tab's inputs editor, the Run dialog's form and the Editor tab's outline. A workflow's
+// Settings tab's inputs editor, the Run dialog's form and the canvas's step summaries. A workflow's
 // problems come from the shared validateWorkflow, the server's own check, so the two always agree.
 import type { NodeKind, RunStatus, Workflow, WorkflowInput, WorkflowInputDraft, WorkflowNode, WorkflowProblem, WorkflowRunSummary, WorkflowSettings } from '../../shared/model/workflows.ts'
 import { MAX_RUN_INPUT_TEXT, MAX_WORKFLOW_INPUTS, MAX_WORKFLOW_NAME } from '../../shared/model/workflows.ts'
 import type { GitWorktreeInfo } from '../../shared/types'
-import { NODE_DEFS, isNodeKind, portsOf } from '../../shared/workflows/registry.ts'
+import { NODE_DEFS, isNodeKind } from '../../shared/workflows/registry.ts'
 import { hasErrors, validateWorkflow } from '../../shared/workflows/validate.ts'
 import { errorCode } from './v2/errors.ts'
 
@@ -432,7 +432,7 @@ export function initialWorktree(choices: readonly WorktreeChoice[], asked: strin
   return choices[0]?.path ?? ''
 }
 
-// ---- The Editor tab's outline (W1b-1: read-only, until the canvas) ----------------------------------
+// ---- Step summaries (the canvas's cards) ----
 
 const firstLine = (v: unknown, max = 80): string => {
   const line = typeof v === 'string' ? (v.split('\n')[0] ?? '') : ''
@@ -470,61 +470,4 @@ export function nodeSummary(n: WorkflowNode): string {
     default:
       return ''
   }
-}
-
-export interface OutlineStep {
-  node: WorkflowNode
-  label: string
-  summary: string
-  /** false: the trigger can't reach it, so it never runs */
-  reachable: boolean
-  /** Each port, in the node's port order, and the step it leads to (null: unconnected) */
-  next: { port: string; to: string | null }[]
-  problems: WorkflowProblem[]
-}
-
-/**
- * The steps for the Editor tab: from the trigger along its ports (breadth first, each node's ports
- * in order), then the steps it can't reach in stored order; each with its own problems. `general`:
- * the problems of no step (no trigger, a connection to a step that is gone, an unknown kind).
- */
-export function editorOutline(w: Pick<Workflow, 'inputs' | 'nodes' | 'edges'>, problems: readonly WorkflowProblem[]): { steps: OutlineStep[]; general: WorkflowProblem[] } {
-  const known = w.nodes.filter((n) => isNodeKind(n.kind))
-  const byId = new Map(known.map((n) => [n.id, n]))
-  const out = new Map<string, Map<string, string>>()
-  for (const e of w.edges) {
-    if (!byId.has(e.from.node) || !byId.has(e.to.node)) continue
-    const ports = out.get(e.from.node) ?? new Map<string, string>()
-    if (!ports.has(e.from.port)) ports.set(e.from.port, e.to.node)
-    out.set(e.from.node, ports)
-  }
-  const order: string[] = []
-  const seen = new Set<string>()
-  const trigger = triggerOf(w)
-  const queue = trigger ? [trigger.id] : []
-  while (queue.length > 0) {
-    const id = queue.shift() as string
-    if (seen.has(id)) continue
-    seen.add(id)
-    order.push(id)
-    for (const port of portsOf(byId.get(id) as WorkflowNode)) {
-      const to = out.get(id)?.get(port)
-      if (to && !seen.has(to)) queue.push(to)
-    }
-  }
-  const reachable = new Set(order)
-  for (const n of known) if (!seen.has(n.id)) order.push(n.id)
-  const steps = order.map((id): OutlineStep => {
-    const node = byId.get(id) as WorkflowNode
-    return {
-      node,
-      label: NODE_DEFS[node.kind].label,
-      summary: nodeSummary(node),
-      reachable: reachable.has(id),
-      next: portsOf(node).map((port) => ({ port, to: out.get(id)?.get(port) ?? null })),
-      problems: problems.filter((p) => p.nodeId === id)
-    }
-  })
-  const general = problems.filter((p) => p.nodeId === undefined || !byId.has(p.nodeId))
-  return { steps, general }
 }

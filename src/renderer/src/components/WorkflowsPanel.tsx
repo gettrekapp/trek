@@ -318,7 +318,7 @@ export function WorkflowsPanel({ visible }: Props): React.JSX.Element {
                   ))}
                 </div>
                 <div id="workflow-tabpanel" role="tabpanel" aria-labelledby={tabDomId(tab)} className="workflow-tabpanel">
-                  {tab === 'editor' && <WorkflowEditorTab workflow={selected} />}
+                  {tab === 'editor' && <WorkflowEditorTab key={selected.id} workflow={selected} offline={offline} visible={visible} />}
                   {tab === 'runs' && <WorkflowRunsTab key={selected.id} workflow={selected} offline={offline} visible={visible} />}
                   {tab === 'settings' && <WorkflowSettingsTab key={selected.id} workflow={selected} offline={offline} />}
                 </div>

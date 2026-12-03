@@ -262,3 +262,12 @@ export function createCanvasSession(deps: CanvasSessionDeps): CanvasSession {
     }
   }
 }
+
+/** The Editor bar's line on where the graph's saves are */
+export function saveStateText(s: Pick<CanvasState, 'dirty' | 'saving' | 'clash'>, offline: boolean): string {
+  if (offline) return 'Not connected: changes can’t be saved'
+  if (s.saving) return 'Saving…'
+  if (s.clash) return 'Not saved: changed elsewhere'
+  if (s.dirty) return 'Unsaved changes'
+  return 'All changes saved'
+}

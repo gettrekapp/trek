@@ -1,42 +1,69 @@
-import type { Workflow, WorkflowProblem } from '../../../shared/model/workflows'
-import { editorOutline, problemsOf } from '../workflows'
+// The Editor tab: the workflow's steps on a canvas — palette, canvas, inspector, problems strip.
+// Its edits go through a canvas session (useCanvasSession): autosaved, undoable, with a prompt when
+// another window changed the steps meanwhile. The page mounts it with `key={workflow.id}`.
+import { useMemo, useState } from 'react'
+import { ReactFlowProvider } from '@xyflow/react'
+import '@xyflow/react/dist/style.css'
+import type { Workflow } from '../../../shared/model/workflows'
+import { validateWorkflow } from '../../../shared/workflows/validate'
+import { saveStateText } from '../canvasSession'
+import { useCanvasSession } from './useCanvasSession'
+import { WorkflowCanvas } from './WorkflowCanvas'
+import type { StepFocus } from './WorkflowCanvas'
 
-/** Problems as lines: an error with ⚠, a warning in the attention colour; the config field first where there is one */
-export function ProblemList({ problems }: { problems: readonly WorkflowProblem[] }): React.JSX.Element | null {
-  if (problems.length === 0) return null
+interface Props {
+  workflow: Workflow
+  offline: boolean
+  /** The page is shown (keyboard shortcuts only then) */
+  visible: boolean
+}
+
+export function WorkflowEditorTab(props: Props): React.JSX.Element {
   return (
-    <ul className="workflow-problems">
-      {problems.map((p, i) => (
-        <li key={i} className={p.severity === 'error' ? 'error-text' : 'workflow-warning'}>
-          {p.severity === 'error' ? '⚠ ' : ''}
-          {p.field ? `${p.field}: ` : ''}
-          {p.message}
-        </li>
-      ))}
-    </ul>
+    <ReactFlowProvider>
+      <EditorBody {...props} />
+    </ReactFlowProvider>
   )
 }
 
-/** The Editor tab until the canvas comes: the steps in the order they run, where each port leads, and their problems. Read-only. */
-export function WorkflowEditorTab({ workflow }: { workflow: Workflow }): React.JSX.Element {
-  const { steps, general } = editorOutline(workflow, problemsOf(workflow))
+function EditorBody({ workflow, offline }: Props): React.JSX.Element {
+  const [notice, setNotice] = useState<string | null>(null)
+  const { session, state } = useCanvasSession(workflow, setNotice)
+  const [selected, setSelected] = useState<string | null>(null)
+  const [focus, setFocus] = useState<StepFocus | null>(null)
+  const problems = useMemo(() => validateWorkflow({ inputs: workflow.inputs, ...state.graph }), [workflow.inputs, state.graph])
+  const selectedNode = selected === null ? undefined : state.graph.nodes.find((n) => n.id === selected)
+
   return (
-    <div className="workflow-outline">
-      <p className="muted workflow-outline-note">A canvas to edit the steps is on its way. Until then, here are the steps in the order they run, with their problems.</p>
-      <ProblemList problems={general} />
-      <ol className="workflow-steps">
-        {steps.map((s) => (
-          <li key={s.node.id} className={`workflow-step${s.reachable ? '' : ' dim'}`}>
-            <div className="workflow-step-head">
-              <strong>{s.label}</strong> <code>{s.node.id}</code>
-              {!s.reachable && <span className="muted"> · never runs: nothing leads to it</span>}
-            </div>
-            {s.summary && <div className="workflow-step-summary">{s.summary}</div>}
-            {s.next.length > 0 && <div className="workflow-step-next muted">{s.next.map((n) => `${n.port} → ${n.to ?? 'nothing'}`).join(' · ')}</div>}
-            <ProblemList problems={s.problems} />
-          </li>
-        ))}
-      </ol>
+    <div className="wf-editor">
+      <div className="wf-editor-bar">
+        <span className="muted wf-save-state" role="status">
+          {saveStateText(state, offline)}
+        </span>
+      </div>
+      {state.clash && (
+        <div className="wf-clash" role="alert">
+          <span>The steps were changed elsewhere while you were editing them.</span>
+          <button type="button" onClick={session.keepMine}>
+            Keep mine
+          </button>
+          <button type="button" onClick={session.takeTheirs}>
+            Use theirs
+          </button>
+        </div>
+      )}
+      {notice && (
+        <div className="workflow-notice" role="status">
+          {notice}
+        </div>
+      )}
+      {state.error && <div className="error">{state.error}</div>}
+      <div className="wf-editor-main">
+        <WorkflowCanvas graph={state.graph} problems={problems} readOnly={offline} focus={focus} onSelect={setSelected} onChange={session.change} />
+        <aside className="wf-inspector" aria-label="Step">
+          <p className="muted">{selectedNode ? `${selectedNode.id} selected` : 'Select a step to edit it.'}</p>
+        </aside>
+      </div>
     </div>
   )
 }

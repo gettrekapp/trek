@@ -1,7 +1,7 @@
 // scripts/canvasSession.test.mjs — the Editor tab's graph: edits, undo/redo, saves, clashes (src/renderer/src/canvasSession.ts).
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { CLASH_TEXT, COALESCE_MS, HISTORY_LIMIT, createCanvasSession } from '../src/renderer/src/canvasSession.ts'
+import { CLASH_TEXT, COALESCE_MS, HISTORY_LIMIT, createCanvasSession, saveStateText } from '../src/renderer/src/canvasSession.ts'
 import { SAVE_DELAY_MS } from '../src/renderer/src/draftSaver.ts'
 import { setConfig } from '../src/renderer/src/workflowGraph.ts'
 
@@ -445,4 +445,13 @@ test('a clash that ends without Keep mine also forgets the history before it', (
   b.server = g0()
   b.session.storedChanged()
   assert.deepEqual([b.session.state().clash, b.session.state().canUndo], [false, false])
+})
+
+test('saveStateText: what the Editor bar says', () => {
+  const s = { dirty: false, saving: false, clash: false }
+  assert.equal(saveStateText(s, true), 'Not connected: changes can’t be saved')
+  assert.equal(saveStateText({ ...s, saving: true }, false), 'Saving…')
+  assert.equal(saveStateText({ ...s, dirty: true, clash: true }, false), 'Not saved: changed elsewhere')
+  assert.equal(saveStateText({ ...s, dirty: true }, false), 'Unsaved changes')
+  assert.equal(saveStateText(s, false), 'All changes saved')
 })
