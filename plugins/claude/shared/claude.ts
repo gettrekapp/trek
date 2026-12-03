@@ -7,6 +7,7 @@ import {
   setting,
   word,
   type AgentApprovalMode,
+  type AgentDecide,
   type AgentConfig,
   type AgentLaunchOptions,
   type AgentProvider,
@@ -74,6 +75,28 @@ export function claudeMcpConfig({ url, token }: McpEndpoint): string {
 /** The project's claudeCommand, else the server config's command, else `claude`. */
 const claudeCommand = (config: AgentConfig): string => setting(config.project.claudeCommand) ?? setting(config.server.command) ?? 'claude'
 
+/**
+ * Claude Code in print mode for a workflow's Decide step (W2a): one answer, no tools (`--tools ""`),
+ * no MCP servers (`--strict-mcp-config` with no `--mcp-config`), the reply as a JSON envelope. The
+ * prompt arrives on stdin. Its default model: no setting names another.
+ */
+export const claudeDecide: AgentDecide = {
+  launch: (config) => launchSpec(claudeCommand(config), [word('-p'), word('--output-format'), word('json'), word('--tools'), quoted(''), word('--strict-mcp-config')]),
+  reply: (stdout) => {
+    const text = stdout.trim()
+    let envelope: unknown
+    try {
+      envelope = JSON.parse(text)
+    } catch {
+      return text
+    }
+    const e = envelope as { result?: unknown; is_error?: unknown } | null
+    if (!e || typeof e !== 'object' || typeof e.result !== 'string') return text
+    if (e.is_error === true) throw new Error(`Claude: ${e.result}`)
+    return e.result
+  }
+}
+
 export const claudeAgent: AgentProvider = {
   id: 'claude',
   label: 'Claude',
@@ -99,6 +122,7 @@ export const claudeAgent: AgentProvider = {
   approvalModes: CLAUDE_PERMISSION_MODES,
   defaultApprovalMode: DEFAULT_PERMISSION_MODE,
   statusMarkers: ['esc to interrupt'],
+  decide: claudeDecide,
   command: claudeCommand,
   buildLaunch: (o, config) =>
     buildClaudeLaunch(o, {

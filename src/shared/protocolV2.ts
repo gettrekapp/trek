@@ -723,6 +723,8 @@ export interface AgentInfo {
   defaultApprovalMode?: string
   /** With `agentInfo`: its models come from `agents.models` (an endpoint's), not `models` */
   listsModels?: boolean
+  /** With `agentInfo`: it answers workflows' Decide steps (`workflowDecide`) */
+  decide?: boolean
   /** With `agentInfo` and a `projectId`: its plugin is on in that project (an off agent is hidden for new sessions) */
   on?: boolean
 }
