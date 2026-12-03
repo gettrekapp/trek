@@ -282,7 +282,7 @@ function KindFields({ node, draft, scope, disabled, set }: KindProps): React.JSX
     case 'action.linkPr':
       return (
         <>
-          <ExpressionField label="Pull request" kind="template" value={text(c.url)} scope={scope} disabled={disabled} onChange={(v) => set({ url: v }, 'url')} placeholder="https://github.com/…/pull/42" />
+          <ExpressionField label="Pull request" kind="template" value={text(c.url)} scope={scope} disabled={disabled} onChange={(v) => set({ url: v }, 'url')} placeholder="A pull request link" />
           <label className="wf-check">
             <input type="checkbox" checked={c.watch === true} disabled={disabled} onChange={(e) => set({ watch: e.target.checked })} />
             Watch it (checks, reviews, merge)
