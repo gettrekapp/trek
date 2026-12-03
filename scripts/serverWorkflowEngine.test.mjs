@@ -344,3 +344,67 @@ test('a run that ends is in the project history', async () => {
   assert.ok(HISTORY_FEED_TYPES.includes('workflow'))
   assert.equal(e.id, `workflow-run:${r.id}`)
 })
+
+test('recover leaves runs this engine is moving or has armed alone', async () => {
+  let release
+  const slow = { 'action.shell': { run: () => new Promise((resolve) => { release = () => resolve({ port: 'next', outputs: { exitCode: 0 } }) }) } }
+  const s = setup([failing(undefined), { ...agentFlow(), id: 'w2' }], { handlers: slow })
+  const waiting = await s.engine.settled('p1', s.engine.start('p1', 'w2', { subject: SUBJECT, inputs: {}, by: 'user' }).id)
+  assert.equal(waiting.status, 'waiting')
+  const r = s.engine.start('p1', 'w1', { subject: SUBJECT, inputs: {}, by: 'user' })
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(s.runs.get('p1', r.id).steps.at(-1).status, 'running', 'mid-step')
+  const timersBefore = s.timers.length
+  s.engine.recover()
+  assert.equal(s.runs.get('p1', r.id).status, 'running', 'not interrupted')
+  assert.equal(s.timers.length, timersBefore, 'the armed wait is not re-armed')
+  release()
+  const ended = await s.engine.settled('p1', r.id)
+  assert.deepEqual([ended.status, ended.steps.at(-1).nodeId], ['succeeded', 'ok'])
+  assert.equal(s.runs.get('p1', waiting.id).status, 'waiting')
+})
+
+test('a wait on a session that exited resumes even before it was busy (Send prompt)', async () => {
+  {
+    const { s, id } = await atSendPrompt()
+    s.engine.onSessionStatus('p1', 's1', 'exited')
+    const r = await s.engine.settled('p1', id)
+    assert.deepEqual([r.status, r.steps[2].outputs], ['succeeded', { status: 'exited' }], 'stopped while the server is up')
+  }
+  {
+    const { s, id } = await atSendPrompt()
+    s.engine.stop()
+    const e = new WorkflowEngine({ projects: s.projects, runs: s.runs, timers: { set: () => ({}), clear() {} }, env: { now: () => 2_000, sessionStatus: () => 'exited' } })
+    e.recover()
+    const r = await e.settled('p1', id)
+    assert.deepEqual([r.status, r.steps[2].outputs], ['succeeded', { status: 'exited' }], 'not running after a restart')
+  }
+})
+
+test('recover rebuilds workflowRuns and lastRun from the store', async () => {
+  const s = setup([agentFlow({ settings: { concurrency: 'parallel' } }), { ...straight, id: 'w2' }])
+  const a = await s.engine.settled('p1', s.engine.start('p1', 'w1', { subject: SUBJECT, inputs: {}, by: 'user' }).id)
+  s.engine.stop()
+  const phantom = { id: 'ghost', workflowId: 'w1', status: 'running', subject: null, startedAt: 9_999, updatedAt: 9_999 }
+  s.projects.apply('p1', (d) => {
+    d.workflowRuns = [...d.workflowRuns, phantom]
+    d.workflows[0].lastRun = phantom
+    d.workflows[1].lastRun = { ...phantom, id: 'ghost2', workflowId: 'w2' }
+  })
+  const fresh = new WorkflowEngine({ projects: s.projects, runs: s.runs, timers: { set: () => ({}), clear() {} }, env: { now: () => 2_000, sessionStatus: () => 'working' } })
+  fresh.recover()
+  const p = s.projects.require('p1')
+  assert.deepEqual(p.workflowRuns.map((x) => [x.id, x.status]), [[a.id, 'waiting']])
+  assert.equal(p.workflows[0].lastRun.id, a.id)
+  assert.equal(p.workflows[1].lastRun, undefined, 'no run of it in the store')
+  s.runs.removeWorkflow('p1', 'w1')
+  fresh.recover()
+  assert.equal(s.projects.require('p1').workflowRuns, undefined)
+  assert.equal(s.projects.require('p1').workflows[0].lastRun, undefined)
+})
+
+test('start refuses a subject worktree with no branch', () => {
+  const s = setup([straight])
+  s.projects.apply('p1', (d) => { delete d.repositories[0].worktrees[0].branch })
+  assert.throws(() => s.engine.start('p1', 'w1', { subject: SUBJECT, inputs: { go: true }, by: 'user' }), (err) => err.code === 'BAD_REQUEST' && err.message === 'the worktree has no branch checked out')
+})

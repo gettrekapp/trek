@@ -170,11 +170,13 @@ export function createWorkflowEnv(ctx: V2Context, options: WorkflowEnvOptions = 
         { projectId: p.projectId, worktreeId: p.worktreeId, title: p.title, initialMessage: p.prompt, ...(p.llm !== undefined ? { llm: p.llm } : {}), cols: SESSION_COLS, rows: SESSION_ROWS },
         { context: p.context }
       )
-      recordSessionStarted({ history: ctx.history, attribution: { actor: { kind: 'trek' }, reason: `workflow run ${p.context.runId}` } }, () => ctx.projects.require(p.projectId), sessionId)
+      recordSessionStarted({ history: ctx.history, attribution: { actor: { kind: 'trek' }, reason: p.reason } }, () => ctx.projects.require(p.projectId), sessionId)
       return sessionId
     },
 
     sessionStatus(projectId, sessionId) {
+      // No pty: no agent runs it (stopped, or not resumed since a restart): it has ended, as `session.stopped` says while the server is up
+      const statusOf = (s: { status: string; ptyId?: string }): string => (s.ptyId === undefined && s.status !== 'complete' ? 'exited' : s.status)
       let project
       try {
         project = ctx.projects.require(projectId)
@@ -182,11 +184,11 @@ export function createWorkflowEnv(ctx: V2Context, options: WorkflowEnvOptions = 
         return undefined
       }
       const global = project.globalSessions.find((s) => s.id === sessionId)
-      if (global) return global.status
+      if (global) return statusOf(global)
       for (const repo of project.repositories) {
         for (const w of repo.worktrees) {
           const s = w.sessions.find((x) => x.id === sessionId)
-          if (s) return s.status
+          if (s) return statusOf(s)
         }
       }
       return undefined

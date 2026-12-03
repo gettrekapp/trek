@@ -126,7 +126,7 @@ test('a server without a runs dir answers TOOL_ERROR to workflow.run', async (t)
   assert.equal(ran.error.code, 'TOOL_ERROR')
 })
 
-test("the server's activity feed resumes runs waiting on a session: its status, and its close", async (t) => {
+test("recovery resumes a wait on a session no agent runs as exited; the activity feed resumes the others: a status, a close", async (t) => {
   const graph = {
     inputs: [],
     nodes: [node('t', 'trigger.manual', { allowNoWorktree: true }), node('a', 'action.startAgent', { prompt: 'go', wait: true, timeoutMinutes: 60 }), node('end', 'logic.end')],
@@ -144,10 +144,15 @@ test("the server's activity feed resumes runs waiting on a session: its status, 
   })
   const project = {
     ...PROJECT,
-    globalSessions: [{ id: 's9', title: 'A', llm: { provider: 'claude' }, status: 'idle', queue: [] }, { id: 's8', title: 'B', llm: { provider: 'claude' }, status: 'idle', queue: [] }],
+    // s9 and s8 stand for sessions an agent runs (a pty); s7 is idle with none, as every session is after a restart
+    globalSessions: [
+      { id: 's9', title: 'A', llm: { provider: 'claude' }, status: 'idle', ptyId: 'pty9', queue: [] },
+      { id: 's8', title: 'B', llm: { provider: 'claude' }, status: 'idle', ptyId: 'pty8', queue: [] },
+      { id: 's7', title: 'C', llm: { provider: 'claude' }, status: 'idle', queue: [] }
+    ],
     workflows: [{ id: 'w1', name: 'Agent', enabled: true, version: 1, settings: { concurrency: 'queue' }, createdAt: now, updatedAt: now, ...graph }]
   }
-  const s = await server(t, { project, seedRuns: [waitingOn('run9', 's9'), waitingOn('run8', 's8')] })
+  const s = await server(t, { project, seedRuns: [waitingOn('run9', 's9'), waitingOn('run8', 's8'), waitingOn('run7', 's7')] })
   const get = async (runId) => (await s.request('workflowRun.get', { projectId: 'p1', runId })).result.run
   const until = async (runId, status) => {
     let run
@@ -158,6 +163,8 @@ test("the server's activity feed resumes runs waiting on a session: its status, 
     }
     return run
   }
+  const seven = await until('run7', 'succeeded')
+  assert.deepEqual([seven.status, seven.steps[1].outputs], ['succeeded', { sessionId: 's7', status: 'exited' }], 'not running after the restart: it has ended')
   assert.deepEqual([(await get('run9')).status, (await get('run8')).status], ['waiting', 'waiting'], 'recovered, still waiting on their sessions')
   const marked = await s.request('session.markComplete', { projectId: 'p1', sessionId: 's9', complete: true })
   assert.equal(marked.ok, true, JSON.stringify(marked))

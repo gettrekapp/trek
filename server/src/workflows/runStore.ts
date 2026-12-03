@@ -9,7 +9,7 @@ import { MAX_KEPT_RUNS } from '../../../src/shared/model/workflows.ts'
 import { renameRetrySync, writeFileAtomic } from '../../../src/host/atomicWrite.ts'
 
 const SCHEMA = 1
-/** One project's serialized runs; past it the oldest ended runs are dropped */
+/** One project's serialized runs, in bytes (UTF-8); past it the oldest ended runs are dropped */
 export const MAX_RUN_FILE_BYTES = 16 * 1024 * 1024
 /** An ended step's stdout/stderr keep this many trailing characters */
 const OUTPUT_TAIL = 4096
@@ -132,11 +132,11 @@ export class WorkflowRunStore {
       }
       let kept = all.filter((r) => !drop.has(r))
       const limit = this.deps.maxFileBytes ?? MAX_RUN_FILE_BYTES
-      let bytes = JSON.stringify(kept).length
+      let bytes = Buffer.byteLength(JSON.stringify(kept))
       for (const r of [...endedNewest].reverse()) {
         if (bytes <= limit) break
         if (r === mine || !kept.includes(r)) continue
-        bytes -= JSON.stringify(r).length + 1
+        bytes -= Buffer.byteLength(JSON.stringify(r)) + 1
         kept = kept.filter((x) => x !== r)
       }
       this.write(run.projectId, kept)

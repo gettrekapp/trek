@@ -96,7 +96,12 @@ export class WorkflowEngine {
     const trigger = w.nodes.find((n) => NODE_DEFS[n.kind].group === 'trigger')
     if (!trigger) throw bad('the workflow has no trigger')
     if (req.subject === null && trigger.config.allowNoWorktree !== true) throw bad('choose a worktree')
-    if (req.subject && !subjectWorktree(project, req.subject)) throw codedError('NOT_FOUND', `No worktree with id "${req.subject.worktreeId}"`)
+    if (req.subject) {
+      const found = subjectWorktree(project, req.subject)
+      if (!found) throw codedError('NOT_FOUND', `No worktree with id "${req.subject.worktreeId}"`)
+      // Its values (worktree.*) and the branch steps need a branch: a detached HEAD has none
+      if (!found.worktree.branch) throw bad('the worktree has no branch checked out')
+    }
     const inputs = checkRunInputs(w.inputs, req.inputs)
     const now = this.deps.env.now()
     const run: WorkflowRun = {
@@ -142,15 +147,22 @@ export class WorkflowEngine {
       if (BUSY.has(status) && wait.needsBusy && !wait.busySeen) {
         wait.busySeen = true
         this.save(run)
-      } else if (SETTLED.has(status) && (!wait.needsBusy || wait.busySeen)) {
+      } else if (status === 'exited' || (SETTLED.has(status) && (!wait.needsBusy || wait.busySeen))) {
+        // An exited session never takes up the prompt: it resumes even before it was busy
         this.resume(run, { kind: 'session', status: status as SessionEnd })
       }
     }
   }
 
-  /** On server start: re-arm waiting runs, resume or fail running ones, start queued ones */
+  /**
+   * On server start: rebuilds the projects' run summaries from the store, then re-arms waiting runs,
+   * resumes or fails running ones and starts queued ones. Runs this engine already moves or has
+   * armed (started by a client before recover() was called) are left alone.
+   */
   recover(): void {
+    this.rebuildSummaries()
     for (const run of this.deps.runs.active()) {
+      if (this.moving.has(run.id) || this.armed.has(run.id)) continue
       try {
         if (run.status === 'waiting' && run.wait) this.arm(run)
         else if (run.status === 'waiting') this.interrupt(run)
@@ -158,6 +170,27 @@ export class WorkflowEngine {
         else this.recoverRunning(run)
       } catch (err) {
         this.internalError(run, err)
+      }
+    }
+  }
+
+  /** Each project's workflowRuns and each workflow's lastRun as the store has them (a set-aside runs file or a crash leaves no phantom runs) */
+  private rebuildSummaries(): void {
+    for (const { id: projectId } of this.deps.projects.list()) {
+      try {
+        const runs = this.deps.runs.list(projectId)
+        const active = runs.filter(isActive).sort((a, b) => a.startedAt - b.startedAt).map(summaryOf)
+        this.deps.projects.apply(projectId, (d: Project) => {
+          for (const w of d.workflows ?? []) {
+            const newest = runs.filter((r) => r.workflowId === w.id).reduce<WorkflowRun | undefined>((best, r) => (!best || isNewer(r, best) ? r : best), undefined)
+            if (newest) w.lastRun = summaryOf(newest)
+            else delete w.lastRun
+          }
+          if (active.length) d.workflowRuns = active
+          else delete d.workflowRuns
+        })
+      } catch (err) {
+        this.log(`[workflows] project ${projectId}: could not rebuild its run summaries: ${messageOf(err)}`)
       }
     }
   }
@@ -300,8 +333,8 @@ export class WorkflowEngine {
 
   /**
    * Arms the run's timer and, for a session wait, resumes at once if the session has already settled
-   * (for a needsBusy wait, only once it has been busy since the wait began) or is gone; a session
-   * already busy counts as busy seen.
+   * (for a needsBusy wait, only once it has been busy since the wait began), has exited (no agent runs
+   * it: after a restart too) or is gone; a session already busy counts as busy seen.
    */
   private arm(run: WorkflowRun): void {
     const wait = run.wait
@@ -313,7 +346,7 @@ export class WorkflowEngine {
     this.armed.set(run.id, this.timers.set(() => this.resume(run, event), Math.max(0, at - this.deps.env.now())))
     if (wait.kind === 'session') {
       const status = this.deps.env.sessionStatus(run.projectId, wait.sessionId)
-      if (status === undefined) this.resume(run, { kind: 'session', status: 'exited' })
+      if (status === undefined || status === 'exited') this.resume(run, { kind: 'session', status: 'exited' })
       else if (SETTLED.has(status) && (!wait.needsBusy || wait.busySeen)) this.resume(run, { kind: 'session', status: status as SessionEnd })
       else if (BUSY.has(status) && wait.needsBusy && !wait.busySeen) {
         // Already busy with the prompt (its working event may have come before the wait began)
@@ -423,8 +456,7 @@ export class WorkflowEngine {
       this.deps.projects.apply(run.projectId, (d: Project) => {
         const w = d.workflows?.find((x) => x.id === run.workflowId)
         const last = w?.lastRun
-        // Newest by start time, then id, so runs started in the same millisecond don't take turns
-        const newest = !last || last.id === run.id || last.startedAt < run.startedAt || (last.startedAt === run.startedAt && last.id < run.id)
+        const newest = !last || last.id === run.id || isNewer(run, last)
         if (w && newest) w.lastRun = summary
         if (active.length) d.workflowRuns = active
         else delete d.workflowRuns
@@ -442,6 +474,11 @@ export function summaryOf(r: WorkflowRun): WorkflowRunSummary {
     id: r.id, workflowId: r.workflowId, status: r.status, subject: r.subject, startedAt: r.startedAt, updatedAt: r.updatedAt,
     ...(r.endedAt !== undefined ? { endedAt: r.endedAt } : {}), ...(nodeId ? { nodeId } : {}), ...(r.error ? { error: r.error } : {})
   }
+}
+
+/** Newest by start time, then id, so runs started in the same millisecond don't take turns */
+function isNewer(a: Pick<WorkflowRun, 'id' | 'startedAt'>, b: Pick<WorkflowRun, 'id' | 'startedAt'>): boolean {
+  return a.startedAt > b.startedAt || (a.startedAt === b.startedAt && a.id > b.id)
 }
 
 /** The run's concurrency key (a run stored without one: its subject's worktree) */

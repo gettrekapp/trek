@@ -10,7 +10,12 @@ import { subjectWorktree } from './values.ts'
 export interface WorkflowEnv {
   now(): number
   call(projectId: string, method: string, params: Record<string, unknown>, reason: string): Promise<unknown>
-  startSession(p: { projectId: string; worktreeId: string | null; title: string; prompt: string; llm?: unknown; context: { kind: 'workflow'; workflowId: string; runId: string; nodeId: string } }): string
+  /** Starts the session (its agent running); `reason` is the run's, for the project history */
+  startSession(p: { projectId: string; worktreeId: string | null; title: string; prompt: string; llm?: unknown; context: { kind: 'workflow'; workflowId: string; runId: string; nodeId: string }; reason: string }): string
+  /**
+   * The session's status, `undefined` when it is gone. A session no agent runs (no pty: stopped, or
+   * not resumed since a server restart) reads as `exited`, unless the user marked it `complete`.
+   */
   sessionStatus(projectId: string, sessionId: string): string | undefined
   /** The ticket id to store for what the user typed (an id or a link); throws when no ticket provider reads it */
   parseTicket(projectId: string, text: string): string
@@ -93,13 +98,16 @@ export const NODE_HANDLERS: Record<NodeKind, NodeHandler> = {
     run: async (ctx) => {
       const c = ctx.node.config
       const prompt = renderTemplate(str(c.prompt), ctx.values)
-      const title = Array.from(str(c.title) ? renderTemplate(str(c.title), ctx.values) : `${ctx.run.workflowName} · ${ctx.node.id}`).slice(0, 80).join('')
+      // A title is one line: a value's newlines and tabs become single spaces (other control characters are still refused)
+      const rendered = str(c.title) ? renderTemplate(str(c.title), ctx.values).replace(/\s*[\t\n\r\v\f]\s*/g, ' ').trim() : `${ctx.run.workflowName} · ${ctx.node.id}`
+      const title = Array.from(rendered).slice(0, 80).join('')
       const found = subjectWorktree(ctx.project, ctx.run.subject)
       if (ctx.run.subject && !found) throw new StepError("this run's worktree is gone")
       const sessionId = ctx.env.startSession({
         projectId: ctx.project.id, worktreeId: found ? found.worktree.id : null, title, prompt,
         ...(c.llm !== undefined ? { llm: c.llm } : {}),
-        context: { kind: 'workflow', workflowId: ctx.run.workflowId, runId: ctx.run.id, nodeId: ctx.node.id }
+        context: { kind: 'workflow', workflowId: ctx.run.workflowId, runId: ctx.run.id, nodeId: ctx.node.id },
+        reason: reasonOf(ctx)
       })
       const inputs = { prompt, title }
       if (c.wait !== true) return { port: 'next', inputs, sessionId, outputs: { sessionId, status: 'started' } }

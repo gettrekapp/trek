@@ -180,11 +180,11 @@ test('engine: cancelling a run during a shell step kills the command', { skip: p
 
 const project = {
   id: 'p1', name: 'Demo', settings: {},
-  globalSessions: [{ id: 'g1', status: 'working', queue: [] }],
+  globalSessions: [{ id: 'g1', status: 'working', ptyId: 'pty-g1', queue: [] }, { id: 'g2', status: 'idle', queue: [] }, { id: 'g3', status: 'complete', queue: [] }, { id: 'new1', title: 'Ship · a', status: 'working', ptyId: 'pty1', queue: [] }],
   repositories: [{
     id: 'r1', name: 'app', path: '/repo',
     branchData: { other: { pr: 'https://github.com/o/r/pull/1' } },
-    worktrees: [{ id: 'wt1', name: 'x', path: '/x', branch: 'x', isMain: false, loaded: true, sessions: [{ id: 's1', status: 'done', queue: [] }] }]
+    worktrees: [{ id: 'wt1', name: 'x', path: '/x', branch: 'x', isMain: false, loaded: true, sessions: [{ id: 's1', status: 'done', ptyId: 'pty-s1', queue: [] }] }]
   }]
 }
 
@@ -195,7 +195,7 @@ function fakes({ ticketProviders = [], prProviders = [] } = {}) {
     projects: { require: (id) => { if (id !== 'p1') throw Object.assign(new Error('no project'), { code: 'NOT_FOUND' }); return project } },
     sessions: { start: (p, options) => { starts.push([p, options]); return { sessionId: 'new1', ptyId: 'pty1' } } },
     plugins: { ticketProviders: () => ticketProviders, prProviders: () => prProviders },
-    history: { record: (projectId, event) => records.push([projectId, event]) },
+    history: { record: (projectId, event) => records.push([projectId, event]), latestOf: () => undefined },
     subscriber: { send() {} },
     terminal: { send() {}, bufferedAmount: () => 0 }
   }
@@ -215,17 +215,20 @@ test('call: dispatches the v2 method on the project as Trek, with the reason; a 
 })
 
 test('startSession: the server-only workflow context, the prompt as the first message; sessionStatus finds global and worktree sessions', () => {
-  const { ctx, starts } = fakes()
+  const { ctx, starts, records } = fakes()
   const env = createWorkflowEnv(ctx)
   const context = { kind: 'workflow', workflowId: 'w1', runId: 'run1', nodeId: 'a' }
-  assert.equal(env.startSession({ projectId: 'p1', worktreeId: 'wt1', title: 'Ship · a', prompt: 'do it', llm: { provider: 'claude' }, context }), 'new1')
-  assert.equal(env.startSession({ projectId: 'p1', worktreeId: null, title: 'T', prompt: 'p', context }), 'new1')
+  assert.equal(env.startSession({ projectId: 'p1', worktreeId: 'wt1', title: 'Ship · a', prompt: 'do it', llm: { provider: 'claude' }, context, reason: 'workflow Ship run run1' }), 'new1')
+  assert.equal(env.startSession({ projectId: 'p1', worktreeId: null, title: 'T', prompt: 'p', context, reason: 'workflow Ship run run1' }), 'new1')
   assert.deepEqual(starts[0], [{ projectId: 'p1', worktreeId: 'wt1', title: 'Ship · a', initialMessage: 'do it', llm: { provider: 'claude' }, cols: 120, rows: 32 }, { context }])
   assert.deepEqual(starts[1][0], { projectId: 'p1', worktreeId: null, title: 'T', initialMessage: 'p', cols: 120, rows: 32 })
   assert.equal(env.sessionStatus('p1', 'g1'), 'working')
   assert.equal(env.sessionStatus('p1', 's1'), 'done')
   assert.equal(env.sessionStatus('p1', 'gone'), undefined)
   assert.equal(env.sessionStatus('nope', 's1'), undefined)
+  assert.equal(env.sessionStatus('p1', 'g2'), 'exited', 'no agent runs it (stopped, or not resumed since a restart)')
+  assert.equal(env.sessionStatus('p1', 'g3'), 'complete', 'complete stays complete')
+  assert.equal(records[0]?.[1].reason, 'workflow Ship run run1', 'the session start is recorded with the run as the reason')
 })
 
 test("parseTicket: the project's ticket providers read the text; none that does refuses", () => {

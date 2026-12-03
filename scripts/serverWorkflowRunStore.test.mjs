@@ -109,6 +109,14 @@ test('the project file is bounded: oldest ended runs go first, active never', (t
   assert.ok(MAX_RUN_FILE_BYTES === 16 * 1024 * 1024)
 })
 
+test('the file bound counts bytes, not characters', (t) => {
+  const s = new WorkflowRunStore(tmp(t), undefined, { maxFileBytes: 5000 })
+  // 600 characters of 3 bytes each: 1800 bytes a run, so only two of three fit in 5000 bytes (they would as characters)
+  const pad = '€'.repeat(600)
+  for (let i = 1; i <= 3; i++) s.save(run(`r${i}`, { startedAt: i, endedAt: i, error: pad }))
+  assert.deepEqual(s.list('p1').map((r) => r.id), ['r3', 'r2'])
+})
+
 test('ids with special characters round-trip through the file name', (t) => {
   const dir = tmp(t)
   new WorkflowRunStore(dir).save(run('r1', { projectId: 'a%b c', status: 'running' }))

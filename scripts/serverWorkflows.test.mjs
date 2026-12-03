@@ -172,3 +172,11 @@ test('a string run input over 10000 characters is refused', async () => {
   assert.deepEqual([out.error.code, out.error.message], ['BAD_REQUEST', 'input "note" is too long (at most 10000 characters)'])
   assert.equal((await s.call('workflow.run', { workflowId: id, worktreeId: 'wt1', inputs: { note: 'x'.repeat(10_000) } })).ok, true)
 })
+
+test('workflow.run refuses a worktree with no branch checked out (detached HEAD)', async () => {
+  const s = setup()
+  const { id } = (await s.call('workflow.save', { workflow: draft() })).result
+  s.projects.apply('p1', (d) => { delete d.repositories[0].worktrees[0].branch })
+  const out = await s.call('workflow.run', { workflowId: id, worktreeId: 'wt1' })
+  assert.deepEqual([out.error?.code, out.error?.message], ['BAD_REQUEST', 'the worktree has no branch checked out'])
+})

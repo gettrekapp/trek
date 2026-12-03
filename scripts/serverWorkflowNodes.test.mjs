@@ -69,11 +69,18 @@ test('action.startAgent starts in the subject, waits for the session to settle',
   const r = await h.run(ctxOf(node, env))
   assert.deepEqual(r.wait, { kind: 'session', sessionId: 's1', timeoutAt: 10_000 + 5 * 60_000 })
   assert.equal(r.sessionId, 's1')
-  assert.deepEqual(calls[0][1], { projectId: 'p1', worktreeId: 'wt1', title: 'Ship · ag', prompt: 'Fix TOW-1', context: { kind: 'workflow', workflowId: 'w1', runId: 'run1', nodeId: 'ag' } })
+  assert.deepEqual(calls[0][1], { projectId: 'p1', worktreeId: 'wt1', title: 'Ship · ag', prompt: 'Fix TOW-1', context: { kind: 'workflow', workflowId: 'w1', runId: 'run1', nodeId: 'ag' }, reason: 'workflow Ship run run1' })
   assert.deepEqual(h.resume(ctxOf(node, env), { kind: 'session', status: 'done' }), { port: 'next', outputs: { sessionId: 's1', status: 'done' } })
   assert.throws(() => h.resume(ctxOf(node, env), { kind: 'timeout' }), /the agent did not finish within 5 minutes/)
   const noWait = await h.run(ctxOf({ ...node, config: { prompt: 'go', wait: false } }, env))
   assert.deepEqual(noWait.outputs, { sessionId: 's1', status: 'started' })
+})
+
+test('action.startAgent: a rendered title has its newlines and tabs collapsed to single spaces', async () => {
+  const { env, calls } = fakeEnv()
+  const node = { id: 'ag', kind: 'action.startAgent', config: { prompt: 'go', title: ' Fix\n\t{{ ticket.id }} \r\n now\t' } }
+  await NODE_HANDLERS['action.startAgent'].run(ctxOf(node, env))
+  assert.equal(calls[0][1].title, 'Fix TOW-1 now')
 })
 
 test('branch actions call the v2 methods on the subject branch', async () => {
