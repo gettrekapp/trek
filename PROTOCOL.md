@@ -1459,7 +1459,7 @@ returns the current `id`, `version` and `problems`.
 | `action.setNote` | `note` (template), `mode`: `replace` or `append` | none | `next` |
 | `action.setTicket` | `ticket` (template: an id or a link) | none | `next` |
 | `action.linkPr` | `url` (template: a link or number), `watch?` | none | `next` |
-| `decide.ask` (`workflowDecide`) | `mode`, `question` (template), `options`, `yesMeans?`, `noMeans?`, `state`, `context?` (template), `threshold`, `provider`, `agent?` (see The Decide step) | `answer` (a key, or empty), `confidence`, `reason`, `provider` | the keys (or `yes`, `no`), then `low_confidence` |
+| `decide.ask` (`workflowDecide`) | `mode`, `question` (template), `options`, `yesMeans?`, `noMeans?`, `state`, `context?` (template), `threshold`, `provider`, `agent?` (see The Decide step) | `answer` (a key, or `null`), `confidence`, `reason`, `provider` | the keys (or `yes`, `no`), then `low_confidence` |
 
 With `wait` on, Start agent and Send prompt park the run until the session settles (`done`,
 `complete`, `exited`, or gone) or `timeoutMinutes` pass (the step then fails, `status` `timeout`);
@@ -1586,7 +1586,7 @@ step`.
 | `workflowRun.list` | `{projectId, workflowId?, limit?}` (1-200, default 50; else `BAD_REQUEST`) | `{runs: WorkflowRunSummary[]}`, newest first, active ones included |
 | `workflowRun.get` | `{projectId, runId}` | `{run: WorkflowRun}`; `NOT_FOUND` for an unknown run |
 | `workflowRun.cancel` | `{projectId, runId}` | `null`; `NOT_FOUND` for an unknown run, `BAD_REQUEST` when it has ended |
-| `workflow.decideStatus` | `{projectId}` (`workflowDecide`) | `DecideAvailability` `{jev, agents, defaultAgent}`: `jev` whether the project's decision provider (the TypeSafe plugin, on there) has a key; `agents` the ids of the agents on there that answer Decide steps; `defaultAgent` the project's (else the server's) default agent when it is one of them, else `null`. `NOT_FOUND` for an unknown project. A client asks again on `plugins.changed` |
+| `workflow.decideStatus` | `{projectId}` (`workflowDecide`) | `DecideAvailability` `{jev, agents, defaultAgent}`: `jev` whether the project's decision provider (the TypeSafe plugin, on there) has a key; `agents` the ids of the agents on there that answer Decide steps; `defaultAgent` the project's (else the server's) default agent when it is one of them, else `null`. `NOT_FOUND` for an unknown project. A client asks again on `plugins.changed` and when the project's settings change (plugins or agents switched on or off, the default agent) |
 
 **The Decide step.** With `workflowDecide`, a `decide.ask` node (palette group Decide) asks a
 question and branches on the answer. Its config is `{mode, question, options, yesMeans?, noMeans?,
@@ -1595,14 +1595,14 @@ description}`), `yesno` (ports `yes`, `no`; `yesMeans` and `noMeans` say what ea
 `score` (2-10 levels, lowest first). A key is `^[a-z][a-z0-9_]{0,29}$`, unique, and not
 `low_confidence` or `error`. `question` and `context` are templates; `state` lists at most 50
 property paths the step can read, sent as `{"<path>": value, …, "context"}` (a path with no value in
-this run is `null`; `context` only when it renders to text; a text value is cut at 20,000
-characters). Its ports are the keys (or `yes`, `no`), then `low_confidence`, the one port that may be
+this run is `null`; `context` only when it renders to text; a top-level text value, and the context, longer than
+20,000 characters is cut there and ends `…(truncated)`; text nested in a list or object is not cut). Its ports are the keys (or `yes`, `no`), then `low_confidence`, the one port that may be
 left unwired. Its outputs are `answer`, `confidence` (the probability of the chosen answer, 0-1),
 `reason` (the agent's sentence; empty for Jev) and `provider` (`jev` or `agent`).
 
 `provider` is `auto`, `jev` or `agent`. `auto` asks Jev while the project's decision provider has a
-key, else the agent, and falls back to the agent once when the Jev call fails (never after the run
-is cancelled or stopped). `jev` with no key fails the step with `Jev needs a TypeSafe key (Settings →
+key, else the agent, and falls back to the agent once when the Jev call fails or its answer can't be
+read (never after the run is cancelled or stopped). `jev` with no key fails the step with `Jev needs a TypeSafe key (Settings →
 Plugins → TypeSafe)`; a failed Jev call fails it with `Jev: <error>`. `agent` names an agent with the
 decide hook (absent: the default agent when it has one, else `claude`); an agent without it, or off
 in the project, fails the step with `<id> can't answer decisions`. After a fallback, every agent
@@ -1610,11 +1610,11 @@ failure's message ends `(after Jev failed: <error>)`. The server does not refuse
 shows them as problems from `workflow.decideStatus`.
 
 Jev is asked over HTTPS (`POST https://api.typesafe.ai/v1/systemone`, model `jev-latest`) with plain `fetch`, 30 s
-an attempt, up to 3 attempts (waiting 1 s, then 4 s) on 429, any 5xx, a time-out or a network error;
-a 401 fails at once with `TypeSafe rejected the key`, any other refusal with `TypeSafe refused the
+an attempt, up to 3 attempts (waiting 1 s, then 4 s) on 429, any 5xx, a time-out or a network error
+(the last error then ends `(tried 3 times)`); a 401 fails at once with `TypeSafe rejected the key`, any other refusal with `TypeSafe refused the
 question: <message>`. The agent is asked once through its plugin's decide hook (Claude: `claude -p`,
 no tools, no MCP), run through the user's login shell (`$SHELL -ilc`, with `set +m` first for POSIX
-shells, so the step can stop all of it) with the prompt on stdin, in the run's worktree (or a temp
+shells, so the step can stop all of it; on Windows the agent's line runs as it is) with the prompt on stdin, in the run's worktree (or a temp
 folder), for at most 2 minutes. Its reply must be `{"answer", "confidence", "reason"}`; an invalid
 one is asked again once, saying what was wrong. Still invalid, the step leaves by `low_confidence`
 when that is wired (`answer: null`, `confidence: 0`, `reason` the problem), else fails with `the
@@ -2179,8 +2179,8 @@ Claude and Local), `capabilities` (`presetSessionId`, `resume`, `mcp`,
 `appendSystemPrompt`, `effort`, `addDirs`, `sessionMigration`), `models`
 (`{id, label, efforts?}`), `efforts`, `approvalModes` (`{value, label}`),
 `defaultApprovalMode`, and `listsModels` (its models come from `agents.models`,
-not `models`). With `workflowDecide`, `decide: true` marks an agent whose plugin
-answers workflows' Decide steps (a one-shot decide hook; Claude has one). With a `projectId`, `on` says whether the agent's plugin is on in
+not `models`). With `workflowDecide`, `decide` is `true` for an agent whose plugin
+answers workflows' Decide steps (a one-shot decide hook; Claude has one) and `false` for the others. With a `projectId`, `on` says whether the agent's plugin is on in
 that project. An agent that is off is hidden for new sessions: `session.start`,
 `start_session` and saving a session type or an automation that newly takes it
 (a new one, or one whose agent changes to it) are `BAD_REQUEST` "<label> is turned
