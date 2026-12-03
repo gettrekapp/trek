@@ -146,3 +146,18 @@ test('renderShellCommand: shifts in arithmetic are no heredoc; a single-bracket 
     assert.equal(sh('echo "${HOME:+h}" {{ x }}', V), 'h a   b *\n')
   })
 })
+
+test('renderShellCommand: $[ ] arithmetic; . and source only as commands; trap', () => {
+  const evaluated = /can't be used here: the shell would evaluate it/
+  for (const t of ['echo "$[ {{ x }} + 1 ]"', 'echo $[ {{ x }} ]', '. {{ x }}', 'source {{ x }}', 'if true; then . {{ x }}; fi', 'A=1 source {{ x }}', 'command . {{ x }}', 'time source {{ x }}', 'trap {{ x }} EXIT', 'echo {{ x }}; trap :', 'echo hi && trap {{ x }} EXIT']) {
+    if (t === 'echo {{ x }}; trap :') { assert.doesNotThrow(() => renderShellCommand(t, V), t); continue }
+    assert.throws(() => renderShellCommand(t, V), evaluated, t)
+  }
+  assert.doesNotThrow(() => renderShellCommand('find . -name {{ x }}', V))
+  assert.doesNotThrow(() => renderShellCommand('grep -rn {{ x }} .', V))
+  withDir((sh) => {
+    assert.equal(sh('find . -name {{ x }}', { x: 'FILE_A' }).trim(), './FILE_A')
+    assert.equal(sh('find . -name {{ x }}', { x: '*' }).split('\n').filter(Boolean).sort().join(), '.,./FILE_A,./FILE_B')
+    assert.equal(sh('echo "a$[1+1]" {{ x }}', { x: 'v' }), 'a2 v\n')
+  })
+})

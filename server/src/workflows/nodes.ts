@@ -125,7 +125,7 @@ export const NODE_HANDLERS: Record<NodeKind, NodeHandler> = {
     }
   },
   // Values reach the command as data (environment variables), never as shell text. Where the command itself evaluates its
-  // arguments, that is the author's choice: an integer variable (`declare -i`) or an interpreter argument (`sh -c`, `python -c`) evaluates them.
+  // arguments, that is the author's choice: an integer variable (`declare -i`) or an interpreter argument (`sh -c`, `python -c`) or a command that hands them to another shell (`ssh host …`, `su -c`, `xargs sh -c`, `find -exec sh -c`) evaluates them.
   'action.shell': {
     run: async (ctx) => {
       const found = subjectWorktree(ctx.project, ctx.run.subject)
