@@ -1,0 +1,186 @@
+// Workflows (PROTOCOL.md, "Workflows"): a project's no-code processes, as node graphs the server
+// runs step by step. Type-only, so it is safe for `node --test`, the daemon and the phone.
+
+/** A property's type. `nullable`: the value may be null (no ticket, an optional input). */
+export type PropertyType =
+  | { kind: 'string'; nullable?: boolean }
+  | { kind: 'number'; nullable?: boolean }
+  | { kind: 'boolean'; nullable?: boolean }
+  | { kind: 'datetime'; nullable?: boolean }
+  | { kind: 'enum'; values: string[]; nullable?: boolean }
+  | { kind: 'list'; of: PropertyType; nullable?: boolean }
+  | { kind: 'object'; fields: Record<string, PropertyType>; nullable?: boolean }
+
+/** A value a run is given when it starts, asked for by the Run dialog */
+export interface WorkflowInput {
+  /** /^[a-z][A-Za-z0-9_]{0,39}$/, unique in the workflow; read as `inputs.<key>` */
+  key: string
+  /** 1–80 characters */
+  label: string
+  type: 'string' | 'number' | 'boolean' | 'enum'
+  /** For `enum`: 1–50 distinct non-empty options */
+  options?: string[]
+  required: boolean
+}
+
+export type NodeKind =
+  | 'trigger.manual'
+  | 'logic.if'
+  | 'logic.end'
+  | 'logic.wait'
+  | 'action.createWorktree'
+  | 'action.startAgent'
+  | 'action.sendPrompt'
+  | 'action.shell'
+  | 'action.setTag'
+  | 'action.setNote'
+  | 'action.setTicket'
+  | 'action.linkPr'
+
+export type OnError = 'fail' | 'continue' | 'route'
+
+export interface WorkflowNode {
+  /** /^[A-Za-z][A-Za-z0-9_]{0,39}$/, unique in the workflow; read as `steps.<id>` */
+  id: string
+  kind: NodeKind
+  /** Canvas position (W1b) */
+  position: { x: number; y: number }
+  /** The kind's settings (registry.ts); unknown keys are kept */
+  config: Record<string, unknown>
+  /** Absent: 'fail' */
+  onError?: OnError
+}
+
+export interface WorkflowEdge {
+  id: string
+  from: { node: string; port: string }
+  to: { node: string }
+}
+
+export interface WorkflowSettings {
+  /** What a run does while another of this workflow is going on the same worktree (or, without one, at all) */
+  concurrency: 'parallel' | 'skip' | 'queue'
+}
+
+export type RunStatus = 'queued' | 'running' | 'waiting' | 'succeeded' | 'failed' | 'cancelled'
+
+/** What the project carries of a run: enough for lists and for a window to refetch the run */
+export interface WorkflowRunSummary {
+  id: string
+  workflowId: string
+  status: RunStatus
+  subject: RunSubject | null
+  startedAt: number
+  /** Bumped by every change to the run */
+  updatedAt: number
+  endedAt?: number
+  /** The node it is on (running, waiting) or ended at */
+  nodeId?: string
+  error?: string
+}
+
+export interface Workflow {
+  id: string
+  /** 1–80 characters */
+  name: string
+  /** At most 500 characters; absent when empty */
+  description?: string
+  /** Stored false whenever the graph has error-level problems */
+  enabled: boolean
+  /** 1 on create, bumped by every save */
+  version: number
+  inputs: WorkflowInput[]
+  nodes: WorkflowNode[]
+  edges: WorkflowEdge[]
+  settings: WorkflowSettings
+  createdAt: number
+  updatedAt: number
+  /** The newest run's summary; set by the server */
+  lastRun?: WorkflowRunSummary
+}
+
+/** What `workflow.save` takes (no id = create) */
+export interface WorkflowInputDraft {
+  id?: string
+  name: string
+  description?: string
+  enabled: boolean
+  inputs: WorkflowInput[]
+  nodes: WorkflowNode[]
+  edges: WorkflowEdge[]
+  settings: WorkflowSettings
+}
+
+export interface WorkflowProblem {
+  severity: 'error' | 'warning'
+  message: string
+  nodeId?: string
+  edgeId?: string
+  /** The node config field the problem is in */
+  field?: string
+}
+
+export interface RunSubject {
+  repositoryId: string
+  worktreeId: string
+}
+
+export type WaitCondition =
+  /** Start agent / Send prompt: until the session settles (done, complete, exited) or `timeoutAt` */
+  | { kind: 'session'; sessionId: string; timeoutAt: number }
+  /** Wait: until `at` */
+  | { kind: 'time'; at: number }
+
+export type StepStatus = 'running' | 'waiting' | 'succeeded' | 'failed' | 'interrupted' | 'cancelled'
+
+export interface StepRecord {
+  nodeId: string
+  kind: NodeKind
+  status: StepStatus
+  /** The node's config with its templates rendered */
+  inputs?: Record<string, unknown>
+  /** What the node produced: `steps.<nodeId>.*` for later nodes */
+  outputs?: Record<string, unknown>
+  /** The port it left by */
+  port?: string
+  error?: string
+  /** A session it started or prompted */
+  sessionId?: string
+  startedAt: number
+  endedAt?: number
+}
+
+export interface WorkflowRun {
+  id: string
+  projectId: string
+  workflowId: string
+  workflowName: string
+  workflowVersion: number
+  /** The graph as it was when the run started */
+  snapshot: { inputs: WorkflowInput[]; nodes: WorkflowNode[]; edges: WorkflowEdge[] }
+  subject: RunSubject | null
+  inputs: Record<string, unknown>
+  trigger: { kind: 'manual'; by: 'user' | 'mcp' | 'trek' }
+  status: RunStatus
+  steps: StepRecord[]
+  wait?: WaitCondition
+  error?: string
+  startedAt: number
+  updatedAt: number
+  endedAt?: number
+}
+
+export const MAX_WORKFLOWS = 50
+export const MAX_WORKFLOW_NAME = 80
+export const MAX_WORKFLOW_DESCRIPTION = 500
+export const MAX_WORKFLOW_NODES = 200
+export const MAX_WORKFLOW_EDGES = 400
+export const MAX_WORKFLOW_INPUTS = 20
+/** A node's config, as JSON */
+export const MAX_NODE_CONFIG = 32_000
+/** Steps one run may take */
+export const MAX_RUN_STEPS = 200
+/** Ended runs kept per workflow */
+export const MAX_KEPT_RUNS = 50
+/** Shell output kept per stream per step */
+export const MAX_SHELL_OUTPUT = 64 * 1024

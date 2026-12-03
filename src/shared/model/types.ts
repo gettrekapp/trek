@@ -4,6 +4,7 @@
 import type { LlmSelection } from '../providers/types.ts'
 import type { ChangesSource, EnvironmentSettings, ProjectFile } from '../types.ts'
 import type { PluginSettingValues } from '../plugins/manifest.ts'
+import type { Workflow, WorkflowRunSummary } from './workflows.ts'
 
 /**
  * Computed on the server from the terminal's live output:
@@ -46,8 +47,11 @@ export interface Session {
 /**
  * Why a session exists beyond a user opening it. `automation`: the automation's run tab (a Global
  * session): its runs reuse it, renewing it as a new conversation (PROTOCOL.md, "Automations").
+ * `workflow`: started by a workflow run's Start agent step (PROTOCOL.md, "Workflows").
  */
-export type SessionContext = { kind: 'automation'; automationId: string }
+export type SessionContext =
+  | { kind: 'automation'; automationId: string }
+  | { kind: 'workflow'; workflowId: string; runId: string; nodeId: string }
 
 export interface SessionDecision {
   /** One-line summary of the decision needed */
@@ -304,6 +308,10 @@ export interface Project {
   automations?: Automation[]
   /** The project's tasks, in list order (absent = none) */
   tasks?: Task[]
+  /** Workflows (PROTOCOL.md, "Workflows"); absent when none */
+  workflows?: Workflow[]
+  /** Runs queued, running or waiting; absent when none. Set by the server. */
+  workflowRuns?: WorkflowRunSummary[]
   /**
    * E3's switch (plugins): the old `environments`/`env` fields are retired, so an env plugin copy
    * without its old field is not read as one an older Trek cleared (server/src/projects/legacyEnv.ts).

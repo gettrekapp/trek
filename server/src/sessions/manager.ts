@@ -98,7 +98,7 @@ function checkContext(project: Project, value: unknown, global: boolean): Sessio
   const automationId = value.automationId
   if (!global) throw bad('only a Global session can be an automation\'s run tab')
   if (!project.automations?.some((a) => a.id === automationId)) throw bad(`No automation with id "${automationId}"`)
-  if (project.globalSessions.some((s) => s.context?.automationId === automationId)) {
+  if (project.globalSessions.some((s) => s.context?.kind === 'automation' && s.context.automationId === automationId)) {
     throw codedError('CONFLICT', 'the automation already has a run tab')
   }
   return { kind: 'automation', automationId }
