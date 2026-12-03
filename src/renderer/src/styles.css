@@ -6741,3 +6741,34 @@ body.resizing-row {
 .workflow-input-remove, .workflow-add-input { height: 28px; padding: 0 10px; border-radius: 6px; border: 1px solid var(--surface); background: transparent; color: var(--text); font: inherit; font-size: 12px; cursor: pointer; }
 .workflow-add-input { align-self: flex-start; }
 :is(.workflow-input-remove, .workflow-add-input):disabled { opacity: 0.45; cursor: default; }
+
+/* A workflow run's or step's state (WorkflowRunsTab.tsx): the automation marks' shapes. */
+.workflow-mark { flex: 0 0 14px; width: 14px; height: 14px; display: inline-grid; place-items: center; vertical-align: middle; }
+.workflow-mark::before { content: ''; box-sizing: border-box; width: 8px; height: 8px; border-radius: 50%; background: var(--surface); }
+.workflow-mark.succeeded::before { background: var(--done-soft); }
+.workflow-mark:is(.failed, .interrupted)::before { background: var(--danger); }
+.workflow-mark.cancelled::before { background: none; border: 1.5px solid var(--text-muted); }
+.workflow-mark.queued::before { background: none; border: 1.5px dashed var(--done-soft); }
+.workflow-mark.waiting::before { background: var(--attention); }
+.workflow-mark.running::before { width: 10px; height: 10px; background: none; border: 2px solid var(--done-soft); border-right-color: transparent; animation: automation-spin 1s linear infinite; }
+@media (prefers-reduced-motion: reduce) { .workflow-mark.running::before { animation: none; } }
+/* The Runs tab: the list (the automation history's table), then one run's steps. */
+.workflow-runs, .workflow-run-view { display: flex; flex-direction: column; gap: 10px; }
+.workflow-run-open { display: inline-flex; align-items: center; gap: 4px; color: var(--text); text-decoration: none; }
+.workflow-run-error { max-width: 280px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11.5px; }
+.workflow-run-view > .link-button { align-self: flex-start; text-decoration: none; }
+.workflow-run-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; font-size: 12.5px; }
+.workflow-cancel { margin-left: auto; padding: 5px 12px; border-radius: 6px; border: 1px solid var(--danger); background: transparent; color: var(--text); font: inherit; font-size: 12px; cursor: pointer; }
+.workflow-cancel:disabled { opacity: 0.45; cursor: default; }
+.workflow-run-steps { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.workflow-run-step { display: flex; flex-direction: column; gap: 6px; padding: 8px 12px; border: 1px solid var(--bg-lighter); border-radius: 8px; background: var(--bg); font-size: 12.5px; }
+.workflow-run-step .workflow-step-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+.workflow-step-fields-group { display: flex; flex-direction: column; gap: 4px; }
+.workflow-step-fields-title { font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; }
+.workflow-step-fields { display: flex; flex-direction: column; gap: 4px; margin: 0; }
+.workflow-step-field { display: flex; gap: 10px; align-items: baseline; min-width: 0; }
+.workflow-step-field dt { flex: 0 0 90px; color: var(--text-muted); font-size: 12px; }
+.workflow-step-field dd { flex: 1; min-width: 0; margin: 0; }
+.workflow-step-field :is(code, pre) { font-family: var(--mono); font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+.workflow-step-field pre { max-height: 320px; overflow: auto; margin: 6px 0 0; padding: 8px 10px; border-radius: 6px; background: var(--bg-darker); }
+.workflow-step-field summary { cursor: pointer; color: var(--text-muted); font-size: 12px; }
