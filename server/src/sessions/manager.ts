@@ -93,6 +93,7 @@ export function checkLlm(value: unknown, agents: AgentLookup): LlmSelection | un
 /** A new session's context: an existing automation's, on a Global session (an automation has at most one), or a workflow run's agent node, on any session. */
 function checkContext(project: Project, value: unknown, global: boolean): SessionContext {
   if (isRecord(value) && value.kind === 'workflow') {
+    // Only the server supplies this context (session.start refuses a client's), so the ids are not length-checked
     const { workflowId, runId, nodeId } = value
     if (typeof workflowId !== 'string' || typeof runId !== 'string' || typeof nodeId !== 'string') {
       throw bad("context must be { kind: 'workflow', workflowId, runId, nodeId }")

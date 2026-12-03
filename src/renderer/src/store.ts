@@ -152,7 +152,7 @@ export interface TerminalMeta {
   llm?: LlmSelection
   /** Codex: the real session id hasn't been discovered yet, so sessionId is a placeholder */
   sessionPending?: boolean
-  /** Why the server opened it (`Session.context`): an automation's run tab. Absent: a normal tab. */
+  /** Why the server opened it (`Session.context`): an automation's run tab, or a workflow run's session (an agent step). Absent: a normal tab. */
   context?: SessionContext
 }
 
