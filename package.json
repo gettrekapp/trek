@@ -182,6 +182,7 @@
     }
   },
   "dependencies": {
+    "@xyflow/react": "^13.0.3",
     "electron-updater": "^6.8.11",
     "node-pty": "^1.1.0"
   },
