@@ -89,6 +89,11 @@ function EditorBody({ workflow, offline, visible }: Props): React.JSX.Element {
     })
   }
 
+  // Back online: a save that failed while the connection was down goes out again (nothing to do when nothing is unsaved)
+  useEffect(() => {
+    if (!offline) session.commit()
+  }, [offline, session])
+
   // Undo/redo keys: while the page shows, focus is in the editor (or nowhere: a click on the canvas
   // leaves it on the body), and not in a text field (its own undo applies there)
   useEffect(() => {
