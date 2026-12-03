@@ -345,8 +345,13 @@ export class WorkflowEngine {
     this.disarm(run.id)
     this.armed.set(run.id, this.timers.set(() => this.resume(run, event), Math.max(0, at - this.deps.env.now())))
     if (wait.kind === 'session') {
-      const status = this.deps.env.sessionStatus(run.projectId, wait.sessionId)
-      if (status === undefined || status === 'exited') this.resume(run, { kind: 'session', status: 'exited' })
+      const found = this.deps.env.sessionStatus(run.projectId, wait.sessionId)
+      const status = found?.status
+      // Gone, exited, or no agent runs it (stopped, or not resumed since a restart): it has ended, as
+      // `session.stopped` says while the server is up. A complete session no agent runs keeps
+      // `complete`, unless the wait needs it to take up a prompt it never will.
+      const ended = !found || status === 'exited' || (!found.running && (status !== 'complete' || (wait.needsBusy === true && !wait.busySeen)))
+      if (ended || status === undefined) this.resume(run, { kind: 'session', status: 'exited' })
       else if (SETTLED.has(status) && (!wait.needsBusy || wait.busySeen)) this.resume(run, { kind: 'session', status: status as SessionEnd })
       else if (BUSY.has(status) && wait.needsBusy && !wait.busySeen) {
         // Already busy with the prompt (its working event may have come before the wait began)

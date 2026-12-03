@@ -1518,7 +1518,9 @@ subscript, anywhere in a simple command with `eval`, `let`, `declare`, `typeset`
 words, `command`, `builtin` and `exec`) is `.`, `source`, `read`, `unset`, `alias`, `mapfile`,
 `readarray` or `getopts` (they take variable names, whose subscripts the shell evaluates), or
 `printf`, `test` or `[` with an unquoted `-v` word (`printf -vNAME` too); and at the start of
-`printf`'s first argument (where it reads `-v`). `printf %s {{ x }}` and `[ {{ x }} = 1 ]` render.
+`printf`'s first argument (where it reads `-v`); and in two adjacent arguments of `test` or `[`, which
+could make one value the operator (`-v`) and the next its variable name. `printf %s {{ x }}`,
+`[ {{ x }} = 1 ]` and `[ {{ x }} = {{ y }} ]` render.
 Holes in a comment are left alone. What the command does with its own arguments is the author's choice: `sh -c`, `python -c`,
 `ssh host …`, `xargs sh -c`, `find -exec sh -c` and an integer `declare -i` variable evaluate them.
 
@@ -1555,7 +1557,8 @@ command is killed. After a server restart the engine recovers each unfinished ru
 before it, which the engine is already moving or has armed, are left alone), having first rebuilt
 `Project.workflowRuns` and each workflow's `lastRun` from the store: waiting runs are re-armed (a
 session that settled meanwhile, is gone, or that no agent runs, as every session is after a restart
-until it is resumed, resumes the run at once, the last as `exited`; a wait whose time or timeout has
+until it is resumed, resumes the run at once, the last as `exited` (one marked `complete` keeps
+`complete`, unless a Send prompt wait still needs it to take up the prompt); a wait whose time or timeout has
 come likewise); a queued run starts when its turn comes; a running run whose step
 has no side effects (If, End, Wait, the trigger) goes on by running that step again; one whose step acts
 outside the run (everything else) fails, the step `interrupted` with `the server stopped during this

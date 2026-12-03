@@ -175,8 +175,7 @@ export function createWorkflowEnv(ctx: V2Context, options: WorkflowEnvOptions = 
     },
 
     sessionStatus(projectId, sessionId) {
-      // No pty: no agent runs it (stopped, or not resumed since a restart): it has ended, as `session.stopped` says while the server is up
-      const statusOf = (s: { status: string; ptyId?: string }): string => (s.ptyId === undefined && s.status !== 'complete' ? 'exited' : s.status)
+      const statusOf = (s: { status: string; ptyId?: string }) => ({ status: s.status, running: s.ptyId !== undefined })
       let project
       try {
         project = ctx.projects.require(projectId)

@@ -31,6 +31,19 @@ export function availableFilters(f: HistoryFilters, available: readonly HistoryF
   return { ...f, types: types.length ? types : [...available] }
 }
 
+/**
+ * The filters to store after a type chip is pressed (null: no change, the last type shown stays on).
+ * Stored in terms of every type: one this server doesn't know stays on, for a server that does.
+ */
+export function toggledFilters(filters: HistoryFilters, type: HistoryFeedType, available: readonly HistoryFeedType[]): HistoryFilters | null {
+  const on = filters.types.includes(type)
+  if (on && filters.types.filter((t) => available.includes(t)).length === 1) return null
+  return { ...filters, types: HISTORY_FEED_TYPES.filter((t) => (t === type ? !on : filters.types.includes(t) || !available.includes(t))) }
+}
+
+/** A stale repository filter as stored: every repository, the other choices kept */
+export const withoutRepo = (f: HistoryFilters): HistoryFilters => ({ ...f, repoId: null, branch: null })
+
 /** The feed request for these filters: only what narrows, plus the level. `available`: the types the server knows */
 export function feedQuery(f: HistoryFilters, before?: string, available: readonly HistoryFeedType[] = HISTORY_FEED_TYPES): HistoryFeedQuery {
   return {

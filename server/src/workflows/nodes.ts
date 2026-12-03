@@ -13,10 +13,10 @@ export interface WorkflowEnv {
   /** Starts the session (its agent running); `reason` is the run's, for the project history */
   startSession(p: { projectId: string; worktreeId: string | null; title: string; prompt: string; llm?: unknown; context: { kind: 'workflow'; workflowId: string; runId: string; nodeId: string }; reason: string }): string
   /**
-   * The session's status, `undefined` when it is gone. A session no agent runs (no pty: stopped, or
-   * not resumed since a server restart) reads as `exited`, unless the user marked it `complete`.
+   * The session's status and whether an agent runs it now (it has a pty; not after it was stopped, nor
+   * since a server restart until it is resumed); `undefined` when it is gone
    */
-  sessionStatus(projectId: string, sessionId: string): string | undefined
+  sessionStatus(projectId: string, sessionId: string): { status: string; running: boolean } | undefined
   /** The ticket id to store for what the user typed (an id or a link); throws when no ticket provider reads it */
   parseTicket(projectId: string, text: string): string
   /** The canonical pull request link to store for a link or number in this repository; throws when no provider reads it */

@@ -39,7 +39,7 @@ function fakeEnv() {
       return null
     },
     startSession: (p) => { calls.push(['startSession', p]); return 's1' },
-    sessionStatus: () => 'working',
+    sessionStatus: () => ({ status: 'working', running: true }),
     parseTicket: (projectId, text) => text.replace(/^.*\/browse\//, ''),
     pullRequestUrl: (projectId, repoId, text) => (/^\d+$/.test(text) ? `https://github.com/o/r/pull/${text}` : text),
     shell: async (command, cwd, timeoutMs, shellEnv) => { calls.push(['shell', command, cwd, shellEnv]); return { exitCode: command === 'false' ? 1 : 0, stdout: 'out', stderr: '', timedOut: command === 'slow' } }

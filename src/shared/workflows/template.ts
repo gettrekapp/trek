@@ -77,6 +77,8 @@ interface Frame {
   /** The words after the command word so far, and where the latest began */
   args: number
   argAt: number
+  /** The argument word (its number in `args`) that last held a hole; 0: none */
+  holeArg: number
 }
 
 interface ShellHole { at: number; end: number; inner: string; state: QuoteState; refusal?: string }
@@ -107,7 +109,7 @@ const PREFIXES = new Set(['if', 'then', 'elif', 'else', 'while', 'until', 'do', 
 function shellScan(text: string): { holes: ShellHole[]; escapes: number[] } {
   const holes: ShellHole[] = []
   const escapes: number[] = []
-  const mk = (kind: FrameKind): Frame => ({ kind, quote: 'outside', depth: 0, evalCmd: false, cmdDone: false, cmdHoles: [], args: 0, argAt: 0 })
+  const mk = (kind: FrameKind): Frame => ({ kind, quote: 'outside', depth: 0, evalCmd: false, cmdDone: false, cmdHoles: [], args: 0, argAt: 0, holeArg: 0 })
   const stack: Frame[] = [mk('top')]
   const wordStart = (at: number): boolean => at === 0 || /[\s;&|()<>`]/.test(text[at - 1])
   /** A word after the command word begins at `at` (outside quotes) */
@@ -131,6 +133,11 @@ function shellScan(text: string): { holes: ShellHole[]; escapes: number[] } {
         if (f.quote === 'outside') argWord(f, i)
         // printf reads options from its first argument: a value starting it could be `-v name`
         const printfOption = f.cmdWord === 'printf' && f.args === 1 && /^"*$/.test(text.slice(f.argAt, i))
+        // test / [: holes in two adjacent arguments let one value be the operator (`-v`) and the next its variable name
+        if ((f.cmdWord === 'test' || f.cmdWord === '[') && f.args > 0) {
+          if (f.holeArg === f.args - 1 && f.holeArg > 0) evaluating(f)
+          f.holeArg = f.args
+        }
         let refusal: string | undefined
         if (heredoc) refusal = refusals.heredoc(inner)
         else if (stack.some((x) => x.kind === 'sub' || x.kind === 'back')) refusal = refusals.sub(inner)
@@ -218,7 +225,7 @@ function shellScan(text: string): { holes: ShellHole[]; escapes: number[] } {
       if (c === '{') f.depth++
       else if (c === '}') { if (f.depth > 0) f.depth--; else stack.pop() }
     }
-    if (c === ';' || c === '&' || c === '|' || c === '\n') { Object.assign(f, { cmdHoles: [], evalCmd: false, cmdDone: false, cmdWord: undefined, args: 0, argAt: 0 }); i++; continue }
+    if (c === ';' || c === '&' || c === '|' || c === '\n') { Object.assign(f, { cmdHoles: [], evalCmd: false, cmdDone: false, cmdWord: undefined, args: 0, argAt: 0, holeArg: 0 }); i++; continue }
     if (wordStart(i)) {
       const w = /^[^\s;&|()<>'"`$\\]+/.exec(text.slice(i))
       if (w) {

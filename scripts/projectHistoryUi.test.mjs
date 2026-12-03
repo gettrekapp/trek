@@ -1,7 +1,7 @@
 // scripts/projectHistoryUi.test.mjs: the History page's pure helpers (src/renderer/src/projectHistory.ts).
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { DEFAULT_FILTERS, feedQuery, matchesFilters, subjectTarget, filtersKey, historyTypes, availableFilters } from '../src/renderer/src/projectHistory.ts'
+import { DEFAULT_FILTERS, feedQuery, matchesFilters, subjectTarget, filtersKey, historyTypes, availableFilters, toggledFilters, withoutRepo } from '../src/renderer/src/projectHistory.ts'
 import { v2Features } from '../src/renderer/src/backendFeatures.ts'
 
 const w = (over = {}) => ({ id: 'w', at: 1, repoId: 'r', branch: 'feat', kind: 'status', actor: { kind: 'user' }, ...over })
@@ -57,4 +57,21 @@ test('the workflow type only with the workflows capability: its chip, and in a t
   assert.deepEqual(feedQuery(availableFilters({ ...DEFAULT_FILTERS, types: ['workflow', 'task'] }, oldTypes), undefined, oldTypes), { level: 2, types: ['task'] })
   assert.deepEqual(availableFilters({ ...DEFAULT_FILTERS, types: ['workflow'] }, oldTypes).types, oldTypes, 'nothing left: every type it knows')
   assert.deepEqual(feedQuery({ ...DEFAULT_FILTERS, types: ['workflow'] }), { level: 2, types: ['workflow'] })
+})
+
+test('stored filters keep choices in terms of every type: a type this server lacks stays on', () => {
+  const oldTypes = ['worktree', 'automation', 'task', 'session']
+  const shown = availableFilters(DEFAULT_FILTERS, oldTypes)
+  const off = toggledFilters(shown, 'task', oldTypes)
+  assert.deepEqual(off.types, ['worktree', 'automation', 'workflow', 'session'], 'workflow stays on in storage')
+  assert.deepEqual(availableFilters(off, oldTypes).types, ['worktree', 'automation', 'session'])
+  assert.deepEqual(toggledFilters(availableFilters(off, oldTypes), 'task', oldTypes).types, ['worktree', 'automation', 'workflow', 'task', 'session'])
+  const one = availableFilters({ ...DEFAULT_FILTERS, types: ['task'] }, oldTypes)
+  assert.equal(toggledFilters(one, 'task', oldTypes), null, 'the last type shown stays on')
+  assert.deepEqual(toggledFilters(DEFAULT_FILTERS, 'workflow', ['worktree', 'automation', 'workflow', 'task', 'session']).types, ['worktree', 'automation', 'task', 'session'])
+})
+
+test('a stale repository filter is stored without its repository, its types untouched', () => {
+  const chosen = { ...DEFAULT_FILTERS, types: ['workflow', 'task'], repoId: 'gone', branch: 'b' }
+  assert.deepEqual(withoutRepo(chosen), { ...chosen, repoId: null, branch: null })
 })

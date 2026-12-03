@@ -29,7 +29,7 @@ function setup({ sessionStatus = () => 'done' } = {}) {
   const projects = new ProjectState({ hub, store: { save() {}, remove() {} }, onSummariesChange() {} }, [project])
   const runs = new WorkflowRunStore(tempDir())
   const history = new HistoryStore(tempDir())
-  const workflows = new WorkflowEngine({ projects, runs, history, env: { now: () => 1, call: async () => null, startSession: () => 's', sessionStatus: (_p, id) => sessionStatus(id), shell: async () => ({}) } })
+  const workflows = new WorkflowEngine({ projects, runs, history, env: { now: () => 1, call: async () => null, startSession: () => 's', sessionStatus: (_p, id) => { const status = sessionStatus(id); return status === undefined ? undefined : { status, running: true } }, shell: async () => ({}) } })
   const call = (method, params, attribution) => dispatchV2(method, { projectId: 'p1', ...params }, { hub, projects, history, workflows, workflowRuns: runs, sessions: { agentRegistry: { checkOn() {} } }, ...(attribution ? { attribution } : {}) })
   const kinds = () => history.feed('p1', { types: ['workflow'] }).events.map((e) => e.kind)
   return { call, projects, workflows, runs, kinds }

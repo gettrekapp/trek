@@ -7,7 +7,7 @@ import { actorLabel, describeParts, groupByDay, mergeHistory, subjectLabel } fro
 import { HISTORY_LEVELS, historyLevel, subjectType, type HistoryFeedType } from '../../../shared/historyLevel'
 import type { HistoryEvent } from '../../../shared/model/history'
 import type { GitWorktreeInfo } from '../../../shared/types'
-import { DEFAULT_FILTERS, availableFilters, feedQuery, filtersKey, historyTypes, matchesFilters, subjectTarget, type HistoryActorFilter, type HistoryFilters, type SubjectTarget } from '../projectHistory'
+import { DEFAULT_FILTERS, availableFilters, feedQuery, filtersKey, historyTypes, matchesFilters, subjectTarget, toggledFilters, withoutRepo, type HistoryActorFilter, type HistoryFilters, type SubjectTarget } from '../projectHistory'
 
 interface Props {
   visible: boolean
@@ -66,10 +66,11 @@ export function HistoryPage({ visible }: Props): React.JSX.Element {
   const staleRepo = chosen.repoId !== null && project !== null && !repositories.some((r) => r.id === chosen.repoId)
   // The types this server's feed knows: an older one has no `workflow` (its chip is hidden, the type never asked for)
   const types = historyTypes(features)
-  const filters: HistoryFilters = availableFilters(staleRepo ? { ...chosen, repoId: null, branch: null } : chosen, types)
+  const filters: HistoryFilters = availableFilters(staleRepo ? withoutRepo(chosen) : chosen, types)
   useEffect(() => {
-    if (staleRepo) filtersByProject.set(projectId, filters)
-    // `filters` follows `staleRepo` and `chosen`.
+    // Stored as chosen (every type), less the repository
+    if (staleRepo) filtersByProject.set(projectId, withoutRepo(chosen))
+    // `chosen` is what `staleRepo` was computed from.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [staleRepo, projectId])
   const [events, setEvents] = useState<HistoryEvent[]>([])
@@ -159,10 +160,9 @@ export function HistoryPage({ visible }: Props): React.JSX.Element {
   const repoName = (repoId: string | undefined): string | undefined => repositories.find((r) => r.id === repoId)?.name
 
   const toggleType = (type: HistoryFeedType): void => {
-    const on = filters.types.includes(type)
-    // At least one type stays on.
-    if (on && filters.types.length === 1) return
-    setFilters({ ...filters, types: types.filter((t) => (t === type ? !on : filters.types.includes(t))) })
+    // At least one type stays on; one this server doesn't know stays on in storage.
+    const next = toggledFilters(filters, type, types)
+    if (next) setFilters(next)
   }
 
   const go = (target: SubjectTarget): void => {

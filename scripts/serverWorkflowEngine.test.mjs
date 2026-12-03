@@ -31,7 +31,7 @@ function setup(workflows, { handlers = {}, sessionStatus = () => 'working', call
   const runs = new WorkflowRunStore(tempDir())
   let clock = 1_000
   const timers = []
-  const env = { now: () => clock, call, startSession: () => 's1', sessionStatus: (_p, id) => sessionStatus(id), shell: async () => ({ exitCode: 0, stdout: '', stderr: '', timedOut: false }) }
+  const env = { now: () => clock, call, startSession: () => 's1', sessionStatus: (_p, id) => live(sessionStatus(id)), shell: async () => ({ exitCode: 0, stdout: '', stderr: '', timedOut: false }) }
   let ids = 0
   const engine = new WorkflowEngine({
     projects, runs, env, handlers: { ...NODE_HANDLERS, ...handlers }, newId: () => `run${++ids}`,
@@ -42,6 +42,8 @@ function setup(workflows, { handlers = {}, sessionStatus = () => 'working', call
 }
 
 const SUBJECT = { repositoryId: 'r1', worktreeId: 'wt1' }
+/** A session an agent runs, in this status (undefined: gone) */
+const live = (status) => (status === undefined ? undefined : { status, running: true })
 const straight = workflow([node('t', 'trigger.manual'), node('if', 'logic.if', { condition: 'inputs.go' }), node('ok', 'logic.end'), node('no', 'logic.end', { outcome: 'failed' })], [edge('t', 'next', 'if'), edge('if', 'true', 'ok'), edge('if', 'false', 'no')], { inputs: [{ key: 'go', label: 'Go', type: 'boolean', required: true }] })
 
 test('a run follows the ports and ends; summaries and store follow', async () => {
@@ -124,7 +126,7 @@ test('recover: re-arms waits, retries pure steps, fails interrupted side effects
   pure.inputs = { go: true }
   s.runs.save(pure)
   s.runs.save({ ...waiting, id: 'crash2', status: 'running', wait: undefined, steps: [waiting.steps[0], { nodeId: 'ag', kind: 'action.startAgent', status: 'running', startedAt: 1 }] })
-  const fresh = new WorkflowEngine({ projects: s.projects, runs: s.runs, env: { now: () => 2_000, call: async () => null, startSession: () => 's2', sessionStatus: () => 'done', shell: async () => ({}) }, timers: { set: () => ({}), clear() {} } })
+  const fresh = new WorkflowEngine({ projects: s.projects, runs: s.runs, env: { now: () => 2_000, call: async () => null, startSession: () => 's2', sessionStatus: () => live('done'), shell: async () => ({}) }, timers: { set: () => ({}), clear() {} } })
   fresh.recover()
   assert.equal((await fresh.settled('p1', waiting.id)).status, 'succeeded', 'its session settled while the server was down')
   assert.equal((await fresh.settled('p1', 'crash1')).status, 'succeeded')
@@ -189,7 +191,7 @@ test('Send prompt: a session already done does not resume the wait until it has 
 test('Send prompt: recovery resumes a settled session only once it has been busy; a gone session always', async () => {
   const fresh = (s, sessionStatus) => new WorkflowEngine({
     projects: s.projects, runs: s.runs, timers: { set: () => ({}), clear() {} },
-    env: { now: () => 2_000, call: async () => null, startSession: () => 's9', sessionStatus, shell: async () => ({}) }
+    env: { now: () => 2_000, call: async () => null, startSession: () => 's9', sessionStatus: (p, id) => live(sessionStatus(p, id)), shell: async () => ({}) }
   })
   {
     const { s, id } = await atSendPrompt()
@@ -323,7 +325,7 @@ test('recover: a running run on a waiting step, or a waiting run with no wait, f
   s.engine.stop()
   s.runs.save({ ...w, id: 'odd1', status: 'running', wait: undefined })
   s.runs.save({ ...w, id: 'odd2', status: 'waiting', wait: undefined })
-  const fresh = new WorkflowEngine({ projects: s.projects, runs: s.runs, env: { now: () => 2_000, sessionStatus: () => 'working' }, timers: { set: () => ({}), clear() {} } })
+  const fresh = new WorkflowEngine({ projects: s.projects, runs: s.runs, env: { now: () => 2_000, sessionStatus: () => live('working') }, timers: { set: () => ({}), clear() {} } })
   fresh.recover()
   for (const id of ['odd1', 'odd2']) {
     const r = await fresh.settled('p1', id)
@@ -335,7 +337,7 @@ test('a run that ends is in the project history', async () => {
   const dir = tempDir()
   const history = new HistoryStore(dir)
   const s = setup([straight])
-  const engine = new WorkflowEngine({ projects: s.projects, runs: s.runs, history, env: { now: () => 5, call: async () => null, startSession: () => 's', sessionStatus: () => 'done', shell: async () => ({}) } })
+  const engine = new WorkflowEngine({ projects: s.projects, runs: s.runs, history, env: { now: () => 5, call: async () => null, startSession: () => 's', sessionStatus: () => live('done'), shell: async () => ({}) } })
   const r = await engine.settled('p1', engine.start('p1', 'w1', { subject: SUBJECT, inputs: { go: false }, by: 'user' }).id)
   const [e] = history.feed('p1', { types: ['workflow'] }).events
   assert.deepEqual([e.kind, e.subject, e.to.text, e.actor], ['workflow.run', { type: 'workflow', id: 'w1', name: 'Ship' }, 'failed', { kind: 'user' }])
@@ -374,7 +376,7 @@ test('a wait on a session that exited resumes even before it was busy (Send prom
   {
     const { s, id } = await atSendPrompt()
     s.engine.stop()
-    const e = new WorkflowEngine({ projects: s.projects, runs: s.runs, timers: { set: () => ({}), clear() {} }, env: { now: () => 2_000, sessionStatus: () => 'exited' } })
+    const e = new WorkflowEngine({ projects: s.projects, runs: s.runs, timers: { set: () => ({}), clear() {} }, env: { now: () => 2_000, sessionStatus: () => ({ status: 'idle', running: false }) } })
     e.recover()
     const r = await e.settled('p1', id)
     assert.deepEqual([r.status, r.steps[2].outputs], ['succeeded', { status: 'exited' }], 'not running after a restart')
@@ -391,7 +393,7 @@ test('recover rebuilds workflowRuns and lastRun from the store', async () => {
     d.workflows[0].lastRun = phantom
     d.workflows[1].lastRun = { ...phantom, id: 'ghost2', workflowId: 'w2' }
   })
-  const fresh = new WorkflowEngine({ projects: s.projects, runs: s.runs, timers: { set: () => ({}), clear() {} }, env: { now: () => 2_000, sessionStatus: () => 'working' } })
+  const fresh = new WorkflowEngine({ projects: s.projects, runs: s.runs, timers: { set: () => ({}), clear() {} }, env: { now: () => 2_000, sessionStatus: () => live('working') } })
   fresh.recover()
   const p = s.projects.require('p1')
   assert.deepEqual(p.workflowRuns.map((x) => [x.id, x.status]), [[a.id, 'waiting']])
@@ -407,4 +409,32 @@ test('start refuses a subject worktree with no branch', () => {
   const s = setup([straight])
   s.projects.apply('p1', (d) => { delete d.repositories[0].worktrees[0].branch })
   assert.throws(() => s.engine.start('p1', 'w1', { subject: SUBJECT, inputs: { go: true }, by: 'user' }), (err) => err.code === 'BAD_REQUEST' && err.message === 'the worktree has no branch checked out')
+})
+
+test('recovery: a session no agent runs resumes as exited; a complete one keeps complete unless the wait needs it busy', async () => {
+  const fresh = (s, state) => new WorkflowEngine({ projects: s.projects, runs: s.runs, timers: { set: () => ({}), clear() {} }, env: { now: () => 2_000, sessionStatus: () => state } })
+  for (const [state, want] of [[{ status: 'idle', running: false }, 'exited'], [{ status: 'complete', running: false }, 'complete'], [{ status: 'complete', running: true }, 'complete']]) {
+    const s = setup([agentFlow()])
+    const r = await s.engine.settled('p1', s.engine.start('p1', 'w1', { subject: SUBJECT, inputs: {}, by: 'user' }).id)
+    s.engine.stop()
+    const e = fresh(s, state)
+    e.recover()
+    const ended = await e.settled('p1', r.id)
+    assert.deepEqual([ended.status, ended.steps[1].outputs?.status], ['succeeded', want], JSON.stringify(state))
+  }
+  {
+    const { s, id } = await atSendPrompt()
+    s.engine.stop()
+    const e = fresh(s, { status: 'complete', running: false })
+    e.recover()
+    const r = await e.settled('p1', id)
+    assert.deepEqual([r.status, r.steps[2].outputs], ['succeeded', { status: 'exited' }], 'complete, stopped, never busy with the prompt')
+  }
+  {
+    const { s, id } = await atSendPrompt()
+    s.engine.stop()
+    const e = fresh(s, { status: 'complete', running: true })
+    e.recover()
+    assert.equal((await e.settled('p1', id)).status, 'waiting', 'a running complete session may still take the prompt')
+  }
 })

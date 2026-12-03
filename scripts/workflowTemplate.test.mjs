@@ -183,3 +183,15 @@ test('renderShellCommand: builtins that evaluate their arguments as variable nam
     assert.equal(sh('[ {{ x }} = 1 ] || printf no', probe), 'no')
   })
 })
+
+test('renderShellCommand: test / [ with holes in two adjacent arguments (a value could be the operator)', () => {
+  const evaluated = /can't be used here: the shell would evaluate it/
+  const V2 = { a: '-v', b: 'a[$(echo PWNED >&2)]', x: 'p', y: 'q' }
+  for (const t of ['[ {{ a }} {{ b }} ]', 'test -{{ a }} x{{ b }}', '[ {{ a }} {{ b }} -a x ]', 'if [ "{{ a }}" "{{ b }}" ]; then :; fi']) {
+    assert.throws(() => renderShellCommand(t, V2), evaluated, t)
+  }
+  for (const t of ['[ -n {{ x }} ]', '[ {{ x }} = {{ y }} ]', '[ {{ x }} = 1 ]', 'echo {{ a }} {{ b }}', '[ {{ x }} ]; echo {{ y }}']) {
+    assert.doesNotThrow(() => renderShellCommand(t, V2), t)
+  }
+  assert.match(checkShellTemplate('[ {{ ticket.id }} {{ ticket.id }} ]', scope)[0].message, evaluated)
+})
