@@ -78,6 +78,11 @@ export class WorkflowEngine {
     this.newId = deps.newId ?? deps.projects.newId
   }
 
+  /** The engine's clock (its env's): what workflow saves stamp, so tests see one time */
+  now(): number {
+    return this.deps.env.now()
+  }
+
   /** Validates and starts a run; returns once it has started (not finished). BAD_REQUEST / CONFLICT / NOT_FOUND. */
   start(projectId: string, workflowId: string, req: StartRequest): WorkflowRun {
     if (this.stopped) throw codedError('TOOL_ERROR', 'the workflow engine is stopped')

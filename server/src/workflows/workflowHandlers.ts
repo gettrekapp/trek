@@ -1,0 +1,118 @@
+// Workflows' v2 methods (PROTOCOL.md, "Workflows"). Workflows live on the project (the project topic
+// carries them and the active runs' summaries); a run's steps are read with workflowRun.get.
+import type { RunSubject, Workflow } from '../../../src/shared/model/workflows.ts'
+import { deepEqual } from '../../../src/shared/sync/jsonDiff.ts'
+import { codedError } from '../errors.ts'
+import { recordSubject } from '../history/record.ts'
+import { requireString } from '../validate.ts'
+import type { V2Context } from '../v2.ts'
+import { summaryOf, type WorkflowEngine } from './engine.ts'
+import { checkWorkflowInput, deleteWorkflow, saveWorkflow } from './model.ts'
+import { isActive, type WorkflowRunStore } from './runStore.ts'
+
+type Handler = (params: any, ctx: V2Context) => unknown
+
+const MAX_LIST = 200
+const DEFAULT_LIST = 50
+
+function engine(ctx: V2Context): { engine: WorkflowEngine; runs: WorkflowRunStore } {
+  if (!ctx.workflows || !ctx.workflowRuns) throw codedError('TOOL_ERROR', 'this server runs no workflows')
+  return { engine: ctx.workflows, runs: ctx.workflowRuns }
+}
+
+/** What a save changed: created, or edited (its graph, name, inputs or settings) and/or enabled/disabled */
+function recordSave(ctx: V2Context, projectId: string, before: Workflow | undefined, saved: Workflow): void {
+  const subject = { type: 'workflow' as const, id: saved.id, name: saved.name }
+  if (!before) {
+    recordSubject(ctx, projectId, subject, 'workflow.created')
+    return
+  }
+  const graph = (w: Workflow) => ({ name: w.name, description: w.description ?? null, inputs: w.inputs, nodes: w.nodes, edges: w.edges, settings: w.settings })
+  if (!deepEqual(graph(before), graph(saved))) recordSubject(ctx, projectId, subject, 'workflow.edited')
+  if (before.enabled !== saved.enabled) recordSubject(ctx, projectId, subject, saved.enabled ? 'workflow.enabled' : 'workflow.disabled')
+}
+
+const now = (ctx: V2Context): number => ctx.workflows?.now() ?? Date.now()
+
+export const workflowHandlers: Record<string, Handler> = {
+  'workflow.save': (p, ctx) => {
+    const projectId = requireString(p.projectId, 'projectId')
+    const input = checkWorkflowInput(p.workflow)
+    let before: Workflow | undefined
+    let saved: Workflow | undefined
+    const result = ctx.projects.apply(projectId, (d) => {
+      const stored = input.id === undefined ? undefined : d.workflows?.find((w) => w.id === input.id)
+      const { list, id, problems } = saveWorkflow(d.workflows ?? [], input, now(ctx), ctx.projects.newId)
+      d.workflows = list
+      // Copies: the draft is not ours once apply returns
+      before = stored && structuredClone(stored)
+      saved = structuredClone(list.find((w) => w.id === id))
+      return { id, version: saved!.version, problems }
+    })
+    // Only once the save went through: a refused one records nothing
+    if (saved) recordSave(ctx, projectId, before, saved)
+    return result
+  },
+
+  'workflow.delete': (p, ctx) => {
+    const projectId = requireString(p.projectId, 'projectId')
+    const workflowId = requireString(p.workflowId, 'workflowId')
+    if (ctx.workflowRuns?.list(projectId, workflowId).some(isActive)) throw codedError('CONFLICT', 'the workflow has a run going; cancel it first')
+    let name = workflowId
+    ctx.projects.apply(projectId, (d) => {
+      name = d.workflows?.find((w) => w.id === workflowId)?.name ?? workflowId
+      const list = deleteWorkflow(d.workflows ?? [], workflowId)
+      if (list.length > 0) d.workflows = list
+      else delete d.workflows
+    })
+    ctx.workflowRuns?.removeWorkflow(projectId, workflowId)
+    recordSubject(ctx, projectId, { type: 'workflow', id: workflowId, name }, 'workflow.deleted')
+    return null
+  },
+
+  'workflow.run': (p, ctx) => {
+    const { engine: e } = engine(ctx)
+    const projectId = requireString(p.projectId, 'projectId')
+    const workflowId = requireString(p.workflowId, 'workflowId')
+    const project = ctx.projects.require(projectId)
+    let subject: RunSubject | null = null
+    if (p.worktreeId !== undefined && p.worktreeId !== null) {
+      const worktreeId = requireString(p.worktreeId, 'worktreeId')
+      // The client names only the worktree; its repository is found here
+      const repo = project.repositories.find((r) => r.worktrees.some((w) => w.id === worktreeId && !w.missing))
+      if (!repo) throw codedError('NOT_FOUND', `No worktree with id "${worktreeId}"`)
+      subject = { repositoryId: repo.id, worktreeId }
+    }
+    const by = ctx.attribution?.actor.kind ?? 'user'
+    const run = e.start(projectId, workflowId, { subject, inputs: p.inputs, by })
+    return { runId: run.id, status: run.status }
+  },
+
+  'workflowRun.list': (p, ctx) => {
+    const { runs } = engine(ctx)
+    const projectId = requireString(p.projectId, 'projectId')
+    ctx.projects.require(projectId)
+    const workflowId = p.workflowId === undefined ? undefined : requireString(p.workflowId, 'workflowId')
+    const limit = p.limit === undefined ? DEFAULT_LIST : p.limit
+    if (!Number.isInteger(limit) || limit < 1 || limit > MAX_LIST) throw codedError('BAD_REQUEST', `limit must be a whole number from 1 to ${MAX_LIST}`)
+    return { runs: runs.list(projectId, workflowId).slice(0, limit).map(summaryOf) }
+  },
+
+  'workflowRun.get': (p, ctx) => {
+    const { runs } = engine(ctx)
+    const projectId = requireString(p.projectId, 'projectId')
+    const runId = requireString(p.runId, 'runId')
+    ctx.projects.require(projectId)
+    const run = runs.get(projectId, runId)
+    if (!run) throw codedError('NOT_FOUND', `No workflow run with id "${runId}"`)
+    return { run }
+  },
+
+  'workflowRun.cancel': (p, ctx) => {
+    const { engine: e } = engine(ctx)
+    const projectId = requireString(p.projectId, 'projectId')
+    ctx.projects.require(projectId)
+    e.cancel(projectId, requireString(p.runId, 'runId'))
+    return null
+  }
+}
