@@ -287,7 +287,7 @@ export interface WindowBackend {
    * (`const backend = getBackend()`): the window may change kind while it runs.
    */
   readonly errors: {
-    /** A dialog. No component calls it now; it is kept for the seam, beside `report` */
+    /** A dialog (useDraftValue: a workflow edit whose save failed after its editor went away) */
     show(title: string, message: string): void
     /** A dialog with the error as one line */
     report(title: string, err: unknown): void

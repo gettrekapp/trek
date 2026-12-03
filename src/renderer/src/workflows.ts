@@ -216,9 +216,9 @@ export function nameError(text: string): string | null {
   return null
 }
 
-/** Save's refusal shown inline: CONFLICT is another window (or an agent) saving it first, so the edit was made on an old version. Else undefined (the usual text). */
+/** Save's refusal shown inline: CONFLICT is another window (or an agent) saving it first, before this window had seen that save; the edit is kept, and saving it again goes over the newer version. Else undefined (the usual text). */
 export function saveErrorText(err: unknown): string | undefined {
-  return errorCode(err) === 'CONFLICT' ? 'It was changed elsewhere: reload to see the change' : undefined
+  return errorCode(err) === 'CONFLICT' ? 'It was changed elsewhere meanwhile: edit it again to save yours' : undefined
 }
 
 /** Delete's refusal shown inline: CONFLICT is a run still going. Else undefined (the usual text). */

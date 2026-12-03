@@ -167,7 +167,7 @@ test('error texts: CONFLICT has its own words; anything else is the usual text (
   const conflict = Object.assign(new Error('busy'), { code: 'CONFLICT' })
   assert.equal(deleteErrorText(conflict), 'A run of it is still going: cancel the run first')
   assert.match(runErrorText(conflict), /already running there/)
-  assert.equal(saveErrorText(conflict), 'It was changed elsewhere: reload to see the change')
+  assert.equal(saveErrorText(conflict), 'It was changed elsewhere meanwhile: edit it again to save yours')
   assert.equal(deleteErrorText(new Error('x')), undefined)
   assert.equal(saveErrorText(new Error('x')), undefined)
   assert.equal(runErrorText(Object.assign(new Error('x'), { code: 'BAD_REQUEST' })), undefined)
