@@ -14,6 +14,7 @@ import { KIND_LINES, connect, disconnect, isTrigger, numberConfig, numberText, p
 import { saveNotice } from '../workflows'
 import { scopeForStep, sessionSources } from '../workflowScope'
 import { AgentNote } from './AgentBits'
+import { ConditionField } from './ConditionField'
 import { ExpressionField } from './ExpressionField'
 import { LlmPicker } from './LlmPicker'
 import { WorkflowInputsEditor } from './WorkflowInputsEditor'
@@ -170,7 +171,7 @@ function KindFields({ node, draft, scope, disabled, set }: KindProps): React.JSX
         </label>
       )
     case 'logic.if':
-      return <ExpressionField label="Condition" kind="expr" multiline value={text(c.condition)} scope={scope} disabled={disabled} onChange={(v) => set({ condition: v }, 'condition')} placeholder='steps.shell1.exitCode == 0' />
+      return <ConditionField value={text(c.condition)} scope={scope} disabled={disabled} onChange={(v) => set({ condition: v }, 'condition')} />
     case 'logic.end':
       return (
         <label className="wf-field">
@@ -324,7 +325,9 @@ function AgentChoice({ llm, disabled, onChange }: { llm: LlmSelection | undefine
         <input type="checkbox" checked={!llm} onChange={(e) => onChange(e.target.checked ? undefined : globalStart(serverDefault, catalog))} />
         The project&apos;s default agent
       </label>
-      <span className="wf-field-hint muted">Runs without a worktree use the Global agent; the agent needs Trek&apos;s tools there.</span>
+      <span className="wf-field-hint muted">
+        Runs without a worktree start a Global session: with this box checked they use the Global agent; an agent picked here runs there without Trek&apos;s tools unless it has them.
+      </span>
       {llm && <LlmPicker value={llm} onChange={onChange} catalog={catalog} />}
       <AgentNote llm={llm} />
     </fieldset>
