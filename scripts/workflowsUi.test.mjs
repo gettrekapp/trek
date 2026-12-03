@@ -94,10 +94,10 @@ test('runBlocked and workflowsForWorktree: only enabled workflows without errors
   assert.deepEqual(workflowsForWorktree(undefined, { branch: 'feat' }), [])
 })
 
-test('newWorkflowDraft: a Manual trigger straight into End, named, on, with no problems', () => {
+test('newWorkflowDraft: a Manual trigger straight into End, named, off until turned on, with no problems', () => {
   const d = newWorkflowDraft()
   assert.equal(d.name, 'New workflow')
-  assert.equal(d.enabled, true)
+  assert.equal(d.enabled, false)
   assert.equal('id' in d, false)
   assert.deepEqual(d.nodes.map((n) => n.kind), ['trigger.manual', 'logic.end'])
   assert.deepEqual(validateWorkflow(d), [])

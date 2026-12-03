@@ -120,11 +120,12 @@ export function workflowsForWorktree(list: readonly Workflow[] | undefined, work
 
 export const NEW_WORKFLOW_NAME = 'New workflow'
 
-/** "+ New workflow": a Manual trigger wired into End (a trigger alone has an unconnected port, an error), on */
+/** "+ New workflow": a Manual trigger wired into End (a trigger alone has an unconnected port, an error),
+ * off: it runs only once its author turns it on, however the autosave grouped the edits before that */
 export function newWorkflowDraft(): WorkflowInputDraft {
   return {
     name: NEW_WORKFLOW_NAME,
-    enabled: true,
+    enabled: false,
     inputs: [],
     nodes: [
       { id: 'trigger', kind: 'trigger.manual', position: { x: 0, y: 0 }, config: {} },

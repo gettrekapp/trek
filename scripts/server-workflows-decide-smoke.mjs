@@ -273,6 +273,7 @@ try {
   await panel.locator('.workflows-empty button:has-text("+ New workflow")').click()
   const stored = async () => (await project()).workflows?.[0] ?? null
   check('New saves a workflow', await until(async () => (await stored())?.name ?? null, 'New workflow'), 'New workflow')
+  check('…off until it is turned on', (await stored())?.enabled ?? null, false)
   await panel.locator('.settings-tab:text-is("Editor")').click()
   const canvas = panel.locator('.wf-canvas')
   const inspector = panel.locator('.wf-inspector')
@@ -349,7 +350,7 @@ try {
   // server stores the new workflow (which starts on) off. Wired on at once, the autosave could send this
   // with the options' connections in one save that never had a problem, and the workflow would stay on.
   check(
-    'trigger → an unconnected Decide is saved with its problems, which turns the workflow off',
+    'trigger → an unconnected Decide is saved with its problems, and the workflow is off',
     await until(async () => [await edgeTo('trigger-next'), (await stored())?.enabled ?? null], ['decide1', false]),
     ['decide1', false]
   )
