@@ -1,0 +1,276 @@
+// scripts/canvasSession.test.mjs — the Editor tab's graph: edits, undo/redo, saves, clashes (src/renderer/src/canvasSession.ts).
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { CLASH_TEXT, COALESCE_MS, HISTORY_LIMIT, createCanvasSession } from '../src/renderer/src/canvasSession.ts'
+import { SAVE_DELAY_MS } from '../src/renderer/src/draftSaver.ts'
+import { setConfig } from '../src/renderer/src/workflowGraph.ts'
+
+const tick = () => new Promise((r) => setImmediate(r))
+const node = (id, kind, config = {}) => ({ id, kind, position: { x: 0, y: 0 }, config })
+const g0 = () => ({ nodes: [node('trigger', 'trigger.manual'), node('end', 'logic.end')], edges: [{ id: 'trigger-next', from: { node: 'trigger', port: 'next' }, to: { node: 'end' } }] })
+const withOutcome = (g, outcome) => setConfig(g, 'end', { outcome })
+
+/** A session on a fake store and queue: `server` is the stored graph; a save lands in it and tells the session (the mirror) */
+function harness({ failWith = null } = {}) {
+  const pending = []
+  const timers = {
+    set: (fn, ms) => {
+      const h = { fn, ms }
+      pending.push(h)
+      return h
+    },
+    clear: (h) => {
+      const i = pending.indexOf(h)
+      if (i >= 0) pending.splice(i, 1)
+    }
+  }
+  let clock = 0
+  const h = {
+    server: g0(),
+    saves: [],
+    lost: [],
+    fail: failWith,
+    fire() {
+      const due = pending.splice(0)
+      for (const t of due) t.fn()
+    },
+    pendingDelays: () => pending.map((t) => t.ms),
+    advance(ms) {
+      clock += ms
+    }
+  }
+  h.session = createCanvasSession({
+    stored: () => (h.server ? structuredClone(h.server) : undefined),
+    save: async (pick) => {
+      await tick()
+      if (h.fail) throw h.fail
+      const g = pick(structuredClone(h.server))
+      if (!g || JSON.stringify(g) === JSON.stringify(h.server)) return { sent: false }
+      h.saves.push(g)
+      h.server = structuredClone(g)
+      h.session.storedChanged()
+      return { sent: true }
+    },
+    errorText: (err) => `failed: ${err.message}`,
+    lost: (text, err) => h.lost.push({ text, err }),
+    timers,
+    now: () => clock
+  })
+  return h
+}
+
+test('an edit shows at once and is saved SAVE_DELAY_MS later; then nothing is dirty', async () => {
+  const h = harness()
+  const s = h.session
+  assert.equal(s.state().dirty, false)
+  s.change(withOutcome(s.state().graph, 'failed'))
+  assert.equal(s.state().graph.nodes[1].config.outcome, 'failed')
+  assert.equal(s.state().dirty, true)
+  assert.deepEqual(h.pendingDelays(), [SAVE_DELAY_MS])
+  h.fire()
+  await tick()
+  await tick()
+  assert.equal(h.saves.length, 1)
+  assert.equal(h.server.nodes[1].config.outcome, 'failed')
+  assert.deepEqual([s.state().dirty, s.state().saving, s.state().error], [false, false, null])
+})
+
+test('an edit equal to the graph shown changes nothing', () => {
+  const h = harness()
+  h.session.change(g0())
+  assert.equal(h.session.state().canUndo, false)
+  assert.deepEqual(h.pendingDelays(), [])
+})
+
+test('undo and redo step through the edits and save the result', async () => {
+  const h = harness()
+  const s = h.session
+  s.change(withOutcome(s.state().graph, 'failed'))
+  s.change(withOutcome(s.state().graph, 'succeeded'))
+  assert.equal(s.state().canUndo, true)
+  s.undo()
+  assert.equal(s.state().graph.nodes[1].config.outcome, 'failed')
+  assert.equal(s.state().canRedo, true)
+  s.undo()
+  assert.deepEqual(s.state().graph, g0())
+  assert.equal(s.state().dirty, false)
+  s.redo()
+  assert.equal(s.state().graph.nodes[1].config.outcome, 'failed')
+  h.fire()
+  await tick()
+  await tick()
+  assert.equal(h.server.nodes[1].config.outcome, 'failed')
+  // A new edit forgets the redo
+  s.change(withOutcome(s.state().graph, 'x'))
+  assert.equal(s.state().canRedo, false)
+})
+
+test('edits with one coalesce key within COALESCE_MS are one undo step', () => {
+  const h = harness()
+  const s = h.session
+  s.change(setConfig(s.state().graph, 'end', { note: 'a' }), 'end.note')
+  h.advance(COALESCE_MS - 1)
+  s.change(setConfig(s.state().graph, 'end', { note: 'ab' }), 'end.note')
+  h.advance(COALESCE_MS + 1)
+  s.change(setConfig(s.state().graph, 'end', { note: 'abc' }), 'end.note')
+  s.change(setConfig(s.state().graph, 'end', { other: 1 }), 'end.other')
+  s.undo()
+  assert.equal(s.state().graph.nodes[1].config.note, 'abc')
+  s.undo()
+  assert.equal(s.state().graph.nodes[1].config.note, 'ab')
+  s.undo()
+  assert.deepEqual(s.state().graph, g0())
+  assert.equal(s.state().canUndo, false)
+})
+
+test(`undo keeps at most ${HISTORY_LIMIT} steps`, () => {
+  const h = harness()
+  const s = h.session
+  for (let i = 0; i <= HISTORY_LIMIT + 5; i++) s.change(setConfig(s.state().graph, 'end', { n: i }))
+  let undos = 0
+  while (s.state().canUndo) {
+    s.undo()
+    undos++
+  }
+  assert.equal(undos, HISTORY_LIMIT)
+})
+
+test('the stored graph changing elsewhere with no unsaved edit is taken, and undo forgets the earlier edits', async () => {
+  const h = harness()
+  const s = h.session
+  s.change(withOutcome(s.state().graph, 'failed'))
+  h.fire()
+  await tick()
+  await tick()
+  h.server = withOutcome(h.server, 'succeeded')
+  s.storedChanged()
+  assert.equal(s.state().graph.nodes[1].config.outcome, 'succeeded')
+  assert.deepEqual([s.state().dirty, s.state().clash, s.state().canUndo], [false, false, false])
+})
+
+test('a change elsewhere while an edit is unsaved is a clash: nothing saves until Keep mine or Use theirs', async () => {
+  const h = harness()
+  const s = h.session
+  s.change(withOutcome(s.state().graph, 'mine'))
+  h.server = withOutcome(h.server, 'theirs')
+  s.storedChanged()
+  assert.equal(s.state().clash, true)
+  assert.deepEqual(h.pendingDelays(), [])
+  s.change(setConfig(s.state().graph, 'end', { more: true }))
+  h.fire()
+  await tick()
+  await tick()
+  assert.equal(h.saves.length, 0)
+  s.keepMine()
+  await tick()
+  await tick()
+  assert.equal(s.state().clash, false)
+  assert.deepEqual(h.server.nodes[1].config, { outcome: 'mine', more: true })
+
+  s.change(withOutcome(s.state().graph, 'mine again'))
+  h.server = withOutcome(h.server, 'theirs again')
+  s.storedChanged()
+  assert.equal(s.state().clash, true)
+  s.takeTheirs()
+  assert.equal(s.state().graph.nodes[1].config.outcome, 'theirs again')
+  assert.deepEqual([s.state().clash, s.state().dirty, s.state().canUndo], [false, false, false])
+})
+
+test('a change elsewhere the window had not seen when the save was built is a clash, not an overwrite', async () => {
+  const h = harness()
+  const s = h.session
+  s.change(withOutcome(s.state().graph, 'mine'))
+  h.server = withOutcome(h.server, 'theirs') // not told yet
+  h.fire()
+  await tick()
+  await tick()
+  assert.equal(h.saves.length, 0)
+  assert.equal(s.state().clash, true)
+  assert.equal(h.server.nodes[1].config.outcome, 'theirs')
+})
+
+test('a save that lands while more was edited keeps the newer edit and saves it next', async () => {
+  const h = harness()
+  const s = h.session
+  s.change(withOutcome(s.state().graph, 'one'))
+  h.fire()
+  s.change(withOutcome(s.state().graph, 'two'))
+  await tick()
+  await tick()
+  assert.equal(h.server.nodes[1].config.outcome, 'one')
+  assert.equal(s.state().clash, false)
+  assert.equal(s.state().graph.nodes[1].config.outcome, 'two')
+  assert.equal(s.state().dirty, true)
+  h.fire()
+  await tick()
+  await tick()
+  assert.equal(h.server.nodes[1].config.outcome, 'two')
+  assert.equal(s.state().dirty, false)
+})
+
+test('a failed save keeps the edit with its error; the next edit tries again', async () => {
+  const h = harness({ failWith: new Error('offline') })
+  const s = h.session
+  s.change(withOutcome(s.state().graph, 'failed'))
+  h.fire()
+  await tick()
+  await tick()
+  assert.equal(s.state().error, 'failed: offline')
+  assert.equal(s.state().dirty, true)
+  h.fail = null
+  s.change(withOutcome(s.state().graph, 'again'))
+  assert.equal(s.state().error, null)
+  h.fire()
+  await tick()
+  await tick()
+  assert.equal(h.server.nodes[1].config.outcome, 'again')
+})
+
+test('dispose saves an unsaved edit; a failure or a clash then goes to lost', async () => {
+  const ok = harness()
+  ok.session.change(withOutcome(ok.session.state().graph, 'kept'))
+  ok.session.dispose()
+  await tick()
+  await tick()
+  assert.equal(ok.server.nodes[1].config.outcome, 'kept')
+  // Later edits are ignored
+  ok.session.change(withOutcome(ok.session.state().graph, 'ignored'))
+  assert.equal(ok.session.state().graph.nodes[1].config.outcome, 'kept')
+
+  const bad = harness({ failWith: new Error('offline') })
+  bad.session.change(withOutcome(bad.session.state().graph, 'x'))
+  bad.session.dispose()
+  await tick()
+  await tick()
+  assert.deepEqual(bad.lost.map((l) => l.text), ['failed: offline'])
+
+  const clash = harness()
+  clash.session.change(withOutcome(clash.session.state().graph, 'mine'))
+  clash.server = withOutcome(clash.server, 'theirs')
+  clash.session.storedChanged()
+  clash.session.dispose()
+  await tick()
+  assert.deepEqual(clash.lost.map((l) => l.text), [CLASH_TEXT])
+})
+
+test('attach after dispose (StrictMode) takes edits again; a commit saves at once', async () => {
+  const h = harness()
+  h.session.dispose()
+  h.session.attach()
+  h.session.change(withOutcome(h.session.state().graph, 'now'))
+  h.session.commit()
+  await tick()
+  await tick()
+  assert.equal(h.server.nodes[1].config.outcome, 'now')
+  assert.deepEqual(h.pendingDelays(), [])
+})
+
+test('subscribers hear every change', () => {
+  const h = harness()
+  let heard = 0
+  const off = h.session.subscribe(() => heard++)
+  h.session.change(withOutcome(h.session.state().graph, 'a'))
+  off()
+  h.session.change(withOutcome(h.session.state().graph, 'b'))
+  assert.equal(heard, 1)
+})
