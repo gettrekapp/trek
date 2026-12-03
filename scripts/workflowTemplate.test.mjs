@@ -69,3 +69,57 @@ test('checkShellTemplate: the template problems plus single-quoted holes', () =>
   assert.deepEqual(found.map((p) => [p.message, p.at]), [["{{ ticket.id }} is inside '…' quotes: remove them, values are passed safely as they are", 6], ['unknown property nope', 23]])
   assert.deepEqual(checkShellTemplate('echo "{{ ticket.id }}" {{ worktree.branch }}', scope), [])
 })
+
+import { mkdtempSync, writeFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
+// A temp dir with two files, so an unquoted `*` would glob into FILE_A FILE_B.
+const withDir = (fn) => {
+  const dir = mkdtempSync(join(tmpdir(), 'trek-wf-sh-'))
+  try {
+    writeFileSync(join(dir, 'FILE_A'), '')
+    writeFileSync(join(dir, 'FILE_B'), '')
+    return fn((text, values) => {
+      const { command, env } = renderShellCommand(text, values)
+      return execFileSync('/bin/sh', ['-c', command], { env: { ...process.env, ...env }, cwd: dir, encoding: 'utf8' })
+    })
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+}
+const V = { x: 'a   b *' }
+
+test('renderShellCommand: holes in contexts it cannot place are refused', () => {
+  const sub = /is inside \$\( \) or backticks: move it out, e\.g\. into a variable first/
+  for (const t of ['echo "$(printf "<%s>" "{{ x }}")"', 'echo "$(printf "<%s>" {{ x }})"', 'echo `printf %s {{ x }}`', 'echo $(echo ( {{ x }} ))']) {
+    assert.throws(() => renderShellCommand(t, V), sub, t)
+    assert.match(checkShellTemplate(t, T.object({ x: T.string }))[0].message, sub, t)
+  }
+  const heredoc = /is in or after a heredoc: pass it another way/
+  assert.throws(() => renderShellCommand('cat <<EOF\n{{ x }}\nEOF', V), heredoc)
+  assert.throws(() => renderShellCommand("cat <<'EOF'\n{{ x }}\nEOF", V), heredoc)
+  assert.throws(() => renderShellCommand('cat <<-EOF\nx\nEOF\necho {{ x }}', V), heredoc)
+  const evaluated = /can't be used here: the shell would evaluate it/
+  for (const t of ['[[ {{ x }} -eq 1 ]]', 'echo $(( {{ x }} + 1 ))', '(( {{ x }} > 1 ))', 'let n={{ x }}', 'eval {{ x }}', 'true; export A={{ x }}', 'source {{ x }}', '. {{ x }}']) {
+    assert.throws(() => renderShellCommand(t, V), evaluated, t)
+  }
+  assert.doesNotThrow(() => renderShellCommand('echo evaluate {{ x }}', V))
+  assert.throws(() => renderShellCommand("printf %s $'a' $'it\\'s {{ x }}'", V), /is inside '…' quotes/)
+})
+
+test('renderShellCommand: comments, $\'…\', herestrings and the literal brace escape', () => {
+  withDir((sh) => {
+    assert.equal(sh('# say "hi"\nprintf "<%s>" {{ x }}', V), '<a   b *>')
+    assert.equal(sh("# don't\nprintf \"<%s>\" {{ x }}", V), '<a   b *>')
+    assert.equal(sh('printf "<%s>" 1 # {{ nothing }} here\n', V), '<1>')
+    assert.equal(sh("printf %s $'it\\'s' {{ x }}", V), "it'sa   b *")
+    assert.equal(sh('printf %s \\{{x}}', V), '{{x}}')
+    assert.equal(sh('cat <<< {{ x }}', V), 'a   b *\n')
+    assert.equal(sh('echo $(echo hi) {{ x }}', V), 'hi a   b *\n')
+    assert.equal(sh('echo "$(echo hi)" "{{ x }}"', V), 'hi a   b *\n')
+    assert.equal(sh('printf "<%s>" {{ x }} | cat', V), '<a   b *>')
+  })
+  assert.equal(renderShellCommand("awk '\\{{print}}'", {}).command, "awk '{{print}}'")
+  assert.deepEqual(checkShellTemplate("awk '\\{{print}}' {{ ticket.id }}", scope), [])
+})

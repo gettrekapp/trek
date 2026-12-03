@@ -128,7 +128,7 @@ export const NODE_HANDLERS: Record<NodeKind, NodeHandler> = {
     run: async (ctx) => {
       const found = subjectWorktree(ctx.project, ctx.run.subject)
       if (!found) throw new StepError('this run has no worktree (or its worktree is gone)')
-      // Values travel in the environment, never in the command text: a branch name, ticket or earlier output can't run as shell code
+      // Values are passed as environment variables and only placed where the shell treats them as plain text; holes in contexts where the shell could evaluate them are refused (renderShellCommand)
       const { command, env } = renderShellCommand(str(ctx.node.config.command), ctx.values)
       const mins = minutes(ctx.node.config.timeoutMinutes, 10)
       const r = await ctx.env.shell(command, found.worktree.path, mins * 60_000, env)
@@ -151,7 +151,7 @@ export const NODE_HANDLERS: Record<NodeKind, NodeHandler> = {
       const { repoId, branch, note: before } = branchOf(ctx)
       const text = renderTemplate(str(ctx.node.config.note), ctx.values)
       const note = ctx.node.config.mode === 'append' && before ? `${before}\n\n${text}` : text
-      await ctx.env.call(ctx.project.id, 'branch.setNote', { repoId, branch, note, expected: before ?? null }, reasonOf(ctx))
+      await ctx.env.call(ctx.project.id, 'branch.setNote', { repoId, branch, note, ...(ctx.node.config.mode === 'append' ? { expected: before ?? null } : {}) }, reasonOf(ctx))
       return { port: 'next', inputs: { note } }
     }
   },

@@ -164,7 +164,7 @@ test('setNote replace and append with no note; setTag null; setTicket and linkPr
   await note({ note: 'new', mode: 'replace' })
   await note({ note: 'first', mode: 'append' }, bare)
   assert.deepEqual(calls.slice(-2).map((c) => c[1]), [
-    { repoId: 'r1', branch: 'feat/x', note: 'new', expected: 'hi' },
+    { repoId: 'r1', branch: 'feat/x', note: 'new' },
     { repoId: 'r1', branch: 'feat/x', note: 'first', expected: null }
   ])
   await run({ id: 't', kind: 'action.setTag', config: {} }, env)

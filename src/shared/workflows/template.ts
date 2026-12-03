@@ -58,56 +58,160 @@ export function renderTemplate(text: string, values: Record<string, unknown>): s
   return text.replace(HOLE, (_m, inner: string) => holeText(inner, values))
 }
 
-type QuoteState = 'outside' | 'single' | 'double'
+type QuoteState = 'outside' | 'single' | 'double' | 'ansi'
+type FrameKind = 'top' | 'group' | 'sub' | 'back' | 'arith' | 'dbracket'
 
-/** Each hole in a shell command with the quoting it sits in (sh rules: backslash escapes outside and inside "…", not inside '…') */
-function shellHoles(text: string): { at: number; end: number; inner: string; state: QuoteState }[] {
-  const out: { at: number; end: number; inner: string; state: QuoteState }[] = []
-  let state: QuoteState = 'outside'
+interface Frame {
+  kind: FrameKind
+  quote: QuoteState
+  /** Inside an arithmetic frame: open parentheses */
+  depth: number
+  /** The next word is the first of a simple command */
+  cmdStart: boolean
+  /** The simple command's first word is one that evaluates its arguments */
+  evalCmd: boolean
+}
+
+interface ShellHole { at: number; end: number; inner: string; state: QuoteState; refusal?: string }
+
+const refusals = {
+  single: (inner: string) => `{{ ${inner.trim()} }} is inside '…' quotes: remove them, values are passed safely as they are`,
+  sub: (inner: string) => `{{ ${inner.trim()} }} is inside $( ) or backticks: move it out, e.g. into a variable first`,
+  heredoc: (inner: string) => `{{ ${inner.trim()} }} is in or after a heredoc: pass it another way`,
+  evaluated: (inner: string) => `{{ ${inner.trim()} }} can't be used here: the shell would evaluate it`
+}
+const EVALUATORS = new Set(['let', 'eval', 'declare', 'typeset', 'local', 'export', 'readonly', 'source', '.'])
+
+/**
+ * Finds each hole in a shell command with the quoting it sits in, and the places where a hole can't
+ * be placed safely (`refusal`). A small tracker, not a shell: sh quoting ('…', "…", $'…', backslashes),
+ * $( ), backticks, comments, heredocs and the contexts that evaluate their words are told apart;
+ * what it can't place it refuses. `\{{` is a literal `{{` (the backslash is dropped), anywhere.
+ */
+function shellScan(text: string): { holes: ShellHole[]; escapes: number[] } {
+  const holes: ShellHole[] = []
+  const escapes: number[] = []
+  const mk = (kind: FrameKind): Frame => ({ kind, quote: 'outside', depth: 0, cmdStart: true, evalCmd: false })
+  const stack: Frame[] = [mk('top')]
+  let heredoc = false
   let i = 0
   while (i < text.length) {
+    const f = stack[stack.length - 1]
     const c = text[i]
+    if (c === '\\' && text[i + 1] === '{' && text[i + 2] === '{') { escapes.push(i); i += 3; continue }
     if (c === '{' && text[i + 1] === '{') {
       const m = /^\{\{([^}]*)\}\}/.exec(text.slice(i))
       if (m) {
-        out.push({ at: i, end: i + m[0].length, inner: m[1], state })
+        const inner = m[1]
+        let refusal: string | undefined
+        if (heredoc) refusal = refusals.heredoc(inner)
+        else if (stack.some((x) => x.kind === 'sub' || x.kind === 'back')) refusal = refusals.sub(inner)
+        else if (stack.some((x) => x.kind === 'arith' || x.kind === 'dbracket') || f.evalCmd) refusal = refusals.evaluated(inner)
+        else if (f.quote === 'single' || f.quote === 'ansi') refusal = refusals.single(inner)
+        holes.push({ at: i, end: i + m[0].length, inner, state: f.quote, ...(refusal ? { refusal } : {}) })
+        f.cmdStart = false
         i += m[0].length
         continue
       }
     }
-    if (state === 'single') { if (c === "'") state = 'outside' }
-    else if (c === '\\') i++
-    else if (state === 'double') { if (c === '"') state = 'outside' }
-    else if (c === "'") state = 'single'
-    else if (c === '"') state = 'double'
+    if (f.quote === 'single') { if (c === "'") f.quote = 'outside'; i++; continue }
+    if (f.quote === 'ansi') {
+      if (c === '\\') i++
+      else if (c === "'") f.quote = 'outside'
+      i++
+      continue
+    }
+    if (c === '\\') { f.cmdStart = false; i += 2; continue }
+    if (c === '`') {
+      if (f.kind === 'back' && f.quote === 'outside') stack.pop()
+      else stack.push(mk('back'))
+      i++
+      continue
+    }
+    if (f.quote === 'double') {
+      if (c === '"') f.quote = 'outside'
+      else if (c === '$' && text[i + 1] === '(') { stack.push(mk(text[i + 2] === '(' ? 'arith' : 'sub')); i += text[i + 2] === '(' ? 3 : 2; continue }
+      i++
+      continue
+    }
+    // Outside quotes
+    if (c === "'") { f.quote = 'single'; f.cmdStart = false; i++; continue }
+    if (c === '"') { f.quote = 'double'; f.cmdStart = false; i++; continue }
+    if (c === '$' && text[i + 1] === "'") { f.quote = 'ansi'; f.cmdStart = false; i += 2; continue }
+    if (c === '$' && text[i + 1] === '(') {
+      const arith = text[i + 2] === '('
+      stack.push(mk(arith ? 'arith' : 'sub'))
+      i += arith ? 3 : 2
+      continue
+    }
+    if (c === '#' && (i === 0 || /[\s;&|(`)]/.test(text[i - 1]))) {
+      while (i < text.length && text[i] !== '\n') i++
+      continue
+    }
+    if (c === '<' && text[i + 1] === '<') {
+      if (text[i + 2] === '<') i += 3
+      else { heredoc = true; i += 2 }
+      continue
+    }
+    if (c === '(') {
+      if (f.kind === 'arith') f.depth++
+      else stack.push(mk(text[i + 1] === '(' && f.cmdStart ? 'arith' : 'group'))
+      i += stack[stack.length - 1].kind === 'arith' && f.kind !== 'arith' ? 2 : 1
+      continue
+    }
+    if (c === ')') {
+      if (f.kind === 'arith') {
+        if (f.depth > 0) f.depth--
+        else { stack.pop(); if (text[i + 1] === ')') i++ }
+      } else if ((f.kind === 'sub' || f.kind === 'group') && stack.length > 1) stack.pop()
+      i++
+      continue
+    }
+    if (c === '[' && text[i + 1] === '[' && f.cmdStart) { stack.push(mk('dbracket')); i += 2; continue }
+    if (c === ']' && text[i + 1] === ']' && f.kind === 'dbracket') { stack.pop(); i += 2; continue }
+    if (c === ';' || c === '&' || c === '|' || c === '\n') { f.cmdStart = true; f.evalCmd = false; i++; continue }
+    if (/\s/.test(c)) { i++; continue }
+    if (f.cmdStart) {
+      const w = /^[A-Za-z_.][A-Za-z0-9_.]*/.exec(text.slice(i))
+      if (w && EVALUATORS.has(w[0])) f.evalCmd = true
+      f.cmdStart = false
+    }
     i++
   }
-  return out
+  return { holes, escapes }
 }
 
-const singleQuoted = (inner: string): string => `{{ ${inner.trim()} }} is inside '…' quotes: remove them, values are passed safely as they are`
-
-/** checkTemplate, plus a hole inside '…' quotes (a shell command passes values through its environment) */
+/** checkTemplate, plus the holes a shell command can't place safely (a shell command passes values through its environment) */
 export function checkShellTemplate(text: string, scope: PropertyType): ExprProblem[] {
-  const problems = checkTemplate(text, scope)
-  for (const h of shellHoles(text)) if (h.state === 'single') problems.push({ message: singleQuoted(h.inner), at: h.at })
+  const { holes: found, escapes } = shellScan(text)
+  // A literal `\{{` is not a hole
+  let plain = text
+  for (const at of escapes) plain = plain.slice(0, at) + '   ' + plain.slice(at + 3)
+  const problems = checkTemplate(plain, scope)
+  for (const h of found) if (h.refusal) problems.push({ message: h.refusal, at: h.at })
   return problems.sort((a, b) => a.at - b.at)
 }
 
 /**
  * A shell command's template: values never enter the command text. Hole i becomes the environment
- * variable TREK_WF_i, read as "${TREK_WF_i}" (bare) or ${TREK_WF_i} (already inside "…"); a hole inside '…' throws.
+ * variable TREK_WF_i, read as "${TREK_WF_i}" (bare) or ${TREK_WF_i} (already inside "…"). A value is
+ * only placed where the shell treats it as plain text: a hole in '…' or $'…', inside $( ) or backticks,
+ * after a heredoc, or in a context the shell evaluates (arithmetic, [[ ]], let, eval, export…) throws.
+ * Holes in a comment are left as they are. `\{{` is a literal `{{` (the backslash is removed).
  */
 export function renderShellCommand(text: string, values: Record<string, unknown>): { command: string; env: Record<string, string> } {
+  const { holes: found, escapes } = shellScan(text)
   const env: Record<string, string> = {}
-  let command = ''
-  let last = 0
-  shellHoles(text).forEach((h, i) => {
-    if (h.state === 'single') throw new Error(singleQuoted(h.inner))
+  const edits: { at: number; end: number; to: string }[] = escapes.map((at) => ({ at, end: at + 1, to: '' }))
+  found.forEach((h, i) => {
+    if (h.refusal) throw new Error(h.refusal)
     const name = `TREK_WF_${i + 1}`
     env[name] = holeText(h.inner, values)
-    command += text.slice(last, h.at) + (h.state === 'double' ? `\${${name}}` : `"\${${name}}"`)
-    last = h.end
+    edits.push({ at: h.at, end: h.end, to: h.state === 'double' ? `\${${name}}` : `"\${${name}}"` })
   })
+  edits.sort((a, b) => a.at - b.at)
+  let command = ''
+  let last = 0
+  for (const e of edits) { command += text.slice(last, e.at) + e.to; last = e.end }
   return { command: command + text.slice(last), env }
 }
