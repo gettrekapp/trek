@@ -111,11 +111,11 @@ async function decide(ctx: NodeRunContext): Promise<NodeResult> {
   const c = ctx.node.config
   const keys = decideKeys(c)
   const question = nonEmpty(renderTemplate(str(c.question), ctx.values).trim(), 'Question')
-  const context = str(c.context) ? renderTemplate(str(c.context), ctx.values) : ''
+  const context = str(c.context) ? renderTemplate(str(c.context), ctx.values).trim() : ''
   const paths = Array.isArray(c.state) ? c.state.filter((p): p is string => typeof p === 'string') : []
   const state = decideStateOf(paths, ctx.values, context)
   const inputs = { question, ...(context ? { context } : {}) }
-  const threshold = typeof c.threshold === 'number' ? c.threshold : DECIDE_DEFAULT_THRESHOLD
+  const threshold = typeof c.threshold === 'number' && Number.isFinite(c.threshold) ? c.threshold : DECIDE_DEFAULT_THRESHOLD
   const wired = (port: string): boolean => ctx.run.snapshot?.edges.some((e) => e.from.node === ctx.node.id && e.from.port === port) ?? false
   const status = ctx.env.decide.status(ctx.project.id)
   const pick = resolveDecideProvider(c, status)
@@ -132,7 +132,9 @@ async function decide(ctx: NodeRunContext): Promise<NodeResult> {
 
   const askAgent = async (agentId: string, fellBack?: DecisionRecord['fellBack']): Promise<NodeResult> => {
     const record = (lowConfidence: boolean): DecisionRecord => ({ provider: 'agent', agent: agentId, ...(fellBack ? { fellBack } : {}), lowConfidence, state })
-    if (!status.agents.includes(agentId)) throw new StepError(`${agentId} can't answer decisions`, undefined, record(false))
+    // After Auto fell back, the step's error also says why Jev was not used
+    const why = (message: string): string => (fellBack ? `${message} (after Jev failed: ${fellBack.error})` : message)
+    if (!status.agents.includes(agentId)) throw new StepError(why(`${agentId} can't answer decisions`), undefined, record(false))
     const cwd = subjectWorktree(ctx.project, ctx.run.subject)?.worktree.path ?? null
     const prompt = agentPrompt(c, question, state)
     let reply: ReturnType<typeof parseAgentReply>
@@ -141,7 +143,7 @@ async function decide(ctx: NodeRunContext): Promise<NodeResult> {
       // One more ask, saying what was wrong; never after a stop
       if (!reply.ok && !ctx.signal?.aborted) reply = parseAgentReply(await ctx.env.decide.agent(ctx.project.id, agentId, agentRetryPrompt(prompt, reply.problem), cwd, ctx.signal), keys)
     } catch (err) {
-      throw new StepError(messageOf(err), undefined, record(false))
+      throw new StepError(why(messageOf(err)), undefined, record(false))
     }
     if (!reply.ok) {
       if (wired('low_confidence')) return { port: 'low_confidence', inputs, outputs: { answer: null, confidence: 0, reason: reply.problem, provider: 'agent' }, decision: record(true) }
