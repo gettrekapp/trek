@@ -1,22 +1,26 @@
 // The Editor tab: the workflow's steps on a canvas — palette, canvas, inspector, problems strip.
 // Its edits go through a canvas session (useCanvasSession): autosaved, undoable, with a prompt when
 // another window changed the steps meanwhile. The page mounts it with `key={workflow.id}`.
-import { useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { ReactFlowProvider, useReactFlow } from '@xyflow/react'
 import '@xyflow/react/dist/style.css'
 import type { NodeKind, Workflow } from '../../../shared/model/workflows'
 import { DEFAULT_WORKTREE_TAGS } from '../../../shared/types'
 import { isNodeKind } from '../../../shared/workflows/registry'
 import { validateWorkflow } from '../../../shared/workflows/validate'
-import { saveStateText } from '../canvasSession'
+import { getBackend } from '../backend'
+import { editorShortcut, saveStateText } from '../canvasSession'
 import { useAppStore } from '../store'
 import type { DefaultsContext, Spot } from '../workflowGraph'
 import { addNode, freeSpot } from '../workflowGraph'
+import { saveErrorText, saveNotice, withSettings } from '../workflows'
+import { workflowSaves } from '../workflowSaves'
 import { useCanvasSession } from './useCanvasSession'
 import { CARD_MID_Y, CARD_WIDTH, WorkflowCanvas } from './WorkflowCanvas'
 import type { StepFocus } from './WorkflowCanvas'
 import { WorkflowInspector } from './WorkflowInspector'
 import { QUICK_ADD_HEIGHT, QUICK_ADD_WIDTH, QuickAdd, WorkflowPalette } from './WorkflowPalette'
+import { WorkflowProblemsStrip } from './WorkflowProblemsStrip'
 
 interface Props {
   workflow: Workflow
@@ -44,6 +48,7 @@ function EditorBody({ workflow, offline, visible }: Props): React.JSX.Element {
   const flow = useReactFlow()
   const canvasRef = useRef<HTMLDivElement>(null)
   const mainRef = useRef<HTMLDivElement>(null)
+  const rootRef = useRef<HTMLDivElement>(null)
   const repositories = useAppStore((s) => s.project?.repositories)
   const tags = useAppStore((s) => s.project?.worktreeTags)
   const ctx = useMemo<DefaultsContext>(
@@ -81,9 +86,44 @@ function EditorBody({ workflow, offline, visible }: Props): React.JSX.Element {
     })
   }
 
+  // Undo/redo keys: while the page shows, focus is in the editor (or nowhere: a click on the canvas
+  // leaves it on the body), and not in a text field (its own undo applies there)
+  useEffect(() => {
+    if (!visible || offline) return
+    const onKey = (e: KeyboardEvent): void => {
+      const what = editorShortcut(e)
+      if (!what) return
+      const t = e.target
+      if (t instanceof HTMLElement && (t.isContentEditable || t.closest('input, textarea, select'))) return
+      if (t instanceof Node && t !== document.body && !rootRef.current?.contains(t)) return
+      e.preventDefault()
+      if (what === 'undo') session.undo()
+      else session.redo()
+    }
+    document.addEventListener('keydown', onKey)
+    return () => document.removeEventListener('keydown', onKey)
+  }, [visible, offline, session])
+
+  /** Turn it on: on the newest stored workflow, through the save queue (the server decides from the stored steps) */
+  const enable = (): void => {
+    setNotice(null)
+    workflowSaves.enqueue(workflow.id, (latest) => withSettings(latest, { enabled: true })).then(
+      (done) => {
+        if (done.sent) setNotice(saveNotice(done.from, { enabled: true }, done.result.problems))
+      },
+      (err: unknown) => setNotice(saveErrorText(err) ?? getBackend().errors.inline(err) ?? 'Not saved')
+    )
+  }
+
   return (
-    <div className="wf-editor">
+    <div className="wf-editor" ref={rootRef}>
       <div className="wf-editor-bar">
+        <button type="button" disabled={offline || !state.canUndo} onClick={session.undo} title="Undo (⌘Z / Ctrl+Z)">
+          Undo
+        </button>
+        <button type="button" disabled={offline || !state.canRedo} onClick={session.redo} title="Redo (⇧⌘Z / Ctrl+Y)">
+          Redo
+        </button>
         <span className="muted wf-save-state" role="status">
           {saveStateText(state, offline)}
         </span>
@@ -144,6 +184,14 @@ function EditorBody({ workflow, offline, visible }: Props): React.JSX.Element {
           />
         )}
       </div>
+      <WorkflowProblemsStrip
+        graph={state.graph}
+        problems={problems}
+        off={!workflow.enabled}
+        disabled={offline || state.dirty || state.saving}
+        onShow={show}
+        onEnable={enable}
+      />
     </div>
   )
 }

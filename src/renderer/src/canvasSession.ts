@@ -271,3 +271,12 @@ export function saveStateText(s: Pick<CanvasState, 'dirty' | 'saving' | 'clash'>
   if (s.dirty) return 'Unsaved changes'
   return 'All changes saved'
 }
+
+/** The editor's undo/redo keys: Cmd or Ctrl+Z undoes, with Shift redoes, Ctrl+Y redoes (Windows, Linux) */
+export function editorShortcut(e: { key: string; shiftKey: boolean; metaKey: boolean; ctrlKey: boolean; altKey: boolean }): 'undo' | 'redo' | null {
+  if (e.altKey || !(e.metaKey || e.ctrlKey)) return null
+  const key = e.key.toLowerCase()
+  if (key === 'z') return e.shiftKey ? 'redo' : 'undo'
+  if (key === 'y' && e.ctrlKey && !e.shiftKey) return 'redo'
+  return null
+}

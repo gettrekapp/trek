@@ -1,7 +1,7 @@
 // scripts/canvasSession.test.mjs — the Editor tab's graph: edits, undo/redo, saves, clashes (src/renderer/src/canvasSession.ts).
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { CLASH_TEXT, COALESCE_MS, HISTORY_LIMIT, createCanvasSession, saveStateText } from '../src/renderer/src/canvasSession.ts'
+import { CLASH_TEXT, COALESCE_MS, HISTORY_LIMIT, createCanvasSession, editorShortcut, saveStateText } from '../src/renderer/src/canvasSession.ts'
 import { SAVE_DELAY_MS } from '../src/renderer/src/draftSaver.ts'
 import { setConfig } from '../src/renderer/src/workflowGraph.ts'
 
@@ -454,4 +454,15 @@ test('saveStateText: what the Editor bar says', () => {
   assert.equal(saveStateText({ ...s, dirty: true, clash: true }, false), 'Not saved: changed elsewhere')
   assert.equal(saveStateText({ ...s, dirty: true }, false), 'Unsaved changes')
   assert.equal(saveStateText(s, false), 'All changes saved')
+})
+
+test('editorShortcut: Cmd/Ctrl+Z undoes, with Shift (or Ctrl+Y) redoes; nothing else', () => {
+  const k = (key, mods = {}) => ({ key, shiftKey: false, metaKey: false, ctrlKey: false, altKey: false, ...mods })
+  assert.equal(editorShortcut(k('z', { metaKey: true })), 'undo')
+  assert.equal(editorShortcut(k('z', { ctrlKey: true })), 'undo')
+  assert.equal(editorShortcut(k('Z', { metaKey: true, shiftKey: true })), 'redo')
+  assert.equal(editorShortcut(k('y', { ctrlKey: true })), 'redo')
+  assert.equal(editorShortcut(k('y', { metaKey: true })), null)
+  assert.equal(editorShortcut(k('z')), null)
+  assert.equal(editorShortcut(k('z', { metaKey: true, altKey: true })), null)
 })

@@ -17,6 +17,7 @@ import {
   numberConfig,
   numberText,
   portTargets,
+  problemTarget,
   quickAddItems,
   removeElements,
   sameGraph,
@@ -239,4 +240,13 @@ test('numberConfig / numberText: a whole number is stored as a number, empty as 
   assert.equal(numberText('abc'), 'abc')
   assert.equal(numberText(undefined), '')
   assert.deepEqual(NODE_DEFS['logic.wait'].check({ minutes: numberConfig('1.5') }).map((p) => p.field), ['minutes'])
+})
+
+test('problemTarget: the step a problem is on; a connection\'s problem is on the step it leaves; none for the workflow\'s own', () => {
+  const g = base()
+  assert.equal(problemTarget(g, { nodeId: 'end' }), 'end')
+  assert.equal(problemTarget(g, { edgeId: 'trigger-next' }), 'trigger')
+  assert.equal(problemTarget(g, {}), null)
+  assert.equal(problemTarget(g, { nodeId: 'gone' }), null)
+  assert.equal(problemTarget(g, { edgeId: 'nope' }), null)
 })

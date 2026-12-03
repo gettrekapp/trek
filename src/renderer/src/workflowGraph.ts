@@ -1,7 +1,7 @@
 // src/renderer/src/workflowGraph.ts
 // The canvas's edits to a workflow's graph (Editor tab). Pure: no React, no React Flow — the canvas
 // turns its gestures into these, and canvasSession.ts keeps the result, its undo and its saves.
-import type { NodeKind, OnError, Workflow, WorkflowEdge, WorkflowNode } from '../../shared/model/workflows.ts'
+import type { NodeKind, OnError, Workflow, WorkflowEdge, WorkflowNode, WorkflowProblem } from '../../shared/model/workflows.ts'
 import { MAX_WORKFLOW_NODES } from '../../shared/model/workflows.ts'
 import type { NodeGroup } from '../../shared/workflows/registry.ts'
 import { NODE_DEFS, canRouteErrors, isNodeKind, portsOf } from '../../shared/workflows/registry.ts'
@@ -288,4 +288,11 @@ export function numberConfig(text: string): number | string | undefined {
 /** A number config as the field's text */
 export function numberText(v: unknown): string {
   return typeof v === 'number' ? String(v) : typeof v === 'string' ? v : ''
+}
+
+/** The step a problem is on (a connection's problem: the step it leaves); null for the workflow's own, or a step that is gone */
+export function problemTarget(graph: Graph, p: Pick<WorkflowProblem, 'nodeId' | 'edgeId'>): string | null {
+  if (p.nodeId !== undefined) return graph.nodes.some((n) => n.id === p.nodeId) ? p.nodeId : null
+  const e = p.edgeId === undefined ? undefined : graph.edges.find((x) => x.id === p.edgeId)
+  return e && graph.nodes.some((n) => n.id === e.from.node) ? e.from.node : null
 }
