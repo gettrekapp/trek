@@ -6719,3 +6719,25 @@ body.resizing-row {
 .workflow-step-next { font-size: 12px; }
 .workflow-problems { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; font-size: 12px; }
 .workflow-warning { color: var(--attention); }
+
+/* The workflow Settings tab (WorkflowSettingsTab.tsx): the automation editor's plain form. */
+.workflow-settings { display: flex; flex-direction: column; gap: 14px; max-width: 720px; --workflow-label: 128px; }
+.workflow-settings .settings-row { align-items: flex-start; gap: 12px; padding: 0; background: none; border: none; border-radius: 0; cursor: default; flex-wrap: wrap; }
+.workflow-settings .settings-name { flex: 0 0 var(--workflow-label); font-weight: 500; font-size: 12.5px; line-height: 28px; color: var(--text-muted); }
+.workflow-settings :is(input[type='text'], select, textarea) { height: 28px; padding: 0 8px; border-radius: 7px; border: 1px solid var(--surface); background: var(--bg-lighter); color: var(--text); font-size: 12.5px; font-family: inherit; color-scheme: dark; }
+.workflow-settings :is(input, select, textarea):focus { outline: none; border-color: var(--accent); }
+.workflow-settings .settings-row > input[type='text'] { flex: 1; min-width: 0; max-width: 360px; }
+.workflow-settings .settings-row > textarea { flex: 1; min-width: 0; height: auto; min-height: 64px; padding: 7px 8px; line-height: 1.5; resize: vertical; }
+.workflow-field-error { margin-top: -8px; padding-left: calc(var(--workflow-label) + 12px); font-size: 12px; }
+.workflow-notice { padding: 8px 12px; border-radius: 8px; background: color-mix(in srgb, var(--attention) 14%, transparent); font-size: 12.5px; }
+.workflow-check { display: inline-flex; align-items: center; gap: 8px; min-height: 28px; font-size: 12.5px; }
+.workflow-choices { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; font-size: 12.5px; line-height: 28px; }
+.workflow-choice { display: flex; align-items: baseline; gap: 8px; }
+.workflow-inputs { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 8px; font-size: 12px; }
+.workflow-inputs code { font-family: var(--mono); }
+.workflow-input-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.workflow-input-row input[type='text'] { width: 130px; }
+.workflow-input-problem { flex-basis: 100%; }
+.workflow-input-remove, .workflow-add-input { height: 28px; padding: 0 10px; border-radius: 6px; border: 1px solid var(--surface); background: transparent; color: var(--text); font: inherit; font-size: 12px; cursor: pointer; }
+.workflow-add-input { align-self: flex-start; }
+:is(.workflow-input-remove, .workflow-add-input):disabled { opacity: 0.45; cursor: default; }
