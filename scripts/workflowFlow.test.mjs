@@ -81,3 +81,33 @@ test('runMarks: each step\'s last status; the connections taken from one record 
   assert.deepEqual([...failed.status], [['trigger', 'succeeded'], ['shell1', 'failed']])
   assert.deepEqual([...failed.taken], ['trigger-next'])
 })
+
+test('runMarks: a looping step has its last status and every connection it took', () => {
+  const loop = {
+    nodes: [node('trigger', 'trigger.manual'), node('a', 'action.shell', { command: 'x' }), node('b', 'action.shell', { command: 'y' })],
+    edges: [edge('trigger', 'next', 'a'), edge('a', 'next', 'b'), edge('b', 'next', 'a')]
+  }
+  const rec = (nodeId, status, port) => ({ nodeId, kind: nodeId === 'trigger' ? 'trigger.manual' : 'action.shell', status, port, startedAt: 1 })
+  const marks = runMarks({
+    snapshot: { inputs: [], ...loop },
+    steps: [rec('trigger', 'succeeded', 'next'), rec('a', 'succeeded', 'next'), rec('b', 'succeeded', 'next'), rec('a', 'failed', undefined)]
+  })
+  assert.equal(marks.status.get('a'), 'failed')
+  assert.equal(marks.status.get('b'), 'succeeded')
+  assert.deepEqual([...marks.taken].sort(), ['a-next', 'b-next', 'trigger-next'])
+})
+
+test('runMarks: a failed step that continued marks failed and still takes its connection', () => {
+  const flow = {
+    nodes: [node('trigger', 'trigger.manual'), node('a', 'action.shell', { command: 'x' }, 0, 0), node('b', 'action.shell', { command: 'y' }), node('end', 'logic.end')],
+    edges: [edge('trigger', 'next', 'a'), edge('a', 'next', 'b'), edge('b', 'next', 'end')]
+  }
+  flow.nodes[1].onError = 'continue'
+  const rec = (nodeId, kind, status, port) => ({ nodeId, kind, status, port, startedAt: 1 })
+  const marks = runMarks({
+    snapshot: { inputs: [], ...flow },
+    steps: [rec('trigger', 'trigger.manual', 'succeeded', 'next'), rec('a', 'action.shell', 'failed', 'next'), rec('b', 'action.shell', 'succeeded', 'next'), rec('end', 'logic.end', 'succeeded')]
+  })
+  assert.equal(marks.status.get('a'), 'failed')
+  assert.deepEqual([...marks.taken], ['trigger-next', 'a-next', 'b-next'])
+})
