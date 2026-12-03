@@ -1,7 +1,7 @@
 // A step's text field that reads properties: a template ({{ ticket.id }}), a command, or an If
 // condition. Offers the properties in the step's scope as they are typed, and shows the field's
 // type problems inline with where they are.
-import { useEffect, useId, useMemo, useRef, useState } from 'react'
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { PropertyType } from '../../../shared/model/workflows'
 import type { Completion, FieldKind } from '../workflowScope'
 import { applyCompletion, completionAt, fieldProblems, scopePaths } from '../workflowScope'
@@ -34,6 +34,17 @@ export function ExpressionField({ label, kind, value, scope, disabled, onChange,
   const [open, setOpen] = useState<Completion | null>(null)
   const [active, setActive] = useState(0)
   const at = open ? Math.min(active, open.items.length - 1) : 0
+  /** A pick's caret, put back once its text is in the field (cleared by the field's own typing) */
+  const pendingCaret = useRef<number | null>(null)
+
+  useLayoutEffect(() => {
+    const caret = pendingCaret.current
+    const el = field.current
+    if (caret === null || !el || el.value !== value) return
+    pendingCaret.current = null
+    el.setSelectionRange(caret, caret)
+    el.focus()
+  }, [value])
 
   // The active item stays in view as the arrows move through a long list
   useEffect(() => {
@@ -47,15 +58,10 @@ export function ExpressionField({ label, kind, value, scope, disabled, onChange,
   const pick = (path: string): void => {
     if (!open) return
     const r = applyCompletion(value, open, path, kind)
+    // Once React has put the new text in: the caret after the path
+    pendingCaret.current = r.caret
     onChange(r.text)
     setOpen(null)
-    // Once React has put the new text in: the caret after the path
-    requestAnimationFrame(() => {
-      const el = field.current
-      if (!el) return
-      el.focus()
-      el.setSelectionRange(r.caret, r.caret)
-    })
   }
   const onKeyDown = (e: React.KeyboardEvent<FieldElement>): void => {
     // An input method is composing: its keys are its own
@@ -100,7 +106,7 @@ export function ExpressionField({ label, kind, value, scope, disabled, onChange,
     'aria-controls': open ? listId : undefined,
     'aria-activedescendant': open ? `${listId}-${at}` : undefined,
     'aria-invalid': problems.length > 0 ? true : undefined,
-    'aria-describedby': problems.length > 0 ? `${id}-problems` : undefined,
+    'aria-describedby': [hint ? `${id}-hint` : '', problems.length > 0 ? `${id}-problems` : ''].filter((d) => d !== '').join(' ') || undefined,
     className: `wf-expr${kind === 'template' ? '' : ' mono'}`,
     ref: (el: FieldElement | null) => {
       field.current = el
@@ -115,13 +121,18 @@ export function ExpressionField({ label, kind, value, scope, disabled, onChange,
       <label htmlFor={id} className="wf-field-label">
         {label}
       </label>
-      {hint && <span className="wf-field-hint muted">{hint}</span>}
+      {hint && (
+        <span id={`${id}-hint`} className="wf-field-hint muted">
+          {hint}
+        </span>
+      )}
       <div className="wf-field-box">
         {multiline ? (
           <textarea
             {...common}
             rows={kind === 'expr' ? 2 : 4}
             onChange={(e) => {
+              pendingCaret.current = null
               onChange(e.target.value)
               look(e.target)
             }}
@@ -131,6 +142,7 @@ export function ExpressionField({ label, kind, value, scope, disabled, onChange,
             type="text"
             {...common}
             onChange={(e) => {
+              pendingCaret.current = null
               onChange(e.target.value)
               look(e.target)
             }}
