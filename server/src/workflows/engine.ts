@@ -302,6 +302,7 @@ export class WorkflowEngine {
     if (result.inputs) step.inputs = result.inputs
     if (result.sessionId) step.sessionId = result.sessionId
     if (result.outputs) step.outputs = result.outputs
+    if ('decision' in result && result.decision) step.decision = result.decision
     if ('wait' in result) {
       step.status = 'waiting'
       run.status = 'waiting'
@@ -322,7 +323,8 @@ export class WorkflowEngine {
   private failStep(run: WorkflowRun, node: WorkflowNode, step: StepRecord, err: unknown): void {
     const message = messageOf(err)
     const outputs = (err as { outputs?: Record<string, unknown> } | null)?.outputs
-    Object.assign(step, { status: 'failed', error: message, endedAt: this.deps.env.now(), ...(outputs ? { outputs } : {}) })
+    const decision = (err as { decision?: StepRecord['decision'] } | null)?.decision
+    Object.assign(step, { status: 'failed', error: message, endedAt: this.deps.env.now(), ...(outputs ? { outputs } : {}), ...(decision ? { decision } : {}) })
     const onError = node.onError ?? 'fail'
     if (onError === 'fail') return this.end(run, 'failed', `${node.id}: ${message}`)
     step.port = onError === 'route' ? 'error' : portsOf(node)[0]
