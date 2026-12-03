@@ -6789,7 +6789,8 @@ body.resizing-row {
 .workflows-list .ld-row-main { padding-left: 10px; }
 .workflows-how { margin: 10px 8px 0; font-size: 12px; line-height: 1.5; }
 .workflow-invalid { margin-left: 6px; color: var(--attention); font-size: 11px; }
-.workflow-detail { gap: 14px; }
+/* No list-detail cap (720px): the Editor's canvas sits between the palette and the inspector and needs the width */
+.workflow-detail { gap: 14px; max-width: none; }
 .workflow-tabs { padding: 0; }
 .workflow-confirm { align-self: center; min-width: 0; font-size: 12px; overflow-wrap: anywhere; }
 /* The delete question with a long name: the actions wrap rather than push the title out */
