@@ -3,7 +3,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { OP_LABELS, conditionText, operatorsFor, parseCondition, pathType, valueKind } from '../src/renderer/src/conditionBuilder.ts'
 import { scopeForStep } from '../src/renderer/src/workflowScope.ts'
-import { checkExpr } from '../src/shared/workflows/expr.ts'
+import { checkExpr, parseExpr } from '../src/shared/workflows/expr.ts'
 import { T } from '../src/shared/workflows/properties.ts'
 
 const node = (id, kind, config = {}) => ({ id, kind, position: { x: 0, y: 0 }, config })
@@ -115,9 +115,11 @@ test('parseCondition with a scope: a literal of the wrong type for its property 
   assert.equal(parseCondition('inputs.env in ["dev", 5]', scope), null)
   assert.ok(parseCondition('inputs.count == 5 && inputs.dry == true && inputs.env == "dev"', scope))
   assert.ok(parseCondition('inputs.count != null', scope))
-  // Without the scope nothing is checked, and a path not in scope is not judged
+  // Without the scope nothing is checked; a path not in scope has no type, so rows write its value as
+  // text: a number there stays text, a text is held
   assert.ok(parseCondition('inputs.count == "5"'))
-  assert.ok(parseCondition('nowhere.x == 5', scope))
+  assert.equal(parseCondition('nowhere.x == 5', scope), null)
+  assert.ok(parseCondition('nowhere.x == "5"', scope))
 })
 
 test('round trip: what rows write back has no more problems than what was typed', () => {
@@ -158,4 +160,52 @@ test('parseCondition with a scope: a half-typed number or yes/no value (written 
   assert.equal(parseCondition('inputs.dry == "true"', scope), null)
   assert.equal(parseCondition('inputs.dry == "false"', scope), null)
   assert.equal(parseCondition('inputs.count in [1, "2"]', scope), null)
+  // `in` takes a list; one value would be written back as a list
+  assert.equal(parseCondition('inputs.count in "1."', scope), null)
+  assert.equal(parseCondition('inputs.name in "a"', scope), null)
+  assert.equal(parseCondition('inputs.dry in "x"'), null)
+})
+
+test('parseCondition on a list: contains checks the item type, in is not a row', () => {
+  const ls = { kind: 'object', fields: { ln: { kind: 'list', of: { kind: 'number' } }, lb: { kind: 'list', of: { kind: 'boolean' } }, ls: { kind: 'list', of: { kind: 'string' } } } }
+  assert.equal(parseCondition('ln contains "0"', ls), null)
+  assert.equal(parseCondition('lb contains "true"', ls), null)
+  assert.ok(parseCondition('ln contains 0', ls))
+  assert.ok(parseCondition('ln contains "1."', ls))
+  assert.ok(parseCondition('ls contains "0"', ls))
+  assert.equal(parseCondition('ln in [1, 2]', ls), null)
+  assert.equal(parseCondition('ls in ["a"]', ls), null)
+})
+
+test('parseCondition with a scope: whatever it gives back writes the same condition (a sweep)', () => {
+  const sc = {
+    kind: 'object',
+    fields: {
+      n: { kind: 'number' },
+      nn: { kind: 'number', nullable: true },
+      b: { kind: 'boolean' },
+      s: { kind: 'string' },
+      e: { kind: 'enum', values: ['a', 'b'] },
+      ln: { kind: 'list', of: { kind: 'number' } },
+      lb: { kind: 'list', of: { kind: 'boolean' } },
+      o: { kind: 'object', nullable: true, fields: { x: { kind: 'number' } } }
+    }
+  }
+  const vals = ['', '1.', 'abc', '0', '-0', ' 5', '5 ', 'true', 'false', 'True', '1.0', '01', 'a"b', 'a\\b', '1e3', '-', '.5', '1,2']
+  const strip = (e) => JSON.stringify(e, (k, v) => (k === 'at' ? undefined : v))
+  let held = 0
+  for (const p of ['n', 'nn', 'b', 's', 'e', 'ln', 'lb', 'o.x', 'nowhere']) {
+    for (const op of ['==', '!=', '<', 'contains', 'in']) {
+      for (const v of vals) {
+        const lit = JSON.stringify(v)
+        for (const text of [`${p} ${op} ${lit}`, `${p} ${op} 5`, `${p} ${op} true`, `${p} in [${lit}]`, `${p} in [1, ${lit}]`, `${p} == 0 && (${p} ${op} ${lit} && ${p} != null)`]) {
+          const rows = parseCondition(text, sc)
+          if (!rows) continue
+          held++
+          assert.equal(strip(parseExpr(conditionText(rows, sc))), strip(parseExpr(text.replace(/[()]/g, ''))), text)
+        }
+      }
+    }
+  }
+  assert.ok(held > 100)
 })

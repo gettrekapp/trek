@@ -110,11 +110,17 @@ function rowOf(e: Expr, scope?: PropertyType): ConditionRow | null {
   const r = e.r
   if (l.t !== 'path') return null
   const path = l.path.join('.')
+  const t = scope ? pathType(scope, path) : undefined
+  // A list property is tested with contains only; rows write `in` as a list
+  if (t?.kind === 'list' && e.op !== 'contains') return null
+  // What a contains on a list compares with is one of its items
+  const item = e.op === 'contains' && t?.kind === 'list' ? t.of : t
   if (r.t === 'lit') {
+    if (e.op === 'in') return null
     if (r.value === null) return e.op === '==' ? { path, op: 'empty', value: '' } : e.op === '!=' ? { path, op: 'notEmpty', value: '' } : null
     // A number written in exponent form would not read back as a number
     if (typeof r.value === 'number' && !/^-?\d+(\.\d+)?$/.test(String(r.value))) return null
-    if (scope && !holds(r.value, pathType(scope, path))) return null
+    if (scope && !holds(r.value, item)) return null
     return { path, op: e.op, value: String(r.value) }
   }
   if (r.t === 'list' && e.op === 'in') {
@@ -123,7 +129,7 @@ function rowOf(e: Expr, scope?: PropertyType): ConditionRow | null {
       if (i.t !== 'lit' || i.value === null) return null
       const text = String(i.value)
       if (text.includes(',') || text !== text.trim() || text === '') return null
-      if (scope && !holds(i.value, pathType(scope, path))) return null
+      if (scope && !holds(i.value, t)) return null
       items.push(text)
     }
     return { path, op: 'in', value: items.join(', ') }
@@ -158,7 +164,49 @@ export function parseCondition(text: string, scope?: PropertyType): BuiltConditi
     if (!row) return null
     rows.push(row)
   }
-  return { join: seen.join === 'or' ? 'any' : 'all', rows }
+  const built: BuiltCondition = { join: seen.join === 'or' ? 'any' : 'all', rows }
+  // The last word: what the rows write back must mean what was typed. Both texts are parsed and
+  // printed canonically (positions dropped, numbers and texts told apart, a chain of one join
+  // flattened so `a && (b && c)` equals `a && b && c`); any difference left stays text. Without a
+  // scope the rows can't be written back (a value's type comes from its property), so there is no check.
+  if (scope && !sameMeaning(conditionText(built, scope), tree)) return null
+  return built
+}
+
+function sameMeaning(back: string, tree: Expr): boolean {
+  try {
+    return canonical(parseExpr(back)) === canonical(tree)
+  } catch {
+    return false
+  }
+}
+
+/** One text per meaning: positions dropped, `&&`/`||` chains flattened */
+function canonical(e: Expr): string {
+  switch (e.t) {
+    case 'lit':
+      return JSON.stringify(e.value)
+    case 'path':
+      return e.path.join('.')
+    case 'list':
+      return `[${e.items.map(canonical).join(',')}]`
+    case 'not':
+      return `!(${canonical(e.e)})`
+    case 'cmp':
+      return `(${canonical(e.l)} ${e.op} ${canonical(e.r)})`
+    case 'and':
+    case 'or': {
+      const parts: string[] = []
+      const walk = (x: Expr): void => {
+        if (x.t === e.t) {
+          walk(x.l)
+          walk(x.r)
+        } else parts.push(canonical(x))
+      }
+      walk(e)
+      return `${e.t}(${parts.join(',')})`
+    }
+  }
 }
 
 const quote = (v: string): string => `"${v.replace(/[\\"]/g, (m) => `\\${m}`)}"`
