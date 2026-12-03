@@ -167,6 +167,8 @@ export interface WorkflowRun {
   /** The graph as it was when the run started */
   snapshot: { inputs: WorkflowInput[]; nodes: WorkflowNode[]; edges: WorkflowEdge[] }
   subject: RunSubject | null
+  /** The subject worktree id at start, or null; fixed for the run's life — runs with the same workflow and key don't overlap per settings.concurrency */
+  concurrencyKey: string | null
   inputs: Record<string, unknown>
   trigger: { kind: 'manual'; by: 'user' | 'mcp' | 'trek' }
   status: RunStatus

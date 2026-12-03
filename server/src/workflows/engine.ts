@@ -80,6 +80,7 @@ export class WorkflowEngine {
 
   /** Validates and starts a run; returns once it has started (not finished). BAD_REQUEST / CONFLICT / NOT_FOUND. */
   start(projectId: string, workflowId: string, req: StartRequest): WorkflowRun {
+    if (this.stopped) throw codedError('TOOL_ERROR', 'the workflow engine is stopped')
     const project = this.deps.projects.require(projectId)
     const w = findWorkflow(project.workflows ?? [], workflowId)
     const problems = validateWorkflow(w).filter((p) => p.severity === 'error')
@@ -94,9 +95,9 @@ export class WorkflowEngine {
     const run: WorkflowRun = {
       id: this.newId(), projectId, workflowId, workflowName: w.name, workflowVersion: w.version,
       snapshot: structuredClone({ inputs: w.inputs, nodes: w.nodes, edges: w.edges }),
-      subject: req.subject, inputs, trigger: { kind: 'manual', by: req.by }, status: 'running', steps: [], startedAt: now, updatedAt: now
+      subject: req.subject, concurrencyKey: req.subject?.worktreeId ?? null, inputs, trigger: { kind: 'manual', by: req.by }, status: 'running', steps: [], startedAt: now, updatedAt: now
     }
-    const busy = this.deps.runs.active().some((r) => r.projectId === projectId && r.workflowId === workflowId && sameKey(r.subject, req.subject))
+    const busy = this.deps.runs.active().some((r) => r.projectId === projectId && r.workflowId === workflowId && keyOf(r) === run.concurrencyKey)
     if (busy && w.settings.concurrency === 'skip') throw codedError('CONFLICT', `${w.name} is already running on this ${req.subject ? 'worktree' : 'project'}`)
     if (busy && w.settings.concurrency === 'queue') run.status = 'queued'
     this.save(run)
@@ -104,11 +105,14 @@ export class WorkflowEngine {
     return structuredClone(run)
   }
 
-  /** Resolves when the run next stops moving (waiting, queued or ended) */
+  /**
+   * Resolves when the run next stops moving (waiting, queued or ended); at once, with the stored run,
+   * when no loop is moving it (a running run before recover() or after stop() included)
+   */
   settled(projectId: string, runId: string): Promise<WorkflowRun> {
     const run = this.deps.runs.get(projectId, runId)
     if (!run) return Promise.reject(codedError('NOT_FOUND', `No workflow run with id "${runId}"`))
-    if (this.stopped || (run.status !== 'running' && !this.moving.has(runId))) return Promise.resolve(run)
+    if (!this.moving.has(runId)) return Promise.resolve(run)
     return new Promise((resolve) => this.waiters.set(runId, [...(this.waiters.get(runId) ?? []), resolve]))
   }
 
@@ -141,8 +145,9 @@ export class WorkflowEngine {
   recover(): void {
     for (const run of this.deps.runs.active()) {
       try {
-        if (run.status === 'waiting') this.arm(run)
-        else if (run.status === 'queued') this.startQueued(run.projectId, run.workflowId, run.subject)
+        if (run.status === 'waiting' && run.wait) this.arm(run)
+        else if (run.status === 'waiting') this.interrupt(run)
+        else if (run.status === 'queued') this.startQueued(run.projectId, run.workflowId, keyOf(run))
         else this.recoverRunning(run)
       } catch (err) {
         this.internalError(run, err)
@@ -273,7 +278,8 @@ export class WorkflowEngine {
    */
   private arm(run: WorkflowRun): void {
     const wait = run.wait
-    if (!wait) return
+    // After stop() the run stays waiting in the store; recover() arms it on the next start
+    if (!wait || this.stopped) return
     const at = wait.kind === 'time' ? wait.at : wait.timeoutAt
     const event: WaitEvent = wait.kind === 'time' ? { kind: 'time' } : { kind: 'timeout' }
     this.disarm(run.id)
@@ -301,7 +307,11 @@ export class WorkflowEngine {
     if (this.stopped) return
     try {
       const run = this.deps.runs.get(stale.projectId, stale.id)
-      if (!run || run.status !== 'waiting') return
+      if (!run || run.status !== 'waiting') {
+        // Gone from the store (or no longer waiting): its timer, if any, is stale
+        this.disarm(stale.id)
+        return
+      }
       if (event.kind === 'session' && !SETTLED.has(event.status)) return
       this.disarm(run.id)
       const step = run.steps.at(-1)
@@ -325,15 +335,20 @@ export class WorkflowEngine {
 
   private recoverRunning(run: WorkflowRun): void {
     const step = run.steps.at(-1)
+    if (step && step.status === 'waiting') return this.interrupt(run)
     if (step && step.status === 'running') {
       const node = this.nodeOf(run, step.nodeId)
-      if (node && NODE_DEFS[node.kind].sideEffects) {
-        Object.assign(step, { status: 'interrupted', error: 'the server stopped during this step', endedAt: this.deps.env.now() })
-        return this.end(run, 'failed', `${step.nodeId}: the server stopped during this step`)
-      }
+      if (node && NODE_DEFS[node.kind].sideEffects) return this.interrupt(run)
       run.steps.pop()
     }
     this.kick(run)
+  }
+
+  /** A run left in a state recovery can't continue from: its last step is interrupted and the run fails */
+  private interrupt(run: WorkflowRun): void {
+    const step = run.steps.at(-1)
+    if (step) Object.assign(step, { status: 'interrupted', error: 'the server stopped during this step', endedAt: this.deps.env.now() })
+    this.end(run, 'failed', `${step?.nodeId ?? 'run'}: the server stopped during this step`)
   }
 
   // ——— ending, queue, summaries ———
@@ -347,13 +362,13 @@ export class WorkflowEngine {
     this.save(run)
     recordWorkflowRun(this.deps.history, run)
     this.notify(run)
-    this.startQueued(run.projectId, run.workflowId, run.subject)
+    this.startQueued(run.projectId, run.workflowId, keyOf(run))
   }
 
   /** Starts the oldest queued run for the key, once none of its runs is running or waiting */
-  private startQueued(projectId: string, workflowId: string, subject: RunSubject | null): void {
+  private startQueued(projectId: string, workflowId: string, key: string | null): void {
     if (this.stopped) return
-    const active = this.deps.runs.active().filter((r) => r.projectId === projectId && r.workflowId === workflowId && sameKey(r.subject, subject))
+    const active = this.deps.runs.active().filter((r) => r.projectId === projectId && r.workflowId === workflowId && keyOf(r) === key)
     if (active.some((r) => r.status !== 'queued')) return
     const first = active.find((r) => r.status === 'queued')
     if (!first) return
@@ -379,7 +394,9 @@ export class WorkflowEngine {
     try {
       this.deps.projects.apply(run.projectId, (d: Project) => {
         const w = d.workflows?.find((x) => x.id === run.workflowId)
-        const newest = !w?.lastRun || w.lastRun.id === run.id || w.lastRun.startedAt <= run.startedAt
+        const last = w?.lastRun
+        // Newest by start time, then id, so runs started in the same millisecond don't take turns
+        const newest = !last || last.id === run.id || last.startedAt < run.startedAt || (last.startedAt === run.startedAt && last.id < run.id)
         if (w && newest) w.lastRun = summary
         if (active.length) d.workflowRuns = active
         else delete d.workflowRuns
@@ -399,8 +416,9 @@ export function summaryOf(r: WorkflowRun): WorkflowRunSummary {
   }
 }
 
-function sameKey(a: RunSubject | null, b: RunSubject | null): boolean {
-  return (a?.worktreeId ?? null) === (b?.worktreeId ?? null)
+/** The run's concurrency key (a run stored without one: its subject's worktree) */
+function keyOf(r: WorkflowRun): string | null {
+  return r.concurrencyKey === undefined ? (r.subject?.worktreeId ?? null) : r.concurrencyKey
 }
 
 export function checkRunInputs(defs: WorkflowRun['snapshot']['inputs'], raw: unknown): Record<string, unknown> {

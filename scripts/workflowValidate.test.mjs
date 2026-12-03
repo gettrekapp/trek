@@ -150,3 +150,14 @@ test('validateWorkflow: a single-quoted hole in a shell command is a problem on 
   assert.equal(found.length, 1)
   assert.match(found[0].message, /is inside '…' quotes/)
 })
+
+test('validateWorkflow: continue on error needs a step with one way out', () => {
+  const w = structuredClone(good)
+  w.nodes.find((n) => n.id === 'if').onError = 'continue'
+  assert.deepEqual(validateWorkflow(w).map((p) => [p.severity, p.nodeId, p.field, p.message]), [
+    ['error', 'if', 'onError', '"continue on error" needs a step with one way out: use route instead']
+  ])
+  w.nodes.find((n) => n.id === 'sh').onError = 'continue'
+  w.nodes.find((n) => n.id === 'if').onError = undefined
+  assert.deepEqual(messages(w), [])
+})
