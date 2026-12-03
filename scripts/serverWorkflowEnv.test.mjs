@@ -314,19 +314,19 @@ test('shell: stdin reaches the command, and closes', { skip: posixOnly('a POSIX 
 })
 
 test('loginCommand: POSIX runs the agent in the login shell, as sessions do; Windows runs the line as it is', () => {
-  assert.equal(loginCommand("claude -p --tools ''", 'darwin', { SHELL: '/bin/zsh' }), `exec '/bin/zsh' '-ilc' 'claude -p --tools '\\'''\\'''`)
+  assert.equal(loginCommand("claude -p --tools ''", 'darwin', { SHELL: '/bin/zsh' }), `exec '/bin/zsh' '-ilc' 'set +m; claude -p --tools '\\'''\\'''`)
   assert.equal(loginCommand('claude -p', 'linux', {}), `exec '/bin/sh' '-ilc' 'claude -p'`)
   assert.equal(loginCommand('claude -p', 'win32', { SHELL: '/bin/zsh' }), 'claude -p')
 })
 
-/** A fake claude for decide: records its args, cwd and stdin, answers with a JSON envelope (or exits 2 for "fail") */
+/** A fake claude for decide: records its args, cwd and stdin, answers with a JSON envelope (or, for "FAIL", exits 2 with the reason as stderr's last line) */
 function fakeClaude(dir) {
   const script = join(dir, 'fake-claude.sh')
   writeFileSync(script, `#!/bin/sh
 printf '%s\\n' "$@" > '${dir}/args'
 pwd -P > '${dir}/cwd'
 cat > '${dir}/stdin'
-if grep -q FAIL '${dir}/stdin'; then echo 'boom' >&2; exit 2; fi
+if grep -q FAIL '${dir}/stdin'; then echo 'rc noise' >&2; echo 'boom' >&2; echo >&2; exit 2; fi
 printf '{"type":"result","is_error":false,"result":"{\\\\"answer\\\\":\\\\"bug\\\\",\\\\"confidence\\\\":0.9,\\\\"reason\\\\":\\\\"r\\\\"}"}'
 `, { mode: 0o755 })
   return script
@@ -395,4 +395,51 @@ test('decide.agent: a failing agent, an agent without the hook, one turned off, 
   const ac = new AbortController()
   ac.abort()
   await assert.rejects(decideEnv({ dir }).decide.agent('p1', 'claude', 'Q', tempDir(), ac.signal), /^Error: Claude was stopped$/)
+})
+
+test('loginCommand: bash and zsh run the agent with job control off; other shells as they are', () => {
+  assert.equal(loginCommand('claude -p', 'darwin', { SHELL: '/bin/bash' }), `exec '/bin/bash' '-ilc' 'set +m; claude -p'`)
+  assert.equal(loginCommand('claude -p', 'linux', { SHELL: '/usr/bin/zsh' }), `exec '/usr/bin/zsh' '-ilc' 'set +m; claude -p'`)
+  assert.equal(loginCommand('claude -p', 'linux', { SHELL: '/usr/bin/fish' }), `exec '/usr/bin/fish' '-ilc' 'claude -p'`)
+})
+
+const alive = (pid) => {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (err) {
+    return err.code !== 'ESRCH'
+  }
+}
+
+test('a stopped login-shell command leaves no child behind (bash: job control would put it in its own group)', { skip: posixOnly('a POSIX sh, process groups and signals') || (existsSync('/bin/bash') ? false : 'no /bin/bash') }, async () => {
+  const dir = tempDir()
+  const home = tempDir()
+  const pidFile = join(dir, 'pid')
+  // The child records its pid, then becomes `sleep 30`; `echo after` makes the command compound
+  const inner = `/bin/sh -c 'echo $$ > ${pidFile}; exec sleep 30'; echo after`
+  const run = shellRunner()
+  // No abort: the compound command still runs to its end
+  const quick = await run(loginCommand('/bin/sh -c "exit 0"; echo after', process.platform, { SHELL: '/bin/bash' }), dir, 10_000, { HOME: home }, undefined, 'prompt')
+  assert.deepEqual([quick.exitCode, quick.stdout.trim().split('\n').at(-1)], [0, 'after'])
+  let pid
+  try {
+    const ac = new AbortController()
+    const p = run(loginCommand(inner, process.platform, { SHELL: '/bin/bash' }), dir, 20_000, { HOME: home }, ac.signal, 'prompt')
+    const started = Date.now()
+    while (!existsSync(pidFile) || readFileSync(pidFile, 'utf8').trim() === '') {
+      if (Date.now() - started > 10_000) throw new Error('the child never started')
+      await new Promise((r) => setTimeout(r, 50))
+    }
+    pid = Number(readFileSync(pidFile, 'utf8').trim())
+    await new Promise((r) => setTimeout(r, 200))
+    ac.abort()
+    const r = await p
+    assert.equal(r.stopped, true)
+    const until = Date.now() + 2_000
+    while (alive(pid) && Date.now() < until) await new Promise((res) => setTimeout(res, 50))
+    assert.equal(alive(pid), false, `child ${pid} outlived the stop`)
+  } finally {
+    if (pid !== undefined && alive(pid)) process.kill(pid, 'SIGKILL')
+  }
 })

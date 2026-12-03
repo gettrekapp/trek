@@ -4,7 +4,7 @@
 import { spawn } from 'node:child_process'
 import { existsSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { MAX_SHELL_OUTPUT } from '../../../src/shared/model/workflows.ts'
 import { shellQuote } from '../../../src/shared/providers/shell.ts'
 import { commandPath } from '../../../src/host/commandPath.ts'
@@ -167,13 +167,18 @@ const DECIDE_STDERR_CHARS = 300
  */
 export function loginCommand(command: string, platform: string = process.platform, env: Record<string, string | undefined> = process.env): string {
   if (platform === 'win32') return command
-  const { file, args } = shellLaunch(command, platform, env)
+  // bash and zsh turn job control on in an interactive shell even without a tty: each command of a
+  // compound line (`source x && claude`) would get its own process group, which a stop or timeout
+  // (killing the step's group) misses. `set +m` keeps them in the step's group.
+  const shell = basename(env.SHELL || '/bin/sh')
+  const line = shell === 'bash' || shell === 'zsh' ? `set +m; ${command}` : command
+  const { file, args } = shellLaunch(line, platform, env)
   return `exec ${[file, ...args].map(shellQuote).join(' ')}`
 }
 
-/** The first line of an agent's stderr, capped: what a failed call's message quotes */
+/** The last non-empty line of an agent's stderr (a login shell's rc noise comes first), capped: what a failed call's message quotes */
 function stderrLine(text: string): string {
-  const line = text.trim().split('\n')[0]?.trim() ?? ''
+  const line = text.split('\n').map((l) => l.trim()).filter((l) => l !== '').at(-1) ?? ''
   return line.length > DECIDE_STDERR_CHARS ? `${line.slice(0, DECIDE_STDERR_CHARS)}…` : line
 }
 
