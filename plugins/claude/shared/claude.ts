@@ -96,7 +96,15 @@ export const claudeDecide: AgentDecide = {
 }
 
 /** Claude Code's `--output-format json` envelope: a plain object with `type: 'result'`; null for any other text */
-function claudeEnvelope(text: string): { result?: unknown; is_error?: unknown; errors?: unknown; subtype?: unknown } | null {
+interface ClaudeEnvelope {
+  type?: unknown
+  result?: unknown
+  is_error?: unknown
+  errors?: unknown
+  subtype?: unknown
+}
+
+function claudeEnvelope(text: string): ClaudeEnvelope | null {
   let value: unknown
   try {
     value = JSON.parse(text)
@@ -104,7 +112,7 @@ function claudeEnvelope(text: string): { result?: unknown; is_error?: unknown; e
     return null
   }
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null
-  const e = value as { type?: unknown }
+  const e = value as ClaudeEnvelope
   return e.type === 'result' ? e : null
 }
 
