@@ -79,3 +79,67 @@ test('validateWorkflow: Send prompt needs its Start agent before it', () => {
   )
   assert.deepEqual(messages(w), ['error:p:Send prompt needs that Start agent step to run before it on every path'])
 })
+
+const note = (id) => node(id, 'action.setNote', { note: '{{ steps.sh.error }}', mode: 'replace' })
+const shellThen = (onError, rest, restEdges) =>
+  wf([node('t', 'trigger.manual'), node('sh', 'action.shell', { command: 'x' }, { onError }), ...rest], [edge('e1', 't', 'next', 'sh'), ...restEdges])
+
+test('scope: every step has error; continue and error edges make outputs nullable', () => {
+  const w = shellThen('continue', [note('n'), node('end', 'logic.end')], [edge('e2', 'sh', 'next', 'n'), edge('e3', 'n', 'next', 'end')])
+  assert.deepEqual(messages(w), [])
+  assert.equal(fieldOf(fieldOf(fieldOf(scopeAt(w, 'n'), 'steps'), 'sh'), 'stdout').nullable, true)
+  const f = shellThen(undefined, [note('n'), node('end', 'logic.end')], [edge('e2', 'sh', 'next', 'n'), edge('e3', 'n', 'next', 'end')])
+  assert.equal(fieldOf(fieldOf(fieldOf(scopeAt(f, 'n'), 'steps'), 'sh'), 'stdout').nullable, undefined)
+  assert.equal(fieldOf(fieldOf(fieldOf(scopeAt(f, 'n'), 'steps'), 'sh'), 'error').nullable, true)
+})
+
+test('scope: a routed Create worktree does not guarantee a worktree', () => {
+  const w = wf(
+    [node('t', 'trigger.manual', { allowNoWorktree: true }), node('mk', 'action.createWorktree', { repositoryId: 'r', branch: 'b' }, { onError: 'route' }), node('n', 'action.setNote', { note: '{{ steps.mk.error }}', mode: 'replace' }), node('end', 'logic.end')],
+    [edge('e1', 't', 'next', 'mk'), edge('e2', 'mk', 'next', 'end'), edge('e3', 'mk', 'error', 'n'), edge('e4', 'n', 'next', 'end')]
+  )
+  assert.deepEqual(messages(w), ['error:n:needs a worktree: turn off "allow runs without a worktree" or add Create worktree before it'])
+})
+
+test('Send prompt: a routed Start agent is not guaranteed', () => {
+  const w = wf(
+    [node('t', 'trigger.manual'), node('ag', 'action.startAgent', { prompt: 'go', wait: false }, { onError: 'route' }), node('p', 'action.sendPrompt', { from: 'ag', prompt: '{{ steps.ag.error }}', wait: false }), node('end', 'logic.end')],
+    [edge('e1', 't', 'next', 'ag'), edge('e2', 'ag', 'next', 'end'), edge('e3', 'ag', 'error', 'p'), edge('e4', 'p', 'next', 'end')]
+  )
+  assert.deepEqual(messages(w), ['error:p:Send prompt needs that Start agent step to run before it on every path'])
+})
+
+test('validateWorkflow: error port, stray nodes, odd drafts', () => {
+  const w = shellThen('route', [node('end', 'logic.end')], [edge('e2', 'sh', 'next', 'end')])
+  assert.deepEqual(messages(w), ["error:sh:error isn't connected: connect it to the next step or to End"])
+  w.edges.push(edge('e3', 'sh', 'error', 'end'))
+  assert.deepEqual(messages(w), [])
+
+  const stray = structuredClone(good)
+  stray.nodes.push(node('x', 'action.shell', { command: 'y' }))
+  stray.edges.push(edge('e9', 'x', 'next', 'end'))
+  assert.deepEqual(messages(stray), ['warning:x:not reachable from the trigger'])
+  assert.ok(fieldOf(fieldOf(scopeAt(stray, 'end'), 'steps'), 'sh'))
+
+  const loop = wf(
+    [node('t', 'trigger.manual'), node('a', 'action.shell', { command: 'x' }), node('if', 'logic.if', { condition: 'steps.a.exitCode == 0' }), node('w', 'logic.wait', { minutes: 1 }), node('end', 'logic.end')],
+    [edge('e1', 't', 'next', 'a'), edge('e2', 'a', 'next', 'if'), edge('e3', 'if', 'true', 'end'), edge('e4', 'if', 'false', 'w'), edge('e5', 'w', 'next', 'a')]
+  )
+  assert.deepEqual(messages(loop), [])
+  assert.equal(fieldOf(fieldOf(scopeAt(loop, 'a'), 'steps'), 'a'), undefined)
+  assert.ok(fieldOf(fieldOf(scopeAt(loop, 'if'), 'steps'), 'a'))
+
+})
+
+test('validateWorkflow: edge messages, empty from, config-less nodes', () => {
+  const msgs = (nodes, edges) => validateWorkflow(wf(nodes, edges)).map((p) => p.message)
+  assert.deepEqual(msgs([node('t', 'trigger.manual'), node('t2', 'trigger.manual')], []), ["next isn't connected: connect it to the next step or to End", 'only one trigger per workflow'])
+  assert.deepEqual(msgs([node('t', 'trigger.manual'), node('end', 'logic.end')], [edge('e1', 't', 'next', 'end'), edge('e2', 'end', 'next', 'gone')]), ['connection to a step that is gone'])
+  assert.deepEqual(msgs([node('t', 'trigger.manual'), node('b', 'bogus')], [edge('e1', 't', 'next', 'b')]), ['connection to an unknown step', "next isn't connected: connect it to the next step or to End", 'unknown step kind bogus'])
+  assert.deepEqual(msgs([node('t', 'trigger.manual'), node('s', 'action.shell', { command: 'x' })], [edge('e1', 't', 'next', 's'), edge('e2', 's', 'next', 't')]), ['nothing can lead into the trigger', "next isn't connected: connect it to the next step or to End"].sort((x, y) => 0))
+  const p = wf([node('t', 'trigger.manual'), node('p', 'action.sendPrompt', { from: '', prompt: 'x', wait: false }), node('end', 'logic.end')], [edge('e1', 't', 'next', 'p'), edge('e2', 'p', 'next', 'end')])
+  assert.deepEqual(validateWorkflow(p).map((x) => x.message), ['Session is empty'])
+  const bad = wf([node('t', 'trigger.manual'), { id: 'x', kind: 'action.shell', position: { x: 0, y: 0 } }], [edge('e1', 't', 'next', 'x')])
+  assert.doesNotThrow(() => validateWorkflow(bad))
+  assert.doesNotThrow(() => scopeAt(bad, 'x'))
+})

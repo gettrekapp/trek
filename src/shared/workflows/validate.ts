@@ -2,7 +2,7 @@
 // expressions against the properties guaranteed to reach it. Shared by the server (save, run) and
 // the canvas (problems strip, inspector autocomplete).
 import type { PropertyType, Workflow, WorkflowNode, WorkflowProblem } from '../model/workflows.ts'
-import { baseScope } from './properties.ts'
+import { T, baseScope } from './properties.ts'
 import { checkExpr } from './expr.ts'
 import { checkTemplate } from './template.ts'
 import { NODE_DEFS, isNodeKind, portsOf } from './registry.ts'
@@ -23,9 +23,17 @@ interface Analysis {
   reachable: Set<string>
   /** nodeId → the nodes run on every path from the trigger to it (it excluded) */
   before: Map<string, Set<string>>
+  /** like `before`, counting only steps that succeeded on every path in (an error edge or a continue-on-error step may have failed) */
+  succeededBefore: Map<string, Set<string>>
   nodes: Map<string, WorkflowNode>
   /** nodeId → port → target nodeId */
   out: Map<string, Map<string, string>>
+}
+
+/** A draft from the canvas may have nodes without a config object */
+function normalise(w: Graph): Graph {
+  const plain = (c: unknown): boolean => c !== null && typeof c === 'object' && !Array.isArray(c)
+  return { ...w, nodes: w.nodes.map((n) => (plain(n.config) ? n : { ...n, config: {} })) }
 }
 
 function analyse(w: Graph): Analysis {
@@ -42,7 +50,11 @@ function analyse(w: Graph): Analysis {
   for (const e of w.edges) {
     const from = nodes.get(e.from.node)
     const to = nodes.get(e.to.node)
-    if (!from || !to) { problems.push(err('connection to a step that is gone', undefined, { edgeId: e.id })); continue }
+    if (!from || !to) {
+      const unknownKind = [e.from.node, e.to.node].some((id) => !nodes.has(id) && w.nodes.some((n) => n.id === id))
+      problems.push(err(unknownKind ? 'connection to an unknown step' : 'connection to a step that is gone', undefined, { edgeId: e.id }))
+      continue
+    }
     if (!portsOf(from).includes(e.from.port)) { problems.push(err(`${NODE_DEFS[from.kind].label.toLowerCase()} has no port ${e.from.port}`, from.id, { edgeId: e.id })); continue }
     if (NODE_DEFS[to.kind].group === 'trigger') { problems.push(err('nothing can lead into the trigger', to.id, { edgeId: e.id })); continue }
     const ports = out.get(from.id) ?? new Map<string, string>()
@@ -62,50 +74,57 @@ function analyse(w: Graph): Analysis {
     stack.push(...succ(id))
   }
 
-  // Must-run-before sets: intersection over predecessors, to a fixpoint (null = not yet known)
-  const preds = new Map<string, string[]>()
-  for (const [from, ports] of out) for (const to of ports.values()) preds.set(to, [...(preds.get(to) ?? []), from])
-  const before = new Map<string, Set<string> | null>()
-  for (const id of reachable) before.set(id, id === trigger?.id ? new Set() : null)
-  let changed = true
-  while (changed) {
-    changed = false
-    for (const id of reachable) {
-      if (id === trigger?.id) continue
-      let acc = null as Set<string> | null
-      for (const p of preds.get(id) ?? []) {
-        const pb = before.get(p)
-        if (pb === null || pb === undefined) continue
-        const withP = new Set(pb).add(p)
-        acc = acc === null ? withP : new Set([...acc].filter((x) => withP.has(x)))
-      }
-      const cur = before.get(id)
-      if (acc !== null && (cur === null || cur!.size !== acc.size || [...acc].some((x) => !cur!.has(x)))) {
-        before.set(id, acc)
-        changed = true
+  // Must-run-before sets: intersection over predecessors, to a fixpoint (null = not yet known).
+  // `onlySuccess`: a predecessor counts only through an edge it took after succeeding.
+  const preds = new Map<string, { from: string; port: string }[]>()
+  for (const [from, ports] of out) for (const [port, to] of ports) preds.set(to, [...(preds.get(to) ?? []), { from, port }])
+  const mustRun = (onlySuccess: boolean): Map<string, Set<string>> => {
+    const before = new Map<string, Set<string> | null>()
+    for (const id of reachable) before.set(id, id === trigger?.id ? new Set() : null)
+    let changed = true
+    while (changed) {
+      changed = false
+      for (const id of reachable) {
+        if (id === trigger?.id) continue
+        let acc = null as Set<string> | null
+        for (const p of preds.get(id) ?? []) {
+          const pb = before.get(p.from)
+          if (pb === null || pb === undefined) continue
+          const withP = new Set(pb)
+          if (!onlySuccess || (p.port !== 'error' && nodes.get(p.from)!.onError !== 'continue')) withP.add(p.from)
+          acc = acc === null ? withP : new Set([...acc].filter((x) => withP.has(x)))
+        }
+        const cur = before.get(id)
+        if (acc !== null && (cur === null || cur!.size !== acc.size || [...acc].some((x) => !cur!.has(x)))) {
+          before.set(id, acc)
+          changed = true
+        }
       }
     }
+    return new Map([...before].map(([k, v]) => [k, v ?? new Set<string>()]))
   }
 
-  return { problems, trigger, reachable, before: new Map([...before].map(([k, v]) => [k, v ?? new Set()])), nodes, out }
+  return { problems, trigger, reachable, before: mustRun(false), succeededBefore: mustRun(true), nodes, out }
 }
 
 function scopeFor(w: Graph, a: Analysis, nodeId: string): PropertyType {
   const ran = a.before.get(nodeId) ?? new Set<string>()
+  const ok = a.succeededBefore.get(nodeId) ?? new Set<string>()
   const steps: Record<string, Record<string, PropertyType>> = {}
   let worktreeRequired = a.trigger?.config.allowNoWorktree !== true
   for (const id of ran) {
     const n = a.nodes.get(id)!
     const def = NODE_DEFS[n.kind]
-    const outs = def.outputs(n.config)
-    if (Object.keys(outs).length) steps[id] = outs
-    if (def.setsSubject) worktreeRequired = true
+    const outs = Object.fromEntries(Object.entries(def.outputs(n.config)).map(([k, t]) => [k, ok.has(id) ? t : T.nullable(t)]))
+    steps[id] = { ...outs, error: T.nullable(T.string) }
+    if (def.setsSubject && ok.has(id)) worktreeRequired = true
   }
   return baseScope({ worktreeRequired, inputs: w.inputs, steps })
 }
 
 /** What a node's expressions can read; undefined for a node the trigger can't reach */
-export function scopeAt(w: Graph, nodeId: string): PropertyType | undefined {
+export function scopeAt(draft: Graph, nodeId: string): PropertyType | undefined {
+  const w = normalise(draft)
   const a = analyse(w)
   return a.reachable.has(nodeId) ? scopeFor(w, a, nodeId) : undefined
 }
@@ -136,14 +155,19 @@ function loops(ids: Iterable<string>, succ: (id: string) => string[]): string[][
   return found
 }
 
-export function validateWorkflow(w: Graph): WorkflowProblem[] {
+export function validateWorkflow(draft: Graph): WorkflowProblem[] {
+  const w = normalise(draft)
   const a = analyse(w)
   const problems = [...a.problems]
   const order = w.nodes.map((n) => n.id)
   for (const n of w.nodes) {
     if (!isNodeKind(n.kind)) { problems.push(err(`unknown step kind ${String(n.kind)}`, n.id)); continue }
     for (const p of NODE_DEFS[n.kind].check(n.config)) problems.push({ ...p, nodeId: n.id })
-    if (!a.reachable.has(n.id)) { problems.push({ severity: 'warning', nodeId: n.id, message: 'not reachable from the trigger' }); continue }
+    if (!a.reachable.has(n.id)) {
+      if (NODE_DEFS[n.kind].group === 'trigger') continue
+      problems.push({ severity: 'warning', nodeId: n.id, message: 'not reachable from the trigger' })
+      continue
+    }
     for (const port of portsOf(n)) {
       if (!a.out.get(n.id)?.has(port)) problems.push(err(`${port} isn't connected: connect it to the next step or to End`, n.id))
     }
@@ -163,7 +187,8 @@ export function validateWorkflow(w: Graph): WorkflowProblem[] {
     }
     if (n.kind === 'action.sendPrompt') {
       const from = a.nodes.get(String(n.config.from))
-      if (!from || from.kind !== 'action.startAgent' || !a.before.get(n.id)?.has(from.id)) {
+      const named = typeof n.config.from === 'string' && n.config.from.trim() !== ''
+      if (named && (!from || from.kind !== 'action.startAgent' || !a.succeededBefore.get(n.id)?.has(from.id))) {
         problems.push(err('Send prompt needs that Start agent step to run before it on every path', n.id, { field: 'from' }))
       }
     }
