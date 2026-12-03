@@ -7,7 +7,7 @@ const w = (over = {}) => ({ id: 'w', at: 1, repoId: 'r', branch: 'feat', kind: '
 const s = (type, kind, over = {}) => ({ id: 's', at: 1, kind, actor: { kind: 'mcp' }, subject: { type, id: 'i', name: 'N' }, ...over })
 
 test('DEFAULT_FILTERS: Changes, every type, every repo, anyone', () => {
-  assert.deepEqual(DEFAULT_FILTERS, { level: 2, types: ['worktree', 'automation', 'task', 'session'], repoId: null, branch: null, actor: null })
+  assert.deepEqual(DEFAULT_FILTERS, { level: 2, types: ['worktree', 'automation', 'workflow', 'task', 'session'], repoId: null, branch: null, actor: null })
 })
 
 test('feedQuery sends only what narrows', () => {

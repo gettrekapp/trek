@@ -102,8 +102,8 @@ export function shellRunner(platform: NodeJS.Platform = process.platform): Shell
       const childEnv = commandEnv(env)
       let child: ReturnType<typeof spawn>
       try {
-        const file = posix ? '/bin/sh' : commandPath('sh', { env: childEnv })
-        child = spawn(file, ['-c', command], hidden({ cwd, env: childEnv, stdio: ['ignore', 'pipe', 'pipe'] as ['ignore', 'pipe', 'pipe'], detached: posix }))
+        // POSIX: /bin/sh as it is (commandPath leaves it); Windows: the sh on PATH
+        child = spawn(commandPath(posix ? '/bin/sh' : 'sh', { env: childEnv, platform }), ['-c', command], hidden({ cwd, env: childEnv, stdio: ['ignore', 'pipe', 'pipe'] as ['ignore', 'pipe', 'pipe'], detached: posix }))
       } catch (err) {
         finish(127, posix ? (err as Error).message : `${(err as Error).message}; workflow commands need a POSIX sh on PATH (Git for Windows')`)
         return

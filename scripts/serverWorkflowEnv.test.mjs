@@ -6,6 +6,7 @@ import assert from 'node:assert/strict'
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { posixOnly } from './testPlatform.mjs'
 import { MAX_SHELL_OUTPUT } from '../src/shared/model/workflows.ts'
 import { createWorkflowEnv, shellRunner } from '../server/src/workflows/env.ts'
 import { WorkflowEngine } from '../server/src/workflows/engine.ts'
@@ -13,12 +14,11 @@ import { WorkflowRunStore } from '../server/src/workflows/runStore.ts'
 import { ProjectState } from '../server/src/projects/state.ts'
 import { TopicHub } from '../server/src/topicHub.ts'
 
-const posix = process.platform !== 'win32'
 const dirs = []
 test.after(() => { for (const d of dirs) rmSync(d, { recursive: true, force: true }) })
 const tempDir = () => { const d = mkdtempSync(join(tmpdir(), 'trek-wfenv-')); dirs.push(d); return d }
 
-test('shell: exit code, stdout and stderr, run in cwd', { skip: !posix }, async () => {
+test('shell: exit code, stdout and stderr, run in cwd', { skip: posixOnly('a POSIX sh, process groups and signals') }, async () => {
   const dir = tempDir()
   const run = shellRunner()
   const r = await run('printf hi; printf err >&2; pwd -P >&2; exit 3', dir, 10_000, {})
@@ -30,14 +30,14 @@ test('shell: exit code, stdout and stderr, run in cwd', { skip: !posix }, async 
   assert.deepEqual(await run('exit 0', dir, 10_000, {}), { exitCode: 0, stdout: '', stderr: '', timedOut: false })
 })
 
-test('shell: env values are added to the inherited environment, never replace it', { skip: !posix }, async () => {
+test('shell: env values are added to the inherited environment, never replace it', { skip: posixOnly('a POSIX sh, process groups and signals') }, async () => {
   const run = shellRunner()
   const r = await run('printf "%s|%s" "$TREK_WF_0" "${PATH:+set}"', tempDir(), 10_000, { TREK_WF_0: 'a value; $(not run)' })
   assert.equal(r.stdout, 'a value; $(not run)|set')
   assert.equal(r.exitCode, 0)
 })
 
-test('shell: stdout and stderr each stop at MAX_SHELL_OUTPUT, and the command still finishes', { skip: !posix }, async () => {
+test('shell: stdout and stderr each stop at MAX_SHELL_OUTPUT, and the command still finishes', { skip: posixOnly('a POSIX sh, process groups and signals') }, async () => {
   const run = shellRunner()
   const r = await run('head -c 200000 /dev/zero | tr "\\0" a; head -c 200000 /dev/zero | tr "\\0" b >&2; printf done >&2; exit 4', tempDir(), 10_000, {})
   assert.equal(r.stdout.length, MAX_SHELL_OUTPUT)
@@ -46,7 +46,7 @@ test('shell: stdout and stderr each stop at MAX_SHELL_OUTPUT, and the command st
   assert.equal(r.exitCode, 4, 'not blocked on a full pipe')
 })
 
-test('shell: a timeout kills the command and says so', { skip: !posix }, async () => {
+test('shell: a timeout kills the command and says so', { skip: posixOnly('a POSIX sh, process groups and signals') }, async () => {
   const run = shellRunner()
   const started = Date.now()
   const r = await run('printf before; sleep 2; printf after', tempDir(), 300, {})
@@ -56,7 +56,7 @@ test('shell: a timeout kills the command and says so', { skip: !posix }, async (
   assert.notEqual(r.exitCode, 0)
 })
 
-test("shell: a timeout ends what the command started too (its process group)", { skip: !posix }, async () => {
+test("shell: a timeout ends what the command started too (its process group)", { skip: posixOnly('a POSIX sh, process groups and signals') }, async () => {
   const r = await shellRunner()('sleep 2 & echo $!; wait', tempDir(), 300, {})
   assert.equal(r.timedOut, true)
   const pid = Number(r.stdout.trim())
@@ -67,7 +67,7 @@ test("shell: a timeout ends what the command started too (its process group)", {
   assert.equal(alive(), false, 'the background sleep was killed with its group')
 })
 
-test("shell: a cwd that does not exist is exit 127 and says so, without starting sh", { skip: !posix }, async () => {
+test("shell: a cwd that does not exist is exit 127 and says so, without starting sh", { skip: posixOnly('a POSIX sh, process groups and signals') }, async () => {
   const gone = join(tempDir(), 'gone')
   const r = await shellRunner()('echo hi', gone, 10_000, {})
   assert.deepEqual(r, { exitCode: 127, stdout: '', stderr: `the folder ${gone} doesn't exist`, timedOut: false })
@@ -90,7 +90,7 @@ async function pidFrom(file) {
   throw new Error(`no pid in ${file}`)
 }
 
-test('shell: a step owns its process group: background jobs end when sh does', { skip: !posix }, async () => {
+test('shell: a step owns its process group: background jobs end when sh does', { skip: posixOnly('a POSIX sh, process groups and signals') }, async () => {
   const r = await shellRunner()('sleep 30 & echo $!', tempDir(), 10_000, {})
   assert.equal(r.exitCode, 0)
   const pid = Number(r.stdout.trim())
@@ -98,7 +98,7 @@ test('shell: a step owns its process group: background jobs end when sh does', {
   assert.equal(await goneWithin(pid), true, 'the background sleep ended with the step')
 })
 
-test('shell: an abort kills the command and resolves as stopped', { skip: !posix }, async () => {
+test('shell: an abort kills the command and resolves as stopped', { skip: posixOnly('a POSIX sh, process groups and signals') }, async () => {
   const dir = tempDir()
   const pidFile = join(dir, 'pid')
   const ac = new AbortController()
@@ -117,7 +117,7 @@ test('shell: an abort kills the command and resolves as stopped', { skip: !posix
   assert.equal((await shellRunner()('echo never', dir, 1000, {}, before.signal)).stopped, true, 'already aborted: not started')
 })
 
-test('shell: stopAll kills every command still running', { skip: !posix }, async () => {
+test('shell: stopAll kills every command still running', { skip: posixOnly('a POSIX sh, process groups and signals') }, async () => {
   const dir = tempDir()
   const pidFile = join(dir, 'pid')
   const run = shellRunner()
@@ -129,7 +129,7 @@ test('shell: stopAll kills every command still running', { skip: !posix }, async
   assert.equal(await goneWithin(pid), true)
 })
 
-test("shell: the server's own session variables are not inherited", { skip: !posix }, async () => {
+test("shell: the server's own session variables are not inherited", { skip: posixOnly('a POSIX sh, process groups and signals') }, async () => {
   const keys = ['TREK_TERMINAL_ID', 'TREK_SESSION_ID', 'TREK_WORKTREE_PATH', 'TREK_WORKTREE_ID']
   const saved = keys.map((k) => process.env[k])
   for (const k of keys) process.env[k] = 'leaked'
@@ -141,7 +141,7 @@ test("shell: the server's own session variables are not inherited", { skip: !pos
   }
 })
 
-test('engine: cancelling a run during a shell step kills the command', { skip: !posix }, async () => {
+test('engine: cancelling a run during a shell step kills the command', { skip: posixOnly('a POSIX sh, process groups and signals') }, async () => {
   const dir = tempDir()
   const pidFile = join(dir, 'pid')
   const hub = new TopicHub()
@@ -257,7 +257,7 @@ test("pullRequestUrl: the project's PR providers resolve a link or a number in t
   assert.throws(() => createWorkflowEnv(fakes().ctx).pullRequestUrl('p1', 'r1', '7'), /No pull request provider is on/)
 })
 
-test('engine: a stop during a shell step leaves the step running for recovery to interrupt; no error branch is taken', { skip: !posix }, async () => {
+test('engine: a stop during a shell step leaves the step running for recovery to interrupt; no error branch is taken', { skip: posixOnly('a POSIX sh, process groups and signals') }, async () => {
   const dir = tempDir()
   const runsDir = tempDir()
   const pidFile = join(dir, 'pid')
