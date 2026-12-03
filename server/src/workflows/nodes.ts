@@ -147,7 +147,7 @@ async function decide(ctx: NodeRunContext): Promise<NodeResult> {
     }
     if (!reply.ok) {
       if (wired('low_confidence')) return { port: 'low_confidence', inputs, outputs: { answer: null, confidence: 0, reason: reply.problem, provider: 'agent' }, decision: record(true) }
-      throw new StepError(`the agent gave no valid answer: ${reply.problem}`, undefined, record(false))
+      throw new StepError(why(`the agent gave no valid answer: ${reply.problem}`), undefined, record(false))
     }
     return leave(reply.answer, 'agent', record)
   }

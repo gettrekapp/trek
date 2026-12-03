@@ -373,3 +373,8 @@ test('decide.ask: a threshold that is not a finite number is the default; the co
   assert.equal(r.inputs.context, 'ctx dev')
   assert.equal(r.decision.state.context, 'ctx dev')
 })
+
+test('decide.ask auto: no valid answer after a fallback says why Jev was skipped', async () => {
+  const { env } = decideFake({ jev: [new Error('down')], agent: ['nope', 'still nope'] })
+  await assert.rejects(NODE_HANDLERS['decide.ask'].run(decideCtx(choice(), env)), (err) => /^the agent gave no valid answer: .+ \(after Jev failed: down\)$/.test(err.message) && err.decision?.fellBack?.error === 'down')
+})
