@@ -1,19 +1,19 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { getBackend } from '../backend'
 import { instanceForInfo, mergedWorktrees, tagStyle, useAppStore } from '../store'
 import { revealTerminal } from '../terminals'
 import { useFeatures } from '../useFeatures'
 import { actorLabel, describeParts, groupByDay, mergeHistory, subjectLabel } from '../../../shared/historyText'
-import { HISTORY_FEED_TYPES, HISTORY_LEVELS, historyLevel, subjectType, type HistoryFeedType } from '../../../shared/historyLevel'
+import { HISTORY_LEVELS, historyLevel, subjectType, type HistoryFeedType } from '../../../shared/historyLevel'
 import type { HistoryEvent } from '../../../shared/model/history'
 import type { GitWorktreeInfo } from '../../../shared/types'
-import { DEFAULT_FILTERS, feedQuery, filtersKey, matchesFilters, subjectTarget, type HistoryActorFilter, type HistoryFilters, type SubjectTarget } from '../projectHistory'
+import { DEFAULT_FILTERS, availableFilters, feedQuery, filtersKey, historyTypes, matchesFilters, subjectTarget, toggledFilters, withoutRepo, type HistoryActorFilter, type HistoryFilters, type SubjectTarget } from '../projectHistory'
 
 interface Props {
   visible: boolean
 }
 
-const TYPE_LABELS: Record<HistoryFeedType, string> = { worktree: 'Worktrees', automation: 'Automations', task: 'Tasks', session: 'Sessions' }
+const TYPE_LABELS: Record<HistoryFeedType, string> = { worktree: 'Worktrees', automation: 'Automations', workflow: 'Workflows', task: 'Tasks', session: 'Sessions' }
 const ACTORS: { value: HistoryActorFilter | ''; label: string }[] = [
   { value: '', label: 'Anyone' },
   { value: 'user', label: 'You' },
@@ -38,6 +38,8 @@ interface ChipWorld {
 function chipDestination(target: SubjectTarget | null, world: ChipWorld): string | null {
   if (!target) return null
   if (target.kind === 'worktree') return world.worktrees.some((w) => w.repoId === target.repoId && w.branch === target.branch) ? `Show the worktree ${target.branch}` : null
+  // subjectTarget already left out a workflow the project no longer has.
+  if (target.kind === 'workflow') return 'Open the workflow'
   if (target.kind === 'page') {
     if (target.page === 'automations') return world.automations ? 'Open Automations' : null
     return world.tasks ? 'Open Tasks' : null
@@ -59,15 +61,24 @@ export function HistoryPage({ visible }: Props): React.JSX.Element {
   const projectId = useAppStore((s) => (s.serverWindow ? `${s.serverWindow.serverEntryId}\n${s.serverWindow.projectId}` : ''))
   const features = useFeatures()
   const tasksOn = useAppStore((s) => features.tasks && s.project?.tasksEnabled !== false)
+  const projectWorkflows = project?.workflows
+  // The project's workflow ids while the Workflows page is there; null without it.
+  const workflowIds = useMemo(
+    () => (features.workflows ? new Set((projectWorkflows ?? []).map((w) => w.id)) : null),
+    [features.workflows, projectWorkflows]
+  )
   const [chosen, setFiltersState] = useState<HistoryFilters>(() => filtersByProject.get(projectId) ?? DEFAULT_FILTERS)
   const repositories = project?.repositories ?? []
   // A repository chosen earlier and since removed: the filter falls back to every repository, so the
   // feed is never asked about a repository the server no longer has.
   const staleRepo = chosen.repoId !== null && project !== null && !repositories.some((r) => r.id === chosen.repoId)
-  const filters: HistoryFilters = staleRepo ? { ...chosen, repoId: null, branch: null } : chosen
+  // The types this server's feed knows: an older one has no `workflow` (its chip is hidden, the type never asked for)
+  const types = historyTypes(features)
+  const filters: HistoryFilters = availableFilters(staleRepo ? withoutRepo(chosen) : chosen, types)
   useEffect(() => {
-    if (staleRepo) filtersByProject.set(projectId, filters)
-    // `filters` follows `staleRepo` and `chosen`.
+    // Stored as chosen (every type), less the repository
+    if (staleRepo) filtersByProject.set(projectId, withoutRepo(chosen))
+    // `chosen` is what `staleRepo` was computed from.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [staleRepo, projectId])
   const [events, setEvents] = useState<HistoryEvent[]>([])
@@ -105,7 +116,7 @@ export function HistoryPage({ visible }: Props): React.JSX.Element {
       else setEvents((list) => (list.some((e) => e.id === event.id) ? list.filter((e) => e.id !== event.id) : list))
     })
     backend.history
-      .feed(feedQuery(filters))
+      .feed(feedQuery(filters, undefined, types))
       .then(
         (page) => {
           if (generation.current !== mine) return
@@ -135,7 +146,7 @@ export function HistoryPage({ visible }: Props): React.JSX.Element {
     setError(null)
     setLoading(true)
     backend.history
-      .feed(feedQuery(filters, oldest.id))
+      .feed(feedQuery(filters, oldest.id, types))
       .then(
         (page) => {
           if (generation.current !== mine) return
@@ -157,10 +168,9 @@ export function HistoryPage({ visible }: Props): React.JSX.Element {
   const repoName = (repoId: string | undefined): string | undefined => repositories.find((r) => r.id === repoId)?.name
 
   const toggleType = (type: HistoryFeedType): void => {
-    const on = filters.types.includes(type)
-    // At least one type stays on.
-    if (on && filters.types.length === 1) return
-    setFilters({ ...filters, types: HISTORY_FEED_TYPES.filter((t) => (t === type ? !on : filters.types.includes(t))) })
+    // At least one type stays on; one this server doesn't know stays on in storage.
+    const next = toggledFilters(filters, type, types)
+    if (next) setFilters(next)
   }
 
   const go = (target: SubjectTarget): void => {
@@ -172,6 +182,8 @@ export function HistoryPage({ visible }: Props): React.JSX.Element {
       store.selectWorktree({ path: info.path }, instanceForInfo(store.project, info)?.id)
     } else if (target.kind === 'page') {
       store.toggleProjectPage(target.page)
+    } else if (target.kind === 'workflow') {
+      store.showWorkflow(target.workflowId)
     } else if (Object.hasOwn(store.terminals, target.sessionId)) {
       revealTerminal(target.sessionId)
     }
@@ -191,7 +203,7 @@ export function HistoryPage({ visible }: Props): React.JSX.Element {
       </div>
       <div className="history-filters">
         <div className="history-types" role="group" aria-label="Show">
-          {HISTORY_FEED_TYPES.map((type) => {
+          {types.map((type) => {
             const on = filters.types.includes(type)
             return (
               <button
@@ -266,7 +278,7 @@ export function HistoryPage({ visible }: Props): React.JSX.Element {
             <h4 className="history-day-label">{group.day}</h4>
             {group.events.map((e) => {
               const type = subjectType(e)
-              const target = subjectTarget(e)
+              const target = subjectTarget(e, workflowIds)
               const destination = chipDestination(target, { worktrees, sessions: terminals, tasks: tasksOn, automations: features.automations })
               // Task started names its branch already.
               const where = e.subject && e.kind !== 'task.started' ? e.context : undefined
@@ -281,7 +293,7 @@ export function HistoryPage({ visible }: Props): React.JSX.Element {
                       <button
                         className={`history-subject history-subject-${type}`}
                         disabled={destination === null}
-                        title={`${TYPE_LABELS[type].slice(0, -1)}${repo ? ` in ${repo}` : ''}${destination ? ` · ${destination}` : target ? ' · no longer here' : ''}`}
+                        title={`${TYPE_LABELS[type].slice(0, -1)}${repo ? ` in ${repo}` : ''}${destination ? ` · ${destination}` : target || (type === 'workflow' && workflowIds) ? ' · no longer here' : ''}`}
                         onClick={() => target && go(target)}
                       >
                         <span className="history-subject-name">{subjectLabel(e)}</span>

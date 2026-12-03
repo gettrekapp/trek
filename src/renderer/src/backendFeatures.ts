@@ -15,6 +15,7 @@ export type FeatureName =
   | 'ui'
   | 'automations'
   | 'tasks'
+  | 'workflows'
   | 'history'
   | 'projectHistory'
   | 'mcpTools'
@@ -38,6 +39,7 @@ export const FEATURE_NAMES: readonly FeatureName[] = [
   'ui',
   'automations',
   'tasks',
+  'workflows',
   'history',
   'projectHistory',
   'mcpTools',
@@ -60,6 +62,7 @@ export const NO_FEATURES: BackendFeatures = Object.fromEntries(FEATURE_NAMES.map
  *   `ui.focus`), need `ui`: nothing is sent to an older server.
  * - Automations need `automations`: an older server has no `automation.*`.
  * - Tasks need `tasks`: an older server has no `task.*`.
+ * - Workflows need `workflows`: an older server has no `workflow.*`, and its history feed no `workflow` type.
  * - The History tab needs `history`: an older server records nothing.
  * - The History page needs `projectHistory`: an older server keeps branch history only.
  * - The quick button editor's MCP tool list needs `mcpTools`: an older server has no `mcpTools.list`.
@@ -95,6 +98,7 @@ export const V2_FEATURES: BackendFeatures = {
   ui: true,
   automations: true,
   tasks: true,
+  workflows: true,
   history: true,
   projectHistory: true,
   mcpTools: true,
@@ -122,6 +126,7 @@ const CAPABILITY_FOR: Partial<Record<FeatureName, string>> = {
   ui: 'ui',
   automations: 'automations',
   tasks: 'tasks',
+  workflows: 'workflows',
   history: 'history',
   projectHistory: 'projectHistory',
   mcpTools: 'mcpTools',

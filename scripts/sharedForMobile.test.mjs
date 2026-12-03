@@ -17,6 +17,7 @@ export const MOBILE_ENTRIES = [
   'src/shared/client/index.ts',
   'src/shared/model/topics.ts',
   'src/shared/model/types.ts',
+  'src/shared/model/workflows.ts',
   'src/shared/protocolV2.ts',
   'src/shared/types.ts',
   'src/shared/promote.ts',

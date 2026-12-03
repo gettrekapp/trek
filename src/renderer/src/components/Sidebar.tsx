@@ -113,7 +113,7 @@ function PrNoticeFlag({ title }: { title: string }): React.JSX.Element {
 }
 
 /** The footer rows' icons: one line weight and one column, in the row's own colour. */
-function NavIcon({ name }: { name: 'add' | 'notes' | 'tasks' | 'history' | 'automations' | 'settings' }): React.JSX.Element {
+function NavIcon({ name }: { name: 'add' | 'notes' | 'tasks' | 'history' | 'workflows' | 'automations' | 'settings' }): React.JSX.Element {
   return (
     <svg className="sidebar-nav-icon" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
       {name === 'add' && <path d="M8 3v10M3 8h10" />}
@@ -130,6 +130,16 @@ function NavIcon({ name }: { name: 'add' | 'notes' | 'tasks' | 'history' | 'auto
           <path d="M2.7 8a5.3 5.3 0 1 0 1.6-3.8" />
           <path d="M2.4 2.6v2.6H5" />
           <path d="M8 5.2v3l1.9 1.2" />
+        </>
+      )}
+      {name === 'workflows' && (
+        <>
+          {/* A trail that forks at a junction, a marker at each end */}
+          <path d="M8 14.2V9.6" />
+          <path d="M8 9.6C8 7.4 4.6 7 4.6 4.2" />
+          <path d="M8 9.6C8 7.4 11.4 7 11.4 4.2" />
+          <circle cx="4.6" cy="2.9" r="1.2" />
+          <circle cx="11.4" cy="2.9" r="1.2" />
         </>
       )}
       {name === 'automations' && (
@@ -168,6 +178,9 @@ export function Sidebar({ worktrees, onAdd }: Props): React.JSX.Element {
   const projectPage = useAppStore((s) => s.projectPage)
   const toggleProjectPage = useAppStore((s) => s.toggleProjectPage)
   const automationCount = project.automations?.length ?? 0
+  const workflowCount = project.workflows?.length ?? 0
+  // Project.workflowRuns lists only the runs queued, running or waiting
+  const workflowRunGoing = (project.workflowRuns?.length ?? 0) > 0
   // The Tasks page: the server has it, and the project has not switched it off.
   const tasksOn = features.tasks && project.tasksEnabled !== false
   const openTasks = openTaskCount(project.tasks)
@@ -850,6 +863,18 @@ export function Sidebar({ worktrees, onAdd }: Props): React.JSX.Element {
           >
             <NavIcon name="history" />
             <span className="sidebar-nav-label">History</span>
+          </button>
+        )}
+        {features.workflows && (
+          <button
+            className={`sidebar-nav-row ${projectPage === 'workflows' ? 'active' : ''}`}
+            title="Workflows: steps the server runs for you"
+            onClick={() => toggleProjectPage('workflows')}
+          >
+            <NavIcon name="workflows" />
+            <span className="sidebar-nav-label">Workflows</span>
+            {workflowRunGoing && <span className="sidebar-nav-dot running" title="A workflow run is going" />}
+            {workflowCount > 0 && <span className="sidebar-nav-count">{workflowCount}</span>}
           </button>
         )}
         {features.automations && (

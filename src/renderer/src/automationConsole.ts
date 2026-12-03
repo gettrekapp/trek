@@ -1,7 +1,8 @@
 // The Automations page's run consoles: each automation's run tab (a Global session the server tagged
-// with `Session.context`) shows in its detail pane, not in the Global drawer. Which tab the page shows,
-// and the marks its rows and the sidebar's Automations row carry. Pure (the store import is a type),
-// so `node --test` imports it.
+// with a `Session.context` of kind 'automation'; a workflow run's sessions carry one of kind
+// 'workflow' and are not run tabs) shows in its detail pane, not in the Global drawer. Which tab the
+// page shows, and the marks its rows and the sidebar's Automations row carry. Pure (the store import
+// is a type), so `node --test` imports it.
 import type { SessionContext } from '../../shared/model/types'
 import { sortAutomations } from './automations.ts'
 

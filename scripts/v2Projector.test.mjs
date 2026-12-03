@@ -604,6 +604,18 @@ test('tasks are carried into the project file as they are; none, no key; tasksEn
   assert.equal(projectV2(p).slice.project.tasksEnabled, true)
 })
 
+test('workflows and their active runs are carried into the project file as they are; none, no key', () => {
+  const workflows = [{ id: 'wf1', name: 'Ship', enabled: true, version: 2, inputs: [], nodes: [], edges: [], settings: { concurrency: 'skip' }, createdAt: 1, updatedAt: 2 }]
+  const workflowRuns = [{ id: 'run1', workflowId: 'wf1', status: 'running', subject: null, by: 'user', startedAt: 3, updatedAt: 4 }]
+  const { slice } = projectV2({ ...fixture(), workflows, workflowRuns })
+  assert.deepEqual(slice.project.workflows, workflows)
+  assert.deepEqual(slice.project.workflowRuns, workflowRuns)
+  const none = projectV2({ ...fixture(), workflows: [], workflowRuns: [] }).slice.project
+  assert.equal('workflows' in none, false)
+  assert.equal('workflowRuns' in none, false)
+  assert.equal('workflows' in projectV2(fixture()).slice.project, false)
+})
+
 test("an automation's run tab carries its context; a normal tab has none", () => {
   const p = fixture()
   p.globalSessions.push(session('g3', { context: { kind: 'automation', automationId: 'a1' } }))

@@ -22,7 +22,7 @@ test('an empty window has no feature (4e: no file windows)', () => {
 
 test('a server window can have settings editing, the Global panel, the server\'s features and this machine\'s', () => {
   const on = FEATURE_NAMES.filter((name) => V2_FEATURES[name])
-  assert.deepEqual(on, ['docker', 'stacks', 'skills', 'prWatch', 'review', 'moveWorktree', 'reveal', 'openInEditor', 'promote', 'ui', 'automations', 'tasks', 'history', 'projectHistory', 'mcpTools', 'settingsEdit', 'globalPanel', 'prResolve'])
+  assert.deepEqual(on, ['docker', 'stacks', 'skills', 'prWatch', 'review', 'moveWorktree', 'reveal', 'openInEditor', 'promote', 'ui', 'automations', 'tasks', 'workflows', 'history', 'projectHistory', 'mcpTools', 'settingsEdit', 'globalPanel', 'prResolve'])
 })
 
 test('moving a worktree to another server follows move (5d)', () => {
@@ -132,6 +132,11 @@ test('automations follow the automations capability', () => {
 test('tasks follow the tasks capability', () => {
   assert.equal(v2Features(['tasks']).tasks, true)
   assert.equal(v2Features([]).tasks, false)
+})
+
+test('workflows follow the workflows capability', () => {
+  assert.equal(v2Features(['workflows']).workflows, true)
+  assert.equal(v2Features(['tasks']).workflows, false)
 })
 
 test('history needs the history capability', () => {

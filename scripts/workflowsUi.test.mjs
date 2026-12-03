@@ -1,0 +1,303 @@
+// scripts/workflowsUi.test.mjs — the Workflows page's pure helpers (src/renderer/src/workflows.ts).
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import {
+  allowsNoWorktree,
+  canAddInput,
+  changesNothing,
+  checkInputRows,
+  deleteErrorText,
+  draftFromWorkflow,
+  duplicateDraft,
+  initialRunForm,
+  initialWorktree,
+  inputsFormError,
+  inputRowsFrom,
+  inputsFromRows,
+  isInvalid,
+  listRowState,
+  nameError,
+  newInputRow,
+  pickSelection,
+  WORKFLOW_GONE,
+  syncRowIds,
+  nodeSummary,
+  newWorkflowDraft,
+  parseOptions,
+  problemsOf,
+  runBlocked,
+  runErrorText,
+  runInputsFrom,
+  runWorktreeChoices,
+  saveErrorText,
+  saveNotice,
+  settingsSave,
+  sortWorkflows,
+  triggerSummary,
+  withSettings,
+  workflowSave,
+  workflowsForWorktree
+} from '../src/renderer/src/workflows.ts'
+import { validateWorkflow } from '../src/shared/workflows/validate.ts'
+
+const trigger = (config = {}) => ({ id: 'trigger', kind: 'trigger.manual', position: { x: 0, y: 0 }, config })
+const end = () => ({ id: 'end', kind: 'logic.end', position: { x: 280, y: 0 }, config: {} })
+const toEnd = () => ({ id: 'e1', from: { node: 'trigger', port: 'next' }, to: { node: 'end' } })
+const wf = (id, over = {}) => ({ id, name: id.toUpperCase(), enabled: true, version: 1, inputs: [], nodes: [trigger(), end()], edges: [toEnd()], settings: { concurrency: 'skip' }, createdAt: 1, updatedAt: 1, ...over })
+// The trigger's next is not connected: an error, so the server stores it off
+const broken = (id, over = {}) => wf(id, { enabled: false, edges: [], ...over })
+const run = (id, workflowId, status, over = {}) => ({ id, workflowId, status, subject: null, by: 'user', startedAt: 1, updatedAt: 1, ...over })
+
+test('problemsOf: the shared check, cached per workflow object; isInvalid on errors only', () => {
+  const w = broken('a')
+  const first = problemsOf(w)
+  assert.equal(first[0].message, "next isn't connected: connect it to the next step or to End")
+  assert.equal(problemsOf(w), first, 'the same array for the same object')
+  assert.equal(isInvalid(w), true)
+  assert.equal(isInvalid(wf('b')), false)
+  const loose = wf('c', { nodes: [trigger(), end(), { id: 'w', kind: 'logic.wait', position: { x: 0, y: 0 }, config: { minutes: 5 } }] })
+  assert.equal(isInvalid(loose), false, 'a step the trigger cannot reach is a warning')
+  assert.equal(problemsOf(loose).some((p) => p.severity === 'warning'), true)
+})
+
+test('sortWorkflows: by name, any case, then id; none is an empty list', () => {
+  assert.deepEqual(sortWorkflows([wf('b', { name: 'beta' }), wf('a', { name: 'Alpha' }), wf('c', { name: 'alpha' })]).map((w) => w.id), ['a', 'c', 'b'])
+  assert.deepEqual(sortWorkflows(undefined), [])
+})
+
+test('triggerSummary and allowsNoWorktree read the trigger', () => {
+  assert.equal(triggerSummary(wf('a')), 'Manual')
+  assert.equal(triggerSummary({ nodes: [end()] }), 'No trigger')
+  assert.equal(allowsNoWorktree(wf('a')), false)
+  assert.equal(allowsNoWorktree(wf('a', { nodes: [trigger({ allowNoWorktree: true }), end()] })), true)
+})
+
+test("listRowState: an active run's state first (running, waiting, queued), else the last run's, else never; Off when off and idle", () => {
+  const last = run('r0', 'a', 'failed')
+  assert.deepEqual(listRowState(wf('a'), undefined), { mark: 'never', line: 'Manual · Not run yet', invalid: false })
+  assert.deepEqual(listRowState(wf('a', { lastRun: last }), []), { mark: 'failed', line: 'Manual · Last run failed', invalid: false })
+  assert.equal(listRowState(wf('a', { lastRun: last }), [run('r1', 'a', 'queued'), run('r2', 'a', 'waiting')]).mark, 'waiting')
+  assert.equal(listRowState(wf('a'), [run('r1', 'a', 'queued'), run('r2', 'a', 'running')]).mark, 'running')
+  assert.equal(listRowState(wf('a'), [run('r1', 'other', 'running')]).mark, 'never', "another workflow's run")
+  assert.deepEqual(listRowState(broken('a'), []), { mark: 'never', line: 'Manual · Off', invalid: true })
+  assert.equal(listRowState(wf('a', { enabled: false }), [run('r1', 'a', 'running')]).line, 'Manual · Running now', 'a run still going on a workflow turned off')
+})
+
+test('runBlocked and workflowsForWorktree: only enabled workflows without errors run, and only on a branch', () => {
+  assert.equal(runBlocked(wf('a')), null)
+  assert.equal(runBlocked(wf('a', { enabled: false })), 'Turn it on to run it')
+  assert.equal(runBlocked(broken('a')), 'Fix the problems to run it')
+  const list = [wf('b'), broken('a'), wf('c', { enabled: false }), wf('d', { name: 'A first' })]
+  assert.deepEqual(workflowsForWorktree(list, { branch: 'feat' }).map((w) => w.id), ['d', 'b'])
+  assert.deepEqual(workflowsForWorktree(list, {}), [], 'a detached worktree: the server refuses it')
+  assert.deepEqual(workflowsForWorktree(undefined, { branch: 'feat' }), [])
+})
+
+test('newWorkflowDraft: a Manual trigger straight into End, named, on, with no problems', () => {
+  const d = newWorkflowDraft()
+  assert.equal(d.name, 'New workflow')
+  assert.equal(d.enabled, true)
+  assert.equal('id' in d, false)
+  assert.deepEqual(d.nodes.map((n) => n.kind), ['trigger.manual', 'logic.end'])
+  assert.deepEqual(validateWorkflow(d), [])
+  assert.notEqual(newWorkflowDraft().nodes, d.nodes, 'a fresh draft each time')
+})
+
+test('draftFromWorkflow keeps what a save takes and drops the server fields; a deep copy', () => {
+  const w = wf('a', { description: 'Ship it', version: 4, lastRun: run('r', 'a', 'succeeded') })
+  const d = draftFromWorkflow(w)
+  assert.deepEqual(Object.keys(d).sort(), ['description', 'edges', 'enabled', 'id', 'inputs', 'name', 'nodes', 'settings'])
+  d.nodes[0].config.x = 1
+  assert.equal('x' in w.nodes[0].config, false)
+  assert.equal('description' in draftFromWorkflow(wf('b')), false)
+})
+
+test('duplicateDraft: no id, " copy" (then " copy 2"), off, the same steps', () => {
+  const w = wf('a', { name: 'Ship' })
+  const d = duplicateDraft(w, ['Ship'])
+  assert.equal('id' in d, false)
+  assert.deepEqual([d.name, d.enabled], ['Ship copy', false])
+  assert.deepEqual(d.nodes, w.nodes)
+  assert.equal(duplicateDraft(w, ['Ship', 'Ship copy']).name, 'Ship copy 2')
+  assert.equal(duplicateDraft(wf('b', { name: 'x'.repeat(80) }), []).name.length, 80)
+})
+
+test('withSettings: the stored workflow with the patch; allowNoWorktree goes on the trigger', () => {
+  const w = wf('a', { description: 'Old' })
+  assert.equal(withSettings(w, { name: '  Ship  ' }).name, 'Ship')
+  assert.equal('description' in withSettings(w, { description: '  ' }), false, 'blank clears it')
+  assert.equal(withSettings(w, { description: ' New ' }).description, 'New')
+  assert.equal(withSettings(w, { concurrency: 'queue' }).settings.concurrency, 'queue')
+  assert.equal(withSettings(w, { enabled: false }).enabled, false)
+  const on = withSettings(w, { allowNoWorktree: true })
+  assert.deepEqual(on.nodes[0].config, { allowNoWorktree: true })
+  assert.deepEqual(on.nodes[1], w.nodes[1], 'other steps untouched')
+  const off = withSettings(wf('b', { nodes: [trigger({ allowNoWorktree: true, keep: 1 }), end()] }), { allowNoWorktree: false })
+  assert.deepEqual(off.nodes[0].config, { keep: 1 })
+  const inputs = [{ key: 'n', label: 'N', type: 'number', required: false }]
+  assert.deepEqual(withSettings(w, { inputs }).inputs, inputs)
+  assert.equal(withSettings(w, {}).id, 'a')
+})
+
+test('settingsSave and workflowSave: the draft with the version it was made from, for expectedVersion', () => {
+  const w = wf('a', { version: 7 })
+  const s = settingsSave(w, { name: 'Ship' })
+  assert.equal(s.expectedVersion, 7)
+  assert.equal(s.draft.name, 'Ship')
+  assert.deepEqual(workflowSave(w), { draft: draftFromWorkflow(w), expectedVersion: 7 })
+})
+
+test('changesNothing: a patch that leaves the stored workflow as it is is never sent', () => {
+  const w = wf('a', { description: 'Old' })
+  assert.equal(changesNothing(w, {}), true)
+  assert.equal(changesNothing(w, { name: ' A ', description: 'Old ', enabled: true, concurrency: 'skip', allowNoWorktree: false }), true)
+  assert.equal(changesNothing(w, { name: 'B' }), false)
+  assert.equal(changesNothing(w, { allowNoWorktree: true }), false)
+  assert.equal(changesNothing(w, { inputs: [{ key: 'n', label: 'N', type: 'number', required: false }] }), false)
+})
+
+test('saveNotice: a save whose problems keep it off says so', () => {
+  const err = [{ severity: 'error', message: 'x' }]
+  const warn = [{ severity: 'warning', message: 'x' }]
+  assert.equal(saveNotice(wf('a', { enabled: false }), { enabled: true }, err), 'Saved, but it stays off: fix the problems to enable it')
+  assert.equal(saveNotice(wf('a'), { inputs: [] }, err), 'Saved. It has problems now, so it was turned off')
+  assert.equal(saveNotice(wf('a', { enabled: false }), { name: 'x' }, err), null, 'it was off already')
+  assert.equal(saveNotice(wf('a'), { enabled: true }, warn), null)
+})
+
+test('error texts: CONFLICT has its own words; anything else is the usual text (undefined)', () => {
+  const conflict = Object.assign(new Error('busy'), { code: 'CONFLICT' })
+  assert.equal(deleteErrorText(conflict), 'A run of it is still going: cancel the run first')
+  assert.match(runErrorText(conflict), /already running there/)
+  assert.equal(saveErrorText(conflict), 'It was changed elsewhere meanwhile: edit it again to save yours')
+  assert.equal(deleteErrorText(new Error('x')), undefined)
+  assert.equal(saveErrorText(new Error('x')), undefined)
+  assert.equal(runErrorText(Object.assign(new Error('x'), { code: 'BAD_REQUEST' })), undefined)
+})
+
+test('nameError', () => {
+  assert.equal(nameError('  '), 'A workflow needs a name')
+  assert.equal(nameError('x'.repeat(81)), 'At most 80 characters')
+  assert.equal(nameError(' Ship '), null)
+})
+
+test('input rows: to and from the stored inputs; choices as typed text', () => {
+  const inputs = [{ key: 'ticket', label: 'Ticket', type: 'string', required: true }, { key: 'size', label: 'Size', type: 'enum', options: ['S', 'M'], required: false }]
+  const rows = inputRowsFrom(inputs)
+  assert.equal(rows[1].optionsText, 'S, M')
+  assert.deepEqual(inputsFromRows(rows), inputs)
+  assert.deepEqual(inputsFromRows([{ key: ' n ', label: ' N ', type: 'number', required: false, optionsText: 'left over' }]), [{ key: 'n', label: 'N', type: 'number', required: false }])
+  assert.deepEqual(parseOptions(' a, ,b ,'), ['a', 'b'])
+})
+
+test('checkInputRows: what the server would refuse, per row', () => {
+  const row = (over = {}) => ({ key: 'a', label: 'A', type: 'string', required: false, optionsText: '', ...over })
+  assert.deepEqual(checkInputRows([row(), row({ key: 'b' })]), [null, null])
+  assert.match(checkInputRows([row({ key: 'Bad' })])[0], /^Key: a lowercase letter/)
+  assert.deepEqual(checkInputRows([row(), row()]), [null, 'Key a is used twice'])
+  assert.equal(checkInputRows([row({ label: ' ' })])[0], 'Label: 1–80 characters')
+  assert.match(checkInputRows([row({ type: 'enum', optionsText: '' })])[0], /^Choices/)
+  assert.match(checkInputRows([row({ type: 'enum', optionsText: 'x, x' })])[0], /^Choices/)
+  assert.equal(checkInputRows([row({ type: 'enum', optionsText: 'x, y' })])[0], null)
+})
+
+test('newInputRow: the next free inputN', () => {
+  assert.deepEqual(newInputRow([]), { key: 'input1', label: 'Input 1', type: 'string', required: false, optionsText: '' })
+  assert.equal(newInputRow([{ key: 'input2', label: 'x', type: 'string', required: false, optionsText: '' }]).key, 'input3')
+})
+
+test('runInputsFrom: real JSON types, empty not sent, required and type errors in the server words with the label', () => {
+  const defs = [
+    { key: 'title', label: 'Title', type: 'string', required: true },
+    { key: 'count', label: 'Count', type: 'number', required: false },
+    { key: 'draft', label: 'Draft', type: 'boolean', required: false },
+    { key: 'size', label: 'Size', type: 'enum', options: ['S', 'M'], required: false }
+  ]
+  assert.deepEqual(initialRunForm(defs), { title: '', count: '', draft: false, size: '' })
+  assert.deepEqual(runInputsFrom({ title: ' Fix ', count: ' 2.5 ', draft: true, size: 'M' }, defs), { inputs: { title: ' Fix ', count: 2.5, draft: true, size: 'M' }, errors: {} })
+  assert.deepEqual(runInputsFrom(initialRunForm(defs), defs), { inputs: { draft: false }, errors: { title: 'Title is required' } })
+  assert.deepEqual(runInputsFrom({ title: 'x', count: 'abc', size: 'L' }, defs).errors, { count: 'Count must be a number', size: 'Size must be one of S, M' })
+  assert.match(runInputsFrom({ title: 'x'.repeat(10_001) }, defs).errors.title, /too long \(at most 10000 characters\)/)
+  assert.equal(typeof runInputsFrom({ title: 'x', count: '3' }, defs).inputs.count, 'number')
+})
+
+test('runWorktreeChoices: branches only, main first in each repository, the repository named when there are several', () => {
+  const wts = [
+    { path: '/r-b', repoId: 'r1', branch: 'b', isMain: false },
+    { path: '/r', repoId: 'r1', branch: 'main', isMain: true },
+    { path: '/r-x', repoId: 'r1', isMain: false },
+    { path: '/r-gone', repoId: 'r1', branch: 'gone', isMain: false, prunable: true },
+    { path: '/s-a', repoId: 'r2', branch: 'a', isMain: false }
+  ]
+  assert.deepEqual(runWorktreeChoices(wts, [{ id: 'r1', name: 'app' }]).map((c) => c.label), ['main', 'b', 'a'])
+  assert.deepEqual(runWorktreeChoices(wts, [{ id: 'r1', name: 'app' }, { id: 'r2', name: 'site' }]), [
+    { path: '/r', label: 'app · main' },
+    { path: '/r-b', label: 'app · b' },
+    { path: '/s-a', label: 'site · a' }
+  ])
+})
+
+test('initialWorktree: the asked row, else the selected one, else the first; none without choices', () => {
+  const choices = [{ path: '/r', label: 'main' }, { path: '/r-b', label: 'b' }]
+  assert.equal(initialWorktree(choices, '/r-b', '/r'), '/r-b')
+  assert.equal(initialWorktree(choices, undefined, '/r-b'), '/r-b')
+  assert.equal(initialWorktree(choices, '/nowhere', undefined), '/r')
+  assert.equal(initialWorktree([], undefined, undefined), '')
+})
+
+test('nodeSummary: one line per kind', () => {
+  const n = (kind, config) => ({ id: 'x', kind, position: { x: 0, y: 0 }, config })
+  assert.equal(nodeSummary(n('trigger.manual', { allowNoWorktree: true })), 'On a worktree, or none')
+  assert.equal(nodeSummary(n('trigger.manual', {})), 'On a worktree')
+  assert.equal(nodeSummary(n('logic.if', {})), 'No condition yet')
+  assert.equal(nodeSummary(n('logic.end', { outcome: 'failed' })), 'Ends the run as failed')
+  assert.equal(nodeSummary(n('logic.wait', { minutes: 30 })), '30 min')
+  assert.equal(nodeSummary(n('action.startAgent', { prompt: 'Fix the bug\nthen test' })), 'Fix the bug')
+  assert.equal(nodeSummary(n('action.startAgent', { title: 'Fixer', prompt: 'x' })), 'Fixer')
+  assert.equal(nodeSummary(n('action.sendPrompt', { from: 'agent', prompt: 'Now test' })), 'To agent: Now test')
+  assert.equal(nodeSummary(n('action.setTag', { tag: null })), 'Clears the tag')
+  assert.equal(nodeSummary(n('action.setNote', { mode: 'append', note: 'Done' })), 'Append: Done')
+  assert.equal(nodeSummary(n('action.shell', { command: 'x'.repeat(100) })).length, 80)
+})
+
+test('input limits: at most 20 inputs, and no commas inside a stored choice', () => {
+  const rows = (n) => Array.from({ length: n }, (_, i) => ({ key: `k${i}`, label: 'L', type: 'string', required: false, optionsText: '' }))
+  assert.equal(canAddInput(rows(19)), true)
+  assert.equal(canAddInput(rows(20)), false)
+  assert.equal(inputsFormError(rows(20)), null)
+  assert.equal(inputsFormError(rows(21)), 'At most 20 inputs')
+  const [stored] = inputRowsFrom([{ key: 'size', label: 'Size', type: 'enum', options: ['S, small', 'M'], required: false }])
+  assert.equal(checkInputRows([stored])[0], "Choices: options can't contain commas")
+  assert.equal(checkInputRows([{ ...stored, commaOption: false }])[0], null, 'once retyped, the commas separate')
+  assert.equal('commaOption' in inputRowsFrom([{ key: 'size', label: 'Size', type: 'enum', options: ['S'], required: false }])[0], false)
+})
+
+test('runInputsFrom: numbers are plain decimals only', () => {
+  const defs = [{ key: 'n', label: 'N', type: 'number', required: false }]
+  for (const text of ['0x10', '0b11', '1_000', 'Infinity', '1e', '.']) assert.deepEqual(runInputsFrom({ n: text }, defs).errors, { n: 'N must be a number' }, text)
+  for (const [text, value] of [['-3', -3], ['+2.5', 2.5], ['.5', 0.5], ['1e3', 1000], ['4.', 4], ['2.5E-1', 0.25]]) assert.equal(runInputsFrom({ n: text }, defs).inputs.n, value, text)
+})
+
+test('nodeSummary: an empty note', () => {
+  assert.equal(nodeSummary({ id: 'x', kind: 'action.setNote', position: { x: 0, y: 0 }, config: { mode: 'replace', note: '' } }), 'No note yet')
+})
+
+test('syncRowIds: one stable id per row, kept while the count holds', () => {
+  let n = 0
+  const fresh = () => `r${n++}`
+  const ids = syncRowIds([], 2, fresh)
+  assert.deepEqual(ids, ['r0', 'r1'])
+  assert.equal(syncRowIds(ids, 2, fresh), ids, 'unchanged: the same array')
+  assert.deepEqual(syncRowIds(ids, 3, fresh), ['r0', 'r1', 'r2'], 'a row added gets a new id')
+  assert.deepEqual(syncRowIds(['r0', 'r1', 'r2'], 1, fresh), ['r0'], 'rows gone from the end drop their ids')
+})
+
+test('pickSelection: the chosen workflow, else the first row; a chosen one not there is missing', () => {
+  const rows = [wf('a'), wf('b')]
+  assert.deepEqual(pickSelection(rows, 'b'), { selected: rows[1], missing: false, notice: null })
+  assert.deepEqual(pickSelection(rows, null), { selected: rows[0], missing: false, notice: null }, 'nothing chosen: the first row, not missing')
+  assert.deepEqual(pickSelection(rows, 'gone'), { selected: rows[0], missing: true, notice: WORKFLOW_GONE }, 'deleted elsewhere or a stale id: the first row, with the notice')
+  assert.deepEqual(pickSelection([], 'gone'), { selected: undefined, missing: true, notice: WORKFLOW_GONE })
+  assert.deepEqual(pickSelection([], null), { selected: undefined, missing: false, notice: null })
+  assert.deepEqual(pickSelection(rows, 'gone', new Set(['gone'])), { selected: rows[0], missing: true, notice: null }, 'deleted by this window: no notice')
+})

@@ -345,7 +345,9 @@ export function projectV2(project: Project, options: ProjectionOptions = {}): V2
     globalSessions,
     ...(order ? { worktreeOrder: order } : {}),
     ...(project.automations?.length ? { automations: project.automations } : {}),
-    ...(project.tasks?.length ? { tasks: project.tasks } : {})
+    ...(project.tasks?.length ? { tasks: project.tasks } : {}),
+    ...(project.workflows?.length ? { workflows: project.workflows } : {}),
+    ...(project.workflowRuns?.length ? { workflowRuns: project.workflowRuns } : {})
   }
 
   return {

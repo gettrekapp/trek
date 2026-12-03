@@ -37,6 +37,15 @@ test('recordSubject folds a quick edit by the same actor into the subject\'s new
   assert.equal(events.length, 2, 'outside the window: a new entry')
 })
 
+test('recordSubject folds a quick workflow edit too', (t) => {
+  const history = storeFor(t)
+  const wf = { type: 'workflow', id: 'w1', name: 'Ship' }
+  recordSubject({ history }, 'p', wf, 'workflow.edited', {}, undefined, 1000)
+  recordSubject({ history }, 'p', { ...wf, name: 'Ship it' }, 'workflow.edited', {}, undefined, 2000)
+  const events = history.feed('p').events
+  assert.deepEqual(events.map((e) => [e.at, e.subject.name]), [[2000, 'Ship it']])
+})
+
 test('recordSubject clamps the name and detail', (t) => {
   const history = storeFor(t)
   recordSubject({ history }, 'p', { ...subject, name: 'n'.repeat(500) }, 'task.created', { detail: 'd'.repeat(5000) })

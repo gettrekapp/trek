@@ -4,7 +4,7 @@
 // Linear and skills with the server's own key and disk (integrationHandlers.ts), and the
 // pull request watch (prWatchHandlers.ts), the Changes tab's review (reviewHandlers.ts), and
 // moving a worktree between servers (moveHandlers.ts), and automations (automationHandlers.ts),
-// and tasks (tasks/taskHandlers.ts),
+// and tasks (tasks/taskHandlers.ts), and workflows (workflows/workflowHandlers.ts),
 // and the server's own update (update/updateHandlers.ts), and the MCP tools a session can call
 // (mcp/toolCatalog.ts).
 import type { PairingCodes } from './pairing'
@@ -29,6 +29,9 @@ import { prWatchHandlers } from './prWatch/prWatchHandlers.ts'
 import { automationHandlers } from './automations/automationHandlers.ts'
 import { taskHandlers } from './tasks/taskHandlers.ts'
 import type { AutomationScheduler } from './automations/scheduler.ts'
+import { workflowHandlers } from './workflows/workflowHandlers.ts'
+import type { WorkflowEngine } from './workflows/engine.ts'
+import type { WorkflowRunStore } from './workflows/runStore.ts'
 import { reviewHandlers } from './review/reviewHandlers.ts'
 import { moveHandlers } from './move/moveHandlers.ts'
 import { promoteHandlers } from './promote/promoteHandlers.ts'
@@ -100,6 +103,9 @@ export interface V2Context {
   prWatch?: PrWatcher
   /** Automations' scheduler; without it the automation.* methods that run anything are TOOL_ERROR */
   automations?: AutomationScheduler
+  /** Workflows' run engine and run store; without them workflow.run and workflowRun.* are TOOL_ERROR */
+  workflows?: WorkflowEngine
+  workflowRuns?: WorkflowRunStore
   /** promote_to_primary's confirmations (5e): `promote.listen`, `promote.claim`, `promote.answer` and `worktree.promote {requestId}` */
   promoteRequests?: PromoteRequests
   /** What each client shows (`ui.report`), for get_selected_worktree and focus_session */
@@ -298,6 +304,9 @@ const handlers: Record<string, Handler> = {
     const { id } = ctx.projects.require(p.projectId)
     ctx.projects.delete(id)
     ctx.history?.dropProject(id)
+    // Its runs' running steps stop (a shell step's command is killed) before their file goes
+    ctx.workflows?.forgetProject(id)
+    ctx.workflowRuns?.removeProject(id)
     // Only once the project is gone: a delete that fails leaves its sessions running.
     // The manager tracks its ptys itself, so the records are not needed for this.
     ctx.sessions.forgetProject(id)
@@ -563,6 +572,7 @@ const handlers: Record<string, Handler> = {
   ...integrationHandlers,
   ...prWatchHandlers,
   ...automationHandlers,
+  ...workflowHandlers,
   ...taskHandlers,
   ...reviewHandlers,
   ...moveHandlers,

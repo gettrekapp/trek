@@ -1413,3 +1413,64 @@ test('ui: leaving stops the reports and the focus requests', async () => {
   assert.deepEqual(gone.calls, [])
   assert.equal(gone.listeners['ui.focus'], undefined)
 })
+
+test('workflows: save, delete and run wait for the rev they report; a run names the worktree by its row; runs map one to one', async () => {
+  const rev = { topic: 'project:p1', rev: 9 }
+  const replies = {
+    'workflow.save': { id: 'wf1', version: 1, problems: [] },
+    'workflow.run': { runId: 'run1', status: 'running' },
+    'workflowRun.list': { runs: [{ id: 'run1' }] },
+    'workflowRun.get': { run: { id: 'run1', steps: [] } }
+  }
+  const { backend, calls, waits } = setup({ replies, revs: { 'workflow.save': rev, 'workflow.delete': rev, 'workflow.run': rev } })
+  const draft = { name: 'Ship', enabled: true, inputs: [], nodes: [], edges: [], settings: { concurrency: 'skip' } }
+  assert.deepEqual(await backend.workflows.save(draft), { id: 'wf1', version: 1, problems: [] })
+  await backend.workflows.save({ ...draft, id: 'wf1' }, { expectedVersion: 1 })
+  await backend.workflows.remove('wf1')
+  assert.deepEqual(await backend.workflows.run('wf1', { worktreePath: '/r-feat', inputs: { n: 2 } }), { runId: 'run1', status: 'running' })
+  await backend.workflows.run('wf1', { worktreePath: '/r', inputs: {} })
+  await backend.workflows.run('wf1', { worktreePath: null, inputs: {} })
+  assert.deepEqual(await backend.workflows.runs.list('wf1', 50), [{ id: 'run1' }])
+  await backend.workflows.runs.list()
+  assert.deepEqual(await backend.workflows.runs.get('run1'), { id: 'run1', steps: [] })
+  await backend.workflows.runs.cancel('run1')
+  assert.deepEqual(calls, [
+    ['workflow.save', { projectId: 'p1', workflow: draft }],
+    ['workflow.save', { projectId: 'p1', workflow: { ...draft, id: 'wf1' }, expectedVersion: 1 }],
+    ['workflow.delete', { projectId: 'p1', workflowId: 'wf1' }],
+    ['workflow.run', { projectId: 'p1', workflowId: 'wf1', worktreeId: 'w2', inputs: { n: 2 } }],
+    ['workflow.run', { projectId: 'p1', workflowId: 'wf1', worktreeId: 'wm', inputs: {} }],
+    ['workflow.run', { projectId: 'p1', workflowId: 'wf1', worktreeId: null, inputs: {} }],
+    ['workflowRun.list', { projectId: 'p1', workflowId: 'wf1', limit: 50 }],
+    ['workflowRun.list', { projectId: 'p1' }],
+    ['workflowRun.get', { projectId: 'p1', runId: 'run1' }],
+    ['workflowRun.cancel', { projectId: 'p1', runId: 'run1' }]
+  ])
+  assert.deepEqual(waits, [rev, rev, rev, rev, rev, rev])
+})
+
+test('workflows: a run on a row the projection does not know is refused here; a refusal rejects with its code', async () => {
+  const { backend, calls } = setup({
+    replies: {
+      'workflow.delete': new CodedError('CONFLICT', 'a run of it is going'),
+      'workflow.save': new CodedError('CONFLICT', 'it changed')
+    }
+  })
+  await assert.rejects(backend.workflows.run('wf1', { worktreePath: '/elsewhere', inputs: {} }), (err) => err.code === 'NOT_FOUND')
+  await assert.rejects(backend.workflows.remove('wf1'), (err) => err.code === 'CONFLICT')
+  const draft = { id: 'wf1', name: 'Ship', enabled: true, inputs: [], nodes: [], edges: [], settings: { concurrency: 'skip' } }
+  await assert.rejects(backend.workflows.save(draft, { expectedVersion: 3 }), (err) => err.code === 'CONFLICT')
+  assert.deepEqual(calls, [
+    ['workflow.delete', { projectId: 'p1', workflowId: 'wf1' }],
+    ['workflow.save', { projectId: 'p1', workflow: draft, expectedVersion: 3 }]
+  ])
+})
+
+test("an empty window's workflows reject", async () => {
+  await assert.rejects(idleBackend.workflows.save({}), /No project is open/)
+  await assert.rejects(idleBackend.workflows.remove('wf1'), /No project is open/)
+  await assert.rejects(idleBackend.workflows.run('wf1', { inputs: {} }), /No project is open/)
+  await assert.rejects(idleBackend.workflows.runs.list(), /No project is open/)
+  await assert.rejects(idleBackend.workflows.runs.get('run1'), /No project is open/)
+  await assert.rejects(idleBackend.workflows.runs.cancel('run1'), /No project is open/)
+})

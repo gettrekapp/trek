@@ -195,7 +195,7 @@ export function revealTerminal(id: string, options: { quiet?: boolean } = {}): v
   }
   const meta = store.terminals[id]
   if (!meta) return
-  if (isRunTab(meta) && meta.context) {
+  if (isRunTab(meta) && meta.context?.kind === 'automation') {
     // An automation's run tab is its automation's console, on the Automations page.
     store.showAutomation(meta.context.automationId)
     return

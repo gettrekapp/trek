@@ -10,6 +10,7 @@ export const WORKTREE_KINDS = [
 
 export const SUBJECT_KINDS = {
   automation: ['automation.created', 'automation.edited', 'automation.enabled', 'automation.disabled', 'automation.deleted', 'automation.run'],
+  workflow: ['workflow.created', 'workflow.edited', 'workflow.enabled', 'workflow.disabled', 'workflow.deleted', 'workflow.run'],
   task: ['task.created', 'task.edited', 'task.completed', 'task.reopened', 'task.archived', 'task.unarchived', 'task.deleted', 'task.started'],
   session: ['session.started', 'session.closed', 'session.decision']
 } as const

@@ -3,6 +3,7 @@
 import { DEFAULT_HISTORY_LEVEL, HISTORY_FEED_TYPES, historyLevel, subjectType, type HistoryFeedType, type HistoryLevel } from '../../shared/historyLevel.ts'
 import type { HistoryEvent } from '../../shared/model/history'
 import type { HistoryFeedQuery } from './backend'
+import type { BackendFeatures } from './backendFeatures'
 
 export type HistoryActorFilter = 'user' | 'mcp' | 'trek'
 
@@ -18,11 +19,36 @@ export interface HistoryFilters {
 
 export const DEFAULT_FILTERS: HistoryFilters = { level: DEFAULT_HISTORY_LEVEL, types: [...HISTORY_FEED_TYPES], repoId: null, branch: null, actor: null }
 
-/** The feed request for these filters: only what narrows, plus the level */
-export function feedQuery(f: HistoryFilters, before?: string): HistoryFeedQuery {
+/** The types this server's feed knows (its chips): `workflow` only with the `workflows` capability */
+export function historyTypes(features: Pick<BackendFeatures, 'workflows'>): readonly HistoryFeedType[] {
+  return features.workflows ? HISTORY_FEED_TYPES : HISTORY_FEED_TYPES.filter((t) => t !== 'workflow')
+}
+
+/** The filters with only the types the server knows (none left: all of them) */
+export function availableFilters(f: HistoryFilters, available: readonly HistoryFeedType[]): HistoryFilters {
+  const types = f.types.filter((t) => available.includes(t))
+  if (types.length === f.types.length) return f
+  return { ...f, types: types.length ? types : [...available] }
+}
+
+/**
+ * The filters to store after a type chip is pressed (null: no change, the last type shown stays on).
+ * Stored in terms of every type: one this server doesn't know stays on, for a server that does.
+ */
+export function toggledFilters(filters: HistoryFilters, type: HistoryFeedType, available: readonly HistoryFeedType[]): HistoryFilters | null {
+  const on = filters.types.includes(type)
+  if (on && filters.types.filter((t) => available.includes(t)).length === 1) return null
+  return { ...filters, types: HISTORY_FEED_TYPES.filter((t) => (t === type ? !on : filters.types.includes(t) || !available.includes(t))) }
+}
+
+/** A stale repository filter as stored: every repository, the other choices kept */
+export const withoutRepo = (f: HistoryFilters): HistoryFilters => ({ ...f, repoId: null, branch: null })
+
+/** The feed request for these filters: only what narrows, plus the level. `available`: the types the server knows */
+export function feedQuery(f: HistoryFilters, before?: string, available: readonly HistoryFeedType[] = HISTORY_FEED_TYPES): HistoryFeedQuery {
   return {
     level: f.level,
-    ...(f.types.length < HISTORY_FEED_TYPES.length ? { types: f.types } : {}),
+    ...(available.some((t) => !f.types.includes(t)) ? { types: f.types } : {}),
     ...(f.repoId ? { repoId: f.repoId } : {}),
     ...(f.repoId && f.branch ? { branch: f.branch } : {}),
     ...(f.actor ? { actor: f.actor } : {}),
@@ -46,13 +72,19 @@ export function matchesFilters(e: HistoryEvent, f: HistoryFilters): boolean {
 export type SubjectTarget =
   | { kind: 'worktree'; repoId: string; branch: string }
   | { kind: 'page'; page: 'automations' | 'tasks' }
+  | { kind: 'workflow'; workflowId: string }
   | { kind: 'session'; sessionId: string }
 
-/** Where an entry's subject chip leads, if anywhere */
-export function subjectTarget(e: HistoryEvent): SubjectTarget | null {
+/**
+ * Where an entry's subject chip leads, if anywhere. `workflowIds`: the project's workflows while this
+ * window has the Workflows page (null without it); a workflow not among them (deleted) leads nowhere,
+ * so the page never opens on a missing workflow.
+ */
+export function subjectTarget(e: HistoryEvent, workflowIds: ReadonlySet<string> | null = null): SubjectTarget | null {
   if (!e.subject) return e.repoId && e.branch ? { kind: 'worktree', repoId: e.repoId, branch: e.branch } : null
   if (e.subject.type === 'automation') return { kind: 'page', page: 'automations' }
   if (e.subject.type === 'task') return { kind: 'page', page: 'tasks' }
+  if (e.subject.type === 'workflow') return workflowIds?.has(e.subject.id) ? { kind: 'workflow', workflowId: e.subject.id } : null
   return { kind: 'session', sessionId: e.subject.id }
 }
 

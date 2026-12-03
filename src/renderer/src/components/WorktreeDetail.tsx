@@ -36,6 +36,8 @@ import { TerminalPane } from './TerminalPane'
 import { TicketModal } from './TicketModal'
 import { PullRequestModal } from './PullRequestModal'
 import { MoveWorktreeModal } from './MoveWorktreeModal'
+import { WorkflowRunDialog } from './WorkflowRunDialog'
+import { workflowsForWorktree } from '../workflows'
 import { useAppServerLinks } from '../useAppServerLinks'
 import { moveTargets } from '../v2/moveFlow'
 import { isPromoting, subscribePromoting } from '../v2/promoteFlow'
@@ -115,6 +117,9 @@ export function WorktreeDetail({
 
   const [panel, setPanel] = useState<Panel>('sessions')
   const [menuOpen, setMenuOpen] = useState(false)
+  // "Run workflow ▸" folded open inside the menu, and the workflow (and row) whose Run dialog is up.
+  const [workflowsOpen, setWorkflowsOpen] = useState(false)
+  const [runWorkflow, setRunWorkflow] = useState<{ workflowId: string; path: string } | null>(null)
   // The Run menu (Docker, Env, Stack): a press anywhere outside it, or the Docker ▾ menu, closes it.
   const [runOpen, setRunOpen] = useState(false)
   useEffect(() => {
@@ -175,6 +180,11 @@ export function WorktreeDetail({
     setEditingId(null)
   }, [path])
 
+  // The workflows list folds again whenever the menu closes.
+  useEffect(() => {
+    if (!menuOpen) setWorkflowsOpen(false)
+  }, [menuOpen])
+
   useEffect(() => {
     if (panel === 'history' && !(features.history && info?.branch)) setPanel('sessions')
   }, [panel, features.history, info?.branch])
@@ -209,6 +219,16 @@ export function WorktreeDetail({
 
   // Rendered whatever the detail shows now: the moved worktree's row goes when the move finishes.
   const moveModal = moving && <MoveWorktreeModal from={moving.from} info={moving.info} name={moving.name} onClose={() => setMoving(null)} />
+  // The Run dialog holds its own row: it stays on it if the detail moves to another worktree meanwhile.
+  const runningWorkflow = runWorkflow ? project.workflows?.find((w) => w.id === runWorkflow.workflowId) : undefined
+  const runModal = runWorkflow && runningWorkflow && (
+    <WorkflowRunDialog workflow={runningWorkflow} worktreePath={runWorkflow.path} onClose={() => setRunWorkflow(null)} />
+  )
+  // Its workflow was deleted meanwhile: the dialog's state goes with it.
+  const runGone = !!runWorkflow && !runningWorkflow
+  useEffect(() => {
+    if (runGone) setRunWorkflow(null)
+  }, [runGone])
 
   // The worktree as the plugins' slots see it, and their Run-menu entries for it (plugins E3).
   const pluginWorktree = useMemo(
@@ -230,6 +250,7 @@ export function WorktreeDetail({
       <main className="detail detail-empty detail-unreadable muted">
         Can’t read the repository {unreadableRepo.name} at {unreadableRepo.path}
         {moveModal}
+        {runModal}
       </main>
     )
   }
@@ -239,6 +260,7 @@ export function WorktreeDetail({
       <main className="detail detail-empty muted">
         Reading worktrees…
         {moveModal}
+        {runModal}
       </main>
     )
   }
@@ -247,6 +269,7 @@ export function WorktreeDetail({
   const instance = instanceForInfo(project, info)
   // A worktree git no longer lists on the server (its directory is gone): nothing can run in it.
   const missing = !!info.prunable
+  const runnableWorkflows = workflowsForWorktree(project.workflows, info)
   const order = (instance && terminalOrder[instance.id]) || []
   const activeId = instance ? activeTerminal[instance.id] : undefined
   const loaded = !!instance && !!loadedWorktrees[instance.id]
@@ -720,6 +743,42 @@ export function WorktreeDetail({
                 )}
               </>
             )}
+            {features.workflows && info.branch && !missing && (
+              <>
+                <div className="detail-menu-divider" />
+                <div
+                  className={`detail-menu-item ${offline ? 'disabled' : ''}`}
+                  aria-expanded={workflowsOpen}
+                  onClick={() => !offline && setWorkflowsOpen((v) => !v)}
+                >
+                  <div className="detail-menu-name" title="Run one of the project's workflows on this worktree">
+                    Run workflow {workflowsOpen ? '▾' : '▸'}
+                  </div>
+                </div>
+                {workflowsOpen &&
+                  (runnableWorkflows.length === 0 ? (
+                    <div className="detail-menu-item detail-menu-sub disabled">
+                      <div className="detail-menu-name" title="None is on and free of problems">
+                        No workflows to run
+                      </div>
+                    </div>
+                  ) : (
+                    runnableWorkflows.map((w) => (
+                      <div
+                        key={w.id}
+                        className={`detail-menu-item detail-menu-sub ${offline ? 'disabled' : ''}`}
+                        onClick={() => {
+                          if (offline) return
+                          setMenuOpen(false)
+                          setRunWorkflow({ workflowId: w.id, path: info.path })
+                        }}
+                      >
+                        <div className="detail-menu-name">{w.name}</div>
+                      </div>
+                    ))
+                  ))}
+              </>
+            )}
             <div className="detail-menu-divider" />
             {instance && loaded && order.length > 0 && (
               <div
@@ -1030,6 +1089,7 @@ export function WorktreeDetail({
         <PullRequestModal repoId={repo.id} branch={info.branch} onClose={() => setShowPR(false)} />
       )}
       {moveModal}
+      {runModal}
     </main>
   )
 }

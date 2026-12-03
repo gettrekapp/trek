@@ -37,7 +37,7 @@ import { SessionManager } from './sessions/manager.ts'
 import { SINK_HIGH_WATER, type TerminalSink } from './sessions/terminalHost.ts'
 import { McpAccessStore } from './mcp/access.ts'
 import { startMcpListener, type McpListener } from './mcp/listener.ts'
-import { coreTools, createToolCaller, type ToolCall, MCP_INSTRUCTIONS, MCP_TOOLS } from './mcp/tools.ts'
+import { coreTools, createToolCaller, toolContext, type ToolCall, MCP_INSTRUCTIONS, MCP_TOOLS } from './mcp/tools.ts'
 import { createEventSink, type Machine } from './integrations/machineHandlers.ts'
 import { agentIntegrations, type Integrations } from './integrations/integrations.ts'
 import type { PluginStreamHandler, ServerPlugin } from '../../src/shared/plugins/server.ts'
@@ -53,6 +53,9 @@ import { mcpContext } from './plugins/mcp.ts'
 import { PrWatcher } from './prWatch/watcher.ts'
 import { AutomationScheduler } from './automations/scheduler.ts'
 import { migrateAutomationRuns } from './history/migrate.ts'
+import { WorkflowEngine } from './workflows/engine.ts'
+import { createWorkflowEnv } from './workflows/env.ts'
+import { WorkflowRunStore } from './workflows/runStore.ts'
 import { decisionRecorder } from './history/sessionRecorder.ts'
 import { HistoryStore } from './history/store.ts'
 import { PromoteRequests } from './promote/requests.ts'
@@ -121,6 +124,8 @@ export interface ServerOptions {
   promoteRecoveryDir?: string
   /** Where the worktree history goes (`<dataDir>/history`); without it nothing is recorded */
   historyDir?: string
+  /** Where workflow runs go (`<dataDir>/workflow-runs`); without it workflows can be edited but not run */
+  workflowRunsDir?: string
   /**
    * The web client (5c-3, `start --web`): its built files, served over HTTP with the sign-in
    * form, and browser sessions signed in by cookie. Without it HTTP answers 426 as before.
@@ -294,6 +299,24 @@ export function startServer(
   const promoteRequests = new PromoteRequests(hub)
   // What each client shows (`ui.report`), for get_selected_worktree and focus_session.
   const selections = new UiSelections(hub)
+  // Workflows' runs (W1a): the engine acts through the same context as MCP tool calls, as Trek
+  const workflowRuns = options.workflowRunsDir ? new WorkflowRunStore(options.workflowRunsDir) : undefined
+  const workflowEnv = workflowRuns
+    ? createWorkflowEnv(
+        toolContext({ store, hub, projects, poller, sessions, machine: options.machine, prWatch, plugins, history, automations, activity, workflowRuns }),
+        { now: options.automations?.now }
+      )
+    : undefined
+  const workflows = workflowRuns && workflowEnv
+    ? new WorkflowEngine({ projects, runs: workflowRuns, history, env: workflowEnv, log: (message) => console.error(message) })
+    : undefined
+  if (workflows) {
+    // Agent steps wait on their sessions' status; a session closed, or stopped by Trek, has ended
+    activity.subscribe((e) => {
+      if (e.kind === 'session.status') workflows.onSessionStatus(e.projectId, e.terminalId, e.to)
+      else if (e.kind === 'session.closed' || e.kind === 'session.stopped') workflows.onSessionStatus(e.projectId, e.terminalId, 'exited')
+    })
+  }
   const toolCatalog = new ToolCatalog({ coreTools: trekTools, configured: (paths) => agentMcpServers(agents, paths) })
 
   // Background push (6b). A token counts as connected while one of its phone sockets (hello
@@ -916,6 +939,8 @@ export function startServer(
         integrationsChanged,
         prWatch,
         automations,
+        workflows,
+        workflowRuns,
         activity,
         promoteRequests,
         promoteRecoveryDir: options.promoteRecoveryDir,
@@ -1002,7 +1027,7 @@ export function startServer(
     shutdown: (reason, detail) => shutdown(reason, detail)
   }
   if (access) {
-    const caller = createToolCaller({ store, hub, projects, poller, sessions, machine: options.machine, prWatch, promoteRequests, plugins, history, automations, selections, activity })
+    const caller = createToolCaller({ store, hub, projects, poller, sessions, machine: options.machine, prWatch, promoteRequests, plugins, history, automations, workflows, workflowRuns, selections, activity })
     const callerFor = (projectId: string): ToolCall => {
       let call = callers.get(projectId)
       if (!call) callers.set(projectId, (call = caller(projectId)))
@@ -1026,10 +1051,14 @@ export function startServer(
     )
     trek.ready = Promise.all([prWatchReady, mcpUp]).then(() => undefined)
     void mcpUp.then(() => {
-      if (!stopped) automations.start()
+      if (!stopped) {
+        automations.start()
+        workflows?.recover()
+      }
     })
   } else {
     automations.start()
+    workflows?.recover()
   }
 
   const shutdown = (reason: string, detail?: { version?: string }): Promise<void> => {
@@ -1040,6 +1069,9 @@ export function startServer(
     poller.stop()
     prWatch?.stop()
     automations.stop()
+    workflows?.stop()
+    // Shell steps' commands end with the server, not after it
+    workflowEnv?.stopAll()
     promoteRequests.stop()
     pusher?.stop()
     sessions.stopAll()

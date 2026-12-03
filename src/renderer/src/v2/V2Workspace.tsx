@@ -13,6 +13,7 @@ import { MissedRunsModal } from '../components/MissedRunsModal'
 import { SettingsPanel } from '../components/SettingsPanel'
 import { AllNotesPanel } from '../components/AllNotesPanel'
 import { AutomationsPanel } from '../components/AutomationsPanel'
+import { WorkflowsPanel } from '../components/WorkflowsPanel'
 import { TasksPanel } from '../components/TasksPanel'
 import { HistoryPage } from '../components/HistoryPage'
 import { PluginSlot } from '../plugins/PluginHost'
@@ -49,6 +50,11 @@ export function V2Workspace(): React.JSX.Element {
   useEffect(() => {
     if (!historyOn && projectPage === 'history') useAppStore.getState().closeProjectPage()
   }, [historyOn, projectPage])
+  // A server without workflows (an older one, after a reconnect): no Workflows page.
+  const workflowsOn = features.workflows
+  useEffect(() => {
+    if (!workflowsOn && projectPage === 'workflows') useAppStore.getState().closeProjectPage()
+  }, [workflowsOn, projectPage])
   // The drawer's tabs: automations' run tabs show on the Automations page.
   const globalTabs = useAppStore((s) => drawerTabs(s.terminalOrder[GLOBAL_WORKTREE_ID] ?? [], s.terminals).length)
   const globalMode = globalPanelMode(features, globalTabs)
@@ -110,6 +116,7 @@ export function V2Workspace(): React.JSX.Element {
           {features.settingsEdit && <SettingsPanel visible={projectPage === 'settings'} />}
           {tasksOn && <TasksPanel visible={projectPage === 'tasks'} />}
           {features.projectHistory && <HistoryPage visible={projectPage === 'history'} />}
+          {features.workflows && <WorkflowsPanel visible={projectPage === 'workflows'} />}
           {features.automations && <AutomationsPanel visible={projectPage === 'automations'} />}
         </div>
         {addRepoId && <AddWorktreeModal repoId={addRepoId} onClose={() => setAddRepoId(null)} />}

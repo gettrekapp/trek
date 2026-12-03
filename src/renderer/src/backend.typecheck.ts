@@ -2,6 +2,7 @@
 import type { CreateWorktreeRequest, SessionTarget, WindowBackend } from './backend'
 import type { BackendFeatures } from './backendFeatures'
 import type { AgentModel } from '../../shared/plugins/agents'
+import type { RunStatus, WorkflowProblem, WorkflowRun, WorkflowRunSummary } from '../../shared/model/workflows'
 
 type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : false
 function assertType<T extends true>(): T | void {}
@@ -52,4 +53,14 @@ export function checks(backend: WindowBackend): void {
   assertType<Returns<typeof backend.git.diff, Promise<Record<string, string>>>>()
   // An agent's models come back as the server lists them (plugins A2).
   assertType<Returns<typeof backend.agents.models, Promise<AgentModel[]>>>()
+  // Workflows: every call returns a promise; a run names the window's row by path (null: none); a save may name the version it replaces.
+  const { workflows } = backend
+  assertType<Returns<typeof workflows.save, Promise<{ id: string; version: number; problems: WorkflowProblem[] }>>>()
+  assertType<Equal<NonNullable<Parameters<typeof workflows.save>[1]>['expectedVersion'], number | undefined>>()
+  assertType<Returns<typeof workflows.remove, Promise<void>>>()
+  assertType<Returns<typeof workflows.run, Promise<{ runId: string; status: RunStatus }>>>()
+  assertType<Equal<Parameters<typeof workflows.run>[1]['worktreePath'], string | null | undefined>>()
+  assertType<Returns<typeof workflows.runs.list, Promise<WorkflowRunSummary[]>>>()
+  assertType<Returns<typeof workflows.runs.get, Promise<WorkflowRun>>>()
+  assertType<Returns<typeof workflows.runs.cancel, Promise<void>>>()
 }

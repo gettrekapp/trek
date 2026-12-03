@@ -7,7 +7,8 @@ import type { BranchData, Project, Repository, ReviewComment, Session } from '..
 import { keySequence } from '../../../src/shared/keys.ts'
 import { sanitizeAgentSelection, type AgentLookup } from '../../../src/shared/agents/selection.ts'
 import type { LlmSelection } from '../../../src/shared/providers/types.ts'
-import { parseTicketWith, ticketView } from '../../../src/shared/tickets.ts'
+import { ticketView } from '../../../src/shared/tickets.ts'
+import { parseTicketInput, pullRequestUrl } from '../branchLinks.ts'
 import type { SessionType } from '../../../src/shared/types'
 import type { ConfigStore } from '../configStore'
 import { codedError } from '../errors.ts'
@@ -23,6 +24,8 @@ import { describeTask, listTasks, resolveTask, taskSaveInput } from './tasks.ts'
 import { findTask, requireTasksOn } from '../tasks/model.ts'
 import { automationInput, describeAutomation, resolveAutomation } from './automations.ts'
 import type { AutomationScheduler } from '../automations/scheduler.ts'
+import type { WorkflowEngine } from '../workflows/engine.ts'
+import type { WorkflowRunStore } from '../workflows/runStore.ts'
 import type { PromoteRequests } from '../promote/requests.ts'
 import type { UiSelections } from '../ui/selections.ts'
 import { MAX_PROMOTE_QUEUED_ERROR } from '../../../src/shared/promote.ts'
@@ -42,7 +45,7 @@ import type { Attribution } from '../history/record.ts'
 import type { HistoryStore } from '../history/store.ts'
 import type { PrWatcher } from '../prWatch/watcher.ts'
 import { notSignedIn } from '../prWatch/prWatchHandlers.ts'
-import { prOwner, resolvePrInput, safeParse, type PrProvider } from '../../../src/shared/plugins/pullRequests.ts'
+import { prOwner, safeParse } from '../../../src/shared/plugins/pullRequests.ts'
 import { isOutdated, reviewLineText, sourceKey, sourceLabel } from '../../../src/shared/review.ts'
 import { numberedLines, patchBody } from '../../../src/shared/changes.ts'
 import { checkSource } from '../review/draft.ts'
@@ -515,7 +518,7 @@ export function coreTools(agentIds: readonly string[], mcpAgentIds: readonly str
     {
       name: 'get_project_history',
       description:
-        "Read the whole project's history, newest first: worktree changes (as get_worktree_history), automations created, edited, enabled, disabled, deleted and run, tasks created, edited, completed, reopened, archived, deleted and started, and sessions started, closed and asking for decisions — each with who did it and the reason given. level: 1 milestones only, 2 changes (default), 3 everything (session entries and skipped runs are level 3).",
+        "Read the whole project's history, newest first: worktree changes (as get_worktree_history), automations created, edited, enabled, disabled, deleted and run, tasks created, edited, completed, reopened, archived, deleted and started, workflows created, edited, enabled, disabled, deleted and run, and sessions started, closed and asking for decisions — each with who did it and the reason given. level: 1 milestones only, 2 changes (default), 3 everything (session entries and skipped runs are level 3).",
       inputSchema: {
         type: 'object',
         properties: {
@@ -636,7 +639,7 @@ export function coreTools(agentIds: readonly string[], mcpAgentIds: readonly str
 export const MCP_TOOLS: ToolDefinition[] = coreTools([], [])
 
 export const MCP_INSTRUCTIONS =
-  "Controls this Trek project on the Trek server; every tool acts on this project only. Each git worktree can run agent sessions (Claude, Codex, Gemini, Grok or a local model); use list_worktrees to see them, create_worktree to add one, start_session/send_prompt to delegate work or run a skill in a worktree (list_session_types for specialised session types such as reviews), and wait_for_sessions and read_terminal to follow progress; rename_session labels a session, mark_session_complete marks its work finished, and restart_session brings back one whose agent exited. The set_worktree_* tools record a branch's workflow tag, custom tags, note, ticket and pull request (pass reason and your $TREK_TERMINAL_ID so the worktree's history says why and who; get_worktree_history reads it, and get_project_history reads the whole project's history: worktrees, automations, tasks and sessions), get_pull_request reads that pull request's state, checks and reviews now, and watch_pull_request has the server follow them and its merge state. get_review_comments reads the draft line comments on a worktree's changes (the user's and agents'); add_review_comment leaves one under a line of the diff for the user to read in the Changes tab, and remove_review_comment takes back one an agent wrote. get_stack/start_stack/stop_stack/read_stack_log run a worktree's dev stack on the server's machine. promote_to_primary asks the user to check a worktree's branch out in the main checkout (they confirm in a Trek window). list_automations, save_automation, delete_automation and run_automation manage the project's automations (scheduled prompts that run unattended in their own Global session, shown as the automation's console on the Automations page); a run can be followed with wait_for_sessions and read_terminal. A session can find itself with get_current_session, passing its $TREK_TERMINAL_ID; get_selected_worktree says which worktree and session the user is looking at, and focus_session shows them one. list_tasks, get_task, save_task, complete_task and archive_task read and edit the project's task list (the user's to-dos on the Tasks page): help the user define a task with save_task, and mark one done with complete_task when its work is finished. Any session that stops to ask the user to make a decision should call request_decision so Trek flags it."
+  "Controls this Trek project on the Trek server; every tool acts on this project only. Each git worktree can run agent sessions (Claude, Codex, Gemini, Grok or a local model); use list_worktrees to see them, create_worktree to add one, start_session/send_prompt to delegate work or run a skill in a worktree (list_session_types for specialised session types such as reviews), and wait_for_sessions and read_terminal to follow progress; rename_session labels a session, mark_session_complete marks its work finished, and restart_session brings back one whose agent exited. The set_worktree_* tools record a branch's workflow tag, custom tags, note, ticket and pull request (pass reason and your $TREK_TERMINAL_ID so the worktree's history says why and who; get_worktree_history reads it, and get_project_history reads the whole project's history: worktrees, automations, workflows, tasks and sessions), get_pull_request reads that pull request's state, checks and reviews now, and watch_pull_request has the server follow them and its merge state. get_review_comments reads the draft line comments on a worktree's changes (the user's and agents'); add_review_comment leaves one under a line of the diff for the user to read in the Changes tab, and remove_review_comment takes back one an agent wrote. get_stack/start_stack/stop_stack/read_stack_log run a worktree's dev stack on the server's machine. promote_to_primary asks the user to check a worktree's branch out in the main checkout (they confirm in a Trek window). list_automations, save_automation, delete_automation and run_automation manage the project's automations (scheduled prompts that run unattended in their own Global session, shown as the automation's console on the Automations page); a run can be followed with wait_for_sessions and read_terminal. A session can find itself with get_current_session, passing its $TREK_TERMINAL_ID; get_selected_worktree says which worktree and session the user is looking at, and focus_session shows them one. list_tasks, get_task, save_task, complete_task and archive_task read and edit the project's task list (the user's to-dos on the Tasks page): help the user define a task with save_task, and mark one done with complete_task when its work is finished. Any session that stops to ask the user to make a decision should call request_decision so Trek flags it."
 
 export interface ToolDeps {
   /** The worktree history: what the tools change is recorded as theirs */
@@ -656,6 +659,9 @@ export interface ToolDeps {
   promoteRequests?: PromoteRequests
   /** The automations scheduler, for the automation tools; without it they say the server runs no automations */
   automations?: AutomationScheduler
+  /** Workflows' run engine and run store; without them the workflow methods that run anything are TOOL_ERROR */
+  workflows?: WorkflowEngine
+  workflowRuns?: WorkflowRunStore
   /** What each client shows (`ui.report`), for get_selected_worktree and focus_session; without it they say the server does not track it */
   selections?: UiSelections
   /** Core's activity feed (campsite part 2): what the tools' v2 commands report (a PR linked, a worktree created or removed) */
@@ -783,14 +789,6 @@ function targetRepository(project: Project, ref: unknown): Repository {
   return byName[0]
 }
 
-/** A pull request link or number → the canonical link to store, through the project's PR providers. */
-function pullRequestUrl(input: string, repo: Repository, providers: readonly PrProvider[]): string {
-  const linked = Object.values(repo.branchData).flatMap((d) => (d.pr ? [d.pr] : []))
-  const resolved = resolvePrInput(providers, input, linked)
-  if (!resolved.ok) throw bad(resolved.problem)
-  return resolved.pr.url
-}
-
 /** A { provider, model?, effort? } argument; `required` when the caller passed an llm object. The provider is one of the server's agents. */
 function llmArg(args: Record<string, unknown>, agents: AgentLookup & { all(): readonly { id: string }[] }, required = false): LlmSelection | undefined {
   if (args.provider === undefined || args.provider === '') {
@@ -817,9 +815,9 @@ function findSessionType(types: SessionType[], ref: string): SessionType | undef
   return types.find((t) => t.id === ref || (typeof t?.name === 'string' && t.name.trim().toLowerCase() === name))
 }
 
-/** Returns `(projectId) => call`: the tool caller for one project's sessions. */
-export function createToolCaller(deps: ToolDeps): (projectId: string) => ToolCall {
-  const ctx: V2Context = {
+/** The V2Context tool calls run in, for the server's own callers too (workflows' env): no subscriber, no terminal */
+export function toolContext(deps: ToolDeps): V2Context {
+  return {
     store: deps.store,
     hub: deps.hub,
     projects: deps.projects,
@@ -830,11 +828,18 @@ export function createToolCaller(deps: ToolDeps): (projectId: string) => ToolCal
     plugins: deps.plugins,
     history: deps.history,
     automations: deps.automations,
+    workflows: deps.workflows,
+    workflowRuns: deps.workflowRuns,
     activity: deps.activity,
     // Tool calls subscribe to nothing and attach to no pty.
     subscriber: { send() {} },
     terminal: { send() {}, bufferedAmount: () => 0 }
   }
+}
+
+/** Returns `(projectId) => call`: the tool caller for one project's sessions. */
+export function createToolCaller(deps: ToolDeps): (projectId: string) => ToolCall {
+  const ctx = toolContext(deps)
 
   /** projectId → tool waits in progress */
   const waits = new Map<string, number>()
@@ -1151,11 +1156,7 @@ export function createToolCaller(deps: ToolDeps): (projectId: string) => ToolCal
         }
         // The trackers on in this project (their plugins').
         const providers = deps.plugins?.ticketProviders(projectId) ?? []
-        const parsed = parseTicketWith(providers, input)
-        if (!parsed) {
-          const takes = providers.length > 0 ? `Use ${providers.map((p) => p.hint).join(', or ')}.` : 'No ticket tracker is on in this project.'
-          throw bad(`Unrecognised ticket "${input}". ${takes}`)
-        }
+        const parsed = parseTicketInput(providers, input)
         // A URL's workspace or base, written as the tracker's project settings.
         if (parsed.settings && Object.keys(parsed.settings).length > 0) await v2('project.updateSettings', { settings: parsed.settings })
         await v2('branch.setTicket', { repoId: repo.id, branch, ticket: parsed.ticketId }, by)

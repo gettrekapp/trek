@@ -1,0 +1,219 @@
+// scripts/serverWorkflows.test.mjs — workflows' v2 methods (workflowHandlers.ts) end to end on a fake env.
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { TopicHub } from '../server/src/topicHub.ts'
+import { ProjectState } from '../server/src/projects/state.ts'
+import { dispatchV2 } from '../server/src/v2.ts'
+import { welcomeCapabilities } from '../server/src/capabilities.ts'
+import { WorkflowRunStore } from '../server/src/workflows/runStore.ts'
+import { WorkflowEngine } from '../server/src/workflows/engine.ts'
+import { HistoryStore } from '../server/src/history/store.ts'
+
+const dirs = []
+test.after(() => { for (const d of dirs) rmSync(d, { recursive: true, force: true }) })
+const tempDir = () => { const d = mkdtempSync(join(tmpdir(), 'trek-wfh-')); dirs.push(d); return d }
+
+const node = (id, kind, config = {}) => ({ id, kind, position: { x: 0, y: 0 }, config })
+const draft = (over = {}) => ({
+  name: 'Ship', enabled: true, inputs: [], settings: { concurrency: 'skip' },
+  nodes: [node('t', 'trigger.manual'), node('end', 'logic.end')],
+  edges: [{ id: 'e1', from: { node: 't', port: 'next' }, to: { node: 'end' } }], ...over
+})
+
+function setup({ sessionStatus = () => 'done' } = {}) {
+  const hub = new TopicHub()
+  const project = { id: 'p1', name: 'Demo', settings: {}, globalSessions: [], repositories: [{ id: 'r1', name: 'app', path: '/repo', branchData: {}, worktrees: [{ id: 'wt1', name: 'x', path: '/x', branch: 'x', isMain: false, loaded: true, sessions: [] }] }] }
+  const projects = new ProjectState({ hub, store: { save() {}, remove() {} }, onSummariesChange() {} }, [project])
+  const runs = new WorkflowRunStore(tempDir())
+  const history = new HistoryStore(tempDir())
+  const workflows = new WorkflowEngine({ projects, runs, history, env: { now: () => 1, call: async () => null, startSession: () => 's', sessionStatus: (_p, id) => { const status = sessionStatus(id); return status === undefined ? undefined : { status, running: true } }, shell: async () => ({}) } })
+  const call = (method, params, attribution) => dispatchV2(method, { projectId: 'p1', ...params }, { hub, projects, history, workflows, workflowRuns: runs, sessions: { agentRegistry: { checkOn() {} } }, ...(attribution ? { attribution } : {}) })
+  const kinds = () => history.feed('p1', { types: ['workflow'] }).events.map((e) => e.kind)
+  return { call, projects, workflows, runs, kinds }
+}
+
+test('welcome lists workflows', () => {
+  assert.ok(welcomeCapabilities(false).includes('workflows'))
+})
+
+test('save, run, list, get, delete', async () => {
+  const s = setup()
+  const saved = await s.call('workflow.save', { workflow: draft() })
+  assert.deepEqual([saved.ok, saved.result.version, saved.result.problems], [true, 1, []])
+  const id = saved.result.id
+  assert.equal(s.projects.require('p1').workflows[0].name, 'Ship')
+  const ran = await s.call('workflow.run', { workflowId: id, worktreeId: 'wt1' })
+  assert.equal(ran.ok, true)
+  await s.workflows.settled('p1', ran.result.runId)
+  const listed = await s.call('workflowRun.list', { workflowId: id })
+  assert.deepEqual(listed.result.runs.map((r) => [r.id, r.status, r.subject]), [[ran.result.runId, 'succeeded', { repositoryId: 'r1', worktreeId: 'wt1' }]])
+  const got = await s.call('workflowRun.get', { runId: ran.result.runId })
+  assert.deepEqual(got.result.run.steps.map((x) => x.nodeId), ['t', 'end'])
+  assert.equal((await s.call('workflowRun.cancel', { runId: ran.result.runId })).error.code, 'BAD_REQUEST')
+  assert.deepEqual(await s.call('workflow.delete', { workflowId: id }), { ok: true, result: null })
+  assert.equal(s.projects.require('p1').workflows, undefined)
+  assert.deepEqual((await s.call('workflowRun.list', {})).result.runs, [])
+})
+
+test('errors: bad input, unknown ids, broken workflow saved disabled and refused to run', async () => {
+  const s = setup()
+  assert.equal((await s.call('workflow.save', { workflow: draft({ name: '' }) })).error.code, 'BAD_REQUEST')
+  const broken = await s.call('workflow.save', { workflow: draft({ edges: [] }) })
+  assert.deepEqual(broken.result.problems.filter((x) => x.severity === 'error').map((x) => x.nodeId), ['t'])
+  assert.equal(s.projects.require('p1').workflows[0].enabled, false)
+  assert.equal((await s.call('workflow.run', { workflowId: broken.result.id, worktreeId: 'wt1' })).error.code, 'BAD_REQUEST')
+  assert.equal((await s.call('workflow.run', { workflowId: broken.result.id, worktreeId: 'nope' })).error.code, 'NOT_FOUND')
+  assert.equal((await s.call('workflowRun.get', { runId: 'nope' })).error.code, 'NOT_FOUND')
+  assert.equal((await s.call('workflow.delete', { workflowId: 'nope' })).error.code, 'NOT_FOUND')
+})
+
+test('without an engine the methods that run anything are TOOL_ERROR', async () => {
+  const hub = new TopicHub()
+  const projects = new ProjectState({ hub, store: { save() {}, remove() {} }, onSummariesChange() {} }, [{ id: 'p1', name: 'D', settings: {}, globalSessions: [], repositories: [] }])
+  const outcome = await dispatchV2('workflow.run', { projectId: 'p1', workflowId: 'w' }, { hub, projects })
+  assert.equal(outcome.error.code, 'TOOL_ERROR')
+})
+
+const MCP = { actor: { kind: 'mcp', terminalId: 'tm1', sessionTitle: 'Claude' } }
+
+test('save history: created, edited, unchanged and position-only saves record nothing, enabled/disabled', async () => {
+  const s = setup()
+  const { id } = (await s.call('workflow.save', { workflow: draft() })).result
+  assert.deepEqual(s.kinds(), ['workflow.created'])
+  await s.call('workflow.save', { workflow: draft({ id, name: 'Ship it' }) })
+  assert.deepEqual(s.kinds(), ['workflow.edited', 'workflow.created'])
+  await s.call('workflow.save', { workflow: draft({ id, name: 'Ship it' }) })
+  assert.equal(s.kinds().length, 2, 'an unchanged save records nothing')
+  const moved = draft({ id, name: 'Ship it' })
+  moved.nodes[1].position = { x: 300, y: 120 }
+  await s.call('workflow.save', { workflow: moved })
+  assert.equal(s.kinds().length, 2, 'moving a node is layout, not an edit')
+  await s.call('workflow.save', { workflow: draft({ id, name: 'Ship it', enabled: false }) })
+  assert.deepEqual(s.kinds().slice(0, 1), ['workflow.disabled'])
+  await s.call('workflow.save', { workflow: draft({ id, name: 'Ship it', enabled: true }) })
+  assert.deepEqual(s.kinds().slice(0, 1), ['workflow.enabled'])
+  assert.equal(s.kinds().length, 4)
+})
+
+test('save history: a broken save the server stores disabled is an edit, not a disable', async () => {
+  const s = setup()
+  const { id } = (await s.call('workflow.save', { workflow: draft() })).result
+  await s.call('workflow.save', { workflow: draft({ id, edges: [] }) })
+  assert.equal(s.projects.require('p1').workflows[0].enabled, false)
+  assert.deepEqual(s.kinds(), ['workflow.edited', 'workflow.created'])
+  // Fixed again: stored enabled. The stored workflow was disabled and the caller asks enabled, so it is
+  // recorded as enabled (the store cannot tell the server's disable from the user's); the edit folds.
+  await s.call('workflow.save', { workflow: draft({ id }) })
+  assert.equal(s.projects.require('p1').workflows[0].enabled, true)
+  assert.deepEqual(s.kinds(), ['workflow.enabled', 'workflow.edited', 'workflow.created'])
+})
+
+test('save history: autosaves of a broken workflow record no enabled; the fixing save records one; a user disable still records', async () => {
+  const s = setup()
+  const { id } = (await s.call('workflow.save', { workflow: draft({ edges: [] }) })).result
+  await s.call('workflow.save', { workflow: draft({ id, edges: [] }) })
+  await s.call('workflow.save', { workflow: draft({ id, name: 'Ship 2', edges: [] }) })
+  assert.ok(!s.kinds().includes('workflow.enabled'), s.kinds().join())
+  await s.call('workflow.save', { workflow: draft({ id, name: 'Ship 2' }) })
+  assert.equal(s.kinds().filter((k) => k === 'workflow.enabled').length, 1)
+  await s.call('workflow.save', { workflow: draft({ id, name: 'Ship 2', enabled: false }) })
+  assert.equal(s.kinds()[0], 'workflow.disabled')
+})
+
+test('delete is refused while a run is going; afterwards its stored runs go with it', async () => {
+  let status = 'working'
+  const s = setup({ sessionStatus: () => status })
+  const agent = draft({
+    nodes: [node('t', 'trigger.manual'), node('a', 'action.startAgent', { prompt: 'go', wait: true, timeoutMinutes: 1 }), node('end', 'logic.end')],
+    edges: [{ id: 'e1', from: { node: 't', port: 'next' }, to: { node: 'a' } }, { id: 'e2', from: { node: 'a', port: 'next' }, to: { node: 'end' } }]
+  })
+  const saved = (await s.call('workflow.save', { workflow: agent })).result
+  assert.deepEqual(saved.problems.filter((p) => p.severity === 'error'), [])
+  const { runId } = (await s.call('workflow.run', { workflowId: saved.id, worktreeId: 'wt1' })).result
+  assert.equal((await s.workflows.settled('p1', runId)).status, 'waiting')
+  assert.equal((await s.call('workflow.delete', { workflowId: saved.id })).error.code, 'CONFLICT')
+  assert.equal((await s.call('workflowRun.cancel', { runId })).ok, true)
+  assert.equal(s.runs.list('p1', saved.id).length, 1)
+  assert.equal((await s.call('workflow.delete', { workflowId: saved.id })).ok, true)
+  assert.deepEqual(s.runs.list('p1', saved.id), [])
+  status = 'done'
+  s.workflows.stop()
+})
+
+test('workflowRun.list: limit bounds and the default of 50', async () => {
+  const s = setup()
+  for (const limit of [0, 201, 1.5, '5']) assert.equal((await s.call('workflowRun.list', { limit })).error.code, 'BAD_REQUEST', String(limit))
+  const { id } = (await s.call('workflow.save', { workflow: draft({ settings: { concurrency: 'parallel' } }) })).result
+  for (let i = 0; i < 52; i++) {
+    const { runId } = (await s.call('workflow.run', { workflowId: id, worktreeId: 'wt1' })).result
+    await s.workflows.settled('p1', runId)
+  }
+  // The store keeps the newest 50 ended runs per workflow anyway; the default limit is 50 too
+  assert.equal((await s.call('workflowRun.list', {})).result.runs.length, 50)
+  assert.equal((await s.call('workflowRun.list', { limit: 3 })).result.runs.length, 3)
+  assert.equal((await s.call('workflowRun.list', { limit: 200 })).ok, true)
+})
+
+test('a run started over MCP is triggered by mcp', async () => {
+  const s = setup()
+  const { id } = (await s.call('workflow.save', { workflow: draft() })).result
+  const { runId } = (await s.call('workflow.run', { workflowId: id, worktreeId: 'wt1' }, MCP)).result
+  await s.workflows.settled('p1', runId)
+  assert.deepEqual((await s.call('workflowRun.get', { runId })).result.run.trigger, { kind: 'manual', by: 'mcp' })
+})
+
+test('workflow.save: expectedVersion matches, is stale (CONFLICT), or is left out; an identical save keeps the version', async () => {
+  const s = setup()
+  const { id } = (await s.call('workflow.save', { workflow: draft() })).result
+  const matched = await s.call('workflow.save', { workflow: draft({ id, name: 'Ship it' }), expectedVersion: 1 })
+  assert.deepEqual([matched.ok, matched.result.version], [true, 2])
+  const stale = await s.call('workflow.save', { workflow: draft({ id, name: 'Other' }), expectedVersion: 1 })
+  assert.deepEqual([stale.error.code, stale.error.message], ['CONFLICT', 'the workflow was changed elsewhere (version 2, expected 1): reload it'])
+  assert.equal(s.projects.require('p1').workflows[0].name, 'Ship it')
+  assert.equal((await s.call('workflow.save', { workflow: draft({ id: 'gone' }), expectedVersion: 1 })).error.code, 'CONFLICT')
+  for (const expectedVersion of [0, 1.5, '1', null]) {
+    assert.equal((await s.call('workflow.save', { workflow: draft({ id }), expectedVersion })).error.code, 'BAD_REQUEST', String(expectedVersion))
+    assert.equal((await s.call('workflow.save', { workflow: draft(), expectedVersion })).error.code, 'BAD_REQUEST', String(expectedVersion))
+  }
+  const created = await s.call('workflow.save', { workflow: draft({ name: 'New' }), expectedVersion: 7 })
+  assert.deepEqual([created.ok, created.result.version], [true, 1])
+  const omitted = await s.call('workflow.save', { workflow: draft({ id, name: 'Ship 3' }) })
+  assert.equal(omitted.result.version, 3)
+  const before = structuredClone(s.projects.require('p1').workflows.find((w) => w.id === id))
+  const kinds = s.kinds().length
+  const same = await s.call('workflow.save', { workflow: draft({ id, name: 'Ship 3' }), expectedVersion: 3 })
+  assert.deepEqual(same.result, { id, version: 3, problems: [] })
+  assert.deepEqual(s.projects.require('p1').workflows.find((w) => w.id === id), before)
+  assert.equal(s.kinds().length, kinds)
+})
+
+test('workflowRun.list summaries carry who started the run', async () => {
+  const s = setup()
+  const { id } = (await s.call('workflow.save', { workflow: draft({ settings: { concurrency: 'parallel' } }) })).result
+  const byUser = (await s.call('workflow.run', { workflowId: id, worktreeId: 'wt1' })).result.runId
+  await s.workflows.settled('p1', byUser)
+  const byMcp = (await s.call('workflow.run', { workflowId: id, worktreeId: 'wt1' }, MCP)).result.runId
+  await s.workflows.settled('p1', byMcp)
+  const runs = (await s.call('workflowRun.list', { workflowId: id })).result.runs
+  assert.deepEqual(Object.fromEntries(runs.map((r) => [r.id, r.by])), { [byUser]: 'user', [byMcp]: 'mcp' })
+  assert.equal(s.projects.require('p1').workflows[0].lastRun.by, 'mcp')
+})
+
+test('a string run input over 10000 characters is refused', async () => {
+  const s = setup()
+  const { id } = (await s.call('workflow.save', { workflow: draft({ inputs: [{ key: 'note', label: 'Note', type: 'string', required: false }] }) })).result
+  const out = await s.call('workflow.run', { workflowId: id, worktreeId: 'wt1', inputs: { note: 'x'.repeat(10_001) } })
+  assert.deepEqual([out.error.code, out.error.message], ['BAD_REQUEST', 'input "note" is too long (at most 10000 characters)'])
+  assert.equal((await s.call('workflow.run', { workflowId: id, worktreeId: 'wt1', inputs: { note: 'x'.repeat(10_000) } })).ok, true)
+})
+
+test('workflow.run refuses a worktree with no branch checked out (detached HEAD)', async () => {
+  const s = setup()
+  const { id } = (await s.call('workflow.save', { workflow: draft() })).result
+  s.projects.apply('p1', (d) => { delete d.repositories[0].worktrees[0].branch })
+  const out = await s.call('workflow.run', { workflowId: id, worktreeId: 'wt1' })
+  assert.deepEqual([out.error?.code, out.error?.message], ['BAD_REQUEST', 'the worktree has no branch checked out'])
+})

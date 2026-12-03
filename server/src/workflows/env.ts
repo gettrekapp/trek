@@ -1,0 +1,210 @@
+// The real WorkflowEnv (nodes.ts): v2 methods as Trek with the run as the reason, sessions through
+// the session manager with the server-only workflow context, tickets and pull request links through
+// the project's plugins, and commands through a POSIX `sh -c` in the worktree.
+import { spawn } from 'node:child_process'
+import { existsSync } from 'node:fs'
+import { MAX_SHELL_OUTPUT } from '../../../src/shared/model/workflows.ts'
+import { commandPath } from '../../../src/host/commandPath.ts'
+import { hidden } from '../../../src/host/childOptions.ts'
+import { killTree, killTreeSync } from '../../../src/host/processTree.ts'
+import { parseTicketInput, pullRequestUrl } from '../branchLinks.ts'
+import { codedError } from '../errors.ts'
+import { recordSessionStarted } from '../history/sessionRecorder.ts'
+import { repoIn } from '../projects/model.ts'
+import { dispatchV2, type V2Context } from '../v2.ts'
+import type { WorkflowEnv } from './nodes.ts'
+
+type Shell = WorkflowEnv['shell']
+type ShellResult = Awaited<ReturnType<Shell>>
+
+/** The size of a session a workflow starts, until a client attaches and resizes it (an automation's run tab's) */
+const SESSION_COLS = 120
+const SESSION_ROWS = 32
+/** After the shell exits, how long its pipes may stay open (a background job holding them) before they are cut */
+const DRAIN_MS = 500
+
+/** Collects a stream's first MAX_SHELL_OUTPUT bytes (bytes, not characters: a multi-byte character cut at the cap decodes as U+FFFD); the rest is read and dropped, so the pipe never fills */
+function capped(): { add(chunk: Buffer): void; text(): string } {
+  const parts: Buffer[] = []
+  let size = 0
+  return {
+    add(chunk) {
+      if (size >= MAX_SHELL_OUTPUT) return
+      const part = chunk.length > MAX_SHELL_OUTPUT - size ? chunk.subarray(0, MAX_SHELL_OUTPUT - size) : chunk
+      parts.push(part)
+      size += part.length
+    },
+    text: () => Buffer.concat(parts, size).toString('utf8')
+  }
+}
+
+/** The server's own variables for its sessions: a command run by a workflow is not one of them */
+const DROPPED_ENV = /^(TREK_TERMINAL_ID|TREK_SESSION_ID|TREK_WORKTREE_.*)$/
+
+function commandEnv(added: Record<string, string>): NodeJS.ProcessEnv {
+  const base: NodeJS.ProcessEnv = {}
+  for (const [k, v] of Object.entries(process.env)) if (!DROPPED_ENV.test(k.toUpperCase())) base[k] = v
+  return { ...base, ...added }
+}
+
+export type ShellRunner = Shell & {
+  /** Kills every command still running, at once (the server is shutting down) */
+  stopAll(): void
+}
+
+/**
+ * Runs `sh -c command` in `cwd`, with `env` added to the server's environment (less the server's own
+ * session variables). A command's syntax is POSIX sh's (its values arrive as "${TREK_WF_i}"), so
+ * Windows runs it with the `sh` on PATH (Git for Windows'), not cmd.exe; without one the step fails
+ * with exit code 127. The step owns the command's process group (POSIX): when `sh` exits, at the
+ * timeout, or when `signal` aborts (`stopped`), the whole group is SIGKILLed, so nothing it started
+ * outlives the step (Windows: taskkill /T /F of its tree at the timeout or abort). Never throws.
+ */
+export function shellRunner(platform: NodeJS.Platform = process.platform): ShellRunner {
+  const posix = platform !== 'win32'
+  /** The commands running now: their pids, for stopAll */
+  const live = new Set<number>()
+  const run: Shell = (command, cwd, timeoutMs, env, signal) =>
+    new Promise<ShellResult>((resolve) => {
+      const stdout = capped()
+      const stderr = capped()
+      let timedOut = false
+      let stopped = false
+      let done = false
+      let timer: NodeJS.Timeout | undefined
+      let drain: NodeJS.Timeout | undefined
+      let pid: number | undefined
+      let exited = false
+      const onAbort = (): void => {
+        if (done || exited) return
+        stopped = true
+        void killTree(pid, { platform })
+      }
+      const finish = (exitCode: number, extra = ''): void => {
+        if (done) return
+        done = true
+        clearTimeout(timer)
+        clearTimeout(drain)
+        signal?.removeEventListener('abort', onAbort)
+        if (pid !== undefined) live.delete(pid)
+        const err = stderr.text()
+        resolve({ exitCode, stdout: stdout.text(), stderr: extra ? (err ? `${err}\n${extra}` : extra) : err, timedOut, ...(stopped ? { stopped: true } : {}) })
+      }
+      if (signal?.aborted) {
+        stopped = true
+        finish(130, 'stopped before it started')
+        return
+      }
+      if (!existsSync(cwd)) {
+        finish(127, `the folder ${cwd} doesn't exist`)
+        return
+      }
+      const childEnv = commandEnv(env)
+      let child: ReturnType<typeof spawn>
+      try {
+        // POSIX: /bin/sh as it is (commandPath leaves it); Windows: the sh on PATH
+        child = spawn(commandPath(posix ? '/bin/sh' : 'sh', { env: childEnv, platform }), ['-c', command], hidden({ cwd, env: childEnv, stdio: ['ignore', 'pipe', 'pipe'] as ['ignore', 'pipe', 'pipe'], detached: posix }))
+      } catch (err) {
+        finish(127, posix ? (err as Error).message : `${(err as Error).message}; workflow commands need a POSIX sh on PATH (Git for Windows')`)
+        return
+      }
+      pid = child.pid
+      if (pid !== undefined) live.add(pid)
+      signal?.addEventListener('abort', onAbort, { once: true })
+      child.stdout!.on('data', (c: Buffer) => stdout.add(c))
+      child.stderr!.on('data', (c: Buffer) => stderr.add(c))
+      timer = setTimeout(() => {
+        if (exited) return
+        timedOut = true
+        // Only the tree this command started: its own process group, never a pattern
+        void killTree(pid, { platform })
+      }, Math.max(0, timeoutMs))
+      child.once('error', (err) => finish(127, err.message))
+      child.once('exit', (code, signalName) => {
+        exited = true
+        clearTimeout(timer)
+        // What sh left in the background ends with the step (the group outlives sh while a member does)
+        if (posix) void killTree(pid, { platform })
+        const exitCode = code ?? (signalName ? 128 + signalNumber(signalName) : 1)
+        drain = setTimeout(() => {
+          child.stdout?.destroy()
+          child.stderr?.destroy()
+          finish(exitCode)
+        }, DRAIN_MS)
+        child.once('close', () => finish(exitCode))
+      })
+    })
+  return Object.assign(run, {
+    stopAll() {
+      for (const pid of [...live]) killTreeSync(pid, { platform })
+    }
+  })
+}
+
+const SIGNALS: Partial<Record<NodeJS.Signals, number>> = { SIGHUP: 1, SIGINT: 2, SIGQUIT: 3, SIGKILL: 9, SIGTERM: 15 }
+const signalNumber = (signal: NodeJS.Signals): number => SIGNALS[signal] ?? 0
+
+export interface WorkflowEnvOptions {
+  now?: () => number
+  /** Tests: stands in for dispatchV2 */
+  dispatch?: typeof dispatchV2
+  shell?: ShellRunner
+}
+
+/** `ctx`: the server's tool-call context (mcp/tools.ts toolContext): no subscriber, no terminal */
+export function createWorkflowEnv(ctx: V2Context, options: WorkflowEnvOptions = {}): WorkflowEnv & { stopAll(): void } {
+  const dispatch = options.dispatch ?? dispatchV2
+  const shell = options.shell ?? shellRunner()
+  return {
+    now: options.now ?? Date.now,
+
+    async call(projectId, method, params, reason) {
+      const outcome = await dispatch(method, { ...params, projectId }, { ...ctx, attribution: { actor: { kind: 'trek' }, reason } })
+      if (!outcome.ok) throw codedError(outcome.error.code, outcome.error.message, outcome.error.details)
+      return outcome.result
+    },
+
+    startSession(p) {
+      // The server's own path: a client's session.start can't set a context
+      const { sessionId } = ctx.sessions.start(
+        { projectId: p.projectId, worktreeId: p.worktreeId, title: p.title, initialMessage: p.prompt, ...(p.llm !== undefined ? { llm: p.llm } : {}), cols: SESSION_COLS, rows: SESSION_ROWS },
+        { context: p.context }
+      )
+      recordSessionStarted({ history: ctx.history, attribution: { actor: { kind: 'trek' }, reason: p.reason } }, () => ctx.projects.require(p.projectId), sessionId)
+      return sessionId
+    },
+
+    sessionStatus(projectId, sessionId) {
+      const statusOf = (s: { status: string; ptyId?: string }) => ({ status: s.status, running: s.ptyId !== undefined })
+      let project
+      try {
+        project = ctx.projects.require(projectId)
+      } catch {
+        return undefined
+      }
+      const global = project.globalSessions.find((s) => s.id === sessionId)
+      if (global) return statusOf(global)
+      for (const repo of project.repositories) {
+        for (const w of repo.worktrees) {
+          const s = w.sessions.find((x) => x.id === sessionId)
+          if (s) return statusOf(s)
+        }
+      }
+      return undefined
+    },
+
+    parseTicket(projectId, text) {
+      // A link's tracker settings (a Linear workspace) are not written here, unlike set_worktree_ticket
+      return parseTicketInput(ctx.plugins?.ticketProviders(projectId) ?? [], text).ticketId
+    },
+
+    pullRequestUrl(projectId, repoId, text) {
+      const repo = repoIn(ctx.projects.require(projectId), repoId)
+      return pullRequestUrl(text.trim(), repo, ctx.plugins?.prProviders(projectId) ?? [])
+    },
+
+    shell,
+    /** Kills the shell steps' commands still running (server shutdown) */
+    stopAll: () => shell.stopAll()
+  }
+}

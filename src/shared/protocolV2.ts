@@ -13,6 +13,7 @@ import type {
 } from './model/topics.ts'
 import type { AutomationInput, ProjectSettings, ProjectSummary, Project, TaskInput } from './model/types.ts'
 import type { LlmProviderId, LlmSelection } from './providers/types.ts'
+import type { RunStatus, WorkflowInputDraft, WorkflowProblem, WorkflowRun, WorkflowRunSummary } from './model/workflows.ts'
 import type { StatePatch } from './sync/topicState.ts'
 import type { PushKinds } from './push.ts'
 import type { PluginPresence, PluginSettingValues } from './plugins/manifest.ts'
@@ -306,6 +307,8 @@ export const CAPABILITY = {
   update: 'update',
   /** Automations: `automation.save`, `automation.delete`, `automation.runNow`, `automation.resolveMissed`, and `Project.automations` */
   automations: 'automations',
+  /** Workflows: `workflow.save`, `workflow.delete`, `workflow.run`, `workflowRun.list`, `workflowRun.get`, `workflowRun.cancel`, `Project.workflows` and `Project.workflowRuns` */
+  workflows: 'workflows',
   /** Tasks: `task.save`, `task.setCompleted`, `task.setArchived`, `task.delete`, `task.reorder`, `task.start`, `Project.tasks` and the `tasksEnabled` setting */
   tasks: 'tasks',
   /** `plugins.install` and `plugins.remove`: a client may install a plugin on the server, or remove one (theme plugins) */
@@ -516,6 +519,12 @@ export interface MethodParamsV2 {
   'automation.delete': ProjectRef & { automationId: string }
   'automation.runNow': ProjectRef & { automationId: string }
   'automation.resolveMissed': ProjectRef & { run: string[]; dismiss: string[] }
+  'workflow.save': ProjectRef & { workflow: WorkflowInputDraft; expectedVersion?: number }
+  'workflow.delete': ProjectRef & { workflowId: string }
+  'workflow.run': ProjectRef & { workflowId: string; worktreeId?: string | null; inputs?: Record<string, unknown> }
+  'workflowRun.list': ProjectRef & { workflowId?: string; limit?: number }
+  'workflowRun.get': ProjectRef & { runId: string }
+  'workflowRun.cancel': ProjectRef & { runId: string }
   // Tasks
   'task.save': ProjectRef & { task: TaskInput; expectedUpdatedAt?: number }
   'task.setCompleted': ProjectRef & { taskId: string; completed: boolean }
@@ -552,7 +561,7 @@ export interface MethodParamsV2 {
         repoId?: string
         branch?: string
         level?: 1 | 2 | 3
-        types?: readonly ('worktree' | 'automation' | 'task' | 'session')[]
+        types?: readonly ('worktree' | 'automation' | 'workflow' | 'task' | 'session')[]
         actor?: 'user' | 'mcp' | 'trek'
         before?: string
         limit?: number
@@ -782,6 +791,12 @@ export interface MethodResultsV2 {
   'automation.delete': null
   'automation.runNow': { sessionId: string }
   'automation.resolveMissed': { started: { automationId: string; sessionId?: string; error?: string }[] }
+  'workflow.save': { id: string; version: number; problems: WorkflowProblem[] }
+  'workflow.delete': null
+  'workflow.run': { runId: string; status: RunStatus }
+  'workflowRun.list': { runs: WorkflowRunSummary[] }
+  'workflowRun.get': { run: WorkflowRun }
+  'workflowRun.cancel': null
   'task.save': { id: string; updatedAt: number }
   'task.setCompleted': null
   'task.setArchived': null

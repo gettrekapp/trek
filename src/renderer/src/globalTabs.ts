@@ -1,6 +1,7 @@
-// Which Global tabs the drawer shows: every tab but an automation's run tab (`Session.context`),
-// which shows on the Automations page instead (automationConsole.ts). Pure (the store import is a
-// type), so `node --test` imports it.
+// Which Global tabs the drawer shows: every tab but an automation's run tab (`Session.context` of
+// kind 'automation'), which shows on the Automations page instead (automationConsole.ts). A workflow
+// run's session (kind 'workflow') is a normal tab here. Pure (the store import is a type), so
+// `node --test` imports it.
 import { isRunTab } from './automationConsole.ts'
 import type { PendingDecision, TerminalMeta } from './store'
 

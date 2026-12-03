@@ -145,8 +145,9 @@ new optional field needs no capability: its absence says enough.
 | `promote` | Promote to primary and its reverse (see [Promote to primary](#promote-to-primary)): `worktree.promote` and `worktree.demote`, each with `dryRun`, and the MCP tool `promote_to_primary`'s confirmation: `promote.request` to the windows that listen (`promote.listen`), `promote.claim` from the one that confirms (then its `worktree.promote {requestId}`) or `promote.answer` to decline, then `promote.settled` |
 | `automations` | Per-project scheduled prompts (see [Automations](#automations)): `automation.save`, `automation.delete`, `automation.runNow`, `automation.resolveMissed`, and `Project.automations` |
 | `tasks` | Per-project tasks (see [Tasks](#tasks)): `task.save`, `task.setCompleted`, `task.setArchived`, `task.delete`, `task.reorder`, `task.start`, `Project.tasks` and the `tasksEnabled` setting. Without it a client shows no Tasks page |
+| `workflows` | Per-project no-code workflows (see [Workflows](#workflows)): `workflow.save`, `workflow.delete`, `workflow.run`, `workflowRun.list`, `workflowRun.get`, `workflowRun.cancel`, `Project.workflows` and `Project.workflowRuns` |
 | `history` | `history.list` and the `history.added` event (the worktree history, see [Worktree history](#worktree-history)) |
-| `projectHistory` | `history.list`'s project feed (no branch, or `scope: 'feed'`), and automation, task and session entries in the history (see [Project history](#project-history)); a client without it hides the project's History page |
+| `projectHistory` | `history.list`'s project feed (no branch, or `scope: 'feed'`), and automation, workflow, task and session entries in the history (see [Project history](#project-history)); a client without it hides the project's History page |
 | `ui` | Clients say what they show (see [What a client shows](#what-a-client-shows)): `ui.report`, the event `ui.focus`, and the MCP tools `get_selected_worktree` and `focus_session` |
 | `mcpTools` | `mcpTools.list`: the MCP tools a session can call, Trek's and the other servers' configured for Claude Code on the server's machine (see [MCP tools a session can call](#mcp-tools-a-session-can-call)) |
 | `pairing` | Phone pairing (see [Phone pairing](#phone-pairing)): `pairing.create`, and a `pairingCode` redeemed at `hello`. Every server; a phone reaches the local one only through its phone listener (`phoneAccess`) |
@@ -1400,6 +1401,194 @@ For the smokes only: `TREK_SERVER_AUTOMATION_TICK_MS` (a whole number of millise
 number (milliseconds since the epoch) is the scheduler's "now", read at each use (`Date.now` when it
 can't be read).
 
+## Workflows
+
+With the capability `workflows`, a project holds no-code processes: node graphs the server runs
+step by step. A project's `Project.workflows` (saved with the project and published on the project
+topic, like automations) carries each `Workflow`, with its newest run's summary as `lastRun`;
+`Project.workflowRuns` lists the summaries of the runs that are `queued`, `running` or `waiting`.
+The runs themselves (with their steps) live in the server's own store, apart from the project, so
+step records never grow its patches: newest first, the last 50 ended runs per workflow are kept
+(oldest dropped first, and sooner if a project's runs pass 16 MiB), and an ended run's `stdout` and
+`stderr` are trimmed to their last 4096 characters. A window showing a run refetches it
+(`workflowRun.get`) when its summary's `updatedAt` changes.
+
+**Graph.** A `Workflow` is `{id, name, description?, enabled, version, inputs, nodes, edges,
+settings, createdAt, updatedAt, lastRun?}`. `name` 1-80 characters, `description` at most 500,
+at most 50 workflows per project (`CAPACITY`), 200 nodes, 400 edges and 20 inputs. `version` is 1
+on create and bumped by every save that changes the workflow; a save whose stored result would be
+identical (same name, description, `enabled` after the server's forcing, inputs, nodes with their
+positions, edges and settings) changes nothing: no new `version` or `updatedAt`, no history, and it
+returns the current `id`, `version` and `problems`.
+
+- A **node** is `{id, kind, position: {x, y}, config, onError?}`; `id` is a letter then letters,
+  digits or `_` (at most 40), unique in the workflow, and read as `steps.<id>`; `config` is an object
+  of at most 32,000 characters as JSON (unknown keys are kept).
+- An **edge** is `{id, from: {node, port}, to: {node}}`. Each port has at most one edge; nothing
+  leads into the trigger.
+- **Ports.** Most nodes have one, `next`; `logic.if` has `true` and `false`; `logic.end` has none.
+  `onError` (absent: `fail`) says what a failing step does: `fail` fails the run, `continue` goes on by
+  the step's one port (only for a step with one port), `route` adds an `error` port (not on a trigger
+  or End) and leaves by it. The failed step's `steps.<id>.error` holds its message. A trigger can't fail:
+  `onError` on it is a warning (`a trigger has no error handling: onError is ignored`).
+- **Settings.** `settings.concurrency` is what a run does while another of the workflow is going
+  (`queued`, `running` or `waiting`) with the same `concurrencyKey`, the subject worktree's id at
+  start (`null` for a run without one): `parallel` runs both, `skip` refuses the new run (`CONFLICT`),
+  `queue` holds it as `queued` until the others end, oldest first. The trigger's `allowNoWorktree`
+  (`trigger.manual` config) allows runs without a worktree.
+- **Inputs** are what a run is asked for: `{key, label, type, options?, required}`; `key` is a
+  lowercase letter then letters, digits or `_` (at most 40), unique, read as `inputs.<key>`; `label` 1-80
+  characters; `type` `string` (a run's value at most 10,000 characters), `number`, `boolean` or `enum`
+  (`options`: 1-50 distinct non-empty strings). An optional input that is not given reads as empty.
+
+| `kind` | config | outputs (`steps.<id>.…`) | ports |
+|---|---|---|---|
+| `trigger.manual` | `allowNoWorktree?` | none | `next` |
+| `logic.if` | `condition` (an expression) | none | `true`, `false` |
+| `logic.end` | `outcome?`: `succeeded` (default) or `failed` | none | none |
+| `logic.wait` | `minutes` (1-10080); waits | none | `next` |
+| `action.createWorktree` | `repositoryId`, `branch` (template): `worktree.create` with a new branch; the new worktree becomes the run's subject | `worktreeId`, `branch` | `next` |
+| `action.startAgent` | `prompt` (template), `title?` (template; newlines and tabs become single spaces, then cut to 80 characters), `llm?`, `wait?`, `timeoutMinutes?` (1-1440, default 60) | `sessionId`, `status` (`started`, or with `wait` `done` / `complete` / `exited` / `timeout`) | `next` |
+| `action.sendPrompt` | `from` (the id of a Start agent step that ran before on every path, whose session gets the prompt), `prompt` (template), `wait?`, `timeoutMinutes?` (1-1440, default 60) | `status` | `next` |
+| `action.shell` | `command` (a shell template, below), `timeoutMinutes?` (1-120, default 10) | `exitCode`, `stdout`, `stderr` | `next` |
+| `action.setTag` | `tag` (a tag name, or `null` for none) | none | `next` |
+| `action.setNote` | `note` (template), `mode`: `replace` or `append` | none | `next` |
+| `action.setTicket` | `ticket` (template: an id or a link) | none | `next` |
+| `action.linkPr` | `url` (template: a link or number), `watch?` | none | `next` |
+
+With `wait` on, Start agent and Send prompt park the run until the session settles (`done`,
+`complete`, `exited`, or gone) or `timeoutMinutes` pass (the step then fails, `status` `timeout`);
+Send prompt waits only once the session has been busy since the prompt (it may already be `done`);
+a session that exits (or is stopped) resumes either at once, `exited`.
+The worktree and branch steps need a worktree (the run's, or the one Create worktree made); Start
+agent without one starts a Global session. Every change a step makes (`worktree.create`, tags, note,
+ticket, pull request link) is made as `trek` with the reason `workflow <name> run <id>`.
+
+**Validation.** `validateWorkflow` (`src/shared/workflows/validate.ts`, also the canvas's) gives a
+list of problems `{severity: 'error' | 'warning', message, nodeId?, edgeId?, field?}`. The main rules:
+exactly one trigger; every edge joins known nodes by a port the source has, at most one edge per
+port, none into the trigger; every port of a node the trigger reaches is connected (to the next
+step or End); a node the trigger can't reach is a warning; a loop must have a Wait in it; `continue`
+only on a step with one port; each node's config values (the table above), each expression and template
+checked against what the node can read (below), a Send prompt's `from` naming a Start agent that
+succeeded before it on every path, and a node that needs a worktree (the shell, tag, note, ticket and
+pull request steps) only where the run has one: when the trigger forbids runs without one, or after a
+Create worktree that succeeded on every path in.
+
+`workflow.save` never refuses a graph for its problems (a window saves as the user edits): it returns
+them, and a workflow with any error is stored `enabled: false`. A malformed draft (a bad id, an unknown
+kind, a missing field, a limit above) is `BAD_REQUEST`. With `expectedVersion` (a positive integer) an
+update is refused with `CONFLICT` (`the workflow was changed elsewhere (version <stored>, expected
+<given>): reload it`) when the stored workflow's `version` differs or the workflow is gone; left out, a
+save overwrites whatever is stored. A create ignores it (once it is a positive integer). A run keeps a
+snapshot of the graph it started with.
+
+**Expressions and templates.** An `if` condition is an expression: literals (text in `"…"` or `'…'`,
+numbers, `true`, `false`, `null`), property paths, `[a, b]` lists (only after `in`), `== != < > <= >=`,
+`contains` (text in text, or an item in a list), `in`, `!`, `&&`, `||` and parentheses; no calls. It is
+type-checked when saved (the result must be yes/no; `<` and `>` take two numbers or two dates; an enum
+is compared only with its own values). Empty (null) is safe: it equals only `null`, so `x != 0` is true
+for an empty `x`, and ordering and `contains` with an empty value are false. A template is text with
+`{{ path }}` holes: paths only, no expressions. A hole whose value is empty in the run, or an object,
+fails the step (a list of text, numbers or yes/no is joined with `, `); `\{{` writes a literal `{{`
+in a shell command.
+
+What a node can read (`src/shared/workflows/properties.ts`):
+
+| path | type |
+|---|---|
+| `worktree.id`, `.name`, `.branch`, `.path` | text; `worktree` is empty when the run may have no worktree |
+| `worktree.tag`, `.note` | text or empty |
+| `worktree.customTags` | list of text |
+| `ticket.id` | text; `ticket` is empty without a ticket |
+| `pr.url`, `pr.watched` | text, yes/no; `pr` is empty without a pull request |
+| `trigger.kind`, `trigger.by` | `manual`; `user`, `mcp` or `trek` |
+| `inputs.<key>` | the input's type, or empty when optional |
+| `steps.<id>.<output>` | the step's outputs (table above); empty-able when the step may have been skipped or failed |
+| `steps.<id>.error` | text or empty |
+
+Only steps that ran on every path to the node are readable (`steps.<id>` of a step on one branch of an
+`if` is not, after the branches join). A step that may have failed on the way (an `error` edge, or
+`continue` on error) has all its outputs empty-able. The values are read when the step starts, so
+they follow the worktree as it is then.
+
+**The shell step.** Runs `sh -c` (POSIX; on Windows the `sh` on PATH, e.g. Git for Windows', and
+exit code 127 without one) in the subject worktree's folder, with the server's environment less
+`TREK_TERMINAL_ID`, `TREK_SESSION_ID` and `TREK_WORKTREE_*` (it is not one of the sessions), and the
+run's values added. A value never enters the command's text: each `{{ path }}` becomes the variable
+`TREK_WF_<i>` (i = 1, 2, ... in order of the holes), written as `"${TREK_WF_i}"` (`${TREK_WF_i}` when
+already inside `"…"`), which the shell reads as plain text. So where the shell could evaluate the
+text, a hole is refused (a save problem, and a failed step): inside `'…'` or `$'…'`, in `$( )` or
+backticks, in or after a heredoc, in `${ }`, in `$(( ))`, `(( ))`, `$[ ]`, `[[ ]]` or an array
+subscript, anywhere in a simple command with `eval`, `let`, `declare`, `typeset`, `local`, `export`,
+`readonly` or `trap`; anywhere in a simple command whose command word (after assignments, reserved
+words, `command`, `builtin` and `exec`) is `.`, `source`, `read`, `unset`, `alias`, `mapfile`,
+`readarray` or `getopts` (they take variable names, whose subscripts the shell evaluates), or
+`printf`, `test` or `[` with an unquoted `-v` word (`printf -vNAME` too); and at the start of
+`printf`'s first argument (where it reads `-v`); and in two adjacent arguments of `test` or `[`, which
+could make one value the operator (`-v`) and the next its variable name. `printf %s {{ x }}`,
+`[ {{ x }} = 1 ]` and `[ {{ x }} = {{ y }} ]` render.
+Holes in a comment are left alone. What the command does with its own arguments is the author's choice: `sh -c`, `python -c`,
+`ssh host …`, `xargs sh -c`, `find -exec sh -c` and an integer `declare -i` variable evaluate them.
+
+The step fails (its `outputs` kept) with a non-zero exit code, or when the command is still running
+after `timeoutMinutes` (it is killed), or when stopped (the run was cancelled or ended, or the server
+stopped: the step is `stopped`). A missing `sh` or folder is exit code 127. Each of `stdout` and
+`stderr` keeps its first 64 KiB (`MAX_SHELL_OUTPUT`, in bytes; the rest is read and dropped). The
+step owns the command's process group (POSIX): when `sh` exits, at the timeout, and on cancel, the
+group is killed, so nothing started in the background outlives the step (on Windows only the tree
+at the timeout or a stop). A long-running server belongs in the worktree's stack, not a step.
+
+**Runs.** A `WorkflowRun` is `{id, projectId, workflowId, workflowName, workflowVersion, snapshot:
+{inputs, nodes, edges}, subject, concurrencyKey, inputs, trigger: {kind: 'manual', by: 'user' | 'mcp' |
+'trek'}, status, steps, wait?, error?, startedAt, updatedAt, endedAt?}`. `subject` is `{repositoryId,
+worktreeId}` or `null`; Create worktree sets it. `concurrencyKey` is the worktree id the run started
+on (or `null`) and never changes. `trigger.by` is the caller's actor. A `WorkflowRunSummary` (in the
+project and in `workflowRun.list`) is `{id, workflowId, status, subject, by, startedAt, updatedAt,
+endedAt?, nodeId?, error?}`, `by` the run's `trigger.by` (who started it) and `nodeId` the step it is
+on or ended at.
+
+`status`: `queued` (held by `concurrency: queue`), `running`, `waiting` (parked on `wait`),
+`succeeded`, `failed` (`error` is `<nodeId>: <message>`), `cancelled`. A run goes `queued` →
+`running` ⇄ `waiting` → an ended status. It ends `succeeded` at an End step whose `outcome` is not
+`failed`; `failed` at a failing step with `onError: fail`, at an End with `outcome: failed`, when a
+port leads nowhere, or after 200 steps (`step limit reached (200)`).
+
+A `StepRecord` is `{nodeId, kind, status, inputs?, outputs?, port?, error?, sessionId?, startedAt,
+endedAt?}`: `status` `running`, `waiting`, `succeeded`, `failed`, `interrupted` or `cancelled`;
+`inputs` the node's config with its templates rendered (a shell step: the command text with its
+`TREK_WF_i` variables, never their values); `port` the one it left by. A `WaitCondition`, `run.wait`,
+is `{kind: 'session', sessionId, timeoutAt, needsBusy?, busySeen?}` or `{kind: 'time', at}`.
+
+Cancelling (`workflowRun.cancel`) ends the run `cancelled` and its current step with it: a running shell
+command is killed. After a server restart the engine recovers each unfinished run (`recover()`; runs a client started
+before it, which the engine is already moving or has armed, are left alone), having first rebuilt
+`Project.workflowRuns` and each workflow's `lastRun` from the store: waiting runs are re-armed (a
+session that settled meanwhile, is gone, or that no agent runs, as every session is after a restart
+until it is resumed, resumes the run at once, the last as `exited` (one marked `complete` keeps
+`complete`, unless a Send prompt wait still needs it to take up the prompt); a wait whose time or timeout has
+come likewise); a queued run starts when its turn comes; a running run whose step
+has no side effects (If, End, Wait, the trigger) goes on by running that step again; one whose step acts
+outside the run (everything else) fails, the step `interrupted` with `the server stopped during this
+step`.
+
+| Method | Params | Result |
+|---|---|---|
+| `workflow.save` | `{projectId, workflow, expectedVersion?}`. `workflow` is `{id?, name, description?, enabled, inputs, nodes, edges, settings}`: no `id` creates, an `id` updates (`NOT_FOUND` if unknown) | `{id, version, problems}`. `BAD_REQUEST` for a malformed draft or an `expectedVersion` that is not a positive integer, `CAPACITY` at 50 workflows, `CONFLICT` for an update whose `expectedVersion` differs from the stored `version` (or whose workflow is gone). `lastRun` is kept; a save whose problems include an error stores `enabled: false`; a save identical to the stored workflow keeps its `version` and `updatedAt` |
+| `workflow.delete` | `{projectId, workflowId}` | `null`; its runs are removed. `NOT_FOUND` for an unknown workflow, `CONFLICT` while a run of it is queued, running or waiting (cancel it first) |
+| `workflow.run` | `{projectId, workflowId, worktreeId?, inputs?}` | `{runId, status}` (`running`, or `queued`) as soon as the run has started, not ended. `worktreeId` (`null` or absent: none) names a worktree of the project, its repository is found by the server. `BAD_REQUEST` for a disabled workflow, one with problems, no worktree where the trigger needs one, a worktree with no branch checked out (`the worktree has no branch checked out`), or bad `inputs` (a key that is not an input, a missing required one, the wrong type); `NOT_FOUND` for an unknown workflow or worktree; `CONFLICT` for `skip` while another run is going; `TOOL_ERROR` when the server runs no workflows |
+| `workflowRun.list` | `{projectId, workflowId?, limit?}` (1-200, default 50; else `BAD_REQUEST`) | `{runs: WorkflowRunSummary[]}`, newest first, active ones included |
+| `workflowRun.get` | `{projectId, runId}` | `{run: WorkflowRun}`; `NOT_FOUND` for an unknown run |
+| `workflowRun.cancel` | `{projectId, runId}` | `null`; `NOT_FOUND` for an unknown run, `BAD_REQUEST` when it has ended |
+
+**Sessions.** A session that Start agent starts carries the server-only `Session.context`
+`{kind: 'workflow', workflowId, runId, nodeId}`, titled `<title>` (default `<workflow name> · <node id>`) and
+sized as an automation's run tab until a client attaches. It is not a run tab: every run starts its
+own, an ordinary session the user can close, and a worktree's when the run has one; without a
+worktree it is a Global session and shows in the Global drawer. A `context` param of `session.start`
+is still `BAD_REQUEST`. It is recorded in the project history as started by `trek`, with the reason
+`workflow <name> run <id>`.
+
 ## Tasks
 
 With the capability `tasks`, a project holds a to-do list, `Project.tasks` (in list order, saved
@@ -1850,13 +2039,13 @@ A promote that answers promote_to_primary is the asking MCP call's.
 ### Project history
 
 With the `projectHistory` capability the same store (and file) also keeps what happens to the
-project's automations, tasks and sessions, and `history.list` serves the whole project as one feed.
+project's automations, workflows, tasks and sessions, and `history.list` serves the whole project as one feed.
 
-A subject event carries `subject: {type, id, name}` (`type` `automation`, `task` or `session`;
+A subject event carries `subject: {type, id, name}` (`type` `automation`, `workflow`, `task` or `session`;
 `name` as it was then, at most 200 characters) and never top-level `repoId`/`branch`. Its optional
 `context: {repoId, branch}` names the worktree it happened in (a session's worktree, the branch a
 task was started on), apart from `repoId`/`branch` so a panel that filters by those never shows it.
-Optional `detail`: a one-line extra (an automation run's trigger and error), at most 2000 characters.
+Optional `detail`: a one-line extra (an automation run's trigger and error, a workflow run's error), at most 2000 characters.
 Each subject keeps its newest 500 entries, like a branch, so a frequently run automation's oldest
 runs and lifecycle entries (`automation.created`, `automation.edited`, ...) roll off.
 
@@ -1864,18 +2053,20 @@ runs and lifecycle entries (`automation.created`, `automation.edited`, ...) roll
 |---|---|---|
 | `automation.created`, `automation.edited`, `automation.enabled`, `automation.disabled`, `automation.deleted` | `automation.save` (created; or edited when anything but `enabled` changed, plus enabled / disabled when `enabled` flipped; an unchanged save records nothing), `automation.delete` | |
 | `automation.run` | the scheduler's runs: `schedule` and `missed` as `trek`, `automation.runNow` with the request's actor and reason (`run_automation`: the calling session); past runs in `Automation.history` are imported at server start (ids `run:<automationId>:<at>`) | to.text `ran` / `failed` / `skipped`; detail: the trigger and the error |
+| `workflow.created`, `workflow.edited`, `workflow.enabled`, `workflow.disabled`, `workflow.deleted` | `workflow.save` (created; or edited when the graph, name, description, inputs or settings changed, node positions apart; plus enabled / disabled when the stored `enabled` flipped: a save the server stores disabled for its problems is only an edit, and an unchanged save records nothing), `workflow.delete` | |
+| `workflow.run` | a run ending (`succeeded`, `failed`, `cancelled`), as the run's `trigger.by` (`user`, `mcp` or `trek`) | to.text the status; detail: the run's error |
 | `task.created`, `task.edited`, `task.completed`, `task.reopened`, `task.archived`, `task.unarchived`, `task.deleted` | `task.save`, `task.setCompleted`, `task.setArchived`, `task.delete` (a call that changes nothing records nothing; not `task.reorder`) | |
 | `task.started` | `task.start` (context: the new branch), even when its session fails to start | |
 | `session.started`, `session.closed` | `session.start` and `task.start`'s session, `session.close` (context: the worktree; none for a Global session; an automation's run tab is not recorded) | |
 | `session.decision` | a session asking the user to decide (`request_decision`), as that session (`mcp` actor) | |
 
-`automation.edited` and `task.edited` fold like note edits (the same actor within 5 minutes of the
+`automation.edited`, `workflow.edited` and `task.edited` fold like note edits (the same actor within 5 minutes of the
 subject's newest edit updates that entry).
 
 - `history.list {projectId, level?, types?, repoId?, branch?, scope?, actor?, before?, limit?}` →
   `{events, more}`, newest first. With `repoId` and `branch` and no `scope` it is the branch's own
   history (above; the other parameters are ignored). Otherwise it is the project feed: `level` 1–3
-  (default 3), `types` a non-empty list of `worktree`, `automation`, `task`, `session`, `repoId` the
+  (default 3), `types` a non-empty list of `worktree`, `automation`, `workflow`, `task`, `session`, `repoId` the
   repository's events (a subject event by its `context`), `branch` that branch's, subject events
   with that context included (`branch` needs `repoId`; to filter the feed by branch, pass
   `scope: 'feed'`: without it, `repoId` + `branch` is the branch's own history), `actor` `user`,
@@ -1886,8 +2077,8 @@ subject's newest edit updates that entry).
 
   | level | kinds |
   |---|---|
-  | 1 Milestones | `created`, `removed`, `promoted`, `demoted`, `moved.out`, `moved.in`; `pr` set; `prWatch.off` with an ending (merged / closed); `task.completed`, `task.started`; `automation.created`, `automation.deleted`; `automation.run` that failed |
-  | 2 Changes | `status`, `label.*`, `note`, `ticket`, `pr` unlinked; `task.created`, `task.edited`, `task.reopened`, `task.archived`, `task.unarchived`, `task.deleted`; `automation.edited`, `automation.enabled`, `automation.disabled`; `automation.run` that ran |
+  | 1 Milestones | `created`, `removed`, `promoted`, `demoted`, `moved.out`, `moved.in`; `pr` set; `prWatch.off` with an ending (merged / closed); `task.completed`, `task.started`; `automation.created`, `automation.deleted`; `automation.run` that failed; `workflow.created`, `workflow.deleted`; `workflow.run` that failed |
+  | 2 Changes | `status`, `label.*`, `note`, `ticket`, `pr` unlinked; `task.created`, `task.edited`, `task.reopened`, `task.archived`, `task.unarchived`, `task.deleted`; `automation.edited`, `automation.enabled`, `automation.disabled`; `automation.run` that ran; `workflow.edited`, `workflow.enabled`, `workflow.disabled`; `workflow.run` that succeeded or was cancelled |
   | 3 Everything | `prWatch.on`, `prWatch.off` without an ending, `automation.run` skipped, `session.*`, and any kind a client does not know |
 
 - `history.added` carries subject events too. An older client that filters it by `repoId` and
@@ -1974,7 +2165,7 @@ repositories (for Global). A worktree that is not loaded is loaded first; at
 (of `session.start`, of a session type's name, or of `session.rename`) is at most
 200 characters with no control characters, else `BAD_REQUEST`. If the agent
 cannot be spawned, no session is left behind. `Session.context` is set by the server only (an
-automation's run tab, see [Automations](#automations)): a `context` param is `BAD_REQUEST`
+automation's run tab, see [Automations](#automations), or a workflow's agent, see [Workflows](#workflows)): a `context` param is `BAD_REQUEST`
 (`context is set by the server`).
 
 **Running the agent.** The agent runs as the command of a login shell, so the pty
@@ -2349,7 +2540,7 @@ or `null`, and `watchingPullRequest` says the server watches the branch's pull r
 | `add_review_comment` | `worktree`, `file`, `line`, `comment`; `side?` (`new`, the default, or `old` for a removed line); `source?` (default the branch against its base); `terminalId?` (names the session on the comment) | `{worktree, revision, comment}`, the comment as `get_review_comments` gives it. The line's text is read from the file's patch in that source (`worktree.diff`), then `review.add` with its limits; `BAD_REQUEST` when the file has no patch there or the patch shows no such line on that side |
 | `remove_review_comment` | `worktree`, `id` | `{worktree, removed}`; through `review.remove`; `BAD_REQUEST` for a comment the user wrote (one without `by`), `NOT_FOUND` for an unknown id |
 | `get_worktree_history` | `worktree`; `limit?` (default 20, at most 100); `before?` (an entry's `id`: only older entries) | `{branch, more, entries: [{id, at, change, by, reason?}]}`, newest first; `by` is `the user`, an MCP session or `Trek` |
-| `get_project_history` | `level?` (1 milestones, 2 changes, the default, or 3 everything); `types?` (any of `worktree`, `automation`, `task`, `session`); `worktree?` (only that branch's entries, sessions and started tasks there included); `limit?` (default 20, at most 100); `before?` (an entry's `id`: only older entries) | `{more, entries: [{id, at, type, subject, change, by, reason?, detail?, worktree?}]}`, newest first, through `history.list`'s project feed (see [Project history](#project-history)); `subject` is the branch, automation, task or session name as it was; `worktree` the entry's branch; `level` may be a numeric string (`"2"`); a bad `level`, `types` or `before` is `BAD_REQUEST` |
+| `get_project_history` | `level?` (1 milestones, 2 changes, the default, or 3 everything); `types?` (any of `worktree`, `automation`, `workflow`, `task`, `session`); `worktree?` (only that branch's entries, sessions and started tasks there included); `limit?` (default 20, at most 100); `before?` (an entry's `id`: only older entries) | `{more, entries: [{id, at, type, subject, change, by, reason?, detail?, worktree?}]}`, newest first, through `history.list`'s project feed (see [Project history](#project-history)); `subject` is the branch, automation, task or session name as it was; `worktree` the entry's branch; `level` may be a numeric string (`"2"`); a bad `level`, `types` or `before` is `BAD_REQUEST` |
 | `list_session_types` | none | an array of `{id, name, systemPrompt, initialMessage?, llm?}` (no icon) |
 | `save_session_type` | `id?`, `name?`, `systemPrompt?`, `initialMessage?`, `llm?` (`{provider, model?, effort?}` or `null`) | the saved type |
 | `delete_session_type` | `sessionType` (id or name) | `{deleted: <name>}` |

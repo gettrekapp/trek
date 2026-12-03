@@ -90,15 +90,24 @@ export function checkLlm(value: unknown, agents: AgentLookup): LlmSelection | un
   return pick
 }
 
-/** A new session's context: an existing automation's, on a Global session; an automation has at most one. */
+/** A new session's context: an existing automation's, on a Global session (an automation has at most one), or a workflow run's agent node, on any session. */
 function checkContext(project: Project, value: unknown, global: boolean): SessionContext {
+  if (isRecord(value) && value.kind === 'workflow') {
+    // Only the server supplies this context (session.start refuses a client's), so the ids are not length-checked
+    const { workflowId, runId, nodeId } = value
+    if (typeof workflowId !== 'string' || typeof runId !== 'string' || typeof nodeId !== 'string') {
+      throw bad("context must be { kind: 'workflow', workflowId, runId, nodeId }")
+    }
+    if (!project.workflows?.some((w) => w.id === workflowId)) throw bad(`No workflow with id "${workflowId}"`)
+    return { kind: 'workflow', workflowId, runId, nodeId }
+  }
   if (!isRecord(value) || value.kind !== 'automation' || typeof value.automationId !== 'string') {
-    throw bad("context must be { kind: 'automation', automationId }")
+    throw bad("context must be { kind: 'automation', automationId } or { kind: 'workflow', workflowId, runId, nodeId }")
   }
   const automationId = value.automationId
   if (!global) throw bad('only a Global session can be an automation\'s run tab')
   if (!project.automations?.some((a) => a.id === automationId)) throw bad(`No automation with id "${automationId}"`)
-  if (project.globalSessions.some((s) => s.context?.automationId === automationId)) {
+  if (project.globalSessions.some((s) => s.context?.kind === 'automation' && s.context.automationId === automationId)) {
     throw codedError('CONFLICT', 'the automation already has a run tab')
   }
   return { kind: 'automation', automationId }

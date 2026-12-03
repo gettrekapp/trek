@@ -13,4 +13,7 @@ test('nextProjectPage: a click opens the page, a second click closes it, the oth
   assert.equal(nextProjectPage(null, 'notes'), 'notes')
   assert.equal(nextProjectPage('notes', 'notes'), null)
   assert.equal(nextProjectPage('notes', 'settings'), 'settings')
+  assert.equal(nextProjectPage(null, 'workflows'), 'workflows')
+  assert.equal(nextProjectPage('workflows', 'workflows'), null)
+  assert.equal(nextProjectPage('workflows', 'automations'), 'automations')
 })

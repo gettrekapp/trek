@@ -1,0 +1,298 @@
+// src/renderer/src/workflowGraph.ts
+// The canvas's edits to a workflow's graph (Editor tab). Pure: no React, no React Flow — the canvas
+// turns its gestures into these, and canvasSession.ts keeps the result, its undo and its saves.
+import type { NodeKind, OnError, Workflow, WorkflowEdge, WorkflowNode, WorkflowProblem } from '../../shared/model/workflows.ts'
+import { MAX_WORKFLOW_NODES } from '../../shared/model/workflows.ts'
+import type { NodeGroup } from '../../shared/workflows/registry.ts'
+import { NODE_DEFS, canRouteErrors, isNodeKind, portsOf } from '../../shared/workflows/registry.ts'
+
+/** The part of a workflow the canvas edits */
+export interface Graph {
+  nodes: WorkflowNode[]
+  edges: WorkflowEdge[]
+}
+
+export interface Spot {
+  x: number
+  y: number
+}
+
+/** The workflow's graph, as a deep copy */
+export function graphOf(w: Pick<Workflow, 'nodes' | 'edges'>): Graph {
+  return structuredClone({ nodes: w.nodes, edges: w.edges })
+}
+
+/** Objects with their keys sorted, recursively; arrays keep their order */
+function sortKeys(v: unknown): unknown {
+  if (Array.isArray(v)) return v.map(sortKeys)
+  if (v && typeof v === 'object') {
+    const o = v as Record<string, unknown>
+    return Object.fromEntries(Object.keys(o).sort().map((k) => [k, sortKeys(o[k])]))
+  }
+  return v
+}
+
+/**
+ * The parts of a graph the server keeps, in a fixed key order. The server rebuilds every node and
+ * edge when it stores a graph (key order, no `onError: 'fail'`, no extra fields), so a graph and
+ * its stored copy must compare equal.
+ */
+function canonical(g: Graph): unknown {
+  return {
+    nodes: g.nodes.map((n) => ({
+      id: n.id,
+      kind: n.kind,
+      x: n.position?.x,
+      y: n.position?.y,
+      config: sortKeys(n.config),
+      onError: n.onError && n.onError !== 'fail' ? n.onError : undefined
+    })),
+    edges: g.edges.map((e) => ({ id: e.id, from: e.from.node, port: e.from.port, to: e.to.node }))
+  }
+}
+
+export function sameGraph(a: Graph, b: Graph): boolean {
+  return JSON.stringify(canonical(a)) === JSON.stringify(canonical(b))
+}
+
+/** What a new step's defaults come from */
+export interface DefaultsContext {
+  /** The project's repositories' ids; the first is Create worktree's */
+  repositoryIds: readonly string[]
+  /** The project's worktree tag ids, in order; the first is Set tag's */
+  tagIds: readonly string[]
+}
+
+/** A new step's config: the choices made, the text fields empty (problems until filled) */
+export function defaultConfig(kind: NodeKind, ctx: DefaultsContext): Record<string, unknown> {
+  switch (kind) {
+    case 'trigger.manual':
+      return {}
+    case 'logic.if':
+      return { condition: '' }
+    case 'logic.end':
+      return {}
+    case 'logic.wait':
+      return { minutes: 5 }
+    case 'action.createWorktree':
+      return { repositoryId: ctx.repositoryIds[0] ?? '', branch: '' }
+    case 'action.startAgent':
+      return { prompt: '', wait: true }
+    case 'action.sendPrompt':
+      return { from: '', prompt: '', wait: true }
+    case 'action.shell':
+      return { command: '' }
+    case 'action.setTag':
+      return { tag: ctx.tagIds[0] ?? null }
+    case 'action.setNote':
+      return { mode: 'replace', note: '' }
+    case 'action.setTicket':
+      return { ticket: '' }
+    case 'action.linkPr':
+      return { url: '', watch: false }
+  }
+}
+
+const ID_BASE: Record<NodeKind, string> = {
+  'trigger.manual': 'manual',
+  'logic.if': 'if',
+  'logic.end': 'end',
+  'logic.wait': 'wait',
+  'action.createWorktree': 'worktree',
+  'action.startAgent': 'agent',
+  'action.sendPrompt': 'prompt',
+  'action.shell': 'shell',
+  'action.setTag': 'tag',
+  'action.setNote': 'note',
+  'action.setTicket': 'ticket',
+  'action.linkPr': 'pr'
+}
+
+/** A readable id for a new step: its kind's base and the smallest free number (`shell1`) */
+export function newNodeId(kind: NodeKind, taken: Iterable<string>): string {
+  const used = new Set(taken)
+  for (let n = 1; ; n++) {
+    const id = `${ID_BASE[kind]}${n}`
+    if (!used.has(id)) return id
+  }
+}
+
+/** A port has at most one edge, so its id is where it starts */
+export const edgeIdOf = (from: string, port: string): string => `${from}-${port}`
+
+/** The palette, in order (W2 adds a Decide group) */
+export const PALETTE: readonly { group: NodeGroup; title: string; kinds: readonly NodeKind[] }[] = [
+  { group: 'trigger', title: 'Triggers', kinds: ['trigger.manual'] },
+  {
+    group: 'action',
+    title: 'Actions',
+    kinds: ['action.startAgent', 'action.sendPrompt', 'action.shell', 'action.createWorktree', 'action.setTag', 'action.setNote', 'action.setTicket', 'action.linkPr']
+  },
+  { group: 'logic', title: 'Logic', kinds: ['logic.if', 'logic.wait', 'logic.end'] }
+]
+
+/** One line on what a kind does: the palette's and the quick-add's */
+export const KIND_LINES: Record<NodeKind, string> = {
+  'trigger.manual': 'Starts when you press Run',
+  'logic.if': 'Goes one of two ways on a condition',
+  'logic.end': 'Ends the run',
+  'logic.wait': 'Waits some minutes',
+  'action.createWorktree': 'Makes a branch and its worktree',
+  'action.startAgent': 'Starts an agent session with a prompt',
+  'action.sendPrompt': 'Sends a prompt to a session a step started',
+  'action.shell': 'Runs a command in the worktree',
+  'action.setTag': "Sets the worktree's tag",
+  'action.setNote': "Sets or adds to the worktree's note",
+  'action.setTicket': 'Links a ticket to the worktree',
+  'action.linkPr': 'Links a pull request to the worktree'
+}
+
+export const isTrigger = (n: Pick<WorkflowNode, 'kind'>): boolean => isNodeKind(n.kind) && NODE_DEFS[n.kind].group === 'trigger'
+
+const round = (p: Spot): Spot => ({ x: Math.round(p.x), y: Math.round(p.y) })
+
+/** Why a step of `kind` can't be added now; null when it can */
+export function addBlocked(graph: Graph, kind: NodeKind): string | null {
+  if (graph.nodes.length >= MAX_WORKFLOW_NODES) return `A workflow has at most ${MAX_WORKFLOW_NODES} steps`
+  if (NODE_DEFS[kind].group === 'trigger' && graph.nodes.some(isTrigger)) return 'A workflow has one trigger'
+  return null
+}
+
+/** The graph with a new step of `kind` at `position`, and its id; null when it can't be added */
+export function addNode(graph: Graph, kind: NodeKind, position: Spot, ctx: DefaultsContext): { graph: Graph; id: string } | null {
+  if (addBlocked(graph, kind) !== null) return null
+  const id = newNodeId(kind, graph.nodes.map((n) => n.id))
+  const node: WorkflowNode = { id, kind, position: round(position), config: defaultConfig(kind, ctx) }
+  return { graph: { nodes: [...graph.nodes, node], edges: graph.edges }, id }
+}
+
+/** The kinds the quick-add offers for `query`: those that can be added, in palette order, whose label or line has it */
+export function quickAddItems(graph: Graph, query: string): NodeKind[] {
+  const q = query.trim().toLowerCase()
+  return PALETTE.flatMap((g) => g.kinds)
+    .filter((k) => addBlocked(graph, k) === null)
+    .filter((k) => q === '' || NODE_DEFS[k].label.toLowerCase().includes(q) || KIND_LINES[k].toLowerCase().includes(q))
+}
+
+const NEAR_X = 200
+const NEAR_Y = 100
+const STEP_Y = 120
+
+/** `spot`, moved down until no step's top-left is near it (a step added from the palette doesn't land on another) */
+export function freeSpot(graph: Graph, spot: Spot): Spot {
+  let p = round(spot)
+  while (graph.nodes.some((n) => Math.abs(n.position.x - p.x) < NEAR_X && Math.abs(n.position.y - p.y) < NEAR_Y)) p = { x: p.x, y: p.y + STEP_Y }
+  return p
+}
+
+export function moveNodes(graph: Graph, positions: ReadonlyMap<string, Spot>): Graph {
+  return {
+    nodes: graph.nodes.map((n) => {
+      const p = positions.get(n.id)
+      return p ? { ...n, position: round(p) } : n
+    }),
+    edges: graph.edges
+  }
+}
+
+/** Without the steps (never the trigger) and their connections, and without the edges */
+export function removeElements(graph: Graph, nodeIds: readonly string[], edgeIds: readonly string[]): Graph {
+  const gone = new Set(nodeIds.filter((id) => graph.nodes.some((n) => n.id === id && !isTrigger(n))))
+  const cut = new Set(edgeIds)
+  return {
+    nodes: graph.nodes.filter((n) => !gone.has(n.id)),
+    edges: graph.edges.filter((e) => !cut.has(e.id) && !gone.has(e.from.node) && !gone.has(e.to.node))
+  }
+}
+
+/** Why `from`'s `port` can't lead to `to`; null when it can */
+export function connectBlocked(graph: Graph, from: string, port: string, to: string): string | null {
+  const a = graph.nodes.find((n) => n.id === from)
+  const b = graph.nodes.find((n) => n.id === to)
+  if (!a || !b || !isNodeKind(a.kind) || !isNodeKind(b.kind)) return 'That step is gone'
+  if (!portsOf(a).includes(port)) return `${NODE_DEFS[a.kind].label} has no port ${port}`
+  if (isTrigger(b)) return 'Nothing can lead into the trigger'
+  if (a.id === b.id) return 'A step cannot lead to itself'
+  return null
+}
+
+/** `from`'s `port` leads to `to`, instead of where it led before; null when it can't */
+export function connect(graph: Graph, from: string, port: string, to: string): Graph | null {
+  if (connectBlocked(graph, from, port, to) !== null) return null
+  const id = edgeIdOf(from, port)
+  // Also drops an edge with this id but another from/port, so edge ids stay unique
+  const edges = graph.edges.filter((e) => !(e.from.node === from && e.from.port === port) && e.id !== id)
+  return { nodes: graph.nodes, edges: [...edges, { id, from: { node: from, port }, to: { node: to } }] }
+}
+
+/** `from`'s `port` leads nowhere */
+export function disconnect(graph: Graph, from: string, port: string): Graph {
+  return { nodes: graph.nodes, edges: graph.edges.filter((e) => !(e.from.node === from && e.from.port === port)) }
+}
+
+/** The step's config with `patch` over it; an undefined value removes its key */
+export function setConfig(graph: Graph, nodeId: string, patch: Record<string, unknown>): Graph {
+  return {
+    nodes: graph.nodes.map((n) => {
+      if (n.id !== nodeId) return n
+      const config: Record<string, unknown> = { ...n.config, ...patch }
+      for (const [k, v] of Object.entries(patch)) if (v === undefined) delete config[k]
+      return { ...n, config }
+    }),
+    edges: graph.edges
+  }
+}
+
+/** 'fail' (the default) is stored as no onError; leaving 'route' drops the error port's edge */
+export function setOnError(graph: Graph, nodeId: string, onError: OnError): Graph {
+  const target = graph.nodes.find((n) => n.id === nodeId)
+  if (!target || !isNodeKind(target.kind) || !canRouteErrors(target.kind)) return graph
+  const nodes = graph.nodes.map((n) => {
+    if (n.id !== nodeId) return n
+    const next: WorkflowNode = { ...n }
+    if (onError === 'fail') delete next.onError
+    else next.onError = onError
+    return next
+  })
+  const edges = onError === 'route' ? graph.edges : graph.edges.filter((e) => !(e.from.node === nodeId && e.from.port === 'error'))
+  return { nodes, edges }
+}
+
+export interface PortTarget {
+  port: string
+  /** The step it leads to; null: nowhere yet */
+  to: string | null
+}
+
+/** Each of the step's ports, in order, and where it leads */
+export function portTargets(graph: Graph, nodeId: string): PortTarget[] {
+  const n = graph.nodes.find((x) => x.id === nodeId)
+  if (!n || !isNodeKind(n.kind)) return []
+  return portsOf(n).map((port) => ({ port, to: graph.edges.find((e) => e.from.node === nodeId && e.from.port === port)?.to.node ?? null }))
+}
+
+/** The steps a port of `from` may lead to, for the inspector's "Goes to" */
+export function targetChoices(graph: Graph, from: string): { id: string; label: string }[] {
+  return graph.nodes
+    .filter((n) => isNodeKind(n.kind) && !isTrigger(n) && n.id !== from)
+    .map((n) => ({ id: n.id, label: `${NODE_DEFS[n.kind].label} · ${n.id}` }))
+}
+
+/** A number field's text as config: a whole number as a number, empty as nothing (the default), anything else kept as typed so the step's check flags it */
+export function numberConfig(text: string): number | string | undefined {
+  const t = text.trim()
+  if (t === '') return undefined
+  return /^\d+$/.test(t) ? Number(t) : text
+}
+
+/** A number config as the field's text */
+export function numberText(v: unknown): string {
+  return typeof v === 'number' ? String(v) : typeof v === 'string' ? v : ''
+}
+
+/** The step a problem is on (a connection's problem: the step it leaves); null for the workflow's own, or a step that is gone */
+export function problemTarget(graph: Graph, p: Pick<WorkflowProblem, 'nodeId' | 'edgeId'>): string | null {
+  if (p.nodeId !== undefined) return graph.nodes.some((n) => n.id === p.nodeId) ? p.nodeId : null
+  const e = p.edgeId === undefined ? undefined : graph.edges.find((x) => x.id === p.edgeId)
+  return e && graph.nodes.some((n) => n.id === e.from.node) ? e.from.node : null
+}
