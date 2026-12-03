@@ -1,0 +1,164 @@
+// The workflow node handlers (PROTOCOL.md, "Workflows"): what each step does, through a
+// WorkflowEnv so the engine's tests drive them with fakes. A handler fails by throwing; an error
+// with `outputs` keeps them on the step (a command's exit code and output).
+import type { Project } from '../../../src/shared/model/types'
+import type { NodeKind, RunSubject, WaitCondition, WorkflowNode, WorkflowRun } from '../../../src/shared/model/workflows.ts'
+import { evalExpr } from '../../../src/shared/workflows/expr.ts'
+import { renderTemplate, shellQuote } from '../../../src/shared/workflows/template.ts'
+import { subjectWorktree } from './values.ts'
+
+export interface WorkflowEnv {
+  now(): number
+  call(projectId: string, method: string, params: Record<string, unknown>, reason: string): Promise<unknown>
+  startSession(p: { projectId: string; worktreeId: string | null; title: string; prompt: string; llm?: unknown; context: { kind: 'workflow'; workflowId: string; runId: string; nodeId: string } }): string
+  sessionStatus(projectId: string, sessionId: string): string | undefined
+  shell(command: string, cwd: string, timeoutMs: number): Promise<{ exitCode: number; stdout: string; stderr: string; timedOut: boolean }>
+}
+
+export type NodeResult =
+  | { port: string; outputs?: Record<string, unknown>; inputs?: Record<string, unknown>; sessionId?: string; subject?: RunSubject }
+  | { wait: WaitCondition; outputs?: Record<string, unknown>; inputs?: Record<string, unknown>; sessionId?: string }
+
+export type WaitEvent = { kind: 'session'; status: 'done' | 'complete' | 'exited' } | { kind: 'time' } | { kind: 'timeout' }
+
+export interface NodeRunContext {
+  project: Project
+  run: Pick<WorkflowRun, 'id' | 'workflowId' | 'workflowName' | 'subject'> & Partial<WorkflowRun>
+  node: WorkflowNode
+  values: Record<string, unknown>
+  env: WorkflowEnv
+}
+
+export interface NodeHandler {
+  run(ctx: NodeRunContext): Promise<NodeResult>
+  resume?(ctx: NodeRunContext, event: WaitEvent): NodeResult
+}
+
+export class StepError extends Error {
+  outputs?: Record<string, unknown>
+  constructor(message: string, outputs?: Record<string, unknown>) {
+    super(message)
+    this.outputs = outputs
+  }
+}
+
+const str = (v: unknown): string => (typeof v === 'string' ? v : '')
+const minutes = (v: unknown, fallback: number): number => (Number.isInteger(v) ? (v as number) : fallback)
+const reasonOf = (ctx: NodeRunContext): string => `workflow ${ctx.run.workflowName} run ${ctx.run.id}`
+
+function branchOf(ctx: NodeRunContext): { repoId: string; branch: string; path: string; note?: string } {
+  const found = subjectWorktree(ctx.project, ctx.run.subject)
+  if (!found) throw new StepError('this run has no worktree (or its worktree is gone)')
+  const branch = found.worktree.branch
+  if (!branch) throw new StepError('the worktree has no branch (detached HEAD)')
+  const data = Object.hasOwn(found.repo.branchData, branch) ? found.repo.branchData[branch] : undefined
+  return { repoId: found.repo.id, branch, path: found.worktree.path, ...(data?.note ? { note: data.note } : {}) }
+}
+
+const next = async (): Promise<NodeResult> => ({ port: 'next' })
+
+export const NODE_HANDLERS: Record<NodeKind, NodeHandler> = {
+  'trigger.manual': { run: next },
+  'logic.end': { run: async () => ({ port: '' }) },
+  'logic.if': {
+    run: async (ctx) => ({ port: evalExpr(str(ctx.node.config.condition), ctx.values) === true ? 'true' : 'false' })
+  },
+  'logic.wait': {
+    run: async (ctx) => ({ wait: { kind: 'time', at: ctx.env.now() + minutes(ctx.node.config.minutes, 1) * 60_000 } })
+  },
+  'action.createWorktree': {
+    run: async (ctx) => {
+      const repositoryId = str(ctx.node.config.repositoryId)
+      const branch = renderTemplate(str(ctx.node.config.branch), ctx.values).trim()
+      const created = (await ctx.env.call(ctx.project.id, 'worktree.create', { repoId: repositoryId, branch, createBranch: true }, reasonOf(ctx))) as { worktreeId: string }
+      return { port: 'next', inputs: { repositoryId, branch }, outputs: { worktreeId: created.worktreeId, branch }, subject: { repositoryId, worktreeId: created.worktreeId } }
+    }
+  },
+  'action.startAgent': {
+    run: async (ctx) => {
+      const c = ctx.node.config
+      const prompt = renderTemplate(str(c.prompt), ctx.values)
+      const title = (str(c.title) ? renderTemplate(str(c.title), ctx.values) : `${ctx.run.workflowName} · ${ctx.node.id}`).slice(0, 80)
+      const found = subjectWorktree(ctx.project, ctx.run.subject)
+      const sessionId = ctx.env.startSession({
+        projectId: ctx.project.id, worktreeId: found ? found.worktree.id : null, title, prompt,
+        ...(c.llm !== undefined ? { llm: c.llm } : {}),
+        context: { kind: 'workflow', workflowId: ctx.run.workflowId, runId: ctx.run.id, nodeId: ctx.node.id }
+      })
+      const inputs = { prompt, title }
+      if (c.wait !== true) return { port: 'next', inputs, sessionId, outputs: { sessionId, status: 'started' } }
+      return { wait: { kind: 'session', sessionId, timeoutAt: ctx.env.now() + minutes(c.timeoutMinutes, 60) * 60_000 }, inputs, sessionId }
+    },
+    resume: (ctx, event) => {
+      const mins = minutes(ctx.node.config.timeoutMinutes, 60)
+      if (event.kind === 'timeout') throw new StepError(`the agent did not finish within ${mins} minutes`, { status: 'timeout' })
+      const sessionId = ctx.run.steps?.findLast((s) => s.nodeId === ctx.node.id)?.sessionId
+      if (!sessionId) throw new StepError('this step started no session')
+      return { port: 'next', outputs: { sessionId, status: event.kind === 'session' ? event.status : 'done' } }
+    }
+  },
+  'action.sendPrompt': {
+    run: async (ctx) => {
+      const c = ctx.node.config
+      const from = ctx.run.steps?.findLast((s) => s.nodeId === str(c.from))
+      const sessionId = from?.sessionId
+      if (!sessionId) throw new StepError(`step ${str(c.from)} started no session in this run`)
+      const prompt = renderTemplate(str(c.prompt), ctx.values)
+      await ctx.env.call(ctx.project.id, 'session.sendPrompt', { sessionId, text: prompt }, reasonOf(ctx))
+      if (c.wait !== true) return { port: 'next', inputs: { prompt }, sessionId, outputs: { status: 'started' } }
+      return { wait: { kind: 'session', sessionId, timeoutAt: ctx.env.now() + minutes(c.timeoutMinutes, 60) * 60_000 }, inputs: { prompt }, sessionId }
+    },
+    resume: (ctx, event) => {
+      const mins = minutes(ctx.node.config.timeoutMinutes, 60)
+      if (event.kind === 'timeout') throw new StepError(`the agent did not finish within ${mins} minutes`, { status: 'timeout' })
+      return { port: 'next', outputs: { status: event.kind === 'session' ? event.status : 'done' } }
+    }
+  },
+  'action.shell': {
+    run: async (ctx) => {
+      const { path } = branchOf(ctx)
+      // Every filled value is shell-quoted: a branch name, ticket or earlier output can't run as shell code
+      const command = renderTemplate(str(ctx.node.config.command), ctx.values, { quote: shellQuote })
+      const mins = minutes(ctx.node.config.timeoutMinutes, 10)
+      const r = await ctx.env.shell(command, path, mins * 60_000)
+      const outputs = { exitCode: r.exitCode, stdout: r.stdout, stderr: r.stderr }
+      if (r.timedOut) throw new StepError(`the command did not finish within ${mins} minutes`, outputs)
+      if (r.exitCode !== 0) throw new StepError(`the command exited with ${r.exitCode}`, outputs)
+      return { port: 'next', inputs: { command }, outputs }
+    }
+  },
+  'action.setTag': {
+    run: async (ctx) => {
+      const { repoId, branch } = branchOf(ctx)
+      const tag = typeof ctx.node.config.tag === 'string' ? ctx.node.config.tag : null
+      await ctx.env.call(ctx.project.id, 'branch.setTag', { repoId, branch, tag }, reasonOf(ctx))
+      return { port: 'next', inputs: { tag } }
+    }
+  },
+  'action.setNote': {
+    run: async (ctx) => {
+      const { repoId, branch, note: before } = branchOf(ctx)
+      const text = renderTemplate(str(ctx.node.config.note), ctx.values)
+      const note = ctx.node.config.mode === 'append' && before ? `${before}\n\n${text}` : text
+      await ctx.env.call(ctx.project.id, 'branch.setNote', { repoId, branch, note }, reasonOf(ctx))
+      return { port: 'next', inputs: { note } }
+    }
+  },
+  'action.setTicket': {
+    run: async (ctx) => {
+      const { repoId, branch } = branchOf(ctx)
+      const ticket = renderTemplate(str(ctx.node.config.ticket), ctx.values).trim()
+      await ctx.env.call(ctx.project.id, 'branch.setTicket', { repoId, branch, ticket }, reasonOf(ctx))
+      return { port: 'next', inputs: { ticket } }
+    }
+  },
+  'action.linkPr': {
+    run: async (ctx) => {
+      const { repoId, branch } = branchOf(ctx)
+      const url = renderTemplate(str(ctx.node.config.url), ctx.values).trim()
+      await ctx.env.call(ctx.project.id, 'branch.setPr', { repoId, branch, pr: url }, reasonOf(ctx))
+      if (ctx.node.config.watch === true) await ctx.env.call(ctx.project.id, 'branch.setPrWatch', { repoId, branch, watch: true }, reasonOf(ctx))
+      return { port: 'next', inputs: { url, watch: ctx.node.config.watch === true } }
+    }
+  }
+}
