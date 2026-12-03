@@ -111,6 +111,18 @@ test('save history: a broken save the server stores disabled is an edit, not a d
   assert.deepEqual(s.kinds(), ['workflow.enabled', 'workflow.edited', 'workflow.created'])
 })
 
+test('save history: autosaves of a broken workflow record no enabled; the fixing save records one; a user disable still records', async () => {
+  const s = setup()
+  const { id } = (await s.call('workflow.save', { workflow: draft({ edges: [] }) })).result
+  await s.call('workflow.save', { workflow: draft({ id, edges: [] }) })
+  await s.call('workflow.save', { workflow: draft({ id, name: 'Ship 2', edges: [] }) })
+  assert.ok(!s.kinds().includes('workflow.enabled'), s.kinds().join())
+  await s.call('workflow.save', { workflow: draft({ id, name: 'Ship 2' }) })
+  assert.equal(s.kinds().filter((k) => k === 'workflow.enabled').length, 1)
+  await s.call('workflow.save', { workflow: draft({ id, name: 'Ship 2', enabled: false }) })
+  assert.equal(s.kinds()[0], 'workflow.disabled')
+})
+
 test('delete is refused while a run is going; afterwards its stored runs go with it', async () => {
   let status = 'working'
   const s = setup({ sessionStatus: () => status })

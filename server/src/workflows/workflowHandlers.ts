@@ -22,8 +22,8 @@ function engine(ctx: V2Context): { engine: WorkflowEngine; runs: WorkflowRunStor
 
 /**
  * What a save changed: created, or edited (its graph, name, inputs or settings; moving nodes is layout,
- * not an edit) and/or enabled/disabled as the caller asked: a save the server stores disabled for its
- * problems is only an edit (or a creation)
+ * not an edit), and/or enabled (stored on again) or disabled (by the caller); a save the server stores
+ * disabled for its problems is only an edit (or a creation)
  */
 function recordSave(ctx: V2Context, projectId: string, before: Workflow | undefined, saved: Workflow, askedEnabled: boolean): void {
   const subject = { type: 'workflow' as const, id: saved.id, name: saved.name }
@@ -36,7 +36,10 @@ function recordSave(ctx: V2Context, projectId: string, before: Workflow | undefi
     nodes: w.nodes.map(({ position: _, ...rest }) => rest)
   })
   if (!deepEqual(graph(before), graph(saved))) recordSubject(ctx, projectId, subject, 'workflow.edited')
-  if (before.enabled !== askedEnabled) recordSubject(ctx, projectId, subject, askedEnabled ? 'workflow.enabled' : 'workflow.disabled')
+  // Enabled: the stored state turned on. Disabled: the caller turned it off. The server's own disable
+  // (a save with problems) records nothing.
+  if (!before.enabled && saved.enabled) recordSubject(ctx, projectId, subject, 'workflow.enabled')
+  else if (before.enabled && !askedEnabled) recordSubject(ctx, projectId, subject, 'workflow.disabled')
 }
 
 const now = (ctx: V2Context): number => ctx.workflows?.now() ?? Date.now()
