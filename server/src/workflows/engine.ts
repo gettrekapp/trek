@@ -43,6 +43,8 @@ export interface StartRequest {
 
 type SessionEnd = 'done' | 'complete' | 'exited'
 const SETTLED: ReadonlySet<string> = new Set<SessionEnd>(['done', 'complete', 'exited'])
+/** Statuses that show a session took up a prompt: a needsBusy wait resumes only on a settle after one */
+const BUSY: ReadonlySet<string> = new Set(['working', 'attention'])
 const MAX_TIMER_MS = 2 ** 31 - 1
 const bad = (m: string): Error => codedError('BAD_REQUEST', m)
 const messageOf = (err: unknown): string => (err instanceof Error ? err.message : String(err))
@@ -126,7 +128,12 @@ export class WorkflowEngine {
     for (const run of this.deps.runs.active()) {
       const wait = run.wait
       if (run.projectId !== projectId || run.status !== 'waiting' || wait?.kind !== 'session' || wait.sessionId !== sessionId) continue
-      this.resume(run, { kind: 'session', status: status as SessionEnd })
+      if (BUSY.has(status) && wait.needsBusy && !wait.busySeen) {
+        wait.busySeen = true
+        this.save(run)
+      } else if (SETTLED.has(status) && (!wait.needsBusy || wait.busySeen)) {
+        this.resume(run, { kind: 'session', status: status as SessionEnd })
+      }
     }
   }
 
@@ -259,7 +266,11 @@ export class WorkflowEngine {
 
   // ——— waiting ———
 
-  /** Arms the run's timer and, for a session wait, resumes at once if the session has already settled */
+  /**
+   * Arms the run's timer and, for a session wait, resumes at once if the session has already settled
+   * (for a needsBusy wait, only once it has been busy since the wait began) or is gone; a session
+   * already busy counts as busy seen.
+   */
   private arm(run: WorkflowRun): void {
     const wait = run.wait
     if (!wait) return
@@ -270,7 +281,12 @@ export class WorkflowEngine {
     if (wait.kind === 'session') {
       const status = this.deps.env.sessionStatus(run.projectId, wait.sessionId)
       if (status === undefined) this.resume(run, { kind: 'session', status: 'exited' })
-      else if (SETTLED.has(status)) this.resume(run, { kind: 'session', status: status as SessionEnd })
+      else if (SETTLED.has(status) && (!wait.needsBusy || wait.busySeen)) this.resume(run, { kind: 'session', status: status as SessionEnd })
+      else if (BUSY.has(status) && wait.needsBusy && !wait.busySeen) {
+        // Already busy with the prompt (its working event may have come before the wait began)
+        wait.busySeen = true
+        this.save(run)
+      }
     }
   }
 

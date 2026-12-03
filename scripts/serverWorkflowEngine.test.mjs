@@ -82,3 +82,169 @@ test('onError: fail, continue, route', async () => {
     if (!onError) assert.equal(run.error, 'sh: the command exited with 2')
   }
 })
+
+const agentFlow = (over = {}) => workflow(
+  [node('t', 'trigger.manual'), node('ag', 'action.startAgent', { prompt: 'go', wait: true, timeoutMinutes: 1 }), node('end', 'logic.end')],
+  [edge('t', 'next', 'ag'), edge('ag', 'next', 'end')], over
+)
+
+test('waits for the agent, resumes on its status', async () => {
+  const s = setup([agentFlow()])
+  const r = await s.engine.settled('p1', s.engine.start('p1', 'w1', { subject: SUBJECT, inputs: {}, by: 'user' }).id)
+  assert.deepEqual([r.status, r.wait, r.steps[1].status, r.steps[1].sessionId], ['waiting', { kind: 'session', sessionId: 's1', timeoutAt: 1_000 + 60_000 }, 'waiting', 's1'])
+  assert.deepEqual(s.project().workflowRuns.map((x) => [x.id, x.status, x.nodeId]), [[r.id, 'waiting', 'ag']])
+  s.engine.onSessionStatus('p1', 's1', 'attention')
+  assert.equal(s.runs.get('p1', r.id).status, 'waiting', 'attention is not settled')
+  const done = s.engine.settled('p1', r.id)
+  s.engine.onSessionStatus('p1', 's1', 'done')
+  const ended = await s.engine.settled('p1', r.id)
+  assert.deepEqual([ended.status, ended.steps[1].outputs], ['succeeded', { sessionId: 's1', status: 'done' }])
+  assert.equal(s.timers[0].cleared, true)
+  await done
+})
+
+test('an agent that never settles times out', async () => {
+  const s = setup([agentFlow()])
+  const r = await s.engine.settled('p1', s.engine.start('p1', 'w1', { subject: SUBJECT, inputs: {}, by: 'user' }).id)
+  await s.tick(60_000)
+  const ended = await s.engine.settled('p1', r.id)
+  assert.deepEqual([ended.status, ended.error], ['failed', 'ag: the agent did not finish within 1 minutes'])
+})
+
+test('recover: re-arms waits, retries pure steps, fails interrupted side effects', async () => {
+  const s = setup([agentFlow(), { ...straight, id: 'w2' }])
+  const waiting = await s.engine.settled('p1', s.engine.start('p1', 'w1', { subject: SUBJECT, inputs: {}, by: 'user' }).id)
+  s.engine.stop()
+  // A pure step (if) and a side-effect step (ag) left running by a crash
+  const pure = { ...waiting, id: 'crash1', workflowId: 'w2', snapshot: s.runs.get('p1', waiting.id).snapshot, status: 'running', steps: [{ nodeId: 't', kind: 'trigger.manual', status: 'succeeded', port: 'next', startedAt: 1 }] }
+  pure.snapshot = { inputs: straight.inputs, nodes: straight.nodes, edges: straight.edges }
+  pure.inputs = { go: true }
+  s.runs.save(pure)
+  s.runs.save({ ...waiting, id: 'crash2', status: 'running', wait: undefined, steps: [waiting.steps[0], { nodeId: 'ag', kind: 'action.startAgent', status: 'running', startedAt: 1 }] })
+  const fresh = new WorkflowEngine({ projects: s.projects, runs: s.runs, env: { now: () => 2_000, call: async () => null, startSession: () => 's2', sessionStatus: () => 'done', shell: async () => ({}) }, timers: { set: () => ({}), clear() {} } })
+  fresh.recover()
+  assert.equal((await fresh.settled('p1', waiting.id)).status, 'succeeded', 'its session settled while the server was down')
+  assert.equal((await fresh.settled('p1', 'crash1')).status, 'succeeded')
+  const c2 = await fresh.settled('p1', 'crash2')
+  assert.deepEqual([c2.status, c2.steps[1].status, c2.error], ['failed', 'interrupted', 'ag: the server stopped during this step'])
+})
+
+test('cancel; skip and queue concurrency', async () => {
+  const s = setup([agentFlow(), agentFlow({ id: 'w2', settings: { concurrency: 'queue' } })])
+  const a = await s.engine.settled('p1', s.engine.start('p1', 'w1', { subject: SUBJECT, inputs: {}, by: 'user' }).id)
+  assert.throws(() => s.engine.start('p1', 'w1', { subject: SUBJECT, inputs: {}, by: 'user' }), (err) => err.code === 'CONFLICT')
+  const cancelled = s.engine.cancel('p1', a.id)
+  assert.deepEqual([cancelled.status, cancelled.steps.at(-1).status], ['cancelled', 'cancelled'])
+  assert.throws(() => s.engine.cancel('p1', a.id), /already cancelled/)
+  const q1 = await s.engine.settled('p1', s.engine.start('p1', 'w2', { subject: SUBJECT, inputs: {}, by: 'user' }).id)
+  const q2 = s.engine.start('p1', 'w2', { subject: SUBJECT, inputs: {}, by: 'user' })
+  assert.equal(q2.status, 'queued')
+  s.engine.cancel('p1', q1.id)
+  assert.equal((await s.engine.settled('p1', q2.id)).status, 'waiting', 'the queued run started when the first ended')
+})
+
+test('step limit', async () => {
+  const loop = workflow(
+    [node('t', 'trigger.manual'), node('w', 'logic.wait', { minutes: 1 }), node('if', 'logic.if', { condition: 'true == true' }), node('end', 'logic.end')],
+    [edge('t', 'next', 'w'), edge('w', 'next', 'if'), edge('if', 'true', 'w'), edge('if', 'false', 'end')]
+  )
+  const s = setup([loop], { handlers: { 'logic.wait': { run: async () => ({ port: 'next' }) } } })
+  const r = await s.engine.settled('p1', s.engine.start('p1', 'w1', { subject: SUBJECT, inputs: {}, by: 'user' }).id)
+  assert.deepEqual([r.status, r.error, r.steps.length], ['failed', 'step limit reached (200)', 200])
+})
+
+const promptFlow = () => workflow(
+  [node('t', 'trigger.manual'), node('ag', 'action.startAgent', { prompt: 'go', wait: true, timeoutMinutes: 1 }), node('sp', 'action.sendPrompt', { from: 'ag', prompt: 'more', wait: true, timeoutMinutes: 5 }), node('end', 'logic.end')],
+  [edge('t', 'next', 'ag'), edge('ag', 'next', 'sp'), edge('sp', 'next', 'end')]
+)
+
+/** A run waiting at Send prompt on a session that was already done before the prompt */
+async function atSendPrompt() {
+  let status = 'working'
+  const s = setup([promptFlow()], { sessionStatus: () => status })
+  const r = await s.engine.settled('p1', s.engine.start('p1', 'w1', { subject: SUBJECT, inputs: {}, by: 'user' }).id)
+  status = 'done'
+  s.engine.onSessionStatus('p1', 's1', 'done')
+  const atSp = await s.engine.settled('p1', r.id)
+  return { s, id: r.id, atSp, setStatus: (v) => { status = v } }
+}
+
+test('Send prompt: a session already done does not resume the wait until it has been busy', async () => {
+  const { s, id, atSp, setStatus } = await atSendPrompt()
+  assert.deepEqual([atSp.status, atSp.steps.at(-1).nodeId, atSp.wait.needsBusy, atSp.wait.busySeen], ['waiting', 'sp', true, undefined], 'arm saw done but no busy yet')
+  s.engine.onSessionStatus('p1', 's1', 'done')
+  assert.equal(s.runs.get('p1', id).status, 'waiting', 'done before any busy is the old turn')
+  setStatus('working')
+  s.engine.onSessionStatus('p1', 's1', 'working')
+  assert.deepEqual([s.runs.get('p1', id).status, s.runs.get('p1', id).wait.busySeen], ['waiting', true], 'busy is remembered')
+  setStatus('done')
+  s.engine.onSessionStatus('p1', 's1', 'done')
+  const ended = await s.engine.settled('p1', id)
+  assert.deepEqual([ended.status, ended.steps.at(-1).nodeId, ended.steps[2].outputs], ['succeeded', 'end', { status: 'done' }])
+})
+
+test('Send prompt: recovery resumes a settled session only once it has been busy; a gone session always', async () => {
+  const fresh = (s, sessionStatus) => new WorkflowEngine({
+    projects: s.projects, runs: s.runs, timers: { set: () => ({}), clear() {} },
+    env: { now: () => 2_000, call: async () => null, startSession: () => 's9', sessionStatus, shell: async () => ({}) }
+  })
+  {
+    const { s, id } = await atSendPrompt()
+    s.engine.stop()
+    const e = fresh(s, () => 'done')
+    e.recover()
+    assert.equal((await e.settled('p1', id)).status, 'waiting', 'no busy seen before the restart')
+    e.onSessionStatus('p1', 's1', 'attention')
+    e.onSessionStatus('p1', 's1', 'done')
+    assert.equal((await e.settled('p1', id)).status, 'succeeded')
+  }
+  {
+    const { s, id } = await atSendPrompt()
+    s.engine.onSessionStatus('p1', 's1', 'working')
+    s.engine.stop()
+    assert.equal(s.runs.get('p1', id).wait.busySeen, true)
+    const e = fresh(s, () => 'done')
+    e.recover()
+    assert.equal((await e.settled('p1', id)).status, 'succeeded', 'busy, then done while the server was down')
+  }
+  {
+    const { s, id } = await atSendPrompt()
+    s.engine.stop()
+    const e = fresh(s, () => undefined)
+    e.recover()
+    const r = await e.settled('p1', id)
+    assert.deepEqual([r.status, r.steps[2].outputs], ['succeeded', { status: 'exited' }], 'the session is gone')
+  }
+})
+
+test('a session gone when its wait begins resumes at once', async () => {
+  const s = setup([agentFlow()], { sessionStatus: () => undefined })
+  const r = await s.engine.settled('p1', s.engine.start('p1', 'w1', { subject: SUBJECT, inputs: {}, by: 'user' }).id)
+  assert.deepEqual([r.status, r.steps[1].outputs], ['succeeded', { sessionId: 's1', status: 'exited' }])
+})
+
+test('cancel while a step runs: the step result does not revive the run', async () => {
+  let release
+  const slow = { 'action.shell': { run: () => new Promise((resolve) => { release = () => resolve({ port: 'next', outputs: { exitCode: 0 } }) }) } }
+  const s = setup([failing(undefined)], { handlers: slow })
+  const r = s.engine.start('p1', 'w1', { subject: SUBJECT, inputs: {}, by: 'user' })
+  await new Promise((resolve) => setImmediate(resolve))
+  const settled = s.engine.settled('p1', r.id)
+  s.engine.cancel('p1', r.id)
+  assert.equal((await settled).status, 'cancelled')
+  release()
+  await new Promise((resolve) => setImmediate(resolve))
+  const after = s.runs.get('p1', r.id)
+  assert.deepEqual([after.status, after.steps.at(-1).nodeId, after.steps.at(-1).status], ['cancelled', 'sh', 'cancelled'])
+})
+
+test('Send prompt: a session already busy when the wait begins resumes on its next settle', async () => {
+  let status = 'working'
+  const s = setup([promptFlow()], { sessionStatus: () => status })
+  const r = await s.engine.settled('p1', s.engine.start('p1', 'w1', { subject: SUBJECT, inputs: {}, by: 'user' }).id)
+  s.engine.onSessionStatus('p1', 's1', 'done')
+  const atSp = await s.engine.settled('p1', r.id)
+  assert.deepEqual([atSp.status, atSp.steps.at(-1).nodeId, atSp.wait.busySeen], ['waiting', 'sp', true], 'its working event came before the wait')
+  s.engine.onSessionStatus('p1', 's1', 'done')
+  assert.equal((await s.engine.settled('p1', r.id)).status, 'succeeded')
+})

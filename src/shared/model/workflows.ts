@@ -133,6 +133,8 @@ export type WaitCondition =
       timeoutAt: number
       /** Resume only after the session has been busy since the wait began (Send prompt: it may already be done) */
       needsBusy?: boolean
+      /** Set by the engine once the session has been busy (working, attention) since the wait began */
+      busySeen?: boolean
     }
   /** Wait: until `at` */
   | { kind: 'time'; at: number }
