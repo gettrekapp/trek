@@ -1,9 +1,9 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { Workflow } from '../../../shared/model/workflows'
 import { useAppStore } from '../store'
 import { getBackend } from '../backend'
 import { nextSettingsTab, type SettingsTab } from '../settingsTabs'
-import { workflowSaves } from '../workflowSaves'
+import { deletedHere, workflowSaves } from '../workflowSaves'
 import {
   ENABLE_BLOCKED,
   RUN_MARK_WORDS,
@@ -13,6 +13,7 @@ import {
   isInvalid,
   listRowState,
   newWorkflowDraft,
+  pickSelection,
   runBlocked,
   saveErrorText,
   saveNotice,
@@ -57,13 +58,29 @@ export function WorkflowsPanel({ visible }: Props): React.JSX.Element {
   const setChosen = useAppStore((s) => s.setWorkflowChosen)
   const [tab, setTab] = useState<DetailTab>('editor')
   const [error, setError] = useState<string | null>(null)
+  /** Not an error: the switch's save left it off, or the workflow the page was on is gone */
+  const [notice, setNotice] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   /** The workflow whose Run dialog is open */
   const [running, setRunning] = useState<string | null>(null)
   const [confirmDelete, setConfirmDelete] = useState(false)
 
+  const loaded = useAppStore((s) => s.project !== null)
   const rows = sortWorkflows(workflows)
-  const selected = rows.find((w) => w.id === chosen) ?? rows[0]
+  const { selected, missing, notice: missingNotice } = pickSelection(rows, chosen, deletedHere)
+  // The selection is pinned to a workflow: with nothing chosen it is the first row, which a rename
+  // could move away from mid-typing. A chosen workflow that is gone (deleted elsewhere, a stale id)
+  // says so, and the page goes on with the first row, its open run forgotten.
+  useEffect(() => {
+    if (!loaded) return
+    if (missing) {
+      if (missingNotice) setNotice(missingNotice)
+      useAppStore.getState().setWorkflowRunChosen(null)
+      setChosen(selected?.id ?? null)
+      return
+    }
+    if (selected && chosen !== selected.id) setChosen(selected.id)
+  }, [loaded, missing, missingNotice, selected?.id, chosen, setChosen])
   const pane = useListDetail({ hasSelection: selected !== undefined, scroller: '.workflows-panel', selectedRow: '.ld-row.selected .ld-row-main' })
   // Shown from elsewhere (the Run dialog, a History chip, a worktree's menu): a narrow page shows the
   // detail, and a run asked for opens the Runs tab.
@@ -78,9 +95,24 @@ export function WorkflowsPanel({ visible }: Props): React.JSX.Element {
   // Another workflow selected: no delete question carries over to it.
   const selectedId = selected?.id
   useEffect(() => setConfirmDelete(false), [selectedId])
+  // The delete question opens on Keep, and Keep puts the focus back on Delete…
+  const keepButton = useRef<HTMLButtonElement>(null)
+  const deleteButton = useRef<HTMLButtonElement>(null)
+  const focusNext = useRef<'keep' | 'delete' | null>(null)
+  useLayoutEffect(() => {
+    const target = focusNext.current
+    focusNext.current = null
+    if (target === 'keep') keepButton.current?.focus()
+    else if (target === 'delete') deleteButton.current?.focus()
+  }, [confirmDelete])
+  const askDelete = (open: boolean): void => {
+    focusNext.current = open ? 'keep' : 'delete'
+    setConfirmDelete(open)
+  }
 
   const act = async (fn: () => Promise<void>, explain?: (err: unknown) => string | undefined): Promise<void> => {
     setError(null)
+    setNotice(null)
     setBusy(true)
     const backend = getBackend()
     try {
@@ -93,8 +125,10 @@ export function WorkflowsPanel({ visible }: Props): React.JSX.Element {
   }
   /** The user picks a workflow: its Runs tab starts on the list, not on a run of the one before */
   const choose = (id: string): void => {
+    setNotice(null)
+    // The row already shown keeps its open run
+    if (id !== selected?.id) useAppStore.getState().setWorkflowRunChosen(null)
     setChosen(id)
-    useAppStore.getState().setWorkflowRunChosen(null)
     pane.open()
   }
   const create = (): Promise<void> =>
@@ -110,7 +144,14 @@ export function WorkflowsPanel({ visible }: Props): React.JSX.Element {
     }, saveErrorText)
   const remove = (w: Workflow): Promise<void> =>
     act(async () => {
-      await getBackend().workflows.remove(w.id)
+      // Before the list drops it: its Settings tab's pending edit goes quietly, and no "isn't here" notice
+      deletedHere.add(w.id)
+      try {
+        await getBackend().workflows.remove(w.id)
+      } catch (err) {
+        deletedHere.delete(w.id)
+        throw err
+      }
       setConfirmDelete(false)
       if (useAppStore.getState().workflowChosen === w.id) setChosen(null)
       useAppStore.getState().setWorkflowRunChosen(null)
@@ -122,8 +163,7 @@ export function WorkflowsPanel({ visible }: Props): React.JSX.Element {
       const patch = { enabled }
       const done = await workflowSaves.enqueue(w.id, (latest) => withSettings(latest, patch))
       if (!done.sent) return
-      const notice = saveNotice(done.from, patch, done.result.problems)
-      if (notice) setError(notice)
+      setNotice(saveNotice(done.from, patch, done.result.problems))
     }, saveErrorText)
 
   const onTabKey = (e: React.KeyboardEvent): void => {
@@ -135,6 +175,10 @@ export function WorkflowsPanel({ visible }: Props): React.JSX.Element {
   }
 
   const runningWorkflow = running ? workflows.find((w) => w.id === running) : undefined
+  // Its workflow went (deleted elsewhere): the Run dialog closes, and does not come back with it
+  useEffect(() => {
+    if (running && !runningWorkflow) setRunning(null)
+  }, [running, runningWorkflow])
   const empty = workflows.length === 0
 
   return (
@@ -153,6 +197,11 @@ export function WorkflowsPanel({ visible }: Props): React.JSX.Element {
         )}
       </div>
       {offline && <div className="workflows-offline muted">Not connected. Runs go on on the server.</div>}
+      {notice && (
+        <div className="workflow-notice" role="status">
+          {notice}
+        </div>
+      )}
       {error && <div className="error">{error}</div>}
       {empty ? (
         <div className="workflows-empty">
@@ -234,14 +283,17 @@ export function WorkflowsPanel({ visible }: Props): React.JSX.Element {
                         <button className="danger-button" disabled={offline || busy} onClick={() => void remove(selected)}>
                           Delete
                         </button>
-                        <button onClick={() => setConfirmDelete(false)}>Keep</button>
+                        <button ref={keepButton} onClick={() => askDelete(false)}>
+                          Keep
+                        </button>
                       </>
                     ) : (
                       <button
+                        ref={deleteButton}
                         className="danger-button"
                         disabled={offline || busy}
                         title={activeRunsOf(selected.id, active).length > 0 ? 'A run of it is still going: cancel the run first' : undefined}
-                        onClick={() => setConfirmDelete(true)}
+                        onClick={() => askDelete(true)}
                       >
                         Delete…
                       </button>

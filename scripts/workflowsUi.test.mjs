@@ -19,6 +19,8 @@ import {
   listRowState,
   nameError,
   newInputRow,
+  pickSelection,
+  WORKFLOW_GONE,
   syncRowIds,
   nodeSummary,
   newWorkflowDraft,
@@ -322,4 +324,14 @@ test('syncRowIds: one stable id per row, kept while the count holds', () => {
   assert.equal(syncRowIds(ids, 2, fresh), ids, 'unchanged: the same array')
   assert.deepEqual(syncRowIds(ids, 3, fresh), ['r0', 'r1', 'r2'], 'a row added gets a new id')
   assert.deepEqual(syncRowIds(['r0', 'r1', 'r2'], 1, fresh), ['r0'], 'rows gone from the end drop their ids')
+})
+
+test('pickSelection: the chosen workflow, else the first row; a chosen one not there is missing', () => {
+  const rows = [wf('a'), wf('b')]
+  assert.deepEqual(pickSelection(rows, 'b'), { selected: rows[1], missing: false, notice: null })
+  assert.deepEqual(pickSelection(rows, null), { selected: rows[0], missing: false, notice: null }, 'nothing chosen: the first row, not missing')
+  assert.deepEqual(pickSelection(rows, 'gone'), { selected: rows[0], missing: true, notice: WORKFLOW_GONE }, 'deleted elsewhere or a stale id: the first row, with the notice')
+  assert.deepEqual(pickSelection([], 'gone'), { selected: undefined, missing: true, notice: WORKFLOW_GONE })
+  assert.deepEqual(pickSelection([], null), { selected: undefined, missing: false, notice: null })
+  assert.deepEqual(pickSelection(rows, 'gone', new Set(['gone'])), { selected: rows[0], missing: true, notice: null }, 'deleted by this window: no notice')
 })

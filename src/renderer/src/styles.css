@@ -6797,4 +6797,6 @@ body.resizing-row {
 .workflow-invalid { margin-left: 6px; color: var(--attention); font-size: 11px; }
 .workflow-detail { gap: 14px; }
 .workflow-tabs { padding: 0; }
-.workflow-confirm { align-self: center; font-size: 12px; }
+.workflow-confirm { align-self: center; min-width: 0; font-size: 12px; overflow-wrap: anywhere; }
+/* The delete question with a long name: the actions wrap rather than push the title out */
+.workflow-detail .automation-actions { flex: 0 1 auto; flex-wrap: wrap; justify-content: flex-end; min-width: 0; }

@@ -8,3 +8,10 @@ export const workflowSaves = createSaveQueue({
   latest: (workflowId) => useAppStore.getState().project?.workflows?.find((w) => w.id === workflowId),
   send: (draft, expectedVersion) => getBackend().workflows.save(draft, { expectedVersion })
 })
+
+/**
+ * The workflows this window deleted, for the window's life (ids are never reused): a field editor's
+ * edit still pending when its workflow is deleted here is dropped without the "not saved" dialog,
+ * and the page shows no "isn't here any more" for it.
+ */
+export const deletedHere = new Set<string>()

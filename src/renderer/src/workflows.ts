@@ -85,6 +85,25 @@ export function listRowState(w: Workflow, active: readonly WorkflowRunSummary[] 
   return { mark, line: `${triggerSummary(w)} · ${state}`, invalid: isInvalid(w) }
 }
 
+/** The page's notice when the workflow it was on is not in the list: deleted elsewhere, or a stale id */
+export const WORKFLOW_GONE = "That workflow isn't here any more"
+
+export interface Selection {
+  /** The workflow the detail shows: the chosen one, else the first row */
+  selected: Workflow | undefined
+  /** A workflow was chosen and is not in the list */
+  missing: boolean
+  /** What to tell the user about it; null when nothing is missing or this window deleted it */
+  notice: string | null
+}
+
+/** The page's selection from its sorted rows and the store's choice; `deletedHere` holds the ids this window deleted (no notice for those) */
+export function pickSelection(rows: readonly Workflow[], chosen: string | null, deletedHere: ReadonlySet<string> = new Set()): Selection {
+  const found = chosen === null ? undefined : rows.find((w) => w.id === chosen)
+  const missing = chosen !== null && !found
+  return { selected: found ?? rows[0], missing, notice: missing && !deletedHere.has(chosen) ? WORKFLOW_GONE : null }
+}
+
 /** Why it can't be run now (the Run button's title); null when it can */
 export function runBlocked(w: Workflow): string | null {
   if (isInvalid(w)) return 'Fix the problems to run it'

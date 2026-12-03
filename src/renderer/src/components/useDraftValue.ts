@@ -6,7 +6,7 @@ import type { Workflow, WorkflowInputDraft, WorkflowProblem } from '../../../sha
 import { getBackend } from '../backend'
 import { createDraftSaver, createLostEdits } from '../draftSaver'
 import { useAppStore } from '../store'
-import { workflowSaves } from '../workflowSaves'
+import { deletedHere, workflowSaves } from '../workflowSaves'
 import { saveErrorText } from '../workflows'
 
 export { SAVE_DELAY_MS } from '../draftSaver'
@@ -58,6 +58,8 @@ export function useDraftValue<T>(
       // The editor is gone (another workflow chosen, the page closed): a dialog says what was not saved
       lost: (text, value, err) => {
         const { workflowId: id, options: o } = live.current
+        // Deleted by this window: the user knows its edits went with it
+        if (deletedHere.has(id)) return
         const name = useAppStore.getState().project?.workflows?.find((w) => w.id === id)?.name ?? 'a workflow'
         lostEdits.add(id, { workflow: name, field: o.field, text, value, err })
       }
