@@ -190,5 +190,11 @@ export const NODE_HANDLERS: Record<NodeKind, NodeHandler> = {
       if (ctx.node.config.watch === true) await ctx.env.call(ctx.project.id, 'branch.setPrWatch', { repoId, branch, watch: true }, reasonOf(ctx))
       return { port: 'next', inputs: { url, watch: ctx.node.config.watch === true } }
     }
+  },
+  // Task 9 replaces this with the Decide step
+  'decide.ask': {
+    run: async () => {
+      throw new StepError("this server can't run Decide steps yet")
+    }
   }
 }

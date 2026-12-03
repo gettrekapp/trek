@@ -290,6 +290,9 @@ function KindFields({ node, draft, scope, disabled, set }: KindProps): React.JSX
           </label>
         </>
       )
+    case 'decide.ask':
+      // Task 13 adds the Decide fields
+      return null
   }
 }
 

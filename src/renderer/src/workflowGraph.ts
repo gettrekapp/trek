@@ -2,7 +2,7 @@
 // The canvas's edits to a workflow's graph (Editor tab). Pure: no React, no React Flow — the canvas
 // turns its gestures into these, and canvasSession.ts keeps the result, its undo and its saves.
 import type { NodeKind, OnError, Workflow, WorkflowEdge, WorkflowNode, WorkflowProblem } from '../../shared/model/workflows.ts'
-import { MAX_WORKFLOW_NODES } from '../../shared/model/workflows.ts'
+import { DECIDE_DEFAULT_THRESHOLD, MAX_WORKFLOW_NODES } from '../../shared/model/workflows.ts'
 import type { NodeGroup } from '../../shared/workflows/registry.ts'
 import { NODE_DEFS, canRouteErrors, isNodeKind, portsOf } from '../../shared/workflows/registry.ts'
 
@@ -90,6 +90,15 @@ export function defaultConfig(kind: NodeKind, ctx: DefaultsContext): Record<stri
       return { ticket: '' }
     case 'action.linkPr':
       return { url: '', watch: false }
+    case 'decide.ask':
+      return {
+        mode: 'choice',
+        question: '',
+        options: [{ key: 'option_a', description: '' }, { key: 'option_b', description: '' }],
+        state: [],
+        threshold: DECIDE_DEFAULT_THRESHOLD,
+        provider: 'auto'
+      }
   }
 }
 
@@ -105,7 +114,8 @@ const ID_BASE: Record<NodeKind, string> = {
   'action.setTag': 'tag',
   'action.setNote': 'note',
   'action.setTicket': 'ticket',
-  'action.linkPr': 'pr'
+  'action.linkPr': 'pr',
+  'decide.ask': 'decide'
 }
 
 /** A readable id for a new step: its kind's base and the smallest free number (`shell1`) */
@@ -120,7 +130,7 @@ export function newNodeId(kind: NodeKind, taken: Iterable<string>): string {
 /** A port has at most one edge, so its id is where it starts */
 export const edgeIdOf = (from: string, port: string): string => `${from}-${port}`
 
-/** The palette, in order (W2 adds a Decide group) */
+/** The palette, in order */
 export const PALETTE: readonly { group: NodeGroup; title: string; kinds: readonly NodeKind[] }[] = [
   { group: 'trigger', title: 'Triggers', kinds: ['trigger.manual'] },
   {
@@ -128,7 +138,8 @@ export const PALETTE: readonly { group: NodeGroup; title: string; kinds: readonl
     title: 'Actions',
     kinds: ['action.startAgent', 'action.sendPrompt', 'action.shell', 'action.createWorktree', 'action.setTag', 'action.setNote', 'action.setTicket', 'action.linkPr']
   },
-  { group: 'logic', title: 'Logic', kinds: ['logic.if', 'logic.wait', 'logic.end'] }
+  { group: 'logic', title: 'Logic', kinds: ['logic.if', 'logic.wait', 'logic.end'] },
+  { group: 'decide', title: 'Decide', kinds: ['decide.ask'] }
 ]
 
 /** One line on what a kind does: the palette's and the quick-add's */
@@ -144,7 +155,8 @@ export const KIND_LINES: Record<NodeKind, string> = {
   'action.setTag': "Sets the worktree's tag",
   'action.setNote': "Sets or adds to the worktree's note",
   'action.setTicket': 'Links a ticket to the worktree',
-  'action.linkPr': 'Links a pull request to the worktree'
+  'action.linkPr': 'Links a pull request to the worktree',
+  'decide.ask': 'Asks Jev or an agent a question and goes the way of its answer'
 }
 
 export const isTrigger = (n: Pick<WorkflowNode, 'kind'>): boolean => isNodeKind(n.kind) && NODE_DEFS[n.kind].group === 'trigger'

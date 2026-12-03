@@ -58,6 +58,11 @@ test('defaultConfig: every kind has one, and each passes its own check except fo
   for (const kind of ['trigger.manual', 'logic.end', 'logic.wait', 'action.setTag', 'action.setNote']) {
     assert.deepEqual(NODE_DEFS[kind].check(defaultConfig(kind, ctx)), [], kind)
   }
+  assert.deepEqual(defaultConfig('decide.ask', ctx), {
+    mode: 'choice', question: '', options: [{ key: 'option_a', description: '' }, { key: 'option_b', description: '' }], state: [], threshold: 0.6, provider: 'auto'
+  })
+  assert.deepEqual(NODE_DEFS['decide.ask'].check(defaultConfig('decide.ask', ctx)).map((p) => p.field), ['question'])
+  assert.equal(newNodeId('decide.ask', ['decide1']), 'decide2')
 })
 
 test('newNodeId: the kind\'s base and the smallest free number', () => {
@@ -68,8 +73,8 @@ test('newNodeId: the kind\'s base and the smallest free number', () => {
   for (const kind of Object.keys(NODE_DEFS)) assert.match(newNodeId(kind, []), /^[A-Za-z][A-Za-z0-9_]{0,39}$/, kind)
 })
 
-test('PALETTE: Triggers, Actions, Logic; every kind once, each with a line', () => {
-  assert.deepEqual(PALETTE.map((g) => g.title), ['Triggers', 'Actions', 'Logic'])
+test('PALETTE: Triggers, Actions, Logic, Decide; every kind once, each with a line', () => {
+  assert.deepEqual(PALETTE.map((g) => g.title), ['Triggers', 'Actions', 'Logic', 'Decide'])
   const kinds = PALETTE.flatMap((g) => g.kinds)
   assert.deepEqual([...kinds].sort(), Object.keys(NODE_DEFS).sort())
   for (const g of PALETTE) for (const k of g.kinds) assert.equal(NODE_DEFS[k].group, g.group, k)

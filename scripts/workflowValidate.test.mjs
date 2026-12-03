@@ -1,7 +1,7 @@
 // scripts/workflowValidate.test.mjs — the node registry (registry.ts) and graph validation (validate.ts).
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { NODE_DEFS, portsOf, isNodeKind } from '../src/shared/workflows/registry.ts'
+import { NODE_DEFS, portsOf, isNodeKind, decideKeys, decideOptions } from '../src/shared/workflows/registry.ts'
 
 const node = (id, kind, config = {}, extra = {}) => ({ id, kind, position: { x: 0, y: 0 }, config, ...extra })
 
@@ -15,6 +15,64 @@ test('registry: every kind is defined, ports follow config and onError', () => {
   assert.deepEqual(NODE_DEFS['action.shell'].check({}).map((p) => [p.field, p.message]), [['command', 'Command is empty']])
   assert.deepEqual(NODE_DEFS['logic.wait'].check({ minutes: 0 }).map((p) => p.message), ['Minutes must be a whole number from 1 to 10080'])
   assert.equal(NODE_DEFS['action.startAgent'].waits({ wait: false }), false)
+})
+
+const decideConfig = (over = {}) => ({
+  mode: 'choice',
+  question: 'What kind of change is this?',
+  options: [{ key: 'bug', description: 'a fix' }, { key: 'feature', description: '' }],
+  state: [],
+  threshold: 0.6,
+  provider: 'auto',
+  ...over
+})
+const decideMessages = (config) => NODE_DEFS['decide.ask'].check(config).map((p) => `${p.field}: ${p.message}`)
+
+test('registry: decide.ask ports, outputs, expressions and checks', () => {
+  const def = NODE_DEFS['decide.ask']
+  assert.equal(isNodeKind('decide.ask'), true)
+  assert.equal(def.group, 'decide')
+  assert.equal(def.label, 'Decide')
+  assert.equal(def.sideEffects, false)
+  assert.equal(def.needsWorktree, false)
+  assert.equal(def.waits(decideConfig()), false)
+  // One port per option, then low_confidence, then error when routed
+  assert.deepEqual(portsOf(node('d', 'decide.ask', decideConfig())), ['bug', 'feature', 'low_confidence'])
+  assert.deepEqual(portsOf(node('d', 'decide.ask', decideConfig({ mode: 'yesno', options: [] }), { onError: 'route' })), ['yes', 'no', 'low_confidence', 'error'])
+  assert.deepEqual(def.optionalPorts(decideConfig()), ['low_confidence'])
+  // Keys and options, read leniently
+  assert.deepEqual(decideKeys(decideConfig({ mode: 'score' })), ['bug', 'feature'])
+  assert.deepEqual(decideKeys(decideConfig({ mode: 'yesno' })), ['yes', 'no'])
+  assert.deepEqual(decideOptions({ options: [{ key: 'a' }, 'junk', null, { key: 'b', description: 'B' }] }), [{ key: 'a', description: '' }, { key: 'b', description: 'B' }])
+  assert.deepEqual(decideOptions({}), [])
+  // Outputs: the answer is an enum of the keys, null when an invalid answer went to low_confidence
+  const outputs = def.outputs(decideConfig())
+  assert.deepEqual(Object.keys(outputs), ['answer', 'confidence', 'reason', 'provider'])
+  assert.deepEqual(outputs.answer, { kind: 'enum', values: ['bug', 'feature'], nullable: true })
+  assert.deepEqual(outputs.provider, { kind: 'enum', values: ['jev', 'agent'] })
+  assert.deepEqual(def.expressions(decideConfig({ context: 'Ticket {{ ticket.id }}' })).map((f) => [f.field, f.kind]), [['question', 'template'], ['context', 'template']])
+  // Checks
+  assert.deepEqual(decideMessages(decideConfig()), [])
+  assert.deepEqual(decideMessages(decideConfig({ mode: 'yesno', options: [], yesMeans: 'it is ready', noMeans: '' })), [])
+  assert.deepEqual(decideMessages(decideConfig({ mode: 'maybe' })), ['mode: Mode must be choice, yes/no or score'])
+  assert.deepEqual(decideMessages(decideConfig({ question: '  ' })), ['question: Question is empty'])
+  assert.deepEqual(decideMessages(decideConfig({ options: [{ key: 'bug', description: '' }] })), ['options: A choice needs 2 to 20 options'])
+  const eleven = Array.from({ length: 11 }, (_, i) => ({ key: `level${i}`, description: '' }))
+  assert.deepEqual(decideMessages(decideConfig({ mode: 'score', options: eleven })), ['options: A score needs 2 to 10 levels'])
+  assert.deepEqual(decideMessages(decideConfig({ options: [{ key: 'bug', description: '' }, { key: 'bug', description: '' }] })), ['options: "bug" is used twice'])
+  assert.deepEqual(decideMessages(decideConfig({ options: [{ key: 'Bug', description: '' }, { key: 'low_confidence', description: '' }, { key: '', description: '' }] })), [
+    'options: "Bug" isn\'t a usable key: a lowercase letter, then lowercase letters, digits or _ (at most 30)',
+    'options: "low_confidence" is a port Decide already has: pick another key',
+    'options: An option has no key'
+  ])
+  assert.deepEqual(decideMessages(decideConfig({ options: [{ key: 'a', description: 3 }, { key: 'b', description: '' }] })), ['options: Each option needs a key and a description'])
+  assert.deepEqual(decideMessages(decideConfig({ mode: 'yesno', options: [], yesMeans: 5 })), ['yesMeans: "Yes means" must be text'])
+  assert.deepEqual(decideMessages(decideConfig({ threshold: 1.5 })), ['threshold: Confidence threshold must be a number from 0 to 1'])
+  assert.deepEqual(decideMessages(decideConfig({ threshold: undefined })), ['threshold: Confidence threshold must be a number from 0 to 1'])
+  assert.deepEqual(decideMessages(decideConfig({ provider: 'sometimes' })), ['provider: Provider must be auto, Jev or agent'])
+  assert.deepEqual(decideMessages(decideConfig({ agent: '' })), ['agent: Agent must be an agent id'])
+  assert.deepEqual(decideMessages(decideConfig({ state: ['ok', 3] })), ['state: State must be a list of properties'])
+  assert.deepEqual(decideMessages(decideConfig({ context: 7 })), ['context: Context must be text'])
 })
 
 import { validateWorkflow, scopeAt, hasErrors } from '../src/shared/workflows/validate.ts'

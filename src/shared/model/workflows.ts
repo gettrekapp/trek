@@ -36,8 +36,21 @@ export type NodeKind =
   | 'action.setNote'
   | 'action.setTicket'
   | 'action.linkPr'
+  | 'decide.ask'
 
 export type OnError = 'fail' | 'continue' | 'route'
+
+/** A Decide step's kind of question (W2a) */
+export type DecideMode = 'choice' | 'yesno' | 'score'
+
+/** Who answers a Decide step: Jev (the typesafe plugin), an agent, or Jev when a key is set and the agent otherwise */
+export type DecideProviderSetting = 'auto' | 'jev' | 'agent'
+
+/** One of a Decide step's options (choice) or levels (score, lowest first); `key` is also its port */
+export interface DecideOption {
+  key: string
+  description: string
+}
 
 export interface WorkflowNode {
   /** /^[A-Za-z][A-Za-z0-9_]{0,39}$/, unique in the workflow; read as `steps.<id>` */
@@ -60,6 +73,8 @@ export interface WorkflowEdge {
 export interface WorkflowSettings {
   /** What a run does while another of this workflow is going on the same worktree (or, without one, at all) */
   concurrency: 'parallel' | 'skip' | 'queue'
+  /** A new Decide step's provider; absent = 'auto' (workflows saved before W2a have none) */
+  decideProvider?: DecideProviderSetting
 }
 
 export type RunStatus = 'queued' | 'running' | 'waiting' | 'succeeded' | 'failed' | 'cancelled'
@@ -143,6 +158,23 @@ export type WaitCondition =
 
 export type StepStatus = 'running' | 'waiting' | 'succeeded' | 'failed' | 'interrupted' | 'cancelled'
 
+/** What a Decide step recorded about its answer (W2a); never a key */
+export interface DecisionRecord {
+  provider: 'jev' | 'agent'
+  /** Auto asked Jev first and it failed */
+  fellBack?: { from: 'jev'; error: string }
+  /** Jev only: option or level key → probability */
+  probabilities?: Record<string, number>
+  /** Jev only */
+  usage?: { inputTokens: number; outputTokens: number }
+  /** The confidence was under the step's threshold */
+  lowConfidence: boolean
+  /** What was sent with the question */
+  state: Record<string, unknown>
+  /** Agent only: the agent that answered */
+  agent?: string
+}
+
 export interface StepRecord {
   nodeId: string
   kind: NodeKind
@@ -156,6 +188,8 @@ export interface StepRecord {
   error?: string
   /** A session it started or prompted */
   sessionId?: string
+  /** A Decide step's answer details */
+  decision?: DecisionRecord
   startedAt: number
   endedAt?: number
 }
@@ -198,3 +232,12 @@ export const MAX_RUN_STEPS = 200
 export const MAX_KEPT_RUNS = 50
 /** Shell output kept per stream per step, in bytes (UTF-8) */
 export const MAX_SHELL_OUTPUT = 64 * 1024
+/** A Decide option's or level's key (it is also the step's port) */
+export const DECIDE_KEY_RE = /^[a-z][a-z0-9_]{0,29}$/
+/** Ports every Decide step has: no option may take their names */
+export const DECIDE_RESERVED_KEYS: readonly string[] = ['low_confidence', 'error']
+/** [min, max] options for a choice, levels for a score */
+export const DECIDE_LIMITS = { choice: [2, 20], score: [2, 10] } as const
+export const DECIDE_DEFAULT_THRESHOLD = 0.6
+/** Properties a Decide step may send as its state */
+export const MAX_DECIDE_STATE = 50
