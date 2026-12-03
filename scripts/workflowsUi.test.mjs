@@ -4,16 +4,25 @@ import assert from 'node:assert/strict'
 import {
   allowsNoWorktree,
   changesNothing,
+  checkInputRows,
   deleteErrorText,
   draftFromWorkflow,
   duplicateDraft,
+  initialRunForm,
+  initialWorktree,
+  inputRowsFrom,
+  inputsFromRows,
   isInvalid,
   listRowState,
   nameError,
+  newInputRow,
   newWorkflowDraft,
+  parseOptions,
   problemsOf,
   runBlocked,
   runErrorText,
+  runInputsFrom,
+  runWorktreeChoices,
   saveErrorText,
   saveNotice,
   settingsSave,
@@ -164,4 +173,68 @@ test('nameError', () => {
   assert.equal(nameError('  '), 'A workflow needs a name')
   assert.equal(nameError('x'.repeat(81)), 'At most 80 characters')
   assert.equal(nameError(' Ship '), null)
+})
+
+test('input rows: to and from the stored inputs; choices as typed text', () => {
+  const inputs = [{ key: 'ticket', label: 'Ticket', type: 'string', required: true }, { key: 'size', label: 'Size', type: 'enum', options: ['S', 'M'], required: false }]
+  const rows = inputRowsFrom(inputs)
+  assert.equal(rows[1].optionsText, 'S, M')
+  assert.deepEqual(inputsFromRows(rows), inputs)
+  assert.deepEqual(inputsFromRows([{ key: ' n ', label: ' N ', type: 'number', required: false, optionsText: 'left over' }]), [{ key: 'n', label: 'N', type: 'number', required: false }])
+  assert.deepEqual(parseOptions(' a, ,b ,'), ['a', 'b'])
+})
+
+test('checkInputRows: what the server would refuse, per row', () => {
+  const row = (over = {}) => ({ key: 'a', label: 'A', type: 'string', required: false, optionsText: '', ...over })
+  assert.deepEqual(checkInputRows([row(), row({ key: 'b' })]), [null, null])
+  assert.match(checkInputRows([row({ key: 'Bad' })])[0], /^Key: a lowercase letter/)
+  assert.deepEqual(checkInputRows([row(), row()]), [null, 'Key a is used twice'])
+  assert.equal(checkInputRows([row({ label: ' ' })])[0], 'Label: 1–80 characters')
+  assert.match(checkInputRows([row({ type: 'enum', optionsText: '' })])[0], /^Choices/)
+  assert.match(checkInputRows([row({ type: 'enum', optionsText: 'x, x' })])[0], /^Choices/)
+  assert.equal(checkInputRows([row({ type: 'enum', optionsText: 'x, y' })])[0], null)
+})
+
+test('newInputRow: the next free inputN', () => {
+  assert.deepEqual(newInputRow([]), { key: 'input1', label: 'Input 1', type: 'string', required: false, optionsText: '' })
+  assert.equal(newInputRow([{ key: 'input2', label: 'x', type: 'string', required: false, optionsText: '' }]).key, 'input3')
+})
+
+test('runInputsFrom: real JSON types, empty not sent, required and type errors in the server words with the label', () => {
+  const defs = [
+    { key: 'title', label: 'Title', type: 'string', required: true },
+    { key: 'count', label: 'Count', type: 'number', required: false },
+    { key: 'draft', label: 'Draft', type: 'boolean', required: false },
+    { key: 'size', label: 'Size', type: 'enum', options: ['S', 'M'], required: false }
+  ]
+  assert.deepEqual(initialRunForm(defs), { title: '', count: '', draft: false, size: '' })
+  assert.deepEqual(runInputsFrom({ title: ' Fix ', count: ' 2.5 ', draft: true, size: 'M' }, defs), { inputs: { title: ' Fix ', count: 2.5, draft: true, size: 'M' }, errors: {} })
+  assert.deepEqual(runInputsFrom(initialRunForm(defs), defs), { inputs: { draft: false }, errors: { title: 'Title is required' } })
+  assert.deepEqual(runInputsFrom({ title: 'x', count: 'abc', size: 'L' }, defs).errors, { count: 'Count must be a number', size: 'Size must be one of S, M' })
+  assert.match(runInputsFrom({ title: 'x'.repeat(10_001) }, defs).errors.title, /too long \(at most 10000 characters\)/)
+  assert.equal(typeof runInputsFrom({ title: 'x', count: '3' }, defs).inputs.count, 'number')
+})
+
+test('runWorktreeChoices: branches only, main first in each repository, the repository named when there are several', () => {
+  const wts = [
+    { path: '/r-b', repoId: 'r1', branch: 'b', isMain: false },
+    { path: '/r', repoId: 'r1', branch: 'main', isMain: true },
+    { path: '/r-x', repoId: 'r1', isMain: false },
+    { path: '/r-gone', repoId: 'r1', branch: 'gone', isMain: false, prunable: true },
+    { path: '/s-a', repoId: 'r2', branch: 'a', isMain: false }
+  ]
+  assert.deepEqual(runWorktreeChoices(wts, [{ id: 'r1', name: 'app' }]).map((c) => c.label), ['main', 'b', 'a'])
+  assert.deepEqual(runWorktreeChoices(wts, [{ id: 'r1', name: 'app' }, { id: 'r2', name: 'site' }]), [
+    { path: '/r', label: 'app · main' },
+    { path: '/r-b', label: 'app · b' },
+    { path: '/s-a', label: 'site · a' }
+  ])
+})
+
+test('initialWorktree: the asked row, else the selected one, else the first; none without choices', () => {
+  const choices = [{ path: '/r', label: 'main' }, { path: '/r-b', label: 'b' }]
+  assert.equal(initialWorktree(choices, '/r-b', '/r'), '/r-b')
+  assert.equal(initialWorktree(choices, undefined, '/r-b'), '/r-b')
+  assert.equal(initialWorktree(choices, '/nowhere', undefined), '/r')
+  assert.equal(initialWorktree([], undefined, undefined), '')
 })

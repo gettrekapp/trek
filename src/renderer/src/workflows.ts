@@ -2,7 +2,8 @@
 // Settings tab's inputs editor, the Run dialog's form and the Editor tab's outline. A workflow's
 // problems come from the shared validateWorkflow, the server's own check, so the two always agree.
 import type { NodeKind, RunStatus, Workflow, WorkflowInput, WorkflowInputDraft, WorkflowNode, WorkflowProblem, WorkflowRunSummary, WorkflowSettings } from '../../shared/model/workflows.ts'
-import { MAX_WORKFLOW_NAME } from '../../shared/model/workflows.ts'
+import { MAX_RUN_INPUT_TEXT, MAX_WORKFLOW_NAME } from '../../shared/model/workflows.ts'
+import type { GitWorktreeInfo } from '../../shared/types'
 import { NODE_DEFS, isNodeKind } from '../../shared/workflows/registry.ts'
 import { hasErrors, validateWorkflow } from '../../shared/workflows/validate.ts'
 import { errorCode } from './v2/errors.ts'
@@ -235,3 +236,144 @@ export const CONCURRENCY_OPTIONS: readonly { value: WorkflowSettings['concurrenc
   { value: 'queue', label: 'Queue', line: 'A new run waits until the others on the same worktree end, oldest first.' },
   { value: 'parallel', label: 'Parallel', line: 'Runs go side by side.' }
 ]
+
+// ---- The Settings tab's inputs editor ---------------------------------------------------------------
+
+export const INPUT_TYPES: readonly { value: WorkflowInput['type']; label: string }[] = [
+  { value: 'string', label: 'Text' },
+  { value: 'number', label: 'Number' },
+  { value: 'boolean', label: 'Yes/no' },
+  { value: 'enum', label: 'Choice' }
+]
+
+/** An input as the editor holds it: a choice's options as typed (comma-separated), so typing a comma is not undone */
+export interface InputRow {
+  key: string
+  label: string
+  type: WorkflowInput['type']
+  required: boolean
+  optionsText: string
+}
+
+export function inputRowsFrom(inputs: readonly WorkflowInput[]): InputRow[] {
+  return inputs.map((i) => ({ key: i.key, label: i.label, type: i.type, required: i.required, optionsText: (i.options ?? []).join(', ') }))
+}
+
+export const parseOptions = (text: string): string[] =>
+  text
+    .split(',')
+    .map((o) => o.trim())
+    .filter((o) => o !== '')
+
+/** The rows as the server stores inputs (same key order, so two lists compare as JSON) */
+export function inputsFromRows(rows: readonly InputRow[]): WorkflowInput[] {
+  return rows.map((r) => ({
+    key: r.key.trim(),
+    label: r.label.trim(),
+    type: r.type,
+    ...(r.type === 'enum' ? { options: parseOptions(r.optionsText) } : {}),
+    required: r.required
+  }))
+}
+
+const INPUT_KEY = /^[a-z][A-Za-z0-9_]{0,39}$/
+
+/** Each row's problem, as the server would refuse the save (BAD_REQUEST); null where it is fine */
+export function checkInputRows(rows: readonly InputRow[]): (string | null)[] {
+  const keys = rows.map((r) => r.key.trim())
+  return rows.map((r, i) => {
+    const key = keys[i]
+    if (!INPUT_KEY.test(key)) return 'Key: a lowercase letter, then letters, digits or _ (at most 40)'
+    if (keys.indexOf(key) !== i) return `Key ${key} is used twice`
+    const label = r.label.trim()
+    if (label === '' || label.length > 80) return 'Label: 1–80 characters'
+    if (r.type === 'enum') {
+      const options = parseOptions(r.optionsText)
+      if (options.length < 1 || options.length > 50 || options.some((o) => o.length > 80) || new Set(options).size !== options.length) {
+        return 'Choices: 1–50 different ones, separated by commas'
+      }
+    }
+    return null
+  })
+}
+
+/** "+ Add input": the next free inputN */
+export function newInputRow(rows: readonly InputRow[]): InputRow {
+  const keys = new Set(rows.map((r) => r.key.trim()))
+  let n = rows.length + 1
+  while (keys.has(`input${n}`)) n++
+  return { key: `input${n}`, label: `Input ${n}`, type: 'string', required: false, optionsText: '' }
+}
+
+// ---- The Run dialog -------------------------------------------------------------------------------
+
+/** The dialog's fields by input key: text as typed (a number's too), yes/no as a boolean */
+export type RunForm = Record<string, string | boolean>
+
+export function initialRunForm(defs: readonly WorkflowInput[]): RunForm {
+  return Object.fromEntries(defs.map((d) => [d.key, d.type === 'boolean' ? false : '']))
+}
+
+/**
+ * The form as the run's inputs, typed the way the server checks them (checkRunInputs is strict): text
+ * as typed, a number as a number, yes/no as true/false (always sent: a checkbox has no "not given"),
+ * a choice as its option. An empty field is not sent. `errors` by key, in the server's words with
+ * the field's label.
+ */
+export function runInputsFrom(form: RunForm, defs: readonly WorkflowInput[]): { inputs: Record<string, unknown>; errors: Record<string, string> } {
+  const inputs: Record<string, unknown> = {}
+  const errors: Record<string, string> = {}
+  for (const d of defs) {
+    const raw = form[d.key]
+    if (d.type === 'boolean') {
+      inputs[d.key] = raw === true
+      continue
+    }
+    const text = typeof raw === 'string' ? raw : ''
+    if ((d.type === 'number' ? text.trim() : text) === '') {
+      if (d.required) errors[d.key] = `${d.label} is required`
+      continue
+    }
+    if (d.type === 'string') {
+      if (text.length > MAX_RUN_INPUT_TEXT) errors[d.key] = `${d.label} is too long (at most ${MAX_RUN_INPUT_TEXT} characters)`
+      else inputs[d.key] = text
+    } else if (d.type === 'number') {
+      const n = Number(text.trim())
+      if (Number.isFinite(n)) inputs[d.key] = n
+      else errors[d.key] = `${d.label} must be a number`
+    } else if ((d.options ?? []).includes(text)) {
+      inputs[d.key] = text
+    } else {
+      errors[d.key] = `${d.label} must be one of ${(d.options ?? []).join(', ')}`
+    }
+  }
+  return { inputs, errors }
+}
+
+export interface WorktreeChoice {
+  /** The window's row (backend.workflows.run takes it) */
+  path: string
+  label: string
+}
+
+/** The worktrees a run can go on: those with a branch checked out (the server refuses the rest), by repository, main first, then branch; the repository named when there are several */
+export function runWorktreeChoices(worktrees: readonly GitWorktreeInfo[], repositories: readonly { id: string; name: string }[]): WorktreeChoice[] {
+  const several = repositories.length > 1
+  const repoIndex = (id: string | undefined): number => {
+    const i = repositories.findIndex((r) => r.id === id)
+    return i < 0 ? repositories.length : i
+  }
+  return worktrees
+    .filter((w) => w.branch && !w.prunable)
+    .sort((a, b) => repoIndex(a.repoId) - repoIndex(b.repoId) || (a.isMain === b.isMain ? (a.branch ?? '').localeCompare(b.branch ?? '') : a.isMain ? -1 : 1))
+    .map((w) => {
+      const repo = repositories.find((r) => r.id === w.repoId)?.name
+      return { path: w.path, label: several && repo ? `${repo} · ${w.branch}` : (w.branch as string) }
+    })
+}
+
+/** The worktree the dialog starts on: the asked one, else the window's selected one, else the first; '' (none) without choices */
+export function initialWorktree(choices: readonly WorktreeChoice[], asked: string | undefined, selected: string | undefined): string {
+  for (const p of [asked, selected]) if (p && choices.some((c) => c.path === p)) return p
+  return choices[0]?.path ?? ''
+}
