@@ -13,7 +13,7 @@ interface Props {
   visible: boolean
 }
 
-const TYPE_LABELS: Record<HistoryFeedType, string> = { worktree: 'Worktrees', automation: 'Automations', task: 'Tasks', session: 'Sessions' }
+const TYPE_LABELS: Record<HistoryFeedType, string> = { worktree: 'Worktrees', automation: 'Automations', workflow: 'Workflows', task: 'Tasks', session: 'Sessions' }
 const ACTORS: { value: HistoryActorFilter | ''; label: string }[] = [
   { value: '', label: 'Anyone' },
   { value: 'user', label: 'You' },

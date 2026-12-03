@@ -552,7 +552,7 @@ export interface MethodParamsV2 {
         repoId?: string
         branch?: string
         level?: 1 | 2 | 3
-        types?: readonly ('worktree' | 'automation' | 'task' | 'session')[]
+        types?: readonly ('worktree' | 'automation' | 'workflow' | 'task' | 'session')[]
         actor?: 'user' | 'mcp' | 'trek'
         before?: string
         limit?: number

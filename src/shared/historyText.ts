@@ -55,6 +55,13 @@ export function describeParts(e: HistoryEvent): HistoryPart[] {
     case 'automation.deleted': return ['Automation deleted']
     case 'automation.run':
       return [to?.text === 'failed' ? 'Automation run failed' : to?.text === 'skipped' ? 'Automation run skipped' : 'Automation ran']
+    case 'workflow.created': return ['Workflow created']
+    case 'workflow.edited': return ['Workflow edited']
+    case 'workflow.enabled': return ['Workflow enabled']
+    case 'workflow.disabled': return ['Workflow disabled']
+    case 'workflow.deleted': return ['Workflow deleted']
+    case 'workflow.run':
+      return [to?.text === 'failed' ? 'Workflow run failed' : to?.text === 'cancelled' ? 'Workflow run cancelled' : 'Workflow ran']
     case 'task.created': return ['Task created']
     case 'task.edited': return ['Task edited']
     case 'task.completed': return ['Task completed']

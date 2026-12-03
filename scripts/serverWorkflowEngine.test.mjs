@@ -9,6 +9,9 @@ import { ProjectState } from '../server/src/projects/state.ts'
 import { WorkflowRunStore } from '../server/src/workflows/runStore.ts'
 import { WorkflowEngine } from '../server/src/workflows/engine.ts'
 import { NODE_HANDLERS } from '../server/src/workflows/nodes.ts'
+import { HistoryStore } from '../server/src/history/store.ts'
+import { describeEvent } from '../src/shared/historyText.ts'
+import { historyLevel, HISTORY_FEED_TYPES } from '../src/shared/historyLevel.ts'
 
 const dirs = []
 test.after(() => { for (const d of dirs) rmSync(d, { recursive: true, force: true }) })
@@ -326,4 +329,18 @@ test('recover: a running run on a waiting step, or a waiting run with no wait, f
     const r = await fresh.settled('p1', id)
     assert.deepEqual([r.status, r.steps[1].status, r.error], ['failed', 'interrupted', 'ag: the server stopped during this step'], id)
   }
+})
+
+test('a run that ends is in the project history', async () => {
+  const dir = tempDir()
+  const history = new HistoryStore(dir)
+  const s = setup([straight])
+  const engine = new WorkflowEngine({ projects: s.projects, runs: s.runs, history, env: { now: () => 5, call: async () => null, startSession: () => 's', sessionStatus: () => 'done', shell: async () => ({}) } })
+  const r = await engine.settled('p1', engine.start('p1', 'w1', { subject: SUBJECT, inputs: { go: false }, by: 'user' }).id)
+  const [e] = history.feed('p1', { types: ['workflow'] }).events
+  assert.deepEqual([e.kind, e.subject, e.to.text, e.actor], ['workflow.run', { type: 'workflow', id: 'w1', name: 'Ship' }, 'failed', { kind: 'user' }])
+  assert.equal(describeEvent(e), 'Workflow run failed')
+  assert.equal(historyLevel(e), 1)
+  assert.ok(HISTORY_FEED_TYPES.includes('workflow'))
+  assert.equal(e.id, `workflow-run:${r.id}`)
 })

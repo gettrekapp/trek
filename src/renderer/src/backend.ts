@@ -68,7 +68,7 @@ export interface CreateWorktreeRequest {
 /** `history.feed`'s filters: each one given narrows the project feed (PROTOCOL.md, "Project history") */
 export interface HistoryFeedQuery {
   level?: 1 | 2 | 3
-  types?: readonly ('worktree' | 'automation' | 'task' | 'session')[]
+  types?: readonly ('worktree' | 'automation' | 'workflow' | 'task' | 'session')[]
   repoId?: string
   /** With `repoId`: that branch's worktree and the subject events in it */
   branch?: string

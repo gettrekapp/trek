@@ -11,15 +11,16 @@ export const HISTORY_LEVELS: readonly { level: HistoryLevel; label: string }[] =
 export const DEFAULT_HISTORY_LEVEL: HistoryLevel = 2
 
 export type HistoryFeedType = 'worktree' | SubjectType
-export const HISTORY_FEED_TYPES: readonly HistoryFeedType[] = ['worktree', 'automation', 'task', 'session']
+export const HISTORY_FEED_TYPES: readonly HistoryFeedType[] = ['worktree', 'automation', 'workflow', 'task', 'session']
 
 export const subjectType = (e: HistoryEvent): HistoryFeedType => e.subject?.type ?? 'worktree'
 
-const MILESTONES = new Set(['created', 'removed', 'promoted', 'demoted', 'moved.out', 'moved.in', 'task.completed', 'task.started', 'automation.created', 'automation.deleted'])
+const MILESTONES = new Set(['created', 'removed', 'promoted', 'demoted', 'moved.out', 'moved.in', 'task.completed', 'task.started', 'automation.created', 'automation.deleted', 'workflow.created', 'workflow.deleted'])
 const CHANGES = new Set([
   'status', 'label.added', 'label.removed', 'note', 'ticket',
   'task.created', 'task.edited', 'task.reopened', 'task.archived', 'task.unarchived', 'task.deleted',
-  'automation.edited', 'automation.enabled', 'automation.disabled'
+  'automation.edited', 'automation.enabled', 'automation.disabled',
+  'workflow.edited', 'workflow.enabled', 'workflow.disabled'
 ])
 
 export function historyLevel(e: HistoryEvent): HistoryLevel {
@@ -33,6 +34,8 @@ export function historyLevel(e: HistoryEvent): HistoryLevel {
       return e.to ? 1 : 3
     case 'automation.run':
       return e.to?.text === 'failed' ? 1 : e.to?.text === 'ran' ? 2 : 3
+    case 'workflow.run':
+      return e.to?.text === 'failed' ? 1 : 2
     default:
       return 3
   }
