@@ -122,6 +122,11 @@ function scopeFor(w: Graph, a: Analysis, nodeId: string): PropertyType {
   return baseScope({ worktreeRequired, inputs: w.inputs, steps })
 }
 
+/** The steps the trigger can reach (the canvas dims the others) */
+export function reachableSteps(draft: Pick<Graph, 'nodes' | 'edges'>): Set<string> {
+  return analyse(normalise({ inputs: [], ...draft })).reachable
+}
+
 /** What a node's expressions can read; undefined for a node the trigger can't reach */
 export function scopeAt(draft: Graph, nodeId: string): PropertyType | undefined {
   const w = normalise(draft)

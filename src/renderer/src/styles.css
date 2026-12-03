@@ -6851,6 +6851,7 @@ span.wf-strip-item { cursor: default; }
 .wf-node.group-logic { --wf-group: var(--decision); }
 .wf-node.group-unknown { --wf-group: var(--danger); }
 .wf-node.selected { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.wf-canvas .wf-node.unreachable { opacity: 0.55; }
 .wf-node-head { display: flex; align-items: center; gap: 6px; padding: 5px 10px 6px; border-top: 3px solid var(--wf-group); border-bottom: 1px solid var(--border); border-radius: 8px 8px 0 0; }
 .wf-node-label { font-weight: 600; white-space: nowrap; }
 .wf-node-id { min-width: 0; overflow: hidden; text-overflow: ellipsis; font-family: var(--mono); font-size: 11px; color: var(--text-muted); }

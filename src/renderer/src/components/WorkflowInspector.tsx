@@ -68,6 +68,7 @@ function StepInspector({ workflow, graph, node, problems, disabled, onChange, on
   const mine = problems.filter((p) => p.nodeId === node.id)
   const routable = canRouteErrors(node.kind)
   const oneWayOut = def.ports(node.config).length <= 1
+  const targets = portTargets(graph, node.id)
 
   return (
     <aside className="wf-inspector" aria-label={`${def.label} ${node.id}`}>
@@ -93,10 +94,10 @@ function StepInspector({ workflow, graph, node, problems, disabled, onChange, on
       </p>
       <KindFields node={node} draft={draft} scope={scope} disabled={disabled} set={set} />
 
-      {portTargets(graph, node.id).length > 0 && (
+      {targets.length > 0 && (
         <section className="wf-inspector-section">
           <h4 className="wf-inspector-heading">Goes to</h4>
-          {portTargets(graph, node.id).map((t) => (
+          {targets.map((t) => (
             <label key={t.port} className="wf-port-row">
               <span className={`wf-port-name port-${t.port}`}>{t.port}</span>
               <select

@@ -9,7 +9,7 @@ import { STEP_STATUS_WORDS } from '../workflowRuns'
 export type StepNode = Node<StepCardData, 'step'>
 
 export function WorkflowNodeCard({ data, selected }: NodeProps<StepNode>): React.JSX.Element {
-  const classes = ['wf-node', `group-${data.group}`, selected ? 'selected' : '', data.status ? `status-${data.status}` : '', data.errors > 0 ? 'has-errors' : '']
+  const classes = ['wf-node', `group-${data.group}`, selected ? 'selected' : '', data.status ? `status-${data.status}` : '', data.errors > 0 ? 'has-errors' : '', data.unreachable ? 'unreachable' : '']
   return (
     <div className={classes.filter((c) => c !== '').join(' ')} data-step={data.nodeId}>
       {data.hasInput && <Handle type="target" position={Position.Left} className="wf-handle-in" />}
@@ -17,7 +17,7 @@ export function WorkflowNodeCard({ data, selected }: NodeProps<StepNode>): React
         <span className="wf-node-label">{data.label}</span>
         <code className="wf-node-id">{data.nodeId}</code>
         {data.errors > 0 && (
-          <span className="wf-node-problems" title={`${data.errors} problem${data.errors === 1 ? '' : 's'}`}>
+          <span className="wf-node-problems" role="img" title={`${data.errors} problem${data.errors === 1 ? '' : 's'}`} aria-label={`${data.errors} problem${data.errors === 1 ? '' : 's'}`}>
             ⚠ {data.errors}
           </span>
         )}

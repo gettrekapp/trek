@@ -6,6 +6,7 @@
 import type { StepStatus, WorkflowProblem, WorkflowRun } from '../../shared/model/workflows.ts'
 import type { NodeGroup } from '../../shared/workflows/registry.ts'
 import { NODE_DEFS, isNodeKind, portsOf } from '../../shared/workflows/registry.ts'
+import { reachableSteps } from '../../shared/workflows/validate.ts'
 import type { Graph } from './workflowGraph.ts'
 import { nodeSummary } from './workflows.ts'
 
@@ -19,6 +20,8 @@ export type StepCardData = {
   ports: string[]
   /** Every step but the trigger can be led into */
   hasInput: boolean
+  /** Not the trigger, and the trigger can't reach it: the run never gets there */
+  unreachable: boolean
   errors: number
   warnings: number
   /** On a run's graph: its last record's status; null when the run never reached it, and in the editor */
@@ -46,6 +49,7 @@ export interface FlowEdge {
 }
 
 export function flowNodes(graph: Graph, problems: readonly WorkflowProblem[], status?: ReadonlyMap<string, StepStatus>): FlowNode[] {
+  const reachable = reachableSteps(graph)
   return graph.nodes.map((n): FlowNode => {
     const known = isNodeKind(n.kind)
     const trigger = known && NODE_DEFS[n.kind].group === 'trigger'
@@ -62,6 +66,7 @@ export function flowNodes(graph: Graph, problems: readonly WorkflowProblem[], st
         summary: known ? nodeSummary(n) : 'A step this version of Trek does not know',
         ports: known ? portsOf(n) : [],
         hasInput: !trigger,
+        unreachable: !trigger && !reachable.has(n.id),
         errors: mine.filter((p) => p.severity === 'error').length,
         warnings: mine.filter((p) => p.severity === 'warning').length,
         status: status?.get(n.id) ?? null

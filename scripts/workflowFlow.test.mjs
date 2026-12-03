@@ -37,7 +37,7 @@ test('flowNodes: a card per step with its label, group, summary, ports and probl
     type: 'step',
     position: { x: 0, y: 0 },
     deletable: false,
-    data: { nodeId: 'trigger', label: 'Run by hand', group: 'trigger', summary: 'On a worktree', ports: ['next'], hasInput: false, errors: 0, warnings: 0, status: null }
+    data: { nodeId: 'trigger', label: 'Run by hand', group: 'trigger', summary: 'On a worktree', ports: ['next'], hasInput: false, unreachable: false, errors: 0, warnings: 0, status: null }
   })
   assert.equal(shell.data.summary, 'No command yet')
   assert.ok(shell.data.errors >= 1)
@@ -45,6 +45,14 @@ test('flowNodes: a card per step with its label, group, summary, ports and probl
   assert.deepEqual(iff.data.ports, ['true', 'false'])
   assert.deepEqual(end.data.ports, [])
   assert.deepEqual([odd.data.label, odd.data.group, odd.data.ports, odd.data.hasInput], ['mystery.kind', 'unknown', [], true])
+})
+
+test('flowNodes: a step the trigger cannot reach is marked; the trigger never is', () => {
+  assert.deepEqual(flowNodes(graph, []).map((n) => [n.id, n.data.unreachable]), [['trigger', false], ['shell1', false], ['if1', false], ['tag1', false], ['end', false], ['odd', true]])
+  const cut = { nodes: [...graph.nodes, node('wait1', 'logic.wait', { minutes: 5 })], edges: [...graph.edges.filter((e) => e.id !== 'trigger-next'), edge('wait1', 'next', 'end')] }
+  assert.deepEqual(flowNodes(cut, []).filter((n) => n.data.unreachable).map((n) => n.id), ['shell1', 'if1', 'tag1', 'end', 'odd', 'wait1'])
+  const alone = { nodes: [node('trigger', 'trigger.manual')], edges: [] }
+  assert.equal(flowNodes(alone, [])[0].data.unreachable, false)
 })
 
 test('flowNodes: a run\'s status per step', () => {
