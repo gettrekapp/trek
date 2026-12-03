@@ -997,7 +997,7 @@ export function createV2Backend(deps: V2BackendDeps): WindowBackend {
       },
       runs: {
         list: async (workflowId, limit) =>
-          (await request('workflowRun.list', { projectId, ...(workflowId ? { workflowId } : {}), ...(limit ? { limit } : {}) })).runs,
+          (await request('workflowRun.list', { projectId, ...(workflowId ? { workflowId } : {}), ...(limit !== undefined ? { limit } : {}) })).runs,
         get: async (runId) => (await request('workflowRun.get', { projectId, runId })).run,
         cancel: async (runId) => {
           await request('workflowRun.cancel', { projectId, runId })

@@ -200,7 +200,7 @@ export interface Repository {
  */
 export type ProjectSettings = Omit<
   ProjectFile,
-  'version' | 'name' | 'repositories' | 'servers' | 'globalSessions' | 'automations' | 'tasks'
+  'version' | 'name' | 'repositories' | 'servers' | 'globalSessions' | 'automations' | 'tasks' | 'workflows' | 'workflowRuns'
 >
 
 /** An automation's schedule: a 5-field cron read as wall-clock time in `tz` (src/shared/cron.ts). */

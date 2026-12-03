@@ -174,6 +174,15 @@ test('a file carrying tasks does not turn them into a project setting', () => {
   for (const { project } of projects) assert.equal('tasks' in project.settings, false)
 })
 
+test('a file carrying workflows and their runs does not turn them into project settings', () => {
+  const file = { ...mixedFile(), workflows: [{ id: 'wf1', name: 'Ship' }], workflowRuns: [{ id: 'run1', workflowId: 'wf1' }] }
+  const { projects } = splitProjectByServer(file, ids())
+  for (const { project } of projects) {
+    assert.equal('workflows' in project.settings, false)
+    assert.equal('workflowRuns' in project.settings, false)
+  }
+})
+
 test('branch data is folded per branch and copied to every copy of the repository', () => {
   const { projects } = splitProjectByServer(mixedFile(), ids())
   for (const { project } of projects) {
