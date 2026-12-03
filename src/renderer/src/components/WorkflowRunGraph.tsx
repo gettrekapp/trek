@@ -12,6 +12,9 @@ import { flowEdges, flowNodes, runMarks } from '../workflowFlow'
 import { STEP_NODE_TYPES } from './WorkflowNodeCard'
 import type { StepNode } from './WorkflowNodeCard'
 
+/** A module constant: React Flow compares its options by identity */
+const FIT_VIEW_OPTIONS = { padding: 0.2, maxZoom: 1 }
+
 const sameCard = (a: StepNode, b: StepNode): boolean =>
   a.position.x === b.position.x && a.position.y === b.position.y && JSON.stringify(a.data) === JSON.stringify(b.data)
 
@@ -45,7 +48,7 @@ export function WorkflowRunGraph({ run, onPick }: { run: WorkflowRun; onPick(nod
           deleteKeyCode={null}
           zoomOnDoubleClick={false}
           fitView
-          fitViewOptions={{ padding: 0.2, maxZoom: 1 }}
+          fitViewOptions={FIT_VIEW_OPTIONS}
           minZoom={0.2}
           maxZoom={1.5}
           onNodeClick={(_e, n) => onPick(n.id)}

@@ -21,17 +21,15 @@ export function WorkflowProblemsStrip({ graph, problems, off, disabled, onShow, 
   const warnings = problems.length - errors
   if (errors === 0) {
     return (
-      <div className="wf-strip ok" role="status">
-        <span>{warnings === 0 ? 'No problems' : plural(warnings, 'warning')}</span>
-        {off ? (
-          <>
-            <span className="muted">· It is off, so it can’t run.</span>
-            <button type="button" disabled={disabled} onClick={onEnable}>
-              Turn it on
-            </button>
-          </>
-        ) : (
-          <span className="muted">· It can run.</span>
+      <div className="wf-strip ok" role="region" aria-label="Problems">
+        <span role="status">
+          <span className={warnings > 0 ? 'wf-strip-warnings' : undefined}>{warnings === 0 ? 'No problems' : plural(warnings, 'warning')}</span>
+          <span className="muted">{off ? ' · It is off, so it can’t run.' : ' · It can run.'}</span>
+        </span>
+        {off && (
+          <button type="button" disabled={disabled} onClick={onEnable}>
+            Turn it on
+          </button>
         )}
         {warnings > 0 && <StripList graph={graph} problems={problems} onShow={onShow} />}
       </div>
@@ -39,9 +37,9 @@ export function WorkflowProblemsStrip({ graph, problems, off, disabled, onShow, 
   }
   return (
     <div className="wf-strip" role="region" aria-label="Problems">
-      <span className="wf-strip-count error-text">
+      <span className="wf-strip-count error-text" role="status">
         {plural(errors, 'problem')}
-        {warnings > 0 ? `, ${plural(warnings, 'warning')}` : ''} · it can’t run until they are fixed
+        {warnings > 0 ? `, ${plural(warnings, 'warning')}` : ''} · it can’t run until {errors === 1 ? 'it is' : 'they are'} fixed
       </span>
       <StripList graph={graph} problems={problems} onShow={onShow} />
     </div>
@@ -53,15 +51,24 @@ function StripList({ graph, problems, onShow }: { graph: Graph; problems: readon
     <ul className="wf-strip-list">
       {problems.map((p, i) => {
         const at = problemTarget(graph, p)
+        const mark = p.severity === 'error' ? '⚠ ' : ''
         return (
           <li key={i}>
-            <button type="button" className={`wf-strip-item ${p.severity}`} disabled={at === null} onClick={() => at !== null && onShow(at)}>
-              {p.severity === 'error' ? '⚠ ' : ''}
-              {at !== null && <code>{at}</code>}
-              {at !== null && p.field ? ` · ${p.field}` : ''}
-              {at !== null ? ': ' : ''}
-              {p.message}
-            </button>
+            {at === null ? (
+              // The workflow's own (or a step that is gone): nothing to show on the canvas
+              <span className={`wf-strip-item ${p.severity}`}>
+                {mark}
+                {p.message}
+              </span>
+            ) : (
+              <button type="button" className={`wf-strip-item ${p.severity}`} onClick={() => onShow(at)}>
+                {mark}
+                <code>{at}</code>
+                {p.field ? ` · ${p.field}` : ''}
+                {': '}
+                {p.message}
+              </button>
+            )}
           </li>
         )
       })}

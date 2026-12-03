@@ -6809,7 +6809,8 @@ body.resizing-row {
 .wf-strip-list { display: flex; flex-direction: column; gap: 2px; flex-basis: 100%; max-height: 120px; margin: 0; padding: 0; overflow-y: auto; list-style: none; }
 .wf-strip-item { padding: 2px 4px; border: 0; background: none; color: var(--danger); font-size: 12px; text-align: left; cursor: pointer; }
 .wf-strip-item.warning { color: var(--attention); }
-.wf-strip-item:disabled { cursor: default; }
+span.wf-strip-item { cursor: default; }
+.wf-strip-warnings { color: var(--attention); }
 .wf-strip-item code { font-family: var(--mono); }
 .wf-editor-main { position: relative; display: flex; gap: 10px; height: max(440px, calc(100vh - 300px)); min-height: 0; }
 .wf-canvas { position: relative; flex: 1; min-width: 0; border: 1px solid var(--border-strong); border-radius: 8px; overflow: hidden; }
@@ -6855,7 +6856,8 @@ body.resizing-row {
 .wf-node-port { position: relative; padding: 0 14px; color: var(--text-muted); font-size: 11px; text-align: right; }
 .wf-node-port.port-error { color: var(--danger); }
 .wf-node .react-flow__handle { width: 10px; height: 10px; }
-.wf-canvas .react-flow__edge.port-error .react-flow__edge-path { stroke: var(--danger); stroke-dasharray: 4 3; }
+.wf-canvas .react-flow__edge.port-error .react-flow__edge-path,
+.wf-run-graph .react-flow__edge.port-error .react-flow__edge-path { stroke: var(--danger); stroke-dasharray: 4 3; }
 .wf-run-graph { position: relative; height: 320px; border: 1px solid var(--border-strong); border-radius: 8px; overflow: hidden; }
 .wf-node.status-succeeded { border-color: var(--done); }
 .wf-node.status-failed,

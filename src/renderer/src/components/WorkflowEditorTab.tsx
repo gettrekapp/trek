@@ -11,9 +11,10 @@ import { validateWorkflow } from '../../../shared/workflows/validate'
 import { getBackend } from '../backend'
 import { editorShortcut, saveStateText } from '../canvasSession'
 import { useAppStore } from '../store'
+import { errorCode } from '../v2/errors'
 import type { DefaultsContext, Spot } from '../workflowGraph'
 import { addNode, freeSpot } from '../workflowGraph'
-import { saveErrorText, saveNotice, withSettings } from '../workflows'
+import { saveNotice, withSettings } from '../workflows'
 import { workflowSaves } from '../workflowSaves'
 import { useCanvasSession } from './useCanvasSession'
 import { CARD_MID_Y, CARD_WIDTH, WorkflowCanvas } from './WorkflowCanvas'
@@ -39,6 +40,8 @@ export function WorkflowEditorTab(props: Props): React.JSX.Element {
 
 function EditorBody({ workflow, offline, visible }: Props): React.JSX.Element {
   const [notice, setNotice] = useState<string | null>(null)
+  /** Turn it on's refusal */
+  const [enableError, setEnableError] = useState<string | null>(null)
   const { session, state } = useCanvasSession(workflow, setNotice)
   const [selected, setSelected] = useState<string | null>(null)
   const [focus, setFocus] = useState<StepFocus | null>(null)
@@ -91,6 +94,7 @@ function EditorBody({ workflow, offline, visible }: Props): React.JSX.Element {
   useEffect(() => {
     if (!visible || offline) return
     const onKey = (e: KeyboardEvent): void => {
+      if (e.defaultPrevented) return
       const what = editorShortcut(e)
       if (!what) return
       const t = e.target
@@ -107,11 +111,13 @@ function EditorBody({ workflow, offline, visible }: Props): React.JSX.Element {
   /** Turn it on: on the newest stored workflow, through the save queue (the server decides from the stored steps) */
   const enable = (): void => {
     setNotice(null)
+    setEnableError(null)
     workflowSaves.enqueue(workflow.id, (latest) => withSettings(latest, { enabled: true })).then(
       (done) => {
         if (done.sent) setNotice(saveNotice(done.from, { enabled: true }, done.result.problems))
       },
-      (err: unknown) => setNotice(saveErrorText(err) ?? getBackend().errors.inline(err) ?? 'Not saved')
+      (err: unknown) =>
+        setEnableError(errorCode(err) === 'CONFLICT' ? 'It was changed elsewhere meanwhile: try again' : (getBackend().errors.inline(err) ?? 'Not saved'))
     )
   }
 
@@ -145,6 +151,7 @@ function EditorBody({ workflow, offline, visible }: Props): React.JSX.Element {
         </div>
       )}
       {state.error && <div className="error">{state.error}</div>}
+      {enableError && <div className="error">{enableError}</div>}
       <div className="wf-editor-main" ref={mainRef}>
         <WorkflowPalette graph={state.graph} disabled={offline} onAdd={addInView} />
         <WorkflowCanvas
