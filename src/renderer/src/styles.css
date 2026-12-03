@@ -1129,6 +1129,7 @@ button:disabled {
    over a page still closes on a click on the page. */
 .workspace-main > .settings-panel,
 .workspace-main > .automations-panel,
+.workspace-main > .workflows-panel,
 .workspace-main > .tasks-panel,
 .workspace-main > .history-page {
   z-index: 10;
@@ -5686,6 +5687,10 @@ body.resizing-row {
 
 .sidebar-nav-dot.decision {
   background: var(--decision);
+}
+
+.sidebar-nav-dot.running {
+  background: var(--done-soft);
 }
 
 .stack-starter {
