@@ -1,0 +1,340 @@
+// scripts/server-workflows-smoke.mjs — the Workflows page's canvas editor and a run, on a remote server.
+//
+// Run: npm run smoke:server-workflows   (builds the app and the server, then runs this script)
+//
+// A plain `trek-server start` runs with its own HOME and a fake agent (no step starts one, but the
+// config needs a provider). No real Claude, gh or network. The built app runs with a temp HOME and
+// --user-data-dir. Builds Manual → Run command → If → Set tag in the UI and runs it on the worktree.
+// Checks: palette click and drag, quick-add, a drag-made connection, the inspector's "Goes to",
+// autocomplete, an inline problem, the If builder, autosave, undo by key, a change from elsewhere
+// shown live, a clash and Use theirs, Turn it on, the run graph's colours and path, the tag set by
+// the run, no page errors.
+//
+// Prints SERVER WORKFLOWS SMOKE PASS (n checks) or SERVER WORKFLOWS SMOKE FAIL and exits 0 or 1.
+import './smokeGh.mjs'
+import { _electron as electron } from 'playwright-core'
+import { execFileSync, spawn, spawnSync } from 'node:child_process'
+import { createHash, randomBytes } from 'node:crypto'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:net'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { ServerConnection, globalSocketFactory } from '../src/shared/client/index.ts'
+import { closeApp, killIfOurs } from './smokeTeardown.mjs'
+import { fileURLToPath } from 'node:url'
+import { realPath } from '../src/host/pathContainment.ts'
+
+const WATCHDOG_MS = 180_000
+const DAEMON_READY_MS = 15_000
+
+const checks = []
+const failedChecks = []
+const check = (name, actual, expected) => {
+  const ok = JSON.stringify(actual) === JSON.stringify(expected)
+  checks.push(ok)
+  if (!ok) failedChecks.push(name)
+  console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(actual)}`)
+}
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+const until = async (fn, expected, ms = 15_000) => {
+  const deadline = Date.now() + ms
+  let value = await fn()
+  while (JSON.stringify(value) !== JSON.stringify(expected) && Date.now() < deadline) {
+    await sleep(200)
+    value = await fn()
+  }
+  return value
+}
+
+// ---- Fixtures --------------------------------------------------------------
+
+const root = fileURLToPath(new URL('..', import.meta.url))
+const token = randomBytes(16).toString('base64url')
+const tokenHash = createHash('sha256').update(token, 'utf8').digest('hex')
+const work = realPath(mkdtempSync(join(tmpdir(), 'trek-server-workflows-smoke-')))
+const serverHome = join(work, 'server-home')
+const appHome = join(work, 'app-home')
+const userData = join(work, 'user-data')
+const data = join(work, 'data')
+for (const dir of [serverHome, appHome, userData, data]) mkdirSync(dir, { recursive: true })
+
+const repo = join(serverHome, 'repos', 'app')
+const git = (...args) => execFileSync('git', args, { encoding: 'utf8' })
+git('init', '-q', '-b', 'main', repo)
+git('-C', repo, '-c', 'user.name=c', '-c', 'user.email=c@c', 'commit', '-q', '--allow-empty', '-m', 'init')
+
+const fakeAgent = join(work, 'fake-agent.sh')
+const agentPids = join(work, 'agent-pids')
+const agentArgs = join(work, 'agent-args')
+writeFileSync(fakeAgent, `#!/bin/sh\necho $$ >> '${agentPids}'\nprintf '%s\\n' "$*" >> '${agentArgs}'\necho "FAKE_AGENT"\nexec sleep 300\n`, { mode: 0o755 })
+const configPath = join(work, 'config.json')
+writeFileSync(configPath, JSON.stringify({ tokenHash, repos: [{ id: 'app', name: 'app', path: repo }], llm: { providers: { claude: { command: fakeAgent } } } }))
+
+const mainStub = join(work, 'main-stub.cjs')
+writeFileSync(
+  mainStub,
+  `const { dialog, Notification } = require('electron')
+globalThis.__dialogs = []
+dialog.showMessageBox = async (...args) => {
+  const o = args.find((a) => a && typeof a === 'object' && 'message' in a) ?? {}
+  globalThis.__dialogs.push({ type: o.type ?? null, message: o.message })
+  return { response: 0, checkboxChecked: false }
+}
+// main's OS notifications are recorded, not shown; the smoke clicks one through __notes[i].n.
+globalThis.__notes = []
+Notification.isSupported = () => true
+Notification.prototype.show = function () {
+  globalThis.__notes.push({ title: this.title, body: this.body, n: this })
+}
+`
+)
+
+const freePort = () =>
+  new Promise((resolve, reject) => {
+    const s = createServer()
+    s.once('error', reject)
+    s.listen(0, '127.0.0.1', () => {
+      const { port } = s.address()
+      s.close(() => resolve(port))
+    })
+  })
+
+let daemon = null
+let app = null
+let sdk = null
+const pageErrors = []
+const watch = (page) => {
+  page.on('pageerror', (e) => pageErrors.push(`PAGEERROR: ${String(e)}`))
+  page.on('console', (m) => {
+    if (m.type() === 'error') pageErrors.push(m.text())
+  })
+}
+
+let exitCode = 1
+let finished = false
+const finish = async (reason) => {
+  if (finished) return
+  finished = true
+  if (reason) console.error(reason)
+  sdk?.close()
+  await closeApp(app)
+  if (daemon && daemon.exitCode === null && daemon.signalCode === null) {
+    daemon.kill()
+    await Promise.race([new Promise((r) => daemon.once('exit', r)), sleep(5000).then(() => daemon.kill('SIGKILL'))])
+  }
+  const pids = (file) => (existsSync(file) ? readFileSync(file, 'utf8').split('\n').map(Number) : [])
+  for (const pid of pids(agentPids)) killIfOurs(pid, (command) => command === 'sleep 300', 'a fake agent')
+  spawnSync('git', ['-C', repo, 'worktree', 'prune'])
+  rmSync(work, { recursive: true, force: true })
+  const failedNames = failedChecks.length ? `: ${failedChecks.join('; ')}` : ''
+  console.log(exitCode === 0 ? `SERVER WORKFLOWS SMOKE PASS (${checks.length} checks)` : `SERVER WORKFLOWS SMOKE FAIL (${checks.filter((c) => !c).length} of ${checks.length} checks failed${reason ? ', aborted' : ''}${failedNames})`)
+  process.exit(exitCode)
+}
+for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => void finish(`interrupted (${signal})`))
+const watchdog = setTimeout(() => void finish(`watchdog: the run took over ${WATCHDOG_MS} ms`), WATCHDOG_MS)
+
+const connect = async (url, client) => {
+  const c = new ServerConnection({ url, token, createSocket: globalSocketFactory, client })
+  c.connect()
+  await until(() => c.status, 'connected', 5000)
+  return c
+}
+
+try {
+  // ---- 1. The server, with a stub gh signed in, and a project on it --------------------------------
+
+  const port = await freePort()
+  await new Promise((resolve, reject) => {
+    const d = spawn(process.execPath, ['dist/trek-server.cjs', 'start', '--config', configPath, '--port', String(port), '--data-dir', data], {
+      cwd: join(root, 'server'),
+      env: {
+        ...process.env,
+        HOME: serverHome,
+        XDG_STATE_HOME: join(serverHome, '.local', 'state'),
+        SHELL: '/bin/sh'
+      },
+      stdio: ['ignore', 'pipe', 'pipe']
+    })
+    daemon = d
+    let output = ''
+    const timer = setTimeout(() => reject(new Error(`trek-server did not start:\n${output}`)), DAEMON_READY_MS)
+    d.stdout.on('data', (b) => {
+      output += b
+      if (/listening on ws:\/\//.test(output)) {
+        clearTimeout(timer)
+        resolve()
+      }
+    })
+    d.stderr.on('data', (b) => {
+      output += b
+      process.stderr.write(b)
+    })
+    d.once('exit', (code) => reject(new Error(`trek-server exited (${code}):\n${output}`)))
+  })
+  const url = `ws://127.0.0.1:${port}`
+  sdk = await connect(url, 'server-workflows-smoke')
+  const { projectId } = await sdk.request('project.create', { name: 'workflows', repositories: [{ path: repo }] })
+  const topic = `project:${projectId}`
+  const project = async () => {
+    const { snapshot } = await sdk.request('sub.subscribe', { topic })
+    await sdk.request('sub.unsubscribe', { topic })
+    return snapshot
+  }
+  // ---- 2. The app, with the server saved, and the project's window ---------------------------------
+
+  const env = { ...process.env, HOME: appHome, XDG_DATA_HOME: join(appHome, '.local', 'share'), TREK_NO_LOCAL_SERVER: '1', TREK_NO_WINDOW_RESTORE: '1', TREK_NO_UPDATE_CHECK: '1' }
+  delete env.ELECTRON_RUN_AS_NODE
+  app = await electron.launch({ args: ['-r', mainStub, 'out/main/index.js', `--user-data-dir=${userData}`], cwd: root, env })
+  app.on('window', watch)
+  const win = await app.firstWindow()
+  watch(win)
+  await win.waitForLoadState('domcontentloaded')
+  const entry = await win.evaluate(([u, t]) => window.api.appServers.save({ name: 'Remote', url: u, token: t }), [url, token])
+  check("main's connection to the server is up", await until(async () => (await win.evaluate(() => window.api.appServers.links())).servers.find((s) => s.id === entry.id)?.status ?? null, 'connected'), 'connected')
+  await win.evaluate(async ([id, pid]) => {
+    const { opened } = await window.api.openServerProject(id, pid, 'workflows', 'Remote')
+    if (opened) window.__store.getState().setServerWindow({ serverEntryId: id, projectId: pid })
+  }, [entry.id, projectId])
+  const rows = win.locator('.server-window .wt-row')
+  check('the window lists the worktree', await until(() => rows.count(), 1), 1)
+
+  // ---- 3. The Workflows page: a new workflow on the canvas --------------------------------------------
+  const mod = process.platform === 'darwin' ? 'Meta' : 'Control'
+  // Room for the canvas: at the default size the page's list, palette and inspector leave it a sliver
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(1800, 1200))
+  check("the window's workflows feature follows the capability", await until(() => win.evaluate(() => window.__features().workflows), true), true)
+  await win.locator('.server-window .sidebar button.sidebar-nav-row:has(.sidebar-nav-label:text-is("Workflows"))').click()
+  const panel = win.locator('.workflows-panel')
+  check('the Workflows page opens', await until(() => panel.isVisible(), true), true)
+  await panel.locator('.workflows-empty button:has-text("+ New workflow")').click()
+  const stored = async () => (await project()).workflows?.[0] ?? null
+  check('New saves a workflow', await until(async () => (await stored())?.name ?? null, 'New workflow'), 'New workflow')
+  await panel.locator('.settings-tab:text-is("Editor")').click()
+  const canvas = panel.locator('.wf-canvas')
+  const inspector = panel.locator('.wf-inspector')
+  const card = (id) => canvas.locator(`.wf-node[data-step="${id}"]`)
+  const stepConfig = async (id) => (await stored())?.nodes.find((n) => n.id === id)?.config ?? null
+  const edgeTo = async (id) => (await stored())?.edges.find((e) => e.id === id)?.to.node ?? null
+  check('the canvas shows the trigger and End', await until(() => canvas.locator('.wf-node').count(), 2), 2)
+
+  // A palette click adds Run command in view, selected; its empty command is a problem, so the save turns the workflow off
+  await panel.locator('.wf-palette-item[data-kind="action.shell"]').click()
+  check('a palette click adds Run command', await until(() => card('shell1').count(), 1), 1)
+  check('…selected in the inspector', await until(() => inspector.locator('.wf-inspector-title').textContent().catch(() => null), 'Run command'), 'Run command')
+  check('…saved with its problem, which turns the workflow off', await until(async () => (await stored())?.enabled ?? null, false), false)
+  check('…and the page says so', await until(() => panel.locator('.workflow-notice').textContent().catch(() => null), 'Saved. It has problems now, so it was turned off'), 'Saved. It has problems now, so it was turned off')
+  check('the strip lists the problem', await until(async () => (await panel.locator('.wf-strip-item').allTextContents()).some((t) => t.includes('Command is empty')), true), true)
+
+  const command = inspector.getByLabel('Command', { exact: true })
+  await command.fill('echo {{ work')
+  check('typing {{ offers the properties in scope', await until(() => inspector.locator('.wf-complete li code').first().textContent().catch(() => null), 'worktree.id'), 'worktree.id')
+  await command.press('Enter')
+  check('Enter puts the property in and closes the hole', await command.inputValue(), 'echo {{ worktree.id }}')
+  await command.fill('echo {{ nope.x }}')
+  check('a property not in scope is shown under the field', await until(() => inspector.locator('.wf-field-problems li').first().textContent().catch(() => null), 'unknown property nope — near {{ nope.x }}'), 'unknown property nope — near {{ nope.x }}')
+  await command.fill('echo hello')
+  check('the command autosaves', await until(async () => (await stepConfig('shell1'))?.command ?? null, 'echo hello'), 'echo hello')
+
+  // The trigger leads to it, chosen in the inspector
+  await card('trigger').click()
+  await inspector.getByLabel('next goes to').selectOption('shell1')
+  check('the inspector wires the trigger to it', await until(() => edgeTo('trigger-next'), 'shell1'), 'shell1')
+
+  // Quick-add an If with a double-click on the empty canvas, then connect Run command to it by dragging
+  await canvas.locator('.react-flow__pane').dblclick({ position: { x: 30, y: 30 } })
+  await panel.locator('.wf-quick-add input').fill('If')
+  await panel.locator('.wf-quick-add input').press('Enter')
+  check('quick-add adds an If', await until(() => card('if1').count(), 1), 1)
+  // The canvas animates its view (to the new step, then to all of them with Fit view): wait for it to end
+  const viewport = () => canvas.locator('.react-flow__viewport').getAttribute('style')
+  const settle = async () => {
+    let last = null
+    let now = await viewport()
+    while (now !== last) {
+      await sleep(300)
+      ;[last, now] = [now, await viewport()]
+    }
+  }
+  await settle()
+  // The view is on the If: Fit view shows Run command too
+  await canvas.locator('.react-flow__controls-fitview').click()
+  await settle()
+  const handle = async (selector) => {
+    const box = await canvas.locator(selector).boundingBox()
+    return { x: box.x + box.width / 2, y: box.y + box.height / 2 }
+  }
+  const from = await handle('.react-flow__handle[data-nodeid="shell1"][data-handleid="next"]')
+  const to = await handle('.react-flow__handle.target[data-nodeid="if1"]')
+  await win.mouse.move(from.x, from.y)
+  await win.mouse.down()
+  await win.mouse.move(to.x, to.y, { steps: 12 })
+  await win.mouse.up()
+  check('dragging from a port to a step connects them', await until(() => edgeTo('shell1-next'), 'if1'), 'if1')
+
+  // The If's condition from the builder
+  await card('if1').click()
+  await inspector.getByRole('button', { name: '+ Add condition' }).click()
+  await inspector.getByLabel('Condition 1 property').selectOption('steps.shell1.exitCode')
+  await inspector.getByLabel('Condition 1 value').fill('0')
+  check('the builder writes the condition', await until(async () => (await stepConfig('if1'))?.condition ?? null, 'steps.shell1.exitCode == 0'), 'steps.shell1.exitCode == 0')
+
+  // Set tag dragged in from the palette
+  await panel.locator('.wf-palette-item[data-kind="action.setTag"]').dragTo(canvas.locator('.react-flow__pane'), { targetPosition: { x: 60, y: 260 } })
+  check('a palette item dropped on the canvas adds it', await until(() => card('tag1').count(), 1), 1)
+  await card('tag1').click()
+  await inspector.getByLabel('Tag').selectOption('In Review')
+  await inspector.getByLabel('next goes to').selectOption('end')
+  await card('if1').click()
+  await inspector.getByLabel('true goes to').selectOption('tag1')
+  await inspector.getByLabel('false goes to').selectOption('end')
+  check('the graph is wired as built', await until(async () => [await edgeTo('if1-true'), await edgeTo('if1-false'), await edgeTo('tag1-next'), (await stepConfig('tag1'))?.tag ?? null], ['tag1', 'end', 'end', 'In Review']), ['tag1', 'end', 'end', 'In Review'])
+  check('the strip says there are no problems', await until(() => panel.locator('.wf-strip.ok').count(), 1), 1)
+
+  // Undo by key: a Wait added, then taken back
+  await panel.locator('.wf-palette-item[data-kind="logic.wait"]').click()
+  check('a Wait is added', await until(() => card('wait1').count(), 1), 1)
+  await canvas.locator('.react-flow__pane').click({ position: { x: 10, y: 10 } })
+  await win.keyboard.press(`${mod}+z`)
+  check(`${mod}+Z takes it back`, await until(() => card('wait1').count(), 0), 0)
+  check('…and that is saved too', await until(async () => (await stored())?.nodes.some((n) => n.id === 'wait1') ?? null, false), false)
+
+  // A change from elsewhere shows at once; one that clashes with an unsaved edit asks
+  const saveElsewhere = async (outcome) => {
+    const w = await stored()
+    const draft = { id: w.id, name: w.name, enabled: w.enabled, inputs: w.inputs, nodes: w.nodes.map((n) => (n.id === 'end' ? { ...n, config: outcome ? { outcome } : {} } : n)), edges: w.edges, settings: w.settings }
+    await sdk.request('workflow.save', { projectId, workflow: draft, expectedVersion: w.version })
+  }
+  await saveElsewhere('failed')
+  check('a change from elsewhere shows on the canvas', await until(() => card('end').locator('.wf-node-summary').textContent(), 'Ends the run as failed'), 'Ends the run as failed')
+  await card('shell1').click()
+  await command.fill('echo mine')
+  await saveElsewhere(null)
+  check('an unsaved edit and a change elsewhere: the editor asks', await until(() => panel.locator('.wf-clash').count(), 1), 1)
+  await panel.locator('.wf-clash button:has-text("Use theirs")').click()
+  check('Use theirs shows their steps', await until(() => card('end').locator('.wf-node-summary').textContent(), 'Ends the run'), 'Ends the run')
+  check('…and drops the edit', await until(() => command.inputValue(), 'echo hello'), 'echo hello')
+
+  // Turn it on, then run it on the worktree
+  await panel.locator('.wf-strip button:has-text("Turn it on")').click()
+  check('Turn it on enables it', await until(async () => (await stored())?.enabled ?? null, true), true)
+  await panel.locator('.automation-actions button:has-text("Run…")').click()
+  const dialog = win.locator('.workflow-run-dialog')
+  check('Run opens the dialog', await until(() => dialog.isVisible(), true), true)
+  await dialog.locator('.workflow-run-footer button[type="submit"]').click()
+  const graph = panel.locator('.wf-run-graph')
+  check('the run view shows its graph', await until(() => graph.isVisible(), true), true)
+  check('every step on its path succeeded', await until(() => graph.locator('.wf-node.status-succeeded').count(), 5, 30_000), 5)
+  check('the path it took is highlighted, the way it did not take is not', await until(() => graph.locator('.react-flow__edge.taken').count(), 4), 4)
+  check('the run succeeded', await until(() => panel.locator('.workflow-run-head strong').textContent().catch(() => null), 'Succeeded'), 'Succeeded')
+  check("the command's output is in its record", await until(async () => (await panel.locator('.workflow-run-step[data-node="shell1"]').textContent()).includes('hello'), true), true)
+  check("the run set the worktree's tag", await until(async () => (await project()).repositories[0].branchData?.main?.tag ?? null, 'In Review'), 'In Review')
+
+  check('no page errors', pageErrors, [])
+  check('no error dialogs', (await app.evaluate(() => globalThis.__dialogs)).filter((d) => d.type === 'error'), [])
+  exitCode = failedChecks.length ? 1 : 0
+} catch (err) {
+  console.error(err)
+} finally {
+  clearTimeout(watchdog)
+  await finish()
+}
