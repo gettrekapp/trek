@@ -293,7 +293,7 @@ export function HistoryPage({ visible }: Props): React.JSX.Element {
                       <button
                         className={`history-subject history-subject-${type}`}
                         disabled={destination === null}
-                        title={`${TYPE_LABELS[type].slice(0, -1)}${repo ? ` in ${repo}` : ''}${destination ? ` · ${destination}` : target || type === 'workflow' ? ' · no longer here' : ''}`}
+                        title={`${TYPE_LABELS[type].slice(0, -1)}${repo ? ` in ${repo}` : ''}${destination ? ` · ${destination}` : target || (type === 'workflow' && workflowIds) ? ' · no longer here' : ''}`}
                         onClick={() => target && go(target)}
                       >
                         <span className="history-subject-name">{subjectLabel(e)}</span>

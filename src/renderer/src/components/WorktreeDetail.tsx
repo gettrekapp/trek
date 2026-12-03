@@ -224,6 +224,11 @@ export function WorktreeDetail({
   const runModal = runWorkflow && runningWorkflow && (
     <WorkflowRunDialog workflow={runningWorkflow} worktreePath={runWorkflow.path} onClose={() => setRunWorkflow(null)} />
   )
+  // Its workflow was deleted meanwhile: the dialog's state goes with it.
+  const runGone = !!runWorkflow && !runningWorkflow
+  useEffect(() => {
+    if (runGone) setRunWorkflow(null)
+  }, [runGone])
 
   // The worktree as the plugins' slots see it, and their Run-menu entries for it (plugins E3).
   const pluginWorktree = useMemo(
@@ -245,6 +250,7 @@ export function WorktreeDetail({
       <main className="detail detail-empty detail-unreadable muted">
         Can’t read the repository {unreadableRepo.name} at {unreadableRepo.path}
         {moveModal}
+        {runModal}
       </main>
     )
   }
@@ -254,6 +260,7 @@ export function WorktreeDetail({
       <main className="detail detail-empty muted">
         Reading worktrees…
         {moveModal}
+        {runModal}
       </main>
     )
   }
@@ -741,7 +748,6 @@ export function WorktreeDetail({
                 <div className="detail-menu-divider" />
                 <div
                   className={`detail-menu-item ${offline ? 'disabled' : ''}`}
-                  role="button"
                   aria-expanded={workflowsOpen}
                   onClick={() => !offline && setWorkflowsOpen((v) => !v)}
                 >
