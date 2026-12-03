@@ -4,10 +4,10 @@ import { instanceForInfo, mergedWorktrees, tagStyle, useAppStore } from '../stor
 import { revealTerminal } from '../terminals'
 import { useFeatures } from '../useFeatures'
 import { actorLabel, describeParts, groupByDay, mergeHistory, subjectLabel } from '../../../shared/historyText'
-import { HISTORY_FEED_TYPES, HISTORY_LEVELS, historyLevel, subjectType, type HistoryFeedType } from '../../../shared/historyLevel'
+import { HISTORY_LEVELS, historyLevel, subjectType, type HistoryFeedType } from '../../../shared/historyLevel'
 import type { HistoryEvent } from '../../../shared/model/history'
 import type { GitWorktreeInfo } from '../../../shared/types'
-import { DEFAULT_FILTERS, feedQuery, filtersKey, matchesFilters, subjectTarget, type HistoryActorFilter, type HistoryFilters, type SubjectTarget } from '../projectHistory'
+import { DEFAULT_FILTERS, availableFilters, feedQuery, filtersKey, historyTypes, matchesFilters, subjectTarget, type HistoryActorFilter, type HistoryFilters, type SubjectTarget } from '../projectHistory'
 
 interface Props {
   visible: boolean
@@ -64,7 +64,9 @@ export function HistoryPage({ visible }: Props): React.JSX.Element {
   // A repository chosen earlier and since removed: the filter falls back to every repository, so the
   // feed is never asked about a repository the server no longer has.
   const staleRepo = chosen.repoId !== null && project !== null && !repositories.some((r) => r.id === chosen.repoId)
-  const filters: HistoryFilters = staleRepo ? { ...chosen, repoId: null, branch: null } : chosen
+  // The types this server's feed knows: an older one has no `workflow` (its chip is hidden, the type never asked for)
+  const types = historyTypes(features)
+  const filters: HistoryFilters = availableFilters(staleRepo ? { ...chosen, repoId: null, branch: null } : chosen, types)
   useEffect(() => {
     if (staleRepo) filtersByProject.set(projectId, filters)
     // `filters` follows `staleRepo` and `chosen`.
@@ -105,7 +107,7 @@ export function HistoryPage({ visible }: Props): React.JSX.Element {
       else setEvents((list) => (list.some((e) => e.id === event.id) ? list.filter((e) => e.id !== event.id) : list))
     })
     backend.history
-      .feed(feedQuery(filters))
+      .feed(feedQuery(filters, undefined, types))
       .then(
         (page) => {
           if (generation.current !== mine) return
@@ -135,7 +137,7 @@ export function HistoryPage({ visible }: Props): React.JSX.Element {
     setError(null)
     setLoading(true)
     backend.history
-      .feed(feedQuery(filters, oldest.id))
+      .feed(feedQuery(filters, oldest.id, types))
       .then(
         (page) => {
           if (generation.current !== mine) return
@@ -160,7 +162,7 @@ export function HistoryPage({ visible }: Props): React.JSX.Element {
     const on = filters.types.includes(type)
     // At least one type stays on.
     if (on && filters.types.length === 1) return
-    setFilters({ ...filters, types: HISTORY_FEED_TYPES.filter((t) => (t === type ? !on : filters.types.includes(t))) })
+    setFilters({ ...filters, types: types.filter((t) => (t === type ? !on : filters.types.includes(t))) })
   }
 
   const go = (target: SubjectTarget): void => {
@@ -191,7 +193,7 @@ export function HistoryPage({ visible }: Props): React.JSX.Element {
       </div>
       <div className="history-filters">
         <div className="history-types" role="group" aria-label="Show">
-          {HISTORY_FEED_TYPES.map((type) => {
+          {types.map((type) => {
             const on = filters.types.includes(type)
             return (
               <button

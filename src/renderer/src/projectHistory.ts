@@ -3,6 +3,7 @@
 import { DEFAULT_HISTORY_LEVEL, HISTORY_FEED_TYPES, historyLevel, subjectType, type HistoryFeedType, type HistoryLevel } from '../../shared/historyLevel.ts'
 import type { HistoryEvent } from '../../shared/model/history'
 import type { HistoryFeedQuery } from './backend'
+import type { BackendFeatures } from './backendFeatures'
 
 export type HistoryActorFilter = 'user' | 'mcp' | 'trek'
 
@@ -18,11 +19,23 @@ export interface HistoryFilters {
 
 export const DEFAULT_FILTERS: HistoryFilters = { level: DEFAULT_HISTORY_LEVEL, types: [...HISTORY_FEED_TYPES], repoId: null, branch: null, actor: null }
 
-/** The feed request for these filters: only what narrows, plus the level */
-export function feedQuery(f: HistoryFilters, before?: string): HistoryFeedQuery {
+/** The types this server's feed knows (its chips): `workflow` only with the `workflows` capability */
+export function historyTypes(features: Pick<BackendFeatures, 'workflows'>): readonly HistoryFeedType[] {
+  return features.workflows ? HISTORY_FEED_TYPES : HISTORY_FEED_TYPES.filter((t) => t !== 'workflow')
+}
+
+/** The filters with only the types the server knows (none left: all of them) */
+export function availableFilters(f: HistoryFilters, available: readonly HistoryFeedType[]): HistoryFilters {
+  const types = f.types.filter((t) => available.includes(t))
+  if (types.length === f.types.length) return f
+  return { ...f, types: types.length ? types : [...available] }
+}
+
+/** The feed request for these filters: only what narrows, plus the level. `available`: the types the server knows */
+export function feedQuery(f: HistoryFilters, before?: string, available: readonly HistoryFeedType[] = HISTORY_FEED_TYPES): HistoryFeedQuery {
   return {
     level: f.level,
-    ...(f.types.length < HISTORY_FEED_TYPES.length ? { types: f.types } : {}),
+    ...(available.some((t) => !f.types.includes(t)) ? { types: f.types } : {}),
     ...(f.repoId ? { repoId: f.repoId } : {}),
     ...(f.repoId && f.branch ? { branch: f.branch } : {}),
     ...(f.actor ? { actor: f.actor } : {}),
@@ -53,6 +66,8 @@ export function subjectTarget(e: HistoryEvent): SubjectTarget | null {
   if (!e.subject) return e.repoId && e.branch ? { kind: 'worktree', repoId: e.repoId, branch: e.branch } : null
   if (e.subject.type === 'automation') return { kind: 'page', page: 'automations' }
   if (e.subject.type === 'task') return { kind: 'page', page: 'tasks' }
+  // Not a session: nowhere yet (W1b leads it to the Workflows page)
+  if (e.subject.type === 'workflow') return null
   return { kind: 'session', sessionId: e.subject.id }
 }
 

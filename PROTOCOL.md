@@ -1426,7 +1426,8 @@ on create and bumped by every save.
 - **Ports.** Most nodes have one, `next`; `logic.if` has `true` and `false`; `logic.end` has none.
   `onError` (absent: `fail`) says what a failing step does: `fail` fails the run, `continue` goes on by
   the step's one port (only for a step with one port), `route` adds an `error` port (not on a trigger
-  or End) and leaves by it. The failed step's `steps.<id>.error` holds its message.
+  or End) and leaves by it. The failed step's `steps.<id>.error` holds its message. A trigger can't fail:
+  `onError` on it is a warning (`a trigger has no error handling: onError is ignored`).
 - **Settings.** `settings.concurrency` is what a run does while another of the workflow is going
   (`queued`, `running` or `waiting`) with the same `concurrencyKey`, the subject worktree's id at
   start (`null` for a run without one): `parallel` runs both, `skip` refuses the new run (`CONFLICT`),
@@ -1444,8 +1445,8 @@ on create and bumped by every save.
 | `logic.end` | `outcome?`: `succeeded` (default) or `failed` | none | none |
 | `logic.wait` | `minutes` (1-10080); waits | none | `next` |
 | `action.createWorktree` | `repositoryId`, `branch` (template): `worktree.create` with a new branch; the new worktree becomes the run's subject | `worktreeId`, `branch` | `next` |
-| `action.startAgent` | `prompt` (template), `title?` (template, at most 80 characters), `llm?`, `wait?`, `timeoutMinutes?` (1-1440, default 60) | `sessionId`, `status` (`started`, or with `wait` `done` / `complete` / `exited` / `timeout`) | `next` |
-| `action.sendPrompt` | `from` (the id of a Start agent step that ran before on every path, whose session gets the prompt), `prompt` (template), `wait?`, `timeoutMinutes?` | `status` | `next` |
+| `action.startAgent` | `prompt` (template), `title?` (template; newlines and tabs become single spaces, then cut to 80 characters), `llm?`, `wait?`, `timeoutMinutes?` (1-1440, default 60) | `sessionId`, `status` (`started`, or with `wait` `done` / `complete` / `exited` / `timeout`) | `next` |
+| `action.sendPrompt` | `from` (the id of a Start agent step that ran before on every path, whose session gets the prompt), `prompt` (template), `wait?`, `timeoutMinutes?` (1-1440, default 60) | `status` | `next` |
 | `action.shell` | `command` (a shell template, below), `timeoutMinutes?` (1-120, default 10) | `exitCode`, `stdout`, `stderr` | `next` |
 | `action.setTag` | `tag` (a tag name, or `null` for none) | none | `next` |
 | `action.setNote` | `note` (template), `mode`: `replace` or `append` | none | `next` |
@@ -1454,7 +1455,8 @@ on create and bumped by every save.
 
 With `wait` on, Start agent and Send prompt park the run until the session settles (`done`,
 `complete`, `exited`, or gone) or `timeoutMinutes` pass (the step then fails, `status` `timeout`);
-Send prompt waits only once the session has been busy since the prompt (it may already be `done`).
+Send prompt waits only once the session has been busy since the prompt (it may already be `done`);
+a session that exits (or is stopped) resumes either at once, `exited`.
 The worktree and branch steps need a worktree (the run's, or the one Create worktree made); Start
 agent without one starts a Global session. Every change a step makes (`worktree.create`, tags, note,
 ticket, pull request link) is made as `trek` with the reason `workflow <name> run <id>`.
@@ -1512,8 +1514,12 @@ already inside `"…"`), which the shell reads as plain text. So where the shell
 text, a hole is refused (a save problem, and a failed step): inside `'…'` or `$'…'`, in `$( )` or
 backticks, in or after a heredoc, in `${ }`, in `$(( ))`, `(( ))`, `$[ ]`, `[[ ]]` or an array
 subscript, anywhere in a simple command with `eval`, `let`, `declare`, `typeset`, `local`, `export`,
-`readonly` or `trap`, and as the arguments of `.` / `source` as the command. Holes in a comment are
-left alone. What the command does with its own arguments is the author's choice: `sh -c`, `python -c`,
+`readonly` or `trap`; anywhere in a simple command whose command word (after assignments, reserved
+words, `command`, `builtin` and `exec`) is `.`, `source`, `read`, `unset`, `alias`, `mapfile`,
+`readarray` or `getopts` (they take variable names, whose subscripts the shell evaluates), or
+`printf`, `test` or `[` with an unquoted `-v` word (`printf -vNAME` too); and at the start of
+`printf`'s first argument (where it reads `-v`). `printf %s {{ x }}` and `[ {{ x }} = 1 ]` render.
+Holes in a comment are left alone. What the command does with its own arguments is the author's choice: `sh -c`, `python -c`,
 `ssh host …`, `xargs sh -c`, `find -exec sh -c` and an integer `declare -i` variable evaluate them.
 
 The step fails (its `outputs` kept) with a non-zero exit code, or when the command is still running
@@ -1545,9 +1551,12 @@ endedAt?}`: `status` `running`, `waiting`, `succeeded`, `failed`, `interrupted` 
 is `{kind: 'session', sessionId, timeoutAt, needsBusy?, busySeen?}` or `{kind: 'time', at}`.
 
 Cancelling (`workflowRun.cancel`) ends the run `cancelled` and its current step with it: a running shell
-command is killed. After a server restart the engine recovers each unfinished run: waiting runs are
-re-armed (a session that settled meanwhile, or is gone, resumes the run at once, a wait whose time
-or timeout has come likewise); a queued run starts when its turn comes; a running run whose step
+command is killed. After a server restart the engine recovers each unfinished run (`recover()`; runs a client started
+before it, which the engine is already moving or has armed, are left alone), having first rebuilt
+`Project.workflowRuns` and each workflow's `lastRun` from the store: waiting runs are re-armed (a
+session that settled meanwhile, is gone, or that no agent runs, as every session is after a restart
+until it is resumed, resumes the run at once, the last as `exited`; a wait whose time or timeout has
+come likewise); a queued run starts when its turn comes; a running run whose step
 has no side effects (If, End, Wait, the trigger) goes on by running that step again; one whose step acts
 outside the run (everything else) fails, the step `interrupted` with `the server stopped during this
 step`.
@@ -1556,7 +1565,7 @@ step`.
 |---|---|---|
 | `workflow.save` | `{projectId, workflow}`. `workflow` is `{id?, name, description?, enabled, inputs, nodes, edges, settings}`: no `id` creates, an `id` updates (`NOT_FOUND` if unknown) | `{id, version, problems}`. `BAD_REQUEST` for a malformed draft, `CAPACITY` at 50 workflows. `lastRun` is kept; a save whose problems include an error stores `enabled: false` |
 | `workflow.delete` | `{projectId, workflowId}` | `null`; its runs are removed. `NOT_FOUND` for an unknown workflow, `CONFLICT` while a run of it is queued, running or waiting (cancel it first) |
-| `workflow.run` | `{projectId, workflowId, worktreeId?, inputs?}` | `{runId, status}` (`running`, or `queued`) as soon as the run has started, not ended. `worktreeId` (`null` or absent: none) names a worktree of the project, its repository is found by the server. `BAD_REQUEST` for a disabled workflow, one with problems, no worktree where the trigger needs one, or bad `inputs` (a key that is not an input, a missing required one, the wrong type); `NOT_FOUND` for an unknown workflow or worktree; `CONFLICT` for `skip` while another run is going; `TOOL_ERROR` when the server runs no workflows |
+| `workflow.run` | `{projectId, workflowId, worktreeId?, inputs?}` | `{runId, status}` (`running`, or `queued`) as soon as the run has started, not ended. `worktreeId` (`null` or absent: none) names a worktree of the project, its repository is found by the server. `BAD_REQUEST` for a disabled workflow, one with problems, no worktree where the trigger needs one, a worktree with no branch checked out (`the worktree has no branch checked out`), or bad `inputs` (a key that is not an input, a missing required one, the wrong type); `NOT_FOUND` for an unknown workflow or worktree; `CONFLICT` for `skip` while another run is going; `TOOL_ERROR` when the server runs no workflows |
 | `workflowRun.list` | `{projectId, workflowId?, limit?}` (1-200, default 50; else `BAD_REQUEST`) | `{runs: WorkflowRunSummary[]}`, newest first, active ones included |
 | `workflowRun.get` | `{projectId, runId}` | `{run: WorkflowRun}`; `NOT_FOUND` for an unknown run |
 | `workflowRun.cancel` | `{projectId, runId}` | `null`; `NOT_FOUND` for an unknown run, `BAD_REQUEST` when it has ended |
@@ -1566,7 +1575,8 @@ step`.
 sized as an automation's run tab until a client attaches. It is not a run tab: every run starts its
 own, an ordinary session the user can close, and a worktree's when the run has one; without a
 worktree it is a Global session and shows in the Global drawer. A `context` param of `session.start`
-is still `BAD_REQUEST`. It is recorded in the project history as started by `trek`.
+is still `BAD_REQUEST`. It is recorded in the project history as started by `trek`, with the reason
+`workflow <name> run <id>`.
 
 ## Tasks
 
