@@ -414,7 +414,7 @@ const alive = (pid) => {
   }
 }
 
-for (const loginShell of ['/bin/bash', '/bin/sh']) test(`a stopped login-shell command leaves no child behind (${loginShell}: job control would put it in its own group)`, { skip: posixOnly('a POSIX sh, process groups and signals') || (existsSync(loginShell) ? false : `no ${loginShell}`) }, async () => {
+for (const loginShell of ['/bin/bash', '/bin/sh', '/bin/zsh']) test(`a stopped login-shell command leaves no child behind (${loginShell}: job control would put it in its own group)`, { skip: posixOnly('a POSIX sh, process groups and signals') || (existsSync(loginShell) ? false : `no ${loginShell}`) }, async () => {
   const dir = tempDir()
   const home = tempDir()
   const pidFile = join(dir, 'pid')
