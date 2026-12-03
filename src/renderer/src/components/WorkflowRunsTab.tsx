@@ -12,6 +12,8 @@ const RUNS_SHOWN = 50
 const localTz = (): string => Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
 const when = (ms: number): string => formatWall(ms, localTz(), true)
 const at = (ms: number): string => formatWall(ms, localTz())
+/** Mounted offline with nothing fetched yet: no endless Loading… */
+const OFFLINE_LINE = 'Not connected. Runs show once the server is back.'
 
 /** A run's or step's state: a dot, a spinner while running (the automation marks' shapes) */
 export function WorkflowMark({ status, label }: { status: string; label: string }): React.JSX.Element {
@@ -56,11 +58,12 @@ export function WorkflowRunsTab({ workflow, offline, visible }: Props): React.JS
   const label = useSubjectLabel()
   const listKey = runsListKey(workflow.id, workflow.lastRun, active)
   const live = (active ?? []).some((r) => r.workflowId === workflow.id)
-  const now = useNow(visible && live)
+  // While a run is open the list is not on screen: no fetch, no ticker (it fetches once it shows again)
+  const now = useNow(visible && live && !openRun)
 
   // While the tab shows: fetched, and again when one of its runs starts, changes state or ends.
   useEffect(() => {
-    if (!visible || offline) return
+    if (!visible || offline || openRun) return
     let current = true
     getBackend()
       .workflows.runs.list(workflow.id, RUNS_SHOWN)
@@ -77,14 +80,14 @@ export function WorkflowRunsTab({ workflow, offline, visible }: Props): React.JS
     return () => {
       current = false
     }
-  }, [workflow.id, listKey, visible, offline])
+  }, [workflow.id, listKey, visible, offline, openRun])
 
   if (openRun) return <RunView key={openRun} runId={openRun} workflowId={workflow.id} offline={offline} visible={visible} label={label} onBack={() => setOpenRun(null)} />
   return (
     <div className="workflow-runs">
       {error && <div className="error">{error}</div>}
       {runs === null ? (
-        !error && <p className="muted">Loading…</p>
+        !error && <p className="muted">{offline ? OFFLINE_LINE : 'Loading…'}</p>
       ) : runs.length === 0 ? (
         <p className="muted">No runs yet. Run starts one.</p>
       ) : (
@@ -143,6 +146,9 @@ function RunView({ runId, workflowId, offline, visible, label, onBack }: RunView
   const [run, setRun] = useState<WorkflowRun | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [cancelling, setCancelling] = useState(false)
+  /** Cancel's refusal: its own, so the next refetch (which clears `error`) does not wipe it */
+  const [cancelError, setCancelError] = useState<string | null>(null)
+  useEffect(() => setCancelError(null), [runId])
   useEffect(() => {
     if (!visible || offline) return
     let current = true
@@ -171,11 +177,11 @@ function RunView({ runId, workflowId, offline, visible, label, onBack }: RunView
 
   const cancel = async (): Promise<void> => {
     setCancelling(true)
-    setError(null)
+    setCancelError(null)
     try {
       await getBackend().workflows.runs.cancel(runId)
     } catch (err) {
-      setError(getBackend().errors.inline(err))
+      setCancelError(getBackend().errors.inline(err))
     } finally {
       setCancelling(false)
     }
@@ -187,8 +193,9 @@ function RunView({ runId, workflowId, offline, visible, label, onBack }: RunView
         ‹ All runs
       </button>
       {error && <div className="error">{error}</div>}
+      {cancelError && <div className="error">{cancelError}</div>}
       {!run ? (
-        !error && <p className="muted">Loading…</p>
+        !error && <p className="muted">{offline ? OFFLINE_LINE : 'Loading…'}</p>
       ) : (
         <>
           <div className="workflow-run-head">

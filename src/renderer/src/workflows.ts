@@ -323,6 +323,19 @@ export function newInputRow(rows: readonly InputRow[]): InputRow {
   return { key: `input${n}`, label: `Input ${n}`, type: 'string', required: false, optionsText: '' }
 }
 
+/**
+ * The inputs editor's row keys (React keys only, never saved): kept while the rows' count holds, a
+ * new id for each row added at the end, the last ids dropped when rows go. A row removed from the
+ * middle splices its id out first, so the rows after it keep theirs.
+ */
+export function syncRowIds(ids: readonly string[], count: number, fresh: () => string): string[] {
+  if (ids.length === count) return ids as string[]
+  if (ids.length > count) return ids.slice(0, count)
+  const next = [...ids]
+  while (next.length < count) next.push(fresh())
+  return next
+}
+
 // ---- The Run dialog -------------------------------------------------------------------------------
 
 /** The dialog's fields by input key: text as typed (a number's too), yes/no as a boolean */

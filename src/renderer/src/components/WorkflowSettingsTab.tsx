@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import type { Workflow, WorkflowProblem } from '../../../shared/model/workflows'
 import { MAX_WORKFLOW_DESCRIPTION, MAX_WORKFLOW_NAME } from '../../../shared/model/workflows.ts'
 import { getBackend } from '../backend'
@@ -18,6 +18,7 @@ import {
   newInputRow,
   saveErrorText,
   saveNotice,
+  syncRowIds,
   withSettings,
   type InputRow,
   type SettingsPatch
@@ -85,6 +86,10 @@ export function WorkflowSettingsTab({ workflow, offline }: Props): React.JSX.Ele
     ready: rowsReady,
     onSaved: noticeAfter({})
   })
+  // Each row's React key, kept with the row while rows are added and removed (never saved)
+  const nextRowId = useRef(0)
+  const rowIds = useRef<string[]>([])
+  rowIds.current = syncRowIds(rowIds.current, inputs.value.length, () => `input-row-${nextRowId.current++}`)
   const rowProblems = checkInputRows(inputs.value)
   const formProblem = inputsFormError(inputs.value)
   const invalid = isInvalid(workflow)
@@ -138,7 +143,7 @@ export function WorkflowSettingsTab({ workflow, offline }: Props): React.JSX.Ele
             className="plugin-switch"
             checked={workflow.enabled}
             disabled={offline || (invalid && !workflow.enabled)}
-            onChange={() => saveNow({ enabled: !workflow.enabled })}
+            onChange={(e) => saveNow({ enabled: e.target.checked })}
           />
           {workflow.enabled ? 'On: it can be run' : invalid ? ENABLE_BLOCKED : 'Off: it cannot be run'}
         </label>
@@ -176,10 +181,10 @@ export function WorkflowSettingsTab({ workflow, offline }: Props): React.JSX.Ele
             What the Run dialog asks for. A step reads one as <code>{'{{ inputs.<key> }}'}</code>.
           </span>
           {inputs.value.map((r, i) => (
-            <div key={i} className="workflow-input-row">
-              <input type="text" aria-label="Key" placeholder="key" value={r.key} disabled={offline} onChange={(e) => setRow(i, { key: e.target.value })} onBlur={inputs.commit} />
-              <input type="text" aria-label="Label" placeholder="Label" value={r.label} disabled={offline} onChange={(e) => setRow(i, { label: e.target.value })} onBlur={inputs.commit} />
-              <select aria-label="Type" value={r.type} disabled={offline} onChange={(e) => setRowNow(i, { type: e.target.value as InputRow['type'] })}>
+            <div key={rowIds.current[i]} className="workflow-input-row">
+              <input type="text" aria-label={`Input ${i + 1} key`} placeholder="key" value={r.key} disabled={offline} onChange={(e) => setRow(i, { key: e.target.value })} onBlur={inputs.commit} />
+              <input type="text" aria-label={`Input ${i + 1} label`} placeholder="Label" value={r.label} disabled={offline} onChange={(e) => setRow(i, { label: e.target.value })} onBlur={inputs.commit} />
+              <select aria-label={`Input ${i + 1} type`} value={r.type} disabled={offline} onChange={(e) => setRowNow(i, { type: e.target.value as InputRow['type'] })}>
                 {INPUT_TYPES.map((t) => (
                   <option key={t.value} value={t.value}>
                     {t.label}
@@ -189,7 +194,7 @@ export function WorkflowSettingsTab({ workflow, offline }: Props): React.JSX.Ele
               {r.type === 'enum' && (
                 <input
                   type="text"
-                  aria-label="Choices"
+                  aria-label={`Input ${i + 1} choices`}
                   placeholder="Choices, separated by commas"
                   value={r.optionsText}
                   disabled={offline}
@@ -198,15 +203,17 @@ export function WorkflowSettingsTab({ workflow, offline }: Props): React.JSX.Ele
                 />
               )}
               <label className="workflow-check">
-                <input type="checkbox" checked={r.required} disabled={offline} onChange={(e) => setRowNow(i, { required: e.target.checked })} />
+                <input type="checkbox" aria-label={`Input ${i + 1} required`} checked={r.required} disabled={offline} onChange={(e) => setRowNow(i, { required: e.target.checked })} />
                 Required
               </label>
               <button
                 type="button"
                 className="workflow-input-remove"
-                aria-label={`Remove ${r.label || r.key}`}
+                aria-label={`Remove ${r.label.trim() || r.key.trim() || `input ${i + 1}`}`}
                 disabled={offline}
                 onClick={() => {
+                  // The rows after it keep their keys
+                  rowIds.current = rowIds.current.filter((_, j) => j !== i)
                   inputs.change(inputs.value.filter((_, j) => j !== i))
                   inputs.commit()
                 }}

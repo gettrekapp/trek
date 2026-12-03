@@ -19,6 +19,7 @@ import {
   listRowState,
   nameError,
   newInputRow,
+  syncRowIds,
   nodeSummary,
   newWorkflowDraft,
   parseOptions,
@@ -311,4 +312,14 @@ test('runInputsFrom: numbers are plain decimals only', () => {
 
 test('nodeSummary: an empty note', () => {
   assert.equal(nodeSummary({ id: 'x', kind: 'action.setNote', position: { x: 0, y: 0 }, config: { mode: 'replace', note: '' } }), 'No note yet')
+})
+
+test('syncRowIds: one stable id per row, kept while the count holds', () => {
+  let n = 0
+  const fresh = () => `r${n++}`
+  const ids = syncRowIds([], 2, fresh)
+  assert.deepEqual(ids, ['r0', 'r1'])
+  assert.equal(syncRowIds(ids, 2, fresh), ids, 'unchanged: the same array')
+  assert.deepEqual(syncRowIds(ids, 3, fresh), ['r0', 'r1', 'r2'], 'a row added gets a new id')
+  assert.deepEqual(syncRowIds(['r0', 'r1', 'r2'], 1, fresh), ['r0'], 'rows gone from the end drop their ids')
 })
