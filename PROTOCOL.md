@@ -1605,8 +1605,8 @@ key, else the agent, and falls back to the agent once when the Jev call fails (n
 is cancelled or stopped). `jev` with no key fails the step with `Jev needs a TypeSafe key (Settings →
 Plugins → TypeSafe)`; a failed Jev call fails it with `Jev: <error>`. `agent` names an agent with the
 decide hook (absent: the default agent when it has one, else `claude`); an agent without it, or off
-in the project, fails the step with `<id> can't answer decisions` (after a fallback the message ends
-`(after Jev failed: <error>)`). The server does not refuse a save or a run for these: the canvas
+in the project, fails the step with `<id> can't answer decisions`. After a fallback, every agent
+failure's message ends `(after Jev failed: <error>)`. The server does not refuse a save or a run for these: the canvas
 shows them as problems from `workflow.decideStatus`.
 
 Jev is asked over HTTPS (`POST https://api.typesafe.ai/v1/systemone`, model `jev-latest`) with plain `fetch`, 30 s
