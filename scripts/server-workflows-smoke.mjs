@@ -200,8 +200,6 @@ try {
 
   // ---- 3. The Workflows page: a new workflow on the canvas --------------------------------------------
   const mod = process.platform === 'darwin' ? 'Meta' : 'Control'
-  // Room for the canvas: at the default size the page's list, palette and inspector leave it a sliver
-  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(1800, 1200))
   check("the window's workflows feature follows the capability", await until(() => win.evaluate(() => window.__features().workflows), true), true)
   await win.locator('.server-window .sidebar button.sidebar-nav-row:has(.sidebar-nav-label:text-is("Workflows"))').click()
   const panel = win.locator('.workflows-panel')
@@ -215,7 +213,32 @@ try {
   const card = (id) => canvas.locator(`.wf-node[data-step="${id}"]`)
   const stepConfig = async (id) => (await stored())?.nodes.find((n) => n.id === id)?.config ?? null
   const edgeTo = async (id) => (await stored())?.edges.find((e) => e.id === id)?.to.node ?? null
+  // The canvas animates its view (to a new step, to all of them with Fit view): wait for it to end
+  const viewport = () => canvas.locator('.react-flow__viewport').getAttribute('style')
+  const settle = async () => {
+    let last = null
+    let now = await viewport()
+    while (now !== last) {
+      await sleep(300)
+      ;[last, now] = [now, await viewport()]
+    }
+  }
+  /** As a user would: the page scrolled to the canvas (taller than the page shows above the campsite), and Fit view */
+  const fitView = async () => {
+    await canvas.scrollIntoViewIfNeeded()
+    await settle()
+    await canvas.locator('.react-flow__controls-fitview').click()
+    await settle()
+  }
+  /** Select a step by its card, with every card in view */
+  const selectCard = async (id) => {
+    await fitView()
+    await card(id).click()
+  }
   check('the canvas shows the trigger and End', await until(() => canvas.locator('.wf-node').count(), 2), 2)
+  const canvasWidth = async () => Math.round((await canvas.boundingBox())?.width ?? 0)
+  console.log(`     (the canvas is ${await canvasWidth()}px wide at the default window size)`)
+  check('at the default window size the canvas is at least 600px wide', await until(async () => (await canvasWidth()) >= 600, true), true)
 
   // A palette click adds Run command in view, selected; its empty command is a problem, so the save turns the workflow off
   await panel.locator('.wf-palette-item[data-kind="action.shell"]').click()
@@ -227,16 +250,20 @@ try {
 
   const command = inspector.getByLabel('Command', { exact: true })
   await command.fill('echo {{ work')
+  check('the field has what was typed', await command.inputValue(), 'echo {{ work')
   check('typing {{ offers the properties in scope', await until(() => inspector.locator('.wf-complete li code').first().textContent().catch(() => null), 'worktree.id'), 'worktree.id')
   await command.press('Enter')
+  await win.evaluate(() => new Promise((r) => requestAnimationFrame(() => r())))
   check('Enter puts the property in and closes the hole', await command.inputValue(), 'echo {{ worktree.id }}')
   await command.fill('echo {{ nope.x }}')
+  check('…and the next text', await command.inputValue(), 'echo {{ nope.x }}')
   check('a property not in scope is shown under the field', await until(() => inspector.locator('.wf-field-problems li').first().textContent().catch(() => null), 'unknown property nope — near {{ nope.x }}'), 'unknown property nope — near {{ nope.x }}')
   await command.fill('echo hello')
+  check('…and the next', await command.inputValue(), 'echo hello')
   check('the command autosaves', await until(async () => (await stepConfig('shell1'))?.command ?? null, 'echo hello'), 'echo hello')
 
   // The trigger leads to it, chosen in the inspector
-  await card('trigger').click()
+  await selectCard('trigger')
   await inspector.getByLabel('next goes to').selectOption('shell1')
   check('the inspector wires the trigger to it', await until(() => edgeTo('trigger-next'), 'shell1'), 'shell1')
 
@@ -245,20 +272,8 @@ try {
   await panel.locator('.wf-quick-add input').fill('If')
   await panel.locator('.wf-quick-add input').press('Enter')
   check('quick-add adds an If', await until(() => card('if1').count(), 1), 1)
-  // The canvas animates its view (to the new step, then to all of them with Fit view): wait for it to end
-  const viewport = () => canvas.locator('.react-flow__viewport').getAttribute('style')
-  const settle = async () => {
-    let last = null
-    let now = await viewport()
-    while (now !== last) {
-      await sleep(300)
-      ;[last, now] = [now, await viewport()]
-    }
-  }
-  await settle()
   // The view is on the If: Fit view shows Run command too
-  await canvas.locator('.react-flow__controls-fitview').click()
-  await settle()
+  await fitView()
   const handle = async (selector) => {
     const box = await canvas.locator(selector).boundingBox()
     return { x: box.x + box.width / 2, y: box.y + box.height / 2 }
@@ -272,7 +287,7 @@ try {
   check('dragging from a port to a step connects them', await until(() => edgeTo('shell1-next'), 'if1'), 'if1')
 
   // The If's condition from the builder
-  await card('if1').click()
+  await selectCard('if1')
   await inspector.getByRole('button', { name: '+ Add condition' }).click()
   await inspector.getByLabel('Condition 1 property').selectOption('steps.shell1.exitCode')
   await inspector.getByLabel('Condition 1 value').fill('0')
@@ -281,10 +296,10 @@ try {
   // Set tag dragged in from the palette
   await panel.locator('.wf-palette-item[data-kind="action.setTag"]').dragTo(canvas.locator('.react-flow__pane'), { targetPosition: { x: 60, y: 260 } })
   check('a palette item dropped on the canvas adds it', await until(() => card('tag1').count(), 1), 1)
-  await card('tag1').click()
+  await selectCard('tag1')
   await inspector.getByLabel('Tag').selectOption('In Review')
   await inspector.getByLabel('next goes to').selectOption('end')
-  await card('if1').click()
+  await selectCard('if1')
   await inspector.getByLabel('true goes to').selectOption('tag1')
   await inspector.getByLabel('false goes to').selectOption('end')
   check('the graph is wired as built', await until(async () => [await edgeTo('if1-true'), await edgeTo('if1-false'), await edgeTo('tag1-next'), (await stepConfig('tag1'))?.tag ?? null], ['tag1', 'end', 'end', 'In Review']), ['tag1', 'end', 'end', 'In Review'])
@@ -306,8 +321,9 @@ try {
   }
   await saveElsewhere('failed')
   check('a change from elsewhere shows on the canvas', await until(() => card('end').locator('.wf-node-summary').textContent(), 'Ends the run as failed'), 'Ends the run as failed')
-  await card('shell1').click()
+  await selectCard('shell1')
   await command.fill('echo mine')
+  check('the field has the edit', await command.inputValue(), 'echo mine')
   await saveElsewhere(null)
   check('an unsaved edit and a change elsewhere: the editor asks', await until(() => panel.locator('.wf-clash').count(), 1), 1)
   await panel.locator('.wf-clash button:has-text("Use theirs")').click()
