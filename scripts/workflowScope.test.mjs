@@ -108,3 +108,31 @@ test('sessionSources: Start agent steps that succeeded on every path in', () => 
   const cont = { ...d, nodes: d.nodes.map((n) => (n.id === 'agent1' ? { ...n, onError: 'continue' } : n)) }
   assert.deepEqual(sessionSources(cont, 'prompt1'), [])
 })
+
+test('completionAt (expr): nothing in operator position, after a value and a space', () => {
+  const paths = scopePaths(scopeForStep(draft(), 'if1'))
+  assert.equal(completionAt('inputs.env in', 13, paths, 'expr'), null)
+  assert.equal(completionAt('inputs.env contains', 19, paths, 'expr'), null)
+  assert.equal(completionAt('(inputs.env) in', 15, paths, 'expr'), null)
+  assert.equal(completionAt('inputs.env == "a" in', 20, paths, 'expr'), null)
+  // After an operator it still completes
+  assert.ok(completionAt('inputs.env == "a" && inp', 24, paths, 'expr'))
+  assert.ok(completionAt('inp', 3, paths, 'expr'))
+})
+
+test('applyCompletion (template): a single } or a tight }} becomes " }}"', () => {
+  const paths = scopePaths(scopeForStep(draft(), 'if1'))
+  const run = (text, caret) => {
+    const c = completionAt(text, caret, paths, 'template')
+    return applyCompletion(text, c, c.items[0].path, 'template')
+  }
+  const a = run('{{ inp}', 6)
+  assert.match(a.text, /^\{\{ \S+ \}\}$/)
+  assert.equal(a.caret, a.text.length - 3)
+  const b = run('{{ }}', 3)
+  assert.match(b.text, /^\{\{ \S+ \}\}$/)
+  const c = run('{{inp}}', 5)
+  assert.match(c.text, /^\{\{ \S+ \}\}$/)
+  const d = run('{{ inp', 6)
+  assert.match(d.text, /^\{\{ \S+ \}\}$/)
+})

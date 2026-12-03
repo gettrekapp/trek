@@ -80,6 +80,8 @@ export function completionAt(text: string, caret: number, paths: readonly ScopeP
     const word = (WORD_BEFORE.exec(before) as RegExpExecArray)[0]
     if (!/^[A-Za-z_]/.test(word)) return null
     from = caret - word.length
+    // After a value (an operand, ")" "]" or a quote) with a space: an operator goes here, not a property
+    if (/[A-Za-z0-9_)\]"']\s+$/.test(before.slice(0, from))) return null
   } else {
     const open = before.lastIndexOf('{{')
     if (open < 0 || before.indexOf('}}', open) >= 0) return null
@@ -102,7 +104,11 @@ export function applyCompletion(text: string, c: Completion, path: string, kind:
   let insert = path
   if (kind !== 'expr') {
     if (text[c.from - 1] === '{') insert = ` ${insert}`
-    if (!/^\s*\}\}/.test(text.slice(c.to))) insert = `${insert} }}`
+    let rest = text.slice(c.to)
+    if (/^\}(?!\})/.test(rest)) rest = ` }}${rest.slice(1)}`
+    else if (rest.startsWith('}}')) rest = ` ${rest}`
+    else if (!/^\s*\}\}/.test(rest)) insert = `${insert} }}`
+    return { text: text.slice(0, c.from) + insert + rest, caret: c.from + insert.length }
   }
   return { text: text.slice(0, c.from) + insert + text.slice(c.to), caret: c.from + insert.length }
 }
