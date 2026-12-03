@@ -1,7 +1,7 @@
 // The condition language of If nodes (PROTOCOL.md, "Workflows"): typed, no calls. parseExpr makes
 // the tree, checkExpr types it against a node's scope, evalExpr runs it on a run's values.
 import type { PropertyType } from '../model/workflows.ts'
-import { fieldOf, typeLabel } from './properties.ts'
+import { typeAt, typeLabel, valueAt } from './properties.ts'
 
 export type CmpOp = '==' | '!=' | '<' | '>' | '<=' | '>=' | 'contains' | 'in'
 
@@ -30,28 +30,47 @@ type Tok =
 
 const OPS = ['==', '!=', '<=', '>=', '&&', '||', '<', '>', '!', '(', ')', '[', ']', ',', '.']
 
+const WS = /\s+/y
+const NUM = /-?\d+(?:\.\d+)?/y
+const ID = /[A-Za-z_][A-Za-z0-9_]*/y
+const ESCAPES = new Set(['\\', '"', "'"])
+
+function match(re: RegExp, text: string, i: number): string | undefined {
+  re.lastIndex = i
+  return re.exec(text)?.[0]
+}
+
 function tokenize(text: string): Tok[] {
   const toks: Tok[] = []
   let i = 0
   while (i < text.length) {
     const c = text[i]
-    if (/\s/.test(c)) { i++; continue }
+    const ws = match(WS, text, i)
+    if (ws) { i += ws.length; continue }
     if (c === '"' || c === "'") {
       const start = i
       let v = ''
       i++
       while (i < text.length && text[i] !== c) {
-        if (text[i] === '\\' && i + 1 < text.length) { v += text[i + 1]; i += 2 } else v += text[i++]
+        if (text[i] === '\\') {
+          if (i + 1 >= text.length) { i++; break }
+          if (!ESCAPES.has(text[i + 1])) throw new ExprError(`unknown escape \\${text[i + 1]}`, i)
+          v += text[i + 1]
+          i += 2
+        } else v += text[i++]
       }
       if (i >= text.length) throw new ExprError('unclosed text', start)
       i++
       toks.push({ k: 'str', v, at: start })
       continue
     }
-    const num = /^\d+(\.\d+)?/.exec(text.slice(i))
-    if (num) { toks.push({ k: 'num', v: Number(num[0]), at: i }); i += num[0].length; continue }
-    const id = /^[A-Za-z_][A-Za-z0-9_]*/.exec(text.slice(i))
-    if (id) { toks.push({ k: 'id', v: id[0], at: i }); i += id[0].length; continue }
+    // a "-" starts a negative number only where a value is expected
+    const prev = toks[toks.length - 1]
+    const afterValue = prev !== undefined && (prev.k === 'num' || prev.k === 'str' || prev.k === 'id' || (prev.k === 'op' && (prev.v === ')' || prev.v === ']')))
+    const num = c === '-' && afterValue ? undefined : match(NUM, text, i)
+    if (num) { toks.push({ k: 'num', v: Number(num), at: i }); i += num.length; continue }
+    const id = match(ID, text, i)
+    if (id) { toks.push({ k: 'id', v: id, at: i }); i += id.length; continue }
     const op = OPS.find((o) => text.startsWith(o, i))
     if (!op) throw new ExprError(`unexpected "${c}"`, i)
     toks.push({ k: 'op', v: op, at: i })
@@ -61,34 +80,51 @@ function tokenize(text: string): Tok[] {
   return toks
 }
 
+const MAX_DEPTH = 32
+const MAX_NODES = 500
+
 export function parseExpr(text: string): Expr {
   const toks = tokenize(text)
   let pos = 0
+  let depth = 0
+  let nodes = 0
   const peek = (): Tok => toks[pos]
   const isOp = (v: string): boolean => { const t = peek(); return t.k === 'op' && t.v === v }
-  const isWord = (v: string): boolean => { const t = peek(); return t.k === 'id' && t.v === v }
   const unexpected = (t: Tok): ExprError =>
     t.k === 'eof' ? new ExprError('expected a value', t.at) : new ExprError(`unexpected "${'v' in t ? t.v : ''}"`, t.at)
   const expectOp = (v: string): void => { if (!isOp(v)) throw unexpected(peek()); pos++ }
 
+  const node = <N extends Expr>(n: N): N => {
+    if (++nodes > MAX_NODES) throw new ExprError('the condition is too long', peek().at)
+    return n
+  }
+  const nested = <R>(f: () => R): R => {
+    if (++depth > MAX_DEPTH) throw new ExprError('the condition is too deeply nested', peek().at)
+    const r = f()
+    depth--
+    return r
+  }
+
   const primary = (): Expr => {
     const t = peek()
-    if (t.k === 'num' || t.k === 'str') { pos++; return { t: 'lit', value: t.v, at: t.at } }
-    if (t.k === 'op' && t.v === '(') { pos++; const e = or(); expectOp(')'); return e }
+    if (t.k === 'num' || t.k === 'str') { pos++; return node({ t: 'lit', value: t.v, at: t.at }) }
+    if (t.k === 'op' && t.v === '(') { pos++; const e = nested(or); expectOp(')'); return e }
     if (t.k === 'op' && t.v === '[') {
       pos++
       const items: Expr[] = []
-      if (!isOp(']')) {
-        items.push(or())
-        while (isOp(',')) { pos++; items.push(or()) }
-      }
+      nested(() => {
+        if (!isOp(']')) {
+          items.push(or())
+          while (isOp(',')) { pos++; items.push(or()) }
+        }
+      })
       expectOp(']')
-      return { t: 'list', items, at: t.at }
+      return node({ t: 'list', items, at: t.at })
     }
     if (t.k === 'id') {
       pos++
-      if (t.v === 'true' || t.v === 'false') return { t: 'lit', value: t.v === 'true', at: t.at }
-      if (t.v === 'null') return { t: 'lit', value: null, at: t.at }
+      if (t.v === 'true' || t.v === 'false') return node({ t: 'lit', value: t.v === 'true', at: t.at })
+      if (t.v === 'null') return node({ t: 'lit', value: null, at: t.at })
       if (t.v === 'contains' || t.v === 'in') throw new ExprError(`unexpected "${t.v}"`, t.at)
       const path = [t.v]
       while (isOp('.')) {
@@ -99,7 +135,7 @@ export function parseExpr(text: string): Expr {
         pos++
         path.push(name.v)
       }
-      return { t: 'path', path, at: t.at }
+      return node({ t: 'path', path, at: t.at })
     }
     throw unexpected(t)
   }
@@ -109,20 +145,20 @@ export function parseExpr(text: string): Expr {
     const op = t.k === 'op' && ['==', '!=', '<', '>', '<=', '>='].includes(t.v) ? t.v : t.k === 'id' && (t.v === 'contains' || t.v === 'in') ? t.v : undefined
     if (!op) return l
     pos++
-    return { t: 'cmp', op: op as CmpOp, l, r: primary(), at: t.at }
+    return node({ t: 'cmp', op: op as CmpOp, l, r: primary(), at: t.at })
   }
   const not = (): Expr => {
-    if (isOp('!')) { const at = peek().at; pos++; return { t: 'not', e: not(), at } }
+    if (isOp('!')) { const at = peek().at; pos++; return node({ t: 'not', e: nested(not), at }) }
     return cmp()
   }
   const and = (): Expr => {
     let l = not()
-    while (isOp('&&')) { pos++; l = { t: 'and', l, r: not() } }
+    while (isOp('&&')) { pos++; l = node({ t: 'and', l, r: not() }) }
     return l
   }
   const or = (): Expr => {
     let l = and()
-    while (isOp('||')) { pos++; l = { t: 'or', l, r: and() } }
+    while (isOp('||')) { pos++; l = node({ t: 'or', l, r: and() }) }
     return l
   }
   const e = or()
@@ -160,15 +196,9 @@ export function checkExpr(text: string, scope: PropertyType, want?: 'boolean'): 
         if (e.value === null) return { kind: 'null' }
         return { kind: typeof e.value === 'string' ? 'string' : typeof e.value === 'number' ? 'number' : 'boolean' } as Ty
       case 'path': {
-        let t: PropertyType | undefined = scope
-        let nul = false
-        for (let i = 0; i < e.path.length; i++) {
-          const next: PropertyType | undefined = t && fieldOf(t, e.path[i])
-          if (!next) return fail(`unknown property ${e.path.slice(0, i + 1).join('.')}`, e.at)
-          if (i < e.path.length - 1 && next.nullable) nul = true
-          t = next
-        }
-        return nul ? { ...t!, nullable: true } : t
+        const r = typeAt(scope, e.path)
+        if (r.missingAt !== undefined) return fail(`unknown property ${e.path.slice(0, r.missingAt + 1).join('.')}`, e.at)
+        return r.viaNullable ? { ...r.type!, nullable: true } : r.type
       }
       case 'list':
         return fail('a list can only follow "in"', e.at)
@@ -200,6 +230,12 @@ export function checkExpr(text: string, scope: PropertyType, want?: 'boolean'): 
       const otherExpr = l.kind === 'null' ? rExpr : lExpr
       if (!nullable(other)) fail(`${pathText(otherExpr)} is never empty`, at(otherExpr))
       return
+    }
+    for (const x of [l, r]) {
+      if (x.kind === 'list' || x.kind === 'object') {
+        fail(`${op} compares text, numbers, yes/no or dates, not ${label(x)}`, at(lExpr))
+        return
+      }
     }
     for (const [en, lit, enExpr] of [[l, rExpr, lExpr], [r, lExpr, rExpr]] as const) {
       if (en.kind === 'enum' && lit.t === 'lit' && typeof lit.value === 'string' && !en.values.includes(lit.value)) {
@@ -240,7 +276,9 @@ export function checkExpr(text: string, scope: PropertyType, want?: 'boolean'): 
   return problems
 }
 
-/** Runs a checked expression on a run's values (the scope's shape, as plain JSON) */
+/** Runs a checked expression on a run's values (the scope's shape, as plain JSON). Datetimes are
+ * milliseconds since the epoch. Null compares unequal to every non-null value (`x != 0` is true when
+ * x is null); ordering and `contains` with null are false. */
 export function evalExpr(text: string, values: Record<string, unknown>): unknown {
   return evaluate(parseExpr(text), values)
 }
@@ -249,14 +287,8 @@ function evaluate(e: Expr, values: Record<string, unknown>): unknown {
   switch (e.t) {
     case 'lit':
       return e.value
-    case 'path': {
-      let v: unknown = values
-      for (const name of e.path) {
-        if (v === null || v === undefined || typeof v !== 'object') return null
-        v = Object.hasOwn(v, name) ? (v as Record<string, unknown>)[name] : null
-      }
-      return v ?? null
-    }
+    case 'path':
+      return valueAt(values, e.path)
     case 'list':
       return e.items.map((i) => evaluate(i, values))
     case 'not':

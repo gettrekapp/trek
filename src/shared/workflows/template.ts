@@ -1,6 +1,6 @@
 // {{ path }} templates in workflow text fields: prompts, commands, notes. Paths only, no expressions.
 import type { PropertyType } from '../model/workflows.ts'
-import { fieldOf } from './properties.ts'
+import { typeAt, valueAt } from './properties.ts'
 import type { ExprProblem } from './expr.ts'
 
 const HOLE = /\{\{([^}]*)\}\}/g
@@ -29,29 +29,34 @@ export function checkTemplate(text: string, scope: PropertyType): ExprProblem[] 
   const problems: ExprProblem[] = []
   for (const h of found) {
     if (!h.path) { problems.push({ message: `{{ ${h.raw} }} must be a property path like ticket.id`, at: h.at }); continue }
-    let t: PropertyType | undefined = scope
-    let missingAt = -1
-    for (let i = 0; i < h.path.length; i++) {
-      const next: PropertyType | undefined = t && fieldOf(t, h.path[i])
-      if (!next) { missingAt = i; break }
-      t = next
-    }
-    if (missingAt >= 0) problems.push({ message: `unknown property ${h.path.slice(0, missingAt + 1).join('.')}`, at: h.at })
-    else if (t!.kind === 'object') problems.push({ message: `{{ ${h.raw} }} is an object: name one of its fields`, at: h.at })
+    const r = typeAt(scope, h.path)
+    if (r.missingAt !== undefined) problems.push({ message: `unknown property ${h.path.slice(0, r.missingAt + 1).join('.')}`, at: h.at })
+    else if (r.type!.kind === 'object') problems.push({ message: `{{ ${h.raw} }} is an object: name one of its fields`, at: h.at })
   }
   if (unclosedAt !== undefined) problems.push({ message: '"{{" is not closed', at: unclosedAt })
   return problems
 }
 
-/** The text with each hole filled; throws when a hole's value is empty (null) in this run */
-export function renderTemplate(text: string, values: Record<string, unknown>): string {
+/** POSIX single-quote quoting, for filling values into a shell command */
+export function shellQuote(value: string): string {
+  return `'` + value.replaceAll("'", `'\\''`) + `'`
+}
+
+/** The text with each hole filled; throws when a hole's value is empty (null) in this run. `quote`
+ * is applied to each filled value (the Shell node passes `shellQuote`). */
+export function renderTemplate(text: string, values: Record<string, unknown>, options?: { quote?: (value: string) => string }): string {
   return text.replace(HOLE, (_m, inner: string) => {
-    const path = inner.trim()
-    let v: unknown = values
-    for (const name of path.split('.')) {
-      v = v !== null && typeof v === 'object' && Object.hasOwn(v, name) ? (v as Record<string, unknown>)[name] : null
-    }
-    if (v === null || v === undefined) throw new Error(`{{ ${path} }} is empty in this run`)
-    return Array.isArray(v) ? v.join(', ') : String(v)
+    const raw = inner.trim()
+    if (!PATH.test(raw)) throw new Error(`{{ ${raw} }} must be a property path like ticket.id`)
+    const v = valueAt(values, raw.split('.'))
+    if (v === null || v === undefined) throw new Error(`{{ ${raw} }} is empty in this run`)
+    const scalar = (x: unknown): x is string | number | boolean => ['string', 'number', 'boolean'].includes(typeof x)
+    let out: string
+    if (Array.isArray(v)) {
+      if (!v.every(scalar)) throw new Error(`{{ ${raw} }} is a list of objects`)
+      out = v.join(', ')
+    } else if (scalar(v)) out = String(v)
+    else throw new Error(`{{ ${raw} }} is an object: name one of its fields`)
+    return options?.quote ? options.quote(out) : out
   })
 }

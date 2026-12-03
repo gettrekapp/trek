@@ -1,12 +1,11 @@
 // The property types a workflow reads: constructors, labels, and the scope every node starts from.
 import type { PropertyType, WorkflowInput } from '../model/workflows.ts'
 
-type Obj = Extract<PropertyType, { kind: 'object' }>
-
 export const T = {
   string: { kind: 'string' } as PropertyType,
   number: { kind: 'number' } as PropertyType,
   boolean: { kind: 'boolean' } as PropertyType,
+  /** A datetime is milliseconds since the epoch (a number) in a run's values */
   datetime: { kind: 'datetime' } as PropertyType,
   enumOf: (values: string[]): PropertyType => ({ kind: 'enum', values }),
   list: (of: PropertyType): PropertyType => ({ kind: 'list', of }),
@@ -62,4 +61,32 @@ export function baseScope(p: ScopeParts): PropertyType {
   })
 }
 
-export type { Obj as ObjectType }
+/** Walks `path` through `scope`. `missingAt` is the index of the first field that does not exist;
+ * `viaNullable` is true when a field before the last is nullable (reading through it may give null). */
+export function typeAt(scope: PropertyType, path: string[]): { type?: PropertyType; missingAt?: number; viaNullable?: boolean } {
+  let t: PropertyType = scope
+  let viaNullable = false
+  for (let i = 0; i < path.length; i++) {
+    const next = fieldOf(t, path[i])
+    if (!next) return { missingAt: i }
+    if (i < path.length - 1 && next.nullable) viaNullable = true
+    t = next
+  }
+  return { type: t, viaNullable }
+}
+
+const isPlain = (v: unknown): v is Record<string, unknown> => {
+  if (v === null || typeof v !== 'object' || Array.isArray(v)) return false
+  const proto = Object.getPrototypeOf(v)
+  return proto === Object.prototype || proto === null
+}
+
+/** Walks `path` through a run's values: null when anything on the way is missing, null or not a plain object (arrays are leaves) */
+export function valueAt(values: unknown, path: string[]): unknown {
+  let v: unknown = values
+  for (const name of path) {
+    if (!isPlain(v) || !Object.hasOwn(v, name)) return null
+    v = v[name]
+  }
+  return v ?? null
+}

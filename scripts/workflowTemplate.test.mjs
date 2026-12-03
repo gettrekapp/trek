@@ -23,3 +23,18 @@ test('renderTemplate: lists joined, empty values refused', () => {
   assert.equal(renderTemplate('Fix {{ ticket.id }} ({{ worktree.customTags }})', values), 'Fix TOW-1 (x, y)')
   assert.throws(() => renderTemplate('{{ ticket.id }}', { ticket: null }), /\{\{ ticket.id \}\} is empty in this run/)
 })
+
+import { shellQuote } from '../src/shared/workflows/template.ts'
+
+test('renderTemplate: numbers, booleans, non-paths, lists of objects, list fields', () => {
+  assert.equal(renderTemplate('{{ n }} {{ b }}', { n: 3, b: false }), '3 false')
+  assert.throws(() => renderTemplate('{{ l.length }}', { l: ['a'] }), /\{\{ l.length \}\} is empty in this run/)
+  assert.throws(() => renderTemplate('{{ a b }}', {}), /\{\{ a b \}\} must be a property path like ticket.id/)
+  assert.throws(() => renderTemplate('{{ x }}', { x: [{ a: 1 }] }), /\{\{ x \}\} is a list of objects/)
+})
+
+test('shellQuote and the quote option', () => {
+  assert.equal(shellQuote("it's"), `'it'\\''s'`)
+  assert.equal(renderTemplate('echo {{ x }} {{ y }}', { x: "a b'c", y: 1 }, { quote: shellQuote }), `echo 'a b'\\''c' '1'`)
+  assert.equal(renderTemplate('echo {{ x }}', { x: 'q' }), 'echo q')
+})
