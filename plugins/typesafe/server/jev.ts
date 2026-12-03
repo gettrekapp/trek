@@ -20,6 +20,8 @@ export interface JevClientOptions {
   sleep?: (ms: number, signal?: AbortSignal) => Promise<void>
   /** Each attempt's time limit in ms (default 30 000) */
   timeoutMs?: number
+  /** Makes each attempt's time-limit signal; default AbortSignal.timeout(timeoutMs) (tests fire theirs by hand) */
+  attemptTimeout?: () => AbortSignal
 }
 
 export interface JevClient {
@@ -66,6 +68,7 @@ export function createJevClient(options: JevClientOptions): JevClient {
   const doFetch = options.fetch ?? fetch
   const sleep = options.sleep ?? abortableSleep
   const timeoutMs = options.timeoutMs ?? ATTEMPT_TIMEOUT_MS
+  const attemptTimeout = options.attemptTimeout ?? ((): AbortSignal => AbortSignal.timeout(timeoutMs))
 
   const hasKey = (): boolean => {
     try {
@@ -78,7 +81,7 @@ export function createJevClient(options: JevClientOptions): JevClient {
   const tooSlow = (): Retryable => new Retryable(`TypeSafe did not answer within ${timeoutMs / 1000} s`)
 
   async function attempt(apiKey: string, body: string, signal?: AbortSignal): Promise<DecisionReply> {
-    const timeout = AbortSignal.timeout(timeoutMs)
+    const timeout = attemptTimeout()
     let res: Response
     try {
       res = await doFetch(`${base}/v1/systemone`, {

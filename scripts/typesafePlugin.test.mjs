@@ -48,6 +48,15 @@ async function jevStub(t, replies, onRequest = () => {}) {
 }
 
 const keySlot = (value = 'k1') => ({ get: () => value, set: () => {}, setIfAbsent: () => true })
+/** Attempt time limits the test runs out by hand: `signal` is the client's attemptTimeout, `fire()` ends the current attempt's */
+function attemptLimits() {
+  let current = null
+  return {
+    signal: () => (current = new AbortController()).signal,
+    fire: () => current?.abort(new DOMException('The operation timed out.', 'TimeoutError'))
+  }
+}
+
 const client = (stub, more = {}) => {
   const waits = []
   const jev = createJevClient({ key: keySlot(), endpoint: stub.url, sleep: async (ms) => { waits.push(ms) }, ...more })
@@ -100,9 +109,13 @@ test('Jev client: 401 and the request errors fail at once, with the API\'s messa
 })
 
 test('Jev client: an attempt that takes too long is retried, then fails', async (t) => {
-  const stub = await jevStub(t, ['hang'])
-  await assert.rejects(client(stub, { timeoutMs: 50 }).jev.ask(REQUEST), { message: 'TypeSafe did not answer within 0.05 s (tried 3 times)' })
+  // each attempt runs out of time once its request has reached the stub, however slow the machine is
+  const limit = attemptLimits()
+  const stub = await jevStub(t, ['hang'], () => limit.fire())
+  const { jev, waits } = client(stub, { timeoutMs: 50, attemptTimeout: limit.signal })
+  await assert.rejects(jev.ask(REQUEST), { message: 'TypeSafe did not answer within 0.05 s (tried 3 times)' })
   assert.equal(stub.requests.length, 3)
+  assert.deepEqual(waits, [1000, 4000])
 })
 
 test('Jev client: a reply without usage counts no tokens', async (t) => {
@@ -111,13 +124,23 @@ test('Jev client: a reply without usage counts no tokens', async (t) => {
 })
 
 test('Jev client: a reply whose body stops coming is timed out and retried', async (t) => {
+  // the time limit runs out once the headers are in (while the body is read), and only on the stalled replies:
+  // the good second attempt has no limit, so a slow machine can't time it out
+  const stalledReply = (stub, limit, stalled) => async (...args) => {
+    const res = await fetch(...args)
+    if (stalled(stub.requests.length)) limit.fire()
+    return res
+  }
+  const limit = attemptLimits()
   const stub = await jevStub(t, [[200, { partial: true }], OK])
-  const { jev, waits } = client(stub, { timeoutMs: 50 })
+  const { jev, waits } = client(stub, { timeoutMs: 50, attemptTimeout: limit.signal, fetch: stalledReply(stub, limit, (n) => n === 1) })
   assert.equal((await jev.ask(REQUEST)).answer.choice, 'bug')
   assert.equal(stub.requests.length, 2)
   assert.deepEqual(waits, [1000])
+  const stuckLimit = attemptLimits()
   const stuck = await jevStub(t, [[200, { partial: true }]])
-  await assert.rejects(client(stuck, { timeoutMs: 50 }).jev.ask(REQUEST), { message: 'TypeSafe did not answer within 0.05 s (tried 3 times)' })
+  const stuckClient = client(stuck, { timeoutMs: 50, attemptTimeout: stuckLimit.signal, fetch: stalledReply(stuck, stuckLimit, () => true) })
+  await assert.rejects(stuckClient.jev.ask(REQUEST), { message: 'TypeSafe did not answer within 0.05 s (tried 3 times)' })
   assert.equal(stuck.requests.length, 3)
 })
 
