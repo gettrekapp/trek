@@ -1,0 +1,83 @@
+// scripts/workflowFlow.test.mjs — the graph as React Flow draws it, and a run's marks (src/renderer/src/workflowFlow.ts).
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { flowEdges, flowNodes, runMarks } from '../src/renderer/src/workflowFlow.ts'
+import { validateWorkflow } from '../src/shared/workflows/validate.ts'
+
+const node = (id, kind, config = {}, x = 0, y = 0) => ({ id, kind, position: { x, y }, config })
+const edge = (from, port, to) => ({ id: `${from}-${port}`, from: { node: from, port }, to: { node: to } })
+const graph = {
+  nodes: [
+    node('trigger', 'trigger.manual'),
+    node('shell1', 'action.shell', { command: '' }, 280, 0),
+    node('if1', 'logic.if', { condition: 'steps.shell1.exitCode == 0' }, 560, 0),
+    node('tag1', 'action.setTag', { tag: 'In Review' }, 840, -80),
+    node('end', 'logic.end', {}, 1120, 0),
+    node('odd', 'mystery.kind', {}, 0, 300)
+  ],
+  edges: [
+    edge('trigger', 'next', 'shell1'),
+    edge('shell1', 'next', 'if1'),
+    edge('if1', 'true', 'tag1'),
+    edge('if1', 'false', 'end'),
+    edge('tag1', 'next', 'end'),
+    edge('shell1', 'nope', 'end'),
+    edge('tag1', 'other', 'gone'),
+    edge('end', 'next', 'trigger')
+  ]
+}
+
+test('flowNodes: a card per step with its label, group, summary, ports and problem counts', () => {
+  const problems = validateWorkflow({ inputs: [], ...graph })
+  const nodes = flowNodes(graph, problems)
+  assert.deepEqual(nodes.map((n) => n.id), ['trigger', 'shell1', 'if1', 'tag1', 'end', 'odd'])
+  const [trigger, shell, iff, , end, odd] = nodes
+  assert.deepEqual(trigger, {
+    id: 'trigger',
+    type: 'step',
+    position: { x: 0, y: 0 },
+    deletable: false,
+    data: { nodeId: 'trigger', label: 'Run by hand', group: 'trigger', summary: 'On a worktree', ports: ['next'], hasInput: false, errors: 0, warnings: 0, status: null }
+  })
+  assert.equal(shell.data.summary, 'No command yet')
+  assert.ok(shell.data.errors >= 1)
+  assert.equal(shell.deletable, true)
+  assert.deepEqual(iff.data.ports, ['true', 'false'])
+  assert.deepEqual(end.data.ports, [])
+  assert.deepEqual([odd.data.label, odd.data.group, odd.data.ports, odd.data.hasInput], ['mystery.kind', 'unknown', [], true])
+})
+
+test('flowNodes: a run\'s status per step', () => {
+  const nodes = flowNodes(graph, [], new Map([['shell1', 'succeeded'], ['if1', 'failed']]))
+  assert.deepEqual(nodes.map((n) => n.data.status), [null, 'succeeded', 'failed', null, null, null])
+})
+
+test('flowEdges: drawable connections only; a port label where a step has more than one way out; taken and error marks', () => {
+  const edges = flowEdges(graph)
+  assert.deepEqual(edges.map((e) => e.id), ['trigger-next', 'shell1-next', 'if1-true', 'if1-false', 'tag1-next'])
+  assert.deepEqual(edges[2], { id: 'if1-true', source: 'if1', sourceHandle: 'true', target: 'tag1', label: 'true' })
+  assert.equal('label' in edges[0], false)
+  const routed = { nodes: graph.nodes.map((n) => (n.id === 'shell1' ? { ...n, onError: 'route' } : n)), edges: [...graph.edges, edge('shell1', 'error', 'end')] }
+  const withError = flowEdges(routed, new Set(['trigger-next', 'shell1-error']))
+  assert.equal(withError.find((e) => e.id === 'trigger-next').className, 'taken')
+  assert.equal(withError.find((e) => e.id === 'shell1-error').className, 'port-error taken')
+  assert.equal(withError.find((e) => e.id === 'shell1-error').label, 'error')
+})
+
+test('runMarks: each step\'s last status; the connections taken from one record to the next', () => {
+  const run = {
+    snapshot: { inputs: [], nodes: graph.nodes, edges: graph.edges },
+    steps: [
+      { nodeId: 'trigger', kind: 'trigger.manual', status: 'succeeded', port: 'next', startedAt: 1 },
+      { nodeId: 'shell1', kind: 'action.shell', status: 'succeeded', port: 'next', startedAt: 2 },
+      { nodeId: 'if1', kind: 'logic.if', status: 'succeeded', port: 'false', startedAt: 3 },
+      { nodeId: 'end', kind: 'logic.end', status: 'succeeded', startedAt: 4 }
+    ]
+  }
+  const marks = runMarks(run)
+  assert.deepEqual([...marks.status], [['trigger', 'succeeded'], ['shell1', 'succeeded'], ['if1', 'succeeded'], ['end', 'succeeded']])
+  assert.deepEqual([...marks.taken], ['trigger-next', 'shell1-next', 'if1-false'])
+  const failed = runMarks({ ...run, steps: [run.steps[0], { ...run.steps[1], status: 'failed', port: undefined }] })
+  assert.deepEqual([...failed.status], [['trigger', 'succeeded'], ['shell1', 'failed']])
+  assert.deepEqual([...failed.taken], ['trigger-next'])
+})
