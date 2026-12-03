@@ -127,7 +127,13 @@ export interface RunSubject {
 
 export type WaitCondition =
   /** Start agent / Send prompt: until the session settles (done, complete, exited) or `timeoutAt` */
-  | { kind: 'session'; sessionId: string; timeoutAt: number }
+  | {
+      kind: 'session'
+      sessionId: string
+      timeoutAt: number
+      /** Resume only after the session has been busy since the wait began (Send prompt: it may already be done) */
+      needsBusy?: boolean
+    }
   /** Wait: until `at` */
   | { kind: 'time'; at: number }
 

@@ -37,26 +37,77 @@ export function checkTemplate(text: string, scope: PropertyType): ExprProblem[] 
   return problems
 }
 
-/** POSIX single-quote quoting, for filling values into a shell command */
-export function shellQuote(value: string): string {
-  return `'` + value.replaceAll("'", `'\\''`) + `'`
+const scalar = (x: unknown): x is string | number | boolean => ['string', 'number', 'boolean'].includes(typeof x)
+
+/** One hole's value as text; throws when it is empty in this run, an object, or a list of objects */
+function holeText(inner: string, values: Record<string, unknown>): string {
+  const raw = inner.trim()
+  if (!PATH.test(raw)) throw new Error(`{{ ${raw} }} must be a property path like ticket.id`)
+  const v = valueAt(values, raw.split('.'))
+  if (v === null || v === undefined) throw new Error(`{{ ${raw} }} is empty in this run`)
+  if (Array.isArray(v)) {
+    if (!v.every(scalar)) throw new Error(`{{ ${raw} }} is a list of objects`)
+    return v.join(', ')
+  }
+  if (scalar(v)) return String(v)
+  throw new Error(`{{ ${raw} }} is an object: name one of its fields`)
 }
 
-/** The text with each hole filled; throws when a hole's value is empty (null) in this run. `quote`
- * is applied to each filled value (the Shell node passes `shellQuote`). */
-export function renderTemplate(text: string, values: Record<string, unknown>, options?: { quote?: (value: string) => string }): string {
-  return text.replace(HOLE, (_m, inner: string) => {
-    const raw = inner.trim()
-    if (!PATH.test(raw)) throw new Error(`{{ ${raw} }} must be a property path like ticket.id`)
-    const v = valueAt(values, raw.split('.'))
-    if (v === null || v === undefined) throw new Error(`{{ ${raw} }} is empty in this run`)
-    const scalar = (x: unknown): x is string | number | boolean => ['string', 'number', 'boolean'].includes(typeof x)
-    let out: string
-    if (Array.isArray(v)) {
-      if (!v.every(scalar)) throw new Error(`{{ ${raw} }} is a list of objects`)
-      out = v.join(', ')
-    } else if (scalar(v)) out = String(v)
-    else throw new Error(`{{ ${raw} }} is an object: name one of its fields`)
-    return options?.quote ? options.quote(out) : out
+/** The text with each hole filled; throws when a hole's value is empty (null) in this run. */
+export function renderTemplate(text: string, values: Record<string, unknown>): string {
+  return text.replace(HOLE, (_m, inner: string) => holeText(inner, values))
+}
+
+type QuoteState = 'outside' | 'single' | 'double'
+
+/** Each hole in a shell command with the quoting it sits in (sh rules: backslash escapes outside and inside "…", not inside '…') */
+function shellHoles(text: string): { at: number; end: number; inner: string; state: QuoteState }[] {
+  const out: { at: number; end: number; inner: string; state: QuoteState }[] = []
+  let state: QuoteState = 'outside'
+  let i = 0
+  while (i < text.length) {
+    const c = text[i]
+    if (c === '{' && text[i + 1] === '{') {
+      const m = /^\{\{([^}]*)\}\}/.exec(text.slice(i))
+      if (m) {
+        out.push({ at: i, end: i + m[0].length, inner: m[1], state })
+        i += m[0].length
+        continue
+      }
+    }
+    if (state === 'single') { if (c === "'") state = 'outside' }
+    else if (c === '\\') i++
+    else if (state === 'double') { if (c === '"') state = 'outside' }
+    else if (c === "'") state = 'single'
+    else if (c === '"') state = 'double'
+    i++
+  }
+  return out
+}
+
+const singleQuoted = (inner: string): string => `{{ ${inner.trim()} }} is inside '…' quotes: remove them, values are passed safely as they are`
+
+/** checkTemplate, plus a hole inside '…' quotes (a shell command passes values through its environment) */
+export function checkShellTemplate(text: string, scope: PropertyType): ExprProblem[] {
+  const problems = checkTemplate(text, scope)
+  for (const h of shellHoles(text)) if (h.state === 'single') problems.push({ message: singleQuoted(h.inner), at: h.at })
+  return problems.sort((a, b) => a.at - b.at)
+}
+
+/**
+ * A shell command's template: values never enter the command text. Hole i becomes the environment
+ * variable TREK_WF_i, read as "${TREK_WF_i}" (bare) or ${TREK_WF_i} (already inside "…"); a hole inside '…' throws.
+ */
+export function renderShellCommand(text: string, values: Record<string, unknown>): { command: string; env: Record<string, string> } {
+  const env: Record<string, string> = {}
+  let command = ''
+  let last = 0
+  shellHoles(text).forEach((h, i) => {
+    if (h.state === 'single') throw new Error(singleQuoted(h.inner))
+    const name = `TREK_WF_${i + 1}`
+    env[name] = holeText(h.inner, values)
+    command += text.slice(last, h.at) + (h.state === 'double' ? `\${${name}}` : `"\${${name}}"`)
+    last = h.end
   })
+  return { command: command + text.slice(last), env }
 }

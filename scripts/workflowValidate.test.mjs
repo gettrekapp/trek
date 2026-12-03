@@ -143,3 +143,10 @@ test('validateWorkflow: edge messages, empty from, config-less nodes', () => {
   assert.doesNotThrow(() => validateWorkflow(bad))
   assert.doesNotThrow(() => scopeAt(bad, 'x'))
 })
+
+test('validateWorkflow: a single-quoted hole in a shell command is a problem on command', () => {
+  const w = wf([node('t', 'trigger.manual'), node('s', 'action.shell', { command: "echo '{{ worktree.branch }}'" }), node('end', 'logic.end')], [edge('e1', 't', 'next', 's'), edge('e2', 's', 'next', 'end')])
+  const found = validateWorkflow(w).filter((p) => p.field === 'command')
+  assert.equal(found.length, 1)
+  assert.match(found[0].message, /is inside '…' quotes/)
+})

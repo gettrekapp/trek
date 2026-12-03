@@ -7,7 +7,7 @@ export type NodeGroup = 'trigger' | 'action' | 'logic'
 
 export interface ExpressionField {
   field: string
-  kind: 'expr' | 'template'
+  kind: 'expr' | 'template' | 'shell'
   text: string
 }
 
@@ -97,7 +97,7 @@ export const NODE_DEFS: Record<NodeKind, NodeDef> = {
   'action.shell': action('action.shell', 'Run command', {
     outputs: () => ({ exitCode: T.number, stdout: T.string, stderr: T.string }),
     check: (c) => [...required(c, 'command', 'Command'), ...wholeIn(c, 'timeoutMinutes', 'Timeout', 1, 120, true)],
-    expressions: (c) => template(c, 'command'),
+    expressions: (c) => (typeof c.command === 'string' ? [{ field: 'command', kind: 'shell', text: c.command }] : []),
     needsWorktree: true
   }),
   'action.setTag': action('action.setTag', 'Set tag', {

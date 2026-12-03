@@ -4,7 +4,7 @@
 import type { PropertyType, Workflow, WorkflowNode, WorkflowProblem } from '../model/workflows.ts'
 import { T, baseScope } from './properties.ts'
 import { checkExpr } from './expr.ts'
-import { checkTemplate } from './template.ts'
+import { checkShellTemplate, checkTemplate } from './template.ts'
 import { NODE_DEFS, isNodeKind, portsOf } from './registry.ts'
 
 type Graph = Pick<Workflow, 'inputs' | 'nodes' | 'edges'>
@@ -182,7 +182,7 @@ export function validateWorkflow(draft: Graph): WorkflowProblem[] {
     const def = NODE_DEFS[n.kind]
     const scope = scopeFor(w, a, n.id)
     for (const f of def.expressions(n.config)) {
-      const found = f.kind === 'expr' ? checkExpr(f.text, scope, 'boolean') : checkTemplate(f.text, scope)
+      const found = f.kind === 'expr' ? checkExpr(f.text, scope, 'boolean') : f.kind === 'shell' ? checkShellTemplate(f.text, scope) : checkTemplate(f.text, scope)
       for (const p of found) problems.push(err(p.message, n.id, { field: f.field }))
     }
     if (n.kind === 'action.sendPrompt') {
