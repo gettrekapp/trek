@@ -8,6 +8,7 @@ import {
   deleteErrorText,
   draftFromWorkflow,
   duplicateDraft,
+  editorOutline,
   initialRunForm,
   initialWorktree,
   inputRowsFrom,
@@ -16,6 +17,7 @@ import {
   listRowState,
   nameError,
   newInputRow,
+  nodeSummary,
   newWorkflowDraft,
   parseOptions,
   problemsOf,
@@ -237,4 +239,52 @@ test('initialWorktree: the asked row, else the selected one, else the first; non
   assert.equal(initialWorktree(choices, undefined, '/r-b'), '/r-b')
   assert.equal(initialWorktree(choices, '/nowhere', undefined), '/r')
   assert.equal(initialWorktree([], undefined, undefined), '')
+})
+
+test('editorOutline: from the trigger along its ports, then the steps it cannot reach; problems on their step', () => {
+  const w = {
+    inputs: [],
+    nodes: [
+      { id: 'loose', kind: 'logic.wait', position: { x: 0, y: 0 }, config: { minutes: 5 } },
+      { id: 'done', kind: 'logic.end', position: { x: 0, y: 0 }, config: {} },
+      { id: 'check', kind: 'logic.if', position: { x: 0, y: 0 }, config: { condition: 'trigger.by == "user"' } },
+      trigger(),
+      { id: 'build', kind: 'action.shell', position: { x: 0, y: 0 }, config: { command: 'npm test\nnpm run lint' } }
+    ],
+    edges: [
+      { id: 'a', from: { node: 'trigger', port: 'next' }, to: { node: 'check' } },
+      { id: 'b', from: { node: 'check', port: 'false' }, to: { node: 'done' } },
+      { id: 'c', from: { node: 'check', port: 'true' }, to: { node: 'build' } }
+    ]
+  }
+  const { steps, general } = editorOutline(w, validateWorkflow(w))
+  assert.deepEqual(steps.map((s) => [s.node.id, s.label, s.reachable]), [
+    ['trigger', 'Run by hand', true],
+    ['check', 'If', true],
+    ['build', 'Run command', true],
+    ['done', 'End', true],
+    ['loose', 'Wait', false]
+  ])
+  assert.deepEqual(steps[1].next, [{ port: 'true', to: 'build' }, { port: 'false', to: 'done' }])
+  assert.equal(steps[2].summary, 'npm test')
+  assert.deepEqual(steps[2].problems.map((p) => p.message), ["next isn't connected: connect it to the next step or to End"])
+  assert.deepEqual(steps[4].problems.map((p) => p.severity), ['warning'])
+  assert.deepEqual(general, [])
+  const empty = { inputs: [], nodes: [], edges: [] }
+  assert.deepEqual(editorOutline(empty, validateWorkflow(empty)).general.map((p) => p.message), ['no trigger: add Run by hand'])
+})
+
+test('nodeSummary: one line per kind', () => {
+  const n = (kind, config) => ({ id: 'x', kind, position: { x: 0, y: 0 }, config })
+  assert.equal(nodeSummary(n('trigger.manual', { allowNoWorktree: true })), 'On a worktree, or none')
+  assert.equal(nodeSummary(n('trigger.manual', {})), 'On a worktree')
+  assert.equal(nodeSummary(n('logic.if', {})), 'No condition yet')
+  assert.equal(nodeSummary(n('logic.end', { outcome: 'failed' })), 'Ends the run as failed')
+  assert.equal(nodeSummary(n('logic.wait', { minutes: 30 })), '30 min')
+  assert.equal(nodeSummary(n('action.startAgent', { prompt: 'Fix the bug\nthen test' })), 'Fix the bug')
+  assert.equal(nodeSummary(n('action.startAgent', { title: 'Fixer', prompt: 'x' })), 'Fixer')
+  assert.equal(nodeSummary(n('action.sendPrompt', { from: 'agent', prompt: 'Now test' })), 'To agent: Now test')
+  assert.equal(nodeSummary(n('action.setTag', { tag: null })), 'Clears the tag')
+  assert.equal(nodeSummary(n('action.setNote', { mode: 'append', note: 'Done' })), 'Append: Done')
+  assert.equal(nodeSummary(n('action.shell', { command: 'x'.repeat(100) })).length, 80)
 })

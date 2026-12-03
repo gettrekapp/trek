@@ -4,7 +4,7 @@
 import type { NodeKind, RunStatus, Workflow, WorkflowInput, WorkflowInputDraft, WorkflowNode, WorkflowProblem, WorkflowRunSummary, WorkflowSettings } from '../../shared/model/workflows.ts'
 import { MAX_RUN_INPUT_TEXT, MAX_WORKFLOW_NAME } from '../../shared/model/workflows.ts'
 import type { GitWorktreeInfo } from '../../shared/types'
-import { NODE_DEFS, isNodeKind } from '../../shared/workflows/registry.ts'
+import { NODE_DEFS, isNodeKind, portsOf } from '../../shared/workflows/registry.ts'
 import { hasErrors, validateWorkflow } from '../../shared/workflows/validate.ts'
 import { errorCode } from './v2/errors.ts'
 
@@ -376,4 +376,101 @@ export function runWorktreeChoices(worktrees: readonly GitWorktreeInfo[], reposi
 export function initialWorktree(choices: readonly WorktreeChoice[], asked: string | undefined, selected: string | undefined): string {
   for (const p of [asked, selected]) if (p && choices.some((c) => c.path === p)) return p
   return choices[0]?.path ?? ''
+}
+
+// ---- The Editor tab's outline (W1b-1: read-only, until the canvas) ----------------------------------
+
+const firstLine = (v: unknown, max = 80): string => {
+  const line = typeof v === 'string' ? (v.split('\n')[0] ?? '') : ''
+  return line.length > max ? `${line.slice(0, max - 1)}…` : line
+}
+
+/** A step's config in one line */
+export function nodeSummary(n: WorkflowNode): string {
+  const c: Record<string, unknown> = n.config ?? {}
+  switch (n.kind) {
+    case 'trigger.manual':
+      return c.allowNoWorktree === true ? 'On a worktree, or none' : 'On a worktree'
+    case 'logic.if':
+      return firstLine(c.condition) || 'No condition yet'
+    case 'logic.end':
+      return c.outcome === 'failed' ? 'Ends the run as failed' : 'Ends the run'
+    case 'logic.wait':
+      return typeof c.minutes === 'number' ? `${c.minutes} min` : 'No time set'
+    case 'action.createWorktree':
+      return firstLine(c.branch) || 'No branch yet'
+    case 'action.startAgent':
+      return firstLine(c.title) || firstLine(c.prompt) || 'No prompt yet'
+    case 'action.sendPrompt':
+      return typeof c.from === 'string' && c.from ? `To ${c.from}: ${firstLine(c.prompt, 60)}` : 'No session yet'
+    case 'action.shell':
+      return firstLine(c.command) || 'No command yet'
+    case 'action.setTag':
+      return c.tag === null ? 'Clears the tag' : typeof c.tag === 'string' && c.tag ? c.tag : 'No tag yet'
+    case 'action.setNote':
+      return `${c.mode === 'append' ? 'Append' : 'Replace'}: ${firstLine(c.note, 60)}`
+    case 'action.setTicket':
+      return firstLine(c.ticket) || 'No ticket yet'
+    case 'action.linkPr':
+      return firstLine(c.url) || 'No link yet'
+    default:
+      return ''
+  }
+}
+
+export interface OutlineStep {
+  node: WorkflowNode
+  label: string
+  summary: string
+  /** false: the trigger can't reach it, so it never runs */
+  reachable: boolean
+  /** Each port, in the node's port order, and the step it leads to (null: unconnected) */
+  next: { port: string; to: string | null }[]
+  problems: WorkflowProblem[]
+}
+
+/**
+ * The steps for the Editor tab: from the trigger along its ports (breadth first, each node's ports
+ * in order), then the steps it can't reach in stored order; each with its own problems. `general`:
+ * the problems of no step (no trigger, a connection to a step that is gone, an unknown kind).
+ */
+export function editorOutline(w: Pick<Workflow, 'inputs' | 'nodes' | 'edges'>, problems: readonly WorkflowProblem[]): { steps: OutlineStep[]; general: WorkflowProblem[] } {
+  const known = w.nodes.filter((n) => isNodeKind(n.kind))
+  const byId = new Map(known.map((n) => [n.id, n]))
+  const out = new Map<string, Map<string, string>>()
+  for (const e of w.edges) {
+    if (!byId.has(e.from.node) || !byId.has(e.to.node)) continue
+    const ports = out.get(e.from.node) ?? new Map<string, string>()
+    if (!ports.has(e.from.port)) ports.set(e.from.port, e.to.node)
+    out.set(e.from.node, ports)
+  }
+  const order: string[] = []
+  const seen = new Set<string>()
+  const trigger = triggerOf(w)
+  const queue = trigger ? [trigger.id] : []
+  while (queue.length > 0) {
+    const id = queue.shift() as string
+    if (seen.has(id)) continue
+    seen.add(id)
+    order.push(id)
+    for (const port of portsOf(byId.get(id) as WorkflowNode)) {
+      const to = out.get(id)?.get(port)
+      if (to && !seen.has(to)) queue.push(to)
+    }
+  }
+  const reachable = new Set(order)
+  for (const n of known) if (!seen.has(n.id)) order.push(n.id)
+  const steps = order.map((id): OutlineStep => {
+    const node = byId.get(id) as WorkflowNode
+    return {
+      node,
+      label: NODE_DEFS[node.kind].label,
+      summary: nodeSummary(node),
+      reachable: reachable.has(id),
+      next: portsOf(node).map((port) => ({ port, to: out.get(id)?.get(port) ?? null })),
+      problems: problems.filter((p) => p.nodeId === id)
+    }
+  })
+  const general = problems.filter((p) => p.nodeId === undefined || !byId.has(p.nodeId))
+  return { steps, general }
 }
