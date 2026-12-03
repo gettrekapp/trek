@@ -6693,3 +6693,17 @@ body.resizing-row {
   font-family: inherit;
   animation: none;
 }
+
+/* The workflow Run dialog (WorkflowRunDialog.tsx): one labelled field per row. */
+.workflow-run-dialog { display: flex; flex-direction: column; gap: 12px; }
+.workflow-run-dialog h2 { margin: 0; overflow-wrap: anywhere; }
+.workflow-run-field { display: flex; flex-direction: column; gap: 4px; font-size: 12.5px; }
+.workflow-run-field > span:first-child, .workflow-run-field > label { color: var(--text-muted); font-weight: 500; }
+.workflow-run-field :is(input[type='text'], select) { height: 28px; padding: 0 8px; border-radius: 7px; border: 1px solid var(--surface); background: var(--bg-lighter); color: var(--text); font: inherit; color-scheme: dark; }
+.workflow-run-field :is(input, select):focus { outline: none; border-color: var(--accent); }
+.workflow-run-field input[type='checkbox'] { align-self: flex-start; }
+.workflow-required { color: var(--attention); }
+.workflow-run-footer { gap: 8px; margin-top: 4px; }
+.workflow-run-footer button { padding: 5px 12px; border-radius: 6px; border: 1px solid var(--surface); background: transparent; color: var(--text); font: inherit; font-size: 12px; cursor: pointer; }
+.workflow-run-footer button.primary { border-color: var(--accent); }
+.workflow-run-footer button:disabled { opacity: 0.45; cursor: default; }
