@@ -22,6 +22,7 @@ import {
   setOnError,
   targetChoices
 } from '../src/renderer/src/workflowGraph.ts'
+import { MAX_WORKFLOW_NODES } from '../src/shared/model/workflows.ts'
 import { NODE_DEFS } from '../src/shared/workflows/registry.ts'
 import { validateWorkflow } from '../src/shared/workflows/validate.ts'
 
@@ -219,4 +220,9 @@ test('quickAddItems: the kinds that can be added, in palette order, matching the
   assert.deepEqual(quickAddItems(base(), '  TAG '), ['action.setTag'])
   assert.deepEqual(quickAddItems({ nodes: [], edges: [] }, 'by hand'), ['trigger.manual'])
   assert.deepEqual(quickAddItems(base(), 'zzz'), [])
+})
+
+test('quickAddItems: nothing at the step cap', () => {
+  const nodes = Array.from({ length: MAX_WORKFLOW_NODES }, (_, i) => node(`n${i}`, 'logic.end'))
+  assert.deepEqual(quickAddItems({ nodes, edges: [] }, ''), [])
 })

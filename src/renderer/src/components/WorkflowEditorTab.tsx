@@ -13,9 +13,9 @@ import { useAppStore } from '../store'
 import type { DefaultsContext, Spot } from '../workflowGraph'
 import { addNode, freeSpot } from '../workflowGraph'
 import { useCanvasSession } from './useCanvasSession'
-import { CARD_WIDTH, WorkflowCanvas } from './WorkflowCanvas'
+import { CARD_MID_Y, CARD_WIDTH, WorkflowCanvas } from './WorkflowCanvas'
 import type { StepFocus } from './WorkflowCanvas'
-import { QuickAdd, WorkflowPalette } from './WorkflowPalette'
+import { QUICK_ADD_HEIGHT, QUICK_ADD_WIDTH, QuickAdd, WorkflowPalette } from './WorkflowPalette'
 
 interface Props {
   workflow: Workflow
@@ -65,11 +65,18 @@ function EditorBody({ workflow, offline, visible }: Props): React.JSX.Element {
   const addInView = (kind: NodeKind): void => {
     const box = canvasRef.current?.getBoundingClientRect()
     const mid = box ? flow.screenToFlowPosition({ x: box.left + box.width / 2, y: box.top + box.height / 2 }) : { x: 0, y: 0 }
-    addAt(kind, { x: mid.x - CARD_WIDTH / 2, y: mid.y - 40 })
+    addAt(kind, { x: mid.x - CARD_WIDTH / 2, y: mid.y - CARD_MID_Y })
   }
   const openQuickAdd = (at: Spot, screen: Spot): void => {
     const box = mainRef.current?.getBoundingClientRect()
-    setQuickAdd({ at, left: screen.x - (box?.left ?? 0), top: screen.y - (box?.top ?? 0) })
+    const left = screen.x - (box?.left ?? 0)
+    const top = screen.y - (box?.top ?? 0)
+    // keep the popover inside the editor: pulled left at the right edge, flipped above the cursor at the bottom
+    setQuickAdd({
+      at: { x: at.x - CARD_WIDTH / 2, y: at.y - CARD_MID_Y },
+      left: box ? Math.max(0, Math.min(left, box.width - QUICK_ADD_WIDTH)) : left,
+      top: box && top + QUICK_ADD_HEIGHT > box.height ? Math.max(0, top - QUICK_ADD_HEIGHT) : top
+    })
   }
 
   return (

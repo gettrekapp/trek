@@ -1,6 +1,6 @@
 // The steps to add: the palette (click adds at the canvas's centre, or drag onto the canvas) and the
 // quick-add search a double-click on the canvas opens there.
-import { useId, useState } from 'react'
+import { useId, useRef, useState } from 'react'
 import type { NodeKind } from '../../../shared/model/workflows'
 import { NODE_DEFS } from '../../../shared/workflows/registry'
 import type { Graph } from '../workflowGraph'
@@ -42,6 +42,10 @@ export function WorkflowPalette({ graph, disabled, onAdd }: { graph: Graph; disa
   )
 }
 
+/** The popover's size (matches .wf-quick-add): the editor keeps it inside the canvas area */
+export const QUICK_ADD_WIDTH = 280
+export const QUICK_ADD_HEIGHT = 310
+
 interface QuickAddProps {
   graph: Graph
   /** Where it opens, in the editor's coordinates */
@@ -56,6 +60,7 @@ export function QuickAdd({ graph, left, top, onPick, onClose }: QuickAddProps): 
   const [query, setQuery] = useState('')
   const [active, setActive] = useState(0)
   const listId = useId()
+  const inputRef = useRef<HTMLInputElement>(null)
   const items = quickAddItems(graph, query)
   const at = Math.min(active, Math.max(items.length - 1, 0))
   const onKey = (e: React.KeyboardEvent): void => {
@@ -67,6 +72,7 @@ export function QuickAdd({ graph, left, top, onPick, onClose }: QuickAddProps): 
       setActive((at - 1 + items.length) % Math.max(items.length, 1))
     } else if (e.key === 'Enter') {
       e.preventDefault()
+      if (e.nativeEvent.isComposing) return
       if (items[at]) onPick(items[at])
     } else if (e.key === 'Escape') {
       e.preventDefault()
@@ -75,10 +81,18 @@ export function QuickAdd({ graph, left, top, onPick, onClose }: QuickAddProps): 
     }
   }
   return (
-    <div className="wf-quick-add" style={{ left, top }}>
+    // a mousedown anywhere but the input would blur it and close the popover
+    <div
+      className="wf-quick-add"
+      style={{ left, top }}
+      onMouseDown={(e) => {
+        if (e.target !== inputRef.current) e.preventDefault()
+      }}
+    >
       <input
         type="text"
         autoFocus
+        ref={inputRef}
         placeholder="Add a step…"
         aria-label="Add a step"
         role="combobox"
@@ -94,7 +108,7 @@ export function QuickAdd({ graph, left, top, onPick, onClose }: QuickAddProps): 
         onBlur={onClose}
       />
       <ul id={listId} role="listbox" className="wf-quick-add-list">
-        {items.length === 0 && <li className="muted">Nothing matches</li>}
+        {items.length === 0 && <li className="muted">{query.trim() === '' ? (addBlocked(graph, 'logic.end') ?? 'Nothing to add') : 'Nothing matches'}</li>}
         {items.map((kind, i) => (
           <li
             key={kind}
@@ -103,10 +117,8 @@ export function QuickAdd({ graph, left, top, onPick, onClose }: QuickAddProps): 
             aria-selected={i === at}
             className={i === at ? 'active' : ''}
             // mousedown, not click: the input's blur would close the list first
-            onMouseDown={(e) => {
-              e.preventDefault()
-              onPick(kind)
-            }}
+            onMouseDown={() => onPick(kind)}
+            onMouseEnter={() => setActive(i)}
           >
             <strong>{NODE_DEFS[kind].label}</strong> <span className="muted">{KIND_LINES[kind]}</span>
           </li>

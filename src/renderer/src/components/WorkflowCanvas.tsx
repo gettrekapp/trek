@@ -18,7 +18,7 @@ export const STEP_DRAG_TYPE = 'application/x-trek-workflow-step'
 
 /** A card's size, for centring on one */
 export const CARD_WIDTH = 220
-const CARD_MID_Y = 40
+export const CARD_MID_Y = 40
 
 /** A module constant: React Flow re-subscribes its key listener whenever this changes */
 const DELETE_KEYS = ['Backspace', 'Delete']
