@@ -11,9 +11,11 @@
 //   builds it from the newest stored workflow and version).
 // - A failure keeps the edit with its error (CONFLICT included: another window saved first and
 //   this one had not seen it yet; typing again saves the edit over it). A failure once the field
-//   is gone has nobody to show it to: it goes to `lost`.
+//   is gone has nobody to show it to: it goes to `lost` (createLostEdits makes the dialogs).
 // - An edit made while another window saved the same field overwrites it: accepted, the last
 //   save wins for one field.
+
+import { errorCode } from './v2/errors.ts'
 
 export const SAVE_DELAY_MS = 800
 
@@ -35,8 +37,8 @@ export interface DraftSaverDeps<T> {
   save(value: T): Promise<void>
   /** A failure's inline text */
   errorText(err: unknown): string
-  /** A save that failed after dispose: its text and the value not saved */
-  lost(text: string, value: T): void
+  /** A save that failed after dispose: its text, the value not saved and the error */
+  lost(text: string, value: T, err: unknown): void
   timers?: { set(fn: () => void, ms: number): unknown; clear(handle: unknown): void }
 }
 
@@ -103,7 +105,7 @@ export function createDraftSaver<T>(deps: DraftSaverDeps<T>): DraftSaver<T> {
     } catch (err) {
       failed = true
       const text = deps.errorText(err)
-      if (disposed) deps.lost(text, d.value)
+      if (disposed) deps.lost(text, d.value, err)
       else update({ error: text })
     } finally {
       busy = false
@@ -135,6 +137,54 @@ export function createDraftSaver<T>(deps: DraftSaverDeps<T>): DraftSaver<T> {
     },
     attach() {
       disposed = false
+    }
+  }
+}
+
+/** An edit whose save failed after its editor went away */
+export interface LostEdit {
+  /** The workflow's name, for the dialog */
+  workflow: string
+  /** The field's label ("Name") */
+  field: string
+  /** The failure's text */
+  text: string
+  /** The edit: shown when it is text */
+  value: unknown
+  err: unknown
+}
+
+export interface LostEdits {
+  add(workflowId: string, edit: LostEdit): void
+}
+
+/**
+ * The dialogs for lost edits: one per workflow for the edits lost in the same tick (a dropped
+ * connection fails every field's save together), listing each field and its text. None for a
+ * workflow that was deleted (NOT_FOUND): there is nothing left to save the edit to.
+ */
+export function createLostEdits(deps: { show(title: string, message: string): void; defer?(fn: () => void): void }): LostEdits {
+  const defer = deps.defer ?? ((fn: () => void): void => void setTimeout(fn, 0))
+  const pending = new Map<string, LostEdit[]>()
+  const flush = (): void => {
+    const groups = [...pending.values()]
+    pending.clear()
+    for (const edits of groups) {
+      const texts = [...new Set(edits.map((e) => e.text))]
+      const lines = edits.map((e) => (typeof e.value === 'string' && e.value ? `${e.field}: ${e.value}` : e.field))
+      const title = edits.length === 1 ? 'A workflow edit was not saved' : 'Workflow edits were not saved'
+      deps.show(title, `${texts.join('\n')}\n\nIn ${edits[0].workflow}:\n${lines.join('\n')}`)
+    }
+  }
+  return {
+    add(workflowId, edit) {
+      if (errorCode(edit.err) === 'NOT_FOUND') return
+      const list = pending.get(workflowId)
+      if (list) list.push(edit)
+      else {
+        if (pending.size === 0) defer(flush)
+        pending.set(workflowId, [edit])
+      }
     }
   }
 }

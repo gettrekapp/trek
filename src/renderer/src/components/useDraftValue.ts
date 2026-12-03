@@ -4,11 +4,15 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import type { Workflow, WorkflowInputDraft, WorkflowProblem } from '../../../shared/model/workflows'
 import { getBackend } from '../backend'
-import { createDraftSaver } from '../draftSaver'
+import { createDraftSaver, createLostEdits } from '../draftSaver'
+import { useAppStore } from '../store'
 import { workflowSaves } from '../workflowSaves'
 import { saveErrorText } from '../workflows'
 
 export { SAVE_DELAY_MS } from '../draftSaver'
+
+/** The window's dialogs for edits whose save failed once their editor was gone: one per workflow per tick */
+const lostEdits = createLostEdits({ show: (title, message) => getBackend().errors.show(title, message) })
 
 export interface DraftValue<T> {
   /** What the field shows */
@@ -21,6 +25,8 @@ export interface DraftValue<T> {
 }
 
 export interface DraftValueOptions<T> {
+  /** The field's label, for the dialog when its save fails after the editor went away ("Name") */
+  field: string
   /** The edit says nothing new over the stored value */
   same(edit: T, stored: T): boolean
   /** The edit may be sent; absent: always */
@@ -50,8 +56,11 @@ export function useDraftValue<T>(
       },
       errorText: (err) => saveErrorText(err) ?? getBackend().errors.inline(err) ?? 'Not saved: the connection dropped',
       // The editor is gone (another workflow chosen, the page closed): a dialog says what was not saved
-      lost: (text, value) =>
-        getBackend().errors.show('A workflow edit was not saved', `${text}${typeof value === 'string' && value ? `\n\nThe edit: ${value}` : ''}`)
+      lost: (text, value, err) => {
+        const { workflowId: id, options: o } = live.current
+        const name = useAppStore.getState().project?.workflows?.find((w) => w.id === id)?.name ?? 'a workflow'
+        lostEdits.add(id, { workflow: name, field: o.field, text, value, err })
+      }
     })
   )
   const state = useSyncExternalStore(saver.subscribe, saver.state)

@@ -1,7 +1,7 @@
 // scripts/draftSaver.test.mjs — a Workflows page field's save rules (src/renderer/src/draftSaver.ts), with the save queue behind it.
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { createDraftSaver, SAVE_DELAY_MS } from '../src/renderer/src/draftSaver.ts'
+import { createDraftSaver, createLostEdits, SAVE_DELAY_MS } from '../src/renderer/src/draftSaver.ts'
 import { createSaveQueue } from '../src/renderer/src/workflowSaveQueue.ts'
 import { withSettings } from '../src/renderer/src/workflows.ts'
 
@@ -70,7 +70,7 @@ function setup({ auto = false, fail = null } = {}) {
         await queue.enqueue('a', (w) => withSettings(w, { [key]: value }))
       },
       errorText: (err) => (err.code === 'CONFLICT' ? 'conflict' : 'failed'),
-      lost: (text, value) => lost.push({ text, value }),
+      lost: (text, value, err) => lost.push({ text, value, code: err.code }),
       timers
     })
     return { saver, timers }
@@ -215,7 +215,7 @@ test('a save that fails after the field went away is reported, with the lost val
   saver.change('Lost words')
   saver.dispose()
   await t.release()
-  assert.deepEqual(t.lost, [{ text: 'failed', value: 'Lost words' }])
+  assert.deepEqual(t.lost, [{ text: 'failed', value: 'Lost words', code: 'NOT_CONNECTED' }])
 })
 
 test('subscribers hear each state change; a re-attached saver (StrictMode) works again', async () => {
@@ -231,4 +231,77 @@ test('subscribers hear each state change; a re-attached saver (StrictMode) works
   await tick()
   assert.equal(t.store.get('a').name, 'Back')
   off()
+})
+
+/** The window's lost-edit dialogs, with the tick held until `flush` */
+function lostDialogs() {
+  const shown = []
+  const deferred = []
+  const edits = createLostEdits({ show: (title, message) => shown.push({ title, message }), defer: (fn) => deferred.push(fn) })
+  const flush = () => {
+    while (deferred.length > 0) deferred.shift()()
+  }
+  return { shown, edits, flush }
+}
+
+test("several fields' saves lost together make one dialog per workflow, listing each edit", async () => {
+  const t = setup({ fail: coded('NOT_CONNECTED') })
+  const d = lostDialogs()
+  const names = { name: 'Name', description: 'Description' }
+  const fieldTo = (key) => {
+    const saver = createDraftSaver({
+      stored: () => t.store.get('a')[key],
+      same: (a, b) => a === b,
+      save: async (value) => {
+        await createSaveQueue({ latest: (id) => t.store.get(id), send: () => Promise.reject(coded('NOT_CONNECTED')) }).enqueue('a', (w) => withSettings(w, { [key]: value }))
+      },
+      errorText: () => 'Not saved: the connection dropped',
+      lost: (text, value, err) => d.edits.add('a', { workflow: 'A', field: names[key], text, value, err })
+    })
+    return saver
+  }
+  const name = fieldTo('name')
+  const description = fieldTo('description')
+  name.change('Renamed')
+  description.change('Described')
+  name.dispose()
+  description.dispose()
+  await tick()
+  d.edits.add('b', { workflow: 'B', field: 'Name', text: 'Not saved: the connection dropped', value: 'Other', err: coded('NOT_CONNECTED') })
+  assert.equal(d.shown.length, 0, 'not before the tick ends')
+  d.flush()
+  assert.equal(d.shown.length, 2, 'one per workflow')
+  assert.equal(d.shown[0].title, 'Workflow edits were not saved')
+  assert.equal(d.shown[0].message, 'Not saved: the connection dropped\n\nIn A:\nName: Renamed\nDescription: Described')
+  assert.equal(d.shown[1].title, 'A workflow edit was not saved')
+  assert.equal(d.shown[1].message, 'Not saved: the connection dropped\n\nIn B:\nName: Other')
+  d.edits.add('a', { workflow: 'A', field: 'Inputs', text: 'failed', value: [{ key: 'x' }], err: coded('INTERNAL') })
+  d.flush()
+  assert.equal(d.shown.length, 3, 'a later tick has its own dialog')
+  assert.equal(d.shown[2].message, 'failed\n\nIn A:\nInputs', 'a value that is not text is named, not shown')
+})
+
+test('a save refused because the workflow was deleted elsewhere shows no dialog', async () => {
+  const t = setup({ auto: true })
+  const d = lostDialogs()
+  const queue = createSaveQueue({ latest: (id) => t.store.get(id), send: () => Promise.reject(new Error('unused')) })
+  const saver = createDraftSaver({
+    stored: () => 'A',
+    same: (a, b) => a === b,
+    save: async (value) => {
+      await queue.enqueue('a', (w) => withSettings(w, { name: value }))
+    },
+    errorText: () => 'The workflow was deleted',
+    lost: (text, value, err) => d.edits.add('a', { workflow: 'A', field: 'Name', text, value, err })
+  })
+  saver.change('Renamed')
+  t.store.delete('a')
+  saver.dispose()
+  await tick()
+  d.flush()
+  assert.deepEqual(d.shown, [], 'the queue says NOT_FOUND: the workflow is gone')
+  // The server's NOT_FOUND (deleted between the read and the save) the same
+  d.edits.add('a', { workflow: 'A', field: 'Name', text: 'gone', value: 'X', err: coded('NOT_FOUND') })
+  d.flush()
+  assert.deepEqual(d.shown, [])
 })
