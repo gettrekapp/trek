@@ -1,5 +1,5 @@
 // scripts/campsitePlugin.test.mjs — the campsite plugin's identity: a server half that keeps the camp,
-// built in after Colima, on by default; its MCP tools (part 5) listed and called through the
+// built in after Colima and TypeSafe, on by default; its MCP tools (part 5) listed and called through the
 // server's plugin registry and trek-dev MCP only in the projects where it is on.
 import test from 'node:test'
 import { mkdtempSync, rmSync } from 'node:fs'
@@ -35,10 +35,10 @@ test('campsite: its server half answers state, build, recruit, gear, pin, journa
   assert.match(instance.mcpInstructions, /camp_trail_report/)
 })
 
-test('campsite: built in last, after Colima', () => {
+test('campsite: built in last, after Colima and TypeSafe', () => {
   const ids = BUILTIN_SERVER_PLUGINS.map((p) => p.manifest.id)
   assert.equal(ids.at(-1), 'campsite')
-  assert.equal(ids.at(-2), 'env')
+  assert.deepEqual(ids.slice(-3, -1), ['env', 'typesafe'])
 })
 
 test('readPrefs: booleans for the switches, a known choice for the sky and seasons, a time for the guide and the noticeboard, defaults for the rest', () => {
