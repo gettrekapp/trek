@@ -259,10 +259,10 @@ try {
   const storedKey = () => (existsSync(secrets) ? (JSON.parse(readFileSync(secrets, 'utf8')).typesafe ?? null) : null)
   await keyRow.getByLabel('TypeSafe API key').fill('ui-key')
   await keyRow.locator('button', { hasText: 'Save' }).click()
-  check('Save stores the key on the server and says so', [await until(() => keyRow.locator('.settings-desc', { hasText: 'A key is set' }).count(), 1), storedKey()], [1, 'ui-key'])
+  check('Save stores the key on the server and says so', [await until(() => keyRow.locator('.settings-desc', { hasText: 'A key is set' }).count(), 1), await until(storedKey, 'ui-key')], [1, 'ui-key'])
   check('…the server says it has one', await sdk.request('typesafe.status', {}), { hasKey: true })
   await keyRow.locator('button', { hasText: 'Remove key' }).click()
-  check('Remove key takes it away, and the field is back', [await until(() => keyRow.getByLabel('TypeSafe API key').count(), 1), storedKey()], [1, null])
+  check('Remove key takes it away, and the field is back', [await until(() => keyRow.getByLabel('TypeSafe API key').count(), 1), await until(storedKey, null)], [1, null])
   check('…the server has none', await sdk.request('typesafe.status', {}), { hasKey: false })
 
   // ---- 4. A workflow with a Decide step, built on the canvas ----------------------------------------------
@@ -283,7 +283,8 @@ try {
   const settle = async () => {
     let last = null
     let now = await viewport()
-    while (now !== last) {
+    for (let i = 0; now !== last; i++) {
+      if (i >= 20) throw new Error('the canvas never settled')
       await sleep(300)
       ;[last, now] = [now, await viewport()]
     }
@@ -321,6 +322,10 @@ try {
   await key2.fill('feature')
   await key2.press('Tab')
   check('the option keys are saved', await until(async () => ((await stepConfig('decide1'))?.options ?? []).map((o) => o.key), ['bug', 'feature']), ['bug', 'feature'])
+  // Descriptions the question doesn't contain: only the options put them in what the agent is asked
+  await inspector.getByLabel('Option 1 description', { exact: true }).fill('Fixes something broken')
+  await inspector.getByLabel('Option 2 description', { exact: true }).fill('Adds something new')
+  check('the option descriptions are saved', await until(async () => ((await stepConfig('decide1'))?.options ?? []).map((o) => o.description), ['Fixes something broken', 'Adds something new']), ['Fixes something broken', 'Adds something new'])
   check('the card has a port per option, and low_confidence', await until(() => card('decide1').locator('.wf-node-port span').allTextContents(), ['bug', 'feature', 'low_confidence']), ['bug', 'feature', 'low_confidence'])
   await inspector.getByRole('checkbox', { name: /^worktree\.branch/ }).check()
   check('a State checkbox saves its path', await until(async () => (await stepConfig('decide1'))?.state ?? null, ['worktree.branch']), ['worktree.branch'])
@@ -388,7 +393,7 @@ try {
   check('…and the token usage', await record.locator('.wf-decision-usage').textContent().catch(() => null), '120 tokens in, 3 out')
   const asked = jevRequests.filter((r) => r.url === '/v1/systemone')
   check('Jev was asked once, with the key', [asked.length, asked[0]?.auth], [1, 'Bearer test-key'])
-  check('…a choice with the options as criteria', [asked[0]?.body?.model, asked[0]?.body?.questions?.decision?.type, Object.keys(asked[0]?.body?.questions?.decision?.criteria ?? {})], ['jev-latest', 'choice', ['bug', 'feature']])
+  check('…a choice with the options and their descriptions as criteria', [asked[0]?.body?.model, asked[0]?.body?.questions?.decision?.type, asked[0]?.body?.questions?.decision?.criteria ?? null], ['jev-latest', 'choice', { bug: 'Fixes something broken', feature: 'Adds something new' }])
   check('…and the checked state', asked[0]?.body?.state?.['worktree.branch'] ?? null, 'main')
   check("the run set the bug way's tag", await until(async () => (await project()).repositories[0].branchData?.main?.tag ?? null, 'In Review'), 'In Review')
 
@@ -402,6 +407,7 @@ try {
   check("the Decide card shows the agent's answer", await until(result, 'feature · 0.90', 30_000), 'feature · 0.90')
   check('the second run succeeded', await until(() => panel.locator('.workflow-run-head strong').textContent().catch(() => null), 'Succeeded'), 'Succeeded')
   check('…by tag2', await until(() => graph.locator('.wf-node[data-step="tag2"].status-succeeded').count(), 1), 1)
+  check('…not by tag1', await graph.locator('.wf-node[data-step="tag1"].status-succeeded').count(), 0)
   check('the record says Claude answered, with its reason, and no bars', [
     await until(() => record.locator('.wf-decision-provider').textContent().catch(() => null), 'Answered by Claude'),
     await record.locator('.wf-decision-reason').textContent().catch(() => null),
@@ -411,7 +417,7 @@ try {
   const args = existsSync(agentArgs) ? readFileSync(agentArgs, 'utf8') : ''
   check('the agent was called once, as a one-off -p call', args.split('\n').filter((l) => / -p | -p$|^-p /.test(` ${l} `)).length, 1)
   const prompt = existsSync(agentPrompts) ? readFileSync(agentPrompts, 'utf8') : ''
-  check('…with the question and the options on stdin', [prompt.includes('Is this branch a bug fix or a feature?'), prompt.includes('bug'), prompt.includes('feature')], [true, true, true])
+  check('…with the question and each option, key and description, on stdin', [prompt.includes('Is this branch a bug fix or a feature?'), prompt.includes('- bug: Fixes something broken'), prompt.includes('- feature: Adds something new')], [true, true, true])
   check("the run set the feature way's tag", await until(async () => (await project()).repositories[0].branchData?.main?.tag ?? null, 'In Progress'), 'In Progress')
 
   check('no page errors', pageErrors, [])
