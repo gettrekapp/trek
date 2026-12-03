@@ -166,6 +166,14 @@ export function addNode(graph: Graph, kind: NodeKind, position: Spot, ctx: Defau
   return { graph: { nodes: [...graph.nodes, node], edges: graph.edges }, id }
 }
 
+/** The kinds the quick-add offers for `query`: those that can be added, in palette order, whose label or line has it */
+export function quickAddItems(graph: Graph, query: string): NodeKind[] {
+  const q = query.trim().toLowerCase()
+  return PALETTE.flatMap((g) => g.kinds)
+    .filter((k) => addBlocked(graph, k) === null)
+    .filter((k) => q === '' || NODE_DEFS[k].label.toLowerCase().includes(q) || KIND_LINES[k].toLowerCase().includes(q))
+}
+
 const NEAR_X = 200
 const NEAR_Y = 100
 const STEP_Y = 120

@@ -6854,3 +6854,22 @@ body.resizing-row {
   .wf-canvas { flex: none; height: 440px; }
   .wf-inspector { flex: none; }
 }
+
+.wf-palette { flex: 0 0 170px; display: flex; flex-direction: column; gap: 10px; min-width: 0; overflow-y: auto; }
+.wf-palette-group { display: flex; flex-direction: column; gap: 4px; }
+.wf-palette-group h3 { margin: 0 0 2px; color: var(--text-muted); font-size: 11px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; }
+.wf-palette-item { display: flex; flex-direction: column; align-items: flex-start; gap: 1px; padding: 6px 8px; border: 1px solid var(--border-strong); border-left: 3px solid var(--wf-group); border-radius: 6px; background: var(--bg); color: var(--text); text-align: left; cursor: grab; }
+.wf-palette-item:disabled { cursor: default; opacity: 0.5; }
+.wf-palette-item.group-trigger { --wf-group: var(--done); }
+.wf-palette-item.group-action { --wf-group: var(--accent); }
+.wf-palette-item.group-logic { --wf-group: var(--decision); }
+.wf-palette-label { font-size: 12.5px; font-weight: 600; }
+.wf-palette-line { color: var(--text-muted); font-size: 11px; }
+.wf-quick-add { position: absolute; z-index: 10; width: 280px; padding: 6px; border: 1px solid var(--border-strong); border-radius: 8px; background: var(--panel); }
+.wf-quick-add input { width: 100%; }
+.wf-quick-add-list { max-height: 260px; margin: 6px 0 0; padding: 0; overflow-y: auto; list-style: none; font-size: 12px; }
+.wf-quick-add-list li { padding: 5px 8px; border-radius: 5px; cursor: pointer; }
+.wf-quick-add-list li.active { background: var(--bg-lighter); }
+@media (max-width: 1100px) {
+  .wf-palette { flex: none; flex-direction: row; flex-wrap: wrap; overflow: visible; }
+}

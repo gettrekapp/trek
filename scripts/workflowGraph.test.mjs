@@ -15,6 +15,7 @@ import {
   moveNodes,
   newNodeId,
   portTargets,
+  quickAddItems,
   removeElements,
   sameGraph,
   setConfig,
@@ -208,4 +209,14 @@ test('sameGraph: compares what the server keeps, not key order, onError fail or 
   const moved = mk({ x: 1 })
   moved.nodes[0].position = { x: 1, y: 3 }
   assert.equal(sameGraph(moved, mk({ x: 1 })), false)
+})
+
+test('quickAddItems: the kinds that can be added, in palette order, matching the label or the line', () => {
+  const all = quickAddItems(base(), '')
+  assert.equal(all.includes('trigger.manual'), false)
+  assert.equal(all[0], 'action.startAgent')
+  assert.deepEqual(quickAddItems(base(), 'command'), ['action.shell'])
+  assert.deepEqual(quickAddItems(base(), '  TAG '), ['action.setTag'])
+  assert.deepEqual(quickAddItems({ nodes: [], edges: [] }, 'by hand'), ['trigger.manual'])
+  assert.deepEqual(quickAddItems(base(), 'zzz'), [])
 })
