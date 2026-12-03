@@ -995,6 +995,7 @@ export function createV2Backend(deps: V2BackendDeps): WindowBackend {
         if (rev) await deps.whenProjected(() => true, rev)
         return result
       },
+      decideStatus: async () => request('workflow.decideStatus', { projectId }),
       runs: {
         list: async (workflowId, limit) =>
           (await request('workflowRun.list', { projectId, ...(workflowId ? { workflowId } : {}), ...(limit !== undefined ? { limit } : {}) })).runs,

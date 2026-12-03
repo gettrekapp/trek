@@ -2,10 +2,16 @@
 // WorkflowEnv so the engine's tests drive them with fakes. A handler fails by throwing; an error
 // with `outputs` keeps them on the step (a command's exit code and output).
 import type { Project } from '../../../src/shared/model/types'
-import type { NodeKind, RunSubject, WaitCondition, WorkflowNode, WorkflowRun } from '../../../src/shared/model/workflows.ts'
+import type { DecisionRecord, NodeKind, RunSubject, WaitCondition, WorkflowNode, WorkflowRun } from '../../../src/shared/model/workflows.ts'
+import { DECIDE_DEFAULT_THRESHOLD } from '../../../src/shared/model/workflows.ts'
 import { evalExpr } from '../../../src/shared/workflows/expr.ts'
 import { renderShellCommand, renderTemplate } from '../../../src/shared/workflows/template.ts'
 import { subjectWorktree } from './values.ts'
+import { resolveDecideProvider, type DecideAvailability } from '../../../src/shared/workflows/validate.ts'
+import { decideKeys } from '../../../src/shared/workflows/registry.ts'
+import { JEV_NEEDS_KEY, afterJevFailed, agentPrompt, agentRetryPrompt, decideStateOf, fromJev, jevQuestion, parseAgentReply, type DecideAnswer } from '../../../src/shared/workflows/decide.ts'
+import { DEFAULT_AGENT_ID } from '../../../src/shared/plugins/agents.ts'
+import type { DecisionReply, DecisionRequest } from '../../../src/shared/plugins/decisions.ts'
 
 export interface WorkflowEnv {
   now(): number
@@ -25,12 +31,25 @@ export interface WorkflowEnv {
    * Runs `sh -c command` in cwd with `env` added to the environment (a command's values travel there,
    * never in its text). The step owns the command's process group: what it leaves running in the
    * background is killed when `sh` exits (POSIX; on Windows only on timeout or stop), at the timeout, or when `signal` aborts (`stopped` then).
+   * `stdin`: written to the command, then closed (absent: no stdin).
    */
-  shell(command: string, cwd: string, timeoutMs: number, env: Record<string, string>, signal?: AbortSignal): Promise<{ exitCode: number; stdout: string; stderr: string; timedOut: boolean; stopped?: boolean }>
+  shell(command: string, cwd: string, timeoutMs: number, env: Record<string, string>, signal?: AbortSignal, stdin?: string): Promise<{ exitCode: number; stdout: string; stderr: string; timedOut: boolean; stopped?: boolean }>
+  /** Decide steps' providers (W2a) */
+  decide: {
+    /** What the project's Decide steps can use now */
+    status(projectId: string): DecideAvailability
+    /** Asks the project's decision provider (Jev); throws when it has none with a key, or the call fails */
+    jev(projectId: string, req: DecisionRequest, signal?: AbortSignal): Promise<DecisionReply>
+    /**
+     * Asks the agent once (its `decide` hook) with `prompt` on stdin, in `cwd` (null: a temp folder),
+     * for at most 2 minutes; the reply text. Throws when it can't decide, is off, fails, times out or is stopped
+     */
+    agent(projectId: string, agentId: string, prompt: string, cwd: string | null, signal?: AbortSignal): Promise<string>
+  }
 }
 
 export type NodeResult =
-  | { port: string; outputs?: Record<string, unknown>; inputs?: Record<string, unknown>; sessionId?: string; subject?: RunSubject }
+  | { port: string; outputs?: Record<string, unknown>; inputs?: Record<string, unknown>; sessionId?: string; subject?: RunSubject; decision?: DecisionRecord }
   | { wait: WaitCondition; outputs?: Record<string, unknown>; inputs?: Record<string, unknown>; sessionId?: string }
 
 export type WaitEvent = { kind: 'session'; status: 'done' | 'complete' | 'exited' } | { kind: 'time' } | { kind: 'timeout' }
@@ -52,9 +71,12 @@ export interface NodeHandler {
 
 export class StepError extends Error {
   outputs?: Record<string, unknown>
-  constructor(message: string, outputs?: Record<string, unknown>) {
+  /** A Decide step's record so far (W2a): kept on the failed step */
+  decision?: DecisionRecord
+  constructor(message: string, outputs?: Record<string, unknown>, decision?: DecisionRecord) {
     super(message)
     this.outputs = outputs
+    this.decision = decision
   }
 }
 
@@ -76,6 +98,76 @@ function branchOf(ctx: NodeRunContext): { repoId: string; branch: string; path: 
 }
 
 const next = async (): Promise<NodeResult> => ({ port: 'next' })
+
+export const messageOf = (err: unknown): string => (err instanceof Error ? err.message : String(err))
+
+/**
+ * A Decide step (W2a, PROTOCOL.md "The Decide step"): renders the question and context, builds the
+ * state, asks Jev or the agent (auto: Jev while it has a key, falling back to the agent once when
+ * the call fails), and leaves by the answer's port, or by `low_confidence` when the confidence is
+ * under the threshold and that port is wired. A failure keeps the decision record so far on the step.
+ */
+async function decide(ctx: NodeRunContext): Promise<NodeResult> {
+  const c = ctx.node.config
+  const keys = decideKeys(c)
+  const question = nonEmpty(renderTemplate(str(c.question), ctx.values).trim(), 'Question')
+  const context = str(c.context) ? renderTemplate(str(c.context), ctx.values).trim() : ''
+  const paths = Array.isArray(c.state) ? c.state.filter((p): p is string => typeof p === 'string') : []
+  const state = decideStateOf(paths, ctx.values, context)
+  const inputs = { question, ...(context ? { context } : {}) }
+  const threshold = typeof c.threshold === 'number' && Number.isFinite(c.threshold) ? c.threshold : DECIDE_DEFAULT_THRESHOLD
+  const wired = (port: string): boolean => ctx.run.snapshot?.edges.some((e) => e.from.node === ctx.node.id && e.from.port === port) ?? false
+  const status = ctx.env.decide.status(ctx.project.id)
+  const pick = resolveDecideProvider(c, status)
+
+  const leave = (answer: DecideAnswer, provider: 'jev' | 'agent', record: (lowConfidence: boolean) => DecisionRecord): NodeResult => {
+    const low = answer.confidence < threshold
+    return {
+      port: low && wired('low_confidence') ? 'low_confidence' : answer.answer,
+      inputs,
+      outputs: { answer: answer.answer, confidence: answer.confidence, reason: answer.reason, provider },
+      decision: record(low)
+    }
+  }
+
+  const askAgent = async (agentId: string, fellBack?: DecisionRecord['fellBack']): Promise<NodeResult> => {
+    const record = (lowConfidence: boolean): DecisionRecord => ({ provider: 'agent', agent: agentId, ...(fellBack ? { fellBack } : {}), lowConfidence, state })
+    // After Auto fell back, the step's error also says why Jev was not used
+    const why = (message: string): string => (fellBack ? afterJevFailed(message, fellBack.error) : message)
+    if (!status.agents.includes(agentId)) throw new StepError(why(`${agentId} can't answer decisions`), undefined, record(false))
+    const cwd = subjectWorktree(ctx.project, ctx.run.subject)?.worktree.path ?? null
+    const prompt = agentPrompt(c, question, state)
+    let reply: ReturnType<typeof parseAgentReply>
+    try {
+      reply = parseAgentReply(await ctx.env.decide.agent(ctx.project.id, agentId, prompt, cwd, ctx.signal), keys)
+      // One more ask, saying what was wrong; never after a stop
+      if (!reply.ok && !ctx.signal?.aborted) reply = parseAgentReply(await ctx.env.decide.agent(ctx.project.id, agentId, agentRetryPrompt(prompt, reply.problem), cwd, ctx.signal), keys)
+    } catch (err) {
+      throw new StepError(why(messageOf(err)), undefined, record(false))
+    }
+    if (!reply.ok) {
+      if (wired('low_confidence')) return { port: 'low_confidence', inputs, outputs: { answer: null, confidence: 0, reason: reply.problem, provider: 'agent' }, decision: record(true) }
+      throw new StepError(why(`the agent gave no valid answer: ${reply.problem}`), undefined, record(false))
+    }
+    return leave(reply.answer, 'agent', record)
+  }
+
+  if (pick.provider === 'agent') return askAgent(pick.agent ?? DEFAULT_AGENT_ID)
+  const jevRecord = { provider: 'jev', lowConfidence: false, state } as const satisfies DecisionRecord
+  if (!status.jev) throw new StepError(JEV_NEEDS_KEY, undefined, jevRecord)
+  let answer: DecideAnswer
+  let usage: { inputTokens: number; outputTokens: number }
+  try {
+    const reply = await ctx.env.decide.jev(ctx.project.id, { state, question: jevQuestion(c, question) }, ctx.signal)
+    answer = fromJev(c, reply.answer)
+    usage = reply.usage
+  } catch (err) {
+    // A stopped run never asks again; only auto falls back, once
+    if (ctx.signal?.aborted || pick.agent === null) throw new StepError(`Jev: ${messageOf(err)}`, undefined, jevRecord)
+    return askAgent(pick.agent, { from: 'jev', error: messageOf(err) })
+  }
+  return leave(answer, 'jev', (low) => ({ provider: 'jev', ...(answer.probabilities ? { probabilities: answer.probabilities } : {}), usage, lowConfidence: low, state }))
+}
 
 export const NODE_HANDLERS: Record<NodeKind, NodeHandler> = {
   'trigger.manual': { run: next },
@@ -190,5 +282,6 @@ export const NODE_HANDLERS: Record<NodeKind, NodeHandler> = {
       if (ctx.node.config.watch === true) await ctx.env.call(ctx.project.id, 'branch.setPrWatch', { repoId, branch, watch: true }, reasonOf(ctx))
       return { port: 'next', inputs: { url, watch: ctx.node.config.watch === true } }
     }
-  }
+  },
+  'decide.ask': { run: decide }
 }

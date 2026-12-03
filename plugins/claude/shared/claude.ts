@@ -7,6 +7,7 @@ import {
   setting,
   word,
   type AgentApprovalMode,
+  type AgentDecide,
   type AgentConfig,
   type AgentLaunchOptions,
   type AgentProvider,
@@ -74,6 +75,47 @@ export function claudeMcpConfig({ url, token }: McpEndpoint): string {
 /** The project's claudeCommand, else the server config's command, else `claude`. */
 const claudeCommand = (config: AgentConfig): string => setting(config.project.claudeCommand) ?? setting(config.server.command) ?? 'claude'
 
+/**
+ * Claude Code in print mode for a workflow's Decide step (W2a): one answer, no tools (`--tools ""`),
+ * no MCP servers (`--strict-mcp-config` with no `--mcp-config`), the reply as a JSON envelope. The
+ * prompt arrives on stdin. Its default model: no setting names another.
+ */
+export const claudeDecide: AgentDecide = {
+  launch: (config) => launchSpec(claudeCommand(config), [word('-p'), word('--output-format'), word('json'), word('--tools'), quoted(''), word('--strict-mcp-config')]),
+  reply: (stdout) => {
+    const text = stdout.trim()
+    const envelope = claudeEnvelope(text) ?? claudeEnvelope(text.split(/\r?\n/).filter((l) => l.trim()).at(-1) ?? '')
+    if (!envelope) return text
+    if (envelope.is_error === true) {
+      const errors = Array.isArray(envelope.errors) ? envelope.errors.filter((e): e is string => typeof e === 'string').join('\n') : ''
+      const why = typeof envelope.result === 'string' && envelope.result ? envelope.result : errors || (typeof envelope.subtype === 'string' && envelope.subtype) || 'the call failed'
+      throw new Error(`Claude: ${why}`)
+    }
+    return typeof envelope.result === 'string' ? envelope.result : text
+  }
+}
+
+/** Claude Code's `--output-format json` envelope: a plain object with `type: 'result'`; null for any other text */
+interface ClaudeEnvelope {
+  type?: unknown
+  result?: unknown
+  is_error?: unknown
+  errors?: unknown
+  subtype?: unknown
+}
+
+function claudeEnvelope(text: string): ClaudeEnvelope | null {
+  let value: unknown
+  try {
+    value = JSON.parse(text)
+  } catch {
+    return null
+  }
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+  const e = value as ClaudeEnvelope
+  return e.type === 'result' ? e : null
+}
+
 export const claudeAgent: AgentProvider = {
   id: 'claude',
   label: 'Claude',
@@ -99,6 +141,7 @@ export const claudeAgent: AgentProvider = {
   approvalModes: CLAUDE_PERMISSION_MODES,
   defaultApprovalMode: DEFAULT_PERMISSION_MODE,
   statusMarkers: ['esc to interrupt'],
+  decide: claudeDecide,
   command: claudeCommand,
   buildLaunch: (o, config) =>
     buildClaudeLaunch(o, {

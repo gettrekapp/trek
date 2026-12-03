@@ -189,3 +189,192 @@ test('logic.end returns port ""', async () => {
   const { env } = fakeEnv()
   assert.equal((await run({ id: 'end', kind: 'logic.end', config: {} }, env)).port, '')
 })
+
+// ——— decide.ask (W2a) ———
+
+const choice = (over = {}) => ({ mode: 'choice', question: 'What is {{ ticket.id }}?', options: [{ key: 'bug', description: 'A defect' }, { key: 'feature', description: '' }], state: ['worktree.branch', 'inputs.env', 'steps.gone.stdout'], context: 'ctx {{ inputs.env }}', threshold: 0.6, provider: 'auto', ...over })
+
+/**
+ * A fake env's decide: `jev` answers with the queued replies (an Error rejects), `agent` with the
+ * queued texts (an Error rejects); every call is recorded
+ */
+function decideFake({ jev = [], agent = [], status = { jev: true, agents: ['claude'], defaultAgent: 'claude' } } = {}) {
+  const calls = []
+  const take = async (queue, what) => {
+    const next = queue.shift()
+    if (next === undefined) throw new Error(`no ${what} reply queued`)
+    if (next instanceof Error) throw next
+    return next
+  }
+  const env = {
+    ...fakeEnv().env,
+    decide: {
+      status: () => status,
+      jev: (projectId, req, signal) => { calls.push(['jev', req, signal]); return take(jev, 'jev') },
+      agent: (projectId, agentId, prompt, cwd, signal) => { calls.push(['agent', agentId, prompt, cwd, signal]); return take(agent, 'agent') }
+    }
+  }
+  return { env, calls }
+}
+
+/** A decide step's context; `wired`: the ports with an edge in the run's snapshot */
+const decideCtx = (config, env, { wired = ['bug', 'feature'], signal } = {}) => ({
+  project,
+  run: { id: 'run1', workflowId: 'w1', workflowName: 'Ship', subject: baseRun.subject, steps: [], snapshot: { inputs: [], nodes: [], edges: wired.map((port) => ({ id: `d-${port}`, from: { node: 'd', port }, to: { node: 'end' } })) } },
+  node: { id: 'd', kind: 'decide.ask', position: { x: 0, y: 0 }, config },
+  values: runValues(project, baseRun),
+  env,
+  ...(signal ? { signal } : {})
+})
+
+const JEV_BUG = { answer: { choice: 'bug', confidence: 0.82, probabilities: { bug: 0.82, feature: 0.18 } }, usage: { inputTokens: 40, outputTokens: 2 } }
+const STATE = { 'worktree.branch': 'feat/x', 'inputs.env': 'dev', 'steps.gone.stdout': null, context: 'ctx dev' }
+
+test('decide.ask with Jev: renders the question and context, sends the state, leaves by the answer', async () => {
+  const { env, calls } = decideFake({ jev: [JEV_BUG] })
+  const r = await NODE_HANDLERS['decide.ask'].run(decideCtx(choice(), env))
+  assert.equal(r.port, 'bug')
+  assert.deepEqual(r.inputs, { question: 'What is TOW-1?', context: 'ctx dev' })
+  assert.deepEqual(r.outputs, { answer: 'bug', confidence: 0.82, reason: '', provider: 'jev' })
+  assert.deepEqual(r.decision, { provider: 'jev', probabilities: { bug: 0.82, feature: 0.18 }, usage: { inputTokens: 40, outputTokens: 2 }, lowConfidence: false, state: STATE })
+  assert.deepEqual(calls.map((c) => c[0]), ['jev'])
+  assert.deepEqual(calls[0][1], { state: STATE, question: { type: 'choice', instructions: 'What is TOW-1?', criteria: { bug: 'A defect', feature: null } } })
+})
+
+test('decide.ask with the agent: the prompt goes to the default agent in the worktree; its reason is kept', async () => {
+  const { env, calls } = decideFake({ agent: ['{"answer":"feature","confidence":0.7,"reason":"adds a page"}'], status: { jev: false, agents: ['claude'], defaultAgent: 'claude' } })
+  const r = await NODE_HANDLERS['decide.ask'].run(decideCtx(choice(), env))
+  assert.equal(r.port, 'feature')
+  assert.deepEqual(r.outputs, { answer: 'feature', confidence: 0.7, reason: 'adds a page', provider: 'agent' })
+  assert.deepEqual(r.decision, { provider: 'agent', agent: 'claude', lowConfidence: false, state: STATE })
+  assert.deepEqual([calls[0][0], calls[0][1], calls[0][3]], ['agent', 'claude', '/repo-x'])
+  assert.match(calls[0][2], /What is TOW-1\?/)
+})
+
+test('decide.ask auto: Jev failing falls back to the agent once, and says so', async () => {
+  const { env, calls } = decideFake({ jev: [new Error('TypeSafe rejected the key')], agent: ['{"answer":"bug","confidence":0.9,"reason":"r"}'] })
+  const r = await NODE_HANDLERS['decide.ask'].run(decideCtx(choice(), env))
+  assert.equal(r.port, 'bug')
+  assert.equal(r.outputs.provider, 'agent')
+  assert.deepEqual(r.decision.fellBack, { from: 'jev', error: 'TypeSafe rejected the key' })
+  assert.deepEqual(calls.map((c) => c[0]), ['jev', 'agent'])
+})
+
+test('decide.ask jev (not auto): a Jev failure fails the step, keeping the record; no key fails before calling', async () => {
+  const failing = decideFake({ jev: [new Error('TypeSafe rejected the key')] })
+  await assert.rejects(NODE_HANDLERS['decide.ask'].run(decideCtx(choice({ provider: 'jev' }), failing.env)), (err) => err.message === 'Jev: TypeSafe rejected the key' && err.decision?.provider === 'jev' && err.decision.state['inputs.env'] === 'dev')
+  assert.deepEqual(failing.calls.map((c) => c[0]), ['jev'])
+  const keyless = decideFake({ status: { jev: false, agents: ['claude'], defaultAgent: 'claude' } })
+  await assert.rejects(NODE_HANDLERS['decide.ask'].run(decideCtx(choice({ provider: 'jev' }), keyless.env)), /^Error: Jev needs a TypeSafe key \(Settings → Plugins → TypeSafe\)$/)
+  assert.deepEqual(keyless.calls, [])
+})
+
+test('decide.ask agent: an agent without the hook fails before calling', async () => {
+  const { env, calls } = decideFake({ status: { jev: false, agents: ['claude'], defaultAgent: 'claude' } })
+  await assert.rejects(NODE_HANDLERS['decide.ask'].run(decideCtx(choice({ provider: 'agent', agent: 'codex' }), env)), /^Error: codex can't answer decisions$/)
+  assert.deepEqual(calls, [])
+})
+
+test('decide.ask agent: an invalid reply is asked once more, saying what was wrong', async () => {
+  const { env, calls } = decideFake({ agent: ['{"answer":"maybe","confidence":0.9,"reason":"r"}', '{"answer":"bug","confidence":0.8,"reason":"r"}'], status: { jev: false, agents: ['claude'], defaultAgent: 'claude' } })
+  const r = await NODE_HANDLERS['decide.ask'].run(decideCtx(choice(), env))
+  assert.equal(r.port, 'bug')
+  assert.equal(calls.length, 2)
+  assert.notEqual(calls[1][2], calls[0][2], 'the retry prompt says what was wrong')
+  assert.ok(calls[1][2].startsWith(calls[0][2]), 'and repeats the question')
+})
+
+test('decide.ask agent: invalid twice takes low_confidence when wired, else fails the step', async () => {
+  const twice = () => decideFake({ agent: ['nope', 'still nope'], status: { jev: false, agents: ['claude'], defaultAgent: 'claude' } })
+  const wired = await NODE_HANDLERS['decide.ask'].run(decideCtx(choice(), twice().env, { wired: ['bug', 'feature', 'low_confidence'] }))
+  assert.equal(wired.port, 'low_confidence')
+  assert.deepEqual([wired.outputs.answer, wired.outputs.confidence, wired.outputs.provider], [null, 0, 'agent'])
+  assert.equal(typeof wired.outputs.reason, 'string')
+  assert.equal(wired.decision.lowConfidence, true)
+  await assert.rejects(NODE_HANDLERS['decide.ask'].run(decideCtx(choice(), twice().env)), (err) => /^the agent gave no valid answer: /.test(err.message) && err.decision?.provider === 'agent')
+})
+
+test('decide.ask: under the threshold takes low_confidence when wired; unwired, the answer, marked low', async () => {
+  const low = () => decideFake({ jev: [{ ...JEV_BUG, answer: { ...JEV_BUG.answer, confidence: 0.55, probabilities: { bug: 0.55, feature: 0.45 } } }] })
+  const wired = await NODE_HANDLERS['decide.ask'].run(decideCtx(choice(), low().env, { wired: ['bug', 'feature', 'low_confidence'] }))
+  assert.deepEqual([wired.port, wired.outputs.answer, wired.decision.lowConfidence], ['low_confidence', 'bug', true])
+  const unwired = await NODE_HANDLERS['decide.ask'].run(decideCtx(choice(), low().env))
+  assert.deepEqual([unwired.port, unwired.outputs.answer, unwired.decision.lowConfidence], ['bug', 'bug', true])
+  const exactly = await NODE_HANDLERS['decide.ask'].run(decideCtx(choice({ threshold: 0.55 }), low().env, { wired: ['bug', 'feature', 'low_confidence'] }))
+  assert.equal(exactly.port, 'bug', 'at the threshold is not under it')
+})
+
+test('decide.ask yesno and score map Jev\'s answers to the step\'s ports', async () => {
+  const yes = decideFake({ jev: [{ answer: { noul: 0.2 }, usage: { inputTokens: 1, outputTokens: 0 } }] })
+  const r = await NODE_HANDLERS['decide.ask'].run(decideCtx(choice({ mode: 'yesno', options: [], yesMeans: 'ship it' }), yes.env, { wired: ['yes', 'no'] }))
+  assert.deepEqual([r.port, r.outputs.confidence], ['no', 0.8])
+  const score = decideFake({ jev: [{ answer: { score: 1.3, probabilities: { 0: 0.1, 1: 0.5, 2: 0.4 } }, usage: { inputTokens: 1, outputTokens: 0 } }] })
+  const levels = [{ key: 'low', description: 'L' }, { key: 'mid', description: 'M' }, { key: 'high', description: 'H' }]
+  const s = await NODE_HANDLERS['decide.ask'].run(decideCtx(choice({ mode: 'score', options: levels, threshold: 0.4 }), score.env, { wired: ['low', 'mid', 'high'] }))
+  assert.deepEqual([s.port, s.outputs.confidence, s.decision.probabilities], ['mid', 0.5, { low: 0.1, mid: 0.5, high: 0.4 }])
+})
+
+test('decide.ask: the run\'s signal reaches the provider; an empty rendered question fails', async () => {
+  const { env, calls } = decideFake({ jev: [JEV_BUG] })
+  const ac = new AbortController()
+  await NODE_HANDLERS['decide.ask'].run(decideCtx(choice(), env, { signal: ac.signal }))
+  assert.equal(calls[0][2], ac.signal)
+  await assert.rejects(NODE_HANDLERS['decide.ask'].run(decideCtx(choice({ question: '{{ inputs.blank }}' }), decideFake().env)), /Question is empty in this run|is empty in this run/)
+})
+
+test('decide.ask: a stopped run does not fall back to the agent', async () => {
+  const ac = new AbortController()
+  ac.abort()
+  const { env, calls } = decideFake({ jev: [new Error('aborted')], agent: ['{"answer":"bug","confidence":1,"reason":""}'] })
+  await assert.rejects(NODE_HANDLERS['decide.ask'].run(decideCtx(choice(), env, { signal: ac.signal })))
+  assert.deepEqual(calls.map((c) => c[0]), ['jev'])
+})
+
+test('decide.ask auto: a malformed Jev answer falls back to the agent', async () => {
+  const { env, calls } = decideFake({ jev: [{ answer: { probabilities: 'x' }, usage: { inputTokens: 1, outputTokens: 0 } }], agent: ['{"answer":"feature","confidence":0.9,"reason":"r"}'] })
+  const r = await NODE_HANDLERS['decide.ask'].run(decideCtx(choice(), env))
+  assert.equal(r.port, 'feature')
+  assert.deepEqual(r.decision.fellBack, { from: 'jev', error: "TypeSafe's answer has no probabilities" })
+  assert.deepEqual(calls.map((c) => c[0]), ['jev', 'agent'])
+})
+
+test('decide.ask auto: a fallback agent without the hook fails, saying why Jev was skipped', async () => {
+  const { env, calls } = decideFake({ jev: [new Error('TypeSafe rejected the key')], status: { jev: true, agents: [], defaultAgent: 'claude' } })
+  await assert.rejects(NODE_HANDLERS['decide.ask'].run(decideCtx(choice(), env)), (err) => err.message === "claude can't answer decisions (after Jev failed: TypeSafe rejected the key)" && err.decision?.fellBack?.error === 'TypeSafe rejected the key')
+  assert.deepEqual(calls.map((c) => c[0]), ['jev'])
+})
+
+test('decide.ask: an agent call that rejects fails the step keeping the record (and the Jev reason after a fallback)', async () => {
+  const agentOnly = decideFake({ agent: [new Error('Claude exited with 1: boom')], status: { jev: false, agents: ['claude'], defaultAgent: 'claude' } })
+  await assert.rejects(NODE_HANDLERS['decide.ask'].run(decideCtx(choice(), agentOnly.env)), (err) => err.message === 'Claude exited with 1: boom' && err.decision?.provider === 'agent' && err.decision.agent === 'claude' && err.decision.state['inputs.env'] === 'dev' && !('fellBack' in err.decision))
+  const fellBack = decideFake({ jev: [new Error('down')], agent: [new Error('Claude exited with 1: boom')] })
+  await assert.rejects(NODE_HANDLERS['decide.ask'].run(decideCtx(choice(), fellBack.env)), (err) => err.message === 'Claude exited with 1: boom (after Jev failed: down)' && err.decision?.fellBack?.error === 'down')
+})
+
+test('decide.ask agent: a stop between the invalid reply and the retry skips the retry', async () => {
+  const ac = new AbortController()
+  const calls = []
+  const env = {
+    ...fakeEnv().env,
+    decide: {
+      status: () => ({ jev: false, agents: ['claude'], defaultAgent: 'claude' }),
+      jev: async () => { throw new Error('not asked') },
+      agent: async (...args) => { calls.push(args); ac.abort(); return 'nope' }
+    }
+  }
+  await assert.rejects(NODE_HANDLERS['decide.ask'].run(decideCtx(choice(), env, { signal: ac.signal })))
+  assert.equal(calls.length, 1)
+})
+
+test('decide.ask: a threshold that is not a finite number is the default; the context is trimmed', async () => {
+  const low = () => decideFake({ jev: [{ ...JEV_BUG, answer: { ...JEV_BUG.answer, confidence: 0.55, probabilities: { bug: 0.55, feature: 0.45 } } }] })
+  const r = await NODE_HANDLERS['decide.ask'].run(decideCtx(choice({ threshold: Number.NaN, context: '  ctx {{ inputs.env }}\n' }), low().env, { wired: ['bug', 'feature', 'low_confidence'] }))
+  assert.equal(r.port, 'low_confidence', '0.55 is under the default 0.6')
+  assert.equal(r.inputs.context, 'ctx dev')
+  assert.equal(r.decision.state.context, 'ctx dev')
+})
+
+test('decide.ask auto: no valid answer after a fallback says why Jev was skipped', async () => {
+  const { env } = decideFake({ jev: [new Error('down')], agent: ['nope', 'still nope'] })
+  await assert.rejects(NODE_HANDLERS['decide.ask'].run(decideCtx(choice(), env)), (err) => /^the agent gave no valid answer: .+ \(after Jev failed: down\)$/.test(err.message) && err.decision?.fellBack?.error === 'down')
+})

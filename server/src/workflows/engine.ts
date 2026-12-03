@@ -11,7 +11,7 @@ import { codedError } from '../errors.ts'
 import type { HistoryStore } from '../history/store.ts'
 import type { ProjectState } from '../projects/state.ts'
 import { findWorkflow } from './model.ts'
-import { NODE_HANDLERS, type NodeHandler, type NodeResult, type NodeRunContext, type WaitEvent, type WorkflowEnv } from './nodes.ts'
+import { NODE_HANDLERS, messageOf, type NodeHandler, type NodeResult, type NodeRunContext, type WaitEvent, type WorkflowEnv } from './nodes.ts'
 import { isActive, type WorkflowRunStore } from './runStore.ts'
 import { runValues, subjectWorktree } from './values.ts'
 import { recordWorkflowRun } from './history.ts'
@@ -47,7 +47,6 @@ const SETTLED: ReadonlySet<string> = new Set<SessionEnd>(['done', 'complete', 'e
 const BUSY: ReadonlySet<string> = new Set(['working', 'attention'])
 const MAX_TIMER_MS = 2 ** 31 - 1
 const bad = (m: string): Error => codedError('BAD_REQUEST', m)
-const messageOf = (err: unknown): string => (err instanceof Error ? err.message : String(err))
 
 const realTimers: EngineTimers = {
   set: (fn, ms) => setTimeout(fn, Math.min(Math.max(0, ms), MAX_TIMER_MS)),
@@ -302,6 +301,7 @@ export class WorkflowEngine {
     if (result.inputs) step.inputs = result.inputs
     if (result.sessionId) step.sessionId = result.sessionId
     if (result.outputs) step.outputs = result.outputs
+    if ('decision' in result && result.decision) step.decision = result.decision
     if ('wait' in result) {
       step.status = 'waiting'
       run.status = 'waiting'
@@ -322,7 +322,8 @@ export class WorkflowEngine {
   private failStep(run: WorkflowRun, node: WorkflowNode, step: StepRecord, err: unknown): void {
     const message = messageOf(err)
     const outputs = (err as { outputs?: Record<string, unknown> } | null)?.outputs
-    Object.assign(step, { status: 'failed', error: message, endedAt: this.deps.env.now(), ...(outputs ? { outputs } : {}) })
+    const decision = (err as { decision?: StepRecord['decision'] } | null)?.decision
+    Object.assign(step, { status: 'failed', error: message, endedAt: this.deps.env.now(), ...(outputs ? { outputs } : {}), ...(decision ? { decision } : {}) })
     const onError = node.onError ?? 'fail'
     if (onError === 'fail') return this.end(run, 'failed', `${node.id}: ${message}`)
     step.port = onError === 'route' ? 'error' : portsOf(node)[0]

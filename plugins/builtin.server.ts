@@ -11,6 +11,7 @@ import { azureDevOpsServerPlugin } from './azure-devops/server/index.ts'
 import { githubServerPlugin } from './github/server/index.ts'
 import { simServerPlugin } from './sim/server/index.ts'
 import { colimaServerPlugin } from './colima/server/index.ts'
+import { typesafeServerPlugin } from './typesafe/server/index.ts'
 import { campsiteServerPlugin } from './campsite/server/index.ts'
 
 export const BUILTIN_SERVER_PLUGINS: readonly ServerPlugin[] = [
@@ -25,5 +26,6 @@ export const BUILTIN_SERVER_PLUGINS: readonly ServerPlugin[] = [
   githubServerPlugin,
   simServerPlugin,
   colimaServerPlugin,
+  typesafeServerPlugin,
   campsiteServerPlugin
 ]

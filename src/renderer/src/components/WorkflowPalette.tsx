@@ -3,14 +3,22 @@
 import { useId, useRef, useState } from 'react'
 import type { NodeKind } from '../../../shared/model/workflows'
 import { NODE_DEFS } from '../../../shared/workflows/registry'
-import type { Graph } from '../workflowGraph'
-import { KIND_LINES, PALETTE, addBlocked, quickAddItems } from '../workflowGraph'
+import type { Graph, PaletteGroup } from '../workflowGraph'
+import { KIND_LINES, addBlocked, quickAddItems } from '../workflowGraph'
 import { STEP_DRAG_TYPE } from './WorkflowCanvas'
 
-export function WorkflowPalette({ graph, disabled, onAdd }: { graph: Graph; disabled: boolean; onAdd(kind: NodeKind): void }): React.JSX.Element {
+interface PaletteProps {
+  graph: Graph
+  /** The groups this server offers (paletteGroups) */
+  groups: readonly PaletteGroup[]
+  disabled: boolean
+  onAdd(kind: NodeKind): void
+}
+
+export function WorkflowPalette({ graph, groups, disabled, onAdd }: PaletteProps): React.JSX.Element {
   return (
     <nav className="wf-palette" aria-label="Steps to add">
-      {PALETTE.map((g) => (
+      {groups.map((g) => (
         <section key={g.group} className="wf-palette-group">
           <h3>{g.title}</h3>
           {g.kinds.map((kind) => {
@@ -48,6 +56,8 @@ export const QUICK_ADD_HEIGHT = 310
 
 interface QuickAddProps {
   graph: Graph
+  /** The groups this server offers (paletteGroups) */
+  groups: readonly PaletteGroup[]
   /** Where it opens, in the editor's coordinates */
   left: number
   top: number
@@ -56,12 +66,12 @@ interface QuickAddProps {
 }
 
 /** A search box and the kinds it matches: arrows move, Enter adds, Escape or a click away closes */
-export function QuickAdd({ graph, left, top, onPick, onClose }: QuickAddProps): React.JSX.Element {
+export function QuickAdd({ graph, groups, left, top, onPick, onClose }: QuickAddProps): React.JSX.Element {
   const [query, setQuery] = useState('')
   const [active, setActive] = useState(0)
   const listId = useId()
   const inputRef = useRef<HTMLInputElement>(null)
-  const items = quickAddItems(graph, query)
+  const items = quickAddItems(graph, query, groups)
   const at = Math.min(active, Math.max(items.length - 1, 0))
   const onKey = (e: React.KeyboardEvent): void => {
     if (e.key === 'ArrowDown') {

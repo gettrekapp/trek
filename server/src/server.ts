@@ -304,7 +304,7 @@ export function startServer(
   const workflowEnv = workflowRuns
     ? createWorkflowEnv(
         toolContext({ store, hub, projects, poller, sessions, machine: options.machine, prWatch, plugins, history, automations, activity, workflowRuns }),
-        { now: options.automations?.now }
+        { now: options.automations?.now, agents }
       )
     : undefined
   const workflows = workflowRuns && workflowEnv

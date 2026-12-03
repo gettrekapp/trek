@@ -210,6 +210,17 @@ export function agentTool(value: unknown): AgentTool | null {
   return { kind, label: typeof v.label === 'string' ? toolLabel(v.label) : '' }
 }
 
+/**
+ * A one-shot, non-interactive answer to a workflow's Decide step (W2a): no tools, no MCP, no
+ * session. Core runs `launch`'s command with the prompt on stdin, in the run's worktree (or a temp
+ * folder), for at most 2 minutes, and reads the reply text with `reply`.
+ */
+export interface AgentDecide {
+  launch(config: AgentConfig): LaunchSpec
+  /** The reply text from its stdout; throws when the output says the call failed */
+  reply(stdout: string): string
+}
+
 export interface AgentProvider {
   /** AGENT_ID_RE; unique across the server's plugins; what `Session.llm.provider` holds */
   id: string
@@ -253,6 +264,8 @@ export interface AgentProvider {
   externalMcpServers?(projectPaths: readonly string[]): Promise<ExternalMcpServer[]>
   /** Its sessions' tool calls as they happen (campsite part 4: Claude Code's transcript); absent: none are reported */
   activity?: AgentActivity
+  /** Answers workflows' Decide steps (W2a: Claude's); absent: it can't */
+  decide?: AgentDecide
 }
 
 const CAPABILITY_KEYS = ['presetSessionId', 'resume', 'mcp', 'appendSystemPrompt', 'effort', 'addDirs', 'sessionMigration'] as const
@@ -286,6 +299,10 @@ export function agentProblem(value: unknown): string | null {
   }
   for (const hook of ['globalPrompt', 'discoverSessionId'] as const) {
     if (a[hook] !== undefined && typeof a[hook] !== 'function') return `has a ${hook} that is not a function`
+  }
+  if (a.decide !== undefined) {
+    const d = a.decide as Partial<AgentDecide> | null
+    if (typeof d?.launch !== 'function' || typeof d.reply !== 'function') return 'has a decide without launch and reply functions'
   }
   if (a.activity !== undefined && typeof (a.activity as Partial<AgentActivity> | null)?.watch !== 'function') return 'has an activity without a watch function'
   if (a.history !== undefined) {

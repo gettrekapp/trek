@@ -6763,6 +6763,18 @@ body.resizing-row {
 .workflow-run-step { display: flex; flex-direction: column; gap: 6px; padding: 8px 12px; border: 1px solid var(--bg-lighter); border-radius: 8px; background: var(--bg); font-size: 12.5px; }
 .workflow-run-step .workflow-step-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
 .workflow-step-fields-group { display: flex; flex-direction: column; gap: 4px; }
+.wf-decision { display: flex; flex-direction: column; gap: 4px; font-size: 12.5px; }
+.wf-decision-bars { display: flex; flex-direction: column; gap: 3px; margin: 0; padding: 0; list-style: none; }
+.wf-decision-bars li { display: grid; grid-template-columns: minmax(60px, max-content) minmax(80px, 240px) max-content; gap: 8px; align-items: center; }
+.wf-decision-bars code { font-family: var(--mono); font-size: 11.5px; overflow-wrap: anywhere; }
+.wf-decision-bar { height: 6px; border-radius: 3px; background: var(--surface); overflow: hidden; }
+.wf-decision-bar > span { display: block; height: 100%; background: var(--wf-decide, #9b7cf0); opacity: 0.55; }
+.wf-decision-bars li.chosen .wf-decision-bar > span { opacity: 1; }
+.wf-decision-bars li.chosen code { font-weight: 600; }
+.wf-decision-percent { color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.wf-decision-low { color: var(--attention); }
+.wf-decision-reason { overflow-wrap: anywhere; }
+.wf-decision-state pre { max-height: 200px; overflow: auto; font-family: var(--mono); font-size: 11.5px; }
 .workflow-step-fields-title { font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; }
 .workflow-step-fields { display: flex; flex-direction: column; gap: 4px; margin: 0; }
 .workflow-step-field { display: flex; gap: 10px; align-items: baseline; min-width: 0; }
@@ -6849,6 +6861,7 @@ span.wf-strip-item { cursor: default; }
 .wf-node.group-trigger { --wf-group: var(--done); }
 .wf-node.group-action { --wf-group: var(--accent); }
 .wf-node.group-logic { --wf-group: var(--decision); }
+.wf-node.group-decide { --wf-group: var(--wf-decide, #9b7cf0); }
 .wf-node.group-unknown { --wf-group: var(--danger); }
 .wf-node.selected { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
 .wf-canvas .wf-node.unreachable { opacity: 0.55; }
@@ -6858,9 +6871,11 @@ span.wf-strip-item { cursor: default; }
 .wf-node-problems { margin-left: auto; color: var(--danger); font-size: 11px; white-space: nowrap; }
 .wf-node-status { margin-left: auto; color: var(--text-muted); font-size: 11px; white-space: nowrap; }
 .wf-node-summary { padding: 6px 10px; overflow: hidden; color: var(--text-muted); font-family: var(--mono); font-size: 11.5px; white-space: nowrap; text-overflow: ellipsis; }
+.wf-node-result { padding: 0 10px 6px; color: var(--text); font-family: var(--mono); font-size: 11.5px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .wf-node-ports { display: flex; flex-direction: column; gap: 3px; padding: 0 0 7px; }
 .wf-node-port { position: relative; padding: 0 14px; color: var(--text-muted); font-size: 11px; text-align: right; }
 .wf-node-port.port-error { color: var(--danger); }
+.wf-node-port.port-low_confidence { color: var(--text-muted); font-style: italic; opacity: 0.8; }
 .wf-node .react-flow__handle { width: 10px; height: 10px; }
 .wf-canvas .react-flow__edge.port-error .react-flow__edge-path,
 .wf-run-graph .react-flow__edge.port-error .react-flow__edge-path { stroke: var(--danger); stroke-dasharray: 4 3; }
@@ -6902,6 +6917,7 @@ span.wf-strip-item { cursor: default; }
 .wf-palette-item.group-trigger { --wf-group: var(--done); }
 .wf-palette-item.group-action { --wf-group: var(--accent); }
 .wf-palette-item.group-logic { --wf-group: var(--decision); }
+.wf-palette-item.group-decide { --wf-group: var(--wf-decide, #9b7cf0); }
 .wf-palette-label { font-size: 12.5px; font-weight: 600; }
 .wf-palette-line { color: var(--text-muted); font-size: 11px; }
 .wf-quick-add { position: absolute; z-index: 10; width: 280px; padding: 6px; border: 1px solid var(--border-strong); border-radius: 8px; background: var(--panel); }
@@ -6937,6 +6953,19 @@ span.wf-strip-item { cursor: default; }
 .wf-port-name { flex: 0 0 52px; font-family: var(--mono); font-size: 12px; }
 .wf-port-name.port-error { color: var(--danger); }
 .wf-port-row select { flex: 1; min-width: 0; }
+.wf-port-name.port-low_confidence { color: var(--text-muted); font-style: italic; }
+.wf-decide-options { gap: 6px; }
+.wf-decide-option { display: grid; grid-template-columns: minmax(70px, 0.8fr) minmax(0, 1.2fr) auto; gap: 6px; align-items: start; }
+.wf-decide-option-key { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.wf-decide-option-key input, .wf-decide-option-description { width: 100%; min-width: 0; }
+.wf-decide-option-buttons { display: flex; gap: 2px; }
+.wf-decide-add { align-self: flex-start; }
+.wf-mono { font-family: var(--mono); font-size: 12px; }
+.wf-decide-state-group { display: flex; flex-direction: column; gap: 3px; }
+.wf-decide-state code { font-family: var(--mono); font-size: 11.5px; }
+.wf-decide-provider { display: flex; gap: 12px; }
+.workflow-choices-column { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+.workflow-choices-hint { font-size: 12px; line-height: 1.4; }
 .wf-agent-choice { margin: 0; padding: 0; border: 0; }
 .wf-field-box { position: relative; }
 .wf-complete { position: absolute; z-index: 20; top: calc(100% + 2px); left: 0; right: 0; max-height: 220px; margin: 0; padding: 4px; overflow-y: auto; border: 1px solid var(--border-strong); border-radius: 6px; background: var(--panel); list-style: none; font-size: 12px; }

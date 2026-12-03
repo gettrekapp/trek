@@ -119,3 +119,34 @@ test('runMarks: a failed step that continued marks failed and still takes its co
   assert.equal(marks.status.get('a'), 'failed')
   assert.deepEqual([...marks.taken], ['trigger-next', 'a-next', 'b-next'])
 })
+
+test('runMarks: a Decide step’s answer and confidence as its card’s result; flowNodes shows it', () => {
+  const g = {
+    nodes: [node('trigger', 'trigger.manual'), node('d', 'decide.ask', { mode: 'choice', question: 'q', options: [{ key: 'bug', description: '' }, { key: 'feature', description: '' }], state: [], threshold: 0.6, provider: 'auto' }), node('end', 'logic.end')],
+    edges: [edge('trigger', 'next', 'd'), edge('d', 'bug', 'end'), edge('d', 'feature', 'end')]
+  }
+  const run = {
+    snapshot: { inputs: [], ...g },
+    steps: [
+      { nodeId: 'trigger', kind: 'trigger.manual', status: 'succeeded', port: 'next', startedAt: 1 },
+      { nodeId: 'd', kind: 'decide.ask', status: 'succeeded', port: 'bug', outputs: { answer: 'bug', confidence: 0.8234, reason: '', provider: 'jev' }, startedAt: 2 },
+      { nodeId: 'end', kind: 'logic.end', status: 'succeeded', startedAt: 3 }
+    ]
+  }
+  const marks = runMarks(run)
+  assert.equal(marks.result.get('d'), 'bug · 0.82')
+  assert.equal(marks.result.has('trigger'), false, 'only Decide steps have one')
+  const cards = flowNodes(g, [], marks.status, marks.result)
+  assert.equal(cards.find((c) => c.id === 'd').data.result, 'bug · 0.82')
+  assert.equal('result' in cards.find((c) => c.id === 'end').data, false)
+  assert.equal('result' in flowNodes(g, [])[1].data, false, 'the editor’s cards have none')
+  const failed = runMarks({ ...run, steps: [run.steps[0], { nodeId: 'd', kind: 'decide.ask', status: 'failed', error: 'TypeSafe rejected the key', startedAt: 2 }] })
+  assert.equal(failed.result.has('d'), false, 'no answer, no result')
+  const invalid = runMarks({
+    ...run,
+    steps: [run.steps[0], { nodeId: 'd', kind: 'decide.ask', status: 'succeeded', port: 'low_confidence', outputs: { answer: null, confidence: 0, reason: 'not an option', provider: 'agent' }, startedAt: 2 }]
+  })
+  assert.equal(invalid.result.get('d'), 'no answer', 'an invalid agent reply routed to low_confidence')
+  const again = runMarks({ ...run, steps: [...run.steps, { nodeId: 'd', kind: 'decide.ask', status: 'failed', error: 'x', startedAt: 4 }] })
+  assert.equal(again.result.has('d'), false, 'its last record counts')
+})

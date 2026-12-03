@@ -265,7 +265,7 @@ try {
   // macOS, env on Windows).
   const hasSim = process.platform === 'darwin', hasEnv = process.platform !== 'win32'
   const pluginIds = ['claude', 'codex', 'gemini', 'grok', 'voice', 'linear', 'azure-devops', 'github',
-    ...(hasSim ? ['sim'] : []), ...(hasEnv ? ['env'] : []), 'campsite', ...(hasSim ? [] : ['sim']), ...(hasEnv ? [] : ['env'])]
+    ...(hasSim ? ['sim'] : []), ...(hasEnv ? ['env'] : []), 'typesafe', 'campsite', ...(hasSim ? [] : ['sim']), ...(hasEnv ? [] : ['env'])]
   check(`and lists its plugins: ${pluginIds.join(', ')}`, sdk.welcome?.plugins?.map((p) => p.id), pluginIds)
   const { projectId } = await sdk.request('project.create', { name: 'integrations', repositories: [{ path: repo }] })
   const topic = `project:${projectId}`

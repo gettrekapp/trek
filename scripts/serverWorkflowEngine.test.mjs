@@ -439,3 +439,18 @@ test('recovery: a session no agent runs resumes as exited; a complete one keeps 
     assert.equal((await e.settled('p1', id)).status, 'waiting', 'a running complete session may still take the prompt')
   }
 })
+
+test('a step\'s decision is kept on its record, on success and on failure (W2a)', async () => {
+  const decision = { provider: 'jev', lowConfidence: false, state: { a: 1 }, probabilities: { yes: 0.9, no: 0.1 } }
+  const { StepError } = await import('../server/src/workflows/nodes.ts')
+  const nodes = [node('t', 'trigger.manual'), node('d', 'decide.ask', { mode: 'yesno', question: 'Q', options: [], state: [], threshold: 0.6, provider: 'auto' }), node('ok', 'logic.end'), node('no', 'logic.end')]
+  const edges = [edge('t', 'next', 'd'), edge('d', 'yes', 'ok'), edge('d', 'no', 'no')]
+  const s = setup([workflow(nodes, edges)], { handlers: { 'decide.ask': { run: async () => ({ port: 'yes', outputs: { answer: 'yes', confidence: 0.9, reason: '', provider: 'jev' }, decision }) } } })
+  const run = await s.engine.settled('p1', s.engine.start('p1', 'w1', { subject: SUBJECT, inputs: {}, by: 'user' }).id)
+  assert.equal(run.status, 'succeeded')
+  assert.deepEqual(run.steps.find((x) => x.nodeId === 'd').decision, decision)
+  const f = setup([workflow(nodes, edges)], { handlers: { 'decide.ask': { run: async () => { throw new StepError('Jev: down', undefined, decision) } } } })
+  const failed = await f.engine.settled('p1', f.engine.start('p1', 'w1', { subject: SUBJECT, inputs: {}, by: 'user' }).id)
+  assert.equal(failed.status, 'failed')
+  assert.deepEqual(failed.steps.find((x) => x.nodeId === 'd').decision, decision)
+})

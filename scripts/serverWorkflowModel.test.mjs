@@ -81,3 +81,29 @@ test('checkWorkflowInput: caps on edges, enum options, ids and plain-JSON config
   cyc.self = cyc
   assert.equal(code(() => checkWorkflowInput(draft({ nodes: [node('a', 'logic.end', cyc)] }))), 'BAD_REQUEST: node a: config is not plain JSON')
 })
+
+test('checkWorkflowInput: settings.decideProvider is kept when given and stays absent when not', () => {
+  assert.deepEqual(checkWorkflowInput(draft()).settings, { concurrency: 'skip' })
+  for (const p of ['auto', 'jev', 'agent']) {
+    assert.deepEqual(checkWorkflowInput(draft({ settings: { concurrency: 'queue', decideProvider: p } })).settings, { concurrency: 'queue', decideProvider: p })
+  }
+  assert.equal(code(() => checkWorkflowInput(draft({ settings: { concurrency: 'skip', decideProvider: 'sometimes' } }))), 'BAD_REQUEST: settings.decideProvider must be auto, jev or agent')
+})
+
+test('saveWorkflow: a workflow with a Decide step saves; an unchanged save of an old workflow changes nothing', () => {
+  const decide = node('d', 'decide.ask', { mode: 'yesno', question: 'Ready?', options: [], state: [], threshold: 0.6, provider: 'auto' })
+  const d = draft({
+    nodes: [node('t', 'trigger.manual'), decide, node('end', 'logic.end')],
+    edges: [
+      { id: 'e1', from: { node: 't', port: 'next' }, to: { node: 'd' } },
+      { id: 'e2', from: { node: 'd', port: 'yes' }, to: { node: 'end' } },
+      { id: 'e3', from: { node: 'd', port: 'no' }, to: { node: 'end' } }
+    ]
+  })
+  const { list, id, problems } = saveWorkflow([], checkWorkflowInput(d), T0, newId)
+  assert.deepEqual(problems, [])
+  assert.equal(list[0].enabled, true)
+  const again = saveWorkflow(list, checkWorkflowInput({ ...d, id }), T0 + 1, newId)
+  assert.equal(again.changed, false)
+  assert.equal(again.list[0].settings.decideProvider, undefined)
+})

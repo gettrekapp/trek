@@ -14,6 +14,7 @@ import type {
 import type { AutomationInput, ProjectSettings, ProjectSummary, Project, TaskInput } from './model/types.ts'
 import type { LlmProviderId, LlmSelection } from './providers/types.ts'
 import type { RunStatus, WorkflowInputDraft, WorkflowProblem, WorkflowRun, WorkflowRunSummary } from './model/workflows.ts'
+import type { DecideAvailability } from './workflows/validate.ts'
 import type { StatePatch } from './sync/topicState.ts'
 import type { PushKinds } from './push.ts'
 import type { PluginPresence, PluginSettingValues } from './plugins/manifest.ts'
@@ -309,6 +310,8 @@ export const CAPABILITY = {
   automations: 'automations',
   /** Workflows: `workflow.save`, `workflow.delete`, `workflow.run`, `workflowRun.list`, `workflowRun.get`, `workflowRun.cancel`, `Project.workflows` and `Project.workflowRuns` */
   workflows: 'workflows',
+  /** Workflows' Decide steps (W2a): the `decide.ask` node kind, `settings.decideProvider`, `StepRecord.decision`, `workflow.decideStatus`, and `AgentInfo.decide` */
+  workflowDecide: 'workflowDecide',
   /** Tasks: `task.save`, `task.setCompleted`, `task.setArchived`, `task.delete`, `task.reorder`, `task.start`, `Project.tasks` and the `tasksEnabled` setting */
   tasks: 'tasks',
   /** `plugins.install` and `plugins.remove`: a client may install a plugin on the server, or remove one (theme plugins) */
@@ -525,6 +528,7 @@ export interface MethodParamsV2 {
   'workflowRun.list': ProjectRef & { workflowId?: string; limit?: number }
   'workflowRun.get': ProjectRef & { runId: string }
   'workflowRun.cancel': ProjectRef & { runId: string }
+  'workflow.decideStatus': ProjectRef
   // Tasks
   'task.save': ProjectRef & { task: TaskInput; expectedUpdatedAt?: number }
   'task.setCompleted': ProjectRef & { taskId: string; completed: boolean }
@@ -723,6 +727,8 @@ export interface AgentInfo {
   defaultApprovalMode?: string
   /** With `agentInfo`: its models come from `agents.models` (an endpoint's), not `models` */
   listsModels?: boolean
+  /** With `agentInfo`: it answers workflows' Decide steps (`workflowDecide`) */
+  decide?: boolean
   /** With `agentInfo` and a `projectId`: its plugin is on in that project (an off agent is hidden for new sessions) */
   on?: boolean
 }
@@ -797,6 +803,7 @@ export interface MethodResultsV2 {
   'workflowRun.list': { runs: WorkflowRunSummary[] }
   'workflowRun.get': { run: WorkflowRun }
   'workflowRun.cancel': null
+  'workflow.decideStatus': DecideAvailability
   'task.save': { id: string; updatedAt: number }
   'task.setCompleted': null
   'task.setArchived': null

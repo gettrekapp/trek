@@ -3,6 +3,7 @@
 // shared types and its own folder; never server/src (scripts/pluginBoundaries.test.mjs).
 import type { ActivityEvent } from './activity.ts'
 import type { AgentProvider } from './agents.ts'
+import type { DecisionProvider } from './decisions.ts'
 import type { PluginManifest, PluginSettingValues } from './manifest.ts'
 import type { TicketProvider } from './tickets.ts'
 import type { ParsedPr, PromptHint, PrProvider, PrView } from './pullRequests.ts'
@@ -344,6 +345,8 @@ export interface PluginInstance {
   ticketProvider?: TicketProvider
   /** A pull request host (plugins P3): the watch, `pr.resolve` and the PR tools go through it in the projects where the plugin is on */
   prProvider?: PrServerProvider
+  /** It answers workflow Decide steps (Workflows W2a: the typesafe plugin) in the projects where the plugin is on */
+  decisionProvider?: DecisionProvider
   /**
    * Its part in a worktree's teardown (plugins E1). It takes part in every project, on or off there
    * (plugins E3), so keep `plan` and `beforeRepoRemove` cheap where the plugin has made nothing.

@@ -2,9 +2,11 @@ import { useState } from 'react'
 import type { Workflow, WorkflowProblem } from '../../../shared/model/workflows'
 import { MAX_WORKFLOW_DESCRIPTION, MAX_WORKFLOW_NAME } from '../../../shared/model/workflows.ts'
 import { getBackend } from '../backend'
+import { useFeatures } from '../useFeatures'
 import { workflowSaves } from '../workflowSaves'
 import {
   CONCURRENCY_OPTIONS,
+  DECIDE_PROVIDER_OPTIONS,
   ENABLE_BLOCKED,
   allowsNoWorktree,
   isInvalid,
@@ -33,6 +35,8 @@ export function WorkflowSettingsTab({ workflow, offline }: Props): React.JSX.Ele
   const [notice, setNotice] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const id = workflow.id
+  // A server without workflowDecide has no Decide steps, so no default for them
+  const decideOn = useFeatures().workflowDecide
 
   /** A text field's save went through: tell the user when its problems keep it (or turned it) off */
   const noticeAfter =
@@ -133,6 +137,30 @@ export function WorkflowSettingsTab({ workflow, offline }: Props): React.JSX.Ele
           ))}
         </div>
       </div>
+      {decideOn && (
+        <div className="settings-row">
+          <span className="settings-name">Default Decide provider</span>
+          <div className="workflow-choices-column">
+            <div className="workflow-choices" role="radiogroup" aria-label="Default Decide provider">
+              {DECIDE_PROVIDER_OPTIONS.map((o) => (
+                <label key={o.value} className="workflow-choice">
+                  <input
+                    type="radio"
+                    name={`decide-provider-${id}`}
+                    checked={(workflow.settings.decideProvider ?? 'auto') === o.value}
+                    disabled={offline}
+                    onChange={() => saveNow({ decideProvider: o.value })}
+                  />
+                  <span>
+                    <strong>{o.label}</strong> <span className="muted">{o.line}</span>
+                  </span>
+                </label>
+              ))}
+            </div>
+            <span className="muted workflow-choices-hint">New Decide steps start with it; steps already added keep their own.</span>
+          </div>
+        </div>
+      )}
       <div className="settings-row">
         <span className="settings-name">Worktree</span>
         <label className="workflow-check">

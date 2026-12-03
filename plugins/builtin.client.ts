@@ -12,6 +12,7 @@ import { azureDevOpsClientPlugin } from './azure-devops/client/index.ts'
 import { githubClientPlugin } from './github/client/index.ts'
 import { simClientPlugin } from './sim/client/index.tsx'
 import { colimaClientPlugin } from './colima/client/index.tsx'
+import { typesafeClientPlugin } from './typesafe/client/index.tsx'
 import { campsiteClientPlugin } from './campsite/client/index.tsx'
 
 // The agents first (plugins A2), as the server registers them (builtin.server.ts).
@@ -26,5 +27,6 @@ export const BUILTIN_CLIENT_PLUGINS: readonly ClientPlugin[] = [
   githubClientPlugin,
   simClientPlugin,
   colimaClientPlugin,
+  typesafeClientPlugin,
   campsiteClientPlugin
 ]

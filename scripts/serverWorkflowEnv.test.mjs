@@ -3,12 +3,14 @@
 // tickets and pull request links against fakes.
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { posixOnly } from './testPlatform.mjs'
 import { MAX_SHELL_OUTPUT } from '../src/shared/model/workflows.ts'
 import { createWorkflowEnv, shellRunner } from '../server/src/workflows/env.ts'
+import { loginCommand } from '../server/src/workflows/env.ts'
+import { builtinAgents } from './agentsHarness.mjs'
 import { WorkflowEngine } from '../server/src/workflows/engine.ts'
 import { WorkflowRunStore } from '../server/src/workflows/runStore.ts'
 import { ProjectState } from '../server/src/projects/state.ts'
@@ -302,4 +304,144 @@ test('engine: a stop during a shell step leaves the step running for recovery to
   assert.match(after.error, /the server stopped during this step/)
   assert.deepEqual(after.steps.map((s) => [s.nodeId, s.status]), [['t', 'succeeded'], ['sh', 'interrupted']], 'the error branch was not taken')
   second.stop()
+})
+
+test('shell: stdin reaches the command, and closes', { skip: posixOnly('a POSIX sh, process groups and signals') }, async () => {
+  const r = await shellRunner()('cat; printf "|done"', tempDir(), 10_000, {}, undefined, 'the prompt\nline 2')
+  assert.deepEqual([r.exitCode, r.stdout], [0, 'the prompt\nline 2|done'])
+  const none = await shellRunner()('cat; printf "|done"', tempDir(), 10_000, {})
+  assert.equal(none.stdout, '|done', 'no stdin: the command reads end of file at once')
+})
+
+test('loginCommand: POSIX runs the agent in the login shell, as sessions do; Windows runs the line as it is', () => {
+  assert.equal(loginCommand("claude -p --tools ''", 'darwin', { SHELL: '/bin/zsh' }), `exec '/bin/zsh' '-ilc' 'set +m; claude -p --tools '\\'''\\'''`)
+  assert.equal(loginCommand('claude -p', 'linux', {}), `exec '/bin/sh' '-ilc' 'set +m; claude -p'`)
+  assert.equal(loginCommand('claude -p', 'win32', { SHELL: '/bin/zsh' }), 'claude -p')
+})
+
+/** A fake claude for decide: records its args, cwd and stdin, answers with a JSON envelope (or, for "FAIL", exits 2 with the reason as stderr's last line) */
+function fakeClaude(dir) {
+  const script = join(dir, 'fake-claude.sh')
+  writeFileSync(script, `#!/bin/sh
+printf '%s\\n' "$@" > '${dir}/args'
+pwd -P > '${dir}/cwd'
+cat > '${dir}/stdin'
+if grep -q FAIL '${dir}/stdin'; then echo 'rc noise' >&2; echo 'boom' >&2; echo >&2; exit 2; fi
+printf '{"type":"result","is_error":false,"result":"{\\\\"answer\\\\":\\\\"bug\\\\",\\\\"confidence\\\\":0.9,\\\\"reason\\\\":\\\\"r\\\\"}"}'
+`, { mode: 0o755 })
+  return script
+}
+
+function decideEnv({ dir, provider = null, enabled = () => true, settings = {} }) {
+  const hub = new TopicHub()
+  const project = { id: 'p1', name: 'Demo', settings, globalSessions: [], repositories: [] }
+  const projects = new ProjectState({ hub, store: { save() {}, remove() {} }, onSummariesChange() {} }, [project])
+  const script = fakeClaude(dir)
+  const agents = builtinAgents({ serverConfig: (id) => (id === 'claude' ? { command: script } : {}), enabled })
+  const plugins = { decisionProvider: () => provider, ticketProviders: () => [], prProviders: () => [] }
+  const store = { llmDefault: () => ({ provider: 'claude' }) }
+  // The fake agent runs straight in sh: no login shell (the user's rc files) in a test
+  return createWorkflowEnv({ projects, plugins, store, sessions: { agentRegistry: agents } }, { shell: shellRunner(), agentCommand: (command) => command })
+}
+
+test('decide.status: Jev while a provider has a key; the agents with the hook that are on; the default agent when it has the hook', () => {
+  const dir = tempDir()
+  const keyed = { id: 'typesafe', available: () => true, ask: async () => ({}) }
+  assert.deepEqual(decideEnv({ dir }).decide.status('p1'), { jev: false, agents: ['claude'], defaultAgent: 'claude' })
+  assert.deepEqual(decideEnv({ dir, provider: keyed }).decide.status('p1').jev, true)
+  assert.deepEqual(decideEnv({ dir, provider: { ...keyed, available: () => false } }).decide.status('p1').jev, false)
+  // The project's default agent can't decide: none is the default (the step picks Claude)
+  assert.deepEqual(decideEnv({ dir, settings: { llmDefault: { provider: 'codex' } } }).decide.status('p1'), { jev: false, agents: ['claude'], defaultAgent: null })
+  // Claude's plugin off for the project: no agent can decide
+  assert.deepEqual(decideEnv({ dir, enabled: (_p, plugin) => plugin !== 'claude' }).decide.status('p1'), { jev: false, agents: [], defaultAgent: null })
+})
+
+test('decide.jev: through the project\'s decision provider; none, or none with a key, throws', async () => {
+  const dir = tempDir()
+  const seen = []
+  const provider = { id: 'typesafe', available: () => true, ask: async (req, signal) => { seen.push([req, signal]); return { answer: { choice: 'bug' }, usage: { inputTokens: 3, outputTokens: 1 } } } }
+  const req = { state: { a: 1 }, question: { type: 'choice', instructions: 'Q', criteria: { bug: null } } }
+  const ac = new AbortController()
+  assert.deepEqual(await decideEnv({ dir, provider }).decide.jev('p1', req, ac.signal), { answer: { choice: 'bug' }, usage: { inputTokens: 3, outputTokens: 1 } })
+  assert.deepEqual(seen, [[req, ac.signal]])
+  await assert.rejects(decideEnv({ dir }).decide.jev('p1', req), /^Error: Jev needs a TypeSafe key \(Settings → Plugins → TypeSafe\)$/)
+  await assert.rejects(decideEnv({ dir, provider: { ...provider, available: () => false } }).decide.jev('p1', req), /Jev needs a TypeSafe key/)
+})
+
+test('decide.agent: runs the hook\'s command with the prompt on stdin, in cwd, and returns the reply text', { skip: posixOnly('a POSIX sh, process groups and signals') }, async () => {
+  const dir = tempDir()
+  const work = tempDir()
+  const text = await decideEnv({ dir }).decide.agent('p1', 'claude', 'Which is it?', work, undefined)
+  assert.equal(text, '{"answer":"bug","confidence":0.9,"reason":"r"}')
+  assert.equal(readFileSync(join(dir, 'stdin'), 'utf8'), 'Which is it?')
+  assert.deepEqual(readFileSync(join(dir, 'args'), 'utf8').trim().split('\n'), ['-p', '--output-format', 'json', '--tools', '', '--strict-mcp-config'])
+  assert.equal(readFileSync(join(dir, 'cwd'), 'utf8').trim().split('/').at(-1), work.split('/').at(-1))
+})
+
+test('decide.agent: no cwd runs in a temp folder that is removed after', { skip: posixOnly('a POSIX sh, process groups and signals') }, async () => {
+  const dir = tempDir()
+  await decideEnv({ dir }).decide.agent('p1', 'claude', 'Q', null, undefined)
+  const ran = readFileSync(join(dir, 'cwd'), 'utf8').trim()
+  assert.match(ran.split('/').at(-1), /^trek-decide-/)
+  assert.equal(existsSync(ran), false)
+})
+
+test('decide.agent: a failing agent, an agent without the hook, one turned off, and a stop throw', { skip: posixOnly('a POSIX sh, process groups and signals') }, async () => {
+  const dir = tempDir()
+  await assert.rejects(decideEnv({ dir }).decide.agent('p1', 'claude', 'FAIL', tempDir()), /^Error: Claude exited with 2: boom$/)
+  await assert.rejects(decideEnv({ dir }).decide.agent('p1', 'codex', 'Q', tempDir()), /^Error: codex can't answer decisions$/)
+  await assert.rejects(decideEnv({ dir }).decide.agent('p1', 'nope', 'Q', tempDir()), /^Error: nope can't answer decisions$/)
+  await assert.rejects(decideEnv({ dir, enabled: (_p, plugin) => plugin !== 'claude' }).decide.agent('p1', 'claude', 'Q', tempDir()), /^Error: Claude is turned off for this project$/)
+  const ac = new AbortController()
+  ac.abort()
+  await assert.rejects(decideEnv({ dir }).decide.agent('p1', 'claude', 'Q', tempDir(), ac.signal), /^Error: Claude was stopped$/)
+})
+
+test('loginCommand: POSIX-family shells run the agent with job control off; other shells as they are', () => {
+  for (const sh of ['/bin/sh', '/usr/bin/dash', '/bin/ksh', '/bin/mksh']) assert.equal(loginCommand('claude -p', 'linux', { SHELL: sh }), `exec '${sh}' '-ilc' 'set +m; claude -p'`)
+  for (const sh of ['/bin/csh', '/bin/tcsh', '/usr/bin/nu', '/opt/odd']) assert.equal(loginCommand('claude -p', 'linux', { SHELL: sh }), `exec '${sh}' '-ilc' 'claude -p'`)
+  assert.equal(loginCommand('claude -p', 'darwin', { SHELL: '/bin/bash' }), `exec '/bin/bash' '-ilc' 'set +m; claude -p'`)
+  assert.equal(loginCommand('claude -p', 'linux', { SHELL: '/usr/bin/zsh' }), `exec '/usr/bin/zsh' '-ilc' 'set +m; claude -p'`)
+  assert.equal(loginCommand('claude -p', 'linux', { SHELL: '/usr/bin/fish' }), `exec '/usr/bin/fish' '-ilc' 'claude -p'`)
+})
+
+const alive = (pid) => {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (err) {
+    return err.code !== 'ESRCH'
+  }
+}
+
+for (const loginShell of ['/bin/bash', '/bin/sh', '/bin/zsh']) test(`a stopped login-shell command leaves no child behind (${loginShell}: job control would put it in its own group)`, { skip: posixOnly('a POSIX sh, process groups and signals') || (existsSync(loginShell) ? false : `no ${loginShell}`) }, async () => {
+  const dir = tempDir()
+  const home = tempDir()
+  const pidFile = join(dir, 'pid')
+  // The child records its pid, then becomes `sleep 30`; `echo after` makes the command compound
+  const inner = `/bin/sh -c 'echo $$ > ${pidFile}; exec sleep 30'; echo after`
+  const run = shellRunner()
+  // No abort: the compound command still runs to its end
+  const quick = await run(loginCommand('/bin/sh -c "exit 0"; echo after', process.platform, { SHELL: loginShell }), dir, 10_000, { HOME: home }, undefined, 'prompt')
+  assert.deepEqual([quick.exitCode, quick.stdout.trim().split('\n').at(-1)], [0, 'after'])
+  let pid
+  try {
+    const ac = new AbortController()
+    const p = run(loginCommand(inner, process.platform, { SHELL: loginShell }), dir, 20_000, { HOME: home }, ac.signal, 'prompt')
+    const started = Date.now()
+    while (!existsSync(pidFile) || readFileSync(pidFile, 'utf8').trim() === '') {
+      if (Date.now() - started > 10_000) throw new Error('the child never started')
+      await new Promise((r) => setTimeout(r, 50))
+    }
+    pid = Number(readFileSync(pidFile, 'utf8').trim())
+    await new Promise((r) => setTimeout(r, 200))
+    ac.abort()
+    const r = await p
+    assert.equal(r.stopped, true)
+    const until = Date.now() + 2_000
+    while (alive(pid) && Date.now() < until) await new Promise((res) => setTimeout(res, 50))
+    assert.equal(alive(pid), false, `child ${pid} outlived the stop`)
+  } finally {
+    if (pid !== undefined && alive(pid)) process.kill(pid, 'SIGKILL')
+  }
 })

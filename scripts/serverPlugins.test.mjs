@@ -431,6 +431,25 @@ test("refused: a ticket provider whose id is not its plugin's (disposed)", (t) =
   assert.deepEqual(registry.ticketProviders('p1').map((p) => p.id), ['right'])
 })
 
+test('decisionProvider: the first plugin on in the project that offers one; its id must be the plugin\'s', (t) => {
+  const provider = (id) => ({ id, available: () => true, ask: async () => ({ answer: { noul: 1 }, usage: { inputTokens: 0, outputTokens: 0 } }) })
+  const a = { manifest: manifest('a'), setup: () => ({ handlers: {}, decisionProvider: provider('a') }) }
+  const b = { manifest: manifest('b'), setup: () => ({ handlers: {}, decisionProvider: provider('b') }) }
+  const none = { manifest: manifest('none'), setup: () => ({ handlers: {} }) }
+  let disposed = 0
+  const wrong = { manifest: manifest('wrong'), setup: () => ({ handlers: {}, decisionProvider: provider('other'), dispose: () => disposed++ }) }
+  const broken = { manifest: manifest('broken'), setup: () => ({ handlers: {}, decisionProvider: { id: 'broken', available: true } }) }
+  const { registry, warnings } = setup(t, [none, wrong, broken, a, b], { projects: { p1: project('p1'), p2: project('p2', { a: { enabled: false } }), p3: project('p3', { a: { enabled: false }, b: { enabled: false } }) } })
+  assert.deepEqual(registry.presence().map((p) => p.id), ['none', 'a', 'b'])
+  assert.match(warnings.join('\n'), /wrong not loaded: its decision provider's id "other" is not the plugin's id/)
+  assert.match(warnings.join('\n'), /broken not loaded: its decision provider has no available or ask function/)
+  assert.equal(disposed, 1)
+  assert.equal(registry.decisionProvider('p1')?.id, 'a')
+  assert.equal(registry.decisionProvider('p2')?.id, 'b')
+  assert.equal(registry.decisionProvider('p3'), null)
+  assert.equal(registry.decisionProvider('gone'), null)
+})
+
 test("refused before setup: a project setting of a kind other than 'string', or with an empty key", (t) => {
   let setups = 0
   const spy = () => {

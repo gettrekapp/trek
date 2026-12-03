@@ -1764,6 +1764,7 @@ test("server.agents with agentInfo (plugins A1b): each agent's glyph, plugin, ca
   const local = all.find((a) => a.provider === 'local')
   assert.equal(local.plugin, 'claude')
   assert.equal(local.listsModels, true)
+  assert.deepEqual(all.map((a) => [a.provider, a.decide]), [['claude', true], ['codex', false], ['gemini', false], ['grok', false], ['local', false]])
   const scoped = (await call('server.agents', { projectId: s.projectId })).result.agents
   assert.deepEqual(scoped.map((a) => [a.provider, a.on]), [['claude', true], ['codex', true], ['gemini', false], ['grok', true], ['local', true]])
 })

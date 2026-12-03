@@ -583,6 +583,7 @@ export class SessionManager {
           approvalModes: agent.approvalModes.map((m) => ({ ...m })),
           ...(agent.defaultApprovalMode ? { defaultApprovalMode: agent.defaultApprovalMode } : {}),
           listsModels: agent.listModels !== undefined,
+          decide: agent.decide !== undefined,
           ...(p.projectId !== undefined ? { on: registry.isOn(p.projectId, agent.id) } : {})
         }
       })

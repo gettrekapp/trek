@@ -1,7 +1,7 @@
 // scripts/workflowValidate.test.mjs — the node registry (registry.ts) and graph validation (validate.ts).
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { NODE_DEFS, portsOf, isNodeKind } from '../src/shared/workflows/registry.ts'
+import { NODE_DEFS, portsOf, isNodeKind, decideKeys, decideOptions } from '../src/shared/workflows/registry.ts'
 
 const node = (id, kind, config = {}, extra = {}) => ({ id, kind, position: { x: 0, y: 0 }, config, ...extra })
 
@@ -15,6 +15,69 @@ test('registry: every kind is defined, ports follow config and onError', () => {
   assert.deepEqual(NODE_DEFS['action.shell'].check({}).map((p) => [p.field, p.message]), [['command', 'Command is empty']])
   assert.deepEqual(NODE_DEFS['logic.wait'].check({ minutes: 0 }).map((p) => p.message), ['Minutes must be a whole number from 1 to 10080'])
   assert.equal(NODE_DEFS['action.startAgent'].waits({ wait: false }), false)
+})
+
+const decideConfig = (over = {}) => ({
+  mode: 'choice',
+  question: 'What kind of change is this?',
+  options: [{ key: 'bug', description: 'a fix' }, { key: 'feature', description: '' }],
+  state: [],
+  threshold: 0.6,
+  provider: 'auto',
+  ...over
+})
+const decideMessages = (config) => NODE_DEFS['decide.ask'].check(config).map((p) => `${p.field}: ${p.message}`)
+
+test('registry: decide.ask ports, outputs, expressions and checks', () => {
+  const def = NODE_DEFS['decide.ask']
+  assert.equal(isNodeKind('decide.ask'), true)
+  assert.equal(def.group, 'decide')
+  assert.equal(def.label, 'Decide')
+  assert.equal(def.sideEffects, false)
+  assert.equal(def.needsWorktree, false)
+  assert.equal(def.waits(decideConfig()), false)
+  // One port per option, then low_confidence, then error when routed
+  assert.deepEqual(portsOf(node('d', 'decide.ask', decideConfig())), ['bug', 'feature', 'low_confidence'])
+  assert.deepEqual(portsOf(node('d', 'decide.ask', decideConfig({ mode: 'yesno', options: [] }), { onError: 'route' })), ['yes', 'no', 'low_confidence', 'error'])
+  assert.deepEqual(def.optionalPorts(decideConfig()), ['low_confidence'])
+  // Keys and options, read leniently
+  assert.deepEqual(decideKeys(decideConfig({ mode: 'score' })), ['bug', 'feature'])
+  assert.deepEqual(decideKeys(decideConfig({ mode: 'yesno' })), ['yes', 'no'])
+  assert.deepEqual(decideOptions({ options: [{ key: 'a' }, 'junk', null, { key: 'b', description: 'B' }] }), [{ key: 'a', description: '' }, { key: 'b', description: 'B' }])
+  assert.deepEqual(decideOptions({}), [])
+  // Outputs: the answer is an enum of the keys, null when an invalid answer went to low_confidence
+  const outputs = def.outputs(decideConfig())
+  assert.deepEqual(Object.keys(outputs), ['answer', 'confidence', 'reason', 'provider'])
+  assert.deepEqual(outputs.answer, { kind: 'enum', values: ['bug', 'feature'], nullable: true })
+  assert.deepEqual(outputs.provider, { kind: 'enum', values: ['jev', 'agent'] })
+  assert.deepEqual(def.expressions(decideConfig({ context: 'Ticket {{ ticket.id }}' })).map((f) => [f.field, f.kind]), [['question', 'template'], ['context', 'template']])
+  // Checks
+  assert.deepEqual(decideMessages(decideConfig()), [])
+  assert.deepEqual(decideMessages(decideConfig({ mode: 'yesno', options: [], yesMeans: 'it is ready', noMeans: '' })), [])
+  assert.deepEqual(decideMessages(decideConfig({ mode: 'maybe' })), ['mode: Mode must be choice, yes/no or score'])
+  assert.deepEqual(decideMessages(decideConfig({ question: '  ' })), ['question: Question is empty'])
+  assert.deepEqual(decideMessages(decideConfig({ options: [{ key: 'bug', description: '' }] })), ['options: A choice needs 2 to 20 options'])
+  const eleven = Array.from({ length: 11 }, (_, i) => ({ key: `level${i}`, description: '' }))
+  assert.deepEqual(decideMessages(decideConfig({ mode: 'score', options: eleven })), ['options: A score needs 2 to 10 levels'])
+  assert.deepEqual(decideMessages(decideConfig({ options: [{ key: 'bug', description: '' }, { key: 'bug', description: '' }] })), ['options: "bug" is used twice'])
+  assert.deepEqual(decideMessages(decideConfig({ options: [{ key: 'Bug', description: '' }, { key: 'low_confidence', description: '' }, { key: '', description: '' }] })), [
+    'options: "Bug" isn\'t a usable key: a lowercase letter, then lowercase letters, digits or _ (at most 30)',
+    'options: "low_confidence" is a port Decide already has: pick another key',
+    'options: An option has no key'
+  ])
+  assert.deepEqual(decideMessages(decideConfig({ options: [{ key: '', description: '' }, { key: '', description: '' }] })), ['options: An option has no key'], 'two empty keys: only "no key"')
+  assert.deepEqual(decideMessages(decideConfig({ options: [{ key: 'a', description: 3 }, { key: 'b', description: '' }] })), ['options: Each option needs a key and a description'])
+  assert.deepEqual(decideMessages(decideConfig({ mode: 'yesno', options: [], yesMeans: 5 })), ['yesMeans: "Yes means" must be text'])
+  assert.deepEqual(decideMessages(decideConfig({ threshold: 1.5 })), ['threshold: Confidence threshold must be a number from 0 to 1'])
+  assert.deepEqual(decideMessages(decideConfig({ threshold: undefined })), ['threshold: Confidence threshold must be a number from 0 to 1'])
+  assert.deepEqual(decideMessages(decideConfig({ provider: 'sometimes' })), ['provider: Provider must be auto, Jev or agent'])
+  assert.deepEqual(decideMessages(decideConfig({ agent: '' })), ['agent: Agent must be an agent id'])
+  assert.deepEqual(decideMessages(decideConfig({ state: ['ok', 3] })), ['state: State must be a list of properties'])
+  assert.deepEqual(decideMessages(decideConfig({ state: ['ok', ''] })), ['state: A State entry is empty'])
+  assert.deepEqual(decideMessages(decideConfig({ state: ['  ', ' '] })), ['state: A State entry is empty'], 'one problem for several empty entries')
+  assert.deepEqual(decideMessages(decideConfig({ state: [' inputs.title', 'worktree.branch\t'] })), ['state: A State entry has spaces around it'], 'one problem for several spaced entries')
+  assert.deepEqual(decideMessages(decideConfig({ state: ['', ' inputs.title'] })), ['state: A State entry is empty', 'state: A State entry has spaces around it'])
+  assert.deepEqual(decideMessages(decideConfig({ context: 7 })), ['context: Context must be text'])
 })
 
 import { validateWorkflow, scopeAt, hasErrors } from '../src/shared/workflows/validate.ts'
@@ -167,4 +230,104 @@ test('onError on the trigger is a warning: it is ignored', () => {
     const w = wf([node('t', 'trigger.manual', {}, { onError }), node('end', 'logic.end')], [edge('e1', 't', 'next', 'end')])
     assert.deepEqual(validateWorkflow(w).map((p) => [p.severity, p.nodeId, p.field, p.message]), [['warning', 't', 'onError', 'a trigger has no error handling: onError is ignored']], onError)
   }
+})
+
+import { decideProblems, resolveDecideProvider } from '../src/shared/workflows/validate.ts'
+import { typeAt } from '../src/shared/workflows/properties.ts'
+
+const decideWf = (config = decideConfig(), edges) =>
+  wf(
+    [node('t', 'trigger.manual'), node('d', 'decide.ask', config), node('end', 'logic.end')],
+    edges ?? [edge('e1', 't', 'next', 'd'), edge('e2', 'd', 'bug', 'end'), edge('e3', 'd', 'feature', 'end')]
+  )
+
+test('validateWorkflow: Decide may leave low_confidence unconnected, not its answers', () => {
+  assert.deepEqual(messages(decideWf()), [])
+  assert.deepEqual(messages(decideWf(decideConfig(), [edge('e1', 't', 'next', 'd'), edge('e2', 'd', 'bug', 'end')])), [
+    "error:d:feature isn't connected: connect it to the next step or to End"
+  ])
+  const wired = [edge('e1', 't', 'next', 'd'), edge('e2', 'd', 'bug', 'end'), edge('e3', 'd', 'feature', 'end'), edge('e4', 'd', 'low_confidence', 'end')]
+  assert.deepEqual(messages(decideWf(decideConfig(), wired)), [])
+  // continue on error needs one way out: Decide has several
+  const w = decideWf()
+  w.nodes[1].onError = 'continue'
+  assert.deepEqual(messages(w), ['error:d:"continue on error" needs a step with one way out: use route instead'])
+})
+
+test('validateWorkflow: Decide State paths must be readable there', () => {
+  const w = decideWf(decideConfig({ state: ['worktree.branch', 'inputs.title', 'steps.nope.stdout', 'ticket'] }))
+  w.inputs = [{ key: 'title', label: 'Title', type: 'string', required: true }]
+  assert.deepEqual(validateWorkflow(w).map((p) => `${p.nodeId}:${p.field}:${p.message}`), ["d:state:steps.nope.stdout isn't available here"])
+})
+
+test('validateWorkflow: a State path to a step after the Decide, or on only one branch before it, is refused', () => {
+  const later = wf(
+    [node('t', 'trigger.manual'), node('d', 'decide.ask', decideConfig({ state: ['steps.sh.stdout'] })), node('sh', 'action.shell', { command: 'ls' }), node('end', 'logic.end')],
+    [edge('e1', 't', 'next', 'd'), edge('e2', 'd', 'bug', 'sh'), edge('e3', 'd', 'feature', 'end'), edge('e4', 'sh', 'next', 'end')]
+  )
+  assert.deepEqual(validateWorkflow(later).map((p) => `${p.nodeId}:${p.field}:${p.message}`), ["d:state:steps.sh.stdout isn't available here"])
+  const branch = wf(
+    [
+      node('t', 'trigger.manual'), node('if', 'logic.if', { condition: 'true' }), node('sh', 'action.shell', { command: 'ls' }),
+      node('d', 'decide.ask', decideConfig({ state: ['steps.sh.stdout'] })), node('end', 'logic.end')
+    ],
+    [
+      edge('e1', 't', 'next', 'if'), edge('e2', 'if', 'true', 'sh'), edge('e3', 'if', 'false', 'd'), edge('e4', 'sh', 'next', 'd'),
+      edge('e5', 'd', 'bug', 'end'), edge('e6', 'd', 'feature', 'end')
+    ]
+  )
+  assert.deepEqual(validateWorkflow(branch).map((p) => `${p.nodeId}:${p.field}:${p.message}`), ["d:state:steps.sh.stdout isn't available here"])
+  const empty = decideWf(decideConfig({ state: ['worktree.branch', ' '] }))
+  assert.deepEqual(validateWorkflow(empty).map((p) => `${p.nodeId}:${p.field}:${p.message}`), ['d:state:A State entry is empty'], "no \" isn't available here\"")
+  const spaced = decideWf(decideConfig({ state: [' worktree.branch', 'inputs.nope '] }))
+  assert.deepEqual(validateWorkflow(spaced).map((p) => `${p.nodeId}:${p.field}:${p.message}`), ['d:state:A State entry has spaces around it'], 'no path with a hidden space')
+})
+
+test('scope: a later step reads the Decide answer as an enum of its keys', () => {
+  const w = wf(
+    [node('t', 'trigger.manual'), node('d', 'decide.ask', decideConfig()), node('if', 'logic.if', { condition: 'steps.d.answer == "bug"' }), node('end', 'logic.end')],
+    [edge('e1', 't', 'next', 'd'), edge('e2', 'd', 'bug', 'if'), edge('e3', 'd', 'feature', 'if'), edge('e4', 'if', 'true', 'end'), edge('e5', 'if', 'false', 'end')]
+  )
+  assert.deepEqual(messages(w), [])
+  assert.deepEqual(typeAt(scopeAt(w, 'if'), ['steps', 'd', 'answer']).type, { kind: 'enum', values: ['bug', 'feature'], nullable: true }, 'null when a bad answer went to low_confidence')
+  assert.deepEqual(typeAt(scopeAt(w, 'if'), ['steps', 'd', 'confidence']).type, { kind: 'number' })
+})
+
+const jevOn = { jev: true, agents: ['claude'], defaultAgent: 'claude' }
+const jevOff = { jev: false, agents: ['claude'], defaultAgent: 'claude' }
+
+test('resolveDecideProvider: Auto is Jev with a key, else the agent; the agent defaults to the project default, then Claude', () => {
+  assert.deepEqual(resolveDecideProvider(decideConfig(), jevOn), { provider: 'jev', agent: 'claude' })
+  assert.deepEqual(resolveDecideProvider(decideConfig(), jevOff), { provider: 'agent', agent: 'claude' })
+  assert.deepEqual(resolveDecideProvider(decideConfig({ provider: 'jev' }), jevOff), { provider: 'jev', agent: null })
+  assert.deepEqual(resolveDecideProvider(decideConfig({ provider: 'agent', agent: 'codex' }), jevOn), { provider: 'agent', agent: 'codex' })
+  assert.deepEqual(resolveDecideProvider(decideConfig({ provider: 'agent' }), { jev: false, agents: [], defaultAgent: null }), { provider: 'agent', agent: 'claude' })
+  assert.deepEqual(resolveDecideProvider(decideConfig({ provider: 'nonsense' }), jevOn), { provider: 'jev', agent: 'claude' }, 'an unknown provider reads as auto')
+})
+
+test('decideProblems: Jev without a key, an agent that cannot answer', () => {
+  assert.deepEqual(decideProblems(decideWf(), jevOn), [])
+  assert.deepEqual(decideProblems(decideWf(), jevOff), [])
+  assert.deepEqual(decideProblems(decideWf(decideConfig({ provider: 'jev' })), jevOff), [
+    { severity: 'warning', nodeId: 'd', field: 'provider', message: 'Jev needs a TypeSafe key (Settings → Plugins → TypeSafe)' }
+  ])
+  assert.deepEqual(decideProblems(decideWf(decideConfig({ provider: 'agent', agent: 'codex' })), jevOn), [
+    { severity: 'error', nodeId: 'd', field: 'agent', message: "codex can't answer decisions: pick an agent that can, or use Jev" }
+  ])
+  assert.deepEqual(decideProblems(decideWf(decideConfig({ agent: 'codex' })), jevOff), [
+    { severity: 'error', nodeId: 'd', field: 'agent', message: "codex can't answer decisions: pick an agent that can, or add a TypeSafe key for Jev (Settings → Plugins → TypeSafe)" }
+  ])
+  assert.deepEqual(decideProblems(decideWf(decideConfig({ agent: 'codex' })), jevOn), [
+    { severity: 'warning', nodeId: 'd', field: 'agent', message: "if Jev fails, codex can't answer instead" }
+  ])
+  assert.deepEqual(decideProblems(decideWf(decideConfig({ provider: 'agent' })), { jev: true, agents: [], defaultAgent: null }), [
+    { severity: 'error', nodeId: 'd', field: 'agent', message: "claude can't answer decisions on this server: use Jev" }
+  ], 'no "pick an agent" when no other agent can answer')
+  assert.deepEqual(decideProblems(decideWf(decideConfig({ provider: 'agent', agent: 'codex' })), { jev: false, agents: [], defaultAgent: null }), [
+    { severity: 'error', nodeId: 'd', field: 'agent', message: "codex can't answer decisions on this server: add a TypeSafe key for Jev (Settings → Plugins → TypeSafe)" }
+  ], 'no "pick an agent" when no agent can answer')
+  assert.deepEqual(decideProblems(decideWf(decideConfig({ provider: 'agent' })), { jev: false, agents: [], defaultAgent: null }), [
+    { severity: 'error', nodeId: 'd', field: 'agent', message: "claude can't answer decisions on this server: add a TypeSafe key for Jev (Settings → Plugins → TypeSafe)" }
+  ], 'no "use Jev" without a key')
+  assert.deepEqual(decideProblems(good, jevOff), [], 'no Decide steps, no problems')
 })

@@ -6,6 +6,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { BUILTIN_SERVER_PLUGINS } from '../plugins/builtin.server.ts'
+import { agentProblem } from '../src/shared/plugins/agents.ts'
 import { PLUGIN_OWNED_SETTINGS, applySettingsPatch, isSettingsKey } from '../server/src/projects/settings.ts'
 import { removeDir } from './testPlatform.mjs'
 import { projectDir } from '../src/main/claudeSessionService.ts'
@@ -176,4 +177,42 @@ test("claude: its agent lists Claude Code's skills and the MCP servers Claude Co
     else process.env[k] = v
     removeDir(dir)
   }
+})
+
+test('only Claude can answer a Decide step (W2a): a one-shot, tool-less, MCP-less call with JSON output', () => {
+  const agents = agentPlugins.flatMap(agentsOf)
+  const claude = agents.find((a) => a.id === 'claude')
+  for (const id of ['local', 'codex', 'gemini', 'grok']) assert.equal(agents.find((a) => a.id === id).decide, undefined, id)
+  const spec = claude.decide.launch({ server: {}, project: {} })
+  assert.equal(spec.head, 'claude')
+  assert.equal(spec.command, "claude -p --output-format json --tools '' --strict-mcp-config")
+  // The project's claudeCommand wins, as for sessions
+  assert.equal(claude.decide.launch({ server: { command: '/s/claude' }, project: { claudeCommand: '/p/claude' } }).head, '/p/claude')
+  assert.equal(claude.decide.launch({ server: { command: '/s/claude' }, project: {} }).head, '/s/claude')
+})
+
+test("Claude's decide reply: the JSON envelope's result, else the raw output; an error envelope throws", () => {
+  const { decide } = agentPlugins.flatMap(agentsOf).find((a) => a.id === 'claude')
+  assert.equal(decide.reply('{"type":"result","is_error":false,"result":"{\\"answer\\":\\"bug\\"}"}\n'), '{"answer":"bug"}')
+  assert.equal(decide.reply('  {"answer":"bug","confidence":0.9}  '), '{"answer":"bug","confidence":0.9}', 'no envelope: the text as it is, trimmed')
+  assert.equal(decide.reply('not json at all'), 'not json at all')
+  assert.throws(() => decide.reply('{"type":"result","is_error":true,"result":"Credit balance is too low"}'), /^Error: Claude: Credit balance is too low$/)
+})
+
+test('agentProblem: a decide hook needs launch and reply functions', () => {
+  const base = agentPlugins.flatMap(agentsOf).find((a) => a.id === 'codex')
+  assert.equal(agentProblem(base), null)
+  assert.equal(agentProblem({ ...base, decide: { launch: () => null, reply: (s) => s } }), null)
+  assert.equal(agentProblem({ ...base, decide: { launch: () => null } }), 'has a decide without launch and reply functions')
+  assert.equal(agentProblem({ ...base, decide: 'yes' }), 'has a decide without launch and reply functions')
+})
+
+test("Claude's decide reply reads the envelope strictly: errors first, login-shell noise before it, no type no envelope", () => {
+  const { decide } = agentPlugins.flatMap(agentsOf).find((a) => a.id === 'claude')
+  assert.throws(() => decide.reply('{"type":"result","is_error":true,"subtype":"error_during_execution","errors":["x"]}'), /^Error: Claude: x$/)
+  assert.throws(() => decide.reply('{"type":"result","is_error":true,"subtype":"error_max_turns"}'), /^Error: Claude: error_max_turns$/)
+  assert.throws(() => decide.reply('{"type":"result","is_error":true}'), /^Error: Claude: the call failed$/)
+  assert.equal(decide.reply('Welcome to zsh!\n\n{"type":"result","is_error":false,"result":"{\\"answer\\":\\"bug\\"}"}\n'), '{"answer":"bug"}', 'a banner line before the envelope')
+  assert.throws(() => decide.reply('banner\n{"type":"result","is_error":true,"result":"Not logged in"}'), /^Error: Claude: Not logged in$/)
+  assert.equal(decide.reply('{"result":"x"}'), '{"result":"x"}', 'no type: not an envelope, the raw text')
 })

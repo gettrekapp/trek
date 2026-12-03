@@ -6,6 +6,7 @@ import { codedError } from '../errors.ts'
 import { recordSubject } from '../history/record.ts'
 import { requireString } from '../validate.ts'
 import type { V2Context } from '../v2.ts'
+import { decideAvailability } from './decideStatus.ts'
 import { summaryOf, type WorkflowEngine } from './engine.ts'
 import { checkWorkflowInput, deleteWorkflow, saveWorkflow } from './model.ts'
 import { isActive, type WorkflowRunStore } from './runStore.ts'
@@ -135,5 +136,8 @@ export const workflowHandlers: Record<string, Handler> = {
     ctx.projects.require(projectId)
     e.cancel(projectId, requireString(p.runId, 'runId'))
     return null
-  }
+  },
+
+  /** What the project's Decide steps can use now (W2a): the client's Decide palette and problems */
+  'workflow.decideStatus': (p, ctx) => decideAvailability(ctx, requireString(p.projectId, 'projectId'))
 }

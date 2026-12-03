@@ -1,9 +1,10 @@
 // The node kinds a workflow is built from (PROTOCOL.md, "Workflows"): one definition each, read by
 // the server's engine and validation and by the canvas, so the two always agree.
-import type { NodeKind, PropertyType, WorkflowNode, WorkflowProblem } from '../model/workflows.ts'
+import type { DecideOption, NodeKind, PropertyType, WorkflowNode, WorkflowProblem } from '../model/workflows.ts'
+import { DECIDE_KEY_RE, DECIDE_LIMITS, DECIDE_RESERVED_KEYS, MAX_DECIDE_STATE } from '../model/workflows.ts'
 import { T } from './properties.ts'
 
-export type NodeGroup = 'trigger' | 'action' | 'logic'
+export type NodeGroup = 'trigger' | 'action' | 'logic' | 'decide'
 
 export interface ExpressionField {
   field: string
@@ -17,6 +18,8 @@ export interface NodeDef {
   label: string
   /** Its output ports, before onError's `error` */
   ports(config: Record<string, unknown>): string[]
+  /** Ports that may be left unconnected (Decide's low_confidence); the rest must be wired */
+  optionalPorts?(config: Record<string, unknown>): string[]
   /** Its outputs' types, read as steps.<id>.<name> by later nodes */
   outputs(config: Record<string, unknown>): Record<string, PropertyType>
   /** Problems in the config's own values (not its expressions' types) */
@@ -48,6 +51,56 @@ const none = (): Record<string, PropertyType> => ({})
 const next = (): string[] => ['next']
 const never = (): boolean => false
 const noExpr = (): ExpressionField[] => []
+export const isObject = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v)
+
+/** A Decide step's options, read leniently: non-objects dropped, a missing key or description as '' */
+export function decideOptions(config: Record<string, unknown>): DecideOption[] {
+  if (!Array.isArray(config.options)) return []
+  return config.options.filter(isObject).map((o) => ({ key: str(o.key), description: str(o.description) }))
+}
+
+/** A Decide step's answer keys, in order: its ports before low_confidence */
+export function decideKeys(config: Record<string, unknown>): string[] {
+  return config.mode === 'yesno' ? ['yes', 'no'] : decideOptions(config).map((o) => o.key)
+}
+
+function checkDecide(c: Record<string, unknown>): WorkflowProblem[] {
+  const problems: WorkflowProblem[] = []
+  const mode = c.mode
+  if (mode !== 'choice' && mode !== 'yesno' && mode !== 'score') problems.push(problem('mode', 'Mode must be choice, yes/no or score'))
+  problems.push(...required(c, 'question', 'Question'))
+  if (mode === 'choice' || mode === 'score') {
+    const [min, max] = DECIDE_LIMITS[mode]
+    const raw = c.options
+    if (!Array.isArray(raw) || raw.length < min || raw.length > max) {
+      problems.push(problem('options', mode === 'choice' ? `A choice needs ${min} to ${max} options` : `A score needs ${min} to ${max} levels`))
+    }
+    if (Array.isArray(raw) && raw.some((o) => !isObject(o) || typeof o.key !== 'string' || (o.description !== undefined && typeof o.description !== 'string'))) {
+      problems.push(problem('options', 'Each option needs a key and a description'))
+    } else {
+      const keys = decideOptions(c).map((o) => o.key)
+      for (const key of new Set(keys)) {
+        if (key === '') problems.push(problem('options', 'An option has no key'))
+        else if (!DECIDE_KEY_RE.test(key)) problems.push(problem('options', `"${key}" isn't a usable key: a lowercase letter, then lowercase letters, digits or _ (at most 30)`))
+        else if (DECIDE_RESERVED_KEYS.includes(key)) problems.push(problem('options', `"${key}" is a port Decide already has: pick another key`))
+        if (key !== '' && keys.filter((k) => k === key).length > 1) problems.push(problem('options', `"${key}" is used twice`))
+      }
+    }
+  }
+  if (c.yesMeans !== undefined && typeof c.yesMeans !== 'string') problems.push(problem('yesMeans', '"Yes means" must be text'))
+  if (c.noMeans !== undefined && typeof c.noMeans !== 'string') problems.push(problem('noMeans', '"No means" must be text'))
+  const t = c.threshold
+  if (typeof t !== 'number' || !Number.isFinite(t) || t < 0 || t > 1) problems.push(problem('threshold', 'Confidence threshold must be a number from 0 to 1'))
+  if (c.provider !== 'auto' && c.provider !== 'jev' && c.provider !== 'agent') problems.push(problem('provider', 'Provider must be auto, Jev or agent'))
+  if (c.agent !== undefined && (typeof c.agent !== 'string' || c.agent.trim() === '')) problems.push(problem('agent', 'Agent must be an agent id'))
+  if (!Array.isArray(c.state) || c.state.length > MAX_DECIDE_STATE || c.state.some((p) => typeof p !== 'string')) problems.push(problem('state', 'State must be a list of properties'))
+  else {
+    if (c.state.some((p) => p.trim() === '')) problems.push(problem('state', 'A State entry is empty'))
+    if (c.state.some((p) => p.trim() !== '' && p.trim() !== p)) problems.push(problem('state', 'A State entry has spaces around it'))
+  }
+  if (c.context !== undefined && typeof c.context !== 'string') problems.push(problem('context', 'Context must be text'))
+  return problems
+}
 
 const action = (kind: NodeKind, label: string, d: Partial<NodeDef>): NodeDef => ({
   kind, group: 'action', label, ports: next, outputs: none, check: () => [], expressions: noExpr,
@@ -118,7 +171,16 @@ export const NODE_DEFS: Record<NodeKind, NodeDef> = {
     check: (c) => required(c, 'url', 'Pull request link'),
     expressions: (c) => template(c, 'url'),
     needsWorktree: true
-  })
+  }),
+  'decide.ask': {
+    kind: 'decide.ask', group: 'decide', label: 'Decide',
+    ports: (c) => [...decideKeys(c), 'low_confidence'],
+    optionalPorts: () => ['low_confidence'],
+    outputs: (c) => ({ answer: T.nullable(T.enumOf(decideKeys(c))), confidence: T.number, reason: T.string, provider: T.enumOf(['jev', 'agent']) }),
+    check: checkDecide,
+    expressions: (c) => template(c, 'question', 'context'),
+    needsWorktree: false, sideEffects: false, waits: never
+  }
 }
 
 export function isNodeKind(kind: unknown): kind is NodeKind {

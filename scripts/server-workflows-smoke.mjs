@@ -207,6 +207,7 @@ try {
   await panel.locator('.workflows-empty button:has-text("+ New workflow")').click()
   const stored = async () => (await project()).workflows?.[0] ?? null
   check('New saves a workflow', await until(async () => (await stored())?.name ?? null, 'New workflow'), 'New workflow')
+  check('…off until it is turned on', (await stored())?.enabled ?? null, false)
   await panel.locator('.settings-tab:text-is("Editor")').click()
   const canvas = panel.locator('.wf-canvas')
   const inspector = panel.locator('.wf-inspector')
@@ -239,12 +240,13 @@ try {
   console.log(`     (the canvas is ${await canvasWidth()}px wide at the default window size)`)
   check('at the default window size the canvas is at least 400px wide', await until(async () => (await canvasWidth()) >= 400, true), true)
 
-  // A palette click adds Run command in view, selected; its empty command is a problem, so the save turns the workflow off
+  // A palette click adds Run command in view, selected; its empty command is a problem, and the workflow stays off
   await panel.locator('.wf-palette-item[data-kind="action.shell"]').click()
   check('a palette click adds Run command', await until(() => card('shell1').count(), 1), 1)
   check('…selected in the inspector', await until(() => inspector.locator('.wf-inspector-title').textContent().catch(() => null), 'Run command'), 'Run command')
-  check('…saved with its problem, which turns the workflow off', await until(async () => (await stored())?.enabled ?? null, false), false)
-  check('…and the page says so', await until(() => panel.locator('.workflow-notice').textContent().catch(() => null), 'Saved. It has problems now, so it was turned off'), 'Saved. It has problems now, so it was turned off')
+  check('…saved with its problem, and the workflow stays off', await until(async () => (await stored())?.enabled ?? null, false), false)
+  check('…and the strip says it can’t run', await until(() => panel.locator('.wf-strip .wf-strip-count').textContent().catch(() => null), '1 problem, 1 warning · it can’t run until it is fixed'), '1 problem, 1 warning · it can’t run until it is fixed')
+  check('…with no "turned off" notice, since it was never on', await panel.locator('.workflow-notice').count(), 0)
   check('the strip lists the problem', await until(async () => (await panel.locator('.wf-strip-item').allTextContents()).some((t) => t.includes('Command is empty')), true), true)
 
   const command = inspector.getByLabel('Command', { exact: true })

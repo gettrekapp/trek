@@ -3,6 +3,7 @@ import type { CreateWorktreeRequest, SessionTarget, WindowBackend } from './back
 import type { BackendFeatures } from './backendFeatures'
 import type { AgentModel } from '../../shared/plugins/agents'
 import type { RunStatus, WorkflowProblem, WorkflowRun, WorkflowRunSummary } from '../../shared/model/workflows'
+import type { DecideAvailability } from '../../shared/workflows/validate'
 
 type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : false
 function assertType<T extends true>(): T | void {}
@@ -63,4 +64,5 @@ export function checks(backend: WindowBackend): void {
   assertType<Returns<typeof workflows.runs.list, Promise<WorkflowRunSummary[]>>>()
   assertType<Returns<typeof workflows.runs.get, Promise<WorkflowRun>>>()
   assertType<Returns<typeof workflows.runs.cancel, Promise<void>>>()
+  assertType<Returns<typeof workflows.decideStatus, Promise<DecideAvailability>>>()
 }

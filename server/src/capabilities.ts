@@ -12,7 +12,8 @@ import { CAPABILITY } from '../../src/shared/protocolV2.ts'
  * `promote.listen`, `promote.claim` and `promote.answer`, and promote_to_primary's
  * `promote.request` / `promote.settled`. `push` (6b): `push.setGrant`, `push.clearGrant` and
  * `push.status`, a phone's relay grant for background push. `automations`: `automation.*` and `Project.automations`. `workflows`: `workflow.*`, `workflowRun.*`,
- * `Project.workflows` and `Project.workflowRuns`.
+ * `Project.workflows` and `Project.workflowRuns`. `workflowDecide` (W2a): workflows' Decide steps
+ * (`decide.ask`, `workflow.decideStatus`, `StepRecord.decision`, `AgentInfo.decide`).
  * `tasks`: `task.*`, `Project.tasks` and the `tasksEnabled` setting.
  * `history`: `history.list` and the
  * `history.added` event, the worktree history. `projectHistory` (All History): `history.list`'s
@@ -37,6 +38,7 @@ export const STATIC_CAPABILITIES: readonly string[] = [
   CAPABILITY.push,
   CAPABILITY.automations,
   CAPABILITY.workflows,
+  CAPABILITY.workflowDecide,
   CAPABILITY.tasks,
   CAPABILITY.history,
   CAPABILITY.projectHistory,

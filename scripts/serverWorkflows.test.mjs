@@ -29,7 +29,9 @@ function setup({ sessionStatus = () => 'done' } = {}) {
   const projects = new ProjectState({ hub, store: { save() {}, remove() {} }, onSummariesChange() {} }, [project])
   const runs = new WorkflowRunStore(tempDir())
   const history = new HistoryStore(tempDir())
-  const workflows = new WorkflowEngine({ projects, runs, history, env: { now: () => 1, call: async () => null, startSession: () => 's', sessionStatus: (_p, id) => { const status = sessionStatus(id); return status === undefined ? undefined : { status, running: true } }, shell: async () => ({}) } })
+  // A clock that moves on each read, as a real one does between two runs (a stuck clock leaves same-ms runs to the id tie-break)
+  let clock = 0
+  const workflows = new WorkflowEngine({ projects, runs, history, env: { now: () => ++clock, call: async () => null, startSession: () => 's', sessionStatus: (_p, id) => { const status = sessionStatus(id); return status === undefined ? undefined : { status, running: true } }, shell: async () => ({}) } })
   const call = (method, params, attribution) => dispatchV2(method, { projectId: 'p1', ...params }, { hub, projects, history, workflows, workflowRuns: runs, sessions: { agentRegistry: { checkOn() {} } }, ...(attribution ? { attribution } : {}) })
   const kinds = () => history.feed('p1', { types: ['workflow'] }).events.map((e) => e.kind)
   return { call, projects, workflows, runs, kinds }
@@ -216,4 +218,20 @@ test('workflow.run refuses a worktree with no branch checked out (detached HEAD)
   s.projects.apply('p1', (d) => { delete d.repositories[0].worktrees[0].branch })
   const out = await s.call('workflow.run', { workflowId: id, worktreeId: 'wt1' })
   assert.deepEqual([out.error?.code, out.error?.message], ['BAD_REQUEST', 'the worktree has no branch checked out'])
+})
+
+test('workflow.decideStatus: what Decide steps can use in the project; an unknown project is NOT_FOUND', async () => {
+  const hub = new TopicHub()
+  const project = { id: 'p1', name: 'Demo', settings: {}, globalSessions: [], repositories: [] }
+  const projects = new ProjectState({ hub, store: { save() {}, remove() {} }, onSummariesChange() {} }, [project])
+  const agentRegistry = { all: () => [{ id: 'claude', decide: {} }, { id: 'codex' }], isOn: () => true, has: () => true }
+  const plugins = { decisionProvider: () => ({ id: 'typesafe', available: () => true }) }
+  const store = { llmDefault: () => ({ provider: 'claude' }) }
+  const call = (params) => dispatchV2('workflow.decideStatus', params, { hub, projects, plugins, store, sessions: { agentRegistry } })
+  assert.deepEqual((await call({ projectId: 'p1' })).result, { jev: true, agents: ['claude'], defaultAgent: 'claude' })
+  assert.equal((await call({ projectId: 'zz' })).error.code, 'NOT_FOUND')
+})
+
+test('welcome lists workflowDecide', () => {
+  assert.ok(welcomeCapabilities(false).includes('workflowDecide'))
 })
