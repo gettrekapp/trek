@@ -38,6 +38,8 @@ function EditorBody({ workflow, offline, visible }: Props): React.JSX.Element {
   const { session, state } = useCanvasSession(workflow, setNotice)
   const [selected, setSelected] = useState<string | null>(null)
   const [focus, setFocus] = useState<StepFocus | null>(null)
+  // The selected step, while it exists (a delete, an undo or another window's change can take it away)
+  const current = selected !== null && state.graph.nodes.some((n) => n.id === selected) ? selected : null
   const problems = useMemo(() => validateWorkflow({ inputs: workflow.inputs, ...state.graph }), [workflow.inputs, state.graph])
   const flow = useReactFlow()
   const canvasRef = useRef<HTMLDivElement>(null)
@@ -119,7 +121,16 @@ function EditorBody({ workflow, offline, visible }: Props): React.JSX.Element {
           }}
           containerRef={canvasRef}
         />
-        <WorkflowInspector workflow={workflow} graph={state.graph} nodeId={selected} problems={problems} disabled={offline} onChange={session.change} />
+        <WorkflowInspector
+          workflow={workflow}
+          graph={state.graph}
+          nodeId={current}
+          problems={problems}
+          disabled={offline}
+          onChange={session.change}
+          onNotice={setNotice}
+          onDeselect={() => setSelected(null)}
+        />
         {quickAdd && (
           <QuickAdd
             graph={state.graph}

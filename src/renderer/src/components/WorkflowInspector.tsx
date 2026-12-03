@@ -11,6 +11,7 @@ import { useAgentCatalog } from '../agents'
 import { useAppStore } from '../store'
 import type { Graph } from '../workflowGraph'
 import { KIND_LINES, connect, disconnect, isTrigger, numberConfig, numberText, portTargets, removeElements, setConfig, setOnError, targetChoices } from '../workflowGraph'
+import { saveNotice } from '../workflows'
 import { scopeForStep, sessionSources } from '../workflowScope'
 import { AgentNote } from './AgentBits'
 import { ExpressionField } from './ExpressionField'
@@ -25,21 +26,25 @@ interface Props {
   problems: readonly WorkflowProblem[]
   disabled: boolean
   onChange(next: Graph, coalesce?: string): void
+  /** The Editor's notice: an inputs save that turned the workflow off */
+  onNotice(text: string | null): void
+  /** No step is selected any more (after Delete step) */
+  onDeselect(): void
 }
 
-export function WorkflowInspector({ workflow, graph, nodeId, problems, disabled, onChange }: Props): React.JSX.Element {
+export function WorkflowInspector({ workflow, graph, nodeId, problems, disabled, onChange, onNotice, onDeselect }: Props): React.JSX.Element {
   const node = nodeId === null ? undefined : graph.nodes.find((n) => n.id === nodeId)
   if (!node || !isNodeKind(node.kind)) {
     return (
-      <aside className="wf-inspector" aria-label="Workflow">
+      <aside className="wf-inspector" aria-label="Workflow inputs">
         <h3 className="wf-inspector-title">{workflow.name}</h3>
         <p className="muted">Select a step to edit it. Add steps from the left, by dragging one onto the canvas, or by double-clicking the canvas.</p>
         <h4 className="wf-inspector-heading">Inputs</h4>
-        <WorkflowInputsEditor workflow={workflow} offline={disabled} />
+        <WorkflowInputsEditor workflow={workflow} offline={disabled} onSaved={(r, from) => onNotice(saveNotice(from, {}, r.problems))} />
       </aside>
     )
   }
-  return <StepInspector workflow={workflow} graph={graph} node={node} problems={problems} disabled={disabled} onChange={onChange} />
+  return <StepInspector workflow={workflow} graph={graph} node={node} problems={problems} disabled={disabled} onChange={onChange} onDeselect={onDeselect} />
 }
 
 interface StepProps {
@@ -49,9 +54,10 @@ interface StepProps {
   problems: readonly WorkflowProblem[]
   disabled: boolean
   onChange(next: Graph, coalesce?: string): void
+  onDeselect(): void
 }
 
-function StepInspector({ workflow, graph, node, problems, disabled, onChange }: StepProps): React.JSX.Element {
+function StepInspector({ workflow, graph, node, problems, disabled, onChange, onDeselect }: StepProps): React.JSX.Element {
   const def = NODE_DEFS[node.kind]
   const draft = useMemo(() => ({ inputs: workflow.inputs, nodes: graph.nodes, edges: graph.edges }), [workflow.inputs, graph])
   const scope = useMemo(() => scopeForStep(draft, node.id), [draft, node.id])
@@ -67,7 +73,15 @@ function StepInspector({ workflow, graph, node, problems, disabled, onChange }: 
         <h3 className="wf-inspector-title">{def.label}</h3>
         <code className="wf-node-id">{node.id}</code>
         {!isTrigger(node) && (
-          <button type="button" className="link-button wf-inspector-delete" disabled={disabled} onClick={() => onChange(removeElements(graph, [node.id], []))}>
+          <button
+            type="button"
+            className="link-button wf-inspector-delete"
+            disabled={disabled}
+            onClick={() => {
+              onChange(removeElements(graph, [node.id], []))
+              onDeselect()
+            }}
+          >
             Delete step
           </button>
         )}
@@ -175,7 +189,9 @@ function KindFields({ node, draft, scope, disabled, set }: KindProps): React.JSX
           <label className="wf-field">
             <span className="wf-field-label">Repository</span>
             <select value={text(c.repositoryId)} disabled={disabled} onChange={(e) => set({ repositoryId: e.target.value })}>
-              {!repositories?.some((r) => r.id === c.repositoryId) && <option value={text(c.repositoryId)}>Choose a repository</option>}
+              {!repositories?.some((r) => r.id === c.repositoryId) && (
+                <option value={text(c.repositoryId)}>{text(c.repositoryId) === '' ? 'Choose a repository' : `${text(c.repositoryId)} (not in this project)`}</option>
+              )}
               {(repositories ?? []).map((r) => (
                 <option key={r.id} value={r.id}>
                   {r.name}
@@ -291,7 +307,7 @@ function WaitFields({ config, disabled, set }: { config: Record<string, unknown>
         <input type="checkbox" checked={config.wait === true} disabled={disabled} onChange={(e) => set({ wait: e.target.checked })} />
         Wait for the agent to finish
       </label>
-      {config.wait === true && (
+      {(config.wait === true || config.timeoutMinutes !== undefined) && (
         <NumberField label="Time limit (minutes, default 60)" value={config.timeoutMinutes} disabled={disabled} onChange={(v) => set({ timeoutMinutes: v }, 'timeoutMinutes')} />
       )}
     </>
@@ -303,13 +319,14 @@ function AgentChoice({ llm, disabled, onChange }: { llm: LlmSelection | undefine
   const catalog = useAgentCatalog()
   const serverDefault = useAppStore((s) => s.serverAgents?.llmDefault)
   return (
-    <div className="wf-field">
+    <fieldset className="wf-field wf-agent-choice" disabled={disabled}>
       <label className="wf-check">
-        <input type="checkbox" checked={!llm} disabled={disabled} onChange={(e) => onChange(e.target.checked ? undefined : globalStart(serverDefault, catalog))} />
+        <input type="checkbox" checked={!llm} onChange={(e) => onChange(e.target.checked ? undefined : globalStart(serverDefault, catalog))} />
         The project&apos;s default agent
       </label>
+      <span className="wf-field-hint muted">Runs without a worktree use the Global agent; the agent needs Trek&apos;s tools there.</span>
       {llm && <LlmPicker value={llm} onChange={onChange} catalog={catalog} />}
       <AgentNote llm={llm} />
-    </div>
+    </fieldset>
   )
 }

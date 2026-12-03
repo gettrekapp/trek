@@ -6893,3 +6893,4 @@ body.resizing-row {
 .wf-port-name { flex: 0 0 52px; font-family: var(--mono); font-size: 12px; }
 .wf-port-name.port-error { color: var(--danger); }
 .wf-port-row select { flex: 1; min-width: 0; }
+.wf-agent-choice { margin: 0; padding: 0; border: 0; }
