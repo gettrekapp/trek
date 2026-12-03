@@ -136,7 +136,7 @@ test('validateWorkflow: edge messages, empty from, config-less nodes', () => {
   assert.deepEqual(msgs([node('t', 'trigger.manual'), node('t2', 'trigger.manual')], []), ["next isn't connected: connect it to the next step or to End", 'only one trigger per workflow'])
   assert.deepEqual(msgs([node('t', 'trigger.manual'), node('end', 'logic.end')], [edge('e1', 't', 'next', 'end'), edge('e2', 'end', 'next', 'gone')]), ['connection to a step that is gone'])
   assert.deepEqual(msgs([node('t', 'trigger.manual'), node('b', 'bogus')], [edge('e1', 't', 'next', 'b')]), ['connection to an unknown step', "next isn't connected: connect it to the next step or to End", 'unknown step kind bogus'])
-  assert.deepEqual(msgs([node('t', 'trigger.manual'), node('s', 'action.shell', { command: 'x' })], [edge('e1', 't', 'next', 's'), edge('e2', 's', 'next', 't')]), ['nothing can lead into the trigger', "next isn't connected: connect it to the next step or to End"].sort((x, y) => 0))
+  assert.deepEqual(msgs([node('t', 'trigger.manual'), node('s', 'action.shell', { command: 'x' })], [edge('e1', 't', 'next', 's'), edge('e2', 's', 'next', 't')]), ['nothing can lead into the trigger', "next isn't connected: connect it to the next step or to End"])
   const p = wf([node('t', 'trigger.manual'), node('p', 'action.sendPrompt', { from: '', prompt: 'x', wait: false }), node('end', 'logic.end')], [edge('e1', 't', 'next', 'p'), edge('e2', 'p', 'next', 'end')])
   assert.deepEqual(validateWorkflow(p).map((x) => x.message), ['Session is empty'])
   const bad = wf([node('t', 'trigger.manual'), { id: 'x', kind: 'action.shell', position: { x: 0, y: 0 } }], [edge('e1', 't', 'next', 'x')])
