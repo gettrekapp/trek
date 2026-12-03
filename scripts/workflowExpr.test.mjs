@@ -42,3 +42,44 @@ test('parseExpr: errors carry the position', () => {
     assert.throws(() => parseExpr(text), (err) => err.message === message && err.at === at, text)
   }
 })
+import { checkExpr, evalExpr } from '../src/shared/workflows/expr.ts'
+
+const scope = T.object({
+  pr: T.nullable(T.object({ state: T.enumOf(['open', 'closed', 'merged']), url: T.string })),
+  steps: T.object({ sh: T.object({ exitCode: T.number, stdout: T.string }) }),
+  worktree: T.object({ customTags: T.list(T.string), note: T.nullable(T.string) }),
+  inputs: T.object({ go: T.boolean })
+})
+
+test('checkExpr: well-typed conditions have no problems', () => {
+  for (const text of [
+    'pr.state == "merged"',
+    'pr == null',
+    'steps.sh.exitCode != 0 && steps.sh.stdout contains "FAIL"',
+    'worktree.customTags contains "urgent"',
+    'pr.state in ["open", "merged"]',
+    '!inputs.go || worktree.note == null'
+  ]) assert.deepEqual(checkExpr(text, scope, 'boolean'), [], text)
+})
+
+test('checkExpr: type errors name the problem', () => {
+  const one = (text) => checkExpr(text, scope, 'boolean').map((p) => p.message)
+  assert.deepEqual(one('pr.state == "done"'), ['"done" is not one of pr.state\'s values: open, closed, merged'])
+  assert.deepEqual(one('pr.title == "x"'), ['unknown property pr.title'])
+  assert.deepEqual(one('steps.sh.exitCode > "1"'), ['> needs two numbers or two dates, not number and text'])
+  assert.deepEqual(one('steps.sh.exitCode == null'), ['steps.sh.exitCode is never empty'])
+  assert.deepEqual(one('steps.sh.stdout'), ['the condition must be yes/no, not text'])
+  assert.deepEqual(one('inputs.go && steps.sh.exitCode'), ['&& needs yes/no on both sides, not number'])
+  assert.deepEqual(one('pr.state =='), ['expected a value'])
+})
+
+test('evalExpr: null-safe', () => {
+  const values = { pr: null, steps: { sh: { exitCode: 1, stdout: 'x FAIL' } }, worktree: { customTags: ['urgent'], note: null }, inputs: { go: false } }
+  const run = (text) => evalExpr(text, values)
+  assert.equal(run('pr.state == "merged"'), false)
+  assert.equal(run('pr == null'), true)
+  assert.equal(run('steps.sh.exitCode != 0 && steps.sh.stdout contains "FAIL"'), true)
+  assert.equal(run('worktree.customTags contains "urgent"'), true)
+  assert.equal(run('pr.state in ["open"]'), false)
+  assert.equal(run('!inputs.go'), true)
+})
