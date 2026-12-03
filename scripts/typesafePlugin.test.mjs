@@ -20,7 +20,7 @@ const REQUEST = { state: { 'inputs.title': 'Fix crash' }, question: { type: 'cho
 
 /**
  * A stub of the systemone endpoint. `replies` are [status, body] per request in order (the last one repeats);
- * 'hang' holds the request open. `onRequest` runs as each request arrives.
+ * 'hang' holds the request open; a body of { partial: true } sends the headers and part of a body, then holds it. `onRequest` runs as each request arrives.
  */
 async function jevStub(t, replies, onRequest = () => {}) {
   const requests = []
@@ -34,7 +34,9 @@ async function jevStub(t, replies, onRequest = () => {}) {
       if (reply === 'hang') return
       const [status, value] = reply
       res.writeHead(status, { 'content-type': 'application/json' })
-      res.end(JSON.stringify(value))
+      // { partial: true }: the headers and the start of a body, then nothing; { raw }: that text as the body
+      if (value?.partial) return res.write('{"answers":')
+      res.end(value?.raw !== undefined ? value.raw : JSON.stringify(value))
     })
   })
   await new Promise((r) => server.listen(0, '127.0.0.1', r))
@@ -87,6 +89,12 @@ test('Jev client: 401 and the request errors fail at once, with the API\'s messa
   assert.equal(invalid.requests.length, 1)
   const tooBig = await jevStub(t, [[413, 'nope']])
   await assert.rejects(client(tooBig).jev.ask(REQUEST), { message: 'TypeSafe refused the question: TypeSafe returned 413' })
+  const badRequest = await jevStub(t, [[400, { message: 'state: too many entries' }]])
+  await assert.rejects(client(badRequest).jev.ask(REQUEST), { message: 'TypeSafe refused the question: state: too many entries' })
+  assert.equal(badRequest.requests.length, 1)
+  const notJson = await jevStub(t, [[200, { raw: '<html>oops</html>' }]])
+  await assert.rejects(client(notJson).jev.ask(REQUEST), { message: "TypeSafe's reply is not JSON" })
+  assert.equal(notJson.requests.length, 1)
   const noAnswer = await jevStub(t, [[200, { answers: {} }]])
   await assert.rejects(client(noAnswer).jev.ask(REQUEST), { message: "TypeSafe's reply has no answer" })
 })
@@ -97,6 +105,45 @@ test('Jev client: an attempt that takes too long is retried, then fails', async 
   assert.equal(stub.requests.length, 3)
 })
 
+test('Jev client: a reply without usage counts no tokens', async (t) => {
+  const stub = await jevStub(t, [[200, { answers: { decision: ANSWER } }]])
+  assert.deepEqual(await client(stub).jev.ask(REQUEST), { answer: ANSWER, usage: { inputTokens: 0, outputTokens: 0 } })
+})
+
+test('Jev client: a reply whose body stops coming is timed out and retried', async (t) => {
+  const stub = await jevStub(t, [[200, { partial: true }], OK])
+  const { jev, waits } = client(stub, { timeoutMs: 50 })
+  assert.equal((await jev.ask(REQUEST)).answer.choice, 'bug')
+  assert.equal(stub.requests.length, 2)
+  assert.deepEqual(waits, [1000])
+  const stuck = await jevStub(t, [[200, { partial: true }]])
+  await assert.rejects(client(stuck, { timeoutMs: 50 }).jev.ask(REQUEST), { message: 'TypeSafe did not answer within 0.05 s (tried 3 times)' })
+  assert.equal(stuck.requests.length, 3)
+})
+
+test('Jev client: stopping while an error reply is read says it was stopped', async (t) => {
+  const stub = await jevStub(t, [[422, { partial: true }]])
+  const controller = new AbortController()
+  const fetchThenStop = async (...args) => {
+    const res = await fetch(...args)
+    setTimeout(() => controller.abort(), 10)
+    return res
+  }
+  const { jev } = client(stub, { fetch: fetchThenStop })
+  await assert.rejects(jev.ask(REQUEST, controller.signal), { message: 'the request was stopped' })
+  assert.equal(stub.requests.length, 1)
+})
+
+test('Jev client: the default wait between tries ends at once when stopped', async (t) => {
+  const controller = new AbortController()
+  const stub = await jevStub(t, [[429, {}], OK], () => setTimeout(() => controller.abort(), 20))
+  const jev = createJevClient({ key: keySlot(), endpoint: stub.url })
+  const started = Date.now()
+  await assert.rejects(jev.ask(REQUEST, controller.signal), { message: 'the request was stopped' })
+  assert.ok(Date.now() - started < 500, 'it did not wait out the 1 s')
+  assert.equal(stub.requests.length, 1)
+})
+
 test('Jev client: an unreachable TypeSafe is retried, then fails', async (t) => {
   const stub = await jevStub(t, [OK])
   const closed = createServer()
@@ -104,7 +151,7 @@ test('Jev client: an unreachable TypeSafe is retried, then fails', async (t) => 
   const port = closed.address().port
   await new Promise((r) => closed.close(r))
   const { jev, waits } = client({ url: `http://127.0.0.1:${port}` })
-  await assert.rejects(jev.ask(REQUEST), /^Error: could not reach TypeSafe: .+ \(tried 3 times\)$/)
+  await assert.rejects(jev.ask(REQUEST), /^Error: could not reach TypeSafe: .+ \(ECONNREFUSED\) \(tried 3 times\)$/)
   assert.deepEqual(waits, [1000, 4000])
   assert.equal(stub.requests.length, 0)
 })

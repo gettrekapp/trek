@@ -75,6 +75,8 @@ export function createJevClient(options: JevClientOptions): JevClient {
     }
   }
 
+  const tooSlow = (): Retryable => new Retryable(`TypeSafe did not answer within ${timeoutMs / 1000} s`)
+
   async function attempt(apiKey: string, body: string, signal?: AbortSignal): Promise<DecisionReply> {
     const timeout = AbortSignal.timeout(timeoutMs)
     let res: Response
@@ -87,8 +89,9 @@ export function createJevClient(options: JevClientOptions): JevClient {
       })
     } catch (err) {
       if (signal?.aborted) throw stopped()
-      if (timeout.aborted) throw new Retryable(`TypeSafe did not answer within ${timeoutMs / 1000} s`)
-      throw new Retryable(`could not reach TypeSafe: ${(err as Error).message}`)
+      if (timeout.aborted) throw tooSlow()
+      const code = (err as { cause?: { code?: unknown } }).cause?.code
+      throw new Retryable(`could not reach TypeSafe: ${(err as Error).message}${typeof code === 'string' && code ? ` (${code})` : ''}`)
     }
     if (res.status === 401) {
       await res.body?.cancel().catch(() => {})
@@ -98,12 +101,18 @@ export function createJevClient(options: JevClientOptions): JevClient {
       await res.body?.cancel().catch(() => {})
       throw new Retryable(res.status === 429 ? 'TypeSafe is limiting requests for this key' : res.status === 529 ? 'TypeSafe is overloaded' : `TypeSafe returned ${res.status}`)
     }
-    if (!res.ok) throw new Error(`TypeSafe refused the question: ${await apiMessage(res)}`)
+    if (!res.ok) {
+      const message = await apiMessage(res)
+      // a stop while the error body was read is a stop, not the API's answer
+      if (signal?.aborted) throw stopped()
+      throw new Error(`TypeSafe refused the question: ${message}`)
+    }
     let text: string
     try {
       text = (await readBodyCapped(res, MAX_JSON_BYTES, "TypeSafe's reply")).toString('utf8')
     } catch (err) {
       if (signal?.aborted) throw stopped()
+      if (timeout.aborted) throw tooSlow()
       throw new Error((err as Error).message)
     }
     let parsed: { answers?: Record<string, unknown>; usage?: { input_tokens?: unknown; output_tokens?: unknown } }
