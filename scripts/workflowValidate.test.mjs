@@ -73,6 +73,8 @@ test('registry: decide.ask ports, outputs, expressions and checks', () => {
   assert.deepEqual(decideMessages(decideConfig({ provider: 'sometimes' })), ['provider: Provider must be auto, Jev or agent'])
   assert.deepEqual(decideMessages(decideConfig({ agent: '' })), ['agent: Agent must be an agent id'])
   assert.deepEqual(decideMessages(decideConfig({ state: ['ok', 3] })), ['state: State must be a list of properties'])
+  assert.deepEqual(decideMessages(decideConfig({ state: ['ok', ''] })), ['state: A State entry is empty'])
+  assert.deepEqual(decideMessages(decideConfig({ state: ['  ', ' '] })), ['state: A State entry is empty'], 'one problem for several empty entries')
   assert.deepEqual(decideMessages(decideConfig({ context: 7 })), ['context: Context must be text'])
 })
 
@@ -256,6 +258,27 @@ test('validateWorkflow: Decide State paths must be readable there', () => {
   assert.deepEqual(validateWorkflow(w).map((p) => `${p.nodeId}:${p.field}:${p.message}`), ["d:state:steps.nope.stdout isn't available here"])
 })
 
+test('validateWorkflow: a State path to a step after the Decide, or on only one branch before it, is refused', () => {
+  const later = wf(
+    [node('t', 'trigger.manual'), node('d', 'decide.ask', decideConfig({ state: ['steps.sh.stdout'] })), node('sh', 'action.shell', { command: 'ls' }), node('end', 'logic.end')],
+    [edge('e1', 't', 'next', 'd'), edge('e2', 'd', 'bug', 'sh'), edge('e3', 'd', 'feature', 'end'), edge('e4', 'sh', 'next', 'end')]
+  )
+  assert.deepEqual(validateWorkflow(later).map((p) => `${p.nodeId}:${p.field}:${p.message}`), ["d:state:steps.sh.stdout isn't available here"])
+  const branch = wf(
+    [
+      node('t', 'trigger.manual'), node('if', 'logic.if', { condition: 'true' }), node('sh', 'action.shell', { command: 'ls' }),
+      node('d', 'decide.ask', decideConfig({ state: ['steps.sh.stdout'] })), node('end', 'logic.end')
+    ],
+    [
+      edge('e1', 't', 'next', 'if'), edge('e2', 'if', 'true', 'sh'), edge('e3', 'if', 'false', 'd'), edge('e4', 'sh', 'next', 'd'),
+      edge('e5', 'd', 'bug', 'end'), edge('e6', 'd', 'feature', 'end')
+    ]
+  )
+  assert.deepEqual(validateWorkflow(branch).map((p) => `${p.nodeId}:${p.field}:${p.message}`), ["d:state:steps.sh.stdout isn't available here"])
+  const empty = decideWf(decideConfig({ state: ['worktree.branch', ' '] }))
+  assert.deepEqual(validateWorkflow(empty).map((p) => `${p.nodeId}:${p.field}:${p.message}`), ['d:state:A State entry is empty'], "no \" isn't available here\"")
+})
+
 test('scope: a later step reads the Decide answer as an enum of its keys', () => {
   const w = wf(
     [node('t', 'trigger.manual'), node('d', 'decide.ask', decideConfig()), node('if', 'logic.if', { condition: 'steps.d.answer == "bug"' }), node('end', 'logic.end')],
@@ -293,5 +316,11 @@ test('decideProblems: Jev without a key, an agent that cannot answer', () => {
   assert.deepEqual(decideProblems(decideWf(decideConfig({ agent: 'codex' })), jevOn), [
     { severity: 'warning', nodeId: 'd', field: 'agent', message: "if Jev fails, codex can't answer instead" }
   ])
+  assert.deepEqual(decideProblems(decideWf(decideConfig({ provider: 'agent' })), { jev: true, agents: [], defaultAgent: null }), [
+    { severity: 'error', nodeId: 'd', field: 'agent', message: "claude can't answer decisions on this server: use Jev" }
+  ], 'no "pick Claude" when it is Claude that cannot answer')
+  assert.deepEqual(decideProblems(decideWf(decideConfig({ provider: 'agent', agent: 'codex' })), { jev: false, agents: [], defaultAgent: null }), [
+    { severity: 'error', nodeId: 'd', field: 'agent', message: "codex can't answer decisions on this server: use Jev" }
+  ], 'no "pick Claude" when no agent can answer')
   assert.deepEqual(decideProblems(good, jevOff), [], 'no Decide steps, no problems')
 })
