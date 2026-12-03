@@ -20,6 +20,7 @@ import {
 import { agentProblem, type AgentProvider } from '../../../src/shared/plugins/agents.ts'
 import type { PluginHandler, PluginInstance, PluginStreamHandler, PluginMcpTool, PluginWorktree, PrServerProvider, ServerPlugin, ServerPluginHost, WorktreeLifecycle } from '../../../src/shared/plugins/server.ts'
 import type { TicketProvider } from '../../../src/shared/plugins/tickets.ts'
+import type { DecisionProvider } from '../../../src/shared/plugins/decisions.ts'
 import type { ActivityEvent } from '../../../src/shared/plugins/activity.ts'
 import { isCoreSettingsKey, type PluginSettingRules } from '../projects/settings.ts'
 import { repoIn } from '../projects/model.ts'
@@ -172,6 +173,8 @@ export interface PluginRegistry {
   ticketProviders(projectId: string): TicketProvider[]
   /** The PR providers of the plugins on in the project, in registration order (plugins P3) */
   prProviders(projectId: string): PrServerProvider[]
+  /** The decision provider of the first plugin on in the project that has one (Workflows W2a), or null */
+  decisionProvider(projectId: string): DecisionProvider | null
   /** Every registered plugin's PR provider, on in a project or not: the watch checks their sign-ins */
   allPrProviders(): PrServerProvider[]
   /** Every set-up plugin's agents (plugins A1), in registration order; the agent registry sorts them */
@@ -532,6 +535,19 @@ export function createPluginRegistry(options: PluginRegistryOptions): PluginRegi
       instance.dispose?.()
       continue
     }
+    const decisions = instance.decisionProvider
+    if (decisions && decisions.id !== manifest.id) {
+      refuse(`its decision provider's id ${JSON.stringify(decisions.id)} is not the plugin's id`)
+      dropActivity(manifest.id)
+      instance.dispose?.()
+      continue
+    }
+    if (decisions && (typeof decisions.available !== 'function' || typeof decisions.ask !== 'function')) {
+      refuse('its decision provider has no available or ask function')
+      dropActivity(manifest.id)
+      instance.dispose?.()
+      continue
+    }
     const agentRefusal = agentsRefusal(manifest, instance.agentProviders, agentOwners, mcpSuffixes)
     if (agentRefusal) {
       refuse(agentRefusal)
@@ -679,6 +695,7 @@ export function createPluginRegistry(options: PluginRegistryOptions): PluginRegi
     },
     ticketProviders: (projectId) => on(projectId).flatMap((e) => (e.instance.ticketProvider ? [e.instance.ticketProvider] : [])),
     prProviders: (projectId) => on(projectId).flatMap((e) => (e.instance.prProvider ? [e.instance.prProvider] : [])),
+    decisionProvider: (projectId) => on(projectId).find((e) => e.instance.decisionProvider)?.instance.decisionProvider ?? null,
     lifecycles: () => [...entries.values()].flatMap((e) => (e.instance.worktreeLifecycle ? [{ id: e.manifest.id, lifecycle: e.instance.worktreeLifecycle }] : [])),
     allPrProviders: () => [...entries.values()].flatMap((e) => (e.instance.prProvider ? [e.instance.prProvider] : [])),
     agentProviders: () =>
