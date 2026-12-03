@@ -2,7 +2,7 @@
 // Settings tab's inputs editor, the Run dialog's form and the Editor tab's outline. A workflow's
 // problems come from the shared validateWorkflow, the server's own check, so the two always agree.
 import type { NodeKind, RunStatus, Workflow, WorkflowInput, WorkflowInputDraft, WorkflowNode, WorkflowProblem, WorkflowRunSummary, WorkflowSettings } from '../../shared/model/workflows.ts'
-import { MAX_RUN_INPUT_TEXT, MAX_WORKFLOW_NAME } from '../../shared/model/workflows.ts'
+import { MAX_RUN_INPUT_TEXT, MAX_WORKFLOW_INPUTS, MAX_WORKFLOW_NAME } from '../../shared/model/workflows.ts'
 import type { GitWorktreeInfo } from '../../shared/types'
 import { NODE_DEFS, isNodeKind, portsOf } from '../../shared/workflows/registry.ts'
 import { hasErrors, validateWorkflow } from '../../shared/workflows/validate.ts'
@@ -253,10 +253,19 @@ export interface InputRow {
   type: WorkflowInput['type']
   required: boolean
   optionsText: string
+  /** A stored choice has a comma in it, which the comma-separated text would split; dropped once the choices are retyped */
+  commaOption?: boolean
 }
 
 export function inputRowsFrom(inputs: readonly WorkflowInput[]): InputRow[] {
-  return inputs.map((i) => ({ key: i.key, label: i.label, type: i.type, required: i.required, optionsText: (i.options ?? []).join(', ') }))
+  return inputs.map((i) => ({
+    key: i.key,
+    label: i.label,
+    type: i.type,
+    required: i.required,
+    optionsText: (i.options ?? []).join(', '),
+    ...((i.options ?? []).some((o) => o.includes(',')) ? { commaOption: true } : {})
+  }))
 }
 
 export const parseOptions = (text: string): string[] =>
@@ -288,6 +297,7 @@ export function checkInputRows(rows: readonly InputRow[]): (string | null)[] {
     const label = r.label.trim()
     if (label === '' || label.length > 80) return 'Label: 1–80 characters'
     if (r.type === 'enum') {
+      if (r.commaOption) return "Choices: options can't contain commas"
       const options = parseOptions(r.optionsText)
       if (options.length < 1 || options.length > 50 || options.some((o) => o.length > 80) || new Set(options).size !== options.length) {
         return 'Choices: 1–50 different ones, separated by commas'
@@ -295,6 +305,14 @@ export function checkInputRows(rows: readonly InputRow[]): (string | null)[] {
     }
     return null
   })
+}
+
+/** "+ Add input" is offered: fewer than the server's 20 */
+export const canAddInput = (rows: readonly InputRow[]): boolean => rows.length < MAX_WORKFLOW_INPUTS
+
+/** The editor's problem as a whole (the server refuses more than 20 inputs); null when fine. Checked with checkInputRows before a save. */
+export function inputsFormError(rows: readonly InputRow[]): string | null {
+  return rows.length > MAX_WORKFLOW_INPUTS ? `At most ${MAX_WORKFLOW_INPUTS} inputs` : null
 }
 
 /** "+ Add input": the next free inputN */
@@ -309,6 +327,9 @@ export function newInputRow(rows: readonly InputRow[]): InputRow {
 
 /** The dialog's fields by input key: text as typed (a number's too), yes/no as a boolean */
 export type RunForm = Record<string, string | boolean>
+
+/** A plain decimal: sign, digits, fraction, exponent (Number() would also take 0x10, 0b11, Infinity) */
+const PLAIN_NUMBER = /^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/
 
 export function initialRunForm(defs: readonly WorkflowInput[]): RunForm {
   return Object.fromEntries(defs.map((d) => [d.key, d.type === 'boolean' ? false : '']))
@@ -338,8 +359,9 @@ export function runInputsFrom(form: RunForm, defs: readonly WorkflowInput[]): { 
       if (text.length > MAX_RUN_INPUT_TEXT) errors[d.key] = `${d.label} is too long (at most ${MAX_RUN_INPUT_TEXT} characters)`
       else inputs[d.key] = text
     } else if (d.type === 'number') {
-      const n = Number(text.trim())
-      if (Number.isFinite(n)) inputs[d.key] = n
+      const t = text.trim()
+      const n = Number(t)
+      if (PLAIN_NUMBER.test(t) && Number.isFinite(n)) inputs[d.key] = n
       else errors[d.key] = `${d.label} must be a number`
     } else if ((d.options ?? []).includes(text)) {
       inputs[d.key] = text
@@ -408,7 +430,7 @@ export function nodeSummary(n: WorkflowNode): string {
     case 'action.setTag':
       return c.tag === null ? 'Clears the tag' : typeof c.tag === 'string' && c.tag ? c.tag : 'No tag yet'
     case 'action.setNote':
-      return `${c.mode === 'append' ? 'Append' : 'Replace'}: ${firstLine(c.note, 60)}`
+      return firstLine(c.note, 60) ? `${c.mode === 'append' ? 'Append' : 'Replace'}: ${firstLine(c.note, 60)}` : 'No note yet'
     case 'action.setTicket':
       return firstLine(c.ticket) || 'No ticket yet'
     case 'action.linkPr':

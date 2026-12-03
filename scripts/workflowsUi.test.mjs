@@ -3,6 +3,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
   allowsNoWorktree,
+  canAddInput,
   changesNothing,
   checkInputRows,
   deleteErrorText,
@@ -11,6 +12,7 @@ import {
   editorOutline,
   initialRunForm,
   initialWorktree,
+  inputsFormError,
   inputRowsFrom,
   inputsFromRows,
   isInvalid,
@@ -287,4 +289,26 @@ test('nodeSummary: one line per kind', () => {
   assert.equal(nodeSummary(n('action.setTag', { tag: null })), 'Clears the tag')
   assert.equal(nodeSummary(n('action.setNote', { mode: 'append', note: 'Done' })), 'Append: Done')
   assert.equal(nodeSummary(n('action.shell', { command: 'x'.repeat(100) })).length, 80)
+})
+
+test('input limits: at most 20 inputs, and no commas inside a stored choice', () => {
+  const rows = (n) => Array.from({ length: n }, (_, i) => ({ key: `k${i}`, label: 'L', type: 'string', required: false, optionsText: '' }))
+  assert.equal(canAddInput(rows(19)), true)
+  assert.equal(canAddInput(rows(20)), false)
+  assert.equal(inputsFormError(rows(20)), null)
+  assert.equal(inputsFormError(rows(21)), 'At most 20 inputs')
+  const [stored] = inputRowsFrom([{ key: 'size', label: 'Size', type: 'enum', options: ['S, small', 'M'], required: false }])
+  assert.equal(checkInputRows([stored])[0], "Choices: options can't contain commas")
+  assert.equal(checkInputRows([{ ...stored, commaOption: false }])[0], null, 'once retyped, the commas separate')
+  assert.equal('commaOption' in inputRowsFrom([{ key: 'size', label: 'Size', type: 'enum', options: ['S'], required: false }])[0], false)
+})
+
+test('runInputsFrom: numbers are plain decimals only', () => {
+  const defs = [{ key: 'n', label: 'N', type: 'number', required: false }]
+  for (const text of ['0x10', '0b11', '1_000', 'Infinity', '1e', '.']) assert.deepEqual(runInputsFrom({ n: text }, defs).errors, { n: 'N must be a number' }, text)
+  for (const [text, value] of [['-3', -3], ['+2.5', 2.5], ['.5', 0.5], ['1e3', 1000], ['4.', 4], ['2.5E-1', 0.25]]) assert.equal(runInputsFrom({ n: text }, defs).inputs.n, value, text)
+})
+
+test('nodeSummary: an empty note', () => {
+  assert.equal(nodeSummary({ id: 'x', kind: 'action.setNote', position: { x: 0, y: 0 }, config: { mode: 'replace', note: '' } }), 'No note yet')
 })
