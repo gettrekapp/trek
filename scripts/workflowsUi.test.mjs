@@ -1,0 +1,167 @@
+// scripts/workflowsUi.test.mjs — the Workflows page's pure helpers (src/renderer/src/workflows.ts).
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import {
+  allowsNoWorktree,
+  changesNothing,
+  deleteErrorText,
+  draftFromWorkflow,
+  duplicateDraft,
+  isInvalid,
+  listRowState,
+  nameError,
+  newWorkflowDraft,
+  problemsOf,
+  runBlocked,
+  runErrorText,
+  saveErrorText,
+  saveNotice,
+  settingsSave,
+  sortWorkflows,
+  triggerSummary,
+  withSettings,
+  workflowSave,
+  workflowsForWorktree
+} from '../src/renderer/src/workflows.ts'
+import { validateWorkflow } from '../src/shared/workflows/validate.ts'
+
+const trigger = (config = {}) => ({ id: 'trigger', kind: 'trigger.manual', position: { x: 0, y: 0 }, config })
+const end = () => ({ id: 'end', kind: 'logic.end', position: { x: 280, y: 0 }, config: {} })
+const toEnd = () => ({ id: 'e1', from: { node: 'trigger', port: 'next' }, to: { node: 'end' } })
+const wf = (id, over = {}) => ({ id, name: id.toUpperCase(), enabled: true, version: 1, inputs: [], nodes: [trigger(), end()], edges: [toEnd()], settings: { concurrency: 'skip' }, createdAt: 1, updatedAt: 1, ...over })
+// The trigger's next is not connected: an error, so the server stores it off
+const broken = (id, over = {}) => wf(id, { enabled: false, edges: [], ...over })
+const run = (id, workflowId, status, over = {}) => ({ id, workflowId, status, subject: null, by: 'user', startedAt: 1, updatedAt: 1, ...over })
+
+test('problemsOf: the shared check, cached per workflow object; isInvalid on errors only', () => {
+  const w = broken('a')
+  const first = problemsOf(w)
+  assert.equal(first[0].message, "next isn't connected: connect it to the next step or to End")
+  assert.equal(problemsOf(w), first, 'the same array for the same object')
+  assert.equal(isInvalid(w), true)
+  assert.equal(isInvalid(wf('b')), false)
+  const loose = wf('c', { nodes: [trigger(), end(), { id: 'w', kind: 'logic.wait', position: { x: 0, y: 0 }, config: { minutes: 5 } }] })
+  assert.equal(isInvalid(loose), false, 'a step the trigger cannot reach is a warning')
+  assert.equal(problemsOf(loose).some((p) => p.severity === 'warning'), true)
+})
+
+test('sortWorkflows: by name, any case, then id; none is an empty list', () => {
+  assert.deepEqual(sortWorkflows([wf('b', { name: 'beta' }), wf('a', { name: 'Alpha' }), wf('c', { name: 'alpha' })]).map((w) => w.id), ['a', 'c', 'b'])
+  assert.deepEqual(sortWorkflows(undefined), [])
+})
+
+test('triggerSummary and allowsNoWorktree read the trigger', () => {
+  assert.equal(triggerSummary(wf('a')), 'Manual')
+  assert.equal(triggerSummary({ nodes: [end()] }), 'No trigger')
+  assert.equal(allowsNoWorktree(wf('a')), false)
+  assert.equal(allowsNoWorktree(wf('a', { nodes: [trigger({ allowNoWorktree: true }), end()] })), true)
+})
+
+test("listRowState: an active run's state first (running, waiting, queued), else the last run's, else never; Off when off and idle", () => {
+  const last = run('r0', 'a', 'failed')
+  assert.deepEqual(listRowState(wf('a'), undefined), { mark: 'never', line: 'Manual · Not run yet', invalid: false })
+  assert.deepEqual(listRowState(wf('a', { lastRun: last }), []), { mark: 'failed', line: 'Manual · Last run failed', invalid: false })
+  assert.equal(listRowState(wf('a', { lastRun: last }), [run('r1', 'a', 'queued'), run('r2', 'a', 'waiting')]).mark, 'waiting')
+  assert.equal(listRowState(wf('a'), [run('r1', 'a', 'queued'), run('r2', 'a', 'running')]).mark, 'running')
+  assert.equal(listRowState(wf('a'), [run('r1', 'other', 'running')]).mark, 'never', "another workflow's run")
+  assert.deepEqual(listRowState(broken('a'), []), { mark: 'never', line: 'Manual · Off', invalid: true })
+  assert.equal(listRowState(wf('a', { enabled: false }), [run('r1', 'a', 'running')]).line, 'Manual · Running now', 'a run still going on a workflow turned off')
+})
+
+test('runBlocked and workflowsForWorktree: only enabled workflows without errors run, and only on a branch', () => {
+  assert.equal(runBlocked(wf('a')), null)
+  assert.equal(runBlocked(wf('a', { enabled: false })), 'Turn it on to run it')
+  assert.equal(runBlocked(broken('a')), 'Fix the problems to run it')
+  const list = [wf('b'), broken('a'), wf('c', { enabled: false }), wf('d', { name: 'A first' })]
+  assert.deepEqual(workflowsForWorktree(list, { branch: 'feat' }).map((w) => w.id), ['d', 'b'])
+  assert.deepEqual(workflowsForWorktree(list, {}), [], 'a detached worktree: the server refuses it')
+  assert.deepEqual(workflowsForWorktree(undefined, { branch: 'feat' }), [])
+})
+
+test('newWorkflowDraft: a Manual trigger straight into End, named, on, with no problems', () => {
+  const d = newWorkflowDraft()
+  assert.equal(d.name, 'New workflow')
+  assert.equal(d.enabled, true)
+  assert.equal('id' in d, false)
+  assert.deepEqual(d.nodes.map((n) => n.kind), ['trigger.manual', 'logic.end'])
+  assert.deepEqual(validateWorkflow(d), [])
+  assert.notEqual(newWorkflowDraft().nodes, d.nodes, 'a fresh draft each time')
+})
+
+test('draftFromWorkflow keeps what a save takes and drops the server fields; a deep copy', () => {
+  const w = wf('a', { description: 'Ship it', version: 4, lastRun: run('r', 'a', 'succeeded') })
+  const d = draftFromWorkflow(w)
+  assert.deepEqual(Object.keys(d).sort(), ['description', 'edges', 'enabled', 'id', 'inputs', 'name', 'nodes', 'settings'])
+  d.nodes[0].config.x = 1
+  assert.equal('x' in w.nodes[0].config, false)
+  assert.equal('description' in draftFromWorkflow(wf('b')), false)
+})
+
+test('duplicateDraft: no id, " copy" (then " copy 2"), off, the same steps', () => {
+  const w = wf('a', { name: 'Ship' })
+  const d = duplicateDraft(w, ['Ship'])
+  assert.equal('id' in d, false)
+  assert.deepEqual([d.name, d.enabled], ['Ship copy', false])
+  assert.deepEqual(d.nodes, w.nodes)
+  assert.equal(duplicateDraft(w, ['Ship', 'Ship copy']).name, 'Ship copy 2')
+  assert.equal(duplicateDraft(wf('b', { name: 'x'.repeat(80) }), []).name.length, 80)
+})
+
+test('withSettings: the stored workflow with the patch; allowNoWorktree goes on the trigger', () => {
+  const w = wf('a', { description: 'Old' })
+  assert.equal(withSettings(w, { name: '  Ship  ' }).name, 'Ship')
+  assert.equal('description' in withSettings(w, { description: '  ' }), false, 'blank clears it')
+  assert.equal(withSettings(w, { description: ' New ' }).description, 'New')
+  assert.equal(withSettings(w, { concurrency: 'queue' }).settings.concurrency, 'queue')
+  assert.equal(withSettings(w, { enabled: false }).enabled, false)
+  const on = withSettings(w, { allowNoWorktree: true })
+  assert.deepEqual(on.nodes[0].config, { allowNoWorktree: true })
+  assert.deepEqual(on.nodes[1], w.nodes[1], 'other steps untouched')
+  const off = withSettings(wf('b', { nodes: [trigger({ allowNoWorktree: true, keep: 1 }), end()] }), { allowNoWorktree: false })
+  assert.deepEqual(off.nodes[0].config, { keep: 1 })
+  const inputs = [{ key: 'n', label: 'N', type: 'number', required: false }]
+  assert.deepEqual(withSettings(w, { inputs }).inputs, inputs)
+  assert.equal(withSettings(w, {}).id, 'a')
+})
+
+test('settingsSave and workflowSave: the draft with the version it was made from, for expectedVersion', () => {
+  const w = wf('a', { version: 7 })
+  const s = settingsSave(w, { name: 'Ship' })
+  assert.equal(s.expectedVersion, 7)
+  assert.equal(s.draft.name, 'Ship')
+  assert.deepEqual(workflowSave(w), { draft: draftFromWorkflow(w), expectedVersion: 7 })
+})
+
+test('changesNothing: a patch that leaves the stored workflow as it is is never sent', () => {
+  const w = wf('a', { description: 'Old' })
+  assert.equal(changesNothing(w, {}), true)
+  assert.equal(changesNothing(w, { name: ' A ', description: 'Old ', enabled: true, concurrency: 'skip', allowNoWorktree: false }), true)
+  assert.equal(changesNothing(w, { name: 'B' }), false)
+  assert.equal(changesNothing(w, { allowNoWorktree: true }), false)
+  assert.equal(changesNothing(w, { inputs: [{ key: 'n', label: 'N', type: 'number', required: false }] }), false)
+})
+
+test('saveNotice: a save whose problems keep it off says so', () => {
+  const err = [{ severity: 'error', message: 'x' }]
+  const warn = [{ severity: 'warning', message: 'x' }]
+  assert.equal(saveNotice(wf('a', { enabled: false }), { enabled: true }, err), 'Saved, but it stays off: fix the problems to enable it')
+  assert.equal(saveNotice(wf('a'), { inputs: [] }, err), 'Saved. It has problems now, so it was turned off')
+  assert.equal(saveNotice(wf('a', { enabled: false }), { name: 'x' }, err), null, 'it was off already')
+  assert.equal(saveNotice(wf('a'), { enabled: true }, warn), null)
+})
+
+test('error texts: CONFLICT has its own words; anything else is the usual text (undefined)', () => {
+  const conflict = Object.assign(new Error('busy'), { code: 'CONFLICT' })
+  assert.equal(deleteErrorText(conflict), 'A run of it is still going: cancel the run first')
+  assert.match(runErrorText(conflict), /already running there/)
+  assert.equal(saveErrorText(conflict), 'It was changed elsewhere: reload to see the change')
+  assert.equal(deleteErrorText(new Error('x')), undefined)
+  assert.equal(saveErrorText(new Error('x')), undefined)
+  assert.equal(runErrorText(Object.assign(new Error('x'), { code: 'BAD_REQUEST' })), undefined)
+})
+
+test('nameError', () => {
+  assert.equal(nameError('  '), 'A workflow needs a name')
+  assert.equal(nameError('x'.repeat(81)), 'At most 80 characters')
+  assert.equal(nameError(' Ship '), null)
+})
