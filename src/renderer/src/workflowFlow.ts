@@ -26,6 +26,8 @@ export type StepCardData = {
   warnings: number
   /** On a run's graph: its last record's status; null when the run never reached it, and in the editor */
   status: StepStatus | null
+  /** On a run's graph: what the step decided (`bug · 0.82`); absent elsewhere */
+  result?: string
 }
 
 export interface FlowNode {
@@ -48,7 +50,7 @@ export interface FlowEdge {
   className?: string
 }
 
-export function flowNodes(graph: Graph, problems: readonly WorkflowProblem[], status?: ReadonlyMap<string, StepStatus>): FlowNode[] {
+export function flowNodes(graph: Graph, problems: readonly WorkflowProblem[], status?: ReadonlyMap<string, StepStatus>, result?: ReadonlyMap<string, string>): FlowNode[] {
   const reachable = reachableSteps(graph)
   return graph.nodes.map((n): FlowNode => {
     const known = isNodeKind(n.kind)
@@ -69,7 +71,8 @@ export function flowNodes(graph: Graph, problems: readonly WorkflowProblem[], st
         unreachable: !trigger && !reachable.has(n.id),
         errors: mine.filter((p) => p.severity === 'error').length,
         warnings: mine.filter((p) => p.severity === 'warning').length,
-        status: status?.get(n.id) ?? null
+        status: status?.get(n.id) ?? null,
+        ...(result?.has(n.id) ? { result: result.get(n.id) as string } : {})
       }
     }
   })
@@ -103,11 +106,28 @@ export interface RunMarks {
   status: Map<string, StepStatus>
   /** The edges the run took: a record's port to the next record's step */
   taken: Set<string>
+  /** nodeId → what its last record decided (Decide steps that answered) */
+  result: Map<string, string>
+}
+
+/** A Decide step's outputs as its card says them: `bug · 0.82`; `no answer` for an invalid agent reply sent to low_confidence; null when it gave none */
+function decisionResult(outputs: Record<string, unknown> | undefined): string | null {
+  if (!outputs || !('answer' in outputs)) return null
+  const { answer, confidence } = outputs
+  if (answer === null) return 'no answer'
+  if (typeof answer !== 'string') return null
+  return typeof confidence === 'number' && Number.isFinite(confidence) ? `${answer} · ${confidence.toFixed(2)}` : answer
 }
 
 export function runMarks(run: Pick<WorkflowRun, 'snapshot' | 'steps'>): RunMarks {
   const status = new Map<string, StepStatus>()
-  for (const s of run.steps) status.set(s.nodeId, s.status)
+  const result = new Map<string, string>()
+  for (const s of run.steps) {
+    status.set(s.nodeId, s.status)
+    const text = s.kind === 'decide.ask' ? decisionResult(s.outputs) : null
+    if (text !== null) result.set(s.nodeId, text)
+    else result.delete(s.nodeId)
+  }
   const taken = new Set<string>()
   for (let i = 0; i + 1 < run.steps.length; i++) {
     const a = run.steps[i]
@@ -116,5 +136,5 @@ export function runMarks(run: Pick<WorkflowRun, 'snapshot' | 'steps'>): RunMarks
     const e = run.snapshot.edges.find((x) => x.from.node === a.nodeId && x.from.port === a.port && x.to.node === b.nodeId)
     if (e) taken.add(e.id)
   }
-  return { status, taken }
+  return { status, taken, result }
 }

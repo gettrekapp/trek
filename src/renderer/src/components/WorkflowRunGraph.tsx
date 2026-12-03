@@ -24,7 +24,7 @@ export function WorkflowRunGraph({ run, onPick }: { run: WorkflowRun; onPick(nod
   const { nodes, edges } = useMemo(() => {
     const marks = runMarks(run)
     const graph = { nodes: run.snapshot.nodes, edges: run.snapshot.edges }
-    const cards = flowNodes(graph, [], marks.status).map((n): StepNode => {
+    const cards = flowNodes(graph, [], marks.status, marks.result).map((n): StepNode => {
       const card: StepNode = { ...n, draggable: false, deletable: false, selectable: false }
       const old = drawn.current.get(n.id)
       return old && sameCard(old, card) ? old : card

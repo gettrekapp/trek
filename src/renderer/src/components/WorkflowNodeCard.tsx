@@ -26,6 +26,11 @@ export function WorkflowNodeCard({ data, selected }: NodeProps<StepNode>): React
       <div className="wf-node-summary" title={data.summary}>
         {data.summary}
       </div>
+      {data.result && (
+        <div className="wf-node-result" title={data.result}>
+          {data.result}
+        </div>
+      )}
       {data.ports.length > 0 && (
         <div className="wf-node-ports">
           {data.ports.map((port) => (

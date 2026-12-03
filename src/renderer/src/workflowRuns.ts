@@ -1,7 +1,7 @@
 // The Workflows page's Runs tab, pure: run words, durations, a run's step records as the run view
 // shows them, and when the window refetches. There is no workflows topic: an active run's summary in
 // Project.workflowRuns moves (updatedAt) with every change to the run and drops out when it ends.
-import type { RunStatus, RunSubject, StepStatus, WorkflowRun, WorkflowRunSummary } from '../../shared/model/workflows.ts'
+import type { DecisionRecord, RunStatus, RunSubject, StepStatus, WorkflowRun, WorkflowRunSummary } from '../../shared/model/workflows.ts'
 import { NODE_DEFS, isNodeKind } from '../../shared/workflows/registry.ts'
 import type { GitWorktreeInfo } from '../../shared/types'
 
@@ -76,12 +76,16 @@ export interface StepField {
 export interface StepRow {
   nodeId: string
   label: string
+  /** Its node kind, as recorded */
+  kind: string
   status: StepStatus
   startedAt: number
   endedAt?: number
   port?: string
   error?: string
   sessionId?: string
+  /** A Decide step's record */
+  decision?: DecisionRecord
   inputs: StepField[]
   outputs: StepField[]
 }
@@ -107,13 +111,59 @@ export function stepRows(run: Pick<WorkflowRun, 'steps'>): StepRow[] {
   return run.steps.map((s) => ({
     nodeId: s.nodeId,
     label: isNodeKind(s.kind) ? NODE_DEFS[s.kind].label : String(s.kind),
+    kind: String(s.kind),
     status: s.status,
     startedAt: s.startedAt,
     ...(s.endedAt !== undefined ? { endedAt: s.endedAt } : {}),
     ...(s.port ? { port: s.port } : {}),
     ...(s.error ? { error: s.error } : {}),
     ...(s.sessionId ? { sessionId: s.sessionId } : {}),
+    ...(s.decision ? { decision: s.decision } : {}),
     inputs: fields(s.inputs),
     outputs: fields(s.outputs)
   }))
+}
+
+export interface DecisionBar {
+  key: string
+  /** 0–1 */
+  probability: number
+  /** `82%`: the bar's value as text, so it never rests on the bar alone */
+  percent: string
+  /** The answer it took */
+  chosen: boolean
+}
+
+/** Jev's probabilities as bars, most likely first; none from an agent */
+export function decisionBars(probabilities: Record<string, number> | undefined, answer: unknown): DecisionBar[] {
+  return Object.entries(probabilities ?? {})
+    .filter((e): e is [string, number] => typeof e[1] === 'number' && Number.isFinite(e[1]))
+    .map(([key, p]): [string, number] => [key, Math.min(1, Math.max(0, p))])
+    .sort((a, b) => b[1] - a[1])
+    .map(([key, probability]) => ({ key, probability, percent: `${Math.round(probability * 100)}%`, chosen: key === answer }))
+}
+
+/** What the step error ends with when an agent failed after Auto's Jev did (server/src/workflows/nodes.ts) */
+const AFTER_JEV_FAILED = '(after Jev failed:'
+
+/**
+ * Who answered; `label` gives an agent's name (the window's catalog). With the step's `error` it was
+ * asked but didn't answer. Why Jev failed is said once: not here when the error already says it.
+ */
+export function decisionProviderLine(d: DecisionRecord, label: (agentId: string | undefined) => string, error?: string): string {
+  const failed = error !== undefined && error !== ''
+  const who = d.provider === 'jev' ? 'Jev' : label(d.agent)
+  const line = failed ? `Asked ${who}` : `Answered by ${who}`
+  if (d.provider === 'jev' || !d.fellBack) return line
+  return failed && error.includes(AFTER_JEV_FAILED) ? `${line} (fell back from Jev)` : `${line} (fell back from Jev: ${d.fellBack.error})`
+}
+
+export function decisionUsageText(d: DecisionRecord): string | null {
+  return d.usage ? `${d.usage.inputTokens} tokens in, ${d.usage.outputTokens} out` : null
+}
+
+/** What a low confidence did; null when it was over the threshold */
+export function decisionConfidenceLine(d: DecisionRecord, port: string | undefined): string | null {
+  if (!d.lowConfidence) return null
+  return port === 'low_confidence' ? 'Under the confidence threshold: it took low_confidence' : 'Under the confidence threshold: with low_confidence unconnected, it took the top answer'
 }

@@ -5,7 +5,24 @@ import { mergedWorktrees, useAppStore } from '../store'
 import { getBackend } from '../backend'
 import { revealTerminal } from '../terminals'
 import { isActiveStatus } from '../workflows'
-import { RUN_STATUS_WORDS, STEP_STATUS_WORDS, byLabel, runDuration, runFollowKey, runsListKey, stepRows, subjectLabel, subjectWorktree, type StepField } from '../workflowRuns'
+import {
+  RUN_STATUS_WORDS,
+  STEP_STATUS_WORDS,
+  byLabel,
+  decisionBars,
+  decisionConfidenceLine,
+  decisionProviderLine,
+  decisionUsageText,
+  runDuration,
+  runFollowKey,
+  runsListKey,
+  stepRows,
+  subjectLabel,
+  subjectWorktree,
+  type StepField,
+  type StepRow
+} from '../workflowRuns'
+import { useAgentCatalog } from '../agents'
 import { WorkflowRunGraph } from './WorkflowRunGraph'
 
 /** Runs the list asks for: the server keeps the last 50 ended ones */
@@ -236,6 +253,7 @@ function RunView({ runId, workflowId, offline, visible, label, onBack }: RunView
                   )}
                 </div>
                 {s.error && <div className="error-text">{s.error}</div>}
+                {s.decision && <DecisionDetail row={s} />}
                 <StepFields title="Inputs" fields={s.inputs} />
                 <StepFields title="Outputs" fields={s.outputs} />
               </li>
@@ -273,6 +291,46 @@ function StepFields({ title, fields }: { title: string; fields: StepField[] }): 
           </div>
         ))}
       </dl>
+    </div>
+  )
+}
+
+/** A Decide step's record: who answered, the probabilities as bars (each with its percent as text), what a low confidence did, its reason, token usage, and the state it sent (folded). The record holds no secrets. */
+function DecisionDetail({ row }: { row: StepRow }): React.JSX.Element | null {
+  const catalog = useAgentCatalog()
+  const d = row.decision
+  if (!d) return null
+  const answer = row.outputs.find((f) => f.name === 'answer')?.text
+  const reason = row.outputs.find((f) => f.name === 'reason')?.text ?? ''
+  const bars = decisionBars(d.probabilities, answer)
+  const low = decisionConfidenceLine(d, row.port)
+  const usage = decisionUsageText(d)
+  return (
+    <div className="wf-decision">
+      <span className="muted wf-decision-provider">{decisionProviderLine(d, (id) => catalog.label(id), row.error)}</span>
+      {bars.length > 0 && (
+        <ul className="wf-decision-bars" aria-label="How likely each answer was">
+          {bars.map((b) => (
+            <li key={b.key} className={b.chosen ? 'chosen' : ''}>
+              <code>{b.key}</code>
+              <span className="wf-decision-bar" aria-hidden="true">
+                <span style={{ width: b.percent }} />
+              </span>
+              <span className="wf-decision-percent">
+                {b.percent}
+                {b.chosen ? ' · taken' : ''}
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
+      {low && <span className="wf-decision-low">{low}</span>}
+      {reason !== '' && <span className="wf-decision-reason">“{reason}”</span>}
+      {usage && <span className="muted wf-decision-usage">{usage}</span>}
+      <details className="wf-decision-state">
+        <summary>What it sent</summary>
+        <pre>{JSON.stringify(d.state, null, 2)}</pre>
+      </details>
     </div>
   )
 }
