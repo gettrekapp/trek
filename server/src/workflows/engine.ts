@@ -1,0 +1,408 @@
+// The workflow run engine (PROTOCOL.md, "Workflows"): walks a run's graph snapshot one node at a
+// time, persisting the run after every change. Waiting steps (an agent, a delay) park the run;
+// session events and timers resume it. One loop per run; runs are independent. Nothing a handler
+// or the store throws escapes: a step fails, or the run fails with an internal error.
+import type { Project } from '../../../src/shared/model/types'
+import type { NodeKind, RunSubject, StepRecord, WorkflowNode, WorkflowRun, WorkflowRunSummary } from '../../../src/shared/model/workflows.ts'
+import { MAX_RUN_STEPS } from '../../../src/shared/model/workflows.ts'
+import { NODE_DEFS, portsOf } from '../../../src/shared/workflows/registry.ts'
+import { validateWorkflow } from '../../../src/shared/workflows/validate.ts'
+import { codedError } from '../errors.ts'
+import type { HistoryStore } from '../history/store.ts'
+import type { ProjectState } from '../projects/state.ts'
+import { findWorkflow } from './model.ts'
+import { NODE_HANDLERS, type NodeHandler, type NodeResult, type NodeRunContext, type WaitEvent, type WorkflowEnv } from './nodes.ts'
+import { isActive, type WorkflowRunStore } from './runStore.ts'
+import { runValues, subjectWorktree } from './values.ts'
+import { recordWorkflowRun } from './history.ts'
+
+export interface EngineTimers {
+  set(fn: () => void, ms: number): unknown
+  clear(handle: unknown): void
+}
+
+export interface EngineDeps {
+  projects: ProjectState
+  runs: WorkflowRunStore
+  env: WorkflowEnv
+  /** Default NODE_HANDLERS; tests pass fakes */
+  handlers?: Record<NodeKind, NodeHandler>
+  history?: HistoryStore
+  log?: (message: string) => void
+  /** Run ids; default the project state's */
+  newId?: () => string
+  /** Timers for Wait and timeouts; tests pass a fake */
+  timers?: EngineTimers
+}
+
+export interface StartRequest {
+  subject: RunSubject | null
+  inputs: unknown
+  by: 'user' | 'mcp' | 'trek'
+}
+
+type SessionEnd = 'done' | 'complete' | 'exited'
+const SETTLED: ReadonlySet<string> = new Set<SessionEnd>(['done', 'complete', 'exited'])
+const MAX_TIMER_MS = 2 ** 31 - 1
+const bad = (m: string): Error => codedError('BAD_REQUEST', m)
+const messageOf = (err: unknown): string => (err instanceof Error ? err.message : String(err))
+
+const realTimers: EngineTimers = {
+  set: (fn, ms) => setTimeout(fn, Math.min(Math.max(0, ms), MAX_TIMER_MS)),
+  clear: (h) => clearTimeout(h as ReturnType<typeof setTimeout>)
+}
+
+export class WorkflowEngine {
+  private readonly deps: EngineDeps
+  private readonly handlers: Record<NodeKind, NodeHandler>
+  private readonly timers: EngineTimers
+  private readonly log: (m: string) => void
+  private readonly newId: () => string
+  /** runId → its armed timer */
+  private readonly armed = new Map<string, unknown>()
+  /** runId → callers of settled() */
+  private readonly waiters = new Map<string, ((r: WorkflowRun) => void)[]>()
+  /** runIds with a loop going */
+  private readonly moving = new Set<string>()
+  /** runIds resumed while their loop was still winding down: kicked again when it has */
+  private readonly again = new Set<string>()
+  private stopped = false
+
+  constructor(deps: EngineDeps) {
+    this.deps = deps
+    this.handlers = deps.handlers ?? NODE_HANDLERS
+    this.timers = deps.timers ?? realTimers
+    this.log = deps.log ?? ((m) => console.error(m))
+    this.newId = deps.newId ?? deps.projects.newId
+  }
+
+  /** Validates and starts a run; returns once it has started (not finished). BAD_REQUEST / CONFLICT / NOT_FOUND. */
+  start(projectId: string, workflowId: string, req: StartRequest): WorkflowRun {
+    const project = this.deps.projects.require(projectId)
+    const w = findWorkflow(project.workflows ?? [], workflowId)
+    const problems = validateWorkflow(w).filter((p) => p.severity === 'error')
+    if (problems.length) throw bad(`the workflow has problems: ${problems[0].message}`)
+    if (!w.enabled) throw bad('the workflow is disabled')
+    const trigger = w.nodes.find((n) => NODE_DEFS[n.kind].group === 'trigger')
+    if (!trigger) throw bad('the workflow has no trigger')
+    if (req.subject === null && trigger.config.allowNoWorktree !== true) throw bad('choose a worktree')
+    if (req.subject && !subjectWorktree(project, req.subject)) throw codedError('NOT_FOUND', `No worktree with id "${req.subject.worktreeId}"`)
+    const inputs = checkRunInputs(w.inputs, req.inputs)
+    const now = this.deps.env.now()
+    const run: WorkflowRun = {
+      id: this.newId(), projectId, workflowId, workflowName: w.name, workflowVersion: w.version,
+      snapshot: structuredClone({ inputs: w.inputs, nodes: w.nodes, edges: w.edges }),
+      subject: req.subject, inputs, trigger: { kind: 'manual', by: req.by }, status: 'running', steps: [], startedAt: now, updatedAt: now
+    }
+    const busy = this.deps.runs.active().some((r) => r.projectId === projectId && r.workflowId === workflowId && sameKey(r.subject, req.subject))
+    if (busy && w.settings.concurrency === 'skip') throw codedError('CONFLICT', `${w.name} is already running on this ${req.subject ? 'worktree' : 'project'}`)
+    if (busy && w.settings.concurrency === 'queue') run.status = 'queued'
+    this.save(run)
+    if (run.status === 'running') this.kick(run)
+    return structuredClone(run)
+  }
+
+  /** Resolves when the run next stops moving (waiting, queued or ended) */
+  settled(projectId: string, runId: string): Promise<WorkflowRun> {
+    const run = this.deps.runs.get(projectId, runId)
+    if (!run) return Promise.reject(codedError('NOT_FOUND', `No workflow run with id "${runId}"`))
+    if (this.stopped || (run.status !== 'running' && !this.moving.has(runId))) return Promise.resolve(run)
+    return new Promise((resolve) => this.waiters.set(runId, [...(this.waiters.get(runId) ?? []), resolve]))
+  }
+
+  cancel(projectId: string, runId: string): WorkflowRun {
+    const run = this.deps.runs.get(projectId, runId)
+    if (!run) throw codedError('NOT_FOUND', `No workflow run with id "${runId}"`)
+    if (!isActive(run)) throw bad(`the run already ${run.status}`)
+    const step = run.steps.at(-1)
+    if (step && (step.status === 'running' || step.status === 'waiting')) Object.assign(step, { status: 'cancelled', endedAt: this.deps.env.now() })
+    this.end(run, 'cancelled')
+    return structuredClone(run)
+  }
+
+  /** A session's status changed (from the activity feed) */
+  onSessionStatus(projectId: string, sessionId: string, status: string): void {
+    if (this.stopped) return
+    for (const run of this.deps.runs.active()) {
+      const wait = run.wait
+      if (run.projectId !== projectId || run.status !== 'waiting' || wait?.kind !== 'session' || wait.sessionId !== sessionId) continue
+      this.resume(run, { kind: 'session', status: status as SessionEnd })
+    }
+  }
+
+  /** On server start: re-arm waiting runs, resume or fail running ones, start queued ones */
+  recover(): void {
+    for (const run of this.deps.runs.active()) {
+      try {
+        if (run.status === 'waiting') this.arm(run)
+        else if (run.status === 'queued') this.startQueued(run.projectId, run.workflowId, run.subject)
+        else this.recoverRunning(run)
+      } catch (err) {
+        this.internalError(run, err)
+      }
+    }
+  }
+
+  stop(): void {
+    this.stopped = true
+    for (const h of this.armed.values()) this.timers.clear(h)
+    this.armed.clear()
+  }
+
+  // ——— the loop ———
+
+  private kick(run: WorkflowRun): void {
+    if (this.moving.has(run.id)) {
+      this.again.add(run.id)
+      return
+    }
+    this.moving.add(run.id)
+    this.advance(run)
+      .catch((err) => this.internalError(run, err))
+      .finally(() => {
+        this.moving.delete(run.id)
+        if (this.again.delete(run.id)) {
+          const fresh = this.deps.runs.get(run.projectId, run.id)
+          if (fresh?.status === 'running' && !this.stopped) return this.kick(fresh)
+        }
+        this.notify(run)
+      })
+      .catch((err) => this.log(`[workflows] run ${run.id}: ${messageOf(err)}`))
+  }
+
+  /** Something other than a step failed: the run fails rather than hangs */
+  private internalError(run: WorkflowRun, err: unknown): void {
+    try {
+      this.log(`[workflows] run ${run.id} stopped on an internal error: ${messageOf(err)}`)
+      const current = this.deps.runs.get(run.projectId, run.id)
+      if (current && isActive(current)) this.end(current, 'failed', `internal error: ${messageOf(err)}`)
+    } catch (again) {
+      this.log(`[workflows] run ${run.id}: ${messageOf(again)}`)
+    }
+  }
+
+  private nodeOf(run: WorkflowRun, id: string): WorkflowNode | undefined {
+    return run.snapshot.nodes.find((n) => n.id === id)
+  }
+
+  /** The node after the last step, or the trigger */
+  private nextNode(run: WorkflowRun): WorkflowNode | undefined {
+    const last = run.steps.at(-1)
+    if (!last) return run.snapshot.nodes.find((n) => NODE_DEFS[n.kind].group === 'trigger')
+    const e = run.snapshot.edges.find((x) => x.from.node === last.nodeId && x.from.port === last.port)
+    return e && this.nodeOf(run, e.to.node)
+  }
+
+  /** Whether the stored run is still this loop's to move (cancel may have ended it meanwhile) */
+  private stillRunning(run: WorkflowRun): boolean {
+    return this.deps.runs.get(run.projectId, run.id)?.status === 'running'
+  }
+
+  private async advance(run: WorkflowRun): Promise<void> {
+    while (run.status === 'running' && !this.stopped) {
+      const node = this.nextNode(run)
+      const last = run.steps.at(-1)
+      if (!node) return this.end(run, 'failed', `${last?.nodeId}: nothing is connected to ${last?.port}`)
+      if (run.steps.length >= MAX_RUN_STEPS) return this.end(run, 'failed', `step limit reached (${MAX_RUN_STEPS})`)
+      const step: StepRecord = { nodeId: node.id, kind: node.kind, status: 'running', startedAt: this.deps.env.now() }
+      run.steps.push(step)
+      this.save(run)
+      let result: NodeResult
+      try {
+        result = await this.handlers[node.kind].run(this.contextFor(run, node))
+      } catch (err) {
+        if (!this.stillRunning(run)) return
+        this.failStep(run, node, step, err)
+        continue
+      }
+      if (!this.stillRunning(run)) return
+      this.apply(run, node, step, result)
+    }
+  }
+
+  /** The whole run, and the project as it is now (a worktree a step created is there for the next) */
+  private contextFor(run: WorkflowRun, node: WorkflowNode): NodeRunContext {
+    const project = this.deps.projects.require(run.projectId)
+    return { project, run, node, values: runValues(project, run), env: this.deps.env }
+  }
+
+  private apply(run: WorkflowRun, node: WorkflowNode, step: StepRecord, result: NodeResult): void {
+    if (result.inputs) step.inputs = result.inputs
+    if (result.sessionId) step.sessionId = result.sessionId
+    if (result.outputs) step.outputs = result.outputs
+    if ('wait' in result) {
+      step.status = 'waiting'
+      run.status = 'waiting'
+      run.wait = result.wait
+      this.save(run)
+      this.arm(run)
+      return
+    }
+    Object.assign(step, { status: 'succeeded', port: result.port, endedAt: this.deps.env.now() })
+    if (result.subject) run.subject = result.subject
+    if (node.kind === 'logic.end') {
+      const failed = node.config.outcome === 'failed'
+      return this.end(run, failed ? 'failed' : 'succeeded', failed ? `${node.id}: ended as failed` : undefined)
+    }
+    this.save(run)
+  }
+
+  private failStep(run: WorkflowRun, node: WorkflowNode, step: StepRecord, err: unknown): void {
+    const message = messageOf(err)
+    const outputs = (err as { outputs?: Record<string, unknown> } | null)?.outputs
+    Object.assign(step, { status: 'failed', error: message, endedAt: this.deps.env.now(), ...(outputs ? { outputs } : {}) })
+    const onError = node.onError ?? 'fail'
+    if (onError === 'fail') return this.end(run, 'failed', `${node.id}: ${message}`)
+    step.port = onError === 'route' ? 'error' : portsOf(node)[0]
+    this.save(run)
+  }
+
+  // ——— waiting ———
+
+  /** Arms the run's timer and, for a session wait, resumes at once if the session has already settled */
+  private arm(run: WorkflowRun): void {
+    const wait = run.wait
+    if (!wait) return
+    const at = wait.kind === 'time' ? wait.at : wait.timeoutAt
+    const event: WaitEvent = wait.kind === 'time' ? { kind: 'time' } : { kind: 'timeout' }
+    this.disarm(run.id)
+    this.armed.set(run.id, this.timers.set(() => this.resume(run, event), Math.max(0, at - this.deps.env.now())))
+    if (wait.kind === 'session') {
+      const status = this.deps.env.sessionStatus(run.projectId, wait.sessionId)
+      if (status === undefined) this.resume(run, { kind: 'session', status: 'exited' })
+      else if (SETTLED.has(status)) this.resume(run, { kind: 'session', status: status as SessionEnd })
+    }
+  }
+
+  private disarm(runId: string): void {
+    const h = this.armed.get(runId)
+    if (h !== undefined) this.timers.clear(h)
+    this.armed.delete(runId)
+  }
+
+  /** Resumes a waiting run with what it waited for (re-read from the store: `stale` may be old) */
+  private resume(stale: WorkflowRun, event: WaitEvent): void {
+    if (this.stopped) return
+    try {
+      const run = this.deps.runs.get(stale.projectId, stale.id)
+      if (!run || run.status !== 'waiting') return
+      if (event.kind === 'session' && !SETTLED.has(event.status)) return
+      this.disarm(run.id)
+      const step = run.steps.at(-1)
+      const node = step && this.nodeOf(run, step.nodeId)
+      if (!step || !node) return this.end(run, 'failed', 'internal error: the waiting step is missing')
+      run.status = 'running'
+      delete run.wait
+      try {
+        const handler = this.handlers[node.kind]
+        const result: NodeResult = handler.resume ? handler.resume(this.contextFor(run, node), event) : { port: 'next' }
+        this.apply(run, node, step, result)
+      } catch (err) {
+        this.failStep(run, node, step, err)
+      }
+      if (run.status === 'running') this.kick(run)
+      else this.notify(run)
+    } catch (err) {
+      this.internalError(stale, err)
+    }
+  }
+
+  private recoverRunning(run: WorkflowRun): void {
+    const step = run.steps.at(-1)
+    if (step && step.status === 'running') {
+      const node = this.nodeOf(run, step.nodeId)
+      if (node && NODE_DEFS[node.kind].sideEffects) {
+        Object.assign(step, { status: 'interrupted', error: 'the server stopped during this step', endedAt: this.deps.env.now() })
+        return this.end(run, 'failed', `${step.nodeId}: the server stopped during this step`)
+      }
+      run.steps.pop()
+    }
+    this.kick(run)
+  }
+
+  // ——— ending, queue, summaries ———
+
+  private end(run: WorkflowRun, status: 'succeeded' | 'failed' | 'cancelled', error?: string): void {
+    this.disarm(run.id)
+    run.status = status
+    delete run.wait
+    if (error) run.error = error
+    run.endedAt = this.deps.env.now()
+    this.save(run)
+    recordWorkflowRun(this.deps.history, run)
+    this.notify(run)
+    this.startQueued(run.projectId, run.workflowId, run.subject)
+  }
+
+  /** Starts the oldest queued run for the key, once none of its runs is running or waiting */
+  private startQueued(projectId: string, workflowId: string, subject: RunSubject | null): void {
+    if (this.stopped) return
+    const active = this.deps.runs.active().filter((r) => r.projectId === projectId && r.workflowId === workflowId && sameKey(r.subject, subject))
+    if (active.some((r) => r.status !== 'queued')) return
+    const first = active.find((r) => r.status === 'queued')
+    if (!first) return
+    first.status = 'running'
+    this.save(first)
+    this.kick(first)
+  }
+
+  private notify(run: WorkflowRun): void {
+    if (run.status === 'running' && this.moving.has(run.id)) return
+    const waiting = this.waiters.get(run.id)
+    if (!waiting) return
+    this.waiters.delete(run.id)
+    const fresh = this.deps.runs.get(run.projectId, run.id) ?? run
+    for (const resolve of waiting) resolve(fresh)
+  }
+
+  private save(run: WorkflowRun): void {
+    run.updatedAt = this.deps.env.now()
+    this.deps.runs.save(run)
+    const summary = summaryOf(run)
+    const active = this.deps.runs.active().filter((r) => r.projectId === run.projectId).map(summaryOf)
+    try {
+      this.deps.projects.apply(run.projectId, (d: Project) => {
+        const w = d.workflows?.find((x) => x.id === run.workflowId)
+        const newest = !w?.lastRun || w.lastRun.id === run.id || w.lastRun.startedAt <= run.startedAt
+        if (w && newest) w.lastRun = summary
+        if (active.length) d.workflowRuns = active
+        else delete d.workflowRuns
+      })
+    } catch (err) {
+      // The project is gone: the run stays in the store until the project's runs are removed.
+      this.log(`[workflows] run ${run.id}: ${messageOf(err)}`)
+    }
+  }
+}
+
+export function summaryOf(r: WorkflowRun): WorkflowRunSummary {
+  const nodeId = r.steps.at(-1)?.nodeId
+  return {
+    id: r.id, workflowId: r.workflowId, status: r.status, subject: r.subject, startedAt: r.startedAt, updatedAt: r.updatedAt,
+    ...(r.endedAt !== undefined ? { endedAt: r.endedAt } : {}), ...(nodeId ? { nodeId } : {}), ...(r.error ? { error: r.error } : {})
+  }
+}
+
+function sameKey(a: RunSubject | null, b: RunSubject | null): boolean {
+  return (a?.worktreeId ?? null) === (b?.worktreeId ?? null)
+}
+
+export function checkRunInputs(defs: WorkflowRun['snapshot']['inputs'], raw: unknown): Record<string, unknown> {
+  const given = raw === undefined ? {} : raw
+  if (typeof given !== 'object' || given === null || Array.isArray(given)) throw bad('inputs must be an object')
+  const values = given as Record<string, unknown>
+  for (const key of Object.keys(values)) if (!defs.some((d) => d.key === key)) throw bad(`no input named ${key}`)
+  const out: Record<string, unknown> = {}
+  for (const d of defs) {
+    const v = values[d.key]
+    if (v === undefined || v === null || v === '') {
+      if (d.required) throw bad(`input ${d.key} is required`)
+      out[d.key] = null
+      continue
+    }
+    const ok = d.type === 'string' ? typeof v === 'string' : d.type === 'number' ? typeof v === 'number' && Number.isFinite(v) : d.type === 'boolean' ? typeof v === 'boolean' : typeof v === 'string' && (d.options ?? []).includes(v)
+    if (!ok) throw bad(`input ${d.key} must be ${d.type === 'boolean' ? 'true or false' : d.type === 'enum' ? `one of ${(d.options ?? []).join(', ')}` : `a ${d.type}`}`)
+    out[d.key] = v
+  }
+  return out
+}
