@@ -194,5 +194,5 @@ export const MAX_RUN_INPUT_TEXT = 10_000
 export const MAX_RUN_STEPS = 200
 /** Ended runs kept per workflow */
 export const MAX_KEPT_RUNS = 50
-/** Shell output kept per stream per step */
+/** Shell output kept per stream per step, in bytes (UTF-8) */
 export const MAX_SHELL_OUTPUT = 64 * 1024

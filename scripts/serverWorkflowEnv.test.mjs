@@ -3,11 +3,15 @@
 // tickets and pull request links against fakes.
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { MAX_SHELL_OUTPUT } from '../src/shared/model/workflows.ts'
 import { createWorkflowEnv, shellRunner } from '../server/src/workflows/env.ts'
+import { WorkflowEngine } from '../server/src/workflows/engine.ts'
+import { WorkflowRunStore } from '../server/src/workflows/runStore.ts'
+import { ProjectState } from '../server/src/projects/state.ts'
+import { TopicHub } from '../server/src/topicHub.ts'
 
 const posix = process.platform !== 'win32'
 const dirs = []
@@ -63,11 +67,113 @@ test("shell: a timeout ends what the command started too (its process group)", {
   assert.equal(alive(), false, 'the background sleep was killed with its group')
 })
 
-test('shell: a cwd that does not exist fails the command, not the server', { skip: !posix }, async () => {
-  const r = await shellRunner()('echo hi', join(tempDir(), 'gone'), 10_000, {})
-  assert.notEqual(r.exitCode, 0)
+test("shell: a cwd that does not exist is exit 127 and says so, without starting sh", { skip: !posix }, async () => {
+  const gone = join(tempDir(), 'gone')
+  const r = await shellRunner()('echo hi', gone, 10_000, {})
+  assert.deepEqual(r, { exitCode: 127, stdout: '', stderr: `the folder ${gone} doesn't exist`, timedOut: false })
+})
+
+/** Polls until `pid` is gone (signal 0 only asks), at most `ms` */
+async function goneWithin(pid, ms = 1000) {
+  const alive = () => { try { process.kill(pid, 0); return true } catch { return false } }
+  for (let waited = 0; waited < ms && alive(); waited += 25) await new Promise((r) => setTimeout(r, 25))
+  return !alive()
+}
+async function pidFrom(file) {
+  for (let i = 0; i < 200; i++) {
+    if (existsSync(file)) {
+      const pid = Number(readFileSync(file, 'utf8').trim())
+      if (pid > 1) return pid
+    }
+    await new Promise((r) => setTimeout(r, 10))
+  }
+  throw new Error(`no pid in ${file}`)
+}
+
+test('shell: a step owns its process group: background jobs end when sh does', { skip: !posix }, async () => {
+  const r = await shellRunner()('sleep 30 & echo $!', tempDir(), 10_000, {})
+  assert.equal(r.exitCode, 0)
+  const pid = Number(r.stdout.trim())
+  assert.ok(pid > 1, r.stdout)
+  assert.equal(await goneWithin(pid), true, 'the background sleep ended with the step')
+})
+
+test('shell: an abort kills the command and resolves as stopped', { skip: !posix }, async () => {
+  const dir = tempDir()
+  const pidFile = join(dir, 'pid')
+  const ac = new AbortController()
+  const pending = shellRunner()(`echo $$ > "${pidFile}"; exec sleep 5`, dir, 60_000, {}, ac.signal)
+  const pid = await pidFrom(pidFile)
+  const started = Date.now()
+  ac.abort()
+  const r = await pending
+  assert.equal(r.stopped, true)
   assert.equal(r.timedOut, false)
-  assert.ok(r.stderr.length > 0)
+  assert.notEqual(r.exitCode, 0)
+  assert.ok(Date.now() - started < 1000, `took ${Date.now() - started} ms`)
+  assert.equal(await goneWithin(pid), true)
+  const before = new AbortController()
+  before.abort()
+  assert.equal((await shellRunner()('echo never', dir, 1000, {}, before.signal)).stopped, true, 'already aborted: not started')
+})
+
+test('shell: stopAll kills every command still running', { skip: !posix }, async () => {
+  const dir = tempDir()
+  const pidFile = join(dir, 'pid')
+  const run = shellRunner()
+  const pending = run(`echo $$ > "${pidFile}"; exec sleep 5`, dir, 60_000, {})
+  const pid = await pidFrom(pidFile)
+  run.stopAll()
+  const r = await pending
+  assert.notEqual(r.exitCode, 0)
+  assert.equal(await goneWithin(pid), true)
+})
+
+test("shell: the server's own session variables are not inherited", { skip: !posix }, async () => {
+  const keys = ['TREK_TERMINAL_ID', 'TREK_SESSION_ID', 'TREK_WORKTREE_PATH', 'TREK_WORKTREE_ID']
+  const saved = keys.map((k) => process.env[k])
+  for (const k of keys) process.env[k] = 'leaked'
+  try {
+    const r = await shellRunner()('printf "%s|%s|%s|%s|%s" "${TREK_TERMINAL_ID-unset}" "${TREK_SESSION_ID-unset}" "${TREK_WORKTREE_PATH-unset}" "${TREK_WORKTREE_ID-unset}" "$TREK_WF_0"', tempDir(), 10_000, { TREK_WF_0: 'mine' })
+    assert.equal(r.stdout, 'unset|unset|unset|unset|mine')
+  } finally {
+    keys.forEach((k, i) => { if (saved[i] === undefined) delete process.env[k]; else process.env[k] = saved[i] })
+  }
+})
+
+test('engine: cancelling a run during a shell step kills the command', { skip: !posix }, async () => {
+  const dir = tempDir()
+  const pidFile = join(dir, 'pid')
+  const hub = new TopicHub()
+  const p = { id: 'p1', name: 'Demo', settings: {}, globalSessions: [], repositories: [{ id: 'r1', name: 'app', path: dir, branchData: {}, worktrees: [{ id: 'wt1', name: 'x', path: dir, branch: 'x', isMain: false, loaded: true, sessions: [] }] }] }
+  const projects = new ProjectState({ hub, store: { save() {}, remove() {} }, onSummariesChange() {} }, [p])
+  const shell = shellRunner()
+  const engine = new WorkflowEngine({ projects, runs: new WorkflowRunStore(tempDir()), env: { now: Date.now, call: async () => null, startSession: () => 's', sessionStatus: () => undefined, parseTicket: (_p, t) => t, pullRequestUrl: (_p, _r, t) => t, shell }, log: () => {} })
+  const nodeOf = (id, kind, config = {}) => ({ id, kind, position: { x: 0, y: 0 }, config })
+  projects.apply('p1', (d) => {
+    d.workflows = [{
+      id: 'w1', name: 'Slow', enabled: true, version: 1, inputs: [], settings: { concurrency: 'skip' }, createdAt: 1, updatedAt: 1,
+      nodes: [nodeOf('t', 'trigger.manual'), nodeOf('sh', 'action.shell', { command: `echo $$ > "${pidFile}"; exec sleep 5`, timeoutMinutes: 5 }), nodeOf('end', 'logic.end')],
+      edges: [{ id: 'e1', from: { node: 't', port: 'next' }, to: { node: 'sh' } }, { id: 'e2', from: { node: 'sh', port: 'next' }, to: { node: 'end' } }]
+    }]
+  })
+  const run = engine.start('p1', 'w1', { subject: { repositoryId: 'r1', worktreeId: 'wt1' }, inputs: {}, by: 'user' })
+  const pid = await pidFrom(pidFile)
+  const started = Date.now()
+  assert.equal(engine.cancel('p1', run.id).status, 'cancelled')
+  assert.equal(await goneWithin(pid), true, 'the command was killed with the run')
+  assert.ok(Date.now() - started < 1000)
+  const ended = await engine.settled('p1', run.id)
+  assert.equal(ended.status, 'cancelled')
+
+  // The project deleted, and then the engine stopped: each stops the step's command too
+  for (const end of [() => engine.forgetProject('p1'), () => engine.stop()]) {
+    rmSync(pidFile, { force: true })
+    engine.start('p1', 'w1', { subject: { repositoryId: 'r1', worktreeId: 'wt1' }, inputs: {}, by: 'user' })
+    const next = await pidFrom(pidFile)
+    end()
+    assert.equal(await goneWithin(next), true)
+  }
 })
 
 // ---- the rest of the env, against fakes ----

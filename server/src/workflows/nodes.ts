@@ -16,8 +16,12 @@ export interface WorkflowEnv {
   parseTicket(projectId: string, text: string): string
   /** The canonical pull request link to store for a link or number in this repository; throws when no provider reads it */
   pullRequestUrl(projectId: string, repoId: string, text: string): string
-  /** Runs `sh -c command` in cwd with `env` added to the environment (a command's values travel there, never in its text) */
-  shell(command: string, cwd: string, timeoutMs: number, env: Record<string, string>): Promise<{ exitCode: number; stdout: string; stderr: string; timedOut: boolean }>
+  /**
+   * Runs `sh -c command` in cwd with `env` added to the environment (a command's values travel there,
+   * never in its text). The step owns the command's process group: what it leaves running in the
+   * background is killed when `sh` exits, at the timeout, or when `signal` aborts (`stopped` then).
+   */
+  shell(command: string, cwd: string, timeoutMs: number, env: Record<string, string>, signal?: AbortSignal): Promise<{ exitCode: number; stdout: string; stderr: string; timedOut: boolean; stopped?: boolean }>
 }
 
 export type NodeResult =
@@ -32,6 +36,8 @@ export interface NodeRunContext {
   node: WorkflowNode
   values: Record<string, unknown>
   env: WorkflowEnv
+  /** Aborted when the run is cancelled or ends, the engine stops, or the project is deleted */
+  signal?: AbortSignal
 }
 
 export interface NodeHandler {
@@ -124,6 +130,8 @@ export const NODE_HANDLERS: Record<NodeKind, NodeHandler> = {
       return { port: 'next', outputs: { status: event.kind === 'session' ? event.status : 'done' } }
     }
   },
+  // The step owns the command's process group: background jobs (`cmd &`) are killed when sh exits, so
+  // nothing outlives the step; a long-running server belongs in the worktree's stack, not a step.
   // Values reach the command as data (environment variables), never as shell text. Where the command itself evaluates its
   // arguments, that is the author's choice: an integer variable (`declare -i`) or an interpreter argument (`sh -c`, `python -c`) or a command that hands them to another shell (`ssh host …`, `su -c`, `xargs sh -c`, `find -exec sh -c`) evaluates them.
   'action.shell': {
@@ -133,8 +141,9 @@ export const NODE_HANDLERS: Record<NodeKind, NodeHandler> = {
       // Values are passed as environment variables and only placed where the shell treats them as plain text; holes in contexts where the shell could evaluate them are refused (renderShellCommand)
       const { command, env } = renderShellCommand(str(ctx.node.config.command), ctx.values)
       const mins = minutes(ctx.node.config.timeoutMinutes, 10)
-      const r = await ctx.env.shell(command, found.worktree.path, mins * 60_000, env)
+      const r = await ctx.env.shell(command, found.worktree.path, mins * 60_000, env, ctx.signal)
       const outputs = { exitCode: r.exitCode, stdout: r.stdout, stderr: r.stderr }
+      if (r.stopped) throw new StepError('the command was stopped', outputs)
       if (r.timedOut) throw new StepError(`the command did not finish within ${mins} minutes`, outputs)
       if (r.exitCode !== 0) throw new StepError(`the command exited with ${r.exitCode}`, outputs)
       return { port: 'next', inputs: { command }, outputs }

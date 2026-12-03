@@ -4,7 +4,7 @@
 // no git, no agents (the project has no repositories, the workflow no agent step).
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { existsSync, mkdtempSync, readFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { removeDirWhenFree } from './testPlatform.mjs'
@@ -18,7 +18,7 @@ import { addToken } from '../server/src/tokens.ts'
 const WAIT_MS = 10_000
 const PROJECT = { id: 'p1', name: 'Demo', settings: {}, globalSessions: [], repositories: [] }
 
-async function server(t, { runs = true } = {}) {
+async function server(t, { runs = true, project = PROJECT, seedRuns } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'trek-wf-wiring-'))
   const configPath = join(dir, 'config.json')
   saveConfig(configPath, { repos: [] })
@@ -27,10 +27,14 @@ async function server(t, { runs = true } = {}) {
   store.update((config) => { token = addToken(config, 'test') })
   const files = new ProjectStore(join(dir, 'projects'))
   const runsDir = join(dir, 'workflow-runs')
+  if (seedRuns) {
+    mkdirSync(runsDir, { recursive: true })
+    writeFileSync(join(runsDir, `${project.id}.json`), JSON.stringify({ schema: 1, runs: seedRuns }))
+  }
   const trek = startServer(
     store,
     '1.0.0',
-    { create: (hub, onSummariesChange) => new ProjectState({ hub, store: files, onSummariesChange }, [structuredClone(PROJECT)]), store: files },
+    { create: (hub, onSummariesChange) => new ProjectState({ hub, store: files, onSummariesChange }, [structuredClone(project)]), store: files },
     { sweepStaleMoves: false, historyDir: join(dir, 'history'), ...(runs ? { workflowRunsDir: runsDir } : {}) }
   )
   const sockets = []
@@ -120,4 +124,48 @@ test('a server without a runs dir answers TOOL_ERROR to workflow.run', async (t)
   assert.equal(saved.ok, true)
   const ran = await s.request('workflow.run', { projectId: 'p1', workflowId: saved.result.id })
   assert.equal(ran.error.code, 'TOOL_ERROR')
+})
+
+test("the server's activity feed resumes runs waiting on a session: its status, and its close", async (t) => {
+  const graph = {
+    inputs: [],
+    nodes: [node('t', 'trigger.manual', { allowNoWorktree: true }), node('a', 'action.startAgent', { prompt: 'go', wait: true, timeoutMinutes: 60 }), node('end', 'logic.end')],
+    edges: [{ id: 'e1', from: { node: 't', port: 'next' }, to: { node: 'a' } }, { id: 'e2', from: { node: 'a', port: 'next' }, to: { node: 'end' } }]
+  }
+  const now = Date.now()
+  const waitingOn = (runId, sessionId) => ({
+    id: runId, projectId: 'p1', workflowId: 'w1', workflowName: 'Agent', workflowVersion: 1, snapshot: graph,
+    subject: null, concurrencyKey: null, inputs: {}, trigger: { kind: 'manual', by: 'user' }, status: 'waiting',
+    steps: [
+      { nodeId: 't', kind: 'trigger.manual', status: 'succeeded', port: 'next', startedAt: now, endedAt: now },
+      { nodeId: 'a', kind: 'action.startAgent', status: 'waiting', startedAt: now, sessionId }
+    ],
+    wait: { kind: 'session', sessionId, timeoutAt: now + 3_600_000 }, startedAt: now, updatedAt: now
+  })
+  const project = {
+    ...PROJECT,
+    globalSessions: [{ id: 's9', title: 'A', llm: { provider: 'claude' }, status: 'idle', queue: [] }, { id: 's8', title: 'B', llm: { provider: 'claude' }, status: 'idle', queue: [] }],
+    workflows: [{ id: 'w1', name: 'Agent', enabled: true, version: 1, settings: { concurrency: 'queue' }, createdAt: now, updatedAt: now, ...graph }]
+  }
+  const s = await server(t, { project, seedRuns: [waitingOn('run9', 's9'), waitingOn('run8', 's8')] })
+  const get = async (runId) => (await s.request('workflowRun.get', { projectId: 'p1', runId })).result.run
+  const until = async (runId, status) => {
+    let run
+    for (let i = 0; i < 100; i++) {
+      run = await get(runId)
+      if (run.status === status) return run
+      await new Promise((r) => setTimeout(r, 20))
+    }
+    return run
+  }
+  assert.deepEqual([(await get('run9')).status, (await get('run8')).status], ['waiting', 'waiting'], 'recovered, still waiting on their sessions')
+  const marked = await s.request('session.markComplete', { projectId: 'p1', sessionId: 's9', complete: true })
+  assert.equal(marked.ok, true, JSON.stringify(marked))
+  const nine = await until('run9', 'succeeded')
+  assert.equal(nine.status, 'succeeded')
+  assert.deepEqual(nine.steps[1].outputs, { sessionId: 's9', status: 'complete' }, 'session.status reached the engine by its terminalId')
+  assert.equal((await get('run8')).status, 'waiting')
+  assert.equal((await s.request('session.close', { projectId: 'p1', sessionId: 's8' })).ok, true)
+  const eight = await until('run8', 'succeeded')
+  assert.deepEqual(eight.steps[1].outputs, { sessionId: 's8', status: 'exited' }, 'session.closed reached the engine as exited')
 })

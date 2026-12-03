@@ -301,17 +301,14 @@ export function startServer(
   const selections = new UiSelections(hub)
   // Workflows' runs (W1a): the engine acts through the same context as MCP tool calls, as Trek
   const workflowRuns = options.workflowRunsDir ? new WorkflowRunStore(options.workflowRunsDir) : undefined
-  const workflows = workflowRuns
-    ? new WorkflowEngine({
-        projects,
-        runs: workflowRuns,
-        history,
-        env: createWorkflowEnv(
-          toolContext({ store, hub, projects, poller, sessions, machine: options.machine, prWatch, plugins, history, automations, activity, workflowRuns }),
-          { now: options.automations?.now }
-        ),
-        log: (message) => console.error(message)
-      })
+  const workflowEnv = workflowRuns
+    ? createWorkflowEnv(
+        toolContext({ store, hub, projects, poller, sessions, machine: options.machine, prWatch, plugins, history, automations, activity, workflowRuns }),
+        { now: options.automations?.now }
+      )
+    : undefined
+  const workflows = workflowRuns && workflowEnv
+    ? new WorkflowEngine({ projects, runs: workflowRuns, history, env: workflowEnv, log: (message) => console.error(message) })
     : undefined
   if (workflows) {
     // Agent steps wait on their sessions' status; a session closed, or stopped by Trek, has ended
@@ -1073,6 +1070,8 @@ export function startServer(
     prWatch?.stop()
     automations.stop()
     workflows?.stop()
+    // Shell steps' commands end with the server, not after it
+    workflowEnv?.stopAll()
     promoteRequests.stop()
     pusher?.stop()
     sessions.stopAll()

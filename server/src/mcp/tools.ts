@@ -815,7 +815,6 @@ function findSessionType(types: SessionType[], ref: string): SessionType | undef
   return types.find((t) => t.id === ref || (typeof t?.name === 'string' && t.name.trim().toLowerCase() === name))
 }
 
-/** Returns `(projectId) => call`: the tool caller for one project's sessions. */
 /** The V2Context tool calls run in, for the server's own callers too (workflows' env): no subscriber, no terminal */
 export function toolContext(deps: ToolDeps): V2Context {
   return {
@@ -838,6 +837,7 @@ export function toolContext(deps: ToolDeps): V2Context {
   }
 }
 
+/** Returns `(projectId) => call`: the tool caller for one project's sessions. */
 export function createToolCaller(deps: ToolDeps): (projectId: string) => ToolCall {
   const ctx = toolContext(deps)
 

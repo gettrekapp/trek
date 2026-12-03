@@ -68,6 +68,8 @@ export class WorkflowEngine {
   private readonly moving = new Set<string>()
   /** runIds resumed while their loop was still winding down: kicked again when it has */
   private readonly again = new Set<string>()
+  /** runId → the step running now, aborted when the run ends, the engine stops or its project goes (a shell step's command is killed) */
+  private readonly stepping = new Map<string, { projectId: string; controller: AbortController }>()
   private stopped = false
 
   constructor(deps: EngineDeps) {
@@ -164,6 +166,20 @@ export class WorkflowEngine {
     this.stopped = true
     for (const h of this.armed.values()) this.timers.clear(h)
     this.armed.clear()
+    for (const runId of [...this.stepping.keys()]) this.abortStep(runId)
+  }
+
+  /** The project was deleted (its runs go with it): steps still running are stopped and timers dropped */
+  forgetProject(projectId: string): void {
+    for (const [runId, s] of [...this.stepping]) if (s.projectId === projectId) this.abortStep(runId)
+    for (const run of this.deps.runs.active()) if (run.projectId === projectId) this.disarm(run.id)
+  }
+
+  private abortStep(runId: string): void {
+    const s = this.stepping.get(runId)
+    if (!s) return
+    this.stepping.delete(runId)
+    s.controller.abort()
   }
 
   // ——— the loop ———
@@ -225,12 +241,16 @@ export class WorkflowEngine {
       run.steps.push(step)
       this.save(run)
       let result: NodeResult
+      const controller = new AbortController()
+      this.stepping.set(run.id, { projectId: run.projectId, controller })
       try {
-        result = await this.handlers[node.kind].run(this.contextFor(run, node))
+        result = await this.handlers[node.kind].run(this.contextFor(run, node, controller.signal))
       } catch (err) {
         if (!this.stillRunning(run)) return
         this.failStep(run, node, step, err)
         continue
+      } finally {
+        if (this.stepping.get(run.id)?.controller === controller) this.stepping.delete(run.id)
       }
       if (!this.stillRunning(run)) return
       this.apply(run, node, step, result)
@@ -238,9 +258,9 @@ export class WorkflowEngine {
   }
 
   /** The whole run, and the project as it is now (a worktree a step created is there for the next) */
-  private contextFor(run: WorkflowRun, node: WorkflowNode): NodeRunContext {
+  private contextFor(run: WorkflowRun, node: WorkflowNode, signal?: AbortSignal): NodeRunContext {
     const project = this.deps.projects.require(run.projectId)
-    return { project, run, node, values: runValues(project, run), env: this.deps.env }
+    return { project, run, node, values: runValues(project, run), env: this.deps.env, ...(signal ? { signal } : {}) }
   }
 
   private apply(run: WorkflowRun, node: WorkflowNode, step: StepRecord, result: NodeResult): void {
@@ -360,6 +380,7 @@ export class WorkflowEngine {
 
   private end(run: WorkflowRun, status: 'succeeded' | 'failed' | 'cancelled', error?: string): void {
     this.disarm(run.id)
+    this.abortStep(run.id)
     run.status = status
     delete run.wait
     if (error) run.error = error
