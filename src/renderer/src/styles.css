@@ -6800,3 +6800,6 @@ body.resizing-row {
 .workflow-confirm { align-self: center; min-width: 0; font-size: 12px; overflow-wrap: anywhere; }
 /* The delete question with a long name: the actions wrap rather than push the title out */
 .workflow-detail .automation-actions { flex: 0 1 auto; flex-wrap: wrap; justify-content: flex-end; min-width: 0; }
+
+/* "Run workflow ▸" folded open in a worktree's "…" menu: its workflows, indented under it. */
+.detail-menu-sub { padding-left: 22px; }
