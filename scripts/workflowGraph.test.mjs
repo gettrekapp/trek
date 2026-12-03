@@ -32,7 +32,8 @@ import {
   setDecideMode,
   setOnError,
   targetChoices,
-  thresholdConfig
+  thresholdConfig,
+  thresholdText
 } from '../src/renderer/src/workflowGraph.ts'
 import { MAX_WORKFLOW_NODES } from '../src/shared/model/workflows.ts'
 import { NODE_DEFS } from '../src/shared/workflows/registry.ts'
@@ -532,4 +533,18 @@ test('thresholdConfig: a decimal as a number, anything else as typed', () => {
   assert.equal(thresholdConfig('1'), 1)
   assert.equal(thresholdConfig(''), '')
   assert.equal(thresholdConfig('high'), 'high')
+  // half-typed decimals store their number; the field keeps the text (thresholdText)
+  assert.equal(thresholdConfig('0.'), 0)
+  assert.equal(thresholdConfig('0.0'), 0)
+  assert.equal(thresholdConfig('0.50'), 0.5)
+})
+
+test('thresholdText: the typed text while it still means the stored value, else the stored value', () => {
+  assert.equal(thresholdText('0.', 0), '0.', 'typing 0.8: the dot stays')
+  assert.equal(thresholdText('0.0', 0), '0.0')
+  assert.equal(thresholdText('0.50', 0.5), '0.50')
+  assert.equal(thresholdText('high', 'high'), 'high')
+  assert.equal(thresholdText('0.', 0.6), '0.6', 'changed elsewhere (undo, another window): the stored value')
+  assert.equal(thresholdText('', undefined), '')
+  assert.equal(thresholdText('0.5', undefined), '', 'cleared elsewhere')
 })

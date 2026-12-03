@@ -33,7 +33,8 @@ import {
   setDecideMode,
   setOnError,
   targetChoices,
-  thresholdConfig
+  thresholdConfig,
+  thresholdText
 } from '../workflowGraph'
 import { DECIDE_PROVIDER_OPTIONS, saveNotice } from '../workflows'
 import type { ScopePath } from '../workflowScope'
@@ -436,7 +437,8 @@ function DecideFields({ node, graph, scope, decide, disabled, onChange, set }: D
             Each key is a way out of the step; later steps read the one picked as <code>{`steps.${node.id}.answer`}</code>.
           </span>
           {options.map((o, i) => (
-            <div key={`${i}:${o.key}`} className="wf-decide-option">
+            // keyed by row, not by key: a rename doesn't remount the row, so focus stays where it was
+            <div key={i} className="wf-decide-option">
               <OptionKeyField
                 label={`${noun} ${i + 1} key`}
                 value={o.key}
@@ -514,13 +516,34 @@ function DecideFields({ node, graph, scope, decide, disabled, onChange, set }: D
         onChange={(v) => set({ context: v === '' ? undefined : v }, 'context')}
         placeholder="Optional: more for it to go on"
       />
-      <label className="wf-field">
-        <span className="wf-field-label">Confidence threshold (0–1)</span>
-        <input type="text" inputMode="decimal" value={numberText(c.threshold)} disabled={disabled} onChange={(e) => set({ threshold: thresholdConfig(e.target.value) }, 'threshold')} />
-        <span className="wf-field-hint muted">Under it the run takes low_confidence; with that not connected, the top answer.</span>
-      </label>
+      <ThresholdField value={c.threshold} disabled={disabled} onChange={(v) => set({ threshold: v }, 'threshold')} />
       <DecideProvider node={node} decide={decide} disabled={disabled} set={set} />
     </>
+  )
+}
+
+/** The confidence threshold: its own text while typing ("0." stores 0 and must still show "0."), the stored value once it changes elsewhere */
+function ThresholdField({ value, disabled, onChange }: { value: unknown; disabled: boolean; onChange(v: number | string): void }): React.JSX.Element {
+  const [typed, setTyped] = useState(() => numberText(value))
+  const hintId = useId()
+  return (
+    <label className="wf-field">
+      <span className="wf-field-label">Confidence threshold (0–1)</span>
+      <input
+        type="text"
+        inputMode="decimal"
+        value={thresholdText(typed, value)}
+        disabled={disabled}
+        aria-describedby={hintId}
+        onChange={(e) => {
+          setTyped(e.target.value)
+          onChange(thresholdConfig(e.target.value))
+        }}
+      />
+      <span id={hintId} className="wf-field-hint muted">
+        Under it the run takes low_confidence; with that not connected, the top answer.
+      </span>
+    </label>
   )
 }
 
@@ -541,6 +564,12 @@ function OptionKeyField({
   onRename(key: string): void
 }): React.JSX.Element {
   const [draft, setDraft] = useState(value)
+  // The stored key changed (this rename, a move, an undo, another window): the draft starts again from it, without a remount
+  const [seen, setSeen] = useState(value)
+  if (seen !== value) {
+    setSeen(value)
+    setDraft(value)
+  }
   const problem = draft === value ? null : decideKeyProblem(keys, index, draft)
   const errorId = useId()
   const commit = (): void => {
@@ -649,13 +678,18 @@ function DecideProvider({
   const agent = typeof c.agent === 'string' && c.agent.trim() !== '' ? c.agent : undefined
   const auto = decide ? resolveDecideProvider({ ...c, provider: 'auto' }, decide) : null
   // agent is never null under Auto (resolveDecideProvider)
+  // Jev is out when there is no key or the TypeSafe plugin is off: the status doesn't say which
   const autoLine = !auto
     ? 'Auto uses: checking…'
     : auto.provider === 'jev'
       ? 'Auto uses: Jev'
-      : `Auto uses: ${catalog.label(auto.agent ?? undefined)} (no TypeSafe key)`
-  // The agent the step's empty choice means: the project's default when it can answer, else the built-in default (as resolveDecideProvider)
-  const defaultAgent = decide?.defaultAgent ?? DEFAULT_AGENT_ID
+      : `Auto uses: ${catalog.label(auto.agent ?? undefined)} (Jev unavailable)`
+  // The step's empty choice: the project's default agent when it can answer, else the built-in one (as resolveDecideProvider)
+  const defaultChoice = !decide
+    ? "The project's default"
+    : decide.defaultAgent !== null
+      ? `The project's default (${catalog.label(decide.defaultAgent)})`
+      : `The built-in agent (${catalog.label(DEFAULT_AGENT_ID)})`
   const able = decide?.agents ?? []
   return (
     <fieldset className="wf-inspector-section" disabled={disabled}>
@@ -668,14 +702,16 @@ function DecideProvider({
           </label>
         ))}
       </div>
-      <span className="wf-field-hint muted wf-decide-auto" role="status">
-        {autoLine}
-      </span>
+      {provider === 'auto' && (
+        <span className="wf-field-hint muted wf-decide-auto" role="status">
+          {autoLine}
+        </span>
+      )}
       {provider !== 'jev' && (
         <label className="wf-field">
           <span className="wf-field-label">{provider === 'auto' ? 'Agent, if Jev can’t answer' : 'Agent'}</span>
           <select value={agent ?? ''} onChange={(e) => set({ agent: e.target.value === '' ? undefined : e.target.value })}>
-            <option value="">The project&apos;s default ({catalog.label(defaultAgent)})</option>
+            <option value="">{defaultChoice}</option>
             {able.map((id) => (
               <option key={id} value={id}>
                 {catalog.label(id)}

@@ -445,8 +445,17 @@ export function setDecideMode(graph: Graph, nodeId: string, mode: DecideMode): G
   return dropLostPorts(setConfig(graph, nodeId, patch), nodeId)
 }
 
-/** The confidence threshold's text as config: a decimal as a number, anything else kept as typed so the step's check flags it */
+/**
+ * The confidence threshold's text as config: a decimal as a number, anything else kept as typed so the
+ * step's check flags it. A half-typed decimal stores its number ('0.' and '0.0' are 0, '0.50' is 0.5),
+ * so the field keeps its own text (thresholdText) for typing to go on.
+ */
 export function thresholdConfig(text: string): number | string {
   const t = text.trim()
   return /^(\d+(\.\d*)?|\.\d+)$/.test(t) ? Number(t) : text
+}
+
+/** What the threshold field shows: the typed text while it still means the stored value, else the stored value (an undo, another window) */
+export function thresholdText(typed: string, stored: unknown): string {
+  return thresholdConfig(typed) === stored || (typed === '' && stored === undefined) ? typed : numberText(stored)
 }

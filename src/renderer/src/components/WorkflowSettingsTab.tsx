@@ -140,7 +140,7 @@ export function WorkflowSettingsTab({ workflow, offline }: Props): React.JSX.Ele
       {decideOn && (
         <div className="settings-row">
           <span className="settings-name">Default Decide provider</span>
-          <div className="workflow-choices">
+          <div className="workflow-choices-column">
             <div className="workflow-choices" role="radiogroup" aria-label="Default Decide provider">
               {DECIDE_PROVIDER_OPTIONS.map((o) => (
                 <label key={o.value} className="workflow-choice">

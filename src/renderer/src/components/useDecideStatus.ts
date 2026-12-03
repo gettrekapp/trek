@@ -1,9 +1,9 @@
 // What can answer the window's project's Decide steps now: Jev (a TypeSafe key set, the plugin on) and
 // the agents with a decide hook. Asked when the editor opens, and again on a plugin change (a key set
 // or cleared, an install), a reconnect, a new agent list, and a change of the project's plugin
-// switches or default agent (the server sends no plugins.changed for those). Null before the answer,
+// switches, the project's or the server's default agent (the server sends no plugins.changed for those). Null before the answer,
 // after a failed ask, and from a server without `workflowDecide`.
-import { useEffect, useState, useSyncExternalStore } from 'react'
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import type { DecideAvailability } from '../../../shared/workflows/validate'
 import { getBackend, subscribeBackend } from '../backend'
 import { useAppStore } from '../store'
@@ -14,8 +14,10 @@ export function useDecideStatus(): DecideAvailability | null {
   const on = useFeatures().workflowDecide
   const projectId = backend.plugins.projectId
   const agents = useAppStore((s) => s.serverAgents)
-  // As text: a project update hands new objects even when these didn't change
-  const settingsKey = useAppStore((s) => JSON.stringify([s.project?.plugins ?? null, s.project?.llmDefault ?? null]))
+  const serverDefault = useAppStore((s) => s.serverAgents?.llmDefault)
+  // A project update may hand new objects for these even when they didn't change: only a real change re-asks
+  const plugins = useSameValue(useAppStore((s) => s.project?.plugins))
+  const projectDefault = useSameValue(useAppStore((s) => s.project?.llmDefault))
   const [status, setStatus] = useState<DecideAvailability | null>(null)
   useEffect(() => {
     if (!on || !projectId) {
@@ -45,6 +47,13 @@ export function useDecideStatus(): DecideAvailability | null {
       offPlugins()
       offConnected()
     }
-  }, [backend, on, projectId, agents, settingsKey])
+  }, [backend, on, projectId, agents, serverDefault, plugins, projectDefault])
   return status
+}
+
+/** `value`, or the last one while it has the same content (compared only when the reference changes) */
+function useSameValue<T>(value: T): T {
+  const last = useRef(value)
+  if (last.current !== value && JSON.stringify(last.current) !== JSON.stringify(value)) last.current = value
+  return last.current
 }
