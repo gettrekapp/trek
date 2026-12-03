@@ -94,6 +94,16 @@ function fits(value: string | number | boolean, t: PropertyType | undefined): bo
   return true
 }
 
+/**
+ * Whether a row can hold `value` against a property of type `t`: it fits, or it is a text a number
+ * or yes/no row writes back quoted as it is (a value half typed: `""`, `"1."`). A text that row
+ * would write unquoted (`"0"`, `"true"`) stays text, so the builder never changes what it means.
+ */
+function holds(value: string | number | boolean, t: PropertyType | undefined): boolean {
+  if (fits(value, t)) return true
+  return typeof value === 'string' && (t?.kind === 'number' || t?.kind === 'boolean') && literal(value, t) === quote(value)
+}
+
 function rowOf(e: Expr, scope?: PropertyType): ConditionRow | null {
   if (e.t !== 'cmp') return null
   const l = e.l
@@ -104,7 +114,7 @@ function rowOf(e: Expr, scope?: PropertyType): ConditionRow | null {
     if (r.value === null) return e.op === '==' ? { path, op: 'empty', value: '' } : e.op === '!=' ? { path, op: 'notEmpty', value: '' } : null
     // A number written in exponent form would not read back as a number
     if (typeof r.value === 'number' && !/^-?\d+(\.\d+)?$/.test(String(r.value))) return null
-    if (scope && !fits(r.value, pathType(scope, path))) return null
+    if (scope && !holds(r.value, pathType(scope, path))) return null
     return { path, op: e.op, value: String(r.value) }
   }
   if (r.t === 'list' && e.op === 'in') {
@@ -113,7 +123,7 @@ function rowOf(e: Expr, scope?: PropertyType): ConditionRow | null {
       if (i.t !== 'lit' || i.value === null) return null
       const text = String(i.value)
       if (text.includes(',') || text !== text.trim() || text === '') return null
-      if (scope && !fits(i.value, pathType(scope, path))) return null
+      if (scope && !holds(i.value, pathType(scope, path))) return null
       items.push(text)
     }
     return { path, op: 'in', value: items.join(', ') }

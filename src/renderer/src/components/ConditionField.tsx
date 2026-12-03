@@ -22,7 +22,8 @@ export function ConditionField({ value, scope, disabled, onChange }: Props): Rea
   const parsed = useMemo(() => parseCondition(value, scope), [value, scope])
   const [mode, setMode] = useState<'builder' | 'text'>(parsed ? 'builder' : 'text')
   const [built, setBuilt] = useState<BuiltCondition>(parsed ?? { join: 'all', rows: [] })
-  const paths = useMemo(() => scopePaths(scope).filter((p) => operatorsFor(p.type).length > 0), [scope])
+  const inScope = useMemo(() => scopePaths(scope), [scope])
+  const paths = useMemo(() => inScope.filter((p) => operatorsFor(p.type).length > 0), [inScope])
   const problems = useMemo(() => fieldProblems('expr', value, scope), [value, scope])
 
   // The text changed elsewhere (undo, the text mode, another window): the rows follow it, unless they
@@ -43,12 +44,15 @@ export function ConditionField({ value, scope, disabled, onChange }: Props): Rea
     const t = pathType(scope, path)
     const op = operatorsFor(t)[0] ?? '=='
     const vk = valueKind(t, op)
-    setRow(i, { path, op, value: vk.kind === 'enum' ? (vk.values[0] ?? '') : vk.kind === 'boolean' ? 'true' : '' })
+    // A value of the property's type from the start: the condition is valid as soon as it is picked
+    setRow(i, { path, op, value: vk.kind === 'enum' ? (vk.values[0] ?? '') : vk.kind === 'boolean' ? 'true' : vk.kind === 'number' ? '0' : '' })
   }
   const chooseOp = (i: number, op: RowOp): void => {
     const r = built.rows[i]
     const vk = valueKind(pathType(scope, r.path), op)
-    const v = vk.kind === 'none' ? '' : vk.kind === 'enum' && !vk.values.includes(r.value) ? (vk.values[0] ?? '') : vk.kind === 'boolean' && r.value !== 'false' ? 'true' : r.value
+    // Into or out of "is one of": a list and one value don't carry over
+    const listChange = (r.op === 'in') !== (op === 'in')
+    const v = vk.kind === 'none' || (listChange && (vk.kind === 'text' || vk.kind === 'number')) ? '' : vk.kind === 'enum' && !vk.values.includes(r.value) ? (vk.values[0] ?? '') : vk.kind === 'boolean' && r.value !== 'false' ? 'true' : r.value
     setRow(i, { op, value: v })
   }
 
@@ -60,9 +64,8 @@ export function ConditionField({ value, scope, disabled, onChange }: Props): Rea
           <button
             type="button"
             aria-pressed={mode === 'builder'}
-            // Off for a text the rows can't hold; while the rows are shown (a number half typed) it stays on
-            disabled={!parsed && mode === 'text'}
-            title={parsed || mode === 'builder' ? undefined : TOO_COMPLEX}
+            disabled={!parsed}
+            title={parsed ? undefined : TOO_COMPLEX}
             onClick={() => {
               if (!parsed) return
               setBuilt(parsed)
@@ -98,6 +101,7 @@ export function ConditionField({ value, scope, disabled, onChange }: Props): Rea
               row={r}
               index={i}
               paths={paths}
+              inScope={inScope}
               scope={scope}
               disabled={disabled}
               onPath={(path) => choosePath(i, path)}
@@ -132,7 +136,10 @@ export function ConditionField({ value, scope, disabled, onChange }: Props): Rea
 interface RowProps {
   row: ConditionRow
   index: number
+  /** The properties the row can test */
   paths: readonly ScopePath[]
+  /** Every property in scope (some can't be tested against a value) */
+  inScope: readonly ScopePath[]
   scope: PropertyType
   disabled: boolean
   onPath(path: string): void
@@ -141,7 +148,7 @@ interface RowProps {
   onRemove(): void
 }
 
-function RowEditor({ row, index, paths, scope, disabled, onPath, onOp, onValue, onRemove }: RowProps): React.JSX.Element {
+function RowEditor({ row, index, paths, inScope, scope, disabled, onPath, onOp, onValue, onRemove }: RowProps): React.JSX.Element {
   const n = index + 1
   const t = pathType(scope, row.path)
   const ops = operatorsFor(t)
@@ -150,7 +157,9 @@ function RowEditor({ row, index, paths, scope, disabled, onPath, onOp, onValue, 
     <div className="wf-condition-row">
       <select aria-label={`Condition ${n} property`} value={row.path} disabled={disabled} onChange={(e) => onPath(e.target.value)}>
         <option value="">Choose a property</option>
-        {row.path !== '' && !paths.some((p) => p.path === row.path) && <option value={row.path}>{row.path} (not in scope here)</option>}
+        {row.path !== '' && !paths.some((p) => p.path === row.path) && (
+          <option value={row.path}>{inScope.some((p) => p.path === row.path) ? row.path : `${row.path} (not in scope here)`}</option>
+        )}
         {paths.map((p) => (
           <option key={p.path} value={p.path}>
             {p.path}

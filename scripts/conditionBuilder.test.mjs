@@ -143,3 +143,19 @@ test('round trip: what rows write back has no more problems than what was typed'
     }
   }
 })
+
+test('parseCondition with a scope: a half-typed number or yes/no value (written back quoted as it is) stays in rows', () => {
+  for (const text of ['inputs.count == ""', 'inputs.count == "1."', 'inputs.count == "abc"', 'inputs.dry == "maybe"', 'inputs.count in [1, "1."]']) {
+    const rows = parseCondition(text, scope)
+    assert.ok(rows, text)
+    assert.equal(conditionText(rows, scope), text)
+  }
+  assert.deepEqual(parseCondition('inputs.count == "1."', scope), { join: 'all', rows: [{ path: 'inputs.count', op: '==', value: '1.' }] })
+  // Rows would write these unquoted, changing what they mean
+  assert.equal(parseCondition('inputs.count == "0"', scope), null)
+  assert.equal(parseCondition('inputs.count == "12"', scope), null)
+  assert.equal(parseCondition('inputs.count == " 5"', scope), null)
+  assert.equal(parseCondition('inputs.dry == "true"', scope), null)
+  assert.equal(parseCondition('inputs.dry == "false"', scope), null)
+  assert.equal(parseCondition('inputs.count in [1, "2"]', scope), null)
+})
