@@ -58,10 +58,15 @@ export function ExpressionField({ label, kind, value, scope, disabled, onChange,
   const pick = (path: string): void => {
     if (!open) return
     const r = applyCompletion(value, open, path, kind)
+    setOpen(null)
+    if (r.text === value) {
+      // Nothing changes, so no render puts the caret back: it moves now
+      field.current?.setSelectionRange(r.caret, r.caret)
+      return
+    }
     // Once React has put the new text in: the caret after the path
     pendingCaret.current = r.caret
     onChange(r.text)
-    setOpen(null)
   }
   const onKeyDown = (e: React.KeyboardEvent<FieldElement>): void => {
     // An input method is composing: its keys are its own
