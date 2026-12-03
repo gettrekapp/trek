@@ -86,6 +86,8 @@ export interface StepRow {
   sessionId?: string
   /** A Decide step's record */
   decision?: DecisionRecord
+  /** A Decide step's answer as recorded (null: an invalid agent reply sent to low_confidence); absent without one */
+  answer?: string | null
   inputs: StepField[]
   outputs: StepField[]
 }
@@ -119,6 +121,7 @@ export function stepRows(run: Pick<WorkflowRun, 'steps'>): StepRow[] {
     ...(s.error ? { error: s.error } : {}),
     ...(s.sessionId ? { sessionId: s.sessionId } : {}),
     ...(s.decision ? { decision: s.decision } : {}),
+    ...(s.decision && s.outputs && (typeof s.outputs.answer === 'string' || s.outputs.answer === null) ? { answer: s.outputs.answer } : {}),
     inputs: fields(s.inputs),
     outputs: fields(s.outputs)
   }))
@@ -130,32 +133,41 @@ export interface DecisionBar {
   probability: number
   /** `82%`: the bar's value as text, so it never rests on the bar alone */
   percent: string
-  /** The answer it took */
+  /** It is the answer */
   chosen: boolean
+  /** The step left by its port */
+  taken: boolean
+  /** After the percent: ` · taken`, ` · answer` (the answer, but it left by low_confidence), or '' */
+  note: string
 }
 
-/** Jev's probabilities as bars, most likely first; none from an agent */
-export function decisionBars(probabilities: Record<string, number> | undefined, answer: unknown): DecisionBar[] {
+/** Jev's probabilities as bars, most likely first; none from an agent. `port` is the way the step left. */
+export function decisionBars(probabilities: Record<string, number> | undefined, answer: unknown, port: string | undefined): DecisionBar[] {
   return Object.entries(probabilities ?? {})
     .filter((e): e is [string, number] => typeof e[1] === 'number' && Number.isFinite(e[1]))
     .map(([key, p]): [string, number] => [key, Math.min(1, Math.max(0, p))])
     .sort((a, b) => b[1] - a[1])
-    .map(([key, probability]) => ({ key, probability, percent: `${Math.round(probability * 100)}%`, chosen: key === answer }))
+    .map(([key, probability]) => {
+      const chosen = key === answer
+      const taken = key === port
+      return { key, probability, percent: `${Math.round(probability * 100)}%`, chosen, taken, note: taken ? ' · taken' : chosen ? ' · answer' : '' }
+    })
 }
 
 /** What the step error ends with when an agent failed after Auto's Jev did (server/src/workflows/nodes.ts) */
 const AFTER_JEV_FAILED = '(after Jev failed:'
 
 /**
- * Who answered; `label` gives an agent's name (the window's catalog). With the step's `error` it was
- * asked but didn't answer. Why Jev failed is said once: not here when the error already says it.
+ * Who answered; `label` gives an agent's name (the window's catalog). With the step's `error`, or an
+ * `answer` of null (an invalid reply sent to low_confidence), it was asked but didn't answer. Why Jev
+ * failed is said once: not here when the error already says it.
  */
-export function decisionProviderLine(d: DecisionRecord, label: (agentId: string | undefined) => string, error?: string): string {
-  const failed = error !== undefined && error !== ''
+export function decisionProviderLine(d: DecisionRecord, label: (agentId: string | undefined) => string, error?: string, answer?: string | null): string {
+  const failed = (error !== undefined && error !== '') || answer === null
   const who = d.provider === 'jev' ? 'Jev' : label(d.agent)
   const line = failed ? `Asked ${who}` : `Answered by ${who}`
   if (d.provider === 'jev' || !d.fellBack) return line
-  return failed && error.includes(AFTER_JEV_FAILED) ? `${line} (fell back from Jev)` : `${line} (fell back from Jev: ${d.fellBack.error})`
+  return error !== undefined && error.includes(AFTER_JEV_FAILED) ? `${line} (fell back from Jev)` : `${line} (fell back from Jev: ${d.fellBack.error})`
 }
 
 export function decisionUsageText(d: DecisionRecord): string | null {

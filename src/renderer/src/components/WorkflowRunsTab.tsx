@@ -300,25 +300,24 @@ function DecisionDetail({ row }: { row: StepRow }): React.JSX.Element | null {
   const catalog = useAgentCatalog()
   const d = row.decision
   if (!d) return null
-  const answer = row.outputs.find((f) => f.name === 'answer')?.text
   const reason = row.outputs.find((f) => f.name === 'reason')?.text ?? ''
-  const bars = decisionBars(d.probabilities, answer)
+  const bars = decisionBars(d.probabilities, row.answer, row.port)
   const low = decisionConfidenceLine(d, row.port)
   const usage = decisionUsageText(d)
   return (
     <div className="wf-decision">
-      <span className="muted wf-decision-provider">{decisionProviderLine(d, (id) => catalog.label(id), row.error)}</span>
+      <span className="muted wf-decision-provider">{decisionProviderLine(d, (id) => catalog.label(id), row.error, row.answer)}</span>
       {bars.length > 0 && (
         <ul className="wf-decision-bars" aria-label="How likely each answer was">
           {bars.map((b) => (
-            <li key={b.key} className={b.chosen ? 'chosen' : ''}>
+            <li key={b.key} className={b.chosen ? 'chosen' : undefined}>
               <code>{b.key}</code>
               <span className="wf-decision-bar" aria-hidden="true">
                 <span style={{ width: b.percent }} />
               </span>
               <span className="wf-decision-percent">
                 {b.percent}
-                {b.chosen ? ' · taken' : ''}
+                {b.note}
               </span>
             </li>
           ))}

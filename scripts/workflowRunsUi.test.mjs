@@ -82,19 +82,30 @@ test('stepRows: a Decide step keeps its kind and decision record', () => {
   const [row] = stepRows({ steps: [{ nodeId: 'd', kind: 'decide.ask', status: 'succeeded', port: 'bug', outputs: { answer: 'bug' }, decision, startedAt: 1 }] })
   assert.equal(row.kind, 'decide.ask')
   assert.deepEqual(row.decision, decision)
+  assert.equal(row.answer, 'bug', 'the raw answer, for the record')
+  const [invalid] = stepRows({ steps: [{ nodeId: 'd', kind: 'decide.ask', status: 'succeeded', port: 'low_confidence', outputs: { answer: null, confidence: 0 }, decision, startedAt: 1 }] })
+  assert.equal(invalid.answer, null)
+  const [failed] = stepRows({ steps: [{ nodeId: 'd', kind: 'decide.ask', status: 'failed', error: 'x', decision, startedAt: 1 }] })
+  assert.equal('answer' in failed, false)
   const [plain] = stepRows({ steps: [{ nodeId: 't', kind: 'trigger.manual', status: 'succeeded', startedAt: 1 }] })
   assert.equal('decision' in plain, false)
+  assert.equal('answer' in plain, false)
 })
 
 test('decisionBars: most likely first, as percentages, the answer marked', () => {
-  assert.deepEqual(decisionBars({ feature: 0.18, bug: 0.8234 }, 'bug'), [
-    { key: 'bug', probability: 0.8234, percent: '82%', chosen: true },
-    { key: 'feature', probability: 0.18, percent: '18%', chosen: false }
+  assert.deepEqual(decisionBars({ feature: 0.18, bug: 0.8234 }, 'bug', 'bug'), [
+    { key: 'bug', probability: 0.8234, percent: '82%', chosen: true, taken: true, note: ' · taken' },
+    { key: 'feature', probability: 0.18, percent: '18%', chosen: false, taken: false, note: '' }
   ])
-  assert.deepEqual(decisionBars(undefined, 'bug'), [], 'an agent gives no probabilities')
-  assert.deepEqual(decisionBars({ a: Number.NaN, b: 'x', c: 1.4, d: -0.2 }, null), [
-    { key: 'c', probability: 1, percent: '100%', chosen: false },
-    { key: 'd', probability: 0, percent: '0%', chosen: false }
+  assert.deepEqual(
+    decisionBars({ feature: 0.18, bug: 0.55 }, 'bug', 'low_confidence').map((b) => [b.key, b.chosen, b.taken, b.note]),
+    [['bug', true, false, ' · answer'], ['feature', false, false, '']],
+    'under the threshold it left by low_confidence: the top key is the answer, not the way it went'
+  )
+  assert.deepEqual(decisionBars(undefined, 'bug', 'bug'), [], 'an agent gives no probabilities')
+  assert.deepEqual(decisionBars({ a: Number.NaN, b: 'x', c: 1.4, d: -0.2 }, null, undefined), [
+    { key: 'c', probability: 1, percent: '100%', chosen: false, taken: false, note: '' },
+    { key: 'd', probability: 0, percent: '0%', chosen: false, taken: false, note: '' }
   ], 'only finite numbers, held to 0–1')
 })
 
@@ -112,6 +123,12 @@ test('decisionProviderLine: who answered, and why it fell back', () => {
   assert.equal(decisionProviderLine({ provider: 'agent', agent: 'claude', lowConfidence: false, state: {} }, label, 'claude exited 1'), 'Asked Claude', 'a failed step was asked, not answered')
   assert.equal(decisionProviderLine(fellBack, label, 'the reply was not JSON'), 'Asked Claude (fell back from Jev: TypeSafe rejected the key)')
   assert.equal(decisionProviderLine({ provider: 'jev', lowConfidence: false, state: {} }, label, 'TypeSafe rejected the key'), 'Asked Jev')
+  assert.equal(
+    decisionProviderLine({ provider: 'agent', agent: 'claude', lowConfidence: true, state: {} }, label, undefined, null),
+    'Asked Claude',
+    'an invalid reply sent to low_confidence gave no answer'
+  )
+  assert.equal(decisionProviderLine({ provider: 'agent', agent: 'claude', lowConfidence: false, state: {} }, label, undefined, 'bug'), 'Answered by Claude')
 })
 
 test('decisionUsageText / decisionConfidenceLine', () => {
