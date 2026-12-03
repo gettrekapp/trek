@@ -1,9 +1,10 @@
 // A step's text field that reads properties: a template ({{ ticket.id }}), a command, or an If
-// condition. Shows its type problems against the step's scope inline, with where they are.
-import { useId, useMemo } from 'react'
+// condition. Offers the properties in the step's scope as they are typed, and shows the field's
+// type problems inline with where they are.
+import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import type { PropertyType } from '../../../shared/model/workflows'
-import type { FieldKind } from '../workflowScope'
-import { fieldProblems } from '../workflowScope'
+import type { Completion, FieldKind } from '../workflowScope'
+import { applyCompletion, completionAt, fieldProblems, scopePaths } from '../workflowScope'
 
 export interface ExpressionFieldProps {
   label: string
@@ -18,30 +19,139 @@ export interface ExpressionFieldProps {
   hint?: string
 }
 
+type FieldElement = HTMLInputElement | HTMLTextAreaElement
+
+/** Keys that move the caret: the open list was for where it was, so it closes */
+const CARET_KEYS = new Set(['ArrowLeft', 'ArrowRight', 'Home', 'End', 'PageUp', 'PageDown'])
+
 export function ExpressionField({ label, kind, value, scope, disabled, onChange, multiline, placeholder, hint }: ExpressionFieldProps): React.JSX.Element {
   const id = useId()
+  const listId = `${id}-list`
+  const field = useRef<FieldElement | null>(null)
+  const list = useRef<HTMLUListElement | null>(null)
+  const paths = useMemo(() => scopePaths(scope), [scope])
   const problems = useMemo(() => fieldProblems(kind, value, scope), [kind, value, scope])
+  const [open, setOpen] = useState<Completion | null>(null)
+  const [active, setActive] = useState(0)
+  const at = open ? Math.min(active, open.items.length - 1) : 0
+
+  // The active item stays in view as the arrows move through a long list
+  useEffect(() => {
+    if (open) list.current?.children[at]?.scrollIntoView({ block: 'nearest' })
+  }, [open, at])
+
+  const look = (el: FieldElement): void => {
+    setOpen(completionAt(el.value, el.selectionStart ?? el.value.length, paths, kind))
+    setActive(0)
+  }
+  const pick = (path: string): void => {
+    if (!open) return
+    const r = applyCompletion(value, open, path, kind)
+    onChange(r.text)
+    setOpen(null)
+    // Once React has put the new text in: the caret after the path
+    requestAnimationFrame(() => {
+      const el = field.current
+      if (!el) return
+      el.focus()
+      el.setSelectionRange(r.caret, r.caret)
+    })
+  }
+  const onKeyDown = (e: React.KeyboardEvent<FieldElement>): void => {
+    if (!open) {
+      if (e.key === ' ' && e.ctrlKey) {
+        e.preventDefault()
+        look(e.currentTarget)
+      }
+      return
+    }
+    if (e.key === 'ArrowDown') {
+      e.preventDefault()
+      setActive((at + 1) % open.items.length)
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault()
+      setActive((at - 1 + open.items.length) % open.items.length)
+    } else if (e.key === 'Enter' || e.key === 'Tab') {
+      e.preventDefault()
+      pick(open.items[at].path)
+    } else if (e.key === 'Escape') {
+      e.preventDefault()
+      e.stopPropagation()
+      setOpen(null)
+    } else if (CARET_KEYS.has(e.key)) {
+      setOpen(null)
+    }
+  }
+
   const common = {
     id,
     value,
     disabled,
     placeholder,
     spellCheck: false,
+    role: 'combobox',
+    'aria-autocomplete': 'list' as const,
+    'aria-expanded': open !== null,
+    'aria-controls': open ? listId : undefined,
+    'aria-activedescendant': open ? `${listId}-${at}` : undefined,
     'aria-invalid': problems.length > 0 ? true : undefined,
     'aria-describedby': problems.length > 0 ? `${id}-problems` : undefined,
-    className: `wf-expr${kind === 'template' ? '' : ' mono'}`
+    className: `wf-expr${kind === 'template' ? '' : ' mono'}`,
+    ref: (el: FieldElement | null) => {
+      field.current = el
+    },
+    onKeyDown,
+    onBlur: () => setOpen(null),
+    onClick: () => setOpen(null)
   }
+
   return (
     <div className="wf-field">
       <label htmlFor={id} className="wf-field-label">
         {label}
       </label>
       {hint && <span className="wf-field-hint muted">{hint}</span>}
-      {multiline ? (
-        <textarea {...common} rows={kind === 'expr' ? 2 : 4} onChange={(e) => onChange(e.target.value)} />
-      ) : (
-        <input type="text" {...common} onChange={(e) => onChange(e.target.value)} />
-      )}
+      <div className="wf-field-box">
+        {multiline ? (
+          <textarea
+            {...common}
+            rows={kind === 'expr' ? 2 : 4}
+            onChange={(e) => {
+              onChange(e.target.value)
+              look(e.target)
+            }}
+          />
+        ) : (
+          <input
+            type="text"
+            {...common}
+            onChange={(e) => {
+              onChange(e.target.value)
+              look(e.target)
+            }}
+          />
+        )}
+        {open && (
+          <ul id={listId} ref={list} role="listbox" aria-label={`${label}: properties`} className="wf-complete">
+            {open.items.map((item, i) => (
+              <li
+                key={item.path}
+                id={`${listId}-${i}`}
+                role="option"
+                aria-selected={i === at}
+                className={i === at ? 'active' : ''}
+                // mousedown, not click: the field's blur would close the list first
+                onMouseDown={(e) => {
+                  e.preventDefault()
+                  pick(item.path)
+                }}
+              >
+                <code>{item.path}</code> <span className="muted">{item.label}</span>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
       {problems.length > 0 && (
         <ul id={`${id}-problems`} className="wf-field-problems">
           {problems.map((p, i) => (
