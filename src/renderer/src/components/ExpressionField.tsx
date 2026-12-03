@@ -58,6 +58,8 @@ export function ExpressionField({ label, kind, value, scope, disabled, onChange,
     })
   }
   const onKeyDown = (e: React.KeyboardEvent<FieldElement>): void => {
+    // An input method is composing: its keys are its own
+    if (e.nativeEvent.isComposing) return
     if (!open) {
       if (e.key === ' ' && e.ctrlKey) {
         e.preventDefault()
@@ -71,6 +73,9 @@ export function ExpressionField({ label, kind, value, scope, disabled, onChange,
     } else if (e.key === 'ArrowUp') {
       e.preventDefault()
       setActive((at - 1 + open.items.length) % open.items.length)
+    } else if (e.key === 'Tab' && e.shiftKey) {
+      // Focus moves back as usual; the list goes
+      setOpen(null)
     } else if (e.key === 'Enter' || e.key === 'Tab') {
       e.preventDefault()
       pick(open.items[at].path)
@@ -132,7 +137,15 @@ export function ExpressionField({ label, kind, value, scope, disabled, onChange,
           />
         )}
         {open && (
-          <ul id={listId} ref={list} role="listbox" aria-label={`${label}: properties`} className="wf-complete">
+          <ul
+            id={listId}
+            ref={list}
+            role="listbox"
+            aria-label={`${label}: properties`}
+            className="wf-complete"
+            // The list's scrollbar and padding don't take focus from the field (its blur would close the list)
+            onMouseDown={(e) => e.preventDefault()}
+          >
             {open.items.map((item, i) => (
               <li
                 key={item.path}

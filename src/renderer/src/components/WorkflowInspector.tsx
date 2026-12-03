@@ -45,7 +45,8 @@ export function WorkflowInspector({ workflow, graph, nodeId, problems, disabled,
       </aside>
     )
   }
-  return <StepInspector workflow={workflow} graph={graph} node={node} problems={problems} disabled={disabled} onChange={onChange} onDeselect={onDeselect} />
+  // Keyed by step: every field's own state (the If builder's rows, an open completion list) belongs to one step
+  return <StepInspector key={node.id} workflow={workflow} graph={graph} node={node} problems={problems} disabled={disabled} onChange={onChange} onDeselect={onDeselect} />
 }
 
 interface StepProps {
@@ -90,8 +91,7 @@ function StepInspector({ workflow, graph, node, problems, disabled, onChange, on
       <p className="muted wf-inspector-line">
         {KIND_LINES[node.kind]}. Later steps read its results as <code>{`steps.${node.id}.…`}</code>
       </p>
-      {/* Keyed by step: a field's own state (the If builder's rows, an open completion list) belongs to one step */}
-      <KindFields key={node.id} node={node} draft={draft} scope={scope} disabled={disabled} set={set} />
+      <KindFields node={node} draft={draft} scope={scope} disabled={disabled} set={set} />
 
       {portTargets(graph, node.id).length > 0 && (
         <section className="wf-inspector-section">
