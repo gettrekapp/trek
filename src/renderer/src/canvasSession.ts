@@ -104,7 +104,12 @@ export function createCanvasSession(deps: CanvasSessionDeps): CanvasSession {
     if (state.dirty && !state.clash && !disposed) timer = timers.set(() => void send(), SAVE_DELAY_MS)
   }
   const show = (graph: Graph): void => {
-    update({ graph, error: null })
+    if (state.clash) {
+      // An edit that makes this tab's graph the stored one ends the clash: nothing is left to overwrite
+      const s = deps.stored()
+      if (s && sameGraph(s, graph)) base = s
+      update({ graph, error: null, clash: !(s && sameGraph(s, graph)) })
+    } else update({ graph, error: null })
     schedule()
   }
   const forgetHistory = (): void => {
@@ -139,8 +144,10 @@ export function createCanvasSession(deps: CanvasSessionDeps): CanvasSession {
       })
       if (clashed) {
         if (disposed) deps.lost(CLASH_TEXT, null)
-        else update({ clash: true })
-      } else base = sent
+        // keepMine ran meanwhile (base moved on): no banner, the retry below sends against the new base
+        else if (base === was) update({ clash: true })
+        else again = true
+      } else if (base === was) base = sent
     } catch (err) {
       failed = true
       const text = deps.errorText(err)
@@ -155,7 +162,7 @@ export function createCanvasSession(deps: CanvasSessionDeps): CanvasSession {
       again = false
       // After a failure, only a newer edit is worth sending again
       if (!failed || !sameGraph(state.graph, sent)) void send()
-    }
+    } else if (!failed) schedule() // an undo back to the old base while the save was out is still an unsaved edit
   }
 
   return {
@@ -193,11 +200,20 @@ export function createCanvasSession(deps: CanvasSessionDeps): CanvasSession {
     },
     storedChanged() {
       const s = deps.stored()
-      if (!s || sameGraph(s, base)) return
+      if (!s) return
+      if (sameGraph(s, base)) {
+        // The other window put the steps back: nothing clashes any more
+        if (state.clash) {
+          update({ clash: false })
+          schedule()
+        }
+        return
+      }
       if (inFlight && sameGraph(s, inFlight)) {
         // Our own save landing in the mirror
         base = s
         update({})
+        schedule()
         return
       }
       if (sameGraph(s, state.graph)) {
@@ -217,6 +233,8 @@ export function createCanvasSession(deps: CanvasSessionDeps): CanvasSession {
     keepMine() {
       const s = deps.stored()
       if (s) base = s
+      // Undo must not bring back graphs from before the clash over the other window's change
+      forgetHistory()
       update({ clash: false })
       void send()
     },

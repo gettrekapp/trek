@@ -11,7 +11,7 @@ const g0 = () => ({ nodes: [node('trigger', 'trigger.manual'), node('end', 'logi
 const withOutcome = (g, outcome) => setConfig(g, 'end', { outcome })
 
 /** A session on a fake store and queue: `server` is the stored graph; a save lands in it and tells the session (the mirror) */
-function harness({ failWith = null, normalize = null } = {}) {
+function harness({ failWith = null, normalize = null, pickFirst = false } = {}) {
   const pending = []
   const timers = {
     set: (fn, ms) => {
@@ -30,6 +30,7 @@ function harness({ failWith = null, normalize = null } = {}) {
     saves: [],
     lost: [],
     fail: failWith,
+    gate: null, // a promise a save waits on (set before fire) to hold it in flight
     fire() {
       const due = pending.splice(0)
       for (const t of due) t.fn()
@@ -42,6 +43,16 @@ function harness({ failWith = null, normalize = null } = {}) {
   h.session = createCanvasSession({
     stored: () => (h.server ? structuredClone(h.server) : undefined),
     save: async (pick) => {
+      if (pickFirst) {
+        // The save reaches the server at once but its answer (and the mirror) comes later
+        const g = pick(structuredClone(h.server))
+        if (!g) return { sent: false }
+        h.saves.push(g)
+        h.server = structuredClone(g)
+        await h.gate
+        return { sent: true }
+      }
+      if (h.gate) await h.gate
       await tick()
       if (h.fail) throw h.fail
       const g = pick(structuredClone(h.server))
@@ -290,4 +301,127 @@ test('the server storing a normalized copy of a save (keys reordered, onError fa
   assert.equal(h.saves.length, 1)
   assert.equal(s.state().clash, false)
   assert.equal(s.state().dirty, false)
+})
+
+const settle = async () => {
+  for (let i = 0; i < 8; i++) await tick()
+}
+const gated = (h) => {
+  let open
+  h.gate = new Promise((r) => (open = r))
+  return open
+}
+
+test('undoing back to the old graph while its save is in flight still saves it', async () => {
+  const h = harness()
+  const s = h.session
+  const open = gated(h)
+  s.change(withOutcome(s.state().graph, 'failed'))
+  h.fire() // the save of the edit goes out
+  s.undo() // the canvas is back at the stored graph the edit was made on: not dirty, nothing scheduled
+  assert.equal(s.state().dirty, false)
+  open()
+  await settle()
+  assert.equal(h.server.nodes[1].config.outcome, 'failed')
+  assert.equal(s.state().dirty, true)
+  assert.deepEqual(h.pendingDelays(), [SAVE_DELAY_MS])
+  h.fire()
+  await settle()
+  assert.equal(h.server.nodes[1].config.outcome, undefined)
+  assert.equal(s.state().dirty, false)
+})
+
+test('Keep mine while a save is in flight: the retry saves over theirs, with no second banner', async () => {
+  const h = harness()
+  const s = h.session
+  const open = gated(h)
+  s.change(withOutcome(s.state().graph, 'mine'))
+  h.fire()
+  h.server = withOutcome(h.server, 'theirs')
+  s.storedChanged()
+  assert.equal(s.state().clash, true)
+  s.keepMine()
+  open()
+  await settle()
+  h.fire()
+  await settle()
+  assert.equal(h.server.nodes[1].config.outcome, 'mine')
+  assert.deepEqual([s.state().clash, s.state().dirty, s.state().error], [false, false, null])
+})
+
+test('Keep mine while a save is in flight whose answer comes after theirs: ours is saved over theirs', async () => {
+  const h = harness({ pickFirst: true })
+  const s = h.session
+  const open = gated(h)
+  s.change(withOutcome(s.state().graph, 'mine'))
+  h.fire()
+  await tick()
+  assert.equal(h.server.nodes[1].config.outcome, 'mine')
+  h.server = withOutcome(h.server, 'theirs') // made on top of ours
+  s.storedChanged()
+  assert.equal(s.state().clash, true)
+  s.keepMine()
+  open()
+  await settle()
+  h.fire()
+  await settle()
+  assert.equal(h.server.nodes[1].config.outcome, 'mine')
+  assert.deepEqual([s.state().clash, s.state().dirty], [false, false])
+})
+
+test('a clash ends when the stored graph goes back to what the edit was made on', async () => {
+  const h = harness()
+  const s = h.session
+  s.change(withOutcome(s.state().graph, 'mine'))
+  h.server = withOutcome(h.server, 'theirs')
+  s.storedChanged()
+  assert.equal(s.state().clash, true)
+  h.server = g0()
+  s.storedChanged()
+  assert.equal(s.state().clash, false)
+  assert.deepEqual(h.pendingDelays(), [SAVE_DELAY_MS])
+  h.fire()
+  await settle()
+  assert.equal(h.server.nodes[1].config.outcome, 'mine')
+})
+
+test('a clash ends when an edit makes the canvas the stored graph', () => {
+  const h = harness()
+  const s = h.session
+  s.change(withOutcome(s.state().graph, 'mine'))
+  h.server = withOutcome(h.server, 'theirs')
+  s.storedChanged()
+  assert.equal(s.state().clash, true)
+  s.change(withOutcome(s.state().graph, 'theirs'))
+  assert.deepEqual([s.state().clash, s.state().dirty], [false, false])
+  assert.deepEqual(h.pendingDelays(), [])
+})
+
+test('Keep mine forgets undo and redo: undo cannot restore graphs from before the clash', async () => {
+  const h = harness()
+  const s = h.session
+  s.change(withOutcome(s.state().graph, 'one'))
+  s.change(withOutcome(s.state().graph, 'two'))
+  s.undo()
+  assert.deepEqual([s.state().canUndo, s.state().canRedo], [true, true])
+  h.server = withOutcome(h.server, 'theirs')
+  s.storedChanged()
+  s.keepMine()
+  assert.deepEqual([s.state().canUndo, s.state().canRedo], [false, false])
+  await settle()
+  assert.equal(h.server.nodes[1].config.outcome, 'one')
+})
+
+test('dispose while a save is in flight: the save finishes, an edit made meanwhile is saved too', async () => {
+  const h = harness()
+  const s = h.session
+  const open = gated(h)
+  s.change(withOutcome(s.state().graph, 'one'))
+  h.fire()
+  s.dispose()
+  open()
+  await settle()
+  assert.equal(h.server.nodes[1].config.outcome, 'one')
+  assert.deepEqual(h.lost, [])
+  assert.equal(h.saves.length, 1)
 })
