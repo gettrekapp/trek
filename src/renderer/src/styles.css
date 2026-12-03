@@ -6707,3 +6707,15 @@ body.resizing-row {
 .workflow-run-footer button { padding: 5px 12px; border-radius: 6px; border: 1px solid var(--surface); background: transparent; color: var(--text); font: inherit; font-size: 12px; cursor: pointer; }
 .workflow-run-footer button.primary { border-color: var(--accent); }
 .workflow-run-footer button:disabled { opacity: 0.45; cursor: default; }
+
+/* The Editor tab's outline (WorkflowEditorTab.tsx), until the canvas. */
+.workflow-outline { display: flex; flex-direction: column; gap: 10px; }
+.workflow-outline-note { margin: 0; font-size: 12px; }
+.workflow-steps { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.workflow-step { display: flex; flex-direction: column; gap: 3px; padding: 8px 12px; border: 1px solid var(--bg-lighter); border-radius: 8px; background: var(--bg); font-size: 12.5px; }
+.workflow-step.dim { opacity: 0.6; }
+.workflow-step-head code { font-family: var(--mono); font-size: 12px; color: var(--text-muted); }
+.workflow-step-summary { font-family: var(--mono); font-size: 12px; overflow-wrap: anywhere; }
+.workflow-step-next { font-size: 12px; }
+.workflow-problems { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; font-size: 12px; }
+.workflow-warning { color: var(--attention); }
