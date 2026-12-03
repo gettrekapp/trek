@@ -35,7 +35,10 @@ test('subjectTarget: where a chip leads', () => {
   assert.deepEqual(subjectTarget(s('automation', 'automation.run')), { kind: 'page', page: 'automations' })
   assert.deepEqual(subjectTarget(s('task', 'task.completed')), { kind: 'page', page: 'tasks' })
   assert.deepEqual(subjectTarget(s('session', 'session.started')), { kind: 'session', sessionId: 'i' })
-  assert.equal(subjectTarget(s('workflow', 'workflow.run')), null, 'a workflow is no session (W1b links it to the Workflows page)')
+  assert.deepEqual(subjectTarget(s('workflow', 'workflow.run'), new Set(['i'])), { kind: 'workflow', workflowId: 'i' }, 'a workflow in the project opens on the Workflows page')
+  assert.equal(subjectTarget(s('workflow', 'workflow.run'), new Set(['other'])), null, 'a deleted workflow leads nowhere')
+  assert.equal(subjectTarget(s('workflow', 'workflow.run'), null), null, 'no Workflows page in this window: nowhere')
+  assert.equal(subjectTarget(s('workflow', 'workflow.run')), null, 'no workflows known: nowhere')
   assert.equal(subjectTarget({ id: 'x', at: 1, kind: 'status', actor: { kind: 'user' } }), null, 'a worktree event without its branch leads nowhere')
 })
 

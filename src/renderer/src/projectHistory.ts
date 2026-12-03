@@ -72,15 +72,19 @@ export function matchesFilters(e: HistoryEvent, f: HistoryFilters): boolean {
 export type SubjectTarget =
   | { kind: 'worktree'; repoId: string; branch: string }
   | { kind: 'page'; page: 'automations' | 'tasks' }
+  | { kind: 'workflow'; workflowId: string }
   | { kind: 'session'; sessionId: string }
 
-/** Where an entry's subject chip leads, if anywhere */
-export function subjectTarget(e: HistoryEvent): SubjectTarget | null {
+/**
+ * Where an entry's subject chip leads, if anywhere. `workflowIds`: the project's workflows while this
+ * window has the Workflows page (null without it); a workflow not among them (deleted) leads nowhere,
+ * so the page never opens on a missing workflow.
+ */
+export function subjectTarget(e: HistoryEvent, workflowIds: ReadonlySet<string> | null = null): SubjectTarget | null {
   if (!e.subject) return e.repoId && e.branch ? { kind: 'worktree', repoId: e.repoId, branch: e.branch } : null
   if (e.subject.type === 'automation') return { kind: 'page', page: 'automations' }
   if (e.subject.type === 'task') return { kind: 'page', page: 'tasks' }
-  // Not a session: nowhere yet (W1b leads it to the Workflows page)
-  if (e.subject.type === 'workflow') return null
+  if (e.subject.type === 'workflow') return workflowIds?.has(e.subject.id) ? { kind: 'workflow', workflowId: e.subject.id } : null
   return { kind: 'session', sessionId: e.subject.id }
 }
 

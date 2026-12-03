@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { getBackend } from '../backend'
 import { instanceForInfo, mergedWorktrees, tagStyle, useAppStore } from '../store'
 import { revealTerminal } from '../terminals'
@@ -38,6 +38,8 @@ interface ChipWorld {
 function chipDestination(target: SubjectTarget | null, world: ChipWorld): string | null {
   if (!target) return null
   if (target.kind === 'worktree') return world.worktrees.some((w) => w.repoId === target.repoId && w.branch === target.branch) ? `Show the worktree ${target.branch}` : null
+  // subjectTarget already left out a workflow the project no longer has.
+  if (target.kind === 'workflow') return 'Open the workflow'
   if (target.kind === 'page') {
     if (target.page === 'automations') return world.automations ? 'Open Automations' : null
     return world.tasks ? 'Open Tasks' : null
@@ -59,6 +61,12 @@ export function HistoryPage({ visible }: Props): React.JSX.Element {
   const projectId = useAppStore((s) => (s.serverWindow ? `${s.serverWindow.serverEntryId}\n${s.serverWindow.projectId}` : ''))
   const features = useFeatures()
   const tasksOn = useAppStore((s) => features.tasks && s.project?.tasksEnabled !== false)
+  const projectWorkflows = project?.workflows
+  // The project's workflow ids while the Workflows page is there; null without it.
+  const workflowIds = useMemo(
+    () => (features.workflows ? new Set((projectWorkflows ?? []).map((w) => w.id)) : null),
+    [features.workflows, projectWorkflows]
+  )
   const [chosen, setFiltersState] = useState<HistoryFilters>(() => filtersByProject.get(projectId) ?? DEFAULT_FILTERS)
   const repositories = project?.repositories ?? []
   // A repository chosen earlier and since removed: the filter falls back to every repository, so the
@@ -174,6 +182,8 @@ export function HistoryPage({ visible }: Props): React.JSX.Element {
       store.selectWorktree({ path: info.path }, instanceForInfo(store.project, info)?.id)
     } else if (target.kind === 'page') {
       store.toggleProjectPage(target.page)
+    } else if (target.kind === 'workflow') {
+      store.showWorkflow(target.workflowId)
     } else if (Object.hasOwn(store.terminals, target.sessionId)) {
       revealTerminal(target.sessionId)
     }
@@ -268,7 +278,7 @@ export function HistoryPage({ visible }: Props): React.JSX.Element {
             <h4 className="history-day-label">{group.day}</h4>
             {group.events.map((e) => {
               const type = subjectType(e)
-              const target = subjectTarget(e)
+              const target = subjectTarget(e, workflowIds)
               const destination = chipDestination(target, { worktrees, sessions: terminals, tasks: tasksOn, automations: features.automations })
               // Task started names its branch already.
               const where = e.subject && e.kind !== 'task.started' ? e.context : undefined
@@ -283,7 +293,7 @@ export function HistoryPage({ visible }: Props): React.JSX.Element {
                       <button
                         className={`history-subject history-subject-${type}`}
                         disabled={destination === null}
-                        title={`${TYPE_LABELS[type].slice(0, -1)}${repo ? ` in ${repo}` : ''}${destination ? ` · ${destination}` : target ? ' · no longer here' : ''}`}
+                        title={`${TYPE_LABELS[type].slice(0, -1)}${repo ? ` in ${repo}` : ''}${destination ? ` · ${destination}` : target || type === 'workflow' ? ' · no longer here' : ''}`}
                         onClick={() => target && go(target)}
                       >
                         <span className="history-subject-name">{subjectLabel(e)}</span>

@@ -3660,6 +3660,7 @@ body.resizing-col {
 .history-subject-automation::before { background: var(--attention); }
 .history-subject-task::before { background: var(--done); }
 .history-subject-session::before { background: var(--decision); }
+.history-subject-workflow::before { background: color-mix(in srgb, var(--accent) 50%, var(--done)); }
 .history-subject-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .history-context { margin-left: 6px; font-size: 12px; }
 .history-detail { margin-top: 2px; opacity: 0.65; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; }
