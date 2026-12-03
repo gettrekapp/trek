@@ -11,7 +11,7 @@ const g0 = () => ({ nodes: [node('trigger', 'trigger.manual'), node('end', 'logi
 const withOutcome = (g, outcome) => setConfig(g, 'end', { outcome })
 
 /** A session on a fake store and queue: `server` is the stored graph; a save lands in it and tells the session (the mirror) */
-function harness({ failWith = null } = {}) {
+function harness({ failWith = null, normalize = null } = {}) {
   const pending = []
   const timers = {
     set: (fn, ms) => {
@@ -47,7 +47,7 @@ function harness({ failWith = null } = {}) {
       const g = pick(structuredClone(h.server))
       if (!g || JSON.stringify(g) === JSON.stringify(h.server)) return { sent: false }
       h.saves.push(g)
-      h.server = structuredClone(g)
+      h.server = normalize ? normalize(structuredClone(g)) : structuredClone(g)
       h.session.storedChanged()
       return { sent: true }
     },
@@ -273,4 +273,21 @@ test('subscribers hear every change', () => {
   off()
   h.session.change(withOutcome(h.session.state().graph, 'b'))
   assert.equal(heard, 1)
+})
+
+test('the server storing a normalized copy of a save (keys reordered, onError fail dropped) is not a clash', async () => {
+  const normalize = (g) => ({
+    nodes: g.nodes.map((n) => ({ config: Object.fromEntries(Object.entries(n.config).reverse()), position: n.position, kind: n.kind, id: n.id })),
+    edges: g.edges
+  })
+  const h = harness({ normalize })
+  const s = h.session
+  const g = setConfig(setConfig(s.state().graph, 'end', { a: 1 }), 'end', { b: 2 })
+  s.change({ ...g, nodes: g.nodes.map((n) => (n.id === 'end' ? { ...n, onError: 'fail' } : n)) })
+  h.fire()
+  await tick()
+  await tick()
+  assert.equal(h.saves.length, 1)
+  assert.equal(s.state().clash, false)
+  assert.equal(s.state().dirty, false)
 })

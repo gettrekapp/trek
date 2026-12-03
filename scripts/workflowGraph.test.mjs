@@ -190,3 +190,22 @@ test('addNode at the step limit returns null', () => {
   const full = { nodes: Array.from({ length: 200 }, (_, i) => node(`n${i}`, 'logic.end')), edges: [] }
   assert.equal(addNode(full, 'logic.end', { x: 0, y: 0 }, ctx), null)
 })
+
+test('sameGraph: compares what the server keeps, not key order, onError fail or extra fields', () => {
+  const mk = (config, extra = {}) => ({
+    nodes: [{ id: 'a', kind: 'action.shell', position: { x: 1, y: 2 }, config, ...extra }],
+    edges: [{ id: 'a-next', from: { node: 'a', port: 'next' }, to: { node: 'b' } }]
+  })
+  assert.equal(sameGraph(mk({ x: 1, y: { p: 1, q: [1, 2] } }), mk({ y: { q: [1, 2], p: 1 }, x: 1 })), true)
+  assert.equal(sameGraph(mk({ x: 1 }, { onError: 'fail' }), mk({ x: 1 })), true)
+  assert.equal(sameGraph(mk({ x: 1 }, { onError: 'route' }), mk({ x: 1 })), false)
+  assert.equal(sameGraph(mk({ x: 1 }, { extra: 1 }), mk({ x: 1 })), true)
+  const e = mk({ x: 1 })
+  e.edges[0].junk = true
+  assert.equal(sameGraph(e, mk({ x: 1 })), true)
+  assert.equal(sameGraph(mk({ x: 1 }), mk({ x: 2 })), false)
+  assert.equal(sameGraph(mk({ y: [1, 2] }), mk({ y: [2, 1] })), false)
+  const moved = mk({ x: 1 })
+  moved.nodes[0].position = { x: 1, y: 3 }
+  assert.equal(sameGraph(moved, mk({ x: 1 })), false)
+})

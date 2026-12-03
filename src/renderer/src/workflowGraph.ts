@@ -22,8 +22,37 @@ export function graphOf(w: Pick<Workflow, 'nodes' | 'edges'>): Graph {
   return structuredClone({ nodes: w.nodes, edges: w.edges })
 }
 
+/** Objects with their keys sorted, recursively; arrays keep their order */
+function sortKeys(v: unknown): unknown {
+  if (Array.isArray(v)) return v.map(sortKeys)
+  if (v && typeof v === 'object') {
+    const o = v as Record<string, unknown>
+    return Object.fromEntries(Object.keys(o).sort().map((k) => [k, sortKeys(o[k])]))
+  }
+  return v
+}
+
+/**
+ * The parts of a graph the server keeps, in a fixed key order. The server rebuilds every node and
+ * edge when it stores a graph (key order, no `onError: 'fail'`, no extra fields), so a graph and
+ * its stored copy must compare equal.
+ */
+function canonical(g: Graph): unknown {
+  return {
+    nodes: g.nodes.map((n) => ({
+      id: n.id,
+      kind: n.kind,
+      x: n.position?.x,
+      y: n.position?.y,
+      config: sortKeys(n.config),
+      onError: n.onError && n.onError !== 'fail' ? n.onError : undefined
+    })),
+    edges: g.edges.map((e) => ({ id: e.id, from: e.from.node, port: e.from.port, to: e.to.node }))
+  }
+}
+
 export function sameGraph(a: Graph, b: Graph): boolean {
-  return JSON.stringify(a) === JSON.stringify(b)
+  return JSON.stringify(canonical(a)) === JSON.stringify(canonical(b))
 }
 
 /** What a new step's defaults come from */
