@@ -315,7 +315,7 @@ test('shell: stdin reaches the command, and closes', { skip: posixOnly('a POSIX 
 
 test('loginCommand: POSIX runs the agent in the login shell, as sessions do; Windows runs the line as it is', () => {
   assert.equal(loginCommand("claude -p --tools ''", 'darwin', { SHELL: '/bin/zsh' }), `exec '/bin/zsh' '-ilc' 'set +m; claude -p --tools '\\'''\\'''`)
-  assert.equal(loginCommand('claude -p', 'linux', {}), `exec '/bin/sh' '-ilc' 'claude -p'`)
+  assert.equal(loginCommand('claude -p', 'linux', {}), `exec '/bin/sh' '-ilc' 'set +m; claude -p'`)
   assert.equal(loginCommand('claude -p', 'win32', { SHELL: '/bin/zsh' }), 'claude -p')
 })
 
@@ -397,7 +397,9 @@ test('decide.agent: a failing agent, an agent without the hook, one turned off, 
   await assert.rejects(decideEnv({ dir }).decide.agent('p1', 'claude', 'Q', tempDir(), ac.signal), /^Error: Claude was stopped$/)
 })
 
-test('loginCommand: bash and zsh run the agent with job control off; other shells as they are', () => {
+test('loginCommand: POSIX-family shells run the agent with job control off; other shells as they are', () => {
+  for (const sh of ['/bin/sh', '/usr/bin/dash', '/bin/ksh', '/bin/mksh']) assert.equal(loginCommand('claude -p', 'linux', { SHELL: sh }), `exec '${sh}' '-ilc' 'set +m; claude -p'`)
+  for (const sh of ['/bin/csh', '/bin/tcsh', '/usr/bin/nu', '/opt/odd']) assert.equal(loginCommand('claude -p', 'linux', { SHELL: sh }), `exec '${sh}' '-ilc' 'claude -p'`)
   assert.equal(loginCommand('claude -p', 'darwin', { SHELL: '/bin/bash' }), `exec '/bin/bash' '-ilc' 'set +m; claude -p'`)
   assert.equal(loginCommand('claude -p', 'linux', { SHELL: '/usr/bin/zsh' }), `exec '/usr/bin/zsh' '-ilc' 'set +m; claude -p'`)
   assert.equal(loginCommand('claude -p', 'linux', { SHELL: '/usr/bin/fish' }), `exec '/usr/bin/fish' '-ilc' 'claude -p'`)
@@ -412,7 +414,7 @@ const alive = (pid) => {
   }
 }
 
-test('a stopped login-shell command leaves no child behind (bash: job control would put it in its own group)', { skip: posixOnly('a POSIX sh, process groups and signals') || (existsSync('/bin/bash') ? false : 'no /bin/bash') }, async () => {
+for (const loginShell of ['/bin/bash', '/bin/sh']) test(`a stopped login-shell command leaves no child behind (${loginShell}: job control would put it in its own group)`, { skip: posixOnly('a POSIX sh, process groups and signals') || (existsSync(loginShell) ? false : `no ${loginShell}`) }, async () => {
   const dir = tempDir()
   const home = tempDir()
   const pidFile = join(dir, 'pid')
@@ -420,12 +422,12 @@ test('a stopped login-shell command leaves no child behind (bash: job control wo
   const inner = `/bin/sh -c 'echo $$ > ${pidFile}; exec sleep 30'; echo after`
   const run = shellRunner()
   // No abort: the compound command still runs to its end
-  const quick = await run(loginCommand('/bin/sh -c "exit 0"; echo after', process.platform, { SHELL: '/bin/bash' }), dir, 10_000, { HOME: home }, undefined, 'prompt')
+  const quick = await run(loginCommand('/bin/sh -c "exit 0"; echo after', process.platform, { SHELL: loginShell }), dir, 10_000, { HOME: home }, undefined, 'prompt')
   assert.deepEqual([quick.exitCode, quick.stdout.trim().split('\n').at(-1)], [0, 'after'])
   let pid
   try {
     const ac = new AbortController()
-    const p = run(loginCommand(inner, process.platform, { SHELL: '/bin/bash' }), dir, 20_000, { HOME: home }, ac.signal, 'prompt')
+    const p = run(loginCommand(inner, process.platform, { SHELL: loginShell }), dir, 20_000, { HOME: home }, ac.signal, 'prompt')
     const started = Date.now()
     while (!existsSync(pidFile) || readFileSync(pidFile, 'utf8').trim() === '') {
       if (Date.now() - started > 10_000) throw new Error('the child never started')

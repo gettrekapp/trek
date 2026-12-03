@@ -155,6 +155,9 @@ export function shellRunner(platform: NodeJS.Platform = process.platform): Shell
 const SIGNALS: Partial<Record<NodeJS.Signals, number>> = { SIGHUP: 1, SIGINT: 2, SIGQUIT: 3, SIGKILL: 9, SIGTERM: 15 }
 const signalNumber = (signal: NodeJS.Signals): number => SIGNALS[signal] ?? 0
 
+/** Login shells that take POSIX `set +m` (job control off) */
+const POSIX_SHELLS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'mksh'])
+
 /** How long a Decide step's agent may take to answer */
 export const DECIDE_AGENT_MS = 2 * 60_000
 /** The most of an agent's stderr a failed decide call's message carries */
@@ -167,11 +170,12 @@ const DECIDE_STDERR_CHARS = 300
  */
 export function loginCommand(command: string, platform: string = process.platform, env: Record<string, string | undefined> = process.env): string {
   if (platform === 'win32') return command
-  // bash and zsh turn job control on in an interactive shell even without a tty: each command of a
-  // compound line (`source x && claude`) would get its own process group, which a stop or timeout
-  // (killing the step's group) misses. `set +m` keeps them in the step's group.
+  // An interactive POSIX-family shell turns job control on even without a tty (macOS's /bin/sh is
+  // bash in POSIX mode): each command of a compound line (`source x && claude`) would get its own
+  // process group, which a stop or timeout (killing the step's group) misses. `set +m` keeps them in
+  // the step's group. Other shells (fish, csh, nu, …) don't take `set +m`: the line runs as it is.
   const shell = basename(env.SHELL || '/bin/sh')
-  const line = shell === 'bash' || shell === 'zsh' ? `set +m; ${command}` : command
+  const line = POSIX_SHELLS.has(shell) ? `set +m; ${command}` : command
   const { file, args } = shellLaunch(line, platform, env)
   return `exec ${[file, ...args].map(shellQuote).join(' ')}`
 }
