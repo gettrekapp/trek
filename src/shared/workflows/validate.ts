@@ -2,7 +2,7 @@
 // expressions against the properties guaranteed to reach it. Shared by the server (save, run) and
 // the canvas (problems strip, inspector autocomplete).
 import type { PropertyType, Workflow, WorkflowNode, WorkflowProblem } from '../model/workflows.ts'
-import { T, baseScope } from './properties.ts'
+import { T, baseScope, typeAt } from './properties.ts'
 import { checkExpr } from './expr.ts'
 import { checkShellTemplate, checkTemplate } from './template.ts'
 import { NODE_DEFS, isNodeKind, portsOf } from './registry.ts'
@@ -178,7 +178,9 @@ export function validateWorkflow(draft: Graph): WorkflowProblem[] {
       problems.push({ severity: 'warning', nodeId: n.id, message: 'not reachable from the trigger' })
       continue
     }
+    const optional = NODE_DEFS[n.kind].optionalPorts?.(n.config) ?? []
     for (const port of portsOf(n)) {
+      if (optional.includes(port)) continue
       if (!a.out.get(n.id)?.has(port)) problems.push(err(`${port} isn't connected: connect it to the next step or to End`, n.id))
     }
   }
@@ -202,6 +204,12 @@ export function validateWorkflow(draft: Graph): WorkflowProblem[] {
         problems.push(err('Send prompt needs that Start agent step to run before it on every path', n.id, { field: 'from' }))
       }
     }
+    if (n.kind === 'decide.ask' && Array.isArray(n.config.state)) {
+      for (const path of n.config.state) {
+        if (typeof path !== 'string') continue
+        if (typeAt(scope, path.split('.')).type === undefined) problems.push(err(`${path} isn't available here`, n.id, { field: 'state' }))
+      }
+    }
     if (def.needsWorktree) {
       const wt = scope.kind === 'object' ? scope.fields.worktree : undefined
       if (wt?.nullable) problems.push(err('needs a worktree: turn off "allow runs without a worktree" or add Create worktree before it', n.id))
@@ -214,4 +222,47 @@ export function validateWorkflow(draft: Graph): WorkflowProblem[] {
 function sortProblems(problems: WorkflowProblem[], order: string[]): WorkflowProblem[] {
   const rank = (p: WorkflowProblem): number => (p.nodeId === undefined ? -1 : order.indexOf(p.nodeId))
   return problems.map((p, i) => ({ p, i })).sort((x, y) => rank(x.p) - rank(y.p) || x.i - y.i).map((x) => x.p)
+}
+
+/** What the server can use to answer Decide steps in a project now (`workflow.decideStatus`) */
+export interface DecideAvailability {
+  /** The typesafe plugin is on and a key is set */
+  jev: boolean
+  /** Agents with the decide hook that are on in the project */
+  agents: string[]
+  /** The project's default agent, when it has the decide hook */
+  defaultAgent: string | null
+}
+
+/**
+ * Who answers a Decide step: Jev or an agent. `agent` is the agent that answers, or under Auto the
+ * one that would answer if Jev fails; null only for a step set to plain Jev. An unknown provider
+ * reads as Auto.
+ */
+export function resolveDecideProvider(config: Record<string, unknown>, availability: DecideAvailability): { provider: 'jev' | 'agent'; agent: string | null } {
+  const setting = config.provider === 'jev' || config.provider === 'agent' ? config.provider : 'auto'
+  const agent = typeof config.agent === 'string' && config.agent.trim() !== '' ? config.agent : (availability.defaultAgent ?? 'claude')
+  if (setting === 'jev') return { provider: 'jev', agent: null }
+  if (setting === 'auto' && availability.jev) return { provider: 'jev', agent }
+  return { provider: 'agent', agent }
+}
+
+/**
+ * The Decide steps' problems that depend on the server (a TypeSafe key, agents with the decide
+ * hook), for the canvas only: the server doesn't refuse these, it fails the step when it runs.
+ */
+export function decideProblems(draft: Pick<Graph, 'nodes'>, availability: DecideAvailability): WorkflowProblem[] {
+  const problems: WorkflowProblem[] = []
+  for (const n of draft.nodes) {
+    if (n.kind !== 'decide.ask') continue
+    const config = n.config ?? {}
+    const { provider, agent } = resolveDecideProvider(config, availability)
+    if (config.provider === 'jev' && !availability.jev) {
+      problems.push({ severity: 'warning', nodeId: n.id, field: 'provider', message: 'Jev needs a TypeSafe key (Settings → Plugins → TypeSafe)' })
+    }
+    if (agent === null || availability.agents.includes(agent)) continue
+    if (provider === 'agent') problems.push({ severity: 'error', nodeId: n.id, field: 'agent', message: `${agent} can't answer decisions: pick Claude, or use Jev` })
+    else problems.push({ severity: 'warning', nodeId: n.id, field: 'agent', message: `if Jev fails, ${agent} can't answer instead` })
+  }
+  return problems
 }

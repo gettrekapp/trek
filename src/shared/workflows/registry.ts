@@ -83,7 +83,7 @@ function checkDecide(c: Record<string, unknown>): WorkflowProblem[] {
         if (key === '') problems.push(problem('options', 'An option has no key'))
         else if (!DECIDE_KEY_RE.test(key)) problems.push(problem('options', `"${key}" isn't a usable key: a lowercase letter, then lowercase letters, digits or _ (at most 30)`))
         else if (DECIDE_RESERVED_KEYS.includes(key)) problems.push(problem('options', `"${key}" is a port Decide already has: pick another key`))
-        if (keys.filter((k) => k === key).length > 1) problems.push(problem('options', `"${key}" is used twice`))
+        if (key !== '' && keys.filter((k) => k === key).length > 1) problems.push(problem('options', `"${key}" is used twice`))
       }
     }
   }
