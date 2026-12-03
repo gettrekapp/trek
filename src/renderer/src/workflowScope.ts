@@ -1,0 +1,148 @@
+// src/renderer/src/workflowScope.ts
+// What the inspector's expression fields know: the properties a step can read (autocomplete), a
+// field's problems and where they are, and the sessions a Send prompt can talk to. Pure.
+import type { PropertyType, Workflow } from '../../shared/model/workflows.ts'
+import { checkExpr } from '../../shared/workflows/expr.ts'
+import { T, baseScope, typeLabel } from '../../shared/workflows/properties.ts'
+import { NODE_DEFS, isNodeKind } from '../../shared/workflows/registry.ts'
+import { checkShellTemplate, checkTemplate } from '../../shared/workflows/template.ts'
+import { scopeAt } from '../../shared/workflows/validate.ts'
+
+type Draft = Pick<Workflow, 'inputs' | 'nodes' | 'edges'>
+
+/** An If condition, a text with {{ }} holes, or a command (holes become variables) */
+export type FieldKind = 'expr' | 'template' | 'shell'
+
+/** What the step can read; for a step the trigger can't reach yet, what every step can (no steps.*) */
+export function scopeForStep(draft: Draft, nodeId: string): PropertyType {
+  const found = scopeAt(draft, nodeId)
+  if (found) return found
+  const trigger = draft.nodes.find((n) => isNodeKind(n.kind) && NODE_DEFS[n.kind].group === 'trigger')
+  return baseScope({ worktreeRequired: trigger?.config?.allowNoWorktree !== true, inputs: draft.inputs, steps: {} })
+}
+
+export interface ScopePath {
+  /** `ticket.id` */
+  path: string
+  /** Its type, nullable when it or an object on the way may be empty */
+  type: PropertyType
+  /** `text or empty` */
+  label: string
+}
+
+/** The leaf properties in scope order (objects are walked, not listed), without each step's `error` and the trigger's `kind` (always manual) */
+export function scopePaths(scope: PropertyType): ScopePath[] {
+  const out: ScopePath[] = []
+  const walk = (t: PropertyType, path: string[], via: boolean): void => {
+    if (t.kind === 'object') {
+      for (const [name, field] of Object.entries(t.fields)) walk(field, [...path, name], via || (path.length > 0 && t.nullable === true))
+      return
+    }
+    if (path[0] === 'steps' && path.length === 3 && path[2] === 'error') return
+    if (path.join('.') === 'trigger.kind') return
+    const type = via && !t.nullable ? T.nullable(t) : t
+    out.push({ path: path.join('.'), type, label: typeLabel(type) })
+  }
+  walk(scope, [], false)
+  return out
+}
+
+export interface Completion {
+  /** The text from `from` to `to` is replaced by the picked path */
+  from: number
+  to: number
+  items: ScopePath[]
+}
+
+const MAX_ITEMS = 50
+const WORD_BEFORE = /[A-Za-z0-9_.]*$/
+const WORD_AFTER = /^[A-Za-z0-9_.]*/
+
+/** Inside a quoted text at the end of `before` (an If condition's "…") */
+function insideQuotes(before: string): boolean {
+  let quote: string | null = null
+  for (let i = 0; i < before.length; i++) {
+    const c = before[i]
+    if (quote) {
+      if (c === '\\') i++
+      else if (c === quote) quote = null
+    } else if (c === '"' || c === "'") quote = c
+  }
+  return quote !== null
+}
+
+/** The paths to offer at `caret`, and the text they replace; null when there is nothing to offer */
+export function completionAt(text: string, caret: number, paths: readonly ScopePath[], kind: FieldKind): Completion | null {
+  const before = text.slice(0, caret)
+  let from: number
+  if (kind === 'expr') {
+    if (insideQuotes(before)) return null
+    const word = (WORD_BEFORE.exec(before) as RegExpExecArray)[0]
+    if (!/^[A-Za-z_]/.test(word)) return null
+    from = caret - word.length
+  } else {
+    const open = before.lastIndexOf('{{')
+    if (open < 0 || before.indexOf('}}', open) >= 0) return null
+    const m = /^\s*([A-Za-z0-9_.]*)$/.exec(before.slice(open + 2))
+    if (!m) return null
+    from = caret - m[1].length
+  }
+  const to = caret + (WORD_AFTER.exec(text.slice(caret)) as RegExpExecArray)[0].length
+  const typed = text.slice(from, caret).toLowerCase()
+  const starts = paths.filter((p) => p.path.toLowerCase().startsWith(typed))
+  const contains = typed === '' ? [] : paths.filter((p) => !p.path.toLowerCase().startsWith(typed) && p.path.toLowerCase().includes(typed))
+  const items = [...starts, ...contains].slice(0, MAX_ITEMS)
+  if (items.length === 0) return null
+  if (items.length === 1 && items[0].path === text.slice(from, to)) return null
+  return { from, to, items }
+}
+
+/** The text with `path` in place of the completion's range; a template's hole gets its spaces and is closed */
+export function applyCompletion(text: string, c: Completion, path: string, kind: FieldKind): { text: string; caret: number } {
+  let insert = path
+  if (kind !== 'expr') {
+    if (text[c.from - 1] === '{') insert = ` ${insert}`
+    if (!/^\s*\}\}/.test(text.slice(c.to))) insert = `${insert} }}`
+  }
+  return { text: text.slice(0, c.from) + insert + text.slice(c.to), caret: c.from + insert.length }
+}
+
+export interface FieldProblem {
+  message: string
+  /** Where in the text */
+  at: number
+  /** The text from there, at most NEAR_LENGTH characters of its line ("…" when cut) */
+  near: string
+}
+
+const NEAR_LENGTH = 24
+
+const nearText = (text: string, at: number): string => {
+  const line = text.slice(at).split('\n')[0]
+  return line.length > NEAR_LENGTH ? `${line.slice(0, NEAR_LENGTH)}…` : line
+}
+
+/** The field's type problems against the step's scope; none for empty text (the step's own check says it is empty) */
+export function fieldProblems(kind: FieldKind, text: string, scope: PropertyType): FieldProblem[] {
+  if (text.trim() === '') return []
+  const found = kind === 'expr' ? checkExpr(text, scope, 'boolean') : kind === 'shell' ? checkShellTemplate(text, scope) : checkTemplate(text, scope)
+  return found.map((p) => ({ message: p.message, at: p.at, near: nearText(text, p.at) }))
+}
+
+/** The Start agent steps whose session a Send prompt at `nodeId` can use: those that succeeded on every path in */
+export function sessionSources(draft: Draft, nodeId: string): { id: string; label: string }[] {
+  const scope = scopeAt(draft, nodeId)
+  const steps = scope?.kind === 'object' ? scope.fields.steps : undefined
+  if (!steps || steps.kind !== 'object') return []
+  return draft.nodes
+    .filter((n) => n.kind === 'action.startAgent')
+    .filter((n) => {
+      const out = steps.fields[n.id]
+      const session = out?.kind === 'object' ? out.fields.sessionId : undefined
+      return session !== undefined && !session.nullable
+    })
+    .map((n) => {
+      const title = typeof n.config.title === 'string' ? n.config.title.trim() : ''
+      return { id: n.id, label: `${title || 'Start agent'} · ${n.id}` }
+    })
+}
