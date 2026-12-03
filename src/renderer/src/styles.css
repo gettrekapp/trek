@@ -6772,3 +6772,24 @@ body.resizing-row {
 .workflow-step-field :is(code, pre) { font-family: var(--mono); font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
 .workflow-step-field pre { max-height: 320px; overflow: auto; margin: 6px 0 0; padding: 8px 10px; border-radius: 6px; background: var(--bg-darker); }
 .workflow-step-field summary { cursor: pointer; color: var(--text-muted); font-size: 12px; }
+
+/* The Workflows page (WorkflowsPanel.tsx): the Automations page's frame; the two panes are .list-detail's. */
+.workflows-panel { position: absolute; inset: 0; flex-direction: column; gap: 12px; padding: 16px; overflow-y: auto; background: var(--bg-darker); }
+.workflows-panel button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.workflows-panel :is(.ld-row-main, .list-detail-back, .settings-tab):focus-visible { outline-offset: -2px; }
+.workflows-header { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; }
+.workflows-header h2 { margin: 0; }
+.workflows-header .primary, .workflows-empty .primary { padding: 5px 12px; border: 1px solid var(--accent); border-radius: 6px; font-size: 12px; cursor: pointer; }
+.workflows-header .primary { margin-left: auto; }
+.workflows-header .primary:disabled, .workflows-empty .primary:disabled { opacity: 0.45; cursor: default; }
+.workflows-offline { font-size: 12px; }
+.workflows-empty { display: flex; flex-direction: column; align-items: flex-start; gap: 10px; max-width: 560px; padding: 24px; border: 1px dashed var(--surface); border-radius: 8px; font-size: 12.5px; line-height: 1.5; }
+.workflows-empty strong { font-size: 14px; }
+.workflows-body { flex: 1 0 auto; }
+.workflows-list { display: flex; flex-direction: column; gap: 2px; }
+.workflows-list .ld-row-main { padding-left: 10px; }
+.workflows-how { margin: 10px 8px 0; font-size: 12px; line-height: 1.5; }
+.workflow-invalid { margin-left: 6px; color: var(--attention); font-size: 11px; }
+.workflow-detail { gap: 14px; }
+.workflow-tabs { padding: 0; }
+.workflow-confirm { align-self: center; font-size: 12px; }
