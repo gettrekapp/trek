@@ -312,20 +312,20 @@ test('decideProblems: Jev without a key, an agent that cannot answer', () => {
     { severity: 'warning', nodeId: 'd', field: 'provider', message: 'Jev needs a TypeSafe key (Settings → Plugins → TypeSafe)' }
   ])
   assert.deepEqual(decideProblems(decideWf(decideConfig({ provider: 'agent', agent: 'codex' })), jevOn), [
-    { severity: 'error', nodeId: 'd', field: 'agent', message: "codex can't answer decisions: pick Claude, or use Jev" }
+    { severity: 'error', nodeId: 'd', field: 'agent', message: "codex can't answer decisions: pick an agent that can, or use Jev" }
   ])
   assert.deepEqual(decideProblems(decideWf(decideConfig({ agent: 'codex' })), jevOff), [
-    { severity: 'error', nodeId: 'd', field: 'agent', message: "codex can't answer decisions: pick Claude, or add a TypeSafe key for Jev (Settings → Plugins → TypeSafe)" }
+    { severity: 'error', nodeId: 'd', field: 'agent', message: "codex can't answer decisions: pick an agent that can, or add a TypeSafe key for Jev (Settings → Plugins → TypeSafe)" }
   ])
   assert.deepEqual(decideProblems(decideWf(decideConfig({ agent: 'codex' })), jevOn), [
     { severity: 'warning', nodeId: 'd', field: 'agent', message: "if Jev fails, codex can't answer instead" }
   ])
   assert.deepEqual(decideProblems(decideWf(decideConfig({ provider: 'agent' })), { jev: true, agents: [], defaultAgent: null }), [
     { severity: 'error', nodeId: 'd', field: 'agent', message: "claude can't answer decisions on this server: use Jev" }
-  ], 'no "pick Claude" when it is Claude that cannot answer')
+  ], 'no "pick an agent" when no other agent can answer')
   assert.deepEqual(decideProblems(decideWf(decideConfig({ provider: 'agent', agent: 'codex' })), { jev: false, agents: [], defaultAgent: null }), [
     { severity: 'error', nodeId: 'd', field: 'agent', message: "codex can't answer decisions on this server: add a TypeSafe key for Jev (Settings → Plugins → TypeSafe)" }
-  ], 'no "pick Claude" when no agent can answer')
+  ], 'no "pick an agent" when no agent can answer')
   assert.deepEqual(decideProblems(decideWf(decideConfig({ provider: 'agent' })), { jev: false, agents: [], defaultAgent: null }), [
     { severity: 'error', nodeId: 'd', field: 'agent', message: "claude can't answer decisions on this server: add a TypeSafe key for Jev (Settings → Plugins → TypeSafe)" }
   ], 'no "use Jev" without a key')

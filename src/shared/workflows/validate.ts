@@ -6,6 +6,7 @@ import { T, baseScope, typeAt } from './properties.ts'
 import { checkExpr } from './expr.ts'
 import { checkShellTemplate, checkTemplate } from './template.ts'
 import { NODE_DEFS, isNodeKind, portsOf } from './registry.ts'
+import { DEFAULT_AGENT_ID } from '../plugins/agents.ts'
 
 type Graph = Pick<Workflow, 'inputs' | 'nodes' | 'edges'>
 
@@ -242,7 +243,7 @@ export interface DecideAvailability {
  */
 export function resolveDecideProvider(config: Record<string, unknown>, availability: DecideAvailability): { provider: 'jev' | 'agent'; agent: string | null } {
   const setting = config.provider === 'jev' || config.provider === 'agent' ? config.provider : 'auto'
-  const agent = typeof config.agent === 'string' && config.agent.trim() !== '' ? config.agent : (availability.defaultAgent ?? 'claude')
+  const agent = typeof config.agent === 'string' && config.agent.trim() !== '' ? config.agent : (availability.defaultAgent ?? DEFAULT_AGENT_ID)
   if (setting === 'jev') return { provider: 'jev', agent: null }
   if (setting === 'auto' && availability.jev) return { provider: 'jev', agent }
   return { provider: 'agent', agent }
@@ -263,10 +264,10 @@ export function decideProblems(draft: Pick<Graph, 'nodes'>, availability: Decide
     }
     if (agent === null || availability.agents.includes(agent)) continue
     if (provider === 'agent') {
-      // "pick Claude" only helps when Claude can answer and isn't the agent already; "use Jev" only when it has a key
+      // "pick an agent that can" only when another agent can; "use Jev" only when it has a key
       const jev = availability.jev ? 'use Jev' : 'add a TypeSafe key for Jev (Settings → Plugins → TypeSafe)'
-      const message = agent !== 'claude' && availability.agents.includes('claude')
-        ? `${agent} can't answer decisions: pick Claude, or ${jev}`
+      const message = availability.agents.some((a) => a !== agent)
+        ? `${agent} can't answer decisions: pick an agent that can, or ${jev}`
         : `${agent} can't answer decisions on this server: ${jev}`
       problems.push({ severity: 'error', nodeId: n.id, field: 'agent', message })
     } else problems.push({ severity: 'warning', nodeId: n.id, field: 'agent', message: `if Jev fails, ${agent} can't answer instead` })
