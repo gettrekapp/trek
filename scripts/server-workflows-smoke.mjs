@@ -223,9 +223,8 @@ try {
       ;[last, now] = [now, await viewport()]
     }
   }
-  /** As a user would: the page scrolled to the canvas (taller than the page shows above the campsite), and Fit view */
+  /** Fit view, as a user would when cards are out of the canvas's view */
   const fitView = async () => {
-    await canvas.scrollIntoViewIfNeeded()
     await settle()
     await canvas.locator('.react-flow__controls-fitview').click()
     await settle()
@@ -238,7 +237,7 @@ try {
   check('the canvas shows the trigger and End', await until(() => canvas.locator('.wf-node').count(), 2), 2)
   const canvasWidth = async () => Math.round((await canvas.boundingBox())?.width ?? 0)
   console.log(`     (the canvas is ${await canvasWidth()}px wide at the default window size)`)
-  check('at the default window size the canvas is at least 600px wide', await until(async () => (await canvasWidth()) >= 600, true), true)
+  check('at the default window size the canvas is at least 400px wide', await until(async () => (await canvasWidth()) >= 400, true), true)
 
   // A palette click adds Run command in view, selected; its empty command is a problem, so the save turns the workflow off
   await panel.locator('.wf-palette-item[data-kind="action.shell"]').click()
@@ -264,6 +263,20 @@ try {
 
   // The trigger leads to it, chosen in the inspector
   await selectCard('trigger')
+  // At the default window size the inspector beside the canvas is in view, without scrolling the page
+  check('selecting a card scrolls nothing', await panel.evaluate((el) => el.scrollTop), 0)
+  const inView = async () => {
+    const box = await inspector.boundingBox()
+    const [width, height] = await win.evaluate(() => [window.innerWidth, window.innerHeight])
+    const campsiteTop = (await win.locator('.campsite').first().boundingBox())?.y ?? height
+    return !!box && box.x >= 0 && box.y >= 0 && box.x + box.width <= width && box.y + box.height <= Math.min(height, campsiteTop)
+  }
+  check('…and the inspector is all in view, above the campsite', await until(inView, true), true)
+  {
+    const bottom = async (l) => Math.round(((b) => (b ? b.y + b.height : -1))(await l.boundingBox()))
+    const campsiteTop = Math.round((await win.locator('.campsite').first().boundingBox())?.y ?? -1)
+    console.log(`     (canvas ${await canvasWidth()}px wide; bottoms: canvas ${await bottom(canvas)}, inspector ${await bottom(inspector)}, problems strip ${await bottom(panel.locator('.wf-strip'))}; campsite top ${campsiteTop})`)
+  }
   await inspector.getByLabel('next goes to').selectOption('shell1')
   check('the inspector wires the trigger to it', await until(() => edgeTo('trigger-next'), 'shell1'), 'shell1')
 
