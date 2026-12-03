@@ -6,6 +6,7 @@ import {
   canAddInput,
   changesNothing,
   checkInputRows,
+  DECIDE_PROVIDER_OPTIONS,
   deleteErrorText,
   draftFromWorkflow,
   duplicateDraft,
@@ -300,4 +301,22 @@ test('pickSelection: the chosen workflow, else the first row; a chosen one not t
   assert.deepEqual(pickSelection([], 'gone'), { selected: undefined, missing: true, notice: WORKFLOW_GONE })
   assert.deepEqual(pickSelection([], null), { selected: undefined, missing: false, notice: null })
   assert.deepEqual(pickSelection(rows, 'gone', new Set(['gone'])), { selected: rows[0], missing: true, notice: null }, 'deleted by this window: no notice')
+})
+
+test('withSettings: the default Decide provider', () => {
+  const w = wf('a')
+  assert.equal(withSettings(w, { decideProvider: 'jev' }).settings.decideProvider, 'jev')
+  assert.equal(withSettings(w, { decideProvider: 'jev' }).settings.concurrency, 'skip', 'the rest stays')
+  assert.equal('decideProvider' in withSettings(w, {}).settings, false, 'untouched when not in the patch')
+  assert.deepEqual(
+    DECIDE_PROVIDER_OPTIONS.map((o) => o.value),
+    ['auto', 'jev', 'agent']
+  )
+})
+
+test('nodeSummary: a Decide is its mode and the start of its question', () => {
+  const d = (config) => ({ id: 'd', kind: 'decide.ask', position: { x: 0, y: 0 }, config })
+  assert.equal(nodeSummary(d({ mode: 'choice', question: 'What kind of change is this?\nmore' })), 'choice · What kind of change is this?')
+  assert.equal(nodeSummary(d({ mode: 'yesno', question: 'Ready?' })), 'yes/no · Ready?')
+  assert.equal(nodeSummary(d({ mode: 'score', question: '' })), 'score · No question yet')
 })

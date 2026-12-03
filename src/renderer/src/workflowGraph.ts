@@ -1,10 +1,10 @@
 // src/renderer/src/workflowGraph.ts
 // The canvas's edits to a workflow's graph (Editor tab). Pure: no React, no React Flow — the canvas
 // turns its gestures into these, and canvasSession.ts keeps the result, its undo and its saves.
-import type { NodeKind, OnError, Workflow, WorkflowEdge, WorkflowNode, WorkflowProblem } from '../../shared/model/workflows.ts'
-import { DECIDE_DEFAULT_THRESHOLD, MAX_WORKFLOW_NODES } from '../../shared/model/workflows.ts'
+import type { DecideMode, DecideProviderSetting, NodeKind, OnError, Workflow, WorkflowEdge, WorkflowNode, WorkflowProblem } from '../../shared/model/workflows.ts'
+import { DECIDE_DEFAULT_THRESHOLD, DECIDE_KEY_RE, DECIDE_RESERVED_KEYS, MAX_WORKFLOW_NODES } from '../../shared/model/workflows.ts'
 import type { NodeGroup } from '../../shared/workflows/registry.ts'
-import { NODE_DEFS, canRouteErrors, isNodeKind, portsOf } from '../../shared/workflows/registry.ts'
+import { NODE_DEFS, canRouteErrors, decideOptions, isNodeKind, portsOf } from '../../shared/workflows/registry.ts'
 
 /** The part of a workflow the canvas edits */
 export interface Graph {
@@ -61,6 +61,8 @@ export interface DefaultsContext {
   repositoryIds: readonly string[]
   /** The project's worktree tag ids, in order; the first is Set tag's */
   tagIds: readonly string[]
+  /** The workflow's default Decide provider (settings.decideProvider; absent: auto) */
+  decideProvider?: DecideProviderSetting
 }
 
 /** A new step's config: the choices made, the text fields empty (problems until filled) */
@@ -94,10 +96,13 @@ export function defaultConfig(kind: NodeKind, ctx: DefaultsContext): Record<stri
       return {
         mode: 'choice',
         question: '',
-        options: [{ key: 'option_a', description: '' }, { key: 'option_b', description: '' }],
+        options: [
+          { key: 'option_a', description: '' },
+          { key: 'option_b', description: '' }
+        ],
         state: [],
         threshold: DECIDE_DEFAULT_THRESHOLD,
-        provider: 'auto'
+        provider: ctx.decideProvider ?? 'auto'
       }
   }
 }
@@ -130,8 +135,10 @@ export function newNodeId(kind: NodeKind, taken: Iterable<string>): string {
 /** A port has at most one edge, so its id is where it starts */
 export const edgeIdOf = (from: string, port: string): string => `${from}-${port}`
 
-/** The palette, in order */
-export const PALETTE: readonly { group: NodeGroup; title: string; kinds: readonly NodeKind[] }[] = [
+export type PaletteGroup = { group: NodeGroup; title: string; kinds: readonly NodeKind[] }
+
+/** The palette, in order; the Decide group is shown only by a server that runs Decide steps (paletteGroups) */
+export const PALETTE: readonly PaletteGroup[] = [
   { group: 'trigger', title: 'Triggers', kinds: ['trigger.manual'] },
   {
     group: 'action',
@@ -141,6 +148,11 @@ export const PALETTE: readonly { group: NodeGroup; title: string; kinds: readonl
   { group: 'logic', title: 'Logic', kinds: ['logic.if', 'logic.wait', 'logic.end'] },
   { group: 'decide', title: 'Decide', kinds: ['decide.ask'] }
 ]
+
+/** The palette's groups for this server: without Decide when it has no `workflowDecide` */
+export function paletteGroups(decide: boolean): readonly PaletteGroup[] {
+  return decide ? PALETTE : PALETTE.filter((g) => g.group !== 'decide')
+}
 
 /** One line on what a kind does: the palette's and the quick-add's */
 export const KIND_LINES: Record<NodeKind, string> = {
@@ -156,7 +168,7 @@ export const KIND_LINES: Record<NodeKind, string> = {
   'action.setNote': "Sets or adds to the worktree's note",
   'action.setTicket': 'Links a ticket to the worktree',
   'action.linkPr': 'Links a pull request to the worktree',
-  'decide.ask': 'Asks Jev or an agent a question and goes the way of its answer'
+  'decide.ask': 'Asks AI which way to go'
 }
 
 export const isTrigger = (n: Pick<WorkflowNode, 'kind'>): boolean => isNodeKind(n.kind) && NODE_DEFS[n.kind].group === 'trigger'
@@ -179,9 +191,10 @@ export function addNode(graph: Graph, kind: NodeKind, position: Spot, ctx: Defau
 }
 
 /** The kinds the quick-add offers for `query`: those that can be added, in palette order, whose label or line has it */
-export function quickAddItems(graph: Graph, query: string): NodeKind[] {
+export function quickAddItems(graph: Graph, query: string, groups: readonly PaletteGroup[] = PALETTE): NodeKind[] {
   const q = query.trim().toLowerCase()
-  return PALETTE.flatMap((g) => g.kinds)
+  return groups
+    .flatMap((g) => g.kinds)
     .filter((k) => addBlocked(graph, k) === null)
     .filter((k) => q === '' || NODE_DEFS[k].label.toLowerCase().includes(q) || KIND_LINES[k].toLowerCase().includes(q))
 }
@@ -307,4 +320,113 @@ export function problemTarget(graph: Graph, p: Pick<WorkflowProblem, 'nodeId' | 
   if (p.nodeId !== undefined) return graph.nodes.some((n) => n.id === p.nodeId) ? p.nodeId : null
   const e = p.edgeId === undefined ? undefined : graph.edges.find((x) => x.id === p.edgeId)
   return e && graph.nodes.some((n) => n.id === e.from.node) ? e.from.node : null
+}
+
+// ---- Decide steps' options (W2a) --------------------------------------------------------------------
+
+/**
+ * A Decide step's options as stored (choice and score; yes/no has none). One definition, in the shared
+ * registry: non-objects are dropped, and a missing or non-string key reads as '' so the editor shows it as invalid.
+ */
+export { decideOptions }
+
+/** Why `key` can't be the key of option `index` among `keys`; null when it can */
+export function decideKeyProblem(keys: readonly string[], index: number, key: string): string | null {
+  if (!DECIDE_KEY_RE.test(key)) return 'Use a–z, 0–9 and _, starting with a letter (at most 30)'
+  if (DECIDE_RESERVED_KEYS.includes(key)) return `${key} is taken by the step's own way out`
+  if (keys.some((k, i) => i !== index && k === key)) return 'Another option has this key'
+  return null
+}
+
+const decideStep = (graph: Graph, nodeId: string): WorkflowNode | undefined => graph.nodes.find((n) => n.id === nodeId && n.kind === 'decide.ask')
+
+/** Without the step's edges from ports it no longer has */
+function dropLostPorts(graph: Graph, nodeId: string): Graph {
+  const n = graph.nodes.find((x) => x.id === nodeId)
+  if (!n || !isNodeKind(n.kind)) return graph
+  const ports = new Set(portsOf(n))
+  return { nodes: graph.nodes, edges: graph.edges.filter((e) => e.from.node !== nodeId || ports.has(e.from.port)) }
+}
+
+/** Option `oldKey` is now `newKey`, and its connection moves with it (one graph: one undo step); null when the key can't be used */
+export function renameDecideKey(graph: Graph, nodeId: string, oldKey: string, newKey: string): Graph | null {
+  const n = decideStep(graph, nodeId)
+  if (!n) return null
+  const options = decideOptions(n.config)
+  const index = options.findIndex((o) => o.key === oldKey)
+  if (index < 0) return null
+  if (newKey === oldKey) return graph
+  if (decideKeyProblem(options.map((o) => o.key), index, newKey) !== null) return null
+  const g = setConfig(graph, nodeId, { options: options.map((o, i) => (i === index ? { ...o, key: newKey } : o)) })
+  const edges = g.edges
+    // a stale edge from a port named like the new key would share its id
+    .filter((e) => !(e.from.node === nodeId && e.from.port === newKey))
+    .map((e) => (e.from.node === nodeId && e.from.port === oldKey ? { id: edgeIdOf(nodeId, newKey), from: { node: nodeId, port: newKey }, to: e.to } : e))
+  return { nodes: g.nodes, edges }
+}
+
+/** Without option `key` and its connection */
+export function removeDecideOption(graph: Graph, nodeId: string, key: string): Graph {
+  const n = decideStep(graph, nodeId)
+  if (!n) return graph
+  const g = setConfig(graph, nodeId, { options: decideOptions(n.config).filter((o) => o.key !== key) })
+  return { nodes: g.nodes, edges: g.edges.filter((e) => !(e.from.node === nodeId && e.from.port === key)) }
+}
+
+/** The first free key: option_a … option_z, then option_27 … */
+function freeOptionKey(keys: readonly string[]): string {
+  const used = new Set(keys)
+  for (const letter of 'abcdefghijklmnopqrstuvwxyz') if (!used.has(`option_${letter}`)) return `option_${letter}`
+  for (let n = 27; ; n++) if (!used.has(`option_${n}`)) return `option_${n}`
+}
+
+/** With one more option at the end (its step's check flags too many) */
+export function addDecideOption(graph: Graph, nodeId: string): Graph {
+  const n = decideStep(graph, nodeId)
+  if (!n) return graph
+  const options = decideOptions(n.config)
+  return setConfig(graph, nodeId, { options: [...options, { key: freeOptionKey(options.map((o) => o.key)), description: '' }] })
+}
+
+/** Option `index` moved by `delta` (−1 up, +1 down); the same graph when it can't move */
+export function moveDecideOption(graph: Graph, nodeId: string, index: number, delta: -1 | 1): Graph {
+  const n = decideStep(graph, nodeId)
+  if (!n) return graph
+  const options = decideOptions(n.config)
+  const to = index + delta
+  if (index < 0 || index >= options.length || to < 0 || to >= options.length) return graph
+  const next = [...options]
+  ;[next[index], next[to]] = [next[to], next[index]]
+  return setConfig(graph, nodeId, { options: next })
+}
+
+/** The step's mode: yes/no has no options and keeps its meanings; choice and score keep the options (two fresh ones when there were none); edges from lost ports go */
+export function setDecideMode(graph: Graph, nodeId: string, mode: DecideMode): Graph {
+  const n = decideStep(graph, nodeId)
+  if (!n) return graph
+  let options = decideOptions(n.config)
+  if (mode === 'yesno') options = []
+  else if (options.length === 0)
+    options =
+      mode === 'score'
+        ? [
+            { key: 'low', description: '' },
+            { key: 'high', description: '' }
+          ]
+        : [
+            { key: 'option_a', description: '' },
+            { key: 'option_b', description: '' }
+          ]
+  const patch: Record<string, unknown> = { mode, options }
+  if (mode !== 'yesno') {
+    patch.yesMeans = undefined
+    patch.noMeans = undefined
+  }
+  return dropLostPorts(setConfig(graph, nodeId, patch), nodeId)
+}
+
+/** The confidence threshold's text as config: a decimal as a number, anything else kept as typed so the step's check flags it */
+export function thresholdConfig(text: string): number | string {
+  const t = text.trim()
+  return /^(\d+(\.\d*)?|\.\d+)$/.test(t) ? Number(t) : text
 }

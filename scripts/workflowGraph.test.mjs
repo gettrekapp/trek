@@ -5,25 +5,34 @@ import {
   PALETTE,
   KIND_LINES,
   addBlocked,
+  addDecideOption,
   addNode,
   connect,
   connectBlocked,
+  decideKeyProblem,
+  decideOptions,
   defaultConfig,
   disconnect,
   freeSpot,
   graphOf,
+  moveDecideOption,
   moveNodes,
   newNodeId,
   numberConfig,
   numberText,
+  paletteGroups,
   portTargets,
   problemTarget,
   quickAddItems,
+  removeDecideOption,
   removeElements,
+  renameDecideKey,
   sameGraph,
   setConfig,
+  setDecideMode,
   setOnError,
-  targetChoices
+  targetChoices,
+  thresholdConfig
 } from '../src/renderer/src/workflowGraph.ts'
 import { MAX_WORKFLOW_NODES } from '../src/shared/model/workflows.ts'
 import { NODE_DEFS } from '../src/shared/workflows/registry.ts'
@@ -254,4 +263,202 @@ test('problemTarget: the step a problem is on; a connection\'s problem is on the
   assert.equal(problemTarget(g, {}), null)
   assert.equal(problemTarget(g, { nodeId: 'gone' }), null)
   assert.equal(problemTarget(g, { edgeId: 'nope' }), null)
+})
+
+// ---- Decide (W2a) ------------------------------------------------------------------------------
+
+const decideNode = (config = {}) =>
+  node(
+    'decide1',
+    'decide.ask',
+    {
+      mode: 'choice',
+      question: 'Bug or feature?',
+      options: [
+        { key: 'bug', description: 'Fixes something' },
+        { key: 'feature', description: 'Adds something' }
+      ],
+      state: [],
+      threshold: 0.6,
+      provider: 'auto',
+      ...config
+    },
+    280,
+    0
+  )
+const decideGraph = (config) => ({
+  nodes: [node('trigger', 'trigger.manual'), decideNode(config), node('tag1', 'action.setTag', { tag: 'In Review' }, 560, 0), node('end', 'logic.end', {}, 840, 0)],
+  edges: [edge('trigger', 'next', 'decide1'), edge('decide1', 'bug', 'tag1'), edge('decide1', 'feature', 'end'), edge('tag1', 'next', 'end')]
+})
+
+test('defaultConfig: a Decide starts as a choice of two, the workflow default provider, threshold 0.6', () => {
+  assert.deepEqual(defaultConfig('decide.ask', ctx), {
+    mode: 'choice',
+    question: '',
+    options: [
+      { key: 'option_a', description: '' },
+      { key: 'option_b', description: '' }
+    ],
+    state: [],
+    threshold: 0.6,
+    provider: 'auto'
+  })
+  assert.equal(defaultConfig('decide.ask', { ...ctx, decideProvider: 'jev' }).provider, 'jev')
+  assert.equal(newNodeId('decide.ask', ['decide1']), 'decide2')
+  assert.equal(typeof KIND_LINES['decide.ask'], 'string')
+})
+
+test('paletteGroups: the Decide group only when the server has it; quick-add follows the groups', () => {
+  assert.deepEqual(
+    paletteGroups(true).map((g) => g.group),
+    ['trigger', 'action', 'logic', 'decide']
+  )
+  assert.deepEqual(
+    paletteGroups(false).map((g) => g.group),
+    ['trigger', 'action', 'logic']
+  )
+  assert.deepEqual(PALETTE.find((g) => g.group === 'decide')?.kinds, ['decide.ask'])
+  assert.equal(quickAddItems(base(), 'decide', paletteGroups(false)).includes('decide.ask'), false)
+  assert.equal(quickAddItems(base(), '', paletteGroups(false)).includes('decide.ask'), false, 'not even with no query')
+  assert.equal(quickAddItems(base(), 'decide', paletteGroups(true)).includes('decide.ask'), true)
+  assert.equal(quickAddItems(base(), 'decide').includes('decide.ask'), true, 'the default is every group')
+})
+
+test('decideOptions: the options as stored; non-objects dropped, a missing key or description read as empty', () => {
+  assert.deepEqual(decideOptions({ options: [{ key: 'a', description: 'x' }, { key: 3 }, null, { key: 'b' }] }), [
+    { key: 'a', description: 'x' },
+    { key: '', description: '' },
+    { key: 'b', description: '' }
+  ])
+  assert.deepEqual(decideOptions({}), [])
+})
+
+test('decideKeyProblem: the key rules, reserved names and duplicates', () => {
+  const keys = ['bug', 'feature']
+  assert.equal(decideKeyProblem(keys, 0, 'bug'), null, 'its own key')
+  assert.equal(decideKeyProblem(keys, 0, 'chore'), null)
+  assert.match(decideKeyProblem(keys, 0, 'feature'), /Another option/)
+  assert.match(decideKeyProblem(keys, 0, ''), /a–z/)
+  assert.match(decideKeyProblem(keys, 0, 'Bug'), /a–z/)
+  assert.match(decideKeyProblem(keys, 0, '1bug'), /a–z/)
+  assert.match(decideKeyProblem(keys, 0, 'x'.repeat(31)), /a–z/)
+  assert.match(decideKeyProblem(keys, 0, 'low_confidence'), /taken/)
+  assert.match(decideKeyProblem(keys, 0, 'error'), /taken/)
+})
+
+test('renameDecideKey: the option and its connection move to the new key, in one graph', () => {
+  const g = renameDecideKey(decideGraph(), 'decide1', 'bug', 'fix')
+  assert.deepEqual(
+    decideOptions(g.nodes[1].config).map((o) => o.key),
+    ['fix', 'feature']
+  )
+  assert.equal(g.nodes[1].config.options[0].description, 'Fixes something', 'the description stays')
+  const moved = g.edges.find((e) => e.from.node === 'decide1' && e.from.port === 'fix')
+  assert.deepEqual(moved, { id: 'decide1-fix', from: { node: 'decide1', port: 'fix' }, to: { node: 'tag1' } })
+  assert.equal(
+    g.edges.some((e) => e.from.port === 'bug'),
+    false
+  )
+  assert.deepEqual(
+    validateWorkflow({ inputs: [], ...g }).filter((p) => p.severity === 'error'),
+    [],
+    'still valid'
+  )
+  assert.equal(renameDecideKey(decideGraph(), 'decide1', 'bug', 'feature'), null, 'taken')
+  assert.equal(renameDecideKey(decideGraph(), 'decide1', 'bug', 'Bad Key'), null, 'invalid')
+  assert.equal(renameDecideKey(decideGraph(), 'decide1', 'nope', 'x'), null, 'no such option')
+  assert.equal(renameDecideKey(decideGraph(), 'tag1', 'bug', 'x'), null, 'not a Decide')
+  const same = decideGraph()
+  assert.equal(renameDecideKey(same, 'decide1', 'bug', 'bug'), same, 'the same key: the same graph')
+})
+
+test('renameDecideKey: a stale edge from the new key is dropped, so edge ids stay unique', () => {
+  const g0 = decideGraph()
+  g0.edges.push(edge('decide1', 'fix', 'end'))
+  const g = renameDecideKey(g0, 'decide1', 'bug', 'fix')
+  assert.equal(g.edges.filter((e) => e.id === 'decide1-fix').length, 1)
+  assert.equal(g.edges.find((e) => e.id === 'decide1-fix').to.node, 'tag1')
+})
+
+test('removeDecideOption: the option and its connection go', () => {
+  const g = removeDecideOption(
+    decideGraph({
+      options: [
+        { key: 'bug', description: '' },
+        { key: 'feature', description: '' },
+        { key: 'chore', description: '' }
+      ]
+    }),
+    'decide1',
+    'bug'
+  )
+  assert.deepEqual(
+    decideOptions(g.nodes[1].config).map((o) => o.key),
+    ['feature', 'chore']
+  )
+  assert.equal(
+    g.edges.some((e) => e.from.node === 'decide1' && e.from.port === 'bug'),
+    false
+  )
+  assert.equal(g.edges.length, 3)
+})
+
+test('addDecideOption: a new option with the next free key; moveDecideOption reorders', () => {
+  const g = addDecideOption(
+    decideGraph({
+      options: [
+        { key: 'option_a', description: '' },
+        { key: 'option_b', description: '' }
+      ]
+    }),
+    'decide1'
+  )
+  assert.deepEqual(
+    decideOptions(g.nodes[1].config).map((o) => o.key),
+    ['option_a', 'option_b', 'option_c']
+  )
+  const up = moveDecideOption(g, 'decide1', 2, -1)
+  assert.deepEqual(
+    decideOptions(up.nodes[1].config).map((o) => o.key),
+    ['option_a', 'option_c', 'option_b']
+  )
+  assert.equal(moveDecideOption(g, 'decide1', 0, -1), g, 'the first cannot go up')
+  assert.equal(moveDecideOption(g, 'decide1', 2, 1), g, 'the last cannot go down')
+})
+
+test('setDecideMode: yes/no has no options; leaving a mode drops the connections of ports it loses', () => {
+  const yn = setDecideMode(decideGraph(), 'decide1', 'yesno')
+  assert.equal(yn.nodes[1].config.mode, 'yesno')
+  assert.deepEqual(yn.nodes[1].config.options, [])
+  assert.equal(
+    yn.edges.some((e) => e.from.node === 'decide1' && e.from.port !== 'yes' && e.from.port !== 'no'),
+    false
+  )
+  const back = setDecideMode(yn, 'decide1', 'choice')
+  assert.deepEqual(
+    decideOptions(back.nodes[1].config).map((o) => o.key),
+    ['option_a', 'option_b'],
+    'two fresh options'
+  )
+  const meanings = setDecideMode(setConfig(yn, 'decide1', { yesMeans: 'ship it' }), 'decide1', 'score')
+  assert.equal('yesMeans' in meanings.nodes[1].config, false, 'yes/no meanings go with yes/no')
+  assert.deepEqual(
+    decideOptions(meanings.nodes[1].config).map((o) => o.key),
+    ['low', 'high']
+  )
+  const score = setDecideMode(decideGraph(), 'decide1', 'score')
+  assert.deepEqual(
+    decideOptions(score.nodes[1].config).map((o) => o.key),
+    ['bug', 'feature'],
+    'choice → score keeps the options as levels'
+  )
+  assert.equal(score.edges.find((e) => e.id === 'decide1-bug')?.to.node, 'tag1', '…and their connections')
+})
+
+test('thresholdConfig: a decimal as a number, anything else as typed', () => {
+  assert.equal(thresholdConfig('0.75'), 0.75)
+  assert.equal(thresholdConfig(' .5 '), 0.5)
+  assert.equal(thresholdConfig('1'), 1)
+  assert.equal(thresholdConfig(''), '')
+  assert.equal(thresholdConfig('high'), 'high')
 })

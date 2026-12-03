@@ -1,7 +1,7 @@
 // The Workflows page's pure helpers (PROTOCOL.md, "Workflows"): its rows, the drafts it saves, the
 // Settings tab's inputs editor, the Run dialog's form and the canvas's step summaries. A workflow's
 // problems come from the shared validateWorkflow, the server's own check, so the two always agree.
-import type { NodeKind, RunStatus, Workflow, WorkflowInput, WorkflowInputDraft, WorkflowNode, WorkflowProblem, WorkflowRunSummary, WorkflowSettings } from '../../shared/model/workflows.ts'
+import type { DecideMode, DecideProviderSetting, NodeKind, RunStatus, Workflow, WorkflowInput, WorkflowInputDraft, WorkflowNode, WorkflowProblem, WorkflowRunSummary, WorkflowSettings } from '../../shared/model/workflows.ts'
 import { MAX_RUN_INPUT_TEXT, MAX_WORKFLOW_INPUTS, MAX_WORKFLOW_NAME } from '../../shared/model/workflows.ts'
 import type { GitWorktreeInfo } from '../../shared/types'
 import { NODE_DEFS, isNodeKind } from '../../shared/workflows/registry.ts'
@@ -172,6 +172,8 @@ export interface SettingsPatch {
   allowNoWorktree?: boolean
   enabled?: boolean
   inputs?: WorkflowInput[]
+  /** The workflow's default Decide provider */
+  decideProvider?: DecideProviderSetting
 }
 
 /** The stored workflow with the patch applied, as a save */
@@ -184,6 +186,7 @@ export function withSettings(w: Workflow, patch: SettingsPatch): WorkflowInputDr
     else delete d.description
   }
   if (patch.concurrency !== undefined) d.settings = { ...d.settings, concurrency: patch.concurrency }
+  if (patch.decideProvider !== undefined) d.settings = { ...d.settings, decideProvider: patch.decideProvider }
   if (patch.enabled !== undefined) d.enabled = patch.enabled
   if (patch.inputs !== undefined) d.inputs = structuredClone(patch.inputs)
   if (patch.allowNoWorktree !== undefined) {
@@ -255,6 +258,14 @@ export const CONCURRENCY_OPTIONS: readonly { value: WorkflowSettings['concurrenc
   { value: 'queue', label: 'Queue', line: 'A new run waits until the others on the same worktree end, oldest first.' },
   { value: 'parallel', label: 'Parallel', line: 'Runs go side by side.' }
 ]
+
+export const DECIDE_PROVIDER_OPTIONS: readonly { value: DecideProviderSetting; label: string; line: string }[] = [
+  { value: 'auto', label: 'Auto', line: 'Jev when a TypeSafe key is set, otherwise an agent.' },
+  { value: 'jev', label: 'Jev', line: 'TypeSafe’s decision model (Settings → Plugins → TypeSafe).' },
+  { value: 'agent', label: 'Agent', line: 'A quick, one-off call to an agent that can answer decisions.' }
+]
+
+export const DECIDE_MODE_WORDS: Record<DecideMode, string> = { choice: 'choice', yesno: 'yes/no', score: 'score' }
 
 // ---- The Settings tab's inputs editor ---------------------------------------------------------------
 
@@ -467,6 +478,10 @@ export function nodeSummary(n: WorkflowNode): string {
       return firstLine(c.ticket) || 'No ticket yet'
     case 'action.linkPr':
       return firstLine(c.url) || 'No link yet'
+    case 'decide.ask': {
+      const mode = c.mode === 'yesno' || c.mode === 'score' ? c.mode : 'choice'
+      return `${DECIDE_MODE_WORDS[mode]} · ${firstLine(c.question, 60) || 'No question yet'}`
+    }
     default:
       return ''
   }

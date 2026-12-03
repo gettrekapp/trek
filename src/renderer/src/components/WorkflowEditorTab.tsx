@@ -11,9 +11,10 @@ import { validateWorkflow } from '../../../shared/workflows/validate'
 import { getBackend } from '../backend'
 import { editorShortcut, saveStateText } from '../canvasSession'
 import { useAppStore } from '../store'
+import { useFeatures } from '../useFeatures'
 import { errorCode } from '../v2/errors'
 import type { DefaultsContext, Spot } from '../workflowGraph'
-import { addNode, freeSpot } from '../workflowGraph'
+import { addNode, freeSpot, paletteGroups } from '../workflowGraph'
 import { saveNotice, withSettings } from '../workflows'
 import { workflowSaves } from '../workflowSaves'
 import { useCanvasSession } from './useCanvasSession'
@@ -54,10 +55,14 @@ function EditorBody({ workflow, offline, visible }: Props): React.JSX.Element {
   const rootRef = useRef<HTMLDivElement>(null)
   const repositories = useAppStore((s) => s.project?.repositories)
   const tags = useAppStore((s) => s.project?.worktreeTags)
+  const decideProvider = workflow.settings.decideProvider
   const ctx = useMemo<DefaultsContext>(
-    () => ({ repositoryIds: (repositories ?? []).map((r) => r.id), tagIds: (tags ?? DEFAULT_WORKTREE_TAGS).map((t) => t.id) }),
-    [repositories, tags]
+    () => ({ repositoryIds: (repositories ?? []).map((r) => r.id), tagIds: (tags ?? DEFAULT_WORKTREE_TAGS).map((t) => t.id), decideProvider }),
+    [repositories, tags, decideProvider]
   )
+  // A server without workflowDecide refuses decide.ask: the palette and the quick-add don't offer it
+  const decideOn = useFeatures().workflowDecide
+  const groups = useMemo(() => paletteGroups(decideOn), [decideOn])
   const [quickAdd, setQuickAdd] = useState<{ at: Spot; left: number; top: number } | null>(null)
 
   /** Select a step and bring it into view */
@@ -66,6 +71,7 @@ function EditorBody({ workflow, offline, visible }: Props): React.JSX.Element {
     setFocus((f) => ({ id, seq: (f?.seq ?? 0) + 1 }))
   }
   const addAt = (kind: NodeKind, at: Spot): void => {
+    if (!groups.some((g) => g.kinds.includes(kind))) return
     const added = addNode(state.graph, kind, freeSpot(state.graph, at), ctx)
     if (!added) return
     session.change(added.graph)
@@ -158,7 +164,7 @@ function EditorBody({ workflow, offline, visible }: Props): React.JSX.Element {
       {state.error && <div className="error">{state.error}</div>}
       {enableError && <div className="error">{enableError}</div>}
       <div className="wf-editor-main" ref={mainRef}>
-        <WorkflowPalette graph={state.graph} disabled={offline} onAdd={addInView} />
+        <WorkflowPalette graph={state.graph} groups={groups} disabled={offline} onAdd={addInView} />
         <WorkflowCanvas
           graph={state.graph}
           problems={problems}
@@ -186,6 +192,7 @@ function EditorBody({ workflow, offline, visible }: Props): React.JSX.Element {
         {quickAdd && (
           <QuickAdd
             graph={state.graph}
+            groups={groups}
             left={quickAdd.left}
             top={quickAdd.top}
             onPick={(kind) => {
