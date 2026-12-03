@@ -22,7 +22,13 @@ function checkNode(raw: unknown, i: number): WorkflowNode {
   const pos = raw.position
   if (!isRecord(pos) || !Number.isFinite(pos.x) || !Number.isFinite(pos.y)) throw bad(`node ${id}: position must be { x, y } numbers`)
   if (!isRecord(raw.config)) throw bad(`node ${id}: config must be an object`)
-  if (JSON.stringify(raw.config).length > MAX_NODE_CONFIG) throw bad(`node ${id}: config is over ${MAX_NODE_CONFIG} characters as JSON`)
+  let size: number
+  try {
+    size = JSON.stringify(raw.config).length
+  } catch {
+    throw bad(`node ${id}: config is not plain JSON`)
+  }
+  if (size > MAX_NODE_CONFIG) throw bad(`node ${id}: config is over ${MAX_NODE_CONFIG} characters as JSON`)
   if (raw.onError !== undefined && raw.onError !== 'fail' && raw.onError !== 'continue' && raw.onError !== 'route') {
     throw bad(`node ${id}: onError must be fail, continue or route`)
   }
@@ -39,6 +45,8 @@ function checkEdge(raw: unknown, i: number): WorkflowEdge {
   if (!isRecord(from) || typeof from.node !== 'string' || typeof from.port !== 'string' || !isRecord(to) || typeof to.node !== 'string') {
     throw bad(`edge ${raw.id} must be { from: { node, port }, to: { node } }`)
   }
+  if (!NODE_ID.test(from.node) || !NODE_ID.test(to.node)) throw bad(`edge ${raw.id}: node ids must be a letter then letters, digits or _ (at most 40)`)
+  if (from.port === '' || from.port.length > 40) throw bad(`edge ${raw.id}: port must be 1–40 characters`)
   return { id: raw.id, from: { node: from.node, port: from.port }, to: { node: to.node } }
 }
 
@@ -52,7 +60,7 @@ function checkInputDef(raw: unknown, i: number): WorkflowInput {
   if (typeof raw.required !== 'boolean') throw bad(`input ${key}: required must be true or false`)
   if (raw.type !== 'enum') return { key, label, type: raw.type, required: raw.required }
   const options = raw.options
-  if (!Array.isArray(options) || options.length < 1 || options.length > 50 || options.some((o) => typeof o !== 'string' || o === '') || new Set(options).size !== options.length) {
+  if (!Array.isArray(options) || options.length < 1 || options.length > 50 || options.some((o) => typeof o !== 'string' || o === '' || o.length > 80) || new Set(options).size !== options.length) {
     throw bad(`input ${key}: an enum needs 1–50 distinct options`)
   }
   return { key, label, type: 'enum', options: [...options], required: raw.required }
@@ -79,7 +87,7 @@ const unique = (ids: string[], what: string): void => {
 
 export function checkWorkflowInput(raw: unknown): WorkflowInputDraft {
   if (!isRecord(raw)) throw bad('workflow must be an object')
-  if (raw.id !== undefined && (typeof raw.id !== 'string' || raw.id === '')) throw bad('id must be a non-empty string')
+  if (raw.id !== undefined && (typeof raw.id !== 'string' || raw.id === '' || raw.id.length > 80)) throw bad('id must be 1–80 characters')
   const name = typeof raw.name === 'string' ? raw.name.trim() : ''
   if (name === '' || name.length > MAX_WORKFLOW_NAME) throw bad(`name must be 1–${MAX_WORKFLOW_NAME} characters`)
   const description = typeof raw.description === 'string' ? raw.description.trim() : raw.description === undefined ? '' : null

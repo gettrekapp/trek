@@ -49,3 +49,16 @@ test('saveWorkflow: capacity; deleteWorkflow', () => {
   assert.deepEqual(deleteWorkflow([{ id: 'a' }, { id: 'b' }], 'a').map((w) => w.id), ['b'])
   assert.equal(code(() => deleteWorkflow([], 'a')), 'NOT_FOUND: No workflow with id "a"')
 })
+
+test('checkWorkflowInput: caps on edges, enum options, ids and plain-JSON config', () => {
+  const edge = (from, port, to) => ({ id: 'e1', from: { node: from, port }, to: { node: to } })
+  assert.match(code(() => checkWorkflowInput(draft({ edges: [edge('1bad', 'next', 'end')] }))), /^BAD_REQUEST: edge e1: node ids must be/)
+  assert.match(code(() => checkWorkflowInput(draft({ edges: [edge('t', 'next', 'bad id')] }))), /^BAD_REQUEST: edge e1: node ids must be/)
+  assert.match(code(() => checkWorkflowInput(draft({ edges: [edge('t', 'p'.repeat(41), 'end')] }))), /^BAD_REQUEST: edge e1: port must be 1–40 characters/)
+  assert.match(code(() => checkWorkflowInput(draft({ edges: [edge('t', '', 'end')] }))), /^BAD_REQUEST: edge e1: port must be 1–40 characters/)
+  assert.equal(code(() => checkWorkflowInput(draft({ inputs: [{ key: 'x', label: 'X', type: 'enum', options: ['o'.repeat(81)], required: true }] }))), 'BAD_REQUEST: input x: an enum needs 1–50 distinct options')
+  assert.equal(code(() => checkWorkflowInput(draft({ id: 'i'.repeat(81) }))), 'BAD_REQUEST: id must be 1–80 characters')
+  const cyc = {}
+  cyc.self = cyc
+  assert.equal(code(() => checkWorkflowInput(draft({ nodes: [node('a', 'logic.end', cyc)] }))), 'BAD_REQUEST: node a: config is not plain JSON')
+})
