@@ -7,7 +7,8 @@ import type { BranchData, Project, Repository, ReviewComment, Session } from '..
 import { keySequence } from '../../../src/shared/keys.ts'
 import { sanitizeAgentSelection, type AgentLookup } from '../../../src/shared/agents/selection.ts'
 import type { LlmSelection } from '../../../src/shared/providers/types.ts'
-import { parseTicketWith, ticketView } from '../../../src/shared/tickets.ts'
+import { ticketView } from '../../../src/shared/tickets.ts'
+import { parseTicketInput, pullRequestUrl } from '../branchLinks.ts'
 import type { SessionType } from '../../../src/shared/types'
 import type { ConfigStore } from '../configStore'
 import { codedError } from '../errors.ts'
@@ -23,6 +24,8 @@ import { describeTask, listTasks, resolveTask, taskSaveInput } from './tasks.ts'
 import { findTask, requireTasksOn } from '../tasks/model.ts'
 import { automationInput, describeAutomation, resolveAutomation } from './automations.ts'
 import type { AutomationScheduler } from '../automations/scheduler.ts'
+import type { WorkflowEngine } from '../workflows/engine.ts'
+import type { WorkflowRunStore } from '../workflows/runStore.ts'
 import type { PromoteRequests } from '../promote/requests.ts'
 import type { UiSelections } from '../ui/selections.ts'
 import { MAX_PROMOTE_QUEUED_ERROR } from '../../../src/shared/promote.ts'
@@ -42,7 +45,7 @@ import type { Attribution } from '../history/record.ts'
 import type { HistoryStore } from '../history/store.ts'
 import type { PrWatcher } from '../prWatch/watcher.ts'
 import { notSignedIn } from '../prWatch/prWatchHandlers.ts'
-import { prOwner, resolvePrInput, safeParse, type PrProvider } from '../../../src/shared/plugins/pullRequests.ts'
+import { prOwner, safeParse } from '../../../src/shared/plugins/pullRequests.ts'
 import { isOutdated, reviewLineText, sourceKey, sourceLabel } from '../../../src/shared/review.ts'
 import { numberedLines, patchBody } from '../../../src/shared/changes.ts'
 import { checkSource } from '../review/draft.ts'
@@ -656,6 +659,9 @@ export interface ToolDeps {
   promoteRequests?: PromoteRequests
   /** The automations scheduler, for the automation tools; without it they say the server runs no automations */
   automations?: AutomationScheduler
+  /** Workflows' run engine and run store; without them the workflow methods that run anything are TOOL_ERROR */
+  workflows?: WorkflowEngine
+  workflowRuns?: WorkflowRunStore
   /** What each client shows (`ui.report`), for get_selected_worktree and focus_session; without it they say the server does not track it */
   selections?: UiSelections
   /** Core's activity feed (campsite part 2): what the tools' v2 commands report (a PR linked, a worktree created or removed) */
@@ -783,14 +789,6 @@ function targetRepository(project: Project, ref: unknown): Repository {
   return byName[0]
 }
 
-/** A pull request link or number → the canonical link to store, through the project's PR providers. */
-function pullRequestUrl(input: string, repo: Repository, providers: readonly PrProvider[]): string {
-  const linked = Object.values(repo.branchData).flatMap((d) => (d.pr ? [d.pr] : []))
-  const resolved = resolvePrInput(providers, input, linked)
-  if (!resolved.ok) throw bad(resolved.problem)
-  return resolved.pr.url
-}
-
 /** A { provider, model?, effort? } argument; `required` when the caller passed an llm object. The provider is one of the server's agents. */
 function llmArg(args: Record<string, unknown>, agents: AgentLookup & { all(): readonly { id: string }[] }, required = false): LlmSelection | undefined {
   if (args.provider === undefined || args.provider === '') {
@@ -818,8 +816,9 @@ function findSessionType(types: SessionType[], ref: string): SessionType | undef
 }
 
 /** Returns `(projectId) => call`: the tool caller for one project's sessions. */
-export function createToolCaller(deps: ToolDeps): (projectId: string) => ToolCall {
-  const ctx: V2Context = {
+/** The V2Context tool calls run in, for the server's own callers too (workflows' env): no subscriber, no terminal */
+export function toolContext(deps: ToolDeps): V2Context {
+  return {
     store: deps.store,
     hub: deps.hub,
     projects: deps.projects,
@@ -830,11 +829,17 @@ export function createToolCaller(deps: ToolDeps): (projectId: string) => ToolCal
     plugins: deps.plugins,
     history: deps.history,
     automations: deps.automations,
+    workflows: deps.workflows,
+    workflowRuns: deps.workflowRuns,
     activity: deps.activity,
     // Tool calls subscribe to nothing and attach to no pty.
     subscriber: { send() {} },
     terminal: { send() {}, bufferedAmount: () => 0 }
   }
+}
+
+export function createToolCaller(deps: ToolDeps): (projectId: string) => ToolCall {
+  const ctx = toolContext(deps)
 
   /** projectId → tool waits in progress */
   const waits = new Map<string, number>()
@@ -1151,11 +1156,7 @@ export function createToolCaller(deps: ToolDeps): (projectId: string) => ToolCal
         }
         // The trackers on in this project (their plugins').
         const providers = deps.plugins?.ticketProviders(projectId) ?? []
-        const parsed = parseTicketWith(providers, input)
-        if (!parsed) {
-          const takes = providers.length > 0 ? `Use ${providers.map((p) => p.hint).join(', or ')}.` : 'No ticket tracker is on in this project.'
-          throw bad(`Unrecognised ticket "${input}". ${takes}`)
-        }
+        const parsed = parseTicketInput(providers, input)
         // A URL's workspace or base, written as the tracker's project settings.
         if (parsed.settings && Object.keys(parsed.settings).length > 0) await v2('project.updateSettings', { settings: parsed.settings })
         await v2('branch.setTicket', { repoId: repo.id, branch, ticket: parsed.ticketId }, by)

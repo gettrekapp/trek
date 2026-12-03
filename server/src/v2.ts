@@ -304,6 +304,7 @@ const handlers: Record<string, Handler> = {
     const { id } = ctx.projects.require(p.projectId)
     ctx.projects.delete(id)
     ctx.history?.dropProject(id)
+    ctx.workflowRuns?.removeProject(id)
     // Only once the project is gone: a delete that fails leaves its sessions running.
     // The manager tracks its ptys itself, so the records are not needed for this.
     ctx.sessions.forgetProject(id)

@@ -348,6 +348,7 @@ const server = startServer(
     mcpDir: resolve(serverDataDir, 'mcp'),
     promoteRecoveryDir: resolve(serverDataDir, 'promote-recovery'),
     historyDir: resolve(serverDataDir, 'history'),
+    workflowRunsDir: resolve(serverDataDir, 'workflow-runs'),
     local: local !== undefined,
     machine: createMachine(serverDataDir),
     prWatch: {
