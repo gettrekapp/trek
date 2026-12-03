@@ -277,3 +277,15 @@ export function targetChoices(graph: Graph, from: string): { id: string; label: 
     .filter((n) => isNodeKind(n.kind) && !isTrigger(n) && n.id !== from)
     .map((n) => ({ id: n.id, label: `${NODE_DEFS[n.kind].label} · ${n.id}` }))
 }
+
+/** A number field's text as config: a whole number as a number, empty as nothing (the default), anything else kept as typed so the step's check flags it */
+export function numberConfig(text: string): number | string | undefined {
+  const t = text.trim()
+  if (t === '') return undefined
+  return /^\d+$/.test(t) ? Number(t) : text
+}
+
+/** A number config as the field's text */
+export function numberText(v: unknown): string {
+  return typeof v === 'number' ? String(v) : typeof v === 'string' ? v : ''
+}

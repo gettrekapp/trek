@@ -15,6 +15,7 @@ import { addNode, freeSpot } from '../workflowGraph'
 import { useCanvasSession } from './useCanvasSession'
 import { CARD_MID_Y, CARD_WIDTH, WorkflowCanvas } from './WorkflowCanvas'
 import type { StepFocus } from './WorkflowCanvas'
+import { WorkflowInspector } from './WorkflowInspector'
 import { QUICK_ADD_HEIGHT, QUICK_ADD_WIDTH, QuickAdd, WorkflowPalette } from './WorkflowPalette'
 
 interface Props {
@@ -38,7 +39,6 @@ function EditorBody({ workflow, offline, visible }: Props): React.JSX.Element {
   const [selected, setSelected] = useState<string | null>(null)
   const [focus, setFocus] = useState<StepFocus | null>(null)
   const problems = useMemo(() => validateWorkflow({ inputs: workflow.inputs, ...state.graph }), [workflow.inputs, state.graph])
-  const selectedNode = selected === null ? undefined : state.graph.nodes.find((n) => n.id === selected)
   const flow = useReactFlow()
   const canvasRef = useRef<HTMLDivElement>(null)
   const mainRef = useRef<HTMLDivElement>(null)
@@ -119,9 +119,7 @@ function EditorBody({ workflow, offline, visible }: Props): React.JSX.Element {
           }}
           containerRef={canvasRef}
         />
-        <aside className="wf-inspector" aria-label="Step">
-          <p className="muted">{selectedNode ? `${selectedNode.id} selected` : 'Select a step to edit it.'}</p>
-        </aside>
+        <WorkflowInspector workflow={workflow} graph={state.graph} nodeId={selected} problems={problems} disabled={offline} onChange={session.change} />
         {quickAdd && (
           <QuickAdd
             graph={state.graph}

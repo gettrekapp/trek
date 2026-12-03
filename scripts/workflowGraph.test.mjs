@@ -14,6 +14,8 @@ import {
   graphOf,
   moveNodes,
   newNodeId,
+  numberConfig,
+  numberText,
   portTargets,
   quickAddItems,
   removeElements,
@@ -225,4 +227,16 @@ test('quickAddItems: the kinds that can be added, in palette order, matching the
 test('quickAddItems: nothing at the step cap', () => {
   const nodes = Array.from({ length: MAX_WORKFLOW_NODES }, (_, i) => node(`n${i}`, 'logic.end'))
   assert.deepEqual(quickAddItems({ nodes, edges: [] }, ''), [])
+})
+
+test('numberConfig / numberText: a whole number is stored as a number, empty as nothing, anything else as typed (its check says why)', () => {
+  assert.equal(numberConfig(''), undefined)
+  assert.equal(numberConfig('  '), undefined)
+  assert.equal(numberConfig(' 15 '), 15)
+  assert.equal(numberConfig('1.5'), '1.5')
+  assert.equal(numberConfig('abc'), 'abc')
+  assert.equal(numberText(15), '15')
+  assert.equal(numberText('abc'), 'abc')
+  assert.equal(numberText(undefined), '')
+  assert.deepEqual(NODE_DEFS['logic.wait'].check({ minutes: numberConfig('1.5') }).map((p) => p.field), ['minutes'])
 })
