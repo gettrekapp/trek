@@ -123,3 +123,26 @@ test('renderShellCommand: comments, $\'…\', herestrings and the literal brace 
   assert.equal(renderShellCommand("awk '\\{{print}}'", {}).command, "awk '{{print}}'")
   assert.deepEqual(checkShellTemplate("awk '\\{{print}}' {{ ticket.id }}", scope), [])
 })
+
+test('renderShellCommand: evaluating contexts are refused wherever the command sits', () => {
+  const evaluated = /can't be used here: the shell would evaluate it/
+  const probe = 'a[$(echo PWNED >&2)]'
+  for (const t of [
+    'if [[ {{ x }} -eq 1 ]]; then echo y; fi', '! [[ {{ x }} -eq 1 ]]', '{ [[ {{ x }} -eq 1 ]]; }', 'while [[ {{ x }} -eq 1 ]]; do :; done',
+    'if (( {{ x }} > 1 )); then :; fi', 'echo $(( {{ x }} ))',
+    'A=1 eval {{ x }}', 'command eval {{ x }}', 'if true; then eval {{ x }}; fi', 'echo {{ x }} let',
+    'a[{{ x }}]=1', 'b=1 a[{{ x }}]=1'
+  ]) assert.throws(() => renderShellCommand(t, { x: probe }), evaluated, t)
+  const param = /can't be used inside \$\{ \}: the shell may evaluate it/
+  for (const t of ['echo ${a[{{ x }}]}', 'echo ${unset:-{{ x }}}', 'echo "${unset:-{{ x }}}"']) assert.throws(() => renderShellCommand(t, { x: probe }), param, t)
+  assert.match(checkShellTemplate('if [[ {{ ticket.id }} -eq 1 ]]; then :; fi', scope)[0].message, evaluated)
+})
+
+test('renderShellCommand: shifts in arithmetic are no heredoc; a single-bracket test renders and does not evaluate', () => {
+  withDir((sh) => {
+    assert.equal(sh('echo $((1<<2)); printf "<%s>" {{ x }}', V), '4\n<a   b *>')
+    assert.equal(sh('[ {{ x }} = "a   b *" ] && printf yes', V), 'yes')
+    assert.equal(sh('[ {{ x }} = 1 ] || printf no', { x: 'a[$(echo PWNED >&2)]' }), 'no')
+    assert.equal(sh('echo "${HOME:+h}" {{ x }}', V), 'h a   b *\n')
+  })
+})

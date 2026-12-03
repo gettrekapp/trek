@@ -59,17 +59,17 @@ export function renderTemplate(text: string, values: Record<string, unknown>): s
 }
 
 type QuoteState = 'outside' | 'single' | 'double' | 'ansi'
-type FrameKind = 'top' | 'group' | 'sub' | 'back' | 'arith' | 'dbracket'
+type FrameKind = 'top' | 'group' | 'sub' | 'back' | 'arith' | 'dbracket' | 'param' | 'subscript'
 
 interface Frame {
   kind: FrameKind
   quote: QuoteState
-  /** Inside an arithmetic frame: open parentheses */
+  /** Open brackets of the frame's own kind (parentheses, braces, brackets) */
   depth: number
-  /** The next word is the first of a simple command */
-  cmdStart: boolean
-  /** The simple command's first word is one that evaluates its arguments */
+  /** Some word of the simple command is one that evaluates its arguments */
   evalCmd: boolean
+  /** The holes of the simple command so far */
+  cmdHoles: ShellHole[]
 }
 
 interface ShellHole { at: number; end: number; inner: string; state: QuoteState; refusal?: string }
@@ -78,6 +78,7 @@ const refusals = {
   single: (inner: string) => `{{ ${inner.trim()} }} is inside '…' quotes: remove them, values are passed safely as they are`,
   sub: (inner: string) => `{{ ${inner.trim()} }} is inside $( ) or backticks: move it out, e.g. into a variable first`,
   heredoc: (inner: string) => `{{ ${inner.trim()} }} is in or after a heredoc: pass it another way`,
+  param: (inner: string) => `{{ ${inner.trim()} }} can't be used inside \${ }: the shell may evaluate it`,
   evaluated: (inner: string) => `{{ ${inner.trim()} }} can't be used here: the shell would evaluate it`
 }
 const EVALUATORS = new Set(['let', 'eval', 'declare', 'typeset', 'local', 'export', 'readonly', 'source', '.'])
@@ -91,7 +92,7 @@ const EVALUATORS = new Set(['let', 'eval', 'declare', 'typeset', 'local', 'expor
 function shellScan(text: string): { holes: ShellHole[]; escapes: number[] } {
   const holes: ShellHole[] = []
   const escapes: number[] = []
-  const mk = (kind: FrameKind): Frame => ({ kind, quote: 'outside', depth: 0, cmdStart: true, evalCmd: false })
+  const mk = (kind: FrameKind): Frame => ({ kind, quote: 'outside', depth: 0, evalCmd: false, cmdHoles: [] })
   const stack: Frame[] = [mk('top')]
   let heredoc = false
   let i = 0
@@ -106,10 +107,12 @@ function shellScan(text: string): { holes: ShellHole[]; escapes: number[] } {
         let refusal: string | undefined
         if (heredoc) refusal = refusals.heredoc(inner)
         else if (stack.some((x) => x.kind === 'sub' || x.kind === 'back')) refusal = refusals.sub(inner)
-        else if (stack.some((x) => x.kind === 'arith' || x.kind === 'dbracket') || f.evalCmd) refusal = refusals.evaluated(inner)
+        else if (stack.some((x) => x.kind === 'param')) refusal = refusals.param(inner)
+        else if (stack.some((x) => x.kind === 'arith' || x.kind === 'dbracket' || x.kind === 'subscript') || f.evalCmd) refusal = refusals.evaluated(inner)
         else if (f.quote === 'single' || f.quote === 'ansi') refusal = refusals.single(inner)
-        holes.push({ at: i, end: i + m[0].length, inner, state: f.quote, ...(refusal ? { refusal } : {}) })
-        f.cmdStart = false
+        const hole: ShellHole = { at: i, end: i + m[0].length, inner, state: f.quote, ...(refusal ? { refusal } : {}) }
+        holes.push(hole)
+        f.cmdHoles.push(hole)
         i += m[0].length
         continue
       }
@@ -121,7 +124,7 @@ function shellScan(text: string): { holes: ShellHole[]; escapes: number[] } {
       i++
       continue
     }
-    if (c === '\\') { f.cmdStart = false; i += 2; continue }
+    if (c === '\\') { i += 2; continue }
     if (c === '`') {
       if (f.kind === 'back' && f.quote === 'outside') stack.pop()
       else stack.push(mk('back'))
@@ -131,13 +134,15 @@ function shellScan(text: string): { holes: ShellHole[]; escapes: number[] } {
     if (f.quote === 'double') {
       if (c === '"') f.quote = 'outside'
       else if (c === '$' && text[i + 1] === '(') { stack.push(mk(text[i + 2] === '(' ? 'arith' : 'sub')); i += text[i + 2] === '(' ? 3 : 2; continue }
+      else if (c === '$' && text[i + 1] === '{') { stack.push(mk('param')); i += 2; continue }
       i++
       continue
     }
     // Outside quotes
-    if (c === "'") { f.quote = 'single'; f.cmdStart = false; i++; continue }
-    if (c === '"') { f.quote = 'double'; f.cmdStart = false; i++; continue }
-    if (c === '$' && text[i + 1] === "'") { f.quote = 'ansi'; f.cmdStart = false; i += 2; continue }
+    if (c === "'") { f.quote = 'single'; i++; continue }
+    if (c === '"') { f.quote = 'double'; i++; continue }
+    if (c === '$' && text[i + 1] === "'") { f.quote = 'ansi'; i += 2; continue }
+    if (c === '$' && text[i + 1] === '{') { stack.push(mk('param')); i += 2; continue }
     if (c === '$' && text[i + 1] === '(') {
       const arith = text[i + 2] === '('
       stack.push(mk(arith ? 'arith' : 'sub'))
@@ -150,13 +155,17 @@ function shellScan(text: string): { holes: ShellHole[]; escapes: number[] } {
     }
     if (c === '<' && text[i + 1] === '<') {
       if (text[i + 2] === '<') i += 3
-      else { heredoc = true; i += 2 }
+      else { if (f.kind !== 'arith' && f.kind !== 'dbracket') heredoc = true; i += 2 }
       continue
     }
     if (c === '(') {
       if (f.kind === 'arith') f.depth++
-      else stack.push(mk(text[i + 1] === '(' && f.cmdStart ? 'arith' : 'group'))
-      i += stack[stack.length - 1].kind === 'arith' && f.kind !== 'arith' ? 2 : 1
+      else {
+        const arith = text[i + 1] === '('
+        stack.push(mk(arith ? 'arith' : 'group'))
+        if (arith) i++
+      }
+      i++
       continue
     }
     if (c === ')') {
@@ -167,14 +176,24 @@ function shellScan(text: string): { holes: ShellHole[]; escapes: number[] } {
       i++
       continue
     }
-    if (c === '[' && text[i + 1] === '[' && f.cmdStart) { stack.push(mk('dbracket')); i += 2; continue }
+    if (c === '[' && text[i + 1] === '[') { stack.push(mk('dbracket')); i += 2; continue }
     if (c === ']' && text[i + 1] === ']' && f.kind === 'dbracket') { stack.pop(); i += 2; continue }
-    if (c === ';' || c === '&' || c === '|' || c === '\n') { f.cmdStart = true; f.evalCmd = false; i++; continue }
-    if (/\s/.test(c)) { i++; continue }
-    if (f.cmdStart) {
-      const w = /^[A-Za-z_.][A-Za-z0-9_.]*/.exec(text.slice(i))
-      if (w && EVALUATORS.has(w[0])) f.evalCmd = true
-      f.cmdStart = false
+    if (c === '[' && i > 0 && /[A-Za-z0-9_]/.test(text[i - 1])) { stack.push(mk('subscript')); i++; continue }
+    if (f.kind === 'subscript') {
+      if (c === '[') f.depth++
+      else if (c === ']') { if (f.depth > 0) f.depth--; else stack.pop() }
+    }
+    if (f.kind === 'param') {
+      if (c === '{') f.depth++
+      else if (c === '}') { if (f.depth > 0) f.depth--; else stack.pop() }
+    }
+    if (c === ';' || c === '&' || c === '|' || c === '\n') { f.cmdHoles = []; f.evalCmd = false; i++; continue }
+    if (i === 0 || /[\s;&|()<>`]/.test(text[i - 1])) {
+      const w = /^[^\s;&|()<>'"`$\\]+/.exec(text.slice(i))
+      if (w && EVALUATORS.has(w[0])) {
+        f.evalCmd = true
+        for (const h of f.cmdHoles) h.refusal ??= refusals.evaluated(h.inner)
+      }
     }
     i++
   }
