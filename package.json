@@ -182,7 +182,6 @@
     }
   },
   "dependencies": {
-    "@xyflow/react": "^13.0.3",
     "electron-updater": "^6.8.11",
     "node-pty": "^1.1.0"
   },
@@ -195,6 +194,7 @@
     "@vitejs/plugin-react": "^5.2.0",
     "@xterm/addon-fit": "^0.11.0",
     "@xterm/xterm": "^6.0.0",
+    "@xyflow/react": "^13.0.3",
     "electron": "^43.1.1",
     "electron-builder": "^26.15.3",
     "electron-vite": "^5.0.0",

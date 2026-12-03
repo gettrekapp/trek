@@ -125,9 +125,13 @@ export function isNodeKind(kind: unknown): kind is NodeKind {
   return typeof kind === 'string' && Object.hasOwn(NODE_DEFS, kind)
 }
 
+/** Whether a step of this kind can route its errors to an error port (triggers and End cannot) */
+export function canRouteErrors(kind: NodeKind): boolean {
+  return NODE_DEFS[kind].group !== 'trigger' && kind !== 'logic.end'
+}
+
 export function portsOf(node: WorkflowNode): string[] {
   const def = NODE_DEFS[node.kind]
   const ports = def.ports(node.config)
-  const routable = def.group !== 'trigger' && node.kind !== 'logic.end'
-  return node.onError === 'route' && routable ? [...ports, 'error'] : ports
+  return node.onError === 'route' && canRouteErrors(node.kind) ? [...ports, 'error'] : ports
 }

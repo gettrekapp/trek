@@ -4,7 +4,7 @@
 import type { NodeKind, OnError, Workflow, WorkflowEdge, WorkflowNode } from '../../shared/model/workflows.ts'
 import { MAX_WORKFLOW_NODES } from '../../shared/model/workflows.ts'
 import type { NodeGroup } from '../../shared/workflows/registry.ts'
-import { NODE_DEFS, isNodeKind, portsOf } from '../../shared/workflows/registry.ts'
+import { NODE_DEFS, canRouteErrors, isNodeKind, portsOf } from '../../shared/workflows/registry.ts'
 
 /** The part of a workflow the canvas edits */
 export interface Graph {
@@ -183,6 +183,7 @@ export function connectBlocked(graph: Graph, from: string, port: string, to: str
 export function connect(graph: Graph, from: string, port: string, to: string): Graph | null {
   if (connectBlocked(graph, from, port, to) !== null) return null
   const id = edgeIdOf(from, port)
+  // Also drops an edge with this id but another from/port, so edge ids stay unique
   const edges = graph.edges.filter((e) => !(e.from.node === from && e.from.port === port) && e.id !== id)
   return { nodes: graph.nodes, edges: [...edges, { id, from: { node: from, port }, to: { node: to } }] }
 }
@@ -207,6 +208,8 @@ export function setConfig(graph: Graph, nodeId: string, patch: Record<string, un
 
 /** 'fail' (the default) is stored as no onError; leaving 'route' drops the error port's edge */
 export function setOnError(graph: Graph, nodeId: string, onError: OnError): Graph {
+  const target = graph.nodes.find((n) => n.id === nodeId)
+  if (!target || !isNodeKind(target.kind) || !canRouteErrors(target.kind)) return graph
   const nodes = graph.nodes.map((n) => {
     if (n.id !== nodeId) return n
     const next: WorkflowNode = { ...n }

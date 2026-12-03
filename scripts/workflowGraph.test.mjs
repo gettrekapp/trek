@@ -153,3 +153,40 @@ test('portTargets and targetChoices', () => {
   assert.deepEqual(targetChoices(wired, 'if1'), [{ id: 'end', label: 'End · end' }])
   assert.deepEqual(targetChoices(wired, 'trigger').map((c) => c.id), ['end', 'if1'])
 })
+
+test('setOnError leaves a trigger or End alone', () => {
+  const g = base()
+  assert.equal(setOnError(g, 'trigger', 'route'), g)
+  assert.equal(setOnError(g, 'end', 'continue'), g)
+  assert.equal(setOnError(g, 'nope', 'route'), g)
+})
+
+test('setOnError continue drops an existing error edge', () => {
+  const routed = setOnError(addNode(base(), 'action.shell', { x: 0, y: 0 }, ctx).graph, 'shell1', 'route')
+  const wired = connect(routed, 'shell1', 'error', 'end')
+  assert.equal(wired.edges.some((e) => e.id === 'shell1-error'), true)
+  assert.equal(setOnError(wired, 'shell1', 'continue').edges.some((e) => e.id === 'shell1-error'), false)
+})
+
+test('edits do not mutate their input', () => {
+  const g = connect(addNode(base(), 'action.shell', { x: 0, y: 0 }, ctx).graph, 'shell1', 'next', 'end')
+  const before = structuredClone(g)
+  setOnError(g, 'shell1', 'route')
+  setConfig(g, 'shell1', { command: 'ls' })
+  removeElements(g, ['shell1'], ['trigger-next'])
+  connect(g, 'trigger', 'next', 'shell1')
+  assert.deepEqual(g, before)
+})
+
+test('removeElements: a step and an unrelated edge together; an unknown id', () => {
+  const g = connect(addNode(base(), 'action.shell', { x: 0, y: 0 }, ctx).graph, 'shell1', 'next', 'end')
+  const r = removeElements(g, ['shell1'], ['trigger-next'])
+  assert.deepEqual(r.nodes.map((n) => n.id), ['trigger', 'end'])
+  assert.deepEqual(r.edges, [])
+  assert.deepEqual(removeElements(g, ['nope'], []), g)
+})
+
+test('addNode at the step limit returns null', () => {
+  const full = { nodes: Array.from({ length: 200 }, (_, i) => node(`n${i}`, 'logic.end')), edges: [] }
+  assert.equal(addNode(full, 'logic.end', { x: 0, y: 0 }, ctx), null)
+})
