@@ -163,7 +163,9 @@ export function validateWorkflow(draft: Graph): WorkflowProblem[] {
   for (const n of w.nodes) {
     if (!isNodeKind(n.kind)) { problems.push(err(`unknown step kind ${String(n.kind)}`, n.id)); continue }
     for (const p of NODE_DEFS[n.kind].check(n.config)) problems.push({ ...p, nodeId: n.id })
-    if (n.onError === 'continue' && NODE_DEFS[n.kind].ports(n.config).length > 1) {
+    if (n.onError !== undefined && NODE_DEFS[n.kind].group === 'trigger') {
+      problems.push({ severity: 'warning', nodeId: n.id, field: 'onError', message: 'a trigger has no error handling: onError is ignored' })
+    } else if (n.onError === 'continue' && NODE_DEFS[n.kind].ports(n.config).length > 1) {
       problems.push(err('"continue on error" needs a step with one way out: use route instead', n.id, { field: 'onError' }))
     }
     if (!a.reachable.has(n.id)) {

@@ -72,6 +72,11 @@ interface Frame {
   cmdDone: boolean
   /** The holes of the simple command so far */
   cmdHoles: ShellHole[]
+  /** The simple command's command word, when it is a plain word */
+  cmdWord?: string
+  /** The words after the command word so far, and where the latest began */
+  args: number
+  argAt: number
 }
 
 interface ShellHole { at: number; end: number; inner: string; state: QuoteState; refusal?: string }
@@ -86,6 +91,10 @@ const refusals = {
 // Evaluate their arguments wherever they appear in a simple command; `.` and `source` only as the command itself
 const EVALUATORS = new Set(['let', 'eval', 'declare', 'typeset', 'local', 'export', 'readonly', 'trap'])
 const SOURCERS = new Set(['.', 'source'])
+// As the command: they take variable (or alias) names, whose array subscripts the shell evaluates
+const NAME_TAKERS = new Set(['read', 'unset', 'alias', 'mapfile', 'readarray', 'getopts'])
+// As the command, with a `-v` word: `printf -v name`, `test -v name` / `[ -v name ]` name a variable
+const V_TAKERS = new Set(['printf', 'test', '['])
 // Words before the command word of a simple command
 const PREFIXES = new Set(['if', 'then', 'elif', 'else', 'while', 'until', 'do', '!', '{', 'time', 'command', 'builtin', 'exec'])
 
@@ -98,9 +107,17 @@ const PREFIXES = new Set(['if', 'then', 'elif', 'else', 'while', 'until', 'do', 
 function shellScan(text: string): { holes: ShellHole[]; escapes: number[] } {
   const holes: ShellHole[] = []
   const escapes: number[] = []
-  const mk = (kind: FrameKind): Frame => ({ kind, quote: 'outside', depth: 0, evalCmd: false, cmdDone: false, cmdHoles: [] })
+  const mk = (kind: FrameKind): Frame => ({ kind, quote: 'outside', depth: 0, evalCmd: false, cmdDone: false, cmdHoles: [], args: 0, argAt: 0 })
   const stack: Frame[] = [mk('top')]
   const wordStart = (at: number): boolean => at === 0 || /[\s;&|()<>`]/.test(text[at - 1])
+  /** A word after the command word begins at `at` (outside quotes) */
+  const argWord = (f: Frame, at: number): void => {
+    if (f.cmdDone && wordStart(at)) { f.args++; f.argAt = at }
+  }
+  const evaluating = (f: Frame): void => {
+    f.evalCmd = true
+    for (const h of f.cmdHoles) h.refusal ??= refusals.evaluated(h.inner)
+  }
   let heredoc = false
   let i = 0
   while (i < text.length) {
@@ -111,11 +128,14 @@ function shellScan(text: string): { holes: ShellHole[]; escapes: number[] } {
       const m = /^\{\{([^}]*)\}\}/.exec(text.slice(i))
       if (m) {
         const inner = m[1]
+        if (f.quote === 'outside') argWord(f, i)
+        // printf reads options from its first argument: a value starting it could be `-v name`
+        const printfOption = f.cmdWord === 'printf' && f.args === 1 && /^"*$/.test(text.slice(f.argAt, i))
         let refusal: string | undefined
         if (heredoc) refusal = refusals.heredoc(inner)
         else if (stack.some((x) => x.kind === 'sub' || x.kind === 'back')) refusal = refusals.sub(inner)
         else if (stack.some((x) => x.kind === 'param')) refusal = refusals.param(inner)
-        else if (stack.some((x) => x.kind === 'arith' || x.kind === 'dbracket' || x.kind === 'subscript') || f.evalCmd) refusal = refusals.evaluated(inner)
+        else if (stack.some((x) => x.kind === 'arith' || x.kind === 'dbracket' || x.kind === 'subscript') || f.evalCmd || printfOption) refusal = refusals.evaluated(inner)
         else if (f.quote === 'single' || f.quote === 'ansi') refusal = refusals.single(inner)
         const hole: ShellHole = { at: i, end: i + m[0].length, inner, state: f.quote, ...(refusal ? { refusal } : {}) }
         holes.push(hole)
@@ -148,7 +168,7 @@ function shellScan(text: string): { holes: ShellHole[]; escapes: number[] } {
       continue
     }
     // Outside quotes
-    if (c === "'" || c === '"' || c === '$') { if (wordStart(i)) f.cmdDone = true }
+    if (c === "'" || c === '"' || c === '$') { argWord(f, i); if (wordStart(i)) f.cmdDone = true }
     if (c === "'") { f.quote = 'single'; i++; continue }
     if (c === '"') { f.quote = 'double'; i++; continue }
     if (c === '$' && text[i + 1] === "'") { f.quote = 'ansi'; i += 2; continue }
@@ -198,17 +218,16 @@ function shellScan(text: string): { holes: ShellHole[]; escapes: number[] } {
       if (c === '{') f.depth++
       else if (c === '}') { if (f.depth > 0) f.depth--; else stack.pop() }
     }
-    if (c === ';' || c === '&' || c === '|' || c === '\n') { f.cmdHoles = []; f.evalCmd = false; f.cmdDone = false; i++; continue }
+    if (c === ';' || c === '&' || c === '|' || c === '\n') { Object.assign(f, { cmdHoles: [], evalCmd: false, cmdDone: false, cmdWord: undefined, args: 0, argAt: 0 }); i++; continue }
     if (wordStart(i)) {
       const w = /^[^\s;&|()<>'"`$\\]+/.exec(text.slice(i))
       if (w) {
         const word = w[0]
         const atCommand = !f.cmdDone && !/^[A-Za-z_][A-Za-z0-9_]*=/.test(word) && !PREFIXES.has(word)
-        if (atCommand) f.cmdDone = true
-        if (EVALUATORS.has(word) || (atCommand && SOURCERS.has(word))) {
-          f.evalCmd = true
-          for (const h of f.cmdHoles) h.refusal ??= refusals.evaluated(h.inner)
-        }
+        if (atCommand) { f.cmdDone = true; f.cmdWord = word }
+        else argWord(f, i)
+        const vWord = word === '-v' || (f.cmdWord === 'printf' && word.startsWith('-v'))
+        if (EVALUATORS.has(word) || (atCommand && (SOURCERS.has(word) || NAME_TAKERS.has(word))) || (!atCommand && vWord && V_TAKERS.has(f.cmdWord ?? ''))) evaluating(f)
       }
     }
     i++

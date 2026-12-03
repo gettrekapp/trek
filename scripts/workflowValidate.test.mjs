@@ -161,3 +161,10 @@ test('validateWorkflow: continue on error needs a step with one way out', () => 
   w.nodes.find((n) => n.id === 'if').onError = undefined
   assert.deepEqual(messages(w), [])
 })
+
+test('onError on the trigger is a warning: it is ignored', () => {
+  for (const onError of ['fail', 'continue', 'route']) {
+    const w = wf([node('t', 'trigger.manual', {}, { onError }), node('end', 'logic.end')], [edge('e1', 't', 'next', 'end')])
+    assert.deepEqual(validateWorkflow(w).map((p) => [p.severity, p.nodeId, p.field, p.message]), [['warning', 't', 'onError', 'a trigger has no error handling: onError is ignored']], onError)
+  }
+})

@@ -161,3 +161,25 @@ test('renderShellCommand: $[ ] arithmetic; . and source only as commands; trap',
     assert.equal(sh('echo "a$[1+1]" {{ x }}', { x: 'v' }), 'a2 v\n')
   })
 })
+
+test('renderShellCommand: builtins that evaluate their arguments as variable names', () => {
+  const evaluated = /can't be used here: the shell would evaluate it/
+  const probe = { x: 'a[$(echo PWNED >&2)]' }
+  for (const t of [
+    'read {{ x }}', 'read -r {{ x }} < f', 'unset {{ x }}', 'alias {{ x }}', 'mapfile {{ x }}', 'readarray -t {{ x }}', 'getopts ab {{ x }}',
+    'A=1 read {{ x }}', 'command unset {{ x }}', 'builtin read {{ x }}', 'if true; then unset {{ x }}; fi', 'echo hi && read {{ x }}',
+    'printf -v {{ x }} %s 1', 'printf -v out %s {{ x }}', 'printf %s {{ x }} -v', 'printf -v{{ x }} %s 1', 'printf {{ x }}', 'printf "{{ x }}" 1',
+    'test -v {{ x }}', '[ -v {{ x }} ]', 'if [ -v {{ x }} ]; then :; fi', 'command test -v {{ x }}'
+  ]) assert.throws(() => renderShellCommand(t, probe), evaluated, t)
+  for (const t of [
+    'printf %s {{ x }}', 'printf "<%s>" {{ x }}', 'printf -- {{ x }}', '[ {{ x }} = 1 ]', 'test {{ x }} = 1', 'test -n {{ x }}',
+    'echo read {{ x }}', 'echo {{ x }}; read y', 'grep -v {{ x }} f', 'echo -v {{ x }}', 'read y; echo {{ x }}', 'printf "Hi {{ x }}"'
+  ]) assert.doesNotThrow(() => renderShellCommand(t, probe), t)
+  assert.match(checkShellTemplate('read {{ ticket.id }}', scope)[0].message, evaluated)
+  assert.match(checkShellTemplate('printf -v out %s {{ ticket.id }}', scope)[0].message, evaluated)
+  assert.deepEqual(checkShellTemplate('printf %s {{ ticket.id }}', scope), [])
+  withDir((sh) => {
+    assert.equal(sh('printf %s {{ x }}', probe), 'a[$(echo PWNED >&2)]')
+    assert.equal(sh('[ {{ x }} = 1 ] || printf no', probe), 'no')
+  })
+})
