@@ -85,7 +85,16 @@ export function valueKind(t: PropertyType | undefined, op: RowOp): ValueKind {
   return { kind: 'text' }
 }
 
-function rowOf(e: Expr): ConditionRow | null {
+/** Whether a literal can stand against a property of type `t` (no type: anything) */
+function fits(value: string | number | boolean, t: PropertyType | undefined): boolean {
+  if (!t) return true
+  if (t.kind === 'number') return typeof value === 'number'
+  if (t.kind === 'boolean') return typeof value === 'boolean'
+  if (t.kind === 'string' || t.kind === 'enum') return typeof value === 'string'
+  return true
+}
+
+function rowOf(e: Expr, scope?: PropertyType): ConditionRow | null {
   if (e.t !== 'cmp') return null
   const l = e.l
   const r = e.r
@@ -93,6 +102,9 @@ function rowOf(e: Expr): ConditionRow | null {
   const path = l.path.join('.')
   if (r.t === 'lit') {
     if (r.value === null) return e.op === '==' ? { path, op: 'empty', value: '' } : e.op === '!=' ? { path, op: 'notEmpty', value: '' } : null
+    // A number written in exponent form would not read back as a number
+    if (typeof r.value === 'number' && !/^-?\d+(\.\d+)?$/.test(String(r.value))) return null
+    if (scope && !fits(r.value, pathType(scope, path))) return null
     return { path, op: e.op, value: String(r.value) }
   }
   if (r.t === 'list' && e.op === 'in') {
@@ -100,7 +112,8 @@ function rowOf(e: Expr): ConditionRow | null {
     for (const i of r.items) {
       if (i.t !== 'lit' || i.value === null) return null
       const text = String(i.value)
-      if (text.includes(',')) return null
+      if (text.includes(',') || text !== text.trim() || text === '') return null
+      if (scope && !fits(i.value, pathType(scope, path))) return null
       items.push(text)
     }
     return { path, op: 'in', value: items.join(', ') }
@@ -108,8 +121,8 @@ function rowOf(e: Expr): ConditionRow | null {
   return null
 }
 
-/** The rows of `text`; null when rows can't hold it (it stays text) */
-export function parseCondition(text: string): BuiltCondition | null {
+/** The rows of `text`; null when rows can't hold it (it stays text). With `scope`, a literal of the wrong type for its property stays text too. */
+export function parseCondition(text: string, scope?: PropertyType): BuiltCondition | null {
   if (text.trim() === '') return { join: 'all', rows: [] }
   let tree: Expr
   try {
@@ -131,7 +144,7 @@ export function parseCondition(text: string): BuiltCondition | null {
   if (!flatten(tree)) return null
   const rows: ConditionRow[] = []
   for (const p of parts) {
-    const row = rowOf(p)
+    const row = rowOf(p, scope)
     if (!row) return null
     rows.push(row)
   }

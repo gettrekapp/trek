@@ -95,3 +95,51 @@ test('valueKind: what the value control is', () => {
   assert.deepEqual(valueKind(T.nullable(T.string), 'empty'), { kind: 'none' })
   assert.deepEqual(valueKind(undefined, '=='), { kind: 'text' })
 })
+
+test('parseCondition: exponent numbers and in-list items rows would change stay text', () => {
+  assert.equal(parseCondition('inputs.count == 0.0000001'), null)
+  assert.equal(parseCondition('inputs.count == 1000000000000000000000'), null)
+  assert.ok(parseCondition('inputs.count == -1.5'))
+  assert.equal(parseCondition('inputs.env in [" dev", "prod"]'), null)
+  assert.equal(parseCondition('inputs.env in ["dev", ""]'), null)
+  assert.equal(parseCondition('inputs.env in ["dev ", "prod"]'), null)
+  assert.ok(parseCondition('inputs.env in ["dev", "prod"]'))
+})
+
+test('parseCondition with a scope: a literal of the wrong type for its property stays text', () => {
+  assert.equal(parseCondition('inputs.count == "5"', scope), null)
+  assert.equal(parseCondition('inputs.dry == "true"', scope), null)
+  assert.equal(parseCondition('inputs.env == 5', scope), null)
+  assert.equal(parseCondition('inputs.env == true', scope), null)
+  assert.equal(parseCondition('inputs.count == true', scope), null)
+  assert.equal(parseCondition('inputs.env in ["dev", 5]', scope), null)
+  assert.ok(parseCondition('inputs.count == 5 && inputs.dry == true && inputs.env == "dev"', scope))
+  assert.ok(parseCondition('inputs.count != null', scope))
+  // Without the scope nothing is checked, and a path not in scope is not judged
+  assert.ok(parseCondition('inputs.count == "5"'))
+  assert.ok(parseCondition('nowhere.x == 5', scope))
+})
+
+test('round trip: what rows write back has no more problems than what was typed', () => {
+  const texts = [
+    'inputs.count == 5',
+    'inputs.count == "5"',
+    'inputs.dry == "true"',
+    'inputs.env == 5',
+    'inputs.env in ["dev", "prod"]',
+    'inputs.env in ["dev", 5]',
+    'inputs.count > 2 || inputs.count < -1',
+    'inputs.count != null',
+    'steps.shell1.exitCode == 0 && inputs.dry == false',
+    'inputs.count == 0.0000001',
+    'inputs.env in [" dev"]'
+  ]
+  for (const text of texts) {
+    for (const sc of [undefined, scope]) {
+      const rows = parseCondition(text, sc)
+      if (!rows) continue
+      const back = conditionText(rows, scope)
+      assert.ok(checkExpr(back, scope, 'boolean').length <= checkExpr(text, scope, 'boolean').length, `${text} -> ${back}`)
+    }
+  }
+})
