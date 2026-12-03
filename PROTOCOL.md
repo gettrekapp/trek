@@ -146,6 +146,7 @@ new optional field needs no capability: its absence says enough.
 | `automations` | Per-project scheduled prompts (see [Automations](#automations)): `automation.save`, `automation.delete`, `automation.runNow`, `automation.resolveMissed`, and `Project.automations` |
 | `tasks` | Per-project tasks (see [Tasks](#tasks)): `task.save`, `task.setCompleted`, `task.setArchived`, `task.delete`, `task.reorder`, `task.start`, `Project.tasks` and the `tasksEnabled` setting. Without it a client shows no Tasks page |
 | `workflows` | Per-project no-code workflows (see [Workflows](#workflows)): `workflow.save`, `workflow.delete`, `workflow.run`, `workflowRun.list`, `workflowRun.get`, `workflowRun.cancel`, `Project.workflows` and `Project.workflowRuns` |
+| `workflowDecide` | Workflows' Decide steps (see [Workflows](#workflows), "The Decide step"): the `decide.ask` node kind, `settings.decideProvider`, `StepRecord.decision`, `workflow.decideStatus`, and `decide` in `server.agents`' agent facts. A client without it offers no Decide step; a server without it refuses a `decide.ask` node as an unknown kind |
 | `history` | `history.list` and the `history.added` event (the worktree history, see [Worktree history](#worktree-history)) |
 | `projectHistory` | `history.list`'s project feed (no branch, or `scope: 'feed'`), and automation, workflow, task and session entries in the history (see [Project history](#project-history)); a client without it hides the project's History page |
 | `ui` | Clients say what they show (see [What a client shows](#what-a-client-shows)): `ui.report`, the event `ui.focus`, and the MCP tools `get_selected_worktree` and `focus_session` |
@@ -234,7 +235,7 @@ server restarts. A server without this field simply leaves it out.
 | Docker | `docker.list`, `docker.container`, `docker.compose` |
 | Environments | `env.check`, `env.list`, `env.up`, `env.stop`, `env.destroy`, `env.ps`, `env.composeFiles`, `env.logs` |
 | Stacks | `stack.status`, `stack.up`, `stack.down`, `stack.destroy`, `stack.log` |
-| Plugins | `<id>.*`, each plugin's own: the voice plugin's `voice.settings`, `voice.setKey`, `voice.clearKey`, `voice.voices`, `voice.setConfig`, `voice.synthesize`; the Linear plugin's `linear.status`, `linear.setKey`, `linear.clearKey`, `linear.issues` (see [Plugins](#plugins)). Installed plugins: `plugins.bundle`, `plugins.install`, `plugins.remove` (see [Installed plugins](#installed-plugins)) |
+| Plugins | `<id>.*`, each plugin's own: the voice plugin's `voice.settings`, `voice.setKey`, `voice.clearKey`, `voice.voices`, `voice.setConfig`, `voice.synthesize`; the Linear plugin's `linear.status`, `linear.setKey`, `linear.clearKey`, `linear.issues`; the TypeSafe plugin's `typesafe.status` (`{hasKey}`), `typesafe.setKey` (`{apiKey}` → `{ok: true}`, stored without a check) and `typesafe.clearKey` (`null`) (see [Plugins](#plugins)). Installed plugins: `plugins.bundle`, `plugins.install`, `plugins.remove` (see [Installed plugins](#installed-plugins)) |
 | Skills | `skills.list` |
 | Pull request watch | `pr.resolve`, `prWatch.dismiss` (and `branch.setPrWatch`) |
 | Automations | `automation.save`, `automation.delete`, `automation.runNow`, `automation.resolveMissed` |
@@ -1426,7 +1427,8 @@ returns the current `id`, `version` and `problems`.
   of at most 32,000 characters as JSON (unknown keys are kept).
 - An **edge** is `{id, from: {node, port}, to: {node}}`. Each port has at most one edge; nothing
   leads into the trigger.
-- **Ports.** Most nodes have one, `next`; `logic.if` has `true` and `false`; `logic.end` has none.
+- **Ports.** Most nodes have one, `next`; `logic.if` has `true` and `false`; `logic.end` has none;
+  `decide.ask` has its answer keys and `low_confidence` (below).
   `onError` (absent: `fail`) says what a failing step does: `fail` fails the run, `continue` goes on by
   the step's one port (only for a step with one port), `route` adds an `error` port (not on a trigger
   or End) and leaves by it. The failed step's `steps.<id>.error` holds its message. A trigger can't fail:
@@ -1435,7 +1437,9 @@ returns the current `id`, `version` and `problems`.
   (`queued`, `running` or `waiting`) with the same `concurrencyKey`, the subject worktree's id at
   start (`null` for a run without one): `parallel` runs both, `skip` refuses the new run (`CONFLICT`),
   `queue` holds it as `queued` until the others end, oldest first. The trigger's `allowNoWorktree`
-  (`trigger.manual` config) allows runs without a worktree.
+  (`trigger.manual` config) allows runs without a worktree. With `workflowDecide`,
+  `settings.decideProvider` (`auto`, `jev` or `agent`; any other value is `BAD_REQUEST`) is the
+  provider a new Decide step takes in the canvas; absent reads as `auto` and is stored absent.
 - **Inputs** are what a run is asked for: `{key, label, type, options?, required}`; `key` is a
   lowercase letter then letters, digits or `_` (at most 40), unique, read as `inputs.<key>`; `label` 1-80
   characters; `type` `string` (a run's value at most 10,000 characters), `number`, `boolean` or `enum`
@@ -1455,6 +1459,7 @@ returns the current `id`, `version` and `problems`.
 | `action.setNote` | `note` (template), `mode`: `replace` or `append` | none | `next` |
 | `action.setTicket` | `ticket` (template: an id or a link) | none | `next` |
 | `action.linkPr` | `url` (template: a link or number), `watch?` | none | `next` |
+| `decide.ask` (`workflowDecide`) | `mode`, `question` (template), `options`, `yesMeans?`, `noMeans?`, `state`, `context?` (template), `threshold`, `provider`, `agent?` (see The Decide step) | `answer` (a key, or empty), `confidence`, `reason`, `provider` | the keys (or `yes`, `no`), then `low_confidence` |
 
 With `wait` on, Start agent and Send prompt park the run until the session settles (`done`,
 `complete`, `exited`, or gone) or `timeoutMinutes` pass (the step then fails, `status` `timeout`);
@@ -1554,10 +1559,11 @@ on or ended at.
 `failed`; `failed` at a failing step with `onError: fail`, at an End with `outcome: failed`, when a
 port leads nowhere, or after 200 steps (`step limit reached (200)`).
 
-A `StepRecord` is `{nodeId, kind, status, inputs?, outputs?, port?, error?, sessionId?, startedAt,
-endedAt?}`: `status` `running`, `waiting`, `succeeded`, `failed`, `interrupted` or `cancelled`;
+A `StepRecord` is `{nodeId, kind, status, inputs?, outputs?, port?, error?, sessionId?, decision?,
+startedAt, endedAt?}`: `status` `running`, `waiting`, `succeeded`, `failed`, `interrupted` or `cancelled`;
 `inputs` the node's config with its templates rendered (a shell step: the command text with its
-`TREK_WF_i` variables, never their values); `port` the one it left by. A `WaitCondition`, `run.wait`,
+`TREK_WF_i` variables, never their values; a Decide step: `{question, context?}` rendered); `port` the
+one it left by; `decision` a Decide step's record (below). A `WaitCondition`, `run.wait`,
 is `{kind: 'session', sessionId, timeoutAt, needsBusy?, busySeen?}` or `{kind: 'time', at}`.
 
 Cancelling (`workflowRun.cancel`) ends the run `cancelled` and its current step with it: a running shell
@@ -1580,6 +1586,47 @@ step`.
 | `workflowRun.list` | `{projectId, workflowId?, limit?}` (1-200, default 50; else `BAD_REQUEST`) | `{runs: WorkflowRunSummary[]}`, newest first, active ones included |
 | `workflowRun.get` | `{projectId, runId}` | `{run: WorkflowRun}`; `NOT_FOUND` for an unknown run |
 | `workflowRun.cancel` | `{projectId, runId}` | `null`; `NOT_FOUND` for an unknown run, `BAD_REQUEST` when it has ended |
+| `workflow.decideStatus` | `{projectId}` (`workflowDecide`) | `DecideAvailability` `{jev, agents, defaultAgent}`: `jev` whether the project's decision provider (the TypeSafe plugin, on there) has a key; `agents` the ids of the agents on there that answer Decide steps; `defaultAgent` the project's (else the server's) default agent when it is one of them, else `null`. `NOT_FOUND` for an unknown project. A client asks again on `plugins.changed` |
+
+**The Decide step.** With `workflowDecide`, a `decide.ask` node (palette group Decide) asks a
+question and branches on the answer. Its config is `{mode, question, options, yesMeans?, noMeans?,
+state, context?, threshold, provider, agent?}`. `mode` is `choice` (2-20 `options` `{key,
+description}`), `yesno` (ports `yes`, `no`; `yesMeans` and `noMeans` say what each means) or
+`score` (2-10 levels, lowest first). A key is `^[a-z][a-z0-9_]{0,29}$`, unique, and not
+`low_confidence` or `error`. `question` and `context` are templates; `state` lists at most 50
+property paths the step can read, sent as `{"<path>": value, …, "context"}` (a path with no value in
+this run is `null`; `context` only when it renders to text; a text value is cut at 20,000
+characters). Its ports are the keys (or `yes`, `no`), then `low_confidence`, the one port that may be
+left unwired. Its outputs are `answer`, `confidence` (the probability of the chosen answer, 0-1),
+`reason` (the agent's sentence; empty for Jev) and `provider` (`jev` or `agent`).
+
+`provider` is `auto`, `jev` or `agent`. `auto` asks Jev while the project's decision provider has a
+key, else the agent, and falls back to the agent once when the Jev call fails (never after the run
+is cancelled or stopped). `jev` with no key fails the step with `Jev needs a TypeSafe key (Settings →
+Plugins → TypeSafe)`; a failed Jev call fails it with `Jev: <error>`. `agent` names an agent with the
+decide hook (absent: the default agent when it has one, else `claude`); an agent without it, or off
+in the project, fails the step with `<id> can't answer decisions` (after a fallback the message ends
+`(after Jev failed: <error>)`). The server does not refuse a save or a run for these: the canvas
+shows them as problems from `workflow.decideStatus`.
+
+Jev is asked over HTTPS (`POST https://api.typesafe.ai/v1/systemone`, model `jev-latest`) with plain `fetch`, 30 s
+an attempt, up to 3 attempts (waiting 1 s, then 4 s) on 429, any 5xx, a time-out or a network error;
+a 401 fails at once with `TypeSafe rejected the key`, any other refusal with `TypeSafe refused the
+question: <message>`. The agent is asked once through its plugin's decide hook (Claude: `claude -p`,
+no tools, no MCP), run through the user's login shell (`$SHELL -ilc`, with `set +m` first for POSIX
+shells, so the step can stop all of it) with the prompt on stdin, in the run's worktree (or a temp
+folder), for at most 2 minutes. Its reply must be `{"answer", "confidence", "reason"}`; an invalid
+one is asked again once, saying what was wrong. Still invalid, the step leaves by `low_confidence`
+when that is wired (`answer: null`, `confidence: 0`, `reason` the problem), else fails with `the
+agent gave no valid answer: <problem>`. A confidence under `threshold` (strictly less; default 0.6)
+leaves by `low_confidence` when it is wired, else by the answer's port.
+
+The step's `StepRecord.decision` is `{provider, agent?, fellBack?: {from: 'jev', error},
+probabilities?, usage?: {inputTokens, outputTokens}, lowConfidence, state}`: `agent` the agent that
+answered (or would have), `probabilities` and `usage` Jev's, `lowConfidence` whether the confidence
+was under the threshold (also when the port was unwired) or an invalid reply took `low_confidence`, `state` what was sent. It is kept on a
+failed step too, and never holds the key. The step has no side effects: after a server restart it
+runs again.
 
 **Sessions.** A session that Start agent starts carries the server-only `Session.context`
 `{kind: 'workflow', workflowId, runId, nodeId}`, titled `<title>` (default `<workflow name> · <node id>`) and
@@ -2132,7 +2179,8 @@ Claude and Local), `capabilities` (`presetSessionId`, `resume`, `mcp`,
 `appendSystemPrompt`, `effort`, `addDirs`, `sessionMigration`), `models`
 (`{id, label, efforts?}`), `efforts`, `approvalModes` (`{value, label}`),
 `defaultApprovalMode`, and `listsModels` (its models come from `agents.models`,
-not `models`). With a `projectId`, `on` says whether the agent's plugin is on in
+not `models`). With `workflowDecide`, `decide: true` marks an agent whose plugin
+answers workflows' Decide steps (a one-shot decide hook; Claude has one). With a `projectId`, `on` says whether the agent's plugin is on in
 that project. An agent that is off is hidden for new sessions: `session.start`,
 `start_session` and saving a session type or an automation that newly takes it
 (a new one, or one whose agent changes to it) are `BAD_REQUEST` "<label> is turned

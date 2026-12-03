@@ -229,3 +229,7 @@ test('workflow.decideStatus: what Decide steps can use in the project; an unknow
   assert.deepEqual((await call({ projectId: 'p1' })).result, { jev: true, agents: ['claude'], defaultAgent: 'claude' })
   assert.equal((await call({ projectId: 'zz' })).error.code, 'NOT_FOUND')
 })
+
+test('welcome lists workflowDecide', () => {
+  assert.ok(welcomeCapabilities(false).includes('workflowDecide'))
+})
