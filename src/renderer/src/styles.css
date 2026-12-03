@@ -6856,6 +6856,19 @@ body.resizing-row {
 .wf-node-port.port-error { color: var(--danger); }
 .wf-node .react-flow__handle { width: 10px; height: 10px; }
 .wf-canvas .react-flow__edge.port-error .react-flow__edge-path { stroke: var(--danger); stroke-dasharray: 4 3; }
+.wf-run-graph { position: relative; height: 320px; border: 1px solid var(--border-strong); border-radius: 8px; overflow: hidden; }
+.wf-node.status-succeeded { border-color: var(--done); }
+.wf-node.status-failed,
+.wf-node.status-interrupted { border-color: var(--danger); }
+.wf-node.status-running,
+.wf-node.status-waiting { border-color: var(--accent); }
+.wf-node.status-cancelled { border-color: var(--attention); }
+.wf-node.status-succeeded .wf-node-status { color: var(--done-soft); }
+.wf-node:is(.status-failed, .status-interrupted) .wf-node-status { color: var(--danger); }
+.wf-run-graph .react-flow__node { cursor: pointer; }
+.wf-run-graph .wf-node:not([class*='status-']) { opacity: 0.45; }
+.wf-run-graph .react-flow__edge:not(.taken) { opacity: 0.35; }
+.wf-run-graph .react-flow__edge.taken .react-flow__edge-path { stroke: var(--done-soft); stroke-width: 2; }
 .wf-inspector { flex: 0 0 300px; min-width: 0; overflow-y: auto; padding: 10px 12px; border: 1px solid var(--border-strong); border-radius: 8px; background: var(--bg); font-size: 12.5px; }
 @media (max-width: 1100px) {
   .wf-editor-main { flex-direction: column; height: auto; }

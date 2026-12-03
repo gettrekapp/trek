@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { Workflow, WorkflowRun, WorkflowRunSummary } from '../../../shared/model/workflows'
 import { formatWall } from '../../../shared/cron.ts'
 import { mergedWorktrees, useAppStore } from '../store'
@@ -6,6 +6,7 @@ import { getBackend } from '../backend'
 import { revealTerminal } from '../terminals'
 import { isActiveStatus } from '../workflows'
 import { RUN_STATUS_WORDS, STEP_STATUS_WORDS, byLabel, runDuration, runFollowKey, runsListKey, stepRows, subjectLabel, subjectWorktree, type StepField } from '../workflowRuns'
+import { WorkflowRunGraph } from './WorkflowRunGraph'
 
 /** Runs the list asks for: the server keeps the last 50 ended ones */
 const RUNS_SHOWN = 50
@@ -174,6 +175,11 @@ function RunView({ runId, workflowId, offline, visible, label, onBack }: RunView
   }, [runId, workflowId, followKey, visible, offline])
   const going = !!run && isActiveStatus(run.status)
   const now = useNow(visible && going)
+  const stepsRef = useRef<HTMLOListElement>(null)
+  /** A step on the graph: its first record into view */
+  const showStep = (nodeId: string): void => {
+    stepsRef.current?.querySelector(`[data-node="${CSS.escape(nodeId)}"]`)?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+  }
 
   const cancel = async (): Promise<void> => {
     setCancelling(true)
@@ -211,9 +217,10 @@ function RunView({ runId, workflowId, offline, visible, label, onBack }: RunView
             )}
           </div>
           {run.error && <div className="error-text">{run.error}</div>}
-          <ol className="workflow-run-steps">
+          <WorkflowRunGraph key={run.id} run={run} onPick={showStep} />
+          <ol className="workflow-run-steps" ref={stepsRef}>
             {stepRows(run).map((s, i) => (
-              <li key={i} className={`workflow-run-step ${s.status}`}>
+              <li key={i} className={`workflow-run-step ${s.status}`} data-node={s.nodeId}>
                 <div className="workflow-step-head">
                   <WorkflowMark status={s.status} label={STEP_STATUS_WORDS[s.status]} />
                   <strong>{s.label}</strong> <code>{s.nodeId}</code>
