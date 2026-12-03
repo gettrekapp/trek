@@ -321,7 +321,8 @@ test('paletteGroups: the Decide group only when the server has it; quick-add fol
   assert.equal(quickAddItems(base(), 'decide', paletteGroups(false)).includes('decide.ask'), false)
   assert.equal(quickAddItems(base(), '', paletteGroups(false)).includes('decide.ask'), false, 'not even with no query')
   assert.equal(quickAddItems(base(), 'decide', paletteGroups(true)).includes('decide.ask'), true)
-  assert.equal(quickAddItems(base(), 'decide').includes('decide.ask'), true, 'the default is every group')
+  assert.equal(quickAddItems(base(), 'decide').includes('decide.ask'), false, 'without groups, no Decide (fail safe)')
+  assert.equal(quickAddItems(base(), '').includes('decide.ask'), false)
 })
 
 test('decideOptions: the options as stored; non-objects dropped, a missing key or description read as empty', () => {
@@ -401,6 +402,76 @@ test('removeDecideOption: the option and its connection go', () => {
     false
   )
   assert.equal(g.edges.length, 3)
+})
+
+test('renameDecideKey: with duplicated keys, only the option at the index; the connection stays while the old key is still a port', () => {
+  const dup = () =>
+    decideGraph({
+      options: [
+        { key: 'bug', description: 'one' },
+        { key: 'bug', description: 'two' },
+        { key: 'feature', description: '' }
+      ]
+    })
+  const g = renameDecideKey(dup(), 'decide1', 'bug', 'fix', 1)
+  assert.deepEqual(
+    g.nodes[1].config.options.map((o) => [o.key, o.description]),
+    [
+      ['bug', 'one'],
+      ['fix', 'two'],
+      ['feature', '']
+    ]
+  )
+  assert.equal(g.edges.find((e) => e.from.node === 'decide1' && e.from.port === 'bug')?.to.node, 'tag1', 'bug is still a port: its edge stays')
+  assert.equal(
+    g.edges.some((e) => e.from.port === 'fix'),
+    false
+  )
+  const first = renameDecideKey(dup(), 'decide1', 'bug', 'fix')
+  assert.deepEqual(
+    first.nodes[1].config.options.map((o) => o.key),
+    ['fix', 'bug', 'feature'],
+    'no index: the first match'
+  )
+  const wrong = renameDecideKey(dup(), 'decide1', 'bug', 'fix', 2)
+  assert.deepEqual(
+    wrong.nodes[1].config.options.map((o) => o.key),
+    ['fix', 'bug', 'feature'],
+    'an index without the key: the first match'
+  )
+  // renaming the second leaves one bug, then renaming that one moves the edge
+  const both = renameDecideKey(g, 'decide1', 'bug', 'chore', 0)
+  assert.equal(both.edges.find((e) => e.from.node === 'decide1' && e.from.port === 'chore')?.to.node, 'tag1')
+})
+
+test('removeDecideOption: with duplicated keys, only the option at the index; the connection stays while another has the key', () => {
+  const g = removeDecideOption(
+    decideGraph({
+      options: [
+        { key: 'bug', description: 'one' },
+        { key: 'bug', description: 'two' },
+        { key: 'feature', description: '' }
+      ]
+    }),
+    'decide1',
+    'bug',
+    0
+  )
+  assert.deepEqual(
+    g.nodes[1].config.options.map((o) => [o.key, o.description]),
+    [
+      ['bug', 'two'],
+      ['feature', '']
+    ]
+  )
+  assert.equal(g.edges.find((e) => e.from.node === 'decide1' && e.from.port === 'bug')?.to.node, 'tag1')
+  const last = removeDecideOption(g, 'decide1', 'bug', 0)
+  assert.equal(
+    last.edges.some((e) => e.from.node === 'decide1' && e.from.port === 'bug'),
+    false,
+    'the last bug gone: its edge goes'
+  )
+  assert.equal(removeDecideOption(g, 'decide1', 'nope'), g, 'no such option: the same graph')
 })
 
 test('addDecideOption: a new option with the next free key; moveDecideOption reorders', () => {

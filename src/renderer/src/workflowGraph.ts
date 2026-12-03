@@ -190,8 +190,11 @@ export function addNode(graph: Graph, kind: NodeKind, position: Spot, ctx: Defau
   return { graph: { nodes: [...graph.nodes, node], edges: graph.edges }, id }
 }
 
-/** The kinds the quick-add offers for `query`: those that can be added, in palette order, whose label or line has it */
-export function quickAddItems(graph: Graph, query: string, groups: readonly PaletteGroup[] = PALETTE): NodeKind[] {
+/**
+ * The kinds the quick-add offers for `query`: those that can be added, in palette order, whose label or line has it.
+ * Without `groups`, no Decide (fail safe: a caller offers it only by passing paletteGroups(true)).
+ */
+export function quickAddItems(graph: Graph, query: string, groups: readonly PaletteGroup[] = paletteGroups(false)): NodeKind[] {
   const q = query.trim().toLowerCase()
   return groups
     .flatMap((g) => g.kinds)
@@ -348,28 +351,45 @@ function dropLostPorts(graph: Graph, nodeId: string): Graph {
   return { nodes: graph.nodes, edges: graph.edges.filter((e) => e.from.node !== nodeId || ports.has(e.from.port)) }
 }
 
-/** Option `oldKey` is now `newKey`, and its connection moves with it (one graph: one undo step); null when the key can't be used */
-export function renameDecideKey(graph: Graph, nodeId: string, oldKey: string, newKey: string): Graph | null {
+/** The option to act on: the one at `at` when it has `key` (the inspector passes its row), else the first with `key`; -1 when none */
+function optionIndex(options: readonly { key: string }[], key: string, at: number | undefined): number {
+  if (at !== undefined && options[at]?.key === key) return at
+  return options.findIndex((o) => o.key === key)
+}
+
+/**
+ * Option `oldKey` (the one at `at`, when given) is now `newKey`, and its connection moves with it (one graph:
+ * one undo step); null when the key can't be used. In a malformed step where another option still has
+ * `oldKey`, that port is still there, so its connection stays.
+ */
+export function renameDecideKey(graph: Graph, nodeId: string, oldKey: string, newKey: string, at?: number): Graph | null {
   const n = decideStep(graph, nodeId)
   if (!n) return null
   const options = decideOptions(n.config)
-  const index = options.findIndex((o) => o.key === oldKey)
+  const index = optionIndex(options, oldKey, at)
   if (index < 0) return null
   if (newKey === oldKey) return graph
   if (decideKeyProblem(options.map((o) => o.key), index, newKey) !== null) return null
-  const g = setConfig(graph, nodeId, { options: options.map((o, i) => (i === index ? { ...o, key: newKey } : o)) })
+  const next = options.map((o, i) => (i === index ? { ...o, key: newKey } : o))
+  const g = setConfig(graph, nodeId, { options: next })
+  const portStays = next.some((o) => o.key === oldKey)
   const edges = g.edges
     // a stale edge from a port named like the new key would share its id
     .filter((e) => !(e.from.node === nodeId && e.from.port === newKey))
-    .map((e) => (e.from.node === nodeId && e.from.port === oldKey ? { id: edgeIdOf(nodeId, newKey), from: { node: nodeId, port: newKey }, to: e.to } : e))
+    .map((e) => (!portStays && e.from.node === nodeId && e.from.port === oldKey ? { id: edgeIdOf(nodeId, newKey), from: { node: nodeId, port: newKey }, to: e.to } : e))
   return { nodes: g.nodes, edges }
 }
 
-/** Without option `key` and its connection */
-export function removeDecideOption(graph: Graph, nodeId: string, key: string): Graph {
+/** Without option `key` (the one at `at`, when given) and its connection; the connection stays while another option still has `key` */
+export function removeDecideOption(graph: Graph, nodeId: string, key: string, at?: number): Graph {
   const n = decideStep(graph, nodeId)
   if (!n) return graph
-  const g = setConfig(graph, nodeId, { options: decideOptions(n.config).filter((o) => o.key !== key) })
+  const options = decideOptions(n.config)
+  const index = optionIndex(options, key, at)
+  if (index < 0) return graph
+  const next = options.filter((_, i) => i !== index)
+  const g = setConfig(graph, nodeId, { options: next })
+  if (next.some((o) => o.key === key)) return g
   return { nodes: g.nodes, edges: g.edges.filter((e) => !(e.from.node === nodeId && e.from.port === key)) }
 }
 
