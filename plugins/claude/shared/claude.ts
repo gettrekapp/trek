@@ -84,17 +84,28 @@ export const claudeDecide: AgentDecide = {
   launch: (config) => launchSpec(claudeCommand(config), [word('-p'), word('--output-format'), word('json'), word('--tools'), quoted(''), word('--strict-mcp-config')]),
   reply: (stdout) => {
     const text = stdout.trim()
-    let envelope: unknown
-    try {
-      envelope = JSON.parse(text)
-    } catch {
-      return text
+    const envelope = claudeEnvelope(text) ?? claudeEnvelope(text.split(/\r?\n/).filter((l) => l.trim()).at(-1) ?? '')
+    if (!envelope) return text
+    if (envelope.is_error === true) {
+      const errors = Array.isArray(envelope.errors) ? envelope.errors.filter((e): e is string => typeof e === 'string').join('\n') : ''
+      const why = typeof envelope.result === 'string' && envelope.result ? envelope.result : errors || (typeof envelope.subtype === 'string' && envelope.subtype) || 'the call failed'
+      throw new Error(`Claude: ${why}`)
     }
-    const e = envelope as { result?: unknown; is_error?: unknown } | null
-    if (!e || typeof e !== 'object' || typeof e.result !== 'string') return text
-    if (e.is_error === true) throw new Error(`Claude: ${e.result}`)
-    return e.result
+    return typeof envelope.result === 'string' ? envelope.result : text
   }
+}
+
+/** Claude Code's `--output-format json` envelope: a plain object with `type: 'result'`; null for any other text */
+function claudeEnvelope(text: string): { result?: unknown; is_error?: unknown; errors?: unknown; subtype?: unknown } | null {
+  let value: unknown
+  try {
+    value = JSON.parse(text)
+  } catch {
+    return null
+  }
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+  const e = value as { type?: unknown }
+  return e.type === 'result' ? e : null
 }
 
 export const claudeAgent: AgentProvider = {

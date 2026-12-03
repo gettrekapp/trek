@@ -206,3 +206,13 @@ test('agentProblem: a decide hook needs launch and reply functions', () => {
   assert.equal(agentProblem({ ...base, decide: { launch: () => null } }), 'has a decide without launch and reply functions')
   assert.equal(agentProblem({ ...base, decide: 'yes' }), 'has a decide without launch and reply functions')
 })
+
+test("Claude's decide reply reads the envelope strictly: errors first, login-shell noise before it, no type no envelope", () => {
+  const { decide } = agentPlugins.flatMap(agentsOf).find((a) => a.id === 'claude')
+  assert.throws(() => decide.reply('{"type":"result","is_error":true,"subtype":"error_during_execution","errors":["x"]}'), /^Error: Claude: x$/)
+  assert.throws(() => decide.reply('{"type":"result","is_error":true,"subtype":"error_max_turns"}'), /^Error: Claude: error_max_turns$/)
+  assert.throws(() => decide.reply('{"type":"result","is_error":true}'), /^Error: Claude: the call failed$/)
+  assert.equal(decide.reply('Welcome to zsh!\n\n{"type":"result","is_error":false,"result":"{\\"answer\\":\\"bug\\"}"}\n'), '{"answer":"bug"}', 'a banner line before the envelope')
+  assert.throws(() => decide.reply('banner\n{"type":"result","is_error":true,"result":"Not logged in"}'), /^Error: Claude: Not logged in$/)
+  assert.equal(decide.reply('{"result":"x"}'), '{"result":"x"}', 'no type: not an envelope, the raw text')
+})
