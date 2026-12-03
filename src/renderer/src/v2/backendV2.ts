@@ -976,6 +976,34 @@ export function createV2Backend(deps: V2BackendDeps): WindowBackend {
         }
       }
     },
+    workflows: {
+      save: async (workflow, options) => {
+        const expectedVersion = options?.expectedVersion
+        const { result, rev } = await requestWithRev('workflow.save', { projectId, workflow, ...(expectedVersion !== undefined ? { expectedVersion } : {}) })
+        if (rev) await deps.whenProjected(() => true, rev)
+        return result
+      },
+      remove: async (workflowId) => {
+        const { rev } = await requestWithRev('workflow.delete', { projectId, workflowId })
+        if (rev) await deps.whenProjected(() => true, rev)
+      },
+      run: async (workflowId, { worktreePath, inputs }) => {
+        // The window's row → the server's worktree; a row the projection does not know is refused here, nothing sent.
+        const worktreeId = worktreePath ? worktreeAt(worktreePath) : null
+        const { result, rev } = await requestWithRev('workflow.run', { projectId, workflowId, worktreeId, inputs })
+        // The run's summary is then in the project, so the Runs tab lists it at once.
+        if (rev) await deps.whenProjected(() => true, rev)
+        return result
+      },
+      runs: {
+        list: async (workflowId, limit) =>
+          (await request('workflowRun.list', { projectId, ...(workflowId ? { workflowId } : {}), ...(limit ? { limit } : {}) })).runs,
+        get: async (runId) => (await request('workflowRun.get', { projectId, runId })).run,
+        cancel: async (runId) => {
+          await request('workflowRun.cancel', { projectId, runId })
+        }
+      }
+    },
     history: {
       list: async (repoId, branch, before) => request('history.list', { ...branchRef(repoId, branch), ...(before ? { before } : {}) }),
       feed: async (q) =>

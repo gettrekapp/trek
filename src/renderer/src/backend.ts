@@ -37,6 +37,7 @@ import type {
 } from '../../shared/types'
 import type { PluginWelcome } from './plugins/presence'
 import type { AutomationInput, ReviewComment, TaskInput } from '../../shared/model/types'
+import type { RunStatus, WorkflowInputDraft, WorkflowProblem, WorkflowRun, WorkflowRunSummary } from '../../shared/model/workflows'
 import type { PromoteOutcome } from '../../shared/promote'
 import type { HistoryEvent, HistoryPage } from '../../shared/model/history'
 import type { McpToolCatalog } from '../../shared/mcpTools'
@@ -236,6 +237,26 @@ export interface WindowBackend {
     /** Starts the task in a new worktree; resolves once the window shows the session's tab, with the window's id for that worktree */
     start(taskId: string, repositoryId: string): Promise<{ sessionId: string; windowWorktreeId?: string; linkWarnings?: string[] }>
   }
+  /** The project's workflows (feature `workflows`; PROTOCOL.md, "Workflows"). Each rejects on failure (its `code` is the wire code), for the caller to show. */
+  readonly workflows: {
+    /**
+     * Creates (no `id`) or replaces the workflow; resolves once the window's mirror holds it. Graph problems never refuse a save:
+     * they come back in `problems`, and a workflow with an error is stored off. CONFLICT when `expectedVersion` is given and is
+     * not the stored version. A save that changes nothing resolves the current version without bumping it.
+     */
+    save(workflow: WorkflowInputDraft, options?: { expectedVersion?: number }): Promise<{ id: string; version: number; problems: WorkflowProblem[] }>
+    /** CONFLICT while a run of it is queued, running or waiting */
+    remove(workflowId: string): Promise<void>
+    /** Starts a run on the window's worktree row at `worktreePath` (null or absent: none); resolves as soon as it has started, not ended */
+    run(workflowId: string, options: { worktreePath?: string | null; inputs: Record<string, unknown> }): Promise<{ runId: string; status: RunStatus }>
+    readonly runs: {
+      /** Newest first, active ones included */
+      list(workflowId?: string, limit?: number): Promise<WorkflowRunSummary[]>
+      get(runId: string): Promise<WorkflowRun>
+      /** BAD_REQUEST once the run has ended */
+      cancel(runId: string): Promise<void>
+    }
+  }
   /** The worktree history (the `history` feature) */
   readonly history: {
     /** A branch's history, newest first: a page, older than the entry `before` names when given */
@@ -363,6 +384,7 @@ export const idleBackend: WindowBackend = {
   pullRequests: { resolve: noProject },
   automations: { save: noProject, remove: noProject, runNow: noProject, resolveMissed: noProject },
   tasks: { save: noProject, setCompleted: noProject, setArchived: noProject, remove: noProject, reorder: noProject, start: noProject },
+  workflows: { save: noProject, remove: noProject, run: noProject, runs: { list: noProject, get: noProject, cancel: noProject } },
   history: { list: noProject, feed: noProject, onRecorded: () => () => {} },
   mcpTools: { list: noProject, trek: noProject },
   repos: { add: noProject, remove: noProject },
