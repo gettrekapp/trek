@@ -188,6 +188,8 @@ export const MAX_WORKFLOW_EDGES = 400
 export const MAX_WORKFLOW_INPUTS = 20
 /** A node's config, as JSON */
 export const MAX_NODE_CONFIG = 32_000
+/** Characters in one string run input */
+export const MAX_RUN_INPUT_TEXT = 10_000
 /** Steps one run may take */
 export const MAX_RUN_STEPS = 200
 /** Ended runs kept per workflow */

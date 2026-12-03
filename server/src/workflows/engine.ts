@@ -4,7 +4,7 @@
 // or the store throws escapes: a step fails, or the run fails with an internal error.
 import type { Project } from '../../../src/shared/model/types'
 import type { NodeKind, RunSubject, StepRecord, WorkflowNode, WorkflowRun, WorkflowRunSummary } from '../../../src/shared/model/workflows.ts'
-import { MAX_RUN_STEPS } from '../../../src/shared/model/workflows.ts'
+import { MAX_RUN_INPUT_TEXT, MAX_RUN_STEPS } from '../../../src/shared/model/workflows.ts'
 import { NODE_DEFS, portsOf } from '../../../src/shared/workflows/registry.ts'
 import { validateWorkflow } from '../../../src/shared/workflows/validate.ts'
 import { codedError } from '../errors.ts'
@@ -441,6 +441,7 @@ export function checkRunInputs(defs: WorkflowRun['snapshot']['inputs'], raw: unk
     }
     const ok = d.type === 'string' ? typeof v === 'string' : d.type === 'number' ? typeof v === 'number' && Number.isFinite(v) : d.type === 'boolean' ? typeof v === 'boolean' : typeof v === 'string' && (d.options ?? []).includes(v)
     if (!ok) throw bad(`input ${d.key} must be ${d.type === 'boolean' ? 'true or false' : d.type === 'enum' ? `one of ${(d.options ?? []).join(', ')}` : `a ${d.type}`}`)
+    if (d.type === 'string' && (v as string).length > MAX_RUN_INPUT_TEXT) throw bad(`input "${d.key}" is too long (at most ${MAX_RUN_INPUT_TEXT} characters)`)
     out[d.key] = v
   }
   return out

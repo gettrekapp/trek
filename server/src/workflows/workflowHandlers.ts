@@ -20,16 +20,23 @@ function engine(ctx: V2Context): { engine: WorkflowEngine; runs: WorkflowRunStor
   return { engine: ctx.workflows, runs: ctx.workflowRuns }
 }
 
-/** What a save changed: created, or edited (its graph, name, inputs or settings) and/or enabled/disabled */
-function recordSave(ctx: V2Context, projectId: string, before: Workflow | undefined, saved: Workflow): void {
+/**
+ * What a save changed: created, or edited (its graph, name, inputs or settings; moving nodes is layout,
+ * not an edit) and/or enabled/disabled as the caller asked: a save the server stores disabled for its
+ * problems is only an edit (or a creation)
+ */
+function recordSave(ctx: V2Context, projectId: string, before: Workflow | undefined, saved: Workflow, askedEnabled: boolean): void {
   const subject = { type: 'workflow' as const, id: saved.id, name: saved.name }
   if (!before) {
     recordSubject(ctx, projectId, subject, 'workflow.created')
     return
   }
-  const graph = (w: Workflow) => ({ name: w.name, description: w.description ?? null, inputs: w.inputs, nodes: w.nodes, edges: w.edges, settings: w.settings })
+  const graph = (w: Workflow) => ({
+    name: w.name, description: w.description ?? null, inputs: w.inputs, edges: w.edges, settings: w.settings,
+    nodes: w.nodes.map(({ position: _, ...rest }) => rest)
+  })
   if (!deepEqual(graph(before), graph(saved))) recordSubject(ctx, projectId, subject, 'workflow.edited')
-  if (before.enabled !== saved.enabled) recordSubject(ctx, projectId, subject, saved.enabled ? 'workflow.enabled' : 'workflow.disabled')
+  if (before.enabled !== askedEnabled) recordSubject(ctx, projectId, subject, askedEnabled ? 'workflow.enabled' : 'workflow.disabled')
 }
 
 const now = (ctx: V2Context): number => ctx.workflows?.now() ?? Date.now()
@@ -50,13 +57,14 @@ export const workflowHandlers: Record<string, Handler> = {
       return { id, version: saved!.version, problems }
     })
     // Only once the save went through: a refused one records nothing
-    if (saved) recordSave(ctx, projectId, before, saved)
+    if (saved) recordSave(ctx, projectId, before, saved, input.enabled)
     return result
   },
 
   'workflow.delete': (p, ctx) => {
     const projectId = requireString(p.projectId, 'projectId')
     const workflowId = requireString(p.workflowId, 'workflowId')
+    ctx.projects.require(projectId)
     if (ctx.workflowRuns?.list(projectId, workflowId).some(isActive)) throw codedError('CONFLICT', 'the workflow has a run going; cancel it first')
     let name = workflowId
     ctx.projects.apply(projectId, (d) => {

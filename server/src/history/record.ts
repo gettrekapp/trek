@@ -93,7 +93,7 @@ export function recordHistory(
   }
 }
 
-const EDIT_KINDS = new Set<HistoryKind>(['automation.edited', 'task.edited'])
+const EDIT_KINDS = new Set<HistoryKind>(['automation.edited', 'task.edited', 'workflow.edited'])
 
 export interface SubjectExtra {
   /** The worktree it happened in, if any */
@@ -103,7 +103,7 @@ export interface SubjectExtra {
   detail?: string
 }
 
-/** Records an automation, task or session event; never throws. A quick `*.edited` by the same actor folds into the subject's newest one. */
+/** Records an automation, workflow, task or session event; never throws. A quick `*.edited` by the same actor folds into the subject's newest one. */
 export function recordSubject(
   ctx: Recorder,
   projectId: string,
