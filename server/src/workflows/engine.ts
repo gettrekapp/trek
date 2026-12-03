@@ -246,12 +246,14 @@ export class WorkflowEngine {
       try {
         result = await this.handlers[node.kind].run(this.contextFor(run, node, controller.signal))
       } catch (err) {
-        if (!this.stillRunning(run)) return
+        // Stopped (shutdown) mid-step: the abort is what failed it, so it stays running in the store for recovery to interrupt
+        if (this.stopped || !this.stillRunning(run)) return
         this.failStep(run, node, step, err)
         continue
       } finally {
         if (this.stepping.get(run.id)?.controller === controller) this.stepping.delete(run.id)
       }
+      // A step that finished after a stop is kept (a wait is stored, and armed by recover())
       if (!this.stillRunning(run)) return
       this.apply(run, node, step, result)
     }

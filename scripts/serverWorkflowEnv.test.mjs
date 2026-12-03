@@ -256,3 +256,47 @@ test("pullRequestUrl: the project's PR providers resolve a link or a number in t
   assert.throws(() => env.pullRequestUrl('p1', 'gone', '7'), /No repository with id "gone"/)
   assert.throws(() => createWorkflowEnv(fakes().ctx).pullRequestUrl('p1', 'r1', '7'), /No pull request provider is on/)
 })
+
+test('engine: a stop during a shell step leaves the step running for recovery to interrupt; no error branch is taken', { skip: !posix }, async () => {
+  const dir = tempDir()
+  const runsDir = tempDir()
+  const pidFile = join(dir, 'pid')
+  const hub = new TopicHub()
+  const p = { id: 'p1', name: 'Demo', settings: {}, globalSessions: [], repositories: [{ id: 'r1', name: 'app', path: dir, branchData: {}, worktrees: [{ id: 'wt1', name: 'x', path: dir, branch: 'x', isMain: false, loaded: true, sessions: [] }] }] }
+  const projects = new ProjectState({ hub, store: { save() {}, remove() {} }, onSummariesChange() {} }, [p])
+  const nodeOf = (id, kind, config = {}, extra = {}) => ({ id, kind, position: { x: 0, y: 0 }, config, ...extra })
+  projects.apply('p1', (d) => {
+    d.workflows = [{
+      id: 'w1', name: 'Slow', enabled: true, version: 1, inputs: [], settings: { concurrency: 'skip' }, createdAt: 1, updatedAt: 1,
+      nodes: [
+        nodeOf('t', 'trigger.manual'),
+        nodeOf('sh', 'action.shell', { command: `echo $$ > "${pidFile}"; exec sleep 5`, timeoutMinutes: 5 }, { onError: 'route' }),
+        nodeOf('end', 'logic.end'),
+        nodeOf('oops', 'logic.end', { outcome: 'failed' })
+      ],
+      edges: [
+        { id: 'e1', from: { node: 't', port: 'next' }, to: { node: 'sh' } },
+        { id: 'e2', from: { node: 'sh', port: 'next' }, to: { node: 'end' } },
+        { id: 'e3', from: { node: 'sh', port: 'error' }, to: { node: 'oops' } }
+      ]
+    }]
+  })
+  const envOf = () => ({ now: Date.now, call: async () => null, startSession: () => 's', sessionStatus: () => undefined, parseTicket: (_p, t) => t, pullRequestUrl: (_p, _r, t) => t, shell: shellRunner() })
+  const first = new WorkflowEngine({ projects, runs: new WorkflowRunStore(runsDir), env: envOf(), log: () => {} })
+  const run = first.start('p1', 'w1', { subject: { repositoryId: 'r1', worktreeId: 'wt1' }, inputs: {}, by: 'user' })
+  const pid = await pidFrom(pidFile)
+  first.stop()
+  assert.equal(await goneWithin(pid), true)
+  await new Promise((r) => setTimeout(r, 100))
+  const stored = new WorkflowRunStore(runsDir).get('p1', run.id)
+  assert.equal(stored.status, 'running')
+  assert.deepEqual(stored.steps.map((s) => [s.nodeId, s.status]), [['t', 'succeeded'], ['sh', 'running']])
+
+  const second = new WorkflowEngine({ projects, runs: new WorkflowRunStore(runsDir), env: envOf(), log: () => {} })
+  second.recover()
+  const after = await second.settled('p1', run.id)
+  assert.equal(after.status, 'failed')
+  assert.match(after.error, /the server stopped during this step/)
+  assert.deepEqual(after.steps.map((s) => [s.nodeId, s.status]), [['t', 'succeeded'], ['sh', 'interrupted']], 'the error branch was not taken')
+  second.stop()
+})

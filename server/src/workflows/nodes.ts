@@ -19,7 +19,7 @@ export interface WorkflowEnv {
   /**
    * Runs `sh -c command` in cwd with `env` added to the environment (a command's values travel there,
    * never in its text). The step owns the command's process group: what it leaves running in the
-   * background is killed when `sh` exits, at the timeout, or when `signal` aborts (`stopped` then).
+   * background is killed when `sh` exits (POSIX; on Windows only on timeout or stop), at the timeout, or when `signal` aborts (`stopped` then).
    */
   shell(command: string, cwd: string, timeoutMs: number, env: Record<string, string>, signal?: AbortSignal): Promise<{ exitCode: number; stdout: string; stderr: string; timedOut: boolean; stopped?: boolean }>
 }
@@ -130,7 +130,7 @@ export const NODE_HANDLERS: Record<NodeKind, NodeHandler> = {
       return { port: 'next', outputs: { status: event.kind === 'session' ? event.status : 'done' } }
     }
   },
-  // The step owns the command's process group: background jobs (`cmd &`) are killed when sh exits, so
+  // The step owns the command's process group: background jobs (`cmd &`) are killed when sh exits (POSIX; on Windows only on timeout or stop), so
   // nothing outlives the step; a long-running server belongs in the worktree's stack, not a step.
   // Values reach the command as data (environment variables), never as shell text. Where the command itself evaluates its
   // arguments, that is the author's choice: an integer variable (`declare -i`) or an interpreter argument (`sh -c`, `python -c`) or a command that hands them to another shell (`ssh host …`, `su -c`, `xargs sh -c`, `find -exec sh -c`) evaluates them.
