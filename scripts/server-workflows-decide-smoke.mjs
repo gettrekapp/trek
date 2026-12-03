@@ -345,6 +345,14 @@ try {
   // Wired in the inspectors: trigger → Decide; bug → tag1, feature → tag2; low_confidence left unconnected
   await selectCard('trigger')
   await inspector.getByLabel('next goes to').selectOption('decide1')
+  // Wait for that save on its own: the Decide is reachable now, its options unconnected (an error), so the
+  // server stores the new workflow (which starts on) off. Wired on at once, the autosave could send this
+  // with the options' connections in one save that never had a problem, and the workflow would stay on.
+  check(
+    'trigger → an unconnected Decide is saved with its problems, which turns the workflow off',
+    await until(async () => [await edgeTo('trigger-next'), (await stored())?.enabled ?? null], ['decide1', false]),
+    ['decide1', false]
+  )
   await selectCard('decide1')
   await inspector.getByLabel('bug goes to').selectOption('tag1')
   await inspector.getByLabel('feature goes to').selectOption('tag2')
