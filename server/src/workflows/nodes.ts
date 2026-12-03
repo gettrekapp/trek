@@ -6,6 +6,8 @@ import type { NodeKind, RunSubject, WaitCondition, WorkflowNode, WorkflowRun } f
 import { evalExpr } from '../../../src/shared/workflows/expr.ts'
 import { renderShellCommand, renderTemplate } from '../../../src/shared/workflows/template.ts'
 import { subjectWorktree } from './values.ts'
+import type { DecideAvailability } from '../../../src/shared/workflows/validate.ts'
+import type { DecisionReply, DecisionRequest } from '../../../src/shared/plugins/decisions.ts'
 
 export interface WorkflowEnv {
   now(): number
@@ -25,8 +27,21 @@ export interface WorkflowEnv {
    * Runs `sh -c command` in cwd with `env` added to the environment (a command's values travel there,
    * never in its text). The step owns the command's process group: what it leaves running in the
    * background is killed when `sh` exits (POSIX; on Windows only on timeout or stop), at the timeout, or when `signal` aborts (`stopped` then).
+   * `stdin`: written to the command, then closed (absent: no stdin).
    */
-  shell(command: string, cwd: string, timeoutMs: number, env: Record<string, string>, signal?: AbortSignal): Promise<{ exitCode: number; stdout: string; stderr: string; timedOut: boolean; stopped?: boolean }>
+  shell(command: string, cwd: string, timeoutMs: number, env: Record<string, string>, signal?: AbortSignal, stdin?: string): Promise<{ exitCode: number; stdout: string; stderr: string; timedOut: boolean; stopped?: boolean }>
+  /** Decide steps' providers (W2a) */
+  decide: {
+    /** What the project's Decide steps can use now */
+    status(projectId: string): DecideAvailability
+    /** Asks the project's decision provider (Jev); throws when it has none with a key, or the call fails */
+    jev(projectId: string, req: DecisionRequest, signal?: AbortSignal): Promise<DecisionReply>
+    /**
+     * Asks the agent once (its `decide` hook) with `prompt` on stdin, in `cwd` (null: a temp folder),
+     * for at most 2 minutes; the reply text. Throws when it can't decide, is off, fails, times out or is stopped
+     */
+    agent(projectId: string, agentId: string, prompt: string, cwd: string | null, signal?: AbortSignal): Promise<string>
+  }
 }
 
 export type NodeResult =

@@ -14,6 +14,7 @@ import type {
 import type { AutomationInput, ProjectSettings, ProjectSummary, Project, TaskInput } from './model/types.ts'
 import type { LlmProviderId, LlmSelection } from './providers/types.ts'
 import type { RunStatus, WorkflowInputDraft, WorkflowProblem, WorkflowRun, WorkflowRunSummary } from './model/workflows.ts'
+import type { DecideAvailability } from './workflows/validate.ts'
 import type { StatePatch } from './sync/topicState.ts'
 import type { PushKinds } from './push.ts'
 import type { PluginPresence, PluginSettingValues } from './plugins/manifest.ts'
@@ -525,6 +526,7 @@ export interface MethodParamsV2 {
   'workflowRun.list': ProjectRef & { workflowId?: string; limit?: number }
   'workflowRun.get': ProjectRef & { runId: string }
   'workflowRun.cancel': ProjectRef & { runId: string }
+  'workflow.decideStatus': ProjectRef
   // Tasks
   'task.save': ProjectRef & { task: TaskInput; expectedUpdatedAt?: number }
   'task.setCompleted': ProjectRef & { taskId: string; completed: boolean }
@@ -799,6 +801,7 @@ export interface MethodResultsV2 {
   'workflowRun.list': { runs: WorkflowRunSummary[] }
   'workflowRun.get': { run: WorkflowRun }
   'workflowRun.cancel': null
+  'workflow.decideStatus': DecideAvailability
   'task.save': { id: string; updatedAt: number }
   'task.setCompleted': null
   'task.setArchived': null

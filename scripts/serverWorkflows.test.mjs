@@ -217,3 +217,15 @@ test('workflow.run refuses a worktree with no branch checked out (detached HEAD)
   const out = await s.call('workflow.run', { workflowId: id, worktreeId: 'wt1' })
   assert.deepEqual([out.error?.code, out.error?.message], ['BAD_REQUEST', 'the worktree has no branch checked out'])
 })
+
+test('workflow.decideStatus: what Decide steps can use in the project; an unknown project is NOT_FOUND', async () => {
+  const hub = new TopicHub()
+  const project = { id: 'p1', name: 'Demo', settings: {}, globalSessions: [], repositories: [] }
+  const projects = new ProjectState({ hub, store: { save() {}, remove() {} }, onSummariesChange() {} }, [project])
+  const agentRegistry = { all: () => [{ id: 'claude', decide: {} }, { id: 'codex' }], isOn: () => true, has: () => true }
+  const plugins = { decisionProvider: () => ({ id: 'typesafe', available: () => true }) }
+  const store = { llmDefault: () => ({ provider: 'claude' }) }
+  const call = (params) => dispatchV2('workflow.decideStatus', params, { hub, projects, plugins, store, sessions: { agentRegistry } })
+  assert.deepEqual((await call({ projectId: 'p1' })).result, { jev: true, agents: ['claude'], defaultAgent: 'claude' })
+  assert.equal((await call({ projectId: 'zz' })).error.code, 'NOT_FOUND')
+})

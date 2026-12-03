@@ -2,16 +2,22 @@
 // the session manager with the server-only workflow context, tickets and pull request links through
 // the project's plugins, and commands through a POSIX `sh -c` in the worktree.
 import { spawn } from 'node:child_process'
-import { existsSync } from 'node:fs'
+import { existsSync, mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { MAX_SHELL_OUTPUT } from '../../../src/shared/model/workflows.ts'
+import { shellQuote } from '../../../src/shared/providers/shell.ts'
 import { commandPath } from '../../../src/host/commandPath.ts'
 import { hidden } from '../../../src/host/childOptions.ts'
 import { killTree, killTreeSync } from '../../../src/host/processTree.ts'
 import { parseTicketInput, pullRequestUrl } from '../branchLinks.ts'
 import { codedError } from '../errors.ts'
+import type { AgentRegistry } from '../agents/registry.ts'
 import { recordSessionStarted } from '../history/sessionRecorder.ts'
 import { repoIn } from '../projects/model.ts'
+import { shellLaunch } from '../sessions/launch.ts'
 import { dispatchV2, type V2Context } from '../v2.ts'
+import { decideAvailability } from './decideStatus.ts'
 import type { WorkflowEnv } from './nodes.ts'
 
 type Shell = WorkflowEnv['shell']
@@ -54,8 +60,8 @@ export type ShellRunner = Shell & {
 
 /**
  * Runs `sh -c command` in `cwd`, with `env` added to the server's environment (less the server's own
- * session variables). A command's syntax is POSIX sh's (its values arrive as "${TREK_WF_i}"), so
- * Windows runs it with the `sh` on PATH (Git for Windows'), not cmd.exe; without one the step fails
+ * session variables) and `stdin` written to it then closed. A command's syntax is POSIX sh's (its
+ * values arrive as "${TREK_WF_i}"), so Windows runs it with the `sh` on PATH (Git for Windows'), not cmd.exe; without one the step fails
  * with exit code 127. The step owns the command's process group (POSIX): when `sh` exits, at the
  * timeout, or when `signal` aborts (`stopped`), the whole group is SIGKILLed, so nothing it started
  * outlives the step (Windows: taskkill /T /F of its tree at the timeout or abort). Never throws.
@@ -64,7 +70,7 @@ export function shellRunner(platform: NodeJS.Platform = process.platform): Shell
   const posix = platform !== 'win32'
   /** The commands running now: their pids, for stopAll */
   const live = new Set<number>()
-  const run: Shell = (command, cwd, timeoutMs, env, signal) =>
+  const run: Shell = (command, cwd, timeoutMs, env, signal, stdin) =>
     new Promise<ShellResult>((resolve) => {
       const stdout = capped()
       const stderr = capped()
@@ -103,7 +109,7 @@ export function shellRunner(platform: NodeJS.Platform = process.platform): Shell
       let child: ReturnType<typeof spawn>
       try {
         // POSIX: /bin/sh as it is (commandPath leaves it); Windows: the sh on PATH
-        child = spawn(commandPath(posix ? '/bin/sh' : 'sh', { env: childEnv, platform }), ['-c', command], hidden({ cwd, env: childEnv, stdio: ['ignore', 'pipe', 'pipe'] as ['ignore', 'pipe', 'pipe'], detached: posix }))
+        child = spawn(commandPath(posix ? '/bin/sh' : 'sh', { env: childEnv, platform }), ['-c', command], hidden({ cwd, env: childEnv, stdio: [stdin === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'] as ['ignore' | 'pipe', 'pipe', 'pipe'], detached: posix }))
       } catch (err) {
         finish(127, posix ? (err as Error).message : `${(err as Error).message}; workflow commands need a POSIX sh on PATH (Git for Windows')`)
         return
@@ -113,6 +119,11 @@ export function shellRunner(platform: NodeJS.Platform = process.platform): Shell
       signal?.addEventListener('abort', onAbort, { once: true })
       child.stdout!.on('data', (c: Buffer) => stdout.add(c))
       child.stderr!.on('data', (c: Buffer) => stderr.add(c))
+      if (stdin !== undefined && child.stdin) {
+        // A command that exits without reading it all closes the pipe: EPIPE is not the step's failure
+        child.stdin.on('error', () => {})
+        child.stdin.end(stdin)
+      }
       timer = setTimeout(() => {
         if (exited) return
         timedOut = true
@@ -144,17 +155,45 @@ export function shellRunner(platform: NodeJS.Platform = process.platform): Shell
 const SIGNALS: Partial<Record<NodeJS.Signals, number>> = { SIGHUP: 1, SIGINT: 2, SIGQUIT: 3, SIGKILL: 9, SIGTERM: 15 }
 const signalNumber = (signal: NodeJS.Signals): number => SIGNALS[signal] ?? 0
 
+/** How long a Decide step's agent may take to answer */
+export const DECIDE_AGENT_MS = 2 * 60_000
+/** The most of an agent's stderr a failed decide call's message carries */
+const DECIDE_STDERR_CHARS = 300
+
+/**
+ * The line `sh -c` runs for an agent's decide command: POSIX, the user's login shell (`$SHELL -ilc`,
+ * as a session's pty runs it: the agent's program is on that PATH); Windows, the line as it is
+ * (workflow commands run in the `sh` on PATH there).
+ */
+export function loginCommand(command: string, platform: string = process.platform, env: Record<string, string | undefined> = process.env): string {
+  if (platform === 'win32') return command
+  const { file, args } = shellLaunch(command, platform, env)
+  return `exec ${[file, ...args].map(shellQuote).join(' ')}`
+}
+
+/** The first line of an agent's stderr, capped: what a failed call's message quotes */
+function stderrLine(text: string): string {
+  const line = text.trim().split('\n')[0]?.trim() ?? ''
+  return line.length > DECIDE_STDERR_CHARS ? `${line.slice(0, DECIDE_STDERR_CHARS)}…` : line
+}
+
 export interface WorkflowEnvOptions {
   now?: () => number
   /** Tests: stands in for dispatchV2 */
   dispatch?: typeof dispatchV2
   shell?: ShellRunner
+  /** The server's agents; absent: the session manager's (`ctx.sessions.agentRegistry`) */
+  agents?: AgentRegistry
+  /** Tests: how a decide command is wrapped before `sh -c` (default loginCommand) */
+  agentCommand?: (command: string) => string
 }
 
 /** `ctx`: the server's tool-call context (mcp/tools.ts toolContext): no subscriber, no terminal */
 export function createWorkflowEnv(ctx: V2Context, options: WorkflowEnvOptions = {}): WorkflowEnv & { stopAll(): void } {
   const dispatch = options.dispatch ?? dispatchV2
   const shell = options.shell ?? shellRunner()
+  const agents = (): AgentRegistry | undefined => options.agents ?? (ctx.sessions as { agentRegistry?: AgentRegistry } | undefined)?.agentRegistry
+  const agentCommand = options.agentCommand ?? ((command: string) => loginCommand(command))
   return {
     now: options.now ?? Date.now,
 
@@ -201,6 +240,41 @@ export function createWorkflowEnv(ctx: V2Context, options: WorkflowEnvOptions = 
     pullRequestUrl(projectId, repoId, text) {
       const repo = repoIn(ctx.projects.require(projectId), repoId)
       return pullRequestUrl(text.trim(), repo, ctx.plugins?.prProviders(projectId) ?? [])
+    },
+
+    decide: {
+      status: (projectId) => decideAvailability(ctx, projectId),
+
+      async jev(projectId, req, signal) {
+        const provider = ctx.plugins?.decisionProvider(projectId) ?? null
+        if (!provider || !provider.available()) throw new Error('Jev needs a TypeSafe key (Settings → Plugins → TypeSafe)')
+        return provider.ask(req, signal)
+      },
+
+      async agent(projectId, agentId, prompt, cwd, signal) {
+        const registry = agents()
+        // all(), not get(): get() reads an unknown id as the default agent
+        const agent = registry?.all().find((a) => a.id === agentId)
+        if (!registry || !agent?.decide) throw new Error(`${agentId} can't answer decisions`)
+        if (!registry.isOn(projectId, agent.id)) throw new Error(`${agent.label} is turned off for this project`)
+        // The command line relies on POSIX quoting (an empty argument such as Claude's `--tools ''`
+        // survives `sh -c` and the login shell). Windows' .cmd shims are not handled in W2a.
+        const spec = agent.decide.launch(registry.config(agent.id, ctx.projects.require(projectId).settings))
+        const dir = cwd ?? mkdtempSync(join(tmpdir(), 'trek-decide-'))
+        try {
+          const r = await shell(agentCommand(spec.command), dir, DECIDE_AGENT_MS, spec.env ?? {}, signal, prompt)
+          if (r.stopped) throw new Error(`${agent.label} was stopped`)
+          if (r.timedOut) throw new Error(`${agent.label} did not answer within 2 minutes`)
+          // A non-zero exit fails the call even when stdout looks like an answer
+          if (r.exitCode !== 0) {
+            const why = stderrLine(r.stderr)
+            throw new Error(`${agent.label} exited with ${r.exitCode}${why ? `: ${why}` : ''}`)
+          }
+          return agent.decide.reply(r.stdout)
+        } finally {
+          if (cwd === null) rmSync(dir, { recursive: true, force: true })
+        }
+      }
     },
 
     shell,
