@@ -33,6 +33,8 @@ export const VIEW_RESET: Partial<AppState> = {
   globalView: 'sessions',
   automationChosen: null,
   automationEditing: false,
+  workflowChosen: null,
+  workflowRunChosen: null,
   botView: OFF_VIEW,
   botEvents: []
 }

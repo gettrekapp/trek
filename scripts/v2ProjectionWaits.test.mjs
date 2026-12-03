@@ -115,3 +115,8 @@ test('the view reset applies on install and on leave; the voice fields are left 
   assert.deepEqual([...Object.keys(INSTALL_PATCH), ...Object.keys(LEAVE_PATCH)].filter((key) => typeof INSTALL_PATCH[key] === 'function' || typeof LEAVE_PATCH[key] === 'function'), [])
   assert.equal('voicePlaying' in VIEW_RESET || 'voiceQueued' in VIEW_RESET, false)
 })
+
+test("the view reset forgets the Workflows page's selection", () => {
+  assert.equal(VIEW_RESET.workflowChosen, null)
+  assert.equal(VIEW_RESET.workflowRunChosen, null)
+})

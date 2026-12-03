@@ -192,6 +192,16 @@ export interface AppState {
   /** The Automations page's editor is open, in the detail's place: no run console shows */
   automationEditing: boolean
   setAutomationEditing: (editing: boolean) => void
+  /** The workflow the Workflows page shows (null: the list's first) */
+  workflowChosen: string | null
+  setWorkflowChosen: (id: string | null) => void
+  /** The run the Workflows page's Runs tab has open (null: the list of runs) */
+  workflowRunChosen: string | null
+  setWorkflowRunChosen: (id: string | null) => void
+  /** Opens the Workflows page on that workflow; with a run, its Runs tab on that run */
+  showWorkflow: (id: string, runId?: string) => void
+  /** Bumped by each showWorkflow: a narrow page opens its detail pane, and a run opens the Runs tab */
+  workflowShown: number
   /** The start screen opens on Connect with this server picked (once), after Pick another project. */
   connectServerId: string | null
   setConnectServerId: (id: string | null) => void
@@ -355,6 +365,13 @@ export const useAppStore = create<AppState>((set) => ({
   automationShown: 0,
   automationEditing: false,
   setAutomationEditing: (automationEditing) => set({ automationEditing }),
+  workflowChosen: null,
+  setWorkflowChosen: (workflowChosen) => set({ workflowChosen }),
+  workflowRunChosen: null,
+  setWorkflowRunChosen: (workflowRunChosen) => set({ workflowRunChosen }),
+  showWorkflow: (id, runId) =>
+    set((state) => ({ projectPage: 'workflows', workflowChosen: id, workflowRunChosen: runId ?? null, workflowShown: state.workflowShown + 1 })),
+  workflowShown: 0,
   setServerLink: (serverLink) =>
     set((state) => {
       const serverOffline = serverLink !== 'connected'
