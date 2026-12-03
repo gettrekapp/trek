@@ -81,7 +81,9 @@ export function completionAt(text: string, caret: number, paths: readonly ScopeP
     if (!/^[A-Za-z_]/.test(word)) return null
     from = caret - word.length
     // After a value (an operand, ")" "]" or a quote) with a space: an operator goes here, not a property
-    if (/[A-Za-z0-9_)\]"']\s+$/.test(before.slice(0, from))) return null
+    // (after the word operators `contains` and `in` a property is valid)
+    const prev = /([A-Za-z0-9_.]+|[)\]"'])\s+$/.exec(before.slice(0, from))
+    if (prev && prev[1] !== 'contains' && prev[1] !== 'in') return null
   } else {
     const open = before.lastIndexOf('{{')
     if (open < 0 || before.indexOf('}}', open) >= 0) return null

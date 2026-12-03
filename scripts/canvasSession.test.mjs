@@ -425,3 +425,24 @@ test('dispose while a save is in flight: the save finishes, an edit made meanwhi
   assert.deepEqual(h.lost, [])
   assert.equal(h.saves.length, 1)
 })
+
+test('a clash that ends without Keep mine also forgets the history before it', () => {
+  // The canvas comes to equal the stored graph
+  const a = harness()
+  a.session.change(withOutcome(a.session.state().graph, 'one'))
+  a.session.change(withOutcome(a.session.state().graph, 'mine'))
+  a.server = withOutcome(a.server, 'theirs')
+  a.session.storedChanged()
+  assert.equal(a.session.state().clash, true)
+  a.session.change(withOutcome(a.session.state().graph, 'theirs'))
+  assert.deepEqual([a.session.state().clash, a.session.state().canUndo, a.session.state().canRedo], [false, false, false])
+  // The stored graph goes back to what the edit was made on
+  const b = harness()
+  b.session.change(withOutcome(b.session.state().graph, 'one'))
+  b.session.change(withOutcome(b.session.state().graph, 'mine'))
+  b.server = withOutcome(b.server, 'theirs')
+  b.session.storedChanged()
+  b.server = g0()
+  b.session.storedChanged()
+  assert.deepEqual([b.session.state().clash, b.session.state().canUndo], [false, false])
+})

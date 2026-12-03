@@ -136,3 +136,10 @@ test('applyCompletion (template): a single } or a tight }} becomes " }}"', () =>
   const d = run('{{ inp', 6)
   assert.match(d.text, /^\{\{ \S+ \}\}$/)
 })
+
+test('completionAt (expr): a property is valid after contains and in', () => {
+  const paths = scopePaths(scopeForStep(draft(), 'if1'))
+  assert.ok(completionAt('steps.shell1.stdout contains inp', 32, paths, 'expr'))
+  assert.ok(completionAt('inputs.env in inp', 17, paths, 'expr'))
+  assert.equal(completionAt('inputs.env in', 13, paths, 'expr'), null)
+})

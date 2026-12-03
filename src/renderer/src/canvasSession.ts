@@ -107,8 +107,12 @@ export function createCanvasSession(deps: CanvasSessionDeps): CanvasSession {
     if (state.clash) {
       // An edit that makes this tab's graph the stored one ends the clash: nothing is left to overwrite
       const s = deps.stored()
-      if (s && sameGraph(s, graph)) base = s
-      update({ graph, error: null, clash: !(s && sameGraph(s, graph)) })
+      const ends = !!s && sameGraph(s, graph)
+      if (ends) {
+        base = s
+        forgetHistory() // as Keep mine does: undo must not reach back past the clash
+      }
+      update({ graph, error: null, clash: !ends })
     } else update({ graph, error: null })
     schedule()
   }
@@ -204,6 +208,7 @@ export function createCanvasSession(deps: CanvasSessionDeps): CanvasSession {
       if (sameGraph(s, base)) {
         // The other window put the steps back: nothing clashes any more
         if (state.clash) {
+          forgetHistory()
           update({ clash: false })
           schedule()
         }
