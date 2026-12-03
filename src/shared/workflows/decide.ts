@@ -3,7 +3,7 @@
 // (server/src/workflows/nodes.ts) does the asking; everything here is testable without it.
 import type { JevAnswerRaw, JevQuestion } from '../plugins/decisions.ts'
 import { valueAt } from './properties.ts'
-import { decideKeys, decideOptions } from './registry.ts'
+import { decideKeys, decideOptions, isObject } from './registry.ts'
 
 export type { JevAnswerRaw, JevQuestion } from '../plugins/decisions.ts'
 
@@ -19,6 +19,17 @@ export interface DecideAnswer {
   probabilities?: Record<string, number>
 }
 
+/** A Decide step's error when it needs Jev and the project has no TypeSafe key (PROTOCOL.md quotes it) */
+export const JEV_NEEDS_KEY = 'Jev needs a TypeSafe key (Settings → Plugins → TypeSafe)'
+
+const AFTER_JEV_FAILED = '(after Jev failed:'
+
+/** An agent's failure after Auto fell back from Jev: the message, then why Jev was not used */
+export const afterJevFailed = (message: string, jevError: string): string => `${message} ${AFTER_JEV_FAILED} ${jevError})`
+
+/** Whether a step error already says why Jev failed (built by afterJevFailed) */
+export const mentionsJevFailure = (error: string): boolean => error.includes(AFTER_JEV_FAILED)
+
 /** The most characters of an agent's reply that are read */
 const MAX_REPLY = 20_000
 const MAX_REASON = 500
@@ -29,7 +40,6 @@ const capText = (v: unknown): unknown => (typeof v === 'string' && v.length > MA
 const isUnit = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= 1
 
 const text = (v: unknown): string => (typeof v === 'string' ? v.trim() : '')
-const isObject = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v)
 const unit = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : 0)
 
 /**

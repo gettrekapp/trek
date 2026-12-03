@@ -7,6 +7,7 @@ import { checkExpr } from './expr.ts'
 import { checkShellTemplate, checkTemplate } from './template.ts'
 import { NODE_DEFS, isNodeKind, portsOf } from './registry.ts'
 import { DEFAULT_AGENT_ID } from '../plugins/agents.ts'
+import { JEV_NEEDS_KEY } from './decide.ts'
 
 type Graph = Pick<Workflow, 'inputs' | 'nodes' | 'edges'>
 
@@ -260,7 +261,7 @@ export function decideProblems(draft: Pick<Graph, 'nodes'>, availability: Decide
     const config = n.config ?? {}
     const { provider, agent } = resolveDecideProvider(config, availability)
     if (config.provider === 'jev' && !availability.jev) {
-      problems.push({ severity: 'warning', nodeId: n.id, field: 'provider', message: 'Jev needs a TypeSafe key (Settings → Plugins → TypeSafe)' })
+      problems.push({ severity: 'warning', nodeId: n.id, field: 'provider', message: JEV_NEEDS_KEY })
     }
     if (agent === null || availability.agents.includes(agent)) continue
     if (provider === 'agent') {

@@ -2,7 +2,7 @@
 // sends, its question as Jev reads it, Jev's answer as the step's, and the agent's prompt and reply.
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { MAX_STATE_TEXT, agentPrompt, agentRetryPrompt, decideStateOf, fromJev, jevQuestion, parseAgentReply } from '../src/shared/workflows/decide.ts'
+import { JEV_NEEDS_KEY, MAX_STATE_TEXT, afterJevFailed, agentPrompt, mentionsJevFailure, agentRetryPrompt, decideStateOf, fromJev, jevQuestion, parseAgentReply } from '../src/shared/workflows/decide.ts'
 
 const choice = {
   mode: 'choice', question: 'What kind?', threshold: 0.6, provider: 'auto', state: [],
@@ -114,4 +114,11 @@ test('parseAgentReply: says what is wrong', () => {
 
 test('agentRetryPrompt: the prompt again with what was wrong', () => {
   assert.equal(agentRetryPrompt('ASK', '"confidence" must be a number from 0 to 1'), 'ASK\n\nYour last reply could not be used: "confidence" must be a number from 0 to 1. Reply again with only the JSON object.')
+})
+
+test('the shared texts: Jev without a key, and the fallback marker an agent failure ends with', () => {
+  assert.equal(JEV_NEEDS_KEY, 'Jev needs a TypeSafe key (Settings → Plugins → TypeSafe)')
+  assert.equal(afterJevFailed('claude exited 1', 'TypeSafe rejected the key'), 'claude exited 1 (after Jev failed: TypeSafe rejected the key)')
+  assert.equal(mentionsJevFailure(afterJevFailed('claude exited 1', 'boom')), true)
+  assert.equal(mentionsJevFailure('claude exited 1'), false)
 })

@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { MAX_SHELL_OUTPUT } from '../../../src/shared/model/workflows.ts'
 import { shellQuote } from '../../../src/shared/providers/shell.ts'
+import { JEV_NEEDS_KEY } from '../../../src/shared/workflows/decide.ts'
 import { commandPath } from '../../../src/host/commandPath.ts'
 import { hidden } from '../../../src/host/childOptions.ts'
 import { killTree, killTreeSync } from '../../../src/host/processTree.ts'
@@ -256,7 +257,7 @@ export function createWorkflowEnv(ctx: V2Context, options: WorkflowEnvOptions = 
 
       async jev(projectId, req, signal) {
         const provider = ctx.plugins?.decisionProvider(projectId) ?? null
-        if (!provider || !provider.available()) throw new Error('Jev needs a TypeSafe key (Settings → Plugins → TypeSafe)')
+        if (!provider || !provider.available()) throw new Error(JEV_NEEDS_KEY)
         return provider.ask(req, signal)
       },
 

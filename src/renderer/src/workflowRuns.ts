@@ -3,6 +3,7 @@
 // Project.workflowRuns moves (updatedAt) with every change to the run and drops out when it ends.
 import type { DecisionRecord, RunStatus, RunSubject, StepStatus, WorkflowRun, WorkflowRunSummary } from '../../shared/model/workflows.ts'
 import { NODE_DEFS, isNodeKind } from '../../shared/workflows/registry.ts'
+import { mentionsJevFailure } from '../../shared/workflows/decide.ts'
 import type { GitWorktreeInfo } from '../../shared/types'
 
 export const RUN_STATUS_WORDS: Record<RunStatus, string> = {
@@ -154,9 +155,6 @@ export function decisionBars(probabilities: Record<string, number> | undefined, 
     })
 }
 
-/** What the step error ends with when an agent failed after Auto's Jev did (server/src/workflows/nodes.ts) */
-const AFTER_JEV_FAILED = '(after Jev failed:'
-
 /**
  * Who answered; `label` gives an agent's name (the window's catalog). With the step's `error`, or an
  * `answer` of null (an invalid reply sent to low_confidence), it was asked but didn't answer. Why Jev
@@ -167,7 +165,7 @@ export function decisionProviderLine(d: DecisionRecord, label: (agentId: string 
   const who = d.provider === 'jev' ? 'Jev' : label(d.agent)
   const line = failed ? `Asked ${who}` : `Answered by ${who}`
   if (d.provider === 'jev' || !d.fellBack) return line
-  return error !== undefined && error.includes(AFTER_JEV_FAILED) ? `${line} (fell back from Jev)` : `${line} (fell back from Jev: ${d.fellBack.error})`
+  return error !== undefined && mentionsJevFailure(error) ? `${line} (fell back from Jev)` : `${line} (fell back from Jev: ${d.fellBack.error})`
 }
 
 export function decisionUsageText(d: DecisionRecord): string | null {

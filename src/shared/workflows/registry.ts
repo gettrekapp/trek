@@ -51,7 +51,7 @@ const none = (): Record<string, PropertyType> => ({})
 const next = (): string[] => ['next']
 const never = (): boolean => false
 const noExpr = (): ExpressionField[] => []
-const isObject = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v)
+export const isObject = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v)
 
 /** A Decide step's options, read leniently: non-objects dropped, a missing key or description as '' */
 export function decideOptions(config: Record<string, unknown>): DecideOption[] {

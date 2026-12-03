@@ -9,7 +9,7 @@ import { renderShellCommand, renderTemplate } from '../../../src/shared/workflow
 import { subjectWorktree } from './values.ts'
 import { resolveDecideProvider, type DecideAvailability } from '../../../src/shared/workflows/validate.ts'
 import { decideKeys } from '../../../src/shared/workflows/registry.ts'
-import { agentPrompt, agentRetryPrompt, decideStateOf, fromJev, jevQuestion, parseAgentReply, type DecideAnswer } from '../../../src/shared/workflows/decide.ts'
+import { JEV_NEEDS_KEY, afterJevFailed, agentPrompt, agentRetryPrompt, decideStateOf, fromJev, jevQuestion, parseAgentReply, type DecideAnswer } from '../../../src/shared/workflows/decide.ts'
 import { DEFAULT_AGENT_ID } from '../../../src/shared/plugins/agents.ts'
 import type { DecisionReply, DecisionRequest } from '../../../src/shared/plugins/decisions.ts'
 
@@ -99,7 +99,7 @@ function branchOf(ctx: NodeRunContext): { repoId: string; branch: string; path: 
 
 const next = async (): Promise<NodeResult> => ({ port: 'next' })
 
-const messageOf = (err: unknown): string => (err instanceof Error ? err.message : String(err))
+export const messageOf = (err: unknown): string => (err instanceof Error ? err.message : String(err))
 
 /**
  * A Decide step (W2a, PROTOCOL.md "The Decide step"): renders the question and context, builds the
@@ -133,7 +133,7 @@ async function decide(ctx: NodeRunContext): Promise<NodeResult> {
   const askAgent = async (agentId: string, fellBack?: DecisionRecord['fellBack']): Promise<NodeResult> => {
     const record = (lowConfidence: boolean): DecisionRecord => ({ provider: 'agent', agent: agentId, ...(fellBack ? { fellBack } : {}), lowConfidence, state })
     // After Auto fell back, the step's error also says why Jev was not used
-    const why = (message: string): string => (fellBack ? `${message} (after Jev failed: ${fellBack.error})` : message)
+    const why = (message: string): string => (fellBack ? afterJevFailed(message, fellBack.error) : message)
     if (!status.agents.includes(agentId)) throw new StepError(why(`${agentId} can't answer decisions`), undefined, record(false))
     const cwd = subjectWorktree(ctx.project, ctx.run.subject)?.worktree.path ?? null
     const prompt = agentPrompt(c, question, state)
@@ -154,7 +154,7 @@ async function decide(ctx: NodeRunContext): Promise<NodeResult> {
 
   if (pick.provider === 'agent') return askAgent(pick.agent ?? DEFAULT_AGENT_ID)
   const jevRecord = { provider: 'jev', lowConfidence: false, state } as const satisfies DecisionRecord
-  if (!status.jev) throw new StepError('Jev needs a TypeSafe key (Settings → Plugins → TypeSafe)', undefined, jevRecord)
+  if (!status.jev) throw new StepError(JEV_NEEDS_KEY, undefined, jevRecord)
   let answer: DecideAnswer
   let usage: { inputTokens: number; outputTokens: number }
   try {
