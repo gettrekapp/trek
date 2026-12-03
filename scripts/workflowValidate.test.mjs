@@ -75,6 +75,8 @@ test('registry: decide.ask ports, outputs, expressions and checks', () => {
   assert.deepEqual(decideMessages(decideConfig({ state: ['ok', 3] })), ['state: State must be a list of properties'])
   assert.deepEqual(decideMessages(decideConfig({ state: ['ok', ''] })), ['state: A State entry is empty'])
   assert.deepEqual(decideMessages(decideConfig({ state: ['  ', ' '] })), ['state: A State entry is empty'], 'one problem for several empty entries')
+  assert.deepEqual(decideMessages(decideConfig({ state: [' inputs.title', 'worktree.branch\t'] })), ['state: A State entry has spaces around it'], 'one problem for several spaced entries')
+  assert.deepEqual(decideMessages(decideConfig({ state: ['', ' inputs.title'] })), ['state: A State entry is empty', 'state: A State entry has spaces around it'])
   assert.deepEqual(decideMessages(decideConfig({ context: 7 })), ['context: Context must be text'])
 })
 
@@ -277,6 +279,8 @@ test('validateWorkflow: a State path to a step after the Decide, or on only one 
   assert.deepEqual(validateWorkflow(branch).map((p) => `${p.nodeId}:${p.field}:${p.message}`), ["d:state:steps.sh.stdout isn't available here"])
   const empty = decideWf(decideConfig({ state: ['worktree.branch', ' '] }))
   assert.deepEqual(validateWorkflow(empty).map((p) => `${p.nodeId}:${p.field}:${p.message}`), ['d:state:A State entry is empty'], "no \" isn't available here\"")
+  const spaced = decideWf(decideConfig({ state: [' worktree.branch', 'inputs.nope '] }))
+  assert.deepEqual(validateWorkflow(spaced).map((p) => `${p.nodeId}:${p.field}:${p.message}`), ['d:state:A State entry has spaces around it'], 'no path with a hidden space')
 })
 
 test('scope: a later step reads the Decide answer as an enum of its keys', () => {
@@ -311,7 +315,7 @@ test('decideProblems: Jev without a key, an agent that cannot answer', () => {
     { severity: 'error', nodeId: 'd', field: 'agent', message: "codex can't answer decisions: pick Claude, or use Jev" }
   ])
   assert.deepEqual(decideProblems(decideWf(decideConfig({ agent: 'codex' })), jevOff), [
-    { severity: 'error', nodeId: 'd', field: 'agent', message: "codex can't answer decisions: pick Claude, or use Jev" }
+    { severity: 'error', nodeId: 'd', field: 'agent', message: "codex can't answer decisions: pick Claude, or add a TypeSafe key for Jev (Settings → Plugins → TypeSafe)" }
   ])
   assert.deepEqual(decideProblems(decideWf(decideConfig({ agent: 'codex' })), jevOn), [
     { severity: 'warning', nodeId: 'd', field: 'agent', message: "if Jev fails, codex can't answer instead" }
@@ -320,7 +324,10 @@ test('decideProblems: Jev without a key, an agent that cannot answer', () => {
     { severity: 'error', nodeId: 'd', field: 'agent', message: "claude can't answer decisions on this server: use Jev" }
   ], 'no "pick Claude" when it is Claude that cannot answer')
   assert.deepEqual(decideProblems(decideWf(decideConfig({ provider: 'agent', agent: 'codex' })), { jev: false, agents: [], defaultAgent: null }), [
-    { severity: 'error', nodeId: 'd', field: 'agent', message: "codex can't answer decisions on this server: use Jev" }
+    { severity: 'error', nodeId: 'd', field: 'agent', message: "codex can't answer decisions on this server: add a TypeSafe key for Jev (Settings → Plugins → TypeSafe)" }
   ], 'no "pick Claude" when no agent can answer')
+  assert.deepEqual(decideProblems(decideWf(decideConfig({ provider: 'agent' })), { jev: false, agents: [], defaultAgent: null }), [
+    { severity: 'error', nodeId: 'd', field: 'agent', message: "claude can't answer decisions on this server: add a TypeSafe key for Jev (Settings → Plugins → TypeSafe)" }
+  ], 'no "use Jev" without a key')
   assert.deepEqual(decideProblems(good, jevOff), [], 'no Decide steps, no problems')
 })

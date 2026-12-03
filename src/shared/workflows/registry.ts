@@ -94,7 +94,10 @@ function checkDecide(c: Record<string, unknown>): WorkflowProblem[] {
   if (c.provider !== 'auto' && c.provider !== 'jev' && c.provider !== 'agent') problems.push(problem('provider', 'Provider must be auto, Jev or agent'))
   if (c.agent !== undefined && (typeof c.agent !== 'string' || c.agent.trim() === '')) problems.push(problem('agent', 'Agent must be an agent id'))
   if (!Array.isArray(c.state) || c.state.length > MAX_DECIDE_STATE || c.state.some((p) => typeof p !== 'string')) problems.push(problem('state', 'State must be a list of properties'))
-  else if (c.state.some((p) => p.trim() === '')) problems.push(problem('state', 'A State entry is empty'))
+  else {
+    if (c.state.some((p) => p.trim() === '')) problems.push(problem('state', 'A State entry is empty'))
+    if (c.state.some((p) => p.trim() !== '' && p.trim() !== p)) problems.push(problem('state', 'A State entry has spaces around it'))
+  }
   if (c.context !== undefined && typeof c.context !== 'string') problems.push(problem('context', 'Context must be text'))
   return problems
 }

@@ -206,8 +206,8 @@ export function validateWorkflow(draft: Graph): WorkflowProblem[] {
     }
     if (n.kind === 'decide.ask' && Array.isArray(n.config.state)) {
       for (const path of n.config.state) {
-        // Empty entries are the registry's "A State entry is empty"
-        if (typeof path !== 'string' || path.trim() === '') continue
+        // Empty or spaced entries are the registry's "A State entry is empty" / "has spaces around it"
+        if (typeof path !== 'string' || path.trim() === '' || path.trim() !== path) continue
         if (typeAt(scope, path.split('.')).type === undefined) problems.push(err(`${path} isn't available here`, n.id, { field: 'state' }))
       }
     }
@@ -263,10 +263,11 @@ export function decideProblems(draft: Pick<Graph, 'nodes'>, availability: Decide
     }
     if (agent === null || availability.agents.includes(agent)) continue
     if (provider === 'agent') {
-      // "pick Claude" only helps when Claude can answer and isn't the agent already
+      // "pick Claude" only helps when Claude can answer and isn't the agent already; "use Jev" only when it has a key
+      const jev = availability.jev ? 'use Jev' : 'add a TypeSafe key for Jev (Settings → Plugins → TypeSafe)'
       const message = agent !== 'claude' && availability.agents.includes('claude')
-        ? `${agent} can't answer decisions: pick Claude, or use Jev`
-        : `${agent} can't answer decisions on this server: use Jev`
+        ? `${agent} can't answer decisions: pick Claude, or ${jev}`
+        : `${agent} can't answer decisions on this server: ${jev}`
       problems.push({ severity: 'error', nodeId: n.id, field: 'agent', message })
     } else problems.push({ severity: 'warning', nodeId: n.id, field: 'agent', message: `if Jev fails, ${agent} can't answer instead` })
   }
