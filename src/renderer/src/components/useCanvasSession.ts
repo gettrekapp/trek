@@ -39,6 +39,7 @@ export function useCanvasSession(workflow: Workflow, onNotice: (text: string | n
       errorText: (err) => saveErrorText(err) ?? getBackend().errors.inline(err) ?? 'Not saved: the connection dropped',
       // The tab is gone (another workflow chosen, the page closed): a dialog says what was not saved
       lost: (text, err) => {
+        // NOT_FOUND (deleted in another window) is silent on purpose: the page already says it isn't here any more
         if (deletedHere.has(id) || errorCode(err) === 'NOT_FOUND') return
         const name = storedWorkflow(id)?.name ?? 'a workflow'
         getBackend().errors.show('Workflow steps were not saved', `${text}\n\nIn ${name}: the changes to its steps.`)

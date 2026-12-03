@@ -1,10 +1,11 @@
 // The editor's React Flow: the session's graph as cards and connections. Drags, connections and
 // deletions become graph edits (workflowGraph.ts) handed to `onChange`. React Flow 13: its node and
 // edge lists apply their own changesets (useNodesState / useEdgesState); the graph changes only
-// through the higher-level callbacks (drag stop, connect, delete), and the lists follow the graph.
+// through settled moves (a drag's end, an arrow key: position changes with `dragging: false`),
+// connect and delete, and the lists follow the graph.
 import { useCallback, useEffect, useRef } from 'react'
 import { Background, Controls, MiniMap, ReactFlow, useEdgesState, useNodesState, useReactFlow } from '@xyflow/react'
-import type { Connection, Edge, OnSelectionChangeParams } from '@xyflow/react'
+import type { Connection, Edge, NodeChangeset, OnSelectionChangeParams } from '@xyflow/react'
 import type { WorkflowProblem } from '../../../shared/model/workflows'
 import { flowEdges, flowNodes } from '../workflowFlow'
 import type { Graph, Spot } from '../workflowGraph'
@@ -19,6 +20,12 @@ export const STEP_DRAG_TYPE = 'application/x-trek-workflow-step'
 export const CARD_WIDTH = 220
 const CARD_MID_Y = 40
 
+/** A module constant: React Flow re-subscribes its key listener whenever this changes */
+const DELETE_KEYS = ['Backspace', 'Delete']
+
+const samePosition = (a: { x: number; y: number }, b: { x: number; y: number }): boolean => a.x === b.x && a.y === b.y
+const sameData = (a: StepNode['data'], b: StepNode['data']): boolean => JSON.stringify(a) === JSON.stringify(b)
+
 /** A request to select a step and bring it into view: a new `seq` each time, so asking again works */
 export interface StepFocus {
   id: string
@@ -29,39 +36,63 @@ interface Props {
   graph: Graph
   problems: readonly WorkflowProblem[]
   readOnly: boolean
+  /** The page is shown: Backspace/Delete delete only then (React Flow listens on the whole document) */
+  visible: boolean
   focus: StepFocus | null
   /** The selected step (the first, when several are) or null */
   onSelect(id: string | null): void
   onChange(next: Graph, coalesce?: string): void
-  /** A double-click on the empty canvas: where, in the graph and on screen */
+  /**
+   * A double-click on the empty canvas. `at`: the raw cursor point in flow coordinates (not a card's
+   * top-left; the editor places the new step from it with freeSpot); `screen`: the cursor on screen.
+   */
   onPaneDoubleClick?(at: Spot, screen: Spot): void
-  /** A palette item dropped on the canvas */
+  /** A palette item dropped on the canvas. `at`: the new card's top-left in flow coordinates (centred on the cursor) */
   onDropKind?(kind: string, at: Spot): void
   /** The canvas's element, for the editor to find its centre */
   containerRef?: React.Ref<HTMLDivElement>
 }
 
-export function WorkflowCanvas({ graph, problems, readOnly, focus, onSelect, onChange, onPaneDoubleClick, onDropKind, containerRef }: Props): React.JSX.Element {
+export function WorkflowCanvas({ graph, problems, readOnly, visible, focus, onSelect, onChange, onPaneDoubleClick, onDropKind, containerRef }: Props): React.JSX.Element {
   const [nodes, setNodes, onNodesChange] = useNodesState<StepNode>([])
   const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>([])
   const flow = useReactFlow()
   const current = useRef(graph)
   current.current = graph
+  const box = useRef<HTMLDivElement | null>(null)
+  const setBox = useCallback(
+    (el: HTMLDivElement | null) => {
+      box.current = el
+      if (typeof containerRef === 'function') containerRef(el)
+      else if (containerRef) containerRef.current = el
+    },
+    [containerRef]
+  )
 
-  // Cards follow the graph, keeping what React Flow knows of each: its measured size, its selection, a drag in progress
+  // Cards follow the graph, keeping what React Flow knows of each: its measured size, its selection, a
+  // drag in progress. An unchanged card keeps its object, so React Flow doesn't render it again.
   useEffect(() => {
     setNodes((prev) => {
       const was = new Map(prev.map((n) => [n.id, n]))
-      return flowNodes(graph, problems).map((n): StepNode => {
+      const next = flowNodes(graph, problems).map((n): StepNode => {
         const old = was.get(n.id)
-        return old ? { ...old, ...n, position: old.dragging ? old.position : n.position, selected: old.selected } : n
+        if (!old) return n
+        const position = old.dragging ? old.position : n.position
+        if (samePosition(old.position, position) && old.deletable === n.deletable && sameData(old.data, n.data)) return old
+        return { ...old, ...n, position, selected: old.selected }
       })
+      return next.length === prev.length && next.every((n, i) => n === prev[i]) ? prev : next
     })
   }, [graph, problems, setNodes])
   useEffect(() => {
     setEdges((prev) => {
       const was = new Map(prev.map((e) => [e.id, e]))
-      return flowEdges(graph).map((e): Edge => ({ ...e, selected: was.get(e.id)?.selected ?? false }))
+      const next = flowEdges(graph).map((e): Edge => {
+        const old = was.get(e.id)
+        if (old && old.source === e.source && old.sourceHandle === e.sourceHandle && old.target === e.target && old.label === e.label && old.className === e.className) return old
+        return { ...e, selected: old?.selected ?? false }
+      })
+      return next.length === prev.length && next.every((e, i) => e === prev[i]) ? prev : next
     })
   }, [graph, setEdges])
 
@@ -72,9 +103,17 @@ export function WorkflowCanvas({ graph, problems, readOnly, focus, onSelect, onC
     if (n) void flow.setCenter(n.position.x + CARD_WIDTH / 2, n.position.y + CARD_MID_Y, { zoom: Math.max(flow.getZoom(), 0.8), duration: 200 })
   }, [focus, flow, setNodes])
 
-  const onNodeDragStop = useCallback(
-    (_e: unknown, _node: StepNode, dragged: StepNode[]) => onChange(moveNodes(current.current, new Map(dragged.map((n) => [n.id, n.position])))),
-    [onChange]
+  // A settled move: React Flow emits position changes with `dragging: false` at a drag's end (when
+  // something moved) and for each arrow-key step, which never calls onNodeDragStop
+  const handleNodesChange = useCallback(
+    (changes: NodeChangeset<StepNode>) => {
+      onNodesChange(changes)
+      if (readOnly) return
+      const moved = new Map<string, Spot>()
+      for (const c of changes.getByType('position')) if (c.dragging === false && c.position) moved.set(c.id, c.position)
+      if (moved.size > 0) onChange(moveNodes(current.current, moved))
+    },
+    [onNodesChange, onChange, readOnly]
   )
   const onConnect = useCallback(
     (c: Connection) => {
@@ -89,6 +128,8 @@ export function WorkflowCanvas({ graph, problems, readOnly, focus, onSelect, onC
       onChange(removeElements(current.current, gone.map((n) => n.id), cut.map((e) => e.id))),
     [onChange]
   )
+  // Only with focus in the canvas: a selection left behind must not go when Backspace is pressed elsewhere
+  const onBeforeDelete = useCallback(async () => !!box.current && box.current.contains(document.activeElement), [])
   const onSelectionChange = useCallback(({ nodes: picked }: OnSelectionChangeParams) => onSelect(picked[0]?.id ?? null), [onSelect])
 
   const onDoubleClick = (e: React.MouseEvent): void => {
@@ -110,21 +151,21 @@ export function WorkflowCanvas({ graph, problems, readOnly, focus, onSelect, onC
   }
 
   return (
-    <div className="wf-canvas" ref={containerRef} onDoubleClick={onDoubleClick} onDragOver={onDragOver} onDrop={onDrop}>
+    <div className="wf-canvas" ref={setBox} onDoubleClick={onDoubleClick} onDragOver={onDragOver} onDrop={onDrop}>
       <ReactFlow
         nodes={nodes}
         edges={edges}
         nodeTypes={STEP_NODE_TYPES}
-        onNodesChange={onNodesChange}
+        onNodesChange={handleNodesChange}
         onEdgesChange={onEdgesChange}
-        onNodeDragStop={onNodeDragStop}
         onConnect={onConnect}
         isValidConnection={isValidConnection}
+        onBeforeDelete={onBeforeDelete}
         onDelete={onDelete}
         onSelectionChange={onSelectionChange}
         nodesDraggable={!readOnly}
         nodesConnectable={!readOnly}
-        deleteKeyCode={readOnly ? null : ['Backspace', 'Delete']}
+        deleteKeyCode={readOnly || !visible ? null : DELETE_KEYS}
         zoomOnDoubleClick={false}
         fitView
         fitViewOptions={{ padding: 0.2, maxZoom: 1 }}

@@ -26,7 +26,7 @@ export function WorkflowEditorTab(props: Props): React.JSX.Element {
   )
 }
 
-function EditorBody({ workflow, offline }: Props): React.JSX.Element {
+function EditorBody({ workflow, offline, visible }: Props): React.JSX.Element {
   const [notice, setNotice] = useState<string | null>(null)
   const { session, state } = useCanvasSession(workflow, setNotice)
   const [selected, setSelected] = useState<string | null>(null)
@@ -59,7 +59,7 @@ function EditorBody({ workflow, offline }: Props): React.JSX.Element {
       )}
       {state.error && <div className="error">{state.error}</div>}
       <div className="wf-editor-main">
-        <WorkflowCanvas graph={state.graph} problems={problems} readOnly={offline} focus={focus} onSelect={setSelected} onChange={session.change} />
+        <WorkflowCanvas graph={state.graph} problems={problems} readOnly={offline} visible={visible} focus={focus} onSelect={setSelected} onChange={session.change} />
         <aside className="wf-inspector" aria-label="Step">
           <p className="muted">{selectedNode ? `${selectedNode.id} selected` : 'Select a step to edit it.'}</p>
         </aside>
