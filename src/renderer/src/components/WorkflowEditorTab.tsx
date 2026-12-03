@@ -7,7 +7,7 @@ import '@xyflow/react/dist/style.css'
 import type { NodeKind, Workflow } from '../../../shared/model/workflows'
 import { DEFAULT_WORKTREE_TAGS } from '../../../shared/types'
 import { isNodeKind } from '../../../shared/workflows/registry'
-import { validateWorkflow } from '../../../shared/workflows/validate'
+import { decideProblems, validateWorkflow } from '../../../shared/workflows/validate'
 import { getBackend } from '../backend'
 import { editorShortcut, saveStateText } from '../canvasSession'
 import { useAppStore } from '../store'
@@ -18,6 +18,7 @@ import { addNode, freeSpot, paletteGroups } from '../workflowGraph'
 import { saveNotice, withSettings } from '../workflows'
 import { workflowSaves } from '../workflowSaves'
 import { useCanvasSession } from './useCanvasSession'
+import { useDecideStatus } from './useDecideStatus'
 import { CARD_MID_Y, CARD_WIDTH, WorkflowCanvas } from './WorkflowCanvas'
 import type { StepFocus } from './WorkflowCanvas'
 import { WorkflowInspector } from './WorkflowInspector'
@@ -48,7 +49,15 @@ function EditorBody({ workflow, offline, visible }: Props): React.JSX.Element {
   const [focus, setFocus] = useState<StepFocus | null>(null)
   // The selected step, while it exists (a delete, an undo or another window's change can take it away)
   const current = selected !== null && state.graph.nodes.some((n) => n.id === selected) ? selected : null
-  const problems = useMemo(() => validateWorkflow({ inputs: workflow.inputs, ...state.graph }), [workflow.inputs, state.graph])
+  const decide = useDecideStatus()
+  // The shared check, plus what only this window knows: whether Jev and the chosen agents can answer
+  // (decideProblems). The server doesn't check those: it doesn't refuse Turn it on for them, and the
+  // step fails when it runs instead (spec §2).
+  const problems = useMemo(() => {
+    const draft = { inputs: workflow.inputs, ...state.graph }
+    const own = validateWorkflow(draft)
+    return decide ? [...own, ...decideProblems(draft, decide)] : own
+  }, [workflow.inputs, state.graph, decide])
   const flow = useReactFlow()
   const canvasRef = useRef<HTMLDivElement>(null)
   const mainRef = useRef<HTMLDivElement>(null)
@@ -184,6 +193,7 @@ function EditorBody({ workflow, offline, visible }: Props): React.JSX.Element {
           graph={state.graph}
           nodeId={current}
           problems={problems}
+          decide={decide}
           disabled={offline}
           onChange={session.change}
           onNotice={setNotice}

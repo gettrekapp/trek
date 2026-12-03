@@ -38,6 +38,7 @@ import type {
 import type { PluginWelcome } from './plugins/presence'
 import type { AutomationInput, ReviewComment, TaskInput } from '../../shared/model/types'
 import type { RunStatus, WorkflowInputDraft, WorkflowProblem, WorkflowRun, WorkflowRunSummary } from '../../shared/model/workflows'
+import type { DecideAvailability } from '../../shared/workflows/validate'
 import type { PromoteOutcome } from '../../shared/promote'
 import type { HistoryEvent, HistoryPage } from '../../shared/model/history'
 import type { McpToolCatalog } from '../../shared/mcpTools'
@@ -249,6 +250,8 @@ export interface WindowBackend {
     remove(workflowId: string): Promise<void>
     /** Starts a run on the window's worktree row at `worktreePath` (null or absent: none); resolves as soon as it has started, not ended */
     run(workflowId: string, options: { worktreePath?: string | null; inputs: Record<string, unknown> }): Promise<{ runId: string; status: RunStatus }>
+    /** What can answer Decide steps in this project now (feature `workflowDecide`): Jev (a TypeSafe key is set, the plugin on), and the agents with a decide hook */
+    decideStatus(): Promise<DecideAvailability>
     readonly runs: {
       /** Newest first, active ones included */
       list(workflowId?: string, limit?: number): Promise<WorkflowRunSummary[]>
@@ -384,7 +387,7 @@ export const idleBackend: WindowBackend = {
   pullRequests: { resolve: noProject },
   automations: { save: noProject, remove: noProject, runNow: noProject, resolveMissed: noProject },
   tasks: { save: noProject, setCompleted: noProject, setArchived: noProject, remove: noProject, reorder: noProject, start: noProject },
-  workflows: { save: noProject, remove: noProject, run: noProject, runs: { list: noProject, get: noProject, cancel: noProject } },
+  workflows: { save: noProject, remove: noProject, run: noProject, decideStatus: noProject, runs: { list: noProject, get: noProject, cancel: noProject } },
   history: { list: noProject, feed: noProject, onRecorded: () => () => {} },
   mcpTools: { list: noProject, trek: noProject },
   repos: { add: noProject, remove: noProject },
