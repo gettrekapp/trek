@@ -1546,6 +1546,21 @@ test('start: the server\'s context option marks a Global session as an automatio
   assert.equal(s.project().globalSessions[1].context, undefined)
 })
 
+test('a workflow context is allowed on a worktree or Global session, for a workflow that exists', (t) => {
+  const s = setup(t)
+  s.projects.apply(s.projectId, (d) => { d.workflows = [{ id: 'w1', name: 'Ship', enabled: true, version: 1, inputs: [], nodes: [], edges: [], settings: { concurrency: 'skip' }, createdAt: 0, updatedAt: 0 }] })
+  const context = { kind: 'workflow', workflowId: 'w1', runId: 'r1', nodeId: 'ag' }
+  const { sessionId } = s.sessions.start({ projectId: s.projectId, worktreeId: null, ...size }, { context })
+  assert.deepEqual(s.project().globalSessions.find((x) => x.id === sessionId).context, context)
+  const bad = (c) => { try { s.sessions.start({ projectId: s.projectId, worktreeId: null, ...size }, { context: c }); return 'ok' } catch (err) { return `${err.code}: ${err.message}` } }
+  assert.equal(bad({ ...context, workflowId: 'nope' }), 'BAD_REQUEST: No workflow with id "nope"')
+  assert.match(bad({ kind: 'workflow', workflowId: 'w1' }), /context must be/)
+  const onTree = s.sessions.start({ projectId: s.projectId, worktreeId: 'wx', ...size }, { context })
+  assert.deepEqual(s.project().repositories[0].worktrees.find((w) => w.id === 'wx').sessions.find((x) => x.id === onTree.sessionId).context, context)
+  // a second session of the same workflow is fine (no run-tab uniqueness)
+  assert.equal(bad(context), 'ok')
+})
+
 test('session.start refuses a context from a client: only the server sets it', async (t) => {
   const s = setup(t)
   withAutomation(s)
