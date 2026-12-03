@@ -100,7 +100,17 @@ export function WorkflowCanvas({ graph, problems, readOnly, visible, focus, onSe
     if (!focus) return
     setNodes((prev) => prev.map((n) => ({ ...n, selected: n.id === focus.id })))
     const n = current.current.nodes.find((x) => x.id === focus.id)
-    if (n) void flow.setCenter(n.position.x + CARD_WIDTH / 2, n.position.y + CARD_MID_Y, { zoom: Math.max(flow.getZoom(), 0.8), duration: 200 })
+    const el = box.current
+    if (!n || !el) return
+    // Only a card outside what the canvas shows is brought into view, at the zoom it has (never raised)
+    const { x, y, zoom } = flow.getViewport()
+    const size = flow.getInternalNode(n.id)?.measured
+    const w = (size?.width ?? CARD_WIDTH) * zoom
+    const h = (size?.height ?? CARD_MID_Y * 2) * zoom
+    const left = n.position.x * zoom + x
+    const top = n.position.y * zoom + y
+    const inView = left >= 0 && top >= 0 && left + w <= el.clientWidth && top + h <= el.clientHeight
+    if (!inView) void flow.setCenter(n.position.x + CARD_WIDTH / 2, n.position.y + CARD_MID_Y, { zoom, duration: 200 })
   }, [focus, flow, setNodes])
 
   // A settled move: React Flow emits position changes with `dragging: false` at a drag's end (when
