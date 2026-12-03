@@ -1,0 +1,169 @@
+// src/renderer/src/conditionBuilder.ts
+// The If step's condition as rows (property / operator / value) joined by all or any — the
+// inspector's builder — and back to the condition language (expr.ts). Pure. A condition rows can't
+// hold (mixed && and ||, !, a bare property, two properties compared) stays text: parseCondition
+// gives null and the builder says why.
+import type { PropertyType } from '../../shared/model/workflows.ts'
+import type { CmpOp, Expr } from '../../shared/workflows/expr.ts'
+import { parseExpr } from '../../shared/workflows/expr.ts'
+import { typeAt } from '../../shared/workflows/properties.ts'
+
+/** The language's comparisons, plus "is empty" (`== null`) and "is not empty" (`!= null`) */
+export type RowOp = CmpOp | 'empty' | 'notEmpty'
+
+export interface ConditionRow {
+  /** `steps.shell1.exitCode`; '' while not chosen */
+  path: string
+  op: RowOp
+  /** As typed: `0`, `prod`, `dev, prod` for `in` */
+  value: string
+}
+
+export interface BuiltCondition {
+  /** all: `&&`, any: `||` */
+  join: 'all' | 'any'
+  rows: ConditionRow[]
+}
+
+export const OP_LABELS: Record<RowOp, string> = {
+  '==': 'is',
+  '!=': 'is not',
+  '<': 'is less than',
+  '>': 'is more than',
+  '<=': 'is at most',
+  '>=': 'is at least',
+  contains: 'contains',
+  in: 'is one of',
+  empty: 'is empty',
+  notEmpty: 'is not empty'
+}
+
+/** The type at `path`, nullable when an object on the way is; undefined when it is not in scope */
+export function pathType(scope: PropertyType, path: string): PropertyType | undefined {
+  if (path === '') return undefined
+  const r = typeAt(scope, path.split('.'))
+  if (!r.type) return undefined
+  return r.viaNullable && !r.type.nullable ? { ...r.type, nullable: true } : r.type
+}
+
+/** The operators checkExpr accepts for a property of type `t` against a typed-in value */
+export function operatorsFor(t: PropertyType | undefined): RowOp[] {
+  if (!t) return ['==', '!=']
+  let ops: RowOp[]
+  switch (t.kind) {
+    case 'number':
+      ops = ['==', '!=', '<', '>', '<=', '>=']
+      break
+    case 'boolean':
+      ops = ['==', '!=']
+      break
+    case 'enum':
+      ops = ['==', '!=', 'in']
+      break
+    case 'string':
+      ops = ['==', '!=', 'contains', 'in']
+      break
+    case 'list':
+      ops = ['contains']
+      break
+    default:
+      // A datetime compares only with another datetime, and objects not at all
+      ops = []
+  }
+  return t.nullable ? [...ops, 'empty', 'notEmpty'] : ops
+}
+
+export type ValueKind = { kind: 'text' } | { kind: 'number' } | { kind: 'boolean' } | { kind: 'enum'; values: string[] } | { kind: 'none' }
+
+/** The control a row's value needs */
+export function valueKind(t: PropertyType | undefined, op: RowOp): ValueKind {
+  if (op === 'empty' || op === 'notEmpty') return { kind: 'none' }
+  const item = op === 'contains' && t?.kind === 'list' ? t.of : t
+  if (item?.kind === 'enum' && op !== 'in') return { kind: 'enum', values: item.values }
+  if (item?.kind === 'number' && op !== 'in') return { kind: 'number' }
+  if (item?.kind === 'boolean' && op !== 'in') return { kind: 'boolean' }
+  return { kind: 'text' }
+}
+
+function rowOf(e: Expr): ConditionRow | null {
+  if (e.t !== 'cmp') return null
+  const l = e.l
+  const r = e.r
+  if (l.t !== 'path') return null
+  const path = l.path.join('.')
+  if (r.t === 'lit') {
+    if (r.value === null) return e.op === '==' ? { path, op: 'empty', value: '' } : e.op === '!=' ? { path, op: 'notEmpty', value: '' } : null
+    return { path, op: e.op, value: String(r.value) }
+  }
+  if (r.t === 'list' && e.op === 'in') {
+    const items: string[] = []
+    for (const i of r.items) {
+      if (i.t !== 'lit' || i.value === null) return null
+      const text = String(i.value)
+      if (text.includes(',')) return null
+      items.push(text)
+    }
+    return { path, op: 'in', value: items.join(', ') }
+  }
+  return null
+}
+
+/** The rows of `text`; null when rows can't hold it (it stays text) */
+export function parseCondition(text: string): BuiltCondition | null {
+  if (text.trim() === '') return { join: 'all', rows: [] }
+  let tree: Expr
+  try {
+    tree = parseExpr(text)
+  } catch {
+    return null
+  }
+  const seen: { join: 'and' | 'or' | null } = { join: null }
+  const parts: Expr[] = []
+  const flatten = (e: Expr): boolean => {
+    if (e.t === 'and' || e.t === 'or') {
+      if (seen.join !== null && seen.join !== e.t) return false
+      seen.join = e.t
+      return flatten(e.l) && flatten(e.r)
+    }
+    parts.push(e)
+    return true
+  }
+  if (!flatten(tree)) return null
+  const rows: ConditionRow[] = []
+  for (const p of parts) {
+    const row = rowOf(p)
+    if (!row) return null
+    rows.push(row)
+  }
+  return { join: seen.join === 'or' ? 'any' : 'all', rows }
+}
+
+const quote = (v: string): string => `"${v.replace(/[\\"]/g, (m) => `\\${m}`)}"`
+
+/** A typed-in value as a literal of type `t`; a value that isn't one (a number field holding "abc") is quoted, so the checker says so */
+function literal(value: string, t: PropertyType | undefined): string {
+  const v = value.trim()
+  if (t?.kind === 'number') return /^-?\d+(\.\d+)?$/.test(v) ? v : quote(value)
+  if (t?.kind === 'boolean') return v === 'true' || v === 'false' ? v : quote(value)
+  return quote(value)
+}
+
+function rowText(r: ConditionRow, scope: PropertyType): string {
+  if (r.op === 'empty') return `${r.path} == null`
+  if (r.op === 'notEmpty') return `${r.path} != null`
+  const t = pathType(scope, r.path)
+  if (r.op === 'in') {
+    const items = r.value.split(',').map((v) => v.trim()).filter((v) => v !== '')
+    return `${r.path} in [${items.map((v) => literal(v, t)).join(', ')}]`
+  }
+  const item = r.op === 'contains' && t?.kind === 'list' ? t.of : t
+  return `${r.path} ${r.op} ${literal(r.value, item)}`
+}
+
+/** The rows as a condition; rows without a property are left out */
+export function conditionText(b: BuiltCondition, scope: PropertyType): string {
+  return b.rows
+    .filter((r) => r.path !== '')
+    .map((r) => rowText(r, scope))
+    .join(b.join === 'any' ? ' || ' : ' && ')
+}
