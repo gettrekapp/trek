@@ -1,6 +1,6 @@
 // Workflows' v2 methods (PROTOCOL.md, "Workflows"). Workflows live on the project (the project topic
 // carries them and the active runs' summaries); a run's steps are read with workflowRun.get.
-import type { RunSubject, RunTriggerFields, Workflow } from '../../../src/shared/model/workflows.ts'
+import type { RunCaller, RunSubject, RunTriggerFields, Workflow } from '../../../src/shared/model/workflows.ts'
 import { isTriggerKind } from '../../../src/shared/workflows/registry.ts'
 import { checkTestTrigger } from '../../../src/shared/workflows/validate.ts'
 import { deepEqual } from '../../../src/shared/sync/jsonDiff.ts'
@@ -57,6 +57,17 @@ function expectedVersion(value: unknown): number | undefined {
 }
 
 const now = (ctx: V2Context): number => ctx.workflows?.now() ?? Date.now()
+
+/** W4a: an MCP call's session and reason (its attribution), kept on the run it starts, cancels or answers; undefined for a client */
+function mcpCaller(ctx: V2Context): RunCaller | undefined {
+  const a = ctx.attribution
+  if (a?.actor.kind !== 'mcp') return undefined
+  return {
+    ...(a.actor.terminalId !== undefined ? { terminalId: a.actor.terminalId } : {}),
+    ...(a.actor.sessionTitle !== undefined ? { sessionTitle: a.actor.sessionTitle } : {}),
+    ...(a.reason ? { reason: a.reason } : {})
+  }
+}
 
 export const workflowHandlers: Record<string, Handler> = {
   'workflow.save': (p, ctx) => {
@@ -130,7 +141,8 @@ export const workflowHandlers: Record<string, Handler> = {
       if (repo && branch && branchTicket(repo, branch) === undefined) throw codedError('BAD_REQUEST', 'this worktree has no linked ticket')
     }
     const by = ctx.attribution?.actor.kind ?? 'user'
-    const run = e.start(projectId, workflowId, { subject, inputs: p.inputs, by, ...(trigger ? { trigger } : {}) })
+    const startedBy = mcpCaller(ctx)
+    const run = e.start(projectId, workflowId, { subject, inputs: p.inputs, by, ...(trigger ? { trigger } : {}), ...(startedBy ? { startedBy } : {}) })
     return { runId: run.id, status: run.status }
   },
 
@@ -169,13 +181,14 @@ export const workflowHandlers: Record<string, Handler> = {
     const { engine: e } = engine(ctx)
     const projectId = requireString(p.projectId, 'projectId')
     ctx.projects.require(projectId)
-    e.cancel(projectId, requireString(p.runId, 'runId'))
+    e.cancel(projectId, requireString(p.runId, 'runId'), mcpCaller(ctx))
     return null
   },
 
   /**
    * Answers a Request decision (W2b): `step` names the waiting step (a loop's later visit is another
-   * step); the first answer wins; the answer records the client kind (a desktop window sends none)
+   * step); the first answer wins; the answer records the client kind (a desktop window sends none), or
+   * `mcp` and the calling session and reason for an MCP call (W4a)
    */
   'workflowRun.answer': (p, ctx) => {
     const { engine: e } = engine(ctx)
@@ -187,7 +200,8 @@ export const workflowHandlers: Record<string, Handler> = {
     // A key is at most 30 characters (DECIDE_KEY_RE); the engine echoes an unknown one in its error
     if (key.length > MAX_ANSWER_KEY) throw codedError('BAD_REQUEST', `key is longer than ${MAX_ANSWER_KEY} characters`)
     ctx.projects.require(projectId)
-    e.answer(projectId, runId, nodeId, p.step, key, ctx.clientKind ?? 'desktop')
+    const caller = mcpCaller(ctx)
+    e.answer(projectId, runId, nodeId, p.step, key, caller ? 'mcp' : (ctx.clientKind ?? 'desktop'), caller ? { kind: 'mcp', ...caller } : undefined)
     return null
   },
 

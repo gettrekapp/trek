@@ -262,6 +262,16 @@ export interface DecisionRecord {
   agent?: string
 }
 
+/**
+ * Who started, cancelled or answered a run over MCP (W4a): the calling session, when the call's
+ * terminalId named one of the project's, and the reason it gave. Set by the server only.
+ */
+export interface RunCaller {
+  terminalId?: string
+  sessionTitle?: string
+  reason?: string
+}
+
 export interface StepRecord {
   nodeId: string
   kind: NodeKind
@@ -277,6 +287,8 @@ export interface StepRecord {
   sessionId?: string
   /** A Decide step's answer details */
   decision?: DecisionRecord
+  /** W4a: a Request decision answered over MCP (its outputs' `answeredBy` is then `mcp`) */
+  answeredBy?: { kind: 'mcp' } & RunCaller
   startedAt: number
   endedAt?: number
 }
@@ -298,6 +310,10 @@ export interface WorkflowRun {
   steps: StepRecord[]
   wait?: WaitCondition
   error?: string
+  /** W4a: the MCP call that started it (`trigger.by` is `mcp`) */
+  startedBy?: RunCaller
+  /** W4a: the MCP call that cancelled it */
+  cancelledBy?: RunCaller
   startedAt: number
   updatedAt: number
   endedAt?: number

@@ -3,7 +3,7 @@
 // with `outputs` keeps them on the step (a command's exit code and output).
 import type { Project } from '../../../src/shared/model/types'
 import type { HistoryValue } from '../../../src/shared/model/history.ts'
-import type { DecisionRecord, NodeKind, RunSubject, TicketStatuses, WaitCondition, WorkflowNode, WorkflowRun } from '../../../src/shared/model/workflows.ts'
+import type { DecisionRecord, NodeKind, RunSubject, StepRecord, TicketStatuses, WaitCondition, WorkflowNode, WorkflowRun } from '../../../src/shared/model/workflows.ts'
 import { DECIDE_DEFAULT_THRESHOLD, MAX_PR_COMMENT, PR_COMMENT_HISTORY_CHARS } from '../../../src/shared/model/workflows.ts'
 import { evalExpr } from '../../../src/shared/workflows/expr.ts'
 import { renderShellCommand, renderTemplate } from '../../../src/shared/workflows/template.ts'
@@ -80,8 +80,11 @@ export type WaitEvent =
   | { kind: 'session'; status: 'done' | 'complete' | 'exited' }
   | { kind: 'time' }
   | { kind: 'timeout' }
-  /** Request decision (W2b): someone picked `key`; `by` the client kind (`desktop`, `web`, `phone`) */
-  | { kind: 'decision'; key: string; by: string }
+  /**
+   * Request decision (W2b): someone picked `key`; `by` the client kind (`desktop`, `web`, `phone`), or `mcp`
+   * for an agent (W4a), whose session and reason `answeredBy` keeps on the step
+   */
+  | { kind: 'decision'; key: string; by: string; answeredBy?: StepRecord['answeredBy'] }
 
 export interface NodeRunContext {
   project: Project
