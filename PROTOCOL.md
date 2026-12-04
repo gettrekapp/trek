@@ -147,6 +147,7 @@ new optional field needs no capability: its absence says enough.
 | `tasks` | Per-project tasks (see [Tasks](#tasks)): `task.save`, `task.setCompleted`, `task.setArchived`, `task.delete`, `task.reorder`, `task.start`, `Project.tasks` and the `tasksEnabled` setting. Without it a client shows no Tasks page |
 | `workflows` | Per-project no-code workflows (see [Workflows](#workflows)): `workflow.save`, `workflow.delete`, `workflow.run`, `workflowRun.list`, `workflowRun.get`, `workflowRun.cancel`, `Project.workflows` and `Project.workflowRuns` |
 | `workflowDecide` | Workflows' Decide steps (see [Workflows](#workflows), "The Decide step"): the `decide.ask` node kind, `settings.decideProvider`, `StepRecord.decision`, `workflow.decideStatus`, and `decide` in `server.agents`' agent facts. A client without it offers no Decide step; a server without it refuses a `decide.ask` node as an unknown kind |
+| `workflowRequest` | Workflows' Request decision steps (see [Workflows](#workflows), "The Request decision step"): the `decide.request` node kind, `workflowRun.answer`, `Project.pendingDecisions`, and `workflowDecision` entries on the `attention` topic. A client without it offers no Request decision step; a server without it refuses a `decide.request` node as an unknown kind |
 | `history` | `history.list` and the `history.added` event (the worktree history, see [Worktree history](#worktree-history)) |
 | `projectHistory` | `history.list`'s project feed (no branch, or `scope: 'feed'`), and automation, workflow, task and session entries in the history (see [Project history](#project-history)); a client without it hides the project's History page |
 | `ui` | Clients say what they show (see [What a client shows](#what-a-client-shows)): `ui.report`, the event `ui.focus`, and the MCP tools `get_selected_worktree` and `focus_session` |
@@ -1408,6 +1409,8 @@ With the capability `workflows`, a project holds no-code processes: node graphs 
 step by step. A project's `Project.workflows` (saved with the project and published on the project
 topic, like automations) carries each `Workflow`, with its newest run's summary as `lastRun`;
 `Project.workflowRuns` lists the summaries of the runs that are `queued`, `running` or `waiting`.
+With `workflowRequest`, `Project.pendingDecisions` lists the Request decision steps waiting for an
+answer (see The Request decision step), oldest first; absent when none.
 The runs themselves (with their steps) live in the server's own store, apart from the project, so
 step records never grow its patches: newest first, the last 50 ended runs per workflow are kept
 (oldest dropped first, and sooner if a project's runs pass 16 MiB), and an ended run's `stdout` and
@@ -1428,7 +1431,8 @@ returns the current `id`, `version` and `problems`.
 - An **edge** is `{id, from: {node, port}, to: {node}}`. Each port has at most one edge; nothing
   leads into the trigger.
 - **Ports.** Most nodes have one, `next`; `logic.if` has `true` and `false`; `logic.end` has none;
-  `decide.ask` has its answer keys and `low_confidence` (below).
+  `decide.ask` has its answer keys and `low_confidence` (below); `decide.request` its option keys,
+  then `timeout` when it has a time limit.
   `onError` (absent: `fail`) says what a failing step does: `fail` fails the run, `continue` goes on by
   the step's one port (only for a step with one port), `route` adds an `error` port (not on a trigger
   or End) and leaves by it. The failed step's `steps.<id>.error` holds its message. A trigger can't fail:
@@ -1460,6 +1464,7 @@ returns the current `id`, `version` and `problems`.
 | `action.setTicket` | `ticket` (template: an id or a link) | none | `next` |
 | `action.linkPr` | `url` (template: a link or number), `watch?` | none | `next` |
 | `decide.ask` (`workflowDecide`) | `mode`, `question` (template), `options`, `yesMeans?`, `noMeans?`, `state`, `context?` (template), `threshold`, `provider`, `agent?` (see The Decide step) | `answer` (a key, or `null`), `confidence`, `reason`, `provider` | the keys (or `yes`, `no`), then `low_confidence` |
+| `decide.request` (`workflowRequest`) | `question` (template), `options` (2-6 `{key, label}`), `timeoutMinutes?` (1-10080); waits (see The Request decision step) | `answer` (a key, or `timeout`), `answeredBy` | the keys, then `timeout` when `timeoutMinutes` is set |
 
 With `wait` on, Start agent and Send prompt park the run until the session settles (`done`,
 `complete`, `exited`, or gone) or `timeoutMinutes` pass (the step then fails, `status` `timeout`);
@@ -1473,7 +1478,7 @@ ticket, pull request link) is made as `trek` with the reason `workflow <name> ru
 list of problems `{severity: 'error' | 'warning', message, nodeId?, edgeId?, field?}`. The main rules:
 exactly one trigger; every edge joins known nodes by a port the source has, at most one edge per
 port, none into the trigger; every port of a node the trigger reaches is connected (to the next
-step or End); a node the trigger can't reach is a warning; a loop must have a Wait in it; `continue`
+step or End); a node the trigger can't reach is a warning; a loop must have a Wait (or a Request decision) in it; `continue`
 only on a step with one port; each node's config values (the table above), each expression and template
 checked against what the node can read (below), a Send prompt's `from` naming a Start agent that
 succeeded before it on every path, and a node that needs a worktree (the shell, tag, note, ticket and
@@ -1562,9 +1567,11 @@ port leads nowhere, or after 200 steps (`step limit reached (200)`).
 A `StepRecord` is `{nodeId, kind, status, inputs?, outputs?, port?, error?, sessionId?, decision?,
 startedAt, endedAt?}`: `status` `running`, `waiting`, `succeeded`, `failed`, `interrupted` or `cancelled`;
 `inputs` the node's config with its templates rendered (a shell step: the command text with its
-`TREK_WF_i` variables, never their values; a Decide step: `{question, context?}` rendered); `port` the
-one it left by; `decision` a Decide step's record (below). A `WaitCondition`, `run.wait`,
-is `{kind: 'session', sessionId, timeoutAt, needsBusy?, busySeen?}` or `{kind: 'time', at}`.
+`TREK_WF_i` variables, never their values; a Decide step: `{question, context?}` rendered; a Request
+decision: `{question}`); `port` the one it left by; `decision` a Decide step's record (below). A
+`WaitCondition`, `run.wait`, is `{kind: 'session', sessionId, timeoutAt, needsBusy?, busySeen?}`,
+`{kind: 'time', at}` or, for a Request decision, `{kind: 'decision', question, options, timeoutAt?}`
+(`question` rendered).
 
 Cancelling (`workflowRun.cancel`) ends the run `cancelled` and its current step with it: a running shell
 command is killed. After a server restart the engine recovers each unfinished run (`recover()`; runs a client started
@@ -1573,7 +1580,7 @@ before it, which the engine is already moving or has armed, are left alone), hav
 session that settled meanwhile, is gone, or that no agent runs, as every session is after a restart
 until it is resumed, resumes the run at once, the last as `exited` (one marked `complete` keeps
 `complete`, unless a Send prompt wait still needs it to take up the prompt); a wait whose time or timeout has
-come likewise); a queued run starts when its turn comes; a running run whose step
+come likewise; a Request decision without a time limit waits on); a queued run starts when its turn comes; a running run whose step
 has no side effects (If, End, Wait, the trigger) goes on by running that step again; one whose step acts
 outside the run (everything else) fails, the step `interrupted` with `the server stopped during this
 step`.
@@ -1586,6 +1593,7 @@ step`.
 | `workflowRun.list` | `{projectId, workflowId?, limit?}` (1-200, default 50; else `BAD_REQUEST`) | `{runs: WorkflowRunSummary[]}`, newest first, active ones included |
 | `workflowRun.get` | `{projectId, runId}` | `{run: WorkflowRun}`; `NOT_FOUND` for an unknown run |
 | `workflowRun.cancel` | `{projectId, runId}` | `null`; `NOT_FOUND` for an unknown run, `BAD_REQUEST` when it has ended |
+| `workflowRun.answer` | `{projectId, runId, nodeId, step, key}` (`workflowRequest`); `step` the waiting step's index in `run.steps` (`PendingWorkflowDecision.step`) | `null`, once the run has left the step by `key`'s port (the run is no longer `waiting` when the answer arrives). `BAD_REQUEST` for a missing param, a `step` that is not a whole number from 0, or a `key` that is not one of the step's options (`<key> isn't one of the options`); `NOT_FOUND` for an unknown project or run; `CONFLICT` when the run has ended (`the run already <status>`) or is not waiting for a decision at `nodeId` on step `step` (`already answered`: the first answer wins, and a click meant for a loop's earlier visit to the node does not answer a later one); `TOOL_ERROR` when the server runs no workflows or its engine has stopped (`the workflow engine is stopped`) |
 | `workflow.decideStatus` | `{projectId}` (`workflowDecide`) | `DecideAvailability` `{jev, agents, defaultAgent}`: `jev` whether the project's decision provider (the TypeSafe plugin, on there) has a key; `agents` the ids of the agents on there that answer Decide steps; `defaultAgent` the project's (else the server's) default agent when it is one of them, else `null`. `NOT_FOUND` for an unknown project. A client asks again on `plugins.changed` and when the project's settings change (plugins or agents switched on or off, the default agent) |
 
 **The Decide step.** With `workflowDecide`, a `decide.ask` node (palette group Decide) asks a
@@ -1627,6 +1635,26 @@ answered (or would have), `probabilities` and `usage` Jev's, `lowConfidence` whe
 was under the threshold (also when the port was unwired) or an invalid reply took `low_confidence`, `state` what was sent. It is kept on a
 failed step too, and never holds the key. The step has no side effects: after a server restart it
 runs again.
+
+**The Request decision step.** With `workflowRequest`, a `decide.request` node (palette group
+Decide) asks the user to choose. Its config is `{question, options, timeoutMinutes?}`: `question` a
+template, `options` 2-6 `{key, label}` (a key as for Decide, unique, and not `timeout` or `error`; a
+label 1-60 characters once trimmed), `timeoutMinutes` a whole number from 1 to 10080. Running it
+renders the question (trimmed and cut to 1000 characters, ending `…`; an empty one fails the step with
+`Question is empty in this run`) and parks the run, `waiting` with `{kind: 'decision', question,
+options, timeoutAt?}` (labels trimmed); the step's `inputs` are `{question}`. The project's
+`pendingDecisions` then lists a `PendingWorkflowDecision` `{runId, workflowId, workflowName, nodeId,
+step, question, options, worktreeId, since}` (`step` the waiting step's index in `run.steps`,
+`worktreeId` the run's subject or `null`, `since` when the step started), oldest `since` first (then
+by `runId`), and the `attention` topic an entry for it (see the topic's row). A client answers with
+`workflowRun.answer`: the run leaves by that key's port, with outputs `{answer: <key>, answeredBy}`,
+`answeredBy` the answering client's kind (`desktop` for a window, which sends none; `web` or
+`phone`). With `timeoutMinutes` and no answer by then, it leaves by `timeout` with `{answer:
+'timeout', answeredBy: ''}`. Cancelling the run clears it. After a server restart it waits on (its
+timeout re-armed, or due at once). No MCP tool answers it. A loop through a Request decision needs no
+Wait, since the step waits for a person each time; but a failing Request decision (an empty question)
+with `onError: route` whose `error` port leads back round the loop does not wait, and goes round until
+the run fails at the step limit. The step has no side effects.
 
 **Sessions.** A session that Start agent starts carries the server-only `Session.context`
 `{kind: 'workflow', workflowId, runId, nodeId}`, titled `<title>` (default `<workflow name> · <node id>`) and

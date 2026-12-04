@@ -440,7 +440,7 @@ export interface ProjectFile {
   workflows?: Workflow[]
   /** The project's queued, running and waiting runs (projected; set by the server) */
   workflowRuns?: WorkflowRunSummary[]
-  /** The project's Request decision steps waiting for an answer (projected; set by the server) */
+  /** The project's Request decision steps waiting for an answer, oldest first (projected; set by the server; absent when none) */
   pendingDecisions?: PendingWorkflowDecision[]
   /** The Tasks page and the Tasks MCP tools (absent = on) */
   tasksEnabled?: boolean

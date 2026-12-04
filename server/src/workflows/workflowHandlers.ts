@@ -138,6 +138,22 @@ export const workflowHandlers: Record<string, Handler> = {
     return null
   },
 
+  /**
+   * Answers a Request decision (W2b): `step` names the waiting step (a loop's later visit is another
+   * step); the first answer wins; the answer records the client kind (a desktop window sends none)
+   */
+  'workflowRun.answer': (p, ctx) => {
+    const { engine: e } = engine(ctx)
+    const projectId = requireString(p.projectId, 'projectId')
+    const runId = requireString(p.runId, 'runId')
+    const nodeId = requireString(p.nodeId, 'nodeId')
+    if (!Number.isInteger(p.step) || p.step < 0) throw codedError('BAD_REQUEST', 'step must be a whole number from 0')
+    const key = requireString(p.key, 'key')
+    ctx.projects.require(projectId)
+    e.answer(projectId, runId, nodeId, p.step, key, ctx.clientKind ?? 'desktop')
+    return null
+  },
+
   /** What the project's Decide steps can use now (W2a): the client's Decide palette and problems */
   'workflow.decideStatus': (p, ctx) => decideAvailability(ctx, requireString(p.projectId, 'projectId'))
 }
