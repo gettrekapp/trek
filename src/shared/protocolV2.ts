@@ -314,6 +314,12 @@ export const CAPABILITY = {
   workflowDecide: 'workflowDecide',
   /** Workflows' Request decision steps (W2b): the `decide.request` node kind, `workflowRun.answer`, `Project.pendingDecisions`, and `workflowDecision` attention entries */
   workflowRequest: 'workflowRequest',
+  /**
+   * Workflows' event triggers (W3a): the `trigger.schedule`, `trigger.pr` and `trigger.task` node kinds,
+   * `workflow.run`'s `trigger` (a test event), `workflow.resolveMissed`, `task.start`'s `workflowId`, and
+   * `Workflow.nextRunAt` / `lastTriggerProblem` / `missed`
+   */
+  workflowTriggers: 'workflowTriggers',
   /** Tasks: `task.save`, `task.setCompleted`, `task.setArchived`, `task.delete`, `task.reorder`, `task.start`, `Project.tasks` and the `tasksEnabled` setting */
   tasks: 'tasks',
   /** `plugins.install` and `plugins.remove`: a client may install a plugin on the server, or remove one (theme plugins) */
@@ -526,7 +532,8 @@ export interface MethodParamsV2 {
   'automation.resolveMissed': ProjectRef & { run: string[]; dismiss: string[] }
   'workflow.save': ProjectRef & { workflow: WorkflowInputDraft; expectedVersion?: number }
   'workflow.delete': ProjectRef & { workflowId: string }
-  'workflow.run': ProjectRef & { workflowId: string; worktreeId?: string | null; inputs?: Record<string, unknown> }
+  'workflow.run': ProjectRef & { workflowId: string; worktreeId?: string | null; inputs?: Record<string, unknown>; trigger?: Record<string, unknown> }
+  'workflow.resolveMissed': ProjectRef & { workflowId: string; action: 'runOnce' | 'skip' }
   'workflowRun.list': ProjectRef & { workflowId?: string; limit?: number }
   'workflowRun.get': ProjectRef & { runId: string }
   'workflowRun.cancel': ProjectRef & { runId: string }
@@ -539,7 +546,7 @@ export interface MethodParamsV2 {
   'task.setArchived': ProjectRef & { taskId: string; archived: boolean }
   'task.delete': ProjectRef & { taskId: string }
   'task.reorder': ProjectRef & { taskIds: string[] }
-  'task.start': ProjectRef & { taskId: string; repositoryId: string; llm?: LlmSelection }
+  'task.start': ProjectRef & { taskId: string; repositoryId: string; llm?: LlmSelection; workflowId?: string }
   /**
    * 5e: the user confirmed a `promote.request`: the first claim wins; send it before any teardown.
    * Repeated by the claimant (or with its `claimToken` from a new connection) it refreshes the claim.
@@ -804,6 +811,7 @@ export interface MethodResultsV2 {
   'workflow.save': { id: string; version: number; problems: WorkflowProblem[] }
   'workflow.delete': null
   'workflow.run': { runId: string; status: RunStatus }
+  'workflow.resolveMissed': null
   'workflowRun.list': { runs: WorkflowRunSummary[] }
   'workflowRun.get': { run: WorkflowRun }
   'workflowRun.cancel': null
@@ -814,7 +822,8 @@ export interface MethodResultsV2 {
   'task.setArchived': null
   'task.delete': null
   'task.reorder': null
-  'task.start': { worktreeId: string; sessionId: string; branch: string; linkWarnings?: string[] }
+  /** `sessionId` without `workflowId`; with it, `runId` or `runError` (W3a) */
+  'task.start': { worktreeId: string; sessionId?: string; branch: string; runId?: string; runError?: string; linkWarnings?: string[] }
   'promote.claim': PromoteClaimResult
   'worktree.commits': CommitInfo[]
   'branch.setTag': null

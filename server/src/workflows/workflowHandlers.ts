@@ -1,6 +1,8 @@
 // Workflows' v2 methods (PROTOCOL.md, "Workflows"). Workflows live on the project (the project topic
 // carries them and the active runs' summaries); a run's steps are read with workflowRun.get.
-import type { RunSubject, Workflow } from '../../../src/shared/model/workflows.ts'
+import type { RunSubject, RunTriggerFields, Workflow } from '../../../src/shared/model/workflows.ts'
+import { isTriggerKind } from '../../../src/shared/workflows/registry.ts'
+import { checkTestTrigger } from '../../../src/shared/workflows/validate.ts'
 import { deepEqual } from '../../../src/shared/sync/jsonDiff.ts'
 import { codedError } from '../errors.ts'
 import { recordSubject } from '../history/record.ts'
@@ -8,7 +10,7 @@ import { requireString } from '../validate.ts'
 import type { V2Context } from '../v2.ts'
 import { decideAvailability } from './decideStatus.ts'
 import { summaryOf, type WorkflowEngine } from './engine.ts'
-import { checkWorkflowInput, deleteWorkflow, saveWorkflow } from './model.ts'
+import { checkWorkflowInput, deleteWorkflow, findWorkflow, saveWorkflow } from './model.ts'
 import { isActive, type WorkflowRunStore } from './runStore.ts'
 
 type Handler = (params: any, ctx: V2Context) => unknown
@@ -107,8 +109,18 @@ export const workflowHandlers: Record<string, Handler> = {
       if (!repo) throw codedError('NOT_FOUND', `No worktree with id "${worktreeId}"`)
       subject = { repositoryId: repo.id, worktreeId }
     }
+    // W3a: a hand run of an event trigger runs on a test event, checked against the trigger
+    let trigger: RunTriggerFields | undefined
+    if (p.trigger !== undefined && p.trigger !== null) {
+      const node = findWorkflow(project.workflows ?? [], workflowId).nodes.find((n) => isTriggerKind(n.kind))
+      if (node) {
+        const checked = checkTestTrigger(node, p.trigger)
+        if (!checked.ok) throw codedError('BAD_REQUEST', checked.problem)
+        trigger = checked.trigger
+      }
+    }
     const by = ctx.attribution?.actor.kind ?? 'user'
-    const run = e.start(projectId, workflowId, { subject, inputs: p.inputs, by })
+    const run = e.start(projectId, workflowId, { subject, inputs: p.inputs, by, ...(trigger ? { trigger } : {}) })
     return { runId: run.id, status: run.status }
   },
 

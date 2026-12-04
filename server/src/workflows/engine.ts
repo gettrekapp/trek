@@ -45,6 +45,8 @@ export interface StartRequest {
   /**
    * The event's fields (W3a): absent for a hand run of Run by hand; an event's (the trigger router's)
    * or a hand run's test event for the other triggers. Its kind must be the workflow's trigger's.
+   * Only its kind is checked here: callers pass `checkTestTrigger`'s output (a hand run) or the router's
+   * `startOf` (an event), never a client's fields as they came. The run stores a copy.
    */
   trigger?: RunTriggerFields
 }
@@ -121,7 +123,7 @@ export class WorkflowEngine {
     const run: WorkflowRun = {
       id: this.newId(), projectId, workflowId, workflowName: w.name, workflowVersion: w.version,
       snapshot: structuredClone({ inputs: w.inputs, nodes: w.nodes, edges: w.edges }),
-      subject: req.subject, concurrencyKey: req.subject?.worktreeId ?? null, inputs, trigger: { ...fields, by: req.by } as RunTrigger, status: 'running', steps: [], startedAt: now, updatedAt: now
+      subject: req.subject, concurrencyKey: req.subject?.worktreeId ?? null, inputs, trigger: { ...structuredClone(fields), by: req.by } as RunTrigger, status: 'running', steps: [], startedAt: now, updatedAt: now
     }
     const busy = this.deps.runs.active().some((r) => r.projectId === projectId && r.workflowId === workflowId && keyOf(r) === run.concurrencyKey)
     if (busy && w.settings.concurrency === 'skip') throw codedError('CONFLICT', `${w.name} is already running on this ${req.subject ? 'worktree' : 'project'}`)

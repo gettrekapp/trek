@@ -967,10 +967,13 @@ export function createV2Backend(deps: V2BackendDeps): WindowBackend {
       },
       start: async (taskId, repositoryId) => {
         const { result, rev } = await requestWithRev('task.start', { projectId, taskId, repositoryId })
+        const sessionId = result.sessionId
+        // Without a workflowId the server always starts a session (W3a: Part B starts workflows here)
+        if (sessionId === undefined) throw new Error('the server started no session for the task')
         // Wait for the session's tab so the caller can show it.
-        const meta = await deps.whenProjected(() => deps.state().terminals[result.sessionId], rev)
+        const meta = await deps.whenProjected(() => deps.state().terminals[sessionId], rev)
         return {
-          sessionId: result.sessionId,
+          sessionId,
           ...(meta ? { windowWorktreeId: meta.worktreeId } : {}),
           ...(result.linkWarnings?.length ? { linkWarnings: result.linkWarnings } : {})
         }

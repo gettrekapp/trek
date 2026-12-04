@@ -1114,8 +1114,9 @@ export function startServer(
     poller.stop()
     prWatch?.stop()
     automations.stop()
-    workflows?.stop()
+    // The schedule first: a tick after the engine stops would only record refusals
     workflowSchedule?.stop()
+    workflows?.stop()
     // Shell steps' commands end with the server, not after it
     workflowEnv?.stopAll()
     promoteRequests.stop()
