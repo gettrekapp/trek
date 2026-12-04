@@ -1,9 +1,12 @@
 // Workflow runs in the project history (PROTOCOL.md, "Workflows"); never throws.
 import { MAX_HISTORY_FIELD, MAX_VALUE_TEXT, type HistoryActor } from '../../../src/shared/model/history.ts'
-import type { WorkflowRun } from '../../../src/shared/model/workflows.ts'
+import type { RunBy, WorkflowRun } from '../../../src/shared/model/workflows.ts'
 import type { HistoryStore } from '../history/store.ts'
 
-const ACTOR: Record<WorkflowRun['trigger']['by'], HistoryActor> = { user: { kind: 'user' }, mcp: { kind: 'mcp' }, trek: { kind: 'trek' } }
+/** Event-started runs (W3a) are Trek's */
+const ACTOR: Record<RunBy, HistoryActor> = {
+  user: { kind: 'user' }, mcp: { kind: 'mcp' }, trek: { kind: 'trek' }, schedule: { kind: 'trek' }, pr: { kind: 'trek' }, task: { kind: 'trek' }
+}
 
 export function recordWorkflowRun(history: HistoryStore | undefined, run: WorkflowRun): void {
   if (!history) return

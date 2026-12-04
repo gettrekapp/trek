@@ -1,6 +1,8 @@
 // Workflows (PROTOCOL.md, "Workflows"): a project's no-code processes, as node graphs the server
 // runs step by step. Type-only, so it is safe for `node --test`, the daemon and the phone.
 
+import type { AutomationMissed } from './types.ts'
+
 /** A property's type. `nullable`: the value may be null (no ticket, an optional input). */
 export type PropertyType =
   | { kind: 'string'; nullable?: boolean }
@@ -25,6 +27,9 @@ export interface WorkflowInput {
 
 export type NodeKind =
   | 'trigger.manual'
+  | 'trigger.schedule'
+  | 'trigger.pr'
+  | 'trigger.task'
   | 'logic.if'
   | 'logic.end'
   | 'logic.wait'
@@ -38,6 +43,42 @@ export type NodeKind =
   | 'action.linkPr'
   | 'decide.ask'
   | 'decide.request'
+
+/** The trigger kinds (W3a adds schedule, PR event and task started); a workflow has exactly one */
+export const TRIGGER_KINDS = ['trigger.manual', 'trigger.schedule', 'trigger.pr', 'trigger.task'] as const
+export type TriggerKind = (typeof TRIGGER_KINDS)[number]
+
+/** What a PR trigger listens for: the pull request watch's events (src/shared/prWatch.ts `PrEvent` kinds) */
+export const PR_TRIGGER_EVENTS = ['checksFailed', 'checksPassed', 'comments', 'conflict', 'merged', 'closed'] as const
+export type PrTriggerEvent = (typeof PR_TRIGGER_EVENTS)[number]
+
+/** Who started a run: a hand run's caller (user, mcp, trek), or the event source that started it (W3a) */
+export const RUN_BY = ['user', 'mcp', 'trek', 'schedule', 'pr', 'task'] as const
+export type RunBy = (typeof RUN_BY)[number]
+
+/** The task a task-started run is for: `task.*` in its expressions */
+export interface RunTask {
+  id: string
+  title: string
+  /** The task's details ('' when it has none) */
+  description: string
+  /** The branch made for it */
+  branch: string
+}
+
+/**
+ * What started a run (`run.trigger`); `kind` is the trigger node's kind without `trigger.`. `test`: a
+ * hand run of an event trigger with a test event (its `by` is the caller). A run stored before W3a has no `test`.
+ */
+export type RunTrigger =
+  | { kind: 'manual'; by: RunBy; test: false }
+  | { kind: 'schedule'; by: RunBy; test: boolean; slot: number }
+  | { kind: 'pr'; by: RunBy; test: boolean; event: PrTriggerEvent; checks: string[]; comments: number }
+  | { kind: 'task'; by: RunBy; test: boolean; task: RunTask }
+
+type WithoutBy<T> = T extends unknown ? Omit<T, 'by'> : never
+/** A run's trigger without `by`: what an event, or a hand run's test event, gives the engine's start */
+export type RunTriggerFields = WithoutBy<RunTrigger>
 
 export type OnError = 'fail' | 'continue' | 'route'
 
@@ -93,7 +134,9 @@ export interface WorkflowRunSummary {
   status: RunStatus
   subject: RunSubject | null
   /** Who started it: the run's `trigger.by` */
-  by: 'user' | 'mcp' | 'trek'
+  by: RunBy
+  /** W3a: present (true) when the run was a hand run with a test event */
+  test?: true
   startedAt: number
   /** Bumped by every change to the run */
   updatedAt: number
@@ -121,6 +164,14 @@ export interface Workflow {
   updatedAt: number
   /** The newest run's summary; set by the server */
   lastRun?: WorkflowRunSummary
+  /** W3a, set by the server: a schedule trigger's next slot, while the workflow is on */
+  nextRunAt?: number
+  /** W3a, set by the server: the latest event that could not start a run; cleared by the next event that does */
+  lastTriggerProblem?: { at: number; text: string }
+  /** W3a, set by the server: a schedule trigger's slots that passed while it could not run, for the missed-runs prompt */
+  missed?: AutomationMissed
+  /** W3a, the server's own bookkeeping (clients ignore it): the latest schedule slot handled */
+  scheduleState?: { lastSlot: number }
 }
 
 /** What `workflow.save` takes (no id = create) */
@@ -222,7 +273,7 @@ export interface WorkflowRun {
   /** The subject worktree id at start, or null; fixed for the run's life — runs with the same workflow and key don't overlap per settings.concurrency */
   concurrencyKey: string | null
   inputs: Record<string, unknown>
-  trigger: { kind: 'manual'; by: 'user' | 'mcp' | 'trek' }
+  trigger: RunTrigger
   status: RunStatus
   steps: StepRecord[]
   wait?: WaitCondition
@@ -281,3 +332,6 @@ export const REQUEST_RESERVED_KEYS: readonly string[] = ['timeout', 'error']
 export const MAX_REQUEST_LABEL = 60
 /** [min, max] minutes of a Request decision's timeout */
 export const REQUEST_TIMEOUT_LIMITS = [1, 10080] as const
+
+/** Characters kept of a workflow's lastTriggerProblem text */
+export const MAX_TRIGGER_PROBLEM = 300

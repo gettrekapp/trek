@@ -70,6 +70,13 @@ export function defaultConfig(kind: NodeKind, ctx: DefaultsContext): Record<stri
   switch (kind) {
     case 'trigger.manual':
       return {}
+    case 'trigger.schedule':
+      // Weekdays at 09:00 in this computer's time zone
+      return { cron: '0 9 * * 1-5', timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone }
+    case 'trigger.pr':
+      return { events: ['checksFailed'] }
+    case 'trigger.task':
+      return {}
     case 'logic.if':
       return { condition: '' }
     case 'logic.end':
@@ -117,6 +124,9 @@ export function defaultConfig(kind: NodeKind, ctx: DefaultsContext): Record<stri
 
 const ID_BASE: Record<NodeKind, string> = {
   'trigger.manual': 'manual',
+  'trigger.schedule': 'schedule',
+  'trigger.pr': 'prEvent',
+  'trigger.task': 'taskStart',
   'logic.if': 'if',
   'logic.end': 'end',
   'logic.wait': 'wait',
@@ -148,7 +158,7 @@ export type PaletteGroup = { group: NodeGroup; title: string; kinds: readonly No
 
 /** The palette, in order; each Decide kind is shown only by a server that runs it (paletteGroups) */
 export const PALETTE: readonly PaletteGroup[] = [
-  { group: 'trigger', title: 'Triggers', kinds: ['trigger.manual'] },
+  { group: 'trigger', title: 'Triggers', kinds: ['trigger.manual', 'trigger.schedule', 'trigger.pr', 'trigger.task'] },
   {
     group: 'action',
     title: 'Actions',
@@ -160,16 +170,25 @@ export const PALETTE: readonly PaletteGroup[] = [
 
 /**
  * The palette's groups for this server: Decide only with `workflowDecide`, Request decision only with
- * `workflowRequest` (an older server refuses the kind); the Decide group goes when it offers neither.
+ * `workflowRequest`, the event triggers only with `workflowTriggers` (an older server refuses those
+ * kinds); the Decide group goes when it offers neither. Run by hand is always offered.
  */
-export function paletteGroups(decide: boolean, request = false): readonly PaletteGroup[] {
-  const offered = (k: NodeKind): boolean => (k === 'decide.ask' ? decide : k === 'decide.request' ? request : true)
-  return PALETTE.map((g) => (g.group === 'decide' ? { ...g, kinds: g.kinds.filter(offered) } : g)).filter((g) => g.kinds.length > 0)
+export function paletteGroups(decide: boolean, request = false, triggers = false): readonly PaletteGroup[] {
+  const offered = (k: NodeKind): boolean => {
+    if (k === 'decide.ask') return decide
+    if (k === 'decide.request') return request
+    if (NODE_DEFS[k].group === 'trigger' && k !== 'trigger.manual') return triggers
+    return true
+  }
+  return PALETTE.map((g) => (g.group === 'decide' || g.group === 'trigger' ? { ...g, kinds: g.kinds.filter(offered) } : g)).filter((g) => g.kinds.length > 0)
 }
 
 /** One line on what a kind does: the palette's and the quick-add's */
 export const KIND_LINES: Record<NodeKind, string> = {
   'trigger.manual': 'Starts when you press Run',
+  'trigger.schedule': 'Starts at set times',
+  'trigger.pr': 'Starts when a pull request changes',
+  'trigger.task': 'Starts when you start a task with it',
   'logic.if': 'Goes one of two ways on a condition',
   'logic.end': 'Ends the run',
   'logic.wait': 'Waits some minutes',

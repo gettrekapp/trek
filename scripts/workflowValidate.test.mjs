@@ -1,7 +1,8 @@
 // scripts/workflowValidate.test.mjs — the node registry (registry.ts) and graph validation (validate.ts).
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { NODE_DEFS, portsOf, isNodeKind, decideKeys, decideOptions, requestKeys, requestOptions } from '../src/shared/workflows/registry.ts'
+import { NODE_DEFS, portsOf, isNodeKind, decideKeys, decideOptions, requestKeys, requestOptions, isTriggerKind, prTriggerEvents } from '../src/shared/workflows/registry.ts'
+import { TRIGGER_KINDS, PR_TRIGGER_EVENTS, RUN_BY } from '../src/shared/model/workflows.ts'
 
 const node = (id, kind, config = {}, extra = {}) => ({ id, kind, position: { x: 0, y: 0 }, config, ...extra })
 
@@ -15,6 +16,47 @@ test('registry: every kind is defined, ports follow config and onError', () => {
   assert.deepEqual(NODE_DEFS['action.shell'].check({}).map((p) => [p.field, p.message]), [['command', 'Command is empty']])
   assert.deepEqual(NODE_DEFS['logic.wait'].check({ minutes: 0 }).map((p) => p.message), ['Minutes must be a whole number from 1 to 10080'])
   assert.equal(NODE_DEFS['action.startAgent'].waits({ wait: false }), false)
+})
+
+const triggerMessages = (kind, config) => NODE_DEFS[kind].check(config).map((p) => `${p.field}: ${p.message}`)
+
+test('registry: the trigger kinds (W3a): one next port, no outputs, nothing outside the run', () => {
+  assert.deepEqual(Object.keys(NODE_DEFS).filter((k) => NODE_DEFS[k].group === 'trigger'), [...TRIGGER_KINDS])
+  assert.deepEqual(TRIGGER_KINDS.map((k) => NODE_DEFS[k].label), ['Run by hand', 'On a schedule', 'On a PR event', 'When a task starts'])
+  for (const k of TRIGGER_KINDS) {
+    assert.equal(isTriggerKind(k), true, k)
+    assert.deepEqual(portsOf(node('t', k, {})), ['next'], k)
+    assert.deepEqual(NODE_DEFS[k].outputs({}), {}, k)
+    assert.deepEqual([NODE_DEFS[k].sideEffects, NODE_DEFS[k].needsWorktree, NODE_DEFS[k].waits({})], [false, false, false], k)
+  }
+  assert.equal(isTriggerKind('action.shell'), false)
+  assert.equal(isTriggerKind('trigger.nope'), false)
+  assert.deepEqual([...PR_TRIGGER_EVENTS], ['checksFailed', 'checksPassed', 'comments', 'conflict', 'merged', 'closed'])
+  assert.deepEqual([...RUN_BY], ['user', 'mcp', 'trek', 'schedule', 'pr', 'task'])
+})
+
+test('registry: a schedule trigger needs a cron that runs at most every 5 minutes, a time zone, and a whole pin or none', () => {
+  assert.deepEqual(triggerMessages('trigger.schedule', { cron: '0 9 * * 1-5', timeZone: 'Europe/Paris' }), [])
+  assert.deepEqual(triggerMessages('trigger.schedule', { cron: '0 9 * * 1-5', timeZone: 'UTC', worktree: { repoId: 'r1', branch: 'main' } }), [])
+  assert.deepEqual(triggerMessages('trigger.schedule', { cron: 'soon', timeZone: 'UTC' }), ['cron: Not a schedule: a cron expression has 5 fields: minute hour day-of-month month day-of-week'])
+  assert.deepEqual(triggerMessages('trigger.schedule', { cron: '* * * * *', timeZone: 'UTC' }), ['cron: Runs at most every 5 minutes'])
+  assert.deepEqual(triggerMessages('trigger.schedule', { cron: '0 0 30 2 *', timeZone: 'UTC' }), ['cron: Never runs: no date matches it'])
+  assert.deepEqual(triggerMessages('trigger.schedule', { cron: '0 9 * * *', timeZone: 'Mars/Base' }), ["timeZone: Mars/Base isn't a time zone"])
+  assert.deepEqual(triggerMessages('trigger.schedule', {}), [
+    'cron: Not a schedule: a cron expression has 5 fields: minute hour day-of-month month day-of-week',
+    'timeZone: Pick a time zone'
+  ])
+  assert.deepEqual(triggerMessages('trigger.schedule', { cron: '0 9 * * *', timeZone: 'UTC', worktree: { repoId: 'r1' } }), ['worktree: Pick a repository and a branch, or no worktree'])
+})
+
+test('registry: a PR trigger needs known events, each once; a task trigger needs nothing', () => {
+  assert.deepEqual(triggerMessages('trigger.pr', { events: ['checksFailed', 'merged'] }), [])
+  assert.deepEqual(triggerMessages('trigger.pr', { events: [] }), ['events: Pick at least one event'])
+  assert.deepEqual(triggerMessages('trigger.pr', {}), ['events: Pick at least one event'])
+  assert.deepEqual(triggerMessages('trigger.pr', { events: ['opened', 'merged', 'merged'] }), ["events: opened isn't a PR event", 'events: merged is picked twice'])
+  assert.deepEqual(prTriggerEvents({ events: ['merged', 'nope', 'merged', 3, 'closed'] }), ['merged', 'closed'])
+  assert.deepEqual(prTriggerEvents({}), [])
+  assert.deepEqual(triggerMessages('trigger.task', {}), [])
 })
 
 const decideConfig = (over = {}) => ({

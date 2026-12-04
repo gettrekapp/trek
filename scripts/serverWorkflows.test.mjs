@@ -167,7 +167,7 @@ test('a run started over MCP is triggered by mcp', async () => {
   const { id } = (await s.call('workflow.save', { workflow: draft() })).result
   const { runId } = (await s.call('workflow.run', { workflowId: id, worktreeId: 'wt1' }, MCP)).result
   await s.workflows.settled('p1', runId)
-  assert.deepEqual((await s.call('workflowRun.get', { runId })).result.run.trigger, { kind: 'manual', by: 'mcp' })
+  assert.deepEqual((await s.call('workflowRun.get', { runId })).result.run.trigger, { kind: 'manual', by: 'mcp', test: false })
 })
 
 test('workflow.save: expectedVersion matches, is stale (CONFLICT), or is left out; an identical save keeps the version', async () => {

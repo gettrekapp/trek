@@ -3,7 +3,7 @@
 // session events and timers resume it. One loop per run; runs are independent. Nothing a handler
 // or the store throws escapes: a step fails, or the run fails with an internal error.
 import type { Project } from '../../../src/shared/model/types'
-import type { NodeKind, PendingWorkflowDecision, RunSubject, StepRecord, WorkflowNode, WorkflowRun, WorkflowRunSummary } from '../../../src/shared/model/workflows.ts'
+import type { NodeKind, PendingWorkflowDecision, RunBy, RunSubject, StepRecord, WorkflowNode, WorkflowRun, WorkflowRunSummary } from '../../../src/shared/model/workflows.ts'
 import { MAX_RUN_INPUT_TEXT, MAX_RUN_STEPS } from '../../../src/shared/model/workflows.ts'
 import { NODE_DEFS, portsOf } from '../../../src/shared/workflows/registry.ts'
 import { validateWorkflow } from '../../../src/shared/workflows/validate.ts'
@@ -40,7 +40,7 @@ export interface EngineDeps {
 export interface StartRequest {
   subject: RunSubject | null
   inputs: unknown
-  by: 'user' | 'mcp' | 'trek'
+  by: RunBy
 }
 
 type SessionEnd = 'done' | 'complete' | 'exited'
@@ -108,7 +108,7 @@ export class WorkflowEngine {
     const run: WorkflowRun = {
       id: this.newId(), projectId, workflowId, workflowName: w.name, workflowVersion: w.version,
       snapshot: structuredClone({ inputs: w.inputs, nodes: w.nodes, edges: w.edges }),
-      subject: req.subject, concurrencyKey: req.subject?.worktreeId ?? null, inputs, trigger: { kind: 'manual', by: req.by }, status: 'running', steps: [], startedAt: now, updatedAt: now
+      subject: req.subject, concurrencyKey: req.subject?.worktreeId ?? null, inputs, trigger: { kind: 'manual', by: req.by, test: false }, status: 'running', steps: [], startedAt: now, updatedAt: now
     }
     const busy = this.deps.runs.active().some((r) => r.projectId === projectId && r.workflowId === workflowId && keyOf(r) === run.concurrencyKey)
     if (busy && w.settings.concurrency === 'skip') throw codedError('CONFLICT', `${w.name} is already running on this ${req.subject ? 'worktree' : 'project'}`)

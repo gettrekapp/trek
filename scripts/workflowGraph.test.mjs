@@ -79,6 +79,11 @@ test('defaultConfig: every kind has one, and each passes its own check except fo
   assert.deepEqual(defaultConfig('decide.request', ctx), { question: '', options: [{ key: 'approve', label: 'Approve' }, { key: 'reject', label: 'Reject' }] })
   assert.deepEqual(NODE_DEFS['decide.request'].check(defaultConfig('decide.request', ctx)).map((p) => p.field), ['question'])
   assert.equal(newNodeId('decide.request', ['request1']), 'request2')
+  assert.deepEqual(defaultConfig('trigger.schedule', ctx), { cron: '0 9 * * 1-5', timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone })
+  assert.deepEqual(defaultConfig('trigger.pr', ctx), { events: ['checksFailed'] })
+  assert.deepEqual(defaultConfig('trigger.task', ctx), {})
+  for (const kind of ['trigger.schedule', 'trigger.pr', 'trigger.task']) assert.deepEqual(NODE_DEFS[kind].check(defaultConfig(kind, ctx)), [], kind)
+  assert.deepEqual(['trigger.schedule', 'trigger.pr', 'trigger.task'].map((k) => newNodeId(k, [])), ['schedule1', 'prEvent1', 'taskStart1'])
 })
 
 test('newNodeId: the kind\'s base and the smallest free number', () => {
@@ -330,6 +335,13 @@ test('paletteGroups: the Decide group only when the server has it; quick-add fol
   assert.equal(quickAddItems(base(), 'decide', paletteGroups(true)).includes('decide.ask'), true)
   assert.equal(quickAddItems(base(), 'decide').includes('decide.ask'), false, 'without groups, no Decide (fail safe)')
   assert.equal(quickAddItems(base(), '').includes('decide.ask'), false)
+})
+
+test('paletteGroups: the event triggers only with workflowTriggers (W3a); Run by hand always', () => {
+  assert.deepEqual(PALETTE.find((g) => g.group === 'trigger')?.kinds, ['trigger.manual', 'trigger.schedule', 'trigger.pr', 'trigger.task'])
+  assert.deepEqual(paletteGroups(true, true).find((g) => g.group === 'trigger')?.kinds, ['trigger.manual'])
+  assert.deepEqual(paletteGroups(false).find((g) => g.group === 'trigger')?.kinds, ['trigger.manual'])
+  assert.deepEqual(paletteGroups(true, true, true).find((g) => g.group === 'trigger')?.kinds, ['trigger.manual', 'trigger.schedule', 'trigger.pr', 'trigger.task'])
 })
 
 test('decideOptions: the options as stored; non-objects dropped, a missing key or description read as empty', () => {

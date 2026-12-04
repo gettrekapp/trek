@@ -111,7 +111,7 @@ test('a server with a runs dir runs workflows, stores their runs, and drops them
     await new Promise((r) => setTimeout(r, 20))
   }
   assert.equal(run.status, 'succeeded')
-  assert.deepEqual(run.trigger, { kind: 'manual', by: 'user' })
+  assert.deepEqual(run.trigger, { kind: 'manual', by: 'user', test: false })
   const file = join(s.runsDir, 'p1.json')
   assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')).runs.map((r) => r.id), [ran.result.runId])
   assert.equal((await s.request('project.delete', { projectId: 'p1' })).ok, true)

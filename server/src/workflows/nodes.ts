@@ -202,6 +202,10 @@ async function decide(ctx: NodeRunContext): Promise<NodeResult> {
 
 export const NODE_HANDLERS: Record<NodeKind, NodeHandler> = {
   'trigger.manual': { run: next },
+  // W3a: an event trigger only starts the run; its event's fields are the run's trigger values
+  'trigger.schedule': { run: next },
+  'trigger.pr': { run: next },
+  'trigger.task': { run: next },
   'logic.end': { run: async () => ({ port: '' }) },
   'logic.if': {
     run: async (ctx) => ({ port: evalExpr(str(ctx.node.config.condition), ctx.values) === true ? 'true' : 'false' })

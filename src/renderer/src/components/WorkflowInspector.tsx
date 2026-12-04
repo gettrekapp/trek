@@ -330,6 +330,10 @@ function KindFields({ node, draft, scope, disabled, set }: KindProps): React.JSX
       )
     case 'decide.ask':
       return null // StepInspector draws DecideFields, which needs the graph
+    case 'trigger.schedule':
+    case 'trigger.pr':
+    case 'trigger.task':
+      return null // Task 11 draws the trigger fields
     case 'decide.request':
       return null // StepInspector draws RequestFields, which needs the graph
   }

@@ -1,7 +1,11 @@
 // The node kinds a workflow is built from (PROTOCOL.md, "Workflows"): one definition each, read by
 // the server's engine and validation and by the canvas, so the two always agree.
-import type { DecideOption, NodeKind, PropertyType, RequestOption, WorkflowNode, WorkflowProblem } from '../model/workflows.ts'
-import { DECIDE_KEY_RE, DECIDE_LIMITS, DECIDE_RESERVED_KEYS, MAX_DECIDE_STATE, MAX_REQUEST_LABEL, REQUEST_LIMITS, REQUEST_RESERVED_KEYS, REQUEST_TIMEOUT_LIMITS } from '../model/workflows.ts'
+import type { DecideOption, NodeKind, PrTriggerEvent, PropertyType, RequestOption, TriggerKind, WorkflowNode, WorkflowProblem } from '../model/workflows.ts'
+import {
+  DECIDE_KEY_RE, DECIDE_LIMITS, DECIDE_RESERVED_KEYS, MAX_DECIDE_STATE, MAX_REQUEST_LABEL, PR_TRIGGER_EVENTS, REQUEST_LIMITS, REQUEST_RESERVED_KEYS,
+  REQUEST_TIMEOUT_LIMITS, TRIGGER_KINDS
+} from '../model/workflows.ts'
+import { minGapOk, nextSlot, parseCron, validTimeZone, type CronSpec } from '../cron.ts'
 import { T } from './properties.ts'
 
 export type NodeGroup = 'trigger' | 'action' | 'logic' | 'decide'
@@ -52,6 +56,48 @@ const next = (): string[] => ['next']
 const never = (): boolean => false
 const noExpr = (): ExpressionField[] => []
 export const isObject = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v)
+
+/** A PR trigger's events, read leniently: known ones only, each once, in order */
+export function prTriggerEvents(config: Record<string, unknown>): PrTriggerEvent[] {
+  if (!Array.isArray(config.events)) return []
+  const known = config.events.filter((e): e is PrTriggerEvent => (PR_TRIGGER_EVENTS as readonly unknown[]).includes(e))
+  return [...new Set(known)]
+}
+
+function checkSchedule(c: Record<string, unknown>): WorkflowProblem[] {
+  const problems: WorkflowProblem[] = []
+  let spec: CronSpec | undefined
+  try {
+    spec = parseCron(str(c.cron))
+  } catch (err) {
+    problems.push(problem('cron', `Not a schedule: ${err instanceof Error ? err.message : String(err)}`))
+  }
+  const tz = str(c.timeZone)
+  const tzOk = validTimeZone(tz)
+  if (!tzOk) problems.push(problem('timeZone', tz === '' ? 'Pick a time zone' : `${tz} isn't a time zone`))
+  if (spec && tzOk) {
+    const now = Date.now()
+    if (nextSlot(spec, tz, now) === undefined) problems.push(problem('cron', 'Never runs: no date matches it'))
+    else if (!minGapOk(spec, tz, now)) problems.push(problem('cron', 'Runs at most every 5 minutes'))
+  }
+  // The pin's repository is checked when the schedule fires (the router refuses a pin whose worktree is gone)
+  const pin = c.worktree
+  if (pin !== undefined && !(isObject(pin) && str(pin.repoId) !== '' && str(pin.branch).trim() !== '')) {
+    problems.push(problem('worktree', 'Pick a repository and a branch, or no worktree'))
+  }
+  return problems
+}
+
+function checkPrTrigger(c: Record<string, unknown>): WorkflowProblem[] {
+  const events = c.events
+  if (!Array.isArray(events) || events.length === 0) return [problem('events', 'Pick at least one event')]
+  const problems: WorkflowProblem[] = []
+  for (const e of new Set(events)) {
+    if (!(PR_TRIGGER_EVENTS as readonly unknown[]).includes(e)) problems.push(problem('events', `${String(e)} isn't a PR event`))
+    else if (events.filter((x) => x === e).length > 1) problems.push(problem('events', `${String(e)} is picked twice`))
+  }
+  return problems
+}
 
 /** A Decide step's options, read leniently: non-objects dropped, a missing key or description as '' */
 export function decideOptions(config: Record<string, unknown>): DecideOption[] {
@@ -147,12 +193,19 @@ const action = (kind: NodeKind, label: string, d: Partial<NodeDef>): NodeDef => 
   needsWorktree: false, sideEffects: true, waits: never, ...d
 })
 
+const trigger = (kind: TriggerKind, label: string, check: NodeDef['check']): NodeDef => ({
+  kind, group: 'trigger', label, ports: next, outputs: none, check, expressions: noExpr, needsWorktree: false, sideEffects: false, waits: never
+})
+
 export const NODE_DEFS: Record<NodeKind, NodeDef> = {
   'trigger.manual': {
     kind: 'trigger.manual', group: 'trigger', label: 'Run by hand', ports: next, outputs: none,
     check: (c) => (c.allowNoWorktree === undefined || typeof c.allowNoWorktree === 'boolean' ? [] : [problem('allowNoWorktree', 'Allow runs without a worktree must be yes or no')]),
     expressions: noExpr, needsWorktree: false, sideEffects: false, waits: never
   },
+  'trigger.schedule': trigger('trigger.schedule', 'On a schedule', checkSchedule),
+  'trigger.pr': trigger('trigger.pr', 'On a PR event', checkPrTrigger),
+  'trigger.task': trigger('trigger.task', 'When a task starts', () => []),
   'logic.if': {
     kind: 'logic.if', group: 'logic', label: 'If', ports: () => ['true', 'false'], outputs: none,
     check: (c) => required(c, 'condition', 'Condition'),
@@ -233,6 +286,10 @@ export const NODE_DEFS: Record<NodeKind, NodeDef> = {
 
 export function isNodeKind(kind: unknown): kind is NodeKind {
   return typeof kind === 'string' && Object.hasOwn(NODE_DEFS, kind)
+}
+
+export function isTriggerKind(kind: unknown): kind is TriggerKind {
+  return typeof kind === 'string' && (TRIGGER_KINDS as readonly string[]).includes(kind)
 }
 
 /** Whether a step of this kind can route its errors to an error port (triggers and End cannot) */
