@@ -422,3 +422,17 @@ test("a server's push with runId opens the run view", () => {
   const { runId: _dropped, ...older } = push
   assert.deepEqual(routeTap(older, true, routeData, notificationRoute), mobileRoutes.worktreeRoute('entry-1', 'p', 'w'))
 })
+
+// ── The screens ──────────────────────────────────────────────────────────────────────────────
+import { existsSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
+
+/** The screen file expo-router serves a route from: `<pathname>.tsx` or `<pathname>/index.tsx` under apps/mobile/app */
+function screenFile(route) {
+  const base = fileURLToPath(new URL(`../apps/mobile/app${route.pathname}`, import.meta.url))
+  return [`${base}.tsx`, `${base}/index.tsx`].find((f) => existsSync(f))
+}
+
+test('screens: the Workflows list is at its route', () => {
+  assert.ok(screenFile(mobileRoutes.workflowsRoute('a', 'p')), 'app/project/[serverId]/[projectId]/workflows/index.tsx')
+})
