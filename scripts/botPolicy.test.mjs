@@ -20,13 +20,13 @@ const trek = (name) => `mcp__trek-dev__${name}`
 const bash = (command) => ({ tool: 'Bash', input: { command } })
 
 test('free Trek tools are allowed', { skip }, () => {
-  for (const name of ['list_worktrees', 'enqueue_prompt', 'remove_queued_prompt', 'get_stack', 'stop_stack', 'set_worktree_note', 'request_approval', 'list_automations', 'get_review_comments', 'add_review_comment', 'remove_review_comment', 'rename_session', 'mark_session_complete', 'get_pull_request', 'get_selected_worktree', 'list_tasks', 'get_task', 'save_task', 'complete_task', 'archive_task', 'get_worktree_history', 'get_project_history', 'sim_device', 'sim_screenshot', 'sim_describe_ui', 'sim_logs']) {
+  for (const name of ['list_worktrees', 'enqueue_prompt', 'remove_queued_prompt', 'get_stack', 'stop_stack', 'set_worktree_note', 'request_approval', 'list_automations', 'get_review_comments', 'add_review_comment', 'remove_review_comment', 'rename_session', 'mark_session_complete', 'get_pull_request', 'get_selected_worktree', 'list_tasks', 'get_task', 'save_task', 'complete_task', 'archive_task', 'get_worktree_history', 'get_project_history', 'list_workflows', 'list_workflow_runs', 'get_workflow_run', 'sim_device', 'sim_screenshot', 'sim_describe_ui', 'sim_logs']) {
     assert.equal(decide({ tool: trek(name), input: {} }, ctx()).decision, 'allow', name)
   }
 })
 
 test('ask-tier Trek tools need approval', { skip }, () => {
-  for (const name of ['close_session', 'unload_worktree', 'promote_to_primary', 'save_session_type', 'delete_session_type', 'save_automation', 'delete_automation', 'run_automation', 'focus_session']) {
+  for (const name of ['close_session', 'unload_worktree', 'promote_to_primary', 'save_session_type', 'delete_session_type', 'save_automation', 'delete_automation', 'run_automation', 'focus_session', 'run_workflow', 'cancel_workflow_run', 'answer_workflow_decision']) {
     assert.equal(decide({ tool: trek(name), input: {} }, ctx()).decision, 'ask', name)
   }
 })
@@ -87,6 +87,7 @@ test('overrides move items between free and ask', { skip }, () => {
 
 test('anything that runs or deletes outside the sandbox always needs approval, whatever the overrides say', { skip }, () => {
   const names = ['start_session', 'restart_session', 'send_prompt', 'send_keys', 'start_stack', 'create_worktree', 'load_worktree', 'remove_worktree', 'save_session_type', 'delete_session_type', 'save_automation', 'delete_automation', 'run_automation',
+    'run_workflow', 'cancel_workflow_run', 'answer_workflow_decision',
     'sim_boot', 'sim_shutdown', 'sim_use_own_device', 'sim_tap', 'sim_swipe', 'sim_type', 'sim_press', 'sim_open_url', 'sim_install_app', 'sim_launch_app']
   assert.deepEqual([...ALWAYS_ASK_TOOLS].sort(), [...names].sort())
   const overrides = { free: names }
