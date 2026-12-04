@@ -101,6 +101,8 @@ function WorkflowPicker({ workflows, onPick, onCancel }: { workflows: Workflow[]
 interface StartState {
   taskId: string
   busy: boolean
+  /** The workflow this start runs (W3a): its button, not Start in new worktree, says Starting… */
+  workflowId?: string
   error?: string
   /** Not an error: what the window could not show yet */
   notice?: string
@@ -209,11 +211,11 @@ function TaskDetail({
       <FieldError state={status} />
       <div className="tasks-actions">
         <button className="primary-action" disabled={offline || archived || anyStarting} onClick={onStart}>
-          {starting ? 'Starting…' : 'Start in new worktree'}
+          {starting && !start?.workflowId ? 'Starting…' : 'Start in new worktree'}
         </button>
         {workflows.length > 0 && (
           <button className="task-start-workflow" disabled={offline || archived || anyStarting} onClick={onStartWithWorkflow}>
-            Start with workflow…
+            {starting && start?.workflowId ? 'Starting…' : 'Start with workflow…'}
           </button>
         )}
         <button disabled={offline} onClick={() => void act(() => leaving(() => tasks.setCompleted(task.id, !completed)))}>
@@ -355,6 +357,11 @@ export function TasksPanel({ visible }: Props): React.JSX.Element {
     setPickingWorkflow(false)
     setStartWorkflow(null)
   }, [selectedId])
+  // The last workflow a task can start with went away (turned off, changed or removed): the question closes.
+  const noTaskWorkflows = taskWorkflows.length === 0
+  useEffect(() => {
+    if (noTaskWorkflows) setPickingWorkflow(false)
+  }, [noTaskWorkflows])
   const pane = useListDetail({ hasSelection: selected !== undefined, scroller: '.tasks-panel', selectedRow: '.ld-row.selected .ld-row-main' })
   const { root } = pane
   useLayoutEffect(() => {
@@ -433,7 +440,7 @@ export function TasksPanel({ visible }: Props): React.JSX.Element {
     setPicking(false)
     setPickingWorkflow(false)
     setStartWorkflow(null)
-    setStart({ taskId: task.id, busy: true })
+    setStart({ taskId: task.id, busy: true, ...(workflowId ? { workflowId } : {}) })
     try {
       const { sessionId, windowWorktreeId, branch, runId, runError, linkWarnings } = await getBackend().tasks.start(task.id, repositoryId, workflowId)
       // The page closes on the new tab or run: a warning goes where it is seen.
