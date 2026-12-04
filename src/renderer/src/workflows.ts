@@ -487,6 +487,21 @@ export function prEventsOf(config: Record<string, unknown>): PrTriggerEvent[] {
   return PR_TRIGGER_EVENTS.filter((e) => events.includes(e))
 }
 
+/** The review events (W3b): a server without workflowWrites refuses them */
+const REVIEW_PR_EVENTS: readonly PrTriggerEvent[] = ['approved', 'changesRequested']
+
+/**
+ * The events a PR trigger's inspector offers, in PR_TRIGGER_EVENTS' order. All of them with `writes` (feature workflowWrites).
+ * Without it: the W3a events, plus a review event already stored, marked `needsNewer`, so it shows and can be unticked.
+ */
+export function prEventChoices(config: Record<string, unknown>, writes: boolean): { event: PrTriggerEvent; needsNewer: boolean }[] {
+  const stored = prEventsOf(config)
+  return PR_TRIGGER_EVENTS.filter((e) => writes || !REVIEW_PR_EVENTS.includes(e) || stored.includes(e)).map((event) => ({
+    event,
+    needsNewer: !writes && REVIEW_PR_EVENTS.includes(event)
+  }))
+}
+
 /** A Schedule trigger's pinned worktree (a repository of the project and a branch, maybe still being typed); null: none */
 export function schedulePin(config: Record<string, unknown>): { repoId: string; branch: string } | null {
   const w = config.worktree

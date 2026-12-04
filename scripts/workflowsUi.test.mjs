@@ -29,6 +29,7 @@ import {
   parseOptions,
   PR_EVENT_LABEL,
   prEventsOf,
+  prEventChoices,
   problemsOf,
   runBlocked,
   runErrorText,
@@ -60,6 +61,7 @@ import {
   withTestEvent
 } from '../src/renderer/src/workflows.ts'
 import { localTimeZone } from '../src/renderer/src/workflowGraph.ts'
+import { PR_TRIGGER_EVENTS } from '../src/shared/model/workflows.ts'
 import { checkTestTrigger, sampleTrigger, validateWorkflow } from '../src/shared/workflows/validate.ts'
 
 const trigger = (config = {}) => ({ id: 'trigger', kind: 'trigger.manual', position: { x: 0, y: 0 }, config })
@@ -531,4 +533,17 @@ test('workflowsForTask: the enabled, valid workflows that start on a task, by na
   const list = [onTask('b'), onTask('a', { name: 'A first' }), onTask('c', { enabled: false }), wf('m'), onTask('x', { enabled: false, edges: [] })]
   assert.deepEqual(workflowsForTask(list).map((w) => w.id), ['a', 'b'])
   assert.deepEqual(workflowsForTask(undefined), [])
+})
+
+test('prEventChoices: every PR event with workflowWrites; without it, the review events only when stored, marked', () => {
+  const reviews = ['approved', 'changesRequested']
+  const w3a = PR_TRIGGER_EVENTS.filter((e) => !reviews.includes(e))
+  assert.deepEqual(prEventChoices({ events: ['checksFailed'] }, true), PR_TRIGGER_EVENTS.map((event) => ({ event, needsNewer: false })))
+  assert.deepEqual(prEventChoices({ events: ['checksFailed'] }, false), w3a.map((event) => ({ event, needsNewer: false })))
+  assert.deepEqual(
+    prEventChoices({ events: ['changesRequested', 'merged'] }, false),
+    [...w3a.map((event) => ({ event, needsNewer: false })), { event: 'changesRequested', needsNewer: true }],
+    'a stored review event stays, so it can be unticked'
+  )
+  assert.deepEqual(prEventChoices({}, false).map((c) => c.event), w3a, 'no events stored')
 })

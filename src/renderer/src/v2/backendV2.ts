@@ -235,6 +235,9 @@ class NoTriggersError extends Error {
   }
 }
 
+/** `workflows.ticketStatuses` on a server without `workflowWrites` (W3b): no list, and why; nothing is sent */
+const NO_WRITES = "This server can't change tickets: update it"
+
 const REMOVE_FAILED = 'Could not delete worktree'
 
 /** The machine methods that can run for minutes (a VM's first boot, an image build, a stack's database restore). */
@@ -1026,6 +1029,11 @@ export function createV2Backend(deps: V2BackendDeps): WindowBackend {
         const { rev } = await requestWithRev('workflow.resolveMissed', { projectId, workflowId, action })
         // The workflow's `missed` is cleared in the mirror, so the missed-runs modal closes on it
         if (rev) await deps.whenProjected(() => true, rev)
+      },
+      ticketStatuses: async () => {
+        // An older server has no workflow.ticketStatuses: the inspector shows why instead of an error
+        if (!can(CAPABILITY.workflowWrites)) return { unsupported: NO_WRITES }
+        return request('workflow.ticketStatuses', { projectId })
       },
       runs: {
         list: async (workflowId, limit) =>

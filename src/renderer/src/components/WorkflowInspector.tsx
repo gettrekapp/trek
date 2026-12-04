@@ -3,7 +3,7 @@
 // Every change is a graph edit handed to `onChange` (typing into one field is one undo step).
 import { useId, useMemo, useState } from 'react'
 import type { DecideMode, NodeKind, OnError, Workflow, WorkflowNode, WorkflowProblem } from '../../../shared/model/workflows'
-import { DECIDE_LIMITS, PR_TRIGGER_EVENTS, REQUEST_LIMITS } from '../../../shared/model/workflows'
+import { DECIDE_LIMITS, REQUEST_LIMITS } from '../../../shared/model/workflows'
 import type { LlmSelection } from '../../../shared/providers/types'
 import { globalStart } from '../../../shared/agents/catalog.ts'
 import { describeCron } from '../../../shared/cron.ts'
@@ -50,7 +50,7 @@ import {
   thresholdText,
   triggerChoices
 } from '../workflowGraph'
-import { DECIDE_PROVIDER_OPTIONS, PR_EVENT_LABEL, branchChoices, prEventsOf, saveNotice, schedulePin, supportedTimeZones, timeZoneChoices } from '../workflows'
+import { DECIDE_PROVIDER_OPTIONS, PR_EVENT_LABEL, branchChoices, prEventChoices, prEventsOf, saveNotice, schedulePin, supportedTimeZones, timeZoneChoices } from '../workflows'
 import type { ScopePath } from '../workflowScope'
 import { scopeForStep, scopePaths, sessionSources } from '../workflowScope'
 import { AgentNote } from './AgentBits'
@@ -473,16 +473,21 @@ function ScheduleFields({ node, disabled, set }: { node: WorkflowNode; disabled:
   )
 }
 
-/** A PR event trigger: which of a linked pull request's changes start a run */
+/**
+ * A PR event trigger: which of a linked pull request's changes start a run. The review events need workflowWrites; without it
+ * one already stored still shows (so it can be unticked), marked as needing a newer server.
+ */
 function PrTriggerFields({ node, disabled, set }: { node: WorkflowNode; disabled: boolean; set(patch: Record<string, unknown>, field?: string): void }): React.JSX.Element {
+  const writes = useFeatures().workflowWrites
   const events = prEventsOf(node.config)
   return (
     <fieldset className="wf-inspector-section wf-trigger-pr" disabled={disabled}>
       <legend className="wf-inspector-heading">Starts when a pull request</legend>
-      {PR_TRIGGER_EVENTS.map((e) => (
+      {prEventChoices(node.config, writes).map(({ event: e, needsNewer }) => (
         <label key={e} className="wf-check">
           <input type="checkbox" data-event={e} checked={events.includes(e)} onChange={(ev) => set({ events: prEventsWith(node.config.events, e, ev.target.checked) })} />
           {PR_EVENT_LABEL[e].charAt(0).toUpperCase() + PR_EVENT_LABEL[e].slice(1)}
+          {needsNewer && <span className="muted wf-needs-newer"> (needs a newer server)</span>}
         </label>
       ))}
       <span className="wf-field-hint muted">

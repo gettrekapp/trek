@@ -69,13 +69,15 @@ function EditorBody({ workflow, offline, visible }: Props): React.JSX.Element {
     () => ({ repositoryIds: (repositories ?? []).map((r) => r.id), tagIds: (tags ?? DEFAULT_WORKTREE_TAGS).map((t) => t.id), decideProvider }),
     [repositories, tags, decideProvider]
   )
-  // A server without workflowDecide refuses decide.ask, one without workflowRequest decide.request, and one without
-  // workflowTriggers the event triggers: the palette and the quick-add don't offer them (addAt refuses a kind the groups don't hold)
+  // A server without workflowDecide refuses decide.ask, one without workflowRequest decide.request, one without
+  // workflowTriggers the event triggers, and one without workflowWrites Set ticket status and Comment on PR: the
+  // palette and the quick-add don't offer them (addAt refuses a kind the groups don't hold)
   const features = useFeatures()
   const decideOn = features.workflowDecide
   const requestOn = features.workflowRequest
   const triggersOn = features.workflowTriggers
-  const groups = useMemo(() => paletteGroups(decideOn, requestOn, triggersOn), [decideOn, requestOn, triggersOn])
+  const writesOn = features.workflowWrites
+  const groups = useMemo(() => paletteGroups(decideOn, requestOn, triggersOn, writesOn), [decideOn, requestOn, triggersOn, writesOn])
   const [quickAdd, setQuickAdd] = useState<{ at: Spot; left: number; top: number } | null>(null)
 
   /** Select a step and bring it into view */
