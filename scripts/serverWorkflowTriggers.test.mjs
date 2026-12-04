@@ -82,6 +82,23 @@ test("a refused start (worktree gone, workflow gone, the engine's refusal) is ke
   assert.match(s.logged.at(-1), /project gone/)
 })
 
+test("a pinned schedule's real problem: an off or invalid workflow is the engine's refusal, not the pin's", async () => {
+  const gonePin = { ...SCHEDULE, worktree: { repoId: 'r1', branch: 'old' } }
+  const s = setup([
+    flow('off', node('t', 'trigger.schedule', gonePin), { enabled: false }),
+    flow('bad', node('t', 'trigger.schedule', { ...gonePin, cron: 'nope' })),
+    flow('shape', node('t', 'trigger.schedule', { ...SCHEDULE, worktree: { repoId: 'r1' } }))
+  ])
+  const off = await s.router.fire({ kind: 'schedule', projectId: 'p1', workflowId: 'off', slot: 1 })
+  assert.deepEqual(off.refused, [{ workflowId: 'off', text: 'the workflow is disabled' }])
+  const bad = await s.router.fire({ kind: 'schedule', projectId: 'p1', workflowId: 'bad', slot: 1 })
+  assert.match(bad.refused[0].text, /^the workflow has problems: Not a schedule/)
+  // A malformed pin is never "worktree undefined is gone": validation names it
+  const shape = await s.router.fire({ kind: 'schedule', projectId: 'p1', workflowId: 'shape', slot: 1 })
+  assert.deepEqual(shape.refused, [{ workflowId: 'shape', text: 'the workflow has problems: Pick a repository and a branch, or no worktree' }])
+  assert.equal(s.wf('shape').lastTriggerProblem.text, 'the workflow has problems: Pick a repository and a branch, or no worktree')
+})
+
 test('a start clears the last trigger problem', async () => {
   const s = setup([flow('plain', node('t', 'trigger.schedule', SCHEDULE))])
   s.engine.noteTriggerProblem('p1', 'plain', 'earlier')
@@ -107,6 +124,7 @@ test("a PR event starts every enabled PR workflow listening for it, on the workt
   for (const id of m.started) await s.engine.settled('p1', id)
   // No worktree has the branch checked out: nothing starts, and that is no problem
   assert.deepEqual(await s.router.fire({ ...event, branch: 'elsewhere' }), { started: [], refused: [] })
+  assert.match(s.logged.at(-1), /PR checksFailed event on elsewhere in project p1: no worktree/)
   assert.equal(s.projects.require('p1').workflows.some((w) => 'lastTriggerProblem' in w), false)
 })
 

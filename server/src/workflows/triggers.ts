@@ -8,6 +8,7 @@ import type { Project } from '../../../src/shared/model/types'
 import type { PrTriggerEvent, RunSubject, RunTask, RunTriggerFields, Workflow, WorkflowNode } from '../../../src/shared/model/workflows.ts'
 import { MAX_CHECK_NAME, MAX_FAILED_NAMES, type PrEvent } from '../../../src/shared/prWatch.ts'
 import { NODE_DEFS, isObject, prTriggerEvents } from '../../../src/shared/workflows/registry.ts'
+import { validateWorkflow } from '../../../src/shared/workflows/validate.ts'
 import type { WorkflowEngine } from './engine.ts'
 import { messageOf } from './nodes.ts'
 
@@ -75,15 +76,18 @@ export function createTriggerRouter(deps: TriggerRouterDeps): TriggerRouter {
   const log = deps.log ?? ((m: string) => console.error(m))
 
   /** The run's subject and trigger fields; throws a refusal; SKIP for nothing to do */
-  function startOf(event: TriggerEvent, trigger: WorkflowNode): { subject: RunSubject | null; fields: RunTriggerFields } | typeof SKIP {
+  function startOf(event: TriggerEvent, workflow: Workflow, trigger: WorkflowNode): { subject: RunSubject | null; fields: RunTriggerFields } | typeof SKIP {
     switch (event.kind) {
       case 'schedule': {
         const pin = trigger.config.worktree
         let subject: RunSubject | null = null
-        if (isObject(pin)) {
-          const branch = String(pin.branch)
-          const wt = deps.worktreeFor(event.projectId, String(pin.repoId), branch)
-          if (!wt) throw new Error(`its worktree ${branch} is gone`)
+        // An off or invalid workflow: engine.start's own refusal says why, not the pin's lookup
+        const startable = workflow.enabled && !validateWorkflow(workflow).some((p) => p.severity === 'error')
+        if (startable && pin !== undefined) {
+          // A backstop: validation already refuses a malformed pin
+          if (!isObject(pin) || typeof pin.repoId !== 'string' || typeof pin.branch !== 'string') throw new Error("its pinned worktree isn't set")
+          const wt = deps.worktreeFor(event.projectId, pin.repoId, pin.branch)
+          if (!wt) throw new Error(`its worktree ${pin.branch} is gone`)
           subject = { repositoryId: wt.repoId, worktreeId: wt.worktreeId }
         }
         return { subject, fields: { kind: 'schedule', test: false, slot: event.slot } }
@@ -121,6 +125,7 @@ export function createTriggerRouter(deps: TriggerRouterDeps): TriggerRouter {
             })
             .map((w) => ({ id: w.id, workflow: w }))
           : [{ id: event.workflowId, workflow: list.find((w) => w.id === event.workflowId) }]
+      let noWorktree = false
       for (const { id, workflow } of matched) {
         if (!workflow) {
           outcome.refused.push({ workflowId: id, text: `No workflow with id "${id}"` })
@@ -129,8 +134,11 @@ export function createTriggerRouter(deps: TriggerRouterDeps): TriggerRouter {
         try {
           const trigger = triggerOf(workflow)
           if (!trigger) throw new Error('the workflow has no trigger')
-          const start = startOf(event, trigger)
-          if (start === SKIP) continue
+          const start = startOf(event, workflow, trigger)
+          if (start === SKIP) {
+            noWorktree = true
+            continue
+          }
           const run = deps.engine.start(event.projectId, id, { subject: start.subject, inputs: {}, by: event.kind, trigger: start.fields })
           deps.engine.clearTriggerProblem(event.projectId, id)
           outcome.started.push(run.id)
@@ -139,6 +147,10 @@ export function createTriggerRouter(deps: TriggerRouterDeps): TriggerRouter {
           deps.engine.noteTriggerProblem(event.projectId, id, text)
           outcome.refused.push({ workflowId: id, text })
         }
+      }
+      // Not a problem for any workflow, but worth a trace (once per event)
+      if (noWorktree && event.kind === 'pr') {
+        log(`[workflows] a PR ${event.event} event on ${event.branch} in project ${event.projectId}: no worktree has the branch checked out, nothing started`)
       }
       return outcome
     }
