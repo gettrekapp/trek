@@ -173,7 +173,7 @@ const commentOnPr: NodeHandler = {
     const bodyLength = chars(body)
     if (bodyLength > MAX_PR_COMMENT) throw new StepError(`the comment is longer than ${MAX_PR_COMMENT} characters`)
     const r = await ctx.env.prs.comment(ctx.project.id, pr, body, ctx.signal)
-    const line = Array.from(body.replace(/\s+/g, ' ')).slice(0, PR_COMMENT_HISTORY_CHARS).join('')
+    const line = Array.from(body.replace(/\s+/g, ' ')).slice(0, PR_COMMENT_HISTORY_CHARS).join('').trimEnd()
     ctx.env.recordWorktree(ctx.project.id, { repoId, branch, kind: 'pr.comment', to: { text: line } }, reasonOf(ctx))
     return { port: 'next', inputs: { pr, bodyLength }, outputs: { url: r.url ?? '' } }
   }

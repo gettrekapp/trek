@@ -514,3 +514,9 @@ test("action.commentOnPr (W3b): no PR, an empty or too long rendered body, and t
   await assert.rejects(h.run(ctxOf(commentNode('Hi'), signedOut.env)), /^Error: gh is not signed in on the server$/)
   assert.deepEqual([recorded, signedOut.recorded], [[], []])
 })
+
+test("action.commentOnPr (W3b): the history line never ends in a space where the cut falls after one", async () => {
+  const { env, recorded } = writesEnv()
+  await NODE_HANDLERS['action.commentOnPr'].run(ctxOf(commentNode(`${'a'.repeat(119)} ${'b'.repeat(30)}`), env))
+  assert.equal(recorded[0][1].to.text, 'a'.repeat(119))
+})
