@@ -34,6 +34,7 @@ import type { WorkflowEngine } from './workflows/engine.ts'
 import type { WorkflowRunStore } from './workflows/runStore.ts'
 import type { TriggerRouter } from './workflows/triggers.ts'
 import type { WorkflowSchedule } from './workflows/schedule.ts'
+import type { TicketWatch } from './workflows/ticketWatch.ts'
 import { reviewHandlers } from './review/reviewHandlers.ts'
 import { moveHandlers } from './move/moveHandlers.ts'
 import { promoteHandlers } from './promote/promoteHandlers.ts'
@@ -112,6 +113,8 @@ export interface V2Context {
   workflowTriggers?: TriggerRouter
   /** Workflows' schedule triggers (W3a): `workflow.resolveMissed`; without it that is TOOL_ERROR */
   workflowSchedule?: WorkflowSchedule
+  /** Workflows' ticket watch (W3c): a deleted project's read in flight and what it saw go with it */
+  ticketWatch?: Pick<TicketWatch, 'forgetProject'>
   /** promote_to_primary's confirmations (5e): `promote.listen`, `promote.claim`, `promote.answer` and `worktree.promote {requestId}` */
   promoteRequests?: PromoteRequests
   /** What each client shows (`ui.report`), for get_selected_worktree and focus_session */
@@ -312,6 +315,7 @@ const handlers: Record<string, Handler> = {
     ctx.history?.dropProject(id)
     // Its runs' running steps stop (a shell step's command is killed) before their file goes
     ctx.workflows?.forgetProject(id)
+    ctx.ticketWatch?.forgetProject(id)
     ctx.workflowRuns?.removeProject(id)
     // Only once the project is gone: a delete that fails leaves its sessions running.
     // The manager tracks its ptys itself, so the records are not needed for this.

@@ -18,7 +18,7 @@ import { addToken } from '../server/src/tokens.ts'
 const WAIT_MS = 10_000
 const PROJECT = { id: 'p1', name: 'Demo', settings: {}, globalSessions: [], repositories: [] }
 
-async function server(t, { runs = true, project = PROJECT, seedRuns, automations } = {}) {
+async function server(t, { runs = true, project = PROJECT, seedRuns, automations, plugins, ticketWatch } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'trek-wf-wiring-'))
   const configPath = join(dir, 'config.json')
   saveConfig(configPath, { repos: [] })
@@ -35,7 +35,11 @@ async function server(t, { runs = true, project = PROJECT, seedRuns, automations
     store,
     '1.0.0',
     { create: (hub, onSummariesChange) => new ProjectState({ hub, store: files, onSummariesChange }, [structuredClone(project)]), store: files },
-    { sweepStaleMoves: false, historyDir: join(dir, 'history'), ...(runs ? { workflowRunsDir: runsDir } : {}), ...(automations ? { automations } : {}) }
+    {
+      sweepStaleMoves: false, historyDir: join(dir, 'history'), ...(runs ? { workflowRunsDir: runsDir } : {}), ...(automations ? { automations } : {}),
+      ...(plugins ? { plugins: { list: plugins, secretsFile: join(dir, 'secrets.json'), dataDir: dir, env: {} } } : {}),
+      ...(ticketWatch ? { ticketWatch } : {})
+    }
   )
   const sockets = []
   t.after(async () => {
@@ -197,4 +201,69 @@ test("a schedule trigger starts a run at its slot, on the automations' clock and
   assert.equal(runs[0].by, 'schedule')
   const run = (await s.request('workflowRun.get', { projectId: 'p1', runId: runs[0].id })).result.run
   assert.deepEqual(run.trigger, { kind: 'schedule', by: 'schedule', test: false, slot: Date.UTC(2026, 0, 5, 9, 0) })
+})
+
+test("the ticket watch (W3c): a status a workflow's step set starts the ticket-triggered workflow on the linking worktree, byWorkflow", async (t) => {
+  let status = { status: 'Todo', statusId: 's-todo' }
+  let reads = 0
+  // A tracker plugin of the test's own: ENG-<n> tickets, statuses read and set in memory
+  const tracker = {
+    manifest: { id: 'tracker', version: '1.0.0', name: 'Tracker', description: '', defaultEnabled: true },
+    setup: () => ({
+      handlers: {},
+      ticketProvider: { id: 'tracker', hint: 'a tracker ticket', owns: (id) => /^ENG-\d+$/.test(id), parse: () => null, label: (id) => id, url: () => null },
+      ticketWriter: {
+        id: 'tracker',
+        statusesOf: async (ids) => {
+          reads++
+          return Object.fromEntries(ids.filter((id) => id === 'ENG-7').map((id) => [id, status]))
+        },
+        setStatus: async (_id, name) => {
+          const previous = status.status
+          status = { status: name, statusId: `s-${name}` }
+          return { previous, status: name, changed: previous !== name }
+        }
+      }
+    })
+  }
+  const project = {
+    ...PROJECT,
+    repositories: [{
+      id: 'r1', name: 'app', path: join(tmpdir(), 'trek-no-such-repo'), branchData: { 'feature/a': { ticket: 'ENG-7' } },
+      worktrees: [{ id: 'wa', name: 'a', path: join(tmpdir(), 'trek-no-such-worktree'), branch: 'feature/a', isMain: false, loaded: true, sessions: [] }]
+    }]
+  }
+  const s = await server(t, { project, plugins: [tracker], ticketWatch: { tickMs: 25 } })
+  const save = async (w) => {
+    const r = await s.request('workflow.save', { projectId: 'p1', workflow: { enabled: true, inputs: [], settings: { concurrency: 'skip' }, ...w } })
+    assert.equal(r.ok, true, JSON.stringify(r))
+    assert.deepEqual(r.result.problems.filter((p) => p.severity === 'error'), [])
+    return r.result.id
+  }
+  const closeId = await save({
+    name: 'Close',
+    nodes: [node('t', 'trigger.manual'), node('set', 'action.setTicketStatus', { status: 'Done' }), node('end', 'logic.end')],
+    edges: [{ id: 'e1', from: { node: 't', port: 'next' }, to: { node: 'set' } }, { id: 'e2', from: { node: 'set', port: 'next' }, to: { node: 'end' } }]
+  })
+  assert.equal(reads, 0, 'nothing listens yet: nothing is read')
+  const watchId = await save({
+    name: 'Watch',
+    nodes: [node('t', 'trigger.ticket', { to: ['Done'], from: [] }), node('end', 'logic.end')],
+    edges: [{ id: 'e1', from: { node: 't', port: 'next' }, to: { node: 'end' } }]
+  })
+  // Two reads: the first listening tick (the baseline, Todo) has finished
+  for (let i = 0; i < 200 && reads < 2; i++) await new Promise((r) => setTimeout(r, 25))
+  assert.ok(reads >= 2, `the watch read the tracker (${reads} reads)`)
+  const ran = await s.request('workflow.run', { projectId: 'p1', workflowId: closeId, worktreeId: 'wa' })
+  assert.equal(ran.ok, true, JSON.stringify(ran))
+  let runs = []
+  for (let i = 0; i < 200 && runs.length === 0; i++) {
+    runs = (await s.request('workflowRun.list', { projectId: 'p1', workflowId: watchId })).result.runs
+    if (runs.length === 0) await new Promise((r) => setTimeout(r, 25))
+  }
+  assert.equal(runs.length, 1)
+  assert.equal(runs[0].by, 'ticket')
+  const run = (await s.request('workflowRun.get', { projectId: 'p1', runId: runs[0].id })).result.run
+  assert.deepEqual([run.subject, run.trigger], [{ repositoryId: 'r1', worktreeId: 'wa' }, { kind: 'ticket', by: 'ticket', test: false, from: 'Todo', to: 'Done', byWorkflow: true }])
+  assert.equal((await s.request('project.delete', { projectId: 'p1' })).ok, true)
 })

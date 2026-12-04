@@ -9,7 +9,8 @@ import { TopicHub } from '../server/src/topicHub.ts'
 import { ProjectState } from '../server/src/projects/state.ts'
 import { WorkflowRunStore } from '../server/src/workflows/runStore.ts'
 import { WorkflowEngine } from '../server/src/workflows/engine.ts'
-import { createTriggerRouter, workflowsListening, worktreeOnBranch } from '../server/src/workflows/triggers.ts'
+import { LOOP_GUARD_MS, LOOP_GUARD_STARTS, clockTime, createTriggerRouter, listeningWorkflowIds, ticketTriggerEventOf, ticketTriggerMatches, workflowsListening, worktreeOnBranch } from '../server/src/workflows/triggers.ts'
+import { dispatchV2 } from '../server/src/v2.ts'
 
 const dirs = []
 test.after(() => { for (const d of dirs) rmSync(d, { recursive: true, force: true }) })
@@ -23,7 +24,7 @@ const flow = (id, trigger, over = {}) => ({
 const SCHEDULE = { cron: '0 9 * * *', timeZone: 'UTC' }
 const TASK = { id: 'k1', title: 'Fix it', description: 'It 500s.', branch: 'feature/x' }
 
-function setup(workflows) {
+function setup(workflows, { now } = {}) {
   const hub = new TopicHub()
   const project = {
     id: 'p1', name: 'Demo', settings: {}, globalSessions: [], workflows,
@@ -48,10 +49,11 @@ function setup(workflows) {
     engine,
     workflows: (projectId) => projects.require(projectId).workflows ?? [],
     worktreeFor: (projectId, repoId, branch) => worktreeOnBranch(projects.require(projectId), repoId, branch),
-    log: (m) => logged.push(m)
+    log: (m) => logged.push(m),
+    ...(now ? { now } : {})
   })
   const wf = (id) => projects.require('p1').workflows.find((w) => w.id === id)
-  return { engine, router, projects, wf, logged }
+  return { engine, router, projects, wf, logged, hub }
 }
 
 test('a schedule event starts the named workflow: on no worktree, or on its pinned one', async () => {
@@ -156,4 +158,115 @@ test('workflowsListening: an enabled PR workflow; worktreeOnBranch: the worktree
   assert.deepEqual(worktreeOnBranch(project, 'r1', 'y'), { worktreeId: 'b', repoId: 'r1', branch: 'y' })
   assert.equal(worktreeOnBranch(project, 'r1', 'x'), null)
   assert.equal(worktreeOnBranch(project, 'r2', 'y'), null)
+})
+
+// ---- W3c: ticket events ----
+
+const TICKET = (to, from = []) => node('t', 'trigger.ticket', { to, from })
+const BOTH = [{ repoId: 'r1', worktreeId: 'wt1' }, { repoId: 'r1', worktreeId: 'wt2' }]
+const ticketEvent = (over = {}) => ({ kind: 'ticket', projectId: 'p1', ticketId: 'ENG-7', from: 'In Progress', to: 'In Review', byWorkflow: false, worktrees: BOTH, ...over })
+
+test('a ticket change starts every enabled ticket workflow whose To has the new status and whose From is empty or has the old one, once per worktree linking the ticket', async () => {
+  const s = setup([
+    flow('any', TICKET(['In Review', 'Done'])),
+    flow('fromWip', TICKET(['In Review'], ['In Progress'])),
+    flow('fromTodo', TICKET(['In Review'], ['Todo'])),
+    flow('done', TICKET(['Done'])),
+    flow('off', TICKET(['In Review']), { enabled: false }),
+    flow('pr', node('t', 'trigger.pr', { events: ['merged'] }))
+  ])
+  const a = await s.router.fire(ticketEvent())
+  assert.deepEqual(a.refused, [])
+  const runs = []
+  for (const id of a.started) runs.push(await s.engine.settled('p1', id))
+  assert.deepEqual(runs.map((r) => [r.workflowId, r.subject.worktreeId, r.status]), [['any', 'wt1', 'succeeded'], ['any', 'wt2', 'succeeded'], ['fromWip', 'wt1', 'succeeded'], ['fromWip', 'wt2', 'succeeded']])
+  assert.deepEqual(runs[0].trigger, { kind: 'ticket', by: 'ticket', test: false, from: 'In Progress', to: 'In Review', byWorkflow: false })
+  const b = await s.router.fire(ticketEvent({ from: 'In Review', to: 'Done', byWorkflow: true, worktrees: [{ repoId: 'r1', worktreeId: 'wt1' }] }))
+  const done = []
+  for (const id of b.started) done.push(await s.engine.settled('p1', id))
+  assert.deepEqual(done.map((r) => [r.workflowId, r.trigger.byWorkflow]), [['any', true], ['done', true]])
+  // No worktree links it (any more): nothing starts, a trace, no problem
+  assert.deepEqual(await s.router.fire(ticketEvent({ worktrees: [] })), { started: [], refused: [] })
+  assert.match(s.logged.at(-1), /a ticket change of ENG-7 in project p1: no worktree links it, nothing started/)
+  assert.equal(s.projects.require('p1').workflows.some((w) => 'lastTriggerProblem' in w), false)
+})
+
+test("a ticket start refused on one worktree is the workflow's problem; a later start (the next worktree) clears it", async () => {
+  const s = setup([flow('any', TICKET(['In Review']))])
+  const a = await s.router.fire(ticketEvent({ worktrees: [{ repoId: 'r1', worktreeId: 'gone' }, { repoId: 'r1', worktreeId: 'wt1' }] }))
+  assert.deepEqual([a.started.length, a.refused], [1, [{ workflowId: 'any', text: 'No worktree with id "gone"' }]])
+  await s.engine.settled('p1', a.started[0])
+  assert.equal('lastTriggerProblem' in s.wf('any'), false)
+})
+
+test("a ticket change's status names are cut to 100 characters in the run, as a test event's are bounded", async () => {
+  const s = setup([flow('any', TICKET(['Done']))])
+  const a = await s.router.fire(ticketEvent({ from: 'x'.repeat(150), to: 'Done', worktrees: [{ repoId: 'r1', worktreeId: 'wt1' }] }))
+  const run = await s.engine.settled('p1', a.started[0])
+  assert.equal(run.trigger.from, 'x'.repeat(100))
+})
+
+test('the loop guard: a workflow starts at most 10 runs an hour per ticket; the 11th is refused with when it may start again', async () => {
+  let clock = new Date(2026, 11, 4, 13, 31, 40).getTime()
+  const t0 = clock
+  const s = setup([flow('loop', TICKET(['Done']))], { now: () => clock })
+  const one = (over = {}) => ticketEvent({ to: 'Done', worktrees: [{ repoId: 'r1', worktreeId: 'wt1' }], ...over })
+  for (let i = 0; i < LOOP_GUARD_STARTS; i++) {
+    const r = await s.router.fire(one())
+    assert.equal(r.started.length, 1, `start ${i + 1}`)
+    await s.engine.settled('p1', r.started[0])
+    clock += 60_000
+  }
+  const text = `ENG-7 started this workflow 10 times in the last hour: skipped until ${clockTime(t0 + LOOP_GUARD_MS)}`
+  assert.equal(text, 'ENG-7 started this workflow 10 times in the last hour: skipped until 14:32')
+  assert.deepEqual(await s.router.fire(one()), { started: [], refused: [{ workflowId: 'loop', text }] })
+  assert.deepEqual(s.wf('loop').lastTriggerProblem, { at: 5_000, text })
+  // Another ticket has its own count
+  const other = await s.router.fire(one({ ticketId: 'ENG-8' }))
+  assert.equal(other.started.length, 1)
+  await s.engine.settled('p1', other.started[0])
+  // An hour after the first start, one more may start; the next waits for the second start's hour
+  clock = t0 + LOOP_GUARD_MS
+  const later = await s.router.fire(one())
+  assert.equal(later.started.length, 1)
+  await s.engine.settled('p1', later.started[0])
+  assert.equal('lastTriggerProblem' in s.wf('loop'), false, 'the start cleared it')
+  const again = await s.router.fire(one())
+  assert.deepEqual(again.refused, [{ workflowId: 'loop', text: `ENG-7 started this workflow 10 times in the last hour: skipped until ${clockTime(t0 + 60_000 + LOOP_GUARD_MS)}` }])
+})
+
+test('clockTime: the server\'s local HH:MM, rounded up to the minute', () => {
+  assert.equal(clockTime(new Date(2026, 11, 4, 14, 32, 0).getTime()), '14:32')
+  assert.equal(clockTime(new Date(2026, 11, 4, 14, 32, 1).getTime()), '14:33')
+  assert.equal(clockTime(new Date(2026, 11, 4, 9, 5, 0).getTime()), '09:05')
+  assert.match(clockTime(Date.now()), /^\d\d:\d\d$/)
+})
+
+test('ticketTriggerMatches, listeningWorkflowIds and ticketTriggerEventOf', () => {
+  assert.equal(ticketTriggerMatches({ to: ['In Review'], from: [] }, 'Anything', 'In Review'), true)
+  assert.equal(ticketTriggerMatches({ to: [' In Review '], from: ['Todo'] }, 'Todo', 'In Review'), true, 'stored names are read trimmed')
+  assert.equal(ticketTriggerMatches({ to: ['In Review'], from: ['Todo'] }, 'Doing', 'In Review'), false)
+  assert.equal(ticketTriggerMatches({ to: ['in review'], from: [] }, 'Todo', 'In Review'), false, 'exact names')
+  assert.equal(ticketTriggerMatches({}, 'Todo', 'In Review'), false)
+  const list = [flow('a', TICKET(['Done'])), flow('b', TICKET(['Done']), { enabled: false }), flow('c', node('t', 'trigger.pr', { events: ['merged'] }))]
+  assert.deepEqual(listeningWorkflowIds(list, 'ticket'), ['a'])
+  assert.deepEqual(listeningWorkflowIds(list, 'pr'), ['c'])
+  assert.equal(workflowsListening(list.slice(1), 'ticket'), false)
+  const project = {
+    repositories: [{
+      id: 'r1',
+      branchData: { 'feature/x': { ticket: 'ENG-7' }, nightly: { ticket: 'ENG-7' } },
+      worktrees: [{ id: 'wt1', branch: 'feature/x' }, { id: 'wt2', branch: 'nightly', missing: true }]
+    }]
+  }
+  const fact = { projectId: 'p1', ticketId: 'ENG-7', from: 'Todo', to: 'Done', byWorkflow: true }
+  assert.deepEqual(ticketTriggerEventOf(fact, project), { kind: 'ticket', ...fact, worktrees: [{ repoId: 'r1', worktreeId: 'wt1' }] })
+  assert.deepEqual(ticketTriggerEventOf({ ...fact, ticketId: 'ENG-8' }, project).worktrees, [])
+})
+
+test('project.delete tells the ticket watch to forget the project', async () => {
+  const s = setup([])
+  const forgotten = []
+  const out = await dispatchV2('project.delete', { projectId: 'p1' }, { hub: s.hub, projects: s.projects, sessions: { forgetProject() {}, refreshAttention() {} }, ticketWatch: { forgetProject: (id) => forgotten.push(id) } })
+  assert.deepEqual([out.ok, forgotten], [true, ['p1']])
 })

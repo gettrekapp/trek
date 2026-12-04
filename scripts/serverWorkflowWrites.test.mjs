@@ -133,3 +133,21 @@ test('tickets.setStatus: the first owning provider decides, as the ticket chip d
   const setter = { id: 'linear', setStatus: async () => ({ previous: 'Todo', status: 'Done', changed: true }) }
   await assert.rejects(writes({ ticketProviders: [greedy, linear], ticketWriters: [setter] }).env.tickets.setStatus('p1', 'ENG-7', 'Done'), /^Error: greedy can't set statuses yet$/)
 })
+
+test('tickets.setStatus (W3c): a change is told to onTicketWrite with the status the provider set; no change, a failure, or a hook that throws tell nothing more', async () => {
+  const told = []
+  let answer = { previous: 'Todo', status: 'In Review', changed: true }
+  const setter = { id: 'linear', setStatus: async () => { if (answer instanceof Error) throw answer; return answer } }
+  const { ctx } = writes({ ticketProviders: [linear], ticketWriters: [setter] })
+  const env = createWorkflowEnv(ctx, { onTicketWrite: (...args) => told.push(args) })
+  assert.deepEqual(await env.tickets.setStatus('p1', 'ENG-7', 'In Review'), answer)
+  assert.deepEqual(told, [['p1', 'ENG-7', 'In Review']])
+  answer = { previous: 'In Review', status: 'In Review', changed: false }
+  await env.tickets.setStatus('p1', 'ENG-7', 'In Review')
+  answer = coded('UPSTREAM', 'rate limited')
+  await assert.rejects(env.tickets.setStatus('p1', 'ENG-7', 'Done'), /^Error: Linear: rate limited$/)
+  assert.equal(told.length, 1)
+  const loud = createWorkflowEnv(ctx, { onTicketWrite: () => { throw new Error('watch down') } })
+  answer = { previous: 'Todo', status: 'Done', changed: true }
+  assert.deepEqual(await loud.tickets.setStatus('p1', 'ENG-7', 'Done'), answer, "the watch's bookkeeping never fails the step")
+})

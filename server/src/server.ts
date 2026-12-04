@@ -56,7 +56,8 @@ import { migrateAutomationRuns } from './history/migrate.ts'
 import { WorkflowEngine } from './workflows/engine.ts'
 import { createWorkflowEnv } from './workflows/env.ts'
 import { WorkflowRunStore } from './workflows/runStore.ts'
-import { createTriggerRouter, prTriggerEventOf, workflowsListening, worktreeOnBranch, type TriggerRouter } from './workflows/triggers.ts'
+import { createTriggerRouter, listeningWorkflowIds, prTriggerEventOf, ticketTriggerEventOf, workflowsListening, worktreeOnBranch, type TriggerRouter } from './workflows/triggers.ts'
+import { createTicketWatch, type TicketWatch } from './workflows/ticketWatch.ts'
 import { createWorkflowSchedule } from './workflows/schedule.ts'
 import { decisionRecorder } from './history/sessionRecorder.ts'
 import { HistoryStore } from './history/store.ts'
@@ -128,6 +129,8 @@ export interface ServerOptions {
   historyDir?: string
   /** Where workflow runs go (`<dataDir>/workflow-runs`); without it workflows can be edited but not run */
   workflowRunsDir?: string
+  /** Workflows' ticket watch (W3c): the time between its reads, for the smokes and tests (default TICKET_WATCH_MS, a minute) */
+  ticketWatch?: { tickMs?: number }
   /**
    * The web client (5c-3, `start --web`): its built files, served over HTTP with the sign-in
    * form, and browser sessions signed in by cookie. Without it HTTP answers 426 as before.
@@ -313,10 +316,13 @@ export function startServer(
   const selections = new UiSelections(hub)
   // Workflows' runs (W1a): the engine acts through the same context as MCP tool calls, as Trek
   const workflowRuns = options.workflowRunsDir ? new WorkflowRunStore(options.workflowRunsDir) : undefined
+  // Workflows' ticket watch (W3c): set below, once the router exists. Declared before the env, whose
+  // Set ticket status steps note their own changes in it (so the change it sees reads byWorkflow).
+  let ticketWatch: TicketWatch | undefined
   const workflowEnv = workflowRuns
     ? createWorkflowEnv(
         toolContext({ store, hub, projects, poller, sessions, machine: options.machine, prWatch, plugins, history, automations, activity, workflowRuns }),
-        { now: options.automations?.now, agents }
+        { now: options.automations?.now, agents, onTicketWrite: (projectId, ticketId, status) => ticketWatch?.noteWrite(projectId, ticketId, status) }
       )
     : undefined
   const workflows = workflowRuns && workflowEnv
@@ -340,10 +346,37 @@ export function startServer(
   }
   // Workflows' event triggers (W3a): the schedule, the PR watch and task.start start runs through it
   if (workflows) {
+    const engine = workflows
     workflowTriggers = createTriggerRouter({
-      engine: workflows,
+      engine,
       workflows: (projectId) => projects.require(projectId).workflows ?? [],
       worktreeFor: (projectId, repoId, branch) => worktreeOnBranch(projects.require(projectId), repoId, branch),
+      now: () => engine.now(),
+      log: (message) => console.error(message)
+    })
+  }
+  // Workflows' ticket trigger (W3c): while a project has an enabled ticket-triggered workflow, its linked
+  // tickets' statuses are read every minute through the plugins; a change goes to the router
+  if (workflows && workflowTriggers && plugins) {
+    const engine = workflows
+    const router = workflowTriggers
+    ticketWatch = createTicketWatch({
+      projects,
+      plugins,
+      listening: (projectId) => workflowsListening(projects.require(projectId).workflows ?? [], 'ticket'),
+      onChange: (e) => {
+        let event: ReturnType<typeof ticketTriggerEventOf>
+        try {
+          event = ticketTriggerEventOf(e, projects.require(e.projectId))
+        } catch {
+          return // the project is gone
+        }
+        void router.fire(event).catch((err: unknown) => console.error(`[workflows] a ticket change of ${e.ticketId}: ${(err as Error).message}`))
+      },
+      setProblem: (projectId, text) => {
+        for (const id of listeningWorkflowIds(projects.require(projectId).workflows ?? [], 'ticket')) engine.noteTriggerProblem(projectId, id, text)
+      },
+      tickMs: options.ticketWatch?.tickMs,
       log: (message) => console.error(message)
     })
   }
@@ -984,6 +1017,7 @@ export function startServer(
         workflowRuns,
         workflowTriggers,
         workflowSchedule,
+        ticketWatch,
         activity,
         promoteRequests,
         promoteRecoveryDir: options.promoteRecoveryDir,
@@ -1098,12 +1132,14 @@ export function startServer(
         automations.start()
         workflows?.recover()
         workflowSchedule?.start()
+        ticketWatch?.start()
       }
     })
   } else {
     automations.start()
     workflows?.recover()
     workflowSchedule?.start()
+    ticketWatch?.start()
   }
 
   const shutdown = (reason: string, detail?: { version?: string }): Promise<void> => {
@@ -1114,8 +1150,9 @@ export function startServer(
     poller.stop()
     prWatch?.stop()
     automations.stop()
-    // The schedule first: a tick after the engine stops would only record refusals
+    // The schedule and the ticket watch first: a tick after the engine stops would only record refusals
     workflowSchedule?.stop()
+    ticketWatch?.stop()
     workflows?.stop()
     // Shell steps' commands end with the server, not after it
     workflowEnv?.stopAll()

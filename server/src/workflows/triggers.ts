@@ -1,26 +1,31 @@
 // Workflows' event triggers (W3a): the one place an event becomes a run. The schedule names its
 // workflow, `task.start { workflowId }` names its, and a PR event goes to every enabled workflow in
-// the project whose PR trigger listens for it. The router finds the run's worktree (a schedule's pin,
-// the PR's branch, the task's new worktree), starts it through the engine with no inputs (validation
-// keeps event workflows to optional ones), and keeps a refused start as the workflow's
-// lastTriggerProblem; the next start clears it. Nothing here retries.
+// the project whose PR trigger listens for it; W3c: a ticket's status change goes to every enabled
+// workflow whose ticket trigger takes it, once per worktree that links the ticket, under a loop guard.
+// The router finds the run's worktree (a schedule's pin, the PR's branch, the task's new worktree, the
+// ticket's worktrees), starts it through the engine with no inputs (validation keeps event workflows to
+// optional ones), and keeps a refused start as the workflow's lastTriggerProblem; the next start clears
+// it. Nothing here retries.
 import type { Project } from '../../../src/shared/model/types'
 import type { PrTriggerEvent, RunSubject, RunTask, RunTriggerFields, Workflow, WorkflowNode } from '../../../src/shared/model/workflows.ts'
+import { MAX_TICKET_STATUS } from '../../../src/shared/model/workflows.ts'
 import { MAX_CHECK_NAME, MAX_FAILED_NAMES, type PrEvent } from '../../../src/shared/prWatch.ts'
-import { NODE_DEFS, isObject, prTriggerEvents } from '../../../src/shared/workflows/registry.ts'
+import { NODE_DEFS, isObject, prTriggerEvents, ticketTriggerStatuses } from '../../../src/shared/workflows/registry.ts'
 import { validateWorkflow } from '../../../src/shared/workflows/validate.ts'
 import type { WorkflowEngine } from './engine.ts'
 import { messageOf } from './nodes.ts'
+import { linkedTickets, type TicketEventFact } from './ticketWatch.ts'
 
 export type TriggerEvent =
   | { kind: 'schedule'; projectId: string; workflowId: string; slot: number }
   | { kind: 'pr'; projectId: string; repoId: string; branch: string; url: string; event: PrTriggerEvent; checks: string[]; comments: number }
   | { kind: 'task'; projectId: string; workflowId: string; repoId: string; worktreeId: string; task: RunTask }
+  | { kind: 'ticket'; projectId: string; ticketId: string; from: string; to: string; byWorkflow: boolean; worktrees: Array<{ repoId: string; worktreeId: string }> }
 
 export interface TriggerOutcome {
   /** The runs started, by id */
   started: string[]
-  /** The workflows that matched but did not start, and why */
+  /** The workflows that matched but did not start, and why (a ticket event: once per worktree refused) */
   refused: { workflowId: string; text: string }[]
 }
 
@@ -34,6 +39,8 @@ export interface TriggerRouterDeps {
   workflows(projectId: string): readonly Workflow[]
   /** The worktree that has `branch` checked out in the repository, still on disk */
   worktreeFor(projectId: string, repoId: string, branch: string): { worktreeId: string; repoId: string; branch: string } | null
+  /** The loop guard's clock (W3c); default Date.now */
+  now?: () => number
   log?(message: string): void
 }
 
@@ -46,6 +53,11 @@ export interface PrEventFact {
   event: PrEvent
 }
 
+/** W3c's loop guard: at most this many ticket-started runs of a workflow per ticket … */
+export const LOOP_GUARD_STARTS = 10
+/** … in this rolling window */
+export const LOOP_GUARD_MS = 3_600_000
+
 const triggerOf = (w: Workflow): WorkflowNode | undefined => w.nodes.find((n) => NODE_DEFS[n.kind]?.group === 'trigger')
 
 /**
@@ -54,6 +66,11 @@ const triggerOf = (w: Workflow): WorkflowNode | undefined => w.nodes.find((n) =>
  */
 export function workflowsListening(workflows: readonly Workflow[], kind: 'pr' | 'ticket'): boolean {
   return workflows.some((w) => w.enabled && triggerOf(w)?.kind === `trigger.${kind}`)
+}
+
+/** The enabled workflows that start on `kind` (W3c: the ticket watch's problems go to each) */
+export function listeningWorkflowIds(workflows: readonly Workflow[], kind: 'pr' | 'ticket'): string[] {
+  return workflows.filter((w) => w.enabled && triggerOf(w)?.kind === `trigger.${kind}`).map((w) => w.id)
 }
 
 /** The worktree that has `branch` checked out in the repository `repoId` (and is still on disk) */
@@ -72,14 +89,56 @@ export function prTriggerEventOf(e: PrEventFact): TriggerEvent {
   }
 }
 
-/** Not started, and not a problem either (a PR's branch with no worktree) */
+/** W3c: the ticket watch's change as the router's event, with the worktrees that link the ticket now */
+export function ticketTriggerEventOf(e: TicketEventFact, project: Pick<Project, 'repositories'>): TriggerEvent {
+  const worktrees = (linkedTickets(project).get(e.ticketId) ?? []).map(({ repoId, worktreeId }) => ({ repoId, worktreeId }))
+  return { kind: 'ticket', projectId: e.projectId, ticketId: e.ticketId, from: e.from, to: e.to, byWorkflow: e.byWorkflow, worktrees }
+}
+
+/** Whether a ticket trigger takes a change from `from` to `to`: `to` is one of its To names, and its From is empty (any) or names `from`. Exact names, read as Part A's ticketTriggerStatuses reads them */
+export function ticketTriggerMatches(config: Record<string, unknown>, from: string, to: string): boolean {
+  const names = ticketTriggerStatuses(config)
+  return names.to.includes(to) && (names.from.length === 0 || names.from.includes(from))
+}
+
+/** A time on the server's clock as HH:MM, rounded up to the minute (the loop guard's "skipped until") */
+export function clockTime(ms: number): string {
+  const d = new Date(Math.ceil(ms / 60_000) * 60_000)
+  const pad = (n: number): string => String(n).padStart(2, '0')
+  return `${pad(d.getHours())}:${pad(d.getMinutes())}`
+}
+
+/** Whether the workflow's trigger takes a PR or ticket event (the events that go to every listening workflow) */
+function listensTo(event: TriggerEvent, t: WorkflowNode | undefined): boolean {
+  if (event.kind === 'pr') return t?.kind === 'trigger.pr' && prTriggerEvents(t.config).includes(event.event)
+  if (event.kind === 'ticket') return t?.kind === 'trigger.ticket' && ticketTriggerMatches(t.config, event.from, event.to)
+  return false
+}
+
+/** Not started, and not a problem either (a PR's branch, or a ticket, with no worktree) */
 const SKIP = Symbol('skip')
+
+type Start = { subject: RunSubject | null; fields: RunTriggerFields }
 
 export function createTriggerRouter(deps: TriggerRouterDeps): TriggerRouter {
   const log = deps.log ?? ((m: string) => console.error(m))
+  const now = deps.now ?? Date.now
+  /** [projectId, workflowId, ticketId] → its ticket starts within the last LOOP_GUARD_MS, oldest first (in memory) */
+  const ticketStarts = new Map<string, number[]>()
 
-  /** The run's subject and trigger fields; throws a refusal; SKIP for nothing to do */
-  function startOf(event: TriggerEvent, workflow: Workflow, trigger: WorkflowNode): { subject: RunSubject | null; fields: RunTriggerFields } | typeof SKIP {
+  /** The loop guard: throws its refusal once the ticket has started the workflow LOOP_GUARD_STARTS times in the window */
+  function guardTicket(key: string, ticketId: string): void {
+    const at = now()
+    const recent = (ticketStarts.get(key) ?? []).filter((t) => t > at - LOOP_GUARD_MS)
+    if (recent.length > 0) ticketStarts.set(key, recent)
+    else ticketStarts.delete(key)
+    if (recent.length >= LOOP_GUARD_STARTS) {
+      throw new Error(`${ticketId} started this workflow ${LOOP_GUARD_STARTS} times in the last hour: skipped until ${clockTime(recent[0] + LOOP_GUARD_MS)}`)
+    }
+  }
+
+  /** The runs' subjects and trigger fields; throws a refusal; SKIP for nothing to do */
+  function startsOf(event: TriggerEvent, workflow: Workflow, trigger: WorkflowNode): Start[] | typeof SKIP {
     switch (event.kind) {
       case 'schedule': {
         const pin = trigger.config.worktree
@@ -93,19 +152,25 @@ export function createTriggerRouter(deps: TriggerRouterDeps): TriggerRouter {
           if (!wt) throw new Error(`its worktree ${pin.branch} is gone`)
           subject = { repositoryId: wt.repoId, worktreeId: wt.worktreeId }
         }
-        return { subject, fields: { kind: 'schedule', test: false, slot: event.slot } }
+        return [{ subject, fields: { kind: 'schedule', test: false, slot: event.slot } }]
       }
       case 'pr': {
         const wt = deps.worktreeFor(event.projectId, event.repoId, event.branch)
         if (!wt) return SKIP
-        return {
+        return [{
           subject: { repositoryId: wt.repoId, worktreeId: wt.worktreeId },
           // The same bounds a test event's checks are held to (checkTestTrigger): run records stay small
           fields: { kind: 'pr', test: false, event: event.event, checks: event.checks.slice(0, MAX_FAILED_NAMES).map((c) => c.slice(0, MAX_CHECK_NAME)), comments: event.comments }
-        }
+        }]
       }
       case 'task':
-        return { subject: { repositoryId: event.repoId, worktreeId: event.worktreeId }, fields: { kind: 'task', test: false, task: { ...event.task } } }
+        return [{ subject: { repositoryId: event.repoId, worktreeId: event.worktreeId }, fields: { kind: 'task', test: false, task: { ...event.task } } }]
+      case 'ticket': {
+        if (event.worktrees.length === 0) return SKIP
+        // The names as the provider gave them, bounded as a test event's are (MAX_TICKET_STATUS)
+        const fields: RunTriggerFields = { kind: 'ticket', test: false, from: event.from.slice(0, MAX_TICKET_STATUS), to: event.to.slice(0, MAX_TICKET_STATUS), byWorkflow: event.byWorkflow }
+        return event.worktrees.map((w) => ({ subject: { repositoryId: w.repoId, worktreeId: w.worktreeId }, fields }))
+      }
     }
   }
 
@@ -120,40 +185,54 @@ export function createTriggerRouter(deps: TriggerRouterDeps): TriggerRouter {
         return outcome
       }
       const matched: { id: string; workflow: Workflow | undefined }[] =
-        event.kind === 'pr'
-          ? list
-            .filter((w) => {
-              const t = triggerOf(w)
-              return w.enabled && t?.kind === 'trigger.pr' && prTriggerEvents(t.config).includes(event.event)
-            })
-            .map((w) => ({ id: w.id, workflow: w }))
+        event.kind === 'pr' || event.kind === 'ticket'
+          ? list.filter((w) => w.enabled && listensTo(event, triggerOf(w))).map((w) => ({ id: w.id, workflow: w }))
           : [{ id: event.workflowId, workflow: list.find((w) => w.id === event.workflowId) }]
+      const refuse = (id: string, err: unknown): void => {
+        const text = messageOf(err)
+        deps.engine.noteTriggerProblem(event.projectId, id, text)
+        outcome.refused.push({ workflowId: id, text })
+      }
       let noWorktree = false
       for (const { id, workflow } of matched) {
         if (!workflow) {
           outcome.refused.push({ workflowId: id, text: `No workflow with id "${id}"` })
           continue
         }
+        let starts: Start[]
         try {
           const trigger = triggerOf(workflow)
           if (!trigger) throw new Error('the workflow has no trigger')
-          const start = startOf(event, workflow, trigger)
-          if (start === SKIP) {
+          const found = startsOf(event, workflow, trigger)
+          if (found === SKIP) {
             noWorktree = true
             continue
           }
-          const run = deps.engine.start(event.projectId, id, { subject: start.subject, inputs: {}, by: event.kind, trigger: start.fields })
-          deps.engine.clearTriggerProblem(event.projectId, id)
-          outcome.started.push(run.id)
+          starts = found
         } catch (err) {
-          const text = messageOf(err)
-          deps.engine.noteTriggerProblem(event.projectId, id, text)
-          outcome.refused.push({ workflowId: id, text })
+          refuse(id, err)
+          continue
+        }
+        // A ticket's starts are counted per workflow and ticket (the loop guard); only those that start count
+        const guard = event.kind === 'ticket' ? JSON.stringify([event.projectId, id, event.ticketId]) : undefined
+        for (const start of starts) {
+          try {
+            if (guard !== undefined && event.kind === 'ticket') guardTicket(guard, event.ticketId)
+            const run = deps.engine.start(event.projectId, id, { subject: start.subject, inputs: {}, by: event.kind, trigger: start.fields })
+            if (guard !== undefined) ticketStarts.set(guard, [...(ticketStarts.get(guard) ?? []), now()])
+            deps.engine.clearTriggerProblem(event.projectId, id)
+            outcome.started.push(run.id)
+          } catch (err) {
+            refuse(id, err)
+          }
         }
       }
       // Not a problem for any workflow, but worth a trace (once per event)
       if (noWorktree && event.kind === 'pr') {
         log(`[workflows] a PR ${event.event} event on ${event.branch} in project ${event.projectId}: no worktree has the branch checked out, nothing started`)
+      }
+      if (noWorktree && event.kind === 'ticket') {
+        log(`[workflows] a ticket change of ${event.ticketId} in project ${event.projectId}: no worktree links it, nothing started`)
       }
       return outcome
     }

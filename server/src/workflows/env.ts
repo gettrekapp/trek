@@ -198,6 +198,8 @@ export interface WorkflowEnvOptions {
   agents?: AgentRegistry
   /** Tests: how a decide command is wrapped before `sh -c` (default loginCommand) */
   agentCommand?: (command: string) => string
+  /** W3c: a Set ticket status step changed a ticket (the ticket watch's noteWrite: the change it sees next reads byWorkflow) */
+  onTicketWrite?: (projectId: string, ticketId: string, status: string) => void
 }
 
 /** `ctx`: the server's tool-call context (mcp/tools.ts toolContext): no subscriber, no terminal */
@@ -291,7 +293,17 @@ export function createWorkflowEnv(ctx: V2Context, options: WorkflowEnvOptions = 
 
     tickets: {
       statuses: (projectId, signal) => ticketStatuses(ctx, projectId, signal),
-      setStatus: (projectId, ticketId, status, signal) => setTicketStatus(ctx, projectId, ticketId, status, signal)
+      async setStatus(projectId, ticketId, status, signal) {
+        const r = await setTicketStatus(ctx, projectId, ticketId, status, signal)
+        if (r.changed) {
+          try {
+            options.onTicketWrite?.(projectId, ticketId, r.status)
+          } catch {
+            // The watch's bookkeeping never fails the step: at worst the change reads byWorkflow false
+          }
+        }
+        return r
+      }
     },
 
     prs: {
