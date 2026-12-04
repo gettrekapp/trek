@@ -4,7 +4,7 @@
 // `attention` topic lists. Nothing starts a session. A watch is the branch's `prWatch` field: it
 // is saved with the project, so it survives a restart, and its `seen` keeps a restart from reporting
 // anything twice. Merged or closed is reported, then the watch turns itself off.
-import type { PrNotice, Project, Repository, Worktree } from '../../../src/shared/model/types'
+import type { PrNotice, PrSeen, Project, Repository, Worktree } from '../../../src/shared/model/types'
 import { noticeText, promptText, watchStep, type PrEvent, type PrView, type PromptOutcome } from '../../../src/shared/prWatch.ts'
 import { prOwner, safeParse, type ParsedPr } from '../../../src/shared/plugins/pullRequests.ts'
 import type { PrServerProvider } from '../../../src/shared/plugins/server.ts'
@@ -56,6 +56,13 @@ export interface PrWatcherDeps {
   onReport?: (p: { projectId: string; projectName: string; worktreeId: string; events: readonly PrEvent[] }) => void
   /** Core's activity feed (campsite part 2): checks passed or failed, merged or closed */
   activity?: { emit(event: ActivityEvent): void }
+  /**
+   * W3a: whether the project has an enabled PR-triggered workflow. While it has, every PR linked on a
+   * checked-out branch is polled, watched or not; an unwatched one only reports to onPrEvent
+   */
+  quietTargets?: (projectId: string) => boolean
+  /** W3a: every event a poll finds, watched PRs' and quiet ones' (the workflows' PR triggers) */
+  onPrEvent?: (e: { projectId: string; repoId: string; branch: string; url: string; event: PrEvent }) => void
   pollMs?: number
   recheckMs?: number
   now?: () => number
@@ -81,6 +88,14 @@ function worktreeOn(repo: Repository, branch: string): Worktree | undefined {
   return repo.worktrees.find((w) => w.branch === branch && !w.missing)
 }
 
+/** The branch's link as a target, when a provider on for its project owns it */
+function targetOf(projectId: string, repo: Repository, branch: string, url: string, providers: readonly PrServerProvider[]): Target | undefined {
+  const owner = prOwner(providers, url)
+  const parsed = owner && safeParse(owner, url)
+  if (!owner || !parsed || parsed.url !== url) return undefined
+  return { projectId, repoId: repo.id, branch, url, number: parsed.number, label: parsed.label, providerId: owner.id }
+}
+
 /** Every watched branch checked out in a worktree whose link a provider on for its project owns. */
 export function watchTargets(projects: Iterable<Project>, providersFor: (projectId: string) => readonly PrServerProvider[]): Target[] {
   const out: Target[] = []
@@ -90,11 +105,29 @@ export function watchTargets(projects: Iterable<Project>, providersFor: (project
     for (const repo of project.repositories) {
       for (const [branch, data] of Object.entries(repo.branchData)) {
         if (!data.prWatch || !data.pr || !worktreeOn(repo, branch)) continue
-        const owner = prOwner(providers, data.pr)
-        const parsed = owner && safeParse(owner, data.pr)
-        if (owner && parsed && parsed.url === data.pr) {
-          out.push({ projectId: project.id, repoId: repo.id, branch, url: data.pr, number: parsed.number, label: parsed.label, providerId: owner.id })
-        }
+        const target = targetOf(project.id, repo, branch, data.pr, providers)
+        if (target) out.push(target)
+      }
+    }
+  }
+  return out
+}
+
+/**
+ * W3a: every unwatched branch with a linked PR, checked out in a worktree, owned by a provider on for
+ * its project, in a project `listening` says has a PR-triggered workflow
+ */
+export function quietPrTargets(projects: Iterable<Project>, providersFor: (projectId: string) => readonly PrServerProvider[], listening: (projectId: string) => boolean): Target[] {
+  const out: Target[] = []
+  for (const project of projects) {
+    if (!listening(project.id)) continue
+    const providers = providersFor(project.id)
+    if (providers.length === 0) continue
+    for (const repo of project.repositories) {
+      for (const [branch, data] of Object.entries(repo.branchData)) {
+        if (data.prWatch || !data.pr || !worktreeOn(repo, branch)) continue
+        const target = targetOf(project.id, repo, branch, data.pr, providers)
+        if (target) out.push(target)
       }
     }
   }
@@ -130,6 +163,15 @@ export class PrWatcher {
   private readonly unreadable = new Map<string, number>()
   /** Provider id and PR URL → a read (get_pull_request) running now: callers meanwhile share it */
   private readonly reads = new Map<string, Promise<PrView>>()
+  /** W3a: what each quiet poll (keyOf) saw last, in memory only: after a restart the first poll is a baseline */
+  private readonly quietSeen = new Map<string, PrSeen>()
+  /** W3a: quiet polls whose PR was merged or closed: not polled again until the link changes */
+  private readonly quietEnded = new Set<string>()
+  /**
+   * W3a: watched PRs (keyOf) polled since this server started. The first poll of each is the triggers'
+   * baseline (spec §4, §7): its events go to the user as today, never to onPrEvent
+   */
+  private readonly triggerBaselined = new Set<string>()
   /** Settles once the first sign-in check has answered, or after SIGN_IN_READY_MS; never rejects */
   readonly ready: Promise<void>
   private readonly firstCheck: Promise<boolean>
@@ -295,14 +337,21 @@ export class PrWatcher {
 
   /**
    * One round: forgets what unwatchable branches saw (and the failures of branches no longer
-   * watched, however their watch ended), then polls every watched branch, one at a time.
+   * watched, however their watch ended), then polls every watched branch, one at a time, then (W3a)
+   * every quiet one a PR-triggered workflow is listening for.
    */
   async round(): Promise<void> {
     try {
       this.forgetUnpolled()
       const targets = watchTargets(this.deps.projects.all(), (id) => this.deps.providers.forProject(id))
-      const live = new Set(targets.map(keyOf))
+      const quiet = this.deps.quietTargets ? quietPrTargets(this.deps.projects.all(), (id) => this.deps.providers.forProject(id), (id) => this.listening(id)) : []
+      const quietKeys = new Set(quiet.map(keyOf))
+      const live = new Set([...targets.map(keyOf), ...quietKeys])
       this.forgetKeys((key) => !live.has(key) && !this.inFlight.has(key))
+      for (const key of [...this.quietSeen.keys()]) if (!quietKeys.has(key)) this.quietSeen.delete(key)
+      for (const key of [...this.quietEnded]) if (!quietKeys.has(key)) this.quietEnded.delete(key)
+      // A watched PR no longer polled (watch off, worktree gone): its next first poll is a baseline again
+      for (const key of [...this.triggerBaselined]) if (!live.has(key)) this.triggerBaselined.delete(key)
       for (const target of targets) {
         if (this.stopped) return
         if (!this.availableFor(target.providerId)) continue
@@ -312,10 +361,94 @@ export class PrWatcher {
           console.warn(`[prWatch] polling ${target.url} failed: ${(err as Error).message}`)
         }
       }
+      for (const target of quiet) {
+        if (this.stopped) return
+        if (!this.availableFor(target.providerId) || this.quietEnded.has(keyOf(target))) continue
+        try {
+          await this.pollQuiet(target)
+        } catch (err) {
+          console.warn(`[prWatch] polling ${target.url} failed: ${(err as Error).message}`)
+        }
+      }
     } catch (err) {
       console.warn(`[prWatch] a round failed: ${(err as Error).message}`)
     } finally {
       this.nextRound()
+    }
+  }
+
+  /** W3a: the project has a PR-triggered workflow (a failing check counts as none) */
+  private listening(projectId: string): boolean {
+    try {
+      return this.deps.quietTargets?.(projectId) === true
+    } catch (err) {
+      console.warn(`[prWatch] quietTargets(${projectId}) failed: ${(err as Error).message}`)
+      return false
+    }
+  }
+
+  /**
+   * W3a: polls an unwatched PR for the workflows' PR triggers. The first poll is a baseline (it reports
+   * nothing, even merged); later ones report their events to onPrEvent only: no prompt, no notice, no
+   * push, no history, nothing saved. Merged or closed ends its polls until the link changes. A failure is
+   * logged once while it lasts, and NOT_SIGNED_IN re-checks the sign-in, as a watched poll does.
+   */
+  private async pollQuiet(target: Target): Promise<void> {
+    const key = keyOf(target)
+    if (this.inFlight.has(key) || this.stopped) return
+    this.inFlight.add(key)
+    try {
+      const provider = this.providerFor(target)
+      if (!provider) return
+      let view: PrView
+      try {
+        view = await provider.read({ url: target.url, number: target.number, label: target.label }, this.abort.signal)
+        if (this.stopped) return
+      } catch (err) {
+        if (this.stopped) return
+        const message = err instanceof Error ? err.message : String(err)
+        if (this.lastError.get(key) !== message) {
+          this.lastError.set(key, message)
+          console.warn(`[prWatch] reading ${target.url}: ${message}`)
+        }
+        if ((err as { code?: unknown })?.code === 'NOT_SIGNED_IN') await this.checkSignIn()
+        return
+      }
+      this.lastError.delete(key)
+      if (!this.stillQuiet(target)) return
+      const before = this.quietSeen.get(key)
+      const step = watchStep(before, view)
+      if (step.stop) {
+        this.quietSeen.delete(key)
+        this.quietEnded.add(key)
+      } else {
+        this.quietSeen.set(key, step.seen)
+      }
+      if (before) this.emitEvents(target, step.events)
+    } finally {
+      this.inFlight.delete(key)
+    }
+  }
+
+  /** After the await: still linked to this URL, still unwatched, still checked out, still listened for */
+  private stillQuiet(target: Target): boolean {
+    try {
+      const repo = this.deps.projects.require(target.projectId).repositories.find((r) => r.id === target.repoId)
+      const data = repo && Object.hasOwn(repo.branchData, target.branch) ? repo.branchData[target.branch] : undefined
+      return !!repo && data?.pr === target.url && !data.prWatch && !!worktreeOn(repo, target.branch) && this.listening(target.projectId)
+    } catch {
+      return false // the project is gone
+    }
+  }
+
+  /** W3a: a poll's events, to the workflows' PR triggers */
+  private emitEvents(target: Target, events: readonly PrEvent[]): void {
+    for (const event of events) {
+      try {
+        this.deps.onPrEvent?.({ projectId: target.projectId, repoId: target.repoId, branch: target.branch, url: target.url, event })
+      } catch (err) {
+        console.warn(`[prWatch] onPrEvent failed for ${target.url}: ${(err as Error).message}`)
+      }
     }
   }
 
@@ -456,6 +589,11 @@ export class PrWatcher {
     }
     if (ended) this.deps.activity?.emit({ kind: 'pr.ended', ...fact, result: ended })
     if (events.length > 0) this.report(target, events, provider)
+    // W3a: a watched PR's events start PR-triggered workflows too, except on its first poll since this
+    // server started: that one is the triggers' baseline (a PR already merged is still reported above)
+    const baseline = !this.triggerBaselined.has(key)
+    this.triggerBaselined.add(key)
+    if (!baseline) this.emitEvents(target, events)
   }
 
   /**

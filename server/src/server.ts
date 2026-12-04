@@ -56,7 +56,7 @@ import { migrateAutomationRuns } from './history/migrate.ts'
 import { WorkflowEngine } from './workflows/engine.ts'
 import { createWorkflowEnv } from './workflows/env.ts'
 import { WorkflowRunStore } from './workflows/runStore.ts'
-import { createTriggerRouter, worktreeOnBranch, type TriggerRouter } from './workflows/triggers.ts'
+import { createTriggerRouter, prTriggerEventOf, workflowsListening, worktreeOnBranch, type TriggerRouter } from './workflows/triggers.ts'
 import { createWorkflowSchedule } from './workflows/schedule.ts'
 import { decisionRecorder } from './history/sessionRecorder.ts'
 import { HistoryStore } from './history/store.ts'
@@ -286,6 +286,12 @@ export function startServer(
         recheckMs: options.prWatch.recheckMs,
         onAvailability: (available) => prWatchChanged(available),
         onReport: (p) => pusher?.prReport(p),
+        // W3a: while a PR-triggered workflow is on, every linked PR is polled; its events go to the router.
+        // workflowTriggers is the `let` declared above the watcher, set once the engine exists.
+        quietTargets: (projectId) => workflowTriggers !== undefined && workflowsListening(projects.require(projectId).workflows ?? [], 'pr'),
+        onPrEvent: (e) => {
+          void workflowTriggers?.fire(prTriggerEventOf(e)).catch((err: unknown) => console.error(`[workflows] a PR event for ${e.url}: ${(err as Error).message}`))
+        },
         activity
       })
     : undefined

@@ -1,0 +1,174 @@
+// scripts/serverPrTriggers.test.mjs — the PR watch's quiet polls for PR-triggered workflows (W3a): while the
+// project has one, every linked PR is polled; an unwatched one only reports to onPrEvent (no prompt, no notice,
+// no push), and merged or closed ends its polling until the link changes. Watched PRs keep their behaviour and
+// report to onPrEvent too, except on their first poll since the server started: for the triggers, a PR's first
+// poll is a baseline, watched or not. A made-up provider; nothing reaches a real PR host.
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { TopicHub } from '../server/src/topicHub.ts'
+import { ProjectState } from '../server/src/projects/state.ts'
+import { FAILS_BEFORE_NOTICE, PrWatcher, quietPrTargets } from '../server/src/prWatch/watcher.ts'
+import { prTriggerEventOf } from '../server/src/workflows/triggers.ts'
+
+const EX = 'https://code.example/app/pr/5'
+const open = (over = {}) => ({ number: 5, state: 'OPEN', mergeable: 'MERGEABLE', headSha: 'h1', checks: 'pending', failed: [], commentTimes: [], ...over })
+
+/** A provider owning code.example links, answering `views` in turn (an Error is thrown) */
+function example(views, reads) {
+  return {
+    id: 'example', hint: 'an Example link', signInName: 'example-cli',
+    parse: (i) => (i.startsWith('https://code.example/') ? { url: i, number: Number(i.split('/').pop()), label: `!${i.split('/').pop()}` } : null),
+    owns: (u) => u.startsWith('https://code.example/'),
+    available: async () => true,
+    read: async (pr) => {
+      reads.push(pr.url)
+      const next = views.shift()
+      if (next instanceof Error) throw next
+      if (!next) throw new Error('the test gave no more views')
+      return next
+    },
+    headBranch: async () => null,
+    fetchRef: (n) => `refs/example/${n}`,
+    promptHint: { checks: 'c {url}', comments: 'm {url}' }
+  }
+}
+
+function project({ pr = EX, prWatch } = {}) {
+  return {
+    id: 'p1', name: 'Demo', settings: {}, globalSessions: [],
+    repositories: [{
+      id: 'r1', name: 'app', path: '/repo', branchData: { feature: { ...(pr ? { pr } : {}), ...(prWatch ? { prWatch } : {}) } },
+      worktrees: [
+        { id: 'w0', name: 'app', path: '/repo', isMain: true, loaded: false, sessions: [] },
+        { id: 'w1', name: 'feature', path: '/repo-feature', branch: 'feature', isMain: false, loaded: true, sessions: [{ id: 's1', title: 'Claude', llm: { provider: 'claude' }, queue: [], status: 'idle' }] }
+      ]
+    }]
+  }
+}
+
+function setup({ initial = project(), views = [], listening = true } = {}) {
+  const hub = new TopicHub()
+  const projects = new ProjectState({ hub, store: { save() {}, remove() {} }, onSummariesChange() {} }, [initial])
+  const queued = []
+  const reports = []
+  const events = []
+  const reads = []
+  const state = { listening }
+  const provider = example(views, reads)
+  const watcher = new PrWatcher({
+    projects,
+    sessions: { enqueue: (p) => queued.push(p), refreshAttention() {} },
+    providers: { forProject: () => [provider], all: () => [provider] },
+    onReport: (p) => reports.push(p),
+    quietTargets: () => {
+      if (state.listening === 'throw') throw new Error('boom')
+      return state.listening
+    },
+    onPrEvent: (e) => events.push(e),
+    now: () => 1000,
+    schedule: () => ({ cancel() {} })
+  })
+  const round = async () => {
+    await watcher.checkSignIn()
+    await watcher.round()
+  }
+  return {
+    watcher, projects, queued, reports, events, reads, views, state, round,
+    data: () => projects.require('p1').repositories[0].branchData.feature,
+    worktree: () => projects.require('p1').repositories[0].worktrees[1]
+  }
+}
+const fact = (event) => ({ projectId: 'p1', repoId: 'r1', branch: 'feature', url: EX, event })
+
+test('no PR workflow listening: an unwatched PR is not polled', async () => {
+  const s = setup({ listening: false })
+  await s.round()
+  assert.deepEqual(s.reads, [])
+})
+
+test('listening: the first poll is a baseline; later changes reach onPrEvent and nothing else', async () => {
+  const s = setup({ views: [open(), open({ checks: 'failing', failed: ['build'] }), open({ checks: 'failing', failed: ['build'], commentTimes: ['2026-01-01T00:00:00Z'] })] })
+  await s.round()
+  assert.deepEqual([s.reads.length, s.events], [1, []])
+  await s.round()
+  await s.round()
+  assert.deepEqual(s.events, [fact({ kind: 'checksFailed', names: ['build'] }), fact({ kind: 'comments', count: 1 })])
+  assert.deepEqual([s.queued, s.reports, s.worktree().prNotice], [[], [], undefined])
+  assert.deepEqual(s.data(), { pr: EX }, 'no watch is made')
+})
+
+test('merged ends quiet polling until the link changes; a first poll that finds it closed reports nothing', async () => {
+  const s = setup({ views: [open(), open({ state: 'MERGED' })] })
+  await s.round()
+  await s.round()
+  assert.deepEqual(s.events, [fact({ kind: 'merged' })])
+  await s.round()
+  assert.equal(s.reads.length, 2, 'not polled after merged')
+  const OTHER = 'https://code.example/app/pr/6'
+  s.projects.apply('p1', (d) => { d.repositories[0].branchData.feature.pr = OTHER })
+  s.views.push(open({ number: 6, state: 'CLOSED' }))
+  await s.round()
+  await s.round()
+  assert.deepEqual([s.reads, s.events.length], [[EX, EX, OTHER], 1])
+})
+
+test('a watched PR keeps its prompt, notice and report, and its events reach onPrEvent too', async () => {
+  const s = setup({ initial: project({ prWatch: {} }), views: [open(), open({ checks: 'failing', failed: ['build'] })] })
+  await s.round()
+  await s.round()
+  assert.equal(s.reads.length, 2, 'polled once a round, by its watch')
+  assert.equal(s.queued.length, 1)
+  assert.equal(s.worktree().prNotice.title, 'PR !5')
+  assert.equal(s.reports.length, 1)
+  assert.deepEqual(s.events, [fact({ kind: 'checksFailed', names: ['build'] })])
+})
+
+test("a watched PR's first poll since the server started is the triggers' baseline: merged is reported to the user, not to onPrEvent", async () => {
+  const s = setup({ initial: project({ prWatch: {} }), views: [open({ state: 'MERGED' })] })
+  await s.round()
+  assert.deepEqual(s.events, [])
+  assert.equal(s.reports.length, 1, 'the user still hears of it, as today')
+  assert.deepEqual(s.data(), { pr: EX }, 'the watch ended')
+})
+
+test('listening: checks passed, a conflict and closed each reach onPrEvent', async () => {
+  const s = setup({
+    views: [open({ checks: 'failing', failed: ['build'] }), open({ checks: 'passing' }), open({ checks: 'passing', mergeable: 'CONFLICTING' }), open({ checks: 'passing', mergeable: 'CONFLICTING', state: 'CLOSED' })]
+  })
+  for (let i = 0; i < 4; i++) await s.round()
+  assert.deepEqual(s.events, [fact({ kind: 'checksPassed' }), fact({ kind: 'conflict' }), fact({ kind: 'closed' })])
+  assert.deepEqual([s.queued, s.reports], [[], []])
+})
+
+test("a quiet PR that can't be read raises no notice, however often it fails", async () => {
+  const s = setup({ views: Array.from({ length: FAILS_BEFORE_NOTICE + 1 }, () => new Error('offline')) })
+  for (let i = 0; i <= FAILS_BEFORE_NOTICE; i++) await s.round()
+  assert.deepEqual([s.reads.length, s.worktree().prNotice, s.events], [FAILS_BEFORE_NOTICE + 1, undefined, []])
+})
+
+test('quietTargets that throws counts as not listening', async () => {
+  const s = setup({ listening: 'throw' })
+  await s.round()
+  assert.deepEqual(s.reads, [])
+})
+
+test('quietPrTargets: linked, unwatched, checked out, owned, in a listening project', () => {
+  const p = project()
+  const repo = p.repositories[0]
+  repo.branchData.watched = { pr: 'https://code.example/app/pr/7', prWatch: {} }
+  repo.branchData.away = { pr: 'https://code.example/app/pr/8' }
+  repo.branchData.foreign = { pr: 'https://elsewhere.example/pr/9' }
+  repo.worktrees.push({ id: 'w2', name: 'watched', path: '/w', branch: 'watched', isMain: false, loaded: true, sessions: [] })
+  repo.worktrees.push({ id: 'w3', name: 'foreign', path: '/f', branch: 'foreign', isMain: false, loaded: true, sessions: [] })
+  const provider = example([], [])
+  const targets = quietPrTargets([p], () => [provider], () => true)
+  assert.deepEqual(targets, [{ projectId: 'p1', repoId: 'r1', branch: 'feature', url: EX, number: 5, label: '!5', providerId: 'example' }])
+  assert.deepEqual(quietPrTargets([p], () => [provider], () => false), [])
+})
+
+test('prTriggerEventOf: a failed check names its checks, comments their count', () => {
+  const base = { projectId: 'p1', repoId: 'r1', branch: 'b', url: EX }
+  assert.deepEqual(prTriggerEventOf({ ...base, event: { kind: 'checksFailed', names: ['build'] } }), { kind: 'pr', ...base, event: 'checksFailed', checks: ['build'], comments: 0 })
+  assert.deepEqual(prTriggerEventOf({ ...base, event: { kind: 'comments', count: 3 } }), { kind: 'pr', ...base, event: 'comments', checks: [], comments: 3 })
+  assert.deepEqual(prTriggerEventOf({ ...base, event: { kind: 'merged' } }), { kind: 'pr', ...base, event: 'merged', checks: [], comments: 0 })
+})
