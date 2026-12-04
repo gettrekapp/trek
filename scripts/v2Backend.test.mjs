@@ -1483,7 +1483,8 @@ test('workflow triggers (W3a): a run carries its test event; resolveMissed waits
   const { backend, calls, waits } = setup({
     replies,
     revs: { 'workflow.run': rev, 'workflow.resolveMissed': rev, 'task.start': rev },
-    state: { terminals: { s1: { id: 's1', worktreeId: 'w2' } } }
+    state: { terminals: { s1: { id: 's1', worktreeId: 'w2' } } },
+    capabilities: ['mcp', 'workflows', 'workflowTriggers']
   })
   const event = { event: 'checksFailed', checks: ['build'], comments: 0 }
   assert.deepEqual(await backend.workflows.run('wf1', { worktreePath: '/r-feat', inputs: {}, trigger: event }), { runId: 'run2', status: 'running' })
@@ -1503,6 +1504,23 @@ test('workflow triggers (W3a): a run carries its test event; resolveMissed waits
     ['task.start', { projectId: 'p1', taskId: 't1', repositoryId: 'r1' }]
   ])
   assert.deepEqual(waits, [rev, rev, rev, rev, rev, rev, rev])
+})
+
+test('workflow triggers (W3a): a server without workflowTriggers is sent no test event, no resolveMissed and no task start with a workflow', async () => {
+  const { backend, calls } = setup({
+    replies: { 'workflow.run': { runId: 'run1', status: 'running' }, 'task.start': { worktreeId: 'w2', branch: 'feat', sessionId: 's1' } },
+    capabilities: ['mcp', 'workflows'],
+    state: { terminals: { s1: { id: 's1', worktreeId: 'w2' } } }
+  })
+  const old = (err) => err.code === 'BAD_REQUEST' && /workflow triggers/.test(err.message)
+  await assert.rejects(backend.workflows.run('wf1', { worktreePath: null, inputs: {}, trigger: { slot: 0 } }), old)
+  await assert.rejects(backend.workflows.resolveMissed('wf1', 'skip'), old)
+  await assert.rejects(backend.tasks.start('t1', 'r1', 'wf2'), old)
+  assert.deepEqual(calls, [], 'an older server would ignore the test event and workflowId: nothing is sent')
+  // Without them, as before
+  await backend.workflows.run('wf1', { worktreePath: null, inputs: {} })
+  assert.deepEqual(await backend.tasks.start('t1', 'r1'), { sessionId: 's1', windowWorktreeId: 'w2' })
+  assert.equal(calls.length, 2)
 })
 
 test("an empty window's workflows reject", async () => {

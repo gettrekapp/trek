@@ -227,6 +227,14 @@ class TargetError extends Error {
   readonly code = 'NOT_FOUND'
 }
 
+/** A W3a call on a server without `workflowTriggers`: refused here, since an older server would ignore `trigger` and `workflowId` */
+class NoTriggersError extends Error {
+  readonly code = 'BAD_REQUEST'
+  constructor() {
+    super('This server has no workflow triggers: update it to use them')
+  }
+}
+
 const REMOVE_FAILED = 'Could not delete worktree'
 
 /** The machine methods that can run for minutes (a VM's first boot, an image build, a stack's database restore). */
@@ -315,6 +323,9 @@ export function createV2Backend(deps: V2BackendDeps): WindowBackend {
   let followingSelection = false
   let features: { caps: readonly string[] | undefined; value: BackendFeatures } | null = null
   const can = (capability: string): boolean => deps.capabilities()?.includes(capability) ?? false
+  const needTriggers = (): void => {
+    if (!can(CAPABILITY.workflowTriggers)) throw new NoTriggersError()
+  }
   const currentFeatures = (): BackendFeatures => {
     const caps = deps.capabilities()
     if (!features || features.caps !== caps) features = { caps, value: v2Features(caps, { localEntry: deps.localEntry }) }
@@ -966,6 +977,7 @@ export function createV2Backend(deps: V2BackendDeps): WindowBackend {
         if (rev) await deps.whenProjected(() => true, rev)
       },
       start: async (taskId, repositoryId, workflowId) => {
+        if (workflowId) needTriggers()
         const { result, rev } = await requestWithRev('task.start', { projectId, taskId, repositoryId, ...(workflowId ? { workflowId } : {}) })
         const warnings = result.linkWarnings?.length ? { linkWarnings: result.linkWarnings } : {}
         const sessionId = result.sessionId
@@ -996,6 +1008,7 @@ export function createV2Backend(deps: V2BackendDeps): WindowBackend {
         if (rev) await deps.whenProjected(() => true, rev)
       },
       run: async (workflowId, { worktreePath, inputs, trigger }) => {
+        if (trigger) needTriggers()
         // The window's row → the server's worktree; a row the projection does not know is refused here, nothing sent.
         const worktreeId = worktreePath ? worktreeAt(worktreePath) : null
         const { result, rev } = await requestWithRev('workflow.run', { projectId, workflowId, worktreeId, inputs, ...(trigger ? { trigger } : {}) })
@@ -1005,6 +1018,7 @@ export function createV2Backend(deps: V2BackendDeps): WindowBackend {
       },
       decideStatus: async () => request('workflow.decideStatus', { projectId }),
       resolveMissed: async (workflowId, action) => {
+        needTriggers()
         const { rev } = await requestWithRev('workflow.resolveMissed', { projectId, workflowId, action })
         // The workflow's `missed` is cleared in the mirror, so the missed-runs modal closes on it
         if (rev) await deps.whenProjected(() => true, rev)
