@@ -2,6 +2,7 @@
 // runs step by step. Type-only, so it is safe for `node --test`, the daemon and the phone.
 
 import type { AutomationMissed } from './types.ts'
+import type { TicketStatusChoice } from '../plugins/tickets.ts'
 
 /** A property's type. `nullable`: the value may be null (no ticket, an optional input). */
 export type PropertyType =
@@ -88,6 +89,13 @@ export type RunTrigger =
 type WithoutBy<T> = T extends unknown ? Omit<T, 'by'> : never
 /** A run's trigger without `by`: what an event, or a hand run's test event, gives the engine's start */
 export type RunTriggerFields = WithoutBy<RunTrigger>
+
+/**
+ * `workflow.ticketStatuses` (W3b): the status names a Set ticket status step can pick, under the name of
+ * the ticket provider that lists them ('Linear'), or why there are none (no provider on, one that can't
+ * set statuses, no key, the tracker's error)
+ */
+export type TicketStatuses = { provider: string; statuses: TicketStatusChoice[] } | { unsupported: string }
 
 export type OnError = 'fail' | 'continue' | 'route'
 

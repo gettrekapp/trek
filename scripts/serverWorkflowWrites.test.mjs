@@ -1,0 +1,116 @@
+// scripts/serverWorkflowWrites.test.mjs — Workflows W3b: the env's ticket and pull request writes
+// (server/src/workflows/ticketWrites.ts through createWorkflowEnv), against fake providers.
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { createWorkflowEnv } from '../server/src/workflows/env.ts'
+import { ticketStatuses, writeFailure } from '../server/src/workflows/ticketWrites.ts'
+
+const project = { id: 'p1', name: 'Demo', settings: {}, globalSessions: [], repositories: [] }
+const NAMES = { linear: 'Linear', 'azure-devops': 'Azure DevOps', github: 'GitHub' }
+const coded = (code, message) => Object.assign(new Error(message), { code })
+
+const ticketProvider = (id, owns) => ({ id, hint: `a ${id} ticket`, owns, parse: () => null, label: (t) => t, url: () => null })
+const linear = ticketProvider('linear', (t) => /^[A-Z]+-\d+$/.test(t))
+const ado = ticketProvider('azure-devops', (t) => /^\d+$/.test(t))
+const github = (more = {}) => ({
+  id: 'github', hint: 'a GitHub pull request link', signInName: 'gh',
+  parse: (text) => {
+    const m = /^https:\/\/github\.com\/\w+\/\w+\/pull\/(\d+)$/.exec(text)
+    return m ? { url: text, number: Number(m[1]), label: `#${m[1]}` } : null
+  },
+  owns: (url) => url.startsWith('https://github.com/'),
+  ...more
+})
+
+function writes({ ticketProviders = [], ticketWriters = [], prProviders = [] } = {}) {
+  const ctx = {
+    projects: { require: (id) => { if (id !== 'p1') throw coded('NOT_FOUND', `No project with id "${id}"`); return project } },
+    plugins: { ticketProviders: () => ticketProviders, ticketWriters: () => ticketWriters, prProviders: () => prProviders, pluginName: (id) => NAMES[id] }
+  }
+  return { ctx, env: createWorkflowEnv(ctx) }
+}
+
+const STATUSES = [
+  { name: 'Todo', kind: 'unstarted', color: '#e2e2e2', teams: ['ENG', 'OPS'] },
+  { name: 'In Review', kind: 'started', color: '#f2c94c', teams: ['ENG'] }
+]
+
+test('tickets.statuses: the first ticket provider that lists statuses, under its name; else why none', async () => {
+  const seen = []
+  const ac = new AbortController()
+  const lister = { id: 'linear', listStatuses: async (signal) => { seen.push(signal); return STATUSES } }
+  assert.deepEqual(await writes().env.tickets.statuses('p1'), { unsupported: 'no ticket provider is on' })
+  assert.deepEqual(await writes({ ticketProviders: [ado] }).env.tickets.statuses('p1'), { unsupported: "Azure DevOps can't set statuses yet" })
+  assert.deepEqual(await writes({ ticketProviders: [linear], ticketWriters: [{ id: 'linear' }] }).env.tickets.statuses('p1'), { unsupported: "Linear can't set statuses yet" })
+  assert.deepEqual(await writes({ ticketProviders: [ado, linear], ticketWriters: [lister] }).env.tickets.statuses('p1', ac.signal), { provider: 'Linear', statuses: STATUSES })
+  assert.deepEqual(seen, [ac.signal])
+  // A writer whose provider is not on in the project is not asked
+  assert.deepEqual(await writes({ ticketProviders: [ado], ticketWriters: [lister] }).env.tickets.statuses('p1'), { unsupported: "Azure DevOps can't set statuses yet" })
+  await assert.rejects(writes().env.tickets.statuses('zz'), (err) => err.code === 'NOT_FOUND')
+})
+
+test("tickets.statuses: a provider's failure is the reason, in its words or after its name", async () => {
+  const failing = (err) => writes({ ticketProviders: [linear], ticketWriters: [{ id: 'linear', listStatuses: async () => { throw err } }] }).env.tickets.statuses('p1')
+  const noKey = 'Linear has no API key: add it in Settings → Plugins → Linear'
+  assert.deepEqual(await failing(coded('NOT_CONFIGURED', noKey)), { unsupported: noKey })
+  assert.deepEqual(await failing(coded('UPSTREAM', 'rate limited')), { unsupported: 'Linear: rate limited' })
+  assert.deepEqual(await failing(coded('UPSTREAM', 'Linear: rate limited')), { unsupported: 'Linear: rate limited' }, 'the name once')
+  assert.deepEqual(await failing(coded('UPSTREAM', 'Linear rejected the API key')), { unsupported: 'Linear rejected the API key' }, 'a message that starts with the name')
+  assert.deepEqual(await failing(new Error('socket hang up')), { unsupported: 'Linear: socket hang up' })
+})
+
+test('tickets.setStatus: through the writer of the provider that owns the ticket; what it answers, normalised', async () => {
+  const seen = []
+  const ac = new AbortController()
+  const setter = { id: 'linear', setStatus: async (ticketId, status, signal) => { seen.push([ticketId, status, signal]); return { previous: 'Todo', status, changed: true } } }
+  const { env } = writes({ ticketProviders: [ado, linear], ticketWriters: [setter] })
+  assert.deepEqual(await env.tickets.setStatus('p1', 'ENG-7', 'In Review', ac.signal), { previous: 'Todo', status: 'In Review', changed: true })
+  assert.deepEqual(seen, [['ENG-7', 'In Review', ac.signal]])
+  const odd = writes({ ticketProviders: [linear], ticketWriters: [{ id: 'linear', setStatus: async () => ({ changed: 'yes' }) }] }).env
+  assert.deepEqual(await odd.tickets.setStatus('p1', 'ENG-7', 'Done'), { previous: '', status: 'Done', changed: false })
+})
+
+test("tickets.setStatus: no owner, a provider that can't, and the provider's failures as step errors", async () => {
+  const fails = (err) => writes({ ticketProviders: [linear], ticketWriters: [{ id: 'linear', setStatus: async () => { throw err } }] }).env.tickets.setStatus('p1', 'ENG-7', 'Shipped')
+  await assert.rejects(writes({ ticketProviders: [linear, ado] }).env.tickets.setStatus('p1', 'what?', 'Done'), /^Error: no ticket provider knows what\?$/)
+  await assert.rejects(writes({ ticketProviders: [linear, ado], ticketWriters: [{ id: 'linear', setStatus: async () => ({}) }] }).env.tickets.setStatus('p1', '123', 'Done'), /^Error: Azure DevOps can't set statuses yet$/)
+  await assert.rejects(writes({ ticketProviders: [linear], ticketWriters: [{ id: 'linear' }] }).env.tickets.setStatus('p1', 'ENG-7', 'Done'), /^Error: Linear can't set statuses yet$/)
+  await assert.rejects(fails(coded('NOT_CONFIGURED', 'Linear has no API key: add it in Settings → Plugins → Linear')), /^Error: Linear has no API key: add it in Settings → Plugins → Linear$/)
+  await assert.rejects(fails(coded('NOT_FOUND', 'ENG has no status named Shipped')), /^Error: ENG has no status named Shipped$/)
+  await assert.rejects(fails(coded('UPSTREAM', 'Entity not found: Issue')), /^Error: Linear: Entity not found: Issue$/)
+  // A provider whose owns() throws owns nothing
+  const throwing = ticketProvider('linear', () => { throw new Error('bad') })
+  await assert.rejects(writes({ ticketProviders: [throwing] }).env.tickets.setStatus('p1', 'ENG-7', 'Done'), /no ticket provider knows ENG-7/)
+})
+
+test("prs.comment: through the PR provider that owns the link, with its parsed PR; the comment's URL when it gives one", async () => {
+  const seen = []
+  const ac = new AbortController()
+  const provider = github({ comment: async (pr, body, signal) => { seen.push([pr, body, signal]); return { url: 'https://github.com/o/r/pull/3#issuecomment-9' } } })
+  const { env } = writes({ prProviders: [provider] })
+  assert.deepEqual(await env.prs.comment('p1', 'https://github.com/o/r/pull/3', 'Moved to In Review', ac.signal), { url: 'https://github.com/o/r/pull/3#issuecomment-9' })
+  assert.deepEqual(seen, [[{ url: 'https://github.com/o/r/pull/3', number: 3, label: '#3' }, 'Moved to In Review', ac.signal]])
+  const quiet = writes({ prProviders: [github({ comment: async () => ({}) })] }).env
+  assert.deepEqual(await quiet.prs.comment('p1', 'https://github.com/o/r/pull/3', 'Hi'), {})
+  const blank = writes({ prProviders: [github({ comment: async () => ({ url: '' }) })] }).env
+  assert.deepEqual(await blank.prs.comment('p1', 'https://github.com/o/r/pull/3', 'Hi'), {})
+})
+
+test("prs.comment: an unowned link, a provider that can't comment, a sign-in and other failures as step errors", async () => {
+  const fails = (err) => writes({ prProviders: [github({ comment: async () => { throw err } })] }).env.prs.comment('p1', 'https://github.com/o/r/pull/3', 'Hi')
+  await assert.rejects(writes({ prProviders: [github()] }).env.prs.comment('p1', 'https://example.com/x/pull/1', 'Hi'), /^Error: no pull request provider knows https:\/\/example\.com\/x\/pull\/1$/)
+  await assert.rejects(writes().env.prs.comment('p1', 'https://github.com/o/r/pull/3', 'Hi'), /no pull request provider knows/)
+  await assert.rejects(writes({ prProviders: [github()] }).env.prs.comment('p1', 'https://github.com/o/r/pull/3', 'Hi'), /^Error: GitHub can't comment on pull requests$/)
+  await assert.rejects(fails(coded('NOT_SIGNED_IN', 'gh is not signed in on the server')), /^Error: gh is not signed in on the server$/)
+  await assert.rejects(fails(coded('NOT_FOUND', 'no pull request #3')), /^Error: no pull request #3$/)
+  await assert.rejects(fails(new Error('GraphQL: was submitted too quickly')), /^Error: GitHub: GraphQL: was submitted too quickly$/)
+})
+
+test('writeFailure and ticketStatuses: the plugin\'s final words pass; others after its name, once; a registry without a name says its id', async () => {
+  assert.equal(writeFailure(coded('UPSTREAM', 'x'), 'acme'), 'acme: x')
+  for (const code of ['NOT_CONFIGURED', 'NOT_FOUND', 'NOT_SIGNED_IN']) assert.equal(writeFailure(coded(code, 'acme is not set up'), 'acme'), 'acme is not set up', code)
+  assert.equal(writeFailure(coded('UPSTREAM', 'acme rejected the key'), 'acme'), 'acme rejected the key', 'already starts with the name')
+  assert.equal(writeFailure(new Error('acmeish trouble'), 'acme'), 'acme: acmeish trouble', 'a word that only begins like the name')
+  const ctx = { projects: { require: () => project }, plugins: { ticketProviders: () => [ado], ticketWriters: () => [], prProviders: () => [], pluginName: () => undefined } }
+  assert.deepEqual(await ticketStatuses(ctx, 'p1'), { unsupported: "azure-devops can't set statuses yet" })
+})

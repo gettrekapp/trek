@@ -2,7 +2,7 @@
 // WorkflowEnv so the engine's tests drive them with fakes. A handler fails by throwing; an error
 // with `outputs` keeps them on the step (a command's exit code and output).
 import type { Project } from '../../../src/shared/model/types'
-import type { DecisionRecord, NodeKind, RunSubject, WaitCondition, WorkflowNode, WorkflowRun } from '../../../src/shared/model/workflows.ts'
+import type { DecisionRecord, NodeKind, RunSubject, TicketStatuses, WaitCondition, WorkflowNode, WorkflowRun } from '../../../src/shared/model/workflows.ts'
 import { DECIDE_DEFAULT_THRESHOLD } from '../../../src/shared/model/workflows.ts'
 import { evalExpr } from '../../../src/shared/workflows/expr.ts'
 import { renderShellCommand, renderTemplate } from '../../../src/shared/workflows/template.ts'
@@ -45,6 +45,18 @@ export interface WorkflowEnv {
      * for at most 2 minutes; the reply text. Throws when it can't decide, is off, fails, times out or is stopped
      */
     agent(projectId: string, agentId: string, prompt: string, cwd: string | null, signal?: AbortSignal): Promise<string>
+  }
+  /** Ticket writes (W3b), through the ticket provider on in the project that owns the id; a failure rejects with the step error's text */
+  tickets: {
+    /** The status names a Set ticket status step can pick (`workflow.ticketStatuses`); never rejects for the provider */
+    statuses(projectId: string, signal?: AbortSignal): Promise<TicketStatuses>
+    /** Sets the ticket's status by name, in the ticket's own team; the status before and after */
+    setStatus(projectId: string, ticketId: string, status: string, signal?: AbortSignal): Promise<{ previous: string; status: string; changed: boolean }>
+  }
+  /** Pull request writes (W3b), through the PR provider on in the project that owns the link */
+  prs: {
+    /** Posts the comment as the provider's signed-in user; the comment's URL when the provider gives one */
+    comment(projectId: string, url: string, body: string, signal?: AbortSignal): Promise<{ url?: string }>
   }
 }
 

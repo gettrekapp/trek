@@ -1,6 +1,6 @@
 // The real WorkflowEnv (nodes.ts): v2 methods as Trek with the run as the reason, sessions through
-// the session manager with the server-only workflow context, tickets and pull request links through
-// the project's plugins, and commands through a POSIX `sh -c` in the worktree.
+// the session manager with the server-only workflow context, tickets and pull request links (and,
+// W3b, a ticket's status and PR comments) through the project's plugins, and commands through a POSIX `sh -c` in the worktree.
 import { spawn } from 'node:child_process'
 import { existsSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -19,6 +19,7 @@ import { repoIn } from '../projects/model.ts'
 import { shellLaunch } from '../sessions/launch.ts'
 import { dispatchV2, type V2Context } from '../v2.ts'
 import { decideAvailability } from './decideStatus.ts'
+import { commentOnPr, setTicketStatus, ticketStatuses } from './ticketWrites.ts'
 import type { WorkflowEnv } from './nodes.ts'
 
 type Shell = WorkflowEnv['shell']
@@ -285,6 +286,15 @@ export function createWorkflowEnv(ctx: V2Context, options: WorkflowEnvOptions = 
           if (cwd === null) rmSync(dir, { recursive: true, force: true })
         }
       }
+    },
+
+    tickets: {
+      statuses: (projectId, signal) => ticketStatuses(ctx, projectId, signal),
+      setStatus: (projectId, ticketId, status, signal) => setTicketStatus(ctx, projectId, ticketId, status, signal)
+    },
+
+    prs: {
+      comment: (projectId, url, body, signal) => commentOnPr(ctx, projectId, url, body, signal)
     },
 
     shell,
