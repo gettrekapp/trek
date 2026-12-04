@@ -199,6 +199,25 @@ export function triggerChoices(triggers: boolean): readonly NodeKind[] {
   return paletteGroups(true, true, triggers).find((g) => g.group === 'trigger')?.kinds ?? []
 }
 
+export interface ReplaceTriggerOption {
+  value: string
+  label: string
+  disabled?: true
+}
+
+/**
+ * The trigger inspector's Replace trigger select: the other kinds `offered` (triggerChoices) after a
+ * "Choose another trigger…" placeholder. A trigger this server doesn't run (an event trigger, without
+ * workflowTriggers) is the selected option itself, marked and not choosable, so the select never shows
+ * another kind as the current one. Null: nothing else to pick.
+ */
+export function replaceTriggerOptions(current: NodeKind, offered: readonly NodeKind[]): { value: string; options: ReplaceTriggerOption[] } | null {
+  const others: ReplaceTriggerOption[] = offered.filter((k) => k !== current).map((k) => ({ value: k, label: NODE_DEFS[k].label }))
+  if (others.length === 0) return null
+  if (offered.includes(current)) return { value: '', options: [{ value: '', label: 'Choose another trigger…' }, ...others] }
+  return { value: current, options: [{ value: current, label: `${NODE_DEFS[current].label} (needs a newer server)`, disabled: true }, ...others] }
+}
+
 /** One line on what a kind does: the palette's and the quick-add's */
 export const KIND_LINES: Record<NodeKind, string> = {
   'trigger.manual': 'Starts when you press Run',

@@ -31,6 +31,7 @@ import {
   removeElements,
   renameDecideKey,
   replaceTrigger,
+  replaceTriggerOptions,
   reservedKeys,
   sameGraph,
   setConfig,
@@ -730,6 +731,24 @@ test('replaceTrigger: the one trigger becomes another kind in its place, with th
   // A stale edge from a port the new kind doesn't have goes with the swap
   const stale = { ...g, edges: [...g.edges, edge('trigger', 'error', 'end')] }
   assert.deepEqual(replaceTrigger(stale, 'trigger.schedule', { ...ctx, timeZone: 'UTC' }).graph.edges, g.edges)
+})
+
+test('replaceTriggerOptions: the other triggers this server runs; a trigger it doesn\'t run shows as itself, never as another', () => {
+  // With the gate: a placeholder, then the other kinds
+  const on = replaceTriggerOptions('trigger.schedule', triggerChoices(true))
+  assert.equal(on.value, '')
+  assert.deepEqual(on.options.map((o) => o.value), ['', 'trigger.manual', 'trigger.pr', 'trigger.task'])
+  assert.equal(on.options[0].label, 'Choose another trigger…')
+  assert.equal(on.options[1].label, NODE_DEFS['trigger.manual'].label)
+  // Without it: the event trigger is the selected option, marked and not choosable; Run by hand is still offered
+  const off = replaceTriggerOptions('trigger.pr', triggerChoices(false))
+  assert.equal(off.value, 'trigger.pr')
+  assert.deepEqual(off.options, [
+    { value: 'trigger.pr', label: `${NODE_DEFS['trigger.pr'].label} (needs a newer server)`, disabled: true },
+    { value: 'trigger.manual', label: NODE_DEFS['trigger.manual'].label }
+  ])
+  // Nothing else to pick: no select
+  assert.equal(replaceTriggerOptions('trigger.manual', triggerChoices(false)), null)
 })
 
 test('prEventsWith: a PR trigger\'s events with one ticked or unticked, in the fixed order; anything unknown dropped', () => {

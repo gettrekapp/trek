@@ -3,7 +3,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { CLASH_TEXT, COALESCE_MS, HISTORY_LIMIT, createCanvasSession, editorShortcut, saveStateText } from '../src/renderer/src/canvasSession.ts'
 import { SAVE_DELAY_MS } from '../src/renderer/src/draftSaver.ts'
-import { setConfig } from '../src/renderer/src/workflowGraph.ts'
+import { replaceTrigger, setConfig } from '../src/renderer/src/workflowGraph.ts'
 
 const tick = () => new Promise((r) => setImmediate(r))
 const node = (id, kind, config = {}) => ({ id, kind, position: { x: 0, y: 0 }, config })
@@ -129,6 +129,22 @@ test('edits with one coalesce key within COALESCE_MS are one undo step', () => {
   assert.equal(s.state().graph.nodes[1].config.note, 'abc')
   s.undo()
   assert.equal(s.state().graph.nodes[1].config.note, 'ab')
+  s.undo()
+  assert.deepEqual(s.state().graph, g0())
+  assert.equal(s.state().canUndo, false)
+})
+
+test('Replace trigger is one edit: one undo brings the old trigger back, with its settings and its connection', () => {
+  const h = harness()
+  const s = h.session
+  s.change(setConfig(s.state().graph, 'trigger', { allowNoWorktree: true }))
+  const before = s.state().graph
+  const swapped = replaceTrigger(before, 'trigger.schedule', { repositoryIds: [], tagIds: [], timeZone: 'UTC' })
+  s.change(swapped.graph)
+  assert.equal(s.state().graph.nodes[0].kind, 'trigger.schedule')
+  assert.deepEqual(s.state().graph.edges, before.edges)
+  s.undo()
+  assert.deepEqual(s.state().graph, before)
   s.undo()
   assert.deepEqual(s.state().graph, g0())
   assert.equal(s.state().canUndo, false)

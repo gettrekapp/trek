@@ -485,6 +485,26 @@ export function schedulePin(config: Record<string, unknown>): { repoId: string; 
   return typeof repoId === 'string' && repoId !== '' && typeof branch === 'string' ? { repoId, branch } : null
 }
 
+/** The time zones this browser knows (none where Intl can't list them) */
+export function supportedTimeZones(): string[] {
+  const intl = Intl as unknown as { supportedValuesOf?: (key: 'timeZone') => string[] }
+  try {
+    return intl.supportedValuesOf?.('timeZone') ?? []
+  } catch {
+    return []
+  }
+}
+
+/** A Schedule trigger's time zone list: the known ones, this computer's and the stored one (kept even when unknown, so the select shows it), sorted, once each */
+export function timeZoneChoices(stored: string, local: string, supported: readonly string[]): string[] {
+  return [...new Set([...supported, local, ...(stored ? [stored] : [])])].sort()
+}
+
+/** The branches checked out in the repository's worktrees (a schedule's pin suggestions), once each, sorted */
+export function branchChoices(worktrees: readonly GitWorktreeInfo[], repoId: string): string[] {
+  return [...new Set(worktrees.filter((w) => w.repoId === repoId && w.branch && !w.prunable).map((w) => w.branch as string))].sort()
+}
+
 const STARTED_BY: Record<RunBy, string> = {
   user: 'Started by you',
   mcp: 'Started by an agent',

@@ -3,6 +3,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
   allowsNoWorktree,
+  branchChoices,
   canAddInput,
   changesNothing,
   checkInputRows,
@@ -22,6 +23,7 @@ import {
   pickSelection,
   WORKFLOW_GONE,
   syncRowIds,
+  timeZoneChoices,
   nodeSummary,
   newWorkflowDraft,
   parseOptions,
@@ -387,4 +389,23 @@ test('triggerDetailText: a time zone this computer doesn\'t know shows the slot 
   const slot = Date.UTC(2026, 0, 5, 9)
   assert.equal(triggerDetailText({ kind: 'schedule', by: 'schedule', test: false, slot }, 'Mars/Base'), 'the 2026-01-05 09:00 UTC slot')
   assert.equal(triggerDetailText({ kind: 'schedule', by: 'schedule', test: false, slot }, ''), 'the 2026-01-05 09:00 UTC slot')
+})
+
+test('timeZoneChoices: the known zones, this computer\'s and the stored one (even unknown, so the select can show it), sorted once each', () => {
+  assert.deepEqual(timeZoneChoices('Europe/Paris', 'UTC', ['America/New_York', 'Europe/Paris']), ['America/New_York', 'Europe/Paris', 'UTC'])
+  assert.deepEqual(timeZoneChoices('Mars/Base', 'UTC', ['UTC']), ['Mars/Base', 'UTC'])
+  assert.deepEqual(timeZoneChoices('', 'UTC', []), ['UTC'])
+})
+
+test('branchChoices: the branches checked out in a repository\'s worktrees, once each, sorted; none from other repositories or gone worktrees', () => {
+  const rows = [
+    { path: '/r', repoId: 'r1', branch: 'main', isMain: true },
+    { path: '/r-b', repoId: 'r1', branch: 'feat/b', isMain: false },
+    { path: '/r-a', repoId: 'r1', branch: 'feat/a', isMain: false },
+    { path: '/r-x', repoId: 'r1', branch: 'gone', isMain: false, prunable: true },
+    { path: '/r-d', repoId: 'r1', isMain: false },
+    { path: '/s', repoId: 'r2', branch: 'main', isMain: true }
+  ]
+  assert.deepEqual(branchChoices(rows, 'r1'), ['feat/a', 'feat/b', 'main'])
+  assert.deepEqual(branchChoices(rows, 'r3'), [])
 })

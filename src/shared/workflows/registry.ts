@@ -64,6 +64,24 @@ export function prTriggerEvents(config: Record<string, unknown>): PrTriggerEvent
   return [...new Set(known)]
 }
 
+// The schedule's scans (a year of days, a week of slots) take up to ~10 ms, and the canvas checks the
+// whole workflow on every keystroke: their verdict is remembered per cron line and time zone for an hour
+const CADENCE_TTL_MS = 60 * 60 * 1000
+const CADENCE_MAX = 64
+const cadences = new Map<string, { at: number; verdict: 'ok' | 'never' | 'tooOften' }>()
+
+function scheduleCadence(cron: string, spec: CronSpec, tz: string): 'ok' | 'never' | 'tooOften' {
+  const now = Date.now()
+  const key = `${tz}\n${cron}`
+  const known = cadences.get(key)
+  if (known && now - known.at >= 0 && now - known.at < CADENCE_TTL_MS) return known.verdict
+  const verdict = nextSlot(spec, tz, now) === undefined ? 'never' : minGapOk(spec, tz, now) ? 'ok' : 'tooOften'
+  cadences.delete(key)
+  if (cadences.size >= CADENCE_MAX) cadences.delete(cadences.keys().next().value as string)
+  cadences.set(key, { at: now, verdict })
+  return verdict
+}
+
 function checkSchedule(c: Record<string, unknown>): WorkflowProblem[] {
   const problems: WorkflowProblem[] = []
   let spec: CronSpec | undefined
@@ -76,9 +94,9 @@ function checkSchedule(c: Record<string, unknown>): WorkflowProblem[] {
   const tzOk = validTimeZone(tz)
   if (!tzOk) problems.push(problem('timeZone', tz === '' ? 'Pick a time zone' : `${tz} isn't a time zone`))
   if (spec && tzOk) {
-    const now = Date.now()
-    if (nextSlot(spec, tz, now) === undefined) problems.push(problem('cron', 'Never runs: no date matches it'))
-    else if (!minGapOk(spec, tz, now)) problems.push(problem('cron', 'Runs at most every 5 minutes'))
+    const cadence = scheduleCadence(str(c.cron), spec, tz)
+    if (cadence === 'never') problems.push(problem('cron', 'Never runs: no date matches it'))
+    else if (cadence === 'tooOften') problems.push(problem('cron', 'Runs at most every 5 minutes'))
   }
   // The pin's repository is checked when the schedule fires (the router refuses a pin whose worktree is gone)
   const pin = c.worktree

@@ -49,6 +49,19 @@ test('registry: a schedule trigger needs a cron that runs at most every 5 minute
   assert.deepEqual(triggerMessages('trigger.schedule', { cron: '0 9 * * *', timeZone: 'UTC', worktree: { repoId: 'r1' } }), ['worktree: Pick a repository and a branch, or no worktree'])
 })
 
+test('registry: the schedule\'s scans are remembered per cron and time zone (the canvas checks on every keystroke)', () => {
+  // A spring-forward squeezes 01:58 and 03:00 together in New York (2 minutes apart), not in UTC: the time zone is part of the key
+  assert.deepEqual(triggerMessages('trigger.schedule', { cron: '0,58 1,3 * * *', timeZone: 'UTC' }), [])
+  assert.deepEqual(triggerMessages('trigger.schedule', { cron: '0,58 1,3 * * *', timeZone: 'America/New_York' }), ['cron: Runs at most every 5 minutes'])
+  assert.deepEqual(triggerMessages('trigger.schedule', { cron: '0,58 1,3 * * *', timeZone: 'UTC' }), [])
+  assert.deepEqual(triggerMessages('trigger.schedule', { cron: '* * * * *', timeZone: 'UTC' }), ['cron: Runs at most every 5 minutes'])
+  assert.deepEqual(triggerMessages('trigger.schedule', { cron: '* * * * *', timeZone: 'Europe/Paris' }), ['cron: Runs at most every 5 minutes'])
+  // Uncached, one check of */5 scans ~10 ms; 200 of them stay well under a second once remembered
+  const t0 = performance.now()
+  for (let i = 0; i < 200; i++) assert.deepEqual(triggerMessages('trigger.schedule', { cron: '*/5 * * * *', timeZone: 'America/New_York' }), [])
+  assert.ok(performance.now() - t0 < 500, `200 checks took ${Math.round(performance.now() - t0)} ms`)
+})
+
 test('registry: a PR trigger needs known events, each once; a task trigger needs nothing', () => {
   assert.deepEqual(triggerMessages('trigger.pr', { events: ['checksFailed', 'merged'] }), [])
   assert.deepEqual(triggerMessages('trigger.pr', { events: [] }), ['events: Pick at least one event'])
