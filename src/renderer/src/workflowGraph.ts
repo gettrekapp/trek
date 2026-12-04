@@ -327,6 +327,11 @@ export function numberConfig(text: string): number | string | undefined {
   return /^\d+$/.test(t) ? Number(t) : text
 }
 
+/** What a whole-number field (a time limit) shows: the typed text while it still means the stored value ('07', '15 '), else the stored value (an undo, another window) */
+export function minutesText(typed: string, stored: unknown): string {
+  return numberConfig(typed) === stored ? typed : numberText(stored)
+}
+
 /** A number config as the field's text */
 export function numberText(v: unknown): string {
   return typeof v === 'number' ? String(v) : typeof v === 'string' ? v : ''

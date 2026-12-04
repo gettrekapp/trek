@@ -3,12 +3,12 @@
 // Every change is a graph edit handed to `onChange` (typing into one field is one undo step).
 import { useId, useMemo, useState } from 'react'
 import type { DecideMode, NodeKind, OnError, Workflow, WorkflowNode, WorkflowProblem } from '../../../shared/model/workflows'
-import { DECIDE_LIMITS } from '../../../shared/model/workflows'
+import { DECIDE_LIMITS, REQUEST_LIMITS } from '../../../shared/model/workflows'
 import type { LlmSelection } from '../../../shared/providers/types'
 import { globalStart } from '../../../shared/agents/catalog.ts'
 import { DEFAULT_AGENT_ID } from '../../../shared/plugins/agents'
 import { DEFAULT_WORKTREE_TAGS } from '../../../shared/types'
-import { NODE_DEFS, canRouteErrors, isNodeKind } from '../../../shared/workflows/registry'
+import { NODE_DEFS, canRouteErrors, isNodeKind, requestOptions } from '../../../shared/workflows/registry'
 import type { DecideAvailability } from '../../../shared/workflows/validate'
 import { resolveDecideProvider } from '../../../shared/workflows/validate'
 import { useAgentCatalog } from '../agents'
@@ -22,6 +22,7 @@ import {
   decideOptions,
   disconnect,
   isTrigger,
+  minutesText,
   moveDecideOption,
   numberConfig,
   numberText,
@@ -29,9 +30,11 @@ import {
   removeDecideOption,
   removeElements,
   renameDecideKey,
+  reservedKeys,
   setConfig,
   setDecideMode,
   setOnError,
+  setRequestTimeout,
   targetChoices,
   thresholdConfig,
   thresholdText
@@ -123,6 +126,8 @@ function StepInspector({ workflow, graph, node, problems, decide, disabled, onCh
       </p>
       {node.kind === 'decide.ask' ? (
         <DecideFields node={node} graph={graph} scope={scope} decide={decide} disabled={disabled} onChange={onChange} set={set} />
+      ) : node.kind === 'decide.request' ? (
+        <RequestFields node={node} graph={graph} scope={scope} disabled={disabled} onChange={onChange} set={set} />
       ) : (
         <KindFields node={node} draft={draft} scope={scope} disabled={disabled} set={set} />
       )}
@@ -326,8 +331,7 @@ function KindFields({ node, draft, scope, disabled, set }: KindProps): React.JSX
     case 'decide.ask':
       return null // StepInspector draws DecideFields, which needs the graph
     case 'decide.request':
-      // Task 10 adds the Request decision fields
-      return null
+      return null // StepInspector draws RequestFields, which needs the graph
   }
 }
 
@@ -447,6 +451,7 @@ function DecideFields({ node, graph, scope, decide, disabled, onChange, set }: D
                 value={o.key}
                 keys={keys}
                 index={i}
+                reserved={reservedKeys(node.kind)}
                 disabled={disabled}
                 onRename={(next) => {
                   const g = renameDecideKey(graph, node.id, o.key, next, i)
@@ -525,6 +530,145 @@ function DecideFields({ node, graph, scope, decide, disabled, onChange, set }: D
   )
 }
 
+// ---- Request decision (W2b) ---------------------------------------------------------------------------
+
+/** A Request decision step: the question you are asked, the buttons you answer with, and an optional time limit */
+function RequestFields({
+  node,
+  graph,
+  scope,
+  disabled,
+  onChange,
+  set
+}: {
+  node: WorkflowNode
+  graph: Graph
+  scope: ReturnType<typeof scopeForStep>
+  disabled: boolean
+  onChange(next: Graph, coalesce?: string): void
+  set(patch: Record<string, unknown>, field?: string): void
+}): React.JSX.Element {
+  const c = node.config
+  const options = requestOptions(c)
+  const keys = options.map((o) => o.key)
+  const reserved = reservedKeys(node.kind)
+  const [min, max] = REQUEST_LIMITS
+  return (
+    <>
+      <ExpressionField
+        label="Question"
+        kind="template"
+        multiline
+        value={text(c.question)}
+        scope={scope}
+        disabled={disabled}
+        onChange={(v) => set({ question: v }, 'question')}
+        placeholder="Ship this to production?"
+      />
+      <section className="wf-inspector-section wf-decide-options">
+        <h4 className="wf-inspector-heading">Answers</h4>
+        <span className="wf-field-hint muted">
+          Each is a button on the waiting run and a way out of the step; later steps read the one picked as <code>{`steps.${node.id}.answer`}</code>.
+        </span>
+        {options.map((o, i) => (
+          // keyed by row, not by key: a rename doesn't remount the row, so focus stays where it was
+          <div key={i} className="wf-decide-option">
+            <OptionKeyField
+              label={`Answer ${i + 1} key`}
+              value={o.key}
+              keys={keys}
+              index={i}
+              reserved={reserved}
+              disabled={disabled}
+              onRename={(next) => {
+                const g = renameDecideKey(graph, node.id, o.key, next, i)
+                if (g) onChange(g)
+              }}
+            />
+            <input
+              type="text"
+              aria-label={`Answer ${i + 1} button`}
+              className="wf-decide-option-description"
+              value={o.label}
+              disabled={disabled}
+              placeholder="The button's text"
+              onChange={(e) => set({ options: options.map((x, j) => (j === i ? { ...x, label: e.target.value } : x)) }, `options.${i}.label`)}
+            />
+            <span className="wf-decide-option-buttons">
+              <button
+                type="button"
+                className="link-button"
+                aria-label={`Move answer ${i + 1} up`}
+                title="Move up"
+                disabled={disabled || i === 0}
+                onClick={() => onChange(moveDecideOption(graph, node.id, i, -1))}
+              >
+                ↑
+              </button>
+              <button
+                type="button"
+                className="link-button"
+                aria-label={`Move answer ${i + 1} down`}
+                title="Move down"
+                disabled={disabled || i === options.length - 1}
+                onClick={() => onChange(moveDecideOption(graph, node.id, i, 1))}
+              >
+                ↓
+              </button>
+              <button
+                type="button"
+                className="link-button"
+                aria-label={`Delete answer ${i + 1}`}
+                title={options.length <= min ? `It needs at least ${min}` : 'Delete, with its connection'}
+                disabled={disabled || options.length <= min}
+                onClick={() => onChange(removeDecideOption(graph, node.id, o.key, i))}
+              >
+                ✕
+              </button>
+            </span>
+          </div>
+        ))}
+        <button
+          type="button"
+          className="link-button wf-decide-add"
+          title={options.length >= max ? `At most ${max}` : undefined}
+          disabled={disabled || options.length >= max}
+          onClick={() => onChange(addDecideOption(graph, node.id))}
+        >
+          + Add answer
+        </button>
+      </section>
+      <TimeLimitField value={c.timeoutMinutes} disabled={disabled} onChange={(v) => onChange(setRequestTimeout(graph, node.id, v), `${node.id}.timeoutMinutes`)} />
+    </>
+  )
+}
+
+/** A Request decision's time limit: its own text while typing ('07' stores 7 and must still show '07'), the stored value once it changes elsewhere */
+function TimeLimitField({ value, disabled, onChange }: { value: unknown; disabled: boolean; onChange(v: number | string | undefined): void }): React.JSX.Element {
+  const [typed, setTyped] = useState(() => numberText(value))
+  const hintId = useId()
+  return (
+    <label className="wf-field">
+      <span className="wf-field-label">Time limit (minutes, optional)</span>
+      <input
+        type="text"
+        inputMode="numeric"
+        value={minutesText(typed, value)}
+        disabled={disabled}
+        placeholder="None: it waits until answered"
+        aria-describedby={hintId}
+        onChange={(e) => {
+          setTyped(e.target.value)
+          onChange(numberConfig(e.target.value))
+        }}
+      />
+      <span id={hintId} className="wf-field-hint muted">
+        With one, nobody answering in time takes its timeout way out.
+      </span>
+    </label>
+  )
+}
+
 /** The confidence threshold: its own text while typing ("0." stores 0 and must still show "0."), the stored value once it changes elsewhere */
 function ThresholdField({ value, disabled, onChange }: { value: unknown; disabled: boolean; onChange(v: number | string): void }): React.JSX.Element {
   const [typed, setTyped] = useState(() => numberText(value))
@@ -556,6 +700,7 @@ function OptionKeyField({
   value,
   keys,
   index,
+  reserved,
   disabled,
   onRename
 }: {
@@ -563,6 +708,8 @@ function OptionKeyField({
   value: string
   keys: readonly string[]
   index: number
+  /** The step kind's own ways out (reservedKeys) */
+  reserved?: readonly string[]
   disabled: boolean
   onRename(key: string): void
 }): React.JSX.Element {
@@ -573,7 +720,7 @@ function OptionKeyField({
     setSeen(value)
     setDraft(value)
   }
-  const problem = draft === value ? null : decideKeyProblem(keys, index, draft)
+  const problem = draft === value ? null : decideKeyProblem(keys, index, draft, reserved)
   const errorId = useId()
   const commit = (): void => {
     if (draft !== value && problem === null) onRename(draft)

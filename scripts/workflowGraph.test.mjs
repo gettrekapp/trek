@@ -14,6 +14,7 @@ import {
   defaultConfig,
   disconnect,
   freeSpot,
+  minutesText,
   graphOf,
   moveDecideOption,
   moveNodes,
@@ -542,6 +543,17 @@ test('thresholdConfig: a decimal as a number, anything else as typed', () => {
   assert.equal(thresholdConfig('0.'), 0)
   assert.equal(thresholdConfig('0.0'), 0)
   assert.equal(thresholdConfig('0.50'), 0.5)
+})
+
+test('minutesText: a time limit field keeps its typed text while it still means the stored value, else the stored value', () => {
+  assert.equal(minutesText('07', 7), '07', 'a leading zero stays while typing')
+  assert.equal(minutesText('15 ', 15), '15 ', 'a trailing space stays')
+  assert.equal(minutesText('1.', '1.'), '1.', 'invalid text stays as typed (its check flags it)')
+  assert.equal(minutesText('', undefined), '')
+  assert.equal(minutesText('  ', undefined), '  ', 'blank is no limit, and stays as typed')
+  assert.equal(minutesText('15', 30), '30', 'changed elsewhere (undo, another window): the stored value')
+  assert.equal(minutesText('15', undefined), '', 'cleared elsewhere')
+  assert.equal(minutesText('', 20), '20')
 })
 
 test('thresholdText: the typed text while it still means the stored value, else the stored value', () => {

@@ -6875,7 +6875,9 @@ span.wf-strip-item { cursor: default; }
 .wf-node-ports { display: flex; flex-direction: column; gap: 3px; padding: 0 0 7px; }
 .wf-node-port { position: relative; padding: 0 14px; color: var(--text-muted); font-size: 11px; text-align: right; }
 .wf-node-port.port-error { color: var(--danger); }
-.wf-node-port.port-low_confidence { color: var(--text-muted); font-style: italic; opacity: 0.8; }
+/* Decide's low_confidence and Request decision's timeout (W2b): the step's own ways out, drawn muted */
+.wf-node-port.port-low_confidence,
+.wf-node-port.port-timeout { color: var(--text-muted); font-style: italic; opacity: 0.8; }
 .wf-node .react-flow__handle { width: 10px; height: 10px; }
 .wf-canvas .react-flow__edge.port-error .react-flow__edge-path,
 .wf-run-graph .react-flow__edge.port-error .react-flow__edge-path { stroke: var(--danger); stroke-dasharray: 4 3; }
@@ -6953,7 +6955,8 @@ span.wf-strip-item { cursor: default; }
 .wf-port-name { flex: 0 0 52px; font-family: var(--mono); font-size: 12px; }
 .wf-port-name.port-error { color: var(--danger); }
 .wf-port-row select { flex: 1; min-width: 0; }
-.wf-port-name.port-low_confidence { color: var(--text-muted); font-style: italic; }
+.wf-port-name.port-low_confidence,
+.wf-port-name.port-timeout { color: var(--text-muted); font-style: italic; }
 .wf-decide-options { gap: 6px; }
 .wf-decide-option { display: grid; grid-template-columns: minmax(70px, 0.8fr) minmax(0, 1.2fr) auto; gap: 6px; align-items: start; }
 .wf-decide-option-key { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
