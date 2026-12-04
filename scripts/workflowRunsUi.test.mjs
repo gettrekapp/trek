@@ -24,6 +24,8 @@ test('byLabel: who started the run, in the History page words', () => {
   assert.equal(byLabel(summary({ by: 'pr' })), 'PR event')
   assert.equal(byLabel(summary({ by: 'task' })), 'Task')
   assert.equal(byLabel(summary({ by: 'ticket' })), 'Ticket')
+  assert.equal(byLabel(summary({ by: 'comet' })), 'comet', "a newer server's starter as it is")
+  assert.equal(byLabel({ trigger: { kind: 'manual', by: 'comet' } }), 'comet')
 })
 
 test('runFollowKey: moves with the summary while the run is active, then once to ended', () => {

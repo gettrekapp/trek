@@ -691,6 +691,23 @@ test('registry (W3c): a ticket trigger needs 1–20 To names and 0–20 From nam
   assert.deepEqual(m({ to: ['😀'.repeat(100)] }), [], 'characters, not UTF-16 units')
 })
 
+test('registry (W3c): a ticket trigger name refuses control characters; each problem is said once per list; From = To = one name never fires', () => {
+  const m = (config) => triggerMessages('trigger.ticket', config)
+  assert.deepEqual(m({ to: ['In\nReview'] }), ["to: To: a status can't have control characters"])
+  assert.deepEqual(m({ to: ['Done'], from: ['a\u200bb', 'Todo\u0007'] }), ["from: From: a status can't have control characters"])
+  assert.deepEqual(m({ to: [' Done\n'] }), [], 'surrounding whitespace is trimmed first')
+  assert.deepEqual(m({ to: [1, 2, 3, '', ' '] }), ['to: To: a status must be a name', 'to: To: a status is empty'])
+  assert.deepEqual(m({ to: ['A', 'A', 'A', 'B', 'B'] }), ['to: To: A is picked twice', 'to: To: B is picked twice'])
+  assert.deepEqual(m({ to: ['Done'], from: ['Done'] }), ['from: From and To are the same status: this trigger never fires'])
+  assert.deepEqual(m({ to: [' Done'], from: ['Done '] }), ['from: From and To are the same status: this trigger never fires'], 'compared trimmed')
+  assert.deepEqual(m({ to: ['B'], from: ['A', 'B'] }), [], 'A → B fires')
+  assert.deepEqual(m({ to: ['A', 'B'], from: ['B'] }), [], 'B → A fires')
+  assert.deepEqual(ticketTriggerStatuses({ to: ['In\nReview', 'Done'], from: ['x\u202ey'] }), { to: ['Done'], from: [] }, 'the lenient reader drops them too')
+  // A saved name can always be test-run
+  const t = node('t', 'trigger.ticket', { to: ['Done'], from: [] })
+  assert.equal(checkTestTrigger(t, sampleTrigger(t, 0, null)).ok, true)
+})
+
 test('ticketTriggerStatuses (W3c): the names read leniently, trimmed, each once, in order; an empty From is any status', () => {
   assert.deepEqual(ticketTriggerStatuses({ to: [' In Review ', 'Done', 'In Review', '', 7, '{{ x }}', 'y'.repeat(101)], from: ['In Progress'] }), { to: ['In Review', 'Done'], from: ['In Progress'] })
   assert.deepEqual(ticketTriggerStatuses({}), { to: [], from: [] })

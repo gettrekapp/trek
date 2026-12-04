@@ -132,11 +132,17 @@ function checkTicketStatus(c: Record<string, unknown>): WorkflowProblem[] {
   return []
 }
 
-/** A ticket trigger's status names in one list (W3c), read leniently: trimmed text only, none empty, too long or a template, each once, in order */
+/** Control and formatting characters (validate.ts's test-event rule): a status name with one can't be test-run */
+const STATUS_CONTROL_CHARS = /[\x00-\x1f\x7f-\x9f\u2028\u2029\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/
+
+/**
+ * A ticket trigger's status names in one list (W3c), read leniently: trimmed text only, none empty, too long,
+ * a template or with control characters, each once, in order
+ */
 function ticketStatusNames(v: unknown): string[] {
   if (!Array.isArray(v)) return []
   const names = v.filter((x): x is string => typeof x === 'string').map((x) => x.trim())
-  return [...new Set(names.filter((x) => x !== '' && chars(x) <= MAX_TICKET_STATUS && !x.includes('{{')))]
+  return [...new Set(names.filter((x) => x !== '' && chars(x) <= MAX_TICKET_STATUS && !x.includes('{{') && !STATUS_CONTROL_CHARS.test(x)))]
 }
 
 /** A ticket trigger's To and From names (W3c), read leniently (the router's matching and the test event's): an empty From is any status */
@@ -144,37 +150,40 @@ export function ticketTriggerStatuses(config: Record<string, unknown>): { to: st
   return { to: ticketStatusNames(config.to), from: ticketStatusNames(config.from) }
 }
 
-/** One of a ticket trigger's lists (W3c): `min` to MAX_TICKET_TRIGGER_STATUSES fixed names, each once */
+/** One of a ticket trigger's lists (W3c): `min` to MAX_TICKET_TRIGGER_STATUSES fixed names, each once; each problem said once */
 function checkStatusList(c: Record<string, unknown>, field: 'to' | 'from', label: string, min: number): WorkflowProblem[] {
   const raw = c[field]
   if (raw === undefined && min === 0) return []
   if (!Array.isArray(raw)) return [problem(field, min > 0 ? 'Pick at least one status to change to' : `${label} must be a list of statuses`)]
   if (raw.length < min) return [problem(field, 'Pick at least one status to change to')]
   if (raw.length > MAX_TICKET_TRIGGER_STATUSES) return [problem(field, `${label}: pick at most ${MAX_TICKET_TRIGGER_STATUSES} statuses`)]
-  const problems: WorkflowProblem[] = []
+  const messages = new Set<string>()
   const seen = new Set<string>()
-  const twice = new Set<string>()
   for (const v of raw) {
     if (typeof v !== 'string') {
-      problems.push(problem(field, `${label}: a status must be a name`))
+      messages.add(`${label}: a status must be a name`)
       continue
     }
     const name = v.trim()
-    if (name === '') problems.push(problem(field, `${label}: a status is empty`))
-    else if (chars(name) > MAX_TICKET_STATUS) problems.push(problem(field, `${label}: a status is longer than ${MAX_TICKET_STATUS} characters`))
-    else if (name.includes('{{')) problems.push(problem(field, `${label}: a status is a name from the list, not a template`))
-    else if (seen.has(name) && !twice.has(name)) {
-      twice.add(name)
-      problems.push(problem(field, `${label}: ${name} is picked twice`))
-    }
+    if (name === '') messages.add(`${label}: a status is empty`)
+    else if (chars(name) > MAX_TICKET_STATUS) messages.add(`${label}: a status is longer than ${MAX_TICKET_STATUS} characters`)
+    else if (name.includes('{{')) messages.add(`${label}: a status is a name from the list, not a template`)
+    else if (STATUS_CONTROL_CHARS.test(name)) messages.add(`${label}: a status can't have control characters`)
+    else if (seen.has(name)) messages.add(`${label}: ${name} is picked twice`)
     seen.add(name)
   }
-  return problems
+  return [...messages].map((m) => problem(field, m))
 }
 
-/** A ticket trigger (W3c): To, 1–20 names; From, 0–20 (none: any status) */
+/**
+ * A ticket trigger (W3c): To, 1–20 names; From, 0–20 (none: any status). From and To the same single name
+ * never fires (a status doesn't change to itself)
+ */
 function checkTicketTrigger(c: Record<string, unknown>): WorkflowProblem[] {
-  return [...checkStatusList(c, 'to', 'To', 1), ...checkStatusList(c, 'from', 'From', 0)]
+  const problems = [...checkStatusList(c, 'to', 'To', 1), ...checkStatusList(c, 'from', 'From', 0)]
+  const { to, from } = ticketTriggerStatuses(c)
+  if (to.length === 1 && from.length === 1 && to[0] === from[0]) problems.push(problem('from', 'From and To are the same status: this trigger never fires'))
+  return problems
 }
 
 /** A Comment on PR step's body (W3b): a template, as written at most MAX_PR_COMMENT characters */
