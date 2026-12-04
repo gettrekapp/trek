@@ -469,7 +469,7 @@ test('W4a: a cancel over MCP keeps cancelledBy; a window cancel keeps none', asy
   assert.deepEqual([mine.status, mine.cancelledBy], ['cancelled', undefined])
 })
 
-test('W4a: a run cancelled over MCP names the canceller and its reason in history; a person cancelling an MCP run keeps the starter', async () => {
+test('W4a: a run cancelled over MCP names the canceller and its reason in history; a person cancelling an MCP run keeps the starter but not the starter\'s reason', async () => {
   const s = setup()
   const saved = (await s.call('workflow.save', { workflow: requestDraft() })).result
   const canceller = { actor: { kind: 'mcp', terminalId: 'tm2', sessionTitle: 'Cleanup' }, reason: 'not needed any more' }
@@ -482,7 +482,8 @@ test('W4a: a run cancelled over MCP names the canceller and its reason in histor
   const entries = s.history.feed('p1', { types: ['workflow'] }).events.filter((e) => e.kind === 'workflow.run')
   const of = (runId) => entries.find((e) => e.id === `workflow-run:${runId}`)
   assert.deepEqual([of(byWindow).actor, of(byWindow).reason, of(byWindow).to.text], [{ kind: 'mcp', terminalId: 'tm2', sessionTitle: 'Cleanup' }, 'not needed any more', 'cancelled'])
-  assert.deepEqual([of(byAgent).actor, of(byAgent).reason, of(byAgent).to.text], [{ kind: 'mcp', terminalId: 'tm1', sessionTitle: 'Release check' }, 'the build is green', 'cancelled'])
+  assert.deepEqual([of(byAgent).actor, of(byAgent).reason, of(byAgent).to.text], [{ kind: 'mcp', terminalId: 'tm1', sessionTitle: 'Release check' }, undefined, 'cancelled'])
+  assert.equal(s.runs.get('p1', byAgent).startedBy.reason, 'the build is green', 'the run keeps it')
 })
 
 test('W4a: an MCP caller\'s session id and title and its reason are bounded as history\'s fields are', async () => {

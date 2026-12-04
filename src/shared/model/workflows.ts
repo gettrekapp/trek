@@ -270,6 +270,8 @@ export interface RunCaller {
   terminalId?: string
   sessionTitle?: string
   reason?: string
+  /** The run the calling session belongs to (a session a Start agent step opened), set by the server from that session's context: run_workflow's loop guard follows it */
+  runId?: string
 }
 
 export interface StepRecord {

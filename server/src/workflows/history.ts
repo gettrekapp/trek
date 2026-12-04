@@ -32,7 +32,9 @@ function actorOf(run: WorkflowRun): HistoryActor {
 export function recordWorkflowRun(history: HistoryStore | undefined, run: WorkflowRun): void {
   if (!history) return
   try {
-    const reason = callerOf(run)?.reason?.slice(0, MAX_HISTORY_REASON)
+    // A run a person cancelled still names its MCP starter, but not the starter's reason: that reason was for starting it
+    const cancelledByPerson = run.status === 'cancelled' && !run.cancelledBy
+    const reason = cancelledByPerson ? undefined : callerOf(run)?.reason?.slice(0, MAX_HISTORY_REASON)
     history.record(run.projectId, {
       id: `workflow-run:${run.id}`.slice(0, MAX_HISTORY_FIELD),
       at: run.endedAt ?? run.updatedAt,

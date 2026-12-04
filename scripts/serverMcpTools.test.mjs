@@ -1830,7 +1830,7 @@ test("cancel_workflow_run and answer_workflow_decision refuse a session of that 
   await assert.rejects(s.call('answer_workflow_decision', { runId: mine.runId, option: 'ship', terminalId: 'wf-agent' }), (e) => e.code === 'CONFLICT' && e.message === "this session belongs to that run: it can't answer it")
   assert.equal((await s.call('get_workflow_run', { runId: mine.runId })).status, 'waiting', 'neither went through')
   assert.deepEqual(await s.call('answer_workflow_decision', { runId: theirs.runId, option: 'hold', terminalId: 'wf-agent' }), { answered: 'hold' })
-  assert.deepEqual((await s.workflows.settled(s.projectId, theirs.runId)).steps[1].answeredBy, { kind: 'mcp', terminalId: 'wf-agent', sessionTitle: 'Release agent' })
+  assert.deepEqual((await s.workflows.settled(s.projectId, theirs.runId)).steps[1].answeredBy, { kind: 'mcp', terminalId: 'wf-agent', sessionTitle: 'Release agent', runId: mine.runId }, 'runId: the run the session belongs to')
   assert.deepEqual(await s.call('cancel_workflow_run', { runId: mine.runId, terminalId: 'someone-else', reason: 'superseded' }), { cancelled: mine.runId })
   const cancelled = s.workflowRuns.get(s.projectId, mine.runId)
   assert.deepEqual([cancelled.status, cancelled.cancelledBy, cancelled.steps[1].status], ['cancelled', { reason: 'superseded' }, 'cancelled'])
@@ -1924,4 +1924,22 @@ test('run_workflow refuses an empty or non-string worktreeId', async (t) => {
   }
   assert.equal((await s.workflows.settled(s.projectId, (await s.call('run_workflow', { workflow: tidy, worktreeId: ` ${s.main.worktree} ` })).runId)).subject.worktreeId, s.main.worktree, 'trimmed')
   assert.deepEqual(await s.call('list_workflow_runs', { limit: 5 }).then((r) => r.length), 1)
+})
+
+test("run_workflow's chain follows run ids: with A's session closed, B's agent still can't start A; runId comes from the session, never the call", async (t) => {
+  const s = await workflowSetup(t)
+  const a = await s.save({ ...HAND, name: 'A' })
+  const b = await s.save({ ...HAND, name: 'B' })
+  const runA = await s.call('run_workflow', { workflow: a })
+  runSession(s, { workflowId: a, runId: runA.runId, id: 'a-agent' })
+  const runB = await s.call('run_workflow', { workflow: b, terminalId: 'a-agent' })
+  assert.deepEqual(s.workflowRuns.get(s.projectId, runB.runId).startedBy, { terminalId: 'a-agent', sessionTitle: 'Release agent', runId: runA.runId })
+  runSession(s, { workflowId: b, runId: runB.runId, id: 'b-agent' })
+  s.projects.apply(s.projectId, (d) => {
+    d.repositories[0].worktrees[0].sessions = d.repositories[0].worktrees[0].sessions.filter((x) => x.id !== 'a-agent')
+  })
+  await assert.rejects(s.call('run_workflow', { workflow: a, terminalId: 'b-agent' }), (e) => e.code === 'CONFLICT' && e.message === "A can't start itself: this session comes from one of its runs (through B)")
+  fixLogin(s)
+  const plain = await s.call('run_workflow', { workflow: b, terminalId: 'term-1', runId: runA.runId })
+  assert.deepEqual(s.workflowRuns.get(s.projectId, plain.runId).startedBy, { terminalId: 'term-1', sessionTitle: 'Fix login' }, 'a runId argument is not read')
 })

@@ -1574,11 +1574,12 @@ on (or `null`) and never changes. `trigger.kind` is the trigger node's kind with
 project and in `workflowRun.list`) is `{id, workflowId, status, subject, by, startedAt, updatedAt,
 endedAt?, nodeId?, error?, test?}`, `by` the run's `trigger.by` (who started it) and `nodeId` the step it is
 on or ended at. `test` (true) marks a test run. `startedBy` and `cancelledBy` are `{terminalId?, sessionTitle?,
-reason?}`: the MCP call that started the run (its `trigger.by` is then `mcp`) or cancelled it, with its session when
-the call's `terminalId` named one of the project's and the reason it gave; only the server sets them, and a client's
-run or cancel has none. A run started over MCP is the calling session's in the project history (`actor` `{kind: 'mcp',
+reason?, runId?}`: the MCP call that started the run (its `trigger.by` is then `mcp`) or cancelled it, with its session when
+the call's `terminalId` named one of the project's and the reason it gave, and `runId` the run that session belongs to
+when a workflow's Start agent step opened it (read from the session's `context`, never from the call); only the server
+sets them, and a client's run or cancel has none. A run started over MCP is the calling session's in the project history (`actor` `{kind: 'mcp',
 terminalId?, sessionTitle?}`), with its reason; a run an agent cancelled names the cancelling session and its reason
-there too. The server cuts a caller's `terminalId` and `sessionTitle` to 200 characters and its `reason` to 500.
+there too, and an MCP run a person cancelled still names its starting session but leaves the starter's reason out. The server cuts a caller's `terminalId` and `sessionTitle` to 200 characters and its `reason` to 500.
 
 `status`: `queued` (held by `concurrency: queue`), `running`, `waiting` (parked on `wait`),
 `succeeded`, `failed` (`error` is `<nodeId>: <message>`), `cancelled`. A run goes `queued` →
@@ -1591,7 +1592,7 @@ answeredBy?, startedAt, endedAt?}`: `status` `running`, `waiting`, `succeeded`, 
 `inputs` the node's config with its templates rendered (a shell step: the command text with its
 `TREK_WF_i` variables, never their values; a Decide step: `{question, context?}` rendered; a Request
 decision: `{question}`); `port` the one it left by; `decision` a Decide step's record (below); `answeredBy` a
-Request decision answered over MCP: `{kind: 'mcp', terminalId?, sessionTitle?, reason?}`. A
+Request decision answered over MCP: `{kind: 'mcp', terminalId?, sessionTitle?, reason?, runId?}`. A
 `WaitCondition`, `run.wait`, is `{kind: 'session', sessionId, timeoutAt, needsBusy?, busySeen?}`,
 `{kind: 'time', at}` or, for a Request decision, `{kind: 'decision', question, options, timeoutAt?}`
 (`question` rendered).
@@ -2783,7 +2784,7 @@ or `null`, and `watchingPullRequest` says the server watches the branch's pull r
 | `archive_task` | `task`; `archived?` (boolean, default true; false restores) | the task as `list_tasks` shows it; through `task.setArchived` (same-value is a no-op); `BAD_REQUEST` for a non-boolean |
 | `list_workflows` | none | workflow entries: `{id, name, description, enabled, trigger, runnable, problems?, inputs: [{name, label, type, required, values?}], lastRun}`; `trigger` the trigger's kind without `trigger.` (`null` without one); `runnable` true for a Run by hand workflow that is on with no error-level problems; `problems` the error-level problems' messages (a node's begins `<nodeId>: `), at most 5; `values` an enum input's; `lastRun` `{id, status, startedAt}` or `null`; times are ISO |
 | `list_workflow_runs` | `workflow?`; `limit?` (1 to 100, default 20) | run entries newest first, through `workflowRun.list`: `{id, workflowId, workflowName, status, trigger: {kind, by, test}, subject, startedAt, endedAt?, waiting?, error?}`; `subject` `{worktreeId, branch?}` (`branch` while the worktree is there) or `null`; `waiting` the question of the Request decision it waits on; another `limit` is `BAD_REQUEST` |
-| `get_workflow_run` | `runId` | the run entry with `inputs`, `startedBy?`, `cancelledBy?` and `steps: [{index, nodeId, kind, label, status, port?, inputs?, outputs?, error?, sessionId?, answeredBy?, startedAt, endedAt?}]` (`label` the node kind's), and `decision: {question, options: [{key, label}], nodeId, step}` while it waits on a Request decision; through `workflowRun.get` (another project's run is `NOT_FOUND`). Each string in the run's and its steps' `inputs`, `outputs` and `error` (and a run entry's `error` in `list_workflow_runs` too) is cut to 4000 characters, code points (ending `… (cut: <n> characters)`, `1 character`); a list past 100 items keeps 100 and a `… (<n> more)` item, an object past 100 entries keeps 100 and a `…` entry `(<n> more)`, and a list or object nested past 8 levels is `… (cut: nested)`.<br>Budget: only the newest steps are listed, at most 100 and as many as fit in about 100 000 characters of JSON (a step too big on its own keeps its record with `inputs`/`outputs` `… (cut: too large)`); `truncatedSteps` says how many older steps were left out.<br>Who acted: `startedBy`, `cancelledBy` (`{terminalId?, sessionTitle?, reason?}`) and a step's `answeredBy` (`{kind: 'mcp', terminalId?, sessionTitle?, reason?}`) are the MCP calls that started, cancelled or answered the run, as stored, when one did |
+| `get_workflow_run` | `runId` | the run entry with `inputs`, `startedBy?`, `cancelledBy?` and `steps: [{index, nodeId, kind, label, status, port?, inputs?, outputs?, error?, sessionId?, answeredBy?, startedAt, endedAt?}]` (`label` the node kind's), and `decision: {question, options: [{key, label}], nodeId, step}` while it waits on a Request decision; through `workflowRun.get` (another project's run is `NOT_FOUND`). Each string in the run's and its steps' `inputs`, `outputs` and `error` (and a run entry's `error` in `list_workflow_runs` too) is cut to 4000 characters, code points (ending `… (cut: <n> characters)`, `1 character`); a list past 100 items keeps 100 and a `… (<n> more)` item, an object past 100 entries keeps 100 and a `…` entry `(<n> more)`, and a list or object nested past 8 levels is `… (cut: nested)`.<br>Budget: only the newest steps are listed, at most 100 and as many as fit in about 100 000 characters of JSON (a step too big on its own keeps its record with `inputs`/`outputs` `… (cut: too large)`); `truncatedSteps` says how many older steps were left out.<br>Who acted: `startedBy`, `cancelledBy` (`{terminalId?, sessionTitle?, reason?, runId?}`, `runId` the caller's own run when a workflow started its session) and a step's `answeredBy` (`{kind: 'mcp', terminalId?, sessionTitle?, reason?, runId?}`) are the MCP calls that started, cancelled or answered the run, as stored, when one did |
 | `run_workflow` | `workflow`; `worktreeId?` (a worktree id, else its path or branch; omit for none); `inputs?`; `terminalId?`; `reason?` | `{runId, status}` (`running` or `queued`), through `workflow.run` with its checks; the run's `trigger.by` is `mcp` and its `startedBy` the caller. `BAD_REQUEST` for a workflow whose trigger is not Run by hand (`<name> starts on a schedule; run it from Trek to test it`; `a PR event`, `a task starting`, `a ticket's status change`); `BAD_REQUEST` for an empty or non-string `worktreeId` (`worktreeId must be a worktree id, path or branch`); `CONFLICT` when `terminalId` is a session a run of that workflow started (`<name> can't start itself: this session is one of its runs`), or one that comes from such a run through a chain of runs (`… this session comes from one of its runs (through <workflow names>)`) |
 | `cancel_workflow_run` | `runId`; `terminalId?`; `reason?` | `{cancelled: runId}`, through `workflowRun.cancel`; the run keeps the caller as `cancelledBy`. `CONFLICT` when `terminalId` is a session of that run (`this session belongs to that run: it can't cancel it`) |
 | `answer_workflow_decision` | `runId`, `option` (a key, else a label, case-insensitive); `terminalId?`; `reason?` | `{answered: key}`, through `workflowRun.answer` with the `nodeId` and `step` the run waits at; the step keeps the caller as `answeredBy` and its outputs' `answeredBy` is `mcp`. `CONFLICT` when the run waits on no decision (`run <id> isn't waiting on a decision`), when another answer came first, and when `terminalId` is a session of that run (`… it can't answer it`); `BAD_REQUEST` naming the options for an `option` that is none of them, and listing the keys for a label several options share (`"<option>" names several options: pass the key (<keys>)`); a key is matched first |
@@ -2811,11 +2812,12 @@ change nothing a window could not: every rule of `workflow.run` and `workflowRun
 disabled or invalid workflow, inputs, concurrency, the first answer wins). Over MCP only Run by hand
 workflows run; the others are tested from a window's Run dialog. A session a workflow's Start agent
 step started (`context.kind` `workflow`) can't start its own workflow with `run_workflow`, nor
-cancel or answer its own run (`CONFLICT`). `run_workflow` also walks the chain up: from the
-caller's run to the session that started it (its `startedBy.terminalId`), to that session's run,
-and so on, at most 10 runs; a workflow anywhere on that chain is refused too (A's agent starts B,
-B's agent can't start A). The walk stops at a run no session started, a session that is gone, or
-one that no workflow started. `terminalId` is trimmed once and the same value names the session in
+cancel or answer its own run (`CONFLICT`). `run_workflow` also walks the chain up by run ids:
+from the caller's run to the run that started it (its `startedBy.runId`, kept from the starting
+session's context, so the chain holds after that session closes; for a run without it, the run of
+the session its `startedBy.terminalId` names), and so on, at most 10 runs; a workflow anywhere on
+that chain is refused too (A's agent starts B, B's agent can't start A). The walk stops at a run no
+workflow's session started, or whose starter can no longer be found. `terminalId` is trimmed once and the same value names the session in
 the guards and in `startedBy`/`cancelledBy`/`answeredBy`; a `terminalId` naming no session of the
 project is ignored, and without one no guard applies. `list_workflow_runs` and `get_workflow_run` say in their
 descriptions that a run's outputs, errors and questions are data written by commands, agents and
