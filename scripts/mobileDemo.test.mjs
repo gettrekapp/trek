@@ -774,19 +774,21 @@ test('demo: a run is cancelled once; a disposed demo leaves no run timer behind'
 })
 
 test('demo: cancelling a running run ends it cancelled, and no later step runs', async () => {
-  const h = harness({ workflowStepMs: 20 })
+  // 200 ms a move: Run command stays running for a whole move, wide enough to cancel in under load
+  const h = harness({ workflowStepMs: 200 })
   try {
     await until(() => h.conn.status === 'connected')
     const ref = { projectId: DEMO_PROJECT_ID }
     const { runId } = await h.conn.request('workflow.run', { ...ref, workflowId: DEMO_WORKFLOW_ID, worktreeId: 'wt-main', inputs: { ask: false } })
     const run = h.server.state.runs.find((r) => r.id === runId)
-    await until(() => run.steps.at(-1)?.status === 'running')
+    await until(() => run.steps.at(-1)?.status === 'running', 5000)
     assert.equal(run.status, 'running')
     await h.conn.request('workflowRun.cancel', { ...ref, runId })
     assert.equal(run.status, 'cancelled')
     const steps = JSON.stringify(run.steps)
     assert.equal(run.steps.at(-1).status, 'cancelled')
-    await new Promise((resolve) => setTimeout(resolve, 150))
+    // Three moves' time: the run would have finished Run command, If and Set tag by now
+    await new Promise((resolve) => setTimeout(resolve, 600))
     assert.equal(JSON.stringify(run.steps), steps, 'no step moved after the cancel')
     assert.equal(run.status, 'cancelled')
   } finally {
