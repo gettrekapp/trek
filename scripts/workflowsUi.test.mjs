@@ -382,3 +382,9 @@ test('triggerDetailText: what the event was, for the run view', () => {
   const task = { id: 't1', title: 'Fix login', description: '', branch: 'task/fix-login' }
   assert.equal(triggerDetailText({ kind: 'task', by: 'task', test: false, task }, 'UTC'), 'task “Fix login”')
 })
+
+test('triggerDetailText: a time zone this computer doesn\'t know shows the slot in UTC instead of throwing', () => {
+  const slot = Date.UTC(2026, 0, 5, 9)
+  assert.equal(triggerDetailText({ kind: 'schedule', by: 'schedule', test: false, slot }, 'Mars/Base'), 'the 2026-01-05 09:00 UTC slot')
+  assert.equal(triggerDetailText({ kind: 'schedule', by: 'schedule', test: false, slot }, ''), 'the 2026-01-05 09:00 UTC slot')
+})

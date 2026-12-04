@@ -502,11 +502,20 @@ export function startedByText(r: Pick<WorkflowRunSummary, 'by' | 'test'> | Pick<
   return `${STARTED_BY[by] ?? `Started by ${String(by)}`}${test ? ' (test)' : ''}`
 }
 
+/** A time in the given zone ("2026-01-05 09:00"); in UTC, marked so, when this computer doesn't know the zone */
+function wallOrUtc(ms: number, tz: string): string {
+  try {
+    return formatWall(ms, tz, true)
+  } catch {
+    return `${formatWall(ms, 'UTC', true)} UTC`
+  }
+}
+
 /** What the event was (the run view, after "Started by …"): the slot, the PR event (with its failed checks or new comments), the task; null for a hand run */
 export function triggerDetailText(trigger: RunTrigger, tz: string): string | null {
   switch (trigger.kind) {
     case 'schedule':
-      return `the ${formatWall(trigger.slot, tz, true)} slot`
+      return `the ${wallOrUtc(trigger.slot, tz)} slot`
     case 'pr': {
       const words = PR_EVENT_LABEL[trigger.event] ?? String(trigger.event)
       if (trigger.event === 'checksFailed' && trigger.checks.length > 0) return `${words}: ${trigger.checks.join(', ')}`

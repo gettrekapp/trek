@@ -692,6 +692,18 @@ test('defaultConfig: a new schedule takes the context\'s time zone, else this co
   assert.deepEqual(NODE_DEFS['trigger.schedule'].check(defaultConfig('trigger.schedule', { ...ctx, timeZone: 'UTC' })), [])
 })
 
+test('localTimeZone: UTC when Intl can\'t say', () => {
+  const real = Intl.DateTimeFormat
+  try {
+    Intl.DateTimeFormat = function () {
+      throw new RangeError('no time zone data')
+    }
+    assert.equal(localTimeZone(), 'UTC')
+  } finally {
+    Intl.DateTimeFormat = real
+  }
+})
+
 test('triggerChoices and the quick-add follow the event-trigger gate (Task 1\'s paletteGroups)', () => {
   const empty = { nodes: [], edges: [] }
   assert.deepEqual(quickAddItems(empty, 'schedule', paletteGroups(false, false, true)), ['trigger.schedule'])

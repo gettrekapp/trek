@@ -68,7 +68,13 @@ export interface DefaultsContext {
 }
 
 /** This computer's time zone (a new schedule's, and the time zone list's "this computer") */
-export const localTimeZone = (): string => Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
+export function localTimeZone(): string {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
+  } catch {
+    return 'UTC'
+  }
+}
 
 /** A new step's config: the choices made, the text fields empty (problems until filled) */
 export function defaultConfig(kind: NodeKind, ctx: DefaultsContext): Record<string, unknown> {
