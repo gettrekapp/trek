@@ -481,6 +481,31 @@ test("ticketWriters (W3b): the writers of the plugins on in the project; a write
   assert.deepEqual(toWireError('a.down', err), { code: 'TOOL_ERROR', message: 'Tracker A: down' })
 })
 
+test("ticketWriters (W3c): a writer's statusesOf, when it has one, must be a function; it reaches core as the plugin wrote it", async (t) => {
+  const provider = (id) => ({ id, hint: '', owns: () => false, parse: () => null, label: (x) => x, url: () => null })
+  let disposed = 0
+  const asked = []
+  const reader = {
+    manifest: manifest('reader'),
+    setup: () => ({
+      handlers: {},
+      ticketProvider: provider('reader'),
+      ticketWriter: { id: 'reader', statusesOf: async (ids, signal) => (asked.push([ids, signal]), { 'R-1': { status: 'In Review', statusId: 's-review' } }) }
+    })
+  }
+  const writesOnly = { manifest: manifest('writes'), setup: () => ({ handlers: {}, ticketProvider: provider('writes'), ticketWriter: { id: 'writes', setStatus: async () => ({ previous: 'a', status: 'b', changed: true }) } }) }
+  const bad = { manifest: manifest('bad'), setup: () => ({ handlers: {}, ticketProvider: provider('bad'), ticketWriter: { id: 'bad', statusesOf: 'yes' }, dispose: () => disposed++ }) }
+  const { registry, warnings } = setup(t, [reader, writesOnly, bad])
+  assert.deepEqual(registry.presence().map((p) => p.id), ['reader', 'writes'])
+  assert.match(warnings.join('\n'), /bad not loaded: its ticket writer's statusesOf is not a function/)
+  assert.equal(disposed, 1)
+  const [withRead, without] = registry.ticketWriters('p1')
+  assert.equal(without.statusesOf, undefined, 'a writer without statusesOf is still a writer (the watcher skips it)')
+  const ac = new AbortController()
+  assert.deepEqual(await withRead.statusesOf(['R-1', 'R-2'], ac.signal), { 'R-1': { status: 'In Review', statusId: 's-review' } })
+  assert.deepEqual(asked, [[['R-1', 'R-2'], ac.signal]])
+})
+
 test("a pull request provider's comment (W3b), when it has one, must be a function", (t) => {
   const pr = (id, more = {}) => ({
     id, hint: '', signInName: 'x', parse: () => null, owns: () => false, available: async () => true,

@@ -153,6 +153,14 @@ export interface PrServerProvider extends PrProvider {
   comment?(pr: ParsedPr, body: string, signal?: AbortSignal): Promise<{ url?: string }>
 }
 
+/** A ticket's status as its tracker reports it now (Workflows W3c: the ticket watcher's read) */
+export interface TicketStatusOf {
+  /** The status's name, as the tracker spells it ('In Review') */
+  status: string
+  /** The status's own id, when the tracker has one: a renamed status keeps it, so the watcher reads a rename as no change */
+  statusId?: string
+}
+
 /**
  * A ticket provider's server-side writes for workflows (Workflows W3b), beside its TicketProvider on
  * the same plugin; every method optional. Rejects with the step's text as the message: `NOT_CONFIGURED`
@@ -166,6 +174,12 @@ export interface TicketWriter {
   listStatuses?(signal?: AbortSignal): Promise<TicketStatusChoice[]>
   /** Sets the ticket's status by exact name, within the ticket's own team; the status before and after (`changed: false`: it already had it, nothing was written) */
   setStatus?(ticketId: string, status: string, signal?: AbortSignal): Promise<{ previous: string; status: string; changed: boolean }>
+  /**
+   * The tickets' current statuses (Workflows W3c: the ticket watcher polls the tickets linked to worktrees), keyed by
+   * the ids as asked; a ticket the provider can't see (or that isn't its own) is left out. NOT_CONFIGURED without a
+   * key, UPSTREAM when the tracker fails; an abort as it came. Reads only: never writes, never caches.
+   */
+  statusesOf?(ids: string[], signal?: AbortSignal): Promise<Record<string, TicketStatusOf>>
 }
 
 /** A worktree as a plugin sees it (plugins E1): host.worktree(s) and the worktree lifecycle's hooks. Read only. */
