@@ -169,6 +169,8 @@ function RunView({ runId, workflowId, offline, visible, label, onBack }: RunView
   const [run, setRun] = useState<WorkflowRun | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [cancelling, setCancelling] = useState(false)
+  /** Bumped after an answer is sent: one more fetch, so a refetch that failed then can't leave the panel on "Sending…" */
+  const [refetch, setRefetch] = useState(0)
   /** Cancel's refusal: its own, so the next refetch (which clears `error`) does not wipe it */
   const [cancelError, setCancelError] = useState<string | null>(null)
   useEffect(() => setCancelError(null), [runId])
@@ -217,7 +219,7 @@ function RunView({ runId, workflowId, offline, visible, label, onBack }: RunView
     return () => {
       current = false
     }
-  }, [runId, workflowId, followKey, visible, offline])
+  }, [runId, workflowId, followKey, refetch, visible, offline])
   const going = !!run && isActiveStatus(run.status)
   const wait = run ? requestWait(run) : null
   const now = useNow(visible && going)
@@ -263,7 +265,7 @@ function RunView({ runId, workflowId, offline, visible, label, onBack }: RunView
             )}
           </div>
           {run.error && <div className="error-text">{run.error}</div>}
-          {wait && <RequestAnswer key={`${run.id}:${wait.step}`} runId={run.id} wait={wait} offline={offline} />}
+          {wait && <RequestAnswer key={`${run.id}:${wait.step}`} runId={run.id} wait={wait} offline={offline} onAnswered={() => setRefetch((n) => n + 1)} />}
           <WorkflowRunGraph key={run.id} run={run} onPick={showStep} />
           <ol className="workflow-run-steps" ref={stepsRef}>
             {stepRows(run).map((s, i) => (
@@ -302,7 +304,7 @@ function RunView({ runId, workflowId, offline, visible, label, onBack }: RunView
  * this, and only a server with `workflowRequest` makes one, so it needs no feature check of its own.
  * Once sent, the buttons stay disabled until the run's refetch shows it moved on (this unmounts then).
  */
-function RequestAnswer({ runId, wait, offline }: { runId: string; wait: RequestWait; offline: boolean }): React.JSX.Element {
+function RequestAnswer({ runId, wait, offline, onAnswered }: { runId: string; wait: RequestWait; offline: boolean; onAnswered: () => void }): React.JSX.Element {
   const [sending, setSending] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   /** Set on the click itself, so a double click sends once (state lags a render) */
@@ -314,6 +316,8 @@ function RequestAnswer({ runId, wait, offline }: { runId: string; wait: RequestW
     setError(null)
     try {
       await getBackend().workflows.runs.answer(runId, wait.nodeId, wait.step, key)
+      // Refetch now as well as on the summary's move: "Sending…" stays until a fetch shows the run moved on
+      onAnswered()
     } catch (err) {
       setError(answerErrorText(err, getBackend().errors.inline(err)))
       sent.current = false
@@ -338,8 +342,12 @@ function RequestAnswer({ runId, wait, offline }: { runId: string; wait: RequestW
           </button>
         ))}
       </div>
-      {wait.timeoutAt !== undefined && <span className="muted workflow-request-limit">Times out {at(wait.timeoutAt)}</span>}
-      {error && <div className="error-text">{error}</div>}
+      {wait.timeoutAt !== undefined && <span className="muted workflow-request-limit">Times out {when(wait.timeoutAt)}</span>}
+      {error && (
+        <div className="error-text" role="alert">
+          {error}
+        </div>
+      )}
     </section>
   )
 }

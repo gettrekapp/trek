@@ -202,10 +202,11 @@ test('requestAnswerLabel: the label of the answer picked, from the run\'s snapsh
   const snapshot = {
     inputs: [],
     edges: [],
-    nodes: [{ id: 'request1', kind: 'decide.request', config: { question: 'Ship?', options: [{ key: 'approve', label: 'Approve' }, { key: 'reject', label: 'Hold it' }] } }]
+    nodes: [{ id: 'request1', kind: 'decide.request', config: { question: 'Ship?', options: [{ key: 'approve', label: 'Approve' }, { key: 'reject', label: '  Hold it ' }, { key: 'blank', label: '   ' }] } }]
   }
   const row = (answer, answeredBy) => ({ nodeId: 'request1', kind: 'decide.request', outputs: [{ name: 'answer', text: answer, long: false }], answeredBy })
   assert.equal(requestAnswerLabel({ snapshot }, row('reject', 'desktop')), 'Hold it')
+  assert.equal(requestAnswerLabel({ snapshot }, row('blank', 'web')), null, 'a blank label is none')
   assert.equal(requestAnswerLabel({ snapshot }, row('timeout', '')), null)
   assert.equal(requestAnswerLabel({ snapshot }, row('gone', 'web')), null)
   assert.equal(requestAnswerLabel({ snapshot: { ...snapshot, nodes: [] } }, row('reject', 'web')), null)

@@ -222,5 +222,6 @@ export function requestAnswerLabel(run: Pick<WorkflowRun, 'snapshot'>, row: Pick
   const key = row.outputs.find((f) => f.name === 'answer')?.text
   const node = run.snapshot.nodes.find((n) => n.id === row.nodeId)
   if (key === undefined || !node) return null
-  return requestOptions(node.config).find((o) => o.key === key)?.label || null
+  // Trimmed, as the step trims the labels it waits with
+  return requestOptions(node.config).find((o) => o.key === key)?.label.trim() || null
 }
