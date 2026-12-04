@@ -344,7 +344,8 @@ export class WorkflowEngine {
     const at = wait.kind === 'time' ? wait.at : wait.timeoutAt
     const event: WaitEvent = wait.kind === 'time' ? { kind: 'time' } : { kind: 'timeout' }
     this.disarm(run.id)
-    this.armed.set(run.id, this.timers.set(() => this.resume(run, event), Math.max(0, at - this.deps.env.now())))
+    // A Request decision without a time limit has no timer: it waits for an answer (Task 4 finishes this)
+    if (at !== undefined) this.armed.set(run.id, this.timers.set(() => this.resume(run, event), Math.max(0, at - this.deps.env.now())))
     if (wait.kind === 'session') {
       const found = this.deps.env.sessionStatus(run.projectId, wait.sessionId)
       const status = found?.status

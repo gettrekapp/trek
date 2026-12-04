@@ -325,6 +325,9 @@ function KindFields({ node, draft, scope, disabled, set }: KindProps): React.JSX
       )
     case 'decide.ask':
       return null // StepInspector draws DecideFields, which needs the graph
+    case 'decide.request':
+      // Task 10 adds the Request decision fields
+      return null
   }
 }
 

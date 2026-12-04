@@ -283,5 +283,11 @@ export const NODE_HANDLERS: Record<NodeKind, NodeHandler> = {
       return { port: 'next', inputs: { url, watch: ctx.node.config.watch === true } }
     }
   },
-  'decide.ask': { run: decide }
+  'decide.ask': { run: decide },
+  // Task 3 replaces this with the Request decision step
+  'decide.request': {
+    run: async () => {
+      throw new StepError("this server can't run Request decision steps yet")
+    }
+  }
 }

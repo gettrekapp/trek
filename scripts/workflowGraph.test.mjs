@@ -73,6 +73,9 @@ test('defaultConfig: every kind has one, and each passes its own check except fo
   })
   assert.deepEqual(NODE_DEFS['decide.ask'].check(defaultConfig('decide.ask', ctx)).map((p) => p.field), ['question'])
   assert.equal(newNodeId('decide.ask', ['decide1']), 'decide2')
+  assert.deepEqual(defaultConfig('decide.request', ctx), { question: '', options: [{ key: 'approve', label: 'Approve' }, { key: 'reject', label: 'Reject' }] })
+  assert.deepEqual(NODE_DEFS['decide.request'].check(defaultConfig('decide.request', ctx)).map((p) => p.field), ['question'])
+  assert.equal(newNodeId('decide.request', ['request1']), 'request2')
 })
 
 test('newNodeId: the kind\'s base and the smallest free number', () => {
@@ -318,7 +321,7 @@ test('paletteGroups: the Decide group only when the server has it; quick-add fol
     paletteGroups(false).map((g) => g.group),
     ['trigger', 'action', 'logic']
   )
-  assert.deepEqual(PALETTE.find((g) => g.group === 'decide')?.kinds, ['decide.ask'])
+  assert.deepEqual(PALETTE.find((g) => g.group === 'decide')?.kinds, ['decide.ask', 'decide.request'])
   assert.equal(quickAddItems(base(), 'decide', paletteGroups(false)).includes('decide.ask'), false)
   assert.equal(quickAddItems(base(), '', paletteGroups(false)).includes('decide.ask'), false, 'not even with no query')
   assert.equal(quickAddItems(base(), 'decide', paletteGroups(true)).includes('decide.ask'), true)

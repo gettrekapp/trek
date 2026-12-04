@@ -1,7 +1,7 @@
 // The node kinds a workflow is built from (PROTOCOL.md, "Workflows"): one definition each, read by
 // the server's engine and validation and by the canvas, so the two always agree.
-import type { DecideOption, NodeKind, PropertyType, WorkflowNode, WorkflowProblem } from '../model/workflows.ts'
-import { DECIDE_KEY_RE, DECIDE_LIMITS, DECIDE_RESERVED_KEYS, MAX_DECIDE_STATE } from '../model/workflows.ts'
+import type { DecideOption, NodeKind, PropertyType, RequestOption, WorkflowNode, WorkflowProblem } from '../model/workflows.ts'
+import { DECIDE_KEY_RE, DECIDE_LIMITS, DECIDE_RESERVED_KEYS, MAX_DECIDE_STATE, MAX_REQUEST_LABEL, REQUEST_LIMITS, REQUEST_RESERVED_KEYS, REQUEST_TIMEOUT_LIMITS } from '../model/workflows.ts'
 import { T } from './properties.ts'
 
 export type NodeGroup = 'trigger' | 'action' | 'logic' | 'decide'
@@ -64,6 +64,31 @@ export function decideKeys(config: Record<string, unknown>): string[] {
   return config.mode === 'yesno' ? ['yes', 'no'] : decideOptions(config).map((o) => o.key)
 }
 
+/** A Request decision step's options, read leniently: non-objects dropped, a missing key or label as '' */
+export function requestOptions(config: Record<string, unknown>): RequestOption[] {
+  if (!Array.isArray(config.options)) return []
+  return config.options.filter(isObject).map((o) => ({ key: str(o.key), label: str(o.label) }))
+}
+
+/** A Request decision step's option keys, in order: its ports before timeout */
+export function requestKeys(config: Record<string, unknown>): string[] {
+  return requestOptions(config).map((o) => o.key)
+}
+
+const hasTimeout = (config: Record<string, unknown>): boolean => config.timeoutMinutes !== undefined
+
+/** The problems in a list of option keys: empty, unusable, reserved (`owner` names the step), used twice */
+function keyProblems(keys: string[], reserved: readonly string[], owner: string): WorkflowProblem[] {
+  const problems: WorkflowProblem[] = []
+  for (const key of new Set(keys)) {
+    if (key === '') problems.push(problem('options', 'An option has no key'))
+    else if (!DECIDE_KEY_RE.test(key)) problems.push(problem('options', `"${key}" isn't a usable key: a lowercase letter, then lowercase letters, digits or _ (at most 30)`))
+    else if (reserved.includes(key)) problems.push(problem('options', `"${key}" is a port ${owner} already has: pick another key`))
+    if (key !== '' && keys.filter((k) => k === key).length > 1) problems.push(problem('options', `"${key}" is used twice`))
+  }
+  return problems
+}
+
 function checkDecide(c: Record<string, unknown>): WorkflowProblem[] {
   const problems: WorkflowProblem[] = []
   const mode = c.mode
@@ -78,13 +103,7 @@ function checkDecide(c: Record<string, unknown>): WorkflowProblem[] {
     if (Array.isArray(raw) && raw.some((o) => !isObject(o) || typeof o.key !== 'string' || (o.description !== undefined && typeof o.description !== 'string'))) {
       problems.push(problem('options', 'Each option needs a key and a description'))
     } else {
-      const keys = decideOptions(c).map((o) => o.key)
-      for (const key of new Set(keys)) {
-        if (key === '') problems.push(problem('options', 'An option has no key'))
-        else if (!DECIDE_KEY_RE.test(key)) problems.push(problem('options', `"${key}" isn't a usable key: a lowercase letter, then lowercase letters, digits or _ (at most 30)`))
-        else if (DECIDE_RESERVED_KEYS.includes(key)) problems.push(problem('options', `"${key}" is a port Decide already has: pick another key`))
-        if (key !== '' && keys.filter((k) => k === key).length > 1) problems.push(problem('options', `"${key}" is used twice`))
-      }
+      problems.push(...keyProblems(decideOptions(c).map((o) => o.key), DECIDE_RESERVED_KEYS, 'Decide'))
     }
   }
   if (c.yesMeans !== undefined && typeof c.yesMeans !== 'string') problems.push(problem('yesMeans', '"Yes means" must be text'))
@@ -99,6 +118,26 @@ function checkDecide(c: Record<string, unknown>): WorkflowProblem[] {
     if (c.state.some((p) => p.trim() !== '' && p.trim() !== p)) problems.push(problem('state', 'A State entry has spaces around it'))
   }
   if (c.context !== undefined && typeof c.context !== 'string') problems.push(problem('context', 'Context must be text'))
+  return problems
+}
+
+function checkRequest(c: Record<string, unknown>): WorkflowProblem[] {
+  const problems: WorkflowProblem[] = [...required(c, 'question', 'Question')]
+  const [min, max] = REQUEST_LIMITS
+  const raw = c.options
+  if (!Array.isArray(raw) || raw.length < min || raw.length > max) problems.push(problem('options', `A request needs ${min} to ${max} options`))
+  if (Array.isArray(raw) && raw.some((o) => !isObject(o) || typeof o.key !== 'string' || typeof o.label !== 'string')) {
+    problems.push(problem('options', 'Each option needs a key and a label'))
+  } else {
+    const options = requestOptions(c)
+    problems.push(...keyProblems(options.map((o) => o.key), REQUEST_RESERVED_KEYS, 'Request decision'))
+    for (const o of options) {
+      if (o.key === '') continue
+      if (o.label.trim() === '') problems.push(problem('options', `Option ${o.key} has no label`))
+      else if (o.label.length > MAX_REQUEST_LABEL) problems.push(problem('options', `Option ${o.key}'s label is longer than ${MAX_REQUEST_LABEL} characters`))
+    }
+  }
+  problems.push(...wholeIn(c, 'timeoutMinutes', 'Timeout', REQUEST_TIMEOUT_LIMITS[0], REQUEST_TIMEOUT_LIMITS[1], true))
   return problems
 }
 
@@ -180,6 +219,14 @@ export const NODE_DEFS: Record<NodeKind, NodeDef> = {
     check: checkDecide,
     expressions: (c) => template(c, 'question', 'context'),
     needsWorktree: false, sideEffects: false, waits: never
+  },
+  'decide.request': {
+    kind: 'decide.request', group: 'decide', label: 'Request decision',
+    ports: (c) => [...requestKeys(c), ...(hasTimeout(c) ? ['timeout'] : [])],
+    outputs: (c) => ({ answer: T.enumOf([...requestKeys(c), ...(hasTimeout(c) ? ['timeout'] : [])]), answeredBy: T.string }),
+    check: checkRequest,
+    expressions: (c) => template(c, 'question'),
+    needsWorktree: false, sideEffects: false, waits: () => true
   }
 }
 

@@ -1,7 +1,7 @@
 // scripts/workflowValidate.test.mjs — the node registry (registry.ts) and graph validation (validate.ts).
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { NODE_DEFS, portsOf, isNodeKind, decideKeys, decideOptions } from '../src/shared/workflows/registry.ts'
+import { NODE_DEFS, portsOf, isNodeKind, decideKeys, decideOptions, requestKeys, requestOptions } from '../src/shared/workflows/registry.ts'
 
 const node = (id, kind, config = {}, extra = {}) => ({ id, kind, position: { x: 0, y: 0 }, config, ...extra })
 
@@ -80,6 +80,59 @@ test('registry: decide.ask ports, outputs, expressions and checks', () => {
   assert.deepEqual(decideMessages(decideConfig({ context: 7 })), ['context: Context must be text'])
 })
 
+const requestConfig = (over = {}) => ({
+  question: 'Ship {{ worktree.branch }}?',
+  options: [{ key: 'ship', label: 'Ship it' }, { key: 'hold', label: 'Hold' }],
+  ...over
+})
+const requestMessages = (config) => NODE_DEFS['decide.request'].check(config).map((p) => `${p.field}: ${p.message}`)
+
+test('registry: decide.request ports, outputs, expressions and checks', () => {
+  const def = NODE_DEFS['decide.request']
+  assert.equal(isNodeKind('decide.request'), true)
+  assert.equal(def.group, 'decide')
+  assert.equal(def.label, 'Request decision')
+  assert.equal(def.sideEffects, false)
+  assert.equal(def.needsWorktree, false)
+  assert.equal(def.waits(requestConfig()), true)
+  assert.equal(def.optionalPorts, undefined)
+  // One port per option; timeout only with a timeout; error when routed
+  assert.deepEqual(portsOf(node('r', 'decide.request', requestConfig())), ['ship', 'hold'])
+  assert.deepEqual(portsOf(node('r', 'decide.request', requestConfig({ timeoutMinutes: 30 }), { onError: 'route' })), ['ship', 'hold', 'timeout', 'error'])
+  // Options, read leniently
+  assert.deepEqual(requestKeys(requestConfig()), ['ship', 'hold'])
+  assert.deepEqual(requestOptions({ options: [{ key: 'a' }, 'junk', null, { key: 'b', label: 'B', extra: 1 }] }), [{ key: 'a', label: '' }, { key: 'b', label: 'B' }])
+  assert.deepEqual(requestOptions({}), [])
+  // Outputs: the key chosen (or timeout), and who chose it
+  assert.deepEqual(def.outputs(requestConfig()), { answer: { kind: 'enum', values: ['ship', 'hold'] }, answeredBy: { kind: 'string' } })
+  assert.deepEqual(def.outputs(requestConfig({ timeoutMinutes: 5 })).answer, { kind: 'enum', values: ['ship', 'hold', 'timeout'] })
+  assert.deepEqual(def.expressions(requestConfig()).map((f) => [f.field, f.kind]), [['question', 'template']])
+  // Checks
+  assert.deepEqual(requestMessages(requestConfig()), [])
+  assert.deepEqual(requestMessages(requestConfig({ timeoutMinutes: 10080 })), [])
+  assert.deepEqual(requestMessages(requestConfig({ question: ' ' })), ['question: Question is empty'])
+  assert.deepEqual(requestMessages(requestConfig({ options: [{ key: 'ship', label: 'Ship' }] })), ['options: A request needs 2 to 6 options'])
+  const seven = Array.from({ length: 7 }, (_, i) => ({ key: `o${i}`, label: `O${i}` }))
+  assert.deepEqual(requestMessages(requestConfig({ options: seven })), ['options: A request needs 2 to 6 options'])
+  assert.deepEqual(requestMessages(requestConfig({ options: [{ key: 'a', label: 'A' }, { key: 'b' }] })), ['options: Each option needs a key and a label'])
+  assert.deepEqual(requestMessages(requestConfig({ options: [{ key: 'a', label: 'A' }, { key: 'a', label: 'B' }] })), ['options: "a" is used twice'])
+  assert.deepEqual(requestMessages(requestConfig({ options: [{ key: 'Go', label: 'Go' }, { key: 'timeout', label: 'Later' }, { key: '', label: 'None' }] })), [
+    'options: "Go" isn\'t a usable key: a lowercase letter, then lowercase letters, digits or _ (at most 30)',
+    'options: "timeout" is a port Request decision already has: pick another key',
+    'options: An option has no key'
+  ])
+  assert.deepEqual(requestMessages(requestConfig({ options: [{ key: 'a', label: '  ' }, { key: 'b', label: 'x'.repeat(61) }] })), [
+    'options: Option a has no label',
+    "options: Option b's label is longer than 60 characters"
+  ])
+  assert.deepEqual(requestMessages(requestConfig({ timeoutMinutes: 0 })), ['timeoutMinutes: Timeout must be a whole number from 1 to 10080'])
+  assert.deepEqual(requestMessages(requestConfig({ timeoutMinutes: 1.5 })), ['timeoutMinutes: Timeout must be a whole number from 1 to 10080'])
+})
+
+test('registry: Decide keeps its own messages after the key checks are shared', () => {
+  assert.deepEqual(decideMessages(decideConfig({ options: [{ key: 'error', description: '' }, { key: 'x', description: '' }] })), ['options: "error" is a port Decide already has: pick another key'])
+})
+
 import { validateWorkflow, scopeAt, hasErrors } from '../src/shared/workflows/validate.ts'
 import { fieldOf } from '../src/shared/workflows/properties.ts'
 
@@ -117,6 +170,14 @@ test('validateWorkflow: loops need a Wait', () => {
   assert.deepEqual(messages(w), ['error:a:this loop has no Wait in it', 'error:if:this loop has no Wait in it'])
   w.nodes.push(node('w', 'logic.wait', { minutes: 5 }))
   w.edges = w.edges.filter((e) => e.id !== 'e4').concat(edge('e4', 'if', 'false', 'w'), edge('e5', 'w', 'next', 'a'))
+  assert.deepEqual(messages(w), [])
+})
+
+test('validateWorkflow: a loop through a Request decision needs no Wait (a person answers it)', () => {
+  const w = wf(
+    [node('t', 'trigger.manual'), node('a', 'action.shell', { command: 'x' }), node('r', 'decide.request', requestConfig()), node('end', 'logic.end')],
+    [edge('e1', 't', 'next', 'a'), edge('e2', 'a', 'next', 'r'), edge('e3', 'r', 'ship', 'end'), edge('e4', 'r', 'hold', 'a')]
+  )
   assert.deepEqual(messages(w), [])
 })
 

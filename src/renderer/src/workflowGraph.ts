@@ -104,6 +104,14 @@ export function defaultConfig(kind: NodeKind, ctx: DefaultsContext): Record<stri
         threshold: DECIDE_DEFAULT_THRESHOLD,
         provider: ctx.decideProvider ?? 'auto'
       }
+    case 'decide.request':
+      return {
+        question: '',
+        options: [
+          { key: 'approve', label: 'Approve' },
+          { key: 'reject', label: 'Reject' }
+        ]
+      }
   }
 }
 
@@ -120,7 +128,8 @@ const ID_BASE: Record<NodeKind, string> = {
   'action.setNote': 'note',
   'action.setTicket': 'ticket',
   'action.linkPr': 'pr',
-  'decide.ask': 'decide'
+  'decide.ask': 'decide',
+  'decide.request': 'request'
 }
 
 /** A readable id for a new step: its kind's base and the smallest free number (`shell1`) */
@@ -146,7 +155,7 @@ export const PALETTE: readonly PaletteGroup[] = [
     kinds: ['action.startAgent', 'action.sendPrompt', 'action.shell', 'action.createWorktree', 'action.setTag', 'action.setNote', 'action.setTicket', 'action.linkPr']
   },
   { group: 'logic', title: 'Logic', kinds: ['logic.if', 'logic.wait', 'logic.end'] },
-  { group: 'decide', title: 'Decide', kinds: ['decide.ask'] }
+  { group: 'decide', title: 'Decide', kinds: ['decide.ask', 'decide.request'] }
 ]
 
 /** The palette's groups for this server: without Decide when it has no `workflowDecide` */
@@ -168,7 +177,8 @@ export const KIND_LINES: Record<NodeKind, string> = {
   'action.setNote': "Sets or adds to the worktree's note",
   'action.setTicket': 'Links a ticket to the worktree',
   'action.linkPr': 'Links a pull request to the worktree',
-  'decide.ask': 'Asks AI which way to go'
+  'decide.ask': 'Asks AI which way to go',
+  'decide.request': 'Waits for you to choose'
 }
 
 export const isTrigger = (n: Pick<WorkflowNode, 'kind'>): boolean => isNodeKind(n.kind) && NODE_DEFS[n.kind].group === 'trigger'
