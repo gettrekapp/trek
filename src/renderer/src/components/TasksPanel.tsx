@@ -368,7 +368,7 @@ export function TasksPanel({ visible }: Props): React.JSX.Element {
       if (linkWarnings?.length) {
         getBackend().errors.show('Some linked folders were not linked', `The task's worktree was made, but: ${linkWarnings.join('; ')}`)
       }
-      if (windowWorktreeId) {
+      if (sessionId && windowWorktreeId) {
         setStart(null)
         // The new worktree and its tab, as a click on the tab would show them (the page closes).
         revealTerminal(sessionId)

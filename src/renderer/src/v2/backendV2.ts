@@ -965,18 +965,23 @@ export function createV2Backend(deps: V2BackendDeps): WindowBackend {
         const { rev } = await requestWithRev('task.reorder', { projectId, taskIds })
         if (rev) await deps.whenProjected(() => true, rev)
       },
-      start: async (taskId, repositoryId) => {
-        const { result, rev } = await requestWithRev('task.start', { projectId, taskId, repositoryId })
+      start: async (taskId, repositoryId, workflowId) => {
+        const { result, rev } = await requestWithRev('task.start', { projectId, taskId, repositoryId, ...(workflowId ? { workflowId } : {}) })
+        const warnings = result.linkWarnings?.length ? { linkWarnings: result.linkWarnings } : {}
         const sessionId = result.sessionId
-        // Without a workflowId the server always starts a session (W3a: Part B starts workflows here)
-        if (sessionId === undefined) throw new Error('the server started no session for the task')
+        if (sessionId === undefined) {
+          // A workflow start (W3a): no session; its run's summary is in the project once the rev is
+          if (rev) await deps.whenProjected(() => true, rev)
+          return {
+            branch: result.branch,
+            ...(result.runId ? { runId: result.runId } : {}),
+            ...(result.runError ? { runError: result.runError } : {}),
+            ...warnings
+          }
+        }
         // Wait for the session's tab so the caller can show it.
         const meta = await deps.whenProjected(() => deps.state().terminals[sessionId], rev)
-        return {
-          sessionId,
-          ...(meta ? { windowWorktreeId: meta.worktreeId } : {}),
-          ...(result.linkWarnings?.length ? { linkWarnings: result.linkWarnings } : {})
-        }
+        return { sessionId, ...(meta ? { windowWorktreeId: meta.worktreeId } : {}), ...warnings }
       }
     },
     workflows: {
@@ -990,15 +995,20 @@ export function createV2Backend(deps: V2BackendDeps): WindowBackend {
         const { rev } = await requestWithRev('workflow.delete', { projectId, workflowId })
         if (rev) await deps.whenProjected(() => true, rev)
       },
-      run: async (workflowId, { worktreePath, inputs }) => {
+      run: async (workflowId, { worktreePath, inputs, trigger }) => {
         // The window's row → the server's worktree; a row the projection does not know is refused here, nothing sent.
         const worktreeId = worktreePath ? worktreeAt(worktreePath) : null
-        const { result, rev } = await requestWithRev('workflow.run', { projectId, workflowId, worktreeId, inputs })
+        const { result, rev } = await requestWithRev('workflow.run', { projectId, workflowId, worktreeId, inputs, ...(trigger ? { trigger } : {}) })
         // The run's summary is then in the project, so the Runs tab lists it at once.
         if (rev) await deps.whenProjected(() => true, rev)
         return result
       },
       decideStatus: async () => request('workflow.decideStatus', { projectId }),
+      resolveMissed: async (workflowId, action) => {
+        const { rev } = await requestWithRev('workflow.resolveMissed', { projectId, workflowId, action })
+        // The workflow's `missed` is cleared in the mirror, so the missed-runs modal closes on it
+        if (rev) await deps.whenProjected(() => true, rev)
+      },
       runs: {
         list: async (workflowId, limit) =>
           (await request('workflowRun.list', { projectId, ...(workflowId ? { workflowId } : {}), ...(limit !== undefined ? { limit } : {}) })).runs,
