@@ -164,6 +164,14 @@ export function lastRunLine(w: Workflow, active: readonly WorkflowRunSummary[] |
   return `${runMark(w.lastRun.status)} ${ago(w.lastRun.endedAt ?? w.lastRun.startedAt, now)}`
 }
 
+/** The colour of a card's last-run line: the state lastRunLine names; muted when it has never run */
+export function lastRunTone(w: Workflow, active: readonly WorkflowRunSummary[] | undefined): Tone {
+  const mine = (active ?? []).filter((r) => r.workflowId === w.id)
+  const going = (['running', 'waiting', 'queued'] as const).find((s) => mine.some((r) => r.status === s)) ?? (w.lastRun && isActiveStatus(w.lastRun.status) ? w.lastRun.status : undefined)
+  if (going) return toneOf(going)
+  return w.lastRun ? toneOf(w.lastRun.status) : 'muted'
+}
+
 export interface WorkflowCard {
   id: string
   name: string
@@ -173,11 +181,12 @@ export interface WorkflowCard {
   /** "Can't run: <first problem>", for one with error-level problems */
   problem: string | null
   last: string
+  lastTone: Tone
 }
 
 export function workflowCard(w: Workflow, active: readonly WorkflowRunSummary[] | undefined, now: number): WorkflowCard {
   const problem = firstProblem(w)
-  return { id: w.id, name: w.name, trigger: triggerLine(w), off: !w.enabled, problem: problem ? `Can't run: ${problem}` : null, last: lastRunLine(w, active, now) }
+  return { id: w.id, name: w.name, trigger: triggerLine(w), off: !w.enabled, problem: problem ? `Can't run: ${problem}` : null, last: lastRunLine(w, active, now), lastTone: lastRunTone(w, active) }
 }
 
 /** The project screen's row: "Workflows · <n>" and how many decisions wait; null when the project has no workflow and nothing waits */
@@ -445,8 +454,9 @@ export function stepResult(run: Pick<WorkflowRun, 'wait' | 'steps' | 'snapshot'>
       return typeof s.outputs?.exitCode === 'number' ? `exit ${s.outputs.exitCode}` : ''
     case 'logic.if':
     case 'decide.ask':
-    case 'decide.request':
       return s.port ? `→ ${s.port}` : ''
+    case 'decide.request':
+      return s.port ? `→ ${optionLabel(run, s.nodeId, s.port) ?? s.port}` : ''
     case 'action.setTag':
       return typeof s.inputs?.tag === 'string' ? s.inputs.tag : s.inputs && s.inputs.tag === null ? 'no tag' : ''
     case 'action.setTicketStatus': {
@@ -465,6 +475,13 @@ export function stepResult(run: Pick<WorkflowRun, 'wait' | 'steps' | 'snapshot'>
     default:
       return ''
   }
+}
+
+/** A Request decision node's label for an option key, trimmed; undefined when the snapshot has none */
+function optionLabel(run: Pick<WorkflowRun, 'snapshot'>, nodeId: string, key: string): string | undefined {
+  const options = run.snapshot.nodes.find((n) => n.id === nodeId)?.config.options
+  const label = Array.isArray(options) ? (options as { key?: unknown; label?: unknown }[]).find((o) => o?.key === key)?.label : undefined
+  return typeof label === 'string' && label.trim() ? label.trim() : undefined
 }
 
 const labelOf = (kind: string): string => (isNodeKind(kind) ? NODE_DEFS[kind].label : kind)
@@ -516,6 +533,7 @@ const REQUEST_ANSWER_OUTPUTS: ReadonlySet<string> = new Set(['answer', 'answered
 function fields(values: Record<string, unknown> | undefined, hidden: ReadonlySet<string> = NONE_HIDDEN): StepField[] {
   return Object.entries(values ?? {}).filter(([name]) => !hidden.has(name)).map(([name, v]) => {
     const text = valueText(v)
+    if (text === '') return { name, text: 'empty', long: false }
     return { name, text: cutText(text), long: OUTPUT_STREAMS.has(name) || text.includes('\n') || text.length > 160 }
   })
 }
@@ -561,8 +579,6 @@ export function stepSheet(run: Pick<WorkflowRun, 'steps' | 'snapshot'>, index: n
   if (!s) return null
   const by = s.kind === 'decide.request' && typeof s.outputs?.answeredBy === 'string' ? s.outputs.answeredBy : null
   const key = by !== null && typeof s.outputs?.answer === 'string' ? s.outputs.answer : null
-  const options = run.snapshot.nodes.find((n) => n.id === s.nodeId)?.config.options
-  const label = key !== null && Array.isArray(options) ? (options as { key?: unknown; label?: unknown }[]).find((o) => o?.key === key)?.label : undefined
   return {
     label: labelOf(s.kind),
     kind: s.kind,
@@ -575,7 +591,7 @@ export function stepSheet(run: Pick<WorkflowRun, 'steps' | 'snapshot'>, index: n
     inputs: fields(s.inputs),
     outputs: fields(s.outputs, s.kind === 'decide.request' ? REQUEST_ANSWER_OUTPUTS : NONE_HIDDEN),
     answeredBy: by === null ? null : answeredByText(by, agentOf(by, s.answeredBy)),
-    answer: typeof label === 'string' && label.trim() ? label.trim() : null,
+    answer: key !== null ? (optionLabel(run, s.nodeId, key) ?? null) : null,
     sessionId: s.sessionId ?? null
   }
 }

@@ -117,13 +117,16 @@ test("workflows: the desktop's order, a card's lines and the project screen's ro
   const list = [workflow({ id: 'b', name: 'beta' }), workflow({ id: 'a2', name: 'Alpha' }), workflow({ id: 'a1', name: 'alpha' })]
   assert.deepEqual(sortWorkflows(list).map((w) => w.id), ['a1', 'a2', 'b'])
   assert.deepEqual(sortWorkflows(undefined), [])
-  assert.deepEqual(workflowCard(workflow(), undefined, NOW), { id: 'wf1', name: 'Review a branch', trigger: 'Run by hand', off: false, problem: null, last: 'Not run yet' })
+  assert.deepEqual(workflowCard(workflow(), undefined, NOW), { id: 'wf1', name: 'Review a branch', trigger: 'Run by hand', off: false, problem: null, last: 'Not run yet', lastTone: 'muted' })
   const ran = workflow({ lastRun: summary() })
   assert.equal(lastRunLine(ran, [], NOW), '✓ 2 h ago')
   assert.equal(lastRunLine(workflow({ lastRun: summary({ status: 'failed', endedAt: NOW - 26 * HOUR }) }), [], NOW), '✕ 1 d ago')
   // An active run's state comes first: running, then waiting, then queued
   assert.equal(lastRunLine(ran, [summary({ id: 'r2', status: 'waiting' }), summary({ id: 'r3', status: 'running' })], NOW), '● running')
   assert.equal(lastRunLine(ran, [summary({ id: 'r2', status: 'waiting' })], NOW), '● waiting')
+  // The line's colour follows the state it names: amber while waiting, green for a run that succeeded
+  assert.equal(workflowCard(ran, [summary({ id: 'r2', status: 'waiting' })], NOW).lastTone, 'active')
+  assert.equal(workflowCard(ran, [], NOW).lastTone, 'ok')
   assert.equal(lastRunLine(ran, [summary({ id: 'r2', workflowId: 'other', status: 'running' })], NOW), '✓ 2 h ago')
   const off = workflowCard(workflow({ enabled: false, edges: [] }), [], NOW)
   assert.equal(off.off, true)
@@ -254,7 +257,9 @@ test("run view: each step's mark, label and short result", () => {
     stepOf('comment', 'action.commentOnPr', { outputs: { url: 'u' } }),
     stepOf('agent', 'action.startAgent', { sessionId: 's1' }),
     pause,
-    stepOf('ask', 'decide.request', { status: 'cancelled', endedAt: undefined })
+    stepOf('ask', 'decide.request', { status: 'cancelled', endedAt: undefined }),
+    stepOf('ask', 'decide.request', { port: 'ship' }),
+    stepOf('ask', 'decide.request', { port: 'gone' })
   ])
   const rows = stepRows(run)
   assert.deepEqual(rows.map((r) => [r.mark, r.label, r.result]), [
@@ -268,7 +273,10 @@ test("run view: each step's mark, label and short result", () => {
     ['✓', 'Comment on PR', 'commented'],
     ['✓', 'Start agent', 'session'],
     ['✓', 'Wait', `until ${new Date(Date.UTC(2026, 11, 4, 9, 30)).getHours().toString().padStart(2, '0')}:30`],
-    ['–', 'Request decision', '']
+    ['–', 'Request decision', ''],
+    // A Request decision names the option's label, or its key when the snapshot has no such option
+    ['✓', 'Request decision', '→ Ship it'],
+    ['✓', 'Request decision', '→ gone']
   ])
   // A Wait step that waits now reads the run's own wait
   const waiting = runOf([stepOf('pause', 'logic.wait', { status: 'waiting', endedAt: undefined })], { status: 'waiting', wait: { kind: 'time', at: Date.UTC(2026, 11, 4, 9, 45) } })
@@ -321,7 +329,8 @@ test("step sheet: the step's status, times, error, inputs and outputs (long ones
   assert.equal(stdout.long, true)
   assert.ok(stdout.text.endsWith('\n(cut)'))
   assert.equal(stdout.text.length, MAX_FIELD_TEXT + '\n(cut)'.length)
-  assert.equal(shell.outputs.find((f) => f.name === 'stderr').long, true)
+  // An empty stream reads "empty" on its line, not an empty block
+  assert.deepEqual(shell.outputs.find((f) => f.name === 'stderr'), { name: 'stderr', text: 'empty', long: false })
   assert.equal(shell.answeredBy, null)
   const asked = stepSheet(run, 1)
   assert.deepEqual([asked.answeredBy, asked.answer], ['Answered on phone', 'Ship it'])
@@ -389,14 +398,14 @@ test('cutText: counts code points and never splits a surrogate pair', () => {
   assert.ok(!/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(cut), 'no lone surrogate')
 })
 
-test('run view: Decide and Request results name their port; Send prompt names its session', () => {
+test("run view: Decide names its port, Request its option's label; Send prompt names its session", () => {
   const run = runOf([
     stepOf('ask', 'decide.request', { port: 'hold' }),
     stepOf('check', 'decide.ask', { port: 'no' }),
     stepOf('prompt', 'action.sendPrompt', { sessionId: 's2' }),
     stepOf('prompt', 'action.sendPrompt', { status: 'failed' })
   ])
-  assert.deepEqual(stepRows(run).map((r) => r.result), ['→ hold', '→ no', 'session', ''])
+  assert.deepEqual(stepRows(run).map((r) => r.result), ['→ Not yet', '→ no', 'session', ''])
 })
 
 // ── Decisions on the home tab, notifications and routes ──────────────────────────────────────

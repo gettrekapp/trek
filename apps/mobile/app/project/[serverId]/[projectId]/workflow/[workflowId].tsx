@@ -77,7 +77,6 @@ export default function WorkflowScreen(): React.JSX.Element {
       {topic.state === 'loading' ? <Text style={ui.muted}>Loading…</Text> : null}
       {workflow ? (
         <View style={{ gap: 6 }}>
-          <Text style={ui.title}>{workflow.name}</Text>
           {workflow.description ? <Text style={ui.text}>{workflow.description}</Text> : null}
           <Text style={ui.muted}>
             {triggerLine(workflow)}

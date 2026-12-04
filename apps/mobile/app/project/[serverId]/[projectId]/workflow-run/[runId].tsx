@@ -159,7 +159,6 @@ export default function WorkflowRunScreen(): React.JSX.Element {
       {!run && !loadError && !gone ? <Text style={ui.muted}>Loading…</Text> : null}
       {header ? (
         <View style={{ gap: 4 }}>
-          <Text style={ui.title}>{header.title}</Text>
           {header.where ? <Text style={ui.text}>{header.where}</Text> : null}
           <Text style={{ color: TONE_COLOR[header.tone], fontSize: 14 }} accessibilityLabel={header.status}>
             {header.mark} {header.status}
