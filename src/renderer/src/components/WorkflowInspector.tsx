@@ -643,9 +643,14 @@ function RequestFields({
   )
 }
 
-/** A Request decision's time limit: its own text while typing ('07' stores 7 and must still show '07'), the stored value once it changes elsewhere */
+/**
+ * A Request decision's time limit: its own text while typing ('07' stores 7 and must still show '07'), the stored
+ * value once it changes elsewhere. Emptying it takes effect on leaving the field, so retyping a limit keeps the
+ * timeout way out and its connection (a blank field would drop both on every keystroke).
+ */
 function TimeLimitField({ value, disabled, onChange }: { value: unknown; disabled: boolean; onChange(v: number | string | undefined): void }): React.JSX.Element {
   const [typed, setTyped] = useState(() => numberText(value))
+  const [focused, setFocused] = useState(false)
   const hintId = useId()
   return (
     <label className="wf-field">
@@ -653,17 +658,22 @@ function TimeLimitField({ value, disabled, onChange }: { value: unknown; disable
       <input
         type="text"
         inputMode="numeric"
-        value={minutesText(typed, value)}
+        value={focused && typed.trim() === '' ? typed : minutesText(typed, value)}
         disabled={disabled}
         placeholder="None: it waits until answered"
         aria-describedby={hintId}
+        onFocus={() => setFocused(true)}
         onChange={(e) => {
           setTyped(e.target.value)
-          onChange(numberConfig(e.target.value))
+          if (e.target.value.trim() !== '') onChange(numberConfig(e.target.value))
+        }}
+        onBlur={(e) => {
+          setFocused(false)
+          if (e.target.value.trim() === '' && value !== undefined) onChange(undefined)
         }}
       />
       <span id={hintId} className="wf-field-hint muted">
-        With one, nobody answering in time takes its timeout way out.
+        With one, nobody answering in time takes its timeout way out. Emptying the field removes it when you leave the field.
       </span>
     </label>
   )
