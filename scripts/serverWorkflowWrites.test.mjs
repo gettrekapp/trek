@@ -134,7 +134,7 @@ test('tickets.setStatus: the first owning provider decides, as the ticket chip d
   await assert.rejects(writes({ ticketProviders: [greedy, linear], ticketWriters: [setter] }).env.tickets.setStatus('p1', 'ENG-7', 'Done'), /^Error: greedy can't set statuses yet$/)
 })
 
-test('tickets.setStatus (W3c): the write is noted before it is made; its handle gets the status the provider set, or null for no change or a failure; a hook or handle that throws never fails the step', async () => {
+test('tickets.setStatus (W3c): the write is noted before it is made; its handle gets the status the provider set, null for no change, or the status asked for after a failure (it may have landed); a hook or handle that throws never fails the step', async () => {
   const told = []
   let answer = { previous: 'Todo', status: 'In Review', changed: true }
   const setter = { id: 'linear', setStatus: async () => { told.push('write'); if (answer instanceof Error) throw answer; return answer } }
@@ -148,7 +148,7 @@ test('tickets.setStatus (W3c): the write is noted before it is made; its handle 
   assert.deepEqual(told.at(-1), ['done', null], 'no change: taken back')
   answer = coded('UPSTREAM', 'rate limited')
   await assert.rejects(env.tickets.setStatus('p1', 'ENG-7', 'Done'), /^Error: Linear: rate limited$/)
-  assert.deepEqual(told.at(-1), ['done', null], 'a failure: taken back')
+  assert.deepEqual(told.at(-1), ['done', 'Done'], 'a failure: kept as asked, since the provider may have applied it')
   const loud = createWorkflowEnv(ctx, { onTicketWrite: () => { throw new Error('watch down') } })
   answer = { previous: 'Todo', status: 'Done', changed: true }
   assert.deepEqual(await loud.tickets.setStatus('p1', 'ENG-7', 'Done'), answer, "the watch's bookkeeping never fails the step")

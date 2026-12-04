@@ -317,6 +317,30 @@ test("the watch: a settled note a later read doesn't use up is stale and goes (a
   assert.deepEqual(t2.events, [ev('ENG-7', 'In Review', 'Todo'), ev('ENG-7', 'Todo', 'In Review', false)])
 })
 
+test('the watch: a write that settles while a read is going (the read started first) keeps its note, though that read shows the old status; the next read\'s change is byWorkflow', async () => {
+  const track = tracker({ 'ENG-7': TODO })
+  const t = make({ projects: [projectLinking({ 'feature/a': 'ENG-7' })], writers: [track] })
+  await t.watch.tick()
+  // The next read waits; it answers what the provider had when it started (Todo)
+  let release
+  const plain = track.statusesOf
+  track.statusesOf = (ids, signal) => new Promise((resolve) => {
+    release = () => resolve({ 'ENG-7': TODO })
+  })
+  const reading = t.watch.tick()
+  await flush()
+  assert.equal(typeof release, 'function', 'the read started')
+  // Meanwhile the write lands and its answer comes back
+  t.watch.noteWrite('p1', 'ENG-7', 'In Review').done('In Review')
+  release()
+  await reading
+  assert.deepEqual(t.events, [])
+  track.statusesOf = plain
+  track.statuses['ENG-7'] = REVIEW
+  await t.watch.tick()
+  assert.deepEqual(t.events, [ev('ENG-7', 'Todo', 'In Review', true)])
+})
+
 test("the watch: no key is the listening workflows' problem at once, told once; nothing fires and what was seen is kept", async () => {
   const track = tracker({ 'ENG-7': TODO })
   const t = make({ projects: [projectLinking({ 'feature/a': 'ENG-7' })], writers: [track] })

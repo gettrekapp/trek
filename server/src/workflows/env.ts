@@ -201,7 +201,8 @@ export interface WorkflowEnvOptions {
   /**
    * W3c: a Set ticket status step is about to set a ticket to `status` (the ticket watch's noteWrite: the change it
    * sees next reads byWorkflow). Called before the write, since the provider may apply it before answering; the
-   * handle's done gets the status the provider set, or null when the write failed or changed nothing.
+   * handle's done gets the status the provider set (the one asked for when the write failed: it may have landed), or
+   * null when it changed nothing.
    */
   onTicketWrite?: (projectId: string, ticketId: string, status: string) => { done(status: string | null): void } | void
 }
@@ -316,7 +317,9 @@ export function createWorkflowEnv(ctx: V2Context, options: WorkflowEnvOptions = 
         try {
           r = await setTicketStatus(ctx, projectId, ticketId, status, signal)
         } catch (err) {
-          settle(null)
+          // The provider may have applied it though its answer failed (or was cancelled): keep the note as written;
+          // if the ticket isn't there at the next read, the stale-note rule drops it
+          settle(status)
           throw err
         }
         settle(r.changed ? r.status : null)

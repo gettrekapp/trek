@@ -344,8 +344,9 @@ export function createTicketWatch(deps: TicketWatchDeps): TicketWatch {
       }
       if (signal.aborted) return
       succeeded(project.id, providerId)
-      answered.push({ ids: ids.filter((id) => Object.hasOwn(answer as object, id)), started })
       const diff = diffStatuses(before, answer, ids)
+      // Only the tickets it gave a well-formed status for (diffStatuses' own reading)
+      answered.push({ ids: [...diff.seen.keys()], started })
       for (const [id, s] of diff.seen) after.set(id, s)
       changes.push(...diff.changes)
     }
