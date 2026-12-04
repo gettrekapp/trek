@@ -2,7 +2,7 @@
 // answer (newest first), answered right there; then one card per workflow in the desktop's order: its
 // name, what starts it, Off, ⚠ when it can't run, and its last run. Tapping one opens it. Building and
 // editing workflows is the desktop's. The lines are logic/workflows.ts'.
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Pressable, ScrollView, Text } from 'react-native'
 import { router, Stack, useLocalSearchParams } from 'expo-router'
 import { CAPABILITY } from '../../../../../src/shared.ts'
@@ -25,7 +25,12 @@ export default function WorkflowsScreen(): React.JSX.Element {
   }, [])
 
   const project = topic.state === 'ready' ? topic.snapshot : null
-  const canAnswer = !!server?.connection.welcome?.capabilities.includes(CAPABILITY.workflowRequest)
+  // Held while the server reconnects (no welcome yet), as the project screen holds its capabilities,
+  // so the cards don't flash "Answer this on the desktop".
+  const canAnswerRef = useRef(false)
+  const welcome = server?.connection.welcome
+  if (welcome) canAnswerRef.current = welcome.capabilities.includes(CAPABILITY.workflowRequest)
+  const canAnswer = canAnswerRef.current
   const cards = waitingCards(project?.pendingDecisions, project, now)
   const workflows = sortWorkflows(project?.workflows)
 
@@ -61,6 +66,7 @@ export default function WorkflowsScreen(): React.JSX.Element {
           <Pressable
             key={card.id}
             accessibilityRole="button"
+            accessibilityLabel={[card.name, `${card.trigger}${card.off ? ', Off' : ''}`, card.problem, card.last].filter(Boolean).join(', ')}
             accessibilityHint="Opens the workflow"
             style={({ pressed }) => [ui.card, pressed ? { opacity: 0.7 } : null]}
             onPress={() => router.push(workflowRoute(serverId, projectId, card.id))}

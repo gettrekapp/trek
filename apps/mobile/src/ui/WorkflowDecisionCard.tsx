@@ -34,8 +34,20 @@ export function WorkflowDecisionCard({ serverId, projectId, runId, nodeId, step,
   const [sending, setSending] = useState<string | null>(null)
   const [answered, setAnswered] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  // One answer at a time, also for two taps before the buttons are drawn disabled.
+  // One answer at a time, also for two taps before the buttons are drawn disabled; it stays set once
+  // an answer was taken, and is only let go after a refusal.
   const busy = useRef(false)
+  // A card reused for another decision (a later visit to the same node) starts fresh; a reply for the
+  // decision it showed before is then ignored.
+  const decision = `${runId}\0${step}\0${nodeId}`
+  const current = useRef(decision)
+  current.current = decision
+  useEffect(() => {
+    busy.current = false
+    setSending(null)
+    setAnswered(false)
+    setError(null)
+  }, [runId, step, nodeId])
   const mounted = useRef(true)
   useEffect(() => {
     mounted.current = true
@@ -47,18 +59,20 @@ export function WorkflowDecisionCard({ serverId, projectId, runId, nodeId, step,
   const answer = async (key: string): Promise<void> => {
     if (busy.current || answered) return
     busy.current = true
+    const asked = current.current
     setSending(key)
     setError(null)
     try {
       const server = currentServer(serverId)
       if (!server) throw new Error('Not connected')
       await server.connection.request('workflowRun.answer', { projectId, runId, nodeId, step, key })
-      if (mounted.current) setAnswered(true)
+      if (mounted.current && current.current === asked) setAnswered(true)
     } catch (err) {
+      if (current.current !== asked) return
+      busy.current = false
       if (mounted.current) setError(answerRefusal(err))
     } finally {
-      busy.current = false
-      if (mounted.current) setSending(null)
+      if (mounted.current && current.current === asked) setSending(null)
     }
   }
 
