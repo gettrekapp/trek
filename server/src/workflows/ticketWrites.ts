@@ -4,8 +4,8 @@
 // text. Shared by the workflow env (env.ts) and `workflow.ticketStatuses`.
 import type { TicketStatuses } from '../../../src/shared/model/workflows.ts'
 import type { TicketWriter } from '../../../src/shared/plugins/server.ts'
-import type { TicketProvider } from '../../../src/shared/plugins/tickets.ts'
 import { prOwner, safeParse } from '../../../src/shared/plugins/pullRequests.ts'
+import { ticketOwner } from '../../../src/shared/tickets.ts'
 import type { V2Context } from '../v2.ts'
 
 export type WritesContext = Pick<V2Context, 'projects' | 'plugins'>
@@ -34,22 +34,13 @@ export function writeFailure(err: unknown, label: string): string {
   return named ? message : `${label}: ${message}`
 }
 
-/** A provider whose owns() throws owns nothing */
-function owns(provider: TicketProvider, ticketId: string): boolean {
-  try {
-    return provider.owns(ticketId) === true
-  } catch {
-    return false
-  }
-}
-
 /** The writer of a ticket provider on in the project (the plugin's own: same id) */
 const writerOf = (ctx: WritesContext, projectId: string, providerId: string): TicketWriter | undefined =>
   (ctx.plugins?.ticketWriters(projectId) ?? []).find((w) => w.id === providerId)
 
 /**
  * The status names a Set ticket status step can pick: the first ticket provider on in the project
- * (registration order) whose writer lists statuses. Never rejects for the provider: its failure is the
+ * (registration order) whose writer lists statuses. Never rejects for the provider (unless cancelled): its failure is the
  * `unsupported` reason. NOT_FOUND for an unknown project.
  */
 export async function ticketStatuses(ctx: WritesContext, projectId: string, signal?: AbortSignal): Promise<TicketStatuses> {
@@ -64,6 +55,7 @@ export async function ticketStatuses(ctx: WritesContext, projectId: string, sign
     try {
       return { provider: label, statuses: await list.call(writer, signal) }
     } catch (err) {
+      if (signal?.aborted) throw err // a cancel stays a cancel
       return { unsupported: writeFailure(err, label) }
     }
   }
@@ -78,7 +70,8 @@ export async function setTicketStatus(
   status: string,
   signal?: AbortSignal
 ): Promise<{ previous: string; status: string; changed: boolean }> {
-  const provider = (ctx.plugins?.ticketProviders(projectId) ?? []).find((p) => owns(p, ticketId))
+  // The first owning provider decides, as the ticket chip does, even if a later owner has a writer (an owns() that throws owns nothing)
+  const provider = ticketOwner(ctx.plugins?.ticketProviders(projectId) ?? [], ticketId)
   if (!provider) throw new Error(`no ticket provider knows ${ticketId}`)
   const label = nameOf(ctx, provider.id)
   const writer = writerOf(ctx, projectId, provider.id)
@@ -88,6 +81,7 @@ export async function setTicketStatus(
   try {
     r = await set.call(writer, ticketId, status, signal)
   } catch (err) {
+    if (signal?.aborted) throw err // a cancel stays a cancel
     throw new Error(writeFailure(err, label))
   }
   return {
@@ -109,6 +103,7 @@ export async function commentOnPr(ctx: WritesContext, projectId: string, url: st
   try {
     r = await comment.call(owner, pr, body, signal)
   } catch (err) {
+    if (signal?.aborted) throw err // a cancel stays a cancel
     throw new Error(writeFailure(err, label))
   }
   return typeof r?.url === 'string' && r.url !== '' ? { url: r.url } : {}

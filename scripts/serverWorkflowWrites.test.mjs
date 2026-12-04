@@ -114,3 +114,22 @@ test('writeFailure and ticketStatuses: the plugin\'s final words pass; others af
   const ctx = { projects: { require: () => project }, plugins: { ticketProviders: () => [ado], ticketWriters: () => [], prProviders: () => [], pluginName: () => undefined } }
   assert.deepEqual(await ticketStatuses(ctx, 'p1'), { unsupported: "azure-devops can't set statuses yet" })
 })
+
+test('a cancel stays a cancel: an aborted write rejects with the provider\'s own error, not the step text', async () => {
+  const ac = new AbortController()
+  ac.abort()
+  const abortErr = Object.assign(new Error('This operation was aborted'), { name: 'AbortError' })
+  const setter = { id: 'linear', setStatus: async () => { throw abortErr }, listStatuses: async () => { throw abortErr } }
+  const { env } = writes({ ticketProviders: [linear], ticketWriters: [setter], prProviders: [github({ comment: async () => { throw abortErr } })] })
+  await assert.rejects(env.tickets.setStatus('p1', 'ENG-7', 'Done', ac.signal), (err) => err === abortErr)
+  await assert.rejects(env.tickets.statuses('p1', ac.signal), (err) => err === abortErr)
+  await assert.rejects(env.prs.comment('p1', 'https://github.com/o/r/pull/3', 'Hi', ac.signal), (err) => err === abortErr)
+  // Without the cancel, the same failure is the step's text
+  await assert.rejects(env.tickets.setStatus('p1', 'ENG-7', 'Done'), /^Error: Linear: This operation was aborted$/)
+})
+
+test('tickets.setStatus: the first owning provider decides, as the ticket chip does, even if a later owner has a writer', async () => {
+  const greedy = ticketProvider('greedy', () => true)
+  const setter = { id: 'linear', setStatus: async () => ({ previous: 'Todo', status: 'Done', changed: true }) }
+  await assert.rejects(writes({ ticketProviders: [greedy, linear], ticketWriters: [setter] }).env.tickets.setStatus('p1', 'ENG-7', 'Done'), /^Error: greedy can't set statuses yet$/)
+})
