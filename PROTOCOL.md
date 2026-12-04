@@ -1406,6 +1406,9 @@ For the smokes only: `TREK_SERVER_AUTOMATION_TICK_MS` (a whole number of millise
 number (milliseconds since the epoch) is the scheduler's "now", read at each use (`Date.now` when it
 can't be read).
 
+For the smokes and tests only: `TREK_SERVER_TICKET_WATCH_MS` (a whole number of milliseconds, at least 1000) replaces
+the ticket trigger's 60-second read interval (see [Workflows](#workflows), "Ticket trigger").
+
 ## Workflows
 
 With the capability `workflows`, a project holds no-code processes: node graphs the server runs
@@ -1603,7 +1606,7 @@ step`.
 |---|---|---|
 | `workflow.save` | `{projectId, workflow, expectedVersion?}`. `workflow` is `{id?, name, description?, enabled, inputs, nodes, edges, settings}`: no `id` creates, an `id` updates (`NOT_FOUND` if unknown) | `{id, version, problems}`. `BAD_REQUEST` for a malformed draft or an `expectedVersion` that is not a positive integer, `CAPACITY` at 50 workflows, `CONFLICT` for an update whose `expectedVersion` differs from the stored `version` (or whose workflow is gone). `lastRun` is kept; a save whose problems include an error stores `enabled: false`; a save identical to the stored workflow keeps its `version` and `updatedAt` |
 | `workflow.delete` | `{projectId, workflowId}` | `null`; its runs are removed. `NOT_FOUND` for an unknown workflow, `CONFLICT` while a run of it is queued, running or waiting (cancel it first) |
-| `workflow.run` | `{projectId, workflowId, worktreeId?, inputs?, trigger?}` | `trigger` (`workflowTriggers`) is a test event for a workflow whose trigger is not Run by hand: a schedule's `{slot}`, a PR's `{event, checks?, comments?}` (`event` one of the trigger's events), a task's `{task: {id, title, description, branch}}`, a ticket trigger's `{from, to, byWorkflow?}` (`workflowTicketTrigger`: status names of at most 100 characters, `to` one of the trigger's `to` names, `from` one of its `from` names when it has any, `byWorkflow` true or false, default false; the worktree must link a ticket: `this worktree has no linked ticket`); Run by hand takes none (`{}` or `null` too). A missing or malformed test event, or one with a field its kind does not have, is `BAD_REQUEST` (`this workflow's trigger needs a test event`, `no test event field named <name>`). `{runId, status}` (`running`, or `queued`) as soon as the run has started, not ended. `worktreeId` (`null` or absent: none) names a worktree of the project, its repository is found by the server. `BAD_REQUEST` for a disabled workflow, one with problems, no worktree where the trigger needs one, a worktree with no branch checked out (`the worktree has no branch checked out`), or bad `inputs` (a key that is not an input, a missing required one, the wrong type); `NOT_FOUND` for an unknown workflow or worktree; `CONFLICT` for `skip` while another run is going; `TOOL_ERROR` when the server runs no workflows |
+| `workflow.run` | `{projectId, workflowId, worktreeId?, inputs?, trigger?}` | `trigger` (`workflowTriggers`) is a test event for a workflow whose trigger is not Run by hand: a schedule's `{slot}`, a PR's `{event, checks?, comments?}` (`event` one of the trigger's events), a task's `{task: {id, title, description, branch}}`, a ticket trigger's `{from, to, byWorkflow?}` (`workflowTicketTrigger`: status names, not blank, of at most 100 characters, with no control characters, `to` one of the trigger's `to` names, `from` one of its `from` names when it has any, `byWorkflow` true or false, default false; the worktree must link a ticket: `this worktree has no linked ticket`); Run by hand takes none (`{}` or `null` too). A missing or malformed test event, or one with a field its kind does not have, is `BAD_REQUEST` (`this workflow's trigger needs a test event`, `no test event field named <name>`). `{runId, status}` (`running`, or `queued`) as soon as the run has started, not ended. `worktreeId` (`null` or absent: none) names a worktree of the project, its repository is found by the server. `BAD_REQUEST` for a disabled workflow, one with problems, no worktree where the trigger needs one, a worktree with no branch checked out (`the worktree has no branch checked out`), or bad `inputs` (a key that is not an input, a missing required one, the wrong type); `NOT_FOUND` for an unknown workflow or worktree; `CONFLICT` for `skip` while another run is going; `TOOL_ERROR` when the server runs no workflows |
 | `workflow.resolveMissed` | `{projectId, workflowId, action}` (`workflowTriggers`): `action` `runOnce` or `skip` | `null`: `missed` is cleared, then `runOnce` starts one run for the latest missed slot (a start that is refused is kept as `lastTriggerProblem`). `BAD_REQUEST` for another action; `NOT_FOUND` for an unknown workflow; `TOOL_ERROR` when the server runs no workflows |
 | `workflowRun.list` | `{projectId, workflowId?, limit?}` (1-200, default 50; else `BAD_REQUEST`) | `{runs: WorkflowRunSummary[]}`, newest first, active ones included |
 | `workflowRun.get` | `{projectId, runId}` | `{run: WorkflowRun}`; `NOT_FOUND` for an unknown run |
@@ -1746,8 +1749,10 @@ branch a worktree on disk has checked out; a ticket with no worktree never start
   change, A → C. A trigger whose `from` and `to` are the same single status never fires (a status doesn't change to
   itself): saving it gives the problem `From and To are the same status: this trigger never fires`. A status name
   can't have control characters (`<To|From>: a status can't have control characters`).
-- Baselines start nothing: a ticket's first read (newly linked, the first read after a workflow starts listening, the
-  first after the server starts), so a change made while the server was down or nothing listened never starts a run.
+- Baselines start nothing: a ticket's first read (newly linked, the first read after the project's first
+  ticket-triggered workflow is enabled, the first after the server starts), so a change made while the server was down
+  or nothing listened never starts a run. What was read is per project: a second workflow enabled later shares it (its
+  first change is the next real one, not a baseline).
   A ticket the provider leaves out of its answer, or that is no longer linked, is forgotten: its next read is a
   baseline. A renamed status (the same status id under a new name) is no change. What was read is kept in memory only.
   Linear: an issue it answers with `Entity not found` is left out (it is forgotten, and baselines again if it comes
@@ -1757,10 +1762,13 @@ branch a worktree on disk has checked out; a ticket with no worktree never start
   the last 10 minutes (once per step's change); otherwise false. Such changes start runs as any other does.
 - Loop guard: a workflow starts at most 10 runs per ticket in a rolling hour. A later change is refused and kept as
   `lastTriggerProblem` `<ticket> started this workflow 10 times in the last hour: skipped until <HH:MM>` (the server's
-  local time, rounded up to the minute). In memory: a restart resets it.
-- Failures: a provider with no key gives every listening workflow its words as `lastTriggerProblem` (`Linear has no
-  API key: add it in Settings → Plugins → Linear`), once while they stay the same. Any other failure skips that
-  provider's tickets for that read (nothing starts; what was read before is kept); after 5 failed reads in a row the
+  local time, rounded up to the minute). Only runs that start count; a refusal, such as a busy workflow, doesn't. In
+  memory: a restart resets it.
+- Failures: a provider with no key, when the project links a ticket that provider owns, gives every listening workflow
+  its words as `lastTriggerProblem` (`Linear has no API key: add it in Settings → Plugins → Linear`), once while they
+  stay the same. Any other failure skips that provider's tickets for that read (nothing starts; what was read before
+  is kept); a provider's read that doesn't answer within max(2 × the tick, 30 s) is aborted and counts as a failed
+  read. After 5 failed reads in a row the
   listening workflows get `<provider>: <error>`, once while it stays the same; a good read resets the count. As for
   every trigger (W3a's rule), a ticket trigger's problem line (no key, 5 failed reads, the loop guard) stays on the
   workflow until its next successful start: adding the key or a good read doesn't clear it by itself. Nothing logs a

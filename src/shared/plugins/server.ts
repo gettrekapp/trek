@@ -162,8 +162,8 @@ export interface TicketStatusOf {
 }
 
 /**
- * A ticket provider's server-side writes for workflows (Workflows W3b), beside its TicketProvider on
- * the same plugin; every method optional. Rejects with the step's text as the message: `NOT_CONFIGURED`
+ * A ticket provider's server-side writes for workflows (Workflows W3b) and its status read for the ticket
+ * trigger's watch (W3c: `statusesOf`), beside its TicketProvider on the same plugin; every method optional. Rejects with the step's text as the message: `NOT_CONFIGURED`
  * (no key), `NOT_FOUND` (no such ticket; "ENG has no status named In Review"), `UPSTREAM` (the tracker
  * failed: "Linear: …", never a key), `BAD_REQUEST` (an id that isn't its own); an abort as it came.
  */
