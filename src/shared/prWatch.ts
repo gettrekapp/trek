@@ -25,13 +25,24 @@ export interface PrView {
   review?: PrReview
 }
 
-export type PrEvent =
+/** What a poll reports to the user (a prompt, a notice, a push), and to the workflows' PR triggers */
+export type ReportedPrEvent =
   | { kind: 'checksFailed'; names: string[] }
   | { kind: 'checksPassed' }
   | { kind: 'comments'; count: number }
   | { kind: 'conflict' }
   | { kind: 'merged' }
   | { kind: 'closed' }
+
+/** The review decision changing (Workflows W3b): for the workflows' PR triggers only, never prompted, noticed or pushed */
+export type ReviewPrEvent = { kind: 'approved' } | { kind: 'changesRequested' }
+
+export type PrEvent = ReportedPrEvent | ReviewPrEvent
+
+/** A poll's events without the trigger-only ones (W3b): what the user hears of */
+export function reportedEvents(events: readonly PrEvent[]): ReportedPrEvent[] {
+  return events.filter((e): e is ReportedPrEvent => e.kind !== 'approved' && e.kind !== 'changesRequested')
+}
 
 /** Names listed in a prompt; the rest are counted */
 export const MAX_FAILED_NAMES = 10
@@ -69,6 +80,10 @@ const checksKey = (view: PrView): string => `${view.headSha} ${view.checks}`
  * passing; pending and none are not reported. New reviews and comments are
  * those after the newest one seen, and those at that same time beyond the
  * number seen there (times may be to the second only, as GitHub's are).
+ * W3b: the review decision changing to approved or to changes requested is
+ * reported once per change (none is not reported); a `prev` without one (a
+ * watch saved before W3b) is a baseline for it, and a view without one (a
+ * provider that can't tell) remembers none and reports none.
  */
 export function watchStep(prev: PrSeen | undefined, view: PrView): WatchStep {
   const newest = view.commentTimes.length > 0 ? view.commentTimes[view.commentTimes.length - 1] : undefined
@@ -89,6 +104,7 @@ export function watchStep(prev: PrSeen | undefined, view: PrView): WatchStep {
     seen.commentsAtCount = Math.max(prevCount, at(prevAt))
   }
   if (view.state !== 'OPEN') return { seen, events: [{ kind: view.state === 'MERGED' ? 'merged' : 'closed' }], stop: true }
+  if (view.review !== undefined) seen.review = view.review
   if (!prev) return { seen, events: [], stop: false }
   const events: PrEvent[] = []
   if (seen.checks !== prev.checks) {
@@ -99,6 +115,10 @@ export function watchStep(prev: PrSeen | undefined, view: PrView): WatchStep {
     prevAt === undefined ? view.commentTimes.length : view.commentTimes.filter((t) => t > prevAt).length + Math.max(0, at(prevAt) - prevCount)
   if (fresh > 0) events.push({ kind: 'comments', count: fresh })
   if (seen.conflict && !prev.conflict) events.push({ kind: 'conflict' })
+  if (seen.review !== undefined && prev.review !== undefined && seen.review !== prev.review) {
+    if (seen.review === 'approved') events.push({ kind: 'approved' })
+    else if (seen.review === 'changesRequested') events.push({ kind: 'changesRequested' })
+  }
   return { seen, events, stop: false }
 }
 
@@ -114,7 +134,7 @@ export interface PromptHint {
 }
 
 /** The prompt queued on the worktree's session: what changed, and what to do about it. */
-export function promptText(url: string, label: string, events: PrEvent[], hint: PromptHint): string {
+export function promptText(url: string, label: string, events: ReportedPrEvent[], hint: PromptHint): string {
   const how = (text: string): string => text.split('{url}').join(url)
   const lines = events.map((e): string => {
     switch (e.kind) {
@@ -136,7 +156,7 @@ export function promptText(url: string, label: string, events: PrEvent[], hint: 
 }
 
 /** "checks failed · 2 new comments": the notice's first part. */
-export function eventSummary(events: PrEvent[]): string {
+export function eventSummary(events: ReportedPrEvent[]): string {
   return events
     .map((e): string => {
       switch (e.kind) {
@@ -161,7 +181,7 @@ export function eventSummary(events: PrEvent[]): string {
 export type PromptOutcome = { queuedFor: string } | 'noSession' | 'queueFull'
 
 /** The notice's one line: "Checks failed · 1 new comment — prompt queued for Claude". */
-export function noticeText(events: PrEvent[], outcome: PromptOutcome): string {
+export function noticeText(events: ReportedPrEvent[], outcome: PromptOutcome): string {
   const what = eventSummary(events)
   const capital = what.charAt(0).toUpperCase() + what.slice(1)
   const where =

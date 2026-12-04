@@ -360,7 +360,9 @@ test('PR events: their words, and a trigger\'s known events in the fixed order',
     comments: 'new comments',
     conflict: 'merge conflict',
     merged: 'merged',
-    closed: 'closed'
+    closed: 'closed',
+    approved: 'approved',
+    changesRequested: 'changes requested'
   })
   assert.deepEqual(prEventsOf({ events: ['closed', 'bogus', 'checksPassed'] }), ['checksPassed', 'closed'])
   assert.deepEqual(prEventsOf({}), [])

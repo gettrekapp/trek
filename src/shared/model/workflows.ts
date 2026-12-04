@@ -48,8 +48,12 @@ export type NodeKind =
 export const TRIGGER_KINDS = ['trigger.manual', 'trigger.schedule', 'trigger.pr', 'trigger.task'] as const
 export type TriggerKind = (typeof TRIGGER_KINDS)[number]
 
-/** What a PR trigger listens for: the pull request watch's events (src/shared/prWatch.ts `PrEvent` kinds) */
-export const PR_TRIGGER_EVENTS = ['checksFailed', 'checksPassed', 'comments', 'conflict', 'merged', 'closed'] as const
+/**
+ * What a PR trigger listens for: the pull request watch's events (src/shared/prWatch.ts `PrEvent` kinds).
+ * W3b adds approved and changesRequested: the PR's review decision changing (trigger-only: the watch
+ * never prompts or notices for them).
+ */
+export const PR_TRIGGER_EVENTS = ['checksFailed', 'checksPassed', 'comments', 'conflict', 'merged', 'closed', 'approved', 'changesRequested'] as const
 export type PrTriggerEvent = (typeof PR_TRIGGER_EVENTS)[number]
 
 /** Who started a run: a hand run's caller (user, mcp, trek), or the event source that started it (W3a) */

@@ -195,3 +195,34 @@ test('prTriggerEventOf: a failed check names its checks, comments their count', 
   assert.deepEqual(prTriggerEventOf({ ...base, event: { kind: 'comments', count: 3 } }), { kind: 'pr', ...base, event: 'comments', checks: [], comments: 3 })
   assert.deepEqual(prTriggerEventOf({ ...base, event: { kind: 'merged' } }), { kind: 'pr', ...base, event: 'merged', checks: [], comments: 0 })
 })
+
+// ---- Workflows W3b: approved and changes requested ---------------------------------------------
+
+test('W3b: a quiet PR\'s review decision changing reaches onPrEvent, after the baseline, once per change', async () => {
+  const s = setup({ views: [open({ review: 'approved' }), open({ review: 'none' }), open({ review: 'approved' }), open({ review: 'approved' }), open({ review: 'changesRequested' })] })
+  for (let i = 0; i < 5; i++) await s.round()
+  assert.deepEqual(s.events, [fact({ kind: 'approved' }), fact({ kind: 'changesRequested' })], 'the first poll (already approved) is the baseline')
+  assert.deepEqual([s.queued, s.reports, s.worktree().prNotice], [[], [], undefined])
+})
+
+test('W3b: a watched PR\'s review events reach onPrEvent only: no prompt, notice or report for them; its other events as before', async () => {
+  const failing = { checks: 'failing', failed: ['build'] }
+  const s = setup({ initial: project({ prWatch: {} }), views: [open({ review: 'none' }), open({ review: 'approved', ...failing }), open({ review: 'changesRequested', ...failing })] })
+  await s.round() // the baseline
+  await s.round() // checks failed and approved
+  assert.deepEqual(s.events, [fact({ kind: 'checksFailed', names: ['build'] }), fact({ kind: 'approved' })])
+  assert.deepEqual(s.reports.map((r) => r.events), [[{ kind: 'checksFailed', names: ['build'] }]], 'the report has the checks only')
+  assert.equal(s.queued.length, 1)
+  assert.doesNotMatch(s.queued[0].text, /approv/i)
+  assert.equal(s.worktree().prNotice.text, 'Checks failed — prompt queued for Claude')
+  await s.round() // changes requested only
+  assert.deepEqual(s.events.at(-1), fact({ kind: 'changesRequested' }))
+  assert.deepEqual([s.queued.length, s.reports.length], [1, 1], 'nothing new for the user')
+  assert.equal(s.data().prWatch.seen.review, 'changesRequested', 'remembered with the watch')
+})
+
+test('prTriggerEventOf (W3b): approved and changes requested carry no checks and no comments', () => {
+  const base = { projectId: 'p1', repoId: 'r1', branch: 'b', url: EX }
+  assert.deepEqual(prTriggerEventOf({ ...base, event: { kind: 'approved' } }), { kind: 'pr', ...base, event: 'approved', checks: [], comments: 0 })
+  assert.deepEqual(prTriggerEventOf({ ...base, event: { kind: 'changesRequested' } }), { kind: 'pr', ...base, event: 'changesRequested', checks: [], comments: 0 })
+})

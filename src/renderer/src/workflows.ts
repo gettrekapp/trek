@@ -476,7 +476,9 @@ export const PR_EVENT_LABEL: Record<PrTriggerEvent, string> = {
   comments: 'new comments',
   conflict: 'merge conflict',
   merged: 'merged',
-  closed: 'closed'
+  closed: 'closed',
+  approved: 'approved',
+  changesRequested: 'changes requested'
 }
 
 /** A PR trigger's known events, in PR_TRIGGER_EVENTS' order */

@@ -31,7 +31,7 @@ test('registry: the trigger kinds (W3a): one next port, no outputs, nothing outs
   }
   assert.equal(isTriggerKind('action.shell'), false)
   assert.equal(isTriggerKind('trigger.nope'), false)
-  assert.deepEqual([...PR_TRIGGER_EVENTS], ['checksFailed', 'checksPassed', 'comments', 'conflict', 'merged', 'closed'])
+  assert.deepEqual([...PR_TRIGGER_EVENTS], ['checksFailed', 'checksPassed', 'comments', 'conflict', 'merged', 'closed', 'approved', 'changesRequested'])
   assert.deepEqual([...RUN_BY], ['user', 'mcp', 'trek', 'schedule', 'pr', 'task'])
 })
 
@@ -479,7 +479,7 @@ test('scope per trigger kind (W3a): trigger.* typed per kind; task.* only under 
   assert.deepEqual(fieldOf(fieldOf(schedule, 'trigger'), 'slot'), { kind: 'datetime' })
   const pr = at(node('t', 'trigger.pr', { events: ['merged'] }))
   assert.deepEqual(Object.keys(fieldOf(pr, 'trigger').fields), ['kind', 'by', 'test', 'event', 'checks', 'comments'])
-  assert.deepEqual(fieldOf(fieldOf(pr, 'trigger'), 'event'), { kind: 'enum', values: ['checksFailed', 'checksPassed', 'comments', 'conflict', 'merged', 'closed'] })
+  assert.deepEqual(fieldOf(fieldOf(pr, 'trigger'), 'event'), { kind: 'enum', values: ['checksFailed', 'checksPassed', 'comments', 'conflict', 'merged', 'closed', 'approved', 'changesRequested'] })
   assert.deepEqual(fieldOf(fieldOf(pr, 'trigger'), 'checks'), { kind: 'list', of: { kind: 'string' } })
   assert.deepEqual(fieldOf(fieldOf(pr, 'trigger'), 'comments'), { kind: 'number' })
   const task = at(node('t', 'trigger.task'))
@@ -587,4 +587,19 @@ test('checkTestTrigger: a test event is shaped like a real one', () => {
   assert.deepEqual(checkTestTrigger(pr, { event: 'checksFailed', checks: ['build'], comments: 1 }), no('comments only go with the comments event'))
   assert.deepEqual(checkTestTrigger(node('t', 'trigger.pr', { events: [] }), { event: 'merged' }), no('this trigger has no events: pick at least one'))
   assert.deepEqual(checkTestTrigger(pr, { event: 'merged', checks: [], comments: 0 }), { ok: true, trigger: { kind: 'pr', test: true, event: 'merged', checks: [], comments: 0 } })
+})
+
+test('PR triggers (W3b): approved and changes requested are events; their test events have no checks and no comments', () => {
+  const no = (problem) => ({ ok: false, problem })
+  assert.deepEqual(NODE_DEFS['trigger.pr'].check({ events: ['approved', 'changesRequested', 'merged'] }), [])
+  const pr = node('t', 'trigger.pr', { events: ['approved', 'changesRequested'] })
+  assert.deepEqual(prTriggerEvents(pr.config), ['approved', 'changesRequested'])
+  assert.deepEqual(checkTestTrigger(pr, { event: 'approved' }), { ok: true, trigger: { kind: 'pr', test: true, event: 'approved', checks: [], comments: 0 } })
+  assert.deepEqual(checkTestTrigger(pr, { event: 'changesRequested', checks: [], comments: 0 }), { ok: true, trigger: { kind: 'pr', test: true, event: 'changesRequested', checks: [], comments: 0 } })
+  assert.deepEqual(checkTestTrigger(pr, { event: 'approved', checks: ['build'] }), no('checks only go with the checksFailed event'))
+  assert.deepEqual(checkTestTrigger(pr, { event: 'approved', comments: 2 }), no('comments only go with the comments event'))
+  assert.deepEqual(checkTestTrigger(pr, { event: 'merged' }), no("event must be one of this trigger's events: approved, changesRequested"))
+  assert.deepEqual(sampleTrigger(pr, 0, null), { event: 'approved', checks: [], comments: 0 })
+  assert.equal(checkTestTrigger(pr, sampleTrigger(pr, 0, null)).ok, true)
+  assert.deepEqual(sampleTrigger(node('t', 'trigger.pr', { events: ['changesRequested'] }), 0, null), { event: 'changesRequested', checks: [], comments: 0 })
 })
