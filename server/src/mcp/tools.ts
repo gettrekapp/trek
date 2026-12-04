@@ -3,7 +3,7 @@
 // Every tool acts on the calling session's project only, and changes state through
 // the v2 commands, run in process.
 import { randomUUID } from 'node:crypto'
-import type { BranchData, Project, Repository, ReviewComment, Session } from '../../../src/shared/model/types'
+import type { BranchData, Project, Repository, ReviewComment, Session, SessionContext } from '../../../src/shared/model/types'
 import { keySequence } from '../../../src/shared/keys.ts'
 import { sanitizeAgentSelection, type AgentLookup } from '../../../src/shared/agents/selection.ts'
 import type { LlmSelection } from '../../../src/shared/providers/types.ts'
@@ -27,7 +27,7 @@ import type { AutomationScheduler } from '../automations/scheduler.ts'
 import type { WorkflowEngine } from '../workflows/engine.ts'
 import type { WorkflowRunStore } from '../workflows/runStore.ts'
 import type { WorkflowRun, WorkflowRunSummary } from '../../../src/shared/model/workflows.ts'
-import { DEFAULT_LISTED_RUNS, MAX_LISTED_RUNS, MAX_RUN_TEXT, MAX_SHOWN_STEPS, describeRun, describeWorkflow, resolveWorkflow, runSummary } from './workflows.ts'
+import { DEFAULT_LISTED_RUNS, MAX_LISTED_RUNS, MAX_RUN_TEXT, MAX_SHOWN_STEPS, TRIGGER_WORDS, describeRun, describeWorkflow, resolveWorkflow, runSummary, triggerOf, waitingDecision } from './workflows.ts'
 import type { PromoteRequests } from '../promote/requests.ts'
 import type { UiSelections } from '../ui/selections.ts'
 import { MAX_PROMOTE_QUEUED_ERROR } from '../../../src/shared/promote.ts'
@@ -662,6 +662,57 @@ export function coreTools(agentIds: readonly string[], mcpAgentIds: readonly str
       name: 'get_workflow_run',
       description: `One workflow run in full: list_workflow_runs' fields, its inputs, and its steps in the order they ran (index, nodeId, kind, label, status, port it left by, inputs, outputs, error, sessionId of an agent session it started or prompted, which read_terminal takes, startedAt, endedAt). While it waits on a Request decision, decision has its question, options ({ key, label }), nodeId and step: answer_workflow_decision answers it. Each text in inputs and outputs is cut to ${MAX_RUN_TEXT} characters, and only the last ${MAX_SHOWN_STEPS} steps are listed (truncatedSteps says how many were left out); the Runs tab in Trek has the full record. ${RUN_DATA}`,
       inputSchema: { type: 'object', properties: { runId: RUN_PARAM }, required: ['runId'] }
+    },
+    {
+      name: 'run_workflow',
+      description:
+        "Run a workflow now, as Trek's Run button does: only a Run by hand workflow that is on and has no problems (runnable in list_workflows); a workflow that starts on a schedule, a PR event, a task or a ticket is tested from Trek. Returns { runId, status } (running, or queued behind another run): follow it with get_workflow_run. Pass your $TREK_TERMINAL_ID as terminalId: a session a run of this workflow started can't start it again.",
+      inputSchema: {
+        type: 'object',
+        properties: {
+          workflow: WORKFLOW_PARAM,
+          worktreeId: {
+            type: 'string',
+            description: 'The worktree it runs on: an id from list_worktrees (its path or branch works too). Omit for none, which only a workflow that allows runs without a worktree takes.'
+          },
+          inputs: { type: 'object', description: "Its inputs by name, as list_workflows lists them: a string, number, boolean, or one of an enum's values" },
+          ...ATTRIBUTION_PARAMS,
+          reason: { type: 'string', description: `Why you are running it, in a sentence; shown on the run in the project's history (at most ${MAX_HISTORY_REASON} characters)` },
+          terminalId: { type: 'string', description: "Value of $TREK_TERMINAL_ID, so the run names your session. A session one of this workflow's runs started is refused; any other caller runs it." }
+        },
+        required: ['workflow']
+      }
+    },
+    {
+      name: 'cancel_workflow_run',
+      description:
+        "Cancel a workflow run that is queued, running or waiting: it ends cancelled, with its current step (a running command is stopped). Pass your $TREK_TERMINAL_ID as terminalId: a session the run itself started can't cancel it.",
+      inputSchema: {
+        type: 'object',
+        properties: {
+          runId: RUN_PARAM,
+          ...ATTRIBUTION_PARAMS,
+          reason: { type: 'string', description: `Why you are cancelling it, in a sentence; kept on the run (at most ${MAX_HISTORY_REASON} characters)` },
+          terminalId: { type: 'string', description: 'Value of $TREK_TERMINAL_ID, so the run names your session. A session of this run is refused.' }
+        },
+        required: ['runId']
+      }
+    },
+    {
+      name: 'answer_workflow_decision',
+      description:
+        "Answer the Request decision a workflow run waits on (its decision in get_workflow_run, or waiting in list_workflow_runs), as the user would in Trek: the run goes on by that option. The first answer wins. Answer only when you are sure of the answer the person who built the workflow wants; otherwise leave it to the user. Pass your $TREK_TERMINAL_ID as terminalId: a session the run itself started can't answer it.",
+      inputSchema: {
+        type: 'object',
+        properties: {
+          runId: RUN_PARAM,
+          option: { type: 'string', description: "The option to pick: its key, or its label (case-insensitive)" },
+          ...ATTRIBUTION_PARAMS,
+          reason: { type: 'string', description: `Why you are answering it so, in a sentence; kept on the run (at most ${MAX_HISTORY_REASON} characters)` },
+          terminalId: { type: 'string', description: 'Value of $TREK_TERMINAL_ID, so the run names your session. A session of this run is refused.' }
+        },
+        required: ['runId', 'option']
+      }
     }
   ]
 }
@@ -961,6 +1012,23 @@ export function createToolCaller(deps: ToolDeps): (projectId: string) => ToolCal
     const workflowStore = (): { engine: WorkflowEngine; runs: WorkflowRunStore } => {
       if (!deps.workflows || !deps.workflowRuns) throw codedError('TOOL_ERROR', 'this server runs no workflows')
       return { engine: deps.workflows, runs: deps.workflowRuns }
+    }
+
+    /** The calling session's context (W4a's guards) when `terminalId` names one of this project's sessions; an unknown one is ignored, as attributionOf does */
+    const callerContext = (args: Record<string, unknown>, project: Project): SessionContext | undefined => {
+      const terminalId = strArg(args.terminalId, 'terminalId')
+      if (!terminalId) return undefined
+      try {
+        return findSession(project, terminalId).session.context
+      } catch {
+        return undefined
+      }
+    }
+
+    /** A run's own sessions may not cancel or answer it: that would end, or decide for, the run that asks */
+    const notOwnRun = (args: Record<string, unknown>, project: Project, runId: string, verb: 'cancel' | 'answer'): void => {
+      const context = callerContext(args, project)
+      if (context?.kind === 'workflow' && context.runId === runId) throw codedError('CONFLICT', `this session belongs to that run: it can't ${verb} it`)
     }
 
     /** A run id argument */
@@ -1539,6 +1607,54 @@ export function createToolCaller(deps: ToolDeps): (projectId: string) => ToolCal
         workflowStore()
         const { run } = (await v2('workflowRun.get', { runId: runIdArg(args) })) as { run: WorkflowRun }
         return describeRun(project, run)
+      },
+
+      // workflow.run keeps the caller's session and reason as the run's startedBy; its own checks (disabled,
+      // problems, inputs, worktree, concurrency) answer as they are
+      run_workflow: async (args, project) => {
+        workflowStore()
+        const workflow = resolveWorkflow(project, args.workflow)
+        const by = attributionOf(args, project)
+        const trigger = triggerOf(workflow)
+        if (trigger && trigger !== 'trigger.manual') throw bad(`${workflow.name} starts on ${TRIGGER_WORDS[trigger]}; run it from Trek to test it`)
+        const context = callerContext(args, project)
+        if (context?.kind === 'workflow' && context.workflowId === workflow.id) {
+          throw codedError('CONFLICT', `${workflow.name} can't start itself: this session is one of its runs`)
+        }
+        const worktreeId = args.worktreeId === undefined || args.worktreeId === null ? undefined : resolveWorktree(project, args.worktreeId).worktree.id
+        const { runId, status } = (await v2('workflow.run', {
+          workflowId: workflow.id,
+          ...(worktreeId ? { worktreeId } : {}),
+          ...(args.inputs !== undefined && args.inputs !== null ? { inputs: args.inputs } : {})
+        }, by)) as { runId: string; status: string }
+        return { runId, status }
+      },
+
+      cancel_workflow_run: async (args, project) => {
+        workflowStore()
+        const runId = runIdArg(args)
+        const by = attributionOf(args, project)
+        notOwnRun(args, project, runId, 'cancel')
+        await v2('workflowRun.cancel', { runId }, by)
+        return { cancelled: runId }
+      },
+
+      // The waiting step (node and index) comes from the run as it is now; workflowRun.answer keeps the first answer
+      answer_workflow_decision: async (args, project) => {
+        workflowStore()
+        const runId = runIdArg(args)
+        const by = attributionOf(args, project)
+        notOwnRun(args, project, runId, 'answer')
+        const option = strArg(args.option, 'option')
+        if (!option) throw bad("option is required: a key or label from the run's decision (get_workflow_run)")
+        const { run } = (await v2('workflowRun.get', { runId })) as { run: WorkflowRun }
+        const waiting = waitingDecision(run)
+        if (!waiting) throw codedError('CONFLICT', `run ${runId} isn't waiting on a decision`)
+        const wanted = option.toLowerCase()
+        const picked = waiting.options.find((o) => o.key === option) ?? waiting.options.find((o) => o.label.trim().toLowerCase() === wanted)
+        if (!picked) throw bad(`"${option}" isn't one of the options: ${waiting.options.map((o) => `${o.key} (${o.label})`).join(', ')}`)
+        await v2('workflowRun.answer', { runId, nodeId: waiting.nodeId, step: waiting.step, key: picked.key }, by)
+        return { answered: picked.key }
       },
 
       save_session_type: async (args, project) => {

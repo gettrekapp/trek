@@ -22,6 +22,14 @@ export const MAX_SHOWN_STEPS = 100
 export const DEFAULT_LISTED_RUNS = 20
 export const MAX_LISTED_RUNS = 100
 
+/** How run_workflow's refusal names an event trigger (W4a: an MCP run is a Run by hand one) */
+export const TRIGGER_WORDS: Record<Exclude<TriggerKind, 'trigger.manual'>, string> = {
+  'trigger.schedule': 'a schedule',
+  'trigger.pr': 'a PR event',
+  'trigger.task': 'a task starting',
+  'trigger.ticket': "a ticket's status change"
+}
+
 /** The workflow's trigger kind; undefined when it has none (an invalid graph) */
 export function triggerOf(w: Pick<Workflow, 'nodes'>): TriggerKind | undefined {
   for (const n of w.nodes) if (isTriggerKind(n.kind)) return n.kind

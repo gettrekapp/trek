@@ -156,9 +156,9 @@ async function toolSetup(t, opts = {}) {
 // speak_summary is the voice plugin's since plugin system phase 1 (scripts/voicePlugin.test.mjs).
 test('the tool list matches decision 5', () => {
   assert.deepEqual(MCP_TOOLS.map((t) => t.name).sort(), [
-    'add_review_comment', 'archive_task', 'close_session', 'complete_task', 'create_worktree', 'delete_automation', 'delete_session_type', 'enqueue_prompt', 'focus_session', 'get_current_session', 'get_project_history', 'get_pull_request', 'get_review_comments', 'get_selected_worktree', 'get_stack', 'get_task', 'get_workflow_run', 'get_worktree_history',
+    'add_review_comment', 'answer_workflow_decision', 'archive_task', 'cancel_workflow_run', 'close_session', 'complete_task', 'create_worktree', 'delete_automation', 'delete_session_type', 'enqueue_prompt', 'focus_session', 'get_current_session', 'get_project_history', 'get_pull_request', 'get_review_comments', 'get_selected_worktree', 'get_stack', 'get_task', 'get_workflow_run', 'get_worktree_history',
     'list_automations', 'list_session_types', 'list_tasks', 'list_workflow_runs', 'list_workflows', 'list_worktrees', 'load_worktree', 'mark_session_complete', 'promote_to_primary', 'read_stack_log', 'read_terminal', 'remove_queued_prompt', 'remove_review_comment', 'remove_worktree',
-    'rename_session', 'request_decision', 'restart_session', 'run_automation', 'save_automation', 'save_session_type', 'save_task', 'send_keys', 'send_prompt', 'set_worktree_custom_tag', 'set_worktree_note',
+    'rename_session', 'request_decision', 'restart_session', 'run_automation', 'run_workflow', 'save_automation', 'save_session_type', 'save_task', 'send_keys', 'send_prompt', 'set_worktree_custom_tag', 'set_worktree_note',
     'set_worktree_pull_request', 'set_worktree_tag', 'set_worktree_ticket', 'start_session', 'start_stack', 'stop_stack', 'unload_worktree',
     'wait_for_sessions', 'watch_pull_request'
   ])
@@ -1667,5 +1667,122 @@ test('the workflow read tools say so on a server without workflows', async (t) =
   const s = await toolSetup(t)
   for (const [name, args] of [['list_workflows', {}], ['list_workflow_runs', {}], ['get_workflow_run', { runId: 'r' }]]) {
     await assert.rejects(s.call(name, args), (e) => e.code === 'TOOL_ERROR' && e.message === 'this server runs no workflows', name)
+  }
+})
+
+/** A session a run's Start agent step started: its context names the run (as env.startSession sets it) */
+const runSession = (s, { workflowId, runId, id = 'wf-agent' }) => s.projects.apply(s.projectId, (d) => {
+  d.repositories[0].worktrees[0].sessions.push({ id, title: 'Release agent', llm: { provider: 'claude' }, queue: [], status: 'idle', context: { kind: 'workflow', workflowId, runId, nodeId: 'a' } })
+})
+/** A plain agent session in the main worktree */
+const fixLogin = (s) => s.projects.apply(s.projectId, (d) => {
+  d.repositories[0].worktrees[0].sessions.push({ id: 'term-1', title: 'Fix login', llm: { provider: 'claude' }, queue: [], status: 'idle' })
+})
+
+test('run_workflow: the worktree by id or branch, or none; inputs as given; startedBy and the history name the session and reason', async (t) => {
+  const s = await workflowSetup(t)
+  const tidy = await s.save({ ...HAND, inputs: [{ key: 'version', label: 'Version', type: 'string', required: true }] })
+  fixLogin(s)
+  const ran = await s.call('run_workflow', { workflow: 'tidy', worktreeId: s.main.worktree, inputs: { version: '1.2' }, terminalId: 'term-1', reason: '  ship 1.2  ' })
+  assert.deepEqual(Object.keys(ran).sort(), ['runId', 'status'])
+  assert.equal(ran.status, 'running')
+  const run = await s.workflows.settled(s.projectId, ran.runId)
+  assert.deepEqual([run.status, run.trigger, run.subject.worktreeId, run.inputs, run.startedBy], [
+    'succeeded', { kind: 'manual', by: 'mcp', test: false }, s.main.worktree, { version: '1.2' }, { terminalId: 'term-1', sessionTitle: 'Fix login', reason: 'ship 1.2' }
+  ])
+  const entry = s.history.feed(s.projectId, { types: ['workflow'] }).events.find((e) => e.kind === 'workflow.run')
+  assert.deepEqual([entry.actor, entry.reason], [{ kind: 'mcp', terminalId: 'term-1', sessionTitle: 'Fix login' }, 'ship 1.2'])
+  const byBranch = await s.call('run_workflow', { workflow: tidy, worktreeId: 'main', inputs: { version: '1' } })
+  assert.equal((await s.workflows.settled(s.projectId, byBranch.runId)).subject.worktreeId, s.main.worktree)
+  const none = await s.call('run_workflow', { workflow: tidy, inputs: { version: '1' } })
+  const bare = await s.workflows.settled(s.projectId, none.runId)
+  assert.deepEqual([bare.subject, bare.startedBy], [null, {}])
+  // The engine's own refusals come through as they are
+  await assert.rejects(s.call('run_workflow', { workflow: tidy }), (e) => e.code === 'BAD_REQUEST' && e.message === 'input version is required')
+  await assert.rejects(s.call('run_workflow', { workflow: tidy, inputs: 'x' }), (e) => e.code === 'BAD_REQUEST' && e.message === 'inputs must be an object')
+  await assert.rejects(s.call('run_workflow', { workflow: tidy, worktreeId: 'nope', inputs: { version: '1' } }), (e) => e.code === 'NOT_FOUND')
+  await assert.rejects(s.call('run_workflow', { workflow: tidy, inputs: { version: '1' }, reason: 5 }), (e) => e.code === 'BAD_REQUEST' && /reason must be a string/.test(e.message))
+  const release = await s.save(ASK)
+  await assert.rejects(s.call('run_workflow', { workflow: release }), (e) => e.code === 'BAD_REQUEST' && e.message === 'choose a worktree')
+})
+
+test('run_workflow runs Run by hand workflows only; disabled and broken ones are refused by the engine', async (t) => {
+  const s = await workflowSetup(t)
+  await s.save(NIGHTLY)
+  await s.save({ name: 'On PRs', nodes: [wfNode('t', 'trigger.pr', { events: ['merged'] }), wfNode('end', 'logic.end')], edges: [wfEdge('t', 'next', 'end')] })
+  await s.save({ ...HAND, name: 'Off', enabled: false })
+  await s.save({ ...HAND, name: 'Broken', edges: [] })
+  await assert.rejects(s.call('run_workflow', { workflow: 'Nightly' }), (e) => e.code === 'BAD_REQUEST' && e.message === 'Nightly starts on a schedule; run it from Trek to test it')
+  await assert.rejects(s.call('run_workflow', { workflow: 'On PRs', worktreeId: s.main.worktree }), (e) => e.code === 'BAD_REQUEST' && e.message === 'On PRs starts on a PR event; run it from Trek to test it')
+  await assert.rejects(s.call('run_workflow', { workflow: 'Off' }), (e) => e.code === 'BAD_REQUEST' && e.message === 'the workflow is disabled')
+  await assert.rejects(s.call('run_workflow', { workflow: 'Broken' }), (e) => e.code === 'BAD_REQUEST' && /^the workflow has problems: /.test(e.message))
+  assert.deepEqual(await s.call('list_workflow_runs', {}), [], 'nothing started')
+})
+
+test("run_workflow refuses a run's session starting its own workflow; another workflow, or another session, runs it", async (t) => {
+  const s = await workflowSetup(t)
+  const tidy = await s.save(HAND)
+  const other = await s.save({ ...HAND, name: 'Other' })
+  runSession(s, { workflowId: tidy, runId: 'r-own' })
+  await assert.rejects(s.call('run_workflow', { workflow: 'Tidy', terminalId: 'wf-agent' }), (e) => e.code === 'CONFLICT' && e.message === "Tidy can't start itself: this session is one of its runs")
+  assert.deepEqual(await s.call('list_workflow_runs', {}), [], 'nothing started')
+  const theirs = await s.call('run_workflow', { workflow: other, terminalId: 'wf-agent' })
+  assert.equal((await s.workflows.settled(s.projectId, theirs.runId)).status, 'succeeded', 'another workflow')
+  const someone = await s.call('run_workflow', { workflow: tidy, terminalId: 'someone-else' })
+  assert.equal((await s.workflows.settled(s.projectId, someone.runId)).status, 'succeeded', 'an unknown terminalId is ignored')
+  const nobody = await s.call('run_workflow', { workflow: tidy })
+  assert.equal((await s.workflows.settled(s.projectId, nobody.runId)).status, 'succeeded', 'no terminalId: no guard')
+  await assert.rejects(s.call('run_workflow', { workflow: tidy, terminalId: 7 }), (e) => e.code === 'BAD_REQUEST' && /terminalId must be a string/.test(e.message))
+})
+
+test('answer_workflow_decision: an option by key or label; the run goes on; answeredBy names the session; a run not waiting is CONFLICT', async (t) => {
+  const s = await workflowSetup(t)
+  await s.save(ASK)
+  fixLogin(s)
+  const first = await s.call('run_workflow', { workflow: 'Release', worktreeId: s.main.worktree })
+  await s.workflows.settled(s.projectId, first.runId)
+  await assert.rejects(s.call('answer_workflow_decision', { runId: first.runId, option: 'maybe' }), (e) => e.code === 'BAD_REQUEST' && e.message === '"maybe" isn\'t one of the options: ship (Ship it), hold (Hold on)')
+  await assert.rejects(s.call('answer_workflow_decision', { runId: first.runId }), (e) => e.code === 'BAD_REQUEST' && /option is required/.test(e.message))
+  assert.deepEqual(await s.call('answer_workflow_decision', { runId: first.runId, option: '  SHIP IT ', terminalId: 'term-1', reason: 'tests pass' }), { answered: 'ship' })
+  const done = await s.workflows.settled(s.projectId, first.runId)
+  assert.deepEqual([done.status, done.steps.map((x) => x.nodeId), done.steps[1].outputs, done.steps[1].answeredBy], [
+    'succeeded', ['t', 'ask', 'tag', 'end'], { answer: 'ship', answeredBy: 'mcp' }, { kind: 'mcp', terminalId: 'term-1', sessionTitle: 'Fix login', reason: 'tests pass' }
+  ])
+  await assert.rejects(s.call('answer_workflow_decision', { runId: first.runId, option: 'ship' }), (e) => e.code === 'CONFLICT' && e.message === `run ${first.runId} isn't waiting on a decision`)
+  const second = await s.call('run_workflow', { workflow: 'Release', worktreeId: s.main.worktree })
+  await s.workflows.settled(s.projectId, second.runId)
+  assert.deepEqual(await s.call('answer_workflow_decision', { runId: second.runId, option: 'hold' }), { answered: 'hold' })
+  const held = await s.workflows.settled(s.projectId, second.runId)
+  assert.deepEqual([held.steps.map((x) => x.nodeId), held.steps[1].answeredBy], [['t', 'ask', 'end'], { kind: 'mcp' }])
+  await assert.rejects(s.call('answer_workflow_decision', { runId: 'nope', option: 'ship' }), (e) => e.code === 'NOT_FOUND')
+})
+
+test("cancel_workflow_run and answer_workflow_decision refuse a session of that run; another run, or another session, is allowed; cancelledBy is kept", async (t) => {
+  const s = await workflowSetup(t)
+  const release = await s.save(ASK)
+  const mine = await s.call('run_workflow', { workflow: release, worktreeId: s.main.worktree })
+  const theirs = await s.call('run_workflow', { workflow: release, worktreeId: s.main.worktree })
+  await s.workflows.settled(s.projectId, mine.runId)
+  await s.workflows.settled(s.projectId, theirs.runId)
+  runSession(s, { workflowId: release, runId: mine.runId })
+  await assert.rejects(s.call('cancel_workflow_run', { runId: mine.runId, terminalId: 'wf-agent' }), (e) => e.code === 'CONFLICT' && e.message === "this session belongs to that run: it can't cancel it")
+  await assert.rejects(s.call('answer_workflow_decision', { runId: mine.runId, option: 'ship', terminalId: 'wf-agent' }), (e) => e.code === 'CONFLICT' && e.message === "this session belongs to that run: it can't answer it")
+  assert.equal((await s.call('get_workflow_run', { runId: mine.runId })).status, 'waiting', 'neither went through')
+  assert.deepEqual(await s.call('answer_workflow_decision', { runId: theirs.runId, option: 'hold', terminalId: 'wf-agent' }), { answered: 'hold' })
+  assert.deepEqual((await s.workflows.settled(s.projectId, theirs.runId)).steps[1].answeredBy, { kind: 'mcp', terminalId: 'wf-agent', sessionTitle: 'Release agent' })
+  assert.deepEqual(await s.call('cancel_workflow_run', { runId: mine.runId, terminalId: 'someone-else', reason: 'superseded' }), { cancelled: mine.runId })
+  const cancelled = s.workflowRuns.get(s.projectId, mine.runId)
+  assert.deepEqual([cancelled.status, cancelled.cancelledBy, cancelled.steps[1].status], ['cancelled', { reason: 'superseded' }, 'cancelled'])
+  await assert.rejects(s.call('cancel_workflow_run', { runId: mine.runId }), (e) => e.code === 'BAD_REQUEST' && e.message === 'the run already cancelled')
+  await assert.rejects(s.call('cancel_workflow_run', {}), (e) => e.code === 'BAD_REQUEST' && /runId is required/.test(e.message))
+  await assert.rejects(s.call('cancel_workflow_run', { runId: 'nope' }), (e) => e.code === 'NOT_FOUND')
+})
+
+test('the workflow write tools say so on a server without workflows, and take reason and terminalId', async (t) => {
+  const s = await toolSetup(t)
+  for (const [name, args] of [['run_workflow', { workflow: 'x' }], ['cancel_workflow_run', { runId: 'r' }], ['answer_workflow_decision', { runId: 'r', option: 'ship' }]]) {
+    await assert.rejects(s.call(name, args), (e) => e.code === 'TOOL_ERROR' && e.message === 'this server runs no workflows', name)
+    const props = MCP_TOOLS.find((tool) => tool.name === name).inputSchema.properties
+    assert.ok(props.reason && props.terminalId, name)
   }
 })
