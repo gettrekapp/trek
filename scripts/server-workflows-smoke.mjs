@@ -309,7 +309,10 @@ try {
   check('the builder writes the condition', await until(async () => (await stepConfig('if1'))?.condition ?? null, 'steps.shell1.exitCode == 0'), 'steps.shell1.exitCode == 0')
 
   // Set tag dragged in from the palette
-  await panel.locator('.wf-palette-item[data-kind="action.setTag"]').dragTo(canvas.locator('.react-flow__pane'), { targetPosition: { x: 60, y: 260 } })
+  // Near the pane's bottom-left: the palette wraps above the canvas at this width, so the pane's height
+  // depends on how many palette items there are (W3c's ticket trigger added one).
+  const paneBox = await canvas.locator('.react-flow__pane').boundingBox()
+  await panel.locator('.wf-palette-item[data-kind="action.setTag"]').dragTo(canvas.locator('.react-flow__pane'), { targetPosition: { x: 60, y: Math.min(260, Math.round(paneBox.height) - 40) } })
   check('a palette item dropped on the canvas adds it', await until(() => card('tag1').count(), 1), 1)
   await selectCard('tag1')
   await inspector.getByLabel('Tag').selectOption('In Review')
