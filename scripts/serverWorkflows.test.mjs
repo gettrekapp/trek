@@ -273,11 +273,15 @@ test('workflowRun.answer: a desktop window sends no client kind; bad params; unk
   await s.workflows.settled('p1', runId)
   const bad = [
     { nodeId: 'ask', step: 1, key: 'ship' }, { runId, step: 1, key: 'ship' }, { runId, nodeId: 'ask', step: 1 }, { runId, nodeId: 'ask', step: 1, key: 7 },
-    { runId, nodeId: 'ask', key: 'ship' }, { runId, nodeId: 'ask', step: -1, key: 'ship' }, { runId, nodeId: 'ask', step: 1.5, key: 'ship' }, { runId, nodeId: 'ask', step: '1', key: 'ship' }
+    { runId, nodeId: 'ask', key: 'ship' }, { runId, nodeId: 'ask', step: -1, key: 'ship' }, { runId, nodeId: 'ask', step: 1.5, key: 'ship' }, { runId, nodeId: 'ask', step: '1', key: 'ship' },
+    { runId, nodeId: 'ask', step: null, key: 'ship' }, { runId, nodeId: '', step: 1, key: 'ship' }, { runId, nodeId: 'ask', step: 1, key: '' },
+    { runId, nodeId: 'ask', step: 1, key: 'k'.repeat(31) }
   ]
   for (const params of bad) {
     assert.equal((await s.call('workflowRun.answer', params)).error.code, 'BAD_REQUEST', JSON.stringify(params))
   }
+  assert.equal((await s.call('workflowRun.answer', { runId, nodeId: 'ask', step: 1, key: 'k'.repeat(31) })).error.message, 'key is longer than 30 characters')
+  assert.equal((await s.call('workflowRun.answer', { runId, nodeId: 'ask', step: 1, key: 'k'.repeat(30) })).error.message, `${'k'.repeat(30)} isn't one of the options`)
   assert.equal((await s.call('workflowRun.answer', { runId: 'zz', nodeId: 'ask', step: 1, key: 'ship' })).error.code, 'NOT_FOUND')
   assert.equal((await s.call('workflowRun.answer', { projectId: 'zz', runId, nodeId: 'ask', step: 1, key: 'ship' })).error.code, 'NOT_FOUND')
   assert.equal((await s.call('workflowRun.answer', { runId, nodeId: 't', step: 1, key: 'ship' })).error.code, 'CONFLICT')

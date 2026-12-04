@@ -15,6 +15,8 @@ type Handler = (params: any, ctx: V2Context) => unknown
 
 const MAX_LIST = 200
 const DEFAULT_LIST = 50
+/** The longest option key (DECIDE_KEY_RE): a longer `workflowRun.answer` key is refused before the engine echoes it */
+const MAX_ANSWER_KEY = 30
 
 function engine(ctx: V2Context): { engine: WorkflowEngine; runs: WorkflowRunStore } {
   if (!ctx.workflows || !ctx.workflowRuns) throw codedError('TOOL_ERROR', 'this server runs no workflows')
@@ -149,6 +151,8 @@ export const workflowHandlers: Record<string, Handler> = {
     const nodeId = requireString(p.nodeId, 'nodeId')
     if (!Number.isInteger(p.step) || p.step < 0) throw codedError('BAD_REQUEST', 'step must be a whole number from 0')
     const key = requireString(p.key, 'key')
+    // A key is at most 30 characters (DECIDE_KEY_RE); the engine echoes an unknown one in its error
+    if (key.length > MAX_ANSWER_KEY) throw codedError('BAD_REQUEST', `key is longer than ${MAX_ANSWER_KEY} characters`)
     ctx.projects.require(projectId)
     e.answer(projectId, runId, nodeId, p.step, key, ctx.clientKind ?? 'desktop')
     return null
