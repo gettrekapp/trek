@@ -74,11 +74,13 @@ export function reviewOf(pr: Record<string, unknown>): PrReview {
   if (decision === 'APPROVED') return 'approved'
   if (decision === 'CHANGES_REQUESTED') return 'changesRequested'
   if (decision !== null) return 'none'
+  const reviews = nodes(pr.reviews)
   const latest = new Map<string, { state: string; at: string }>()
-  for (const item of nodes(pr.reviews)) {
+  for (const [index, item] of reviews.entries()) {
     const state = str(item.state)
     if (state !== 'APPROVED' && state !== 'CHANGES_REQUESTED') continue
-    const who = login(item.author)
+    // A reviewer with no login (a deleted "ghost" account) counts on their own: one ghost never hides another
+    const who = login(item.author) || `#${index}`
     const at = str(item.submittedAt)
     const before = latest.get(who)
     // The list is oldest first (`last:100`); by time when two say otherwise

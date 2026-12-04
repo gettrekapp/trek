@@ -298,6 +298,11 @@ test("parsePrView (W3b): with no reviewDecision, each reviewer's latest approval
   assert.equal(review([rv('bob', 'APPROVED', T2), rv('bob', 'CHANGES_REQUESTED', T1)]), 'approved', 'by time when the list says otherwise')
   assert.equal(review([rv('bob', 'APPROVED', T1), rv('bob', 'COMMENTED', T2), rv('eve', 'PENDING')]), 'approved', 'a comment or a pending review is no decision')
   assert.equal(review([rv('bob', 'DISMISSED', T1)]), 'none', 'a dismissed review is no decision')
+  // Deleted ("ghost") reviewers have no login: each review counts on its own, never hiding another's
+  const ghost = (state, submittedAt) => ({ author: null, state, submittedAt })
+  assert.equal(review([ghost('CHANGES_REQUESTED', T1), ghost('APPROVED', T2)]), 'changesRequested', "one ghost's approval doesn't hide another's change request")
+  assert.equal(review([{ state: 'CHANGES_REQUESTED', submittedAt: T1 }, rv('', 'APPROVED', T2)]), 'changesRequested', 'a missing author or an empty login alike')
+  assert.equal(review([ghost('APPROVED', T1)]), 'approved')
   // An answer to an older query (the smokes' stubs) has no reviewDecision field: none, whatever its reviews say
   assert.equal(parsePrView(gh({ reviews: [rv('bob', 'CHANGES_REQUESTED', T1)] })).review, 'none')
   assert.equal(reviewOf({}), 'none')
