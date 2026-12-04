@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import { TopicHub } from '../server/src/topicHub.ts'
 import { ProjectState } from '../server/src/projects/state.ts'
 import { WorkflowRunStore } from '../server/src/workflows/runStore.ts'
-import { WorkflowEngine } from '../server/src/workflows/engine.ts'
+import { WorkflowEngine, pendingDecisionsOf } from '../server/src/workflows/engine.ts'
 import { NODE_HANDLERS } from '../server/src/workflows/nodes.ts'
 import { HistoryStore } from '../server/src/history/store.ts'
 import { describeEvent } from '../src/shared/historyText.ts'
@@ -622,4 +622,28 @@ test('recover: a decision timeout is re-armed for the time left, or fires at onc
   await new Promise((resolve) => setImmediate(resolve))
   const ended = await late.engine.settled('p1', r.id)
   assert.deepEqual([ended.status, ended.steps[1].port], ['failed', 'timeout'])
+})
+
+test('Request decision: an answer after the timeout fired is refused', async () => {
+  const s = setup([requestFlow({ timeoutMinutes: 5 })])
+  const r = await startOn(s)
+  await s.tick(5 * 60_000)
+  await s.engine.settled('p1', r.id)
+  assert.throws(() => s.engine.answer('p1', r.id, 'ask', 1, 'ship', 'desktop'), (e) => e.code === 'CONFLICT' && e.message === 'the run already failed')
+})
+
+test('pendingDecisions: a stored run whose last step is not waiting is not listed (answer() refuses it too)', async () => {
+  const s = setup([requestFlow()])
+  const r = await startOn(s)
+  s.engine.stop()
+  const stored = s.runs.get('p1', r.id)
+  assert.deepEqual(pendingDecisionsOf([stored]).map((d) => d.step), [1])
+  const corrupt = structuredClone(stored)
+  corrupt.steps[1].status = 'succeeded'
+  assert.deepEqual(pendingDecisionsOf([corrupt]), [])
+  s.runs.save(corrupt)
+  const fresh = new WorkflowEngine({ projects: s.projects, runs: s.runs, env: { now: () => 2_000, call: async () => null, startSession: () => 's2', sessionStatus: () => undefined, shell: async () => ({}) }, timers: { set: () => ({}), clear() {} } })
+  fresh.recover()
+  assert.equal(s.project().pendingDecisions, undefined)
+  assert.throws(() => fresh.answer('p1', r.id, 'ask', 1, 'ship', 'desktop'), (e) => e.code === 'CONFLICT' && e.message === 'already answered')
 })

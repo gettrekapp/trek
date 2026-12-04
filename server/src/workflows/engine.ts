@@ -522,7 +522,7 @@ export function pendingDecisionsOf(runs: readonly WorkflowRun[]): PendingWorkflo
     const wait = r.wait
     const step = r.steps.length - 1
     const record = r.steps[step]
-    if (r.status !== 'waiting' || wait?.kind !== 'decision' || !record) continue
+    if (r.status !== 'waiting' || wait?.kind !== 'decision' || record?.status !== 'waiting') continue
     out.push({
       runId: r.id, workflowId: r.workflowId, workflowName: r.workflowName, nodeId: record.nodeId, step,
       question: wait.question, options: wait.options, worktreeId: r.subject?.worktreeId ?? null, since: record.startedAt
