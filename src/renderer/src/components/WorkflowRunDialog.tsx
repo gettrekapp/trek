@@ -1,10 +1,11 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { Task } from '../../../shared/model/types'
 import type { PrTriggerEvent, Workflow } from '../../../shared/model/workflows'
 import { checkTestTrigger, sampleTrigger } from '../../../shared/workflows/validate'
 import { mergedWorktrees, useAppStore } from '../store'
 import { getBackend } from '../backend'
 import { useFeatures } from '../useFeatures'
+import { localTimeZone } from '../workflowGraph'
 import {
   PR_EVENT_LABEL,
   SAMPLE_TASK_ID,
@@ -17,6 +18,7 @@ import {
   runInputsFrom,
   runSubjectMode,
   runWorktreeChoices,
+  scheduleTimeZone,
   testEventFrom,
   testFormFrom,
   testTaskPicked,
@@ -34,6 +36,21 @@ interface Props {
 }
 
 const NO_TASKS: Task[] = []
+
+/** The Test event field a refusal is about (testEventFrom's or checkTestTrigger's words), for its aria-invalid */
+type TestField = 'slot' | 'event' | 'checks' | 'comments' | 'title' | 'description'
+
+function testErrorField(text: string | null): TestField | null {
+  if (!text) return null
+  const t = text.toLowerCase()
+  if (t.startsWith('task.title') || t.startsWith('the task needs a title')) return 'title'
+  if (t.startsWith('task.description')) return 'description'
+  if (t.includes('slot')) return 'slot'
+  if (t.startsWith('event') || t.startsWith('this trigger has no events')) return 'event'
+  if (t.startsWith('checks') || t.startsWith('a check name')) return 'checks'
+  if (t.includes('comments')) return 'comments'
+  return null
+}
 
 /**
  * Runs a workflow by hand: its worktree as its trigger allows (picked, a schedule's pinned one, or none) and its
@@ -69,6 +86,34 @@ export function WorkflowRunDialog({ workflow, worktreePath, onClose }: Props): R
   // Such a server never has an event trigger; if one shows anyway, it can't take a test event
   const unsupported = eventTrigger !== undefined && !features.workflowTriggers
   const openTasks = (project?.tasks ?? NO_TASKS).filter((t) => t.completedAt === undefined && t.archivedAt === undefined)
+  const prEvents = eventTrigger?.kind === 'trigger.pr' ? prEventsOf(eventTrigger.config) : []
+  const eventsKey = prEvents.join(',')
+  const taskIdsKey = openTasks.map((t) => t.id).join('\n')
+  // The form follows the trigger: a new kind, or a PR event no longer listened for, starts again from the sample
+  const seededKind = useRef(eventTrigger?.kind)
+  useEffect(() => {
+    const now = Date.now()
+    const reseed = (): TestEventForm => testFormFrom(eventTrigger ? sampleTrigger(eventTrigger, now, null) : {}, now)
+    if (seededKind.current !== eventTrigger?.kind) {
+      seededKind.current = eventTrigger?.kind
+      setTestForm(reseed())
+      setTestError(null)
+      return
+    }
+    if (eventTrigger?.kind === 'trigger.pr' && !eventsKey.split(',').includes(testForm.event)) {
+      setTestForm(reseed())
+      setTestError(null)
+    }
+    // eventTrigger is read through its kind and events (eventsKey); testForm.event only when they change
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [eventTrigger?.kind, eventsKey])
+  // A picked task that is done, archived or deleted: back to the sample's id, the typed fields kept
+  useEffect(() => {
+    setTestForm((f) => (f.taskId === SAMPLE_TASK_ID || taskIdsKey.split('\n').includes(f.taskId) ? f : { ...f, taskId: SAMPLE_TASK_ID }))
+  }, [taskIdsKey])
+  const slotHint = eventTrigger?.kind === 'trigger.schedule' && scheduleTimeZone(workflow) !== localTimeZone()
+  const badField = testErrorField(testError)
+  const invalid = (field: TestField): true | undefined => (badField === field ? true : undefined)
   const set = (key: string, value: string | boolean): void => setForm((f) => ({ ...f, [key]: value }))
   const setTest = (patch: Partial<TestEventForm>): void => {
     setTestForm((f) => ({ ...f, ...patch }))
@@ -162,13 +207,13 @@ export function WorkflowRunDialog({ workflow, worktreePath, onClose }: Props): R
           </div>
         )}
         {eventTrigger && (
-          <fieldset className="workflow-test-event" disabled={unsupported}>
+          <fieldset className="workflow-test-event" disabled={unsupported || blocked !== null}>
             <legend>Test event</legend>
             <span className="muted workflow-test-hint">It runs now as if this had happened. The run is marked as a test.</span>
             {eventTrigger.kind === 'trigger.schedule' && (
               <label className="workflow-run-field">
-                <span>Slot</span>
-                <input type="datetime-local" aria-label="Slot" value={testForm.slot} onChange={(e) => setTest({ slot: e.target.value })} />
+                <span>Slot{slotHint && <span className="muted"> (this computer&apos;s time)</span>}</span>
+                <input type="datetime-local" aria-label="Slot" aria-invalid={invalid('slot')} value={testForm.slot} onChange={(e) => setTest({ slot: e.target.value })} />
               </label>
             )}
             {eventTrigger.kind === 'trigger.pr' && (
@@ -177,13 +222,14 @@ export function WorkflowRunDialog({ workflow, worktreePath, onClose }: Props): R
                   <span>Event</span>
                   <select
                     aria-label="Event"
+                    aria-invalid={invalid('event')}
                     value={testForm.event}
                     onChange={(e) => {
                       setTestForm((f) => withTestEvent(f, e.target.value as PrTriggerEvent))
                       setTestError(null)
                     }}
                   >
-                    {prEventsOf(eventTrigger.config).map((ev) => (
+                    {prEvents.map((ev) => (
                       <option key={ev} value={ev}>
                         {PR_EVENT_LABEL[ev]}
                       </option>
@@ -193,13 +239,13 @@ export function WorkflowRunDialog({ workflow, worktreePath, onClose }: Props): R
                 {testForm.event === 'checksFailed' && (
                   <label className="workflow-run-field">
                     <span>Failed checks</span>
-                    <input type="text" aria-label="Failed checks" placeholder="build, lint" value={testForm.checks} onChange={(e) => setTest({ checks: e.target.value })} />
+                    <input type="text" aria-label="Failed checks" aria-invalid={invalid('checks')} placeholder="build, lint" value={testForm.checks} onChange={(e) => setTest({ checks: e.target.value })} />
                   </label>
                 )}
                 {testForm.event === 'comments' && (
                   <label className="workflow-run-field">
                     <span>New comments</span>
-                    <input type="text" inputMode="numeric" aria-label="New comments" value={testForm.comments} onChange={(e) => setTest({ comments: e.target.value })} />
+                    <input type="text" inputMode="numeric" aria-label="New comments" aria-invalid={invalid('comments')} value={testForm.comments} onChange={(e) => setTest({ comments: e.target.value })} />
                   </label>
                 )}
               </>
@@ -226,11 +272,11 @@ export function WorkflowRunDialog({ workflow, worktreePath, onClose }: Props): R
                 </label>
                 <label className="workflow-run-field">
                   <span>Title</span>
-                  <input type="text" aria-label="Task title" value={testForm.title} onChange={(e) => setTest({ title: e.target.value })} />
+                  <input type="text" aria-label="Task title" aria-invalid={invalid('title')} value={testForm.title} onChange={(e) => setTest({ title: e.target.value })} />
                 </label>
                 <label className="workflow-run-field">
                   <span>Description</span>
-                  <textarea aria-label="Task description" rows={3} value={testForm.description} onChange={(e) => setTest({ description: e.target.value })} />
+                  <textarea aria-label="Task description" aria-invalid={invalid('description')} rows={3} value={testForm.description} onChange={(e) => setTest({ description: e.target.value })} />
                 </label>
                 <span className="muted workflow-test-hint">Its branch is the run&apos;s worktree&apos;s{subjectBranch ? `: ${subjectBranch}` : ''}.</span>
               </>
