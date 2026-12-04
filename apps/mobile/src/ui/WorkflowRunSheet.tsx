@@ -198,7 +198,8 @@ export function WorkflowRunSheet({ serverId, projectId, workflow, project, asked
 /** An error under a field or at the top, read out by a screen reader when it appears or changes */
 function ErrorLine({ text }: { text: string | undefined }): React.JSX.Element | null {
   useEffect(() => {
-    if (text) AccessibilityInfo.announceForAccessibility(text)
+    // Android reads the live region; iOS has none, so it is announced there
+    if (text && Platform.OS === 'ios') AccessibilityInfo.announceForAccessibility(text)
   }, [text])
   if (!text) return null
   return (

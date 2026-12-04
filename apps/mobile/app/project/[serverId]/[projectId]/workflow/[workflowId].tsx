@@ -96,6 +96,19 @@ export default function WorkflowScreen(): React.JSX.Element {
 
       {workflow ? <Text style={ui.heading}>Runs</Text> : null}
       {listError ? <Text style={ui.error}>{listError}</Text> : null}
+      {listError && listed === null ? (
+        <View style={ui.row}>
+          <Button
+            ghost
+            label="Try again"
+            disabled={!connected}
+            onPress={() => {
+              setListError(null)
+              setAttempt((a) => a + 1)
+            }}
+          />
+        </View>
+      ) : null}
       {workflow && listed !== null && runs.length === 0 ? <Text style={ui.muted}>Not run yet</Text> : null}
       {runs.map((r) => {
         const row = runRow(r, project, project?.pendingDecisions, now)
