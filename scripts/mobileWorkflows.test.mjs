@@ -334,9 +334,11 @@ test("step sheet: the step's status, times, error, inputs and outputs (long ones
   assert.equal(cutText('short'), 'short')
 })
 
-test('waiting card: an answer someone gave first reads as such; other refusals as the server said', () => {
+test('waiting card: an answer someone gave first, or to a run that ended, reads as such; other refusals as the server said', () => {
   assert.equal(answerRefusal(new ClientError('CONFLICT', 'already answered')), 'Someone already answered this')
-  assert.equal(answerRefusal(new ClientError('CONFLICT', 'the run already cancelled')), 'the run already cancelled')
+  assert.equal(answerRefusal(new ClientError('CONFLICT', 'the run already cancelled')), 'This run has already ended')
+  assert.equal(answerRefusal(new ClientError('CONFLICT', 'the run already succeeded')), 'This run has already ended')
+  assert.equal(answerRefusal(new ClientError('NOT_FOUND', 'the run already succeeded')), 'the run already succeeded')
   assert.equal(answerRefusal(new Error('Not connected')), 'Not connected')
 })
 

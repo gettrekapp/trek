@@ -3,12 +3,12 @@
 Phase 6a (and 6b's background push). An Expo app (SDK 58, Expo Router) for iOS and
 Android: what needs you on every paired trek-server, sessions and their terminals,
 prompts, quick buttons, decisions, Changes with its review (line comments on a diff, sent to
-a session), adding, removing and promoting worktrees, a branch's tag, custom tags, note, ticket and pull
-request, the pull request's watch and its notices, a branch's history, a project's automations
-(their runs, Run now, on and off, name and prompt, missed runs), a project's workflows (their runs
-step by step, Run for a Run by hand workflow, and a Request decision answered from the phone; built
-on the desktop only), a worktree's iOS simulator (view-only, with Boot and Shut down), and pushes
-while it is closed.
+a session), adding, removing and promoting worktrees, a branch's tag, custom tags, note,
+ticket and pull request, the pull request's watch and its notices, a branch's history, a
+project's automations (their runs, Run now, on and off, name and prompt, missed runs), a
+project's workflows (their runs step by step, Run for a Run by hand workflow, and a Request
+decision answered from the phone; built on the desktop only), a worktree's iOS simulator
+(view-only, with Boot and Shut down), and pushes while it is closed.
 The repo's README ("Phone companion") says what it does; PROTOCOL.md ("Phone pairing") how it
 signs in.
 
@@ -228,9 +228,9 @@ content → App access → "All or some functionality is restricted" → instruc
 Attach a short screen recording of pairing a real server to the review notes.
 
 What the demo leaves out: push notifications, dev stacks and Docker environments, promote,
-creating automations, and a workflow's test events (`src/demo/demoHandlers.ts`' `NOT_IN_DEMO`). Every request the phone
-sends is either answered by the demo or listed there: `scripts/mobileDemo.test.mjs` fails
-otherwise.
+and creating automations (`src/demo/demoHandlers.ts`' `NOT_IN_DEMO`), and a workflow's test
+events. Every request the phone sends is either answered by the demo or listed there:
+`scripts/mobileDemo.test.mjs` fails otherwise.
 
 ## Manual checklist (iOS simulator)
 
@@ -684,19 +684,21 @@ network, so a server on this Mac at a LAN address works, with a warning for `ws:
       a project with no workflow and nothing waiting shows none either.
     - The row opens the list: "Waiting on you" cards on top (workflow name, branch · age, the
       question, one button per option, **Open run**), then one card per workflow: name, what
-      starts it ("Run by hand", "Schedule · <words>"), "Off" for the one turned off, ⚠ and the
-      problem for one that can't run, and its last run ("✓ 2 h ago", "● running", "Not run yet").
+      starts it ("Run by hand", "Schedule · <words>"), "Off" for the one turned off,
+      "⚠ Can't run: <problem>" for one that can't run, and its last run ("✓ 2 h ago",
+      "● running", "Not run yet").
     - A project with no workflows: "No workflows yet. Build them on the desktop."
     - The Run by hand workflow: **Run…** opens the sheet: the worktrees with a branch checked
       out, none picked (**Run** stays off until one is; "No worktree" is picked first when the
       trigger allows runs without one), a field per input, "(required)" on the required one.
-      **Run** with it empty: "<label> is required" under it, nothing sent. Letters in the number field:
-      "<label> must be a number". Fixed: "Starting…", the sheet closes and the run opens.
+      **Run** with it empty: "<label> is required" under it, nothing sent. Letters in the
+      number field: "<label> must be a number". Fixed: "Starting…", the sheet closes and the
+      run opens.
     - The run: steps appear as they run (✓ Run command · exit 0, If → true, ...); at the
       Request decision, the card is under its step. **Ship it**: "Sending…", the card goes,
       the run goes on. Run it again and answer on the desktop instead: the phone's card goes
-      and the run goes on (a phone answering a decision someone already answered says "Someone already
-      answered this").
+      and the run goes on (a phone answering a decision someone already answered says
+      "Someone already answered this"; one whose run ended says "This run has already ended").
     - Tap a Run command step: the sheet shows its command, exit code and output in a
       scrollable block; a step that started a session has **Open session**.
     - **Cancel run** asks "Cancel this run?"; **Cancel run** in it ends the run as Cancelled.
@@ -704,9 +706,10 @@ network, so a server on this Mac at a LAN address works, with a warning for `ws:
       "Off: turn it on on the desktop".
     - Its runs: newest first, each with its branch, mark and age; **Show more** with over 20.
     - Background: close the app while a run waits on a decision: Needs you on the next open
-      lists the workflow's name with "Decision: Ship it?", and tapping it opens the run; with push
-      set up (16), the push "A decision is waiting" opens that run (with a relay that passes
-      `runId`; an older relay opens the worktree).
+      lists the workflow's name with "Decision: Ship it?", and tapping it opens the run; with
+      push set up (16), the push "A decision is waiting" opens that run (with a relay that
+      passes `runId`; an older relay opens the worktree, or nothing for a run without a
+      worktree).
     - iPad: the sidebar's **Project** section has **Workflows**; it opens the list in the pane,
       and the row stays selected on a workflow or a run.
 19. **The demo** (no server needed; with no servers paired first):

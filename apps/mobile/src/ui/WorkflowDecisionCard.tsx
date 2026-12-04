@@ -9,6 +9,7 @@ import type { RequestOption } from '../shared.ts'
 import { ANSWER_ON_DESKTOP, answerRefusal } from '../logic/workflows.ts'
 import { useServers } from '../state/ServersProvider.tsx'
 import { Button } from './Button.tsx'
+import { ErrorLine } from './ErrorLine.tsx'
 import { colors, ui } from './theme.ts'
 
 export interface WorkflowDecisionCardProps {
@@ -99,7 +100,7 @@ export function WorkflowDecisionCard({ serverId, projectId, runId, nodeId, step,
       ) : (
         <Text style={ui.muted}>{ANSWER_ON_DESKTOP}</Text>
       )}
-      {error ? <Text style={ui.error}>{error}</Text> : null}
+      <ErrorLine text={error} />
       {onOpenRun ? (
         <View style={ui.row}>
           <Button ghost label="Open run" accessibilityLabel={title ? `Open ${title}'s run` : 'Open run'} onPress={onOpenRun} />

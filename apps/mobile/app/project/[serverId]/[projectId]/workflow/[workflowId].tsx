@@ -83,8 +83,9 @@ export default function WorkflowScreen(): React.JSX.Element {
             {triggerLine(workflow)}
             {workflow.enabled ? '' : ' · Off'}
           </Text>
-          {problem ? <Text style={ui.warn}>⚠ {problem}</Text> : null}
-          {block ? (
+          {problem ? (
+            <Text style={ui.warn}>⚠ Can't run: {problem}</Text>
+          ) : block ? (
             <Text style={ui.muted}>{block}</Text>
           ) : (
             <View style={ui.row}>

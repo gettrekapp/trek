@@ -1,9 +1,10 @@
 // A project's sidebar on a wide window (tablets): its repositories' worktrees as rows, the selected
 // one opened to its sessions, its Worktree and Changes, under the Tag filter the project screen
 // shares (ui/TagFilter.tsx; while filtering, a repository with no match is left out); then, never
-// filtered, its automations and workflows (W4b). Global sessions are in the Global tray under the pane. What is
-// selected comes from the screen in the detail pane (logic/layout.ts' sidebarSelection). A pick starts the pane over at that screen, on the
-// placeholder; screens opened inside the pane stack up with Back.
+// filtered, its automations and workflows (W4b). Global sessions are in the Global tray under the
+// pane. What is selected comes from the screen in the detail pane (logic/layout.ts'
+// sidebarSelection). A pick starts the pane over at that screen, on the placeholder; screens
+// opened inside the pane stack up with Back.
 import { useRef } from 'react'
 import { Pressable, ScrollView, Text, View } from 'react-native'
 import { router, useGlobalSearchParams, useSegments } from 'expo-router'

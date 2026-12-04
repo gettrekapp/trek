@@ -580,9 +580,12 @@ export function stepSheet(run: Pick<WorkflowRun, 'steps' | 'snapshot'>, index: n
   }
 }
 
-/** An answer's refusal on a card: another client answering first reads as such */
+/** An answer's refusal on a card: another client answering first, or the run having ended ("the run already <status>"), reads as such */
 export function answerRefusal(err: unknown): string {
   const code = !!err && typeof err === 'object' ? (err as { code?: unknown }).code : undefined
   const text = err instanceof Error ? err.message : String(err)
-  return code === 'CONFLICT' && text === 'already answered' ? 'Someone already answered this' : text
+  if (code !== 'CONFLICT') return text
+  if (text === 'already answered') return 'Someone already answered this'
+  if (text.startsWith('the run already ')) return 'This run has already ended'
+  return text
 }
