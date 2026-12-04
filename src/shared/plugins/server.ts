@@ -5,10 +5,11 @@ import type { ActivityEvent } from './activity.ts'
 import type { AgentProvider } from './agents.ts'
 import type { DecisionProvider } from './decisions.ts'
 import type { PluginManifest, PluginSettingValues } from './manifest.ts'
-import type { TicketProvider } from './tickets.ts'
+import type { TicketProvider, TicketStatusChoice } from './tickets.ts'
 import type { ParsedPr, PromptHint, PrProvider, PrView } from './pullRequests.ts'
 import type { TeardownItem, WorktreeOp } from '../teardown.ts'
 export type { TeardownItem, WorktreeOp } from '../teardown.ts'
+export type { TicketStatusChoice } from './tickets.ts'
 
 export { readBodyCapped, MAX_AUDIO_BYTES, MAX_ERROR_BYTES, MAX_JSON_BYTES } from '../../host/httpBody.ts'
 export { writeFileAtomic } from '../../host/atomicWrite.ts'
@@ -24,8 +25,12 @@ export interface KeySlot {
 /** A `setKey { ifAbsent }` that found a key already stored. */
 export const PRESENT_ERROR = 'This server already has a key; it was kept'
 
-/** The wire error codes a plugin may throw; anything else reaches the client as TOOL_ERROR. PATH_DENIED and GIT_ERROR (plugins E2): the host's checked lookups throw them. */
-export type PluginErrorCode = 'BAD_REQUEST' | 'NOT_FOUND' | 'CONFLICT' | 'TOOL_ERROR' | 'NOT_SIGNED_IN' | 'PATH_DENIED' | 'GIT_ERROR'
+/**
+ * The wire error codes a plugin may throw; anything else reaches the client as TOOL_ERROR. PATH_DENIED and GIT_ERROR (plugins E2): the host's checked lookups throw them.
+ * NOT_CONFIGURED and UPSTREAM (Workflows W3b): a ticket writer's or a PR comment's failures for core's workflow steps (no key; the
+ * tracker or host failed). Like NOT_SIGNED_IN they are for the server itself: a plugin method that throws one reaches a client as TOOL_ERROR.
+ */
+export type PluginErrorCode = 'BAD_REQUEST' | 'NOT_FOUND' | 'CONFLICT' | 'TOOL_ERROR' | 'NOT_SIGNED_IN' | 'PATH_DENIED' | 'GIT_ERROR' | 'NOT_CONFIGURED' | 'UPSTREAM'
 
 /** What an error tells a client beside its code (plugins E2): `reason`, as core's own TOOL_ERRORs do (`missing`, `registry`). */
 export interface PluginErrorDetails {
@@ -71,6 +76,11 @@ export interface RunOptions {
    * server's own directory, as before.
    */
   cwd?: string
+  /**
+   * Written to the program's stdin, which is then closed (Workflows W3b: `gh pr comment --body-file -`).
+   * At most 1 MiB of UTF-8. Absent: stdin is left as before.
+   */
+  input?: string
 }
 
 export interface SpawnOptions {
@@ -135,6 +145,27 @@ export interface PrServerProvider extends PrProvider {
   fetchRef(n: number): string
   /** How an agent reads a PR's checks and comments itself, for the watch's prompt; `{url}` is replaced with the PR's link */
   promptHint: PromptHint
+  /**
+   * Posts a comment on the PR as the provider's signed-in user (Workflows W3b: Comment on PR); the
+   * comment's URL when the provider gives one. Rejects with the step's text as the message:
+   * `NOT_SIGNED_IN`, `NOT_FOUND`, `UPSTREAM`, `BAD_REQUEST` for a link that isn't its own; an abort as it came.
+   */
+  comment?(pr: ParsedPr, body: string, signal?: AbortSignal): Promise<{ url?: string }>
+}
+
+/**
+ * A ticket provider's server-side writes for workflows (Workflows W3b), beside its TicketProvider on
+ * the same plugin; every method optional. Rejects with the step's text as the message: `NOT_CONFIGURED`
+ * (no key), `NOT_FOUND` (no such ticket; "ENG has no status named In Review"), `UPSTREAM` (the tracker
+ * failed: "Linear: …", never a key), `BAD_REQUEST` (an id that isn't its own); an abort as it came.
+ */
+export interface TicketWriter {
+  /** The provider id: its plugin's, and its TicketProvider's */
+  id: string
+  /** Every status name a step may pick, deduped across teams, in the tracker's order */
+  listStatuses?(signal?: AbortSignal): Promise<TicketStatusChoice[]>
+  /** Sets the ticket's status by exact name, within the ticket's own team; the status before and after (`changed: false`: it already had it, nothing was written) */
+  setStatus?(ticketId: string, status: string, signal?: AbortSignal): Promise<{ previous: string; status: string; changed: boolean }>
 }
 
 /** A worktree as a plugin sees it (plugins E1): host.worktree(s) and the worktree lifecycle's hooks. Read only. */
@@ -343,6 +374,8 @@ export interface PluginInstance {
   sessionEnv?(projectId: string, worktree: PluginWorktree): Record<string, string> | undefined
   /** A ticket tracker (phase 2): `set_worktree_ticket` parses through it in the projects where the plugin is on */
   ticketProvider?: TicketProvider
+  /** Its ticket writes for workflows (Workflows W3b): needs `ticketProvider`, with the same id */
+  ticketWriter?: TicketWriter
   /** A pull request host (plugins P3): the watch, `pr.resolve` and the PR tools go through it in the projects where the plugin is on */
   prProvider?: PrServerProvider
   /** It answers workflow Decide steps (Workflows W2a: the typesafe plugin) in the projects where the plugin is on */

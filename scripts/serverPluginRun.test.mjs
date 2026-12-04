@@ -6,7 +6,7 @@ import assert from 'node:assert/strict'
 import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { commandFromEnv, runCommand, spawnCommand } from '../server/src/plugins/run.ts'
+import { RUN_MAX_INPUT_BYTES, commandFromEnv, runCommand, spawnCommand } from '../server/src/plugins/run.ts'
 import { realPath } from '../src/host/pathContainment.ts'
 import { posixOnly, removeDir } from './testPlatform.mjs'
 
@@ -89,6 +89,21 @@ test('runCommand elsewhere: an executable stub runs as it is', { skip: posixOnly
   writeFileSync(stub, '#!/bin/sh\necho direct\n')
   chmodSync(stub, 0o755)
   assert.equal((await runCommand(stub, [], { platform: 'darwin' })).trim(), 'direct')
+})
+
+/** A program that writes back its stdin, in brackets, once stdin is closed */
+const ECHO_STDIN = 'let s = ""; process.stdin.setEncoding("utf8"); process.stdin.on("data", (d) => (s += d)); process.stdin.on("end", () => process.stdout.write(`[${s}]`))'
+
+test('runCommand (W3b): input goes to stdin, which is then closed; a program that never reads it still finishes', async () => {
+  assert.equal(await runCommand(node, ['-e', ECHO_STDIN], { input: 'héllo "quoted" $HOME `x`\nline 2' }), '[héllo "quoted" $HOME `x`\nline 2]')
+  assert.equal(await runCommand(node, ['-e', ECHO_STDIN], { input: '' }), '[]', 'an empty input is an empty stdin, closed')
+  assert.equal(await runCommand(node, ['-e', 'process.stdout.write("ok")'], { input: 'x'.repeat(256 * 1024) }), 'ok', 'an unread input is no failure')
+})
+
+test('runCommand (W3b): an input that is not text, or past 1 MiB, is refused before the program starts', async () => {
+  assert.equal(RUN_MAX_INPUT_BYTES, 1024 * 1024)
+  await assert.rejects(runCommand('/no/such/program-trek', [], { input: 42 }), (e) => e.message === 'input must be text' && e.code === undefined)
+  await assert.rejects(runCommand('/no/such/program-trek', [], { input: 'é'.repeat(RUN_MAX_INPUT_BYTES / 2 + 1) }), (e) => e.message === "/no/such/program-trek's input passed the limit")
 })
 
 test('commandFromEnv: the fallback when unset, an absolute path as it is, anything else null (warned)', () => {

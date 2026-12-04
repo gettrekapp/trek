@@ -18,7 +18,7 @@ import {
   type PluginSettingValues
 } from '../../../src/shared/plugins/manifest.ts'
 import { agentProblem, type AgentProvider } from '../../../src/shared/plugins/agents.ts'
-import type { PluginHandler, PluginInstance, PluginStreamHandler, PluginMcpTool, PluginWorktree, PrServerProvider, ServerPlugin, ServerPluginHost, WorktreeLifecycle } from '../../../src/shared/plugins/server.ts'
+import type { PluginHandler, PluginInstance, PluginStreamHandler, PluginMcpTool, PluginWorktree, PrServerProvider, ServerPlugin, ServerPluginHost, TicketWriter, WorktreeLifecycle } from '../../../src/shared/plugins/server.ts'
 import type { TicketProvider } from '../../../src/shared/plugins/tickets.ts'
 import type { DecisionProvider } from '../../../src/shared/plugins/decisions.ts'
 import type { ActivityEvent } from '../../../src/shared/plugins/activity.ts'
@@ -175,6 +175,10 @@ export interface PluginRegistry {
   prProviders(projectId: string): PrServerProvider[]
   /** The decision provider of the first plugin on in the project that has one (Workflows W2a), or null */
   decisionProvider(projectId: string): DecisionProvider | null
+  /** The ticket writers of the plugins on in the project, in registration order (Workflows W3b); each one's id is its ticket provider's */
+  ticketWriters(projectId: string): TicketWriter[]
+  /** A set-up plugin's name, as its manifest gives it ('Azure DevOps'), for a step's message; undefined when it is not set up here (Workflows W3b) */
+  pluginName(pluginId: string): string | undefined
   /** Every registered plugin's PR provider, on in a project or not: the watch checks their sign-ins */
   allPrProviders(): PrServerProvider[]
   /** Every set-up plugin's agents (plugins A1), in registration order; the agent registry sorts them */
@@ -339,6 +343,7 @@ export function createPluginRegistry(options: PluginRegistryOptions): PluginRegi
           maxBytes: opts.maxBytes,
           env: opts.env,
           ...(opts.cwd !== undefined ? { cwd: programCwd(opts.cwd) } : {}),
+          ...(opts.input !== undefined ? { input: opts.input } : {}),
           signal: opts.signal ? AbortSignal.any([opts.signal, abort.signal]) : abort.signal,
           onStopped: track
         }),
@@ -548,6 +553,25 @@ export function createPluginRegistry(options: PluginRegistryOptions): PluginRegi
       instance.dispose?.()
       continue
     }
+    // Workflows W3b: a ticket writer writes its own tracker's tickets, so it comes with that tracker's provider
+    const writer = instance.ticketWriter
+    const writerProblem = !writer
+      ? null
+      : !instance.ticketProvider
+        ? 'its ticket writer has no ticket provider beside it'
+        : writer.id !== manifest.id
+          ? `its ticket writer's id ${JSON.stringify(writer.id)} is not the plugin's id`
+          : (['listStatuses', 'setStatus'] as const).some((k) => writer[k] !== undefined && typeof writer[k] !== 'function')
+            ? 'its ticket writer has a listStatuses or setStatus that is not a function'
+            : null
+    const commentProblem =
+      instance.prProvider && instance.prProvider.comment !== undefined && typeof instance.prProvider.comment !== 'function' ? "its pull request provider's comment is not a function" : null
+    if (writerProblem || commentProblem) {
+      refuse((writerProblem ?? commentProblem)!)
+      dropActivity(manifest.id)
+      instance.dispose?.()
+      continue
+    }
     const agentRefusal = agentsRefusal(manifest, instance.agentProviders, agentOwners, mcpSuffixes)
     if (agentRefusal) {
       refuse(agentRefusal)
@@ -696,6 +720,8 @@ export function createPluginRegistry(options: PluginRegistryOptions): PluginRegi
     ticketProviders: (projectId) => on(projectId).flatMap((e) => (e.instance.ticketProvider ? [e.instance.ticketProvider] : [])),
     prProviders: (projectId) => on(projectId).flatMap((e) => (e.instance.prProvider ? [e.instance.prProvider] : [])),
     decisionProvider: (projectId) => on(projectId).find((e) => e.instance.decisionProvider)?.instance.decisionProvider ?? null,
+    ticketWriters: (projectId) => on(projectId).flatMap((e) => (e.instance.ticketWriter ? [e.instance.ticketWriter] : [])),
+    pluginName: (pluginId) => entries.get(pluginId)?.manifest.name,
     lifecycles: () => [...entries.values()].flatMap((e) => (e.instance.worktreeLifecycle ? [{ id: e.manifest.id, lifecycle: e.instance.worktreeLifecycle }] : [])),
     allPrProviders: () => [...entries.values()].flatMap((e) => (e.instance.prProvider ? [e.instance.prProvider] : [])),
     agentProviders: () =>
