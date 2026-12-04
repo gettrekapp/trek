@@ -6,6 +6,7 @@ import type { DemoContext } from './demoServer.ts'
 import { AUTOMATION_HANDLERS } from './handlers/automations.ts'
 import { BRANCH_HANDLERS } from './handlers/branch.ts'
 import { SESSION_HANDLERS } from './handlers/sessions.ts'
+import { WORKFLOW_HANDLERS } from './handlers/workflows.ts'
 import { WORKTREE_HANDLERS } from './handlers/worktrees.ts'
 
 export type DemoHandler<M extends MethodNameV2> = (ctx: DemoContext, params: MethodParamsV2[M]) => MethodResultsV2[M]
@@ -15,7 +16,8 @@ export const DEMO_HANDLERS: Partial<DemoHandlers<MethodNameV2>> = {
   ...BRANCH_HANDLERS,
   ...SESSION_HANDLERS,
   ...AUTOMATION_HANDLERS,
-  ...WORKTREE_HANDLERS
+  ...WORKTREE_HANDLERS,
+  ...WORKFLOW_HANDLERS
 }
 
 /** Answered by the server itself (demoServer.ts) */

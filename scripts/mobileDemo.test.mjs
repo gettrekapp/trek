@@ -670,3 +670,101 @@ test('demo: every request the phone sends is answered by the demo or listed as n
 test('demo: it advertises agentInfo, as a current server does (plugins A2)', () => {
   assert.ok(DEMO_CAPABILITIES.includes('agentInfo'))
 })
+
+// ── Workflows (W4b) ──────────────────────────────────────────────────────────────────────────
+import { validateWorkflow } from '../src/shared/workflows/validate.ts'
+import { DEMO_DONE_RUN_ID, DEMO_WAITING_RUN_ID, DEMO_WORKFLOW_ID } from '../apps/mobile/src/demo/demoWorkflows.ts'
+
+test('demo data: one valid Run by hand workflow, a run that finished and one waiting on "Ship it?"', () => {
+  const state = initialDemoState(1_000_000_000_000)
+  const [workflow] = state.project.workflows
+  assert.equal(state.project.workflows.length, 1)
+  assert.equal(workflow.name, 'Review a branch')
+  assert.deepEqual(validateWorkflow(workflow), [], 'the phone and the server see no problem')
+  assert.equal(workflow.nodes.find((n) => n.kind.startsWith('trigger.')).kind, 'trigger.manual')
+  assert.deepEqual(state.runs.map((r) => [r.id, r.status]), [[DEMO_WAITING_RUN_ID, 'waiting'], [DEMO_DONE_RUN_ID, 'succeeded']])
+  assert.deepEqual(state.project.workflowRuns.map((r) => r.id), [DEMO_WAITING_RUN_ID])
+  assert.equal(workflow.lastRun.id, DEMO_WAITING_RUN_ID)
+  assert.deepEqual(state.project.pendingDecisions, [
+    { runId: DEMO_WAITING_RUN_ID, workflowId: DEMO_WORKFLOW_ID, workflowName: 'Review a branch', nodeId: 'ask', step: 3, question: 'Ship it?', options: [{ key: 'ship', label: 'Ship it' }, { key: 'hold', label: 'Not yet' }], worktreeId: 'wt-login', since: state.runs[0].steps[3].startedAt }
+  ])
+  assert.ok(DEMO_CAPABILITIES.includes('workflows') && DEMO_CAPABILITIES.includes('workflowRequest'))
+})
+
+test('demo: the waiting decision is on the attention list; answering it plays the run to its end and tags the branch', async () => {
+  const h = harness({ workflowStepMs: 1 })
+  try {
+    const attention = watch(h.reg, 'attention')
+    await until(() => attention.snapshot)
+    const entry = attention.snapshot.entries.find((e) => e.workflowDecision)
+    assert.deepEqual(entry.workflowDecision, { runId: DEMO_WAITING_RUN_ID, workflowId: DEMO_WORKFLOW_ID, workflowName: 'Review a branch', nodeId: 'ask', step: 3, question: 'Ship it?' })
+    assert.equal(entry.sessionId, '')
+    const ref = { projectId: DEMO_PROJECT_ID }
+    const { runs } = await h.conn.request('workflowRun.list', { ...ref, workflowId: DEMO_WORKFLOW_ID, limit: 1 })
+    assert.deepEqual(runs.map((r) => r.id), [DEMO_WAITING_RUN_ID])
+    const { run } = await h.conn.request('workflowRun.get', { ...ref, runId: DEMO_DONE_RUN_ID })
+    assert.equal(run.steps.find((s) => s.kind === 'action.shell').outputs.exitCode, 0)
+    await assert.rejects(h.conn.request('workflowRun.answer', { ...ref, runId: DEMO_WAITING_RUN_ID, nodeId: 'ask', step: 3, key: 'maybe' }), { code: 'BAD_REQUEST', message: "maybe isn't one of the options" })
+    await h.conn.request('workflowRun.answer', { ...ref, runId: DEMO_WAITING_RUN_ID, nodeId: 'ask', step: 3, key: 'ship' })
+    await assert.rejects(h.conn.request('workflowRun.answer', { ...ref, runId: DEMO_WAITING_RUN_ID, nodeId: 'ask', step: 3, key: 'ship' }), { code: 'CONFLICT', message: 'already answered' })
+    const waiting = h.server.state.runs.find((r) => r.id === DEMO_WAITING_RUN_ID)
+    await until(() => waiting.status === 'succeeded')
+    assert.deepEqual(waiting.steps.map((s) => [s.nodeId, s.status, s.port]), [['start', 'succeeded', 'next'], ['tests', 'succeeded', 'next'], ['check', 'succeeded', 'true'], ['ask', 'succeeded', 'ship'], ['tag', 'succeeded', 'next'], ['done', 'succeeded', '']])
+    assert.deepEqual(waiting.steps[3].outputs, { answer: 'ship', answeredBy: 'phone' })
+    assert.equal(h.server.state.project.repositories[0].branchData['fix/login-timeout'].tag, 'In Review')
+    assert.equal(h.server.state.project.pendingDecisions, undefined)
+    await until(() => !attention.snapshot.entries.some((e) => e.workflowDecision))
+  } finally {
+    h.close()
+  }
+})
+
+test('demo: workflow.run checks its worktree and inputs as the server does, then plays the new run', async () => {
+  const h = harness({ workflowStepMs: 1 })
+  try {
+    await until(() => h.conn.status === 'connected')
+    const ref = { projectId: DEMO_PROJECT_ID, workflowId: DEMO_WORKFLOW_ID }
+    await assert.rejects(h.conn.request('workflow.run', { ...ref, inputs: { ask: false } }), { code: 'BAD_REQUEST', message: 'choose a worktree' })
+    await assert.rejects(h.conn.request('workflow.run', { ...ref, worktreeId: 'wt-main', inputs: {} }), { code: 'BAD_REQUEST', message: 'input ask is required' })
+    await assert.rejects(h.conn.request('workflow.run', { ...ref, worktreeId: 'nope', inputs: { ask: false } }), { code: 'NOT_FOUND' })
+    await assert.rejects(h.conn.request('workflow.run', { ...ref, worktreeId: 'wt-main', inputs: { ask: false }, trigger: { kind: 'manual' } }), { message: 'Not available in the demo' })
+    const quick = await h.conn.request('workflow.run', { ...ref, worktreeId: 'wt-main', inputs: { ask: false, note: 'hi' } })
+    assert.equal(quick.status, 'running')
+    const run = h.server.state.runs.find((r) => r.id === quick.runId)
+    assert.equal(h.server.state.runs[0], run, 'newest first')
+    assert.deepEqual(run.inputs, { ask: false, note: 'hi' })
+    await until(() => run.status === 'succeeded')
+    assert.deepEqual(run.steps.map((s) => s.nodeId), ['start', 'tests', 'check', 'tag', 'done'])
+    const asking = await h.conn.request('workflow.run', { ...ref, worktreeId: 'wt-main', inputs: { ask: true } })
+    const second = h.server.state.runs.find((r) => r.id === asking.runId)
+    await until(() => second.status === 'waiting')
+    assert.equal(h.server.state.project.pendingDecisions.length, 2)
+  } finally {
+    h.close()
+  }
+})
+
+test('demo: a run is cancelled once; a disposed demo leaves no run timer behind', async () => {
+  const h = harness()
+  try {
+    await until(() => h.conn.status === 'connected')
+    const ref = { projectId: DEMO_PROJECT_ID }
+    await h.conn.request('workflowRun.cancel', { ...ref, runId: DEMO_WAITING_RUN_ID })
+    const run = h.server.state.runs.find((r) => r.id === DEMO_WAITING_RUN_ID)
+    assert.equal(run.status, 'cancelled')
+    assert.equal(run.steps.at(-1).status, 'cancelled')
+    assert.equal(h.server.state.project.pendingDecisions, undefined)
+    await assert.rejects(h.conn.request('workflowRun.cancel', { ...ref, runId: DEMO_WAITING_RUN_ID }), { code: 'BAD_REQUEST', message: 'the run already cancelled' })
+    await assert.rejects(h.conn.request('workflowRun.get', { ...ref, runId: 'nope' }), { code: 'NOT_FOUND' })
+  } finally {
+    h.close()
+  }
+  const pending = new Map()
+  let n = 0
+  const clock = { now: () => 1_000_000_000_000, setTimeout: (fn) => (pending.set(++n, fn), n), clearTimeout: (handle) => pending.delete(handle) }
+  const server = new DemoServer({ clock, tickMs: 1_000_000 })
+  server.later(() => assert.fail('ran after dispose'), 5)
+  assert.ok(pending.size >= 1)
+  server.dispose()
+  for (const fn of pending.values()) fn()
+})

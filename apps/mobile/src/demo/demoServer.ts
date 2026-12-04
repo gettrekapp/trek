@@ -8,6 +8,7 @@ import { DemoError, notInDemo } from './demoError.ts'
 import { DEMO_HANDLERS, type DemoHandler } from './demoHandlers.ts'
 import { allSessions, attentionOf, setStatus } from './demoProject.ts'
 import { DemoTerminals, type PtyListener } from './demoTerminals.ts'
+import { syncWorkflows } from './demoWorkflows.ts'
 
 export const DEMO_SERVER_UUID = '6f1d2c3b-0000-4000-8000-000000000de0'
 export const DEMO_SERVER_NAME = 'Demo server'
@@ -27,7 +28,10 @@ export const DEMO_CAPABILITIES: string[] = [
   CAPABILITY.ui,
   CAPABILITY.automations,
   // A current server tears down itself (plugins E1): the phone asks for the plan (always empty here) instead of the desktop's blocker.
-  CAPABILITY.worktreeTeardown
+  CAPABILITY.worktreeTeardown,
+  // Workflows (W4b): one Run by hand workflow, its runs, and its Request decision answered from the phone.
+  CAPABILITY.workflows,
+  CAPABILITY.workflowRequest
 ]
 
 /** How the demo's sockets close when it is disposed: `removed` stops the client retrying */
@@ -51,6 +55,8 @@ export interface DemoOptions {
   stepMs?: number
   /** ms between a working session's lines (default 4000) */
   tickMs?: number
+  /** ms between a workflow run's steps (default 1500) */
+  workflowStepMs?: number
 }
 
 /** One connection, as its socket sees it */
@@ -113,7 +119,11 @@ export class DemoServer {
   readonly state: DemoState
   readonly clock: DemoClock
   readonly terminals: DemoTerminals
+  /** ms between a workflow run's steps */
+  readonly workflowStepMs: number
   private readonly tickMs: number
+  /** Timers set with later(), cleared by dispose() */
+  private readonly timers = new Set<unknown>()
   private readonly connections = new Set<Connection>()
   private readonly revs = new Map<string, number>()
   private lastAttention: string
@@ -124,6 +134,7 @@ export class DemoServer {
   constructor(options: DemoOptions = {}) {
     this.clock = options.clock ?? realClock
     this.tickMs = options.tickMs ?? 4000
+    this.workflowStepMs = options.workflowStepMs ?? 1500
     this.state = initialDemoState(this.clock.now())
     this.terminals = new DemoTerminals(this.clock, options.stepMs ?? 250)
     for (const { session, worktree } of allSessions(this.state.project)) {
@@ -148,6 +159,8 @@ export class DemoServer {
     this.disposed = true
     if (this.tickTimer !== null) this.clock.clearTimeout(this.tickTimer)
     this.tickTimer = null
+    for (const t of this.timers) this.clock.clearTimeout(t)
+    this.timers.clear()
     this.terminals.dispose()
     for (const c of [...this.connections]) c.end(DEMO_ENDED)
     this.connections.clear()
@@ -163,8 +176,19 @@ export class DemoServer {
     return `${prefix}-${++this.ids}`
   }
 
-  /** Call after any change to the project: subscribers get the new tree, and the attention list when it changed */
+  /** Runs `fn` after `ms`, unless the demo is disposed first */
+  later(fn: () => void, ms: number): void {
+    if (this.disposed) return
+    const handle = this.clock.setTimeout(() => {
+      this.timers.delete(handle)
+      if (!this.disposed) fn()
+    }, ms)
+    this.timers.add(handle)
+  }
+
+  /** Call after any change to the project or its workflow runs: subscribers get the new tree, and the attention list when it changed */
   changed(): void {
+    syncWorkflows(this.state.project, this.state.runs)
     this.publish(projectTopic(DEMO_PROJECT_ID), this.state.project)
     const entries = attentionOf(this.state, this.clock.now())
     const json = JSON.stringify(entries)
