@@ -50,9 +50,10 @@ import {
   thresholdText,
   triggerChoices
 } from '../workflowGraph'
-import { DECIDE_PROVIDER_OPTIONS, PR_EVENT_LABEL, branchChoices, prEventChoices, prEventsOf, saveNotice, schedulePin, supportedTimeZones, timeZoneChoices } from '../workflows'
+import { DECIDE_PROVIDER_OPTIONS, PR_EVENT_LABEL, branchChoices, prEventChoices, prEventsOf, saveNotice, schedulePin, statusSelect, supportedTimeZones, timeZoneChoices } from '../workflows'
 import type { ScopePath } from '../workflowScope'
 import { scopeForStep, scopePaths, sessionSources } from '../workflowScope'
+import { useTicketStatuses } from './useTicketStatuses'
 import { AgentNote } from './AgentBits'
 import { ConditionField } from './ConditionField'
 import { ExpressionField } from './ExpressionField'
@@ -349,11 +350,50 @@ function KindFields({ node, draft, scope, disabled, set }: KindProps): React.JSX
     case 'trigger.task':
       return <TaskTriggerFields />
     case 'action.setTicketStatus':
+      return <TicketStatusFields node={node} disabled={disabled} set={set} />
     case 'action.commentOnPr':
-      return null // W3b: Task 10 draws their fields
+      return (
+        <ExpressionField
+          label="Comment"
+          kind="template"
+          multiline
+          value={text(c.body)}
+          scope={scope}
+          disabled={disabled}
+          onChange={(v) => set({ body: v }, 'body')}
+          hint="Posted on the worktree's linked pull request, as the account the server is signed in with. At most 10 000 characters once filled in."
+        />
+      )
     case 'decide.request':
       return null // StepInspector draws RequestFields, which needs the graph
   }
+}
+
+// ---- Writes (W3b) ---------------------------------------------------------------------------------------
+
+/**
+ * A Set ticket status step: a status name from the project's ticket provider (workflow.ticketStatuses). A stored name the
+ * list lacks stays selected, marked; without a list (asking, unsupported, failed) the select keeps the stored name and says
+ * why. A problem with the provider shows only when the step runs: the workflow still saves.
+ */
+function TicketStatusFields({ node, disabled, set }: { node: WorkflowNode; disabled: boolean; set(patch: Record<string, unknown>, field?: string): void }): React.JSX.Element {
+  const view = useTicketStatuses()
+  const stored = text(node.config.status)
+  // The answer's provider is already the plugin's name: "(not found in <provider>)"
+  const { options, hint } = statusSelect(view, stored)
+  return (
+    <label className="wf-field wf-ticket-status">
+      <span className="wf-field-label">Status</span>
+      <select aria-label="Status" value={stored} disabled={disabled} onChange={(e) => set({ status: e.target.value })}>
+        {options.map((o) => (
+          <option key={o.value} value={o.value} data-teams={o.teams} title={o.teams ? `Teams: ${o.teams.split(' ').join(', ')}` : undefined}>
+            {o.label}
+          </option>
+        ))}
+      </select>
+      <span className="wf-field-hint muted wf-ticket-status-hint">{hint}</span>
+    </label>
+  )
 }
 
 // ---- Event triggers (W3a) -----------------------------------------------------------------------------

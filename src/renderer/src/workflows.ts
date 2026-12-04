@@ -9,6 +9,7 @@ import type {
   RunBy,
   RunStatus,
   RunTrigger,
+  TicketStatuses,
   Workflow,
   WorkflowInput,
   WorkflowInputDraft,
@@ -502,6 +503,57 @@ export function prEventChoices(config: Record<string, unknown>, writes: boolean)
   }))
 }
 
+// ---- Set ticket status (W3b) --------------------------------------------------------------------------
+
+/** What a Set ticket status inspector has: null while asking, the server's answer, or why the ask failed */
+export type TicketStatusesView = TicketStatuses | { failed: string } | null
+
+/** One option of the status select: `teams` (space-separated) are the teams that have it, for the smoke and a title */
+export interface StatusOption {
+  value: string
+  label: string
+  teams: string
+}
+
+/**
+ * Whether the status select may ask the server now. `writes`: the window's workflowWrites feature; `welcomed`: its server's
+ * capabilities are known (a welcome arrived). Before the handshake and during a reconnect the feature reads false only because
+ * nothing is known yet, and asking would answer "update it": wait (the select shows it is asking) until the welcome decides.
+ */
+export function statusesAsk(writes: boolean, welcomed: boolean): 'ask' | 'wait' {
+  return writes || welcomed ? 'ask' : 'wait'
+}
+
+/** The hint under a listed status select */
+export const TICKET_STATUS_HINT = "Set in the ticket's own team; a team without a status of that name fails the step."
+
+/**
+ * The status select of a Set ticket status step. With a list: the statuses in the provider's order, each naming its teams when
+ * only some teams have it, and a stored name the list lacks first, marked "(not found in <provider>)" (the answer's
+ * `provider` is the plugin's name). Without one (asking, unsupported, failed): the stored name as it is, and why. An empty
+ * stored name shows "Choose a status".
+ */
+export function statusSelect(view: TicketStatusesView, stored: string): { options: StatusOption[]; hint: string } {
+  const listed = view && 'statuses' in view ? view : null
+  const options: StatusOption[] = []
+  if (stored === '') options.push({ value: '', label: 'Choose a status', teams: '' })
+  else if (!listed) options.push({ value: stored, label: stored, teams: '' })
+  else if (!listed.statuses.some((s) => s.name === stored)) options.push({ value: stored, label: `${stored} (not found in ${listed.provider})`, teams: '' })
+  if (listed) {
+    const every = new Set(listed.statuses.flatMap((s) => s.teams)).size
+    for (const s of listed.statuses) {
+      const some = s.teams.length > 0 && s.teams.length < every
+      options.push({ value: s.name, label: some ? `${s.name} (${s.teams.join(', ')})` : s.name, teams: s.teams.join(' ') })
+    }
+  }
+  let hint: string
+  if (view === null) hint = 'Asking the server for the statuses…'
+  else if ('failed' in view) hint = `Couldn't list the statuses: ${view.failed}`
+  else if ('unsupported' in view) hint = view.unsupported
+  else hint = view.statuses.length === 0 ? `${view.provider} has no statuses` : TICKET_STATUS_HINT
+  return { options, hint }
+}
+
 /** A Schedule trigger's pinned worktree (a repository of the project and a branch, maybe still being typed); null: none */
 export function schedulePin(config: Record<string, unknown>): { repoId: string; branch: string } | null {
   const w = config.worktree
@@ -742,6 +794,10 @@ export function nodeSummary(n: WorkflowNode): string {
       return firstLine(c.ticket) || 'No ticket yet'
     case 'action.linkPr':
       return firstLine(c.url) || 'No link yet'
+    case 'action.setTicketStatus':
+      return typeof c.status === 'string' && c.status.trim() !== '' ? `Set ticket to ${firstLine(c.status, 60)}` : 'Set ticket status'
+    case 'action.commentOnPr':
+      return firstLine(c.body, 40) || 'Comment on PR'
     case 'decide.ask': {
       const mode = c.mode === 'yesno' || c.mode === 'score' ? c.mode : 'choice'
       return `${DECIDE_MODE_WORDS[mode]} · ${firstLine(c.question, 60) || 'No question yet'}`
