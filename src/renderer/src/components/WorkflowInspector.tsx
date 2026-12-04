@@ -553,11 +553,12 @@ function TaskTriggerFields(): React.JSX.Element {
 /**
  * The trigger's Replace trigger: another kind this server runs, in the same place, its connection kept. One
  * onChange with no coalesce key, so the swap is one undo step. Without workflowTriggers an event trigger
- * shows as itself ("needs a newer server") and only Run by hand is offered.
+ * shows as itself ("needs a newer server") and only Run by hand is offered; without workflowTicketTrigger the
+ * same goes for a ticket trigger.
  */
 function ReplaceTrigger({ graph, node, disabled, onChange }: { graph: Graph; node: WorkflowNode; disabled: boolean; onChange(next: Graph, coalesce?: string): void }): React.JSX.Element | null {
   const features = useFeatures()
-  const select = replaceTriggerOptions(node.kind, triggerChoices(features.workflowTriggers))
+  const select = replaceTriggerOptions(node.kind, triggerChoices(features.workflowTriggers, features.workflowTicketTrigger))
   if (!select) return null
   return (
     <label className="wf-field wf-replace-trigger">

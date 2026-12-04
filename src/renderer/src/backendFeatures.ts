@@ -20,6 +20,7 @@ export type FeatureName =
   | 'workflowRequest'
   | 'workflowTriggers'
   | 'workflowWrites'
+  | 'workflowTicketTrigger'
   | 'history'
   | 'projectHistory'
   | 'mcpTools'
@@ -48,6 +49,7 @@ export const FEATURE_NAMES: readonly FeatureName[] = [
   'workflowRequest',
   'workflowTriggers',
   'workflowWrites',
+  'workflowTicketTrigger',
   'history',
   'projectHistory',
   'mcpTools',
@@ -75,6 +77,7 @@ export const NO_FEATURES: BackendFeatures = Object.fromEntries(FEATURE_NAMES.map
  * - Request decision steps need `workflowRequest`: an older server refuses a `decide.request` node and has no `workflowRun.answer`.
  * - Event triggers (schedule, PR event, task started), a hand run's test event, the missed-runs answer for a workflow and Start with workflow on a task need `workflowTriggers`: an older server refuses those trigger kinds and has none of the rest.
  * - Set ticket status and Comment on PR steps, the PR trigger's Approved / Changes requested events and the status list need `workflowWrites`: an older server refuses those kinds and events and has no `workflow.ticketStatuses`.
+ * - The Ticket status changed trigger needs `workflowTicketTrigger`: an older server refuses a `trigger.ticket` node and its test event.
  * - The History tab needs `history`: an older server records nothing.
  * - The History page needs `projectHistory`: an older server keeps branch history only.
  * - The quick button editor's MCP tool list needs `mcpTools`: an older server has no `mcpTools.list`.
@@ -115,6 +118,7 @@ export const V2_FEATURES: BackendFeatures = {
   workflowRequest: true,
   workflowTriggers: true,
   workflowWrites: true,
+  workflowTicketTrigger: true,
   history: true,
   projectHistory: true,
   mcpTools: true,
@@ -147,6 +151,7 @@ const CAPABILITY_FOR: Partial<Record<FeatureName, string>> = {
   workflowRequest: 'workflowRequest',
   workflowTriggers: 'workflowTriggers',
   workflowWrites: 'workflowWrites',
+  workflowTicketTrigger: 'workflowTicketTrigger',
   history: 'history',
   projectHistory: 'projectHistory',
   mcpTools: 'mcpTools',
