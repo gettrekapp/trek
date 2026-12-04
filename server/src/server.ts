@@ -56,6 +56,7 @@ import { migrateAutomationRuns } from './history/migrate.ts'
 import { WorkflowEngine } from './workflows/engine.ts'
 import { createWorkflowEnv } from './workflows/env.ts'
 import { WorkflowRunStore } from './workflows/runStore.ts'
+import { createTriggerRouter, worktreeOnBranch, type TriggerRouter } from './workflows/triggers.ts'
 import { decisionRecorder } from './history/sessionRecorder.ts'
 import { HistoryStore } from './history/store.ts'
 import { PromoteRequests } from './promote/requests.ts'
@@ -267,6 +268,10 @@ export function startServer(
     activity
   })
 
+  // Workflows' event triggers (W3a): set below, once the engine exists. Declared before the PR watcher,
+  // whose W3a hooks (quietTargets, onPrEvent) read it; undefined on a server that runs no workflows.
+  let workflowTriggers: TriggerRouter | undefined
+
   // Set once the connections exist (below): the first sign-in answer comes after this function returns.
   let prWatchChanged = (_available: boolean): void => {}
   // No registry means no PR providers: nothing to watch through.
@@ -324,6 +329,15 @@ export function startServer(
     activity.subscribe((e) => {
       if (e.kind === 'session.status') workflows.onSessionStatus(e.projectId, e.terminalId, e.to)
       else if (e.kind === 'session.closed' || e.kind === 'session.stopped') workflows.onSessionStatus(e.projectId, e.terminalId, 'exited')
+    })
+  }
+  // Workflows' event triggers (W3a): the schedule, the PR watch and task.start start runs through it
+  if (workflows) {
+    workflowTriggers = createTriggerRouter({
+      engine: workflows,
+      workflows: (projectId) => projects.require(projectId).workflows ?? [],
+      worktreeFor: (projectId, repoId, branch) => worktreeOnBranch(projects.require(projectId), repoId, branch),
+      log: (message) => console.error(message)
     })
   }
   const toolCatalog = new ToolCatalog({ coreTools: trekTools, configured: (paths) => agentMcpServers(agents, paths) })
@@ -950,6 +964,7 @@ export function startServer(
         automations,
         workflows,
         workflowRuns,
+        workflowTriggers,
         activity,
         promoteRequests,
         promoteRecoveryDir: options.promoteRecoveryDir,
