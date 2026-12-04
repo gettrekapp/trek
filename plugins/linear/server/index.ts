@@ -1,7 +1,8 @@
 // The Linear plugin's server half (plugin system phase 2; phase 5b's linear.*): the server's API
-// key, issue lookups, its tickets (set_worktree_ticket) and its workspace setting's check. Wire
-// names unchanged: `linear.status`, `linear.setKey`, `linear.clearKey`, `linear.issues`.
-import { defineServerPlugin, optionalFlag, pluginError, requireApiKey, type ServerPluginHost } from '../../../src/shared/plugins/server.ts'
+// key, issue lookups, its tickets (set_worktree_ticket), their statuses for workflows (W3b) and its
+// workspace setting's check. Wire names unchanged: `linear.status`, `linear.setKey`,
+// `linear.clearKey`, `linear.issues`.
+import { defineServerPlugin, optionalFlag, pluginError, requireApiKey, type ServerPluginHost, type TicketWriter } from '../../../src/shared/plugins/server.ts'
 import { LINEAR_MANIFEST } from '../manifest.ts'
 import { WORKSPACE_SETTING, linearTickets, workspaceProblem } from '../shared/ticket.ts'
 import { createLinearService } from './linearService.ts'
@@ -19,6 +20,12 @@ function requireIssueIds(value: unknown): string[] {
 
 export function setupLinear(host: ServerPluginHost, options: { fetch?: typeof fetch } = {}) {
   const linear = createLinearService({ key: host.secret('linear'), endpoint: host.testEndpoint('TREK_SERVER_LINEAR_URL'), fetch: options.fetch })
+  // Workflows W3b: Set ticket status and its status list
+  const ticketWriter: TicketWriter = {
+    id: linearTickets.id,
+    listStatuses: (signal) => linear.workflowStates(signal),
+    setStatus: (ticketId, status, signal) => linear.setStatus(ticketId, status, signal)
+  }
   return {
     handlers: {
       status: () => ({ hasKey: linear.hasKey() }),
@@ -38,6 +45,7 @@ export function setupLinear(host: ServerPluginHost, options: { fetch?: typeof fe
       issues: (p: Record<string, unknown>) => linear.issues(requireIssueIds(p.ids))
     },
     ticketProvider: linearTickets,
+    ticketWriter,
     checkProjectSetting: (key: string, value: string) => (key === WORKSPACE_SETTING ? workspaceProblem(value) : null)
   }
 }

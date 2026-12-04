@@ -1,14 +1,32 @@
 // Linear's ticket lookups with the server's API key (phase 5b; the Linear plugin's since plugin
-// system phase 2). The key is in a slot the host owns (the server's secrets file), and the endpoint
-// can be pointed elsewhere (a test's stub server).
+// system phase 2), and the workflows' writes (Workflows W3b): every team's statuses, and an issue's
+// status set by name. The key is in a slot the host owns (the server's secrets file), and the
+// endpoint can be pointed elsewhere (a test's stub server).
 import type { LinearIssue, LinearKeyResult } from '../shared/types.ts'
 import { LINEAR_ISSUE_ID } from '../shared/ticket.ts'
-import { MAX_JSON_BYTES, PRESENT_ERROR, readBodyCapped, type KeySlot } from '../../../src/shared/plugins/server.ts'
+import { MAX_JSON_BYTES, PRESENT_ERROR, pluginError, readBodyCapped, type KeySlot, type TicketStatusChoice } from '../../../src/shared/plugins/server.ts'
 
 export const LINEAR_ENDPOINT = 'https://api.linear.app/graphql'
 /** Linear caps query complexity, so large lookups are split into batches. */
 const BATCH_SIZE = 50
 const TIMEOUT_MS = 15_000
+/** workflowStates' page size, and the most pages read (1000 states: far past any workspace's) */
+const STATES_PAGE = 250
+const STATES_MAX_PAGES = 4
+/** How long a status list is kept (the canvas may ask for it repeatedly) */
+export const STATUS_CACHE_MS = 60_000
+/** A Linear failure in a step's message is cut to this many characters */
+const MAX_ERROR = 500
+/** A status name a Set ticket status step can store, at most */
+const MAX_STATUS_NAME = 100
+/** Linear's state types, in the order the picker lists them; any other type (triage) comes after them */
+const KIND_ORDER = ['backlog', 'unstarted', 'started', 'completed', 'canceled']
+export const NO_KEY = 'Linear has no API key: add it in Settings → Plugins → Linear'
+
+const STATES_QUERY =
+  'query ($first: Int!, $after: String) { workflowStates(first: $first, after: $after) { nodes { name type color position team { key } } pageInfo { hasNextPage endCursor } } }'
+const ISSUE_STATES_QUERY = 'query ($id: String!) { issue(id: $id) { id state { name } team { key states(first: 250) { nodes { id name } } } } }'
+const SET_STATE_MUTATION = 'mutation ($id: String!, $stateId: String!) { issueUpdate(id: $id, input: { stateId: $stateId }) { success issue { state { name } } } }'
 
 export interface LinearService {
   hasKey(): boolean
@@ -24,6 +42,17 @@ export interface LinearService {
   clearKey(): void
   /** The issues that exist and the key can see; unknown ids are left out, and none without a key. */
   issues(ids: string[]): Promise<LinearIssue[]>
+  /**
+   * Every team's workflow states the key can see, folded by exact name (foldStates); kept for
+   * STATUS_CACHE_MS per key (Workflows W3b). NOT_CONFIGURED without a key; UPSTREAM when Linear fails.
+   */
+  workflowStates(signal?: AbortSignal): Promise<TicketStatusChoice[]>
+  /**
+   * Sets the issue's state to its own team's state named exactly `name` (Workflows W3b); an issue
+   * already there is not written (`changed: false`). BAD_REQUEST (not a Linear id, no name),
+   * NOT_CONFIGURED (no key), NOT_FOUND (no such issue; "<TEAM> has no status named <name>"), UPSTREAM.
+   */
+  setStatus(identifier: string, name: string, signal?: AbortSignal): Promise<{ previous: string; status: string; changed: boolean }>
 }
 
 interface GraphQLResponse<T> {
@@ -38,17 +67,62 @@ interface RawIssue {
   state: { name: string; type: string; color: string }
 }
 
+const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
+const str = (v: unknown): string => (typeof v === 'string' ? v : '')
+const nodesOf = (connection: unknown): Record<string, unknown>[] => (isRecord(connection) && Array.isArray(connection.nodes) ? connection.nodes.filter(isRecord) : [])
+const copyChoices = (list: readonly TicketStatusChoice[]): TicketStatusChoice[] => list.map((c) => ({ ...c, teams: [...c.teams] }))
 
-export function createLinearService(options: { key: KeySlot; endpoint?: string; fetch?: typeof fetch }): LinearService {
+/** A failure of Linear's as a step shows it: "Linear: …" (Linear's words; never the key), at most MAX_ERROR characters */
+function upstream(message: string): Error {
+  const text = message.startsWith('Linear') ? message : `Linear: ${message}`
+  return pluginError('UPSTREAM', text.length > MAX_ERROR ? `${text.slice(0, MAX_ERROR - 1)}…` : text)
+}
+
+/**
+ * Linear's workflow states folded by exact name (Workflows W3b): one choice per name, with the keys
+ * of the teams that have it (sorted) and the first one's type and color; sorted by type (backlog,
+ * unstarted, started, completed, canceled, then any other) and then the first one's position. A name
+ * a step can't store (empty, over 100 characters) is left out.
+ */
+export function foldStates(states: readonly unknown[]): TicketStatusChoice[] {
+  const byName = new Map<string, { choice: TicketStatusChoice; rank: number; position: number }>()
+  for (const state of states) {
+    if (!isRecord(state)) continue
+    const name = str(state.name)
+    if (!name || name.length > MAX_STATUS_NAME) continue
+    const team = isRecord(state.team) ? str(state.team.key) : ''
+    const found = byName.get(name)
+    if (found) {
+      if (team && !found.choice.teams.includes(team)) found.choice.teams.push(team)
+      continue
+    }
+    const kind = str(state.type)
+    const color = str(state.color)
+    const rank = KIND_ORDER.indexOf(kind)
+    byName.set(name, {
+      choice: { name, ...(kind ? { kind } : {}), ...(color ? { color } : {}), teams: team ? [team] : [] },
+      rank: rank < 0 ? KIND_ORDER.length : rank,
+      position: typeof state.position === 'number' && Number.isFinite(state.position) ? state.position : 0
+    })
+  }
+  return [...byName.values()]
+    .sort((a, b) => a.rank - b.rank || a.position - b.position || (a.choice.name < b.choice.name ? -1 : a.choice.name > b.choice.name ? 1 : 0))
+    .map((e) => ({ ...e.choice, teams: [...e.choice.teams].sort() }))
+}
+
+export function createLinearService(options: { key: KeySlot; endpoint?: string; fetch?: typeof fetch; now?: () => number }): LinearService {
   const endpoint = options.endpoint ?? LINEAR_ENDPOINT
   const doFetch = options.fetch ?? fetch
+  const now = options.now ?? Date.now
+  /** The last status list, for the key it was read with */
+  let statusCache: { key: string; at: number; statuses: TicketStatusChoice[] } | undefined
 
-  async function graphql<T>(apiKey: string, query: string, variables: Record<string, unknown> = {}): Promise<GraphQLResponse<T>> {
+  async function graphql<T>(apiKey: string, query: string, variables: Record<string, unknown> = {}, signal?: AbortSignal): Promise<GraphQLResponse<T>> {
     const res = await doFetch(endpoint, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: apiKey },
       body: JSON.stringify({ query, variables }),
-      signal: AbortSignal.timeout(TIMEOUT_MS)
+      signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(TIMEOUT_MS)]) : AbortSignal.timeout(TIMEOUT_MS)
     })
     if (res.status === 401) throw new Error('Linear rejected the API key')
     if (!res.ok && res.status !== 400) throw new Error(`Linear API returned ${res.status}`)
@@ -58,6 +132,23 @@ export function createLinearService(options: { key: KeySlot; endpoint?: string; 
     } catch {
       // A proxy's HTML error page, say: report the status, not a JSON parse error.
       throw new Error(res.ok ? "Linear's reply is not JSON" : `Linear API returned ${res.status}`)
+    }
+  }
+
+  /** The stored key, or NOT_CONFIGURED (a secrets file that can't be read throws its own error) */
+  function keyOrThrow(): string {
+    const apiKey = options.key.get()
+    if (!apiKey) throw pluginError('NOT_CONFIGURED', NO_KEY)
+    return apiKey
+  }
+
+  /** graphql for the workflows' calls: Linear failing (unreachable, a status, not JSON, a timeout) is UPSTREAM; the caller's abort is rethrown as it came */
+  async function request<T>(apiKey: string, query: string, variables: Record<string, unknown>, signal?: AbortSignal): Promise<GraphQLResponse<T>> {
+    try {
+      return await graphql<T>(apiKey, query, variables, signal)
+    } catch (err) {
+      if (signal?.aborted) throw err
+      throw upstream(err instanceof Error ? err.message : String(err))
     }
   }
 
@@ -108,6 +199,49 @@ export function createLinearService(options: { key: KeySlot; endpoint?: string; 
       const batches: string[][] = []
       for (let i = 0; i < valid.length; i += BATCH_SIZE) batches.push(valid.slice(i, i + BATCH_SIZE))
       return (await Promise.all(batches.map((b) => fetchBatch(apiKey, b)))).flat()
+    },
+
+    async workflowStates(signal) {
+      const apiKey = keyOrThrow()
+      if (statusCache && statusCache.key === apiKey && now() - statusCache.at < STATUS_CACHE_MS) return copyChoices(statusCache.statuses)
+      const states: unknown[] = []
+      let after: string | null = null
+      for (let page = 0; page < STATES_MAX_PAGES; page++) {
+        const { data, errors }: GraphQLResponse<{ workflowStates?: unknown }> = await request<{ workflowStates?: unknown }>(apiKey, STATES_QUERY, { first: STATES_PAGE, after }, signal)
+        const connection = data?.workflowStates
+        if (!isRecord(connection)) throw upstream(errors?.[0]?.message ?? 'the reply has no workflow states')
+        states.push(...nodesOf(connection))
+        const info: Record<string, unknown> = isRecord(connection.pageInfo) ? connection.pageInfo : {}
+        if (info.hasNextPage !== true || typeof info.endCursor !== 'string' || info.endCursor === '') break
+        after = info.endCursor
+      }
+      const statuses = foldStates(states)
+      statusCache = { key: apiKey, at: now(), statuses }
+      return copyChoices(statuses)
+    },
+
+    async setStatus(identifier, name, signal) {
+      if (typeof identifier !== 'string' || !LINEAR_ISSUE_ID.test(identifier)) throw pluginError('BAD_REQUEST', `${String(identifier)} is not a Linear issue id`)
+      if (typeof name !== 'string' || name.trim() === '') throw pluginError('BAD_REQUEST', 'a status name is required')
+      const apiKey = keyOrThrow()
+      const found = await request<{ issue?: unknown }>(apiKey, ISSUE_STATES_QUERY, { id: identifier }, signal)
+      const issue = found.data?.issue
+      if (!isRecord(issue) || typeof issue.id !== 'string') {
+        const message = found.errors?.[0]?.message
+        // Linear answers an issue that isn't there (or the key can't see) with "Entity not found"
+        if (message && !/not found/i.test(message)) throw upstream(message)
+        throw pluginError('NOT_FOUND', `Linear has no issue ${identifier} (or the API key can't see it)`)
+      }
+      const previous = isRecord(issue.state) ? str(issue.state.name) : ''
+      const team: Record<string, unknown> = isRecord(issue.team) ? issue.team : {}
+      const target = nodesOf(team.states).find((s) => s.name === name)
+      if (!target || typeof target.id !== 'string') throw pluginError('NOT_FOUND', `${str(team.key) || 'Its team'} has no status named ${name}`)
+      if (previous === name) return { previous, status: name, changed: false }
+      const updated = await request<{ issueUpdate?: unknown }>(apiKey, SET_STATE_MUTATION, { id: issue.id, stateId: target.id }, signal)
+      const result = updated.data?.issueUpdate
+      if (!isRecord(result) || result.success !== true) throw upstream(updated.errors?.[0]?.message ?? 'the status was not changed')
+      const stateNow = isRecord(result.issue) && isRecord(result.issue.state) ? str(result.issue.state.name) : ''
+      return { previous, status: stateNow || name, changed: true }
     }
   }
 }
