@@ -635,12 +635,21 @@ test('ticketTriggerNames / ticketTriggerNamesWith: the stored names once each, i
   assert.deepEqual(ticketTriggerNames({ to: ['In Review', 'Done', 'In Review', '', '  ', 7, null], from: [] }, 'to'), ['In Review', 'Done'])
   assert.deepEqual(ticketTriggerNames({ to: 'In Review' }, 'to'), [], 'not a list')
   assert.deepEqual(ticketTriggerNames({}, 'from'), [])
-  assert.deepEqual(ticketTriggerNamesWith(['In Review'], 'Done', true), ['In Review', 'Done'])
-  assert.deepEqual(ticketTriggerNamesWith(['In Review', 'Done'], 'In Review', true), ['In Review', 'Done'], 'already ticked: it stays where it is')
-  assert.deepEqual(ticketTriggerNamesWith(['In Review', 'Done'], 'In Review', false), ['Done'])
-  assert.deepEqual(ticketTriggerNamesWith(['Done'], 'Done', false), [], 'none left: its check says so (to) or any status (from)')
-  assert.deepEqual(ticketTriggerNamesWith(undefined, 'Todo', true), ['Todo'])
-  assert.deepEqual(ticketTriggerNamesWith(['Todo', 3, ''], 'Done', true), ['Todo', 'Done'], 'junk dropped')
+  assert.deepEqual(ticketTriggerNamesWith({ to: ['In Review'] }, 'to', 'Done', true), ['In Review', 'Done'])
+  assert.deepEqual(ticketTriggerNamesWith({ to: ['In Review', 'Done'] }, 'to', 'In Review', true), ['In Review', 'Done'], 'already ticked: it stays where it is')
+  assert.deepEqual(ticketTriggerNamesWith({ to: ['In Review', 'Done'] }, 'to', 'In Review', false), ['Done'])
+  assert.deepEqual(ticketTriggerNamesWith({ to: ['Done'] }, 'to', 'Done', false), [], 'none left: its check says so (to) or any status (from)')
+  assert.deepEqual(ticketTriggerNamesWith({}, 'to', 'Todo', true), ['Todo'])
+  assert.deepEqual(ticketTriggerNamesWith({ to: ['Todo', 3, ''] }, 'to', 'Done', true), ['Todo', 'Done'], 'junk dropped')
+  // Built on the cleaned names (as the card and the checkboxes show them)
+  assert.deepEqual(ticketTriggerNamesWith({ to: [' Done ', 'In Review'] }, 'to', 'Done', false), ['In Review'], 'a stored name with spaces unticks')
+  assert.deepEqual(ticketTriggerNamesWith({ to: [' Done '] }, 'to', 'Done', true), ['Done'], 'ticking it again: once, trimmed')
+  assert.deepEqual(
+    ticketTriggerNamesWith({ to: ['Todo', '{{ x }}', 'x'.repeat(101), 'Bad\u0007', 'Todo '] }, 'to', 'Done', true),
+    ['Todo', 'Done'],
+    'invalid stored names dropped on a tick'
+  )
+  assert.deepEqual(ticketTriggerNamesWith({ to: ['Done'], from: ['Todo', ' Todo'] }, 'from', 'In Progress', true), ['Todo', 'In Progress'], 'from: its own list')
 })
 
 test("statusChecks: the provider's statuses as checkboxes with team hints; a ticked name not listed stays first, marked; why there is no list", () => {

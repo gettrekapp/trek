@@ -569,9 +569,6 @@ function statusListHint(view: TicketStatusesView): string | null {
 /** The note under a ticket trigger's fields */
 export const TICKET_TRIGGER_NOTE = 'Runs for worktrees with a linked ticket. Checked about once a minute.'
 
-/** Status names as stored, for a checkbox's tick or untick: strings with some text, once each, in order; anything else left out */
-const statusNames = (v: unknown): string[] => (Array.isArray(v) ? [...new Set(v.filter((n): n is string => typeof n === 'string' && n.trim() !== ''))] : [])
-
 /**
  * A ticket trigger's status names in `to` or `from`, read as the server reads them (Task 3's ticketTriggerStatuses: trimmed,
  * each once, in order; anything that can't be a name left out), so the card, the inspector and the test event agree with
@@ -581,9 +578,12 @@ export function ticketTriggerNames(config: Record<string, unknown>, key: 'to' | 
   return ticketTriggerStatuses(config)[key]
 }
 
-/** A ticket trigger's stored `to` or `from` with one name ticked (added at the end) or unticked; anything else dropped */
-export function ticketTriggerNamesWith(current: unknown, name: string, on: boolean): string[] {
-  const names = statusNames(current)
+/**
+ * A ticket trigger's `to` or `from` with one name ticked (added at the end) or unticked, built on its cleaned names
+ * (ticketTriggerNames): a stored " Done " unticks as "Done", and a name the server can't take is dropped
+ */
+export function ticketTriggerNamesWith(config: Record<string, unknown>, key: 'to' | 'from', name: string, on: boolean): string[] {
+  const names = ticketTriggerNames(config, key)
   if (!on) return names.filter((n) => n !== name)
   return names.includes(name) ? names : [...names, name]
 }

@@ -575,7 +575,7 @@ function TicketTriggerFields({ node, disabled, set }: { node: WorkflowNode; disa
       <fieldset className="wf-inspector-section wf-trigger-ticket-to" disabled={disabled}>
         <legend className="wf-inspector-heading">Changes to</legend>
         {toChecks.checks.map((s) => (
-          <StatusCheckbox key={s.name} check={s} onChange={(on) => set({ to: ticketTriggerNamesWith(node.config.to, s.name, on) })} />
+          <StatusCheckbox key={s.name} check={s} onChange={(on) => set({ to: ticketTriggerNamesWith(node.config, 'to', s.name, on) })} />
         ))}
         {toChecks.hint && <span className="wf-field-hint muted wf-ticket-statuses-hint">{toChecks.hint}</span>}
       </fieldset>
@@ -594,7 +594,17 @@ function TicketTriggerFields({ node, disabled, set }: { node: WorkflowNode; disa
           Any status
         </label>
         {showFrom &&
-          fromChecks.checks.map((s) => <StatusCheckbox key={s.name} check={s} onChange={(on) => set({ from: ticketTriggerNamesWith(node.config.from, s.name, on) })} />)}
+          fromChecks.checks.map((s) => (
+            <StatusCheckbox
+              key={s.name}
+              check={s}
+              onChange={(on) => {
+                // Unticking the last From name keeps the list open ("None ticked yet"), as opening it with the toggle does
+                setPickFrom(true)
+                set({ from: ticketTriggerNamesWith(node.config, 'from', s.name, on) })
+              }}
+            />
+          ))}
         {showFrom && from.length === 0 && <span className="wf-field-hint muted">None ticked yet: it starts from any status.</span>}
         {showFrom && fromChecks.hint && <span className="wf-field-hint muted wf-ticket-statuses-hint">{fromChecks.hint}</span>}
       </fieldset>

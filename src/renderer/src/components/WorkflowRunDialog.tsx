@@ -95,11 +95,12 @@ export function WorkflowRunDialog({ workflow, worktreePath, onClose }: Props): R
   const openTasks = (project?.tasks ?? NO_TASKS).filter((t) => t.completedAt === undefined && t.archivedAt === undefined)
   const prEvents = eventTrigger?.kind === 'trigger.pr' ? prEventsOf(eventTrigger.config) : []
   const ticketTo = eventTrigger?.kind === 'trigger.ticket' ? ticketTriggerNames(eventTrigger.config, 'to') : []
-  // What the test event's choices hang on: a PR trigger's events, a ticket trigger's To names (which may hold commas)
-  const eventsKey = eventTrigger?.kind === 'trigger.ticket' ? ticketTo.join('\n') : prEvents.join(',')
+  const ticketFrom = eventTrigger?.kind === 'trigger.ticket' ? ticketTriggerNames(eventTrigger.config, 'from') : []
+  // What the test event's choices hang on: a PR trigger's events, a ticket trigger's To and From names (which may hold commas)
+  const eventsKey = eventTrigger?.kind === 'trigger.ticket' ? JSON.stringify([ticketTo, ticketFrom]) : prEvents.join(',')
   const taskIdsKey = openTasks.map((t) => t.id).join('\n')
-  // The form follows the trigger: a new kind, a PR event no longer listened for, or a ticket status no longer in To,
-  // starts again from the sample
+  // The form follows the trigger: a new kind, a PR event no longer listened for, or a ticket status no longer in To (or
+  // From, when it has names), starts again from the sample
   const seededKind = useRef(eventTrigger?.kind)
   useEffect(() => {
     const now = Date.now()
@@ -114,11 +115,11 @@ export function WorkflowRunDialog({ workflow, worktreePath, onClose }: Props): R
       setTestForm(reseed())
       setTestError(null)
     }
-    if (eventTrigger?.kind === 'trigger.ticket' && !eventsKey.split('\n').includes(testForm.to)) {
+    if (eventTrigger?.kind === 'trigger.ticket' && (!ticketTo.includes(testForm.to) || (ticketFrom.length > 0 && !ticketFrom.includes(testForm.from)))) {
       setTestForm(reseed())
       setTestError(null)
     }
-    // eventTrigger is read through its kind and events (eventsKey); testForm.event only when they change
+    // eventTrigger is read through its kind and events or statuses (eventsKey); testForm only when they change
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [eventTrigger?.kind, eventsKey])
   // A picked task that is done, archived or deleted: back to the sample's id, the typed fields kept
