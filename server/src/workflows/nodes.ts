@@ -2,8 +2,9 @@
 // WorkflowEnv so the engine's tests drive them with fakes. A handler fails by throwing; an error
 // with `outputs` keeps them on the step (a command's exit code and output).
 import type { Project } from '../../../src/shared/model/types'
+import type { HistoryValue } from '../../../src/shared/model/history.ts'
 import type { DecisionRecord, NodeKind, RunSubject, TicketStatuses, WaitCondition, WorkflowNode, WorkflowRun } from '../../../src/shared/model/workflows.ts'
-import { DECIDE_DEFAULT_THRESHOLD } from '../../../src/shared/model/workflows.ts'
+import { DECIDE_DEFAULT_THRESHOLD, MAX_PR_COMMENT, PR_COMMENT_HISTORY_CHARS } from '../../../src/shared/model/workflows.ts'
 import { evalExpr } from '../../../src/shared/workflows/expr.ts'
 import { renderShellCommand, renderTemplate } from '../../../src/shared/workflows/template.ts'
 import { subjectWorktree } from './values.ts'
@@ -58,6 +59,17 @@ export interface WorkflowEnv {
     /** Posts the comment as the provider's signed-in user; the comment's URL when the provider gives one */
     comment(projectId: string, url: string, body: string, signal?: AbortSignal): Promise<{ url?: string }>
   }
+  /** Records a worktree history line as Trek with the run's reason (W3b: what a write step changed); never throws */
+  recordWorktree(projectId: string, entry: WorktreeEntry, reason: string): void
+}
+
+/** A worktree history line a step records (W3b) */
+export interface WorktreeEntry {
+  repoId: string
+  branch: string
+  kind: 'ticket.status' | 'pr.comment'
+  from?: HistoryValue
+  to?: HistoryValue
 }
 
 export type NodeResult =
@@ -105,13 +117,19 @@ const nonEmpty = (text: string, label: string): string => {
 const minutes = (v: unknown, fallback: number): number => (Number.isInteger(v) ? (v as number) : fallback)
 const reasonOf = (ctx: NodeRunContext): string => `workflow ${ctx.run.workflowName} run ${ctx.run.id}`
 
-function branchOf(ctx: NodeRunContext): { repoId: string; branch: string; path: string; note?: string } {
+function branchOf(ctx: NodeRunContext): { repoId: string; branch: string; path: string; note?: string; ticket?: string; pr?: string } {
   const found = subjectWorktree(ctx.project, ctx.run.subject)
   if (!found) throw new StepError('this run has no worktree (or its worktree is gone)')
   const branch = found.worktree.branch
   if (!branch) throw new StepError('the worktree has no branch (detached HEAD)')
   const data = Object.hasOwn(found.repo.branchData, branch) ? found.repo.branchData[branch] : undefined
-  return { repoId: found.repo.id, branch, path: found.worktree.path, ...(data?.note ? { note: data.note } : {}) }
+  return {
+    repoId: found.repo.id, branch, path: found.worktree.path,
+    ...(data?.note ? { note: data.note } : {}),
+    // W3b: what the write steps act on (a PR link is stored as its canonical URL)
+    ...(data?.ticket ? { ticket: data.ticket } : {}),
+    ...(data?.pr ? { pr: data.pr } : {})
+  }
 }
 
 const next = async (): Promise<NodeResult> => ({ port: 'next' })
@@ -119,6 +137,47 @@ const next = async (): Promise<NodeResult> => ({ port: 'next' })
 /** A Request decision's question, as the project topic and notifications carry it */
 const MAX_REQUEST_QUESTION = 1000
 const cut = (text: string, max: number): string => (Array.from(text).length > max ? `${Array.from(text).slice(0, max - 1).join('')}…` : text)
+/** Characters, not UTF-16 units */
+const chars = (text: string): number => Array.from(text).length
+
+/**
+ * Set ticket status (W3b, PROTOCOL.md "Writes"): the subject worktree's linked ticket gets the named
+ * status through its provider. The status is trimmed (the check reads it trimmed; the config keeps it
+ * as typed). A change is a `ticket.status` history line; setting the status it already has records
+ * nothing. Never retried: a failure fails the step once and On error decides.
+ */
+const setTicketStatus: NodeHandler = {
+  run: async (ctx) => {
+    const { repoId, branch, ticket } = branchOf(ctx)
+    if (!ticket) throw new StepError('this worktree has no linked ticket')
+    const status = nonEmpty(str(ctx.node.config.status).trim(), 'Status')
+    const r = await ctx.env.tickets.setStatus(ctx.project.id, ticket, status, ctx.signal)
+    if (r.changed) {
+      ctx.env.recordWorktree(ctx.project.id, { repoId, branch, kind: 'ticket.status', ...(r.previous ? { from: { text: r.previous } } : {}), to: { text: r.status } }, reasonOf(ctx))
+    }
+    return { port: 'next', inputs: { ticket, status }, outputs: { status: r.status, previous: r.previous, changed: r.changed } }
+  }
+}
+
+/**
+ * Comment on PR (W3b, PROTOCOL.md "Writes"): renders the body and posts it on the subject worktree's
+ * linked pull request through its provider. The step keeps the body's length, never the body; the
+ * `pr.comment` history line keeps its first PR_COMMENT_HISTORY_CHARS characters on one line.
+ */
+const commentOnPr: NodeHandler = {
+  run: async (ctx) => {
+    const { repoId, branch, pr } = branchOf(ctx)
+    if (!pr) throw new StepError('this worktree has no linked pull request')
+    const body = renderTemplate(str(ctx.node.config.body), ctx.values).trim()
+    if (body === '') throw new StepError('the comment is empty')
+    const bodyLength = chars(body)
+    if (bodyLength > MAX_PR_COMMENT) throw new StepError(`the comment is longer than ${MAX_PR_COMMENT} characters`)
+    const r = await ctx.env.prs.comment(ctx.project.id, pr, body, ctx.signal)
+    const line = Array.from(body.replace(/\s+/g, ' ')).slice(0, PR_COMMENT_HISTORY_CHARS).join('')
+    ctx.env.recordWorktree(ctx.project.id, { repoId, branch, kind: 'pr.comment', to: { text: line } }, reasonOf(ctx))
+    return { port: 'next', inputs: { pr, bodyLength }, outputs: { url: r.url ?? '' } }
+  }
+}
 
 /**
  * A Request decision step (W2b, PROTOCOL.md "The Request decision step"): renders the question and
@@ -330,9 +389,8 @@ export const NODE_HANDLERS: Record<NodeKind, NodeHandler> = {
       return { port: 'next', inputs: { url, watch: ctx.node.config.watch === true } }
     }
   },
-  // W3b: filled in by the writes (Task 7)
-  'action.setTicketStatus': { run: async () => { throw new StepError("this server can't run this step yet") } },
-  'action.commentOnPr': { run: async () => { throw new StepError("this server can't run this step yet") } },
+  'action.setTicketStatus': setTicketStatus,
+  'action.commentOnPr': commentOnPr,
   'decide.ask': { run: decide },
   'decide.request': requestDecision
 }

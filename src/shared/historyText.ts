@@ -36,6 +36,11 @@ export function describeParts(e: HistoryEvent): HistoryPart[] {
       return from ? ['Ticket ', from, ' cleared'] : ['Ticket cleared']
     case 'pr':
       return to ? ['PR set to ', { text: prLabel(to.text) }] : ['PR unlinked']
+    case 'ticket.status':
+      if (to && from) return ['Set the ticket to ', to, ' (was ', from, ')']
+      return to ? ['Set the ticket to ', to] : ['Set the ticket status']
+    case 'pr.comment':
+      return to ? ['Commented on the PR: ', to] : ['Commented on the PR']
     case 'prWatch.on':
       return ['PR watch started']
     case 'prWatch.off':

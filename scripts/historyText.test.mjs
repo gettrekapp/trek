@@ -8,6 +8,8 @@ const ev = (over = {}) => ({ id: 'e1', at: 1000, repoId: 'r', branch: 'feat', ki
 
 test('isHistoryEvent accepts a well-formed event and refuses bad ones', () => {
   assert.equal(isHistoryEvent(ev()), true)
+  assert.equal(isHistoryEvent(ev({ kind: 'ticket.status', actor: { kind: 'trek' }, from: { text: 'Todo' }, to: { text: 'In Review' } })), true)
+  assert.equal(isHistoryEvent(ev({ kind: 'pr.comment', actor: { kind: 'trek' }, to: { text: 'Hi' } })), true)
   assert.equal(isHistoryEvent(ev({ actor: { kind: 'mcp', terminalId: 't', sessionTitle: 'Claude' }, reason: 'why', to: { id: 'x', text: 'X', color: '#fff' } })), true)
   assert.equal(isHistoryEvent(ev({ kind: 'bogus' })), false)
   assert.equal(isHistoryEvent(ev({ actor: { kind: 'robot' } })), false)
@@ -44,7 +46,12 @@ test('describeEvent: one sentence per kind', () => {
     [ev({ kind: 'moved.out', to: { text: 'build-box' } }), 'Moved to build-box'],
     [ev({ kind: 'moved.out' }), 'Moved to another server'],
     [ev({ kind: 'moved.in', from: { text: 'build-box' } }), 'Moved in from build-box'],
-    [ev({ kind: 'moved.in' }), 'Moved in from another server']
+    [ev({ kind: 'moved.in' }), 'Moved in from another server'],
+    [ev({ kind: 'ticket.status', from: { text: 'In Progress' }, to: { text: 'In Review' } }), 'Set the ticket to In Review (was In Progress)'],
+    [ev({ kind: 'ticket.status', to: { text: 'In Review' } }), 'Set the ticket to In Review'],
+    [ev({ kind: 'ticket.status' }), 'Set the ticket status'],
+    [ev({ kind: 'pr.comment', to: { text: 'Moved to In Review' } }), 'Commented on the PR: Moved to In Review'],
+    [ev({ kind: 'pr.comment' }), 'Commented on the PR']
   ]
   for (const [event, sentence] of cases) assert.equal(describeEvent(event), sentence, event.kind)
 })

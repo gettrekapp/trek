@@ -21,7 +21,7 @@ const node = (id, kind, config = {}, extra = {}) => ({ id, kind, position: { x: 
 const edge = (from, port, to) => ({ id: `${from}-${port}`, from: { node: from, port }, to: { node: to } })
 const workflow = (nodes, edges, over = {}) => ({ id: 'w1', name: 'Ship', enabled: true, version: 1, inputs: [], nodes, edges, settings: { concurrency: 'skip' }, createdAt: 0, updatedAt: 0, ...over })
 
-function setup(workflows, { handlers = {}, sessionStatus = () => 'working', call = async () => null, onDecisionsChange } = {}) {
+function setup(workflows, { handlers = {}, sessionStatus = () => 'working', call = async () => null, onDecisionsChange, env: more = {} } = {}) {
   const hub = new TopicHub()
   const project = {
     id: 'p1', name: 'Demo', settings: {}, globalSessions: [], workflows,
@@ -31,7 +31,7 @@ function setup(workflows, { handlers = {}, sessionStatus = () => 'working', call
   const runs = new WorkflowRunStore(tempDir())
   let clock = 1_000
   const timers = []
-  const env = { now: () => clock, call, startSession: () => 's1', sessionStatus: (_p, id) => live(sessionStatus(id)), shell: async () => ({ exitCode: 0, stdout: '', stderr: '', timedOut: false }) }
+  const env = { now: () => clock, call, startSession: () => 's1', sessionStatus: (_p, id) => live(sessionStatus(id)), shell: async () => ({ exitCode: 0, stdout: '', stderr: '', timedOut: false }), ...more }
   let ids = 0
   const engine = new WorkflowEngine({
     projects, runs, env, handlers: { ...NODE_HANDLERS, ...handlers }, newId: () => `run${++ids}`,
@@ -697,4 +697,62 @@ test('noteTriggerProblem keeps the latest on the workflow (300 characters at mos
   const quiet = new WorkflowEngine({ projects: s.projects, runs: s.runs, env: { now: () => 1 }, log: (m) => logged.push(m), timers: { set: () => ({}), clear() {} } })
   quiet.noteTriggerProblem('gone', 'w1', 'x')
   assert.match(logged[0], /could not record/, 'an unknown project is logged, not thrown')
+})
+
+// ---- W3b: the writes ----
+
+const writesFlow = () => workflow(
+  [node('t', 'trigger.manual'), node('status1', 'action.setTicketStatus', { status: 'In Review' }), node('comment1', 'action.commentOnPr', { body: 'Moved to {{ steps.status1.status }}' }), node('end', 'logic.end')],
+  [edge('t', 'next', 'status1'), edge('status1', 'next', 'comment1'), edge('comment1', 'next', 'end')]
+)
+const linkBranch = (s) => s.projects.apply('p1', (d) => { d.repositories[0].branchData = { x: { ticket: 'TOW-1', pr: 'https://github.com/o/r/pull/3' } } })
+
+test('W3b: Set ticket status, then Comment on PR reading its status; each change is a history line', async () => {
+  const seen = []
+  const env = {
+    tickets: { statuses: async () => ({ unsupported: '' }), setStatus: async (_p, ticketId, status) => { seen.push(['setStatus', ticketId, status]); return { previous: 'Todo', status, changed: true } } },
+    prs: { comment: async (_p, url, body) => { seen.push(['comment', url, body]); return {} } },
+    recordWorktree: (_p, entry) => seen.push(['history', entry.kind])
+  }
+  const s = setup([writesFlow()], { env })
+  linkBranch(s)
+  const run = await s.engine.settled('p1', s.engine.start('p1', 'w1', { subject: SUBJECT, inputs: {}, by: 'user' }).id)
+  assert.equal(run.status, 'succeeded')
+  assert.deepEqual(seen, [['setStatus', 'TOW-1', 'In Review'], ['history', 'ticket.status'], ['comment', 'https://github.com/o/r/pull/3', 'Moved to In Review'], ['history', 'pr.comment']])
+  assert.deepEqual(run.steps.find((x) => x.nodeId === 'status1').outputs, { status: 'In Review', previous: 'Todo', changed: true })
+  assert.deepEqual(run.steps.find((x) => x.nodeId === 'comment1').inputs, { pr: 'https://github.com/o/r/pull/3', bodyLength: 18 })
+  assert.equal(JSON.stringify(s.runs.get('p1', run.id)).includes('Moved to In Review'), false, 'the stored run keeps the comment\'s length, not its text')
+})
+
+test('W3b: a failed write fails the run once (no retry); On error decides', async () => {
+  let tries = 0
+  const env = {
+    tickets: { statuses: async () => ({ unsupported: '' }), setStatus: async () => { tries++; throw new Error('ENG has no status named In Review') } },
+    prs: { comment: async () => ({}) },
+    recordWorktree: () => {}
+  }
+  const s = setup([writesFlow()], { env })
+  linkBranch(s)
+  const run = await s.engine.settled('p1', s.engine.start('p1', 'w1', { subject: SUBJECT, inputs: {}, by: 'user' }).id)
+  assert.deepEqual([run.status, run.error, tries], ['failed', 'status1: ENG has no status named In Review', 1])
+})
+
+test('W3b: a write step running when the server stopped is interrupted on recovery, never repeated', async () => {
+  let comments = 0
+  const env = {
+    tickets: { statuses: async () => ({ unsupported: '' }), setStatus: () => new Promise(() => {}) },
+    prs: { comment: async () => { comments++; return {} } },
+    recordWorktree: () => {}
+  }
+  const s = setup([writesFlow()], { env })
+  linkBranch(s)
+  const started = s.engine.start('p1', 'w1', { subject: SUBJECT, inputs: {}, by: 'user' })
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(s.runs.get('p1', started.id).steps.at(-1).status, 'running')
+  s.engine.stop()
+  const fresh = new WorkflowEngine({ projects: s.projects, runs: s.runs, env: { now: () => 2_000, call: async () => null, startSession: () => 's2', sessionStatus: () => undefined, shell: async () => ({}), ...env }, timers: { set: () => ({}), clear() {} } })
+  fresh.recover()
+  const run = await fresh.settled('p1', started.id)
+  assert.deepEqual([run.status, run.steps.at(-1).nodeId, run.steps.at(-1).status, run.error], ['failed', 'status1', 'interrupted', 'status1: the server stopped during this step'])
+  assert.equal(comments, 0)
 })

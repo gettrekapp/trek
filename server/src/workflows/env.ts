@@ -14,6 +14,7 @@ import { killTree, killTreeSync } from '../../../src/host/processTree.ts'
 import { parseTicketInput, pullRequestUrl } from '../branchLinks.ts'
 import { codedError } from '../errors.ts'
 import type { AgentRegistry } from '../agents/registry.ts'
+import { change, recordHistory } from '../history/record.ts'
 import { recordSessionStarted } from '../history/sessionRecorder.ts'
 import { repoIn } from '../projects/model.ts'
 import { shellLaunch } from '../sessions/launch.ts'
@@ -295,6 +296,10 @@ export function createWorkflowEnv(ctx: V2Context, options: WorkflowEnvOptions = 
 
     prs: {
       comment: (projectId, url, body, signal) => commentOnPr(ctx, projectId, url, body, signal)
+    },
+
+    recordWorktree(projectId, entry, reason) {
+      recordHistory(ctx, projectId, entry.repoId, entry.branch, [change(entry.kind, entry.from, entry.to)], { actor: { kind: 'trek' }, reason }, (options.now ?? Date.now)())
     },
 
     shell,
