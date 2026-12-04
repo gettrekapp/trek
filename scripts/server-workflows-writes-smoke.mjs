@@ -18,7 +18,7 @@
 //     fails (OPS has no In Review); on main it fails (no ticket); later stored as "Ready for QA", not in the list;
 //   - "Comment only": Run by hand → Comment on PR, on main: fails (no linked PR);
 //   - "On approval": On a PR event (approved) → Set note "Review: {{ trigger.event }}", with feature-x's PR watched:
-//     baseline polls start nothing; the review decision turning APPROVED starts one run; the next poll none; the
+//     unchanged polls start nothing; the review decision turning APPROVED starts one run; the next polls none; the
 //     watch reports nothing for it.
 // Also checked: the capability and the window's feature, the palette's two actions, the card summaries, the status
 // select and its hints, the PR trigger's review checkboxes, the History page, every Linear request carrying the key,
@@ -582,10 +582,11 @@ try {
     ((await inspector.locator('.wf-trigger-pr label:has(input[data-event="approved"])').textContent().catch(() => '')) ?? '').trim(),
     await inspector.locator('.wf-trigger-pr .wf-needs-newer').count()
   ], [true, 'Approved', 0])
-  // Two more polls: the first since the workflow is on is a baseline (A7b of W3a); neither starts anything
+  // The watch's baseline was its first poll after setPrWatch (per PR); these are ordinary polls of an unchanged PR,
+  // which reach the workflow but carry no event: neither starts anything
   const polled = prViews().length
-  await until(() => prViews().length >= polled + 2, true)
-  check('the baseline polls start nothing', (await runsOf(savedApproval.id)).length, 0)
+  check('the PR is polled twice more with the workflow on', await until(() => prViews().length >= polled + 2, true), true)
+  check('the unchanged polls start nothing', (await runsOf(savedApproval.id)).length, 0)
 
   const notesBefore = await app.evaluate(() => globalThis.__notes.length)
   pr({ reviewDecision: 'APPROVED' })
@@ -595,7 +596,9 @@ try {
   check('…its trigger: approved', pick((await runOf(approvedRun.id)).trigger, ['kind', 'by', 'test', 'event']), { kind: 'pr', by: 'pr', test: false, event: 'approved' })
   check('…it succeeds and writes the note from the event', [await ended(approvedRun.id, 'succeeded'), await until(async () => (await branchData('feature-x'))?.note ?? null, 'Review: approved')], ['succeeded', 'Review: approved'])
   check('the watch notes the new decision', await until(async () => (await branchData('feature-x'))?.prWatch?.seen?.review ?? null, 'approved'), 'approved')
-  await sleep(3000)
+  // Two more polls of the same decision (counted, not a fixed wait)
+  const polledAgain = prViews().length
+  await until(() => prViews().length >= polledAgain + 2, true)
   check('the same decision, polled again, starts nothing more', (await runsOf(savedApproval.id)).length, 1)
   check('watched: no prompt queued on the session', (await feature()).sessions.find((s) => s.id === session.sessionId)?.queue ?? null, [])
   check('…no notice on the worktree', (await feature()).prNotice ?? null, null)
