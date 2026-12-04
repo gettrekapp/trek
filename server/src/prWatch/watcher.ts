@@ -4,6 +4,7 @@
 // `attention` topic lists. Nothing starts a session. A watch is the branch's `prWatch` field: it
 // is saved with the project, so it survives a restart, and its `seen` keeps a restart from reporting
 // anything twice. Merged or closed is reported, then the watch turns itself off.
+// W3b: review events (approved, changes requested) never reach the user: they go to onPrEvent only.
 import type { PrNotice, PrSeen, Project, Repository, Worktree } from '../../../src/shared/model/types'
 import { noticeText, promptText, reportedEvents, watchStep, type PrEvent, type PrView, type PromptOutcome, type ReportedPrEvent } from '../../../src/shared/prWatch.ts'
 import { prOwner, safeParse, type ParsedPr } from '../../../src/shared/plugins/pullRequests.ts'

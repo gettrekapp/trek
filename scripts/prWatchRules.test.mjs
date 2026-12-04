@@ -2,7 +2,7 @@
 // the last, and the prompt and notice that report it.
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { MAX_FAILED_NAMES, noticeText, promptText, reportedEvents, watchStep } from '../src/shared/prWatch.ts'
+import { MAX_FAILED_NAMES, TRIGGER_ONLY_PR_EVENTS, noticeText, promptText, reportedEvents, watchStep } from '../src/shared/prWatch.ts'
 // The watch's fixtures are gh answers, read by the GitHub plugin's parser (plugins P3).
 import { parsePrView } from '../plugins/github/server/query.ts'
 
@@ -171,4 +171,9 @@ test('reportedEvents (W3b): approved and changes requested are left out of what 
   const events = [{ kind: 'approved' }, { kind: 'checksFailed', names: ['lint'] }, { kind: 'changesRequested' }, { kind: 'merged' }]
   assert.deepEqual(reportedEvents(events), [{ kind: 'checksFailed', names: ['lint'] }, { kind: 'merged' }])
   assert.deepEqual(reportedEvents([{ kind: 'approved' }]), [])
+})
+
+test('TRIGGER_ONLY_PR_EVENTS (W3b): the review kinds, the ones reportedEvents leaves out', () => {
+  assert.deepEqual([...TRIGGER_ONLY_PR_EVENTS], ['approved', 'changesRequested'])
+  assert.deepEqual(reportedEvents(TRIGGER_ONLY_PR_EVENTS.map((kind) => ({ kind }))), [])
 })

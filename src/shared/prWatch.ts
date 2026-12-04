@@ -39,9 +39,17 @@ export type ReviewPrEvent = { kind: 'approved' } | { kind: 'changesRequested' }
 
 export type PrEvent = ReportedPrEvent | ReviewPrEvent
 
+/** The trigger-only event kinds (W3b): exactly ReviewPrEvent's kinds, checked at compile time both ways */
+export const TRIGGER_ONLY_PR_EVENTS = ['approved', 'changesRequested'] as const satisfies readonly ReviewPrEvent['kind'][]
+// Every ReviewPrEvent kind is listed: a kind added to the type and not here fails this line
+const everyReviewKindListed: [ReviewPrEvent['kind']] extends [(typeof TRIGGER_ONLY_PR_EVENTS)[number]] ? true : never = true
+void everyReviewKindListed
+
+const TRIGGER_ONLY: ReadonlySet<string> = new Set(TRIGGER_ONLY_PR_EVENTS)
+
 /** A poll's events without the trigger-only ones (W3b): what the user hears of */
 export function reportedEvents(events: readonly PrEvent[]): ReportedPrEvent[] {
-  return events.filter((e): e is ReportedPrEvent => e.kind !== 'approved' && e.kind !== 'changesRequested')
+  return events.filter((e): e is ReportedPrEvent => !TRIGGER_ONLY.has(e.kind))
 }
 
 /** Names listed in a prompt; the rest are counted */
