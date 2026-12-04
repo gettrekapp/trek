@@ -35,6 +35,9 @@ const CHIP_FIELDS = 'identifier title url state { name type color }'
 /** What statusesOf reads of each issue (Workflows W3c): the state's id too, so a renamed state is no change */
 const STATUS_FIELDS = 'identifier state { id name }'
 
+/** Linear's error for an issue that doesn't exist or the key can't see (statusesOf leaves such tickets out) */
+const ENTITY_NOT_FOUND = /^Entity not found/i
+
 /** One aliased `issue(id:)` field per id (`$i0`, `$i1` …): a missing issue only nulls its own alias */
 function issueBatchQuery(ids: readonly string[], fields: string): { query: string; variables: Record<string, string> } {
   const params = ids.map((_, i) => `$i${i}: String!`).join(', ')
@@ -232,16 +235,38 @@ export function createLinearService(options: { key: KeySlot; endpoint?: string; 
       }))
   }
 
-  /** One batch of statusesOf: the asked id → its state, for the aliases Linear answered */
+  /**
+   * One batch of statusesOf: the asked id → its state, for the aliases Linear answered. Only a ticket Linear says is
+   * missing ("Entity not found", or a null alias with no error) is left out; any other error on a null alias, or one
+   * not tied to an alias, is UPSTREAM, since the watcher forgets a ticket missing from the answer and would lose its
+   * next change. Should Linear's `issue(id:)` be non-null, one missing issue nulls the whole batch: when every error is
+   * "not found", the batch is asked again one id at a time.
+   */
   async function statusBatch(apiKey: string, ids: string[], signal?: AbortSignal): Promise<Array<[string, TicketStatusOf]>> {
     const { query, variables } = issueBatchQuery(ids, STATUS_FIELDS)
-    const { data, errors } = await request<Record<string, unknown>>(apiKey, query, variables, signal)
-    // Linear answers a missing issue with a null alias and an "Entity not found" error beside the others' data
-    if (!isRecord(data)) throw upstream(errors?.[0]?.message ?? 'the reply has no issues')
-    // Nothing answered and an error that isn't "not found" (a rate limit): Linear failed, not every issue gone (the
-    // watcher forgets a ticket missing from the answer, so a failure read as "all missing" would lose a change)
-    const failure = errors?.find((e) => typeof e?.message === 'string' && !/not found/i.test(e.message))
-    if (failure && ids.every((_, i) => !isRecord(data[`i${i}`]))) throw upstream(failure.message)
+    const reply: unknown = await request<unknown>(apiKey, query, variables, signal)
+    if (!isRecord(reply)) throw upstream('the reply is not an object')
+    const rawErrors = reply.errors ?? []
+    if (!Array.isArray(rawErrors)) throw upstream('the reply has malformed errors')
+    const errors: Array<{ message: string; alias: string | null }> = rawErrors.map((e: unknown) => {
+      if (!isRecord(e) || typeof e.message !== 'string') throw upstream('the reply has a malformed error')
+      const path = Array.isArray(e.path) && typeof e.path[0] === 'string' ? e.path[0] : null
+      return { message: e.message, alias: path }
+    })
+    const notFound = (e: { message: string }) => ENTITY_NOT_FOUND.test(e.message)
+    const data = reply.data
+    if (!isRecord(data)) {
+      const failure = errors.find((e) => !notFound(e))
+      if (errors.length === 0 || failure) throw upstream(failure?.message ?? 'the reply has no issues')
+      if (ids.length === 1) return []
+      const out: Array<[string, TicketStatusOf]> = []
+      for (const id of ids) out.push(...(await statusBatch(apiKey, [id], signal)))
+      return out
+    }
+    for (const e of errors) {
+      if (notFound(e)) continue
+      if (e.alias === null || !isRecord(data[e.alias])) throw upstream(e.message)
+    }
     const out: Array<[string, TicketStatusOf]> = []
     ids.forEach((id, i) => {
       const issue = data[`i${i}`]
