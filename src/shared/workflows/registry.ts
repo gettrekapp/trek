@@ -134,7 +134,8 @@ function checkRequest(c: Record<string, unknown>): WorkflowProblem[] {
     for (const o of options) {
       if (o.key === '') continue
       if (o.label.trim() === '') problems.push(problem('options', `Option ${o.key} has no label`))
-      else if (o.label.length > MAX_REQUEST_LABEL) problems.push(problem('options', `Option ${o.key}'s label is longer than ${MAX_REQUEST_LABEL} characters`))
+      // The step trims labels, so the limit measures the trimmed label
+      else if (o.label.trim().length > MAX_REQUEST_LABEL) problems.push(problem('options', `Option ${o.key}'s label is longer than ${MAX_REQUEST_LABEL} characters`))
     }
   }
   problems.push(...wholeIn(c, 'timeoutMinutes', 'Timeout', REQUEST_TIMEOUT_LIMITS[0], REQUEST_TIMEOUT_LIMITS[1], true))

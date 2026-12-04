@@ -125,6 +125,8 @@ test('registry: decide.request ports, outputs, expressions and checks', () => {
     'options: Option a has no label',
     "options: Option b's label is longer than 60 characters"
   ])
+  // The step trims labels, so the limit measures the trimmed label
+  assert.deepEqual(requestMessages(requestConfig({ options: [{ key: 'a', label: ` ${'x'.repeat(60)} ` }, { key: 'b', label: 'B' }] })), [])
   assert.deepEqual(requestMessages(requestConfig({ timeoutMinutes: 0 })), ['timeoutMinutes: Timeout must be a whole number from 1 to 10080'])
   assert.deepEqual(requestMessages(requestConfig({ timeoutMinutes: 1.5 })), ['timeoutMinutes: Timeout must be a whole number from 1 to 10080'])
 })
