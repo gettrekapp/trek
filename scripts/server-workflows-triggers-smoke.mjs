@@ -32,7 +32,7 @@ import './smokeGh.mjs'
 import { _electron as electron } from 'playwright-core'
 import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -89,7 +89,11 @@ git('-C', repo, '-c', 'user.name=c', '-c', 'user.email=c@c', 'commit', '-q', '--
 // The clock both schedulers read (ms since the epoch); T0 is Monday 2026-01-05 08:59 UTC.
 const clockFile = join(work, 'clock')
 const T0 = Date.UTC(2026, 0, 5, 8, 59)
-const setClock = (ms) => writeFileSync(clockFile, String(ms))
+// Written aside then renamed in, so the server never reads a half-written (empty) clock and falls back to the real time
+const setClock = (ms) => {
+  writeFileSync(`${clockFile}.tmp`, String(ms))
+  renameSync(`${clockFile}.tmp`, clockFile)
+}
 setClock(T0)
 
 // gh: `auth status` while the marker exists; `api graphql` answers with gh-pr.json. A Node script
