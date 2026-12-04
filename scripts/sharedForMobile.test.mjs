@@ -35,6 +35,10 @@ export const MOBILE_ENTRIES = [
   'src/shared/cron.ts',
   'src/shared/model/history.ts',
   'src/shared/historyText.ts',
+  // Workflows (W4b): validation and the node registry (the server's own checks), and a run's words and Run form rules.
+  'src/shared/workflows/validate.ts',
+  'src/shared/workflows/registry.ts',
+  'src/shared/workflows/runs.ts',
   // Tickets: the trackers' providers and manifests (plugins/, pure shared code) and core's generic tickets.
   'src/shared/plugins/manifest.ts',
   'src/shared/plugins/tickets.ts',

@@ -208,14 +208,8 @@ export function requestWait(run: Pick<WorkflowRun, 'status' | 'wait' | 'steps'>)
   return { nodeId: run.steps[step].nodeId, step, question, options, ...(timeoutAt !== undefined ? { timeoutAt } : {}) }
 }
 
-/**
- * Who answered a Request decision: the kind of client it came from ('desktop', 'web', 'phone'), or '' when its
- * time limit ran out; `agent` (W4a): an agent answered over MCP, named by its session when the call said
- */
-export function answeredByText(by: string, agent?: { sessionTitle?: string }): string {
-  if (agent) return agent.sessionTitle ? `Answered by ${agent.sessionTitle} (agent)` : 'Answered by an agent'
-  return by === '' ? 'Timed out' : `Answered on ${by}`
-}
+/** Who answered a Request decision: the shared words (src/shared/workflows/runs.ts), which the phone's step sheet uses too */
+export { answeredByText } from '../../shared/workflows/runs.ts'
 
 /** Who cancelled a run, when an agent did over MCP (W4a); null for a run a window cancelled, or one not cancelled */
 export function cancelledByText(run: Pick<WorkflowRun, 'status' | 'cancelledBy'>): string | null {

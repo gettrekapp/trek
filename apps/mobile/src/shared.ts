@@ -19,6 +19,11 @@ export { missingPatchNote, numberedLines, patchBody } from '../../../src/shared/
 export type { NumberedLine } from '../../../src/shared/changes.ts'
 export { BRANCH_SOURCE, MAX_REVIEW_BODY, commentAuthorLabel, placeComments, reviewLineText, reviewPrompt, sameSource, sourceKey, sourceLabel } from '../../../src/shared/review.ts'
 export { describeCron, formatWall, nextSlots, parseCron, slotsBetween } from '../../../src/shared/cron.ts'
+// Workflows (W4b): a workflow's problems and trigger as the desktop and the server read them, and a run's words and Run form rules.
+export { hasErrors, validateWorkflow } from '../../../src/shared/workflows/validate.ts'
+export { NODE_DEFS, isNodeKind, triggerNeedsWorktree } from '../../../src/shared/workflows/registry.ts'
+export { answeredByText, initialRunForm, runInputsFrom, startedByText } from '../../../src/shared/workflows/runs.ts'
+export type { RunForm } from '../../../src/shared/workflows/runs.ts'
 export type { HistoryActor, HistoryAddedEvent, HistoryEvent, HistoryPage, HistoryValue } from '../../../src/shared/model/history.ts'
 export { actorLabel, describeEvent, describeParts, historyDay, mergeHistory } from '../../../src/shared/historyText.ts'
 export type { HistoryPart } from '../../../src/shared/historyText.ts'

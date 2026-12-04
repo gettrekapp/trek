@@ -1,0 +1,84 @@
+// What a client says about a workflow run and what its Run form sends (W4b: the desktop's Workflows page
+// and the phone's Workflows screens use the same words and the same input rules). Pure and
+// dependency-free beyond the model, so the phone imports it (scripts/sharedForMobile.test.mjs).
+import type { RunBy, WorkflowInput, WorkflowRun, WorkflowRunSummary } from '../model/workflows.ts'
+import { MAX_RUN_INPUT_TEXT } from '../model/workflows.ts'
+
+const STARTED_BY: Record<RunBy, string> = {
+  user: 'Started by you',
+  mcp: 'Started by an agent',
+  trek: 'Started by Trek',
+  schedule: 'Started by its schedule',
+  pr: 'Started by a PR event',
+  task: 'Started from a task',
+  ticket: 'Started by a ticket status change'
+}
+
+/**
+ * Who or what started a run, " (test)" for a hand run with a test event: a summary's `by`/`test`, or a full
+ * run's trigger; a full run an agent started over MCP names its session when the call did (W4a)
+ */
+export function startedByText(r: Pick<WorkflowRunSummary, 'by' | 'test'> | Pick<WorkflowRun, 'trigger' | 'startedBy'>): string {
+  const by = 'trigger' in r ? r.trigger.by : r.by
+  // Runs stored before W3a have no trigger.test: only `true` is a test
+  const test = 'trigger' in r ? r.trigger.test === true : r.test === true
+  const session = 'trigger' in r && by === 'mcp' ? r.startedBy?.sessionTitle : undefined
+  const words = session ? `Started by ${session} (agent)` : (STARTED_BY[by] ?? `Started by ${String(by)}`)
+  return `${words}${test ? ' (test)' : ''}`
+}
+
+/**
+ * Who answered a Request decision: the kind of client it came from ('desktop', 'web', 'phone'), or '' when its
+ * time limit ran out; `agent` (W4a): an agent answered over MCP, named by its session when the call said
+ */
+export function answeredByText(by: string, agent?: { sessionTitle?: string }): string {
+  if (agent) return agent.sessionTitle ? `Answered by ${agent.sessionTitle} (agent)` : 'Answered by an agent'
+  return by === '' ? 'Timed out' : `Answered on ${by}`
+}
+
+/** A Run form's fields by input key: text as typed (a number's too), yes/no as a boolean */
+export type RunForm = Record<string, string | boolean>
+
+/** A plain decimal: sign, digits, fraction, exponent (Number() would also take 0x10, 0b11, Infinity) */
+const PLAIN_NUMBER = /^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/
+
+export function initialRunForm(defs: readonly WorkflowInput[]): RunForm {
+  return Object.fromEntries(defs.map((d) => [d.key, d.type === 'boolean' ? false : '']))
+}
+
+/**
+ * The form as the run's inputs, typed the way the server checks them (checkRunInputs is strict): text
+ * as typed, a number as a number, yes/no as true/false (always sent: a checkbox has no "not given"),
+ * a choice as its option. An empty field is not sent. `errors` by key, in the server's words with
+ * the field's label.
+ */
+export function runInputsFrom(form: RunForm, defs: readonly WorkflowInput[]): { inputs: Record<string, unknown>; errors: Record<string, string> } {
+  const inputs: Record<string, unknown> = {}
+  const errors: Record<string, string> = {}
+  for (const d of defs) {
+    const raw = form[d.key]
+    if (d.type === 'boolean') {
+      inputs[d.key] = raw === true
+      continue
+    }
+    const text = typeof raw === 'string' ? raw : ''
+    if ((d.type === 'number' ? text.trim() : text) === '') {
+      if (d.required) errors[d.key] = `${d.label} is required`
+      continue
+    }
+    if (d.type === 'string') {
+      if (text.length > MAX_RUN_INPUT_TEXT) errors[d.key] = `${d.label} is too long (at most ${MAX_RUN_INPUT_TEXT} characters)`
+      else inputs[d.key] = text
+    } else if (d.type === 'number') {
+      const t = text.trim()
+      const n = Number(t)
+      if (PLAIN_NUMBER.test(t) && Number.isFinite(n)) inputs[d.key] = n
+      else errors[d.key] = `${d.label} must be a number`
+    } else if ((d.options ?? []).includes(text)) {
+      inputs[d.key] = text
+    } else {
+      errors[d.key] = `${d.label} must be one of ${(d.options ?? []).join(', ')}`
+    }
+  }
+  return { inputs, errors }
+}
