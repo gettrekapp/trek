@@ -3,10 +3,15 @@
 // here runs gh or reaches GitHub.
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { githubPrs } from '../plugins/github/shared/pr.ts'
-import { checksOf, parsePrView, prQueryArgs } from '../plugins/github/server/query.ts'
+import { PR_QUERY, checksOf, parsePrView, prQueryArgs, reviewOf } from '../plugins/github/server/query.ts'
 import { GH_QUIET_ENV, ghThroughHost, isAuthFailure } from '../plugins/github/server/gh.ts'
 import { createGithubPrProvider } from '../plugins/github/server/provider.ts'
+import { runCommand } from '../server/src/plugins/run.ts'
+import { posixOnly, removeDir } from './testPlatform.mjs'
 
 test('parse: github.com pull links in any accepted form, canonicalised; anything else is not GitHub\'s', () => {
   assert.deepEqual(githubPrs.parse('https://www.github.com/acme/app/pull/12/files'), { url: 'https://github.com/acme/app/pull/12', number: 12, label: '#12' })
@@ -53,6 +58,7 @@ function gh(overrides = {}) {
           mergeable: o.mergeable,
           headRefOid: o.headRefOid,
           author: o.author,
+          ...('reviewDecision' in o ? { reviewDecision: o.reviewDecision } : {}),
           reviews: { nodes: o.reviews },
           comments: { nodes: o.comments },
           commits: { nodes: [{ commit: { statusCheckRollup: rollup } }] }
@@ -70,6 +76,12 @@ test('prQueryArgs: one gh api graphql call, with the owner, repo and number as v
   assert.match(args[3], /^query=query\(\$owner:String!,\$name:String!,\$number:Int!\)/)
   assert.doesNotMatch(args[3], /\n|body/, 'one line, and no comment or review bodies')
   assert.deepEqual(args.slice(4), ['-f', 'owner=acme', '-f', 'name=app', '-F', 'number=12'])
+})
+
+test('PR_QUERY (W3b) asks for the review decision and each review\'s state, still no bodies', () => {
+  assert.match(PR_QUERY, /pullRequest\(number:\$number\)\{number state mergeable headRefOid reviewDecision author\{login\} /)
+  assert.match(PR_QUERY, /reviews\(last:100\)\{nodes\{author\{login\} state submittedAt\}\}/)
+  assert.doesNotMatch(PR_QUERY, /body/)
 })
 
 test('checksOf: STALE and an unknown conclusion of a finished check are settled; EXPECTED is pending', () => {
@@ -116,7 +128,8 @@ test("parsePrView: state, mergeable, head, checks, and others' reviews and comme
     headSha: 'aaa',
     checks: 'failing',
     failed: ['lint'],
-    commentTimes: ['2026-11-10T10:01:00Z', '2026-11-10T10:05:00Z']
+    commentTimes: ['2026-11-10T10:01:00Z', '2026-11-10T10:05:00Z'],
+    review: 'none'
   })
   assert.equal(parsePrView(gh({ mergeable: 'something' })).mergeable, 'UNKNOWN')
   assert.throws(() => parsePrView(gh({ state: 'DRAFT' })), /unexpected state/)
@@ -260,4 +273,99 @@ test('provider.fetchRef and promptHint', () => {
 
 test('gh runs quietly: no prompt, pager, update check or colour', () => {
   assert.deepEqual(GH_QUIET_ENV, { GH_PROMPT_DISABLED: '1', GH_NO_UPDATE_NOTIFIER: '1', GH_PAGER: 'cat', NO_COLOR: '1' })
+})
+
+// ---- Workflows W3b: the review decision, and Comment on PR ------------------------------------
+
+const rv = (who, state, submittedAt) => ({ author: { login: who }, state, ...(submittedAt ? { submittedAt } : {}) })
+const T1 = '2026-11-10T10:01:00Z'
+const T2 = '2026-11-10T10:02:00Z'
+
+test("parsePrView (W3b): the review decision from reviewDecision; REVIEW_REQUIRED or an unknown word is none", () => {
+  const review = (over) => parsePrView(gh(over)).review
+  assert.equal(review({ reviewDecision: 'APPROVED' }), 'approved')
+  assert.equal(review({ reviewDecision: 'CHANGES_REQUESTED' }), 'changesRequested')
+  assert.equal(review({ reviewDecision: 'REVIEW_REQUIRED', reviews: [rv('ann', 'APPROVED', T1)] }), 'none', 'the repository needs more approvals')
+  assert.equal(review({ reviewDecision: 'SOMETHING_NEW', reviews: [rv('ann', 'APPROVED', T1)] }), 'none')
+})
+
+test("parsePrView (W3b): with no reviewDecision, each reviewer's latest approval or change request decides", () => {
+  const review = (reviews, decision = null) => parsePrView(gh({ reviewDecision: decision, reviews })).review
+  assert.equal(review([]), 'none')
+  assert.equal(review([rv('ann', 'APPROVED', T1)]), 'approved')
+  assert.equal(review([rv('ann', 'APPROVED', T1), rv('bob', 'CHANGES_REQUESTED', T2)]), 'changesRequested', 'any changes requested wins')
+  assert.equal(review([rv('bob', 'CHANGES_REQUESTED', T1), rv('bob', 'APPROVED', T2)]), 'approved', "bob's latest counts")
+  assert.equal(review([rv('bob', 'APPROVED', T2), rv('bob', 'CHANGES_REQUESTED', T1)]), 'approved', 'by time when the list says otherwise')
+  assert.equal(review([rv('bob', 'APPROVED', T1), rv('bob', 'COMMENTED', T2), rv('eve', 'PENDING')]), 'approved', 'a comment or a pending review is no decision')
+  assert.equal(review([rv('bob', 'DISMISSED', T1)]), 'none', 'a dismissed review is no decision')
+  // An answer to an older query (the smokes' stubs) has no reviewDecision field: none, whatever its reviews say
+  assert.equal(parsePrView(gh({ reviews: [rv('bob', 'CHANGES_REQUESTED', T1)] })).review, 'none')
+  assert.equal(reviewOf({}), 'none')
+  assert.equal(reviewOf({ reviewDecision: null }), 'none')
+})
+
+test('provider.comment (W3b): gh pr comment <canonical link> --body-file - with the body on stdin; the URL gh prints', async () => {
+  const calls = []
+  const answers = ['Commenting on pull request #12\nhttps://github.com/acme/app/pull/12#issuecomment-99\n', 'done\n']
+  const p = createGithubPrProvider(async (args, signal, input) => {
+    calls.push({ args, signal, input })
+    return answers.shift()
+  })
+  const signal = new AbortController().signal
+  const body = 'Moved to *In Review*\n\n--repo=evil "quoted" $HOME `x`'
+  assert.deepEqual(await p.comment(PR, body, signal), { url: 'https://github.com/acme/app/pull/12#issuecomment-99' })
+  assert.deepEqual(calls[0], { args: ['pr', 'comment', PR.url, '--body-file', '-'], signal, input: body })
+  assert.deepEqual(await p.comment(PR, 'x'), {}, 'no https line: no URL')
+})
+
+test('provider.comment (W3b): sign-in trouble is NOT_SIGNED_IN, an unknown PR NOT_FOUND, anything else UPSTREAM "GitHub: …"; a stop keeps its code', async () => {
+  const stopped = Object.assign(new Error('gh was stopped'), { code: 'ABORT_ERR' })
+  const gh = fakeGh([
+    new Error('HTTP 401: Bad credentials (https://api.github.com/graphql)'),
+    new Error('GraphQL: Could not resolve to a PullRequest with the number of 12. (repository.pullRequest)'),
+    new Error('HTTP 502: Bad Gateway'),
+    new Error('x'.repeat(2000)),
+    stopped
+  ])
+  const p = createGithubPrProvider(gh.run)
+  await assert.rejects(p.comment(PR, 'x'), (e) => e.code === 'NOT_SIGNED_IN' && e.message === 'gh is not signed in on the server')
+  await assert.rejects(p.comment(PR, 'x'), (e) => e.code === 'NOT_FOUND' && e.message === 'GitHub: GraphQL: Could not resolve to a PullRequest with the number of 12. (repository.pullRequest)')
+  await assert.rejects(p.comment(PR, 'x'), (e) => e.code === 'UPSTREAM' && e.message === 'GitHub: HTTP 502: Bad Gateway')
+  await assert.rejects(p.comment(PR, 'x'), (e) => e.code === 'UPSTREAM' && e.message.length === 500 && e.message.endsWith('…'))
+  await assert.rejects(p.comment(PR, 'x'), (e) => e === stopped)
+  assert.equal(gh.calls.length, 5)
+})
+
+test('provider.comment (W3b): a link that is not canonical never reaches gh', async () => {
+  const gh = fakeGh([])
+  const p = createGithubPrProvider(gh.run)
+  for (const url of ['https://github.com/acme/app/pull/12/files', '--repo=evil/x', 'https://example.com/acme/app/pull/12']) {
+    await assert.rejects(p.comment({ url, number: 12, label: '#12' }, 'x'), (e) => e.code === 'BAD_REQUEST', url)
+  }
+  assert.equal(gh.calls.length, 0)
+})
+
+test('ghThroughHost (W3b): input goes to host.run beside the usual options', async () => {
+  const f = fakeHost('/stub/gh', ['out'])
+  assert.equal(await ghThroughHost(f.host)(['pr', 'comment'], undefined, 'the body'), 'out')
+  assert.deepEqual(f.runs[0].options, { timeoutMs: 30_000, maxBytes: 1024 * 1024, signal: undefined, env: GH_QUIET_ENV, input: 'the body' })
+})
+
+test('provider.comment through a stub gh and host.run (W3b): the body arrives on stdin byte for byte', { skip: posixOnly('an executable stub') }, async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'trek-gh-comment-'))
+  t.after(() => removeDir(dir))
+  const stub = join(dir, 'gh')
+  const log = join(dir, 'call.json')
+  writeFileSync(
+    stub,
+    '#!/usr/bin/env node\n' +
+      'let body = ""\nprocess.stdin.setEncoding("utf8")\nprocess.stdin.on("data", (d) => (body += d))\n' +
+      `process.stdin.on("end", () => { require("fs").writeFileSync(${JSON.stringify(log)}, JSON.stringify({ args: process.argv.slice(2), body })); process.stdout.write("https://github.com/acme/app/pull/12#issuecomment-1\\n") })\n`,
+    { mode: 0o755 }
+  )
+  const host = { testCommand: () => stub, run: (command, args, options) => runCommand(command, args, options) }
+  const p = createGithubPrProvider(ghThroughHost(host))
+  const body = 'héllo — "quoted" $HOME `x`\n--body nope\nlast line'
+  assert.deepEqual(await p.comment(PR, body), { url: 'https://github.com/acme/app/pull/12#issuecomment-1' })
+  assert.deepEqual(JSON.parse(readFileSync(log, 'utf8')), { args: ['pr', 'comment', PR.url, '--body-file', '-'], body })
 })

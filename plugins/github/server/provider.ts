@@ -1,10 +1,14 @@
-// The GitHub plugin's server provider (plugins P3): the watch's reads, the sign-in check and a PR's
-// head branch, through gh.
+// The GitHub plugin's server provider (plugins P3): the watch's reads, the sign-in check, a PR's
+// head branch and (Workflows W3b) a workflow's comment, through gh.
 import { pluginError, type PrServerProvider } from '../../../src/shared/plugins/server.ts'
 import type { ParsedPr } from '../../../src/shared/plugins/pullRequests.ts'
 import { githubParts, githubPrs } from '../shared/pr.ts'
 import { isAuthFailure, type GhRunner } from './gh.ts'
 import { parsePrView, prQueryArgs } from './query.ts'
+
+/** A comment's failure in a step's message is cut to this many characters */
+const MAX_ERROR = 500
+const cut = (text: string): string => (text.length > MAX_ERROR ? `${text.slice(0, MAX_ERROR - 1)}…` : text)
 
 /** What git takes as a branch name, as far as gh's answer is trusted (git checks it again) */
 const BRANCH = /^(?!-)(?!.*\.\.)[\w./-]{1,255}$/
@@ -48,6 +52,27 @@ export function createGithubPrProvider(gh: GhRunner): PrServerProvider {
       } catch {
         return null
       }
+    },
+    comment: async (pr, body, signal) => {
+      // Only a canonical link reaches gh (partsOf throws BAD_REQUEST for anything else).
+      partsOf(pr)
+      let stdout: string
+      try {
+        // The body on stdin: never an argument (no length limit there, nothing gh would read as a flag)
+        stdout = await gh(['pr', 'comment', pr.url, '--body-file', '-'], signal, body)
+      } catch (err) {
+        // A stop (ABORT_ERR) keeps its code: the step was cancelled, not failed by GitHub.
+        if ((err as { code?: unknown })?.code === 'ABORT_ERR') throw err
+        const message = err instanceof Error ? err.message : String(err)
+        if (isAuthFailure(message)) throw pluginError('NOT_SIGNED_IN', 'gh is not signed in on the server')
+        throw pluginError(/could not resolve/i.test(message) ? 'NOT_FOUND' : 'UPSTREAM', cut(`GitHub: ${message}`))
+      }
+      // gh prints the new comment's URL
+      const url = stdout
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .find((line) => line.startsWith('https://'))
+      return url ? { url } : {}
     },
     fetchRef: (n) => `refs/pull/${n}/head`,
     promptHint: {

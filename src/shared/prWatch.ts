@@ -6,6 +6,9 @@ import type { PrSeen } from './model/types.ts'
 
 export type ChecksState = 'none' | 'pending' | 'passing' | 'failing'
 
+/** A pull request's review decision (Workflows W3b), as its host's badge shows it */
+export type PrReview = 'approved' | 'changesRequested' | 'none'
+
 /** A pull request as the watcher sees it: the parts of its provider's answer it compares. */
 export interface PrView {
   number: number
@@ -18,6 +21,8 @@ export interface PrView {
   failed: string[]
   /** ISO times of the reviews and comments by anyone but the PR's author and the provider's signed-in user (GitHub: gh's), oldest first */
   commentTimes: string[]
+  /** Its review decision (Workflows W3b); a provider that can't tell leaves it out, and the watch then finds no review events */
+  review?: PrReview
 }
 
 export type PrEvent =
