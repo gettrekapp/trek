@@ -67,13 +67,16 @@ function statusOf(value: unknown): TicketStatusOf | undefined {
  * name is a rename (remembered, no change); another status is remembered and is a change; a ticket the
  * answer leaves out (or gives no status name for) is forgotten. The new `seen` holds only the asked
  * tickets the answer has: anything else the old one had is forgotten. The old map is not changed.
+ * Ticket ids are compared exactly as linked (no case folding): the answer is keyed by the ids as asked.
+ * An answer that isn't a plain object (an array, null, a string) holds no ticket.
  */
 export function diffStatuses(
   seen: ReadonlyMap<string, TicketStatusOf>,
-  answer: Record<string, TicketStatusOf>,
+  answer: unknown,
   asked: readonly string[]
 ): { seen: Map<string, TicketStatusOf>; changes: TicketChange[] } {
-  const given: Record<string, unknown> = typeof answer === 'object' && answer !== null ? answer : {}
+  const given: Record<string, unknown> =
+    typeof answer === 'object' && answer !== null && !Array.isArray(answer) ? (answer as Record<string, unknown>) : {}
   const next = new Map<string, TicketStatusOf>()
   const changes: TicketChange[] = []
   for (const ticketId of new Set(asked)) {
@@ -117,12 +120,19 @@ export interface TicketWatchDeps {
   }
   /** Whether the project has an enabled ticket-triggered workflow (a throw counts as no) */
   listening(projectId: string): boolean
-  /** A status change: the router starts the workflows that take it */
-  onChange(e: TicketEventFact): void
+  /**
+   * The ids of the project's listening workflows (triggers.ts listeningWorkflowIds), so a problem
+   * already told is told again when a workflow starts listening. Without it a problem is told once per text.
+   */
+  listeners?(projectId: string): readonly string[]
+  /** A status change: the router starts the workflows that take it (a throw or a rejection is logged) */
+  onChange(e: TicketEventFact): void | Promise<void>
   /** Sets the listening workflows' lastTriggerProblem (no key; failures in a row) */
   setProblem(projectId: string, text: string): void
   /** Default TICKET_WATCH_MS */
   tickMs?: number
+  /** How long one provider's read may take before it is aborted and counted as a failure; default readTimeoutMsFor(tickMs) */
+  readTimeoutMs?: number
   now?: () => number
   /** Tests: a fake timer (the PR watch's shape) */
   schedule?: (fn: () => void, ms: number) => ScheduledJob
@@ -142,6 +152,9 @@ export interface TicketWatch {
   forgetProject(projectId: string): void
 }
 
+/** A read's bound: two ticks, at least 30 s */
+export const readTimeoutMsFor = (tickMs: number): number => Math.max(2 * tickMs, 30_000)
+
 const messageOf = (err: unknown): string => (err instanceof Error ? err.message : String(err))
 const codeOf = (err: unknown): unknown => (err as { code?: unknown } | null)?.code
 
@@ -149,6 +162,7 @@ export function createTicketWatch(deps: TicketWatchDeps): TicketWatch {
   const now = deps.now ?? Date.now
   const log = deps.log ?? ((m: string) => console.error(m))
   const tickMs = deps.tickMs ?? TICKET_WATCH_MS
+  const readTimeoutMs = deps.readTimeoutMs ?? readTimeoutMsFor(tickMs)
   const schedule =
     deps.schedule ??
     ((fn: () => void, ms: number): ScheduledJob => {
@@ -162,14 +176,19 @@ export function createTicketWatch(deps: TicketWatchDeps): TicketWatch {
   const notes = new Map<string, Map<string, { status: string; until: number }>>()
   /** [projectId, providerId] → failed reads in a row */
   const fails = new Map<string, number>()
-  /** [projectId, providerId] → the problem last told (told again only when it changes, or after a good read) */
-  const told = new Map<string, string>()
+  /**
+   * [projectId, providerId] → the problem last told and the workflows that were listening then (told
+   * again when the text changes, when a workflow starts listening, or after a good read)
+   */
+  const told = new Map<string, { text: string; to: Set<string> }>()
   let job: ScheduledJob | undefined
   let stopped = false
   /** The tick running now: stop() aborts it */
   let running: AbortController | undefined
   /** The project the running tick reads now: forgetProject aborts it */
   let current: { projectId: string; controller: AbortController } | undefined
+  /** Projects forgotten while the running tick goes on: it reads them no more */
+  const forgotten = new Set<string>()
 
   const keyOf = (projectId: string, providerId: string): string => JSON.stringify([projectId, providerId])
   const projectOfKey = (key: string): string => (JSON.parse(key) as string[])[0]
@@ -184,8 +203,15 @@ export function createTicketWatch(deps: TicketWatchDeps): TicketWatch {
 
   function tell(projectId: string, providerId: string, text: string): void {
     const key = keyOf(projectId, providerId)
-    if (told.get(key) === text) return
-    told.set(key, text)
+    let listeners: readonly string[] = []
+    try {
+      listeners = deps.listeners?.(projectId) ?? []
+    } catch {
+      listeners = []
+    }
+    const last = told.get(key)
+    if (last && last.text === text && listeners.every((id) => last.to.has(id))) return
+    told.set(key, { text, to: new Set(last && last.text === text ? [...last.to, ...listeners] : listeners) })
     try {
       deps.setProblem(projectId, text)
     } catch (err) {
@@ -225,6 +251,37 @@ export function createTicketWatch(deps: TicketWatchDeps): TicketWatch {
     return live
   }
 
+  /**
+   * One provider's read, settled by the first of: its answer, `signal`'s abort (rejects with its reason),
+   * or readTimeoutMs (its own signal is aborted; rejects as a failure). A read that ignores its signal
+   * can't hold the tick.
+   */
+  async function bounded<T>(read: (signal: AbortSignal) => Promise<T>, signal: AbortSignal): Promise<T> {
+    const controller = new AbortController()
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let onAbort: (() => void) | undefined
+    const stop = new Promise<never>((_, reject) => {
+      onAbort = (): void => {
+        controller.abort(signal.reason)
+        reject(signal.reason)
+      }
+      if (signal.aborted) onAbort()
+      else signal.addEventListener('abort', onAbort, { once: true })
+      timer = setTimeout(() => {
+        const err = new Error(`didn't answer in ${Math.ceil(readTimeoutMs / 1000)} s`)
+        controller.abort(err)
+        reject(err)
+      }, readTimeoutMs)
+      // Not unref'd: it is cleared as soon as the read settles or the tick is aborted
+    })
+    try {
+      return await Promise.race([Promise.resolve().then(() => read(controller.signal)), stop])
+    } finally {
+      clearTimeout(timer)
+      if (onAbort) signal.removeEventListener('abort', onAbort)
+    }
+  }
+
   async function readProject(project: Project, signal: AbortSignal): Promise<void> {
     const links = linkedTickets(project)
     const providers = deps.plugins.ticketProviders(project.id)
@@ -247,8 +304,8 @@ export function createTicketWatch(deps: TicketWatchDeps): TicketWatch {
       if (signal.aborted) return
       let answer: unknown
       try {
-        answer = await read.call(writer, ids, signal)
-        if (typeof answer !== 'object' || answer === null) throw new Error("its answer isn't a list of statuses")
+        answer = await bounded((s) => read.call(writer, ids, s), signal)
+        if (typeof answer !== 'object' || answer === null || Array.isArray(answer)) throw new Error("its answer isn't a list of statuses")
       } catch (err) {
         if (signal.aborted) return
         failed(project.id, providerId, err)
@@ -261,7 +318,7 @@ export function createTicketWatch(deps: TicketWatchDeps): TicketWatch {
       }
       if (signal.aborted) return
       succeeded(project.id, providerId)
-      const diff = diffStatuses(before, answer as Record<string, TicketStatusOf>, ids)
+      const diff = diffStatuses(before, answer, ids)
       for (const [id, s] of diff.seen) after.set(id, s)
       changes.push(...diff.changes)
     }
@@ -270,10 +327,13 @@ export function createTicketWatch(deps: TicketWatchDeps): TicketWatch {
     else seen.delete(project.id)
     for (const c of changes) {
       const fact: TicketEventFact = { projectId: project.id, ticketId: c.ticketId, from: c.from, to: c.to, byWorkflow: byWorkflow(project.id, c.ticketId, c.to) }
-      try {
-        deps.onChange(fact)
-      } catch (err) {
+      const lost = (err: unknown): void =>
         log(`[workflows] ticket watch: a change of ${c.ticketId} in project ${project.id} did not reach the router: ${messageOf(err)}`)
+      try {
+        const result: unknown = deps.onChange(fact)
+        if (result instanceof Promise) result.catch(lost)
+      } catch (err) {
+        lost(err)
       }
     }
   }
@@ -282,6 +342,7 @@ export function createTicketWatch(deps: TicketWatchDeps): TicketWatch {
     const listening = new Set<string>()
     for (const project of [...deps.projects.all()]) {
       if (signal.aborted) return
+      if (forgotten.has(project.id)) continue
       let on = false
       try {
         on = deps.listening(project.id) === true
@@ -313,12 +374,14 @@ export function createTicketWatch(deps: TicketWatchDeps): TicketWatch {
     if (stopped || running) return
     const controller = new AbortController()
     running = controller
+    forgotten.clear()
     try {
       await readAll(controller.signal)
     } catch (err) {
       log(`[workflows] ticket watch: ${messageOf(err)}`)
     } finally {
       running = undefined
+      forgotten.clear()
     }
   }
 
@@ -357,6 +420,7 @@ export function createTicketWatch(deps: TicketWatchDeps): TicketWatch {
     forgetProject(projectId) {
       dropState(projectId)
       notes.delete(projectId)
+      if (running) forgotten.add(projectId)
       if (current?.projectId === projectId) current.controller.abort()
     }
   }

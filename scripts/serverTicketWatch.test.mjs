@@ -3,7 +3,7 @@
 // watch itself over fake providers and a fake clock (Task 5).
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { FAILS_BEFORE_PROBLEM, NOTE_WRITE_MS, TICKET_WATCH_MS, branchTicket, createTicketWatch, diffStatuses, linkedTickets } from '../server/src/workflows/ticketWatch.ts'
+import { FAILS_BEFORE_PROBLEM, NOTE_WRITE_MS, TICKET_WATCH_MS, branchTicket, createTicketWatch, diffStatuses, linkedTickets, readTimeoutMsFor } from '../server/src/workflows/ticketWatch.ts'
 
 const wt = (id, branch, more = {}) => ({ id, name: id, path: `/${id}`, branch, isMain: false, loaded: true, sessions: [], ...more })
 
@@ -118,7 +118,7 @@ function slowTracker(id = 'track') {
   return w
 }
 
-function make({ projects = [projectLinking({ 'feature/a': 'ENG-7', 'feature/c': 'ENG-8' })], providers = [TRACK], writers = [], listening = () => true, tickMs, failOn } = {}) {
+function make({ projects = [projectLinking({ 'feature/a': 'ENG-7', 'feature/c': 'ENG-8' })], providers = [TRACK], writers = [], listening = () => true, tickMs, failOn, more = {} } = {}) {
   const t = { clock: 1_000_000, projects, providers, writers, events: [], problems: [], logged: [], jobs: [] }
   t.watch = createTicketWatch({
     projects: { all: () => t.projects },
@@ -136,7 +136,8 @@ function make({ projects = [projectLinking({ 'feature/a': 'ENG-7', 'feature/c': 
       t.jobs.push(job)
       return job
     },
-    ...(tickMs !== undefined ? { tickMs } : {})
+    ...(tickMs !== undefined ? { tickMs } : {}),
+    ...more
   })
   return t
 }
@@ -378,4 +379,99 @@ test('the watch: an onChange that throws is logged; the other changes still go',
   await t.watch.tick()
   assert.deepEqual(t.events.map((e) => e.ticketId), ['ENG-7', 'ENG-8'])
   assert.match(t.logged.at(-1), /ENG-7 in project p1 did not reach the router: router down/)
+})
+
+// ---- Follow-ups (review of Tasks 4 and 5) ----
+
+test('diffStatuses: only one side with a status id and another name is a change; an array answer holds no ticket', () => {
+  const seen = new Map([['ENG-7', { status: 'Todo' }], ['ENG-8', { status: 'Todo', statusId: 's-todo' }]])
+  const { changes } = diffStatuses(seen, { 'ENG-7': { status: 'To do', statusId: 's-todo' }, 'ENG-8': { status: 'To do' } }, ['ENG-7', 'ENG-8'])
+  assert.deepEqual(changes, [{ ticketId: 'ENG-7', from: 'Todo', to: 'To do' }, { ticketId: 'ENG-8', from: 'Todo', to: 'To do' }])
+  assert.equal(diffStatuses(seen, [{ status: 'Done' }], ['0']).seen.size, 0)
+  assert.equal(diffStatuses(seen, { 'eng-7': DONE }, ['ENG-7']).seen.size, 0, 'ids are compared exactly as linked')
+})
+
+test('the watch: a project forgotten while another is read is not read in that tick', async () => {
+  const t = make({ projects: [projectLinking({ 'feature/a': 'ENG-7' }), projectLinking({ 'feature/a': 'ENG-8' }, 'p2')] })
+  const asked = []
+  t.writers = [{
+    id: 'track',
+    async statusesOf(ids) {
+      asked.push([...ids])
+      if (asked.length === 1) t.watch.forgetProject('p2')
+      return { 'ENG-7': TODO, 'ENG-8': TODO }
+    }
+  }]
+  await t.watch.tick()
+  assert.deepEqual([asked, t.events], [[['ENG-7']], []])
+  await t.watch.tick()
+  assert.deepEqual(asked.slice(1), [['ENG-7'], ['ENG-8']], 'the next tick reads it again')
+})
+
+test('the watch: a read that never settles and ignores its signal times out as a failure; stop() releases one too', async () => {
+  const stuck = { id: 'track', signals: [], statusesOf(ids, signal) { stuck.signals.push(signal); return new Promise(() => {}) } }
+  const t = make({ projects: [projectLinking({ 'feature/a': 'ENG-7' })], writers: [stuck], more: { readTimeoutMs: 10 } })
+  for (let i = 0; i < FAILS_BEFORE_PROBLEM; i++) await t.watch.tick()
+  assert.equal(stuck.signals.length, FAILS_BEFORE_PROBLEM, 'every tick read again: none was held')
+  assert.ok(stuck.signals.every((s) => s.aborted))
+  assert.deepEqual(t.problems, [['p1', "Tracker: didn't answer in 1 s"]])
+  const t2 = make({ projects: [projectLinking({ 'feature/a': 'ENG-7' })], writers: [stuck] })
+  const ticking = t2.watch.tick()
+  await flush()
+  t2.watch.stop()
+  await ticking
+  assert.deepEqual(t2.problems, [])
+  assert.equal(readTimeoutMsFor(60_000), 120_000)
+  assert.equal(readTimeoutMsFor(1000), 30_000)
+})
+
+test("the watch: an array answer is a failure, not every ticket gone: what was seen is kept", async () => {
+  const track = tracker({ 'ENG-7': TODO })
+  const t = make({ projects: [projectLinking({ 'feature/a': 'ENG-7' })], writers: [track] })
+  await t.watch.tick()
+  const good = track.statusesOf
+  track.statusesOf = async () => []
+  for (let i = 0; i < FAILS_BEFORE_PROBLEM; i++) await t.watch.tick()
+  assert.deepEqual(t.problems, [['p1', "Tracker: its answer isn't a list of statuses"]])
+  track.statusesOf = good
+  track.statuses['ENG-7'] = DONE
+  await t.watch.tick()
+  assert.deepEqual(t.events, [ev('ENG-7', 'Todo', 'Done')])
+})
+
+test('the watch: an onChange whose promise rejects is logged; the other changes still go', async () => {
+  const track = tracker({ 'ENG-7': TODO, 'ENG-8': TODO })
+  const events = []
+  const t = make({ writers: [track], more: { onChange: (e) => { events.push(e.ticketId); return e.ticketId === 'ENG-7' ? Promise.reject(new Error('router down')) : Promise.resolve() } } })
+  await t.watch.tick()
+  track.statuses['ENG-7'] = DONE
+  track.statuses['ENG-8'] = DONE
+  await t.watch.tick()
+  await flush()
+  assert.deepEqual(events, ['ENG-7', 'ENG-8'])
+  assert.match(t.logged.at(-1), /ENG-7 in project p1 did not reach the router: router down/)
+})
+
+test('the watch: a problem already told is told again when a workflow starts listening, not when one stops', async () => {
+  let ids = ['w1']
+  const track = tracker({ 'ENG-7': TODO })
+  track.fail = coded('NOT_CONFIGURED', 'Tracker has no API key')
+  const t = make({ projects: [projectLinking({ 'feature/a': 'ENG-7' })], writers: [track], more: { listeners: () => ids } })
+  await t.watch.tick()
+  await t.watch.tick()
+  assert.equal(t.problems.length, 1)
+  ids = ['w1', 'w2']
+  await t.watch.tick()
+  await t.watch.tick()
+  assert.equal(t.problems.length, 2, 'w2 is told')
+  ids = ['w2']
+  await t.watch.tick()
+  assert.equal(t.problems.length, 2, 'one stopping is no news')
+  ids = ['w2', 'w3']
+  await t.watch.tick()
+  assert.equal(t.problems.length, 3)
+  const t2 = make({ projects: [projectLinking({ 'feature/a': 'ENG-7' })], writers: [track], more: { listeners: () => { throw new Error('gone') } } })
+  await t2.watch.tick()
+  await t2.watch.tick()
+  assert.equal(t2.problems.length, 1, 'a listeners() that throws: told once per text')
 })
