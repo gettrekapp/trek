@@ -27,7 +27,7 @@ import type { AutomationScheduler } from '../automations/scheduler.ts'
 import type { WorkflowEngine } from '../workflows/engine.ts'
 import type { WorkflowRunStore } from '../workflows/runStore.ts'
 import type { WorkflowRun, WorkflowRunSummary } from '../../../src/shared/model/workflows.ts'
-import { DEFAULT_LISTED_RUNS, MAX_LISTED_RUNS, MAX_RUN_TEXT, MAX_SHOWN_STEPS, TRIGGER_WORDS, describeRun, describeWorkflow, resolveWorkflow, runSummary, triggerOf, waitingDecision } from './workflows.ts'
+import { DEFAULT_LISTED_RUNS, MAX_LISTED_RUNS, MAX_RUN_DEPTH, MAX_RUN_ITEMS, MAX_RUN_TEXT, MAX_SHOWN_STEPS, MAX_STEPS_JSON, TRIGGER_WORDS, describeRun, describeWorkflow, resolveWorkflow, runSummary, triggerOf, waitingDecision } from './workflows.ts'
 import type { PromoteRequests } from '../promote/requests.ts'
 import type { UiSelections } from '../ui/selections.ts'
 import { MAX_PROMOTE_QUEUED_ERROR } from '../../../src/shared/promote.ts'
@@ -300,7 +300,7 @@ export function coreTools(agentIds: readonly string[], mcpAgentIds: readonly str
     },
     {
       name: 'read_terminal',
-      description: "Read the last lines of a session's terminal screen and scrollback. Also takes an automation's run session (runSession in list_automations).",
+      description: "Read the last lines of a session's terminal screen and scrollback. Also takes an automation's run session (runSession in list_automations) and a workflow run's agent session (a step's sessionId in get_workflow_run).",
       inputSchema: {
         type: 'object',
         properties: {
@@ -313,7 +313,7 @@ export function coreTools(agentIds: readonly string[], mcpAgentIds: readonly str
     {
       name: 'wait_for_sessions',
       description:
-        "Block until sessions stop working (status becomes done, attention, idle, complete or exited), or the timeout passes. Returns each session status. Also takes an automation's run session (runSession in list_automations).",
+        "Block until sessions stop working (status becomes done, attention, idle, complete or exited), or the timeout passes. Returns each session status. Also takes an automation's run session (runSession in list_automations) and a workflow run's agent session (a step's sessionId in get_workflow_run).",
       inputSchema: {
         type: 'object',
         properties: {
@@ -660,7 +660,7 @@ export function coreTools(agentIds: readonly string[], mcpAgentIds: readonly str
     },
     {
       name: 'get_workflow_run',
-      description: `One workflow run in full: list_workflow_runs' fields, its inputs, and its steps in the order they ran (index, nodeId, kind, label, status, port it left by, inputs, outputs, error, sessionId of an agent session it started or prompted, which read_terminal takes, startedAt, endedAt). While it waits on a Request decision, decision has its question, options ({ key, label }), nodeId and step: answer_workflow_decision answers it. Each text in inputs and outputs is cut to ${MAX_RUN_TEXT} characters, and only the last ${MAX_SHOWN_STEPS} steps are listed (truncatedSteps says how many were left out); the Runs tab in Trek has the full record. ${RUN_DATA}`,
+      description: `One workflow run in full: list_workflow_runs' fields, its inputs, and its steps in the order they ran (index, nodeId, kind, label, status, port it left by, inputs, outputs, error, sessionId of an agent session it started or prompted, which read_terminal takes, startedAt, endedAt). While it waits on a Request decision, decision has its question, options ({ key, label }), nodeId and step: answer_workflow_decision answers it. startedBy and cancelledBy (and a step's answeredBy) name the agent session that started, cancelled or answered it over MCP ({ terminalId, sessionTitle, reason }, as each was given), when one did. Each text in inputs, outputs and errors is cut to ${MAX_RUN_TEXT} characters, lists to ${MAX_RUN_ITEMS} items and nesting to ${MAX_RUN_DEPTH} levels, and only the newest steps are listed: at most ${MAX_SHOWN_STEPS}, and about ${MAX_STEPS_JSON} characters of them in all (truncatedSteps says how many were left out); the Runs tab in Trek has the full record. ${RUN_DATA}`,
       inputSchema: { type: 'object', properties: { runId: RUN_PARAM }, required: ['runId'] }
     },
     {

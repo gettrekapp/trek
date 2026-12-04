@@ -1646,11 +1646,72 @@ test("get_workflow_run cuts long texts and lists the last 100 steps; another pro
   s.workflowRuns.save({ ...run, id: 'theirs', projectId: 'another-project' })
   const got = await s.call('get_workflow_run', { runId: 'big' })
   assert.deepEqual([got.steps.length, got.truncatedSteps, got.steps[0].index, got.steps[0].nodeId, got.steps.at(-1).index], [100, 50, 50, 'n50', 149])
-  assert.deepEqual(got.steps.at(-1).outputs, { text: `${'x'.repeat(4000)}… (cut: 500 characters)`, exitCode: 0, nested: { list: [`${'y'.repeat(4000)}… (cut: 1 characters)`, 'short'] } })
+  assert.deepEqual(got.steps.at(-1).outputs, { text: `${'x'.repeat(4000)}… (cut: 500 characters)`, exitCode: 0, nested: { list: [`${'y'.repeat(4000)}… (cut: 1 character)`, 'short'] } })
   assert.equal(got.steps.at(-1).inputs.command, 'c'.repeat(4000), 'exactly 4000 is kept whole')
   assert.equal(got.inputs.notes, `${'n'.repeat(4000)}… (cut: 5 characters)`)
   assert.equal(s.workflowRuns.get(s.projectId, 'big').steps.length, 150, 'the stored run keeps everything')
   await assert.rejects(s.call('get_workflow_run', { runId: 'theirs' }), (e) => e.code === 'NOT_FOUND')
+})
+
+/** A stored run of the given steps, for get_workflow_run's caps */
+const storedRun = (projectId, id, steps, extra = {}) => ({
+  id, projectId, workflowId: 'w', workflowName: 'Big', workflowVersion: 1, snapshot: { inputs: [], nodes: [], edges: [] },
+  subject: null, concurrencyKey: null, inputs: {}, trigger: { kind: 'manual', by: 'user', test: false },
+  status: 'succeeded', steps, startedAt: 1000, updatedAt: 2000, endedAt: 2000, ...extra
+})
+
+test('get_workflow_run keeps its steps under about 100 000 characters of JSON: the newest, the older ones counted in truncatedSteps', async (t) => {
+  const s = await workflowSetup(t)
+  // 60 Shell steps, each with about 3 x 4000 characters of output: far past the budget though under 100 steps
+  const steps = Array.from({ length: 60 }, (_, i) => ({
+    nodeId: `sh${i}`, kind: 'action.shell', status: 'succeeded', port: 'next', startedAt: 1000 + i, endedAt: 1001 + i,
+    inputs: { command: 'make' }, outputs: { stdout: 'o'.repeat(9000), stderr: 'e'.repeat(4000), exitCode: 0 }
+  }))
+  s.workflowRuns.save(storedRun(s.projectId, 'shells', steps))
+  const got = await s.call('get_workflow_run', { runId: 'shells' })
+  assert.ok(JSON.stringify(got.steps).length <= 100_000, String(JSON.stringify(got.steps).length))
+  assert.ok(got.steps.length >= 10 && got.steps.length < 60, String(got.steps.length))
+  assert.equal(got.truncatedSteps, 60 - got.steps.length)
+  assert.deepEqual([got.steps[0].index, got.steps.at(-1).index, got.steps.at(-1).nodeId], [60 - got.steps.length, 59, 'sh59'], 'the newest are kept, with their real index')
+  // One step too big for the budget on its own keeps its record, not its outputs
+  const huge = { nodeId: 'huge', kind: 'action.shell', status: 'succeeded', startedAt: 1, outputs: { lines: Array.from({ length: 100 }, () => 'z'.repeat(4000)) } }
+  s.workflowRuns.save(storedRun(s.projectId, 'huge', [huge]))
+  const [one] = (await s.call('get_workflow_run', { runId: 'huge' })).steps
+  assert.deepEqual([one.nodeId, one.outputs], ['huge', '… (cut: too large)'])
+})
+
+test('get_workflow_run cuts deep nesting, long lists and long errors; a run says who started, cancelled and answered it', async (t) => {
+  const s = await workflowSetup(t)
+  let deep = 'bottom'
+  for (let i = 0; i < 12; i++) deep = { down: deep }
+  const step = {
+    nodeId: 'ask', kind: 'decide.request', status: 'failed', startedAt: 1, error: 'E'.repeat(4002),
+    outputs: { deep, list: Array.from({ length: 105 }, (_, i) => i), wide: Object.fromEntries(Array.from({ length: 102 }, (_, i) => [`k${i}`, i])) },
+    answeredBy: { kind: 'mcp', terminalId: 'term-1', sessionTitle: 'Fix login', reason: 'tests pass' }
+  }
+  s.workflowRuns.save(storedRun(s.projectId, 'odd', [step], {
+    status: 'cancelled', error: 'R'.repeat(4001), startedBy: { terminalId: 'term-2', sessionTitle: 'Planner', reason: 'nightly' }, cancelledBy: { reason: 'superseded' }
+  }))
+  const got = await s.call('get_workflow_run', { runId: 'odd' })
+  const [x] = got.steps
+  let at = x.outputs.deep
+  for (let i = 0; i < 6; i++) at = at.down
+  assert.equal(at.down, '… (cut: nested)', 'eight levels kept, the outputs object the first')
+  assert.deepEqual([x.outputs.list.length, x.outputs.list[99], x.outputs.list[100]], [101, 99, '… (5 more)'])
+  assert.deepEqual([Object.keys(x.outputs.wide).length, x.outputs.wide['…']], [101, '(2 more)'])
+  assert.equal(x.error, `${'E'.repeat(4000)}… (cut: 2 characters)`)
+  assert.equal(got.error, `${'R'.repeat(4000)}… (cut: 1 character)`)
+  assert.deepEqual(x.answeredBy, { kind: 'mcp', terminalId: 'term-1', sessionTitle: 'Fix login', reason: 'tests pass' })
+  assert.deepEqual([got.startedBy, got.cancelledBy], [{ terminalId: 'term-2', sessionTitle: 'Planner', reason: 'nightly' }, { reason: 'superseded' }])
+  const [listed] = await s.call('list_workflow_runs', {})
+  assert.equal(listed.error, got.error, 'the run list cuts the error too')
+  assert.equal(listed.startedBy, undefined, 'who acted is get_workflow_run only')
+})
+
+test("read_terminal and wait_for_sessions say they take a workflow run's agent session", () => {
+  for (const name of ['read_terminal', 'wait_for_sessions']) {
+    assert.match(MCP_TOOLS.find((x) => x.name === name).description, /a workflow run's agent session \(a step's sessionId in get_workflow_run\)/, name)
+  }
 })
 
 test("a workflow's agent session in the Global panel can be followed like an automation's: read_terminal and wait_for_sessions take it", async (t) => {

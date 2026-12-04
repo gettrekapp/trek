@@ -18,6 +18,12 @@ export const MAX_LISTED_PROBLEMS = 5
 export const MAX_RUN_TEXT = 4000
 /** Steps get_workflow_run returns: the last ones */
 export const MAX_SHOWN_STEPS = 100
+/** Characters of JSON get_workflow_run's steps take together, about: older steps past it are left out */
+export const MAX_STEPS_JSON = 100_000
+/** Levels of nesting get_workflow_run keeps in an input or output; deeper lists and objects are cut */
+export const MAX_RUN_DEPTH = 8
+/** Items get_workflow_run keeps of each list (and entries of each object) in an input or output */
+export const MAX_RUN_ITEMS = 100
 /** Runs list_workflow_runs returns by default, and at most */
 export const DEFAULT_LISTED_RUNS = 20
 export const MAX_LISTED_RUNS = 100
@@ -88,30 +94,57 @@ export function runSummary(project: Project, run: WorkflowRun) {
     startedAt: iso(run.startedAt),
     ...(run.endedAt !== undefined ? { endedAt: iso(run.endedAt) } : {}),
     ...(waiting ? { waiting: waiting.question } : {}),
-    ...(run.error ? { error: run.error } : {})
+    ...(run.error ? { error: cutText(run.error) } : {})
   }
 }
 
-/** A value with each string past MAX_RUN_TEXT characters cut, saying how many were left out */
-export function cutStrings(value: unknown): unknown {
-  if (typeof value === 'string') {
-    const chars = Array.from(value)
-    return chars.length > MAX_RUN_TEXT ? `${chars.slice(0, MAX_RUN_TEXT).join('')}… (cut: ${chars.length - MAX_RUN_TEXT} characters)` : value
-  }
-  if (Array.isArray(value)) return value.map(cutStrings)
-  if (value !== null && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, cutStrings(v)]))
-  return value
+/** A text past MAX_RUN_TEXT characters (code points) cut, saying how many were left out */
+export function cutText(text: string): string {
+  const chars = Array.from(text)
+  if (chars.length <= MAX_RUN_TEXT) return text
+  const n = chars.length - MAX_RUN_TEXT
+  return `${chars.slice(0, MAX_RUN_TEXT).join('')}… (cut: ${n} ${n === 1 ? 'character' : 'characters'})`
 }
 
-/** What get_workflow_run returns: the summary, the run's inputs, its last MAX_SHOWN_STEPS steps, and the decision it waits on */
-export function describeRun(project: Project, run: WorkflowRun) {
-  const left = Math.max(0, run.steps.length - MAX_SHOWN_STEPS)
-  const decision = waitingDecision(run)
+/**
+ * A value with each string cut (cutText), each list past MAX_RUN_ITEMS items cut to them and a `… (<n> more)`
+ * item, each object past MAX_RUN_ITEMS entries cut to them and a `…` entry saying `(<n> more)`, and each list
+ * or object nested deeper than MAX_RUN_DEPTH replaced by `… (cut: nested)`.
+ */
+export function cutStrings(value: unknown, depth = 0): unknown {
+  if (typeof value === 'string') return cutText(value)
+  if (value === null || typeof value !== 'object') return value
+  if (depth >= MAX_RUN_DEPTH) return '… (cut: nested)'
+  if (Array.isArray(value)) {
+    const kept = value.slice(0, MAX_RUN_ITEMS).map((v) => cutStrings(v, depth + 1))
+    return value.length > MAX_RUN_ITEMS ? [...kept, `… (${value.length - MAX_RUN_ITEMS} more)`] : kept
+  }
+  const entries = Object.entries(value)
+  const kept = entries.slice(0, MAX_RUN_ITEMS).map(([k, v]) => [k, cutStrings(v, depth + 1)])
+  if (entries.length > MAX_RUN_ITEMS) kept.push(['…', `(${entries.length - MAX_RUN_ITEMS} more)`])
+  return Object.fromEntries(kept)
+}
+
+/** A RunCaller as stored, its fields only */
+function callerOf(by: { terminalId?: string; sessionTitle?: string; reason?: string }) {
   return {
-    ...runSummary(project, run),
-    inputs: cutStrings(run.inputs),
-    steps: run.steps.slice(left).map((s, i) => ({
-      index: left + i,
+    ...(by.terminalId ? { terminalId: by.terminalId } : {}),
+    ...(by.sessionTitle ? { sessionTitle: by.sessionTitle } : {}),
+    ...(by.reason ? { reason: by.reason } : {})
+  }
+}
+
+/**
+ * What get_workflow_run returns: the summary, the run's inputs, who started or cancelled it over MCP, its
+ * last steps (at most MAX_SHOWN_STEPS, and as many of the newest as fit in MAX_STEPS_JSON characters of
+ * JSON), and the decision it waits on
+ */
+export function describeRun(project: Project, run: WorkflowRun) {
+  const first = Math.max(0, run.steps.length - MAX_SHOWN_STEPS)
+  const decision = waitingDecision(run)
+  const described = run.steps.slice(first).map((s, i) => {
+    const step = {
+      index: first + i,
       nodeId: s.nodeId,
       kind: s.kind,
       label: isNodeKind(s.kind) ? NODE_DEFS[s.kind].label : String(s.kind),
@@ -119,11 +152,34 @@ export function describeRun(project: Project, run: WorkflowRun) {
       ...(s.port ? { port: s.port } : {}),
       ...(s.inputs ? { inputs: cutStrings(s.inputs) } : {}),
       ...(s.outputs ? { outputs: cutStrings(s.outputs) } : {}),
-      ...(s.error ? { error: s.error } : {}),
+      ...(s.error ? { error: cutText(s.error) } : {}),
       ...(s.sessionId ? { sessionId: s.sessionId } : {}),
+      ...(s.answeredBy ? { answeredBy: { kind: s.answeredBy.kind, ...callerOf(s.answeredBy) } } : {}),
       startedAt: iso(s.startedAt),
       ...(s.endedAt !== undefined ? { endedAt: iso(s.endedAt) } : {})
-    })),
+    }
+    // A step too big for the whole budget on its own keeps its record but not its inputs and outputs
+    return JSON.stringify(step).length > MAX_STEPS_JSON
+      ? { ...step, ...(s.inputs ? { inputs: '… (cut: too large)' } : {}), ...(s.outputs ? { outputs: '… (cut: too large)' } : {}) }
+      : step
+  })
+  // The newest steps that fit the budget; the older ones are left out with the rest
+  let size = 0
+  let kept = described.length
+  while (kept > 0) {
+    const next = JSON.stringify(described[kept - 1]).length + 1
+    if (size + next > MAX_STEPS_JSON) break
+    size += next
+    kept--
+  }
+  const steps = described.slice(kept)
+  const left = first + kept
+  return {
+    ...runSummary(project, run),
+    inputs: cutStrings(run.inputs),
+    ...(run.startedBy ? { startedBy: callerOf(run.startedBy) } : {}),
+    ...(run.cancelledBy ? { cancelledBy: callerOf(run.cancelledBy) } : {}),
+    steps,
     ...(left > 0 ? { truncatedSteps: left } : {}),
     ...(decision
       ? { decision: { question: decision.question, options: decision.options.map((o) => ({ key: o.key, label: o.label })), nodeId: decision.nodeId, step: decision.step } }
