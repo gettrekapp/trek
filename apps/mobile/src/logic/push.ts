@@ -49,7 +49,7 @@ export function pushRouteData(data: unknown, entryFor: (serverId: string) => str
   const entry = typeof d.serverId === 'string' ? entryFor(d.serverId) : undefined
   if (!entry) return null
   const route: Record<string, unknown> = { kind: d.kind, serverId: entry }
-  for (const key of ['projectId', 'worktreeId', 'sessionId']) if (typeof d[key] === 'string') route[key] = d[key]
+  for (const key of ['projectId', 'worktreeId', 'sessionId', 'runId']) if (typeof d[key] === 'string') route[key] = d[key]
   return route
 }
 

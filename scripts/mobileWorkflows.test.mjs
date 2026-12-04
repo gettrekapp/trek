@@ -371,3 +371,54 @@ test('run view: Decide and Request results name their port; Send prompt names it
   ])
   assert.deepEqual(stepRows(run).map((r) => r.result), ['→ hold', '→ no', 'session', ''])
 })
+
+// ── Decisions on the home tab, notifications and routes ──────────────────────────────────────
+import * as mobileRoutes from '../apps/mobile/src/logic/routes.ts'
+import { attentionKey, notificationContent, notificationRoute } from '../apps/mobile/src/logic/attention.ts'
+import { pushRouteData, routeTap } from '../apps/mobile/src/logic/push.ts'
+import { sidebarSelection } from '../apps/mobile/src/logic/layout.ts'
+
+const wfEntry = (over = {}) => ({ projectId: 'p', worktreeId: 'w', sessionId: '', title: 'Review a branch', status: 'attention', since: 9, projectName: 'App', workflowDecision: { runId: 'run1', workflowId: 'wf1', workflowName: 'Review a branch', nodeId: 'ask', step: 3, question: 'Drop the users table?' }, ...over })
+
+test("routes: the Workflows list, a workflow (with the worktree its Run sheet starts on) and a run live under the project", () => {
+  const p = { serverId: 'a', projectId: 'p' }
+  assert.deepEqual(mobileRoutes.workflowsRoute('a', 'p'), { pathname: '/project/[serverId]/[projectId]/workflows', params: p })
+  assert.deepEqual(mobileRoutes.workflowRoute('a', 'p', 'wf'), { pathname: '/project/[serverId]/[projectId]/workflow/[workflowId]', params: { ...p, workflowId: 'wf' } })
+  assert.deepEqual(mobileRoutes.workflowRoute('a', 'p', 'wf', 'w1').params, { ...p, workflowId: 'wf', worktreeId: 'w1' })
+  assert.deepEqual(mobileRoutes.workflowRunRoute('a', 'p', 'r'), { pathname: '/project/[serverId]/[projectId]/workflow-run/[runId]', params: { ...p, runId: 'r' } })
+  assert.equal(mobileRoutes.showsRoute(['project', '[serverId]', '[projectId]', 'workflows'], p, mobileRoutes.workflowsRoute('a', 'p')), true)
+  const base = ['project', '[serverId]', '[projectId]']
+  const screen = { worktreeId: null, sessionId: null, screen: 'workflows' }
+  assert.deepEqual(sidebarSelection([...base, 'workflows'], {}, null), screen)
+  assert.deepEqual(sidebarSelection([...base, 'workflow', '[workflowId]'], { workflowId: 'wf' }, null), screen)
+  assert.deepEqual(sidebarSelection([...base, 'workflow-run', '[runId]'], { runId: 'r' }, null), screen)
+})
+
+test("a workflow decision's key is its run and step; a later visit of the node is a new item", () => {
+  assert.equal(attentionKey('a', wfEntry()), 'a/p/wf:run1:3/9')
+  assert.notEqual(attentionKey('a', wfEntry()), attentionKey('a', wfEntry({ workflowDecision: { ...wfEntry().workflowDecision, step: 5 } })))
+})
+
+test("a workflow decision's notification says one is waiting, never its question, and opens its run", () => {
+  const item = { ...wfEntry(), serverId: 'a', serverName: 'A', key: 'k' }
+  const content = notificationContent(item)
+  assert.equal(content.title, 'App: Review a branch')
+  assert.equal(content.body, 'A decision is waiting in App')
+  assert.doesNotMatch(JSON.stringify(content), /users table/)
+  assert.deepEqual(content.data, { serverId: 'a', projectId: 'p', worktreeId: 'w', runId: 'run1' })
+  assert.deepEqual(notificationRoute(content.data), mobileRoutes.workflowRunRoute('a', 'p', 'run1'))
+  // A home row's item opens the same run
+  assert.deepEqual(notificationRoute(item), mobileRoutes.workflowRunRoute('a', 'p', 'run1'))
+  // Without a worktree, the run still opens
+  assert.deepEqual(notificationContent({ ...item, worktreeId: null }).data, { serverId: 'a', projectId: 'p', runId: 'run1' })
+})
+
+test("a server's push with runId opens the run view", () => {
+  const routeData = (d) => pushRouteData(d, (id) => (id === 'srv-1' ? 'entry-1' : undefined))
+  const push = { kind: 'decision', serverId: 'srv-1', projectId: 'p', worktreeId: 'w', runId: 'run1' }
+  assert.deepEqual(routeData(push), { kind: 'decision', serverId: 'entry-1', projectId: 'p', worktreeId: 'w', runId: 'run1' })
+  assert.deepEqual(routeTap(push, true, routeData, notificationRoute), mobileRoutes.workflowRunRoute('entry-1', 'p', 'run1'))
+  // A relay that drops runId (older than W4b) still opens the worktree
+  const { runId: _dropped, ...older } = push
+  assert.deepEqual(routeTap(older, true, routeData, notificationRoute), mobileRoutes.worktreeRoute('entry-1', 'p', 'w'))
+})

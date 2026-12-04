@@ -22,7 +22,7 @@ export function shouldLockPortrait(deviceType: number | null): boolean {
 export interface SidebarSelection {
   worktreeId: string | null
   sessionId: string | null
-  screen: 'worktree' | 'session' | 'changes' | 'history' | 'automations' | null
+  screen: 'worktree' | 'session' | 'changes' | 'history' | 'automations' | 'workflows' | null
 }
 
 interface SelectionProject {
@@ -60,6 +60,7 @@ export function sidebarSelection(segments: readonly string[], params: Params, pr
     return { worktreeId: worktree?.id ?? null, sessionId: null, screen: 'history' }
   }
   if (kind === 'automations' || kind === 'automation') return { worktreeId: null, sessionId: null, screen: 'automations' }
+  if (kind === 'workflows' || kind === 'workflow' || kind === 'workflow-run') return { worktreeId: null, sessionId: null, screen: 'workflows' }
   return { worktreeId: null, sessionId: null, screen: null }
 }
 

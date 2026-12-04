@@ -5,7 +5,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { AppState, type AppStateStatus } from 'react-native'
 import * as Notifications from 'expo-notifications'
-import { ServerRegistry, globalSocketFactory, type ConnectionStatus, type RegisteredServer, type AttentionEntry } from '../shared.ts'
+import { CAPABILITY, ServerRegistry, globalSocketFactory, type ConnectionStatus, type RegisteredServer, type AttentionEntry } from '../shared.ts'
 import { bumpGenerations, type Generations } from '../logic/generations.ts'
 import { attentionKey, mergeAttention, newItems, notificationContent, type AttentionItem } from '../logic/attention.ts'
 import { createDemoSocketFactory, DemoServer, DEMO_ENTRY, DEMO_PROJECT_ID, DEMO_SERVER_ID, DEMO_TOKEN, isDemoUrl } from '../demo/index.ts'
@@ -180,12 +180,18 @@ export function ServersProvider({ children }: { children: ReactNode }): React.JS
     return { ...s, status: st?.status ?? 'connecting', message: st?.message ?? '', capabilities: st?.capabilities ?? [], demo: s.id === DEMO_SERVER_ID }
   })
 
+  // A workflow's decision is left out only for a server connected without workflowRequest: while
+  // a connection is being made again, its last entries hold.
   const attention = useMemo(
     () =>
       mergeAttention(
-        saved.map((s) => ({ serverId: s.id, serverName: s.name, entries: attentionByServer[s.id] ?? [] }))
+        saved.map((s) => {
+          const st = statuses[s.id]
+          const workflowDecisions = !(st?.status === 'connected' && !st.capabilities.includes(CAPABILITY.workflowRequest))
+          return { serverId: s.id, serverName: s.name, entries: attentionByServer[s.id] ?? [], workflowDecisions }
+        })
       ),
-    [saved, attentionByServer]
+    [saved, attentionByServer, statuses]
   )
 
   // A local notification for each new item, but only out of the foreground (the list is on screen
