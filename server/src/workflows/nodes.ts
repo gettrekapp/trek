@@ -318,6 +318,9 @@ export const NODE_HANDLERS: Record<NodeKind, NodeHandler> = {
       return { port: 'next', inputs: { url, watch: ctx.node.config.watch === true } }
     }
   },
+  // W3b: filled in by the writes (Task 7)
+  'action.setTicketStatus': { run: async () => { throw new StepError("this server can't run this step yet") } },
+  'action.commentOnPr': { run: async () => { throw new StepError("this server can't run this step yet") } },
   'decide.ask': { run: decide },
   'decide.request': requestDecision
 }

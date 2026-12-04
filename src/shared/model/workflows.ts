@@ -41,8 +41,13 @@ export type NodeKind =
   | 'action.setNote'
   | 'action.setTicket'
   | 'action.linkPr'
+  | 'action.setTicketStatus'
+  | 'action.commentOnPr'
   | 'decide.ask'
   | 'decide.request'
+
+/** The steps that write outside Trek (W3b: a ticket's status, a pull request comment); offered only with `workflowWrites` */
+export const WRITE_KINDS = ['action.setTicketStatus', 'action.commentOnPr'] as const
 
 /** The trigger kinds (W3a adds schedule, PR event and task started); a workflow has exactly one */
 export const TRIGGER_KINDS = ['trigger.manual', 'trigger.schedule', 'trigger.pr', 'trigger.task'] as const
@@ -339,3 +344,10 @@ export const REQUEST_TIMEOUT_LIMITS = [1, 10080] as const
 
 /** Characters kept of a workflow's lastTriggerProblem text */
 export const MAX_TRIGGER_PROBLEM = 300
+
+/** Longest status name a Set ticket status step takes (W3b), in characters */
+export const MAX_TICKET_STATUS = 100
+/** Longest Comment on PR body (W3b), in characters, as written and as rendered */
+export const MAX_PR_COMMENT = 10_000
+/** Characters of a comment kept in its `pr.comment` history entry (W3b) */
+export const PR_COMMENT_HISTORY_CHARS = 120

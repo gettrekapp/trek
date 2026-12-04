@@ -2,7 +2,7 @@
 // The canvas's edits to a workflow's graph (Editor tab). Pure: no React, no React Flow — the canvas
 // turns its gestures into these, and canvasSession.ts keeps the result, its undo and its saves.
 import type { DecideMode, DecideProviderSetting, NodeKind, OnError, PrTriggerEvent, Workflow, WorkflowEdge, WorkflowNode, WorkflowProblem } from '../../shared/model/workflows.ts'
-import { DECIDE_DEFAULT_THRESHOLD, DECIDE_KEY_RE, DECIDE_RESERVED_KEYS, MAX_WORKFLOW_NODES, PR_TRIGGER_EVENTS, REQUEST_RESERVED_KEYS } from '../../shared/model/workflows.ts'
+import { DECIDE_DEFAULT_THRESHOLD, DECIDE_KEY_RE, DECIDE_RESERVED_KEYS, MAX_WORKFLOW_NODES, PR_TRIGGER_EVENTS, REQUEST_RESERVED_KEYS, WRITE_KINDS } from '../../shared/model/workflows.ts'
 import type { NodeGroup } from '../../shared/workflows/registry.ts'
 import { NODE_DEFS, canRouteErrors, decideOptions, isNodeKind, portsOf, requestOptions } from '../../shared/workflows/registry.ts'
 
@@ -110,6 +110,10 @@ export function defaultConfig(kind: NodeKind, ctx: DefaultsContext): Record<stri
       return { ticket: '' }
     case 'action.linkPr':
       return { url: '', watch: false }
+    case 'action.setTicketStatus':
+      return { status: '' }
+    case 'action.commentOnPr':
+      return { body: '' }
     case 'decide.ask':
       return {
         mode: 'choice',
@@ -149,6 +153,8 @@ const ID_BASE: Record<NodeKind, string> = {
   'action.setNote': 'note',
   'action.setTicket': 'ticket',
   'action.linkPr': 'pr',
+  'action.setTicketStatus': 'status',
+  'action.commentOnPr': 'comment',
   'decide.ask': 'decide',
   'decide.request': 'request'
 }
@@ -167,13 +173,16 @@ export const edgeIdOf = (from: string, port: string): string => `${from}-${port}
 
 export type PaletteGroup = { group: NodeGroup; title: string; kinds: readonly NodeKind[] }
 
-/** The palette, in order; each Decide kind is shown only by a server that runs it (paletteGroups) */
+/** The palette, in order; a kind a server may not run is shown only by one that does (paletteGroups) */
 export const PALETTE: readonly PaletteGroup[] = [
   { group: 'trigger', title: 'Triggers', kinds: ['trigger.manual', 'trigger.schedule', 'trigger.pr', 'trigger.task'] },
   {
     group: 'action',
     title: 'Actions',
-    kinds: ['action.startAgent', 'action.sendPrompt', 'action.shell', 'action.createWorktree', 'action.setTag', 'action.setNote', 'action.setTicket', 'action.linkPr']
+    kinds: [
+      'action.startAgent', 'action.sendPrompt', 'action.shell', 'action.createWorktree', 'action.setTag', 'action.setNote', 'action.setTicket', 'action.linkPr',
+      'action.setTicketStatus', 'action.commentOnPr'
+    ]
   },
   { group: 'logic', title: 'Logic', kinds: ['logic.if', 'logic.wait', 'logic.end'] },
   { group: 'decide', title: 'Decide', kinds: ['decide.ask', 'decide.request'] }
@@ -181,17 +190,19 @@ export const PALETTE: readonly PaletteGroup[] = [
 
 /**
  * The palette's groups for this server: Decide only with `workflowDecide`, Request decision only with
- * `workflowRequest`, the event triggers only with `workflowTriggers` (an older server refuses those
- * kinds); the Decide group goes when it offers neither. Run by hand is always offered.
+ * `workflowRequest`, the event triggers only with `workflowTriggers`, Set ticket status and Comment on PR
+ * only with `workflowWrites` (an older server refuses those kinds); a group with nothing left goes. Run by
+ * hand is always offered.
  */
-export function paletteGroups(decide: boolean, request = false, triggers = false): readonly PaletteGroup[] {
+export function paletteGroups(decide: boolean, request = false, triggers = false, writes = false): readonly PaletteGroup[] {
   const offered = (k: NodeKind): boolean => {
     if (k === 'decide.ask') return decide
     if (k === 'decide.request') return request
     if (NODE_DEFS[k].group === 'trigger' && k !== 'trigger.manual') return triggers
+    if ((WRITE_KINDS as readonly NodeKind[]).includes(k)) return writes
     return true
   }
-  return PALETTE.map((g) => (g.group === 'decide' || g.group === 'trigger' ? { ...g, kinds: g.kinds.filter(offered) } : g)).filter((g) => g.kinds.length > 0)
+  return PALETTE.map((g) => ({ ...g, kinds: g.kinds.filter(offered) })).filter((g) => g.kinds.length > 0)
 }
 
 /** The trigger kinds this server runs (the inspector's Replace trigger): Run by hand, and the event triggers with `workflowTriggers` */
@@ -263,6 +274,8 @@ export const KIND_LINES: Record<NodeKind, string> = {
   'action.setNote': "Sets or adds to the worktree's note",
   'action.setTicket': 'Links a ticket to the worktree',
   'action.linkPr': 'Links a pull request to the worktree',
+  'action.setTicketStatus': "Sets the linked ticket's status",
+  'action.commentOnPr': 'Comments on the linked pull request',
   'decide.ask': 'Asks AI which way to go',
   'decide.request': 'Waits for you to choose'
 }

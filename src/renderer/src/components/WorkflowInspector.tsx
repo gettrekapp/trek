@@ -348,6 +348,9 @@ function KindFields({ node, draft, scope, disabled, set }: KindProps): React.JSX
       return <PrTriggerFields node={node} disabled={disabled} set={set} />
     case 'trigger.task':
       return <TaskTriggerFields />
+    case 'action.setTicketStatus':
+    case 'action.commentOnPr':
+      return null // W3b: Task 10 draws their fields
     case 'decide.request':
       return null // StepInspector draws RequestFields, which needs the graph
   }

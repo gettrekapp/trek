@@ -349,6 +349,27 @@ test('paletteGroups: the event triggers only with workflowTriggers (W3a); Run by
   assert.deepEqual(paletteGroups(true, true, true).find((g) => g.group === 'trigger')?.kinds, ['trigger.manual', 'trigger.schedule', 'trigger.pr', 'trigger.task'])
 })
 
+test('the write steps (W3b): defaults, ids and lines; in the palette and the quick-add only with workflowWrites', () => {
+  assert.deepEqual(defaultConfig('action.setTicketStatus', ctx), { status: '' })
+  assert.deepEqual(defaultConfig('action.commentOnPr', ctx), { body: '' })
+  assert.deepEqual(NODE_DEFS['action.setTicketStatus'].check(defaultConfig('action.setTicketStatus', ctx)).map((p) => p.field), ['status'])
+  assert.deepEqual(NODE_DEFS['action.commentOnPr'].check(defaultConfig('action.commentOnPr', ctx)).map((p) => p.field), ['body'])
+  assert.deepEqual([newNodeId('action.setTicketStatus', []), newNodeId('action.commentOnPr', ['comment1'])], ['status1', 'comment2'])
+  assert.equal(KIND_LINES['action.setTicketStatus'], "Sets the linked ticket's status")
+  assert.equal(KIND_LINES['action.commentOnPr'], 'Comments on the linked pull request')
+  const actions = (groups) => groups.find((g) => g.group === 'action')?.kinds ?? []
+  assert.deepEqual(PALETTE.find((g) => g.group === 'action')?.kinds.slice(-2), ['action.setTicketStatus', 'action.commentOnPr'])
+  for (const kind of ['action.setTicketStatus', 'action.commentOnPr']) {
+    assert.equal(actions(paletteGroups(true, true, true)).includes(kind), false, kind)
+    assert.equal(actions(paletteGroups(false)).includes(kind), false, kind)
+  }
+  assert.deepEqual(actions(paletteGroups(true, true, true, true)).slice(-2), ['action.setTicketStatus', 'action.commentOnPr'])
+  assert.equal(actions(paletteGroups(false, false, false, true)).length, 10)
+  assert.equal(quickAddItems(base(), 'ticket').includes('action.setTicketStatus'), false, 'without groups, no writes (fail safe)')
+  assert.deepEqual(quickAddItems(base(), 'status', paletteGroups(false, false, false, true)), ['action.setTicketStatus'])
+  assert.deepEqual(triggerChoices(true), ['trigger.manual', 'trigger.schedule', 'trigger.pr', 'trigger.task'], 'the trigger choices do not move')
+})
+
 test('decideOptions: the options as stored; non-objects dropped, a missing key or description read as empty', () => {
   assert.deepEqual(decideOptions({ options: [{ key: 'a', description: 'x' }, { key: 3 }, null, { key: 'b' }] }), [
     { key: 'a', description: 'x' },
