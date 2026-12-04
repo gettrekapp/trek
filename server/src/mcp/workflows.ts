@@ -27,6 +27,8 @@ export const MAX_RUN_ITEMS = 100
 /** Runs list_workflow_runs returns by default, and at most */
 export const DEFAULT_LISTED_RUNS = 20
 export const MAX_LISTED_RUNS = 100
+/** Runs run_workflow's loop guard walks up from the caller (its run, the run that started that run's session, …) */
+export const MAX_RUN_CHAIN = 10
 
 /** How run_workflow's refusal names an event trigger (W4a: an MCP run is a Run by hand one) */
 export const TRIGGER_WORDS: Record<Exclude<TriggerKind, 'trigger.manual'>, string> = {

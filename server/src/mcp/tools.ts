@@ -26,8 +26,8 @@ import { automationInput, describeAutomation, resolveAutomation } from './automa
 import type { AutomationScheduler } from '../automations/scheduler.ts'
 import type { WorkflowEngine } from '../workflows/engine.ts'
 import type { WorkflowRunStore } from '../workflows/runStore.ts'
-import type { WorkflowRun, WorkflowRunSummary } from '../../../src/shared/model/workflows.ts'
-import { DEFAULT_LISTED_RUNS, MAX_LISTED_RUNS, MAX_RUN_DEPTH, MAX_RUN_ITEMS, MAX_RUN_TEXT, MAX_SHOWN_STEPS, MAX_STEPS_JSON, TRIGGER_WORDS, describeRun, describeWorkflow, resolveWorkflow, runSummary, triggerOf, waitingDecision } from './workflows.ts'
+import type { Workflow, WorkflowRun, WorkflowRunSummary } from '../../../src/shared/model/workflows.ts'
+import { DEFAULT_LISTED_RUNS, MAX_LISTED_RUNS, MAX_RUN_CHAIN, MAX_RUN_DEPTH, MAX_RUN_ITEMS, MAX_RUN_TEXT, MAX_SHOWN_STEPS, MAX_STEPS_JSON, TRIGGER_WORDS, describeRun, describeWorkflow, resolveWorkflow, runSummary, triggerOf, waitingDecision } from './workflows.ts'
 import type { PromoteRequests } from '../promote/requests.ts'
 import type { UiSelections } from '../ui/selections.ts'
 import { MAX_PROMOTE_QUEUED_ERROR } from '../../../src/shared/promote.ts'
@@ -678,7 +678,7 @@ export function coreTools(agentIds: readonly string[], mcpAgentIds: readonly str
           inputs: { type: 'object', description: "Its inputs by name, as list_workflows lists them: a string, number, boolean, or one of an enum's values" },
           ...ATTRIBUTION_PARAMS,
           reason: { type: 'string', description: `Why you are running it, in a sentence; shown on the run in the project's history (at most ${MAX_HISTORY_REASON} characters)` },
-          terminalId: { type: 'string', description: "Value of $TREK_TERMINAL_ID, so the run names your session. A session one of this workflow's runs started is refused; any other caller runs it." }
+          terminalId: { type: 'string', description: "Value of $TREK_TERMINAL_ID, so the run names your session. A session one of this workflow's runs started, directly or through runs of other workflows, is refused; any other caller runs it." }
         },
         required: ['workflow']
       }
@@ -1014,9 +1014,8 @@ export function createToolCaller(deps: ToolDeps): (projectId: string) => ToolCal
       return { engine: deps.workflows, runs: deps.workflowRuns }
     }
 
-    /** The calling session's context (W4a's guards) when `terminalId` names one of this project's sessions; an unknown one is ignored, as attributionOf does */
-    const callerContext = (args: Record<string, unknown>, project: Project): SessionContext | undefined => {
-      const terminalId = strArg(args.terminalId, 'terminalId')
+    /** A session's context (W4a's guards) when the id names one of this project's sessions; an unknown one is ignored, as attributionOf does */
+    const sessionContext = (project: Project, terminalId: string | undefined): SessionContext | undefined => {
       if (!terminalId) return undefined
       try {
         return findSession(project, terminalId).session.context
@@ -1025,10 +1024,38 @@ export function createToolCaller(deps: ToolDeps): (projectId: string) => ToolCal
       }
     }
 
+    /**
+     * The workflow tools' caller: `terminalId` read once (trimmed; a non-string is refused) and used for both the
+     * guards' context and the attribution, so the two always name the same session
+     */
+    const workflowCaller = (args: Record<string, unknown>, project: Project): { by: Attribution; context: SessionContext | undefined } => {
+      const terminalId = strArg(args.terminalId, 'terminalId')
+      return { by: attributionOf({ ...args, terminalId }, project), context: sessionContext(project, terminalId) }
+    }
+
     /** A run's own sessions may not cancel or answer it: that would end, or decide for, the run that asks */
-    const notOwnRun = (args: Record<string, unknown>, project: Project, runId: string, verb: 'cancel' | 'answer'): void => {
-      const context = callerContext(args, project)
+    const notOwnRun = (context: SessionContext | undefined, runId: string, verb: 'cancel' | 'answer'): void => {
       if (context?.kind === 'workflow' && context.runId === runId) throw codedError('CONFLICT', `this session belongs to that run: it can't ${verb} it`)
+    }
+
+    /**
+     * run_workflow's loop guard: from the caller's run, up through each run's startedBy session to the run that
+     * session belongs to (at most MAX_RUN_CHAIN runs). A workflow found anywhere on that chain can't be started
+     * again by it: A's agent starting B whose agent starts A is the same loop as A starting itself.
+     */
+    const notOwnChain = (context: SessionContext | undefined, project: Project, workflow: Workflow): void => {
+      const { runs } = workflowStore()
+      const nameOf = (id: string): string => project.workflows?.find((w) => w.id === id)?.name ?? id
+      const through: string[] = []
+      let at = context
+      for (let seen = 0; at?.kind === 'workflow' && seen < MAX_RUN_CHAIN; seen++) {
+        if (at.workflowId === workflow.id) {
+          if (through.length === 0) throw codedError('CONFLICT', `${workflow.name} can't start itself: this session is one of its runs`)
+          throw codedError('CONFLICT', `${workflow.name} can't start itself: this session comes from one of its runs (through ${through.join(', ')})`)
+        }
+        through.unshift(nameOf(at.workflowId))
+        at = sessionContext(project, runs.get(project.id, at.runId)?.startedBy?.terminalId)
+      }
     }
 
     /** A run id argument */
@@ -1614,14 +1641,15 @@ export function createToolCaller(deps: ToolDeps): (projectId: string) => ToolCal
       run_workflow: async (args, project) => {
         workflowStore()
         const workflow = resolveWorkflow(project, args.workflow)
-        const by = attributionOf(args, project)
+        const { by, context } = workflowCaller(args, project)
         const trigger = triggerOf(workflow)
         if (trigger && trigger !== 'trigger.manual') throw bad(`${workflow.name} starts on ${TRIGGER_WORDS[trigger]}; run it from Trek to test it`)
-        const context = callerContext(args, project)
-        if (context?.kind === 'workflow' && context.workflowId === workflow.id) {
-          throw codedError('CONFLICT', `${workflow.name} can't start itself: this session is one of its runs`)
+        notOwnChain(context, project, workflow)
+        let worktreeId: string | undefined
+        if (args.worktreeId !== undefined && args.worktreeId !== null) {
+          if (typeof args.worktreeId !== 'string' || !args.worktreeId.trim()) throw bad('worktreeId must be a worktree id, path or branch')
+          worktreeId = resolveWorktree(project, args.worktreeId.trim()).worktree.id
         }
-        const worktreeId = args.worktreeId === undefined || args.worktreeId === null ? undefined : resolveWorktree(project, args.worktreeId).worktree.id
         const { runId, status } = (await v2('workflow.run', {
           workflowId: workflow.id,
           ...(worktreeId ? { worktreeId } : {}),
@@ -1633,8 +1661,8 @@ export function createToolCaller(deps: ToolDeps): (projectId: string) => ToolCal
       cancel_workflow_run: async (args, project) => {
         workflowStore()
         const runId = runIdArg(args)
-        const by = attributionOf(args, project)
-        notOwnRun(args, project, runId, 'cancel')
+        const { by, context } = workflowCaller(args, project)
+        notOwnRun(context, runId, 'cancel')
         await v2('workflowRun.cancel', { runId }, by)
         return { cancelled: runId }
       },
@@ -1643,15 +1671,19 @@ export function createToolCaller(deps: ToolDeps): (projectId: string) => ToolCal
       answer_workflow_decision: async (args, project) => {
         workflowStore()
         const runId = runIdArg(args)
-        const by = attributionOf(args, project)
-        notOwnRun(args, project, runId, 'answer')
+        const { by, context } = workflowCaller(args, project)
+        notOwnRun(context, runId, 'answer')
         const option = strArg(args.option, 'option')
         if (!option) throw bad("option is required: a key or label from the run's decision (get_workflow_run)")
         const { run } = (await v2('workflowRun.get', { runId })) as { run: WorkflowRun }
         const waiting = waitingDecision(run)
         if (!waiting) throw codedError('CONFLICT', `run ${runId} isn't waiting on a decision`)
         const wanted = option.toLowerCase()
-        const picked = waiting.options.find((o) => o.key === option) ?? waiting.options.find((o) => o.label.trim().toLowerCase() === wanted)
+        const byLabel = waiting.options.filter((o) => o.label.trim().toLowerCase() === wanted)
+        if (!waiting.options.some((o) => o.key === option) && byLabel.length > 1) {
+          throw bad(`"${option}" names several options: pass the key (${byLabel.map((o) => o.key).join(', ')})`)
+        }
+        const picked = waiting.options.find((o) => o.key === option) ?? byLabel[0]
         if (!picked) throw bad(`"${option}" isn't one of the options: ${waiting.options.map((o) => `${o.key} (${o.label})`).join(', ')}`)
         await v2('workflowRun.answer', { runId, nodeId: waiting.nodeId, step: waiting.step, key: picked.key }, by)
         return { answered: picked.key }
