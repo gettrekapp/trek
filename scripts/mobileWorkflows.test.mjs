@@ -436,3 +436,7 @@ function screenFile(route) {
 test('screens: the Workflows list is at its route', () => {
   assert.ok(screenFile(mobileRoutes.workflowsRoute('a', 'p')), 'app/project/[serverId]/[projectId]/workflows/index.tsx')
 })
+
+test('screens: a workflow is at its route', () => {
+  assert.ok(screenFile(mobileRoutes.workflowRoute('a', 'p', 'w')), 'app/project/[serverId]/[projectId]/workflow/[workflowId].tsx')
+})
