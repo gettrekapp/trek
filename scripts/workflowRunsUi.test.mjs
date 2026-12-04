@@ -1,7 +1,7 @@
 // scripts/workflowRunsUi.test.mjs — the Workflows page's Runs tab helpers (src/renderer/src/workflowRuns.ts).
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { answerErrorText, answeredByText, byLabel, decisionBars, decisionConfidenceLine, decisionProviderLine, decisionUsageText, runDuration, runFollowKey, runsListKey, requestAnswerLabel, requestWait, stepRows, subjectLabel, subjectWorktree, valueText } from '../src/renderer/src/workflowRuns.ts'
+import { answerErrorText, answeredByText, byLabel, cancelledByText, decisionBars, decisionConfidenceLine, decisionProviderLine, decisionUsageText, runDuration, runFollowKey, runsListKey, requestAnswerLabel, requestWait, stepRows, subjectLabel, subjectWorktree, valueText } from '../src/renderer/src/workflowRuns.ts'
 
 const summary = (over = {}) => ({ id: 'r1', workflowId: 'w', status: 'running', subject: null, by: 'user', startedAt: 1, updatedAt: 5, ...over })
 
@@ -216,4 +216,24 @@ test('requestAnswerLabel: the label of the answer picked, from the run\'s snapsh
   assert.equal(requestAnswerLabel({ snapshot }, row('timeout', '')), null)
   assert.equal(requestAnswerLabel({ snapshot }, row('gone', 'web')), null)
   assert.equal(requestAnswerLabel({ snapshot: { ...snapshot, nodes: [] } }, row('reject', 'web')), null)
+})
+
+test('W4a: answeredByText names the agent that answered over MCP; stepRows carries it', () => {
+  assert.equal(answeredByText('mcp', { sessionTitle: 'Release check' }), 'Answered by Release check (agent)')
+  assert.equal(answeredByText('mcp', {}), 'Answered by an agent', 'a call that named no session')
+  assert.equal(answeredByText('phone', undefined), 'Answered on phone')
+  const step = (answeredBy) => ({ nodeId: 'ask', kind: 'decide.request', status: 'succeeded', port: 'ship', outputs: { answer: 'ship', answeredBy: 'mcp' }, startedAt: 1, ...(answeredBy ? { answeredBy } : {}) })
+  const [named] = stepRows({ steps: [step({ kind: 'mcp', terminalId: 't1', sessionTitle: 'Release check', reason: 'green' })] })
+  assert.deepEqual([named.answeredBy, named.answeredByAgent], ['mcp', { sessionTitle: 'Release check' }])
+  const [bare] = stepRows({ steps: [step({ kind: 'mcp' })] })
+  assert.deepEqual(bare.answeredByAgent, {})
+  const [plain] = stepRows({ steps: [step(undefined)] })
+  assert.equal('answeredByAgent' in plain, false)
+})
+
+test('W4a: cancelledByText names the agent that cancelled a run over MCP; null otherwise', () => {
+  assert.equal(cancelledByText({ status: 'cancelled', cancelledBy: { terminalId: 't1', sessionTitle: 'Release check', reason: 'stale' } }), 'Cancelled by Release check (agent)')
+  assert.equal(cancelledByText({ status: 'cancelled', cancelledBy: {} }), 'Cancelled by an agent')
+  assert.equal(cancelledByText({ status: 'cancelled' }), null, 'cancelled in a window')
+  assert.equal(cancelledByText({ status: 'running' }), null)
 })

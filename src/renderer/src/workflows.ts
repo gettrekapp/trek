@@ -666,12 +666,17 @@ const STARTED_BY: Record<RunBy, string> = {
   ticket: 'Started by a ticket status change'
 }
 
-/** Who or what started a run, " (test)" for a hand run with a test event: a summary's `by`/`test`, or a full run's trigger */
-export function startedByText(r: Pick<WorkflowRunSummary, 'by' | 'test'> | Pick<WorkflowRun, 'trigger'>): string {
+/**
+ * Who or what started a run, " (test)" for a hand run with a test event: a summary's `by`/`test`, or a full
+ * run's trigger; a full run an agent started over MCP names its session when the call did (W4a)
+ */
+export function startedByText(r: Pick<WorkflowRunSummary, 'by' | 'test'> | Pick<WorkflowRun, 'trigger' | 'startedBy'>): string {
   const by = 'trigger' in r ? r.trigger.by : r.by
   // Runs stored before W3a have no trigger.test: only `true` is a test
   const test = 'trigger' in r ? r.trigger.test === true : r.test === true
-  return `${STARTED_BY[by] ?? `Started by ${String(by)}`}${test ? ' (test)' : ''}`
+  const session = 'trigger' in r && by === 'mcp' ? r.startedBy?.sessionTitle : undefined
+  const words = session ? `Started by ${session} (agent)` : (STARTED_BY[by] ?? `Started by ${String(by)}`)
+  return `${words}${test ? ' (test)' : ''}`
 }
 
 /** A time in the given zone ("2026-01-05 09:00"); in UTC, marked so, when this computer doesn't know the zone */

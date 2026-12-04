@@ -713,3 +713,12 @@ test('the ticket test event (W3c): its fields from the shared sample, what it se
   assert.equal(checkTestTrigger(trig, { ...made.fields, to: 'x'.repeat(101) }).ok, false, 'a name over 100 characters')
   assert.equal(checkTestTrigger(trig, { ...made.fields, to: 'Todo' }).ok, false, "a To status the trigger doesn't have (the dialog offers only its own)")
 })
+
+test('W4a: startedByText names the session of an agent that started the run over MCP', () => {
+  const trigger = { kind: 'manual', by: 'mcp', test: false }
+  assert.equal(startedByText({ trigger, startedBy: { terminalId: 't1', sessionTitle: 'Release check', reason: 'green' } }), 'Started by Release check (agent)')
+  assert.equal(startedByText({ trigger, startedBy: {} }), 'Started by an agent', 'a call that named no session')
+  assert.equal(startedByText({ trigger }), 'Started by an agent')
+  assert.equal(startedByText({ trigger: { kind: 'manual', by: 'user', test: false }, startedBy: { sessionTitle: 'Odd' } }), 'Started by you', 'only an MCP run names one')
+  assert.equal(startedByText({ by: 'mcp' }), 'Started by an agent', 'a summary has no startedBy')
+})
