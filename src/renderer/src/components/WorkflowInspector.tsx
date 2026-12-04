@@ -20,6 +20,10 @@ import {
   KIND_LINES,
   addDecideOption,
   connect,
+  cronDraft,
+  cronDraftLeft,
+  cronDraftSynced,
+  cronDraftTyped,
   decideKeyProblem,
   decideOptions,
   disconnect,
@@ -361,7 +365,16 @@ function ScheduleFields({ node, disabled, set }: { node: WorkflowNode; disabled:
   const hostWorktrees = useAppStore((s) => s.hostWorktrees)
   const worktrees = useMemo(() => (project ? mergedWorktrees(project, hostWorktrees) : []), [project, hostWorktrees])
   const repositories = project?.repositories ?? []
-  const local = localTimeZone()
+  const local = useMemo(() => localTimeZone(), [])
+  // The cron line's own text while typed: a half-typed line would be autosaved, and the server stores an invalid workflow off
+  const [cronState, setCronState] = useState(() => cronDraft(cron))
+  const draft = cronDraftSynced(cronState, cron)
+  if (draft !== cronState) setCronState(draft)
+  const leaveCron = (): void => {
+    const r = cronDraftLeft(draft)
+    setCronState(r.draft)
+    if (r.apply) set({ cron: r.draft.typed }, 'cron')
+  }
   const zones = useMemo(() => timeZoneChoices(timeZone, local, supportedTimeZones()), [timeZone, local])
   const cronId = useId()
   const branchesId = useId()
@@ -374,14 +387,22 @@ function ScheduleFields({ node, disabled, set }: { node: WorkflowNode; disabled:
           aria-label="Schedule"
           aria-describedby={cronId}
           className="wf-mono"
-          value={cron}
+          value={draft.typed}
           spellCheck={false}
           disabled={disabled}
           placeholder="0 9 * * 1-5"
-          onChange={(e) => set({ cron: e.target.value }, 'cron')}
+          onChange={(e) => {
+            const r = cronDraftTyped(draft, e.target.value, timeZone)
+            setCronState(r.draft)
+            if (r.apply) set({ cron: e.target.value }, 'cron')
+          }}
+          onBlur={leaveCron}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') leaveCron()
+          }}
         />
         <span id={cronId} className="wf-field-hint wf-cron-text">
-          {describeCron(cron)}
+          {describeCron(draft.typed)}
         </span>
       </label>
       <label className="wf-field">
@@ -398,12 +419,15 @@ function ScheduleFields({ node, disabled, set }: { node: WorkflowNode; disabled:
       <label className="wf-field">
         <span className="wf-field-label">Worktree</span>
         <select
-          aria-label="Pinned repository"
           value={pin?.repoId ?? ''}
           disabled={disabled}
           onChange={(e) => {
             const repoId = e.target.value
-            set({ worktree: repoId === '' ? undefined : { repoId, branch: pin?.repoId === repoId ? pin.branch : (branchChoices(worktrees, repoId)[0] ?? '') } })
+            if (repoId === '') return set({ worktree: undefined })
+            // Never an empty branch (instantly invalid, so the autosave would turn the workflow off): the branch typed
+            // so far, else the repository's primary worktree's, else its first, else main
+            const primary = worktrees.find((w) => w.repoId === repoId && w.isMain && !w.prunable)?.branch
+            set({ worktree: { repoId, branch: pin?.branch.trim() ? pin.branch : (primary ?? branchChoices(worktrees, repoId)[0] ?? 'main') } })
           }}
         >
           <option value="">None: runs without a worktree</option>

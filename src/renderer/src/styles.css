@@ -7000,6 +7000,11 @@ span.wf-strip-item { cursor: default; }
 .wf-decide-option-key { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .wf-decide-option-key input, .wf-decide-option-description { width: 100%; min-width: 0; }
 .wf-decide-option-buttons { display: flex; gap: 2px; }
+.wf-decide-add { align-self: flex-start; }
+.wf-mono { font-family: var(--mono); font-size: 12px; }
+.wf-decide-state-group { display: flex; flex-direction: column; gap: 3px; }
+.wf-decide-state code { font-family: var(--mono); font-size: 11.5px; }
+.wf-decide-provider { display: flex; gap: 12px; }
 
 /* Event triggers' inspectors (W3a) */
 .wf-trigger-schedule { display: flex; flex-direction: column; gap: 8px; }
@@ -7008,11 +7013,7 @@ span.wf-strip-item { cursor: default; }
 .wf-trigger-task { margin: 0; font-size: 12.5px; line-height: 1.5; }
 .wf-trigger-task code { font-family: var(--mono); font-size: 11.5px; }
 .wf-replace-trigger { margin-bottom: 2px; }
-.wf-decide-add { align-self: flex-start; }
-.wf-mono { font-family: var(--mono); font-size: 12px; }
-.wf-decide-state-group { display: flex; flex-direction: column; gap: 3px; }
-.wf-decide-state code { font-family: var(--mono); font-size: 11.5px; }
-.wf-decide-provider { display: flex; gap: 12px; }
+
 .workflow-choices-column { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
 .workflow-choices-hint { font-size: 12px; line-height: 1.4; }
 .wf-agent-choice { margin: 0; padding: 0; border: 0; }

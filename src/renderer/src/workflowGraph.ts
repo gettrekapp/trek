@@ -199,6 +199,34 @@ export function triggerChoices(triggers: boolean): readonly NodeKind[] {
   return paletteGroups(true, true, triggers).find((g) => g.group === 'trigger')?.kinds ?? []
 }
 
+/**
+ * A Schedule trigger's cron line in its inspector: `typed` is what the field shows, `applied` the line last put
+ * into the graph. The canvas autosaves and the server stores an invalid workflow off, so a half-typed line
+ * ("0 9 * *") must stay here until it is a schedule that can run, or until the user leaves the field.
+ */
+export interface CronDraft {
+  typed: string
+  applied: string
+}
+
+export const cronDraft = (stored: string): CronDraft => ({ typed: stored, applied: stored })
+
+/** The stored line changed elsewhere (undo, redo, another window): the field shows it; otherwise the draft stands */
+export function cronDraftSynced(d: CronDraft, stored: string): CronDraft {
+  return stored === d.applied ? d : cronDraft(stored)
+}
+
+/** A keystroke: `apply` when the line is a schedule that can run (no cron problem in the trigger's own check) and new */
+export function cronDraftTyped(d: CronDraft, line: string, timeZone: string): { draft: CronDraft; apply: boolean } {
+  const ready = line !== d.applied && !NODE_DEFS['trigger.schedule'].check({ cron: line, timeZone }).some((p) => p.field === 'cron')
+  return { draft: { typed: line, applied: ready ? line : d.applied }, apply: ready }
+}
+
+/** Leaving the field (blur, Enter): what was typed is applied, invalid or not, so its problem shows */
+export function cronDraftLeft(d: CronDraft): { draft: CronDraft; apply: boolean } {
+  return d.typed === d.applied ? { draft: d, apply: false } : { draft: cronDraft(d.typed), apply: true }
+}
+
 export interface ReplaceTriggerOption {
   value: string
   label: string
