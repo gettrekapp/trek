@@ -356,6 +356,7 @@ const server = startServer(
       pollMs: pollMsFromEnv(process.env.TREK_SERVER_PR_POLL_MS),
       recheckMs: pollMsFromEnv(process.env.TREK_SERVER_PR_POLL_MS)
     },
+    // The automations' and workflows' schedules: the smokes' clock and tick hooks
     automations: {
       tickMs: pollMsFromEnv(process.env.TREK_SERVER_AUTOMATION_TICK_MS),
       now: clockFromFile(process.env.TREK_SERVER_AUTOMATION_CLOCK_FILE)

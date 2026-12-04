@@ -9,6 +9,7 @@ import { isNodeKind } from '../../../src/shared/workflows/registry.ts'
 import { hasErrors, validateWorkflow } from '../../../src/shared/workflows/validate.ts'
 import { deepEqual } from '../../../src/shared/sync/jsonDiff.ts'
 import { codedError } from '../errors.ts'
+import { withScheduleState } from './schedule.ts'
 
 const bad = (message: string): Error => codedError('BAD_REQUEST', message)
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
@@ -132,7 +133,7 @@ export function saveWorkflow(
   }
   if (input.id === undefined) {
     if (list.length >= MAX_WORKFLOWS) throw codedError('CAPACITY', `a project holds at most ${MAX_WORKFLOWS} workflows`)
-    const created: Workflow = { id: newId(), ...fields, version: 1, createdAt: now, updatedAt: now }
+    const created = withScheduleState(undefined, { id: newId(), ...fields, version: 1, createdAt: now, updatedAt: now }, now)
     return { list: [...list, created], id: created.id, problems, changed: true }
   }
   const stored = list.find((w) => w.id === input.id)
@@ -151,7 +152,9 @@ export function saveWorkflow(
     // Server-set (W3a): a client's save never sets or clears it
     ...(before.lastTriggerProblem ? { lastTriggerProblem: before.lastTriggerProblem } : {})
   }
-  return { list: list.map((w) => (w.id === saved.id ? saved : w)), id: saved.id, problems, changed: true }
+  // Server-set (W3a): the schedule's state goes on, or starts afresh for a new cron or a switch on
+  const kept = withScheduleState(before, saved, now)
+  return { list: list.map((w) => (w.id === kept.id ? kept : w)), id: kept.id, problems, changed: true }
 }
 
 export function deleteWorkflow(list: readonly Workflow[], id: string): Workflow[] {

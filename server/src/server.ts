@@ -57,6 +57,7 @@ import { WorkflowEngine } from './workflows/engine.ts'
 import { createWorkflowEnv } from './workflows/env.ts'
 import { WorkflowRunStore } from './workflows/runStore.ts'
 import { createTriggerRouter, worktreeOnBranch, type TriggerRouter } from './workflows/triggers.ts'
+import { createWorkflowSchedule } from './workflows/schedule.ts'
 import { decisionRecorder } from './history/sessionRecorder.ts'
 import { HistoryStore } from './history/store.ts'
 import { PromoteRequests } from './promote/requests.ts'
@@ -340,6 +341,17 @@ export function startServer(
       log: (message) => console.error(message)
     })
   }
+  // Schedule triggers tick with the automations' clock and interval (the smokes' TREK_SERVER_AUTOMATION_* hooks)
+  const workflowSchedule = workflowTriggers
+    ? createWorkflowSchedule({
+        workflows: () => [...projects.all()].map((p) => ({ projectId: p.id, workflows: p.workflows ?? [] })),
+        save: (projectId, change) => projects.apply(projectId, (d) => { if (d.workflows) change(d.workflows) }),
+        router: workflowTriggers,
+        now: options.automations?.now,
+        tickMs: options.automations?.tickMs,
+        log: (message) => console.error(message)
+      })
+    : undefined
   const toolCatalog = new ToolCatalog({ coreTools: trekTools, configured: (paths) => agentMcpServers(agents, paths) })
 
   // Background push (6b). A token counts as connected while one of its phone sockets (hello
@@ -965,6 +977,7 @@ export function startServer(
         workflows,
         workflowRuns,
         workflowTriggers,
+        workflowSchedule,
         activity,
         promoteRequests,
         promoteRecoveryDir: options.promoteRecoveryDir,
@@ -1078,11 +1091,13 @@ export function startServer(
       if (!stopped) {
         automations.start()
         workflows?.recover()
+        workflowSchedule?.start()
       }
     })
   } else {
     automations.start()
     workflows?.recover()
+    workflowSchedule?.start()
   }
 
   const shutdown = (reason: string, detail?: { version?: string }): Promise<void> => {
@@ -1094,6 +1109,7 @@ export function startServer(
     prWatch?.stop()
     automations.stop()
     workflows?.stop()
+    workflowSchedule?.stop()
     // Shell steps' commands end with the server, not after it
     workflowEnv?.stopAll()
     promoteRequests.stop()

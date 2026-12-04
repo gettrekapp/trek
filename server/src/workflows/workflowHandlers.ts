@@ -112,6 +112,17 @@ export const workflowHandlers: Record<string, Handler> = {
     return { runId: run.id, status: run.status }
   },
 
+  // W3a: the missed-runs prompt's answer for a schedule-triggered workflow
+  'workflow.resolveMissed': async (p, ctx) => {
+    const projectId = requireString(p.projectId, 'projectId')
+    const workflowId = requireString(p.workflowId, 'workflowId')
+    if (p.action !== 'runOnce' && p.action !== 'skip') throw codedError('BAD_REQUEST', 'action must be runOnce or skip')
+    if (!ctx.workflowSchedule) throw codedError('TOOL_ERROR', 'this server runs no workflows')
+    ctx.projects.require(projectId)
+    await ctx.workflowSchedule.resolveMissed(projectId, workflowId, p.action)
+    return null
+  },
+
   'workflowRun.list': (p, ctx) => {
     const { runs } = engine(ctx)
     const projectId = requireString(p.projectId, 'projectId')

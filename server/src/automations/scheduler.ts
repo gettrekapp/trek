@@ -43,26 +43,48 @@ export interface TickPlan {
   due: { id: string; slot: number }[]
 }
 
-/** What one tick does to a project's automations. Pure. */
-export function planTick(automations: readonly Automation[], now: number): TickPlan {
+/** One schedule as a tick sees it: automations' and workflows' schedule triggers (W3a) alike */
+export interface ScheduleEntry {
+  id: string
+  enabled: boolean
+  cron: string
+  tz: string
+  /** The latest slot handled (run or counted missed) */
+  lastSlot: number
+  missed?: AutomationMissed
+}
+
+/**
+ * What one tick does to a list of schedules: the latest slot since `lastSlot` runs when it is at most
+ * LATE_MS old; otherwise the slots are added to `missed`. An on-time slot clears `missed`. Pure.
+ */
+export function planSchedule(entries: readonly ScheduleEntry[], now: number): TickPlan {
   const plan: TickPlan = { updates: [], due: [] }
-  for (const a of automations) {
-    if (!a.enabled) continue
+  for (const e of entries) {
+    if (!e.enabled) continue
     let span
     try {
-      span = slotSpan(parseCron(a.schedule.cron), a.schedule.tz, a.lastSlot, now)
+      span = slotSpan(parseCron(e.cron), e.tz, e.lastSlot, now)
     } catch {
       continue // saved before a stricter check, or a timezone this machine lacks: leave it be
     }
     if (!span) continue
     if (now - span.last <= LATE_MS) {
-      plan.updates.push({ id: a.id, lastSlot: span.last, missed: null })
-      plan.due.push({ id: a.id, slot: span.last })
+      plan.updates.push({ id: e.id, lastSlot: span.last, missed: null })
+      plan.due.push({ id: e.id, slot: span.last })
     } else {
-      plan.updates.push({ id: a.id, lastSlot: span.last, missed: { since: a.missed?.since ?? span.first, count: (a.missed?.count ?? 0) + span.count } })
+      plan.updates.push({ id: e.id, lastSlot: span.last, missed: { since: e.missed?.since ?? span.first, count: (e.missed?.count ?? 0) + span.count } })
     }
   }
   return plan
+}
+
+/** What one tick does to a project's automations. Pure. */
+export function planTick(automations: readonly Automation[], now: number): TickPlan {
+  return planSchedule(
+    automations.map((a) => ({ id: a.id, enabled: a.enabled, cron: a.schedule.cron, tz: a.schedule.tz, lastSlot: a.lastSlot, ...(a.missed ? { missed: a.missed } : {}) })),
+    now
+  )
 }
 
 export interface StartGlobal {
