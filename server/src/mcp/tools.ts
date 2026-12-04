@@ -605,7 +605,7 @@ export function coreTools(agentIds: readonly string[], mcpAgentIds: readonly str
     },
     {
       name: 'get_task',
-      description: "One task in full: list_tasks' fields, its details (markdown) and its starts (each new worktree it was started in: at, repositoryId, worktreeId, branch, terminalId).",
+      description: "One task in full: list_tasks' fields, its details (markdown) and its starts (each new worktree it was started in: at, repositoryId, worktreeId, branch, and terminalId for an agent session or workflowId when a workflow ran instead).",
       inputSchema: { type: 'object', properties: { task: TASK_PARAM }, required: ['task'] }
     },
     {
