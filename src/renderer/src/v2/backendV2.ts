@@ -980,17 +980,21 @@ export function createV2Backend(deps: V2BackendDeps): WindowBackend {
         if (workflowId) needTriggers()
         const { result, rev } = await requestWithRev('task.start', { projectId, taskId, repositoryId, ...(workflowId ? { workflowId } : {}) })
         const warnings = result.linkWarnings?.length ? { linkWarnings: result.linkWarnings } : {}
-        const sessionId = result.sessionId
-        if (sessionId === undefined) {
-          // A workflow start (W3a): no session; its run's summary is in the project once the rev is
-          if (rev) await deps.whenProjected(() => true, rev)
+        if (workflowId) {
+          // A workflow start (W3a): no session. Once the rev is projected the project holds the run's summary
+          // and the new worktree, whose window id the caller can reveal.
+          const windowWorktreeId = await deps.whenProjected(() => ids().legacyByWorktree[result.worktreeId], rev)
           return {
+            ...(windowWorktreeId !== undefined ? { windowWorktreeId } : {}),
             branch: result.branch,
             ...(result.runId ? { runId: result.runId } : {}),
             ...(result.runError ? { runError: result.runError } : {}),
             ...warnings
           }
         }
+        const sessionId = result.sessionId
+        // Without a workflowId the server always starts a session
+        if (sessionId === undefined) throw new Error('the server started no session for the task')
         // Wait for the session's tab so the caller can show it.
         const meta = await deps.whenProjected(() => deps.state().terminals[sessionId], rev)
         return { sessionId, ...(meta ? { windowWorktreeId: meta.worktreeId } : {}), ...warnings }

@@ -44,6 +44,7 @@ import {
   triggerSummary,
   withSettings,
   workflowSave,
+  workflowsForTask,
   workflowsForWorktree,
   SAMPLE_TASK_ID,
   nextRunText,
@@ -521,4 +522,11 @@ test('a test event from the shared sample passes the shared check, and its refus
   assert.equal(checkTestTrigger(none, made.fields).ok, false, 'a PR trigger with no events')
   const long = testEventFrom('trigger.task', testFormFrom(sampleTrigger(t('trigger.task'), now, null), now), 'b'.repeat(251))
   assert.equal(checkTestTrigger(t('trigger.task'), long.fields).ok, false, 'a branch over 250 characters')
+})
+
+test('workflowsForTask: the enabled, valid workflows that start on a task, by name', () => {
+  const onTask = (id, over = {}) => wf(id, { nodes: [{ ...trigger(), kind: 'trigger.task' }, end()], ...over })
+  const list = [onTask('b'), onTask('a', { name: 'A first' }), onTask('c', { enabled: false }), wf('m'), onTask('x', { enabled: false, edges: [] })]
+  assert.deepEqual(workflowsForTask(list).map((w) => w.id), ['a', 'b'])
+  assert.deepEqual(workflowsForTask(undefined), [])
 })

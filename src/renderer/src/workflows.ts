@@ -134,6 +134,11 @@ export function workflowsForWorktree(list: readonly Workflow[] | undefined, work
   return worktree.branch ? sortWorkflows(list).filter((w) => runBlocked(w) === null) : []
 }
 
+/** What a task's "Start with workflow…" offers (W3a): the workflows that start on a task and can run now, by name */
+export function workflowsForTask(list: readonly Workflow[] | undefined): Workflow[] {
+  return sortWorkflows(list).filter((w) => triggerOf(w)?.kind === 'trigger.task' && runBlocked(w) === null)
+}
+
 // ---- Drafts --------------------------------------------------------------------------------------
 
 export const NEW_WORKFLOW_NAME = 'New workflow'

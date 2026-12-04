@@ -1491,8 +1491,8 @@ test('workflow triggers (W3a): a run carries its test event; resolveMissed waits
   await backend.workflows.run('wf1', { worktreePath: null, inputs: {} })
   assert.equal(await backend.workflows.resolveMissed('wf1', 'runOnce'), undefined)
   await backend.workflows.resolveMissed('wf1', 'skip')
-  assert.deepEqual(await backend.tasks.start('t1', 'r1', 'wf2'), { branch: 'feat', runId: 'run3', linkWarnings: ['node_modules: missing'] })
-  assert.deepEqual(await backend.tasks.start('t1', 'r1', 'wfOff'), { branch: 'feat', runError: 'the workflow is off' }, 'a refused run keeps the worktree')
+  assert.deepEqual(await backend.tasks.start('t1', 'r1', 'wf2'), { windowWorktreeId: 'w2', branch: 'feat', runId: 'run3', linkWarnings: ['node_modules: missing'] })
+  assert.deepEqual(await backend.tasks.start('t1', 'r1', 'wfOff'), { windowWorktreeId: 'w2', branch: 'feat', runError: 'the workflow is off' }, 'a refused run keeps the worktree')
   assert.deepEqual(await backend.tasks.start('t1', 'r1'), { sessionId: 's1', windowWorktreeId: 'w2' }, 'without a workflow, as before')
   assert.deepEqual(calls, [
     ['workflow.run', { projectId: 'p1', workflowId: 'wf1', worktreeId: 'w2', inputs: {}, trigger: event }],
@@ -1504,6 +1504,15 @@ test('workflow triggers (W3a): a run carries its test event; resolveMissed waits
     ['task.start', { projectId: 'p1', taskId: 't1', repositoryId: 'r1' }]
   ])
   assert.deepEqual(waits, [rev, rev, rev, rev, rev, rev, rev])
+})
+
+test('tasks.start (W3a): a workflow start the window does not list yet has no window id; a plain start answered without a session rejects', async () => {
+  const { backend } = setup({
+    replies: { 'task.start': (p) => (p.workflowId ? { worktreeId: 'w9', branch: 'feat', runId: 'run3' } : { worktreeId: 'w2', branch: 'feat' }) },
+    capabilities: ['mcp', 'workflows', 'workflowTriggers']
+  })
+  assert.deepEqual(await backend.tasks.start('t1', 'r1', 'wf2'), { branch: 'feat', runId: 'run3' })
+  await assert.rejects(backend.tasks.start('t1', 'r1'), /started no session/)
 })
 
 test('workflow triggers (W3a): a server without workflowTriggers is sent no test event, no resolveMissed and no task start with a workflow', async () => {

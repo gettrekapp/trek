@@ -83,7 +83,7 @@ export interface HistoryFeedQuery {
 export interface TaskStartResult {
   /** Without a workflow: the session the task started */
   sessionId?: string
-  /** Without a workflow: the window's id for the new worktree, once its session's tab shows */
+  /** The window's id for the new worktree: without a workflow once its session's tab shows, with one once the window lists it */
   windowWorktreeId?: string
   /** With a workflow: the new worktree's branch */
   branch?: string
@@ -253,7 +253,8 @@ export interface WindowBackend {
     /**
      * Starts the task in a new worktree. Without `workflowId`: an agent session; resolves once the window shows its tab, with the
      * window's id for that worktree. With `workflowId` (feature `workflowTriggers`): no session, the workflow's run instead; resolves
-     * once the window's mirror holds the run (`runId`), or with `runError` when the workflow refused it.
+     * once the start's rev is projected, with the run (`runId`) or `runError` when the workflow refused it, and the window's id for
+     * the new worktree when the window lists it.
      */
     start(taskId: string, repositoryId: string, workflowId?: string): Promise<TaskStartResult>
   }

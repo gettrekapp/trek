@@ -6711,6 +6711,9 @@ body.resizing-row {
 .tasks-clash pre { margin: 2px 0 0; max-height: 160px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--mono); font-size: 12px; user-select: text; }
 .tasks-buttons { display: flex; flex-wrap: wrap; gap: 8px; }
 .tasks-repo-option { display: flex; gap: 6px; align-items: center; }
+/* Start with workflow… (W3a): one button per workflow, its description beside its name */
+.task-workflow-option { display: block; width: 100%; padding: 6px 8px; border: 1px solid var(--surface); border-radius: 6px; background: transparent; color: var(--text); font: inherit; text-align: left; cursor: pointer; overflow-wrap: anywhere; }
+.task-workflow-option:hover, .task-workflow-option:focus-visible { border-color: var(--accent); outline: none; }
 .tasks-starts h4 { margin: 12px 0 0; font-size: 13px; }
 .tasks-starts ul { list-style: none; padding: 0; margin: 6px 0 0; display: flex; flex-direction: column; gap: 4px; font-size: 12px; }
 .tasks-starts code { font-family: var(--mono); }
