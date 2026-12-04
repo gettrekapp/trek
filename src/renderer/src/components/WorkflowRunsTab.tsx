@@ -167,14 +167,29 @@ function RunView({ runId, workflowId, offline, visible, label, onBack }: RunView
   /** Cancel's refusal: its own, so the next refetch (which clears `error`) does not wipe it */
   const [cancelError, setCancelError] = useState<string | null>(null)
   useEffect(() => setCancelError(null), [runId])
-  // On screen while the page shows: main leaves this run's decision notification out (attentionSelect reports it)
+  const rootRef = useRef<HTMLDivElement>(null)
+  /** Laid out: false while a narrow page shows the list instead of this detail (display: none, no boxes) */
+  const [laidOut, setLaidOut] = useState(true)
   useEffect(() => {
-    if (!visible) return
+    const el = rootRef.current
+    if (!el) return
+    const measure = (): void => setLaidOut(el.getClientRects().length > 0)
+    measure()
+    // A container query swapping the panes hides or shows this element: its size goes to or from zero.
+    const observer = new ResizeObserver(measure)
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [])
+  // On screen while the page shows and its detail pane is laid out (a narrow page back on its list is
+  // not): main leaves this run's decision notification out (attentionSelect reports it)
+  const onScreen = visible && laidOut
+  useEffect(() => {
+    if (!onScreen) return
     useAppStore.getState().setWorkflowRunInView(runId)
     return () => {
       if (useAppStore.getState().workflowRunInView === runId) useAppStore.getState().setWorkflowRunInView(null)
     }
-  }, [runId, visible])
+  }, [runId, onScreen])
   useEffect(() => {
     if (!visible || offline) return
     let current = true
@@ -219,7 +234,7 @@ function RunView({ runId, workflowId, offline, visible, label, onBack }: RunView
   }
 
   return (
-    <div className="workflow-run-view">
+    <div className="workflow-run-view" ref={rootRef}>
       <button type="button" className="link-button" onClick={onBack}>
         ‹ All runs
       </button>

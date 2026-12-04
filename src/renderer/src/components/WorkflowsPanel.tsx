@@ -56,7 +56,9 @@ export function WorkflowsPanel({ visible }: Props): React.JSX.Element {
   const offline = useAppStore((s) => s.serverOffline)
   const chosen = useAppStore((s) => s.workflowChosen)
   const setChosen = useAppStore((s) => s.setWorkflowChosen)
-  const [tab, setTab] = useState<DetailTab>('editor')
+  // A run already chosen when the page mounts (a notification's click in a window still loading:
+  // showWorkflow ran before this mounted, so the `shown` effect below never sees it): its Runs tab.
+  const [tab, setTab] = useState<DetailTab>(() => (useAppStore.getState().workflowRunChosen ? 'runs' : 'editor'))
   const [error, setError] = useState<string | null>(null)
   /** Not an error: the switch's save left it off, or the workflow the page was on is gone */
   const [notice, setNotice] = useState<string | null>(null)
@@ -92,6 +94,12 @@ export function WorkflowsPanel({ visible }: Props): React.JSX.Element {
     if (useAppStore.getState().workflowRunChosen) setTab('runs')
     pane.open()
   })
+  // …and a narrow page shows its detail, as a showWorkflow after mount would.
+  useEffect(() => {
+    if (useAppStore.getState().workflowRunChosen) pane.open()
+    // Once, on mount: later ones come through `shown` above.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
   // Another workflow selected: no delete question carries over to it.
   const selectedId = selected?.id
   useEffect(() => setConfirmDelete(false), [selectedId])

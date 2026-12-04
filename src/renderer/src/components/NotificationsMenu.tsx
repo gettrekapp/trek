@@ -127,7 +127,7 @@ export function NotificationsMenu(): React.JSX.Element {
                 >
                   {entry.kind === 'server' && entry.workflowDecision ? (
                     // Answered on its run (a click on the entry opens it), never dismissed
-                    <span className="decision-icon" title="Answer it on its run">
+                    <span className="decision-icon" role="img" title="Answer it on its run" aria-label="Answer it on its run">
                       ⚑
                     </span>
                   ) : (
