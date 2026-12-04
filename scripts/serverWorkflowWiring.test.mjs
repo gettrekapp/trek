@@ -18,7 +18,7 @@ import { addToken } from '../server/src/tokens.ts'
 const WAIT_MS = 10_000
 const PROJECT = { id: 'p1', name: 'Demo', settings: {}, globalSessions: [], repositories: [] }
 
-async function server(t, { runs = true, project = PROJECT, seedRuns } = {}) {
+async function server(t, { runs = true, project = PROJECT, seedRuns, automations } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'trek-wf-wiring-'))
   const configPath = join(dir, 'config.json')
   saveConfig(configPath, { repos: [] })
@@ -35,7 +35,7 @@ async function server(t, { runs = true, project = PROJECT, seedRuns } = {}) {
     store,
     '1.0.0',
     { create: (hub, onSummariesChange) => new ProjectState({ hub, store: files, onSummariesChange }, [structuredClone(project)]), store: files },
-    { sweepStaleMoves: false, historyDir: join(dir, 'history'), ...(runs ? { workflowRunsDir: runsDir } : {}) }
+    { sweepStaleMoves: false, historyDir: join(dir, 'history'), ...(runs ? { workflowRunsDir: runsDir } : {}), ...(automations ? { automations } : {}) }
   )
   const sockets = []
   t.after(async () => {
@@ -111,7 +111,7 @@ test('a server with a runs dir runs workflows, stores their runs, and drops them
     await new Promise((r) => setTimeout(r, 20))
   }
   assert.equal(run.status, 'succeeded')
-  assert.deepEqual(run.trigger, { kind: 'manual', by: 'user' })
+  assert.deepEqual(run.trigger, { kind: 'manual', by: 'user', test: false })
   const file = join(s.runsDir, 'p1.json')
   assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')).runs.map((r) => r.id), [ran.result.runId])
   assert.equal((await s.request('project.delete', { projectId: 'p1' })).ok, true)
@@ -175,4 +175,26 @@ test("recovery resumes a wait on a session no agent runs as exited; the activity
   assert.equal((await s.request('session.close', { projectId: 'p1', sessionId: 's8' })).ok, true)
   const eight = await until('run8', 'succeeded')
   assert.deepEqual(eight.steps[1].outputs, { sessionId: 's8', status: 'exited' }, 'session.closed reached the engine as exited')
+})
+
+test("a schedule trigger starts a run at its slot, on the automations' clock and tick", async (t) => {
+  let clock = Date.UTC(2026, 0, 5, 8, 59, 30)
+  const s = await server(t, { automations: { tickMs: 25, now: () => clock } })
+  const nightly = {
+    name: 'Nine', enabled: true, inputs: [], settings: { concurrency: 'skip' },
+    nodes: [node('t', 'trigger.schedule', { cron: '0 9 * * *', timeZone: 'UTC' }), node('end', 'logic.end')],
+    edges: [{ id: 'e1', from: { node: 't', port: 'next' }, to: { node: 'end' } }]
+  }
+  const saved = await s.request('workflow.save', { projectId: 'p1', workflow: nightly })
+  assert.deepEqual([saved.ok, saved.result.problems], [true, []], JSON.stringify(saved))
+  clock = Date.UTC(2026, 0, 5, 9, 0, 10)
+  let runs = []
+  for (let i = 0; i < 200 && runs.length === 0; i++) {
+    runs = (await s.request('workflowRun.list', { projectId: 'p1', workflowId: saved.result.id })).result.runs
+    if (runs.length === 0) await new Promise((r) => setTimeout(r, 25))
+  }
+  assert.equal(runs.length, 1)
+  assert.equal(runs[0].by, 'schedule')
+  const run = (await s.request('workflowRun.get', { projectId: 'p1', runId: runs[0].id })).result.run
+  assert.deepEqual(run.trigger, { kind: 'schedule', by: 'schedule', test: false, slot: Date.UTC(2026, 0, 5, 9, 0) })
 })

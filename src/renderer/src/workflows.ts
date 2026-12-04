@@ -1,12 +1,31 @@
 // The Workflows page's pure helpers (PROTOCOL.md, "Workflows"): its rows, the drafts it saves, the
 // Settings tab's inputs editor, the Run dialog's form and the canvas's step summaries. A workflow's
 // problems come from the shared validateWorkflow, the server's own check, so the two always agree.
-import type { DecideMode, DecideProviderSetting, NodeKind, RunStatus, Workflow, WorkflowInput, WorkflowInputDraft, WorkflowNode, WorkflowProblem, WorkflowRunSummary, WorkflowSettings } from '../../shared/model/workflows.ts'
-import { MAX_RUN_INPUT_TEXT, MAX_WORKFLOW_INPUTS, MAX_WORKFLOW_NAME } from '../../shared/model/workflows.ts'
+import type {
+  DecideMode,
+  DecideProviderSetting,
+  NodeKind,
+  PrTriggerEvent,
+  RunBy,
+  RunStatus,
+  RunTrigger,
+  Workflow,
+  WorkflowInput,
+  WorkflowInputDraft,
+  WorkflowNode,
+  WorkflowProblem,
+  WorkflowRun,
+  WorkflowRunSummary,
+  WorkflowSettings
+} from '../../shared/model/workflows.ts'
+import { MAX_RUN_INPUT_TEXT, MAX_WORKFLOW_INPUTS, MAX_WORKFLOW_NAME, PR_TRIGGER_EVENTS } from '../../shared/model/workflows.ts'
+import { describeCron, formatWall, validTimeZone } from '../../shared/cron.ts'
+import type { Task } from '../../shared/model/types.ts'
 import type { GitWorktreeInfo } from '../../shared/types'
-import { NODE_DEFS, isNodeKind } from '../../shared/workflows/registry.ts'
+import { NODE_DEFS, isNodeKind, triggerNeedsWorktree } from '../../shared/workflows/registry.ts'
 import { hasErrors, validateWorkflow } from '../../shared/workflows/validate.ts'
 import { errorCode } from './v2/errors.ts'
+import { localTimeZone } from './workflowGraph.ts'
 
 // ---- Problems and rows ---------------------------------------------------------------------------
 
@@ -34,12 +53,11 @@ export function triggerOf(w: Pick<Workflow, 'nodes'>): WorkflowNode | undefined 
   return w.nodes.find((n) => isNodeKind(n.kind) && NODE_DEFS[n.kind].group === 'trigger')
 }
 
-const TRIGGER_SUMMARY: Partial<Record<NodeKind, string>> = { 'trigger.manual': 'Manual' }
-
-/** What starts it, for its row and head: "Manual" in W1 */
+/** What starts it, for its row and head: "Manual" for Run by hand, else the trigger card's line ("Weekdays at 09:00", "PR: merged") */
 export function triggerSummary(w: Pick<Workflow, 'nodes'>): string {
   const trigger = triggerOf(w)
-  return trigger ? (TRIGGER_SUMMARY[trigger.kind] ?? NODE_DEFS[trigger.kind].label) : 'No trigger'
+  if (!trigger) return 'No trigger'
+  return trigger.kind === 'trigger.manual' ? 'Manual' : nodeSummary(trigger) || NODE_DEFS[trigger.kind].label
 }
 
 /** The trigger lets a run go without a worktree */
@@ -114,6 +132,11 @@ export function runBlocked(w: Workflow): string | null {
 /** What a worktree's "Run workflow ▸" offers: the workflows that can run, by name; none on a worktree with no branch (the server refuses it) */
 export function workflowsForWorktree(list: readonly Workflow[] | undefined, worktree: { branch?: string }): Workflow[] {
   return worktree.branch ? sortWorkflows(list).filter((w) => runBlocked(w) === null) : []
+}
+
+/** What a task's "Start with workflow…" offers (W3a): the workflows that start on a task and can run now, by name */
+export function workflowsForTask(list: readonly Workflow[] | undefined): Workflow[] {
+  return sortWorkflows(list).filter((w) => triggerOf(w)?.kind === 'trigger.task' && runBlocked(w) === null)
 }
 
 // ---- Drafts --------------------------------------------------------------------------------------
@@ -444,6 +467,219 @@ export function initialWorktree(choices: readonly WorktreeChoice[], asked: strin
   return choices[0]?.path ?? ''
 }
 
+// ---- Event triggers (W3a) --------------------------------------------------------------------------
+
+/** A PR trigger's events in words: the inspector's checkboxes, the card's summary, the run view's detail */
+export const PR_EVENT_LABEL: Record<PrTriggerEvent, string> = {
+  checksFailed: 'checks failed',
+  checksPassed: 'checks passed',
+  comments: 'new comments',
+  conflict: 'merge conflict',
+  merged: 'merged',
+  closed: 'closed'
+}
+
+/** A PR trigger's known events, in PR_TRIGGER_EVENTS' order */
+export function prEventsOf(config: Record<string, unknown>): PrTriggerEvent[] {
+  const events: unknown[] = Array.isArray(config.events) ? config.events : []
+  return PR_TRIGGER_EVENTS.filter((e) => events.includes(e))
+}
+
+/** A Schedule trigger's pinned worktree (a repository of the project and a branch, maybe still being typed); null: none */
+export function schedulePin(config: Record<string, unknown>): { repoId: string; branch: string } | null {
+  const w = config.worktree
+  if (!w || typeof w !== 'object') return null
+  const { repoId, branch } = w as Record<string, unknown>
+  return typeof repoId === 'string' && repoId !== '' && typeof branch === 'string' ? { repoId, branch } : null
+}
+
+/** The time zones this browser knows (none where Intl can't list them) */
+export function supportedTimeZones(): string[] {
+  const intl = Intl as unknown as { supportedValuesOf?: (key: 'timeZone') => string[] }
+  try {
+    return intl.supportedValuesOf?.('timeZone') ?? []
+  } catch {
+    return []
+  }
+}
+
+/** A Schedule trigger's time zone list: the known ones, this computer's and the stored one (kept even when unknown, so the select shows it), sorted, once each */
+export function timeZoneChoices(stored: string, local: string, supported: readonly string[]): string[] {
+  return [...new Set([...supported, local, ...(stored ? [stored] : [])])].sort()
+}
+
+/** The branches checked out in the repository's worktrees (a schedule's pin suggestions), once each, sorted */
+export function branchChoices(worktrees: readonly GitWorktreeInfo[], repoId: string): string[] {
+  return [...new Set(worktrees.filter((w) => w.repoId === repoId && w.branch && !w.prunable).map((w) => w.branch as string))].sort()
+}
+
+const STARTED_BY: Record<RunBy, string> = {
+  user: 'Started by you',
+  mcp: 'Started by an agent',
+  trek: 'Started by Trek',
+  schedule: 'Started by its schedule',
+  pr: 'Started by a PR event',
+  task: 'Started from a task'
+}
+
+/** Who or what started a run, " (test)" for a hand run with a test event: a summary's `by`/`test`, or a full run's trigger */
+export function startedByText(r: Pick<WorkflowRunSummary, 'by' | 'test'> | Pick<WorkflowRun, 'trigger'>): string {
+  const by = 'trigger' in r ? r.trigger.by : r.by
+  // Runs stored before W3a have no trigger.test: only `true` is a test
+  const test = 'trigger' in r ? r.trigger.test === true : r.test === true
+  return `${STARTED_BY[by] ?? `Started by ${String(by)}`}${test ? ' (test)' : ''}`
+}
+
+/** A time in the given zone ("2026-01-05 09:00"); in UTC, marked so, when this computer doesn't know the zone */
+function wallOrUtc(ms: number, tz: string): string {
+  try {
+    return formatWall(ms, tz, true)
+  } catch {
+    return `${formatWall(ms, 'UTC', true)} UTC`
+  }
+}
+
+/** What the event was (the run view, after "Started by …"): the slot, the PR event (with its failed checks or new comments), the task; null for a hand run */
+export function triggerDetailText(trigger: RunTrigger, tz: string): string | null {
+  switch (trigger.kind) {
+    case 'schedule':
+      return `the ${wallOrUtc(trigger.slot, tz)} slot`
+    case 'pr': {
+      const words = PR_EVENT_LABEL[trigger.event] ?? String(trigger.event)
+      if (trigger.event === 'checksFailed' && trigger.checks.length > 0) return `${words}: ${trigger.checks.join(', ')}`
+      if (trigger.event === 'comments') return `${trigger.comments} new comment${trigger.comments === 1 ? '' : 's'}`
+      return words
+    }
+    case 'task':
+      return `task “${trigger.task.title}”`
+    default:
+      return null
+  }
+}
+
+/** The time zone a scheduled workflow's times are read in: its trigger's, else this computer's */
+export function scheduleTimeZone(w: Pick<Workflow, 'nodes'>): string {
+  const tz = triggerOf(w)?.config.timeZone
+  return typeof tz === 'string' && validTimeZone(tz) ? tz : localTimeZone()
+}
+
+/** The workflow page's "Next: …" (its schedule's next slot, in the schedule's time zone); null while off or with none computed */
+export function nextRunText(w: Pick<Workflow, 'nodes' | 'enabled' | 'nextRunAt'>, tz: string = scheduleTimeZone(w)): string | null {
+  return w.enabled && typeof w.nextRunAt === 'number' ? `Next: ${wallOrUtc(w.nextRunAt, tz)}` : null
+}
+
+/** The workflow page's line for the latest event that could not start a run */
+export function triggerProblemText(problem: { at: number; text: string }, tz: string): string {
+  return `Last event didn't start a run (${wallOrUtc(problem.at, tz)}): ${problem.text}`
+}
+
+/** What the Run dialog asks for as the run's worktree: one picked (or none, where the trigger allows it), a schedule's pinned one, or none */
+export type RunSubjectMode = { kind: 'pick'; allowNone: boolean } | { kind: 'pinned'; repoId: string; branch: string } | { kind: 'none' }
+
+export function runSubjectMode(trigger: WorkflowNode | undefined): RunSubjectMode {
+  if (trigger?.kind === 'trigger.schedule') {
+    const pin = schedulePin(trigger.config)
+    return pin ? { kind: 'pinned', repoId: pin.repoId, branch: pin.branch } : { kind: 'none' }
+  }
+  // The shared rule (the engine's): Run by hand per its setting, a PR event and a task always need one
+  return { kind: 'pick', allowNone: trigger !== undefined && !triggerNeedsWorktree(trigger) }
+}
+
+/** The window's row of a schedule's pinned worktree; undefined while it isn't checked out (or is gone) */
+export function pinnedWorktreePath(worktrees: readonly GitWorktreeInfo[], pin: { repoId: string; branch: string }): string | undefined {
+  return worktrees.find((w) => w.repoId === pin.repoId && w.branch === pin.branch && !w.prunable)?.path
+}
+
+/** The sample task's id in a test event (sampleTrigger's) */
+export const SAMPLE_TASK_ID = 'sample'
+
+/** The Run dialog's Test event fields, as typed; one shape for every kind (each kind reads its own) */
+export interface TestEventForm {
+  /** Schedule: the slot, a datetime-local value in this computer's time */
+  slot: string
+  /** PR event */
+  event: PrTriggerEvent
+  /** PR event, checks failed: the failed checks' names, comma-separated */
+  checks: string
+  /** PR event, new comments: how many, as typed */
+  comments: string
+  /** Task: SAMPLE_TASK_ID or one of the project's tasks */
+  taskId: string
+  title: string
+  description: string
+}
+
+const pad2 = (n: number): string => String(n).padStart(2, '0')
+
+/** A time as a datetime-local value (this computer's time, to the minute) */
+export function slotText(ms: number): string {
+  const d = new Date(ms)
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}T${pad2(d.getHours())}:${pad2(d.getMinutes())}`
+}
+
+/** A datetime-local value as ms; NaN when it isn't one */
+export function slotFromText(text: string): number {
+  return /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(text) ? new Date(text).getTime() : Number.NaN
+}
+
+/** The Test event's fields from the shared sample (sampleTrigger), each kind's own read where it has one */
+export function testFormFrom(sample: Record<string, unknown>, now: number): TestEventForm {
+  const task = sample.task && typeof sample.task === 'object' ? (sample.task as Record<string, unknown>) : {}
+  return {
+    slot: slotText(typeof sample.slot === 'number' ? sample.slot : now),
+    event: PR_TRIGGER_EVENTS.find((e) => e === sample.event) ?? 'checksFailed',
+    checks: Array.isArray(sample.checks) ? sample.checks.filter((c): c is string => typeof c === 'string').join(', ') : '',
+    comments: typeof sample.comments === 'number' ? String(sample.comments) : '0',
+    taskId: typeof task.id === 'string' ? task.id : SAMPLE_TASK_ID,
+    title: typeof task.title === 'string' ? task.title : 'Sample task',
+    description: typeof task.description === 'string' ? task.description : ''
+  }
+}
+
+/** Another PR event picked: checks failed brings a sample check, new comments one comment, unless already typed */
+export function withTestEvent(form: TestEventForm, event: PrTriggerEvent): TestEventForm {
+  return {
+    ...form,
+    event,
+    ...(event === 'checksFailed' && form.checks.trim() === '' ? { checks: 'build' } : {}),
+    ...(event === 'comments' && (form.comments.trim() === '' || form.comments.trim() === '0') ? { comments: '1' } : {})
+  }
+}
+
+/** One of the project's tasks picked for the test event (undefined: back to the sample) */
+export function testTaskPicked(form: TestEventForm, task: Pick<Task, 'id' | 'title' | 'details'> | undefined): TestEventForm {
+  return task ? { ...form, taskId: task.id, title: task.title, description: task.details ?? '' } : { ...form, taskId: SAMPLE_TASK_ID, title: 'Sample task', description: '' }
+}
+
+/**
+ * The test event's fields as `workflow.run` sends them (`trigger`), for the trigger's kind; `branch` is the run's
+ * worktree's (a task's branch). The shared checkTestTrigger checks the result before it is sent.
+ */
+export function testEventFrom(kind: NodeKind, form: TestEventForm, branch: string): { fields: Record<string, unknown> } | { error: string } {
+  switch (kind) {
+    case 'trigger.schedule': {
+      const slot = slotFromText(form.slot)
+      return Number.isFinite(slot) ? { fields: { slot } } : { error: 'Give the slot a date and time' }
+    }
+    case 'trigger.pr': {
+      let comments = 0
+      if (form.event === 'comments') {
+        const t = form.comments.trim()
+        if (!/^\d+$/.test(t)) return { error: 'New comments must be a whole number' }
+        comments = Number(t)
+      }
+      return { fields: { event: form.event, checks: form.event === 'checksFailed' ? parseOptions(form.checks) : [], comments } }
+    }
+    case 'trigger.task': {
+      const title = form.title.trim()
+      if (title === '') return { error: 'The task needs a title' }
+      return { fields: { task: { id: form.taskId, title, description: form.description, branch } } }
+    }
+    default:
+      return { fields: {} }
+  }
+}
+
 // ---- Step summaries (the canvas's cards) ----
 
 const firstLine = (v: unknown, max = 80): string => {
@@ -457,6 +693,16 @@ export function nodeSummary(n: WorkflowNode): string {
   switch (n.kind) {
     case 'trigger.manual':
       return c.allowNoWorktree === true ? 'On a worktree, or none' : 'On a worktree'
+    case 'trigger.schedule': {
+      const pin = schedulePin(c)
+      return `${describeCron(typeof c.cron === 'string' ? c.cron : '')}${pin && pin.branch ? ` on ${pin.branch}` : ''}`
+    }
+    case 'trigger.pr': {
+      const events = prEventsOf(c)
+      return events.length > 0 ? `PR: ${events.map((e) => PR_EVENT_LABEL[e]).join(', ')}` : 'PR: no events yet'
+    }
+    case 'trigger.task':
+      return 'When a task starts'
     case 'logic.if':
       return firstLine(c.condition) || 'No condition yet'
     case 'logic.end':

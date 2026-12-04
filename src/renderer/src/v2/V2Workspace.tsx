@@ -125,7 +125,7 @@ export function V2Workspace(): React.JSX.Element {
       </div>
       <PluginSlot name="bottomBar" />
       {globalMode !== 'hidden' && <GlobalSessions readOnly={globalMode === 'readOnly'} />}
-      {features.automations && <MissedRunsModal />}
+      {(features.automations || features.workflowTriggers) && <MissedRunsModal />}
     </>
   )
 }

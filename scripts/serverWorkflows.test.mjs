@@ -167,7 +167,7 @@ test('a run started over MCP is triggered by mcp', async () => {
   const { id } = (await s.call('workflow.save', { workflow: draft() })).result
   const { runId } = (await s.call('workflow.run', { workflowId: id, worktreeId: 'wt1' }, MCP)).result
   await s.workflows.settled('p1', runId)
-  assert.deepEqual((await s.call('workflowRun.get', { runId })).result.run.trigger, { kind: 'manual', by: 'mcp' })
+  assert.deepEqual((await s.call('workflowRun.get', { runId })).result.run.trigger, { kind: 'manual', by: 'mcp', test: false })
 })
 
 test('workflow.save: expectedVersion matches, is stale (CONFLICT), or is left out; an identical save keeps the version', async () => {
@@ -303,6 +303,32 @@ test('workflowRun.answer after a cancel is CONFLICT', async () => {
 
 test('welcome lists workflowRequest', () => {
   assert.ok(welcomeCapabilities(false).includes('workflowRequest'))
+})
+
+test('welcome lists workflowTriggers', () => {
+  assert.ok(welcomeCapabilities(false).includes('workflowTriggers'))
+})
+
+test("workflow.run (W3a): a hand run of an event trigger takes a test event, checked against the trigger", async () => {
+  const s = setup()
+  const pr = draft({ nodes: [node('t', 'trigger.pr', { events: ['checksFailed'] }), node('end', 'logic.end')] })
+  const { id } = (await s.call('workflow.save', { workflow: pr })).result
+  const ran = await s.call('workflow.run', { workflowId: id, worktreeId: 'wt1', trigger: { event: 'checksFailed', checks: ['build'] } })
+  assert.equal(ran.ok, true, JSON.stringify(ran))
+  await s.workflows.settled('p1', ran.result.runId)
+  assert.deepEqual((await s.call('workflowRun.get', { runId: ran.result.runId })).result.run.trigger, { kind: 'pr', by: 'user', test: true, event: 'checksFailed', checks: ['build'], comments: 0 })
+  assert.equal(s.projects.require('p1').workflows[0].lastRun.test, true)
+  const refused = async (workflowId, params) => {
+    const r = await s.call('workflow.run', { workflowId, worktreeId: 'wt1', ...params })
+    return [r.error?.code, r.error?.message]
+  }
+  assert.deepEqual(await refused(id, {}), ['BAD_REQUEST', "this workflow's trigger needs a test event"])
+  assert.deepEqual(await refused(id, { trigger: { event: 'merged' } }), ['BAD_REQUEST', "event must be one of this trigger's events: checksFailed"])
+  assert.deepEqual(await refused(id, { trigger: { event: 'checksFailed', slot: 1 } }), ['BAD_REQUEST', 'no test event field named slot'])
+  const hand = (await s.call('workflow.save', { workflow: draft({ name: 'Hand' }) })).result.id
+  assert.deepEqual(await refused(hand, { trigger: { slot: 1 } }), ['BAD_REQUEST', 'no test event field named slot'])
+  const fine = await s.call('workflow.run', { workflowId: hand, worktreeId: 'wt1', trigger: {} })
+  assert.equal(fine.ok, true, 'Run by hand takes an empty test event')
 })
 
 test('attention: a waiting Request decision is republished on the topic as it comes and goes, and drops with its project', async () => {

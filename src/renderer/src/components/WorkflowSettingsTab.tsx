@@ -13,6 +13,7 @@ import {
   nameError,
   saveErrorText,
   saveNotice,
+  triggerOf,
   withSettings,
   type SettingsPatch
 } from '../workflows'
@@ -161,13 +162,16 @@ export function WorkflowSettingsTab({ workflow, offline }: Props): React.JSX.Ele
           </div>
         </div>
       )}
-      <div className="settings-row">
-        <span className="settings-name">Worktree</span>
-        <label className="workflow-check">
-          <input type="checkbox" checked={allowsNoWorktree(workflow)} disabled={offline} onChange={(e) => saveNow({ allowNoWorktree: e.target.checked })} />
-          Allow running without a worktree
-        </label>
-      </div>
+      {/* Run by hand's own setting: a schedule has its pin, a PR event and a task always have a worktree */}
+      {(triggerOf(workflow)?.kind ?? 'trigger.manual') === 'trigger.manual' && (
+        <div className="settings-row">
+          <span className="settings-name">Worktree</span>
+          <label className="workflow-check">
+            <input type="checkbox" checked={allowsNoWorktree(workflow)} disabled={offline} onChange={(e) => saveNow({ allowNoWorktree: e.target.checked })} />
+            Allow running without a worktree
+          </label>
+        </div>
+      )}
       <div className="settings-row">
         <span className="settings-name">Inputs</span>
         <WorkflowInputsEditor workflow={workflow} offline={offline} onSaved={noticeAfter({})} />

@@ -22,7 +22,7 @@ test('an empty window has no feature (4e: no file windows)', () => {
 
 test('a server window can have settings editing, the Global panel, the server\'s features and this machine\'s', () => {
   const on = FEATURE_NAMES.filter((name) => V2_FEATURES[name])
-  assert.deepEqual(on, ['docker', 'stacks', 'skills', 'prWatch', 'review', 'moveWorktree', 'reveal', 'openInEditor', 'promote', 'ui', 'automations', 'tasks', 'workflows', 'workflowDecide', 'workflowRequest', 'history', 'projectHistory', 'mcpTools', 'settingsEdit', 'globalPanel', 'prResolve'])
+  assert.deepEqual(on, ['docker', 'stacks', 'skills', 'prWatch', 'review', 'moveWorktree', 'reveal', 'openInEditor', 'promote', 'ui', 'automations', 'tasks', 'workflows', 'workflowDecide', 'workflowRequest', 'workflowTriggers', 'history', 'projectHistory', 'mcpTools', 'settingsEdit', 'globalPanel', 'prResolve'])
 })
 
 test('moving a worktree to another server follows move (5d)', () => {
@@ -158,4 +158,10 @@ test('the History page needs the projectHistory capability', () => {
 test('Request decision steps follow workflowRequest (W2b): an older server rejects their kind', () => {
   assert.equal(v2Features(['workflows', 'workflowDecide', 'workflowRequest']).workflowRequest, true)
   assert.equal(v2Features(['workflows', 'workflowDecide']).workflowRequest, false)
+})
+
+test('event triggers follow workflowTriggers (W3a): an older server refuses their kinds and has no test events or workflow.resolveMissed', () => {
+  assert.equal(v2Features(['workflows', 'workflowTriggers']).workflowTriggers, true)
+  assert.equal(v2Features(['workflows', 'workflowDecide', 'workflowRequest']).workflowTriggers, false)
+  assert.equal(v2Features(undefined).workflowTriggers, false)
 })

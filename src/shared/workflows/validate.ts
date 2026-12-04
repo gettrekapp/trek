@@ -1,13 +1,14 @@
 // Workflow graph validation (PROTOCOL.md, "Workflows"): the structure, the loops, and each node's
 // expressions against the properties guaranteed to reach it. Shared by the server (save, run) and
 // the canvas (problems strip, inspector autocomplete).
-import type { PropertyType, Workflow, WorkflowNode, WorkflowProblem } from '../model/workflows.ts'
+import type { PrTriggerEvent, PropertyType, RunTriggerFields, Workflow, WorkflowNode, WorkflowProblem } from '../model/workflows.ts'
 import { T, baseScope, typeAt } from './properties.ts'
 import { checkExpr } from './expr.ts'
 import { checkShellTemplate, checkTemplate } from './template.ts'
-import { NODE_DEFS, isNodeKind, portsOf } from './registry.ts'
+import { NODE_DEFS, isNodeKind, isObject, isTriggerKind, portsOf, prTriggerEvents, triggerNeedsWorktree } from './registry.ts'
 import { DEFAULT_AGENT_ID } from '../plugins/agents.ts'
 import { JEV_NEEDS_KEY } from './decide.ts'
+import { MAX_CHECK_NAME, MAX_FAILED_NAMES } from '../prWatch.ts'
 
 type Graph = Pick<Workflow, 'inputs' | 'nodes' | 'edges'>
 
@@ -113,7 +114,7 @@ function scopeFor(w: Graph, a: Analysis, nodeId: string): PropertyType {
   const ran = a.before.get(nodeId) ?? new Set<string>()
   const ok = a.succeededBefore.get(nodeId) ?? new Set<string>()
   const steps: Record<string, Record<string, PropertyType>> = {}
-  let worktreeRequired = a.trigger?.config.allowNoWorktree !== true
+  let worktreeRequired = a.trigger ? triggerNeedsWorktree(a.trigger) : true
   for (const id of ran) {
     const n = a.nodes.get(id)!
     const def = NODE_DEFS[n.kind]
@@ -121,7 +122,7 @@ function scopeFor(w: Graph, a: Analysis, nodeId: string): PropertyType {
     steps[id] = { ...outs, error: T.nullable(T.string) }
     if (def.setsSubject && ok.has(id)) worktreeRequired = true
   }
-  return baseScope({ worktreeRequired, inputs: w.inputs, steps })
+  return baseScope({ worktreeRequired, trigger: a.trigger ?? null, inputs: w.inputs, steps })
 }
 
 /** The steps the trigger can reach (the canvas dims the others) */
@@ -186,6 +187,12 @@ export function validateWorkflow(draft: Graph): WorkflowProblem[] {
       if (!a.out.get(n.id)?.has(port)) problems.push(err(`${port} isn't connected: connect it to the next step or to End`, n.id))
     }
   }
+  // An event-started run has no inputs (optional ones read as null): a required one can't be filled (W3a)
+  if (a.trigger && a.trigger.kind !== 'trigger.manual') {
+    for (const i of w.inputs) {
+      if (i.required) problems.push(err(`An event can't fill ${i.label}: make it optional`, a.trigger.id, { field: 'inputs' }))
+    }
+  }
   const succ = (id: string): string[] => [...(a.out.get(id)?.values() ?? [])]
   for (const comp of loops(order.filter((id) => a.reachable.has(id)), succ)) {
     // A Wait, or a Request decision (a person answers it), keeps a loop from spinning
@@ -216,7 +223,10 @@ export function validateWorkflow(draft: Graph): WorkflowProblem[] {
     }
     if (def.needsWorktree) {
       const wt = scope.kind === 'object' ? scope.fields.worktree : undefined
-      if (wt?.nullable) problems.push(err('needs a worktree: turn off "allow runs without a worktree" or add Create worktree before it', n.id))
+      if (wt?.nullable) {
+        const how = a.trigger?.kind === 'trigger.schedule' ? 'pin one on the schedule' : 'turn off "allow runs without a worktree"'
+        problems.push(err(`needs a worktree: ${how} or add Create worktree before it`, n.id))
+      }
     }
   }
   return sortProblems(problems, order)
@@ -275,4 +285,89 @@ export function decideProblems(draft: Pick<Graph, 'nodes'>, availability: Decide
     } else problems.push({ severity: 'warning', nodeId: n.id, field: 'agent', message: `if Jev fails, ${agent} can't answer instead` })
   }
   return problems
+}
+
+/** A test event's fields per trigger kind (W3a): `workflow.run`'s `trigger` */
+const TEST_FIELDS: Record<string, readonly string[]> = {
+  'trigger.manual': [],
+  'trigger.schedule': ['slot'],
+  'trigger.pr': ['event', 'checks', 'comments'],
+  'trigger.task': ['task']
+}
+/** The largest time a Date can hold (milliseconds since 1970) */
+const MAX_DATE = 8.64e15
+/** Control and formatting characters, as prWatch's checkName strips them */
+const CONTROL_CHARS = /[\x00-\x1f\x7f-\x9f\u2028\u2029\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/
+/** A test event's task text, at most (a task's own limits) */
+const TASK_FIELD_MAX: Record<'id' | 'title' | 'description' | 'branch', number> = { id: 80, title: 200, description: 20_000, branch: 250 }
+
+/**
+ * Checks a hand run's test event (`workflow.run`'s `trigger`) against the workflow's trigger (W3a):
+ * its kind's fields with their types, nothing else. Run by hand takes none (absent or `{}`); the others
+ * come back with `test: true`. A PR test event must be one of the trigger's events.
+ */
+export function checkTestTrigger(trigger: Pick<WorkflowNode, 'kind' | 'config'>, fields: unknown): { ok: true; trigger: RunTriggerFields } | { ok: false; problem: string } {
+  const no = (problem: string): { ok: false; problem: string } => ({ ok: false, problem })
+  const kind = trigger.kind
+  if (!isTriggerKind(kind)) return no(`${kind} isn't a trigger`)
+  if (fields !== undefined && !isObject(fields)) return no('the test event must be an object')
+  const f: Record<string, unknown> = fields ?? {}
+  for (const key of Object.keys(f)) if (!TEST_FIELDS[kind].includes(key)) return no(`no test event field named ${key}`)
+  switch (kind) {
+    case 'trigger.manual':
+      return { ok: true, trigger: { kind: 'manual', test: false } }
+    case 'trigger.schedule': {
+      const slot = f.slot
+      if (typeof slot !== 'number' || !Number.isSafeInteger(slot) || slot < 0 || slot > MAX_DATE) return no('slot must be a date and time (milliseconds since 1970)')
+      return { ok: true, trigger: { kind: 'schedule', test: true, slot } }
+    }
+    case 'trigger.pr': {
+      const events = prTriggerEvents(trigger.config ?? {})
+      if (events.length === 0) return no('this trigger has no events: pick at least one')
+      const event = f.event
+      if (typeof event !== 'string' || !(events as string[]).includes(event)) return no(`event must be one of this trigger's events: ${events.join(', ')}`)
+      // Absent is the event's default; a field that is there (null included) must have its type
+      const checks = f.checks === undefined ? [] : f.checks
+      if (!Array.isArray(checks) || checks.length > MAX_FAILED_NAMES || checks.some((c) => typeof c !== 'string' || c.length > MAX_CHECK_NAME)) {
+        return no(`checks must be a list of at most ${MAX_FAILED_NAMES} check names`)
+      }
+      // A real check's name is cleaned of these (prWatch's checkName)
+      if ((checks as string[]).some((c) => CONTROL_CHARS.test(c))) return no("a check name can't have control characters")
+      if (event !== 'checksFailed' && checks.length > 0) return no('checks only go with the checksFailed event')
+      const comments = f.comments === undefined ? (event === 'comments' ? 1 : 0) : f.comments
+      if (typeof comments !== 'number' || !Number.isSafeInteger(comments)) return no('comments must be a whole number')
+      if (event === 'comments' && comments < 1) return no('comments must be a whole number from 1')
+      if (event !== 'comments' && comments !== 0) return no('comments only go with the comments event')
+      return { ok: true, trigger: { kind: 'pr', test: true, event: event as PrTriggerEvent, checks: [...(checks as string[])], comments } }
+    }
+    case 'trigger.task': {
+      const t = f.task
+      if (!isObject(t)) return no('task must be { id, title, description, branch }')
+      for (const key of Object.keys(t)) if (!Object.hasOwn(TASK_FIELD_MAX, key)) return no(`no test event field named task.${key}`)
+      for (const [key, max] of Object.entries(TASK_FIELD_MAX)) {
+        const v = t[key]
+        if (typeof v !== 'string' || v.length > max) return no(`task.${key} must be text of at most ${max} characters`)
+      }
+      return { ok: true, trigger: { kind: 'task', test: true, task: { id: t.id as string, title: t.title as string, description: t.description as string, branch: t.branch as string } } }
+    }
+  }
+}
+
+/**
+ * The Run dialog's test event prefill (W3a): a schedule's slot now; a PR's first event (checks ["build"]
+ * when it is checksFailed, 1 comment when comments); a sample task on the subject's branch. Run by hand: none.
+ */
+export function sampleTrigger(trigger: Pick<WorkflowNode, 'kind' | 'config'>, now: number, subjectBranch: string | null): Record<string, unknown> {
+  switch (trigger.kind) {
+    case 'trigger.schedule':
+      return { slot: now }
+    case 'trigger.pr': {
+      const event = prTriggerEvents(trigger.config ?? {})[0] ?? 'checksFailed'
+      return { event, checks: event === 'checksFailed' ? ['build'] : [], comments: event === 'comments' ? 1 : 0 }
+    }
+    case 'trigger.task':
+      return { task: { id: 'sample', title: 'Sample task', description: '', branch: subjectBranch ?? '' } }
+    default:
+      return {}
+  }
 }

@@ -1468,6 +1468,70 @@ test('workflows: a run on a row the projection does not know is refused here; a 
   ])
 })
 
+test('workflow triggers (W3a): a run carries its test event; resolveMissed waits for its rev; a task starts with a workflow and no session', async () => {
+  const rev = { topic: 'project:p1', rev: 11 }
+  const replies = {
+    'workflow.run': { runId: 'run2', status: 'running' },
+    'workflow.resolveMissed': null,
+    'task.start': (p) =>
+      p.workflowId === 'wfOff'
+        ? { worktreeId: 'w2', branch: 'feat', runError: 'the workflow is off' }
+        : p.workflowId
+          ? { worktreeId: 'w2', branch: 'feat', runId: 'run3', linkWarnings: ['node_modules: missing'] }
+          : { worktreeId: 'w2', branch: 'feat', sessionId: 's1' }
+  }
+  const { backend, calls, waits } = setup({
+    replies,
+    revs: { 'workflow.run': rev, 'workflow.resolveMissed': rev, 'task.start': rev },
+    state: { terminals: { s1: { id: 's1', worktreeId: 'w2' } } },
+    capabilities: ['mcp', 'workflows', 'workflowTriggers']
+  })
+  const event = { event: 'checksFailed', checks: ['build'], comments: 0 }
+  assert.deepEqual(await backend.workflows.run('wf1', { worktreePath: '/r-feat', inputs: {}, trigger: event }), { runId: 'run2', status: 'running' })
+  await backend.workflows.run('wf1', { worktreePath: null, inputs: {} })
+  assert.equal(await backend.workflows.resolveMissed('wf1', 'runOnce'), undefined)
+  await backend.workflows.resolveMissed('wf1', 'skip')
+  assert.deepEqual(await backend.tasks.start('t1', 'r1', 'wf2'), { windowWorktreeId: 'w2', branch: 'feat', runId: 'run3', linkWarnings: ['node_modules: missing'] })
+  assert.deepEqual(await backend.tasks.start('t1', 'r1', 'wfOff'), { windowWorktreeId: 'w2', branch: 'feat', runError: 'the workflow is off' }, 'a refused run keeps the worktree')
+  assert.deepEqual(await backend.tasks.start('t1', 'r1'), { sessionId: 's1', windowWorktreeId: 'w2' }, 'without a workflow, as before')
+  assert.deepEqual(calls, [
+    ['workflow.run', { projectId: 'p1', workflowId: 'wf1', worktreeId: 'w2', inputs: {}, trigger: event }],
+    ['workflow.run', { projectId: 'p1', workflowId: 'wf1', worktreeId: null, inputs: {} }],
+    ['workflow.resolveMissed', { projectId: 'p1', workflowId: 'wf1', action: 'runOnce' }],
+    ['workflow.resolveMissed', { projectId: 'p1', workflowId: 'wf1', action: 'skip' }],
+    ['task.start', { projectId: 'p1', taskId: 't1', repositoryId: 'r1', workflowId: 'wf2' }],
+    ['task.start', { projectId: 'p1', taskId: 't1', repositoryId: 'r1', workflowId: 'wfOff' }],
+    ['task.start', { projectId: 'p1', taskId: 't1', repositoryId: 'r1' }]
+  ])
+  assert.deepEqual(waits, [rev, rev, rev, rev, rev, rev, rev])
+})
+
+test('tasks.start (W3a): a workflow start the window does not list yet has no window id; a plain start answered without a session rejects', async () => {
+  const { backend } = setup({
+    replies: { 'task.start': (p) => (p.workflowId ? { worktreeId: 'w9', branch: 'feat', runId: 'run3' } : { worktreeId: 'w2', branch: 'feat' }) },
+    capabilities: ['mcp', 'workflows', 'workflowTriggers']
+  })
+  assert.deepEqual(await backend.tasks.start('t1', 'r1', 'wf2'), { branch: 'feat', runId: 'run3' })
+  await assert.rejects(backend.tasks.start('t1', 'r1'), /started no session/)
+})
+
+test('workflow triggers (W3a): a server without workflowTriggers is sent no test event, no resolveMissed and no task start with a workflow', async () => {
+  const { backend, calls } = setup({
+    replies: { 'workflow.run': { runId: 'run1', status: 'running' }, 'task.start': { worktreeId: 'w2', branch: 'feat', sessionId: 's1' } },
+    capabilities: ['mcp', 'workflows'],
+    state: { terminals: { s1: { id: 's1', worktreeId: 'w2' } } }
+  })
+  const old = (err) => err.code === 'BAD_REQUEST' && /workflow triggers/.test(err.message)
+  await assert.rejects(backend.workflows.run('wf1', { worktreePath: null, inputs: {}, trigger: { slot: 0 } }), old)
+  await assert.rejects(backend.workflows.resolveMissed('wf1', 'skip'), old)
+  await assert.rejects(backend.tasks.start('t1', 'r1', 'wf2'), old)
+  assert.deepEqual(calls, [], 'an older server would ignore the test event and workflowId: nothing is sent')
+  // Without them, as before
+  await backend.workflows.run('wf1', { worktreePath: null, inputs: {} })
+  assert.deepEqual(await backend.tasks.start('t1', 'r1'), { sessionId: 's1', windowWorktreeId: 'w2' })
+  assert.equal(calls.length, 2)
+})
+
 test("an empty window's workflows reject", async () => {
   await assert.rejects(idleBackend.workflows.save({}), /No project is open/)
   await assert.rejects(idleBackend.workflows.remove('wf1'), /No project is open/)
@@ -1476,4 +1540,5 @@ test("an empty window's workflows reject", async () => {
   await assert.rejects(idleBackend.workflows.runs.get('run1'), /No project is open/)
   await assert.rejects(idleBackend.workflows.runs.cancel('run1'), /No project is open/)
   await assert.rejects(idleBackend.workflows.runs.answer('run1', 'ask', 0, 'approve'), /No project is open/)
+  await assert.rejects(idleBackend.workflows.resolveMissed('wf1', 'skip'), /No project is open/)
 })

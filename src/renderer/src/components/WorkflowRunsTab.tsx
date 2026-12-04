@@ -4,13 +4,12 @@ import { formatWall } from '../../../shared/cron.ts'
 import { mergedWorktrees, useAppStore } from '../store'
 import { getBackend } from '../backend'
 import { revealTerminal } from '../terminals'
-import { isActiveStatus } from '../workflows'
+import { isActiveStatus, scheduleTimeZone, startedByText, triggerDetailText } from '../workflows'
 import {
   RUN_STATUS_WORDS,
   STEP_STATUS_WORDS,
   answerErrorText,
   answeredByText,
-  byLabel,
   decisionBars,
   decisionConfidenceLine,
   decisionProviderLine,
@@ -105,7 +104,7 @@ export function WorkflowRunsTab({ workflow, offline, visible }: Props): React.JS
     }
   }, [workflow.id, listKey, visible, offline, openRun])
 
-  if (openRun) return <RunView key={openRun} runId={openRun} workflowId={workflow.id} offline={offline} visible={visible} label={label} onBack={() => setOpenRun(null)} />
+  if (openRun) return <RunView key={openRun} runId={openRun} workflowId={workflow.id} timeZone={scheduleTimeZone(workflow)} offline={offline} visible={visible} label={label} onBack={() => setOpenRun(null)} />
   return (
     <div className="workflow-runs">
       {error && <div className="error">{error}</div>}
@@ -120,7 +119,7 @@ export function WorkflowRunsTab({ workflow, offline, visible }: Props): React.JS
               <tr>
                 <th scope="col">Run</th>
                 <th scope="col">Started</th>
-                <th scope="col">By</th>
+                <th scope="col">Started by</th>
                 <th scope="col">Worktree</th>
                 <th scope="col">Took</th>
               </tr>
@@ -139,7 +138,7 @@ export function WorkflowRunsTab({ workflow, offline, visible }: Props): React.JS
                     )}
                   </td>
                   <td>{when(r.startedAt)}</td>
-                  <td>{byLabel(r)}</td>
+                  <td className="workflow-run-by">{startedByText(r)}</td>
                   <td>{label(r.subject)}</td>
                   <td>{runDuration(r, now)}</td>
                 </tr>
@@ -156,6 +155,8 @@ interface RunViewProps {
   runId: string
   /** The tab's workflow: a run of another one (left chosen from before) is not shown */
   workflowId: string
+  /** The time zone a schedule slot is shown in: the workflow's schedule's, as "Next:" and the missed-runs prompt use */
+  timeZone: string
   offline: boolean
   visible: boolean
   label: (subject: WorkflowRunSummary['subject']) => string
@@ -163,7 +164,7 @@ interface RunViewProps {
 }
 
 /** One run: its head, Cancel while it goes on, and each step's record. Refetched whenever its summary moves, and once when it ends. */
-function RunView({ runId, workflowId, offline, visible, label, onBack }: RunViewProps): React.JSX.Element {
+function RunView({ runId, workflowId, timeZone, offline, visible, label, onBack }: RunViewProps): React.JSX.Element {
   const followKey = useAppStore((s) => runFollowKey(runId, s.project?.workflowRuns))
   const terminals = useAppStore((s) => s.terminals)
   const [run, setRun] = useState<WorkflowRun | null>(null)
@@ -241,6 +242,9 @@ function RunView({ runId, workflowId, offline, visible, label, onBack }: RunView
     }
   }
 
+  /** What the event was ("checks failed: build", "the 2026-01-05 09:00 slot"); null for a hand run */
+  const detail = run ? triggerDetailText(run.trigger, timeZone) : null
+
   return (
     <div className="workflow-run-view" ref={rootRef}>
       <button type="button" className="link-button" onClick={onBack}>
@@ -256,7 +260,8 @@ function RunView({ runId, workflowId, offline, visible, label, onBack }: RunView
             <WorkflowMark status={run.status} label={RUN_STATUS_WORDS[run.status]} />
             <strong>{RUN_STATUS_WORDS[run.status]}</strong>
             <span className="muted">
-              {when(run.startedAt)} · {byLabel(run)} · {label(run.subject)} · {runDuration(run, now)} · version {run.workflowVersion}
+              {when(run.startedAt)} · <span className="workflow-run-by">{startedByText(run)}</span>
+              {detail ? ` · ${detail}` : ''} · {label(run.subject)} · {runDuration(run, now)} · version {run.workflowVersion}
             </span>
             {going && (
               <button type="button" className="workflow-cancel" disabled={offline || cancelling} onClick={() => void cancel()}>

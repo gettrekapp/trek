@@ -1,6 +1,8 @@
 // The Automations panel's and the missed-runs modal's pure helpers. Times are shown in each
 // automation's own timezone (the one its schedule is read in).
 import type { Automation, AutomationMissed, AutomationRun } from '../../shared/model/types'
+import type { Workflow } from '../../shared/model/workflows'
+import { scheduleTimeZone } from './workflows.ts'
 import { WEEKDAY_NAMES, cronFromPicker, describeCron, formatWall, nextSlot, parseCron, pickerFromCron, wallTime, type SchedulePicker } from '../../shared/cron.ts'
 
 export function missedRows(automations: readonly Automation[] | undefined): Automation[] {
@@ -10,6 +12,31 @@ export function missedRows(automations: readonly Automation[] | undefined): Auto
 /** Identifies the pending set: a new miss (another automation, a higher count) changes it. */
 export function missedKey(automations: readonly Automation[] | undefined): string {
   return missedRows(automations).map((a) => `${a.id}:${a.missed?.since}:${a.missed?.count}`).join(',')
+}
+
+/** One row of the missed-runs modal: an automation's or a scheduled workflow's (W3a) missed runs, with the time zone they're read in */
+export interface MissedEntry {
+  kind: 'automation' | 'workflow'
+  id: string
+  name: string
+  missed: AutomationMissed
+  tz: string
+}
+
+/** The modal's rows: the automations with a pending miss, then the workflows */
+export function missedEntries(automations: readonly Automation[] | undefined, workflows: readonly Workflow[] | undefined): MissedEntry[] {
+  const out: MissedEntry[] = []
+  for (const a of missedRows(automations)) if (a.missed) out.push({ kind: 'automation', id: a.id, name: a.name, missed: a.missed, tz: a.schedule.tz })
+  for (const w of workflows ?? []) if (w.missed && w.missed.count > 0) out.push({ kind: 'workflow', id: w.id, name: w.name, missed: w.missed, tz: scheduleTimeZone(w) })
+  return out
+}
+
+/** A row's id: an automation and a workflow may share an id */
+export const missedEntryId = (e: Pick<MissedEntry, 'kind' | 'id'>): string => `${e.kind}:${e.id}`
+
+/** Identifies the pending set: a new miss (another row, a higher count) changes it */
+export function missedEntriesKey(entries: readonly MissedEntry[]): string {
+  return entries.map((e) => `${missedEntryId(e)}:${e.missed.since}:${e.missed.count}`).join(',')
 }
 
 export function missedLabel(missed: AutomationMissed, tz: string): string {

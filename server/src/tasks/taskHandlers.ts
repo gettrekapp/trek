@@ -3,7 +3,7 @@
 import { existsSync } from 'node:fs'
 import * as gitService from '../../../src/host/gitService.ts'
 import type { HistoryKind, HistorySubject } from '../../../src/shared/model/history.ts'
-import type { Task } from '../../../src/shared/model/types'
+import type { Project, Task } from '../../../src/shared/model/types'
 import { slugifyTaskTitle, taskBranchName, taskPrompt } from '../../../src/shared/tasks.ts'
 import { codedError, isPassthroughCode } from '../errors.ts'
 import { recordSubject, type SubjectExtra } from '../history/record.ts'
@@ -14,6 +14,8 @@ import type { V2Context } from '../v2.ts'
 import { checkLlm } from '../sessions/manager.ts'
 import { MAX_TITLE_LENGTH } from '../sessions/limits.ts'
 import { defaultWorktreePath, viaGit, worktreeHandlers } from '../worktreeHandlers.ts'
+import { findWorkflow } from '../workflows/model.ts'
+import { messageOf } from '../workflows/nodes.ts'
 import {
   checkTaskInput,
   deleteTask,
@@ -80,6 +82,16 @@ export async function freeTaskBranch(repoPath: string, slug: string): Promise<st
   throw codedError('BAD_REQUEST', `${taskBranchName(slug, 1)} and its -2 … -${MAX_BRANCH_TRIES} are all taken; rename the task or delete some of those branches`)
 }
 
+/** W3a: what `task.start { workflowId }` refuses before any git work */
+function checkTaskWorkflow(ctx: V2Context, project: Project, workflowId: string, llm: unknown): void {
+  // No session starts: a model would be silently ignored
+  if (llm !== undefined && llm !== null) throw codedError('BAD_REQUEST', "llm doesn't apply when a workflow starts the task")
+  if (!ctx.workflowTriggers) throw codedError('TOOL_ERROR', 'this server runs no workflows')
+  const w = findWorkflow(project.workflows ?? [], workflowId)
+  if (!w.enabled) throw codedError('CONFLICT', 'the workflow is off')
+  if (!w.nodes.some((n) => n.kind === 'trigger.task')) throw codedError('BAD_REQUEST', "the workflow doesn't start on a task")
+}
+
 export const taskHandlers: Record<string, Handler> = {
   'task.save': (p, ctx) => {
     const input = checkTaskInput(p.task)
@@ -135,6 +147,8 @@ export const taskHandlers: Record<string, Handler> = {
   // its first message. The worktree is made by worktree.create's own handler. A session that fails
   // to start leaves the worktree (as create_worktree then start_session would) and is recorded
   // without a session id; the error names the branch.
+  // W3a: with `workflowId` no session starts; the router's task event runs that workflow on the new
+  // worktree, and a refused run keeps the worktree and answers `runError`.
   'task.start': async (p, ctx) => {
     const projectId = requireString(p.projectId, 'projectId')
     const taskId = requireString(p.taskId, 'taskId')
@@ -143,10 +157,16 @@ export const taskHandlers: Record<string, Handler> = {
     const task = findTask(project.tasks ?? [], taskId)
     if (task.archivedAt !== undefined) throw codedError('BAD_REQUEST', 'An archived task cannot be started; unarchive it first')
     const repo = repoIn(project, requireString(p.repositoryId, 'repositoryId'))
-    // What the session would refuse, refused before any git work leaves a worktree behind.
-    const llm = checkLlm(p.llm, ctx.sessions.agentRegistry)
-    if (llm) ctx.sessions.agentRegistry.checkOn(projectId, llm.provider)
-    ctx.sessions.assertRoomFor(projectId)
+    // W3a: with a workflow no session starts; the workflow's run takes the new worktree
+    const workflowId = p.workflowId === undefined ? undefined : requireString(p.workflowId, 'workflowId')
+    let llm: ReturnType<typeof checkLlm> | undefined
+    if (workflowId !== undefined) checkTaskWorkflow(ctx, project, workflowId, p.llm)
+    else {
+      // What the session would refuse, refused before any git work leaves a worktree behind.
+      llm = checkLlm(p.llm, ctx.sessions.agentRegistry)
+      if (llm) ctx.sessions.agentRegistry.checkOn(projectId, llm.provider)
+      ctx.sessions.assertRoomFor(projectId)
+    }
     const branch = await freeTaskBranch(repo.path, slugifyTaskTitle(task.title))
     const { worktreeId, linkWarnings } = (await worktreeHandlers['worktree.create']({ projectId, repoId: repo.id, branch, createBranch: true }, ctx)) as {
       worktreeId: string
@@ -154,6 +174,26 @@ export const taskHandlers: Record<string, Handler> = {
     }
     // Started once the worktree exists, whether or not its session then starts
     recordTask(ctx, projectId, taskId, 'task.started', task.title, { context: { repoId: repo.id, branch } })
+    if (workflowId !== undefined) {
+      let runId: string | undefined
+      let runError: string | undefined
+      try {
+        const outcome = await ctx.workflowTriggers!.fire({
+          kind: 'task', projectId, workflowId, repoId: repo.id, worktreeId,
+          task: { id: task.id, title: task.title, description: task.details ?? '', branch }
+        })
+        runId = outcome.started[0]
+        if (runId === undefined) runError = outcome.refused[0]?.text ?? 'the workflow did not start'
+      } catch (err) {
+        runError = messageOf(err)
+      }
+      ctx.projects.apply(projectId, (d) => {
+        if (!d.tasks?.some((t) => t.id === taskId)) return
+        const at = Date.now()
+        d.tasks = recordTaskStart(d.tasks, taskId, { at, repositoryId: repo.id, worktreeId, branch, workflowId }, at)
+      })
+      return { worktreeId, branch, ...(runId ? { runId } : {}), ...(runError ? { runError } : {}), ...(linkWarnings?.length ? { linkWarnings } : {}) }
+    }
     let sessionId: string | undefined
     let failure: unknown
     try {

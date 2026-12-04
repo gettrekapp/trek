@@ -268,6 +268,8 @@ export interface TaskStart {
   branch: string
   /** Absent when the worktree was made but its session failed to start */
   sessionId?: string
+  /** W3a: the workflow the start ran instead of a session (`task.start { workflowId }`) */
+  workflowId?: string
 }
 
 /** A project task (the Tasks page; PROTOCOL.md, "Tasks"). */

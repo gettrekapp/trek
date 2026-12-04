@@ -11,6 +11,9 @@ import {
   defaultPicker,
   lastRunLabel,
   missedBanner,
+  missedEntries,
+  missedEntriesKey,
+  missedEntryId,
   missedKey,
   missedLabel,
   missedRows,
@@ -213,4 +216,33 @@ test('chooseScheduleKind: cron while already cron changes nothing, the line leas
   assert.deepEqual(chooseScheduleKind(state, 'cron'), state)
   const edited = { advanced: true, cron: '5 4 * * 2', picker: { kind: 'daily', hour: 9, minute: 0 } }
   assert.deepEqual(chooseScheduleKind(edited, 'cron'), edited, 'not rewritten from the picker')
+})
+
+test('missedEntries: automations, then workflows, with a pending miss, each in its own time zone; the key moves with a new miss', () => {
+  const flow = (id, over = {}) => ({
+    id,
+    name: `Flow ${id}`,
+    enabled: true,
+    version: 1,
+    inputs: [],
+    nodes: [{ id: 'trigger', kind: 'trigger.schedule', position: { x: 0, y: 0 }, config: { cron: '0 9 * * *', timeZone: 'Asia/Tokyo' } }],
+    edges: [],
+    settings: { concurrency: 'skip' },
+    createdAt: 0,
+    updatedAt: 0,
+    ...over
+  })
+  const list = missedEntries([a('x', { missed: { since: SINCE, count: 3 } }), a('y')], [flow('n', { missed: { since: SINCE, count: 2 } }), flow('m'), flow('z', { missed: { since: SINCE, count: 0 } })])
+  assert.deepEqual(
+    list.map((e) => [e.kind, e.id, e.name, e.missed.count, e.tz]),
+    [
+      ['automation', 'x', 'X', 3, 'UTC'],
+      ['workflow', 'n', 'Flow n', 2, 'Asia/Tokyo']
+    ]
+  )
+  assert.equal(missedEntryId(list[1]), 'workflow:n')
+  assert.equal(missedEntriesKey(list), `automation:x:${SINCE}:3,workflow:n:${SINCE}:2`)
+  assert.notEqual(missedEntriesKey(missedEntries([], [flow('n', { missed: { since: SINCE, count: 3 } })])), `workflow:n:${SINCE}:2`)
+  assert.deepEqual(missedEntries(undefined, undefined), [])
+  assert.equal(missedLabel(list[1].missed, list[1].tz), 'missed 2 runs since 2026-01-06 05:00')
 })

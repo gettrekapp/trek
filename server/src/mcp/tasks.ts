@@ -29,7 +29,8 @@ export function describeTask(t: Task, full: boolean) {
             repositoryId: s.repositoryId,
             worktreeId: s.worktreeId,
             branch: s.branch,
-            ...(s.sessionId ? { terminalId: s.sessionId } : {})
+            ...(s.sessionId ? { terminalId: s.sessionId } : {}),
+            ...(s.workflowId ? { workflowId: s.workflowId } : {})
           }))
         }
       : { startCount: t.starts?.length ?? 0 })

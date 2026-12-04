@@ -16,6 +16,9 @@ import { freeTaskBranch } from '../server/src/tasks/taskHandlers.ts'
 import { realPath } from '../src/host/pathContainment.ts'
 import { removeDir } from './testPlatform.mjs'
 import { builtinAgents } from './agentsHarness.mjs'
+import { WorkflowEngine } from '../server/src/workflows/engine.ts'
+import { WorkflowRunStore } from '../server/src/workflows/runStore.ts'
+import { createTriggerRouter, worktreeOnBranch } from '../server/src/workflows/triggers.ts'
 
 const gitEnv = {
   ...process.env,
@@ -24,7 +27,7 @@ const gitEnv = {
 }
 const git = (cwd, ...args) => execFileSync('git', ['-C', cwd, ...args], { env: gitEnv, encoding: 'utf8' })
 
-async function setup(t, { startFails = false, startError, full = false, repos = 1, agentsOn } = {}) {
+async function setup(t, { startFails = false, startError, full = false, repos = 1, agentsOn, triggers } = {}) {
   const dir = realPath(mkdtempSync(join(tmpdir(), 'trek-task-start-')))
   t.after(() => removeDir(dir))
   const paths = []
@@ -58,14 +61,16 @@ async function setup(t, { startFails = false, startError, full = false, repos = 
   }
   // No plugins: no PR provider, and no plugin method (an unknown method is NOT_FOUND).
   const plugins = { prProviders: () => [], handler: () => undefined }
-  const call = (method, params) => dispatchV2(method, params, { store, hub, subscriber: { send() {} }, projects, poller, sessions, plugins })
+  // W3a: `triggers(projects)` makes the context's workflowTriggers (none: the server runs no workflows)
+  const workflowTriggers = triggers?.(projects)
+  const call = (method, params) => dispatchV2(method, params, { store, hub, subscriber: { send() {} }, projects, poller, sessions, plugins, ...(workflowTriggers ? { workflowTriggers } : {}) })
   const created = await call('project.create', { name: 'P', repositories: paths.map((path) => ({ path })) })
   const projectId = created.result.projectId
   for (const p of paths) await poller.refresh(p)
   const project = () => projects.require(projectId)
   const repoIds = project().repositories.map((r) => r.id)
   const addTask = async (title, extra = {}) => (await call('task.save', { projectId, task: { title, ...extra } })).result.id
-  return { dir, paths, call, project, projectId, repoIds, started, addTask }
+  return { dir, paths, call, project, projectId, repoIds, started, addTask, projects }
 }
 
 test('task.start makes task/<slug>, starts a session with the task prompt, and records the start', async (t) => {
@@ -187,4 +192,109 @@ test('freeTaskBranch: git failing to read a branch is GIT_ERROR', async (t) => {
   const dir = realPath(mkdtempSync(join(tmpdir(), 'trek-task-nogit-')))
   t.after(() => removeDir(dir))
   await assert.rejects(freeTaskBranch(join(dir, 'missing'), 'x'), (err) => err.code === 'GIT_ERROR')
+})
+
+const node = (id, kind, config = {}) => ({ id, kind, position: { x: 0, y: 0 }, config })
+const onTask = (over = {}) => ({
+  name: 'On task', enabled: true, inputs: [], settings: { concurrency: 'skip' },
+  nodes: [node('t', 'trigger.task'), node('end', 'logic.end')],
+  edges: [{ id: 'e1', from: { node: 't', port: 'next' }, to: { node: 'end' } }], ...over
+})
+/** A router that records each event and answers `answer` */
+const fakeRouter = (answer = { started: ['run1'], refused: [] }) => {
+  const fired = []
+  return { fired, router: { fire: async (e) => (fired.push(e), answer) } }
+}
+const saveWorkflow = async (s, workflow) => (await s.call('workflow.save', { projectId: s.projectId, workflow })).result.id
+
+test('task.start with a workflow: the worktree, no session, a task event for the workflow, the start recorded with it', async (t) => {
+  const f = fakeRouter()
+  const s = await setup(t, { triggers: () => f.router })
+  const workflowId = await saveWorkflow(s, onTask())
+  const taskId = await s.addTask('Fix the login bug', { details: 'It 500s.' })
+  const res = await s.call('task.start', { projectId: s.projectId, taskId, repositoryId: s.repoIds[0], workflowId })
+  assert.equal(res.ok, true, JSON.stringify(res))
+  assert.deepEqual(Object.keys(res.result).sort(), ['branch', 'runId', 'worktreeId'])
+  assert.deepEqual([res.result.branch, res.result.runId], ['task/fix-the-login-bug', 'run1'])
+  assert.equal(s.started.length, 0, 'no session starts')
+  assert.deepEqual(f.fired, [{
+    kind: 'task', projectId: s.projectId, workflowId, repoId: s.repoIds[0], worktreeId: res.result.worktreeId,
+    task: { id: taskId, title: 'Fix the login bug', description: 'It 500s.', branch: 'task/fix-the-login-bug' }
+  }])
+  const [start] = s.project().tasks[0].starts
+  assert.deepEqual([start.worktreeId, start.branch, start.workflowId, 'sessionId' in start], [res.result.worktreeId, 'task/fix-the-login-bug', workflowId, false])
+})
+
+test('task.start with a workflow the router refuses keeps the worktree and answers runError', async (t) => {
+  const f = fakeRouter({ started: [], refused: [{ workflowId: 'x', text: 'the workflow is disabled' }] })
+  const s = await setup(t, { triggers: () => f.router })
+  const workflowId = await saveWorkflow(s, onTask())
+  const taskId = await s.addTask('Fix it')
+  const res = await s.call('task.start', { projectId: s.projectId, taskId, repositoryId: s.repoIds[0], workflowId })
+  assert.equal(res.ok, true, JSON.stringify(res))
+  assert.deepEqual([res.result.runError, 'runId' in res.result, 'sessionId' in res.result], ['the workflow is disabled', false, false])
+  assert.ok(s.project().repositories[0].worktrees.some((w) => w.id === res.result.worktreeId))
+})
+
+test('task.start with a workflow: unknown, off, not a task trigger, with an llm, or no workflows here are refused before any git work', async (t) => {
+  const s = await setup(t, { triggers: () => fakeRouter().router })
+  const off = await saveWorkflow(s, onTask({ enabled: false }))
+  const manual = await saveWorkflow(s, onTask({ name: 'By hand', nodes: [node('t', 'trigger.manual'), node('end', 'logic.end')] }))
+  const taskId = await s.addTask('Fix it')
+  const worktrees = () => s.project().repositories[0].worktrees.length
+  const before = worktrees()
+  const refused = async (workflowId) => {
+    const r = await s.call('task.start', { projectId: s.projectId, taskId, repositoryId: s.repoIds[0], workflowId })
+    return [r.error?.code, r.error?.message]
+  }
+  assert.deepEqual(await refused('nope'), ['NOT_FOUND', 'No workflow with id "nope"'])
+  assert.deepEqual(await refused(off), ['CONFLICT', 'the workflow is off'])
+  assert.deepEqual(await refused(manual), ['BAD_REQUEST', "the workflow doesn't start on a task"])
+  // No session starts, so a model has nothing to run (amendment A7d)
+  const on = await saveWorkflow(s, onTask({ name: 'On' }))
+  const withLlm = await s.call('task.start', { projectId: s.projectId, taskId, repositoryId: s.repoIds[0], workflowId: on, llm: { provider: 'any' } })
+  assert.deepEqual([withLlm.error?.code, withLlm.error?.message], ['BAD_REQUEST', "llm doesn't apply when a workflow starts the task"])
+  assert.equal(worktrees(), before)
+  const plain = await setup(t)
+  const id = await saveWorkflow(plain, onTask())
+  const task = await plain.addTask('Fix it')
+  const r = await plain.call('task.start', { projectId: plain.projectId, taskId: task, repositoryId: plain.repoIds[0], workflowId: id })
+  assert.deepEqual([r.error.code, r.error.message], ['TOOL_ERROR', 'this server runs no workflows'])
+})
+
+test('task.start with a workflow needs no room for a session', async (t) => {
+  const s = await setup(t, { full: true, triggers: () => fakeRouter().router })
+  const workflowId = await saveWorkflow(s, onTask())
+  const taskId = await s.addTask('Fix it')
+  const res = await s.call('task.start', { projectId: s.projectId, taskId, repositoryId: s.repoIds[0], workflowId })
+  assert.equal(res.ok, true, JSON.stringify(res))
+})
+
+test('task.start with a workflow, end to end: the run starts on the new worktree with task.*', async (t) => {
+  let engine
+  const s = await setup(t, {
+    triggers: (projects) => {
+      const dir = realPath(mkdtempSync(join(tmpdir(), 'trek-task-wf-')))
+      t.after(() => removeDir(dir))
+      engine = new WorkflowEngine({
+        projects, runs: new WorkflowRunStore(dir), log: () => {},
+        env: { now: Date.now, call: async () => null, startSession: () => 's', sessionStatus: () => undefined, shell: async () => ({ exitCode: 0, stdout: '', stderr: '', timedOut: false }) }
+      })
+      return createTriggerRouter({
+        engine,
+        workflows: (id) => projects.require(id).workflows ?? [],
+        worktreeFor: (projectId, repoId, branch) => worktreeOnBranch(projects.require(projectId), repoId, branch),
+        log: () => {}
+      })
+    }
+  })
+  const workflowId = await saveWorkflow(s, onTask())
+  const taskId = await s.addTask('Ship it')
+  const res = await s.call('task.start', { projectId: s.projectId, taskId, repositoryId: s.repoIds[0], workflowId })
+  assert.equal(res.ok, true, JSON.stringify(res))
+  const run = await engine.settled(s.projectId, res.result.runId)
+  assert.deepEqual(
+    [run.status, run.subject.worktreeId, run.trigger.by, run.trigger.task],
+    ['succeeded', res.result.worktreeId, 'task', { id: taskId, title: 'Ship it', description: '', branch: 'task/ship-it' }]
+  )
 })

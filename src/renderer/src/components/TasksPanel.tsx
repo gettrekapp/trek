@@ -1,8 +1,11 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { Task } from '../../../shared/model/types'
 import type { Repository } from '../../../shared/types'
+import type { Workflow } from '../../../shared/model/workflows'
 import { MAX_TASK_DETAILS, MAX_TASK_STATUS, MAX_TASK_TITLE } from '../../../shared/tasks'
 import { useAppStore } from '../store'
+import { useFeatures } from '../useFeatures'
+import { workflowsForTask } from '../workflows'
 import { getBackend } from '../backend'
 import { focusTerminal, revealTerminal } from '../terminals'
 import { groupTasks, moveTask, nextSelection, startTime, taskCountLine, visibleTaskIds } from '../tasks'
@@ -15,6 +18,7 @@ interface Props {
 
 const NONE: Task[] = []
 const NO_REPOS: Repository[] = []
+const NO_WORKFLOWS: Workflow[] = []
 
 /** A field's clash box: the value stored elsewhere beside the typed one (which the field still shows). */
 function Clash({ state, label }: { state: TaskFieldState; label: string }): React.JSX.Element | null {
@@ -75,9 +79,30 @@ function RepoPicker({ repositories, onPick, onCancel }: { repositories: Reposito
   )
 }
 
+/** Asks which workflow a task starts with (W3a): it runs on the task's new worktree instead of an agent session */
+function WorkflowPicker({ workflows, onPick, onCancel }: { workflows: Workflow[]; onPick: (workflowId: string) => void; onCancel: () => void }): React.JSX.Element {
+  return (
+    <div className="tasks-repo-picker task-workflow-picker" role="dialog" aria-label="Start with which workflow?">
+      <strong>Start with which workflow?</strong>
+      <span className="muted">It runs on the task&apos;s new worktree instead of an agent session.</span>
+      {workflows.map((w, i) => (
+        <button key={w.id} type="button" className="task-workflow-option" data-workflow={w.id} autoFocus={i === 0} onClick={() => onPick(w.id)}>
+          <strong>{w.name}</strong>
+          {w.description && <span className="muted"> · {w.description}</span>}
+        </button>
+      ))}
+      <div className="tasks-buttons">
+        <button onClick={onCancel}>Cancel</button>
+      </div>
+    </div>
+  )
+}
+
 interface StartState {
   taskId: string
   busy: boolean
+  /** The workflow this start runs (W3a): its button, not Start in new worktree, says Starting… */
+  workflowId?: string
   error?: string
   /** Not an error: what the window could not show yet */
   notice?: string
@@ -95,12 +120,35 @@ interface DetailProps {
   onStart: () => void
   onPick: (repoId: string) => void
   onCancelPick: () => void
+  /** The workflows a task can start with (W3a; none without workflowTriggers): "Start with workflow…" shows only with some */
+  workflows: Workflow[]
+  /** The workflow question is open */
+  pickingWorkflow: boolean
+  onStartWithWorkflow: () => void
+  onPickWorkflow: (workflowId: string) => void
+  onCancelWorkflowPick: () => void
   /** Runs a change that can take the task out of its place in the list, keeping the focus on the page */
   leaving: (fn: () => Promise<unknown>) => Promise<void>
 }
 
 /** One task in full: its fields (saved as they are typed), its actions and where it was started. */
-function TaskDetail({ task, repositories, offline, start, anyStarting, picking, onStart, onPick, onCancelPick, leaving }: DetailProps): React.JSX.Element {
+function TaskDetail({
+  task,
+  repositories,
+  offline,
+  start,
+  anyStarting,
+  picking,
+  onStart,
+  onPick,
+  onCancelPick,
+  workflows,
+  pickingWorkflow,
+  onStartWithWorkflow,
+  onPickWorkflow,
+  onCancelWorkflowPick,
+  leaving
+}: DetailProps): React.JSX.Element {
   const title = useTaskField(task, 'title')
   const status = useTaskField(task, 'status')
   const details = useTaskField(task, 'details')
@@ -123,6 +171,8 @@ function TaskDetail({ task, repositories, offline, start, anyStarting, picking, 
     }
   }
   const tasks = getBackend().tasks
+  const allWorkflows = useAppStore((s) => s.project?.workflows)
+  const workflowName = (id: string): string => allWorkflows?.find((w) => w.id === id)?.name ?? 'a removed workflow'
   const completed = task.completedAt !== undefined
   const archived = task.archivedAt !== undefined
   const starting = start?.busy === true
@@ -161,8 +211,13 @@ function TaskDetail({ task, repositories, offline, start, anyStarting, picking, 
       <FieldError state={status} />
       <div className="tasks-actions">
         <button className="primary-action" disabled={offline || archived || anyStarting} onClick={onStart}>
-          {starting ? 'Starting…' : 'Start in new worktree'}
+          {starting && !start?.workflowId ? 'Starting…' : 'Start in new worktree'}
         </button>
+        {workflows.length > 0 && (
+          <button className="task-start-workflow" disabled={offline || archived || anyStarting} onClick={onStartWithWorkflow}>
+            {starting && start?.workflowId ? 'Starting…' : 'Start with workflow…'}
+          </button>
+        )}
         <button disabled={offline} onClick={() => void act(() => leaving(() => tasks.setCompleted(task.id, !completed)))}>
           {completed ? 'Reopen' : 'Complete'}
         </button>
@@ -198,6 +253,7 @@ function TaskDetail({ task, repositories, offline, start, anyStarting, picking, 
           </span>
         </div>
       )}
+      {pickingWorkflow && workflows.length > 0 && <WorkflowPicker workflows={workflows} onPick={onPickWorkflow} onCancel={onCancelWorkflowPick} />}
       {picking && <RepoPicker repositories={repositories} onPick={onPick} onCancel={onCancelPick} />}
       {archived && <p className="muted tasks-note">Unarchive this task to start it.</p>}
       {start?.error && <div className="error">{start.error}</div>}
@@ -230,7 +286,11 @@ function TaskDetail({ task, repositories, offline, start, anyStarting, picking, 
                   <code>{s.branch}</code>
                   {repositories.length > 1 && <span className="muted"> in {repoName(s.repositoryId)}</span>}
                   <span className="muted"> · {startTime(s.at, now)}</span>
-                  {!s.sessionId && <span className="error-text"> · the session did not start</span>}
+                  {s.workflowId ? (
+                    <span className="muted"> · with {workflowName(s.workflowId)}</span>
+                  ) : (
+                    !s.sessionId && <span className="error-text"> · the session did not start</span>
+                  )}
                   {' · '}
                   {wt ? (
                     <button className="link-button" onClick={() => useAppStore.getState().selectWorktree({ path: wt.path }, wt.id)}>
@@ -257,6 +317,9 @@ export function TasksPanel({ visible }: Props): React.JSX.Element {
   const tasks = useAppStore((s) => s.project?.tasks ?? NONE)
   const repositories = useAppStore((s) => s.project?.repositories ?? NO_REPOS)
   const offline = useAppStore((s) => s.serverOffline)
+  const features = useFeatures()
+  const allWorkflows = useAppStore((s) => s.project?.workflows ?? NO_WORKFLOWS)
+  const taskWorkflows = features.workflowTriggers ? workflowsForTask(allWorkflows) : NO_WORKFLOWS
   const [chosen, setChosen] = useState<string | null>(null)
   const [showCompleted, setShowCompleted] = useState(false)
   const [showArchived, setShowArchived] = useState(false)
@@ -265,6 +328,9 @@ export function TasksPanel({ visible }: Props): React.JSX.Element {
   const adding = useRef(false)
   const [error, setError] = useState<string | null>(null)
   const [picking, setPicking] = useState(false)
+  const [pickingWorkflow, setPickingWorkflow] = useState(false)
+  /** The workflow the repository question's start runs (null: an agent session) */
+  const [startWorkflow, setStartWorkflow] = useState<string | null>(null)
   const [start, setStart] = useState<StartState | null>(null)
   const [dragging, setDragging] = useState<string | null>(null)
   /**
@@ -285,8 +351,17 @@ export function TasksPanel({ visible }: Props): React.JSX.Element {
     // put while tasks are added or moved; when it leaves the list, the row that took its place.
     if (selectedId !== undefined && selectedId !== chosen) setChosen(selectedId)
   })
-  // Another task: the repository question was about the last one.
-  useEffect(() => setPicking(false), [selectedId])
+  // Another task: the repository and workflow questions were about the last one.
+  useEffect(() => {
+    setPicking(false)
+    setPickingWorkflow(false)
+    setStartWorkflow(null)
+  }, [selectedId])
+  // The last workflow a task can start with went away (turned off, changed or removed): the question closes.
+  const noTaskWorkflows = taskWorkflows.length === 0
+  useEffect(() => {
+    if (noTaskWorkflows) setPickingWorkflow(false)
+  }, [noTaskWorkflows])
   const pane = useListDetail({ hasSelection: selected !== undefined, scroller: '.tasks-panel', selectedRow: '.ld-row.selected .ld-row-main' })
   const { root } = pane
   useLayoutEffect(() => {
@@ -334,6 +409,8 @@ export function TasksPanel({ visible }: Props): React.JSX.Element {
   const choose = (id: string): void => {
     setChosen(id)
     setPicking(false)
+    setPickingWorkflow(false)
+    setStartWorkflow(null)
     pane.open()
   }
   const add = async (): Promise<void> => {
@@ -359,16 +436,35 @@ export function TasksPanel({ visible }: Props): React.JSX.Element {
     const rest = tasks.filter((t) => !openIds.includes(t.id)).map((t) => t.id)
     return act(() => getBackend().tasks.reorder([...moved, ...rest]))
   }
-  const startIn = async (task: Task, repositoryId: string): Promise<void> => {
+  const startIn = async (task: Task, repositoryId: string, workflowId?: string): Promise<void> => {
     setPicking(false)
-    setStart({ taskId: task.id, busy: true })
+    setPickingWorkflow(false)
+    setStartWorkflow(null)
+    setStart({ taskId: task.id, busy: true, ...(workflowId ? { workflowId } : {}) })
     try {
-      const { sessionId, windowWorktreeId, linkWarnings } = await getBackend().tasks.start(task.id, repositoryId)
-      // The page closes on the new tab: a warning goes where it is seen.
+      const { sessionId, windowWorktreeId, branch, runId, runError, linkWarnings } = await getBackend().tasks.start(task.id, repositoryId, workflowId)
+      // The page closes on the new tab or run: a warning goes where it is seen.
       if (linkWarnings?.length) {
         getBackend().errors.show('Some linked folders were not linked', `The task's worktree was made, but: ${linkWarnings.join('; ')}`)
       }
-      if (windowWorktreeId) {
+      if (workflowId) {
+        if (runId) {
+          setStart(null)
+          // The new worktree in the sidebar (it is the run's subject), then its run on the Workflows page
+          const wt = windowWorktreeId ? useAppStore.getState().project?.repositories.flatMap((r) => r.worktrees).find((w) => w.id === windowWorktreeId) : undefined
+          if (wt) useAppStore.getState().selectWorktree({ path: wt.path }, wt.id)
+          useAppStore.getState().showWorkflow(workflowId, runId)
+        } else {
+          // The worktree stays: why the run did not start shows on the task, and its Started line opens the worktree
+          setStart({
+            taskId: task.id,
+            busy: false,
+            error: `The worktree${branch ? ` ${branch}` : ''} was made, but the workflow did not start: ${runError ?? 'the server sent no run'}`
+          })
+        }
+        return
+      }
+      if (sessionId && windowWorktreeId) {
         setStart(null)
         // The new worktree and its tab, as a click on the tab would show them (the page closes).
         revealTerminal(sessionId)
@@ -383,8 +479,24 @@ export function TasksPanel({ visible }: Props): React.JSX.Element {
   }
   const onStart = (task: Task): void => {
     setStart(null)
+    setPickingWorkflow(false)
+    setStartWorkflow(null)
     if (repositories.length > 1) setPicking(true)
     else if (repositories[0]) void startIn(task, repositories[0].id)
+  }
+  const onStartWithWorkflow = (): void => {
+    setStart(null)
+    setPicking(false)
+    setStartWorkflow(null)
+    setPickingWorkflow(true)
+  }
+  /** A workflow picked: the repository question next when there are several, as for a plain start */
+  const onPickWorkflow = (task: Task, workflowId: string): void => {
+    setPickingWorkflow(false)
+    if (repositories.length > 1) {
+      setStartWorkflow(workflowId)
+      setPicking(true)
+    } else if (repositories[0]) void startIn(task, repositories[0].id, workflowId)
   }
 
   const row = (t: Task, draggable: boolean, index: number): React.JSX.Element => {
@@ -507,8 +619,16 @@ export function TasksPanel({ visible }: Props): React.JSX.Element {
                 anyStarting={start?.busy === true}
                 picking={picking}
                 onStart={() => onStart(selected)}
-                onPick={(repoId) => void startIn(selected, repoId)}
-                onCancelPick={() => setPicking(false)}
+                onPick={(repoId) => void startIn(selected, repoId, startWorkflow ?? undefined)}
+                onCancelPick={() => {
+                  setPicking(false)
+                  setStartWorkflow(null)
+                }}
+                workflows={taskWorkflows}
+                pickingWorkflow={pickingWorkflow}
+                onStartWithWorkflow={onStartWithWorkflow}
+                onPickWorkflow={(workflowId) => onPickWorkflow(selected, workflowId)}
+                onCancelWorkflowPick={() => setPickingWorkflow(false)}
                 leaving={async (fn) => {
                   await leaving(selected.id, fn)
                   // A narrow page showed a task that is gone now: back to the list.

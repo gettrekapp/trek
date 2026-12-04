@@ -16,6 +16,11 @@ test('describeTask: the short form for lists, the full one with details and star
   assert.equal(describeTask(t, true).details, 'd')
 })
 
+test('describeTask: a start that ran a workflow names it instead of a session (W3a)', () => {
+  const t = task({ starts: [{ at: T, repositoryId: 'r', worktreeId: 'w', branch: 'task/fix-it', workflowId: 'wf1' }] })
+  assert.deepEqual(describeTask(t, true).starts, [{ at: '2026-01-05T12:00:00.000Z', repositoryId: 'r', worktreeId: 'w', branch: 'task/fix-it', workflowId: 'wf1' }])
+})
+
 test('listTasks filters: open (default), completed, archived, all; a bad filter is BAD_REQUEST', () => {
   const p = project([task({ id: 'o' }), task({ id: 'c', completedAt: T }), task({ id: 'a', archivedAt: T }), task({ id: 'ca', completedAt: T, archivedAt: T })])
   const ids = (filter) => listTasks(p, filter).map((t) => t.id)

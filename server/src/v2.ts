@@ -32,6 +32,8 @@ import type { AutomationScheduler } from './automations/scheduler.ts'
 import { workflowHandlers } from './workflows/workflowHandlers.ts'
 import type { WorkflowEngine } from './workflows/engine.ts'
 import type { WorkflowRunStore } from './workflows/runStore.ts'
+import type { TriggerRouter } from './workflows/triggers.ts'
+import type { WorkflowSchedule } from './workflows/schedule.ts'
 import { reviewHandlers } from './review/reviewHandlers.ts'
 import { moveHandlers } from './move/moveHandlers.ts'
 import { promoteHandlers } from './promote/promoteHandlers.ts'
@@ -106,6 +108,10 @@ export interface V2Context {
   /** Workflows' run engine and run store; without them workflow.run and workflowRun.* are TOOL_ERROR */
   workflows?: WorkflowEngine
   workflowRuns?: WorkflowRunStore
+  /** Workflows' event triggers (W3a): `task.start { workflowId }` fires through it; without it that is TOOL_ERROR */
+  workflowTriggers?: TriggerRouter
+  /** Workflows' schedule triggers (W3a): `workflow.resolveMissed`; without it that is TOOL_ERROR */
+  workflowSchedule?: WorkflowSchedule
   /** promote_to_primary's confirmations (5e): `promote.listen`, `promote.claim`, `promote.answer` and `worktree.promote {requestId}` */
   promoteRequests?: PromoteRequests
   /** What each client shows (`ui.report`), for get_selected_worktree and focus_session */

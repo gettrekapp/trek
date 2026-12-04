@@ -227,6 +227,14 @@ class TargetError extends Error {
   readonly code = 'NOT_FOUND'
 }
 
+/** A W3a call on a server without `workflowTriggers`: refused here, since an older server would ignore `trigger` and `workflowId` */
+class NoTriggersError extends Error {
+  readonly code = 'BAD_REQUEST'
+  constructor() {
+    super('This server has no workflow triggers: update it to use them')
+  }
+}
+
 const REMOVE_FAILED = 'Could not delete worktree'
 
 /** The machine methods that can run for minutes (a VM's first boot, an image build, a stack's database restore). */
@@ -315,6 +323,9 @@ export function createV2Backend(deps: V2BackendDeps): WindowBackend {
   let followingSelection = false
   let features: { caps: readonly string[] | undefined; value: BackendFeatures } | null = null
   const can = (capability: string): boolean => deps.capabilities()?.includes(capability) ?? false
+  const needTriggers = (): void => {
+    if (!can(CAPABILITY.workflowTriggers)) throw new NoTriggersError()
+  }
   const currentFeatures = (): BackendFeatures => {
     const caps = deps.capabilities()
     if (!features || features.caps !== caps) features = { caps, value: v2Features(caps, { localEntry: deps.localEntry }) }
@@ -965,15 +976,28 @@ export function createV2Backend(deps: V2BackendDeps): WindowBackend {
         const { rev } = await requestWithRev('task.reorder', { projectId, taskIds })
         if (rev) await deps.whenProjected(() => true, rev)
       },
-      start: async (taskId, repositoryId) => {
-        const { result, rev } = await requestWithRev('task.start', { projectId, taskId, repositoryId })
-        // Wait for the session's tab so the caller can show it.
-        const meta = await deps.whenProjected(() => deps.state().terminals[result.sessionId], rev)
-        return {
-          sessionId: result.sessionId,
-          ...(meta ? { windowWorktreeId: meta.worktreeId } : {}),
-          ...(result.linkWarnings?.length ? { linkWarnings: result.linkWarnings } : {})
+      start: async (taskId, repositoryId, workflowId) => {
+        if (workflowId) needTriggers()
+        const { result, rev } = await requestWithRev('task.start', { projectId, taskId, repositoryId, ...(workflowId ? { workflowId } : {}) })
+        const warnings = result.linkWarnings?.length ? { linkWarnings: result.linkWarnings } : {}
+        if (workflowId) {
+          // A workflow start (W3a): no session. Once the rev is projected the project holds the run's summary
+          // and the new worktree, whose window id the caller can reveal.
+          const windowWorktreeId = await deps.whenProjected(() => ids().legacyByWorktree[result.worktreeId], rev)
+          return {
+            ...(windowWorktreeId !== undefined ? { windowWorktreeId } : {}),
+            branch: result.branch,
+            ...(result.runId ? { runId: result.runId } : {}),
+            ...(result.runError ? { runError: result.runError } : {}),
+            ...warnings
+          }
         }
+        const sessionId = result.sessionId
+        // Without a workflowId the server always starts a session
+        if (sessionId === undefined) throw new Error('the server started no session for the task')
+        // Wait for the session's tab so the caller can show it.
+        const meta = await deps.whenProjected(() => deps.state().terminals[sessionId], rev)
+        return { sessionId, ...(meta ? { windowWorktreeId: meta.worktreeId } : {}), ...warnings }
       }
     },
     workflows: {
@@ -987,15 +1011,22 @@ export function createV2Backend(deps: V2BackendDeps): WindowBackend {
         const { rev } = await requestWithRev('workflow.delete', { projectId, workflowId })
         if (rev) await deps.whenProjected(() => true, rev)
       },
-      run: async (workflowId, { worktreePath, inputs }) => {
+      run: async (workflowId, { worktreePath, inputs, trigger }) => {
+        if (trigger) needTriggers()
         // The window's row → the server's worktree; a row the projection does not know is refused here, nothing sent.
         const worktreeId = worktreePath ? worktreeAt(worktreePath) : null
-        const { result, rev } = await requestWithRev('workflow.run', { projectId, workflowId, worktreeId, inputs })
+        const { result, rev } = await requestWithRev('workflow.run', { projectId, workflowId, worktreeId, inputs, ...(trigger ? { trigger } : {}) })
         // The run's summary is then in the project, so the Runs tab lists it at once.
         if (rev) await deps.whenProjected(() => true, rev)
         return result
       },
       decideStatus: async () => request('workflow.decideStatus', { projectId }),
+      resolveMissed: async (workflowId, action) => {
+        needTriggers()
+        const { rev } = await requestWithRev('workflow.resolveMissed', { projectId, workflowId, action })
+        // The workflow's `missed` is cleared in the mirror, so the missed-runs modal closes on it
+        if (rev) await deps.whenProjected(() => true, rev)
+      },
       runs: {
         list: async (workflowId, limit) =>
           (await request('workflowRun.list', { projectId, ...(workflowId ? { workflowId } : {}), ...(limit !== undefined ? { limit } : {}) })).runs,

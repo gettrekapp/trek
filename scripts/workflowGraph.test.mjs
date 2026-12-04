@@ -16,6 +16,7 @@ import {
   freeSpot,
   minutesText,
   graphOf,
+  localTimeZone,
   moveDecideOption,
   moveNodes,
   newNodeId,
@@ -23,11 +24,14 @@ import {
   numberText,
   paletteGroups,
   portTargets,
+  prEventsWith,
   problemTarget,
   quickAddItems,
   removeDecideOption,
   removeElements,
   renameDecideKey,
+  replaceTrigger,
+  replaceTriggerOptions,
   reservedKeys,
   sameGraph,
   setConfig,
@@ -36,7 +40,8 @@ import {
   setRequestTimeout,
   targetChoices,
   thresholdConfig,
-  thresholdText
+  thresholdText,
+  triggerChoices
 } from '../src/renderer/src/workflowGraph.ts'
 import { MAX_WORKFLOW_NODES, REQUEST_RESERVED_KEYS } from '../src/shared/model/workflows.ts'
 import { NODE_DEFS } from '../src/shared/workflows/registry.ts'
@@ -79,6 +84,11 @@ test('defaultConfig: every kind has one, and each passes its own check except fo
   assert.deepEqual(defaultConfig('decide.request', ctx), { question: '', options: [{ key: 'approve', label: 'Approve' }, { key: 'reject', label: 'Reject' }] })
   assert.deepEqual(NODE_DEFS['decide.request'].check(defaultConfig('decide.request', ctx)).map((p) => p.field), ['question'])
   assert.equal(newNodeId('decide.request', ['request1']), 'request2')
+  assert.deepEqual(defaultConfig('trigger.schedule', ctx), { cron: '0 9 * * 1-5', timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone })
+  assert.deepEqual(defaultConfig('trigger.pr', ctx), { events: ['checksFailed'] })
+  assert.deepEqual(defaultConfig('trigger.task', ctx), {})
+  for (const kind of ['trigger.schedule', 'trigger.pr', 'trigger.task']) assert.deepEqual(NODE_DEFS[kind].check(defaultConfig(kind, ctx)), [], kind)
+  assert.deepEqual(['trigger.schedule', 'trigger.pr', 'trigger.task'].map((k) => newNodeId(k, [])), ['schedule1', 'prEvent1', 'taskStart1'])
 })
 
 test('newNodeId: the kind\'s base and the smallest free number', () => {
@@ -330,6 +340,13 @@ test('paletteGroups: the Decide group only when the server has it; quick-add fol
   assert.equal(quickAddItems(base(), 'decide', paletteGroups(true)).includes('decide.ask'), true)
   assert.equal(quickAddItems(base(), 'decide').includes('decide.ask'), false, 'without groups, no Decide (fail safe)')
   assert.equal(quickAddItems(base(), '').includes('decide.ask'), false)
+})
+
+test('paletteGroups: the event triggers only with workflowTriggers (W3a); Run by hand always', () => {
+  assert.deepEqual(PALETTE.find((g) => g.group === 'trigger')?.kinds, ['trigger.manual', 'trigger.schedule', 'trigger.pr', 'trigger.task'])
+  assert.deepEqual(paletteGroups(true, true).find((g) => g.group === 'trigger')?.kinds, ['trigger.manual'])
+  assert.deepEqual(paletteGroups(false).find((g) => g.group === 'trigger')?.kinds, ['trigger.manual'])
+  assert.deepEqual(paletteGroups(true, true, true).find((g) => g.group === 'trigger')?.kinds, ['trigger.manual', 'trigger.schedule', 'trigger.pr', 'trigger.task'])
 })
 
 test('decideOptions: the options as stored; non-objects dropped, a missing key or description read as empty', () => {
@@ -667,4 +684,78 @@ test('setRequestTimeout: a time limit adds the timeout way out; clearing it drop
   }
   const ask = decideGraph()
   assert.equal(setRequestTimeout(ask, 'decide1', 30), ask, 'only a Request decision has a time limit')
+})
+
+test('defaultConfig: a new schedule takes the context\'s time zone, else this computer\'s (localTimeZone)', () => {
+  assert.deepEqual(defaultConfig('trigger.schedule', { ...ctx, timeZone: 'Europe/Paris' }), { cron: '0 9 * * 1-5', timeZone: 'Europe/Paris' })
+  assert.equal(defaultConfig('trigger.schedule', ctx).timeZone, localTimeZone())
+  assert.ok(localTimeZone().length > 0)
+  assert.deepEqual(NODE_DEFS['trigger.schedule'].check(defaultConfig('trigger.schedule', { ...ctx, timeZone: 'UTC' })), [])
+})
+
+test('localTimeZone: UTC when Intl can\'t say', () => {
+  const real = Intl.DateTimeFormat
+  try {
+    Intl.DateTimeFormat = function () {
+      throw new RangeError('no time zone data')
+    }
+    assert.equal(localTimeZone(), 'UTC')
+  } finally {
+    Intl.DateTimeFormat = real
+  }
+})
+
+test('triggerChoices and the quick-add follow the event-trigger gate (Task 1\'s paletteGroups)', () => {
+  const empty = { nodes: [], edges: [] }
+  assert.deepEqual(quickAddItems(empty, 'schedule', paletteGroups(false, false, true)), ['trigger.schedule'])
+  assert.deepEqual(quickAddItems(empty, 'schedule', paletteGroups(false, false)), [])
+  assert.deepEqual(triggerChoices(false), ['trigger.manual'])
+  assert.deepEqual(triggerChoices(true), ['trigger.manual', 'trigger.schedule', 'trigger.pr', 'trigger.task'])
+})
+
+test('replaceTrigger: the one trigger becomes another kind in its place, with that kind\'s defaults; its next connection stays', () => {
+  const g = {
+    nodes: [node('trigger', 'trigger.manual', { allowNoWorktree: true }, 10, 20), node('end', 'logic.end', {}, 280, 0)],
+    edges: [edge('trigger', 'next', 'end')]
+  }
+  const r = replaceTrigger(g, 'trigger.pr', ctx)
+  assert.equal(r.id, 'trigger')
+  assert.deepEqual(r.graph.nodes[0], { id: 'trigger', kind: 'trigger.pr', position: { x: 10, y: 20 }, config: { events: ['checksFailed'] } })
+  assert.deepEqual(r.graph.nodes[1], g.nodes[1])
+  assert.deepEqual(r.graph.edges, g.edges)
+  assert.deepEqual(validateWorkflow({ inputs: [], ...replaceTrigger(g, 'trigger.task', ctx).graph }).filter((p) => p.severity === 'error'), [])
+  assert.equal(replaceTrigger(g, 'trigger.manual', ctx), null, 'already that kind')
+  assert.equal(replaceTrigger(g, 'logic.end', ctx), null, 'not a trigger kind')
+  assert.equal(replaceTrigger({ nodes: [node('end', 'logic.end')], edges: [] }, 'trigger.pr', ctx), null, 'no trigger to replace')
+  assert.equal(g.nodes[0].kind, 'trigger.manual', 'its input is left alone')
+  // A stale edge from a port the new kind doesn't have goes with the swap
+  const stale = { ...g, edges: [...g.edges, edge('trigger', 'error', 'end')] }
+  assert.deepEqual(replaceTrigger(stale, 'trigger.schedule', { ...ctx, timeZone: 'UTC' }).graph.edges, g.edges)
+})
+
+test('replaceTriggerOptions: the other triggers this server runs; a trigger it doesn\'t run shows as itself, never as another', () => {
+  // With the gate: a placeholder, then the other kinds
+  const on = replaceTriggerOptions('trigger.schedule', triggerChoices(true))
+  assert.equal(on.value, '')
+  assert.deepEqual(on.options.map((o) => o.value), ['', 'trigger.manual', 'trigger.pr', 'trigger.task'])
+  assert.equal(on.options[0].label, 'Choose another trigger…')
+  assert.equal(on.options[1].label, NODE_DEFS['trigger.manual'].label)
+  // Without it: the event trigger is the selected option, marked and not choosable; Run by hand is still offered
+  const off = replaceTriggerOptions('trigger.pr', triggerChoices(false))
+  assert.equal(off.value, 'trigger.pr')
+  assert.deepEqual(off.options, [
+    { value: 'trigger.pr', label: `${NODE_DEFS['trigger.pr'].label} (needs a newer server)`, disabled: true },
+    { value: 'trigger.manual', label: NODE_DEFS['trigger.manual'].label }
+  ])
+  // Nothing else to pick: no select
+  assert.equal(replaceTriggerOptions('trigger.manual', triggerChoices(false)), null)
+})
+
+test('prEventsWith: a PR trigger\'s events with one ticked or unticked, in the fixed order; anything unknown dropped', () => {
+  assert.deepEqual(prEventsWith(['merged'], 'checksFailed', true), ['checksFailed', 'merged'])
+  assert.deepEqual(prEventsWith(['checksFailed', 'merged'], 'checksFailed', false), ['merged'])
+  assert.deepEqual(prEventsWith(['merged'], 'merged', false), [], 'none left: its check says so')
+  assert.deepEqual(prEventsWith(['merged'], 'merged', true), ['merged'])
+  assert.deepEqual(prEventsWith('junk', 'closed', true), ['closed'])
+  assert.deepEqual(prEventsWith(['bogus', 'closed'], 'comments', true), ['comments', 'closed'])
 })

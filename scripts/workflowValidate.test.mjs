@@ -1,7 +1,8 @@
 // scripts/workflowValidate.test.mjs — the node registry (registry.ts) and graph validation (validate.ts).
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { NODE_DEFS, portsOf, isNodeKind, decideKeys, decideOptions, requestKeys, requestOptions } from '../src/shared/workflows/registry.ts'
+import { NODE_DEFS, portsOf, isNodeKind, decideKeys, decideOptions, requestKeys, requestOptions, isTriggerKind, prTriggerEvents, scheduleScans } from '../src/shared/workflows/registry.ts'
+import { TRIGGER_KINDS, PR_TRIGGER_EVENTS, RUN_BY } from '../src/shared/model/workflows.ts'
 
 const node = (id, kind, config = {}, extra = {}) => ({ id, kind, position: { x: 0, y: 0 }, config, ...extra })
 
@@ -15,6 +16,67 @@ test('registry: every kind is defined, ports follow config and onError', () => {
   assert.deepEqual(NODE_DEFS['action.shell'].check({}).map((p) => [p.field, p.message]), [['command', 'Command is empty']])
   assert.deepEqual(NODE_DEFS['logic.wait'].check({ minutes: 0 }).map((p) => p.message), ['Minutes must be a whole number from 1 to 10080'])
   assert.equal(NODE_DEFS['action.startAgent'].waits({ wait: false }), false)
+})
+
+const triggerMessages = (kind, config) => NODE_DEFS[kind].check(config).map((p) => `${p.field}: ${p.message}`)
+
+test('registry: the trigger kinds (W3a): one next port, no outputs, nothing outside the run', () => {
+  assert.deepEqual(Object.keys(NODE_DEFS).filter((k) => NODE_DEFS[k].group === 'trigger'), [...TRIGGER_KINDS])
+  assert.deepEqual(TRIGGER_KINDS.map((k) => NODE_DEFS[k].label), ['Run by hand', 'On a schedule', 'On a PR event', 'When a task starts'])
+  for (const k of TRIGGER_KINDS) {
+    assert.equal(isTriggerKind(k), true, k)
+    assert.deepEqual(portsOf(node('t', k, {})), ['next'], k)
+    assert.deepEqual(NODE_DEFS[k].outputs({}), {}, k)
+    assert.deepEqual([NODE_DEFS[k].sideEffects, NODE_DEFS[k].needsWorktree, NODE_DEFS[k].waits({})], [false, false, false], k)
+  }
+  assert.equal(isTriggerKind('action.shell'), false)
+  assert.equal(isTriggerKind('trigger.nope'), false)
+  assert.deepEqual([...PR_TRIGGER_EVENTS], ['checksFailed', 'checksPassed', 'comments', 'conflict', 'merged', 'closed'])
+  assert.deepEqual([...RUN_BY], ['user', 'mcp', 'trek', 'schedule', 'pr', 'task'])
+})
+
+test('registry: a schedule trigger needs a cron that runs at most every 5 minutes, a time zone, and a whole pin or none', () => {
+  assert.deepEqual(triggerMessages('trigger.schedule', { cron: '0 9 * * 1-5', timeZone: 'Europe/Paris' }), [])
+  assert.deepEqual(triggerMessages('trigger.schedule', { cron: '0 9 * * 1-5', timeZone: 'UTC', worktree: { repoId: 'r1', branch: 'main' } }), [])
+  assert.deepEqual(triggerMessages('trigger.schedule', { cron: 'soon', timeZone: 'UTC' }), ['cron: Not a schedule: a cron expression has 5 fields: minute hour day-of-month month day-of-week'])
+  assert.deepEqual(triggerMessages('trigger.schedule', { cron: '* * * * *', timeZone: 'UTC' }), ['cron: Runs at most every 5 minutes'])
+  assert.deepEqual(triggerMessages('trigger.schedule', { cron: '0 0 30 2 *', timeZone: 'UTC' }), ['cron: Never runs: no date matches it'])
+  assert.deepEqual(triggerMessages('trigger.schedule', { cron: '0 9 * * *', timeZone: 'Mars/Base' }), ["timeZone: Mars/Base isn't a time zone"])
+  assert.deepEqual(triggerMessages('trigger.schedule', {}), [
+    'cron: Not a schedule: a cron expression has 5 fields: minute hour day-of-month month day-of-week',
+    'timeZone: Pick a time zone'
+  ])
+  assert.deepEqual(triggerMessages('trigger.schedule', { cron: '0 9 * * *', timeZone: 'UTC', worktree: { repoId: 'r1' } }), ['worktree: Pick a repository and a branch, or no worktree'])
+})
+
+test('registry: the schedule\'s scans are remembered per cron and time zone (the canvas checks on every keystroke)', () => {
+  // A spring-forward squeezes 01:58 and 03:00 together in New York (2 minutes apart), not in UTC: the time zone is part of the key
+  assert.deepEqual(triggerMessages('trigger.schedule', { cron: '0,58 1,3 * * *', timeZone: 'UTC' }), [])
+  assert.deepEqual(triggerMessages('trigger.schedule', { cron: '0,58 1,3 * * *', timeZone: 'America/New_York' }), ['cron: Runs at most every 5 minutes'])
+  assert.deepEqual(triggerMessages('trigger.schedule', { cron: '0,58 1,3 * * *', timeZone: 'UTC' }), [])
+  assert.deepEqual(triggerMessages('trigger.schedule', { cron: '* * * * *', timeZone: 'UTC' }), ['cron: Runs at most every 5 minutes'])
+  assert.deepEqual(triggerMessages('trigger.schedule', { cron: '* * * * *', timeZone: 'Europe/Paris' }), ['cron: Runs at most every 5 minutes'])
+  // The second check of one (cron, time zone) scans nothing; another time zone or cron scans again
+  const before = scheduleScans.count
+  const check = (cron, timeZone) => assert.deepEqual(triggerMessages('trigger.schedule', { cron, timeZone }), [])
+  check('7,37 4 * * *', 'America/New_York')
+  assert.equal(scheduleScans.count, before + 1, 'first check: a miss')
+  check('7,37 4 * * *', 'America/New_York')
+  assert.equal(scheduleScans.count, before + 1, 'same cron and time zone: a hit')
+  check('7,37 4 * * *', 'Europe/Paris')
+  assert.equal(scheduleScans.count, before + 2, 'another time zone: a miss')
+  check('7,38 4 * * *', 'Europe/Paris')
+  assert.equal(scheduleScans.count, before + 3, 'another cron: a miss')
+})
+
+test('registry: a PR trigger needs known events, each once; a task trigger needs nothing', () => {
+  assert.deepEqual(triggerMessages('trigger.pr', { events: ['checksFailed', 'merged'] }), [])
+  assert.deepEqual(triggerMessages('trigger.pr', { events: [] }), ['events: Pick at least one event'])
+  assert.deepEqual(triggerMessages('trigger.pr', {}), ['events: Pick at least one event'])
+  assert.deepEqual(triggerMessages('trigger.pr', { events: ['opened', 'merged', 'merged'] }), ["events: opened isn't a PR event", 'events: merged is picked twice'])
+  assert.deepEqual(prTriggerEvents({ events: ['merged', 'nope', 'merged', 3, 'closed'] }), ['merged', 'closed'])
+  assert.deepEqual(prTriggerEvents({}), [])
+  assert.deepEqual(triggerMessages('trigger.task', {}), [])
 })
 
 const decideConfig = (over = {}) => ({
@@ -393,4 +455,136 @@ test('decideProblems: Jev without a key, an agent that cannot answer', () => {
     { severity: 'error', nodeId: 'd', field: 'agent', message: "claude can't answer decisions on this server: add a TypeSafe key for Jev (Settings → Plugins → TypeSafe)" }
   ], 'no "use Jev" without a key')
   assert.deepEqual(decideProblems(good, jevOff), [], 'no Decide steps, no problems')
+})
+
+import { checkTestTrigger, sampleTrigger } from '../src/shared/workflows/validate.ts'
+import { triggerNeedsWorktree } from '../src/shared/workflows/registry.ts'
+
+const SCHEDULE = { cron: '0 9 * * 1-5', timeZone: 'UTC' }
+/** trigger → steps → End, one next edge each */
+const chain = (trigger, steps = [], inputs = []) => {
+  const ids = [trigger.id, ...steps.map((s) => s.id), 'end']
+  return wf([trigger, ...steps, node('end', 'logic.end')], ids.slice(0, -1).map((id, i) => edge(`c${i}`, id, 'next', ids[i + 1])), inputs)
+}
+
+test('scope per trigger kind (W3a): trigger.* typed per kind; task.* only under a task trigger', () => {
+  const at = (trigger) => scopeAt(chain(trigger), 'end')
+  const manual = at(node('t', 'trigger.manual'))
+  assert.deepEqual(Object.keys(fieldOf(manual, 'trigger').fields), ['kind', 'by', 'test'])
+  assert.deepEqual(fieldOf(fieldOf(manual, 'trigger'), 'kind'), { kind: 'enum', values: ['manual'] })
+  assert.deepEqual(fieldOf(fieldOf(manual, 'trigger'), 'by'), { kind: 'enum', values: ['user', 'mcp', 'trek', 'schedule', 'pr', 'task'] })
+  assert.deepEqual(fieldOf(fieldOf(manual, 'trigger'), 'test'), { kind: 'boolean' })
+  const schedule = at(node('t', 'trigger.schedule', SCHEDULE))
+  assert.deepEqual(fieldOf(fieldOf(schedule, 'trigger'), 'kind'), { kind: 'enum', values: ['schedule'] })
+  assert.deepEqual(fieldOf(fieldOf(schedule, 'trigger'), 'slot'), { kind: 'datetime' })
+  const pr = at(node('t', 'trigger.pr', { events: ['merged'] }))
+  assert.deepEqual(Object.keys(fieldOf(pr, 'trigger').fields), ['kind', 'by', 'test', 'event', 'checks', 'comments'])
+  assert.deepEqual(fieldOf(fieldOf(pr, 'trigger'), 'event'), { kind: 'enum', values: ['checksFailed', 'checksPassed', 'comments', 'conflict', 'merged', 'closed'] })
+  assert.deepEqual(fieldOf(fieldOf(pr, 'trigger'), 'checks'), { kind: 'list', of: { kind: 'string' } })
+  assert.deepEqual(fieldOf(fieldOf(pr, 'trigger'), 'comments'), { kind: 'number' })
+  const task = at(node('t', 'trigger.task'))
+  assert.deepEqual(fieldOf(task, 'task'), { kind: 'object', fields: { id: { kind: 'string' }, title: { kind: 'string' }, description: { kind: 'string' }, branch: { kind: 'string' } } })
+  for (const s of [manual, schedule, pr]) assert.equal(fieldOf(s, 'task'), undefined)
+})
+
+test('validateWorkflow: task.* reads only under a task trigger, a trigger field only under its kind', () => {
+  const note = (text) => node('n', 'action.setNote', { note: text, mode: 'replace' })
+  assert.deepEqual(messages(chain(node('t', 'trigger.task'), [note('{{ task.title }} on {{ task.branch }}')])), [])
+  assert.deepEqual(messages(chain(node('t', 'trigger.pr', { events: ['merged'] }), [note('{{ task.title }}')])), ['error:n:unknown property task'])
+  assert.deepEqual(messages(chain(node('t', 'trigger.pr', { events: ['checksFailed'] }), [note('{{ trigger.event }} {{ trigger.comments }} {{ pr.url }}')])), [])
+  assert.deepEqual(messages(chain(node('t', 'trigger.manual'), [note('{{ trigger.slot }}')])), ['error:n:unknown property trigger.slot'])
+})
+
+test('validateWorkflow: a schedule has a worktree only when it pins one; PR and task triggers always do', () => {
+  const shell = node('sh', 'action.shell', { command: 'make' })
+  const pinned = { ...SCHEDULE, worktree: { repoId: 'r1', branch: 'main' } }
+  assert.deepEqual(messages(chain(node('t', 'trigger.schedule', SCHEDULE), [shell])), ['error:sh:needs a worktree: pin one on the schedule or add Create worktree before it'])
+  assert.deepEqual(messages(chain(node('t', 'trigger.schedule', pinned), [shell])), [])
+  assert.deepEqual(messages(chain(node('t', 'trigger.pr', { events: ['merged'] }), [shell])), [])
+  assert.deepEqual(messages(chain(node('t', 'trigger.task'), [shell])), [])
+  assert.deepEqual(
+    [node('t', 'trigger.manual'), node('t', 'trigger.manual', { allowNoWorktree: true }), node('t', 'trigger.schedule', SCHEDULE), node('t', 'trigger.schedule', pinned), node('t', 'trigger.pr', { events: ['merged'] }), node('t', 'trigger.task')].map(triggerNeedsWorktree),
+    [true, false, false, true, true, true]
+  )
+})
+
+test('validateWorkflow: an event trigger may not have required inputs (an event fills none)', () => {
+  const inputs = [
+    { key: 'env', label: 'Env', type: 'enum', options: ['dev', 'prod'], required: true },
+    { key: 'why', label: 'Why', type: 'string', required: false }
+  ]
+  assert.deepEqual(validateWorkflow(chain(node('t', 'trigger.pr', { events: ['merged'] }), [], inputs)).map((p) => [p.nodeId, p.field, p.message]), [['t', 'inputs', "An event can't fill Env: make it optional"]])
+  assert.deepEqual(messages(chain(node('t', 'trigger.manual'), [], inputs)), [], 'a hand run asks for them')
+  assert.deepEqual(messages(chain(node('t', 'trigger.task'), [], inputs.map((i) => ({ ...i, required: false })))), [])
+})
+
+test("checkTestTrigger: a test event's fields, per trigger kind", () => {
+  const manual = node('t', 'trigger.manual')
+  const schedule = node('t', 'trigger.schedule', SCHEDULE)
+  const pr = node('t', 'trigger.pr', { events: ['checksFailed', 'comments'] })
+  const task = node('t', 'trigger.task')
+  const no = (problem) => ({ ok: false, problem })
+  assert.deepEqual(checkTestTrigger(manual, undefined), { ok: true, trigger: { kind: 'manual', test: false } })
+  assert.deepEqual(checkTestTrigger(manual, {}), { ok: true, trigger: { kind: 'manual', test: false } })
+  assert.deepEqual(checkTestTrigger(manual, { slot: 1 }), no('no test event field named slot'))
+  assert.deepEqual(checkTestTrigger(schedule, { slot: 1234 }), { ok: true, trigger: { kind: 'schedule', test: true, slot: 1234 } })
+  assert.deepEqual(checkTestTrigger(schedule, {}), no('slot must be a date and time (milliseconds since 1970)'))
+  assert.deepEqual(checkTestTrigger(schedule, { slot: 1.5 }), no('slot must be a date and time (milliseconds since 1970)'))
+  assert.deepEqual(checkTestTrigger(schedule, 'now'), no('the test event must be an object'))
+  assert.deepEqual(checkTestTrigger(pr, { event: 'comments', comments: 2 }), { ok: true, trigger: { kind: 'pr', test: true, event: 'comments', checks: [], comments: 2 } })
+  assert.deepEqual(checkTestTrigger(pr, { event: 'checksFailed', checks: ['build', 'lint'] }), { ok: true, trigger: { kind: 'pr', test: true, event: 'checksFailed', checks: ['build', 'lint'], comments: 0 } })
+  assert.deepEqual(checkTestTrigger(pr, { event: 'merged' }), no("event must be one of this trigger's events: checksFailed, comments"))
+  assert.deepEqual(checkTestTrigger(pr, { event: 'comments', slot: 5 }), no('no test event field named slot'))
+  assert.deepEqual(checkTestTrigger(pr, { event: 'comments', comments: -1 }), no('comments must be a whole number from 1'))
+  assert.deepEqual(checkTestTrigger(pr, { event: 'comments', comments: 0 }), no('comments must be a whole number from 1'))
+  assert.deepEqual(checkTestTrigger(pr, { event: 'comments' }), { ok: true, trigger: { kind: 'pr', test: true, event: 'comments', checks: [], comments: 1 } }, 'absent comments: 1 for a comments event')
+  assert.deepEqual(checkTestTrigger(pr, { event: 'comments', comments: 1.5 }), no('comments must be a whole number'))
+  assert.deepEqual(checkTestTrigger(pr, { event: 'checksFailed', checks: 'build' }), no('checks must be a list of at most 10 check names'))
+  assert.deepEqual(checkTestTrigger(pr, { event: 'checksFailed', checks: Array(11).fill('x') }), no('checks must be a list of at most 10 check names'))
+  const t = { id: 'k1', title: 'Fix it', description: '', branch: 'task/fix-it' }
+  assert.deepEqual(checkTestTrigger(task, { task: t }), { ok: true, trigger: { kind: 'task', test: true, task: t } })
+  assert.deepEqual(checkTestTrigger(task, { task: { ...t, extra: 1 } }), no('no test event field named task.extra'))
+  assert.deepEqual(checkTestTrigger(task, { task: { ...t, constructor: 1 } }), no('no test event field named task.constructor'))
+  assert.deepEqual(checkTestTrigger(task, { task: { ...t, title: 3 } }), no('task.title must be text of at most 200 characters'))
+  assert.deepEqual(checkTestTrigger(task, {}), no('task must be { id, title, description, branch }'))
+  assert.deepEqual(checkTestTrigger(node('x', 'action.shell', { command: 'x' }), {}), no("action.shell isn't a trigger"))
+})
+
+test("sampleTrigger: the Run dialog's prefill, which checkTestTrigger takes", () => {
+  const schedule = node('t', 'trigger.schedule', SCHEDULE)
+  const failed = node('t', 'trigger.pr', { events: ['checksFailed'] })
+  const comments = node('t', 'trigger.pr', { events: ['comments', 'merged'] })
+  const task = node('t', 'trigger.task')
+  const manual = node('t', 'trigger.manual')
+  assert.deepEqual(sampleTrigger(schedule, 77, null), { slot: 77 })
+  assert.deepEqual(sampleTrigger(failed, 0, null), { event: 'checksFailed', checks: ['build'], comments: 0 })
+  assert.deepEqual(sampleTrigger(comments, 0, null), { event: 'comments', checks: [], comments: 1 })
+  assert.deepEqual(sampleTrigger(task, 0, 'feature/x'), { task: { id: 'sample', title: 'Sample task', description: '', branch: 'feature/x' } })
+  assert.equal(sampleTrigger(task, 0, null).task.branch, '')
+  assert.deepEqual(sampleTrigger(manual, 0, null), {})
+  for (const t of [schedule, failed, comments, task, manual]) assert.equal(checkTestTrigger(t, sampleTrigger(t, 5, 'b')).ok, true, t.kind)
+})
+
+test('checkTestTrigger: a test event is shaped like a real one', () => {
+  const no = (problem) => ({ ok: false, problem })
+  const pr = node('t', 'trigger.pr', { events: ['checksFailed', 'comments', 'merged'] })
+  const schedule = node('t', 'trigger.schedule', SCHEDULE)
+  // A field that is there with the wrong type is refused, not read as absent
+  assert.deepEqual(checkTestTrigger(pr, { event: 'checksFailed', checks: null }), no('checks must be a list of at most 10 check names'))
+  assert.deepEqual(checkTestTrigger(pr, { event: 'merged', comments: null }), no('comments must be a whole number'))
+  assert.deepEqual(checkTestTrigger(pr, { event: 'comments', comments: null }), no('comments must be a whole number'))
+  // A slot a Date can hold
+  assert.deepEqual(checkTestTrigger(schedule, { slot: 8.64e15 }), { ok: true, trigger: { kind: 'schedule', test: true, slot: 8.64e15 } })
+  assert.deepEqual(checkTestTrigger(schedule, { slot: 8.64e15 + 1 }), no('slot must be a date and time (milliseconds since 1970)'))
+  // Check names as a real poll gives them: no control or formatting characters
+  for (const name of ['a\nb', 'tab\there', 'bell\x07', 'rtl\u202eoverride', 'zero\u200bwidth', 'line\u2028sep']) {
+    assert.deepEqual(checkTestTrigger(pr, { event: 'checksFailed', checks: ['build', name] }), no("a check name can't have control characters"), JSON.stringify(name))
+  }
+  // checks only with checksFailed; comments only with comments (and then at least 1)
+  assert.deepEqual(checkTestTrigger(pr, { event: 'merged', checks: ['build'] }), no('checks only go with the checksFailed event'))
+  assert.deepEqual(checkTestTrigger(pr, { event: 'comments', checks: ['build'], comments: 1 }), no('checks only go with the checksFailed event'))
+  assert.deepEqual(checkTestTrigger(pr, { event: 'merged', comments: 4 }), no('comments only go with the comments event'))
+  assert.deepEqual(checkTestTrigger(pr, { event: 'checksFailed', checks: ['build'], comments: 1 }), no('comments only go with the comments event'))
+  assert.deepEqual(checkTestTrigger(node('t', 'trigger.pr', { events: [] }), { event: 'merged' }), no('this trigger has no events: pick at least one'))
+  assert.deepEqual(checkTestTrigger(pr, { event: 'merged', checks: [], comments: 0 }), { ok: true, trigger: { kind: 'pr', test: true, event: 'merged', checks: [], comments: 0 } })
 })

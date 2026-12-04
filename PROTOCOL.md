@@ -148,6 +148,7 @@ new optional field needs no capability: its absence says enough.
 | `workflows` | Per-project no-code workflows (see [Workflows](#workflows)): `workflow.save`, `workflow.delete`, `workflow.run`, `workflowRun.list`, `workflowRun.get`, `workflowRun.cancel`, `Project.workflows` and `Project.workflowRuns` |
 | `workflowDecide` | Workflows' Decide steps (see [Workflows](#workflows), "The Decide step"): the `decide.ask` node kind, `settings.decideProvider`, `StepRecord.decision`, `workflow.decideStatus`, and `decide` in `server.agents`' agent facts. A client without it offers no Decide step; a server without it refuses a `decide.ask` node as an unknown kind |
 | `workflowRequest` | Workflows' Request decision steps (see [Workflows](#workflows), "The Request decision step"): the `decide.request` node kind, `workflowRun.answer`, `Project.pendingDecisions`, and `workflowDecision` entries on the `attention` topic. A client without it offers no Request decision step; a server without it refuses a `decide.request` node as an unknown kind |
+| `workflowTriggers` | Workflows' event triggers (see [Workflows](#workflows), "Triggers"): the `trigger.schedule`, `trigger.pr` and `trigger.task` node kinds, `workflow.run`'s `trigger` (a test event), `workflow.resolveMissed`, `task.start`'s `workflowId`, and `Workflow.nextRunAt`, `lastTriggerProblem` and `missed`. A client without it offers only Run by hand; a server without it refuses the other trigger kinds as unknown |
 | `history` | `history.list` and the `history.added` event (the worktree history, see [Worktree history](#worktree-history)) |
 | `projectHistory` | `history.list`'s project feed (no branch, or `scope: 'feed'`), and automation, workflow, task and session entries in the history (see [Project history](#project-history)); a client without it hides the project's History page |
 | `ui` | Clients say what they show (see [What a client shows](#what-a-client-shows)): `ui.report`, the event `ui.focus`, and the MCP tools `get_selected_worktree` and `focus_session` |
@@ -1411,6 +1412,11 @@ topic, like automations) carries each `Workflow`, with its newest run's summary 
 `Project.workflowRuns` lists the summaries of the runs that are `queued`, `running` or `waiting`.
 With `workflowRequest`, `Project.pendingDecisions` lists the Request decision steps waiting for an
 answer (see The Request decision step), oldest first; absent when none.
+With `workflowTriggers` the server also sets three fields on a `Workflow`, which a save neither takes
+nor bumps `version` for, and which are absent when cleared: `nextRunAt` (a schedule trigger's next slot, while the
+workflow is on), `missed` (`{since, count}`: the schedule's slots that passed while it could not run, as
+an automation's) and `lastTriggerProblem` (`{at, text}`: the latest event that could not start a run,
+cleared by the next one that does). `scheduleState` is the server's own bookkeeping; clients ignore it.
 The runs themselves (with their steps) live in the server's own store, apart from the project, so
 step records never grow its patches: newest first, the last 50 ended runs per workflow are kept
 (oldest dropped first, and sooner if a project's runs pass 16 MiB), and an ended run's `stdout` and
@@ -1452,6 +1458,9 @@ returns the current `id`, `version` and `problems`.
 | `kind` | config | outputs (`steps.<id>.…`) | ports |
 |---|---|---|---|
 | `trigger.manual` | `allowNoWorktree?` | none | `next` |
+| `trigger.schedule` (`workflowTriggers`) | `cron` (5 fields; at most every 5 minutes), `timeZone` (IANA), `worktree?` `{repoId, branch}` (the run's worktree; none: the run has none until Create worktree) | none | `next` |
+| `trigger.pr` (`workflowTriggers`) | `events`: 1-6 of `checksFailed`, `checksPassed`, `comments`, `conflict`, `merged`, `closed`, each once | none | `next` |
+| `trigger.task` (`workflowTriggers`) | none | none | `next` |
 | `logic.if` | `condition` (an expression) | none | `true`, `false` |
 | `logic.end` | `outcome?`: `succeeded` (default) or `failed` | none | none |
 | `logic.wait` | `minutes` (1-10080); waits | none | `next` |
@@ -1550,13 +1559,12 @@ group is killed, so nothing started in the background outlives the step (on Wind
 at the timeout or a stop). A long-running server belongs in the worktree's stack, not a step.
 
 **Runs.** A `WorkflowRun` is `{id, projectId, workflowId, workflowName, workflowVersion, snapshot:
-{inputs, nodes, edges}, subject, concurrencyKey, inputs, trigger: {kind: 'manual', by: 'user' | 'mcp' |
-'trek'}, status, steps, wait?, error?, startedAt, updatedAt, endedAt?}`. `subject` is `{repositoryId,
+{inputs, nodes, edges}, subject, concurrencyKey, inputs, trigger: {kind, by, test, …the kind's fields}, status, steps, wait?, error?, startedAt, updatedAt, endedAt?}`. `subject` is `{repositoryId,
 worktreeId}` or `null`; Create worktree sets it. `concurrencyKey` is the worktree id the run started
-on (or `null`) and never changes. `trigger.by` is the caller's actor. A `WorkflowRunSummary` (in the
+on (or `null`) and never changes. `trigger.kind` is the trigger node's kind without `trigger.` (`manual`, `schedule` with `slot`, `pr` with `event`, `checks`, `comments`, `task` with `task`). `trigger.by` is the caller's actor for a hand run (`user`, `mcp`, `trek`), else the event's source (`schedule`, `pr`, `task`). `trigger.test` is true for a hand run with a test event (a run stored before `workflowTriggers` has none). A `WorkflowRunSummary` (in the
 project and in `workflowRun.list`) is `{id, workflowId, status, subject, by, startedAt, updatedAt,
-endedAt?, nodeId?, error?}`, `by` the run's `trigger.by` (who started it) and `nodeId` the step it is
-on or ended at.
+endedAt?, nodeId?, error?, test?}`, `by` the run's `trigger.by` (who started it) and `nodeId` the step it is
+on or ended at. `test` (true) marks a test run.
 
 `status`: `queued` (held by `concurrency: queue`), `running`, `waiting` (parked on `wait`),
 `succeeded`, `failed` (`error` is `<nodeId>: <message>`), `cancelled`. A run goes `queued` →
@@ -1589,7 +1597,8 @@ step`.
 |---|---|---|
 | `workflow.save` | `{projectId, workflow, expectedVersion?}`. `workflow` is `{id?, name, description?, enabled, inputs, nodes, edges, settings}`: no `id` creates, an `id` updates (`NOT_FOUND` if unknown) | `{id, version, problems}`. `BAD_REQUEST` for a malformed draft or an `expectedVersion` that is not a positive integer, `CAPACITY` at 50 workflows, `CONFLICT` for an update whose `expectedVersion` differs from the stored `version` (or whose workflow is gone). `lastRun` is kept; a save whose problems include an error stores `enabled: false`; a save identical to the stored workflow keeps its `version` and `updatedAt` |
 | `workflow.delete` | `{projectId, workflowId}` | `null`; its runs are removed. `NOT_FOUND` for an unknown workflow, `CONFLICT` while a run of it is queued, running or waiting (cancel it first) |
-| `workflow.run` | `{projectId, workflowId, worktreeId?, inputs?}` | `{runId, status}` (`running`, or `queued`) as soon as the run has started, not ended. `worktreeId` (`null` or absent: none) names a worktree of the project, its repository is found by the server. `BAD_REQUEST` for a disabled workflow, one with problems, no worktree where the trigger needs one, a worktree with no branch checked out (`the worktree has no branch checked out`), or bad `inputs` (a key that is not an input, a missing required one, the wrong type); `NOT_FOUND` for an unknown workflow or worktree; `CONFLICT` for `skip` while another run is going; `TOOL_ERROR` when the server runs no workflows |
+| `workflow.run` | `{projectId, workflowId, worktreeId?, inputs?, trigger?}` | `trigger` (`workflowTriggers`) is a test event for a workflow whose trigger is not Run by hand: a schedule's `{slot}`, a PR's `{event, checks?, comments?}` (`event` one of the trigger's events), a task's `{task: {id, title, description, branch}}`; Run by hand takes none (`{}` or `null` too). A missing or malformed test event, or one with a field its kind does not have, is `BAD_REQUEST` (`this workflow's trigger needs a test event`, `no test event field named <name>`). `{runId, status}` (`running`, or `queued`) as soon as the run has started, not ended. `worktreeId` (`null` or absent: none) names a worktree of the project, its repository is found by the server. `BAD_REQUEST` for a disabled workflow, one with problems, no worktree where the trigger needs one, a worktree with no branch checked out (`the worktree has no branch checked out`), or bad `inputs` (a key that is not an input, a missing required one, the wrong type); `NOT_FOUND` for an unknown workflow or worktree; `CONFLICT` for `skip` while another run is going; `TOOL_ERROR` when the server runs no workflows |
+| `workflow.resolveMissed` | `{projectId, workflowId, action}` (`workflowTriggers`): `action` `runOnce` or `skip` | `null`: `missed` is cleared, then `runOnce` starts one run for the latest missed slot (a start that is refused is kept as `lastTriggerProblem`). `BAD_REQUEST` for another action; `NOT_FOUND` for an unknown workflow; `TOOL_ERROR` when the server runs no workflows |
 | `workflowRun.list` | `{projectId, workflowId?, limit?}` (1-200, default 50; else `BAD_REQUEST`) | `{runs: WorkflowRunSummary[]}`, newest first, active ones included |
 | `workflowRun.get` | `{projectId, runId}` | `{run: WorkflowRun}`; `NOT_FOUND` for an unknown run |
 | `workflowRun.cancel` | `{projectId, runId}` | `null`; `NOT_FOUND` for an unknown run, `BAD_REQUEST` when it has ended |
@@ -1656,6 +1665,33 @@ Wait, since the step waits for a person each time; but a failing Request decisio
 with `onError: route` whose `error` port leads back round the loop does not wait, and goes round until
 the run fails at the step limit. The step has no side effects.
 
+**Triggers** (`workflowTriggers`). A workflow has one trigger. Run by hand starts from `workflow.run`;
+the others start on an event, through the server, as their `by` (`schedule`, `pr`, `task`), with no
+inputs (a workflow whose trigger is not Run by hand may not have required inputs:
+`An event can't fill <label>: make it optional`).
+- A schedule trigger follows automations' rules. Every 30 seconds the latest slot since the last one
+  handled runs if it is at most 2 minutes old. Older slots add to `missed`, which the client offers to
+  answer with `workflow.resolveMissed`; a later slot that runs on time clears it too (automations' rule), so
+  the missed-runs prompt can go away by itself. A save that turns the workflow on or
+  changes its cron or time zone starts counting from then.
+- A PR trigger starts on each of its `events` on any pull request linked to a branch of the project that
+  has a worktree; the run's worktree is that one. A PR event on a branch with no worktree starts nothing
+  (the server logs it). While the project has an enabled PR-triggered workflow, the server polls every
+  such linked PR, watched or not, every 3 minutes: one read from the PR provider per linked branch that has a
+  worktree, per round. An unwatched one gets no prompt, notice or push, and merged or closed ends its polls until the
+  link changes or the polling pauses (no PR-triggered workflow on) and starts again. A PR's first poll since the server started, watched or not, starts nothing (a watched PR
+  still reports a merge or close found then to the user, as before), so what changed while the server
+  was down starts nothing. A PR that goes from watched to unwatched, and a pause while no PR-triggered
+  workflow is on, each lose at most one round of changes.
+- A task trigger starts from `task.start {workflowId}` on the task's new worktree.
+
+An event that cannot start a run (the workflow off, invalid or busy, its pinned worktree gone) is kept as
+`lastTriggerProblem` and is not retried. Only an event's start clears it: a hand run, a test event's
+included, leaves it as it is. A run's expressions read `trigger.kind`, `trigger.by`,
+`trigger.test` and the kind's own fields: a schedule's `trigger.slot`; a PR's `trigger.event`,
+`trigger.checks` (failed checks' names) and `trigger.comments` (new comments). A task trigger also gives
+`task.id`, `task.title`, `task.description` (the task's details) and `task.branch`.
+
 **Sessions.** A session that Start agent starts carries the server-only `Session.context`
 `{kind: 'workflow', workflowId, runId, nodeId}`, titled `<title>` (default `<workflow name> · <node id>`) and
 sized as an automation's run tab until a client attaches. It is not a run tab: every run starts its
@@ -1706,7 +1742,7 @@ overrides and isolates.
 | `task.setArchived` | `{projectId, taskId, archived}` | `null`; as `task.setCompleted`, for `archivedAt`. A task can be both completed and archived |
 | `task.delete` | `{projectId, taskId}` | `null`. `BAD_REQUEST` unless the task is archived; `NOT_FOUND` for an unknown task |
 | `task.reorder` | `{projectId, taskIds}` | `null`. `taskIds` is every task id of the project exactly once, in the new order; anything else (a missing, repeated or unknown id, a non-list) is `BAD_REQUEST` |
-| `task.start` | `{projectId, taskId, repositoryId, llm?}` | `{worktreeId, sessionId, branch, linkWarnings?}`: see below |
+| `task.start` | `{projectId, taskId, repositoryId, llm?, workflowId?}` | `{worktreeId, sessionId, branch, linkWarnings?}`, or with `workflowId` `{worktreeId, branch, runId?, runError?, linkWarnings?}`: see below |
 
 Every method also answers `NOT_FOUND` for an unknown project.
 
@@ -1729,6 +1765,15 @@ message is the task's title, a blank line, its details (when set), a blank line 
 task <id> ("<title>"). Use the get_task tool to reread it and complete_task when it's done.`. The
 start is recorded in the task's `starts` and its `updatedAt` bumped; if the task changed meanwhile it
 is recorded on what is stored, and if the task was deleted meanwhile nothing is recorded.
+
+With `workflowId` (`workflowTriggers`) no session starts: once the worktree is made the workflow's
+task trigger starts a run on it, `task.*` being the task (its details as `task.description`). Before any
+worktree is made, an unknown workflow is `NOT_FOUND`, one that is off `CONFLICT` (`the workflow is off`),
+one whose trigger is not a task trigger `BAD_REQUEST` (`the workflow doesn't start on a task`), and a
+server that runs no workflows `TOOL_ERROR`; `llm` is refused (`BAD_REQUEST`, `llm doesn't apply when a
+workflow starts the task`) and the session limit is not checked. The result's
+`runId` is the run; a start the workflow refuses keeps the worktree and answers `runError` (also kept
+as the workflow's `lastTriggerProblem`). The task's `starts` entry has `workflowId` and no `sessionId`.
 
 If the session cannot start, the worktree stays (as after `create_worktree` followed by a failed
 `start_session`), the start is recorded without `sessionId`, and the method fails with the session
@@ -2129,7 +2174,7 @@ runs and lifecycle entries (`automation.created`, `automation.edited`, ...) roll
 | `automation.created`, `automation.edited`, `automation.enabled`, `automation.disabled`, `automation.deleted` | `automation.save` (created; or edited when anything but `enabled` changed, plus enabled / disabled when `enabled` flipped; an unchanged save records nothing), `automation.delete` | |
 | `automation.run` | the scheduler's runs: `schedule` and `missed` as `trek`, `automation.runNow` with the request's actor and reason (`run_automation`: the calling session); past runs in `Automation.history` are imported at server start (ids `run:<automationId>:<at>`) | to.text `ran` / `failed` / `skipped`; detail: the trigger and the error |
 | `workflow.created`, `workflow.edited`, `workflow.enabled`, `workflow.disabled`, `workflow.deleted` | `workflow.save` (created; or edited when the graph, name, description, inputs or settings changed, node positions apart; plus enabled / disabled when the stored `enabled` flipped: a save the server stores disabled for its problems is only an edit, and an unchanged save records nothing), `workflow.delete` | |
-| `workflow.run` | a run ending (`succeeded`, `failed`, `cancelled`), as the run's `trigger.by` (`user`, `mcp` or `trek`) | to.text the status; detail: the run's error |
+| `workflow.run` | a run ending (`succeeded`, `failed`, `cancelled`), as the run's `trigger.by` (`user`, `mcp` or `trek`; a run an event started, `schedule`, `pr` or `task`, as `trek`) | to.text the status; detail: the run's error |
 | `task.created`, `task.edited`, `task.completed`, `task.reopened`, `task.archived`, `task.unarchived`, `task.deleted` | `task.save`, `task.setCompleted`, `task.setArchived`, `task.delete` (a call that changes nothing records nothing; not `task.reorder`) | |
 | `task.started` | `task.start` (context: the new branch), even when its session fails to start | |
 | `session.started`, `session.closed` | `session.start` and `task.start`'s session, `session.close` (context: the worktree; none for a Global session; an automation's run tab is not recorded) | |
@@ -2632,7 +2677,7 @@ or `null`, and `watchingPullRequest` says the server watches the branch's pull r
 | `delete_automation` | `automation` | `{deleted: name}`; through `automation.delete`: its run tab stays, as a normal Global session |
 | `run_automation` | `automation`; `terminalId?` (the caller's session); `reason?` | `{terminalId}` of its run tab; through `automation.runNow`, recorded as a `manual` run (its `automation.run` history entry names the calling session and keeps the reason); `CONFLICT` while the tab is busy with the previous run, and when `terminalId` is that run tab itself (a run can't start its own automation again; nothing is recorded) |
 | `list_tasks` | `filter?` (`open`, the default; `completed`, which leaves out archived ones; `archived`; `all`) | task entries in list order: `{id, title, status?, createdAt, updatedAt, completedAt?, archivedAt?, startCount}` (times as ISO strings); `BAD_REQUEST` for another filter; `TOOL_ERROR` while Tasks is off in the project (see [Tasks](#tasks)) |
-| `get_task` | `task` (id or title, case-insensitive) | the task with `details?` and `starts: [{at, repositoryId, worktreeId, branch, terminalId?}]` instead of `startCount`; `NOT_FOUND` for an unknown task, `BAD_REQUEST` for a title several tasks share (the message lists their ids) |
+| `get_task` | `task` (id or title, case-insensitive) | the task with `details?` and `starts: [{at, repositoryId, worktreeId, branch, terminalId?, workflowId?}]` (`terminalId` for an agent session, `workflowId` when a workflow ran instead) instead of `startCount`; `NOT_FOUND` for an unknown task, `BAD_REQUEST` for a title several tasks share (the message lists their ids) |
 | `save_task` | `task?` (omit to create); `title?` (needed to create), `details?`, `status?`; `""` clears details or status, an argument left out keeps the task's value | the saved task as `get_task` shows it; through `task.save`, with `expectedUpdatedAt` the task's `updatedAt` as the tool read it, so `CONFLICT` if it changed meanwhile; `CAPACITY` past 500 tasks |
 | `complete_task` | `task`; `completed?` (boolean, default true; false reopens) | the task as `list_tasks` shows it; through `task.setCompleted` (a task already in that state is left as it is); `BAD_REQUEST` for a non-boolean |
 | `archive_task` | `task`; `archived?` (boolean, default true; false restores) | the task as `list_tasks` shows it; through `task.setArchived` (same-value is a no-op); `BAD_REQUEST` for a non-boolean |

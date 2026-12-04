@@ -67,4 +67,11 @@ export function checks(backend: WindowBackend): void {
   assertType<Returns<typeof workflows.runs.answer, Promise<void>>>()
   assertType<Equal<Parameters<typeof workflows.runs.answer>, [runId: string, nodeId: string, step: number, key: string]>>()
   assertType<Returns<typeof workflows.decideStatus, Promise<DecideAvailability>>>()
+  // W3a: a run may carry a test event; a scheduled workflow's missed runs are answered; a task may start with a workflow (no session).
+  assertType<Equal<NonNullable<Parameters<typeof workflows.run>[1]['trigger']>, Record<string, unknown>>>()
+  assertType<Returns<typeof workflows.resolveMissed, Promise<void>>>()
+  assertType<Equal<Parameters<typeof workflows.resolveMissed>, [workflowId: string, action: 'runOnce' | 'skip']>>()
+  assertType<Equal<Parameters<typeof backend.tasks.start>, [taskId: string, repositoryId: string, workflowId?: string]>>()
+  assertType<Equal<Awaited<ReturnType<typeof backend.tasks.start>>['sessionId'], string | undefined>>()
+  assertType<Equal<Awaited<ReturnType<typeof backend.tasks.start>>['runId'], string | undefined>>()
 }

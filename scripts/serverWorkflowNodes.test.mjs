@@ -19,8 +19,18 @@ test('runValues: subject, inputs, trigger and step outputs', () => {
   assert.deepEqual(v.ticket, { id: 'TOW-1' })
   assert.deepEqual(v.pr, { url: 'https://github.com/o/r/pull/3', watched: true })
   assert.deepEqual(v.inputs, { env: 'dev' })
-  assert.deepEqual(v.trigger, { kind: 'manual', by: 'user' })
+  assert.deepEqual(v.trigger, { kind: 'manual', by: 'user', test: false }, 'a run stored before W3a reads test as false')
   assert.deepEqual(v.steps, { sh: { error: null, exitCode: 0 }, bad: { error: null } })
+})
+
+test('runValues (W3a): a task run has task.*, and its trigger without the task', () => {
+  const task = { id: 'k1', title: 'Fix', description: 'd', branch: 'feat/x' }
+  const v = runValues(project, { ...baseRun, trigger: { kind: 'task', by: 'task', test: false, task } })
+  assert.deepEqual(v.task, task)
+  assert.deepEqual(v.trigger, { kind: 'task', by: 'task', test: false })
+  assert.equal('task' in runValues(project, baseRun), false)
+  const pr = runValues(project, { ...baseRun, trigger: { kind: 'pr', by: 'user', test: true, event: 'comments', checks: [], comments: 2 } })
+  assert.deepEqual(pr.trigger, { kind: 'pr', by: 'user', test: true, event: 'comments', checks: [], comments: 2 })
 })
 
 test('runValues: no subject, or a subject that is gone, reads as nulls', () => {

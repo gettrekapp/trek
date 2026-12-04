@@ -56,6 +56,8 @@ import { migrateAutomationRuns } from './history/migrate.ts'
 import { WorkflowEngine } from './workflows/engine.ts'
 import { createWorkflowEnv } from './workflows/env.ts'
 import { WorkflowRunStore } from './workflows/runStore.ts'
+import { createTriggerRouter, prTriggerEventOf, workflowsListening, worktreeOnBranch, type TriggerRouter } from './workflows/triggers.ts'
+import { createWorkflowSchedule } from './workflows/schedule.ts'
 import { decisionRecorder } from './history/sessionRecorder.ts'
 import { HistoryStore } from './history/store.ts'
 import { PromoteRequests } from './promote/requests.ts'
@@ -267,6 +269,10 @@ export function startServer(
     activity
   })
 
+  // Workflows' event triggers (W3a): set below, once the engine exists. Declared before the PR watcher,
+  // whose W3a hooks (quietTargets, onPrEvent) read it; undefined on a server that runs no workflows.
+  let workflowTriggers: TriggerRouter | undefined
+
   // Set once the connections exist (below): the first sign-in answer comes after this function returns.
   let prWatchChanged = (_available: boolean): void => {}
   // No registry means no PR providers: nothing to watch through.
@@ -280,6 +286,12 @@ export function startServer(
         recheckMs: options.prWatch.recheckMs,
         onAvailability: (available) => prWatchChanged(available),
         onReport: (p) => pusher?.prReport(p),
+        // W3a: while a PR-triggered workflow is on, every linked PR is polled; its events go to the router.
+        // workflowTriggers is the `let` declared above the watcher, set once the engine exists.
+        quietTargets: (projectId) => workflowTriggers !== undefined && workflowsListening(projects.require(projectId).workflows ?? [], 'pr'),
+        onPrEvent: (e) => {
+          void workflowTriggers?.fire(prTriggerEventOf(e)).catch((err: unknown) => console.error(`[workflows] a PR event for ${e.url}: ${(err as Error).message}`))
+        },
         activity
       })
     : undefined
@@ -326,6 +338,26 @@ export function startServer(
       else if (e.kind === 'session.closed' || e.kind === 'session.stopped') workflows.onSessionStatus(e.projectId, e.terminalId, 'exited')
     })
   }
+  // Workflows' event triggers (W3a): the schedule, the PR watch and task.start start runs through it
+  if (workflows) {
+    workflowTriggers = createTriggerRouter({
+      engine: workflows,
+      workflows: (projectId) => projects.require(projectId).workflows ?? [],
+      worktreeFor: (projectId, repoId, branch) => worktreeOnBranch(projects.require(projectId), repoId, branch),
+      log: (message) => console.error(message)
+    })
+  }
+  // Schedule triggers tick with the automations' clock and interval (the smokes' TREK_SERVER_AUTOMATION_* hooks)
+  const workflowSchedule = workflowTriggers
+    ? createWorkflowSchedule({
+        workflows: () => [...projects.all()].map((p) => ({ projectId: p.id, workflows: p.workflows ?? [] })),
+        save: (projectId, change) => projects.apply(projectId, (d) => { if (d.workflows) change(d.workflows) }),
+        router: workflowTriggers,
+        now: options.automations?.now,
+        tickMs: options.automations?.tickMs,
+        log: (message) => console.error(message)
+      })
+    : undefined
   const toolCatalog = new ToolCatalog({ coreTools: trekTools, configured: (paths) => agentMcpServers(agents, paths) })
 
   // Background push (6b). A token counts as connected while one of its phone sockets (hello
@@ -950,6 +982,8 @@ export function startServer(
         automations,
         workflows,
         workflowRuns,
+        workflowTriggers,
+        workflowSchedule,
         activity,
         promoteRequests,
         promoteRecoveryDir: options.promoteRecoveryDir,
@@ -1063,11 +1097,13 @@ export function startServer(
       if (!stopped) {
         automations.start()
         workflows?.recover()
+        workflowSchedule?.start()
       }
     })
   } else {
     automations.start()
     workflows?.recover()
+    workflowSchedule?.start()
   }
 
   const shutdown = (reason: string, detail?: { version?: string }): Promise<void> => {
@@ -1078,6 +1114,8 @@ export function startServer(
     poller.stop()
     prWatch?.stop()
     automations.stop()
+    // The schedule first: a tick after the engine stops would only record refusals
+    workflowSchedule?.stop()
     workflows?.stop()
     // Shell steps' commands end with the server, not after it
     workflowEnv?.stopAll()

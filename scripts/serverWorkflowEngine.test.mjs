@@ -647,3 +647,54 @@ test('pendingDecisions: a stored run whose last step is not waiting is not liste
   assert.equal(s.project().pendingDecisions, undefined)
   assert.throws(() => fresh.answer('p1', r.id, 'ask', 1, 'ship', 'desktop'), (e) => e.code === 'CONFLICT' && e.message === 'already answered')
 })
+
+const eventFlow = (trigger, over = {}) => workflow([trigger, node('end', 'logic.end')], [edge('t', 'next', 'end')], over)
+const SCHEDULE = { cron: '0 9 * * *', timeZone: 'UTC' }
+const TASK = { id: 'k1', title: 'Fix it', description: '', branch: 'x' }
+
+test('start (W3a): the trigger fields become run.trigger with by; a test event shows on the summary', async () => {
+  const s = setup([eventFlow(node('t', 'trigger.pr', { events: ['checksFailed'] }))])
+  const r = s.engine.start('p1', 'w1', { subject: SUBJECT, inputs: {}, by: 'user', trigger: { kind: 'pr', test: true, event: 'checksFailed', checks: ['build'], comments: 0 } })
+  const run = await s.engine.settled('p1', r.id)
+  assert.equal(run.status, 'succeeded')
+  assert.deepEqual(run.trigger, { kind: 'pr', by: 'user', test: true, event: 'checksFailed', checks: ['build'], comments: 0 })
+  assert.deepEqual([s.project().workflows[0].lastRun.by, s.project().workflows[0].lastRun.test], ['user', true])
+  const e = setup([eventFlow(node('t', 'trigger.schedule', SCHEDULE))])
+  const ev = await e.engine.settled('p1', e.engine.start('p1', 'w1', { subject: null, inputs: {}, by: 'schedule', trigger: { kind: 'schedule', test: false, slot: 7 } }).id)
+  assert.deepEqual(ev.trigger, { kind: 'schedule', by: 'schedule', test: false, slot: 7 })
+  assert.equal('test' in e.project().workflows[0].lastRun, false)
+  const m = setup([straight])
+  const mr = await m.engine.settled('p1', m.engine.start('p1', 'w1', { subject: SUBJECT, inputs: { go: true }, by: 'mcp' }).id)
+  assert.deepEqual(mr.trigger, { kind: 'manual', by: 'mcp', test: false })
+})
+
+test("start (W3a) refuses a trigger that is not the workflow's, and no subject where the trigger needs one", () => {
+  const code = (fn) => { try { fn(); return 'ok' } catch (err) { return `${err.code}: ${err.message}` } }
+  const s = setup([
+    eventFlow(node('t', 'trigger.schedule', SCHEDULE)),
+    { ...straight, id: 'w2' },
+    eventFlow(node('t', 'trigger.task'), { id: 'w3' }),
+    eventFlow(node('t', 'trigger.schedule', { ...SCHEDULE, worktree: { repoId: 'r1', branch: 'x' } }), { id: 'w4' })
+  ])
+  assert.equal(code(() => s.engine.start('p1', 'w1', { subject: null, inputs: {}, by: 'user' })), "BAD_REQUEST: this workflow's trigger needs a test event")
+  assert.equal(code(() => s.engine.start('p1', 'w2', { subject: SUBJECT, inputs: { go: true }, by: 'schedule', trigger: { kind: 'schedule', test: false, slot: 1 } })), 'BAD_REQUEST: this workflow\'s trigger is "Run by hand"')
+  assert.equal(code(() => s.engine.start('p1', 'w3', { subject: null, inputs: {}, by: 'task', trigger: { kind: 'task', test: false, task: TASK } })), 'BAD_REQUEST: choose a worktree')
+  assert.equal(code(() => s.engine.start('p1', 'w4', { subject: null, inputs: {}, by: 'schedule', trigger: { kind: 'schedule', test: false, slot: 1 } })), 'BAD_REQUEST: choose a worktree')
+  assert.equal(code(() => s.engine.start('p1', 'w1', { subject: null, inputs: {}, by: 'schedule', trigger: { kind: 'schedule', test: false, slot: 1 } })), 'ok')
+})
+
+test('noteTriggerProblem keeps the latest on the workflow (300 characters at most) without a new version; clearTriggerProblem removes it', () => {
+  const logged = []
+  const s = setup([straight])
+  s.engine.noteTriggerProblem('p1', 'w1', 'first')
+  s.engine.noteTriggerProblem('p1', 'w1', 'x'.repeat(400))
+  const w = s.project().workflows[0]
+  assert.deepEqual([w.lastTriggerProblem.at, w.lastTriggerProblem.text.length, w.version], [1_000, 300, 1])
+  s.engine.clearTriggerProblem('p1', 'w1')
+  assert.equal('lastTriggerProblem' in s.project().workflows[0], false)
+  s.engine.noteTriggerProblem('p1', 'nope', 'x')
+  assert.equal(s.project().workflows.some((x) => 'lastTriggerProblem' in x), false, 'an unknown workflow: nothing')
+  const quiet = new WorkflowEngine({ projects: s.projects, runs: s.runs, env: { now: () => 1 }, log: (m) => logged.push(m), timers: { set: () => ({}), clear() {} } })
+  quiet.noteTriggerProblem('gone', 'w1', 'x')
+  assert.match(logged[0], /could not record/, 'an unknown project is logged, not thrown')
+})

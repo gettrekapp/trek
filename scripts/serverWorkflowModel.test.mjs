@@ -107,3 +107,45 @@ test('saveWorkflow: a workflow with a Decide step saves; an unchanged save of an
   assert.equal(again.changed, false)
   assert.equal(again.list[0].settings.decideProvider, undefined)
 })
+
+test('saveWorkflow keeps the server-set lastTriggerProblem; checkWorkflowInput never takes server-set fields', () => {
+  const first = saveWorkflow([], checkWorkflowInput(draft()), T0, newId)
+  const stored = first.list.map((w) => ({ ...w, lastTriggerProblem: { at: 5, text: 'its worktree x is gone' } }))
+  const input = checkWorkflowInput({ ...draft({ id: first.id, name: 'Renamed' }), lastTriggerProblem: { at: 9, text: 'forged' }, nextRunAt: 1, missed: { since: 1, count: 2 }, scheduleState: { lastSlot: 1 }, lastRun: { id: 'r' }, version: 9 })
+  for (const key of ['lastTriggerProblem', 'nextRunAt', 'missed', 'scheduleState', 'lastRun', 'version']) assert.equal(key in input, false, key)
+  const second = saveWorkflow(stored, input, T0 + 1, newId)
+  assert.deepEqual([second.list[0].lastTriggerProblem, second.list[0].version], [{ at: 5, text: 'its worktree x is gone' }, 2])
+})
+
+// W3a: the schedule's state is server-set; a save keeps it or starts it afresh, never from the client
+const H = 3_600_000
+const S0 = Date.UTC(2026, 0, 5, 9, 0)
+const scheduled = (over = {}) => draft({ nodes: [node('t', 'trigger.schedule', { cron: '0 * * * *', timeZone: 'UTC' }), node('end', 'logic.end')], ...over })
+
+test('saveWorkflow: a rename of an enabled schedule workflow keeps scheduleState and missed, and recomputes nextRunAt', () => {
+  const { list, id } = saveWorkflow([], checkWorkflowInput(scheduled()), S0 + 10 * 60_000, newId)
+  const stored = { ...list[0], scheduleState: { lastSlot: S0 }, missed: { since: S0 - H, count: 2 }, nextRunAt: S0 + H }
+  const renamed = saveWorkflow([stored], checkWorkflowInput(scheduled({ id, name: 'Renamed' })), S0 + H + 5 * 60_000, newId)
+  const w = renamed.list[0]
+  assert.deepEqual([w.name, w.version, w.scheduleState, w.missed, w.nextRunAt], ['Renamed', 2, { lastSlot: S0 }, { since: S0 - H, count: 2 }, S0 + 2 * H])
+})
+
+test("saveWorkflow: a client draft's scheduleState, missed, nextRunAt and lastTriggerProblem are ignored", () => {
+  const forged = { scheduleState: { lastSlot: 1 }, missed: { since: 1, count: 9 }, nextRunAt: 2, lastTriggerProblem: { at: 1, text: 'forged' } }
+  const now = S0 + 10 * 60_000
+  // Created: the schedule starts from now, nothing missed, no problem
+  for (const input of [scheduled(forged), checkWorkflowInput(scheduled(forged))]) {
+    const c = saveWorkflow([], input, now, newId).list[0]
+    assert.deepEqual([c.scheduleState, c.nextRunAt, 'missed' in c, 'lastTriggerProblem' in c], [{ lastSlot: now }, S0 + H, false, false])
+  }
+  // Updated: the stored fields stay, whatever the draft says
+  const { list, id } = saveWorkflow([], checkWorkflowInput(scheduled()), now, newId)
+  const stored = { ...list[0], scheduleState: { lastSlot: S0 }, lastTriggerProblem: { at: S0, text: 'real' } }
+  for (const input of [scheduled({ id, name: 'X', ...forged }), checkWorkflowInput(scheduled({ id, name: 'X', ...forged }))]) {
+    const u = saveWorkflow([stored], input, now, newId).list[0]
+    assert.deepEqual([u.scheduleState, u.nextRunAt, 'missed' in u, u.lastTriggerProblem], [{ lastSlot: S0 }, S0 + H, false, { at: S0, text: 'real' }])
+  }
+  // A draft identical but for forged fields changes nothing
+  const same = saveWorkflow([stored], { ...checkWorkflowInput(scheduled({ id })), ...forged }, now, newId)
+  assert.deepEqual([same.changed, same.list[0]], [false, stored])
+})

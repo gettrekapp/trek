@@ -3,6 +3,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
   allowsNoWorktree,
+  branchChoices,
   canAddInput,
   changesNothing,
   checkInputRows,
@@ -22,9 +23,12 @@ import {
   pickSelection,
   WORKFLOW_GONE,
   syncRowIds,
+  timeZoneChoices,
   nodeSummary,
   newWorkflowDraft,
   parseOptions,
+  PR_EVENT_LABEL,
+  prEventsOf,
   problemsOf,
   runBlocked,
   runErrorText,
@@ -32,14 +36,31 @@ import {
   runWorktreeChoices,
   saveErrorText,
   saveNotice,
+  schedulePin,
   settingsSave,
   sortWorkflows,
+  startedByText,
+  triggerDetailText,
   triggerSummary,
   withSettings,
   workflowSave,
-  workflowsForWorktree
+  workflowsForTask,
+  workflowsForWorktree,
+  SAMPLE_TASK_ID,
+  nextRunText,
+  pinnedWorktreePath,
+  runSubjectMode,
+  scheduleTimeZone,
+  slotFromText,
+  slotText,
+  testEventFrom,
+  testFormFrom,
+  testTaskPicked,
+  triggerProblemText,
+  withTestEvent
 } from '../src/renderer/src/workflows.ts'
-import { validateWorkflow } from '../src/shared/workflows/validate.ts'
+import { localTimeZone } from '../src/renderer/src/workflowGraph.ts'
+import { checkTestTrigger, sampleTrigger, validateWorkflow } from '../src/shared/workflows/validate.ts'
 
 const trigger = (config = {}) => ({ id: 'trigger', kind: 'trigger.manual', position: { x: 0, y: 0 }, config })
 const end = () => ({ id: 'end', kind: 'logic.end', position: { x: 280, y: 0 }, config: {} })
@@ -71,6 +92,9 @@ test('triggerSummary and allowsNoWorktree read the trigger', () => {
   assert.equal(triggerSummary({ nodes: [end()] }), 'No trigger')
   assert.equal(allowsNoWorktree(wf('a')), false)
   assert.equal(allowsNoWorktree(wf('a', { nodes: [trigger({ allowNoWorktree: true }), end()] })), true)
+  const schedule = { ...trigger({ cron: '0 9 * * 1-5', timeZone: 'UTC' }), kind: 'trigger.schedule' }
+  assert.equal(triggerSummary(wf('s', { nodes: [schedule, end()] })), 'Weekdays at 09:00')
+  assert.equal(triggerSummary(wf('p', { nodes: [{ ...trigger({ events: ['merged'] }), kind: 'trigger.pr' }, end()] })), 'PR: merged')
 })
 
 test("listRowState: an active run's state first (running, waiting, queued), else the last run's, else never; Off when off and idle", () => {
@@ -261,6 +285,12 @@ test('nodeSummary: one line per kind', () => {
   assert.equal(nodeSummary(n('action.shell', { command: 'x'.repeat(100) })).length, 80)
   assert.equal(nodeSummary(n('decide.request', { question: 'Ship it?\nmore', options: [] })), 'Asks you · Ship it?')
   assert.equal(nodeSummary(n('decide.request', {})), 'Asks you · No question yet')
+  assert.equal(nodeSummary(n('trigger.schedule', { cron: '0 9 * * 1-5', timeZone: 'UTC' })), 'Weekdays at 09:00')
+  assert.equal(nodeSummary(n('trigger.schedule', { cron: '0 9 * * *', timeZone: 'UTC', worktree: { repoId: 'r1', branch: 'main' } })), 'Daily at 09:00 on main')
+  assert.equal(nodeSummary(n('trigger.schedule', { cron: 'nope', timeZone: 'UTC' })), 'Invalid schedule')
+  assert.equal(nodeSummary(n('trigger.pr', { events: ['merged', 'checksFailed'] })), 'PR: checks failed, merged')
+  assert.equal(nodeSummary(n('trigger.pr', { events: [] })), 'PR: no events yet')
+  assert.equal(nodeSummary(n('trigger.task', {})), 'When a task starts')
 })
 
 test('input limits: at most 20 inputs, and no commas inside a stored choice', () => {
@@ -321,4 +351,182 @@ test('nodeSummary: a Decide is its mode and the start of its question', () => {
   assert.equal(nodeSummary(d({ mode: 'choice', question: 'What kind of change is this?\nmore' })), 'choice · What kind of change is this?')
   assert.equal(nodeSummary(d({ mode: 'yesno', question: 'Ready?' })), 'yes/no · Ready?')
   assert.equal(nodeSummary(d({ mode: 'score', question: '' })), 'score · No question yet')
+})
+
+test('PR events: their words, and a trigger\'s known events in the fixed order', () => {
+  assert.deepEqual(PR_EVENT_LABEL, {
+    checksFailed: 'checks failed',
+    checksPassed: 'checks passed',
+    comments: 'new comments',
+    conflict: 'merge conflict',
+    merged: 'merged',
+    closed: 'closed'
+  })
+  assert.deepEqual(prEventsOf({ events: ['closed', 'bogus', 'checksPassed'] }), ['checksPassed', 'closed'])
+  assert.deepEqual(prEventsOf({}), [])
+})
+
+test('schedulePin: a schedule trigger\'s pinned worktree, or none', () => {
+  assert.deepEqual(schedulePin({ worktree: { repoId: 'r1', branch: 'main' } }), { repoId: 'r1', branch: 'main' })
+  assert.deepEqual(schedulePin({ worktree: { repoId: 'r1', branch: '' } }), { repoId: 'r1', branch: '' }, 'a branch still being typed')
+  assert.equal(schedulePin({}), null)
+  assert.equal(schedulePin({ worktree: { repoId: '', branch: 'main' } }), null)
+  assert.equal(schedulePin({ worktree: 'main' }), null)
+})
+
+test('startedByText: who or what started a run, "(test)" for a test event; a full run reads its trigger', () => {
+  assert.equal(startedByText({ by: 'user' }), 'Started by you')
+  assert.equal(startedByText({ by: 'mcp' }), 'Started by an agent')
+  assert.equal(startedByText({ by: 'trek' }), 'Started by Trek')
+  assert.equal(startedByText({ by: 'schedule' }), 'Started by its schedule')
+  assert.equal(startedByText({ by: 'pr' }), 'Started by a PR event')
+  assert.equal(startedByText({ by: 'task' }), 'Started from a task')
+  assert.equal(startedByText({ by: 'user', test: true }), 'Started by you (test)')
+  assert.equal(startedByText({ trigger: { kind: 'pr', by: 'pr', test: false, event: 'merged', checks: [], comments: 0 } }), 'Started by a PR event')
+  assert.equal(startedByText({ trigger: { kind: 'schedule', by: 'mcp', test: true, slot: 0 } }), 'Started by an agent (test)')
+})
+
+test('triggerDetailText: what the event was, for the run view', () => {
+  const slot = Date.UTC(2026, 0, 5, 9)
+  assert.equal(triggerDetailText({ kind: 'manual', by: 'user', test: false }, 'UTC'), null)
+  assert.equal(triggerDetailText({ kind: 'schedule', by: 'schedule', test: false, slot }, 'UTC'), 'the 2026-01-05 09:00 slot')
+  assert.equal(triggerDetailText({ kind: 'pr', by: 'pr', test: false, event: 'checksFailed', checks: ['build', 'lint'], comments: 0 }, 'UTC'), 'checks failed: build, lint')
+  assert.equal(triggerDetailText({ kind: 'pr', by: 'pr', test: false, event: 'checksFailed', checks: [], comments: 0 }, 'UTC'), 'checks failed')
+  assert.equal(triggerDetailText({ kind: 'pr', by: 'pr', test: false, event: 'comments', checks: [], comments: 1 }, 'UTC'), '1 new comment')
+  assert.equal(triggerDetailText({ kind: 'pr', by: 'pr', test: false, event: 'comments', checks: [], comments: 3 }, 'UTC'), '3 new comments')
+  assert.equal(triggerDetailText({ kind: 'pr', by: 'pr', test: false, event: 'merged', checks: [], comments: 0 }, 'UTC'), 'merged')
+  const task = { id: 't1', title: 'Fix login', description: '', branch: 'task/fix-login' }
+  assert.equal(triggerDetailText({ kind: 'task', by: 'task', test: false, task }, 'UTC'), 'task “Fix login”')
+})
+
+test('triggerDetailText: a time zone this computer doesn\'t know shows the slot in UTC instead of throwing', () => {
+  const slot = Date.UTC(2026, 0, 5, 9)
+  assert.equal(triggerDetailText({ kind: 'schedule', by: 'schedule', test: false, slot }, 'Mars/Base'), 'the 2026-01-05 09:00 UTC slot')
+  assert.equal(triggerDetailText({ kind: 'schedule', by: 'schedule', test: false, slot }, ''), 'the 2026-01-05 09:00 UTC slot')
+})
+
+test('timeZoneChoices: the known zones, this computer\'s and the stored one (even unknown, so the select can show it), sorted once each', () => {
+  assert.deepEqual(timeZoneChoices('Europe/Paris', 'UTC', ['America/New_York', 'Europe/Paris']), ['America/New_York', 'Europe/Paris', 'UTC'])
+  assert.deepEqual(timeZoneChoices('Mars/Base', 'UTC', ['UTC']), ['Mars/Base', 'UTC'])
+  assert.deepEqual(timeZoneChoices('', 'UTC', []), ['UTC'])
+})
+
+test('branchChoices: the branches checked out in a repository\'s worktrees, once each, sorted; none from other repositories or gone worktrees', () => {
+  const rows = [
+    { path: '/r', repoId: 'r1', branch: 'main', isMain: true },
+    { path: '/r-b', repoId: 'r1', branch: 'feat/b', isMain: false },
+    { path: '/r-a', repoId: 'r1', branch: 'feat/a', isMain: false },
+    { path: '/r-x', repoId: 'r1', branch: 'gone', isMain: false, prunable: true },
+    { path: '/r-d', repoId: 'r1', isMain: false },
+    { path: '/s', repoId: 'r2', branch: 'main', isMain: true }
+  ]
+  assert.deepEqual(branchChoices(rows, 'r1'), ['feat/a', 'feat/b', 'main'])
+  assert.deepEqual(branchChoices(rows, 'r3'), [])
+})
+
+const scheduled = (config, over = {}) => wf('s', { nodes: [{ ...trigger(config), kind: 'trigger.schedule' }, end()], ...over })
+
+test('nextRunText and triggerProblemText: a schedule\'s next slot in its own time zone while on; the last event that started nothing', () => {
+  const at = Date.UTC(2026, 0, 5, 9)
+  assert.equal(nextRunText(scheduled({ cron: '0 9 * * 1-5', timeZone: 'UTC' }, { nextRunAt: at })), 'Next: 2026-01-05 09:00')
+  assert.equal(nextRunText(scheduled({ cron: '0 9 * * 1-5', timeZone: 'Asia/Tokyo' }, { nextRunAt: at })), 'Next: 2026-01-05 18:00')
+  assert.equal(nextRunText(scheduled({ cron: '0 9 * * 1-5', timeZone: 'UTC' }, { nextRunAt: at, enabled: false })), null, 'off: no next run')
+  assert.equal(nextRunText(scheduled({ cron: '0 9 * * 1-5', timeZone: 'UTC' })), null, 'none computed')
+  assert.equal(scheduleTimeZone(scheduled({ cron: '0 9 * * *', timeZone: 'UTC' })), 'UTC')
+  assert.equal(scheduleTimeZone(scheduled({ cron: '0 9 * * *', timeZone: 'Mars/Base' })), localTimeZone())
+  assert.equal(scheduleTimeZone(wf('m')), localTimeZone())
+  assert.equal(triggerProblemText({ at, text: 'its worktree feature/x is gone' }, 'UTC'), "Last event didn't start a run (2026-01-05 09:00): its worktree feature/x is gone")
+  assert.equal(triggerProblemText({ at, text: 'x' }, 'Mars/Base'), "Last event didn't start a run (2026-01-05 09:00 UTC): x", 'a zone this computer lacks: UTC, marked')
+})
+
+test('runSubjectMode and pinnedWorktreePath: what the Run dialog asks for, per trigger', () => {
+  const t = (kind, config = {}) => ({ id: 'trigger', kind, position: { x: 0, y: 0 }, config })
+  assert.deepEqual(runSubjectMode(t('trigger.manual')), { kind: 'pick', allowNone: false })
+  assert.deepEqual(runSubjectMode(t('trigger.manual', { allowNoWorktree: true })), { kind: 'pick', allowNone: true })
+  assert.deepEqual(runSubjectMode(t('trigger.pr', { events: ['merged'] })), { kind: 'pick', allowNone: false })
+  assert.deepEqual(runSubjectMode(t('trigger.pr', { events: ['merged'], allowNoWorktree: true })), { kind: 'pick', allowNone: false }, 'a PR event always needs a worktree')
+  assert.deepEqual(runSubjectMode(t('trigger.task')), { kind: 'pick', allowNone: false })
+  assert.deepEqual(runSubjectMode(t('trigger.schedule', { cron: '0 9 * * *', timeZone: 'UTC' })), { kind: 'none' })
+  assert.deepEqual(runSubjectMode(t('trigger.schedule', { cron: '0 9 * * *', timeZone: 'UTC', worktree: { repoId: 'r1', branch: 'main' } })), { kind: 'pinned', repoId: 'r1', branch: 'main' })
+  assert.deepEqual(runSubjectMode(undefined), { kind: 'pick', allowNone: false })
+  const rows = [
+    { path: '/r', repoId: 'r1', branch: 'main', isMain: true },
+    { path: '/s', repoId: 'r2', branch: 'main', isMain: true },
+    { path: '/r-old', repoId: 'r1', branch: 'old', isMain: false, prunable: true }
+  ]
+  assert.equal(pinnedWorktreePath(rows, { repoId: 'r2', branch: 'main' }), '/s')
+  assert.equal(pinnedWorktreePath(rows, { repoId: 'r1', branch: 'old' }), undefined, 'a gone worktree')
+  assert.equal(pinnedWorktreePath(rows, { repoId: 'r1', branch: 'nope' }), undefined)
+})
+
+test('slotText / slotFromText: a datetime-local value in this computer\'s time, to the minute', () => {
+  const t = new Date(2026, 0, 5, 9, 30, 42).getTime()
+  assert.equal(slotText(t), '2026-01-05T09:30')
+  assert.equal(slotFromText('2026-01-05T09:30'), new Date(2026, 0, 5, 9, 30).getTime())
+  assert.equal(slotFromText(slotText(t)), new Date(2026, 0, 5, 9, 30).getTime())
+  assert.ok(Number.isNaN(slotFromText('')))
+  assert.ok(Number.isNaN(slotFromText('tomorrow')))
+})
+
+test('testFormFrom: the Test event fields from the shared sample, with safe fallbacks', () => {
+  const now = new Date(2026, 0, 5, 9, 0).getTime()
+  assert.deepEqual(testFormFrom({ slot: now }, now), { slot: '2026-01-05T09:00', event: 'checksFailed', checks: '', comments: '0', taskId: SAMPLE_TASK_ID, title: 'Sample task', description: '' })
+  assert.deepEqual(testFormFrom({ event: 'comments', checks: [], comments: 1 }, now).comments, '1')
+  assert.deepEqual(testFormFrom({ event: 'checksFailed', checks: ['build', 7], comments: 0 }, now).checks, 'build')
+  assert.equal(testFormFrom({ event: 'bogus' }, now).event, 'checksFailed')
+  const task = testFormFrom({ task: { id: 'sample', title: 'Sample task', description: '', branch: '' } }, now)
+  assert.deepEqual([task.taskId, task.title, task.description], ['sample', 'Sample task', ''])
+  assert.equal(testFormFrom({}, now).slot, '2026-01-05T09:00', 'no sample slot: now')
+})
+
+test('withTestEvent and testTaskPicked: a new PR event brings its own sample; a picked task fills the fields', () => {
+  const now = new Date(2026, 0, 5, 9, 0).getTime()
+  const form = testFormFrom({ event: 'merged', checks: [], comments: 0 }, now)
+  assert.equal(withTestEvent(form, 'checksFailed').checks, 'build')
+  assert.equal(withTestEvent({ ...form, checks: 'lint' }, 'checksFailed').checks, 'lint', 'typed checks are kept')
+  assert.equal(withTestEvent(form, 'comments').comments, '1')
+  assert.equal(withTestEvent(form, 'closed').event, 'closed')
+  const picked = testTaskPicked(form, { id: 't1', title: 'Fix login', details: 'The form 500s' })
+  assert.deepEqual([picked.taskId, picked.title, picked.description], ['t1', 'Fix login', 'The form 500s'])
+  assert.deepEqual([testTaskPicked(picked, { id: 't2', title: 'X' }).description], [''])
+  const back = testTaskPicked(picked, undefined)
+  assert.deepEqual([back.taskId, back.title, back.description], [SAMPLE_TASK_ID, 'Sample task', ''])
+})
+
+test('testEventFrom: the fields a test event sends, per trigger kind, or why not', () => {
+  const now = new Date(2026, 0, 5, 9, 0).getTime()
+  const form = testFormFrom({}, now)
+  assert.deepEqual(testEventFrom('trigger.schedule', form, ''), { fields: { slot: now } })
+  assert.deepEqual(testEventFrom('trigger.schedule', { ...form, slot: '' }, ''), { error: 'Give the slot a date and time' })
+  assert.deepEqual(testEventFrom('trigger.pr', { ...form, event: 'checksFailed', checks: 'build, lint , ' }, ''), { fields: { event: 'checksFailed', checks: ['build', 'lint'], comments: 0 } })
+  assert.deepEqual(testEventFrom('trigger.pr', { ...form, event: 'comments', checks: 'build', comments: ' 2 ' }, ''), { fields: { event: 'comments', checks: [], comments: 2 } })
+  assert.deepEqual(testEventFrom('trigger.pr', { ...form, event: 'comments', comments: 'two' }, ''), { error: 'New comments must be a whole number' })
+  assert.deepEqual(testEventFrom('trigger.pr', { ...form, event: 'merged', comments: 'x' }, ''), { fields: { event: 'merged', checks: [], comments: 0 } })
+  assert.deepEqual(testEventFrom('trigger.task', { ...form, title: ' Fix login ', description: 'd' }, 'task/fix'), {
+    fields: { task: { id: SAMPLE_TASK_ID, title: 'Fix login', description: 'd', branch: 'task/fix' } }
+  })
+  assert.deepEqual(testEventFrom('trigger.task', { ...form, title: '  ' }, 'x'), { error: 'The task needs a title' })
+  assert.deepEqual(testEventFrom('trigger.manual', form, ''), { fields: {} })
+})
+
+test('a test event from the shared sample passes the shared check, and its refusals come back to show', () => {
+  const now = new Date(2026, 0, 5, 9, 0).getTime()
+  const t = (kind, config = {}) => ({ id: 'trigger', kind, position: { x: 0, y: 0 }, config })
+  for (const trig of [t('trigger.schedule', { cron: '0 9 * * *', timeZone: 'UTC' }), t('trigger.pr', { events: ['comments', 'merged'] }), t('trigger.task')]) {
+    const made = testEventFrom(trig.kind, testFormFrom(sampleTrigger(trig, now, null), now), 'task/x')
+    assert.ok('fields' in made, trig.kind)
+    assert.equal(checkTestTrigger(trig, made.fields).ok, true, trig.kind)
+  }
+  const none = t('trigger.pr', { events: [] })
+  const made = testEventFrom(none.kind, testFormFrom(sampleTrigger(none, now, null), now), '')
+  assert.equal(checkTestTrigger(none, made.fields).ok, false, 'a PR trigger with no events')
+  const long = testEventFrom('trigger.task', testFormFrom(sampleTrigger(t('trigger.task'), now, null), now), 'b'.repeat(251))
+  assert.equal(checkTestTrigger(t('trigger.task'), long.fields).ok, false, 'a branch over 250 characters')
+})
+
+test('workflowsForTask: the enabled, valid workflows that start on a task, by name', () => {
+  const onTask = (id, over = {}) => wf(id, { nodes: [{ ...trigger(), kind: 'trigger.task' }, end()], ...over })
+  const list = [onTask('b'), onTask('a', { name: 'A first' }), onTask('c', { enabled: false }), wf('m'), onTask('x', { enabled: false, edges: [] })]
+  assert.deepEqual(workflowsForTask(list).map((w) => w.id), ['a', 'b'])
+  assert.deepEqual(workflowsForTask(undefined), [])
 })

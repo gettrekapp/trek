@@ -79,6 +79,21 @@ export interface HistoryFeedQuery {
   limit?: number
 }
 
+/** What `tasks.start` resolves (W3a): a session start's tab, or a workflow start's run (or why it didn't start; the worktree stays) */
+export interface TaskStartResult {
+  /** Without a workflow: the session the task started */
+  sessionId?: string
+  /** The window's id for the new worktree: without a workflow once its session's tab shows, with one once the window lists it */
+  windowWorktreeId?: string
+  /** With a workflow: the new worktree's branch */
+  branch?: string
+  /** With a workflow: its run on the new worktree */
+  runId?: string
+  /** With a workflow that refused the start: why (the worktree was made and is kept) */
+  runError?: string
+  linkWarnings?: string[]
+}
+
 export interface WindowBackend {
   readonly kind: 'idle' | 'v2'
   readonly features: BackendFeatures
@@ -235,8 +250,13 @@ export interface WindowBackend {
     setArchived(taskId: string, archived: boolean): Promise<void>
     remove(taskId: string): Promise<void>
     reorder(taskIds: string[]): Promise<void>
-    /** Starts the task in a new worktree; resolves once the window shows the session's tab, with the window's id for that worktree */
-    start(taskId: string, repositoryId: string): Promise<{ sessionId: string; windowWorktreeId?: string; linkWarnings?: string[] }>
+    /**
+     * Starts the task in a new worktree. Without `workflowId`: an agent session; resolves once the window shows its tab, with the
+     * window's id for that worktree. With `workflowId` (feature `workflowTriggers`): no session, the workflow's run instead; resolves
+     * once the start's rev is projected, with the run (`runId`) or `runError` when the workflow refused it, and the window's id for
+     * the new worktree when the window lists it.
+     */
+    start(taskId: string, repositoryId: string, workflowId?: string): Promise<TaskStartResult>
   }
   /** The project's workflows (feature `workflows`; PROTOCOL.md, "Workflows"). Each rejects on failure (its `code` is the wire code), for the caller to show. */
   readonly workflows: {
@@ -248,10 +268,19 @@ export interface WindowBackend {
     save(workflow: WorkflowInputDraft, options?: { expectedVersion?: number }): Promise<{ id: string; version: number; problems: WorkflowProblem[] }>
     /** CONFLICT while a run of it is queued, running or waiting */
     remove(workflowId: string): Promise<void>
-    /** Starts a run on the window's worktree row at `worktreePath` (null or absent: none); resolves as soon as it has started, not ended */
-    run(workflowId: string, options: { worktreePath?: string | null; inputs: Record<string, unknown> }): Promise<{ runId: string; status: RunStatus }>
+    /**
+     * Starts a run on the window's worktree row at `worktreePath` (null or absent: none); resolves as soon as it has started, not ended.
+     * `trigger`: an event trigger's test event, its fields as `sampleTrigger` lays them out (feature `workflowTriggers`); BAD_REQUEST when
+     * they don't fit the trigger.
+     */
+    run(
+      workflowId: string,
+      options: { worktreePath?: string | null; inputs: Record<string, unknown>; trigger?: Record<string, unknown> }
+    ): Promise<{ runId: string; status: RunStatus }>
     /** What can answer Decide steps in this project now (feature `workflowDecide`): Jev (a TypeSafe key is set, the plugin on), and the agents with a decide hook */
     decideStatus(): Promise<DecideAvailability>
+    /** The missed-runs answer for a scheduled workflow (feature `workflowTriggers`): run its latest missed slot once, or skip them */
+    resolveMissed(workflowId: string, action: 'runOnce' | 'skip'): Promise<void>
     readonly runs: {
       /** Newest first, active ones included */
       list(workflowId?: string, limit?: number): Promise<WorkflowRunSummary[]>
@@ -394,7 +423,7 @@ export const idleBackend: WindowBackend = {
   pullRequests: { resolve: noProject },
   automations: { save: noProject, remove: noProject, runNow: noProject, resolveMissed: noProject },
   tasks: { save: noProject, setCompleted: noProject, setArchived: noProject, remove: noProject, reorder: noProject, start: noProject },
-  workflows: { save: noProject, remove: noProject, run: noProject, decideStatus: noProject, runs: { list: noProject, get: noProject, cancel: noProject, answer: noProject } },
+  workflows: { save: noProject, remove: noProject, run: noProject, decideStatus: noProject, resolveMissed: noProject, runs: { list: noProject, get: noProject, cancel: noProject, answer: noProject } },
   history: { list: noProject, feed: noProject, onRecorded: () => () => {} },
   mcpTools: { list: noProject, trek: noProject },
   repos: { add: noProject, remove: noProject },

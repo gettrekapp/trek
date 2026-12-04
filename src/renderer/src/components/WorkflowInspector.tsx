@@ -3,33 +3,43 @@
 // Every change is a graph edit handed to `onChange` (typing into one field is one undo step).
 import { useId, useMemo, useState } from 'react'
 import type { DecideMode, NodeKind, OnError, Workflow, WorkflowNode, WorkflowProblem } from '../../../shared/model/workflows'
-import { DECIDE_LIMITS, REQUEST_LIMITS } from '../../../shared/model/workflows'
+import { DECIDE_LIMITS, PR_TRIGGER_EVENTS, REQUEST_LIMITS } from '../../../shared/model/workflows'
 import type { LlmSelection } from '../../../shared/providers/types'
 import { globalStart } from '../../../shared/agents/catalog.ts'
+import { describeCron } from '../../../shared/cron.ts'
 import { DEFAULT_AGENT_ID } from '../../../shared/plugins/agents'
 import { DEFAULT_WORKTREE_TAGS } from '../../../shared/types'
 import { NODE_DEFS, canRouteErrors, isNodeKind, requestOptions } from '../../../shared/workflows/registry'
 import type { DecideAvailability } from '../../../shared/workflows/validate'
 import { resolveDecideProvider } from '../../../shared/workflows/validate'
 import { useAgentCatalog } from '../agents'
-import { useAppStore } from '../store'
+import { mergedWorktrees, useAppStore } from '../store'
+import { useFeatures } from '../useFeatures'
 import type { Graph } from '../workflowGraph'
 import {
   KIND_LINES,
   addDecideOption,
   connect,
+  cronDraft,
+  cronDraftLeft,
+  cronDraftSynced,
+  cronDraftTyped,
   decideKeyProblem,
   decideOptions,
   disconnect,
   isTrigger,
+  localTimeZone,
   minutesText,
   moveDecideOption,
   numberConfig,
   numberText,
+  prEventsWith,
   portTargets,
   removeDecideOption,
   removeElements,
   renameDecideKey,
+  replaceTrigger,
+  replaceTriggerOptions,
   reservedKeys,
   setConfig,
   setDecideMode,
@@ -37,9 +47,10 @@ import {
   setRequestTimeout,
   targetChoices,
   thresholdConfig,
-  thresholdText
+  thresholdText,
+  triggerChoices
 } from '../workflowGraph'
-import { DECIDE_PROVIDER_OPTIONS, saveNotice } from '../workflows'
+import { DECIDE_PROVIDER_OPTIONS, PR_EVENT_LABEL, branchChoices, prEventsOf, saveNotice, schedulePin, supportedTimeZones, timeZoneChoices } from '../workflows'
 import type { ScopePath } from '../workflowScope'
 import { scopeForStep, scopePaths, sessionSources } from '../workflowScope'
 import { AgentNote } from './AgentBits'
@@ -124,6 +135,7 @@ function StepInspector({ workflow, graph, node, problems, decide, disabled, onCh
       <p className="muted wf-inspector-line">
         {KIND_LINES[node.kind]}. Later steps read its results as <code>{`steps.${node.id}.…`}</code>
       </p>
+      {isTrigger(node) && <ReplaceTrigger graph={graph} node={node} disabled={disabled} onChange={onChange} />}
       {node.kind === 'decide.ask' ? (
         <DecideFields node={node} graph={graph} scope={scope} decide={decide} disabled={disabled} onChange={onChange} set={set} />
       ) : node.kind === 'decide.request' ? (
@@ -330,9 +342,195 @@ function KindFields({ node, draft, scope, disabled, set }: KindProps): React.JSX
       )
     case 'decide.ask':
       return null // StepInspector draws DecideFields, which needs the graph
+    case 'trigger.schedule':
+      return <ScheduleFields node={node} disabled={disabled} set={set} />
+    case 'trigger.pr':
+      return <PrTriggerFields node={node} disabled={disabled} set={set} />
+    case 'trigger.task':
+      return <TaskTriggerFields />
     case 'decide.request':
       return null // StepInspector draws RequestFields, which needs the graph
   }
+}
+
+// ---- Event triggers (W3a) -----------------------------------------------------------------------------
+
+/** A Schedule trigger: its cron line and what it means, its time zone, and the worktree its runs are on (none, or one pinned) */
+function ScheduleFields({ node, disabled, set }: { node: WorkflowNode; disabled: boolean; set(patch: Record<string, unknown>, field?: string): void }): React.JSX.Element {
+  const c = node.config
+  const cron = text(c.cron)
+  const timeZone = text(c.timeZone)
+  const pin = schedulePin(c)
+  const project = useAppStore((s) => s.project)
+  const hostWorktrees = useAppStore((s) => s.hostWorktrees)
+  const worktrees = useMemo(() => (project ? mergedWorktrees(project, hostWorktrees) : []), [project, hostWorktrees])
+  const repositories = project?.repositories ?? []
+  const local = useMemo(() => localTimeZone(), [])
+  // The cron line's own text while typed: a half-typed line would be autosaved, and the server stores an invalid workflow off
+  const [cronState, setCronState] = useState(() => cronDraft(cron))
+  const draft = cronDraftSynced(cronState, cron)
+  if (draft !== cronState) setCronState(draft)
+  const leaveCron = (): void => {
+    const r = cronDraftLeft(draft)
+    setCronState(r.draft)
+    if (r.apply) set({ cron: r.draft.typed }, 'cron')
+  }
+  const zones = useMemo(() => timeZoneChoices(timeZone, local, supportedTimeZones()), [timeZone, local])
+  const cronId = useId()
+  const branchesId = useId()
+  return (
+    <div className="wf-trigger-schedule">
+      <label className="wf-field">
+        <span className="wf-field-label">Schedule (cron: minute hour day month weekday)</span>
+        <input
+          type="text"
+          aria-label="Schedule"
+          aria-describedby={cronId}
+          className="wf-mono"
+          value={draft.typed}
+          spellCheck={false}
+          disabled={disabled}
+          placeholder="0 9 * * 1-5"
+          onChange={(e) => {
+            const r = cronDraftTyped(draft, e.target.value, timeZone)
+            setCronState(r.draft)
+            if (r.apply) set({ cron: e.target.value }, 'cron')
+          }}
+          onBlur={leaveCron}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') leaveCron()
+          }}
+        />
+        <span id={cronId} className="wf-field-hint wf-cron-text">
+          {describeCron(draft.typed)}
+        </span>
+      </label>
+      <label className="wf-field">
+        <span className="wf-field-label">Time zone</span>
+        <select aria-label="Time zone" value={timeZone} disabled={disabled} onChange={(e) => set({ timeZone: e.target.value })}>
+          {timeZone === '' && <option value="">Pick a time zone</option>}
+          {zones.map((z) => (
+            <option key={z} value={z}>
+              {z === local ? `${z} (this computer)` : z}
+            </option>
+          ))}
+        </select>
+      </label>
+      <label className="wf-field">
+        <span className="wf-field-label">Worktree</span>
+        <select
+          className="wf-pin-repo"
+          value={pin?.repoId ?? ''}
+          disabled={disabled}
+          onChange={(e) => {
+            const repoId = e.target.value
+            if (repoId === '') return set({ worktree: undefined })
+            // Never an empty branch (instantly invalid, so the autosave would turn the workflow off): the branch typed
+            // so far, else the repository's primary worktree's, else its first, else main
+            const primary = worktrees.find((w) => w.repoId === repoId && w.isMain && !w.prunable)?.branch
+            set({ worktree: { repoId, branch: pin?.branch.trim() ? pin.branch : (primary ?? branchChoices(worktrees, repoId)[0] ?? 'main') } })
+          }}
+        >
+          <option value="">None: runs without a worktree</option>
+          {pin && !repositories.some((r) => r.id === pin.repoId) && <option value={pin.repoId}>{pin.repoId} (not in this project)</option>}
+          {repositories.map((r) => (
+            <option key={r.id} value={r.id}>
+              A worktree of {r.name}
+            </option>
+          ))}
+        </select>
+      </label>
+      {pin && (
+        <label className="wf-field">
+          <span className="wf-field-label">Branch</span>
+          <input
+            type="text"
+            aria-label="Pinned branch"
+            className="wf-mono"
+            list={branchesId}
+            value={pin.branch}
+            spellCheck={false}
+            disabled={disabled}
+            placeholder="main"
+            onChange={(e) => set({ worktree: { repoId: pin.repoId, branch: e.target.value } }, 'worktree.branch')}
+          />
+          <datalist id={branchesId}>
+            {branchChoices(worktrees, pin.repoId).map((b) => (
+              <option key={b} value={b} />
+            ))}
+          </datalist>
+        </label>
+      )}
+      <span className="wf-field-hint muted">
+        {pin
+          ? "Each run is on this branch's worktree; a run is refused while it isn't checked out."
+          : 'Runs have no worktree: a step that needs one must come after a Create worktree step.'}
+      </span>
+    </div>
+  )
+}
+
+/** A PR event trigger: which of a linked pull request's changes start a run */
+function PrTriggerFields({ node, disabled, set }: { node: WorkflowNode; disabled: boolean; set(patch: Record<string, unknown>, field?: string): void }): React.JSX.Element {
+  const events = prEventsOf(node.config)
+  return (
+    <fieldset className="wf-inspector-section wf-trigger-pr" disabled={disabled}>
+      <legend className="wf-inspector-heading">Starts when a pull request</legend>
+      {PR_TRIGGER_EVENTS.map((e) => (
+        <label key={e} className="wf-check">
+          <input type="checkbox" data-event={e} checked={events.includes(e)} onChange={(ev) => set({ events: prEventsWith(node.config.events, e, ev.target.checked) })} />
+          {PR_EVENT_LABEL[e].charAt(0).toUpperCase() + PR_EVENT_LABEL[e].slice(1)}
+        </label>
+      ))}
+      <span className="wf-field-hint muted">
+        Any worktree&apos;s linked pull request, watched or not; the run is on that worktree. The first look at a pull request (and the first after the server restarts)
+        only notes how it stands.
+      </span>
+    </fieldset>
+  )
+}
+
+/** A Task started trigger: nothing to set */
+function TaskTriggerFields(): React.JSX.Element {
+  return (
+    <p className="muted wf-trigger-task">
+      Runs when you start a task with Start with workflow… on the Tasks page: on the task&apos;s new worktree, instead of an agent session. Later steps read the task as{' '}
+      <code>task.title</code>, <code>task.description</code>, <code>task.id</code> and <code>task.branch</code>.
+    </p>
+  )
+}
+
+/**
+ * The trigger's Replace trigger: another kind this server runs, in the same place, its connection kept. One
+ * onChange with no coalesce key, so the swap is one undo step. Without workflowTriggers an event trigger
+ * shows as itself ("needs a newer server") and only Run by hand is offered.
+ */
+function ReplaceTrigger({ graph, node, disabled, onChange }: { graph: Graph; node: WorkflowNode; disabled: boolean; onChange(next: Graph, coalesce?: string): void }): React.JSX.Element | null {
+  const features = useFeatures()
+  const select = replaceTriggerOptions(node.kind, triggerChoices(features.workflowTriggers))
+  if (!select) return null
+  return (
+    <label className="wf-field wf-replace-trigger">
+      <span className="wf-field-label">Replace trigger</span>
+      <select
+        aria-label="Replace trigger"
+        value={select.value}
+        disabled={disabled}
+        onChange={(e) => {
+          // A trigger's defaults read no repository or tag; a schedule takes this computer's time zone
+          const swapped = replaceTrigger(graph, e.target.value as NodeKind, { repositoryIds: [], tagIds: [] })
+          if (swapped) onChange(swapped.graph)
+        }}
+      >
+        {select.options.map((o) => (
+          <option key={o.value} value={o.value} disabled={o.disabled}>
+            {o.label}
+          </option>
+        ))}
+      </select>
+      <span className="wf-field-hint muted">Its connection stays; its settings start over.</span>
+    </label>
+  )
 }
 
 function NumberField({ label, value, disabled, onChange }: { label: string; value: unknown; disabled: boolean; onChange(v: number | string | undefined): void }): React.JSX.Element {
