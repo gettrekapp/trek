@@ -3,9 +3,9 @@ import { MAX_HISTORY_FIELD, MAX_VALUE_TEXT, type HistoryActor } from '../../../s
 import type { RunBy, WorkflowRun } from '../../../src/shared/model/workflows.ts'
 import type { HistoryStore } from '../history/store.ts'
 
-/** Event-started runs (W3a) are Trek's */
+/** Event-started runs (W3a; W3c's ticket) are Trek's */
 const ACTOR: Record<RunBy, HistoryActor> = {
-  user: { kind: 'user' }, mcp: { kind: 'mcp' }, trek: { kind: 'trek' }, schedule: { kind: 'trek' }, pr: { kind: 'trek' }, task: { kind: 'trek' }
+  user: { kind: 'user' }, mcp: { kind: 'mcp' }, trek: { kind: 'trek' }, schedule: { kind: 'trek' }, pr: { kind: 'trek' }, task: { kind: 'trek' }, ticket: { kind: 'trek' }
 }
 
 export function recordWorkflowRun(history: HistoryStore | undefined, run: WorkflowRun): void {

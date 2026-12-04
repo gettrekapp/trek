@@ -31,6 +31,7 @@ export type NodeKind =
   | 'trigger.schedule'
   | 'trigger.pr'
   | 'trigger.task'
+  | 'trigger.ticket'
   | 'logic.if'
   | 'logic.end'
   | 'logic.wait'
@@ -50,8 +51,8 @@ export type NodeKind =
 /** The steps that write outside Trek (W3b: a ticket's status, a pull request comment); offered only with `workflowWrites` */
 export const WRITE_KINDS = ['action.setTicketStatus', 'action.commentOnPr'] as const
 
-/** The trigger kinds (W3a adds schedule, PR event and task started); a workflow has exactly one */
-export const TRIGGER_KINDS = ['trigger.manual', 'trigger.schedule', 'trigger.pr', 'trigger.task'] as const
+/** The trigger kinds (W3a adds schedule, PR event and task started; W3c a linked ticket's status changing); a workflow has exactly one */
+export const TRIGGER_KINDS = ['trigger.manual', 'trigger.schedule', 'trigger.pr', 'trigger.task', 'trigger.ticket'] as const
 export type TriggerKind = (typeof TRIGGER_KINDS)[number]
 
 /**
@@ -62,8 +63,8 @@ export type TriggerKind = (typeof TRIGGER_KINDS)[number]
 export const PR_TRIGGER_EVENTS = ['checksFailed', 'checksPassed', 'comments', 'conflict', 'merged', 'closed', 'approved', 'changesRequested'] as const
 export type PrTriggerEvent = (typeof PR_TRIGGER_EVENTS)[number]
 
-/** Who started a run: a hand run's caller (user, mcp, trek), or the event source that started it (W3a) */
-export const RUN_BY = ['user', 'mcp', 'trek', 'schedule', 'pr', 'task'] as const
+/** Who started a run: a hand run's caller (user, mcp, trek), or the event source that started it (W3a; W3c: ticket) */
+export const RUN_BY = ['user', 'mcp', 'trek', 'schedule', 'pr', 'task', 'ticket'] as const
 export type RunBy = (typeof RUN_BY)[number]
 
 /** The task a task-started run is for: `task.*` in its expressions */
@@ -85,6 +86,8 @@ export type RunTrigger =
   | { kind: 'schedule'; by: RunBy; test: boolean; slot: number }
   | { kind: 'pr'; by: RunBy; test: boolean; event: PrTriggerEvent; checks: string[]; comments: number }
   | { kind: 'task'; by: RunBy; test: boolean; task: RunTask }
+  /** W3c: a linked ticket's status changed from `from` to `to`; `byWorkflow`: a workflow's Set ticket status step made the change */
+  | { kind: 'ticket'; by: RunBy; test: boolean; from: string; to: string; byWorkflow: boolean }
 
 type WithoutBy<T> = T extends unknown ? Omit<T, 'by'> : never
 /** A run's trigger without `by`: what an event, or a hand run's test event, gives the engine's start */
@@ -355,6 +358,8 @@ export const MAX_TRIGGER_PROBLEM = 300
 
 /** Longest status name a Set ticket status step takes (W3b), in characters */
 export const MAX_TICKET_STATUS = 100
+/** Statuses a ticket trigger's To (at least 1) or From (0: any status) lists, at most (W3c) */
+export const MAX_TICKET_TRIGGER_STATUSES = 20
 /** Longest Comment on PR body (W3b), in characters, as written and as rendered */
 export const MAX_PR_COMMENT = 10_000
 /** Characters of a comment kept in its `pr.comment` history entry (W3b) */

@@ -40,6 +40,7 @@
     "smoke:server-workflows-request": "npm run build && node scripts/server-workflows-request-smoke.mjs",
     "smoke:server-workflows-triggers": "npm run build && node scripts/server-workflows-triggers-smoke.mjs",
     "smoke:server-workflows-writes": "npm run build && node scripts/server-workflows-writes-smoke.mjs",
+    "smoke:server-workflows-ticket": "npm run build && node scripts/server-workflows-ticket-smoke.mjs",
     "smoke:server-history": "npm run build && node scripts/server-history-smoke.mjs",
     "smoke:server-prwatch": "npm run build && node scripts/server-prwatch-smoke.mjs",
     "smoke:server-review": "npm run build && node scripts/server-review-smoke.mjs",

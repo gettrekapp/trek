@@ -50,7 +50,23 @@ import {
   thresholdText,
   triggerChoices
 } from '../workflowGraph'
-import { DECIDE_PROVIDER_OPTIONS, PR_EVENT_LABEL, branchChoices, prEventChoices, prEventsOf, saveNotice, schedulePin, statusSelect, supportedTimeZones, timeZoneChoices } from '../workflows'
+import {
+  DECIDE_PROVIDER_OPTIONS,
+  PR_EVENT_LABEL,
+  TICKET_TRIGGER_NOTE,
+  branchChoices,
+  prEventChoices,
+  prEventsOf,
+  saveNotice,
+  schedulePin,
+  statusChecks,
+  statusSelect,
+  supportedTimeZones,
+  ticketTriggerNames,
+  ticketTriggerNamesWith,
+  timeZoneChoices,
+  type StatusCheck
+} from '../workflows'
 import type { ScopePath } from '../workflowScope'
 import { scopeForStep, scopePaths, sessionSources } from '../workflowScope'
 import { useTicketStatuses } from './useTicketStatuses'
@@ -349,6 +365,8 @@ function KindFields({ node, draft, scope, disabled, set }: KindProps): React.JSX
       return <PrTriggerFields node={node} disabled={disabled} set={set} />
     case 'trigger.task':
       return <TaskTriggerFields />
+    case 'trigger.ticket':
+      return <TicketTriggerFields node={node} disabled={disabled} set={set} />
     case 'action.setTicketStatus':
       return <TicketStatusFields node={node} disabled={disabled} set={set} />
     case 'action.commentOnPr':
@@ -538,6 +556,73 @@ function PrTriggerFields({ node, disabled, set }: { node: WorkflowNode; disabled
   )
 }
 
+/**
+ * A ticket trigger: the statuses a linked ticket's change goes to (at least one; its check says so) and, unless any status
+ * will do, comes from, ticked from the project's ticket provider's list (workflow.ticketStatuses). A ticked name the list
+ * lacks stays, marked; without a list the ticked names show as they are, with why. Unticking "Any status" shows the list
+ * without changing anything (no From name yet is still any status); ticking it clears the From names.
+ */
+function TicketTriggerFields({ node, disabled, set }: { node: WorkflowNode; disabled: boolean; set(patch: Record<string, unknown>, field?: string): void }): React.JSX.Element {
+  const view = useTicketStatuses()
+  const to = ticketTriggerNames(node.config, 'to')
+  const from = ticketTriggerNames(node.config, 'from')
+  const [pickFrom, setPickFrom] = useState(false)
+  const showFrom = pickFrom || from.length > 0
+  const toChecks = statusChecks(view, to)
+  const fromChecks = statusChecks(view, from)
+  return (
+    <div className="wf-trigger-ticket">
+      <fieldset className="wf-inspector-section wf-trigger-ticket-to" disabled={disabled}>
+        <legend className="wf-inspector-heading">Changes to</legend>
+        {toChecks.checks.map((s) => (
+          <StatusCheckbox key={s.name} check={s} onChange={(on) => set({ to: ticketTriggerNamesWith(node.config, 'to', s.name, on) })} />
+        ))}
+        {toChecks.hint && <span className="wf-field-hint muted wf-ticket-statuses-hint">{toChecks.hint}</span>}
+      </fieldset>
+      <fieldset className="wf-inspector-section wf-trigger-ticket-from" disabled={disabled}>
+        <legend className="wf-inspector-heading">Changes from</legend>
+        <label className="wf-check">
+          <input
+            type="checkbox"
+            className="wf-ticket-any"
+            checked={!showFrom}
+            onChange={(e) => {
+              setPickFrom(!e.target.checked)
+              if (e.target.checked && from.length > 0) set({ from: [] })
+            }}
+          />
+          Any status
+        </label>
+        {showFrom &&
+          fromChecks.checks.map((s) => (
+            <StatusCheckbox
+              key={s.name}
+              check={s}
+              onChange={(on) => {
+                // Unticking the last From name keeps the list open ("None ticked yet"), as opening it with the toggle does
+                setPickFrom(true)
+                set({ from: ticketTriggerNamesWith(node.config, 'from', s.name, on) })
+              }}
+            />
+          ))}
+        {showFrom && from.length === 0 && <span className="wf-field-hint muted">None ticked yet: it starts from any status.</span>}
+        {showFrom && fromChecks.hint && <span className="wf-field-hint muted wf-ticket-statuses-hint">{fromChecks.hint}</span>}
+      </fieldset>
+      <span className="wf-field-hint muted wf-trigger-ticket-note">{TICKET_TRIGGER_NOTE}</span>
+    </div>
+  )
+}
+
+/** One status of a ticket trigger: its name ticked or not; `data-status` / `data-teams` for the smoke and the title */
+function StatusCheckbox({ check, onChange }: { check: StatusCheck; onChange(on: boolean): void }): React.JSX.Element {
+  return (
+    <label className="wf-check" title={check.teams ? `Teams: ${check.teams.split(' ').join(', ')}` : undefined}>
+      <input type="checkbox" data-status={check.name} data-teams={check.teams} checked={check.checked} onChange={(e) => onChange(e.target.checked)} />
+      {check.label}
+    </label>
+  )
+}
+
 /** A Task started trigger: nothing to set */
 function TaskTriggerFields(): React.JSX.Element {
   return (
@@ -551,11 +636,12 @@ function TaskTriggerFields(): React.JSX.Element {
 /**
  * The trigger's Replace trigger: another kind this server runs, in the same place, its connection kept. One
  * onChange with no coalesce key, so the swap is one undo step. Without workflowTriggers an event trigger
- * shows as itself ("needs a newer server") and only Run by hand is offered.
+ * shows as itself ("needs a newer server") and only Run by hand is offered; without workflowTicketTrigger the
+ * same goes for a ticket trigger.
  */
 function ReplaceTrigger({ graph, node, disabled, onChange }: { graph: Graph; node: WorkflowNode; disabled: boolean; onChange(next: Graph, coalesce?: string): void }): React.JSX.Element | null {
   const features = useFeatures()
-  const select = replaceTriggerOptions(node.kind, triggerChoices(features.workflowTriggers))
+  const select = replaceTriggerOptions(node.kind, triggerChoices(features.workflowTriggers, features.workflowTicketTrigger))
   if (!select) return null
   return (
     <label className="wf-field wf-replace-trigger">

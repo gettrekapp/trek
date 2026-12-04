@@ -6,6 +6,7 @@ import { mergedWorktrees, useAppStore } from '../store'
 import { getBackend } from '../backend'
 import { useFeatures } from '../useFeatures'
 import { localTimeZone } from '../workflowGraph'
+import { useTicketStatuses } from './useTicketStatuses'
 import {
   PR_EVENT_LABEL,
   SAMPLE_TASK_ID,
@@ -22,6 +23,8 @@ import {
   testEventFrom,
   testFormFrom,
   testTaskPicked,
+  ticketTestChoices,
+  ticketTriggerNames,
   triggerOf,
   withTestEvent,
   type RunForm,
@@ -38,11 +41,14 @@ interface Props {
 const NO_TASKS: Task[] = []
 
 /** The Test event field a refusal is about (testEventFrom's or checkTestTrigger's words), for its aria-invalid */
-type TestField = 'slot' | 'event' | 'checks' | 'comments' | 'title' | 'description'
+type TestField = 'slot' | 'event' | 'checks' | 'comments' | 'title' | 'description' | 'from' | 'to'
 
 function testErrorField(text: string | null): TestField | null {
   if (!text) return null
   const t = text.toLowerCase()
+  // A ticket trigger's: testEventFrom's words, or the shared check's ("to must be …", "from must be …", "this trigger has no statuses …")
+  if (t.startsWith('pick the status it changed to') || /^to\b/.test(t) || t.startsWith('this trigger has no statuses')) return 'to'
+  if (t.startsWith('pick the status it changed from') || /^from\b/.test(t)) return 'from'
   if (t.startsWith('task.title') || t.startsWith('the task needs a title')) return 'title'
   if (t.startsWith('task.description')) return 'description'
   if (t.includes('slot')) return 'slot'
@@ -83,13 +89,18 @@ export function WorkflowRunDialog({ workflow, worktreePath, onClose }: Props): R
   const subjectPath = mode.kind === 'pick' ? path : (pinnedPath ?? '')
   const subjectBranch = worktrees.find((w) => w.path === subjectPath)?.branch ?? ''
   const noWorktree = mode.kind === 'pick' ? path === '' && !mode.allowNone : mode.kind === 'pinned' && pinnedPath === undefined
-  // Such a server never has an event trigger; if one shows anyway, it can't take a test event
-  const unsupported = eventTrigger !== undefined && !features.workflowTriggers
+  // Such a server never has an event trigger (or a ticket one, without workflowTicketTrigger); if one shows anyway, it
+  // can't take a test event
+  const unsupported = eventTrigger !== undefined && (!features.workflowTriggers || (eventTrigger.kind === 'trigger.ticket' && !features.workflowTicketTrigger))
   const openTasks = (project?.tasks ?? NO_TASKS).filter((t) => t.completedAt === undefined && t.archivedAt === undefined)
   const prEvents = eventTrigger?.kind === 'trigger.pr' ? prEventsOf(eventTrigger.config) : []
-  const eventsKey = prEvents.join(',')
+  const ticketTo = eventTrigger?.kind === 'trigger.ticket' ? ticketTriggerNames(eventTrigger.config, 'to') : []
+  const ticketFrom = eventTrigger?.kind === 'trigger.ticket' ? ticketTriggerNames(eventTrigger.config, 'from') : []
+  // What the test event's choices hang on: a PR trigger's events, a ticket trigger's To and From names (which may hold commas)
+  const eventsKey = eventTrigger?.kind === 'trigger.ticket' ? JSON.stringify([ticketTo, ticketFrom]) : prEvents.join(',')
   const taskIdsKey = openTasks.map((t) => t.id).join('\n')
-  // The form follows the trigger: a new kind, or a PR event no longer listened for, starts again from the sample
+  // The form follows the trigger: a new kind, a PR event no longer listened for, or a ticket status no longer in To (or
+  // From, when it has names), starts again from the sample
   const seededKind = useRef(eventTrigger?.kind)
   useEffect(() => {
     const now = Date.now()
@@ -104,7 +115,11 @@ export function WorkflowRunDialog({ workflow, worktreePath, onClose }: Props): R
       setTestForm(reseed())
       setTestError(null)
     }
-    // eventTrigger is read through its kind and events (eventsKey); testForm.event only when they change
+    if (eventTrigger?.kind === 'trigger.ticket' && (!ticketTo.includes(testForm.to) || (ticketFrom.length > 0 && !ticketFrom.includes(testForm.from)))) {
+      setTestForm(reseed())
+      setTestError(null)
+    }
+    // eventTrigger is read through its kind and events or statuses (eventsKey); testForm only when they change
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [eventTrigger?.kind, eventsKey])
   // A picked task that is done, archived or deleted: back to the sample's id, the typed fields kept
@@ -281,6 +296,7 @@ export function WorkflowRunDialog({ workflow, worktreePath, onClose }: Props): R
                 <span className="muted workflow-test-hint">Its branch is the run&apos;s worktree&apos;s{subjectBranch ? `: ${subjectBranch}` : ''}.</span>
               </>
             )}
+            {eventTrigger.kind === 'trigger.ticket' && <TicketTestFields config={eventTrigger.config} form={testForm} invalid={invalid} onPick={setTest} />}
             {testError && (
               <span className="error-text" role="alert">
                 {testError}
@@ -346,5 +362,56 @@ export function WorkflowRunDialog({ workflow, worktreePath, onClose }: Props): R
         </div>
       </form>
     </div>
+  )
+}
+
+/**
+ * A ticket trigger's test event: the statuses it changed from and to (To from the trigger's own, From from its own or,
+ * with any status, the provider's list), and whether a workflow's step made the change. Asks for the status list only
+ * here, so other triggers' dialogs send nothing.
+ */
+function TicketTestFields({
+  config,
+  form,
+  invalid,
+  onPick
+}: {
+  config: Record<string, unknown>
+  form: TestEventForm
+  invalid(field: TestField): true | undefined
+  onPick(patch: Partial<TestEventForm>): void
+}): React.JSX.Element {
+  const view = useTicketStatuses()
+  const choices = ticketTestChoices(config, view, form)
+  return (
+    <>
+      <label className="workflow-run-field">
+        <span>Changed from</span>
+        <select aria-label="Changed from" aria-invalid={invalid('from')} value={form.from} onChange={(e) => onPick({ from: e.target.value })}>
+          {form.from === '' && <option value="">Choose a status</option>}
+          {choices.from.map((name) => (
+            <option key={name} value={name}>
+              {name}
+            </option>
+          ))}
+        </select>
+      </label>
+      <label className="workflow-run-field">
+        <span>Changed to</span>
+        <select aria-label="Changed to" aria-invalid={invalid('to')} value={form.to} onChange={(e) => onPick({ to: e.target.value })}>
+          {form.to === '' && <option value="">Choose a status</option>}
+          {choices.to.map((name) => (
+            <option key={name} value={name}>
+              {name}
+            </option>
+          ))}
+        </select>
+      </label>
+      <label className="wf-check">
+        <input type="checkbox" aria-label="Changed by a workflow" checked={form.byWorkflow} onChange={(e) => onPick({ byWorkflow: e.target.checked })} />
+        Changed by a workflow&apos;s Set ticket status step
+      </label>
+      <span className="muted workflow-test-hint">Its ticket is the run&apos;s worktree&apos;s linked one.</span>
+    </>
   )
 }

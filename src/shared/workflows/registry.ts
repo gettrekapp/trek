@@ -2,8 +2,8 @@
 // the server's engine and validation and by the canvas, so the two always agree.
 import type { DecideOption, NodeKind, PrTriggerEvent, PropertyType, RequestOption, TriggerKind, WorkflowNode, WorkflowProblem } from '../model/workflows.ts'
 import {
-  DECIDE_KEY_RE, DECIDE_LIMITS, DECIDE_RESERVED_KEYS, MAX_DECIDE_STATE, MAX_PR_COMMENT, MAX_REQUEST_LABEL, MAX_TICKET_STATUS, PR_TRIGGER_EVENTS, REQUEST_LIMITS,
-  REQUEST_RESERVED_KEYS, REQUEST_TIMEOUT_LIMITS, TRIGGER_KINDS
+  DECIDE_KEY_RE, DECIDE_LIMITS, DECIDE_RESERVED_KEYS, MAX_DECIDE_STATE, MAX_PR_COMMENT, MAX_REQUEST_LABEL, MAX_TICKET_STATUS, MAX_TICKET_TRIGGER_STATUSES, PR_TRIGGER_EVENTS,
+  REQUEST_LIMITS, REQUEST_RESERVED_KEYS, REQUEST_TIMEOUT_LIMITS, TRIGGER_KINDS
 } from '../model/workflows.ts'
 import { minGapOk, nextSlot, parseCron, validTimeZone, type CronSpec } from '../cron.ts'
 import { T } from './properties.ts'
@@ -132,6 +132,60 @@ function checkTicketStatus(c: Record<string, unknown>): WorkflowProblem[] {
   return []
 }
 
+/** Control and formatting characters (validate.ts's test-event rule): a status name with one can't be test-run */
+const STATUS_CONTROL_CHARS = /[\x00-\x1f\x7f-\x9f\u2028\u2029\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/
+
+/**
+ * A ticket trigger's status names in one list (W3c), read leniently: trimmed text only, none empty, too long,
+ * a template or with control characters, each once, in order
+ */
+function ticketStatusNames(v: unknown): string[] {
+  if (!Array.isArray(v)) return []
+  const names = v.filter((x): x is string => typeof x === 'string').map((x) => x.trim())
+  return [...new Set(names.filter((x) => x !== '' && chars(x) <= MAX_TICKET_STATUS && !x.includes('{{') && !STATUS_CONTROL_CHARS.test(x)))]
+}
+
+/** A ticket trigger's To and From names (W3c), read leniently (the router's matching and the test event's): an empty From is any status */
+export function ticketTriggerStatuses(config: Record<string, unknown>): { to: string[]; from: string[] } {
+  return { to: ticketStatusNames(config.to), from: ticketStatusNames(config.from) }
+}
+
+/** One of a ticket trigger's lists (W3c): `min` to MAX_TICKET_TRIGGER_STATUSES fixed names, each once; each problem said once */
+function checkStatusList(c: Record<string, unknown>, field: 'to' | 'from', label: string, min: number): WorkflowProblem[] {
+  const raw = c[field]
+  if (raw === undefined && min === 0) return []
+  if (!Array.isArray(raw)) return [problem(field, min > 0 ? 'Pick at least one status to change to' : `${label} must be a list of statuses`)]
+  if (raw.length < min) return [problem(field, 'Pick at least one status to change to')]
+  if (raw.length > MAX_TICKET_TRIGGER_STATUSES) return [problem(field, `${label}: pick at most ${MAX_TICKET_TRIGGER_STATUSES} statuses`)]
+  const messages = new Set<string>()
+  const seen = new Set<string>()
+  for (const v of raw) {
+    if (typeof v !== 'string') {
+      messages.add(`${label}: a status must be a name`)
+      continue
+    }
+    const name = v.trim()
+    if (name === '') messages.add(`${label}: a status is empty`)
+    else if (chars(name) > MAX_TICKET_STATUS) messages.add(`${label}: a status is longer than ${MAX_TICKET_STATUS} characters`)
+    else if (name.includes('{{')) messages.add(`${label}: a status is a name from the list, not a template`)
+    else if (STATUS_CONTROL_CHARS.test(name)) messages.add(`${label}: a status can't have control characters`)
+    else if (seen.has(name)) messages.add(`${label}: ${name} is picked twice`)
+    seen.add(name)
+  }
+  return [...messages].map((m) => problem(field, m))
+}
+
+/**
+ * A ticket trigger (W3c): To, 1–20 names; From, 0–20 (none: any status). From and To the same single name
+ * never fires (a status doesn't change to itself)
+ */
+function checkTicketTrigger(c: Record<string, unknown>): WorkflowProblem[] {
+  const problems = [...checkStatusList(c, 'to', 'To', 1), ...checkStatusList(c, 'from', 'From', 0)]
+  const { to, from } = ticketTriggerStatuses(c)
+  if (to.length === 1 && from.length === 1 && to[0] === from[0]) problems.push(problem('from', 'From and To are the same status: this trigger never fires'))
+  return problems
+}
+
 /** A Comment on PR step's body (W3b): a template, as written at most MAX_PR_COMMENT characters */
 function checkComment(c: Record<string, unknown>): WorkflowProblem[] {
   const empty = required(c, 'body', 'Comment')
@@ -246,6 +300,8 @@ export const NODE_DEFS: Record<NodeKind, NodeDef> = {
   'trigger.schedule': trigger('trigger.schedule', 'On a schedule', checkSchedule),
   'trigger.pr': trigger('trigger.pr', 'On a PR event', checkPrTrigger),
   'trigger.task': trigger('trigger.task', 'When a task starts', () => []),
+  // W3c: a linked ticket's status changed (the server's ticket watcher); its runs are on the worktrees that link the ticket
+  'trigger.ticket': trigger('trigger.ticket', "When a ticket's status changes", checkTicketTrigger),
   'logic.if': {
     kind: 'logic.if', group: 'logic', label: 'If', ports: () => ['true', 'false'], outputs: none,
     check: (c) => required(c, 'condition', 'Condition'),
@@ -346,7 +402,8 @@ export function isTriggerKind(kind: unknown): kind is TriggerKind {
 
 /**
  * Whether a run must have a subject worktree from the start (W3a): Run by hand unless it allows none;
- * a schedule only with a pinned worktree; a PR event or a task always (the PR's, the task's new one)
+ * a schedule only with a pinned worktree; a PR event, a task or a ticket's status always (the PR's, the
+ * task's new one, a worktree that links the ticket)
  */
 export function triggerNeedsWorktree(trigger: Pick<WorkflowNode, 'kind' | 'config'>): boolean {
   const c = trigger.config ?? {}

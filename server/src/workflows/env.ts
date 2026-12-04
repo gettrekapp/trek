@@ -198,6 +198,13 @@ export interface WorkflowEnvOptions {
   agents?: AgentRegistry
   /** Tests: how a decide command is wrapped before `sh -c` (default loginCommand) */
   agentCommand?: (command: string) => string
+  /**
+   * W3c: a Set ticket status step is about to set a ticket to `status` (the ticket watch's noteWrite: the change it
+   * sees next reads byWorkflow). Called before the write, since the provider may apply it before answering; the
+   * handle's done gets the status the provider set (the one asked for when the write failed: it may have landed), or
+   * null when it changed nothing.
+   */
+  onTicketWrite?: (projectId: string, ticketId: string, status: string) => { done(status: string | null): void } | void
 }
 
 /** `ctx`: the server's tool-call context (mcp/tools.ts toolContext): no subscriber, no terminal */
@@ -291,7 +298,33 @@ export function createWorkflowEnv(ctx: V2Context, options: WorkflowEnvOptions = 
 
     tickets: {
       statuses: (projectId, signal) => ticketStatuses(ctx, projectId, signal),
-      setStatus: (projectId, ticketId, status, signal) => setTicketStatus(ctx, projectId, ticketId, status, signal)
+      async setStatus(projectId, ticketId, status, signal) {
+        // The watch's bookkeeping never fails the step: at worst the change reads byWorkflow false
+        let note: { done(status: string | null): void } | void = undefined
+        try {
+          note = options.onTicketWrite?.(projectId, ticketId, status)
+        } catch {
+          note = undefined
+        }
+        const settle = (set: string | null): void => {
+          try {
+            note?.done(set)
+          } catch {
+            // as above
+          }
+        }
+        let r: Awaited<ReturnType<typeof setTicketStatus>>
+        try {
+          r = await setTicketStatus(ctx, projectId, ticketId, status, signal)
+        } catch (err) {
+          // The provider may have applied it though its answer failed (or was cancelled): keep the note as written;
+          // if the ticket isn't there at the next read, the stale-note rule drops it
+          settle(status)
+          throw err
+        }
+        settle(r.changed ? r.status : null)
+        return r
+      }
     },
 
     prs: {

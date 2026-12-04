@@ -10,6 +10,7 @@ import { requireString } from '../validate.ts'
 import type { V2Context } from '../v2.ts'
 import { decideAvailability } from './decideStatus.ts'
 import { ticketStatuses } from './ticketWrites.ts'
+import { branchTicket } from './ticketWatch.ts'
 import { summaryOf, type WorkflowEngine } from './engine.ts'
 import { checkWorkflowInput, deleteWorkflow, findWorkflow, saveWorkflow } from './model.ts'
 import { isActive, type WorkflowRunStore } from './runStore.ts'
@@ -119,6 +120,14 @@ export const workflowHandlers: Record<string, Handler> = {
         if (!checked.ok) throw codedError('BAD_REQUEST', checked.problem)
         trigger = checked.trigger
       }
+    }
+    // W3c: a ticket trigger's test event runs on a worktree that links a ticket, as a real change does
+    // (no worktree, or one with no branch checked out: the engine's own refusal says so)
+    const on = subject
+    if (trigger?.kind === 'ticket' && on) {
+      const repo = project.repositories.find((r) => r.id === on.repositoryId)
+      const branch = repo?.worktrees.find((w) => w.id === on.worktreeId)?.branch
+      if (repo && branch && branchTicket(repo, branch) === undefined) throw codedError('BAD_REQUEST', 'this worktree has no linked ticket')
     }
     const by = ctx.attribution?.actor.kind ?? 'user'
     const run = e.start(projectId, workflowId, { subject, inputs: p.inputs, by, ...(trigger ? { trigger } : {}) })

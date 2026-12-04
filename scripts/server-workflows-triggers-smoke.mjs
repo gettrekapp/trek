@@ -386,7 +386,8 @@ try {
   }
   await openEditor(scheduleId)
   const triggerKinds = () => panel.locator('.wf-palette-item.group-trigger').evaluateAll((els) => els.map((e) => e.dataset.kind))
-  check("the palette's Triggers group offers all four triggers", await until(triggerKinds, ['trigger.manual', 'trigger.schedule', 'trigger.pr', 'trigger.task']), ['trigger.manual', 'trigger.schedule', 'trigger.pr', 'trigger.task'])
+  const TRIGGER_KINDS = ['trigger.manual', 'trigger.schedule', 'trigger.pr', 'trigger.task', 'trigger.ticket']
+  check("the palette's Triggers group offers all five triggers (the ticket trigger since W3c)", await until(triggerKinds, TRIGGER_KINDS), TRIGGER_KINDS)
   check("the schedule card's summary", await until(() => summary('trigger'), 'Every 5 minutes on main'), 'Every 5 minutes on main')
   const viewport = () => canvas.locator('.react-flow__viewport').getAttribute('style')
   const settle = async () => {
@@ -412,7 +413,7 @@ try {
   check('…and reads it out', await until(() => inspector.locator('.wf-cron-text').textContent().catch(() => null), 'Every 5 minutes'), 'Every 5 minutes')
   // The pinned repository select has no aria-label of its own (its stable hook is the class)
   check('…and shows its pin: the repository and the branch', [await inspector.locator('select.wf-pin-repo').inputValue().catch(() => null), await inspector.locator('input[aria-label="Pinned branch"]').inputValue().catch(() => null)], [repoId, 'main'])
-  check('…and offers Replace trigger with the other three kinds', await inspector.locator('select[aria-label="Replace trigger"] option').evaluateAll((els) => els.map((e) => e.value)).catch(() => null), ['', 'trigger.manual', 'trigger.pr', 'trigger.task'])
+  check('…and offers Replace trigger with the other four kinds', await inspector.locator('select[aria-label="Replace trigger"] option').evaluateAll((els) => els.map((e) => e.value)).catch(() => null), ['', 'trigger.manual', 'trigger.pr', 'trigger.task', 'trigger.ticket'])
   await openEditor(prWorkflowId)
   check("the PR card's summary", await until(() => summary('trigger'), 'PR: checks failed'), 'PR: checks failed')
   await openEditor(taskWorkflowId)

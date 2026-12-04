@@ -220,9 +220,13 @@ const STATES = [
  * A stub of Linear for the workflows' calls: `good-key` is the key; `workflowStates` paged `perPage`
  * at a time (whatever `first` asks); issues ENG-1 (In Progress) and OPS-2 (Todo); `issueUpdate`
  * moves an issue (or answers success: false with `updateFails`); `statesError` answers the states
- * query with a GraphQL error.
+ * query with a GraphQL error. W3c: the batch look-up (`$i0`, `$i1` …) answers each issue's state with its
+ * id, a missing one as null with Linear's "Entity not found" error beside the data; `batchError` answers
+ * it with no data, `batchNulls` with every alias null beside that error. `aliasError` nulls the last alias with that
+ * error on its path; `nonNullIssue` answers a batch holding a missing issue with no data at all (as Linear would were
+ * `issue(id:)` non-null); `batchRaw` answers the batch with that body as it is.
  */
-async function linearWritesStub(t, { perPage = 250, updateFails = false, statesError } = {}) {
+async function linearWritesStub(t, { perPage = 250, updateFails = false, statesError, batchError, batchNulls, aliasError, nonNullIssue = false, batchRaw } = {}) {
   const requests = []
   const issues = { 'ENG-1': { id: 'uuid-eng-1', team: 'ENG', state: 'e-progress' }, 'OPS-2': { id: 'uuid-ops-2', team: 'OPS', state: 'o-todo' } }
   const stateName = (id) => STATES.find((st) => st.id === id).name
@@ -250,6 +254,26 @@ async function linearWritesStub(t, { perPage = 250, updateFails = false, statesE
         const page = STATES.slice(start, start + perPage).map(({ id, ...rest }) => rest)
         const end = start + page.length
         return send(200, { data: { workflowStates: { nodes: page, pageInfo: { hasNextPage: end < STATES.length, endCursor: String(end) } } } })
+      }
+      if ('i0' in v) {
+        if (batchError) return send(200, { data: null, errors: [{ message: batchError }] })
+        if (batchRaw !== undefined) return send(200, batchRaw)
+        if (nonNullIssue && Object.values(v).some((id) => !issues[id])) {
+          return send(200, { data: null, errors: [{ message: 'Entity not found: Issue - Could not find referenced Issue.', path: ['i0'] }] })
+        }
+        const data = {}
+        const errors = batchNulls ? [{ message: batchNulls }] : []
+        for (const [alias, id] of Object.entries(v)) {
+          const found = batchNulls ? undefined : issues[id]
+          data[alias] = found ? { identifier: id, state: { id: found.state, name: stateName(found.state) } } : null
+          if (!found && !batchNulls) errors.push({ message: 'Entity not found: Issue - Could not find referenced Issue.', path: [alias] })
+        }
+        if (aliasError) {
+          const last = `i${Object.keys(v).length - 1}`
+          data[last] = null
+          errors.push({ message: aliasError, path: [last] })
+        }
+        return send(200, errors.length > 0 ? { data, errors } : { data })
       }
       const issue = issues[v.id]
       if (!issue) return send(200, { data: null, errors: [{ message: 'Entity not found: Issue - Could not find referenced Issue.' }] })
@@ -418,4 +442,179 @@ test("W3b: Linear not answering in time reads \"Linear didn't answer in … s\""
   const linear = createLinearService({ key: slotWith('good-key'), endpoint: `http://127.0.0.1:${server.address().port}/graphql`, timeoutMs: 100 })
   await assert.rejects(linear.workflowStates(), (e) => e.code === 'UPSTREAM' && e.message === "Linear didn't answer in 0.1 s")
   await assert.rejects(linear.setStatus('ENG-1', 'Done'), (e) => e.code === 'UPSTREAM' && e.message === "Linear didn't answer in 0.1 s")
+})
+
+// ---- Workflows W3c: statusesOf (the ticket watcher's read) ----------------------------------------
+
+/** The batch look-ups statusesOf sent (its query reads the state's id; the chips' does not) */
+const statusReads = (stub) => stub.of('state { id name }')
+
+test('statusesOf (W3c): the issues\' states with their ids, keyed by the ids asked, in batches of 50; unknown and malformed ids left out', async (t) => {
+  const stub = await linearWritesStub(t)
+  const writer = writerOver(stub.url)
+  const missing = Array.from({ length: 58 }, (_, i) => `ENG-${100 + i}`)
+  const answer = await writer.statusesOf(['ENG-1', 'OPS-2', 'ENG-1', 'eng-1', 'nope', 42, ...missing])
+  assert.deepEqual(answer, { 'ENG-1': { status: 'In Progress', statusId: 'e-progress' }, 'OPS-2': { status: 'Todo', statusId: 'o-todo' } })
+  assert.deepEqual(statusReads(stub).map((r) => Object.keys(r.variables).length), [50, 10], 'ENG-1 once; eng-1, nope and 42 never sent')
+  assert.equal(statusReads(stub)[0].variables.i0, 'ENG-1')
+  assert.equal(stub.requests.every((r) => r.auth === 'good-key'), true)
+  assert.equal(stub.of('issueUpdate').length, 0, 'a read only')
+  // No cache: a second call reads again and sees a change
+  stub.issues['ENG-1'].state = 'e-review'
+  assert.deepEqual(await writer.statusesOf(['ENG-1']), { 'ENG-1': { status: 'In Review', statusId: 'e-review' } })
+  assert.equal(statusReads(stub).length, 3)
+  assert.deepEqual(await writer.statusesOf([]), {}, 'nothing to ask: no request')
+  assert.equal(statusReads(stub).length, 3)
+})
+
+test("statusesOf (W3c): the chips' look-up is unchanged (no state id)", async (t) => {
+  const stub = await linearStub(t)
+  const linear = createLinearService({ key: slotWith('good-key'), endpoint: stub.url })
+  await linear.issues(['TOW-1'])
+  assert.equal(stub.requests[0].query, 'query ($i0: String!) {\ni0: issue(id: $i0) { identifier title url state { name type color } }\n}')
+  await linear.statusesOf(['TOW-1'])
+  assert.equal(stub.requests[1].query, 'query ($i0: String!) {\ni0: issue(id: $i0) { identifier state { id name } }\n}')
+})
+
+test('statusesOf (W3c): no key is NOT_CONFIGURED with no request; Linear failing is UPSTREAM; the caller\'s abort comes back as it was', async (t) => {
+  const stub = await linearWritesStub(t)
+  await assert.rejects(writerOver(stub.url, null).statusesOf(['ENG-1']), (e) => e.code === 'NOT_CONFIGURED' && e.message === NO_KEY)
+  await assert.rejects(writerOver(stub.url, null).statusesOf([]), (e) => e.code === 'NOT_CONFIGURED', 'no key, even with nothing to ask')
+  assert.equal(stub.requests.length, 0)
+  await assert.rejects(writerOver(stub.url, 'secret-bad-key').statusesOf(['ENG-1']), (e) => e.code === 'UPSTREAM' && e.message === 'Linear rejected the API key' && !e.message.includes('secret-bad-key'))
+  const limited = writerOver((await linearWritesStub(t, { batchError: 'Rate limit exceeded' })).url)
+  await assert.rejects(limited.statusesOf(['ENG-1']), (e) => e.code === 'UPSTREAM' && e.message === 'Linear: Rate limit exceeded')
+  const nulls = writerOver((await linearWritesStub(t, { batchNulls: 'Rate limit exceeded' })).url)
+  await assert.rejects(nulls.statusesOf(['ENG-1', 'OPS-2']), (e) => e.code === 'UPSTREAM' && e.message === 'Linear: Rate limit exceeded', 'every alias null beside a failure: not "all gone"')
+  const down = writerOver((await linearStub(t, { status: 503 })).url)
+  await assert.rejects(down.statusesOf(['ENG-1']), (e) => e.code === 'UPSTREAM' && e.message === 'Linear API returned 503')
+  const sent = statusReads(stub).length
+  const ac = new AbortController()
+  ac.abort()
+  await assert.rejects(writerOver(stub.url).statusesOf(['ENG-1'], ac.signal), (e) => e.code !== 'UPSTREAM' && e.name === 'AbortError')
+  assert.equal(statusReads(stub).length, sent, 'an aborted read sends nothing')
+  await assert.rejects(writerOver(stub.url).statusesOf('ENG-1'), (e) => e.code === 'BAD_REQUEST')
+})
+
+test("statusesOf (W3c): an abort while Linear thinks rejects at once as it came; Linear not answering in time is UPSTREAM", async (t) => {
+  const server = createServer(() => {}) // never answers
+  await new Promise((r) => server.listen(0, '127.0.0.1', r))
+  t.after(() => {
+    server.closeAllConnections()
+    server.close()
+  })
+  const url = `http://127.0.0.1:${server.address().port}/graphql`
+  const slow = createLinearService({ key: slotWith('good-key'), endpoint: url, timeoutMs: 100 })
+  await assert.rejects(slow.statusesOf(['ENG-1']), (e) => e.code === 'UPSTREAM' && e.message === "Linear didn't answer in 0.1 s")
+  const patient = createLinearService({ key: slotWith('good-key'), endpoint: url, timeoutMs: 60_000 })
+  const ac = new AbortController()
+  const read = patient.statusesOf(['ENG-1'], ac.signal)
+  setTimeout(() => ac.abort(), 50)
+  await assert.rejects(read, (e) => e.code !== 'UPSTREAM' && e.name === 'AbortError')
+})
+
+test('the Linear plugin\'s ticket writer reads statuses (W3c)', async (t) => {
+  const project = { id: 'p1', settings: {}, repositories: [], globalSessions: [] }
+  const s = await setup(t, { projects: { require: () => project, all: () => [project] } })
+  assert.equal(typeof s.registry.ticketWriters('p1')[0].statusesOf, 'function')
+})
+
+test('statusesOf (W3c): a null alias with an error other than "not found" is UPSTREAM, not a missing ticket', async (t) => {
+  const stub = await linearWritesStub(t, { aliasError: 'Internal server error' })
+  await assert.rejects(writerOver(stub.url).statusesOf(['ENG-1', 'OPS-2']), (e) => e.code === 'UPSTREAM' && e.message === 'Linear: Internal server error')
+  // An error tied to no alias is a failure too, even with every alias answered
+  const unpinned = await linearWritesStub(t, { batchRaw: { data: { i0: { identifier: 'ENG-1', state: { id: 'e-progress', name: 'In Progress' } } }, errors: [{ message: 'Something went wrong' }] } })
+  await assert.rejects(writerOver(unpinned.url).statusesOf(['ENG-1']), (e) => e.code === 'UPSTREAM' && e.message === 'Linear: Something went wrong')
+  // A "not found" that only contains the words, not Linear's own error, is no excuse
+  const vague = await linearWritesStub(t, { batchRaw: { data: { i0: null }, errors: [{ message: 'Team not found in cache', path: ['i0'] }] } })
+  await assert.rejects(writerOver(vague.url).statusesOf(['ENG-1']), (e) => e.code === 'UPSTREAM')
+  // A null alias with no error at all is left out
+  const quiet = await linearWritesStub(t, { batchRaw: { data: { i0: null } } })
+  assert.deepEqual(await writerOver(quiet.url).statusesOf(['ENG-1']), {})
+})
+
+test('statusesOf (W3c): a batch Linear answers with no data because one issue is missing is asked again one id at a time', async (t) => {
+  const stub = await linearWritesStub(t, { nonNullIssue: true })
+  const answer = await writerOver(stub.url).statusesOf(['ENG-1', 'ENG-404'])
+  assert.deepEqual(answer, { 'ENG-1': { status: 'In Progress', statusId: 'e-progress' } })
+  assert.deepEqual(statusReads(stub).map((r) => Object.values(r.variables)), [['ENG-1', 'ENG-404'], ['ENG-1'], ['ENG-404']])
+  // No data with any other error is UPSTREAM, with no retry
+  const limited = await linearWritesStub(t, { batchRaw: { data: null, errors: [{ message: 'Entity not found: Issue' }, { message: 'Rate limit exceeded' }] } })
+  await assert.rejects(writerOver(limited.url).statusesOf(['ENG-1', 'OPS-2']), (e) => e.code === 'UPSTREAM' && e.message === 'Linear: Rate limit exceeded')
+  assert.equal(statusReads(limited).length, 1)
+})
+
+test('statusesOf (W3c): a malformed reply is UPSTREAM', async (t) => {
+  for (const batchRaw of [{ data: {}, errors: 'oops' }, { data: {}, errors: [{ message: 42 }] }, { data: {}, errors: [null] }, { data: null }]) {
+    const stub = await linearWritesStub(t, { batchRaw })
+    await assert.rejects(writerOver(stub.url).statusesOf(['ENG-1']), (e) => e.code === 'UPSTREAM', JSON.stringify(batchRaw))
+  }
+})
+
+/** Adds issues ENG-100 … to a writes stub, all In Progress; returns their ids */
+function addIssues(stub, count) {
+  const ids = Array.from({ length: count }, (_, i) => `ENG-${100 + i}`)
+  for (const id of ids) stub.issues[id] = { id: `uuid-${id}`, team: 'ENG', state: 'e-progress' }
+  return ids
+}
+
+test('statusesOf (W3c): one missing ticket in a batch Linear answers with no data costs a few requests, by halves', async (t) => {
+  const stub = await linearWritesStub(t, { nonNullIssue: true })
+  const present = addIssues(stub, 49)
+  const ids = [...present.slice(0, 20), 'ENG-404', ...present.slice(20)]
+  const answer = await writerOver(stub.url).statusesOf(ids)
+  assert.deepEqual(Object.keys(answer).sort(), [...present].sort())
+  assert.equal(answer['ENG-100'].statusId, 'e-progress')
+  assert.ok(statusReads(stub).length <= 13, `${statusReads(stub).length} requests`)
+})
+
+test('statusesOf (W3c): a ticket Linear said is missing is asked alone for 10 minutes, then forgotten once it answers', async (t) => {
+  for (const nonNullIssue of [true, false]) {
+    const stub = await linearWritesStub(t, { nonNullIssue })
+    let clock = 1_000_000
+    const linear = createLinearService({ key: slotWith('good-key'), endpoint: stub.url, now: () => clock })
+    const ids = ['ENG-1', 'ENG-404', 'OPS-2', 'ENG-405']
+    const reads = () => statusReads(stub).length
+    const expected = { 'ENG-1': { status: 'In Progress', statusId: 'e-progress' }, 'OPS-2': { status: 'Todo', statusId: 'o-todo' } }
+    assert.deepEqual(await linear.statusesOf(ids), expected)
+    let before = reads()
+    assert.deepEqual(await linear.statusesOf(ids), expected)
+    assert.equal(reads() - before, 3, 'steady state: 1 batch + 2 missing alone')
+    assert.deepEqual(statusReads(stub).slice(before).map((r) => Object.values(r.variables)).sort(), [['ENG-1', 'OPS-2'], ['ENG-404'], ['ENG-405']].sort())
+    // A remembered ticket that comes back is answered and forgotten
+    stub.issues['ENG-404'] = { id: 'uuid-eng-404', team: 'ENG', state: 'e-review' }
+    before = reads()
+    assert.deepEqual(await linear.statusesOf(ids), { ...expected, 'ENG-404': { status: 'In Review', statusId: 'e-review' } })
+    assert.equal(reads() - before, 3)
+    before = reads()
+    await linear.statusesOf(ids)
+    assert.equal(reads() - before, 2, 'ENG-404 back in the batch; ENG-405 still alone')
+    // After 10 minutes unseen, a missing ticket goes back into the batch
+    clock += 600_000
+    before = reads()
+    await linear.statusesOf(['ENG-1', 'ENG-405'])
+    assert.deepEqual(statusReads(stub)[before].variables, { i0: 'ENG-1', i1: 'ENG-405' }, `nonNullIssue ${nonNullIssue}`)
+  }
+})
+
+test('statusesOf (W3c): an alias left out of the reply, or an issue with no status name, is UPSTREAM', async (t) => {
+  for (const batchRaw of [{ data: {} }, { data: { i0: { identifier: 'ENG-1', state: { id: 'x' } } } }, { data: { i0: { identifier: 'ENG-1' } } }, { data: { i0: 'ENG-1' } }]) {
+    const stub = await linearWritesStub(t, { batchRaw })
+    await assert.rejects(writerOver(stub.url).statusesOf(['ENG-1']), (e) => e.code === 'UPSTREAM', JSON.stringify(batchRaw))
+  }
+})
+
+test('statusesOf (W3c): an abort between the halves sends no more requests', async (t) => {
+  const stub = await linearWritesStub(t, { nonNullIssue: true })
+  const ac = new AbortController()
+  let calls = 0
+  const buffered = async (url, init) => {
+    const res = await fetch(url, init)
+    const text = await res.text()
+    if (++calls === 1) ac.abort()
+    return new Response(text, { status: res.status, headers: res.headers })
+  }
+  const linear = createLinearService({ key: slotWith('good-key'), endpoint: stub.url, fetch: buffered })
+  await assert.rejects(linear.statusesOf(['ENG-1', 'ENG-404'], ac.signal), (e) => e.code !== 'UPSTREAM' && e.name === 'AbortError')
+  assert.equal(statusReads(stub).length, 1)
 })

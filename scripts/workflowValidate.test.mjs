@@ -22,7 +22,7 @@ const triggerMessages = (kind, config) => NODE_DEFS[kind].check(config).map((p) 
 
 test('registry: the trigger kinds (W3a): one next port, no outputs, nothing outside the run', () => {
   assert.deepEqual(Object.keys(NODE_DEFS).filter((k) => NODE_DEFS[k].group === 'trigger'), [...TRIGGER_KINDS])
-  assert.deepEqual(TRIGGER_KINDS.map((k) => NODE_DEFS[k].label), ['Run by hand', 'On a schedule', 'On a PR event', 'When a task starts'])
+  assert.deepEqual(TRIGGER_KINDS.map((k) => NODE_DEFS[k].label), ['Run by hand', 'On a schedule', 'On a PR event', 'When a task starts', "When a ticket's status changes"])
   for (const k of TRIGGER_KINDS) {
     assert.equal(isTriggerKind(k), true, k)
     assert.deepEqual(portsOf(node('t', k, {})), ['next'], k)
@@ -32,7 +32,7 @@ test('registry: the trigger kinds (W3a): one next port, no outputs, nothing outs
   assert.equal(isTriggerKind('action.shell'), false)
   assert.equal(isTriggerKind('trigger.nope'), false)
   assert.deepEqual([...PR_TRIGGER_EVENTS], ['checksFailed', 'checksPassed', 'comments', 'conflict', 'merged', 'closed', 'approved', 'changesRequested'])
-  assert.deepEqual([...RUN_BY], ['user', 'mcp', 'trek', 'schedule', 'pr', 'task'])
+  assert.deepEqual([...RUN_BY], ['user', 'mcp', 'trek', 'schedule', 'pr', 'task', 'ticket'])
 })
 
 test('registry: a schedule trigger needs a cron that runs at most every 5 minutes, a time zone, and a whole pin or none', () => {
@@ -518,7 +518,7 @@ test('scope per trigger kind (W3a): trigger.* typed per kind; task.* only under 
   const manual = at(node('t', 'trigger.manual'))
   assert.deepEqual(Object.keys(fieldOf(manual, 'trigger').fields), ['kind', 'by', 'test'])
   assert.deepEqual(fieldOf(fieldOf(manual, 'trigger'), 'kind'), { kind: 'enum', values: ['manual'] })
-  assert.deepEqual(fieldOf(fieldOf(manual, 'trigger'), 'by'), { kind: 'enum', values: ['user', 'mcp', 'trek', 'schedule', 'pr', 'task'] })
+  assert.deepEqual(fieldOf(fieldOf(manual, 'trigger'), 'by'), { kind: 'enum', values: ['user', 'mcp', 'trek', 'schedule', 'pr', 'task', 'ticket'] })
   assert.deepEqual(fieldOf(fieldOf(manual, 'trigger'), 'test'), { kind: 'boolean' })
   const schedule = at(node('t', 'trigger.schedule', SCHEDULE))
   assert.deepEqual(fieldOf(fieldOf(schedule, 'trigger'), 'kind'), { kind: 'enum', values: ['schedule'] })
@@ -648,4 +648,114 @@ test('PR triggers (W3b): approved and changes requested are events; their test e
   assert.deepEqual(sampleTrigger(pr, 0, null), { event: 'approved', checks: [], comments: 0 })
   assert.equal(checkTestTrigger(pr, sampleTrigger(pr, 0, null)).ok, true)
   assert.deepEqual(sampleTrigger(node('t', 'trigger.pr', { events: ['changesRequested'] }), 0, null), { event: 'changesRequested', checks: [], comments: 0 })
+})
+
+// ---- W3c: the ticket trigger ----------------------------------------------------------------------
+
+import { ticketTriggerStatuses } from '../src/shared/workflows/registry.ts'
+import { MAX_TICKET_TRIGGER_STATUSES } from '../src/shared/model/workflows.ts'
+
+const TICKET = { to: ['In Review'], from: [] }
+
+test("registry (W3c): When a ticket's status changes: a trigger with one next port; its runs always have a worktree", () => {
+  assert.equal(isTriggerKind('trigger.ticket'), true)
+  assert.equal(TRIGGER_KINDS.at(-1), 'trigger.ticket')
+  assert.equal(NODE_DEFS['trigger.ticket'].label, "When a ticket's status changes")
+  assert.equal(NODE_DEFS['trigger.ticket'].group, 'trigger')
+  assert.deepEqual(portsOf(node('t', 'trigger.ticket', TICKET)), ['next'])
+  assert.deepEqual(portsOf(node('t', 'trigger.ticket', TICKET, { onError: 'route' })), ['next'], 'a trigger has no error port')
+  assert.equal(triggerNeedsWorktree(node('t', 'trigger.ticket', TICKET)), true)
+  assert.equal(MAX_TICKET_TRIGGER_STATUSES, 20)
+  assert.equal(RUN_BY.at(-1), 'ticket')
+})
+
+test('registry (W3c): a ticket trigger needs 1–20 To names and 0–20 From names, fixed names of at most 100 characters, each once', () => {
+  const m = (config) => triggerMessages('trigger.ticket', config)
+  assert.deepEqual(m(TICKET), [])
+  assert.deepEqual(m({ to: ['In Review', 'Done'], from: ['In Progress'] }), [])
+  assert.deepEqual(m({ to: ['In Review'] }), [], 'no From: any status')
+  assert.deepEqual(m({ to: ['x'.repeat(100)], from: Array.from({ length: 20 }, (_, i) => `S${i}`) }), [])
+  assert.deepEqual(m({ to: [], from: [] }), ['to: Pick at least one status to change to'])
+  assert.deepEqual(m({}), ['to: Pick at least one status to change to'])
+  assert.deepEqual(m({ to: 'In Review' }), ['to: Pick at least one status to change to'])
+  assert.deepEqual(m({ to: Array.from({ length: 21 }, (_, i) => `S${i}`) }), ['to: To: pick at most 20 statuses'])
+  assert.deepEqual(m({ to: ['Done'], from: Array.from({ length: 21 }, (_, i) => `S${i}`) }), ['from: From: pick at most 20 statuses'])
+  assert.deepEqual(m({ to: ['Done'], from: 'In Review' }), ['from: From must be a list of statuses'])
+  assert.deepEqual(m({ to: ['  ', 3, 'x'.repeat(101), '{{ ticket.id }}'] }), [
+    'to: To: a status is empty',
+    'to: To: a status must be a name',
+    'to: To: a status is longer than 100 characters',
+    'to: To: a status is a name from the list, not a template'
+  ])
+  assert.deepEqual(m({ to: ['Done', ' Done', 'Done'], from: ['A', 'A'] }), ['to: To: Done is picked twice', 'from: From: A is picked twice'])
+  assert.deepEqual(m({ to: ['😀'.repeat(100)] }), [], 'characters, not UTF-16 units')
+})
+
+test('registry (W3c): a ticket trigger name refuses control characters; each problem is said once per list; From = To = one name never fires', () => {
+  const m = (config) => triggerMessages('trigger.ticket', config)
+  assert.deepEqual(m({ to: ['In\nReview'] }), ["to: To: a status can't have control characters"])
+  assert.deepEqual(m({ to: ['Done'], from: ['a\u200bb', 'Todo\u0007'] }), ["from: From: a status can't have control characters"])
+  assert.deepEqual(m({ to: [' Done\n'] }), [], 'surrounding whitespace is trimmed first')
+  assert.deepEqual(m({ to: [1, 2, 3, '', ' '] }), ['to: To: a status must be a name', 'to: To: a status is empty'])
+  assert.deepEqual(m({ to: ['A', 'A', 'A', 'B', 'B'] }), ['to: To: A is picked twice', 'to: To: B is picked twice'])
+  assert.deepEqual(m({ to: ['Done'], from: ['Done'] }), ['from: From and To are the same status: this trigger never fires'])
+  assert.deepEqual(m({ to: [' Done'], from: ['Done '] }), ['from: From and To are the same status: this trigger never fires'], 'compared trimmed')
+  assert.deepEqual(m({ to: ['B'], from: ['A', 'B'] }), [], 'A → B fires')
+  assert.deepEqual(m({ to: ['A', 'B'], from: ['B'] }), [], 'B → A fires')
+  assert.deepEqual(ticketTriggerStatuses({ to: ['In\nReview', 'Done'], from: ['x\u202ey'] }), { to: ['Done'], from: [] }, 'the lenient reader drops them too')
+  // A saved name can always be test-run
+  const t = node('t', 'trigger.ticket', { to: ['Done'], from: [] })
+  assert.equal(checkTestTrigger(t, sampleTrigger(t, 0, null)).ok, true)
+})
+
+test('ticketTriggerStatuses (W3c): the names read leniently, trimmed, each once, in order; an empty From is any status', () => {
+  assert.deepEqual(ticketTriggerStatuses({ to: [' In Review ', 'Done', 'In Review', '', 7, '{{ x }}', 'y'.repeat(101)], from: ['In Progress'] }), { to: ['In Review', 'Done'], from: ['In Progress'] })
+  assert.deepEqual(ticketTriggerStatuses({}), { to: [], from: [] })
+  assert.deepEqual(ticketTriggerStatuses({ to: 'Done', from: null }), { to: [], from: [] })
+})
+
+test('scope (W3c): a ticket trigger types trigger.from, trigger.to and trigger.byWorkflow; ticket.* as always', () => {
+  const s = scopeAt(chain(node('t', 'trigger.ticket', TICKET)), 'end')
+  assert.deepEqual(Object.keys(fieldOf(s, 'trigger').fields), ['kind', 'by', 'test', 'from', 'to', 'byWorkflow'])
+  assert.deepEqual(fieldOf(fieldOf(s, 'trigger'), 'kind'), { kind: 'enum', values: ['ticket'] })
+  assert.deepEqual(fieldOf(fieldOf(s, 'trigger'), 'from'), { kind: 'string' })
+  assert.deepEqual(fieldOf(fieldOf(s, 'trigger'), 'to'), { kind: 'string' })
+  assert.deepEqual(fieldOf(fieldOf(s, 'trigger'), 'byWorkflow'), { kind: 'boolean' })
+  assert.equal(fieldOf(s, 'task'), undefined)
+  const note = (text) => node('n', 'action.setNote', { note: text, mode: 'replace' })
+  assert.deepEqual(messages(chain(node('t', 'trigger.ticket', TICKET), [note('{{ ticket.id }}: {{ trigger.from }} → {{ trigger.to }} {{ trigger.byWorkflow }}')])), [])
+  assert.deepEqual(messages(chain(node('t', 'trigger.ticket', TICKET), [node('sh', 'action.shell', { command: 'make' })])), [], 'a worktree on every run')
+  assert.deepEqual(messages(chain(node('t', 'trigger.pr', { events: ['merged'] }), [note('{{ trigger.to }}')])), ['error:n:unknown property trigger.to'])
+  const inputs = [{ key: 'env', label: 'Env', type: 'string', required: true }]
+  assert.deepEqual(validateWorkflow(chain(node('t', 'trigger.ticket', TICKET), [], inputs)).map((p) => p.message), ["An event can't fill Env: make it optional"])
+})
+
+test("checkTestTrigger (W3c): a ticket test event: from and to are status names (to one of the trigger's, from one of its From when it has any), byWorkflow yes or no", () => {
+  const no = (problem) => ({ ok: false, problem })
+  const any = node('t', 'trigger.ticket', { to: ['In Review', 'Done'], from: [] })
+  const narrow = node('t', 'trigger.ticket', { to: ['In Review'], from: ['In Progress', 'Todo'] })
+  assert.deepEqual(checkTestTrigger(any, { from: 'Backlog', to: 'Done' }), { ok: true, trigger: { kind: 'ticket', test: true, from: 'Backlog', to: 'Done', byWorkflow: false } })
+  assert.deepEqual(checkTestTrigger(any, { from: 'In Progress', to: 'In Review', byWorkflow: true }), { ok: true, trigger: { kind: 'ticket', test: true, from: 'In Progress', to: 'In Review', byWorkflow: true } })
+  assert.deepEqual(checkTestTrigger(narrow, { from: 'Todo', to: 'In Review' }).ok, true)
+  assert.deepEqual(checkTestTrigger(any, { from: 'Backlog', to: 'Canceled' }), no("to must be one of this trigger's statuses: In Review, Done"))
+  assert.deepEqual(checkTestTrigger(narrow, { from: 'Backlog', to: 'In Review' }), no("from must be one of this trigger's From statuses: In Progress, Todo"))
+  assert.deepEqual(checkTestTrigger(any, { to: 'Done' }), no('from must be a status name of at most 100 characters'))
+  assert.deepEqual(checkTestTrigger(any, { from: 'Backlog' }), no('to must be a status name of at most 100 characters'))
+  assert.deepEqual(checkTestTrigger(any, { from: '  ', to: 'Done' }), no('from must be a status name of at most 100 characters'))
+  assert.deepEqual(checkTestTrigger(any, { from: 'x'.repeat(101), to: 'Done' }), no('from must be a status name of at most 100 characters'))
+  assert.deepEqual(checkTestTrigger(any, { from: 'a\nb', to: 'Done' }), no('from must be a status name of at most 100 characters'))
+  assert.deepEqual(checkTestTrigger(any, { from: 3, to: 'Done' }), no('from must be a status name of at most 100 characters'))
+  assert.deepEqual(checkTestTrigger(any, { from: 'Backlog', to: 'Done', byWorkflow: 'yes' }), no('byWorkflow must be true or false'))
+  assert.deepEqual(checkTestTrigger(any, { from: 'Backlog', to: 'Done', byWorkflow: null }), no('byWorkflow must be true or false'))
+  assert.deepEqual(checkTestTrigger(any, { from: 'Backlog', to: 'Done', event: 'merged' }), no('no test event field named event'))
+  assert.deepEqual(checkTestTrigger(node('t', 'trigger.ticket', { to: [], from: [] }), { from: 'A', to: 'B' }), no('this trigger has no statuses: pick at least one'))
+})
+
+test("sampleTrigger (W3c): a ticket's first From name (else In Progress) to its first To name, not by a workflow; checkTestTrigger takes it", () => {
+  const any = node('t', 'trigger.ticket', { to: ['Done', 'In Review'], from: [] })
+  const narrow = node('t', 'trigger.ticket', { to: [' In Review '], from: ['Todo', 'In Progress'] })
+  assert.deepEqual(sampleTrigger(any, 0, null), { from: 'In Progress', to: 'Done', byWorkflow: false })
+  assert.deepEqual(sampleTrigger(narrow, 0, 'feature/x'), { from: 'Todo', to: 'In Review', byWorkflow: false })
+  assert.deepEqual(sampleTrigger(node('t', 'trigger.ticket', {}), 0, null), { from: 'In Progress', to: 'In Review', byWorkflow: false })
+  for (const t of [any, narrow]) assert.equal(checkTestTrigger(t, sampleTrigger(t, 0, null)).ok, true)
 })

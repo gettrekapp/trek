@@ -88,6 +88,9 @@ export function defaultConfig(kind: NodeKind, ctx: DefaultsContext): Record<stri
       return { events: ['checksFailed'] }
     case 'trigger.task':
       return {}
+    case 'trigger.ticket':
+      // To is picked from the provider's list (at least one); From empty: any status
+      return { to: [], from: [] }
     case 'logic.if':
       return { condition: '' }
     case 'logic.end':
@@ -142,6 +145,7 @@ const ID_BASE: Record<NodeKind, string> = {
   'trigger.schedule': 'schedule',
   'trigger.pr': 'prEvent',
   'trigger.task': 'taskStart',
+  'trigger.ticket': 'ticket',
   'logic.if': 'if',
   'logic.end': 'end',
   'logic.wait': 'wait',
@@ -175,7 +179,7 @@ export type PaletteGroup = { group: NodeGroup; title: string; kinds: readonly No
 
 /** The palette, in order; a kind a server may not run is shown only by one that does (paletteGroups) */
 export const PALETTE: readonly PaletteGroup[] = [
-  { group: 'trigger', title: 'Triggers', kinds: ['trigger.manual', 'trigger.schedule', 'trigger.pr', 'trigger.task'] },
+  { group: 'trigger', title: 'Triggers', kinds: ['trigger.manual', 'trigger.schedule', 'trigger.pr', 'trigger.task', 'trigger.ticket'] },
   {
     group: 'action',
     title: 'Actions',
@@ -191,13 +195,14 @@ export const PALETTE: readonly PaletteGroup[] = [
 /**
  * The palette's groups for this server: Decide only with `workflowDecide`, Request decision only with
  * `workflowRequest`, the event triggers only with `workflowTriggers`, Set ticket status and Comment on PR
- * only with `workflowWrites` (an older server refuses those kinds); a group with nothing left goes. Run by
- * hand is always offered.
+ * only with `workflowWrites`, the ticket trigger only with `workflowTicketTrigger` (an older server refuses
+ * those kinds); a group with nothing left goes. Run by hand is always offered.
  */
-export function paletteGroups(decide: boolean, request = false, triggers = false, writes = false): readonly PaletteGroup[] {
+export function paletteGroups(decide: boolean, request = false, triggers = false, writes = false, ticket = false): readonly PaletteGroup[] {
   const offered = (k: NodeKind): boolean => {
     if (k === 'decide.ask') return decide
     if (k === 'decide.request') return request
+    if (k === 'trigger.ticket') return ticket
     if (NODE_DEFS[k].group === 'trigger' && k !== 'trigger.manual') return triggers
     if ((WRITE_KINDS as readonly NodeKind[]).includes(k)) return writes
     return true
@@ -205,9 +210,12 @@ export function paletteGroups(decide: boolean, request = false, triggers = false
   return PALETTE.map((g) => ({ ...g, kinds: g.kinds.filter(offered) })).filter((g) => g.kinds.length > 0)
 }
 
-/** The trigger kinds this server runs (the inspector's Replace trigger): Run by hand, and the event triggers with `workflowTriggers` */
-export function triggerChoices(triggers: boolean): readonly NodeKind[] {
-  return paletteGroups(true, true, triggers).find((g) => g.group === 'trigger')?.kinds ?? []
+/**
+ * The trigger kinds this server runs (the inspector's Replace trigger): Run by hand, the event triggers with
+ * `workflowTriggers`, the ticket trigger with `workflowTicketTrigger` (W3c)
+ */
+export function triggerChoices(triggers: boolean, ticket = false): readonly NodeKind[] {
+  return paletteGroups(true, true, triggers, false, ticket).find((g) => g.group === 'trigger')?.kinds ?? []
 }
 
 /**
@@ -263,6 +271,7 @@ export const KIND_LINES: Record<NodeKind, string> = {
   'trigger.schedule': 'Starts at set times',
   'trigger.pr': 'Starts when a pull request changes',
   'trigger.task': 'Starts when you start a task with it',
+  'trigger.ticket': "Starts when a linked ticket's status changes",
   'logic.if': 'Goes one of two ways on a condition',
   'logic.end': 'Ends the run',
   'logic.wait': 'Waits some minutes',

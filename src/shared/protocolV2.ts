@@ -326,6 +326,12 @@ export const CAPABILITY = {
    * `ticket.status` and `pr.comment` history kinds
    */
   workflowWrites: 'workflowWrites',
+  /**
+   * Workflows' ticket trigger (W3c): the `trigger.ticket` node kind (a linked ticket's status change, read
+   * by the server every minute), `by: 'ticket'` runs with `trigger.from` / `to` / `byWorkflow`, and
+   * `workflow.run`'s ticket test event
+   */
+  workflowTicketTrigger: 'workflowTicketTrigger',
   /** Tasks: `task.save`, `task.setCompleted`, `task.setArchived`, `task.delete`, `task.reorder`, `task.start`, `Project.tasks` and the `tasksEnabled` setting */
   tasks: 'tasks',
   /** `plugins.install` and `plugins.remove`: a client may install a plugin on the server, or remove one (theme plugins) */

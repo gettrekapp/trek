@@ -20,11 +20,13 @@ function requireIssueIds(value: unknown): string[] {
 
 export function setupLinear(host: ServerPluginHost, options: { fetch?: typeof fetch } = {}) {
   const linear = createLinearService({ key: host.secret('linear'), endpoint: host.testEndpoint('TREK_SERVER_LINEAR_URL'), fetch: options.fetch })
-  // Workflows W3b: Set ticket status and its status list
+  // Workflows W3b: Set ticket status and its status list; W3c: the linked tickets' statuses for the ticket watcher
   const ticketWriter: TicketWriter = {
     id: linearTickets.id,
     listStatuses: (signal) => linear.workflowStates(signal),
-    setStatus: (ticketId, status, signal) => linear.setStatus(ticketId, status, signal)
+    setStatus: (ticketId, status, signal) => linear.setStatus(ticketId, status, signal),
+    // Workflows W3c: the ticket watcher's read of linked tickets' statuses
+    statusesOf: (ids, signal) => linear.statusesOf(ids, signal)
   }
   return {
     handlers: {

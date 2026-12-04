@@ -2,10 +2,11 @@
 // expressions against the properties guaranteed to reach it. Shared by the server (save, run) and
 // the canvas (problems strip, inspector autocomplete).
 import type { PrTriggerEvent, PropertyType, RunTriggerFields, Workflow, WorkflowNode, WorkflowProblem } from '../model/workflows.ts'
+import { MAX_TICKET_STATUS } from '../model/workflows.ts'
 import { T, baseScope, typeAt } from './properties.ts'
 import { checkExpr } from './expr.ts'
 import { checkShellTemplate, checkTemplate } from './template.ts'
-import { NODE_DEFS, isNodeKind, isObject, isTriggerKind, portsOf, prTriggerEvents, triggerNeedsWorktree } from './registry.ts'
+import { NODE_DEFS, isNodeKind, isObject, isTriggerKind, portsOf, prTriggerEvents, ticketTriggerStatuses, triggerNeedsWorktree } from './registry.ts'
 import { DEFAULT_AGENT_ID } from '../plugins/agents.ts'
 import { JEV_NEEDS_KEY } from './decide.ts'
 import { MAX_CHECK_NAME, MAX_FAILED_NAMES } from '../prWatch.ts'
@@ -292,7 +293,8 @@ const TEST_FIELDS: Record<string, readonly string[]> = {
   'trigger.manual': [],
   'trigger.schedule': ['slot'],
   'trigger.pr': ['event', 'checks', 'comments'],
-  'trigger.task': ['task']
+  'trigger.task': ['task'],
+  'trigger.ticket': ['from', 'to', 'byWorkflow']
 }
 /** The largest time a Date can hold (milliseconds since 1970) */
 const MAX_DATE = 8.64e15
@@ -304,7 +306,8 @@ const TASK_FIELD_MAX: Record<'id' | 'title' | 'description' | 'branch', number> 
 /**
  * Checks a hand run's test event (`workflow.run`'s `trigger`) against the workflow's trigger (W3a):
  * its kind's fields with their types, nothing else. Run by hand takes none (absent or `{}`); the others
- * come back with `test: true`. A PR test event must be one of the trigger's events.
+ * come back with `test: true`. A PR test event must be one of the trigger's events; a ticket test event's
+ * `to` one of the trigger's To names and its `from` one of its From names (any name when From is empty).
  */
 export function checkTestTrigger(trigger: Pick<WorkflowNode, 'kind' | 'config'>, fields: unknown): { ok: true; trigger: RunTriggerFields } | { ok: false; problem: string } {
   const no = (problem: string): { ok: false; problem: string } => ({ ok: false, problem })
@@ -350,12 +353,28 @@ export function checkTestTrigger(trigger: Pick<WorkflowNode, 'kind' | 'config'>,
       }
       return { ok: true, trigger: { kind: 'task', test: true, task: { id: t.id as string, title: t.title as string, description: t.description as string, branch: t.branch as string } } }
     }
+    case 'trigger.ticket': {
+      const statuses = ticketTriggerStatuses(trigger.config ?? {})
+      if (statuses.to.length === 0) return no('this trigger has no statuses: pick at least one')
+      // A status name as a tracker gives one: text, not blank, at most MAX_TICKET_STATUS characters, no control characters
+      const isName = (v: unknown): v is string => typeof v === 'string' && v.trim() !== '' && Array.from(v).length <= MAX_TICKET_STATUS && !CONTROL_CHARS.test(v)
+      const { from, to } = f
+      if (!isName(from)) return no(`from must be a status name of at most ${MAX_TICKET_STATUS} characters`)
+      if (!isName(to)) return no(`to must be a status name of at most ${MAX_TICKET_STATUS} characters`)
+      if (!statuses.to.includes(to)) return no(`to must be one of this trigger's statuses: ${statuses.to.join(', ')}`)
+      if (statuses.from.length > 0 && !statuses.from.includes(from)) return no(`from must be one of this trigger's From statuses: ${statuses.from.join(', ')}`)
+      const byWorkflow = f.byWorkflow === undefined ? false : f.byWorkflow
+      if (typeof byWorkflow !== 'boolean') return no('byWorkflow must be true or false')
+      return { ok: true, trigger: { kind: 'ticket', test: true, from, to, byWorkflow } }
+    }
   }
 }
 
 /**
  * The Run dialog's test event prefill (W3a): a schedule's slot now; a PR's first event (checks ["build"]
- * when it is checksFailed, 1 comment when comments); a sample task on the subject's branch. Run by hand: none.
+ * when it is checksFailed, 1 comment when comments); a sample task on the subject's branch; a ticket's
+ * first From name (else "In Progress") to its first To name (else "In Review"), not by a workflow (W3c).
+ * Run by hand: none.
  */
 export function sampleTrigger(trigger: Pick<WorkflowNode, 'kind' | 'config'>, now: number, subjectBranch: string | null): Record<string, unknown> {
   switch (trigger.kind) {
@@ -367,6 +386,10 @@ export function sampleTrigger(trigger: Pick<WorkflowNode, 'kind' | 'config'>, no
     }
     case 'trigger.task':
       return { task: { id: 'sample', title: 'Sample task', description: '', branch: subjectBranch ?? '' } }
+    case 'trigger.ticket': {
+      const statuses = ticketTriggerStatuses(trigger.config ?? {})
+      return { from: statuses.from[0] ?? 'In Progress', to: statuses.to[0] ?? 'In Review', byWorkflow: false }
+    }
     default:
       return {}
   }

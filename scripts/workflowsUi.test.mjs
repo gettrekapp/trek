@@ -57,6 +57,11 @@ import {
   statusSelect,
   statusesAsk,
   TICKET_STATUS_HINT,
+  statusChecks,
+  TICKET_TRIGGER_NOTE,
+  ticketTestChoices,
+  ticketTriggerNames,
+  ticketTriggerNamesWith,
   testEventFrom,
   testFormFrom,
   testTaskPicked,
@@ -400,6 +405,8 @@ test('startedByText: who or what started a run, "(test)" for a test event; a ful
   assert.equal(startedByText({ by: 'schedule' }), 'Started by its schedule')
   assert.equal(startedByText({ by: 'pr' }), 'Started by a PR event')
   assert.equal(startedByText({ by: 'task' }), 'Started from a task')
+  assert.equal(startedByText({ by: 'ticket' }), 'Started by a ticket status change')
+  assert.equal(startedByText({ trigger: { kind: 'ticket', by: 'user', test: true, from: 'In Progress', to: 'In Review', byWorkflow: false } }), 'Started by you (test)')
   assert.equal(startedByText({ by: 'user', test: true }), 'Started by you (test)')
   assert.equal(startedByText({ trigger: { kind: 'pr', by: 'pr', test: false, event: 'merged', checks: [], comments: 0 } }), 'Started by a PR event')
   assert.equal(startedByText({ trigger: { kind: 'schedule', by: 'mcp', test: true, slot: 0 } }), 'Started by an agent (test)')
@@ -416,6 +423,8 @@ test('triggerDetailText: what the event was, for the run view', () => {
   assert.equal(triggerDetailText({ kind: 'pr', by: 'pr', test: false, event: 'merged', checks: [], comments: 0 }, 'UTC'), 'merged')
   const task = { id: 't1', title: 'Fix login', description: '', branch: 'task/fix-login' }
   assert.equal(triggerDetailText({ kind: 'task', by: 'task', test: false, task }, 'UTC'), 'task “Fix login”')
+  assert.equal(triggerDetailText({ kind: 'ticket', by: 'ticket', test: false, from: 'In Progress', to: 'In Review', byWorkflow: false }, 'UTC'), 'Ticket: In Progress → In Review')
+  assert.equal(triggerDetailText({ kind: 'ticket', by: 'ticket', test: false, from: 'In Review', to: 'Done', byWorkflow: true }, 'UTC'), 'Ticket: In Review → Done (by a workflow)')
 })
 
 test('triggerDetailText: a time zone this computer doesn\'t know shows the slot in UTC instead of throwing', () => {
@@ -489,7 +498,18 @@ test('slotText / slotFromText: a datetime-local value in this computer\'s time, 
 
 test('testFormFrom: the Test event fields from the shared sample, with safe fallbacks', () => {
   const now = new Date(2026, 0, 5, 9, 0).getTime()
-  assert.deepEqual(testFormFrom({ slot: now }, now), { slot: '2026-01-05T09:00', event: 'checksFailed', checks: '', comments: '0', taskId: SAMPLE_TASK_ID, title: 'Sample task', description: '' })
+  assert.deepEqual(testFormFrom({ slot: now }, now), {
+    slot: '2026-01-05T09:00',
+    event: 'checksFailed',
+    checks: '',
+    comments: '0',
+    taskId: SAMPLE_TASK_ID,
+    title: 'Sample task',
+    description: '',
+    from: 'In Progress',
+    to: '',
+    byWorkflow: false
+  })
   assert.deepEqual(testFormFrom({ event: 'comments', checks: [], comments: 1 }, now).comments, '1')
   assert.deepEqual(testFormFrom({ event: 'checksFailed', checks: ['build', 7], comments: 0 }, now).checks, 'build')
   assert.equal(testFormFrom({ event: 'bogus' }, now).event, 'checksFailed')
@@ -595,4 +615,101 @@ test('statusesAsk: ask with workflowWrites; while the capabilities are unknown, 
   assert.equal(statusesAsk(true, false), 'ask', 'a window whose features need no welcome (the local backend)')
   assert.equal(statusesAsk(false, false), 'wait', 'before the handshake or during a reconnect')
   assert.equal(statusesAsk(false, true), 'ask', 'an older server: the backend answers unsupported without sending')
+})
+
+// ---- Ticket status changed trigger (W3c) ----
+
+test('nodeSummary: a ticket trigger names the statuses it starts on; the row reads the same line (W3c)', () => {
+  const n = (config) => ({ id: 'trigger', kind: 'trigger.ticket', position: { x: 0, y: 0 }, config })
+  assert.equal(nodeSummary(n({ to: ['In Review'], from: [] })), 'Ticket → In Review')
+  assert.equal(nodeSummary(n({ to: ['In Review', 'Done'], from: [] })), 'Ticket → In Review, Done')
+  assert.equal(nodeSummary(n({ to: ['In Review'], from: ['In Progress'] })), 'Ticket In Progress → In Review')
+  assert.equal(nodeSummary(n({ to: ['Done'], from: ['Todo', 'In Progress'] })), 'Ticket Todo, In Progress → Done')
+  assert.equal(nodeSummary(n({ to: [], from: [] })), 'Ticket: no status yet')
+  assert.equal(nodeSummary(n({})), 'Ticket: no status yet')
+  assert.equal(nodeSummary(n({ to: ['x'.repeat(100)], from: [] })), `Ticket → ${'x'.repeat(70)}…`, 'a long line is cut to 80')
+  assert.equal(triggerSummary({ nodes: [n({ to: ['In Review'], from: [] }), end()] }), 'Ticket → In Review')
+})
+
+test('ticketTriggerNames / ticketTriggerNamesWith: the stored names once each, in order; one ticked at the end or unticked', () => {
+  assert.deepEqual(ticketTriggerNames({ to: ['In Review', 'Done', 'In Review', '', '  ', 7, null], from: [] }, 'to'), ['In Review', 'Done'])
+  assert.deepEqual(ticketTriggerNames({ to: 'In Review' }, 'to'), [], 'not a list')
+  assert.deepEqual(ticketTriggerNames({}, 'from'), [])
+  assert.deepEqual(ticketTriggerNamesWith({ to: ['In Review'] }, 'to', 'Done', true), ['In Review', 'Done'])
+  assert.deepEqual(ticketTriggerNamesWith({ to: ['In Review', 'Done'] }, 'to', 'In Review', true), ['In Review', 'Done'], 'already ticked: it stays where it is')
+  assert.deepEqual(ticketTriggerNamesWith({ to: ['In Review', 'Done'] }, 'to', 'In Review', false), ['Done'])
+  assert.deepEqual(ticketTriggerNamesWith({ to: ['Done'] }, 'to', 'Done', false), [], 'none left: its check says so (to) or any status (from)')
+  assert.deepEqual(ticketTriggerNamesWith({}, 'to', 'Todo', true), ['Todo'])
+  assert.deepEqual(ticketTriggerNamesWith({ to: ['Todo', 3, ''] }, 'to', 'Done', true), ['Todo', 'Done'], 'junk dropped')
+  // Built on the cleaned names (as the card and the checkboxes show them)
+  assert.deepEqual(ticketTriggerNamesWith({ to: [' Done ', 'In Review'] }, 'to', 'Done', false), ['In Review'], 'a stored name with spaces unticks')
+  assert.deepEqual(ticketTriggerNamesWith({ to: [' Done '] }, 'to', 'Done', true), ['Done'], 'ticking it again: once, trimmed')
+  assert.deepEqual(
+    ticketTriggerNamesWith({ to: ['Todo', '{{ x }}', 'x'.repeat(101), 'Bad\u0007', 'Todo '] }, 'to', 'Done', true),
+    ['Todo', 'Done'],
+    'invalid stored names dropped on a tick'
+  )
+  assert.deepEqual(ticketTriggerNamesWith({ to: ['Done'], from: ['Todo', ' Todo'] }, 'from', 'In Progress', true), ['Todo', 'In Progress'], 'from: its own list')
+})
+
+test("statusChecks: the provider's statuses as checkboxes with team hints; a ticked name not listed stays first, marked; why there is no list", () => {
+  const list = {
+    provider: 'Tracker',
+    statuses: [
+      { name: 'Backlog', kind: 'backlog', teams: ['ENG', 'OPS'] },
+      { name: 'In Review', kind: 'started', color: '#5e6ad2', teams: ['ENG'] },
+      { name: 'Done', kind: 'completed', teams: ['ENG', 'OPS'] }
+    ]
+  }
+  assert.deepEqual(statusChecks(list, ['Done']), {
+    checks: [
+      { name: 'Backlog', label: 'Backlog', teams: 'ENG OPS', checked: false },
+      { name: 'In Review', label: 'In Review (ENG)', teams: 'ENG', checked: false },
+      { name: 'Done', label: 'Done', teams: 'ENG OPS', checked: true }
+    ],
+    hint: null
+  })
+  assert.deepEqual(
+    statusChecks(list, ['Shipped', 'In Review']).checks.map((c) => [c.name, c.label, c.teams, c.checked]),
+    [
+      ['Shipped', 'Shipped (not found in Tracker)', '', true],
+      ['Backlog', 'Backlog', 'ENG OPS', false],
+      ['In Review', 'In Review (ENG)', 'ENG', true],
+      ['Done', 'Done', 'ENG OPS', false]
+    ]
+  )
+  assert.deepEqual(statusChecks({ provider: 'Tracker', statuses: [] }, []), { checks: [], hint: 'Tracker has no statuses' })
+  // No list: the ticked names as they are, and why
+  assert.deepEqual(statusChecks(null, ['In Review']), { checks: [{ name: 'In Review', label: 'In Review', teams: '', checked: true }], hint: 'Asking the server for the statuses…' })
+  assert.deepEqual(statusChecks({ unsupported: 'no ticket provider is on' }, []), { checks: [], hint: 'no ticket provider is on' })
+  assert.deepEqual(statusChecks({ failed: 'Not connected' }, ['Done']).hint, "Couldn't list the statuses: Not connected")
+  assert.equal(TICKET_TRIGGER_NOTE, 'Runs for worktrees with a linked ticket. Checked about once a minute.')
+})
+
+test("ticketTestChoices: To from the trigger's names, From from its own or the provider's list; the current pick kept first", () => {
+  const list = { provider: 'Tracker', statuses: [{ name: 'Todo', kind: 'unstarted', teams: ['ENG'] }, { name: 'In Progress', kind: 'started', teams: ['ENG'] }, { name: 'Done', kind: 'completed', teams: ['ENG'] }] }
+  assert.deepEqual(ticketTestChoices({ to: ['In Review', 'Done'], from: ['Todo'] }, list, { from: 'Todo', to: 'Done' }), { from: ['Todo'], to: ['In Review', 'Done'] })
+  assert.deepEqual(ticketTestChoices({ to: ['Done'], from: [] }, list, { from: 'In Progress', to: 'Done' }), { from: ['Todo', 'In Progress', 'Done'], to: ['Done'] }, 'any status: the whole list')
+  assert.deepEqual(ticketTestChoices({ to: ['Done'], from: [] }, null, { from: 'In Progress', to: 'Done' }), { from: ['In Progress'], to: ['Done'] }, 'no list yet: the pick alone')
+  assert.deepEqual(ticketTestChoices({ to: ['Done'], from: [] }, { unsupported: 'x' }, { from: '', to: 'Done' }), { from: [], to: ['Done'] })
+  assert.deepEqual(ticketTestChoices({ to: [], from: [] }, list, { from: 'Todo', to: 'In Review' }), { from: ['Todo', 'In Progress', 'Done'], to: ['In Review'] }, 'a pick the list lacks stays')
+})
+
+test('the ticket test event (W3c): its fields from the shared sample, what it sends, and the shared check', () => {
+  const now = new Date(2026, 0, 5, 9, 0).getTime()
+  const form = testFormFrom({ from: 'Todo', to: 'Done', byWorkflow: false }, now)
+  assert.deepEqual([form.from, form.to, form.byWorkflow], ['Todo', 'Done', false])
+  assert.equal(testFormFrom({ from: 'Todo', to: 'Done', byWorkflow: true }, now).byWorkflow, true)
+  assert.deepEqual(testEventFrom('trigger.ticket', form, 'feature-x'), { fields: { from: 'Todo', to: 'Done', byWorkflow: false } })
+  assert.equal(testEventFrom('trigger.ticket', { ...form, byWorkflow: true }, 'feature-x').fields.byWorkflow, true)
+  assert.deepEqual(testEventFrom('trigger.ticket', { ...form, to: '' }, 'feature-x'), { error: 'Pick the status it changed to' })
+  assert.deepEqual(testEventFrom('trigger.ticket', { ...form, from: '' }, 'feature-x'), { error: 'Pick the status it changed from' })
+  // From the shared sample (Task 3's sampleTrigger): it passes the shared check
+  const trig = { id: 'trigger', kind: 'trigger.ticket', position: { x: 0, y: 0 }, config: { to: ['In Review', 'Done'], from: [] } }
+  const sample = testFormFrom(sampleTrigger(trig, now, 'feature-x'), now)
+  assert.deepEqual([sample.from, sample.to, sample.byWorkflow], ['In Progress', 'In Review', false])
+  const made = testEventFrom(trig.kind, sample, 'feature-x')
+  assert.equal(checkTestTrigger(trig, made.fields).ok, true)
+  assert.equal(checkTestTrigger(trig, { ...made.fields, to: 'x'.repeat(101) }).ok, false, 'a name over 100 characters')
+  assert.equal(checkTestTrigger(trig, { ...made.fields, to: 'Todo' }).ok, false, "a To status the trigger doesn't have (the dialog offers only its own)")
 })
