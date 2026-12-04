@@ -13,14 +13,17 @@ import {
   isInvalid,
   listRowState,
   newWorkflowDraft,
+  nextRunText,
   pickSelection,
   runBlocked,
   saveErrorText,
   saveNotice,
   sortWorkflows,
+  triggerProblemText,
   triggerSummary,
   withSettings
 } from '../workflows'
+import { localTimeZone } from '../workflowGraph'
 import { useListDetail } from './useListDetail'
 import { WorkflowEditorTab } from './WorkflowEditorTab'
 import { WorkflowMark, WorkflowRunsTab } from './WorkflowRunsTab'
@@ -277,6 +280,12 @@ export function WorkflowsPanel({ visible }: Props): React.JSX.Element {
                       {triggerSummary(selected)} · version {selected.version}
                       {selected.description ? ` · ${selected.description}` : ''}
                     </span>
+                    {nextRunText(selected) && <span className="muted workflow-next-run">{nextRunText(selected)}</span>}
+                    {selected.lastTriggerProblem && (
+                      <span className="muted workflow-trigger-problem" title={selected.lastTriggerProblem.text}>
+                        {triggerProblemText(selected.lastTriggerProblem, localTimeZone())}
+                      </span>
+                    )}
                   </div>
                   <span className="automation-actions">
                     <button disabled={offline || runBlocked(selected) !== null} title={runBlocked(selected) ?? undefined} onClick={() => setRunning(selected.id)}>

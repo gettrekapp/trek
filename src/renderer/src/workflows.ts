@@ -4,6 +4,7 @@
 import type {
   DecideMode,
   DecideProviderSetting,
+  NodeKind,
   PrTriggerEvent,
   RunBy,
   RunStatus,
@@ -18,11 +19,13 @@ import type {
   WorkflowSettings
 } from '../../shared/model/workflows.ts'
 import { MAX_RUN_INPUT_TEXT, MAX_WORKFLOW_INPUTS, MAX_WORKFLOW_NAME, PR_TRIGGER_EVENTS } from '../../shared/model/workflows.ts'
-import { describeCron, formatWall } from '../../shared/cron.ts'
+import { describeCron, formatWall, validTimeZone } from '../../shared/cron.ts'
+import type { Task } from '../../shared/model/types.ts'
 import type { GitWorktreeInfo } from '../../shared/types'
-import { NODE_DEFS, isNodeKind } from '../../shared/workflows/registry.ts'
+import { NODE_DEFS, isNodeKind, triggerNeedsWorktree } from '../../shared/workflows/registry.ts'
 import { hasErrors, validateWorkflow } from '../../shared/workflows/validate.ts'
 import { errorCode } from './v2/errors.ts'
+import { localTimeZone } from './workflowGraph.ts'
 
 // ---- Problems and rows ---------------------------------------------------------------------------
 
@@ -546,6 +549,129 @@ export function triggerDetailText(trigger: RunTrigger, tz: string): string | nul
       return `task “${trigger.task.title}”`
     default:
       return null
+  }
+}
+
+/** The time zone a scheduled workflow's times are read in: its trigger's, else this computer's */
+export function scheduleTimeZone(w: Pick<Workflow, 'nodes'>): string {
+  const tz = triggerOf(w)?.config.timeZone
+  return typeof tz === 'string' && validTimeZone(tz) ? tz : localTimeZone()
+}
+
+/** The workflow page's "Next: …" (its schedule's next slot, in the schedule's time zone); null while off or with none computed */
+export function nextRunText(w: Pick<Workflow, 'nodes' | 'enabled' | 'nextRunAt'>, tz: string = scheduleTimeZone(w)): string | null {
+  return w.enabled && typeof w.nextRunAt === 'number' ? `Next: ${wallOrUtc(w.nextRunAt, tz)}` : null
+}
+
+/** The workflow page's line for the latest event that could not start a run */
+export function triggerProblemText(problem: { at: number; text: string }, tz: string): string {
+  return `Last event didn't start a run (${wallOrUtc(problem.at, tz)}): ${problem.text}`
+}
+
+/** What the Run dialog asks for as the run's worktree: one picked (or none, where the trigger allows it), a schedule's pinned one, or none */
+export type RunSubjectMode = { kind: 'pick'; allowNone: boolean } | { kind: 'pinned'; repoId: string; branch: string } | { kind: 'none' }
+
+export function runSubjectMode(trigger: WorkflowNode | undefined): RunSubjectMode {
+  if (trigger?.kind === 'trigger.schedule') {
+    const pin = schedulePin(trigger.config)
+    return pin ? { kind: 'pinned', repoId: pin.repoId, branch: pin.branch } : { kind: 'none' }
+  }
+  // The shared rule (the engine's): Run by hand per its setting, a PR event and a task always need one
+  return { kind: 'pick', allowNone: trigger !== undefined && !triggerNeedsWorktree(trigger) }
+}
+
+/** The window's row of a schedule's pinned worktree; undefined while it isn't checked out (or is gone) */
+export function pinnedWorktreePath(worktrees: readonly GitWorktreeInfo[], pin: { repoId: string; branch: string }): string | undefined {
+  return worktrees.find((w) => w.repoId === pin.repoId && w.branch === pin.branch && !w.prunable)?.path
+}
+
+/** The sample task's id in a test event (sampleTrigger's) */
+export const SAMPLE_TASK_ID = 'sample'
+
+/** The Run dialog's Test event fields, as typed; one shape for every kind (each kind reads its own) */
+export interface TestEventForm {
+  /** Schedule: the slot, a datetime-local value in this computer's time */
+  slot: string
+  /** PR event */
+  event: PrTriggerEvent
+  /** PR event, checks failed: the failed checks' names, comma-separated */
+  checks: string
+  /** PR event, new comments: how many, as typed */
+  comments: string
+  /** Task: SAMPLE_TASK_ID or one of the project's tasks */
+  taskId: string
+  title: string
+  description: string
+}
+
+const pad2 = (n: number): string => String(n).padStart(2, '0')
+
+/** A time as a datetime-local value (this computer's time, to the minute) */
+export function slotText(ms: number): string {
+  const d = new Date(ms)
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}T${pad2(d.getHours())}:${pad2(d.getMinutes())}`
+}
+
+/** A datetime-local value as ms; NaN when it isn't one */
+export function slotFromText(text: string): number {
+  return /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(text) ? new Date(text).getTime() : Number.NaN
+}
+
+/** The Test event's fields from the shared sample (sampleTrigger), each kind's own read where it has one */
+export function testFormFrom(sample: Record<string, unknown>, now: number): TestEventForm {
+  const task = sample.task && typeof sample.task === 'object' ? (sample.task as Record<string, unknown>) : {}
+  return {
+    slot: slotText(typeof sample.slot === 'number' ? sample.slot : now),
+    event: PR_TRIGGER_EVENTS.find((e) => e === sample.event) ?? 'checksFailed',
+    checks: Array.isArray(sample.checks) ? sample.checks.filter((c): c is string => typeof c === 'string').join(', ') : '',
+    comments: typeof sample.comments === 'number' ? String(sample.comments) : '0',
+    taskId: typeof task.id === 'string' ? task.id : SAMPLE_TASK_ID,
+    title: typeof task.title === 'string' ? task.title : 'Sample task',
+    description: typeof task.description === 'string' ? task.description : ''
+  }
+}
+
+/** Another PR event picked: checks failed brings a sample check, new comments one comment, unless already typed */
+export function withTestEvent(form: TestEventForm, event: PrTriggerEvent): TestEventForm {
+  return {
+    ...form,
+    event,
+    ...(event === 'checksFailed' && form.checks.trim() === '' ? { checks: 'build' } : {}),
+    ...(event === 'comments' && (form.comments.trim() === '' || form.comments.trim() === '0') ? { comments: '1' } : {})
+  }
+}
+
+/** One of the project's tasks picked for the test event (undefined: back to the sample) */
+export function testTaskPicked(form: TestEventForm, task: Pick<Task, 'id' | 'title' | 'details'> | undefined): TestEventForm {
+  return task ? { ...form, taskId: task.id, title: task.title, description: task.details ?? '' } : { ...form, taskId: SAMPLE_TASK_ID, title: 'Sample task', description: '' }
+}
+
+/**
+ * The test event's fields as `workflow.run` sends them (`trigger`), for the trigger's kind; `branch` is the run's
+ * worktree's (a task's branch). The shared checkTestTrigger checks the result before it is sent.
+ */
+export function testEventFrom(kind: NodeKind, form: TestEventForm, branch: string): { fields: Record<string, unknown> } | { error: string } {
+  switch (kind) {
+    case 'trigger.schedule': {
+      const slot = slotFromText(form.slot)
+      return Number.isFinite(slot) ? { fields: { slot } } : { error: 'Give the slot a date and time' }
+    }
+    case 'trigger.pr': {
+      let comments = 0
+      if (form.event === 'comments') {
+        const t = form.comments.trim()
+        if (!/^\d+$/.test(t)) return { error: 'New comments must be a whole number' }
+        comments = Number(t)
+      }
+      return { fields: { event: form.event, checks: form.event === 'checksFailed' ? parseOptions(form.checks) : [], comments } }
+    }
+    case 'trigger.task': {
+      const title = form.title.trim()
+      if (title === '') return { error: 'The task needs a title' }
+      return { fields: { task: { id: form.taskId, title, description: form.description, branch } } }
+    }
+    default:
+      return { fields: {} }
   }
 }
 
