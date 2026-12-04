@@ -140,3 +140,25 @@ test("attentionEntries carries each project's name, and audioAlerts only when it
   ])
   assert.equal(Object.hasOwn(attentionEntries(projects, since, () => 9)[1], 'audioAlerts'), false)
 })
+
+test('attentionEntries lists each waiting workflow decision as its worktree\'s entry, with no session', () => {
+  const projects = [{
+    id: 'p', name: 'P', settings: { audioAlerts: true }, globalSessions: [], repositories: [],
+    pendingDecisions: [
+      { runId: 'run1', workflowId: 'w1', workflowName: 'Ship', nodeId: 'ask', step: 1, question: 'Ship x?', options: [{ key: 'ship', label: 'Ship it' }], worktreeId: 'wt1', since: 400 },
+      { runId: 'run2', workflowId: 'w2', workflowName: 'Tidy', nodeId: 'q', step: 3, question: 'Tidy?', options: [{ key: 'yes', label: 'Yes' }], worktreeId: null, since: 300 }
+    ]
+  }]
+  assert.deepEqual(attentionEntries(projects, new Map(), () => 999), [
+    { projectId: 'p', worktreeId: null, sessionId: '', title: 'Tidy', status: 'attention', since: 300, projectName: 'P', audioAlerts: true, workflowDecision: { runId: 'run2', workflowId: 'w2', workflowName: 'Tidy', nodeId: 'q', step: 3, question: 'Tidy?' } },
+    { projectId: 'p', worktreeId: 'wt1', sessionId: '', title: 'Ship', status: 'attention', since: 400, projectName: 'P', audioAlerts: true, workflowDecision: { runId: 'run1', workflowId: 'w1', workflowName: 'Ship', nodeId: 'ask', step: 1, question: 'Ship x?' } }
+  ])
+})
+
+test('attentionEntries: a workflow decision carries audioAlerts only when it is on', () => {
+  const projects = [{
+    id: 'p', name: 'P', settings: {}, globalSessions: [], repositories: [],
+    pendingDecisions: [{ runId: 'r', workflowId: 'w', workflowName: 'Ship', nodeId: 'ask', step: 1, question: 'Q', options: [], worktreeId: null, since: 1 }]
+  }]
+  assert.equal(Object.hasOwn(attentionEntries(projects, new Map(), () => 9)[0], 'audioAlerts'), false)
+})

@@ -11,6 +11,7 @@ import { welcomeCapabilities } from '../server/src/capabilities.ts'
 import { WorkflowRunStore } from '../server/src/workflows/runStore.ts'
 import { WorkflowEngine } from '../server/src/workflows/engine.ts'
 import { HistoryStore } from '../server/src/history/store.ts'
+import { attentionEntries } from '../server/src/sessions/status.ts'
 
 const dirs = []
 test.after(() => { for (const d of dirs) rmSync(d, { recursive: true, force: true }) })
@@ -302,4 +303,33 @@ test('workflowRun.answer after a cancel is CONFLICT', async () => {
 
 test('welcome lists workflowRequest', () => {
   assert.ok(welcomeCapabilities(false).includes('workflowRequest'))
+})
+
+test('attention: a waiting Request decision is republished on the topic as it comes and goes, and drops with its project', async () => {
+  const hub = new TopicHub()
+  const project = { id: 'p1', name: 'Demo', settings: {}, globalSessions: [], repositories: [{ id: 'r1', name: 'app', path: '/repo', branchData: {}, worktrees: [{ id: 'wt1', name: 'x', path: '/x', branch: 'x', isMain: false, loaded: true, sessions: [] }] }] }
+  const projects = new ProjectState({ hub, store: { save() {}, remove() {} }, onSummariesChange() {} }, [project])
+  // As server.ts wires them: the engine's onDecisionsChange and a deleted project's sessions both republish attention
+  const published = []
+  const refreshAttention = () => published.push(attentionEntries(projects.all(), new Map(), () => 0))
+  let clock = 0
+  const runs = new WorkflowRunStore(tempDir())
+  const history = new HistoryStore(tempDir())
+  const workflows = new WorkflowEngine({ projects, runs, history, onDecisionsChange: refreshAttention, env: { now: () => ++clock, call: async () => null, startSession: () => 's', sessionStatus: () => undefined, shell: async () => ({}) } })
+  const ctx = { hub, projects, history, workflows, workflowRuns: runs, sessions: { agentRegistry: { checkOn() {} }, forgetProject: refreshAttention } }
+  const call = (method, params) => dispatchV2(method, { projectId: 'p1', ...params }, ctx)
+  const saved = (await call('workflow.save', { workflow: requestDraft() })).result
+  const { runId } = (await call('workflow.run', { workflowId: saved.id, worktreeId: 'wt1' })).result
+  await workflows.settled('p1', runId)
+  const last = () => published.at(-1)
+  assert.deepEqual(last().map((e) => [e.sessionId, e.worktreeId, e.title, e.status, e.workflowDecision]), [['', 'wt1', 'Ship', 'attention', { runId, workflowId: saved.id, workflowName: 'Ship', nodeId: 'ask', step: 1, question: 'Ship it?' }]])
+  assert.equal(last()[0].since, projects.require('p1').pendingDecisions[0].since)
+  assert.equal((await call('workflowRun.answer', { runId, nodeId: 'ask', step: 1, key: 'ship' })).ok, true)
+  assert.deepEqual(last(), [])
+  // Another waiting run, then the project is deleted: its entry goes with it
+  const second = (await call('workflow.run', { workflowId: saved.id, worktreeId: 'wt1' })).result.runId
+  await workflows.settled('p1', second)
+  assert.equal(last().length, 1)
+  assert.equal((await call('project.delete', {})).ok, true)
+  assert.deepEqual(last(), [])
 })

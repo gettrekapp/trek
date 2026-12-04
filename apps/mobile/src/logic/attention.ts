@@ -19,7 +19,11 @@ export function attentionKey(serverId: string, entry: AttentionEntry): string {
 export function mergeAttention(perServer: { serverId: string; serverName: string; entries: AttentionEntry[] }[]): AttentionItem[] {
   const items: AttentionItem[] = []
   for (const { serverId, serverName, entries } of perServer) {
-    for (const entry of entries) items.push({ ...entry, serverId, serverName, key: attentionKey(serverId, entry) })
+    for (const entry of entries) {
+      // A workflow's Request decision: the phone can't answer one yet (W4)
+      if (entry.workflowDecision) continue
+      items.push({ ...entry, serverId, serverName, key: attentionKey(serverId, entry) })
+    }
   }
   return items.sort((a, b) => b.since - a.since || a.key.localeCompare(b.key))
 }

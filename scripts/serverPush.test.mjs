@@ -61,6 +61,7 @@ function harness(t, { names = ['phone-a'], respond = () => 202, headers = {} } =
 const decisionEntry = (at = 5) => ({ projectId: 'p1', worktreeId: 'w1', sessionId: 's1', title: 'Agent', status: 'working', since: at, projectName: 'trek-app', decision: { question: 'Merge it?', at } })
 const doneEntry = (since = 7) => ({ projectId: 'p1', worktreeId: 'w1', sessionId: 's2', title: 'Agent', status: 'done', since, projectName: 'trek-app' })
 const prEntry = { projectId: 'p1', worktreeId: 'w1', sessionId: '', title: 'PR #3', status: 'attention', since: 9, projectName: 'trek-app', pullRequest: { text: 'checks failed', url: 'https://x' } }
+const workflowEntry = { projectId: 'p1', worktreeId: 'w1', sessionId: '', title: 'Ship', status: 'attention', since: 11, projectName: 'trek-app', workflowDecision: { runId: 'run1', workflowId: 'wf1', workflowName: 'Ship', nodeId: 'ask', step: 1, question: 'Ship it?' } }
 
 test('relay URL: https, or http only on loopback; no credentials, query or fragment', () => {
   assert.equal(checkRelayUrl('https://relay.example/'), 'https://relay.example')
@@ -126,7 +127,7 @@ test('pusher: a new decision and a session waiting push once each, with only the
   assert.ok(!JSON.stringify(h.posts).includes('Merge it?'), "the decision's question never leaves the server")
 })
 
-test('pusher: what was already listed at start, and pull request entries, are not pushed from attention', async (t) => {
+test('pusher: what was already listed at start, pull request entries and workflow decisions (W4) are not pushed from attention', async (t) => {
   const hub = new TopicHub()
   hub.publish('attention', { entries: [decisionEntry()] })
   const { grants } = grantsIn(t, ['phone-a'])
@@ -135,7 +136,7 @@ test('pusher: what was already listed at start, and pull request entries, are no
   const pusher = new Pusher({ hub, grants, isConnected: () => false, serverId: () => 's', fetch: async (u, i) => (posts.push(i), new Response(null, { status: 202 })), sleep: async () => {} })
   pusher.start()
   t.after(() => pusher.stop())
-  hub.publish('attention', { entries: [decisionEntry(), prEntry] })
+  hub.publish('attention', { entries: [decisionEntry(), prEntry, workflowEntry] })
   await pusher.idle()
   assert.equal(posts.length, 0)
 })

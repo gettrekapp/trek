@@ -308,7 +308,16 @@ export function startServer(
       )
     : undefined
   const workflows = workflowRuns && workflowEnv
-    ? new WorkflowEngine({ projects, runs: workflowRuns, history, env: workflowEnv, log: (message) => console.error(message) })
+    ? new WorkflowEngine({
+        projects,
+        runs: workflowRuns,
+        history,
+        env: workflowEnv,
+        log: (message) => console.error(message),
+        // A waiting Request decision is on the attention topic. Until recover() the topic lists the
+        // projects' stored pendingDecisions; recover() rebuilds them and republishes if they differ.
+        onDecisionsChange: () => sessions.refreshAttention()
+      })
     : undefined
   if (workflows) {
     // Agent steps wait on their sessions' status; a session closed, or stopped by Trek, has ended

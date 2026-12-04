@@ -349,6 +349,8 @@ export interface ProjectSummary {
  * worktree's pull request notice (5c-1) is listed too: `sessionId` '', `title`
  * the notice's ("PR #12"), `status` 'attention', `since` its `at`, and
  * `pullRequest` set, so a client older than 5c-1 still lists it as needing attention.
+ * A Request decision waiting in a workflow run (W2b) is listed too: `sessionId` '', `title` the
+ * workflow's name, `status` 'attention', `since` when its step started, and `workflowDecision` set.
  */
 export interface AttentionEntry {
   projectId: string
@@ -367,4 +369,6 @@ export interface AttentionEntry {
   audioAlerts?: true
   /** A worktree's pull request notice (5c-1): what changed. Its entry has no session (`sessionId` ''). */
   pullRequest?: { text: string; url: string }
+  /** A workflow's Request decision waiting for an answer (W2b). Its entry has no session (`sessionId` ''); `worktreeId` is the run's subject. `step` is the waiting step's index, which an answer names */
+  workflowDecision?: { runId: string; workflowId: string; workflowName: string; nodeId: string; step: number; question: string }
 }

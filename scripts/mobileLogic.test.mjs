@@ -125,6 +125,12 @@ test('attention: every server merged, newest first, with keys unique across serv
   assert.equal(attentionText({ ...entry('s', 1), status: 'done' }), 'Finished')
 })
 
+test('attention: a workflow decision is left out on the phone until it can answer one (W4)', () => {
+  const workflow = { projectId: 'p', worktreeId: 'w', sessionId: '', title: 'Ship', status: 'attention', since: 9, projectName: 'App', workflowDecision: { runId: 'r', workflowId: 'wf', workflowName: 'Ship', nodeId: 'ask', step: 1, question: 'Ship?' } }
+  const session = { projectId: 'p', worktreeId: 'w', sessionId: 's1', title: 's1', status: 'attention', since: 5, projectName: 'App' }
+  assert.deepEqual(mergeAttention([{ serverId: 'a', serverName: 'A', entries: [workflow, session] }]).map((i) => i.sessionId), ['s1'])
+})
+
 test('ago', () => {
   assert.equal(ago(0, 5_000), 'just now')
   assert.equal(ago(0, 3 * 60_000), '3 min ago')
