@@ -107,3 +107,12 @@ test('saveWorkflow: a workflow with a Decide step saves; an unchanged save of an
   assert.equal(again.changed, false)
   assert.equal(again.list[0].settings.decideProvider, undefined)
 })
+
+test('saveWorkflow keeps the server-set lastTriggerProblem; checkWorkflowInput never takes server-set fields', () => {
+  const first = saveWorkflow([], checkWorkflowInput(draft()), T0, newId)
+  const stored = first.list.map((w) => ({ ...w, lastTriggerProblem: { at: 5, text: 'its worktree x is gone' } }))
+  const input = checkWorkflowInput({ ...draft({ id: first.id, name: 'Renamed' }), lastTriggerProblem: { at: 9, text: 'forged' }, nextRunAt: 1, missed: { since: 1, count: 2 }, scheduleState: { lastSlot: 1 }, lastRun: { id: 'r' }, version: 9 })
+  for (const key of ['lastTriggerProblem', 'nextRunAt', 'missed', 'scheduleState', 'lastRun', 'version']) assert.equal(key in input, false, key)
+  const second = saveWorkflow(stored, input, T0 + 1, newId)
+  assert.deepEqual([second.list[0].lastTriggerProblem, second.list[0].version], [{ at: 5, text: 'its worktree x is gone' }, 2])
+})

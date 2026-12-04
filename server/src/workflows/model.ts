@@ -147,7 +147,9 @@ export function saveWorkflow(
   if (deepEqual(storedFields, fields)) return { list: list as Workflow[], id: before.id, problems, changed: false }
   const saved: Workflow = {
     id: before.id, ...fields, version: before.version + 1, createdAt: before.createdAt, updatedAt: now,
-    ...(before.lastRun ? { lastRun: before.lastRun } : {})
+    ...(before.lastRun ? { lastRun: before.lastRun } : {}),
+    // Server-set (W3a): a client's save never sets or clears it
+    ...(before.lastTriggerProblem ? { lastTriggerProblem: before.lastTriggerProblem } : {})
   }
   return { list: list.map((w) => (w.id === saved.id ? saved : w)), id: saved.id, problems, changed: true }
 }

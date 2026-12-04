@@ -3,9 +3,9 @@
 // session events and timers resume it. One loop per run; runs are independent. Nothing a handler
 // or the store throws escapes: a step fails, or the run fails with an internal error.
 import type { Project } from '../../../src/shared/model/types'
-import type { NodeKind, PendingWorkflowDecision, RunBy, RunSubject, StepRecord, WorkflowNode, WorkflowRun, WorkflowRunSummary } from '../../../src/shared/model/workflows.ts'
-import { MAX_RUN_INPUT_TEXT, MAX_RUN_STEPS } from '../../../src/shared/model/workflows.ts'
-import { NODE_DEFS, portsOf } from '../../../src/shared/workflows/registry.ts'
+import type { NodeKind, PendingWorkflowDecision, RunBy, RunSubject, RunTrigger, RunTriggerFields, StepRecord, WorkflowNode, WorkflowRun, WorkflowRunSummary } from '../../../src/shared/model/workflows.ts'
+import { MAX_RUN_INPUT_TEXT, MAX_RUN_STEPS, MAX_TRIGGER_PROBLEM } from '../../../src/shared/model/workflows.ts'
+import { NODE_DEFS, portsOf, triggerNeedsWorktree } from '../../../src/shared/workflows/registry.ts'
 import { validateWorkflow } from '../../../src/shared/workflows/validate.ts'
 import { codedError } from '../errors.ts'
 import type { HistoryStore } from '../history/store.ts'
@@ -40,7 +40,13 @@ export interface EngineDeps {
 export interface StartRequest {
   subject: RunSubject | null
   inputs: unknown
+  /** Who started it: a hand run's caller, or the event's source (W3a) */
   by: RunBy
+  /**
+   * The event's fields (W3a): absent for a hand run of Run by hand; an event's (the trigger router's)
+   * or a hand run's test event for the other triggers. Its kind must be the workflow's trigger's.
+   */
+  trigger?: RunTriggerFields
 }
 
 type SessionEnd = 'done' | 'complete' | 'exited'
@@ -86,7 +92,10 @@ export class WorkflowEngine {
     return this.deps.env.now()
   }
 
-  /** Validates and starts a run; returns once it has started (not finished). BAD_REQUEST / CONFLICT / NOT_FOUND. */
+  /**
+   * Validates and starts a run; returns once it has started (not finished). BAD_REQUEST / CONFLICT / NOT_FOUND.
+   * `req.trigger` must be of the workflow's trigger kind (absent: Run by hand's).
+   */
   start(projectId: string, workflowId: string, req: StartRequest): WorkflowRun {
     if (this.stopped) throw codedError('TOOL_ERROR', 'the workflow engine is stopped')
     const project = this.deps.projects.require(projectId)
@@ -96,7 +105,11 @@ export class WorkflowEngine {
     if (!w.enabled) throw bad('the workflow is disabled')
     const trigger = w.nodes.find((n) => NODE_DEFS[n.kind].group === 'trigger')
     if (!trigger) throw bad('the workflow has no trigger')
-    if (req.subject === null && trigger.config.allowNoWorktree !== true) throw bad('choose a worktree')
+    const fields: RunTriggerFields = req.trigger ?? { kind: 'manual', test: false }
+    if (`trigger.${fields.kind}` !== trigger.kind) {
+      throw bad(fields.kind === 'manual' ? "this workflow's trigger needs a test event" : `this workflow's trigger is "${NODE_DEFS[trigger.kind].label}"`)
+    }
+    if (req.subject === null && triggerNeedsWorktree(trigger)) throw bad('choose a worktree')
     if (req.subject) {
       const found = subjectWorktree(project, req.subject)
       if (!found) throw codedError('NOT_FOUND', `No worktree with id "${req.subject.worktreeId}"`)
@@ -108,7 +121,7 @@ export class WorkflowEngine {
     const run: WorkflowRun = {
       id: this.newId(), projectId, workflowId, workflowName: w.name, workflowVersion: w.version,
       snapshot: structuredClone({ inputs: w.inputs, nodes: w.nodes, edges: w.edges }),
-      subject: req.subject, concurrencyKey: req.subject?.worktreeId ?? null, inputs, trigger: { kind: 'manual', by: req.by, test: false }, status: 'running', steps: [], startedAt: now, updatedAt: now
+      subject: req.subject, concurrencyKey: req.subject?.worktreeId ?? null, inputs, trigger: { ...fields, by: req.by } as RunTrigger, status: 'running', steps: [], startedAt: now, updatedAt: now
     }
     const busy = this.deps.runs.active().some((r) => r.projectId === projectId && r.workflowId === workflowId && keyOf(r) === run.concurrencyKey)
     if (busy && w.settings.concurrency === 'skip') throw codedError('CONFLICT', `${w.name} is already running on this ${req.subject ? 'worktree' : 'project'}`)
@@ -137,6 +150,33 @@ export class WorkflowEngine {
     if (step && (step.status === 'running' || step.status === 'waiting')) Object.assign(step, { status: 'cancelled', endedAt: this.deps.env.now() })
     this.end(run, 'cancelled')
     return structuredClone(run)
+  }
+
+  /**
+   * W3a, the trigger router's: an event could not start a run of the workflow (off, invalid, skipped, its
+   * worktree gone…). Kept as the workflow's lastTriggerProblem, the latest only; no version bump, no
+   * notification, no history. An unknown workflow or project is left alone (logged).
+   */
+  noteTriggerProblem(projectId: string, workflowId: string, text: string): void {
+    this.setTriggerProblem(projectId, workflowId, { at: this.deps.env.now(), text: text.slice(0, MAX_TRIGGER_PROBLEM) })
+  }
+
+  /** W3a, the trigger router's: an event started a run, so the workflow's lastTriggerProblem goes */
+  clearTriggerProblem(projectId: string, workflowId: string): void {
+    this.setTriggerProblem(projectId, workflowId, undefined)
+  }
+
+  private setTriggerProblem(projectId: string, workflowId: string, problem: { at: number; text: string } | undefined): void {
+    try {
+      this.deps.projects.apply(projectId, (d: Project) => {
+        const w = d.workflows?.find((x) => x.id === workflowId)
+        if (!w) return
+        if (problem) w.lastTriggerProblem = problem
+        else delete w.lastTriggerProblem
+      })
+    } catch (err) {
+      this.log(`[workflows] ${projectId}/${workflowId}: could not record the trigger problem: ${messageOf(err)}`)
+    }
   }
 
   /**
@@ -511,7 +551,8 @@ export function summaryOf(r: WorkflowRun): WorkflowRunSummary {
   const nodeId = r.steps.at(-1)?.nodeId
   return {
     id: r.id, workflowId: r.workflowId, status: r.status, subject: r.subject, by: r.trigger.by, startedAt: r.startedAt, updatedAt: r.updatedAt,
-    ...(r.endedAt !== undefined ? { endedAt: r.endedAt } : {}), ...(nodeId ? { nodeId } : {}), ...(r.error ? { error: r.error } : {})
+    ...(r.endedAt !== undefined ? { endedAt: r.endedAt } : {}), ...(nodeId ? { nodeId } : {}), ...(r.error ? { error: r.error } : {}),
+    ...(r.trigger.test === true ? { test: true as const } : {})
   }
 }
 
