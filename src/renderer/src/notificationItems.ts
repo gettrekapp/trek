@@ -23,6 +23,8 @@ export type MenuEntry =
       decision: boolean
       /** A watched pull request's notice (5c-1): no session; dismissing it clears the notice */
       pullRequest: boolean
+      /** A workflow run waiting on an answer (W2b): opened, never dismissed from the menu */
+      workflowDecision: boolean
       stale: boolean
     }
 
@@ -69,6 +71,7 @@ export function menuEntries(
       at: item.askedAt ?? item.since,
       decision: item.question !== undefined,
       pullRequest: item.pullRequest !== undefined,
+      workflowDecision: item.workflowDecision !== undefined,
       stale: item.stale === true
     })
   }

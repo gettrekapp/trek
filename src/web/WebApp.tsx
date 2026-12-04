@@ -7,6 +7,7 @@ import { useAppStore } from '../renderer/src/store'
 import { ServerProjectWindow } from '../renderer/src/v2/ServerProjectWindow'
 import { connectServerEntry } from '../renderer/src/v2/serverClients'
 import { requestSessionSelect, watchAttention } from '../renderer/src/attentionSelect'
+import { selectFor } from '../main/attentionRules.ts'
 import { PluginRuntimes, PluginSlot } from '../renderer/src/plugins/PluginHost'
 import { ThemeHost } from '../renderer/src/plugins/ThemeHost'
 import { titleBarForeground } from '../shared/appearance'
@@ -59,7 +60,7 @@ export function WebApp({ web }: { web: WebApi }): React.JSX.Element {
         if (store.serverWindow?.projectId !== item.projectId) {
           store.setServerWindow({ serverEntryId: WEB_ENTRY_ID, projectId: item.projectId })
         }
-        requestSessionSelect({ projectId: item.projectId, sessionId: item.sessionId, worktreeId: item.worktreeId })
+        requestSessionSelect(selectFor(item))
       },
       title: (name) => setTitle(name)
     } satisfies WebApi['hooks'])

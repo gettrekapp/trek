@@ -225,6 +225,8 @@ export interface AttentionItem {
   askedAt?: number
   /** A worktree's pull request notice (5c-1): what changed. The entry has no session (`sessionId` ''). */
   pullRequest?: string
+  /** A workflow run waiting on the user's answer (W2b): no session (`sessionId` ''); `question` and `askedAt` hold its question and since */
+  workflowDecision?: { runId: string; workflowId: string; workflowName: string; nodeId: string }
   /** main's connection to the server is down or failed: this is the last state it saw */
   stale?: true
 }
@@ -242,6 +244,8 @@ export interface SessionSelect {
   sessionId: string
   /** null = a Global panel session */
   worktreeId: string | null
+  /** A workflow run to open instead (a workflow decision's notification or menu entry, W2b) */
+  workflowRun?: { workflowId: string; runId: string }
 }
 
 /**

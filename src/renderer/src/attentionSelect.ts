@@ -34,6 +34,7 @@ function tryPending(): void {
     // The tab's pane mounts on reveal; focus once it has. A quiet reveal (ui.focus) only selects.
     if (!step.quiet) requestAnimationFrame(() => focusTerminal(step.reveal))
   } else if ('worktree' in step) s.setActiveWorktree(step.worktree)
+  else if ('workflow' in step) s.showWorkflow(step.workflow.workflowId, step.workflow.runId)
 }
 
 /**

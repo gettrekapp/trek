@@ -125,16 +125,23 @@ export function NotificationsMenu(): React.JSX.Element {
                   title={entry.kind === 'server' && entry.stale ? 'Not connected to the server: as last seen' : undefined}
                   onClick={() => openEntry(entry)}
                 >
-                  <span
-                    className={`${decision ? 'decision-icon' : 'notif-seen'} clickable`}
-                    title={decision || (entry.kind === 'server' && entry.pullRequest) ? 'Dismiss' : 'Mark seen'}
-                    onClick={(e) => {
-                      e.stopPropagation()
-                      dismiss(entry)
-                    }}
-                  >
-                    {decision ? '⚑' : '×'}
-                  </span>
+                  {entry.kind === 'server' && entry.workflowDecision ? (
+                    // Answered on its run (a click on the entry opens it), never dismissed
+                    <span className="decision-icon" title="Answer it on its run">
+                      ⚑
+                    </span>
+                  ) : (
+                    <span
+                      className={`${decision ? 'decision-icon' : 'notif-seen'} clickable`}
+                      title={decision || (entry.kind === 'server' && entry.pullRequest) ? 'Dismiss' : 'Mark seen'}
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        dismiss(entry)
+                      }}
+                    >
+                      {decision ? '⚑' : '×'}
+                    </span>
+                  )}
                   <div className="notif-text">
                     <div className="notif-source">
                       <span>{entry.source}</span>

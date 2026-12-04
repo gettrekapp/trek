@@ -3,7 +3,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { attentionPlace } from '../src/shared/attentionPlace.ts'
 import { serverSource } from '../src/renderer/src/notificationItems.ts'
-import { dismissRequest, notificationText, placeOf, shouldNotify, wantsAlert } from '../src/main/attentionRules.ts'
+import { dismissRequest, notificationText, placeOf, selectFor, shouldNotify, wantsAlert } from '../src/main/attentionRules.ts'
 
 const item = (more = {}) => ({
   key: 'k',
@@ -80,4 +80,28 @@ test('a pull request notice (5c-1): "PR #12 changed" with what changed; a dismis
   assert.deepEqual(dismissRequest(notice), { method: 'prWatch.dismiss', params: { projectId: 'p1', worktreeId: 'w1' } })
   // No session in view can stand for it: notified even in its own focused window.
   assert.equal(shouldNotify('pullRequest', notice, { target: here, viewing: ['s1'] }), true)
+})
+
+test('a workflow decision (W2b): notified unless its run is on screen in its own focused window; never dismissed; a click opens the run', () => {
+  const wf = item({
+    sessionId: '',
+    worktreeId: null,
+    title: 'Release',
+    question: 'Ship it?',
+    askedAt: 5,
+    workflowDecision: { runId: 'r1', workflowId: 'w1', workflowName: 'Release', nodeId: 'request1' }
+  })
+  assert.equal(shouldNotify('decision', wf, null), true)
+  assert.equal(shouldNotify('decision', wf, { target: here, viewing: ['s1'] }), true, 'a session in view is not its run')
+  assert.equal(shouldNotify('decision', wf, { target: here, viewing: ['', 's1'] }), true, 'no session id matches it')
+  assert.equal(shouldNotify('decision', wf, { target: here, viewing: ['s1', 'run:r1'] }), false, 'its run on screen')
+  assert.equal(shouldNotify('decision', wf, { target: here, viewing: ['run:r2'] }), true, 'another run on screen')
+  assert.equal(shouldNotify('decision', wf, { target: { serverEntryId: 'box', projectId: 'p2' }, viewing: ['run:r1'] }), true)
+  assert.equal(shouldNotify('decision', wf, null, { showNotifications: false }), false)
+  // No worktree: the project's, not a Global session's
+  assert.deepEqual(notificationText('decision', wf), { title: 'Release needs a decision', body: 'Demo · Build box\nShip it?' })
+  assert.deepEqual(notificationText('decision', { ...wf, worktreeId: 'w1' }), { title: 'Release needs a decision', body: 'Demo · Build box\nShip it?' })
+  assert.equal(dismissRequest(wf), null)
+  assert.deepEqual(selectFor(wf), { projectId: 'p1', sessionId: '', worktreeId: null, workflowRun: { workflowId: 'w1', runId: 'r1' } })
+  assert.deepEqual(selectFor(item()), { projectId: 'p1', sessionId: 's1', worktreeId: 'w1' })
 })

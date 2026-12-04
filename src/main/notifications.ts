@@ -8,7 +8,7 @@
 // nothing is notified twice.
 import { BrowserWindow, Notification, ipcMain, type WebContents } from 'electron'
 import { createAttention, type Attention, type AttentionEvent } from './attention'
-import { dismissRequest, notificationText, shouldNotify, wantsAlert, type FocusedWindow } from './attentionRules'
+import { dismissRequest, notificationText, selectFor, shouldNotify, wantsAlert, type FocusedWindow } from './attentionRules'
 import { getAppServer, serverLink } from './appServers'
 import { appSettings } from './appSettings'
 import { appWindowFor } from './devPageRules'
@@ -76,7 +76,7 @@ function raised(events: AttentionEvent[]): void {
     const { title, body } = notificationText(kind, item)
     // As raised: an entry gone by the click (dismissed, or its server's list redone) still opens its project.
     const { serverEntryId, projectId } = item
-    const select: SessionSelect = { projectId, sessionId: item.sessionId, worktreeId: item.worktreeId }
+    const select: SessionSelect = selectFor(item)
     try {
       show(title, body, () => {
         if (!openAttention(item.key) && getAppServer(serverEntryId)) showServerSession(serverEntryId, projectId, select)
@@ -93,11 +93,7 @@ function raised(events: AttentionEvent[]): void {
 function openAttention(key: unknown): boolean {
   const item = typeof key === 'string' ? attention?.find(key) : undefined
   if (!item) return false
-  showServerSession(item.serverEntryId, item.projectId, {
-    projectId: item.projectId,
-    sessionId: item.sessionId,
-    worktreeId: item.worktreeId
-  })
+  showServerSession(item.serverEntryId, item.projectId, selectFor(item))
   return true
 }
 
@@ -135,13 +131,14 @@ export function registerAttentionHandlers(): void {
     if (!item) return
     const registered = serverLink(item.serverEntryId)
     if (!registered) throw new Error('Not connected to the server')
-    const { method, params } = dismissRequest(item)
-    await registered.connection.request(method, params)
+    const req = dismissRequest(item)
+    if (!req) throw new Error('A workflow’s decision is answered on its run, not dismissed')
+    await registered.connection.request(req.method, req.params)
   })
   ipcMain.on('attention:viewing', (event, sessionIds: unknown) => {
     forgetViewing(event.sender)
     const ids = Array.isArray(sessionIds) ? sessionIds.filter((id): id is string => typeof id === 'string' && id !== '') : []
-    // The worktree's tab, the Global drawer's and the Automations page's run console.
-    viewing.set(event.sender.id, ids.slice(0, 3))
+    // The worktree's tab, the Global drawer's, the Automations page's run console and the Workflows page's open run.
+    viewing.set(event.sender.id, ids.slice(0, 4))
   })
 }

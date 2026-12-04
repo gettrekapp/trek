@@ -309,7 +309,7 @@ test('no item carries the token, the URL or a field outside the allowed set', ()
   const box = fakeSource()
   attention.linked('box', box.source)
   box.snapshot([entry('s1', { token: SECRET, url: 'ws://secret-host:1', decision: { question: 'Q?', at: 1, extra: SECRET } })])
-  const allowed = new Set(['key', 'serverEntryId', 'serverName', 'projectId', 'projectName', 'worktreeId', 'sessionId', 'title', 'status', 'since', 'question', 'askedAt', 'stale'])
+  const allowed = new Set(['key', 'serverEntryId', 'serverName', 'projectId', 'projectName', 'worktreeId', 'sessionId', 'title', 'status', 'since', 'question', 'askedAt', 'stale', 'workflowDecision'])
   for (const c of changes) {
     assert.equal(JSON.stringify(c).includes(SECRET), false)
     assert.equal(JSON.stringify(c).includes('secret-host'), false)
@@ -354,4 +354,40 @@ test("a pull request notice (5c-1) is keyed by its worktree, raised once per rep
   // A session-less entry without a notice is malformed and skipped.
   box.snapshot([entry('')])
   assert.deepEqual(last().items, [])
+})
+
+test('a workflow decision (W2b) is keyed by its run, node and step, raised once as a decision, and carries its question', () => {
+  const { attention, raised, last } = setup()
+  const box = fakeSource()
+  attention.linked('box', box.source)
+  const wf = (since, step = 2) =>
+    entry('', {
+      worktreeId: null,
+      title: 'Release',
+      since,
+      workflowDecision: { runId: 'r1', workflowId: 'w1', workflowName: 'Release', nodeId: 'request1', step, question: 'Ship it?' }
+    })
+  box.snapshot([])
+  box.snapshot([wf(200)])
+  assert.deepEqual(raised.map((e) => [e.kind, e.item.key]), [['decision', attentionKey('box', 'p1', 'workflow:r1:request1:2')]])
+  const [listed] = last().items
+  assert.deepEqual(listed.workflowDecision, { runId: 'r1', workflowId: 'w1', workflowName: 'Release', nodeId: 'request1' })
+  assert.deepEqual([listed.sessionId, listed.question, listed.askedAt, listed.title, listed.worktreeId], ['', 'Ship it?', 200, 'Release', null])
+  // The same decision again (a resubscribe): nothing new
+  box.snapshot([wf(200)])
+  assert.equal(raised.length, 1)
+  assert.equal(newMoment(wf(200), { flagged: null, decided: 200 }), null)
+  // A loop brings the node back waiting at a later step: a new decision
+  box.snapshot([wf(300, 5)])
+  assert.deepEqual(raised.map((e) => e.item.key), [attentionKey('box', 'p1', 'workflow:r1:request1:2'), attentionKey('box', 'p1', 'workflow:r1:request1:5')])
+  // A malformed one (fields missing, a step that isn't a number, or with a session) is skipped
+  const full = { runId: 'r3', workflowId: 'w', workflowName: 'W', nodeId: 'n', step: 1, question: 'Q' }
+  box.snapshot([
+    wf(300, 5),
+    entry('', { workflowDecision: { runId: 'r2' } }),
+    entry('', { workflowDecision: { ...full, step: '1' } }),
+    entry('', { workflowDecision: null }),
+    entry('s9', { workflowDecision: full })
+  ])
+  assert.deepEqual(last().items.map((i) => i.key), [attentionKey('box', 'p1', 'workflow:r1:request1:5')])
 })

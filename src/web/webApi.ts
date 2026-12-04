@@ -190,8 +190,9 @@ export function createWebApi(Socket: BrowserSocketClass = WebSocket as unknown a
       dismiss: async (key) => {
         const item = attention.find(key)
         if (!item || !connection) throw new Error('That entry is no longer listed')
-        const { method, params } = dismissRequest(item)
-        await connection.connection.request(method, params)
+        const req = dismissRequest(item)
+        if (!req) throw new Error('A workflow’s decision is answered on its run, not dismissed')
+        await connection.connection.request(req.method, req.params)
       },
       viewing: () => {},
       onAlert: none

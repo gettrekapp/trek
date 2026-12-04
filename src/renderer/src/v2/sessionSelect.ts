@@ -5,6 +5,7 @@ import type { SessionSelect } from '../../../shared/types'
 import type { SessionContext } from '../../../shared/model/types'
 import { V2_GLOBAL_WORKTREE_ID } from './projector.ts'
 import { isRunTab, consoleTab, type ConsoleState } from '../automationConsole.ts'
+import { runInViewId } from '../../../shared/workflowAttention.ts'
 
 export interface SelectView {
   /** The server project this window shows (null while it boots, or in an empty window) */
@@ -17,8 +18,13 @@ export interface SelectView {
   legacyByWorktree: Readonly<Record<string, string>>
 }
 
-/** `quiet`: reveal the tab without giving it the keyboard focus or marking it seen */
-export type SelectStep = { wait: true } | { drop: true } | { reveal: string; quiet?: true } | { worktree: string }
+/** `quiet`: reveal the tab without giving it the keyboard focus or marking it seen; `workflow`: open the run on the Workflows page (W2b) */
+export type SelectStep =
+  | { wait: true }
+  | { drop: true }
+  | { reveal: string; quiet?: true }
+  | { worktree: string }
+  | { workflow: { workflowId: string; runId: string } }
 
 export interface SelectOptions {
   /** Select the worktree and the tab only (`ui.focus`, an agent's request): the terminal takes no keyboard focus and is not marked seen */
@@ -29,11 +35,13 @@ export interface SelectOptions {
  * What to do with a select now: wait while the window boots or the session is
  * not in yet; reveal its tab once it is; select its worktree if the session
  * has no tab (an unloaded worktree); drop it once the window shows another project.
- * A reveal-only select's reveal is `quiet`.
+ * A reveal-only select's reveal is `quiet`. A workflow decision's select (W2b) opens its run once
+ * the window shows the project.
  */
 export function selectStep(select: SessionSelect, view: SelectView, options: SelectOptions = {}): SelectStep {
   if (!view.here || !view.projected) return { wait: true }
   if (view.here.projectId !== select.projectId) return { drop: true }
+  if (select.workflowRun) return { workflow: select.workflowRun }
   if (view.terminals[select.sessionId]) return options.revealOnly ? { reveal: select.sessionId, quiet: true } : { reveal: select.sessionId }
   const worktree = select.worktreeId === null ? undefined : view.legacyByWorktree[select.worktreeId]
   return worktree ? { worktree } : { wait: true }
@@ -74,12 +82,15 @@ export interface ViewState extends ConsoleState {
   activeWorktreeId: string | null
   globalPanelOpen: boolean
   globalView: string
+  /** The Workflows page's run open on screen (WorkflowRunsTab's RunView); absent or null: none */
+  workflowRunInView?: string | null
 }
 
 /**
  * The sessions a server window shows (as terminals.ts's isTerminalInView, less
  * the focus, which main checks): the selected worktree's active tab, the
- * Global panel's while it is open on its sessions, and the Automations page's run console. An empty window reports none.
+ * Global panel's while it is open on its sessions, the Automations page's run console, and the
+ * Workflows page's open run (as `run:<id>`). An empty window reports none.
  */
 export function sessionsInView(s: ViewState): string[] {
   if (!s.serverWindow) return []
@@ -91,6 +102,7 @@ export function sessionsInView(s: ViewState): string[] {
   if (global && s.terminals[global] && !isRunTab(s.terminals[global])) out.push(global)
   const run = consoleTab(s)
   if (run !== null && !out.includes(run)) out.push(run)
+  if (s.workflowRunInView) out.push(runInViewId(s.workflowRunInView))
   return out
 }
 

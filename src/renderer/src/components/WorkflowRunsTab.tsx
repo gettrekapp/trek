@@ -167,6 +167,14 @@ function RunView({ runId, workflowId, offline, visible, label, onBack }: RunView
   /** Cancel's refusal: its own, so the next refetch (which clears `error`) does not wipe it */
   const [cancelError, setCancelError] = useState<string | null>(null)
   useEffect(() => setCancelError(null), [runId])
+  // On screen while the page shows: main leaves this run's decision notification out (attentionSelect reports it)
+  useEffect(() => {
+    if (!visible) return
+    useAppStore.getState().setWorkflowRunInView(runId)
+    return () => {
+      if (useAppStore.getState().workflowRunInView === runId) useAppStore.getState().setWorkflowRunInView(null)
+    }
+  }, [runId, visible])
   useEffect(() => {
     if (!visible || offline) return
     let current = true

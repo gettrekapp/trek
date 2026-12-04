@@ -202,6 +202,9 @@ export interface AppState {
   showWorkflow: (id: string, runId?: string) => void
   /** Bumped by each showWorkflow: a narrow page opens its detail pane, and a run opens the Runs tab */
   workflowShown: number
+  /** The run the Workflows page shows on screen now (its RunView, while the page is visible): reported to main so its decision isn't notified */
+  workflowRunInView: string | null
+  setWorkflowRunInView: (id: string | null) => void
   /** The start screen opens on Connect with this server picked (once), after Pick another project. */
   connectServerId: string | null
   setConnectServerId: (id: string | null) => void
@@ -372,6 +375,8 @@ export const useAppStore = create<AppState>((set) => ({
   showWorkflow: (id, runId) =>
     set((state) => ({ projectPage: 'workflows', workflowChosen: id, workflowRunChosen: runId ?? null, workflowShown: state.workflowShown + 1 })),
   workflowShown: 0,
+  workflowRunInView: null,
+  setWorkflowRunInView: (workflowRunInView) => set({ workflowRunInView }),
   setServerLink: (serverLink) =>
     set((state) => {
       const serverOffline = serverLink !== 'connected'
