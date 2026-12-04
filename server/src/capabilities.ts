@@ -18,6 +18,9 @@ import { CAPABILITY } from '../../src/shared/protocolV2.ts'
  * `Project.pendingDecisions`, `workflowDecision` attention entries).
  * `workflowTriggers` (W3a): workflows' event triggers (`trigger.schedule`, `trigger.pr`, `trigger.task`,
  * `workflow.run`'s test event, `workflow.resolveMissed`, `task.start`'s `workflowId`).
+ * `workflowWrites` (W3b): workflows' writes (`action.setTicketStatus`, `action.commentOnPr`,
+ * `workflow.ticketStatuses`, the PR trigger's `approved` / `changesRequested`, the `ticket.status` and
+ * `pr.comment` history kinds).
  * `tasks`: `task.*`, `Project.tasks` and the `tasksEnabled` setting.
  * `history`: `history.list` and the
  * `history.added` event, the worktree history. `projectHistory` (All History): `history.list`'s
@@ -45,6 +48,7 @@ export const STATIC_CAPABILITIES: readonly string[] = [
   CAPABILITY.workflowDecide,
   CAPABILITY.workflowRequest,
   CAPABILITY.workflowTriggers,
+  CAPABILITY.workflowWrites,
   CAPABILITY.tasks,
   CAPABILITY.history,
   CAPABILITY.projectHistory,

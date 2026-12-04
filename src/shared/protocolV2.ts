@@ -13,7 +13,7 @@ import type {
 } from './model/topics.ts'
 import type { AutomationInput, ProjectSettings, ProjectSummary, Project, TaskInput } from './model/types.ts'
 import type { LlmProviderId, LlmSelection } from './providers/types.ts'
-import type { RunStatus, WorkflowInputDraft, WorkflowProblem, WorkflowRun, WorkflowRunSummary } from './model/workflows.ts'
+import type { RunStatus, TicketStatuses, WorkflowInputDraft, WorkflowProblem, WorkflowRun, WorkflowRunSummary } from './model/workflows.ts'
 import type { DecideAvailability } from './workflows/validate.ts'
 import type { StatePatch } from './sync/topicState.ts'
 import type { PushKinds } from './push.ts'
@@ -320,6 +320,12 @@ export const CAPABILITY = {
    * `Workflow.nextRunAt` / `lastTriggerProblem` / `missed`
    */
   workflowTriggers: 'workflowTriggers',
+  /**
+   * Workflows' writes (W3b): the `action.setTicketStatus` and `action.commentOnPr` node kinds,
+   * `workflow.ticketStatuses`, the PR trigger's `approved` and `changesRequested` events, and the
+   * `ticket.status` and `pr.comment` history kinds
+   */
+  workflowWrites: 'workflowWrites',
   /** Tasks: `task.save`, `task.setCompleted`, `task.setArchived`, `task.delete`, `task.reorder`, `task.start`, `Project.tasks` and the `tasksEnabled` setting */
   tasks: 'tasks',
   /** `plugins.install` and `plugins.remove`: a client may install a plugin on the server, or remove one (theme plugins) */
@@ -540,6 +546,8 @@ export interface MethodParamsV2 {
   /** With `workflowRequest`: `step` is the waiting step's index in `run.steps` (`PendingWorkflowDecision.step`) */
   'workflowRun.answer': ProjectRef & { runId: string; nodeId: string; step: number; key: string }
   'workflow.decideStatus': ProjectRef
+  /** With `workflowWrites` (W3b) */
+  'workflow.ticketStatuses': ProjectRef
   // Tasks
   'task.save': ProjectRef & { task: TaskInput; expectedUpdatedAt?: number }
   'task.setCompleted': ProjectRef & { taskId: string; completed: boolean }
@@ -817,6 +825,7 @@ export interface MethodResultsV2 {
   'workflowRun.cancel': null
   'workflowRun.answer': null
   'workflow.decideStatus': DecideAvailability
+  'workflow.ticketStatuses': TicketStatuses
   'task.save': { id: string; updatedAt: number }
   'task.setCompleted': null
   'task.setArchived': null
