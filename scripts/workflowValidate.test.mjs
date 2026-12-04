@@ -515,7 +515,10 @@ test("checkTestTrigger: a test event's fields, per trigger kind", () => {
   assert.deepEqual(checkTestTrigger(pr, { event: 'checksFailed', checks: ['build', 'lint'] }), { ok: true, trigger: { kind: 'pr', test: true, event: 'checksFailed', checks: ['build', 'lint'], comments: 0 } })
   assert.deepEqual(checkTestTrigger(pr, { event: 'merged' }), no("event must be one of this trigger's events: checksFailed, comments"))
   assert.deepEqual(checkTestTrigger(pr, { event: 'comments', slot: 5 }), no('no test event field named slot'))
-  assert.deepEqual(checkTestTrigger(pr, { event: 'comments', comments: -1 }), no('comments must be a whole number from 0'))
+  assert.deepEqual(checkTestTrigger(pr, { event: 'comments', comments: -1 }), no('comments must be a whole number from 1'))
+  assert.deepEqual(checkTestTrigger(pr, { event: 'comments', comments: 0 }), no('comments must be a whole number from 1'))
+  assert.deepEqual(checkTestTrigger(pr, { event: 'comments' }), { ok: true, trigger: { kind: 'pr', test: true, event: 'comments', checks: [], comments: 1 } }, 'absent comments: 1 for a comments event')
+  assert.deepEqual(checkTestTrigger(pr, { event: 'comments', comments: 1.5 }), no('comments must be a whole number'))
   assert.deepEqual(checkTestTrigger(pr, { event: 'checksFailed', checks: 'build' }), no('checks must be a list of at most 10 check names'))
   assert.deepEqual(checkTestTrigger(pr, { event: 'checksFailed', checks: Array(11).fill('x') }), no('checks must be a list of at most 10 check names'))
   const t = { id: 'k1', title: 'Fix it', description: '', branch: 'task/fix-it' }
@@ -539,4 +542,28 @@ test("sampleTrigger: the Run dialog's prefill, which checkTestTrigger takes", ()
   assert.equal(sampleTrigger(task, 0, null).task.branch, '')
   assert.deepEqual(sampleTrigger(manual, 0, null), {})
   for (const t of [schedule, failed, comments, task, manual]) assert.equal(checkTestTrigger(t, sampleTrigger(t, 5, 'b')).ok, true, t.kind)
+})
+
+test('checkTestTrigger: a test event is shaped like a real one', () => {
+  const no = (problem) => ({ ok: false, problem })
+  const pr = node('t', 'trigger.pr', { events: ['checksFailed', 'comments', 'merged'] })
+  const schedule = node('t', 'trigger.schedule', SCHEDULE)
+  // A field that is there with the wrong type is refused, not read as absent
+  assert.deepEqual(checkTestTrigger(pr, { event: 'checksFailed', checks: null }), no('checks must be a list of at most 10 check names'))
+  assert.deepEqual(checkTestTrigger(pr, { event: 'merged', comments: null }), no('comments must be a whole number'))
+  assert.deepEqual(checkTestTrigger(pr, { event: 'comments', comments: null }), no('comments must be a whole number'))
+  // A slot a Date can hold
+  assert.deepEqual(checkTestTrigger(schedule, { slot: 8.64e15 }), { ok: true, trigger: { kind: 'schedule', test: true, slot: 8.64e15 } })
+  assert.deepEqual(checkTestTrigger(schedule, { slot: 8.64e15 + 1 }), no('slot must be a date and time (milliseconds since 1970)'))
+  // Check names as a real poll gives them: no control or formatting characters
+  for (const name of ['a\nb', 'tab\there', 'bell\x07', 'rtl\u202eoverride', 'zero\u200bwidth', 'line\u2028sep']) {
+    assert.deepEqual(checkTestTrigger(pr, { event: 'checksFailed', checks: ['build', name] }), no("a check name can't have control characters"), JSON.stringify(name))
+  }
+  // checks only with checksFailed; comments only with comments (and then at least 1)
+  assert.deepEqual(checkTestTrigger(pr, { event: 'merged', checks: ['build'] }), no('checks only go with the checksFailed event'))
+  assert.deepEqual(checkTestTrigger(pr, { event: 'comments', checks: ['build'], comments: 1 }), no('checks only go with the checksFailed event'))
+  assert.deepEqual(checkTestTrigger(pr, { event: 'merged', comments: 4 }), no('comments only go with the comments event'))
+  assert.deepEqual(checkTestTrigger(pr, { event: 'checksFailed', checks: ['build'], comments: 1 }), no('comments only go with the comments event'))
+  assert.deepEqual(checkTestTrigger(node('t', 'trigger.pr', { events: [] }), { event: 'merged' }), no('this trigger has no events: pick at least one'))
+  assert.deepEqual(checkTestTrigger(pr, { event: 'merged', checks: [], comments: 0 }), { ok: true, trigger: { kind: 'pr', test: true, event: 'merged', checks: [], comments: 0 } })
 })

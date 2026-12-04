@@ -294,6 +294,10 @@ const TEST_FIELDS: Record<string, readonly string[]> = {
   'trigger.pr': ['event', 'checks', 'comments'],
   'trigger.task': ['task']
 }
+/** The largest time a Date can hold (milliseconds since 1970) */
+const MAX_DATE = 8.64e15
+/** Control and formatting characters, as prWatch's checkName strips them */
+const CONTROL_CHARS = /[\x00-\x1f\x7f-\x9f\u2028\u2029\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/
 /** A test event's task text, at most (a task's own limits) */
 const TASK_FIELD_MAX: Record<'id' | 'title' | 'description' | 'branch', number> = { id: 80, title: 200, description: 20_000, branch: 250 }
 
@@ -314,19 +318,26 @@ export function checkTestTrigger(trigger: Pick<WorkflowNode, 'kind' | 'config'>,
       return { ok: true, trigger: { kind: 'manual', test: false } }
     case 'trigger.schedule': {
       const slot = f.slot
-      if (typeof slot !== 'number' || !Number.isSafeInteger(slot) || slot < 0) return no('slot must be a date and time (milliseconds since 1970)')
+      if (typeof slot !== 'number' || !Number.isSafeInteger(slot) || slot < 0 || slot > MAX_DATE) return no('slot must be a date and time (milliseconds since 1970)')
       return { ok: true, trigger: { kind: 'schedule', test: true, slot } }
     }
     case 'trigger.pr': {
       const events = prTriggerEvents(trigger.config ?? {})
+      if (events.length === 0) return no('this trigger has no events: pick at least one')
       const event = f.event
       if (typeof event !== 'string' || !(events as string[]).includes(event)) return no(`event must be one of this trigger's events: ${events.join(', ')}`)
-      const checks = f.checks ?? []
+      // Absent is the event's default; a field that is there (null included) must have its type
+      const checks = f.checks === undefined ? [] : f.checks
       if (!Array.isArray(checks) || checks.length > MAX_FAILED_NAMES || checks.some((c) => typeof c !== 'string' || c.length > MAX_CHECK_NAME)) {
         return no(`checks must be a list of at most ${MAX_FAILED_NAMES} check names`)
       }
-      const comments = f.comments ?? 0
-      if (typeof comments !== 'number' || !Number.isSafeInteger(comments) || comments < 0) return no('comments must be a whole number from 0')
+      // A real check's name is cleaned of these (prWatch's checkName)
+      if ((checks as string[]).some((c) => CONTROL_CHARS.test(c))) return no("a check name can't have control characters")
+      if (event !== 'checksFailed' && checks.length > 0) return no('checks only go with the checksFailed event')
+      const comments = f.comments === undefined ? (event === 'comments' ? 1 : 0) : f.comments
+      if (typeof comments !== 'number' || !Number.isSafeInteger(comments)) return no('comments must be a whole number')
+      if (event === 'comments' && comments < 1) return no('comments must be a whole number from 1')
+      if (event !== 'comments' && comments !== 0) return no('comments only go with the comments event')
       return { ok: true, trigger: { kind: 'pr', test: true, event: event as PrTriggerEvent, checks: [...(checks as string[])], comments } }
     }
     case 'trigger.task': {
