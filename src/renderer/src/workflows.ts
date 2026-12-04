@@ -1,8 +1,24 @@
 // The Workflows page's pure helpers (PROTOCOL.md, "Workflows"): its rows, the drafts it saves, the
 // Settings tab's inputs editor, the Run dialog's form and the canvas's step summaries. A workflow's
 // problems come from the shared validateWorkflow, the server's own check, so the two always agree.
-import type { DecideMode, DecideProviderSetting, NodeKind, RunStatus, Workflow, WorkflowInput, WorkflowInputDraft, WorkflowNode, WorkflowProblem, WorkflowRunSummary, WorkflowSettings } from '../../shared/model/workflows.ts'
-import { MAX_RUN_INPUT_TEXT, MAX_WORKFLOW_INPUTS, MAX_WORKFLOW_NAME } from '../../shared/model/workflows.ts'
+import type {
+  DecideMode,
+  DecideProviderSetting,
+  PrTriggerEvent,
+  RunBy,
+  RunStatus,
+  RunTrigger,
+  Workflow,
+  WorkflowInput,
+  WorkflowInputDraft,
+  WorkflowNode,
+  WorkflowProblem,
+  WorkflowRun,
+  WorkflowRunSummary,
+  WorkflowSettings
+} from '../../shared/model/workflows.ts'
+import { MAX_RUN_INPUT_TEXT, MAX_WORKFLOW_INPUTS, MAX_WORKFLOW_NAME, PR_TRIGGER_EVENTS } from '../../shared/model/workflows.ts'
+import { describeCron, formatWall } from '../../shared/cron.ts'
 import type { GitWorktreeInfo } from '../../shared/types'
 import { NODE_DEFS, isNodeKind } from '../../shared/workflows/registry.ts'
 import { hasErrors, validateWorkflow } from '../../shared/workflows/validate.ts'
@@ -34,12 +50,11 @@ export function triggerOf(w: Pick<Workflow, 'nodes'>): WorkflowNode | undefined 
   return w.nodes.find((n) => isNodeKind(n.kind) && NODE_DEFS[n.kind].group === 'trigger')
 }
 
-const TRIGGER_SUMMARY: Partial<Record<NodeKind, string>> = { 'trigger.manual': 'Manual' }
-
-/** What starts it, for its row and head: "Manual" in W1 */
+/** What starts it, for its row and head: "Manual" for Run by hand, else the trigger card's line ("Weekdays at 09:00", "PR: merged") */
 export function triggerSummary(w: Pick<Workflow, 'nodes'>): string {
   const trigger = triggerOf(w)
-  return trigger ? (TRIGGER_SUMMARY[trigger.kind] ?? NODE_DEFS[trigger.kind].label) : 'No trigger'
+  if (!trigger) return 'No trigger'
+  return trigger.kind === 'trigger.manual' ? 'Manual' : nodeSummary(trigger) || NODE_DEFS[trigger.kind].label
 }
 
 /** The trigger lets a run go without a worktree */
@@ -444,6 +459,67 @@ export function initialWorktree(choices: readonly WorktreeChoice[], asked: strin
   return choices[0]?.path ?? ''
 }
 
+// ---- Event triggers (W3a) --------------------------------------------------------------------------
+
+/** A PR trigger's events in words: the inspector's checkboxes, the card's summary, the run view's detail */
+export const PR_EVENT_LABEL: Record<PrTriggerEvent, string> = {
+  checksFailed: 'checks failed',
+  checksPassed: 'checks passed',
+  comments: 'new comments',
+  conflict: 'merge conflict',
+  merged: 'merged',
+  closed: 'closed'
+}
+
+/** A PR trigger's known events, in PR_TRIGGER_EVENTS' order */
+export function prEventsOf(config: Record<string, unknown>): PrTriggerEvent[] {
+  const events: unknown[] = Array.isArray(config.events) ? config.events : []
+  return PR_TRIGGER_EVENTS.filter((e) => events.includes(e))
+}
+
+/** A Schedule trigger's pinned worktree (a repository of the project and a branch, maybe still being typed); null: none */
+export function schedulePin(config: Record<string, unknown>): { repoId: string; branch: string } | null {
+  const w = config.worktree
+  if (!w || typeof w !== 'object') return null
+  const { repoId, branch } = w as Record<string, unknown>
+  return typeof repoId === 'string' && repoId !== '' && typeof branch === 'string' ? { repoId, branch } : null
+}
+
+const STARTED_BY: Record<RunBy, string> = {
+  user: 'Started by you',
+  mcp: 'Started by an agent',
+  trek: 'Started by Trek',
+  schedule: 'Started by its schedule',
+  pr: 'Started by a PR event',
+  task: 'Started from a task'
+}
+
+/** Who or what started a run, " (test)" for a hand run with a test event: a summary's `by`/`test`, or a full run's trigger */
+export function startedByText(r: Pick<WorkflowRunSummary, 'by' | 'test'> | Pick<WorkflowRun, 'trigger'>): string {
+  const by = 'trigger' in r ? r.trigger.by : r.by
+  // Runs stored before W3a have no trigger.test: only `true` is a test
+  const test = 'trigger' in r ? r.trigger.test === true : r.test === true
+  return `${STARTED_BY[by] ?? `Started by ${String(by)}`}${test ? ' (test)' : ''}`
+}
+
+/** What the event was (the run view, after "Started by …"): the slot, the PR event (with its failed checks or new comments), the task; null for a hand run */
+export function triggerDetailText(trigger: RunTrigger, tz: string): string | null {
+  switch (trigger.kind) {
+    case 'schedule':
+      return `the ${formatWall(trigger.slot, tz, true)} slot`
+    case 'pr': {
+      const words = PR_EVENT_LABEL[trigger.event] ?? String(trigger.event)
+      if (trigger.event === 'checksFailed' && trigger.checks.length > 0) return `${words}: ${trigger.checks.join(', ')}`
+      if (trigger.event === 'comments') return `${trigger.comments} new comment${trigger.comments === 1 ? '' : 's'}`
+      return words
+    }
+    case 'task':
+      return `task “${trigger.task.title}”`
+    default:
+      return null
+  }
+}
+
 // ---- Step summaries (the canvas's cards) ----
 
 const firstLine = (v: unknown, max = 80): string => {
@@ -457,6 +533,16 @@ export function nodeSummary(n: WorkflowNode): string {
   switch (n.kind) {
     case 'trigger.manual':
       return c.allowNoWorktree === true ? 'On a worktree, or none' : 'On a worktree'
+    case 'trigger.schedule': {
+      const pin = schedulePin(c)
+      return `${describeCron(typeof c.cron === 'string' ? c.cron : '')}${pin && pin.branch ? ` on ${pin.branch}` : ''}`
+    }
+    case 'trigger.pr': {
+      const events = prEventsOf(c)
+      return events.length > 0 ? `PR: ${events.map((e) => PR_EVENT_LABEL[e]).join(', ')}` : 'PR: no events yet'
+    }
+    case 'trigger.task':
+      return 'When a task starts'
     case 'logic.if':
       return firstLine(c.condition) || 'No condition yet'
     case 'logic.end':

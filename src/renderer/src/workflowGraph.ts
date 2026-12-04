@@ -1,8 +1,8 @@
 // src/renderer/src/workflowGraph.ts
 // The canvas's edits to a workflow's graph (Editor tab). Pure: no React, no React Flow — the canvas
 // turns its gestures into these, and canvasSession.ts keeps the result, its undo and its saves.
-import type { DecideMode, DecideProviderSetting, NodeKind, OnError, Workflow, WorkflowEdge, WorkflowNode, WorkflowProblem } from '../../shared/model/workflows.ts'
-import { DECIDE_DEFAULT_THRESHOLD, DECIDE_KEY_RE, DECIDE_RESERVED_KEYS, MAX_WORKFLOW_NODES, REQUEST_RESERVED_KEYS } from '../../shared/model/workflows.ts'
+import type { DecideMode, DecideProviderSetting, NodeKind, OnError, PrTriggerEvent, Workflow, WorkflowEdge, WorkflowNode, WorkflowProblem } from '../../shared/model/workflows.ts'
+import { DECIDE_DEFAULT_THRESHOLD, DECIDE_KEY_RE, DECIDE_RESERVED_KEYS, MAX_WORKFLOW_NODES, PR_TRIGGER_EVENTS, REQUEST_RESERVED_KEYS } from '../../shared/model/workflows.ts'
 import type { NodeGroup } from '../../shared/workflows/registry.ts'
 import { NODE_DEFS, canRouteErrors, decideOptions, isNodeKind, portsOf, requestOptions } from '../../shared/workflows/registry.ts'
 
@@ -63,7 +63,12 @@ export interface DefaultsContext {
   tagIds: readonly string[]
   /** The workflow's default Decide provider (settings.decideProvider; absent: auto) */
   decideProvider?: DecideProviderSetting
+  /** A new Schedule trigger's time zone (absent: this computer's, localTimeZone) */
+  timeZone?: string
 }
+
+/** This computer's time zone (a new schedule's, and the time zone list's "this computer") */
+export const localTimeZone = (): string => Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
 
 /** A new step's config: the choices made, the text fields empty (problems until filled) */
 export function defaultConfig(kind: NodeKind, ctx: DefaultsContext): Record<string, unknown> {
@@ -71,8 +76,8 @@ export function defaultConfig(kind: NodeKind, ctx: DefaultsContext): Record<stri
     case 'trigger.manual':
       return {}
     case 'trigger.schedule':
-      // Weekdays at 09:00 in this computer's time zone
-      return { cron: '0 9 * * 1-5', timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone }
+      // Weekdays at 09:00, in the context's time zone or this computer's
+      return { cron: '0 9 * * 1-5', timeZone: ctx.timeZone ?? localTimeZone() }
     case 'trigger.pr':
       return { events: ['checksFailed'] }
     case 'trigger.task':
@@ -183,6 +188,11 @@ export function paletteGroups(decide: boolean, request = false, triggers = false
   return PALETTE.map((g) => (g.group === 'decide' || g.group === 'trigger' ? { ...g, kinds: g.kinds.filter(offered) } : g)).filter((g) => g.kinds.length > 0)
 }
 
+/** The trigger kinds this server runs (the inspector's Replace trigger): Run by hand, and the event triggers with `workflowTriggers` */
+export function triggerChoices(triggers: boolean): readonly NodeKind[] {
+  return paletteGroups(true, true, triggers).find((g) => g.group === 'trigger')?.kinds ?? []
+}
+
 /** One line on what a kind does: the palette's and the quick-add's */
 export const KIND_LINES: Record<NodeKind, string> = {
   'trigger.manual': 'Starts when you press Run',
@@ -264,6 +274,27 @@ export function removeElements(graph: Graph, nodeIds: readonly string[], edgeIds
     nodes: graph.nodes.filter((n) => !gone.has(n.id)),
     edges: graph.edges.filter((e) => !cut.has(e.id) && !gone.has(e.from.node) && !gone.has(e.to.node))
   }
+}
+
+/**
+ * The workflow's one trigger as `kind` instead (the inspector's Replace trigger): the same id and place,
+ * the new kind's defaults, and its `next` connection kept (every trigger kind has the one `next` port);
+ * one graph, so one undo step. Null when there is no trigger, `kind` isn't a trigger kind, or it already is one.
+ */
+export function replaceTrigger(graph: Graph, kind: NodeKind, ctx: DefaultsContext): { graph: Graph; id: string } | null {
+  if (!isNodeKind(kind) || NODE_DEFS[kind].group !== 'trigger') return null
+  const old = graph.nodes.find(isTrigger)
+  if (!old || old.kind === kind) return null
+  const nodes = graph.nodes.map((n): WorkflowNode => (n.id === old.id ? { id: n.id, kind, position: n.position, config: defaultConfig(kind, ctx) } : n))
+  return { graph: dropLostPorts({ nodes, edges: graph.edges }, old.id), id: old.id }
+}
+
+/** A PR trigger's events with `event` ticked (`on`) or unticked, in PR_TRIGGER_EVENTS' order; anything unknown is dropped */
+export function prEventsWith(events: unknown, event: PrTriggerEvent, on: boolean): PrTriggerEvent[] {
+  const set = new Set<unknown>(Array.isArray(events) ? events : [])
+  if (on) set.add(event)
+  else set.delete(event)
+  return PR_TRIGGER_EVENTS.filter((e) => set.has(e))
 }
 
 /** Why `from`'s `port` can't lead to `to`; null when it can */

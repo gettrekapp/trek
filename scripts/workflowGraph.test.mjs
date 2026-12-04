@@ -16,6 +16,7 @@ import {
   freeSpot,
   minutesText,
   graphOf,
+  localTimeZone,
   moveDecideOption,
   moveNodes,
   newNodeId,
@@ -23,11 +24,13 @@ import {
   numberText,
   paletteGroups,
   portTargets,
+  prEventsWith,
   problemTarget,
   quickAddItems,
   removeDecideOption,
   removeElements,
   renameDecideKey,
+  replaceTrigger,
   reservedKeys,
   sameGraph,
   setConfig,
@@ -36,7 +39,8 @@ import {
   setRequestTimeout,
   targetChoices,
   thresholdConfig,
-  thresholdText
+  thresholdText,
+  triggerChoices
 } from '../src/renderer/src/workflowGraph.ts'
 import { MAX_WORKFLOW_NODES, REQUEST_RESERVED_KEYS } from '../src/shared/model/workflows.ts'
 import { NODE_DEFS } from '../src/shared/workflows/registry.ts'
@@ -679,4 +683,48 @@ test('setRequestTimeout: a time limit adds the timeout way out; clearing it drop
   }
   const ask = decideGraph()
   assert.equal(setRequestTimeout(ask, 'decide1', 30), ask, 'only a Request decision has a time limit')
+})
+
+test('defaultConfig: a new schedule takes the context\'s time zone, else this computer\'s (localTimeZone)', () => {
+  assert.deepEqual(defaultConfig('trigger.schedule', { ...ctx, timeZone: 'Europe/Paris' }), { cron: '0 9 * * 1-5', timeZone: 'Europe/Paris' })
+  assert.equal(defaultConfig('trigger.schedule', ctx).timeZone, localTimeZone())
+  assert.ok(localTimeZone().length > 0)
+  assert.deepEqual(NODE_DEFS['trigger.schedule'].check(defaultConfig('trigger.schedule', { ...ctx, timeZone: 'UTC' })), [])
+})
+
+test('triggerChoices and the quick-add follow the event-trigger gate (Task 1\'s paletteGroups)', () => {
+  const empty = { nodes: [], edges: [] }
+  assert.deepEqual(quickAddItems(empty, 'schedule', paletteGroups(false, false, true)), ['trigger.schedule'])
+  assert.deepEqual(quickAddItems(empty, 'schedule', paletteGroups(false, false)), [])
+  assert.deepEqual(triggerChoices(false), ['trigger.manual'])
+  assert.deepEqual(triggerChoices(true), ['trigger.manual', 'trigger.schedule', 'trigger.pr', 'trigger.task'])
+})
+
+test('replaceTrigger: the one trigger becomes another kind in its place, with that kind\'s defaults; its next connection stays', () => {
+  const g = {
+    nodes: [node('trigger', 'trigger.manual', { allowNoWorktree: true }, 10, 20), node('end', 'logic.end', {}, 280, 0)],
+    edges: [edge('trigger', 'next', 'end')]
+  }
+  const r = replaceTrigger(g, 'trigger.pr', ctx)
+  assert.equal(r.id, 'trigger')
+  assert.deepEqual(r.graph.nodes[0], { id: 'trigger', kind: 'trigger.pr', position: { x: 10, y: 20 }, config: { events: ['checksFailed'] } })
+  assert.deepEqual(r.graph.nodes[1], g.nodes[1])
+  assert.deepEqual(r.graph.edges, g.edges)
+  assert.deepEqual(validateWorkflow({ inputs: [], ...replaceTrigger(g, 'trigger.task', ctx).graph }).filter((p) => p.severity === 'error'), [])
+  assert.equal(replaceTrigger(g, 'trigger.manual', ctx), null, 'already that kind')
+  assert.equal(replaceTrigger(g, 'logic.end', ctx), null, 'not a trigger kind')
+  assert.equal(replaceTrigger({ nodes: [node('end', 'logic.end')], edges: [] }, 'trigger.pr', ctx), null, 'no trigger to replace')
+  assert.equal(g.nodes[0].kind, 'trigger.manual', 'its input is left alone')
+  // A stale edge from a port the new kind doesn't have goes with the swap
+  const stale = { ...g, edges: [...g.edges, edge('trigger', 'error', 'end')] }
+  assert.deepEqual(replaceTrigger(stale, 'trigger.schedule', { ...ctx, timeZone: 'UTC' }).graph.edges, g.edges)
+})
+
+test('prEventsWith: a PR trigger\'s events with one ticked or unticked, in the fixed order; anything unknown dropped', () => {
+  assert.deepEqual(prEventsWith(['merged'], 'checksFailed', true), ['checksFailed', 'merged'])
+  assert.deepEqual(prEventsWith(['checksFailed', 'merged'], 'checksFailed', false), ['merged'])
+  assert.deepEqual(prEventsWith(['merged'], 'merged', false), [], 'none left: its check says so')
+  assert.deepEqual(prEventsWith(['merged'], 'merged', true), ['merged'])
+  assert.deepEqual(prEventsWith('junk', 'closed', true), ['closed'])
+  assert.deepEqual(prEventsWith(['bogus', 'closed'], 'comments', true), ['comments', 'closed'])
 })
