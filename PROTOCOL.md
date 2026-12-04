@@ -1581,7 +1581,7 @@ session that settled meanwhile, is gone, or that no agent runs, as every session
 until it is resumed, resumes the run at once, the last as `exited` (one marked `complete` keeps
 `complete`, unless a Send prompt wait still needs it to take up the prompt); a wait whose time or timeout has
 come likewise; a Request decision without a time limit waits on); a queued run starts when its turn comes; a running run whose step
-has no side effects (If, End, Wait, the trigger) goes on by running that step again; one whose step acts
+has no side effects (If, End, Wait, Decide, Request decision, the trigger) goes on by running that step again; one whose step acts
 outside the run (everything else) fails, the step `interrupted` with `the server stopped during this
 step`.
 
@@ -1649,7 +1649,7 @@ step, question, options, worktreeId, since}` (`step` the waiting step's index in
 by `runId`), and the `attention` topic an entry for it (see the topic's row). A client answers with
 `workflowRun.answer`: the run leaves by that key's port, with outputs `{answer: <key>, answeredBy}`,
 `answeredBy` the answering client's kind (`desktop` for a window, which sends none; `web` or
-`phone`). With `timeoutMinutes` and no answer by then, it leaves by `timeout` with `{answer:
+`phone`), as its `hello` declares it: a label for who answered, not proof of it. With `timeoutMinutes` and no answer by then, it leaves by `timeout` with `{answer:
 'timeout', answeredBy: ''}`. Cancelling the run clears it. After a server restart it waits on (its
 timeout re-armed, or due at once). No MCP tool answers it. A loop through a Request decision needs no
 Wait, since the step waits for a person each time; but a failing Request decision (an empty question)
