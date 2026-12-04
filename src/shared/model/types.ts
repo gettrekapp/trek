@@ -4,7 +4,7 @@
 import type { LlmSelection } from '../providers/types.ts'
 import type { ChangesSource, EnvironmentSettings, ProjectFile } from '../types.ts'
 import type { PluginSettingValues } from '../plugins/manifest.ts'
-import type { Workflow, WorkflowRunSummary } from './workflows.ts'
+import type { PendingWorkflowDecision, Workflow, WorkflowRunSummary } from './workflows.ts'
 
 /**
  * Computed on the server from the terminal's live output:
@@ -200,7 +200,7 @@ export interface Repository {
  */
 export type ProjectSettings = Omit<
   ProjectFile,
-  'version' | 'name' | 'repositories' | 'servers' | 'globalSessions' | 'automations' | 'tasks' | 'workflows' | 'workflowRuns'
+  'version' | 'name' | 'repositories' | 'servers' | 'globalSessions' | 'automations' | 'tasks' | 'workflows' | 'workflowRuns' | 'pendingDecisions'
 >
 
 /** An automation's schedule: a 5-field cron read as wall-clock time in `tz` (src/shared/cron.ts). */
@@ -312,6 +312,8 @@ export interface Project {
   workflows?: Workflow[]
   /** Runs queued, running or waiting; absent when none. Set by the server. */
   workflowRuns?: WorkflowRunSummary[]
+  /** Request decision steps waiting for an answer (W2b), oldest first; absent when none. Set by the server. */
+  pendingDecisions?: PendingWorkflowDecision[]
   /**
    * E3's switch (plugins): the old `environments`/`env` fields are retired, so an env plugin copy
    * without its old field is not read as one an older Trek cleared (server/src/projects/legacyEnv.ts).

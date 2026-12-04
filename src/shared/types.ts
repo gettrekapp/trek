@@ -3,7 +3,7 @@ import type { RawProjectFile } from './migration'
 import type { LlmSelection } from './providers/types'
 import type { ConnectionStatus } from './client/connection'
 import type { Automation, ReviewDraft, Task } from './model/types'
-import type { Workflow, WorkflowRunSummary } from './model/workflows'
+import type { PendingWorkflowDecision, Workflow, WorkflowRunSummary } from './model/workflows'
 import type { UpdateStatus } from './protocolV2.ts'
 
 /** A workflow tag assignable to a branch's worktree, configured per project. */
@@ -440,6 +440,8 @@ export interface ProjectFile {
   workflows?: Workflow[]
   /** The project's queued, running and waiting runs (projected; set by the server) */
   workflowRuns?: WorkflowRunSummary[]
+  /** The project's Request decision steps waiting for an answer (projected; set by the server) */
+  pendingDecisions?: PendingWorkflowDecision[]
   /** The Tasks page and the Tasks MCP tools (absent = on) */
   tasksEnabled?: boolean
   /** Each plugin's on/off for this project (plugin system phase 1); a plugin not named uses its default */

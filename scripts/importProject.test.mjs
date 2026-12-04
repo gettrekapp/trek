@@ -174,12 +174,13 @@ test('a file carrying tasks does not turn them into a project setting', () => {
   for (const { project } of projects) assert.equal('tasks' in project.settings, false)
 })
 
-test('a file carrying workflows and their runs does not turn them into project settings', () => {
-  const file = { ...mixedFile(), workflows: [{ id: 'wf1', name: 'Ship' }], workflowRuns: [{ id: 'run1', workflowId: 'wf1' }] }
+test('a file carrying workflows, their runs and their waiting decisions does not turn them into project settings', () => {
+  const file = { ...mixedFile(), workflows: [{ id: 'wf1', name: 'Ship' }], workflowRuns: [{ id: 'run1', workflowId: 'wf1' }], pendingDecisions: [{ runId: 'run1', nodeId: 'ask' }] }
   const { projects } = splitProjectByServer(file, ids())
   for (const { project } of projects) {
     assert.equal('workflows' in project.settings, false)
     assert.equal('workflowRuns' in project.settings, false)
+    assert.equal('pendingDecisions' in project.settings, false)
   }
 })
 

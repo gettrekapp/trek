@@ -616,6 +616,13 @@ test('workflows and their active runs are carried into the project file as they 
   assert.equal('workflows' in projectV2(fixture()).slice.project, false)
 })
 
+test('waiting workflow decisions are carried into the project file as they are; none, no key', () => {
+  const pendingDecisions = [{ runId: 'run1', workflowId: 'wf1', workflowName: 'Ship', nodeId: 'ask', step: 0, question: 'Ship x?', options: [{ key: 'ship', label: 'Ship it' }, { key: 'hold', label: 'Hold' }], worktreeId: null, since: 5 }]
+  assert.deepEqual(projectV2({ ...fixture(), pendingDecisions }).slice.project.pendingDecisions, pendingDecisions)
+  assert.equal('pendingDecisions' in projectV2({ ...fixture(), pendingDecisions: [] }).slice.project, false)
+  assert.equal('pendingDecisions' in projectV2(fixture()).slice.project, false)
+})
+
 test("an automation's run tab carries its context; a normal tab has none", () => {
   const p = fixture()
   p.globalSessions.push(session('g3', { context: { kind: 'automation', automationId: 'a1' } }))
