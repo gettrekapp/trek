@@ -419,6 +419,7 @@ function ScheduleFields({ node, disabled, set }: { node: WorkflowNode; disabled:
       <label className="wf-field">
         <span className="wf-field-label">Worktree</span>
         <select
+          className="wf-pin-repo"
           value={pin?.repoId ?? ''}
           disabled={disabled}
           onChange={(e) => {
