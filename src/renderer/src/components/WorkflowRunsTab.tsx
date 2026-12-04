@@ -8,6 +8,8 @@ import { isActiveStatus } from '../workflows'
 import {
   RUN_STATUS_WORDS,
   STEP_STATUS_WORDS,
+  answerErrorText,
+  answeredByText,
   byLabel,
   decisionBars,
   decisionConfidenceLine,
@@ -16,9 +18,12 @@ import {
   runDuration,
   runFollowKey,
   runsListKey,
+  requestAnswerLabel,
+  requestWait,
   stepRows,
   subjectLabel,
   subjectWorktree,
+  type RequestWait,
   type StepField,
   type StepRow
 } from '../workflowRuns'
@@ -168,8 +173,8 @@ function RunView({ runId, workflowId, offline, visible, label, onBack }: RunView
   const [cancelError, setCancelError] = useState<string | null>(null)
   useEffect(() => setCancelError(null), [runId])
   const rootRef = useRef<HTMLDivElement>(null)
-  /** Laid out: false while a narrow page shows the list instead of this detail (display: none, no boxes) */
-  const [laidOut, setLaidOut] = useState(true)
+  /** Laid out: false while a narrow page shows the list instead of this detail (display: none, no boxes). Starts false, so a hidden detail is never reported in view before its first measure. */
+  const [laidOut, setLaidOut] = useState(false)
   useEffect(() => {
     const el = rootRef.current
     if (!el) return
@@ -214,6 +219,7 @@ function RunView({ runId, workflowId, offline, visible, label, onBack }: RunView
     }
   }, [runId, workflowId, followKey, visible, offline])
   const going = !!run && isActiveStatus(run.status)
+  const wait = run ? requestWait(run) : null
   const now = useNow(visible && going)
   const stepsRef = useRef<HTMLOListElement>(null)
   /** A step on the graph: its first record into view */
@@ -257,6 +263,7 @@ function RunView({ runId, workflowId, offline, visible, label, onBack }: RunView
             )}
           </div>
           {run.error && <div className="error-text">{run.error}</div>}
+          {wait && <RequestAnswer key={`${run.id}:${wait.step}`} runId={run.id} wait={wait} offline={offline} />}
           <WorkflowRunGraph key={run.id} run={run} onPick={showStep} />
           <ol className="workflow-run-steps" ref={stepsRef}>
             {stepRows(run).map((s, i) => (
@@ -277,6 +284,7 @@ function RunView({ runId, workflowId, offline, visible, label, onBack }: RunView
                 </div>
                 {s.error && <div className="error-text">{s.error}</div>}
                 {s.decision && <DecisionDetail row={s} />}
+                {s.answeredBy !== undefined && <AnsweredLine run={run} row={s} />}
                 <StepFields title="Inputs" fields={s.inputs} />
                 <StepFields title="Outputs" fields={s.outputs} />
               </li>
@@ -284,6 +292,65 @@ function RunView({ runId, workflowId, offline, visible, label, onBack }: RunView
           </ol>
         </>
       )}
+    </div>
+  )
+}
+
+/**
+ * A run waiting on your answer (a Request decision step, W2b): its question and one button per answer.
+ * The first answer from any window or the phone wins; a later one says so. Only a `decision` wait shows
+ * this, and only a server with `workflowRequest` makes one, so it needs no feature check of its own.
+ * Once sent, the buttons stay disabled until the run's refetch shows it moved on (this unmounts then).
+ */
+function RequestAnswer({ runId, wait, offline }: { runId: string; wait: RequestWait; offline: boolean }): React.JSX.Element {
+  const [sending, setSending] = useState<string | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  /** Set on the click itself, so a double click sends once (state lags a render) */
+  const sent = useRef(false)
+  const answer = async (key: string): Promise<void> => {
+    if (sent.current) return
+    sent.current = true
+    setSending(key)
+    setError(null)
+    try {
+      await getBackend().workflows.runs.answer(runId, wait.nodeId, wait.step, key)
+    } catch (err) {
+      setError(answerErrorText(err, getBackend().errors.inline(err)))
+      sent.current = false
+      setSending(null)
+    }
+  }
+  return (
+    <section className="workflow-request" aria-label="Waiting for your answer">
+      <p className="workflow-request-question">{wait.question}</p>
+      <div className="workflow-request-options" role="group" aria-label="Answers">
+        {wait.options.map((o) => (
+          <button
+            key={o.key}
+            type="button"
+            className="workflow-request-option"
+            data-key={o.key}
+            title={o.key}
+            disabled={offline || sending !== null}
+            onClick={() => void answer(o.key)}
+          >
+            {sending === o.key ? 'Sending…' : o.label}
+          </button>
+        ))}
+      </div>
+      {wait.timeoutAt !== undefined && <span className="muted workflow-request-limit">Times out {at(wait.timeoutAt)}</span>}
+      {error && <div className="error-text">{error}</div>}
+    </section>
+  )
+}
+
+/** Who answered a Request decision step, and the answer's label (the record keeps only its key) */
+function AnsweredLine({ run, row }: { run: WorkflowRun; row: StepRow }): React.JSX.Element {
+  const label = requestAnswerLabel(run, row)
+  return (
+    <div className="workflow-request-record">
+      {label !== null && <span className="workflow-request-picked">“{label}”</span>}
+      <span className="muted workflow-request-answered">{answeredByText(row.answeredBy ?? '')}</span>
     </div>
   )
 }

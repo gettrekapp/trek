@@ -106,7 +106,7 @@ export interface RunMarks {
   status: Map<string, StepStatus>
   /** The edges the run took: a record's port to the next record's step */
   taken: Set<string>
-  /** nodeId → what its last record decided (Decide steps that answered) */
+  /** nodeId → what its last record decided (Decide steps that answered, Request decision steps answered or timed out) */
   result: Map<string, string>
 }
 
@@ -119,12 +119,18 @@ function decisionResult(outputs: Record<string, unknown> | undefined): string | 
   return typeof confidence === 'number' && Number.isFinite(confidence) ? `${answer} · ${confidence.toFixed(2)}` : answer
 }
 
+/** A Request decision step's outputs as its card says them: the key picked, or `timed out`; null while it waits */
+function requestResult(outputs: Record<string, unknown> | undefined): string | null {
+  if (!outputs || typeof outputs.answer !== 'string') return null
+  return outputs.answer === 'timeout' && outputs.answeredBy === '' ? 'timed out' : outputs.answer
+}
+
 export function runMarks(run: Pick<WorkflowRun, 'snapshot' | 'steps'>): RunMarks {
   const status = new Map<string, StepStatus>()
   const result = new Map<string, string>()
   for (const s of run.steps) {
     status.set(s.nodeId, s.status)
-    const text = s.kind === 'decide.ask' ? decisionResult(s.outputs) : null
+    const text = s.kind === 'decide.ask' ? decisionResult(s.outputs) : s.kind === 'decide.request' ? requestResult(s.outputs) : null
     if (text !== null) result.set(s.nodeId, text)
     else result.delete(s.nodeId)
   }

@@ -150,3 +150,14 @@ test('runMarks: a Decide step’s answer and confidence as its card’s result; 
   const again = runMarks({ ...run, steps: [...run.steps, { nodeId: 'd', kind: 'decide.ask', status: 'failed', error: 'x', startedAt: 4 }] })
   assert.equal(again.result.has('d'), false, 'its last record counts')
 })
+
+test('runMarks: a Request decision step’s answer as its card’s result; "timed out" when nobody answered', () => {
+  const run = (outputs, port) => ({
+    snapshot: { inputs: [], nodes: [], edges: [] },
+    steps: [{ nodeId: 'request1', kind: 'decide.request', status: 'succeeded', port, outputs, startedAt: 1 }]
+  })
+  assert.equal(runMarks(run({ answer: 'approve', answeredBy: 'desktop' }, 'approve')).result.get('request1'), 'approve')
+  assert.equal(runMarks(run({ answer: 'timeout', answeredBy: '' }, 'timeout')).result.get('request1'), 'timed out')
+  const waiting = { snapshot: { inputs: [], nodes: [], edges: [] }, steps: [{ nodeId: 'request1', kind: 'decide.request', status: 'waiting', startedAt: 1 }] }
+  assert.equal(runMarks(waiting).result.has('request1'), false, 'no result while it waits')
+})
