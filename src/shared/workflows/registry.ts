@@ -292,6 +292,17 @@ export function isTriggerKind(kind: unknown): kind is TriggerKind {
   return typeof kind === 'string' && (TRIGGER_KINDS as readonly string[]).includes(kind)
 }
 
+/**
+ * Whether a run must have a subject worktree from the start (W3a): Run by hand unless it allows none;
+ * a schedule only with a pinned worktree; a PR event or a task always (the PR's, the task's new one)
+ */
+export function triggerNeedsWorktree(trigger: Pick<WorkflowNode, 'kind' | 'config'>): boolean {
+  const c = trigger.config ?? {}
+  if (trigger.kind === 'trigger.manual') return c.allowNoWorktree !== true
+  if (trigger.kind === 'trigger.schedule') return c.worktree !== undefined
+  return true
+}
+
 /** Whether a step of this kind can route its errors to an error port (triggers and End cannot) */
 export function canRouteErrors(kind: NodeKind): boolean {
   return NODE_DEFS[kind].group !== 'trigger' && kind !== 'logic.end'

@@ -4,7 +4,7 @@
 import type { PropertyType, Workflow } from '../../shared/model/workflows.ts'
 import { checkExpr } from '../../shared/workflows/expr.ts'
 import { T, baseScope, typeLabel } from '../../shared/workflows/properties.ts'
-import { NODE_DEFS, isNodeKind } from '../../shared/workflows/registry.ts'
+import { NODE_DEFS, isNodeKind, triggerNeedsWorktree } from '../../shared/workflows/registry.ts'
 import { checkShellTemplate, checkTemplate } from '../../shared/workflows/template.ts'
 import { scopeAt } from '../../shared/workflows/validate.ts'
 
@@ -18,7 +18,7 @@ export function scopeForStep(draft: Draft, nodeId: string): PropertyType {
   const found = scopeAt(draft, nodeId)
   if (found) return found
   const trigger = draft.nodes.find((n) => isNodeKind(n.kind) && NODE_DEFS[n.kind].group === 'trigger')
-  return baseScope({ worktreeRequired: trigger?.config?.allowNoWorktree !== true, inputs: draft.inputs, steps: {} })
+  return baseScope({ worktreeRequired: trigger ? triggerNeedsWorktree(trigger) : true, trigger: trigger ?? null, inputs: draft.inputs, steps: {} })
 }
 
 export interface ScopePath {
@@ -30,7 +30,7 @@ export interface ScopePath {
   label: string
 }
 
-/** The leaf properties in scope order (objects are walked, not listed), without each step's `error` and the trigger's `kind` (always manual) */
+/** The leaf properties in scope order (objects are walked, not listed), without each step's `error` and the trigger's `kind` (fixed by the trigger) */
 export function scopePaths(scope: PropertyType): ScopePath[] {
   const out: ScopePath[] = []
   const walk = (t: PropertyType, path: string[], via: boolean): void => {

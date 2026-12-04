@@ -1,5 +1,6 @@
 // The property types a workflow reads: constructors, labels, and the scope every node starts from.
-import type { PropertyType, WorkflowInput } from '../model/workflows.ts'
+import type { PropertyType, WorkflowInput, WorkflowNode } from '../model/workflows.ts'
+import { PR_TRIGGER_EVENTS, RUN_BY } from '../model/workflows.ts'
 
 export const T = {
   string: { kind: 'string' } as PropertyType,
@@ -34,7 +35,17 @@ export const WORKTREE_TYPE = T.object({
 })
 export const TICKET_TYPE = T.object({ id: T.string })
 export const PR_TYPE = T.object({ url: T.string, watched: T.boolean })
-export const TRIGGER_TYPE = T.object({ kind: T.enumOf(['manual']), by: T.enumOf(['user', 'mcp', 'trek']) })
+/** `task.*`: the task a task-started run is for (W3a) */
+export const TASK_TYPE = T.object({ id: T.string, title: T.string, description: T.string, branch: T.string })
+
+/** `trigger.*`: what every trigger has (kind, by, test) and its kind's own fields (W3a); none = Run by hand */
+export function triggerType(trigger: Pick<WorkflowNode, 'kind'> | null | undefined): PropertyType {
+  const kind = trigger?.kind ?? 'trigger.manual'
+  const base: Record<string, PropertyType> = { kind: T.enumOf([kind.replace(/^trigger\./, '')]), by: T.enumOf([...RUN_BY]), test: T.boolean }
+  if (kind === 'trigger.schedule') return T.object({ ...base, slot: T.datetime })
+  if (kind === 'trigger.pr') return T.object({ ...base, event: T.enumOf([...PR_TRIGGER_EVENTS]), checks: T.list(T.string), comments: T.number })
+  return T.object(base)
+}
 
 export function inputType(i: WorkflowInput): PropertyType {
   const t = i.type === 'enum' ? T.enumOf(i.options ?? []) : T[i.type]
@@ -44,6 +55,8 @@ export function inputType(i: WorkflowInput): PropertyType {
 export interface ScopeParts {
   /** The trigger forbids runs without a worktree, or a Create worktree step ran on every path in */
   worktreeRequired: boolean
+  /** The workflow's trigger (W3a: it types trigger.*, and a task trigger adds task.*); absent or null: Run by hand */
+  trigger?: WorkflowNode | null
   inputs: WorkflowInput[]
   /** nodeId → its outputs' types, for the steps that ran on every path in */
   steps: Record<string, Record<string, PropertyType>>
@@ -51,11 +64,13 @@ export interface ScopeParts {
 
 /** What a node can read: the root object of its expressions */
 export function baseScope(p: ScopeParts): PropertyType {
+  const trigger = p.trigger ?? null
   return T.object({
     worktree: p.worktreeRequired ? WORKTREE_TYPE : T.nullable(WORKTREE_TYPE),
     ticket: T.nullable(TICKET_TYPE),
     pr: T.nullable(PR_TYPE),
-    trigger: TRIGGER_TYPE,
+    trigger: triggerType(trigger),
+    ...(trigger?.kind === 'trigger.task' ? { task: TASK_TYPE } : {}),
     inputs: T.object(Object.fromEntries(p.inputs.map((i) => [i.key, inputType(i)]))),
     steps: T.object(Object.fromEntries(Object.entries(p.steps).map(([id, out]) => [id, T.object(out)])))
   })
