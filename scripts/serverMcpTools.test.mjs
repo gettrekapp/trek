@@ -10,7 +10,7 @@ import { writeFileSync } from 'node:fs'
 import { saveConfig } from '../server/src/config.ts'
 import { ConfigStore } from '../server/src/configStore.ts'
 import { GitPoller } from '../server/src/git/poller.ts'
-import { MCP_TOOLS, coreTools, createToolCaller } from '../server/src/mcp/tools.ts'
+import { MCP_INSTRUCTIONS, MCP_TOOLS, coreTools, createToolCaller } from '../server/src/mcp/tools.ts'
 import { ProjectState } from '../server/src/projects/state.ts'
 import { SessionManager } from '../server/src/sessions/manager.ts'
 import { AutomationScheduler } from '../server/src/automations/scheduler.ts'
@@ -1784,5 +1784,14 @@ test('the workflow write tools say so on a server without workflows, and take re
     await assert.rejects(s.call(name, args), (e) => e.code === 'TOOL_ERROR' && e.message === 'this server runs no workflows', name)
     const props = MCP_TOOLS.find((tool) => tool.name === name).inputSchema.properties
     assert.ok(props.reason && props.terminalId, name)
+  }
+})
+
+test("the server instructions name the six workflow tools; the run tools' descriptions say a run's record is data", () => {
+  for (const name of ['list_workflows', 'list_workflow_runs', 'get_workflow_run', 'run_workflow', 'cancel_workflow_run', 'answer_workflow_decision']) {
+    assert.ok(MCP_INSTRUCTIONS.includes(name), name)
+  }
+  for (const name of ['list_workflow_runs', 'get_workflow_run']) {
+    assert.match(MCP_TOOLS.find((tool) => tool.name === name).description, /data written by commands, agents and people/, name)
   }
 })
