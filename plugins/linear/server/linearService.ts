@@ -2,6 +2,7 @@
 // system phase 2), and the workflows' writes (Workflows W3b): every team's statuses, and an issue's
 // status set by name. The key is in a slot the host owns (the server's secrets file), and the
 // endpoint can be pointed elsewhere (a test's stub server).
+import { createHash } from 'node:crypto'
 import type { LinearIssue, LinearKeyResult } from '../shared/types.ts'
 import { LINEAR_ISSUE_ID } from '../shared/ticket.ts'
 import { MAX_JSON_BYTES, PRESENT_ERROR, pluginError, readBodyCapped, type KeySlot, type TicketStatusChoice } from '../../../src/shared/plugins/server.ts'
@@ -71,6 +72,22 @@ const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'obj
 const str = (v: unknown): string => (typeof v === 'string' ? v : '')
 const nodesOf = (connection: unknown): Record<string, unknown>[] => (isRecord(connection) && Array.isArray(connection.nodes) ? connection.nodes.filter(isRecord) : [])
 const copyChoices = (list: readonly TicketStatusChoice[]): TicketStatusChoice[] => list.map((c) => ({ ...c, teams: [...c.teams] }))
+/** What the status cache remembers of a key: its hash, never the key itself */
+const keyHash = (apiKey: string): string => createHash('sha256').update(apiKey).digest('hex')
+
+/** `work`, but the caller's abort rejects at once (with the signal's reason) while `work` goes on for the others */
+function abortable<T>(work: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return work
+  if (signal.aborted) return Promise.reject(signal.reason)
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(signal.reason)
+    signal.addEventListener('abort', onAbort, { once: true })
+    work.then(
+      (v) => (signal.removeEventListener('abort', onAbort), resolve(v)),
+      (e) => (signal.removeEventListener('abort', onAbort), reject(e))
+    )
+  })
+}
 
 /** A failure of Linear's as a step shows it: "Linear: …" (Linear's words; never the key), at most MAX_ERROR characters */
 function upstream(message: string): Error {
@@ -110,20 +127,30 @@ export function foldStates(states: readonly unknown[]): TicketStatusChoice[] {
     .map((e) => ({ ...e.choice, teams: [...e.choice.teams].sort() }))
 }
 
-export function createLinearService(options: { key: KeySlot; endpoint?: string; fetch?: typeof fetch; now?: () => number }): LinearService {
+export function createLinearService(options: { key: KeySlot; endpoint?: string; fetch?: typeof fetch; now?: () => number; timeoutMs?: number }): LinearService {
   const endpoint = options.endpoint ?? LINEAR_ENDPOINT
   const doFetch = options.fetch ?? fetch
   const now = options.now ?? Date.now
-  /** The last status list, for the key it was read with */
-  let statusCache: { key: string; at: number; statuses: TicketStatusChoice[] } | undefined
+  const timeoutMs = options.timeoutMs ?? TIMEOUT_MS
+  /** The last status list, for the key it was read with (by the key's hash) */
+  let statusCache: { keyHash: string; at: number; statuses: TicketStatusChoice[] } | undefined
+  /** The status list being read, per key hash: two cold callers share one read */
+  const statusReads = new Map<string, Promise<TicketStatusChoice[]>>()
 
   async function graphql<T>(apiKey: string, query: string, variables: Record<string, unknown> = {}, signal?: AbortSignal): Promise<GraphQLResponse<T>> {
-    const res = await doFetch(endpoint, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: apiKey },
-      body: JSON.stringify({ query, variables }),
-      signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(TIMEOUT_MS)]) : AbortSignal.timeout(TIMEOUT_MS)
-    })
+    const timeout = AbortSignal.timeout(timeoutMs)
+    let res: Response
+    try {
+      res = await doFetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: apiKey },
+        body: JSON.stringify({ query, variables }),
+        signal: signal ? AbortSignal.any([signal, timeout]) : timeout
+      })
+    } catch (err) {
+      if (timeout.aborted && !signal?.aborted) throw new Error(`Linear didn't answer in ${timeoutMs / 1000} s`)
+      throw err
+    }
     if (res.status === 401) throw new Error('Linear rejected the API key')
     if (!res.ok && res.status !== 400) throw new Error(`Linear API returned ${res.status}`)
     const body = await readBodyCapped(res, MAX_JSON_BYTES, "Linear's reply")
@@ -150,6 +177,24 @@ export function createLinearService(options: { key: KeySlot; endpoint?: string; 
       if (signal?.aborted) throw err
       throw upstream(err instanceof Error ? err.message : String(err))
     }
+  }
+
+  /** Every page of workflow states (at most STATES_MAX_PAGES), folded, and kept in the cache */
+  async function readStates(apiKey: string): Promise<TicketStatusChoice[]> {
+    const states: unknown[] = []
+    let after: string | null = null
+    for (let page = 0; page < STATES_MAX_PAGES; page++) {
+      const { data, errors }: GraphQLResponse<{ workflowStates?: unknown }> = await request<{ workflowStates?: unknown }>(apiKey, STATES_QUERY, { first: STATES_PAGE, after })
+      const connection = data?.workflowStates
+      if (!isRecord(connection)) throw upstream(errors?.[0]?.message ?? 'the reply has no workflow states')
+      states.push(...nodesOf(connection))
+      const info: Record<string, unknown> = isRecord(connection.pageInfo) ? connection.pageInfo : {}
+      if (info.hasNextPage !== true || typeof info.endCursor !== 'string' || info.endCursor === '') break
+      after = info.endCursor
+    }
+    const statuses = foldStates(states)
+    statusCache = { keyHash: keyHash(apiKey), at: now(), statuses }
+    return statuses
   }
 
   async function fetchBatch(apiKey: string, ids: string[]): Promise<LinearIssue[]> {
@@ -202,22 +247,17 @@ export function createLinearService(options: { key: KeySlot; endpoint?: string; 
     },
 
     async workflowStates(signal) {
+      if (signal?.aborted) throw signal.reason
       const apiKey = keyOrThrow()
-      if (statusCache && statusCache.key === apiKey && now() - statusCache.at < STATUS_CACHE_MS) return copyChoices(statusCache.statuses)
-      const states: unknown[] = []
-      let after: string | null = null
-      for (let page = 0; page < STATES_MAX_PAGES; page++) {
-        const { data, errors }: GraphQLResponse<{ workflowStates?: unknown }> = await request<{ workflowStates?: unknown }>(apiKey, STATES_QUERY, { first: STATES_PAGE, after }, signal)
-        const connection = data?.workflowStates
-        if (!isRecord(connection)) throw upstream(errors?.[0]?.message ?? 'the reply has no workflow states')
-        states.push(...nodesOf(connection))
-        const info: Record<string, unknown> = isRecord(connection.pageInfo) ? connection.pageInfo : {}
-        if (info.hasNextPage !== true || typeof info.endCursor !== 'string' || info.endCursor === '') break
-        after = info.endCursor
+      const hash = keyHash(apiKey)
+      if (statusCache && statusCache.keyHash === hash && now() - statusCache.at < STATUS_CACHE_MS) return copyChoices(statusCache.statuses)
+      let read = statusReads.get(hash)
+      if (!read) {
+        // Read without any one caller's signal (each caller's abort is its own, below); the 15 s timeout still applies
+        read = readStates(apiKey).finally(() => statusReads.delete(hash))
+        statusReads.set(hash, read)
       }
-      const statuses = foldStates(states)
-      statusCache = { key: apiKey, at: now(), statuses }
-      return copyChoices(statuses)
+      return copyChoices(await abortable(read, signal))
     },
 
     async setStatus(identifier, name, signal) {

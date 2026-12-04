@@ -385,3 +385,37 @@ test('W3b: the caller\'s abort reaches the request and comes back as it was, not
   await assert.rejects(writer.listStatuses(ac.signal), (e) => e.code !== 'UPSTREAM')
   assert.equal(stub.of('issueUpdate').length, 0)
 })
+
+test('listStatuses (W3b): two cold calls share one read; the cache keeps no key', async (t) => {
+  const stub = await linearWritesStub(t, { perPage: 3 })
+  const linear = createLinearService({ key: slotWith('good-key'), endpoint: stub.url })
+  const [a, b] = await Promise.all([linear.workflowStates(), linear.workflowStates()])
+  assert.deepEqual(a, EXPECTED_STATUSES)
+  assert.deepEqual(b, EXPECTED_STATUSES)
+  a[0].teams.push('MUTATED')
+  assert.deepEqual(b[0].teams, ['ENG'], 'each caller has its own copy')
+  assert.equal(stub.of('workflowStates').length, 4, 'one read of 4 pages, not two')
+})
+
+test('listStatuses (W3b): one caller aborting does not fail another sharing the read', async (t) => {
+  const stub = await linearWritesStub(t)
+  const linear = createLinearService({ key: slotWith('good-key'), endpoint: stub.url })
+  const ac = new AbortController()
+  const first = linear.workflowStates(ac.signal)
+  const second = linear.workflowStates()
+  ac.abort()
+  await assert.rejects(first, (e) => e.name === 'AbortError')
+  assert.deepEqual(await second, EXPECTED_STATUSES)
+})
+
+test("W3b: Linear not answering in time reads \"Linear didn't answer in … s\"", async (t) => {
+  const server = createServer(() => {}) // never answers
+  await new Promise((r) => server.listen(0, '127.0.0.1', r))
+  t.after(() => {
+    server.closeAllConnections()
+    server.close()
+  })
+  const linear = createLinearService({ key: slotWith('good-key'), endpoint: `http://127.0.0.1:${server.address().port}/graphql`, timeoutMs: 100 })
+  await assert.rejects(linear.workflowStates(), (e) => e.code === 'UPSTREAM' && e.message === "Linear didn't answer in 0.1 s")
+  await assert.rejects(linear.setStatus('ENG-1', 'Done'), (e) => e.code === 'UPSTREAM' && e.message === "Linear didn't answer in 0.1 s")
+})
