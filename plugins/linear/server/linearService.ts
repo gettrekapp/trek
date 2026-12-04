@@ -17,6 +17,8 @@ const STATES_PAGE = 250
 const STATES_MAX_PAGES = 4
 /** How long a status list is kept (the canvas may ask for it repeatedly) */
 export const STATUS_CACHE_MS = 60_000
+/** How long statusesOf remembers a ticket Linear said is missing, asking it alone meanwhile (Workflows W3c) */
+export const MISSING_MS = 600_000
 /** A Linear failure in a step's message is cut to this many characters */
 const MAX_ERROR = 500
 /** A status name a Set ticket status step can store, at most */
@@ -157,6 +159,8 @@ export function createLinearService(options: { key: KeySlot; endpoint?: string; 
   const timeoutMs = options.timeoutMs ?? TIMEOUT_MS
   /** The last status list, for the key it was read with (by the key's hash) */
   let statusCache: { keyHash: string; at: number; statuses: TicketStatusChoice[] } | undefined
+  /** statusesOf's tickets Linear said are missing, for one key hash: id → when last seen missing */
+  let missingMemo: { keyHash: string; ids: Map<string, number> } | undefined
   /** The status list being read, per key hash: two cold callers share one read */
   const statusReads = new Map<string, Promise<TicketStatusChoice[]>>()
 
@@ -236,13 +240,16 @@ export function createLinearService(options: { key: KeySlot; endpoint?: string; 
   }
 
   /**
-   * One batch of statusesOf: the asked id → its state, for the aliases Linear answered. Only a ticket Linear says is
-   * missing ("Entity not found", or a null alias with no error) is left out; any other error on a null alias, or one
-   * not tied to an alias, is UPSTREAM, since the watcher forgets a ticket missing from the answer and would lose its
-   * next change. Should Linear's `issue(id:)` be non-null, one missing issue nulls the whole batch: when every error is
-   * "not found", the batch is asked again one id at a time.
+   * One batch of statusesOf: the asked ids Linear answered with their states, and the ones it says are missing. Only
+   * a ticket Linear says is missing (a present null alias, with "Entity not found" or no error) is left out; any other
+   * error on a null alias, an error tied to no alias, an alias absent from the reply or an issue with no status name is
+   * UPSTREAM, since the watcher forgets a ticket missing from the answer and would lose its next change.
+   * Linear's `issue(id:)` is believed non-null (`Issue!`), so one missing issue nulls the whole batch: a reply with no
+   * data and only "not found" errors is split in half and each half asked again (a single still not found is
+   * missing), so one missing ticket in 50 costs at most 13 requests, not 51.
    */
-  async function statusBatch(apiKey: string, ids: string[], signal?: AbortSignal): Promise<Array<[string, TicketStatusOf]>> {
+  async function statusBatch(apiKey: string, ids: string[], signal?: AbortSignal): Promise<{ found: Array<[string, TicketStatusOf]>; missing: string[] }> {
+    signal?.throwIfAborted()
     const { query, variables } = issueBatchQuery(ids, STATUS_FIELDS)
     const reply: unknown = await request<unknown>(apiKey, query, variables, signal)
     if (!isRecord(reply)) throw upstream('the reply is not an object')
@@ -258,25 +265,33 @@ export function createLinearService(options: { key: KeySlot; endpoint?: string; 
     if (!isRecord(data)) {
       const failure = errors.find((e) => !notFound(e))
       if (errors.length === 0 || failure) throw upstream(failure?.message ?? 'the reply has no issues')
-      if (ids.length === 1) return []
-      const out: Array<[string, TicketStatusOf]> = []
-      for (const id of ids) out.push(...(await statusBatch(apiKey, [id], signal)))
-      return out
+      if (ids.length === 1) return { found: [], missing: [...ids] }
+      const mid = Math.ceil(ids.length / 2)
+      const first = await statusBatch(apiKey, ids.slice(0, mid), signal)
+      const second = await statusBatch(apiKey, ids.slice(mid), signal)
+      return { found: [...first.found, ...second.found], missing: [...first.missing, ...second.missing] }
     }
     for (const e of errors) {
       if (notFound(e)) continue
       if (e.alias === null || !isRecord(data[e.alias])) throw upstream(e.message)
     }
-    const out: Array<[string, TicketStatusOf]> = []
+    const found: Array<[string, TicketStatusOf]> = []
+    const missing: string[] = []
     ids.forEach((id, i) => {
-      const issue = data[`i${i}`]
+      const alias = `i${i}`
+      if (!Object.hasOwn(data, alias)) throw upstream('the reply leaves out an issue')
+      const issue = data[alias]
+      if (issue === null) {
+        missing.push(id)
+        return
+      }
       const state = isRecord(issue) && isRecord(issue.state) ? issue.state : null
       const status = state ? str(state.name) : ''
-      if (!state || !status) return
+      if (!state || !status) throw upstream('the reply has an issue with no status')
       const statusId = str(state.id)
-      out.push([id, statusId ? { status, statusId } : { status }])
+      found.push([id, statusId ? { status, statusId } : { status }])
     })
-    return out
+    return { found, missing }
   }
 
   return {
@@ -333,7 +348,7 @@ export function createLinearService(options: { key: KeySlot; endpoint?: string; 
       if (!isRecord(issue) || typeof issue.id !== 'string') {
         const message = found.errors?.[0]?.message
         // Linear answers an issue that isn't there (or the key can't see) with "Entity not found"
-        if (message && !/not found/i.test(message)) throw upstream(message)
+        if (message && !ENTITY_NOT_FOUND.test(message)) throw upstream(message)
         throw pluginError('NOT_FOUND', `Linear has no issue ${identifier} (or the API key can't see it)`)
       }
       const previous = isRecord(issue.state) ? str(issue.state.name) : ''
@@ -352,9 +367,26 @@ export function createLinearService(options: { key: KeySlot; endpoint?: string; 
       if (!Array.isArray(ids)) throw pluginError('BAD_REQUEST', 'ids must be a list of Linear issue ids')
       const apiKey = keyOrThrow()
       const valid = [...new Set(ids.filter((id): id is string => typeof id === 'string' && LINEAR_ISSUE_ID.test(id)))]
-      const batches: string[][] = []
-      for (let i = 0; i < valid.length; i += BATCH_SIZE) batches.push(valid.slice(i, i + BATCH_SIZE))
-      return Object.fromEntries((await Promise.all(batches.map((b) => statusBatch(apiKey, b, signal)))).flat())
+      // A ticket Linear said is missing (for this key, in the last 10 minutes) is asked alone, so it doesn't null a
+      // whole batch each call: the steady state with k missing tickets is one request per batch plus k
+      const hash = keyHash(apiKey)
+      if (missingMemo?.keyHash !== hash) missingMemo = { keyHash: hash, ids: new Map() }
+      const memo = missingMemo
+      const at = now()
+      for (const [id, seen] of memo.ids) if (at - seen >= MISSING_MS) memo.ids.delete(id)
+      const fresh = valid.filter((id) => !memo.ids.has(id))
+      const batches: string[][] = valid.filter((id) => memo.ids.has(id)).map((id) => [id])
+      for (let i = 0; i < fresh.length; i += BATCH_SIZE) batches.push(fresh.slice(i, i + BATCH_SIZE))
+      const results = await Promise.all(batches.map((b) => statusBatch(apiKey, b, signal)))
+      const answer: Record<string, TicketStatusOf> = {}
+      for (const { found, missing } of results) {
+        for (const [id, status] of found) {
+          answer[id] = status
+          memo.ids.delete(id)
+        }
+        for (const id of missing) memo.ids.set(id, now())
+      }
+      return answer
     }
   }
 }

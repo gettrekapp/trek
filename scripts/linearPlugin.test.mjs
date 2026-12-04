@@ -550,3 +550,71 @@ test('statusesOf (W3c): a malformed reply is UPSTREAM', async (t) => {
     await assert.rejects(writerOver(stub.url).statusesOf(['ENG-1']), (e) => e.code === 'UPSTREAM', JSON.stringify(batchRaw))
   }
 })
+
+/** Adds issues ENG-100 … to a writes stub, all In Progress; returns their ids */
+function addIssues(stub, count) {
+  const ids = Array.from({ length: count }, (_, i) => `ENG-${100 + i}`)
+  for (const id of ids) stub.issues[id] = { id: `uuid-${id}`, team: 'ENG', state: 'e-progress' }
+  return ids
+}
+
+test('statusesOf (W3c): one missing ticket in a batch Linear answers with no data costs a few requests, by halves', async (t) => {
+  const stub = await linearWritesStub(t, { nonNullIssue: true })
+  const present = addIssues(stub, 49)
+  const ids = [...present.slice(0, 20), 'ENG-404', ...present.slice(20)]
+  const answer = await writerOver(stub.url).statusesOf(ids)
+  assert.deepEqual(Object.keys(answer).sort(), [...present].sort())
+  assert.equal(answer['ENG-100'].statusId, 'e-progress')
+  assert.ok(statusReads(stub).length <= 13, `${statusReads(stub).length} requests`)
+})
+
+test('statusesOf (W3c): a ticket Linear said is missing is asked alone for 10 minutes, then forgotten once it answers', async (t) => {
+  for (const nonNullIssue of [true, false]) {
+    const stub = await linearWritesStub(t, { nonNullIssue })
+    let clock = 1_000_000
+    const linear = createLinearService({ key: slotWith('good-key'), endpoint: stub.url, now: () => clock })
+    const ids = ['ENG-1', 'ENG-404', 'OPS-2', 'ENG-405']
+    const reads = () => statusReads(stub).length
+    const expected = { 'ENG-1': { status: 'In Progress', statusId: 'e-progress' }, 'OPS-2': { status: 'Todo', statusId: 'o-todo' } }
+    assert.deepEqual(await linear.statusesOf(ids), expected)
+    let before = reads()
+    assert.deepEqual(await linear.statusesOf(ids), expected)
+    assert.equal(reads() - before, 3, 'steady state: 1 batch + 2 missing alone')
+    assert.deepEqual(statusReads(stub).slice(before).map((r) => Object.values(r.variables)).sort(), [['ENG-1', 'OPS-2'], ['ENG-404'], ['ENG-405']].sort())
+    // A remembered ticket that comes back is answered and forgotten
+    stub.issues['ENG-404'] = { id: 'uuid-eng-404', team: 'ENG', state: 'e-review' }
+    before = reads()
+    assert.deepEqual(await linear.statusesOf(ids), { ...expected, 'ENG-404': { status: 'In Review', statusId: 'e-review' } })
+    assert.equal(reads() - before, 3)
+    before = reads()
+    await linear.statusesOf(ids)
+    assert.equal(reads() - before, 2, 'ENG-404 back in the batch; ENG-405 still alone')
+    // After 10 minutes unseen, a missing ticket goes back into the batch
+    clock += 600_000
+    before = reads()
+    await linear.statusesOf(['ENG-1', 'ENG-405'])
+    assert.deepEqual(statusReads(stub)[before].variables, { i0: 'ENG-1', i1: 'ENG-405' }, `nonNullIssue ${nonNullIssue}`)
+  }
+})
+
+test('statusesOf (W3c): an alias left out of the reply, or an issue with no status name, is UPSTREAM', async (t) => {
+  for (const batchRaw of [{ data: {} }, { data: { i0: { identifier: 'ENG-1', state: { id: 'x' } } } }, { data: { i0: { identifier: 'ENG-1' } } }, { data: { i0: 'ENG-1' } }]) {
+    const stub = await linearWritesStub(t, { batchRaw })
+    await assert.rejects(writerOver(stub.url).statusesOf(['ENG-1']), (e) => e.code === 'UPSTREAM', JSON.stringify(batchRaw))
+  }
+})
+
+test('statusesOf (W3c): an abort between the halves sends no more requests', async (t) => {
+  const stub = await linearWritesStub(t, { nonNullIssue: true })
+  const ac = new AbortController()
+  let calls = 0
+  const buffered = async (url, init) => {
+    const res = await fetch(url, init)
+    const text = await res.text()
+    if (++calls === 1) ac.abort()
+    return new Response(text, { status: res.status, headers: res.headers })
+  }
+  const linear = createLinearService({ key: slotWith('good-key'), endpoint: stub.url, fetch: buffered })
+  await assert.rejects(linear.statusesOf(['ENG-1', 'ENG-404'], ac.signal), (e) => e.code !== 'UPSTREAM' && e.name === 'AbortError')
+  assert.equal(statusReads(stub).length, 1)
+})
