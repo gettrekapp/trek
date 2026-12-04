@@ -127,9 +127,9 @@ test('pusher: a new decision and a session waiting push once each, with only the
   assert.ok(!JSON.stringify(h.posts).includes('Merge it?'), "the decision's question never leaves the server")
 })
 
-test('pusher: what was already listed at start, pull request entries and workflow decisions (W4) are not pushed from attention', async (t) => {
+test('pusher: what was already listed at start (a workflow decision too) and pull request entries are not pushed from attention', async (t) => {
   const hub = new TopicHub()
-  hub.publish('attention', { entries: [decisionEntry()] })
+  hub.publish('attention', { entries: [decisionEntry(), workflowEntry] })
   const { grants } = grantsIn(t, ['phone-a'])
   grants.set('phone-a', grant())
   const posts = []
@@ -139,6 +139,52 @@ test('pusher: what was already listed at start, pull request entries and workflo
   hub.publish('attention', { entries: [decisionEntry(), prEntry, workflowEntry] })
   await pusher.idle()
   assert.equal(posts.length, 0)
+})
+
+test("pusher: a workflow's Request decision (W4b) is a decision push with its run, once per step; a later step is pushed again", async (t) => {
+  const h = harness(t)
+  h.grants.set('phone-a', grant())
+  h.attention([workflowEntry])
+  h.attention([workflowEntry])
+  await h.pusher.idle()
+  assert.equal(h.posts.length, 1)
+  assert.deepEqual(h.posts[0].body, { kind: 'decision', project: 'trek-app', data: { serverId: 'srv-1', projectId: 'p1', worktreeId: 'w1', runId: 'run1' } })
+  assert.ok(!JSON.stringify(h.posts).includes('Ship it?'), "the decision's question never leaves the server")
+  // The same node visited again (a loop) is a later step: new, pushed after the 30-second window
+  h.advance(COALESCE_MS)
+  const later = { ...workflowEntry, since: 20, workflowDecision: { ...workflowEntry.workflowDecision, step: 4 } }
+  h.attention([later])
+  await h.pusher.idle()
+  assert.deepEqual(h.posts.map((p) => p.body.data.runId), ['run1', 'run1'])
+  // Under the "decisions" switch: off, nothing
+  const off = harness(t)
+  off.grants.set('phone-a', grant({ kinds: { decisions: false, sessions: true, prWatch: true } }))
+  off.attention([workflowEntry])
+  await off.pusher.idle()
+  assert.equal(off.posts.length, 0)
+})
+
+test("pusher: a workflow decision whose run has no worktree (W4b) pushes only the server, project and run", async (t) => {
+  const h = harness(t)
+  h.grants.set('phone-a', grant())
+  h.attention([{ ...workflowEntry, worktreeId: null }])
+  await h.pusher.idle()
+  assert.equal(h.posts.length, 1)
+  assert.deepEqual(h.posts[0].body.data, { serverId: 'srv-1', projectId: 'p1', runId: 'run1' })
+})
+
+test('pusher: a workflow decision (W4b) that arrived while the token was connected is pushed, with its run, when it disconnects', async (t) => {
+  const h = harness(t)
+  h.grants.set('phone-a', grant())
+  h.connected.add('phone-a')
+  h.attention([workflowEntry])
+  await h.pusher.idle()
+  assert.equal(h.posts.length, 0, 'not pushed while connected')
+  h.connected.delete('phone-a')
+  h.pusher.tokenDisconnected('phone-a')
+  await h.pusher.idle()
+  assert.equal(h.posts.length, 1)
+  assert.deepEqual(h.posts[0].body, { kind: 'decision', project: 'trek-app', data: { serverId: 'srv-1', projectId: 'p1', worktreeId: 'w1', runId: 'run1' } })
 })
 
 test('pusher: the switches, pause and a connected token stop a push', async (t) => {

@@ -51,7 +51,7 @@ export function findAutomation(automations: Automation[], automationId: unknown)
 }
 
 /**
- * What the `attention` topic lists: sessions in attention or done, open decisions, PR notices; oldest first (as the real server
+ * What the `attention` topic lists: sessions in attention or done, open decisions, PR notices, workflows' pending decisions; oldest first (as the real server
  * does). A flagged session with no `since` yet gets `now`, kept in `state.since`. `audioAlerts` is never set: the demo project has none.
  */
 export function attentionOf(state: DemoState, now: number): AttentionEntry[] {
@@ -90,6 +90,19 @@ export function attentionOf(state: DemoState, now: number): AttentionEntry[] {
         pullRequest: { text: notice.text, url: notice.url }
       })
     }
+  }
+  // A workflow's Request decision waiting for an answer (W4b), as the real server lists it
+  for (const d of project.pendingDecisions ?? []) {
+    out.push({
+      projectId: project.id,
+      worktreeId: d.worktreeId,
+      sessionId: '',
+      title: d.workflowName,
+      status: 'attention',
+      since: d.since,
+      projectName: project.name,
+      workflowDecision: { runId: d.runId, workflowId: d.workflowId, workflowName: d.workflowName, nodeId: d.nodeId, step: d.step, question: d.question }
+    })
   }
   return out.sort((a, b) => a.since - b.since)
 }

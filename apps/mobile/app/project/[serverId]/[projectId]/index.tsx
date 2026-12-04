@@ -3,7 +3,8 @@
 // pull request on a line — or the reason it wants you (missing, a decision, its pull request's
 // notice). Add worktree beside each repository's name. A Tag filter above them, as the desktop's
 // (ui/TagFilter.tsx; while filtering, a repository with no match is left out). Under them, a
-// Project section, never filtered, on a server with automations: a row that opens them. The
+// Project section, never filtered: on a server with automations a row that opens them, and on one
+// with workflows (W4b), when the project has any or a decision waits, a row that opens them. The
 // project's Global sessions are in the Global tray at the bottom.
 // While it is open, the phone also answers promote_to_primary's confirmations for it. While it is
 // the screen shown, the server knows the phone shows this project and no worktree (ui/useUiSelection.ts).
@@ -13,11 +14,12 @@ import { ScrollView, Pressable, Text, View, useWindowDimensions } from 'react-na
 import { router, Stack, useNavigation } from 'expo-router'
 import { CAPABILITY } from '../../../../src/shared.ts'
 import { automationsRow } from '../../../../src/logic/automations.ts'
+import { workflowsRow } from '../../../../src/logic/workflows.ts'
 import { isWide } from '../../../../src/logic/layout.ts'
 import { activeTicketProviders } from '../../../../src/logic/tickets.ts'
 import { activePrProviders } from '../../../../src/logic/pullRequests.ts'
 import { cleanTagFilter, matchesTagFilter } from '../../../../src/logic/worktreeFilter.ts'
-import { addWorktreeRoute, automationsRoute, worktreeRoute } from '../../../../src/logic/routes.ts'
+import { addWorktreeRoute, automationsRoute, workflowsRoute, worktreeRoute } from '../../../../src/logic/routes.ts'
 import { useConnectionNotice, useServer, useTopic } from '../../../../src/state/hooks.ts'
 import { useTagFilter } from '../../../../src/state/worktreeFilter.ts'
 import { PromotePrompt } from '../../../../src/ui/PromotePrompt.tsx'
@@ -44,6 +46,10 @@ export default function ProjectScreen(): React.JSX.Element {
   const hasAutomations = useRef(false)
   if (welcome) hasAutomations.current = welcome.capabilities.includes(CAPABILITY.automations)
   const automations = topic.state === 'ready' && hasAutomations.current ? automationsRow(topic.snapshot.automations) : null
+  // The same for workflows; the row shows once the project has one, or a decision waits.
+  const hasWorkflows = useRef(false)
+  if (welcome) hasWorkflows.current = welcome.capabilities.includes(CAPABILITY.workflows)
+  const workflows = topic.state === 'ready' && hasWorkflows.current ? workflowsRow(topic.snapshot.workflows, topic.snapshot.pendingDecisions) : null
   // Shared with the tablet sidebar; ids of tags the project no longer has drop out.
   const [rawFilter, setFilter] = useTagFilter(serverId, projectId)
   const settings = topic.state === 'ready' ? topic.snapshot.settings : null
@@ -113,7 +119,7 @@ export default function ProjectScreen(): React.JSX.Element {
             </View>
           ))
         : null}
-      {automations ? (
+      {automations || workflows ? (
         <View>
           <View style={ui.section}>
             <Text style={ui.sectionText}>Project</Text>
@@ -128,6 +134,19 @@ export default function ProjectScreen(): React.JSX.Element {
             >
               <Text style={{ flex: 1, color: colors.text, fontSize: 15 }}>{automations.text}</Text>
               {automations.missed ? <Text style={{ color: colors.attention, fontSize: 13 }}>missed runs</Text> : null}
+              <Text style={{ color: colors.muted, fontSize: 15 }}>›</Text>
+            </Pressable>
+          ) : null}
+          {workflows ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={workflows.waiting ? `${workflows.text}, ${workflows.waiting}` : workflows.text}
+              accessibilityHint="Opens the project's workflows"
+              style={({ pressed }) => [ui.listRow, { alignItems: 'baseline' }, pressed ? { backgroundColor: colors.panel } : null]}
+              onPress={() => router.push(workflowsRoute(serverId, projectId))}
+            >
+              <Text style={{ flex: 1, color: colors.text, fontSize: 15 }}>{workflows.text}</Text>
+              {workflows.waiting ? <Text style={{ color: colors.attention, fontSize: 13 }}>{workflows.waiting}</Text> : null}
               <Text style={{ color: colors.muted, fontSize: 15 }}>›</Text>
             </Pressable>
           ) : null}

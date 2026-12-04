@@ -144,7 +144,7 @@ Bearer <secret>`.
 | `POST /v1/grants` | phone | `{label}` (up to 80 characters) | `201 {grantId, grantSecret}`; `410 {error: 'device-dead'}`; `429` (10 a minute per device); `409` 50 grants already |
 | `GET /v1/grants` | phone | | `200 [{grantId, label, createdAt, lastPushAt}]`; `410 {error: 'device-dead'}` |
 | `DELETE /v1/grants/:id` | phone | | `200` |
-| `POST /v1/push` | server | `{kind, project, data: {serverId, projectId, worktreeId?, sessionId?}}` | `202 {accepted: true}` sent, or `{accepted: true, paused: true}` dropped (the phone paused); `401` unknown grant; `410` the device is gone; `422` the push service refused this push (not worth retrying); `429` limited; `503` with `Retry-After: 30` the push service is unavailable, limiting or timed out |
+| `POST /v1/push` | server | `{kind, project, data: {serverId, projectId, worktreeId?, sessionId?, runId?}}` | `202 {accepted: true}` sent, or `{accepted: true, paused: true}` dropped (the phone paused); `401` unknown grant; `410` the device is gone; `422` the push service refused this push (not worth retrying); `429` limited; `503` with `Retry-After: 30` the push service is unavailable, limiting or timed out |
 | `GET /v1/health` | anyone | | `200 {ok: true}` |
 
 **The phone's side.** On each launch (and each registration check), the phone sends its current
@@ -158,12 +158,12 @@ not, both ways, because the phone tells its servers `paused: false` while the re
 while the relay can't be told does the phone pause its connected servers instead, until it can.
 
 **What reaches the phone.** On iOS the notification is
-`{aps: {alert: {title, body}, sound: 'default'}, body: {kind, serverId, projectId, worktreeId?, sessionId?}}`
+`{aps: {alert: {title, body}, sound: 'default'}, body: {kind, serverId, projectId, worktreeId?, sessionId?, runId?}}`
 (expo-notifications gives an app `userInfo.body` as the notification's data), with
 `apns-collapse-id: <serverId>:<projectId>:<kind>` (its sha256 when over 64 bytes), so a newer
 push of the same kind replaces the older one, and an hour's `apns-expiration`. On Android the FCM
 message has `notification: {title, body}`, `data` with the same string keys
-(`kind, serverId, projectId, worktreeId?, sessionId?`) and `android: {priority: 'high',
+(`kind, serverId, projectId, worktreeId?, sessionId?, runId?`) and `android: {priority: 'high',
 collapse_key, notification: {channel_id: 'default', tag}}` (the channel the app creates), the tag
 and `collapse_key` being the same collapse id as on iOS, so a newer push of a kind for a project
 replaces the older one there too.

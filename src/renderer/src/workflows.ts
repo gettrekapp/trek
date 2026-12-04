@@ -6,7 +6,6 @@ import type {
   DecideProviderSetting,
   NodeKind,
   PrTriggerEvent,
-  RunBy,
   RunStatus,
   RunTrigger,
   TicketStatuses,
@@ -15,11 +14,10 @@ import type {
   WorkflowInputDraft,
   WorkflowNode,
   WorkflowProblem,
-  WorkflowRun,
   WorkflowRunSummary,
   WorkflowSettings
 } from '../../shared/model/workflows.ts'
-import { MAX_RUN_INPUT_TEXT, MAX_WORKFLOW_INPUTS, MAX_WORKFLOW_NAME, PR_TRIGGER_EVENTS } from '../../shared/model/workflows.ts'
+import { MAX_WORKFLOW_INPUTS, MAX_WORKFLOW_NAME, PR_TRIGGER_EVENTS } from '../../shared/model/workflows.ts'
 import type { TicketStatusChoice } from '../../shared/plugins/tickets.ts'
 import { describeCron, formatWall, validTimeZone } from '../../shared/cron.ts'
 import type { Task } from '../../shared/model/types.ts'
@@ -394,52 +392,8 @@ export function syncRowIds(ids: readonly string[], count: number, fresh: () => s
 
 // ---- The Run dialog -------------------------------------------------------------------------------
 
-/** The dialog's fields by input key: text as typed (a number's too), yes/no as a boolean */
-export type RunForm = Record<string, string | boolean>
-
-/** A plain decimal: sign, digits, fraction, exponent (Number() would also take 0x10, 0b11, Infinity) */
-const PLAIN_NUMBER = /^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/
-
-export function initialRunForm(defs: readonly WorkflowInput[]): RunForm {
-  return Object.fromEntries(defs.map((d) => [d.key, d.type === 'boolean' ? false : '']))
-}
-
-/**
- * The form as the run's inputs, typed the way the server checks them (checkRunInputs is strict): text
- * as typed, a number as a number, yes/no as true/false (always sent: a checkbox has no "not given"),
- * a choice as its option. An empty field is not sent. `errors` by key, in the server's words with
- * the field's label.
- */
-export function runInputsFrom(form: RunForm, defs: readonly WorkflowInput[]): { inputs: Record<string, unknown>; errors: Record<string, string> } {
-  const inputs: Record<string, unknown> = {}
-  const errors: Record<string, string> = {}
-  for (const d of defs) {
-    const raw = form[d.key]
-    if (d.type === 'boolean') {
-      inputs[d.key] = raw === true
-      continue
-    }
-    const text = typeof raw === 'string' ? raw : ''
-    if ((d.type === 'number' ? text.trim() : text) === '') {
-      if (d.required) errors[d.key] = `${d.label} is required`
-      continue
-    }
-    if (d.type === 'string') {
-      if (text.length > MAX_RUN_INPUT_TEXT) errors[d.key] = `${d.label} is too long (at most ${MAX_RUN_INPUT_TEXT} characters)`
-      else inputs[d.key] = text
-    } else if (d.type === 'number') {
-      const t = text.trim()
-      const n = Number(t)
-      if (PLAIN_NUMBER.test(t) && Number.isFinite(n)) inputs[d.key] = n
-      else errors[d.key] = `${d.label} must be a number`
-    } else if ((d.options ?? []).includes(text)) {
-      inputs[d.key] = text
-    } else {
-      errors[d.key] = `${d.label} must be one of ${(d.options ?? []).join(', ')}`
-    }
-  }
-  return { inputs, errors }
-}
+/** The dialog's fields by input key, its start and its check: the shared rules (src/shared/workflows/runs.ts), which the phone's Run sheet uses too */
+export { initialRunForm, runInputsFrom, type RunForm } from '../../shared/workflows/runs.ts'
 
 export interface WorktreeChoice {
   /** The window's row (backend.workflows.run takes it) */
@@ -656,28 +610,8 @@ export function branchChoices(worktrees: readonly GitWorktreeInfo[], repoId: str
   return [...new Set(worktrees.filter((w) => w.repoId === repoId && w.branch && !w.prunable).map((w) => w.branch as string))].sort()
 }
 
-const STARTED_BY: Record<RunBy, string> = {
-  user: 'Started by you',
-  mcp: 'Started by an agent',
-  trek: 'Started by Trek',
-  schedule: 'Started by its schedule',
-  pr: 'Started by a PR event',
-  task: 'Started from a task',
-  ticket: 'Started by a ticket status change'
-}
-
-/**
- * Who or what started a run, " (test)" for a hand run with a test event: a summary's `by`/`test`, or a full
- * run's trigger; a full run an agent started over MCP names its session when the call did (W4a)
- */
-export function startedByText(r: Pick<WorkflowRunSummary, 'by' | 'test'> | Pick<WorkflowRun, 'trigger' | 'startedBy'>): string {
-  const by = 'trigger' in r ? r.trigger.by : r.by
-  // Runs stored before W3a have no trigger.test: only `true` is a test
-  const test = 'trigger' in r ? r.trigger.test === true : r.test === true
-  const session = 'trigger' in r && by === 'mcp' ? r.startedBy?.sessionTitle : undefined
-  const words = session ? `Started by ${session} (agent)` : (STARTED_BY[by] ?? `Started by ${String(by)}`)
-  return `${words}${test ? ' (test)' : ''}`
-}
+/** Who or what started a run: the shared words (src/shared/workflows/runs.ts), which the phone's run view uses too */
+export { startedByText } from '../../shared/workflows/runs.ts'
 
 /** A time in the given zone ("2026-01-05 09:00"); in UTC, marked so, when this computer doesn't know the zone */
 function wallOrUtc(ms: number, tz: string): string {

@@ -1,8 +1,9 @@
 // The demo server's sample project (apps/mobile/src/demo): what someone sees after Try the demo. A
 // fresh copy on every call, its times relative to `now` ("2 hours ago" stays true). Pure.
-import type { Automation, ChangedFile, CommitInfo, HistoryEvent, Project, Repository, ReviewComment, ServerAgents, Session, Worktree } from '../shared.ts'
+import type { Automation, ChangedFile, CommitInfo, HistoryEvent, Project, Repository, ReviewComment, ServerAgents, Session, Workflow, WorkflowRun, Worktree } from '../shared.ts'
 import { parseCron, slotsBetween } from '../shared.ts'
 import { CODEX_TICKS, SCROLLBACK } from './demoScripts.ts'
+import { demoRuns, demoWorkflow, syncWorkflows } from './demoWorkflows.ts'
 
 export const DEMO_PROJECT_ID = 'demo-acme-web'
 export const DEMO_PROJECT_NAME = 'acme-web'
@@ -119,7 +120,9 @@ export interface DemoChanges {
 }
 
 export interface DemoState {
-  project: Project & { automations: Automation[] }
+  project: Project & { automations: Automation[]; workflows: Workflow[] }
+  /** The workflows' runs, newest first (W4b); the project's workflowRuns, pendingDecisions and lastRun come from them (demoWorkflows.ts' syncWorkflows) */
+  runs: WorkflowRun[]
   /** By worktree id */
   changes: Record<string, DemoChanges>
   /** Newest first */
@@ -395,8 +398,11 @@ export function initialDemoState(now: number): DemoState {
     },
     repositories: [repo],
     globalSessions: [globalClaude, nightly],
-    automations
+    automations,
+    workflows: [demoWorkflow(now)]
   }
+  const runs = demoRuns(now, project.workflows[0], DEMO_PROJECT_ID)
+  syncWorkflows(project, runs)
 
   let n = 0
   const ev = (at: number, branch: string, kind: HistoryEvent['kind'], extra: Partial<HistoryEvent> = {}): HistoryEvent => ({
@@ -461,6 +467,7 @@ export function initialDemoState(now: number): DemoState {
 
   return {
     project,
+    runs,
     changes,
     history,
     branches: ['main', 'feature/checkout-redesign', 'fix/login-timeout', 'feature/saved-carts', 'chore/upgrade-vite', 'release/2026.11'],

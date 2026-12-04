@@ -5,7 +5,7 @@
 // errors mean FCM is unavailable for now; any other refusal is final for this push.
 //
 // The message's data carries the same string keys as APNs' `body` (kind, serverId, projectId,
-// worktreeId?, sessionId?), and Android shows it on the channel the app creates ('default'). The
+// worktreeId?, sessionId?, runId?), and Android shows it on the channel the app creates ('default'). The
 // notification's tag and the collapse_key are APNs' collapse id (server, project, kind), so a newer
 // push of a kind for a project replaces the one before, as on iOS.
 import type { KeyObject } from 'node:crypto'

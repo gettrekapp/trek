@@ -3,10 +3,12 @@
 Phase 6a (and 6b's background push). An Expo app (SDK 58, Expo Router) for iOS and
 Android: what needs you on every paired trek-server, sessions and their terminals,
 prompts, quick buttons, decisions, Changes with its review (line comments on a diff, sent to
-a session), adding, removing and promoting worktrees, a branch's tag, custom tags, note, ticket and pull
-request, the pull request's watch and its notices, a branch's history, a project's automations
-(their runs, Run now, on and off, name and prompt, missed runs), a worktree's iOS simulator (view-only,
-with Boot and Shut down), and pushes while it is closed.
+a session), adding, removing and promoting worktrees, a branch's tag, custom tags, note,
+ticket and pull request, the pull request's watch and its notices, a branch's history, a
+project's automations (their runs, Run now, on and off, name and prompt, missed runs), a
+project's workflows (their runs step by step, Run for a Run by hand workflow, and a Request
+decision answered from the phone; built on the desktop only), a worktree's iOS simulator
+(view-only, with Boot and Shut down), and pushes while it is closed.
 The repo's README ("Phone companion") says what it does; PROTOCOL.md ("Phone pairing") how it
 signs in.
 
@@ -21,7 +23,7 @@ The app runs natively on iPads and Android tablets, in every orientation. Phones
 `app/_layout.tsx` locks them at start-up (`expo-screen-orientation`), as `app.json` allows every
 orientation for iPad multitasking. A project on a window at least 700pt wide (`src/logic/layout.ts`)
 is a sidebar (its worktrees, the one you're in opened to its sessions, Worktree and Changes, and its
-automations) beside a detail pane, which is the project's own stack
+automations and workflows) beside a detail pane, which is the project's own stack
 (`app/project/[serverId]/[projectId]/_layout.tsx`). A pick in the sidebar starts the pane over at that
 screen, with no Back; screens opened inside the pane stack up with Back. Narrower (a phone, iPad
 Split View, Android multi-window) it is the phone's stack, and crossing the width keeps the screen
@@ -207,7 +209,8 @@ bundle) arrive the same way.
 Reviewers have no Trek server, so the app has a built-in demo: **Try the demo** on the first
 screen (and on Servers) adds a "Demo server" that runs inside the app
 (`src/demo/`), with a sample project (`acme-web`): worktrees, sessions with terminal output, a
-decision to answer, a pull request notice, a draft review, automations and branch history.
+decision to answer, a pull request notice, a draft review, automations, a workflow with a decision
+waiting, and branch history.
 Nothing leaves the phone. It isn't saved: it's gone after a relaunch, and every Try the demo
 starts it fresh.
 
@@ -224,10 +227,10 @@ content → App access → "All or some functionality is restricted" → instruc
 
 Attach a short screen recording of pairing a real server to the review notes.
 
-What the demo leaves out: push notifications, dev stacks and Docker environments, promote, and
-creating automations (`src/demo/demoHandlers.ts`' `NOT_IN_DEMO`). Every request the phone
-sends is either answered by the demo or listed there: `scripts/mobileDemo.test.mjs` fails
-otherwise.
+What the demo leaves out: push notifications, dev stacks and Docker environments, promote,
+and creating automations (`src/demo/demoHandlers.ts`' `NOT_IN_DEMO`), and a workflow's test
+events. Every request the phone sends is either answered by the demo or listed there:
+`scripts/mobileDemo.test.mjs` fails otherwise.
 
 ## Manual checklist (iOS simulator)
 
@@ -673,7 +676,43 @@ network, so a server on this Mac at a LAN address works, with a warning for `ws:
       many times it is asked); with the session already shown, nothing moves.
     - On the Servers or Projects screen only (no project open), both tools say no client has
       the project open.
-18. **The demo** (no server needed; with no servers paired first):
+18. **Workflows (W4b)** (a server with the `workflows` capability; build three on the desktop: a
+    Run by hand one with a required text input, a number input, a Run command step, an If and a
+    Request decision step ("Ship it?", Ship it / Not yet), a Schedule one, and one turned off):
+    - The project screen's **Project** section has **Workflows · <n>**; with a decision waiting
+      it also says "<n> waiting on you" in amber. A server without the capability shows no row;
+      a project with no workflow and nothing waiting shows none either.
+    - The row opens the list: "Waiting on you" cards on top (workflow name, branch · age, the
+      question, one button per option, **Open run**), then one card per workflow: name, what
+      starts it ("Run by hand", "Schedule · <words>"), "Off" for the one turned off,
+      "⚠ Can't run: <problem>" for one that can't run, and its last run ("✓ 2 h ago",
+      "● running", "Not run yet").
+    - A project with no workflows: "No workflows yet. Build them on the desktop."
+    - The Run by hand workflow: **Run…** opens the sheet: the worktrees with a branch checked
+      out, none picked (**Run** stays off until one is; "No worktree" is picked first when the
+      trigger allows runs without one), a field per input, "(required)" on the required one.
+      **Run** with it empty: "<label> is required" under it, nothing sent. Letters in the
+      number field: "<label> must be a number". Fixed: "Starting…", the sheet closes and the
+      run opens.
+    - The run: steps appear as they run (✓ Run command · exit 0, If → true, ...); at the
+      Request decision, the card is under its step. **Ship it**: "Sending…", the card goes,
+      the run goes on. Run it again and answer on the desktop instead: the phone's card goes
+      and the run goes on (a phone answering a decision someone already answered says
+      "Someone already answered this"; one whose run ended says "This run has already ended").
+    - Tap a Run command step: the sheet shows its command, exit code and output in a
+      scrollable block; a step that started a session has **Open session**.
+    - **Cancel run** asks "Cancel this run?"; **Cancel run** in it ends the run as Cancelled.
+    - The Schedule workflow has no **Run…**: "Starts on a schedule (...)". The one turned off:
+      "Off: turn it on on the desktop".
+    - Its runs: newest first, each with its branch, mark and age; **Show more** with over 20.
+    - Background: close the app while a run waits on a decision: Needs you on the next open
+      lists the workflow's name with "Decision: Ship it?", and tapping it opens the run; with
+      push set up (16), the push "A decision is waiting" opens that run (with a relay that
+      passes `runId`; an older relay opens the worktree, or nothing for a run without a
+      worktree).
+    - iPad: the sidebar's **Project** section has **Workflows**; it opens the list in the pane,
+      and the row stays selected on a workflow or a run.
+19. **The demo** (no server needed; with no servers paired first):
     - The home screen shows **Try the demo**; tapping it opens the `acme-web` project, and
       Servers lists "Demo server" as Connected with a **Demo** badge.
     - Needs you lists the decision on *Fix login timeout*, the PR #42 notice, *Redesign
@@ -693,6 +732,11 @@ network, so a server on this Mac at a LAN address works, with a warning for `ws:
     - Automations: **Run now** on *Weekly changelog*; **Done** with **Run** on the nightly's
       missed run. In a fresh demo, turning the nightly off before that asks "Its 1 missed run
       is discarded." first.
+    - Workflows: Needs you lists "Decision: Ship it?" for *Review a branch*; the project's
+      **Workflows · 1** row says "1 waiting on you". **Ship it** on the card: the run goes on,
+      tags `fix/login-timeout` In Review (History shows it) and ends ✓. **Run…** with **Ask
+      before tagging** off on `main`: the run's steps appear one by one and it ends ✓ in a few
+      seconds; with it on, it stops at "Ship it?" and a new card is on top of the list.
     - Background the app for 30 s and come back: the changes are still there.
     - Servers: **Open the demo** goes to the project; **Remove** asks, then the row goes.
       **Try the demo** again starts it fresh. Relaunch the app: no demo row.

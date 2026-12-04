@@ -1,19 +1,21 @@
 // A project's sidebar on a wide window (tablets): its repositories' worktrees as rows, the selected
 // one opened to its sessions, its Worktree and Changes, under the Tag filter the project screen
 // shares (ui/TagFilter.tsx; while filtering, a repository with no match is left out); then, never
-// filtered, its automations. Global sessions are in the Global tray under the pane. What is
-// selected comes from the screen in the detail pane (logic/layout.ts' sidebarSelection). A pick starts the pane over at that screen, on the
-// placeholder; screens opened inside the pane stack up with Back.
+// filtered, its automations and workflows (W4b). Global sessions are in the Global tray under the
+// pane. What is selected comes from the screen in the detail pane (logic/layout.ts'
+// sidebarSelection). A pick starts the pane over at that screen, on the placeholder; screens
+// opened inside the pane stack up with Back.
 import { useRef } from 'react'
 import { Pressable, ScrollView, Text, View } from 'react-native'
 import { router, useGlobalSearchParams, useSegments } from 'expo-router'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { CAPABILITY } from '../shared.ts'
 import { automationsRow } from '../logic/automations.ts'
+import { workflowsRow } from '../logic/workflows.ts'
 import { SIDEBAR_WIDTH, sidebarSelection, type SidebarSelection } from '../logic/layout.ts'
 import { activeTicketProviders } from '../logic/tickets.ts'
 import { activePrProviders } from '../logic/pullRequests.ts'
-import { addWorktreeRoute, automationsRoute, changesRoute, leavesProject, projectRoute, sessionRoute, showsRoute, worktreeRoute } from '../logic/routes.ts'
+import { addWorktreeRoute, automationsRoute, changesRoute, leavesProject, projectRoute, sessionRoute, showsRoute, workflowsRoute, worktreeRoute } from '../logic/routes.ts'
 import { cleanTagFilter, matchesTagFilter } from '../logic/worktreeFilter.ts'
 import { sessionMark } from '../logic/worktreeRow.ts'
 import { useConnectionNotice, useServer, useTopic } from '../state/hooks.ts'
@@ -28,7 +30,7 @@ import { WorktreeRow } from './WorktreeRow.tsx'
 import { colors, ui } from './theme.ts'
 
 /** Every screen a sidebar pick opens. */
-type PaneRoute = ReturnType<typeof worktreeRoute | typeof sessionRoute | typeof changesRoute | typeof addWorktreeRoute | typeof automationsRoute>
+type PaneRoute = ReturnType<typeof worktreeRoute | typeof sessionRoute | typeof changesRoute | typeof addWorktreeRoute | typeof automationsRoute | typeof workflowsRoute>
 
 const NONE: SidebarSelection = { worktreeId: null, sessionId: null, screen: null }
 
@@ -46,6 +48,9 @@ export function ProjectSidebar({ onBack }: { onBack: () => void }): React.JSX.El
   const hasAutomations = useRef(false)
   if (welcome) hasAutomations.current = welcome.capabilities.includes(CAPABILITY.automations)
   const automations = project && hasAutomations.current ? automationsRow(project.automations) : null
+  const hasWorkflows = useRef(false)
+  if (welcome) hasWorkflows.current = welcome.capabilities.includes(CAPABILITY.workflows)
+  const workflows = project && hasWorkflows.current ? workflowsRow(project.workflows, project.pendingDecisions) : null
   // Shared with the project screen; ids of tags the project no longer has drop out.
   const [rawFilter, setFilter] = useTagFilter(serverId, projectId)
   const filter = project ? cleanTagFilter(project.settings, rawFilter) : []
@@ -177,7 +182,7 @@ export function ProjectSidebar({ onBack }: { onBack: () => void }): React.JSX.El
               </View>
             ))
           : null}
-        {automations ? (
+        {automations || workflows ? (
           <View>
             <View style={ui.section}>
               <Text style={ui.sectionText}>Project</Text>
@@ -193,6 +198,20 @@ export function ProjectSidebar({ onBack }: { onBack: () => void }): React.JSX.El
               >
                 <Text style={{ flex: 1, color: colors.text, fontSize: 15 }}>{automations.text}</Text>
                 {automations.missed ? <Text style={{ color: colors.attention, fontSize: 13 }}>missed runs</Text> : null}
+                <Text style={{ color: colors.muted, fontSize: 15 }}>›</Text>
+              </Pressable>
+            ) : null}
+            {workflows ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={workflows.waiting ? `${workflows.text}, ${workflows.waiting}` : workflows.text}
+                accessibilityHint="Opens the project's workflows"
+                accessibilityState={{ selected: selection.screen === 'workflows' }}
+                style={({ pressed }) => [ui.listRow, { alignItems: 'baseline' }, selection.screen === 'workflows' || pressed ? { backgroundColor: colors.panel } : null]}
+                onPress={() => openInPane(workflowsRoute(serverId, projectId))}
+              >
+                <Text style={{ flex: 1, color: colors.text, fontSize: 15 }}>{workflows.text}</Text>
+                {workflows.waiting ? <Text style={{ color: colors.attention, fontSize: 13 }}>{workflows.waiting}</Text> : null}
                 <Text style={{ color: colors.muted, fontSize: 15 }}>›</Text>
               </Pressable>
             ) : null}

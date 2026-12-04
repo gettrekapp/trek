@@ -73,6 +73,8 @@ export interface PushData {
   projectId: string
   worktreeId?: string
   sessionId?: string
+  /** A workflow's Request decision (W4b): its run, which the phone opens */
+  runId?: string
 }
 
 /** `POST /v1/push`'s body (from a server, bearer: its grant secret) */

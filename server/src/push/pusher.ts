@@ -1,14 +1,14 @@
 // Background push (6b): what the server sends to a phone's relay, and when. It follows the
-// `attention` topic (a decision asked, a session waiting for the user) and hears session exits and
-// pull request reports directly. For each phone grant that wants that kind, isn't paused, and whose
-// token has no live connection (the app shows it already), it posts the kind, the project's name
-// and the ids to the relay. One push per (token, project, kind) in 30 seconds, the two session
-// kinds counting as one (an exit right after "waiting" sends "stopped" only); a 503 or a network
-// error is retried (3 times, backing off, honouring Retry-After); a 422 is not; a 401/404/410 means
-// the grant is gone, so it is dropped. An attention entry that arrived while the token was
-// connected is pushed when its last connection closes, if it is still open and arrived after the
-// last frame the server heard from that token (iOS suspends the app long before the server sees its
-// socket drop; a pong or a request after the entry means the phone was awake to show it).
+// `attention` topic (a decision asked, a session waiting for the user, a workflow's Request decision
+// waiting: W4b) and hears session exits and pull request reports directly. For each phone grant that
+// wants that kind, isn't paused, and whose token has no live connection (the app shows it already), it
+// posts the kind, the project's name and the ids to the relay. One push per (token, project, kind) in
+// 30 seconds, the two session kinds counting as one (an exit right after "waiting" sends "stopped"
+// only); a 503 or a network error is retried (3 times, backing off, honouring Retry-After); a 422 is
+// not; a 401/404/410 means the grant is gone, so it is dropped. An attention entry that arrived while
+// the token was connected is pushed when its last connection closes, if it is still open and arrived
+// after the last frame the server heard from that token (iOS suspends the app long before the server
+// sees its socket drop; a pong or a request after the entry means the phone was awake to show it).
 import type { AttentionEntry } from '../../../src/shared/model/types.ts'
 import type { AttentionTopic } from '../../../src/shared/model/topics.ts'
 import type { PrEvent } from '../../../src/shared/prWatch.ts'
@@ -37,6 +37,8 @@ export interface PushEvent {
   projectName: string
   worktreeId?: string | null
   sessionId?: string
+  /** A workflow's Request decision (W4b): its run */
+  runId?: string
   /** The attention entry it came from (pushed again on a disconnect only while still listed) */
   entryKey?: string
 }
@@ -65,8 +67,12 @@ export function prPushKind(events: readonly PrEvent[]): PushKind | undefined {
   return undefined
 }
 
-/** A session entry's identity for "is this new": a decision by when it was asked, a waiting session by since */
+/**
+ * An entry's identity for "is this new": a session's decision by when it was asked, a waiting session
+ * by since, a workflow's Request decision (W4b) by its run and step (a later visit of the node is new)
+ */
 function entryKey(e: AttentionEntry): { key: string; kind: PushKind } | undefined {
+  if (e.workflowDecision) return { key: `${e.projectId}\0wf\0${e.workflowDecision.runId}\0${e.workflowDecision.step}`, kind: 'decision' }
   if (!e.sessionId) return undefined // a pull request notice: pushed from the watcher's report
   if (e.decision) return { key: `${e.projectId}\0${e.sessionId}\0d\0${e.decision.at}`, kind: 'decision' }
   if (e.status === 'attention' || e.status === 'done') return { key: `${e.projectId}\0${e.sessionId}\0f\0${e.since}`, kind: 'session-finished' }
@@ -165,7 +171,15 @@ export class Pusher {
       if (!k) continue
       keys.add(k.key)
       if (this.seen.has(k.key)) continue
-      this.notify({ kind: k.kind, projectId: e.projectId, projectName: e.projectName, worktreeId: e.worktreeId, sessionId: e.sessionId, entryKey: k.key })
+      this.notify({
+        kind: k.kind,
+        projectId: e.projectId,
+        projectName: e.projectName,
+        worktreeId: e.worktreeId,
+        sessionId: e.sessionId,
+        ...(e.workflowDecision ? { runId: e.workflowDecision.runId } : {}),
+        entryKey: k.key
+      })
     }
     // Forget what left the list: the same decision asked again later is new.
     this.seen = keys
@@ -274,6 +288,7 @@ export class Pusher {
     const data: PushData = { serverId: this.deps.serverId(), projectId: event.projectId }
     if (event.worktreeId) data.worktreeId = event.worktreeId
     if (event.sessionId) data.sessionId = event.sessionId
+    if (event.runId) data.runId = event.runId
     return { kind: event.kind, project: event.projectName, data }
   }
 
