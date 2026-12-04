@@ -4,10 +4,11 @@
 // Request decision waits for workflowRun.answer, Set tag sets the branch's tag (with its history
 // entry), End ends the run. Workflows are made and edited on the desktop only: the demo has none of
 // workflow.save, workflow.delete or test events.
-import type { RunSubject, StepRecord, WorkflowInput, WorkflowNode, WorkflowRun } from '../../shared.ts'
+import type { Repository, RunSubject, StepRecord, WorkflowInput, WorkflowNode, WorkflowRun, Worktree } from '../../shared.ts'
+import { MAX_RUN_INPUT_TEXT } from '../../shared.ts'
 import { DemoError, notInDemo } from '../demoError.ts'
 import type { DemoHandlers } from '../demoHandlers.ts'
-import { checkProject, findWorktree } from '../demoProject.ts'
+import { checkProject } from '../demoProject.ts'
 import type { DemoContext } from '../demoServer.ts'
 import { DEMO_TEST_OUTPUT, isActiveRun, summaryOf } from '../demoWorkflows.ts'
 import { BRANCH_HANDLERS } from './branch.ts'
@@ -19,6 +20,15 @@ function findWorkflow(ctx: DemoContext, workflowId: unknown) {
   const w = ctx.server.state.project.workflows.find((x) => x.id === workflowId)
   if (!w) throw new DemoError('NOT_FOUND', `No workflow with id "${String(workflowId)}"`)
   return w
+}
+
+/** A worktree that is still here (not missing), or null: as the real server finds a run's subject */
+function liveWorktree(ctx: DemoContext, worktreeId: unknown): { repo: Repository; worktree: Worktree } | null {
+  for (const repo of ctx.server.state.project.repositories) {
+    const worktree = repo.worktrees.find((w) => w.id === worktreeId && !w.missing)
+    if (worktree) return { repo, worktree }
+  }
+  return null
 }
 
 function findRun(ctx: DemoContext, runId: unknown): WorkflowRun {
@@ -43,6 +53,7 @@ function checkInputs(defs: readonly WorkflowInput[], raw: unknown): Record<strin
     }
     const ok = d.type === 'string' ? typeof v === 'string' : d.type === 'number' ? typeof v === 'number' && Number.isFinite(v) : d.type === 'boolean' ? typeof v === 'boolean' : typeof v === 'string' && (d.options ?? []).includes(v)
     if (!ok) throw new DemoError('BAD_REQUEST', `input ${d.key} must be ${d.type === 'boolean' ? 'true or false' : d.type === 'enum' ? `one of ${(d.options ?? []).join(', ')}` : `a ${d.type}`}`)
+    if (d.type === 'string' && (v as string).length > MAX_RUN_INPUT_TEXT) throw new DemoError('BAD_REQUEST', `input "${d.key}" is too long (at most ${MAX_RUN_INPUT_TEXT} characters)`)
     out[d.key] = v
   }
   return out
@@ -62,7 +73,13 @@ function end(run: WorkflowRun, status: 'succeeded' | 'failed', now: number, erro
   if (error) run.error = error
 }
 
-/** Finishes the running step: what its kind does, and the port it leaves by */
+/** Fails the step and its run, as the real engine's failStep does (every demo node fails its run on an error) */
+function failStep(run: WorkflowRun, step: StepRecord, message: string, now: number): void {
+  Object.assign(step, { status: 'failed', error: message, endedAt: now })
+  end(run, 'failed', now, `${step.nodeId}: ${message}`)
+}
+
+/** Finishes the running step: what its kind does, and the port it leaves by. Throws (the step's error) when the step fails */
 function finish(ctx: DemoContext, run: WorkflowRun, node: WorkflowNode, step: StepRecord, now: number): void {
   let port = 'next'
   if (node.kind === 'action.shell') {
@@ -75,22 +92,42 @@ function finish(ctx: DemoContext, run: WorkflowRun, node: WorkflowNode, step: St
   } else if (node.kind === 'action.setTag') {
     const tag = typeof node.config.tag === 'string' ? node.config.tag : null
     step.inputs = { tag }
-    const found = run.subject ? findWorktree(ctx.server.state.project, run.subject.worktreeId) : null
-    if (found?.worktree.branch) BRANCH_HANDLERS['branch.setTag'](ctx, { projectId: run.projectId, repoId: found.repo.id, branch: found.worktree.branch, tag })
+    // The real engine's branchOf words
+    const found = run.subject ? liveWorktree(ctx, run.subject.worktreeId) : null
+    if (!found) throw new Error('this run has no worktree (or its worktree is gone)')
+    if (!found.worktree.branch) throw new Error('the worktree has no branch (detached HEAD)')
+    BRANCH_HANDLERS['branch.setTag'](ctx, { projectId: run.projectId, repoId: found.repo.id, branch: found.worktree.branch, tag })
   } else if (node.kind === 'logic.end') {
     port = ''
   }
   Object.assign(step, { status: 'succeeded', endedAt: now, port })
-  if (node.kind === 'logic.end') end(run, node.config.outcome === 'failed' ? 'failed' : 'succeeded', now)
+  if (node.kind === 'logic.end') {
+    const failed = node.config.outcome === 'failed'
+    end(run, failed ? 'failed' : 'succeeded', now, failed ? `${node.id}: ended as failed` : undefined)
+  }
 }
 
 /** Kinds that take no time: started and finished in one step of the player */
 const INSTANT = new Set<string>(['trigger.manual', 'logic.if', 'logic.end'])
 
-/** One move of a running run: finish its running step, or start the next node */
+/** One move of a running run: finish its running step, or start the next node. Runs in a later() timer, so nothing throws out of it: a step that throws fails itself and its run */
 function advance(ctx: DemoContext, run: WorkflowRun): void {
   if (run.status !== 'running') return
   const now = ctx.server.clock.now()
+  try {
+    move(ctx, run, now)
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err)
+    const step = run.steps.at(-1)
+    if (step && (step.status === 'running' || step.status === 'waiting')) failStep(run, step, message, now)
+    else end(run, 'failed', now, message)
+  }
+  run.updatedAt = now
+  ctx.server.changed()
+  play(ctx, run)
+}
+
+function move(ctx: DemoContext, run: WorkflowRun, now: number): void {
   const last = run.steps.at(-1)
   const lastNode = last ? run.snapshot.nodes.find((n) => n.id === last.nodeId) : undefined
   if (last && last.status === 'running' && lastNode) {
@@ -114,9 +151,6 @@ function advance(ctx: DemoContext, run: WorkflowRun): void {
       }
     }
   }
-  run.updatedAt = now
-  ctx.server.changed()
-  play(ctx, run)
 }
 
 /** Plays a running run on: its next move after `workflowStepMs` */
@@ -133,8 +167,9 @@ export const WORKFLOW_HANDLERS: DemoHandlers<'workflow.run' | 'workflowRun.list'
     if (p.trigger !== undefined && p.trigger !== null) throw notInDemo()
     let subject: RunSubject | null = null
     if (p.worktreeId !== undefined && p.worktreeId !== null) {
-      const { repo, worktree } = findWorktree(ctx.server.state.project, p.worktreeId)
-      if (worktree.missing) throw new DemoError('NOT_FOUND', `No worktree with id "${worktree.id}"`)
+      const found = liveWorktree(ctx, p.worktreeId)
+      if (!found) throw new DemoError('NOT_FOUND', `No worktree with id "${String(p.worktreeId)}"`)
+      const { repo, worktree } = found
       if (!worktree.branch) throw new DemoError('BAD_REQUEST', 'the worktree has no branch checked out')
       subject = { repositoryId: repo.id, worktreeId: worktree.id }
     }

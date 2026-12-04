@@ -760,11 +760,86 @@ test('demo: a run is cancelled once; a disposed demo leaves no run timer behind'
     h.close()
   }
   const pending = new Map()
+  const cleared = []
   let n = 0
-  const clock = { now: () => 1_000_000_000_000, setTimeout: (fn) => (pending.set(++n, fn), n), clearTimeout: (handle) => pending.delete(handle) }
+  const clock = { now: () => 1_000_000_000_000, setTimeout: (fn) => (pending.set(++n, fn), n), clearTimeout: (handle) => (cleared.push(handle), pending.delete(handle)) }
   const server = new DemoServer({ clock, tickMs: 1_000_000 })
   server.later(() => assert.fail('ran after dispose'), 5)
-  assert.ok(pending.size >= 1)
+  const handle = n
+  assert.ok(pending.has(handle))
   server.dispose()
+  assert.ok(cleared.includes(handle), "dispose() cleared later()'s timer")
+  assert.ok(!pending.has(handle))
   for (const fn of pending.values()) fn()
+})
+
+test('demo: cancelling a running run ends it cancelled, and no later step runs', async () => {
+  const h = harness({ workflowStepMs: 20 })
+  try {
+    await until(() => h.conn.status === 'connected')
+    const ref = { projectId: DEMO_PROJECT_ID }
+    const { runId } = await h.conn.request('workflow.run', { ...ref, workflowId: DEMO_WORKFLOW_ID, worktreeId: 'wt-main', inputs: { ask: false } })
+    const run = h.server.state.runs.find((r) => r.id === runId)
+    await until(() => run.steps.at(-1)?.status === 'running')
+    assert.equal(run.status, 'running')
+    await h.conn.request('workflowRun.cancel', { ...ref, runId })
+    assert.equal(run.status, 'cancelled')
+    const steps = JSON.stringify(run.steps)
+    assert.equal(run.steps.at(-1).status, 'cancelled')
+    await new Promise((resolve) => setTimeout(resolve, 150))
+    assert.equal(JSON.stringify(run.steps), steps, 'no step moved after the cancel')
+    assert.equal(run.status, 'cancelled')
+  } finally {
+    h.close()
+  }
+})
+
+test('demo: a step that fails fails its run, as the engine does: Set tag with its worktree gone', async () => {
+  const h = harness({ workflowStepMs: 1 })
+  try {
+    await until(() => h.conn.status === 'connected')
+    const ref = { projectId: DEMO_PROJECT_ID }
+    const repo = h.server.state.project.repositories[0]
+    repo.worktrees.splice(repo.worktrees.findIndex((w) => w.id === 'wt-login'), 1)
+    await h.conn.request('workflowRun.answer', { ...ref, runId: DEMO_WAITING_RUN_ID, nodeId: 'ask', step: 3, key: 'ship' })
+    const run = h.server.state.runs.find((r) => r.id === DEMO_WAITING_RUN_ID)
+    await until(() => run.status !== 'running')
+    assert.equal(run.status, 'failed')
+    const tag = run.steps.at(-1)
+    assert.deepEqual([tag.nodeId, tag.status, tag.error], ['tag', 'failed', 'this run has no worktree (or its worktree is gone)'])
+    assert.equal(typeof tag.endedAt, 'number')
+    assert.equal(run.error, 'tag: this run has no worktree (or its worktree is gone)')
+    assert.equal(typeof run.endedAt, 'number')
+    assert.equal(h.server.state.project.workflowRuns, undefined)
+  } finally {
+    h.close()
+  }
+})
+
+test('demo: workflow.run refuses an unknown worktree and a too-long text input in the server\'s words', async () => {
+  const h = harness()
+  try {
+    await until(() => h.conn.status === 'connected')
+    const ref = { projectId: DEMO_PROJECT_ID, workflowId: DEMO_WORKFLOW_ID }
+    await assert.rejects(h.conn.request('workflow.run', { ...ref, worktreeId: 'nope', inputs: { ask: false } }), { code: 'NOT_FOUND', message: 'No worktree with id "nope"' })
+    await assert.rejects(h.conn.request('workflow.run', { ...ref, worktreeId: 'wt-main', inputs: { ask: false, note: 'x'.repeat(10_001) } }), { code: 'BAD_REQUEST', message: 'input "note" is too long (at most 10000 characters)' })
+  } finally {
+    h.close()
+  }
+})
+
+test('demo: an End set to failed ends the run failed with "<node>: ended as failed"', async () => {
+  const h = harness({ workflowStepMs: 1 })
+  try {
+    await until(() => h.conn.status === 'connected')
+    const workflow = h.server.state.project.workflows[0]
+    workflow.nodes.find((n) => n.id === 'done').config.outcome = 'failed'
+    const { runId } = await h.conn.request('workflow.run', { projectId: DEMO_PROJECT_ID, workflowId: DEMO_WORKFLOW_ID, worktreeId: 'wt-main', inputs: { ask: false } })
+    const run = h.server.state.runs.find((r) => r.id === runId)
+    await until(() => run.status !== 'running')
+    assert.equal(run.status, 'failed')
+    assert.equal(run.error, 'done: ended as failed')
+  } finally {
+    h.close()
+  }
 })
