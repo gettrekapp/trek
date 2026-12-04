@@ -1,7 +1,7 @@
 // scripts/workflowValidate.test.mjs — the node registry (registry.ts) and graph validation (validate.ts).
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { NODE_DEFS, portsOf, isNodeKind, decideKeys, decideOptions, requestKeys, requestOptions, isTriggerKind, prTriggerEvents } from '../src/shared/workflows/registry.ts'
+import { NODE_DEFS, portsOf, isNodeKind, decideKeys, decideOptions, requestKeys, requestOptions, isTriggerKind, prTriggerEvents, scheduleScans } from '../src/shared/workflows/registry.ts'
 import { TRIGGER_KINDS, PR_TRIGGER_EVENTS, RUN_BY } from '../src/shared/model/workflows.ts'
 
 const node = (id, kind, config = {}, extra = {}) => ({ id, kind, position: { x: 0, y: 0 }, config, ...extra })
@@ -56,10 +56,17 @@ test('registry: the schedule\'s scans are remembered per cron and time zone (the
   assert.deepEqual(triggerMessages('trigger.schedule', { cron: '0,58 1,3 * * *', timeZone: 'UTC' }), [])
   assert.deepEqual(triggerMessages('trigger.schedule', { cron: '* * * * *', timeZone: 'UTC' }), ['cron: Runs at most every 5 minutes'])
   assert.deepEqual(triggerMessages('trigger.schedule', { cron: '* * * * *', timeZone: 'Europe/Paris' }), ['cron: Runs at most every 5 minutes'])
-  // Uncached, one check of */5 scans ~10 ms; 200 of them stay well under a second once remembered
-  const t0 = performance.now()
-  for (let i = 0; i < 200; i++) assert.deepEqual(triggerMessages('trigger.schedule', { cron: '*/5 * * * *', timeZone: 'America/New_York' }), [])
-  assert.ok(performance.now() - t0 < 500, `200 checks took ${Math.round(performance.now() - t0)} ms`)
+  // The second check of one (cron, time zone) scans nothing; another time zone or cron scans again
+  const before = scheduleScans.count
+  const check = (cron, timeZone) => assert.deepEqual(triggerMessages('trigger.schedule', { cron, timeZone }), [])
+  check('7,37 4 * * *', 'America/New_York')
+  assert.equal(scheduleScans.count, before + 1, 'first check: a miss')
+  check('7,37 4 * * *', 'America/New_York')
+  assert.equal(scheduleScans.count, before + 1, 'same cron and time zone: a hit')
+  check('7,37 4 * * *', 'Europe/Paris')
+  assert.equal(scheduleScans.count, before + 2, 'another time zone: a miss')
+  check('7,38 4 * * *', 'Europe/Paris')
+  assert.equal(scheduleScans.count, before + 3, 'another cron: a miss')
 })
 
 test('registry: a PR trigger needs known events, each once; a task trigger needs nothing', () => {

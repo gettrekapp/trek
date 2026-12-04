@@ -69,12 +69,15 @@ export function prTriggerEvents(config: Record<string, unknown>): PrTriggerEvent
 const CADENCE_TTL_MS = 60 * 60 * 1000
 const CADENCE_MAX = 64
 const cadences = new Map<string, { at: number; verdict: 'ok' | 'never' | 'tooOften' }>()
+/** How many times the schedule check has scanned (a cache miss); read by tests only */
+export const scheduleScans = { count: 0 }
 
 function scheduleCadence(cron: string, spec: CronSpec, tz: string): 'ok' | 'never' | 'tooOften' {
   const now = Date.now()
   const key = `${tz}\n${cron}`
   const known = cadences.get(key)
   if (known && now - known.at >= 0 && now - known.at < CADENCE_TTL_MS) return known.verdict
+  scheduleScans.count++
   const verdict = nextSlot(spec, tz, now) === undefined ? 'never' : minGapOk(spec, tz, now) ? 'ok' : 'tooOften'
   cadences.delete(key)
   if (cadences.size >= CADENCE_MAX) cadences.delete(cadences.keys().next().value as string)
