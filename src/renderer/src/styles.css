@@ -918,6 +918,30 @@ button:disabled {
   color: var(--attention);
 }
 
+/* A workflow run waiting on your answer (W2b): the row's flag opens the run */
+.wt-reason.workflow {
+  color: var(--decision);
+}
+
+.wt-workflow-decision {
+  min-width: 0;
+  max-width: 100%;
+  border: none;
+  background: none;
+  padding: 0;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wt-workflow-decision:hover {
+  text-decoration: underline;
+}
+
 /* The notice as the row's second line: text, not the badge a collapsed repository header shows */
 .wt-meta .wt-pr-flag {
   padding: 0;
@@ -5687,6 +5711,11 @@ body.resizing-row {
 }
 
 .sidebar-nav-dot.decision {
+  background: var(--decision);
+}
+
+/* Workflow runs waiting on your answer (W2b) */
+.sidebar-nav-badge.decision {
   background: var(--decision);
 }
 

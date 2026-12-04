@@ -36,6 +36,7 @@ import {
   rowGit,
   rowMatchesQuery,
   rowReason,
+  rowWorkflowDecisions,
   sessionLine,
   sidebarViewChanged,
   type DotKind,
@@ -181,6 +182,10 @@ export function Sidebar({ worktrees, onAdd }: Props): React.JSX.Element {
   const workflowCount = project.workflows?.length ?? 0
   // Project.workflowRuns lists only the runs queued, running or waiting
   const workflowRunGoing = (project.workflowRuns?.length ?? 0) > 0
+  // Runs waiting on the user's answer (W2b): a count on the Workflows row, a flag on each subject
+  // worktree's row. An older server sends no pendingDecisions, so neither shows.
+  const pendingDecisions = project.pendingDecisions
+  const pendingCount = pendingDecisions?.length ?? 0
   // The Tasks page: the server has it, and the project has not switched it off.
   const tasksOn = features.tasks && project.tasksEnabled !== false
   const openTasks = openTaskCount(project.tasks)
@@ -363,16 +368,20 @@ export function Sidebar({ worktrees, onAdd }: Props): React.JSX.Element {
     // A worktree git no longer lists on the server: it can only be deleted (Notes for 3c-2 #9).
     const missing = !!info.prunable
     // What takes over the second line: the row says why it wants the user, not that it does.
+    // Only look the row's server id up when some run waits at all
+    const rowWorkflow = pendingCount > 0 ? rowWorkflowDecisions(pendingDecisions, getBackend().plugins.worktreeId(info.path)) : []
     const reason = rowReason({
       missing,
       questions: rowDecisions.map((d) => d.question),
+      workflowDecisions: rowWorkflow,
       prNotice,
       prLabel: pullRequest ? pullRequestLabel(pullRequest) : undefined
     })
-    // Bold until looked at: an agent finished or is waiting, or the row has a decision or notice.
-    const unseen = dot === 'done' || dot === 'attention' || reason?.kind === 'decision' || reason?.kind === 'notice'
+    // Bold until looked at: an agent finished or is waiting, or the row has a decision (an agent's or a workflow's) or notice.
+    const unseen =
+      dot === 'done' || dot === 'attention' || reason?.kind === 'decision' || reason?.kind === 'workflow' || reason?.kind === 'notice'
     return {
-      repo, instance, order, loaded, rowDecisions, dormant, dot, name, prefix, git, tag, rowCustomTags,
+      repo, instance, order, loaded, rowDecisions, rowWorkflow, dormant, dot, name, prefix, git, tag, rowCustomTags,
       ticket, ticketInfo, pullRequest, prNotice, isSelected, missing, reason, unseen
     }
   }
@@ -380,7 +389,7 @@ export function Sidebar({ worktrees, onAdd }: Props): React.JSX.Element {
   const renderRow = (info: GitWorktreeInfo): React.JSX.Element => {
     const {
       instance, order, loaded, dormant, dot, name, git, tag, rowCustomTags, ticket, ticketInfo,
-      pullRequest, isSelected, missing, reason, unseen
+      pullRequest, isSelected, missing, reason, unseen, rowWorkflow
     } = rowModel(info)
     const key = worktreeKey(info)
     const dropClass =
@@ -471,12 +480,27 @@ export function Sidebar({ worktrees, onAdd }: Props): React.JSX.Element {
           </div>
           {reason ? (
             <div className={`wt-meta wt-reason ${reason.kind}`}>
-              <span
-                className={reason.kind === 'notice' ? 'wt-pr-flag' : reason.kind === 'missing' ? 'mini-chip wt-missing' : 'wt-decision'}
-                title={reason.title}
-              >
-                {reason.text}
-              </span>
+              {reason.kind === 'workflow' && rowWorkflow[0] ? (
+                <button
+                  type="button"
+                  className="wt-workflow-decision"
+                  title={`${reason.title}\nClick to open the run`}
+                  onClick={(e) => {
+                    // The flag opens the oldest waiting run; the rest of the row still selects the worktree
+                    e.stopPropagation()
+                    useAppStore.getState().showWorkflow(rowWorkflow[0].workflowId, rowWorkflow[0].runId)
+                  }}
+                >
+                  {reason.text}
+                </button>
+              ) : (
+                <span
+                  className={reason.kind === 'notice' ? 'wt-pr-flag' : reason.kind === 'missing' ? 'mini-chip wt-missing' : 'wt-decision'}
+                  title={reason.title}
+                >
+                  {reason.text}
+                </span>
+              )}
             </div>
           ) : (
             !view.compact &&
@@ -875,6 +899,15 @@ export function Sidebar({ worktrees, onAdd }: Props): React.JSX.Element {
             <span className="sidebar-nav-label">Workflows</span>
             {workflowRunGoing && <span className="sidebar-nav-dot running" title="A workflow run is going" />}
             {workflowCount > 0 && <span className="sidebar-nav-count">{workflowCount}</span>}
+            {pendingCount > 0 && (
+              <>
+                {/* The badge's text is the bare count; the hidden line says what it counts */}
+                <span className="sidebar-nav-badge decision" aria-hidden="true" title={`${pendingCount} decision${pendingCount === 1 ? '' : 's'} waiting`}>
+                  {pendingCount}
+                </span>
+                <span className="visually-hidden">{`${pendingCount} workflow decision${pendingCount === 1 ? '' : 's'} waiting`}</span>
+              </>
+            )}
           </button>
         )}
         {features.automations && (
