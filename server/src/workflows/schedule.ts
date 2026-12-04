@@ -86,6 +86,8 @@ export function createWorkflowSchedule(deps: WorkflowScheduleDeps): WorkflowSche
   const log = deps.log ?? ((m: string) => console.error(m))
   let timer: ReturnType<typeof setInterval> | undefined
   let running: Promise<void> | undefined
+  /** Set by stop(): a tick still going fires no further slots */
+  let stopped = false
 
   const fireSlot = async (projectId: string, workflowId: string, slot: number): Promise<void> => {
     try {
@@ -127,7 +129,10 @@ export function createWorkflowSchedule(deps: WorkflowScheduleDeps): WorkflowSche
         else delete w.nextRunAt
       }
     })
-    for (const { id, slot } of plan.due) if (applied.has(id)) await fireSlot(projectId, id, slot)
+    for (const { id, slot } of plan.due) {
+      if (stopped) return
+      if (applied.has(id)) await fireSlot(projectId, id, slot)
+    }
   }
 
   async function checkAll(): Promise<void> {
@@ -147,11 +152,13 @@ export function createWorkflowSchedule(deps: WorkflowScheduleDeps): WorkflowSche
   return {
     start() {
       if (timer) return
+      stopped = false
       void check()
       timer = setInterval(() => void check(), deps.tickMs ?? AUTOMATION_TICK_MS)
       timer.unref?.()
     },
     stop() {
+      stopped = true
       if (timer) clearInterval(timer)
       timer = undefined
     },

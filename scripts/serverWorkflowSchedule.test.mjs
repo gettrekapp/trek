@@ -123,6 +123,27 @@ test('workflow.resolveMissed: action runOnce or skip; TOOL_ERROR without a sched
   assert.deepEqual([ok.ok, ok.result, fired.length, 'missed' in projects.require('p1').workflows[0]], [true, null, 1, false])
 })
 
+test('stop: a tick still going fires no further slots, and a check after stop fires none', async () => {
+  const s = setup([wf('w1', { scheduleState: { lastSlot: T0 - MIN } }), wf('w2', { scheduleState: { lastSlot: T0 - MIN } })])
+  const fired = []
+  const stopping = createWorkflowSchedule({
+    workflows: () => [{ projectId: 'p1', workflows: s.state.workflows }],
+    save: (_p, change) => change(s.state.workflows),
+    router: { fire: async (e) => { fired.push(e.workflowId); stopping.stop(); return { started: ['run'], refused: [] } } },
+    now: () => T0 + 30_000,
+    log: () => {}
+  })
+  await stopping.check()
+  assert.deepEqual(fired, ['w1'], 'the second due slot is not fired once stopped')
+  const later = setup([wf('w3', { scheduleState: { lastSlot: T0 - MIN } })])
+  later.at(T0 + 30_000)
+  later.schedule.start()
+  later.schedule.stop()
+  const before = later.fired.length
+  await later.schedule.check()
+  assert.equal(later.fired.length, before, 'a check after stop fires nothing')
+})
+
 test('start: works detached from its object (no this), and stop ends the ticking', async () => {
   const s = setup([wf('w1', { scheduleState: { lastSlot: T0 - MIN } })])
   s.at(T0 + 30_000)

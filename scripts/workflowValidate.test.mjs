@@ -523,7 +523,8 @@ test("checkTestTrigger: a test event's fields, per trigger kind", () => {
   assert.deepEqual(checkTestTrigger(pr, { event: 'checksFailed', checks: Array(11).fill('x') }), no('checks must be a list of at most 10 check names'))
   const t = { id: 'k1', title: 'Fix it', description: '', branch: 'task/fix-it' }
   assert.deepEqual(checkTestTrigger(task, { task: t }), { ok: true, trigger: { kind: 'task', test: true, task: t } })
-  assert.deepEqual(checkTestTrigger(task, { task: { ...t, extra: 1 } }), { ok: true, trigger: { kind: 'task', test: true, task: t } }, 'unknown task keys are dropped')
+  assert.deepEqual(checkTestTrigger(task, { task: { ...t, extra: 1 } }), no('no test event field named task.extra'))
+  assert.deepEqual(checkTestTrigger(task, { task: { ...t, constructor: 1 } }), no('no test event field named task.constructor'))
   assert.deepEqual(checkTestTrigger(task, { task: { ...t, title: 3 } }), no('task.title must be text of at most 200 characters'))
   assert.deepEqual(checkTestTrigger(task, {}), no('task must be { id, title, description, branch }'))
   assert.deepEqual(checkTestTrigger(node('x', 'action.shell', { command: 'x' }), {}), no("action.shell isn't a trigger"))

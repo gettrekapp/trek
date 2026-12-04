@@ -343,6 +343,7 @@ export function checkTestTrigger(trigger: Pick<WorkflowNode, 'kind' | 'config'>,
     case 'trigger.task': {
       const t = f.task
       if (!isObject(t)) return no('task must be { id, title, description, branch }')
+      for (const key of Object.keys(t)) if (!Object.hasOwn(TASK_FIELD_MAX, key)) return no(`no test event field named task.${key}`)
       for (const [key, max] of Object.entries(TASK_FIELD_MAX)) {
         const v = t[key]
         if (typeof v !== 'string' || v.length > max) return no(`task.${key} must be text of at most ${max} characters`)
