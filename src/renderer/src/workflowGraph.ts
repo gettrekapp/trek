@@ -2,9 +2,9 @@
 // The canvas's edits to a workflow's graph (Editor tab). Pure: no React, no React Flow — the canvas
 // turns its gestures into these, and canvasSession.ts keeps the result, its undo and its saves.
 import type { DecideMode, DecideProviderSetting, NodeKind, OnError, Workflow, WorkflowEdge, WorkflowNode, WorkflowProblem } from '../../shared/model/workflows.ts'
-import { DECIDE_DEFAULT_THRESHOLD, DECIDE_KEY_RE, DECIDE_RESERVED_KEYS, MAX_WORKFLOW_NODES } from '../../shared/model/workflows.ts'
+import { DECIDE_DEFAULT_THRESHOLD, DECIDE_KEY_RE, DECIDE_RESERVED_KEYS, MAX_WORKFLOW_NODES, REQUEST_RESERVED_KEYS } from '../../shared/model/workflows.ts'
 import type { NodeGroup } from '../../shared/workflows/registry.ts'
-import { NODE_DEFS, canRouteErrors, decideOptions, isNodeKind, portsOf } from '../../shared/workflows/registry.ts'
+import { NODE_DEFS, canRouteErrors, decideOptions, isNodeKind, portsOf, requestOptions } from '../../shared/workflows/registry.ts'
 
 /** The part of a workflow the canvas edits */
 export interface Graph {
@@ -146,7 +146,7 @@ export const edgeIdOf = (from: string, port: string): string => `${from}-${port}
 
 export type PaletteGroup = { group: NodeGroup; title: string; kinds: readonly NodeKind[] }
 
-/** The palette, in order; the Decide group is shown only by a server that runs Decide steps (paletteGroups) */
+/** The palette, in order; each Decide kind is shown only by a server that runs it (paletteGroups) */
 export const PALETTE: readonly PaletteGroup[] = [
   { group: 'trigger', title: 'Triggers', kinds: ['trigger.manual'] },
   {
@@ -158,9 +158,13 @@ export const PALETTE: readonly PaletteGroup[] = [
   { group: 'decide', title: 'Decide', kinds: ['decide.ask', 'decide.request'] }
 ]
 
-/** The palette's groups for this server: without Decide when it has no `workflowDecide` */
-export function paletteGroups(decide: boolean): readonly PaletteGroup[] {
-  return decide ? PALETTE : PALETTE.filter((g) => g.group !== 'decide')
+/**
+ * The palette's groups for this server: Decide only with `workflowDecide`, Request decision only with
+ * `workflowRequest` (an older server refuses the kind); the Decide group goes when it offers neither.
+ */
+export function paletteGroups(decide: boolean, request = false): readonly PaletteGroup[] {
+  const offered = (k: NodeKind): boolean => (k === 'decide.ask' ? decide : k === 'decide.request' ? request : true)
+  return PALETTE.map((g) => (g.group === 'decide' ? { ...g, kinds: g.kinds.filter(offered) } : g)).filter((g) => g.kinds.length > 0)
 }
 
 /** One line on what a kind does: the palette's and the quick-add's */
@@ -335,7 +339,7 @@ export function problemTarget(graph: Graph, p: Pick<WorkflowProblem, 'nodeId' | 
   return e && graph.nodes.some((n) => n.id === e.from.node) ? e.from.node : null
 }
 
-// ---- Decide steps' options (W2a) --------------------------------------------------------------------
+// ---- Decide and Request decision steps' options (W2a, W2b) ----------------------------------------
 
 /**
  * A Decide step's options as stored (choice and score; yes/no has none). One definition, in the shared
@@ -343,15 +347,29 @@ export function problemTarget(graph: Graph, p: Pick<WorkflowProblem, 'nodeId' | 
  */
 export { decideOptions }
 
-/** Why `key` can't be the key of option `index` among `keys`; null when it can */
-export function decideKeyProblem(keys: readonly string[], index: number, key: string): string | null {
+/** The keys a step's options can't take: its own ways out (Decide: low_confidence, error; Request decision: timeout, error) */
+export function reservedKeys(kind: NodeKind): readonly string[] {
+  return kind === 'decide.request' ? REQUEST_RESERVED_KEYS : DECIDE_RESERVED_KEYS
+}
+
+/** Why `key` can't be the key of option `index` among `keys`; null when it can. `reserved` is the step kind's (reservedKeys; Decide's by default) */
+export function decideKeyProblem(keys: readonly string[], index: number, key: string, reserved: readonly string[] = DECIDE_RESERVED_KEYS): string | null {
   if (!DECIDE_KEY_RE.test(key)) return 'Use a–z, 0–9 and _, starting with a letter (at most 30)'
-  if (DECIDE_RESERVED_KEYS.includes(key)) return `${key} is taken by the step's own way out`
+  if (reserved.includes(key)) return `${key} is taken by the step's own way out`
   if (keys.some((k, i) => i !== index && k === key)) return 'Another option has this key'
   return null
 }
 
-const decideStep = (graph: Graph, nodeId: string): WorkflowNode | undefined => graph.nodes.find((n) => n.id === nodeId && n.kind === 'decide.ask')
+/** A step with options: Decide or Request decision */
+const optionStep = (graph: Graph, nodeId: string): WorkflowNode | undefined =>
+  graph.nodes.find((n) => n.id === nodeId && (n.kind === 'decide.ask' || n.kind === 'decide.request'))
+/** A Decide step (its mode is its own) */
+const askStep = (graph: Graph, nodeId: string): WorkflowNode | undefined => graph.nodes.find((n) => n.id === nodeId && n.kind === 'decide.ask')
+
+type StepOption = { key: string; description: string } | { key: string; label: string }
+
+/** The step's options as stored, read by its kind's reader so each keeps its own text field (description or label) */
+const stepOptions = (n: WorkflowNode): StepOption[] => (n.kind === 'decide.request' ? requestOptions(n.config) : decideOptions(n.config))
 
 /** Without the step's edges from ports it no longer has */
 function dropLostPorts(graph: Graph, nodeId: string): Graph {
@@ -373,13 +391,13 @@ function optionIndex(options: readonly { key: string }[], key: string, at: numbe
  * `oldKey`, that port is still there, so its connection stays.
  */
 export function renameDecideKey(graph: Graph, nodeId: string, oldKey: string, newKey: string, at?: number): Graph | null {
-  const n = decideStep(graph, nodeId)
+  const n = optionStep(graph, nodeId)
   if (!n) return null
-  const options = decideOptions(n.config)
+  const options = stepOptions(n)
   const index = optionIndex(options, oldKey, at)
   if (index < 0) return null
   if (newKey === oldKey) return graph
-  if (decideKeyProblem(options.map((o) => o.key), index, newKey) !== null) return null
+  if (decideKeyProblem(options.map((o) => o.key), index, newKey, reservedKeys(n.kind)) !== null) return null
   const next = options.map((o, i) => (i === index ? { ...o, key: newKey } : o))
   const g = setConfig(graph, nodeId, { options: next })
   const portStays = next.some((o) => o.key === oldKey)
@@ -392,9 +410,9 @@ export function renameDecideKey(graph: Graph, nodeId: string, oldKey: string, ne
 
 /** Without option `key` (the one at `at`, when given) and its connection; the connection stays while another option still has `key` */
 export function removeDecideOption(graph: Graph, nodeId: string, key: string, at?: number): Graph {
-  const n = decideStep(graph, nodeId)
+  const n = optionStep(graph, nodeId)
   if (!n) return graph
-  const options = decideOptions(n.config)
+  const options = stepOptions(n)
   const index = optionIndex(options, key, at)
   if (index < 0) return graph
   const next = options.filter((_, i) => i !== index)
@@ -412,17 +430,18 @@ function freeOptionKey(keys: readonly string[]): string {
 
 /** With one more option at the end (its step's check flags too many) */
 export function addDecideOption(graph: Graph, nodeId: string): Graph {
-  const n = decideStep(graph, nodeId)
+  const n = optionStep(graph, nodeId)
   if (!n) return graph
-  const options = decideOptions(n.config)
-  return setConfig(graph, nodeId, { options: [...options, { key: freeOptionKey(options.map((o) => o.key)), description: '' }] })
+  const options = stepOptions(n)
+  const key = freeOptionKey(options.map((o) => o.key))
+  return setConfig(graph, nodeId, { options: [...options, n.kind === 'decide.request' ? { key, label: '' } : { key, description: '' }] })
 }
 
 /** Option `index` moved by `delta` (−1 up, +1 down); the same graph when it can't move */
 export function moveDecideOption(graph: Graph, nodeId: string, index: number, delta: -1 | 1): Graph {
-  const n = decideStep(graph, nodeId)
+  const n = optionStep(graph, nodeId)
   if (!n) return graph
-  const options = decideOptions(n.config)
+  const options = stepOptions(n)
   const to = index + delta
   if (index < 0 || index >= options.length || to < 0 || to >= options.length) return graph
   const next = [...options]
@@ -432,7 +451,7 @@ export function moveDecideOption(graph: Graph, nodeId: string, index: number, de
 
 /** The step's mode: yes/no has no options and keeps its meanings; choice and score keep the options (two fresh ones when there were none); edges from lost ports go */
 export function setDecideMode(graph: Graph, nodeId: string, mode: DecideMode): Graph {
-  const n = decideStep(graph, nodeId)
+  const n = askStep(graph, nodeId)
   if (!n) return graph
   let options = decideOptions(n.config)
   if (mode === 'yesno') options = []
@@ -453,6 +472,18 @@ export function setDecideMode(graph: Graph, nodeId: string, mode: DecideMode): G
     patch.noMeans = undefined
   }
   return dropLostPorts(setConfig(graph, nodeId, patch), nodeId)
+}
+
+/**
+ * A Request decision's time limit (minutes; typed text kept for its check to flag; undefined or blank: none).
+ * With one it has a `timeout` way out; without, the key goes (never '' or null, which would read as a limit)
+ * and so do that way out and its connection (one graph: one undo step).
+ */
+export function setRequestTimeout(graph: Graph, nodeId: string, minutes: number | string | undefined): Graph {
+  const n = graph.nodes.find((x) => x.id === nodeId && x.kind === 'decide.request')
+  if (!n) return graph
+  const value = typeof minutes === 'string' && minutes.trim() === '' ? undefined : minutes
+  return dropLostPorts(setConfig(graph, nodeId, { timeoutMinutes: value }), nodeId)
 }
 
 /**

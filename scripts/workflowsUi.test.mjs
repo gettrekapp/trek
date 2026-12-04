@@ -259,6 +259,8 @@ test('nodeSummary: one line per kind', () => {
   assert.equal(nodeSummary(n('action.setTag', { tag: null })), 'Clears the tag')
   assert.equal(nodeSummary(n('action.setNote', { mode: 'append', note: 'Done' })), 'Append: Done')
   assert.equal(nodeSummary(n('action.shell', { command: 'x'.repeat(100) })).length, 80)
+  assert.equal(nodeSummary(n('decide.request', { question: 'Ship it?\nmore', options: [] })), 'Asks you · Ship it?')
+  assert.equal(nodeSummary(n('decide.request', {})), 'Asks you · No question yet')
 })
 
 test('input limits: at most 20 inputs, and no commas inside a stored choice', () => {

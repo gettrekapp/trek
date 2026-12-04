@@ -483,6 +483,8 @@ export function nodeSummary(n: WorkflowNode): string {
       const mode = c.mode === 'yesno' || c.mode === 'score' ? c.mode : 'choice'
       return `${DECIDE_MODE_WORDS[mode]} · ${firstLine(c.question, 60) || 'No question yet'}`
     }
+    case 'decide.request':
+      return `Asks you · ${firstLine(c.question, 60) || 'No question yet'}`
     default:
       return ''
   }
