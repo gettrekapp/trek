@@ -270,7 +270,7 @@ try {
   // ---- 5. Run 1: it waits, and the user is told ------------------------------------------------------------
 
   const NOTE_TITLE = `${WORKFLOW_NAME} needs a decision`
-  const notes = () => app.evaluate((title) => globalThis.__notes.filter((n) => n.title === title).map(({ title, body }) => ({ title, body })), NOTE_TITLE)
+  const notes = () => app.evaluate((_electron, title) => globalThis.__notes.filter((n) => n.title === title).map(({ title, body }) => ({ title, body })), NOTE_TITLE)
   const runOf = async (runId) => (await sdk.request('workflowRun.get', { projectId, runId })).run
   /** The index in run.steps of the step waiting for an answer (workflowRun.answer names it), or -1 */
   const waitingStep = async (runId) => (await runOf(runId)).steps.findLastIndex((s) => s.status === 'waiting')
@@ -307,7 +307,7 @@ try {
 
   // ---- 6. The notification's click opens the run; the user answers Approve -------------------------------
 
-  await app.evaluate((title) => globalThis.__notes.filter((n) => n.title === title)[0].n.emit('click'), NOTE_TITLE)
+  await app.evaluate((_electron, title) => globalThis.__notes.filter((n) => n.title === title)[0].n.emit('click'), NOTE_TITLE)
   const runView = panel.locator('.workflow-run-view')
   check('clicking the notification opens the Workflows page on the run', await until(() => runView.isVisible(), true), true)
   check('…that run', await win.evaluate(() => window.__store.getState().workflowRunChosen), run1.runId)
@@ -366,10 +366,11 @@ try {
   await flag.click()
   check('the flag opens the Runs tab on run 3', await until(() => win.evaluate(() => window.__store.getState().workflowRunChosen), run3.runId), run3.runId)
   check('…waiting, with its buttons', [await until(head, 'Waiting'), await until(() => request.locator('.workflow-request-options button').count(), 2)], ['Waiting', 2])
+  const step3 = await waitingStep(run3.runId)
   await panel.locator('.workflow-run-head button.workflow-cancel').click()
   check('Cancel run cancels it', await until(head, 'Cancelled'), 'Cancelled')
   check('the cancel clears the buttons, the badge, the flag and the list', [await until(() => request.count(), 0), await until(() => badge.count(), 0), await until(() => flag.count(), 0), await until(async () => (await project()).pendingDecisions ?? null, null)], [0, 0, 0, null])
-  check('an answer after the cancel is refused', await answer(run3.runId, 'request1', await waitingStep(run3.runId), 'approve'), 'CONFLICT')
+  check('an answer after the cancel is refused', await answer(run3.runId, 'request1', step3, 'approve'), 'CONFLICT')
   await sleep(1000)
   check('one notification per decision, no more', (await notes()).length, 3)
 
