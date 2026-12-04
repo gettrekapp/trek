@@ -516,9 +516,10 @@ export interface StatusOption {
 }
 
 /**
- * Whether the status select may ask the server now. `writes`: the window's workflowWrites feature; `welcomed`: its server's
- * capabilities are known (a welcome arrived). Before the handshake and during a reconnect the feature reads false only because
- * nothing is known yet, and asking would answer "update it": wait (the select shows it is asking) until the welcome decides.
+ * Whether the status select may ask the server now. `writes`: the window's workflowWrites feature; `welcomed`: a welcome has
+ * arrived, so the server's capabilities are known. Only before the first welcome does the feature read false merely because
+ * nothing is known yet (asking then would answer "update it"): wait, the select showing it is asking, until the welcome decides.
+ * On a reconnect the previous capabilities stand until the new welcome replaces them.
  */
 export function statusesAsk(writes: boolean, welcomed: boolean): 'ask' | 'wait' {
   return writes || welcomed ? 'ask' : 'wait'
@@ -756,6 +757,13 @@ const firstLine = (v: unknown, max = 80): string => {
   return line.length > max ? `${line.slice(0, max - 1)}…` : line
 }
 
+/** A comment's first non-blank line, trimmed, cut by code points to 40 (39 and an ellipsis); '' when it has none */
+const commentSummary = (v: unknown, max = 40): string => {
+  const line = typeof v === 'string' ? (v.split(/\r?\n/).find((l) => l.trim() !== '')?.trim() ?? '') : ''
+  const points = Array.from(line)
+  return points.length > max ? `${points.slice(0, max - 1).join('')}…` : line
+}
+
 /** A step's config in one line */
 export function nodeSummary(n: WorkflowNode): string {
   const c: Record<string, unknown> = n.config ?? {}
@@ -797,7 +805,7 @@ export function nodeSummary(n: WorkflowNode): string {
     case 'action.setTicketStatus':
       return typeof c.status === 'string' && c.status.trim() !== '' ? `Set ticket to ${firstLine(c.status, 60)}` : 'Set ticket status'
     case 'action.commentOnPr':
-      return firstLine(c.body, 40) || 'Comment on PR'
+      return commentSummary(c.body) || 'Comment on PR'
     case 'decide.ask': {
       const mode = c.mode === 'yesno' || c.mode === 'score' ? c.mode : 'choice'
       return `${DECIDE_MODE_WORDS[mode]} · ${firstLine(c.question, 60) || 'No question yet'}`

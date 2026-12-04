@@ -361,7 +361,7 @@ function KindFields({ node, draft, scope, disabled, set }: KindProps): React.JSX
           scope={scope}
           disabled={disabled}
           onChange={(v) => set({ body: v }, 'body')}
-          hint="Posted on the worktree's linked pull request, as the account the server is signed in with. At most 10 000 characters once filled in."
+          hint="Posted on the worktree's linked pull request, as the account the server is signed in with. At most 10 000 characters, as written and once filled in."
         />
       )
     case 'decide.request':

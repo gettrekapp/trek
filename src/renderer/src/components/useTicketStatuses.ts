@@ -1,9 +1,10 @@
 // The statuses a Set ticket status step may pick (W3b), from the project's ticket provider on the server. Asked when the step's
 // inspector shows, and again on a plugin change (a key set or cleared, an install), a reconnect, and a change of the project's
 // plugin switches (the server sends no plugins.changed for those). Null while the first answer is out; `{ failed }` when the ask
-// failed (offline, refused). A server without workflowWrites answers `unsupported` without being asked (backendV2); while the
-// window doesn't know its server's capabilities yet (before the welcome, during a reconnect) it waits instead of asking, so a
-// stale "update it" never sticks, and asks again when workflowWrites changes.
+// failed (offline, refused). A server without workflowWrites answers `unsupported` without being asked (backendV2). Before the
+// window's first welcome its capabilities are unknown: it waits instead of asking, so a premature "update it" never shows, and
+// asks again when workflowWrites or the welcome changes. On a reconnect the previous capabilities stand until the new welcome;
+// ask() re-reads them live on connect.
 import { useEffect, useState, useSyncExternalStore } from 'react'
 import { getBackend, subscribeBackend } from '../backend'
 import { useAppStore } from '../store'
@@ -29,7 +30,7 @@ export function useTicketStatuses(): TicketStatusesView {
     let seq = 0
     const ask = (): void => {
       const mine = ++seq
-      // A reconnect's onConnected may come before its welcome: then wait for the welcome (it re-runs this effect)
+      // Re-read live: a connect can come before the first welcome, and then this waits for it (the welcome re-runs the effect)
       if (statusesAsk(backend.features.workflowWrites, backend.plugins.welcome() !== undefined) === 'wait') {
         setView(null)
         return

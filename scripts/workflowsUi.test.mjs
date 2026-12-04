@@ -302,7 +302,12 @@ test('nodeSummary: one line per kind', () => {
   assert.equal(nodeSummary(n('action.commentOnPr', { body: 'Thanks for the review!\nMore below' })), 'Thanks for the review!')
   assert.equal(nodeSummary(n('action.commentOnPr', { body: 'x'.repeat(50) })), `${'x'.repeat(39)}…`, 'the first line, cut to 40 characters')
   assert.equal(nodeSummary(n('action.commentOnPr', { body: '' })), 'Comment on PR')
-  assert.equal(nodeSummary(n('action.commentOnPr', { body: '\nOnly a second line' })), 'Comment on PR')
+  assert.equal(nodeSummary(n('action.commentOnPr', { body: '\nOnly a second line' })), 'Only a second line', 'the first non-blank line')
+  assert.equal(nodeSummary(n('action.commentOnPr', { body: '   \nreal text' })), 'real text')
+  assert.equal(nodeSummary(n('action.commentOnPr', { body: '  Hello there  \r\nnext' })), 'Hello there', 'CRLF, trimmed')
+  assert.equal(nodeSummary(n('action.commentOnPr', { body: ' \r\n \n' })), 'Comment on PR')
+  assert.equal(nodeSummary(n('action.commentOnPr', { body: `${'x'.repeat(38)}🎉🎉🎉` })), `${'x'.repeat(38)}🎉…`, 'cut by code points: an emoji is never split')
+  assert.equal(nodeSummary(n('action.commentOnPr', { body: `${'x'.repeat(39)}🎉` })), `${'x'.repeat(39)}🎉`, '40 code points fit')
 })
 
 test('input limits: at most 20 inputs, and no commas inside a stored choice', () => {
