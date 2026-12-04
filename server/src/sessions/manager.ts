@@ -1167,7 +1167,8 @@ export class SessionManager {
 
   /**
    * A project's name or settings changed (project.rename, project.updateSettings):
-   * the `attention` topic labels its entries with both, so it is republished.
+   * the `attention` topic labels its entries with both, so it is republished. Also called when a
+   * project's pending workflow decisions change (the workflow engine's onDecisionsChange): the topic lists them.
    */
   refreshAttention(): void {
     this.publishAttention()
