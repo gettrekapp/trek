@@ -93,6 +93,8 @@ export interface StepRow {
   answer?: string | null
   /** A Request decision step's `answeredBy` as recorded ('' when it timed out); absent without one */
   answeredBy?: string
+  /** W4a: an agent answered it over MCP; its session's title when the call named one */
+  answeredByAgent?: { sessionTitle?: string }
   inputs: StepField[]
   outputs: StepField[]
 }
@@ -128,6 +130,9 @@ export function stepRows(run: Pick<WorkflowRun, 'steps'>): StepRow[] {
     ...(s.decision ? { decision: s.decision } : {}),
     ...(s.decision && s.outputs && (typeof s.outputs.answer === 'string' || s.outputs.answer === null) ? { answer: s.outputs.answer } : {}),
     ...(s.kind === 'decide.request' && typeof s.outputs?.answeredBy === 'string' ? { answeredBy: s.outputs.answeredBy } : {}),
+    ...(s.kind === 'decide.request' && s.answeredBy?.kind === 'mcp'
+      ? { answeredByAgent: s.answeredBy.sessionTitle !== undefined ? { sessionTitle: s.answeredBy.sessionTitle } : {} }
+      : {}),
     inputs: fields(s.inputs),
     outputs: fields(s.outputs)
   }))
@@ -203,9 +208,19 @@ export function requestWait(run: Pick<WorkflowRun, 'status' | 'wait' | 'steps'>)
   return { nodeId: run.steps[step].nodeId, step, question, options, ...(timeoutAt !== undefined ? { timeoutAt } : {}) }
 }
 
-/** Who answered a Request decision: the kind of client it came from ('desktop', 'web', 'phone'), or '' when its time limit ran out */
-export function answeredByText(by: string): string {
+/**
+ * Who answered a Request decision: the kind of client it came from ('desktop', 'web', 'phone'), or '' when its
+ * time limit ran out; `agent` (W4a): an agent answered over MCP, named by its session when the call said
+ */
+export function answeredByText(by: string, agent?: { sessionTitle?: string }): string {
+  if (agent) return agent.sessionTitle ? `Answered by ${agent.sessionTitle} (agent)` : 'Answered by an agent'
   return by === '' ? 'Timed out' : `Answered on ${by}`
+}
+
+/** Who cancelled a run, when an agent did over MCP (W4a); null for a run a window cancelled, or one not cancelled */
+export function cancelledByText(run: Pick<WorkflowRun, 'status' | 'cancelledBy'>): string | null {
+  if (run.status !== 'cancelled' || !run.cancelledBy) return null
+  return run.cancelledBy.sessionTitle ? `Cancelled by ${run.cancelledBy.sessionTitle} (agent)` : 'Cancelled by an agent'
 }
 
 /**

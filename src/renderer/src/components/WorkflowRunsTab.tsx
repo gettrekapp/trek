@@ -10,6 +10,7 @@ import {
   STEP_STATUS_WORDS,
   answerErrorText,
   answeredByText,
+  cancelledByText,
   decisionBars,
   decisionConfidenceLine,
   decisionProviderLine,
@@ -244,6 +245,8 @@ function RunView({ runId, workflowId, timeZone, offline, visible, label, onBack 
 
   /** What the event was ("checks failed: build", "the 2026-01-05 09:00 slot"); null for a hand run */
   const detail = run ? triggerDetailText(run.trigger, timeZone) : null
+  /** W4a: the agent that cancelled it over MCP; null otherwise */
+  const cancelledBy = run ? cancelledByText(run) : null
 
   return (
     <div className="workflow-run-view" ref={rootRef}>
@@ -270,6 +273,7 @@ function RunView({ runId, workflowId, timeZone, offline, visible, label, onBack 
             )}
           </div>
           {run.error && <div className="error-text">{run.error}</div>}
+          {cancelledBy && <div className="muted workflow-run-cancelled-by">{cancelledBy}</div>}
           {wait && <RequestAnswer key={`${run.id}:${wait.step}`} runId={run.id} wait={wait} offline={offline} onAnswered={() => setRefetch((n) => n + 1)} />}
           <WorkflowRunGraph key={run.id} run={run} onPick={showStep} />
           <ol className="workflow-run-steps" ref={stepsRef}>
@@ -363,7 +367,7 @@ function AnsweredLine({ run, row }: { run: WorkflowRun; row: StepRow }): React.J
   return (
     <div className="workflow-request-record">
       {label !== null && <span className="workflow-request-picked">“{label}”</span>}
-      <span className="muted workflow-request-answered">{answeredByText(row.answeredBy ?? '')}</span>
+      <span className="muted workflow-request-answered">{answeredByText(row.answeredBy ?? '', row.answeredByAgent)}</span>
     </div>
   )
 }

@@ -18,7 +18,7 @@ import { addToken } from '../server/src/tokens.ts'
 const WAIT_MS = 10_000
 const PROJECT = { id: 'p1', name: 'Demo', settings: {}, globalSessions: [], repositories: [] }
 
-async function server(t, { runs = true, project = PROJECT, seedRuns, automations, plugins, ticketWatch } = {}) {
+async function server(t, { runs = true, project = PROJECT, seedRuns, automations, plugins, ticketWatch, mcp = false } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'trek-wf-wiring-'))
   const configPath = join(dir, 'config.json')
   saveConfig(configPath, { repos: [] })
@@ -38,7 +38,9 @@ async function server(t, { runs = true, project = PROJECT, seedRuns, automations
     {
       sweepStaleMoves: false, historyDir: join(dir, 'history'), ...(runs ? { workflowRunsDir: runsDir } : {}), ...(automations ? { automations } : {}),
       ...(plugins ? { plugins: { list: plugins, secretsFile: join(dir, 'secrets.json'), dataDir: dir, env: {} } } : {}),
-      ...(ticketWatch ? { ticketWatch } : {})
+      ...(ticketWatch ? { ticketWatch } : {}),
+      // W4a: the trek-dev MCP endpoint (its access files under the test's folder)
+      ...(mcp ? { mcpDir: join(dir, 'mcp') } : {})
     }
   )
   const sockets = []
@@ -91,7 +93,7 @@ async function server(t, { runs = true, project = PROJECT, seedRuns, automations
     ws.send(JSON.stringify({ type: 'req', id, method, params }))
     return frame((f) => f.type === 'res' && f.id === id, `answer to ${method}`)
   }
-  return { welcome, request, runsDir }
+  return { welcome, request, runsDir, trek }
 }
 
 const node = (id, kind, config = {}) => ({ id, kind, position: { x: 0, y: 0 }, config })
@@ -274,4 +276,91 @@ test("the ticket watch (W3c): a status a workflow's step set starts the ticket-t
   for (let i = 0; i < 200 && readsBeforeAnswer === undefined; i++) await new Promise((r) => setTimeout(r, 25))
   assert.equal(readsBeforeAnswer, true, 'the watch read the change before the step heard back')
   assert.equal((await s.request('project.delete', { projectId: 'p1' })).ok, true)
+})
+
+/**
+ * W4a: a client of the server's trek-dev MCP endpoint for project p1. Its token is the one the server hands
+ * an agent session it launches there (the session manager's mcpAccess), read here so no agent is launched.
+ */
+async function mcpClient(trek) {
+  await trek.ready
+  const access = trek.sessions.deps.mcpAccess?.('p1')
+  assert.ok(access, 'the MCP endpoint is up')
+  let id = 1
+  const rpc = async (method, params) => {
+    const res = await fetch(access.url, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${access.token}` },
+      body: JSON.stringify({ jsonrpc: '2.0', id: id++, method, params })
+    })
+    return res.json()
+  }
+  await rpc('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'test', version: '0' } })
+  /** A tool's answer: its JSON, or the error text */
+  const call = async (name, args) => {
+    const { result } = await rpc('tools/call', { name, arguments: args })
+    const text = result?.content?.[0]?.text ?? ''
+    return result?.isError ? { error: text } : JSON.parse(text)
+  }
+  return { rpc, call }
+}
+
+test('W4a: over the MCP endpoint an agent runs a workflow, answers its Request decision, and reads the run that set the tag', async (t) => {
+  const project = {
+    ...PROJECT,
+    settings: { worktreeTags: [{ id: 'tag-ready', name: 'Ready', color: '#0a0' }] },
+    globalSessions: [{ id: 'agent-1', title: 'Release check', llm: { provider: 'claude' }, status: 'idle', queue: [] }],
+    repositories: [{
+      id: 'r1', name: 'app', path: join(tmpdir(), 'trek-no-such-repo'), branchData: {},
+      worktrees: [{ id: 'wa', name: 'a', path: join(tmpdir(), 'trek-no-such-worktree'), branch: 'feature/a', isMain: false, loaded: true, sessions: [] }]
+    }]
+  }
+  const s = await server(t, { project, mcp: true })
+  const saved = await s.request('workflow.save', {
+    projectId: 'p1',
+    workflow: {
+      name: 'Release', enabled: true, inputs: [], settings: { concurrency: 'skip' },
+      nodes: [
+        node('t', 'trigger.manual'),
+        node('ask', 'decide.request', { question: 'Ship it?', options: [{ key: 'ship', label: 'Ship it' }, { key: 'hold', label: 'Hold' }] }),
+        node('tag', 'action.setTag', { tag: 'tag-ready' }),
+        node('end', 'logic.end')
+      ],
+      edges: [
+        { id: 'e1', from: { node: 't', port: 'next' }, to: { node: 'ask' } },
+        { id: 'e2', from: { node: 'ask', port: 'ship' }, to: { node: 'tag' } },
+        { id: 'e3', from: { node: 'ask', port: 'hold' }, to: { node: 'end' } },
+        { id: 'e4', from: { node: 'tag', port: 'next' }, to: { node: 'end' } }
+      ]
+    }
+  })
+  assert.deepEqual([saved.ok, saved.result?.problems], [true, []], JSON.stringify(saved))
+  const mcp = await mcpClient(s.trek)
+  const names = (await mcp.rpc('tools/list', {})).result.tools.map((tool) => tool.name)
+  for (const name of ['list_workflows', 'list_workflow_runs', 'get_workflow_run', 'run_workflow', 'cancel_workflow_run', 'answer_workflow_decision']) assert.ok(names.includes(name), name)
+  const [listed] = await mcp.call('list_workflows', {})
+  assert.deepEqual([listed.name, listed.trigger, listed.runnable], ['Release', 'manual', true])
+  const ran = await mcp.call('run_workflow', { workflow: 'release', worktreeId: 'wa', terminalId: 'agent-1', reason: 'the build is green' })
+  assert.equal(typeof ran.runId, 'string', JSON.stringify(ran))
+  const until = async (status) => {
+    let run
+    for (let i = 0; i < 200; i++) {
+      run = await mcp.call('get_workflow_run', { runId: ran.runId })
+      if (run.status === status) return run
+      await new Promise((r) => setTimeout(r, 20))
+    }
+    return run
+  }
+  const waiting = await until('waiting')
+  assert.deepEqual(waiting.decision, { question: 'Ship it?', options: [{ key: 'ship', label: 'Ship it' }, { key: 'hold', label: 'Hold' }], nodeId: 'ask', step: 1 })
+  assert.deepEqual((await mcp.call('list_workflow_runs', { workflow: 'Release' })).map((r) => [r.id, r.waiting, r.subject]), [[ran.runId, 'Ship it?', { worktreeId: 'wa', branch: 'feature/a' }]])
+  assert.deepEqual(await mcp.call('answer_workflow_decision', { runId: ran.runId, option: 'ship it', terminalId: 'agent-1', reason: 'release day' }), { answered: 'ship' })
+  const done = await until('succeeded')
+  assert.deepEqual(done.steps.map((x) => [x.nodeId, x.status]), [['t', 'succeeded'], ['ask', 'succeeded'], ['tag', 'succeeded'], ['end', 'succeeded']])
+  assert.equal(s.trek.projects.require('p1').repositories[0].branchData['feature/a'].tag, 'tag-ready', 'the Set tag step ran')
+  const run = (await s.request('workflowRun.get', { projectId: 'p1', runId: ran.runId })).result.run
+  assert.deepEqual([run.trigger.by, run.startedBy, run.steps[1].answeredBy], [
+    'mcp', { terminalId: 'agent-1', sessionTitle: 'Release check', reason: 'the build is green' }, { kind: 'mcp', terminalId: 'agent-1', sessionTitle: 'Release check', reason: 'release day' }
+  ])
+  assert.deepEqual(await mcp.call('answer_workflow_decision', { runId: ran.runId, option: 'ship' }), { error: `run ${ran.runId} isn't waiting on a decision` })
 })

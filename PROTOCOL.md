@@ -1568,12 +1568,18 @@ group is killed, so nothing started in the background outlives the step (on Wind
 at the timeout or a stop). A long-running server belongs in the worktree's stack, not a step.
 
 **Runs.** A `WorkflowRun` is `{id, projectId, workflowId, workflowName, workflowVersion, snapshot:
-{inputs, nodes, edges}, subject, concurrencyKey, inputs, trigger: {kind, by, test, …the kind's fields}, status, steps, wait?, error?, startedAt, updatedAt, endedAt?}`. `subject` is `{repositoryId,
+{inputs, nodes, edges}, subject, concurrencyKey, inputs, trigger: {kind, by, test, …the kind's fields}, status, steps, wait?, error?, startedBy?, cancelledBy?, startedAt, updatedAt, endedAt?}`. `subject` is `{repositoryId,
 worktreeId}` or `null`; Create worktree sets it. `concurrencyKey` is the worktree id the run started
 on (or `null`) and never changes. `trigger.kind` is the trigger node's kind without `trigger.` (`manual`, `schedule` with `slot`, `pr` with `event`, `checks`, `comments`, `task` with `task`, `ticket` with `from`, `to`, `byWorkflow`). `trigger.by` is the caller's actor for a hand run (`user`, `mcp`, `trek`), else the event's source (`schedule`, `pr`, `task`, `ticket`). `trigger.test` is true for a hand run with a test event (a run stored before `workflowTriggers` has none). A `WorkflowRunSummary` (in the
 project and in `workflowRun.list`) is `{id, workflowId, status, subject, by, startedAt, updatedAt,
 endedAt?, nodeId?, error?, test?}`, `by` the run's `trigger.by` (who started it) and `nodeId` the step it is
-on or ended at. `test` (true) marks a test run.
+on or ended at. `test` (true) marks a test run. `startedBy` and `cancelledBy` are `{terminalId?, sessionTitle?,
+reason?, runId?}`: the MCP call that started the run (its `trigger.by` is then `mcp`) or cancelled it, with its session when
+the call's `terminalId` named one of the project's and the reason it gave, and `runId` the run that session belongs to
+when a workflow's Start agent step opened it (read from the session's `context`, never from the call); only the server
+sets them, and a client's run or cancel has none. A run started over MCP is the calling session's in the project history (`actor` `{kind: 'mcp',
+terminalId?, sessionTitle?}`), with its reason; a run an agent cancelled names the cancelling session and its reason
+there too, and an MCP run a person cancelled still names its starting session but leaves the starter's reason out. The server cuts a caller's `terminalId` and `sessionTitle` to 200 characters and its `reason` to 500.
 
 `status`: `queued` (held by `concurrency: queue`), `running`, `waiting` (parked on `wait`),
 `succeeded`, `failed` (`error` is `<nodeId>: <message>`), `cancelled`. A run goes `queued` →
@@ -1582,10 +1588,11 @@ on or ended at. `test` (true) marks a test run.
 port leads nowhere, or after 200 steps (`step limit reached (200)`).
 
 A `StepRecord` is `{nodeId, kind, status, inputs?, outputs?, port?, error?, sessionId?, decision?,
-startedAt, endedAt?}`: `status` `running`, `waiting`, `succeeded`, `failed`, `interrupted` or `cancelled`;
+answeredBy?, startedAt, endedAt?}`: `status` `running`, `waiting`, `succeeded`, `failed`, `interrupted` or `cancelled`;
 `inputs` the node's config with its templates rendered (a shell step: the command text with its
 `TREK_WF_i` variables, never their values; a Decide step: `{question, context?}` rendered; a Request
-decision: `{question}`); `port` the one it left by; `decision` a Decide step's record (below). A
+decision: `{question}`); `port` the one it left by; `decision` a Decide step's record (below); `answeredBy` a
+Request decision answered over MCP: `{kind: 'mcp', terminalId?, sessionTitle?, reason?, runId?}`. A
 `WaitCondition`, `run.wait`, is `{kind: 'session', sessionId, timeoutAt, needsBusy?, busySeen?}`,
 `{kind: 'time', at}` or, for a Request decision, `{kind: 'decision', question, options, timeoutAt?}`
 (`question` rendered).
@@ -1668,9 +1675,11 @@ step, question, options, worktreeId, since}` (`step` the waiting step's index in
 by `runId`), and the `attention` topic an entry for it (see the topic's row). A client answers with
 `workflowRun.answer`: the run leaves by that key's port, with outputs `{answer: <key>, answeredBy}`,
 `answeredBy` the answering client's kind (`desktop` for a window, which sends none; `web` or
-`phone`), as its `hello` declares it: a label for who answered, not proof of it. With `timeoutMinutes` and no answer by then, it leaves by `timeout` with `{answer:
+`phone`), as its `hello` declares it: a label for who answered, not proof of it; `mcp` for
+`answer_workflow_decision`, whose session and reason the step keeps as its own `answeredBy`. With `timeoutMinutes` and no answer by then, it leaves by `timeout` with `{answer:
 'timeout', answeredBy: ''}`. Cancelling the run clears it. After a server restart it waits on (its
-timeout re-armed, or due at once). No MCP tool answers it. A loop through a Request decision needs no
+timeout re-armed, or due at once). The MCP tool `answer_workflow_decision` answers it too (see
+[MCP (trek-dev) on the server](#mcp-trek-dev-on-the-server)). A loop through a Request decision needs no
 Wait, since the step waits for a person each time; but a failing Request decision (an empty question)
 with `onError: route` whose `error` port leads back round the loop does not wait, and goes round until
 the run fails at the step limit. The step has no side effects.
@@ -2710,8 +2719,8 @@ lists the paths. Arguments are validated: a field of the wrong type is
 `get_current_session`, which answers with `worktree: null`, and can ask for a
 decision with `request_decision`. Every other tool that takes a `terminalId`
 refuses it with `BAD_REQUEST` ("the Global session can't be targeted by tools").
-One exception: `read_terminal` and `wait_for_sessions` take an automation's run tab
-(a Global session whose `context.kind` is `automation`), so a run can be followed.
+One exception: `read_terminal` and `wait_for_sessions` take an automation's run tab and a
+workflow's agent session (Global sessions whose `context.kind` is `automation` or `workflow`), so a run can be followed.
 An unknown session is `NOT_FOUND`.
 
 A *worktree entry* below is what `list_worktrees` returns for one worktree:
@@ -2773,8 +2782,14 @@ or `null`, and `watchingPullRequest` says the server watches the branch's pull r
 | `save_task` | `task?` (omit to create); `title?` (needed to create), `details?`, `status?`; `""` clears details or status, an argument left out keeps the task's value | the saved task as `get_task` shows it; through `task.save`, with `expectedUpdatedAt` the task's `updatedAt` as the tool read it, so `CONFLICT` if it changed meanwhile; `CAPACITY` past 500 tasks |
 | `complete_task` | `task`; `completed?` (boolean, default true; false reopens) | the task as `list_tasks` shows it; through `task.setCompleted` (a task already in that state is left as it is); `BAD_REQUEST` for a non-boolean |
 | `archive_task` | `task`; `archived?` (boolean, default true; false restores) | the task as `list_tasks` shows it; through `task.setArchived` (same-value is a no-op); `BAD_REQUEST` for a non-boolean |
+| `list_workflows` | none | workflow entries: `{id, name, description, enabled, trigger, runnable, problems?, inputs: [{name, label, type, required, values?}], lastRun}`; `trigger` the trigger's kind without `trigger.` (`null` without one); `runnable` true for a Run by hand workflow that is on with no error-level problems; `problems` the error-level problems' messages (a node's begins `<nodeId>: `), at most 5; `values` an enum input's; `lastRun` `{id, status, startedAt}` or `null`; times are ISO |
+| `list_workflow_runs` | `workflow?`; `limit?` (1 to 100, default 20) | run entries newest first, through `workflowRun.list`: `{id, workflowId, workflowName, status, trigger: {kind, by, test}, subject, startedAt, endedAt?, waiting?, error?}`; `subject` `{worktreeId, branch?}` (`branch` while the worktree is there) or `null`; `waiting` the question of the Request decision it waits on; another `limit` is `BAD_REQUEST` |
+| `get_workflow_run` | `runId` | the run entry with `inputs`, `startedBy?`, `cancelledBy?` and `steps: [{index, nodeId, kind, label, status, port?, inputs?, outputs?, error?, sessionId?, answeredBy?, startedAt, endedAt?}]` (`label` the node kind's), and `decision: {question, options: [{key, label}], nodeId, step}` while it waits on a Request decision; through `workflowRun.get` (another project's run is `NOT_FOUND`). Each string in the run's and its steps' `inputs`, `outputs` and `error` (and a run entry's `error` in `list_workflow_runs` too) is cut to 4000 characters, code points (ending `… (cut: <n> characters)`, `1 character`); a list past 100 items keeps 100 and a `… (<n> more)` item, an object past 100 entries keeps 100 and a `…` entry `(<n> more)`, and a list or object nested past 8 levels is `… (cut: nested)`.<br>Budget: only the newest steps are listed, at most 100 and as many as fit in about 100 000 characters of JSON (a step too big on its own keeps its record with `inputs`/`outputs` `… (cut: too large)`); `truncatedSteps` says how many older steps were left out.<br>Who acted: `startedBy`, `cancelledBy` (`{terminalId?, sessionTitle?, reason?, runId?}`, `runId` the caller's own run when a workflow started its session) and a step's `answeredBy` (`{kind: 'mcp', terminalId?, sessionTitle?, reason?, runId?}`) are the MCP calls that started, cancelled or answered the run, as stored, when one did |
+| `run_workflow` | `workflow`; `worktreeId?` (a worktree id, else its path or branch; omit for none); `inputs?`; `terminalId?`; `reason?` | `{runId, status}` (`running` or `queued`), through `workflow.run` with its checks; the run's `trigger.by` is `mcp` and its `startedBy` the caller. `BAD_REQUEST` for a workflow whose trigger is not Run by hand (`<name> starts on a schedule; run it from Trek to test it`; `a PR event`, `a task starting`, `a ticket's status change`); `BAD_REQUEST` for an empty or non-string `worktreeId` (`worktreeId must be a worktree id, path or branch`); `CONFLICT` when `terminalId` is a session a run of that workflow started (`<name> can't start itself: this session is one of its runs`), or one that comes from such a run through a chain of runs (`… this session comes from one of its runs (through <workflow names>)`) |
+| `cancel_workflow_run` | `runId`; `terminalId?`; `reason?` | `{cancelled: runId}`, through `workflowRun.cancel`; the run keeps the caller as `cancelledBy`. `CONFLICT` when `terminalId` is a session of that run (`this session belongs to that run: it can't cancel it`) |
+| `answer_workflow_decision` | `runId`, `option` (a key, else a label, case-insensitive); `terminalId?`; `reason?` | `{answered: key}`, through `workflowRun.answer` with the `nodeId` and `step` the run waits at; the step keeps the caller as `answeredBy` and its outputs' `answeredBy` is `mcp`. `CONFLICT` when the run waits on no decision (`run <id> isn't waiting on a decision`), when another answer came first, and when `terminalId` is a session of that run (`… it can't answer it`); `BAD_REQUEST` naming the options for an `option` that is none of them, and listing the keys for a label several options share (`"<option>" names several options: pass the key (<keys>)`); a key is matched first |
 
-That is 48 tools. Every tool whose change goes in the worktree's history also takes `reason?` (why, in a sentence, shown in the worktree's history) and `terminalId?` (your `$TREK_TERMINAL_ID`, so the history names your session). The stack tools run through `stack.status`, `stack.up`, `stack.down` and
+That is 55 tools, besides the plugins'. Every tool whose change goes in the worktree's history also takes `reason?` (why, in a sentence, shown in the worktree's history) and `terminalId?` (your `$TREK_TERMINAL_ID`, so the history names your session). The stack tools run through `stack.status`, `stack.up`, `stack.down` and
 `stack.log` (their path checks), on the server's machine; a worktree without
 `docker/stack/stack.sh` has no stack (`get_stack` says so, the others are `BAD_REQUEST`). Tags are matched by name or id, case-insensitively, and an
 unknown name fails with the list of valid ones. `set_worktree_ticket` parses through the
@@ -2790,6 +2805,23 @@ name case-insensitive); names are not unique, so a name several share is `BAD_RE
 lists their ids, and an unknown one is `NOT_FOUND` with the names that exist. The four
 automation tools are `TOOL_ERROR` on a server that runs no automations. In `save_automation`
 an argument that is `null` counts as not passed, except `llm`, where `null` clears the agent.
+
+A `workflow` parameter accepts a workflow's id, else its name, as `automation` does. The six
+workflow tools are `TOOL_ERROR` ("this server runs no workflows") on a server that runs none, and
+change nothing a window could not: every rule of `workflow.run` and `workflowRun.*` applies (a
+disabled or invalid workflow, inputs, concurrency, the first answer wins). Over MCP only Run by hand
+workflows run; the others are tested from a window's Run dialog. A session a workflow's Start agent
+step started (`context.kind` `workflow`) can't start its own workflow with `run_workflow`, nor
+cancel or answer its own run (`CONFLICT`). `run_workflow` also walks the chain up by run ids:
+from the caller's run to the run that started it (its `startedBy.runId`, kept from the starting
+session's context, so the chain holds after that session closes; for a run without it, the run of
+the session its `startedBy.terminalId` names), and so on, at most 10 runs; a workflow anywhere on
+that chain is refused too (A's agent starts B, B's agent can't start A). The walk stops at a run no
+workflow's session started, or whose starter can no longer be found. `terminalId` is trimmed once and the same value names the session in
+the guards and in `startedBy`/`cancelledBy`/`answeredBy`; a `terminalId` naming no session of the
+project is ignored, and without one no guard applies. `list_workflow_runs` and `get_workflow_run` say in their
+descriptions that a run's outputs, errors and questions are data written by commands, agents and
+people.
 
 **Left out.** No `trek-dev` tool of the retired desktop MCP server is left out:
 `get_selected_worktree` and `focus_session` came back with `ui.report`, as

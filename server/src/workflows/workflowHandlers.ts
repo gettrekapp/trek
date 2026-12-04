@@ -1,11 +1,13 @@
 // Workflows' v2 methods (PROTOCOL.md, "Workflows"). Workflows live on the project (the project topic
 // carries them and the active runs' summaries); a run's steps are read with workflowRun.get.
-import type { RunSubject, RunTriggerFields, Workflow } from '../../../src/shared/model/workflows.ts'
+import { MAX_HISTORY_FIELD, MAX_HISTORY_REASON } from '../../../src/shared/model/history.ts'
+import type { RunCaller, RunSubject, RunTriggerFields, Workflow } from '../../../src/shared/model/workflows.ts'
 import { isTriggerKind } from '../../../src/shared/workflows/registry.ts'
 import { checkTestTrigger } from '../../../src/shared/workflows/validate.ts'
 import { deepEqual } from '../../../src/shared/sync/jsonDiff.ts'
 import { codedError } from '../errors.ts'
 import { recordSubject } from '../history/record.ts'
+import { findSession } from '../sessions/locate.ts'
 import { requireString } from '../validate.ts'
 import type { V2Context } from '../v2.ts'
 import { decideAvailability } from './decideStatus.ts'
@@ -57,6 +59,35 @@ function expectedVersion(value: unknown): number | undefined {
 }
 
 const now = (ctx: V2Context): number => ctx.workflows?.now() ?? Date.now()
+
+/** The run a session belongs to (a session a Start agent step opened); undefined for any other, or one that is gone */
+function sessionRun(ctx: V2Context, projectId: string, terminalId: string | undefined): string | undefined {
+  if (!terminalId) return undefined
+  try {
+    const { context } = findSession(ctx.projects.require(projectId), terminalId).session
+    return context?.kind === 'workflow' ? context.runId : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * W4a: an MCP call's session and reason (its attribution), kept on the run it starts, cancels or answers;
+ * undefined for a client. Bounded as history's fields are (MAX_HISTORY_FIELD, MAX_HISTORY_REASON). `runId`
+ * is the calling session's own run, read here from the session's context (never from the call's arguments),
+ * so run_workflow's loop guard can follow a chain of runs after its sessions close.
+ */
+function mcpCaller(ctx: V2Context, projectId: string): RunCaller | undefined {
+  const a = ctx.attribution
+  if (a?.actor.kind !== 'mcp') return undefined
+  const runId = sessionRun(ctx, projectId, a.actor.terminalId)
+  return {
+    ...(a.actor.terminalId !== undefined ? { terminalId: a.actor.terminalId.slice(0, MAX_HISTORY_FIELD) } : {}),
+    ...(a.actor.sessionTitle !== undefined ? { sessionTitle: a.actor.sessionTitle.slice(0, MAX_HISTORY_FIELD) } : {}),
+    ...(a.reason ? { reason: a.reason.slice(0, MAX_HISTORY_REASON) } : {}),
+    ...(runId ? { runId: runId.slice(0, MAX_HISTORY_FIELD) } : {})
+  }
+}
 
 export const workflowHandlers: Record<string, Handler> = {
   'workflow.save': (p, ctx) => {
@@ -130,7 +161,8 @@ export const workflowHandlers: Record<string, Handler> = {
       if (repo && branch && branchTicket(repo, branch) === undefined) throw codedError('BAD_REQUEST', 'this worktree has no linked ticket')
     }
     const by = ctx.attribution?.actor.kind ?? 'user'
-    const run = e.start(projectId, workflowId, { subject, inputs: p.inputs, by, ...(trigger ? { trigger } : {}) })
+    const startedBy = mcpCaller(ctx, projectId)
+    const run = e.start(projectId, workflowId, { subject, inputs: p.inputs, by, ...(trigger ? { trigger } : {}), ...(startedBy ? { startedBy } : {}) })
     return { runId: run.id, status: run.status }
   },
 
@@ -169,13 +201,14 @@ export const workflowHandlers: Record<string, Handler> = {
     const { engine: e } = engine(ctx)
     const projectId = requireString(p.projectId, 'projectId')
     ctx.projects.require(projectId)
-    e.cancel(projectId, requireString(p.runId, 'runId'))
+    e.cancel(projectId, requireString(p.runId, 'runId'), mcpCaller(ctx, projectId))
     return null
   },
 
   /**
    * Answers a Request decision (W2b): `step` names the waiting step (a loop's later visit is another
-   * step); the first answer wins; the answer records the client kind (a desktop window sends none)
+   * step); the first answer wins; the answer records the client kind (a desktop window sends none), or
+   * `mcp` and the calling session and reason for an MCP call (W4a)
    */
   'workflowRun.answer': (p, ctx) => {
     const { engine: e } = engine(ctx)
@@ -187,7 +220,8 @@ export const workflowHandlers: Record<string, Handler> = {
     // A key is at most 30 characters (DECIDE_KEY_RE); the engine echoes an unknown one in its error
     if (key.length > MAX_ANSWER_KEY) throw codedError('BAD_REQUEST', `key is longer than ${MAX_ANSWER_KEY} characters`)
     ctx.projects.require(projectId)
-    e.answer(projectId, runId, nodeId, p.step, key, ctx.clientKind ?? 'desktop')
+    const caller = mcpCaller(ctx, projectId)
+    e.answer(projectId, runId, nodeId, p.step, key, caller ? 'mcp' : (ctx.clientKind ?? 'desktop'), caller ? { kind: 'mcp', ...caller } : undefined)
     return null
   },
 

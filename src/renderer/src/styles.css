@@ -7069,3 +7069,12 @@ span.wf-strip-item { cursor: default; }
 .workflow-request-picked {
   overflow-wrap: anywhere;
 }
+.workflow-request-answered {
+  overflow-wrap: anywhere;
+}
+.workflow-run-by {
+  overflow-wrap: anywhere;
+}
+.workflow-run-cancelled-by {
+  overflow-wrap: anywhere;
+}

@@ -10,7 +10,7 @@ import { writeFileSync } from 'node:fs'
 import { saveConfig } from '../server/src/config.ts'
 import { ConfigStore } from '../server/src/configStore.ts'
 import { GitPoller } from '../server/src/git/poller.ts'
-import { MCP_TOOLS, coreTools, createToolCaller } from '../server/src/mcp/tools.ts'
+import { MCP_INSTRUCTIONS, MCP_TOOLS, coreTools, createToolCaller } from '../server/src/mcp/tools.ts'
 import { ProjectState } from '../server/src/projects/state.ts'
 import { SessionManager } from '../server/src/sessions/manager.ts'
 import { AutomationScheduler } from '../server/src/automations/scheduler.ts'
@@ -20,7 +20,9 @@ import { HistoryStore } from '../server/src/history/store.ts'
 import { TopicHub } from '../server/src/topicHub.ts'
 import { UiSelections } from '../server/src/ui/selections.ts'
 import { createPluginRegistry } from '../server/src/plugins/registry.ts'
-import { isCoreMethod } from '../server/src/v2.ts'
+import { dispatchV2, isCoreMethod } from '../server/src/v2.ts'
+import { WorkflowEngine } from '../server/src/workflows/engine.ts'
+import { WorkflowRunStore } from '../server/src/workflows/runStore.ts'
 import { BUILTIN_SERVER_PLUGINS } from '../plugins/builtin.server.ts'
 import { createGithubPrProvider } from '../plugins/github/server/provider.ts'
 import { removeDir } from './testPlatform.mjs'
@@ -134,11 +136,13 @@ async function toolSetup(t, opts = {}) {
   // The automations scheduler over the real session manager, never started: runs happen only when a tool asks.
   // `automations: false` in opts leaves it out, as a server without one.
   // `automationsNow` is the scheduler's clock, for tests that move it.
-  const { automations: withAutomations = true, automationsNow, extraPlugins: _extraPlugins, ...callerOpts } = opts
+  const { automations: withAutomations = true, automationsNow, extraPlugins: _extraPlugins, workflows: workflowsFor, ...callerOpts } = opts
   const automations = withAutomations ? new AutomationScheduler({ projects, sessions, history, now: automationsNow }) : undefined
   // What the clients show (ui.report); `selections: undefined` in opts leaves it out, as a server without it.
   const selections = new UiSelections(hub)
-  const callerFor = createToolCaller({ store, hub, projects, poller, sessions, plugins, history, automations, selections, pollMs: 5, graceMs: 10, readyTimeouts: { firstOutputMs: 200, settleMs: 200 }, ...callerOpts })
+  // `workflows` in opts (W4a): ({ projects, history, dir }) => ({ workflows, workflowRuns }), the workflow engine the tools get
+  const wf = workflowsFor ? workflowsFor({ projects, history, dir }) : {}
+  const callerFor = createToolCaller({ store, hub, projects, poller, sessions, plugins, history, automations, selections, ...wf, pollMs: 5, graceMs: 10, readyTimeouts: { firstOutputMs: 200, settleMs: 200 }, ...callerOpts })
   /** Fires the one pending 2.5 s quiet timer of a session's current run. */
   const fireQuiet = () => {
     const job = jobs.find((j) => j.ms === 2500 && !j.cancelled && !j.fired)
@@ -146,15 +150,15 @@ async function toolSetup(t, opts = {}) {
     job.fired = true
     job.fn()
   }
-  return { call: callerFor(projectId), callerFor, projects, projectId, sessions, spawned, registered, fireQuiet, a, dir, hub, history, selections }
+  return { call: callerFor(projectId), callerFor, projects, projectId, sessions, spawned, registered, fireQuiet, a, dir, hub, history, selections, ...wf }
 }
 
 // speak_summary is the voice plugin's since plugin system phase 1 (scripts/voicePlugin.test.mjs).
 test('the tool list matches decision 5', () => {
   assert.deepEqual(MCP_TOOLS.map((t) => t.name).sort(), [
-    'add_review_comment', 'archive_task', 'close_session', 'complete_task', 'create_worktree', 'delete_automation', 'delete_session_type', 'enqueue_prompt', 'focus_session', 'get_current_session', 'get_project_history', 'get_pull_request', 'get_review_comments', 'get_selected_worktree', 'get_stack', 'get_task', 'get_worktree_history',
-    'list_automations', 'list_session_types', 'list_tasks', 'list_worktrees', 'load_worktree', 'mark_session_complete', 'promote_to_primary', 'read_stack_log', 'read_terminal', 'remove_queued_prompt', 'remove_review_comment', 'remove_worktree',
-    'rename_session', 'request_decision', 'restart_session', 'run_automation', 'save_automation', 'save_session_type', 'save_task', 'send_keys', 'send_prompt', 'set_worktree_custom_tag', 'set_worktree_note',
+    'add_review_comment', 'answer_workflow_decision', 'archive_task', 'cancel_workflow_run', 'close_session', 'complete_task', 'create_worktree', 'delete_automation', 'delete_session_type', 'enqueue_prompt', 'focus_session', 'get_current_session', 'get_project_history', 'get_pull_request', 'get_review_comments', 'get_selected_worktree', 'get_stack', 'get_task', 'get_workflow_run', 'get_worktree_history',
+    'list_automations', 'list_session_types', 'list_tasks', 'list_workflow_runs', 'list_workflows', 'list_worktrees', 'load_worktree', 'mark_session_complete', 'promote_to_primary', 'read_stack_log', 'read_terminal', 'remove_queued_prompt', 'remove_review_comment', 'remove_worktree',
+    'rename_session', 'request_decision', 'restart_session', 'run_automation', 'run_workflow', 'save_automation', 'save_session_type', 'save_task', 'send_keys', 'send_prompt', 'set_worktree_custom_tag', 'set_worktree_note',
     'set_worktree_pull_request', 'set_worktree_tag', 'set_worktree_ticket', 'start_session', 'start_stack', 'stop_stack', 'unload_worktree',
     'wait_for_sessions', 'watch_pull_request'
   ])
@@ -1503,4 +1507,439 @@ test('task tools: ambiguous titles, filter all, null flags, and save_task sends 
     return realApply(id, fn)
   }
   await assert.rejects(s.call('save_task', { task: c.id, status: 'late' }), (e) => e.code === 'CONFLICT')
+})
+
+// ---- Workflows (W4a) ---------------------------------------------------------------------------------
+
+const wfNode = (id, kind, config = {}) => ({ id, kind, position: { x: 0, y: 0 }, config })
+const wfEdge = (from, port, to) => ({ id: `${from}-${port}`, from: { node: from, port }, to: { node: to } })
+/** Run by hand, nothing else: runs with or without a worktree */
+const HAND = { name: 'Tidy', nodes: [wfNode('t', 'trigger.manual', { allowNoWorktree: true }), wfNode('end', 'logic.end')], edges: [wfEdge('t', 'next', 'end')] }
+/** Run by hand on a worktree: asks Ship it? (ship, hold), then sets the Todo tag */
+const ASK = {
+  name: 'Release',
+  nodes: [
+    wfNode('t', 'trigger.manual'),
+    wfNode('ask', 'decide.request', { question: 'Ship it?', options: [{ key: 'ship', label: 'Ship it' }, { key: 'hold', label: 'Hold on' }] }),
+    wfNode('tag', 'action.setTag', { tag: 't1' }),
+    wfNode('end', 'logic.end')
+  ],
+  edges: [wfEdge('t', 'next', 'ask'), wfEdge('ask', 'ship', 'tag'), wfEdge('ask', 'hold', 'end'), wfEdge('tag', 'next', 'end')]
+}
+const NIGHTLY = { name: 'Nightly', nodes: [wfNode('t', 'trigger.schedule', { cron: '0 9 * * *', timeZone: 'UTC' }), wfNode('end', 'logic.end')], edges: [wfEdge('t', 'next', 'end')] }
+
+/** A tool caller over a real workflow engine on a fake env: no agents, no shell; a step's branch write is answered null */
+async function workflowSetup(t, opts = {}) {
+  let clock = Date.UTC(2026, 11, 4, 9)
+  const s = await toolSetup(t, {
+    ...opts,
+    workflows: ({ projects, history, dir }) => {
+      const workflowRuns = new WorkflowRunStore(join(dir, 'workflow-runs'))
+      const env = { now: () => (clock += 1000), call: async () => null, startSession: () => 's', sessionStatus: () => undefined, shell: async () => ({}) }
+      return { workflows: new WorkflowEngine({ projects, runs: workflowRuns, history, env }), workflowRuns }
+    }
+  })
+  /** Saves a workflow (on, no inputs, parallel unless given) through workflow.save; its id */
+  const save = async (workflow) => {
+    const outcome = await dispatchV2('workflow.save', { projectId: s.projectId, workflow: { enabled: true, inputs: [], settings: { concurrency: 'parallel' }, ...workflow } }, {
+      hub: s.hub, projects: s.projects, history: s.history, workflows: s.workflows, workflowRuns: s.workflowRuns, sessions: s.sessions
+    })
+    assert.equal(outcome.ok, true, JSON.stringify(outcome))
+    return outcome.result.id
+  }
+  const [main] = await s.call('list_worktrees', {})
+  /** Starts a run as a window would; it has settled (ended, or waiting) when this returns */
+  const start = async (workflowId, { worktree = false, inputs = {} } = {}) => {
+    const run = s.workflows.start(s.projectId, workflowId, { subject: worktree ? { repositoryId: main.repoId, worktreeId: main.worktree } : null, inputs, by: 'user' })
+    return s.workflows.settled(s.projectId, run.id)
+  }
+  return { ...s, save, start, main }
+}
+
+test('list_workflows: trigger, runnable (Run by hand, on, no problems), problems, inputs and lastRun', async (t) => {
+  const s = await workflowSetup(t)
+  assert.deepEqual(await s.call('list_workflows', {}), [])
+  const tidy = await s.save({ ...HAND, description: 'Clean up', inputs: [{ key: 'version', label: 'Version', type: 'string', required: true }, { key: 'size', label: 'Size', type: 'enum', options: ['s', 'm'], required: false }] })
+  const off = await s.save({ ...HAND, name: 'Off', enabled: false })
+  const broken = await s.save({ ...HAND, name: 'Broken', edges: [] })
+  const nightly = await s.save(NIGHTLY)
+  await s.start(tidy, { inputs: { version: '1.2' } })
+  const listed = Object.fromEntries((await s.call('list_workflows', {})).map((w) => [w.id, w]))
+  const lastRun = s.projects.require(s.projectId).workflows.find((w) => w.id === tidy).lastRun
+  assert.deepEqual(listed[tidy], {
+    id: tidy, name: 'Tidy', description: 'Clean up', enabled: true, trigger: 'manual', runnable: true,
+    inputs: [{ name: 'version', label: 'Version', type: 'string', required: true }, { name: 'size', label: 'Size', type: 'enum', required: false, values: ['s', 'm'] }],
+    lastRun: { id: lastRun.id, status: 'succeeded', startedAt: new Date(lastRun.startedAt).toISOString() }
+  })
+  assert.deepEqual([listed[off].runnable, listed[off].enabled, listed[off].problems, listed[off].lastRun], [false, false, undefined, null], 'disabled')
+  assert.deepEqual([listed[broken].runnable, listed[broken].enabled], [false, false], 'stored disabled for its problems')
+  assert.ok(listed[broken].problems.length >= 1 && listed[broken].problems.length <= 5, JSON.stringify(listed[broken].problems))
+  assert.ok(listed[broken].problems.every((p) => typeof p === 'string'))
+  assert.deepEqual([listed[nightly].trigger, listed[nightly].runnable, listed[nightly].description], ['schedule', false, ''], 'an event trigger is not runnable over MCP')
+})
+
+test('list_workflows: at most five problems', async (t) => {
+  const s = await workflowSetup(t)
+  // Six unconnected Ifs with no condition: well over five problems
+  const ifs = ['a', 'b', 'c', 'd', 'e', 'f'].map((id) => wfNode(id, 'logic.if'))
+  await s.save({ ...HAND, name: 'Messy', nodes: [...HAND.nodes, ...ifs] })
+  const [messy] = await s.call('list_workflows', {})
+  assert.equal(messy.problems.length, 5)
+})
+
+test('workflow tools take an id or a name (case-insensitive); a shared name is BAD_REQUEST, an unknown one NOT_FOUND', async (t) => {
+  const s = await workflowSetup(t)
+  const tidy = await s.save(HAND)
+  await s.start(tidy)
+  assert.equal((await s.call('list_workflow_runs', { workflow: tidy })).length, 1)
+  assert.equal((await s.call('list_workflow_runs', { workflow: '  tIDY ' })).length, 1)
+  await assert.rejects(s.call('list_workflow_runs', { workflow: 'Nope' }), (e) => e.code === 'NOT_FOUND' && /No workflow "Nope" in this project; it has: Tidy/.test(e.message))
+  const twin = await s.save(HAND)
+  await assert.rejects(s.call('list_workflow_runs', { workflow: 'tidy' }), (e) => e.code === 'BAD_REQUEST' && e.message.includes(tidy) && e.message.includes(twin))
+  await assert.rejects(s.call('list_workflow_runs', { workflow: 7 }), (e) => e.code === 'BAD_REQUEST' && /workflow is required/.test(e.message))
+})
+
+test('list_workflow_runs: newest first, one workflow or all, limit 1 to 100 (default 20); a waiting run says its question', async (t) => {
+  const s = await workflowSetup(t)
+  const tidy = await s.save(HAND)
+  const release = await s.save(ASK)
+  for (let i = 0; i < 21; i++) await s.start(tidy)
+  const waiting = await s.start(release, { worktree: true })
+  assert.equal(waiting.status, 'waiting')
+  const all = await s.call('list_workflow_runs', {})
+  assert.equal(all.length, 20)
+  assert.deepEqual(all[0], {
+    id: waiting.id, workflowId: release, workflowName: 'Release', status: 'waiting', trigger: { kind: 'manual', by: 'user', test: false },
+    subject: { worktreeId: s.main.worktree, branch: 'main' }, startedAt: new Date(waiting.startedAt).toISOString(), waiting: 'Ship it?'
+  })
+  const [newestTidy] = await s.call('list_workflow_runs', { workflow: 'Tidy', limit: 1 })
+  assert.deepEqual([newestTidy.workflowName, newestTidy.status, newestTidy.subject, typeof newestTidy.endedAt], ['Tidy', 'succeeded', null, 'string'])
+  assert.equal((await s.call('list_workflow_runs', { workflow: 'Tidy', limit: 100 })).length, 21)
+  for (const limit of [0, 101, 1.5, '5']) {
+    await assert.rejects(s.call('list_workflow_runs', { limit }), (e) => e.code === 'BAD_REQUEST' && /limit must be a whole number from 1 to 100/.test(e.message), String(limit))
+  }
+})
+
+test('get_workflow_run: steps with labels and ISO times, and the decision it waits on', async (t) => {
+  const s = await workflowSetup(t)
+  const release = await s.save(ASK)
+  const run = await s.start(release, { worktree: true })
+  const got = await s.call('get_workflow_run', { runId: run.id })
+  assert.deepEqual(got.decision, { question: 'Ship it?', options: [{ key: 'ship', label: 'Ship it' }, { key: 'hold', label: 'Hold on' }], nodeId: 'ask', step: 1 })
+  assert.deepEqual([got.status, got.waiting, got.inputs, got.truncatedSteps], ['waiting', 'Ship it?', {}, undefined])
+  assert.deepEqual(got.steps.map((x) => [x.index, x.nodeId, x.kind, x.label, x.status]), [[0, 't', 'trigger.manual', 'Run by hand', 'succeeded'], [1, 'ask', 'decide.request', 'Request decision', 'waiting']])
+  assert.deepEqual([got.steps[0].port, got.steps[0].startedAt, got.steps[1].inputs], ['next', new Date(run.steps[0].startedAt).toISOString(), { question: 'Ship it?' }])
+  await assert.rejects(s.call('get_workflow_run', {}), (e) => e.code === 'BAD_REQUEST' && /runId is required/.test(e.message))
+  await assert.rejects(s.call('get_workflow_run', { runId: 'nope' }), (e) => e.code === 'NOT_FOUND')
+})
+
+test("get_workflow_run cuts long texts and lists the last 100 steps; another project's run is NOT_FOUND", async (t) => {
+  const s = await workflowSetup(t)
+  const steps = Array.from({ length: 150 }, (_, i) => ({ nodeId: `n${i}`, kind: 'logic.wait', status: 'succeeded', port: 'next', startedAt: 1000 + i, endedAt: 1001 + i }))
+  steps[149] = { ...steps[149], kind: 'action.shell', outputs: { text: 'x'.repeat(4500), exitCode: 0, nested: { list: ['y'.repeat(4001), 'short'] } }, inputs: { command: 'c'.repeat(4000) } }
+  const run = {
+    id: 'big', projectId: s.projectId, workflowId: 'w', workflowName: 'Big', workflowVersion: 1, snapshot: { inputs: [], nodes: [], edges: [] },
+    subject: null, concurrencyKey: null, inputs: { notes: 'n'.repeat(4005) }, trigger: { kind: 'manual', by: 'user', test: false },
+    status: 'succeeded', steps, startedAt: 1000, updatedAt: 2000, endedAt: 2000
+  }
+  s.workflowRuns.save(run)
+  s.workflowRuns.save({ ...run, id: 'theirs', projectId: 'another-project' })
+  const got = await s.call('get_workflow_run', { runId: 'big' })
+  assert.deepEqual([got.steps.length, got.truncatedSteps, got.steps[0].index, got.steps[0].nodeId, got.steps.at(-1).index], [100, 50, 50, 'n50', 149])
+  assert.deepEqual(got.steps.at(-1).outputs, { text: `${'x'.repeat(4000)}… (cut: 500 characters)`, exitCode: 0, nested: { list: [`${'y'.repeat(4000)}… (cut: 1 character)`, 'short'] } })
+  assert.equal(got.steps.at(-1).inputs.command, 'c'.repeat(4000), 'exactly 4000 is kept whole')
+  assert.equal(got.inputs.notes, `${'n'.repeat(4000)}… (cut: 5 characters)`)
+  assert.equal(s.workflowRuns.get(s.projectId, 'big').steps.length, 150, 'the stored run keeps everything')
+  await assert.rejects(s.call('get_workflow_run', { runId: 'theirs' }), (e) => e.code === 'NOT_FOUND')
+})
+
+/** A stored run of the given steps, for get_workflow_run's caps */
+const storedRun = (projectId, id, steps, extra = {}) => ({
+  id, projectId, workflowId: 'w', workflowName: 'Big', workflowVersion: 1, snapshot: { inputs: [], nodes: [], edges: [] },
+  subject: null, concurrencyKey: null, inputs: {}, trigger: { kind: 'manual', by: 'user', test: false },
+  status: 'succeeded', steps, startedAt: 1000, updatedAt: 2000, endedAt: 2000, ...extra
+})
+
+test('get_workflow_run keeps its steps under about 100 000 characters of JSON: the newest, the older ones counted in truncatedSteps', async (t) => {
+  const s = await workflowSetup(t)
+  // 60 Shell steps, each with about 3 x 4000 characters of output: far past the budget though under 100 steps
+  const steps = Array.from({ length: 60 }, (_, i) => ({
+    nodeId: `sh${i}`, kind: 'action.shell', status: 'succeeded', port: 'next', startedAt: 1000 + i, endedAt: 1001 + i,
+    inputs: { command: 'make' }, outputs: { stdout: 'o'.repeat(9000), stderr: 'e'.repeat(4000), exitCode: 0 }
+  }))
+  s.workflowRuns.save(storedRun(s.projectId, 'shells', steps))
+  const got = await s.call('get_workflow_run', { runId: 'shells' })
+  assert.ok(JSON.stringify(got.steps).length <= 100_000, String(JSON.stringify(got.steps).length))
+  assert.ok(got.steps.length >= 10 && got.steps.length < 60, String(got.steps.length))
+  assert.equal(got.truncatedSteps, 60 - got.steps.length)
+  assert.deepEqual([got.steps[0].index, got.steps.at(-1).index, got.steps.at(-1).nodeId], [60 - got.steps.length, 59, 'sh59'], 'the newest are kept, with their real index')
+  // One step too big for the budget on its own keeps its record, not its outputs
+  const huge = { nodeId: 'huge', kind: 'action.shell', status: 'succeeded', startedAt: 1, outputs: { lines: Array.from({ length: 100 }, () => 'z'.repeat(4000)) } }
+  s.workflowRuns.save(storedRun(s.projectId, 'huge', [huge]))
+  const [one] = (await s.call('get_workflow_run', { runId: 'huge' })).steps
+  assert.deepEqual([one.nodeId, one.outputs], ['huge', '… (cut: too large)'])
+})
+
+test('get_workflow_run cuts deep nesting, long lists and long errors; a run says who started, cancelled and answered it', async (t) => {
+  const s = await workflowSetup(t)
+  let deep = 'bottom'
+  for (let i = 0; i < 12; i++) deep = { down: deep }
+  const step = {
+    nodeId: 'ask', kind: 'decide.request', status: 'failed', startedAt: 1, error: 'E'.repeat(4002),
+    outputs: { deep, list: Array.from({ length: 105 }, (_, i) => i), wide: Object.fromEntries(Array.from({ length: 102 }, (_, i) => [`k${i}`, i])) },
+    answeredBy: { kind: 'mcp', terminalId: 'term-1', sessionTitle: 'Fix login', reason: 'tests pass' }
+  }
+  s.workflowRuns.save(storedRun(s.projectId, 'odd', [step], {
+    status: 'cancelled', error: 'R'.repeat(4001), startedBy: { terminalId: 'term-2', sessionTitle: 'Planner', reason: 'nightly' }, cancelledBy: { reason: 'superseded' }
+  }))
+  const got = await s.call('get_workflow_run', { runId: 'odd' })
+  const [x] = got.steps
+  let at = x.outputs.deep
+  for (let i = 0; i < 6; i++) at = at.down
+  assert.equal(at.down, '… (cut: nested)', 'eight levels kept, the outputs object the first')
+  assert.deepEqual([x.outputs.list.length, x.outputs.list[99], x.outputs.list[100]], [101, 99, '… (5 more)'])
+  assert.deepEqual([Object.keys(x.outputs.wide).length, x.outputs.wide['…']], [101, '(2 more)'])
+  assert.equal(x.error, `${'E'.repeat(4000)}… (cut: 2 characters)`)
+  assert.equal(got.error, `${'R'.repeat(4000)}… (cut: 1 character)`)
+  assert.deepEqual(x.answeredBy, { kind: 'mcp', terminalId: 'term-1', sessionTitle: 'Fix login', reason: 'tests pass' })
+  assert.deepEqual([got.startedBy, got.cancelledBy], [{ terminalId: 'term-2', sessionTitle: 'Planner', reason: 'nightly' }, { reason: 'superseded' }])
+  const [listed] = await s.call('list_workflow_runs', {})
+  assert.equal(listed.error, got.error, 'the run list cuts the error too')
+  assert.equal(listed.startedBy, undefined, 'who acted is get_workflow_run only')
+})
+
+test("read_terminal and wait_for_sessions say they take a workflow run's agent session", () => {
+  for (const name of ['read_terminal', 'wait_for_sessions']) {
+    assert.match(MCP_TOOLS.find((x) => x.name === name).description, /a workflow run's agent session \(a step's sessionId in get_workflow_run\)/, name)
+  }
+})
+
+test("a workflow's agent session in the Global panel can be followed like an automation's: read_terminal and wait_for_sessions take it", async (t) => {
+  const s = await workflowSetup(t)
+  s.projects.apply(s.projectId, (d) => {
+    d.globalSessions.push({ id: 'wf-agent', title: 'Review', llm: { provider: 'claude' }, queue: [], status: 'exited', context: { kind: 'workflow', workflowId: 'w', runId: 'r', nodeId: 'a' } })
+  })
+  assert.deepEqual((await s.call('wait_for_sessions', { terminalIds: ['wf-agent'], timeoutSeconds: 1 })).sessions, [{ terminalId: 'wf-agent', status: 'exited' }])
+  await assert.rejects(s.call('read_terminal', { terminalId: 'wf-agent' }), (e) => e.code === 'BAD_REQUEST' && /not running/.test(e.message), 'past the Global refusal')
+  await assert.rejects(s.call('send_prompt', { terminalId: 'wf-agent', text: 'hi' }), /the Global session can't be targeted by tools/)
+})
+
+test('the workflow read tools say so on a server without workflows', async (t) => {
+  const s = await toolSetup(t)
+  for (const [name, args] of [['list_workflows', {}], ['list_workflow_runs', {}], ['get_workflow_run', { runId: 'r' }]]) {
+    await assert.rejects(s.call(name, args), (e) => e.code === 'TOOL_ERROR' && e.message === 'this server runs no workflows', name)
+  }
+})
+
+/** A session a run's Start agent step started: its context names the run (as env.startSession sets it) */
+const runSession = (s, { workflowId, runId, id = 'wf-agent' }) => s.projects.apply(s.projectId, (d) => {
+  d.repositories[0].worktrees[0].sessions.push({ id, title: 'Release agent', llm: { provider: 'claude' }, queue: [], status: 'idle', context: { kind: 'workflow', workflowId, runId, nodeId: 'a' } })
+})
+/** A plain agent session in the main worktree */
+const fixLogin = (s) => s.projects.apply(s.projectId, (d) => {
+  d.repositories[0].worktrees[0].sessions.push({ id: 'term-1', title: 'Fix login', llm: { provider: 'claude' }, queue: [], status: 'idle' })
+})
+
+test('run_workflow: the worktree by id or branch, or none; inputs as given; startedBy and the history name the session and reason', async (t) => {
+  const s = await workflowSetup(t)
+  const tidy = await s.save({ ...HAND, inputs: [{ key: 'version', label: 'Version', type: 'string', required: true }] })
+  fixLogin(s)
+  const ran = await s.call('run_workflow', { workflow: 'tidy', worktreeId: s.main.worktree, inputs: { version: '1.2' }, terminalId: 'term-1', reason: '  ship 1.2  ' })
+  assert.deepEqual(Object.keys(ran).sort(), ['runId', 'status'])
+  assert.equal(ran.status, 'running')
+  const run = await s.workflows.settled(s.projectId, ran.runId)
+  assert.deepEqual([run.status, run.trigger, run.subject.worktreeId, run.inputs, run.startedBy], [
+    'succeeded', { kind: 'manual', by: 'mcp', test: false }, s.main.worktree, { version: '1.2' }, { terminalId: 'term-1', sessionTitle: 'Fix login', reason: 'ship 1.2' }
+  ])
+  const entry = s.history.feed(s.projectId, { types: ['workflow'] }).events.find((e) => e.kind === 'workflow.run')
+  assert.deepEqual([entry.actor, entry.reason], [{ kind: 'mcp', terminalId: 'term-1', sessionTitle: 'Fix login' }, 'ship 1.2'])
+  const byBranch = await s.call('run_workflow', { workflow: tidy, worktreeId: 'main', inputs: { version: '1' } })
+  assert.equal((await s.workflows.settled(s.projectId, byBranch.runId)).subject.worktreeId, s.main.worktree)
+  const none = await s.call('run_workflow', { workflow: tidy, inputs: { version: '1' } })
+  const bare = await s.workflows.settled(s.projectId, none.runId)
+  assert.deepEqual([bare.subject, bare.startedBy], [null, {}])
+  // The engine's own refusals come through as they are
+  await assert.rejects(s.call('run_workflow', { workflow: tidy }), (e) => e.code === 'BAD_REQUEST' && e.message === 'input version is required')
+  await assert.rejects(s.call('run_workflow', { workflow: tidy, inputs: 'x' }), (e) => e.code === 'BAD_REQUEST' && e.message === 'inputs must be an object')
+  await assert.rejects(s.call('run_workflow', { workflow: tidy, worktreeId: 'nope', inputs: { version: '1' } }), (e) => e.code === 'NOT_FOUND')
+  await assert.rejects(s.call('run_workflow', { workflow: tidy, inputs: { version: '1' }, reason: 5 }), (e) => e.code === 'BAD_REQUEST' && /reason must be a string/.test(e.message))
+  const release = await s.save(ASK)
+  await assert.rejects(s.call('run_workflow', { workflow: release }), (e) => e.code === 'BAD_REQUEST' && e.message === 'choose a worktree')
+})
+
+test('run_workflow runs Run by hand workflows only; disabled and broken ones are refused by the engine', async (t) => {
+  const s = await workflowSetup(t)
+  await s.save(NIGHTLY)
+  await s.save({ name: 'On PRs', nodes: [wfNode('t', 'trigger.pr', { events: ['merged'] }), wfNode('end', 'logic.end')], edges: [wfEdge('t', 'next', 'end')] })
+  await s.save({ ...HAND, name: 'Off', enabled: false })
+  await s.save({ ...HAND, name: 'Broken', edges: [] })
+  await assert.rejects(s.call('run_workflow', { workflow: 'Nightly' }), (e) => e.code === 'BAD_REQUEST' && e.message === 'Nightly starts on a schedule; run it from Trek to test it')
+  await assert.rejects(s.call('run_workflow', { workflow: 'On PRs', worktreeId: s.main.worktree }), (e) => e.code === 'BAD_REQUEST' && e.message === 'On PRs starts on a PR event; run it from Trek to test it')
+  await assert.rejects(s.call('run_workflow', { workflow: 'Off' }), (e) => e.code === 'BAD_REQUEST' && e.message === 'the workflow is disabled')
+  await assert.rejects(s.call('run_workflow', { workflow: 'Broken' }), (e) => e.code === 'BAD_REQUEST' && /^the workflow has problems: /.test(e.message))
+  assert.deepEqual(await s.call('list_workflow_runs', {}), [], 'nothing started')
+})
+
+test("run_workflow refuses a run's session starting its own workflow; another workflow, or another session, runs it", async (t) => {
+  const s = await workflowSetup(t)
+  const tidy = await s.save(HAND)
+  const other = await s.save({ ...HAND, name: 'Other' })
+  runSession(s, { workflowId: tidy, runId: 'r-own' })
+  await assert.rejects(s.call('run_workflow', { workflow: 'Tidy', terminalId: 'wf-agent' }), (e) => e.code === 'CONFLICT' && e.message === "Tidy can't start itself: this session is one of its runs")
+  assert.deepEqual(await s.call('list_workflow_runs', {}), [], 'nothing started')
+  const theirs = await s.call('run_workflow', { workflow: other, terminalId: 'wf-agent' })
+  assert.equal((await s.workflows.settled(s.projectId, theirs.runId)).status, 'succeeded', 'another workflow')
+  const someone = await s.call('run_workflow', { workflow: tidy, terminalId: 'someone-else' })
+  assert.equal((await s.workflows.settled(s.projectId, someone.runId)).status, 'succeeded', 'an unknown terminalId is ignored')
+  const nobody = await s.call('run_workflow', { workflow: tidy })
+  assert.equal((await s.workflows.settled(s.projectId, nobody.runId)).status, 'succeeded', 'no terminalId: no guard')
+  await assert.rejects(s.call('run_workflow', { workflow: tidy, terminalId: 7 }), (e) => e.code === 'BAD_REQUEST' && /terminalId must be a string/.test(e.message))
+})
+
+test('answer_workflow_decision: an option by key or label; the run goes on; answeredBy names the session; a run not waiting is CONFLICT', async (t) => {
+  const s = await workflowSetup(t)
+  await s.save(ASK)
+  fixLogin(s)
+  const first = await s.call('run_workflow', { workflow: 'Release', worktreeId: s.main.worktree })
+  await s.workflows.settled(s.projectId, first.runId)
+  await assert.rejects(s.call('answer_workflow_decision', { runId: first.runId, option: 'maybe' }), (e) => e.code === 'BAD_REQUEST' && e.message === '"maybe" isn\'t one of the options: ship (Ship it), hold (Hold on)')
+  await assert.rejects(s.call('answer_workflow_decision', { runId: first.runId }), (e) => e.code === 'BAD_REQUEST' && /option is required/.test(e.message))
+  assert.deepEqual(await s.call('answer_workflow_decision', { runId: first.runId, option: '  SHIP IT ', terminalId: 'term-1', reason: 'tests pass' }), { answered: 'ship' })
+  const done = await s.workflows.settled(s.projectId, first.runId)
+  assert.deepEqual([done.status, done.steps.map((x) => x.nodeId), done.steps[1].outputs, done.steps[1].answeredBy], [
+    'succeeded', ['t', 'ask', 'tag', 'end'], { answer: 'ship', answeredBy: 'mcp' }, { kind: 'mcp', terminalId: 'term-1', sessionTitle: 'Fix login', reason: 'tests pass' }
+  ])
+  await assert.rejects(s.call('answer_workflow_decision', { runId: first.runId, option: 'ship' }), (e) => e.code === 'CONFLICT' && e.message === `run ${first.runId} isn't waiting on a decision`)
+  const second = await s.call('run_workflow', { workflow: 'Release', worktreeId: s.main.worktree })
+  await s.workflows.settled(s.projectId, second.runId)
+  assert.deepEqual(await s.call('answer_workflow_decision', { runId: second.runId, option: 'hold' }), { answered: 'hold' })
+  const held = await s.workflows.settled(s.projectId, second.runId)
+  assert.deepEqual([held.steps.map((x) => x.nodeId), held.steps[1].answeredBy], [['t', 'ask', 'end'], { kind: 'mcp' }])
+  await assert.rejects(s.call('answer_workflow_decision', { runId: 'nope', option: 'ship' }), (e) => e.code === 'NOT_FOUND')
+})
+
+test("cancel_workflow_run and answer_workflow_decision refuse a session of that run; another run, or another session, is allowed; cancelledBy is kept", async (t) => {
+  const s = await workflowSetup(t)
+  const release = await s.save(ASK)
+  const mine = await s.call('run_workflow', { workflow: release, worktreeId: s.main.worktree })
+  const theirs = await s.call('run_workflow', { workflow: release, worktreeId: s.main.worktree })
+  await s.workflows.settled(s.projectId, mine.runId)
+  await s.workflows.settled(s.projectId, theirs.runId)
+  runSession(s, { workflowId: release, runId: mine.runId })
+  await assert.rejects(s.call('cancel_workflow_run', { runId: mine.runId, terminalId: 'wf-agent' }), (e) => e.code === 'CONFLICT' && e.message === "this session belongs to that run: it can't cancel it")
+  await assert.rejects(s.call('answer_workflow_decision', { runId: mine.runId, option: 'ship', terminalId: 'wf-agent' }), (e) => e.code === 'CONFLICT' && e.message === "this session belongs to that run: it can't answer it")
+  assert.equal((await s.call('get_workflow_run', { runId: mine.runId })).status, 'waiting', 'neither went through')
+  assert.deepEqual(await s.call('answer_workflow_decision', { runId: theirs.runId, option: 'hold', terminalId: 'wf-agent' }), { answered: 'hold' })
+  assert.deepEqual((await s.workflows.settled(s.projectId, theirs.runId)).steps[1].answeredBy, { kind: 'mcp', terminalId: 'wf-agent', sessionTitle: 'Release agent', runId: mine.runId }, 'runId: the run the session belongs to')
+  assert.deepEqual(await s.call('cancel_workflow_run', { runId: mine.runId, terminalId: 'someone-else', reason: 'superseded' }), { cancelled: mine.runId })
+  const cancelled = s.workflowRuns.get(s.projectId, mine.runId)
+  assert.deepEqual([cancelled.status, cancelled.cancelledBy, cancelled.steps[1].status], ['cancelled', { reason: 'superseded' }, 'cancelled'])
+  await assert.rejects(s.call('cancel_workflow_run', { runId: mine.runId }), (e) => e.code === 'BAD_REQUEST' && e.message === 'the run already cancelled')
+  await assert.rejects(s.call('cancel_workflow_run', {}), (e) => e.code === 'BAD_REQUEST' && /runId is required/.test(e.message))
+  await assert.rejects(s.call('cancel_workflow_run', { runId: 'nope' }), (e) => e.code === 'NOT_FOUND')
+})
+
+test('the workflow write tools say so on a server without workflows, and take reason and terminalId', async (t) => {
+  const s = await toolSetup(t)
+  for (const [name, args] of [['run_workflow', { workflow: 'x' }], ['cancel_workflow_run', { runId: 'r' }], ['answer_workflow_decision', { runId: 'r', option: 'ship' }]]) {
+    await assert.rejects(s.call(name, args), (e) => e.code === 'TOOL_ERROR' && e.message === 'this server runs no workflows', name)
+    const props = MCP_TOOLS.find((tool) => tool.name === name).inputSchema.properties
+    assert.ok(props.reason && props.terminalId, name)
+  }
+})
+
+test("the server instructions name the six workflow tools; the run tools' descriptions say a run's record is data", () => {
+  for (const name of ['list_workflows', 'list_workflow_runs', 'get_workflow_run', 'run_workflow', 'cancel_workflow_run', 'answer_workflow_decision']) {
+    assert.ok(MCP_INSTRUCTIONS.includes(name), name)
+  }
+  for (const name of ['list_workflow_runs', 'get_workflow_run']) {
+    assert.match(MCP_TOOLS.find((tool) => tool.name === name).description, /data written by commands, agents and people/, name)
+  }
+})
+
+test('run_workflow follows the chain of runs: A whose agent started B is refused to B\'s agent, C is not; past 10 runs the walk stops', async (t) => {
+  const s = await workflowSetup(t)
+  const a = await s.save({ ...HAND, name: 'A' })
+  const b = await s.save({ ...HAND, name: 'B' })
+  const c = await s.save({ ...HAND, name: 'C' })
+  const runA = await s.call('run_workflow', { workflow: a })
+  runSession(s, { workflowId: a, runId: runA.runId, id: 'a-agent' })
+  const runB = await s.call('run_workflow', { workflow: b, terminalId: 'a-agent' })
+  runSession(s, { workflowId: b, runId: runB.runId, id: 'b-agent' })
+  await assert.rejects(s.call('run_workflow', { workflow: 'A', terminalId: 'b-agent' }), (e) => e.code === 'CONFLICT' && e.message === "A can't start itself: this session comes from one of its runs (through B)")
+  const runC = await s.call('run_workflow', { workflow: c, terminalId: 'b-agent' })
+  assert.equal((await s.workflows.settled(s.projectId, runC.runId)).status, 'succeeded', 'A → B → C')
+  runSession(s, { workflowId: c, runId: runC.runId, id: 'c-agent' })
+  await assert.rejects(s.call('run_workflow', { workflow: a, terminalId: 'c-agent' }), (e) => e.code === 'CONFLICT' && e.message === "A can't start itself: this session comes from one of its runs (through B, C)")
+  await assert.rejects(s.call('run_workflow', { workflow: b, terminalId: 'c-agent' }), (e) => e.code === 'CONFLICT' && e.message === "B can't start itself: this session comes from one of its runs (through C)")
+  // W0 → W1 → … → W10: from W10's agent the walk sees W10 down to W1 (10 runs) and stops before W0
+  const ids = []
+  let caller
+  for (let i = 0; i <= 10; i++) {
+    ids.push(await s.save({ ...HAND, name: `W${i}` }))
+    const run = await s.call('run_workflow', { workflow: ids[i], ...(caller ? { terminalId: caller } : {}) })
+    caller = `w${i}-agent`
+    runSession(s, { workflowId: ids[i], runId: run.runId, id: caller })
+  }
+  await assert.rejects(s.call('run_workflow', { workflow: ids[1], terminalId: caller }), (e) => e.code === 'CONFLICT' && /^W1 can't start itself: this session comes from one of its runs \(through W2, W3, /.test(e.message))
+  const deep = await s.call('run_workflow', { workflow: ids[0], terminalId: caller })
+  assert.equal((await s.workflows.settled(s.projectId, deep.runId)).status, 'succeeded', 'W0 is past the 10 runs walked')
+})
+
+test('answer_workflow_decision: a label several options share is refused with their keys; a key still wins', async (t) => {
+  const s = await workflowSetup(t)
+  const options = [{ key: 'a', label: 'Go' }, { key: 'b', label: 'go ' }, { key: 'go', label: 'Stop' }]
+  const id = await s.save({
+    name: 'Pick',
+    nodes: [wfNode('t', 'trigger.manual', { allowNoWorktree: true }), wfNode('ask', 'decide.request', { question: 'Which?', options }), wfNode('end', 'logic.end')],
+    edges: [wfEdge('t', 'next', 'ask'), wfEdge('ask', 'a', 'end'), wfEdge('ask', 'b', 'end'), wfEdge('ask', 'go', 'end')]
+  })
+  const run = await s.call('run_workflow', { workflow: id })
+  await s.workflows.settled(s.projectId, run.runId)
+  await assert.rejects(s.call('answer_workflow_decision', { runId: run.runId, option: 'GO' }), (e) => e.code === 'BAD_REQUEST' && e.message === '"GO" names several options: pass the key (a, b)')
+  assert.deepEqual(await s.call('answer_workflow_decision', { runId: run.runId, option: 'go' }), { answered: 'go' }, 'the key go, not the labels Go and go')
+})
+
+test('the workflow write tools read terminalId once, trimmed, for the guards and the attribution alike', async (t) => {
+  const s = await workflowSetup(t)
+  const release = await s.save(ASK)
+  fixLogin(s)
+  const mine = await s.call('run_workflow', { workflow: release, worktreeId: s.main.worktree, terminalId: ' term-1 ' })
+  const waiting = await s.workflows.settled(s.projectId, mine.runId)
+  assert.deepEqual(waiting.startedBy, { terminalId: 'term-1', sessionTitle: 'Fix login' })
+  runSession(s, { workflowId: release, runId: mine.runId })
+  await assert.rejects(s.call('run_workflow', { workflow: release, worktreeId: s.main.worktree, terminalId: ' wf-agent ' }), (e) => e.code === 'CONFLICT')
+  await assert.rejects(s.call('cancel_workflow_run', { runId: mine.runId, terminalId: ' wf-agent ' }), (e) => e.code === 'CONFLICT')
+  await assert.rejects(s.call('answer_workflow_decision', { runId: mine.runId, option: 'ship', terminalId: ' wf-agent ' }), (e) => e.code === 'CONFLICT')
+  await assert.rejects(s.call('cancel_workflow_run', { runId: mine.runId, terminalId: ['wf-agent'] }), (e) => e.code === 'BAD_REQUEST' && /terminalId must be a string/.test(e.message))
+  assert.deepEqual(await s.call('cancel_workflow_run', { runId: mine.runId, terminalId: '\tterm-1\n' }), { cancelled: mine.runId })
+  assert.deepEqual(s.workflowRuns.get(s.projectId, mine.runId).cancelledBy, { terminalId: 'term-1', sessionTitle: 'Fix login' })
+})
+
+test('run_workflow refuses an empty or non-string worktreeId', async (t) => {
+  const s = await workflowSetup(t)
+  const tidy = await s.save(HAND)
+  for (const worktreeId of ['', '   ', 5, {}]) {
+    await assert.rejects(s.call('run_workflow', { workflow: tidy, worktreeId }), (e) => e.code === 'BAD_REQUEST' && e.message === 'worktreeId must be a worktree id, path or branch', JSON.stringify(worktreeId))
+  }
+  assert.equal((await s.workflows.settled(s.projectId, (await s.call('run_workflow', { workflow: tidy, worktreeId: ` ${s.main.worktree} ` })).runId)).subject.worktreeId, s.main.worktree, 'trimmed')
+  assert.deepEqual(await s.call('list_workflow_runs', { limit: 5 }).then((r) => r.length), 1)
+})
+
+test("run_workflow's chain follows run ids: with A's session closed, B's agent still can't start A; runId comes from the session, never the call", async (t) => {
+  const s = await workflowSetup(t)
+  const a = await s.save({ ...HAND, name: 'A' })
+  const b = await s.save({ ...HAND, name: 'B' })
+  const runA = await s.call('run_workflow', { workflow: a })
+  runSession(s, { workflowId: a, runId: runA.runId, id: 'a-agent' })
+  const runB = await s.call('run_workflow', { workflow: b, terminalId: 'a-agent' })
+  assert.deepEqual(s.workflowRuns.get(s.projectId, runB.runId).startedBy, { terminalId: 'a-agent', sessionTitle: 'Release agent', runId: runA.runId })
+  runSession(s, { workflowId: b, runId: runB.runId, id: 'b-agent' })
+  s.projects.apply(s.projectId, (d) => {
+    d.repositories[0].worktrees[0].sessions = d.repositories[0].worktrees[0].sessions.filter((x) => x.id !== 'a-agent')
+  })
+  await assert.rejects(s.call('run_workflow', { workflow: a, terminalId: 'b-agent' }), (e) => e.code === 'CONFLICT' && e.message === "A can't start itself: this session comes from one of its runs (through B)")
+  fixLogin(s)
+  const plain = await s.call('run_workflow', { workflow: b, terminalId: 'term-1', runId: runA.runId })
+  assert.deepEqual(s.workflowRuns.get(s.projectId, plain.runId).startedBy, { terminalId: 'term-1', sessionTitle: 'Fix login' }, 'a runId argument is not read')
 })

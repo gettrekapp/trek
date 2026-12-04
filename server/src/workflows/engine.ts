@@ -3,7 +3,7 @@
 // session events and timers resume it. One loop per run; runs are independent. Nothing a handler
 // or the store throws escapes: a step fails, or the run fails with an internal error.
 import type { Project } from '../../../src/shared/model/types'
-import type { NodeKind, PendingWorkflowDecision, RunBy, RunSubject, RunTrigger, RunTriggerFields, StepRecord, WorkflowNode, WorkflowRun, WorkflowRunSummary } from '../../../src/shared/model/workflows.ts'
+import type { NodeKind, PendingWorkflowDecision, RunBy, RunCaller, RunSubject, RunTrigger, RunTriggerFields, StepRecord, WorkflowNode, WorkflowRun, WorkflowRunSummary } from '../../../src/shared/model/workflows.ts'
 import { MAX_RUN_INPUT_TEXT, MAX_RUN_STEPS, MAX_TRIGGER_PROBLEM } from '../../../src/shared/model/workflows.ts'
 import { NODE_DEFS, portsOf, triggerNeedsWorktree } from '../../../src/shared/workflows/registry.ts'
 import { validateWorkflow } from '../../../src/shared/workflows/validate.ts'
@@ -49,6 +49,8 @@ export interface StartRequest {
    * `startOf` (an event), never a client's fields as they came. The run stores a copy.
    */
   trigger?: RunTriggerFields
+  /** W4a: the MCP call that started it (its session and reason); the run keeps a copy */
+  startedBy?: RunCaller
 }
 
 type SessionEnd = 'done' | 'complete' | 'exited'
@@ -123,7 +125,8 @@ export class WorkflowEngine {
     const run: WorkflowRun = {
       id: this.newId(), projectId, workflowId, workflowName: w.name, workflowVersion: w.version,
       snapshot: structuredClone({ inputs: w.inputs, nodes: w.nodes, edges: w.edges }),
-      subject: req.subject, concurrencyKey: req.subject?.worktreeId ?? null, inputs, trigger: { ...structuredClone(fields), by: req.by } as RunTrigger, status: 'running', steps: [], startedAt: now, updatedAt: now
+      subject: req.subject, concurrencyKey: req.subject?.worktreeId ?? null, inputs, trigger: { ...structuredClone(fields), by: req.by } as RunTrigger, status: 'running', steps: [], startedAt: now, updatedAt: now,
+      ...(req.startedBy ? { startedBy: structuredClone(req.startedBy) } : {})
     }
     const busy = this.deps.runs.active().some((r) => r.projectId === projectId && r.workflowId === workflowId && keyOf(r) === run.concurrencyKey)
     if (busy && w.settings.concurrency === 'skip') throw codedError('CONFLICT', `${w.name} is already running on this ${req.subject ? 'worktree' : 'project'}`)
@@ -144,10 +147,12 @@ export class WorkflowEngine {
     return new Promise((resolve) => this.waiters.set(runId, [...(this.waiters.get(runId) ?? []), resolve]))
   }
 
-  cancel(projectId: string, runId: string): WorkflowRun {
+  /** `by`: the MCP call that cancels it (W4a), kept as the run's cancelledBy */
+  cancel(projectId: string, runId: string, by?: RunCaller): WorkflowRun {
     const run = this.deps.runs.get(projectId, runId)
     if (!run) throw codedError('NOT_FOUND', `No workflow run with id "${runId}"`)
     if (!isActive(run)) throw bad(`the run already ${run.status}`)
+    if (by) run.cancelledBy = structuredClone(by)
     const step = run.steps.at(-1)
     if (step && (step.status === 'running' || step.status === 'waiting')) Object.assign(step, { status: 'cancelled', endedAt: this.deps.env.now() })
     this.end(run, 'cancelled')
@@ -185,9 +190,10 @@ export class WorkflowEngine {
    * Answers a Request decision (`workflowRun.answer`): the run must be waiting for a decision at
    * `nodeId`, on the step at index `step` (a loop's later visit to the node is a new step, so a late
    * click meant for an earlier visit is refused). The run leaves waiting before this returns, so a
-   * second answer gets CONFLICT (the first wins). `by` is who answered: the client kind.
+   * second answer gets CONFLICT (the first wins). `by` is who answered: the client kind, or `mcp` for an
+   * agent (W4a), whose session and reason `answeredBy` keeps on the step.
    */
-  answer(projectId: string, runId: string, nodeId: string, step: number, key: string, by: string): void {
+  answer(projectId: string, runId: string, nodeId: string, step: number, key: string, by: string, answeredBy?: StepRecord['answeredBy']): void {
     if (this.stopped) throw codedError('TOOL_ERROR', 'the workflow engine is stopped')
     const run = this.deps.runs.get(projectId, runId)
     if (!run) throw codedError('NOT_FOUND', `No workflow run with id "${runId}"`)
@@ -198,7 +204,7 @@ export class WorkflowEngine {
       throw codedError('CONFLICT', 'already answered')
     }
     if (!wait.options.some((o) => o.key === key)) throw bad(`${key} isn't one of the options`)
-    this.resume(run, { kind: 'decision', key, by })
+    this.resume(run, { kind: 'decision', key, by, ...(answeredBy ? { answeredBy: structuredClone(answeredBy) } : {}) })
   }
 
   /** A session's status changed (from the activity feed) */
@@ -455,6 +461,7 @@ export class WorkflowEngine {
       if (!step || !node) return this.end(run, 'failed', 'internal error: the waiting step is missing')
       run.status = 'running'
       delete run.wait
+      if (event.kind === 'decision' && event.answeredBy) step.answeredBy = event.answeredBy
       try {
         const handler = this.handlers[node.kind]
         const result: NodeResult = handler.resume ? handler.resume(this.contextFor(run, node), event) : { port: 'next' }
