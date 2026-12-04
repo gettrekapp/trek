@@ -17,6 +17,7 @@ export type FeatureName =
   | 'tasks'
   | 'workflows'
   | 'workflowDecide'
+  | 'workflowRequest'
   | 'history'
   | 'projectHistory'
   | 'mcpTools'
@@ -42,6 +43,7 @@ export const FEATURE_NAMES: readonly FeatureName[] = [
   'tasks',
   'workflows',
   'workflowDecide',
+  'workflowRequest',
   'history',
   'projectHistory',
   'mcpTools',
@@ -66,6 +68,7 @@ export const NO_FEATURES: BackendFeatures = Object.fromEntries(FEATURE_NAMES.map
  * - Tasks need `tasks`: an older server has no `task.*`.
  * - Workflows need `workflows`: an older server has no `workflow.*`, and its history feed no `workflow` type.
  * - Decide steps need `workflowDecide`: an older server refuses a `decide.ask` node.
+ * - Request decision steps need `workflowRequest`: an older server refuses a `decide.request` node and has no `workflowRun.answer`.
  * - The History tab needs `history`: an older server records nothing.
  * - The History page needs `projectHistory`: an older server keeps branch history only.
  * - The quick button editor's MCP tool list needs `mcpTools`: an older server has no `mcpTools.list`.
@@ -103,6 +106,7 @@ export const V2_FEATURES: BackendFeatures = {
   tasks: true,
   workflows: true,
   workflowDecide: true,
+  workflowRequest: true,
   history: true,
   projectHistory: true,
   mcpTools: true,
@@ -132,6 +136,7 @@ const CAPABILITY_FOR: Partial<Record<FeatureName, string>> = {
   tasks: 'tasks',
   workflows: 'workflows',
   workflowDecide: 'workflowDecide',
+  workflowRequest: 'workflowRequest',
   history: 'history',
   projectHistory: 'projectHistory',
   mcpTools: 'mcpTools',
