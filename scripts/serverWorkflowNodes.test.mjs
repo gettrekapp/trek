@@ -378,3 +378,43 @@ test('decide.ask auto: no valid answer after a fallback says why Jev was skipped
   const { env } = decideFake({ jev: [new Error('down')], agent: ['nope', 'still nope'] })
   await assert.rejects(NODE_HANDLERS['decide.ask'].run(decideCtx(choice(), env)), (err) => /^the agent gave no valid answer: .+ \(after Jev failed: down\)$/.test(err.message) && err.decision?.fellBack?.error === 'down')
 })
+
+const requestNode = (config = {}) => ({
+  id: 'ask', kind: 'decide.request',
+  config: { question: 'Ship {{ ticket.id }}?', options: [{ key: 'ship', label: ' Ship it ' }, { key: 'hold', label: 'Hold' }], ...config }
+})
+
+test('decide.request waits for a decision: the question rendered, the labels trimmed, no timeout unless set', async () => {
+  const { env } = fakeEnv()
+  const r = await NODE_HANDLERS['decide.request'].run(ctxOf(requestNode(), env))
+  assert.deepEqual(r, {
+    wait: { kind: 'decision', question: 'Ship TOW-1?', options: [{ key: 'ship', label: 'Ship it' }, { key: 'hold', label: 'Hold' }] },
+    inputs: { question: 'Ship TOW-1?' }
+  })
+  assert.equal(Object.hasOwn(r.wait, 'timeoutAt'), false)
+  const timed = await NODE_HANDLERS['decide.request'].run(ctxOf(requestNode({ timeoutMinutes: 30 }), env))
+  assert.equal(timed.wait.timeoutAt, 10_000 + 30 * 60_000)
+  // Only whole minutes set a time limit (a finite timeoutAt)
+  for (const timeoutMinutes of [1.5, '30', Infinity, NaN, null]) {
+    const r2 = await NODE_HANDLERS['decide.request'].run(ctxOf(requestNode({ timeoutMinutes }), env))
+    assert.equal(Object.hasOwn(r2.wait, 'timeoutAt'), false, String(timeoutMinutes))
+  }
+})
+
+test('decide.request: an empty question fails; a long one is cut to 1000 characters', async () => {
+  const { env } = fakeEnv()
+  await assert.rejects(NODE_HANDLERS['decide.request'].run(ctxOf(requestNode({ question: '   ' }), env)), /Question is empty in this run/)
+  const long = await NODE_HANDLERS['decide.request'].run(ctxOf(requestNode({ question: 'x'.repeat(1500) }), env))
+  assert.equal(long.wait.question.length, 1000)
+  assert.ok(long.wait.question.endsWith('…'))
+  const exact = await NODE_HANDLERS['decide.request'].run(ctxOf(requestNode({ question: 'y'.repeat(1000) }), env))
+  assert.equal(exact.wait.question, 'y'.repeat(1000))
+})
+
+test('decide.request resumes by the answer, or by timeout', () => {
+  const { env } = fakeEnv()
+  const ctx = ctxOf(requestNode({ timeoutMinutes: 5 }), env)
+  assert.deepEqual(NODE_HANDLERS['decide.request'].resume(ctx, { kind: 'decision', key: 'hold', by: 'phone' }), { port: 'hold', outputs: { answer: 'hold', answeredBy: 'phone' } })
+  assert.deepEqual(NODE_HANDLERS['decide.request'].resume(ctx, { kind: 'timeout' }), { port: 'timeout', outputs: { answer: 'timeout', answeredBy: '' } })
+  assert.throws(() => NODE_HANDLERS['decide.request'].resume(ctx, { kind: 'time' }), /resumed without an answer/)
+})

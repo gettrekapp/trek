@@ -81,9 +81,14 @@ export function attentionKey(serverEntryId: string, projectId: string, sessionId
   return JSON.stringify([serverEntryId, projectId, sessionId])
 }
 
-/** An entry's key: its session's, or for a pull request notice (no session, 5c-1) its worktree's. */
+/**
+ * An entry's key: its session's; for a pull request notice (no session, 5c-1) its worktree's; for a
+ * workflow decision (W2b) its run's waiting step (a loop that brings the node back waits at a new step).
+ */
 const keyOfEntry = (serverEntryId: string, e: AttentionEntry): string =>
-  attentionKey(serverEntryId, e.projectId, e.sessionId || `worktree:${e.worktreeId ?? ''}`)
+  attentionKey(serverEntryId, e.projectId, e.sessionId || (e.workflowDecision ? workflowKey(e.workflowDecision) : `worktree:${e.worktreeId ?? ''}`))
+
+const workflowKey = (w: NonNullable<AttentionEntry['workflowDecision']>): string => `workflow:${w.runId}:${w.nodeId}:${w.step}`
 
 const isFlagged = (status: unknown): boolean => status === 'attention' || status === 'done'
 
@@ -98,6 +103,13 @@ function wellFormed(e: unknown): e is AttentionEntry {
     const d = x.decision as Record<string, unknown> | null
     if (!d || typeof d.question !== 'string' || typeof d.at !== 'number') return false
   }
+  if (x.workflowDecision !== undefined) {
+    const w = x.workflowDecision as Record<string, unknown> | null
+    // A workflow decision has no session, and every field it is shown, keyed and opened by
+    if (!w || typeof w !== 'object' || x.sessionId !== '') return false
+    if (!Number.isInteger(w.step)) return false
+    return ['runId', 'workflowId', 'workflowName', 'nodeId', 'question'].every((k) => typeof w[k] === 'string')
+  }
   if (x.pullRequest !== undefined) {
     const n = x.pullRequest as Record<string, unknown> | null
     if (!n || typeof n.text !== 'string' || typeof x.worktreeId !== 'string') return false
@@ -107,6 +119,7 @@ function wellFormed(e: unknown): e is AttentionEntry {
 
 /** The moment that makes an entry new, and its kind; null when it is listed for nothing new. */
 export function newMoment(entry: AttentionEntry, prev: Seen | undefined): AttentionKind | null {
+  if (entry.workflowDecision) return entry.since !== (prev?.decided ?? null) ? 'decision' : null
   if (entry.pullRequest) return entry.since !== (prev?.flagged ?? null) ? 'pullRequest' : null
   const decided = entry.decision?.at ?? null
   if (decided !== null && decided !== (prev?.decided ?? null)) return 'decision'
@@ -116,6 +129,7 @@ export function newMoment(entry: AttentionEntry, prev: Seen | undefined): Attent
 }
 
 function seenOf(entry: AttentionEntry): Seen {
+  if (entry.workflowDecision) return { flagged: null, decided: entry.since }
   if (entry.pullRequest) return { flagged: entry.since, decided: null }
   return { flagged: isFlagged(entry.status) ? entry.since : null, decided: entry.decision?.at ?? null }
 }
@@ -149,6 +163,13 @@ export function createAttention(deps: AttentionDeps): Attention {
       out.askedAt = e.decision.at
     }
     if (e.pullRequest) out.pullRequest = e.pullRequest.text
+    if (e.workflowDecision) {
+      const w = e.workflowDecision
+      // Field by field, as the rest: its question shows as a decision's does
+      out.workflowDecision = { runId: w.runId, workflowId: w.workflowId, workflowName: w.workflowName, nodeId: w.nodeId }
+      out.question = w.question
+      out.askedAt = e.since
+    }
     if (link.failed || link.down) out.stale = true
     return out
   }

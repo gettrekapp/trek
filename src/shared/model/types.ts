@@ -4,7 +4,7 @@
 import type { LlmSelection } from '../providers/types.ts'
 import type { ChangesSource, EnvironmentSettings, ProjectFile } from '../types.ts'
 import type { PluginSettingValues } from '../plugins/manifest.ts'
-import type { Workflow, WorkflowRunSummary } from './workflows.ts'
+import type { PendingWorkflowDecision, Workflow, WorkflowRunSummary } from './workflows.ts'
 
 /**
  * Computed on the server from the terminal's live output:
@@ -200,7 +200,7 @@ export interface Repository {
  */
 export type ProjectSettings = Omit<
   ProjectFile,
-  'version' | 'name' | 'repositories' | 'servers' | 'globalSessions' | 'automations' | 'tasks' | 'workflows' | 'workflowRuns'
+  'version' | 'name' | 'repositories' | 'servers' | 'globalSessions' | 'automations' | 'tasks' | 'workflows' | 'workflowRuns' | 'pendingDecisions'
 >
 
 /** An automation's schedule: a 5-field cron read as wall-clock time in `tz` (src/shared/cron.ts). */
@@ -312,6 +312,8 @@ export interface Project {
   workflows?: Workflow[]
   /** Runs queued, running or waiting; absent when none. Set by the server. */
   workflowRuns?: WorkflowRunSummary[]
+  /** Request decision steps waiting for an answer (W2b), oldest first; absent when none. Set by the server. */
+  pendingDecisions?: PendingWorkflowDecision[]
   /**
    * E3's switch (plugins): the old `environments`/`env` fields are retired, so an env plugin copy
    * without its old field is not read as one an older Trek cleared (server/src/projects/legacyEnv.ts).
@@ -347,6 +349,8 @@ export interface ProjectSummary {
  * worktree's pull request notice (5c-1) is listed too: `sessionId` '', `title`
  * the notice's ("PR #12"), `status` 'attention', `since` its `at`, and
  * `pullRequest` set, so a client older than 5c-1 still lists it as needing attention.
+ * A Request decision waiting in a workflow run (W2b) is listed too: `sessionId` '', `title` the
+ * workflow's name, `status` 'attention', `since` when its step started, and `workflowDecision` set.
  */
 export interface AttentionEntry {
   projectId: string
@@ -365,4 +369,6 @@ export interface AttentionEntry {
   audioAlerts?: true
   /** A worktree's pull request notice (5c-1): what changed. Its entry has no session (`sessionId` ''). */
   pullRequest?: { text: string; url: string }
+  /** A workflow's Request decision waiting for an answer (W2b). Its entry has no session (`sessionId` ''); `worktreeId` is the run's subject. `step` is the waiting step's index, which an answer names */
+  workflowDecision?: { runId: string; workflowId: string; workflowName: string; nodeId: string; step: number; question: string }
 }

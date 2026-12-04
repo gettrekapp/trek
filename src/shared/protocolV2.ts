@@ -312,6 +312,8 @@ export const CAPABILITY = {
   workflows: 'workflows',
   /** Workflows' Decide steps (W2a): the `decide.ask` node kind, `settings.decideProvider`, `StepRecord.decision`, `workflow.decideStatus`, and `AgentInfo.decide` */
   workflowDecide: 'workflowDecide',
+  /** Workflows' Request decision steps (W2b): the `decide.request` node kind, `workflowRun.answer`, `Project.pendingDecisions`, and `workflowDecision` attention entries */
+  workflowRequest: 'workflowRequest',
   /** Tasks: `task.save`, `task.setCompleted`, `task.setArchived`, `task.delete`, `task.reorder`, `task.start`, `Project.tasks` and the `tasksEnabled` setting */
   tasks: 'tasks',
   /** `plugins.install` and `plugins.remove`: a client may install a plugin on the server, or remove one (theme plugins) */
@@ -528,6 +530,8 @@ export interface MethodParamsV2 {
   'workflowRun.list': ProjectRef & { workflowId?: string; limit?: number }
   'workflowRun.get': ProjectRef & { runId: string }
   'workflowRun.cancel': ProjectRef & { runId: string }
+  /** With `workflowRequest`: `step` is the waiting step's index in `run.steps` (`PendingWorkflowDecision.step`) */
+  'workflowRun.answer': ProjectRef & { runId: string; nodeId: string; step: number; key: string }
   'workflow.decideStatus': ProjectRef
   // Tasks
   'task.save': ProjectRef & { task: TaskInput; expectedUpdatedAt?: number }
@@ -803,6 +807,7 @@ export interface MethodResultsV2 {
   'workflowRun.list': { runs: WorkflowRunSummary[] }
   'workflowRun.get': { run: WorkflowRun }
   'workflowRun.cancel': null
+  'workflowRun.answer': null
   'workflow.decideStatus': DecideAvailability
   'task.save': { id: string; updatedAt: number }
   'task.setCompleted': null

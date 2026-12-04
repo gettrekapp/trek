@@ -347,7 +347,8 @@ export function projectV2(project: Project, options: ProjectionOptions = {}): V2
     ...(project.automations?.length ? { automations: project.automations } : {}),
     ...(project.tasks?.length ? { tasks: project.tasks } : {}),
     ...(project.workflows?.length ? { workflows: project.workflows } : {}),
-    ...(project.workflowRuns?.length ? { workflowRuns: project.workflowRuns } : {})
+    ...(project.workflowRuns?.length ? { workflowRuns: project.workflowRuns } : {}),
+    ...(project.pendingDecisions?.length ? { pendingDecisions: project.pendingDecisions } : {})
   }
 
   return {

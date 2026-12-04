@@ -2,7 +2,8 @@
 // entry gets an OS notification, its text, whether to play the alert sound,
 // and what dismissing an entry asks the server. notifications.ts carries them out.
 import type { AttentionKind } from './attention.ts'
-import type { AttentionItem } from '../shared/types.ts'
+import type { AttentionItem, SessionSelect } from '../shared/types.ts'
+import { runInViewId } from '../shared/workflowAttention.ts'
 import { attentionPlace } from '../shared/attentionPlace.ts'
 import { DEFAULT_APP_SETTINGS, type AppSettings } from '../shared/appSettings.ts'
 
@@ -21,7 +22,8 @@ export interface FocusedWindow {
  * app is frontmost), or another window focused: notified. Nothing is notified
  * while the app-wide "Show notifications" switch is off (`showNotifications`);
  * the bell and the alert sound do not follow it. A pull request notice (5c-1)
- * has no session, so it is notified as attention is for a session not in view.
+ * has no session, so it is notified as attention is for a session not in view. A workflow
+ * decision (W2b) has none either: it is left out while its run is on screen (`run:<runId>` in view).
  */
 export function shouldNotify(
   kind: AttentionKind,
@@ -33,6 +35,8 @@ export function shouldNotify(
   if (!focused?.target) return true
   const { target } = focused
   if (target.serverEntryId !== item.serverEntryId || target.projectId !== item.projectId) return true
+  // A workflow decision (W2b): left out only while its run is open on screen in its own focused window
+  if (item.workflowDecision) return !focused.viewing.includes(runInViewId(item.workflowDecision.runId))
   if (kind === 'done') return false
   return !focused.viewing.includes(item.sessionId)
 }
@@ -76,14 +80,23 @@ export function wantsAlert(events: readonly { audioAlerts: boolean }[]): boolean
 
 /**
  * Dismissing an entry: a pull request notice is cleared (5c-1); else its decision if it has one
- * (the menu labels it by that), else it is marked seen.
+ * (the menu labels it by that), else it is marked seen. A workflow decision (W2b) is answered on its
+ * run, never dismissed: null.
  */
 export function dismissRequest(item: AttentionItem):
   | { method: 'session.dismissDecision' | 'session.seen'; params: { projectId: string; sessionId: string } }
-  | { method: 'prWatch.dismiss'; params: { projectId: string; worktreeId: string } } {
+  | { method: 'prWatch.dismiss'; params: { projectId: string; worktreeId: string } }
+  | null {
+  if (item.workflowDecision) return null
   if (item.pullRequest !== undefined && item.worktreeId !== null) {
     return { method: 'prWatch.dismiss', params: { projectId: item.projectId, worktreeId: item.worktreeId } }
   }
   const params = { projectId: item.projectId, sessionId: item.sessionId }
   return item.question !== undefined ? { method: 'session.dismissDecision', params } : { method: 'session.seen', params }
+}
+
+/** What a click on the entry shows: its session, or for a workflow decision (W2b) its run */
+export function selectFor(item: AttentionItem): SessionSelect {
+  const select: SessionSelect = { projectId: item.projectId, sessionId: item.sessionId, worktreeId: item.worktreeId }
+  return item.workflowDecision ? { ...select, workflowRun: { workflowId: item.workflowDecision.workflowId, runId: item.workflowDecision.runId } } : select
 }

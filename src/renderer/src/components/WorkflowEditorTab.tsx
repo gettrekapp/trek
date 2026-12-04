@@ -69,9 +69,12 @@ function EditorBody({ workflow, offline, visible }: Props): React.JSX.Element {
     () => ({ repositoryIds: (repositories ?? []).map((r) => r.id), tagIds: (tags ?? DEFAULT_WORKTREE_TAGS).map((t) => t.id), decideProvider }),
     [repositories, tags, decideProvider]
   )
-  // A server without workflowDecide refuses decide.ask: the palette and the quick-add don't offer it
-  const decideOn = useFeatures().workflowDecide
-  const groups = useMemo(() => paletteGroups(decideOn), [decideOn])
+  // A server without workflowDecide refuses decide.ask, and one without workflowRequest decide.request:
+  // the palette and the quick-add don't offer them (addAt refuses a kind the groups don't hold)
+  const features = useFeatures()
+  const decideOn = features.workflowDecide
+  const requestOn = features.workflowRequest
+  const groups = useMemo(() => paletteGroups(decideOn, requestOn), [decideOn, requestOn])
   const [quickAdd, setQuickAdd] = useState<{ at: Spot; left: number; top: number } | null>(null)
 
   /** Select a step and bring it into view */

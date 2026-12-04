@@ -13,6 +13,7 @@ import {
   rowGit,
   rowMatchesQuery,
   rowReason,
+  rowWorkflowDecisions,
   sessionLine,
   sidebarViewChanged
 } from '../src/renderer/src/sidebarRow.ts'
@@ -155,4 +156,34 @@ test('rowMatchesQuery: a PR number or ticket key finds the row through its chips
   assert.equal(rowMatchesQuery('#9166', fields), true)
   assert.equal(rowMatchesQuery('eng-412', fields), true)
   assert.equal(rowMatchesQuery('button', fields), true)
+})
+
+const pending = (runId, worktreeId, since, workflowName = 'Release') => ({
+  runId,
+  workflowId: 'w1',
+  workflowName,
+  nodeId: 'request1',
+  step: 0,
+  question: 'Ship it?',
+  options: [],
+  worktreeId,
+  since
+})
+
+test("rowWorkflowDecisions: the decisions waiting on the row's worktree, oldest first", () => {
+  const list = [pending('r2', 'wt1', 20, 'Deploy'), pending('r1', 'wt1', 10), pending('r3', 'wt2', 5), pending('r4', null, 1)]
+  assert.deepEqual(rowWorkflowDecisions(list, 'wt1').map((d) => d.runId), ['r1', 'r2'])
+  assert.deepEqual(rowWorkflowDecisions(list, undefined), [], 'a row the server has no id for')
+  assert.deepEqual(rowWorkflowDecisions(undefined, 'wt1'), [], 'an older server sends no pendingDecisions')
+  assert.deepEqual(rowWorkflowDecisions(list, 'wt9'), [])
+})
+
+test('rowReason: a waiting workflow decision takes the second line after a session decision, before a PR notice', () => {
+  const one = rowReason({ missing: false, questions: [], workflowDecisions: [{ workflowName: 'Release' }], prNotice: 'Checks failed' })
+  assert.deepEqual(one, { kind: 'workflow', text: 'Decision waiting: Release', title: 'A workflow waits for your answer:\nRelease' })
+  assert.equal(rowReason({ missing: false, questions: [], workflowDecisions: [{ workflowName: 'A' }, { workflowName: 'B' }] }).text, 'Decision waiting: A (+1)')
+  assert.equal(rowReason({ missing: false, questions: ['Q?'], workflowDecisions: [{ workflowName: 'A' }] }).kind, 'decision')
+  assert.equal(rowReason({ missing: true, questions: [], workflowDecisions: [{ workflowName: 'A' }] }).kind, 'missing')
+  assert.equal(rowReason({ missing: false, questions: [], workflowDecisions: [] }), null)
+  assert.equal(attentionGroup('idle', 'workflow'), 'needs')
 })

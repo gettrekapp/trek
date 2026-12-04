@@ -1434,6 +1434,7 @@ test('workflows: save, delete and run wait for the rev they report; a run names 
   await backend.workflows.runs.list()
   assert.deepEqual(await backend.workflows.runs.get('run1'), { id: 'run1', steps: [] })
   await backend.workflows.runs.cancel('run1')
+  assert.equal(await backend.workflows.runs.answer('run1', 'ask', 3, 'approve'), undefined)
   assert.deepEqual(calls, [
     ['workflow.save', { projectId: 'p1', workflow: draft }],
     ['workflow.save', { projectId: 'p1', workflow: { ...draft, id: 'wf1' }, expectedVersion: 1 }],
@@ -1444,7 +1445,8 @@ test('workflows: save, delete and run wait for the rev they report; a run names 
     ['workflowRun.list', { projectId: 'p1', workflowId: 'wf1', limit: 50 }],
     ['workflowRun.list', { projectId: 'p1' }],
     ['workflowRun.get', { projectId: 'p1', runId: 'run1' }],
-    ['workflowRun.cancel', { projectId: 'p1', runId: 'run1' }]
+    ['workflowRun.cancel', { projectId: 'p1', runId: 'run1' }],
+    ['workflowRun.answer', { projectId: 'p1', runId: 'run1', nodeId: 'ask', step: 3, key: 'approve' }]
   ])
   assert.deepEqual(waits, [rev, rev, rev, rev, rev, rev])
 })
@@ -1473,4 +1475,5 @@ test("an empty window's workflows reject", async () => {
   await assert.rejects(idleBackend.workflows.runs.list(), /No project is open/)
   await assert.rejects(idleBackend.workflows.runs.get('run1'), /No project is open/)
   await assert.rejects(idleBackend.workflows.runs.cancel('run1'), /No project is open/)
+  await assert.rejects(idleBackend.workflows.runs.answer('run1', 'ask', 0, 'approve'), /No project is open/)
 })

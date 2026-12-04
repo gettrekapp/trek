@@ -3,7 +3,7 @@
 // session events and timers resume it. One loop per run; runs are independent. Nothing a handler
 // or the store throws escapes: a step fails, or the run fails with an internal error.
 import type { Project } from '../../../src/shared/model/types'
-import type { NodeKind, RunSubject, StepRecord, WorkflowNode, WorkflowRun, WorkflowRunSummary } from '../../../src/shared/model/workflows.ts'
+import type { NodeKind, PendingWorkflowDecision, RunSubject, StepRecord, WorkflowNode, WorkflowRun, WorkflowRunSummary } from '../../../src/shared/model/workflows.ts'
 import { MAX_RUN_INPUT_TEXT, MAX_RUN_STEPS } from '../../../src/shared/model/workflows.ts'
 import { NODE_DEFS, portsOf } from '../../../src/shared/workflows/registry.ts'
 import { validateWorkflow } from '../../../src/shared/workflows/validate.ts'
@@ -33,6 +33,8 @@ export interface EngineDeps {
   newId?: () => string
   /** Timers for Wait and timeouts; tests pass a fake */
   timers?: EngineTimers
+  /** A project's pendingDecisions changed (the attention topic lists them); server.ts republishes attention */
+  onDecisionsChange?: () => void
 }
 
 export interface StartRequest {
@@ -137,6 +139,26 @@ export class WorkflowEngine {
     return structuredClone(run)
   }
 
+  /**
+   * Answers a Request decision (`workflowRun.answer`): the run must be waiting for a decision at
+   * `nodeId`, on the step at index `step` (a loop's later visit to the node is a new step, so a late
+   * click meant for an earlier visit is refused). The run leaves waiting before this returns, so a
+   * second answer gets CONFLICT (the first wins). `by` is who answered: the client kind.
+   */
+  answer(projectId: string, runId: string, nodeId: string, step: number, key: string, by: string): void {
+    if (this.stopped) throw codedError('TOOL_ERROR', 'the workflow engine is stopped')
+    const run = this.deps.runs.get(projectId, runId)
+    if (!run) throw codedError('NOT_FOUND', `No workflow run with id "${runId}"`)
+    if (!isActive(run)) throw codedError('CONFLICT', `the run already ${run.status}`)
+    const wait = run.wait
+    const waiting = run.steps.at(-1)
+    if (run.status !== 'waiting' || wait?.kind !== 'decision' || step !== run.steps.length - 1 || waiting?.status !== 'waiting' || waiting.nodeId !== nodeId) {
+      throw codedError('CONFLICT', 'already answered')
+    }
+    if (!wait.options.some((o) => o.key === key)) throw bad(`${key} isn't one of the options`)
+    this.resume(run, { kind: 'decision', key, by })
+  }
+
   /** A session's status changed (from the activity feed) */
   onSessionStatus(projectId: string, sessionId: string, status: string): void {
     if (this.stopped) return
@@ -178,16 +200,21 @@ export class WorkflowEngine {
     for (const { id: projectId } of this.deps.projects.list()) {
       try {
         const runs = this.deps.runs.list(projectId)
-        const active = runs.filter(isActive).sort((a, b) => a.startedAt - b.startedAt).map(summaryOf)
+        const active = runs.filter(isActive).sort((a, b) => a.startedAt - b.startedAt)
+        const summaries = active.map(summaryOf)
+        const pending = pendingDecisionsOf(active)
+        let changed = false
         this.deps.projects.apply(projectId, (d: Project) => {
           for (const w of d.workflows ?? []) {
             const newest = runs.filter((r) => r.workflowId === w.id).reduce<WorkflowRun | undefined>((best, r) => (!best || isNewer(r, best) ? r : best), undefined)
             if (newest) w.lastRun = summaryOf(newest)
             else delete w.lastRun
           }
-          if (active.length) d.workflowRuns = active
+          if (summaries.length) d.workflowRuns = summaries
           else delete d.workflowRuns
+          changed = setPending(d, pending)
         })
+        if (changed) this.deps.onDecisionsChange?.()
       } catch (err) {
         this.log(`[workflows] project ${projectId}: could not rebuild its run summaries: ${messageOf(err)}`)
       }
@@ -344,7 +371,8 @@ export class WorkflowEngine {
     const at = wait.kind === 'time' ? wait.at : wait.timeoutAt
     const event: WaitEvent = wait.kind === 'time' ? { kind: 'time' } : { kind: 'timeout' }
     this.disarm(run.id)
-    this.armed.set(run.id, this.timers.set(() => this.resume(run, event), Math.max(0, at - this.deps.env.now())))
+    // A Request decision without a time limit has no timer: it waits for its answer (or a cancel) alone
+    if (at !== undefined) this.armed.set(run.id, this.timers.set(() => this.resume(run, event), Math.max(0, at - this.deps.env.now())))
     if (wait.kind === 'session') {
       const found = this.deps.env.sessionStatus(run.projectId, wait.sessionId)
       const status = found?.status
@@ -457,7 +485,10 @@ export class WorkflowEngine {
     run.updatedAt = this.deps.env.now()
     this.deps.runs.save(run)
     const summary = summaryOf(run)
-    const active = this.deps.runs.active().filter((r) => r.projectId === run.projectId).map(summaryOf)
+    const mine = this.deps.runs.active().filter((r) => r.projectId === run.projectId)
+    const active = mine.map(summaryOf)
+    const pending = pendingDecisionsOf(mine)
+    let changed = false
     try {
       this.deps.projects.apply(run.projectId, (d: Project) => {
         const w = d.workflows?.find((x) => x.id === run.workflowId)
@@ -466,11 +497,13 @@ export class WorkflowEngine {
         if (w && newest) w.lastRun = summary
         if (active.length) d.workflowRuns = active
         else delete d.workflowRuns
+        changed = setPending(d, pending)
       })
     } catch (err) {
       // The project is gone: the run stays in the store until the project's runs are removed.
       this.log(`[workflows] run ${run.id}: ${messageOf(err)}`)
     }
+    if (changed) this.deps.onDecisionsChange?.()
   }
 }
 
@@ -480,6 +513,30 @@ export function summaryOf(r: WorkflowRun): WorkflowRunSummary {
     id: r.id, workflowId: r.workflowId, status: r.status, subject: r.subject, by: r.trigger.by, startedAt: r.startedAt, updatedAt: r.updatedAt,
     ...(r.endedAt !== undefined ? { endedAt: r.endedAt } : {}), ...(nodeId ? { nodeId } : {}), ...(r.error ? { error: r.error } : {})
   }
+}
+
+/** The Request decisions these runs wait on, oldest first (then by run id) */
+export function pendingDecisionsOf(runs: readonly WorkflowRun[]): PendingWorkflowDecision[] {
+  const out: PendingWorkflowDecision[] = []
+  for (const r of runs) {
+    const wait = r.wait
+    const step = r.steps.length - 1
+    const record = r.steps[step]
+    if (r.status !== 'waiting' || wait?.kind !== 'decision' || record?.status !== 'waiting') continue
+    out.push({
+      runId: r.id, workflowId: r.workflowId, workflowName: r.workflowName, nodeId: record.nodeId, step,
+      question: wait.question, options: wait.options, worktreeId: r.subject?.worktreeId ?? null, since: record.startedAt
+    })
+  }
+  return out.sort((a, b) => a.since - b.since || (a.runId < b.runId ? -1 : a.runId > b.runId ? 1 : 0))
+}
+
+/** Sets (or, when empty, removes) the project's pendingDecisions; whether that changed them */
+function setPending(d: Project, pending: PendingWorkflowDecision[]): boolean {
+  const before = JSON.stringify(d.pendingDecisions ?? [])
+  if (pending.length) d.pendingDecisions = pending
+  else delete d.pendingDecisions
+  return before !== JSON.stringify(pending)
 }
 
 /** Newest by start time, then id, so runs started in the same millisecond don't take turns */

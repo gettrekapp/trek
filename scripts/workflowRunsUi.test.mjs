@@ -1,7 +1,7 @@
 // scripts/workflowRunsUi.test.mjs — the Workflows page's Runs tab helpers (src/renderer/src/workflowRuns.ts).
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { byLabel, decisionBars, decisionConfidenceLine, decisionProviderLine, decisionUsageText, runDuration, runFollowKey, runsListKey, stepRows, subjectLabel, subjectWorktree, valueText } from '../src/renderer/src/workflowRuns.ts'
+import { answerErrorText, answeredByText, byLabel, decisionBars, decisionConfidenceLine, decisionProviderLine, decisionUsageText, runDuration, runFollowKey, runsListKey, requestAnswerLabel, requestWait, stepRows, subjectLabel, subjectWorktree, valueText } from '../src/renderer/src/workflowRuns.ts'
 
 const summary = (over = {}) => ({ id: 'r1', workflowId: 'w', status: 'running', subject: null, by: 'user', startedAt: 1, updatedAt: 5, ...over })
 
@@ -137,4 +137,77 @@ test('decisionUsageText / decisionConfidenceLine', () => {
   assert.equal(decisionConfidenceLine({ provider: 'jev', lowConfidence: false, state: {} }, 'bug'), null)
   assert.equal(decisionConfidenceLine({ provider: 'jev', lowConfidence: true, state: {} }, 'low_confidence'), 'Under the confidence threshold: it took low_confidence')
   assert.equal(decisionConfidenceLine({ provider: 'jev', lowConfidence: true, state: {} }, 'bug'), 'Under the confidence threshold: with low_confidence unconnected, it took the top answer')
+})
+
+const waitingRun = (over = {}) => ({
+  status: 'waiting',
+  wait: { kind: 'decision', question: 'Ship it?', options: [{ key: 'approve', label: 'Approve' }, { key: 'reject', label: 'Reject' }], timeoutAt: 9_000 },
+  steps: [
+    { nodeId: 'trigger', kind: 'trigger.manual', status: 'succeeded', port: 'next', startedAt: 1 },
+    { nodeId: 'request1', kind: 'decide.request', status: 'waiting', inputs: { question: 'Ship it?' }, startedAt: 2 }
+  ],
+  ...over
+})
+
+test('requestWait: the decision a run waits on, at its waiting step; null for any other wait or state', () => {
+  assert.deepEqual(requestWait(waitingRun()), {
+    nodeId: 'request1',
+    step: 1,
+    question: 'Ship it?',
+    options: [
+      { key: 'approve', label: 'Approve' },
+      { key: 'reject', label: 'Reject' }
+    ],
+    timeoutAt: 9_000
+  })
+  const { timeoutAt: _, ...noLimit } = waitingRun().wait
+  assert.equal('timeoutAt' in requestWait(waitingRun({ wait: noLimit })), false)
+  assert.equal(requestWait(waitingRun({ wait: { kind: 'time', at: 5 } })), null)
+  assert.equal(requestWait(waitingRun({ status: 'running' })), null)
+  assert.equal(requestWait(waitingRun({ wait: undefined })), null)
+  assert.equal(requestWait(waitingRun({ steps: waitingRun().steps.slice(0, 1) })), null, 'no waiting step')
+})
+
+test('requestWait: a loop back through the node waits at its latest step', () => {
+  const steps = [
+    { nodeId: 'request1', kind: 'decide.request', status: 'succeeded', port: 'reject', startedAt: 1 },
+    { nodeId: 'fix', kind: 'action.shell', status: 'succeeded', port: 'next', startedAt: 2 },
+    { nodeId: 'request1', kind: 'decide.request', status: 'waiting', startedAt: 3 }
+  ]
+  assert.equal(requestWait(waitingRun({ steps })).step, 2)
+})
+
+test('answeredByText: where it was answered, or that nobody did', () => {
+  assert.equal(answeredByText('desktop'), 'Answered on desktop')
+  assert.equal(answeredByText('web'), 'Answered on web')
+  assert.equal(answeredByText('phone'), 'Answered on phone')
+  assert.equal(answeredByText(''), 'Timed out')
+})
+
+test('answerErrorText: an answer someone else gave first, in plain words; other refusals as the server says', () => {
+  assert.equal(answerErrorText({ code: 'CONFLICT', message: 'already answered' }, 'already answered'), 'Someone already answered this')
+  assert.equal(answerErrorText({ code: 'CONFLICT', message: 'the run already cancelled' }, 'the run already cancelled'), 'the run already cancelled')
+  assert.equal(answerErrorText({ code: 'BAD_REQUEST', message: "x isn't one of the options" }, "x isn't one of the options"), "x isn't one of the options")
+  assert.equal(answerErrorText({ code: 'NOT_CONNECTED' }, null), null, 'nothing when the window says nothing')
+})
+
+test('stepRows: a Request decision step keeps who answered', () => {
+  const [row] = stepRows({ steps: [{ nodeId: 'request1', kind: 'decide.request', status: 'succeeded', port: 'approve', outputs: { answer: 'approve', answeredBy: 'web' }, startedAt: 1 }] })
+  assert.equal(row.answeredBy, 'web')
+  const [plain] = stepRows({ steps: [{ nodeId: 's', kind: 'action.shell', status: 'succeeded', outputs: { answeredBy: 'web' }, startedAt: 1 }] })
+  assert.equal('answeredBy' in plain, false, 'only a Request decision step has one')
+})
+
+test('requestAnswerLabel: the label of the answer picked, from the run\'s snapshot; null when it timed out or the option is gone', () => {
+  const snapshot = {
+    inputs: [],
+    edges: [],
+    nodes: [{ id: 'request1', kind: 'decide.request', config: { question: 'Ship?', options: [{ key: 'approve', label: 'Approve' }, { key: 'reject', label: '  Hold it ' }, { key: 'blank', label: '   ' }] } }]
+  }
+  const row = (answer, answeredBy) => ({ nodeId: 'request1', kind: 'decide.request', outputs: [{ name: 'answer', text: answer, long: false }], answeredBy })
+  assert.equal(requestAnswerLabel({ snapshot }, row('reject', 'desktop')), 'Hold it')
+  assert.equal(requestAnswerLabel({ snapshot }, row('blank', 'web')), null, 'a blank label is none')
+  assert.equal(requestAnswerLabel({ snapshot }, row('timeout', '')), null)
+  assert.equal(requestAnswerLabel({ snapshot }, row('gone', 'web')), null)
+  assert.equal(requestAnswerLabel({ snapshot: { ...snapshot, nodes: [] } }, row('reject', 'web')), null)
 })

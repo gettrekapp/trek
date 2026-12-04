@@ -14,6 +14,7 @@ import {
   defaultConfig,
   disconnect,
   freeSpot,
+  minutesText,
   graphOf,
   moveDecideOption,
   moveNodes,
@@ -27,15 +28,17 @@ import {
   removeDecideOption,
   removeElements,
   renameDecideKey,
+  reservedKeys,
   sameGraph,
   setConfig,
   setDecideMode,
   setOnError,
+  setRequestTimeout,
   targetChoices,
   thresholdConfig,
   thresholdText
 } from '../src/renderer/src/workflowGraph.ts'
-import { MAX_WORKFLOW_NODES } from '../src/shared/model/workflows.ts'
+import { MAX_WORKFLOW_NODES, REQUEST_RESERVED_KEYS } from '../src/shared/model/workflows.ts'
 import { NODE_DEFS } from '../src/shared/workflows/registry.ts'
 import { validateWorkflow } from '../src/shared/workflows/validate.ts'
 
@@ -73,6 +76,9 @@ test('defaultConfig: every kind has one, and each passes its own check except fo
   })
   assert.deepEqual(NODE_DEFS['decide.ask'].check(defaultConfig('decide.ask', ctx)).map((p) => p.field), ['question'])
   assert.equal(newNodeId('decide.ask', ['decide1']), 'decide2')
+  assert.deepEqual(defaultConfig('decide.request', ctx), { question: '', options: [{ key: 'approve', label: 'Approve' }, { key: 'reject', label: 'Reject' }] })
+  assert.deepEqual(NODE_DEFS['decide.request'].check(defaultConfig('decide.request', ctx)).map((p) => p.field), ['question'])
+  assert.equal(newNodeId('decide.request', ['request1']), 'request2')
 })
 
 test('newNodeId: the kind\'s base and the smallest free number', () => {
@@ -318,7 +324,7 @@ test('paletteGroups: the Decide group only when the server has it; quick-add fol
     paletteGroups(false).map((g) => g.group),
     ['trigger', 'action', 'logic']
   )
-  assert.deepEqual(PALETTE.find((g) => g.group === 'decide')?.kinds, ['decide.ask'])
+  assert.deepEqual(PALETTE.find((g) => g.group === 'decide')?.kinds, ['decide.ask', 'decide.request'])
   assert.equal(quickAddItems(base(), 'decide', paletteGroups(false)).includes('decide.ask'), false)
   assert.equal(quickAddItems(base(), '', paletteGroups(false)).includes('decide.ask'), false, 'not even with no query')
   assert.equal(quickAddItems(base(), 'decide', paletteGroups(true)).includes('decide.ask'), true)
@@ -539,6 +545,17 @@ test('thresholdConfig: a decimal as a number, anything else as typed', () => {
   assert.equal(thresholdConfig('0.50'), 0.5)
 })
 
+test('minutesText: a time limit field keeps its typed text while it still means the stored value, else the stored value', () => {
+  assert.equal(minutesText('07', 7), '07', 'a leading zero stays while typing')
+  assert.equal(minutesText('15 ', 15), '15 ', 'a trailing space stays')
+  assert.equal(minutesText('1.', '1.'), '1.', 'invalid text stays as typed (its check flags it)')
+  assert.equal(minutesText('', undefined), '')
+  assert.equal(minutesText('  ', undefined), '  ', 'blank is no limit, and stays as typed')
+  assert.equal(minutesText('15', 30), '30', 'changed elsewhere (undo, another window): the stored value')
+  assert.equal(minutesText('15', undefined), '', 'cleared elsewhere')
+  assert.equal(minutesText('', 20), '20')
+})
+
 test('thresholdText: the typed text while it still means the stored value, else the stored value', () => {
   assert.equal(thresholdText('0.', 0), '0.', 'typing 0.8: the dot stays')
   assert.equal(thresholdText('0.0', 0), '0.0')
@@ -547,4 +564,107 @@ test('thresholdText: the typed text while it still means the stored value, else 
   assert.equal(thresholdText('0.', 0.6), '0.6', 'changed elsewhere (undo, another window): the stored value')
   assert.equal(thresholdText('', undefined), '')
   assert.equal(thresholdText('0.5', undefined), '', 'cleared elsewhere')
+})
+
+const requestNode = (config = {}) =>
+  node('request1', 'decide.request', { question: 'Ship it?', options: [{ key: 'approve', label: 'Approve' }, { key: 'reject', label: 'Reject' }], ...config }, 280, 0)
+const requestGraph = (config) => ({
+  nodes: [node('trigger', 'trigger.manual'), requestNode(config), node('end', 'logic.end', {}, 560, 0)],
+  edges: [edge('trigger', 'next', 'request1'), edge('request1', 'approve', 'end'), edge('request1', 'reject', 'end')]
+})
+const opts = (g, id = 'request1') => g.nodes.find((n) => n.id === id).config.options
+
+test('defaultConfig: a Request decision starts with Approve and Reject, no question, no time limit', () => {
+  assert.deepEqual(defaultConfig('decide.request', ctx), {
+    question: '',
+    options: [
+      { key: 'approve', label: 'Approve' },
+      { key: 'reject', label: 'Reject' }
+    ]
+  })
+  assert.equal(newNodeId('decide.request', ['request1']), 'request2')
+  assert.equal(KIND_LINES['decide.request'], 'Waits for you to choose')
+})
+
+test('paletteGroups: each Decide kind follows its own feature; the group goes when it has none', () => {
+  const decideKinds = (groups) => groups.find((g) => g.group === 'decide')?.kinds
+  assert.deepEqual(decideKinds(paletteGroups(true, true)), ['decide.ask', 'decide.request'])
+  assert.deepEqual(decideKinds(paletteGroups(true, false)), ['decide.ask'])
+  assert.deepEqual(decideKinds(paletteGroups(false, true)), ['decide.request'])
+  assert.equal(decideKinds(paletteGroups(false, false)), undefined)
+  assert.deepEqual(decideKinds(paletteGroups(true)), ['decide.ask'], 'without the second flag, no Request decision (fail safe)')
+  assert.equal(quickAddItems(base(), 'request', paletteGroups(true, false)).includes('decide.request'), false)
+  assert.equal(quickAddItems(base(), 'request', paletteGroups(false, true)).includes('decide.request'), true)
+  assert.equal(quickAddItems(base(), '').includes('decide.request'), false, 'without groups, none')
+})
+
+test('decideKeyProblem: a Request decision reserves timeout and error, not low_confidence', () => {
+  const reserved = reservedKeys('decide.request')
+  assert.deepEqual([...reserved], [...REQUEST_RESERVED_KEYS])
+  assert.match(decideKeyProblem(['approve', 'reject'], 0, 'timeout', reserved), /taken/)
+  assert.match(decideKeyProblem(['approve', 'reject'], 0, 'error', reserved), /taken/)
+  assert.equal(decideKeyProblem(['approve', 'reject'], 0, 'low_confidence', reserved), null)
+  assert.equal(decideKeyProblem(['approve', 'reject'], 0, 'timeout'), null, 'a Decide step may use timeout')
+  assert.match(decideKeyProblem(['approve', 'reject'], 0, 'low_confidence'), /taken/, 'a Decide step reserves low_confidence')
+})
+
+test('renameDecideKey on a Request decision: the label stays, the connection moves; a reserved key is refused', () => {
+  const g = renameDecideKey(requestGraph(), 'request1', 'approve', 'ship', 0)
+  assert.deepEqual(opts(g), [
+    { key: 'ship', label: 'Approve' },
+    { key: 'reject', label: 'Reject' }
+  ])
+  assert.deepEqual(
+    g.edges.find((e) => e.from.node === 'request1' && e.from.port === 'ship'),
+    { id: 'request1-ship', from: { node: 'request1', port: 'ship' }, to: { node: 'end' } }
+  )
+  assert.equal(g.edges.some((e) => e.from.port === 'approve'), false)
+  assert.equal(renameDecideKey(requestGraph(), 'request1', 'approve', 'timeout'), null)
+})
+
+test('removeDecideOption, addDecideOption, moveDecideOption on a Request decision keep the labels', () => {
+  const removed = removeDecideOption(requestGraph(), 'request1', 'reject', 1)
+  assert.deepEqual(opts(removed), [{ key: 'approve', label: 'Approve' }])
+  assert.equal(removed.edges.some((e) => e.from.port === 'reject'), false)
+  const added = addDecideOption(requestGraph(), 'request1')
+  assert.deepEqual(opts(added).at(-1), { key: 'option_a', label: '' })
+  const moved = moveDecideOption(requestGraph(), 'request1', 0, 1)
+  assert.deepEqual(opts(moved).map((o) => o.label), ['Reject', 'Approve'])
+  const g = requestGraph()
+  assert.equal(setDecideMode(g, 'request1', 'yesno'), g, 'a Request decision has no mode')
+})
+
+test('Request decision options with a duplicate key: act on the one row; its connection stays while the key remains', () => {
+  const dup = {
+    ...requestGraph(),
+    nodes: [
+      node('trigger', 'trigger.manual'),
+      requestNode({ options: [{ key: 'approve', label: 'Yes' }, { key: 'approve', label: 'Sure' }, { key: 'reject', label: 'No' }] }),
+      node('end', 'logic.end', {}, 560, 0)
+    ]
+  }
+  const renamed = renameDecideKey(dup, 'request1', 'approve', 'ship', 1)
+  assert.deepEqual(opts(renamed).map((o) => [o.key, o.label]), [['approve', 'Yes'], ['ship', 'Sure'], ['reject', 'No']])
+  assert.ok(renamed.edges.some((e) => e.from.port === 'approve'), 'another option still has approve')
+  const removed = removeDecideOption(dup, 'request1', 'approve', 1)
+  assert.deepEqual(opts(removed).map((o) => o.label), ['Yes', 'No'])
+  assert.ok(removed.edges.some((e) => e.from.port === 'approve'))
+})
+
+test('setRequestTimeout: a time limit adds the timeout way out; clearing it drops its connection, in one graph', () => {
+  const on = setRequestTimeout(requestGraph(), 'request1', 30)
+  assert.equal(on.nodes[1].config.timeoutMinutes, 30)
+  const wired = connect(on, 'request1', 'timeout', 'end')
+  assert.ok(wired.edges.some((e) => e.from.port === 'timeout'))
+  const off = setRequestTimeout(wired, 'request1', undefined)
+  assert.equal('timeoutMinutes' in off.nodes[1].config, false)
+  assert.equal(off.edges.some((e) => e.from.port === 'timeout'), false)
+  assert.equal(setRequestTimeout(requestGraph(), 'request1', '3x').nodes[1].config.timeoutMinutes, '3x', 'typed text kept for the check to flag')
+  for (const blank of ['', '  ']) {
+    const cleared = setRequestTimeout(wired, 'request1', blank)
+    assert.equal('timeoutMinutes' in cleared.nodes[1].config, false, `cleared by ${JSON.stringify(blank)}: no timeout port`)
+    assert.equal(cleared.edges.some((e) => e.from.port === 'timeout'), false)
+  }
+  const ask = decideGraph()
+  assert.equal(setRequestTimeout(ask, 'decide1', 30), ask, 'only a Request decision has a time limit')
 })

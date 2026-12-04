@@ -64,5 +64,7 @@ export function checks(backend: WindowBackend): void {
   assertType<Returns<typeof workflows.runs.list, Promise<WorkflowRunSummary[]>>>()
   assertType<Returns<typeof workflows.runs.get, Promise<WorkflowRun>>>()
   assertType<Returns<typeof workflows.runs.cancel, Promise<void>>>()
+  assertType<Returns<typeof workflows.runs.answer, Promise<void>>>()
+  assertType<Equal<Parameters<typeof workflows.runs.answer>, [runId: string, nodeId: string, step: number, key: string]>>()
   assertType<Returns<typeof workflows.decideStatus, Promise<DecideAvailability>>>()
 }

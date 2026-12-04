@@ -102,7 +102,7 @@ export function isQueryReply(data: string): boolean {
 
 /**
  * The `attention` topic's entries: sessions in attention or done, or with an open decision, and
- * worktrees with a pull request notice (5c-1), oldest first.
+ * worktrees with a pull request notice (5c-1), and workflow runs' waiting Request decisions (W2b), oldest first.
  * A flagged session with no `since` yet gets now, stored into `since` so it stays the same on the next publish.
  */
 export function attentionEntries(
@@ -156,6 +156,21 @@ export function attentionEntries(
           entries.push(entry)
         }
       }
+    }
+    // A workflow's Request decision waiting for an answer (W2b): the run's worktree's entry, with no session
+    for (const d of project.pendingDecisions ?? []) {
+      const entry: AttentionEntry = {
+        projectId: project.id,
+        worktreeId: d.worktreeId,
+        sessionId: '',
+        title: d.workflowName,
+        status: 'attention',
+        since: d.since,
+        projectName: project.name,
+        workflowDecision: { runId: d.runId, workflowId: d.workflowId, workflowName: d.workflowName, nodeId: d.nodeId, step: d.step, question: d.question }
+      }
+      if (project.settings.audioAlerts === true) entry.audioAlerts = true
+      entries.push(entry)
     }
   }
   return entries.sort((a, b) => a.since - b.since)

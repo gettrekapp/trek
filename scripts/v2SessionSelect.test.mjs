@@ -104,3 +104,15 @@ test('the view is reported the first time, even empty, then only when it changes
   report([])
   assert.deepEqual(sent, [[], ['s1'], []], 'a reloaded window clears what main kept from before')
 })
+
+test("a workflow decision's select opens its run once the window shows the project; the open run is reported in view", () => {
+  const wfSelect = { projectId: 'p1', sessionId: '', worktreeId: null, workflowRun: { workflowId: 'w1', runId: 'r1' } }
+  assert.deepEqual(selectStep(wfSelect, view({ here: null })), { wait: true })
+  assert.deepEqual(selectStep(wfSelect, view({ projected: false })), { wait: true })
+  assert.deepEqual(selectStep(wfSelect, view()), { workflow: { workflowId: 'w1', runId: 'r1' } })
+  assert.deepEqual(selectStep(wfSelect, view(), { revealOnly: true }), { workflow: { workflowId: 'w1', runId: 'r1' } })
+  assert.deepEqual(selectStep(wfSelect, view({ here: { serverEntryId: 'box', projectId: 'p2' } })), { drop: true })
+  assert.deepEqual(sessionsInView(state({ workflowRunInView: 'r1' })), ['s1', 'run:r1'])
+  assert.deepEqual(sessionsInView(state({ workflowRunInView: null })), ['s1'])
+  assert.deepEqual(sessionsInView(state({ serverWindow: null, workflowRunInView: 'r1' })), [], 'a file window reports none')
+})

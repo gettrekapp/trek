@@ -1,10 +1,11 @@
 // The Workflows page's Runs tab, pure: run words, durations, a run's step records as the run view
 // shows them, and when the window refetches. There is no workflows topic: an active run's summary in
 // Project.workflowRuns moves (updatedAt) with every change to the run and drops out when it ends.
-import type { DecisionRecord, RunStatus, RunSubject, StepStatus, WorkflowRun, WorkflowRunSummary } from '../../shared/model/workflows.ts'
-import { NODE_DEFS, isNodeKind } from '../../shared/workflows/registry.ts'
+import type { DecisionRecord, RequestOption, RunStatus, RunSubject, StepStatus, WorkflowRun, WorkflowRunSummary } from '../../shared/model/workflows.ts'
+import { NODE_DEFS, isNodeKind, requestOptions } from '../../shared/workflows/registry.ts'
 import { mentionsJevFailure } from '../../shared/workflows/decide.ts'
 import type { GitWorktreeInfo } from '../../shared/types'
+import { errorCode } from './v2/errors.ts'
 
 export const RUN_STATUS_WORDS: Record<RunStatus, string> = {
   queued: 'Queued',
@@ -89,6 +90,8 @@ export interface StepRow {
   decision?: DecisionRecord
   /** A Decide step's answer as recorded (null: an invalid agent reply sent to low_confidence); absent without one */
   answer?: string | null
+  /** A Request decision step's `answeredBy` as recorded ('' when it timed out); absent without one */
+  answeredBy?: string
   inputs: StepField[]
   outputs: StepField[]
 }
@@ -123,6 +126,7 @@ export function stepRows(run: Pick<WorkflowRun, 'steps'>): StepRow[] {
     ...(s.sessionId ? { sessionId: s.sessionId } : {}),
     ...(s.decision ? { decision: s.decision } : {}),
     ...(s.decision && s.outputs && (typeof s.outputs.answer === 'string' || s.outputs.answer === null) ? { answer: s.outputs.answer } : {}),
+    ...(s.kind === 'decide.request' && typeof s.outputs?.answeredBy === 'string' ? { answeredBy: s.outputs.answeredBy } : {}),
     inputs: fields(s.inputs),
     outputs: fields(s.outputs)
   }))
@@ -176,4 +180,48 @@ export function decisionUsageText(d: DecisionRecord): string | null {
 export function decisionConfidenceLine(d: DecisionRecord, port: string | undefined): string | null {
   if (!d.lowConfidence) return null
   return port === 'low_confidence' ? 'Under the confidence threshold: it took low_confidence' : 'Under the confidence threshold: with low_confidence unconnected, it took the top answer'
+}
+
+/** A waiting Request decision (W2b): the step it waits at (node and index in the run's steps), its question, answers and time limit */
+export interface RequestWait {
+  nodeId: string
+  /** The waiting step's index in `run.steps`: an answer names it, so a late click can't answer a later visit of the node */
+  step: number
+  question: string
+  options: RequestOption[]
+  timeoutAt?: number
+}
+
+/** The decision a run waits on (a Request decision step, W2b); null for any other wait or state */
+export function requestWait(run: Pick<WorkflowRun, 'status' | 'wait' | 'steps'>): RequestWait | null {
+  if (run.status !== 'waiting' || run.wait?.kind !== 'decision') return null
+  let step = run.steps.length - 1
+  while (step >= 0 && run.steps[step].status !== 'waiting') step--
+  if (step < 0) return null
+  const { question, options, timeoutAt } = run.wait
+  return { nodeId: run.steps[step].nodeId, step, question, options, ...(timeoutAt !== undefined ? { timeoutAt } : {}) }
+}
+
+/** Who answered a Request decision: the kind of client it came from ('desktop', 'web', 'phone'), or '' when its time limit ran out */
+export function answeredByText(by: string): string {
+  return by === '' ? 'Timed out' : `Answered on ${by}`
+}
+
+/**
+ * An answer's refusal as the panel says it: `inline` is the window's line for it (null: say nothing,
+ * as when the connection dropped). Another window or the phone answering first reads as such.
+ */
+export function answerErrorText(err: unknown, inline: string | null): string | null {
+  if (inline === null) return null
+  return errorCode(err) === 'CONFLICT' && inline === 'already answered' ? 'Someone already answered this' : inline
+}
+
+/** The label of the answer a Request decision step's record picked, from the run's snapshot of the node (the record keeps only the key); null when it timed out or the option isn't there */
+export function requestAnswerLabel(run: Pick<WorkflowRun, 'snapshot'>, row: Pick<StepRow, 'nodeId' | 'kind' | 'outputs' | 'answeredBy'>): string | null {
+  if (row.kind !== 'decide.request' || !row.answeredBy) return null
+  const key = row.outputs.find((f) => f.name === 'answer')?.text
+  const node = run.snapshot.nodes.find((n) => n.id === row.nodeId)
+  if (key === undefined || !node) return null
+  // Trimmed, as the step trims the labels it waits with
+  return requestOptions(node.config).find((o) => o.key === key)?.label.trim() || null
 }

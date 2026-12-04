@@ -193,6 +193,7 @@ function settingsOf(file: ProjectFile): ProjectSettings {
     tasks: _tk,
     workflows: _wf,
     workflowRuns: _wr,
+    pendingDecisions: _pd,
     // Legacy root keys a v3 file may still carry
     repositoryPath: _rp,
     worktrees: _w,

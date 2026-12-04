@@ -8,7 +8,7 @@ import { evalExpr } from '../../../src/shared/workflows/expr.ts'
 import { renderShellCommand, renderTemplate } from '../../../src/shared/workflows/template.ts'
 import { subjectWorktree } from './values.ts'
 import { resolveDecideProvider, type DecideAvailability } from '../../../src/shared/workflows/validate.ts'
-import { decideKeys } from '../../../src/shared/workflows/registry.ts'
+import { decideKeys, requestOptions } from '../../../src/shared/workflows/registry.ts'
 import { JEV_NEEDS_KEY, afterJevFailed, agentPrompt, agentRetryPrompt, decideStateOf, fromJev, jevQuestion, parseAgentReply, type DecideAnswer } from '../../../src/shared/workflows/decide.ts'
 import { DEFAULT_AGENT_ID } from '../../../src/shared/plugins/agents.ts'
 import type { DecisionReply, DecisionRequest } from '../../../src/shared/plugins/decisions.ts'
@@ -52,7 +52,12 @@ export type NodeResult =
   | { port: string; outputs?: Record<string, unknown>; inputs?: Record<string, unknown>; sessionId?: string; subject?: RunSubject; decision?: DecisionRecord }
   | { wait: WaitCondition; outputs?: Record<string, unknown>; inputs?: Record<string, unknown>; sessionId?: string }
 
-export type WaitEvent = { kind: 'session'; status: 'done' | 'complete' | 'exited' } | { kind: 'time' } | { kind: 'timeout' }
+export type WaitEvent =
+  | { kind: 'session'; status: 'done' | 'complete' | 'exited' }
+  | { kind: 'time' }
+  | { kind: 'timeout' }
+  /** Request decision (W2b): someone picked `key`; `by` the client kind (`desktop`, `web`, `phone`) */
+  | { kind: 'decision'; key: string; by: string }
 
 export interface NodeRunContext {
   project: Project
@@ -98,6 +103,32 @@ function branchOf(ctx: NodeRunContext): { repoId: string; branch: string; path: 
 }
 
 const next = async (): Promise<NodeResult> => ({ port: 'next' })
+
+/** A Request decision's question, as the project topic and notifications carry it */
+const MAX_REQUEST_QUESTION = 1000
+const cut = (text: string, max: number): string => (Array.from(text).length > max ? `${Array.from(text).slice(0, max - 1).join('')}…` : text)
+
+/**
+ * A Request decision step (W2b, PROTOCOL.md "The Request decision step"): renders the question and
+ * waits for someone to pick an option (workflowRun.answer), or for its time limit when it has one.
+ * It leaves by the option's key, or by `timeout`.
+ */
+const requestDecision: NodeHandler = {
+  run: async (ctx) => {
+    const c = ctx.node.config
+    const question = cut(nonEmpty(renderTemplate(str(c.question), ctx.values).trim(), 'Question'), MAX_REQUEST_QUESTION)
+    const options = requestOptions(c).map((o) => ({ key: o.key, label: o.label.trim() }))
+    // Only whole minutes (as the step's check allows) set a time limit, so timeoutAt is always finite
+    const limit = c.timeoutMinutes
+    const timeoutAt = Number.isInteger(limit) && (limit as number) > 0 ? ctx.env.now() + (limit as number) * 60_000 : undefined
+    return { wait: { kind: 'decision', question, options, ...(timeoutAt !== undefined ? { timeoutAt } : {}) }, inputs: { question } }
+  },
+  resume: (_ctx, event) => {
+    if (event.kind === 'decision') return { port: event.key, outputs: { answer: event.key, answeredBy: event.by } }
+    if (event.kind === 'timeout') return { port: 'timeout', outputs: { answer: 'timeout', answeredBy: '' } }
+    throw new StepError('the request was resumed without an answer')
+  }
+}
 
 export const messageOf = (err: unknown): string => (err instanceof Error ? err.message : String(err))
 
@@ -283,5 +314,6 @@ export const NODE_HANDLERS: Record<NodeKind, NodeHandler> = {
       return { port: 'next', inputs: { url, watch: ctx.node.config.watch === true } }
     }
   },
-  'decide.ask': { run: decide }
+  'decide.ask': { run: decide },
+  'decide.request': requestDecision
 }

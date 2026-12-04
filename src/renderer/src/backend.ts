@@ -258,6 +258,13 @@ export interface WindowBackend {
       get(runId: string): Promise<WorkflowRun>
       /** BAD_REQUEST once the run has ended */
       cancel(runId: string): Promise<void>
+      /**
+       * Answers the decision the run waits on at node `nodeId`, the wait at `step` (its index in the run's steps), with option `key`
+       * (feature `workflowRequest`). CONFLICT "already answered" when it no longer waits there (another window answered first, or a
+       * loop brought the node back as a later step), CONFLICT "the run already <status>" once it ended; BAD_REQUEST for a key not
+       * among its options.
+       */
+      answer(runId: string, nodeId: string, step: number, key: string): Promise<void>
     }
   }
   /** The worktree history (the `history` feature) */
@@ -387,7 +394,7 @@ export const idleBackend: WindowBackend = {
   pullRequests: { resolve: noProject },
   automations: { save: noProject, remove: noProject, runNow: noProject, resolveMissed: noProject },
   tasks: { save: noProject, setCompleted: noProject, setArchived: noProject, remove: noProject, reorder: noProject, start: noProject },
-  workflows: { save: noProject, remove: noProject, run: noProject, decideStatus: noProject, runs: { list: noProject, get: noProject, cancel: noProject } },
+  workflows: { save: noProject, remove: noProject, run: noProject, decideStatus: noProject, runs: { list: noProject, get: noProject, cancel: noProject, answer: noProject } },
   history: { list: noProject, feed: noProject, onRecorded: () => () => {} },
   mcpTools: { list: noProject, trek: noProject },
   repos: { add: noProject, remove: noProject },

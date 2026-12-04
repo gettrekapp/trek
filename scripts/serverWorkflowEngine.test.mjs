@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import { TopicHub } from '../server/src/topicHub.ts'
 import { ProjectState } from '../server/src/projects/state.ts'
 import { WorkflowRunStore } from '../server/src/workflows/runStore.ts'
-import { WorkflowEngine } from '../server/src/workflows/engine.ts'
+import { WorkflowEngine, pendingDecisionsOf } from '../server/src/workflows/engine.ts'
 import { NODE_HANDLERS } from '../server/src/workflows/nodes.ts'
 import { HistoryStore } from '../server/src/history/store.ts'
 import { describeEvent } from '../src/shared/historyText.ts'
@@ -21,7 +21,7 @@ const node = (id, kind, config = {}, extra = {}) => ({ id, kind, position: { x: 
 const edge = (from, port, to) => ({ id: `${from}-${port}`, from: { node: from, port }, to: { node: to } })
 const workflow = (nodes, edges, over = {}) => ({ id: 'w1', name: 'Ship', enabled: true, version: 1, inputs: [], nodes, edges, settings: { concurrency: 'skip' }, createdAt: 0, updatedAt: 0, ...over })
 
-function setup(workflows, { handlers = {}, sessionStatus = () => 'working', call = async () => null } = {}) {
+function setup(workflows, { handlers = {}, sessionStatus = () => 'working', call = async () => null, onDecisionsChange } = {}) {
   const hub = new TopicHub()
   const project = {
     id: 'p1', name: 'Demo', settings: {}, globalSessions: [], workflows,
@@ -35,7 +35,8 @@ function setup(workflows, { handlers = {}, sessionStatus = () => 'working', call
   let ids = 0
   const engine = new WorkflowEngine({
     projects, runs, env, handlers: { ...NODE_HANDLERS, ...handlers }, newId: () => `run${++ids}`,
-    timers: { set: (fn, ms) => { const t = { fn, at: clock + ms }; timers.push(t); return t }, clear: (t) => { t.cleared = true } }
+    timers: { set: (fn, ms) => { const t = { fn, at: clock + ms }; timers.push(t); return t }, clear: (t) => { t.cleared = true } },
+    ...(onDecisionsChange ? { onDecisionsChange } : {})
   })
   const tick = async (ms) => { clock += ms; for (const t of timers.filter((x) => !x.cleared && !x.fired && x.at <= clock)) { t.fired = true; t.fn() } }
   return { engine, projects, runs, timers, tick, project: () => projects.require('p1') }
@@ -453,4 +454,196 @@ test('a step\'s decision is kept on its record, on success and on failure (W2a)'
   const failed = await f.engine.settled('p1', f.engine.start('p1', 'w1', { subject: SUBJECT, inputs: {}, by: 'user' }).id)
   assert.equal(failed.status, 'failed')
   assert.deepEqual(failed.steps.find((x) => x.nodeId === 'd').decision, decision)
+})
+
+// ——— Request decision (W2b) ———
+
+const requestFlow = (config = {}, over = {}) => {
+  const timed = config.timeoutMinutes !== undefined
+  return workflow(
+    [
+      node('t', 'trigger.manual'),
+      node('ask', 'decide.request', { question: 'Ship {{ worktree.branch }}?', options: [{ key: 'ship', label: 'Ship it' }, { key: 'hold', label: 'Hold' }], ...config }),
+      node('ok', 'logic.end'),
+      node('no', 'logic.end', { outcome: 'failed' }),
+      ...(timed ? [node('late', 'logic.end', { outcome: 'failed' })] : [])
+    ],
+    [edge('t', 'next', 'ask'), edge('ask', 'ship', 'ok'), edge('ask', 'hold', 'no'), ...(timed ? [edge('ask', 'timeout', 'late')] : [])],
+    over
+  )
+}
+const startOn = (s, workflowId = 'w1') => s.engine.settled('p1', s.engine.start('p1', workflowId, { subject: SUBJECT, inputs: {}, by: 'user' }).id)
+
+test('Request decision: waits with no timer, lists itself in pendingDecisions, goes the way of the answer', async () => {
+  const s = setup([requestFlow()])
+  const r = await startOn(s)
+  assert.deepEqual([r.status, r.wait], ['waiting', { kind: 'decision', question: 'Ship x?', options: [{ key: 'ship', label: 'Ship it' }, { key: 'hold', label: 'Hold' }] }])
+  assert.equal(s.timers.length, 0, 'no timeout: no timer')
+  assert.deepEqual(s.project().pendingDecisions, [
+    { runId: r.id, workflowId: 'w1', workflowName: 'Ship', nodeId: 'ask', step: 1, question: 'Ship x?', options: [{ key: 'ship', label: 'Ship it' }, { key: 'hold', label: 'Hold' }], worktreeId: 'wt1', since: 1_000 }
+  ])
+  s.engine.answer('p1', r.id, 'ask', 1, 'ship', 'desktop')
+  const ended = await s.engine.settled('p1', r.id)
+  assert.equal(ended.status, 'succeeded')
+  assert.deepEqual([ended.steps[1].status, ended.steps[1].port, ended.steps[1].outputs], ['succeeded', 'ship', { answer: 'ship', answeredBy: 'desktop' }])
+  assert.equal(s.project().pendingDecisions, undefined, 'none left: no field')
+})
+
+test('Request decision: the first answer wins; the wrong step, key, run or an ended run are refused', async () => {
+  const s = setup([requestFlow()])
+  const r = await startOn(s)
+  assert.throws(() => s.engine.answer('p1', 'nope', 'ask', 1, 'ship', 'desktop'), (e) => e.code === 'NOT_FOUND')
+  assert.throws(() => s.engine.answer('p2', r.id, 'ask', 1, 'ship', 'desktop'), (e) => e.code === 'NOT_FOUND')
+  assert.throws(() => s.engine.answer('p1', r.id, 't', 1, 'ship', 'desktop'), (e) => e.code === 'CONFLICT' && e.message === 'already answered')
+  assert.throws(() => s.engine.answer('p1', r.id, 'ask', 0, 'ship', 'desktop'), (e) => e.code === 'CONFLICT' && e.message === 'already answered')
+  assert.throws(() => s.engine.answer('p1', r.id, 'ask', 2, 'ship', 'desktop'), (e) => e.code === 'CONFLICT' && e.message === 'already answered')
+  assert.throws(() => s.engine.answer('p1', r.id, 'ask', 1, 'maybe', 'desktop'), (e) => e.code === 'BAD_REQUEST' && e.message === "maybe isn't one of the options")
+  s.engine.answer('p1', r.id, 'ask', 1, 'hold', 'phone')
+  // Same tick, before the run's loop moves on: the run is no longer waiting
+  assert.throws(() => s.engine.answer('p1', r.id, 'ask', 1, 'ship', 'desktop'), (e) => e.code === 'CONFLICT' && e.message === 'already answered')
+  const ended = await s.engine.settled('p1', r.id)
+  assert.deepEqual([ended.status, ended.steps[1].outputs], ['failed', { answer: 'hold', answeredBy: 'phone' }])
+  assert.throws(() => s.engine.answer('p1', r.id, 'ask', 1, 'ship', 'desktop'), (e) => e.code === 'CONFLICT' && e.message === 'the run already failed')
+})
+
+test('Request decision: an answer once the engine is stopped is refused', async () => {
+  const s = setup([requestFlow()])
+  const r = await startOn(s)
+  s.engine.stop()
+  assert.throws(() => s.engine.answer('p1', r.id, 'ask', 1, 'ship', 'desktop'), (e) => e.code === 'TOOL_ERROR' && e.message === 'the workflow engine is stopped')
+  assert.equal(s.runs.get('p1', r.id).status, 'waiting')
+})
+
+test('Request decision: a run waiting on something else refuses an answer', async () => {
+  const s = setup([agentFlow()])
+  const r = await startOn(s)
+  assert.throws(() => s.engine.answer('p1', r.id, 'ag', 1, 'ship', 'desktop'), (e) => e.code === 'CONFLICT' && e.message === 'already answered')
+  s.engine.stop()
+})
+
+test('Request decision: in a loop, an answer naming an earlier visit is refused; the new visit takes its own', async () => {
+  const loop = workflow(
+    [node('t', 'trigger.manual'), node('ask', 'decide.request', { question: 'Again?', options: [{ key: 'again', label: 'Again' }, { key: 'done', label: 'Done' }] }), node('ok', 'logic.end')],
+    [edge('t', 'next', 'ask'), edge('ask', 'again', 'ask'), edge('ask', 'done', 'ok')]
+  )
+  const s = setup([loop])
+  const r = await startOn(s)
+  s.engine.answer('p1', r.id, 'ask', 1, 'again', 'desktop')
+  const second = await s.engine.settled('p1', r.id)
+  assert.deepEqual([second.status, second.steps.length, second.steps[2].status], ['waiting', 3, 'waiting'])
+  assert.deepEqual(s.project().pendingDecisions.map((d) => [d.nodeId, d.step]), [['ask', 2]])
+  // A late click meant for the first visit
+  assert.throws(() => s.engine.answer('p1', r.id, 'ask', 1, 'done', 'phone'), (e) => e.code === 'CONFLICT' && e.message === 'already answered')
+  assert.equal(s.runs.get('p1', r.id).status, 'waiting')
+  s.engine.answer('p1', r.id, 'ask', 2, 'done', 'desktop')
+  const ended = await s.engine.settled('p1', r.id)
+  assert.deepEqual([ended.status, ended.steps.map((x) => x.port)], ['succeeded', ['next', 'again', 'done', '']])
+})
+
+test('Request decision: the timeout leaves by timeout', async () => {
+  const s = setup([requestFlow({ timeoutMinutes: 5 })])
+  const r = await startOn(s)
+  assert.equal(r.wait.timeoutAt, 1_000 + 5 * 60_000)
+  await s.tick(5 * 60_000)
+  const ended = await s.engine.settled('p1', r.id)
+  assert.deepEqual([ended.status, ended.steps[1].port, ended.steps[1].outputs, ended.error], ['failed', 'timeout', { answer: 'timeout', answeredBy: '' }, 'late: ended as failed'])
+  assert.equal(s.project().pendingDecisions, undefined)
+})
+
+test('Request decision: an answer before the timeout clears its timer', async () => {
+  const s = setup([requestFlow({ timeoutMinutes: 5 })])
+  const r = await startOn(s)
+  s.engine.answer('p1', r.id, 'ask', 1, 'ship', 'web')
+  await s.engine.settled('p1', r.id)
+  assert.equal(s.timers[0].cleared, true)
+})
+
+test('Request decision: cancelling clears it from pendingDecisions', async () => {
+  const changes = []
+  const s = setup([requestFlow()], { onDecisionsChange: () => changes.push(s.project().pendingDecisions?.length ?? 0) })
+  const r = await startOn(s)
+  s.engine.cancel('p1', r.id)
+  assert.equal(s.project().pendingDecisions, undefined)
+  assert.deepEqual(changes, [1, 0])
+  assert.throws(() => s.engine.answer('p1', r.id, 'ask', 1, 'ship', 'desktop'), (e) => e.code === 'CONFLICT' && e.message === 'the run already cancelled')
+})
+
+test('pendingDecisions: oldest first, one per waiting run; onDecisionsChange only when they change', async () => {
+  let changes = 0
+  const s = setup([requestFlow(), requestFlow({}, { id: 'w2', name: 'Hold' }), { ...straight, id: 'w3' }], { onDecisionsChange: () => changes++ })
+  const first = await startOn(s, 'w1')
+  await s.tick(10)
+  const second = await startOn(s, 'w2')
+  assert.deepEqual(s.project().pendingDecisions.map((d) => [d.runId, d.workflowName, d.since]), [[first.id, 'Ship', 1_000], [second.id, 'Hold', 1_010]])
+  assert.equal(changes, 2)
+  await s.engine.settled('p1', s.engine.start('p1', 'w3', { subject: SUBJECT, inputs: { go: true }, by: 'user' }).id)
+  assert.equal(changes, 2, 'a run without a decision changes nothing')
+  s.engine.answer('p1', first.id, 'ask', 1, 'ship', 'desktop')
+  await s.engine.settled('p1', first.id)
+  assert.deepEqual(s.project().pendingDecisions.map((d) => d.runId), [second.id])
+  assert.equal(changes, 3)
+})
+
+test('recover: a decision without a timeout waits on (no timer); summaries and pendingDecisions are rebuilt', async () => {
+  const s = setup([requestFlow()])
+  const r = await startOn(s)
+  s.engine.stop()
+  s.projects.apply('p1', (d) => { delete d.pendingDecisions })
+  const delays = []
+  let changes = 0
+  const fresh = new WorkflowEngine({ projects: s.projects, runs: s.runs, env: { now: () => 2_000, call: async () => null, startSession: () => 's2', sessionStatus: () => undefined, shell: async () => ({}) }, timers: { set: (fn, ms) => { delays.push(ms); return {} }, clear() {} }, onDecisionsChange: () => changes++ })
+  fresh.recover()
+  assert.equal((await fresh.settled('p1', r.id)).status, 'waiting')
+  assert.deepEqual(delays, [])
+  assert.deepEqual(s.project().pendingDecisions.map((d) => d.runId), [r.id])
+  assert.equal(changes, 1, 'the rebuild told attention')
+  fresh.recover()
+  assert.equal(changes, 1, 'a rebuild that changes nothing tells no one')
+  fresh.answer('p1', r.id, 'ask', 1, 'ship', 'desktop')
+  assert.equal((await fresh.settled('p1', r.id)).status, 'succeeded')
+  assert.equal(changes, 2)
+})
+
+test('recover: a decision timeout is re-armed for the time left, or fires at once when it has passed', async () => {
+  const s = setup([requestFlow({ timeoutMinutes: 5 })])
+  const r = await startOn(s)
+  s.engine.stop()
+  const later = (now) => {
+    const delays = []
+    const engine = new WorkflowEngine({ projects: s.projects, runs: s.runs, env: { now: () => now, call: async () => null, startSession: () => 's2', sessionStatus: () => undefined, shell: async () => ({}) }, timers: { set: (fn, ms) => { delays.push(ms); if (ms <= 0) queueMicrotask(fn); return {} }, clear() {} } })
+    engine.recover()
+    return { engine, delays }
+  }
+  const early = later(1_000 + 60_000)
+  assert.deepEqual(early.delays, [4 * 60_000])
+  early.engine.stop()
+  const late = later(1_000 + 10 * 60_000)
+  assert.deepEqual(late.delays, [0])
+  await new Promise((resolve) => setImmediate(resolve))
+  const ended = await late.engine.settled('p1', r.id)
+  assert.deepEqual([ended.status, ended.steps[1].port], ['failed', 'timeout'])
+})
+
+test('Request decision: an answer after the timeout fired is refused', async () => {
+  const s = setup([requestFlow({ timeoutMinutes: 5 })])
+  const r = await startOn(s)
+  await s.tick(5 * 60_000)
+  await s.engine.settled('p1', r.id)
+  assert.throws(() => s.engine.answer('p1', r.id, 'ask', 1, 'ship', 'desktop'), (e) => e.code === 'CONFLICT' && e.message === 'the run already failed')
+})
+
+test('pendingDecisions: a stored run whose last step is not waiting is not listed (answer() refuses it too)', async () => {
+  const s = setup([requestFlow()])
+  const r = await startOn(s)
+  s.engine.stop()
+  const stored = s.runs.get('p1', r.id)
+  assert.deepEqual(pendingDecisionsOf([stored]).map((d) => d.step), [1])
+  const corrupt = structuredClone(stored)
+  corrupt.steps[1].status = 'succeeded'
+  assert.deepEqual(pendingDecisionsOf([corrupt]), [])
+  s.runs.save(corrupt)
+  const fresh = new WorkflowEngine({ projects: s.projects, runs: s.runs, env: { now: () => 2_000, call: async () => null, startSession: () => 's2', sessionStatus: () => undefined, shell: async () => ({}) }, timers: { set: () => ({}), clear() {} } })
+  fresh.recover()
+  assert.equal(s.project().pendingDecisions, undefined)
+  assert.throws(() => fresh.answer('p1', r.id, 'ask', 1, 'ship', 'desktop'), (e) => e.code === 'CONFLICT' && e.message === 'already answered')
 })

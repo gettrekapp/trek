@@ -11,6 +11,7 @@ import { welcomeCapabilities } from '../server/src/capabilities.ts'
 import { WorkflowRunStore } from '../server/src/workflows/runStore.ts'
 import { WorkflowEngine } from '../server/src/workflows/engine.ts'
 import { HistoryStore } from '../server/src/history/store.ts'
+import { attentionEntries } from '../server/src/sessions/status.ts'
 
 const dirs = []
 test.after(() => { for (const d of dirs) rmSync(d, { recursive: true, force: true }) })
@@ -32,9 +33,11 @@ function setup({ sessionStatus = () => 'done' } = {}) {
   // A clock that moves on each read, as a real one does between two runs (a stuck clock leaves same-ms runs to the id tie-break)
   let clock = 0
   const workflows = new WorkflowEngine({ projects, runs, history, env: { now: () => ++clock, call: async () => null, startSession: () => 's', sessionStatus: (_p, id) => { const status = sessionStatus(id); return status === undefined ? undefined : { status, running: true } }, shell: async () => ({}) } })
-  const call = (method, params, attribution) => dispatchV2(method, { projectId: 'p1', ...params }, { hub, projects, history, workflows, workflowRuns: runs, sessions: { agentRegistry: { checkOn() {} } }, ...(attribution ? { attribution } : {}) })
+  const base = { hub, projects, history, workflows, workflowRuns: runs, sessions: { agentRegistry: { checkOn() {} } } }
+  const call = (method, params, attribution) => dispatchV2(method, { projectId: 'p1', ...params }, { ...base, ...(attribution ? { attribution } : {}) })
+  const callFrom = (clientKind, method, params) => dispatchV2(method, { projectId: 'p1', ...params }, { ...base, clientKind })
   const kinds = () => history.feed('p1', { types: ['workflow'] }).events.map((e) => e.kind)
-  return { call, projects, workflows, runs, kinds }
+  return { call, callFrom, projects, workflows, runs, kinds }
 }
 
 test('welcome lists workflows', () => {
@@ -234,4 +237,99 @@ test('workflow.decideStatus: what Decide steps can use in the project; an unknow
 
 test('welcome lists workflowDecide', () => {
   assert.ok(welcomeCapabilities(false).includes('workflowDecide'))
+})
+
+const requestDraft = () => draft({
+  nodes: [
+    node('t', 'trigger.manual'),
+    node('ask', 'decide.request', { question: 'Ship it?', options: [{ key: 'ship', label: 'Ship it' }, { key: 'hold', label: 'Hold' }] }),
+    node('end', 'logic.end')
+  ],
+  edges: [
+    { id: 'e1', from: { node: 't', port: 'next' }, to: { node: 'ask' } },
+    { id: 'e2', from: { node: 'ask', port: 'ship' }, to: { node: 'end' } },
+    { id: 'e3', from: { node: 'ask', port: 'hold' }, to: { node: 'end' } }
+  ]
+})
+
+test('workflowRun.answer: the first answer wins, answeredBy is the client kind', async () => {
+  const s = setup()
+  const saved = (await s.call('workflow.save', { workflow: requestDraft() })).result
+  assert.deepEqual(saved.problems, [])
+  const { runId } = (await s.call('workflow.run', { workflowId: saved.id, worktreeId: 'wt1' })).result
+  assert.equal((await s.workflows.settled('p1', runId)).status, 'waiting')
+  assert.deepEqual(s.projects.require('p1').pendingDecisions.map((d) => [d.runId, d.nodeId, d.step, d.question]), [[runId, 'ask', 1, 'Ship it?']])
+  assert.equal((await s.callFrom('phone', 'workflowRun.answer', { runId, nodeId: 'ask', step: 1, key: 'nope' })).error.code, 'BAD_REQUEST')
+  assert.equal((await s.callFrom('phone', 'workflowRun.answer', { runId, nodeId: 'ask', step: 1, key: 'ship' })).ok, true)
+  assert.equal((await s.callFrom('web', 'workflowRun.answer', { runId, nodeId: 'ask', step: 1, key: 'hold' })).error.code, 'CONFLICT')
+  const run = await s.workflows.settled('p1', runId)
+  assert.deepEqual([run.status, run.steps[1].outputs], ['succeeded', { answer: 'ship', answeredBy: 'phone' }])
+  assert.equal(s.projects.require('p1').pendingDecisions, undefined)
+})
+
+test('workflowRun.answer: a desktop window sends no client kind; bad params; unknown run; another step or node', async () => {
+  const s = setup()
+  const saved = (await s.call('workflow.save', { workflow: requestDraft() })).result
+  const { runId } = (await s.call('workflow.run', { workflowId: saved.id, worktreeId: 'wt1' })).result
+  await s.workflows.settled('p1', runId)
+  const bad = [
+    { nodeId: 'ask', step: 1, key: 'ship' }, { runId, step: 1, key: 'ship' }, { runId, nodeId: 'ask', step: 1 }, { runId, nodeId: 'ask', step: 1, key: 7 },
+    { runId, nodeId: 'ask', key: 'ship' }, { runId, nodeId: 'ask', step: -1, key: 'ship' }, { runId, nodeId: 'ask', step: 1.5, key: 'ship' }, { runId, nodeId: 'ask', step: '1', key: 'ship' },
+    { runId, nodeId: 'ask', step: null, key: 'ship' }, { runId, nodeId: '', step: 1, key: 'ship' }, { runId, nodeId: 'ask', step: 1, key: '' },
+    { runId, nodeId: 'ask', step: 1, key: 'k'.repeat(31) }
+  ]
+  for (const params of bad) {
+    assert.equal((await s.call('workflowRun.answer', params)).error.code, 'BAD_REQUEST', JSON.stringify(params))
+  }
+  assert.equal((await s.call('workflowRun.answer', { runId, nodeId: 'ask', step: 1, key: 'k'.repeat(31) })).error.message, 'key is longer than 30 characters')
+  assert.equal((await s.call('workflowRun.answer', { runId, nodeId: 'ask', step: 1, key: 'k'.repeat(30) })).error.message, `${'k'.repeat(30)} isn't one of the options`)
+  assert.equal((await s.call('workflowRun.answer', { runId: 'zz', nodeId: 'ask', step: 1, key: 'ship' })).error.code, 'NOT_FOUND')
+  assert.equal((await s.call('workflowRun.answer', { projectId: 'zz', runId, nodeId: 'ask', step: 1, key: 'ship' })).error.code, 'NOT_FOUND')
+  assert.equal((await s.call('workflowRun.answer', { runId, nodeId: 't', step: 1, key: 'ship' })).error.code, 'CONFLICT')
+  assert.equal((await s.call('workflowRun.answer', { runId, nodeId: 'ask', step: 0, key: 'ship' })).error.code, 'CONFLICT')
+  assert.equal((await s.call('workflowRun.answer', { runId, nodeId: 'ask', step: 1, key: 'hold' })).ok, true)
+  assert.deepEqual((await s.workflows.settled('p1', runId)).steps[1].outputs, { answer: 'hold', answeredBy: 'desktop' })
+})
+
+test('workflowRun.answer after a cancel is CONFLICT', async () => {
+  const s = setup()
+  const saved = (await s.call('workflow.save', { workflow: requestDraft() })).result
+  const { runId } = (await s.call('workflow.run', { workflowId: saved.id, worktreeId: 'wt1' })).result
+  await s.workflows.settled('p1', runId)
+  assert.equal((await s.call('workflowRun.cancel', { runId })).ok, true)
+  const answered = await s.call('workflowRun.answer', { runId, nodeId: 'ask', step: 1, key: 'ship' })
+  assert.deepEqual([answered.error.code, answered.error.message], ['CONFLICT', 'the run already cancelled'])
+})
+
+test('welcome lists workflowRequest', () => {
+  assert.ok(welcomeCapabilities(false).includes('workflowRequest'))
+})
+
+test('attention: a waiting Request decision is republished on the topic as it comes and goes, and drops with its project', async () => {
+  const hub = new TopicHub()
+  const project = { id: 'p1', name: 'Demo', settings: {}, globalSessions: [], repositories: [{ id: 'r1', name: 'app', path: '/repo', branchData: {}, worktrees: [{ id: 'wt1', name: 'x', path: '/x', branch: 'x', isMain: false, loaded: true, sessions: [] }] }] }
+  const projects = new ProjectState({ hub, store: { save() {}, remove() {} }, onSummariesChange() {} }, [project])
+  // As server.ts wires them: the engine's onDecisionsChange and a deleted project's sessions both republish attention
+  const published = []
+  const refreshAttention = () => published.push(attentionEntries(projects.all(), new Map(), () => 0))
+  let clock = 0
+  const runs = new WorkflowRunStore(tempDir())
+  const history = new HistoryStore(tempDir())
+  const workflows = new WorkflowEngine({ projects, runs, history, onDecisionsChange: refreshAttention, env: { now: () => ++clock, call: async () => null, startSession: () => 's', sessionStatus: () => undefined, shell: async () => ({}) } })
+  const ctx = { hub, projects, history, workflows, workflowRuns: runs, sessions: { agentRegistry: { checkOn() {} }, forgetProject: refreshAttention } }
+  const call = (method, params) => dispatchV2(method, { projectId: 'p1', ...params }, ctx)
+  const saved = (await call('workflow.save', { workflow: requestDraft() })).result
+  const { runId } = (await call('workflow.run', { workflowId: saved.id, worktreeId: 'wt1' })).result
+  await workflows.settled('p1', runId)
+  const last = () => published.at(-1)
+  assert.deepEqual(last().map((e) => [e.sessionId, e.worktreeId, e.title, e.status, e.workflowDecision]), [['', 'wt1', 'Ship', 'attention', { runId, workflowId: saved.id, workflowName: 'Ship', nodeId: 'ask', step: 1, question: 'Ship it?' }]])
+  assert.equal(last()[0].since, projects.require('p1').pendingDecisions[0].since)
+  assert.equal((await call('workflowRun.answer', { runId, nodeId: 'ask', step: 1, key: 'ship' })).ok, true)
+  assert.deepEqual(last(), [])
+  // Another waiting run, then the project is deleted: its entry goes with it
+  const second = (await call('workflow.run', { workflowId: saved.id, worktreeId: 'wt1' })).result.runId
+  await workflows.settled('p1', second)
+  assert.equal(last().length, 1)
+  assert.equal((await call('project.delete', {})).ok, true)
+  assert.deepEqual(last(), [])
 })

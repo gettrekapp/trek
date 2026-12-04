@@ -188,7 +188,8 @@ export function validateWorkflow(draft: Graph): WorkflowProblem[] {
   }
   const succ = (id: string): string[] => [...(a.out.get(id)?.values() ?? [])]
   for (const comp of loops(order.filter((id) => a.reachable.has(id)), succ)) {
-    if (comp.some((id) => a.nodes.get(id)?.kind === 'logic.wait')) continue
+    // A Wait, or a Request decision (a person answers it), keeps a loop from spinning
+    if (comp.some((id) => a.nodes.get(id)?.kind === 'logic.wait' || a.nodes.get(id)?.kind === 'decide.request')) continue
     for (const id of order.filter((x) => comp.includes(x))) problems.push(err('this loop has no Wait in it', id))
   }
   for (const n of w.nodes) {

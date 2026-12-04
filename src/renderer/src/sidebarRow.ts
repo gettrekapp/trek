@@ -1,6 +1,8 @@
 // What a sidebar row says beyond its name: its git marks, the reason that takes over
 // its second line, and the pieces of the hover card that carries what the row no longer spells out.
 
+import type { PendingWorkflowDecision } from '../../shared/model/workflows.ts'
+
 export interface RowGit {
   /** "↑2 ↓1" — empty when the branch is level with its upstream */
   counts: string
@@ -17,19 +19,22 @@ export function rowGit(info: { ahead?: number; behind?: number; dirty?: boolean 
 }
 
 export interface RowReason {
-  kind: 'missing' | 'decision' | 'notice'
+  kind: 'missing' | 'decision' | 'workflow' | 'notice'
   text: string
   title: string
 }
 
 /**
  * Why the row wants the user, shown in place of its tag/ticket/PR line. A missing worktree
- * can only be deleted, so it comes first; a decision blocks an agent, so it outranks a notice.
+ * can only be deleted, so it comes first; a decision blocks an agent, so it outranks a workflow's
+ * waiting decision, which outranks a notice.
  */
 export function rowReason(input: {
   missing: boolean
   /** One per open decision; a decision may come without its question */
   questions: (string | undefined)[]
+  /** Workflow runs waiting on the user's answer, on this row's worktree (rowWorkflowDecisions) */
+  workflowDecisions?: { workflowName: string }[]
   prNotice?: string
   /** prLabel(): its provider's label ("#123"), or the generic "#123" / "PR" when no provider on owns the link */
   prLabel?: string
@@ -48,6 +53,15 @@ export function rowReason(input: {
       kind: 'decision',
       text: asked.length ? `Decision: ${asked[0]}${more > 0 ? ` (+${more})` : ''}` : 'Needs a decision',
       title: ['Needs a decision:', ...asked].join('\n')
+    }
+  }
+  const waiting = input.workflowDecisions ?? []
+  if (waiting.length > 0) {
+    const more = waiting.length - 1
+    return {
+      kind: 'workflow',
+      text: `Decision waiting: ${waiting[0].workflowName}${more > 0 ? ` (+${more})` : ''}`,
+      title: ['A workflow waits for your answer:', ...waiting.map((w) => w.workflowName)].join('\n')
     }
   }
   if (input.prNotice) {
@@ -159,7 +173,7 @@ export const ATTENTION_GROUP_LABELS: Record<AttentionGroup, string> = {
 
 /** Which "Attention first" group a row is in: it wants you, an agent is busy, or neither. */
 export function attentionGroup(dot: DotKind, reason: RowReason['kind'] | undefined): AttentionGroup {
-  if (dot === 'attention' || dot === 'done' || reason === 'decision' || reason === 'notice') return 'needs'
+  if (dot === 'attention' || dot === 'done' || reason === 'decision' || reason === 'workflow' || reason === 'notice') return 'needs'
   return dot === 'running' ? 'working' : 'quiet'
 }
 
@@ -175,4 +189,10 @@ export function groupByAttention<T>(rows: T[], groupOf: (row: T) => AttentionGro
 export function rowMatchesQuery(query: string, fields: (string | undefined)[]): boolean {
   const q = query.trim().toLowerCase()
   return !q || fields.some((f) => !!f && f.toLowerCase().includes(q))
+}
+
+/** The workflow decisions (W2b) waiting on a worktree, by its server id (backend.plugins.worktreeId), oldest first */
+export function rowWorkflowDecisions(pending: readonly PendingWorkflowDecision[] | undefined, worktreeId: string | undefined): PendingWorkflowDecision[] {
+  if (!pending || worktreeId === undefined) return []
+  return pending.filter((d) => d.worktreeId === worktreeId).sort((a, b) => a.since - b.since)
 }

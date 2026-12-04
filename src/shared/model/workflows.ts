@@ -37,6 +37,7 @@ export type NodeKind =
   | 'action.setTicket'
   | 'action.linkPr'
   | 'decide.ask'
+  | 'decide.request'
 
 export type OnError = 'fail' | 'continue' | 'route'
 
@@ -50,6 +51,12 @@ export type DecideProviderSetting = 'auto' | 'jev' | 'agent'
 export interface DecideOption {
   key: string
   description: string
+}
+
+/** One of a Request decision step's buttons (W2b); `key` is also its port */
+export interface RequestOption {
+  key: string
+  label: string
 }
 
 export interface WorkflowNode {
@@ -155,6 +162,15 @@ export type WaitCondition =
     }
   /** Wait: until `at` */
   | { kind: 'time'; at: number }
+  /** Request decision (W2b): until someone picks an option (workflowRun.answer), or `timeoutAt` */
+  | {
+      kind: 'decision'
+      /** The question, rendered */
+      question: string
+      options: RequestOption[]
+      /** Absent: it waits until answered or cancelled */
+      timeoutAt?: number
+    }
 
 export type StepStatus = 'running' | 'waiting' | 'succeeded' | 'failed' | 'interrupted' | 'cancelled'
 
@@ -216,6 +232,22 @@ export interface WorkflowRun {
   endedAt?: number
 }
 
+/** A Request decision waiting for an answer (W2b): `Project.pendingDecisions`, set by the server */
+export interface PendingWorkflowDecision {
+  runId: string
+  workflowId: string
+  workflowName: string
+  nodeId: string
+  /** The waiting step's index in the run's steps: an answer names it, so a loop's later visit isn't answered by a click meant for an earlier one */
+  step: number
+  question: string
+  options: RequestOption[]
+  /** The run's subject worktree, or null */
+  worktreeId: string | null
+  /** When the waiting step started */
+  since: number
+}
+
 export const MAX_WORKFLOWS = 50
 export const MAX_WORKFLOW_NAME = 80
 export const MAX_WORKFLOW_DESCRIPTION = 500
@@ -241,3 +273,11 @@ export const DECIDE_LIMITS = { choice: [2, 20], score: [2, 10] } as const
 export const DECIDE_DEFAULT_THRESHOLD = 0.6
 /** Properties a Decide step may send as its state */
 export const MAX_DECIDE_STATE = 50
+/** [min, max] options of a Request decision step */
+export const REQUEST_LIMITS = [2, 6] as const
+/** Ports a Request decision step may have besides its options: no option may take their names */
+export const REQUEST_RESERVED_KEYS: readonly string[] = ['timeout', 'error']
+/** Characters in a Request decision option's label */
+export const MAX_REQUEST_LABEL = 60
+/** [min, max] minutes of a Request decision's timeout */
+export const REQUEST_TIMEOUT_LIMITS = [1, 10080] as const

@@ -3,7 +3,7 @@ import type { RawProjectFile } from './migration'
 import type { LlmSelection } from './providers/types'
 import type { ConnectionStatus } from './client/connection'
 import type { Automation, ReviewDraft, Task } from './model/types'
-import type { Workflow, WorkflowRunSummary } from './model/workflows'
+import type { PendingWorkflowDecision, Workflow, WorkflowRunSummary } from './model/workflows'
 import type { UpdateStatus } from './protocolV2.ts'
 
 /** A workflow tag assignable to a branch's worktree, configured per project. */
@@ -225,6 +225,8 @@ export interface AttentionItem {
   askedAt?: number
   /** A worktree's pull request notice (5c-1): what changed. The entry has no session (`sessionId` ''). */
   pullRequest?: string
+  /** A workflow run waiting on the user's answer (W2b): no session (`sessionId` ''); `question` and `askedAt` hold its question and since */
+  workflowDecision?: { runId: string; workflowId: string; workflowName: string; nodeId: string }
   /** main's connection to the server is down or failed: this is the last state it saw */
   stale?: true
 }
@@ -242,6 +244,8 @@ export interface SessionSelect {
   sessionId: string
   /** null = a Global panel session */
   worktreeId: string | null
+  /** A workflow run to open instead (a workflow decision's notification or menu entry, W2b) */
+  workflowRun?: { workflowId: string; runId: string }
 }
 
 /**
@@ -440,6 +444,8 @@ export interface ProjectFile {
   workflows?: Workflow[]
   /** The project's queued, running and waiting runs (projected; set by the server) */
   workflowRuns?: WorkflowRunSummary[]
+  /** The project's Request decision steps waiting for an answer, oldest first (projected; set by the server; absent when none) */
+  pendingDecisions?: PendingWorkflowDecision[]
   /** The Tasks page and the Tasks MCP tools (absent = on) */
   tasksEnabled?: boolean
   /** Each plugin's on/off for this project (plugin system phase 1); a plugin not named uses its default */
