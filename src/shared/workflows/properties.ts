@@ -44,6 +44,8 @@ export function triggerType(trigger: Pick<WorkflowNode, 'kind'> | null | undefin
   const base: Record<string, PropertyType> = { kind: T.enumOf([kind.replace(/^trigger\./, '')]), by: T.enumOf([...RUN_BY]), test: T.boolean }
   if (kind === 'trigger.schedule') return T.object({ ...base, slot: T.datetime })
   if (kind === 'trigger.pr') return T.object({ ...base, event: T.enumOf([...PR_TRIGGER_EVENTS]), checks: T.list(T.string), comments: T.number })
+  // W3c: the status names before and after; byWorkflow, a workflow's Set ticket status step made the change
+  if (kind === 'trigger.ticket') return T.object({ ...base, from: T.string, to: T.string, byWorkflow: T.boolean })
   return T.object(base)
 }
 

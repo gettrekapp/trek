@@ -343,7 +343,7 @@ test('paletteGroups: the Decide group only when the server has it; quick-add fol
 })
 
 test('paletteGroups: the event triggers only with workflowTriggers (W3a); Run by hand always', () => {
-  assert.deepEqual(PALETTE.find((g) => g.group === 'trigger')?.kinds, ['trigger.manual', 'trigger.schedule', 'trigger.pr', 'trigger.task'])
+  assert.deepEqual(PALETTE.find((g) => g.group === 'trigger')?.kinds, ['trigger.manual', 'trigger.schedule', 'trigger.pr', 'trigger.task', 'trigger.ticket'])
   assert.deepEqual(paletteGroups(true, true).find((g) => g.group === 'trigger')?.kinds, ['trigger.manual'])
   assert.deepEqual(paletteGroups(false).find((g) => g.group === 'trigger')?.kinds, ['trigger.manual'])
   assert.deepEqual(paletteGroups(true, true, true).find((g) => g.group === 'trigger')?.kinds, ['trigger.manual', 'trigger.schedule', 'trigger.pr', 'trigger.task'])
@@ -779,4 +779,26 @@ test('prEventsWith: a PR trigger\'s events with one ticked or unticked, in the f
   assert.deepEqual(prEventsWith(['merged'], 'merged', true), ['merged'])
   assert.deepEqual(prEventsWith('junk', 'closed', true), ['closed'])
   assert.deepEqual(prEventsWith(['bogus', 'closed'], 'comments', true), ['comments', 'closed'])
+})
+
+test("the ticket trigger (W3c): defaults, id and line; in the palette and Replace trigger only with workflowTicketTrigger", () => {
+  assert.deepEqual(defaultConfig('trigger.ticket', ctx), { to: [], from: [] })
+  assert.deepEqual(NODE_DEFS['trigger.ticket'].check(defaultConfig('trigger.ticket', ctx)).map((p) => p.field), ['to'], 'To is left to pick')
+  assert.equal(newNodeId('trigger.ticket', ['ticket1']), 'ticket2')
+  assert.equal(KIND_LINES['trigger.ticket'], "Starts when a linked ticket's status changes")
+  const triggers = (groups) => groups.find((g) => g.group === 'trigger')?.kinds ?? []
+  assert.equal(triggers(PALETTE).at(-1), 'trigger.ticket')
+  assert.equal(triggers(paletteGroups(true, true, true, true)).includes('trigger.ticket'), false, 'not without the fifth flag')
+  assert.deepEqual(triggers(paletteGroups(true, true, true, true, true)), ['trigger.manual', 'trigger.schedule', 'trigger.pr', 'trigger.task', 'trigger.ticket'])
+  assert.deepEqual(quickAddItems({ nodes: [], edges: [] }, 'ticket', paletteGroups(false, false, true)).includes('trigger.ticket'), false)
+  assert.deepEqual(quickAddItems({ nodes: [], edges: [] }, 'ticket', paletteGroups(false, false, true, false, true)).includes('trigger.ticket'), true)
+  assert.deepEqual(triggerChoices(true, true), ['trigger.manual', 'trigger.schedule', 'trigger.pr', 'trigger.task', 'trigger.ticket'])
+  assert.deepEqual(triggerChoices(true), ['trigger.manual', 'trigger.schedule', 'trigger.pr', 'trigger.task'])
+  // A stored ticket trigger on a server without it: itself, marked, not choosable
+  const off = replaceTriggerOptions('trigger.ticket', triggerChoices(true))
+  assert.deepEqual(off.options[0], { value: 'trigger.ticket', label: "When a ticket's status changes (needs a newer server)", disabled: true })
+  assert.equal(off.value, 'trigger.ticket')
+  assert.deepEqual(replaceTriggerOptions('trigger.ticket', triggerChoices(true, true)).options.map((o) => o.value), ['', 'trigger.manual', 'trigger.schedule', 'trigger.pr', 'trigger.task'])
+  const g = { nodes: [node('trigger', 'trigger.manual'), node('end', 'logic.end', {}, 280, 0)], edges: [edge('trigger', 'next', 'end')] }
+  assert.deepEqual(replaceTrigger(g, 'trigger.ticket', ctx).graph.nodes[0].config, { to: [], from: [] })
 })

@@ -48,8 +48,11 @@ export interface PrEventFact {
 
 const triggerOf = (w: Workflow): WorkflowNode | undefined => w.nodes.find((n) => NODE_DEFS[n.kind]?.group === 'trigger')
 
-/** Whether any enabled workflow starts on `kind`: while one does, the PR watch polls every linked PR */
-export function workflowsListening(workflows: readonly Workflow[], kind: 'pr'): boolean {
+/**
+ * Whether any enabled workflow starts on `kind`: while one does, the PR watch polls every linked PR ('pr'),
+ * and the ticket watcher polls the project's linked tickets ('ticket', W3c)
+ */
+export function workflowsListening(workflows: readonly Workflow[], kind: 'pr' | 'ticket'): boolean {
   return workflows.some((w) => w.enabled && triggerOf(w)?.kind === `trigger.${kind}`)
 }
 

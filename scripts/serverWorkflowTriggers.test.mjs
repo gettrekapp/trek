@@ -146,6 +146,12 @@ test('a task event starts the named workflow on the new worktree, with task.*', 
 test('workflowsListening: an enabled PR workflow; worktreeOnBranch: the worktree with the branch, on disk', () => {
   assert.equal(workflowsListening([flow('a', node('t', 'trigger.pr', { events: ['merged'] }))], 'pr'), true)
   assert.equal(workflowsListening([flow('a', node('t', 'trigger.pr', { events: ['merged'] }), { enabled: false }), flow('b', node('t', 'trigger.manual'))], 'pr'), false)
+  // W3c: the ticket watcher polls a project only while an enabled workflow starts on a ticket's status
+  const ticket = node('t', 'trigger.ticket', { to: ['In Review'], from: [] })
+  assert.equal(workflowsListening([flow('a', ticket)], 'ticket'), true)
+  assert.equal(workflowsListening([flow('a', ticket)], 'pr'), false)
+  assert.equal(workflowsListening([flow('a', ticket, { enabled: false }), flow('b', node('t', 'trigger.pr', { events: ['merged'] }))], 'ticket'), false)
+  assert.equal(workflowsListening([], 'ticket'), false)
   const project = { repositories: [{ id: 'r1', worktrees: [{ id: 'a', branch: 'x', missing: true }, { id: 'b', branch: 'y' }] }] }
   assert.deepEqual(worktreeOnBranch(project, 'r1', 'y'), { worktreeId: 'b', repoId: 'r1', branch: 'y' })
   assert.equal(worktreeOnBranch(project, 'r1', 'x'), null)

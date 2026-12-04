@@ -400,6 +400,8 @@ test('startedByText: who or what started a run, "(test)" for a test event; a ful
   assert.equal(startedByText({ by: 'schedule' }), 'Started by its schedule')
   assert.equal(startedByText({ by: 'pr' }), 'Started by a PR event')
   assert.equal(startedByText({ by: 'task' }), 'Started from a task')
+  assert.equal(startedByText({ by: 'ticket' }), 'Started by a ticket status change')
+  assert.equal(startedByText({ trigger: { kind: 'ticket', by: 'user', test: true, from: 'In Progress', to: 'In Review', byWorkflow: false } }), 'Started by you (test)')
   assert.equal(startedByText({ by: 'user', test: true }), 'Started by you (test)')
   assert.equal(startedByText({ trigger: { kind: 'pr', by: 'pr', test: false, event: 'merged', checks: [], comments: 0 } }), 'Started by a PR event')
   assert.equal(startedByText({ trigger: { kind: 'schedule', by: 'mcp', test: true, slot: 0 } }), 'Started by an agent (test)')

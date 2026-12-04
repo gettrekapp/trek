@@ -277,6 +277,7 @@ export const NODE_HANDLERS: Record<NodeKind, NodeHandler> = {
   'trigger.schedule': { run: next },
   'trigger.pr': { run: next },
   'trigger.task': { run: next },
+  'trigger.ticket': { run: next },
   'logic.end': { run: async () => ({ port: '' }) },
   'logic.if': {
     run: async (ctx) => ({ port: evalExpr(str(ctx.node.config.condition), ctx.values) === true ? 'true' : 'false' })

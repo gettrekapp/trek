@@ -589,7 +589,8 @@ const STARTED_BY: Record<RunBy, string> = {
   trek: 'Started by Trek',
   schedule: 'Started by its schedule',
   pr: 'Started by a PR event',
-  task: 'Started from a task'
+  task: 'Started from a task',
+  ticket: 'Started by a ticket status change'
 }
 
 /** Who or what started a run, " (test)" for a hand run with a test event: a summary's `by`/`test`, or a full run's trigger */

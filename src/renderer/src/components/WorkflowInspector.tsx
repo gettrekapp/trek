@@ -349,6 +349,8 @@ function KindFields({ node, draft, scope, disabled, set }: KindProps): React.JSX
       return <PrTriggerFields node={node} disabled={disabled} set={set} />
     case 'trigger.task':
       return <TaskTriggerFields />
+    case 'trigger.ticket':
+      return null // W3c: Task 9 draws TicketTriggerFields
     case 'action.setTicketStatus':
       return <TicketStatusFields node={node} disabled={disabled} set={set} />
     case 'action.commentOnPr':
