@@ -5,10 +5,10 @@
 // shows under the field it names (an input, the worktree), else at the top. On success the sheet
 // closes and the new run opens (onStarted). The rules are logic/workflows.ts'.
 import { useEffect, useRef, useState } from 'react'
-import { KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, Switch, Text, TextInput, View } from 'react-native'
+import { AccessibilityInfo, KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, Switch, Text, TextInput, View } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { initialRunForm, type Project, type RunForm, type Workflow } from '../shared.ts'
-import { NO_WORKTREE, TOP_FIELD, WORKTREE_FIELD, allowsNoWorktree, initialWorktree, runFields, runRefusal, runRequest, runWorktreeChoices } from '../logic/workflows.ts'
+import { NO_WORKTREE, TOP_FIELD, WORKTREE_FIELD, allowsNoWorktree, initialWorktree, keptWorktree, runFields, runRefusal, runRequest, runWorktreeChoices } from '../logic/workflows.ts'
 import { useServers } from '../state/ServersProvider.tsx'
 import { Button } from './Button.tsx'
 import { colors, ui } from './theme.ts'
@@ -35,6 +35,15 @@ export function WorkflowRunSheet({ serverId, projectId, workflow, project, asked
   const [form, setForm] = useState<RunForm>(() => initialRunForm(workflow.inputs))
   const [errors, setErrors] = useState<Record<string, string>>({})
   const [busy, setBusy] = useState(false)
+  // A picked worktree that leaves the choices (removed, or its branch gone) is not run on: the pick goes back to the first pick's rule.
+  const choiceIds = choices.map((c) => c.id).join('\0')
+  useEffect(() => {
+    setWorktree((held) => keptWorktree(held, choices, allowNone, askedWorktree))
+    // choices is rebuilt every render; its ids say when it changed
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [choiceIds, allowNone, askedWorktree])
+  // While the run is being started the sheet stays (no backdrop tap, no back gesture).
+  const close = busy ? undefined : onClose
   // One request at a time, also for two taps before the button is drawn disabled.
   const running = useRef(false)
   const mounted = useRef(true)
@@ -95,6 +104,7 @@ export function WorkflowRunSheet({ serverId, projectId, workflow, project, asked
       <Pressable
         key={id || '#none'}
         accessibilityRole="radio"
+        accessibilityLabel={label}
         accessibilityState={{ checked: on, disabled: busy }}
         disabled={busy}
         onPress={() => pick(id)}
@@ -107,13 +117,13 @@ export function WorkflowRunSheet({ serverId, projectId, workflow, project, asked
   }
 
   return (
-    <Modal transparent animationType="slide" visible onRequestClose={onClose}>
+    <Modal transparent animationType="slide" visible onRequestClose={close}>
       <KeyboardAvoidingView style={{ flex: 1, justifyContent: 'flex-end' }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-        <Pressable style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.5)' }} accessible={false} importantForAccessibility="no" onPress={onClose} />
+        <Pressable style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.5)' }} accessible={false} importantForAccessibility="no" onPress={close} />
         <View style={{ backgroundColor: colors.bg, borderTopLeftRadius: 14, borderTopRightRadius: 14, borderTopWidth: 1, borderColor: colors.border, maxHeight: '85%', paddingBottom: insets.bottom }} accessibilityViewIsModal>
           <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={ui.pad}>
             <Text style={ui.title}>Run {workflow.name}</Text>
-            {errors[TOP_FIELD] ? <Text style={ui.error}>{errors[TOP_FIELD]}</Text> : null}
+            <ErrorLine text={errors[TOP_FIELD]} />
 
             <Text style={ui.heading}>Worktree</Text>
             <View accessibilityRole="radiogroup">
@@ -121,7 +131,7 @@ export function WorkflowRunSheet({ serverId, projectId, workflow, project, asked
               {choices.map((c) => choice(c.id, c.label))}
             </View>
             {choices.length === 0 && !allowNone ? <Text style={ui.muted}>No worktree has a branch checked out.</Text> : null}
-            {errors[WORKTREE_FIELD] ? <Text style={ui.error}>{errors[WORKTREE_FIELD]}</Text> : null}
+            <ErrorLine text={errors[WORKTREE_FIELD]} />
 
             {fields.length > 0 ? <Text style={ui.heading}>Inputs</Text> : null}
             {fields.map((f) => (
@@ -140,6 +150,8 @@ export function WorkflowRunSheet({ serverId, projectId, workflow, project, asked
                     value={typeof form[f.key] === 'string' ? (form[f.key] as string) : ''}
                     onChangeText={(v) => set(f.key, v)}
                     editable={!busy}
+                    autoCapitalize="none"
+                    autoCorrect={false}
                     multiline
                     textAlignVertical="top"
                     placeholderTextColor={colors.placeholder}
@@ -152,6 +164,8 @@ export function WorkflowRunSheet({ serverId, projectId, workflow, project, asked
                     value={typeof form[f.key] === 'string' ? (form[f.key] as string) : ''}
                     onChangeText={(v) => set(f.key, v)}
                     editable={!busy}
+                    autoCapitalize="none"
+                    autoCorrect={false}
                     keyboardType={Platform.OS === 'ios' ? 'numbers-and-punctuation' : 'numeric'}
                     placeholderTextColor={colors.placeholder}
                     accessibilityLabel={f.title}
@@ -162,11 +176,11 @@ export function WorkflowRunSheet({ serverId, projectId, workflow, project, asked
                     {f.options.map((o) => {
                       const on = form[f.key] === o
                       // Tapping the chosen option again clears it (an optional input is then not sent)
-                      return <Button key={o} ghost={!on} selected={on} label={o} disabled={busy} onPress={() => set(f.key, on ? '' : o)} />
+                      return <Button key={o} ghost={!on} selected={on} label={o} accessibilityLabel={`${f.title}: ${o}`} disabled={busy} onPress={() => set(f.key, on ? '' : o)} />
                     })}
                   </View>
                 ) : null}
-                {errors[f.key] ? <Text style={ui.error}>{errors[f.key]}</Text> : null}
+                <ErrorLine text={errors[f.key]} />
               </View>
             ))}
 
@@ -178,5 +192,18 @@ export function WorkflowRunSheet({ serverId, projectId, workflow, project, asked
         </View>
       </KeyboardAvoidingView>
     </Modal>
+  )
+}
+
+/** An error under a field or at the top, read out by a screen reader when it appears or changes */
+function ErrorLine({ text }: { text: string | undefined }): React.JSX.Element | null {
+  useEffect(() => {
+    if (text) AccessibilityInfo.announceForAccessibility(text)
+  }, [text])
+  if (!text) return null
+  return (
+    <Text style={ui.error} accessibilityLiveRegion="polite">
+      {text}
+    </Text>
   )
 }

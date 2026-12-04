@@ -319,6 +319,13 @@ export function initialWorktree(choices: readonly WorktreeChoice[], allowNone: b
   return allowNone ? '' : null
 }
 
+/** The pick kept while the choices change: a worktree that is no longer a choice (or No worktree where it is no longer allowed) goes back to the first pick's rule */
+export function keptWorktree(picked: string | null, choices: readonly WorktreeChoice[], allowNone: boolean, asked: string | undefined): string | null {
+  if (picked === null) return initialWorktree(choices, allowNone, asked)
+  if (picked === '' ? allowNone : choices.some((c) => c.id === picked)) return picked
+  return initialWorktree(choices, allowNone, asked)
+}
+
 export type RunFieldKind = 'text' | 'number' | 'switch' | 'choice'
 
 export interface RunField {

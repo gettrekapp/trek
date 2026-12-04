@@ -37,6 +37,7 @@ import {
   firstProblem,
   hasMoreRuns,
   initialWorktree,
+  keptWorktree,
   lastRunLine,
   mergeRuns,
   nextRunsLimit,
@@ -174,6 +175,17 @@ test('run sheet: worktrees with a branch, main first, the repository named when 
   assert.equal(initialWorktree(choices, false, 'wt-login'), 'wt-login')
   assert.equal(initialWorktree(choices, true, 'wt-gone'), '')
   assert.equal(initialWorktree(choices, false, undefined), null)
+})
+
+test('run sheet: the pick goes back to the first pick\'s rule when its worktree is no longer a choice', () => {
+  const choices = runWorktreeChoices(PROJECT)
+  assert.equal(keptWorktree('wt-login', choices, false, undefined), 'wt-login')
+  assert.equal(keptWorktree('', choices, true, undefined), '')
+  assert.equal(keptWorktree('wt-gone', choices, true, undefined), '')
+  assert.equal(keptWorktree('wt-gone', choices, false, 'wt-main'), 'wt-main')
+  assert.equal(keptWorktree('wt-gone', choices, false, undefined), null)
+  assert.equal(keptWorktree('', choices, false, undefined), null)
+  assert.equal(keptWorktree(null, choices, false, 'wt-login'), 'wt-login')
 })
 
 test('run sheet: one field per input by type, checked locally before anything is sent', () => {

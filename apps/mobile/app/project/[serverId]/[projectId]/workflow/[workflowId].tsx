@@ -28,7 +28,10 @@ export default function WorkflowScreen(): React.JSX.Element {
   }, [])
   const [sheet, setSheet] = useState(false)
   const [limit, setLimit] = useState(RUNS_PAGE)
-  const [listed, setListed] = useState<WorkflowRunSummary[] | null>(null)
+  // The last reply, with the limit it was asked for: Show more pages on from that, and stays while the next page loads
+  const [listed, setListed] = useState<{ runs: WorkflowRunSummary[]; limit: number } | null>(null)
+  // Show more after a failed page asks again
+  const [attempt, setAttempt] = useState(0)
   const [listError, setListError] = useState<string | null>(null)
 
   const project = topic.state === 'ready' ? topic.snapshot : null
@@ -43,7 +46,7 @@ export default function WorkflowScreen(): React.JSX.Element {
       .request('workflowRun.list', { projectId, workflowId, limit })
       .then((r) => {
         if (cancelled) return
-        setListed(r.runs)
+        setListed({ runs: r.runs, limit })
         setListError(null)
       })
       .catch((err: unknown) => {
@@ -52,7 +55,7 @@ export default function WorkflowScreen(): React.JSX.Element {
     return () => {
       cancelled = true
     }
-  }, [server, connected, projectId, workflowId, limit, listKey])
+  }, [server, connected, projectId, workflowId, limit, listKey, attempt])
 
   if (project && !workflow) {
     return (
@@ -65,13 +68,13 @@ export default function WorkflowScreen(): React.JSX.Element {
 
   const problem = workflow ? firstProblem(workflow) : null
   const block = workflow ? runBlock(workflow) : null
-  const runs = workflow ? mergeRuns(workflow.id, project?.workflowRuns, listed ?? []) : []
+  const runs = workflow ? mergeRuns(workflow.id, project?.workflowRuns, listed?.runs ?? []) : []
 
   return (
     <ScrollView style={ui.screen} contentContainerStyle={ui.pad}>
       <Stack.Screen options={{ title: workflow?.name ?? 'Workflow' }} />
       {notice ? <Text style={ui.warn}>{notice}</Text> : topic.state === 'error' ? <Text style={ui.error}>{topic.message}</Text> : null}
-      {!workflow ? <Text style={ui.muted}>Loading…</Text> : null}
+      {topic.state === 'loading' ? <Text style={ui.muted}>Loading…</Text> : null}
       {workflow ? (
         <View style={{ gap: 6 }}>
           <Text style={ui.title}>{workflow.name}</Text>
@@ -106,6 +109,7 @@ export default function WorkflowScreen(): React.JSX.Element {
             onPress={() => router.push(workflowRunRoute(serverId, projectId, row.id))}
           >
             <Text style={{ color: TONE_COLOR[row.tone], fontSize: 15, width: 16 }}>{row.mark}</Text>
+            <Text style={{ color: TONE_COLOR[row.tone], fontSize: 13 }}>{row.status}</Text>
             <Text style={{ flex: 1, color: colors.text, fontSize: 15 }} numberOfLines={1}>
               {row.where}
             </Text>
@@ -114,9 +118,18 @@ export default function WorkflowScreen(): React.JSX.Element {
           </Pressable>
         )
       })}
-      {listed !== null && hasMoreRuns(listed.length, limit) ? (
+      {listed !== null && hasMoreRuns(listed.runs.length, listed.limit) ? (
         <View style={ui.row}>
-          <Button ghost label="Show more" onPress={() => setLimit((l) => nextRunsLimit(l))} />
+          <Button
+            ghost
+            label={limit > listed.limit && !listError ? 'Loading…' : 'Show more'}
+            disabled={!connected || (limit > listed.limit && !listError)}
+            onPress={() => {
+              setLimit(nextRunsLimit(listed.limit))
+              setListError(null)
+              setAttempt((a) => a + 1)
+            }}
+          />
         </View>
       ) : null}
 
