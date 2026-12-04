@@ -134,20 +134,26 @@ test('tickets.setStatus: the first owning provider decides, as the ticket chip d
   await assert.rejects(writes({ ticketProviders: [greedy, linear], ticketWriters: [setter] }).env.tickets.setStatus('p1', 'ENG-7', 'Done'), /^Error: greedy can't set statuses yet$/)
 })
 
-test('tickets.setStatus (W3c): a change is told to onTicketWrite with the status the provider set; no change, a failure, or a hook that throws tell nothing more', async () => {
+test('tickets.setStatus (W3c): the write is noted before it is made; its handle gets the status the provider set, or null for no change or a failure; a hook or handle that throws never fails the step', async () => {
   const told = []
   let answer = { previous: 'Todo', status: 'In Review', changed: true }
-  const setter = { id: 'linear', setStatus: async () => { if (answer instanceof Error) throw answer; return answer } }
+  const setter = { id: 'linear', setStatus: async () => { told.push('write'); if (answer instanceof Error) throw answer; return answer } }
   const { ctx } = writes({ ticketProviders: [linear], ticketWriters: [setter] })
-  const env = createWorkflowEnv(ctx, { onTicketWrite: (...args) => told.push(args) })
-  assert.deepEqual(await env.tickets.setStatus('p1', 'ENG-7', 'In Review'), answer)
-  assert.deepEqual(told, [['p1', 'ENG-7', 'In Review']])
+  const env = createWorkflowEnv(ctx, { onTicketWrite: (...args) => { told.push(['note', ...args]); return { done: (set) => told.push(['done', set]) } } })
+  assert.deepEqual(await env.tickets.setStatus('p1', 'ENG-7', 'in review'), answer)
+  assert.deepEqual(told, [['note', 'p1', 'ENG-7', 'in review'], 'write', ['done', 'In Review']], 'noted first; settled with the name the provider set')
+  told.length = 0
   answer = { previous: 'In Review', status: 'In Review', changed: false }
   await env.tickets.setStatus('p1', 'ENG-7', 'In Review')
+  assert.deepEqual(told.at(-1), ['done', null], 'no change: taken back')
   answer = coded('UPSTREAM', 'rate limited')
   await assert.rejects(env.tickets.setStatus('p1', 'ENG-7', 'Done'), /^Error: Linear: rate limited$/)
-  assert.equal(told.length, 1)
+  assert.deepEqual(told.at(-1), ['done', null], 'a failure: taken back')
   const loud = createWorkflowEnv(ctx, { onTicketWrite: () => { throw new Error('watch down') } })
   answer = { previous: 'Todo', status: 'Done', changed: true }
   assert.deepEqual(await loud.tickets.setStatus('p1', 'ENG-7', 'Done'), answer, "the watch's bookkeeping never fails the step")
+  const loudDone = createWorkflowEnv(ctx, { onTicketWrite: () => ({ done: () => { throw new Error('watch down') } }) })
+  assert.deepEqual(await loudDone.tickets.setStatus('p1', 'ENG-7', 'Done'), answer)
+  const none = createWorkflowEnv(ctx, { onTicketWrite: () => undefined })
+  assert.deepEqual(await none.tickets.setStatus('p1', 'ENG-7', 'Done'), answer, 'no watch: no handle')
 })

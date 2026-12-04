@@ -146,10 +146,21 @@ export interface TicketWatch {
   start(): void
   /** No more ticks; aborts the running one (its reads; nothing it found fires) */
   stop(): void
-  /** A workflow's Set ticket status step changed the ticket to `status`: the change the watch sees next reads byWorkflow */
-  noteWrite(projectId: string, ticketId: string, status: string): void
+  /**
+   * A workflow's Set ticket status step is about to set the ticket to `status` (noted before the write: the provider
+   * may apply it before it answers, and a read in between must already read byWorkflow). The change to it the watch
+   * sees next reads byWorkflow. Tell the handle how the write ended: done(the status the provider set) or done(null)
+   * when it failed or changed nothing (the note is taken back, if no later note replaced it).
+   */
+  noteWrite(projectId: string, ticketId: string, status: string): TicketWriteNote
   /** The project was deleted: its read in flight is aborted; what was seen, its counts and its notes go */
   forgetProject(projectId: string): void
+}
+
+/** A noted write's handle (TicketWatch.noteWrite) */
+export interface TicketWriteNote {
+  /** The write ended: the status the provider set (the note now reads that), or null to take the note back */
+  done(status: string | null): void
 }
 
 /** A read's bound: two ticks, at least 30 s */
@@ -157,6 +168,13 @@ export const readTimeoutMsFor = (tickMs: number): number => Math.max(2 * tickMs,
 
 const messageOf = (err: unknown): string => (err instanceof Error ? err.message : String(err))
 const codeOf = (err: unknown): unknown => (err as { code?: unknown } | null)?.code
+
+/** A workflow's write: the status, until when it counts, and (once the write ended) the seq it ended at */
+interface Note {
+  status: string
+  until: number
+  settled?: number
+}
 
 export function createTicketWatch(deps: TicketWatchDeps): TicketWatch {
   const now = deps.now ?? Date.now
@@ -173,7 +191,12 @@ export function createTicketWatch(deps: TicketWatchDeps): TicketWatch {
   /** projectId → ticketId → its status as the last good read gave it */
   const seen = new Map<string, Map<string, TicketStatusOf>>()
   /** projectId → ticketId → the status a workflow's step set, and until when that counts */
-  const notes = new Map<string, Map<string, { status: string; until: number }>>()
+  const notes = new Map<string, Map<string, Note>>()
+  /**
+   * Orders writes' ends against reads' starts: a note whose write ended (settled) before a read of its ticket started
+   * and that the read doesn't use up is stale (the ticket moved on, or was already there), and goes
+   */
+  let seq = 0
   /** [projectId, providerId] → failed reads in a row */
   const fails = new Map<string, number>()
   /**
@@ -300,9 +323,12 @@ export function createTicketWatch(deps: TicketWatchDeps): TicketWatch {
     const before = seen.get(project.id) ?? new Map<string, TicketStatusOf>()
     const after = new Map<string, TicketStatusOf>()
     const changes: TicketChange[] = []
+    /** The tickets each good read answered, and the seq it started at */
+    const answered: Array<{ ids: string[]; started: number }> = []
     for (const [providerId, { writer, read, ids }] of groups) {
       if (signal.aborted) return
       let answer: unknown
+      const started = ++seq
       try {
         answer = await bounded((s) => read.call(writer, ids, s), signal)
         if (typeof answer !== 'object' || answer === null || Array.isArray(answer)) throw new Error("its answer isn't a list of statuses")
@@ -318,6 +344,7 @@ export function createTicketWatch(deps: TicketWatchDeps): TicketWatch {
       }
       if (signal.aborted) return
       succeeded(project.id, providerId)
+      answered.push({ ids: ids.filter((id) => Object.hasOwn(answer as object, id)), started })
       const diff = diffStatuses(before, answer, ids)
       for (const [id, s] of diff.seen) after.set(id, s)
       changes.push(...diff.changes)
@@ -335,6 +362,18 @@ export function createTicketWatch(deps: TicketWatchDeps): TicketWatch {
       } catch (err) {
         lost(err)
       }
+    }
+    // A note its write had settled before the read started, and that no change used up: the read shows the ticket
+    // somewhere else (or already there), so a later move back to it is someone else's
+    const forProject = notes.get(project.id)
+    if (forProject) {
+      for (const { ids, started } of answered) {
+        for (const id of ids) {
+          const note = forProject.get(id)
+          if (note?.settled !== undefined && note.settled < started) forProject.delete(id)
+        }
+      }
+      if (forProject.size === 0) notes.delete(project.id)
     }
   }
 
@@ -414,7 +453,23 @@ export function createTicketWatch(deps: TicketWatchDeps): TicketWatch {
       if (!forProject) notes.set(projectId, (forProject = new Map()))
       const at = now()
       for (const [id, n] of forProject) if (n.until <= at) forProject.delete(id)
-      forProject.set(ticketId, { status, until: at + NOTE_WRITE_MS })
+      const note: Note = { status, until: at + NOTE_WRITE_MS }
+      forProject.set(ticketId, note)
+      return {
+        done(set) {
+          // Only the note placed here: a later write's note, or a read that used this one up, wins
+          const map = notes.get(projectId)
+          if (map?.get(ticketId) !== note) return
+          if (set === null) {
+            map.delete(ticketId)
+            if (map.size === 0) notes.delete(projectId)
+            return
+          }
+          note.status = set
+          note.until = now() + NOTE_WRITE_MS
+          note.settled = ++seq
+        }
+      }
     },
 
     forgetProject(projectId) {

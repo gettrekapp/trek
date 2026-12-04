@@ -203,9 +203,11 @@ test("a schedule trigger starts a run at its slot, on the automations' clock and
   assert.deepEqual(run.trigger, { kind: 'schedule', by: 'schedule', test: false, slot: Date.UTC(2026, 0, 5, 9, 0) })
 })
 
-test("the ticket watch (W3c): a status a workflow's step set starts the ticket-triggered workflow on the linking worktree, byWorkflow", async (t) => {
+test("the ticket watch (W3c): a status a workflow's step set starts the ticket-triggered workflow on the linking worktree, byWorkflow, though the watch read it before the step heard back", async (t) => {
   let status = { status: 'Todo', statusId: 's-todo' }
   let reads = 0
+  /** Set when the step's write answers: whether the watch had read since it applied */
+  let readsBeforeAnswer
   // A tracker plugin of the test's own: ENG-<n> tickets, statuses read and set in memory
   const tracker = {
     manifest: { id: 'tracker', version: '1.0.0', name: 'Tracker', description: '', defaultEnabled: true },
@@ -221,6 +223,10 @@ test("the ticket watch (W3c): a status a workflow's step set starts the ticket-t
         setStatus: async (_id, name) => {
           const previous = status.status
           status = { status: name, statusId: `s-${name}` }
+          // Applied before it answers, as Linear does: the watch reads the new status before the step hears back
+          const after = reads + 1
+          for (let i = 0; i < 200 && reads <= after; i++) await new Promise((r) => setTimeout(r, 10))
+          readsBeforeAnswer = reads > after
           return { previous, status: name, changed: previous !== name }
         }
       }
@@ -265,5 +271,7 @@ test("the ticket watch (W3c): a status a workflow's step set starts the ticket-t
   assert.equal(runs[0].by, 'ticket')
   const run = (await s.request('workflowRun.get', { projectId: 'p1', runId: runs[0].id })).result.run
   assert.deepEqual([run.subject, run.trigger], [{ repositoryId: 'r1', worktreeId: 'wa' }, { kind: 'ticket', by: 'ticket', test: false, from: 'Todo', to: 'Done', byWorkflow: true }])
+  for (let i = 0; i < 200 && readsBeforeAnswer === undefined; i++) await new Promise((r) => setTimeout(r, 25))
+  assert.equal(readsBeforeAnswer, true, 'the watch read the change before the step heard back')
   assert.equal((await s.request('project.delete', { projectId: 'p1' })).ok, true)
 })

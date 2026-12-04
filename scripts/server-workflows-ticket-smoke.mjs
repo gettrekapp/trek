@@ -6,8 +6,8 @@
 //   - TREK_SERVER_LINEAR_URL pointed at a fake Linear GraphQL endpoint in this process: two teams (ENG with In Review,
 //     OPS without), their workflow states in two pages, the issue ENG-7 (In Progress) whose state this script moves,
 //     the plugin's batched issue look-up (aliased `issue(id: $iN)` fields, with each state's id; an unknown issue a
-//     null alias with Linear's "Entity not found" error), the setStatus look-up and issueUpdate (applied 200 ms after
-//     its answer);
+//     null alias with Linear's "Entity not found" error), the setStatus look-up and issueUpdate (applied before
+//     its answer, as Linear does);
 //   - TREK_SERVER_TICKET_WATCH_MS=1000: the ticket watcher ticks every second;
 //   - smokeGh.mjs's not-signed-in gh, and a fake agent that is never started.
 // No real Linear, gh, agent or network. The built app runs with a temp HOME and --user-data-dir, no Local server, and
@@ -111,8 +111,6 @@ const issueState = () => stateOf(eng7().stateId).name
 const moveEng7 = (stateId) => {
   eng7().stateId = stateId
 }
-/** How long after answering issueUpdate the fake applies it (see there) */
-const APPLY_MS = 200
 const stateNode = (s) => ({ id: s.id, name: s.name, type: s.type, color: s.color, position: s.position, team: { key: s.team } })
 /** An aliased batch field, `<alias>: issue(id: $<variable>)` (the chips' look-up and the watcher's statusesOf) */
 const BATCH_FIELD = /(\w+)\s*:\s*issue\(\s*id\s*:\s*\$(\w+)\s*\)/g
@@ -161,12 +159,10 @@ const linear = createHttpServer((req, res) => {
       const state = stateOf(v.stateId) ?? null
       linearMutations.push({ issue: issue?.identifier ?? null, stateId: state?.id ?? null })
       if (!issue || !state || state.team !== issue.team) return json(200, { data: { issueUpdate: { success: false, issue: null } } })
-      // Answered first, applied APPLY_MS later: the server notes a workflow's write when the answer arrives, so a watcher
-      // read landing between Linear applying the change and that note (a real, few-ms window) can't make byWorkflow
-      // false here and turn a check flaky
-      json(200, { data: { issueUpdate: { success: true, issue: { state: { name: state.name } } } } })
-      setTimeout(() => (issue.stateId = state.id), APPLY_MS).unref()
-      return
+      // Applied, then answered, as Linear does: the server notes a workflow's write before making it, so a watcher read
+      // landing between the change and the answer still reads byWorkflow
+      issue.stateId = state.id
+      return json(200, { data: { issueUpdate: { success: true, issue: { state: { name: state.name } } } } })
     }
     if (kind === 'states') {
       // STATES_QUERY: { first: 250, after }. Page 1 (after null): ENG's states; page 2 (after "page-2"): OPS's

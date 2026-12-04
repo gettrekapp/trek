@@ -110,10 +110,14 @@ export function ticketTriggerEventOf(e: TicketEventFact, project: Pick<Project, 
   return { kind: 'ticket', projectId: e.projectId, ticketId: e.ticketId, from: e.from, to: e.to, byWorkflow: e.byWorkflow, worktrees }
 }
 
-/** Whether a ticket trigger takes a change from `from` to `to`: `to` is one of its To names, and its From is empty (any) or names `from`. Exact names, read as Part A's ticketTriggerStatuses reads them */
+/**
+ * Whether a ticket trigger takes a change from `from` to `to`: `to` is one of its To names, and its From is empty (any)
+ * or names `from`. Exact names, both sides trimmed (the trigger's read as ticketTriggerStatuses reads them, the
+ * provider's as it sent them, but for spaces around them)
+ */
 export function ticketTriggerMatches(config: Record<string, unknown>, from: string, to: string): boolean {
   const names = ticketTriggerStatuses(config)
-  return names.to.includes(to) && (names.from.length === 0 || names.from.includes(from))
+  return names.to.includes(to.trim()) && (names.from.length === 0 || names.from.includes(from.trim()))
 }
 
 /** A time on the server's clock as HH:MM, rounded up to the minute (the loop guard's "skipped until") */

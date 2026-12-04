@@ -198,8 +198,12 @@ export interface WorkflowEnvOptions {
   agents?: AgentRegistry
   /** Tests: how a decide command is wrapped before `sh -c` (default loginCommand) */
   agentCommand?: (command: string) => string
-  /** W3c: a Set ticket status step changed a ticket (the ticket watch's noteWrite: the change it sees next reads byWorkflow) */
-  onTicketWrite?: (projectId: string, ticketId: string, status: string) => void
+  /**
+   * W3c: a Set ticket status step is about to set a ticket to `status` (the ticket watch's noteWrite: the change it
+   * sees next reads byWorkflow). Called before the write, since the provider may apply it before answering; the
+   * handle's done gets the status the provider set, or null when the write failed or changed nothing.
+   */
+  onTicketWrite?: (projectId: string, ticketId: string, status: string) => { done(status: string | null): void } | void
 }
 
 /** `ctx`: the server's tool-call context (mcp/tools.ts toolContext): no subscriber, no terminal */
@@ -294,14 +298,28 @@ export function createWorkflowEnv(ctx: V2Context, options: WorkflowEnvOptions = 
     tickets: {
       statuses: (projectId, signal) => ticketStatuses(ctx, projectId, signal),
       async setStatus(projectId, ticketId, status, signal) {
-        const r = await setTicketStatus(ctx, projectId, ticketId, status, signal)
-        if (r.changed) {
+        // The watch's bookkeeping never fails the step: at worst the change reads byWorkflow false
+        let note: { done(status: string | null): void } | void = undefined
+        try {
+          note = options.onTicketWrite?.(projectId, ticketId, status)
+        } catch {
+          note = undefined
+        }
+        const settle = (set: string | null): void => {
           try {
-            options.onTicketWrite?.(projectId, ticketId, r.status)
+            note?.done(set)
           } catch {
-            // The watch's bookkeeping never fails the step: at worst the change reads byWorkflow false
+            // as above
           }
         }
+        let r: Awaited<ReturnType<typeof setTicketStatus>>
+        try {
+          r = await setTicketStatus(ctx, projectId, ticketId, status, signal)
+        } catch (err) {
+          settle(null)
+          throw err
+        }
+        settle(r.changed ? r.status : null)
         return r
       }
     },

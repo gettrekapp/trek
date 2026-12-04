@@ -262,6 +262,61 @@ test('the watch: a change to the status a workflow wrote (within 10 minutes) is 
   assert.deepEqual(t.events.at(-1), ev('ENG-8', 'Done', 'Todo', false))
 })
 
+test('the watch: a write is noted before it is made, so a read between the provider applying it and its answer reads byWorkflow; its handle settles or takes the note back', async () => {
+  const track = tracker({ 'ENG-7': TODO, 'ENG-8': TODO, 'ENG-9': TODO })
+  const t = make({ projects: [projectLinking({ 'feature/a': 'ENG-7', 'feature/b': 'ENG-8', 'feature/c': 'ENG-9' })], writers: [track] })
+  await t.watch.tick()
+  // ENG-7: applied, read, and only then answered
+  const seven = t.watch.noteWrite('p1', 'ENG-7', 'In Review')
+  track.statuses['ENG-7'] = REVIEW
+  await t.watch.tick()
+  seven.done('In Review')
+  assert.deepEqual(t.events, [ev('ENG-7', 'Todo', 'In Review', true)])
+  // ENG-8: the write failed (or changed nothing): taken back
+  t.watch.noteWrite('p1', 'ENG-8', 'Done').done(null)
+  // ENG-9: the provider set another name than the one asked: the note reads it
+  t.watch.noteWrite('p1', 'ENG-9', 'done').done('Done')
+  track.statuses['ENG-8'] = DONE
+  track.statuses['ENG-9'] = DONE
+  await t.watch.tick()
+  assert.deepEqual(t.events.slice(1), [ev('ENG-8', 'Todo', 'Done', false), ev('ENG-9', 'Todo', 'Done', true)])
+  // A handle whose note a later write replaced leaves the later one
+  const first = t.watch.noteWrite('p1', 'ENG-8', 'Todo')
+  t.watch.noteWrite('p1', 'ENG-8', 'Todo')
+  first.done(null)
+  track.statuses['ENG-8'] = TODO
+  await t.watch.tick()
+  assert.deepEqual(t.events.at(-1), ev('ENG-8', 'Done', 'Todo', true))
+})
+
+test("the watch: a settled note a later read doesn't use up is stale and goes (a move back to its status is someone else's); a note still in flight stays", async () => {
+  const track = tracker({ 'ENG-7': TODO, 'ENG-8': TODO })
+  const t = make({ projects: [projectLinking({ 'feature/a': 'ENG-7', 'feature/b': 'ENG-8' })], writers: [track] })
+  await t.watch.tick()
+  // ENG-7: written In Review, then moved on to Done before the watch read it: one change, Todo → Done
+  t.watch.noteWrite('p1', 'ENG-7', 'In Review').done('In Review')
+  track.statuses['ENG-7'] = DONE
+  // ENG-8: a write still going while a read shows the old status
+  const eight = t.watch.noteWrite('p1', 'ENG-8', 'In Review')
+  await t.watch.tick()
+  assert.deepEqual(t.events, [ev('ENG-7', 'Todo', 'Done', false)])
+  // Someone moves ENG-7 back to In Review within the 10 minutes: not the workflow's
+  track.statuses['ENG-7'] = REVIEW
+  track.statuses['ENG-8'] = REVIEW
+  eight.done('In Review')
+  await t.watch.tick()
+  assert.deepEqual(t.events.slice(1), [ev('ENG-7', 'Done', 'In Review', false), ev('ENG-8', 'Todo', 'In Review', true)])
+  // A settled note whose ticket a read finds already there (its first sight, a baseline) goes too
+  const t2 = make({ projects: [projectLinking({ 'feature/a': 'ENG-7' })], writers: [tracker({ 'ENG-7': REVIEW })] })
+  t2.watch.noteWrite('p1', 'ENG-7', 'In Review').done('In Review')
+  await t2.watch.tick()
+  t2.writers[0].statuses['ENG-7'] = TODO
+  await t2.watch.tick()
+  t2.writers[0].statuses['ENG-7'] = REVIEW
+  await t2.watch.tick()
+  assert.deepEqual(t2.events, [ev('ENG-7', 'In Review', 'Todo'), ev('ENG-7', 'Todo', 'In Review', false)])
+})
+
 test("the watch: no key is the listening workflows' problem at once, told once; nothing fires and what was seen is kept", async () => {
   const track = tracker({ 'ENG-7': TODO })
   const t = make({ projects: [projectLinking({ 'feature/a': 'ENG-7' })], writers: [track] })

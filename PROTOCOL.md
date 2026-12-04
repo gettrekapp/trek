@@ -1744,7 +1744,7 @@ branch a worktree on disk has checked out; a ticket with no worktree never start
   through its plugin's optional `TicketWriter.statusesOf`; a provider whose plugin can't read statuses (Azure DevOps
   today) is skipped. A project with none is not read. A read still going when the next is due makes that one skip.
 - A change is a status name that differs from the last read's. Every enabled workflow whose trigger's `to` names the new
-  status, and whose `from` is empty or names the old one (exact names), starts one run per worktree that links the
+  status, and whose `from` is empty or names the old one (exact names, spaces around them aside), starts one run per worktree that links the
   ticket, as `by: ticket`, under its concurrency rule (keyed on the worktree). A → B → C between two reads is one
   change, A → C. A trigger whose `from` and `to` are the same single status never fires (a status doesn't change to
   itself): saving it gives the problem `From and To are the same status: this trigger never fires`. A status name
@@ -1759,7 +1759,13 @@ branch a worktree on disk has checked out; a ticket with no worktree never start
   back); any other error, even beside other issues' data, makes that read a failed one (nothing is forgotten, the
   tickets are read again at the next tick).
 - `trigger.byWorkflow` is true when the new status is the one a workflow's Set ticket status step set on that ticket in
-  the last 10 minutes (once per step's change); otherwise false. Such changes start runs as any other does.
+  the last 10 minutes (once per step's change); otherwise false. Such changes start runs as any other does. The step's
+  write is noted before it is made (a provider may apply it before it answers, and a read in between still reads
+  `byWorkflow`); a write that fails or changes nothing takes its note back, and one the provider answers with another
+  name notes that name. A note goes once a read made after the write answered finds the ticket without using it up (at
+  another status, or already at the written one), so a later move back to that status is not the workflow's. Notes are
+  per project: when two projects link the same ticket, a change made by a workflow of one reads `byWorkflow` false in
+  the other.
 - Loop guard: a workflow starts at most 10 runs per ticket in a rolling hour. A later change is refused and kept as
   `lastTriggerProblem` `<ticket> started this workflow 10 times in the last hour: skipped until <HH:MM>` (the server's
   local time, rounded up to the minute). Only runs that start count; a refusal, such as a busy workflow, doesn't. In

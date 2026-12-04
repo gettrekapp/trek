@@ -247,6 +247,8 @@ test('ticketTriggerMatches, listeningWorkflowIds and ticketTriggerEventOf', () =
   assert.equal(ticketTriggerMatches({ to: [' In Review '], from: ['Todo'] }, 'Todo', 'In Review'), true, 'stored names are read trimmed')
   assert.equal(ticketTriggerMatches({ to: ['In Review'], from: ['Todo'] }, 'Doing', 'In Review'), false)
   assert.equal(ticketTriggerMatches({ to: ['in review'], from: [] }, 'Todo', 'In Review'), false, 'exact names')
+  assert.equal(ticketTriggerMatches({ to: ['In Review'], from: ['Todo'] }, ' Todo ', '  In Review\t'), true, "the provider's names are read trimmed too")
+  assert.equal(ticketTriggerMatches({ to: ['In Review'], from: ['Todo'] }, ' Doing ', ' In Review '), false)
   assert.equal(ticketTriggerMatches({}, 'Todo', 'In Review'), false)
   const list = [flow('a', TICKET(['Done'])), flow('b', TICKET(['Done']), { enabled: false }), flow('c', node('t', 'trigger.pr', { events: ['merged'] }))]
   assert.deepEqual(listeningWorkflowIds(list, 'ticket'), ['a'])
