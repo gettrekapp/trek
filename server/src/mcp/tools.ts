@@ -504,7 +504,7 @@ export function coreTools(agentIds: readonly string[], mcpAgentIds: readonly str
     {
       name: 'get_worktree_history',
       description:
-        "Read a worktree branch's history, newest first: when its workflow tag, custom tags, note, ticket or pull request changed, when its PR watch started or ended, and when it was created, removed, promoted or moved — each with who did it (the user, an MCP call and its session, or Trek itself) and the reason given.",
+        "Read a worktree branch's history, newest first: when its workflow tag, custom tags, note, ticket or pull request changed, when a workflow set its ticket's status or commented on its pull request, when its PR watch started or ended, and when it was created, removed, promoted or moved — each with who did it (the user, an MCP call and its session, or Trek itself) and the reason given.",
       inputSchema: {
         type: 'object',
         properties: {

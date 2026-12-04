@@ -1702,15 +1702,18 @@ picks the provider that owns the subject worktree's linked ticket id (`TicketPro
 request link, and names no tracker or host.
 - **Set ticket status** sets the linked ticket's status by name, in the ticket's own team (Linear: the
   team's workflow state with exactly that name). Outputs `{status, previous, changed}`; setting the status
-  it already has is `changed: false` and changes nothing. Failures: `this worktree has no linked ticket`,
+  it already has is `changed: false` and changes nothing. Failures, among them: `this run has no worktree (or its
+  worktree is gone)`, `the worktree has no branch (detached HEAD)`, `this worktree has no linked ticket`,
   `no ticket provider knows <id>`, `<provider> can't set statuses yet` (Azure DevOps today), `Linear has no
   API key: add it in Settings → Plugins → Linear`, `<TEAM> has no status named <name>`, `Linear: <error>`.
 - **Comment on PR** renders `body` and posts it on the linked pull request as the provider's signed-in user
   (GitHub: gh on the server's machine). A body empty after rendering (`the comment is empty`) or longer than
   10,000 characters (`the comment is longer than 10000 characters`) fails before posting. Outputs `{url}`.
-  Failures: `this worktree has no linked pull request`, `no pull request provider knows <url>`, `<provider>
-  can't comment on pull requests`, `gh is not signed in on the server`, `GitHub: <error>` (failures on the
-  server's side too, such as gh missing or not answering in time).
+  Failures, among them: `this run has no worktree (or its worktree is gone)`, `the worktree has no branch
+  (detached HEAD)`, `this worktree has no linked pull request`, the body's template errors (`{{ x }} is
+  empty in this run`), `no pull request provider knows <url>`, `<provider> can't comment on pull requests`,
+  `gh is not signed in on the server`, `GitHub: <error>` (failures on the server's side too, such as gh
+  missing or not answering in time).
 - Neither is retried: a failure fails the step once, and its On error decides. Both act outside the run, so
   one running when the server stopped is `interrupted` and never repeated. A cancelled run stops a write in
   flight. The step's record keeps `{ticket, status}` or `{pr, bodyLength}`, never a comment's text; nothing
