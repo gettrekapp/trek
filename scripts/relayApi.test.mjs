@@ -148,6 +148,16 @@ test('api: a push builds its words from the kind and project, and sends to the r
   assert.equal(typeof list[0].lastPushAt, 'number')
 })
 
+test("api: a workflow decision's runId (W4b) reaches the phone; a bad one is refused", async (t) => {
+  const { call, providers } = await relay(t)
+  const { deviceSecret } = (await call('POST', '/v1/devices', { platform: 'ios', pushToken: 'apns-1' })).body
+  const { grantSecret } = (await call('POST', '/v1/grants', { label: 's' }, deviceSecret)).body
+  const r = await call('POST', '/v1/push', pushBody({ data: { serverId: 's1', projectId: 'p1', worktreeId: 'w1', runId: 'run-1' } }), grantSecret)
+  assert.equal(r.status, 202)
+  assert.deepEqual(providers.ios.sent[0].message.data, { serverId: 's1', projectId: 'p1', worktreeId: 'w1', runId: 'run-1' })
+  assert.equal((await call('POST', '/v1/push', pushBody({ data: { serverId: 's1', projectId: 'p1', runId: 'a b' } }), grantSecret)).status, 400)
+})
+
 test('api: bad input is refused (kind, ids, label, platform, token, body size, JSON, method)', async (t) => {
   const { call } = await relay(t, { ios: fakeProvider() })
   assert.equal((await call('POST', '/v1/devices', { platform: 'android', pushToken: 't' })).status, 400, 'no FCM configured')

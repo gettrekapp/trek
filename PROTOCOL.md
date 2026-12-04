@@ -636,7 +636,9 @@ never sees them, nor the phone's push token.
   so this gives a token holder nothing new; the server never follows a relay's redirect
   (`redirect: 'error'`) and reads nothing of the answer but its status and `Retry-After`.
 - **What is pushed:** a new attention entry whose kind the grant has on.
-  - `decisions`: a session's `request_decision` (kind `decision`).
+  - `decisions`: a session's `request_decision`, or a workflow's Request decision step waiting
+    for an answer (W4b; once per run and step, so a later visit of the same node is pushed again)
+    (kind `decision`).
   - `sessions`: a session waiting for the user, in `attention` or `done` (`session-finished`), or
     one whose process exited by itself (`session-stopped`; not one closed, restarted, unloaded or
     moved).
@@ -664,7 +666,8 @@ never sees them, nor the phone's push token.
   heartbeat drops it (about 45 seconds: three 15-second pings unanswered), so without this a
   decision asked in that gap would never reach the lock screen.
 - **The push:** `POST <relayUrl>/v1/push` with the grant secret as the bearer, and only
-  `{kind, project: <the project's name>, data: {serverId, projectId, worktreeId?, sessionId?}}`.
+  `{kind, project: <the project's name>, data: {serverId, projectId, worktreeId?, sessionId?, runId?}}`
+  (`runId`: a workflow's decision, whose run the phone opens).
   The relay builds the words from the kind (`relay/README.md`). The relay's answers:
   - `202`: sent. A `202 {accepted: true, paused: true}` means the relay dropped it (the phone
     paused every push there): not counted as delivered (`lastPushAt` unchanged), `lastError`

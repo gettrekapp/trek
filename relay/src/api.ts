@@ -242,7 +242,8 @@ export function createRelayHandler(deps: RelayDeps): (req: IncomingMessage, res:
         serverId: idOf(data.serverId, 'serverId', true)!,
         projectId: idOf(data.projectId, 'projectId', true)!,
         ...(data.worktreeId !== undefined ? { worktreeId: idOf(data.worktreeId, 'worktreeId', false) } : {}),
-        ...(data.sessionId !== undefined ? { sessionId: idOf(data.sessionId, 'sessionId', false) } : {})
+        ...(data.sessionId !== undefined ? { sessionId: idOf(data.sessionId, 'sessionId', false) } : {}),
+        ...(data.runId !== undefined ? { runId: idOf(data.runId, 'runId', false) } : {})
       }
       // The phone paused every push: accepted (the server has nothing to fix) and dropped.
       if (d.paused) {
