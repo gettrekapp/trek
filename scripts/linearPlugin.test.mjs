@@ -11,7 +11,8 @@ import { createSecretFile } from '../server/src/secrets.ts'
 import { createPluginRegistry } from '../server/src/plugins/registry.ts'
 import { dispatchV2, isCoreMethod } from '../server/src/v2.ts'
 import { applySettingsPatch } from '../server/src/projects/settings.ts'
-import { linearServerPlugin } from '../plugins/linear/server/index.ts'
+import { linearServerPlugin, setupLinear } from '../plugins/linear/server/index.ts'
+import { NO_KEY, STATUS_CACHE_MS, createLinearService, foldStates } from '../plugins/linear/server/linearService.ts'
 import { linearTickets, workspaceProblem } from '../plugins/linear/shared/ticket.ts'
 import { parseTicketWith, ticketView } from '../src/shared/tickets.ts'
 import { removeDir } from './testPlatform.mjs'
@@ -63,7 +64,7 @@ async function setup(t, options = {}) {
     secretsFile,
     dataDir: join(dir, 'data'),
     hub: { emit: () => 0, eventSubscriberCount: () => 0 },
-    projects: {
+    projects: options.projects ?? {
       require: () => {
         throw Object.assign(new Error('no project'), { code: 'NOT_FOUND' })
       }
@@ -197,4 +198,224 @@ test('the workspace setting: a slug, checked as the plugin\'s', async (t) => {
   const s = await setup(t)
   assert.deepEqual(applySettingsPatch({}, { linearWorkspace: 'acme' }, s.registry.settingRules), { linearWorkspace: 'acme' })
   assert.throws(() => applySettingsPatch({}, { linearWorkspace: 'a b' }, s.registry.settingRules), /settings\.linearWorkspace: must be a Linear workspace slug/)
+})
+
+// ---- Workflows W3b: statuses and Set ticket status ----------------------------------------------
+
+/** Two teams' workflow states (ENG and OPS), in the order Linear lists them; `id` is the state's id */
+const STATES = [
+  { id: 'e-backlog', name: 'Backlog', type: 'backlog', color: '#bbbbbb', position: 0, team: { key: 'ENG' } },
+  { id: 'e-todo', name: 'Todo', type: 'unstarted', color: '#cccccc', position: 1, team: { key: 'ENG' } },
+  { id: 'e-progress', name: 'In Progress', type: 'started', color: '#f2c94c', position: 2, team: { key: 'ENG' } },
+  { id: 'e-review', name: 'In Review', type: 'started', color: '#5e6ad2', position: 3, team: { key: 'ENG' } },
+  { id: 'e-done', name: 'Done', type: 'completed', color: '#5e6ad2', position: 4, team: { key: 'ENG' } },
+  { id: 'e-canceled', name: 'Canceled', type: 'canceled', color: '#95a2b3', position: 5, team: { key: 'ENG' } },
+  { id: 'o-triage', name: 'Triage', type: 'triage', color: '#fc7840', position: 0, team: { key: 'OPS' } },
+  { id: 'o-done', name: 'Done', type: 'completed', color: '#00ff00', position: 2, team: { key: 'OPS' } },
+  { id: 'o-progress', name: 'In Progress', type: 'started', color: '#eeeeee', position: 1, team: { key: 'OPS' } },
+  { id: 'o-todo', name: 'Todo', type: 'unstarted', color: '#dddddd', position: 0, team: { key: 'OPS' } }
+]
+
+/**
+ * A stub of Linear for the workflows' calls: `good-key` is the key; `workflowStates` paged `perPage`
+ * at a time (whatever `first` asks); issues ENG-1 (In Progress) and OPS-2 (Todo); `issueUpdate`
+ * moves an issue (or answers success: false with `updateFails`); `statesError` answers the states
+ * query with a GraphQL error.
+ */
+async function linearWritesStub(t, { perPage = 250, updateFails = false, statesError } = {}) {
+  const requests = []
+  const issues = { 'ENG-1': { id: 'uuid-eng-1', team: 'ENG', state: 'e-progress' }, 'OPS-2': { id: 'uuid-ops-2', team: 'OPS', state: 'o-todo' } }
+  const stateName = (id) => STATES.find((st) => st.id === id).name
+  const server = createServer((req, res) => {
+    let body = ''
+    req.on('data', (c) => (body += c))
+    req.on('end', () => {
+      const parsed = JSON.parse(body)
+      requests.push({ auth: req.headers.authorization, ...parsed })
+      const send = (status, value) => {
+        res.writeHead(status, { 'content-type': 'application/json' })
+        res.end(JSON.stringify(value))
+      }
+      if (req.headers.authorization !== 'good-key') return send(401, {})
+      const v = parsed.variables ?? {}
+      if (parsed.query.includes('issueUpdate')) {
+        if (updateFails) return send(200, { data: { issueUpdate: { success: false, issue: null } } })
+        const issue = Object.values(issues).find((i) => i.id === v.id)
+        issue.state = v.stateId
+        return send(200, { data: { issueUpdate: { success: true, issue: { state: { name: stateName(issue.state) } } } } })
+      }
+      if (parsed.query.includes('workflowStates')) {
+        if (statesError) return send(200, { data: null, errors: [{ message: statesError }] })
+        const start = v.after ? Number(v.after) : 0
+        const page = STATES.slice(start, start + perPage).map(({ id, ...rest }) => rest)
+        const end = start + page.length
+        return send(200, { data: { workflowStates: { nodes: page, pageInfo: { hasNextPage: end < STATES.length, endCursor: String(end) } } } })
+      }
+      const issue = issues[v.id]
+      if (!issue) return send(200, { data: null, errors: [{ message: 'Entity not found: Issue - Could not find referenced Issue.' }] })
+      const team = { key: issue.team, states: { nodes: STATES.filter((st) => st.team.key === issue.team).map((st) => ({ id: st.id, name: st.name })) } }
+      send(200, { data: { issue: { id: issue.id, state: { name: stateName(issue.state) }, team } } })
+    })
+  })
+  await new Promise((r) => server.listen(0, '127.0.0.1', r))
+  t.after(() => server.close())
+  const of = (word) => requests.filter((r) => r.query.includes(word))
+  return { url: `http://127.0.0.1:${server.address().port}/graphql`, requests, issues, of }
+}
+
+/** A key slot in memory */
+const slotWith = (key) => {
+  let stored = key
+  return { get: () => stored, set: (v) => (stored = v), setIfAbsent: (v) => (stored ? false : ((stored = v), true)) }
+}
+
+/** The Linear plugin's ticket writer over the stub, with a host that has only what setupLinear asks */
+const writerOver = (url, key = 'good-key') => setupLinear({ secret: () => slotWith(key), testEndpoint: () => url, changed() {} }).ticketWriter
+
+const EXPECTED_STATUSES = [
+  { name: 'Backlog', kind: 'backlog', color: '#bbbbbb', teams: ['ENG'] },
+  { name: 'Todo', kind: 'unstarted', color: '#cccccc', teams: ['ENG', 'OPS'] },
+  { name: 'In Progress', kind: 'started', color: '#f2c94c', teams: ['ENG', 'OPS'] },
+  { name: 'In Review', kind: 'started', color: '#5e6ad2', teams: ['ENG'] },
+  { name: 'Done', kind: 'completed', color: '#5e6ad2', teams: ['ENG', 'OPS'] },
+  { name: 'Canceled', kind: 'canceled', color: '#95a2b3', teams: ['ENG'] },
+  { name: 'Triage', kind: 'triage', color: '#fc7840', teams: ['OPS'] }
+]
+
+test('foldStates (W3b): one choice per exact name, its teams, the first one\'s kind and color; by kind, then position', () => {
+  assert.deepEqual(foldStates(STATES), EXPECTED_STATUSES)
+  assert.deepEqual(
+    foldStates([{ name: 'in review', type: 'started', position: 9, team: { key: 'X' } }, { name: 'In Review', type: 'started', position: 1, team: { key: 'Y' } }]).map((c) => c.name),
+    ['In Review', 'in review'],
+    'names are exact: case makes another status'
+  )
+  assert.deepEqual(foldStates([null, 'x', { name: '' }, { name: 'n'.repeat(101), type: 'started' }, { name: 'Odd' }]), [{ name: 'Odd', teams: [] }])
+})
+
+test('the Linear plugin offers a ticket writer with its tickets\' id, on where the plugin is on', async (t) => {
+  const project = { id: 'p1', settings: {}, repositories: [], globalSessions: [] }
+  const s = await setup(t, { projects: { require: () => project, all: () => [project] } })
+  assert.deepEqual(s.registry.ticketWriters('p1').map((w) => w.id), ['linear'])
+  const writer = s.registry.ticketWriters('p1')[0]
+  assert.equal(typeof writer.listStatuses, 'function')
+  assert.equal(typeof writer.setStatus, 'function')
+})
+
+test('listStatuses (W3b): every team\'s states folded by name, paged, with the key; read again only after 60 s or with another key', async (t) => {
+  const stub = await linearWritesStub(t, { perPage: 3 })
+  let clock = 1_000
+  const slot = slotWith('good-key')
+  const linear = createLinearService({ key: slot, endpoint: stub.url, now: () => clock })
+  assert.deepEqual(await linear.workflowStates(), EXPECTED_STATUSES)
+  assert.deepEqual(stub.of('workflowStates').map((r) => r.variables), [
+    { first: 250, after: null },
+    { first: 250, after: '3' },
+    { first: 250, after: '6' },
+    { first: 250, after: '9' }
+  ])
+  assert.equal(stub.requests.every((r) => r.auth === 'good-key'), true)
+  const copy = await linear.workflowStates()
+  copy[0].teams.push('MUTATED')
+  assert.equal(stub.of('workflowStates').length, 4, 'cached')
+  assert.deepEqual((await linear.workflowStates())[0].teams, ['ENG'], "a caller's change doesn't reach the cache")
+  clock += STATUS_CACHE_MS
+  await linear.workflowStates()
+  assert.equal(stub.of('workflowStates').length, 8, 'read again after 60 s')
+  slot.set('other-key')
+  await assert.rejects(linear.workflowStates(), (e) => e.code === 'UPSTREAM')
+  assert.equal(stub.of('workflowStates').length, 9, 'another key is never served the cache')
+})
+
+test('listStatuses (W3b): at most 4 pages', async (t) => {
+  const stub = await linearWritesStub(t, { perPage: 2 })
+  const statuses = await writerOver(stub.url).listStatuses()
+  assert.equal(stub.of('workflowStates').length, 4)
+  assert.equal(statuses.some((c) => c.name === 'Todo' && c.teams.includes('OPS')), false, 'the fifth page is not read')
+})
+
+test('setStatus (W3b): by exact name in the issue\'s own team; the status before and after; no write when it is already there', async (t) => {
+  const stub = await linearWritesStub(t)
+  const writer = writerOver(stub.url)
+  assert.deepEqual(await writer.setStatus('ENG-1', 'In Review'), { previous: 'In Progress', status: 'In Review', changed: true })
+  assert.deepEqual(stub.of('issueUpdate').map((r) => r.variables), [{ id: 'uuid-eng-1', stateId: 'e-review' }])
+  assert.equal(stub.issues['ENG-1'].state, 'e-review')
+  assert.deepEqual(await writer.setStatus('ENG-1', 'In Review'), { previous: 'In Review', status: 'In Review', changed: false })
+  assert.equal(stub.of('issueUpdate').length, 1, 'already there: nothing written')
+  assert.deepEqual(await writer.setStatus('OPS-2', 'In Progress'), { previous: 'Todo', status: 'In Progress', changed: true })
+  assert.deepEqual(stub.of('issueUpdate').at(-1).variables, { id: 'uuid-ops-2', stateId: 'o-progress' }, "OPS's own In Progress")
+})
+
+test('setStatus (W3b): a team without the status, a case that differs, an unknown issue are NOT_FOUND; a bad id or no name is BAD_REQUEST before any request', async (t) => {
+  const stub = await linearWritesStub(t)
+  const writer = writerOver(stub.url)
+  await assert.rejects(writer.setStatus('OPS-2', 'In Review'), (e) => e.code === 'NOT_FOUND' && e.message === 'OPS has no status named In Review')
+  await assert.rejects(writer.setStatus('ENG-1', 'in review'), (e) => e.code === 'NOT_FOUND' && e.message === 'ENG has no status named in review')
+  await assert.rejects(writer.setStatus('ENG-404', 'Done'), (e) => e.code === 'NOT_FOUND' && e.message === "Linear has no issue ENG-404 (or the API key can't see it)")
+  assert.equal(stub.of('issueUpdate').length, 0)
+  const sent = stub.requests.length
+  await assert.rejects(writer.setStatus('eng-1', 'Done'), (e) => e.code === 'BAD_REQUEST' && e.message === 'eng-1 is not a Linear issue id')
+  await assert.rejects(writer.setStatus('ENG-1', '  '), (e) => e.code === 'BAD_REQUEST')
+  assert.equal(stub.requests.length, sent)
+})
+
+test('W3b: no key is NOT_CONFIGURED, with no request; Linear failing is UPSTREAM "Linear: …", cut to 500 characters, never the key', async (t) => {
+  const stub = await linearWritesStub(t)
+  const none = writerOver(stub.url, null)
+  await assert.rejects(none.listStatuses(), (e) => e.code === 'NOT_CONFIGURED' && e.message === NO_KEY)
+  await assert.rejects(none.setStatus('ENG-1', 'Done'), (e) => e.code === 'NOT_CONFIGURED' && e.message === 'Linear has no API key: add it in Settings → Plugins → Linear')
+  assert.equal(stub.requests.length, 0)
+  const rejected = writerOver(stub.url, 'secret-bad-key')
+  await assert.rejects(rejected.setStatus('ENG-1', 'Done'), (e) => e.code === 'UPSTREAM' && e.message === 'Linear rejected the API key' && !e.message.includes('secret-bad-key'))
+  const failing = writerOver((await linearWritesStub(t, { updateFails: true })).url)
+  await assert.rejects(failing.setStatus('ENG-1', 'Done'), (e) => e.code === 'UPSTREAM' && e.message === 'Linear: the status was not changed')
+  const limited = writerOver((await linearWritesStub(t, { statesError: 'Rate limit exceeded' })).url)
+  await assert.rejects(limited.listStatuses(), (e) => e.code === 'UPSTREAM' && e.message === 'Linear: Rate limit exceeded')
+  const long = writerOver((await linearWritesStub(t, { statesError: 'x'.repeat(2000) })).url)
+  await assert.rejects(long.listStatuses(), (e) => e.code === 'UPSTREAM' && e.message.length === 500 && e.message.endsWith('…'))
+  const down = writerOver((await linearStub(t, { status: 503 })).url)
+  await assert.rejects(down.listStatuses(), (e) => e.code === 'UPSTREAM' && e.message === 'Linear API returned 503')
+})
+
+test('W3b: the caller\'s abort reaches the request and comes back as it was, not as UPSTREAM', async (t) => {
+  const stub = await linearWritesStub(t)
+  const writer = writerOver(stub.url)
+  const ac = new AbortController()
+  ac.abort()
+  await assert.rejects(writer.setStatus('ENG-1', 'Done', ac.signal), (e) => e.code !== 'UPSTREAM' && e.name === 'AbortError')
+  await assert.rejects(writer.listStatuses(ac.signal), (e) => e.code !== 'UPSTREAM')
+  assert.equal(stub.of('issueUpdate').length, 0)
+})
+
+test('listStatuses (W3b): two cold calls share one read; the cache keeps no key', async (t) => {
+  const stub = await linearWritesStub(t, { perPage: 3 })
+  const linear = createLinearService({ key: slotWith('good-key'), endpoint: stub.url })
+  const [a, b] = await Promise.all([linear.workflowStates(), linear.workflowStates()])
+  assert.deepEqual(a, EXPECTED_STATUSES)
+  assert.deepEqual(b, EXPECTED_STATUSES)
+  a[0].teams.push('MUTATED')
+  assert.deepEqual(b[0].teams, ['ENG'], 'each caller has its own copy')
+  assert.equal(stub.of('workflowStates').length, 4, 'one read of 4 pages, not two')
+})
+
+test('listStatuses (W3b): one caller aborting does not fail another sharing the read', async (t) => {
+  const stub = await linearWritesStub(t)
+  const linear = createLinearService({ key: slotWith('good-key'), endpoint: stub.url })
+  const ac = new AbortController()
+  const first = linear.workflowStates(ac.signal)
+  const second = linear.workflowStates()
+  ac.abort()
+  await assert.rejects(first, (e) => e.name === 'AbortError')
+  assert.deepEqual(await second, EXPECTED_STATUSES)
+})
+
+test("W3b: Linear not answering in time reads \"Linear didn't answer in … s\"", async (t) => {
+  const server = createServer(() => {}) // never answers
+  await new Promise((r) => server.listen(0, '127.0.0.1', r))
+  t.after(() => {
+    server.closeAllConnections()
+    server.close()
+  })
+  const linear = createLinearService({ key: slotWith('good-key'), endpoint: `http://127.0.0.1:${server.address().port}/graphql`, timeoutMs: 100 })
+  await assert.rejects(linear.workflowStates(), (e) => e.code === 'UPSTREAM' && e.message === "Linear didn't answer in 0.1 s")
+  await assert.rejects(linear.setStatus('ENG-1', 'Done'), (e) => e.code === 'UPSTREAM' && e.message === "Linear didn't answer in 0.1 s")
 })

@@ -3,7 +3,7 @@
 // Every change is a graph edit handed to `onChange` (typing into one field is one undo step).
 import { useId, useMemo, useState } from 'react'
 import type { DecideMode, NodeKind, OnError, Workflow, WorkflowNode, WorkflowProblem } from '../../../shared/model/workflows'
-import { DECIDE_LIMITS, PR_TRIGGER_EVENTS, REQUEST_LIMITS } from '../../../shared/model/workflows'
+import { DECIDE_LIMITS, REQUEST_LIMITS } from '../../../shared/model/workflows'
 import type { LlmSelection } from '../../../shared/providers/types'
 import { globalStart } from '../../../shared/agents/catalog.ts'
 import { describeCron } from '../../../shared/cron.ts'
@@ -50,9 +50,10 @@ import {
   thresholdText,
   triggerChoices
 } from '../workflowGraph'
-import { DECIDE_PROVIDER_OPTIONS, PR_EVENT_LABEL, branchChoices, prEventsOf, saveNotice, schedulePin, supportedTimeZones, timeZoneChoices } from '../workflows'
+import { DECIDE_PROVIDER_OPTIONS, PR_EVENT_LABEL, branchChoices, prEventChoices, prEventsOf, saveNotice, schedulePin, statusSelect, supportedTimeZones, timeZoneChoices } from '../workflows'
 import type { ScopePath } from '../workflowScope'
 import { scopeForStep, scopePaths, sessionSources } from '../workflowScope'
+import { useTicketStatuses } from './useTicketStatuses'
 import { AgentNote } from './AgentBits'
 import { ConditionField } from './ConditionField'
 import { ExpressionField } from './ExpressionField'
@@ -348,9 +349,51 @@ function KindFields({ node, draft, scope, disabled, set }: KindProps): React.JSX
       return <PrTriggerFields node={node} disabled={disabled} set={set} />
     case 'trigger.task':
       return <TaskTriggerFields />
+    case 'action.setTicketStatus':
+      return <TicketStatusFields node={node} disabled={disabled} set={set} />
+    case 'action.commentOnPr':
+      return (
+        <ExpressionField
+          label="Comment"
+          kind="template"
+          multiline
+          value={text(c.body)}
+          scope={scope}
+          disabled={disabled}
+          onChange={(v) => set({ body: v }, 'body')}
+          hint="Posted on the worktree's linked pull request, as the account the server is signed in with. At most 10 000 characters, as written and once filled in."
+        />
+      )
     case 'decide.request':
       return null // StepInspector draws RequestFields, which needs the graph
   }
+}
+
+// ---- Writes (W3b) ---------------------------------------------------------------------------------------
+
+/**
+ * A Set ticket status step: a status name from the project's ticket provider (workflow.ticketStatuses). A stored name the
+ * list lacks stays selected, marked; without a list (asking, unsupported, failed) the select keeps the stored name and says
+ * why. A problem with the provider shows only when the step runs: the workflow still saves.
+ */
+function TicketStatusFields({ node, disabled, set }: { node: WorkflowNode; disabled: boolean; set(patch: Record<string, unknown>, field?: string): void }): React.JSX.Element {
+  const view = useTicketStatuses()
+  const stored = text(node.config.status)
+  // The answer's provider is already the plugin's name: "(not found in <provider>)"
+  const { options, hint } = statusSelect(view, stored)
+  return (
+    <label className="wf-field wf-ticket-status">
+      <span className="wf-field-label">Status</span>
+      <select aria-label="Status" value={stored} disabled={disabled} onChange={(e) => set({ status: e.target.value })}>
+        {options.map((o) => (
+          <option key={o.value} value={o.value} data-teams={o.teams} title={o.teams ? `Teams: ${o.teams.split(' ').join(', ')}` : undefined}>
+            {o.label}
+          </option>
+        ))}
+      </select>
+      <span className="wf-field-hint muted wf-ticket-status-hint">{hint}</span>
+    </label>
+  )
 }
 
 // ---- Event triggers (W3a) -----------------------------------------------------------------------------
@@ -470,16 +513,21 @@ function ScheduleFields({ node, disabled, set }: { node: WorkflowNode; disabled:
   )
 }
 
-/** A PR event trigger: which of a linked pull request's changes start a run */
+/**
+ * A PR event trigger: which of a linked pull request's changes start a run. The review events need workflowWrites; without it
+ * one already stored still shows (so it can be unticked), marked as needing a newer server.
+ */
 function PrTriggerFields({ node, disabled, set }: { node: WorkflowNode; disabled: boolean; set(patch: Record<string, unknown>, field?: string): void }): React.JSX.Element {
+  const writes = useFeatures().workflowWrites
   const events = prEventsOf(node.config)
   return (
     <fieldset className="wf-inspector-section wf-trigger-pr" disabled={disabled}>
       <legend className="wf-inspector-heading">Starts when a pull request</legend>
-      {PR_TRIGGER_EVENTS.map((e) => (
+      {prEventChoices(node.config, writes).map(({ event: e, needsNewer }) => (
         <label key={e} className="wf-check">
           <input type="checkbox" data-event={e} checked={events.includes(e)} onChange={(ev) => set({ events: prEventsWith(node.config.events, e, ev.target.checked) })} />
           {PR_EVENT_LABEL[e].charAt(0).toUpperCase() + PR_EVENT_LABEL[e].slice(1)}
+          {needsNewer && <span className="muted wf-needs-newer"> (needs a newer server)</span>}
         </label>
       ))}
       <span className="wf-field-hint muted">

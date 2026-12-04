@@ -450,6 +450,53 @@ test('decisionProvider: the first plugin on in the project that offers one; its 
   assert.equal(registry.decisionProvider('gone'), null)
 })
 
+test("ticketWriters (W3b): the writers of the plugins on in the project; a writer needs its plugin's ticket provider, and functions", async (t) => {
+  const provider = (id) => ({ id, hint: '', owns: () => false, parse: () => null, label: (x) => x, url: () => null })
+  const writer = (id, more = {}) => ({ id, listStatuses: async () => [], setStatus: async () => ({ previous: 'a', status: 'b', changed: true }), ...more })
+  let disposed = 0
+  const a = {
+    manifest: manifest('a', { name: 'Tracker A' }),
+    setup: () => ({ handlers: { down: () => { throw pluginError('UPSTREAM', 'Tracker A: down') } }, ticketProvider: provider('a'), ticketWriter: writer('a') })
+  }
+  const bare = { manifest: manifest('bare'), setup: () => ({ handlers: {}, ticketProvider: provider('bare'), ticketWriter: { id: 'bare' } }) }
+  const readOnly = { manifest: manifest('ro'), setup: () => ({ handlers: {}, ticketProvider: provider('ro') }) }
+  const wrong = { manifest: manifest('wrong'), setup: () => ({ handlers: {}, ticketProvider: provider('wrong'), ticketWriter: writer('other'), dispose: () => disposed++ }) }
+  const orphan = { manifest: manifest('orphan'), setup: () => ({ handlers: {}, ticketWriter: writer('orphan'), dispose: () => disposed++ }) }
+  const broken = { manifest: manifest('broken'), setup: () => ({ handlers: {}, ticketProvider: provider('broken'), ticketWriter: writer('broken', { setStatus: 'yes' }), dispose: () => disposed++ }) }
+  const { registry, warnings } = setup(t, [a, wrong, orphan, broken, readOnly, bare], { projects: { p1: project('p1'), p2: project('p2', { a: { enabled: false } }) } })
+  assert.deepEqual(registry.presence().map((p) => p.id), ['a', 'ro', 'bare'])
+  assert.match(warnings.join('\n'), /wrong not loaded: its ticket writer's id "other" is not the plugin's id/)
+  assert.match(warnings.join('\n'), /orphan not loaded: its ticket writer has no ticket provider beside it/)
+  assert.match(warnings.join('\n'), /broken not loaded: its ticket writer has a listStatuses or setStatus that is not a function/)
+  assert.equal(disposed, 3)
+  assert.deepEqual(registry.ticketWriters('p1').map((w) => w.id), ['a', 'bare'])
+  assert.deepEqual(registry.ticketWriters('p2').map((w) => w.id), ['bare'])
+  assert.deepEqual(registry.ticketWriters('gone'), [])
+  assert.deepEqual(await registry.ticketWriters('p1')[0].setStatus('T-1', 'b'), { previous: 'a', status: 'b', changed: true })
+  assert.equal(registry.pluginName('a'), 'Tracker A')
+  assert.equal(registry.pluginName('ro'), 'ro')
+  assert.equal(registry.pluginName('wrong'), undefined, 'refused: not set up')
+  // UPSTREAM is for core's workflow steps; a plugin method that throws it reaches a client as TOOL_ERROR
+  const err = await registry.handler('a.down')({ projectId: 'p1' }).catch((e) => e)
+  assert.deepEqual(toWireError('a.down', err), { code: 'TOOL_ERROR', message: 'Tracker A: down' })
+})
+
+test("a pull request provider's comment (W3b), when it has one, must be a function", (t) => {
+  const pr = (id, more = {}) => ({
+    id, hint: '', signInName: 'x', parse: () => null, owns: () => false, available: async () => true,
+    read: async () => { throw new Error('no') }, headBranch: async () => null, fetchRef: (n) => String(n), promptHint: { checks: '', comments: '' }, ...more
+  })
+  let disposed = 0
+  const good = { manifest: manifest('good'), setup: () => ({ handlers: {}, prProvider: pr('good', { comment: async () => ({}) }) }) }
+  const plain = { manifest: manifest('plain'), setup: () => ({ handlers: {}, prProvider: pr('plain') }) }
+  const bad = { manifest: manifest('bad'), setup: () => ({ handlers: {}, prProvider: pr('bad', { comment: 'yes' }), dispose: () => disposed++ }) }
+  const { registry, warnings } = setup(t, [good, plain, bad])
+  assert.deepEqual(registry.presence().map((p) => p.id), ['good', 'plain'])
+  assert.match(warnings.join('\n'), /bad not loaded: its pull request provider's comment is not a function/)
+  assert.equal(disposed, 1)
+  assert.deepEqual(registry.prProviders('p1').map((p) => p.id), ['good', 'plain'])
+})
+
 test("refused before setup: a project setting of a kind other than 'string', or with an empty key", (t) => {
   let setups = 0
   const spy = () => {
@@ -555,6 +602,15 @@ test("a plugin's NOT_SIGNED_IN passes the registry as it is and reaches the wire
   const running = host.run(process.execPath, ['-e', 'setTimeout(() => {}, 10000)'])
   reg.dispose()
   await assert.rejects(running)
+})
+
+test('host.run (W3b) writes input to the program\'s stdin, then closes it', async (t) => {
+  let host
+  const runner = { manifest: manifest('runner'), setup: (h) => ((host = h), { handlers: {} }) }
+  const { registry } = setup(t, [runner])
+  const echo = 'let s = ""; process.stdin.setEncoding("utf8"); process.stdin.on("data", (d) => (s += d)); process.stdin.on("end", () => process.stdout.write(`[${s}]`))'
+  assert.equal(await host.run(process.execPath, ['-e', echo], { input: 'line 1\nline 2', timeoutMs: 5_000 }), '[line 1\nline 2]')
+  await registry.dispose()
 })
 
 test('host.testCommand: the fallback when unset, an absolute path as it is, null otherwise', (t) => {

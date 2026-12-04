@@ -5,7 +5,9 @@
 /** Kinds of a worktree (branch) event: no subject, repoId and branch required */
 export const WORKTREE_KINDS = [
   'created', 'removed', 'status', 'label.added', 'label.removed', 'note', 'ticket', 'pr',
-  'prWatch.on', 'prWatch.off', 'promoted', 'demoted', 'moved.out', 'moved.in'
+  'prWatch.on', 'prWatch.off', 'promoted', 'demoted', 'moved.out', 'moved.in',
+  // Workflows W3b: a step set the linked ticket's status, or commented on the linked pull request
+  'ticket.status', 'pr.comment'
 ] as const
 
 export const SUBJECT_KINDS = {

@@ -9,6 +9,7 @@ import { recordSubject } from '../history/record.ts'
 import { requireString } from '../validate.ts'
 import type { V2Context } from '../v2.ts'
 import { decideAvailability } from './decideStatus.ts'
+import { ticketStatuses } from './ticketWrites.ts'
 import { summaryOf, type WorkflowEngine } from './engine.ts'
 import { checkWorkflowInput, deleteWorkflow, findWorkflow, saveWorkflow } from './model.ts'
 import { isActive, type WorkflowRunStore } from './runStore.ts'
@@ -182,5 +183,8 @@ export const workflowHandlers: Record<string, Handler> = {
   },
 
   /** What the project's Decide steps can use now (W2a): the client's Decide palette and problems */
-  'workflow.decideStatus': (p, ctx) => decideAvailability(ctx, requireString(p.projectId, 'projectId'))
+  'workflow.decideStatus': (p, ctx) => decideAvailability(ctx, requireString(p.projectId, 'projectId')),
+
+  /** The status names a Set ticket status step can pick (W3b): the inspector's list, or why there is none; read only */
+  'workflow.ticketStatuses': (p, ctx) => ticketStatuses(ctx, requireString(p.projectId, 'projectId'))
 }

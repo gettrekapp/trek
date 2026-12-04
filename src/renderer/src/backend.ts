@@ -37,7 +37,7 @@ import type {
 } from '../../shared/types'
 import type { PluginWelcome } from './plugins/presence'
 import type { AutomationInput, ReviewComment, TaskInput } from '../../shared/model/types'
-import type { RunStatus, WorkflowInputDraft, WorkflowProblem, WorkflowRun, WorkflowRunSummary } from '../../shared/model/workflows'
+import type { RunStatus, TicketStatuses, WorkflowInputDraft, WorkflowProblem, WorkflowRun, WorkflowRunSummary } from '../../shared/model/workflows'
 import type { DecideAvailability } from '../../shared/workflows/validate'
 import type { PromoteOutcome } from '../../shared/promote'
 import type { HistoryEvent, HistoryPage } from '../../shared/model/history'
@@ -78,6 +78,12 @@ export interface HistoryFeedQuery {
   before?: string
   limit?: number
 }
+
+/**
+ * What `workflows.ticketStatuses` resolves (W3b): the statuses a Set ticket status step may pick, and the name of the
+ * provider they are from (its plugin's name: 'Linear'); or why there are none. The protocol's own type.
+ */
+export type TicketStatusesAnswer = TicketStatuses
 
 /** What `tasks.start` resolves (W3a): a session start's tab, or a workflow start's run (or why it didn't start; the worktree stays) */
 export interface TaskStartResult {
@@ -281,6 +287,12 @@ export interface WindowBackend {
     decideStatus(): Promise<DecideAvailability>
     /** The missed-runs answer for a scheduled workflow (feature `workflowTriggers`): run its latest missed slot once, or skip them */
     resolveMissed(workflowId: string, action: 'runOnce' | 'skip'): Promise<void>
+    /**
+     * The ticket statuses a Set ticket status step may pick, from the project's ticket provider on the server (feature
+     * `workflowWrites`); `unsupported` says why there are none (no provider on, one that can't set statuses, no key). A
+     * server without `workflowWrites` is sent nothing: it resolves `unsupported` too.
+     */
+    ticketStatuses(): Promise<TicketStatusesAnswer>
     readonly runs: {
       /** Newest first, active ones included */
       list(workflowId?: string, limit?: number): Promise<WorkflowRunSummary[]>
@@ -423,7 +435,7 @@ export const idleBackend: WindowBackend = {
   pullRequests: { resolve: noProject },
   automations: { save: noProject, remove: noProject, runNow: noProject, resolveMissed: noProject },
   tasks: { save: noProject, setCompleted: noProject, setArchived: noProject, remove: noProject, reorder: noProject, start: noProject },
-  workflows: { save: noProject, remove: noProject, run: noProject, decideStatus: noProject, resolveMissed: noProject, runs: { list: noProject, get: noProject, cancel: noProject, answer: noProject } },
+  workflows: { save: noProject, remove: noProject, run: noProject, decideStatus: noProject, resolveMissed: noProject, ticketStatuses: noProject, runs: { list: noProject, get: noProject, cancel: noProject, answer: noProject } },
   history: { list: noProject, feed: noProject, onRecorded: () => () => {} },
   mcpTools: { list: noProject, trek: noProject },
   repos: { add: noProject, remove: noProject },

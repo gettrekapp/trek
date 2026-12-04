@@ -17,7 +17,7 @@ export const subjectType = (e: HistoryEvent): HistoryFeedType => e.subject?.type
 
 const MILESTONES = new Set(['created', 'removed', 'promoted', 'demoted', 'moved.out', 'moved.in', 'task.completed', 'task.started', 'automation.created', 'automation.deleted', 'workflow.created', 'workflow.deleted'])
 const CHANGES = new Set([
-  'status', 'label.added', 'label.removed', 'note', 'ticket',
+  'status', 'label.added', 'label.removed', 'note', 'ticket', 'ticket.status', 'pr.comment',
   'task.created', 'task.edited', 'task.reopened', 'task.archived', 'task.unarchived', 'task.deleted',
   'automation.edited', 'automation.enabled', 'automation.disabled',
   'workflow.edited', 'workflow.enabled', 'workflow.disabled'

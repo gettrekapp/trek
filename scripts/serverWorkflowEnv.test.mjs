@@ -262,6 +262,17 @@ test("pullRequestUrl: the project's PR providers resolve a link or a number in t
   assert.throws(() => createWorkflowEnv(fakes().ctx).pullRequestUrl('p1', 'r1', '7'), /No pull request provider is on/)
 })
 
+test('recordWorktree (W3b): a worktree history line as Trek, with the run as the reason', () => {
+  const { ctx, records } = fakes()
+  const env = createWorkflowEnv(ctx, { now: () => 5_000 })
+  env.recordWorktree('p1', { repoId: 'r1', branch: 'x', kind: 'ticket.status', from: { text: 'Todo' }, to: { text: 'In Review' } }, 'workflow Ship run run1')
+  env.recordWorktree('p1', { repoId: 'r1', branch: 'x', kind: 'pr.comment', to: { text: 'Moved to In Review' } }, 'workflow Ship run run1')
+  assert.deepEqual(records.map(([projectId, { id, ...event }]) => [projectId, typeof id, event]), [
+    ['p1', 'string', { at: 5_000, repoId: 'r1', branch: 'x', kind: 'ticket.status', actor: { kind: 'trek' }, reason: 'workflow Ship run run1', from: { text: 'Todo' }, to: { text: 'In Review' } }],
+    ['p1', 'string', { at: 5_000, repoId: 'r1', branch: 'x', kind: 'pr.comment', actor: { kind: 'trek' }, reason: 'workflow Ship run run1', to: { text: 'Moved to In Review' } }]
+  ])
+})
+
 test('engine: a stop during a shell step leaves the step running for recovery to interrupt; no error branch is taken', { skip: posixOnly('a POSIX sh, process groups and signals') }, async () => {
   const dir = tempDir()
   const runsDir = tempDir()

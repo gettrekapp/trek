@@ -1,9 +1,10 @@
 // Type-level checks for the window backend, run by `npm run typecheck`. Never executed or imported.
-import type { CreateWorktreeRequest, SessionTarget, WindowBackend } from './backend'
+import type { CreateWorktreeRequest, SessionTarget, TicketStatusesAnswer, WindowBackend } from './backend'
 import type { BackendFeatures } from './backendFeatures'
 import type { AgentModel } from '../../shared/plugins/agents'
 import type { RunStatus, WorkflowProblem, WorkflowRun, WorkflowRunSummary } from '../../shared/model/workflows'
 import type { DecideAvailability } from '../../shared/workflows/validate'
+import type { TicketStatusChoice } from '../../shared/plugins/tickets'
 
 type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : false
 function assertType<T extends true>(): T | void {}
@@ -74,4 +75,7 @@ export function checks(backend: WindowBackend): void {
   assertType<Equal<Parameters<typeof backend.tasks.start>, [taskId: string, repositoryId: string, workflowId?: string]>>()
   assertType<Equal<Awaited<ReturnType<typeof backend.tasks.start>>['sessionId'], string | undefined>>()
   assertType<Equal<Awaited<ReturnType<typeof backend.tasks.start>>['runId'], string | undefined>>()
+  // W3b: the statuses a Set ticket status step may pick, or why there are none.
+  assertType<Returns<typeof workflows.ticketStatuses, Promise<TicketStatusesAnswer>>>()
+  assertType<Equal<TicketStatusesAnswer, { provider: string; statuses: TicketStatusChoice[] } | { unsupported: string }>>()
 }

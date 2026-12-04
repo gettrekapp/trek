@@ -9,6 +9,7 @@ import type {
   RunBy,
   RunStatus,
   RunTrigger,
+  TicketStatuses,
   Workflow,
   WorkflowInput,
   WorkflowInputDraft,
@@ -476,13 +477,82 @@ export const PR_EVENT_LABEL: Record<PrTriggerEvent, string> = {
   comments: 'new comments',
   conflict: 'merge conflict',
   merged: 'merged',
-  closed: 'closed'
+  closed: 'closed',
+  approved: 'approved',
+  changesRequested: 'changes requested'
 }
 
 /** A PR trigger's known events, in PR_TRIGGER_EVENTS' order */
 export function prEventsOf(config: Record<string, unknown>): PrTriggerEvent[] {
   const events: unknown[] = Array.isArray(config.events) ? config.events : []
   return PR_TRIGGER_EVENTS.filter((e) => events.includes(e))
+}
+
+/** The review events (W3b): a server without workflowWrites refuses them */
+const REVIEW_PR_EVENTS: readonly PrTriggerEvent[] = ['approved', 'changesRequested']
+
+/**
+ * The events a PR trigger's inspector offers, in PR_TRIGGER_EVENTS' order. All of them with `writes` (feature workflowWrites).
+ * Without it: the W3a events, plus a review event already stored, marked `needsNewer`, so it shows and can be unticked.
+ */
+export function prEventChoices(config: Record<string, unknown>, writes: boolean): { event: PrTriggerEvent; needsNewer: boolean }[] {
+  const stored = prEventsOf(config)
+  return PR_TRIGGER_EVENTS.filter((e) => writes || !REVIEW_PR_EVENTS.includes(e) || stored.includes(e)).map((event) => ({
+    event,
+    needsNewer: !writes && REVIEW_PR_EVENTS.includes(event)
+  }))
+}
+
+// ---- Set ticket status (W3b) --------------------------------------------------------------------------
+
+/** What a Set ticket status inspector has: null while asking, the server's answer, or why the ask failed */
+export type TicketStatusesView = TicketStatuses | { failed: string } | null
+
+/** One option of the status select: `teams` (space-separated) are the teams that have it, for the smoke and a title */
+export interface StatusOption {
+  value: string
+  label: string
+  teams: string
+}
+
+/**
+ * Whether the status select may ask the server now. `writes`: the window's workflowWrites feature; `welcomed`: a welcome has
+ * arrived, so the server's capabilities are known. Only before the first welcome does the feature read false merely because
+ * nothing is known yet (asking then would answer "update it"): wait, the select showing it is asking, until the welcome decides.
+ * On a reconnect the previous capabilities stand until the new welcome replaces them.
+ */
+export function statusesAsk(writes: boolean, welcomed: boolean): 'ask' | 'wait' {
+  return writes || welcomed ? 'ask' : 'wait'
+}
+
+/** The hint under a listed status select */
+export const TICKET_STATUS_HINT = "Set in the ticket's own team; a team without a status of that name fails the step."
+
+/**
+ * The status select of a Set ticket status step. With a list: the statuses in the provider's order, each naming its teams when
+ * only some teams have it, and a stored name the list lacks first, marked "(not found in <provider>)" (the answer's
+ * `provider` is the plugin's name). Without one (asking, unsupported, failed): the stored name as it is, and why. An empty
+ * stored name shows "Choose a status".
+ */
+export function statusSelect(view: TicketStatusesView, stored: string): { options: StatusOption[]; hint: string } {
+  const listed = view && 'statuses' in view ? view : null
+  const options: StatusOption[] = []
+  if (stored === '') options.push({ value: '', label: 'Choose a status', teams: '' })
+  else if (!listed) options.push({ value: stored, label: stored, teams: '' })
+  else if (!listed.statuses.some((s) => s.name === stored)) options.push({ value: stored, label: `${stored} (not found in ${listed.provider})`, teams: '' })
+  if (listed) {
+    const every = new Set(listed.statuses.flatMap((s) => s.teams)).size
+    for (const s of listed.statuses) {
+      const some = s.teams.length > 0 && s.teams.length < every
+      options.push({ value: s.name, label: some ? `${s.name} (${s.teams.join(', ')})` : s.name, teams: s.teams.join(' ') })
+    }
+  }
+  let hint: string
+  if (view === null) hint = 'Asking the server for the statuses…'
+  else if ('failed' in view) hint = `Couldn't list the statuses: ${view.failed}`
+  else if ('unsupported' in view) hint = view.unsupported
+  else hint = view.statuses.length === 0 ? `${view.provider} has no statuses` : TICKET_STATUS_HINT
+  return { options, hint }
 }
 
 /** A Schedule trigger's pinned worktree (a repository of the project and a branch, maybe still being typed); null: none */
@@ -687,6 +757,13 @@ const firstLine = (v: unknown, max = 80): string => {
   return line.length > max ? `${line.slice(0, max - 1)}…` : line
 }
 
+/** A comment's first non-blank line, trimmed, cut by code points to 40 (39 and an ellipsis); '' when it has none */
+const commentSummary = (v: unknown, max = 40): string => {
+  const line = typeof v === 'string' ? (v.split(/\r?\n/).find((l) => l.trim() !== '')?.trim() ?? '') : ''
+  const points = Array.from(line)
+  return points.length > max ? `${points.slice(0, max - 1).join('')}…` : line
+}
+
 /** A step's config in one line */
 export function nodeSummary(n: WorkflowNode): string {
   const c: Record<string, unknown> = n.config ?? {}
@@ -725,6 +802,10 @@ export function nodeSummary(n: WorkflowNode): string {
       return firstLine(c.ticket) || 'No ticket yet'
     case 'action.linkPr':
       return firstLine(c.url) || 'No link yet'
+    case 'action.setTicketStatus':
+      return typeof c.status === 'string' && c.status.trim() !== '' ? `Set ticket to ${firstLine(c.status, 60)}` : 'Set ticket status'
+    case 'action.commentOnPr':
+      return commentSummary(c.body) || 'Comment on PR'
     case 'decide.ask': {
       const mode = c.mode === 'yesno' || c.mode === 'score' ? c.mode : 'choice'
       return `${DECIDE_MODE_WORDS[mode]} · ${firstLine(c.question, 60) || 'No question yet'}`

@@ -2,7 +2,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { NODE_DEFS, portsOf, isNodeKind, decideKeys, decideOptions, requestKeys, requestOptions, isTriggerKind, prTriggerEvents, scheduleScans } from '../src/shared/workflows/registry.ts'
-import { TRIGGER_KINDS, PR_TRIGGER_EVENTS, RUN_BY } from '../src/shared/model/workflows.ts'
+import { TRIGGER_KINDS, PR_TRIGGER_EVENTS, RUN_BY, WRITE_KINDS } from '../src/shared/model/workflows.ts'
 
 const node = (id, kind, config = {}, extra = {}) => ({ id, kind, position: { x: 0, y: 0 }, config, ...extra })
 
@@ -31,7 +31,7 @@ test('registry: the trigger kinds (W3a): one next port, no outputs, nothing outs
   }
   assert.equal(isTriggerKind('action.shell'), false)
   assert.equal(isTriggerKind('trigger.nope'), false)
-  assert.deepEqual([...PR_TRIGGER_EVENTS], ['checksFailed', 'checksPassed', 'comments', 'conflict', 'merged', 'closed'])
+  assert.deepEqual([...PR_TRIGGER_EVENTS], ['checksFailed', 'checksPassed', 'comments', 'conflict', 'merged', 'closed', 'approved', 'changesRequested'])
   assert.deepEqual([...RUN_BY], ['user', 'mcp', 'trek', 'schedule', 'pr', 'task'])
 })
 
@@ -77,6 +77,37 @@ test('registry: a PR trigger needs known events, each once; a task trigger needs
   assert.deepEqual(prTriggerEvents({ events: ['merged', 'nope', 'merged', 3, 'closed'] }), ['merged', 'closed'])
   assert.deepEqual(prTriggerEvents({}), [])
   assert.deepEqual(triggerMessages('trigger.task', {}), [])
+})
+
+test('registry (W3b): Set ticket status and Comment on PR act on the worktree, outside the run, once', () => {
+  for (const [kind, label] of [['action.setTicketStatus', 'Set ticket status'], ['action.commentOnPr', 'Comment on PR']]) {
+    assert.equal(isNodeKind(kind), true, kind)
+    assert.equal(NODE_DEFS[kind].group, 'action', kind)
+    assert.equal(NODE_DEFS[kind].label, label)
+    assert.deepEqual([NODE_DEFS[kind].needsWorktree, NODE_DEFS[kind].sideEffects, NODE_DEFS[kind].waits({})], [true, true, false], kind)
+    assert.deepEqual(portsOf(node('a', kind, {})), ['next'], kind)
+    assert.deepEqual(portsOf(node('a', kind, {}, { onError: 'route' })), ['next', 'error'], kind)
+  }
+  assert.deepEqual(NODE_DEFS['action.setTicketStatus'].outputs({}), { status: { kind: 'string' }, previous: { kind: 'string' }, changed: { kind: 'boolean' } })
+  assert.deepEqual(NODE_DEFS['action.commentOnPr'].outputs({}), { url: { kind: 'string' } })
+  assert.deepEqual([...WRITE_KINDS], ['action.setTicketStatus', 'action.commentOnPr'])
+})
+
+const writeMessages = (kind, config) => NODE_DEFS[kind].check(config).map((p) => `${p.field}: ${p.message}`)
+
+test('registry (W3b): a status is a fixed name of at most 100 characters; a comment a template of at most 10000', () => {
+  assert.deepEqual(writeMessages('action.setTicketStatus', { status: 'In Review' }), [])
+  assert.deepEqual(writeMessages('action.setTicketStatus', { status: 'x'.repeat(100) }), [])
+  assert.deepEqual(writeMessages('action.setTicketStatus', {}), ['status: Status is empty'])
+  assert.deepEqual(writeMessages('action.setTicketStatus', { status: '  ' }), ['status: Status is empty'])
+  assert.deepEqual(writeMessages('action.setTicketStatus', { status: 'x'.repeat(101) }), ['status: Status is longer than 100 characters'])
+  assert.deepEqual(writeMessages('action.setTicketStatus', { status: '{{ inputs.s }}' }), ['status: Status is a name from the list, not a template'])
+  assert.deepEqual(NODE_DEFS['action.setTicketStatus'].expressions({ status: 'In Review' }), [])
+  assert.deepEqual(writeMessages('action.commentOnPr', { body: 'Moved to {{ steps.s.status }}' }), [])
+  assert.deepEqual(writeMessages('action.commentOnPr', { body: '😀'.repeat(10_000) }), [], 'characters, not UTF-16 units')
+  assert.deepEqual(writeMessages('action.commentOnPr', {}), ['body: Comment is empty'])
+  assert.deepEqual(writeMessages('action.commentOnPr', { body: 'x'.repeat(10_001) }), ['body: Comment is longer than 10000 characters'])
+  assert.deepEqual(NODE_DEFS['action.commentOnPr'].expressions({ body: 'Hi {{ pr.url }}' }), [{ field: 'body', kind: 'template', text: 'Hi {{ pr.url }}' }])
 })
 
 const decideConfig = (over = {}) => ({
@@ -266,6 +297,21 @@ test('validateWorkflow: Send prompt needs its Start agent before it', () => {
     [edge('e1', 't', 'next', 'p'), edge('e2', 'p', 'next', 'ag'), edge('e3', 'ag', 'next', 'end')]
   )
   assert.deepEqual(messages(w), ['error:p:Send prompt needs that Start agent step to run before it on every path'])
+})
+
+test('validateWorkflow (W3b): a later step reads Set ticket status\'s outputs; both writes need a worktree; the body is checked', () => {
+  const nodes = (body, trigger = {}) => [
+    node('t', 'trigger.manual', trigger), node('status1', 'action.setTicketStatus', { status: 'In Review' }), node('comment1', 'action.commentOnPr', { body }), node('end', 'logic.end')
+  ]
+  const edges = [edge('e1', 't', 'next', 'status1'), edge('e2', 'status1', 'next', 'comment1'), edge('e3', 'comment1', 'next', 'end')]
+  assert.deepEqual(messages(wf(nodes('Moved to {{ steps.status1.status }} (was {{ steps.status1.previous }}, changed {{ steps.status1.changed }})'), edges)), [])
+  assert.deepEqual(messages(wf(nodes('{{ steps.status1.nope }}'), edges)), ['error:comment1:unknown property steps.status1.nope'])
+  assert.deepEqual(messages(wf(nodes('Hi', { allowNoWorktree: true }), edges)), [
+    'error:status1:needs a worktree: turn off "allow runs without a worktree" or add Create worktree before it',
+    'error:comment1:needs a worktree: turn off "allow runs without a worktree" or add Create worktree before it'
+  ])
+  const status1 = fieldOf(fieldOf(scopeAt(wf(nodes('x'), edges), 'comment1'), 'steps'), 'status1')
+  assert.deepEqual(status1.fields, { status: { kind: 'string' }, previous: { kind: 'string' }, changed: { kind: 'boolean' }, error: { kind: 'string', nullable: true } })
 })
 
 const note = (id) => node(id, 'action.setNote', { note: '{{ steps.sh.error }}', mode: 'replace' })
@@ -479,7 +525,7 @@ test('scope per trigger kind (W3a): trigger.* typed per kind; task.* only under 
   assert.deepEqual(fieldOf(fieldOf(schedule, 'trigger'), 'slot'), { kind: 'datetime' })
   const pr = at(node('t', 'trigger.pr', { events: ['merged'] }))
   assert.deepEqual(Object.keys(fieldOf(pr, 'trigger').fields), ['kind', 'by', 'test', 'event', 'checks', 'comments'])
-  assert.deepEqual(fieldOf(fieldOf(pr, 'trigger'), 'event'), { kind: 'enum', values: ['checksFailed', 'checksPassed', 'comments', 'conflict', 'merged', 'closed'] })
+  assert.deepEqual(fieldOf(fieldOf(pr, 'trigger'), 'event'), { kind: 'enum', values: ['checksFailed', 'checksPassed', 'comments', 'conflict', 'merged', 'closed', 'approved', 'changesRequested'] })
   assert.deepEqual(fieldOf(fieldOf(pr, 'trigger'), 'checks'), { kind: 'list', of: { kind: 'string' } })
   assert.deepEqual(fieldOf(fieldOf(pr, 'trigger'), 'comments'), { kind: 'number' })
   const task = at(node('t', 'trigger.task'))
@@ -587,4 +633,19 @@ test('checkTestTrigger: a test event is shaped like a real one', () => {
   assert.deepEqual(checkTestTrigger(pr, { event: 'checksFailed', checks: ['build'], comments: 1 }), no('comments only go with the comments event'))
   assert.deepEqual(checkTestTrigger(node('t', 'trigger.pr', { events: [] }), { event: 'merged' }), no('this trigger has no events: pick at least one'))
   assert.deepEqual(checkTestTrigger(pr, { event: 'merged', checks: [], comments: 0 }), { ok: true, trigger: { kind: 'pr', test: true, event: 'merged', checks: [], comments: 0 } })
+})
+
+test('PR triggers (W3b): approved and changes requested are events; their test events have no checks and no comments', () => {
+  const no = (problem) => ({ ok: false, problem })
+  assert.deepEqual(NODE_DEFS['trigger.pr'].check({ events: ['approved', 'changesRequested', 'merged'] }), [])
+  const pr = node('t', 'trigger.pr', { events: ['approved', 'changesRequested'] })
+  assert.deepEqual(prTriggerEvents(pr.config), ['approved', 'changesRequested'])
+  assert.deepEqual(checkTestTrigger(pr, { event: 'approved' }), { ok: true, trigger: { kind: 'pr', test: true, event: 'approved', checks: [], comments: 0 } })
+  assert.deepEqual(checkTestTrigger(pr, { event: 'changesRequested', checks: [], comments: 0 }), { ok: true, trigger: { kind: 'pr', test: true, event: 'changesRequested', checks: [], comments: 0 } })
+  assert.deepEqual(checkTestTrigger(pr, { event: 'approved', checks: ['build'] }), no('checks only go with the checksFailed event'))
+  assert.deepEqual(checkTestTrigger(pr, { event: 'approved', comments: 2 }), no('comments only go with the comments event'))
+  assert.deepEqual(checkTestTrigger(pr, { event: 'merged' }), no("event must be one of this trigger's events: approved, changesRequested"))
+  assert.deepEqual(sampleTrigger(pr, 0, null), { event: 'approved', checks: [], comments: 0 })
+  assert.equal(checkTestTrigger(pr, sampleTrigger(pr, 0, null)).ok, true)
+  assert.deepEqual(sampleTrigger(node('t', 'trigger.pr', { events: ['changesRequested'] }), 0, null), { event: 'changesRequested', checks: [], comments: 0 })
 })

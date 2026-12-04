@@ -239,6 +239,28 @@ test('welcome lists workflowDecide', () => {
   assert.ok(welcomeCapabilities(false).includes('workflowDecide'))
 })
 
+test('workflow.ticketStatuses (W3b): the statuses a Set ticket status step can pick, or why none; NOT_FOUND, BAD_REQUEST', async () => {
+  const hub = new TopicHub()
+  const project = { id: 'p1', name: 'Demo', settings: {}, globalSessions: [], repositories: [] }
+  const projects = new ProjectState({ hub, store: { save() {}, remove() {} }, onSummariesChange() {} }, [project])
+  const statuses = [{ name: 'In Review', kind: 'started', color: '#f2c94c', teams: ['ENG', 'OPS'] }]
+  const linear = { id: 'linear', hint: 'a Linear issue', owns: () => true, parse: () => null, label: (t) => t, url: () => null }
+  const plugins = (writers, providers = [linear]) => ({ ticketProviders: () => providers, ticketWriters: () => writers, prProviders: () => [], pluginName: (id) => (id === 'linear' ? 'Linear' : undefined) })
+  const call = (params, writers, providers) => dispatchV2('workflow.ticketStatuses', params, { hub, projects, plugins: plugins(writers, providers) })
+  assert.deepEqual((await call({ projectId: 'p1' }, [{ id: 'linear', listStatuses: async () => statuses }])).result, { provider: 'Linear', statuses })
+  assert.deepEqual((await call({ projectId: 'p1' }, [])).result, { unsupported: "Linear can't set statuses yet" })
+  assert.deepEqual((await call({ projectId: 'p1' }, [], [])).result, { unsupported: 'no ticket provider is on' })
+  const noKey = 'Linear has no API key: add it in Settings → Plugins → Linear'
+  const keyless = [{ id: 'linear', listStatuses: async () => { throw Object.assign(new Error(noKey), { code: 'NOT_CONFIGURED' }) } }]
+  assert.deepEqual((await call({ projectId: 'p1' }, keyless)).result, { unsupported: noKey })
+  assert.equal((await call({ projectId: 'zz' }, [])).error.code, 'NOT_FOUND')
+  assert.deepEqual([(await call({}, [])).error.code, (await call({}, [])).error.message], ['BAD_REQUEST', 'projectId is required'])
+})
+
+test('welcome lists workflowWrites (W3b)', () => {
+  assert.ok(welcomeCapabilities(false).includes('workflowWrites'))
+})
+
 const requestDraft = () => draft({
   nodes: [
     node('t', 'trigger.manual'),

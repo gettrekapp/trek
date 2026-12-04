@@ -428,3 +428,95 @@ test('decide.request resumes by the answer, or by timeout', () => {
   assert.deepEqual(NODE_HANDLERS['decide.request'].resume(ctx, { kind: 'timeout' }), { port: 'timeout', outputs: { answer: 'timeout', answeredBy: '' } })
   assert.throws(() => NODE_HANDLERS['decide.request'].resume(ctx, { kind: 'time' }), /resumed without an answer/)
 })
+
+// ---- W3b: the writes ----
+
+function writesEnv({ setStatus, comment } = {}) {
+  const { env, calls } = fakeEnv()
+  const recorded = []
+  env.tickets = {
+    statuses: async () => ({ unsupported: 'unused here' }),
+    setStatus: setStatus ?? (async (projectId, ticketId, status, signal) => { calls.push(['setStatus', projectId, ticketId, status, signal]); return { previous: 'In Progress', status, changed: true } })
+  }
+  env.prs = {
+    comment: comment ?? (async (projectId, url, body, signal) => { calls.push(['comment', projectId, url, body, signal]); return { url: 'https://github.com/o/r/pull/3#issuecomment-1' } })
+  }
+  env.recordWorktree = (projectId, entry, reason) => recorded.push([projectId, entry, reason])
+  return { env, calls, recorded }
+}
+/** The project without the branch's ticket and pull request */
+const unlinked = () => {
+  const p = structuredClone(project)
+  delete p.repositories[0].branchData['feat/x'].ticket
+  delete p.repositories[0].branchData['feat/x'].pr
+  return p
+}
+const statusNode = (status = 'In Review') => ({ id: 'status1', kind: 'action.setTicketStatus', config: { status } })
+const commentNode = (body) => ({ id: 'comment1', kind: 'action.commentOnPr', config: { body } })
+
+test("action.setTicketStatus (W3b): sets the linked ticket's status by name; a change is a ticket.status history line", async () => {
+  const { env, calls, recorded } = writesEnv()
+  const ac = new AbortController()
+  const r = await NODE_HANDLERS['action.setTicketStatus'].run({ ...ctxOf(statusNode(' In Review '), env), signal: ac.signal })
+  assert.deepEqual(calls, [['setStatus', 'p1', 'TOW-1', 'In Review', ac.signal]])
+  assert.deepEqual([r.port, r.inputs, r.outputs], ['next', { ticket: 'TOW-1', status: 'In Review' }, { status: 'In Review', previous: 'In Progress', changed: true }])
+  assert.deepEqual(recorded, [['p1', { repoId: 'r1', branch: 'feat/x', kind: 'ticket.status', from: { text: 'In Progress' }, to: { text: 'In Review' } }, 'workflow Ship run run1']])
+})
+
+test('action.setTicketStatus (W3b): no change records nothing; a ticket with no status before has no from', async () => {
+  const same = writesEnv({ setStatus: async (_p, _t, status) => ({ previous: status, status, changed: false }) })
+  const r = await NODE_HANDLERS['action.setTicketStatus'].run(ctxOf(statusNode(), same.env))
+  assert.deepEqual(r.outputs, { status: 'In Review', previous: 'In Review', changed: false })
+  assert.deepEqual(same.recorded, [])
+  const fresh = writesEnv({ setStatus: async (_p, _t, status) => ({ previous: '', status, changed: true }) })
+  await NODE_HANDLERS['action.setTicketStatus'].run(ctxOf(statusNode(), fresh.env))
+  assert.deepEqual(fresh.recorded[0][1], { repoId: 'r1', branch: 'feat/x', kind: 'ticket.status', to: { text: 'In Review' } })
+})
+
+test("action.setTicketStatus (W3b): no ticket, no worktree, or the provider's failure fails the step and records nothing", async () => {
+  const { env, calls, recorded } = writesEnv()
+  const h = NODE_HANDLERS['action.setTicketStatus']
+  await assert.rejects(h.run({ ...ctxOf(statusNode(), env), project: unlinked() }), /^Error: this worktree has no linked ticket$/)
+  await assert.rejects(h.run({ ...ctxOf(statusNode(), env), run: { id: 'run1', workflowId: 'w1', workflowName: 'Ship', subject: null, steps: [] } }), /this run has no worktree/)
+  assert.deepEqual(calls, [])
+  const failing = writesEnv({ setStatus: async () => { throw new Error('ENG has no status named In Review') } })
+  await assert.rejects(h.run(ctxOf(statusNode(), failing.env)), /^Error: ENG has no status named In Review$/)
+  assert.deepEqual([recorded, failing.recorded], [[], []])
+})
+
+test('action.commentOnPr (W3b): renders the body, comments on the linked PR, keeps its length (not the body), records pr.comment', async () => {
+  const { env, calls, recorded } = writesEnv()
+  const ac = new AbortController()
+  const values = { ...runValues(project, baseRun), steps: { status1: { error: null, status: 'In Review', previous: 'In Progress', changed: true } } }
+  const r = await NODE_HANDLERS['action.commentOnPr'].run({ ...ctxOf(commentNode('Moved to {{ steps.status1.status }}\n\nby Trek  '), env, values), signal: ac.signal })
+  assert.deepEqual(calls, [['comment', 'p1', 'https://github.com/o/r/pull/3', 'Moved to In Review\n\nby Trek', ac.signal]])
+  assert.deepEqual([r.port, r.inputs, r.outputs], ['next', { pr: 'https://github.com/o/r/pull/3', bodyLength: 27 }, { url: 'https://github.com/o/r/pull/3#issuecomment-1' }])
+  assert.deepEqual(recorded, [['p1', { repoId: 'r1', branch: 'feat/x', kind: 'pr.comment', to: { text: 'Moved to In Review by Trek' } }, 'workflow Ship run run1']])
+})
+
+test("action.commentOnPr (W3b): the history keeps the body's first 120 characters; no URL is ''", async () => {
+  const { env, recorded } = writesEnv({ comment: async () => ({}) })
+  const r = await NODE_HANDLERS['action.commentOnPr'].run(ctxOf(commentNode(`${'é'.repeat(150)}`), env))
+  assert.deepEqual(r.outputs, { url: '' })
+  assert.equal(recorded[0][1].to.text, 'é'.repeat(120))
+})
+
+test("action.commentOnPr (W3b): no PR, an empty or too long rendered body, and the provider's failure fail the step", async () => {
+  const { env, calls, recorded } = writesEnv()
+  const h = NODE_HANDLERS['action.commentOnPr']
+  const withInput = (text) => ({ ...runValues(project, baseRun), inputs: { text } })
+  await assert.rejects(h.run({ ...ctxOf(commentNode('Hi'), env), project: unlinked() }), /^Error: this worktree has no linked pull request$/)
+  await assert.rejects(h.run(ctxOf(commentNode('{{ inputs.text }}'), env, withInput('  \n '))), /^Error: the comment is empty$/)
+  await assert.rejects(h.run(ctxOf(commentNode('{{ inputs.text }}'), env, withInput('y'.repeat(10_001)))), /^Error: the comment is longer than 10000 characters$/)
+  await assert.rejects(h.run(ctxOf(commentNode('{{ inputs.gone }}'), env)), /\{\{ inputs\.gone \}\} is empty in this run/)
+  assert.deepEqual(calls, [])
+  const signedOut = writesEnv({ comment: async () => { throw new Error('gh is not signed in on the server') } })
+  await assert.rejects(h.run(ctxOf(commentNode('Hi'), signedOut.env)), /^Error: gh is not signed in on the server$/)
+  assert.deepEqual([recorded, signedOut.recorded], [[], []])
+})
+
+test("action.commentOnPr (W3b): the history line never ends in a space where the cut falls after one", async () => {
+  const { env, recorded } = writesEnv()
+  await NODE_HANDLERS['action.commentOnPr'].run(ctxOf(commentNode(`${'a'.repeat(119)} ${'b'.repeat(30)}`), env))
+  assert.equal(recorded[0][1].to.text, 'a'.repeat(119))
+})

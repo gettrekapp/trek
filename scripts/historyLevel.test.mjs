@@ -20,6 +20,7 @@ test('milestones', () => {
 
 test('changes', () => {
   for (const k of ['status', 'label.added', 'label.removed', 'note', 'ticket']) assert.equal(historyLevel(e(k)), 2, k)
+  for (const k of ['ticket.status', 'pr.comment']) assert.equal(historyLevel(e(k)), 2, k)
   assert.equal(historyLevel(e('pr')), 2, 'unlinked')
   for (const k of ['task.created', 'task.edited', 'task.reopened', 'task.archived', 'task.unarchived', 'task.deleted']) assert.equal(historyLevel(s(k, 'task')), 2, k)
   for (const k of ['automation.edited', 'automation.enabled', 'automation.disabled']) assert.equal(historyLevel(s(k, 'automation')), 2, k)

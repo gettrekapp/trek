@@ -3,8 +3,8 @@
 // token. TREK_SERVER_GH points the smokes at a stub (scripts/smokeGh.mjs).
 import type { ServerPluginHost } from '../../../src/shared/plugins/server.ts'
 
-/** Runs `gh <args>`, resolving with its stdout. */
-export type GhRunner = (args: string[], signal?: AbortSignal) => Promise<string>
+/** Runs `gh <args>`, resolving with its stdout; `input` (Workflows W3b) goes to its stdin. */
+export type GhRunner = (args: string[], signal?: AbortSignal, input?: string) => Promise<string>
 
 /** Never a prompt, a pager or an update check: the server has no terminal for them. */
 export const GH_QUIET_ENV = { GH_PROMPT_DISABLED: '1', GH_NO_UPDATE_NOTIFIER: '1', GH_PAGER: 'cat', NO_COLOR: '1' }
@@ -17,8 +17,8 @@ const NO_GH = 'gh is not installed on the server'
 export function ghThroughHost(host: Pick<ServerPluginHost, 'run' | 'testCommand'>): GhRunner {
   const binary = host.testCommand('TREK_SERVER_GH', 'gh')
   if (binary === null) return () => Promise.reject(new Error(`${NO_GH} (TREK_SERVER_GH is not an absolute path)`))
-  return (args, signal) =>
-    host.run(binary, args, { timeoutMs: GH_TIMEOUT_MS, maxBytes: GH_MAX_OUTPUT, signal, env: GH_QUIET_ENV }).catch((err: unknown) => {
+  return (args, signal, input) =>
+    host.run(binary, args, { timeoutMs: GH_TIMEOUT_MS, maxBytes: GH_MAX_OUTPUT, signal, env: GH_QUIET_ENV, ...(input !== undefined ? { input } : {}) }).catch((err: unknown) => {
       throw (err as { code?: unknown })?.code === 'ENOENT' ? new Error(NO_GH) : err
     })
 }

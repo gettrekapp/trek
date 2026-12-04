@@ -16,6 +16,8 @@ export const RUN_DEFAULT_TIMEOUT_MS = 30_000
 export const RUN_MAX_TIMEOUT_MS = 120_000
 export const RUN_DEFAULT_MAX_BYTES = 1024 * 1024
 export const RUN_MAX_BYTES = 16 * 1024 * 1024
+/** `input` (Workflows W3b), at most, in UTF-8 bytes */
+export const RUN_MAX_INPUT_BYTES = 1024 * 1024
 
 export interface RunCommandOptions {
   timeoutMs?: number
@@ -25,6 +27,8 @@ export interface RunCommandOptions {
   env?: Record<string, string>
   /** Its working directory, already checked by the caller (the registry's cwd rule); a missing one is refused (not as ENOENT); absent: this process's */
   cwd?: string
+  /** Written to its stdin, which is then closed (Workflows W3b); at most RUN_MAX_INPUT_BYTES. Absent: stdin is left as before */
+  input?: string
   /**
    * Given the child's `stopped` once it is started (plugins E2, the registry's dispose): it settles
    * once the child has exited; after an abort, SIGKILL follows SPAWN_KILL_GRACE_MS later if it is
@@ -73,6 +77,9 @@ export function runCommand(command: string, args: readonly string[], options: Ru
   if (options.signal?.aborted) return Promise.reject(stopped(command))
   // As spawnCommand: a missing cwd is said so, not taken for a missing program (execFile's ENOENT).
   if (options.cwd !== undefined && statSync(options.cwd, { throwIfNoEntry: false })?.isDirectory() !== true) return Promise.reject(new Error(`${options.cwd} does not exist`))
+  const input = options.input
+  if (input !== undefined && typeof input !== 'string') return Promise.reject(new Error('input must be text'))
+  if (input !== undefined && Buffer.byteLength(input, 'utf8') > RUN_MAX_INPUT_BYTES) return Promise.reject(new Error(`${command}'s input passed the limit`))
   const timeoutMs = clamp(options.timeoutMs, RUN_DEFAULT_TIMEOUT_MS, RUN_MAX_TIMEOUT_MS)
   const env = childEnv(options.env, viaNode)
   return new Promise((resolve, reject) => {
@@ -109,6 +116,11 @@ export function runCommand(command: string, args: readonly string[], options: Ru
           resolve(String(stdout))
         }
       )
+      if (input !== undefined && child.stdin) {
+        // A program that exits without reading it all: EPIPE here, not the caller's failure (its exit says how it went)
+        child.stdin.on('error', () => {})
+        child.stdin.end(input, 'utf8')
+      }
       if (options.onStopped) options.onStopped(childStopped(child, options.signal))
     } catch (err) {
       // commandPath's ENOENT (Windows: not on PATH)

@@ -4,8 +4,9 @@
 // `attention` topic lists. Nothing starts a session. A watch is the branch's `prWatch` field: it
 // is saved with the project, so it survives a restart, and its `seen` keeps a restart from reporting
 // anything twice. Merged or closed is reported, then the watch turns itself off.
+// W3b: review events (approved, changes requested) never reach the user: they go to onPrEvent only.
 import type { PrNotice, PrSeen, Project, Repository, Worktree } from '../../../src/shared/model/types'
-import { noticeText, promptText, watchStep, type PrEvent, type PrView, type PromptOutcome } from '../../../src/shared/prWatch.ts'
+import { noticeText, promptText, reportedEvents, watchStep, type PrEvent, type PrView, type PromptOutcome, type ReportedPrEvent } from '../../../src/shared/prWatch.ts'
 import { prOwner, safeParse, type ParsedPr } from '../../../src/shared/plugins/pullRequests.ts'
 import type { PrServerProvider } from '../../../src/shared/plugins/server.ts'
 import type { ActivityEvent } from '../../../src/shared/plugins/activity.ts'
@@ -53,7 +54,7 @@ export interface PrWatcherDeps {
   /** Whether some provider is signed in changed: the server tells every connection (`integrations.changed` `{prWatch}`) */
   onAvailability?: (available: boolean) => void
   /** A round found something to report (its notice is set): the push (6b) */
-  onReport?: (p: { projectId: string; projectName: string; worktreeId: string; events: readonly PrEvent[] }) => void
+  onReport?: (p: { projectId: string; projectName: string; worktreeId: string; events: readonly ReportedPrEvent[] }) => void
   /** Core's activity feed (campsite part 2): checks passed or failed, merged or closed */
   activity?: { emit(event: ActivityEvent): void }
   /**
@@ -61,7 +62,7 @@ export interface PrWatcherDeps {
    * checked-out branch is polled, watched or not; an unwatched one only reports to onPrEvent
    */
   quietTargets?: (projectId: string) => boolean
-  /** W3a: every event a poll finds, watched PRs' and quiet ones' (the workflows' PR triggers) */
+  /** W3a: every event a poll finds, watched PRs' and quiet ones' (the workflows' PR triggers); W3b: approved and changesRequested come only here */
   onPrEvent?: (e: { projectId: string; repoId: string; branch: string; url: string; event: PrEvent }) => void
   pollMs?: number
   recheckMs?: number
@@ -595,7 +596,9 @@ export class PrWatcher {
       if (e.kind === 'checksPassed' || e.kind === 'checksFailed') this.deps.activity?.emit({ kind: 'pr.checks', ...fact, result: e.kind === 'checksPassed' ? 'passed' : 'failed', headSha: view.headSha })
     }
     if (ended) this.deps.activity?.emit({ kind: 'pr.ended', ...fact, result: ended })
-    if (events.length > 0) this.report(target, events, provider)
+    // W3b: approved and changes requested are the workflows' only: no prompt, notice or push
+    const reported = reportedEvents(events)
+    if (reported.length > 0) this.report(target, reported, provider)
     // W3a: a watched PR's events start PR-triggered workflows too, except on its first poll since this
     // server started: that one is the triggers' baseline (a PR already merged is still reported above)
     const baseline = !this.triggerBaselined.has(key)
@@ -609,7 +612,7 @@ export class PrWatcher {
    * session that refuses it otherwise (closed meanwhile) passes it to the next newest. With none
    * left, the notice alone reports it.
    */
-  private report(target: Target, events: PrEvent[], provider: PrServerProvider): void {
+  private report(target: Target, events: ReportedPrEvent[], provider: PrServerProvider): void {
     // apply() ran in this same tick and found the worktree; this guard only covers a future await.
     const worktree = this.worktreeOf(target)
     if (!worktree) return

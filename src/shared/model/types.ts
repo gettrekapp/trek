@@ -94,6 +94,11 @@ export interface PrSeen {
   commentsAt?: string
   /** How many of those were at `commentsAt` (times are to the second), so one more in the same second still counts */
   commentsAtCount?: number
+  /**
+   * The PR's review decision at the last poll that told it (Workflows W3b; prWatch.ts PrReview). Absent
+   * (a watch saved before W3b): the next poll is a baseline for it, so no review event comes from it.
+   */
+  review?: 'approved' | 'changesRequested' | 'none'
 }
 
 /** What a watched pull request last reported (5c-1). Runtime only, like a session's status. */

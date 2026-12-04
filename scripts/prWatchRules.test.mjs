@@ -2,7 +2,7 @@
 // the last, and the prompt and notice that report it.
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { MAX_FAILED_NAMES, noticeText, promptText, watchStep } from '../src/shared/prWatch.ts'
+import { MAX_FAILED_NAMES, TRIGGER_ONLY_PR_EVENTS, noticeText, promptText, reportedEvents, watchStep } from '../src/shared/prWatch.ts'
 // The watch's fixtures are gh answers, read by the GitHub plugin's parser (plugins P3).
 import { parsePrView } from '../plugins/github/server/query.ts'
 
@@ -34,7 +34,7 @@ const run = (name, status, conclusion = '') => ({ __typename: 'CheckRun', name, 
 
 test('watchStep: the first poll is the baseline and reports nothing', () => {
   const step = watchStep(undefined, parsePrView(gh({ statusCheckRollup: [run('lint', 'COMPLETED', 'FAILURE')], comments: [{ author: { login: 'bob' }, createdAt: '2026-11-10T10:01:00Z' }] })))
-  assert.deepEqual(step, { seen: { checks: 'aaa failing', conflict: false, commentsAt: '2026-11-10T10:01:00Z', commentsAtCount: 1 }, events: [], stop: false })
+  assert.deepEqual(step, { seen: { checks: 'aaa failing', conflict: false, commentsAt: '2026-11-10T10:01:00Z', commentsAtCount: 1, review: 'none' }, events: [], stop: false })
 })
 
 test('watchStep: a PR already merged or closed at the baseline is reported, and the watch stops', () => {
@@ -85,7 +85,7 @@ test('watchStep: a comment in the same second as the newest seen is still counte
   const at = '2026-11-10T10:01:00Z'
   const one = [{ author: { login: 'bob' }, createdAt: at }]
   const base = watchStep(undefined, parsePrView(gh({ comments: one }))).seen
-  assert.deepEqual(base, { checks: 'aaa none', conflict: false, commentsAt: at, commentsAtCount: 1 })
+  assert.deepEqual(base, { checks: 'aaa none', conflict: false, commentsAt: at, commentsAtCount: 1, review: 'none' })
   const two = watchStep(base, parsePrView(gh({ comments: [...one, { author: { login: 'eve' }, createdAt: at }] })))
   assert.deepEqual(two.events, [{ kind: 'comments', count: 1 }])
   assert.equal(two.seen.commentsAtCount, 2)
@@ -136,4 +136,44 @@ test('noticeText: what changed, then where the prompt went', () => {
   assert.equal(noticeText(events, { queuedFor: 'Claude' }), 'Checks failed · 1 new comment — prompt queued for Claude')
   assert.equal(noticeText([{ kind: 'merged' }], 'noSession'), 'Merged — no agent session to send it to')
   assert.equal(noticeText([{ kind: 'conflict' }], 'queueFull'), 'Merge conflict — its session’s queue is full')
+})
+
+// ---- Workflows W3b: the review decision ----------------------------------------------------------
+
+/** A parsed open PR with this review decision */
+const reviewed = (review, over = {}) => ({ ...parsePrView(gh(over)), review })
+
+test('watchStep (W3b): the review decision changing to approved or changes requested is an event, once per change', () => {
+  const base = watchStep(undefined, reviewed('none'))
+  assert.deepEqual([base.seen.review, base.events], ['none', []])
+  const approved = watchStep(base.seen, reviewed('approved'))
+  assert.deepEqual([approved.seen.review, approved.events], ['approved', [{ kind: 'approved' }]])
+  assert.deepEqual(watchStep(approved.seen, reviewed('approved')).events, [], 'still approved: nothing new')
+  const changes = watchStep(approved.seen, reviewed('changesRequested'))
+  assert.deepEqual(changes.events, [{ kind: 'changesRequested' }])
+  const none = watchStep(changes.seen, reviewed('none'))
+  assert.deepEqual([none.seen.review, none.events], ['none', []], 'back to none is no event')
+  assert.deepEqual(watchStep(none.seen, reviewed('changesRequested')).events, [{ kind: 'changesRequested' }], 'requested again: a new change')
+  const both = watchStep(base.seen, reviewed('approved', { statusCheckRollup: [run('lint', 'COMPLETED', 'SUCCESS')] }))
+  assert.deepEqual(both.events, [{ kind: 'checksPassed' }, { kind: 'approved' }], 'after the other events')
+})
+
+test('watchStep (W3b): a seen without a review (saved before W3b) is its baseline; a view without one remembers none; merged keeps none', () => {
+  const old = { checks: 'aaa none', conflict: false }
+  assert.deepEqual(watchStep(old, reviewed('approved')), { seen: { ...old, review: 'approved' }, events: [], stop: false })
+  const { review, ...untold } = reviewed('approved')
+  assert.equal(review, 'approved')
+  assert.deepEqual(watchStep({ ...old, review: 'none' }, untold), { seen: old, events: [], stop: false }, "a provider that can't tell: no event")
+  assert.deepEqual(watchStep({ ...old, review: 'none' }, reviewed('approved', { state: 'MERGED' })), { seen: old, events: [{ kind: 'merged' }], stop: true })
+})
+
+test('reportedEvents (W3b): approved and changes requested are left out of what the user hears', () => {
+  const events = [{ kind: 'approved' }, { kind: 'checksFailed', names: ['lint'] }, { kind: 'changesRequested' }, { kind: 'merged' }]
+  assert.deepEqual(reportedEvents(events), [{ kind: 'checksFailed', names: ['lint'] }, { kind: 'merged' }])
+  assert.deepEqual(reportedEvents([{ kind: 'approved' }]), [])
+})
+
+test('TRIGGER_ONLY_PR_EVENTS (W3b): the review kinds, the ones reportedEvents leaves out', () => {
+  assert.deepEqual([...TRIGGER_ONLY_PR_EVENTS], ['approved', 'changesRequested'])
+  assert.deepEqual(reportedEvents(TRIGGER_ONLY_PR_EVENTS.map((kind) => ({ kind }))), [])
 })

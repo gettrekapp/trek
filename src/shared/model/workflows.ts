@@ -2,6 +2,7 @@
 // runs step by step. Type-only, so it is safe for `node --test`, the daemon and the phone.
 
 import type { AutomationMissed } from './types.ts'
+import type { TicketStatusChoice } from '../plugins/tickets.ts'
 
 /** A property's type. `nullable`: the value may be null (no ticket, an optional input). */
 export type PropertyType =
@@ -41,15 +42,24 @@ export type NodeKind =
   | 'action.setNote'
   | 'action.setTicket'
   | 'action.linkPr'
+  | 'action.setTicketStatus'
+  | 'action.commentOnPr'
   | 'decide.ask'
   | 'decide.request'
+
+/** The steps that write outside Trek (W3b: a ticket's status, a pull request comment); offered only with `workflowWrites` */
+export const WRITE_KINDS = ['action.setTicketStatus', 'action.commentOnPr'] as const
 
 /** The trigger kinds (W3a adds schedule, PR event and task started); a workflow has exactly one */
 export const TRIGGER_KINDS = ['trigger.manual', 'trigger.schedule', 'trigger.pr', 'trigger.task'] as const
 export type TriggerKind = (typeof TRIGGER_KINDS)[number]
 
-/** What a PR trigger listens for: the pull request watch's events (src/shared/prWatch.ts `PrEvent` kinds) */
-export const PR_TRIGGER_EVENTS = ['checksFailed', 'checksPassed', 'comments', 'conflict', 'merged', 'closed'] as const
+/**
+ * What a PR trigger listens for: the pull request watch's events (src/shared/prWatch.ts `PrEvent` kinds).
+ * W3b adds approved and changesRequested: the PR's review decision changing (trigger-only: the watch
+ * never prompts or notices for them).
+ */
+export const PR_TRIGGER_EVENTS = ['checksFailed', 'checksPassed', 'comments', 'conflict', 'merged', 'closed', 'approved', 'changesRequested'] as const
 export type PrTriggerEvent = (typeof PR_TRIGGER_EVENTS)[number]
 
 /** Who started a run: a hand run's caller (user, mcp, trek), or the event source that started it (W3a) */
@@ -79,6 +89,13 @@ export type RunTrigger =
 type WithoutBy<T> = T extends unknown ? Omit<T, 'by'> : never
 /** A run's trigger without `by`: what an event, or a hand run's test event, gives the engine's start */
 export type RunTriggerFields = WithoutBy<RunTrigger>
+
+/**
+ * `workflow.ticketStatuses` (W3b): the status names a Set ticket status step can pick, under the name of
+ * the ticket provider that lists them ('Linear'), or why there are none (no provider on, one that can't
+ * set statuses, no key, the tracker's error)
+ */
+export type TicketStatuses = { provider: string; statuses: TicketStatusChoice[] } | { unsupported: string }
 
 export type OnError = 'fail' | 'continue' | 'route'
 
@@ -335,3 +352,10 @@ export const REQUEST_TIMEOUT_LIMITS = [1, 10080] as const
 
 /** Characters kept of a workflow's lastTriggerProblem text */
 export const MAX_TRIGGER_PROBLEM = 300
+
+/** Longest status name a Set ticket status step takes (W3b), in characters */
+export const MAX_TICKET_STATUS = 100
+/** Longest Comment on PR body (W3b), in characters, as written and as rendered */
+export const MAX_PR_COMMENT = 10_000
+/** Characters of a comment kept in its `pr.comment` history entry (W3b) */
+export const PR_COMMENT_HISTORY_CHARS = 120

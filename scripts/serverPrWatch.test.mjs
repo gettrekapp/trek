@@ -169,7 +169,7 @@ test('the first poll is the baseline: saved, nothing queued, no notice', async (
   await s.watcher.poll(target)
   assert.deepEqual(s.calls.at(-1), prQueryArgs({ owner: 'acme', repo: 'app', number: 12 }))
   assert.equal(s.calls.at(-1)[0], 'api')
-  assert.deepEqual(s.data().prWatch, { seen: { checks: 'aaa failing', conflict: false } })
+  assert.deepEqual(s.data().prWatch, { seen: { checks: 'aaa failing', conflict: false, review: 'none' } })
   assert.equal(s.saved.length, 1, 'the baseline is saved, so a restart compares with it')
   assert.deepEqual(s.queued, [])
   assert.equal(s.worktree().prNotice, undefined)
@@ -429,7 +429,7 @@ test('a poll asked for while one runs is skipped; a PR re-linked meanwhile gets 
   release()
   await first
   await new Promise((r) => setImmediate(r))
-  assert.deepEqual(s.data(), { pr: other, prWatch: { seen: { checks: 'aaa none', conflict: false } } }, "the new PR's baseline; the old answer is dropped")
+  assert.deepEqual(s.data(), { pr: other, prWatch: { seen: { checks: 'aaa none', conflict: false, review: 'none' } } }, "the new PR's baseline; the old answer is dropped")
 })
 
 test('a session that refuses the prompt (closed meanwhile) passes it to the next newest; none left is attention only', async (t) => {

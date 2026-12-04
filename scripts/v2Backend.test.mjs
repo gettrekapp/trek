@@ -1532,6 +1532,20 @@ test('workflow triggers (W3a): a server without workflowTriggers is sent no test
   assert.equal(calls.length, 2)
 })
 
+test('workflow writes (W3b): ticketStatuses asks the server with workflowWrites; without it, it says so and sends nothing', async () => {
+  const answer = { provider: 'Tracker', statuses: [{ name: 'In Review', kind: 'started', color: '#5e6ad2', teams: ['ENG'] }] }
+  const on = setup({ replies: { 'workflow.ticketStatuses': answer }, capabilities: ['mcp', 'workflows', 'workflowWrites'] })
+  assert.deepEqual(await on.backend.workflows.ticketStatuses(), answer)
+  assert.deepEqual(on.calls, [['workflow.ticketStatuses', { projectId: 'p1' }]])
+  const none = setup({ replies: { 'workflow.ticketStatuses': { unsupported: 'no ticket provider is on' } }, capabilities: ['mcp', 'workflows', 'workflowWrites'] })
+  assert.deepEqual(await none.backend.workflows.ticketStatuses(), { unsupported: 'no ticket provider is on' }, "the server's reason, as it is")
+  const refused = setup({ replies: { 'workflow.ticketStatuses': new CodedError('NOT_FOUND', 'no such project') }, capabilities: ['mcp', 'workflows', 'workflowWrites'] })
+  await assert.rejects(refused.backend.workflows.ticketStatuses(), (err) => err.code === 'NOT_FOUND')
+  const old = setup({ capabilities: ['mcp', 'workflows', 'workflowTriggers'] })
+  assert.deepEqual(await old.backend.workflows.ticketStatuses(), { unsupported: "This server can't change tickets: update it" })
+  assert.deepEqual(old.calls, [], 'an older server has no workflow.ticketStatuses: nothing is sent')
+})
+
 test("an empty window's workflows reject", async () => {
   await assert.rejects(idleBackend.workflows.save({}), /No project is open/)
   await assert.rejects(idleBackend.workflows.remove('wf1'), /No project is open/)
@@ -1541,4 +1555,5 @@ test("an empty window's workflows reject", async () => {
   await assert.rejects(idleBackend.workflows.runs.cancel('run1'), /No project is open/)
   await assert.rejects(idleBackend.workflows.runs.answer('run1', 'ask', 0, 'approve'), /No project is open/)
   await assert.rejects(idleBackend.workflows.resolveMissed('wf1', 'skip'), /No project is open/)
+  await assert.rejects(idleBackend.workflows.ticketStatuses(), /No project is open/)
 })

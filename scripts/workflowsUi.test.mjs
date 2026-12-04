@@ -29,6 +29,7 @@ import {
   parseOptions,
   PR_EVENT_LABEL,
   prEventsOf,
+  prEventChoices,
   problemsOf,
   runBlocked,
   runErrorText,
@@ -53,6 +54,9 @@ import {
   scheduleTimeZone,
   slotFromText,
   slotText,
+  statusSelect,
+  statusesAsk,
+  TICKET_STATUS_HINT,
   testEventFrom,
   testFormFrom,
   testTaskPicked,
@@ -60,6 +64,7 @@ import {
   withTestEvent
 } from '../src/renderer/src/workflows.ts'
 import { localTimeZone } from '../src/renderer/src/workflowGraph.ts'
+import { PR_TRIGGER_EVENTS } from '../src/shared/model/workflows.ts'
 import { checkTestTrigger, sampleTrigger, validateWorkflow } from '../src/shared/workflows/validate.ts'
 
 const trigger = (config = {}) => ({ id: 'trigger', kind: 'trigger.manual', position: { x: 0, y: 0 }, config })
@@ -291,6 +296,18 @@ test('nodeSummary: one line per kind', () => {
   assert.equal(nodeSummary(n('trigger.pr', { events: ['merged', 'checksFailed'] })), 'PR: checks failed, merged')
   assert.equal(nodeSummary(n('trigger.pr', { events: [] })), 'PR: no events yet')
   assert.equal(nodeSummary(n('trigger.task', {})), 'When a task starts')
+  assert.equal(nodeSummary(n('action.setTicketStatus', { status: 'In Review' })), 'Set ticket to In Review')
+  assert.equal(nodeSummary(n('action.setTicketStatus', { status: '' })), 'Set ticket status')
+  assert.equal(nodeSummary(n('action.setTicketStatus', {})), 'Set ticket status')
+  assert.equal(nodeSummary(n('action.commentOnPr', { body: 'Thanks for the review!\nMore below' })), 'Thanks for the review!')
+  assert.equal(nodeSummary(n('action.commentOnPr', { body: 'x'.repeat(50) })), `${'x'.repeat(39)}…`, 'the first line, cut to 40 characters')
+  assert.equal(nodeSummary(n('action.commentOnPr', { body: '' })), 'Comment on PR')
+  assert.equal(nodeSummary(n('action.commentOnPr', { body: '\nOnly a second line' })), 'Only a second line', 'the first non-blank line')
+  assert.equal(nodeSummary(n('action.commentOnPr', { body: '   \nreal text' })), 'real text')
+  assert.equal(nodeSummary(n('action.commentOnPr', { body: '  Hello there  \r\nnext' })), 'Hello there', 'CRLF, trimmed')
+  assert.equal(nodeSummary(n('action.commentOnPr', { body: ' \r\n \n' })), 'Comment on PR')
+  assert.equal(nodeSummary(n('action.commentOnPr', { body: `${'x'.repeat(38)}🎉🎉🎉` })), `${'x'.repeat(38)}🎉…`, 'cut by code points: an emoji is never split')
+  assert.equal(nodeSummary(n('action.commentOnPr', { body: `${'x'.repeat(39)}🎉` })), `${'x'.repeat(39)}🎉`, '40 code points fit')
 })
 
 test('input limits: at most 20 inputs, and no commas inside a stored choice', () => {
@@ -360,7 +377,9 @@ test('PR events: their words, and a trigger\'s known events in the fixed order',
     comments: 'new comments',
     conflict: 'merge conflict',
     merged: 'merged',
-    closed: 'closed'
+    closed: 'closed',
+    approved: 'approved',
+    changesRequested: 'changes requested'
   })
   assert.deepEqual(prEventsOf({ events: ['closed', 'bogus', 'checksPassed'] }), ['checksPassed', 'closed'])
   assert.deepEqual(prEventsOf({}), [])
@@ -529,4 +548,51 @@ test('workflowsForTask: the enabled, valid workflows that start on a task, by na
   const list = [onTask('b'), onTask('a', { name: 'A first' }), onTask('c', { enabled: false }), wf('m'), onTask('x', { enabled: false, edges: [] })]
   assert.deepEqual(workflowsForTask(list).map((w) => w.id), ['a', 'b'])
   assert.deepEqual(workflowsForTask(undefined), [])
+})
+
+test('prEventChoices: every PR event with workflowWrites; without it, the review events only when stored, marked', () => {
+  const reviews = ['approved', 'changesRequested']
+  const w3a = PR_TRIGGER_EVENTS.filter((e) => !reviews.includes(e))
+  assert.deepEqual(prEventChoices({ events: ['checksFailed'] }, true), PR_TRIGGER_EVENTS.map((event) => ({ event, needsNewer: false })))
+  assert.deepEqual(prEventChoices({ events: ['checksFailed'] }, false), w3a.map((event) => ({ event, needsNewer: false })))
+  assert.deepEqual(
+    prEventChoices({ events: ['changesRequested', 'merged'] }, false),
+    [...w3a.map((event) => ({ event, needsNewer: false })), { event: 'changesRequested', needsNewer: true }],
+    'a stored review event stays, so it can be unticked'
+  )
+  assert.deepEqual(prEventChoices({}, false).map((c) => c.event), w3a, 'no events stored')
+})
+
+test('statusSelect: the provider\'s statuses with the teams that have them; a stored name not listed stays, marked; why there is no list', () => {
+  const list = {
+    provider: 'Tracker',
+    statuses: [
+      { name: 'Backlog', kind: 'backlog', teams: ['ENG', 'OPS'] },
+      { name: 'In Review', kind: 'started', color: '#5e6ad2', teams: ['ENG'] },
+      { name: 'Done', kind: 'completed', teams: ['ENG', 'OPS'] }
+    ]
+  }
+  const listed = [
+    { value: 'Backlog', label: 'Backlog', teams: 'ENG OPS' },
+    { value: 'In Review', label: 'In Review (ENG)', teams: 'ENG' },
+    { value: 'Done', label: 'Done', teams: 'ENG OPS' }
+  ]
+  assert.deepEqual(statusSelect(list, 'In Review'), { options: listed, hint: TICKET_STATUS_HINT })
+  assert.deepEqual(statusSelect(list, '').options, [{ value: '', label: 'Choose a status', teams: '' }, ...listed])
+  assert.deepEqual(statusSelect(list, 'Shipped').options, [{ value: 'Shipped', label: 'Shipped (not found in Tracker)', teams: '' }, ...listed])
+  // One team: no team names in the labels
+  const one = { provider: 'Tracker', statuses: [{ name: 'Todo', kind: 'unstarted', teams: ['ENG'] }] }
+  assert.deepEqual(statusSelect(one, 'Todo').options, [{ value: 'Todo', label: 'Todo', teams: 'ENG' }])
+  assert.deepEqual(statusSelect({ provider: 'Tracker', statuses: [] }, ''), { options: [{ value: '', label: 'Choose a status', teams: '' }], hint: 'Tracker has no statuses' })
+  // No list: the stored name as it is (unknown whether it exists), and why
+  assert.deepEqual(statusSelect(null, 'In Review'), { options: [{ value: 'In Review', label: 'In Review', teams: '' }], hint: 'Asking the server for the statuses…' })
+  assert.deepEqual(statusSelect({ unsupported: 'no ticket provider is on' }, 'In Review'), { options: [{ value: 'In Review', label: 'In Review', teams: '' }], hint: 'no ticket provider is on' })
+  assert.deepEqual(statusSelect({ failed: 'Not connected' }, ''), { options: [{ value: '', label: 'Choose a status', teams: '' }], hint: "Couldn't list the statuses: Not connected" })
+})
+
+test('statusesAsk: ask with workflowWrites; while the capabilities are unknown, wait (no stale "update it"); known without it, ask for the unsupported answer', () => {
+  assert.equal(statusesAsk(true, true), 'ask')
+  assert.equal(statusesAsk(true, false), 'ask', 'a window whose features need no welcome (the local backend)')
+  assert.equal(statusesAsk(false, false), 'wait', 'before the handshake or during a reconnect')
+  assert.equal(statusesAsk(false, true), 'ask', 'an older server: the backend answers unsupported without sending')
 })

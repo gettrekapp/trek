@@ -37,5 +37,20 @@ export interface TicketProvider {
   linkSetting?: { key: string; label: string; placeholder: string; check?(value: string): string | null }
 }
 
+/**
+ * A status a workflow's Set ticket status step may pick (Workflows W3b): one per name across the
+ * tracker's teams. Pure data, shared with the client (the step's status select).
+ */
+export interface TicketStatusChoice {
+  /** The exact name, as the tracker spells it ('In Review'): what the step stores and sets */
+  name: string
+  /** The tracker's kind of status ('started', 'completed' …); absent when it has none */
+  kind?: string
+  /** A CSS color for its dot (the first team's) */
+  color?: string
+  /** The teams that have a status with this name (Linear's team keys: 'ENG') */
+  teams: string[]
+}
+
 /** Types a provider. */
 export const defineTicketProvider = (provider: TicketProvider): TicketProvider => provider

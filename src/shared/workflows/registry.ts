@@ -2,8 +2,8 @@
 // the server's engine and validation and by the canvas, so the two always agree.
 import type { DecideOption, NodeKind, PrTriggerEvent, PropertyType, RequestOption, TriggerKind, WorkflowNode, WorkflowProblem } from '../model/workflows.ts'
 import {
-  DECIDE_KEY_RE, DECIDE_LIMITS, DECIDE_RESERVED_KEYS, MAX_DECIDE_STATE, MAX_REQUEST_LABEL, PR_TRIGGER_EVENTS, REQUEST_LIMITS, REQUEST_RESERVED_KEYS,
-  REQUEST_TIMEOUT_LIMITS, TRIGGER_KINDS
+  DECIDE_KEY_RE, DECIDE_LIMITS, DECIDE_RESERVED_KEYS, MAX_DECIDE_STATE, MAX_PR_COMMENT, MAX_REQUEST_LABEL, MAX_TICKET_STATUS, PR_TRIGGER_EVENTS, REQUEST_LIMITS,
+  REQUEST_RESERVED_KEYS, REQUEST_TIMEOUT_LIMITS, TRIGGER_KINDS
 } from '../model/workflows.ts'
 import { minGapOk, nextSlot, parseCron, validTimeZone, type CronSpec } from '../cron.ts'
 import { T } from './properties.ts'
@@ -118,6 +118,25 @@ function checkPrTrigger(c: Record<string, unknown>): WorkflowProblem[] {
     else if (events.filter((x) => x === e).length > 1) problems.push(problem('events', `${String(e)} is picked twice`))
   }
   return problems
+}
+
+/** Characters, not UTF-16 units: what a person counts */
+const chars = (text: string): number => Array.from(text).length
+
+/** A Set ticket status step's status (W3b): a name from the provider's list, never a template */
+function checkTicketStatus(c: Record<string, unknown>): WorkflowProblem[] {
+  const status = str(c.status).trim()
+  if (status === '') return [problem('status', 'Status is empty')]
+  if (chars(status) > MAX_TICKET_STATUS) return [problem('status', `Status is longer than ${MAX_TICKET_STATUS} characters`)]
+  if (status.includes('{{')) return [problem('status', 'Status is a name from the list, not a template')]
+  return []
+}
+
+/** A Comment on PR step's body (W3b): a template, as written at most MAX_PR_COMMENT characters */
+function checkComment(c: Record<string, unknown>): WorkflowProblem[] {
+  const empty = required(c, 'body', 'Comment')
+  if (empty.length > 0) return empty
+  return chars(str(c.body)) > MAX_PR_COMMENT ? [problem('body', `Comment is longer than ${MAX_PR_COMMENT} characters`)] : []
 }
 
 /** A Decide step's options, read leniently: non-objects dropped, a missing key or description as '' */
@@ -284,6 +303,18 @@ export const NODE_DEFS: Record<NodeKind, NodeDef> = {
   'action.linkPr': action('action.linkPr', 'Link pull request', {
     check: (c) => required(c, 'url', 'Pull request link'),
     expressions: (c) => template(c, 'url'),
+    needsWorktree: true
+  }),
+  // W3b: writes outside Trek, through the project's ticket and PR providers (action(): sideEffects, so never run twice)
+  'action.setTicketStatus': action('action.setTicketStatus', 'Set ticket status', {
+    outputs: () => ({ status: T.string, previous: T.string, changed: T.boolean }),
+    check: checkTicketStatus,
+    needsWorktree: true
+  }),
+  'action.commentOnPr': action('action.commentOnPr', 'Comment on PR', {
+    outputs: () => ({ url: T.string }),
+    check: checkComment,
+    expressions: (c) => template(c, 'body'),
     needsWorktree: true
   }),
   'decide.ask': {
