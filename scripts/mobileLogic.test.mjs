@@ -20,7 +20,8 @@ import assert from 'node:assert/strict'
 import { checkServerUrl, isPrivateHost } from '../apps/mobile/src/logic/serverUrl.ts'
 import { WIDE_MIN, aboveIndex, childRoutes, isWide, shouldLockPortrait, sidebarSelection } from '../apps/mobile/src/logic/layout.ts'
 import * as routes from '../apps/mobile/src/logic/routes.ts'
-import { ago, attentionKey, attentionMark, attentionText, mergeAttention, newItems, notificationContent, notificationRoute } from '../apps/mobile/src/logic/attention.ts'
+import { CAPABILITY } from '../src/shared/protocolV2.ts'
+import { ago, attentionKey, attentionMark, attentionText, mergeAttention, newItems, notificationContent, notificationRoute, takesWorkflowDecisions } from '../apps/mobile/src/logic/attention.ts'
 import { KEY_BAR } from '../apps/mobile/src/logic/keys.ts'
 import { classifyDiff } from '../apps/mobile/src/logic/diff.ts'
 import { TerminalFeed, pageScript } from '../apps/mobile/src/logic/terminalFeed.ts'
@@ -134,6 +135,14 @@ test('attention: a workflow decision is kept (W4b), unless its server is connect
   assert.equal(attentionMark(kept[0]), 'attention')
   assert.deepEqual(mergeAttention([{ serverId: 'a', serverName: 'A', entries: [workflow, session], workflowDecisions: true }]).length, 2)
   assert.deepEqual(mergeAttention([{ serverId: 'a', serverName: 'A', entries: [workflow, session], workflowDecisions: false }]).map((i) => i.sessionId), ['s1'])
+})
+
+test('attention: a server takes workflow decisions unless it is connected without workflowRequest', () => {
+  assert.equal(takesWorkflowDecisions(undefined), true)
+  assert.equal(takesWorkflowDecisions({ status: 'connecting', capabilities: [] }), true)
+  assert.equal(takesWorkflowDecisions({ status: 'connected', capabilities: [] }), false)
+  assert.equal(takesWorkflowDecisions({ status: 'connected' }), false)
+  assert.equal(takesWorkflowDecisions({ status: 'connected', capabilities: [CAPABILITY.workflowRequest] }), true)
 })
 
 test('ago', () => {

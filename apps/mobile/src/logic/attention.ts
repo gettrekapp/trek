@@ -1,5 +1,5 @@
 // The home tab (6a): what needs the user across every paired server, newest first. Pure.
-import type { AttentionEntry } from '../shared.ts'
+import { CAPABILITY, type AttentionEntry } from '../shared.ts'
 import { sessionRoute, workflowRunRoute, worktreeRoute, type SessionRoute, type WorkflowRunRoute, type WorktreeRoute } from './routes.ts'
 
 export interface AttentionItem extends AttentionEntry {
@@ -18,6 +18,16 @@ export function attentionKey(serverId: string, entry: AttentionEntry): string {
   const d = entry.workflowDecision
   const ref = d ? `wf:${d.runId}:${d.step}` : entry.sessionId || `pr:${entry.worktreeId ?? ''}`
   return `${serverId}/${entry.projectId}/${ref}/${entry.since}`
+}
+
+/**
+ * Whether a server's workflow decisions go on the home tab: false only for a server connected
+ * without `workflowRequest`; while a connection is being made again (or before any status), its
+ * last entries hold, so a row doesn't flicker on a reconnect. Defensive: a server that sends
+ * `workflowDecision` entries advertises `workflowRequest`.
+ */
+export function takesWorkflowDecisions(st?: { status: string; capabilities?: readonly string[] }): boolean {
+  return !(st?.status === 'connected' && !(st.capabilities ?? []).includes(CAPABILITY.workflowRequest))
 }
 
 /**
