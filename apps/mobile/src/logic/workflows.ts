@@ -29,6 +29,10 @@ import { historyTime } from './history.ts'
 export const NO_WORKFLOWS = 'No workflows yet. Build them on the desktop.'
 /** A workflow's screen whose workflow is no longer in the snapshot. */
 export const WORKFLOW_GONE = 'This workflow is gone.'
+/** A run view whose run the server no longer has (workflowRun.get answers NOT_FOUND). */
+export const RUN_GONE = 'This run is gone.'
+/** Under the run view's steps. */
+export const STEP_HINT = 'Tap a step for its inputs and output.'
 /** A decision on a server without `workflowRequest`: the phone can't answer it there. */
 export const ANSWER_ON_DESKTOP = 'Answer this on the desktop'
 /** A run without a worktree, and one whose worktree left the project. */
@@ -387,16 +391,22 @@ export interface RunHeader {
   cancellable: boolean
 }
 
+/** `where` is '' until the project's snapshot is there (its worktree can't be told yet) */
 export function runHeader(run: WorkflowRun, project: Repos | null, now: number): RunHeader {
   return {
     title: run.workflowName,
-    where: worktreeLabel(project, run.subject?.worktreeId),
+    where: project ? worktreeLabel(project, run.subject?.worktreeId) : '',
     mark: runMark(run.status),
     tone: toneOf(run.status),
     status: runWords(run.status),
     line: `${startedByText(run)} · ${ago(run.startedAt, now)}`,
     cancellable: isActiveStatus(run.status)
   }
+}
+
+/** workflowRun.get's refusal for a run the server no longer has */
+export function isRunGone(err: unknown): boolean {
+  return !!err && typeof err === 'object' && (err as { code?: unknown }).code === 'NOT_FOUND'
 }
 
 /** The question before Cancel run */
@@ -523,6 +533,8 @@ export function duration(from: number, to: number): string {
 export interface StepSheet {
   label: string
   kind: string
+  /** The node's id: tells two steps of one kind apart */
+  nodeId: string
   mark: string
   tone: Tone
   status: string
@@ -554,6 +566,7 @@ export function stepSheet(run: Pick<WorkflowRun, 'steps' | 'snapshot'>, index: n
   return {
     label: labelOf(s.kind),
     kind: s.kind,
+    nodeId: s.nodeId,
     mark: stepMark(s.status),
     tone: toneOf(s.status),
     status: stepWords(s.status),

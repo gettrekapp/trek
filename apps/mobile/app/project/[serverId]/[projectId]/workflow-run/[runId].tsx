@@ -5,15 +5,16 @@
 // snapshot's summary of it changes (runFollowKey), so it follows a run as it goes. The lines are
 // logic/workflows.ts'.
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { AccessibilityInfo, Platform, Pressable, ScrollView, Text, View } from 'react-native'
+import { Pressable, ScrollView, Text, View } from 'react-native'
 import { router, Stack, useFocusEffect, useLocalSearchParams } from 'expo-router'
 import { CAPABILITY, type WorkflowRun } from '../../../../../src/shared.ts'
-import { CANCEL_QUESTION, requestWait, runFollowKey, runHeader, shownSteps, stepRows, stepSheet, stepWords } from '../../../../../src/logic/workflows.ts'
+import { CANCEL_QUESTION, RUN_GONE, STEP_HINT, isRunGone, requestWait, runFollowKey, runHeader, shownSteps, stepRows, stepSheet, stepWords } from '../../../../../src/logic/workflows.ts'
 import { sessionRoute } from '../../../../../src/logic/routes.ts'
 import { errorMessage, useConnectionNotice, useServer, useServerStatus, useTopic } from '../../../../../src/state/hooks.ts'
 import { useServers } from '../../../../../src/state/ServersProvider.tsx'
 import { confirmAlert } from '../../../../../src/ui/alerts.ts'
 import { Button } from '../../../../../src/ui/Button.tsx'
+import { ErrorLine } from '../../../../../src/ui/ErrorLine.tsx'
 import { WorkflowDecisionCard } from '../../../../../src/ui/WorkflowDecisionCard.tsx'
 import { WorkflowStepSheet } from '../../../../../src/ui/WorkflowStepSheet.tsx'
 import { colors, ui } from '../../../../../src/ui/theme.ts'
@@ -38,13 +39,25 @@ export default function WorkflowRunScreen(): React.JSX.Element {
   }, [])
   const [fetched, setFetched] = useState<WorkflowRun | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
+  // workflowRun.get answered NOT_FOUND: the run was deleted
+  const [gone, setGone] = useState(false)
   const [cancelError, setCancelError] = useState<string | null>(null)
   const [cancelling, setCancelling] = useState(false)
   const [allSteps, setAllSteps] = useState(false)
   const [open, setOpen] = useState<number | null>(null)
-  // Coming back into view asks again (a run moves on while another screen is on top).
+  // Coming back into view asks again (a run moves on while another screen is on top); the first focus
+  // is the screen opening, which the load below already covers.
   const [focus, setFocus] = useState(0)
-  useFocusEffect(useCallback(() => setFocus((n) => n + 1), []))
+  const focusedOnce = useRef(false)
+  useFocusEffect(
+    useCallback(() => {
+      if (!focusedOnce.current) {
+        focusedOnce.current = true
+        return
+      }
+      setFocus((n) => n + 1)
+    }, [])
+  )
   // Try again after a failed first load asks again.
   const [attempt, setAttempt] = useState(0)
   const mounted = useRef(true)
@@ -73,9 +86,18 @@ export default function WorkflowRunScreen(): React.JSX.Element {
       const r = await s.connection.request('workflowRun.get', { projectId, runId })
       if (!mounted.current || n !== asked.current) return
       setFetched(r.run)
+      setGone(false)
       setLoadError(null)
+      // A fresh state of the run: an earlier Cancel run refusal no longer applies
+      setCancelError(null)
     } catch (err) {
-      if (mounted.current && n === asked.current) setLoadError(errorMessage(err))
+      if (!mounted.current || n !== asked.current) return
+      if (isRunGone(err)) {
+        setGone(true)
+        setFetched(null)
+        setLoadError(null)
+        setOpen(null)
+      } else setLoadError(errorMessage(err))
     }
   }, [serverId, projectId, runId])
 
@@ -119,8 +141,9 @@ export default function WorkflowRunScreen(): React.JSX.Element {
     <ScrollView style={ui.screen} contentContainerStyle={ui.pad}>
       <Stack.Screen options={{ title: header?.title ?? 'Run' }} />
       {notice ? <Text style={ui.warn}>{notice}</Text> : null}
-      <ErrorLine text={loadError ?? undefined} />
-      {loadError && !run ? (
+      {gone ? <Text style={ui.muted}>{RUN_GONE}</Text> : null}
+      <ErrorLine text={loadError} />
+      {loadError && !run && !gone ? (
         <View style={ui.row}>
           <Button
             ghost
@@ -133,11 +156,11 @@ export default function WorkflowRunScreen(): React.JSX.Element {
           />
         </View>
       ) : null}
-      {!run && !loadError ? <Text style={ui.muted}>Loading…</Text> : null}
+      {!run && !loadError && !gone ? <Text style={ui.muted}>Loading…</Text> : null}
       {header ? (
         <View style={{ gap: 4 }}>
           <Text style={ui.title}>{header.title}</Text>
-          <Text style={ui.text}>{header.where}</Text>
+          {header.where ? <Text style={ui.text}>{header.where}</Text> : null}
           <Text style={{ color: TONE_COLOR[header.tone], fontSize: 14 }} accessibilityLabel={header.status}>
             {header.mark} {header.status}
           </Text>
@@ -152,7 +175,7 @@ export default function WorkflowRunScreen(): React.JSX.Element {
               <Button ghost danger label={cancelling ? 'Cancelling…' : 'Cancel run'} disabled={cancelling || !connected} onPress={() => void cancel()} />
             </View>
           ) : null}
-          <ErrorLine text={cancelError ?? undefined} />
+          <ErrorLine text={header.cancellable ? cancelError : null} />
         </View>
       ) : null}
 
@@ -199,6 +222,8 @@ export default function WorkflowRunScreen(): React.JSX.Element {
         )
       })}
 
+      {run && run.steps.length > 0 ? <Text style={ui.muted}>{STEP_HINT}</Text> : null}
+
       {sheet ? (
         <WorkflowStepSheet
           sheet={sheet}
@@ -210,19 +235,5 @@ export default function WorkflowRunScreen(): React.JSX.Element {
         />
       ) : null}
     </ScrollView>
-  )
-}
-
-/** An error line, read out by a screen reader when it appears or changes (as the Run sheet's) */
-function ErrorLine({ text }: { text: string | undefined }): React.JSX.Element | null {
-  useEffect(() => {
-    // Android reads the live region; iOS has none, so it is announced there
-    if (text && Platform.OS === 'ios') AccessibilityInfo.announceForAccessibility(text)
-  }, [text])
-  if (!text) return null
-  return (
-    <Text style={ui.error} accessibilityLiveRegion="polite">
-      {text}
-    </Text>
   )
 }

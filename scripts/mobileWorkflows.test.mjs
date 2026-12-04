@@ -27,6 +27,7 @@ import {
   NO_WORKTREE,
   RUNS_PAGE,
   RUN_BUSY,
+  RUN_GONE,
   STEPS_SHOWN,
   TOP_FIELD,
   WORKTREE_FIELD,
@@ -37,6 +38,7 @@ import {
   firstProblem,
   hasMoreRuns,
   initialWorktree,
+  isRunGone,
   keptWorktree,
   lastRunLine,
   mergeRuns,
@@ -289,6 +291,16 @@ test('run view: a long run shows its last 50 steps first; the header, the waitin
   assert.deepEqual(runHeader(run, PROJECT, NOW), { title: 'Review a branch', where: 'fix/login-timeout', mark: '●', tone: 'active', status: 'Waiting', line: 'Started by you · 10 min ago', cancellable: true })
   assert.equal(runHeader({ ...run, status: 'failed' }, PROJECT, NOW).cancellable, false)
   assert.equal(runHeader({ ...run, trigger: { kind: 'schedule', by: 'schedule', test: false, slot: 0 } }, PROJECT, NOW).line, 'Started by its schedule · 10 min ago')
+  // Before the project's snapshot is there, its place is not told (not "A worktree no longer here")
+  assert.equal(runHeader(run, null, NOW).where, '')
+})
+
+test('run view: a run the server no longer has is gone; other refusals are not', () => {
+  assert.equal(RUN_GONE, 'This run is gone.')
+  assert.equal(isRunGone(new ClientError('NOT_FOUND', 'No workflow run with id "r1"')), true)
+  assert.equal(isRunGone(new ClientError('BAD_REQUEST', 'runId is required')), false)
+  assert.equal(isRunGone(new Error('Not connected')), false)
+  assert.equal(isRunGone(null), false)
 })
 
 test("step sheet: the step's status, times, error, inputs and outputs (long ones cut), who answered and its session", () => {
@@ -300,6 +312,7 @@ test("step sheet: the step's status, times, error, inputs and outputs (long ones
   ])
   const shell = stepSheet(run, 0)
   assert.equal(shell.label, 'Run command')
+  assert.equal(shell.nodeId, 'tests')
   assert.equal(shell.status, 'Failed')
   assert.equal(shell.error, 'the command exited with 1')
   assert.match(shell.times, /^\d\d:\d\d – \d\d:\d\d · 1 min 4 s$/)

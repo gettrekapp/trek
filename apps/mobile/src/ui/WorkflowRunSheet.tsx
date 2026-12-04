@@ -5,12 +5,13 @@
 // shows under the field it names (an input, the worktree), else at the top. On success the sheet
 // closes and the new run opens (onStarted). The rules are logic/workflows.ts'.
 import { useEffect, useRef, useState } from 'react'
-import { AccessibilityInfo, KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, Switch, Text, TextInput, View } from 'react-native'
+import { KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, Switch, Text, TextInput, View } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { initialRunForm, type Project, type RunForm, type Workflow } from '../shared.ts'
 import { NO_WORKTREE, TOP_FIELD, WORKTREE_FIELD, allowsNoWorktree, initialWorktree, keptWorktree, runFields, runRefusal, runRequest, runWorktreeChoices } from '../logic/workflows.ts'
 import { useServers } from '../state/ServersProvider.tsx'
 import { Button } from './Button.tsx'
+import { ErrorLine } from './ErrorLine.tsx'
 import { colors, ui } from './theme.ts'
 
 export interface WorkflowRunSheetProps {
@@ -192,19 +193,5 @@ export function WorkflowRunSheet({ serverId, projectId, workflow, project, asked
         </View>
       </KeyboardAvoidingView>
     </Modal>
-  )
-}
-
-/** An error under a field or at the top, read out by a screen reader when it appears or changes */
-function ErrorLine({ text }: { text: string | undefined }): React.JSX.Element | null {
-  useEffect(() => {
-    // Android reads the live region; iOS has none, so it is announced there
-    if (text && Platform.OS === 'ios') AccessibilityInfo.announceForAccessibility(text)
-  }, [text])
-  if (!text) return null
-  return (
-    <Text style={ui.error} accessibilityLiveRegion="polite">
-      {text}
-    </Text>
   )
 }

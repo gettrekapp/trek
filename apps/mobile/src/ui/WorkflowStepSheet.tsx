@@ -1,6 +1,6 @@
 // A run's step in a sheet (W4b): its node's label, status and times, its error, a Request decision's
 // answer and who gave it, its inputs and outputs (command output in a scrollable monospace block, cut
-// at 20 000 characters), and Open session for a step that started or prompted one. Read-only.
+// at 20 000 characters, wrapped), and Open session for a step that started or prompted one. Read-only.
 import { Modal, Pressable, ScrollView, Text, View } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import type { StepField, StepSheet } from '../logic/workflows.ts'
@@ -25,12 +25,11 @@ function Fields({ title, list }: { title: string; list: readonly StepField[] }):
         <View key={f.name} style={{ gap: 2 }}>
           <Text style={ui.muted}>{f.name}</Text>
           {f.long ? (
-            <ScrollView style={{ maxHeight: 220, backgroundColor: colors.panel, borderRadius: 8, padding: 8 }} nestedScrollEnabled accessibilityLabel={f.name}>
-              <ScrollView horizontal nestedScrollEnabled>
-                <Text style={ui.mono} selectable>
-                  {f.text}
-                </Text>
-              </ScrollView>
+            // A height-capped block that scrolls down; the text wraps (one very wide line can draw blank on iOS)
+            <ScrollView style={{ maxHeight: 220, backgroundColor: colors.panel, borderRadius: 8 }} contentContainerStyle={{ padding: 8 }} nestedScrollEnabled>
+              <Text style={ui.mono} selectable>
+                {f.text}
+              </Text>
             </ScrollView>
           ) : (
             <Text style={ui.text} selectable>
@@ -64,7 +63,9 @@ export function WorkflowStepSheet({ sheet, onClose, onOpenSession }: WorkflowSte
             <Text style={{ color: TONE_COLOR[sheet.tone], fontSize: 14 }} accessibilityLabel={sheet.status}>
               {sheet.mark} {sheet.status}
             </Text>
-            <Text style={ui.muted}>{sheet.times}</Text>
+            <Text style={ui.muted}>
+              {sheet.times} · {sheet.nodeId}
+            </Text>
             {sheet.error ? (
               <Text style={ui.error} selectable>
                 {sheet.error}
