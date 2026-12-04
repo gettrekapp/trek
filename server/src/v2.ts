@@ -316,6 +316,7 @@ const handlers: Record<string, Handler> = {
     // Its runs' running steps stop (a shell step's command is killed) before their file goes
     ctx.workflows?.forgetProject(id)
     ctx.ticketWatch?.forgetProject(id)
+    ctx.workflowTriggers?.forgetProject(id)
     ctx.workflowRuns?.removeProject(id)
     // Only once the project is gone: a delete that fails leaves its sessions running.
     // The manager tracks its ptys itself, so the records are not needed for this.

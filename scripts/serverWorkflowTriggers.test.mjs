@@ -9,7 +9,7 @@ import { TopicHub } from '../server/src/topicHub.ts'
 import { ProjectState } from '../server/src/projects/state.ts'
 import { WorkflowRunStore } from '../server/src/workflows/runStore.ts'
 import { WorkflowEngine } from '../server/src/workflows/engine.ts'
-import { LOOP_GUARD_MS, LOOP_GUARD_STARTS, clockTime, createTriggerRouter, listeningWorkflowIds, ticketTriggerEventOf, ticketTriggerMatches, workflowsListening, worktreeOnBranch } from '../server/src/workflows/triggers.ts'
+import { LOOP_GUARD_MS, LOOP_GUARD_STARTS, clockTime, createTriggerRouter, listeningWorkflowIds, ticketListeners, ticketTriggerEventOf, ticketTriggerMatches, workflowsListening, worktreeOnBranch } from '../server/src/workflows/triggers.ts'
 import { dispatchV2 } from '../server/src/v2.ts'
 
 const dirs = []
@@ -269,4 +269,59 @@ test('project.delete tells the ticket watch to forget the project', async () => 
   const forgotten = []
   const out = await dispatchV2('project.delete', { projectId: 'p1' }, { hub: s.hub, projects: s.projects, sessions: { forgetProject() {}, refreshAttention() {} }, ticketWatch: { forgetProject: (id) => forgotten.push(id) } })
   assert.deepEqual([out.ok, forgotten], [true, ['p1']])
+})
+
+test("the loop guard forgets a (workflow, ticket) whose newest start left the hour, swept at most once a minute", async () => {
+  let clock = new Date(2026, 11, 4, 9, 0, 0).getTime()
+  const s = setup([flow('loop', TICKET(['Done']))], { now: () => clock })
+  const one = (ticketId) => ticketEvent({ ticketId, to: 'Done', worktrees: [{ repoId: 'r1', worktreeId: 'wt1' }] })
+  for (const id of ['ENG-1', 'ENG-2']) {
+    const r = await s.router.fire(one(id))
+    await s.engine.settled('p1', r.started[0])
+  }
+  assert.equal(s.router.loopGuardSize(), 2)
+  // Half an hour on: both are still in their hour
+  clock += LOOP_GUARD_MS / 2
+  await s.router.fire({ kind: 'schedule', projectId: 'p1', workflowId: 'nope', slot: 0 })
+  assert.equal(s.router.loopGuardSize(), 2)
+  // An hour after: any event sweeps them away, the PR or schedule kind too
+  clock += LOOP_GUARD_MS / 2
+  await s.router.fire({ kind: 'schedule', projectId: 'p1', workflowId: 'nope', slot: 0 })
+  assert.equal(s.router.loopGuardSize(), 0)
+  // A new start; a sweep 10 s before it leaves the hour keeps it ...
+  const r = await s.router.fire(one('ENG-3'))
+  await s.engine.settled('p1', r.started[0])
+  const sweep = () => s.router.fire({ kind: 'schedule', projectId: 'p1', workflowId: 'nope', slot: 0 })
+  clock += LOOP_GUARD_MS - 10_000
+  await sweep()
+  assert.equal(s.router.loopGuardSize(), 1)
+  // ... 30 s later it has left the hour, but the last sweep was under a minute ago
+  clock += 30_000
+  await sweep()
+  assert.equal(s.router.loopGuardSize(), 1)
+  // a minute after the last sweep: swept
+  clock += 30_000
+  await sweep()
+  assert.equal(s.router.loopGuardSize(), 0)
+})
+
+test('ticketListeners: the ids of the workflows listening for ticket changes, [] for a missing project', () => {
+  const s = setup([flow('a', TICKET(['Done'])), flow('b', TICKET(['Done']), { enabled: false }), flow('c', node('t', 'trigger.pr', { events: ['merged'] }))])
+  assert.deepEqual(ticketListeners(s.projects, 'p1'), ['a'])
+  assert.deepEqual(ticketListeners(s.projects, 'nope'), [])
+})
+
+test("router.forgetProject drops the project's loop guard counts (project.delete calls it)", async () => {
+  const s = setup([flow('loop', TICKET(['Done']))], { now: () => 1_000 })
+  const one = () => ticketEvent({ to: 'Done', worktrees: [{ repoId: 'r1', worktreeId: 'wt1' }] })
+  for (let i = 0; i < LOOP_GUARD_STARTS; i++) {
+    const r = await s.router.fire(one())
+    await s.engine.settled('p1', r.started[0])
+  }
+  assert.equal((await s.router.fire(one())).started.length, 0, 'the guard is full')
+  s.router.forgetProject('p2')
+  assert.equal(s.router.loopGuardSize(), 1, "another project's forget leaves it")
+  const forgotten = []
+  const out = await dispatchV2('project.delete', { projectId: 'p1' }, { hub: s.hub, projects: s.projects, sessions: { forgetProject() {}, refreshAttention() {} }, workflowTriggers: { fire: s.router.fire, forgetProject: (id) => { forgotten.push(id); s.router.forgetProject(id) } } })
+  assert.deepEqual([out.ok, forgotten, s.router.loopGuardSize()], [true, ['p1'], 0])
 })

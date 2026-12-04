@@ -56,7 +56,7 @@ import { migrateAutomationRuns } from './history/migrate.ts'
 import { WorkflowEngine } from './workflows/engine.ts'
 import { createWorkflowEnv } from './workflows/env.ts'
 import { WorkflowRunStore } from './workflows/runStore.ts'
-import { createTriggerRouter, listeningWorkflowIds, prTriggerEventOf, ticketTriggerEventOf, workflowsListening, worktreeOnBranch, type TriggerRouter } from './workflows/triggers.ts'
+import { createTriggerRouter, listeningWorkflowIds, prTriggerEventOf, ticketListeners, ticketTriggerEventOf, workflowsListening, worktreeOnBranch, type TriggerRouter } from './workflows/triggers.ts'
 import { createTicketWatch, type TicketWatch } from './workflows/ticketWatch.ts'
 import { createWorkflowSchedule } from './workflows/schedule.ts'
 import { decisionRecorder } from './history/sessionRecorder.ts'
@@ -364,6 +364,7 @@ export function startServer(
       projects,
       plugins,
       listening: (projectId) => workflowsListening(projects.require(projectId).workflows ?? [], 'ticket'),
+      listeners: (projectId) => ticketListeners(projects, projectId),
       onChange: (e) => {
         let event: ReturnType<typeof ticketTriggerEventOf>
         try {

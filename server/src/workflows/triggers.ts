@@ -31,6 +31,10 @@ export interface TriggerOutcome {
 
 export interface TriggerRouter {
   fire(event: TriggerEvent): Promise<TriggerOutcome>
+  /** A deleted project: its loop guard counts go (W3c) */
+  forgetProject(projectId: string): void
+  /** Tests: how many (project, workflow, ticket) counts the loop guard keeps */
+  loopGuardSize(): number
 }
 
 export interface TriggerRouterDeps {
@@ -71,6 +75,17 @@ export function workflowsListening(workflows: readonly Workflow[], kind: 'pr' | 
 /** The enabled workflows that start on `kind` (W3c: the ticket watch's problems go to each) */
 export function listeningWorkflowIds(workflows: readonly Workflow[], kind: 'pr' | 'ticket'): string[] {
   return workflows.filter((w) => w.enabled && triggerOf(w)?.kind === `trigger.${kind}`).map((w) => w.id)
+}
+
+/** The ticket watch's listeners (W3c): the ids of the project's workflows listening for ticket changes; [] for a missing project */
+export function ticketListeners(projects: { require(projectId: string): Pick<Project, 'workflows'> }, projectId: string): string[] {
+  let workflows: readonly Workflow[]
+  try {
+    workflows = projects.require(projectId).workflows ?? []
+  } catch {
+    return []
+  }
+  return listeningWorkflowIds(workflows, 'ticket')
 }
 
 /** The worktree that has `branch` checked out in the repository `repoId` (and is still on disk) */
@@ -125,6 +140,18 @@ export function createTriggerRouter(deps: TriggerRouterDeps): TriggerRouter {
   const now = deps.now ?? Date.now
   /** [projectId, workflowId, ticketId] → its ticket starts within the last LOOP_GUARD_MS, oldest first (in memory) */
   const ticketStarts = new Map<string, number[]>()
+  /** When the loop guard was last swept of counts whose newest start left the window */
+  let lastSweep = -Infinity
+
+  /** Drops every count whose newest start is older than LOOP_GUARD_MS; at most once a minute */
+  function sweepGuard(): void {
+    const at = now()
+    if (at - lastSweep < 60_000) return
+    lastSweep = at
+    for (const [key, starts] of ticketStarts) {
+      if ((starts.at(-1) ?? -Infinity) <= at - LOOP_GUARD_MS) ticketStarts.delete(key)
+    }
+  }
 
   /** The loop guard: throws its refusal once the ticket has started the workflow LOOP_GUARD_STARTS times in the window */
   function guardTicket(key: string, ticketId: string): void {
@@ -175,8 +202,13 @@ export function createTriggerRouter(deps: TriggerRouterDeps): TriggerRouter {
   }
 
   return {
+    forgetProject(projectId) {
+      for (const key of [...ticketStarts.keys()]) if ((JSON.parse(key) as string[])[0] === projectId) ticketStarts.delete(key)
+    },
+    loopGuardSize: () => ticketStarts.size,
     async fire(event) {
       const outcome: TriggerOutcome = { started: [], refused: [] }
+      sweepGuard()
       let list: readonly Workflow[]
       try {
         list = deps.workflows(event.projectId)
@@ -214,12 +246,12 @@ export function createTriggerRouter(deps: TriggerRouterDeps): TriggerRouter {
           continue
         }
         // A ticket's starts are counted per workflow and ticket (the loop guard); only those that start count
-        const guard = event.kind === 'ticket' ? JSON.stringify([event.projectId, id, event.ticketId]) : undefined
+        const guard = event.kind === 'ticket' ? { key: JSON.stringify([event.projectId, id, event.ticketId]), ticketId: event.ticketId } : undefined
         for (const start of starts) {
           try {
-            if (guard !== undefined && event.kind === 'ticket') guardTicket(guard, event.ticketId)
+            if (guard) guardTicket(guard.key, guard.ticketId)
             const run = deps.engine.start(event.projectId, id, { subject: start.subject, inputs: {}, by: event.kind, trigger: start.fields })
-            if (guard !== undefined) ticketStarts.set(guard, [...(ticketStarts.get(guard) ?? []), now()])
+            if (guard) ticketStarts.set(guard.key, [...(ticketStarts.get(guard.key) ?? []), now()])
             deps.engine.clearTriggerProblem(event.projectId, id)
             outcome.started.push(run.id)
           } catch (err) {
