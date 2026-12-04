@@ -4,8 +4,13 @@
 // last (in memory only) and tells the trigger router of each change. Core keeps the state; a plugin
 // only reads. A first sight is a baseline; a rename (same status id) is no change; a ticket the
 // provider leaves out, or no longer linked, is forgotten (its next sight is a baseline again).
+// Changes go to the router (onChange); a workflow's own write (noteWrite) marks its change byWorkflow.
 import type { Project, Repository } from '../../../src/shared/model/types'
-import type { TicketStatusOf } from '../../../src/shared/plugins/server.ts'
+import type { TicketStatusOf, TicketWriter } from '../../../src/shared/plugins/server.ts'
+import type { TicketProvider } from '../../../src/shared/plugins/tickets.ts'
+import { ticketOwner } from '../../../src/shared/tickets.ts'
+import type { ScheduledJob } from '../prWatch/watcher.ts'
+import { writeFailure } from './ticketWrites.ts'
 
 /** A worktree that links a ticket: on disk, with its branch checked out */
 export interface TicketLink {
@@ -82,4 +87,277 @@ export function diffStatuses(
     changes.push({ ticketId, from: before.status, to: now.status })
   }
   return { seen: next, changes }
+}
+
+/** Between ticks; the smokes set another with TREK_SERVER_TICKET_WATCH_MS (main.ts) */
+export const TICKET_WATCH_MS = 60_000
+/** How long a Set ticket status step's change counts as the workflow's own (`byWorkflow`) */
+export const NOTE_WRITE_MS = 600_000
+/** Failed reads in a row, per project and provider, before the listening workflows are told */
+export const FAILS_BEFORE_PROBLEM = 5
+
+/** A change the watch saw, for the trigger router (triggers.ts ticketTriggerEventOf) */
+export interface TicketEventFact {
+  projectId: string
+  ticketId: string
+  from: string
+  to: string
+  /** The new status is the one a workflow's Set ticket status step set on the ticket in the last NOTE_WRITE_MS */
+  byWorkflow: boolean
+}
+
+export interface TicketWatchDeps {
+  /** The server's projects (ProjectState) */
+  projects: { all(): Iterable<Project> }
+  /** The plugin registry's: the ticket providers and writers on in a project, and a plugin's name for a problem's text */
+  plugins: {
+    ticketProviders(projectId: string): readonly TicketProvider[]
+    ticketWriters(projectId: string): readonly TicketWriter[]
+    pluginName?(pluginId: string): string | undefined
+  }
+  /** Whether the project has an enabled ticket-triggered workflow (a throw counts as no) */
+  listening(projectId: string): boolean
+  /** A status change: the router starts the workflows that take it */
+  onChange(e: TicketEventFact): void
+  /** Sets the listening workflows' lastTriggerProblem (no key; failures in a row) */
+  setProblem(projectId: string, text: string): void
+  /** Default TICKET_WATCH_MS */
+  tickMs?: number
+  now?: () => number
+  /** Tests: a fake timer (the PR watch's shape) */
+  schedule?: (fn: () => void, ms: number) => ScheduledJob
+  log?: (message: string) => void
+}
+
+export interface TicketWatch {
+  /** One pass over the listening projects; resolves when it is done. A tick while one runs, or after stop(), returns at once */
+  tick(): Promise<void>
+  /** Ticks now, then every tickMs; a second start does nothing */
+  start(): void
+  /** No more ticks; aborts the running one (its reads; nothing it found fires) */
+  stop(): void
+  /** A workflow's Set ticket status step changed the ticket to `status`: the change the watch sees next reads byWorkflow */
+  noteWrite(projectId: string, ticketId: string, status: string): void
+  /** The project was deleted: its read in flight is aborted; what was seen, its counts and its notes go */
+  forgetProject(projectId: string): void
+}
+
+const messageOf = (err: unknown): string => (err instanceof Error ? err.message : String(err))
+const codeOf = (err: unknown): unknown => (err as { code?: unknown } | null)?.code
+
+export function createTicketWatch(deps: TicketWatchDeps): TicketWatch {
+  const now = deps.now ?? Date.now
+  const log = deps.log ?? ((m: string) => console.error(m))
+  const tickMs = deps.tickMs ?? TICKET_WATCH_MS
+  const schedule =
+    deps.schedule ??
+    ((fn: () => void, ms: number): ScheduledJob => {
+      const timer = setTimeout(fn, ms)
+      timer.unref()
+      return { cancel: () => clearTimeout(timer) }
+    })
+  /** projectId → ticketId → its status as the last good read gave it */
+  const seen = new Map<string, Map<string, TicketStatusOf>>()
+  /** projectId → ticketId → the status a workflow's step set, and until when that counts */
+  const notes = new Map<string, Map<string, { status: string; until: number }>>()
+  /** [projectId, providerId] → failed reads in a row */
+  const fails = new Map<string, number>()
+  /** [projectId, providerId] → the problem last told (told again only when it changes, or after a good read) */
+  const told = new Map<string, string>()
+  let job: ScheduledJob | undefined
+  let stopped = false
+  /** The tick running now: stop() aborts it */
+  let running: AbortController | undefined
+  /** The project the running tick reads now: forgetProject aborts it */
+  let current: { projectId: string; controller: AbortController } | undefined
+
+  const keyOf = (projectId: string, providerId: string): string => JSON.stringify([projectId, providerId])
+  const projectOfKey = (key: string): string => (JSON.parse(key) as string[])[0]
+
+  /** All but its notes: a project that stops listening starts afresh (its next read is a baseline) */
+  function dropState(projectId: string): void {
+    seen.delete(projectId)
+    for (const map of [fails, told]) {
+      for (const key of [...map.keys()]) if (projectOfKey(key) === projectId) map.delete(key)
+    }
+  }
+
+  function tell(projectId: string, providerId: string, text: string): void {
+    const key = keyOf(projectId, providerId)
+    if (told.get(key) === text) return
+    told.set(key, text)
+    try {
+      deps.setProblem(projectId, text)
+    } catch (err) {
+      log(`[workflows] ticket watch: project ${projectId}: could not record the problem: ${messageOf(err)}`)
+    }
+  }
+
+  /** No key: told at once. Anything else: counted, told from the FAILS_BEFORE_PROBLEMth in a row. The text is writeFailure's (never a key) */
+  function failed(projectId: string, providerId: string, err: unknown): void {
+    const text = writeFailure(err, deps.plugins.pluginName?.(providerId) ?? providerId)
+    if (codeOf(err) === 'NOT_CONFIGURED') {
+      tell(projectId, providerId, text)
+      return
+    }
+    const key = keyOf(projectId, providerId)
+    const count = (fails.get(key) ?? 0) + 1
+    fails.set(key, count)
+    if (count === 1) log(`[workflows] ticket watch: project ${projectId}: ${text}`)
+    if (count >= FAILS_BEFORE_PROBLEM) tell(projectId, providerId, text)
+  }
+
+  function succeeded(projectId: string, providerId: string): void {
+    const key = keyOf(projectId, providerId)
+    fails.delete(key)
+    told.delete(key)
+  }
+
+  /** Whether the change to `to` is a workflow's own (a live note for that status, used up); an old note goes */
+  function byWorkflow(projectId: string, ticketId: string, to: string): boolean {
+    const forProject = notes.get(projectId)
+    const note = forProject?.get(ticketId)
+    if (!forProject || !note) return false
+    const live = note.until > now()
+    if (live && note.status !== to) return false
+    forProject.delete(ticketId)
+    if (forProject.size === 0) notes.delete(projectId)
+    return live
+  }
+
+  async function readProject(project: Project, signal: AbortSignal): Promise<void> {
+    const links = linkedTickets(project)
+    const providers = deps.plugins.ticketProviders(project.id)
+    const writers = deps.plugins.ticketWriters(project.id)
+    // Each provider's tickets, in one read of its writer; a writer that can't read statuses is skipped
+    const groups = new Map<string, { writer: TicketWriter; read: NonNullable<TicketWriter['statusesOf']>; ids: string[] }>()
+    for (const ticketId of links.keys()) {
+      const owner = ticketOwner(providers, ticketId)
+      const writer = owner ? writers.find((w) => w.id === owner.id) : undefined
+      const read = writer?.statusesOf
+      if (!owner || !writer || typeof read !== 'function') continue
+      const group = groups.get(owner.id)
+      if (group) group.ids.push(ticketId)
+      else groups.set(owner.id, { writer, read, ids: [ticketId] })
+    }
+    const before = seen.get(project.id) ?? new Map<string, TicketStatusOf>()
+    const after = new Map<string, TicketStatusOf>()
+    const changes: TicketChange[] = []
+    for (const [providerId, { writer, read, ids }] of groups) {
+      if (signal.aborted) return
+      let answer: unknown
+      try {
+        answer = await read.call(writer, ids, signal)
+        if (typeof answer !== 'object' || answer === null) throw new Error("its answer isn't a list of statuses")
+      } catch (err) {
+        if (signal.aborted) return
+        failed(project.id, providerId, err)
+        // Nothing fires for its tickets this time; what was seen is kept for the next read
+        for (const id of ids) {
+          const s = before.get(id)
+          if (s) after.set(id, s)
+        }
+        continue
+      }
+      if (signal.aborted) return
+      succeeded(project.id, providerId)
+      const diff = diffStatuses(before, answer as Record<string, TicketStatusOf>, ids)
+      for (const [id, s] of diff.seen) after.set(id, s)
+      changes.push(...diff.changes)
+    }
+    if (signal.aborted) return
+    if (after.size > 0) seen.set(project.id, after)
+    else seen.delete(project.id)
+    for (const c of changes) {
+      const fact: TicketEventFact = { projectId: project.id, ticketId: c.ticketId, from: c.from, to: c.to, byWorkflow: byWorkflow(project.id, c.ticketId, c.to) }
+      try {
+        deps.onChange(fact)
+      } catch (err) {
+        log(`[workflows] ticket watch: a change of ${c.ticketId} in project ${project.id} did not reach the router: ${messageOf(err)}`)
+      }
+    }
+  }
+
+  async function readAll(signal: AbortSignal): Promise<void> {
+    const listening = new Set<string>()
+    for (const project of [...deps.projects.all()]) {
+      if (signal.aborted) return
+      let on = false
+      try {
+        on = deps.listening(project.id) === true
+      } catch {
+        on = false
+      }
+      if (!on) continue
+      listening.add(project.id)
+      const controller = new AbortController()
+      const abort = (): void => controller.abort()
+      signal.addEventListener('abort', abort, { once: true })
+      current = { projectId: project.id, controller }
+      try {
+        await readProject(project, controller.signal)
+      } catch (err) {
+        log(`[workflows] ticket watch: project ${project.id}: ${messageOf(err)}`)
+      } finally {
+        current = undefined
+        signal.removeEventListener('abort', abort)
+      }
+    }
+    if (signal.aborted) return
+    // A project that no longer listens (or is gone) starts afresh
+    const known = new Set([...seen.keys(), ...[...fails.keys(), ...told.keys()].map(projectOfKey)])
+    for (const projectId of known) if (!listening.has(projectId)) dropState(projectId)
+  }
+
+  async function tick(): Promise<void> {
+    if (stopped || running) return
+    const controller = new AbortController()
+    running = controller
+    try {
+      await readAll(controller.signal)
+    } catch (err) {
+      log(`[workflows] ticket watch: ${messageOf(err)}`)
+    } finally {
+      running = undefined
+    }
+  }
+
+  return {
+    tick,
+
+    start() {
+      if (job) return
+      stopped = false
+      // The next tick is due tickMs after this one started; one still running then makes it skip (tick())
+      const next = (): void => {
+        job = schedule(() => {
+          next()
+          void tick()
+        }, tickMs)
+      }
+      next()
+      void tick()
+    },
+
+    stop() {
+      stopped = true
+      job?.cancel()
+      job = undefined
+      running?.abort()
+    },
+
+    noteWrite(projectId, ticketId, status) {
+      let forProject = notes.get(projectId)
+      if (!forProject) notes.set(projectId, (forProject = new Map()))
+      const at = now()
+      for (const [id, n] of forProject) if (n.until <= at) forProject.delete(id)
+      forProject.set(ticketId, { status, until: at + NOTE_WRITE_MS })
+    },
+
+    forgetProject(projectId) {
+      dropState(projectId)
+      notes.delete(projectId)
+      if (current?.projectId === projectId) current.controller.abort()
+    }
+  }
 }
