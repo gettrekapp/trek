@@ -163,7 +163,11 @@ export class PrWatcher {
   private readonly unreadable = new Map<string, number>()
   /** Provider id and PR URL → a read (get_pull_request) running now: callers meanwhile share it */
   private readonly reads = new Map<string, Promise<PrView>>()
-  /** W3a: what each quiet poll (keyOf) saw last, in memory only: after a restart the first poll is a baseline */
+  /**
+   * W3a: what each quiet poll (keyOf) saw last, in memory only: after a restart the first poll is a baseline.
+   * A PR going from watched to quiet (or a pause in listening) starts a new baseline too: at most one round
+   * of changes is lost for the triggers
+   */
   private readonly quietSeen = new Map<string, PrSeen>()
   /** W3a: quiet polls whose PR was merged or closed: not polled again until the link changes */
   private readonly quietEnded = new Set<string>()
@@ -350,8 +354,11 @@ export class PrWatcher {
       this.forgetKeys((key) => !live.has(key) && !this.inFlight.has(key))
       for (const key of [...this.quietSeen.keys()]) if (!quietKeys.has(key)) this.quietSeen.delete(key)
       for (const key of [...this.quietEnded]) if (!quietKeys.has(key)) this.quietEnded.delete(key)
-      // A watched PR no longer polled (watch off, worktree gone): its next first poll is a baseline again
-      for (const key of [...this.triggerBaselined]) if (!live.has(key)) this.triggerBaselined.delete(key)
+      // A PR no longer watched (watch off or ended, worktree gone): its next watched poll is a baseline
+      // again, even while it is polled quietly, so a re-watch never fires what a quiet poll already did.
+      // (So watched → unwatched, and a pause in listening, each lose at most one round of changes.)
+      const watchedKeys = new Set(targets.map(keyOf))
+      for (const key of [...this.triggerBaselined]) if (!watchedKeys.has(key)) this.triggerBaselined.delete(key)
       for (const target of targets) {
         if (this.stopped) return
         if (!this.availableFor(target.providerId)) continue

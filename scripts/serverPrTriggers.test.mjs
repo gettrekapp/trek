@@ -131,6 +131,29 @@ test("a watched PR's first poll since the server started is the triggers' baseli
   assert.deepEqual(s.data(), { pr: EX }, 'the watch ended')
 })
 
+test('a PR that merged while quiet and is then watched again fires merged once', async () => {
+  const s = setup({ initial: project({ prWatch: {} }), views: [open(), open(), open({ state: 'MERGED' }), open({ state: 'MERGED' })] })
+  await s.round() // watched: the baseline
+  s.projects.apply('p1', (d) => { delete d.repositories[0].branchData.feature.prWatch })
+  await s.round() // quiet: the baseline
+  await s.round() // quiet: merged
+  s.projects.apply('p1', (d) => { d.repositories[0].branchData.feature.prWatch = {} })
+  await s.round() // watched again: a baseline for the triggers
+  assert.equal(s.reads.length, 4)
+  assert.deepEqual(s.events, [fact({ kind: 'merged' })])
+})
+
+test('a watched PR that merged, watched again, fires merged once', async () => {
+  const s = setup({ initial: project({ prWatch: {} }), views: [open(), open({ state: 'MERGED' }), open({ state: 'MERGED' }), open({ state: 'MERGED' })] })
+  await s.round() // watched: the baseline
+  await s.round() // watched: merged, the watch ends
+  await s.round() // quiet: the baseline finds it merged
+  s.projects.apply('p1', (d) => { d.repositories[0].branchData.feature.prWatch = {} })
+  await s.round() // watched again: reported to the user, a baseline for the triggers
+  assert.equal(s.reads.length, 4)
+  assert.deepEqual(s.events, [fact({ kind: 'merged' })])
+})
+
 test('listening: checks passed, a conflict and closed each reach onPrEvent', async () => {
   const s = setup({
     views: [open({ checks: 'failing', failed: ['build'] }), open({ checks: 'passing' }), open({ checks: 'passing', mergeable: 'CONFLICTING' }), open({ checks: 'passing', mergeable: 'CONFLICTING', state: 'CLOSED' })]
