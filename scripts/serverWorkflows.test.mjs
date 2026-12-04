@@ -468,3 +468,35 @@ test('W4a: a cancel over MCP keeps cancelledBy; a window cancel keeps none', asy
   const mine = (await s.call('workflowRun.get', { runId: second })).result.run
   assert.deepEqual([mine.status, mine.cancelledBy], ['cancelled', undefined])
 })
+
+test('W4a: a run cancelled over MCP names the canceller and its reason in history; a person cancelling an MCP run keeps the starter', async () => {
+  const s = setup()
+  const saved = (await s.call('workflow.save', { workflow: requestDraft() })).result
+  const canceller = { actor: { kind: 'mcp', terminalId: 'tm2', sessionTitle: 'Cleanup' }, reason: 'not needed any more' }
+  const byWindow = (await s.call('workflow.run', { workflowId: saved.id, worktreeId: 'wt1' })).result.runId
+  await s.workflows.settled('p1', byWindow)
+  assert.equal((await s.call('workflowRun.cancel', { runId: byWindow }, canceller)).ok, true)
+  const byAgent = (await s.call('workflow.run', { workflowId: saved.id, worktreeId: 'wt1' }, AGENT)).result.runId
+  await s.workflows.settled('p1', byAgent)
+  assert.equal((await s.call('workflowRun.cancel', { runId: byAgent })).ok, true)
+  const entries = s.history.feed('p1', { types: ['workflow'] }).events.filter((e) => e.kind === 'workflow.run')
+  const of = (runId) => entries.find((e) => e.id === `workflow-run:${runId}`)
+  assert.deepEqual([of(byWindow).actor, of(byWindow).reason, of(byWindow).to.text], [{ kind: 'mcp', terminalId: 'tm2', sessionTitle: 'Cleanup' }, 'not needed any more', 'cancelled'])
+  assert.deepEqual([of(byAgent).actor, of(byAgent).reason, of(byAgent).to.text], [{ kind: 'mcp', terminalId: 'tm1', sessionTitle: 'Release check' }, 'the build is green', 'cancelled'])
+})
+
+test('W4a: an MCP caller\'s session id and title and its reason are bounded as history\'s fields are', async () => {
+  const s = setup()
+  const saved = (await s.call('workflow.save', { workflow: requestDraft() })).result
+  const long = { actor: { kind: 'mcp', terminalId: 't'.repeat(300), sessionTitle: 'T'.repeat(300) }, reason: 'r'.repeat(900) }
+  const runId = (await s.call('workflow.run', { workflowId: saved.id, worktreeId: 'wt1' }, long)).result.runId
+  await s.workflows.settled('p1', runId)
+  assert.equal((await s.call('workflowRun.answer', { runId, nodeId: 'ask', step: 1, key: 'ship' }, long)).ok, true)
+  const run = await s.workflows.settled('p1', runId)
+  const bounded = { terminalId: 't'.repeat(200), sessionTitle: 'T'.repeat(200), reason: 'r'.repeat(500) }
+  assert.deepEqual([run.startedBy, run.steps[1].answeredBy], [bounded, { kind: 'mcp', ...bounded }])
+  const second = (await s.call('workflow.run', { workflowId: saved.id, worktreeId: 'wt1' })).result.runId
+  await s.workflows.settled('p1', second)
+  assert.equal((await s.call('workflowRun.cancel', { runId: second }, long)).ok, true)
+  assert.deepEqual((await s.call('workflowRun.get', { runId: second })).result.run.cancelledBy, bounded)
+})

@@ -1,5 +1,6 @@
 // Workflows' v2 methods (PROTOCOL.md, "Workflows"). Workflows live on the project (the project topic
 // carries them and the active runs' summaries); a run's steps are read with workflowRun.get.
+import { MAX_HISTORY_FIELD, MAX_HISTORY_REASON } from '../../../src/shared/model/history.ts'
 import type { RunCaller, RunSubject, RunTriggerFields, Workflow } from '../../../src/shared/model/workflows.ts'
 import { isTriggerKind } from '../../../src/shared/workflows/registry.ts'
 import { checkTestTrigger } from '../../../src/shared/workflows/validate.ts'
@@ -58,14 +59,17 @@ function expectedVersion(value: unknown): number | undefined {
 
 const now = (ctx: V2Context): number => ctx.workflows?.now() ?? Date.now()
 
-/** W4a: an MCP call's session and reason (its attribution), kept on the run it starts, cancels or answers; undefined for a client */
+/**
+ * W4a: an MCP call's session and reason (its attribution), kept on the run it starts, cancels or answers;
+ * undefined for a client. Bounded as history's fields are (MAX_HISTORY_FIELD, MAX_HISTORY_REASON).
+ */
 function mcpCaller(ctx: V2Context): RunCaller | undefined {
   const a = ctx.attribution
   if (a?.actor.kind !== 'mcp') return undefined
   return {
-    ...(a.actor.terminalId !== undefined ? { terminalId: a.actor.terminalId } : {}),
-    ...(a.actor.sessionTitle !== undefined ? { sessionTitle: a.actor.sessionTitle } : {}),
-    ...(a.reason ? { reason: a.reason } : {})
+    ...(a.actor.terminalId !== undefined ? { terminalId: a.actor.terminalId.slice(0, MAX_HISTORY_FIELD) } : {}),
+    ...(a.actor.sessionTitle !== undefined ? { sessionTitle: a.actor.sessionTitle.slice(0, MAX_HISTORY_FIELD) } : {}),
+    ...(a.reason ? { reason: a.reason.slice(0, MAX_HISTORY_REASON) } : {})
   }
 }
 
