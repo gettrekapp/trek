@@ -1,11 +1,12 @@
 // Linear's ticket lookups with the server's API key (phase 5b; the Linear plugin's since plugin
-// system phase 2), and the workflows' writes (Workflows W3b): every team's statuses, and an issue's
-// status set by name. The key is in a slot the host owns (the server's secrets file), and the
-// endpoint can be pointed elsewhere (a test's stub server).
+// system phase 2), the workflows' writes (Workflows W3b): every team's statuses, and an issue's
+// status set by name, and the ticket watcher's read of issues' current states (Workflows W3c). The
+// key is in a slot the host owns (the server's secrets file), and the endpoint can be pointed
+// elsewhere (a test's stub server).
 import { createHash } from 'node:crypto'
 import type { LinearIssue, LinearKeyResult } from '../shared/types.ts'
 import { LINEAR_ISSUE_ID } from '../shared/ticket.ts'
-import { MAX_JSON_BYTES, PRESENT_ERROR, pluginError, readBodyCapped, type KeySlot, type TicketStatusChoice } from '../../../src/shared/plugins/server.ts'
+import { MAX_JSON_BYTES, PRESENT_ERROR, pluginError, readBodyCapped, type KeySlot, type TicketStatusChoice, type TicketStatusOf } from '../../../src/shared/plugins/server.ts'
 
 export const LINEAR_ENDPOINT = 'https://api.linear.app/graphql'
 /** Linear caps query complexity, so large lookups are split into batches. */
@@ -28,6 +29,18 @@ const STATES_QUERY =
   'query ($first: Int!, $after: String) { workflowStates(first: $first, after: $after) { nodes { name type color position team { key } } pageInfo { hasNextPage endCursor } } }'
 const ISSUE_STATES_QUERY = 'query ($id: String!) { issue(id: $id) { id state { name } team { key states(first: 250) { nodes { id name } } } } }'
 const SET_STATE_MUTATION = 'mutation ($id: String!, $stateId: String!) { issueUpdate(id: $id, input: { stateId: $stateId }) { success issue { state { name } } } }'
+
+/** What the chips' batch look-up reads of each issue */
+const CHIP_FIELDS = 'identifier title url state { name type color }'
+/** What statusesOf reads of each issue (Workflows W3c): the state's id too, so a renamed state is no change */
+const STATUS_FIELDS = 'identifier state { id name }'
+
+/** One aliased `issue(id:)` field per id (`$i0`, `$i1` …): a missing issue only nulls its own alias */
+function issueBatchQuery(ids: readonly string[], fields: string): { query: string; variables: Record<string, string> } {
+  const params = ids.map((_, i) => `$i${i}: String!`).join(', ')
+  const lines = ids.map((_, i) => `i${i}: issue(id: $i${i}) { ${fields} }`).join('\n')
+  return { query: `query (${params}) {\n${lines}\n}`, variables: Object.fromEntries(ids.map((id, i) => [`i${i}`, id])) }
+}
 
 export interface LinearService {
   hasKey(): boolean
@@ -54,6 +67,13 @@ export interface LinearService {
    * NOT_CONFIGURED (no key), NOT_FOUND (no such issue; "<TEAM> has no status named <name>"), UPSTREAM.
    */
   setStatus(identifier: string, name: string, signal?: AbortSignal): Promise<{ previous: string; status: string; changed: boolean }>
+  /**
+   * The issues' current states (Workflows W3c: the ticket watcher), keyed by the identifier as asked (an issue moved to
+   * another team answers under its old id too); in batches of 50 like issues(). Ids that aren't Linear's, issues that
+   * don't exist or the key can't see are left out. No cache. NOT_CONFIGURED without a key; UPSTREAM when Linear fails
+   * (the batch's reply has no data); the caller's abort as it came.
+   */
+  statusesOf(ids: string[], signal?: AbortSignal): Promise<Record<string, TicketStatusOf>>
 }
 
 interface GraphQLResponse<T> {
@@ -198,11 +218,8 @@ export function createLinearService(options: { key: KeySlot; endpoint?: string; 
   }
 
   async function fetchBatch(apiKey: string, ids: string[]): Promise<LinearIssue[]> {
-    // One aliased field per issue; a missing issue only nulls its own alias.
-    const params = ids.map((_, i) => `$i${i}: String!`).join(', ')
-    const fields = ids.map((_, i) => `i${i}: issue(id: $i${i}) { identifier title url state { name type color } }`).join('\n')
-    const variables = Object.fromEntries(ids.map((id, i) => [`i${i}`, id]))
-    const { data } = await graphql<Record<string, RawIssue | null>>(apiKey, `query (${params}) {\n${fields}\n}`, variables)
+    const { query, variables } = issueBatchQuery(ids, CHIP_FIELDS)
+    const { data } = await graphql<Record<string, RawIssue | null>>(apiKey, query, variables)
     return Object.values(data ?? {})
       .filter((issue): issue is RawIssue => !!issue && typeof issue === 'object' && !!issue.state)
       .map((issue) => ({
@@ -213,6 +230,28 @@ export function createLinearService(options: { key: KeySlot; endpoint?: string; 
         statusType: String(issue.state.type),
         statusColor: String(issue.state.color)
       }))
+  }
+
+  /** One batch of statusesOf: the asked id → its state, for the aliases Linear answered */
+  async function statusBatch(apiKey: string, ids: string[], signal?: AbortSignal): Promise<Array<[string, TicketStatusOf]>> {
+    const { query, variables } = issueBatchQuery(ids, STATUS_FIELDS)
+    const { data, errors } = await request<Record<string, unknown>>(apiKey, query, variables, signal)
+    // Linear answers a missing issue with a null alias and an "Entity not found" error beside the others' data
+    if (!isRecord(data)) throw upstream(errors?.[0]?.message ?? 'the reply has no issues')
+    // Nothing answered and an error that isn't "not found" (a rate limit): Linear failed, not every issue gone (the
+    // watcher forgets a ticket missing from the answer, so a failure read as "all missing" would lose a change)
+    const failure = errors?.find((e) => typeof e?.message === 'string' && !/not found/i.test(e.message))
+    if (failure && ids.every((_, i) => !isRecord(data[`i${i}`]))) throw upstream(failure.message)
+    const out: Array<[string, TicketStatusOf]> = []
+    ids.forEach((id, i) => {
+      const issue = data[`i${i}`]
+      const state = isRecord(issue) && isRecord(issue.state) ? issue.state : null
+      const status = state ? str(state.name) : ''
+      if (!state || !status) return
+      const statusId = str(state.id)
+      out.push([id, statusId ? { status, statusId } : { status }])
+    })
+    return out
   }
 
   return {
@@ -282,6 +321,15 @@ export function createLinearService(options: { key: KeySlot; endpoint?: string; 
       if (!isRecord(result) || result.success !== true) throw upstream(updated.errors?.[0]?.message ?? 'the status was not changed')
       const stateNow = isRecord(result.issue) && isRecord(result.issue.state) ? str(result.issue.state.name) : ''
       return { previous, status: stateNow || name, changed: true }
+    },
+
+    async statusesOf(ids, signal) {
+      if (!Array.isArray(ids)) throw pluginError('BAD_REQUEST', 'ids must be a list of Linear issue ids')
+      const apiKey = keyOrThrow()
+      const valid = [...new Set(ids.filter((id): id is string => typeof id === 'string' && LINEAR_ISSUE_ID.test(id)))]
+      const batches: string[][] = []
+      for (let i = 0; i < valid.length; i += BATCH_SIZE) batches.push(valid.slice(i, i + BATCH_SIZE))
+      return Object.fromEntries((await Promise.all(batches.map((b) => statusBatch(apiKey, b, signal)))).flat())
     }
   }
 }
