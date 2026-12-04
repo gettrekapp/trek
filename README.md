@@ -401,6 +401,13 @@ title or status, and does not edit the project's tag lists.
   name or prompt that changed elsewhere meanwhile: the phone shows the new ones first.
   Missed runs are answered at the top of the list, **Run** or **Skip** for each. Needs a
   server with the `automations` capability.
+- **Workflows** (W4b): a project's row on its screen opens its workflows, with the Request
+  decisions waiting on you on top, answered right there (the home tab lists them too, opening
+  the run). A
+  workflow's screen shows what starts it and its runs (each by its branch and age); a Run by hand workflow runs from the
+  phone (its worktree and inputs in a sheet). A run shows its steps as they go, each one's
+  inputs and output in a sheet, and Cancel run. Workflows are built and edited on the desktop
+  only. Needs a server with the `workflows` capability (answering: `workflowRequest`).
 - **Branch history**: **History** in a worktree's Branch section lists what changed on the
   branch, who changed it, when and why, newest first, with new entries arriving while it
   is open. Needs a server with the `history` capability.
@@ -416,7 +423,8 @@ title or status, and does not edit the project's tag lists.
   (LAN, Tailscale, `.local`), with a warning.
 - **Push** (6b): with a push relay (`relay/README.md`, `trek-relay`) built into the app
   (`expo.extra.relayUrl` in `apps/mobile/app.json`), the phone gets notifications while it is
-  closed: decisions, sessions waiting or stopped, pull request reports. Each server has three
+  closed: decisions (a workflow's Request decision too, opening its run when the relay passes
+  `runId`; an older relay opens the worktree), sessions waiting or stopped, pull request reports. Each server has three
   switches on the phone (Servers → Push…), and the Servers screen has **Pause all pushes**. A push
   says only the project and what happened. The relay holds the APNs key and the FCM credentials;
   your servers never do.
