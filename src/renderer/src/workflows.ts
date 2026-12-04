@@ -20,10 +20,11 @@ import type {
   WorkflowSettings
 } from '../../shared/model/workflows.ts'
 import { MAX_RUN_INPUT_TEXT, MAX_WORKFLOW_INPUTS, MAX_WORKFLOW_NAME, PR_TRIGGER_EVENTS } from '../../shared/model/workflows.ts'
+import type { TicketStatusChoice } from '../../shared/plugins/tickets.ts'
 import { describeCron, formatWall, validTimeZone } from '../../shared/cron.ts'
 import type { Task } from '../../shared/model/types.ts'
 import type { GitWorktreeInfo } from '../../shared/types'
-import { NODE_DEFS, isNodeKind, triggerNeedsWorktree } from '../../shared/workflows/registry.ts'
+import { NODE_DEFS, isNodeKind, ticketTriggerStatuses, triggerNeedsWorktree } from '../../shared/workflows/registry.ts'
 import { hasErrors, validateWorkflow } from '../../shared/workflows/validate.ts'
 import { errorCode } from './v2/errors.ts'
 import { localTimeZone } from './workflowGraph.ts'
@@ -541,18 +542,90 @@ export function statusSelect(view: TicketStatusesView, stored: string): { option
   else if (!listed) options.push({ value: stored, label: stored, teams: '' })
   else if (!listed.statuses.some((s) => s.name === stored)) options.push({ value: stored, label: `${stored} (not found in ${listed.provider})`, teams: '' })
   if (listed) {
-    const every = new Set(listed.statuses.flatMap((s) => s.teams)).size
-    for (const s of listed.statuses) {
-      const some = s.teams.length > 0 && s.teams.length < every
-      options.push({ value: s.name, label: some ? `${s.name} (${s.teams.join(', ')})` : s.name, teams: s.teams.join(' ') })
-    }
+    const every = teamCount(listed.statuses)
+    for (const s of listed.statuses) options.push({ value: s.name, label: statusLabel(s, every), teams: s.teams.join(' ') })
   }
-  let hint: string
-  if (view === null) hint = 'Asking the server for the statuses…'
-  else if ('failed' in view) hint = `Couldn't list the statuses: ${view.failed}`
-  else if ('unsupported' in view) hint = view.unsupported
-  else hint = view.statuses.length === 0 ? `${view.provider} has no statuses` : TICKET_STATUS_HINT
-  return { options, hint }
+  return { options, hint: statusListHint(view) ?? TICKET_STATUS_HINT }
+}
+
+/** How many teams the provider's statuses come from */
+const teamCount = (statuses: readonly TicketStatusChoice[]): number => new Set(statuses.flatMap((s) => s.teams)).size
+
+/** A status as a select option or a checkbox reads: its name, with its teams when only some of the `every` teams have it */
+function statusLabel(s: TicketStatusChoice, every: number): string {
+  return s.teams.length > 0 && s.teams.length < every ? `${s.name} (${s.teams.join(', ')})` : s.name
+}
+
+/** Why a status list shows no statuses: asking, failed, unsupported, or a provider with none; null when it has some */
+function statusListHint(view: TicketStatusesView): string | null {
+  if (view === null) return 'Asking the server for the statuses…'
+  if ('failed' in view) return `Couldn't list the statuses: ${view.failed}`
+  if ('unsupported' in view) return view.unsupported
+  return view.statuses.length === 0 ? `${view.provider} has no statuses` : null
+}
+
+// ---- Ticket status changed trigger (W3c) ------------------------------------------------------------------
+
+/** The note under a ticket trigger's fields */
+export const TICKET_TRIGGER_NOTE = 'Runs for worktrees with a linked ticket. Checked about once a minute.'
+
+/** Status names as stored, for a checkbox's tick or untick: strings with some text, once each, in order; anything else left out */
+const statusNames = (v: unknown): string[] => (Array.isArray(v) ? [...new Set(v.filter((n): n is string => typeof n === 'string' && n.trim() !== ''))] : [])
+
+/**
+ * A ticket trigger's status names in `to` or `from`, read as the server reads them (Task 3's ticketTriggerStatuses: trimmed,
+ * each once, in order; anything that can't be a name left out), so the card, the inspector and the test event agree with
+ * the router and checkTestTrigger
+ */
+export function ticketTriggerNames(config: Record<string, unknown>, key: 'to' | 'from'): string[] {
+  return ticketTriggerStatuses(config)[key]
+}
+
+/** A ticket trigger's stored `to` or `from` with one name ticked (added at the end) or unticked; anything else dropped */
+export function ticketTriggerNamesWith(current: unknown, name: string, on: boolean): string[] {
+  const names = statusNames(current)
+  if (!on) return names.filter((n) => n !== name)
+  return names.includes(name) ? names : [...names, name]
+}
+
+/** One status checkbox of a ticket trigger's inspector: `teams` (space-separated) as the status select's options carry them */
+export interface StatusCheck {
+  name: string
+  label: string
+  teams: string
+  checked: boolean
+}
+
+/**
+ * A ticket trigger's status checkboxes (To, or From when it isn't any status). With a list: each ticked name the list lacks
+ * first, marked "(not found in <provider>)", then the provider's statuses in its order with their team hints, ticked when
+ * stored. Without one (asking, unsupported, failed): the ticked names as they are. `hint` says why there is no list; null
+ * when there is one with statuses.
+ */
+export function statusChecks(view: TicketStatusesView, stored: readonly string[]): { checks: StatusCheck[]; hint: string | null } {
+  const listed = view && 'statuses' in view ? view : null
+  const checks: StatusCheck[] = []
+  for (const name of stored) {
+    if (!listed) checks.push({ name, label: name, teams: '', checked: true })
+    else if (!listed.statuses.some((s) => s.name === name)) checks.push({ name, label: `${name} (not found in ${listed.provider})`, teams: '', checked: true })
+  }
+  if (listed) {
+    const every = teamCount(listed.statuses)
+    for (const s of listed.statuses) checks.push({ name: s.name, label: statusLabel(s, every), teams: s.teams.join(' '), checked: stored.includes(s.name) })
+  }
+  return { checks, hint: statusListHint(view) }
+}
+
+/**
+ * The Run dialog's choices for a ticket trigger's test event: To from the trigger's `to`; From from its `from`, or, when it
+ * starts from any status, the provider's statuses. The current pick stays first when the list lacks it (the sample's
+ * "In Progress" with no list, a name since removed), so the select never shows another one as picked.
+ */
+export function ticketTestChoices(config: Record<string, unknown>, view: TicketStatusesView, form: Pick<TestEventForm, 'from' | 'to'>): { from: string[]; to: string[] } {
+  const keep = (names: string[], picked: string): string[] => (picked === '' || names.includes(picked) ? names : [picked, ...names])
+  const from = ticketTriggerNames(config, 'from')
+  const listed = view && 'statuses' in view ? view.statuses.map((s) => s.name) : []
+  return { to: keep(ticketTriggerNames(config, 'to'), form.to), from: keep(from.length > 0 ? from : listed, form.from) }
 }
 
 /** A Schedule trigger's pinned worktree (a repository of the project and a branch, maybe still being typed); null: none */
@@ -610,7 +683,7 @@ function wallOrUtc(ms: number, tz: string): string {
   }
 }
 
-/** What the event was (the run view, after "Started by …"): the slot, the PR event (with its failed checks or new comments), the task; null for a hand run */
+/** What the event was (the run view, after "Started by …"): the slot, the PR event (with its failed checks or new comments), the task, the ticket's change; null for a hand run */
 export function triggerDetailText(trigger: RunTrigger, tz: string): string | null {
   switch (trigger.kind) {
     case 'schedule':
@@ -623,6 +696,8 @@ export function triggerDetailText(trigger: RunTrigger, tz: string): string | nul
     }
     case 'task':
       return `task “${trigger.task.title}”`
+    case 'ticket':
+      return `Ticket: ${trigger.from} → ${trigger.to}${trigger.byWorkflow ? ' (by a workflow)' : ''}`
     default:
       return null
   }
@@ -678,6 +753,10 @@ export interface TestEventForm {
   taskId: string
   title: string
   description: string
+  /** Ticket: the status it changed from and to, and whether a workflow's Set ticket status made the change */
+  from: string
+  to: string
+  byWorkflow: boolean
 }
 
 const pad2 = (n: number): string => String(n).padStart(2, '0')
@@ -703,7 +782,10 @@ export function testFormFrom(sample: Record<string, unknown>, now: number): Test
     comments: typeof sample.comments === 'number' ? String(sample.comments) : '0',
     taskId: typeof task.id === 'string' ? task.id : SAMPLE_TASK_ID,
     title: typeof task.title === 'string' ? task.title : 'Sample task',
-    description: typeof task.description === 'string' ? task.description : ''
+    description: typeof task.description === 'string' ? task.description : '',
+    from: typeof sample.from === 'string' ? sample.from : 'In Progress',
+    to: typeof sample.to === 'string' ? sample.to : '',
+    byWorkflow: sample.byWorkflow === true
   }
 }
 
@@ -746,6 +828,10 @@ export function testEventFrom(kind: NodeKind, form: TestEventForm, branch: strin
       if (title === '') return { error: 'The task needs a title' }
       return { fields: { task: { id: form.taskId, title, description: form.description, branch } } }
     }
+    case 'trigger.ticket':
+      if (form.to === '') return { error: 'Pick the status it changed to' }
+      if (form.from === '') return { error: 'Pick the status it changed from' }
+      return { fields: { from: form.from, to: form.to, byWorkflow: form.byWorkflow } }
     default:
       return { fields: {} }
   }
@@ -781,6 +867,12 @@ export function nodeSummary(n: WorkflowNode): string {
     }
     case 'trigger.task':
       return 'When a task starts'
+    case 'trigger.ticket': {
+      const to = ticketTriggerNames(c, 'to')
+      const from = ticketTriggerNames(c, 'from')
+      if (to.length === 0) return 'Ticket: no status yet'
+      return firstLine(`Ticket${from.length > 0 ? ` ${from.join(', ')}` : ''} → ${to.join(', ')}`)
+    }
     case 'logic.if':
       return firstLine(c.condition) || 'No condition yet'
     case 'logic.end':
