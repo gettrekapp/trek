@@ -55,6 +55,14 @@ export const RUN_WORDS: Record<RunStatus, string> = { queued: 'Queued', running:
 export const STEP_MARK: Record<StepStatus, string> = { running: '●', waiting: '●', succeeded: '✓', failed: '✕', interrupted: '–', cancelled: '–' }
 export const STEP_WORDS: Record<StepStatus, string> = { running: 'Running', waiting: 'Waiting', succeeded: 'Succeeded', failed: 'Failed', interrupted: 'Interrupted', cancelled: 'Cancelled' }
 
+/** A status a newer server may send that this phone doesn't know: a grey dash, and the status as it came */
+const UNKNOWN_MARK = '–'
+const lookup = (table: Record<string, string>, status: string, fallback: string): string => (Object.hasOwn(table, status) ? table[status] : fallback)
+export const runMark = (s: RunStatus): string => lookup(RUN_MARK, s, UNKNOWN_MARK)
+export const runWords = (s: RunStatus): string => lookup(RUN_WORDS, s, String(s))
+export const stepMark = (s: StepStatus): string => lookup(STEP_MARK, s, UNKNOWN_MARK)
+export const stepWords = (s: StepStatus): string => lookup(STEP_WORDS, s, String(s))
+
 /** A mark's colour: green done, red failed, amber going or waiting, grey stopped */
 export type Tone = 'ok' | 'bad' | 'active' | 'muted'
 export function toneOf(status: RunStatus | StepStatus): Tone {
@@ -147,9 +155,9 @@ export function runBlock(w: Workflow): string | null {
 export function lastRunLine(w: Workflow, active: readonly WorkflowRunSummary[] | undefined, now: number): string {
   const mine = (active ?? []).filter((r) => r.workflowId === w.id)
   const going = (['running', 'waiting', 'queued'] as const).find((s) => mine.some((r) => r.status === s)) ?? (w.lastRun && isActiveStatus(w.lastRun.status) ? w.lastRun.status : undefined)
-  if (going) return `${RUN_MARK[going]} ${RUN_WORDS[going].toLowerCase()}`
+  if (going) return `${runMark(going)} ${runWords(going).toLowerCase()}`
   if (!w.lastRun) return 'Not run yet'
-  return `${RUN_MARK[w.lastRun.status]} ${ago(w.lastRun.endedAt ?? w.lastRun.startedAt, now)}`
+  return `${runMark(w.lastRun.status)} ${ago(w.lastRun.endedAt ?? w.lastRun.startedAt, now)}`
 }
 
 export interface WorkflowCard {
@@ -180,12 +188,12 @@ export function workflowsRow(workflows: readonly Workflow[] | undefined, pending
 
 type Repos = Pick<Project, 'repositories'>
 
-/** A run's worktree in words: its branch, "No worktree", or "A worktree no longer here" */
+/** A run's worktree in words: its branch, "No worktree", or "A worktree no longer here" (also for one marked missing) */
 export function worktreeLabel(project: Repos | null, worktreeId: string | null | undefined): string {
   if (!worktreeId) return NO_WORKTREE
   for (const repo of project?.repositories ?? []) {
     const w = repo.worktrees.find((x) => x.id === worktreeId)
-    if (w) return w.branch ?? w.name
+    if (w) return w.missing ? WORKTREE_GONE : (w.branch ?? w.name)
   }
   return WORKTREE_GONE
 }
@@ -270,9 +278,9 @@ export function runRow(r: WorkflowRunSummary, project: Repos | null, pending: re
   return {
     id: r.id,
     where: worktreeLabel(project, r.subject?.worktreeId),
-    mark: RUN_MARK[r.status],
+    mark: runMark(r.status),
     tone: toneOf(r.status),
-    status: RUN_WORDS[r.status],
+    status: runWords(r.status),
     age: ago(r.startedAt, now),
     waiting: (pending ?? []).some((d) => d.runId === r.id)
   }
@@ -376,9 +384,9 @@ export function runHeader(run: WorkflowRun, project: Repos | null, now: number):
   return {
     title: run.workflowName,
     where: worktreeLabel(project, run.subject?.worktreeId),
-    mark: RUN_MARK[run.status],
+    mark: runMark(run.status),
     tone: toneOf(run.status),
-    status: RUN_WORDS[run.status],
+    status: runWords(run.status),
     line: `${startedByText(run)} · ${ago(run.startedAt, now)}`,
     cancellable: isActiveStatus(run.status)
   }
@@ -453,7 +461,7 @@ export interface StepRow {
 }
 
 export function stepRows(run: Pick<WorkflowRun, 'wait' | 'steps' | 'snapshot'>): StepRow[] {
-  return run.steps.map((s, index) => ({ index, label: labelOf(s.kind), mark: STEP_MARK[s.status], tone: toneOf(s.status), result: stepResult(run, index) }))
+  return run.steps.map((s, index) => ({ index, label: labelOf(s.kind), mark: stepMark(s.status), tone: toneOf(s.status), result: stepResult(run, index) }))
 }
 
 /** A long run's last STEPS_SHOWN rows, and how many earlier ones "Show earlier steps" adds */
@@ -484,9 +492,12 @@ export function cutText(text: string): string {
 }
 
 const OUTPUT_STREAMS = new Set(['stdout', 'stderr'])
+const NONE_HIDDEN: ReadonlySet<string> = new Set()
+/** A Request decision's outputs its "Answered …" line and answer already say */
+const REQUEST_ANSWER_OUTPUTS: ReadonlySet<string> = new Set(['answer', 'answeredBy'])
 
-function fields(values: Record<string, unknown> | undefined): StepField[] {
-  return Object.entries(values ?? {}).map(([name, v]) => {
+function fields(values: Record<string, unknown> | undefined, hidden: ReadonlySet<string> = NONE_HIDDEN): StepField[] {
+  return Object.entries(values ?? {}).filter(([name]) => !hidden.has(name)).map(([name, v]) => {
     const text = valueText(v)
     return { name, text: cutText(text), long: OUTPUT_STREAMS.has(name) || text.includes('\n') || text.length > 160 }
   })
@@ -520,6 +531,12 @@ export interface StepSheet {
   sessionId: string | null
 }
 
+/** The agent that answered: its record's session title, or "an agent" when only outputs.answeredBy says 'mcp' */
+function agentOf(by: string, record: WorkflowRun['steps'][number]['answeredBy']): { sessionTitle?: string } | undefined {
+  if (record?.kind === 'mcp') return record.sessionTitle !== undefined ? { sessionTitle: record.sessionTitle } : {}
+  return by === 'mcp' ? {} : undefined
+}
+
 export function stepSheet(run: Pick<WorkflowRun, 'steps' | 'snapshot'>, index: number): StepSheet | null {
   const s = run.steps[index]
   if (!s) return null
@@ -530,14 +547,14 @@ export function stepSheet(run: Pick<WorkflowRun, 'steps' | 'snapshot'>, index: n
   return {
     label: labelOf(s.kind),
     kind: s.kind,
-    mark: STEP_MARK[s.status],
+    mark: stepMark(s.status),
     tone: toneOf(s.status),
-    status: STEP_WORDS[s.status],
+    status: stepWords(s.status),
     times: s.endedAt !== undefined ? `${historyTime(s.startedAt)} – ${historyTime(s.endedAt)} · ${duration(s.startedAt, s.endedAt)}` : `Since ${historyTime(s.startedAt)}`,
     error: s.error ? s.error : null,
     inputs: fields(s.inputs),
-    outputs: fields(s.outputs),
-    answeredBy: by === null ? null : answeredByText(by, s.answeredBy?.kind === 'mcp' ? (s.answeredBy.sessionTitle !== undefined ? { sessionTitle: s.answeredBy.sessionTitle } : {}) : undefined),
+    outputs: fields(s.outputs, s.kind === 'decide.request' ? REQUEST_ANSWER_OUTPUTS : NONE_HIDDEN),
+    answeredBy: by === null ? null : answeredByText(by, agentOf(by, s.answeredBy)),
     answer: typeof label === 'string' && label.trim() ? label.trim() : null,
     sessionId: s.sessionId ?? null
   }

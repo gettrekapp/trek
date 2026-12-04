@@ -314,3 +314,60 @@ test('waiting card: an answer someone gave first reads as such; other refusals a
   assert.equal(answerRefusal(new ClientError('CONFLICT', 'the run already cancelled')), 'the run already cancelled')
   assert.equal(answerRefusal(new Error('Not connected')), 'Not connected')
 })
+
+test('workflows: a status from a newer server reads as itself, with a grey dash', () => {
+  const paused = summary({ status: 'paused' })
+  assert.deepEqual(runRow(paused, PROJECT, [], NOW), { id: 'r1', where: 'fix/login-timeout', mark: '–', tone: 'muted', status: 'paused', age: '2 h ago', waiting: false })
+  assert.equal(lastRunLine(workflow({ lastRun: paused }), [], NOW), '– 2 h ago')
+  assert.equal(lastRunLine(workflow({ lastRun: summary({ status: 'constructor' }) }), [], NOW), '– 2 h ago')
+  const run = runOf([stepOf('tests', 'action.shell', { status: 'skipped', outputs: { exitCode: 0 } })], { status: 'paused' })
+  const header = runHeader(run, PROJECT, NOW)
+  assert.deepEqual([header.mark, header.tone, header.status, header.cancellable], ['–', 'muted', 'paused', false])
+  assert.deepEqual(stepRows(run).map((r) => [r.mark, r.tone]), [['–', 'muted']])
+  const sheet = stepSheet(run, 0)
+  assert.deepEqual([sheet.mark, sheet.tone, sheet.status], ['–', 'muted', 'skipped'])
+})
+
+test('workflows: a worktree marked missing reads as gone', () => {
+  assert.equal(worktreeLabel(PROJECT, 'wt-gone'), WORKTREE_GONE)
+  assert.equal(runRow(summary({ subject: { repositoryId: 'repo', worktreeId: 'wt-gone' } }), PROJECT, [], NOW).where, WORKTREE_GONE)
+})
+
+test("step sheet: a Request decision's answer is said once, by its Answered line; an agent without a record is \"an agent\"", () => {
+  const run = runOf([
+    stepOf('ask', 'decide.request', { port: 'ship', outputs: { answer: 'ship', answeredBy: 'phone' } }),
+    stepOf('ask', 'decide.request', { port: 'timeout', outputs: { answer: 'timeout', answeredBy: '' } }),
+    stepOf('ask', 'decide.request', { port: 'ship', outputs: { answer: 'ship', answeredBy: 'mcp' } }),
+    stepOf('check', 'decide.ask', { port: 'yes', outputs: { answer: 'yes', reason: 'fine' } })
+  ])
+  const asked = stepSheet(run, 0)
+  assert.deepEqual(asked.outputs, [])
+  assert.deepEqual([asked.answeredBy, asked.answer], ['Answered on phone', 'Ship it'])
+  const timedOut = stepSheet(run, 1)
+  assert.deepEqual(timedOut.outputs, [])
+  assert.deepEqual([timedOut.answeredBy, timedOut.answer], ['Timed out', null])
+  assert.equal(stepSheet(run, 2).answeredBy, 'Answered by an agent')
+  // Other kinds keep their outputs
+  assert.deepEqual(stepSheet(run, 3).outputs.map((f) => f.name), ['answer', 'reason'])
+})
+
+test('cutText: counts code points and never splits a surrogate pair', () => {
+  const exact = '😀'.repeat(MAX_FIELD_TEXT)
+  assert.equal(cutText(exact), exact)
+  const cut = cutText('😀'.repeat(MAX_FIELD_TEXT + 1))
+  assert.ok(cut.endsWith('\n(cut)'))
+  const body = cut.slice(0, -'\n(cut)'.length)
+  assert.equal(Array.from(body).length, MAX_FIELD_TEXT)
+  assert.equal(body, exact)
+  assert.ok(!/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(cut), 'no lone surrogate')
+})
+
+test('run view: Decide and Request results name their port; Send prompt names its session', () => {
+  const run = runOf([
+    stepOf('ask', 'decide.request', { port: 'hold' }),
+    stepOf('check', 'decide.ask', { port: 'no' }),
+    stepOf('prompt', 'action.sendPrompt', { sessionId: 's2' }),
+    stepOf('prompt', 'action.sendPrompt', { status: 'failed' })
+  ])
+  assert.deepEqual(stepRows(run).map((r) => r.result), ['→ hold', '→ no', 'session', ''])
+})
