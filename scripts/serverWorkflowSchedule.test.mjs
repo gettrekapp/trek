@@ -122,3 +122,13 @@ test('workflow.resolveMissed: action runOnce or skip; TOOL_ERROR without a sched
   const ok = await call({ action: 'runOnce' })
   assert.deepEqual([ok.ok, ok.result, fired.length, 'missed' in projects.require('p1').workflows[0]], [true, null, 1, false])
 })
+
+test('start: works detached from its object (no this), and stop ends the ticking', async () => {
+  const s = setup([wf('w1', { scheduleState: { lastSlot: T0 - MIN } })])
+  s.at(T0 + 30_000)
+  const { start, stop } = s.schedule
+  start()
+  stop()
+  await s.schedule.check()
+  assert.deepEqual(s.fired, [{ kind: 'schedule', projectId: 'p1', workflowId: 'w1', slot: T0 }])
+})

@@ -141,22 +141,21 @@ export function createWorkflowSchedule(deps: WorkflowScheduleDeps): WorkflowSche
     }
   }
 
+  // A tick still going (its router calls) is shared, never doubled
+  const check = (): Promise<void> => (running ??= checkAll().finally(() => (running = undefined)))
+
   return {
     start() {
       if (timer) return
-      void this.check()
-      timer = setInterval(() => void this.check(), deps.tickMs ?? AUTOMATION_TICK_MS)
+      void check()
+      timer = setInterval(() => void check(), deps.tickMs ?? AUTOMATION_TICK_MS)
       timer.unref?.()
     },
     stop() {
       if (timer) clearInterval(timer)
       timer = undefined
     },
-    check() {
-      // A tick still going (its router calls) is shared, never doubled
-      running ??= checkAll().finally(() => (running = undefined))
-      return running
-    },
+    check,
     async resolveMissed(projectId, workflowId, action) {
       const entry = [...deps.workflows()].find((p) => p.projectId === projectId)
       const w = entry?.workflows.find((x) => x.id === workflowId)
