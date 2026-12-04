@@ -353,6 +353,38 @@ test("workflow.run (W3a): a hand run of an event trigger takes a test event, che
   assert.equal(fine.ok, true, 'Run by hand takes an empty test event')
 })
 
+test('welcome lists workflowTicketTrigger (W3c)', () => {
+  assert.ok(welcomeCapabilities(false).includes('workflowTicketTrigger'))
+})
+
+test('workflow.run (W3c): a ticket trigger runs on a from/to test event, on a worktree that links a ticket', async () => {
+  const s = setup()
+  const ticket = draft({ nodes: [node('t', 'trigger.ticket', { to: ['In Review'], from: [] }), node('end', 'logic.end')] })
+  const saved = await s.call('workflow.save', { workflow: ticket })
+  assert.deepEqual(saved.result.problems.filter((p) => p.severity === 'error'), [])
+  const id = saved.result.id
+  const event = { from: 'In Progress', to: 'In Review', byWorkflow: false }
+  const refused = async (params) => {
+    const r = await s.call('workflow.run', { workflowId: id, ...params })
+    return [r.error?.code, r.error?.message]
+  }
+  assert.deepEqual(await refused({ worktreeId: 'wt1', trigger: event }), ['BAD_REQUEST', 'this worktree has no linked ticket'])
+  s.projects.apply('p1', (d) => { d.repositories[0].branchData.x = { ticket: 'ENG-7' } })
+  const ran = await s.call('workflow.run', { workflowId: id, worktreeId: 'wt1', trigger: event })
+  assert.equal(ran.ok, true, JSON.stringify(ran))
+  await s.workflows.settled('p1', ran.result.runId)
+  const run = (await s.call('workflowRun.get', { runId: ran.result.runId })).result.run
+  assert.deepEqual([run.status, run.trigger], ['succeeded', { kind: 'ticket', by: 'user', test: true, from: 'In Progress', to: 'In Review', byWorkflow: false }])
+  assert.equal(s.projects.require('p1').workflows[0].lastRun.test, true)
+  // The trigger's own checks (Part A) and the engine's come first or still apply
+  assert.deepEqual(await refused({ worktreeId: 'wt1' }), ['BAD_REQUEST', "this workflow's trigger needs a test event"])
+  assert.deepEqual(await refused({ worktreeId: 'wt1', trigger: { ...event, event: 'merged' } }), ['BAD_REQUEST', 'no test event field named event'])
+  assert.deepEqual(await refused({ trigger: event }), ['BAD_REQUEST', 'choose a worktree'])
+  // A worktree with no branch checked out is the engine's refusal, not "no linked ticket"
+  s.projects.apply('p1', (d) => { delete d.repositories[0].worktrees[0].branch })
+  assert.deepEqual(await refused({ worktreeId: 'wt1', trigger: event }), ['BAD_REQUEST', 'the worktree has no branch checked out'])
+})
+
 test('attention: a waiting Request decision is republished on the topic as it comes and goes, and drops with its project', async () => {
   const hub = new TopicHub()
   const project = { id: 'p1', name: 'Demo', settings: {}, globalSessions: [], repositories: [{ id: 'r1', name: 'app', path: '/repo', branchData: {}, worktrees: [{ id: 'wt1', name: 'x', path: '/x', branch: 'x', isMain: false, loaded: true, sessions: [] }] }] }
