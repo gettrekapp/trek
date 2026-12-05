@@ -17,6 +17,7 @@ import { codedError } from '../errors.ts'
 import type { AgentRegistry } from '../agents/registry.ts'
 import { change, recordHistory } from '../history/record.ts'
 import { recordSessionStarted } from '../history/sessionRecorder.ts'
+import { demoteFromPrimary, mainCheckoutFree, promoteToPrimary } from '../promote/promoteHandlers.ts'
 import { repoIn } from '../projects/model.ts'
 import { shellLaunch } from '../sessions/launch.ts'
 import { dispatchV2, type V2Context } from '../v2.ts'
@@ -273,6 +274,21 @@ export function createWorkflowEnv(ctx: V2Context, options: WorkflowEnvOptions = 
       // W6a: the first plugin on in the project with a speaker (the voice plugin); none: the step says so
       const speaker = ctx.plugins?.speaker(projectId)
       return speaker ? speaker.speak(projectId, text, source, signal) : undefined
+    },
+
+    primaryFree: (projectId, repositoryId) => mainCheckoutFree(ctx, projectId, repositoryId),
+
+    async promote(projectId, worktreeId, reason, signal) {
+      // The promote itself can't be stopped once it has started (it puts everything back or goes through)
+      signal?.throwIfAborted()
+      const r = await promoteToPrimary(ctx, { projectId, worktreeId }, { teardown: 'default', strict: true, attribution: { actor: { kind: 'trek' }, reason } })
+      return { mainWorktreeId: r.result.worktreeId, branch: r.branch, moved: r.result.moved, notes: r.result.notes, ignoredCount: r.plan.ignoredCount }
+    },
+
+    async demote(projectId, repositoryId, branch, reason, signal) {
+      signal?.throwIfAborted()
+      const r = await demoteFromPrimary(ctx, { projectId, repoId: repositoryId }, { expectBranch: branch, attribution: { actor: { kind: 'trek' }, reason } })
+      return { worktreeId: r.result.worktreeId, path: r.path, moved: r.result.moved, notes: r.result.notes }
     },
 
     agentLabel(projectId, p) {

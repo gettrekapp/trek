@@ -321,7 +321,8 @@ export function startServer(
   let ticketWatch: TicketWatch | undefined
   const workflowEnv = workflowRuns
     ? createWorkflowEnv(
-        toolContext({ store, hub, projects, poller, sessions, machine: options.machine, prWatch, plugins, history, automations, activity, workflowRuns }),
+        // W6b: Promote and Return save their recovery files where worktree.promote's go
+        { ...toolContext({ store, hub, projects, poller, sessions, machine: options.machine, prWatch, plugins, history, automations, activity, workflowRuns }), promoteRecoveryDir: options.promoteRecoveryDir },
         { now: options.automations?.now, agents, onTicketWrite: (projectId, ticketId, status) => ticketWatch?.noteWrite(projectId, ticketId, status) }
       )
     : undefined

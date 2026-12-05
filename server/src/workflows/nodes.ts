@@ -64,6 +64,22 @@ export interface WorkflowEnv {
   }
   /** W6a: says text aloud through the project's speaker (a Speak step); undefined when no plugin on in the project speaks */
   speak?(projectId: string, text: string, source: string, signal?: AbortSignal): Promise<{ played: boolean; windows: number; reason?: string }> | undefined
+  /**
+   * W6b: whether the repository's main checkout is free for a Promote step: on its default branch, with no uncommitted
+   * changes, and nothing changing or blocking it. Never rejects (false when it can't tell). Absent: Promote fails
+   */
+  primaryFree?(projectId: string, repositoryId: string): Promise<boolean>
+  /**
+   * W6b: promotes the worktree's branch into its repository's main checkout, unattended: as `worktree.promote`, with the
+   * teardown items ticked by default, refusing a main checkout off its default branch and hidden changes; recorded as Trek
+   * with `reason`. Rejects with the refusal's or failure's message (an aborted `signal` before it starts)
+   */
+  promote?(projectId: string, worktreeId: string, reason: string, signal?: AbortSignal): Promise<PrimaryPromoted>
+  /**
+   * W6b: moves the main checkout's branch back into a new worktree (`worktree.demote`), recorded as Trek with `reason`.
+   * Rejects with details.reason `primaryMoved` when the main checkout isn't on `branch`
+   */
+  demote?(projectId: string, repositoryId: string, branch: string, reason: string, signal?: AbortSignal): Promise<PrimaryDemoted>
   /** Ticket writes (W3b), through the ticket provider on in the project that owns the id; a failure rejects with the step error's text */
   tickets: {
     /** The status names a Set ticket status step can pick (`workflow.ticketStatuses`); never rejects for the provider */
@@ -95,6 +111,27 @@ export interface WorktreeEntry {
   kind: 'ticket.status' | 'pr.comment'
   from?: HistoryValue
   to?: HistoryValue
+}
+
+/** W6b: what a Promote step's promote did */
+export interface PrimaryPromoted {
+  /** The main checkout's worktree id: the run's subject from now on */
+  mainWorktreeId: string
+  branch: string
+  /** The sessions that moved (ids unchanged) */
+  moved: string[]
+  notes: string[]
+  /** Ignored files and folders deleted with the worktree */
+  ignoredCount: number
+}
+
+/** W6b: what a Return (or the automatic return) did */
+export interface PrimaryDemoted {
+  /** The new worktree's id */
+  worktreeId: string
+  path: string
+  moved: string[]
+  notes: string[]
 }
 
 export type NodeResult =
