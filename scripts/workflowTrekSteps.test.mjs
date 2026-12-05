@@ -70,6 +70,8 @@ test('Custom tags: at least one tag, none in both lists, needs a worktree', () =
   assert.ok(errors(line([node('c', 'action.customTags', { add: [], remove: [] })], { worktree: true })).some((e) => e.startsWith('c:add:')))
   assert.ok(errors(line([node('c', 'action.customTags', { add: ['ct1'], remove: ['ct1'] })], { worktree: true })).some((e) => e.startsWith('c:remove:')))
   assert.ok(errors(line([node('c', 'action.customTags', { add: 'ct1', remove: [] })], { worktree: true })).some((e) => e.startsWith('c:add:')))
+  assert.ok(errors(line([node('c', 'action.customTags', { add: [1], remove: [] })], { worktree: true })).includes('c:add:Add must be a list of tags'))
+  assert.ok(errors(line([node('c', 'action.customTags', { add: ['ct1'], remove: ['ct2', 2] })], { worktree: true })).includes('c:remove:Remove must be a list of tags'))
   assert.deepEqual(errors(line([node('c', 'action.customTags', { add: ['ct1'], remove: ['ct2'] })], { worktree: true })), [])
   assert.ok(errors(line([node('c', 'action.customTags', { add: ['ct1'], remove: [] })])).some((e) => e.includes('needs a worktree')))
 })
@@ -89,6 +91,9 @@ test('references: checked only when refs are given', () => {
   const found = errors(w, REFS)
   assert.ok(found.includes("q:buttonId:that quick button isn't in this project"))
   assert.ok(found.includes("a:sessionTypeId:that session type isn't in this project"))
+  // A blank session type is the shape check's problem only
+  const blank = errors(line([node('a', 'action.startAgent', { prompt: 'x', sessionTypeId: '  ' })]), REFS).filter((e) => e.startsWith('a:sessionTypeId:'))
+  assert.deepEqual(blank, ['a:sessionTypeId:Choose a session type, or none'])
   // where decides the list: a worktree button id isn't a Global button
   assert.ok(errors(line([node('q', 'action.quickButton', { buttonId: 'qb1', where: 'global' })]), REFS).includes("q:buttonId:that quick button isn't in this project"))
 })

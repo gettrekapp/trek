@@ -6,7 +6,7 @@ import { MAX_TICKET_STATUS } from '../model/workflows.ts'
 import { T, baseScope, typeAt } from './properties.ts'
 import { checkExpr } from './expr.ts'
 import { checkShellTemplate, checkTemplate } from './template.ts'
-import { NODE_DEFS, isNodeKind, isObject, isTriggerKind, needsWorktreeOf, portsOf, prTriggerEvents, ticketTriggerStatuses, triggerNeedsWorktree } from './registry.ts'
+import { NODE_DEFS, idList, isNodeKind, isObject, isTriggerKind, needsWorktreeOf, portsOf, prTriggerEvents, ticketTriggerStatuses, triggerNeedsWorktree } from './registry.ts'
 import { templateInputs } from '../quickButtonTemplate.ts'
 import { DEFAULT_AGENT_ID } from '../plugins/agents.ts'
 import { JEV_NEEDS_KEY } from './decide.ts'
@@ -254,29 +254,34 @@ function referenceProblems(nodes: readonly WorkflowNode[], refs: WorkflowRefs): 
     if (n.kind === 'action.quickButton' && typeof c.buttonId === 'string' && c.buttonId !== '') {
       const list = c.where === 'global' ? refs.globalQuickButtons : refs.quickButtons
       const button = list.find((b) => b.id === c.buttonId)
-      if (!button) {
-        out.push(err("that quick button isn't in this project", n.id, { field: 'buttonId' }))
-        continue
-      }
-      const asked = templateInputs(button.text)
-      const given = isObject(c.inputs) ? c.inputs : {}
-      for (const name of asked) {
-        const v = given[name]
-        if (typeof v !== 'string' || v.trim() === '') out.push(err(`Fill ${name}: the quick button asks for it`, n.id, { field: `inputs.${name}` }))
-      }
-      for (const name of Object.keys(given)) {
-        if (!asked.includes(name)) out.push({ severity: 'warning', nodeId: n.id, field: `inputs.${name}`, message: `the quick button doesn't ask for ${name} any more` })
-      }
+      if (!button) out.push(err("that quick button isn't in this project", n.id, { field: 'buttonId' }))
+      else out.push(...buttonInputProblems(n.id, button.text, c.inputs))
     }
-    if (n.kind === 'action.startAgent' && typeof c.sessionTypeId === 'string' && c.sessionTypeId !== '' && !refs.sessionTypes.some((t) => t.id === c.sessionTypeId)) {
+    // A blank id is the registry's "Choose a session type, or none"
+    if (n.kind === 'action.startAgent' && typeof c.sessionTypeId === 'string' && c.sessionTypeId.trim() !== '' && !refs.sessionTypes.some((t) => t.id === c.sessionTypeId)) {
       out.push(err("that session type isn't in this project", n.id, { field: 'sessionTypeId' }))
     }
     if (n.kind === 'action.customTags') {
       for (const field of ['add', 'remove'] as const) {
-        const gone = (Array.isArray(c[field]) ? (c[field] as unknown[]) : []).filter((id) => typeof id === 'string' && !refs.customTags.some((t) => t.id === id))
+        const gone = idList(c[field]).filter((id) => !refs.customTags.some((t) => t.id === id))
         if (gone.length) out.push({ severity: 'warning', nodeId: n.id, field, message: `a tag isn't in this project any more (${gone.join(', ')})` })
       }
     }
+  }
+  return out
+}
+
+/** A Run quick button step's inputs against its button's {INPUT} names: each filled (error), none extra (warning) */
+function buttonInputProblems(nodeId: string, text: string, inputs: unknown): WorkflowProblem[] {
+  const out: WorkflowProblem[] = []
+  const asked = templateInputs(text)
+  const given = isObject(inputs) ? inputs : {}
+  for (const name of asked) {
+    const v = given[name]
+    if (typeof v !== 'string' || v.trim() === '') out.push(err(`Fill ${name}: the quick button asks for it`, nodeId, { field: `inputs.${name}` }))
+  }
+  for (const name of Object.keys(given)) {
+    if (!asked.includes(name)) out.push({ severity: 'warning', nodeId, field: `inputs.${name}`, message: `the quick button doesn't ask for ${name} any more` })
   }
   return out
 }

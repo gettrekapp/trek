@@ -349,6 +349,13 @@ test('paletteGroups: the event triggers only with workflowTriggers (W3a); Run by
   assert.deepEqual(paletteGroups(true, true, true).find((g) => g.group === 'trigger')?.kinds, ['trigger.manual', 'trigger.schedule', 'trigger.pr', 'trigger.task'])
 })
 
+test('the Trek steps (W6a): in the palette, after the writes, only with workflowTrekSteps', () => {
+  const W6A = ['action.quickButton', 'action.customTags', 'action.speak']
+  const actions = (groups) => groups.find((g) => g.group === 'action')?.kinds ?? []
+  for (const kind of W6A) assert.equal(actions(paletteGroups(true, true, true, true, true)).includes(kind), false, kind)
+  assert.deepEqual(actions(paletteGroups(true, true, true, true, true, true)).slice(-5), ['action.setTicketStatus', 'action.commentOnPr', ...W6A])
+})
+
 test('the write steps (W3b): defaults, ids and lines; in the palette and the quick-add only with workflowWrites', () => {
   assert.deepEqual(defaultConfig('action.setTicketStatus', ctx), { status: '' })
   assert.deepEqual(defaultConfig('action.commentOnPr', ctx), { body: '' })

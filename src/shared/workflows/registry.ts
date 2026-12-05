@@ -50,7 +50,8 @@ const wholeIn = (config: Record<string, unknown>, field: string, label: string, 
 }
 const oneOf = (config: Record<string, unknown>, field: string, label: string, values: readonly string[], optional: boolean): WorkflowProblem[] =>
   (optional && config[field] === undefined) || values.includes(config[field] as string) ? [] : [problem(field, `${label} must be one of ${values.join(', ')}`)]
-const idList = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [])
+/** The strings in a list (a non-list: none) */
+export const idList = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [])
 const template = (config: Record<string, unknown>, ...fields: string[]): ExpressionField[] =>
   fields.filter((f) => typeof config[f] === 'string').map((f) => ({ field: f, kind: 'template' as const, text: config[f] as string }))
 const SESSION_STATUS = T.enumOf(['started', 'done', 'complete', 'exited', 'timeout'])
@@ -405,8 +406,9 @@ export const NODE_DEFS: Record<NodeKind, NodeDef> = {
     outputs: () => ({ tags: T.list(T.string) }),
     check: (c) => {
       const out: WorkflowProblem[] = []
-      if (c.add !== undefined && !Array.isArray(c.add)) out.push(problem('add', 'Add must be a list of tags'))
-      if (c.remove !== undefined && !Array.isArray(c.remove)) out.push(problem('remove', 'Remove must be a list of tags'))
+      const notTags = (v: unknown): boolean => v !== undefined && (!Array.isArray(v) || v.some((x) => typeof x !== 'string'))
+      if (notTags(c.add)) out.push(problem('add', 'Add must be a list of tags'))
+      if (notTags(c.remove)) out.push(problem('remove', 'Remove must be a list of tags'))
       if (out.length) return out
       const add = idList(c.add)
       const remove = idList(c.remove)
@@ -441,7 +443,11 @@ export const NODE_DEFS: Record<NodeKind, NodeDef> = {
   }
 }
 
-/** Whether a step of this kind, with this config, needs the run's worktree (W6a: Run quick button by its where) */
+/**
+ * Whether a step of this kind, with this config, needs the run's worktree (W6a: Run quick button by its where).
+ * Run quick button's where 'step' reports true but the validator exempts it (the named step's tab decides);
+ * don't use this at run time for 'step'.
+ */
 export function needsWorktreeOf(kind: NodeKind, config: Record<string, unknown>): boolean {
   const n = NODE_DEFS[kind].needsWorktree
   return typeof n === 'function' ? n(config) : n

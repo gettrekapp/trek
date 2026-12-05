@@ -172,17 +172,18 @@ const setTicketStatus: NodeHandler = {
   }
 }
 
-/**
- * Comment on PR (W3b, PROTOCOL.md "Writes"): renders the body and posts it on the subject worktree's
- * linked pull request through its provider. The step keeps the body's length, never the body; the
- * `pr.comment` history line keeps its first PR_COMMENT_HISTORY_CHARS characters on one line.
- */
+/** W6a: Run quick button, Custom tags and Speak until their handlers land: the step fails, On error applies */
 const notYet: NodeHandler = {
   run: async () => {
     throw new StepError("this server can't run this step yet")
   }
 }
 
+/**
+ * Comment on PR (W3b, PROTOCOL.md "Writes"): renders the body and posts it on the subject worktree's
+ * linked pull request through its provider. The step keeps the body's length, never the body; the
+ * `pr.comment` history line keeps its first PR_COMMENT_HISTORY_CHARS characters on one line.
+ */
 const commentOnPr: NodeHandler = {
   run: async (ctx) => {
     const { repoId, branch, pr } = branchOf(ctx)
@@ -411,7 +412,6 @@ export const NODE_HANDLERS: Record<NodeKind, NodeHandler> = {
   },
   'action.setTicketStatus': setTicketStatus,
   'action.commentOnPr': commentOnPr,
-  // W6a: placeholders until their handlers land (the step fails, On error applies)
   'action.quickButton': notYet,
   'action.customTags': notYet,
   'action.speak': notYet,
