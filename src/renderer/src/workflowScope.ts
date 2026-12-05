@@ -3,7 +3,7 @@
 // field's problems and where they are, and the sessions a Send prompt can talk to. Pure.
 import type { PropertyType, Workflow } from '../../shared/model/workflows.ts'
 import { checkExpr } from '../../shared/workflows/expr.ts'
-import { T, baseScope, typeLabel } from '../../shared/workflows/properties.ts'
+import { T, baseScope, remoteRoot, typeLabel } from '../../shared/workflows/properties.ts'
 import { NODE_DEFS, isNodeKind, triggerNeedsWorktree } from '../../shared/workflows/registry.ts'
 import { checkShellTemplate, checkTemplate } from '../../shared/workflows/template.ts'
 import { scopeAt } from '../../shared/workflows/validate.ts'
@@ -41,7 +41,9 @@ export function scopePaths(scope: PropertyType): ScopePath[] {
     if (path[0] === 'steps' && path.length === 3 && path[2] === 'error') return
     if (path.join('.') === 'trigger.kind') return
     const type = via && !t.nullable ? T.nullable(t) : t
-    out.push({ path: path.join('.'), type, label: typeLabel(type) })
+    // W5: a ticket/PR field beyond the local ones is read live just before the step runs
+    const remote = path.length > 1 && remoteRoot(path) !== null
+    out.push({ path: path.join('.'), type, label: remote ? `${typeLabel(type)} · read when this step runs` : typeLabel(type) })
   }
   walk(scope, [], false)
   return out

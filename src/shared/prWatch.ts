@@ -52,10 +52,10 @@ void everyReviewKindListed
 /** W5: `opened` fires only for a link set at most this long before the read that finds it open; later, the mark just goes */
 export const PR_OPENED_WINDOW_MS = 24 * 60 * 60 * 1000
 
-/** W5: whether a read at `now` finding the link `url` in `state` fires `opened` for the branch's mark */
+/** W5: whether a read at `now` finding the link `url` in `state` fires `opened` for the branch's mark: within PR_OPENED_WINDOW_MS of its stamp either way (a stamp far ahead, from a clock that jumped back, is stale too) */
 export function opensNow(mark: { prOpenPending?: string; prOpenPendingAt?: number }, url: string, state: PrView['state'], now: number): boolean {
   const at = mark.prOpenPendingAt
-  return mark.prOpenPending === url && state === 'OPEN' && typeof at === 'number' && Number.isFinite(at) && now - at <= PR_OPENED_WINDOW_MS
+  return mark.prOpenPending === url && state === 'OPEN' && typeof at === 'number' && Number.isFinite(at) && Math.abs(now - at) <= PR_OPENED_WINDOW_MS
 }
 
 const TRIGGER_ONLY: ReadonlySet<string> = new Set(TRIGGER_ONLY_PR_EVENTS)

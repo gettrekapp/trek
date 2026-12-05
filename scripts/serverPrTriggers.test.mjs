@@ -9,7 +9,7 @@ import { TopicHub } from '../server/src/topicHub.ts'
 import { ProjectState } from '../server/src/projects/state.ts'
 import { FAILS_BEFORE_NOTICE, PrWatcher, quietPrTargets } from '../server/src/prWatch/watcher.ts'
 import { prTriggerEventOf } from '../server/src/workflows/triggers.ts'
-import { PR_OPENED_WINDOW_MS } from '../src/shared/prWatch.ts'
+import { PR_OPENED_WINDOW_MS, opensNow } from '../src/shared/prWatch.ts'
 
 const EX = 'https://code.example/app/pr/5'
 const open = (over = {}) => ({ number: 5, state: 'OPEN', mergeable: 'MERGEABLE', headSha: 'h1', checks: 'pending', failed: [], commentTimes: [], ...over })
@@ -335,6 +335,20 @@ test('W5: past PR_OPENED_WINDOW_MS the mark is cleared without opened, quiet or 
   edge.state.now = 1000 + PR_OPENED_WINDOW_MS
   await edge.round()
   assert.deepEqual(edge.events, [fact({ kind: 'opened' })], 'exactly at the window still fires')
+})
+
+test('W5: a mark stamped more than PR_OPENED_WINDOW_MS in the future (a clock that jumped back) is stale too', async () => {
+  const mark = (at) => ({ prOpenPending: EX, prOpenPendingAt: at })
+  assert.equal(opensNow(mark(1000), EX, 'OPEN', 1000), true)
+  assert.equal(opensNow(mark(1000 + PR_OPENED_WINDOW_MS), EX, 'OPEN', 1000), true, 'exactly at the window, ahead')
+  assert.equal(opensNow(mark(1000 + PR_OPENED_WINDOW_MS + 1), EX, 'OPEN', 1000), false)
+  assert.equal(opensNow(mark(1000 - PR_OPENED_WINDOW_MS - 1), EX, 'OPEN', 1000), false)
+  const p = linked()
+  p.repositories[0].branchData.feature.prOpenPendingAt = 1000 + PR_OPENED_WINDOW_MS + 1
+  const s = setup({ initial: p, views: [open()] })
+  await s.round()
+  assert.deepEqual(s.events, [])
+  assert.deepEqual([s.data().prOpenPending, s.data().prOpenPendingAt], [undefined, undefined])
 })
 
 test('W5: a mark without its time never fires; the read just clears it', async () => {

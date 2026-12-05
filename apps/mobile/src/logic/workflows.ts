@@ -7,7 +7,7 @@
 // the rest follows the desktop's Workflows page (src/renderer/src/workflows.ts and workflowRuns.ts,
 // which the phone cannot import). Runs have no number: a run is told by its worktree and its age.
 // Pure.
-import { NODE_DEFS, answeredByText, describeCron, hasErrors, isNodeKind, runInputsFrom, startedByText, triggerNeedsWorktree, validateWorkflow } from '../shared.ts'
+import { NODE_DEFS, answeredByText, describeCron, hasErrors, isNodeKind, readsText, runInputsFrom, startedByText, triggerNeedsWorktree, validateWorkflow } from '../shared.ts'
 import type {
   PendingWorkflowDecision,
   Project,
@@ -558,6 +558,8 @@ export interface StepSheet {
   status: string
   /** "09:12 – 09:13 · 1 min 4 s", or "Since 09:12" while it goes on */
   times: string
+  /** W5: "Read ticket at 09:12 · Read PR at 09:12"; null when the step read nothing */
+  reads: string | null
   error: string | null
   inputs: StepField[]
   outputs: StepField[]
@@ -587,6 +589,7 @@ export function stepSheet(run: Pick<WorkflowRun, 'steps' | 'snapshot'>, index: n
     tone: toneOf(s.status),
     status: stepWords(s.status),
     times: s.endedAt !== undefined ? `${historyTime(s.startedAt)} – ${historyTime(s.endedAt)} · ${duration(s.startedAt, s.endedAt)}` : `Since ${historyTime(s.startedAt)}`,
+    reads: readsText(s.reads, historyTime),
     error: s.error ? s.error : null,
     inputs: fields(s.inputs),
     outputs: fields(s.outputs, s.kind === 'decide.request' ? REQUEST_ANSWER_OUTPUTS : NONE_HIDDEN),

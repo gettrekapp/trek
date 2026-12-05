@@ -343,6 +343,17 @@ test("step sheet: the step's status, times, error, inputs and outputs (long ones
   assert.equal(cutText('short'), 'short')
 })
 
+test('step sheet (W5): when the step read its ticket or PR; null when it read nothing', () => {
+  const run = runOf([
+    stepOf('if1', 'logic.if', { reads: { pr: Date.UTC(2026, 11, 4, 9, 12) } }),
+    stepOf('if2', 'logic.if', { reads: { ticket: Date.UTC(2026, 11, 4, 9, 12), pr: Date.UTC(2026, 11, 4, 9, 13) } }),
+    stepOf('if3', 'logic.if')
+  ])
+  assert.match(stepSheet(run, 0).reads, /^Read PR at \d\d:\d2$/)
+  assert.match(stepSheet(run, 1).reads, /^Read ticket at \d\d:\d2 · Read PR at \d\d:\d3$/)
+  assert.equal(stepSheet(run, 2).reads, null)
+})
+
 test('waiting card: an answer someone gave first, or to a run that ended, reads as such; other refusals as the server said', () => {
   assert.equal(answerRefusal(new ClientError('CONFLICT', 'already answered')), 'Someone already answered this')
   assert.equal(answerRefusal(new ClientError('CONFLICT', 'the run already cancelled')), 'This run has already ended')

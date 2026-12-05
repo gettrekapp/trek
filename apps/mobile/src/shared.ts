@@ -23,7 +23,7 @@ export { describeCron, formatWall, nextSlots, parseCron, slotsBetween } from '..
 // Workflows (W4b): a workflow's problems and trigger as the desktop and the server read them, and a run's words and Run form rules.
 export { hasErrors, validateWorkflow } from '../../../src/shared/workflows/validate.ts'
 export { NODE_DEFS, isNodeKind, triggerNeedsWorktree } from '../../../src/shared/workflows/registry.ts'
-export { answeredByText, initialRunForm, runInputsFrom, startedByText } from '../../../src/shared/workflows/runs.ts'
+export { answeredByText, initialRunForm, readsText, runInputsFrom, startedByText } from '../../../src/shared/workflows/runs.ts'
 export type { RunForm } from '../../../src/shared/workflows/runs.ts'
 export type { HistoryActor, HistoryAddedEvent, HistoryEvent, HistoryPage, HistoryValue } from '../../../src/shared/model/history.ts'
 export { actorLabel, describeEvent, describeParts, historyDay, mergeHistory } from '../../../src/shared/historyText.ts'

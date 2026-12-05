@@ -143,3 +143,12 @@ test('completionAt (expr): a property is valid after contains and in', () => {
   assert.ok(completionAt('inputs.env in inp', 17, paths, 'expr'))
   assert.equal(completionAt('inputs.env in', 13, paths, 'expr'), null)
 })
+
+test('W5: a remote field is labelled as read when the step runs; local fields are not', () => {
+  const paths = scopePaths(scopeForStep({ inputs: [], nodes: [{ id: 't', kind: 'trigger.manual', position: { x: 0, y: 0 }, config: {} }], edges: [] }, 't'))
+  assert.match(paths.find((p) => p.path === 'ticket.status').label, / · read when this step runs$/)
+  assert.match(paths.find((p) => p.path === 'pr.checks').label, / · read when this step runs$/)
+  assert.doesNotMatch(paths.find((p) => p.path === 'ticket.id').label, /read when/)
+  assert.doesNotMatch(paths.find((p) => p.path === 'pr.url').label, /read when/)
+  assert.doesNotMatch(paths.find((p) => p.path === 'worktree.branch').label, /read when/)
+})

@@ -95,6 +95,8 @@ export interface StepRow {
   answeredBy?: string
   /** W4a: an agent answered it over MCP; its session's title when the call named one */
   answeredByAgent?: { sessionTitle?: string }
+  /** W5: when it read its ticket and PR just before it ran (ms), as recorded */
+  reads?: { ticket?: number; pr?: number }
   inputs: StepField[]
   outputs: StepField[]
 }
@@ -133,6 +135,7 @@ export function stepRows(run: Pick<WorkflowRun, 'steps'>): StepRow[] {
     ...(s.kind === 'decide.request' && s.answeredBy?.kind === 'mcp'
       ? { answeredByAgent: s.answeredBy.sessionTitle !== undefined ? { sessionTitle: s.answeredBy.sessionTitle } : {} }
       : {}),
+    ...(s.reads ? { reads: s.reads } : {}),
     inputs: fields(s.inputs),
     outputs: fields(s.outputs)
   }))

@@ -1,7 +1,7 @@
 // What a client says about a workflow run and what its Run form sends (W4b: the desktop's Workflows page
 // and the phone's Workflows screens use the same words and the same input rules). Pure and
 // dependency-free beyond the model, so the phone imports it (scripts/sharedForMobile.test.mjs).
-import type { RunBy, WorkflowInput, WorkflowRun, WorkflowRunSummary } from '../model/workflows.ts'
+import type { RunBy, StepRecord, WorkflowInput, WorkflowRun, WorkflowRunSummary } from '../model/workflows.ts'
 import { MAX_RUN_INPUT_TEXT } from '../model/workflows.ts'
 
 const STARTED_BY: Record<RunBy, string> = {
@@ -34,6 +34,14 @@ export function startedByText(r: Pick<WorkflowRunSummary, 'by' | 'test'> | Pick<
 export function answeredByText(by: string, agent?: { sessionTitle?: string }): string {
   if (agent) return agent.sessionTitle ? `Answered by ${agent.sessionTitle} (agent)` : 'Answered by an agent'
   return by === '' ? 'Timed out' : `Answered on ${by}`
+}
+
+/** W5: what a step read just before it ran, "Read ticket at 09:12 · Read PR at 09:12"; null when it read nothing */
+export function readsText(reads: StepRecord['reads'] | undefined, time: (ms: number) => string): string | null {
+  const parts: string[] = []
+  if (reads?.ticket !== undefined) parts.push(`Read ticket at ${time(reads.ticket)}`)
+  if (reads?.pr !== undefined) parts.push(`Read PR at ${time(reads.pr)}`)
+  return parts.length > 0 ? parts.join(' · ') : null
 }
 
 /** A Run form's fields by input key: text as typed (a number's too), yes/no as a boolean */

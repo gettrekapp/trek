@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import type { Workflow, WorkflowRun, WorkflowRunSummary } from '../../../shared/model/workflows'
 import { formatWall } from '../../../shared/cron.ts'
+import { readsText } from '../../../shared/workflows/runs.ts'
 import { mergedWorktrees, useAppStore } from '../store'
 import { getBackend } from '../backend'
 import { revealTerminal } from '../terminals'
@@ -287,6 +288,7 @@ function RunView({ runId, workflowId, timeZone, offline, visible, label, onBack 
                     {s.endedAt !== undefined ? ` – ${at(s.endedAt)}` : ''}
                     {s.port ? ` · left by ${s.port}` : ''}
                   </span>
+                  {readsText(s.reads, at) && <span className="muted workflow-step-reads">· {readsText(s.reads, at)}</span>}
                   {s.sessionId && Object.hasOwn(terminals, s.sessionId) && (
                     <button type="button" className="link-button" onClick={() => revealTerminal(s.sessionId as string)}>
                       Show session
