@@ -318,3 +318,31 @@ test('Start agents: on a timeout, an agent that settled and then exited reads ex
   assert.equal(ended.error, "team: luffy and nami didn't finish within 1 minute")
   assert.deepEqual(ended.steps[1].outputs.agents, { luffy: { sessionId: 's1', status: 'timeout' }, franky: { sessionId: 's2', status: 'exited' }, nami: { sessionId: 's3', status: 'timeout' } })
 })
+
+// ---- agent on Send prompt and Run quick button (Task 4) ----
+
+test("Send prompt and Run quick button go to the agent's tab their `agent` names", async () => {
+  const s = setup([line([
+    team(three({ wait: false })),
+    node('p', 'action.sendPrompt', { from: 'team', agent: 'franky', prompt: 'go on' }),
+    node('q', 'action.quickButton', { buttonId: 'qb1', where: 'step', from: 'team', agent: 'nami', inputs: { TICKET: 'ENG-9' } })
+  ])])
+  const r = await s.run()
+  assert.equal(r.status, 'succeeded', r.error)
+  assert.deepEqual(s.calls.filter((c) => c.method === 'session.sendPrompt').map((c) => c.params), [{ sessionId: 's2', text: 'go on' }, { sessionId: 's3', text: 'Plan ENG-9 on x' }])
+  assert.deepEqual([r.steps[2].sessionId, r.steps[2].inputs], ['s2', { prompt: 'go on', agent: 'franky' }])
+  assert.deepEqual([r.steps[3].sessionId, r.steps[3].inputs], ['s3', { button: 'Linear Plan', text: 'Plan ENG-9 on x', where: 'step', agent: 'nami' }])
+})
+
+test('at run time a Start agents step needs an agent it started (a check the save makes; a stored run may not)', async () => {
+  const s = setup([])
+  const env = { ...s.env }
+  const ctx = (config) => ({
+    project: s.project(), env, values: {}, node: node('p', 'action.sendPrompt', config),
+    run: { id: 'r', workflowId: 'w1', workflowName: 'Ship', subject: SUBJECT, steps: [{ nodeId: 'team', kind: 'action.startAgents', status: 'succeeded', outputs: { agents: { luffy: { sessionId: 's9', status: 'started' } } }, startedAt: 0 }] }
+  })
+  await assert.rejects(NODE_HANDLERS['action.sendPrompt'].run(ctx({ from: 'team', agent: 'zoro', prompt: 'x' })), { message: 'step team started no agent zoro in this run' })
+  await assert.rejects(NODE_HANDLERS['action.sendPrompt'].run(ctx({ from: 'team', prompt: 'x' })), { message: 'choose which agent of team' })
+  const ok = await NODE_HANDLERS['action.sendPrompt'].run(ctx({ from: 'team', agent: 'luffy', prompt: 'x' }))
+  assert.deepEqual([ok.sessionId, s.calls.at(-1).params], ['s9', { sessionId: 's9', text: 'x' }])
+})

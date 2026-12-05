@@ -258,9 +258,20 @@ const next = async (): Promise<NodeResult> => ({ port: 'next' })
 /** A tab title is one line: a value's newlines and tabs become single spaces (other control characters are still refused), at most 80 characters */
 const oneLineTitle = (text: string): string => Array.from(text.replace(/\s*[\t\n\r\v\f]\s*/g, ' ').trim()).slice(0, 80).join('')
 
-/** The session a step started earlier in this run (Send prompt, Run quick button where: 'step') */
-function sessionOfStep(ctx: NodeRunContext, from: string): string {
-  const sessionId = ctx.run.steps?.findLast((s) => s.nodeId === from)?.sessionId
+/**
+ * The session a step started earlier in this run (Send prompt, Run quick button where: 'step'). W7a: a Start agents step
+ * has one per agent: `agent` (its key) picks it; a step of another kind ignores `agent`
+ */
+function sessionOfStep(ctx: NodeRunContext, from: string, agent = ''): string {
+  const step = ctx.run.steps?.findLast((s) => s.nodeId === from)
+  if (step?.kind === 'action.startAgents') {
+    if (agent === '') throw new StepError(`choose which agent of ${from}`)
+    const agents = agentsOf(step.outputs)
+    const sessionId = Object.hasOwn(agents, agent) ? agents[agent].sessionId : ''
+    if (!sessionId) throw new StepError(`step ${from} started no agent ${agent} in this run`)
+    return sessionId
+  }
+  const sessionId = step?.sessionId
   if (!sessionId) throw new StepError(`step ${from} started no session in this run`)
   return sessionId
 }
@@ -432,7 +443,7 @@ const runQuickButton: NodeHandler = {
     let target: { id: string; title: string; agentSessionId?: string; inWorktree: boolean; provider: string } | null = null
     if (where === 'step') {
       const from = str(c.from)
-      const sessionId = sessionOfStep(ctx, from)
+      const sessionId = sessionOfStep(ctx, from, str(c.agent))
       // Closed, or its worktree removed with it
       const session = findSession(ctx.project, sessionId)
       if (!session) throw new StepError(`step ${from}'s session is gone`)
@@ -455,7 +466,8 @@ const runQuickButton: NodeHandler = {
       agent, ticketUrl: (id) => ctx.env.ticketUrl?.(ctx.project.id, id) ?? null, now: new Date(ctx.env.now())
     })
     if (text.trim() === '') throw new StepError(`the quick button ${button.label} has no text`)
-    const record = { button: button.label, text, where }
+    // W7a: the agent of a Start agents step whose tab it ran in
+    const record = { button: button.label, text, where, ...(where === 'step' && str(c.agent) !== '' ? { agent: str(c.agent) } : {}) }
     if (target) {
       await ctx.env.call(ctx.project.id, 'session.sendPrompt', { sessionId: target.id, text }, reasonOf(ctx))
       return sessionStep(ctx, target.id, record, true)
@@ -801,11 +813,14 @@ export const NODE_HANDLERS: Record<NodeKind, NodeHandler> = {
   'action.sendPrompt': {
     run: async (ctx) => {
       const c = ctx.node.config
-      const sessionId = sessionOfStep(ctx, str(c.from))
+      const agent = str(c.agent)
+      const sessionId = sessionOfStep(ctx, str(c.from), agent)
       const prompt = renderTemplate(str(c.prompt), ctx.values)
+      // W7a: the agent of a Start agents step it prompted
+      const inputs = { prompt, ...(agent !== '' ? { agent } : {}) }
       await ctx.env.call(ctx.project.id, 'session.sendPrompt', { sessionId, text: prompt }, reasonOf(ctx))
-      if (c.wait !== true) return { port: 'next', inputs: { prompt }, sessionId, outputs: { status: 'started' } }
-      return { wait: { kind: 'session', sessionId, timeoutAt: ctx.env.now() + minutes(c.timeoutMinutes, 60) * 60_000, needsBusy: true }, inputs: { prompt }, sessionId }
+      if (c.wait !== true) return { port: 'next', inputs, sessionId, outputs: { status: 'started' } }
+      return { wait: { kind: 'session', sessionId, timeoutAt: ctx.env.now() + minutes(c.timeoutMinutes, 60) * 60_000, needsBusy: true }, inputs, sessionId }
     },
     resume: (ctx, event) => {
       const mins = minutes(ctx.node.config.timeoutMinutes, 60)
