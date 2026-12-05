@@ -827,7 +827,7 @@ export class WorkflowEngine {
     const held = ended.primary
     if (!held || this.stopped || this.returning.has(ended.id)) return
     const work = (async () => {
-      const outcome = await giveBack(this.deps.env, ended.projectId, held, runReason(ended))
+      const outcome = await giveBack(this.deps.env, { id: ended.id, projectId: ended.projectId }, held, runReason(ended))
       const run = this.deps.runs.get(ended.projectId, ended.id)
       if (!run) return
       if (outcome.kind === 'returned') {

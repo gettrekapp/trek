@@ -128,8 +128,8 @@ test("the editor's summaries and lines for Promote and Return", () => {
   assert.equal(nodeSummary(node('p', 'action.promote', { timeoutMinutes: 1 })), 'Waits up to 1 minute for the main checkout')
   for (const bad of [0, 1441, -3, 2.5, '30']) assert.equal(nodeSummary(node('p', 'action.promote', { timeoutMinutes: bad })), 'Waits up to 60 minutes for the main checkout', String(bad))
   assert.equal(nodeSummary(node('r', 'action.returnFromPrimary')), 'Back into a worktree')
-  assert.equal(PROMOTE_HINT, "Waits until the main checkout is on the default branch (main or master) with no changes, then moves this run's branch there. The worktree folder is removed (its ignored files with it).")
-  assert.equal(RETURN_HINT, 'Moves the branch back into a new worktree; the main checkout goes back to the default branch.')
+  assert.equal(PROMOTE_HINT, "Waits until the main checkout is on the default branch (main or master) with no changes, then moves this run's branch there. The worktree folder is removed (its ignored files with it). The worktree's default teardown runs unattended (its dev stack and Colima VM, if any, are torn down); the step fails if something running wouldn't be torn down.")
+  assert.equal(RETURN_HINT, "Moves the branch back into a new worktree; the main checkout goes back to the default branch. Only this run's sessions move with the branch; the others stay in the main checkout.")
 })
 
 test("the phone's step results: promoted <branch>, back in a worktree", () => {

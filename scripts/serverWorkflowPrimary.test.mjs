@@ -68,7 +68,7 @@ function setup(workflows, { env: more = {} } = {}) {
   const runs = new WorkflowRunStore(tempDir())
   let clock = 1_000
   const timers = []
-  const git = { main: 'main', main2: 'main', dirty: false, failPromote: null, failDemote: null, hold: null, freeGate: null, freeThrows: null, shellExit: 0, shellHang: false, promotes: [], demotes: [], looks: 0 }
+  const git = { main: 'main', main2: 'main', dirty: false, failPromote: null, failDemote: null, hold: null, freeGate: null, freeThrows: null, shellExit: 0, shellHang: false, promotes: [], demotes: [], carried: [], looks: 0 }
   const calls = []
   const shells = []
   let sessions = 0
@@ -97,6 +97,7 @@ function setup(workflows, { env: more = {} } = {}) {
       if (git.failPromote) throw new Error(git.failPromote)
       let branch = ''
       let repoId = ''
+      let moved = []
       projects.apply('p1', (d) => {
         const repo = d.repositories.find((r) => r.worktrees.some((w) => w.id === worktreeId))
         repoId = repo.id
@@ -104,15 +105,17 @@ function setup(workflows, { env: more = {} } = {}) {
         const main = repo.worktrees.find((w) => w.isMain)
         branch = wt.branch
         main.branch = wt.branch
+        moved = wt.sessions.filter((x) => !x.id.startsWith('closed')).map((x) => x.id)
         main.sessions.push(...wt.sessions.filter((x) => !x.id.startsWith('closed')))
         repo.worktrees = repo.worktrees.filter((w) => w.id !== worktreeId)
       })
       if (repoId === 'r2') git.main2 = branch
       else git.main = branch
       git.promotes.push([worktreeId, reason])
-      return { mainWorktreeId: repoId === 'r2' ? 'main2' : 'main1', branch, moved: [], notes: ['a note'], ignoredCount: 2 }
+      return { mainWorktreeId: repoId === 'r2' ? 'main2' : 'main1', branch, moved, notes: ['a note'], ignoredCount: 2 }
     },
-    async demote(_p, _repositoryId, branch, reason) {
+    async demote(_p, _repositoryId, branch, reason, _signal, run) {
+      git.carried.push(run)
       if (git.main !== branch) throw Object.assign(new Error(`the main checkout isn't on ${branch} any more`), { details: { reason: 'primaryMoved' } })
       if (git.failDemote) throw new Error(git.failDemote)
       const id = `${branch}-back`
@@ -158,7 +161,7 @@ test('Promote: a free main checkout is taken at once; the run holds it and acts 
   assert.deepEqual([pr.status, pr.port, pr.inputs], ['succeeded', 'next', { branch: 'x' }])
   assert.deepEqual(pr.outputs, { branch: 'x', notes: ['a note', 'deleted 2 ignored files and folders with the worktree'] })
   assert.deepEqual(run.subject, { repositoryId: 'r1', worktreeId: 'main1' })
-  assert.deepEqual(run.primary, { repositoryId: 'r1', branch: 'x', mainWorktreeId: 'main1', at: 1000 })
+  assert.deepEqual(run.primary, { repositoryId: 'r1', branch: 'x', mainWorktreeId: 'main1', at: 1000, moved: [] })
   assert.equal(run.concurrencyKey, 'wt1')
   assert.deepEqual(s.git.promotes, [['wt1', `workflow Ship run ${run.id}`]])
 })
@@ -199,6 +202,34 @@ test("Promote's wait times out: the step fails with the minutes", async () => {
   assert.equal(run.error, "pr: the main checkout wasn't free within 5 minutes")
   assert.equal(run.steps.at(-1).status, 'failed')
   assert.equal(run.primary, undefined)
+})
+
+test("Promote's wait of 1 minute times out: the step says 1 minute", async () => {
+  const s = setup([line([node('pr', 'action.promote', { timeoutMinutes: 1 }), ask()])])
+  s.git.main = 'other'
+  const id = s.start()
+  await until(() => s.run(id).wait?.kind === 'primary', 'the primary wait')
+  await s.tick(60_000)
+  const run = await s.engine.settled('p1', id)
+  assert.equal(run.error, "pr: the main checkout wasn't free within 1 minute")
+})
+
+test('the hold keeps the sessions the Promote moved; Return and the automatic return carry only those and the run\'s own', async () => {
+  const s = setup([line([node('agent', 'action.startAgent', { prompt: 'go' }), node('pr', 'action.promote'), ask(), node('ret', 'action.returnFromPrimary')])])
+  const id = s.start()
+  await until(() => s.run(id).wait?.kind === 'decision', 'the decision')
+  assert.deepEqual(s.run(id).primary.moved, ['s1'])
+  s.answer(id)
+  const run = await s.engine.settled('p1', id)
+  assert.equal(run.status, 'succeeded', run.error)
+  assert.deepEqual(s.git.carried, [{ runId: id, moved: ['s1'] }])
+
+  const t = setup([line([node('pr', 'action.promote'), ask()])])
+  const a = t.start()
+  await t.engine.settled('p1', a)
+  t.engine.cancel('p1', a)
+  await t.engine.settled('p1', a)
+  assert.deepEqual(t.git.carried, [{ runId: a, moved: [] }], 'the automatic return')
 })
 
 test('the queue: the oldest waiting run goes first; a new run queues behind the waiting ones even when it is free', async () => {
@@ -413,7 +444,7 @@ test('a stopped engine mid-promote: the finished promote is kept; the next engin
   const other = s.start({ repositoryId: 'r2', worktreeId: 'wt3' })
   const run = await s.engine.settled('p1', other)
   assert.equal(run.wait?.kind, 'decision')
-  assert.deepEqual(run.primary, { repositoryId: 'r2', branch: 'z', mainWorktreeId: 'main2', at: 1000 })
+  assert.deepEqual(run.primary, { repositoryId: 'r2', branch: 'z', mainWorktreeId: 'main2', at: 1000, moved: [] })
 })
 
 test('two repositories have their own queues: a wait or a promote in flight on one never blocks the other', async () => {

@@ -607,11 +607,12 @@ async function checkDemote(ctx: V2Context, p: any, blocked = true, expectBranch?
 }
 
 /** The demote itself, inside the repository's lock with both paths blocked; `unblock` releases them before the sessions resume. */
-async function demote(ctx: V2Context, c: DemoteChecked, unblock: () => void): Promise<PromoteResult> {
+async function demote(ctx: V2Context, c: DemoteChecked, unblock: () => void, carry?: (s: Session) => boolean): Promise<PromoteResult> {
   const { project, repo, main, branch, defaultBranch, target } = c
   // Read after the paths were blocked: no session can start in the main checkout now.
   const before = locate(ctx.projects.require(project.id), main.id).worktree
-  const { moving } = splitSessions(before.sessions, 'it stays in the main checkout', ctx.sessions.agentRegistry)
+  // `carry` (a workflow's return): only the sessions it picks follow; the others stay, as those that can't follow do
+  const { moving } = splitSessions(carry ? before.sessions.filter(carry) : before.sessions, 'it stays in the main checkout', ctx.sessions.agentRegistry)
   const movingIds = moving.map((s) => s.id)
   const wasLoaded = before.loaded
   const undo: (() => Promise<unknown>)[] = []
@@ -864,12 +865,14 @@ export async function promoteToPrimary(ctx: V2Context, p: { projectId: string; w
 
 /**
  * `worktree.demote` without its dry run (W6b): the checks, the demote in the repository's lock, the history line.
- * `expectBranch`: refuse (CONFLICT, details.reason `primaryMoved`) when the main checkout isn't on it.
+ * `expectBranch`: refuse (CONFLICT, details.reason `primaryMoved`) when the main checkout isn't on it. `carry` (a
+ * workflow's return only): the main checkout's sessions that follow the branch, among those that can; the others stay
+ * there. Absent: every session that can follow does (`worktree.demote`).
  */
 export async function demoteFromPrimary(
   ctx: V2Context,
   p: { projectId: string; repoId: string },
-  o: { attribution?: Attribution; expectBranch?: string } = {}
+  o: { attribution?: Attribution; expectBranch?: string; carry?: (s: Session) => boolean } = {}
 ): Promise<{ result: PromoteResult; repoId: string; branch: string; path: string }> {
   const first = await checkDemote(ctx, p, true, o.expectBranch)
   const { result, checked } = await locked(first.repo, async () => {
@@ -882,7 +885,7 @@ export async function demoteFromPrimary(
     }
     try {
       const checked = await checkDemote(ctx, p, false, o.expectBranch)
-      return { result: await demote(ctx, checked, unblock), checked }
+      return { result: await demote(ctx, checked, unblock, o.carry), checked }
     } finally {
       unblock()
     }

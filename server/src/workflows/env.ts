@@ -5,6 +5,7 @@ import { spawn } from 'node:child_process'
 import { existsSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
+import type { Session } from '../../../src/shared/model/types.ts'
 import { MAX_SHELL_OUTPUT } from '../../../src/shared/model/workflows.ts'
 import { shellQuote } from '../../../src/shared/providers/shell.ts'
 import { JEV_NEEDS_KEY } from '../../../src/shared/workflows/decide.ts'
@@ -285,9 +286,16 @@ export function createWorkflowEnv(ctx: V2Context, options: WorkflowEnvOptions = 
       return { mainWorktreeId: r.result.worktreeId, branch: r.branch, moved: r.result.moved, notes: r.result.notes, ignoredCount: r.plan.ignoredCount }
     },
 
-    async demote(projectId, repositoryId, branch, reason, signal) {
+    async demote(projectId, repositoryId, branch, reason, signal, run) {
       signal?.throwIfAborted()
-      const r = await demoteFromPrimary(ctx, { projectId, repoId: repositoryId }, { expectBranch: branch, attribution: { actor: { kind: 'trek' }, reason } })
+      // Only the run's own sessions follow the branch: those its Promote moved, and those it started; the user's other
+      // sessions in the main checkout stay there
+      const carry = run
+        ? (s: Session): boolean => run.moved.includes(s.id) || (s.context?.kind === 'workflow' && s.context.runId === run.runId)
+        : undefined
+      const r = await demoteFromPrimary(ctx, { projectId, repoId: repositoryId }, {
+        expectBranch: branch, attribution: { actor: { kind: 'trek' }, reason }, ...(carry ? { carry } : {})
+      })
       return { worktreeId: r.result.worktreeId, path: r.path, moved: r.result.moved, notes: r.result.notes }
     },
 

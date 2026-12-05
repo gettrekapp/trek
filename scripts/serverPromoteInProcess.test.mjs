@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import { HistoryStore } from '../server/src/history/store.ts'
 import { demoteFromPrimary, hiddenChangesMessage, mainCheckoutFree, promoteChanging, promoteToPrimary } from '../server/src/promote/promoteHandlers.ts'
 import { realPath } from '../src/host/pathContainment.ts'
-import { branchOf, git, setup, status } from './promoteFixture.mjs'
+import { CLAUDE_ID, MAIN_ID, branchOf, git, setup, status } from './promoteFixture.mjs'
 
 const TREK = { actor: { kind: 'trek' }, reason: 'workflow Ship run run1' }
 
@@ -68,6 +68,34 @@ test('demoteFromPrimary: back into a worktree at the default path; refuses (prim
   assert.ok(s.repo().worktrees.some((w) => w.id === d.result.worktreeId && !w.isMain))
   const demoted = s.ctx.history.list(s.projectId, s.repoId, 'feat').events.find((e) => e.kind === 'demoted')
   assert.deepEqual([demoted.actor.kind, demoted.reason], ['trek', TREK.reason])
+})
+
+test("demoteFromPrimary's carry: only the sessions it picks follow the branch; the others stay in the main checkout", async (t) => {
+  const s = await setup(t)
+  const p = await promoteToPrimary(s.ctx, { projectId: s.projectId, worktreeId: s.worktreeId }, { teardown: 'default', strict: true })
+  assert.deepEqual(p.result.moved, [CLAUDE_ID])
+  // A session the run started in the main checkout, and one another run started there
+  s.projects.apply(s.projectId, (d) => {
+    d.repositories[0].worktrees.find((w) => w.isMain).sessions.push(
+      { id: 'wf-mine', title: 'Mine', llm: { provider: 'claude' }, queue: [], status: 'idle', context: { kind: 'workflow', workflowId: 'w1', runId: 'run1', nodeId: 'n1' } },
+      { id: 'wf-other', title: 'Other', llm: { provider: 'claude' }, queue: [], status: 'idle', context: { kind: 'workflow', workflowId: 'w1', runId: 'run2', nodeId: 'n1' } }
+    )
+  })
+  const carry = (x) => p.result.moved.includes(x.id) || (x.context?.kind === 'workflow' && x.context.runId === 'run1')
+  const d = await demoteFromPrimary(s.ctx, { projectId: s.projectId, repoId: s.repoId }, { expectBranch: 'feat', carry })
+  assert.deepEqual([...d.result.moved].sort(), [CLAUDE_ID, 'wf-mine'].sort())
+  assert.equal(branchOf(s.app), 'main')
+  const rows = s.repo().worktrees
+  assert.deepEqual(rows.find((w) => w.isMain).sessions.map((x) => x.id), [MAIN_ID, 'wf-other'])
+  assert.deepEqual(rows.find((w) => w.id === d.result.worktreeId).sessions.map((x) => x.id).sort(), [CLAUDE_ID, 'wf-mine'].sort())
+})
+
+test('demoteFromPrimary without carry: every session that can follow does (as worktree.demote)', async (t) => {
+  const s = await setup(t)
+  await promoteToPrimary(s.ctx, { projectId: s.projectId, worktreeId: s.worktreeId }, { teardown: 'default', strict: true })
+  const d = await demoteFromPrimary(s.ctx, { projectId: s.projectId, repoId: s.repoId }, { expectBranch: 'feat' })
+  assert.deepEqual([...d.result.moved].sort(), [CLAUDE_ID, MAIN_ID].sort())
+  assert.deepEqual(s.repo().worktrees.find((w) => w.isMain).sessions, [])
 })
 
 test('mainCheckoutFree: on the default branch and clean, nothing changing or blocking it', async (t) => {

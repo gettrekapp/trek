@@ -266,6 +266,11 @@ export interface RunPrimary {
   /** When the run took it (ms) */
   at: number
   /**
+   * The sessions its Promote moved into the main checkout (their ids): on its Return (or the automatic return) they
+   * follow the branch with those the run started; the main checkout's other sessions stay there
+   */
+  moved?: string[]
+  /**
    * Provisional: stored as the promote began, before it went through (the promote's own result replaces it). A server
    * stopped meanwhile gives the branch back on recovery if the promote went through
    */

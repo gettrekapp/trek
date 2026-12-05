@@ -666,7 +666,7 @@ export function coreTools(agentIds: readonly string[], mcpAgentIds: readonly str
     {
       name: 'run_workflow',
       description:
-        "Run a workflow now, as Trek's Run button does: only a Run by hand workflow that is on and has no problems (runnable in list_workflows; a missing quick button or session type doesn't stop it: that step fails when it runs); a workflow that starts on a schedule, a PR event, a task or a ticket is tested from Trek. Returns { runId, status } (running, or queued behind another run): follow it with get_workflow_run. Pass your $TREK_TERMINAL_ID as terminalId: a session a run of this workflow started can't start it again.",
+        "Run a workflow now, as Trek's Run button does: only a Run by hand workflow that is on and has no problems (runnable in list_workflows; a missing quick button or session type doesn't stop it: that step fails when it runs); a workflow that starts on a schedule, a PR event, a task or a ticket is tested from Trek. A workflow with a Promote step moves its branch into the main checkout unattended, with no window to confirm it. Returns { runId, status } (running, or queued behind another run): follow it with get_workflow_run. Pass your $TREK_TERMINAL_ID as terminalId: a session a run of this workflow started can't start it again.",
       inputSchema: {
         type: 'object',
         properties: {

@@ -1959,6 +1959,7 @@ running when the server stopped is `interrupted`, never repeated.
 
 **Promote and Return from primary** (`workflowPrimary`). Two steps take a repository's main checkout for the run's
 branch and give it back, unattended: no window confirms them, unlike `promote_to_primary`. Both need a worktree.
+An agent's `run_workflow` can start an enabled workflow with a Promote, so it is a promote no window confirms.
 - **Promote** (`action.promote`) acts on the run's worktree (its `subject`). Before anything else, each time it runs,
   it fails `this run's worktree is gone` (no worktree, or it no longer exists), `this run's worktree is already the
   main checkout`, `the worktree has no branch (detached HEAD)`, `this run already has a main checkout; return it
@@ -1986,7 +1987,7 @@ branch and give it back, unattended: no window confirms them, unlike `promote_to
   - The first in line, when the main checkout is free, runs the step again (in the same step record, with its
     `queuedAt` and `timeoutAt`): it looks once more, and goes back to waiting if it is no longer free. The wait is
     stored with the run, so a restart re-arms it with its `queuedAt`; at `timeoutAt` (`timeoutMinutes`, default 60) the
-    step fails `the main checkout wasn't free within <n> minutes`, at once when that time passed while the server was
+    step fails `the main checkout wasn't free within <n> minutes` (`1 minute` for 1), at once when that time passed while the server was
     stopped.
   - When its turn comes it promotes as `worktree.promote` does, in the server (`promoteToPrimary`), with the teardown
     items `worktree.teardownPlan {op: 'promote'}` ticks by default (`defaultTeardown`). Nobody is there to tick the
@@ -1994,6 +1995,7 @@ branch and give it back, unattended: no window confirms them, unlike `promote_to
     (a participant whose plan failed), and `<label> is running and a promote would leave it behind; stop it first`
     (`<a>, <b>, <c> and <n> more are running and a promote would leave them behind; stop them first` for more: an
     item running but not ticked by default, which would be left behind with its worktree gone).
+  - A busy agent in the worktree is stopped and resumed in the main checkout, as with a window's promote.
   - Besides promote's own refusals (`worktree.promote`'s errors, as their messages), it refuses, both before and
     inside the repository's lock, a main checkout no longer on its default branch (`the main checkout <path> isn't on
     <branch>`), and files in the worktree flagged skip-worktree or assume-unchanged whose changes a promote would lose
@@ -2006,7 +2008,7 @@ branch and give it back, unattended: no window confirms them, unlike `promote_to
     `[branch]`) act there; `concurrencyKey` doesn't change. Sessions that moved keep their ids, so a later Send prompt
     or Run quick button naming an earlier step still reaches its session; a session the promote closed is gone for it:
     `step <id>'s session is gone`. The run then *holds* the main checkout: `run.primary` `{repositoryId, branch,
-    mainWorktreeId, at}`. The worktree history records `promoted` on the branch, as `trek` with the run's reason.
+    mainWorktreeId, at, moved}` (`moved`: the ids of the sessions the promote moved). The worktree history records `promoted` on the branch, as `trek` with the run's reason.
   - Just before the promote begins (after its last cancel check) the step stores `promotingAt` and a provisional hold
     (`primary.promoting: true`); the promote's result replaces it. A promote that throws drops it, so the run holds
     nothing (On error applies).
@@ -2022,14 +2024,18 @@ branch and give it back, unattended: no window confirms them, unlike `promote_to
     worktree steps fail as in a run with no worktree.
   - Otherwise it demotes as `worktree.demote` does (`demoteFromPrimary`), recorded as `demoted` by `trek` with the
     run's reason: the branch and its uncommitted work go into a new worktree at the default path, and the main
-    checkout goes back to its default branch. Any other failure (`<path> already exists`, `this server can't return
+    checkout goes back to its default branch. Only the run's own sessions follow the branch (`demoteFromPrimary`'s
+    `carry`): those in `primary.moved` and those the run started (`Session.context` `{kind: 'workflow', runId}` of this
+    run); the user's other sessions in the main checkout stay there, as sessions that can't follow do. A window's
+    `worktree.demote` still takes every session that can follow. Any other failure (`<path> already exists`, `this server can't return
     from a workflow`, …) fails the step and keeps the hold; the automatic return tries again when the run ends.
   - Afterwards the subject is the new worktree, the run holds nothing, and the next run in line may take the main
     checkout. `outputs` are `{worktreeId, notes}`.
 - **Who follows the branch.** When a Promote, Return, automatic return or dropped hold moves a run's subject off a
   worktree, the runs of the same workflow queued behind it (`concurrency: queue`, same `concurrencyKey`) on that
   worktree move with it; their `concurrencyKey` stays. A run left with no worktree leaves them as they are.
-- **Automatic return.** A run that ends while it holds a main checkout gives it back as Return does, whatever ended it:
+- **Automatic return.** A run that ends while it holds a main checkout gives it back as Return does (only its own
+  sessions follow the branch), whatever ended it:
   an End, a failure, a cancel, or a restart that interrupted it. The run's status doesn't change. The server adds one
   note to `run.notes`, and the hold goes whatever happened:
   - `Returned <branch> from the main checkout to <path>`: the subject is then the new worktree.
@@ -2065,7 +2071,9 @@ branch and give it back, unattended: no window confirms them, unlike `promote_to
   <path> isn't on <branch>`, or another `CONFLICT`) instead of making it wait. A promote or demote can't be aborted
   part-way. A promote that throws after it could not put things back (`… so it was not put back: it is on <branch>
   …`) leaves the branch in the main checkout with no hold, so nothing gives it back: its error says what to check,
-  and runs in line wait until the main checkout is free again. Ended runs are pruned to `MAX_KEPT_RUNS` per workflow;
+  and runs in line wait until the main checkout is free again. A main checkout loaded in another project (with
+  running sessions there) makes Return fail `IN_USE` (`<path> has running sessions in <project>; unload it there
+  first`), and the automatic return then notes it (`Couldn't return <branch> from the main checkout: …`). Ended runs are pruned to `MAX_KEPT_RUNS` per workflow;
   in theory one still giving its main checkout back could be pruned first.
 
 **Sessions.** A session that Start agent (or with `workflowTrekSteps` Run quick button) starts carries the server-only `Session.context`

@@ -77,9 +77,10 @@ export interface WorkflowEnv {
   promote?(projectId: string, worktreeId: string, reason: string, signal?: AbortSignal): Promise<PrimaryPromoted>
   /**
    * W6b: moves the main checkout's branch back into a new worktree (`worktree.demote`), recorded as Trek with `reason`.
-   * Rejects with details.reason `primaryMoved` when the main checkout isn't on `branch`
+   * Rejects with details.reason `primaryMoved` when the main checkout isn't on `branch`. `run`: only the run's own
+   * sessions in the main checkout follow the branch (those in `moved`, and those it started); the others stay there
    */
-  demote?(projectId: string, repositoryId: string, branch: string, reason: string, signal?: AbortSignal): Promise<PrimaryDemoted>
+  demote?(projectId: string, repositoryId: string, branch: string, reason: string, signal?: AbortSignal, run?: { runId: string; moved: readonly string[] }): Promise<PrimaryDemoted>
   /** Ticket writes (W3b), through the ticket provider on in the project that owns the id; a failure rejects with the step error's text */
   tickets: {
     /** The status names a Set ticket status step can pick (`workflow.ticketStatuses`); never rejects for the provider */
@@ -502,12 +503,15 @@ const promoteStep: NodeHandler = {
       inputs: { branch },
       outputs: { branch: r.branch, notes: r.ignoredCount > 0 ? [...r.notes, ignored] : r.notes },
       subject: { repositoryId, worktreeId: r.mainWorktreeId },
-      primary: { repositoryId, branch: r.branch, mainWorktreeId: r.mainWorktreeId, at: ctx.env.now() }
+      primary: { repositoryId, branch: r.branch, mainWorktreeId: r.mainWorktreeId, at: ctx.env.now(), moved: r.moved }
     }
   },
   // The engine wakes a waiting Promote by running it again (above); only its time limit resumes it
   resume: (ctx, event) => {
-    if (event.kind === 'timeout') throw new StepError(`the main checkout wasn't free within ${minutes(ctx.node.config.timeoutMinutes, 60)} minutes`)
+    if (event.kind === 'timeout') {
+      const n = minutes(ctx.node.config.timeoutMinutes, 60)
+      throw new StepError(`the main checkout wasn't free within ${n} ${n === 1 ? 'minute' : 'minutes'}`)
+    }
     throw new StepError('the promote was resumed without its turn')
   }
 }
@@ -521,11 +525,14 @@ export type GiveBack =
   | { kind: 'moved' }
   | { kind: 'failed'; message: string }
 
-/** W6b: demotes the run's branch out of the main checkout it holds (Return, and the engine's automatic return). Never rejects. */
-export async function giveBack(env: WorkflowEnv, projectId: string, held: RunPrimary, reason: string, signal?: AbortSignal): Promise<GiveBack> {
+/**
+ * W6b: demotes the run's branch out of the main checkout it holds (Return, and the engine's automatic return); only the
+ * run's own sessions follow it (those its Promote moved, and those it started). Never rejects.
+ */
+export async function giveBack(env: WorkflowEnv, run: { id: string; projectId: string }, held: RunPrimary, reason: string, signal?: AbortSignal): Promise<GiveBack> {
   if (!env.demote) return { kind: 'failed', message: "this server can't return from a workflow" }
   try {
-    return { kind: 'returned', ...(await env.demote(projectId, held.repositoryId, held.branch, reason, signal)) }
+    return { kind: 'returned', ...(await env.demote(run.projectId, held.repositoryId, held.branch, reason, signal, { runId: run.id, moved: held.moved ?? [] })) }
   } catch (err) {
     if ((err as { details?: { reason?: unknown } } | null)?.details?.reason === 'primaryMoved') return { kind: 'moved' }
     // Anything else, an AbortError included (the env checks the signal only before the demote starts, so an abort
@@ -546,7 +553,7 @@ const returnFromPrimary: NodeHandler = {
     const held = ctx.run.primary
     if (!held) throw new StepError("this run doesn't have the main checkout")
     ctx.signal?.throwIfAborted()
-    const r = await giveBack(ctx.env, ctx.project.id, held, reasonOf(ctx), ctx.signal)
+    const r = await giveBack(ctx.env, { id: ctx.run.id, projectId: ctx.project.id }, held, reasonOf(ctx), ctx.signal)
     if (r.kind === 'moved') throw new StepError(`the main checkout isn't on ${held.branch} any more`, undefined, undefined, true)
     if (r.kind === 'failed') throw new StepError(r.message)
     return {
@@ -753,7 +760,6 @@ export const NODE_HANDLERS: Record<NodeKind, NodeHandler> = {
   'action.customTags': customTags,
   'action.speak': speakHandler(),
   'action.promote': promoteStep,
-  // W6b: built in Task 5 of the W6b plan
   'action.returnFromPrimary': returnFromPrimary,
   'decide.ask': { run: decide },
   'decide.request': requestDecision

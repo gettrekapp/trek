@@ -489,7 +489,7 @@ try {
       wfNode('wt1', 'action.createWorktree', 280, { repositoryId, branch: '{{ inputs.branch }}' }),
       wfNode('agent1', 'action.startAgent', 560, { prompt: 'Look around', wait: true }),
       wfNode('promote1', 'action.promote', 840, { timeoutMinutes: 2 }),
-      wfNode('qb1', 'action.quickButton', 1120, { buttonId: 'linear-plan', where: 'step', from: 'agent1', inputs: { TICKET: 'ENG-8' } }),
+      wfNode('qb1', 'action.quickButton', 1120, { buttonId: 'linear-plan', where: 'step', from: 'agent1', inputs: { TICKET: 'ENG-8' }, wait: true }),
       wfNode('return1', 'action.returnFromPrimary', 1400),
       wfNode('end', 'logic.end', 1680)
     ],
