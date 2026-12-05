@@ -240,7 +240,7 @@ export function validateWorkflow(draft: Graph, refs?: WorkflowRefs): WorkflowPro
       // W7a: a Start agents step has a tab per agent: `agent` picks one by its key
       if (named && from?.kind === 'action.startAgents') {
         const agent = typeof n.config.agent === 'string' ? n.config.agent : ''
-        if (agent === '') problems.push(err(`Choose which agent of ${from.id}`, n.id, { field: 'agent' }))
+        if (agent === '') problems.push(err(`${from.id} started several agents; choose which one this step uses`, n.id, { field: 'agent' }))
         else if (!startAgentsKeys(from.config).includes(agent)) problems.push(err(`${from.id} has no agent ${agent}`, n.id, { field: 'agent' }))
       }
     }

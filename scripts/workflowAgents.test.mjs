@@ -101,12 +101,12 @@ test("each agent's prompt and title are templates checked against the step's sco
 test('Send prompt and Run quick button in a Start agents tab need an agent of that step', () => {
   const team = node('team', 'action.startAgents', three())
   const send = (config) => line([team, node('p', 'action.sendPrompt', { from: 'team', prompt: 'go', ...config })])
-  assert.deepEqual(errors(send({})), ['p:agent:Choose which agent of team'])
+  assert.deepEqual(errors(send({})), ['p:agent:team started several agents; choose which one this step uses'])
   assert.deepEqual(errors(send({ agent: 'zoro' })), ['p:agent:team has no agent zoro'])
   assert.deepEqual(errors(send({ agent: 'franky' })), [])
-  assert.deepEqual(errors(send({ agent: 3 })), ["p:agent:Agent must be an agent's key", 'p:agent:Choose which agent of team'])
+  assert.deepEqual(errors(send({ agent: 3 })), ["p:agent:Agent must be an agent's key", 'p:agent:team started several agents; choose which one this step uses'])
   const button = (config) => line([team, node('q', 'action.quickButton', { buttonId: 'qb1', where: 'step', from: 'team', inputs: { TICKET: 'x' }, ...config })])
-  assert.deepEqual(errors(button({}), REFS), ['q:agent:Choose which agent of team'])
+  assert.deepEqual(errors(button({}), REFS), ['q:agent:team started several agents; choose which one this step uses'])
   assert.deepEqual(errors(button({ agent: 'nami' }), REFS), [])
   // An agent on a step whose from is a plain Start agent is ignored
   assert.deepEqual(errors(line([node('a', 'action.startAgent', { prompt: 'x' }), node('p', 'action.sendPrompt', { from: 'a', prompt: 'go', agent: 'luffy' })])), [])
