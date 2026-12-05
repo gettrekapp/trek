@@ -124,6 +124,8 @@ test("primaryLines: holding the main checkout, moving into it, waiting for it wi
 test("the editor's summaries and lines for Promote and Return", () => {
   assert.equal(nodeSummary(node('p', 'action.promote')), 'Waits up to 60 minutes for the main checkout')
   assert.equal(nodeSummary(node('p', 'action.promote', { timeoutMinutes: 5 })), 'Waits up to 5 minutes for the main checkout')
+  assert.equal(nodeSummary(node('p', 'action.promote', { timeoutMinutes: 1 })), 'Waits up to 1 minute for the main checkout')
+  for (const bad of [0, 1441, -3, 2.5, '30']) assert.equal(nodeSummary(node('p', 'action.promote', { timeoutMinutes: bad })), 'Waits up to 60 minutes for the main checkout', String(bad))
   assert.equal(nodeSummary(node('r', 'action.returnFromPrimary')), 'Back into a worktree')
   assert.equal(PROMOTE_HINT, "Waits until the main checkout is on the default branch (main or master) with no changes, then moves this run's branch there. The worktree folder is removed (its ignored files with it).")
   assert.equal(RETURN_HINT, 'Moves the branch back into a new worktree; the main checkout goes back to the default branch.')

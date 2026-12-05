@@ -992,8 +992,11 @@ export function nodeSummary(n: WorkflowNode, refs?: WorkflowRefs, missing: Missi
       return customTagsSummary(c, refs)
     case 'action.speak':
       return firstLine(c.text) || 'Nothing to say yet'
-    case 'action.promote':
-      return `Waits up to ${Number.isInteger(c.timeoutMinutes) ? (c.timeoutMinutes as number) : 60} minutes for the main checkout`
+    case 'action.promote': {
+      const t = c.timeoutMinutes
+      const minutes = typeof t === 'number' && Number.isInteger(t) && t >= 1 && t <= 1440 ? t : 60
+      return `Waits up to ${minutes} minute${minutes === 1 ? '' : 's'} for the main checkout`
+    }
     case 'action.returnFromPrimary':
       return 'Back into a worktree'
     case 'decide.ask': {
