@@ -141,11 +141,6 @@ function callerOf(by: { terminalId?: string; sessionTitle?: string; reason?: str
   }
 }
 
-/**
- * What get_workflow_run returns: the summary, the run's inputs, who started or cancelled it over MCP, its
- * last steps (at most MAX_SHOWN_STEPS, and as many of the newest as fit in MAX_STEPS_JSON characters of
- * JSON), and the decision it waits on
- */
 /** W7b: a Start agent(s) record's findings (its pass), cut as the run's other data; none when it has none or isn't one */
 function findingsOfStep(run: WorkflowRun, index: number): { findings?: unknown } {
   if (!FINDING_STEPS.includes(run.steps[index].kind)) return {}
@@ -153,6 +148,11 @@ function findingsOfStep(run: WorkflowRun, index: number): { findings?: unknown }
   return found.total > 0 ? { findings: cutStrings(found) } : {}
 }
 
+/**
+ * What get_workflow_run returns: the summary, the run's inputs, who started or cancelled it over MCP, its
+ * last steps (at most MAX_SHOWN_STEPS, and as many of the newest as fit in MAX_STEPS_JSON characters of
+ * JSON), and the decision it waits on
+ */
 export function describeRun(project: Project, run: WorkflowRun) {
   const first = Math.max(0, run.steps.length - MAX_SHOWN_STEPS)
   const decision = waitingDecision(run)
