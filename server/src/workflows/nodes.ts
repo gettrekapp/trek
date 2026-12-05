@@ -458,8 +458,7 @@ const workFindings: NodeHandler = {
     // shifts it. Findings are never removed, so every id is still there on a later pass
     const ids = step?.progress?.ids ?? findingsToWork(run, idList(c.from), workFindingsSeverities(c), step?.startedAt ?? ctx.env.now()).map((f) => f.id)
     const items = ids.map((id) => (run.findings ?? []).find((f) => f.id === id))
-    if (items.some((f) => !f)) throw new StepError('a finding this step works through is missing from the run')
-    const total = items.length
+    const total = ids.length
     const where = c.where === 'step' ? 'step' : 'new'
     if (total === 0) return { port: 'next', inputs: { where, total }, outputs: { done: 0, total, sessionId: null }, progress: { index: 0, total, ids } }
     const index = Math.min(step?.progress?.index ?? 0, total)
@@ -467,6 +466,7 @@ const workFindings: NodeHandler = {
     const progress: StepProgress = { index, total, ids }
     /** A failure at this finding: its place and what was done are kept on the step */
     const fail = (message: string): StepError => Object.assign(new StepError(message, { done: index, total, sessionId }), { progress })
+    if (items.some((f) => !f)) throw fail('a finding this step works through is missing from the run')
     // Not reached by the engine (resume ends the step after the last finding); a record that somehow got here ends it
     if (index >= total) return { port: 'next', outputs: { done: total, total, sessionId }, progress: { index: total, total, ids } }
     const values = { ...ctx.values, finding: findingValues(items[index]!) }
@@ -507,6 +507,7 @@ const workFindings: NodeHandler = {
     const step = ctx.run.steps?.findLast((s) => s.nodeId === ctx.node.id)
     const total = step?.progress?.total ?? 0
     const index = step?.progress?.index ?? 0
+    // Absent only on a record made before the list was kept by id (W7b, unreleased): the next pass then picks it again
     const ids = step?.progress?.ids
     const sessionId = step?.sessionId ?? null
     const n = minutes(ctx.node.config.timeoutMinutes, 60)

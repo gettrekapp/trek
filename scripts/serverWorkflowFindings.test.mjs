@@ -475,3 +475,13 @@ test('a first pass that fails before any session (worktree gone, session type go
     'failed', "the session type deleted isn't in this project any more", { done: 0, total: 1, sessionId: null }, 3
   ])
 })
+
+test("a finding id the step works through that is missing from the run fails it at its place (the handler alone)", async () => {
+  const progress = { index: 1, total: 2, ids: ['f1', 'f9'] }
+  const ctx = {
+    project: { id: 'p1' }, node: fix(), values: {}, env: { now: () => 1 },
+    run: { id: 'r', workflowId: 'w1', workflowName: 'Ship', subject: null, findings: [{ id: 'f1', nodeId: 'team', pass: 1, sessionId: 's1', agent: 'luffy', severity: 'minor', title: 'T', at: 1 }], steps: [{ nodeId: 'fix', kind: 'action.workFindings', status: 'running', sessionId: 's4', progress, startedAt: 1 }] }
+  }
+  await assert.rejects(NODE_HANDLERS['action.workFindings'].run(ctx), (e) =>
+    e.message === 'a finding this step works through is missing from the run' && JSON.stringify([e.outputs, e.progress]) === JSON.stringify([{ done: 1, total: 2, sessionId: 's4' }, progress]))
+})
