@@ -166,6 +166,19 @@ function loops(ids: Iterable<string>, succ: (id: string) => string[]): string[][
   return found
 }
 
+/** The nodes the trigger reaches when every node of `kind` is taken out of the graph */
+function reachableWithout(a: Analysis, kind: NodeKind): Set<string> {
+  const seen = new Set<string>()
+  const stack = a.trigger ? [a.trigger.id] : []
+  while (stack.length) {
+    const id = stack.pop()!
+    if (seen.has(id) || a.nodes.get(id)?.kind === kind) continue
+    seen.add(id)
+    stack.push(...(a.out.get(id)?.values() ?? []))
+  }
+  return seen
+}
+
 /** The steps whose session a Send prompt or a Run quick button in that step's tab can name (W6a adds Run quick button) */
 const SESSION_STEPS: readonly NodeKind[] = ['action.startAgent', 'action.quickButton']
 
@@ -224,6 +237,12 @@ export function validateWorkflow(draft: Graph, refs?: WorkflowRefs): WorkflowPro
         const who = n.kind === 'action.sendPrompt' ? 'Send prompt' : 'Run quick button'
         problems.push(err(`${who} needs that Start agent or Run quick button step to run before it on every path`, n.id, { field: 'from' }))
       }
+    }
+    // W6b: a Return gives back what a Promote took: some Promote (any one) must run before it on every path, so
+    // with every Promote taken out of the graph the trigger can't reach it. A Promote that failed and continued
+    // still counts (the Return then fails at run time)
+    if (n.kind === 'action.returnFromPrimary' && reachableWithout(a, 'action.promote').has(n.id)) {
+      problems.push(err('Return from primary needs a Promote before it on every path', n.id))
     }
     if (n.kind === 'decide.ask' && Array.isArray(n.config.state)) {
       for (const path of n.config.state) {

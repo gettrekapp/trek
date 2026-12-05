@@ -329,6 +329,17 @@ export const NODE_DEFS: Record<NodeKind, NodeDef> = {
     expressions: (c) => template(c, 'branch'),
     setsSubject: true
   }),
+  // W6b: the run's branch into its repository's main checkout (waiting until it is free), and back out
+  'action.promote': action('action.promote', 'Promote', {
+    outputs: () => ({ branch: T.string, notes: T.list(T.string) }),
+    check: (c) => wholeIn(c, 'timeoutMinutes', 'Timeout', 1, 1440, true),
+    needsWorktree: true,
+    waits: () => true
+  }),
+  'action.returnFromPrimary': action('action.returnFromPrimary', 'Return from primary', {
+    outputs: () => ({ worktreeId: T.string, notes: T.list(T.string) }),
+    needsWorktree: true
+  }),
   'action.startAgent': action('action.startAgent', 'Start agent', {
     outputs: () => ({ sessionId: T.string, status: SESSION_STATUS }),
     check: (c) => [

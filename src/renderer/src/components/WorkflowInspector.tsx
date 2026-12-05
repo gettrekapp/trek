@@ -390,6 +390,9 @@ function KindFields({ node, draft, scope, disabled, set }: KindProps): React.JSX
           hint="Posted on the worktree's linked pull request, as the account the server is signed in with. At most 10 000 characters, as written and once filled in."
         />
       )
+    case 'action.promote':
+    case 'action.returnFromPrimary':
+      return null
     case 'decide.request':
       return null // StepInspector draws RequestFields, which needs the graph
     case 'action.quickButton':

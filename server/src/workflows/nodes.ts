@@ -573,6 +573,9 @@ export const NODE_HANDLERS: Record<NodeKind, NodeHandler> = {
   'action.quickButton': runQuickButton,
   'action.customTags': customTags,
   'action.speak': speakHandler(),
+  // W6b: built in Tasks 4 and 5 of the W6b plan
+  'action.promote': { run: async () => { throw new StepError("Promote isn't built yet") } },
+  'action.returnFromPrimary': { run: async () => { throw new StepError("Return from primary isn't built yet") } },
   'decide.ask': { run: decide },
   'decide.request': requestDecision
 }
