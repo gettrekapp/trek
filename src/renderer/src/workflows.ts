@@ -6,6 +6,7 @@ import type {
   DecideProviderSetting,
   NodeKind,
   PrTriggerEvent,
+  QuickButtonWhere,
   RunStatus,
   RunTrigger,
   TicketStatuses,
@@ -14,12 +15,14 @@ import type {
   WorkflowInputDraft,
   WorkflowNode,
   WorkflowProblem,
+  WorkflowRefs,
   WorkflowRunSummary,
   WorkflowSettings
 } from '../../shared/model/workflows.ts'
 import { MAX_WORKFLOW_INPUTS, MAX_WORKFLOW_NAME, PR_TRIGGER_EVENTS } from '../../shared/model/workflows.ts'
 import type { TicketStatusChoice } from '../../shared/plugins/tickets.ts'
 import { describeCron, formatWall, validTimeZone } from '../../shared/cron.ts'
+import { templateInputs } from '../../shared/quickButtonTemplate.ts'
 import type { Task } from '../../shared/model/types.ts'
 import type { GitWorktreeInfo } from '../../shared/types'
 import { NODE_DEFS, isNodeKind, ticketTriggerStatuses, triggerNeedsWorktree } from '../../shared/workflows/registry.ts'
@@ -30,19 +33,32 @@ import { localTimeZone } from './workflowGraph.ts'
 // ---- Problems and rows ---------------------------------------------------------------------------
 
 const problemCache = new WeakMap<Workflow, WorkflowProblem[]>()
+/** Per refs object (useWorkflowRefs keeps one while the project's lists are unchanged), then per workflow */
+const refsProblemCache = new WeakMap<WorkflowRefs, WeakMap<Workflow, WorkflowProblem[]>>()
 
-/** The stored workflow's problems; cached per workflow object, which the projection keeps while it is unchanged */
-export function problemsOf(w: Workflow): WorkflowProblem[] {
-  let found = problemCache.get(w)
+/**
+ * The stored workflow's problems; cached per workflow object, which the projection keeps while it is unchanged.
+ * `refs` (W6a, workflowRefsOf over the project): the steps' quick buttons, session types and tags are checked too, as a save does.
+ */
+export function problemsOf(w: Workflow, refs?: WorkflowRefs): WorkflowProblem[] {
+  let cache = problemCache
+  if (refs) {
+    cache = refsProblemCache.get(refs) ?? new WeakMap()
+    refsProblemCache.set(refs, cache)
+  }
+  let found = cache.get(w)
   if (!found) {
-    found = validateWorkflow(w)
-    problemCache.set(w, found)
+    found = validateWorkflow(w, refs)
+    cache.set(w, found)
   }
   return found
 }
 
-/** It has an error: it cannot run or be enabled (the server stores it off) */
-export const isInvalid = (w: Workflow): boolean => hasErrors(problemsOf(w))
+/**
+ * It has an error: it cannot be enabled (the server stores it off). With `refs`, a missing quick button, session type or
+ * tag counts, as a save checks them; without, only the graph's own errors, as starting a run checks (runBlocked)
+ */
+export const isInvalid = (w: Workflow, refs?: WorkflowRefs): boolean => hasErrors(problemsOf(w, refs))
 
 /** By name (any case), then id */
 export function sortWorkflows(list: readonly Workflow[] | undefined): Workflow[] {
@@ -94,13 +110,13 @@ export interface WorkflowRowState {
   invalid: boolean
 }
 
-/** A list row: an active run's state first (running, then waiting, then queued), else the last run's */
-export function listRowState(w: Workflow, active: readonly WorkflowRunSummary[] | undefined): WorkflowRowState {
+/** A list row: an active run's state first (running, then waiting, then queued), else the last run's; `refs` as isInvalid's */
+export function listRowState(w: Workflow, active: readonly WorkflowRunSummary[] | undefined, refs?: WorkflowRefs): WorkflowRowState {
   const mine = activeRunsOf(w.id, active)
   const going = (['running', 'waiting', 'queued'] as const).find((s) => mine.some((r) => r.status === s))
   const mark: RunMark = going ?? w.lastRun?.status ?? 'never'
   const state = !w.enabled && mine.length === 0 ? 'Off' : RUN_MARK_WORDS[mark]
-  return { mark, line: `${triggerSummary(w)} · ${state}`, invalid: isInvalid(w) }
+  return { mark, line: `${triggerSummary(w)} · ${state}`, invalid: isInvalid(w, refs) }
 }
 
 /** The page's notice when the workflow it was on is not in the list: deleted elsewhere, or a stale id */
@@ -122,7 +138,7 @@ export function pickSelection(rows: readonly Workflow[], chosen: string | null, 
   return { selected: found ?? rows[0], missing, notice: missing && !deletedHere.has(chosen) ? WORKFLOW_GONE : null }
 }
 
-/** Why it can't be run now (the Run button's title); null when it can */
+/** Why it can't be run now (the Run button's title); null when it can. References aren't checked: starting a run doesn't (W6a) */
 export function runBlocked(w: Workflow): string | null {
   if (isInvalid(w)) return 'Fix the problems to run it'
   if (!w.enabled) return 'Turn it on to run it'
@@ -793,8 +809,103 @@ const commentSummary = (v: unknown, max = 40): string => {
   return points.length > max ? `${points.slice(0, max - 1).join('')}…` : line
 }
 
-/** A step's config in one line */
-export function nodeSummary(n: WorkflowNode): string {
+// ---- Trek steps (W6a) ----
+
+/** A Run quick button's where: 'new' (the default), 'global' or 'step' */
+export const quickButtonWhereOf = (c: Record<string, unknown>): QuickButtonWhere => (c.where === 'global' || c.where === 'step' ? c.where : 'new')
+
+/** The buttons a Run quick button may name for its where: the Global panel's for 'global', else the worktree terminals' */
+export function quickButtonChoices(refs: WorkflowRefs | undefined, where: QuickButtonWhere): { id: string; label: string }[] {
+  const list = (where === 'global' ? refs?.globalQuickButtons : refs?.quickButtons) ?? []
+  return list.map((b) => ({ id: b.id, label: b.label }))
+}
+
+/** The {INPUT} names of the button `buttonId` in its where's list, in order; [] when it isn't there */
+export function quickButtonInputs(refs: WorkflowRefs | undefined, where: QuickButtonWhere, buttonId: unknown): string[] {
+  const list = (where === 'global' ? refs?.globalQuickButtons : refs?.quickButtons) ?? []
+  const button = list.find((b) => b.id === buttonId)
+  return button ? templateInputs(button.text) : []
+}
+
+/** The inputs kept for the names `asked`, with `name` set to `value` when given; undefined when none is left (the key goes) */
+export function quickButtonInputsWith(inputs: unknown, asked: readonly string[], name?: string, value?: string): Record<string, string> | undefined {
+  const old = inputs && typeof inputs === 'object' && !Array.isArray(inputs) ? (inputs as Record<string, unknown>) : {}
+  const out: Record<string, string> = {}
+  for (const k of asked) {
+    const v = k === name ? value : old[k]
+    if (typeof v === 'string') out[k] = v
+  }
+  return Object.keys(out).length > 0 ? out : undefined
+}
+
+/** A button picked: its id, and the inputs it asks for that are already filled (the others go) */
+export function quickButtonPicked(c: Record<string, unknown>, refs: WorkflowRefs | undefined, buttonId: string): Record<string, unknown> {
+  return { buttonId, inputs: quickButtonInputsWith(c.inputs, quickButtonInputs(refs, quickButtonWhereOf(c), buttonId)) }
+}
+
+/**
+ * Another where picked: a button that isn't in the new where's list is cleared (with its inputs); the earlier step goes
+ * when leaving 'step', the tab title and agent (new tabs' only) when going to it
+ */
+export function quickButtonWhereChanged(c: Record<string, unknown>, refs: WorkflowRefs | undefined, where: QuickButtonWhere): Record<string, unknown> {
+  const patch: Record<string, unknown> = { where }
+  if (typeof c.buttonId === 'string' && c.buttonId !== '' && !quickButtonChoices(refs, where).some((b) => b.id === c.buttonId)) {
+    patch.buttonId = ''
+    patch.inputs = undefined
+  }
+  if (where !== 'step') patch.from = undefined
+  else {
+    patch.title = undefined
+    patch.llm = undefined
+  }
+  return patch
+}
+
+const idsOf = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [])
+
+/** A Custom tags chip clicked in `list`: on there, it goes; off, it is added there (at the end) and taken out of the other list */
+export function customTagsToggled(c: Record<string, unknown>, list: 'add' | 'remove', id: string): { add: string[]; remove: string[] } {
+  const other = list === 'add' ? 'remove' : 'add'
+  const mine = idsOf(c[list])
+  const next = mine.includes(id) ? mine.filter((x) => x !== id) : [...mine, id]
+  const rest = idsOf(c[other]).filter((x) => !(x === id && !mine.includes(id)))
+  return list === 'add' ? { add: next, remove: rest } : { add: rest, remove: next }
+}
+
+const nameOf = (list: ReadonlyArray<{ id: string; name: string }> | undefined, id: string): string => list?.find((t) => t.id === id)?.name ?? id
+
+/** A Run quick button's line: "<button> in a new tab" (the button's label from the project; its id when unknown) */
+function quickButtonSummary(c: Record<string, unknown>, refs: WorkflowRefs | undefined): string {
+  const id = typeof c.buttonId === 'string' ? c.buttonId : ''
+  if (id === '') return 'No button yet'
+  const where = quickButtonWhereOf(c)
+  const choice = refs ? quickButtonChoices(refs, where).find((b) => b.id === id) : undefined
+  const button = choice ? choice.label : refs ? `${id} (not found)` : id
+  const from = typeof c.from === 'string' && c.from !== '' ? c.from : 'a step'
+  const place = where === 'global' ? 'in Global' : where === 'step' ? `in ${from}'s tab` : 'in a new tab'
+  return firstLine(`${button} ${place}`)
+}
+
+/** A Custom tags step's line: "+My Pr −Review" (names from the project; ids when unknown) */
+function customTagsSummary(c: Record<string, unknown>, refs: WorkflowRefs | undefined): string {
+  const parts = [...idsOf(c.add).map((id) => `+${nameOf(refs?.customTags, id)}`), ...idsOf(c.remove).map((id) => `−${nameOf(refs?.customTags, id)}`)]
+  return parts.length > 0 ? firstLine(parts.join(' ')) : 'No tags yet'
+}
+
+/** A Start agent's line: its title or prompt, after its session type's name when it has one */
+function startAgentSummary(c: Record<string, unknown>, refs: WorkflowRefs | undefined): string {
+  const what = firstLine(c.title) || firstLine(c.prompt)
+  if (typeof c.sessionTypeId !== 'string' || c.sessionTypeId === '') return what || 'No prompt yet'
+  const known = refs?.sessionTypes.find((t) => t.id === c.sessionTypeId)
+  const type = known ? known.name : refs ? `${c.sessionTypeId} (not found)` : c.sessionTypeId
+  return firstLine(what ? `${type}: ${what}` : type)
+}
+
+/**
+ * A step's config in one line. `refs` (W6a, the project's lists): a quick button, session type or tag is named by its
+ * label; without them, by its id
+ */
+export function nodeSummary(n: WorkflowNode, refs?: WorkflowRefs): string {
   const c: Record<string, unknown> = n.config ?? {}
   switch (n.kind) {
     case 'trigger.manual':
@@ -824,7 +935,7 @@ export function nodeSummary(n: WorkflowNode): string {
     case 'action.createWorktree':
       return firstLine(c.branch) || 'No branch yet'
     case 'action.startAgent':
-      return firstLine(c.title) || firstLine(c.prompt) || 'No prompt yet'
+      return startAgentSummary(c, refs)
     case 'action.sendPrompt':
       return typeof c.from === 'string' && c.from ? `To ${c.from}: ${firstLine(c.prompt, 60)}` : 'No session yet'
     case 'action.shell':
@@ -842,9 +953,9 @@ export function nodeSummary(n: WorkflowNode): string {
     case 'action.commentOnPr':
       return commentSummary(c.body) || 'Comment on PR'
     case 'action.quickButton':
-      return 'Run quick button'
+      return quickButtonSummary(c, refs)
     case 'action.customTags':
-      return 'Custom tags'
+      return customTagsSummary(c, refs)
     case 'action.speak':
       return firstLine(c.text) || 'Nothing to say yet'
     case 'decide.ask': {

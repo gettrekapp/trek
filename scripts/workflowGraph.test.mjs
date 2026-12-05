@@ -256,6 +256,13 @@ test('quickAddItems: the kinds that can be added, in palette order, matching the
   assert.deepEqual(quickAddItems(base(), 'zzz'), [])
 })
 
+test('quickAddItems (W6a): the Trek steps only with workflowTrekSteps', () => {
+  assert.deepEqual(quickAddItems(base(), 'speak', paletteGroups(true, true, true, true, true)), [])
+  assert.ok(quickAddItems(base(), 'speak', paletteGroups(true, true, true, true, true, true)).includes('action.speak'))
+  assert.ok(quickAddItems(base(), 'quick button', paletteGroups(true, true, true, true, true, true)).includes('action.quickButton'))
+  assert.ok(quickAddItems(base(), 'custom tags', paletteGroups(true, true, true, true, true, true)).includes('action.customTags'))
+})
+
 test('quickAddItems: nothing at the step cap', () => {
   const nodes = Array.from({ length: MAX_WORKFLOW_NODES }, (_, i) => node(`n${i}`, 'logic.end'))
   assert.deepEqual(quickAddItems({ nodes, edges: [] }, ''), [])

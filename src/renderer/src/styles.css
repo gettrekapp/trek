@@ -7019,6 +7019,13 @@ span.wf-strip-item { cursor: default; }
 .wf-trigger-ticket { display: flex; flex-direction: column; gap: 4px; }
 .wf-trigger-ticket .wf-field-hint { margin-top: 2px; }
 
+/* Trek steps (W6a): Custom tags' chips, on (chosen) or off */
+.wf-tag-chips { display: flex; flex-wrap: wrap; gap: 4px; }
+.wf-tag-chip { border: 1px solid var(--border); background: none; color: var(--text-muted); font-family: inherit; font-weight: 400; cursor: pointer; }
+.wf-tag-chip.on { border-color: var(--border-strong); background: var(--bg-lighter); color: var(--text); }
+.wf-tag-chip.gone { font-style: italic; }
+.wf-tag-chip:disabled { cursor: default; opacity: 0.6; }
+
 .workflow-choices-column { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
 .workflow-choices-hint { font-size: 12px; line-height: 1.4; }
 .wf-agent-choice { margin: 0; padding: 0; border: 0; }

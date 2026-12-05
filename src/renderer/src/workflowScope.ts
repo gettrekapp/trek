@@ -143,13 +143,19 @@ export function fieldProblems(kind: FieldKind, text: string, scope: PropertyType
   return found.map((p) => ({ message: p.message, at: p.at, near: nearText(text, p.at) }))
 }
 
-/** The Start agent steps whose session a Send prompt at `nodeId` can use: those that succeeded on every path in */
+/** The kinds whose tab a later step can name, with the label a step of each shows without a title (W6a adds Run quick button) */
+const SESSION_SOURCE_LABEL: Partial<Record<string, string>> = { 'action.startAgent': 'Start agent', 'action.quickButton': 'Run quick button' }
+
+/**
+ * The Start agent and Run quick button steps whose session a Send prompt or a Run quick button at `nodeId` can use:
+ * those that succeeded on every path in
+ */
 export function sessionSources(draft: Draft, nodeId: string): { id: string; label: string }[] {
   const scope = scopeAt(draft, nodeId)
   const steps = scope?.kind === 'object' ? scope.fields.steps : undefined
   if (!steps || steps.kind !== 'object') return []
   return draft.nodes
-    .filter((n) => n.kind === 'action.startAgent')
+    .filter((n) => SESSION_SOURCE_LABEL[n.kind] !== undefined)
     .filter((n) => {
       const out = steps.fields[n.id]
       const session = out?.kind === 'object' ? out.fields.sessionId : undefined
@@ -157,6 +163,6 @@ export function sessionSources(draft: Draft, nodeId: string): { id: string; labe
     })
     .map((n) => {
       const title = typeof n.config.title === 'string' ? n.config.title.trim() : ''
-      return { id: n.id, label: `${title || 'Start agent'} · ${n.id}` }
+      return { id: n.id, label: `${title || SESSION_SOURCE_LABEL[n.kind]} · ${n.id}` }
     })
 }

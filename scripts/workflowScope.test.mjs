@@ -110,6 +110,17 @@ test('sessionSources: Start agent steps that succeeded on every path in', () => 
   assert.deepEqual(sessionSources(cont, 'prompt1'), [])
 })
 
+test('sessionSources (W6a): Run quick button steps too, by their title or kind', () => {
+  const d = {
+    inputs: [],
+    nodes: [node('trigger', 'trigger.manual'), node('button1', 'action.quickButton', { buttonId: 'qb1', where: 'new' }), node('agent1', 'action.startAgent', { prompt: 'p' }), node('prompt1', 'action.sendPrompt', { from: '', prompt: 'x' }), node('end', 'logic.end')],
+    edges: [edge('trigger', 'next', 'button1'), edge('button1', 'next', 'agent1'), edge('agent1', 'next', 'prompt1'), edge('prompt1', 'next', 'end')]
+  }
+  assert.deepEqual(sessionSources(d, 'prompt1'), [{ id: 'button1', label: 'Run quick button · button1' }, { id: 'agent1', label: 'Start agent · agent1' }])
+  const titled = { ...d, nodes: d.nodes.map((n) => (n.id === 'button1' ? { ...n, config: { ...n.config, title: 'Plan' } } : n)) }
+  assert.equal(sessionSources(titled, 'prompt1')[0].label, 'Plan · button1')
+})
+
 test('completionAt (expr): nothing in operator position, after a value and a space', () => {
   const paths = scopePaths(scopeForStep(draft(), 'if1'))
   assert.equal(completionAt('inputs.env in', 13, paths, 'expr'), null)
