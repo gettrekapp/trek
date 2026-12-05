@@ -527,6 +527,9 @@ test('workflow.save (W6a): a step naming a quick button, session type or custom 
   const ok = await s.call('workflow.save', { workflow: flow({ buttonId: 'qb1', inputs: { TICKET: 'ENG-1' } }) })
   assert.deepEqual(ok.result.problems, [])
   assert.equal(s.projects.require('p1').workflows.find((w) => w.id === ok.result.id).enabled, true)
+  // A worktree button's id under where 'global' names the Global list, which lacks it
+  const globalWhere = await s.call('workflow.save', { workflow: flow({ buttonId: 'qb1', where: 'global', inputs: { TICKET: 'ENG-1' } }) })
+  assert.deepEqual(globalWhere.result.problems, [{ severity: 'error', nodeId: 'q', field: 'buttonId', message: "that quick button isn't in this project" }])
   // Session type and custom tags
   const typed = await s.call('workflow.save', { workflow: draft({
     nodes: [node('t', 'trigger.manual'), node('a', 'action.startAgent', { prompt: 'hi', sessionTypeId: 'nope' }), node('c', 'action.customTags', { add: ['ct1', 'zz'], remove: [] }), node('end', 'logic.end')],

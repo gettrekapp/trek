@@ -4,10 +4,9 @@
 import type { Project } from '../../../src/shared/model/types'
 import type { PendingWorkflowDecision, TriggerKind, Workflow, WorkflowRun } from '../../../src/shared/model/workflows.ts'
 import { NODE_DEFS, isNodeKind, isTriggerKind } from '../../../src/shared/workflows/registry.ts'
-import { validateWorkflow } from '../../../src/shared/workflows/validate.ts'
+import { referenceProblems, validateWorkflow, workflowRefsOf } from '../../../src/shared/workflows/validate.ts'
 import { codedError } from '../errors.ts'
 import { pendingDecisionsOf } from '../workflows/engine.ts'
-import { workflowRefsOf } from '../workflows/model.ts'
 import { subjectWorktree } from '../workflows/values.ts'
 
 const bad = (message: string): Error => codedError('BAD_REQUEST', message)
@@ -66,16 +65,16 @@ export function resolveWorkflow(project: Project, ref: unknown): Workflow {
  */
 export function describeWorkflow(w: Workflow, settings: Project['settings']) {
   const trigger = triggerOf(w)
-  const errors = (refs?: Parameters<typeof validateWorkflow>[1]) => validateWorkflow(w, refs).filter((p) => p.severity === 'error')
-  const problems = errors(workflowRefsOf(settings)).map((p) => (p.nodeId ? `${p.nodeId}: ${p.message}` : p.message))
-  const startable = problems.length === 0 || errors().length === 0
+  const graphErrors = validateWorkflow(w).filter((p) => p.severity === 'error')
+  const refErrors = referenceProblems(w.nodes, workflowRefsOf(settings)).filter((p) => p.severity === 'error')
+  const problems = [...graphErrors, ...refErrors].map((p) => (p.nodeId ? `${p.nodeId}: ${p.message}` : p.message))
   return {
     id: w.id,
     name: w.name,
     description: w.description ?? '',
     enabled: w.enabled,
     trigger: trigger ? trigger.slice('trigger.'.length) : null,
-    runnable: trigger === 'trigger.manual' && w.enabled && startable,
+    runnable: trigger === 'trigger.manual' && w.enabled && graphErrors.length === 0,
     ...(problems.length > 0 ? { problems: problems.slice(0, MAX_LISTED_PROBLEMS) } : {}),
     inputs: w.inputs.map((i) => ({ name: i.key, label: i.label, type: i.type, required: i.required, ...(i.type === 'enum' ? { values: i.options ?? [] } : {}) })),
     lastRun: w.lastRun ? { id: w.lastRun.id, status: w.lastRun.status, startedAt: iso(w.lastRun.startedAt) } : null

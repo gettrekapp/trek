@@ -1,7 +1,6 @@
 // Workflows on the server: the input checks and the list mutations (PROTOCOL.md, "Workflows").
 // Pure functions; the handlers apply them to the project. A save keeps a workflow with graph
 // problems (autosave works mid-edit) but stores it disabled while any is an error.
-import type { ProjectSettings } from '../../../src/shared/model/types.ts'
 import type { Workflow, WorkflowEdge, WorkflowInput, WorkflowInputDraft, WorkflowNode, WorkflowProblem, WorkflowRefs, WorkflowSettings } from '../../../src/shared/model/workflows.ts'
 import {
   MAX_NODE_CONFIG, MAX_WORKFLOWS, MAX_WORKFLOW_DESCRIPTION, MAX_WORKFLOW_EDGES, MAX_WORKFLOW_INPUTS, MAX_WORKFLOW_NAME, MAX_WORKFLOW_NODES
@@ -109,19 +108,6 @@ export function checkWorkflowInput(raw: unknown): WorkflowInputDraft {
   return {
     ...(raw.id !== undefined ? { id: raw.id as string } : {}),
     name, ...(description ? { description } : {}), enabled: raw.enabled, inputs, nodes, edges, settings: checkSettings(raw.settings)
-  }
-}
-
-/**
- * The project's lists a workflow's steps may name (W6a): what a save and get_workflow's problems check
- * references against. Starting a run never does (a step naming a deleted one fails when it runs).
- */
-export function workflowRefsOf(settings: ProjectSettings): WorkflowRefs {
-  return {
-    quickButtons: settings.terminalButtons ?? [],
-    globalQuickButtons: settings.globalTerminalButtons ?? [],
-    sessionTypes: settings.sessionTypes ?? [],
-    customTags: settings.customTags ?? []
   }
 }
 

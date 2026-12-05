@@ -3,7 +3,7 @@
 import { MAX_HISTORY_FIELD, MAX_HISTORY_REASON } from '../../../src/shared/model/history.ts'
 import type { RunCaller, RunSubject, RunTriggerFields, Workflow } from '../../../src/shared/model/workflows.ts'
 import { isTriggerKind } from '../../../src/shared/workflows/registry.ts'
-import { checkTestTrigger } from '../../../src/shared/workflows/validate.ts'
+import { checkTestTrigger, workflowRefsOf } from '../../../src/shared/workflows/validate.ts'
 import { deepEqual } from '../../../src/shared/sync/jsonDiff.ts'
 import { codedError } from '../errors.ts'
 import { recordSubject } from '../history/record.ts'
@@ -14,7 +14,7 @@ import { decideAvailability } from './decideStatus.ts'
 import { ticketStatuses } from './ticketWrites.ts'
 import { branchTicket } from './ticketWatch.ts'
 import { summaryOf, type WorkflowEngine } from './engine.ts'
-import { checkWorkflowInput, deleteWorkflow, findWorkflow, saveWorkflow, workflowRefsOf } from './model.ts'
+import { checkWorkflowInput, deleteWorkflow, findWorkflow, saveWorkflow } from './model.ts'
 import { isActive, type WorkflowRunStore } from './runStore.ts'
 
 type Handler = (params: any, ctx: V2Context) => unknown

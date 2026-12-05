@@ -246,8 +246,29 @@ export function validateWorkflow(draft: Graph, refs?: WorkflowRefs): WorkflowPro
   return sortProblems(problems, order)
 }
 
-/** W6a: steps naming a quick button, session type or custom tag the project doesn't have */
-function referenceProblems(nodes: readonly WorkflowNode[], refs: WorkflowRefs): WorkflowProblem[] {
+/** The project settings a workflow's steps may name (W6a): the server's ProjectSettings and the renderer's project both fit */
+export interface WorkflowRefSettings {
+  terminalButtons?: WorkflowRefs['quickButtons']
+  globalTerminalButtons?: WorkflowRefs['globalQuickButtons']
+  sessionTypes?: WorkflowRefs['sessionTypes']
+  customTags?: WorkflowRefs['customTags']
+}
+
+/**
+ * The project's lists a workflow's steps may name (W6a): what a save, list_workflows' problems and the editor check
+ * references against. Starting a run never does (a step naming a deleted one fails when it runs).
+ */
+export function workflowRefsOf(settings: WorkflowRefSettings): WorkflowRefs {
+  return {
+    quickButtons: settings.terminalButtons ?? [],
+    globalQuickButtons: settings.globalTerminalButtons ?? [],
+    sessionTypes: settings.sessionTypes ?? [],
+    customTags: settings.customTags ?? []
+  }
+}
+
+/** W6a: steps naming a quick button, session type or custom tag the project doesn't have (validateWorkflow's, unsorted) */
+export function referenceProblems(nodes: readonly WorkflowNode[], refs: WorkflowRefs): WorkflowProblem[] {
   const out: WorkflowProblem[] = []
   for (const n of nodes) {
     const c = n.config
