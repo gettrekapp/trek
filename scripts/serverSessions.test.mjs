@@ -1626,6 +1626,19 @@ test('agentFor (Workflows W6a): the agent a new session there would get, as star
   assert.throws(() => s.sessions.agentFor(s.projectId, true, { provider: 'nope' }), /llm.provider must be a known provider/)
 })
 
+test('start (Workflows W6a pin): a Global session of a type runs the Global agent, not the type\'s own; a pick still wins', (t) => {
+  const s = setup(t, { llm: { llmDefault: { provider: 'gemini' }, providers: {} } })
+  s.projects.apply(s.projectId, (d) => {
+    d.settings.globalLlm = { provider: 'claude' }
+    d.settings.sessionTypes = [{ id: 'rev', name: 'Review', systemPrompt: 'Review it', initialMessage: 'go', llm: { provider: 'codex' } }]
+  })
+  s.sessions.start({ projectId: s.projectId, worktreeId: null, sessionTypeId: 'rev', ...size })
+  s.sessions.start({ projectId: s.projectId, worktreeId: null, sessionTypeId: 'rev', llm: { provider: 'gemini' }, ...size })
+  s.sessions.start({ projectId: s.projectId, worktreeId: 'wx', sessionTypeId: 'rev', ...size })
+  assert.deepEqual(s.project().globalSessions.map((x) => [x.title, x.sessionTypeId, x.llm.provider]), [['Review', 'rev', 'claude'], ['Review', 'rev', 'gemini']])
+  assert.equal(s.wx().sessions[0].llm.provider, 'codex', "in a worktree the type's agent applies")
+})
+
 test('renew: a discovered-id agent (Codex) drops its old id, launches fresh and discovers the new one', async (t) => {
   const s = setup(t)
   const { sessionId } = s.sessions.start({ projectId: s.projectId, worktreeId: null, ...codex, ...size })

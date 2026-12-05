@@ -170,14 +170,14 @@ function sessionOfStep(ctx: NodeRunContext, from: string): string {
   return sessionId
 }
 
-/** A session of the project, in a worktree (`worktreeId`) or the Global panel (null) */
-function findSession(project: Project, sessionId: string): { session: Project['globalSessions'][number]; worktreeId: string | null } | undefined {
+/** A session of the project, in a worktree (`at`: its repository and worktree) or the Global panel (`at` null) */
+function findSession(project: Project, sessionId: string): { session: Project['globalSessions'][number]; at: RunSubject | null } | undefined {
   const global = project.globalSessions.find((s) => s.id === sessionId)
-  if (global) return { session: global, worktreeId: null }
+  if (global) return { session: global, at: null }
   for (const repo of project.repositories) {
     for (const w of repo.worktrees) {
       const session = w.sessions.find((s) => s.id === sessionId)
-      if (session) return { session, worktreeId: w.id }
+      if (session) return { session, at: { repositoryId: repo.id, worktreeId: w.id } }
     }
   }
   return undefined
@@ -214,24 +214,27 @@ const runQuickButton: NodeHandler = {
     if (!button) throw new StepError(`the quick button ${buttonId} isn't in this project any more`)
     const inputs = Object.fromEntries(Object.entries(isObject(c.inputs) ? c.inputs : {}).map(([k, v]) => [k, renderTemplate(str(v), ctx.values)]))
     const found = subjectWorktree(ctx.project, ctx.run.subject)
+    // The worktree the [worktree]/[branch]/… builtins describe: a tab's own worktree when the text goes to a worktree
+    // tab (not the run's, which a later Create worktree may have moved), else the run's while it is there
+    let subject: RunSubject | null = found ? (ctx.run.subject ?? null) : null
     let target: { id: string; title: string; agentSessionId?: string; inWorktree: boolean; provider: string } | null = null
     if (where === 'step') {
       const from = str(c.from)
       const sessionId = sessionOfStep(ctx, from)
+      // Closed, or its worktree removed with it
       const session = findSession(ctx.project, sessionId)
       if (!session) throw new StepError(`step ${from}'s session is gone`)
-      // A tab in a worktree is the run's: its worktree must still be there (the text names it)
-      if (session.worktreeId !== null && !found) throw new StepError("this run's worktree is gone")
+      if (session.at) subject = session.at
       target = {
         id: sessionId, title: session.session.title, ...(session.session.agentSessionId ? { agentSessionId: session.session.agentSessionId } : {}),
-        inWorktree: session.worktreeId !== null && session.worktreeId === found?.worktree.id, provider: session.session.llm.provider
+        inWorktree: session.at !== null, provider: session.session.llm.provider
       }
     } else if (where === 'new' && !found) {
       throw new StepError("this run's worktree is gone")
     }
     const agent = ctx.env.agentLabel?.(ctx.project.id, target ? { provider: target.provider } : { global: where === 'global', ...(c.llm !== undefined ? { llm: c.llm } : {}) }) ?? ''
     const text = quickButtonText({
-      project: ctx.project, text: button.text, inputs, subject: found ? (ctx.run.subject ?? null) : null,
+      project: ctx.project, text: button.text, inputs, subject,
       session: target ? { id: target.id, title: target.title, ...(target.agentSessionId ? { agentSessionId: target.agentSessionId } : {}), inWorktree: target.inWorktree } : null,
       agent, ticketUrl: (id) => ctx.env.ticketUrl?.(ctx.project.id, id) ?? null, now: new Date(ctx.env.now())
     })
@@ -462,7 +465,9 @@ export const NODE_HANDLERS: Record<NodeKind, NodeHandler> = {
         context: { kind: 'workflow', workflowId: ctx.run.workflowId, runId: ctx.run.id, nodeId: ctx.node.id },
         reason: reasonOf(ctx)
       })
-      const inputs = { prompt: prompt ?? '', title: title ?? '', ...(typeId !== undefined ? { sessionTypeId: typeId } : {}), ...(global ? { where: 'global' } : {}) }
+      // What the session got: the type's first message and name stand in for an empty prompt and title (as the manager does)
+      const type = typeId !== undefined ? ctx.project.settings.sessionTypes?.find((t) => t.id === typeId) : undefined
+      const inputs = { prompt: prompt ?? type?.initialMessage ?? '', title: title ?? type?.name ?? '', ...(typeId !== undefined ? { sessionTypeId: typeId } : {}), ...(global ? { where: 'global' } : {}) }
       return sessionStep(ctx, sessionId, inputs, false)
     },
     resume: resumeSessionStep

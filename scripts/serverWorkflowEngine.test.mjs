@@ -996,7 +996,13 @@ function setupW6(workflows, { call, env = {} } = {}) {
   const calls = []
   let s
   s = setup(workflows, {
-    call: call ?? (async (_p, method, params) => { calls.push({ method, params }); return null }),
+    call: call ?? (async (_p, method, params) => {
+      calls.push({ method, params })
+      if (method !== 'worktree.create') return null
+      // A Create worktree: the new worktree appears in the project
+      s.projects.apply('p1', (d) => { d.repositories[0].worktrees.push({ id: 'wt2', name: params.branch, path: `/${params.branch}`, branch: params.branch, isMain: false, loaded: true, sessions: [] }) })
+      return { worktreeId: 'wt2' }
+    }),
     env: {
       startSession: (p) => {
         started.push(p)
@@ -1104,8 +1110,9 @@ test('Start agent (W6a): a session type with no prompt sends the type\'s message
   assert.deepEqual([a.sessionTypeId, a.worktreeId, 'prompt' in a, 'title' in a], ['st1', 'wt1', false, false])
   assert.deepEqual([b.sessionTypeId, b.worktreeId, b.prompt, 'title' in b, b.llm], ['st1', null, 'Look at x', false, { provider: 'codex' }])
   assert.deepEqual([c.sessionTypeId, c.worktreeId, c.prompt, c.title], [undefined, 'wt1', 'plain', 'Ship · c'])
-  assert.deepEqual(run.steps[1].inputs, { prompt: '', title: '', sessionTypeId: 'st1' })
-  assert.deepEqual(run.steps[2].inputs, { prompt: 'Look at x', title: '', sessionTypeId: 'st1', where: 'global' })
+  assert.deepEqual(run.steps[1].inputs, { prompt: 'Check it', title: 'Doctor Chopper', sessionTypeId: 'st1' }, "the type's first message and name, as the session got them")
+  assert.deepEqual(run.steps[2].inputs, { prompt: 'Look at x', title: 'Doctor Chopper', sessionTypeId: 'st1', where: 'global' })
+  assert.deepEqual(run.steps[3].inputs, { prompt: 'plain', title: 'Ship · c' })
 
   const gone = setupW6([w6([node('c', 'action.startAgent', { prompt: 'x', sessionTypeId: 'gone' })])])
   const failed = await gone.run()
@@ -1148,4 +1155,44 @@ test('Custom tags (W6a): adds, removes, keeps order, skips a gone tag on add, no
 
   const fresh = await tagsRun(undefined, { add: ['ct1'] })
   assert.deepEqual(fresh.writes, [{ repoId: 'r1', branch: 'x', customTags: ['ct1'] }])
+})
+
+test('Run quick button (W6a): in a worktree tab, the builtins describe that tab\'s worktree, not one a later Create worktree moved the run to', async () => {
+  const s = setupW6([w6([
+    node('a', 'action.startAgent', { prompt: 'go' }),
+    node('cw', 'action.createWorktree', { repositoryId: 'r1', branch: 'next' }),
+    node('q', 'action.quickButton', { buttonId: 'qb1', where: 'step', from: 'a', inputs: { TICKET: 'T' } })
+  ])])
+  s.projects.apply('p1', (d) => { d.settings.terminalButtons[0].text = '[branch]|[worktree_path]|[worktree_terminal_id]' })
+  const run = await s.run()
+  assert.equal(run.status, 'succeeded', run.error)
+  assert.deepEqual(run.subject, { repositoryId: 'r1', worktreeId: 'wt2' })
+  assert.deepEqual(s.calls.find((c) => c.method === 'session.sendPrompt').params, { sessionId: 's1', text: 'x|/x|s1' })
+})
+
+test('Send prompt (W6a): to the tab a Run quick button started', async () => {
+  const s = setupW6([w6([
+    node('q', 'action.quickButton', { buttonId: 'qb1', where: 'new', inputs: { TICKET: 'T' } }),
+    node('p', 'action.sendPrompt', { from: 'q', prompt: 'and then' })
+  ])])
+  const run = await s.run()
+  assert.equal(run.status, 'succeeded', run.error)
+  assert.deepEqual(s.calls.find((c) => c.method === 'session.sendPrompt').params, { sessionId: 's1', text: 'and then' })
+})
+
+test('Run quick button (W6a): a text that fills empty fails with the button\'s label; a closed tab fails where: step', async () => {
+  const empty = setupW6([w6([node('q', 'action.quickButton', { buttonId: 'qb1', where: 'new' })])])
+  empty.projects.apply('p1', (d) => { d.settings.terminalButtons[0].text = '  [pr_url]  ' })
+  const failed = await empty.run()
+  assert.deepEqual([failed.status, failed.steps[1].error], ['failed', 'the quick button Linear Plan has no text'])
+  assert.equal(empty.started.length, 0)
+
+  // The fake start adds no session: the tab is closed by the time the quick button runs
+  const closed = setupW6([w6([
+    node('a', 'action.startAgent', { prompt: 'go' }),
+    node('q', 'action.quickButton', { buttonId: 'qb1', where: 'step', from: 'a', inputs: { TICKET: 'T' } })
+  ])], { env: { startSession: () => 'sx' } })
+  const r = await closed.run()
+  assert.deepEqual([r.status, r.steps.at(-1).error], ['failed', "step a's session is gone"])
+  assert.deepEqual(closed.calls.filter((c) => c.method === 'session.sendPrompt'), [])
 })

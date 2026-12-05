@@ -273,6 +273,7 @@ export function createWorkflowEnv(ctx: V2Context, options: WorkflowEnvOptions = 
       const registry = agents()
       if (!registry) return ''
       try {
+        // Optional, as agentRegistry above: a test's fake sessions may have no agentFor
         const provider = 'provider' in p ? p.provider : (ctx.sessions as { agentFor?: (projectId: string, global: boolean, llm?: unknown) => { provider: string } }).agentFor?.(projectId, p.global, p.llm)?.provider
         // all(), not get(): get() reads an unknown id as the default agent
         return registry.all().find((a) => a.id === provider)?.label ?? ''
