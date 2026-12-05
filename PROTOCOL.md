@@ -2088,6 +2088,9 @@ have finished: the run stays at one step with one wait (there are no parallel pa
   be empty (the type's first message is sent); a `title` that is absent or renders empty is the type's name, else
   `<workflow name> · <node id> · <key>`. `where`, `wait` and `timeoutMinutes` (1-1440, default 60) are the step's. As
   Start agent, a run without a worktree starts the agents as Global tabs, and one whose worktree is gone fails the step.
+  The step's own check: `Start agents needs 2 to 6 agents`, `Each agent needs a key and a prompt or session type`,
+  `Agent <n> has no key`, `"<key>" isn't a usable key: …`, `"<key>" is used twice`, `<key>: Prompt is empty`,
+  `<key>: choose a session type, or none` (each on its field `agents.<index>.<field>`).
 - Running: every agent is made ready first (its session type looked up, its prompt and title rendered); one that can't
   be fails the step `couldn't start <key>: <message>` with none started. Then each starts in order as Start agent starts
   one (`context: {kind: 'workflow', workflowId, runId, nodeId}`, recorded in the history as `trek`). A start that fails
@@ -2095,7 +2098,9 @@ have finished: the run stays at one step with one wait (there are no parallel pa
   `outputs.agents` lists them. On error applies.
 - Records: `inputs` `{agents: {<key>: {prompt, title, sessionTypeId?}}, where?}` (what each session got); `outputs`
   `{agents: {<key>: {sessionId, status}}}`, stored as soon as the agents start (`status` `started`). The step has no
-  `sessionId` of its own. Later steps read `steps.<id>.agents.<key>.sessionId` and `.status`.
+  `sessionId` of its own. Later steps read `steps.<id>.agents.<key>.sessionId` and `.status`. A step whose start failed
+  records no `inputs`: only `outputs.agents` with the agents it started (none when the first failed or an agent couldn't be
+  made ready).
 - Waiting: with `wait`, the run waits on `{kind: 'sessions', sessionIds, settled, timeoutAt}`. A session settles when it
   reaches what Start agent's wait accepts (`done`, `complete`, `exited`), is gone, or no agent runs it; `settled` is stored
   each time, so a restart keeps it. Once all have settled the step goes on, each agent's `status` its session's then
@@ -2104,7 +2109,8 @@ have finished: the run stays at one step with one wait (there are no parallel pa
   agents' `status` is `timeout`.
 - Later steps: a Send prompt, or a Run quick button with `where: step`, whose `from` is a Start agents step names one
   agent with `agent` (its key); the prompt or button goes to that agent's tab, and the step's `inputs` add `agent`. A Run
-  quick button there picks from the list under that tab (the Global panel's with `where: global`) and fills its session
+  quick button there picks its button from the list under that agent's tab (the Global panel's when the tab is a Global
+  one: the step ran with `where: global` or without a worktree; the checker follows `where` alone) and fills its session
   builtins from it. `agent` on a step whose `from` is another kind is ignored.
 - Cancelling the run leaves its agents running, as Start agent's.
 
