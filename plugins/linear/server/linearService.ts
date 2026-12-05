@@ -40,7 +40,7 @@ const CHIP_FIELDS = 'identifier title url state { name type color }'
 const STATUS_FIELDS = 'identifier state { id name }'
 /** What detailsOf reads of an issue (Workflows W5) */
 const ISSUE_DETAILS_QUERY =
-  'query ($id: String!) { issue(id: $id) { identifier title description priority state { name type } assignee { id name } labels { nodes { name } } } }'
+  'query ($id: String!) { issue(id: $id) { title description priority state { name type } assignee { id name } labels { nodes { name } } } }'
 /** The key's own user (W5: assignedToMe) */
 const VIEWER_QUERY = 'query { viewer { id } }'
 /** Linear's priority number (0 none … 4 low) as TICKET_PRIORITIES names it */
@@ -174,6 +174,7 @@ export function detailsFrom(issue: Record<string, unknown>, viewerId: string): T
   if (!state || !status) throw upstream('the reply has an issue with no status')
   const kind = str(state.type)
   if (!(TICKET_STATUS_KINDS as readonly string[]).includes(kind)) throw upstream(`unknown status kind ${kind || '(none)'}`)
+  // Linear sends integers 0–4; anything else falls back to 'none' on purpose rather than failing the step
   const p = typeof issue.priority === 'number' && Number.isInteger(issue.priority) && issue.priority >= 0 && issue.priority <= 4 ? issue.priority : 0
   const assignee = isRecord(issue.assignee) ? issue.assignee : null
   const assigneeId = assignee ? str(assignee.id) : ''
@@ -182,13 +183,21 @@ export function detailsFrom(issue: Record<string, unknown>, viewerId: string): T
     description: str(issue.description),
     status,
     statusKind: kind as TicketStatusKind,
-    assignee: assignee ? str(assignee.name) || null : null,
+    // null only with no assignee: one without a name is '' so assignee and assignedToMe never contradict
+    assignee: assignee ? str(assignee.name) : null,
     assignedToMe: assigneeId !== '' && assigneeId === viewerId,
     labels: nodesOf(issue.labels)
       .map((l) => str(l.name))
       .filter((name) => name !== ''),
     priority: PRIORITY_NAMES[p]
   }
+}
+
+/** A GraphQL reply's first error message, when the reply has one as a string (a malformed reply has none) */
+function firstError(reply: unknown): string | undefined {
+  if (!isRecord(reply) || !Array.isArray(reply.errors)) return undefined
+  const first: unknown = reply.errors[0]
+  return isRecord(first) && typeof first.message === 'string' ? first.message : undefined
 }
 
 export function createLinearService(options: { key: KeySlot; endpoint?: string; fetch?: typeof fetch; now?: () => number; timeoutMs?: number }): LinearService {
@@ -251,9 +260,10 @@ export function createLinearService(options: { key: KeySlot; endpoint?: string; 
   async function viewerId(apiKey: string, signal?: AbortSignal): Promise<string> {
     const hash = keyHash(apiKey)
     if (viewerMemo?.keyHash === hash) return viewerMemo.id
-    const reply = await request<{ viewer?: { id?: unknown } }>(apiKey, VIEWER_QUERY, {}, signal)
-    const id = typeof reply.data?.viewer?.id === 'string' ? reply.data.viewer.id : ''
-    if (!id) throw upstream(reply.errors?.[0]?.message ?? 'the reply has no viewer')
+    const reply: unknown = await request<unknown>(apiKey, VIEWER_QUERY, {}, signal)
+    const data = isRecord(reply) && isRecord(reply.data) ? reply.data : null
+    const id = data && isRecord(data.viewer) ? str(data.viewer.id) : ''
+    if (!id) throw upstream(firstError(reply) ?? 'the reply has no viewer')
     viewerMemo = { keyHash: hash, id }
     return id
   }
@@ -446,17 +456,20 @@ export function createLinearService(options: { key: KeySlot; endpoint?: string; 
       const apiKey = keyOrThrow()
       const valid = [...new Set(ids.filter((id): id is string => typeof id === 'string' && LINEAR_ISSUE_ID.test(id)))]
       if (valid.length === 0) return {}
+      signal?.throwIfAborted()
       const me = await viewerId(apiKey, signal)
       const answer: Record<string, TicketDetails> = {}
       for (const id of valid) {
         signal?.throwIfAborted()
-        const found = await request<{ issue?: unknown }>(apiKey, ISSUE_DETAILS_QUERY, { id }, signal)
-        const issue = found.data?.issue
+        const found: unknown = await request<unknown>(apiKey, ISSUE_DETAILS_QUERY, { id }, signal)
+        const data = isRecord(found) && isRecord(found.data) ? found.data : null
+        const issue = data ? data.issue : undefined
         if (!isRecord(issue)) {
-          const message = found.errors?.[0]?.message
-          // Linear answers an issue that isn't there (or the key can't see) with "Entity not found"
-          if (message && !ENTITY_NOT_FOUND.test(message)) throw upstream(message)
-          continue
+          const message = firstError(found)
+          // Only Linear's "Entity not found" (no such issue, or the key can't see it) leaves an issue out; any other
+          // reply without the issue is a failure, so a step never reads a ticket as gone when Linear only failed
+          if (message !== undefined && ENTITY_NOT_FOUND.test(message)) continue
+          throw upstream(message ?? 'the reply has no issue')
         }
         answer[id] = detailsFrom(issue, me)
       }
