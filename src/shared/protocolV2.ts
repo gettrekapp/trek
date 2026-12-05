@@ -352,6 +352,11 @@ export const CAPABILITY = {
    * Run quick button
    */
   workflowAgents: 'workflowAgents',
+  /**
+   * Workflows' findings (W7b): the MCP tool report_finding, `WorkflowRun.findings`, Start agent's and Start agents' `findings`
+   * output, the `action.workFindings` node kind and `StepRecord.progress`
+   */
+  workflowFindings: 'workflowFindings',
   /** Tasks: `task.save`, `task.setCompleted`, `task.setArchived`, `task.delete`, `task.reorder`, `task.start`, `Project.tasks` and the `tasksEnabled` setting */
   tasks: 'tasks',
   /** `plugins.install` and `plugins.remove`: a client may install a plugin on the server, or remove one (theme plugins) */

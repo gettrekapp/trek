@@ -22,7 +22,7 @@ test('an empty window has no feature (4e: no file windows)', () => {
 
 test('a server window can have settings editing, the Global panel, the server\'s features and this machine\'s', () => {
   const on = FEATURE_NAMES.filter((name) => V2_FEATURES[name])
-  assert.deepEqual(on, ['docker', 'stacks', 'skills', 'prWatch', 'review', 'moveWorktree', 'reveal', 'openInEditor', 'promote', 'ui', 'automations', 'tasks', 'workflows', 'workflowDecide', 'workflowRequest', 'workflowTriggers', 'workflowWrites', 'workflowTicketTrigger', 'workflowData', 'workflowTrekSteps', 'workflowPrimary', 'workflowAgents', 'history', 'projectHistory', 'mcpTools', 'settingsEdit', 'globalPanel', 'prResolve'])
+  assert.deepEqual(on, ['docker', 'stacks', 'skills', 'prWatch', 'review', 'moveWorktree', 'reveal', 'openInEditor', 'promote', 'ui', 'automations', 'tasks', 'workflows', 'workflowDecide', 'workflowRequest', 'workflowTriggers', 'workflowWrites', 'workflowTicketTrigger', 'workflowData', 'workflowTrekSteps', 'workflowPrimary', 'workflowAgents', 'workflowFindings', 'history', 'projectHistory', 'mcpTools', 'settingsEdit', 'globalPanel', 'prResolve'])
 })
 
 test('moving a worktree to another server follows move (5d)', () => {
@@ -200,4 +200,10 @@ test('Start agents follows workflowAgents (W7a): an older server refuses it', ()
   assert.equal(v2Features(['workflows', 'workflowAgents']).workflowAgents, true)
   assert.equal(v2Features(['workflows', 'workflowPrimary']).workflowAgents, false)
   assert.equal(v2Features(undefined).workflowAgents, false)
+})
+
+test('Work through findings follows workflowFindings (W7b): an older server refuses it', () => {
+  assert.equal(v2Features(['workflows', 'workflowFindings']).workflowFindings, true)
+  assert.equal(v2Features(['workflows', 'workflowAgents']).workflowFindings, false)
+  assert.equal(v2Features(undefined).workflowFindings, false)
 })
