@@ -8,7 +8,7 @@ import type { NodeGroup } from '../../shared/workflows/registry.ts'
 import { NODE_DEFS, isNodeKind, portsOf } from '../../shared/workflows/registry.ts'
 import { reachableSteps } from '../../shared/workflows/validate.ts'
 import type { Graph } from './workflowGraph.ts'
-import { nodeSummary } from './workflows.ts'
+import { nodeSummary, type MissingRef } from './workflows.ts'
 
 /** A step card's data. A type alias, not an interface: React Flow's node data must be a plain record. */
 export type StepCardData = {
@@ -50,9 +50,10 @@ export interface FlowEdge {
   className?: string
 }
 
-/** `refs` (W6a): the project's lists, so a card names its quick button, session type or tags (nodeSummary) */
+/** `refs` (W6a): the project's lists, so a card names its quick button, session type or tags; `missing`: nodeSummary's */
 export function flowNodes(
-  graph: Graph, problems: readonly WorkflowProblem[], status?: ReadonlyMap<string, StepStatus>, result?: ReadonlyMap<string, string>, refs?: WorkflowRefs
+  graph: Graph, problems: readonly WorkflowProblem[], status?: ReadonlyMap<string, StepStatus>, result?: ReadonlyMap<string, string>, refs?: WorkflowRefs,
+  missing: MissingRef = 'notFound'
 ): FlowNode[] {
   const reachable = reachableSteps(graph)
   return graph.nodes.map((n): FlowNode => {
@@ -68,7 +69,7 @@ export function flowNodes(
         nodeId: n.id,
         label: known ? NODE_DEFS[n.kind].label : String(n.kind),
         group: known ? NODE_DEFS[n.kind].group : 'unknown',
-        summary: known ? nodeSummary(n, refs) : 'A step this version of Trek does not know',
+        summary: known ? nodeSummary(n, refs, missing) : 'A step this version of Trek does not know',
         ports: known ? portsOf(n) : [],
         hasInput: !trigger,
         unreachable: !trigger && !reachable.has(n.id),

@@ -887,12 +887,12 @@ export function customTagsToggled(c: Record<string, unknown>, list: 'add' | 'rem
 const nameOf = (list: ReadonlyArray<{ id: string; name: string }> | undefined, id: string): string => list?.find((t) => t.id === id)?.name ?? id
 
 /** A Run quick button's line: "<button> in a new tab" (the button's label from the project; its id when unknown) */
-function quickButtonSummary(c: Record<string, unknown>, refs: WorkflowRefs | undefined): string {
+function quickButtonSummary(c: Record<string, unknown>, refs: WorkflowRefs | undefined, missing: MissingRef): string {
   const id = typeof c.buttonId === 'string' ? c.buttonId : ''
   if (id === '') return 'No button yet'
   const where = quickButtonWhereOf(c)
   const choice = refs ? quickButtonChoices(refs, where).find((b) => b.id === id) : undefined
-  const button = choice ? choice.label : refs ? `${id} (not found)` : id
+  const button = choice ? choice.label : refs && missing === 'notFound' ? `${id} (not found)` : id
   const from = typeof c.from === 'string' && c.from !== '' ? c.from : 'a step'
   const place = where === 'global' ? 'in Global' : where === 'step' ? `in ${from}'s tab` : 'in a new tab'
   return firstLine(`${button} ${place}`)
@@ -905,20 +905,23 @@ function customTagsSummary(c: Record<string, unknown>, refs: WorkflowRefs | unde
 }
 
 /** A Start agent's line: its title or prompt, after its session type's name when it has one; " in Global" for a Global tab */
-function startAgentSummary(c: Record<string, unknown>, refs: WorkflowRefs | undefined): string {
+function startAgentSummary(c: Record<string, unknown>, refs: WorkflowRefs | undefined, missing: MissingRef): string {
   const what = firstLine(c.title) || firstLine(c.prompt)
   const place = c.where === 'global' ? ' in Global' : ''
   if (typeof c.sessionTypeId !== 'string' || c.sessionTypeId === '') return what ? firstLine(`${what}${place}`) : `No prompt yet${place}`
   const known = refs?.sessionTypes.find((t) => t.id === c.sessionTypeId)
-  const type = known ? known.name : refs ? `${c.sessionTypeId} (not found)` : c.sessionTypeId
+  const type = known ? known.name : refs && missing === 'notFound' ? `${c.sessionTypeId} (not found)` : c.sessionTypeId
   return firstLine(`${what ? `${type}: ${what}` : type}${place}`)
 }
 
+/** How a summary names a quick button or session type the project's lists lack: `(not found)` after its id (the editor), or its id alone (a run's snapshot) */
+export type MissingRef = 'notFound' | 'id'
+
 /**
  * A step's config in one line. `refs` (W6a, the project's lists): a quick button, session type or tag is named by its
- * label; without them, by its id
+ * label; without them, by its id. `missing`: how one the lists lack reads (tags always read as their id)
  */
-export function nodeSummary(n: WorkflowNode, refs?: WorkflowRefs): string {
+export function nodeSummary(n: WorkflowNode, refs?: WorkflowRefs, missing: MissingRef = 'notFound'): string {
   const c: Record<string, unknown> = n.config ?? {}
   switch (n.kind) {
     case 'trigger.manual':
@@ -948,7 +951,7 @@ export function nodeSummary(n: WorkflowNode, refs?: WorkflowRefs): string {
     case 'action.createWorktree':
       return firstLine(c.branch) || 'No branch yet'
     case 'action.startAgent':
-      return startAgentSummary(c, refs)
+      return startAgentSummary(c, refs, missing)
     case 'action.sendPrompt':
       return typeof c.from === 'string' && c.from ? `To ${c.from}: ${firstLine(c.prompt, 60)}` : 'No session yet'
     case 'action.shell':
@@ -966,7 +969,7 @@ export function nodeSummary(n: WorkflowNode, refs?: WorkflowRefs): string {
     case 'action.commentOnPr':
       return commentSummary(c.body) || 'Comment on PR'
     case 'action.quickButton':
-      return quickButtonSummary(c, refs)
+      return quickButtonSummary(c, refs, missing)
     case 'action.customTags':
       return customTagsSummary(c, refs)
     case 'action.speak':

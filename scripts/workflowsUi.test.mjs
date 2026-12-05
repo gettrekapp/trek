@@ -844,3 +844,11 @@ test('nodeSummary (W6a): a Global Start agent says " in Global"', () => {
   assert.equal(nodeSummary(step('action.startAgent', { prompt: '', where: 'global' })), 'No prompt yet in Global')
   assert.equal(nodeSummary(step('action.startAgent', { prompt: 'Fix it', where: 'worktree' })), 'Fix it')
 })
+
+test("nodeSummary (W6a): missing 'id' names a reference the project lacks by its id alone (a run's snapshot)", () => {
+  assert.equal(nodeSummary(step('action.quickButton', { buttonId: 'qb9', where: 'new' }), REFS, 'id'), 'qb9 in a new tab')
+  assert.equal(nodeSummary(step('action.quickButton', { buttonId: 'qb1', where: 'new' }), REFS, 'id'), 'Linear Plan in a new tab', 'a known one keeps its label')
+  assert.equal(nodeSummary(step('action.startAgent', { sessionTypeId: 'st9' }), REFS, 'id'), 'st9')
+  assert.equal(nodeSummary(step('action.startAgent', { sessionTypeId: 'st1' }), REFS, 'id'), 'Doctor Chopper')
+  assert.equal(nodeSummary(step('action.quickButton', { buttonId: 'qb9', where: 'new' }), REFS, 'notFound'), 'qb9 (not found) in a new tab')
+})
