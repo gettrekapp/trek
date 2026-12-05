@@ -265,6 +265,11 @@ export interface RunPrimary {
   mainWorktreeId: string
   /** When the run took it (ms) */
   at: number
+  /**
+   * Provisional: stored as the promote began, before it went through (the promote's own result replaces it). A server
+   * stopped meanwhile gives the branch back on recovery if the promote went through
+   */
+  promoting?: true
 }
 
 export type WaitCondition =
