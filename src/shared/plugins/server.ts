@@ -395,6 +395,19 @@ export interface PluginMcpTool {
   call(args: Record<string, unknown>, ctx: { projectId: string; signal?: AbortSignal }): unknown
 }
 
+/** The longest text a Speaker says (one to three short sentences); the voice plugin's speak_summary limit */
+export const MAX_SPOKEN_CHARS = 400
+
+/** Says text aloud in the windows that have the project open (Workflows W6a: the Speak step) */
+export interface Speaker {
+  /**
+   * played false with a reason when nobody would hear it (no window has the project open). Rejects with a coded
+   * error: NOT_CONFIGURED when speech isn't set up, UPSTREAM when the provider fails (its message, never a key).
+   * `source` names who speaks for the windows' bubble ('Workflow: Ship ticket').
+   */
+  speak(projectId: string, text: string, source: string, signal?: AbortSignal): Promise<{ played: boolean; windows: number; reason?: string }>
+}
+
 export interface PluginInstance {
   /** `<id>.<name>` on the wire; they answer whatever a project's enablement (setup is per server) */
   handlers: Record<string, PluginHandler>
@@ -421,6 +434,8 @@ export interface PluginInstance {
   prProvider?: PrServerProvider
   /** It answers workflow Decide steps (Workflows W2a: the typesafe plugin) in the projects where the plugin is on */
   decisionProvider?: DecisionProvider
+  /** It says a Speak step's text aloud (Workflows W6a: the voice plugin) in the projects where the plugin is on */
+  speaker?: Speaker
   /**
    * Its part in a worktree's teardown (plugins E1). It takes part in every project, on or off there
    * (plugins E3), so keep `plan` and `beforeRepoRemove` cheap where the plugin has made nothing.

@@ -26,10 +26,12 @@ export interface VoiceSummaryEvent {
   projectId: string
   /** The session that spoke (its terminalId) */
   sessionId: string
+  /** Who spoke when it isn't a session ('Workflow: Ship ticket'); sessionId is '' then (Workflows W6a) */
+  source?: string
   text: string
   /** The mp3, base64 */
   audio: string
 }
 
-/** The longest text synthesized (the speak_summary tool's limit): one to three short sentences. */
-export const MAX_SPOKEN_CHARS = 400
+/** The longest text synthesized (the speak_summary tool's limit): one to three short sentences; the contract's Speaker limit (W6a). */
+export { MAX_SPOKEN_CHARS } from '../../../src/shared/plugins/server.ts'

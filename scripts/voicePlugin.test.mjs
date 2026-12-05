@@ -301,10 +301,10 @@ function fakeSpawner() {
 }
 
 /** A project with one worktree session, the voice plugin, and its MCP for the project. */
-async function projectSetup(t, { key = 'good-voice', voiceId = 'v1', promptSessions = false } = {}) {
+async function projectSetup(t, { key = 'good-voice', voiceId = 'v1', promptSessions = false, voice } = {}) {
   // Removed in the hook that stops the sessions and the poller, after them.
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'trek-voice-plugin-')))
-  const voiceStub = await elevenLabsStub(t)
+  const voiceStub = await elevenLabsStub(t, voice)
   const a = join(dir, 'repos', 'a')
   execFileSync('git', ['init', '-q', '-b', 'main', a], { env: gitEnv })
   execFileSync('git', ['-C', a, 'commit', '--allow-empty', '-q', '-m', 'init'], { env: gitEnv })
@@ -347,7 +347,7 @@ async function projectSetup(t, { key = 'good-voice', voiceId = 'v1', promptSessi
   const mcp = () => mcpContext(projectId, core, registry, MCP_TOOLS)
   const { terminalId } = await mcp().call('start_session', { worktree: 'main' })
   const setEnabled = (enabled) => dispatchV2('project.updateSettings', { projectId, settings: { plugins: { voice: { enabled } } } }, { projects, sessions })
-  return { mcp, hub, projects, projectId, terminalId, voiceStub, spawned, setEnabled, sessions }
+  return { mcp, hub, projects, projectId, terminalId, voiceStub, spawned, setEnabled, sessions, registry }
 }
 
 test('speak_summary sends the clip to every window that has the project open', async (t) => {
@@ -405,4 +405,54 @@ test('the session prompt needs a key, a chosen voice and "Summarize automaticall
     const s = await projectSetup(t, options)
     assert.equal(s.spawned[0].opts.args.join(' ').includes(VOICE_SUMMARY_PROMPT.slice(0, 40)), prompted, JSON.stringify(options))
   }
+})
+
+// ---- the Speaker hook (Workflows W6a: the Speak step) ----
+
+test('speaker (W6a): not set up is NOT_CONFIGURED, before any request', async (t) => {
+  for (const options of [{ key: null }, { voiceId: '' }]) {
+    const s = await projectSetup(t, options)
+    s.hub.subscribe(`project:${s.projectId}`, { send() {}, event: () => true })
+    const speaker = s.registry.speaker(s.projectId)
+    assert.ok(speaker, 'the voice plugin speaks where it is on')
+    await assert.rejects(speaker.speak(s.projectId, 'Done', 'Workflow: Ship'), (err) => {
+      assert.equal(err.code, 'NOT_CONFIGURED')
+      assert.equal(err.message, "Voice isn't set up on this server")
+      return true
+    })
+    assert.equal(s.voiceStub.requests.length, 0)
+  }
+})
+
+test('speaker (W6a): nobody listening is played false with a reason, nothing synthesized', async (t) => {
+  const s = await projectSetup(t)
+  const speaker = s.registry.speaker(s.projectId)
+  assert.deepEqual(await speaker.speak(s.projectId, 'Done', 'Workflow: Ship'), { played: false, windows: 0, reason: 'No Trek window has this project open, so nobody would hear it' })
+  assert.equal(s.voiceStub.requests.length, 0)
+})
+
+test('speaker (W6a): played sends the summary event with its source and no session', async (t) => {
+  const s = await projectSetup(t)
+  const windows = [[], []]
+  for (const got of windows) s.hub.subscribe(`project:${s.projectId}`, { send() {}, event: (event, payload) => (got.push([event, payload]), true) })
+  const speaker = s.registry.speaker(s.projectId)
+  assert.deepEqual(await speaker.speak(s.projectId, 'Done', 'Workflow: Ship'), { played: true, windows: 2 })
+  const audio = Buffer.from('mp3:v1:eleven_flash_v2_5:Done').toString('base64')
+  for (const got of windows) assert.deepEqual(got, [['voice.summary', { projectId: s.projectId, sessionId: '', source: 'Workflow: Ship', text: 'Done', audio }]])
+  // The plugin's own text checks still apply
+  await assert.rejects(speaker.speak(s.projectId, ' ', 'Workflow: Ship'), /text is required/)
+  // Off for the project: no speaker there
+  await s.setEnabled(false)
+  assert.equal(s.registry.speaker(s.projectId), null)
+})
+
+test('speaker (W6a): ElevenLabs failing is UPSTREAM with the plugin\'s message, never the key', async (t) => {
+  const s = await projectSetup(t, { voice: { status: 429 } })
+  s.hub.subscribe(`project:${s.projectId}`, { send() {}, event: () => true })
+  await assert.rejects(s.registry.speaker(s.projectId).speak(s.projectId, 'Done', 'Workflow: Ship'), (err) => {
+    assert.equal(err.code, 'UPSTREAM')
+    assert.match(err.message, /ElevenLabs returned 429: quota exceeded/)
+    assert.doesNotMatch(err.message, /good-voice/)
+    return true
+  })
 })

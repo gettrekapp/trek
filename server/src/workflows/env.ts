@@ -269,6 +269,12 @@ export function createWorkflowEnv(ctx: V2Context, options: WorkflowEnvOptions = 
       return ticketView(ctx.plugins?.ticketProviders(projectId) ?? [], project.settings as Record<string, unknown>, ticketId).url
     },
 
+    speak(projectId, text, source, signal) {
+      // W6a: the first plugin on in the project with a speaker (the voice plugin); none: the step says so
+      const speaker = ctx.plugins?.speaker(projectId)
+      return speaker ? speaker.speak(projectId, text, source, signal) : undefined
+    },
+
     agentLabel(projectId, p) {
       const registry = agents()
       if (!registry) return ''

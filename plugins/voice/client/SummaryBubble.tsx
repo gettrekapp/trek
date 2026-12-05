@@ -8,7 +8,7 @@ export function SummaryBubble(): React.JSX.Element | null {
   const playing = useVoiceStore((s) => s.playing)
   const queued = useVoiceStore((s) => s.queued)
   if (!playing) return null
-  const source = playing.terminalId ? host.terminalLabel(playing.terminalId) : 'Test'
+  const source = playing.terminalId ? host.terminalLabel(playing.terminalId) : (playing.source ?? 'Test')
   return (
     <button className="summary-bubble" title="Click to stop" onClick={stopSummary}>
       <span className="summary-bubble-wave" aria-hidden="true">

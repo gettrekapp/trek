@@ -1196,3 +1196,86 @@ test('Run quick button (W6a): a text that fills empty fails with the button\'s l
   assert.deepEqual([r.status, r.steps.at(-1).error], ['failed', "step a's session is gone"])
   assert.deepEqual(closed.calls.filter((c) => c.method === 'session.sendPrompt'), [])
 })
+
+/** A Speak step's run with env.speak as given (absent: no plugin speaks); the speak calls it got */
+async function speakRun(text, speak) {
+  const said = []
+  const env = speak === undefined ? {} : { speak: (...args) => { said.push(args.slice(0, 3)); return speak(...args) } }
+  const s = setupW6([w6([node('sp', 'action.speak', { text })])], { env })
+  const run = await s.run()
+  return { run, step: run.steps[1], said }
+}
+const coded = (code, message) => Object.assign(new Error(message), { code })
+
+test('Speak (W6a): renders the text, collapses its whitespace, and says it as the workflow', async () => {
+  const { run, step, said } = await speakRun('Done  with\n{{ worktree.name }}', async () => ({ played: true, windows: 2 }))
+  assert.equal(run.status, 'succeeded', run.error)
+  assert.deepEqual(said, [['p1', 'Done with x', 'Workflow: Ship']])
+  assert.deepEqual(step.inputs, { text: 'Done with x' })
+  assert.deepEqual(step.outputs, { played: true, windows: 2 })
+})
+
+test('Speak (W6a): nobody listening still succeeds, played false', async () => {
+  const { run, step } = await speakRun('Done', async () => ({ played: false, windows: 0, reason: 'No Trek window has this project open, so nobody would hear it' }))
+  assert.equal(run.status, 'succeeded', run.error)
+  assert.equal(step.status, 'succeeded')
+  assert.deepEqual(step.outputs, { played: false, windows: 0 })
+})
+
+test('Speak (W6a): a long text is cut to 400 characters', async () => {
+  const { run, said } = await speakRun('a'.repeat(500), async () => ({ played: true, windows: 1 }))
+  assert.equal(run.status, 'succeeded', run.error)
+  assert.equal(said[0][1], 'a'.repeat(400))
+})
+
+test('Speak (W6a): a text that renders blank fails "nothing to say", nothing spoken', async () => {
+  const said = []
+  const s = setupW6([w6([node('sp', 'action.speak', { text: ' {{ worktree.note }}\n ' })])], { env: { speak: async (...args) => { said.push(args); return { played: true, windows: 1 } } } })
+  s.projects.apply('p1', (d) => { d.repositories[0].branchData = { x: { note: ' \n\t ' } } })
+  const run = await s.run()
+  assert.deepEqual([run.status, run.steps[1].status, run.steps[1].error], ['failed', 'failed', 'nothing to say'])
+  assert.deepEqual(said, [])
+})
+
+test('Speak (W6a): no plugin speaks in the project', async () => {
+  const absent = await speakRun('Done', undefined)
+  assert.deepEqual([absent.run.status, absent.step.error], ['failed', 'No plugin can speak in this project'])
+  // The env has speak, but the project's plugins have no speaker
+  const none = await speakRun('Done', () => undefined)
+  assert.deepEqual([none.run.status, none.step.error], ['failed', 'No plugin can speak in this project'])
+})
+
+test('Speak (W6a): NOT_CONFIGURED fails "Voice isn\'t set up on this server"', async () => {
+  const { run, step } = await speakRun('Done', async () => { throw coded('NOT_CONFIGURED', "Voice isn't set up on this server") })
+  assert.deepEqual([run.status, step.error], ['failed', "Voice isn't set up on this server"])
+})
+
+test('Speak (W6a): UPSTREAM fails "Couldn\'t speak: <message>"; so does any other failure', async () => {
+  const upstream = await speakRun('Done', async () => { throw coded('UPSTREAM', 'boom') })
+  assert.deepEqual([upstream.run.status, upstream.step.error], ['failed', "Couldn't speak: boom"])
+  const other = await speakRun('Done', async () => { throw new Error('odd') })
+  assert.deepEqual([other.run.status, other.step.error], ['failed', "Couldn't speak: odd"])
+})
+
+test('Speak (W6a): a cancel while it speaks cancels the run (not "Couldn\'t speak"), even when the speaker ignores its signal', async () => {
+  for (const ignoreAbort of [false, true]) {
+    let called, release
+    const speaking = new Promise((r) => { called = r })
+    const s = setupW6([w6([node('sp', 'action.speak', { text: 'Done' })])], {
+      env: {
+        speak: (_p, _t, _s, signal) => new Promise((resolve, reject) => {
+          release = () => resolve({ played: true, windows: 1 })
+          if (!ignoreAbort) signal?.addEventListener('abort', () => reject(new Error('aborted')))
+          called()
+        })
+      }
+    })
+    const id = s.engine.start('p1', 'w1', { subject: SUBJECT, inputs: {}, by: 'user' }).id
+    await speaking
+    s.engine.cancel('p1', id)
+    if (ignoreAbort) release()
+    await new Promise((r) => setImmediate(r))
+    const run = s.runs.get('p1', id)
+    assert.deepEqual([run.status, run.error, run.steps.at(-1).nodeId, run.steps.at(-1).status], ['cancelled', undefined, 'sp', 'cancelled'], String(ignoreAbort))
+  }
+})

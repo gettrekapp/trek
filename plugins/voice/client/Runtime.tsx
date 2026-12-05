@@ -30,7 +30,8 @@ export function VoiceRuntime(): null {
     load()
     const offSummary = host.onEvent<VoiceSummaryEvent>('summary', (event) => {
       if (!isActive()) return
-      enqueue(event.sessionId, event.text, base64Bytes(event.audio))
+      // A workflow's Speak step (W6a) has no session: its source names it
+      enqueue(event.sessionId, event.text, base64Bytes(event.audio), typeof event.source === 'string' ? event.source : undefined)
     })
     // The key or voice set elsewhere (another window, the hand-over to the Local server).
     const offChanged = host.onChanged(load)

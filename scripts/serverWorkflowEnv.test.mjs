@@ -249,6 +249,18 @@ test('ticketUrl (W6a): the owning tracker\'s link from the project\'s settings; 
   assert.equal(env.ticketUrl('nope', 'ENG-7'), null)
 })
 
+test('speak (W6a): through the project\'s speaker with the text, source and signal; undefined when none speaks', async () => {
+  const calls = []
+  const speaker = { speak: async (...args) => { calls.push(args); return { played: true, windows: 1 } } }
+  const { ctx } = fakes()
+  const env = createWorkflowEnv({ ...ctx, plugins: { ...ctx.plugins, speaker: (projectId) => (projectId === 'p1' ? speaker : null) } })
+  const signal = new AbortController().signal
+  assert.deepEqual(await env.speak('p1', 'Done', 'Workflow: Ship', signal), { played: true, windows: 1 })
+  assert.deepEqual(calls, [['p1', 'Done', 'Workflow: Ship', signal]])
+  assert.equal(env.speak('p2', 'Done', 'Workflow: Ship'), undefined)
+  assert.equal(createWorkflowEnv({ ...ctx, plugins: undefined }).speak('p1', 'Done', 'Workflow: Ship'), undefined)
+})
+
 test('agentLabel (W6a): a session\'s own agent, or the one a new session would get; empty when unknown', () => {
   const agents = builtinAgents({})
   const { ctx } = fakes()

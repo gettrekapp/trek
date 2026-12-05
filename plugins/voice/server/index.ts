@@ -2,7 +2,7 @@
 // ElevenLabs with the server's key, its voice and model in the plugin's config file, the
 // speak_summary MCP tool and the "Summarize automatically" session prompt in the projects where
 // it is on. Wire names unchanged: `voice.settings`, `voice.setKey`, ..., event `voice.summary`.
-import { defineServerPlugin, optionalFlag, requireApiKey, type ServerPluginHost } from '../../../src/shared/plugins/server.ts'
+import { defineServerPlugin, optionalFlag, pluginError, requireApiKey, type ServerPluginHost, type Speaker } from '../../../src/shared/plugins/server.ts'
 import { VOICE_MANIFEST } from '../manifest.ts'
 import type { VoiceKeyResult, VoiceSummaryEvent } from '../shared/types.ts'
 import { migrateConfigFile } from './configFile.ts'
@@ -54,7 +54,34 @@ export function setupVoice(host: ServerPluginHost, options: { fetch?: typeof fet
     api: host.testEndpoint('TREK_SERVER_ELEVENLABS_URL'),
     fetch: options.fetch
   })
+  /** synthesize → emit, once ready and someone listens; the event names its session, or its source when no session spoke (W6a) */
+  const say = async (projectId: string, text: string, from: { sessionId: string; source?: string }) => {
+    if (!ready(voice)) return NOT_SET_UP
+    // Only the windows emit reaches: an MCP tool call's no-op subscriber hears nothing.
+    if (host.subscriberCount(projectId) === 0) return NOBODY
+    const audio = Buffer.from(await voice.synthesize(text)).toString('base64')
+    const event: VoiceSummaryEvent = { projectId, sessionId: from.sessionId, ...(from.source ? { source: from.source } : {}), text, audio }
+    const windows = host.emit(projectId, 'summary', event)
+    // A project switched off for this plugin while it synthesized lands here too (emit reaches no one).
+    return windows > 0 ? { played: true as const, windows } : NOBODY
+  }
+  /** Workflows W6a: a Speak step's text, through the same steps as speak_summary */
+  const speaker: Speaker = {
+    speak: async (projectId, text, source) => {
+      if (!ready(voice)) throw pluginError('NOT_CONFIGURED', "Voice isn't set up on this server")
+      const spoken = requireSpokenText(text, 'text')
+      let r: Awaited<ReturnType<typeof say>>
+      try {
+        r = await say(projectId, spoken, { sessionId: '', source })
+      } catch (err) {
+        // ElevenLabs' own words (voiceService never puts the key in a message)
+        throw pluginError('UPSTREAM', err instanceof Error ? err.message : String(err))
+      }
+      return 'windows' in r ? { played: true, windows: r.windows } : { played: false, windows: 0, reason: r.reason }
+    }
+  }
   return {
+    speaker,
     handlers: {
       settings: () => voice.settings(),
       // ElevenLabs' own refusal is `{ ok: false }` (nothing changed); the secrets file failing throws.
@@ -96,14 +123,7 @@ export function setupVoice(host: ServerPluginHost, options: { fetch?: typeof fet
           // Global sessions may speak too.
           const { sessionId } = host.session(ctx.projectId, args.terminalId)
           const summary = requireSpokenText(args.summary, 'summary')
-          if (!ready(voice)) return NOT_SET_UP
-          // Only the windows emit reaches: an MCP tool call's no-op subscriber hears nothing.
-          if (host.subscriberCount(ctx.projectId) === 0) return NOBODY
-          const audio = Buffer.from(await voice.synthesize(summary)).toString('base64')
-          const event: VoiceSummaryEvent = { projectId: ctx.projectId, sessionId, text: summary, audio }
-          const windows = host.emit(ctx.projectId, 'summary', event)
-          // A project switched off for this plugin while it synthesized lands here too (emit reaches no one).
-          return windows > 0 ? { played: true, windows } : NOBODY
+          return say(ctx.projectId, summary, { sessionId })
         }
       }
     ],
