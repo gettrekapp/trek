@@ -111,3 +111,50 @@ test('references: a custom tag no longer in the project warns', () => {
   const warns = validateWorkflow(w, REFS).filter((p) => p.severity === 'warning').map((p) => `${p.field}:${p.message}`)
   assert.ok(warns.includes("add:a tag isn't in this project any more (gone)"))
 })
+
+// Task 2: a quick button's text, filled on the server as the desktop fills it.
+import { quickButtonOf, quickButtonText } from '../src/shared/workflows/quickButton.ts'
+
+const qbProject = {
+  id: 'p1', name: 'Demo',
+  settings: {
+    terminalButtons: [{ id: 'qb1', label: 'Linear Plan', text: 'Plan {TICKET} on [branch] ([ticket], [labels], [workflow_tag]) [session_id] [unknown] [date]' }],
+    globalTerminalButtons: [{ id: 'gb1', label: 'Request Changes', text: 'Changes for [pr_number] in [project_name]' }],
+    worktreeTags: [{ id: 'In Progress', name: 'In Progress', color: '#fff' }],
+    customTags: [{ id: 'ct1', name: 'My Pr', color: '#fff' }]
+  },
+  repositories: [{ id: 'r1', name: 'app', path: '/repo', branchData: { 'eng-7': { tag: 'In Progress', customTags: ['ct1'], ticket: 'ENG-7', pr: 'https://github.com/a/b/pull/12' } },
+    worktrees: [{ id: 'wt1', name: 'eng-7', path: '/w/eng-7', branch: 'eng-7', isMain: false, loaded: true, sessions: [] }] }]
+}
+const at = new Date(2026, 11, 5, 9, 30)
+
+test('quickButtonOf: by where; undefined when gone', () => {
+  assert.equal(quickButtonOf(qbProject.settings, 'new', 'qb1')?.label, 'Linear Plan')
+  assert.equal(quickButtonOf(qbProject.settings, 'step', 'qb1')?.label, 'Linear Plan')
+  assert.equal(quickButtonOf(qbProject.settings, 'global', 'qb1'), undefined)
+  assert.equal(quickButtonOf(qbProject.settings, 'global', 'gb1')?.label, 'Request Changes')
+  assert.equal(quickButtonOf({}, 'new', 'qb1'), undefined)
+})
+
+test('quickButtonText: inputs and builtins from the run; session builtins from the target tab; an unknown [name] stays as text', () => {
+  const text = quickButtonText({
+    project: qbProject, text: qbProject.settings.terminalButtons[0].text, inputs: { TICKET: 'ENG-7' },
+    subject: { repositoryId: 'r1', worktreeId: 'wt1' }, session: { id: 'term9', title: 'Plan', agentSessionId: 'abc' }, agent: 'Claude',
+    ticketUrl: () => 'https://linear.app/x/issue/ENG-7', now: at
+  })
+  assert.equal(text, 'Plan ENG-7 on eng-7 (ENG-7, My Pr, In Progress) abc [unknown] 2026-12-05')
+})
+
+test('quickButtonText: the worktree tab and branch builtins; ticket_url through the trackers', () => {
+  const text = quickButtonText({
+    project: qbProject, text: '[worktree_terminal_id] [worktree_session_title] [terminal_id] [pr_number] [ticket_url] [worktree_path] [repo_name] [agent]', inputs: {},
+    subject: { repositoryId: 'r1', worktreeId: 'wt1' }, session: { id: 'term9', title: 'Plan' }, agent: 'Claude',
+    ticketUrl: (id) => `https://linear.app/x/issue/${id}`, now: at
+  })
+  assert.equal(text, 'term9 Plan term9 12 https://linear.app/x/issue/ENG-7 /w/eng-7 app Claude')
+})
+
+test('quickButtonText: Global, no subject, no session', () => {
+  const text = quickButtonText({ project: qbProject, text: 'Changes for [pr_number] in [project_name] [branch]', inputs: {}, subject: null, session: null, agent: 'Claude', ticketUrl: () => null, now: at })
+  assert.equal(text, 'Changes for  in Demo ')
+})
