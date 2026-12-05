@@ -278,30 +278,33 @@ function RunView({ runId, workflowId, timeZone, offline, visible, label, onBack 
           {wait && <RequestAnswer key={`${run.id}:${wait.step}`} runId={run.id} wait={wait} offline={offline} onAnswered={() => setRefetch((n) => n + 1)} />}
           <WorkflowRunGraph key={run.id} run={run} onPick={showStep} />
           <ol className="workflow-run-steps" ref={stepsRef}>
-            {stepRows(run).map((s, i) => (
-              <li key={i} className={`workflow-run-step ${s.status}`} data-node={s.nodeId}>
-                <div className="workflow-step-head">
-                  <WorkflowMark status={s.status} label={STEP_STATUS_WORDS[s.status]} />
-                  <strong>{s.label}</strong> <code>{s.nodeId}</code>
-                  <span className="muted">
-                    {when(s.startedAt)}
-                    {s.endedAt !== undefined ? ` – ${at(s.endedAt)}` : ''}
-                    {s.port ? ` · left by ${s.port}` : ''}
-                  </span>
-                  {readsText(s.reads, at) && <span className="muted workflow-step-reads">· {readsText(s.reads, at)}</span>}
-                  {s.sessionId && Object.hasOwn(terminals, s.sessionId) && (
-                    <button type="button" className="link-button" onClick={() => revealTerminal(s.sessionId as string)}>
-                      Show session
-                    </button>
-                  )}
-                </div>
-                {s.error && <div className="error-text">{s.error}</div>}
-                {s.decision && <DecisionDetail row={s} />}
-                {s.answeredBy !== undefined && <AnsweredLine run={run} row={s} />}
-                <StepFields title="Inputs" fields={s.inputs} />
-                <StepFields title="Outputs" fields={s.outputs} />
-              </li>
-            ))}
+            {stepRows(run).map((s, i) => {
+              const reads = readsText(s.reads, at)
+              return (
+                <li key={i} className={`workflow-run-step ${s.status}`} data-node={s.nodeId}>
+                  <div className="workflow-step-head">
+                    <WorkflowMark status={s.status} label={STEP_STATUS_WORDS[s.status]} />
+                    <strong>{s.label}</strong> <code>{s.nodeId}</code>
+                    <span className="muted">
+                      {when(s.startedAt)}
+                      {s.endedAt !== undefined ? ` – ${at(s.endedAt)}` : ''}
+                      {s.port ? ` · left by ${s.port}` : ''}
+                    </span>
+                    {s.sessionId && Object.hasOwn(terminals, s.sessionId) && (
+                      <button type="button" className="link-button" onClick={() => revealTerminal(s.sessionId as string)}>
+                        Show session
+                      </button>
+                    )}
+                  </div>
+                  {reads && <div className="muted workflow-step-reads">{reads}</div>}
+                  {s.error && <div className="error-text">{s.error}</div>}
+                  {s.decision && <DecisionDetail row={s} />}
+                  {s.answeredBy !== undefined && <AnsweredLine run={run} row={s} />}
+                  <StepFields title="Inputs" fields={s.inputs} />
+                  <StepFields title="Outputs" fields={s.outputs} />
+                </li>
+              )
+            })}
           </ol>
         </>
       )}

@@ -4,7 +4,7 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { PropertyType } from '../../../shared/model/workflows'
 import type { Completion, FieldKind } from '../workflowScope'
-import { applyCompletion, completionAt, fieldProblems, scopePaths } from '../workflowScope'
+import { LIVE_FIELD, applyCompletion, completionAt, fieldProblems, scopePaths } from '../workflowScope'
 
 export interface ExpressionFieldProps {
   label: string
@@ -176,7 +176,11 @@ export function ExpressionField({ label, kind, value, scope, disabled, onChange,
                   pick(item.path)
                 }}
               >
-                <code>{item.path}</code> <span className="muted">{item.label}</span>
+                <code>{item.path}</code>{' '}
+                <span className="muted">
+                  {item.label}
+                  {item.live && <span className="wf-live">{LIVE_FIELD}</span>}
+                </span>
               </li>
             ))}
           </ul>

@@ -1,5 +1,6 @@
 // The demo's workflows (apps/mobile/src/demo, W4b): one Run by hand workflow, "Review a branch" (run the
-// tests, then, when asked to, wait for "Ship it?" before tagging the branch In Review), with one run
+// tests, then, when asked to or when its PR's checks are failing, wait for "Ship it?" before tagging
+// the branch In Review), with one run
 // that finished and one waiting on the decision. What the project carries of them (its active runs'
 // summaries, its pending decisions, each workflow's last run) is derived here from the runs, as the
 // real server derives it. Pure, except syncWorkflows, which writes those fields.
@@ -12,6 +13,8 @@ export const DEMO_SHIP_OPTIONS: RequestOption[] = [
   { key: 'ship', label: 'Ship it' },
   { key: 'hold', label: 'Not yet' }
 ]
+/** The demo's If: ask when told to, or (W5) when the branch's PR's checks, read just before it, are failing */
+export const DEMO_CHECK_CONDITION = 'inputs.ask || pr.checks == "failing"'
 /** What the demo's Run command step prints */
 export const DEMO_TEST_OUTPUT = '> acme-web@1.4.0 test\n> vitest run\n\n ✓ src/auth/session.test.ts (16)\n ✓ src/checkout/OrderSummary.test.tsx (9)\n\n Test Files  2 passed (2)\n      Tests  25 passed (25)\n'
 
@@ -26,7 +29,7 @@ export function demoWorkflow(now: number): Workflow {
   return {
     id: DEMO_WORKFLOW_ID,
     name: 'Review a branch',
-    description: 'Runs the tests, then tags the branch In Review, asking first when you say so.',
+    description: "Runs the tests, then tags the branch In Review, asking first when you say so or its PR's checks are failing.",
     enabled: true,
     version: 3,
     inputs: [
@@ -36,7 +39,7 @@ export function demoWorkflow(now: number): Workflow {
     nodes: [
       node('start', 'trigger.manual', 0),
       node('tests', 'action.shell', 200, { command: 'npm test' }),
-      node('check', 'logic.if', 400, { condition: 'inputs.ask' }),
+      node('check', 'logic.if', 400, { condition: DEMO_CHECK_CONDITION }),
       node('ask', 'decide.request', 600, { question: 'Ship it?', options: DEMO_SHIP_OPTIONS }),
       node('tag', 'action.setTag', 800, { tag: 'In Review' }),
       node('done', 'logic.end', 1000),
@@ -80,7 +83,8 @@ export function demoRuns(now: number, workflow: Workflow, projectId: string): Wo
     steps: [
       step('start', 'trigger.manual', doneAt, { port: 'next' }),
       step('tests', 'action.shell', doneAt, { endedAt: doneAt + 42_000, port: 'next', inputs: { command: 'npm test' }, outputs: { exitCode: 0, stdout: DEMO_TEST_OUTPUT, stderr: '' } }),
-      step('check', 'logic.if', doneAt + 42_000, { port: 'true' }),
+      // W5: its condition reads the PR's checks, live just before it ran (fix/login-timeout has no PR: nothing read)
+      step('check', 'logic.if', doneAt + 42_000, { port: 'true', reads: { pr: doneAt + 42_000 } }),
       step('ask', 'decide.request', doneAt + 42_000, { endedAt: doneAt + 20 * MIN, port: 'ship', inputs: { question: 'Ship it?' }, outputs: { answer: 'ship', answeredBy: 'desktop' } }),
       step('tag', 'action.setTag', doneAt + 20 * MIN, { port: 'next', inputs: { tag: 'In Review' } }),
       step('done', 'logic.end', doneAt + 20 * MIN, { port: '' })

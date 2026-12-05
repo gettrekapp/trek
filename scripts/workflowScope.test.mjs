@@ -1,7 +1,8 @@
 // scripts/workflowScope.test.mjs — what the inspector's expression fields know (src/renderer/src/workflowScope.ts).
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { applyCompletion, completionAt, fieldProblems, scopeForStep, scopePaths, sessionSources } from '../src/renderer/src/workflowScope.ts'
+import { T } from '../src/shared/workflows/properties.ts'
+import { LIVE_FIELD, applyCompletion, completionAt, fieldProblems, scopeForStep, scopePaths, sessionSources } from '../src/renderer/src/workflowScope.ts'
 
 const node = (id, kind, config = {}) => ({ id, kind, position: { x: 0, y: 0 }, config })
 const edge = (from, port, to) => ({ id: `${from}-${port}`, from: { node: from, port }, to: { node: to } })
@@ -146,9 +147,12 @@ test('completionAt (expr): a property is valid after contains and in', () => {
 
 test('W5: a remote field is labelled as read when the step runs; local fields are not', () => {
   const paths = scopePaths(scopeForStep({ inputs: [], nodes: [{ id: 't', kind: 'trigger.manual', position: { x: 0, y: 0 }, config: {} }], edges: [] }, 't'))
-  assert.match(paths.find((p) => p.path === 'ticket.status').label, / · read when this step runs$/)
-  assert.match(paths.find((p) => p.path === 'pr.checks').label, / · read when this step runs$/)
-  assert.doesNotMatch(paths.find((p) => p.path === 'ticket.id').label, /read when/)
-  assert.doesNotMatch(paths.find((p) => p.path === 'pr.url').label, /read when/)
-  assert.doesNotMatch(paths.find((p) => p.path === 'worktree.branch').label, /read when/)
+  const of = (path) => paths.find((p) => p.path === path)
+  assert.equal(LIVE_FIELD, 'read when this step runs')
+  assert.deepEqual([of('ticket.status').live, of('pr.checks').live], [true, true])
+  assert.deepEqual([of('ticket.id').live, of('pr.url').live, of('worktree.branch').live], [false, false, false])
+  // The label stays the plain type: the live note is its own line
+  assert.doesNotMatch(of('pr.checks').label, /read when/)
+  // A bare root is never live (only its fields are read): a scope with `ticket` as a leaf
+  assert.deepEqual(scopePaths(T.object({ ticket: T.string, pr: T.string })).map((p) => [p.path, p.live]), [['ticket', false], ['pr', false]])
 })

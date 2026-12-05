@@ -68,7 +68,7 @@ import {
   type StatusCheck
 } from '../workflows'
 import type { ScopePath } from '../workflowScope'
-import { scopeForStep, scopePaths, sessionSources } from '../workflowScope'
+import { LIVE_FIELD, scopeForStep, scopePaths, sessionSources } from '../workflowScope'
 import { useTicketStatuses } from './useTicketStatuses'
 import { AgentNote } from './AgentBits'
 import { ConditionField } from './ConditionField'
@@ -1137,7 +1137,11 @@ function DecideState({
           {g.items.map((p) => (
             <label key={p.path} className="wf-check">
               <input type="checkbox" checked={checked.has(p.path)} onChange={(e) => toggle(p.path, e.target.checked)} />
-              <code>{p.path}</code> <span className="muted">{p.label}</span>
+              <code>{p.path}</code>{' '}
+              <span className="muted">
+                {p.label}
+                {p.live && <span className="wf-live">{LIVE_FIELD}</span>}
+              </span>
             </label>
           ))}
         </div>
