@@ -7,6 +7,7 @@ import { MAX_RUN_NOTE, MAX_RUN_NOTES } from '../src/shared/model/workflows.ts'
 import { KIND_LINES, PALETTE, defaultConfig, paletteGroups } from '../src/renderer/src/workflowGraph.ts'
 import { ordinal, primaryLines } from '../src/shared/workflows/runs.ts'
 import { PROMOTE_HINT, RETURN_HINT, nodeSummary } from '../src/renderer/src/workflows.ts'
+import { stepResult } from '../apps/mobile/src/logic/workflows.ts'
 
 const node = (id, kind, config = {}, extra = {}) => ({ id, kind, position: { x: 0, y: 0 }, config, ...extra })
 const edge = (from, port, to) => ({ id: `${from}-${port}`, from: { node: from, port }, to: { node: to } })
@@ -129,4 +130,13 @@ test("the editor's summaries and lines for Promote and Return", () => {
   assert.equal(nodeSummary(node('r', 'action.returnFromPrimary')), 'Back into a worktree')
   assert.equal(PROMOTE_HINT, "Waits until the main checkout is on the default branch (main or master) with no changes, then moves this run's branch there. The worktree folder is removed (its ignored files with it).")
   assert.equal(RETURN_HINT, 'Moves the branch back into a new worktree; the main checkout goes back to the default branch.')
+})
+
+test("the phone's step results: promoted <branch>, back in a worktree", () => {
+  const run = (s) => ({ steps: [s], snapshot: { nodes: [], edges: [], inputs: [] } })
+  assert.equal(stepResult(run({ nodeId: 'p', kind: 'action.promote', status: 'succeeded', outputs: { branch: 'feat', notes: [] }, startedAt: 0 }), 0), 'promoted feat')
+  assert.equal(stepResult(run({ nodeId: 'p', kind: 'action.promote', status: 'waiting', startedAt: 0 }), 0), '')
+  assert.equal(stepResult(run({ nodeId: 'p', kind: 'action.promote', status: 'failed', startedAt: 0 }), 0), '')
+  assert.equal(stepResult(run({ nodeId: 'r', kind: 'action.returnFromPrimary', status: 'succeeded', outputs: { worktreeId: 'w', notes: [] }, startedAt: 0 }), 0), 'back in a worktree')
+  assert.equal(stepResult(run({ nodeId: 'r', kind: 'action.returnFromPrimary', status: 'failed', startedAt: 0 }), 0), '')
 })

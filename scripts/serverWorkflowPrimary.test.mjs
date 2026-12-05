@@ -10,6 +10,7 @@ import { ProjectState } from '../server/src/projects/state.ts'
 import { WorkflowRunStore } from '../server/src/workflows/runStore.ts'
 import { WorkflowEngine, addRunNote, primaryPosition } from '../server/src/workflows/engine.ts'
 import { NODE_HANDLERS } from '../server/src/workflows/nodes.ts'
+import { describeRun } from '../server/src/mcp/workflows.ts'
 
 const dirs = []
 test.after(() => { for (const d of dirs) rmSync(d, { recursive: true, force: true }) })
@@ -1196,4 +1197,20 @@ test('recovery leaves a queued run queued while its ended holder gives the check
   open()
   await until(() => s.run(b).wait?.kind === 'decision', 'B starts after the return, on the returned worktree')
   assert.deepEqual(s.run(a).notes, [RETURNED])
+})
+
+test('get_workflow_run shows the hold (promoting while it is provisional) and the notes', () => {
+  const project = { id: 'p1', repositories: [{ id: 'r1', worktrees: [{ id: 'main1', branch: 'x', path: '/repo', isMain: true }] }] }
+  const run = {
+    id: 'run1', workflowId: 'w1', workflowName: 'Ship', status: 'waiting', trigger: { kind: 'manual', by: 'user' }, subject: { repositoryId: 'r1', worktreeId: 'main1' },
+    inputs: {}, steps: [], startedAt: 0, updatedAt: 0,
+    primary: { repositoryId: 'r1', branch: 'x', mainWorktreeId: 'main1', at: 0 }, notes: ['Returned y from the main checkout to /wt/y']
+  }
+  const d = describeRun(project, run)
+  assert.deepEqual(d.primary, { repositoryId: 'r1', branch: 'x', mainWorktreeId: 'main1', at: '1970-01-01T00:00:00.000Z' })
+  assert.deepEqual(d.notes, ['Returned y from the main checkout to /wt/y'])
+  const moving = describeRun(project, { ...run, primary: { ...run.primary, promoting: true } })
+  assert.equal(moving.primary.promoting, true)
+  const plain = describeRun(project, { ...run, primary: undefined, notes: undefined })
+  assert.deepEqual(['primary' in plain, 'notes' in plain], [false, false])
 })

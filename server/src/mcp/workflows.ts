@@ -186,6 +186,20 @@ export function describeRun(project: Project, run: WorkflowRun) {
     inputs: cutStrings(run.inputs),
     ...(run.startedBy ? { startedBy: callerOf(run.startedBy) } : {}),
     ...(run.cancelledBy ? { cancelledBy: callerOf(run.cancelledBy) } : {}),
+    // W6b: the main checkout the run holds (promoting while its Promote is still moving the branch there), and what the
+    // server did for it outside its steps
+    ...(run.primary
+      ? {
+          primary: {
+            repositoryId: run.primary.repositoryId,
+            branch: run.primary.branch,
+            mainWorktreeId: run.primary.mainWorktreeId,
+            at: iso(run.primary.at),
+            ...(run.primary.promoting ? { promoting: true } : {})
+          }
+        }
+      : {}),
+    ...(run.notes && run.notes.length > 0 ? { notes: run.notes.map((n) => cutText(n)) } : {}),
     steps,
     ...(left > 0 ? { truncatedSteps: left } : {}),
     ...(decision
