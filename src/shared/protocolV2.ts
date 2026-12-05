@@ -347,6 +347,11 @@ export const CAPABILITY = {
    * `primary` wait, `WorkflowRun.primary` and `WorkflowRun.notes`
    */
   workflowPrimary: 'workflowPrimary',
+  /**
+   * Workflows' Start agents (W7a): the `action.startAgents` node kind, the `sessions` wait, and `agent` on Send prompt and
+   * Run quick button
+   */
+  workflowAgents: 'workflowAgents',
   /** Tasks: `task.save`, `task.setCompleted`, `task.setArchived`, `task.delete`, `task.reorder`, `task.start`, `Project.tasks` and the `tasksEnabled` setting */
   tasks: 'tasks',
   /** `plugins.install` and `plugins.remove`: a client may install a plugin on the server, or remove one (theme plugins) */
