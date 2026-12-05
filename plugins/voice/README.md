@@ -55,5 +55,10 @@ the app to Busy (the plugin's per-app pref `active`, not the server's).
 tools gets a prompt telling it to call `speak_summary` when it finishes or waits on the user, while
 the server has a key and a voice.
 
+**Speaker** (Workflows W6a): the plugin's server half offers the contract's `Speaker` (`src/shared/plugins/server.ts`),
+which a workflow's Speak step uses. It goes through the same steps, and its `voice.summary` has `sessionId: ''` and
+`source` (`Workflow: <name>`), which the desktop's bubble shows (a desktop older than W6a shows `Test`). Not set up
+rejects with `NOT_CONFIGURED`, a failed synthesis with `UPSTREAM` (see PROTOCOL.md, Workflows, "Trek steps").
+
 Where the plugin is off, `speak_summary` is not listed (a call is an unknown tool), no session gets
 the prompt and no `voice.summary` is sent.

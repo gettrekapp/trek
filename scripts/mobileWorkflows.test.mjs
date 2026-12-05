@@ -422,6 +422,31 @@ test("run view: Decide names its port, Request its option's label; Send prompt n
   assert.deepEqual(stepRows(run).map((r) => r.result), ['→ Not yet', '→ no', 'session', ''])
 })
 
+test("run view (W6a): Run quick button names its button, Custom tags the branch's tags, Speak whether anyone heard", () => {
+  const run = runOf([
+    stepOf('plan', 'action.quickButton', { inputs: { button: 'Linear Plan', text: 'Plan it', where: 'new' }, sessionId: 's1' }),
+    stepOf('plan', 'action.quickButton', { status: 'failed', inputs: { button: 'Linear Plan', text: 'Plan it', where: 'step' } }),
+    stepOf('plan', 'action.quickButton', { status: 'failed', error: "the quick button qb1 isn't in this project any more" }),
+    stepOf('tags', 'action.customTags', { inputs: { add: ['Needs review'], remove: [] }, outputs: { tags: ['Backend', 'Needs review'] } }),
+    stepOf('tags', 'action.customTags', { inputs: { add: [], remove: ['Backend'] }, outputs: { tags: [] } }),
+    stepOf('tags', 'action.customTags', { status: 'failed', error: 'this run has no worktree (or its worktree is gone)' }),
+    stepOf('say', 'action.speak', { inputs: { text: 'Done' }, outputs: { played: true, windows: 2 } }),
+    stepOf('say', 'action.speak', { inputs: { text: 'Done' }, outputs: { played: false, windows: 0 } }),
+    stepOf('say', 'action.speak', { status: 'failed', error: "Voice isn't set up on this server" })
+  ])
+  assert.deepEqual(stepRows(run).map((r) => [r.label, r.result]), [
+    ['Run quick button', 'Linear Plan · session'],
+    ['Run quick button', 'Linear Plan'],
+    ['Run quick button', ''],
+    ['Custom tags', 'Backend, Needs review'],
+    ['Custom tags', 'no tags'],
+    ['Custom tags', ''],
+    ['Speak', 'spoken'],
+    ['Speak', 'nobody listening'],
+    ['Speak', '']
+  ])
+})
+
 // ── Decisions on the home tab, notifications and routes ──────────────────────────────────────
 import * as mobileRoutes from '../apps/mobile/src/logic/routes.ts'
 import { attentionKey, notificationContent, notificationRoute } from '../apps/mobile/src/logic/attention.ts'
