@@ -1,7 +1,7 @@
 // The Workflows page's Runs tab, pure: run words, durations, a run's step records as the run view
 // shows them, and when the window refetches. There is no workflows topic: an active run's summary in
 // Project.workflowRuns moves (updatedAt) with every change to the run and drops out when it ends.
-import type { DecisionRecord, RequestOption, RunStatus, RunSubject, StepStatus, WorkflowRun, WorkflowRunSummary } from '../../shared/model/workflows.ts'
+import type { DecisionRecord, RequestOption, RunStatus, RunSubject, StepRecord, StepStatus, WorkflowRun, WorkflowRunSummary } from '../../shared/model/workflows.ts'
 import { NODE_DEFS, isNodeKind, requestOptions } from '../../shared/workflows/registry.ts'
 import { mentionsJevFailure } from '../../shared/workflows/decide.ts'
 import type { GitWorktreeInfo } from '../../shared/types'
@@ -96,7 +96,7 @@ export interface StepRow {
   /** W4a: an agent answered it over MCP; its session's title when the call named one */
   answeredByAgent?: { sessionTitle?: string }
   /** W5: when it read its ticket and PR just before it ran (ms), as recorded */
-  reads?: { ticket?: number; pr?: number }
+  reads?: StepRecord['reads']
   inputs: StepField[]
   outputs: StepField[]
 }

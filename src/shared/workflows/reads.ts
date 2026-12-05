@@ -7,28 +7,10 @@ import { remoteRoot } from './properties.ts'
 import { NODE_DEFS, isNodeKind } from './registry.ts'
 import { shellTemplatePaths, templatePaths } from './template.ts'
 
-/** Every path an expression reads, in order */
-export function exprPaths(e: Expr): string[][] {
-  switch (e.t) {
-    case 'path':
-      return [e.path]
-    case 'lit':
-      return []
-    case 'list':
-      return e.items.flatMap(exprPaths)
-    case 'not':
-      return exprPaths(e.e)
-    case 'and':
-    case 'or':
-    case 'cmp':
-      return [...exprPaths(e.l), ...exprPaths(e.r)]
-  }
-}
-
 const isNullLit = (e: Expr): boolean => e.t === 'lit' && e.value === null
 const isBareRoot = (e: Expr): boolean => e.t === 'path' && e.path.length === 1 && (e.path[0] === 'ticket' || e.path[0] === 'pr')
 
-/** The paths an expression reads from the run's data: exprPaths, but a bare ticket or pr compared with null is a presence check, known without a read */
+/** The paths an expression reads from the run's data, in order; a bare ticket or pr compared with null is a presence check, known without a read */
 function readPaths(e: Expr): string[][] {
   if (e.t === 'cmp' && (e.op === '==' || e.op === '!=') && ((isBareRoot(e.l) && isNullLit(e.r)) || (isNullLit(e.l) && isBareRoot(e.r)))) return []
   switch (e.t) {

@@ -456,6 +456,8 @@ export class WorkflowEngine {
     }
     Object.assign(step, { status: 'succeeded', port: result.port, endedAt: this.deps.env.now() })
     if (result.subject) run.subject = result.subject
+    // W5: the run changed its ticket's status, so its ticket read is stale: the next step reads again
+    if (node.kind === 'action.setTicketStatus') delete this.readCache.get(run.id)?.ticket
     if (node.kind === 'logic.end') {
       const failed = node.config.outcome === 'failed'
       return this.end(run, failed ? 'failed' : 'succeeded', failed ? `${node.id}: ended as failed` : undefined)

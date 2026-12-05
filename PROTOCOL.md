@@ -151,7 +151,7 @@ new optional field needs no capability: its absence says enough.
 | `workflowTriggers` | Workflows' event triggers (see [Workflows](#workflows), "Triggers"): the `trigger.schedule`, `trigger.pr` and `trigger.task` node kinds, `workflow.run`'s `trigger` (a test event), `workflow.resolveMissed`, `task.start`'s `workflowId`, and `Workflow.nextRunAt`, `lastTriggerProblem` and `missed`. A client without it offers only Run by hand; a server without it refuses the other trigger kinds as unknown |
 | `workflowWrites` | Workflows' writes (see [Workflows](#workflows), "Writes"): the `action.setTicketStatus` and `action.commentOnPr` node kinds, `workflow.ticketStatuses`, the PR trigger's `approved` and `changesRequested` events, and the `ticket.status` and `pr.comment` history kinds. A client without it offers neither step nor the two events; a server without it refuses the two kinds as unknown and the two events as not PR events. A client without it that edits a PR trigger already holding `approved` or `changesRequested` drops them on save |
 | `workflowTicketTrigger` | Workflows' ticket trigger (see [Workflows](#workflows), "Ticket trigger"): the `trigger.ticket` node kind, runs started `by: ticket` with `trigger.from`, `trigger.to` and `trigger.byWorkflow`, and `workflow.run`'s ticket test event. A client without it doesn't offer the trigger (a stored one shows as needing a newer server); a server without it refuses the kind as unknown |
-| `workflowData` | Workflows' ticket and PR data (see [Workflows](#workflows), "Ticket and PR data"): the `ticket.*` and `pr.*` fields beyond `ticket.id`, `pr.url` and `pr.watched` (read by the server just before a step that uses them), `StepRecord.reads`, the PR trigger's `opened` event and `BranchData.prOpenPending` / `prOpenPendingAt`. A client without it doesn't offer `opened`; a server without it refuses `opened` as not a PR event, and its checker knows none of the remote fields (an expression using one is a problem) |
+| `workflowData` | Workflows' ticket and PR data (see [Workflows](#workflows), "Ticket and PR data"): the `ticket.*` and `pr.*` fields beyond `ticket.id`, `pr.url` and `pr.watched` (read by the server just before a step that uses them), `StepRecord.reads`, the PR trigger's `opened` event and `BranchData.prOpenPending` / `prOpenPendingAt`. A client without it doesn't offer `opened`; a server without it refuses `opened` as not a PR event, and its checker knows none of the remote fields (an expression using one is a problem). A client without it (a pre-W5 desktop or phone) checks a workflow locally with the same pre-W5 checker, so it shows a workflow that uses a remote field or `opened` as not runnable (`Can't run: …`); a desktop without it that edits a PR trigger already holding `opened` drops it on save |
 | `history` | `history.list` and the `history.added` event (the worktree history, see [Worktree history](#worktree-history)) |
 | `projectHistory` | `history.list`'s project feed (no branch, or `scope: 'feed'`), and automation, workflow, task and session entries in the history (see [Project history](#project-history)); a client without it hides the project's History page |
 | `ui` | Clients say what they show (see [What a client shows](#what-a-client-shows)): `ui.report`, the event `ui.focus`, and the MCP tools `get_selected_worktree` and `focus_session` |
@@ -1814,8 +1814,10 @@ per key for `assignedToMe`), the pull request through its PR provider's `read` (
   step's cancel; a read of the same ticket or PR by the same run in the last 30 s is reused (in memory,
   dropped when the run ends). A failed read fails the step, and its On error applies: `<provider> can't
   read tickets yet` (Azure DevOps today), `Couldn't read ENG-7: Linear can't see it`, `Couldn't read ENG-7:
-  Linear has no API key`, `Couldn't read ENG-7: Linear: <error>`, `…: timed out`, `Couldn't read PR #12:
-  <error>`. A ticket or PR relinked while it was read fails the step too (`the ticket changed while it was
+  Linear has no API key: add it in Settings → Plugins → Linear`, `Couldn't read ENG-7: Linear: <error>`,
+  `…: timed out`, `Couldn't read PR #12: <error>`, and `this server can't read tickets or pull requests`
+  (an engine whose env has no reads). A Set ticket status step that succeeds drops the run's ticket read,
+  so the next step that needs the ticket reads it again. A ticket or PR relinked while it was read fails the step too (`the ticket changed while it was
   being read`, `the pull request changed while it was being read`); that read is neither reused nor
   recorded. A Linear status kind outside the list fails the read (`Linear: unknown status kind <type>`).
 - The step's `reads` records when each read it used was made (a reused read keeps its own time), also when
@@ -1824,10 +1826,10 @@ per key for `assignedToMe`), the pull request through its PR provider's `read` (
   the times as ISO strings.
 - The PR trigger's `opened` fires once for a pull request newly linked by `branch.setPr` (a different URL
   than before; also a workflow's Link PR step, which calls it; unlinking and linking the same URL again
-  arms it again): it sets `BranchData.prOpenPending` (the URL) and `prOpenPendingAt` (ms). The PR polls
-  (watched or not, while a PR-triggered workflow is on) fire it on the first read that finds that PR open
-  within 24 h of the link either way (`PR_OPENED_WINDOW_MS`), not held back by the first-poll baseline; any
-  read clears the mark, so a PR read merged or closed, or past the window, never fires. Unlinking clears
+  arms it again): it sets `BranchData.prOpenPending` (the URL) and `prOpenPendingAt` (ms). The mark is
+  consumed by a watched PR's poll or, while a PR-triggered workflow is on, by an unwatched PR's poll; either
+  fires it on the first read that finds that PR open within 24 h of the link (`PR_OPENED_WINDOW_MS`), not
+  held back by the first-poll baseline; any read clears the mark, so a PR read merged or closed, or past the window, never fires. Unlinking clears
   it. The mark is saved with the project (a restart never repeats it), moves with the branch, and is
   dropped by `project.import`; a link made before W5 has none. Both fields reach clients in `branchData`
   but are the server's own: clients ignore them. `opened` is trigger-only (no prompt, notice, push or

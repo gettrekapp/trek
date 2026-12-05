@@ -1,9 +1,9 @@
 // scripts/workflowReads.test.mjs — Workflows W5: which steps read their ticket or PR, and the PR's values.
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { remoteReads, exprPaths, prRemote } from '../src/shared/workflows/reads.ts'
+import { remoteReads, prRemote } from '../src/shared/workflows/reads.ts'
 import { remoteRoot, baseScope, typeAt } from '../src/shared/workflows/properties.ts'
-import { parseExpr, checkExpr } from '../src/shared/workflows/expr.ts'
+import { checkExpr } from '../src/shared/workflows/expr.ts'
 
 const n = (kind, config) => ({ id: 'x', kind, position: { x: 0, y: 0 }, config })
 const scope = baseScope({ worktreeRequired: true, trigger: null, inputs: [], steps: {} })
@@ -22,11 +22,6 @@ test('remoteRoot: the local fields read nothing; any other field, or the root wh
   assert.equal(remoteRoot(['pr']), 'pr')
 })
 
-test('exprPaths walks every path of an expression', () => {
-  assert.deepEqual(exprPaths(parseExpr('pr.checks == "passing" && !(ticket.labels contains "x" || inputs.go)')), [['pr', 'checks'], ['ticket', 'labels'], ['inputs', 'go']])
-  assert.deepEqual(exprPaths(parseExpr('ticket.priority in ["urgent", "high"]')), [['ticket', 'priority']])
-})
-
 test('remoteReads: If conditions, templates, commands, Decide prompts and state, Request questions', () => {
   assert.deepEqual(remoteReads(n('logic.if', { condition: 'pr.checks == "passing"' })), { ticket: false, pr: true })
   assert.deepEqual(remoteReads(n('logic.if', { condition: 'ticket.id == "ENG-1"' })), { ticket: false, pr: false })
@@ -36,6 +31,10 @@ test('remoteReads: If conditions, templates, commands, Decide prompts and state,
   assert.deepEqual(remoteReads(n('decide.ask', { question: 'Ready?', state: ['pr.review', 'worktree.branch'], options: [] })), { ticket: false, pr: true })
   assert.deepEqual(remoteReads(n('decide.ask', { question: 'Ready?', context: '{{ ticket.description }}', state: [] })), { ticket: true, pr: false })
   assert.deepEqual(remoteReads(n('logic.wait', { minutes: 5 })), { ticket: false, pr: false })
+  // Paths under &&, ||, ! and in lists count
+  assert.deepEqual(remoteReads(n('logic.if', { condition: 'inputs.go && !(ticket.labels contains "x" || inputs.go)' })), { ticket: true, pr: false })
+  assert.deepEqual(remoteReads(n('logic.if', { condition: 'inputs.go || pr.checks == "passing"' })), { ticket: false, pr: true })
+  assert.deepEqual(remoteReads(n('logic.if', { condition: 'ticket.priority in ["urgent", "high"]' })), { ticket: true, pr: false })
   assert.deepEqual(remoteReads(n('logic.if', { condition: 'pr.checks ==' })), { ticket: false, pr: false }, 'a condition that does not parse reads nothing (the checker reports it)')
   assert.deepEqual(remoteReads(n('no.such.kind', {})), { ticket: false, pr: false })
   assert.deepEqual(remoteReads(n('decide.ask', { question: 'Ready?', state: ['ticket.id', 'pr.url'], options: [] })), { ticket: false, pr: false })

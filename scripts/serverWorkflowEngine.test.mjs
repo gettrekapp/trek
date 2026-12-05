@@ -958,3 +958,22 @@ test('W5: forgetProject drops its runs\' read cache', async () => {
   s.engine.forgetProject('p1')
   assert.equal(s.engine.readCache.size, 0)
 })
+
+test('W5: Set ticket status drops the run\'s ticket read: the next step within 30 s reads it again and sees the new status', async () => {
+  const log = []
+  let status = 'Todo'
+  const flow = workflow(
+    [node('t', 'trigger.manual'), node('a', 'logic.if', { condition: 'ticket.statusKind == "unstarted"' }), node('set', 'action.setTicketStatus', { status: 'In Review' }), node('b', 'logic.if', { condition: 'ticket.status == "In Review"' }), node('ok', 'logic.end'), node('no', 'logic.end', { outcome: 'failed' })],
+    [edge('t', 'next', 'a'), edge('a', 'true', 'set'), edge('a', 'false', 'no'), edge('set', 'next', 'b'), edge('b', 'true', 'ok'), edge('b', 'false', 'no')]
+  )
+  const env = {
+    ...readsEnv(log, { ticket: async () => ({ ...TICKET, status, statusKind: status === 'Todo' ? 'unstarted' : 'started' }) }),
+    tickets: { statuses: async () => ({ unsupported: '' }), setStatus: async (_p, _id, to) => { const previous = status; status = to; return { previous, status: to, changed: true } } },
+    recordWorktree: () => {}
+  }
+  const s = setup([flow], { env })
+  linkBranch(s)
+  const run = await s.engine.settled('p1', s.engine.start('p1', 'w1', { subject: SUBJECT, inputs: {}, by: 'user' }).id)
+  assert.deepEqual([run.status, run.steps.at(-1).nodeId], ['succeeded', 'ok'])
+  assert.deepEqual(log, [['ticket', 'TOW-1'], ['ticket', 'TOW-1']])
+})
