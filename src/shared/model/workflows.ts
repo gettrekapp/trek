@@ -64,7 +64,8 @@ export const AGENT_WHERE = ['worktree', 'global'] as const
 export interface WorkflowRefs {
   quickButtons: ReadonlyArray<{ id: string; label: string; text: string }>
   globalQuickButtons: ReadonlyArray<{ id: string; label: string; text: string }>
-  sessionTypes: ReadonlyArray<{ id: string; name: string }>
+  /** `initialMessage`: the type's first message, for a typed Start agent with Wait and no Prompt */
+  sessionTypes: ReadonlyArray<{ id: string; name: string; initialMessage?: string }>
   customTags: ReadonlyArray<{ id: string; name: string }>
 }
 

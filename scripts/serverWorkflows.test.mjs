@@ -512,6 +512,27 @@ test('W4a: an MCP caller\'s session id and title and its reason are bounded as h
   assert.deepEqual((await s.call('workflowRun.get', { runId: second })).result.run.cancelledBy, bounded)
 })
 
+test('workflow.save (W6a): a typed Start agent with Wait needs a first message; a quick button in a Global step\'s tab is a Global one', async () => {
+  const s = setup()
+  s.projects.apply('p1', (d) => {
+    d.settings.terminalButtons = [{ id: 'qb1', label: 'Fix', text: 'Fix it' }]
+    d.settings.globalTerminalButtons = [{ id: 'gb1', label: 'Ask', text: 'Ask it' }]
+    d.settings.sessionTypes = [{ id: 'st1', name: 'Review', systemPrompt: '' }, { id: 'st2', name: 'Greet', systemPrompt: '', initialMessage: 'Hello' }]
+  })
+  const flow = (steps) => draft({
+    nodes: [node('t', 'trigger.manual'), ...steps, node('end', 'logic.end')],
+    edges: [['t', steps[0].id], ...steps.map((st, i) => [st.id, steps[i + 1]?.id ?? 'end'])].map(([from, to], i) => ({ id: `e${i}`, from: { node: from, port: 'next' }, to: { node: to } }))
+  })
+  const save = async (steps) => (await s.call('workflow.save', { workflow: flow(steps) })).result
+  const silent = await save([node('a', 'action.startAgent', { prompt: '', sessionTypeId: 'st1', wait: true })])
+  assert.deepEqual(silent.problems, [{ severity: 'error', nodeId: 'a', field: 'prompt', message: 'Review has no first message: give a Prompt, or turn off Wait' }])
+  assert.equal(s.projects.require('p1').workflows.find((w) => w.id === silent.id).enabled, false)
+  assert.deepEqual((await save([node('a', 'action.startAgent', { prompt: '', sessionTypeId: 'st2', wait: true })])).problems, [])
+  const inGlobal = (buttonId) => save([node('a', 'action.startAgent', { prompt: 'go', where: 'global' }), node('q', 'action.quickButton', { buttonId, where: 'step', from: 'a' })])
+  assert.deepEqual((await inGlobal('gb1')).problems, [])
+  assert.deepEqual((await inGlobal('qb1')).problems, [{ severity: 'error', nodeId: 'q', field: 'buttonId', message: "that quick button isn't in this project" }])
+})
+
 test('workflow.save (W6a): a step naming a quick button, session type or custom tag the project lacks is a problem; a run starts anyway and the step fails', async () => {
   const s = setup()
   s.projects.apply('p1', (d) => {

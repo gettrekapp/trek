@@ -214,9 +214,6 @@ const runQuickButton: NodeHandler = {
     const c = ctx.node.config
     const where: QuickButtonWhere = c.where === 'global' || c.where === 'step' ? c.where : 'new'
     const buttonId = str(c.buttonId)
-    const button = quickButtonOf(ctx.project.settings, where, buttonId)
-    if (!button) throw new StepError(`the quick button ${buttonId} isn't in this project any more`)
-    const inputs = Object.fromEntries(Object.entries(isObject(c.inputs) ? c.inputs : {}).map(([k, v]) => [k, renderTemplate(str(v), ctx.values)]))
     const found = subjectWorktree(ctx.project, ctx.run.subject)
     // The worktree the [worktree]/[branch]/… builtins describe: a tab's own worktree when the text goes to a worktree
     // tab (not the run's, which a later Create worktree may have moved), else the run's while it is there
@@ -233,9 +230,13 @@ const runQuickButton: NodeHandler = {
         id: sessionId, title: session.session.title, ...(session.session.agentSessionId ? { agentSessionId: session.session.agentSessionId } : {}),
         inWorktree: session.at !== null, provider: session.session.llm.provider
       }
-    } else if (where === 'new' && !found) {
-      throw new StepError("this run's worktree is gone")
     }
+    // The buttons under the tab the text goes to: an earlier step's tab by where it actually is (the checker can
+    // only follow the graph), a new tab by its place
+    const button = quickButtonOf(ctx.project.settings, (target ? !target.inWorktree : where === 'global') ? 'global' : 'worktree', buttonId)
+    if (!button) throw new StepError(`the quick button ${buttonId} isn't in this project any more`)
+    if (where === 'new' && !found) throw new StepError("this run's worktree is gone")
+    const inputs = Object.fromEntries(Object.entries(isObject(c.inputs) ? c.inputs : {}).map(([k, v]) => [k, renderTemplate(str(v), ctx.values)]))
     const agent = ctx.env.agentLabel?.(ctx.project.id, target ? { provider: target.provider } : { global: where === 'global', ...(c.llm !== undefined ? { llm: c.llm } : {}) }) ?? ''
     const text = quickButtonText({
       project: ctx.project, text: button.text, inputs, subject,

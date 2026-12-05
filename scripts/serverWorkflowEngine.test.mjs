@@ -1090,13 +1090,44 @@ test('Run quick button (W6a): a gone worktree fails a new tab; a Global target t
 
   const g = setupW6([w6([
     node('a', 'action.startAgent', { prompt: 'go', where: 'global' }),
-    node('q', 'action.quickButton', { buttonId: 'qb1', where: 'step', from: 'a', inputs: { TICKET: 'T' } })
+    node('q', 'action.quickButton', { buttonId: 'gb1', where: 'step', from: 'a' })
   ])])
-  g.projects.apply('p1', (d) => { d.settings.terminalButtons[0].text = '[branch]|[terminal_id]|[session_id]|[worktree_terminal_id]' })
+  g.projects.apply('p1', (d) => { d.settings.globalTerminalButtons[0].text = '[branch]|[terminal_id]|[session_id]|[worktree_terminal_id]' })
   const run = await g.run()
   assert.equal(run.status, 'succeeded', run.error)
   assert.equal(g.started[0].worktreeId, null)
   assert.deepEqual(g.calls.find((c) => c.method === 'session.sendPrompt').params, { sessionId: 's1', text: 'x|s1|agent-s1|' })
+})
+
+test('Run quick button (W6a): in an earlier step\'s tab, the button comes from the list under that tab (Global or worktree)', async () => {
+  // A Global tab: the Global panel's buttons; a worktree button's id isn't one of them
+  const global = (buttonId) => setupW6([w6([
+    node('a', 'action.startAgent', { prompt: 'go', where: 'global' }),
+    node('q', 'action.quickButton', { buttonId, where: 'step', from: 'a', inputs: { TICKET: 'T' } })
+  ])])
+  const g = global('gb1')
+  const ok = await g.run()
+  assert.equal(ok.status, 'succeeded', ok.error)
+  assert.deepEqual(g.calls.find((c) => c.method === 'session.sendPrompt').params, { sessionId: 's1', text: 'Request changes ()' })
+  assert.deepEqual(ok.steps[2].inputs, { button: 'Request Changes', text: 'Request changes ()', where: 'step' })
+  const wrong = await global('qb1').run()
+  assert.deepEqual([wrong.status, wrong.steps.at(-1).error], ['failed', "the quick button qb1 isn't in this project any more"])
+
+  // Decided by the tab itself: a Start agent with the default place in a run without a worktree starts a Global tab
+  const anywhere = w6([node('a', 'action.startAgent', { prompt: 'go' }), node('q', 'action.quickButton', { buttonId: 'gb1', where: 'step', from: 'a' })])
+  anywhere.nodes[0].config = { allowNoWorktree: true }
+  const noWorktree = setupW6([anywhere])
+  const r = await noWorktree.engine.settled('p1', noWorktree.engine.start('p1', 'w1', { subject: null, inputs: {}, by: 'user' }).id)
+  assert.equal(noWorktree.started[0].worktreeId, null)
+  assert.equal(r.status, 'succeeded', r.error)
+
+  // A worktree tab: the worktree buttons
+  const w = setupW6([w6([
+    node('a', 'action.startAgent', { prompt: 'go' }),
+    node('q', 'action.quickButton', { buttonId: 'gb1', where: 'step', from: 'a' })
+  ])])
+  const failed = await w.run()
+  assert.deepEqual([failed.status, failed.steps.at(-1).error], ['failed', "the quick button gb1 isn't in this project any more"])
 })
 
 test('Start agent (W6a): a session type with no prompt sends the type\'s message; a prompt replaces it; Global; a gone type fails', async () => {

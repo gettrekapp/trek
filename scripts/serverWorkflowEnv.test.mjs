@@ -195,7 +195,7 @@ function fakes({ ticketProviders = [], prProviders = [] } = {}) {
   const records = []
   const ctx = {
     projects: { require: (id) => { if (id !== 'p1') throw Object.assign(new Error('no project'), { code: 'NOT_FOUND' }); return project } },
-    sessions: { start: (p, options) => { starts.push([p, options]); return { sessionId: 'new1', ptyId: 'pty1' } } },
+    sessions: { start: (p, options) => { starts.push([p, options]); return { sessionId: 'new1', ptyId: 'pty1' } }, agentFor: () => ({ provider: 'claude' }) },
     plugins: { ticketProviders: () => ticketProviders, prProviders: () => prProviders },
     history: { record: (projectId, event) => records.push([projectId, event]), latestOf: () => undefined },
     subscriber: { send() {} },
@@ -393,7 +393,7 @@ function decideEnv({ dir, provider = null, enabled = () => true, settings = {} }
   const plugins = { decisionProvider: () => provider, ticketProviders: () => [], prProviders: () => [] }
   const store = { llmDefault: () => ({ provider: 'claude' }) }
   // The fake agent runs straight in sh: no login shell (the user's rc files) in a test
-  return createWorkflowEnv({ projects, plugins, store, sessions: { agentRegistry: agents } }, { shell: shellRunner(), agentCommand: (command) => command })
+  return createWorkflowEnv({ projects, plugins, store, sessions: { agentRegistry: agents, agentFor: () => ({ provider: 'claude' }) } }, { shell: shellRunner(), agentCommand: (command) => command })
 }
 
 test('decide.status: Jev while a provider has a key; the agents with the hook that are on; the default agent when it has the hook', () => {

@@ -69,7 +69,7 @@ export function flowNodes(
         nodeId: n.id,
         label: known ? NODE_DEFS[n.kind].label : String(n.kind),
         group: known ? NODE_DEFS[n.kind].group : 'unknown',
-        summary: known ? nodeSummary(n, refs, missing) : 'A step this version of Trek does not know',
+        summary: known ? nodeSummary(n, refs, missing, graph.nodes) : 'A step this version of Trek does not know',
         ports: known ? portsOf(n) : [],
         hasInput: !trigger,
         unreachable: !trigger && !reachable.has(n.id),

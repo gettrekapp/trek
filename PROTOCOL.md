@@ -1849,8 +1849,14 @@ agent takes a session type and a place. A step names the project's quick buttons
 tags by id and looks them up when it runs, so it follows their edits. All three act outside the run: one
 running when the server stopped is `interrupted`, never repeated.
 - **Run quick button** (`action.quickButton`) runs one of the project's quick buttons with its current
-  text: with `where: global` one of `settings.globalTerminalButtons`, else of `settings.terminalButtons`
-  (what the user sees under that kind of tab). The server fills the text as a click does
+  text, from the list the user sees under the tab it runs in: `settings.globalTerminalButtons` for a Global
+  tab, else `settings.terminalButtons`. With `where: global` that is the Global list and with `new` the worktree
+  list; with `step` it is the list under the `from` step's tab. A save and the editor tell that from the graph
+  (`quickButtonListOf`, `src/shared/workflows/quickButton.ts`): the Global list when `from` is a Start agent with
+  `where: global` or a Run quick button that runs in Global (`global`, or `step` from one that does, followed
+  along the chain), else the worktree list. A run looks at the target tab itself: a Global session's step picks
+  from the Global list (so also a Start agent with the default place in a run without a worktree, which the save
+  checked against the worktree list). The server fills the text as a click does
   (`quickButtonText`, `src/shared/workflows/quickButton.ts`, over `src/shared/quickButtonTemplate.ts`):
   each `{INPUT}` with its `inputs` template, rendered with the run's values (a hole empty in the run fails the
   step, as in any template), and each `[builtin]` from the run:
@@ -1875,17 +1881,21 @@ running when the server stopped is `interrupted`, never repeated.
   characters; absent or rendering empty: the button's label). `step` sends the text (`session.sendPrompt`) to
   the session that the step `from` (a Start agent or Run quick button) started in this run, as Send prompt does.
   The step records its session, so a later Send prompt or Run quick button can name it. Its `inputs` are
-  `{button, text, where}`: the button's label, the filled text and the place. Failures: `the quick button <id>
-  isn't in this project any more` (the step stores only the id), `this run's worktree is gone` (`new`, checked
-  before the text is filled), `step <from> started no session in this run`, `step <from>'s session is gone`
-  (closed, or removed with its worktree), `the quick button <label> has no text` (the filled text is blank),
+  `{button, text, where}`: the button's label, the filled text and the place. Failures, in this order: `step
+  <from> started no session in this run` and `step <from>'s session is gone` (closed, or removed with its
+  worktree), `the quick button <id> isn't in this project any more` (the step stores only the id; not in the list
+  under its tab), `this run's worktree is gone` (`new`, checked before the text is filled), `the quick button <label> has no text` (the filled text is blank),
   a template's own errors, and with `wait` the timeout, as Start agent's.
 - **Start agent's session type and place.** `sessionTypeId` is looked up when the step runs and passed to the
   session's start as the + menu passes it, so the type's system prompt and icon apply. The agent: in a
   worktree the step's `llm`, else the type's, else the project's default; in a Global tab the step's `llm`, else
   the project's Global agent, never the type's own (the desktop has no Global typed sessions). With a type the
   Prompt may be empty: a prompt that renders blank sends the type's `initialMessage` (none: the session starts
-  with no message), any other is sent instead of it. A title absent or rendering empty is the type's name. The
+  with no message), any other is sent instead of it. A session that starts with no message never works, so a
+  Wait on it could only time out: a save refuses that case with the error `<type name> has no first message:
+  give a Prompt, or turn off Wait` (field `prompt`; with `wait` on, a Prompt that is absent or blank, and a type
+  whose `initialMessage` is absent or blank). It is a reference check (below): a Prompt that renders blank only
+  at run time, or a type's message emptied after the save, still starts the session with no message and waits. A title absent or rendering empty is the type's name. The
   step's `inputs` say what the session got: `{prompt, title, sessionTypeId, where?}`, the type's message and name
   standing in. `where: global` starts a Global tab even when the run has a worktree (`where` absent or `worktree`:
   the run's worktree, or a Global tab for a run without one, as before). Failure: `the session type <id> isn't in
@@ -1924,9 +1934,9 @@ running when the server stopped is `interrupted`, never repeated.
   `Test`. The phone plays no voice summaries.
 - **References.** A save (`workflow.save`, `save_workflow`) checks the steps against the project's lists
   (`validateWorkflow(draft, workflowRefsOf(settings))`): `that quick button isn't in this project` (error; the list
-  for the step's `where`), `Fill <NAME>: the quick button asks for it` (error, an `{INPUT}` with no or a blank
+  under the step's tab, as above), `Fill <NAME>: the quick button asks for it` (error, an `{INPUT}` with no or a blank
   template), `the quick button doesn't ask for <NAME> any more` (warning; the entry is kept), `that session type
-  isn't in this project` (error), `a tag isn't in this project any more (<ids>)` (warning, per list). An error
+  isn't in this project` (error), `<type name> has no first message: give a Prompt, or turn off Wait` (error, above), `a tag isn't in this project any more (<ids>)` (warning, per list). An error
   stores the workflow `enabled: false`, as any error does. Starting a run (`workflow.run`, `run_workflow`, a
   trigger) doesn't check them, so a button, type or tag deleted after the save doesn't stop every path of the
   workflow: the step that names it fails when it runs, and its On error applies. So `list_workflows` can list

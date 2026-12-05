@@ -5,14 +5,36 @@
 import { fillTemplate, parseTemplate, resolveBuiltins, type TerminalContext } from '../quickButtonTemplate.ts'
 import type { TerminalQuickButton } from '../types.ts'
 import type { BranchData, Project } from '../model/types.ts'
-import type { QuickButtonWhere, RunSubject } from '../model/workflows.ts'
+import type { RunSubject, WorkflowNode } from '../model/workflows.ts'
 
 type ButtonLists = { terminalButtons?: TerminalQuickButton[]; globalTerminalButtons?: TerminalQuickButton[] }
 
-/** The project's button for a step: a Global step's from the Global buttons, the others' from the worktree buttons */
-export function quickButtonOf(settings: ButtonLists, where: QuickButtonWhere, id: string): TerminalQuickButton | undefined {
-  const list = where === 'global' ? settings.globalTerminalButtons : settings.terminalButtons
-  return list?.find((b) => b.id === id)
+/** Which of the project's quick button lists a Run quick button step names its button from: the Global panel's or the worktree terminals' */
+export type QuickButtonList = 'global' | 'worktree'
+
+/**
+ * The list a Run quick button step picks from, by the graph (a save, the editor): the buttons under the tab it runs
+ * in. `global`: a Global tab; `step`: the tab of its `from` step, a Start agent with `where: global` or a Run quick
+ * button that runs in Global (following a chain of `step`s); anything else (a new worktree tab, a Start agent in the
+ * run's worktree, a missing or looping `from`) is the worktree list. A run decides by the target tab itself.
+ */
+export function quickButtonListOf(nodes: ReadonlyArray<Pick<WorkflowNode, 'id' | 'kind' | 'config'>>, node: Pick<WorkflowNode, 'id' | 'kind' | 'config'>): QuickButtonList {
+  const seen = new Set<string>()
+  let n: Pick<WorkflowNode, 'id' | 'kind' | 'config'> | undefined = node
+  while (n && !seen.has(n.id)) {
+    seen.add(n.id)
+    const c: Record<string, unknown> = n.config ?? {}
+    if (n.kind === 'action.startAgent') return c.where === 'global' ? 'global' : 'worktree'
+    if (n.kind !== 'action.quickButton' || c.where !== 'step') return n.kind === 'action.quickButton' && c.where === 'global' ? 'global' : 'worktree'
+    const from = c.from
+    n = typeof from === 'string' ? nodes.find((x) => x.id === from) : undefined
+  }
+  return 'worktree'
+}
+
+/** The project's button `id` in the list `list` */
+export function quickButtonOf(settings: ButtonLists, list: QuickButtonList, id: string): TerminalQuickButton | undefined {
+  return (list === 'global' ? settings.globalTerminalButtons : settings.terminalButtons)?.find((b) => b.id === id)
 }
 
 export interface QuickButtonFill {

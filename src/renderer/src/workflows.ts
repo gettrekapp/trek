@@ -27,6 +27,7 @@ import type { Task } from '../../shared/model/types.ts'
 import type { GitWorktreeInfo } from '../../shared/types'
 import { NODE_DEFS, isNodeKind, ticketTriggerStatuses, triggerNeedsWorktree } from '../../shared/workflows/registry.ts'
 import { hasErrors, validateWorkflow } from '../../shared/workflows/validate.ts'
+import { quickButtonListOf, type QuickButtonList } from '../../shared/workflows/quickButton.ts'
 import { errorCode } from './v2/errors.ts'
 import { localTimeZone } from './workflowGraph.ts'
 
@@ -270,8 +271,13 @@ export function changesNothing(w: Workflow, patch: SettingsPatch): boolean {
 /** After a save: what to tell the user when its problems keep (or turned) it off; null otherwise */
 export function saveNotice(before: Workflow, patch: SettingsPatch, problems: readonly WorkflowProblem[]): string | null {
   if (!hasErrors(problems)) return null
-  if (patch.enabled === true) return 'Saved, but it stays off: fix the problems to enable it'
-  if (before.enabled && patch.enabled !== false) return 'Saved. It has problems now, so it was turned off'
+  // The first error by name: the server's own checks (a quick button or session type the project no longer has) may
+  // be ones this window's editor didn't show
+  const errors = problems.filter((p) => p.severity === 'error')
+  const first = `${errors[0].nodeId ? `${errors[0].nodeId}: ` : ''}${errors[0].message}`
+  const which = ` (${first}${errors.length > 1 ? `, and ${errors.length - 1} more` : ''})`
+  if (patch.enabled === true) return `Saved, but it stays off: fix the problems to enable it${which}`
+  if (before.enabled && patch.enabled !== false) return `Saved. It has problems now, so it was turned off${which}`
   return null
 }
 
@@ -818,51 +824,56 @@ const commentSummary = (v: unknown, max = 40): string => {
 /** A Run quick button's where: 'new' (the default), 'global' or 'step' */
 export const quickButtonWhereOf = (c: Record<string, unknown>): QuickButtonWhere => (c.where === 'global' || c.where === 'step' ? c.where : 'new')
 
-/** The buttons a Run quick button may name for its where: the Global panel's for 'global', else the worktree terminals' */
-export function quickButtonChoices(refs: WorkflowRefs | undefined, where: QuickButtonWhere): { id: string; label: string }[] {
-  const list = (where === 'global' ? refs?.globalQuickButtons : refs?.quickButtons) ?? []
-  return list.map((b) => ({ id: b.id, label: b.label }))
+/** The buttons in a list (the Global panel's or the worktree terminals'; quickButtonListOf picks a step's) */
+export function quickButtonChoices(refs: WorkflowRefs | undefined, list: QuickButtonList): { id: string; label: string }[] {
+  return ((list === 'global' ? refs?.globalQuickButtons : refs?.quickButtons) ?? []).map((b) => ({ id: b.id, label: b.label }))
 }
 
-/** The {INPUT} names of the button `buttonId` in its where's list, in order; [] when it isn't there */
-export function quickButtonInputs(refs: WorkflowRefs | undefined, where: QuickButtonWhere, buttonId: unknown): string[] {
-  const list = (where === 'global' ? refs?.globalQuickButtons : refs?.quickButtons) ?? []
-  const button = list.find((b) => b.id === buttonId)
+/** The {INPUT} names of the button `buttonId` in the list, in order; [] when it isn't there */
+export function quickButtonInputs(refs: WorkflowRefs | undefined, list: QuickButtonList, buttonId: unknown): string[] {
+  const button = ((list === 'global' ? refs?.globalQuickButtons : refs?.quickButtons) ?? []).find((b) => b.id === buttonId)
   return button ? templateInputs(button.text) : []
 }
 
-/** The inputs kept for the names `asked`, with `name` set to `value` when given; undefined when none is left (the key goes) */
+/**
+ * The inputs kept for the names `asked`, with `name` set to `value` when given; undefined when none is left (the key
+ * goes). Own keys only, built with Object.fromEntries: an input named `__proto__` is a plain key that saves
+ */
 export function quickButtonInputsWith(inputs: unknown, asked: readonly string[], name?: string, value?: string): Record<string, string> | undefined {
   const old = inputs && typeof inputs === 'object' && !Array.isArray(inputs) ? (inputs as Record<string, unknown>) : {}
-  const out: Record<string, string> = {}
+  const entries: [string, string][] = []
   for (const k of asked) {
-    const v = k === name ? value : old[k]
-    if (typeof v === 'string') out[k] = v
+    const v = k === name ? value : Object.prototype.hasOwnProperty.call(old, k) ? old[k] : undefined
+    if (typeof v === 'string') entries.push([k, v])
   }
-  return Object.keys(out).length > 0 ? out : undefined
+  return entries.length > 0 ? Object.fromEntries(entries) : undefined
 }
 
-/** A button picked: its id, and the inputs it asks for that are already filled (the others go) */
-export function quickButtonPicked(c: Record<string, unknown>, refs: WorkflowRefs | undefined, buttonId: string): Record<string, unknown> {
-  return { buttonId, inputs: quickButtonInputsWith(c.inputs, quickButtonInputs(refs, quickButtonWhereOf(c), buttonId)) }
+/** A button picked from `list`: its id, and the inputs it asks for that are already filled (the others go) */
+export function quickButtonPicked(c: Record<string, unknown>, refs: WorkflowRefs | undefined, buttonId: string, list: QuickButtonList): Record<string, unknown> {
+  return { buttonId, inputs: quickButtonInputsWith(c.inputs, quickButtonInputs(refs, list, buttonId)) }
+}
+
+/** The patch with its button cleared (with its inputs) when the step's list after it lacks the button */
+function keepButtonIn(node: WorkflowNode, nodes: readonly WorkflowNode[], refs: WorkflowRefs | undefined, patch: Record<string, unknown>): Record<string, unknown> {
+  const c = node.config ?? {}
+  if (typeof c.buttonId !== 'string' || c.buttonId === '') return patch
+  const list = quickButtonListOf(nodes, { ...node, config: { ...c, ...patch } })
+  return quickButtonChoices(refs, list).some((b) => b.id === c.buttonId) ? patch : { ...patch, buttonId: '', inputs: undefined }
 }
 
 /**
- * Another where picked: a button that isn't in the new where's list is cleared (with its inputs); the earlier step goes
- * when leaving 'step', the tab title and agent (new tabs' only) when going to it
+ * Another where picked: a button that isn't in the list under the new place's tab is cleared (with its inputs); the
+ * earlier step goes when leaving 'step', the tab title and agent (new tabs' only) when going to it
  */
-export function quickButtonWhereChanged(c: Record<string, unknown>, refs: WorkflowRefs | undefined, where: QuickButtonWhere): Record<string, unknown> {
-  const patch: Record<string, unknown> = { where }
-  if (typeof c.buttonId === 'string' && c.buttonId !== '' && !quickButtonChoices(refs, where).some((b) => b.id === c.buttonId)) {
-    patch.buttonId = ''
-    patch.inputs = undefined
-  }
-  if (where !== 'step') patch.from = undefined
-  else {
-    patch.title = undefined
-    patch.llm = undefined
-  }
-  return patch
+export function quickButtonWhereChanged(node: WorkflowNode, nodes: readonly WorkflowNode[], refs: WorkflowRefs | undefined, where: QuickButtonWhere): Record<string, unknown> {
+  const patch: Record<string, unknown> = where === 'step' ? { where, title: undefined, llm: undefined } : { where, from: undefined }
+  return keepButtonIn(node, nodes, refs, patch)
+}
+
+/** Another earlier step picked (where 'step'): the button goes when it isn't under that step's tab (Global or worktree) */
+export function quickButtonFromChanged(node: WorkflowNode, nodes: readonly WorkflowNode[], refs: WorkflowRefs | undefined, from: string): Record<string, unknown> {
+  return keepButtonIn(node, nodes, refs, { from })
 }
 
 /**
@@ -887,11 +898,12 @@ export function customTagsToggled(c: Record<string, unknown>, list: 'add' | 'rem
 const nameOf = (list: ReadonlyArray<{ id: string; name: string }> | undefined, id: string): string => list?.find((t) => t.id === id)?.name ?? id
 
 /** A Run quick button's line: "<button> in a new tab" (the button's label from the project; its id when unknown) */
-function quickButtonSummary(c: Record<string, unknown>, refs: WorkflowRefs | undefined, missing: MissingRef): string {
+function quickButtonSummary(n: WorkflowNode, refs: WorkflowRefs | undefined, missing: MissingRef, nodes: readonly WorkflowNode[]): string {
+  const c: Record<string, unknown> = n.config ?? {}
   const id = typeof c.buttonId === 'string' ? c.buttonId : ''
   if (id === '') return 'No button yet'
   const where = quickButtonWhereOf(c)
-  const choice = refs ? quickButtonChoices(refs, where).find((b) => b.id === id) : undefined
+  const choice = refs ? quickButtonChoices(refs, quickButtonListOf(nodes, n)).find((b) => b.id === id) : undefined
   const button = choice ? choice.label : refs && missing === 'notFound' ? `${id} (not found)` : id
   const from = typeof c.from === 'string' && c.from !== '' ? c.from : 'a step'
   const place = where === 'global' ? 'in Global' : where === 'step' ? `in ${from}'s tab` : 'in a new tab'
@@ -919,9 +931,10 @@ export type MissingRef = 'notFound' | 'id'
 
 /**
  * A step's config in one line. `refs` (W6a, the project's lists): a quick button, session type or tag is named by its
- * label; without them, by its id. `missing`: how one the lists lack reads (tags always read as their id)
+ * label; without them, by its id. `missing`: how one the lists lack reads (tags always read as their id). `nodes`: the
+ * graph's steps, for the list a Run quick button in an earlier step's tab names its button from (absent: the worktree list)
  */
-export function nodeSummary(n: WorkflowNode, refs?: WorkflowRefs, missing: MissingRef = 'notFound'): string {
+export function nodeSummary(n: WorkflowNode, refs?: WorkflowRefs, missing: MissingRef = 'notFound', nodes: readonly WorkflowNode[] = []): string {
   const c: Record<string, unknown> = n.config ?? {}
   switch (n.kind) {
     case 'trigger.manual':
@@ -969,7 +982,7 @@ export function nodeSummary(n: WorkflowNode, refs?: WorkflowRefs, missing: Missi
     case 'action.commentOnPr':
       return commentSummary(c.body) || 'Comment on PR'
     case 'action.quickButton':
-      return quickButtonSummary(c, refs, missing)
+      return quickButtonSummary(n, refs, missing, nodes)
     case 'action.customTags':
       return customTagsSummary(c, refs)
     case 'action.speak':

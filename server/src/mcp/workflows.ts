@@ -60,7 +60,7 @@ export function resolveWorkflow(project: Project, ref: unknown): Workflow {
 
 /**
  * What list_workflows returns for one workflow. `runnable`: run_workflow can start it (Run by hand, on, no errors).
- * `problems` names the project's references too (W6a: a deleted quick button, session type or tag), as a save and the
+ * `problems` names the project's references too (W6a: a deleted quick button or session type), as a save and the
  * editor do; `runnable` doesn't, as starting a run doesn't (the step naming one fails when it runs).
  */
 export function describeWorkflow(w: Workflow, settings: Project['settings']) {

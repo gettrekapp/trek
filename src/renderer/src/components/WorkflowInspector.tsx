@@ -11,6 +11,7 @@ import { DEFAULT_AGENT_ID } from '../../../shared/plugins/agents'
 import { DEFAULT_WORKTREE_TAGS } from '../../../shared/types'
 import { NODE_DEFS, canRouteErrors, isNodeKind, requestOptions } from '../../../shared/workflows/registry'
 import type { DecideAvailability } from '../../../shared/workflows/validate'
+import { quickButtonListOf } from '../../../shared/workflows/quickButton'
 import { resolveDecideProvider } from '../../../shared/workflows/validate'
 import { useAgentCatalog } from '../agents'
 import { mergedWorktrees, useAppStore } from '../store'
@@ -59,6 +60,7 @@ import {
   prEventChoices,
   prEventsOf,
   quickButtonChoices,
+  quickButtonFromChanged,
   quickButtonInputs,
   quickButtonInputsWith,
   quickButtonPicked,
@@ -479,16 +481,18 @@ function QuickButtonFields({ node, draft, scope, disabled, set }: KindProps): Re
   const c = node.config
   const refs = useWorkflowRefs()
   const where = quickButtonWhereOf(c)
+  // The buttons under the tab it runs in: an earlier step's tab is a Global one when that step runs in Global
+  const list = quickButtonListOf(draft.nodes, node)
   const buttonId = text(c.buttonId)
-  const choices = quickButtonChoices(refs, where)
+  const choices = quickButtonChoices(refs, list)
   const button = choices.find((b) => b.id === buttonId)
-  const asked = quickButtonInputs(refs, where, buttonId)
+  const asked = quickButtonInputs(refs, list, buttonId)
   const given = c.inputs && typeof c.inputs === 'object' ? (c.inputs as Record<string, unknown>) : {}
   return (
     <>
       <label className="wf-field">
         <span className="wf-field-label">Runs in</span>
-        <select value={where} disabled={disabled} onChange={(e) => set(quickButtonWhereChanged(c, refs, e.target.value as QuickButtonWhere))}>
+        <select value={where} disabled={disabled} onChange={(e) => set(quickButtonWhereChanged(node, draft.nodes, refs, e.target.value as QuickButtonWhere))}>
           {QUICK_BUTTON_PLACES.map((p) => (
             <option key={p.value} value={p.value}>
               {p.label}
@@ -496,11 +500,13 @@ function QuickButtonFields({ node, draft, scope, disabled, set }: KindProps): Re
           ))}
         </select>
       </label>
-      {where === 'step' && <SessionSourceSelect value={text(c.from)} sources={sessionSources(draft, node.id)} disabled={disabled} onChange={(from) => set({ from })} />}
+      {where === 'step' && (
+        <SessionSourceSelect value={text(c.from)} sources={sessionSources(draft, node.id)} disabled={disabled} onChange={(from) => set(quickButtonFromChanged(node, draft.nodes, refs, from))} />
+      )}
       <label className="wf-field">
         <span className="wf-field-label">Quick button</span>
-        <select aria-label="Quick button" value={buttonId} disabled={disabled} onChange={(e) => set(quickButtonPicked(c, refs, e.target.value))}>
-          <option value="">{choices.length === 0 ? (where === 'global' ? 'The Global panel has no quick buttons' : 'This project has no quick buttons') : 'Choose a quick button'}</option>
+        <select aria-label="Quick button" value={buttonId} disabled={disabled} onChange={(e) => set(quickButtonPicked(c, refs, e.target.value, list))}>
+          <option value="">{choices.length === 0 ? (list === 'global' ? 'The Global panel has no quick buttons' : 'This project has no quick buttons') : 'Choose a quick button'}</option>
           {buttonId !== '' && !button && <option value={buttonId}>{buttonId} (not found)</option>}
           {choices.map((b) => (
             <option key={b.id} value={b.id}>
@@ -509,7 +515,14 @@ function QuickButtonFields({ node, draft, scope, disabled, set }: KindProps): Re
           ))}
         </select>
         <span className="wf-field-hint muted">
-          {where === 'global' ? 'The buttons under the Global panel' : "The buttons under a worktree's terminals"}: its text as it is when the step runs.
+          {where === 'step'
+            ? list === 'global'
+              ? "That step's tab is a Global one: the buttons under the Global panel"
+              : "The buttons under a worktree's terminals (that step's tab)"
+            : list === 'global'
+              ? 'The buttons under the Global panel'
+              : "The buttons under a worktree's terminals"}
+          : its text as it is when the step runs.
         </span>
       </label>
       {asked.map((name) => (

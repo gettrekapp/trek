@@ -8,6 +8,7 @@ import { checkExpr } from './expr.ts'
 import { checkShellTemplate, checkTemplate } from './template.ts'
 import { NODE_DEFS, idList, isNodeKind, isObject, isTriggerKind, needsWorktreeOf, portsOf, prTriggerEvents, ticketTriggerStatuses, triggerNeedsWorktree } from './registry.ts'
 import { templateInputs } from '../quickButtonTemplate.ts'
+import { quickButtonListOf } from './quickButton.ts'
 import { DEFAULT_AGENT_ID } from '../plugins/agents.ts'
 import { JEV_NEEDS_KEY } from './decide.ts'
 import { MAX_CHECK_NAME, MAX_FAILED_NAMES } from '../prWatch.ts'
@@ -262,6 +263,7 @@ export function workflowRefsOf(settings: WorkflowRefSettings): WorkflowRefs {
   return {
     quickButtons: settings.terminalButtons ?? [],
     globalQuickButtons: settings.globalTerminalButtons ?? [],
+    // With their initialMessage: a typed Start agent with Wait needs a first message from its Prompt or its type
     sessionTypes: settings.sessionTypes ?? [],
     customTags: settings.customTags ?? []
   }
@@ -273,14 +275,20 @@ export function referenceProblems(nodes: readonly WorkflowNode[], refs: Workflow
   for (const n of nodes) {
     const c = n.config
     if (n.kind === 'action.quickButton' && typeof c.buttonId === 'string' && c.buttonId !== '') {
-      const list = c.where === 'global' ? refs.globalQuickButtons : refs.quickButtons
+      // The buttons under the tab it runs in: an earlier step's tab is a Global one when that step runs in Global
+      const list = quickButtonListOf(nodes, n) === 'global' ? refs.globalQuickButtons : refs.quickButtons
       const button = list.find((b) => b.id === c.buttonId)
       if (!button) out.push(err("that quick button isn't in this project", n.id, { field: 'buttonId' }))
       else out.push(...buttonInputProblems(n.id, button.text, c.inputs))
     }
     // A blank id is the registry's "Choose a session type, or none"
-    if (n.kind === 'action.startAgent' && typeof c.sessionTypeId === 'string' && c.sessionTypeId.trim() !== '' && !refs.sessionTypes.some((t) => t.id === c.sessionTypeId)) {
-      out.push(err("that session type isn't in this project", n.id, { field: 'sessionTypeId' }))
+    if (n.kind === 'action.startAgent' && typeof c.sessionTypeId === 'string' && c.sessionTypeId.trim() !== '') {
+      const type = refs.sessionTypes.find((t) => t.id === c.sessionTypeId)
+      if (!type) out.push(err("that session type isn't in this project", n.id, { field: 'sessionTypeId' }))
+      // No first message from either: the session starts idle, so a Wait on it could only time out
+      else if (c.wait === true && blank(c.prompt) && blank(type.initialMessage)) {
+        out.push(err(`${type.name} has no first message: give a Prompt, or turn off Wait`, n.id, { field: 'prompt' }))
+      }
     }
     if (n.kind === 'action.customTags') {
       for (const field of ['add', 'remove'] as const) {
@@ -291,6 +299,8 @@ export function referenceProblems(nodes: readonly WorkflowNode[], refs: Workflow
   }
   return out
 }
+
+const blank = (v: unknown): boolean => typeof v !== 'string' || v.trim() === ''
 
 /** A Run quick button step's inputs against its button's {INPUT} names: each filled (error), none extra (warning) */
 function buttonInputProblems(nodeId: string, text: string, inputs: unknown): WorkflowProblem[] {

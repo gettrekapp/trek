@@ -1,7 +1,7 @@
 // scripts/workflowTrekSteps.test.mjs — Workflows W6a: Run quick button, Custom tags, Speak, Start agent's session type and Global.
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { validateWorkflow } from '../src/shared/workflows/validate.ts'
+import { validateWorkflow, workflowRefsOf } from '../src/shared/workflows/validate.ts'
 import { NODE_DEFS, needsWorktreeOf } from '../src/shared/workflows/registry.ts'
 
 const node = (id, kind, config = {}) => ({ id, kind, position: { x: 0, y: 0 }, config })
@@ -98,6 +98,40 @@ test('references: checked only when refs are given', () => {
   assert.ok(errors(line([node('q', 'action.quickButton', { buttonId: 'qb1', where: 'global' })]), REFS).includes("q:buttonId:that quick button isn't in this project"))
 })
 
+test('references: a typed Start agent with Wait and no first message from either its Prompt or its type', () => {
+  const refs = { ...REFS, sessionTypes: [...REFS.sessionTypes, { id: 'st2', name: 'Quiet', initialMessage: '  ' }, { id: 'st3', name: 'Bare' }] }
+  const agent = (config) => errors(line([node('a', 'action.startAgent', config)]), refs).filter((e) => e.startsWith('a:'))
+  assert.deepEqual(agent({ prompt: '', sessionTypeId: 'st3', wait: true }), ['a:prompt:Bare has no first message: give a Prompt, or turn off Wait'])
+  assert.deepEqual(agent({ prompt: ' ', sessionTypeId: 'st2', wait: true }), ['a:prompt:Quiet has no first message: give a Prompt, or turn off Wait'])
+  assert.deepEqual(agent({ sessionTypeId: 'st3', wait: true }), ['a:prompt:Bare has no first message: give a Prompt, or turn off Wait'], 'no prompt key')
+  assert.deepEqual(agent({ prompt: '', sessionTypeId: 'st3' }), [], 'no Wait: it may start with no message')
+  assert.deepEqual(agent({ prompt: 'go', sessionTypeId: 'st3', wait: true }), [], 'a Prompt')
+  assert.deepEqual(agent({ prompt: '', sessionTypeId: 'st1', wait: true }), [], "the type's first message")
+  assert.deepEqual(agent({ prompt: '', sessionTypeId: 'gone', wait: true }), ["a:sessionTypeId:that session type isn't in this project"], 'a missing type is its own problem')
+  assert.deepEqual(errors(line([node('a', 'action.startAgent', { prompt: '', sessionTypeId: 'st3', wait: true })])), [], 'not checked without refs')
+})
+
+test('workflowRefsOf: session types keep their initialMessage', () => {
+  const refs = workflowRefsOf({ sessionTypes: [{ id: 'st1', name: 'A', initialMessage: 'hi' }, { id: 'st2', name: 'B' }] })
+  assert.deepEqual(refs.sessionTypes.map((t) => t.initialMessage), ['hi', undefined])
+})
+
+test('references: a Run quick button in an earlier step\'s tab picks from that tab\'s list (Global or worktree)', () => {
+  const inGlobalAgent = line([node('a', 'action.startAgent', { prompt: 'go', where: 'global' }), node('q', 'action.quickButton', { buttonId: 'gb1', where: 'step', from: 'a' })])
+  assert.deepEqual(errors(inGlobalAgent, REFS), [])
+  const wrongList = line([node('a', 'action.startAgent', { prompt: 'go', where: 'global' }), node('q', 'action.quickButton', { buttonId: 'qb1', where: 'step', from: 'a', inputs: { TICKET: 'x' } })])
+  assert.ok(errors(wrongList, REFS).includes("q:buttonId:that quick button isn't in this project"))
+  // A chain: q2 runs in q1's tab, which runs in a Global quick button's tab
+  const chain = line([
+    node('q0', 'action.quickButton', { buttonId: 'gb1', where: 'global' }),
+    node('q1', 'action.quickButton', { buttonId: 'gb1', where: 'step', from: 'q0' }),
+    node('q2', 'action.quickButton', { buttonId: 'gb1', where: 'step', from: 'q1' })
+  ])
+  assert.deepEqual(errors(chain, REFS), [])
+  const inWorktreeAgent = line([node('a', 'action.startAgent', { prompt: 'go' }), node('q', 'action.quickButton', { buttonId: 'gb1', where: 'step', from: 'a' })], { worktree: true })
+  assert.ok(errors(inWorktreeAgent, REFS).includes("q:buttonId:that quick button isn't in this project"))
+})
+
 test('references: every {INPUT} filled; an unused input warns', () => {
   const w = (inputs) => line([node('q', 'action.quickButton', { buttonId: 'qb1', where: 'new', inputs })], { worktree: true })
   assert.ok(errors(w({}), REFS).includes('q:inputs.TICKET:Fill TICKET: the quick button asks for it'))
@@ -113,7 +147,7 @@ test('references: a custom tag no longer in the project warns', () => {
 })
 
 // Task 2: a quick button's text, filled on the server as the desktop fills it.
-import { quickButtonOf, quickButtonText } from '../src/shared/workflows/quickButton.ts'
+import { quickButtonListOf, quickButtonOf, quickButtonText } from '../src/shared/workflows/quickButton.ts'
 
 const qbProject = {
   id: 'p1', name: 'Demo',
@@ -128,12 +162,36 @@ const qbProject = {
 }
 const at = new Date(2026, 11, 5, 9, 30)
 
-test('quickButtonOf: by where; undefined when gone', () => {
-  assert.equal(quickButtonOf(qbProject.settings, 'new', 'qb1')?.label, 'Linear Plan')
-  assert.equal(quickButtonOf(qbProject.settings, 'step', 'qb1')?.label, 'Linear Plan')
+test('quickButtonOf: by list; undefined when gone', () => {
+  assert.equal(quickButtonOf(qbProject.settings, 'worktree', 'qb1')?.label, 'Linear Plan')
   assert.equal(quickButtonOf(qbProject.settings, 'global', 'qb1'), undefined)
   assert.equal(quickButtonOf(qbProject.settings, 'global', 'gb1')?.label, 'Request Changes')
-  assert.equal(quickButtonOf({}, 'new', 'qb1'), undefined)
+  assert.equal(quickButtonOf({}, 'worktree', 'qb1'), undefined)
+})
+
+test('quickButtonListOf: Global for a Global step or a step chain ending in one; else the worktree list', () => {
+  const nodes = [
+    node('ag', 'action.startAgent', { prompt: 'x', where: 'global' }),
+    node('aw', 'action.startAgent', { prompt: 'x' }),
+    node('qg', 'action.quickButton', { where: 'global' }),
+    node('qn', 'action.quickButton', { where: 'new' }),
+    node('qd', 'action.quickButton', {}),
+    node('s1', 'action.quickButton', { where: 'step', from: 'ag' }),
+    node('s2', 'action.quickButton', { where: 'step', from: 's1' }),
+    node('s3', 'action.quickButton', { where: 'step', from: 'aw' }),
+    node('s4', 'action.quickButton', { where: 'step', from: 'qg' }),
+    node('s5', 'action.quickButton', { where: 'step', from: 'qn' }),
+    node('s6', 'action.quickButton', { where: 'step', from: 'gone' }),
+    node('s7', 'action.quickButton', { where: 'step' }),
+    node('c1', 'action.quickButton', { where: 'step', from: 'c2' }),
+    node('c2', 'action.quickButton', { where: 'step', from: 'c1' }),
+    node('self', 'action.quickButton', { where: 'step', from: 'self' }),
+    node('t', 'trigger.manual'),
+    node('s8', 'action.quickButton', { where: 'step', from: 't' })
+  ]
+  const list = (id) => quickButtonListOf(nodes, nodes.find((n) => n.id === id))
+  for (const id of ['qg', 's1', 's2', 's4']) assert.equal(list(id), 'global', id)
+  for (const id of ['qn', 'qd', 's3', 's5', 's6', 's7', 'c1', 'self', 's8']) assert.equal(list(id), 'worktree', id)
 })
 
 test('quickButtonText: inputs and builtins from the run; session builtins from the target tab; an unknown [name] stays as text', () => {
