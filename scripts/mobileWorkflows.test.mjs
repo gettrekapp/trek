@@ -529,3 +529,25 @@ test('screens: a workflow is at its route', () => {
 test('screens: a run is at its route', () => {
   assert.ok(screenFile(mobileRoutes.workflowRunRoute('a', 'p', 'r')), 'app/project/[serverId]/[projectId]/workflow-run/[runId].tsx')
 })
+
+test('W7b: a Start agent(s) step shows its finding counts; Work through findings "fixed 5 of 7"; the sheet lists the findings by severity', () => {
+  const run = {
+    ...runOf([
+      stepOf('team', 'action.startAgents', { outputs: { agents: { luffy: { sessionId: 's1', status: 'done' }, franky: { sessionId: 's2', status: 'done' } } } }),
+      stepOf('one', 'action.startAgent', { sessionId: 's3', outputs: { sessionId: 's3', status: 'done' } }),
+      stepOf('fix', 'action.workFindings', { outputs: { done: 5, total: 7, sessionId: 's4' }, progress: { index: 7, total: 7 }, status: 'failed' })
+    ]),
+    findings: [
+      { id: 'f1', nodeId: 'team', pass: 0, sessionId: 's1', agent: 'luffy', severity: 'critical', title: 'SQL injection', file: 'a.ts', line: 3, detail: 'Bind it', at: 1 },
+      { id: 'f2', nodeId: 'team', pass: 0, sessionId: 's2', agent: 'franky', severity: 'important', title: 'Port clash', at: 2 },
+      { id: 'f3', nodeId: 'one', pass: 1, sessionId: 's3', agent: 'one', severity: 'minor', title: 'Typo', at: 3 }
+    ]
+  }
+  assert.equal(stepResult(run, 0), '2 agents · all done · 1 critical, 1 important')
+  assert.equal(stepResult(run, 1), 'session · 1 minor')
+  assert.equal(stepResult(run, 2), 'fixed 5 of 7')
+  const sheet = stepSheet(run, 0)
+  assert.equal(sheet.findingsText, '1 critical, 1 important')
+  assert.deepEqual(sheet.findings.map((g) => [g.label, g.items.map((i) => [i.title, i.agent, i.where])]), [['Critical', [['SQL injection', 'luffy', 'a.ts:3']]], ['Important', [['Port clash', 'franky', '']]]])
+  assert.deepEqual([stepSheet(run, 2).findings, stepSheet(run, 2).findingsText], [[], null])
+})

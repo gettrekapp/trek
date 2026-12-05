@@ -7,8 +7,27 @@
 // the rest follows the desktop's Workflows page (src/renderer/src/workflows.ts and workflowRuns.ts,
 // which the phone cannot import). Runs have no number: a run is told by its worktree and its age.
 // Pure.
-import { NODE_DEFS, agentsLabel, answeredByText, describeCron, hasErrors, isNodeKind, readsText, runInputsFrom, startedByText, triggerNeedsWorktree, validateWorkflow } from '../shared.ts'
+import {
+  FINDING_STEPS,
+  NODE_DEFS,
+  agentsLabel,
+  answeredByText,
+  describeCron,
+  findingGroups,
+  findingLocation,
+  findingsAt,
+  findingsCountText,
+  fixedLabel,
+  hasErrors,
+  isNodeKind,
+  readsText,
+  runInputsFrom,
+  startedByText,
+  triggerNeedsWorktree,
+  validateWorkflow
+} from '../shared.ts'
 import type {
+  FindingItem,
   PendingWorkflowDecision,
   Project,
   RequestOption,
@@ -446,8 +465,12 @@ function waitUntil(run: Pick<WorkflowRun, 'wait' | 'steps' | 'snapshot'>, index:
   return typeof minutes === 'number' ? s.startedAt + minutes * 60_000 : null
 }
 
-/** A step's short result: "exit 0", "→ yes", the tag, the status, "commented", "session", "2 of 3 done" (Start agents), the button, the custom tags, "spoken", "promoted <branch>", "back in a worktree", "until 09:30"; '' for none */
-export function stepResult(run: Pick<WorkflowRun, 'wait' | 'steps' | 'snapshot'>, index: number): string {
+/**
+ * A step's short result: "exit 0", "→ yes", the tag, the status, "commented", "session", "2 of 3 done" (Start agents),
+ * "1 critical, 1 important" after a Start agent(s)'s (W7b), "fixed 5 of 7" (Work through findings), the button, the custom
+ * tags, "spoken", "promoted <branch>", "back in a worktree", "until 09:30"; '' for none
+ */
+export function stepResult(run: Pick<WorkflowRun, 'wait' | 'steps' | 'snapshot'> & Partial<Pick<WorkflowRun, 'findings'>>, index: number): string {
   const s = run.steps[index]
   switch (s.kind) {
     case 'action.shell':
@@ -466,11 +489,15 @@ export function stepResult(run: Pick<WorkflowRun, 'wait' | 'steps' | 'snapshot'>
     case 'action.commentOnPr':
       return s.status === 'succeeded' ? 'commented' : ''
     case 'action.startAgent':
+      // W7b: its findings' counts after "session"
+      return [s.sessionId ? 'session' : '', findingsCountText(findingsAt(run, index))].filter(Boolean).join(' · ')
     case 'action.sendPrompt':
       return s.sessionId ? 'session' : ''
     case 'action.startAgents':
-      // W7a: the run's wait is its last step's only
-      return agentsLabel(s, index === run.steps.length - 1 ? run.wait : undefined)
+      // W7a: the run's wait is its last step's only; W7b: its findings' counts after it
+      return [agentsLabel(s, index === run.steps.length - 1 ? run.wait : undefined), findingsCountText(findingsAt(run, index))].filter(Boolean).join(' · ')
+    case 'action.workFindings':
+      return fixedLabel(s)
     case 'action.quickButton': {
       const button = typeof s.inputs?.button === 'string' ? s.inputs.button : ''
       return button && s.sessionId ? `${button} · session` : button
@@ -513,7 +540,7 @@ export interface StepRow {
   result: string
 }
 
-export function stepRows(run: Pick<WorkflowRun, 'wait' | 'steps' | 'snapshot'>): StepRow[] {
+export function stepRows(run: Pick<WorkflowRun, 'wait' | 'steps' | 'snapshot'> & Partial<Pick<WorkflowRun, 'findings'>>): StepRow[] {
   return run.steps.map((s, index) => ({ index, label: labelOf(s.kind), mark: stepMark(s.status), tone: toneOf(s.status), result: stepResult(run, index) }))
 }
 
@@ -587,6 +614,10 @@ export interface StepSheet {
   answer: string | null
   /** The session it started or prompted: Open session */
   sessionId: string | null
+  /** W7b: a Start agent(s) step's findings by severity (each with `where`, its file:line); empty when none */
+  findings: Array<{ severity: string; label: string; items: Array<FindingItem & { where: string }> }>
+  /** W7b: "1 critical, 1 important"; null when none */
+  findingsText: string | null
 }
 
 /** The agent that answered: its record's session title, or "an agent" when only outputs.answeredBy says 'mcp' */
@@ -595,9 +626,10 @@ function agentOf(by: string, record: WorkflowRun['steps'][number]['answeredBy'])
   return by === 'mcp' ? {} : undefined
 }
 
-export function stepSheet(run: Pick<WorkflowRun, 'steps' | 'snapshot'>, index: number): StepSheet | null {
+export function stepSheet(run: Pick<WorkflowRun, 'steps' | 'snapshot'> & Partial<Pick<WorkflowRun, 'findings'>>, index: number): StepSheet | null {
   const s = run.steps[index]
   if (!s) return null
+  const found = FINDING_STEPS.includes(s.kind) ? findingsAt(run, index) : null
   const by = s.kind === 'decide.request' && typeof s.outputs?.answeredBy === 'string' ? s.outputs.answeredBy : null
   const key = by !== null && typeof s.outputs?.answer === 'string' ? s.outputs.answer : null
   return {
@@ -614,7 +646,9 @@ export function stepSheet(run: Pick<WorkflowRun, 'steps' | 'snapshot'>, index: n
     outputs: fields(s.outputs, s.kind === 'decide.request' ? REQUEST_ANSWER_OUTPUTS : NONE_HIDDEN),
     answeredBy: by === null ? null : answeredByText(by, agentOf(by, s.answeredBy)),
     answer: key !== null ? (optionLabel(run, s.nodeId, key) ?? null) : null,
-    sessionId: s.sessionId ?? null
+    sessionId: s.sessionId ?? null,
+    findings: found ? findingGroups(found).map((g) => ({ ...g, items: g.items.map((i) => ({ ...i, where: findingLocation(i) })) })) : [],
+    findingsText: found && found.total > 0 ? findingsCountText(found) : null
   }
 }
 
