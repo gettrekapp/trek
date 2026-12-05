@@ -269,7 +269,10 @@ export class WorkflowEngine {
       try {
         if (run.status === 'waiting' && run.wait) this.arm(run)
         else if (run.status === 'waiting') this.interrupt(run)
-        else if (run.status === 'queued') this.startQueued(run.projectId, run.workflowId, keyOf(run))
+        // W6b: not while a run of its key that ended still holds a main checkout (its return starts it)
+        else if (run.status === 'queued') {
+          if (!this.endedHolder(run.projectId, run.workflowId, keyOf(run))) this.startQueued(run.projectId, run.workflowId, keyOf(run))
+        }
         else this.recoverRunning(run)
       } catch (err) {
         this.internalError(run, err)
@@ -303,6 +306,11 @@ export class WorkflowEngine {
         this.log(`[workflows] project ${projectId}: could not rebuild its run summaries: ${messageOf(err)}`)
       }
     }
+  }
+
+  /** W6b: whether an ended run of the workflow's key still holds a main checkout or is giving it back */
+  private endedHolder(projectId: string, workflowId: string, key: string | null): boolean {
+    return this.deps.runs.list(projectId, workflowId).some((r) => !isActive(r) && keyOf(r) === key && (r.primary !== undefined || this.returning.has(r.id)))
   }
 
   /** W6b, recover()'s last part: runs that ended holding a main checkout (the server stopped during their return) give it back */
@@ -535,7 +543,10 @@ export class WorkflowEngine {
       return
     }
     Object.assign(step, { status: 'succeeded', port: result.port, endedAt: this.deps.env.now() })
+    const from = run.subject?.worktreeId
     if (result.subject) run.subject = result.subject
+    // W6b: the runs queued behind it on that worktree follow it (a Promote or Return removed the worktree)
+    if (HOLD_KINDS.has(node.kind)) this.followSubject(run, from)
     // W6b: Promote takes the main checkout, Return gives it back (the next run in line may take it then)
     const held = run.primary
     if (result.primary === null) delete run.primary
@@ -573,6 +584,7 @@ export class WorkflowEngine {
    * returned from a window), or has no worktree (later worktree steps fail). The caller saves.
    */
   private dropHold(run: WorkflowRun, held: RunPrimary): { id: string; path: string } | undefined {
+    const from = run.subject?.worktreeId
     delete run.primary
     let at: { id: string; path: string } | undefined
     try {
@@ -582,7 +594,24 @@ export class WorkflowEngine {
       // The project is gone: no worktree to follow
     }
     run.subject = at ? { repositoryId: held.repositoryId, worktreeId: at.id } : null
+    this.followSubject(run, from)
     return at
+  }
+
+  /**
+   * W6b: the run's subject moved from worktree `from` (a Promote, Return, automatic return or dropped hold): the runs of
+   * its workflow queued behind it (same concurrency key) on that worktree follow it, since worktree ids aren't reused and
+   * the old one is gone. Their concurrency key stays. A run left with no worktree leaves them as they are.
+   */
+  private followSubject(run: WorkflowRun, from: string | undefined): void {
+    const to = run.subject
+    if (!from || !to || to.worktreeId === from) return
+    const key = keyOf(run)
+    for (const q of this.deps.runs.active()) {
+      if (q.projectId !== run.projectId || q.workflowId !== run.workflowId || q.status !== 'queued' || keyOf(q) !== key || q.subject?.worktreeId !== from) continue
+      q.subject = { ...to }
+      this.save(q)
+    }
   }
 
   // ——— waiting ———
@@ -761,7 +790,9 @@ export class WorkflowEngine {
     } else if ('result' in outcome) {
       const r = outcome.result
       if ('port' in r && (r.subject || r.primary !== undefined)) {
+        const from = run.subject?.worktreeId
         if (r.subject) run.subject = r.subject
+        this.followSubject(run, from)
         if (r.primary === null) delete run.primary
         else if (r.primary) {
           run.primary = r.primary
@@ -801,14 +832,16 @@ export class WorkflowEngine {
       if (!run) return
       if (outcome.kind === 'returned') {
         delete run.primary
+        const from = run.subject?.worktreeId
         run.subject = { repositoryId: held.repositoryId, worktreeId: outcome.worktreeId }
+        this.followSubject(run, from)
         addRunNote(run, `Returned ${held.branch} from the main checkout to ${outcome.path}`)
       } else if (outcome.kind === 'moved') {
         const at = this.dropHold(run, held)
         addRunNote(
           run,
           held.promoting
-            ? `the promote of ${held.branch} didn't go through; nothing to return`
+            ? `the promote of ${held.branch} didn't go through; nothing to return (the server stopped during it)`
             : at
               ? `${held.branch} is already back in a worktree (${at.path}); nothing to return`
               : `the main checkout isn't on ${held.branch} any more; nothing to return`
