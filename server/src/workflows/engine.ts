@@ -644,7 +644,9 @@ export class WorkflowEngine {
   /**
    * Arms the run's timer and, for a session wait, resumes at once if the session has already settled
    * (for a needsBusy wait, only once it has been busy since the wait began), has exited (no agent runs
-   * it: after a restart too) or is gone; a session already busy counts as busy seen.
+   * it: after a restart too) or is gone; a session already busy counts as busy seen. W7a: for a `sessions` wait, every
+   * session not yet settled that has already settled, exited or is gone counts as settled at once (and resumes it when
+   * that was the last).
    */
   private arm(run: WorkflowRun): void {
     const wait = run.wait

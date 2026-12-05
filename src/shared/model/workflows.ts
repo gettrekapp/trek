@@ -291,7 +291,8 @@ export type WaitCondition =
     }
   /**
    * Start agents (W7a): until every one of its sessions has settled (done, complete, exited; gone or no agent runs it),
-   * or `timeoutAt`. `settled` lists those that have, in the order they did; stored at once, so a restart keeps them
+   * or `timeoutAt`. `settled` lists those that have, in about the order they did (those found settled
+   * together, as when the wait begins or after a restart, in `sessionIds` order); stored at once, so a restart keeps them
    */
   | {
       kind: 'sessions'

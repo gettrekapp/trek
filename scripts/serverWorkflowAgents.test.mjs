@@ -157,6 +157,27 @@ test('a sessions wait: a cancelled run ignores later settles', async () => {
   assert.deepEqual([stored.status, stored.wait], ['cancelled', undefined])
 })
 
+test("a sessions wait: a session in two runs' waits settles both", async () => {
+  const s = setup([line([team()]), line([team()], { id: 'w2', name: 'Other' })], { handlers: fake })
+  const a = await s.run()
+  const b = await s.engine.settled('p1', s.engine.start('p1', 'w2', { subject: SUBJECT, inputs: {}, by: 'user' }).id)
+  assert.deepEqual([a.status, b.status], ['waiting', 'waiting'])
+  s.engine.onSessionStatus('p1', 's2', 'done')
+  assert.deepEqual([s.runs.get('p1', a.id).wait.settled, s.runs.get('p1', b.id).wait.settled], [['s2'], ['s2']])
+  for (const id of ['s1', 's3']) s.engine.onSessionStatus('p1', id, 'done')
+  const [da, db] = [await s.engine.settled('p1', a.id), await s.engine.settled('p1', b.id)]
+  assert.deepEqual([da.status, db.status], ['succeeded', 'succeeded'])
+  assert.deepEqual([da.steps[1].outputs.settled, db.steps[1].outputs.settled], [['s2', 's1', 's3'], ['s2', 's1', 's3']])
+})
+
+test("a sessions wait: a settle for another project's session with the same id is ignored", async () => {
+  const s = setup([line([team()])], { handlers: fake })
+  const r = await s.run()
+  for (const id of ['s1', 's2', 's3']) s.engine.onSessionStatus('p2', id, 'done')
+  const stored = s.runs.get('p1', r.id)
+  assert.deepEqual([stored.status, stored.wait.settled], ['waiting', []])
+})
+
 // ---- The Start agents handler (Task 3) ----
 
 test('Start agents starts every agent, in order, before it waits; records what each got and its session', async () => {
