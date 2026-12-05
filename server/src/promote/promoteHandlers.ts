@@ -52,7 +52,7 @@ import type { V2Context } from '../v2.ts'
 import { checkBranchName, checkedOut, defaultWorktreePath, locate, present } from '../worktreeHandlers.ts'
 import { promoteChanging as changing } from './changing.ts'
 import type { PromoteBinding } from './requests.ts'
-import { defaultTeardown, teardownNote } from '../../../src/shared/teardown.ts'
+import { defaultTeardown, teardownBlocking, teardownNote } from '../../../src/shared/teardown.ts'
 import { assertNotTearingDown, holdWorktree, optionalTeardown, planTeardownReport, runTeardown, withTornDown } from '../teardown/teardown.ts'
 import { participantsFor } from '../teardown/participants.ts'
 
@@ -557,6 +557,8 @@ async function checkDemote(ctx: V2Context, p: any, blocked = true, expectBranch?
   const repo = repoIn(project, p.repoId)
   findRegistered(ctx.store.config.repos, repo.path)
   const row = mainOf(ctx, projectId, repo)
+  // Before the other checks: a main checkout that moved off the branch (back to the default one, or to another) would
+  // otherwise fail one of them ("already on main", ...), and the workflow's Return couldn't tell its hold is gone.
   if (expectBranch !== undefined) {
     const head = await viaGit(() => gitService.headState(row.path))
     if (head.branch !== expectBranch) throw codedError('CONFLICT', `the main checkout isn't on ${expectBranch} any more`, { reason: 'primaryMoved' })
@@ -783,17 +785,35 @@ export function hiddenChangesMessage(plan: Pick<PromotePlan, 'hiddenChanges' | '
   const n = plan.hiddenChangesCount
   const shown = plan.hiddenChanges.slice(0, 5)
   const more = n - shown.length
-  const list = `${shown.join(', ')}${more > 0 ? `, and ${more} more` : ''}`
+  // No names (a plan that listed none): the sentence ends without the list.
+  const list = shown.length > 0 ? `: ${shown.join(', ')}${more > 0 ? `, and ${more} more` : ''}` : ''
   return n === 1
-    ? `1 file flagged skip-worktree or assume-unchanged has changes a promote would lose: ${list}`
-    : `${n} files flagged skip-worktree or assume-unchanged have changes a promote would lose: ${list}`
+    ? `1 file flagged skip-worktree or assume-unchanged has changes a promote would lose${list}`
+    : `${n} files flagged skip-worktree or assume-unchanged have changes a promote would lose${list}`
 }
 
-/** The teardown ids ticked by default for this promote; CONFLICT when a participant couldn't plan (nothing was changed) */
+/**
+ * The teardown ids ticked by default for this promote. CONFLICT (nothing was changed) when a participant couldn't plan, or
+ * when an item is running and not ticked by default: the windows' rule (teardownBlocking), as no one is there to tick it,
+ * and the promote would leave it running with its worktree gone.
+ */
 async function defaultTeardownOf(ctx: V2Context, c: PromoteChecked): Promise<string[]> {
   const { items, unplanned } = await planTeardownReport(participantsFor(ctx, c.project.id), { project: c.project, repo: c.repo, worktree: c.worktree }, 'promote')
   if (unplanned.length > 0) throw codedError('CONFLICT', `couldn't check ${unplanned.join(', ')} before promoting; nothing was changed`)
-  return defaultTeardown(items)
+  const ids = defaultTeardown(items)
+  const left = new Set(teardownBlocking(items, new Set(ids)))
+  if (left.size > 0) {
+    const labels = items.filter((i) => left.has(i.id)).map((i) => i.label)
+    const shown = labels.slice(0, 3).join(', ')
+    const more = labels.length - 3
+    throw codedError(
+      'CONFLICT',
+      labels.length === 1
+        ? `${shown} is running and a promote would leave it behind; stop it first`
+        : `${shown}${more > 0 ? ` and ${more} more` : ''} are running and a promote would leave them behind; stop them first`
+    )
+  }
+  return ids
 }
 
 /**

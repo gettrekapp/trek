@@ -18,6 +18,7 @@ test('hiddenChangesMessage: one file, many files, the first five named', () => {
     hiddenChangesMessage({ hiddenChanges: ['a', 'b', 'c', 'd', 'e', 'f', 'g'], hiddenChangesCount: 9 }),
     '9 files flagged skip-worktree or assume-unchanged have changes a promote would lose: a, b, c, d, e, and 4 more'
   )
+  assert.equal(hiddenChangesMessage({ hiddenChanges: [], hiddenChangesCount: 3 }), '3 files flagged skip-worktree or assume-unchanged have changes a promote would lose')
 })
 
 test('promoteToPrimary (default teardown, strict) promotes as worktree.promote does, recorded as given', async (t) => {
@@ -89,4 +90,54 @@ test('mainCheckoutFree: on the default branch and clean, nothing changing or blo
   assert.equal(await free(), false, 'on another branch')
   assert.equal(await mainCheckoutFree(s.ctx, s.projectId, 'no-such-repo'), false, 'never throws')
   assert.equal(await mainCheckoutFree(s.ctx, 'no-such-project', s.repoId), false, 'never throws')
+})
+
+/** A made-up teardown participant ('probe') whose plan is `plan`; `torn` collects what its teardown was asked to do */
+function probe(plan) {
+  const torn = []
+  const lifecycle = { plan: async () => plan(), teardown: async (_ctx, _wt, _op, ids) => void torn.push(...ids) }
+  return { torn, plugins: { lifecycles: () => [{ id: 'probe', lifecycle }] } }
+}
+
+test("default teardown: a running item not ticked by default refuses the promote before anything is torn down", async (t) => {
+  const s = await setup(t)
+  const one = probe(() => [
+    { id: 'vm', label: 'Delete the VM “feat”', checked: false, running: true },
+    { id: 'cache', label: 'Clear the cache', checked: true, running: true }
+  ])
+  await assert.rejects(
+    promoteToPrimary({ ...s.ctx, plugins: one.plugins }, { projectId: s.projectId, worktreeId: s.worktreeId }, { teardown: 'default', strict: true }),
+    (err) => err.code === 'CONFLICT' && err.message === 'Delete the VM “feat” is running and a promote would leave it behind; stop it first'
+  )
+  assert.deepEqual(one.torn, [])
+  assert.equal(branchOf(s.app), 'main')
+  const many = probe(() => ['a', 'b', 'c', 'd', 'e'].map((id) => ({ id, label: id.toUpperCase(), checked: false, running: true })))
+  await assert.rejects(
+    promoteToPrimary({ ...s.ctx, plugins: many.plugins }, { projectId: s.projectId, worktreeId: s.worktreeId }, { teardown: 'default', strict: true }),
+    (err) => err.code === 'CONFLICT' && err.message === 'A, B, C and 2 more are running and a promote would leave them behind; stop them first'
+  )
+  assert.deepEqual(many.torn, [])
+  // Running but ticked by default, or not running: the promote goes ahead and tears down the ticked ones.
+  const fine = probe(() => [
+    { id: 'cache', label: 'Clear the cache', checked: true, running: true },
+    { id: 'logs', label: 'Delete the logs', checked: false }
+  ])
+  await promoteToPrimary({ ...s.ctx, plugins: fine.plugins }, { projectId: s.projectId, worktreeId: s.worktreeId }, { teardown: 'default', strict: true })
+  assert.deepEqual(fine.torn, ['cache'])
+  assert.equal(branchOf(s.app), 'feat')
+})
+
+test("default teardown: a participant whose plan fails refuses the promote; nothing was changed", async (t) => {
+  const s = await setup(t)
+  const broken = probe(() => {
+    throw new Error('the VM service is down')
+  })
+  t.mock.method(console, 'warn', () => {})
+  await assert.rejects(
+    promoteToPrimary({ ...s.ctx, plugins: broken.plugins }, { projectId: s.projectId, worktreeId: s.worktreeId }, { teardown: 'default', strict: true }),
+    (err) => err.code === 'CONFLICT' && err.message === "couldn't check probe before promoting; nothing was changed"
+  )
+  assert.deepEqual(broken.torn, [])
+  assert.equal(branchOf(s.app), 'main')
+  assert.deepEqual(status(s.app), [])
 })
