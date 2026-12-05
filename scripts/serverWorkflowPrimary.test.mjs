@@ -8,7 +8,7 @@ import { join } from 'node:path'
 import { TopicHub } from '../server/src/topicHub.ts'
 import { ProjectState } from '../server/src/projects/state.ts'
 import { WorkflowRunStore } from '../server/src/workflows/runStore.ts'
-import { WorkflowEngine, primaryPosition } from '../server/src/workflows/engine.ts'
+import { WorkflowEngine, addRunNote, primaryPosition } from '../server/src/workflows/engine.ts'
 import { NODE_HANDLERS } from '../server/src/workflows/nodes.ts'
 
 const dirs = []
@@ -381,13 +381,11 @@ test('a run cancelled mid-promote keeps its turn until the promote is done; nobo
   assert.equal(s.run(b).wait?.kind, 'primary', 'the turn is still the cancelled promote\'s')
   s.git.hold = null
   g.open()
-  await settle()
-  assert.deepEqual(s.git.promotes.map(([w]) => w), ['wt1'])
-  // A's promote went through: the main checkout is on x, so B keeps waiting until it is free again
-  assert.equal(s.run(b).wait?.kind, 'primary')
-  s.git.main = 'main'
-  await s.engine.onWorktreeChange('p1', 'r1')
-  await until(() => s.run(b).wait?.kind === 'decision', 'B takes it once free')
+  // A's promote went through, then A (cancelled) gave the main checkout back (W6b, Task 6), so B takes it
+  await until(() => s.run(b).wait?.kind === 'decision', 'B takes it once A returned it')
+  assert.deepEqual(s.git.promotes.map(([w]) => w), ['wt1', 'wt2'])
+  assert.deepEqual(s.git.demotes.map(([branch]) => branch), ['x'])
+  assert.deepEqual([s.run(a).status, s.run(a).notes, s.run(a).primary], ['cancelled', ['Returned x from the main checkout to /wt/x'], undefined])
 })
 
 test('a stopped engine mid-promote: the finished promote is kept; the next engine goes on and the queue is not stuck', async () => {
@@ -784,4 +782,298 @@ test('a run cancelled while its Return demotes: the queue looks at once when the
   release()
   // No timer tick, no worktree nudge
   await until(() => s.run(b).wait?.kind === 'decision', 'B takes the main checkout')
+})
+
+// ——— Task 6: the automatic return, run notes and recovery ———
+
+const RETURNED = 'Returned x from the main checkout to /wt/x'
+
+test('the automatic return: a run that ends holding the main checkout gives it back (succeeded, failed)', async () => {
+  const s = setup([line([node('pr', 'action.promote')])])
+  const ok = await s.engine.settled('p1', s.start())
+  assert.equal(ok.status, 'succeeded')
+  assert.deepEqual(ok.notes, [RETURNED])
+  assert.equal(ok.primary, undefined)
+  assert.deepEqual(ok.subject, { repositoryId: 'r1', worktreeId: 'x-back' })
+  assert.deepEqual(s.git.demotes, [['x', `workflow Ship run ${ok.id}`]])
+
+  const t = setup([line([node('pr', 'action.promote'), node('sh', 'action.shell', { command: 'false' })])])
+  t.git.shellExit = 1
+  const failed = await t.engine.settled('p1', t.start())
+  assert.equal(failed.status, 'failed')
+  assert.equal(failed.error, 'sh: the command exited with 1')
+  assert.deepEqual(failed.notes, [RETURNED])
+})
+
+test('the automatic return on cancel; and its notes when the checkout moved or the demote failed (the hold goes either way)', async () => {
+  const s = setup([line([node('pr', 'action.promote'), ask()])])
+  const id = s.start()
+  await s.engine.settled('p1', id)
+  s.engine.cancel('p1', id)
+  const run = await s.engine.settled('p1', id)
+  assert.deepEqual([run.status, run.notes, run.primary], ['cancelled', [RETURNED], undefined])
+
+  const moved = setup([line([node('pr', 'action.promote'), ask()])])
+  const m = moved.start()
+  await moved.engine.settled('p1', m)
+  moved.git.main = 'main'
+  moved.engine.cancel('p1', m)
+  const mr = await moved.engine.settled('p1', m)
+  assert.deepEqual([mr.notes, mr.primary, moved.git.demotes], [["the main checkout wasn't on x any more; nothing to return"], undefined, []])
+
+  const broken = setup([line([node('pr', 'action.promote'), ask()])])
+  broken.git.failDemote = 'boom'
+  const b = broken.start()
+  await broken.engine.settled('p1', b)
+  broken.engine.cancel('p1', b)
+  const br = await broken.engine.settled('p1', b)
+  assert.deepEqual([br.status, br.notes, br.primary], ['cancelled', ["Couldn't return x from the main checkout: boom"], undefined])
+  assert.deepEqual(br.subject, { repositoryId: 'r1', worktreeId: 'main1' }, 'the branch stays in the main checkout')
+})
+
+test('the queue moves after an automatic return', async () => {
+  const s = setup([line([node('pr', 'action.promote'), ask()])])
+  const a = s.start(SUBJECT)
+  await s.engine.settled('p1', a)
+  const b = s.start(OTHER)
+  await until(() => s.run(b).wait?.kind === 'primary', 'B waits')
+  s.engine.cancel('p1', a)
+  await until(() => s.run(b).wait?.kind === 'decision', 'B takes it after A returned')
+  assert.equal(s.run(b).primary.branch, 'y')
+})
+
+test('a run cancelled while its Promote runs keeps what the promote did, then gives it back', async () => {
+  const s = setup([line([node('pr', 'action.promote'), ask()])])
+  let release
+  s.git.hold = new Promise((r) => { release = r })
+  const id = s.start()
+  await settle()
+  assert.deepEqual(s.run(id).primary, { repositoryId: 'r1', branch: 'x', mainWorktreeId: 'main1', at: 1000 }, 'a provisional hold, stored before the promote')
+  const waiting = s.engine.settled('p1', id)
+  s.engine.cancel('p1', id)
+  assert.equal(s.run(id).status, 'cancelled')
+  assert.deepEqual(s.git.demotes, [], 'no return while the promote is in flight')
+  release()
+  const run = await waiting
+  assert.deepEqual([run.status, run.notes, run.primary], ['cancelled', [RETURNED], undefined])
+  assert.deepEqual(run.subject, { repositoryId: 'r1', worktreeId: 'x-back' })
+  assert.deepEqual([s.git.promotes.length, s.git.demotes.length], [1, 1])
+})
+
+test('a run cancelled while its Promote runs, the promote then failing: no hold, nothing given back', async () => {
+  const s = setup([line([node('pr', 'action.promote'), ask()])])
+  let release
+  s.git.hold = new Promise((r) => { release = r })
+  s.git.failPromote = 'another promote is changing it right now'
+  const id = s.start()
+  await settle()
+  s.engine.cancel('p1', id)
+  release()
+  const run = await s.engine.settled('p1', id)
+  await settle()
+  assert.deepEqual([run.status, run.primary, run.notes, s.git.demotes], ['cancelled', undefined, undefined, []])
+  assert.equal(s.run(id).primary, undefined)
+})
+
+test('a promote that throws drops its provisional hold (the step fails as before)', async () => {
+  const s = setup([line([node('pr', 'action.promote', {}, { onError: 'continue' }), ask()])])
+  s.git.failPromote = 'nope'
+  const run = await s.engine.settled('p1', s.start())
+  assert.equal(run.wait?.kind, 'decision')
+  assert.equal(run.primary, undefined)
+  assert.equal(run.steps.find((x) => x.nodeId === 'pr').error, 'nope')
+})
+
+test('a run cancelled while its Return demotes: the success clears the hold and moves the subject; no second return', async () => {
+  const s = setup([line([node('pr', 'action.promote'), ask(), node('ret', 'action.returnFromPrimary')])])
+  const a = s.start()
+  await s.engine.settled('p1', a)
+  let release
+  const gate = new Promise((r) => { release = r })
+  const demote = s.engine.deps.env.demote
+  s.engine.deps.env.demote = async (...args) => { await gate; return demote(...args) }
+  s.answer(a)
+  await settle()
+  const waiting = s.engine.settled('p1', a)
+  s.engine.cancel('p1', a)
+  release()
+  const run = await waiting
+  await settle()
+  assert.deepEqual([run.status, run.primary, run.notes], ['cancelled', undefined, undefined])
+  assert.deepEqual(s.run(a).subject, { repositoryId: 'r1', worktreeId: 'x-back' })
+  assert.deepEqual(s.git.demotes.map(([b]) => b), ['x'])
+})
+
+test("a run cancelled while its Return demotes, the checkout having moved: the hold goes, the run follows its branch", async () => {
+  const s = setup([line([node('pr', 'action.promote'), ask(), node('ret', 'action.returnFromPrimary')])])
+  const a = s.start()
+  await s.engine.settled('p1', a)
+  let release
+  const gate = new Promise((r) => { release = r })
+  const demote = s.engine.deps.env.demote
+  s.engine.deps.env.demote = async (...args) => { await gate; return demote(...args) }
+  s.answer(a)
+  await settle()
+  s.engine.cancel('p1', a)
+  // Someone returned it from a window meanwhile: the branch is in worktree x-win
+  s.git.main = 'main'
+  s.projects.apply('p1', (d) => { d.repositories[0].worktrees.push(row('x-win', '/win/x', 'x')) })
+  release()
+  await until(() => s.run(a).primary === undefined, 'the hold dropped')
+  await settle()
+  assert.deepEqual(s.run(a).subject, { repositoryId: 'r1', worktreeId: 'x-win' })
+  assert.deepEqual([s.run(a).notes, s.git.demotes], [undefined, []])
+})
+
+test('a run cancelled while its Return demotes, the demote failing: the automatic return tries again', async () => {
+  const s = setup([line([node('pr', 'action.promote'), ask(), node('ret', 'action.returnFromPrimary')])])
+  const a = s.start()
+  await s.engine.settled('p1', a)
+  let release
+  const gate = new Promise((r) => { release = r })
+  const demote = s.engine.deps.env.demote
+  let tries = 0
+  s.engine.deps.env.demote = async (...args) => {
+    if (++tries === 1) { await gate; throw new Error('/wt/x already exists') }
+    return demote(...args)
+  }
+  s.answer(a)
+  await settle()
+  const waiting = s.engine.settled('p1', a)
+  s.engine.cancel('p1', a)
+  release()
+  const run = await waiting
+  assert.deepEqual([run.status, run.notes, run.primary, tries], ['cancelled', [RETURNED], undefined, 2])
+})
+
+test('a stop while a cancelled run promotes: the hold is stored on the ended run and the next engine gives it back', async () => {
+  const s = setup([line([node('pr', 'action.promote'), ask()])])
+  let release
+  s.git.hold = new Promise((r) => { release = r })
+  const id = s.start()
+  await settle()
+  s.engine.cancel('p1', id)
+  s.engine.stop()
+  release()
+  await settle()
+  assert.deepEqual([s.run(id).status, s.run(id).primary?.branch, s.git.demotes], ['cancelled', 'x', []], 'stored, not returned by a stopped engine')
+  s.engine = s.make()
+  s.engine.recover()
+  await until(() => s.run(id).notes?.length === 1, 'returned on recovery')
+  assert.deepEqual([s.run(id).notes, s.run(id).primary], [[RETURNED], undefined])
+})
+
+test('a server that stops during the promote itself: the provisional hold is returned on recovery (or noted when nothing moved)', async () => {
+  // The promote went through but the server stopped before its result was saved
+  const s = setup([line([node('pr', 'action.promote'), ask()])])
+  s.git.hold = new Promise(() => {})
+  const id = s.start()
+  await settle()
+  s.git.main = 'x'
+  s.restart()
+  await until(() => s.run(id).notes?.length === 1, 'returned after the interrupt')
+  assert.deepEqual([s.run(id).status, s.run(id).error, s.run(id).notes, s.run(id).primary], ['failed', 'pr: the server stopped during this step', [RETURNED], undefined])
+
+  // It stopped before the promote changed anything: nothing to give back
+  const t = setup([line([node('pr', 'action.promote'), ask()])])
+  t.git.hold = new Promise(() => {})
+  const h = t.start()
+  await settle()
+  t.restart()
+  await until(() => t.run(h).notes?.length === 1, 'settled after the interrupt')
+  assert.deepEqual([t.run(h).notes, t.run(h).primary, t.git.demotes], [["the main checkout wasn't on x any more; nothing to return"], undefined, []])
+  assert.deepEqual(t.run(h).subject, SUBJECT, 'the run follows its branch, still in its worktree')
+})
+
+test('recovery: an ended run that still holds the main checkout is returned; an interrupted holder too', async () => {
+  const s = setup([line([node('pr', 'action.promote'), ask()])])
+  const id = s.start()
+  await s.engine.settled('p1', id)
+  // The server stopped during its automatic return: the store has it ended, still holding
+  s.engine.stop()
+  const stored = s.run(id)
+  Object.assign(stored, { status: 'cancelled', endedAt: 2_000 })
+  delete stored.wait
+  s.runs.save(stored)
+  s.restart()
+  await until(() => s.run(id).notes?.length === 1, 'returned on recovery')
+  assert.deepEqual([s.run(id).status, s.run(id).notes, s.run(id).primary], ['cancelled', [RETURNED], undefined])
+
+  const t = setup([line([node('pr', 'action.promote'), node('sh', 'action.shell', { command: 'sleep 9' })])])
+  t.git.shellHang = true
+  const h = t.start()
+  await until(() => t.run(h).steps.at(-1)?.nodeId === 'sh', 'in the shell step, holding')
+  t.restart()
+  await until(() => t.run(h).notes?.length === 1, 'returned after the interrupt')
+  assert.deepEqual([t.run(h).status, t.run(h).error, t.run(h).notes], ['failed', 'sh: the server stopped during this step', [RETURNED]])
+})
+
+test('recovery: a Return interrupted by a restart keeps the hold, which the automatic return settles', async () => {
+  // The demote went through before the stop: nothing left to give back
+  const s = setup([line([node('pr', 'action.promote'), ask(), node('ret', 'action.returnFromPrimary')])])
+  const a = s.start()
+  await s.engine.settled('p1', a)
+  const demote = s.engine.deps.env.demote
+  let done
+  s.engine.deps.env.demote = async (...args) => { const r = await demote(...args); await new Promise((res) => { done = res }); return r }
+  s.answer(a)
+  await until(() => s.git.demotes.length === 1, 'the demote went through')
+  s.engine.deps.env.demote = demote
+  s.restart()
+  await until(() => s.run(a).notes?.length === 1, 'settled on recovery')
+  assert.deepEqual([s.run(a).status, s.run(a).error, s.run(a).primary], ['failed', 'ret: the server stopped during this step', undefined])
+  assert.deepEqual(s.run(a).notes, ["the main checkout wasn't on x any more; nothing to return"])
+  assert.deepEqual(s.run(a).subject, { repositoryId: 'r1', worktreeId: 'x-back' }, 'it follows its branch to the new worktree')
+  assert.equal(typeof done, 'function')
+
+  // It stopped before the demote began: the automatic return gives it back
+  const t = setup([line([node('pr', 'action.promote'), ask(), node('ret', 'action.returnFromPrimary')])])
+  const b = t.start()
+  await t.engine.settled('p1', b)
+  const tdemote = t.engine.deps.env.demote
+  t.engine.deps.env.demote = () => new Promise(() => {})
+  t.answer(b)
+  await settle()
+  t.engine.deps.env.demote = tdemote
+  t.restart()
+  await until(() => t.run(b).notes?.length === 1, 'returned on recovery')
+  assert.deepEqual([t.run(b).status, t.run(b).notes, t.run(b).primary], ['failed', [RETURNED], undefined])
+})
+
+test('settled() waits for the automatic return; a return that throws still settles it and frees the queue', async () => {
+  const s = setup([line([node('pr', 'action.promote'), ask()])])
+  const a = s.start(SUBJECT)
+  await s.engine.settled('p1', a)
+  let release
+  const gate = new Promise((r) => { release = r })
+  const demote = s.engine.deps.env.demote
+  const get = s.runs.get.bind(s.runs)
+  s.engine.deps.env.demote = async (...args) => {
+    await gate
+    const r = await demote(...args)
+    // The store fails once, as the return reads the run back
+    s.runs.get = () => { s.runs.get = get; throw new Error('disk gone') }
+    return r
+  }
+  s.engine.cancel('p1', a)
+  let resolved = false
+  const waiting = s.engine.settled('p1', a).then((r) => { resolved = true; return r })
+  await settle()
+  assert.equal(resolved, false, 'still returning')
+  const b = s.start(OTHER)
+  await until(() => s.run(b).wait?.kind === 'primary', 'B waits')
+  release()
+  const run = await waiting
+  assert.equal(run.status, 'cancelled')
+  assert.ok(s.logs.some((m) => m.includes('could not give its main checkout back: disk gone')))
+  await until(() => s.run(b).wait?.kind === 'decision', 'B goes after the return')
+})
+
+test('addRunNote: at most 20 notes (the newest kept), each at most 500 characters', () => {
+  const run = {}
+  for (let i = 0; i < 25; i++) addRunNote(run, `n${i}`)
+  assert.equal(run.notes.length, 20)
+  assert.deepEqual([run.notes[0], run.notes.at(-1)], ['n5', 'n24'])
+  addRunNote(run, 'é'.repeat(600))
+  assert.equal(Array.from(run.notes.at(-1)).length, 500)
 })

@@ -174,9 +174,11 @@ export interface PrimaryQueue {
   claim(repositoryId: string, queuedAt: number): boolean
   /**
    * The promote begins now: called after the step's last abort check and right before env.promote. The step records
-   * `promotingAt` (stored), so a restart from here interrupts it, and a cancel from here keeps the turn until it returns
+   * `promotingAt` (stored), so a restart from here interrupts it, and a cancel from here keeps the turn until it returns.
+   * `provisional`: the hold the promote will give, stored now as the run's `primary`, so a server that stops during the
+   * promote gives the branch back on recovery; the engine drops it if the promote throws (nothing was promoted then)
    */
-  promoting(): void
+  promoting(provisional?: RunPrimary): void
 }
 
 export interface NodeRunContext {
@@ -476,6 +478,8 @@ const promoteStep: NodeHandler = {
     const branch = found.worktree.branch
     if (!branch) throw new StepError('the worktree has no branch (detached HEAD)')
     if (!ctx.env.primaryFree || !ctx.env.promote || !ctx.primary) throw new StepError("this server can't promote from a workflow")
+    // A run holds one main checkout at a time (a second hold would lose the first: never given back)
+    if (ctx.run.primary) throw new StepError('this run already has a main checkout; return it first')
     const repositoryId = found.repo.id
     // Its place in line is the step's own start, so recovery can rebuild the wait from the step record
     const step = ctx.run.steps?.at(-1)
@@ -488,7 +492,8 @@ const promoteStep: NodeHandler = {
     if (!free) return wait
     // Cancelled while it looked: nothing was promoted. Nothing may come between this check and the promote's start
     ctx.signal?.throwIfAborted()
-    ctx.primary.promoting()
+    const main = found.repo.worktrees.find((w) => w.isMain)
+    ctx.primary.promoting(main ? { repositoryId, branch, mainWorktreeId: main.id, at: ctx.env.now() } : undefined)
     const r = await ctx.env.promote(ctx.project.id, found.worktree.id, reasonOf(ctx), ctx.signal)
     const ignored = r.ignoredCount === 1 ? 'deleted 1 ignored file or folder with the worktree' : `deleted ${r.ignoredCount} ignored files and folders with the worktree`
     return {

@@ -3,15 +3,15 @@
 // session events and timers resume it. One loop per run; runs are independent. Nothing a handler
 // or the store throws escapes: a step fails, or the run fails with an internal error.
 import type { Project } from '../../../src/shared/model/types'
-import type { NodeKind, PendingWorkflowDecision, RunBy, RunCaller, RunSubject, RunTrigger, RunTriggerFields, StepRecord, WorkflowNode, WorkflowRun, WorkflowRunSummary } from '../../../src/shared/model/workflows.ts'
-import { MAX_RUN_INPUT_TEXT, MAX_RUN_STEPS, MAX_TRIGGER_PROBLEM } from '../../../src/shared/model/workflows.ts'
+import type { NodeKind, PendingWorkflowDecision, RunBy, RunCaller, RunPrimary, RunSubject, RunTrigger, RunTriggerFields, StepRecord, WorkflowNode, WorkflowRun, WorkflowRunSummary } from '../../../src/shared/model/workflows.ts'
+import { MAX_RUN_INPUT_TEXT, MAX_RUN_NOTE, MAX_RUN_NOTES, MAX_RUN_STEPS, MAX_TRIGGER_PROBLEM } from '../../../src/shared/model/workflows.ts'
 import { NODE_DEFS, portsOf, triggerNeedsWorktree } from '../../../src/shared/workflows/registry.ts'
 import { validateWorkflow } from '../../../src/shared/workflows/validate.ts'
 import { codedError } from '../errors.ts'
 import type { HistoryStore } from '../history/store.ts'
 import type { ProjectState } from '../projects/state.ts'
 import { findWorkflow } from './model.ts'
-import { NODE_HANDLERS, messageOf, minutes, type NodeHandler, type NodeResult, type NodeRunContext, type PrimaryTurn, type WaitEvent, type WorkflowEnv } from './nodes.ts'
+import { NODE_HANDLERS, giveBack, messageOf, minutes, runReason, type NodeHandler, type NodeResult, type NodeRunContext, type PrimaryTurn, type WaitEvent, type WorkflowEnv } from './nodes.ts'
 import { isActive, type WorkflowRunStore } from './runStore.ts'
 import { linkedOf, runValues, subjectWorktree, type RemoteValues } from './values.ts'
 import { remoteReads } from '../../../src/shared/workflows/reads.ts'
@@ -102,6 +102,10 @@ export class WorkflowEngine {
   private readonly freeFailed = new Set<string>()
   /** W6b: the poll's timer while any run waits for a main checkout */
   private poll: unknown
+  /** W6b: runIds whose step handler runs now: what it returns may still change the run's subject or hold */
+  private readonly inFlight = new Set<string>()
+  /** W6b: runId → its automatic return while it runs (settled() and notify wait for it) */
+  private readonly returning = new Map<string, Promise<void>>()
   private stopped = false
 
   constructor(deps: EngineDeps) {
@@ -158,13 +162,14 @@ export class WorkflowEngine {
   }
 
   /**
-   * Resolves when the run next stops moving (waiting, queued or ended); at once, with the stored run,
-   * when no loop is moving it (a running run before recover() or after stop() included)
+   * Resolves when the run next stops moving (waiting, queued or ended, and any automatic return done); at once, with
+   * the stored run, when no loop is moving it (a running run before recover() or after stop() included)
    */
   settled(projectId: string, runId: string): Promise<WorkflowRun> {
     const run = this.deps.runs.get(projectId, runId)
     if (!run) return Promise.reject(codedError('NOT_FOUND', `No workflow run with id "${runId}"`))
-    if (!this.moving.has(runId)) return Promise.resolve(run)
+    // W6b: an ended run giving its main checkout back settles once that is done
+    if (!this.moving.has(runId) && !this.returning.has(runId)) return Promise.resolve(run)
     return new Promise((resolve) => this.waiters.set(runId, [...(this.waiters.get(runId) ?? []), resolve]))
   }
 
@@ -270,6 +275,8 @@ export class WorkflowEngine {
         this.internalError(run, err)
       }
     }
+    // W6b: after the active runs (a run interrupted above that holds a main checkout is already giving it back)
+    this.recoverHolds()
   }
 
   /** Each project's workflowRuns and each workflow's lastRun as the store has them (a set-aside runs file or a crash leaves no phantom runs) */
@@ -295,6 +302,20 @@ export class WorkflowEngine {
       } catch (err) {
         this.log(`[workflows] project ${projectId}: could not rebuild its run summaries: ${messageOf(err)}`)
       }
+    }
+  }
+
+  /** W6b, recover()'s last part: runs that ended holding a main checkout (the server stopped during their return) give it back */
+  private recoverHolds(): void {
+    for (const { id: projectId } of this.deps.projects.list()) {
+      let stored: WorkflowRun[]
+      try {
+        stored = this.deps.runs.list(projectId)
+      } catch (err) {
+        this.log(`[workflows] project ${projectId}: could not read its runs: ${messageOf(err)}`)
+        continue
+      }
+      for (const r of stored) if (!isActive(r) && r.primary) this.autoReturn(r)
     }
   }
 
@@ -405,23 +426,27 @@ export class WorkflowEngine {
           const remote = need.ticket || need.pr ? await this.remoteFor(run, need, step, controller.signal) : {}
           // Cancelled or stopped while reading (a read that ignores its signal): the step's handler never runs
           controller.signal.throwIfAborted()
-          result = await this.handlers[node.kind].run(this.contextFor(run, node, controller.signal, remote, woken))
+          this.inFlight.add(run.id)
+          try {
+            result = await this.handlers[node.kind].run(this.contextFor(run, node, controller.signal, remote, woken))
+          } finally {
+            this.inFlight.delete(run.id)
+          }
         } catch (err) {
-          // Stopped (shutdown) mid-step: the abort is what failed it, so it stays running in the store for recovery to interrupt
-          if (this.stopped || !this.stillRunning(run)) return
+          // Stopped (shutdown) mid-step: the abort is what failed it, so it stays running in the store for recovery to
+          // interrupt. W6b: an ended run (a cancel mid-step) keeps what the step did to its hold, and gives a hold back
+          if (this.stopped || !this.stillRunning(run)) return this.afterEndedMidStep(run, node, step, { error: err })
+          // W6b: a promote that threw promoted nothing: its provisional hold goes
+          if (promoteBegan(node, step)) delete run.primary
           this.failStep(run, node, step, err)
           continue
         } finally {
           if (this.stepping.get(run.id)?.controller === controller) this.stepping.delete(run.id)
         }
-        // A step that finished after a stop is kept (a wait is stored, and armed by recover())
-        if (!this.stillRunning(run)) {
-          // W6b: a Promote or Return that finished after the run ended (a cancel mid-promote or mid-demote) changed the
-          // main checkout: the queue looks now rather than at the next poll
-          const repositoryId = 'port' in result && result.primary !== undefined ? (result.primary ?? run.primary)?.repositoryId : undefined
-          if (repositoryId && !this.stopped) void this.checkKey(primaryKey(run.projectId, repositoryId))
-          return
-        }
+        // A step that finished after a stop is kept (a wait is stored, and armed by recover()). W6b: a step that finished
+        // after its run ended (a cancel mid-promote or mid-demote) keeps what it did to the subject and hold, and a hold
+        // the run still has is given back
+        if (!this.stillRunning(run)) return this.afterEndedMidStep(run, node, step, { result })
         this.apply(run, node, step, result)
       } finally {
         // W6b: a turn at a main checkout lasts one step: promoted, failed or waiting again, it is released here
@@ -441,7 +466,7 @@ export class WorkflowEngine {
     const project = this.deps.projects.require(run.projectId)
     return {
       project, run, node, values: runValues(project, run, remote), env: this.deps.env,
-      ...(signal ? { signal, primary: { claim: (repositoryId: string, queuedAt: number) => this.claim(run, repositoryId, queuedAt), promoting: () => this.promoting(run) } } : {}),
+      ...(signal ? { signal, primary: { claim: (repositoryId: string, queuedAt: number) => this.claim(run, repositoryId, queuedAt), promoting: (provisional?: RunPrimary) => this.promoting(run, provisional) } } : {}),
       ...(woken ? { woken } : {})
     }
   }
@@ -531,15 +556,8 @@ export class WorkflowEngine {
     const decision = (err as { decision?: StepRecord['decision'] } | null)?.decision
     Object.assign(step, { status: 'failed', error: message, endedAt: this.deps.env.now(), ...(outputs ? { outputs } : {}), ...(decision ? { decision } : {}) })
     // W6b: a Return that found the main checkout changed: the run holds nothing any more
-    const held = (err as { dropsHold?: boolean } | null)?.dropsHold === true ? run.primary : undefined
-    if (held) {
-      delete run.primary
-      // The run no longer points at the main checkout (the next run in line may promote into it): it follows its
-      // branch to the worktree that has it now (e.g. returned from a window), or has no worktree (later worktree steps fail)
-      const repo = this.deps.projects.require(run.projectId).repositories.find((r) => r.id === held.repositoryId)
-      const at = repo?.worktrees.find((w) => !w.isMain && !w.missing && w.branch === held.branch)
-      run.subject = at ? { repositoryId: held.repositoryId, worktreeId: at.id } : null
-    }
+    const held = dropsHold(err) ? run.primary : undefined
+    if (held) this.dropHold(run, held)
     const onError = node.onError ?? 'fail'
     if (onError === 'fail') this.end(run, 'failed', `${node.id}: ${message}`)
     else {
@@ -547,6 +565,23 @@ export class WorkflowEngine {
       this.save(run)
     }
     if (held) void this.checkKey(primaryKey(run.projectId, held.repositoryId))
+  }
+
+  /**
+   * W6b: the run no longer holds its main checkout (it is on another branch now). The run no longer points at the main
+   * checkout (the next run in line may promote into it): it follows its branch to the worktree that has it now (e.g.
+   * returned from a window), or has no worktree (later worktree steps fail). The caller saves.
+   */
+  private dropHold(run: WorkflowRun, held: RunPrimary): void {
+    delete run.primary
+    let at: { id: string } | undefined
+    try {
+      const repo = this.deps.projects.require(run.projectId).repositories.find((r) => r.id === held.repositoryId)
+      at = repo?.worktrees.find((w) => !w.isMain && !w.missing && w.branch === held.branch)
+    } catch {
+      // The project is gone: no worktree to follow
+    }
+    run.subject = at ? { repositoryId: held.repositoryId, worktreeId: at.id } : null
   }
 
   // ——— waiting ———
@@ -691,12 +726,87 @@ export class WorkflowEngine {
     }
   }
 
-  /** PrimaryQueue.promoting for `run`: its step's promote begins now (stored before env.promote starts) */
-  private promoting(run: WorkflowRun): void {
+  /**
+   * PrimaryQueue.promoting for `run`: its step's promote begins now (stored before env.promote starts), with the hold it
+   * will give (provisional: replaced by the promote's own, dropped if it throws)
+   */
+  private promoting(run: WorkflowRun, provisional?: RunPrimary): void {
     const step = run.steps.at(-1)
     if (!step) return
     step.promotingAt = this.deps.env.now()
+    if (provisional) run.primary = provisional
     this.save(run)
+  }
+
+  /**
+   * A step that returned (or threw) after its run ended (a cancel mid-step) or the engine stopped: the stored run keeps
+   * what the step did to its subject and hold: a promote's hold (a provisional one goes when the promote threw), a
+   * Return's release (or its dropped hold when the main checkout had moved). Then an ended run still holding gives it
+   * back (not while stopped: recovery does, or interrupts a run still running); a released hold lets the queue look.
+   */
+  private afterEndedMidStep(stale: WorkflowRun, node: WorkflowNode, step: StepRecord, outcome: { result: NodeResult } | { error: unknown }): void {
+    const run = this.deps.runs.get(stale.projectId, stale.id)
+    if (!run) return
+    const held = run.primary
+    let changed = false
+    if ('result' in outcome) {
+      const r = outcome.result
+      if ('port' in r && (r.subject || r.primary !== undefined)) {
+        if (r.subject) run.subject = r.subject
+        if (r.primary === null) delete run.primary
+        else if (r.primary) run.primary = r.primary
+        changed = true
+      }
+    } else if (promoteBegan(node, step)) {
+      changed = run.primary !== undefined
+      delete run.primary
+    } else if (held && dropsHold(outcome.error)) {
+      this.dropHold(run, held)
+      changed = true
+    }
+    if (changed) this.save(run)
+    if (isActive(run)) return
+    if (run.primary) this.autoReturn(run)
+    else if (held) void this.checkKey(primaryKey(run.projectId, held.repositoryId))
+  }
+
+  /**
+   * An ended run that holds a main checkout gives it back, as Return from primary does, and says so in a note; the hold
+   * goes whatever happened (a failed return leaves the branch in the main checkout for the user; a main checkout no
+   * longer on the branch has nothing to give back). The run's status doesn't change. Then the next run in line may go,
+   * and settled() resolves. Never throws.
+   */
+  private autoReturn(ended: WorkflowRun): void {
+    const held = ended.primary
+    if (!held || this.stopped || this.returning.has(ended.id)) return
+    const work = (async () => {
+      const outcome = await giveBack(this.deps.env, ended.projectId, held, runReason(ended))
+      const run = this.deps.runs.get(ended.projectId, ended.id)
+      if (!run) return
+      if (outcome.kind === 'returned') {
+        delete run.primary
+        run.subject = { repositoryId: held.repositoryId, worktreeId: outcome.worktreeId }
+        addRunNote(run, `Returned ${held.branch} from the main checkout to ${outcome.path}`)
+      } else if (outcome.kind === 'moved') {
+        this.dropHold(run, held)
+        addRunNote(run, `the main checkout wasn't on ${held.branch} any more; nothing to return`)
+      } else {
+        delete run.primary
+        addRunNote(run, `Couldn't return ${held.branch} from the main checkout: ${outcome.message}`)
+      }
+      this.save(run)
+    })()
+    this.returning.set(
+      ended.id,
+      work
+        .catch((err) => this.log(`[workflows] run ${ended.id}: could not give its main checkout back: ${messageOf(err)}`))
+        .finally(() => {
+          this.returning.delete(ended.id)
+          void this.checkKey(primaryKey(ended.projectId, held.repositoryId))
+          this.notify(ended)
+        })
+        .catch((err) => this.log(`[workflows] run ${ended.id}: ${messageOf(err)}`))
+    )
   }
 
   /** Looks at the key's queue, one look at a time per key (a look asked for meanwhile runs once more after it). Never rejects. */
@@ -782,6 +892,9 @@ export class WorkflowEngine {
   // ——— ending, queue, summaries ———
 
   private end(run: WorkflowRun, status: 'succeeded' | 'failed' | 'cancelled', error?: string): void {
+    // W6b: a step handler still running (a cancel mid-step) may yet change the hold (a promote or demote in flight
+    // can't be stopped half-way): its loop gives the hold back when it returns (afterEndedMidStep), not this
+    const midStep = this.inFlight.has(run.id)
     // W6b: a promote in flight (it can't be stopped half-way) keeps its turn until it returns: its loop releases it
     // then. Otherwise (a step only looking, or a run woken from its primary wait whose loop hasn't started) it goes now.
     // A Promote only looking (no promotingAt) can't promote after the abort below, so its turn goes at once
@@ -798,6 +911,7 @@ export class WorkflowEngine {
     run.endedAt = this.deps.env.now()
     this.save(run)
     recordWorkflowRun(this.deps.history, run)
+    if (run.primary && !midStep) this.autoReturn(run)
     this.notify(run)
     this.startQueued(run.projectId, run.workflowId, keyOf(run))
     // W6b: a run that waited for a main checkout leaves its queue
@@ -817,6 +931,9 @@ export class WorkflowEngine {
   }
 
   private notify(run: WorkflowRun): void {
+    // W6b: an ended run giving its main checkout back is settled once that is done (autoReturn notifies then), and one
+    // holding it while a step still runs (a cancel mid-step) once that step is over (its loop notifies, or autoReturn)
+    if (this.returning.has(run.id) || (this.inFlight.has(run.id) && run.primary)) return
     if (run.status === 'running' && this.moving.has(run.id)) return
     const waiting = this.waiters.get(run.id)
     if (!waiting) return
@@ -931,6 +1048,18 @@ export function primaryPosition(run: WorkflowRun, active: readonly WorkflowRun[]
   )
   return ahead.length + 1
 }
+
+/** W6b: adds a note to the run: each cut to MAX_RUN_NOTE characters (code points), at most MAX_RUN_NOTES (the newest kept) */
+export function addRunNote(run: Pick<WorkflowRun, 'notes'>, text: string): void {
+  const note = Array.from(text).slice(0, MAX_RUN_NOTE).join('')
+  run.notes = [...(run.notes ?? []), note].slice(-MAX_RUN_NOTES)
+}
+
+/** W6b: the step is a Promote whose promote began (its provisional hold is stored) */
+const promoteBegan = (node: WorkflowNode, step: StepRecord): boolean => node.kind === 'action.promote' && step.promotingAt !== undefined
+
+/** W6b: a Return found the main checkout on another branch: the run holds nothing any more */
+const dropsHold = (err: unknown): boolean => (err as { dropsHold?: boolean } | null)?.dropsHold === true
 
 export function checkRunInputs(defs: WorkflowRun['snapshot']['inputs'], raw: unknown): Record<string, unknown> {
   const given = raw === undefined ? {} : raw
