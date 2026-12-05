@@ -485,3 +485,22 @@ test("a finding id the step works through that is missing from the run fails it 
   await assert.rejects(NODE_HANDLERS['action.workFindings'].run(ctx), (e) =>
     e.message === 'a finding this step works through is missing from the run' && JSON.stringify([e.outputs, e.progress]) === JSON.stringify([{ done: 1, total: 2, sessionId: 's4' }, progress]))
 })
+
+test("a Work through findings fixer can't report findings", async () => {
+  const s = setup([line([team(), fix()])])
+  const { r } = await atFix(s)
+  assert.deepEqual(s.report(s.engine, r.id, 'fix', 's4', TYPO), { ok: false, message: "a Work through findings fixer can't report findings; only the agents of Start agent and Start agents steps can" })
+  assert.equal(s.runs.get('p1', r.id).findings.length, 3)
+})
+
+test("in an earlier step's tab, a first prompt that fails to send fails the step at finding 1, its place kept", async () => {
+  const s = setup([line([team(), fix({ where: 'step', stepFrom: 'team', agent: 'franky' })])])
+  s.env.call = async (_p, method) => { if (method === 'session.sendPrompt') throw new Error('That session is not running'); return null }
+  const r = await s.run()
+  s.report(s.engine, r.id, 'team', 's1', SQL)
+  s.settleTeam()
+  const done = await s.engine.settled('p1', r.id)
+  assert.deepEqual([done.status, fixStep(done).error, fixStep(done).outputs, fixStep(done).progress], [
+    'failed', 'That session is not running', { done: 0, total: 1, sessionId: 's2' }, { index: 0, total: 1, ids: ['f1'] }
+  ])
+})

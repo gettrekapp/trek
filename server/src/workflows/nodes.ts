@@ -497,8 +497,12 @@ const workFindings: NodeHandler = {
     // A tab no agent runs any more (stopped, exited or gone) can't take the next one
     const now = ctx.env.sessionStatus(ctx.project.id, sessionId)
     if (!now || !now.running || now.status === 'exited') throw fail(`the fixer session ended at finding ${index + 1} of ${total}`)
-    const prompt = renderTemplate(str(c.prompt), values)
-    await ctx.env.call(ctx.project.id, 'session.sendPrompt', { sessionId, text: prompt }, reasonOf(ctx))
+    try {
+      const prompt = renderTemplate(str(c.prompt), values)
+      await ctx.env.call(ctx.project.id, 'session.sendPrompt', { sessionId, text: prompt }, reasonOf(ctx))
+    } catch (err) {
+      throw fail(messageOf(err))
+    }
     // The step's inputs (where, total, agent) never change between findings
     if (step?.inputs) inputs = step.inputs
     return { wait: { kind: 'session', sessionId, timeoutAt, needsBusy: true }, inputs, sessionId, outputs: { done: index, total, sessionId }, progress }

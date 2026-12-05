@@ -245,12 +245,16 @@ export class WorkflowEngine {
    * W7b: records a finding an agent of the run reported (report_finding). `nodeId` is the step that started the reporting
    * session (its context), `sessionId` the session. The finding belongs to that step's last record listing the session
    * (its pass); its `agent` is a Start agents key, else the record's tab title, else the node id. Refuses an ended or
-   * missing run, a session no record of the step lists (a server stopped while starting it), and a run at
-   * MAX_RUN_FINDINGS; never throws for those
+   * missing run, a Work through findings fixer, a session no record of the step lists (a server stopped while starting
+   * it), and a run at MAX_RUN_FINDINGS; never throws for those
    */
   reportFinding(projectId: string, runId: string, nodeId: string, sessionId: string, input: FindingInput): { ok: true; id: string } | { ok: false; message: string } {
     const run = this.deps.runs.get(projectId, runId)
     if (!run || !isActive(run)) return { ok: false, message: 'the run that started this session has ended' }
+    // A fixer reports nothing: its findings would feed the list it works through
+    if (run.snapshot.nodes.find((n) => n.id === nodeId)?.kind === 'action.workFindings') {
+      return { ok: false, message: "a Work through findings fixer can't report findings; only the agents of Start agent and Start agents steps can" }
+    }
     const pass = run.steps.findLastIndex((s) => s.nodeId === nodeId && (s.sessionId === sessionId || agentSessionsOf(s.outputs).some((a) => a.sessionId === sessionId)))
     if (pass < 0) return { ok: false, message: "this session's step has no record in its run (the server may have stopped while starting it)" }
     const findings = run.findings ?? []

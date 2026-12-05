@@ -5,7 +5,7 @@ import assert from 'node:assert/strict'
 import { validateWorkflow } from '../src/shared/workflows/validate.ts'
 import { NODE_DEFS, needsWorktreeOf, workFindingsSeverities } from '../src/shared/workflows/registry.ts'
 import {
-  FINDINGS_TYPE, checkFindingInput, findingGroups, findingLocation, findingValues, findingsAt, findingsCountText, findingsOf, findingsToWork, fixedLabel
+  FINDINGS_TYPE, checkFindingInput, findingGroups, findingLocation, findingValues, findingsAt, findingsCountText, findingsToWork, fixedLabel
 } from '../src/shared/workflows/findings.ts'
 import { FINDING_SEVERITIES, MAX_RUN_FINDINGS, WORK_FINDINGS_DEFAULT_PROMPT } from '../src/shared/model/workflows.ts'
 import { KIND_LINES, PALETTE, defaultConfig, newNodeId, paletteGroups } from '../src/renderer/src/workflowGraph.ts'
@@ -108,16 +108,16 @@ test("a step's findings: its own record's pass only, counted by severity, most s
       f('f4', 'other', 3, 'critical', 'not this node')
     ]
   }
-  const latest = findingsOf(run, 'team')
+  const latest = findingsAt(run, 3)
   assert.deepEqual([latest.critical, latest.important, latest.minor, latest.total], [1, 1, 0, 2])
   assert.deepEqual(latest.items, [
     { severity: 'critical', title: 'SQL injection', detail: 'Use a bound parameter', file: 'src/login.ts', line: 42, agent: 'luffy' },
     { severity: 'important', title: 'Port clash', detail: '', file: 'docker-compose.yml', line: null, agent: 'franky' }
   ])
   assert.deepEqual(findingsAt(run, 1).items.map((i) => i.title), ['old pass'])
-  assert.deepEqual(findingsOf(run, 'nobody'), { critical: 0, important: 0, minor: 0, total: 0, items: [] })
+  assert.deepEqual(findingsAt(run, 2), { critical: 0, important: 0, minor: 0, total: 0, items: [] })
   assert.equal(findingsCountText(latest), '1 critical, 1 important')
-  assert.equal(findingsCountText(findingsOf(run, 'nobody')), '')
+  assert.equal(findingsCountText(findingsAt(run, 2)), '')
   assert.deepEqual(findingGroups(latest).map((g) => [g.severity, g.label, g.items.length]), [['critical', 'Critical', 1], ['important', 'Important', 1]])
   assert.deepEqual([findingLocation({ file: 'a.ts', line: 3 }), findingLocation({ file: 'a.ts', line: null }), findingLocation({ file: '' })], ['a.ts:3', 'a.ts', ''])
 })
@@ -132,7 +132,7 @@ test('a node visited twice: only its latest pass shows, each record reads its ow
       f('f4', 'one', -1, 'critical', 'bad pass')
     ]
   }
-  const latest = findingsOf(run, 'one')
+  const latest = findingsAt(run, 3)
   assert.deepEqual([latest.critical, latest.important, latest.minor, latest.total], [0, 1, 0, 1])
   assert.deepEqual(latest.items.map((i) => i.title), ['second pass important'])
   assert.deepEqual(findingsAt(run, 1).items.map((i) => i.title), ['first pass critical', 'first pass minor'])

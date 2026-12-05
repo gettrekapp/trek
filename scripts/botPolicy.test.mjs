@@ -20,7 +20,7 @@ const trek = (name) => `mcp__trek-dev__${name}`
 const bash = (command) => ({ tool: 'Bash', input: { command } })
 
 test('free Trek tools are allowed', { skip }, () => {
-  for (const name of ['list_worktrees', 'enqueue_prompt', 'remove_queued_prompt', 'get_stack', 'stop_stack', 'set_worktree_note', 'request_approval', 'list_automations', 'get_review_comments', 'add_review_comment', 'remove_review_comment', 'rename_session', 'mark_session_complete', 'get_pull_request', 'get_selected_worktree', 'list_tasks', 'get_task', 'save_task', 'complete_task', 'archive_task', 'get_worktree_history', 'get_project_history', 'list_workflows', 'list_workflow_runs', 'get_workflow_run', 'report_finding', 'sim_device', 'sim_screenshot', 'sim_describe_ui', 'sim_logs']) {
+  for (const name of ['list_worktrees', 'enqueue_prompt', 'remove_queued_prompt', 'get_stack', 'stop_stack', 'set_worktree_note', 'request_approval', 'list_automations', 'get_review_comments', 'add_review_comment', 'remove_review_comment', 'rename_session', 'mark_session_complete', 'get_pull_request', 'get_selected_worktree', 'list_tasks', 'get_task', 'save_task', 'complete_task', 'archive_task', 'get_worktree_history', 'get_project_history', 'list_workflows', 'list_workflow_runs', 'get_workflow_run', 'sim_device', 'sim_screenshot', 'sim_describe_ui', 'sim_logs']) {
     assert.equal(decide({ tool: trek(name), input: {} }, ctx()).decision, 'allow', name)
   }
 })
@@ -728,4 +728,12 @@ test('protected and secret checks hold for paths under a symlinked parent, both 
   } finally {
     removeDir(root)
   }
+})
+
+test("report_finding is never the bot's (W7b): denied even when POLICY.json frees it or the user approved it", { skip }, () => {
+  const call = { tool: trek('report_finding'), input: { terminalId: 't', severity: 'minor', title: 'x' } }
+  assert.equal(decide(call, ctx()).decision, 'deny')
+  assert.equal(decide(call, ctx({ overrides: { free: ['report_finding'] } })).decision, 'deny')
+  const approvals = [{ id: 'a1', tool: call.tool, input: call.input, reason: 'r', requestedAt: 1, status: 'approved' }]
+  assert.equal(decide(call, ctx({ approvals })).decision, 'deny')
 })

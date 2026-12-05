@@ -128,11 +128,12 @@ export class WorkflowRunStore {
   save(run: WorkflowRun): void {
     try {
       const mine = structuredClone(run)
+      const loaded = this.load(run.projectId)
       // W7b: keep the findings reported since the caller read its copy
-      const stored = this.load(run.projectId).find((r) => r.id === run.id)
+      const stored = loaded.find((r) => r.id === run.id)
       if (stored?.findings?.length) mine.findings = mergeFindings(stored.findings, mine.findings)
       if (!isActive(mine)) trimOutputs(mine)
-      const others = this.load(run.projectId).filter((r) => r.id !== run.id)
+      const others = loaded.filter((r) => r.id !== run.id)
       const all = [mine, ...others].sort((a, b) => b.startedAt - a.startedAt)
       // Ended runs are ranked by when they ended, newest first; the run being saved always stays
       const endedNewest = all.filter((r) => !isActive(r)).sort((a, b) => endedAt(b) - endedAt(a))

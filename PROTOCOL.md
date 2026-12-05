@@ -2147,10 +2147,14 @@ the run keeps each one (`run.findings`, see Runs).
      characters` (once whitespace runs become one space and it is trimmed), `detail must be text`, `detail is longer than
      4000 characters`, `file must be text`, `file is longer than 500 characters` (each trimmed; empty ones are dropped),
      `line must be a whole number from 1`.
-  5. The run: `the run that started this session has ended` (or is gone), `this session's step has no record in its run
-     (the server may have stopped while starting it)`, `this run already has 200 findings` (nothing stored).
+  5. The run: `the run that started this session has ended` (or is gone), `a Work through findings fixer can't report
+     findings; only the agents of Start agent and Start agents steps can` (the session's step is a Work through findings),
+     `this session's step has no record in its run (the server may have stopped while starting it)`, `this run already
+     has 200 findings` (nothing stored).
 
   Every refusal but an unknown session (`NOT_FOUND`) and 3 is `BAD_REQUEST`. The answer is `{recorded: true, id}`.
+  `terminalId` is self-reported, as for every tool that takes one: any session of the project that passes a workflow
+  session's id reports on its behalf (the MCP endpoint's trust model). The bot's policy denies the tool.
 - Reading: Start agent and Start agents have the output `findings`: `{critical, important, minor, total, items:
   [{severity, title, detail, file, line, agent}]}`, the findings of that record's pass, most severe first, then in report
   order (`detail` and `file` `''`, `line` null when not given). It is computed when read, never stored in `outputs`:
@@ -3139,7 +3143,7 @@ or `null`, and `watchingPullRequest` says the server watches the branch's pull r
 | `get_selected_worktree` | none | `{worktree, terminalId, client, at}`: what the project's most recently used client shows (its newest `ui.report`, see [What a client shows](#what-a-client-shows)). `worktree` is an entry, or `null` (none selected, the Global panel, or one that no longer exists): the worktree the shown session is in now while that session exists in one (a promote can move it before the client reports again), else the reported worktree; `terminalId` is the session shown, or `null` (none, or one that no longer exists); `client` is `desktop`, `web` or `phone`; `at` is the report's ISO time. `BAD_REQUEST` when no reporting client has the project open |
 | `focus_session` | `terminalId` (a worktree session's) | `{focused: true, client}`: the project's most recently used client was sent `ui.focus` for the session and its worktree. It was asked; nothing says the user saw it. The client selects the worktree and the tab only: it does not raise its window, give the terminal the keyboard focus or mark the session seen. `BAD_REQUEST` when no reporting client has the project open, and, with its own message naming the client's kind, when that client could not be sent the event (its connection is busy or closing) |
 | `request_decision` | `terminalId`, `question` (1 to 1000 characters once whitespace runs become one space and it is trimmed; no other control characters) | `{notified: true}`; sets the session's `decision` (see [Decisions](#sessions)) |
-| `report_finding` | `terminalId`, `severity` (`critical`, `important` or `minor`), `title` (1 to 200 characters once whitespace runs become one space and it is trimmed), `detail?` (at most 4000), `file?` (at most 500), `line?` (1 or more) | `{recorded: true, id}`; records the finding on the run that started the session (`workflowFindings`; see [Workflows](#workflows), "Findings", for its refusals); free in the bot's policy (it writes only to the caller's own run) |
+| `report_finding` | `terminalId`, `severity` (`critical`, `important` or `minor`), `title` (1 to 200 characters once whitespace runs become one space and it is trimmed), `detail?` (at most 4000), `file?` (at most 500), `line?` (1 or more) | `{recorded: true, id}`; records the finding on the run that started the session (`workflowFindings`; see [Workflows](#workflows), "Findings", for its refusals); never the bot's (its policy denies it, even with an approval or a POLICY.json override) |
 | `start_session` | `worktree`; `sessionType?` (id or name, case-insensitive); `prompt?`; `provider?`, `model?`, `effort?` | `{terminalId, status}`; with a `prompt`, also `promptSent` (and `reason` when it is `false`) |
 | `close_session` | `terminalId` | `{closed: true}` |
 | `rename_session` | `terminalId`, `title` | `{terminalId, title}`; through `session.rename` with the trimmed title and no `expected` (the last rename wins) |

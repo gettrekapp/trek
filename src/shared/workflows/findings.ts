@@ -30,13 +30,13 @@ export const FINDING_STEPS: readonly string[] = ['action.startAgent', 'action.st
 const RANK: Record<FindingSeverity, number> = { critical: 0, important: 1, minor: 2 }
 export const SEVERITY_LABEL: Record<FindingSeverity, string> = { critical: 'Critical', important: 'Important', minor: 'Minor' }
 
-export const FINDING_ITEM_TYPE: PropertyType = T.object({
+const FINDING_ITEM_TYPE: PropertyType = T.object({
   severity: T.enumOf([...FINDING_SEVERITIES]), title: T.string, detail: T.string, file: T.string, line: T.nullable(T.number), agent: T.string
 })
 /** `steps.<id>.findings` of a Start agent or Start agents step */
 export const FINDINGS_TYPE: PropertyType = T.object({ critical: T.number, important: T.number, minor: T.number, total: T.number, items: T.list(FINDING_ITEM_TYPE) })
 /** `finding.*` in Work through findings' prompt: all text ('' when the agent gave none), so a hole never fails the step */
-export const FINDING_TYPE: PropertyType = T.object({
+const FINDING_TYPE: PropertyType = T.object({
   severity: T.enumOf([...FINDING_SEVERITIES]), title: T.string, detail: T.string, file: T.string, line: T.string, location: T.string, agent: T.string
 })
 
@@ -48,17 +48,17 @@ export function withFinding(scope: PropertyType): PropertyType {
 const isSeverity = (v: unknown): v is FindingSeverity => typeof v === 'string' && (FINDING_SEVERITIES as readonly string[]).includes(v)
 
 /** The run's findings in report order, malformed ones left out */
-export function runFindings(run: Partial<Pick<WorkflowRun, 'findings'>>): Finding[] {
+function runFindings(run: Partial<Pick<WorkflowRun, 'findings'>>): Finding[] {
   const list = Array.isArray(run.findings) ? run.findings : []
   return list.filter((f) => !!f && typeof f === 'object' && typeof f.nodeId === 'string' && Number.isInteger(f.pass) && f.pass >= 0 && isSeverity(f.severity) && typeof f.title === 'string')
 }
 
 /** Most severe first, then in the order given (a stable sort) */
-export function bySeverity(list: readonly Finding[]): Finding[] {
+function bySeverity(list: readonly Finding[]): Finding[] {
   return [...list].sort((a, b) => RANK[a.severity] - RANK[b.severity])
 }
 
-export function itemOf(f: Finding): FindingItem {
+function itemOf(f: Finding): FindingItem {
   return { severity: f.severity, title: f.title, detail: f.detail ?? '', file: f.file ?? '', line: typeof f.line === 'number' ? f.line : null, agent: f.agent }
 }
 
@@ -74,15 +74,9 @@ export function findingsAt(run: Partial<Pick<WorkflowRun, 'findings'>> & Pick<Wo
 }
 
 /** A node's latest pass: its last record's index, -1 when it has none */
-export function latestPass(run: Pick<WorkflowRun, 'steps'>, nodeId: string): number {
+function latestPass(run: Pick<WorkflowRun, 'steps'>, nodeId: string): number {
   for (let i = run.steps.length - 1; i >= 0; i--) if (run.steps[i].nodeId === nodeId) return i
   return -1
-}
-
-/** A node's findings, of its latest pass */
-export function findingsOf(run: Partial<Pick<WorkflowRun, 'findings'>> & Pick<WorkflowRun, 'steps'>, nodeId: string): Findings {
-  const i = latestPass(run, nodeId)
-  return i < 0 ? summary([]) : findingsAt(run, i)
 }
 
 /**
