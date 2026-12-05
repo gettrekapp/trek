@@ -13,6 +13,9 @@
 // W6a (Trek steps), saved and run through the server: Start agent with a session type (its first
 // message and system prompt) → Run quick button in that agent's tab → Custom tags → Speak with no voice
 // key (fails, On error continue) → End; and a save naming a missing quick button.
+// W6b (Promote / Return from primary), saved and run through the server: Create worktree → Start agent → Promote → Run
+// quick button in the moved session → Return from primary; a second run queued behind a first takes the main checkout
+// after the first returns it; a run cancelled while holding it returns it automatically.
 //
 // Prints SERVER WORKFLOWS SMOKE PASS (n checks) or SERVER WORKFLOWS SMOKE FAIL and exits 0 or 1.
 import './smokeGh.mjs'
@@ -28,7 +31,9 @@ import { closeApp, killIfOurs } from './smokeTeardown.mjs'
 import { fileURLToPath } from 'node:url'
 import { realPath } from '../src/host/pathContainment.ts'
 
-const WATCHDOG_MS = 180_000
+// W6b's section 5 adds about 45 s (two promotes and returns, an agent settling, and a queued run that may wait for the
+// engine's 10 s poll) to the earlier sections' run, with room left for a slow machine
+const WATCHDOG_MS = 300_000
 const DAEMON_READY_MS = 15_000
 
 const checks = []
@@ -455,6 +460,102 @@ try {
   const savedGone = await sdk.request('workflow.save', { projectId, workflow: trekDraft('Gone button', 'no-such-button') })
   check('a save naming a missing quick button answers the problem', savedGone.problems.filter((p) => p.severity === 'error').map((p) => [p.nodeId, p.field ?? null, p.message]), [['qb1', 'buttonId', "that quick button isn't in this project"]])
   check('…and stores the workflow off', (await project()).workflows?.find((w) => w.id === savedGone.id)?.enabled ?? null, false)
+
+  // ---- 5. W6b, Promote / Return from primary: a hand-off through the main checkout, a queue, a cancelled holder -------
+
+  check('the server offers Promote and Return from primary', sdk.welcome?.capabilities.includes('workflowPrimary') ?? null, true)
+  check("the window's primary feature follows the capability", await until(() => win.evaluate(() => window.__features().workflowPrimary), true), true)
+  // The main checkout as git sees it (null when git can't say); no optional locks, so a read never takes the index lock from the server's git
+  const headOf = () => {
+    try {
+      return git('-C', repo, 'symbolic-ref', '--short', 'HEAD').trim()
+    } catch {
+      return null
+    }
+  }
+  const statusOf = () => git('-C', repo, '--no-optional-locks', 'status', '--porcelain').trim()
+  check('the main checkout is on main and clean before the promotes', [headOf(), statusOf()], ['main', ''])
+  const repositoryId = (await project()).repositories[0].id
+  const branchInput = [{ key: 'branch', label: 'Branch', type: 'string', required: true }]
+  const runOf = async (runId) => (await sdk.request('workflowRun.get', { projectId, runId })).run
+
+  // A hand-off: a new worktree's agent, its branch promoted, a quick button into the moved session, then returned
+  const handOff = {
+    name: 'Primary hand-off',
+    enabled: true,
+    inputs: branchInput,
+    nodes: [
+      wfNode('trigger', 'trigger.manual', 0, { allowNoWorktree: true }),
+      wfNode('wt1', 'action.createWorktree', 280, { repositoryId, branch: '{{ inputs.branch }}' }),
+      wfNode('agent1', 'action.startAgent', 560, { prompt: 'Look around', wait: true }),
+      wfNode('promote1', 'action.promote', 840, { timeoutMinutes: 2 }),
+      wfNode('qb1', 'action.quickButton', 1120, { buttonId: 'linear-plan', where: 'step', from: 'agent1', inputs: { TICKET: 'ENG-8' } }),
+      wfNode('return1', 'action.returnFromPrimary', 1400),
+      wfNode('end', 'logic.end', 1680)
+    ],
+    edges: [wfEdge('trigger', 'next', 'wt1'), wfEdge('wt1', 'next', 'agent1'), wfEdge('agent1', 'next', 'promote1'), wfEdge('promote1', 'next', 'qb1'), wfEdge('qb1', 'next', 'return1'), wfEdge('return1', 'next', 'end')],
+    settings: { concurrency: 'parallel' }
+  }
+  const savedHandOff = await sdk.request('workflow.save', { projectId, workflow: handOff })
+  check('the hand-off workflow saves with no problems', savedHandOff.problems, [])
+  const { runId: handRun } = await sdk.request('workflow.run', { projectId, workflowId: savedHandOff.id, inputs: { branch: 'w6b-one' } })
+  check('the hand-off run succeeds', await until(async () => (await runOf(handRun)).status, 'succeeded', 60_000), 'succeeded')
+  const hand = await runOf(handRun)
+  const handStep = (id) => hand.steps.find((s) => s.nodeId === id) ?? null
+  check('…every step succeeded', ['wt1', 'agent1', 'promote1', 'qb1', 'return1', 'end'].map((id) => handStep(id)?.status ?? null), Array(6).fill('succeeded'))
+  if (hand.status !== 'succeeded') console.log(`     (the hand-off run: ${JSON.stringify(hand.steps.map((s) => [s.nodeId, s.status, s.error ?? null]))})`)
+  check('Promote moved the branch into the main checkout', handStep('promote1')?.outputs?.branch ?? null, 'w6b-one')
+  check("Run quick button reached Start agent's session, moved with the branch", [handStep('qb1')?.sessionId === handStep('agent1')?.sessionId, handStep('qb1')?.inputs?.text ?? null], [true, 'Plan ENG-8 on w6b-one'])
+  check('…and the agent read it', await until(async () => (await typed()).includes('Plan ENG-8 on w6b-one'), true, 30_000), true)
+  const back = (await project()).repositories[0].worktrees.find((w) => w.id === handStep('return1')?.outputs?.worktreeId)
+  check('Return from primary put the branch in a new worktree', [back?.branch ?? null, back?.isMain ?? null], ['w6b-one', false])
+  check("…the run's subject is that worktree, and it holds nothing", [hand.subject?.worktreeId === back?.id, hand.primary ?? null, hand.notes ?? null], [true, null, null])
+  check('…and the main checkout is back on main, clean', [headOf(), statusOf()], ['main', ''])
+
+  // A queue: run A holds the main checkout until it is answered; run B waits behind it, then takes it; B, cancelled while
+  // it holds it, gives it back by itself
+  const holdIt = {
+    name: 'Hold the main checkout',
+    enabled: true,
+    inputs: branchInput,
+    nodes: [
+      wfNode('trigger', 'trigger.manual', 0, { allowNoWorktree: true }),
+      wfNode('wt1', 'action.createWorktree', 280, { repositoryId, branch: '{{ inputs.branch }}' }),
+      wfNode('promote1', 'action.promote', 560, { timeoutMinutes: 5 }),
+      wfNode('ask', 'decide.request', 840, { question: 'Done with the main checkout?', options: [{ key: 'done', label: 'Done' }, { key: 'keep', label: 'Keep it' }] }),
+      wfNode('return1', 'action.returnFromPrimary', 1120),
+      wfNode('end', 'logic.end', 1400)
+    ],
+    edges: [wfEdge('trigger', 'next', 'wt1'), wfEdge('wt1', 'next', 'promote1'), wfEdge('promote1', 'next', 'ask'), wfEdge('ask', 'done', 'return1'), wfEdge('ask', 'keep', 'end'), wfEdge('return1', 'next', 'end')],
+    settings: { concurrency: 'parallel' }
+  }
+  const savedHold = await sdk.request('workflow.save', { projectId, workflow: holdIt })
+  check('the hold workflow saves with no problems', savedHold.problems, [])
+  const holdState = async (runId) => {
+    const r = await runOf(runId)
+    return [r.wait?.kind ?? null, r.primary?.branch ?? null]
+  }
+  const { runId: runA } = await sdk.request('workflow.run', { projectId, workflowId: savedHold.id, inputs: { branch: 'w6b-a' } })
+  check('run A holds the main checkout and waits for its answer', await until(() => holdState(runA), ['decision', 'w6b-a'], 30_000), ['decision', 'w6b-a'])
+  check('…the main checkout is on its branch', headOf(), 'w6b-a')
+  const { runId: runB } = await sdk.request('workflow.run', { projectId, workflowId: savedHold.id, inputs: { branch: 'w6b-b' } })
+  check('run B waits for the main checkout, first in line', await until(async () => {
+    const w = (await runOf(runB)).wait
+    return [w?.kind ?? null, w?.position ?? null]
+  }, ['primary', 1], 30_000), ['primary', 1])
+  const waitingStep = (await runOf(runA)).steps.findLastIndex((s) => s.status === 'waiting')
+  await sdk.request('workflowRun.answer', { projectId, runId: runA, nodeId: 'ask', step: waitingStep, key: 'done' })
+  check('run A gives it back and succeeds', await until(async () => (await runOf(runA)).status, 'succeeded', 30_000), 'succeeded')
+  // B wakes on the return's worktree activity, or at the engine's next 10 s poll
+  check('run B takes the main checkout after it', await until(() => holdState(runB), ['decision', 'w6b-b'], 30_000), ['decision', 'w6b-b'])
+  check("…the main checkout is on B's branch", headOf(), 'w6b-b')
+  await sdk.request('workflowRun.cancel', { projectId, runId: runB })
+  check('cancelled while holding, run B gives the main checkout back by itself', await until(async () => {
+    const r = await runOf(runB)
+    return [r.status, (r.notes ?? []).some((n) => n.startsWith('Returned w6b-b from the main checkout to ')), r.primary ?? null]
+  }, ['cancelled', true, null], 30_000), ['cancelled', true, null])
+  check('…and the main checkout is back on main, clean', [headOf(), statusOf()], ['main', ''])
+  check("…and B's branch is in a worktree again", await until(async () => (await project()).repositories[0].worktrees.some((w) => w.branch === 'w6b-b' && !w.isMain), true), true)
 
   check('no page errors', pageErrors, [])
   check('no error dialogs', (await app.evaluate(() => globalThis.__dialogs)).filter((d) => d.type === 'error'), [])
