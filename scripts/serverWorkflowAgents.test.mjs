@@ -342,7 +342,47 @@ test('at run time a Start agents step needs an agent it started (a check the sav
     run: { id: 'r', workflowId: 'w1', workflowName: 'Ship', subject: SUBJECT, steps: [{ nodeId: 'team', kind: 'action.startAgents', status: 'succeeded', outputs: { agents: { luffy: { sessionId: 's9', status: 'started' } } }, startedAt: 0 }] }
   })
   await assert.rejects(NODE_HANDLERS['action.sendPrompt'].run(ctx({ from: 'team', agent: 'zoro', prompt: 'x' })), { message: 'step team started no agent zoro in this run' })
-  await assert.rejects(NODE_HANDLERS['action.sendPrompt'].run(ctx({ from: 'team', prompt: 'x' })), { message: 'choose which agent of team' })
+  await assert.rejects(NODE_HANDLERS['action.sendPrompt'].run(ctx({ from: 'team', prompt: 'x' })), { message: 'step team started several agents; choose which one this step uses' })
   const ok = await NODE_HANDLERS['action.sendPrompt'].run(ctx({ from: 'team', agent: 'luffy', prompt: 'x' }))
   assert.deepEqual([ok.sessionId, s.calls.at(-1).params], ['s9', { sessionId: 's9', text: 'x' }])
+})
+
+test('a leftover `agent` beside a Start agent source is ignored and not recorded', async () => {
+  const s = setup([line([
+    node('a', 'action.startAgent', { prompt: 'hi' }),
+    node('p', 'action.sendPrompt', { from: 'a', agent: 'franky', prompt: 'go on' }),
+    node('q', 'action.quickButton', { buttonId: 'qb1', where: 'step', from: 'a', agent: 'nami', inputs: { TICKET: 'ENG-9' } })
+  ])])
+  const r = await s.run()
+  assert.equal(r.status, 'succeeded', r.error)
+  assert.deepEqual([r.steps[2].sessionId, r.steps[2].inputs], ['s1', { prompt: 'go on' }])
+  assert.deepEqual([r.steps[3].sessionId, r.steps[3].inputs], ['s1', { button: 'Linear Plan', text: 'Plan ENG-9 on x', where: 'step' }])
+})
+
+test("Run quick button into a Start agents agent whose session is gone fails: the step's session is gone", async () => {
+  const s = setup([line([
+    team(three({ wait: false })),
+    node('q', 'action.quickButton', { buttonId: 'qb1', where: 'step', from: 'team', agent: 'nami', inputs: { TICKET: 'ENG-9' } })
+  ])])
+  // nami's tab is closed between the two steps
+  const startSession = s.env.startSession
+  s.env.startSession = (p) => {
+    const id = startSession(p)
+    if (id === 's3') s.projects.apply('p1', (d) => { d.repositories[0].worktrees[0].sessions = d.repositories[0].worktrees[0].sessions.filter((x) => x.id !== 's3') })
+    return id
+  }
+  const r = await s.run()
+  assert.deepEqual([r.status, r.error], ['failed', "q: step team's session is gone"])
+})
+
+test('Send prompt to an agent whose session has exited still sends it (as to a Start agent tab; the session layer decides)', async () => {
+  const s = setup([line([
+    team(three({ wait: false })),
+    node('p', 'action.sendPrompt', { from: 'team', agent: 'luffy', prompt: 'again' })
+  ])])
+  s.statuses.set('s1', 'exited')
+  const r = await s.run()
+  assert.equal(r.status, 'succeeded', r.error)
+  assert.deepEqual(s.calls.filter((c) => c.method === 'session.sendPrompt').map((c) => c.params), [{ sessionId: 's1', text: 'again' }])
+  assert.deepEqual(r.steps[2].inputs, { prompt: 'again', agent: 'luffy' })
 })

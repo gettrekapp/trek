@@ -260,20 +260,20 @@ const oneLineTitle = (text: string): string => Array.from(text.replace(/\s*[\t\n
 
 /**
  * The session a step started earlier in this run (Send prompt, Run quick button where: 'step'). W7a: a Start agents step
- * has one per agent: `agent` (its key) picks it; a step of another kind ignores `agent`
+ * has one per agent: `agent` (its key) picks it, and is returned to be recorded; a step of another kind ignores `agent`
  */
-function sessionOfStep(ctx: NodeRunContext, from: string, agent = ''): string {
+function sessionOfStep(ctx: NodeRunContext, from: string, agent = ''): { sessionId: string; agent?: string } {
   const step = ctx.run.steps?.findLast((s) => s.nodeId === from)
   if (step?.kind === 'action.startAgents') {
-    if (agent === '') throw new StepError(`choose which agent of ${from}`)
+    if (agent === '') throw new StepError(`step ${from} started several agents; choose which one this step uses`)
     const agents = agentsOf(step.outputs)
     const sessionId = Object.hasOwn(agents, agent) ? agents[agent].sessionId : ''
     if (!sessionId) throw new StepError(`step ${from} started no agent ${agent} in this run`)
-    return sessionId
+    return { sessionId, agent }
   }
   const sessionId = step?.sessionId
   if (!sessionId) throw new StepError(`step ${from} started no session in this run`)
-  return sessionId
+  return { sessionId }
 }
 
 /** A session of the project, in a worktree (`at`: its repository and worktree) or the Global panel (`at` null) */
@@ -314,8 +314,10 @@ export function agentsOf(outputs: Record<string, unknown> | undefined): Record<s
 }
 
 /**
- * W7a: a settled agent's status from its session now, read as the single-session wait reads one (the engine's arm): gone,
- * exited, or no agent runs it (unless it is complete) `exited`; else `done` or `complete`; one busy again `done`
+ * W7a: a settled agent's status from its session now, read as the engine's single-session wait reads one:
+ * - gone, exited, or no agent runs it and it isn't complete: `exited`
+ * - complete: `complete`
+ * - anything else (done, or busy again): `done`
  */
 function endedStatus(found: { status: string; running: boolean } | undefined): string {
   if (!found || found.status === 'exited' || (!found.running && found.status !== 'complete')) return 'exited'
@@ -441,9 +443,13 @@ const runQuickButton: NodeHandler = {
     // tab (not the run's, which a later Create worktree may have moved), else the run's while it is there
     let subject: RunSubject | null = found ? (ctx.run.subject ?? null) : null
     let target: { id: string; title: string; agentSessionId?: string; inWorktree: boolean; provider: string } | null = null
+    // W7a: the agent of a Start agents step whose tab it runs in (recorded)
+    let agentKey: string | undefined
     if (where === 'step') {
       const from = str(c.from)
-      const sessionId = sessionOfStep(ctx, from, str(c.agent))
+      const picked = sessionOfStep(ctx, from, str(c.agent))
+      const sessionId = picked.sessionId
+      agentKey = picked.agent
       // Closed, or its worktree removed with it
       const session = findSession(ctx.project, sessionId)
       if (!session) throw new StepError(`step ${from}'s session is gone`)
@@ -466,8 +472,7 @@ const runQuickButton: NodeHandler = {
       agent, ticketUrl: (id) => ctx.env.ticketUrl?.(ctx.project.id, id) ?? null, now: new Date(ctx.env.now())
     })
     if (text.trim() === '') throw new StepError(`the quick button ${button.label} has no text`)
-    // W7a: the agent of a Start agents step whose tab it ran in
-    const record = { button: button.label, text, where, ...(where === 'step' && str(c.agent) !== '' ? { agent: str(c.agent) } : {}) }
+    const record = { button: button.label, text, where, ...(agentKey !== undefined ? { agent: agentKey } : {}) }
     if (target) {
       await ctx.env.call(ctx.project.id, 'session.sendPrompt', { sessionId: target.id, text }, reasonOf(ctx))
       return sessionStep(ctx, target.id, record, true)
@@ -795,7 +800,7 @@ export const NODE_HANDLERS: Record<NodeKind, NodeHandler> = {
   'action.startAgent': {
     run: async (ctx) => {
       const c = ctx.node.config
-      // W6a: a session type, looked up now (it follows edits); its name and first message stand in for an empty title and prompt
+      // W6a: the session type and stand-ins (prepareAgent)
       const agent = prepareAgent(ctx, { sessionTypeId: c.sessionTypeId, prompt: str(c.prompt), title: str(c.title), ...(c.llm !== undefined ? { llm: c.llm } : {}) }, `${ctx.run.workflowName} · ${ctx.node.id}`)
       // W6a: where 'global' starts a Global tab even when the run has a worktree
       const global = c.where === 'global'
@@ -813,11 +818,10 @@ export const NODE_HANDLERS: Record<NodeKind, NodeHandler> = {
   'action.sendPrompt': {
     run: async (ctx) => {
       const c = ctx.node.config
-      const agent = str(c.agent)
-      const sessionId = sessionOfStep(ctx, str(c.from), agent)
+      const { sessionId, agent } = sessionOfStep(ctx, str(c.from), str(c.agent))
       const prompt = renderTemplate(str(c.prompt), ctx.values)
       // W7a: the agent of a Start agents step it prompted
-      const inputs = { prompt, ...(agent !== '' ? { agent } : {}) }
+      const inputs = { prompt, ...(agent !== undefined ? { agent } : {}) }
       await ctx.env.call(ctx.project.id, 'session.sendPrompt', { sessionId, text: prompt }, reasonOf(ctx))
       if (c.wait !== true) return { port: 'next', inputs, sessionId, outputs: { status: 'started' } }
       return { wait: { kind: 'session', sessionId, timeoutAt: ctx.env.now() + minutes(c.timeoutMinutes, 60) * 60_000, needsBusy: true }, inputs, sessionId }
