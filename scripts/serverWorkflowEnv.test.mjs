@@ -233,6 +233,35 @@ test('startSession: the server-only workflow context, the prompt as the first me
   assert.equal(records[0]?.[1].reason, 'workflow Ship run run1', 'the session start is recorded with the run as the reason')
 })
 
+test('startSession (W6a): a session type passes through; an absent title or prompt is left to the manager (the type\'s name and first message)', () => {
+  const { ctx, starts } = fakes()
+  const env = createWorkflowEnv(ctx)
+  const context = { kind: 'workflow', workflowId: 'w1', runId: 'run1', nodeId: 'a' }
+  env.startSession({ projectId: 'p1', worktreeId: null, sessionTypeId: 'st1', context, reason: 'r' })
+  assert.deepEqual(starts[0], [{ projectId: 'p1', worktreeId: null, sessionTypeId: 'st1', cols: 120, rows: 32 }, { context }])
+})
+
+test('ticketUrl (W6a): the owning tracker\'s link from the project\'s settings; null when none owns it', () => {
+  const provider = { id: 'linear', owns: (id) => id.startsWith('ENG-'), label: (id) => id, url: (settings, id) => `https://linear.app/${settings.ws ?? 'none'}/issue/${id}` }
+  const env = createWorkflowEnv(fakes({ ticketProviders: [provider] }).ctx)
+  assert.equal(env.ticketUrl('p1', 'ENG-7'), 'https://linear.app/none/issue/ENG-7')
+  assert.equal(env.ticketUrl('p1', 'OTHER-1'), null)
+  assert.equal(env.ticketUrl('nope', 'ENG-7'), null)
+})
+
+test('agentLabel (W6a): a session\'s own agent, or the one a new session would get; empty when unknown', () => {
+  const agents = builtinAgents({})
+  const { ctx } = fakes()
+  const env = createWorkflowEnv({ ...ctx, sessions: { ...ctx.sessions, agentRegistry: agents, agentFor: (_p, global, llm) => llm ?? { provider: global ? 'codex' : 'claude' } } })
+  assert.equal(env.agentLabel('p1', { provider: 'claude' }), 'Claude')
+  assert.equal(env.agentLabel('p1', { provider: 'nope' }), '')
+  assert.equal(env.agentLabel('p1', { global: false }), 'Claude')
+  assert.equal(env.agentLabel('p1', { global: true }), 'Codex')
+  const refusing = createWorkflowEnv({ ...ctx, sessions: { ...ctx.sessions, agentRegistry: agents, agentFor: () => { throw new Error('off') } } })
+  assert.equal(refusing.agentLabel('p1', { global: true, llm: { provider: 'codex' } }), '')
+  assert.equal(createWorkflowEnv(ctx).agentLabel('p1', { provider: 'claude' }), '', 'no agent registry')
+})
+
 test("parseTicket: the project's ticket providers read the text; none that does refuses", () => {
   const provider = { id: 'jira', hint: 'a Jira key', parse: (t) => (/^[A-Z]+-\d+$/.test(t) ? { ticketId: t } : null), owns: () => true }
   const env = createWorkflowEnv(fakes({ ticketProviders: [provider] }).ctx)

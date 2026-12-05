@@ -1617,6 +1617,15 @@ test('renew: an exited session starts again fresh; without llm it keeps its agen
   assert.match(cmd(s.spawned[2]), /^codex /)
 })
 
+test('agentFor (Workflows W6a): the agent a new session there would get, as start resolves it', (t) => {
+  const s = setup(t, { llm: { llmDefault: { provider: 'gemini' }, providers: {} } })
+  assert.deepEqual(s.sessions.agentFor(s.projectId, false), { provider: 'gemini' })
+  assert.deepEqual(s.sessions.agentFor(s.projectId, false, { provider: 'claude' }), { provider: 'claude' })
+  s.projects.apply(s.projectId, (d) => { d.settings.globalLlm = { provider: 'codex' } })
+  assert.deepEqual(s.sessions.agentFor(s.projectId, true), { provider: 'codex' })
+  assert.throws(() => s.sessions.agentFor(s.projectId, true, { provider: 'nope' }), /llm.provider must be a known provider/)
+})
+
 test('renew: a discovered-id agent (Codex) drops its old id, launches fresh and discovers the new one', async (t) => {
   const s = setup(t)
   const { sessionId } = s.sessions.start({ projectId: s.projectId, worktreeId: null, ...codex, ...size })

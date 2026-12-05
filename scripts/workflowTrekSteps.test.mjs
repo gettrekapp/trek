@@ -148,10 +148,19 @@ test('quickButtonText: inputs and builtins from the run; session builtins from t
 test('quickButtonText: the worktree tab and branch builtins; ticket_url through the trackers', () => {
   const text = quickButtonText({
     project: qbProject, text: '[worktree_terminal_id] [worktree_session_title] [terminal_id] [pr_number] [ticket_url] [worktree_path] [repo_name] [agent]', inputs: {},
-    subject: { repositoryId: 'r1', worktreeId: 'wt1' }, session: { id: 'term9', title: 'Plan' }, agent: 'Claude',
+    subject: { repositoryId: 'r1', worktreeId: 'wt1' }, session: { id: 'term9', title: 'Plan', inWorktree: true }, agent: 'Claude',
     ticketUrl: (id) => `https://linear.app/x/issue/${id}`, now: at
   })
   assert.equal(text, 'term9 Plan term9 12 https://linear.app/x/issue/ENG-7 /w/eng-7 app Claude')
+})
+
+test('quickButtonText: a Global target tab fills the session builtins but not the worktree tab\'s', () => {
+  const text = quickButtonText({
+    project: qbProject, text: '[worktree_terminal_id]|[worktree_session_title]|[worktree_session_id]|[terminal_id]|[session_title]|[branch]', inputs: {},
+    subject: { repositoryId: 'r1', worktreeId: 'wt1' }, session: { id: 'g1', title: 'Global one', agentSessionId: 'abc' }, agent: 'Claude',
+    ticketUrl: () => null, now: at
+  })
+  assert.equal(text, '|||g1|Global one|eng-7')
 })
 
 test('quickButtonText: Global, no subject, no session', () => {

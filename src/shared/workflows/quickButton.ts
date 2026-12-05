@@ -21,8 +21,11 @@ export interface QuickButtonFill {
   /** {INPUT} name → its rendered template */
   inputs: Record<string, string>
   subject: RunSubject | null
-  /** The tab the text goes to, when it exists already (where: 'step'): its Trek terminal id, title, and agent session id */
-  session: { id: string; title: string; agentSessionId?: string } | null
+  /**
+   * The tab the text goes to, when it exists already (where: 'step'): its Trek terminal id, title, and agent session id.
+   * `inWorktree`: it is a tab of the subject's worktree, so the [worktree_*] tab builtins describe it too (a Global tab's leave them empty)
+   */
+  session: { id: string; title: string; agentSessionId?: string; inWorktree?: boolean } | null
   /** Agent label, e.g. "Claude" */
   agent: string
   /** A ticket's link through the project's trackers, or null */
@@ -71,7 +74,7 @@ export function quickButtonText(f: QuickButtonFill): string {
     ...(worktree ? { worktree: { id: worktree.id, name: worktree.name, path: worktree.path } } : {}),
     ...(branch ? { branch } : {}),
     terminal,
-    ...(f.session ? { worktreeTerminal: terminal } : {}),
+    ...(f.session?.inWorktree ? { worktreeTerminal: terminal } : {}),
     agent: f.agent,
     now: f.now
   })

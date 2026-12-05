@@ -846,6 +846,14 @@ export class SessionManager {
    * The agent a new session runs: the pick, else the project's Global agent or the session type's /
    * project's default. BAD_REQUEST when the agent it comes to is turned off in the project.
    */
+  /**
+   * The agent a new session there (`global`: a Global tab) would run with this pick, as start resolves it (Workflows W6a:
+   * a quick button's [agent]); throws as start would (an unknown pick, an agent turned off)
+   */
+  agentFor(projectId: string, global: boolean, llm?: unknown): LlmSelection {
+    return this.defaultLlm(this.deps.projects.require(projectId), global, checkLlm(llm, this.deps.agents))
+  }
+
   private defaultLlm(project: Project, global: boolean, pick?: LlmSelection, typeLlm?: LlmSelection): LlmSelection {
     const settings = project.settings
     const agents = this.deps.agents
