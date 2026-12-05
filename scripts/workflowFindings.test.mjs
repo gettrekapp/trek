@@ -119,6 +119,23 @@ test("a step's findings: its own record's pass only, counted by severity, most s
   assert.deepEqual([findingLocation({ file: 'a.ts', line: 3 }), findingLocation({ file: 'a.ts', line: null }), findingLocation({ file: '' })], ['a.ts:3', 'a.ts', ''])
 })
 
+test('a node visited twice: only its latest pass shows, each record reads its own pass; a negative pass is dropped', () => {
+  const run = {
+    steps: [rec('t', 'trigger.manual'), rec('one', 'action.startAgent'), rec('w', 'logic.wait'), rec('one', 'action.startAgent')],
+    findings: [
+      f('f1', 'one', 1, 'critical', 'first pass critical'),
+      f('f2', 'one', 1, 'minor', 'first pass minor'),
+      f('f3', 'one', 3, 'important', 'second pass important'),
+      f('f4', 'one', -1, 'critical', 'bad pass')
+    ]
+  }
+  const latest = findingsOf(run, 'one')
+  assert.deepEqual([latest.critical, latest.important, latest.minor, latest.total], [0, 1, 0, 1])
+  assert.deepEqual(latest.items.map((i) => i.title), ['second pass important'])
+  assert.deepEqual(findingsAt(run, 1).items.map((i) => i.title), ['first pass critical', 'first pass minor'])
+  assert.deepEqual(findingsToWork(run, ['one'], [...FINDING_SEVERITIES], 4000).map((x) => x.title), ['second pass important'])
+})
+
 test('findingsToWork: the from steps\' latest passes, the chosen severities, reported by the step\'s start; most severe first, then report order', () => {
   const run = {
     steps: [rec('t', 'trigger.manual'), rec('a', 'action.startAgent'), rec('b'), rec('a', 'action.startAgent')],
@@ -153,6 +170,7 @@ test("report_finding's arguments", () => {
   assert.equal(refused({ severity: 'minor', title: 'T', file: 'x'.repeat(501) }), 'file is longer than 500 characters')
   assert.equal(refused({ severity: 'minor', title: 'T', line: 0 }), 'line must be a whole number from 1')
   assert.equal(refused({ severity: 'minor', title: 'T', line: 2.5 }), 'line must be a whole number from 1')
+  assert.equal(refused({ severity: 'minor', title: 'T', line: 2 ** 53 }), 'line must be a whole number from 1')
   assert.equal(MAX_RUN_FINDINGS, 200)
 })
 

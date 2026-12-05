@@ -50,7 +50,7 @@ const isSeverity = (v: unknown): v is FindingSeverity => typeof v === 'string' &
 /** The run's findings in report order, malformed ones left out */
 export function runFindings(run: Partial<Pick<WorkflowRun, 'findings'>>): Finding[] {
   const list = Array.isArray(run.findings) ? run.findings : []
-  return list.filter((f) => !!f && typeof f === 'object' && typeof f.nodeId === 'string' && Number.isInteger(f.pass) && isSeverity(f.severity) && typeof f.title === 'string')
+  return list.filter((f) => !!f && typeof f === 'object' && typeof f.nodeId === 'string' && Number.isInteger(f.pass) && f.pass >= 0 && isSeverity(f.severity) && typeof f.title === 'string')
 }
 
 /** Most severe first, then in the order given (a stable sort) */
@@ -151,7 +151,7 @@ export function checkFindingInput(args: Record<string, unknown>): { ok: true; va
   const file = typeof args.file === 'string' ? args.file.trim() : ''
   if (chars(file) > MAX_FINDING_FILE) return no(`file is longer than ${MAX_FINDING_FILE} characters`)
   const line = args.line
-  if (line !== undefined && line !== null && !(Number.isInteger(line) && (line as number) >= 1)) return no('line must be a whole number from 1')
+  if (line !== undefined && line !== null && !(Number.isSafeInteger(line) && (line as number) >= 1)) return no('line must be a whole number from 1')
   return {
     ok: true,
     value: { severity: args.severity, title, ...(detail ? { detail } : {}), ...(file ? { file } : {}), ...(typeof line === 'number' ? { line } : {}) }
