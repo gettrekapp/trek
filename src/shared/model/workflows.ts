@@ -38,6 +38,7 @@ export type NodeKind =
   | 'action.createWorktree'
   | 'action.startAgent'
   | 'action.startAgents'
+  | 'action.workFindings'
   | 'action.sendPrompt'
   | 'action.shell'
   | 'action.setTag'
@@ -381,6 +382,11 @@ export interface StepRecord {
    * without it back in its queue (it was only looking); with it, the step is interrupted as other side effects are
    */
   promotingAt?: number
+  /**
+   * W7b: Work through findings: the finding it is on (0-based; `total` once all are done) and how many it works through.
+   * A restart keeps it (the step fails there, PROTOCOL.md "Findings")
+   */
+  progress?: { index: number; total: number }
   startedAt: number
   endedAt?: number
 }
@@ -410,6 +416,8 @@ export interface WorkflowRun {
   primary?: RunPrimary
   /** W6b: what the server did for the run outside its steps (the automatic return): at most MAX_RUN_NOTES, each at most MAX_RUN_NOTE characters */
   notes?: string[]
+  /** W7b: what the run's agents reported with report_finding, in report order: at most MAX_RUN_FINDINGS */
+  findings?: Finding[]
   startedAt: number
   updatedAt: number
   endedAt?: number
@@ -457,6 +465,48 @@ export const DECIDE_KEY_RE = /^[a-z][a-z0-9_]{0,29}$/
 export const AGENT_KEY_RE = /^[a-z][a-z0-9_]{0,23}$/
 /** W7a: [min, max] agents of a Start agents step */
 export const START_AGENTS_LIMITS = [2, 6] as const
+
+/** W7b: a finding's severity, most severe first */
+export const FINDING_SEVERITIES = ['critical', 'important', 'minor'] as const
+export type FindingSeverity = (typeof FINDING_SEVERITIES)[number]
+
+/** W7b: one finding an agent of the run reported (report_finding) */
+export interface Finding {
+  /** `f1`, `f2`… in report order */
+  id: string
+  /** The step that started the reporting session (its `Session.context.nodeId`) */
+  nodeId: string
+  /** That step's record index in `run.steps`: its pass, when it runs in a loop */
+  pass: number
+  sessionId: string
+  /** A Start agents agent's key; else the step's recorded tab title; else its node id */
+  agent: string
+  severity: FindingSeverity
+  /** 1–200 characters, one line */
+  title: string
+  /** At most 4000 characters */
+  detail?: string
+  /** At most 500 characters */
+  file?: string
+  /** 1 or more */
+  line?: number
+  at: number
+}
+
+/** W7b: what report_finding takes beside the session (checkFindingInput) */
+export type FindingInput = Pick<Finding, 'severity' | 'title' | 'detail' | 'file' | 'line'>
+
+export const MAX_RUN_FINDINGS = 200
+export const MAX_FINDING_TITLE = 200
+export const MAX_FINDING_DETAIL = 4000
+export const MAX_FINDING_FILE = 500
+
+/** W7b: where Work through findings sends its prompts: one new fixer tab, or an earlier step's tab */
+export const WORK_FINDINGS_WHERE = ['new', 'step'] as const
+/** W7b: the severities Work through findings works through when its config names none */
+export const WORK_FINDINGS_DEFAULT_SEVERITIES: readonly FindingSeverity[] = ['critical', 'important']
+/** W7b: a new Work through findings step's prompt (finding.* is this finding's) */
+export const WORK_FINDINGS_DEFAULT_PROMPT = 'Fix this {{ finding.severity }} finding from {{ finding.agent }}: {{ finding.title }}\n{{ finding.location }}\n\n{{ finding.detail }}'
 /** Ports every Decide step has: no option may take their names */
 export const DECIDE_RESERVED_KEYS: readonly string[] = ['low_confidence', 'error']
 /** [min, max] options for a choice, levels for a score */

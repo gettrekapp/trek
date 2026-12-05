@@ -311,6 +311,8 @@ function KindFields({ node, draft, scope, disabled, set }: KindProps): React.JSX
       )
     case 'action.startAgents':
       return <StartAgentsFields node={node} scope={scope} disabled={disabled} set={set} />
+    case 'action.workFindings':
+      return null // Task 6
     case 'action.sendPrompt':
       return (
         <>

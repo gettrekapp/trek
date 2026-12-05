@@ -39,6 +39,7 @@ export const MOBILE_ENTRIES = [
   'src/shared/workflows/validate.ts',
   'src/shared/workflows/registry.ts',
   'src/shared/workflows/runs.ts',
+  'src/shared/workflows/findings.ts',
   // Tickets: the trackers' providers and manifests (plugins/, pure shared code) and core's generic tickets.
   'src/shared/plugins/manifest.ts',
   'src/shared/plugins/tickets.ts',

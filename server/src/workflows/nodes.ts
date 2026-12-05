@@ -817,6 +817,8 @@ export const NODE_HANDLERS: Record<NodeKind, NodeHandler> = {
   },
   // W7a
   'action.startAgents': startAgents,
+  // W7b (Task 4 replaces this)
+  'action.workFindings': { run: async () => { throw new StepError('Work through findings is not built yet') } },
   'action.sendPrompt': {
     run: async (ctx) => {
       const c = ctx.node.config

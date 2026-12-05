@@ -4,6 +4,7 @@ import assert from 'node:assert/strict'
 import { validateWorkflow } from '../src/shared/workflows/validate.ts'
 import { NODE_DEFS, needsWorktreeOf, startAgentsKeys, startAgentsRows } from '../src/shared/workflows/registry.ts'
 import { quickButtonListOf } from '../src/shared/workflows/quickButton.ts'
+import { FINDINGS_TYPE } from '../src/shared/workflows/findings.ts'
 import { AGENT_KEY_RE, START_AGENTS_LIMITS } from '../src/shared/model/workflows.ts'
 import { KIND_LINES, PALETTE, defaultConfig, newNodeId, paletteGroups } from '../src/renderer/src/workflowGraph.ts'
 
@@ -35,7 +36,7 @@ test('Start agents is an action with a next port, no worktree of its own, side e
   assert.equal(def.sideEffects, true)
   assert.equal(def.waits({ wait: true }), true)
   assert.equal(def.waits({}), false)
-  assert.deepEqual(def.outputs(three()), { agents: { kind: 'object', fields: { luffy: AGENT, franky: AGENT, nami: AGENT } } })
+  assert.deepEqual(def.outputs(three()), { agents: { kind: 'object', fields: { luffy: AGENT, franky: AGENT, nami: AGENT } }, findings: FINDINGS_TYPE })
   assert.deepEqual(START_AGENTS_LIMITS, [2, 6])
   assert.deepEqual(['luffy', 'nami_2', 'Luffy', '2nami', 'a'.repeat(24), 'a'.repeat(25)].map((k) => AGENT_KEY_RE.test(k)), [true, true, false, false, true, false])
 })
