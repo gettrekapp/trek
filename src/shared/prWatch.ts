@@ -3,11 +3,12 @@
 // server's PrWatcher (server/src/prWatch/) polls through the providers and applies the result;
 // tests drive these with fixtures.
 import type { PrSeen } from './model/types.ts'
+import type { PrReview } from './model/workflows.ts'
 
 export type ChecksState = 'none' | 'pending' | 'passing' | 'failing'
 
-/** A pull request's review decision (Workflows W3b), as its host's badge shows it */
-export type PrReview = 'approved' | 'changesRequested' | 'none'
+/** A pull request's review decision (Workflows W3b), as its host's badge shows it: one definition, the workflows model's */
+export type { PrReview } from './model/workflows.ts'
 
 /** A pull request as the watcher sees it: the parts of its provider's answer it compares. */
 export interface PrView {
@@ -34,16 +35,28 @@ export type ReportedPrEvent =
   | { kind: 'merged' }
   | { kind: 'closed' }
 
-/** The review decision changing (Workflows W3b): for the workflows' PR triggers only, never prompted, noticed or pushed */
-export type ReviewPrEvent = { kind: 'approved' } | { kind: 'changesRequested' }
+/**
+ * The review decision changing (Workflows W3b), and a PR newly linked by `branch.setPr` read open for the first time (W5):
+ * for the workflows' PR triggers only, never prompted, noticed or pushed
+ */
+export type ReviewPrEvent = { kind: 'approved' } | { kind: 'changesRequested' } | { kind: 'opened' }
 
 export type PrEvent = ReportedPrEvent | ReviewPrEvent
 
-/** The trigger-only event kinds (W3b): exactly ReviewPrEvent's kinds, checked at compile time both ways */
-export const TRIGGER_ONLY_PR_EVENTS = ['approved', 'changesRequested'] as const satisfies readonly ReviewPrEvent['kind'][]
+/** The trigger-only event kinds (W3b, W5): exactly ReviewPrEvent's kinds, checked at compile time both ways */
+export const TRIGGER_ONLY_PR_EVENTS = ['approved', 'changesRequested', 'opened'] as const satisfies readonly ReviewPrEvent['kind'][]
 // Every ReviewPrEvent kind is listed: a kind added to the type and not here fails this line
 const everyReviewKindListed: [ReviewPrEvent['kind']] extends [(typeof TRIGGER_ONLY_PR_EVENTS)[number]] ? true : never = true
 void everyReviewKindListed
+
+/** W5: `opened` fires only for a link set at most this long before the read that finds it open; later, the mark just goes */
+export const PR_OPENED_WINDOW_MS = 24 * 60 * 60 * 1000
+
+/** W5: whether a read at `now` finding the link `url` in `state` fires `opened` for the branch's mark: within PR_OPENED_WINDOW_MS of its stamp either way (a stamp far ahead, from a clock that jumped back, is stale too) */
+export function opensNow(mark: { prOpenPending?: string; prOpenPendingAt?: number }, url: string, state: PrView['state'], now: number): boolean {
+  const at = mark.prOpenPendingAt
+  return mark.prOpenPending === url && state === 'OPEN' && typeof at === 'number' && Number.isFinite(at) && Math.abs(now - at) <= PR_OPENED_WINDOW_MS
+}
 
 const TRIGGER_ONLY: ReadonlySet<string> = new Set(TRIGGER_ONLY_PR_EVENTS)
 

@@ -1,6 +1,6 @@
 // The property types a workflow reads: constructors, labels, and the scope every node starts from.
 import type { PropertyType, WorkflowInput, WorkflowNode } from '../model/workflows.ts'
-import { PR_TRIGGER_EVENTS, RUN_BY } from '../model/workflows.ts'
+import { PR_CHECKS, PR_MERGEABLE, PR_REVIEWS, PR_STATES, PR_TRIGGER_EVENTS, RUN_BY, TICKET_PRIORITIES, TICKET_STATUS_KINDS } from '../model/workflows.ts'
 
 export const T = {
   string: { kind: 'string' } as PropertyType,
@@ -33,10 +33,41 @@ export const WORKTREE_TYPE = T.object({
   id: T.string, name: T.string, branch: T.string, path: T.string,
   tag: T.nullable(T.string), customTags: T.list(T.string), note: T.nullable(T.string)
 })
-export const TICKET_TYPE = T.object({ id: T.string })
-export const PR_TYPE = T.object({ url: T.string, watched: T.boolean })
+export const TICKET_TYPE = T.object({
+  id: T.string,
+  title: T.string,
+  description: T.string,
+  status: T.string,
+  statusKind: T.enumOf([...TICKET_STATUS_KINDS]),
+  assignee: T.nullable(T.string),
+  assignedToMe: T.boolean,
+  labels: T.list(T.string),
+  priority: T.enumOf([...TICKET_PRIORITIES])
+})
+export const PR_TYPE = T.object({
+  url: T.string,
+  watched: T.boolean,
+  number: T.number,
+  state: T.enumOf([...PR_STATES]),
+  mergeable: T.enumOf([...PR_MERGEABLE]),
+  checks: T.enumOf([...PR_CHECKS]),
+  failedChecks: T.list(T.string),
+  review: T.enumOf([...PR_REVIEWS])
+})
+
 /** `task.*`: the task a task-started run is for (W3a) */
 export const TASK_TYPE = T.object({ id: T.string, title: T.string, description: T.string, branch: T.string })
+
+/** W5: the fields a run knows without a read (from the project) */
+const LOCAL_FIELDS: Record<'ticket' | 'pr', ReadonlySet<string>> = { ticket: new Set(['id']), pr: new Set(['url', 'watched']) }
+
+/** W5: the root a path needs read before its step ('ticket', 'pr'), or null: a local field, or another root */
+export function remoteRoot(path: readonly string[]): 'ticket' | 'pr' | null {
+  const root = path[0]
+  if (root !== 'ticket' && root !== 'pr') return null
+  if (path.length === 1) return root
+  return LOCAL_FIELDS[root].has(path[1]) ? null : root
+}
 
 /** `trigger.*`: what every trigger has (kind, by, test) and its kind's own fields (W3a); none = Run by hand */
 export function triggerType(trigger: Pick<WorkflowNode, 'kind'> | null | undefined): PropertyType {

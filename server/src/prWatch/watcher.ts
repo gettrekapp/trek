@@ -5,8 +5,9 @@
 // is saved with the project, so it survives a restart, and its `seen` keeps a restart from reporting
 // anything twice. Merged or closed is reported, then the watch turns itself off.
 // W3b: review events (approved, changes requested) never reach the user: they go to onPrEvent only.
-import type { PrNotice, PrSeen, Project, Repository, Worktree } from '../../../src/shared/model/types'
-import { noticeText, promptText, reportedEvents, watchStep, type PrEvent, type PrView, type PromptOutcome, type ReportedPrEvent } from '../../../src/shared/prWatch.ts'
+// W5: so does `opened`, once per link `branch.setPr` set (BranchData.prOpenPending), on its first read.
+import type { BranchData, PrNotice, PrSeen, Project, Repository, Worktree } from '../../../src/shared/model/types'
+import { noticeText, opensNow, promptText, reportedEvents, watchStep, type PrEvent, type PrView, type PromptOutcome, type ReportedPrEvent } from '../../../src/shared/prWatch.ts'
 import { prOwner, safeParse, type ParsedPr } from '../../../src/shared/plugins/pullRequests.ts'
 import type { PrServerProvider } from '../../../src/shared/plugins/server.ts'
 import type { ActivityEvent } from '../../../src/shared/plugins/activity.ts'
@@ -424,6 +425,7 @@ export class PrWatcher {
       }
       this.lastError.delete(key)
       if (!this.stillQuiet(target)) return
+      this.openedOnce(target, view)
       const before = this.quietSeen.get(key)
       const step = watchStep(before, view)
       if (step.stop) {
@@ -436,6 +438,34 @@ export class PrWatcher {
     } finally {
       this.inFlight.delete(key)
     }
+  }
+
+  /**
+   * W5: the workflows' `opened` event for a quiet poll, once per link `branch.setPr` set: a read of that PR that is
+   * open, within PR_OPENED_WINDOW_MS of the link, emits it, and any read clears the marker (saved with the project, so a restart never repeats it). Not held
+   * back by the W3a baseline. (A watched poll does the same inside apply(), in its own save.)
+   */
+  private openedOnce(target: Target, view: PrView): void {
+    const pending = (d: Project): BranchData | undefined => {
+      const repo = d.repositories.find((r) => r.id === target.repoId)
+      const data = repo && Object.hasOwn(repo.branchData, target.branch) ? repo.branchData[target.branch] : undefined
+      return data && data.pr === target.url && (data.prOpenPending !== undefined || data.prOpenPendingAt !== undefined) ? data : undefined
+    }
+    let fire = false
+    try {
+      // Read first: nothing pending (every poll but one) changes and copies nothing
+      if (!pending(this.deps.projects.require(target.projectId))) return
+      this.deps.projects.apply(target.projectId, (d) => {
+        const data = pending(d)
+        if (!data) return
+        fire = opensNow(data, target.url, view.state, this.now())
+        delete data.prOpenPending
+        delete data.prOpenPendingAt
+      })
+    } catch {
+      return // the project is gone
+    }
+    if (fire) this.emitEvents(target, [{ kind: 'opened' }])
   }
 
   /** After the await: still linked to this URL, still unwatched, still checked out, still listened for */
@@ -571,25 +601,33 @@ export class PrWatcher {
     }
     let events: PrEvent[] = []
     let ended: 'merged' | 'closed' | undefined
+    let opened = false
     try {
-      const applied = this.deps.projects.apply(target.projectId, (d): { events: PrEvent[]; ended?: 'merged' | 'closed' } => {
+      const applied = this.deps.projects.apply(target.projectId, (d): { events: PrEvent[]; ended?: 'merged' | 'closed'; opened?: boolean } => {
         const repo = d.repositories.find((r) => r.id === target.repoId)
         const data = repo && Object.hasOwn(repo.branchData, target.branch) ? repo.branchData[target.branch] : undefined
         if (!repo || !data?.prWatch || data.pr !== target.url || !worktreeOn(repo, target.branch)) return { events: [] }
+        // W5: the opened event, once per link branch.setPr set (see openedOnce), cleared in this same save
+        const fire = opensNow(data, target.url, view.state, this.now())
+        delete data.prOpenPending
+        delete data.prOpenPendingAt
         const step = watchStep(data.prWatch.seen, view)
         if (step.stop) {
           delete data.prWatch
           this.forgetKeys((k) => k === key)
-          return { events: step.events, ended: view.state === 'MERGED' ? 'merged' : 'closed' }
+          return { events: step.events, ended: view.state === 'MERGED' ? 'merged' : 'closed', opened: fire }
         }
         data.prWatch = { seen: step.seen }
-        return { events: step.events }
+        return { events: step.events, opened: fire }
       })
       events = applied.events
       ended = applied.ended
+      opened = applied.opened === true
     } catch {
       return // the project is gone
     }
+    // W5: opened goes to the triggers at once (nothing below can lose it), whatever the W3a baseline: it is its own once-only mark
+    if (opened) this.emitEvents(target, [{ kind: 'opened' }])
     if (ended) recordHistory({ history: this.deps.history }, target.projectId, target.repoId, target.branch, [{ kind: 'prWatch.off', to: { text: ended } }], BY_TREK)
     const fact = { projectId: target.projectId, at: this.now(), repoId: target.repoId, branch: target.branch, url: target.url }
     for (const e of events) {

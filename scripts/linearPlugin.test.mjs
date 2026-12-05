@@ -12,7 +12,7 @@ import { createPluginRegistry } from '../server/src/plugins/registry.ts'
 import { dispatchV2, isCoreMethod } from '../server/src/v2.ts'
 import { applySettingsPatch } from '../server/src/projects/settings.ts'
 import { linearServerPlugin, setupLinear } from '../plugins/linear/server/index.ts'
-import { NO_KEY, STATUS_CACHE_MS, createLinearService, foldStates } from '../plugins/linear/server/linearService.ts'
+import { NO_KEY, STATUS_CACHE_MS, createLinearService, detailsFrom, foldStates } from '../plugins/linear/server/linearService.ts'
 import { linearTickets, workspaceProblem } from '../plugins/linear/shared/ticket.ts'
 import { parseTicketWith, ticketView } from '../src/shared/tickets.ts'
 import { removeDir } from './testPlatform.mjs'
@@ -617,4 +617,139 @@ test('statusesOf (W3c): an abort between the halves sends no more requests', asy
   const linear = createLinearService({ key: slotWith('good-key'), endpoint: stub.url, fetch: buffered })
   await assert.rejects(linear.statusesOf(['ENG-1', 'ENG-404'], ac.signal), (e) => e.code !== 'UPSTREAM' && e.name === 'AbortError')
   assert.equal(statusReads(stub).length, 1)
+})
+
+// ---- Workflows W5: detailsOf (a step reading ticket.*) ----------------------------------------
+
+/**
+ * A stub of Linear for detailsOf: `good-key` (viewer `u-me`) and `other-key` (viewer `u-other`) are valid; `issues` by
+ * id. `fail` errors every request, `issueFail` only the issue queries, `issueRaw` is the issue queries' whole reply, and
+ * `viewerFails` (mutable on the returned `options`) is how many viewer reads fail before one answers.
+ */
+async function linearDetailsStub(t, options = {}) {
+  const { issues = {}, fail, issueFail, issueRaw } = options
+  const viewers = { 'good-key': 'u-me', 'other-key': 'u-other' }
+  const requests = []
+  const server = createServer((req, res) => {
+    let body = ''
+    req.on('data', (c) => (body += c))
+    req.on('end', () => {
+      const parsed = JSON.parse(body)
+      requests.push({ auth: req.headers.authorization, ...parsed })
+      const send = (value) => {
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(JSON.stringify(value))
+      }
+      const viewer = viewers[req.headers.authorization]
+      if (!viewer) {
+        res.writeHead(401)
+        return res.end('{}')
+      }
+      if (fail) return send({ data: null, errors: [{ message: fail }] })
+      if (parsed.query.includes('viewer')) {
+        if (options.viewerFails > 0) {
+          options.viewerFails--
+          return send({ data: null, errors: [{ message: 'Viewer unavailable' }] })
+        }
+        return send({ data: { viewer: { id: viewer } } })
+      }
+      if (issueFail) return send({ data: null, errors: [{ message: issueFail }] })
+      if (issueRaw) return send(issueRaw)
+      const issue = issues[parsed.variables?.id]
+      if (!issue) return send({ data: null, errors: [{ message: 'Entity not found: Issue - Could not find referenced Issue.' }] })
+      send({ data: { issue } })
+    })
+  })
+  await new Promise((r) => server.listen(0, '127.0.0.1', r))
+  t.after(() => server.close())
+  return { url: `http://127.0.0.1:${server.address().port}/graphql`, requests, options }
+}
+
+const DETAILS_ISSUE = {
+  title: 'Fix login',
+  description: 'It times out',
+  priority: 2,
+  state: { name: 'In Review', type: 'started' },
+  assignee: { id: 'u-me', name: 'Sam' },
+  labels: { nodes: [{ name: 'bug' }, { name: 'auth' }] }
+}
+
+test('detailsOf (W5): title, description, status and kind, assignee and assignedToMe, labels, priority', async (t) => {
+  const stub = await linearDetailsStub(t, {
+    issues: {
+      'ENG-1': DETAILS_ISSUE,
+      'ENG-2': { ...DETAILS_ISSUE, description: null, priority: 0, assignee: { id: 'u-other', name: 'Kim' }, labels: { nodes: [] } },
+      'ENG-3': { ...DETAILS_ISSUE, assignee: null, priority: 4 }
+    }
+  })
+  const writer = writerOver(stub.url)
+  const answer = await writer.detailsOf(['ENG-1', 'ENG-2', 'ENG-3', 'ENG-9', 'nope', 42])
+  assert.deepEqual(answer['ENG-1'], { title: 'Fix login', description: 'It times out', status: 'In Review', statusKind: 'started', assignee: 'Sam', assignedToMe: true, labels: ['bug', 'auth'], priority: 'high' })
+  assert.deepEqual([answer['ENG-2'].description, answer['ENG-2'].priority, answer['ENG-2'].assignee, answer['ENG-2'].assignedToMe, answer['ENG-2'].labels], ['', 'none', 'Kim', false, []])
+  assert.deepEqual([answer['ENG-3'].assignee, answer['ENG-3'].assignedToMe, answer['ENG-3'].priority], [null, false, 'low'])
+  assert.equal('ENG-9' in answer, false, 'a missing issue is left out')
+  assert.deepEqual(Object.keys(answer).sort(), ['ENG-1', 'ENG-2', 'ENG-3'])
+  assert.equal(stub.requests.filter((r) => r.query.includes('viewer')).length, 1)
+  assert.equal(stub.requests.filter((r) => !r.query.includes('viewer')).length, 4, 'one issue query per valid id')
+  await writer.detailsOf(['ENG-1'])
+  assert.equal(stub.requests.filter((r) => r.query.includes('viewer')).length, 1, 'the viewer is asked once per key')
+  assert.deepEqual(await writer.detailsOf(['nope']), {}, 'no valid id: no request')
+  assert.equal(stub.requests.length, 6)
+})
+
+test('detailsOf (W5): an unknown status kind or a failing Linear is UPSTREAM without the key; no key is NOT_CONFIGURED', async (t) => {
+  const odd = await linearDetailsStub(t, { issues: { 'ENG-1': { ...DETAILS_ISSUE, state: { name: 'Odd', type: 'parked' } } } })
+  await assert.rejects(writerOver(odd.url).detailsOf(['ENG-1']), (err) => err.code === 'UPSTREAM' && /unknown status kind parked/.test(err.message))
+  const down = await linearDetailsStub(t, { fail: 'Rate limited' })
+  await assert.rejects(writerOver(down.url).detailsOf(['ENG-1']), (err) => err.code === 'UPSTREAM' && err.message === 'Linear: Rate limited' && !err.message.includes('good-key'))
+  const before = odd.requests.length
+  await assert.rejects(writerOver(odd.url, null).detailsOf(['ENG-1']), (err) => err.code === 'NOT_CONFIGURED' && err.message === NO_KEY)
+  assert.equal(odd.requests.length, before, 'no key: no request')
+  await assert.rejects(writerOver(odd.url, 'secret-bad-key').detailsOf(['ENG-1']), (err) => err.code === 'UPSTREAM' && err.message === 'Linear rejected the API key' && !err.message.includes('secret-bad-key'))
+})
+
+test('detailsOf (W5): only "Entity not found" leaves an issue out; any other reply without the issue is UPSTREAM', async (t) => {
+  const failing = await linearDetailsStub(t, { issueFail: 'Rate limited' })
+  await assert.rejects(writerOver(failing.url).detailsOf(['ENG-1']), (err) => err.code === 'UPSTREAM' && err.message === 'Linear: Rate limited')
+  const empty = await linearDetailsStub(t, { issueRaw: { data: {} } })
+  await assert.rejects(writerOver(empty.url).detailsOf(['ENG-1']), (err) => err.code === 'UPSTREAM' && err.message === 'Linear: the reply has no issue')
+  const malformed = await linearDetailsStub(t, { issueRaw: { data: null, errors: [{ message: 42 }] } })
+  await assert.rejects(writerOver(malformed.url).detailsOf(['ENG-1']), (err) => err.code === 'UPSTREAM' && err.message === 'Linear: the reply has no issue')
+  const notObject = await linearDetailsStub(t, { issueRaw: [1, 2] })
+  await assert.rejects(writerOver(notObject.url).detailsOf(['ENG-1']), (err) => err.code === 'UPSTREAM' && err.message === 'Linear: the reply has no issue')
+})
+
+test("detailsOf (W5): the viewer is read per key, a failed read isn't kept, and an abort before it sends nothing", async (t) => {
+  const stub = await linearDetailsStub(t, { issues: { 'ENG-1': DETAILS_ISSUE }, viewerFails: 1 })
+  const slot = slotWith('good-key')
+  const linear = createLinearService({ key: slot, endpoint: stub.url })
+  const viewerReads = () => stub.requests.filter((r) => r.query.includes('viewer')).length
+
+  const ac = new AbortController()
+  ac.abort(new Error('stopped'))
+  await assert.rejects(linear.detailsOf(['ENG-1'], ac.signal), (err) => err.message === 'stopped')
+  assert.equal(stub.requests.length, 0, 'aborted before the viewer read: no request')
+
+  await assert.rejects(linear.detailsOf(['ENG-1']), (err) => err.code === 'UPSTREAM' && err.message === 'Linear: Viewer unavailable')
+  assert.equal((await linear.detailsOf(['ENG-1']))['ENG-1'].assignedToMe, true, 'the failed read was not kept: asked again')
+  assert.equal(viewerReads(), 2)
+  await linear.detailsOf(['ENG-1'])
+  assert.equal(viewerReads(), 2, 'kept for the same key')
+
+  slot.set('other-key')
+  assert.equal((await linear.detailsOf(['ENG-1']))['ENG-1'].assignedToMe, false, "another key's user is not the assignee")
+  assert.equal(viewerReads(), 3, 'a new key asks the viewer again')
+})
+
+test('detailsFrom (W5): no status is UPSTREAM; empty label names dropped; an assignee without an id or name', () => {
+  assert.throws(() => detailsFrom({ ...DETAILS_ISSUE, state: null }, 'u-me'), (err) => err.code === 'UPSTREAM' && err.message === 'Linear: the reply has an issue with no status')
+  assert.throws(() => detailsFrom({ ...DETAILS_ISSUE, state: { name: '', type: 'started' } }, 'u-me'), (err) => err.code === 'UPSTREAM')
+  assert.throws(() => detailsFrom({ ...DETAILS_ISSUE, state: { name: 'X' } }, 'u-me'), (err) => err.code === 'UPSTREAM' && err.message === 'Linear: unknown status kind (none)')
+  assert.deepEqual(detailsFrom({ ...DETAILS_ISSUE, labels: { nodes: [{ name: '' }, { name: 'bug' }, {}, 'x'] } }, 'u-me').labels, ['bug'])
+  const noId = detailsFrom({ ...DETAILS_ISSUE, assignee: { name: 'Sam' } }, '')
+  assert.deepEqual([noId.assignee, noId.assignedToMe], ['Sam', false], 'no id never matches, not even an empty viewer id')
+  const noName = detailsFrom({ ...DETAILS_ISSUE, assignee: { id: 'u-me' } }, 'u-me')
+  assert.deepEqual([noName.assignee, noName.assignedToMe], ['', true], "an assignee with no name is '', not null")
+  assert.equal(detailsFrom({ ...DETAILS_ISSUE, priority: 2.5 }, 'u-me').priority, 'none')
+  assert.equal(detailsFrom({ ...DETAILS_ISSUE, priority: 9 }, 'u-me').priority, 'none')
 })

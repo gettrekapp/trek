@@ -238,6 +238,11 @@ function exportBranchData(project: Project, data: BranchData | undefined): MoveB
   if (data.note) out.note = data.note
   if (data.ticket) out.ticket = data.ticket
   if (data.pr) out.pr = data.pr
+  // W5: the workflows' opened event still to fire for this link moves with it
+  if (data.pr && data.prOpenPending === data.pr && typeof data.prOpenPendingAt === 'number' && Number.isFinite(data.prOpenPendingAt)) {
+    out.prOpenPending = true
+    out.prOpenPendingAt = data.prOpenPendingAt
+  }
   if (data.prWatch) out.prWatch = true
   if (data.env) out.env = data.env
   if (data.pluginSettings) out.pluginSettings = structuredClone(data.pluginSettings)
@@ -333,6 +338,12 @@ function checkBranchData(value: unknown): MoveBranchData {
   }
   if (value.prWatch !== undefined && typeof value.prWatch !== 'boolean') throw bad('branchData.prWatch must be a boolean')
   if (value.prWatch === true) out.prWatch = true
+  if (value.prOpenPending !== undefined && typeof value.prOpenPending !== 'boolean') throw bad('branchData.prOpenPending must be a boolean')
+  if (value.prOpenPendingAt !== undefined && (typeof value.prOpenPendingAt !== 'number' || !Number.isFinite(value.prOpenPendingAt))) throw bad('branchData.prOpenPendingAt must be a finite number')
+  if (value.prOpenPending === true && out.pr && typeof value.prOpenPendingAt === 'number') {
+    out.prOpenPending = true
+    out.prOpenPendingAt = value.prOpenPendingAt
+  }
   // By shape only (plugins E1): a plugin this server lacks, or one for another platform, keeps its values.
   if (value.pluginSettings !== undefined) {
     const problem = pluginSettingsShapeProblem(value.pluginSettings)
@@ -360,8 +371,17 @@ function mergeBranchData(project: Project, existing: BranchData | undefined, inc
     data.pluginSettings = merged
   }
   if (incoming.pr) {
-    if (data.pr !== incoming.pr) delete data.prWatch
+    if (data.pr !== incoming.pr) {
+      delete data.prWatch
+      delete data.prOpenPending
+      delete data.prOpenPendingAt
+    }
     data.pr = incoming.pr
+    // W5: the opened event still to fire comes along; one already pending here for this link stays
+    if (incoming.prOpenPending && incoming.prOpenPendingAt !== undefined) {
+      data.prOpenPending = incoming.pr
+      data.prOpenPendingAt = incoming.prOpenPendingAt
+    }
   }
   if (incoming.tag) {
     const tag = project.settings.worktreeTags?.find((t) => t.name === incoming.tag)

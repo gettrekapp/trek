@@ -9,6 +9,7 @@ import { TopicHub } from '../server/src/topicHub.ts'
 import { ProjectState } from '../server/src/projects/state.ts'
 import { FAILS_BEFORE_NOTICE, PrWatcher, quietPrTargets } from '../server/src/prWatch/watcher.ts'
 import { prTriggerEventOf } from '../server/src/workflows/triggers.ts'
+import { PR_OPENED_WINDOW_MS, opensNow } from '../src/shared/prWatch.ts'
 
 const EX = 'https://code.example/app/pr/5'
 const open = (over = {}) => ({ number: 5, state: 'OPEN', mergeable: 'MERGEABLE', headSha: 'h1', checks: 'pending', failed: [], commentTimes: [], ...over })
@@ -24,6 +25,7 @@ function example(views, reads) {
       reads.push(pr.url)
       const next = views.shift()
       if (next instanceof Error) throw next
+      if (typeof next === 'function') return next()
       if (!next) throw new Error('the test gave no more views')
       return next
     },
@@ -53,7 +55,7 @@ function setup({ initial = project(), views = [], listening = true } = {}) {
   const reports = []
   const events = []
   const reads = []
-  const state = { listening }
+  const state = { listening, now: 1000 }
   const provider = example(views, reads)
   const watcher = new PrWatcher({
     projects,
@@ -65,7 +67,7 @@ function setup({ initial = project(), views = [], listening = true } = {}) {
       return state.listening
     },
     onPrEvent: (e) => events.push(e),
-    now: () => 1000,
+    now: () => state.now,
     schedule: () => ({ cancel() {} })
   })
   const round = async () => {
@@ -225,4 +227,165 @@ test('prTriggerEventOf (W3b): approved and changes requested carry no checks and
   const base = { projectId: 'p1', repoId: 'r1', branch: 'b', url: EX }
   assert.deepEqual(prTriggerEventOf({ ...base, event: { kind: 'approved' } }), { kind: 'pr', ...base, event: 'approved', checks: [], comments: 0 })
   assert.deepEqual(prTriggerEventOf({ ...base, event: { kind: 'changesRequested' } }), { kind: 'pr', ...base, event: 'changesRequested', checks: [], comments: 0 })
+})
+
+// ---- Workflows W5: opened, once per link branch.setPr set -----------------------------------------
+
+/** A project as branch.setPr leaves it: the link, and its opened event still to fire */
+const linked = (over = {}) => {
+  const p = project(over)
+  p.repositories[0].branchData.feature.prOpenPending = EX
+  p.repositories[0].branchData.feature.prOpenPendingAt = 1000
+  return p
+}
+
+test('W5: opened fires once, for a PR linked by branch.setPr, on its first open read; saved, so a restart does not repeat it', async () => {
+  const saved = []
+  const s = setup({ initial: linked(), views: [open(), open()] })
+  const realApply = s.projects.apply.bind(s.projects)
+  s.projects.apply = (id, fn, o) => {
+    const before = s.projects.require(id)
+    const out = realApply(id, fn, o)
+    if (s.projects.require(id) !== before && o?.persist !== false) saved.push(structuredClone(s.projects.require(id)))
+    return out
+  }
+  await s.round()
+  assert.deepEqual(s.events, [fact({ kind: 'opened' })], 'not held back by the baseline')
+  assert.equal(s.data().prOpenPending, undefined)
+  assert.equal(saved.length, 1, 'cleared in one save')
+  assert.equal(saved[0].repositories[0].branchData.feature.prOpenPending, undefined)
+  assert.deepEqual([s.queued, s.reports, s.worktree().prNotice], [[], [], undefined], 'never prompted, reported or noticed')
+  await s.round()
+  assert.deepEqual(s.events.length, 1, 'not again on the next poll')
+  assert.equal(saved.length, 1, 'a poll with nothing pending saves nothing')
+  const restarted = setup({ initial: saved[0], views: [open()] })
+  await restarted.round()
+  assert.deepEqual([restarted.reads.length, restarted.events], [1, []], 'a new watcher over the saved project does not repeat it')
+})
+
+test('W5: a merged or closed read clears prOpenPending without opened; a pre-W5 link (no prOpenPending) never fires', async () => {
+  for (const state of ['MERGED', 'CLOSED']) {
+    const s = setup({ initial: linked(), views: [open({ state })] })
+    await s.round()
+    assert.deepEqual(s.events, [], state)
+    assert.equal(s.data().prOpenPending, undefined, state)
+  }
+  const watched = setup({ initial: linked({ prWatch: {} }), views: [open({ state: 'MERGED' })] })
+  await watched.round()
+  assert.deepEqual(watched.events, [])
+  assert.deepEqual(watched.data(), { pr: EX }, 'the watch ended and the mark went with it')
+  const old = setup({ views: [open(), open()] })
+  await old.round()
+  await old.round()
+  assert.deepEqual(old.events, [])
+  const oldWatched = setup({ initial: project({ prWatch: {} }), views: [open(), open()] })
+  await oldWatched.round()
+  await oldWatched.round()
+  assert.deepEqual(oldWatched.events, [])
+})
+
+test('W5: a stale prOpenPending (for another link) is dropped without opened', async () => {
+  const p = project()
+  p.repositories[0].branchData.feature.prOpenPending = 'https://code.example/app/pr/4'
+  const s = setup({ initial: p, views: [open()] })
+  await s.round()
+  assert.deepEqual(s.events, [])
+  assert.equal(s.data().prOpenPending, undefined)
+})
+
+test('W5: a watched PR fires opened too, on its first poll since start (the W3a baseline does not hold it back), never prompted or noticed', async () => {
+  const s = setup({ initial: linked({ prWatch: {} }), views: [open({ checks: 'failing', failed: ['build'] }), open({ checks: 'failing', failed: ['build'] }), open({ checks: 'passing' })] })
+  await s.round()
+  assert.deepEqual(s.events, [fact({ kind: 'opened' })], 'the baseline holds back nothing but the other events')
+  assert.equal(s.data().prOpenPending, undefined)
+  assert.equal(s.data().prOpenPendingAt, undefined)
+  assert.ok(s.data().prWatch.seen, 'the watch saved what it saw, in the same save')
+  assert.deepEqual([s.queued, s.reports, s.worktree().prNotice], [[], [], undefined], 'opened is never prompted, reported or noticed')
+  await s.round()
+  await s.round()
+  assert.deepEqual(s.events, [fact({ kind: 'opened' }), fact({ kind: 'checksPassed' })], 'opened once; later events as before')
+  assert.equal(s.reports.length, 1)
+  assert.doesNotMatch(s.queued[0].text, /opened/i)
+})
+
+const HOUR = 60 * 60 * 1000
+
+test('W5: linked while no workflow listened, then one is enabled within PR_OPENED_WINDOW_MS: opened fires on the first read', async () => {
+  const s = setup({ initial: linked(), views: [open()], listening: false })
+  await s.round()
+  await s.round()
+  assert.deepEqual(s.reads, [], 'not polled while nothing listens')
+  s.state.now += 23 * HOUR
+  s.state.listening = true
+  await s.round()
+  assert.deepEqual(s.events, [fact({ kind: 'opened' })])
+  assert.deepEqual([s.data().prOpenPending, s.data().prOpenPendingAt], [undefined, undefined])
+})
+
+test('W5: past PR_OPENED_WINDOW_MS the mark is cleared without opened, quiet or watched', async () => {
+  assert.equal(PR_OPENED_WINDOW_MS, 24 * HOUR)
+  for (const prWatch of [undefined, {}]) {
+    const s = setup({ initial: linked({ prWatch }), views: [open()] })
+    s.state.now = 1000 + PR_OPENED_WINDOW_MS + 1
+    await s.round()
+    assert.deepEqual(s.events, [], prWatch ? 'watched' : 'quiet')
+    assert.deepEqual([s.data().prOpenPending, s.data().prOpenPendingAt], [undefined, undefined])
+  }
+  const edge = setup({ initial: linked(), views: [open()] })
+  edge.state.now = 1000 + PR_OPENED_WINDOW_MS
+  await edge.round()
+  assert.deepEqual(edge.events, [fact({ kind: 'opened' })], 'exactly at the window still fires')
+})
+
+test('W5: a mark stamped more than PR_OPENED_WINDOW_MS in the future (a clock that jumped back) is stale too', async () => {
+  const mark = (at) => ({ prOpenPending: EX, prOpenPendingAt: at })
+  assert.equal(opensNow(mark(1000), EX, 'OPEN', 1000), true)
+  assert.equal(opensNow(mark(1000 + PR_OPENED_WINDOW_MS), EX, 'OPEN', 1000), true, 'exactly at the window, ahead')
+  assert.equal(opensNow(mark(1000 + PR_OPENED_WINDOW_MS + 1), EX, 'OPEN', 1000), false)
+  assert.equal(opensNow(mark(1000 - PR_OPENED_WINDOW_MS - 1), EX, 'OPEN', 1000), false)
+  const p = linked()
+  p.repositories[0].branchData.feature.prOpenPendingAt = 1000 + PR_OPENED_WINDOW_MS + 1
+  const s = setup({ initial: p, views: [open()] })
+  await s.round()
+  assert.deepEqual(s.events, [])
+  assert.deepEqual([s.data().prOpenPending, s.data().prOpenPendingAt], [undefined, undefined])
+})
+
+test('W5: a mark without its time never fires; the read just clears it', async () => {
+  const p = linked()
+  delete p.repositories[0].branchData.feature.prOpenPendingAt
+  const s = setup({ initial: p, views: [open()] })
+  await s.round()
+  assert.deepEqual(s.events, [])
+  assert.equal(s.data().prOpenPending, undefined)
+})
+
+test('W5: a failed read keeps the mark; the next good read fires it', async () => {
+  const s = setup({ initial: linked(), views: [new Error('offline'), open()] })
+  await s.round()
+  assert.deepEqual(s.events, [])
+  assert.equal(s.data().prOpenPending, EX)
+  await s.round()
+  assert.deepEqual(s.events, [fact({ kind: 'opened' })])
+  assert.equal(s.data().prOpenPending, undefined)
+})
+
+test('W5: the link changed while it was read (branch.setPr meanwhile): the old read neither fires nor clears the new mark', async () => {
+  const OTHER = 'https://code.example/app/pr/6'
+  let s
+  const relink = () => {
+    s.projects.apply('p1', (d) => Object.assign(d.repositories[0].branchData.feature, { pr: OTHER, prOpenPending: OTHER, prOpenPendingAt: 1000 }))
+    return open()
+  }
+  for (const prWatch of [undefined, {}]) {
+    s = setup({ initial: linked({ prWatch }), views: [relink] })
+    await s.round()
+    assert.deepEqual(s.events, [], prWatch ? 'watched' : 'quiet')
+    assert.deepEqual([s.data().pr, s.data().prOpenPending, s.data().prOpenPendingAt], [OTHER, OTHER, 1000])
+  }
+})
+
+test('prTriggerEventOf (W5): opened carries no checks and no comments', () => {
+  const base = { projectId: 'p1', repoId: 'r1', branch: 'b', url: EX }
+  assert.deepEqual(prTriggerEventOf({ ...base, event: { kind: 'opened' } }), { kind: 'pr', ...base, event: 'opened', checks: [], comments: 0 })
 })

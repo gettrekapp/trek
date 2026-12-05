@@ -3,7 +3,7 @@
 // field's problems and where they are, and the sessions a Send prompt can talk to. Pure.
 import type { PropertyType, Workflow } from '../../shared/model/workflows.ts'
 import { checkExpr } from '../../shared/workflows/expr.ts'
-import { T, baseScope, typeLabel } from '../../shared/workflows/properties.ts'
+import { T, baseScope, remoteRoot, typeLabel } from '../../shared/workflows/properties.ts'
 import { NODE_DEFS, isNodeKind, triggerNeedsWorktree } from '../../shared/workflows/registry.ts'
 import { checkShellTemplate, checkTemplate } from '../../shared/workflows/template.ts'
 import { scopeAt } from '../../shared/workflows/validate.ts'
@@ -21,6 +21,9 @@ export function scopeForStep(draft: Draft, nodeId: string): PropertyType {
   return baseScope({ worktreeRequired: trigger ? triggerNeedsWorktree(trigger) : true, trigger: trigger ?? null, inputs: draft.inputs, steps: {} })
 }
 
+/** W5: said under a live field's type in the property lists */
+export const LIVE_FIELD = 'read when this step runs'
+
 export interface ScopePath {
   /** `ticket.id` */
   path: string
@@ -28,6 +31,8 @@ export interface ScopePath {
   type: PropertyType
   /** `text or empty` */
   label: string
+  /** W5: a ticket/PR field beyond the local ones, read live just before the step runs */
+  live: boolean
 }
 
 /** The leaf properties in scope order (objects are walked, not listed), without each step's `error` and the trigger's `kind` (fixed by the trigger) */
@@ -41,7 +46,8 @@ export function scopePaths(scope: PropertyType): ScopePath[] {
     if (path[0] === 'steps' && path.length === 3 && path[2] === 'error') return
     if (path.join('.') === 'trigger.kind') return
     const type = via && !t.nullable ? T.nullable(t) : t
-    out.push({ path: path.join('.'), type, label: typeLabel(type) })
+    // W5: a ticket/PR field beyond the local ones is read live just before the step runs
+    out.push({ path: path.join('.'), type, label: typeLabel(type), live: path.length > 1 && remoteRoot(path) !== null })
   }
   walk(scope, [], false)
   return out

@@ -112,6 +112,10 @@ export interface MoveBranchData {
   ticket?: string
   pr?: string
   prWatch?: boolean
+  /** W5: the workflows' `opened` event is still to fire for `pr` (BranchData.prOpenPending); a target older than W5 drops it */
+  prOpenPending?: boolean
+  /** W5: when the link was set (BranchData.prOpenPendingAt, ms); a mark without it is dropped */
+  prOpenPendingAt?: number
   /** The branch's Docker environment `.env` text (5d); a target without `env` doesn't take it */
   env?: string
   /** Each plugin's per-branch settings (plugins E1); a target older than E1 drops them */

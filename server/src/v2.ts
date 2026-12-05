@@ -487,6 +487,14 @@ const handlers: Record<string, Handler> = {
       const before = data.pr
       if (pr === null) delete data.pr
       else data.pr = pr
+      // W5: a different PR (re)arms the workflows' opened event; none drops it
+      if (pr === null) {
+        delete data.prOpenPending
+        delete data.prOpenPendingAt
+      } else if (pr !== before) {
+        data.prOpenPending = pr
+        data.prOpenPendingAt = Date.now()
+      }
       let ended: string | undefined
       const changes = branchChanges('pr', before, data.pr, d.settings)
       if (data.prWatch && repo.branchData[branch]?.pr !== pr) {

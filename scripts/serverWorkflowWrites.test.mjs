@@ -157,3 +157,52 @@ test('tickets.setStatus (W3c): the write is noted before it is made; its handle 
   const none = createWorkflowEnv(ctx, { onTicketWrite: () => undefined })
   assert.deepEqual(await none.tickets.setStatus('p1', 'ENG-7', 'Done'), answer, 'no watch: no handle')
 })
+
+// ---- W5: reads ----
+
+const DETAILS = { title: 'Fix login', description: '', status: 'In Review', statusKind: 'started', assignee: null, assignedToMe: false, labels: [], priority: 'none' }
+
+test('W5: env.reads.ticket reads through the owning provider; the refusals read as step errors', async () => {
+  const asked = []
+  const linearWriter = { id: 'linear', detailsOf: async (ids) => { asked.push(ids); return ids[0] === 'ENG-1' ? { 'ENG-1': DETAILS } : {} } }
+  const { env } = writes({ ticketProviders: [linear, ado], ticketWriters: [linearWriter, { id: 'azure-devops' }] })
+  assert.deepEqual(await env.reads.ticket('p1', 'ENG-1'), DETAILS)
+  assert.deepEqual(asked, [['ENG-1']])
+  await assert.rejects(env.reads.ticket('p1', 'ENG-9'), { message: "Couldn't read ENG-9: Linear can't see it" })
+  await assert.rejects(env.reads.ticket('p1', '123'), { message: "Azure DevOps can't read tickets yet" })
+  await assert.rejects(env.reads.ticket('p1', 'what'), { message: 'no ticket provider knows what' })
+  const failing = writes({ ticketProviders: [linear], ticketWriters: [{ id: 'linear', detailsOf: async () => { throw coded('UPSTREAM', 'Linear: Rate limited') } }] })
+  await assert.rejects(failing.env.reads.ticket('p1', 'ENG-1'), { message: "Couldn't read ENG-1: Linear: Rate limited" })
+  const nokey = writes({ ticketProviders: [linear], ticketWriters: [{ id: 'linear', detailsOf: async () => { throw coded('NOT_CONFIGURED', 'Linear has no API key') } }] })
+  await assert.rejects(nokey.env.reads.ticket('p1', 'ENG-1'), { message: "Couldn't read ENG-1: Linear has no API key" })
+})
+
+test('W5: env.reads.pr reads through the PR provider; a failure names the PR', async () => {
+  const view = { number: 3, state: 'OPEN', mergeable: 'MERGEABLE', headSha: 'a', checks: 'passing', failed: [], commentTimes: [], review: 'none' }
+  const { env } = writes({ prProviders: [github({ read: async (pr) => ({ ...view, number: pr.number }) })] })
+  assert.deepEqual(await env.reads.pr('p1', 'https://github.com/o/r/pull/3'), { number: 3, state: 'open', mergeable: 'mergeable', checks: 'passing', failedChecks: [], review: 'none' })
+  const out = writes({ prProviders: [github({ read: async () => { throw coded('NOT_SIGNED_IN', "gh isn't signed in") } })] })
+  await assert.rejects(out.env.reads.pr('p1', 'https://github.com/o/r/pull/3'), { message: "Couldn't read PR #3: gh isn't signed in" })
+  await assert.rejects(env.reads.pr('p1', 'https://example.com/x'), { message: 'no pull request provider knows https://example.com/x' })
+})
+
+test('W5: a read that takes too long fails as timed out; a cancel stays a cancel', async () => {
+  const { readTicket, readPr } = await import('../server/src/workflows/ticketWrites.ts')
+  const slow = { id: 'linear', detailsOf: (_ids, signal) => new Promise((_, reject) => signal?.addEventListener('abort', () => reject(signal.reason))) }
+  const { ctx } = writes({ ticketProviders: [linear], ticketWriters: [slow] })
+  await assert.rejects(readTicket(ctx, 'p1', 'ENG-1', undefined, 20), { message: "Couldn't read ENG-1: timed out" })
+  const c = new AbortController()
+  const p = readTicket(ctx, 'p1', 'ENG-1', c.signal, 5_000)
+  c.abort(new Error('cancelled'))
+  await assert.rejects(p, { message: 'cancelled' })
+  // Already cancelled: rejects with the reason and never asks the provider
+  let asked = 0
+  const counted = writes({ ticketProviders: [linear], ticketWriters: [{ id: 'linear', detailsOf: async () => { asked++; return {} } }] })
+  const gone = new AbortController()
+  gone.abort(new Error('gone'))
+  await assert.rejects(readTicket(counted.ctx, 'p1', 'ENG-1', gone.signal), { message: 'gone' })
+  assert.equal(asked, 0)
+  // A provider that ignores its signal still times out, for a PR too
+  const deaf = writes({ prProviders: [github({ read: () => new Promise(() => {}) })] })
+  await assert.rejects(readPr(deaf.ctx, 'p1', 'https://github.com/o/r/pull/3', undefined, 20), { message: "Couldn't read PR #3: timed out" })
+})

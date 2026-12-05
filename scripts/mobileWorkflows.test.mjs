@@ -66,6 +66,7 @@ import {
   worktreeLabel
 } from '../apps/mobile/src/logic/workflows.ts'
 import { ClientError } from '../src/shared/client/connection.ts'
+import { historyTime } from '../apps/mobile/src/logic/history.ts'
 
 const HOUR = 3_600_000
 const NOW = Date.UTC(2026, 11, 4, 12, 0)
@@ -341,6 +342,19 @@ test("step sheet: the step's status, times, error, inputs and outputs (long ones
   assert.equal(agent.error, null)
   assert.equal(stepSheet(run, 9), null)
   assert.equal(cutText('short'), 'short')
+})
+
+test('step sheet (W5): when the step read its ticket or PR; null when it read nothing', () => {
+  const A = Date.UTC(2026, 11, 4, 9, 12)
+  const B = A + 60_000
+  const run = runOf([
+    stepOf('if1', 'logic.if', { reads: { pr: A } }),
+    stepOf('if2', 'logic.if', { reads: { ticket: A, pr: B } }),
+    stepOf('if3', 'logic.if')
+  ])
+  assert.equal(stepSheet(run, 0).reads, `Read PR at ${historyTime(A)}`)
+  assert.equal(stepSheet(run, 1).reads, `Read ticket at ${historyTime(A)} · Read PR at ${historyTime(B)}`)
+  assert.equal(stepSheet(run, 2).reads, null)
 })
 
 test('waiting card: an answer someone gave first, or to a run that ended, reads as such; other refusals as the server said', () => {

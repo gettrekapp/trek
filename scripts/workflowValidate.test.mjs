@@ -31,7 +31,7 @@ test('registry: the trigger kinds (W3a): one next port, no outputs, nothing outs
   }
   assert.equal(isTriggerKind('action.shell'), false)
   assert.equal(isTriggerKind('trigger.nope'), false)
-  assert.deepEqual([...PR_TRIGGER_EVENTS], ['checksFailed', 'checksPassed', 'comments', 'conflict', 'merged', 'closed', 'approved', 'changesRequested'])
+  assert.deepEqual([...PR_TRIGGER_EVENTS], ['opened', 'checksFailed', 'checksPassed', 'comments', 'conflict', 'merged', 'closed', 'approved', 'changesRequested'])
   assert.deepEqual([...RUN_BY], ['user', 'mcp', 'trek', 'schedule', 'pr', 'task', 'ticket'])
 })
 
@@ -73,7 +73,7 @@ test('registry: a PR trigger needs known events, each once; a task trigger needs
   assert.deepEqual(triggerMessages('trigger.pr', { events: ['checksFailed', 'merged'] }), [])
   assert.deepEqual(triggerMessages('trigger.pr', { events: [] }), ['events: Pick at least one event'])
   assert.deepEqual(triggerMessages('trigger.pr', {}), ['events: Pick at least one event'])
-  assert.deepEqual(triggerMessages('trigger.pr', { events: ['opened', 'merged', 'merged'] }), ["events: opened isn't a PR event", 'events: merged is picked twice'])
+  assert.deepEqual(triggerMessages('trigger.pr', { events: ['reopened', 'merged', 'merged'] }), ["events: reopened isn't a PR event", 'events: merged is picked twice'])
   assert.deepEqual(prTriggerEvents({ events: ['merged', 'nope', 'merged', 3, 'closed'] }), ['merged', 'closed'])
   assert.deepEqual(prTriggerEvents({}), [])
   assert.deepEqual(triggerMessages('trigger.task', {}), [])
@@ -525,7 +525,7 @@ test('scope per trigger kind (W3a): trigger.* typed per kind; task.* only under 
   assert.deepEqual(fieldOf(fieldOf(schedule, 'trigger'), 'slot'), { kind: 'datetime' })
   const pr = at(node('t', 'trigger.pr', { events: ['merged'] }))
   assert.deepEqual(Object.keys(fieldOf(pr, 'trigger').fields), ['kind', 'by', 'test', 'event', 'checks', 'comments'])
-  assert.deepEqual(fieldOf(fieldOf(pr, 'trigger'), 'event'), { kind: 'enum', values: ['checksFailed', 'checksPassed', 'comments', 'conflict', 'merged', 'closed', 'approved', 'changesRequested'] })
+  assert.deepEqual(fieldOf(fieldOf(pr, 'trigger'), 'event'), { kind: 'enum', values: ['opened', 'checksFailed', 'checksPassed', 'comments', 'conflict', 'merged', 'closed', 'approved', 'changesRequested'] })
   assert.deepEqual(fieldOf(fieldOf(pr, 'trigger'), 'checks'), { kind: 'list', of: { kind: 'string' } })
   assert.deepEqual(fieldOf(fieldOf(pr, 'trigger'), 'comments'), { kind: 'number' })
   const task = at(node('t', 'trigger.task'))

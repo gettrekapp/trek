@@ -86,9 +86,12 @@ function finish(ctx: DemoContext, run: WorkflowRun, node: WorkflowNode, step: St
     step.inputs = { command: String(node.config.command ?? '') }
     step.outputs = { exitCode: 0, stdout: DEMO_TEST_OUTPUT, stderr: '' }
   } else if (node.kind === 'logic.if') {
-    // The demo's conditions read one input: `inputs.<key>`
-    const key = /^inputs\.([A-Za-z][A-Za-z0-9_]*)$/.exec(String(node.config.condition ?? '').trim())?.[1]
-    port = key !== undefined && run.inputs[key] === true ? 'true' : 'false'
+    // The demo's conditions read one input, `inputs.<key>`, optionally `|| pr.checks == "failing"` (W5): the
+    // demo's PRs never fail their checks, but a branch with a PR has it read, as the engine records
+    const m = /^inputs\.([A-Za-z][A-Za-z0-9_]*)( \|\| pr\.checks == "failing")?$/.exec(String(node.config.condition ?? '').trim())
+    port = m !== null && run.inputs[m[1]] === true ? 'true' : 'false'
+    const found = m?.[2] && run.subject ? liveWorktree(ctx, run.subject.worktreeId) : null
+    if (found?.worktree.branch && found.repo.branchData?.[found.worktree.branch]?.pr) step.reads = { pr: now }
   } else if (node.kind === 'action.setTag') {
     const tag = typeof node.config.tag === 'string' ? node.config.tag : null
     step.inputs = { tag }

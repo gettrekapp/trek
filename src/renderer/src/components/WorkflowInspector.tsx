@@ -68,7 +68,7 @@ import {
   type StatusCheck
 } from '../workflows'
 import type { ScopePath } from '../workflowScope'
-import { scopeForStep, scopePaths, sessionSources } from '../workflowScope'
+import { LIVE_FIELD, scopeForStep, scopePaths, sessionSources } from '../workflowScope'
 import { useTicketStatuses } from './useTicketStatuses'
 import { AgentNote } from './AgentBits'
 import { ConditionField } from './ConditionField'
@@ -532,16 +532,16 @@ function ScheduleFields({ node, disabled, set }: { node: WorkflowNode; disabled:
 }
 
 /**
- * A PR event trigger: which of a linked pull request's changes start a run. The review events need workflowWrites; without it
- * one already stored still shows (so it can be unticked), marked as needing a newer server.
+ * A PR event trigger: which of a linked pull request's changes start a run. The review events need workflowWrites, Opened needs
+ * workflowData (W5); without it one already stored still shows (so it can be unticked), marked as needing a newer server.
  */
 function PrTriggerFields({ node, disabled, set }: { node: WorkflowNode; disabled: boolean; set(patch: Record<string, unknown>, field?: string): void }): React.JSX.Element {
-  const writes = useFeatures().workflowWrites
+  const features = useFeatures()
   const events = prEventsOf(node.config)
   return (
     <fieldset className="wf-inspector-section wf-trigger-pr" disabled={disabled}>
       <legend className="wf-inspector-heading">Starts when a pull request</legend>
-      {prEventChoices(node.config, writes).map(({ event: e, needsNewer }) => (
+      {prEventChoices(node.config, features.workflowWrites, features.workflowData).map(({ event: e, needsNewer }) => (
         <label key={e} className="wf-check">
           <input type="checkbox" data-event={e} checked={events.includes(e)} onChange={(ev) => set({ events: prEventsWith(node.config.events, e, ev.target.checked) })} />
           {PR_EVENT_LABEL[e].charAt(0).toUpperCase() + PR_EVENT_LABEL[e].slice(1)}
@@ -550,7 +550,7 @@ function PrTriggerFields({ node, disabled, set }: { node: WorkflowNode; disabled
       ))}
       <span className="wf-field-hint muted">
         Any worktree&apos;s linked pull request, watched or not; the run is on that worktree. The first look at a pull request (and the first after the server restarts)
-        only notes how it stands.
+        only notes how it stands. Opened is the exception: a pull request newly linked to a worktree starts it once, the first time it is seen open.
       </span>
     </fieldset>
   )
@@ -1137,7 +1137,11 @@ function DecideState({
           {g.items.map((p) => (
             <label key={p.path} className="wf-check">
               <input type="checkbox" checked={checked.has(p.path)} onChange={(e) => toggle(p.path, e.target.checked)} />
-              <code>{p.path}</code> <span className="muted">{p.label}</span>
+              <code>{p.path}</code>{' '}
+              <span className="muted">
+                {p.label}
+                {p.live && <span className="wf-live">{LIVE_FIELD}</span>}
+              </span>
             </label>
           ))}
         </div>

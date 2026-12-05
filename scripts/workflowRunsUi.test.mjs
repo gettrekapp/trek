@@ -1,6 +1,7 @@
 // scripts/workflowRunsUi.test.mjs — the Workflows page's Runs tab helpers (src/renderer/src/workflowRuns.ts).
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { readsText } from '../src/shared/workflows/runs.ts'
 import { answerErrorText, answeredByText, byLabel, cancelledByText, decisionBars, decisionConfidenceLine, decisionProviderLine, decisionUsageText, runDuration, runFollowKey, runsListKey, requestAnswerLabel, requestWait, stepRows, subjectLabel, subjectWorktree, valueText } from '../src/renderer/src/workflowRuns.ts'
 
 const summary = (over = {}) => ({ id: 'r1', workflowId: 'w', status: 'running', subject: null, by: 'user', startedAt: 1, updatedAt: 5, ...over })
@@ -236,4 +237,20 @@ test('W4a: cancelledByText names the agent that cancelled a run over MCP; null o
   assert.equal(cancelledByText({ status: 'cancelled', cancelledBy: {} }), 'Cancelled by an agent')
   assert.equal(cancelledByText({ status: 'cancelled' }), null, 'cancelled in a window')
   assert.equal(cancelledByText({ status: 'running' }), null)
+})
+
+test('W5: readsText names what a step read and when; nothing for a step that read nothing', () => {
+  const fmt = (ms) => `t${ms}`
+  assert.equal(readsText({ ticket: 1, pr: 2 }, fmt), 'Read ticket at t1 · Read PR at t2')
+  assert.equal(readsText({ pr: 5 }, fmt), 'Read PR at t5')
+  assert.equal(readsText({ ticket: 0 }, fmt), 'Read ticket at t0')
+  assert.equal(readsText(undefined, fmt), null)
+  assert.equal(readsText({}, fmt), null)
+})
+
+test("W5: stepRows carries a step's reads; none without", () => {
+  const step = { nodeId: 'a', kind: 'logic.if', status: 'succeeded', startedAt: 1, endedAt: 2, port: 'true' }
+  const rows = stepRows({ steps: [{ ...step, reads: { ticket: 1 } }, step] })
+  assert.deepEqual(rows[0].reads, { ticket: 1 })
+  assert.equal('reads' in rows[1], false)
 })

@@ -377,6 +377,7 @@ test('nodeSummary: a Decide is its mode and the start of its question', () => {
 
 test('PR events: their words, and a trigger\'s known events in the fixed order', () => {
   assert.deepEqual(PR_EVENT_LABEL, {
+    opened: 'opened',
     checksFailed: 'checks failed',
     checksPassed: 'checks passed',
     comments: 'new comments',
@@ -573,14 +574,23 @@ test('workflowsForTask: the enabled, valid workflows that start on a task, by na
 test('prEventChoices: every PR event with workflowWrites; without it, the review events only when stored, marked', () => {
   const reviews = ['approved', 'changesRequested']
   const w3a = PR_TRIGGER_EVENTS.filter((e) => !reviews.includes(e))
-  assert.deepEqual(prEventChoices({ events: ['checksFailed'] }, true), PR_TRIGGER_EVENTS.map((event) => ({ event, needsNewer: false })))
-  assert.deepEqual(prEventChoices({ events: ['checksFailed'] }, false), w3a.map((event) => ({ event, needsNewer: false })))
+  assert.deepEqual(prEventChoices({ events: ['checksFailed'] }, true, true), PR_TRIGGER_EVENTS.map((event) => ({ event, needsNewer: false })))
+  assert.deepEqual(prEventChoices({ events: ['checksFailed'] }, false, true), w3a.map((event) => ({ event, needsNewer: false })))
   assert.deepEqual(
-    prEventChoices({ events: ['changesRequested', 'merged'] }, false),
+    prEventChoices({ events: ['changesRequested', 'merged'] }, false, true),
     [...w3a.map((event) => ({ event, needsNewer: false })), { event: 'changesRequested', needsNewer: true }],
     'a stored review event stays, so it can be unticked'
   )
-  assert.deepEqual(prEventChoices({}, false).map((c) => c.event), w3a, 'no events stored')
+  assert.deepEqual(prEventChoices({}, false, true).map((c) => c.event), w3a, 'no events stored')
+})
+
+test('W5: the PR trigger offers opened only with workflowData; a stored opened shows needsNewer without it', () => {
+  assert.equal(PR_EVENT_LABEL.opened, 'opened')
+  assert.equal(prEventChoices({ events: [] }, true, true).some((c) => c.event === 'opened'), true)
+  assert.equal(prEventChoices({ events: [] }, true, false).some((c) => c.event === 'opened'), false)
+  assert.equal(prEventChoices({ events: [] }, true).some((c) => c.event === 'opened'), false, 'data defaults to off')
+  assert.deepEqual(prEventChoices({ events: ['opened'] }, true, false).find((c) => c.event === 'opened'), { event: 'opened', needsNewer: true })
+  assert.deepEqual(prEventChoices({ events: ['opened', 'approved'] }, false, false).filter((c) => c.needsNewer).map((c) => c.event), ['opened', 'approved'], 'both gates at once')
 })
 
 test('statusSelect: the provider\'s statuses with the teams that have them; a stored name not listed stays, marked; why there is no list', () => {

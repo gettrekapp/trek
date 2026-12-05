@@ -93,6 +93,9 @@ function checkRepository(raw: unknown, where: string, ctx: ImportContext, seen: 
       // What another server's watch saw is not this server's to trust: the first poll here is a fresh baseline.
       data.prWatch = {}
     }
+    // W5: the workflows' opened event is for a link made on this server, not one carried in a project file
+    delete data.prOpenPending
+    delete data.prOpenPendingAt
   }
   if (raw.linkedDirs !== undefined && (!Array.isArray(raw.linkedDirs) || raw.linkedDirs.some((d) => typeof d !== 'string'))) {
     throw bad(`${where}.linkedDirs must be an array of strings`)

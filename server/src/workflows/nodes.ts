@@ -13,6 +13,8 @@ import { decideKeys, requestOptions } from '../../../src/shared/workflows/regist
 import { JEV_NEEDS_KEY, afterJevFailed, agentPrompt, agentRetryPrompt, decideStateOf, fromJev, jevQuestion, parseAgentReply, type DecideAnswer } from '../../../src/shared/workflows/decide.ts'
 import { DEFAULT_AGENT_ID } from '../../../src/shared/plugins/agents.ts'
 import type { DecisionReply, DecisionRequest } from '../../../src/shared/plugins/decisions.ts'
+import type { TicketDetails } from '../../../src/shared/plugins/server.ts'
+import type { PrRemote } from '../../../src/shared/workflows/reads.ts'
 
 export interface WorkflowEnv {
   now(): number
@@ -58,6 +60,14 @@ export interface WorkflowEnv {
   prs: {
     /** Posts the comment as the provider's signed-in user; the comment's URL when the provider gives one */
     comment(projectId: string, url: string, body: string, signal?: AbortSignal): Promise<{ url?: string }>
+  }
+  /**
+   * W5: a step's ticket and PR reads (the engine calls them before a step whose expressions need them); absent:
+   * this env can't read (a step that needs one fails). Each rejects with the step error's text; a cancel with its reason.
+   */
+  reads?: {
+    ticket(projectId: string, ticketId: string, signal?: AbortSignal): Promise<TicketDetails>
+    pr(projectId: string, url: string, signal?: AbortSignal): Promise<PrRemote>
   }
   /** Records a worktree history line as Trek with the run's reason (W3b: what a write step changed); never throws */
   recordWorktree(projectId: string, entry: WorktreeEntry, reason: string): void

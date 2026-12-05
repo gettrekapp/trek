@@ -173,7 +173,7 @@ test('reportedEvents (W3b): approved and changes requested are left out of what 
   assert.deepEqual(reportedEvents([{ kind: 'approved' }]), [])
 })
 
-test('TRIGGER_ONLY_PR_EVENTS (W3b): the review kinds, the ones reportedEvents leaves out', () => {
-  assert.deepEqual([...TRIGGER_ONLY_PR_EVENTS], ['approved', 'changesRequested'])
+test('TRIGGER_ONLY_PR_EVENTS (W3b, W5): the review kinds and opened, the ones reportedEvents leaves out', () => {
+  assert.deepEqual([...TRIGGER_ONLY_PR_EVENTS], ['approved', 'changesRequested', 'opened'])
   assert.deepEqual(reportedEvents(TRIGGER_ONLY_PR_EVENTS.map((kind) => ({ kind }))), [])
 })

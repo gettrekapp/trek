@@ -9,7 +9,7 @@ import { TopicHub } from '../server/src/topicHub.ts'
 import { ProjectState } from '../server/src/projects/state.ts'
 import { WorkflowRunStore } from '../server/src/workflows/runStore.ts'
 import { WorkflowEngine } from '../server/src/workflows/engine.ts'
-import { LOOP_GUARD_MS, LOOP_GUARD_STARTS, clockTime, createTriggerRouter, listeningWorkflowIds, ticketListeners, ticketTriggerEventOf, ticketTriggerMatches, workflowsListening, worktreeOnBranch } from '../server/src/workflows/triggers.ts'
+import { LOOP_GUARD_MS, LOOP_GUARD_STARTS, clockTime, createTriggerRouter, listeningWorkflowIds, prTriggerEventOf, ticketListeners, ticketTriggerEventOf, ticketTriggerMatches, workflowsListening, worktreeOnBranch } from '../server/src/workflows/triggers.ts'
 import { dispatchV2 } from '../server/src/v2.ts'
 
 const dirs = []
@@ -136,6 +136,17 @@ test("a PR event's failed checks are capped as a test event's are: at most 10 na
   const a = await s.router.fire({ kind: 'pr', projectId: 'p1', repoId: 'r1', branch: 'feature/x', url: 'https://code.example/pr/1', event: 'checksFailed', checks, comments: 0 })
   const run = await s.engine.settled('p1', a.started[0])
   assert.deepEqual(run.trigger.checks, checks.slice(0, 10))
+})
+
+test('W5: a PR trigger listening for opened starts one run from the watch\'s opened event, with no checks and no comments', async () => {
+  const s = setup([
+    flow('opened', node('t', 'trigger.pr', { events: ['opened'] })),
+    flow('merged', node('t', 'trigger.pr', { events: ['merged'] }))
+  ])
+  const a = await s.router.fire(prTriggerEventOf({ projectId: 'p1', repoId: 'r1', branch: 'feature/x', url: 'https://code.example/pr/1', event: { kind: 'opened' } }))
+  assert.deepEqual([a.started.length, a.refused], [1, []])
+  const run = await s.engine.settled('p1', a.started[0])
+  assert.deepEqual([run.workflowId, run.trigger], ['opened', { kind: 'pr', by: 'pr', test: false, event: 'opened', checks: [], comments: 0 }])
 })
 
 test('a task event starts the named workflow on the new worktree, with task.*', async () => {

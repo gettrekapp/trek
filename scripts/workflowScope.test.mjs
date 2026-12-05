@@ -1,7 +1,8 @@
 // scripts/workflowScope.test.mjs — what the inspector's expression fields know (src/renderer/src/workflowScope.ts).
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { applyCompletion, completionAt, fieldProblems, scopeForStep, scopePaths, sessionSources } from '../src/renderer/src/workflowScope.ts'
+import { T } from '../src/shared/workflows/properties.ts'
+import { LIVE_FIELD, applyCompletion, completionAt, fieldProblems, scopeForStep, scopePaths, sessionSources } from '../src/renderer/src/workflowScope.ts'
 
 const node = (id, kind, config = {}) => ({ id, kind, position: { x: 0, y: 0 }, config })
 const edge = (from, port, to) => ({ id: `${from}-${port}`, from: { node: from, port }, to: { node: to } })
@@ -46,7 +47,7 @@ test('completionAt (template): inside an open {{ }}, the paths that start with w
   const text = 'Fix {{ tick'
   const c = completionAt(text, text.length, paths, 'template')
   assert.deepEqual([c.from, c.to], [7, 11])
-  assert.deepEqual(c.items.map((i) => i.path), ['ticket.id'])
+  assert.deepEqual(c.items.map((i) => i.path), ['ticket.id', 'ticket.title', 'ticket.description', 'ticket.status', 'ticket.statusKind', 'ticket.assignee', 'ticket.assignedToMe', 'ticket.labels', 'ticket.priority'])
   const branch = completionAt('{{ br', 5, paths, 'template')
   assert.deepEqual(branch.items.map((i) => i.path), ['worktree.branch'])
   assert.equal(completionAt('no hole here', 5, paths, 'template'), null)
@@ -142,4 +143,16 @@ test('completionAt (expr): a property is valid after contains and in', () => {
   assert.ok(completionAt('steps.shell1.stdout contains inp', 32, paths, 'expr'))
   assert.ok(completionAt('inputs.env in inp', 17, paths, 'expr'))
   assert.equal(completionAt('inputs.env in', 13, paths, 'expr'), null)
+})
+
+test('W5: a remote field is labelled as read when the step runs; local fields are not', () => {
+  const paths = scopePaths(scopeForStep({ inputs: [], nodes: [{ id: 't', kind: 'trigger.manual', position: { x: 0, y: 0 }, config: {} }], edges: [] }, 't'))
+  const of = (path) => paths.find((p) => p.path === path)
+  assert.equal(LIVE_FIELD, 'read when this step runs')
+  assert.deepEqual([of('ticket.status').live, of('pr.checks').live], [true, true])
+  assert.deepEqual([of('ticket.id').live, of('pr.url').live, of('worktree.branch').live], [false, false, false])
+  // The label stays the plain type: the live note is its own line
+  assert.doesNotMatch(of('pr.checks').label, /read when/)
+  // A bare root is never live (only its fields are read): a scope with `ticket` as a leaf
+  assert.deepEqual(scopePaths(T.object({ ticket: T.string, pr: T.string })).map((p) => [p.path, p.live]), [['ticket', false], ['pr', false]])
 })

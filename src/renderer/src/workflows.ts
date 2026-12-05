@@ -427,6 +427,7 @@ export function initialWorktree(choices: readonly WorktreeChoice[], asked: strin
 
 /** A PR trigger's events in words: the inspector's checkboxes, the card's summary, the run view's detail */
 export const PR_EVENT_LABEL: Record<PrTriggerEvent, string> = {
+  opened: 'opened',
   checksFailed: 'checks failed',
   checksPassed: 'checks passed',
   comments: 'new comments',
@@ -446,16 +447,18 @@ export function prEventsOf(config: Record<string, unknown>): PrTriggerEvent[] {
 /** The review events (W3b): a server without workflowWrites refuses them */
 const REVIEW_PR_EVENTS: readonly PrTriggerEvent[] = ['approved', 'changesRequested']
 
+/** The opened event (W5): a server without workflowData refuses it */
+const DATA_PR_EVENTS: readonly PrTriggerEvent[] = ['opened']
+
 /**
- * The events a PR trigger's inspector offers, in PR_TRIGGER_EVENTS' order. All of them with `writes` (feature workflowWrites).
- * Without it: the W3a events, plus a review event already stored, marked `needsNewer`, so it shows and can be unticked.
+ * The events a PR trigger's inspector offers, in PR_TRIGGER_EVENTS' order. The review events need `writes` (feature
+ * workflowWrites), opened needs `data` (feature workflowData). An event its server lacks is offered only when already
+ * stored, marked `needsNewer`, so it shows and can be unticked.
  */
-export function prEventChoices(config: Record<string, unknown>, writes: boolean): { event: PrTriggerEvent; needsNewer: boolean }[] {
+export function prEventChoices(config: Record<string, unknown>, writes: boolean, data = false): { event: PrTriggerEvent; needsNewer: boolean }[] {
   const stored = prEventsOf(config)
-  return PR_TRIGGER_EVENTS.filter((e) => writes || !REVIEW_PR_EVENTS.includes(e) || stored.includes(e)).map((event) => ({
-    event,
-    needsNewer: !writes && REVIEW_PR_EVENTS.includes(event)
-  }))
+  const gated = (e: PrTriggerEvent): boolean => (REVIEW_PR_EVENTS.includes(e) && !writes) || (DATA_PR_EVENTS.includes(e) && !data)
+  return PR_TRIGGER_EVENTS.filter((e) => !gated(e) || stored.includes(e)).map((event) => ({ event, needsNewer: gated(event) }))
 }
 
 // ---- Set ticket status (W3b) --------------------------------------------------------------------------
