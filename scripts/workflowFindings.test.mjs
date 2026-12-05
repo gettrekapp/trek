@@ -243,3 +243,21 @@ test("the run view's rows: a Start agent(s) row's findings by severity and count
   assert.equal(fixRow.fixed, 'fixing 2 of 2')
   assert.equal(Object.hasOwn(stepRows({ steps: [rec('team')] })[0], 'findings'), false)
 })
+
+test("the run view's Work through findings label: succeeded, failed keeping its place, nothing to fix", () => {
+  const fixRow = (extra) => stepRows({ steps: [rec('fix', 'action.workFindings', extra)] })[0]
+  assert.equal(fixRow({ outputs: { done: 3, total: 3, sessionId: 's4' }, progress: { index: 3, total: 3, ids: ['f1', 'f2', 'f3'] } }).fixed, 'fixed 3 of 3')
+  assert.equal(fixRow({ status: 'failed', error: 'the fixer session ended at finding 3 of 7', outputs: { done: 2, total: 7, sessionId: 's4' }, progress: { index: 2, total: 7 } }).fixed, 'fixed 2 of 7')
+  assert.equal(fixRow({ outputs: { done: 0, total: 0 } }).fixed, 'no findings')
+})
+
+test("the run view's rows: a loop's second pass shows only its own findings, the first pass keeps its own", () => {
+  const run = {
+    steps: [rec('t', 'trigger.manual'), rec('team'), rec('fix', 'action.workFindings', { outputs: { done: 1, total: 1 } }), rec('team')],
+    findings: [f('f1', 'team', 1, 'critical', 'First round'), f('f2', 'team', 3, 'minor', 'Second round')]
+  }
+  const rows = stepRows(run)
+  assert.deepEqual(rows[1].findings.map((g) => [g.label, g.items.map((i) => i.title)]), [['Critical', ['First round']]])
+  assert.equal(rows[3].findingsText, '1 minor')
+  assert.deepEqual(rows[3].findings.map((g) => [g.label, g.items.map((i) => i.title)]), [['Minor', ['Second round']]])
+})

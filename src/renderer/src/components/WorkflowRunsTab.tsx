@@ -340,21 +340,15 @@ function RunView({ runId, workflowId, timeZone, offline, visible, label, onBack 
   )
 }
 
-/**
- * A run waiting on your answer (a Request decision step, W2b): its question and one button per answer.
- * The first answer from any window or the phone wins; a later one says so. Only a `decision` wait shows
- * this, and only a server with `workflowRequest` makes one, so it needs no feature check of its own.
- * Once sent, the buttons stay disabled until the run's refetch shows it moved on (this unmounts then).
- */
 /** W7b: what a step's agents reported, by severity: each finding's title, agent and place; its detail folded */
 function FindingsList({ groups }: { groups: FindingGroup[] }): React.JSX.Element {
   return (
     <div className="workflow-findings">
       {groups.map((g) => (
-        <section key={g.severity} className={`workflow-findings-group ${g.severity}`} aria-label={`${g.label} findings`}>
-          <h4>
+        <div key={g.severity} className={`workflow-findings-group ${g.severity}`}>
+          <span className="workflow-findings-title">
             {g.label} ({g.items.length})
-          </h4>
+          </span>
           <ul>
             {g.items.map((f, i) => {
               const where = findingLocation(f)
@@ -375,12 +369,18 @@ function FindingsList({ groups }: { groups: FindingGroup[] }): React.JSX.Element
               )
             })}
           </ul>
-        </section>
+        </div>
       ))}
     </div>
   )
 }
 
+/**
+ * A run waiting on your answer (a Request decision step, W2b): its question and one button per answer.
+ * The first answer from any window or the phone wins; a later one says so. Only a `decision` wait shows
+ * this, and only a server with `workflowRequest` makes one, so it needs no feature check of its own.
+ * Once sent, the buttons stay disabled until the run's refetch shows it moved on (this unmounts then).
+ */
 function RequestAnswer({ runId, wait, offline, onAnswered }: { runId: string; wait: RequestWait; offline: boolean; onAnswered: () => void }): React.JSX.Element {
   const [sending, setSending] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)

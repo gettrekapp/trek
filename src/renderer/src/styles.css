@@ -7105,14 +7105,16 @@ span.wf-strip-item { cursor: default; }
   margin: 6px 0;
   overflow-wrap: anywhere;
 }
-.workflow-findings-group h4 {
+.workflow-findings-title {
+  display: block;
   margin: 0 0 2px;
   font-size: 12px;
+  font-weight: 600;
 }
-.workflow-findings-group.critical h4 {
+.workflow-findings-group.critical .workflow-findings-title {
   color: var(--danger);
 }
-.workflow-findings-group.important h4 {
+.workflow-findings-group.important .workflow-findings-title {
   color: var(--attention);
 }
 .workflow-findings-group ul {
