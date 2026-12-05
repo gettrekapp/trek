@@ -988,14 +988,18 @@ function startAgentSummary(c: Record<string, unknown>, refs: WorkflowRefs | unde
 
 /**
  * W7a: a Start agents' line: its agents' session type names (else their keys, "Agent <n>" without one, n its place in
- * `agents`); " in Global"
+ * `agents`); " in Global". A session type the project's lists lack reads as Start agent's does (`missing`); without the
+ * lists, the agent's key
  */
-function startAgentsSummary(c: Record<string, unknown>, refs: WorkflowRefs | undefined): string {
+function startAgentsSummary(c: Record<string, unknown>, refs: WorkflowRefs | undefined, missing: MissingRef): string {
   const entries = startAgentsEntries(c)
   if (entries.length === 0) return 'No agents yet'
   const names = entries.map(({ index, row: a }) => {
-    const type = typeof a.sessionTypeId === 'string' ? refs?.sessionTypes.find((t) => t.id === a.sessionTypeId) : undefined
-    return type ? type.name : a.key || `Agent ${index + 1}`
+    const typeId = typeof a.sessionTypeId === 'string' && a.sessionTypeId !== '' ? a.sessionTypeId : undefined
+    const type = typeId !== undefined ? refs?.sessionTypes.find((t) => t.id === typeId) : undefined
+    if (type) return type.name
+    if (typeId !== undefined && refs) return missing === 'notFound' ? `${typeId} (not found)` : typeId
+    return a.key || `Agent ${index + 1}`
   })
   return firstLine(`${names.join(', ')}${c.where === 'global' ? ' in Global' : ''}`)
 }
@@ -1045,7 +1049,7 @@ export function nodeSummary(n: WorkflowNode, refs?: WorkflowRefs, missing: Missi
     case 'action.startAgent':
       return startAgentSummary(c, refs, missing)
     case 'action.startAgents':
-      return startAgentsSummary(c, refs)
+      return startAgentsSummary(c, refs, missing)
     case 'action.sendPrompt':
       return typeof c.from === 'string' && c.from ? `To ${c.from}: ${firstLine(c.prompt, 60)}` : 'No session yet'
     case 'action.shell':

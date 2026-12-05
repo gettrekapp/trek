@@ -128,7 +128,8 @@ export function agentSessionsOf(outputs: Record<string, unknown> | undefined): {
 const AGENT_ENDED: ReadonlySet<string> = new Set(['done', 'complete', 'exited'])
 
 /**
- * W7a: a Start agents step's line, for the desktop's run view and the phone: "3 agents · all done", "2 of 3 done" (while it
+ * W7a: a Start agents step's line, for the desktop's run view and the phone: "3 agents · all done" ("· 2 done, 1 exited" or
+ * "· all exited" when some ended exited), "2 of 3 done" (while it
  * waits, by its `sessions` wait's settled sessions: pass the run's wait for its last step only), "3 agents started" (no
  * Wait, or a start that failed part way); '' for another kind or a step that recorded no agents
  */
@@ -139,7 +140,12 @@ export function agentsLabel(step: Pick<StepRecord, 'kind' | 'status' | 'outputs'
   if (n === 0) return ''
   const done = step.status === 'waiting' && wait?.kind === 'sessions' ? agents.filter((a) => wait.settled.includes(a.sessionId)).length : agents.filter((a) => AGENT_ENDED.has(a.status)).length
   const count = `${n} ${n === 1 ? 'agent' : 'agents'}`
-  if (done === n) return `${count} · all done`
+  if (done === n) {
+    // Ended: an agent whose session exited (stopped, closed, or gone) didn't finish its work as done does
+    const exited = agents.filter((a) => a.status === 'exited').length
+    if (exited === 0) return `${count} · all done`
+    return exited === n ? `${count} · all exited` : `${count} · ${n - exited} done, ${exited} exited`
+  }
   if (step.status !== 'waiting' && agents.every((a) => a.status === 'started')) return `${count} started`
   return `${done} of ${n} done`
 }

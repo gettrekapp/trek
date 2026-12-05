@@ -193,6 +193,11 @@ test("Start agents' card: the agents' session type names, else their keys; in Gl
   assert.equal(nodeSummary(node('team', 'action.startAgents', c), REFS), 'Luffy Reviewer, franky, Agent 3')
   assert.equal(nodeSummary(node('team', 'action.startAgents', { ...c, where: 'global' })), 'luffy, franky, Agent 3 in Global')
   assert.equal(nodeSummary(node('team', 'action.startAgents', {})), 'No agents yet')
+  // A session type gone from the project reads as Start agent's card reads it
+  const gone = { agents: [{ key: 'luffy', sessionTypeId: 'gone', prompt: '' }, { key: 'franky', prompt: 'x' }] }
+  assert.equal(nodeSummary(node('team', 'action.startAgents', gone), REFS), 'gone (not found), franky')
+  assert.equal(nodeSummary(node('team', 'action.startAgents', gone), REFS, 'id'), 'gone, franky')
+  assert.equal(nodeSummary(node('team', 'action.startAgents', gone)), 'luffy, franky')
 })
 
 test('sessionSources: a Start agents step that succeeded on every path in', () => {
@@ -213,7 +218,11 @@ test("the run view: each agent's session, and the step's line", () => {
   assert.equal(agentsLabel(step('waiting', started), wait(['s2'])), '1 of 3 done')
   assert.equal(agentsLabel(step('waiting', started), wait([])), '0 of 3 done')
   assert.equal(agentsLabel(step('succeeded', started)), '3 agents started')
-  assert.equal(agentsLabel(step('succeeded', allDone)), '3 agents · all done')
+  assert.equal(agentsLabel(step('succeeded', allDone)), '3 agents · 2 done, 1 exited')
+  const done = { agents: { luffy: { sessionId: 's1', status: 'done' }, franky: { sessionId: 's2', status: 'complete' } } }
+  assert.equal(agentsLabel(step('succeeded', done)), '2 agents · all done')
+  const exited = { agents: { luffy: { sessionId: 's1', status: 'exited' }, franky: { sessionId: 's2', status: 'exited' } } }
+  assert.equal(agentsLabel(step('succeeded', exited)), '2 agents · all exited')
   assert.equal(agentsLabel(step('failed', ended)), '2 of 3 done')
   assert.equal(agentsLabel(step('failed', { agents: { luffy: { sessionId: 's1', status: 'started' } } })), '1 agent started')
   // A cancelled or interrupted step (agents left running, never resumed) reads as started
