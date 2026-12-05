@@ -70,6 +70,19 @@ test('Return from primary needs some Promote before it on every path', () => {
   assert.deepEqual(errors(oneWay), [NEEDS])
   // A Promote whose errors continue still counts (Return fails at run time when it failed)
   assert.deepEqual(errors(line([node('pr', 'action.promote', {}, { onError: 'continue' }), ret])), [])
+  // A loop after the Promote (Wait → If → back to the Wait), its exit to the Return: every path passed the Promote
+  const loopAfter = graph(
+    [node('t', 'trigger.manual'), pr, node('wait', 'logic.wait', { minutes: 1 }), node('if', 'logic.if', { condition: 'true' }), ret, node('end', 'logic.end')],
+    [edge('t', 'next', 'pr'), edge('pr', 'next', 'wait'), edge('wait', 'next', 'if'), edge('if', 'true', 'wait'), edge('if', 'false', 'ret'), edge('ret', 'next', 'end')]
+  )
+  assert.deepEqual(errors(loopAfter), [])
+  // A loop whose back edge goes through the Promote into the Wait before it: the first time round, the If's exit
+  // reaches the Return without a Promote
+  const loopAround = graph(
+    [node('t', 'trigger.manual'), node('wait', 'logic.wait', { minutes: 1 }), node('if', 'logic.if', { condition: 'true' }), pr, ret, node('end', 'logic.end')],
+    [edge('t', 'next', 'wait'), edge('wait', 'next', 'if'), edge('if', 'true', 'pr'), edge('pr', 'next', 'wait'), edge('if', 'false', 'ret'), edge('ret', 'next', 'end')]
+  )
+  assert.deepEqual(errors(loopAround), [NEEDS])
   // A Return the trigger can't reach is only "not reachable" (a warning)
   const stray = graph([node('t', 'trigger.manual'), node('end', 'logic.end'), node('ret', 'action.returnFromPrimary')], [edge('t', 'next', 'end'), edge('ret', 'next', 'end')])
   assert.deepEqual(errors(stray), [])
