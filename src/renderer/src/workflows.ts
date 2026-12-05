@@ -43,8 +43,12 @@ const refsProblemCache = new WeakMap<WorkflowRefs, WeakMap<Workflow, WorkflowPro
 export function problemsOf(w: Workflow, refs?: WorkflowRefs): WorkflowProblem[] {
   let cache = problemCache
   if (refs) {
-    cache = refsProblemCache.get(refs) ?? new WeakMap()
-    refsProblemCache.set(refs, cache)
+    let mine = refsProblemCache.get(refs)
+    if (!mine) {
+      mine = new WeakMap()
+      refsProblemCache.set(refs, mine)
+    }
+    cache = mine
   }
   let found = cache.get(w)
   if (!found) {
@@ -861,6 +865,14 @@ export function quickButtonWhereChanged(c: Record<string, unknown>, refs: Workfl
   return patch
 }
 
+/**
+ * Start agent's Session type picked (a setConfig patch): '' ("None") takes the key away (undefined deletes it), never
+ * '' or null, which the checker reports as "Choose a session type, or none"
+ */
+export function sessionTypePicked(value: string): { sessionTypeId: string | undefined } {
+  return { sessionTypeId: value === '' ? undefined : value }
+}
+
 const idsOf = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [])
 
 /** A Custom tags chip clicked in `list`: on there, it goes; off, it is added there (at the end) and taken out of the other list */
@@ -892,13 +904,14 @@ function customTagsSummary(c: Record<string, unknown>, refs: WorkflowRefs | unde
   return parts.length > 0 ? firstLine(parts.join(' ')) : 'No tags yet'
 }
 
-/** A Start agent's line: its title or prompt, after its session type's name when it has one */
+/** A Start agent's line: its title or prompt, after its session type's name when it has one; " in Global" for a Global tab */
 function startAgentSummary(c: Record<string, unknown>, refs: WorkflowRefs | undefined): string {
   const what = firstLine(c.title) || firstLine(c.prompt)
-  if (typeof c.sessionTypeId !== 'string' || c.sessionTypeId === '') return what || 'No prompt yet'
+  const place = c.where === 'global' ? ' in Global' : ''
+  if (typeof c.sessionTypeId !== 'string' || c.sessionTypeId === '') return what ? firstLine(`${what}${place}`) : `No prompt yet${place}`
   const known = refs?.sessionTypes.find((t) => t.id === c.sessionTypeId)
   const type = known ? known.name : refs ? `${c.sessionTypeId} (not found)` : c.sessionTypeId
-  return firstLine(what ? `${type}: ${what}` : type)
+  return firstLine(`${what ? `${type}: ${what}` : type}${place}`)
 }
 
 /**

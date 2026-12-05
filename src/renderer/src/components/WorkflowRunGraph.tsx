@@ -10,7 +10,6 @@ import '@xyflow/react/dist/style.css'
 import type { WorkflowRun } from '../../../shared/model/workflows'
 import { flowEdges, flowNodes, runMarks } from '../workflowFlow'
 import { STEP_NODE_TYPES } from './WorkflowNodeCard'
-import { useWorkflowRefs } from './useWorkflowRefs'
 import type { StepNode } from './WorkflowNodeCard'
 
 /** A module constant: React Flow compares its options by identity */
@@ -22,11 +21,11 @@ const sameCard = (a: StepNode, b: StepNode): boolean =>
 export function WorkflowRunGraph({ run, onPick }: { run: WorkflowRun; onPick(nodeId: string): void }): React.JSX.Element {
   /** The cards last drawn, by id: an unchanged card keeps its object */
   const drawn = useRef(new Map<string, StepNode>())
-  const refs = useWorkflowRefs()
   const { nodes, edges } = useMemo(() => {
     const marks = runMarks(run)
     const graph = { nodes: run.snapshot.nodes, edges: run.snapshot.edges }
-    const cards = flowNodes(graph, [], marks.status, marks.result, refs).map((n): StepNode => {
+    // No project lists (W6a): a snapshot's cards name buttons, types and tags by id, never "(not found)" for one deleted since
+    const cards = flowNodes(graph, [], marks.status, marks.result).map((n): StepNode => {
       const card: StepNode = { ...n, draggable: false, deletable: false, selectable: false }
       const old = drawn.current.get(n.id)
       return old && sameCard(old, card) ? old : card
@@ -36,7 +35,7 @@ export function WorkflowRunGraph({ run, onPick }: { run: WorkflowRun; onPick(nod
       nodes: cards,
       edges: flowEdges(graph, marks.taken).map((e): Edge => ({ ...e, selectable: false, deletable: false }))
     }
-  }, [run, refs])
+  }, [run])
   return (
     <div className="wf-run-graph">
       <ReactFlowProvider>

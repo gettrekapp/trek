@@ -73,9 +73,10 @@ import {
   quickButtonInputsWith,
   quickButtonPicked,
   quickButtonWhereChanged,
-  quickButtonWhereOf
+  quickButtonWhereOf,
+  sessionTypePicked
 } from '../src/renderer/src/workflows.ts'
-import { localTimeZone } from '../src/renderer/src/workflowGraph.ts'
+import { localTimeZone, setConfig } from '../src/renderer/src/workflowGraph.ts'
 import { PR_TRIGGER_EVENTS } from '../src/shared/model/workflows.ts'
 import { checkTestTrigger, sampleTrigger, validateWorkflow, workflowRefsOf } from '../src/shared/workflows/validate.ts'
 
@@ -826,4 +827,20 @@ test('problemsOf / isInvalid / listRowState with refs (W6a): a missing reference
   assert.equal(runBlocked(w), null)
   const ok = { ...w, nodes: w.nodes.map((n) => (n.id === 'b1' ? { ...n, config: { buttonId: 'qb1', where: 'new', inputs: { TICKET: 'T' } } } : n)) }
   assert.equal(isInvalid(ok, REFS), false)
+})
+
+test('sessionTypePicked: "None" takes the key away, never \'\' or null', () => {
+  const g = { nodes: [step('action.startAgent', { prompt: 'p', sessionTypeId: 'st1' })], edges: [] }
+  const none = setConfig(g, 'x', sessionTypePicked('')).nodes[0].config
+  assert.equal('sessionTypeId' in none, false)
+  assert.deepEqual(none, { prompt: 'p' })
+  assert.equal(setConfig(g, 'x', sessionTypePicked('st2')).nodes[0].config.sessionTypeId, 'st2')
+})
+
+test('nodeSummary (W6a): a Global Start agent says " in Global"', () => {
+  assert.equal(nodeSummary(step('action.startAgent', { prompt: 'Fix it', where: 'global' }), REFS), 'Fix it in Global')
+  assert.equal(nodeSummary(step('action.startAgent', { sessionTypeId: 'st1', where: 'global' }), REFS), 'Doctor Chopper in Global')
+  assert.equal(nodeSummary(step('action.startAgent', { sessionTypeId: 'st1', prompt: 'Look', where: 'global' }), REFS), 'Doctor Chopper: Look in Global')
+  assert.equal(nodeSummary(step('action.startAgent', { prompt: '', where: 'global' })), 'No prompt yet in Global')
+  assert.equal(nodeSummary(step('action.startAgent', { prompt: 'Fix it', where: 'worktree' })), 'Fix it')
 })

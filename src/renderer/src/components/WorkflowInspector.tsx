@@ -66,6 +66,7 @@ import {
   quickButtonWhereOf,
   saveNotice,
   schedulePin,
+  sessionTypePicked,
   statusChecks,
   statusSelect,
   supportedTimeZones,
@@ -446,8 +447,7 @@ function StartAgentPlace({ node, disabled, set }: { node: WorkflowNode; disabled
     <>
       <label className="wf-field">
         <span className="wf-field-label">Session type</span>
-        {/* "None" takes the key away: '' would be "Choose a session type, or none" */}
-        <select value={typeId} disabled={disabled} onChange={(e) => set({ sessionTypeId: e.target.value === '' ? undefined : e.target.value })}>
+        <select value={typeId} disabled={disabled} onChange={(e) => set(sessionTypePicked(e.target.value))}>
           <option value="">None</option>
           {typeId !== '' && !types?.some((t) => t.id === typeId) && <option value={typeId}>{typeId} (not in this project)</option>}
           {(types ?? []).map((t) => (
@@ -499,7 +499,7 @@ function QuickButtonFields({ node, draft, scope, disabled, set }: KindProps): Re
       {where === 'step' && <SessionSourceSelect value={text(c.from)} sources={sessionSources(draft, node.id)} disabled={disabled} onChange={(from) => set({ from })} />}
       <label className="wf-field">
         <span className="wf-field-label">Quick button</span>
-        <select value={buttonId} disabled={disabled} onChange={(e) => set(quickButtonPicked(c, refs, e.target.value))}>
+        <select aria-label="Quick button" value={buttonId} disabled={disabled} onChange={(e) => set(quickButtonPicked(c, refs, e.target.value))}>
           <option value="">{choices.length === 0 ? (where === 'global' ? 'The Global panel has no quick buttons' : 'This project has no quick buttons') : 'Choose a quick button'}</option>
           {buttonId !== '' && !button && <option value={buttonId}>{buttonId} (not found)</option>}
           {choices.map((b) => (
