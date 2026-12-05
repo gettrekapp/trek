@@ -30,7 +30,8 @@ const SUBJECT = { repositoryId: 'r1', worktreeId: 'wt1' }
 /**
  * One project (worktree wt1 at /x on branch x). `startSession` records each call in `started` and adds the session (s1, s2…)
  * to its worktree or the Global panel; `startFails(p)` makes a start throw "no agent CLI". `statuses` sets what
- * env.sessionStatus says of a session: a status (an agent runs it), 'gone' (undefined) or 'stopped' (idle, no agent);
+ * env.sessionStatus says of a session: a status (an agent runs it), 'gone' (undefined), 'stopped' (idle, no agent) or
+ * `{ status, running }` as is;
  * absent: working. `calls` records env.call.
  */
 function setup(workflows, { handlers = {}, startFails = () => false } = {}) {
@@ -63,6 +64,7 @@ function setup(workflows, { handlers = {}, startFails = () => false } = {}) {
     },
     sessionStatus: (_p, id) => {
       const v = statuses.has(id) ? statuses.get(id) : 'working'
+      if (typeof v === 'object') return v
       return v === 'gone' ? undefined : v === 'stopped' ? { status: 'idle', running: false } : { status: v, running: true }
     },
     shell: async () => ({ exitCode: 0, stdout: '', stderr: '', timedOut: false })
@@ -279,4 +281,40 @@ test("Start agents: a run whose worktree is gone fails the step", async () => {
   const r = await s.engine.settled('p1', id)
   assert.deepEqual([r.status, r.error], ['failed', "team: this run's worktree is gone"])
   assert.equal(s.started.length, 0)
+})
+
+test("Start agents: a settled agent's status reads as the single-session wait reads it (not run by an agent and not complete: exited)", async () => {
+  // Each status is read when the step resumes (at the last settle), so they are set before the settles
+  const t = setup([line([team()])])
+  const r2 = await t.run()
+  t.statuses.set('s1', { status: 'done', running: false })
+  t.statuses.set('s2', { status: 'complete', running: false })
+  t.statuses.set('s3', { status: 'attention', running: true })
+  for (const id of ['s1', 's2', 's3']) t.engine.onSessionStatus('p1', id, 'done')
+  const done = await t.engine.settled('p1', r2.id)
+  assert.deepEqual(done.steps[1].outputs, { agents: { luffy: { sessionId: 's1', status: 'exited' }, franky: { sessionId: 's2', status: 'complete' }, nami: { sessionId: 's3', status: 'done' } } })
+})
+
+test('Start agents with where Global on a run that has a worktree: Global tabs, and it waits for them', async () => {
+  const s = setup([line([team(three({ where: 'global' }))])])
+  const r = await s.run()
+  assert.equal(r.status, 'waiting', r.error)
+  assert.deepEqual(s.started.map((p) => p.worktreeId), [null, null, null])
+  assert.deepEqual([s.project().repositories[0].worktrees[0].sessions, s.project().globalSessions.map((x) => x.id)], [[], ['s1', 's2', 's3']])
+  assert.deepEqual(r.wait.sessionIds, ['s1', 's2', 's3'])
+  for (const id of ['s1', 's2', 's3']) s.engine.onSessionStatus('p1', id, 'done')
+  const done = await s.engine.settled('p1', r.id)
+  assert.deepEqual([done.status, done.steps[1].inputs.where, done.steps[1].outputs.agents.franky], ['succeeded', 'global', { sessionId: 's2', status: 'done' }])
+})
+
+test('Start agents: on a timeout, an agent that settled and then exited reads exited', async () => {
+  const s = setup([line([team(three({ timeoutMinutes: 1 }))])])
+  const r = await s.run()
+  s.statuses.set('s2', 'done')
+  s.engine.onSessionStatus('p1', 's2', 'done')
+  s.statuses.set('s2', 'gone')
+  await s.tick(60_000)
+  const ended = await s.engine.settled('p1', r.id)
+  assert.equal(ended.error, "team: luffy and nami didn't finish within 1 minute")
+  assert.deepEqual(ended.steps[1].outputs.agents, { luffy: { sessionId: 's1', status: 'timeout' }, franky: { sessionId: 's2', status: 'exited' }, nami: { sessionId: 's3', status: 'timeout' } })
 })

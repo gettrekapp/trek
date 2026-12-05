@@ -302,11 +302,54 @@ export function agentsOf(outputs: Record<string, unknown> | undefined): Record<s
   return Object.fromEntries(Object.entries(raw).flatMap(([key, a]) => (isObject(a) && typeof a.sessionId === 'string' ? [[key, { sessionId: a.sessionId, status: str(a.status) }]] : [])))
 }
 
-/** W7a: a settled agent's status from its session now: its settled status; one busy again `done`; gone or no agent runs it `exited` */
+/**
+ * W7a: a settled agent's status from its session now, read as the single-session wait reads one (the engine's arm): gone,
+ * exited, or no agent runs it (unless it is complete) `exited`; else `done` or `complete`; one busy again `done`
+ */
 function endedStatus(found: { status: string; running: boolean } | undefined): string {
-  if (!found) return 'exited'
-  if (found.status === 'done' || found.status === 'complete' || found.status === 'exited') return found.status
-  return found.running ? 'done' : 'exited'
+  if (!found || found.status === 'exited' || (!found.running && found.status !== 'complete')) return 'exited'
+  return found.status === 'complete' ? 'complete' : 'done'
+}
+
+/** W6a/W7a: an agent to start (Start agent, or one of Start agents'), as `prepareAgent` makes it ready */
+interface PreparedAgent {
+  typeId?: string
+  prompt?: string
+  title?: string
+  llm?: unknown
+  /** What the session got (the step's inputs): the type's first message and name stand in for an empty prompt and title */
+  got: { prompt: string; title: string; sessionTypeId?: string }
+}
+
+/**
+ * W6a/W7a: makes an agent ready to start: its session type looked up now (it follows edits; one gone throws), its prompt and
+ * title rendered. With a type, an empty prompt or title is left out (the type's first message and name); without one, an
+ * empty title is `fallbackTitle`
+ */
+function prepareAgent(ctx: NodeRunContext, a: { sessionTypeId?: unknown; prompt: string; title?: string; llm?: unknown }, fallbackTitle: string): PreparedAgent {
+  const typeId = typeof a.sessionTypeId === 'string' && a.sessionTypeId !== '' ? a.sessionTypeId : undefined
+  const type = typeId !== undefined ? ctx.project.settings.sessionTypes?.find((t) => t.id === typeId) : undefined
+  if (typeId !== undefined && !type) throw new StepError(`the session type ${typeId} isn't in this project any more`)
+  const rendered = renderTemplate(a.prompt, ctx.values)
+  const prompt = typeId !== undefined && rendered.trim() === '' ? undefined : rendered
+  const titled = a.title ? oneLineTitle(renderTemplate(a.title, ctx.values)) : ''
+  const title = titled !== '' ? titled : typeId !== undefined ? undefined : oneLineTitle(fallbackTitle)
+  return {
+    ...(typeId !== undefined ? { typeId } : {}), ...(prompt !== undefined ? { prompt } : {}), ...(title !== undefined ? { title } : {}),
+    ...(a.llm !== undefined ? { llm: a.llm } : {}),
+    got: { prompt: prompt ?? type?.initialMessage ?? '', title: title ?? type?.name ?? '', ...(typeId !== undefined ? { sessionTypeId: typeId } : {}) }
+  }
+}
+
+/** W6a/W7a: starts a prepared agent's session for this step, in `worktreeId` or (null) the Global panel */
+function startPrepared(ctx: NodeRunContext, worktreeId: string | null, a: PreparedAgent): string {
+  return ctx.env.startSession({
+    projectId: ctx.project.id, worktreeId,
+    ...(a.title !== undefined ? { title: a.title } : {}), ...(a.prompt !== undefined ? { prompt: a.prompt } : {}),
+    ...(a.llm !== undefined ? { llm: a.llm } : {}), ...(a.typeId !== undefined ? { sessionTypeId: a.typeId } : {}),
+    context: { kind: 'workflow', workflowId: ctx.run.workflowId, runId: ctx.run.id, nodeId: ctx.node.id },
+    reason: reasonOf(ctx)
+  })
 }
 
 /** W7a: "luffy", "luffy and franky", "luffy, franky and nami" */
@@ -330,17 +373,9 @@ const startAgents: NodeHandler = {
     const global = c.where === 'global'
     const found = global ? undefined : subjectWorktree(ctx.project, ctx.run.subject)
     if (!global && (ctx.run.subject || lostWorktree(ctx.run)) && !found) throw new StepError("this run's worktree is gone")
-    const types = ctx.project.settings.sessionTypes ?? []
     const ready = startAgentsRows(c).map((a) => {
       try {
-        const typeId = typeof a.sessionTypeId === 'string' && a.sessionTypeId !== '' ? a.sessionTypeId : undefined
-        const type = typeId !== undefined ? types.find((t) => t.id === typeId) : undefined
-        if (typeId !== undefined && !type) throw new StepError(`the session type ${typeId} isn't in this project any more`)
-        const rendered = renderTemplate(a.prompt, ctx.values)
-        const prompt = typeId !== undefined && rendered.trim() === '' ? undefined : rendered
-        const titled = a.title ? oneLineTitle(renderTemplate(a.title, ctx.values)) : ''
-        const title = titled !== '' ? titled : typeId !== undefined ? undefined : oneLineTitle(`${ctx.run.workflowName} · ${ctx.node.id} · ${a.key}`)
-        return { key: a.key, typeId, type, prompt, title, llm: a.llm }
+        return { key: a.key, ...prepareAgent(ctx, a, `${ctx.run.workflowName} · ${ctx.node.id} · ${a.key}`) }
       } catch (err) {
         throw new StepError(`couldn't start ${a.key}: ${messageOf(err)}`)
       }
@@ -349,22 +384,16 @@ const startAgents: NodeHandler = {
     for (const a of ready) {
       let sessionId: string
       try {
-        sessionId = ctx.env.startSession({
-          projectId: ctx.project.id, worktreeId: found ? found.worktree.id : null,
-          ...(a.title !== undefined ? { title: a.title } : {}), ...(a.prompt !== undefined ? { prompt: a.prompt } : {}),
-          ...(a.llm !== undefined ? { llm: a.llm } : {}), ...(a.typeId !== undefined ? { sessionTypeId: a.typeId } : {}),
-          context: { kind: 'workflow', workflowId: ctx.run.workflowId, runId: ctx.run.id, nodeId: ctx.node.id },
-          reason: reasonOf(ctx)
-        })
+        sessionId = startPrepared(ctx, found ? found.worktree.id : null, a)
       } catch (err) {
         // The agents already started keep running (as the spec says); the step's record lists them
         throw new StepError(`couldn't start ${a.key}: ${messageOf(err)}`, started.length > 0 ? { agents: Object.fromEntries(started) } : undefined)
       }
       started.push([a.key, { sessionId, status: 'started' }])
     }
-    // What each session got: the type's first message and name stand in for an empty prompt and title (as Start agent's)
+    // What each session got (as Start agent's)
     const inputs = {
-      agents: Object.fromEntries(ready.map((a) => [a.key, { prompt: a.prompt ?? a.type?.initialMessage ?? '', title: a.title ?? a.type?.name ?? '', ...(a.typeId !== undefined ? { sessionTypeId: a.typeId } : {}) }])),
+      agents: Object.fromEntries(ready.map((a) => [a.key, a.got])),
       ...(global ? { where: 'global' } : {})
     }
     const outputs = { agents: Object.fromEntries(started) }
@@ -755,28 +784,14 @@ export const NODE_HANDLERS: Record<NodeKind, NodeHandler> = {
     run: async (ctx) => {
       const c = ctx.node.config
       // W6a: a session type, looked up now (it follows edits); its name and first message stand in for an empty title and prompt
-      const typeId = typeof c.sessionTypeId === 'string' && c.sessionTypeId !== '' ? c.sessionTypeId : undefined
-      if (typeId !== undefined && !ctx.project.settings.sessionTypes?.some((t) => t.id === typeId)) {
-        throw new StepError(`the session type ${typeId} isn't in this project any more`)
-      }
-      const rendered = renderTemplate(str(c.prompt), ctx.values)
-      const prompt = typeId !== undefined && rendered.trim() === '' ? undefined : rendered
-      const titled = str(c.title) ? oneLineTitle(renderTemplate(str(c.title), ctx.values)) : ''
-      const title = titled !== '' ? titled : typeId !== undefined ? undefined : oneLineTitle(`${ctx.run.workflowName} · ${ctx.node.id}`)
+      const agent = prepareAgent(ctx, { sessionTypeId: c.sessionTypeId, prompt: str(c.prompt), title: str(c.title), ...(c.llm !== undefined ? { llm: c.llm } : {}) }, `${ctx.run.workflowName} · ${ctx.node.id}`)
       // W6a: where 'global' starts a Global tab even when the run has a worktree
       const global = c.where === 'global'
       const found = global ? undefined : subjectWorktree(ctx.project, ctx.run.subject)
       if (!global && (ctx.run.subject || lostWorktree(ctx.run)) && !found) throw new StepError("this run's worktree is gone")
-      const sessionId = ctx.env.startSession({
-        projectId: ctx.project.id, worktreeId: found ? found.worktree.id : null,
-        ...(title !== undefined ? { title } : {}), ...(prompt !== undefined ? { prompt } : {}),
-        ...(c.llm !== undefined ? { llm: c.llm } : {}), ...(typeId !== undefined ? { sessionTypeId: typeId } : {}),
-        context: { kind: 'workflow', workflowId: ctx.run.workflowId, runId: ctx.run.id, nodeId: ctx.node.id },
-        reason: reasonOf(ctx)
-      })
+      const sessionId = startPrepared(ctx, found ? found.worktree.id : null, agent)
       // What the session got: the type's first message and name stand in for an empty prompt and title (as the manager does)
-      const type = typeId !== undefined ? ctx.project.settings.sessionTypes?.find((t) => t.id === typeId) : undefined
-      const inputs = { prompt: prompt ?? type?.initialMessage ?? '', title: title ?? type?.name ?? '', ...(typeId !== undefined ? { sessionTypeId: typeId } : {}), ...(global ? { where: 'global' } : {}) }
+      const inputs = { ...agent.got, ...(global ? { where: 'global' } : {}) }
       return sessionStep(ctx, sessionId, inputs, false)
     },
     resume: resumeSessionStep
