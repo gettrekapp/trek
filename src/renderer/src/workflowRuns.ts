@@ -5,6 +5,7 @@ import type { DecisionRecord, RequestOption, RunStatus, RunSubject, StepRecord, 
 import { NODE_DEFS, isNodeKind, requestOptions } from '../../shared/workflows/registry.ts'
 import { mentionsJevFailure } from '../../shared/workflows/decide.ts'
 import { agentSessionsOf } from '../../shared/workflows/runs.ts'
+import { FINDING_STEPS, findingGroups, findingsAt, findingsCountText, fixedLabel, type FindingGroup } from '../../shared/workflows/findings.ts'
 import type { GitWorktreeInfo } from '../../shared/types'
 import { errorCode } from './v2/errors.ts'
 
@@ -90,6 +91,12 @@ export interface StepRow {
   sessionId?: string
   /** W7a: a Start agents step's agents and their sessions (Show <key>) */
   agents?: { key: string; sessionId: string }[]
+  /** W7b: a Start agent or Start agents step's findings (its record's pass), by severity; absent when none */
+  findings?: FindingGroup[]
+  /** W7b: "1 critical, 1 important"; absent when none */
+  findingsText?: string
+  /** W7b: Work through findings' "fixing 3 of 7", "fixed 7 of 7", "no findings" */
+  fixed?: string
   /** A Decide step's record */
   decision?: DecisionRecord
   /** A Decide step's answer as recorded (null: an invalid agent reply sent to low_confidence); absent without one */
@@ -121,28 +128,34 @@ function fields(values: Record<string, unknown> | undefined): StepField[] {
 }
 
 /** The run's steps in the order they ran, labelled from the node registry */
-export function stepRows(run: Pick<WorkflowRun, 'steps'>): StepRow[] {
-  return run.steps.map((s) => ({
-    nodeId: s.nodeId,
-    label: isNodeKind(s.kind) ? NODE_DEFS[s.kind].label : String(s.kind),
-    kind: String(s.kind),
-    status: s.status,
-    startedAt: s.startedAt,
-    ...(s.endedAt !== undefined ? { endedAt: s.endedAt } : {}),
-    ...(s.port ? { port: s.port } : {}),
-    ...(s.error ? { error: s.error } : {}),
-    ...(s.sessionId ? { sessionId: s.sessionId } : {}),
-    ...(s.kind === 'action.startAgents' ? { agents: agentSessionsOf(s.outputs).map(({ key, sessionId }) => ({ key, sessionId })) } : {}),
-    ...(s.decision ? { decision: s.decision } : {}),
-    ...(s.decision && s.outputs && (typeof s.outputs.answer === 'string' || s.outputs.answer === null) ? { answer: s.outputs.answer } : {}),
-    ...(s.kind === 'decide.request' && typeof s.outputs?.answeredBy === 'string' ? { answeredBy: s.outputs.answeredBy } : {}),
-    ...(s.kind === 'decide.request' && s.answeredBy?.kind === 'mcp'
-      ? { answeredByAgent: s.answeredBy.sessionTitle !== undefined ? { sessionTitle: s.answeredBy.sessionTitle } : {} }
-      : {}),
-    ...(s.reads ? { reads: s.reads } : {}),
-    inputs: fields(s.inputs),
-    outputs: fields(s.outputs)
-  }))
+export function stepRows(run: Pick<WorkflowRun, 'steps'> & Partial<Pick<WorkflowRun, 'findings'>>): StepRow[] {
+  return run.steps.map((s, i) => {
+    const found = FINDING_STEPS.includes(s.kind) ? findingsAt(run, i) : undefined
+    const fixed = fixedLabel(s)
+    return {
+      nodeId: s.nodeId,
+      label: isNodeKind(s.kind) ? NODE_DEFS[s.kind].label : String(s.kind),
+      kind: String(s.kind),
+      status: s.status,
+      startedAt: s.startedAt,
+      ...(s.endedAt !== undefined ? { endedAt: s.endedAt } : {}),
+      ...(s.port ? { port: s.port } : {}),
+      ...(s.error ? { error: s.error } : {}),
+      ...(s.sessionId ? { sessionId: s.sessionId } : {}),
+      ...(s.kind === 'action.startAgents' ? { agents: agentSessionsOf(s.outputs).map(({ key, sessionId }) => ({ key, sessionId })) } : {}),
+      ...(found && found.total > 0 ? { findings: findingGroups(found), findingsText: findingsCountText(found) } : {}),
+      ...(fixed ? { fixed } : {}),
+      ...(s.decision ? { decision: s.decision } : {}),
+      ...(s.decision && s.outputs && (typeof s.outputs.answer === 'string' || s.outputs.answer === null) ? { answer: s.outputs.answer } : {}),
+      ...(s.kind === 'decide.request' && typeof s.outputs?.answeredBy === 'string' ? { answeredBy: s.outputs.answeredBy } : {}),
+      ...(s.kind === 'decide.request' && s.answeredBy?.kind === 'mcp'
+        ? { answeredByAgent: s.answeredBy.sessionTitle !== undefined ? { sessionTitle: s.answeredBy.sessionTitle } : {} }
+        : {}),
+      ...(s.reads ? { reads: s.reads } : {}),
+      inputs: fields(s.inputs),
+      outputs: fields(s.outputs)
+    }
+  })
 }
 
 export interface DecisionBar {

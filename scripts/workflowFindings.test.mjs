@@ -11,6 +11,7 @@ import { FINDING_SEVERITIES, MAX_RUN_FINDINGS, WORK_FINDINGS_DEFAULT_PROMPT } fr
 import { KIND_LINES, PALETTE, defaultConfig, newNodeId, paletteGroups } from '../src/renderer/src/workflowGraph.ts'
 import { findingFromToggled, nodeSummary, severitiesToggled, workFindingsWherePicked } from '../src/renderer/src/workflows.ts'
 import { findingSources, scopeForStep, scopePaths } from '../src/renderer/src/workflowScope.ts'
+import { stepRows } from '../src/renderer/src/workflowRuns.ts'
 
 const node = (id, kind, config = {}, extra = {}) => ({ id, kind, position: { x: 0, y: 0 }, config, ...extra })
 const edge = (from, port, to) => ({ id: `${from}-${port}`, from: { node: from, port }, to: { node: to } })
@@ -223,4 +224,22 @@ test("the property list: a Start agent's findings; finding.* only in Work throug
   assert.ok(paths.includes('steps.team.findings.critical') && paths.includes('steps.one.findings.total') && paths.includes('steps.team.findings.items'))
   assert.equal(paths.some((p) => p.startsWith('finding.')), false)
   assert.deepEqual(findingSources(draft, 'fix'), [{ id: 'team', label: 'Start agents · team' }, { id: 'one', label: 'Start agent · one' }])
+})
+
+// ---- The desktop run view (Task 7) ----
+
+test("the run view's rows: a Start agent(s) row's findings by severity and counts; Work through findings' label", () => {
+  const run = {
+    steps: [
+      rec('t', 'trigger.manual'),
+      rec('team', 'action.startAgents', { outputs: { agents: { luffy: { sessionId: 's1', status: 'done' } } } }),
+      rec('fix', 'action.workFindings', { status: 'waiting', outputs: { done: 1, total: 2, sessionId: 's4' }, progress: { index: 1, total: 2 } })
+    ],
+    findings: [f('f1', 'team', 1, 'important', 'Port clash'), f('f2', 'team', 1, 'critical', 'SQL injection', { file: 'a.ts', line: 3 })]
+  }
+  const [, teamRow, fixRow] = stepRows(run)
+  assert.equal(teamRow.findingsText, '1 critical, 1 important')
+  assert.deepEqual(teamRow.findings.map((g) => [g.label, g.items.map((i) => i.title)]), [['Critical', ['SQL injection']], ['Important', ['Port clash']]])
+  assert.equal(fixRow.fixed, 'fixing 2 of 2')
+  assert.equal(Object.hasOwn(stepRows({ steps: [rec('team')] })[0], 'findings'), false)
 })

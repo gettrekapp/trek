@@ -7097,3 +7097,30 @@ span.wf-strip-item { cursor: default; }
   padding-left: 18px;
   overflow-wrap: anywhere;
 }
+/* W7b: a step's findings, by severity */
+.workflow-findings {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 6px 0;
+  overflow-wrap: anywhere;
+}
+.workflow-findings-group h4 {
+  margin: 0 0 2px;
+  font-size: 12px;
+}
+.workflow-findings-group.critical h4 {
+  color: var(--danger);
+}
+.workflow-findings-group.important h4 {
+  color: var(--attention);
+}
+.workflow-findings-group ul {
+  margin: 0;
+  padding-left: 16px;
+}
+.workflow-finding-detail {
+  white-space: pre-wrap;
+  font-size: 12px;
+  margin: 4px 0;
+}
