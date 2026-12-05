@@ -1261,3 +1261,32 @@ test('W7a: a run holding the main checkout, waiting on its Start agents, is canc
   assert.deepEqual(s.calls.filter(([m]) => /session\.(stop|close|kill)/.test(m)), [])
   assert.deepEqual(run.steps.at(-1).outputs, { agents: { luffy: { sessionId: 's1', status: 'started' }, nami: { sessionId: 's2', status: 'started' } } })
 })
+
+test('W7b: a run whose Work through findings ran again for its next finding, then whose Promote is woken from its wait: each runs in its own record', async () => {
+  const statuses = new Map()
+  const s = setup([line([
+    node('one', 'action.startAgent', { prompt: 'Review', wait: true }),
+    node('fix', 'action.workFindings', { from: ['one'], where: 'new', prompt: 'Fix {{ finding.title }}' }),
+    node('pr', 'action.promote', { timeoutMinutes: 5 }), ask()
+  ])], { env: { sessionStatus: (_p, id) => ({ status: statuses.get(id) ?? 'working', running: true }) } })
+  s.git.main = 'other'
+  const id = s.start()
+  await until(() => s.run(id).wait?.kind === 'session', 'the reviewer wait')
+  for (const title of ['A', 'B']) assert.equal(s.engine.reportFinding('p1', id, 'one', 's1', { severity: 'critical', title }).ok, true)
+  // The fixer has settled before its wait is armed: the step runs again at once for B
+  statuses.set('s2', 'done')
+  s.engine.onSessionStatus('p1', 's1', 'done')
+  await until(() => s.run(id).steps.find((x) => x.nodeId === 'fix')?.progress?.index === 1 && s.run(id).status === 'waiting', 'the second finding sent')
+  assert.deepEqual(s.calls.filter(([m]) => m === 'session.sendPrompt').map(([, p]) => p.text), ['Fix B'])
+  s.engine.onSessionStatus('p1', 's2', 'working')
+  s.engine.onSessionStatus('p1', 's2', 'done')
+  await until(() => s.run(id).wait?.kind === 'primary', 'the primary wait')
+  s.git.main = 'main'
+  await s.tick(10_000)
+  await until(() => s.run(id).wait?.kind === 'decision', 'the promote after the poll')
+  const run = s.run(id)
+  assert.deepEqual(run.steps.map((x) => [x.nodeId, x.status]), [['t', 'succeeded'], ['one', 'succeeded'], ['fix', 'succeeded'], ['pr', 'succeeded'], ['ask', 'waiting']])
+  assert.deepEqual(run.steps.find((x) => x.nodeId === 'fix').outputs, { done: 2, total: 2, sessionId: 's2' })
+  assert.equal(run.primary.branch, 'x')
+  assert.equal(s.git.promotes.length, 1)
+})

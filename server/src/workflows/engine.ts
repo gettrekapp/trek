@@ -104,6 +104,8 @@ export class WorkflowEngine {
   private readonly recheck = new Set<string>()
   /** W6b: runIds woken from a primary wait: their next loop runs that Promote step again, in its own record */
   private readonly woken = new Map<string, PrimaryTurn & { projectId: string }>()
+  /** W7b: runIds whose last step runs again in its own record (a Work through findings step's next finding) */
+  private readonly continuing = new Set<string>()
   /** W6b: keys whose last queue look failed (logged once until a look works) */
   private readonly freeFailed = new Set<string>()
   /** W6b: the poll's timer while any run waits for a main checkout */
@@ -396,7 +398,11 @@ export class WorkflowEngine {
   /** The project was deleted (its runs go with it): steps still running are stopped and timers dropped */
   forgetProject(projectId: string): void {
     for (const [runId, s] of [...this.stepping]) if (s.projectId === projectId) this.abortStep(runId)
-    for (const run of this.deps.runs.active()) if (run.projectId === projectId) this.disarm(run.id)
+    for (const run of this.deps.runs.active()) {
+      if (run.projectId !== projectId) continue
+      this.disarm(run.id)
+      this.continuing.delete(run.id)
+    }
     for (const [runId, c] of [...this.readCache]) if (c.projectId === projectId) this.readCache.delete(runId)
     for (const [key] of [...this.taking]) if (key.startsWith(`${projectId}\n`)) this.taking.delete(key)
     for (const [runId, w] of [...this.woken]) if (w.projectId === projectId) this.woken.delete(runId)
@@ -466,10 +472,12 @@ export class WorkflowEngine {
         const turn = this.woken.get(run.id)
         this.woken.delete(run.id)
         const woken: PrimaryTurn | undefined = turn && { queuedAt: turn.queuedAt, timeoutAt: turn.timeoutAt }
+        // W7b: a Work through findings step runs again for its next finding, in its own record
+        const going = this.continuing.delete(run.id)
         const last = run.steps.at(-1)
         let node: WorkflowNode | undefined
         let step: StepRecord
-        if (woken) {
+        if (woken || going) {
           node = last && this.nodeOf(run, last.nodeId)
           if (!last || !node) return this.end(run, 'failed', 'internal error: the waiting step is missing')
           step = last
@@ -595,6 +603,16 @@ export class WorkflowEngine {
     if (result.sessionId) step.sessionId = result.sessionId
     if (result.outputs) step.outputs = result.outputs
     if ('decision' in result && result.decision) step.decision = result.decision
+    if (result.progress) step.progress = result.progress
+    if ('again' in result) {
+      // W7b: the same record runs again in the run's next loop (the resume that returned it kicks the run; a loop that is
+      // still moving runs again through kick's `again`)
+      step.status = 'running'
+      run.status = 'running'
+      this.continuing.add(run.id)
+      this.save(run)
+      return
+    }
     if ('wait' in result) {
       step.status = 'waiting'
       run.status = 'waiting'
@@ -1032,6 +1050,7 @@ export class WorkflowEngine {
     this.abortStep(run.id)
     this.readCache.delete(run.id)
     this.woken.delete(run.id)
+    this.continuing.delete(run.id)
     if (!keepTurn) this.releaseTakes(run.id)
     const wait = run.wait
     run.status = status
