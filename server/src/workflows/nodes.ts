@@ -150,6 +150,8 @@ export type NodeResult =
 
 export type WaitEvent =
   | { kind: 'session'; status: 'done' | 'complete' | 'exited' }
+  /** W7a: every session of a `sessions` wait has settled */
+  | { kind: 'sessions' }
   | { kind: 'time' }
   | { kind: 'timeout' }
   /**
@@ -194,6 +196,8 @@ export interface NodeRunContext {
   primary?: PrimaryQueue
   /** W6b: set when a Promote step runs again after its primary wait was woken */
   woken?: PrimaryTurn
+  /** W7a: in a resume, the wait the step left (the engine has already taken it off the run): a `sessions` wait's `settled` */
+  wait?: WaitCondition
 }
 
 export interface NodeHandler {
