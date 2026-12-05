@@ -8,7 +8,7 @@ import { TopicHub } from '../server/src/topicHub.ts'
 import { ProjectState } from '../server/src/projects/state.ts'
 import { WorkflowRunStore } from '../server/src/workflows/runStore.ts'
 import { WorkflowEngine, pendingDecisionsOf } from '../server/src/workflows/engine.ts'
-import { NODE_HANDLERS } from '../server/src/workflows/nodes.ts'
+import { NODE_HANDLERS, speakHandler } from '../server/src/workflows/nodes.ts'
 import { HistoryStore } from '../server/src/history/store.ts'
 import { describeEvent } from '../src/shared/historyText.ts'
 import { historyLevel, HISTORY_FEED_TYPES } from '../src/shared/historyLevel.ts'
@@ -991,11 +991,12 @@ const w6 = (steps, over = {}) => workflow(
   over
 )
 /** A setup whose startSession records its calls and adds the session to the project (where a later step finds it) */
-function setupW6(workflows, { call, env = {} } = {}) {
+function setupW6(workflows, { call, env = {}, handlers } = {}) {
   const started = []
   const calls = []
   let s
   s = setup(workflows, {
+    ...(handlers ? { handlers } : {}),
     call: call ?? (async (_p, method, params) => {
       calls.push({ method, params })
       if (method !== 'worktree.create') return null
@@ -1278,4 +1279,22 @@ test('Speak (W6a): a cancel while it speaks cancels the run (not "Couldn\'t spea
     const run = s.runs.get('p1', id)
     assert.deepEqual([run.status, run.error, run.steps.at(-1).nodeId, run.steps.at(-1).status], ['cancelled', undefined, 'sp', 'cancelled'], String(ignoreAbort))
   }
+})
+
+test('Speak (W6a): emoji are cut whole, within 400 UTF-16 units (the voice plugin\'s limit)', async () => {
+  const { run, said } = await speakRun('😀'.repeat(300), async () => ({ played: true, windows: 1 }))
+  assert.equal(run.status, 'succeeded', run.error)
+  assert.equal(said[0][1], '😀'.repeat(200))
+  assert.ok(said[0][1].length <= 400)
+})
+
+test('Speak (W6a): a speaker that never answers times out: "Couldn\'t speak: timed out"', async () => {
+  let aborted = false
+  const s = setupW6([w6([node('sp', 'action.speak', { text: 'Done' })])], {
+    handlers: { 'action.speak': speakHandler(20) },
+    env: { speak: (_p, _t, _s, signal) => { signal?.addEventListener('abort', () => { aborted = true }); return new Promise(() => {}) } }
+  })
+  const run = await s.run()
+  assert.deepEqual([run.status, run.steps[1].error], ['failed', "Couldn't speak: timed out"])
+  assert.equal(aborted, true, 'the speaker\'s signal is aborted at the timeout')
 })

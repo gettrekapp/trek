@@ -395,8 +395,8 @@ export interface PluginMcpTool {
   call(args: Record<string, unknown>, ctx: { projectId: string; signal?: AbortSignal }): unknown
 }
 
-/** The longest text a Speaker says (one to three short sentences); the voice plugin's speak_summary limit */
-export const MAX_SPOKEN_CHARS = 400
+/** The longest text a Speaker says, and the text a Speak step says (W6a; their own pure module, for clients) */
+export { MAX_SPOKEN_CHARS, spokenText } from './speech.ts'
 
 /** Says text aloud in the windows that have the project open (Workflows W6a: the Speak step) */
 export interface Speaker {

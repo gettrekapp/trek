@@ -14,7 +14,8 @@ import { quickButtonOf, quickButtonText } from '../../../src/shared/workflows/qu
 import { JEV_NEEDS_KEY, afterJevFailed, agentPrompt, agentRetryPrompt, decideStateOf, fromJev, jevQuestion, parseAgentReply, type DecideAnswer } from '../../../src/shared/workflows/decide.ts'
 import { DEFAULT_AGENT_ID } from '../../../src/shared/plugins/agents.ts'
 import type { DecisionReply, DecisionRequest } from '../../../src/shared/plugins/decisions.ts'
-import { MAX_SPOKEN_CHARS, type TicketDetails } from '../../../src/shared/plugins/server.ts'
+import type { TicketDetails } from '../../../src/shared/plugins/server.ts'
+import { spokenText } from '../../../src/shared/plugins/speech.ts'
 import { withTimeout } from './ticketWrites.ts'
 import type { PrRemote } from '../../../src/shared/workflows/reads.ts'
 
@@ -304,17 +305,17 @@ const setTicketStatus: NodeHandler = {
   }
 }
 
-/** W6a: how long a Speak step waits for its speech (synthesis included) */
-const SPEAK_TIMEOUT_MS = 30_000
+/** W6a: how long a Speak step waits for its speech (synthesis included); over the voice plugin's own 30 s request timeout, so the provider's wins */
+export const SPEAK_TIMEOUT_MS = 35_000
 
 /**
  * Speak (W6a): renders the text, collapses its whitespace, cuts it to MAX_SPOKEN_CHARS and says it through the
  * project's speaker (the voice plugin), as `Workflow: <name>`. Nobody listening still succeeds (played false).
- * A cancel stays the engine's cancel, never "Couldn't speak".
+ * A cancel stays the engine's cancel, never "Couldn't speak". `timeoutMs`: SPEAK_TIMEOUT_MS (tests pass a short one).
  */
-const speak: NodeHandler = {
+export const speakHandler = (timeoutMs = SPEAK_TIMEOUT_MS): NodeHandler => ({
   run: async (ctx) => {
-    const text = Array.from(renderTemplate(str(ctx.node.config.text), ctx.values).replace(/\s+/g, ' ').trim()).slice(0, MAX_SPOKEN_CHARS).join('').trim()
+    const text = spokenText(renderTemplate(str(ctx.node.config.text), ctx.values))
     if (text === '') throw new StepError('nothing to say')
     let speaks = true
     let r: { played: boolean; windows: number } | null
@@ -323,7 +324,7 @@ const speak: NodeHandler = {
         const pending = ctx.env.speak?.(ctx.project.id, text, `Workflow: ${ctx.run.workflowName}`, signal)
         if (!pending) speaks = false
         return pending ?? Promise.resolve(null)
-      }, SPEAK_TIMEOUT_MS, ctx.signal)
+      }, timeoutMs, ctx.signal)
     } catch (err) {
       if (ctx.signal?.aborted) throw err // a cancel stays a cancel
       if ((err as { code?: unknown } | null)?.code === 'NOT_CONFIGURED') throw new StepError("Voice isn't set up on this server")
@@ -332,7 +333,7 @@ const speak: NodeHandler = {
     if (!speaks || !r) throw new StepError('No plugin can speak in this project')
     return { port: 'next', inputs: { text }, outputs: { played: r.played === true, windows: typeof r.windows === 'number' ? r.windows : 0 } }
   }
-}
+})
 
 /**
  * Comment on PR (W3b, PROTOCOL.md "Writes"): renders the body and posts it on the subject worktree's
@@ -570,7 +571,7 @@ export const NODE_HANDLERS: Record<NodeKind, NodeHandler> = {
   'action.commentOnPr': commentOnPr,
   'action.quickButton': runQuickButton,
   'action.customTags': customTags,
-  'action.speak': speak,
+  'action.speak': speakHandler(),
   'decide.ask': { run: decide },
   'decide.request': requestDecision
 }

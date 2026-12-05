@@ -456,3 +456,29 @@ test('speaker (W6a): ElevenLabs failing is UPSTREAM with the plugin\'s message, 
     return true
   })
 })
+
+test('speaker (W6a): an aborted signal says nothing: no request, no event, the abort\'s reason (not UPSTREAM)', async (t) => {
+  const s = await projectSetup(t)
+  const got = []
+  s.hub.subscribe(`project:${s.projectId}`, { send() {}, event: (event, payload) => (got.push([event, payload]), true) })
+  const c = new AbortController()
+  c.abort(new Error('cancelled'))
+  await assert.rejects(s.registry.speaker(s.projectId).speak(s.projectId, 'Done', 'Workflow: Ship', c.signal), (err) => {
+    assert.equal(err.message, 'cancelled')
+    assert.equal(err.code, undefined)
+    return true
+  })
+  assert.equal(s.voiceStub.requests.length, 0)
+  assert.deepEqual(got, [])
+})
+
+test('speaker (W6a): a signal aborted while it synthesizes plays nothing', async (t) => {
+  const s = await projectSetup(t)
+  const got = []
+  s.hub.subscribe(`project:${s.projectId}`, { send() {}, event: (event, payload) => (got.push([event, payload]), true) })
+  const c = new AbortController()
+  const speaking = s.registry.speaker(s.projectId).speak(s.projectId, 'Done', 'Workflow: Ship', c.signal)
+  c.abort(new Error('cancelled'))
+  await assert.rejects(speaking, /cancelled|abort/i)
+  assert.deepEqual(got, [])
+})

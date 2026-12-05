@@ -34,4 +34,4 @@ export interface VoiceSummaryEvent {
 }
 
 /** The longest text synthesized (the speak_summary tool's limit): one to three short sentences; the contract's Speaker limit (W6a). */
-export { MAX_SPOKEN_CHARS } from '../../../src/shared/plugins/server.ts'
+export { MAX_SPOKEN_CHARS } from '../../../src/shared/plugins/speech.ts'

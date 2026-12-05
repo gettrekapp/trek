@@ -55,11 +55,14 @@ export function setupVoice(host: ServerPluginHost, options: { fetch?: typeof fet
     fetch: options.fetch
   })
   /** synthesize → emit, once ready and someone listens; the event names its session, or its source when no session spoke (W6a) */
-  const say = async (projectId: string, text: string, from: { sessionId: string; source?: string }) => {
+  const say = async (projectId: string, text: string, from: { sessionId: string; source?: string }, signal?: AbortSignal) => {
     if (!ready(voice)) return NOT_SET_UP
     // Only the windows emit reaches: an MCP tool call's no-op subscriber hears nothing.
     if (host.subscriberCount(projectId) === 0) return NOBODY
-    const audio = Buffer.from(await voice.synthesize(text)).toString('base64')
+    // A Speak step cancelled or timed out (W6a) says nothing: checked before synthesizing and again before it plays
+    signal?.throwIfAborted()
+    const audio = Buffer.from(await voice.synthesize(text, signal)).toString('base64')
+    signal?.throwIfAborted()
     const event: VoiceSummaryEvent = { projectId, sessionId: from.sessionId, ...(from.source ? { source: from.source } : {}), text, audio }
     const windows = host.emit(projectId, 'summary', event)
     // A project switched off for this plugin while it synthesized lands here too (emit reaches no one).
@@ -67,17 +70,22 @@ export function setupVoice(host: ServerPluginHost, options: { fetch?: typeof fet
   }
   /** Workflows W6a: a Speak step's text, through the same steps as speak_summary */
   const speaker: Speaker = {
-    speak: async (projectId, text, source) => {
-      if (!ready(voice)) throw pluginError('NOT_CONFIGURED', "Voice isn't set up on this server")
+    speak: async (projectId, text, source, signal) => {
+      const notSetUp = (): Error => pluginError('NOT_CONFIGURED', "Voice isn't set up on this server")
+      if (!ready(voice)) throw notSetUp()
       const spoken = requireSpokenText(text, 'text')
       let r: Awaited<ReturnType<typeof say>>
       try {
-        r = await say(projectId, spoken, { sessionId: '', source })
+        r = await say(projectId, spoken, { sessionId: '', source }, signal)
       } catch (err) {
+        if (signal?.aborted) throw err // a cancel or timeout stays one
         // ElevenLabs' own words (voiceService never puts the key in a message)
         throw pluginError('UPSTREAM', err instanceof Error ? err.message : String(err))
       }
-      return 'windows' in r ? { played: true, windows: r.windows } : { played: false, windows: 0, reason: r.reason }
+      if ('windows' in r) return { played: true, windows: r.windows }
+      // Set up when it started, not any more (the key cleared meanwhile)
+      if (r === NOT_SET_UP) throw notSetUp()
+      return { played: false, windows: 0, reason: r.reason }
     }
   }
   return {
