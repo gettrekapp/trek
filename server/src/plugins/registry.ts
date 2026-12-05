@@ -18,7 +18,7 @@ import {
   type PluginSettingValues
 } from '../../../src/shared/plugins/manifest.ts'
 import { agentProblem, type AgentProvider } from '../../../src/shared/plugins/agents.ts'
-import type { PluginHandler, PluginInstance, PluginStreamHandler, PluginMcpTool, PluginWorktree, PrServerProvider, ServerPlugin, ServerPluginHost, TicketWriter, WorktreeLifecycle } from '../../../src/shared/plugins/server.ts'
+import type { PluginHandler, PluginInstance, PluginStreamHandler, PluginMcpTool, PluginWorktree, PrServerProvider, ServerPlugin, ServerPluginHost, Speaker, TicketWriter, WorktreeLifecycle } from '../../../src/shared/plugins/server.ts'
 import type { TicketProvider } from '../../../src/shared/plugins/tickets.ts'
 import type { DecisionProvider } from '../../../src/shared/plugins/decisions.ts'
 import type { ActivityEvent } from '../../../src/shared/plugins/activity.ts'
@@ -175,6 +175,8 @@ export interface PluginRegistry {
   prProviders(projectId: string): PrServerProvider[]
   /** The decision provider of the first plugin on in the project that has one (Workflows W2a), or null */
   decisionProvider(projectId: string): DecisionProvider | null
+  /** The speaker of the first plugin on in the project that has one (Workflows W6a), or null */
+  speaker(projectId: string): Speaker | null
   /** The ticket writers of the plugins on in the project, in registration order (Workflows W3b); each one's id is its ticket provider's */
   ticketWriters(projectId: string): TicketWriter[]
   /** A set-up plugin's name, as its manifest gives it ('Azure DevOps'), for a step's message; undefined when it is not set up here (Workflows W3b) */
@@ -553,6 +555,12 @@ export function createPluginRegistry(options: PluginRegistryOptions): PluginRegi
       instance.dispose?.()
       continue
     }
+    if (instance.speaker && typeof instance.speaker.speak !== 'function') {
+      refuse('its speaker has no speak function')
+      dropActivity(manifest.id)
+      instance.dispose?.()
+      continue
+    }
     // Workflows W3b: a ticket writer writes its own tracker's tickets, so it comes with that tracker's provider
     const writer = instance.ticketWriter
     const writerProblem = !writer
@@ -724,6 +732,7 @@ export function createPluginRegistry(options: PluginRegistryOptions): PluginRegi
     ticketProviders: (projectId) => on(projectId).flatMap((e) => (e.instance.ticketProvider ? [e.instance.ticketProvider] : [])),
     prProviders: (projectId) => on(projectId).flatMap((e) => (e.instance.prProvider ? [e.instance.prProvider] : [])),
     decisionProvider: (projectId) => on(projectId).find((e) => e.instance.decisionProvider)?.instance.decisionProvider ?? null,
+    speaker: (projectId) => on(projectId).find((e) => e.instance.speaker)?.instance.speaker ?? null,
     ticketWriters: (projectId) => on(projectId).flatMap((e) => (e.instance.ticketWriter ? [e.instance.ticketWriter] : [])),
     pluginName: (pluginId) => entries.get(pluginId)?.manifest.name,
     lifecycles: () => [...entries.values()].flatMap((e) => (e.instance.worktreeLifecycle ? [{ id: e.manifest.id, lifecycle: e.instance.worktreeLifecycle }] : [])),

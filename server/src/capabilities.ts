@@ -24,6 +24,8 @@ import { CAPABILITY } from '../../src/shared/protocolV2.ts'
  * `workflowTicketTrigger` (W3c): the `trigger.ticket` node kind (the server's ticket watch), its runs'
  * `by: 'ticket'` and `trigger.from` / `to` / `byWorkflow`, and `workflow.run`'s ticket test event.
  * `workflowData` (W5): workflows' ticket and PR fields beyond their ids, `StepRecord.reads`, the PR trigger's `opened` event.
+ * `workflowTrekSteps` (W6a): the `action.quickButton`, `action.customTags` and `action.speak` node kinds, and Start
+ * agent's `sessionTypeId` / `where`.
  * `tasks`: `task.*`, `Project.tasks` and the `tasksEnabled` setting.
  * `history`: `history.list` and the
  * `history.added` event, the worktree history. `projectHistory` (All History): `history.list`'s
@@ -54,6 +56,7 @@ export const STATIC_CAPABILITIES: readonly string[] = [
   CAPABILITY.workflowWrites,
   CAPABILITY.workflowTicketTrigger,
   CAPABILITY.workflowData,
+  CAPABILITY.workflowTrekSteps,
   CAPABILITY.tasks,
   CAPABILITY.history,
   CAPABILITY.projectHistory,

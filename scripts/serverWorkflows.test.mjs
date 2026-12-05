@@ -361,6 +361,10 @@ test('welcome lists workflowData (W5)', () => {
   assert.ok(welcomeCapabilities(false).includes('workflowData'))
 })
 
+test('welcome lists workflowTrekSteps (W6a)', () => {
+  assert.ok(welcomeCapabilities(false).includes('workflowTrekSteps'))
+})
+
 test('workflow.run (W3c): a ticket trigger runs on a from/to test event, on a worktree that links a ticket', async () => {
   const s = setup()
   const ticket = draft({ nodes: [node('t', 'trigger.ticket', { to: ['In Review'], from: [] }), node('end', 'logic.end')] })
@@ -506,4 +510,66 @@ test('W4a: an MCP caller\'s session id and title and its reason are bounded as h
   await s.workflows.settled('p1', second)
   assert.equal((await s.call('workflowRun.cancel', { runId: second }, long)).ok, true)
   assert.deepEqual((await s.call('workflowRun.get', { runId: second })).result.run.cancelledBy, bounded)
+})
+
+test('workflow.save (W6a): a typed Start agent with Wait needs a first message; a quick button in a Global step\'s tab is a Global one', async () => {
+  const s = setup()
+  s.projects.apply('p1', (d) => {
+    d.settings.terminalButtons = [{ id: 'qb1', label: 'Fix', text: 'Fix it' }]
+    d.settings.globalTerminalButtons = [{ id: 'gb1', label: 'Ask', text: 'Ask it' }]
+    d.settings.sessionTypes = [{ id: 'st1', name: 'Review', systemPrompt: '' }, { id: 'st2', name: 'Greet', systemPrompt: '', initialMessage: 'Hello' }]
+  })
+  const flow = (steps) => draft({
+    nodes: [node('t', 'trigger.manual'), ...steps, node('end', 'logic.end')],
+    edges: [['t', steps[0].id], ...steps.map((st, i) => [st.id, steps[i + 1]?.id ?? 'end'])].map(([from, to], i) => ({ id: `e${i}`, from: { node: from, port: 'next' }, to: { node: to } }))
+  })
+  const save = async (steps) => (await s.call('workflow.save', { workflow: flow(steps) })).result
+  const silent = await save([node('a', 'action.startAgent', { prompt: '', sessionTypeId: 'st1', wait: true })])
+  assert.deepEqual(silent.problems, [{ severity: 'error', nodeId: 'a', field: 'prompt', message: 'Review has no first message: give a Prompt, or turn off Wait' }])
+  assert.equal(s.projects.require('p1').workflows.find((w) => w.id === silent.id).enabled, false)
+  assert.deepEqual((await save([node('a', 'action.startAgent', { prompt: '', sessionTypeId: 'st2', wait: true })])).problems, [])
+  const inGlobal = (buttonId) => save([node('a', 'action.startAgent', { prompt: 'go', where: 'global' }), node('q', 'action.quickButton', { buttonId, where: 'step', from: 'a' })])
+  assert.deepEqual((await inGlobal('gb1')).problems, [])
+  assert.deepEqual((await inGlobal('qb1')).problems, [{ severity: 'error', nodeId: 'q', field: 'buttonId', message: "that quick button isn't in this project" }])
+})
+
+test('workflow.save (W6a): a step naming a quick button, session type or custom tag the project lacks is a problem; a run starts anyway and the step fails', async () => {
+  const s = setup()
+  s.projects.apply('p1', (d) => {
+    d.settings.terminalButtons = [{ id: 'qb1', label: 'Fix', text: 'Fix {TICKET}' }]
+    d.settings.sessionTypes = [{ id: 'st1', name: 'Review', systemPrompt: '' }]
+    d.settings.customTags = [{ id: 'ct1', name: 'Hot', color: '#ff0000' }]
+  })
+  const flow = (config) => draft({
+    nodes: [node('t', 'trigger.manual'), node('q', 'action.quickButton', { where: 'new', ...config }), node('end', 'logic.end')],
+    edges: [{ id: 'e1', from: { node: 't', port: 'next' }, to: { node: 'q' } }, { id: 'e2', from: { node: 'q', port: 'next' }, to: { node: 'end' } }]
+  })
+  const gone = await s.call('workflow.save', { workflow: flow({ buttonId: 'gone' }) })
+  assert.deepEqual(gone.result.problems, [{ severity: 'error', nodeId: 'q', field: 'buttonId', message: "that quick button isn't in this project" }])
+  assert.equal(s.projects.require('p1').workflows.find((w) => w.id === gone.result.id).enabled, false)
+  const unfilled = await s.call('workflow.save', { workflow: flow({ buttonId: 'qb1' }) })
+  assert.deepEqual(unfilled.result.problems.map((p) => [p.severity, p.field]), [['error', 'inputs.TICKET']])
+  const ok = await s.call('workflow.save', { workflow: flow({ buttonId: 'qb1', inputs: { TICKET: 'ENG-1' } }) })
+  assert.deepEqual(ok.result.problems, [])
+  assert.equal(s.projects.require('p1').workflows.find((w) => w.id === ok.result.id).enabled, true)
+  // A worktree button's id under where 'global' names the Global list, which lacks it
+  const globalWhere = await s.call('workflow.save', { workflow: flow({ buttonId: 'qb1', where: 'global', inputs: { TICKET: 'ENG-1' } }) })
+  assert.deepEqual(globalWhere.result.problems, [{ severity: 'error', nodeId: 'q', field: 'buttonId', message: "that quick button isn't in this project" }])
+  // Session type and custom tags
+  const typed = await s.call('workflow.save', { workflow: draft({
+    nodes: [node('t', 'trigger.manual'), node('a', 'action.startAgent', { prompt: 'hi', sessionTypeId: 'nope' }), node('c', 'action.customTags', { add: ['ct1', 'zz'], remove: [] }), node('end', 'logic.end')],
+    edges: [{ id: 'e1', from: { node: 't', port: 'next' }, to: { node: 'a' } }, { id: 'e2', from: { node: 'a', port: 'next' }, to: { node: 'c' } }, { id: 'e3', from: { node: 'c', port: 'next' }, to: { node: 'end' } }]
+  }) })
+  assert.deepEqual(typed.result.problems.map((p) => [p.severity, p.nodeId, p.field, p.message]), [
+    ['error', 'a', 'sessionTypeId', "that session type isn't in this project"],
+    ['warning', 'c', 'add', "a tag isn't in this project any more (zz)"]
+  ])
+  // The button deleted after the save: a run by hand starts, and the step fails
+  s.projects.apply('p1', (d) => { d.settings.terminalButtons = [] })
+  const ran = await s.call('workflow.run', { workflowId: ok.result.id, worktreeId: 'wt1' })
+  assert.equal(ran.ok, true, JSON.stringify(ran))
+  const run = await s.workflows.settled('p1', ran.result.runId)
+  assert.equal(run.status, 'failed')
+  const step = run.steps.find((x) => x.nodeId === 'q')
+  assert.deepEqual([step.status, step.error], ['failed', "the quick button qb1 isn't in this project any more"])
 })

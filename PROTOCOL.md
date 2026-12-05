@@ -152,6 +152,7 @@ new optional field needs no capability: its absence says enough.
 | `workflowWrites` | Workflows' writes (see [Workflows](#workflows), "Writes"): the `action.setTicketStatus` and `action.commentOnPr` node kinds, `workflow.ticketStatuses`, the PR trigger's `approved` and `changesRequested` events, and the `ticket.status` and `pr.comment` history kinds. A client without it offers neither step nor the two events; a server without it refuses the two kinds as unknown and the two events as not PR events. A client without it that edits a PR trigger already holding `approved` or `changesRequested` drops them on save |
 | `workflowTicketTrigger` | Workflows' ticket trigger (see [Workflows](#workflows), "Ticket trigger"): the `trigger.ticket` node kind, runs started `by: ticket` with `trigger.from`, `trigger.to` and `trigger.byWorkflow`, and `workflow.run`'s ticket test event. A client without it doesn't offer the trigger (a stored one shows as needing a newer server); a server without it refuses the kind as unknown |
 | `workflowData` | Workflows' ticket and PR data (see [Workflows](#workflows), "Ticket and PR data"): the `ticket.*` and `pr.*` fields beyond `ticket.id`, `pr.url` and `pr.watched` (read by the server just before a step that uses them), `StepRecord.reads`, the PR trigger's `opened` event and `BranchData.prOpenPending` / `prOpenPendingAt`. A client without it doesn't offer `opened`; a server without it refuses `opened` as not a PR event, and its checker knows none of the remote fields (an expression using one is a problem). A client without it (a pre-W5 desktop or phone) checks a workflow locally with the same pre-W5 checker, so it shows a workflow that uses a remote field or `opened` as not runnable (`Can't run: …`); a desktop without it that edits a PR trigger already holding `opened` drops it on save |
+| `workflowTrekSteps` | Workflows' Trek steps (W6a; see [Workflows](#workflows), "Trek steps"): the `action.quickButton`, `action.customTags` and `action.speak` node kinds, and Start agent's `sessionTypeId` and `where`. A client without it doesn't offer them (the desktop shows Start agent's two fields as needing a newer server and keeps their stored values); a server without it refuses the three kinds as unknown (`BAD_REQUEST`) and ignores the Start agent fields (its engine never reads them, and a save keeps a node's unknown config keys), so there a typed Start agent with an empty Prompt is the problem `Prompt is required`. A client without it (a pre-W6a desktop or phone) checks a workflow with its own checker and shows one that uses the new kinds as not runnable (`Can't run: unknown step kind action.speak`), and one whose typed Start agent has an empty Prompt likewise (`Prompt is required`). A pre-W6a desktop that edits a Start agent step keeps `sessionTypeId` and `where`: its inspector merges each change into the stored config (`setConfig`), so keys it doesn't know survive the save. It labels a Speak step's clip `Test` (below) |
 | `history` | `history.list` and the `history.added` event (the worktree history, see [Worktree history](#worktree-history)) |
 | `projectHistory` | `history.list`'s project feed (no branch, or `scope: 'feed'`), and automation, workflow, task and session entries in the history (see [Project history](#project-history)); a client without it hides the project's History page |
 | `ui` | Clients say what they show (see [What a client shows](#what-a-client-shows)): `ui.report`, the event `ui.focus`, and the MCP tools `get_selected_worktree` and `focus_session` |
@@ -1475,8 +1476,8 @@ returns the current `id`, `version` and `problems`.
 | `logic.end` | `outcome?`: `succeeded` (default) or `failed` | none | none |
 | `logic.wait` | `minutes` (1-10080); waits | none | `next` |
 | `action.createWorktree` | `repositoryId`, `branch` (template): `worktree.create` with a new branch; the new worktree becomes the run's subject | `worktreeId`, `branch` | `next` |
-| `action.startAgent` | `prompt` (template), `title?` (template; newlines and tabs become single spaces, then cut to 80 characters), `llm?`, `wait?`, `timeoutMinutes?` (1-1440, default 60) | `sessionId`, `status` (`started`, or with `wait` `done` / `complete` / `exited` / `timeout`) | `next` |
-| `action.sendPrompt` | `from` (the id of a Start agent step that ran before on every path, whose session gets the prompt), `prompt` (template), `wait?`, `timeoutMinutes?` (1-1440, default 60) | `status` | `next` |
+| `action.startAgent` | `prompt` (template; with a `sessionTypeId` it may be empty), `title?` (template; newlines and tabs become single spaces, then cut to 80 characters), `llm?`, with `workflowTrekSteps` `sessionTypeId?` (a session type's id; absent: none, never `''`) and `where?` (`worktree`, the default, or `global`) (see Trek steps), `wait?`, `timeoutMinutes?` (1-1440, default 60) | `sessionId`, `status` (`started`, or with `wait` `done` / `complete` / `exited` / `timeout`) | `next` |
+| `action.sendPrompt` | `from` (the id of a Start agent, or with `workflowTrekSteps` a Run quick button, step that ran before on every path, whose session gets the prompt), `prompt` (template), `wait?`, `timeoutMinutes?` (1-1440, default 60) | `status` | `next` |
 | `action.shell` | `command` (a shell template, below), `timeoutMinutes?` (1-120, default 10) | `exitCode`, `stdout`, `stderr` | `next` |
 | `action.setTag` | `tag` (a tag name, or `null` for none) | none | `next` |
 | `action.setNote` | `note` (template), `mode`: `replace` or `append` | none | `next` |
@@ -1484,17 +1485,21 @@ returns the current `id`, `version` and `problems`.
 | `action.linkPr` | `url` (template: a link or number), `watch?` | none | `next` |
 | `action.setTicketStatus` (`workflowWrites`) | `status`: a status name, 1-100 characters, not a template (see Writes) | `status`, `previous` (text), `changed` (yes/no) | `next` |
 | `action.commentOnPr` (`workflowWrites`) | `body` (template; at most 10,000 characters as written and as rendered) | `url` (the comment's link, `''` when the provider gives none) | `next` |
+| `action.quickButton` (`workflowTrekSteps`) | `buttonId` (a quick button's id), `where`: `new`, `global` or `step`, `from` (with `step`: as Send prompt's), `inputs?` (one template per `{INPUT}` name in the button's text), `llm?` and `title?` (template; `new` and `global`), `wait?`, `timeoutMinutes?` (1-1440, default 60) (see Trek steps) | `sessionId`, `status` (as Start agent's) | `next` |
+| `action.customTags` (`workflowTrekSteps`) | `add`, `remove`: lists of custom tag ids, at least one tag in all, none in both (see Trek steps) | `tags` (list of text: the branch's custom tags' names after the step) | `next` |
+| `action.speak` (`workflowTrekSteps`) | `text` (template) (see Trek steps) | `played` (yes/no), `windows` (number) | `next` |
 | `decide.ask` (`workflowDecide`) | `mode`, `question` (template), `options`, `yesMeans?`, `noMeans?`, `state`, `context?` (template), `threshold`, `provider`, `agent?` (see The Decide step) | `answer` (a key, or `null`), `confidence`, `reason`, `provider` | the keys (or `yes`, `no`), then `low_confidence` |
 | `decide.request` (`workflowRequest`) | `question` (template), `options` (2-6 `{key, label}`), `timeoutMinutes?` (1-10080); waits (see The Request decision step) | `answer` (a key, or `timeout`), `answeredBy` | the keys, then `timeout` when `timeoutMinutes` is set |
 
-With `wait` on, Start agent and Send prompt park the run until the session settles (`done`,
+With `wait` on, Start agent, Send prompt and Run quick button park the run until the session settles (`done`,
 `complete`, `exited`, or gone) or `timeoutMinutes` pass (the step then fails, `status` `timeout`);
-Send prompt waits only once the session has been busy since the prompt (it may already be `done`);
-a session that exits (or is stopped) resumes either at once, `exited`.
+Send prompt and a Run quick button in an earlier step's tab wait only once the session has been busy since the
+prompt (it may already be `done`); a session that exits (or is stopped) resumes either at once, `exited`.
 The worktree and branch steps need a worktree (the run's, or the one Create worktree made); so do Set
-ticket status and Comment on PR. Start agent without one starts a Global session. Every change a step
-makes (`worktree.create`, tags, note, ticket, pull request link, and with `workflowWrites` a ticket's
-status and a PR comment) is made as `trek` with the reason `workflow <name> run <id>`.
+ticket status, Comment on PR, Custom tags and a Run quick button with `where: new`. Start agent without one starts a
+Global session (with `where: global`, always). Every change a step
+makes (`worktree.create`, tags, note, ticket, pull request link, with `workflowWrites` a ticket's
+status and a PR comment, and with `workflowTrekSteps` custom tags) is made as `trek` with the reason `workflow <name> run <id>`.
 
 **Validation.** `validateWorkflow` (`src/shared/workflows/validate.ts`, also the canvas's) gives a
 list of problems `{severity: 'error' | 'warning', message, nodeId?, edgeId?, field?}`. The main rules:
@@ -1502,10 +1507,14 @@ exactly one trigger; every edge joins known nodes by a port the source has, at m
 port, none into the trigger; every port of a node the trigger reaches is connected (to the next
 step or End); a node the trigger can't reach is a warning; a loop must have a Wait (or a Request decision) in it; `continue`
 only on a step with one port; each node's config values (the table above), each expression and template
-checked against what the node can read (below), a Send prompt's `from` naming a Start agent that
-succeeded before it on every path, and a node that needs a worktree (the shell, tag, note, ticket and
-pull request steps) only where the run has one: when the trigger forbids runs without one, or after a
-Create worktree that succeeded on every path in.
+checked against what the node can read (below), a Send prompt's `from` (and a Run quick button's with
+`where: step`) naming a Start agent (or Run quick button) that succeeded before it on every path (`<Send prompt|Run quick button>
+needs that Start agent or Run quick button step to run before it on every path`), and a node that needs a worktree
+(the shell, tag, note, ticket and pull request steps, Custom tags, Run quick button with `where: new`; one with
+`where: step` goes where its named step's tab is, which that step's own check covers) only where the run has one:
+when the trigger forbids runs without one, or after a Create worktree that succeeded on every path in. With
+`workflowTrekSteps`, `validateWorkflow(draft, refs?)` also takes the project's quick buttons, session types and
+custom tags (`workflowRefsOf(settings)`) and checks the steps' references (see Trek steps).
 
 `workflow.save` never refuses a graph for its problems (a window saves as the user edits): it returns
 them, and a workflow with any error is stored `enabled: false`. A malformed draft (a bad id, an unknown
@@ -1585,7 +1594,7 @@ endedAt?, nodeId?, error?, test?}`, `by` the run's `trigger.by` (who started it)
 on or ended at. `test` (true) marks a test run. `startedBy` and `cancelledBy` are `{terminalId?, sessionTitle?,
 reason?, runId?}`: the MCP call that started the run (its `trigger.by` is then `mcp`) or cancelled it, with its session when
 the call's `terminalId` named one of the project's and the reason it gave, and `runId` the run that session belongs to
-when a workflow's Start agent step opened it (read from the session's `context`, never from the call); only the server
+when a workflow's Start agent or Run quick button step opened it (read from the session's `context`, never from the call); only the server
 sets them, and a client's run or cancel has none. A run started over MCP is the calling session's in the project history (`actor` `{kind: 'mcp',
 terminalId?, sessionTitle?}`), with its reason; a run an agent cancelled names the cancelling session and its reason
 there too, and an MCP run a person cancelled still names its starting session but leaves the starter's reason out. The server cuts a caller's `terminalId` and `sessionTitle` to 200 characters and its `reason` to 500.
@@ -1613,7 +1622,7 @@ before it, which the engine is already moving or has armed, are left alone), hav
 `Project.workflowRuns` and each workflow's `lastRun` from the store: waiting runs are re-armed (a
 session that settled meanwhile, is gone, or that no agent runs, as every session is after a restart
 until it is resumed, resumes the run at once, the last as `exited` (one marked `complete` keeps
-`complete`, unless a Send prompt wait still needs it to take up the prompt); a wait whose time or timeout has
+`complete`, unless a Send prompt or Run quick button (in an earlier step's tab) wait still needs it to take up the prompt); a wait whose time or timeout has
 come likewise; a Request decision without a time limit waits on); a queued run starts when its turn comes; a running run whose step
 has no side effects (If, End, Wait, Decide, Request decision, the trigger) goes on by running that step again; one whose step acts
 outside the run (everything else) fails, the step `interrupted` with `the server stopped during this
@@ -1835,11 +1844,111 @@ per key for `assignedToMe`), the pull request through its PR provider's `read` (
   but are the server's own: clients ignore them. `opened` is trigger-only (no prompt, notice, push or
   history line); its run values are `trigger.event`, `trigger.checks: []` and `trigger.comments: 0`.
 
-**Sessions.** A session that Start agent starts carries the server-only `Session.context`
-`{kind: 'workflow', workflowId, runId, nodeId}`, titled `<title>` (default `<workflow name> · <node id>`) and
+**Trek steps** (`workflowTrekSteps`). Three steps do what a person does in Trek around an agent, and Start
+agent takes a session type and a place. A step names the project's quick buttons, session types and custom
+tags by id and looks them up when it runs, so it follows their edits. All three act outside the run: one
+running when the server stopped is `interrupted`, never repeated.
+- **Run quick button** (`action.quickButton`) runs one of the project's quick buttons with its current
+  text, from the list the user sees under the tab it runs in: `settings.globalTerminalButtons` for a Global
+  tab, else `settings.terminalButtons`. With `where: global` that is the Global list and with `new` the worktree
+  list; with `step` it is the list under the `from` step's tab. A save and the editor tell that from the graph
+  (`quickButtonListOf`, `src/shared/workflows/quickButton.ts`): the Global list when `from` is a Start agent with
+  `where: global` or a Run quick button that runs in Global (`global`, or `step` from one that does, followed
+  along the chain), else the worktree list. A run looks at the target tab itself: a Global session's step picks
+  from the Global list (so also a Start agent with the default place in a run without a worktree, which the save
+  checked against the worktree list). The server fills the text as a click does
+  (`quickButtonText`, `src/shared/workflows/quickButton.ts`, over `src/shared/quickButtonTemplate.ts`):
+  each `{INPUT}` with its `inputs` template, rendered with the run's values (a hole empty in the run fails the
+  step, as in any template), and each `[builtin]` from the run:
+  - The worktree, repository, branch, workflow tag, labels, ticket (`[ticket_url]` through the tracker that
+    owns it), pull request and note builtins describe the run's worktree while it is there, also for `where:
+    global` (a Global button keeps the run's worktree); for `where: step` into a worktree tab, that tab's
+    worktree (not necessarily the run's subject, which a later Create worktree may have moved). Empty for a
+    run with no worktree.
+  - `[terminal_id]`, `[session_title]` and `[session_id]` are the target tab's with `where: step` (`[session_id]`
+    the agent's own session id, empty until it is known), and empty with `new` and `global` (the tab doesn't
+    exist yet). `[worktree_terminal_id]`, `[worktree_session_id]` and `[worktree_session_title]` are the same
+    tab's when it is a worktree tab, and empty for a Global target tab and for a new tab.
+  - `[agent]` is the label of the agent the tab runs: with `where: step` the tab's; otherwise the one a new tab
+    there starts with the step's `llm` (the pick, else the project's Global agent or its or the server's
+    default). Empty when it can't be told (an unknown pick, or an agent turned off: the start then fails the
+    step).
+  - `[date]` and `[time]` are the server's clock in the server's local time zone (`YYYY-MM-DD`, `HH:MM`).
+  - A builtin with no value is empty, as when a click's prompt is left blank.
+
+  `new` starts a tab in the run's worktree and `global` a Global tab, either with the filled text as its first
+  message, the agent `llm` (absent: that place's default) and the title `title` (rendered, one line, at most 80
+  characters; absent or rendering empty: the button's label). `step` sends the text (`session.sendPrompt`) to
+  the session that the step `from` (a Start agent or Run quick button) started in this run, as Send prompt does.
+  The step records its session, so a later Send prompt or Run quick button can name it. Its `inputs` are
+  `{button, text, where}`: the button's label, the filled text and the place. Failures, in this order: `step
+  <from> started no session in this run` and `step <from>'s session is gone` (closed, or removed with its
+  worktree), `the quick button <id> isn't in this project any more` (the step stores only the id; not in the list
+  under its tab), `this run's worktree is gone` (`new`, checked before the text is filled), `the quick button <label> has no text` (the filled text is blank),
+  a template's own errors, and with `wait` the timeout, as Start agent's.
+- **Start agent's session type and place.** `sessionTypeId` is looked up when the step runs and passed to the
+  session's start as the + menu passes it, so the type's system prompt and icon apply. The agent: in a
+  worktree the step's `llm`, else the type's, else the project's default; in a Global tab the step's `llm`, else
+  the project's Global agent, never the type's own (the desktop has no Global typed sessions). With a type the
+  Prompt may be empty: a prompt that renders blank sends the type's `initialMessage` (none: the session starts
+  with no message), any other is sent instead of it. A session that starts with no message never works, so a
+  Wait on it could only time out: a save refuses that case with the error `<type name> has no first message:
+  give a Prompt, or turn off Wait` (field `prompt`; with `wait` on, a Prompt that is absent or blank, and a type
+  whose `initialMessage` is absent or blank). It is a reference check (below): a Prompt that renders blank only
+  at run time, or a type's message emptied after the save, still starts the session with no message and waits. A title absent or rendering empty is the type's name. The
+  step's `inputs` say what the session got: `{prompt, title, sessionTypeId, where?}`, the type's message and name
+  standing in. `where: global` starts a Global tab even when the run has a worktree (`where` absent or `worktree`:
+  the run's worktree, or a Global tab for a run without one, as before). Failure: `the session type <id> isn't in
+  this project any more` (by id: its name is gone with it).
+- **Custom tags** (`action.customTags`) edits the subject branch's custom tags (`branchData[branch].customTags`):
+  `add` appended in order (an id the project no longer has is skipped: it could not show), `remove` dropped
+  (whether or not the project still has it), the rest kept in their order. Written with `branch.setCustomTags`
+  (`null` when none are left); nothing changed: no write. `inputs` `{add, remove}` and `outputs.tags` are names
+  (an id without a tag reads as the id). Failures: `this run has no worktree (or its worktree is gone)`, `the
+  worktree has no branch (detached HEAD)`.
+- **Speak** (`action.speak`) renders `text`, collapses its whitespace, trims it, cuts it to `MAX_SPOKEN_CHARS`
+  (400 UTF-16 units, never splitting a surrogate pair; `spokenText`, `src/shared/plugins/speech.ts`) and says it
+  through the project's speaker as `Workflow: <workflow name>`. Its `inputs` are `{text}` (what was said), its
+  outputs `{played, windows}`. Needs no worktree.
+
+  | Case | Step |
+  |---|---|
+  | The text is blank | fails: `nothing to say` |
+  | No plugin on in the project speaks (voice off there) | fails: `No plugin can speak in this project` |
+  | The speaker rejects with `NOT_CONFIGURED` (no key or voice) | fails: `Voice isn't set up on this server` |
+  | Any other rejection (`UPSTREAM`: the provider's failure) | fails: `Couldn't speak: <message>` |
+  | Not done within 35 s (`SPEAK_TIMEOUT_MS`; the voice plugin's own 30 s request limit usually answers first) | fails: `Couldn't speak: timed out` |
+  | No window has the project open (nothing is synthesized), or after synthesis the event reached none (every window with it open more than 4 MiB behind, or the plugin switched off there meanwhile) | succeeds, `{played: false, windows: 0}` |
+  | Played | succeeds, `{played: true, windows}` |
+
+  A cancelled run stops it, and stays cancelled (never `Couldn't speak`); the voice plugin then plays nothing.
+- **The Speaker hook.** A plugin's server half may offer `speaker?: Speaker` (contract `src/shared/plugins/server.ts`):
+  `speak(projectId, text, source, signal?)` → `{played, windows, reason?}`, `played: false` with a reason when
+  nobody would hear it; it rejects with a coded error, `NOT_CONFIGURED` when speech isn't set up and `UPSTREAM` on
+  the provider's failure (its message, never a key). `source` names who speaks, for the windows' bubble. The
+  registry refuses a plugin whose `speaker` has no `speak` function; core takes the first plugin on in the
+  project that has one (`PluginRegistry.speaker`). The voice plugin's goes through `speak_summary`'s steps (set
+  up, someone has the project open, synthesize, emit), checks the signal before synthesizing and before emitting,
+  and sends `voice.summary` `{projectId, sessionId: '', source, text, audio}`: no tab is marked. A W6a desktop
+  labels the clip with `source`; an older desktop, which reads an empty `sessionId` as Settings' test, labels it
+  `Test`. The phone plays no voice summaries.
+- **References.** A save (`workflow.save`, `save_workflow`) checks the steps against the project's lists
+  (`validateWorkflow(draft, workflowRefsOf(settings))`): `that quick button isn't in this project` (error; the list
+  under the step's tab, as above), `Fill <NAME>: the quick button asks for it` (error, an `{INPUT}` with no or a blank
+  template), `the quick button doesn't ask for <NAME> any more` (warning; the entry is kept), `that session type
+  isn't in this project` (error), `<type name> has no first message: give a Prompt, or turn off Wait` (error, above), `a tag isn't in this project any more (<ids>)` (warning, per list). An error
+  stores the workflow `enabled: false`, as any error does. Starting a run (`workflow.run`, `run_workflow`, a
+  trigger) doesn't check them, so a button, type or tag deleted after the save doesn't stop every path of the
+  workflow: the step that names it fails when it runs, and its On error applies. So `list_workflows` can list
+  such a problem on a workflow it still calls `runnable`. The desktop's editor and Workflows list check with the
+  project's lists, as a save does; the phone checks without them, as a run's start does.
+
+**Sessions.** A session that Start agent (or with `workflowTrekSteps` Run quick button) starts carries the server-only `Session.context`
+`{kind: 'workflow', workflowId, runId, nodeId}`, titled `<title>` (default `<workflow name> · <node id>`; with a
+session type the type's name; a quick button's label) and
 sized as an automation's run tab until a client attaches. It is not a run tab: every run starts its
 own, an ordinary session the user can close, and a worktree's when the run has one; without a
-worktree it is a Global session and shows in the Global drawer. A `context` param of `session.start`
+worktree (or with `where: global`) it is a Global session and shows in the Global drawer. A `context` param of `session.start`
 is still `BAD_REQUEST`. It is recorded in the project history as started by `trek`, with the reason
 `workflow <name> run <id>`.
 
@@ -2855,7 +2964,7 @@ workflow tools are `TOOL_ERROR` ("this server runs no workflows") on a server th
 change nothing a window could not: every rule of `workflow.run` and `workflowRun.*` applies (a
 disabled or invalid workflow, inputs, concurrency, the first answer wins). Over MCP only Run by hand
 workflows run; the others are tested from a window's Run dialog. A session a workflow's Start agent
-step started (`context.kind` `workflow`) can't start its own workflow with `run_workflow`, nor
+or Run quick button step started (`context.kind` `workflow`; a Run quick button in an earlier step's tab starts none) can't start its own workflow with `run_workflow`, nor
 cancel or answer its own run (`CONFLICT`). `run_workflow` also walks the chain up by run ids:
 from the caller's run to the run that started it (its `startedBy.runId`, kept from the starting
 session's context, so the chain holds after that session closes; for a run without it, the run of

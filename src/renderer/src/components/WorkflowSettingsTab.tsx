@@ -18,6 +18,7 @@ import {
   type SettingsPatch
 } from '../workflows'
 import { useDraftValue } from './useDraftValue'
+import { useWorkflowRefs } from './useWorkflowRefs'
 import { WorkflowInputsEditor } from './WorkflowInputsEditor'
 
 const sameTrimmed = (edit: string, stored: string): boolean => edit.trim() === stored
@@ -68,7 +69,9 @@ export function WorkflowSettingsTab({ workflow, offline }: Props): React.JSX.Ele
     same: sameTrimmed,
     onSaved: noticeAfter({})
   })
-  const invalid = isInvalid(workflow)
+  // A save checks the project's quick buttons, session types and tags (W6a): one missing keeps it off
+  const refs = useWorkflowRefs()
+  const invalid = isInvalid(workflow, refs)
   const nameWhy = nameError(name.value) ?? name.error
 
   return (

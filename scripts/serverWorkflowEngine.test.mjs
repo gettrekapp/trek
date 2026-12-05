@@ -8,7 +8,7 @@ import { TopicHub } from '../server/src/topicHub.ts'
 import { ProjectState } from '../server/src/projects/state.ts'
 import { WorkflowRunStore } from '../server/src/workflows/runStore.ts'
 import { WorkflowEngine, pendingDecisionsOf } from '../server/src/workflows/engine.ts'
-import { NODE_HANDLERS } from '../server/src/workflows/nodes.ts'
+import { NODE_HANDLERS, speakHandler } from '../server/src/workflows/nodes.ts'
 import { HistoryStore } from '../server/src/history/store.ts'
 import { describeEvent } from '../src/shared/historyText.ts'
 import { historyLevel, HISTORY_FEED_TYPES } from '../src/shared/historyLevel.ts'
@@ -976,4 +976,356 @@ test('W5: Set ticket status drops the run\'s ticket read: the next step within 3
   const run = await s.engine.settled('p1', s.engine.start('p1', 'w1', { subject: SUBJECT, inputs: {}, by: 'user' }).id)
   assert.deepEqual([run.status, run.steps.at(-1).nodeId], ['succeeded', 'ok'])
   assert.deepEqual(log, [['ticket', 'TOW-1'], ['ticket', 'TOW-1']])
+})
+
+// W6a: Trek steps
+const settingsW6 = () => ({
+  terminalButtons: [{ id: 'qb1', label: 'Linear Plan', text: 'Plan {TICKET} on [branch]' }],
+  globalTerminalButtons: [{ id: 'gb1', label: 'Request Changes', text: 'Request changes ([agent])' }],
+  sessionTypes: [{ id: 'st1', name: 'Doctor Chopper', systemPrompt: 'You are a doctor', initialMessage: 'Check it' }],
+  customTags: [{ id: 'ct1', name: 'My Pr', color: '#fff' }, { id: 'ct2', name: 'Review', color: '#fff' }]
+})
+const w6 = (steps, over = {}) => workflow(
+  [node('t', 'trigger.manual'), ...steps, node('end', 'logic.end')],
+  [edge('t', 'next', steps[0].id), ...steps.slice(1).map((st, i) => edge(steps[i].id, 'next', st.id)), edge(steps.at(-1).id, 'next', 'end')],
+  over
+)
+/** A setup whose startSession records its calls and adds the session to the project (where a later step finds it) */
+function setupW6(workflows, { call, env = {}, handlers } = {}) {
+  const started = []
+  const calls = []
+  let s
+  s = setup(workflows, {
+    ...(handlers ? { handlers } : {}),
+    call: call ?? (async (_p, method, params) => {
+      calls.push({ method, params })
+      if (method !== 'worktree.create') return null
+      // A Create worktree: the new worktree appears in the project
+      s.projects.apply('p1', (d) => { d.repositories[0].worktrees.push({ id: 'wt2', name: params.branch, path: `/${params.branch}`, branch: params.branch, isMain: false, loaded: true, sessions: [] }) })
+      return { worktreeId: 'wt2' }
+    }),
+    env: {
+      startSession: (p) => {
+        started.push(p)
+        const id = `s${started.length}`
+        const session = { id, title: p.title ?? 'Doctor Chopper', llm: p.llm ?? { provider: 'claude' }, status: 'idle', queue: [], agentSessionId: `agent-${id}` }
+        s.projects.apply('p1', (d) => { if (p.worktreeId === null) d.globalSessions.push(session); else d.repositories[0].worktrees.find((w) => w.id === p.worktreeId).sessions.push(session) })
+        return id
+      },
+      ...env
+    }
+  })
+  s.projects.apply('p1', (d) => { d.settings = settingsW6() })
+  const run = async () => s.engine.settled('p1', s.engine.start('p1', 'w1', { subject: SUBJECT, inputs: {}, by: 'user' }).id)
+  return { ...s, started, calls, run }
+}
+
+test('Run quick button (W6a): a new tab in the worktree with the filled text; a new Global tab; an earlier step\'s tab', async () => {
+  const s = setupW6([w6([
+    node('q1', 'action.quickButton', { buttonId: 'qb1', where: 'new', inputs: { TICKET: 'ENG-{{ worktree.name }}' } }),
+    node('q2', 'action.quickButton', { buttonId: 'gb1', where: 'global', llm: { provider: 'codex' }, title: 'Review {{ worktree.name }}' }),
+    node('q3', 'action.quickButton', { buttonId: 'qb1', where: 'step', from: 'q1', inputs: { TICKET: 'again' } })
+  ])], { env: { agentLabel: (_p, a) => (a.provider ?? a.llm?.provider ?? 'claude') === 'codex' ? 'Codex' : 'Claude' } })
+  const run = await s.run()
+  assert.equal(run.status, 'succeeded', run.error)
+  assert.equal(s.started.length, 2)
+  assert.equal(s.started[0].worktreeId, 'wt1')
+  assert.equal(s.started[0].prompt, 'Plan ENG-x on x')
+  assert.equal(s.started[0].title, 'Linear Plan')
+  assert.deepEqual(s.started[0].context, { kind: 'workflow', workflowId: 'w1', runId: run.id, nodeId: 'q1' })
+  assert.equal(s.started[0].llm, undefined)
+  assert.equal(s.started[1].worktreeId, null)
+  assert.equal(s.started[1].prompt, 'Request changes (Codex)')
+  assert.equal(s.started[1].title, 'Review x')
+  assert.deepEqual(s.started[1].llm, { provider: 'codex' })
+  assert.deepEqual(s.calls.filter((c) => c.method === 'session.sendPrompt').map((c) => c.params), [{ sessionId: 's1', text: 'Plan again on x' }])
+  assert.deepEqual(run.steps.slice(1, 4).map((x) => [x.nodeId, x.sessionId, x.outputs]), [
+    ['q1', 's1', { sessionId: 's1', status: 'started' }],
+    ['q2', 's2', { sessionId: 's2', status: 'started' }],
+    ['q3', 's1', { sessionId: 's1', status: 'started' }]
+  ])
+  assert.deepEqual(run.steps[1].inputs, { button: 'Linear Plan', text: 'Plan ENG-x on x', where: 'new' })
+})
+
+test('Run quick button (W6a): follows the button\'s edits; a deleted button fails the step with its id', async () => {
+  const flow = w6([node('q1', 'action.quickButton', { buttonId: 'qb1', where: 'new', inputs: { TICKET: 'X' } })])
+  const edited = setupW6([flow])
+  edited.projects.apply('p1', (d) => { d.settings.terminalButtons[0].text = 'Edited {TICKET}' })
+  const ok = await edited.run()
+  assert.equal(ok.status, 'succeeded', ok.error)
+  assert.equal(edited.started[0].prompt, 'Edited X')
+
+  const removed = setupW6([flow])
+  removed.projects.apply('p1', (d) => { d.settings.terminalButtons = [] })
+  const failed = await removed.run()
+  assert.deepEqual([failed.status, failed.steps[1].status, failed.steps[1].error], ['failed', 'failed', "the quick button qb1 isn't in this project any more"])
+  assert.equal(removed.started.length, 0)
+})
+
+test('Run quick button (W6a): waits on its session; in a step\'s tab it needs the agent to get busy; times out', async () => {
+  const s = setupW6([w6([
+    node('a', 'action.startAgent', { prompt: 'go' }),
+    node('q', 'action.quickButton', { buttonId: 'qb1', where: 'step', from: 'a', inputs: { TICKET: 'T' }, wait: true, timeoutMinutes: 2 })
+  ])])
+  const r = await s.run()
+  assert.deepEqual([r.status, r.wait], ['waiting', { kind: 'session', sessionId: 's1', timeoutAt: 1_000 + 120_000, needsBusy: true, busySeen: true }], 'the fake session is working already')
+  await s.tick(120_000)
+  const ended = await s.engine.settled('p1', r.id)
+  assert.deepEqual([ended.status, ended.error, ended.steps.at(-1).outputs], ['failed', 'q: the agent did not finish within 2 minutes', { status: 'timeout', sessionId: 's1' }])
+
+  const fresh = setupW6([w6([node('q', 'action.quickButton', { buttonId: 'qb1', where: 'new', inputs: { TICKET: 'T' }, wait: true })])])
+  const waiting = await fresh.run()
+  assert.deepEqual(waiting.wait, { kind: 'session', sessionId: 's1', timeoutAt: 1_000 + 60 * 60_000 })
+  fresh.engine.onSessionStatus('p1', 's1', 'done')
+  const done = await fresh.engine.settled('p1', waiting.id)
+  assert.deepEqual([done.status, done.steps[1].outputs], ['succeeded', { sessionId: 's1', status: 'done' }])
+})
+
+test('Run quick button (W6a): a gone worktree fails a new tab; a Global target tab doesn\'t fill the worktree tab builtins', async () => {
+  const gone = setupW6([w6([node('q', 'action.quickButton', { buttonId: 'qb1', where: 'new', inputs: { TICKET: 'T' } })])])
+  const id = gone.engine.start('p1', 'w1', { subject: SUBJECT, inputs: {}, by: 'user' }).id
+  gone.projects.apply('p1', (d) => { d.repositories[0].worktrees = [] })
+  const r = await gone.engine.settled('p1', id)
+  assert.equal(r.steps.at(-1).error, "this run's worktree is gone")
+
+  const g = setupW6([w6([
+    node('a', 'action.startAgent', { prompt: 'go', where: 'global' }),
+    node('q', 'action.quickButton', { buttonId: 'gb1', where: 'step', from: 'a' })
+  ])])
+  g.projects.apply('p1', (d) => { d.settings.globalTerminalButtons[0].text = '[branch]|[terminal_id]|[session_id]|[worktree_terminal_id]' })
+  const run = await g.run()
+  assert.equal(run.status, 'succeeded', run.error)
+  assert.equal(g.started[0].worktreeId, null)
+  assert.deepEqual(g.calls.find((c) => c.method === 'session.sendPrompt').params, { sessionId: 's1', text: 'x|s1|agent-s1|' })
+})
+
+test('Run quick button (W6a): in an earlier step\'s tab, the button comes from the list under that tab (Global or worktree)', async () => {
+  // A Global tab: the Global panel's buttons; a worktree button's id isn't one of them
+  const global = (buttonId) => setupW6([w6([
+    node('a', 'action.startAgent', { prompt: 'go', where: 'global' }),
+    node('q', 'action.quickButton', { buttonId, where: 'step', from: 'a', inputs: { TICKET: 'T' } })
+  ])])
+  const g = global('gb1')
+  const ok = await g.run()
+  assert.equal(ok.status, 'succeeded', ok.error)
+  assert.deepEqual(g.calls.find((c) => c.method === 'session.sendPrompt').params, { sessionId: 's1', text: 'Request changes ()' })
+  assert.deepEqual(ok.steps[2].inputs, { button: 'Request Changes', text: 'Request changes ()', where: 'step' })
+  const wrong = await global('qb1').run()
+  assert.deepEqual([wrong.status, wrong.steps.at(-1).error], ['failed', "the quick button qb1 isn't in this project any more"])
+
+  // Decided by the tab itself: a Start agent with the default place in a run without a worktree starts a Global tab
+  const anywhere = w6([node('a', 'action.startAgent', { prompt: 'go' }), node('q', 'action.quickButton', { buttonId: 'gb1', where: 'step', from: 'a' })])
+  anywhere.nodes[0].config = { allowNoWorktree: true }
+  const noWorktree = setupW6([anywhere])
+  const r = await noWorktree.engine.settled('p1', noWorktree.engine.start('p1', 'w1', { subject: null, inputs: {}, by: 'user' }).id)
+  assert.equal(noWorktree.started[0].worktreeId, null)
+  assert.equal(r.status, 'succeeded', r.error)
+
+  // A worktree tab: the worktree buttons
+  const w = setupW6([w6([
+    node('a', 'action.startAgent', { prompt: 'go' }),
+    node('q', 'action.quickButton', { buttonId: 'gb1', where: 'step', from: 'a' })
+  ])])
+  const failed = await w.run()
+  assert.deepEqual([failed.status, failed.steps.at(-1).error], ['failed', "the quick button gb1 isn't in this project any more"])
+})
+
+test('Start agent (W6a): a session type with no prompt sends the type\'s message; a prompt replaces it; Global; a gone type fails', async () => {
+  const s = setupW6([w6([
+    node('a', 'action.startAgent', { prompt: '', sessionTypeId: 'st1' }),
+    node('b', 'action.startAgent', { prompt: 'Look at {{ worktree.branch }}', sessionTypeId: 'st1', where: 'global', llm: { provider: 'codex' } }),
+    node('c', 'action.startAgent', { prompt: 'plain' })
+  ])])
+  const run = await s.run()
+  assert.equal(run.status, 'succeeded', run.error)
+  const [a, b, c] = s.started
+  assert.deepEqual([a.sessionTypeId, a.worktreeId, 'prompt' in a, 'title' in a], ['st1', 'wt1', false, false])
+  assert.deepEqual([b.sessionTypeId, b.worktreeId, b.prompt, 'title' in b, b.llm], ['st1', null, 'Look at x', false, { provider: 'codex' }])
+  assert.deepEqual([c.sessionTypeId, c.worktreeId, c.prompt, c.title], [undefined, 'wt1', 'plain', 'Ship · c'])
+  assert.deepEqual(run.steps[1].inputs, { prompt: 'Check it', title: 'Doctor Chopper', sessionTypeId: 'st1' }, "the type's first message and name, as the session got them")
+  assert.deepEqual(run.steps[2].inputs, { prompt: 'Look at x', title: 'Doctor Chopper', sessionTypeId: 'st1', where: 'global' })
+  assert.deepEqual(run.steps[3].inputs, { prompt: 'plain', title: 'Ship · c' })
+
+  const gone = setupW6([w6([node('c', 'action.startAgent', { prompt: 'x', sessionTypeId: 'gone' })])])
+  const failed = await gone.run()
+  assert.deepEqual([failed.status, failed.steps[1].error], ['failed', "the session type gone isn't in this project any more"])
+  assert.equal(gone.started.length, 0)
+})
+
+test('Start agent (W6a): Global runs without a worktree even when the run\'s is gone', async () => {
+  const s = setupW6([w6([node('a', 'action.startAgent', { prompt: 'go', where: 'global' })])])
+  const id = s.engine.start('p1', 'w1', { subject: SUBJECT, inputs: {}, by: 'user' }).id
+  s.projects.apply('p1', (d) => { d.repositories[0].worktrees = [] })
+  const run = await s.engine.settled('p1', id)
+  assert.equal(run.status, 'succeeded', run.error)
+  assert.equal(s.started[0].worktreeId, null)
+})
+
+test('Custom tags (W6a): adds, removes, keeps order, skips a gone tag on add, no write when nothing changes', async () => {
+  const tagsRun = async (before, config) => {
+    const s = setupW6([w6([node('ct', 'action.customTags', config)])])
+    s.projects.apply('p1', (d) => { d.repositories[0].branchData = before ? { x: { customTags: before } } : {} })
+    const run = await s.run()
+    assert.equal(run.status, 'succeeded', run.error)
+    return { writes: s.calls.filter((c) => c.method === 'branch.setCustomTags').map((c) => c.params), step: run.steps[1] }
+  }
+  const added = await tagsRun(['ct2'], { add: ['ct1', 'gone', 'ct1'], remove: [] })
+  assert.deepEqual(added.writes, [{ repoId: 'r1', branch: 'x', customTags: ['ct2', 'ct1'] }])
+  assert.deepEqual(added.step.outputs, { tags: ['Review', 'My Pr'] })
+  assert.deepEqual(added.step.inputs, { add: ['My Pr'], remove: [] })
+
+  const removed = await tagsRun(['ct2'], { add: [], remove: ['ct2'] })
+  assert.deepEqual(removed.writes, [{ repoId: 'r1', branch: 'x', customTags: null }])
+  assert.deepEqual(removed.step.outputs, { tags: [] })
+
+  const goneRemoved = await tagsRun(['old', 'ct1'], { remove: ['old'] })
+  assert.deepEqual(goneRemoved.writes, [{ repoId: 'r1', branch: 'x', customTags: ['ct1'] }], 'a tag gone from the project is still removed')
+
+  const same = await tagsRun(['ct2'], { add: ['ct2'] })
+  assert.deepEqual(same.writes, [])
+  assert.deepEqual(same.step.outputs, { tags: ['Review'] })
+
+  const fresh = await tagsRun(undefined, { add: ['ct1'] })
+  assert.deepEqual(fresh.writes, [{ repoId: 'r1', branch: 'x', customTags: ['ct1'] }])
+})
+
+test('Run quick button (W6a): in a worktree tab, the builtins describe that tab\'s worktree, not one a later Create worktree moved the run to', async () => {
+  const s = setupW6([w6([
+    node('a', 'action.startAgent', { prompt: 'go' }),
+    node('cw', 'action.createWorktree', { repositoryId: 'r1', branch: 'next' }),
+    node('q', 'action.quickButton', { buttonId: 'qb1', where: 'step', from: 'a', inputs: { TICKET: 'T' } })
+  ])])
+  s.projects.apply('p1', (d) => { d.settings.terminalButtons[0].text = '[branch]|[worktree_path]|[worktree_terminal_id]' })
+  const run = await s.run()
+  assert.equal(run.status, 'succeeded', run.error)
+  assert.deepEqual(run.subject, { repositoryId: 'r1', worktreeId: 'wt2' })
+  assert.deepEqual(s.calls.find((c) => c.method === 'session.sendPrompt').params, { sessionId: 's1', text: 'x|/x|s1' })
+})
+
+test('Send prompt (W6a): to the tab a Run quick button started', async () => {
+  const s = setupW6([w6([
+    node('q', 'action.quickButton', { buttonId: 'qb1', where: 'new', inputs: { TICKET: 'T' } }),
+    node('p', 'action.sendPrompt', { from: 'q', prompt: 'and then' })
+  ])])
+  const run = await s.run()
+  assert.equal(run.status, 'succeeded', run.error)
+  assert.deepEqual(s.calls.find((c) => c.method === 'session.sendPrompt').params, { sessionId: 's1', text: 'and then' })
+})
+
+test('Run quick button (W6a): a text that fills empty fails with the button\'s label; a closed tab fails where: step', async () => {
+  const empty = setupW6([w6([node('q', 'action.quickButton', { buttonId: 'qb1', where: 'new' })])])
+  empty.projects.apply('p1', (d) => { d.settings.terminalButtons[0].text = '  [pr_url]  ' })
+  const failed = await empty.run()
+  assert.deepEqual([failed.status, failed.steps[1].error], ['failed', 'the quick button Linear Plan has no text'])
+  assert.equal(empty.started.length, 0)
+
+  // The fake start adds no session: the tab is closed by the time the quick button runs
+  const closed = setupW6([w6([
+    node('a', 'action.startAgent', { prompt: 'go' }),
+    node('q', 'action.quickButton', { buttonId: 'qb1', where: 'step', from: 'a', inputs: { TICKET: 'T' } })
+  ])], { env: { startSession: () => 'sx' } })
+  const r = await closed.run()
+  assert.deepEqual([r.status, r.steps.at(-1).error], ['failed', "step a's session is gone"])
+  assert.deepEqual(closed.calls.filter((c) => c.method === 'session.sendPrompt'), [])
+})
+
+/** A Speak step's run with env.speak as given (absent: no plugin speaks); the speak calls it got */
+async function speakRun(text, speak) {
+  const said = []
+  const env = speak === undefined ? {} : { speak: (...args) => { said.push(args.slice(0, 3)); return speak(...args) } }
+  const s = setupW6([w6([node('sp', 'action.speak', { text })])], { env })
+  const run = await s.run()
+  return { run, step: run.steps[1], said }
+}
+const coded = (code, message) => Object.assign(new Error(message), { code })
+
+test('Speak (W6a): renders the text, collapses its whitespace, and says it as the workflow', async () => {
+  const { run, step, said } = await speakRun('Done  with\n{{ worktree.name }}', async () => ({ played: true, windows: 2 }))
+  assert.equal(run.status, 'succeeded', run.error)
+  assert.deepEqual(said, [['p1', 'Done with x', 'Workflow: Ship']])
+  assert.deepEqual(step.inputs, { text: 'Done with x' })
+  assert.deepEqual(step.outputs, { played: true, windows: 2 })
+})
+
+test('Speak (W6a): nobody listening still succeeds, played false', async () => {
+  const { run, step } = await speakRun('Done', async () => ({ played: false, windows: 0, reason: 'No Trek window has this project open, so nobody would hear it' }))
+  assert.equal(run.status, 'succeeded', run.error)
+  assert.equal(step.status, 'succeeded')
+  assert.deepEqual(step.outputs, { played: false, windows: 0 })
+})
+
+test('Speak (W6a): a long text is cut to 400 characters', async () => {
+  const { run, said } = await speakRun('a'.repeat(500), async () => ({ played: true, windows: 1 }))
+  assert.equal(run.status, 'succeeded', run.error)
+  assert.equal(said[0][1], 'a'.repeat(400))
+})
+
+test('Speak (W6a): a text that renders blank fails "nothing to say", nothing spoken', async () => {
+  const said = []
+  const s = setupW6([w6([node('sp', 'action.speak', { text: ' {{ worktree.note }}\n ' })])], { env: { speak: async (...args) => { said.push(args); return { played: true, windows: 1 } } } })
+  s.projects.apply('p1', (d) => { d.repositories[0].branchData = { x: { note: ' \n\t ' } } })
+  const run = await s.run()
+  assert.deepEqual([run.status, run.steps[1].status, run.steps[1].error], ['failed', 'failed', 'nothing to say'])
+  assert.deepEqual(said, [])
+})
+
+test('Speak (W6a): no plugin speaks in the project', async () => {
+  const absent = await speakRun('Done', undefined)
+  assert.deepEqual([absent.run.status, absent.step.error], ['failed', 'No plugin can speak in this project'])
+  // The env has speak, but the project's plugins have no speaker
+  const none = await speakRun('Done', () => undefined)
+  assert.deepEqual([none.run.status, none.step.error], ['failed', 'No plugin can speak in this project'])
+})
+
+test('Speak (W6a): NOT_CONFIGURED fails "Voice isn\'t set up on this server"', async () => {
+  const { run, step } = await speakRun('Done', async () => { throw coded('NOT_CONFIGURED', "Voice isn't set up on this server") })
+  assert.deepEqual([run.status, step.error], ['failed', "Voice isn't set up on this server"])
+})
+
+test('Speak (W6a): UPSTREAM fails "Couldn\'t speak: <message>"; so does any other failure', async () => {
+  const upstream = await speakRun('Done', async () => { throw coded('UPSTREAM', 'boom') })
+  assert.deepEqual([upstream.run.status, upstream.step.error], ['failed', "Couldn't speak: boom"])
+  const other = await speakRun('Done', async () => { throw new Error('odd') })
+  assert.deepEqual([other.run.status, other.step.error], ['failed', "Couldn't speak: odd"])
+})
+
+test('Speak (W6a): a cancel while it speaks cancels the run (not "Couldn\'t speak"), even when the speaker ignores its signal', async () => {
+  for (const ignoreAbort of [false, true]) {
+    let called, release
+    const speaking = new Promise((r) => { called = r })
+    const s = setupW6([w6([node('sp', 'action.speak', { text: 'Done' })])], {
+      env: {
+        speak: (_p, _t, _s, signal) => new Promise((resolve, reject) => {
+          release = () => resolve({ played: true, windows: 1 })
+          if (!ignoreAbort) signal?.addEventListener('abort', () => reject(new Error('aborted')))
+          called()
+        })
+      }
+    })
+    const id = s.engine.start('p1', 'w1', { subject: SUBJECT, inputs: {}, by: 'user' }).id
+    await speaking
+    s.engine.cancel('p1', id)
+    if (ignoreAbort) release()
+    await new Promise((r) => setImmediate(r))
+    const run = s.runs.get('p1', id)
+    assert.deepEqual([run.status, run.error, run.steps.at(-1).nodeId, run.steps.at(-1).status], ['cancelled', undefined, 'sp', 'cancelled'], String(ignoreAbort))
+  }
+})
+
+test('Speak (W6a): emoji are cut whole, within 400 UTF-16 units (the voice plugin\'s limit)', async () => {
+  const { run, said } = await speakRun('😀'.repeat(300), async () => ({ played: true, windows: 1 }))
+  assert.equal(run.status, 'succeeded', run.error)
+  assert.equal(said[0][1], '😀'.repeat(200))
+  assert.ok(said[0][1].length <= 400)
+})
+
+test('Speak (W6a): a speaker that never answers times out: "Couldn\'t speak: timed out"', async () => {
+  let aborted = false
+  const s = setupW6([w6([node('sp', 'action.speak', { text: 'Done' })])], {
+    handlers: { 'action.speak': speakHandler(20) },
+    env: { speak: (_p, _t, _s, signal) => { signal?.addEventListener('abort', () => { aborted = true }); return new Promise(() => {}) } }
+  })
+  const run = await s.run()
+  assert.deepEqual([run.status, run.steps[1].error], ['failed', "Couldn't speak: timed out"])
+  assert.equal(aborted, true, 'the speaker\'s signal is aborted at the timeout')
 })

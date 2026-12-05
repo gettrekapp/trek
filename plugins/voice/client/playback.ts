@@ -16,7 +16,7 @@ const queue: Clip[] = []
 let current: { clip: Clip; audio: HTMLAudioElement } | null = null
 
 function publish(): void {
-  const playing = current ? { terminalId: current.clip.terminalId, text: current.clip.text } : null
+  const playing = current ? { terminalId: current.clip.terminalId, ...(current.clip.source ? { source: current.clip.source } : {}), text: current.clip.text } : null
   useVoiceStore.getState().setPlayback(playing, queue.length)
 }
 
@@ -65,11 +65,14 @@ export function base64Bytes(base64: string): Uint8Array {
   return bytes
 }
 
-/** Queues a clip to play; its position in the queue (0: playing now), or null when the queue is full (dropped). */
-export function enqueue(terminalId: string, text: string, audio: Uint8Array): number | null {
+/**
+ * Queues a clip to play; its position in the queue (0: playing now), or null when the queue is full (dropped).
+ * `source` names who spoke when no session did (a workflow's Speak step, W6a).
+ */
+export function enqueue(terminalId: string, text: string, audio: Uint8Array, source?: string): number | null {
   if (!admitsClip(queue.length)) return null
   const url = URL.createObjectURL(new Blob([audio as BlobPart], { type: 'audio/mpeg' }))
-  queue.push({ terminalId, text, url })
+  queue.push({ terminalId, ...(source ? { source } : {}), text, url })
   const position = queue.length + (current ? 1 : 0) - 1
   playNext()
   return position

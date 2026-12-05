@@ -3,24 +3,37 @@
 // with `outputs` keeps them on the step (a command's exit code and output).
 import type { Project } from '../../../src/shared/model/types'
 import type { HistoryValue } from '../../../src/shared/model/history.ts'
-import type { DecisionRecord, NodeKind, RunSubject, StepRecord, TicketStatuses, WaitCondition, WorkflowNode, WorkflowRun } from '../../../src/shared/model/workflows.ts'
+import type { DecisionRecord, NodeKind, QuickButtonWhere, RunSubject, StepRecord, TicketStatuses, WaitCondition, WorkflowNode, WorkflowRun } from '../../../src/shared/model/workflows.ts'
 import { DECIDE_DEFAULT_THRESHOLD, MAX_PR_COMMENT, PR_COMMENT_HISTORY_CHARS } from '../../../src/shared/model/workflows.ts'
 import { evalExpr } from '../../../src/shared/workflows/expr.ts'
 import { renderShellCommand, renderTemplate } from '../../../src/shared/workflows/template.ts'
 import { subjectWorktree } from './values.ts'
 import { resolveDecideProvider, type DecideAvailability } from '../../../src/shared/workflows/validate.ts'
-import { decideKeys, requestOptions } from '../../../src/shared/workflows/registry.ts'
+import { decideKeys, idList, isObject, requestOptions } from '../../../src/shared/workflows/registry.ts'
+import { quickButtonOf, quickButtonText } from '../../../src/shared/workflows/quickButton.ts'
 import { JEV_NEEDS_KEY, afterJevFailed, agentPrompt, agentRetryPrompt, decideStateOf, fromJev, jevQuestion, parseAgentReply, type DecideAnswer } from '../../../src/shared/workflows/decide.ts'
 import { DEFAULT_AGENT_ID } from '../../../src/shared/plugins/agents.ts'
 import type { DecisionReply, DecisionRequest } from '../../../src/shared/plugins/decisions.ts'
 import type { TicketDetails } from '../../../src/shared/plugins/server.ts'
+import { spokenText } from '../../../src/shared/plugins/speech.ts'
+import { withTimeout } from './ticketWrites.ts'
 import type { PrRemote } from '../../../src/shared/workflows/reads.ts'
 
 export interface WorkflowEnv {
   now(): number
   call(projectId: string, method: string, params: Record<string, unknown>, reason: string): Promise<unknown>
-  /** Starts the session (its agent running); `reason` is the run's, for the project history */
-  startSession(p: { projectId: string; worktreeId: string | null; title: string; prompt: string; llm?: unknown; context: { kind: 'workflow'; workflowId: string; runId: string; nodeId: string }; reason: string }): string
+  /**
+   * Starts the session (its agent running); `reason` is the run's, for the project history. W6a: `sessionTypeId` starts it as
+   * that session type; an absent title or prompt is the type's name or first message (no type: the place's default title, no message)
+   */
+  startSession(p: { projectId: string; worktreeId: string | null; title?: string; prompt?: string; llm?: unknown; sessionTypeId?: string; context: { kind: 'workflow'; workflowId: string; runId: string; nodeId: string }; reason: string }): string
+  /** W6a: a ticket's browser link through the project's trackers, or null (a quick button's [ticket_url]); absent: none */
+  ticketUrl?(projectId: string, ticketId: string): string | null
+  /**
+   * W6a: the label of the agent a session runs (a quick button's [agent]): `provider`, a session's own; else the one a new session
+   * there (`global`: a Global tab) would get with the step's `llm`. '' when it can't tell; absent: [agent] is empty
+   */
+  agentLabel?(projectId: string, p: { provider: string } | { global: boolean; llm?: unknown }): string
   /**
    * The session's status and whether an agent runs it now (it has a pty; not after it was stopped, nor
    * since a server restart until it is resumed); `undefined` when it is gone
@@ -49,6 +62,8 @@ export interface WorkflowEnv {
      */
     agent(projectId: string, agentId: string, prompt: string, cwd: string | null, signal?: AbortSignal): Promise<string>
   }
+  /** W6a: says text aloud through the project's speaker (a Speak step); undefined when no plugin on in the project speaks */
+  speak?(projectId: string, text: string, source: string, signal?: AbortSignal): Promise<{ played: boolean; windows: number; reason?: string }> | undefined
   /** Ticket writes (W3b), through the ticket provider on in the project that owns the id; a failure rejects with the step error's text */
   tickets: {
     /** The status names a Set ticket status step can pick (`workflow.ticketStatuses`); never rejects for the provider */
@@ -130,7 +145,7 @@ const nonEmpty = (text: string, label: string): string => {
 const minutes = (v: unknown, fallback: number): number => (Number.isInteger(v) ? (v as number) : fallback)
 const reasonOf = (ctx: NodeRunContext): string => `workflow ${ctx.run.workflowName} run ${ctx.run.id}`
 
-function branchOf(ctx: NodeRunContext): { repoId: string; branch: string; path: string; note?: string; ticket?: string; pr?: string } {
+function branchOf(ctx: NodeRunContext): { repoId: string; branch: string; path: string; note?: string; ticket?: string; pr?: string; customTags?: string[] } {
   const found = subjectWorktree(ctx.project, ctx.run.subject)
   if (!found) throw new StepError('this run has no worktree (or its worktree is gone)')
   const branch = found.worktree.branch
@@ -141,11 +156,130 @@ function branchOf(ctx: NodeRunContext): { repoId: string; branch: string; path: 
     ...(data?.note ? { note: data.note } : {}),
     // W3b: what the write steps act on (a PR link is stored as its canonical URL)
     ...(data?.ticket ? { ticket: data.ticket } : {}),
-    ...(data?.pr ? { pr: data.pr } : {})
+    ...(data?.pr ? { pr: data.pr } : {}),
+    // W6a: what Custom tags edits
+    ...(data?.customTags ? { customTags: data.customTags } : {})
   }
 }
 
 const next = async (): Promise<NodeResult> => ({ port: 'next' })
+
+/** A tab title is one line: a value's newlines and tabs become single spaces (other control characters are still refused), at most 80 characters */
+const oneLineTitle = (text: string): string => Array.from(text.replace(/\s*[\t\n\r\v\f]\s*/g, ' ').trim()).slice(0, 80).join('')
+
+/** The session a step started earlier in this run (Send prompt, Run quick button where: 'step') */
+function sessionOfStep(ctx: NodeRunContext, from: string): string {
+  const sessionId = ctx.run.steps?.findLast((s) => s.nodeId === from)?.sessionId
+  if (!sessionId) throw new StepError(`step ${from} started no session in this run`)
+  return sessionId
+}
+
+/** A session of the project, in a worktree (`at`: its repository and worktree) or the Global panel (`at` null) */
+function findSession(project: Project, sessionId: string): { session: Project['globalSessions'][number]; at: RunSubject | null } | undefined {
+  const global = project.globalSessions.find((s) => s.id === sessionId)
+  if (global) return { session: global, at: null }
+  for (const repo of project.repositories) {
+    for (const w of repo.worktrees) {
+      const session = w.sessions.find((s) => s.id === sessionId)
+      if (session) return { session, at: { repositoryId: repo.id, worktreeId: w.id } }
+    }
+  }
+  return undefined
+}
+
+/** A session wait's step result, or the step's next port when it doesn't wait */
+function sessionStep(ctx: NodeRunContext, sessionId: string, inputs: Record<string, unknown>, needsBusy: boolean): NodeResult {
+  const c = ctx.node.config
+  if (c.wait !== true) return { port: 'next', inputs, sessionId, outputs: { sessionId, status: 'started' } }
+  const timeoutAt = ctx.env.now() + minutes(c.timeoutMinutes, 60) * 60_000
+  return { wait: { kind: 'session', sessionId, timeoutAt, ...(needsBusy ? { needsBusy: true } : {}) }, inputs, sessionId }
+}
+
+/** Resumes a step that waited on the session it started or prompted (Start agent, Run quick button) */
+const resumeSessionStep = (ctx: NodeRunContext, event: WaitEvent): NodeResult => {
+  const mins = minutes(ctx.node.config.timeoutMinutes, 60)
+  const sessionId = ctx.run.steps?.findLast((s) => s.nodeId === ctx.node.id)?.sessionId
+  if (event.kind === 'timeout') throw new StepError(`the agent did not finish within ${mins} minutes`, { status: 'timeout', ...(sessionId ? { sessionId } : {}) })
+  if (!sessionId) throw new StepError('this step started no session')
+  return { port: 'next', outputs: { sessionId, status: event.kind === 'session' ? event.status : 'done' } }
+}
+
+/**
+ * Run quick button (W6a, PROTOCOL.md): the project's button by id (its current text), its {INPUT} holes filled with the
+ * step's rendered templates and its [builtin] holes from the run (quickButtonText), sent as the first message of a new
+ * tab in the run's worktree or the Global panel, or as a prompt to an earlier step's tab.
+ */
+const runQuickButton: NodeHandler = {
+  run: async (ctx) => {
+    const c = ctx.node.config
+    const where: QuickButtonWhere = c.where === 'global' || c.where === 'step' ? c.where : 'new'
+    const buttonId = str(c.buttonId)
+    const found = subjectWorktree(ctx.project, ctx.run.subject)
+    // The worktree the [worktree]/[branch]/… builtins describe: a tab's own worktree when the text goes to a worktree
+    // tab (not the run's, which a later Create worktree may have moved), else the run's while it is there
+    let subject: RunSubject | null = found ? (ctx.run.subject ?? null) : null
+    let target: { id: string; title: string; agentSessionId?: string; inWorktree: boolean; provider: string } | null = null
+    if (where === 'step') {
+      const from = str(c.from)
+      const sessionId = sessionOfStep(ctx, from)
+      // Closed, or its worktree removed with it
+      const session = findSession(ctx.project, sessionId)
+      if (!session) throw new StepError(`step ${from}'s session is gone`)
+      if (session.at) subject = session.at
+      target = {
+        id: sessionId, title: session.session.title, ...(session.session.agentSessionId ? { agentSessionId: session.session.agentSessionId } : {}),
+        inWorktree: session.at !== null, provider: session.session.llm.provider
+      }
+    }
+    // The buttons under the tab the text goes to: an earlier step's tab by where it actually is (the checker can
+    // only follow the graph), a new tab by its place
+    const button = quickButtonOf(ctx.project.settings, (target ? !target.inWorktree : where === 'global') ? 'global' : 'worktree', buttonId)
+    if (!button) throw new StepError(`the quick button ${buttonId} isn't in this project any more`)
+    if (where === 'new' && !found) throw new StepError("this run's worktree is gone")
+    const inputs = Object.fromEntries(Object.entries(isObject(c.inputs) ? c.inputs : {}).map(([k, v]) => [k, renderTemplate(str(v), ctx.values)]))
+    const agent = ctx.env.agentLabel?.(ctx.project.id, target ? { provider: target.provider } : { global: where === 'global', ...(c.llm !== undefined ? { llm: c.llm } : {}) }) ?? ''
+    const text = quickButtonText({
+      project: ctx.project, text: button.text, inputs, subject,
+      session: target ? { id: target.id, title: target.title, ...(target.agentSessionId ? { agentSessionId: target.agentSessionId } : {}), inWorktree: target.inWorktree } : null,
+      agent, ticketUrl: (id) => ctx.env.ticketUrl?.(ctx.project.id, id) ?? null, now: new Date(ctx.env.now())
+    })
+    if (text.trim() === '') throw new StepError(`the quick button ${button.label} has no text`)
+    const record = { button: button.label, text, where }
+    if (target) {
+      await ctx.env.call(ctx.project.id, 'session.sendPrompt', { sessionId: target.id, text }, reasonOf(ctx))
+      return sessionStep(ctx, target.id, record, true)
+    }
+    // An empty title (or one rendering empty) is the button's label
+    const title = (str(c.title) ? oneLineTitle(renderTemplate(str(c.title), ctx.values)) : '') || oneLineTitle(button.label)
+    const sessionId = ctx.env.startSession({
+      projectId: ctx.project.id, worktreeId: where === 'global' ? null : found!.worktree.id, ...(title ? { title } : {}), prompt: text,
+      ...(c.llm !== undefined ? { llm: c.llm } : {}),
+      context: { kind: 'workflow', workflowId: ctx.run.workflowId, runId: ctx.run.id, nodeId: ctx.node.id },
+      reason: reasonOf(ctx)
+    })
+    return sessionStep(ctx, sessionId, record, false)
+  },
+  resume: resumeSessionStep
+}
+
+/**
+ * Custom tags (W6a, PROTOCOL.md): the subject branch's custom tags with `add` appended (a tag gone from the project is
+ * skipped) and `remove` dropped (gone or not), the rest kept in order. Nothing changed: no write.
+ */
+const customTags: NodeHandler = {
+  run: async (ctx) => {
+    const { repoId, branch, customTags: before = [] } = branchOf(ctx)
+    const known = ctx.project.settings.customTags ?? []
+    const add = [...new Set(idList(ctx.node.config.add))].filter((id) => known.some((t) => t.id === id))
+    const remove = [...new Set(idList(ctx.node.config.remove))]
+    const kept = before.filter((id) => !remove.includes(id))
+    const after = [...kept, ...add.filter((id) => !kept.includes(id))]
+    const changed = after.length !== before.length || after.some((id, i) => id !== before[i])
+    if (changed) await ctx.env.call(ctx.project.id, 'branch.setCustomTags', { repoId, branch, customTags: after.length ? after : null }, reasonOf(ctx))
+    const names = (ids: string[]): string[] => ids.map((id) => known.find((t) => t.id === id)?.name ?? id)
+    return { port: 'next', inputs: { add: names(add), remove: names(remove) }, outputs: { tags: names(after) } }
+  }
+}
 
 /** A Request decision's question, as the project topic and notifications carry it */
 const MAX_REQUEST_QUESTION = 1000
@@ -171,6 +305,36 @@ const setTicketStatus: NodeHandler = {
     return { port: 'next', inputs: { ticket, status }, outputs: { status: r.status, previous: r.previous, changed: r.changed } }
   }
 }
+
+/** W6a: how long a Speak step waits for its speech (synthesis included); over the voice plugin's own 30 s request timeout, so the provider's wins */
+export const SPEAK_TIMEOUT_MS = 35_000
+
+/**
+ * Speak (W6a): renders the text, collapses its whitespace, cuts it to MAX_SPOKEN_CHARS and says it through the
+ * project's speaker (the voice plugin), as `Workflow: <name>`. Nobody listening still succeeds (played false).
+ * A cancel stays the engine's cancel, never "Couldn't speak". `timeoutMs`: SPEAK_TIMEOUT_MS (tests pass a short one).
+ */
+export const speakHandler = (timeoutMs = SPEAK_TIMEOUT_MS): NodeHandler => ({
+  run: async (ctx) => {
+    const text = spokenText(renderTemplate(str(ctx.node.config.text), ctx.values))
+    if (text === '') throw new StepError('nothing to say')
+    let speaks = true
+    let r: { played: boolean; windows: number } | null
+    try {
+      r = await withTimeout((signal) => {
+        const pending = ctx.env.speak?.(ctx.project.id, text, `Workflow: ${ctx.run.workflowName}`, signal)
+        if (!pending) speaks = false
+        return pending ?? Promise.resolve(null)
+      }, timeoutMs, ctx.signal)
+    } catch (err) {
+      if (ctx.signal?.aborted) throw err // a cancel stays a cancel
+      if ((err as { code?: unknown } | null)?.code === 'NOT_CONFIGURED') throw new StepError("Voice isn't set up on this server")
+      throw new StepError(`Couldn't speak: ${messageOf(err)}`)
+    }
+    if (!speaks || !r) throw new StepError('No plugin can speak in this project')
+    return { port: 'next', inputs: { text }, outputs: { played: r.played === true, windows: typeof r.windows === 'number' ? r.windows : 0 } }
+  }
+})
 
 /**
  * Comment on PR (W3b, PROTOCOL.md "Writes"): renders the body and posts it on the subject worktree's
@@ -309,36 +473,37 @@ export const NODE_HANDLERS: Record<NodeKind, NodeHandler> = {
   'action.startAgent': {
     run: async (ctx) => {
       const c = ctx.node.config
-      const prompt = renderTemplate(str(c.prompt), ctx.values)
-      // A title is one line: a value's newlines and tabs become single spaces (other control characters are still refused)
-      const rendered = str(c.title) ? renderTemplate(str(c.title), ctx.values).replace(/\s*[\t\n\r\v\f]\s*/g, ' ').trim() : `${ctx.run.workflowName} · ${ctx.node.id}`
-      const title = Array.from(rendered).slice(0, 80).join('')
-      const found = subjectWorktree(ctx.project, ctx.run.subject)
-      if (ctx.run.subject && !found) throw new StepError("this run's worktree is gone")
+      // W6a: a session type, looked up now (it follows edits); its name and first message stand in for an empty title and prompt
+      const typeId = typeof c.sessionTypeId === 'string' && c.sessionTypeId !== '' ? c.sessionTypeId : undefined
+      if (typeId !== undefined && !ctx.project.settings.sessionTypes?.some((t) => t.id === typeId)) {
+        throw new StepError(`the session type ${typeId} isn't in this project any more`)
+      }
+      const rendered = renderTemplate(str(c.prompt), ctx.values)
+      const prompt = typeId !== undefined && rendered.trim() === '' ? undefined : rendered
+      const titled = str(c.title) ? oneLineTitle(renderTemplate(str(c.title), ctx.values)) : ''
+      const title = titled !== '' ? titled : typeId !== undefined ? undefined : oneLineTitle(`${ctx.run.workflowName} · ${ctx.node.id}`)
+      // W6a: where 'global' starts a Global tab even when the run has a worktree
+      const global = c.where === 'global'
+      const found = global ? undefined : subjectWorktree(ctx.project, ctx.run.subject)
+      if (!global && ctx.run.subject && !found) throw new StepError("this run's worktree is gone")
       const sessionId = ctx.env.startSession({
-        projectId: ctx.project.id, worktreeId: found ? found.worktree.id : null, title, prompt,
-        ...(c.llm !== undefined ? { llm: c.llm } : {}),
+        projectId: ctx.project.id, worktreeId: found ? found.worktree.id : null,
+        ...(title !== undefined ? { title } : {}), ...(prompt !== undefined ? { prompt } : {}),
+        ...(c.llm !== undefined ? { llm: c.llm } : {}), ...(typeId !== undefined ? { sessionTypeId: typeId } : {}),
         context: { kind: 'workflow', workflowId: ctx.run.workflowId, runId: ctx.run.id, nodeId: ctx.node.id },
         reason: reasonOf(ctx)
       })
-      const inputs = { prompt, title }
-      if (c.wait !== true) return { port: 'next', inputs, sessionId, outputs: { sessionId, status: 'started' } }
-      return { wait: { kind: 'session', sessionId, timeoutAt: ctx.env.now() + minutes(c.timeoutMinutes, 60) * 60_000 }, inputs, sessionId }
+      // What the session got: the type's first message and name stand in for an empty prompt and title (as the manager does)
+      const type = typeId !== undefined ? ctx.project.settings.sessionTypes?.find((t) => t.id === typeId) : undefined
+      const inputs = { prompt: prompt ?? type?.initialMessage ?? '', title: title ?? type?.name ?? '', ...(typeId !== undefined ? { sessionTypeId: typeId } : {}), ...(global ? { where: 'global' } : {}) }
+      return sessionStep(ctx, sessionId, inputs, false)
     },
-    resume: (ctx, event) => {
-      const mins = minutes(ctx.node.config.timeoutMinutes, 60)
-      const sessionId = ctx.run.steps?.findLast((s) => s.nodeId === ctx.node.id)?.sessionId
-      if (event.kind === 'timeout') throw new StepError(`the agent did not finish within ${mins} minutes`, { status: 'timeout', ...(sessionId ? { sessionId } : {}) })
-      if (!sessionId) throw new StepError('this step started no session')
-      return { port: 'next', outputs: { sessionId, status: event.kind === 'session' ? event.status : 'done' } }
-    }
+    resume: resumeSessionStep
   },
   'action.sendPrompt': {
     run: async (ctx) => {
       const c = ctx.node.config
-      const from = ctx.run.steps?.findLast((s) => s.nodeId === str(c.from))
-      const sessionId = from?.sessionId
-      if (!sessionId) throw new StepError(`step ${str(c.from)} started no session in this run`)
+      const sessionId = sessionOfStep(ctx, str(c.from))
       const prompt = renderTemplate(str(c.prompt), ctx.values)
       await ctx.env.call(ctx.project.id, 'session.sendPrompt', { sessionId, text: prompt }, reasonOf(ctx))
       if (c.wait !== true) return { port: 'next', inputs: { prompt }, sessionId, outputs: { status: 'started' } }
@@ -405,6 +570,9 @@ export const NODE_HANDLERS: Record<NodeKind, NodeHandler> = {
   },
   'action.setTicketStatus': setTicketStatus,
   'action.commentOnPr': commentOnPr,
+  'action.quickButton': runQuickButton,
+  'action.customTags': customTags,
+  'action.speak': speakHandler(),
   'decide.ask': { run: decide },
   'decide.request': requestDecision
 }

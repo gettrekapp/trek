@@ -296,7 +296,7 @@ test('validateWorkflow: Send prompt needs its Start agent before it', () => {
     [node('t', 'trigger.manual'), node('p', 'action.sendPrompt', { from: 'ag', prompt: 'again', wait: false }), node('ag', 'action.startAgent', { prompt: 'go', wait: true }), node('end', 'logic.end')],
     [edge('e1', 't', 'next', 'p'), edge('e2', 'p', 'next', 'ag'), edge('e3', 'ag', 'next', 'end')]
   )
-  assert.deepEqual(messages(w), ['error:p:Send prompt needs that Start agent step to run before it on every path'])
+  assert.deepEqual(messages(w), ['error:p:Send prompt needs that Start agent or Run quick button step to run before it on every path'])
 })
 
 test('validateWorkflow (W3b): a later step reads Set ticket status\'s outputs; both writes need a worktree; the body is checked', () => {
@@ -340,7 +340,7 @@ test('Send prompt: a routed Start agent is not guaranteed', () => {
     [node('t', 'trigger.manual'), node('ag', 'action.startAgent', { prompt: 'go', wait: false }, { onError: 'route' }), node('p', 'action.sendPrompt', { from: 'ag', prompt: '{{ steps.ag.error }}', wait: false }), node('end', 'logic.end')],
     [edge('e1', 't', 'next', 'ag'), edge('e2', 'ag', 'next', 'end'), edge('e3', 'ag', 'error', 'p'), edge('e4', 'p', 'next', 'end')]
   )
-  assert.deepEqual(messages(w), ['error:p:Send prompt needs that Start agent step to run before it on every path'])
+  assert.deepEqual(messages(w), ['error:p:Send prompt needs that Start agent or Run quick button step to run before it on every path'])
 })
 
 test('validateWorkflow: error port, stray nodes, odd drafts', () => {

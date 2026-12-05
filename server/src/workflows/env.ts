@@ -12,6 +12,7 @@ import { commandPath } from '../../../src/host/commandPath.ts'
 import { hidden } from '../../../src/host/childOptions.ts'
 import { killTree, killTreeSync } from '../../../src/host/processTree.ts'
 import { parseTicketInput, pullRequestUrl } from '../branchLinks.ts'
+import { ticketView } from '../../../src/shared/tickets.ts'
 import { codedError } from '../errors.ts'
 import type { AgentRegistry } from '../agents/registry.ts'
 import { change, recordHistory } from '../history/record.ts'
@@ -223,9 +224,15 @@ export function createWorkflowEnv(ctx: V2Context, options: WorkflowEnvOptions = 
     },
 
     startSession(p) {
-      // The server's own path: a client's session.start can't set a context
+      // The server's own path: a client's session.start can't set a context. An absent title or first message is the
+      // session type's name or initialMessage (W6a), as the manager falls back
       const { sessionId } = ctx.sessions.start(
-        { projectId: p.projectId, worktreeId: p.worktreeId, title: p.title, initialMessage: p.prompt, ...(p.llm !== undefined ? { llm: p.llm } : {}), cols: SESSION_COLS, rows: SESSION_ROWS },
+        {
+          projectId: p.projectId, worktreeId: p.worktreeId,
+          ...(p.title !== undefined ? { title: p.title } : {}), ...(p.prompt !== undefined ? { initialMessage: p.prompt } : {}),
+          ...(p.llm !== undefined ? { llm: p.llm } : {}), ...(p.sessionTypeId !== undefined ? { sessionTypeId: p.sessionTypeId } : {}),
+          cols: SESSION_COLS, rows: SESSION_ROWS
+        },
         { context: p.context }
       )
       recordSessionStarted({ history: ctx.history, attribution: { actor: { kind: 'trek' }, reason: p.reason } }, () => ctx.projects.require(p.projectId), sessionId)
@@ -249,6 +256,36 @@ export function createWorkflowEnv(ctx: V2Context, options: WorkflowEnvOptions = 
         }
       }
       return undefined
+    },
+
+    ticketUrl(projectId, ticketId) {
+      // As set_worktree_ticket shows a link: the owning tracker's, from the project's settings
+      let project
+      try {
+        project = ctx.projects.require(projectId)
+      } catch {
+        return null
+      }
+      return ticketView(ctx.plugins?.ticketProviders(projectId) ?? [], project.settings as Record<string, unknown>, ticketId).url
+    },
+
+    speak(projectId, text, source, signal) {
+      // W6a: the first plugin on in the project with a speaker (the voice plugin); none: the step says so
+      const speaker = ctx.plugins?.speaker(projectId)
+      return speaker ? speaker.speak(projectId, text, source, signal) : undefined
+    },
+
+    agentLabel(projectId, p) {
+      const registry = agents()
+      if (!registry) return ''
+      try {
+        const provider = 'provider' in p ? p.provider : ctx.sessions.agentFor(projectId, p.global, p.llm).provider
+        // all(), not get(): get() reads an unknown id as the default agent
+        return registry.all().find((a) => a.id === provider)?.label ?? ''
+      } catch {
+        // The start refuses the same pick and fails the step
+        return ''
+      }
     },
 
     parseTicket(projectId, text) {

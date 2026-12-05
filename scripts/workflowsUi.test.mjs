@@ -66,11 +66,20 @@ import {
   testFormFrom,
   testTaskPicked,
   triggerProblemText,
-  withTestEvent
+  withTestEvent,
+  customTagsToggled,
+  quickButtonChoices,
+  quickButtonFromChanged,
+  quickButtonInputs,
+  quickButtonInputsWith,
+  quickButtonPicked,
+  quickButtonWhereChanged,
+  quickButtonWhereOf,
+  sessionTypePicked
 } from '../src/renderer/src/workflows.ts'
-import { localTimeZone } from '../src/renderer/src/workflowGraph.ts'
+import { localTimeZone, setConfig } from '../src/renderer/src/workflowGraph.ts'
 import { PR_TRIGGER_EVENTS } from '../src/shared/model/workflows.ts'
-import { checkTestTrigger, sampleTrigger, validateWorkflow } from '../src/shared/workflows/validate.ts'
+import { checkTestTrigger, sampleTrigger, validateWorkflow, workflowRefsOf } from '../src/shared/workflows/validate.ts'
 
 const trigger = (config = {}) => ({ id: 'trigger', kind: 'trigger.manual', position: { x: 0, y: 0 }, config })
 const end = () => ({ id: 'end', kind: 'logic.end', position: { x: 280, y: 0 }, config: {} })
@@ -194,10 +203,21 @@ test('changesNothing: a patch that leaves the stored workflow as it is is never 
 test('saveNotice: a save whose problems keep it off says so', () => {
   const err = [{ severity: 'error', message: 'x' }]
   const warn = [{ severity: 'warning', message: 'x' }]
-  assert.equal(saveNotice(wf('a', { enabled: false }), { enabled: true }, err), 'Saved, but it stays off: fix the problems to enable it')
-  assert.equal(saveNotice(wf('a'), { inputs: [] }, err), 'Saved. It has problems now, so it was turned off')
+  assert.equal(saveNotice(wf('a', { enabled: false }), { enabled: true }, err), 'Saved, but it stays off: fix the problems to enable it (x)')
+  assert.equal(saveNotice(wf('a'), { inputs: [] }, err), 'Saved. It has problems now, so it was turned off (x)')
   assert.equal(saveNotice(wf('a', { enabled: false }), { name: 'x' }, err), null, 'it was off already')
   assert.equal(saveNotice(wf('a'), { enabled: true }, warn), null)
+})
+
+test('saveNotice: names the first error, with its step, so a problem the editor did not show is clear', () => {
+  const problems = [
+    { severity: 'warning', nodeId: 'c', field: 'add', message: "a tag isn't in this project any more (gone)" },
+    { severity: 'error', nodeId: 'q', field: 'buttonId', message: "that quick button isn't in this project" },
+    { severity: 'error', nodeId: 'a', field: 'sessionTypeId', message: "that session type isn't in this project" }
+  ]
+  assert.equal(saveNotice(wf('a', { enabled: false }), { enabled: true }, problems), "Saved, but it stays off: fix the problems to enable it (q: that quick button isn't in this project, and 1 more)")
+  assert.equal(saveNotice(wf('a'), { inputs: [] }, problems.slice(0, 2)), "Saved. It has problems now, so it was turned off (q: that quick button isn't in this project)")
+  assert.equal(saveNotice(wf('a'), { inputs: [] }, [{ severity: 'error', message: 'A workflow needs a trigger' }]), 'Saved. It has problems now, so it was turned off (A workflow needs a trigger)')
 })
 
 test('error texts: CONFLICT has its own words; anything else is the usual text (undefined)', () => {
@@ -731,4 +751,142 @@ test('W4a: startedByText names the session of an agent that started the run over
   assert.equal(startedByText({ trigger }), 'Started by an agent')
   assert.equal(startedByText({ trigger: { kind: 'manual', by: 'user', test: false }, startedBy: { sessionTitle: 'Odd' } }), 'Started by you', 'only an MCP run names one')
   assert.equal(startedByText({ by: 'mcp' }), 'Started by an agent', 'a summary has no startedBy')
+})
+
+// ---- Trek steps (W6a) ----
+
+const PROJECT = {
+  terminalButtons: [
+    { id: 'qb1', label: 'Linear Plan', text: 'Plan {TICKET} for [branch]' },
+    { id: 'qb2', label: 'Review', text: 'Review it' }
+  ],
+  globalTerminalButtons: [{ id: 'gb1', label: 'Request Changes', text: 'Ask for {WHAT} and {WHY}' }],
+  sessionTypes: [{ id: 'st1', name: 'Doctor Chopper', systemPrompt: '' }],
+  customTags: [{ id: 'ct1', name: 'My Pr', color: '#fff' }, { id: 'ct2', name: 'Review', color: '#000' }]
+}
+const REFS = workflowRefsOf(PROJECT)
+const step = (kind, config) => ({ id: 'x', kind, position: { x: 0, y: 0 }, config })
+
+test('quickButtonChoices / quickButtonInputs: the list\'s buttons, the button\'s {INPUT} names', () => {
+  assert.deepEqual(quickButtonChoices(REFS, 'worktree'), [{ id: 'qb1', label: 'Linear Plan' }, { id: 'qb2', label: 'Review' }])
+  assert.deepEqual(quickButtonChoices(REFS, 'global'), [{ id: 'gb1', label: 'Request Changes' }])
+  assert.deepEqual(quickButtonChoices(undefined, 'worktree'), [])
+  assert.deepEqual(quickButtonInputs(REFS, 'worktree', 'qb1'), ['TICKET'])
+  assert.deepEqual(quickButtonInputs(REFS, 'global', 'gb1'), ['WHAT', 'WHY'])
+  assert.deepEqual(quickButtonInputs(REFS, 'global', 'qb1'), [], 'a worktree button under global is not found')
+  assert.deepEqual(quickButtonInputs(REFS, 'worktree', 'gone'), [])
+  assert.equal(quickButtonWhereOf({}), 'new')
+  assert.equal(quickButtonWhereOf({ where: 'step' }), 'step')
+  assert.equal(quickButtonWhereOf({ where: 'odd' }), 'new')
+})
+
+test('quickButtonInputsWith / quickButtonPicked: only the names the button asks for are written', () => {
+  assert.deepEqual(quickButtonInputsWith({ A: '1', OLD: 'x' }, ['A', 'B'], 'B', '2'), { A: '1', B: '2' })
+  assert.equal(quickButtonInputsWith({ OLD: 'x' }, ['A']), undefined, 'none left: the key goes')
+  assert.equal(quickButtonInputsWith(undefined, []), undefined)
+  assert.deepEqual(quickButtonPicked({ where: 'new', inputs: { TICKET: 'T-1', WHAT: 'w' } }, REFS, 'qb1', 'worktree'), { buttonId: 'qb1', inputs: { TICKET: 'T-1' } })
+  assert.deepEqual(quickButtonPicked({ where: 'new', inputs: { TICKET: 'T-1' } }, REFS, 'qb2', 'worktree'), { buttonId: 'qb2', inputs: undefined })
+  assert.deepEqual(quickButtonPicked({ where: 'global' }, REFS, 'gb1', 'global'), { buttonId: 'gb1', inputs: undefined })
+  assert.deepEqual(quickButtonPicked({ where: 'step', from: 'a', inputs: { WHAT: 'w' } }, REFS, 'gb1', 'global'), { buttonId: 'gb1', inputs: { WHAT: 'w' } })
+})
+
+test('quickButtonInputsWith: an input named like an Object.prototype key is kept as a plain own key', () => {
+  const out = quickButtonInputsWith({ __proto__: 'old', constructor: 'c' }, ['__proto__', 'constructor', 'toString'], '__proto__', 'new')
+  assert.deepEqual(Object.keys(out), ['__proto__', 'constructor'])
+  assert.equal(Object.getOwnPropertyDescriptor(out, '__proto__')?.value, 'new')
+  assert.equal(Object.getPrototypeOf(out), Object.prototype, 'its prototype is untouched')
+  assert.equal(JSON.parse(JSON.stringify(out)).__proto__, 'new', 'it survives a save')
+  assert.equal(quickButtonInputsWith({}, ['toString']), undefined, "an inherited value isn't an input")
+  const saved = JSON.parse('{"__proto__":"kept","X":"x"}')
+  assert.deepEqual(Object.entries(quickButtonInputsWith(saved, ['__proto__', 'X'])), [['__proto__', 'kept'], ['X', 'x']], 'a stored one is kept')
+})
+
+test('quickButtonWhereChanged / quickButtonFromChanged: a button not in the new list is cleared; from goes when leaving step, title and agent when going to it', () => {
+  const nodes = [step('action.startAgent', { prompt: 'x', where: 'global' }), step('action.startAgent', { prompt: 'x' })]
+  nodes[0].id = 'ga'
+  nodes[1].id = 'wa'
+  const qb = (config) => ({ ...step('action.quickButton', config), id: 'q' })
+  assert.deepEqual(quickButtonWhereChanged(qb({ where: 'new', buttonId: 'qb1', inputs: { TICKET: 'x' } }), nodes, REFS, 'global'), { where: 'global', buttonId: '', inputs: undefined, from: undefined })
+  assert.deepEqual(quickButtonWhereChanged(qb({ where: 'new', buttonId: 'qb1', title: 't', llm: { provider: 'claude' } }), nodes, REFS, 'step'), { where: 'step', title: undefined, llm: undefined })
+  assert.deepEqual(quickButtonWhereChanged(qb({ where: 'step', buttonId: 'qb1', from: 'wa' }), nodes, REFS, 'new'), { where: 'new', from: undefined })
+  assert.deepEqual(quickButtonWhereChanged(qb({ where: 'new', buttonId: '' }), nodes, REFS, 'global'), { where: 'global', from: undefined })
+  // Leaving step from a Global step's tab for a new worktree tab: the Global button goes
+  assert.deepEqual(quickButtonWhereChanged(qb({ where: 'step', buttonId: 'gb1', from: 'ga' }), nodes, REFS, 'new'), { where: 'new', buttonId: '', inputs: undefined, from: undefined })
+  // From a Global tab to a step whose tab is Global: the button stays
+  assert.deepEqual(quickButtonWhereChanged(qb({ where: 'global', buttonId: 'gb1', from: 'ga' }), nodes, REFS, 'step'), { where: 'step', title: undefined, llm: undefined })
+  assert.deepEqual(quickButtonFromChanged(qb({ where: 'step', buttonId: 'qb1', from: 'wa', inputs: { TICKET: 'x' } }), nodes, REFS, 'ga'), { from: 'ga', buttonId: '', inputs: undefined })
+  assert.deepEqual(quickButtonFromChanged(qb({ where: 'step', buttonId: 'gb1', from: 'ga' }), nodes, REFS, 'ga'), { from: 'ga' })
+  assert.deepEqual(quickButtonFromChanged(qb({ where: 'step', buttonId: 'qb1', from: 'ga' }), nodes, REFS, 'wa'), { from: 'wa' })
+})
+
+test('customTagsToggled: a chip toggles in its list and leaves the other', () => {
+  assert.deepEqual(customTagsToggled({ add: [], remove: [] }, 'add', 'ct1'), { add: ['ct1'], remove: [] })
+  assert.deepEqual(customTagsToggled({ add: ['ct1'], remove: [] }, 'add', 'ct1'), { add: [], remove: [] })
+  assert.deepEqual(customTagsToggled({ add: ['ct1', 'ct2'], remove: [] }, 'remove', 'ct1'), { add: ['ct2'], remove: ['ct1'] })
+  assert.deepEqual(customTagsToggled({ add: ['ct2'], remove: ['ct1'] }, 'remove', 'ct1'), { add: ['ct2'], remove: [] })
+  assert.deepEqual(customTagsToggled({}, 'remove', 'ct2'), { add: [], remove: ['ct2'] })
+})
+
+test('nodeSummary (W6a): quick button, custom tags, speak, a typed Start agent; labels from the project, ids without it', () => {
+  assert.equal(nodeSummary(step('action.quickButton', { buttonId: 'qb1', where: 'new' }), REFS), 'Linear Plan in a new tab')
+  assert.equal(nodeSummary(step('action.quickButton', { buttonId: 'gb1', where: 'global' }), REFS), 'Request Changes in Global')
+  assert.equal(nodeSummary(step('action.quickButton', { buttonId: 'qb1', where: 'step', from: 'agent' }), REFS), "Linear Plan in agent's tab")
+  assert.equal(nodeSummary(step('action.quickButton', { buttonId: '', where: 'new' }), REFS), 'No button yet')
+  assert.equal(nodeSummary(step('action.quickButton', { buttonId: 'qb9', where: 'new' }), REFS), 'qb9 (not found) in a new tab')
+  assert.equal(nodeSummary(step('action.quickButton', { buttonId: 'qb1', where: 'global' }), REFS), 'qb1 (not found) in Global', 'a worktree button under global')
+  assert.equal(nodeSummary(step('action.quickButton', { buttonId: 'qb1', where: 'new' })), 'qb1 in a new tab', 'no project: the id')
+  // In an earlier step's tab: the list under that tab, by the graph
+  const ga = { ...step('action.startAgent', { prompt: 'x', where: 'global' }), id: 'ga' }
+  assert.equal(nodeSummary(step('action.quickButton', { buttonId: 'gb1', where: 'step', from: 'ga' }), REFS, 'notFound', [ga]), "Request Changes in ga's tab")
+  assert.equal(nodeSummary(step('action.quickButton', { buttonId: 'qb1', where: 'step', from: 'ga' }), REFS, 'notFound', [ga]), "qb1 (not found) in ga's tab")
+  assert.equal(nodeSummary(step('action.customTags', { add: ['ct1'], remove: ['ct2'] }), REFS), '+My Pr −Review')
+  assert.equal(nodeSummary(step('action.customTags', { add: ['gone'], remove: [] }), REFS), '+gone')
+  assert.equal(nodeSummary(step('action.customTags', { add: [], remove: [] }), REFS), 'No tags yet')
+  assert.equal(nodeSummary(step('action.speak', { text: 'Done\nmore' })), 'Done')
+  assert.equal(nodeSummary(step('action.speak', { text: '' })), 'Nothing to say yet')
+  assert.equal(nodeSummary(step('action.startAgent', { sessionTypeId: 'st1', prompt: '' }), REFS), 'Doctor Chopper')
+  assert.equal(nodeSummary(step('action.startAgent', { sessionTypeId: 'st1', prompt: 'Look\nhere' }), REFS), 'Doctor Chopper: Look')
+  assert.equal(nodeSummary(step('action.startAgent', { sessionTypeId: 'st9', prompt: '' }), REFS), 'st9 (not found)')
+  assert.equal(nodeSummary(step('action.startAgent', { sessionTypeId: 'st1', prompt: '' })), 'st1')
+  assert.equal(nodeSummary(step('action.startAgent', { prompt: 'Fix it' }), REFS), 'Fix it', 'no type: as before')
+})
+
+test('problemsOf / isInvalid / listRowState with refs (W6a): a missing reference is an error; runBlocked ignores references', () => {
+  const w = wf('qb', {
+    nodes: [trigger(), step('action.quickButton', { buttonId: 'qb9', where: 'new' }), end()].map((n) => (n.id === 'x' ? { ...n, id: 'b1' } : n)),
+    edges: [{ id: 'e1', from: { node: 'trigger', port: 'next' }, to: { node: 'b1' } }, { id: 'e2', from: { node: 'b1', port: 'next' }, to: { node: 'end' } }]
+  })
+  assert.equal(isInvalid(w), false, 'without refs, references are not checked')
+  assert.equal(isInvalid(w, REFS), true)
+  assert.ok(problemsOf(w, REFS).some((p) => p.nodeId === 'b1' && p.field === 'buttonId'))
+  assert.equal(problemsOf(w, REFS), problemsOf(w, REFS), 'cached per refs object')
+  assert.equal(listRowState(w, []).invalid, false)
+  assert.equal(listRowState(w, [], REFS).invalid, true)
+  assert.equal(runBlocked(w), null)
+  const ok = { ...w, nodes: w.nodes.map((n) => (n.id === 'b1' ? { ...n, config: { buttonId: 'qb1', where: 'new', inputs: { TICKET: 'T' } } } : n)) }
+  assert.equal(isInvalid(ok, REFS), false)
+})
+
+test('sessionTypePicked: "None" takes the key away, never \'\' or null', () => {
+  const g = { nodes: [step('action.startAgent', { prompt: 'p', sessionTypeId: 'st1' })], edges: [] }
+  const none = setConfig(g, 'x', sessionTypePicked('')).nodes[0].config
+  assert.equal('sessionTypeId' in none, false)
+  assert.deepEqual(none, { prompt: 'p' })
+  assert.equal(setConfig(g, 'x', sessionTypePicked('st2')).nodes[0].config.sessionTypeId, 'st2')
+})
+
+test('nodeSummary (W6a): a Global Start agent says " in Global"', () => {
+  assert.equal(nodeSummary(step('action.startAgent', { prompt: 'Fix it', where: 'global' }), REFS), 'Fix it in Global')
+  assert.equal(nodeSummary(step('action.startAgent', { sessionTypeId: 'st1', where: 'global' }), REFS), 'Doctor Chopper in Global')
+  assert.equal(nodeSummary(step('action.startAgent', { sessionTypeId: 'st1', prompt: 'Look', where: 'global' }), REFS), 'Doctor Chopper: Look in Global')
+  assert.equal(nodeSummary(step('action.startAgent', { prompt: '', where: 'global' })), 'No prompt yet in Global')
+  assert.equal(nodeSummary(step('action.startAgent', { prompt: 'Fix it', where: 'worktree' })), 'Fix it')
+})
+
+test("nodeSummary (W6a): missing 'id' names a reference the project lacks by its id alone (a run's snapshot)", () => {
+  assert.equal(nodeSummary(step('action.quickButton', { buttonId: 'qb9', where: 'new' }), REFS, 'id'), 'qb9 in a new tab')
+  assert.equal(nodeSummary(step('action.quickButton', { buttonId: 'qb1', where: 'new' }), REFS, 'id'), 'Linear Plan in a new tab', 'a known one keeps its label')
+  assert.equal(nodeSummary(step('action.startAgent', { sessionTypeId: 'st9' }), REFS, 'id'), 'st9')
+  assert.equal(nodeSummary(step('action.startAgent', { sessionTypeId: 'st1' }), REFS, 'id'), 'Doctor Chopper')
+  assert.equal(nodeSummary(step('action.quickButton', { buttonId: 'qb9', where: 'new' }), REFS, 'notFound'), 'qb9 (not found) in a new tab')
 })

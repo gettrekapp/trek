@@ -2,13 +2,17 @@
 //
 // Run: npm run smoke:server-workflows   (builds the app and the server, then runs this script)
 //
-// A plain `trek-server start` runs with its own HOME and a fake agent (no step starts one, but the
-// config needs a provider). No real Claude, gh or network. The built app runs with a temp HOME and
-// --user-data-dir. Builds Manual → Run command → If → Set tag in the UI and runs it on the worktree.
+// A plain `trek-server start` runs with its own HOME and a fake agent (a sh script: it prints Claude's
+// working marker, so a session settles as done, and keeps each line typed into it). No real Claude, gh,
+// ElevenLabs or network. The built app runs with a temp HOME and --user-data-dir. Builds Manual → Run
+// command → If → Set tag in the UI and runs it on the worktree.
 // Checks: palette click and drag, quick-add, a drag-made connection, the inspector's "Goes to",
 // autocomplete, an inline problem, the If builder, autosave, undo by key, a change from elsewhere
 // shown live, a clash and Use theirs, Turn it on, the run graph's colours and path, the tag set by
 // the run, no page errors.
+// W6a (Trek steps), saved and run through the server: Start agent with a session type (its first
+// message and system prompt) → Run quick button in that agent's tab → Custom tags → Speak with no voice
+// key (fails, On error continue) → End; and a save naming a missing quick button.
 //
 // Prints SERVER WORKFLOWS SMOKE PASS (n checks) or SERVER WORKFLOWS SMOKE FAIL and exits 0 or 1.
 import './smokeGh.mjs'
@@ -66,7 +70,24 @@ git('-C', repo, '-c', 'user.name=c', '-c', 'user.email=c@c', 'commit', '-q', '--
 const fakeAgent = join(work, 'fake-agent.sh')
 const agentPids = join(work, 'agent-pids')
 const agentArgs = join(work, 'agent-args')
-writeFileSync(fakeAgent, `#!/bin/sh\necho $$ >> '${agentPids}'\nprintf '%s\\n' "$*" >> '${agentArgs}'\necho "FAKE_AGENT"\nexec sleep 300\n`, { mode: 0o755 })
+const agentInput = join(work, 'agent-input')
+// As Claude does while it works, it prints "esc to interrupt" on start and after each line typed into it (kept in
+// agent-input), so the session settles as done (a workflow's Wait), then idles
+writeFileSync(
+  fakeAgent,
+  `#!/bin/sh
+echo $$ >> '${agentPids}'
+printf '%s\\n' "$*" >> '${agentArgs}'
+echo "FAKE_AGENT"
+echo "esc to interrupt"
+while IFS= read -r line; do
+  printf '%s\\n' "$line" >> '${agentInput}'
+  echo "esc to interrupt"
+done
+exec sleep 300
+`,
+  { mode: 0o755 }
+)
 const configPath = join(work, 'config.json')
 writeFileSync(configPath, JSON.stringify({ tokenHash, repos: [{ id: 'app', name: 'app', path: repo }], llm: { providers: { claude: { command: fakeAgent } } } }))
 
@@ -123,7 +144,7 @@ const finish = async (reason) => {
     await Promise.race([new Promise((r) => daemon.once('exit', r)), sleep(5000).then(() => daemon.kill('SIGKILL'))])
   }
   const pids = (file) => (existsSync(file) ? readFileSync(file, 'utf8').split('\n').map(Number) : [])
-  for (const pid of pids(agentPids)) killIfOurs(pid, (command) => command === 'sleep 300', 'a fake agent')
+  for (const pid of pids(agentPids)) killIfOurs(pid, (command) => command === 'sleep 300' || command.startsWith(`/bin/sh ${fakeAgent} `), 'a fake agent')
   spawnSync('git', ['-C', repo, 'worktree', 'prune'])
   rmSync(work, { recursive: true, force: true })
   const failedNames = failedChecks.length ? `: ${failedChecks.join('; ')}` : ''
@@ -362,6 +383,78 @@ try {
   check('the run succeeded', await until(() => panel.locator('.workflow-run-head strong').textContent().catch(() => null), 'Succeeded'), 'Succeeded')
   check("the command's output is in its record", await until(async () => (await panel.locator('.workflow-run-step[data-node="shell1"]').textContent()).includes('hello'), true), true)
   check("the run set the worktree's tag", await until(async () => (await project()).repositories[0].branchData?.main?.tag ?? null, 'In Review'), 'In Review')
+
+  // ---- 4. W6a, Trek steps: a typed agent, a quick button in its tab, custom tags, Speak with no voice key --------------
+
+  check('the server offers Trek steps', sdk.welcome?.capabilities.includes('workflowTrekSteps') ?? null, true)
+  check("the window's Trek steps feature follows the capability", await until(() => win.evaluate(() => window.__features().workflowTrekSteps), true), true)
+  const TYPE_PROMPT = 'You are Doctor Chopper, the reviewer'
+  const TYPE_MESSAGE = 'Check this branch over'
+  await sdk.request('project.updateSettings', {
+    projectId,
+    settings: {
+      sessionTypes: [{ id: 'chopper', name: 'Doctor Chopper', systemPrompt: TYPE_PROMPT, initialMessage: TYPE_MESSAGE }],
+      terminalButtons: [{ id: 'linear-plan', label: 'Linear Plan', text: 'Plan {TICKET} on [branch]' }],
+      customTags: [{ id: 'my-pr', name: 'My Pr', color: '#5dabef' }, { id: 'review', name: 'Review', color: '#e2a336' }]
+    }
+  })
+  check('the session type, the quick button and the custom tags are saved', await until(async () => {
+    const { settings } = await project()
+    return [settings.sessionTypes?.map((t) => t.name), settings.terminalButtons?.map((b) => b.label), settings.customTags?.map((t) => t.name)]
+  }, [['Doctor Chopper'], ['Linear Plan'], ['My Pr', 'Review']]), [['Doctor Chopper'], ['Linear Plan'], ['My Pr', 'Review']])
+
+  const wfNode = (id, kind, x, config = {}, extra = {}) => ({ id, kind, position: { x, y: 400 }, config, ...extra })
+  const wfEdge = (from, port, to) => ({ id: `${from}-${port}`, from: { node: from, port }, to: { node: to } })
+  const trekDraft = (name, buttonId) => ({
+    name,
+    enabled: true,
+    inputs: [],
+    nodes: [
+      wfNode('trigger', 'trigger.manual', 0),
+      // A session type and no prompt: the type's first message
+      wfNode('agent1', 'action.startAgent', 280, { prompt: '', sessionTypeId: 'chopper', wait: true }),
+      wfNode('qb1', 'action.quickButton', 560, { buttonId, where: 'step', from: 'agent1', inputs: { TICKET: 'ENG-7' }, wait: true }),
+      wfNode('tags1', 'action.customTags', 840, { add: ['my-pr'], remove: [] }),
+      wfNode('speak1', 'action.speak', 1120, { text: 'Finished {{ worktree.branch }}' }, { onError: 'continue' }),
+      wfNode('end', 'logic.end', 1400)
+    ],
+    edges: [wfEdge('trigger', 'next', 'agent1'), wfEdge('agent1', 'next', 'qb1'), wfEdge('qb1', 'next', 'tags1'), wfEdge('tags1', 'next', 'speak1'), wfEdge('speak1', 'next', 'end')],
+    settings: { concurrency: 'skip' }
+  })
+  const savedTrek = await sdk.request('workflow.save', { projectId, workflow: trekDraft('Trek steps', 'linear-plan') })
+  check('the Trek steps workflow saves with no problems', savedTrek.problems, [])
+  const mainWorktree = (await project()).repositories[0].worktrees.find((w) => w.branch === 'main')
+  const { runId: trekRun } = await sdk.request('workflow.run', { projectId, workflowId: savedTrek.id, worktreeId: mainWorktree.id, inputs: {} })
+  const trekRunOf = async () => (await sdk.request('workflowRun.get', { projectId, runId: trekRun })).run
+  const trekStep = async (nodeId) => (await trekRunOf()).steps.find((s) => s.nodeId === nodeId) ?? null
+  check('the run gets to End and succeeds', await until(async () => (await trekRunOf()).status, 'succeeded', 40_000), 'succeeded')
+  check('…each step as expected, Speak failed and the run went on', await Promise.all(['agent1', 'qb1', 'tags1', 'speak1', 'end'].map(async (id) => (await trekStep(id))?.status ?? null)), ['succeeded', 'succeeded', 'succeeded', 'failed', 'succeeded'])
+
+  // Start agent: a session of the type, started with its first message and system prompt
+  const agentStep = await trekStep('agent1')
+  check("Start agent's record has the type's message and name", [agentStep?.inputs?.prompt, agentStep?.inputs?.title, agentStep?.inputs?.sessionTypeId], [TYPE_MESSAGE, 'Doctor Chopper', 'chopper'])
+  const agentSession = (await project()).repositories[0].worktrees.find((w) => w.id === mainWorktree.id)?.sessions.find((s) => s.id === agentStep?.sessionId)
+  check("…its session, in the run's worktree, is of the type and the run's", [agentSession?.sessionTypeId ?? null, agentSession?.title ?? null, agentSession?.context?.kind ?? null, agentSession?.context?.nodeId ?? null], ['chopper', 'Doctor Chopper', 'workflow', 'agent1'])
+  const launchArgs = existsSync(agentArgs) ? readFileSync(agentArgs, 'utf8') : ''
+  check("…the agent got the type's system prompt, and its first message after its session id", [launchArgs.includes(TYPE_PROMPT), launchArgs.includes(`--session-id ${agentSession?.agentSessionId ?? agentStep?.sessionId} ${TYPE_MESSAGE}`)], [true, true])
+
+  // Run quick button: the button's text, filled in, typed into the same session
+  const qbStep = await trekStep('qb1')
+  check("Run quick button prompted Start agent's session with the filled text", [qbStep?.sessionId === agentStep?.sessionId, qbStep?.inputs?.text ?? null, qbStep?.inputs?.button ?? null], [true, 'Plan ENG-7 on main', 'Linear Plan'])
+  const typed = async () => (existsSync(agentInput) ? readFileSync(agentInput, 'utf8').split('\n').filter(Boolean) : [])
+  check('…and the agent read it from its terminal', await until(typed, ['Plan ENG-7 on main']), ['Plan ENG-7 on main'])
+
+  // Custom tags: My Pr on the branch
+  check('Custom tags says the tags now on the branch', (await trekStep('tags1'))?.outputs?.tags ?? null, ['My Pr'])
+  check("…and the branch's custom tags include My Pr", await until(async () => (await project()).repositories[0].branchData?.main?.customTags ?? null, ['my-pr']), ['my-pr'])
+
+  // Speak: no ElevenLabs key on this server
+  check('Speak fails: voice is not set up', (await trekStep('speak1'))?.error ?? null, "Voice isn't set up on this server")
+
+  // A save naming a quick button the project doesn't have: the problem, and the workflow stays off
+  const savedGone = await sdk.request('workflow.save', { projectId, workflow: trekDraft('Gone button', 'no-such-button') })
+  check('a save naming a missing quick button answers the problem', savedGone.problems.filter((p) => p.severity === 'error').map((p) => [p.nodeId, p.field ?? null, p.message]), [['qb1', 'buttonId', "that quick button isn't in this project"]])
+  check('…and stores the workflow off', (await project()).workflows?.find((w) => w.id === savedGone.id)?.enabled ?? null, false)
 
   check('no page errors', pageErrors, [])
   check('no error dialogs', (await app.evaluate(() => globalThis.__dialogs)).filter((d) => d.type === 'error'), [])

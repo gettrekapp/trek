@@ -450,6 +450,23 @@ test('decisionProvider: the first plugin on in the project that offers one; its 
   assert.equal(registry.decisionProvider('gone'), null)
 })
 
+test('speaker (W6a): the first plugin on in the project that has one; speak must be a function', (t) => {
+  const speaker = (tag) => ({ tag, speak: async () => ({ played: true, windows: 1 }) })
+  const a = { manifest: manifest('a'), setup: () => ({ handlers: {}, speaker: speaker('a') }) }
+  const b = { manifest: manifest('b'), setup: () => ({ handlers: {}, speaker: speaker('b') }) }
+  const none = { manifest: manifest('none'), setup: () => ({ handlers: {} }) }
+  let disposed = 0
+  const broken = { manifest: manifest('broken'), setup: () => ({ handlers: {}, speaker: { speak: 'loud' }, dispose: () => disposed++ }) }
+  const { registry, warnings } = setup(t, [none, broken, a, b], { projects: { p1: project('p1'), p2: project('p2', { a: { enabled: false } }), p3: project('p3', { a: { enabled: false }, b: { enabled: false } }) } })
+  assert.deepEqual(registry.presence().map((p) => p.id), ['none', 'a', 'b'])
+  assert.match(warnings.join('\n'), /broken not loaded: its speaker has no speak function/)
+  assert.equal(disposed, 1)
+  assert.equal(registry.speaker('p1')?.tag, 'a')
+  assert.equal(registry.speaker('p2')?.tag, 'b')
+  assert.equal(registry.speaker('p3'), null, 'the plugins that speak are off there')
+  assert.equal(registry.speaker('gone'), null)
+})
+
 test("ticketWriters (W3b): the writers of the plugins on in the project; a writer needs its plugin's ticket provider, and functions", async (t) => {
   const provider = (id) => ({ id, hint: '', owns: () => false, parse: () => null, label: (x) => x, url: () => null })
   const writer = (id, more = {}) => ({ id, listStatuses: async () => [], setStatus: async () => ({ previous: 'a', status: 'b', changed: true }), ...more })

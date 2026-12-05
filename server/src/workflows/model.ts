@@ -1,7 +1,7 @@
 // Workflows on the server: the input checks and the list mutations (PROTOCOL.md, "Workflows").
 // Pure functions; the handlers apply them to the project. A save keeps a workflow with graph
 // problems (autosave works mid-edit) but stores it disabled while any is an error.
-import type { Workflow, WorkflowEdge, WorkflowInput, WorkflowInputDraft, WorkflowNode, WorkflowProblem, WorkflowSettings } from '../../../src/shared/model/workflows.ts'
+import type { Workflow, WorkflowEdge, WorkflowInput, WorkflowInputDraft, WorkflowNode, WorkflowProblem, WorkflowRefs, WorkflowSettings } from '../../../src/shared/model/workflows.ts'
 import {
   MAX_NODE_CONFIG, MAX_WORKFLOWS, MAX_WORKFLOW_DESCRIPTION, MAX_WORKFLOW_EDGES, MAX_WORKFLOW_INPUTS, MAX_WORKFLOW_NAME, MAX_WORKFLOW_NODES
 } from '../../../src/shared/model/workflows.ts'
@@ -120,12 +120,13 @@ export function findWorkflow(list: readonly Workflow[], id: string): Workflow {
 /**
  * Creates (no id) or updates one. `expectedVersion`, when given, must match the stored workflow's
  * (an update only). A save that would store what is already there changes nothing (`changed` false):
- * its version, updatedAt and the list stay as they were.
+ * its version, updatedAt and the list stay as they were. `refs` (W6a, workflowRefsOf): the project's lists, so a
+ * step naming a quick button, session type or tag the project lacks is a problem.
  */
 export function saveWorkflow(
-  list: readonly Workflow[], input: WorkflowInputDraft, now: number, newId: () => string, expectedVersion?: number
+  list: readonly Workflow[], input: WorkflowInputDraft, now: number, newId: () => string, expectedVersion?: number, refs?: WorkflowRefs
 ): { list: Workflow[]; id: string; problems: WorkflowProblem[]; changed: boolean } {
-  const problems = validateWorkflow(input)
+  const problems = validateWorkflow(input, refs)
   const enabled = input.enabled && !hasErrors(problems)
   const fields = {
     name: input.name, ...(input.description ? { description: input.description } : {}), enabled,

@@ -122,9 +122,10 @@ class ReadTimedOut extends Error {
 
 /**
  * `work` with its own signal: aborted with `outer` (rejecting with its reason), or after `ms` (rejecting
- * with ReadTimedOut), even when `work` ignores its signal. The timer and listeners never outlive the call.
+ * with ReadTimedOut, message 'timed out'), even when `work` ignores its signal. The timer and listeners never outlive the call.
+ * W6a: the Speak step's speech too.
  */
-async function withTimeout<T>(work: (signal: AbortSignal) => Promise<T>, ms: number, outer?: AbortSignal): Promise<T> {
+export async function withTimeout<T>(work: (signal: AbortSignal) => Promise<T>, ms: number, outer?: AbortSignal): Promise<T> {
   outer?.throwIfAborted()
   const c = new AbortController()
   const onAbort = (): void => c.abort(outer?.reason)

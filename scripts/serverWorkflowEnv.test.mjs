@@ -195,7 +195,7 @@ function fakes({ ticketProviders = [], prProviders = [] } = {}) {
   const records = []
   const ctx = {
     projects: { require: (id) => { if (id !== 'p1') throw Object.assign(new Error('no project'), { code: 'NOT_FOUND' }); return project } },
-    sessions: { start: (p, options) => { starts.push([p, options]); return { sessionId: 'new1', ptyId: 'pty1' } } },
+    sessions: { start: (p, options) => { starts.push([p, options]); return { sessionId: 'new1', ptyId: 'pty1' } }, agentFor: () => ({ provider: 'claude' }) },
     plugins: { ticketProviders: () => ticketProviders, prProviders: () => prProviders },
     history: { record: (projectId, event) => records.push([projectId, event]), latestOf: () => undefined },
     subscriber: { send() {} },
@@ -231,6 +231,47 @@ test('startSession: the server-only workflow context, the prompt as the first me
   assert.deepEqual(env.sessionStatus('p1', 'g2'), { status: 'idle', running: false }, 'no agent runs it (stopped, or not resumed since a restart)')
   assert.deepEqual(env.sessionStatus('p1', 'g3'), { status: 'complete', running: false })
   assert.equal(records[0]?.[1].reason, 'workflow Ship run run1', 'the session start is recorded with the run as the reason')
+})
+
+test('startSession (W6a): a session type passes through; an absent title or prompt is left to the manager (the type\'s name and first message)', () => {
+  const { ctx, starts } = fakes()
+  const env = createWorkflowEnv(ctx)
+  const context = { kind: 'workflow', workflowId: 'w1', runId: 'run1', nodeId: 'a' }
+  env.startSession({ projectId: 'p1', worktreeId: null, sessionTypeId: 'st1', context, reason: 'r' })
+  assert.deepEqual(starts[0], [{ projectId: 'p1', worktreeId: null, sessionTypeId: 'st1', cols: 120, rows: 32 }, { context }])
+})
+
+test('ticketUrl (W6a): the owning tracker\'s link from the project\'s settings; null when none owns it', () => {
+  const provider = { id: 'linear', owns: (id) => id.startsWith('ENG-'), label: (id) => id, url: (settings, id) => `https://linear.app/${settings.ws ?? 'none'}/issue/${id}` }
+  const env = createWorkflowEnv(fakes({ ticketProviders: [provider] }).ctx)
+  assert.equal(env.ticketUrl('p1', 'ENG-7'), 'https://linear.app/none/issue/ENG-7')
+  assert.equal(env.ticketUrl('p1', 'OTHER-1'), null)
+  assert.equal(env.ticketUrl('nope', 'ENG-7'), null)
+})
+
+test('speak (W6a): through the project\'s speaker with the text, source and signal; undefined when none speaks', async () => {
+  const calls = []
+  const speaker = { speak: async (...args) => { calls.push(args); return { played: true, windows: 1 } } }
+  const { ctx } = fakes()
+  const env = createWorkflowEnv({ ...ctx, plugins: { ...ctx.plugins, speaker: (projectId) => (projectId === 'p1' ? speaker : null) } })
+  const signal = new AbortController().signal
+  assert.deepEqual(await env.speak('p1', 'Done', 'Workflow: Ship', signal), { played: true, windows: 1 })
+  assert.deepEqual(calls, [['p1', 'Done', 'Workflow: Ship', signal]])
+  assert.equal(env.speak('p2', 'Done', 'Workflow: Ship'), undefined)
+  assert.equal(createWorkflowEnv({ ...ctx, plugins: undefined }).speak('p1', 'Done', 'Workflow: Ship'), undefined)
+})
+
+test('agentLabel (W6a): a session\'s own agent, or the one a new session would get; empty when unknown', () => {
+  const agents = builtinAgents({})
+  const { ctx } = fakes()
+  const env = createWorkflowEnv({ ...ctx, sessions: { ...ctx.sessions, agentRegistry: agents, agentFor: (_p, global, llm) => llm ?? { provider: global ? 'codex' : 'claude' } } })
+  assert.equal(env.agentLabel('p1', { provider: 'claude' }), 'Claude')
+  assert.equal(env.agentLabel('p1', { provider: 'nope' }), '')
+  assert.equal(env.agentLabel('p1', { global: false }), 'Claude')
+  assert.equal(env.agentLabel('p1', { global: true }), 'Codex')
+  const refusing = createWorkflowEnv({ ...ctx, sessions: { ...ctx.sessions, agentRegistry: agents, agentFor: () => { throw new Error('off') } } })
+  assert.equal(refusing.agentLabel('p1', { global: true, llm: { provider: 'codex' } }), '')
+  assert.equal(createWorkflowEnv(ctx).agentLabel('p1', { provider: 'claude' }), '', 'no agent registry')
 })
 
 test("parseTicket: the project's ticket providers read the text; none that does refuses", () => {
@@ -352,7 +393,7 @@ function decideEnv({ dir, provider = null, enabled = () => true, settings = {} }
   const plugins = { decisionProvider: () => provider, ticketProviders: () => [], prProviders: () => [] }
   const store = { llmDefault: () => ({ provider: 'claude' }) }
   // The fake agent runs straight in sh: no login shell (the user's rc files) in a test
-  return createWorkflowEnv({ projects, plugins, store, sessions: { agentRegistry: agents } }, { shell: shellRunner(), agentCommand: (command) => command })
+  return createWorkflowEnv({ projects, plugins, store, sessions: { agentRegistry: agents, agentFor: () => ({ provider: 'claude' }) } }, { shell: shellRunner(), agentCommand: (command) => command })
 }
 
 test('decide.status: Jev while a provider has a key; the agents with the hook that are on; the default agent when it has the hook', () => {

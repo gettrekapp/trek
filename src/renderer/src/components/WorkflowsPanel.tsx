@@ -25,6 +25,7 @@ import {
 } from '../workflows'
 import { localTimeZone } from '../workflowGraph'
 import { useListDetail } from './useListDetail'
+import { useWorkflowRefs } from './useWorkflowRefs'
 import { WorkflowEditorTab } from './WorkflowEditorTab'
 import { WorkflowMark, WorkflowRunsTab } from './WorkflowRunsTab'
 import { WorkflowSettingsTab } from './WorkflowSettingsTab'
@@ -56,6 +57,8 @@ const tabDomId = (tab: string): string => `workflow-tab-${tab}`
 export function WorkflowsPanel({ visible }: Props): React.JSX.Element {
   const workflows = useAppStore((s) => s.project?.workflows ?? NONE)
   const active = useAppStore((s) => s.project?.workflowRuns)
+  // The project's quick buttons, session types and tags: a step naming one it lacks is a problem, as a save says (W6a)
+  const refs = useWorkflowRefs()
   const offline = useAppStore((s) => s.serverOffline)
   const chosen = useAppStore((s) => s.workflowChosen)
   const setChosen = useAppStore((s) => s.setWorkflowChosen)
@@ -226,7 +229,7 @@ export function WorkflowsPanel({ visible }: Props): React.JSX.Element {
         <div className={`list-detail workflows-body${pane.showDetail ? ' detail-open' : ''}`} ref={pane.root}>
           <nav className="list-detail-list workflows-list" aria-label="Workflows">
             {rows.map((w) => {
-              const state = listRowState(w, active)
+              const state = listRowState(w, active, refs)
               const isSelected = w.id === selected?.id
               const blocked = state.invalid && !w.enabled
               return (
@@ -330,7 +333,7 @@ export function WorkflowsPanel({ visible }: Props): React.JSX.Element {
                       onClick={() => setTab(t.id as DetailTab)}
                     >
                       {t.label}
-                      {t.id === 'editor' && isInvalid(selected) ? ' ⚠' : ''}
+                      {t.id === 'editor' && isInvalid(selected, refs) ? ' ⚠' : ''}
                     </button>
                   ))}
                 </div>

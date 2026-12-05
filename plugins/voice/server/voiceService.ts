@@ -30,7 +30,7 @@ export interface VoiceService {
   /** Throws, writing nothing, when voice.json is there but cannot be read or parsed (only a missing one is the defaults). */
   setConfig(patch: Partial<VoiceServerConfig>): VoiceServerConfig
   /** An mp3 of `text` in the chosen voice */
-  synthesize(text: string): Promise<Uint8Array>
+  synthesize(text: string, signal?: AbortSignal): Promise<Uint8Array>
   /** Sessions are told to speak: a key is set, a voice is chosen and "Summarize automatically" is on */
   promptSessions(): boolean
 }
@@ -90,7 +90,8 @@ export function createVoiceService(options: { key: KeySlot; configFile: string; 
     const res = await doFetch(`${api}${path}`, {
       ...init,
       headers: { 'xi-api-key': apiKey, 'Content-Type': 'application/json', ...init.headers },
-      signal: AbortSignal.timeout(TIMEOUT_MS)
+      // A caller's own signal (a Speak step's cancel, W6a) ends it too
+      signal: init.signal ? AbortSignal.any([AbortSignal.timeout(TIMEOUT_MS), init.signal]) : AbortSignal.timeout(TIMEOUT_MS)
     })
     if (res.status === 401) throw new Error('ElevenLabs rejected the API key')
     if (!res.ok) {
@@ -152,14 +153,15 @@ export function createVoiceService(options: { key: KeySlot; configFile: string; 
 
     setConfig,
 
-    async synthesize(text) {
+    async synthesize(text, signal) {
       const apiKey = requireKey()
       const { voiceId, modelId } = readConfig()
       if (!voiceId) throw new Error('No ElevenLabs voice is selected on this server')
       const res = await request(apiKey, `/text-to-speech/${encodeURIComponent(voiceId)}?output_format=mp3_44100_128`, {
         method: 'POST',
         headers: { Accept: 'audio/mpeg' },
-        body: JSON.stringify({ text, model_id: modelId })
+        body: JSON.stringify({ text, model_id: modelId }),
+        ...(signal ? { signal } : {})
       })
       return new Uint8Array(await readBodyCapped(res, MAX_AUDIO_BYTES, "ElevenLabs' clip"))
     },

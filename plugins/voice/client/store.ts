@@ -15,8 +15,10 @@ export interface VoiceSettings extends VoiceConfig {
 }
 
 export interface SpokenSummary {
-  /** The session that spoke; '' for Settings' Test */
+  /** The session that spoke; '' for Settings' Test and a workflow's Speak step */
   terminalId: string
+  /** Who spoke when no session did ('Workflow: Ship ticket', Workflows W6a) */
+  source?: string
   text: string
 }
 

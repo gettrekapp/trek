@@ -19,6 +19,7 @@ import { saveNotice, withSettings } from '../workflows'
 import { workflowSaves } from '../workflowSaves'
 import { useCanvasSession } from './useCanvasSession'
 import { useDecideStatus } from './useDecideStatus'
+import { useWorkflowRefs } from './useWorkflowRefs'
 import { CARD_MID_Y, CARD_WIDTH, WorkflowCanvas } from './WorkflowCanvas'
 import type { StepFocus } from './WorkflowCanvas'
 import { WorkflowInspector } from './WorkflowInspector'
@@ -50,14 +51,15 @@ function EditorBody({ workflow, offline, visible }: Props): React.JSX.Element {
   // The selected step, while it exists (a delete, an undo or another window's change can take it away)
   const current = selected !== null && state.graph.nodes.some((n) => n.id === selected) ? selected : null
   const decide = useDecideStatus()
-  // The shared check, plus what only this window knows: whether Jev and the chosen agents can answer
-  // (decideProblems). The server doesn't check those: it doesn't refuse Turn it on for them, and the
-  // step fails when it runs instead (spec §2).
+  const refs = useWorkflowRefs()
+  // The shared check with the project's quick buttons, session types and tags (W6a, as a save checks them), plus
+  // what only this window knows: whether Jev and the chosen agents can answer (decideProblems). The server doesn't
+  // check those: it doesn't refuse Turn it on for them, and the step fails when it runs instead (spec §2).
   const problems = useMemo(() => {
     const draft = { inputs: workflow.inputs, ...state.graph }
-    const own = validateWorkflow(draft)
+    const own = validateWorkflow(draft, refs)
     return decide ? [...own, ...decideProblems(draft, decide)] : own
-  }, [workflow.inputs, state.graph, decide])
+  }, [workflow.inputs, state.graph, decide, refs])
   const flow = useReactFlow()
   const canvasRef = useRef<HTMLDivElement>(null)
   const mainRef = useRef<HTMLDivElement>(null)
@@ -71,15 +73,19 @@ function EditorBody({ workflow, offline, visible }: Props): React.JSX.Element {
   )
   // A server without workflowDecide refuses decide.ask, one without workflowRequest decide.request, one without
   // workflowTriggers the event triggers, one without workflowWrites Set ticket status and Comment on PR, and one
-  // without workflowTicketTrigger the ticket trigger: the palette and the quick-add don't offer them (addAt refuses a
-  // kind the groups don't hold)
+  // without workflowTicketTrigger the ticket trigger, and one without workflowTrekSteps Run quick button, Custom tags
+  // and Speak (W6a): the palette and the quick-add don't offer them (addAt refuses a kind the groups don't hold)
   const features = useFeatures()
   const decideOn = features.workflowDecide
   const requestOn = features.workflowRequest
   const triggersOn = features.workflowTriggers
   const writesOn = features.workflowWrites
   const ticketOn = features.workflowTicketTrigger
-  const groups = useMemo(() => paletteGroups(decideOn, requestOn, triggersOn, writesOn, ticketOn), [decideOn, requestOn, triggersOn, writesOn, ticketOn])
+  const trekOn = features.workflowTrekSteps
+  const groups = useMemo(
+    () => paletteGroups(decideOn, requestOn, triggersOn, writesOn, ticketOn, trekOn),
+    [decideOn, requestOn, triggersOn, writesOn, ticketOn, trekOn]
+  )
   const [quickAdd, setQuickAdd] = useState<{ at: Spot; left: number; top: number } | null>(null)
 
   /** Select a step and bring it into view */
@@ -195,6 +201,7 @@ function EditorBody({ workflow, offline, visible }: Props): React.JSX.Element {
             if (isNodeKind(kind)) addAt(kind, at)
           }}
           containerRef={canvasRef}
+          refs={refs}
         />
         <WorkflowInspector
           workflow={workflow}

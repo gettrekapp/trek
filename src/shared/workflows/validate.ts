@@ -1,12 +1,14 @@
 // Workflow graph validation (PROTOCOL.md, "Workflows"): the structure, the loops, and each node's
 // expressions against the properties guaranteed to reach it. Shared by the server (save, run) and
 // the canvas (problems strip, inspector autocomplete).
-import type { PrTriggerEvent, PropertyType, RunTriggerFields, Workflow, WorkflowNode, WorkflowProblem } from '../model/workflows.ts'
+import type { NodeKind, PrTriggerEvent, PropertyType, RunTriggerFields, Workflow, WorkflowNode, WorkflowProblem, WorkflowRefs } from '../model/workflows.ts'
 import { MAX_TICKET_STATUS } from '../model/workflows.ts'
 import { T, baseScope, typeAt } from './properties.ts'
 import { checkExpr } from './expr.ts'
 import { checkShellTemplate, checkTemplate } from './template.ts'
-import { NODE_DEFS, isNodeKind, isObject, isTriggerKind, portsOf, prTriggerEvents, ticketTriggerStatuses, triggerNeedsWorktree } from './registry.ts'
+import { NODE_DEFS, idList, isNodeKind, isObject, isTriggerKind, needsWorktreeOf, portsOf, prTriggerEvents, ticketTriggerStatuses, triggerNeedsWorktree } from './registry.ts'
+import { templateInputs } from '../quickButtonTemplate.ts'
+import { quickButtonListOf } from './quickButton.ts'
 import { DEFAULT_AGENT_ID } from '../plugins/agents.ts'
 import { JEV_NEEDS_KEY } from './decide.ts'
 import { MAX_CHECK_NAME, MAX_FAILED_NAMES } from '../prWatch.ts'
@@ -164,7 +166,14 @@ function loops(ids: Iterable<string>, succ: (id: string) => string[]): string[][
   return found
 }
 
-export function validateWorkflow(draft: Graph): WorkflowProblem[] {
+/** The steps whose session a Send prompt or a Run quick button in that step's tab can name (W6a adds Run quick button) */
+const SESSION_STEPS: readonly NodeKind[] = ['action.startAgent', 'action.quickButton']
+
+/**
+ * The workflow's problems. `refs` (W6a): the project's quick buttons, session types and custom tags, to check
+ * the steps' references against; absent, references aren't checked (a run's start, a client without them)
+ */
+export function validateWorkflow(draft: Graph, refs?: WorkflowRefs): WorkflowProblem[] {
   const w = normalise(draft)
   const a = analyse(w)
   const problems = [...a.problems]
@@ -208,11 +217,12 @@ export function validateWorkflow(draft: Graph): WorkflowProblem[] {
       const found = f.kind === 'expr' ? checkExpr(f.text, scope, 'boolean') : f.kind === 'shell' ? checkShellTemplate(f.text, scope) : checkTemplate(f.text, scope)
       for (const p of found) problems.push(err(p.message, n.id, { field: f.field }))
     }
-    if (n.kind === 'action.sendPrompt') {
+    if (n.kind === 'action.sendPrompt' || (n.kind === 'action.quickButton' && n.config.where === 'step')) {
       const from = a.nodes.get(String(n.config.from))
       const named = typeof n.config.from === 'string' && n.config.from.trim() !== ''
-      if (named && (!from || from.kind !== 'action.startAgent' || !a.succeededBefore.get(n.id)?.has(from.id))) {
-        problems.push(err('Send prompt needs that Start agent step to run before it on every path', n.id, { field: 'from' }))
+      if (named && (!from || !SESSION_STEPS.includes(from.kind) || !a.succeededBefore.get(n.id)?.has(from.id))) {
+        const who = n.kind === 'action.sendPrompt' ? 'Send prompt' : 'Run quick button'
+        problems.push(err(`${who} needs that Start agent or Run quick button step to run before it on every path`, n.id, { field: 'from' }))
       }
     }
     if (n.kind === 'decide.ask' && Array.isArray(n.config.state)) {
@@ -222,7 +232,10 @@ export function validateWorkflow(draft: Graph): WorkflowProblem[] {
         if (typeAt(scope, path.split('.')).type === undefined) problems.push(err(`${path} isn't available here`, n.id, { field: 'state' }))
       }
     }
-    if (def.needsWorktree) {
+    // A Run quick button in an earlier step's tab (W6a) is where that step was: its own check covers it (it ran
+    // before on every path, so a worktree it needed is there here too); a Start agent's tab may be a Global one
+    const inStepTab = n.kind === 'action.quickButton' && n.config.where === 'step'
+    if (!inStepTab && needsWorktreeOf(n.kind, n.config)) {
       const wt = scope.kind === 'object' ? scope.fields.worktree : undefined
       if (wt?.nullable) {
         const how = a.trigger?.kind === 'trigger.schedule' ? 'pin one on the schedule' : 'turn off "allow runs without a worktree"'
@@ -230,7 +243,78 @@ export function validateWorkflow(draft: Graph): WorkflowProblem[] {
       }
     }
   }
+  if (refs) problems.push(...referenceProblems(w.nodes, refs))
   return sortProblems(problems, order)
+}
+
+/** The project settings a workflow's steps may name (W6a): the server's ProjectSettings and the renderer's project both fit */
+export interface WorkflowRefSettings {
+  terminalButtons?: WorkflowRefs['quickButtons']
+  globalTerminalButtons?: WorkflowRefs['globalQuickButtons']
+  sessionTypes?: WorkflowRefs['sessionTypes']
+  customTags?: WorkflowRefs['customTags']
+}
+
+/**
+ * The project's lists a workflow's steps may name (W6a): what a save, list_workflows' problems and the editor check
+ * references against. Starting a run never does (a step naming a deleted one fails when it runs).
+ */
+export function workflowRefsOf(settings: WorkflowRefSettings): WorkflowRefs {
+  return {
+    quickButtons: settings.terminalButtons ?? [],
+    globalQuickButtons: settings.globalTerminalButtons ?? [],
+    // With their initialMessage: a typed Start agent with Wait needs a first message from its Prompt or its type
+    sessionTypes: settings.sessionTypes ?? [],
+    customTags: settings.customTags ?? []
+  }
+}
+
+/** W6a: steps naming a quick button, session type or custom tag the project doesn't have (validateWorkflow's, unsorted) */
+export function referenceProblems(nodes: readonly WorkflowNode[], refs: WorkflowRefs): WorkflowProblem[] {
+  const out: WorkflowProblem[] = []
+  for (const n of nodes) {
+    const c = n.config
+    if (n.kind === 'action.quickButton' && typeof c.buttonId === 'string' && c.buttonId !== '') {
+      // The buttons under the tab it runs in: an earlier step's tab is a Global one when that step runs in Global
+      const list = quickButtonListOf(nodes, n) === 'global' ? refs.globalQuickButtons : refs.quickButtons
+      const button = list.find((b) => b.id === c.buttonId)
+      if (!button) out.push(err("that quick button isn't in this project", n.id, { field: 'buttonId' }))
+      else out.push(...buttonInputProblems(n.id, button.text, c.inputs))
+    }
+    // A blank id is the registry's "Choose a session type, or none"
+    if (n.kind === 'action.startAgent' && typeof c.sessionTypeId === 'string' && c.sessionTypeId.trim() !== '') {
+      const type = refs.sessionTypes.find((t) => t.id === c.sessionTypeId)
+      if (!type) out.push(err("that session type isn't in this project", n.id, { field: 'sessionTypeId' }))
+      // No first message from either: the session starts idle, so a Wait on it could only time out
+      else if (c.wait === true && blank(c.prompt) && blank(type.initialMessage)) {
+        out.push(err(`${type.name} has no first message: give a Prompt, or turn off Wait`, n.id, { field: 'prompt' }))
+      }
+    }
+    if (n.kind === 'action.customTags') {
+      for (const field of ['add', 'remove'] as const) {
+        const gone = idList(c[field]).filter((id) => !refs.customTags.some((t) => t.id === id))
+        if (gone.length) out.push({ severity: 'warning', nodeId: n.id, field, message: `a tag isn't in this project any more (${gone.join(', ')})` })
+      }
+    }
+  }
+  return out
+}
+
+const blank = (v: unknown): boolean => typeof v !== 'string' || v.trim() === ''
+
+/** A Run quick button step's inputs against its button's {INPUT} names: each filled (error), none extra (warning) */
+function buttonInputProblems(nodeId: string, text: string, inputs: unknown): WorkflowProblem[] {
+  const out: WorkflowProblem[] = []
+  const asked = templateInputs(text)
+  const given = isObject(inputs) ? inputs : {}
+  for (const name of asked) {
+    const v = given[name]
+    if (typeof v !== 'string' || v.trim() === '') out.push(err(`Fill ${name}: the quick button asks for it`, nodeId, { field: `inputs.${name}` }))
+  }
+  for (const name of Object.keys(given)) {
+    if (!asked.includes(name)) out.push({ severity: 'warning', nodeId, field: `inputs.${name}`, message: `the quick button doesn't ask for ${name} any more` })
+  }
+  return out
 }
 
 /** Workflow-level first, then by node order, edge problems with their node */

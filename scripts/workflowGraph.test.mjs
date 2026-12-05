@@ -256,6 +256,13 @@ test('quickAddItems: the kinds that can be added, in palette order, matching the
   assert.deepEqual(quickAddItems(base(), 'zzz'), [])
 })
 
+test('quickAddItems (W6a): the Trek steps only with workflowTrekSteps', () => {
+  assert.deepEqual(quickAddItems(base(), 'speak', paletteGroups(true, true, true, true, true)), [])
+  assert.ok(quickAddItems(base(), 'speak', paletteGroups(true, true, true, true, true, true)).includes('action.speak'))
+  assert.ok(quickAddItems(base(), 'quick button', paletteGroups(true, true, true, true, true, true)).includes('action.quickButton'))
+  assert.ok(quickAddItems(base(), 'custom tags', paletteGroups(true, true, true, true, true, true)).includes('action.customTags'))
+})
+
 test('quickAddItems: nothing at the step cap', () => {
   const nodes = Array.from({ length: MAX_WORKFLOW_NODES }, (_, i) => node(`n${i}`, 'logic.end'))
   assert.deepEqual(quickAddItems({ nodes, edges: [] }, ''), [])
@@ -349,6 +356,13 @@ test('paletteGroups: the event triggers only with workflowTriggers (W3a); Run by
   assert.deepEqual(paletteGroups(true, true, true).find((g) => g.group === 'trigger')?.kinds, ['trigger.manual', 'trigger.schedule', 'trigger.pr', 'trigger.task'])
 })
 
+test('the Trek steps (W6a): in the palette, after the writes, only with workflowTrekSteps', () => {
+  const W6A = ['action.quickButton', 'action.customTags', 'action.speak']
+  const actions = (groups) => groups.find((g) => g.group === 'action')?.kinds ?? []
+  for (const kind of W6A) assert.equal(actions(paletteGroups(true, true, true, true, true)).includes(kind), false, kind)
+  assert.deepEqual(actions(paletteGroups(true, true, true, true, true, true)).slice(-5), ['action.setTicketStatus', 'action.commentOnPr', ...W6A])
+})
+
 test('the write steps (W3b): defaults, ids and lines; in the palette and the quick-add only with workflowWrites', () => {
   assert.deepEqual(defaultConfig('action.setTicketStatus', ctx), { status: '' })
   assert.deepEqual(defaultConfig('action.commentOnPr', ctx), { body: '' })
@@ -358,7 +372,8 @@ test('the write steps (W3b): defaults, ids and lines; in the palette and the qui
   assert.equal(KIND_LINES['action.setTicketStatus'], "Sets the linked ticket's status")
   assert.equal(KIND_LINES['action.commentOnPr'], 'Comments on the linked pull request')
   const actions = (groups) => groups.find((g) => g.group === 'action')?.kinds ?? []
-  assert.deepEqual(PALETTE.find((g) => g.group === 'action')?.kinds.slice(-2), ['action.setTicketStatus', 'action.commentOnPr'])
+  // W6a's steps follow the writes
+  assert.deepEqual(PALETTE.find((g) => g.group === 'action')?.kinds.slice(-5), ['action.setTicketStatus', 'action.commentOnPr', 'action.quickButton', 'action.customTags', 'action.speak'])
   for (const kind of ['action.setTicketStatus', 'action.commentOnPr']) {
     assert.equal(actions(paletteGroups(true, true, true)).includes(kind), false, kind)
     assert.equal(actions(paletteGroups(false)).includes(kind), false, kind)

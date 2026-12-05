@@ -3,12 +3,12 @@
 // for the read-only run graph. Pure: these are React Flow's node and edge shapes written out, so the
 // tests need no React Flow. Connections React Flow can't draw (to a step that is gone or unknown, from
 // a port the step doesn't have, into the trigger) are left out: the problems strip lists them.
-import type { StepStatus, WorkflowProblem, WorkflowRun } from '../../shared/model/workflows.ts'
+import type { StepStatus, WorkflowProblem, WorkflowRefs, WorkflowRun } from '../../shared/model/workflows.ts'
 import type { NodeGroup } from '../../shared/workflows/registry.ts'
 import { NODE_DEFS, isNodeKind, portsOf } from '../../shared/workflows/registry.ts'
 import { reachableSteps } from '../../shared/workflows/validate.ts'
 import type { Graph } from './workflowGraph.ts'
-import { nodeSummary } from './workflows.ts'
+import { nodeSummary, type MissingRef } from './workflows.ts'
 
 /** A step card's data. A type alias, not an interface: React Flow's node data must be a plain record. */
 export type StepCardData = {
@@ -50,7 +50,11 @@ export interface FlowEdge {
   className?: string
 }
 
-export function flowNodes(graph: Graph, problems: readonly WorkflowProblem[], status?: ReadonlyMap<string, StepStatus>, result?: ReadonlyMap<string, string>): FlowNode[] {
+/** `refs` (W6a): the project's lists, so a card names its quick button, session type or tags; `missing`: nodeSummary's */
+export function flowNodes(
+  graph: Graph, problems: readonly WorkflowProblem[], status?: ReadonlyMap<string, StepStatus>, result?: ReadonlyMap<string, string>, refs?: WorkflowRefs,
+  missing: MissingRef = 'notFound'
+): FlowNode[] {
   const reachable = reachableSteps(graph)
   return graph.nodes.map((n): FlowNode => {
     const known = isNodeKind(n.kind)
@@ -65,7 +69,7 @@ export function flowNodes(graph: Graph, problems: readonly WorkflowProblem[], st
         nodeId: n.id,
         label: known ? NODE_DEFS[n.kind].label : String(n.kind),
         group: known ? NODE_DEFS[n.kind].group : 'unknown',
-        summary: known ? nodeSummary(n) : 'A step this version of Trek does not know',
+        summary: known ? nodeSummary(n, refs, missing, graph.nodes) : 'A step this version of Trek does not know',
         ports: known ? portsOf(n) : [],
         hasInput: !trigger,
         unreachable: !trigger && !reachable.has(n.id),

@@ -47,13 +47,18 @@ characters) → `{played: true, windows}` (the connections it went to), or `{pla
 voice is not set up (no key or no voice, or an unreadable secrets file), or no connection has the
 project open (nothing is synthesized in either case), or every connection with the project open is
 more than 4 MiB behind. A failed synthesis is a tool error. The summary goes as **`voice.summary`**
-`{projectId, sessionId, text, audio}` (an mp3, base64) to every connection subscribed to the
+`{projectId, sessionId, source?, text, audio}` (an mp3, base64; `source` only from a workflow's Speak step, W6a) to every connection subscribed to the
 project's topic. Whether a client plays it is the client's: the desktop plays it unless its user set
 the app to Busy (the plugin's per-app pref `active`, not the server's).
 
 **"Summarize automatically"** (`promptSessions`): every session the server starts that has the MCP
 tools gets a prompt telling it to call `speak_summary` when it finishes or waits on the user, while
 the server has a key and a voice.
+
+**Speaker** (Workflows W6a): the plugin's server half offers the contract's `Speaker` (`src/shared/plugins/server.ts`),
+which a workflow's Speak step uses. It goes through the same steps, and its `voice.summary` has `sessionId: ''` and
+`source` (`Workflow: <name>`), which the desktop's bubble shows (a desktop older than W6a shows `Test`). Not set up
+rejects with `NOT_CONFIGURED`, a failed synthesis with `UPSTREAM` (see PROTOCOL.md, Workflows, "Trek steps").
 
 Where the plugin is off, `speak_summary` is not listed (a call is an unknown tool), no session gets
 the prompt and no `voice.summary` is sent.

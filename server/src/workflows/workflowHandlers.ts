@@ -3,7 +3,7 @@
 import { MAX_HISTORY_FIELD, MAX_HISTORY_REASON } from '../../../src/shared/model/history.ts'
 import type { RunCaller, RunSubject, RunTriggerFields, Workflow } from '../../../src/shared/model/workflows.ts'
 import { isTriggerKind } from '../../../src/shared/workflows/registry.ts'
-import { checkTestTrigger } from '../../../src/shared/workflows/validate.ts'
+import { checkTestTrigger, workflowRefsOf } from '../../../src/shared/workflows/validate.ts'
 import { deepEqual } from '../../../src/shared/sync/jsonDiff.ts'
 import { codedError } from '../errors.ts'
 import { recordSubject } from '../history/record.ts'
@@ -98,7 +98,9 @@ export const workflowHandlers: Record<string, Handler> = {
     let saved: Workflow | undefined
     const result = ctx.projects.apply(projectId, (d) => {
       const stored = input.id === undefined ? undefined : d.workflows?.find((w) => w.id === input.id)
-      const { list, id, problems, changed } = saveWorkflow(d.workflows ?? [], input, now(ctx), ctx.projects.newId, input.id === undefined ? undefined : expected)
+      const { list, id, problems, changed } = saveWorkflow(
+        d.workflows ?? [], input, now(ctx), ctx.projects.newId, input.id === undefined ? undefined : expected, workflowRefsOf(d.settings)
+      )
       const version = list.find((w) => w.id === id)!.version
       if (!changed) return { id, version, problems }
       d.workflows = list

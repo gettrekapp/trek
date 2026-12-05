@@ -2,7 +2,7 @@
 // leads, what happens when it fails, its problems; with no step selected, the workflow's inputs.
 // Every change is a graph edit handed to `onChange` (typing into one field is one undo step).
 import { useId, useMemo, useState } from 'react'
-import type { DecideMode, NodeKind, OnError, Workflow, WorkflowNode, WorkflowProblem } from '../../../shared/model/workflows'
+import type { DecideMode, NodeKind, OnError, QuickButtonWhere, Workflow, WorkflowNode, WorkflowProblem } from '../../../shared/model/workflows'
 import { DECIDE_LIMITS, REQUEST_LIMITS } from '../../../shared/model/workflows'
 import type { LlmSelection } from '../../../shared/providers/types'
 import { globalStart } from '../../../shared/agents/catalog.ts'
@@ -11,6 +11,7 @@ import { DEFAULT_AGENT_ID } from '../../../shared/plugins/agents'
 import { DEFAULT_WORKTREE_TAGS } from '../../../shared/types'
 import { NODE_DEFS, canRouteErrors, isNodeKind, requestOptions } from '../../../shared/workflows/registry'
 import type { DecideAvailability } from '../../../shared/workflows/validate'
+import { quickButtonListOf } from '../../../shared/workflows/quickButton'
 import { resolveDecideProvider } from '../../../shared/workflows/validate'
 import { useAgentCatalog } from '../agents'
 import { mergedWorktrees, useAppStore } from '../store'
@@ -55,10 +56,19 @@ import {
   PR_EVENT_LABEL,
   TICKET_TRIGGER_NOTE,
   branchChoices,
+  customTagsToggled,
   prEventChoices,
   prEventsOf,
+  quickButtonChoices,
+  quickButtonFromChanged,
+  quickButtonInputs,
+  quickButtonInputsWith,
+  quickButtonPicked,
+  quickButtonWhereChanged,
+  quickButtonWhereOf,
   saveNotice,
   schedulePin,
+  sessionTypePicked,
   statusChecks,
   statusSelect,
   supportedTimeZones,
@@ -76,6 +86,7 @@ import { ExpressionField } from './ExpressionField'
 import { LlmPicker } from './LlmPicker'
 import { WorkflowInputsEditor } from './WorkflowInputsEditor'
 import { ProblemList } from './WorkflowProblemList'
+import { useWorkflowRefs } from './useWorkflowRefs'
 
 interface Props {
   workflow: Workflow
@@ -274,33 +285,30 @@ function KindFields({ node, draft, scope, disabled, set }: KindProps): React.JSX
     case 'action.startAgent':
       return (
         <>
-          <ExpressionField label="Prompt" kind="template" multiline value={text(c.prompt)} scope={scope} disabled={disabled} onChange={(v) => set({ prompt: v }, 'prompt')} />
+          <StartAgentPlace node={node} disabled={disabled} set={set} />
+          <ExpressionField
+            label="Prompt"
+            kind="template"
+            multiline
+            value={text(c.prompt)}
+            scope={scope}
+            disabled={disabled}
+            onChange={(v) => set({ prompt: v }, 'prompt')}
+            placeholder={c.sessionTypeId !== undefined ? "Optional: replaces the type's first message" : undefined}
+          />
           <ExpressionField label="Session title" kind="template" value={text(c.title)} scope={scope} disabled={disabled} onChange={(v) => set({ title: v === '' ? undefined : v }, 'title')} placeholder="Optional" />
           <AgentChoice llm={c.llm as LlmSelection | undefined} disabled={disabled} onChange={(llm) => set({ llm })} />
           <WaitFields config={c} disabled={disabled} set={set} />
         </>
       )
-    case 'action.sendPrompt': {
-      const sources = sessionSources(draft, node.id)
+    case 'action.sendPrompt':
       return (
         <>
-          <label className="wf-field">
-            <span className="wf-field-label">Session</span>
-            <select value={text(c.from)} disabled={disabled} onChange={(e) => set({ from: e.target.value })}>
-              <option value="">{sources.length === 0 ? 'No Start agent step runs before it' : 'Choose a Start agent step'}</option>
-              {text(c.from) !== '' && !sources.some((s) => s.id === c.from) && <option value={text(c.from)}>{text(c.from)} (not before it on every path)</option>}
-              {sources.map((s) => (
-                <option key={s.id} value={s.id}>
-                  {s.label}
-                </option>
-              ))}
-            </select>
-          </label>
+          <SessionSourceSelect value={text(c.from)} sources={sessionSources(draft, node.id)} disabled={disabled} onChange={(from) => set({ from })} />
           <ExpressionField label="Prompt" kind="template" multiline value={text(c.prompt)} scope={scope} disabled={disabled} onChange={(v) => set({ prompt: v }, 'prompt')} />
           <WaitFields config={c} disabled={disabled} set={set} />
         </>
       )
-    }
     case 'action.shell':
       return (
         <>
@@ -384,8 +392,206 @@ function KindFields({ node, draft, scope, disabled, set }: KindProps): React.JSX
       )
     case 'decide.request':
       return null // StepInspector draws RequestFields, which needs the graph
+    case 'action.quickButton':
+      return <QuickButtonFields node={node} draft={draft} scope={scope} disabled={disabled} set={set} />
+    case 'action.customTags':
+      return <CustomTagsFields node={node} disabled={disabled} set={set} />
+    case 'action.speak':
+      return (
+        <ExpressionField
+          label="Says"
+          kind="template"
+          multiline
+          value={text(c.text)}
+          scope={scope}
+          disabled={disabled}
+          onChange={(v) => set({ text: v }, 'text')}
+          hint="Up to 400 characters, spoken in every window with this project open"
+        />
+      )
   }
 }
+
+// ---- Trek steps (W6a) -----------------------------------------------------------------------------------
+
+/** The session's dropdown for a step that names an earlier step's tab (Send prompt's, and Run quick button's in a step's tab) */
+function SessionSourceSelect({ value, sources, disabled, onChange }: { value: string; sources: { id: string; label: string }[]; disabled: boolean; onChange(id: string): void }): React.JSX.Element {
+  return (
+    <label className="wf-field">
+      <span className="wf-field-label">Session</span>
+      <select value={value} disabled={disabled} onChange={(e) => onChange(e.target.value)}>
+        <option value="">{sources.length === 0 ? 'No Start agent or Run quick button step runs before it' : 'Choose a step'}</option>
+        {value !== '' && !sources.some((s) => s.id === value) && <option value={value}>{value} (not before it on every path)</option>}
+        {sources.map((s) => (
+          <option key={s.id} value={s.id}>
+            {s.label}
+          </option>
+        ))}
+      </select>
+    </label>
+  )
+}
+
+/**
+ * Start agent's session type and where it runs (W6a). Offered only with workflowTrekSteps; without it, a step that
+ * already has them keeps them and says so ("Needs a newer server").
+ */
+function StartAgentPlace({ node, disabled, set }: { node: WorkflowNode; disabled: boolean; set(patch: Record<string, unknown>, field?: string): void }): React.JSX.Element | null {
+  const c = node.config
+  const on = useFeatures().workflowTrekSteps
+  const types = useAppStore((s) => s.project?.sessionTypes)
+  if (!on) {
+    if (c.sessionTypeId === undefined && c.where === undefined) return null
+    return <p className="muted wf-field-hint wf-needs-newer">Its session type and where it runs need a newer server: they are kept as they are.</p>
+  }
+  const typeId = text(c.sessionTypeId)
+  return (
+    <>
+      <label className="wf-field">
+        <span className="wf-field-label">Session type</span>
+        <select value={typeId} disabled={disabled} onChange={(e) => set(sessionTypePicked(e.target.value))}>
+          <option value="">None</option>
+          {typeId !== '' && !types?.some((t) => t.id === typeId) && <option value={typeId}>{typeId} (not in this project)</option>}
+          {(types ?? []).map((t) => (
+            <option key={t.id} value={t.id}>
+              {t.name}
+            </option>
+          ))}
+        </select>
+      </label>
+      <label className="wf-field">
+        <span className="wf-field-label">Runs in</span>
+        <select value={c.where === 'global' ? 'global' : 'worktree'} disabled={disabled} onChange={(e) => set({ where: e.target.value === 'global' ? 'global' : undefined })}>
+          <option value="worktree">This run&apos;s worktree</option>
+          <option value="global">A new Global tab</option>
+        </select>
+      </label>
+    </>
+  )
+}
+
+const QUICK_BUTTON_PLACES: readonly { value: QuickButtonWhere; label: string }[] = [
+  { value: 'new', label: 'A new tab in the worktree' },
+  { value: 'global', label: 'A new Global tab' },
+  { value: 'step', label: 'A tab a step started' }
+]
+
+/** A Run quick button step: where it runs, the button (from that place's list), a field per {INPUT} it asks for, a new tab's title and agent, Wait */
+function QuickButtonFields({ node, draft, scope, disabled, set }: KindProps): React.JSX.Element {
+  const c = node.config
+  const refs = useWorkflowRefs()
+  const where = quickButtonWhereOf(c)
+  // The buttons under the tab it runs in: an earlier step's tab is a Global one when that step runs in Global
+  const list = quickButtonListOf(draft.nodes, node)
+  const buttonId = text(c.buttonId)
+  const choices = quickButtonChoices(refs, list)
+  const button = choices.find((b) => b.id === buttonId)
+  const asked = quickButtonInputs(refs, list, buttonId)
+  const given = c.inputs && typeof c.inputs === 'object' ? (c.inputs as Record<string, unknown>) : {}
+  return (
+    <>
+      <label className="wf-field">
+        <span className="wf-field-label">Runs in</span>
+        <select value={where} disabled={disabled} onChange={(e) => set(quickButtonWhereChanged(node, draft.nodes, refs, e.target.value as QuickButtonWhere))}>
+          {QUICK_BUTTON_PLACES.map((p) => (
+            <option key={p.value} value={p.value}>
+              {p.label}
+            </option>
+          ))}
+        </select>
+      </label>
+      {where === 'step' && (
+        <SessionSourceSelect value={text(c.from)} sources={sessionSources(draft, node.id)} disabled={disabled} onChange={(from) => set(quickButtonFromChanged(node, draft.nodes, refs, from))} />
+      )}
+      <label className="wf-field">
+        <span className="wf-field-label">Quick button</span>
+        <select aria-label="Quick button" value={buttonId} disabled={disabled} onChange={(e) => set(quickButtonPicked(c, refs, e.target.value, list))}>
+          <option value="">{choices.length === 0 ? (list === 'global' ? 'The Global panel has no quick buttons' : 'This project has no quick buttons') : 'Choose a quick button'}</option>
+          {buttonId !== '' && !button && <option value={buttonId}>{buttonId} (not found)</option>}
+          {choices.map((b) => (
+            <option key={b.id} value={b.id}>
+              {b.label}
+            </option>
+          ))}
+        </select>
+        <span className="wf-field-hint muted">
+          {where === 'step'
+            ? list === 'global'
+              ? "That step's tab is a Global one: the buttons under the Global panel"
+              : "The buttons under a worktree's terminals (that step's tab)"
+            : list === 'global'
+              ? 'The buttons under the Global panel'
+              : "The buttons under a worktree's terminals"}
+          : its text as it is when the step runs.
+        </span>
+      </label>
+      {asked.map((name) => (
+        <ExpressionField
+          key={name}
+          label={name}
+          kind="template"
+          value={text(given[name])}
+          scope={scope}
+          disabled={disabled}
+          onChange={(v) => set({ inputs: quickButtonInputsWith(c.inputs, asked, name, v) }, `inputs.${name}`)}
+        />
+      ))}
+      {where !== 'step' && (
+        <>
+          <ExpressionField
+            label="Tab title"
+            kind="template"
+            value={text(c.title)}
+            scope={scope}
+            disabled={disabled}
+            onChange={(v) => set({ title: v === '' ? undefined : v }, 'title')}
+            placeholder={button?.label ?? 'Optional'}
+          />
+          <AgentChoice llm={c.llm as LlmSelection | undefined} disabled={disabled} onChange={(llm) => set({ llm })} />
+        </>
+      )}
+      <WaitFields config={c} disabled={disabled} set={set} />
+    </>
+  )
+}
+
+/** A Custom tags step: the project's custom tags as chips in two lists, Add and Remove; a tag is in one at most */
+function CustomTagsFields({ node, disabled, set }: { node: WorkflowNode; disabled: boolean; set(patch: Record<string, unknown>, field?: string): void }): React.JSX.Element {
+  const c = node.config
+  const tags = useAppStore((s) => s.project?.customTags) ?? NO_TAGS
+  return (
+    <>
+      {(['add', 'remove'] as const).map((list) => {
+        const chosen = Array.isArray(c[list]) ? (c[list] as unknown[]).filter((x): x is string => typeof x === 'string') : []
+        const gone = chosen.filter((id) => !tags.some((t) => t.id === id))
+        return (
+          <fieldset key={list} className="wf-inspector-section" disabled={disabled}>
+            <legend className="wf-field-label">{list === 'add' ? 'Add' : 'Remove'}</legend>
+            <div className="wf-tag-chips" role="group" aria-label={list === 'add' ? 'Tags to add' : 'Tags to remove'}>
+              {tags.map((t) => {
+                const on = chosen.includes(t.id)
+                return (
+                  <button key={t.id} type="button" className={`chip wf-tag-chip${on ? ' on' : ''}`} aria-pressed={on} onClick={() => set(customTagsToggled(c, list, t.id))}>
+                    <span className="wt-tag-square" style={{ background: t.color }} />
+                    {t.name}
+                  </button>
+                )
+              })}
+              {gone.map((id) => (
+                <button key={id} type="button" className="chip wf-tag-chip on gone" aria-pressed title="Not in this project any more: click to take it out" onClick={() => set(customTagsToggled(c, list, id))}>
+                  {id} (not found)
+                </button>
+              ))}
+            </div>
+          </fieldset>
+        )
+      })}
+      {tags.length === 0 && <span className="wf-field-hint muted">This project has no custom tags yet.</span>}
+    </>
+  )
+}
+
+const NO_TAGS: readonly { id: string; name: string; color: string }[] = []
 
 // ---- Writes (W3b) ---------------------------------------------------------------------------------------
 

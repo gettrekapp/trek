@@ -6,7 +6,7 @@
 import { useCallback, useEffect, useRef } from 'react'
 import { Background, Controls, MiniMap, ReactFlow, useEdgesState, useNodesState, useReactFlow } from '@xyflow/react'
 import type { Connection, Edge, NodeChangeset, OnSelectionChangeParams } from '@xyflow/react'
-import type { WorkflowProblem } from '../../../shared/model/workflows'
+import type { WorkflowProblem, WorkflowRefs } from '../../../shared/model/workflows'
 import { flowEdges, flowNodes } from '../workflowFlow'
 import type { Graph, Spot } from '../workflowGraph'
 import { connect, connectBlocked, moveNodes, removeElements } from '../workflowGraph'
@@ -51,9 +51,11 @@ interface Props {
   onDropKind?(kind: string, at: Spot): void
   /** The canvas's element, for the editor to find its centre */
   containerRef?: React.Ref<HTMLDivElement>
+  /** The project's quick buttons, session types and tags, for the cards' lines (W6a) */
+  refs?: WorkflowRefs
 }
 
-export function WorkflowCanvas({ graph, problems, readOnly, visible, focus, onSelect, onChange, onPaneDoubleClick, onDropKind, containerRef }: Props): React.JSX.Element {
+export function WorkflowCanvas({ graph, problems, readOnly, visible, focus, onSelect, onChange, onPaneDoubleClick, onDropKind, containerRef, refs }: Props): React.JSX.Element {
   const [nodes, setNodes, onNodesChange] = useNodesState<StepNode>([])
   const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>([])
   const flow = useReactFlow()
@@ -74,7 +76,7 @@ export function WorkflowCanvas({ graph, problems, readOnly, visible, focus, onSe
   useEffect(() => {
     setNodes((prev) => {
       const was = new Map(prev.map((n) => [n.id, n]))
-      const next = flowNodes(graph, problems).map((n): StepNode => {
+      const next = flowNodes(graph, problems, undefined, undefined, refs).map((n): StepNode => {
         const old = was.get(n.id)
         if (!old) return n
         const position = old.dragging ? old.position : n.position
@@ -83,7 +85,7 @@ export function WorkflowCanvas({ graph, problems, readOnly, visible, focus, onSe
       })
       return next.length === prev.length && next.every((n, i) => n === prev[i]) ? prev : next
     })
-  }, [graph, problems, setNodes])
+  }, [graph, problems, refs, setNodes])
   useEffect(() => {
     setEdges((prev) => {
       const was = new Map(prev.map((e) => [e.id, e]))

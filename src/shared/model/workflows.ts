@@ -45,11 +45,29 @@ export type NodeKind =
   | 'action.linkPr'
   | 'action.setTicketStatus'
   | 'action.commentOnPr'
+  | 'action.quickButton'
+  | 'action.customTags'
+  | 'action.speak'
   | 'decide.ask'
   | 'decide.request'
 
 /** The steps that write outside Trek (W3b: a ticket's status, a pull request comment); offered only with `workflowWrites` */
 export const WRITE_KINDS = ['action.setTicketStatus', 'action.commentOnPr'] as const
+
+/** Where a Run quick button step runs its button (W6a): a new tab in the run's worktree, a new Global tab, or an earlier step's tab */
+export const QUICK_BUTTON_WHERE = ['new', 'global', 'step'] as const
+export type QuickButtonWhere = (typeof QUICK_BUTTON_WHERE)[number]
+/** Where Start agent starts its session (W6a); absent = 'worktree' */
+export const AGENT_WHERE = ['worktree', 'global'] as const
+
+/** The project lists a workflow's steps name (W6a), for the checker's reference problems; absent = not checked */
+export interface WorkflowRefs {
+  quickButtons: ReadonlyArray<{ id: string; label: string; text: string }>
+  globalQuickButtons: ReadonlyArray<{ id: string; label: string; text: string }>
+  /** `initialMessage`: the type's first message, for a typed Start agent with Wait and no Prompt */
+  sessionTypes: ReadonlyArray<{ id: string; name: string; initialMessage?: string }>
+  customTags: ReadonlyArray<{ id: string; name: string }>
+}
 
 /** The trigger kinds (W3a adds schedule, PR event and task started; W3c a linked ticket's status changing); a workflow has exactly one */
 export const TRIGGER_KINDS = ['trigger.manual', 'trigger.schedule', 'trigger.pr', 'trigger.task', 'trigger.ticket'] as const
