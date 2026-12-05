@@ -45,6 +45,7 @@ const FREE_TOOLS = new Set([
   // Read-only: the project's workflows and their runs (W4a)
   'list_workflows', 'list_workflow_runs', 'get_workflow_run',
   // A workflow's agent reporting what it found to its own run (W7b): it changes nothing outside that run
+  // (the server refuses a session no workflow started, so freeing it grants nothing to any other caller)
   'report_finding',
   // The sim plugin's (iOS Simulator S4): looking at the worktree's simulator
   'sim_device', 'sim_screenshot', 'sim_describe_ui', 'sim_logs'

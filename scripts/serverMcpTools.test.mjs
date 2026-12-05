@@ -1765,6 +1765,18 @@ test('report_finding: a session a run started records a finding on its run: {rec
   assert.deepEqual([found.nodeId, found.pass, found.sessionId, found.agent, found.severity, found.title, found.file, found.line], ['a', 1, 'wf-agent', 'Release review', 'critical', 'SQL injection', 'src/login.ts', 42])
 })
 
+test('report_finding refuses a run that already has 200 findings', async (t) => {
+  const s = await workflowSetup(t)
+  const findings = Array.from({ length: 200 }, (_, i) => ({ id: `f${i + 1}`, nodeId: 'a', pass: 1, sessionId: 'wf-agent', agent: 'a', severity: 'minor', title: `t${i}`, at: 1000 }))
+  s.workflowRuns.save(storedRun(s.projectId, 'live', [
+    { nodeId: 't', kind: 'trigger.manual', status: 'succeeded', port: 'next', startedAt: 1000, endedAt: 1000 },
+    { nodeId: 'a', kind: 'action.startAgent', status: 'waiting', sessionId: 'wf-agent', startedAt: 1000 }
+  ], { status: 'waiting', endedAt: undefined, findings }))
+  runSession(s, { workflowId: 'w', runId: 'live' })
+  await assert.rejects(s.call('report_finding', { terminalId: 'wf-agent', severity: 'minor', title: 'T' }), (e) => e.code === 'BAD_REQUEST' && e.message === 'this run already has 200 findings')
+  assert.equal(s.workflowRuns.get(s.projectId, 'live').findings.length, 200)
+})
+
 test('report_finding refuses: a session no workflow started, an ended run, bad arguments, a session its step has no record of', async (t) => {
   const s = await workflowSetup(t)
   const refused = (args, re) => assert.rejects(s.call('report_finding', args), (e) => e.code === 'BAD_REQUEST' && re.test(e.message))
