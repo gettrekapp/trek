@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import type { Workflow, WorkflowRun, WorkflowRunSummary } from '../../../shared/model/workflows'
 import { formatWall } from '../../../shared/cron.ts'
-import { readsText } from '../../../shared/workflows/runs.ts'
+import { primaryLines, readsText } from '../../../shared/workflows/runs.ts'
 import { mergedWorktrees, useAppStore } from '../store'
 import { getBackend } from '../backend'
 import { revealTerminal } from '../terminals'
@@ -275,6 +275,20 @@ function RunView({ runId, workflowId, timeZone, offline, visible, label, onBack 
           </div>
           {run.error && <div className="error-text">{run.error}</div>}
           {cancelledBy && <div className="muted workflow-run-cancelled-by">{cancelledBy}</div>}
+          {primaryLines(run).map((text) => (
+            <div key={text} className="muted workflow-run-primary">
+              {text}
+            </div>
+          ))}
+          {run.notes && run.notes.length > 0 && (
+            <ul className="workflow-run-notes">
+              {run.notes.map((text, i) => (
+                <li key={i} className="muted">
+                  {text}
+                </li>
+              ))}
+            </ul>
+          )}
           {wait && <RequestAnswer key={`${run.id}:${wait.step}`} runId={run.id} wait={wait} offline={offline} onAnswered={() => setRefetch((n) => n + 1)} />}
           <WorkflowRunGraph key={run.id} run={run} onPick={showStep} />
           <ol className="workflow-run-steps" ref={stepsRef}>

@@ -5,6 +5,8 @@ import { validateWorkflow } from '../src/shared/workflows/validate.ts'
 import { NODE_DEFS, needsWorktreeOf } from '../src/shared/workflows/registry.ts'
 import { MAX_RUN_NOTE, MAX_RUN_NOTES } from '../src/shared/model/workflows.ts'
 import { KIND_LINES, PALETTE, defaultConfig, paletteGroups } from '../src/renderer/src/workflowGraph.ts'
+import { ordinal, primaryLines } from '../src/shared/workflows/runs.ts'
+import { PROMOTE_HINT, RETURN_HINT, nodeSummary } from '../src/renderer/src/workflows.ts'
 
 const node = (id, kind, config = {}, extra = {}) => ({ id, kind, position: { x: 0, y: 0 }, config, ...extra })
 const edge = (from, port, to) => ({ id: `${from}-${port}`, from: { node: from, port }, to: { node: to } })
@@ -104,4 +106,25 @@ test('the palette: Promote and Return after Create worktree, offered only with w
     assert.deepEqual(defaultConfig(k, DEFAULTS), {}, k)
     assert.ok(KIND_LINES[k].length > 0, k)
   }
+})
+
+test('ordinal: 1st 2nd 3rd 4th 11th 12th 13th 21st 22nd 101st 111th', () => {
+  assert.deepEqual([1, 2, 3, 4, 11, 12, 13, 21, 22, 101, 111].map(ordinal), ['1st', '2nd', '3rd', '4th', '11th', '12th', '13th', '21st', '22nd', '101st', '111th'])
+})
+
+test("primaryLines: holding the main checkout, moving into it, waiting for it with the run's place when known", () => {
+  const held = { repositoryId: 'r1', branch: 'x', mainWorktreeId: 'm', at: 0 }
+  assert.deepEqual(primaryLines({ status: 'waiting', primary: held, wait: { kind: 'decision', question: 'q', options: [] } }), ['Holding the main checkout'])
+  assert.deepEqual(primaryLines({ status: 'running', primary: { ...held, promoting: true } }), ['Moving x into the main checkout…'])
+  assert.deepEqual(primaryLines({ status: 'waiting', wait: { kind: 'primary', repositoryId: 'r1', queuedAt: 0, timeoutAt: 1, position: 2 } }), ['Waiting for the main checkout (2nd in line)'])
+  assert.deepEqual(primaryLines({ status: 'waiting', wait: { kind: 'primary', repositoryId: 'r1', queuedAt: 0, timeoutAt: 1 } }), ['Waiting for the main checkout'])
+  assert.deepEqual(primaryLines({ status: 'succeeded' }), [])
+})
+
+test("the editor's summaries and lines for Promote and Return", () => {
+  assert.equal(nodeSummary(node('p', 'action.promote')), 'Waits up to 60 minutes for the main checkout')
+  assert.equal(nodeSummary(node('p', 'action.promote', { timeoutMinutes: 5 })), 'Waits up to 5 minutes for the main checkout')
+  assert.equal(nodeSummary(node('r', 'action.returnFromPrimary')), 'Back into a worktree')
+  assert.equal(PROMOTE_HINT, "Waits until the main checkout is on the default branch (main or master) with no changes, then moves this run's branch there. The worktree folder is removed (its ignored files with it).")
+  assert.equal(RETURN_HINT, 'Moves the branch back into a new worktree; the main checkout goes back to the default branch.')
 })

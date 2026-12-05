@@ -926,6 +926,11 @@ function startAgentSummary(c: Record<string, unknown>, refs: WorkflowRefs | unde
   return firstLine(`${what ? `${type}: ${what}` : type}${place}`)
 }
 
+/** W6b: the inspector's lines under Promote and Return from primary (the renderer can't tell a repository's default branch) */
+export const PROMOTE_HINT =
+  "Waits until the main checkout is on the default branch (main or master) with no changes, then moves this run's branch there. The worktree folder is removed (its ignored files with it)."
+export const RETURN_HINT = 'Moves the branch back into a new worktree; the main checkout goes back to the default branch.'
+
 /** How a summary names a quick button or session type the project's lists lack: `(not found)` after its id (the editor), or its id alone (a run's snapshot) */
 export type MissingRef = 'notFound' | 'id'
 
@@ -987,6 +992,10 @@ export function nodeSummary(n: WorkflowNode, refs?: WorkflowRefs, missing: Missi
       return customTagsSummary(c, refs)
     case 'action.speak':
       return firstLine(c.text) || 'Nothing to say yet'
+    case 'action.promote':
+      return `Waits up to ${Number.isInteger(c.timeoutMinutes) ? (c.timeoutMinutes as number) : 60} minutes for the main checkout`
+    case 'action.returnFromPrimary':
+      return 'Back into a worktree'
     case 'decide.ask': {
       const mode = c.mode === 'yesno' || c.mode === 'score' ? c.mode : 'choice'
       return `${DECIDE_MODE_WORDS[mode]} · ${firstLine(c.question, 60) || 'No question yet'}`
