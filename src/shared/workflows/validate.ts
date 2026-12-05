@@ -6,7 +6,7 @@ import { MAX_TICKET_STATUS } from '../model/workflows.ts'
 import { T, baseScope, typeAt } from './properties.ts'
 import { checkExpr } from './expr.ts'
 import { checkShellTemplate, checkTemplate } from './template.ts'
-import { NODE_DEFS, idList, isNodeKind, isObject, isTriggerKind, needsWorktreeOf, portsOf, prTriggerEvents, ticketTriggerStatuses, triggerNeedsWorktree } from './registry.ts'
+import { NODE_DEFS, idList, isNodeKind, isObject, isTriggerKind, needsWorktreeOf, portsOf, prTriggerEvents, startAgentsKeys, startAgentsRows, ticketTriggerStatuses, triggerNeedsWorktree } from './registry.ts'
 import { templateInputs } from '../quickButtonTemplate.ts'
 import { quickButtonListOf } from './quickButton.ts'
 import { DEFAULT_AGENT_ID } from '../plugins/agents.ts'
@@ -179,8 +179,8 @@ function reachableWithout(a: Analysis, kind: NodeKind): Set<string> {
   return seen
 }
 
-/** The steps whose session a Send prompt or a Run quick button in that step's tab can name (W6a adds Run quick button) */
-const SESSION_STEPS: readonly NodeKind[] = ['action.startAgent', 'action.quickButton']
+/** The steps whose session a Send prompt or a Run quick button in that step's tab can name (W6a adds Run quick button; W7a Start agents, with `agent`) */
+const SESSION_STEPS: readonly NodeKind[] = ['action.startAgent', 'action.quickButton', 'action.startAgents']
 
 /**
  * The workflow's problems. `refs` (W6a): the project's quick buttons, session types and custom tags, to check
@@ -236,6 +236,12 @@ export function validateWorkflow(draft: Graph, refs?: WorkflowRefs): WorkflowPro
       if (named && (!from || !SESSION_STEPS.includes(from.kind) || !a.succeededBefore.get(n.id)?.has(from.id))) {
         const who = n.kind === 'action.sendPrompt' ? 'Send prompt' : 'Run quick button'
         problems.push(err(`${who} needs that Start agent or Run quick button step to run before it on every path`, n.id, { field: 'from' }))
+      }
+      // W7a: a Start agents step has a tab per agent: `agent` picks one by its key
+      if (named && from?.kind === 'action.startAgents') {
+        const agent = typeof n.config.agent === 'string' ? n.config.agent : ''
+        if (agent === '') problems.push(err(`Choose which agent of ${from.id}`, n.id, { field: 'agent' }))
+        else if (!startAgentsKeys(from.config).includes(agent)) problems.push(err(`${from.id} has no agent ${agent}`, n.id, { field: 'agent' }))
       }
     }
     // W6b: a Return gives back what a Promote took: some Promote (any one) must run before it on every path, so
@@ -308,6 +314,18 @@ export function referenceProblems(nodes: readonly WorkflowNode[], refs: Workflow
       else if (c.wait === true && blank(c.prompt) && blank(type.initialMessage)) {
         out.push(err(`${type.name} has no first message: give a Prompt, or turn off Wait`, n.id, { field: 'prompt' }))
       }
+    }
+    // W7a: each agent's session type, as Start agent's
+    if (n.kind === 'action.startAgents') {
+      startAgentsRows(c).forEach((a, i) => {
+        if (typeof a.sessionTypeId !== 'string' || a.sessionTypeId.trim() === '') return
+        const who = a.key !== '' ? a.key : `Agent ${i + 1}`
+        const type = refs.sessionTypes.find((t) => t.id === a.sessionTypeId)
+        if (!type) out.push(err(`${who}: that session type isn't in this project`, n.id, { field: `agents.${i}.sessionTypeId` }))
+        else if (c.wait === true && blank(a.prompt) && blank(type.initialMessage)) {
+          out.push(err(`${type.name} has no first message: give ${who} a Prompt, or turn off Wait`, n.id, { field: `agents.${i}.prompt` }))
+        }
+      })
     }
     if (n.kind === 'action.customTags') {
       for (const field of ['add', 'remove'] as const) {

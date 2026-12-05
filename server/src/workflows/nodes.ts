@@ -686,6 +686,8 @@ export const NODE_HANDLERS: Record<NodeKind, NodeHandler> = {
     },
     resume: resumeSessionStep
   },
+  // W7a: built in Task 3 of the W7a plan
+  'action.startAgents': { run: async () => { throw new StepError("Start agents isn't built yet") } },
   'action.sendPrompt': {
     run: async (ctx) => {
       const c = ctx.node.config

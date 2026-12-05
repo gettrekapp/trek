@@ -14,7 +14,7 @@ export type QuickButtonList = 'global' | 'worktree'
 
 /**
  * The list a Run quick button step picks from, by the graph (a save, the editor): the buttons under the tab it runs
- * in. `global`: a Global tab; `step`: the tab of its `from` step, a Start agent with `where: global` or a Run quick
+ * in. `global`: a Global tab; `step`: the tab of its `from` step, a Start agent with `where: global`, a Start agents step likewise (W7a), or a Run quick
  * button that runs in Global (following a chain of `step`s); anything else (a new worktree tab, a Start agent in the
  * run's worktree, a missing or looping `from`) is the worktree list. A run decides by the target tab itself.
  */
@@ -24,7 +24,8 @@ export function quickButtonListOf(nodes: ReadonlyArray<Pick<WorkflowNode, 'id' |
   while (n && !seen.has(n.id)) {
     seen.add(n.id)
     const c: Record<string, unknown> = n.config ?? {}
-    if (n.kind === 'action.startAgent') return c.where === 'global' ? 'global' : 'worktree'
+    // W7a: every agent of a Start agents step runs where the step says
+    if (n.kind === 'action.startAgent' || n.kind === 'action.startAgents') return c.where === 'global' ? 'global' : 'worktree'
     if (n.kind !== 'action.quickButton' || c.where !== 'step') return n.kind === 'action.quickButton' && c.where === 'global' ? 'global' : 'worktree'
     const from = c.from
     n = typeof from === 'string' ? nodes.find((x) => x.id === from) : undefined

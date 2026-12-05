@@ -2,8 +2,8 @@
 // the server's engine and validation and by the canvas, so the two always agree.
 import type { DecideOption, NodeKind, PrTriggerEvent, PropertyType, RequestOption, TriggerKind, WorkflowNode, WorkflowProblem } from '../model/workflows.ts'
 import {
-  AGENT_WHERE, DECIDE_KEY_RE, DECIDE_LIMITS, DECIDE_RESERVED_KEYS, MAX_DECIDE_STATE, MAX_PR_COMMENT, MAX_REQUEST_LABEL, MAX_TICKET_STATUS, MAX_TICKET_TRIGGER_STATUSES, PR_TRIGGER_EVENTS,
-  QUICK_BUTTON_WHERE, REQUEST_LIMITS, REQUEST_RESERVED_KEYS, REQUEST_TIMEOUT_LIMITS, TRIGGER_KINDS
+  AGENT_KEY_RE, AGENT_WHERE, DECIDE_KEY_RE, DECIDE_LIMITS, DECIDE_RESERVED_KEYS, MAX_DECIDE_STATE, MAX_PR_COMMENT, MAX_REQUEST_LABEL, MAX_TICKET_STATUS, MAX_TICKET_TRIGGER_STATUSES,
+  PR_TRIGGER_EVENTS, QUICK_BUTTON_WHERE, REQUEST_LIMITS, REQUEST_RESERVED_KEYS, REQUEST_TIMEOUT_LIMITS, START_AGENTS_LIMITS, TRIGGER_KINDS
 } from '../model/workflows.ts'
 import { minGapOk, nextSlot, parseCron, validTimeZone, type CronSpec } from '../cron.ts'
 import { T } from './properties.ts'
@@ -55,12 +55,72 @@ export const idList = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x)
 const template = (config: Record<string, unknown>, ...fields: string[]): ExpressionField[] =>
   fields.filter((f) => typeof config[f] === 'string').map((f) => ({ field: f, kind: 'template' as const, text: config[f] as string }))
 const SESSION_STATUS = T.enumOf(['started', 'done', 'complete', 'exited', 'timeout'])
+/** W7a: one Start agents agent's outputs */
+const AGENT_OUTPUT = T.object({ sessionId: T.string, status: SESSION_STATUS })
 
 const none = (): Record<string, PropertyType> => ({})
 const next = (): string[] => ['next']
 const never = (): boolean => false
 const noExpr = (): ExpressionField[] => []
 export const isObject = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v)
+
+/** W7a: one agent of a Start agents step, read leniently (startAgentsRows) */
+export interface StartAgentsRow {
+  key: string
+  /** As stored (the check reports a blank or non-text one) */
+  sessionTypeId?: unknown
+  prompt: string
+  title?: string
+  llm?: unknown
+}
+
+/** W7a: a Start agents step's agents, read leniently: objects only, a missing key or prompt as '', a non-text title dropped */
+export function startAgentsRows(config: Record<string, unknown>): StartAgentsRow[] {
+  if (!Array.isArray(config.agents)) return []
+  return config.agents.filter(isObject).map((a) => ({
+    key: str(a.key),
+    ...(a.sessionTypeId !== undefined ? { sessionTypeId: a.sessionTypeId } : {}),
+    prompt: str(a.prompt),
+    ...(typeof a.title === 'string' ? { title: a.title } : {}),
+    ...(a.llm !== undefined ? { llm: a.llm } : {})
+  }))
+}
+
+/** W7a: the keys a later step can name (and `steps.<id>.agents.*`): usable ones, each once, in order */
+export function startAgentsKeys(config: Record<string, unknown>): string[] {
+  const keys = startAgentsRows(config).map((a) => a.key)
+  return keys.filter((k, i) => AGENT_KEY_RE.test(k) && keys.indexOf(k) === i)
+}
+
+/** W7a: Start agents' own values: 2–6 agents, each with a usable key used once and a prompt or a session type; where; timeout */
+function checkStartAgents(c: Record<string, unknown>): WorkflowProblem[] {
+  const problems: WorkflowProblem[] = []
+  const [min, max] = START_AGENTS_LIMITS
+  const raw = c.agents
+  if (!Array.isArray(raw) || raw.length < min || raw.length > max) problems.push(problem('agents', `Start agents needs ${min} to ${max} agents`))
+  if (Array.isArray(raw) && raw.some((a) => !isObject(a))) problems.push(problem('agents', 'Each agent needs a key and a prompt or session type'))
+  const rows = startAgentsRows(c)
+  const keys = rows.map((a) => a.key)
+  rows.forEach((a, i) => {
+    const field = (name: string): string => `agents.${i}.${name}`
+    const who = a.key !== '' ? a.key : `Agent ${i + 1}`
+    if (a.key === '') problems.push(problem(field('key'), `Agent ${i + 1} has no key`))
+    else if (!AGENT_KEY_RE.test(a.key)) problems.push(problem(field('key'), `"${a.key}" isn't a usable key: a lowercase letter, then lowercase letters, digits or _ (at most 24)`))
+    else if (keys.indexOf(a.key) !== i) problems.push(problem(field('key'), `"${a.key}" is used twice`))
+    // As Start agent (W6a): with a session type the prompt may be empty (the type's first message is sent)
+    if (a.sessionTypeId === undefined) {
+      if (a.prompt.trim() === '') problems.push(problem(field('prompt'), `${who}: Prompt is empty`))
+    } else if (typeof a.sessionTypeId !== 'string' || a.sessionTypeId.trim() === '') {
+      problems.push(problem(field('sessionTypeId'), `${who}: choose a session type, or none`))
+    }
+  })
+  problems.push(...oneOf(c, 'where', 'Where', AGENT_WHERE, true), ...wholeIn(c, 'timeoutMinutes', 'Timeout', 1, 1440, true))
+  return problems
+}
+
+/** W7a: a Send prompt's or Run quick button's `agent`, when given, is text (validate.ts checks it names an agent) */
+const agentField = (c: Record<string, unknown>): WorkflowProblem[] =>
+  c.agent === undefined || typeof c.agent === 'string' ? [] : [problem('agent', "Agent must be an agent's key")]
 
 /** A PR trigger's events, read leniently: known ones only, each once, in order */
 export function prTriggerEvents(config: Record<string, unknown>): PrTriggerEvent[] {
@@ -351,9 +411,21 @@ export const NODE_DEFS: Record<NodeKind, NodeDef> = {
     expressions: (c) => template(c, 'prompt', 'title'),
     waits: (c) => c.wait === true
   }),
+  // W7a: several agents at once, one wait for all of them (the engine's `sessions` wait)
+  'action.startAgents': action('action.startAgents', 'Start agents', {
+    // W7b adds `findings` beside `agents`
+    outputs: (c) => ({ agents: T.object(Object.fromEntries(startAgentsKeys(c).map((k) => [k, AGENT_OUTPUT]))) }),
+    check: checkStartAgents,
+    expressions: (c) =>
+      startAgentsRows(c).flatMap((a, i) => [
+        { field: `agents.${i}.prompt`, kind: 'template' as const, text: a.prompt },
+        ...(a.title !== undefined ? [{ field: `agents.${i}.title`, kind: 'template' as const, text: a.title }] : [])
+      ]),
+    waits: (c) => c.wait === true
+  }),
   'action.sendPrompt': action('action.sendPrompt', 'Send prompt', {
     outputs: () => ({ status: SESSION_STATUS }),
-    check: (c) => [...required(c, 'from', 'Session'), ...required(c, 'prompt', 'Prompt'), ...wholeIn(c, 'timeoutMinutes', 'Timeout', 1, 1440, true)],
+    check: (c) => [...required(c, 'from', 'Session'), ...agentField(c), ...required(c, 'prompt', 'Prompt'), ...wholeIn(c, 'timeoutMinutes', 'Timeout', 1, 1440, true)],
     expressions: (c) => template(c, 'prompt'),
     waits: (c) => c.wait === true
   }),
@@ -401,6 +473,7 @@ export const NODE_DEFS: Record<NodeKind, NodeDef> = {
       ...required(c, 'buttonId', 'Quick button').map((p) => ({ ...p, message: 'Choose a quick button' })),
       ...oneOf(c, 'where', 'Where', QUICK_BUTTON_WHERE, false),
       ...(c.where === 'step' ? required(c, 'from', 'Session') : []),
+      ...agentField(c),
       ...(c.inputs === undefined || (isObject(c.inputs) && Object.values(c.inputs).every((v) => typeof v === 'string')) ? [] : [problem('inputs', 'Inputs must be text')]),
       ...wholeIn(c, 'timeoutMinutes', 'Timeout', 1, 1440, true)
     ],

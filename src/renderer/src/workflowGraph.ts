@@ -104,6 +104,8 @@ export function defaultConfig(kind: NodeKind, ctx: DefaultsContext): Record<stri
       return {}
     case 'action.startAgent':
       return { prompt: '', wait: true }
+    case 'action.startAgents':
+      return { agents: [{ key: 'agent1', prompt: '' }, { key: 'agent2', prompt: '' }], wait: true }
     case 'action.sendPrompt':
       return { from: '', prompt: '', wait: true }
     case 'action.shell':
@@ -162,6 +164,7 @@ const ID_BASE: Record<NodeKind, string> = {
   'action.promote': 'promote',
   'action.returnFromPrimary': 'return',
   'action.startAgent': 'agent',
+  'action.startAgents': 'agents',
   'action.sendPrompt': 'prompt',
   'action.shell': 'shell',
   'action.setTag': 'tag',
@@ -198,8 +201,8 @@ export const PALETTE: readonly PaletteGroup[] = [
     group: 'action',
     title: 'Actions',
     kinds: [
-      'action.startAgent', 'action.sendPrompt', 'action.shell', 'action.createWorktree', 'action.promote', 'action.returnFromPrimary', 'action.setTag', 'action.setNote',
-      'action.setTicket', 'action.linkPr', 'action.setTicketStatus', 'action.commentOnPr', 'action.quickButton', 'action.customTags', 'action.speak'
+      'action.startAgent', 'action.startAgents', 'action.sendPrompt', 'action.shell', 'action.createWorktree', 'action.promote', 'action.returnFromPrimary', 'action.setTag',
+      'action.setNote', 'action.setTicket', 'action.linkPr', 'action.setTicketStatus', 'action.commentOnPr', 'action.quickButton', 'action.customTags', 'action.speak'
     ]
   },
   { group: 'logic', title: 'Logic', kinds: ['logic.if', 'logic.wait', 'logic.end'] },
@@ -211,10 +214,13 @@ export const PALETTE: readonly PaletteGroup[] = [
  * `workflowRequest`, the event triggers only with `workflowTriggers`, Set ticket status and Comment on PR
  * only with `workflowWrites`, the ticket trigger only with `workflowTicketTrigger`, Run quick button, Custom tags
  * and Speak only with `workflowTrekSteps` (an older server refuses those kinds), Promote and Return from primary only
- * with `workflowPrimary` (W6b); a group with nothing left goes. Run by hand is always offered.
+ * with `workflowPrimary` (W6b), Start agents only with `workflowAgents` (W7a); a group with nothing left goes. Run by
+ * hand is always offered.
  */
-export function paletteGroups(decide: boolean, request = false, triggers = false, writes = false, ticket = false, trekSteps = false, primary = false): readonly PaletteGroup[] {
+export function paletteGroups(decide: boolean, request = false, triggers = false, writes = false, ticket = false, trekSteps = false, primary = false, agents = false): readonly PaletteGroup[] {
   const offered = (k: NodeKind): boolean => {
+    // W7a: Start agents, with `workflowAgents`
+    if (k === 'action.startAgents') return agents
     // W6b: Promote and Return from primary, with `workflowPrimary`
     if (k === 'action.promote' || k === 'action.returnFromPrimary') return primary
     // W6a: Run quick button, Custom tags and Speak, with `workflowTrekSteps`
@@ -298,6 +304,7 @@ export const KIND_LINES: Record<NodeKind, string> = {
   'action.promote': 'Moves the branch into the main checkout',
   'action.returnFromPrimary': 'Moves the branch back into a worktree',
   'action.startAgent': 'Starts an agent session with a prompt',
+  'action.startAgents': 'Starts 2 to 6 agents at once',
   'action.sendPrompt': 'Sends a prompt to a session a step started',
   'action.shell': 'Runs a command in the worktree',
   'action.setTag': "Sets the worktree's tag",

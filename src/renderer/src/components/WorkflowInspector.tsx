@@ -303,6 +303,8 @@ function KindFields({ node, draft, scope, disabled, set }: KindProps): React.JSX
           <WaitFields config={c} disabled={disabled} set={set} />
         </>
       )
+    case 'action.startAgents':
+      return null
     case 'action.sendPrompt':
       return (
         <>
