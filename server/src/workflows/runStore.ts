@@ -18,8 +18,8 @@ export const isActive = (r: Pick<WorkflowRun, 'status'>): boolean => ACTIVE.has(
 
 /**
  * W7b: a run's findings after a save: the stored ones first, then the saved copy's new ones (by id). report_finding saves
- * the stored run while a step's loop holds an older copy, which it saves later: findings are never removed, so a save
- * never drops one
+ * the stored run while a step's loop holds an older copy, which it saves later, so a save never drops one. Nothing
+ * removes a finding today; a future clear must write past this merge (save would put the stored ones back)
  */
 export function mergeFindings(stored: readonly Finding[], mine: readonly Finding[] | undefined): Finding[] {
   const ids = new Set(stored.map((f) => f.id))
@@ -161,6 +161,12 @@ export class WorkflowRunStore {
   get(projectId: string, runId: string): WorkflowRun | undefined {
     const r = this.load(projectId).find((x) => x.id === runId)
     return r && structuredClone(r)
+  }
+
+  /** W7b: a copy of one run's findings only (cheaper than get's whole run); undefined when the run or its findings are missing */
+  findings(projectId: string, runId: string): Finding[] | undefined {
+    const f = this.load(projectId).find((x) => x.id === runId)?.findings
+    return f && structuredClone(f)
   }
 
   /** Newest first; one workflow's, or the project's */

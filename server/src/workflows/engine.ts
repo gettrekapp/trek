@@ -3,7 +3,7 @@
 // session events and timers resume it. One loop per run; runs are independent. Nothing a handler
 // or the store throws escapes: a step fails, or the run fails with an internal error.
 import type { Project } from '../../../src/shared/model/types'
-import type { FindingInput, NodeKind, PendingWorkflowDecision, RunBy, RunCaller, RunPrimary, RunSubject, RunTrigger, RunTriggerFields, StepRecord, WorkflowNode, WorkflowRun, WorkflowRunSummary } from '../../../src/shared/model/workflows.ts'
+import type { Finding, FindingInput, NodeKind, PendingWorkflowDecision, RunBy, RunCaller, RunPrimary, RunSubject, RunTrigger, RunTriggerFields, StepRecord, WorkflowNode, WorkflowRun, WorkflowRunSummary } from '../../../src/shared/model/workflows.ts'
 import { MAX_RUN_FINDINGS, MAX_RUN_INPUT_TEXT, MAX_RUN_NOTE, MAX_RUN_NOTES, MAX_RUN_STEPS, MAX_TRIGGER_PROBLEM } from '../../../src/shared/model/workflows.ts'
 import { NODE_DEFS, portsOf, triggerNeedsWorktree } from '../../../src/shared/workflows/registry.ts'
 import { validateWorkflow } from '../../../src/shared/workflows/validate.ts'
@@ -257,7 +257,15 @@ export class WorkflowEngine {
     const key = agentSessionsOf(step.outputs).find((a) => a.sessionId === sessionId)?.key
     const title = typeof step.inputs?.title === 'string' && step.inputs.title.trim() !== '' ? step.inputs.title.trim() : nodeId
     const id = `f${findings.length + 1}`
-    run.findings = [...findings, { id, nodeId, pass, sessionId, agent: key ?? title, ...input, at: this.deps.env.now() }]
+    // Known fields only, whatever else the caller's input holds; the engine's own fields after the input's
+    const finding: Finding = {
+      id, nodeId, pass, sessionId, agent: key ?? title, severity: input.severity, title: input.title,
+      ...(input.detail !== undefined ? { detail: input.detail } : {}),
+      ...(input.file !== undefined ? { file: input.file } : {}),
+      ...(input.line !== undefined ? { line: input.line } : {}),
+      at: this.deps.env.now()
+    }
+    run.findings = [...findings, finding]
     this.save(run)
     return { ok: true, id }
   }
@@ -454,9 +462,6 @@ export class WorkflowEngine {
   private async advance(run: WorkflowRun): Promise<void> {
     while (run.status === 'running' && !this.stopped) {
       try {
-        // W7b: findings reported meanwhile went to the stored run (reportFinding), not this copy: the step reads them
-        const findings = this.deps.runs.get(run.projectId, run.id)?.findings
-        if (findings) run.findings = findings
         // W6b: a Promote step woken from its primary wait runs again, in its own record
         const turn = this.woken.get(run.id)
         this.woken.delete(run.id)
@@ -486,6 +491,10 @@ export class WorkflowEngine {
           const remote = need.ticket || need.pr ? await this.remoteFor(run, need, step, controller.signal) : {}
           // Cancelled or stopped while reading (a read that ignores its signal): the step's handler never runs
           controller.signal.throwIfAborted()
+          // W7b: findings reported meanwhile (before this step, or during its ticket/PR read) went to the stored run
+          // (reportFinding), not this copy: the step reads them
+          const findings = this.deps.runs.findings(run.projectId, run.id)
+          if (findings) run.findings = findings
           this.inFlight.set(run.id, node.kind)
           try {
             result = await this.handlers[node.kind].run(this.contextFor(run, node, controller.signal, remote, woken))

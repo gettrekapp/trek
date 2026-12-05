@@ -186,3 +186,33 @@ test("a finding reported while a step runs isn't dropped by the step loop's save
   assert.deepEqual([done.status, done.steps.find((x) => x.nodeId === 'if1').port], ['succeeded', 'true'])
   assert.deepEqual(done.findings.map((f) => [f.id, f.agent]), [['f1', 'franky']])
 })
+
+test("a finding reported during a step's ticket read counts in that step", async () => {
+  const nodes = [
+    node('t', 'trigger.manual'), team({ wait: false }),
+    node('if1', 'logic.if', { condition: 'ticket.priority == "high" && steps.team.findings.critical > 0' }), node('yes', 'logic.end'), node('no', 'logic.end', { outcome: 'failed' })
+  ]
+  const edges = [edge('t', 'next', 'team'), edge('team', 'next', 'if1'), edge('if1', 'true', 'yes'), edge('if1', 'false', 'no')]
+  const s = setup([wf(nodes, edges)])
+  s.projects.apply('p1', (d) => { d.repositories[0].branchData = { x: { ticket: 'TOW-1' } } })
+  let runId
+  s.env.reads = {
+    ticket: async () => {
+      assert.deepEqual(s.report(s.engine, runId, 'team', 's1', SQL), { ok: true, id: 'f1' })
+      return { title: 'Fix login', description: '', status: 'In Review', statusKind: 'started', assignee: null, assignedToMe: false, labels: [], priority: 'high' }
+    },
+    pr: async () => { throw new Error('no PR') }
+  }
+  runId = s.engine.start('p1', 'w1', { subject: SUBJECT, inputs: {}, by: 'user' }).id
+  const done = await s.engine.settled('p1', runId)
+  assert.deepEqual([done.status, done.steps.find((x) => x.nodeId === 'if1').port], ['succeeded', 'true'])
+})
+
+test('reportFinding stores the known fields only, with the engine\'s own after the input', async () => {
+  const s = setup([line([team()])])
+  const r = await s.run()
+  s.report(s.engine, r.id, 'team', 's1', { ...TYPO, id: 'x', nodeId: 'evil', pass: 9, agent: 'me', at: 1, extra: true })
+  assert.deepEqual(s.runs.get('p1', r.id).findings, [{ id: 'f1', nodeId: 'team', pass: 1, sessionId: 's1', agent: 'luffy', severity: 'minor', title: 'Typo', at: 1000 }])
+  assert.deepEqual(s.runs.findings('p1', r.id).map((f) => f.id), ['f1'])
+  assert.equal(s.runs.findings('p1', 'nope'), undefined)
+})
