@@ -25,6 +25,9 @@ export { hasErrors, validateWorkflow } from '../../../src/shared/workflows/valid
 export { NODE_DEFS, isNodeKind, triggerNeedsWorktree } from '../../../src/shared/workflows/registry.ts'
 export { agentSessionsOf, agentsLabel, answeredByText, initialRunForm, ordinal, primaryLines, readsText, runInputsFrom, startedByText } from '../../../src/shared/workflows/runs.ts'
 export type { RunForm } from '../../../src/shared/workflows/runs.ts'
+// W7b: a run's findings, as the desktop and the server read them
+export { findingGroups, findingLocation, findingsAt, findingsCountText, fixedLabel, FINDING_STEPS } from '../../../src/shared/workflows/findings.ts'
+export type { FindingGroup, FindingItem } from '../../../src/shared/workflows/findings.ts'
 export type { HistoryActor, HistoryAddedEvent, HistoryEvent, HistoryPage, HistoryValue } from '../../../src/shared/model/history.ts'
 export { actorLabel, describeEvent, describeParts, historyDay, mergeHistory } from '../../../src/shared/historyText.ts'
 export type { HistoryPart } from '../../../src/shared/historyText.ts'

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import type { Workflow, WorkflowRun, WorkflowRunSummary } from '../../../shared/model/workflows'
 import { formatWall } from '../../../shared/cron.ts'
 import { agentsLabel, primaryLines, readsText } from '../../../shared/workflows/runs.ts'
+import { findingLocation, type FindingGroup } from '../../../shared/workflows/findings.ts'
 import { mergedWorktrees, useAppStore } from '../store'
 import { getBackend } from '../backend'
 import { revealTerminal } from '../terminals'
@@ -306,6 +307,8 @@ function RunView({ runId, workflowId, timeZone, offline, visible, label, onBack 
                       {s.endedAt !== undefined ? ` – ${at(s.endedAt)}` : ''}
                       {s.port ? ` · left by ${s.port}` : ''}
                       {agentsText ? ` · ${agentsText}` : ''}
+                      {s.findingsText ? ` · ${s.findingsText}` : ''}
+                      {s.fixed ? ` · ${s.fixed}` : ''}
                     </span>
                     {s.sessionId && Object.hasOwn(terminals, s.sessionId) && (
                       <button type="button" className="link-button" onClick={() => revealTerminal(s.sessionId as string)}>
@@ -322,6 +325,7 @@ function RunView({ runId, workflowId, timeZone, offline, visible, label, onBack 
                   </div>
                   {reads && <div className="muted workflow-step-reads">{reads}</div>}
                   {s.error && <div className="error-text">{s.error}</div>}
+                  {s.findings && <FindingsList groups={s.findings} />}
                   {s.decision && <DecisionDetail row={s} />}
                   {s.answeredBy !== undefined && <AnsweredLine run={run} row={s} />}
                   <StepFields title="Inputs" fields={s.inputs} />
@@ -332,6 +336,41 @@ function RunView({ runId, workflowId, timeZone, offline, visible, label, onBack 
           </ol>
         </>
       )}
+    </div>
+  )
+}
+
+/** W7b: what a step's agents reported, by severity: each finding's title, agent and place; its detail folded */
+function FindingsList({ groups }: { groups: FindingGroup[] }): React.JSX.Element {
+  return (
+    <div className="workflow-findings">
+      {groups.map((g) => (
+        <div key={g.severity} className={`workflow-findings-group ${g.severity}`}>
+          <span className="workflow-findings-title">
+            {g.label} ({g.items.length})
+          </span>
+          <ul>
+            {g.items.map((f, i) => {
+              const where = findingLocation(f)
+              return (
+                <li key={i}>
+                  <strong>{f.title}</strong>{' '}
+                  <span className="muted">
+                    · {f.agent}
+                    {where ? ` · ${where}` : ''}
+                  </span>
+                  {f.detail && (
+                    <details>
+                      <summary>Detail</summary>
+                      <pre className="workflow-finding-detail">{f.detail}</pre>
+                    </details>
+                  )}
+                </li>
+              )
+            })}
+          </ul>
+        </div>
+      ))}
     </div>
   )
 }

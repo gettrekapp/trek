@@ -9,7 +9,8 @@ import { evalExpr } from '../../../src/shared/workflows/expr.ts'
 import { renderShellCommand, renderTemplate } from '../../../src/shared/workflows/template.ts'
 import { subjectWorktree } from './values.ts'
 import { resolveDecideProvider, type DecideAvailability } from '../../../src/shared/workflows/validate.ts'
-import { decideKeys, idList, isObject, requestOptions, startAgentsRows } from '../../../src/shared/workflows/registry.ts'
+import { decideKeys, idList, isObject, requestOptions, startAgentsRows, workFindingsSeverities } from '../../../src/shared/workflows/registry.ts'
+import { findingValues, findingsToWork } from '../../../src/shared/workflows/findings.ts'
 import { quickButtonOf, quickButtonText } from '../../../src/shared/workflows/quickButton.ts'
 import { agentSessionsOf } from '../../../src/shared/workflows/runs.ts'
 import { JEV_NEEDS_KEY, afterJevFailed, agentPrompt, agentRetryPrompt, decideStateOf, fromJev, jevQuestion, parseAgentReply, type DecideAnswer } from '../../../src/shared/workflows/decide.ts'
@@ -136,6 +137,9 @@ export interface PrimaryDemoted {
   notes: string[]
 }
 
+/** W7b: Work through findings' place (StepRecord.progress) */
+export type StepProgress = NonNullable<StepRecord['progress']>
+
 export type NodeResult =
   | {
       port: string
@@ -146,8 +150,14 @@ export type NodeResult =
       decision?: DecisionRecord
       /** W6b: the main checkout the run holds from now on (Promote), or null: it holds none any more (Return) */
       primary?: RunPrimary | null
+      progress?: StepProgress
     }
-  | { wait: WaitCondition; outputs?: Record<string, unknown>; inputs?: Record<string, unknown>; sessionId?: string }
+  | { wait: WaitCondition; outputs?: Record<string, unknown>; inputs?: Record<string, unknown>; sessionId?: string; progress?: StepProgress }
+  /**
+   * W7b: the step runs again, in its own record (Work through findings' next finding): the engine's next loop calls its
+   * handler's `run` on the same record, which keeps `progress`, `outputs`, `inputs` and `sessionId`
+   */
+  | { again: true; progress: StepProgress; outputs?: Record<string, unknown>; inputs?: Record<string, unknown>; sessionId?: string }
 
 export type WaitEvent =
   | { kind: 'session'; status: 'done' | 'complete' | 'exited' }
@@ -212,6 +222,8 @@ export class StepError extends Error {
   decision?: DecisionRecord
   /** W6b: the run no longer holds its main checkout (a Return found it changed under the run) */
   dropsHold?: boolean
+  /** W7b: Work through findings' place when it failed (kept on the failed step) */
+  progress?: StepProgress
   constructor(message: string, outputs?: Record<string, unknown>, decision?: DecisionRecord, dropsHold?: boolean) {
     super(message)
     this.outputs = outputs
@@ -427,6 +439,88 @@ const startAgents: NodeHandler = {
       throw new StepError(`${keysText(late)} didn't finish within ${n} ${n === 1 ? 'minute' : 'minutes'}`, agentsOutputs(prev, out))
     }
     return { port: 'next', outputs: agentsOutputs(prev, agents.map((a) => [a.key, { sessionId: a.sessionId, status: statusOf(a.sessionId) }] as const)) }
+  }
+}
+
+/**
+ * Work through findings (W7b, PROTOCOL.md "Findings"): the findings of `from`'s latest passes with the chosen severities,
+ * reported no later than the step's start (findingsToWork), sent one at a time to one fixer: a new tab (`where: new`, the
+ * first finding as its first message; the run's worktree, Global without one) or an earlier step's (`where: step`). Each
+ * waits for the fixer to settle (busy first, for a prompt into a running tab); then the step runs again for the next
+ * (`again`), its place kept as `progress`. A fixer no agent runs any more, or that exits, fails the step at its finding.
+ */
+const workFindings: NodeHandler = {
+  run: async (ctx) => {
+    const c = ctx.node.config
+    const step = ctx.run.steps?.findLast((s) => s.nodeId === ctx.node.id)
+    const run = { steps: ctx.run.steps ?? [], findings: ctx.run.findings }
+    // The list is fixed on the first pass, by the findings' ids: a report afterwards (even in the same millisecond) never
+    // shifts it. Findings are never removed, so every id is still there on a later pass
+    const ids = step?.progress?.ids ?? findingsToWork(run, idList(c.from), workFindingsSeverities(c), step?.startedAt ?? ctx.env.now()).map((f) => f.id)
+    const items = ids.map((id) => (run.findings ?? []).find((f) => f.id === id))
+    const total = ids.length
+    const where = c.where === 'step' ? 'step' : 'new'
+    if (total === 0) return { port: 'next', inputs: { where, total }, outputs: { done: 0, total, sessionId: null }, progress: { index: 0, total, ids } }
+    const index = Math.min(step?.progress?.index ?? 0, total)
+    let sessionId = step?.sessionId ?? null
+    const progress: StepProgress = { index, total, ids }
+    /** A failure at this finding: its place and what was done are kept on the step */
+    const fail = (message: string): StepError => Object.assign(new StepError(message, { done: index, total, sessionId }), { progress })
+    if (items.some((f) => !f)) throw fail('a finding this step works through is missing from the run')
+    // Not reached by the engine (resume ends the step after the last finding); a record that somehow got here ends it
+    if (index >= total) return { port: 'next', outputs: { done: total, total, sessionId }, progress: { index: total, total, ids } }
+    const values = { ...ctx.values, finding: findingValues(items[index]!) }
+    const timeoutAt = ctx.env.now() + minutes(c.timeoutMinutes, 60) * 60_000
+    let agent: string | undefined
+    if (where === 'step') {
+      try {
+        ({ sessionId, agent } = sessionOfStep(ctx, str(c.stepFrom), str(c.agent)))
+      } catch (err) {
+        throw fail(messageOf(err))
+      }
+    }
+    let inputs: Record<string, unknown> = { where, total, ...(agent !== undefined ? { agent } : {}) }
+    if (sessionId === null) {
+      // The fixer's tab: as Start agent's (its session type, title and agent), the first finding as its first message
+      const found = subjectWorktree(ctx.project, ctx.run.subject)
+      if ((ctx.run.subject || lostWorktree(ctx.run)) && !found) throw fail("this run's worktree is gone")
+      let started: string
+      try {
+        const ready = prepareAgent({ ...ctx, values }, { sessionTypeId: c.sessionTypeId, prompt: str(c.prompt), title: str(c.title), ...(c.llm !== undefined ? { llm: c.llm } : {}) }, `${ctx.run.workflowName} · ${ctx.node.id}`)
+        started = startPrepared(ctx, found ? found.worktree.id : null, ready)
+      } catch (err) {
+        throw fail(messageOf(err))
+      }
+      sessionId = started
+      return { wait: { kind: 'session', sessionId, timeoutAt }, inputs, sessionId, outputs: { done: index, total, sessionId }, progress }
+    }
+    // A tab no agent runs any more (stopped, exited or gone) can't take the next one
+    const now = ctx.env.sessionStatus(ctx.project.id, sessionId)
+    if (!now || !now.running || now.status === 'exited') throw fail(`the fixer session ended at finding ${index + 1} of ${total}`)
+    try {
+      const prompt = renderTemplate(str(c.prompt), values)
+      await ctx.env.call(ctx.project.id, 'session.sendPrompt', { sessionId, text: prompt }, reasonOf(ctx))
+    } catch (err) {
+      throw fail(messageOf(err))
+    }
+    // The step's inputs (where, total, agent) never change between findings
+    if (step?.inputs) inputs = step.inputs
+    return { wait: { kind: 'session', sessionId, timeoutAt, needsBusy: true }, inputs, sessionId, outputs: { done: index, total, sessionId }, progress }
+  },
+  resume: (ctx, event) => {
+    const step = ctx.run.steps?.findLast((s) => s.nodeId === ctx.node.id)
+    const total = step?.progress?.total ?? 0
+    const index = step?.progress?.index ?? 0
+    // Absent only on a record made before the list was kept by id (W7b, unreleased): the next pass then picks it again
+    const ids = step?.progress?.ids
+    const sessionId = step?.sessionId ?? null
+    const n = minutes(ctx.node.config.timeoutMinutes, 60)
+    if (event.kind === 'timeout') throw new StepError(`finding ${index + 1} of ${total} didn't finish within ${n} ${n === 1 ? 'minute' : 'minutes'}`, { done: index, total, sessionId })
+    if (event.kind === 'session' && event.status === 'exited') throw new StepError(`the fixer session ended at finding ${index + 1} of ${total}`, { done: index, total, sessionId })
+    const done = index + 1
+    const progress: StepProgress = { index: done, total, ...(ids ? { ids } : {}) }
+    if (done >= total) return { port: 'next', outputs: { done, total, sessionId }, progress }
+    return { again: true, outputs: { done, total, sessionId }, progress }
   }
 }
 
@@ -817,6 +911,8 @@ export const NODE_HANDLERS: Record<NodeKind, NodeHandler> = {
   },
   // W7a
   'action.startAgents': startAgents,
+  // W7b
+  'action.workFindings': workFindings,
   'action.sendPrompt': {
     run: async (ctx) => {
       const c = ctx.node.config

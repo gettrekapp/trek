@@ -4,6 +4,7 @@ import type { Project } from '../../../src/shared/model/types'
 import type { RunTask, WorkflowRun } from '../../../src/shared/model/workflows.ts'
 import type { TicketDetails } from '../../../src/shared/plugins/server.ts'
 import type { PrRemote } from '../../../src/shared/workflows/reads.ts'
+import { FINDING_STEPS, findingsAt } from '../../../src/shared/workflows/findings.ts'
 
 export function subjectWorktree(project: Project, subject: WorkflowRun['subject']) {
   if (!subject) return undefined
@@ -46,13 +47,15 @@ export function linkedOf(project: Project, subject: WorkflowRun['subject']): { t
 }
 
 /** `remote`: the step's ticket and PR reads (W5), merged under the local fields; only while that root still links what was read */
-export function runValues(project: Project, run: Pick<WorkflowRun, 'subject' | 'inputs' | 'trigger' | 'steps'>, remote: RemoteValues = {}): Record<string, unknown> {
+export function runValues(project: Project, run: Pick<WorkflowRun, 'subject' | 'inputs' | 'trigger' | 'steps'> & Partial<Pick<WorkflowRun, 'findings'>>, remote: RemoteValues = {}): Record<string, unknown> {
   const { found, branch, data } = branchDataOf(project, run.subject)
   const steps: Record<string, unknown> = {}
-  for (const s of run.steps) {
-    if (s.status === 'running' || s.status === 'waiting') continue
-    steps[s.nodeId] = { error: s.error ?? null, ...(s.outputs ?? {}) }
-  }
+  run.steps.forEach((s, i) => {
+    if (s.status === 'running' || s.status === 'waiting') return
+    // W7b: a Start agent's or Start agents' findings: its record's pass, counted now (late reports count)
+    const findings = FINDING_STEPS.includes(s.kind) ? { findings: findingsAt(run, i) } : {}
+    steps[s.nodeId] = { error: s.error ?? null, ...(s.outputs ?? {}), ...findings }
+  })
   const { trigger, task } = triggerValues(run.trigger)
   return {
     worktree: found && branch

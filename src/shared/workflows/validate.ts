@@ -12,6 +12,7 @@ import { quickButtonListOf } from './quickButton.ts'
 import { DEFAULT_AGENT_ID } from '../plugins/agents.ts'
 import { JEV_NEEDS_KEY } from './decide.ts'
 import { MAX_CHECK_NAME, MAX_FAILED_NAMES } from '../prWatch.ts'
+import { FINDING_STEPS, withFinding } from './findings.ts'
 
 type Graph = Pick<Workflow, 'inputs' | 'nodes' | 'edges'>
 
@@ -227,21 +228,37 @@ export function validateWorkflow(draft: Graph, refs?: WorkflowRefs): WorkflowPro
     const def = NODE_DEFS[n.kind]
     const scope = scopeFor(w, a, n.id)
     for (const f of def.expressions(n.config)) {
-      const found = f.kind === 'expr' ? checkExpr(f.text, scope, 'boolean') : f.kind === 'shell' ? checkShellTemplate(f.text, scope) : checkTemplate(f.text, scope)
+      // W7b: finding.* is this finding's in Work through findings' prompt, and nowhere else
+      const fieldScope = n.kind === 'action.workFindings' && f.field === 'prompt' ? withFinding(scope) : scope
+      const found = f.kind === 'expr' ? checkExpr(f.text, fieldScope, 'boolean') : f.kind === 'shell' ? checkShellTemplate(f.text, fieldScope) : checkTemplate(f.text, fieldScope)
       for (const p of found) problems.push(err(p.message, n.id, { field: f.field }))
     }
-    if (n.kind === 'action.sendPrompt' || (n.kind === 'action.quickButton' && n.config.where === 'step')) {
-      const from = a.nodes.get(String(n.config.from))
-      const named = typeof n.config.from === 'string' && n.config.from.trim() !== ''
+    // The step whose tab a Send prompt, a Run quick button in a step's tab, or (W7b) Work through findings in a step's tab
+    // uses: `from`, or Work through findings' `stepFrom`
+    const sessionField = n.kind === 'action.workFindings' ? 'stepFrom' : 'from'
+    if (n.kind === 'action.sendPrompt' || ((n.kind === 'action.quickButton' || n.kind === 'action.workFindings') && n.config.where === 'step')) {
+      const raw = n.config[sessionField]
+      const from = a.nodes.get(String(raw))
+      const named = typeof raw === 'string' && raw.trim() !== ''
       if (named && (!from || !SESSION_STEPS.includes(from.kind) || !a.succeededBefore.get(n.id)?.has(from.id))) {
-        const who = n.kind === 'action.sendPrompt' ? 'Send prompt' : 'Run quick button'
-        problems.push(err(`${who} needs that Start agent, Start agents or Run quick button step to run before it on every path`, n.id, { field: 'from' }))
+        const who = n.kind === 'action.sendPrompt' ? 'Send prompt' : n.kind === 'action.quickButton' ? 'Run quick button' : 'Work through findings'
+        problems.push(err(`${who} needs that Start agent, Start agents or Run quick button step to run before it on every path`, n.id, { field: sessionField }))
       }
       // W7a: a Start agents step has a tab per agent: `agent` picks one by its key
       if (named && from?.kind === 'action.startAgents') {
         const agent = typeof n.config.agent === 'string' ? n.config.agent : ''
         if (agent === '') problems.push(err(`${from.id} started several agents; choose which one this step uses`, n.id, { field: 'agent' }))
         else if (!startAgentsKeys(from.config).includes(agent)) problems.push(err(`${from.id} has no agent ${agent}`, n.id, { field: 'agent' }))
+      }
+    }
+    // W7b: the steps whose findings it works through ran before it on every path (succeeded or not: a failed one's findings count)
+    if (n.kind === 'action.workFindings' && Array.isArray(n.config.from)) {
+      for (const id of n.config.from) {
+        if (typeof id !== 'string' || id.trim() === '') continue
+        const from = a.nodes.get(id)
+        if (!from || !FINDING_STEPS.includes(from.kind) || !a.before.get(n.id)?.has(id)) {
+          problems.push(err(`Work through findings needs ${id} to be a Start agent or Start agents step that runs before it on every path`, n.id, { field: 'from' }))
+        }
       }
     }
     // W6b: a Return gives back what a Promote took: some Promote (any one) must run before it on every path, so
@@ -314,6 +331,10 @@ export function referenceProblems(nodes: readonly WorkflowNode[], refs: Workflow
       else if (c.wait === true && blank(c.prompt) && blank(type.initialMessage)) {
         out.push(err(`${type.name} has no first message: give a Prompt, or turn off Wait`, n.id, { field: 'prompt' }))
       }
+    }
+    // W7b: the fixer's session type (a new tab only); its prompt is always given, so no first-message rule
+    if (n.kind === 'action.workFindings' && c.where !== 'step' && typeof c.sessionTypeId === 'string' && c.sessionTypeId.trim() !== '') {
+      if (!refs.sessionTypes.some((t) => t.id === c.sessionTypeId)) out.push(err("that session type isn't in this project", n.id, { field: 'sessionTypeId' }))
     }
     // W7a: each agent's session type, as Start agent's
     if (n.kind === 'action.startAgents') {

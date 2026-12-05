@@ -2,7 +2,7 @@
 // The canvas's edits to a workflow's graph (Editor tab). Pure: no React, no React Flow — the canvas
 // turns its gestures into these, and canvasSession.ts keeps the result, its undo and its saves.
 import type { DecideMode, DecideProviderSetting, NodeKind, OnError, PrTriggerEvent, Workflow, WorkflowEdge, WorkflowNode, WorkflowProblem } from '../../shared/model/workflows.ts'
-import { DECIDE_DEFAULT_THRESHOLD, DECIDE_KEY_RE, DECIDE_RESERVED_KEYS, MAX_WORKFLOW_NODES, PR_TRIGGER_EVENTS, REQUEST_RESERVED_KEYS, WRITE_KINDS } from '../../shared/model/workflows.ts'
+import { DECIDE_DEFAULT_THRESHOLD, DECIDE_KEY_RE, DECIDE_RESERVED_KEYS, MAX_WORKFLOW_NODES, PR_TRIGGER_EVENTS, REQUEST_RESERVED_KEYS, WORK_FINDINGS_DEFAULT_PROMPT, WORK_FINDINGS_DEFAULT_SEVERITIES, WRITE_KINDS } from '../../shared/model/workflows.ts'
 import type { NodeGroup } from '../../shared/workflows/registry.ts'
 import { NODE_DEFS, canRouteErrors, decideOptions, isNodeKind, portsOf, requestOptions } from '../../shared/workflows/registry.ts'
 
@@ -106,6 +106,8 @@ export function defaultConfig(kind: NodeKind, ctx: DefaultsContext): Record<stri
       return { prompt: '', wait: true }
     case 'action.startAgents':
       return { agents: [{ key: 'agent1', prompt: '' }, { key: 'agent2', prompt: '' }], wait: true }
+    case 'action.workFindings':
+      return { from: [], severities: [...WORK_FINDINGS_DEFAULT_SEVERITIES], where: 'new', prompt: WORK_FINDINGS_DEFAULT_PROMPT }
     case 'action.sendPrompt':
       return { from: '', prompt: '', wait: true }
     case 'action.shell':
@@ -165,6 +167,7 @@ const ID_BASE: Record<NodeKind, string> = {
   'action.returnFromPrimary': 'return',
   'action.startAgent': 'agent',
   'action.startAgents': 'agents',
+  'action.workFindings': 'fix',
   'action.sendPrompt': 'prompt',
   'action.shell': 'shell',
   'action.setTag': 'tag',
@@ -201,8 +204,8 @@ export const PALETTE: readonly PaletteGroup[] = [
     group: 'action',
     title: 'Actions',
     kinds: [
-      'action.startAgent', 'action.startAgents', 'action.sendPrompt', 'action.shell', 'action.createWorktree', 'action.promote', 'action.returnFromPrimary', 'action.setTag',
-      'action.setNote', 'action.setTicket', 'action.linkPr', 'action.setTicketStatus', 'action.commentOnPr', 'action.quickButton', 'action.customTags', 'action.speak'
+      'action.startAgent', 'action.startAgents', 'action.workFindings', 'action.sendPrompt', 'action.shell', 'action.createWorktree', 'action.promote', 'action.returnFromPrimary',
+      'action.setTag', 'action.setNote', 'action.setTicket', 'action.linkPr', 'action.setTicketStatus', 'action.commentOnPr', 'action.quickButton', 'action.customTags', 'action.speak'
     ]
   },
   { group: 'logic', title: 'Logic', kinds: ['logic.if', 'logic.wait', 'logic.end'] },
@@ -214,11 +217,13 @@ export const PALETTE: readonly PaletteGroup[] = [
  * `workflowRequest`, the event triggers only with `workflowTriggers`, Set ticket status and Comment on PR
  * only with `workflowWrites`, the ticket trigger only with `workflowTicketTrigger`, Run quick button, Custom tags
  * and Speak only with `workflowTrekSteps` (an older server refuses those kinds), Promote and Return from primary only
- * with `workflowPrimary` (W6b), Start agents only with `workflowAgents` (W7a); a group with nothing left goes. Run by
- * hand is always offered.
+ * with `workflowPrimary` (W6b), Start agents only with `workflowAgents` (W7a), Work through findings only with
+ * `workflowFindings` (W7b); a group with nothing left goes. Run by hand is always offered.
  */
-export function paletteGroups(decide: boolean, request = false, triggers = false, writes = false, ticket = false, trekSteps = false, primary = false, agents = false): readonly PaletteGroup[] {
+export function paletteGroups(decide: boolean, request = false, triggers = false, writes = false, ticket = false, trekSteps = false, primary = false, agents = false, findings = false): readonly PaletteGroup[] {
   const offered = (k: NodeKind): boolean => {
+    // W7b: Work through findings, with `workflowFindings`
+    if (k === 'action.workFindings') return findings
     // W7a: Start agents, with `workflowAgents`
     if (k === 'action.startAgents') return agents
     // W6b: Promote and Return from primary, with `workflowPrimary`
@@ -305,6 +310,7 @@ export const KIND_LINES: Record<NodeKind, string> = {
   'action.returnFromPrimary': 'Moves the branch back into a worktree',
   'action.startAgent': 'Starts an agent session with a prompt',
   'action.startAgents': 'Starts 2 to 6 agents at once',
+  'action.workFindings': 'Sends each finding to an agent to fix',
   'action.sendPrompt': 'Sends a prompt to a session a step started',
   'action.shell': 'Runs a command in the worktree',
   'action.setTag': "Sets the worktree's tag",

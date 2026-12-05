@@ -2,11 +2,13 @@
 // the server's engine and validation and by the canvas, so the two always agree.
 import type { DecideOption, NodeKind, PrTriggerEvent, PropertyType, RequestOption, TriggerKind, WorkflowNode, WorkflowProblem } from '../model/workflows.ts'
 import {
-  AGENT_KEY_RE, AGENT_WHERE, DECIDE_KEY_RE, DECIDE_LIMITS, DECIDE_RESERVED_KEYS, MAX_DECIDE_STATE, MAX_PR_COMMENT, MAX_REQUEST_LABEL, MAX_TICKET_STATUS, MAX_TICKET_TRIGGER_STATUSES,
-  PR_TRIGGER_EVENTS, QUICK_BUTTON_WHERE, REQUEST_LIMITS, REQUEST_RESERVED_KEYS, REQUEST_TIMEOUT_LIMITS, START_AGENTS_LIMITS, TRIGGER_KINDS
+  AGENT_KEY_RE, AGENT_WHERE, DECIDE_KEY_RE, DECIDE_LIMITS, DECIDE_RESERVED_KEYS, FINDING_SEVERITIES, MAX_DECIDE_STATE, MAX_PR_COMMENT, MAX_REQUEST_LABEL, MAX_TICKET_STATUS, MAX_TICKET_TRIGGER_STATUSES,
+  PR_TRIGGER_EVENTS, QUICK_BUTTON_WHERE, REQUEST_LIMITS, REQUEST_RESERVED_KEYS, REQUEST_TIMEOUT_LIMITS, START_AGENTS_LIMITS, TRIGGER_KINDS,
+  WORK_FINDINGS_DEFAULT_SEVERITIES, WORK_FINDINGS_WHERE
 } from '../model/workflows.ts'
 import { minGapOk, nextSlot, parseCron, validTimeZone, type CronSpec } from '../cron.ts'
 import { T } from './properties.ts'
+import { FINDINGS_TYPE } from './findings.ts'
 
 export type NodeGroup = 'trigger' | 'action' | 'logic' | 'decide'
 
@@ -364,6 +366,30 @@ function checkRequest(c: Record<string, unknown>): WorkflowProblem[] {
   return problems
 }
 
+/** W7b: Work through findings' severities, in severity order; absent: critical and important */
+export function workFindingsSeverities(c: Record<string, unknown>): string[] {
+  const picked = c.severities === undefined ? WORK_FINDINGS_DEFAULT_SEVERITIES : idList(c.severities)
+  return FINDING_SEVERITIES.filter((s) => picked.includes(s))
+}
+
+/** W7b: Work through findings' own values (validate.ts checks that `from` and `stepFrom` name steps before it) */
+function checkWorkFindings(c: Record<string, unknown>): WorkflowProblem[] {
+  const problems: WorkflowProblem[] = []
+  const from = c.from
+  if (!Array.isArray(from) || from.length === 0 || from.some((x) => typeof x !== 'string' || x.trim() === '')) {
+    problems.push(problem('from', 'Choose the Start agent or Start agents steps whose findings it works through'))
+  } else if (new Set(from).size !== from.length) problems.push(problem('from', 'A step is listed twice'))
+  const sev = c.severities
+  if (sev !== undefined && (!Array.isArray(sev) || sev.length === 0 || sev.some((s) => !(FINDING_SEVERITIES as readonly unknown[]).includes(s)) || new Set(sev).size !== sev.length)) {
+    problems.push(problem('severities', 'Choose at least one severity: critical, important or minor'))
+  }
+  problems.push(...oneOf(c, 'where', 'Where', WORK_FINDINGS_WHERE, false))
+  if (c.where === 'step') problems.push(...required(c, 'stepFrom', 'Session'), ...agentField(c))
+  if (c.sessionTypeId !== undefined && (typeof c.sessionTypeId !== 'string' || c.sessionTypeId.trim() === '')) problems.push(problem('sessionTypeId', 'Choose a session type, or none'))
+  problems.push(...required(c, 'prompt', 'Prompt'), ...wholeIn(c, 'timeoutMinutes', 'Timeout', 1, 1440, true))
+  return problems
+}
+
 const action = (kind: NodeKind, label: string, d: Partial<NodeDef>): NodeDef => ({
   kind, group: 'action', label, ports: next, outputs: none, check: () => [], expressions: noExpr,
   needsWorktree: false, sideEffects: true, waits: never, ...d
@@ -418,7 +444,7 @@ export const NODE_DEFS: Record<NodeKind, NodeDef> = {
     needsWorktree: true
   }),
   'action.startAgent': action('action.startAgent', 'Start agent', {
-    outputs: () => ({ sessionId: T.string, status: SESSION_STATUS }),
+    outputs: () => ({ sessionId: T.string, status: SESSION_STATUS, findings: FINDINGS_TYPE }),
     check: (c) => [
       // W6a: with a session type the Prompt may be empty (the type's first message is sent)
       ...(c.sessionTypeId === undefined ? required(c, 'prompt', 'Prompt') : typeof c.sessionTypeId === 'string' && c.sessionTypeId.trim() !== '' ? [] : [problem('sessionTypeId', 'Choose a session type, or none')]),
@@ -430,8 +456,8 @@ export const NODE_DEFS: Record<NodeKind, NodeDef> = {
   }),
   // W7a: several agents at once, one wait for all of them (the engine's `sessions` wait)
   'action.startAgents': action('action.startAgents', 'Start agents', {
-    // W7b adds `findings` beside `agents`
-    outputs: (c) => ({ agents: T.object(Object.fromEntries(startAgentsKeys(c).map((k) => [k, AGENT_OUTPUT]))) }),
+    // W7b: `findings` is computed when read (values.ts), never stored in the step's outputs
+    outputs: (c) => ({ agents: T.object(Object.fromEntries(startAgentsKeys(c).map((k) => [k, AGENT_OUTPUT]))), findings: FINDINGS_TYPE }),
     check: checkStartAgents,
     expressions: (c) =>
       startAgentsEntries(c).flatMap(({ index: i, row: a }) => [
@@ -439,6 +465,14 @@ export const NODE_DEFS: Record<NodeKind, NodeDef> = {
         ...(a.title !== undefined ? [{ field: `agents.${i}.title`, kind: 'template' as const, text: a.title }] : [])
       ]),
     waits: (c) => c.wait === true
+  }),
+  // W7b: the findings of earlier Start agent / Start agents steps, one at a time, to one fixer (PROTOCOL.md "Findings")
+  'action.workFindings': action('action.workFindings', 'Work through findings', {
+    outputs: () => ({ done: T.number, total: T.number, sessionId: T.nullable(T.string) }),
+    check: checkWorkFindings,
+    // finding.* is in scope in `prompt` only (validate.ts)
+    expressions: (c) => template(c, 'prompt', 'title'),
+    waits: () => true
   }),
   'action.sendPrompt': action('action.sendPrompt', 'Send prompt', {
     outputs: () => ({ status: SESSION_STATUS }),

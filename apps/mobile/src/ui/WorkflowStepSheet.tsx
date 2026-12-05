@@ -1,6 +1,7 @@
-// A run's step in a sheet (W4b): its node's label, status and times, its error, a Request decision's
-// answer and who gave it, its inputs and outputs (command output in a scrollable monospace block, cut
-// at 20 000 characters, wrapped), and Open session for a step that started or prompted one. Read-only.
+// A run's step in a sheet (W4b): its node's label, status and times, its error, a Start agent's
+// findings by severity (W7b), a Request decision's answer and who gave it, its inputs and outputs
+// (command output in a scrollable monospace block, cut at 20 000 characters, wrapped), and Open
+// session for a step that started or prompted one. Read-only.
 import { Modal, Pressable, ScrollView, Text, View } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import type { StepField, StepSheet } from '../logic/workflows.ts'
@@ -71,6 +72,33 @@ export function WorkflowStepSheet({ sheet, onClose, onOpenSession }: WorkflowSte
               <Text style={ui.error} selectable>
                 {sheet.error}
               </Text>
+            ) : null}
+            {sheet.findings.length > 0 ? (
+              <View style={{ gap: 6 }}>
+                <Text style={ui.heading} accessibilityRole="header">
+                  Findings · {sheet.findingsText}
+                </Text>
+                {sheet.findings.map((g) => (
+                  <View key={g.severity} style={{ gap: 4 }}>
+                    <Text style={ui.text}>
+                      {g.label} ({g.items.length})
+                    </Text>
+                    {g.items.map((f, i) => (
+                      <View key={`${f.agent}:${f.title}:${i}`} style={{ paddingLeft: 8, gap: 2 }}>
+                        <Text style={ui.text} selectable>
+                          {f.title}
+                        </Text>
+                        <Text style={ui.muted}>{[f.agent, f.where].filter(Boolean).join(' · ')}</Text>
+                        {f.detail ? (
+                          <Text style={ui.muted} selectable>
+                            {f.detail}
+                          </Text>
+                        ) : null}
+                      </View>
+                    ))}
+                  </View>
+                ))}
+              </View>
             ) : null}
             {sheet.answeredBy ? (
               <Text style={ui.text}>

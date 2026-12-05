@@ -175,7 +175,8 @@ whatever `POLICY.json` says: `start_session`, `restart_session`, `send_prompt`, 
 iOS Simulator tools that act on a device: `sim_boot`, `sim_shutdown`, `sim_use_own_device`,
 `sim_tap`, `sim_swipe`, `sim_type`, `sim_press`, `sim_open_url`, `sim_install_app`,
 `sim_launch_app`. The ones that only look (`sim_device`, `sim_screenshot`,
-`sim_describe_ui`, `sim_logs`) are free.
+`sim_describe_ui`, `sim_logs`) are free. `report_finding` is never allowed, even with your
+approval: only the agents a workflow starts report findings.
 
 **What it doesn't do yet:** it does not stop a determined, prompt-injected bot from
 getting code run outside the sandbox. The main ways:

@@ -30,6 +30,8 @@ import { CAPABILITY } from '../../src/shared/protocolV2.ts'
  * `primary` and `notes`.
  * `workflowAgents` (W7a): the `action.startAgents` node kind, the `sessions` wait, `agent` on Send prompt and Run quick
  * button.
+ * `workflowFindings` (W7b): the MCP tool report_finding, `WorkflowRun.findings`, Start agent's and Start agents' `findings`
+ * output, the `action.workFindings` node kind and `StepRecord.progress`.
  * `tasks`: `task.*`, `Project.tasks` and the `tasksEnabled` setting.
  * `history`: `history.list` and the
  * `history.added` event, the worktree history. `projectHistory` (All History): `history.list`'s
@@ -63,6 +65,7 @@ export const STATIC_CAPABILITIES: readonly string[] = [
   CAPABILITY.workflowTrekSteps,
   CAPABILITY.workflowPrimary,
   CAPABILITY.workflowAgents,
+  CAPABILITY.workflowFindings,
   CAPABILITY.tasks,
   CAPABILITY.history,
   CAPABILITY.projectHistory,

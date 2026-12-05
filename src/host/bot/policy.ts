@@ -65,6 +65,13 @@ export const ALWAYS_ASK_TOOLS: ReadonlySet<string> = new Set([
   'sim_open_url', 'sim_install_app', 'sim_launch_app'
 ])
 
+/**
+ * Trek tools the bot may never call, even with the user's approval. `report_finding` (W7b) is for the agents a workflow
+ * starts: its `terminalId` is self-reported, so the bot could report findings into any workflow run of the project
+ */
+export const NEVER_TOOLS: ReadonlySet<string> = new Set(['report_finding'])
+const NEVER_TOOL_REASON = "Only the agents a workflow starts report findings; the bot can't."
+
 const FILE_WRITE_TOOLS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit'])
 const SHELL_TOOLS = new Set(['Bash', 'PowerShell', 'REPL'])
 
@@ -262,6 +269,7 @@ function shellNever(command: string, ctx: PolicyContext, secrets: Secrets): stri
 }
 
 function neverReason(call: ToolCall, ctx: PolicyContext): string | null {
+  if (call.tool.startsWith(TREK_PREFIX) && NEVER_TOOLS.has(call.tool.slice(TREK_PREFIX.length))) return NEVER_TOOL_REASON
   const secrets = secretsOf(ctx)
   if (!SHELL_TOOLS.has(call.tool)) return fileToolNever(call, ctx, secrets)
   return typeof call.input.command === 'string' ? shellNever(call.input.command, ctx, secrets) : null

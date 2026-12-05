@@ -18,6 +18,11 @@
 // after the first returns it; a run cancelled while holding it returns it automatically.
 // W7a (Start agents), saved and run through the server: three fake agents in one Start agents step (one of a session type),
 // a wait for all three, then Run quick button in one agent's tab.
+// W7b (findings), saved and run through the server: Start agents → Request decision (holds the run while the smoke reports
+// three findings over the MCP endpoint on the agents' behalf, as an agent's report_finding would) → If on the counts →
+// Work through findings in a new fixer tab (two findings, most severe first) → back to Start agents → a second pass with
+// no findings goes to End; report_finding from a session no workflow started, with a bad severity, and from an ended run,
+// is refused.
 //
 // Prints SERVER WORKFLOWS SMOKE PASS (n checks) or SERVER WORKFLOWS SMOKE FAIL and exits 0 or 1.
 import './smokeGh.mjs'
@@ -34,9 +39,10 @@ import { fileURLToPath } from 'node:url'
 import { realPath } from '../src/host/pathContainment.ts'
 
 // W6b's section 5 adds about 45 s (two promotes and returns, an agent settling, and a queued run that may wait for the
-// engine's 10 s poll), W7a's section 6 about 15 s (three agents settling, a quick button), to the earlier sections' run,
-// with room left for a slow machine
-const WATCHDOG_MS = 360_000
+// engine's 10 s poll), W7a's section 6 about 15 s (three agents settling, a quick button), W7b's section 7 about 30 s (two
+// passes of two agents, two findings fixed, a decision answered twice), to the earlier sections' run, with room left for a
+// slow machine
+const WATCHDOG_MS = 420_000
 const DAEMON_READY_MS = 15_000
 
 const checks = []
@@ -607,6 +613,83 @@ try {
   const w7Button = agentsDone.steps.find((s) => s.nodeId === 'qb1') ?? null
   check("Run quick button went to franky's tab", [w7Button?.sessionId === teamAgents.franky?.sessionId, w7Button?.inputs?.agent ?? null, w7Button?.inputs?.text ?? null], [true, 'franky', 'Plan ENG-9 on main'])
   check('…and franky read it', await until(async () => (await typed()).includes('Plan ENG-9 on main'), true, 30_000), true)
+
+  // ---- 7. W7b, findings: agents report them, an If reads the counts, Work through findings fixes them ------------
+
+  check('the server offers findings', sdk.welcome?.capabilities.includes('workflowFindings') ?? null, true)
+  check("the window's findings feature follows the capability", await until(() => win.evaluate(() => window.__features().workflowFindings), true), true)
+  // The fake agent can't speak MCP: the smoke calls report_finding on its behalf, with the server's own MCP file
+  const trekDev = JSON.parse(readFileSync(join(data, 'mcp', `${projectId}.json`), 'utf8')).mcpServers['trek-dev']
+  let mcpId = 1
+  const mcp = async (method, params) => {
+    const res = await fetch(trekDev.url, { method: 'POST', headers: { ...trekDev.headers, 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: mcpId++, method, params }) })
+    const json = await res.json().catch(() => null)
+    if (!res.ok || json?.result === undefined) throw new Error(`trek-dev MCP ${method} failed: HTTP ${res.status}${json?.error?.message ? `: ${json.error.message}` : ''}`)
+    return json.result
+  }
+  await mcp('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'workflows-smoke', version: '0' } })
+  const report = async (terminalId, args) => {
+    const r = await mcp('tools/call', { name: 'report_finding', arguments: { terminalId, ...args } })
+    return r.isError ? { error: r.content[0].text } : JSON.parse(r.content[0].text)
+  }
+  const w7bMain = (await project()).repositories[0].worktrees.find((w) => w.isMain)
+  // A plain session (no workflow started it) has no run to report to
+  const { sessionId: plainSession } = await sdk.request('session.start', { projectId, worktreeId: w7bMain.id, cols: 80, rows: 24, title: 'Plain' })
+  check('a session no workflow started is refused', await report(plainSession, { severity: 'minor', title: 'x' }), { error: "this session wasn't started by a workflow, so there's no run to report to" })
+  const findingsDraft = {
+    name: 'Review and fix',
+    enabled: true,
+    inputs: [],
+    nodes: [
+      wfNode('trigger', 'trigger.manual', 0),
+      wfNode('review', 'action.startAgents', 280, { agents: [{ key: 'luffy', prompt: 'Review the login code' }, { key: 'franky', prompt: 'Review the Docker setup' }], wait: true, timeoutMinutes: 2 }),
+      wfNode('reported', 'decide.request', 560, { question: 'Findings reported?', options: [{ key: 'go', label: 'Go on' }, { key: 'stop', label: 'Stop' }] }),
+      wfNode('any', 'logic.if', 840, { condition: 'steps.review.findings.critical > 0 || steps.review.findings.important > 0' }),
+      wfNode('fix', 'action.workFindings', 1120, { from: ['review'], where: 'new', prompt: 'Fix {{ finding.title }} ({{ finding.severity }} from {{ finding.agent }}) at {{ finding.location }}', timeoutMinutes: 2 }),
+      wfNode('end', 'logic.end', 1400)
+    ],
+    edges: [
+      wfEdge('trigger', 'next', 'review'), wfEdge('review', 'next', 'reported'), wfEdge('reported', 'go', 'any'), wfEdge('reported', 'stop', 'end'),
+      wfEdge('any', 'true', 'fix'), wfEdge('any', 'false', 'end'), wfEdge('fix', 'next', 'review')
+    ],
+    settings: { concurrency: 'skip' }
+  }
+  const savedFindings = await sdk.request('workflow.save', { projectId, workflow: findingsDraft })
+  check('the findings workflow saves with no problems', savedFindings.problems, [])
+  const { runId: findingsRun } = await sdk.request('workflow.run', { projectId, workflowId: savedFindings.id, worktreeId: w7bMain.id, inputs: {} })
+  const findingsRunOf = async () => (await sdk.request('workflowRun.get', { projectId, runId: findingsRun })).run
+  const waitingAt = async () => {
+    const r = await findingsRunOf()
+    return r.status === 'waiting' && r.wait?.kind === 'decision' ? r.steps.findLastIndex((s) => s.status === 'waiting') : null
+  }
+  check('both reviewers finish and the run waits at the decision', await until(async () => (await waitingAt()) !== null, true, 60_000), true)
+  const pass1 = await findingsRunOf()
+  const reviewers = pass1.steps.find((s) => s.nodeId === 'review')?.outputs?.agents ?? {}
+  check('luffy reports a critical finding', await report(reviewers.luffy?.sessionId, { severity: 'critical', title: 'SQL injection in login', file: 'src/login.ts', line: 42, detail: 'Use a bound parameter' }), { recorded: true, id: 'f1' })
+  check('franky reports an important and a minor one', [
+    await report(reviewers.franky?.sessionId, { severity: 'important', title: 'Port clash with Postgres' }),
+    await report(reviewers.franky?.sessionId, { severity: 'minor', title: 'Typo in the README' })
+  ], [{ recorded: true, id: 'f2' }, { recorded: true, id: 'f3' }])
+  check('a bad severity is refused', await report(reviewers.franky?.sessionId, { severity: 'urgent', title: 'x' }), { error: 'severity must be critical, important or minor' })
+  await sdk.request('workflowRun.answer', { projectId, runId: findingsRun, nodeId: 'reported', step: await waitingAt(), key: 'go' })
+  // The If takes true; Work through findings starts a fixer with the critical one, then sends the important one; the minor one stays
+  check('the run comes back round to the decision after fixing', await until(async () => {
+    const r = await findingsRunOf()
+    return r.status === 'waiting' && r.steps.filter((s) => s.nodeId === 'reported').length === 2
+  }, true, 90_000), true)
+  const pass2 = await findingsRunOf()
+  const fixStep = pass2.steps.find((s) => s.nodeId === 'fix')
+  check('Work through findings fixed two of two, most severe first', [fixStep?.status, fixStep?.outputs?.done, fixStep?.outputs?.total, fixStep?.progress?.index, fixStep?.progress?.total, fixStep?.progress?.ids], ['succeeded', 2, 2, 2, 2, ['f1', 'f2']])
+  check("…the fixer's first message was the critical one", readFileSync(agentArgs, 'utf8').includes('Fix SQL injection in login (critical from luffy) at src/login.ts:42'), true)
+  // franky's finding has no file: its line ends "at " (a terminal may drop the trailing space)
+  check('…and it read the important one next', await until(async () => (await typed()).some((l) => l.startsWith('Fix Port clash with Postgres (important from franky) at')), true, 30_000), true)
+  check('the run kept all three findings', (pass2.findings ?? []).map((f) => [f.agent, f.severity]), [['luffy', 'critical'], ['franky', 'important'], ['franky', 'minor']])
+  // The second pass reported nothing: its findings are its own (none), so the If goes to End
+  await sdk.request('workflowRun.answer', { projectId, runId: findingsRun, nodeId: 'reported', step: await waitingAt(), key: 'go' })
+  check('the second pass, with no findings, ends the run', await until(async () => (await findingsRunOf()).status, 'succeeded', 60_000), 'succeeded')
+  const ended = await findingsRunOf()
+  check('…the If went true then false', ended.steps.filter((s) => s.nodeId === 'any').map((s) => s.port), ['true', 'false'])
+  check('a report after the run ended is refused', await report(reviewers.luffy?.sessionId, { severity: 'minor', title: 'late' }), { error: 'the run that started this session has ended' })
 
   check('no page errors', pageErrors, [])
   check('no error dialogs', (await app.evaluate(() => globalThis.__dialogs)).filter((d) => d.type === 'error'), [])

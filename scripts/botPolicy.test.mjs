@@ -729,3 +729,11 @@ test('protected and secret checks hold for paths under a symlinked parent, both 
     removeDir(root)
   }
 })
+
+test("report_finding is never the bot's (W7b): denied even when POLICY.json frees it or the user approved it", { skip }, () => {
+  const call = { tool: trek('report_finding'), input: { terminalId: 't', severity: 'minor', title: 'x' } }
+  assert.equal(decide(call, ctx()).decision, 'deny')
+  assert.equal(decide(call, ctx({ overrides: { free: ['report_finding'] } })).decision, 'deny')
+  const approvals = [{ id: 'a1', tool: call.tool, input: call.input, reason: 'r', requestedAt: 1, status: 'approved' }]
+  assert.equal(decide(call, ctx({ approvals })).decision, 'deny')
+})

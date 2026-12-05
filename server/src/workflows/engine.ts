@@ -3,8 +3,8 @@
 // session events and timers resume it. One loop per run; runs are independent. Nothing a handler
 // or the store throws escapes: a step fails, or the run fails with an internal error.
 import type { Project } from '../../../src/shared/model/types'
-import type { NodeKind, PendingWorkflowDecision, RunBy, RunCaller, RunPrimary, RunSubject, RunTrigger, RunTriggerFields, StepRecord, WorkflowNode, WorkflowRun, WorkflowRunSummary } from '../../../src/shared/model/workflows.ts'
-import { MAX_RUN_INPUT_TEXT, MAX_RUN_NOTE, MAX_RUN_NOTES, MAX_RUN_STEPS, MAX_TRIGGER_PROBLEM } from '../../../src/shared/model/workflows.ts'
+import type { Finding, FindingInput, NodeKind, PendingWorkflowDecision, RunBy, RunCaller, RunPrimary, RunSubject, RunTrigger, RunTriggerFields, StepRecord, WorkflowNode, WorkflowRun, WorkflowRunSummary } from '../../../src/shared/model/workflows.ts'
+import { MAX_RUN_FINDINGS, MAX_RUN_INPUT_TEXT, MAX_RUN_NOTE, MAX_RUN_NOTES, MAX_RUN_STEPS, MAX_TRIGGER_PROBLEM } from '../../../src/shared/model/workflows.ts'
 import { NODE_DEFS, portsOf, triggerNeedsWorktree } from '../../../src/shared/workflows/registry.ts'
 import { validateWorkflow } from '../../../src/shared/workflows/validate.ts'
 import { codedError } from '../errors.ts'
@@ -15,6 +15,7 @@ import { NODE_HANDLERS, giveBack, messageOf, minutes, runReason, type NodeHandle
 import { isActive, type WorkflowRunStore } from './runStore.ts'
 import { linkedOf, runValues, subjectWorktree, type RemoteValues } from './values.ts'
 import { remoteReads } from '../../../src/shared/workflows/reads.ts'
+import { agentSessionsOf } from '../../../src/shared/workflows/runs.ts'
 import { recordWorkflowRun } from './history.ts'
 import type { TicketDetails } from '../../../src/shared/plugins/server.ts'
 import type { PrRemote } from '../../../src/shared/workflows/reads.ts'
@@ -103,6 +104,8 @@ export class WorkflowEngine {
   private readonly recheck = new Set<string>()
   /** W6b: runIds woken from a primary wait: their next loop runs that Promote step again, in its own record */
   private readonly woken = new Map<string, PrimaryTurn & { projectId: string }>()
+  /** W7b: runIds whose last step runs again in its own record (a Work through findings step's next finding) */
+  private readonly continuing = new Set<string>()
   /** W6b: keys whose last queue look failed (logged once until a look works) */
   private readonly freeFailed = new Set<string>()
   /** W6b: the poll's timer while any run waits for a main checkout */
@@ -238,6 +241,41 @@ export class WorkflowEngine {
     this.resume(run, { kind: 'decision', key, by, ...(answeredBy ? { answeredBy: structuredClone(answeredBy) } : {}) })
   }
 
+  /**
+   * W7b: records a finding an agent of the run reported (report_finding). `nodeId` is the step that started the reporting
+   * session (its context), `sessionId` the session. The finding belongs to that step's last record listing the session
+   * (its pass); its `agent` is a Start agents key, else the record's tab title, else the node id. Refuses an ended or
+   * missing run, a Work through findings fixer, a session no record of the step lists (a server stopped while starting
+   * it), and a run at MAX_RUN_FINDINGS; never throws for those
+   */
+  reportFinding(projectId: string, runId: string, nodeId: string, sessionId: string, input: FindingInput): { ok: true; id: string } | { ok: false; message: string } {
+    const run = this.deps.runs.get(projectId, runId)
+    if (!run || !isActive(run)) return { ok: false, message: 'the run that started this session has ended' }
+    // A fixer reports nothing: its findings would feed the list it works through
+    if (run.snapshot.nodes.find((n) => n.id === nodeId)?.kind === 'action.workFindings') {
+      return { ok: false, message: "a Work through findings fixer can't report findings; only the agents of Start agent and Start agents steps can" }
+    }
+    const pass = run.steps.findLastIndex((s) => s.nodeId === nodeId && (s.sessionId === sessionId || agentSessionsOf(s.outputs).some((a) => a.sessionId === sessionId)))
+    if (pass < 0) return { ok: false, message: "this session's step has no record in its run (the server may have stopped while starting it)" }
+    const findings = run.findings ?? []
+    if (findings.length >= MAX_RUN_FINDINGS) return { ok: false, message: `this run already has ${MAX_RUN_FINDINGS} findings` }
+    const step = run.steps[pass]
+    const key = agentSessionsOf(step.outputs).find((a) => a.sessionId === sessionId)?.key
+    const title = typeof step.inputs?.title === 'string' && step.inputs.title.trim() !== '' ? step.inputs.title.trim() : nodeId
+    const id = `f${findings.length + 1}`
+    // Known fields only, whatever else the caller's input holds; the engine's own fields after the input's
+    const finding: Finding = {
+      id, nodeId, pass, sessionId, agent: key ?? title, severity: input.severity, title: input.title,
+      ...(input.detail !== undefined ? { detail: input.detail } : {}),
+      ...(input.file !== undefined ? { file: input.file } : {}),
+      ...(input.line !== undefined ? { line: input.line } : {}),
+      at: this.deps.env.now()
+    }
+    run.findings = [...findings, finding]
+    this.save(run)
+    return { ok: true, id }
+  }
+
   /** A session's status changed (from the activity feed) */
   onSessionStatus(projectId: string, sessionId: string, status: string): void {
     if (this.stopped) return
@@ -364,7 +402,11 @@ export class WorkflowEngine {
   /** The project was deleted (its runs go with it): steps still running are stopped and timers dropped */
   forgetProject(projectId: string): void {
     for (const [runId, s] of [...this.stepping]) if (s.projectId === projectId) this.abortStep(runId)
-    for (const run of this.deps.runs.active()) if (run.projectId === projectId) this.disarm(run.id)
+    for (const run of this.deps.runs.active()) {
+      if (run.projectId !== projectId) continue
+      this.disarm(run.id)
+      this.continuing.delete(run.id)
+    }
     for (const [runId, c] of [...this.readCache]) if (c.projectId === projectId) this.readCache.delete(runId)
     for (const [key] of [...this.taking]) if (key.startsWith(`${projectId}\n`)) this.taking.delete(key)
     for (const [runId, w] of [...this.woken]) if (w.projectId === projectId) this.woken.delete(runId)
@@ -434,10 +476,12 @@ export class WorkflowEngine {
         const turn = this.woken.get(run.id)
         this.woken.delete(run.id)
         const woken: PrimaryTurn | undefined = turn && { queuedAt: turn.queuedAt, timeoutAt: turn.timeoutAt }
+        // W7b: a Work through findings step runs again for its next finding, in its own record
+        const going = this.continuing.delete(run.id)
         const last = run.steps.at(-1)
         let node: WorkflowNode | undefined
         let step: StepRecord
-        if (woken) {
+        if (woken || going) {
           node = last && this.nodeOf(run, last.nodeId)
           if (!last || !node) return this.end(run, 'failed', 'internal error: the waiting step is missing')
           step = last
@@ -459,6 +503,10 @@ export class WorkflowEngine {
           const remote = need.ticket || need.pr ? await this.remoteFor(run, need, step, controller.signal) : {}
           // Cancelled or stopped while reading (a read that ignores its signal): the step's handler never runs
           controller.signal.throwIfAborted()
+          // W7b: findings reported meanwhile (before this step, or during its ticket/PR read) went to the stored run
+          // (reportFinding), not this copy: the step reads them
+          const findings = this.deps.runs.findings(run.projectId, run.id)
+          if (findings) run.findings = findings
           this.inFlight.set(run.id, node.kind)
           try {
             result = await this.handlers[node.kind].run(this.contextFor(run, node, controller.signal, remote, woken))
@@ -559,6 +607,16 @@ export class WorkflowEngine {
     if (result.sessionId) step.sessionId = result.sessionId
     if (result.outputs) step.outputs = result.outputs
     if ('decision' in result && result.decision) step.decision = result.decision
+    if (result.progress) step.progress = result.progress
+    if ('again' in result) {
+      // W7b: the same record runs again in the run's next loop (the resume that returned it kicks the run; a loop that is
+      // still moving runs again through kick's `again`)
+      step.status = 'running'
+      run.status = 'running'
+      this.continuing.add(run.id)
+      this.save(run)
+      return
+    }
     if ('wait' in result) {
       step.status = 'waiting'
       run.status = 'waiting'
@@ -590,7 +648,9 @@ export class WorkflowEngine {
     const message = messageOf(err)
     const outputs = (err as { outputs?: Record<string, unknown> } | null)?.outputs
     const decision = (err as { decision?: StepRecord['decision'] } | null)?.decision
-    Object.assign(step, { status: 'failed', error: message, endedAt: this.deps.env.now(), ...(outputs ? { outputs } : {}), ...(decision ? { decision } : {}) })
+    // W7b: Work through findings' place when it failed
+    const progress = (err as { progress?: StepRecord['progress'] } | null)?.progress
+    Object.assign(step, { status: 'failed', error: message, endedAt: this.deps.env.now(), ...(outputs ? { outputs } : {}), ...(decision ? { decision } : {}), ...(progress ? { progress } : {}) })
     // W6b: a Return that found the main checkout changed: the run holds nothing any more
     const held = dropsHold(node, err) ? run.primary : undefined
     if (held) this.dropHold(run, held)
@@ -996,6 +1056,7 @@ export class WorkflowEngine {
     this.abortStep(run.id)
     this.readCache.delete(run.id)
     this.woken.delete(run.id)
+    this.continuing.delete(run.id)
     if (!keepTurn) this.releaseTakes(run.id)
     const wait = run.wait
     run.status = status

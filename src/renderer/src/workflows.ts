@@ -19,13 +19,13 @@ import type {
   WorkflowRunSummary,
   WorkflowSettings
 } from '../../shared/model/workflows.ts'
-import { AGENT_KEY_RE, MAX_WORKFLOW_INPUTS, MAX_WORKFLOW_NAME, PR_TRIGGER_EVENTS, START_AGENTS_LIMITS } from '../../shared/model/workflows.ts'
+import { AGENT_KEY_RE, FINDING_SEVERITIES, MAX_WORKFLOW_INPUTS, MAX_WORKFLOW_NAME, PR_TRIGGER_EVENTS, START_AGENTS_LIMITS, type FindingSeverity } from '../../shared/model/workflows.ts'
 import type { TicketStatusChoice } from '../../shared/plugins/tickets.ts'
 import { describeCron, formatWall, validTimeZone } from '../../shared/cron.ts'
 import { templateInputs } from '../../shared/quickButtonTemplate.ts'
 import type { Task } from '../../shared/model/types.ts'
 import type { GitWorktreeInfo } from '../../shared/types'
-import { NODE_DEFS, isNodeKind, startAgentsEntries, startAgentsKeys, ticketTriggerStatuses, triggerNeedsWorktree } from '../../shared/workflows/registry.ts'
+import { NODE_DEFS, idList, isNodeKind, startAgentsEntries, startAgentsKeys, ticketTriggerStatuses, triggerNeedsWorktree, workFindingsSeverities } from '../../shared/workflows/registry.ts'
 import { hasErrors, validateWorkflow } from '../../shared/workflows/validate.ts'
 import { quickButtonListOf, type QuickButtonList } from '../../shared/workflows/quickButton.ts'
 import { errorCode } from './v2/errors.ts'
@@ -944,6 +944,35 @@ export function fromPicked(c: Record<string, unknown>, from: string): Record<str
   return { from, ...(Object.hasOwn(c, 'agent') ? { agent: undefined } : {}) }
 }
 
+/** W7b: a Work through findings' "Findings from" box ticked or unticked (a step listed once, in the order ticked) */
+export function findingFromToggled(from: readonly string[], id: string, on: boolean): string[] {
+  const rest = from.filter((x) => x !== id)
+  return on ? [...rest, id] : rest
+}
+
+/** W7b: a severity ticked or unticked, kept in severity order */
+export function severitiesToggled(list: readonly string[], severity: FindingSeverity, on: boolean): FindingSeverity[] {
+  return FINDING_SEVERITIES.filter((s) => (s === severity ? on : list.includes(s)))
+}
+
+/** W7b: where the fixer runs picked: the other place's settings go (a new tab's type, title and agent; a step's tab and agent) */
+export function workFindingsWherePicked(c: Record<string, unknown>, where: 'new' | 'step'): Record<string, unknown> {
+  const drop = where === 'step' ? ['sessionTypeId', 'title', 'llm'] : ['stepFrom', 'agent']
+  return { where, ...Object.fromEntries(drop.filter((k) => Object.hasOwn(c, k)).map((k) => [k, undefined])) }
+}
+
+/** W7b: "Critical, important from team in a new tab", "Minor from team, one in team's tab (franky)" */
+function workFindingsSummary(c: Record<string, unknown>): string {
+  const from = idList(c.from)
+  if (from.length === 0) return 'No steps yet'
+  const sev = workFindingsSeverities(c).join(', ')
+  const what = sev ? `${sev.charAt(0).toUpperCase()}${sev.slice(1)}` : 'No severity'
+  const stepFrom = typeof c.stepFrom === 'string' && c.stepFrom !== '' ? c.stepFrom : 'a step'
+  const agent = typeof c.agent === 'string' && c.agent !== '' ? ` (${c.agent})` : ''
+  const place = c.where === 'step' ? `in ${stepFrom}'s tab${agent}` : 'in a new tab'
+  return firstLine(`${what} from ${from.join(', ')} ${place}`)
+}
+
 const idsOf = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [])
 
 /** A Custom tags chip clicked in `list`: on there, it goes; off, it is added there (at the end) and taken out of the other list */
@@ -1050,6 +1079,8 @@ export function nodeSummary(n: WorkflowNode, refs?: WorkflowRefs, missing: Missi
       return startAgentSummary(c, refs, missing)
     case 'action.startAgents':
       return startAgentsSummary(c, refs, missing)
+    case 'action.workFindings':
+      return workFindingsSummary(c)
     case 'action.sendPrompt':
       return typeof c.from === 'string' && c.from ? `To ${c.from}: ${firstLine(c.prompt, 60)}` : 'No session yet'
     case 'action.shell':

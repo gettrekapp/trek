@@ -75,8 +75,8 @@ function EditorBody({ workflow, offline, visible }: Props): React.JSX.Element {
   // workflowTriggers the event triggers, one without workflowWrites Set ticket status and Comment on PR, and one
   // without workflowTicketTrigger the ticket trigger, one without workflowTrekSteps Run quick button, Custom tags
   // and Speak (W6a), and one without workflowPrimary Promote and Return from primary (W6b), and one without
-  // workflowAgents Start agents (W7a): the palette and the quick-add don't offer them (addAt refuses a kind the
-  // groups don't hold)
+  // workflowAgents Start agents (W7a), and one without workflowFindings Work through findings (W7b): the palette and
+  // the quick-add don't offer them (addAt refuses a kind the groups don't hold)
   const features = useFeatures()
   const decideOn = features.workflowDecide
   const requestOn = features.workflowRequest
@@ -86,9 +86,10 @@ function EditorBody({ workflow, offline, visible }: Props): React.JSX.Element {
   const trekOn = features.workflowTrekSteps
   const primaryOn = features.workflowPrimary
   const agentsOn = features.workflowAgents
+  const findingsOn = features.workflowFindings
   const groups = useMemo(
-    () => paletteGroups(decideOn, requestOn, triggersOn, writesOn, ticketOn, trekOn, primaryOn, agentsOn),
-    [decideOn, requestOn, triggersOn, writesOn, ticketOn, trekOn, primaryOn, agentsOn]
+    () => paletteGroups(decideOn, requestOn, triggersOn, writesOn, ticketOn, trekOn, primaryOn, agentsOn, findingsOn),
+    [decideOn, requestOn, triggersOn, writesOn, ticketOn, trekOn, primaryOn, agentsOn, findingsOn]
   )
   const [quickAdd, setQuickAdd] = useState<{ at: Spot; left: number; top: number } | null>(null)
 

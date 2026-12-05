@@ -155,6 +155,7 @@ new optional field needs no capability: its absence says enough.
 | `workflowTrekSteps` | Workflows' Trek steps (W6a; see [Workflows](#workflows), "Trek steps"): the `action.quickButton`, `action.customTags` and `action.speak` node kinds, and Start agent's `sessionTypeId` and `where`. A client without it doesn't offer them (the desktop shows Start agent's two fields as needing a newer server and keeps their stored values); a server without it refuses the three kinds as unknown (`BAD_REQUEST`) and ignores the Start agent fields (its engine never reads them, and a save keeps a node's unknown config keys), so there a typed Start agent with an empty Prompt is the problem `Prompt is required`. A client without it (a pre-W6a desktop or phone) checks a workflow with its own checker and shows one that uses the new kinds as not runnable (`Can't run: unknown step kind action.speak`), and one whose typed Start agent has an empty Prompt likewise (`Prompt is required`). A pre-W6a desktop that edits a Start agent step keeps `sessionTypeId` and `where`: its inspector merges each change into the stored config (`setConfig`), so keys it doesn't know survive the save. It labels a Speak step's clip `Test` (below) |
 | `workflowPrimary` | Workflows' Promote and Return from primary (W6b; see [Workflows](#workflows), "Promote and Return from primary"): the `action.promote` and `action.returnFromPrimary` node kinds, the `primary` wait (`WaitCondition`), `WorkflowRun.primary`, `WorkflowRun.notes` and `StepRecord.promotingAt`. A client without it doesn't offer the two steps (the desktop's palette leaves them out); a server without it refuses the kinds as unknown (`BAD_REQUEST`). A client without it (a pre-W6b desktop or phone) checks a workflow with its own checker and shows one that uses them as not runnable (`Can't run: unknown step kind action.promote`); it shows such a run's steps, but not its hold, place in line or notes |
 | `workflowAgents` | Workflows' Start agents (W7a; see [Workflows](#workflows), "Start agents"): the `action.startAgents` node kind, the `sessions` wait (`WaitCondition`), and `agent` on Send prompt and Run quick button. A client without it doesn't offer the step (the desktop's palette leaves it out) or the agent choice; a server without it refuses the kind as unknown (`BAD_REQUEST`). A client without it (a pre-W7a desktop or phone) checks a workflow with its own checker and shows one that uses it as not runnable (`Can't run: unknown step kind action.startAgents`); it shows such a run's steps with their outputs as stored, but no per-agent sessions or label |
+| `workflowFindings` | Workflows' findings (W7b; see [Workflows](#workflows), "Findings"): the MCP tool `report_finding`, `WorkflowRun.findings`, the `findings` output of Start agent and Start agents (computed when read), the `action.workFindings` node kind and `StepRecord.progress`. A client without it doesn't offer Work through findings (the desktop's palette leaves it out); a server without it refuses the kind as unknown (`BAD_REQUEST`), has no `report_finding`, and its checker doesn't know `steps.<id>.findings` (an expression using it is a problem). A client without it (a pre-W7b desktop or phone) checks a workflow with its own checker, so it shows one that uses Work through findings or `findings` as not runnable (`Can't run: …`); it shows such a run's steps with their outputs as stored, but no findings or progress |
 | `history` | `history.list` and the `history.added` event (the worktree history, see [Worktree history](#worktree-history)) |
 | `projectHistory` | `history.list`'s project feed (no branch, or `scope: 'feed'`), and automation, workflow, task and session entries in the history (see [Project history](#project-history)); a client without it hides the project's History page |
 | `ui` | Clients say what they show (see [What a client shows](#what-a-client-shows)): `ui.report`, the event `ui.focus`, and the MCP tools `get_selected_worktree` and `focus_session` |
@@ -1478,8 +1479,9 @@ returns the current `id`, `version` and `problems`.
 | `logic.end` | `outcome?`: `succeeded` (default) or `failed` | none | none |
 | `logic.wait` | `minutes` (1-10080); waits | none | `next` |
 | `action.createWorktree` | `repositoryId`, `branch` (template): `worktree.create` with a new branch; the new worktree becomes the run's subject | `worktreeId`, `branch` | `next` |
-| `action.startAgent` | `prompt` (template; with a `sessionTypeId` it may be empty), `title?` (template; newlines and tabs become single spaces, then cut to 80 characters), `llm?`, with `workflowTrekSteps` `sessionTypeId?` (a session type's id; absent: none, never `''`) and `where?` (`worktree`, the default, or `global`) (see Trek steps), `wait?`, `timeoutMinutes?` (1-1440, default 60) | `sessionId`, `status` (`started`, or with `wait` `done` / `complete` / `exited` / `timeout`) | `next` |
-| `action.startAgents` (`workflowAgents`) | `agents` (2-6 `{key, sessionTypeId?, prompt, title?, llm?}`: `key` /^[a-z][a-z0-9_]{0,23}$/ and unique in the step; the rest per agent as Start agent's), `where?` (`worktree`, the default, or `global`), `wait?`, `timeoutMinutes?` (1-1440, default 60) (see Start agents) | `agents`: `{<key>: {sessionId, status}}` (`status` `started`, or with `wait` `done` / `complete` / `exited` / `timeout`) | `next` |
+| `action.startAgent` | `prompt` (template; with a `sessionTypeId` it may be empty), `title?` (template; newlines and tabs become single spaces, then cut to 80 characters), `llm?`, with `workflowTrekSteps` `sessionTypeId?` (a session type's id; absent: none, never `''`) and `where?` (`worktree`, the default, or `global`) (see Trek steps), `wait?`, `timeoutMinutes?` (1-1440, default 60) | `sessionId`, `status` (`started`, or with `wait` `done` / `complete` / `exited` / `timeout`), with `workflowFindings` `findings` (see Findings) | `next` |
+| `action.startAgents` (`workflowAgents`) | `agents` (2-6 `{key, sessionTypeId?, prompt, title?, llm?}`: `key` /^[a-z][a-z0-9_]{0,23}$/ and unique in the step; the rest per agent as Start agent's), `where?` (`worktree`, the default, or `global`), `wait?`, `timeoutMinutes?` (1-1440, default 60) (see Start agents) | `agents`: `{<key>: {sessionId, status}}` (`status` `started`, or with `wait` `done` / `complete` / `exited` / `timeout`), with `workflowFindings` `findings` (see Findings) | `next` |
+| `action.workFindings` (`workflowFindings`) | `from` (ids of 1 or more Start agent or Start agents steps that run before it on every path, succeeded or not; each once), `severities?` (1-3 of `critical`, `important`, `minor`, each once; default `critical` and `important`), `where` (`new` or `step`), `stepFrom?` and `agent?` (with `step`: as Send prompt's `from` and `agent`), `sessionTypeId?`, `title?` (template), `llm?` (with `new`), `prompt` (template; `finding.*` in scope), `timeoutMinutes?` (1-1440 per finding, default 60); always waits (see Findings) | `done`, `total` (numbers), `sessionId` (text or null) | `next` |
 | `action.sendPrompt` | `from` (the id of a Start agent, or with `workflowTrekSteps` a Run quick button, or with `workflowAgents` a Start agents, step that ran before on every path, whose session gets the prompt), `agent?` (`workflowAgents`; with a Start agents `from`, required: the key of the agent whose session gets it), `prompt` (template), `wait?`, `timeoutMinutes?` (1-1440, default 60) | `status` | `next` |
 | `action.shell` | `command` (a shell template, below), `timeoutMinutes?` (1-120, default 10) | `exitCode`, `stdout`, `stderr` | `next` |
 | `action.setTag` | `tag` (a tag name, or `null` for none) | none | `next` |
@@ -1499,7 +1501,7 @@ returns the current `id`, `version` and `problems`.
 With `wait` on, Start agent, Send prompt and Run quick button park the run until the session settles (`done`,
 `complete`, `exited`, or gone) or `timeoutMinutes` pass (the step then fails, `status` `timeout`);
 Send prompt and a Run quick button in an earlier step's tab wait only once the session has been busy since the
-prompt (it may already be `done`); a session that exits (or is stopped) resumes either at once, `exited`. With `workflowAgents`, Start agents waits for all of its agents' sessions (see Start agents).
+prompt (it may already be `done`); a session that exits (or is stopped) resumes either at once, `exited`. With `workflowAgents`, Start agents waits for all of its agents' sessions (see Start agents). With `workflowFindings`, Work through findings waits on its fixer once per finding (see Findings).
 The worktree and branch steps need a worktree (the run's, or the one Create worktree made); so do Set
 ticket status, Comment on PR, Custom tags, a Run quick button with `where: new`, and with `workflowPrimary` Promote
 and Return from primary. Start agent without one starts a
@@ -1595,7 +1597,7 @@ group is killed, so nothing started in the background outlives the step (on Wind
 at the timeout or a stop). A long-running server belongs in the worktree's stack, not a step.
 
 **Runs.** A `WorkflowRun` is `{id, projectId, workflowId, workflowName, workflowVersion, snapshot:
-{inputs, nodes, edges}, subject, concurrencyKey, inputs, trigger: {kind, by, test, …the kind's fields}, status, steps, wait?, error?, startedBy?, cancelledBy?, primary?, notes?, startedAt, updatedAt, endedAt?}`. `subject` is `{repositoryId,
+{inputs, nodes, edges}, subject, concurrencyKey, inputs, trigger: {kind, by, test, …the kind's fields}, status, steps, wait?, error?, startedBy?, cancelledBy?, primary?, notes?, findings?, startedAt, updatedAt, endedAt?}`. `subject` is `{repositoryId,
 worktreeId}` or `null`; Create worktree sets it, and with `workflowPrimary` Promote and Return from primary (the main
 checkout's id, then the new worktree's) and the automatic return; a dropped hold points it at the worktree that has the
 branch, else `null` (see Promote and Return from primary). `concurrencyKey` is the worktree id the run started
@@ -1617,7 +1619,7 @@ there too, and an MCP run a person cancelled still names its starting session bu
 port leads nowhere, or after 200 steps (`step limit reached (200)`).
 
 A `StepRecord` is `{nodeId, kind, status, inputs?, outputs?, port?, error?, sessionId?, decision?,
-answeredBy?, reads?, startedAt, endedAt?}`: `status` `running`, `waiting`, `succeeded`, `failed`, `interrupted` or `cancelled`;
+answeredBy?, reads?, progress?, startedAt, endedAt?}`: `status` `running`, `waiting`, `succeeded`, `failed`, `interrupted` or `cancelled`;
 `inputs` the node's config with its templates rendered (a shell step: the command text with its
 `TREK_WF_i` variables, never their values; a Decide step: `{question, context?}` rendered; a Request
 decision: `{question}`); `port` the one it left by; `decision` a Decide step's record (below); `answeredBy` a
@@ -1633,6 +1635,19 @@ Promote's promote has begun and not yet returned), a Promote's `StepRecord.promo
 it stays on the record), and `notes` lists what the server did for the run outside its steps (the newest 20 kept, each
 cut to 500 characters, code points: `MAX_RUN_NOTES`, `MAX_RUN_NOTE`).
 
+With `workflowFindings`:
+- `findings` is `Finding[]` in report order, at most 200 (`MAX_RUN_FINDINGS`): `{id, nodeId, pass, sessionId, agent,
+  severity, title, detail?, file?, line?, at}`. `id` is `f1`, `f2`…; `nodeId` the step that started the reporting session
+  (its `context.nodeId`); `pass` that step's record index in `steps`; `agent` a Start agents agent's key, else the record's
+  tab title (`inputs.title`), else the node id; `severity` `critical`, `important` or `minor`; `title` 1-200 characters,
+  one line; `detail` at most 4000; `file` at most 500; `line` 1 or more; `at` ms. Nothing removes a finding, and the store
+  keeps the findings it has whenever a run is saved (a copy read before a report never drops it).
+- A Work through findings step's `StepRecord.progress` is `{index, total, ids}`: the finding it is on (0-based; `total`
+  once all are done), how many it works through, and which (`ids`: the run's finding ids, in the order worked). The list
+  is fixed by id on the step's first pass, so a finding reported later, even in the same millisecond, never shifts it.
+  A failed step keeps its `progress` and its `outputs` (`{done, total, sessionId}`; `done` 0 and `sessionId` null when it
+  failed before any session).
+
 Cancelling (`workflowRun.cancel`) ends the run `cancelled` and its current step with it: a running shell
 command is killed. After a server restart the engine recovers each unfinished run (`recover()`; runs a client started
 before it, which the engine is already moving or has armed, are left alone), having first rebuilt
@@ -1644,7 +1659,7 @@ come likewise; a Request decision without a time limit waits on); a queued run s
 has no side effects (If, End, Wait, Decide, Request decision, the trigger) goes on by running that step again; one whose step acts
 outside the run (everything else) fails, the step `interrupted` with `the server stopped during this
 step`. With `workflowPrimary`, a running Promote whose promote hadn't begun goes back to waiting in line instead, and
-runs that end holding a main checkout give it back (see Promote and Return from primary). With `workflowAgents`, a `sessions` wait is re-armed with the sessions it had settled still settled; each of the others that has settled, is gone, or that no agent runs settles then.
+runs that end holding a main checkout give it back (see Promote and Return from primary). With `workflowAgents`, a `sessions` wait is re-armed with the sessions it had settled still settled; each of the others that has settled, is gone, or that no agent runs settles then. With `workflowFindings`, a Work through findings step waiting on its fixer fails then (`the fixer session ended at finding <i> of <n>`, its `progress` and `outputs` kept: no agent runs the fixer after a restart, so nothing can be sent to it again); one stopped while running (sending a finding) is `interrupted`, as any step with side effects.
 
 | Method | Params | Result |
 |---|---|---|
@@ -2116,6 +2131,67 @@ have finished: the run stays at one step with one wait (there are no parallel pa
   one: the step ran with `where: global` or without a worktree; the checker follows `where` alone) and fills its session
   builtins from it. `agent` on a step whose `from` is another kind is ignored.
 - Cancelling the run leaves its agents running, as Start agent's.
+
+**Findings** (`workflowFindings`). An agent a workflow started reports what it found with the MCP tool `report_finding`;
+the run keeps each one (`run.findings`, see Runs).
+
+- Reporting: `report_finding {terminalId, severity, title, detail?, file?, line?}` from a session whose `context` is a
+  workflow's (Start agent, each agent of Start agents, or Run quick button; in a worktree or the Global panel). The
+  finding belongs to the last record of the session's step (`context.nodeId`) that lists the session (its `sessionId`,
+  or one of its `outputs.agents`): that record's index is its `pass`. A Run quick button session's findings are stored but
+  no step output reads them. The checks, in this order:
+  1. `terminalId` names a session of the project (`terminalId is required`, `BAD_REQUEST`; an unknown one `NOT_FOUND`).
+  2. Its `context` is a workflow's, else `this session wasn't started by a workflow, so there's no run to report to`.
+  3. The server runs workflows, else `TOOL_ERROR` `this server runs no workflows`.
+  4. The arguments: `severity must be critical, important or minor`, `title is required`, `title is longer than 200
+     characters` (once whitespace runs become one space and it is trimmed), `detail must be text`, `detail is longer than
+     4000 characters`, `file must be text`, `file is longer than 500 characters` (each trimmed; empty ones are dropped),
+     `line must be a whole number from 1`.
+  5. The run: `the run that started this session has ended` (or is gone), `a Work through findings fixer can't report
+     findings; only the agents of Start agent and Start agents steps can` (the session's step is a Work through findings),
+     `this session's step has no record in its run (the server may have stopped while starting it)`, `this run already
+     has 200 findings` (nothing stored).
+
+  Every refusal but an unknown session (`NOT_FOUND`) and 3 is `BAD_REQUEST`. The answer is `{recorded: true, id}`.
+  `terminalId` is self-reported, as for every tool that takes one: any session of the project that passes a workflow
+  session's id reports on its behalf (the MCP endpoint's trust model). The bot's policy denies the tool.
+- Reading: Start agent and Start agents have the output `findings`: `{critical, important, minor, total, items:
+  [{severity, title, detail, file, line, agent}]}`, the findings of that record's pass, most severe first, then in report
+  order (`detail` and `file` `''`, `line` null when not given). It is computed when read, never stored in `outputs`:
+  `steps.<id>.findings` counts the pass of that node's last finished record, so a finding reported after the step ended
+  counts for later steps, and a loop's earlier pass never counts for its latest. An If reads it as
+  `steps.<id>.findings.critical > 0`. Reading findings never calls a ticket or PR provider.
+- Work through findings (`action.workFindings`): on its first pass it takes the findings of its `from` steps' latest passes
+  with one of `severities`, reported no later than the step began, most severe first, then in report order, and keeps
+  their ids in `progress` (see Runs). None: it succeeds at once with `{done: 0, total: 0, sessionId: null}`. Otherwise it
+  sends them one at a time to one fixer, waiting after each until the fixer settles, all in one step record:
+  - `where: new` starts a tab as Start agent does (`sessionTypeId`, `title`, `llm`; in the run's worktree, a Global tab
+    in a run without one, and the step fails `this run's worktree is gone` when the run's worktree is gone; title default
+    `<workflow name> · <node id>`, with a session type the type's name), with the first finding's prompt as its first
+    message, and waits for it to settle;
+  - `where: step` sends each prompt to the tab of `stepFrom` (and `agent`), as Send prompt does;
+  - every prompt into a running tab waits for the fixer to be busy, then settle (as Send prompt's).
+
+  The prompt is rendered for each finding with `finding.severity`, `finding.title`, `finding.detail`, `finding.file`,
+  `finding.line`, `finding.location` (`file:line`, `file` or `''`) and `finding.agent`, all text, `''` when not given;
+  `finding.*` is in scope in this step's `prompt` only. A new step's prompt is
+  `Fix this {{ finding.severity }} finding from {{ finding.agent }}: {{ finding.title }}`, then `{{ finding.location }}`,
+  a blank line and `{{ finding.detail }}`. `inputs` are `{where, total, agent?}` (the same on every finding); `outputs`
+  `{done, total, sessionId}` and `progress` are kept as it goes. Failures (On error applies; `progress` and `outputs` kept):
+  `finding <i> of <n> didn't finish within <m> minutes` (`1 minute`); `the fixer session ended at finding <i> of <n>` (it
+  exited, or before a prompt no agent runs it any more); the Send prompt errors on `stepFrom` and `agent`; a session type
+  gone (`the session type <id> isn't in this project any more`). A cancel ends the run at once; a prompt being sent when it
+  comes still goes, and none follows it. After a restart, see Runs.
+- Checks: `Choose the Start agent or Start agents steps whose findings it works through`, `A step is listed twice`,
+  `Choose at least one severity: critical, important or minor`, `Where must be one of new, step`, `Prompt is empty`,
+  `Choose a session type, or none`, `Timeout must be a whole number from 1 to 1440`, `Work through findings needs <id> to
+  be a Start agent or Start agents step that runs before it on every path` (field `from`); with `where: step`, `Session is
+  empty`, `Agent must be an agent's key` and Send prompt's rules on `stepFrom` and `agent` (`Work through findings needs that Start agent, Start agents or
+  Run quick button step to run before it on every path`, `<id> started several agents; choose which one this step uses`,
+  `<id> has no agent <key>`); and against the project's lists (`where: new`), `that session type isn't in this project`.
+- Clients: the desktop's run view lists a Start agent(s) step's findings by severity (title, agent, `file:line`, detail
+  folded) with its counts; the phone shows the counts (`2 critical, 1 important`) on the step and the list in its sheet;
+  Work through findings reads `fixing 3 of 7` while it goes on, `fixed 5 of 7` once it ended, or `no findings`.
 
 **Sessions.** A session that Start agent (or with `workflowTrekSteps` Run quick button, or with `workflowAgents` each agent of Start agents) starts carries the server-only `Session.context`
 `{kind: 'workflow', workflowId, runId, nodeId}`, titled `<title>` (default `<workflow name> · <node id>`, a Start agents agent's `<workflow name> · <node id> · <key>`; with a
@@ -3044,7 +3120,7 @@ lists the paths. Arguments are validated: a field of the wrong type is
 
 **Global sessions.** A Global session can only be read, through
 `get_current_session`, which answers with `worktree: null`, and can ask for a
-decision with `request_decision`. Every other tool that takes a `terminalId`
+decision with `request_decision`; a workflow's session there may also `report_finding` (`workflowFindings`). Every other tool that takes a `terminalId`
 refuses it with `BAD_REQUEST` ("the Global session can't be targeted by tools").
 One exception: `read_terminal` and `wait_for_sessions` take an automation's run tab and a
 workflow's agent session (Global sessions whose `context.kind` is `automation` or `workflow`), so a run can be followed.
@@ -3067,6 +3143,7 @@ or `null`, and `watchingPullRequest` says the server watches the branch's pull r
 | `get_selected_worktree` | none | `{worktree, terminalId, client, at}`: what the project's most recently used client shows (its newest `ui.report`, see [What a client shows](#what-a-client-shows)). `worktree` is an entry, or `null` (none selected, the Global panel, or one that no longer exists): the worktree the shown session is in now while that session exists in one (a promote can move it before the client reports again), else the reported worktree; `terminalId` is the session shown, or `null` (none, or one that no longer exists); `client` is `desktop`, `web` or `phone`; `at` is the report's ISO time. `BAD_REQUEST` when no reporting client has the project open |
 | `focus_session` | `terminalId` (a worktree session's) | `{focused: true, client}`: the project's most recently used client was sent `ui.focus` for the session and its worktree. It was asked; nothing says the user saw it. The client selects the worktree and the tab only: it does not raise its window, give the terminal the keyboard focus or mark the session seen. `BAD_REQUEST` when no reporting client has the project open, and, with its own message naming the client's kind, when that client could not be sent the event (its connection is busy or closing) |
 | `request_decision` | `terminalId`, `question` (1 to 1000 characters once whitespace runs become one space and it is trimmed; no other control characters) | `{notified: true}`; sets the session's `decision` (see [Decisions](#sessions)) |
+| `report_finding` | `terminalId`, `severity` (`critical`, `important` or `minor`), `title` (1 to 200 characters once whitespace runs become one space and it is trimmed), `detail?` (at most 4000), `file?` (at most 500), `line?` (1 or more) | `{recorded: true, id}`; records the finding on the run that started the session (`workflowFindings`; see [Workflows](#workflows), "Findings", for its refusals); never the bot's (its policy denies it, even with an approval or a POLICY.json override) |
 | `start_session` | `worktree`; `sessionType?` (id or name, case-insensitive); `prompt?`; `provider?`, `model?`, `effort?` | `{terminalId, status}`; with a `prompt`, also `promptSent` (and `reason` when it is `false`) |
 | `close_session` | `terminalId` | `{closed: true}` |
 | `rename_session` | `terminalId`, `title` | `{terminalId, title}`; through `session.rename` with the trimmed title and no `expected` (the last rename wins) |
@@ -3111,7 +3188,7 @@ or `null`, and `watchingPullRequest` says the server watches the branch's pull r
 | `archive_task` | `task`; `archived?` (boolean, default true; false restores) | the task as `list_tasks` shows it; through `task.setArchived` (same-value is a no-op); `BAD_REQUEST` for a non-boolean |
 | `list_workflows` | none | workflow entries: `{id, name, description, enabled, trigger, runnable, problems?, inputs: [{name, label, type, required, values?}], lastRun}`; `trigger` the trigger's kind without `trigger.` (`null` without one); `runnable` true for a Run by hand workflow that is on with no error-level problems; `problems` the error-level problems' messages (a node's begins `<nodeId>: `), at most 5; `values` an enum input's; `lastRun` `{id, status, startedAt}` or `null`; times are ISO |
 | `list_workflow_runs` | `workflow?`; `limit?` (1 to 100, default 20) | run entries newest first, through `workflowRun.list`: `{id, workflowId, workflowName, status, trigger: {kind, by, test}, subject, startedAt, endedAt?, waiting?, error?}`; `subject` `{worktreeId, branch?}` (`branch` while the worktree is there) or `null`; `waiting` the question of the Request decision it waits on; another `limit` is `BAD_REQUEST` |
-| `get_workflow_run` | `runId` | the run entry with `inputs`, `startedBy?`, `cancelledBy?`, `primary?` (`workflowPrimary`: `{repositoryId, branch, mainWorktreeId, at, promoting?}`, `at` an ISO time, while the run holds a main checkout), `notes?` (`workflowPrimary`: the run's notes, each cut as `error` is; absent when none) and `steps: [{index, nodeId, kind, label, status, port?, inputs?, outputs?, error?, sessionId?, answeredBy?, reads?, startedAt, endedAt?}]` (`label` the node kind's; a Start agents step (`workflowAgents`) has no `sessionId`: its `outputs.agents` gives each agent's `{sessionId, status}` by key; `reads` `{ticket?, pr?}` as ISO times, when the step read its ticket or PR), and `decision: {question, options: [{key, label}], nodeId, step}` while it waits on a Request decision; through `workflowRun.get` (another project's run is `NOT_FOUND`). Each string in the run's and its steps' `inputs`, `outputs` and `error` (and a run entry's `error` in `list_workflow_runs` too) is cut to 4000 characters, code points (ending `… (cut: <n> characters)`, `1 character`); a list past 100 items keeps 100 and a `… (<n> more)` item, an object past 100 entries keeps 100 and a `…` entry `(<n> more)`, and a list or object nested past 8 levels is `… (cut: nested)`.<br>Budget: only the newest steps are listed, at most 100 and as many as fit in about 100 000 characters of JSON (a step too big on its own keeps its record with `inputs`/`outputs` `… (cut: too large)`); `truncatedSteps` says how many older steps were left out.<br>Who acted: `startedBy`, `cancelledBy` (`{terminalId?, sessionTitle?, reason?, runId?}`, `runId` the caller's own run when a workflow started its session) and a step's `answeredBy` (`{kind: 'mcp', terminalId?, sessionTitle?, reason?, runId?}`) are the MCP calls that started, cancelled or answered the run, as stored, when one did |
+| `get_workflow_run` | `runId` | the run entry with `inputs`, `startedBy?`, `cancelledBy?`, `primary?` (`workflowPrimary`: `{repositoryId, branch, mainWorktreeId, at, promoting?}`, `at` an ISO time, while the run holds a main checkout), `notes?` (`workflowPrimary`: the run's notes, each cut as `error` is; absent when none) and `steps: [{index, nodeId, kind, label, status, port?, inputs?, outputs?, findings?, progress?, error?, sessionId?, answeredBy?, reads?, startedAt, endedAt?}]` (`label` the node kind's; a Start agents step (`workflowAgents`) has no `sessionId`: its `outputs.agents` gives each agent's `{sessionId, status}` by key; `reads` `{ticket?, pr?}` as ISO times, when the step read its ticket or PR; with `workflowFindings`, a Start agent or Start agents step's `findings` (the Findings shape, when it has any) and a Work through findings step's `progress` `{index, total, ids}` as stored), and `decision: {question, options: [{key, label}], nodeId, step}` while it waits on a Request decision; through `workflowRun.get` (another project's run is `NOT_FOUND`). Each string in the run's and its steps' `inputs`, `outputs`, `findings`, `progress` and `error` (and a run entry's `error` in `list_workflow_runs` too) is cut to 4000 characters, code points (ending `… (cut: <n> characters)`, `1 character`); a list past 100 items keeps 100 and a `… (<n> more)` item, an object past 100 entries keeps 100 and a `…` entry `(<n> more)`, and a list or object nested past 8 levels is `… (cut: nested)`.<br>Budget: only the newest steps are listed, at most 100 and as many as fit in about 100 000 characters of JSON (a step too big on its own keeps its record with `inputs`/`outputs`/`findings` `… (cut: too large)`); `truncatedSteps` says how many older steps were left out.<br>Who acted: `startedBy`, `cancelledBy` (`{terminalId?, sessionTitle?, reason?, runId?}`, `runId` the caller's own run when a workflow started its session) and a step's `answeredBy` (`{kind: 'mcp', terminalId?, sessionTitle?, reason?, runId?}`) are the MCP calls that started, cancelled or answered the run, as stored, when one did |
 | `run_workflow` | `workflow`; `worktreeId?` (a worktree id, else its path or branch; omit for none); `inputs?`; `terminalId?`; `reason?` | `{runId, status}` (`running` or `queued`), through `workflow.run` with its checks; the run's `trigger.by` is `mcp` and its `startedBy` the caller. `BAD_REQUEST` for a workflow whose trigger is not Run by hand (`<name> starts on a schedule; run it from Trek to test it`; `a PR event`, `a task starting`, `a ticket's status change`); `BAD_REQUEST` for an empty or non-string `worktreeId` (`worktreeId must be a worktree id, path or branch`); `CONFLICT` when `terminalId` is a session a run of that workflow started (`<name> can't start itself: this session is one of its runs`), or one that comes from such a run through a chain of runs (`… this session comes from one of its runs (through <workflow names>)`) |
 | `cancel_workflow_run` | `runId`; `terminalId?`; `reason?` | `{cancelled: runId}`, through `workflowRun.cancel`; the run keeps the caller as `cancelledBy`. `CONFLICT` when `terminalId` is a session of that run (`this session belongs to that run: it can't cancel it`) |
 | `answer_workflow_decision` | `runId`, `option` (a key, else a label, case-insensitive); `terminalId?`; `reason?` | `{answered: key}`, through `workflowRun.answer` with the `nodeId` and `step` the run waits at; the step keeps the caller as `answeredBy` and its outputs' `answeredBy` is `mcp`. `CONFLICT` when the run waits on no decision (`run <id> isn't waiting on a decision`), when another answer came first, and when `terminalId` is a session of that run (`… it can't answer it`); `BAD_REQUEST` naming the options for an `option` that is none of them, and listing the keys for a label several options share (`"<option>" names several options: pass the key (<keys>)`); a key is matched first |

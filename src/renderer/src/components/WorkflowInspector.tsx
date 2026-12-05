@@ -3,13 +3,14 @@
 // Every change is a graph edit handed to `onChange` (typing into one field is one undo step).
 import { useId, useMemo, useState } from 'react'
 import type { DecideMode, NodeKind, OnError, QuickButtonWhere, Workflow, WorkflowNode, WorkflowProblem } from '../../../shared/model/workflows'
-import { DECIDE_LIMITS, REQUEST_LIMITS, START_AGENTS_LIMITS } from '../../../shared/model/workflows'
+import { DECIDE_LIMITS, FINDING_SEVERITIES, REQUEST_LIMITS, START_AGENTS_LIMITS } from '../../../shared/model/workflows'
 import type { LlmSelection } from '../../../shared/providers/types'
 import { globalStart } from '../../../shared/agents/catalog.ts'
 import { describeCron } from '../../../shared/cron.ts'
 import { DEFAULT_AGENT_ID } from '../../../shared/plugins/agents'
 import { DEFAULT_WORKTREE_TAGS } from '../../../shared/types'
-import { NODE_DEFS, canRouteErrors, isNodeKind, requestOptions } from '../../../shared/workflows/registry'
+import { SEVERITY_LABEL, withFinding } from '../../../shared/workflows/findings'
+import { NODE_DEFS, canRouteErrors, idList, isNodeKind, requestOptions, workFindingsSeverities } from '../../../shared/workflows/registry'
 import type { DecideAvailability } from '../../../shared/workflows/validate'
 import { quickButtonListOf } from '../../../shared/workflows/quickButton'
 import { resolveDecideProvider } from '../../../shared/workflows/validate'
@@ -64,6 +65,7 @@ import {
   agentRemoved,
   branchChoices,
   customTagsToggled,
+  findingFromToggled,
   fromPicked,
   prEventChoices,
   prEventsOf,
@@ -77,16 +79,18 @@ import {
   saveNotice,
   schedulePin,
   sessionTypePicked,
+  severitiesToggled,
   statusChecks,
   statusSelect,
   supportedTimeZones,
   ticketTriggerNames,
   ticketTriggerNamesWith,
   timeZoneChoices,
+  workFindingsWherePicked,
   type StatusCheck
 } from '../workflows'
 import type { ScopePath } from '../workflowScope'
-import { LIVE_FIELD, scopeForStep, scopePaths, sessionSources } from '../workflowScope'
+import { LIVE_FIELD, findingSources, scopeForStep, scopePaths, sessionSources } from '../workflowScope'
 import { useTicketStatuses } from './useTicketStatuses'
 import { AgentNote } from './AgentBits'
 import { ConditionField } from './ConditionField'
@@ -311,6 +315,8 @@ function KindFields({ node, draft, scope, disabled, set }: KindProps): React.JSX
       )
     case 'action.startAgents':
       return <StartAgentsFields node={node} scope={scope} disabled={disabled} set={set} />
+    case 'action.workFindings':
+      return <WorkFindingsFields node={node} draft={draft} scope={scope} disabled={disabled} set={set} />
     case 'action.sendPrompt':
       return (
         <>
@@ -601,6 +607,95 @@ function StartAgentsFields({ node, scope, disabled, set }: Omit<KindProps, 'draf
         + Add agent
       </button>
       <WaitFields config={c} disabled={disabled} set={set} label="Wait for all the agents to finish" />
+    </>
+  )
+}
+
+/**
+ * W7b: Work through findings: the earlier Start agent and Start agents steps whose findings it works through, the
+ * severities, where the fixer runs (a new tab with its session type, title and agent, or an earlier step's tab and agent),
+ * the prompt sent once per finding (finding.* in scope) and the time limit for each
+ */
+function WorkFindingsFields({ node, draft, scope, disabled, set }: KindProps): React.JSX.Element {
+  const c = node.config
+  const types = useAppStore((s) => s.project?.sessionTypes)
+  const on = useFeatures().workflowFindings
+  const sources = findingSources(draft, node.id)
+  const from = idList(c.from)
+  const severities = workFindingsSeverities(c)
+  const promptScope = useMemo(() => withFinding(scope), [scope])
+  const typeId = text(c.sessionTypeId)
+  return (
+    <>
+      {!on && <p className="muted wf-field-hint wf-needs-newer">Work through findings needs a newer server: this step is kept as it is, but this server can&apos;t run it.</p>}
+      <fieldset className="wf-inspector-section wf-findings-from" disabled={disabled}>
+        <legend className="wf-inspector-heading">Findings from</legend>
+        {sources.length === 0 && <span className="wf-field-hint muted">No Start agent or Start agents step runs before it on every path</span>}
+        {sources.map((s) => (
+          <label key={s.id} className="wf-check">
+            <input type="checkbox" checked={from.includes(s.id)} onChange={(e) => set({ from: findingFromToggled(from, s.id, e.target.checked) })} />
+            {s.label}
+          </label>
+        ))}
+        {from
+          .filter((id) => !sources.some((s) => s.id === id))
+          .map((id) => (
+            <label key={id} className="wf-check">
+              <input type="checkbox" checked onChange={() => set({ from: findingFromToggled(from, id, false) })} />
+              {id} (not before it on every path)
+            </label>
+          ))}
+      </fieldset>
+      <fieldset className="wf-inspector-section wf-findings-severities" disabled={disabled}>
+        <legend className="wf-inspector-heading">Severities</legend>
+        {FINDING_SEVERITIES.map((sev) => (
+          <label key={sev} className="wf-check">
+            <input type="checkbox" checked={severities.includes(sev)} onChange={(e) => set({ severities: severitiesToggled(severities, sev, e.target.checked) })} />
+            {SEVERITY_LABEL[sev]}
+          </label>
+        ))}
+      </fieldset>
+      <label className="wf-field">
+        <span className="wf-field-label">Fixer runs in</span>
+        <select value={c.where === 'step' ? 'step' : 'new'} disabled={disabled} onChange={(e) => set(workFindingsWherePicked(c, e.target.value === 'step' ? 'step' : 'new'))}>
+          <option value="new">A new tab</option>
+          <option value="step">A tab a step started</option>
+        </select>
+      </label>
+      {c.where === 'step' ? (
+        <>
+          <SessionSourceSelect value={text(c.stepFrom)} sources={sessionSources(draft, node.id)} disabled={disabled} onChange={(stepFrom) => set({ stepFrom, ...(Object.hasOwn(c, 'agent') ? { agent: undefined } : {}) })} />
+          <AgentKeySelect from={text(c.stepFrom)} nodes={draft.nodes} value={text(c.agent)} disabled={disabled} onChange={(agent) => set({ agent })} />
+        </>
+      ) : (
+        <>
+          <label className="wf-field">
+            <span className="wf-field-label">Session type</span>
+            <select value={typeId} disabled={disabled} onChange={(e) => set(sessionTypePicked(e.target.value))}>
+              <option value="">None</option>
+              {typeId !== '' && !types?.some((t) => t.id === typeId) && <option value={typeId}>{typeId} (not in this project)</option>}
+              {(types ?? []).map((t) => (
+                <option key={t.id} value={t.id}>
+                  {t.name}
+                </option>
+              ))}
+            </select>
+          </label>
+          <ExpressionField label="Session title" kind="template" value={text(c.title)} scope={scope} disabled={disabled} onChange={(v) => set({ title: v === '' ? undefined : v }, 'title')} placeholder="Optional" />
+          <AgentChoice llm={c.llm as LlmSelection | undefined} disabled={disabled} onChange={(llm) => set({ llm })} />
+        </>
+      )}
+      <ExpressionField
+        label="Prompt, sent once per finding"
+        kind="template"
+        multiline
+        value={text(c.prompt)}
+        scope={promptScope}
+        disabled={disabled}
+        onChange={(v) => set({ prompt: v }, 'prompt')}
+        hint="finding.severity, .title, .detail, .file, .line, .location and .agent are this finding's (text, empty when the agent gave none)."
+      />
+      <NumberField label="Time limit per finding (minutes, default 60)" value={c.timeoutMinutes} disabled={disabled} onChange={(v) => set({ timeoutMinutes: v }, 'timeoutMinutes')} />
     </>
   )
 }
