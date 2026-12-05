@@ -63,6 +63,17 @@ export type TriggerKind = (typeof TRIGGER_KINDS)[number]
 export const PR_TRIGGER_EVENTS = ['checksFailed', 'checksPassed', 'comments', 'conflict', 'merged', 'closed', 'approved', 'changesRequested'] as const
 export type PrTriggerEvent = (typeof PR_TRIGGER_EVENTS)[number]
 
+/** Workflows W5: a ticket's kind of status (Linear's state types), and its priority */
+export const TICKET_STATUS_KINDS = ['triage', 'backlog', 'unstarted', 'started', 'completed', 'canceled'] as const
+export type TicketStatusKind = (typeof TICKET_STATUS_KINDS)[number]
+export const TICKET_PRIORITIES = ['none', 'urgent', 'high', 'medium', 'low'] as const
+export type TicketPriority = (typeof TICKET_PRIORITIES)[number]
+/** Workflows W5: a pull request's values as a run reads them */
+export const PR_STATES = ['open', 'merged', 'closed'] as const
+export const PR_MERGEABLE = ['mergeable', 'conflicting', 'unknown'] as const
+export const PR_CHECKS = ['none', 'pending', 'passing', 'failing'] as const
+export const PR_REVIEWS = ['approved', 'changesRequested', 'none'] as const
+
 /** Who started a run: a hand run's caller (user, mcp, trek), or the event source that started it (W3a; W3c: ticket) */
 export const RUN_BY = ['user', 'mcp', 'trek', 'schedule', 'pr', 'task', 'ticket'] as const
 export type RunBy = (typeof RUN_BY)[number]
@@ -291,6 +302,8 @@ export interface StepRecord {
   decision?: DecisionRecord
   /** W4a: a Request decision answered over MCP (its outputs' `answeredBy` is then `mcp`) */
   answeredBy?: { kind: 'mcp' } & RunCaller
+  /** W5: when this step read its ticket or PR (ms; a cached read keeps the read's own time) */
+  reads?: { ticket?: number; pr?: number }
   startedAt: number
   endedAt?: number
 }

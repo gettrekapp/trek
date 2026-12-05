@@ -8,6 +8,7 @@ import type { PluginManifest, PluginSettingValues } from './manifest.ts'
 import type { TicketProvider, TicketStatusChoice } from './tickets.ts'
 import type { ParsedPr, PromptHint, PrProvider, PrView } from './pullRequests.ts'
 import type { TeardownItem, WorktreeOp } from '../teardown.ts'
+import type { TicketPriority, TicketStatusKind } from '../model/workflows.ts'
 export type { TeardownItem, WorktreeOp } from '../teardown.ts'
 export type { TicketStatusChoice } from './tickets.ts'
 
@@ -161,6 +162,22 @@ export interface TicketStatusOf {
   statusId?: string
 }
 
+/** A ticket as a workflow step reads it (Workflows W5): `ticket.*` beyond its id */
+export interface TicketDetails {
+  title: string
+  /** '' when it has none */
+  description: string
+  /** The status's name, as the tracker spells it ('In Review') */
+  status: string
+  statusKind: TicketStatusKind
+  /** The assignee's display name; null when unassigned */
+  assignee: string | null
+  /** The assignee is the tracker's signed-in user (the key's owner) */
+  assignedToMe: boolean
+  labels: string[]
+  priority: TicketPriority
+}
+
 /**
  * A ticket provider's server-side writes for workflows (Workflows W3b) and its status read for the ticket
  * trigger's watch (W3c: `statusesOf`), beside its TicketProvider on the same plugin; every method optional. Rejects with the step's text as the message: `NOT_CONFIGURED`
@@ -180,6 +197,12 @@ export interface TicketWriter {
    * key, UPSTREAM when the tracker fails; an abort as it came. Reads only: never writes, never caches.
    */
   statusesOf?(ids: string[], signal?: AbortSignal): Promise<Record<string, TicketStatusOf>>
+  /**
+   * The tickets' details now (Workflows W5: a step reading `ticket.*`), keyed by the ids asked; a ticket the provider
+   * can't see (or that isn't its own) is left out. NOT_CONFIGURED without a key, UPSTREAM when the tracker fails (or
+   * sends a status kind outside TICKET_STATUS_KINDS); an abort as it came. Reads only, never caches the ticket.
+   */
+  detailsOf?(ids: string[], signal?: AbortSignal): Promise<Record<string, TicketDetails>>
 }
 
 /** A worktree as a plugin sees it (plugins E1): host.worktree(s) and the worktree lifecycle's hooks. Read only. */
