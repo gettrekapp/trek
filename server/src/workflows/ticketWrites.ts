@@ -1,11 +1,12 @@
-// Workflows W3b: the writes a workflow's steps make outside Trek (a ticket's status, a pull request
-// comment), through the project's ticket and PR providers. Core names no tracker or host: it picks the
+// Workflows W3b/W5: the writes and reads a workflow's steps make outside Trek (a ticket's status, a pull request
+// comment; W5: a ticket's details, a pull request's state), through the project's ticket and PR providers. Core names no tracker or host: it picks the
 // provider that owns the ticket id or the link, and turns a provider's failure into a step error's
 // text. Shared by the workflow env (env.ts) and `workflow.ticketStatuses`.
 import type { TicketStatuses } from '../../../src/shared/model/workflows.ts'
-import type { TicketWriter } from '../../../src/shared/plugins/server.ts'
+import type { TicketDetails, TicketWriter } from '../../../src/shared/plugins/server.ts'
 import { prOwner, safeParse } from '../../../src/shared/plugins/pullRequests.ts'
 import { ticketOwner } from '../../../src/shared/tickets.ts'
+import { prRemote, type PrRemote } from '../../../src/shared/workflows/reads.ts'
 import type { V2Context } from '../v2.ts'
 
 export type WritesContext = Pick<V2Context, 'projects' | 'plugins'>
@@ -107,4 +108,73 @@ export async function commentOnPr(ctx: WritesContext, projectId: string, url: st
     throw new Error(writeFailure(err, label))
   }
   return typeof r?.url === 'string' && r.url !== '' ? { url: r.url } : {}
+}
+
+/** W5: how long a step waits for its ticket or PR read */
+export const READ_TIMEOUT_MS = 15_000
+
+class ReadTimedOut extends Error {
+  constructor() {
+    super('timed out')
+  }
+}
+
+/**
+ * `work` with its own signal: aborted with `outer` (rejecting with its reason), or after `ms` (rejecting
+ * with ReadTimedOut), even when `work` ignores its signal. The timer and listeners never outlive the call.
+ */
+async function withTimeout<T>(work: (signal: AbortSignal) => Promise<T>, ms: number, outer?: AbortSignal): Promise<T> {
+  outer?.throwIfAborted()
+  const c = new AbortController()
+  const onAbort = (): void => c.abort(outer?.reason)
+  outer?.addEventListener('abort', onAbort, { once: true })
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const timedOut = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      const e = new ReadTimedOut()
+      c.abort(e)
+      reject(e)
+    }, ms)
+  })
+  const cancelled = new Promise<never>((_, reject) => c.signal.addEventListener('abort', () => reject(c.signal.reason), { once: true }))
+  try {
+    return await Promise.race([work(c.signal), timedOut, cancelled])
+  } finally {
+    clearTimeout(timer)
+    outer?.removeEventListener('abort', onAbort)
+  }
+}
+
+/** W5: the ticket's details through the provider that owns its id (as setTicketStatus picks it); rejects with the step error's text */
+export async function readTicket(ctx: WritesContext, projectId: string, ticketId: string, signal?: AbortSignal, timeoutMs = READ_TIMEOUT_MS): Promise<TicketDetails> {
+  const provider = ticketOwner(ctx.plugins?.ticketProviders(projectId) ?? [], ticketId)
+  if (!provider) throw new Error(`no ticket provider knows ${ticketId}`)
+  const label = nameOf(ctx, provider.id)
+  const writer = writerOf(ctx, projectId, provider.id)
+  const read = writer?.detailsOf
+  if (!writer || typeof read !== 'function') throw new Error(`${label} can't read tickets yet`)
+  let answer: Record<string, TicketDetails> | undefined
+  try {
+    answer = await withTimeout((s) => read.call(writer, [ticketId], s), timeoutMs, signal)
+  } catch (err) {
+    if (signal?.aborted) throw err // a cancel stays a cancel
+    throw new Error(`Couldn't read ${ticketId}: ${err instanceof ReadTimedOut ? 'timed out' : writeFailure(err, label)}`)
+  }
+  const found = answer && Object.hasOwn(answer, ticketId) ? answer[ticketId] : undefined
+  if (!found) throw new Error(`Couldn't read ${ticketId}: ${label} can't see it`)
+  return found
+}
+
+/** W5: the PR as `pr.*` reads it, through the provider that owns the link; rejects with the step error's text */
+export async function readPr(ctx: WritesContext, projectId: string, url: string, signal?: AbortSignal, timeoutMs = READ_TIMEOUT_MS): Promise<PrRemote> {
+  const owner = prOwner(ctx.plugins?.prProviders(projectId) ?? [], url)
+  const pr = owner ? safeParse(owner, url) : null
+  if (!owner || !pr) throw new Error(`no pull request provider knows ${url}`)
+  const label = nameOf(ctx, owner.id)
+  try {
+    return prRemote(await withTimeout((s) => owner.read(pr, s), timeoutMs, signal))
+  } catch (err) {
+    if (signal?.aborted) throw err // a cancel stays a cancel
+    throw new Error(`Couldn't read PR ${pr.label}: ${err instanceof ReadTimedOut ? 'timed out' : writeFailure(err, label)}`)
+  }
 }

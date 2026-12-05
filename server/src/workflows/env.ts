@@ -20,7 +20,7 @@ import { repoIn } from '../projects/model.ts'
 import { shellLaunch } from '../sessions/launch.ts'
 import { dispatchV2, type V2Context } from '../v2.ts'
 import { decideAvailability } from './decideStatus.ts'
-import { commentOnPr, setTicketStatus, ticketStatuses } from './ticketWrites.ts'
+import { commentOnPr, readPr, readTicket, setTicketStatus, ticketStatuses } from './ticketWrites.ts'
 import type { WorkflowEnv } from './nodes.ts'
 
 type Shell = WorkflowEnv['shell']
@@ -329,6 +329,11 @@ export function createWorkflowEnv(ctx: V2Context, options: WorkflowEnvOptions = 
 
     prs: {
       comment: (projectId, url, body, signal) => commentOnPr(ctx, projectId, url, body, signal)
+    },
+
+    reads: {
+      ticket: (projectId, ticketId, signal) => readTicket(ctx, projectId, ticketId, signal),
+      pr: (projectId, url, signal) => readPr(ctx, projectId, url, signal)
     },
 
     recordWorktree(projectId, entry, reason) {

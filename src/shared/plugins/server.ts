@@ -170,7 +170,7 @@ export interface TicketDetails {
   /** The status's name, as the tracker spells it ('In Review') */
   status: string
   statusKind: TicketStatusKind
-  /** The assignee's display name; null when unassigned */
+  /** The assignee's display name; null when unassigned; '' when the tracker gives no name */
   assignee: string | null
   /** The assignee is the tracker's signed-in user (the key's owner) */
   assignedToMe: boolean
