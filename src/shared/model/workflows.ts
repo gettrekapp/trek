@@ -352,6 +352,11 @@ export interface StepRecord {
   answeredBy?: { kind: 'mcp' } & RunCaller
   /** W5: when this step read its ticket or PR (ms; a cached read keeps the read's own time) */
   reads?: { ticket?: number; pr?: number }
+  /**
+   * W6b: a Promote step's promote began then (ms; stored just before it starts). Recovery puts a running Promote step
+   * without it back in its queue (it was only looking); with it, the step is interrupted as other side effects are
+   */
+  promotingAt?: number
   startedAt: number
   endedAt?: number
 }

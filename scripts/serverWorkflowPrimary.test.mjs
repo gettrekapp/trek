@@ -67,7 +67,7 @@ function setup(workflows, { env: more = {} } = {}) {
   const runs = new WorkflowRunStore(tempDir())
   let clock = 1_000
   const timers = []
-  const git = { main: 'main', main2: 'main', dirty: false, failPromote: null, failDemote: null, hold: null, freeGate: null, shellExit: 0, shellHang: false, promotes: [], demotes: [], looks: 0 }
+  const git = { main: 'main', main2: 'main', dirty: false, failPromote: null, failDemote: null, hold: null, freeGate: null, freeThrows: null, shellExit: 0, shellHang: false, promotes: [], demotes: [], looks: 0 }
   const calls = []
   const shells = []
   let sessions = 0
@@ -88,6 +88,7 @@ function setup(workflows, { env: more = {} } = {}) {
     async primaryFree(_p, repositoryId) {
       git.looks++
       if (git.freeGate) await git.freeGate(git.looks)
+      if (git.freeThrows) throw new Error(git.freeThrows)
       return repositoryId === 'r2' ? git.main2 === 'main' : git.main === 'main' && !git.dirty
     },
     async promote(_p, worktreeId, reason) {
@@ -128,11 +129,12 @@ function setup(workflows, { env: more = {} } = {}) {
     ...more
   }
   let ids = 0
+  const logs = []
   const make = () => new WorkflowEngine({
-    projects, runs, env, handlers: NODE_HANDLERS, newId: () => `run${++ids}`,
+    projects, runs, env, handlers: NODE_HANDLERS, newId: () => `run${++ids}`, log: (m) => logs.push(m),
     timers: { set: (fn, ms) => { const t = { fn, at: clock + ms }; timers.push(t); return t }, clear: (t) => { t.cleared = true } }
   })
-  const s = { engine: make(), projects, runs, git, calls, shells, project: () => projects.require('p1') }
+  const s = { engine: make(), projects, runs, git, calls, shells, logs, timers, project: () => projects.require('p1') }
   s.tick = async (ms) => {
     clock += ms
     for (const t of timers.filter((x) => !x.cleared && !x.fired && x.at <= clock)) { t.fired = true; t.fn() }
@@ -451,4 +453,173 @@ test('workflowRun.get says a waiting run\'s place in line without storing it', a
   const got = workflowHandlers['workflowRun.get']({ projectId: 'p1', runId: b }, ctx)
   assert.equal(got.run.wait.position, 2)
   assert.equal(s.run(b).wait.position, undefined)
+})
+
+test('a restart before the promote began puts the run back in line with its queuedAt; then it is taken', async () => {
+  const s = setup([line([node('pr', 'action.promote', { timeoutMinutes: 5 }), ask()])])
+  const g = gate()
+  s.git.freeGate = (n) => (n === 1 ? g.p : null)
+  await s.tick(500)
+  const a = s.start(SUBJECT)
+  await until(() => s.git.looks === 1, 'A looks (held)')
+  await s.tick(20_000)
+  // Busy by the restart, so the re-armed wait stays in line
+  s.git.main = 'other'
+  s.restart()
+  g.open()
+  await settle()
+  const run = s.run(a)
+  assert.equal(run.status, 'waiting')
+  assert.deepEqual(run.wait, { kind: 'primary', repositoryId: 'r1', queuedAt: 1500, timeoutAt: 1500 + 5 * 60_000 })
+  assert.equal(run.steps.length, 2)
+  assert.equal(run.steps.at(-1).status, 'waiting')
+  assert.equal(run.steps.at(-1).promotingAt, undefined)
+  s.git.main = 'main'
+  await s.engine.onWorktreeChange('p1', 'r1')
+  await until(() => s.run(a).wait?.kind === 'decision', 'taken after the restart')
+  assert.deepEqual(s.git.promotes.map(([w]) => w), ['wt1'])
+})
+
+test('a restart before the promote began, after its time limit: the rebuilt wait times out at once', async () => {
+  const s = setup([line([node('pr', 'action.promote', { timeoutMinutes: 5 }), ask()])])
+  const g = gate()
+  s.git.freeGate = (n) => (n === 1 ? g.p : null)
+  const a = s.start(SUBJECT)
+  await until(() => s.git.looks === 1, 'A looks (held)')
+  await s.tick(6 * 60_000)
+  s.restart()
+  g.open()
+  await s.tick(0)
+  const run = await s.engine.settled('p1', a)
+  assert.equal(run.status, 'failed')
+  assert.equal(run.error, "pr: the main checkout wasn't free within 5 minutes")
+  assert.deepEqual(s.git.promotes, [])
+})
+
+test('a restart once the promote began interrupts the step (promotingAt is set before env.promote)', async () => {
+  const s = setup([line([node('pr', 'action.promote'), ask()])])
+  const g = gate()
+  s.git.hold = g.p
+  const a = s.start(SUBJECT)
+  await until(() => s.git.looks === 1, 'A looks')
+  await settle()
+  assert.equal(s.run(a).steps.at(-1).promotingAt, 1000, 'stored before the promote starts')
+  s.restart()
+  await settle()
+  const run = s.run(a)
+  assert.equal(run.status, 'failed')
+  assert.equal(run.error, 'pr: the server stopped during this step')
+  assert.equal(run.steps.at(-1).status, 'interrupted')
+  s.git.hold = null
+  g.open()
+  await settle()
+})
+
+test('a run cancelled while its Promote only looks frees its turn at once and never promotes', async () => {
+  const s = setup([line([node('pr', 'action.promote'), ask()])])
+  const g = gate()
+  s.git.freeGate = (n) => (n === 1 ? g.p : null)
+  const a = s.start(SUBJECT)
+  await until(() => s.git.looks === 1, 'A looks (held)')
+  const b = s.start(OTHER)
+  await until(() => s.run(b).wait?.kind === 'primary', 'B waits behind A\'s turn')
+  s.engine.cancel('p1', a)
+  await until(() => s.run(b).wait?.kind === 'decision', 'B takes it before A\'s look returns')
+  g.open()
+  await settle()
+  assert.deepEqual(s.git.promotes.map(([w]) => w), ['wt2'], "A's handler saw the cancel before promoting")
+  assert.equal(s.run(a).status, 'cancelled')
+  assert.equal(s.run(a).steps.at(-1).promotingAt, undefined)
+})
+
+test('a woken run whose own look says busy goes back in line, still first, without waking again at once', async () => {
+  const s = setup([line([node('pr', 'action.promote', { timeoutMinutes: 5 }), ask()])])
+  s.git.main = 'other'
+  const a = s.start(SUBJECT)
+  await until(() => s.run(a).wait?.kind === 'primary', 'A waits')
+  const before = s.git.looks
+  // The queue's look sees it free; by A's own look someone has taken it again
+  s.git.main = 'main'
+  s.git.freeGate = (n) => { if (n === before + 2) s.git.main = 'other'; return null }
+  await s.engine.onWorktreeChange('p1', 'r1')
+  await until(() => s.git.looks === before + 2, 'A looked')
+  // Free again at once: a re-check right after A's release would wake it again; only the poll or a nudge may
+  s.git.main = 'main'
+  s.git.freeGate = null
+  await settle()
+  assert.equal(s.git.looks, before + 2, 'no look right after the release')
+  const run = s.run(a)
+  assert.deepEqual(run.wait, { kind: 'primary', repositoryId: 'r1', queuedAt: 1000, timeoutAt: 301_000 })
+  assert.equal(run.steps.length, 2)
+  assert.equal(primaryPosition(run, s.runs.active()), 1)
+  await s.tick(10_000)
+  await until(() => s.run(a).wait?.kind === 'decision', 'the poll wakes it')
+})
+
+test("primaryFree failing: the step waits instead of failing; the queue logs it once until a look works", async () => {
+  const s = setup([line([node('pr', 'action.promote'), ask()])])
+  s.git.freeThrows = 'git status failed'
+  const a = s.start(SUBJECT)
+  await until(() => s.run(a).wait?.kind === 'primary', 'A waits')
+  await s.tick(10_000)
+  await s.tick(10_000)
+  const logged = () => s.logs.filter((m) => m.includes('git status failed')).length
+  assert.equal(logged(), 1)
+  s.git.freeThrows = null
+  s.git.main = 'other'
+  await s.tick(10_000)
+  s.git.freeThrows = 'again'
+  await s.tick(10_000)
+  assert.equal(s.logs.filter((m) => m.includes('again')).length, 1, 'logged again after a look that worked')
+  s.git.freeThrows = null
+  s.git.main = 'main'
+  await s.tick(10_000)
+  await until(() => s.run(a).wait?.kind === 'decision', 'taken')
+})
+
+test('stop() clears the poll; forgetProject drops the project\'s woken runs', async () => {
+  const s = setup([line([node('pr', 'action.promote'), ask()])])
+  s.git.main = 'other'
+  const a = s.start(SUBJECT)
+  await until(() => s.run(a).wait?.kind === 'primary', 'A waits')
+  const poll = s.engine.poll
+  assert.ok(poll)
+  s.engine.stop()
+  assert.equal(s.engine.poll, undefined)
+  assert.equal(poll.cleared, true)
+  const t = setup([line([node('pr', 'action.promote'), ask()])])
+  t.git.main = 'other'
+  const b = t.start(SUBJECT)
+  await until(() => t.run(b).wait?.kind === 'primary', 'B waits')
+  t.engine.moving.add(b)
+  t.git.main = 'main'
+  await t.engine.onWorktreeChange('p1', 'r1')
+  assert.equal(t.engine.woken.size, 1)
+  t.engine.forgetProject('p1')
+  assert.equal(t.engine.woken.size, 0)
+  assert.equal(t.engine.taking.size, 0)
+})
+
+test('a wake whose save fails takes no turn and keeps the timer: the next look wakes it', async () => {
+  const s = setup([line([node('pr', 'action.promote', { timeoutMinutes: 5 }), ask()])])
+  s.git.main = 'other'
+  const a = s.start(SUBJECT)
+  await until(() => s.run(a).wait?.kind === 'primary', 'A waits')
+  const save = s.runs.save.bind(s.runs)
+  let failed = 0
+  s.runs.save = (run) => {
+    if (failed === 0 && run.id === a && run.status === 'running') { failed++; throw new Error('disk full') }
+    return save(run)
+  }
+  s.git.main = 'main'
+  await s.engine.onWorktreeChange('p1', 'r1')
+  await settle()
+  assert.equal(failed, 1)
+  assert.equal(s.engine.taking.size, 0, 'no stale turn')
+  assert.equal(s.engine.woken.size, 0)
+  assert.ok(s.engine.armed.has(a), 'its time limit is still armed')
+  assert.equal(s.run(a).wait?.kind, 'primary')
+  assert.ok(s.logs.some((m) => m.includes('disk full')))
+  await s.tick(10_000)
+  await until(() => s.run(a).wait?.kind === 'decision', 'the poll wakes it')
 })

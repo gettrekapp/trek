@@ -172,6 +172,11 @@ export interface PrimaryQueue {
    * within this step.
    */
   claim(repositoryId: string, queuedAt: number): boolean
+  /**
+   * The promote begins now: called after the step's last abort check and right before env.promote. The step records
+   * `promotingAt` (stored), so a restart from here interrupts it, and a cancel from here keeps the turn until it returns
+   */
+  promoting(): void
 }
 
 export interface NodeRunContext {
@@ -209,7 +214,8 @@ const nonEmpty = (text: string, label: string): string => {
   if (text === '') throw new StepError(`${label} is empty in this run`)
   return text
 }
-const minutes = (v: unknown, fallback: number): number => (Number.isInteger(v) ? (v as number) : fallback)
+/** A step's whole-minutes setting, or `fallback` (the engine rebuilds a Promote's wait with it) */
+export const minutes = (v: unknown, fallback: number): number => (Number.isInteger(v) ? (v as number) : fallback)
 /** The reason a run's changes are recorded with (the history's `reason`): the engine's automatic return uses it too */
 export const runReason = (run: Pick<WorkflowRun, 'workflowName' | 'id'>): string => `workflow ${run.workflowName} run ${run.id}`
 const reasonOf = (ctx: NodeRunContext): string => runReason(ctx.run)
@@ -462,13 +468,18 @@ const promoteStep: NodeHandler = {
     if (!branch) throw new StepError('the worktree has no branch (detached HEAD)')
     if (!ctx.env.primaryFree || !ctx.env.promote || !ctx.primary) throw new StepError("this server can't promote from a workflow")
     const repositoryId = found.repo.id
-    const queuedAt = ctx.woken?.queuedAt ?? ctx.env.now()
+    // Its place in line is the step's own start, so recovery can rebuild the wait from the step record
+    const step = ctx.run.steps?.at(-1)
+    const queuedAt = ctx.woken?.queuedAt ?? (step?.nodeId === ctx.node.id ? step.startedAt : undefined) ?? ctx.env.now()
     const timeoutAt = ctx.woken?.timeoutAt ?? queuedAt + minutes(ctx.node.config.timeoutMinutes, 60) * 60_000
     const wait: NodeResult = { wait: { kind: 'primary', repositoryId, queuedAt, timeoutAt }, inputs: { branch } }
     if (!ctx.primary.claim(repositoryId, queuedAt)) return wait
-    if (!(await ctx.env.primaryFree(ctx.project.id, repositoryId))) return wait
-    // Cancelled while it looked: nothing was promoted
+    // A look that fails is "not free": the step waits (the queue's own looks log the failure)
+    const free = await ctx.env.primaryFree(ctx.project.id, repositoryId).catch(() => false)
+    if (!free) return wait
+    // Cancelled while it looked: nothing was promoted. Nothing may come between this check and the promote's start
     ctx.signal?.throwIfAborted()
+    ctx.primary.promoting()
     const r = await ctx.env.promote(ctx.project.id, found.worktree.id, reasonOf(ctx), ctx.signal)
     const ignored = r.ignoredCount === 1 ? 'deleted 1 ignored file or folder with the worktree' : `deleted ${r.ignoredCount} ignored files and folders with the worktree`
     return {
