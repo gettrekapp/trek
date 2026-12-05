@@ -3,15 +3,15 @@
 // session events and timers resume it. One loop per run; runs are independent. Nothing a handler
 // or the store throws escapes: a step fails, or the run fails with an internal error.
 import type { Project } from '../../../src/shared/model/types'
-import type { NodeKind, PendingWorkflowDecision, RunBy, RunCaller, RunSubject, RunTrigger, RunTriggerFields, StepRecord, WorkflowNode, WorkflowRun, WorkflowRunSummary } from '../../../src/shared/model/workflows.ts'
-import { MAX_RUN_INPUT_TEXT, MAX_RUN_STEPS, MAX_TRIGGER_PROBLEM } from '../../../src/shared/model/workflows.ts'
+import type { NodeKind, PendingWorkflowDecision, RunBy, RunCaller, RunPrimary, RunSubject, RunTrigger, RunTriggerFields, StepRecord, WorkflowNode, WorkflowRun, WorkflowRunSummary } from '../../../src/shared/model/workflows.ts'
+import { MAX_RUN_INPUT_TEXT, MAX_RUN_NOTE, MAX_RUN_NOTES, MAX_RUN_STEPS, MAX_TRIGGER_PROBLEM } from '../../../src/shared/model/workflows.ts'
 import { NODE_DEFS, portsOf, triggerNeedsWorktree } from '../../../src/shared/workflows/registry.ts'
 import { validateWorkflow } from '../../../src/shared/workflows/validate.ts'
 import { codedError } from '../errors.ts'
 import type { HistoryStore } from '../history/store.ts'
 import type { ProjectState } from '../projects/state.ts'
 import { findWorkflow } from './model.ts'
-import { NODE_HANDLERS, messageOf, type NodeHandler, type NodeResult, type NodeRunContext, type WaitEvent, type WorkflowEnv } from './nodes.ts'
+import { NODE_HANDLERS, giveBack, messageOf, minutes, runReason, type NodeHandler, type NodeResult, type NodeRunContext, type PrimaryTurn, type WaitEvent, type WorkflowEnv } from './nodes.ts'
 import { isActive, type WorkflowRunStore } from './runStore.ts'
 import { linkedOf, runValues, subjectWorktree, type RemoteValues } from './values.ts'
 import { remoteReads } from '../../../src/shared/workflows/reads.ts'
@@ -63,6 +63,8 @@ const BUSY: ReadonlySet<string> = new Set(['working', 'attention'])
 const MAX_TIMER_MS = 2 ** 31 - 1
 /** W5: a run reuses its ticket or PR read for this long */
 export const READ_CACHE_MS = 30_000
+/** W6b: how often runs waiting for a main checkout look again (besides worktree changes) */
+export const PRIMARY_POLL_MS = 10_000
 const CANT_READ = "this server can't read tickets or pull requests"
 const bad = (m: string): Error => codedError('BAD_REQUEST', m)
 
@@ -89,6 +91,21 @@ export class WorkflowEngine {
   private readonly stepping = new Map<string, { projectId: string; controller: AbortController }>()
   /** runId → its last ticket and PR reads (W5): reused for READ_CACHE_MS, dropped when the run ends */
   private readonly readCache = new Map<string, ReadCache>()
+  /** W6b: `projectId\nrepositoryId` → the run taking that main checkout now (claimed it in this step; released when the step ends) */
+  private readonly taking = new Map<string, string>()
+  /** W6b: keys whose waiting runs are being looked at now, and keys to look at again once that is done */
+  private readonly checking = new Set<string>()
+  private readonly recheck = new Set<string>()
+  /** W6b: runIds woken from a primary wait: their next loop runs that Promote step again, in its own record */
+  private readonly woken = new Map<string, PrimaryTurn & { projectId: string }>()
+  /** W6b: keys whose last queue look failed (logged once until a look works) */
+  private readonly freeFailed = new Set<string>()
+  /** W6b: the poll's timer while any run waits for a main checkout */
+  private poll: unknown
+  /** W6b: runId → the kind of the step whose handler runs now (a Promote or Return may still change the subject or hold) */
+  private readonly inFlight = new Map<string, NodeKind>()
+  /** W6b: runId → its automatic return while it runs (settled() and notify wait for it) */
+  private readonly returning = new Map<string, Promise<void>>()
   private stopped = false
 
   constructor(deps: EngineDeps) {
@@ -145,13 +162,14 @@ export class WorkflowEngine {
   }
 
   /**
-   * Resolves when the run next stops moving (waiting, queued or ended); at once, with the stored run,
-   * when no loop is moving it (a running run before recover() or after stop() included)
+   * Resolves when the run next stops moving (waiting, queued or ended, and any automatic return done); at once, with
+   * the stored run, when no loop is moving it (a running run before recover() or after stop() included)
    */
   settled(projectId: string, runId: string): Promise<WorkflowRun> {
     const run = this.deps.runs.get(projectId, runId)
     if (!run) return Promise.reject(codedError('NOT_FOUND', `No workflow run with id "${runId}"`))
-    if (!this.moving.has(runId)) return Promise.resolve(run)
+    // W6b: an ended run giving its main checkout back settles once that is done
+    if (!this.moving.has(runId) && !this.returning.has(runId)) return Promise.resolve(run)
     return new Promise((resolve) => this.waiters.set(runId, [...(this.waiters.get(runId) ?? []), resolve]))
   }
 
@@ -232,6 +250,14 @@ export class WorkflowEngine {
   }
 
   /**
+   * W6b: a worktree of the repository changed (its HEAD moved, one was added or removed): the runs waiting for its main
+   * checkout look again. Never rejects.
+   */
+  onWorktreeChange(projectId: string, repositoryId: string): Promise<void> {
+    return this.checkKey(primaryKey(projectId, repositoryId))
+  }
+
+  /**
    * On server start: rebuilds the projects' run summaries from the store, then re-arms waiting runs,
    * resumes or fails running ones and starts queued ones. Runs this engine already moves or has
    * armed (started by a client before recover() was called) are left alone.
@@ -243,12 +269,17 @@ export class WorkflowEngine {
       try {
         if (run.status === 'waiting' && run.wait) this.arm(run)
         else if (run.status === 'waiting') this.interrupt(run)
-        else if (run.status === 'queued') this.startQueued(run.projectId, run.workflowId, keyOf(run))
+        // W6b: not while a run of its key that ended still holds a main checkout (its return starts it)
+        else if (run.status === 'queued') {
+          if (!this.endedHolder(run.projectId, run.workflowId, keyOf(run))) this.startQueued(run.projectId, run.workflowId, keyOf(run))
+        }
         else this.recoverRunning(run)
       } catch (err) {
         this.internalError(run, err)
       }
     }
+    // W6b: after the active runs (a run interrupted above that holds a main checkout is already giving it back)
+    this.recoverHolds()
   }
 
   /** Each project's workflowRuns and each workflow's lastRun as the store has them (a set-aside runs file or a crash leaves no phantom runs) */
@@ -277,10 +308,31 @@ export class WorkflowEngine {
     }
   }
 
+  /** W6b: whether an ended run of the workflow's key still holds a main checkout or is giving it back */
+  private endedHolder(projectId: string, workflowId: string, key: string | null): boolean {
+    return this.deps.runs.list(projectId, workflowId).some((r) => !isActive(r) && keyOf(r) === key && (r.primary !== undefined || this.returning.has(r.id)))
+  }
+
+  /** W6b, recover()'s last part: runs that ended holding a main checkout (the server stopped during their return) give it back */
+  private recoverHolds(): void {
+    for (const { id: projectId } of this.deps.projects.list()) {
+      let stored: WorkflowRun[]
+      try {
+        stored = this.deps.runs.list(projectId)
+      } catch (err) {
+        this.log(`[workflows] project ${projectId}: could not read its runs: ${messageOf(err)}`)
+        continue
+      }
+      for (const r of stored) if (!isActive(r) && r.primary) this.autoReturn(r)
+    }
+  }
+
   stop(): void {
     this.stopped = true
     for (const h of this.armed.values()) this.timers.clear(h)
     this.armed.clear()
+    if (this.poll !== undefined) this.timers.clear(this.poll)
+    this.poll = undefined
     for (const runId of [...this.stepping.keys()]) this.abortStep(runId)
   }
 
@@ -289,6 +341,9 @@ export class WorkflowEngine {
     for (const [runId, s] of [...this.stepping]) if (s.projectId === projectId) this.abortStep(runId)
     for (const run of this.deps.runs.active()) if (run.projectId === projectId) this.disarm(run.id)
     for (const [runId, c] of [...this.readCache]) if (c.projectId === projectId) this.readCache.delete(runId)
+    for (const [key] of [...this.taking]) if (key.startsWith(`${projectId}\n`)) this.taking.delete(key)
+    for (const [runId, w] of [...this.woken]) if (w.projectId === projectId) this.woken.delete(runId)
+    for (const key of [...this.freeFailed]) if (key.startsWith(`${projectId}\n`)) this.freeFailed.delete(key)
   }
 
   private abortStep(runId: string): void {
@@ -349,46 +404,79 @@ export class WorkflowEngine {
 
   private async advance(run: WorkflowRun): Promise<void> {
     while (run.status === 'running' && !this.stopped) {
-      const node = this.nextNode(run)
-      const last = run.steps.at(-1)
-      if (!node) return this.end(run, 'failed', `${last?.nodeId}: nothing is connected to ${last?.port}`)
-      if (run.steps.length >= MAX_RUN_STEPS) return this.end(run, 'failed', `step limit reached (${MAX_RUN_STEPS})`)
-      const step: StepRecord = { nodeId: node.id, kind: node.kind, status: 'running', startedAt: this.deps.env.now() }
-      run.steps.push(step)
-      this.save(run)
-      let result: NodeResult
-      const controller = new AbortController()
-      this.stepping.set(run.id, { projectId: run.projectId, controller })
       try {
-        // W5: a failed read fails the step, as its handler would (On error applies). A step that reads
-        // nothing doesn't wait here, so it moves on as it did before W5
-        const need = remoteReads(node)
-        const remote = need.ticket || need.pr ? await this.remoteFor(run, need, step, controller.signal) : {}
-        // Cancelled or stopped while reading (a read that ignores its signal): the step's handler never runs
-        controller.signal.throwIfAborted()
-        result = await this.handlers[node.kind].run(this.contextFor(run, node, controller.signal, remote))
-      } catch (err) {
-        // Stopped (shutdown) mid-step: the abort is what failed it, so it stays running in the store for recovery to interrupt
-        if (this.stopped || !this.stillRunning(run)) return
-        this.failStep(run, node, step, err)
-        continue
+        // W6b: a Promote step woken from its primary wait runs again, in its own record
+        const turn = this.woken.get(run.id)
+        this.woken.delete(run.id)
+        const woken: PrimaryTurn | undefined = turn && { queuedAt: turn.queuedAt, timeoutAt: turn.timeoutAt }
+        const last = run.steps.at(-1)
+        let node: WorkflowNode | undefined
+        let step: StepRecord
+        if (woken) {
+          node = last && this.nodeOf(run, last.nodeId)
+          if (!last || !node) return this.end(run, 'failed', 'internal error: the waiting step is missing')
+          step = last
+        } else {
+          node = this.nextNode(run)
+          if (!node) return this.end(run, 'failed', `${last?.nodeId}: nothing is connected to ${last?.port}`)
+          if (run.steps.length >= MAX_RUN_STEPS) return this.end(run, 'failed', `step limit reached (${MAX_RUN_STEPS})`)
+          step = { nodeId: node.id, kind: node.kind, status: 'running', startedAt: this.deps.env.now() }
+          run.steps.push(step)
+          this.save(run)
+        }
+        let result: NodeResult
+        const controller = new AbortController()
+        this.stepping.set(run.id, { projectId: run.projectId, controller })
+        try {
+          // W5: a failed read fails the step, as its handler would (On error applies). A step that reads
+          // nothing doesn't wait here, so it moves on as it did before W5
+          const need = remoteReads(node)
+          const remote = need.ticket || need.pr ? await this.remoteFor(run, need, step, controller.signal) : {}
+          // Cancelled or stopped while reading (a read that ignores its signal): the step's handler never runs
+          controller.signal.throwIfAborted()
+          this.inFlight.set(run.id, node.kind)
+          try {
+            result = await this.handlers[node.kind].run(this.contextFor(run, node, controller.signal, remote, woken))
+          } finally {
+            this.inFlight.delete(run.id)
+          }
+        } catch (err) {
+          // Stopped (shutdown) mid-step: the abort is what failed it, so it stays running in the store for recovery to
+          // interrupt. W6b: an ended run (a cancel mid-step) keeps what the step did to its hold, and gives a hold back
+          if (this.stopped || !this.stillRunning(run)) return this.afterEndedMidStep(run, node, step, { error: err })
+          // W6b: a promote that threw promoted nothing: its provisional hold goes
+          if (promoteBegan(node, step)) delete run.primary
+          this.failStep(run, node, step, err)
+          continue
+        } finally {
+          if (this.stepping.get(run.id)?.controller === controller) this.stepping.delete(run.id)
+        }
+        // A step that finished after a stop is kept (a wait is stored, and armed by recover()). W6b: a step that finished
+        // after its run ended (a cancel mid-promote or mid-demote) keeps what it did to the subject and hold, and a hold
+        // the run still has is given back
+        if (!this.stillRunning(run)) return this.afterEndedMidStep(run, node, step, { result })
+        this.apply(run, node, step, result)
       } finally {
-        if (this.stepping.get(run.id)?.controller === controller) this.stepping.delete(run.id)
+        // W6b: a turn at a main checkout lasts one step: promoted, failed or waiting again, it is released here
+        // (the continue and return paths above included)
+        this.releaseTakes(run.id, run)
       }
-      // A step that finished after a stop is kept (a wait is stored, and armed by recover())
-      if (!this.stillRunning(run)) return
-      this.apply(run, node, step, result)
     }
   }
 
   /**
    * The whole run, and the project as it is now (a worktree a step created is there for the next);
    * `remote`: what the step read of its ticket and PR (W5). A resumed step passes none: no resume
-   * handler renders the run's values (its texts were rendered when the step started).
+   * handler renders the run's values (its texts were rendered when the step started). W6b: a running step
+   * may claim a main checkout's turn (a resume can't: it passes no signal); `woken`, a Promote woken from its wait.
    */
-  private contextFor(run: WorkflowRun, node: WorkflowNode, signal?: AbortSignal, remote: RemoteValues = {}): NodeRunContext {
+  private contextFor(run: WorkflowRun, node: WorkflowNode, signal?: AbortSignal, remote: RemoteValues = {}, woken?: PrimaryTurn): NodeRunContext {
     const project = this.deps.projects.require(run.projectId)
-    return { project, run, node, values: runValues(project, run, remote), env: this.deps.env, ...(signal ? { signal } : {}) }
+    return {
+      project, run, node, values: runValues(project, run, remote), env: this.deps.env,
+      ...(signal ? { signal, primary: { claim: (repositoryId: string, queuedAt: number) => this.claim(run, repositoryId, queuedAt), promoting: (provisional: RunPrimary) => this.promoting(run, provisional) } } : {}),
+      ...(woken ? { woken } : {})
+    }
   }
 
   /**
@@ -455,7 +543,14 @@ export class WorkflowEngine {
       return
     }
     Object.assign(step, { status: 'succeeded', port: result.port, endedAt: this.deps.env.now() })
+    const from = run.subject?.worktreeId
     if (result.subject) run.subject = result.subject
+    // W6b: the runs queued behind it on that worktree follow it (a Promote or Return removed the worktree)
+    if (HOLD_KINDS.has(node.kind)) this.followSubject(run, from)
+    // W6b: Promote takes the main checkout, Return gives it back (the next run in line may take it then)
+    const held = run.primary
+    if (result.primary === null) delete run.primary
+    else if (result.primary) run.primary = result.primary
     // W5: the run changed its ticket's status, so its ticket read is stale: the next step reads again
     if (node.kind === 'action.setTicketStatus') delete this.readCache.get(run.id)?.ticket
     if (node.kind === 'logic.end') {
@@ -463,6 +558,7 @@ export class WorkflowEngine {
       return this.end(run, failed ? 'failed' : 'succeeded', failed ? `${node.id}: ended as failed` : undefined)
     }
     this.save(run)
+    if (held && !run.primary) void this.checkKey(primaryKey(run.projectId, held.repositoryId))
   }
 
   private failStep(run: WorkflowRun, node: WorkflowNode, step: StepRecord, err: unknown): void {
@@ -470,10 +566,52 @@ export class WorkflowEngine {
     const outputs = (err as { outputs?: Record<string, unknown> } | null)?.outputs
     const decision = (err as { decision?: StepRecord['decision'] } | null)?.decision
     Object.assign(step, { status: 'failed', error: message, endedAt: this.deps.env.now(), ...(outputs ? { outputs } : {}), ...(decision ? { decision } : {}) })
+    // W6b: a Return that found the main checkout changed: the run holds nothing any more
+    const held = dropsHold(node, err) ? run.primary : undefined
+    if (held) this.dropHold(run, held)
     const onError = node.onError ?? 'fail'
-    if (onError === 'fail') return this.end(run, 'failed', `${node.id}: ${message}`)
-    step.port = onError === 'route' ? 'error' : portsOf(node)[0]
-    this.save(run)
+    if (onError === 'fail') this.end(run, 'failed', `${node.id}: ${message}`)
+    else {
+      step.port = onError === 'route' ? 'error' : portsOf(node)[0]
+      this.save(run)
+    }
+    if (held) void this.checkKey(primaryKey(run.projectId, held.repositoryId))
+  }
+
+  /**
+   * W6b: the run no longer holds its main checkout (it is on another branch now). The run no longer points at the main
+   * checkout (the next run in line may promote into it): it follows its branch to the worktree that has it now (e.g.
+   * returned from a window), or has no worktree (later worktree steps fail). The caller saves.
+   */
+  private dropHold(run: WorkflowRun, held: RunPrimary): { id: string; path: string } | undefined {
+    const from = run.subject?.worktreeId
+    delete run.primary
+    let at: { id: string; path: string } | undefined
+    try {
+      const repo = this.deps.projects.require(run.projectId).repositories.find((r) => r.id === held.repositoryId)
+      at = repo?.worktrees.find((w) => !w.isMain && !w.missing && w.branch === held.branch)
+    } catch {
+      // The project is gone: no worktree to follow
+    }
+    run.subject = at ? { repositoryId: held.repositoryId, worktreeId: at.id } : null
+    this.followSubject(run, from)
+    return at
+  }
+
+  /**
+   * W6b: the run's subject moved from worktree `from` (a Promote, Return, automatic return or dropped hold): the runs of
+   * its workflow queued behind it (same concurrency key) on that worktree follow it, since worktree ids aren't reused and
+   * the old one is gone. Their concurrency key stays. A run left with no worktree leaves them as they are.
+   */
+  private followSubject(run: WorkflowRun, from: string | undefined): void {
+    const to = run.subject
+    if (!from || !to || to.worktreeId === from) return
+    const key = keyOf(run)
+    for (const q of this.deps.runs.active()) {
+      if (q.projectId !== run.projectId || q.workflowId !== run.workflowId || q.status !== 'queued' || keyOf(q) !== key || q.subject?.worktreeId !== from) continue
+      q.subject = { ...to }
+      this.save(q)
+    }
   }
 
   // ——— waiting ———
@@ -507,6 +645,11 @@ export class WorkflowEngine {
         this.save(run)
       }
     }
+    if (wait.kind === 'primary') {
+      // W6b: its timer is its time limit (above); its turn comes from the poll and worktree changes
+      this.schedulePoll()
+      void this.checkKey(primaryKey(run.projectId, wait.repositoryId))
+    }
   }
 
   private disarm(runId: string): void {
@@ -531,6 +674,7 @@ export class WorkflowEngine {
       const node = step && this.nodeOf(run, step.nodeId)
       if (!step || !node) return this.end(run, 'failed', 'internal error: the waiting step is missing')
       run.status = 'running'
+      const wait = run.wait
       delete run.wait
       if (event.kind === 'decision' && event.answeredBy) step.answeredBy = event.answeredBy
       try {
@@ -542,6 +686,8 @@ export class WorkflowEngine {
       }
       if (run.status === 'running') this.kick(run)
       else this.notify(run)
+      // W6b: a primary wait that timed out leaves the queue: the next in line may go
+      if (wait?.kind === 'primary') void this.checkKey(primaryKey(run.projectId, wait.repositoryId))
     } catch (err) {
       this.internalError(stale, err)
     }
@@ -552,6 +698,16 @@ export class WorkflowEngine {
     if (step && step.status === 'waiting') return this.interrupt(run)
     if (step && step.status === 'running') {
       const node = this.nodeOf(run, step.nodeId)
+      // W6b: a Promote that was only looking (its promote never began) goes back in line where it was; an expired
+      // time limit fires at once
+      if (node?.kind === 'action.promote' && step.promotingAt === undefined && run.subject) {
+        const queuedAt = step.startedAt
+        run.wait = { kind: 'primary', repositoryId: run.subject.repositoryId, queuedAt, timeoutAt: queuedAt + minutes(node.config.timeoutMinutes, 60) * 60_000 }
+        step.status = 'waiting'
+        run.status = 'waiting'
+        this.save(run)
+        return this.arm(run)
+      }
       if (node && NODE_DEFS[node.kind].sideEffects) return this.interrupt(run)
       run.steps.pop()
     }
@@ -565,20 +721,262 @@ export class WorkflowEngine {
     this.end(run, 'failed', `${step?.nodeId ?? 'run'}: the server stopped during this step`)
   }
 
+  // ——— the main checkout's queue (W6b) ———
+
+  /** The runs waiting for the key's main checkout, first in line first */
+  private waitingFor(key: string): WorkflowRun[] {
+    return this.deps.runs
+      .active()
+      .filter((r) => r.status === 'waiting' && r.wait?.kind === 'primary' && primaryKey(r.projectId, r.wait.repositoryId) === key)
+      .sort((a, b) => queuedOf(a) - queuedOf(b) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+  }
+
+  /** PrimaryQueue.claim for `run` (nodes.ts) */
+  private claim(run: WorkflowRun, repositoryId: string, queuedAt: number): boolean {
+    if (this.stopped) return false
+    const key = primaryKey(run.projectId, repositoryId)
+    const holder = this.taking.get(key)
+    if (holder !== undefined) return holder === run.id
+    if (this.waitingFor(key).some((r) => r.id !== run.id && aheadOf(r, queuedAt, run.id))) return false
+    this.taking.set(key, run.id)
+    return true
+  }
+
+  /**
+   * The turns `runId` took are over (its step ended, or the run did): the next in line may go. `run`: the run as its
+   * step left it; when it went back to waiting on that main checkout (it looked and it was busy), no look follows at
+   * once (the poll and nudges do), so a checkout flapping between free and busy doesn't wake it over and over
+   */
+  private releaseTakes(runId: string, run?: WorkflowRun): void {
+    for (const [key, id] of [...this.taking]) {
+      if (id !== runId) continue
+      this.taking.delete(key)
+      const back = run?.status === 'waiting' && run.wait?.kind === 'primary' && primaryKey(run.projectId, run.wait.repositoryId) === key
+      if (!back) void this.checkKey(key)
+    }
+  }
+
+  /**
+   * PrimaryQueue.promoting for `run`: its step's promote begins now (stored before env.promote starts), with the hold it
+   * will give (provisional: replaced by the promote's own, dropped if it throws)
+   */
+  private promoting(run: WorkflowRun, provisional: RunPrimary): void {
+    const step = run.steps.at(-1)
+    if (!step) return
+    step.promotingAt = this.deps.env.now()
+    run.primary = provisional
+    this.save(run)
+  }
+
+  /** W6b: a Promote or Return of the run is running now (what it returns may change the hold) */
+  private holdInFlight(runId: string): boolean {
+    const kind = this.inFlight.get(runId)
+    return kind !== undefined && HOLD_KINDS.has(kind)
+  }
+
+  /**
+   * A step that returned (or threw) after its run ended (a cancel mid-step) or the engine stopped: the stored run keeps
+   * what the step did to its subject and hold: a promote's hold (a provisional one goes when the promote threw), a
+   * Return's release (or its dropped hold when the main checkout had moved). Then an ended run still holding gives it
+   * back (not while stopped: recovery does, or interrupts a run still running); a released hold lets the queue look.
+   */
+  private afterEndedMidStep(stale: WorkflowRun, node: WorkflowNode, step: StepRecord, outcome: { result: NodeResult } | { error: unknown }): void {
+    const run = this.deps.runs.get(stale.projectId, stale.id)
+    if (!run) return
+    const held = run.primary
+    let changed = false
+    if (!HOLD_KINDS.has(node.kind)) {
+      // Only a Promote or Return changes the subject or hold
+    } else if ('result' in outcome) {
+      const r = outcome.result
+      if ('port' in r && (r.subject || r.primary !== undefined)) {
+        const from = run.subject?.worktreeId
+        if (r.subject) run.subject = r.subject
+        this.followSubject(run, from)
+        if (r.primary === null) delete run.primary
+        else if (r.primary) {
+          run.primary = r.primary
+          if (!isActive(run)) addRunNote(run, `${r.primary.branch} was promoted after the run was ${run.status === 'cancelled' ? 'cancelled' : 'over'}`)
+        }
+        changed = true
+      }
+    } else if (promoteBegan(node, step)) {
+      changed = run.primary !== undefined
+      delete run.primary
+    } else if (held && dropsHold(node, outcome.error)) {
+      this.dropHold(run, held)
+      changed = true
+    }
+    if (changed) this.save(run)
+    if (isActive(run)) return
+    if (run.primary) this.autoReturn(run)
+    else {
+      if (held) void this.checkKey(primaryKey(run.projectId, held.repositoryId))
+      // end() left the next queued run of the workflow to this (the step could still have changed the hold)
+      this.startQueued(run.projectId, run.workflowId, keyOf(run))
+    }
+  }
+
+  /**
+   * An ended run that holds a main checkout gives it back, as Return from primary does, and says so in a note; the hold
+   * goes whatever happened (a failed return leaves the branch in the main checkout for the user; a main checkout no
+   * longer on the branch has nothing to give back). The run's status doesn't change. Then the next run in line may go,
+   * and settled() resolves. Never throws.
+   */
+  private autoReturn(ended: WorkflowRun): void {
+    const held = ended.primary
+    if (!held || this.stopped || this.returning.has(ended.id)) return
+    const work = (async () => {
+      const outcome = await giveBack(this.deps.env, { id: ended.id, projectId: ended.projectId }, held, runReason(ended))
+      const run = this.deps.runs.get(ended.projectId, ended.id)
+      if (!run) return
+      if (outcome.kind === 'returned') {
+        delete run.primary
+        const from = run.subject?.worktreeId
+        run.subject = { repositoryId: held.repositoryId, worktreeId: outcome.worktreeId }
+        this.followSubject(run, from)
+        addRunNote(run, `Returned ${held.branch} from the main checkout to ${outcome.path}`)
+      } else if (outcome.kind === 'moved') {
+        const at = this.dropHold(run, held)
+        addRunNote(
+          run,
+          held.promoting
+            ? `the promote of ${held.branch} didn't go through; nothing to return (the server stopped during it)`
+            : at
+              ? `${held.branch} is already back in a worktree (${at.path}); nothing to return`
+              : `the main checkout isn't on ${held.branch} any more; nothing to return`
+        )
+      } else {
+        delete run.primary
+        addRunNote(run, `Couldn't return ${held.branch} from the main checkout: ${outcome.message}`)
+      }
+      this.save(run)
+    })()
+    this.returning.set(
+      ended.id,
+      work
+        .catch((err) => this.log(`[workflows] run ${ended.id}: could not give its main checkout back: ${messageOf(err)}`))
+        .finally(() => {
+          this.returning.delete(ended.id)
+          void this.checkKey(primaryKey(ended.projectId, held.repositoryId))
+          this.notify(ended)
+          // The next queued run of its workflow (end() left it to this)
+          this.startQueued(ended.projectId, ended.workflowId, keyOf(ended))
+        })
+        .catch((err) => this.log(`[workflows] run ${ended.id}: ${messageOf(err)}`))
+    )
+  }
+
+  /** Looks at the key's queue, one look at a time per key (a look asked for meanwhile runs once more after it). Never rejects. */
+  private async checkKey(key: string): Promise<void> {
+    if (this.stopped) return
+    if (this.checking.has(key)) {
+      this.recheck.add(key)
+      return
+    }
+    this.checking.add(key)
+    try {
+      do {
+        this.recheck.delete(key)
+        await this.checkOnce(key)
+      } while (this.recheck.has(key) && !this.stopped)
+    } catch (err) {
+      this.log(`[workflows] the main checkout's queue ${key.replace('\n', '/')}: ${messageOf(err)}`)
+    } finally {
+      this.checking.delete(key)
+      this.recheck.delete(key)
+    }
+  }
+
+  /** Wakes the first run in line when nobody is taking the main checkout and it is free */
+  private async checkOnce(key: string): Promise<void> {
+    if (this.taking.has(key)) return
+    const first = this.waitingFor(key)[0]
+    const wait = first?.wait
+    if (!first || wait?.kind !== 'primary') return
+    const env = this.deps.env
+    let free = false
+    if (env.primaryFree) {
+      try {
+        free = await env.primaryFree(first.projectId, wait.repositoryId)
+        this.freeFailed.delete(key)
+      } catch (err) {
+        // Logged once until a look works; the poll keeps looking
+        if (!this.freeFailed.has(key)) this.log(`[workflows] couldn't tell whether the main checkout ${key.replace('\n', '/')} is free: ${messageOf(err)}`)
+        this.freeFailed.add(key)
+      }
+    }
+    if (!free || this.stopped || this.taking.has(key)) return
+    // Re-read: it may have been cancelled, timed out or woken while we looked
+    const run = this.deps.runs.get(first.projectId, first.id)
+    if (run?.status !== 'waiting' || run.wait?.kind !== 'primary') {
+      // It left the queue while we looked: look again for the next one
+      this.recheck.add(key)
+      return
+    }
+    this.wake(run)
+  }
+
+  /** The run's turn: it leaves its wait and runs its Promote again (advance), holding the turn until that step ends */
+  private wake(run: WorkflowRun): void {
+    const wait = run.wait
+    if (wait?.kind !== 'primary') return
+    const step = run.steps.at(-1)
+    if (step) step.status = 'running'
+    run.status = 'running'
+    delete run.wait
+    // Saved first: a save that throws leaves no turn taken and the timer armed
+    this.save(run)
+    this.disarm(run.id)
+    // The turn is taken before the loop starts, so the step's claim is its own and no newcomer jumps in meanwhile
+    this.taking.set(primaryKey(run.projectId, wait.repositoryId), run.id)
+    this.woken.set(run.id, { projectId: run.projectId, queuedAt: wait.queuedAt, timeoutAt: wait.timeoutAt })
+    this.kick(run)
+  }
+
+  /** Every PRIMARY_POLL_MS while any run waits for a main checkout, each such queue looks again */
+  private schedulePoll(): void {
+    if (this.poll !== undefined || this.stopped) return
+    this.poll = this.timers.set(() => {
+      this.poll = undefined
+      const keys = new Set<string>()
+      for (const r of this.deps.runs.active()) if (r.status === 'waiting' && r.wait?.kind === 'primary') keys.add(primaryKey(r.projectId, r.wait.repositoryId))
+      if (keys.size === 0) return
+      for (const key of keys) void this.checkKey(key)
+      this.schedulePoll()
+    }, PRIMARY_POLL_MS)
+  }
+
   // ——— ending, queue, summaries ———
 
   private end(run: WorkflowRun, status: 'succeeded' | 'failed' | 'cancelled', error?: string): void {
+    // W6b: a Promote or Return still running (a cancel mid-step) may yet change the hold (a promote or demote in flight
+    // can't be stopped half-way): its loop gives the hold back when it returns (afterEndedMidStep), not this. Any other
+    // step can't change the hold, so the hold is given back at once (even if that step ignores the abort)
+    const midStep = this.holdInFlight(run.id)
+    // W6b: a promote in flight (it can't be stopped half-way) keeps its turn until it returns: its loop releases it
+    // then. Otherwise (a step only looking, or a run woken from its primary wait whose loop hasn't started) it goes now.
+    // A Promote only looking (no promotingAt) can't promote after the abort below, so its turn goes at once
+    const keepTurn = this.stepping.has(run.id) && run.steps.at(-1)?.promotingAt !== undefined
     this.disarm(run.id)
     this.abortStep(run.id)
     this.readCache.delete(run.id)
+    this.woken.delete(run.id)
+    if (!keepTurn) this.releaseTakes(run.id)
+    const wait = run.wait
     run.status = status
     delete run.wait
     if (error) run.error = error
     run.endedAt = this.deps.env.now()
     this.save(run)
     recordWorkflowRun(this.deps.history, run)
+    if (run.primary && !midStep) this.autoReturn(run)
     this.notify(run)
-    this.startQueued(run.projectId, run.workflowId, keyOf(run))
+    // W6b: a run giving its main checkout back (or about to: a Promote or Return still in flight) lets the next queued
+    // run of its workflow go once that is done (autoReturn or afterEndedMidStep starts it)
+    if (!this.returning.has(run.id) && !(midStep && run.primary)) this.startQueued(run.projectId, run.workflowId, keyOf(run))
+    // W6b: a run that waited for a main checkout leaves its queue
+    if (wait?.kind === 'primary') void this.checkKey(primaryKey(run.projectId, wait.repositoryId))
   }
 
   /** Starts the oldest queued run for the key, once none of its runs is running or waiting */
@@ -594,6 +992,9 @@ export class WorkflowEngine {
   }
 
   private notify(run: WorkflowRun): void {
+    // W6b: an ended run giving its main checkout back is settled once that is done (autoReturn notifies then), and one
+    // holding it while a step still runs (a cancel mid-step) once that step is over (its loop notifies, or autoReturn)
+    if (this.returning.has(run.id) || (this.holdInFlight(run.id) && run.primary)) return
     if (run.status === 'running' && this.moving.has(run.id)) return
     const waiting = this.waiters.get(run.id)
     if (!waiting) return
@@ -682,6 +1083,47 @@ function isNewer(a: Pick<WorkflowRun, 'id' | 'startedAt'>, b: Pick<WorkflowRun, 
 function keyOf(r: WorkflowRun): string | null {
   return r.concurrencyKey === undefined ? (r.subject?.worktreeId ?? null) : r.concurrencyKey
 }
+
+/** W6b: a main checkout's queue key */
+function primaryKey(projectId: string, repositoryId: string): string {
+  return `${projectId}\n${repositoryId}`
+}
+
+const queuedOf = (r: WorkflowRun): number => (r.wait?.kind === 'primary' ? r.wait.queuedAt : Number.POSITIVE_INFINITY)
+
+/** W6b: whether waiting run `r` is ahead of a run with this `queuedAt` and `id` (older first, then the lower id) */
+function aheadOf(r: WorkflowRun, queuedAt: number, id: string): boolean {
+  const q = queuedOf(r)
+  return q < queuedAt || (q === queuedAt && r.id < id)
+}
+
+/**
+ * W6b: a run's place in line for its main checkout (1: next), counting only the runs waiting ahead of it (a run taking
+ * or holding the checkout is not in line); undefined when it isn't waiting for one. `workflowRun.get` fills `wait.position` with it.
+ */
+export function primaryPosition(run: WorkflowRun, active: readonly WorkflowRun[]): number | undefined {
+  const wait = run.wait
+  if (run.status !== 'waiting' || wait?.kind !== 'primary') return undefined
+  const ahead = active.filter(
+    (r) => r.id !== run.id && r.projectId === run.projectId && r.status === 'waiting' && r.wait?.kind === 'primary' && r.wait.repositoryId === wait.repositoryId && aheadOf(r, wait.queuedAt, run.id)
+  )
+  return ahead.length + 1
+}
+
+/** W6b: adds a note to the run: each cut to MAX_RUN_NOTE characters (code points), at most MAX_RUN_NOTES (the newest kept) */
+export function addRunNote(run: Pick<WorkflowRun, 'notes'>, text: string): void {
+  const note = Array.from(text).slice(0, MAX_RUN_NOTE).join('')
+  run.notes = [...(run.notes ?? []), note].slice(-MAX_RUN_NOTES)
+}
+
+/** W6b: the step is a Promote whose promote began (its provisional hold is stored) */
+const promoteBegan = (node: WorkflowNode, step: StepRecord): boolean => node.kind === 'action.promote' && step.promotingAt !== undefined
+
+/** W6b: a Return found the main checkout on another branch: the run holds nothing any more */
+const dropsHold = (node: WorkflowNode, err: unknown): boolean => node.kind === 'action.returnFromPrimary' && (err as { dropsHold?: boolean } | null)?.dropsHold === true
+
+/** W6b: the steps that change a run's hold on a main checkout */
+const HOLD_KINDS: ReadonlySet<NodeKind> = new Set<NodeKind>(['action.promote', 'action.returnFromPrimary'])
 
 export function checkRunInputs(defs: WorkflowRun['snapshot']['inputs'], raw: unknown): Record<string, unknown> {
   const given = raw === undefined ? {} : raw

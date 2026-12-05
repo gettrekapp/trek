@@ -43,7 +43,7 @@ import {
 import type { AgentRegistry } from '../agents/registry.ts'
 import { DEFAULT_AGENT_ID } from '../../../src/shared/plugins/agents.ts'
 import { codedError } from '../errors.ts'
-import { BY_TREK, recordHistory, tagValue } from '../history/record.ts'
+import { BY_TREK, recordHistory, tagValue, type Attribution } from '../history/record.ts'
 import { assertNotRepository, findRegistered, repoIn } from '../projects/model.ts'
 import { realOrResolved as real } from '../repos.ts'
 import { isInside } from '../../../src/host/pathContainment.ts'
@@ -52,8 +52,8 @@ import type { V2Context } from '../v2.ts'
 import { checkBranchName, checkedOut, defaultWorktreePath, locate, present } from '../worktreeHandlers.ts'
 import { promoteChanging as changing } from './changing.ts'
 import type { PromoteBinding } from './requests.ts'
-import { teardownNote } from '../../../src/shared/teardown.ts'
-import { assertNotTearingDown, holdWorktree, optionalTeardown, runTeardown, withTornDown } from '../teardown/teardown.ts'
+import { defaultTeardown, teardownBlocking, teardownNote } from '../../../src/shared/teardown.ts'
+import { assertNotTearingDown, holdWorktree, optionalTeardown, planTeardownReport, runTeardown, withTornDown } from '../teardown/teardown.ts'
 import { participantsFor } from '../teardown/participants.ts'
 
 type Handler = (params: any, ctx: V2Context) => unknown
@@ -354,8 +354,12 @@ interface PromoteChecked {
   plan: PromotePlan
 }
 
-/** `blocked`: refuse paths another operation has blocked (false for the re-check inside the lock, which blocked them itself). */
-async function checkPromote(ctx: V2Context, p: any, blocked = true): Promise<PromoteChecked> {
+/**
+ * `blocked`: refuse paths another operation has blocked (false for the re-check inside the lock, which blocked them itself).
+ * `strict` (W6b, a workflow's unattended promote): also refuse a main checkout not on the repository's default branch,
+ * and files flagged skip-worktree or assume-unchanged in the worktree (their changes would be lost).
+ */
+async function checkPromote(ctx: V2Context, p: any, blocked = true, strict = false): Promise<PromoteChecked> {
   const { worktree: row } = present(ctx, p)
   if (row.isMain) throw bad('this is already the main checkout')
   const { repo, worktree, branch } = await checkedOut(ctx, p)
@@ -369,6 +373,10 @@ async function checkPromote(ctx: V2Context, p: any, blocked = true): Promise<Pro
     assertNotTearingDown(worktree.path)
   }
   const mainHead = await viaGit(() => gitService.headState(main.path))
+  if (strict) {
+    const want = await gitService.defaultBranch(repo.path)
+    if (!want || mainHead.branch !== want) throw codedError('CONFLICT', `the main checkout ${main.path} isn't on ${want ?? 'its default branch'}`)
+  }
   if (await isDirty(main.path)) {
     throw codedError('CONFLICT', `the main checkout ${main.path} has uncommitted changes; commit or stash them there first`)
   }
@@ -396,6 +404,7 @@ async function checkPromote(ctx: V2Context, p: any, blocked = true): Promise<Pro
     hiddenChangesCount: left.hiddenChangesCount,
     ...(await mainIgnoredOf(main, repo, branch))
   }
+  if (strict && plan.hiddenChangesCount > 0) throw codedError('CONFLICT', hiddenChangesMessage(plan))
   return { project: ctx.projects.require(projectId), repo, worktree, main, branch, mainHead, plan }
 }
 
@@ -538,13 +547,22 @@ interface DemoteChecked {
   plan: PromotePlan
 }
 
-/** `blocked` as checkPromote's. */
-async function checkDemote(ctx: V2Context, p: any, blocked = true): Promise<DemoteChecked> {
+/**
+ * `blocked` as checkPromote's. `expectBranch` (W6b, a workflow's Return): CONFLICT with details.reason `primaryMoved`
+ * when the main checkout isn't on that branch (detached included).
+ */
+async function checkDemote(ctx: V2Context, p: any, blocked = true, expectBranch?: string): Promise<DemoteChecked> {
   const projectId = requireString(p.projectId, 'projectId')
   const project = ctx.projects.require(projectId)
   const repo = repoIn(project, p.repoId)
   findRegistered(ctx.store.config.repos, repo.path)
   const row = mainOf(ctx, projectId, repo)
+  // Before the other checks: a main checkout that moved off the branch (back to the default one, or to another) would
+  // otherwise fail one of them ("already on main", ...), and the workflow's Return couldn't tell its hold is gone.
+  if (expectBranch !== undefined) {
+    const head = await viaGit(() => gitService.headState(row.path))
+    if (head.branch !== expectBranch) throw codedError('CONFLICT', `the main checkout isn't on ${expectBranch} any more`, { reason: 'primaryMoved' })
+  }
   const { worktree: main, branch } = await checkedOut(ctx, { projectId, worktreeId: row.id })
   assertNotLoadedElsewhere(ctx, projectId, main.path)
   const defaultBranch = await gitService.defaultBranch(repo.path)
@@ -589,11 +607,12 @@ async function checkDemote(ctx: V2Context, p: any, blocked = true): Promise<Demo
 }
 
 /** The demote itself, inside the repository's lock with both paths blocked; `unblock` releases them before the sessions resume. */
-async function demote(ctx: V2Context, c: DemoteChecked, unblock: () => void): Promise<PromoteResult> {
+async function demote(ctx: V2Context, c: DemoteChecked, unblock: () => void, carry?: (s: Session) => boolean): Promise<PromoteResult> {
   const { project, repo, main, branch, defaultBranch, target } = c
   // Read after the paths were blocked: no session can start in the main checkout now.
   const before = locate(ctx.projects.require(project.id), main.id).worktree
-  const { moving } = splitSessions(before.sessions, 'it stays in the main checkout', ctx.sessions.agentRegistry)
+  // `carry` (a workflow's return): only the sessions it picks follow; the others stay, as those that can't follow do
+  const { moving } = splitSessions(carry ? before.sessions.filter(carry) : before.sessions, 'it stays in the main checkout', ctx.sessions.agentRegistry)
   const movingIds = moving.map((s) => s.id)
   const wasLoaded = before.loaded
   const undo: (() => Promise<unknown>)[] = []
@@ -744,6 +763,158 @@ async function demote(ctx: V2Context, c: DemoteChecked, unblock: () => void): Pr
   return { worktreeId, moved, notes }
 }
 
+/** What an in-process promote asks for (W6b: the request handler, and a workflow's Promote step through its env) */
+export interface PromoteOptions {
+  /** The teardown items to run (`worktree.promote`'s `teardown`), or `'default'`: the ones `worktree.teardownPlan` ticks by default */
+  teardown: readonly string[] | 'default'
+  /** Who the history line names; absent: the context's attribution */
+  attribution?: Attribution
+  /** Also refuse a main checkout off its default branch and hidden changes (checkPromote's `strict`) */
+  strict?: boolean
+}
+
+export interface PromotedToPrimary {
+  result: PromoteResult
+  repoId: string
+  branch: string
+  /** The plan checked inside the lock (its ignoredCount: what was deleted with the worktree) */
+  plan: PromotePlan
+}
+
+/** "1 file … has" / "<n> files … have", the first five named, then ", and <m> more" */
+export function hiddenChangesMessage(plan: Pick<PromotePlan, 'hiddenChanges' | 'hiddenChangesCount'>): string {
+  const n = plan.hiddenChangesCount
+  const shown = plan.hiddenChanges.slice(0, 5)
+  const more = n - shown.length
+  // No names (a plan that listed none): the sentence ends without the list.
+  const list = shown.length > 0 ? `: ${shown.join(', ')}${more > 0 ? `, and ${more} more` : ''}` : ''
+  return n === 1
+    ? `1 file flagged skip-worktree or assume-unchanged has changes a promote would lose${list}`
+    : `${n} files flagged skip-worktree or assume-unchanged have changes a promote would lose${list}`
+}
+
+/**
+ * The teardown ids ticked by default for this promote. CONFLICT (nothing was changed) when a participant couldn't plan, or
+ * when an item is running and not ticked by default: the windows' rule (teardownBlocking), as no one is there to tick it,
+ * and the promote would leave it running with its worktree gone.
+ */
+async function defaultTeardownOf(ctx: V2Context, c: PromoteChecked): Promise<string[]> {
+  const { items, unplanned } = await planTeardownReport(participantsFor(ctx, c.project.id), { project: c.project, repo: c.repo, worktree: c.worktree }, 'promote')
+  if (unplanned.length > 0) throw codedError('CONFLICT', `couldn't check ${unplanned.join(', ')} before promoting; nothing was changed`)
+  const ids = defaultTeardown(items)
+  const left = new Set(teardownBlocking(items, new Set(ids)))
+  if (left.size > 0) {
+    const labels = items.filter((i) => left.has(i.id)).map((i) => i.label)
+    const shown = labels.slice(0, 3).join(', ')
+    const more = labels.length - 3
+    throw codedError(
+      'CONFLICT',
+      labels.length === 1
+        ? `${shown} is running and a promote would leave it behind; stop it first`
+        : `${shown}${more > 0 ? ` and ${more} more` : ''} are running and a promote would leave them behind; stop them first`
+    )
+  }
+  return ids
+}
+
+/**
+ * `worktree.promote` without its dry run and request binding (W6b): the checks, the worktree's hold, the teardown, the
+ * promote in the repository's lock, and the history line. The request handler and a workflow's Promote step call it.
+ */
+export async function promoteToPrimary(ctx: V2Context, p: { projectId: string; worktreeId: string }, o: PromoteOptions): Promise<PromotedToPrimary> {
+  const strict = o.strict === true
+  const first = await checkPromote(ctx, p, true, strict)
+  const teardown = o.teardown === 'default' ? await defaultTeardownOf(ctx, first) : o.teardown
+  // Held for the teardown and the promote: a worktree being torn down (by this or another operation) is CONFLICT, with or
+  // without `teardown`. Its path is blocked from before the teardown (no session or load may start in it) until its row is gone.
+  const { result, checked } = await holdWorktree(first.worktree.path, 'promoting it', async (hold) => {
+    // Again, with no await since the hold: an operation that blocks the path without holding it.
+    assertNotBlocked(ctx, [first.worktree.path])
+    const unblockWorktree = ctx.sessions.blockPath(first.worktree.path)
+    // What ran before a later failure (the lock, the re-check, the switch): its error says so (`details.tornDown`).
+    let done: string[] = []
+    try {
+      // Again under the block: a load elsewhere that landed after the first check.
+      assertNotLoadedElsewhere(ctx, first.project.id, first.worktree.path)
+      // The chosen teardown (plugins E1): after the same checks (a promote the server would refuse tears nothing down),
+      // before the repository's lock.
+      done = await runTeardown(participantsFor(ctx, first.project.id), { project: first.project, repo: first.repo, worktree: first.worktree }, 'promote', teardown, {
+        hold
+      })
+      return await locked(first.repo, async () => {
+        // Again, with no await since: no other operation blocks the main checkout between this and ours (the
+        // worktree's block is ours, taken above).
+        assertNotBlocked(ctx, [first.main.path])
+        const unblockMain = ctx.sessions.blockPath(first.main.path)
+        try {
+          const checked = await checkPromote(ctx, p, false, strict)
+          return { result: await promote(ctx, checked, { main: unblockMain, worktree: unblockWorktree }), checked }
+        } finally {
+          unblockMain()
+        }
+      })
+    } catch (err) {
+      throw withTornDown(err, done)
+    } finally {
+      unblockWorktree()
+    }
+  })
+  recordHistory(ctx, first.project.id, checked.repo.id, checked.branch, [{ kind: 'promoted' }], o.attribution ?? ctx.attribution)
+  return { result, repoId: checked.repo.id, branch: checked.branch, plan: checked.plan }
+}
+
+/**
+ * `worktree.demote` without its dry run (W6b): the checks, the demote in the repository's lock, the history line.
+ * `expectBranch`: refuse (CONFLICT, details.reason `primaryMoved`) when the main checkout isn't on it. `carry` (a
+ * workflow's return only): the main checkout's sessions that follow the branch, among those that can; the others stay
+ * there. Absent: every session that can follow does (`worktree.demote`).
+ */
+export async function demoteFromPrimary(
+  ctx: V2Context,
+  p: { projectId: string; repoId: string },
+  o: { attribution?: Attribution; expectBranch?: string; carry?: (s: Session) => boolean } = {}
+): Promise<{ result: PromoteResult; repoId: string; branch: string; path: string }> {
+  const first = await checkDemote(ctx, p, true, o.expectBranch)
+  const { result, checked } = await locked(first.repo, async () => {
+    assertNotBlocked(ctx, [first.main.path, first.target])
+    const unblockMain = ctx.sessions.blockPath(first.main.path)
+    const unblockTarget = ctx.sessions.blockPath(first.target)
+    const unblock = (): void => {
+      unblockTarget()
+      unblockMain()
+    }
+    try {
+      const checked = await checkDemote(ctx, p, false, o.expectBranch)
+      return { result: await demote(ctx, checked, unblock, o.carry), checked }
+    } finally {
+      unblock()
+    }
+  })
+  recordHistory(ctx, first.project.id, checked.repo.id, checked.branch, [{ kind: 'demoted' }], o.attribution ?? ctx.attribution)
+  return { result, repoId: checked.repo.id, branch: checked.branch, path: checked.target }
+}
+
+/**
+ * W6b: whether the repository's main checkout is free for a workflow's Promote: present, on the repository's default
+ * branch, with no uncommitted changes, and no promote, demote or other operation changing or blocking it. Never throws
+ * (false when it can't tell).
+ */
+export async function mainCheckoutFree(ctx: V2Context, projectId: string, repoId: string): Promise<boolean> {
+  try {
+    const repo = repoIn(ctx.projects.require(projectId), repoId)
+    if (changing.has(real(repo.path))) return false
+    const main = repo.worktrees.find((w) => w.isMain && !w.missing)
+    if (!main || ctx.sessions.isBlocked(main.path)) return false
+    const want = await gitService.defaultBranch(repo.path)
+    if (!want) return false
+    const head = await gitService.headState(main.path)
+    if (head.branch !== want) return false
+    return (await gitService.worktreeDirty(main.path)) === false
+  } catch {
+    return false
+  }
+}
+
 /** promote.answer's outcome, checked: a window declines, doesn't list the worktree, or (its claimant) says its teardown failed. */
 function checkOutcome(p: any): PromoteWindowAnswer {
   const outcome = requireString(p.outcome, 'outcome')
@@ -788,44 +959,8 @@ export const promoteHandlers: Record<string, Handler> = {
       binding = ctx.promoteRequests.bind(projectId, requestId, requireString(p.worktreeId, 'worktreeId'), ctx.subscriber, optionalClaimToken(p.claimToken))
     }
     try {
-      const first = await checkPromote(ctx, p)
-      // Held for the teardown and the promote: a worktree being torn down (by this or another
-      // operation) is CONFLICT, with or without `teardown`. Its path is blocked from before the
-      // teardown (no session or load may start in it) until its row is gone.
-      const { result, checked } = await holdWorktree(first.worktree.path, 'promoting it', async (hold) => {
-        // Again, with no await since the hold: an operation that blocks the path without holding it.
-        assertNotBlocked(ctx, [first.worktree.path])
-        const unblockWorktree = ctx.sessions.blockPath(first.worktree.path)
-        // What ran before a later failure (the lock, the re-check, the switch): its error says so (`details.tornDown`).
-        let done: string[] = []
-        try {
-          // Again under the block: a load elsewhere that landed after the first check.
-          assertNotLoadedElsewhere(ctx, first.project.id, first.worktree.path)
-          // The chosen teardown (plugins E1): after the same checks (a promote the server would
-          // refuse tears nothing down), before the repository's lock.
-          done = await runTeardown(participantsFor(ctx, first.project.id), { project: first.project, repo: first.repo, worktree: first.worktree }, 'promote', teardown, {
-            hold
-          })
-          return await locked(first.repo, async () => {
-            // Again, with no await since: no other operation blocks the main checkout between this
-            // and ours (the worktree's block is ours, taken above).
-            assertNotBlocked(ctx, [first.main.path])
-            const unblockMain = ctx.sessions.blockPath(first.main.path)
-            try {
-              const checked = await checkPromote(ctx, p, false)
-              return { result: await promote(ctx, checked, { main: unblockMain, worktree: unblockWorktree }), checked }
-            } finally {
-              unblockMain()
-            }
-          })
-        } catch (err) {
-          throw withTornDown(err, done)
-        } finally {
-          unblockWorktree()
-        }
-      })
+      const { result } = await promoteToPrimary(ctx, p, { teardown, attribution: binding?.attribution })
       binding?.settle({ outcome: 'promoted', worktreeId: result.worktreeId })
-      recordHistory(ctx, requireString(p.projectId, 'projectId'), checked.repo.id, checked.branch, [{ kind: 'promoted' }], binding?.attribution ?? ctx.attribution)
       return result
     } catch (err) {
       // A failure after the teardown: the agent hears what stays torn down, as the windows say it.
@@ -835,26 +970,8 @@ export const promoteHandlers: Record<string, Handler> = {
   },
 
   'worktree.demote': async (p, ctx): Promise<PromotePlan | PromoteResult> => {
-    const dryRun = optionalDryRun(p.dryRun)
-    const first = await checkDemote(ctx, p)
-    if (dryRun) return first.plan
-    const { result, checked } = await locked(first.repo, async () => {
-      assertNotBlocked(ctx, [first.main.path, first.target])
-      const unblockMain = ctx.sessions.blockPath(first.main.path)
-      const unblockTarget = ctx.sessions.blockPath(first.target)
-      const unblock = (): void => {
-        unblockTarget()
-        unblockMain()
-      }
-      try {
-        const checked = await checkDemote(ctx, p, false)
-        return { result: await demote(ctx, checked, unblock), checked }
-      } finally {
-        unblock()
-      }
-    })
-    recordHistory(ctx, requireString(p.projectId, 'projectId'), checked.repo.id, checked.branch, [{ kind: 'demoted' }])
-    return result
+    if (optionalDryRun(p.dryRun)) return (await checkDemote(ctx, p)).plan
+    return (await demoteFromPrimary(ctx, p)).result
   },
 
   /** This connection can confirm promote_to_primary's requests for the project (`listen: false`: no longer). */

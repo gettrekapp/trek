@@ -7,7 +7,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Pressable, ScrollView, Text, View } from 'react-native'
 import { router, Stack, useFocusEffect, useLocalSearchParams } from 'expo-router'
-import { CAPABILITY, type WorkflowRun } from '../../../../../src/shared.ts'
+import { CAPABILITY, primaryLines, type WorkflowRun } from '../../../../../src/shared.ts'
 import { CANCEL_QUESTION, RUN_GONE, STEP_HINT, isRunGone, requestWait, runFollowKey, runHeader, shownSteps, stepRows, stepSheet, stepWords } from '../../../../../src/logic/workflows.ts'
 import { sessionRoute } from '../../../../../src/logic/routes.ts'
 import { errorMessage, useConnectionNotice, useServer, useServerStatus, useTopic } from '../../../../../src/state/hooks.ts'
@@ -169,6 +169,18 @@ export default function WorkflowRunScreen(): React.JSX.Element {
               {run.error}
             </Text>
           ) : null}
+          {run
+            ? primaryLines(run).map((text) => (
+                <Text key={text} style={ui.muted}>
+                  {text}
+                </Text>
+              ))
+            : null}
+          {run?.notes?.map((text, i) => (
+            <Text key={i} style={ui.muted} selectable>
+              {text}
+            </Text>
+          ))}
           {header.cancellable ? (
             <View style={ui.row}>
               <Button ghost danger label={cancelling ? 'Cancelling…' : 'Cancel run'} disabled={cancelling || !connected} onPress={() => void cancel()} />

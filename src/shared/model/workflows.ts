@@ -48,6 +48,8 @@ export type NodeKind =
   | 'action.quickButton'
   | 'action.customTags'
   | 'action.speak'
+  | 'action.promote'
+  | 'action.returnFromPrimary'
   | 'decide.ask'
   | 'decide.request'
 
@@ -254,6 +256,27 @@ export interface RunSubject {
   worktreeId: string
 }
 
+/** W6b: the main checkout a run holds, from its Promote until its Return (or the automatic return when it ends) */
+export interface RunPrimary {
+  repositoryId: string
+  /** The run's branch, checked out in the main checkout */
+  branch: string
+  /** The main checkout's worktree id */
+  mainWorktreeId: string
+  /** When the run took it (ms) */
+  at: number
+  /**
+   * The sessions its Promote moved into the main checkout (their ids): on its Return (or the automatic return) they
+   * follow the branch with those the run started; the main checkout's other sessions stay there
+   */
+  moved?: string[]
+  /**
+   * Provisional: stored as the promote began, before it went through (the promote's own result replaces it). A server
+   * stopped meanwhile gives the branch back on recovery if the promote went through
+   */
+  promoting?: true
+}
+
 export type WaitCondition =
   /** Start agent / Send prompt: until the session settles (done, complete, exited) or `timeoutAt` */
   | {
@@ -275,6 +298,18 @@ export type WaitCondition =
       options: RequestOption[]
       /** Absent: it waits until answered or cancelled */
       timeoutAt?: number
+    }
+  /**
+   * Promote (W6b): until the repository's main checkout is free and this run is first in its queue, or `timeoutAt`.
+   * `queuedAt` orders the queue (older first, then the lower run id) and survives a restart. `position`, the run's
+   * place in line (1: next), is filled by `workflowRun.get` only; it is never stored.
+   */
+  | {
+      kind: 'primary'
+      repositoryId: string
+      queuedAt: number
+      timeoutAt: number
+      position?: number
     }
 
 export type StepStatus = 'running' | 'waiting' | 'succeeded' | 'failed' | 'interrupted' | 'cancelled'
@@ -327,6 +362,11 @@ export interface StepRecord {
   answeredBy?: { kind: 'mcp' } & RunCaller
   /** W5: when this step read its ticket or PR (ms; a cached read keeps the read's own time) */
   reads?: { ticket?: number; pr?: number }
+  /**
+   * W6b: a Promote step's promote began then (ms; stored just before it starts). Recovery puts a running Promote step
+   * without it back in its queue (it was only looking); with it, the step is interrupted as other side effects are
+   */
+  promotingAt?: number
   startedAt: number
   endedAt?: number
 }
@@ -352,6 +392,10 @@ export interface WorkflowRun {
   startedBy?: RunCaller
   /** W4a: the MCP call that cancelled it */
   cancelledBy?: RunCaller
+  /** W6b: the main checkout this run holds (set by Promote, cleared by Return or the automatic return) */
+  primary?: RunPrimary
+  /** W6b: what the server did for the run outside its steps (the automatic return): at most MAX_RUN_NOTES, each at most MAX_RUN_NOTE characters */
+  notes?: string[]
   startedAt: number
   updatedAt: number
   endedAt?: number
@@ -385,6 +429,10 @@ export const MAX_NODE_CONFIG = 32_000
 export const MAX_RUN_INPUT_TEXT = 10_000
 /** Steps one run may take */
 export const MAX_RUN_STEPS = 200
+/** W6b: a run's notes: at most this many (the newest kept) */
+export const MAX_RUN_NOTES = 20
+/** W6b: a run note's length, in characters (code points) */
+export const MAX_RUN_NOTE = 500
 /** Ended runs kept per workflow */
 export const MAX_KEPT_RUNS = 50
 /** Shell output kept per stream per step, in bytes (UTF-8) */

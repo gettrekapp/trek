@@ -53,7 +53,9 @@ import {
 } from '../workflowGraph'
 import {
   DECIDE_PROVIDER_OPTIONS,
+  PROMOTE_HINT,
   PR_EVENT_LABEL,
+  RETURN_HINT,
   TICKET_TRIGGER_NOTE,
   branchChoices,
   customTagsToggled,
@@ -390,6 +392,15 @@ function KindFields({ node, draft, scope, disabled, set }: KindProps): React.JSX
           hint="Posted on the worktree's linked pull request, as the account the server is signed in with. At most 10 000 characters, as written and once filled in."
         />
       )
+    case 'action.promote':
+      return (
+        <>
+          <NumberField label="Wait up to (minutes, default 60)" value={c.timeoutMinutes} disabled={disabled} onChange={(v) => set({ timeoutMinutes: v }, 'timeoutMinutes')} />
+          <span className="wf-field-hint muted">{PROMOTE_HINT}</span>
+        </>
+      )
+    case 'action.returnFromPrimary':
+      return <span className="wf-field-hint muted">{RETURN_HINT}</span>
     case 'decide.request':
       return null // StepInspector draws RequestFields, which needs the graph
     case 'action.quickButton':

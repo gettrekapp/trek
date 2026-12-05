@@ -90,3 +90,26 @@ export function runInputsFrom(form: RunForm, defs: readonly WorkflowInput[]): { 
   }
   return { inputs, errors }
 }
+
+/** "1st", "2nd", "3rd", "4th", "11th", "21st"… */
+export function ordinal(n: number): string {
+  const tens = n % 100
+  if (tens >= 11 && tens <= 13) return `${n}th`
+  const last = n % 10
+  return `${n}${last === 1 ? 'st' : last === 2 ? 'nd' : last === 3 ? 'rd' : 'th'}`
+}
+
+/**
+ * W6b: a run's lines about main checkouts, for the desktop's run view and the phone's run screen: it holds one (or is
+ * moving its branch into one, while the hold is provisional), and/or it waits for one (with its place in line when
+ * `workflowRun.get` said it). Empty when neither.
+ */
+export function primaryLines(run: Pick<WorkflowRun, 'status' | 'primary' | 'wait'>): string[] {
+  const lines: string[] = []
+  if (run.primary) lines.push(run.primary.promoting ? `Moving ${run.primary.branch} into the main checkout…` : 'Holding the main checkout')
+  const wait = run.wait
+  if (run.status === 'waiting' && wait?.kind === 'primary') {
+    lines.push(wait.position !== undefined ? `Waiting for the main checkout (${ordinal(wait.position)} in line)` : 'Waiting for the main checkout')
+  }
+  return lines
+}

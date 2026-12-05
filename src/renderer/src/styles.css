@@ -7087,3 +7087,11 @@ span.wf-strip-item { cursor: default; }
 .workflow-run-cancelled-by {
   overflow-wrap: anywhere;
 }
+.workflow-run-primary {
+  overflow-wrap: anywhere;
+}
+.workflow-run-notes {
+  margin: 4px 0;
+  padding-left: 18px;
+  overflow-wrap: anywhere;
+}

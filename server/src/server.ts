@@ -321,7 +321,8 @@ export function startServer(
   let ticketWatch: TicketWatch | undefined
   const workflowEnv = workflowRuns
     ? createWorkflowEnv(
-        toolContext({ store, hub, projects, poller, sessions, machine: options.machine, prWatch, plugins, history, automations, activity, workflowRuns }),
+        // W6b: Promote and Return save their recovery files where worktree.promote's go
+        { ...toolContext({ store, hub, projects, poller, sessions, machine: options.machine, prWatch, plugins, history, automations, activity, workflowRuns }), promoteRecoveryDir: options.promoteRecoveryDir },
         { now: options.automations?.now, agents, onTicketWrite: (projectId, ticketId, status) => ticketWatch?.noteWrite(projectId, ticketId, status) }
       )
     : undefined
@@ -338,10 +339,13 @@ export function startServer(
       })
     : undefined
   if (workflows) {
-    // Agent steps wait on their sessions' status; a session closed, or stopped by Trek, has ended
+    // Agent steps wait on their sessions' status; a session closed, or stopped by Trek, has ended. W6b: Promote steps
+    // waiting for a main checkout look again when a worktree of its repository changes
     activity.subscribe((e) => {
       if (e.kind === 'session.status') workflows.onSessionStatus(e.projectId, e.terminalId, e.to)
       else if (e.kind === 'session.closed' || e.kind === 'session.stopped') workflows.onSessionStatus(e.projectId, e.terminalId, 'exited')
+      // W6b: a worktree's HEAD moved, or one was added or removed: runs waiting for that repository's main checkout look again
+      else if (e.kind === 'worktree.head' || e.kind === 'worktree.created' || e.kind === 'worktree.removed') void workflows.onWorktreeChange(e.projectId, e.repoId)
     })
   }
   // Workflows' event triggers (W3a): the schedule, the PR watch and task.start start runs through it

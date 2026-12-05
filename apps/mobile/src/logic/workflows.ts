@@ -446,7 +446,7 @@ function waitUntil(run: Pick<WorkflowRun, 'wait' | 'steps' | 'snapshot'>, index:
   return typeof minutes === 'number' ? s.startedAt + minutes * 60_000 : null
 }
 
-/** A step's short result: "exit 0", "→ yes", the tag, the status, "commented", "session", the button, the custom tags, "spoken", "until 09:30"; '' for none */
+/** A step's short result: "exit 0", "→ yes", the tag, the status, "commented", "session", the button, the custom tags, "spoken", "promoted <branch>", "back in a worktree", "until 09:30"; '' for none */
 export function stepResult(run: Pick<WorkflowRun, 'wait' | 'steps' | 'snapshot'>, index: number): string {
   const s = run.steps[index]
   switch (s.kind) {
@@ -480,6 +480,10 @@ export function stepResult(run: Pick<WorkflowRun, 'wait' | 'steps' | 'snapshot'>
     }
     case 'action.speak':
       return s.outputs?.played === true ? 'spoken' : s.outputs?.played === false ? 'nobody listening' : ''
+    case 'action.promote':
+      return s.status === 'succeeded' && typeof s.outputs?.branch === 'string' ? `promoted ${s.outputs.branch}` : ''
+    case 'action.returnFromPrimary':
+      return s.status === 'succeeded' ? 'back in a worktree' : ''
     case 'logic.wait': {
       const until = waitUntil(run, index)
       return until === null ? '' : `until ${historyTime(until)}`

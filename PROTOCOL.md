@@ -153,6 +153,7 @@ new optional field needs no capability: its absence says enough.
 | `workflowTicketTrigger` | Workflows' ticket trigger (see [Workflows](#workflows), "Ticket trigger"): the `trigger.ticket` node kind, runs started `by: ticket` with `trigger.from`, `trigger.to` and `trigger.byWorkflow`, and `workflow.run`'s ticket test event. A client without it doesn't offer the trigger (a stored one shows as needing a newer server); a server without it refuses the kind as unknown |
 | `workflowData` | Workflows' ticket and PR data (see [Workflows](#workflows), "Ticket and PR data"): the `ticket.*` and `pr.*` fields beyond `ticket.id`, `pr.url` and `pr.watched` (read by the server just before a step that uses them), `StepRecord.reads`, the PR trigger's `opened` event and `BranchData.prOpenPending` / `prOpenPendingAt`. A client without it doesn't offer `opened`; a server without it refuses `opened` as not a PR event, and its checker knows none of the remote fields (an expression using one is a problem). A client without it (a pre-W5 desktop or phone) checks a workflow locally with the same pre-W5 checker, so it shows a workflow that uses a remote field or `opened` as not runnable (`Can't run: …`); a desktop without it that edits a PR trigger already holding `opened` drops it on save |
 | `workflowTrekSteps` | Workflows' Trek steps (W6a; see [Workflows](#workflows), "Trek steps"): the `action.quickButton`, `action.customTags` and `action.speak` node kinds, and Start agent's `sessionTypeId` and `where`. A client without it doesn't offer them (the desktop shows Start agent's two fields as needing a newer server and keeps their stored values); a server without it refuses the three kinds as unknown (`BAD_REQUEST`) and ignores the Start agent fields (its engine never reads them, and a save keeps a node's unknown config keys), so there a typed Start agent with an empty Prompt is the problem `Prompt is required`. A client without it (a pre-W6a desktop or phone) checks a workflow with its own checker and shows one that uses the new kinds as not runnable (`Can't run: unknown step kind action.speak`), and one whose typed Start agent has an empty Prompt likewise (`Prompt is required`). A pre-W6a desktop that edits a Start agent step keeps `sessionTypeId` and `where`: its inspector merges each change into the stored config (`setConfig`), so keys it doesn't know survive the save. It labels a Speak step's clip `Test` (below) |
+| `workflowPrimary` | Workflows' Promote and Return from primary (W6b; see [Workflows](#workflows), "Promote and Return from primary"): the `action.promote` and `action.returnFromPrimary` node kinds, the `primary` wait (`WaitCondition`), `WorkflowRun.primary`, `WorkflowRun.notes` and `StepRecord.promotingAt`. A client without it doesn't offer the two steps (the desktop's palette leaves them out); a server without it refuses the kinds as unknown (`BAD_REQUEST`). A client without it (a pre-W6b desktop or phone) checks a workflow with its own checker and shows one that uses them as not runnable (`Can't run: unknown step kind action.promote`); it shows such a run's steps, but not its hold, place in line or notes |
 | `history` | `history.list` and the `history.added` event (the worktree history, see [Worktree history](#worktree-history)) |
 | `projectHistory` | `history.list`'s project feed (no branch, or `scope: 'feed'`), and automation, workflow, task and session entries in the history (see [Project history](#project-history)); a client without it hides the project's History page |
 | `ui` | Clients say what they show (see [What a client shows](#what-a-client-shows)): `ui.report`, the event `ui.focus`, and the MCP tools `get_selected_worktree` and `focus_session` |
@@ -1488,6 +1489,8 @@ returns the current `id`, `version` and `problems`.
 | `action.quickButton` (`workflowTrekSteps`) | `buttonId` (a quick button's id), `where`: `new`, `global` or `step`, `from` (with `step`: as Send prompt's), `inputs?` (one template per `{INPUT}` name in the button's text), `llm?` and `title?` (template; `new` and `global`), `wait?`, `timeoutMinutes?` (1-1440, default 60) (see Trek steps) | `sessionId`, `status` (as Start agent's) | `next` |
 | `action.customTags` (`workflowTrekSteps`) | `add`, `remove`: lists of custom tag ids, at least one tag in all, none in both (see Trek steps) | `tags` (list of text: the branch's custom tags' names after the step) | `next` |
 | `action.speak` (`workflowTrekSteps`) | `text` (template) (see Trek steps) | `played` (yes/no), `windows` (number) | `next` |
+| `action.promote` (`workflowPrimary`) | `timeoutMinutes?` (1-1440, default 60: how long it waits for the main checkout); waits (see Promote and Return from primary) | `branch`, `notes` (list of text) | `next` |
+| `action.returnFromPrimary` (`workflowPrimary`) | none; some Promote must run before it on every path (see Promote and Return from primary) | `worktreeId`, `notes` (list of text) | `next` |
 | `decide.ask` (`workflowDecide`) | `mode`, `question` (template), `options`, `yesMeans?`, `noMeans?`, `state`, `context?` (template), `threshold`, `provider`, `agent?` (see The Decide step) | `answer` (a key, or `null`), `confidence`, `reason`, `provider` | the keys (or `yes`, `no`), then `low_confidence` |
 | `decide.request` (`workflowRequest`) | `question` (template), `options` (2-6 `{key, label}`), `timeoutMinutes?` (1-10080); waits (see The Request decision step) | `answer` (a key, or `timeout`), `answeredBy` | the keys, then `timeout` when `timeoutMinutes` is set |
 
@@ -1496,10 +1499,12 @@ With `wait` on, Start agent, Send prompt and Run quick button park the run until
 Send prompt and a Run quick button in an earlier step's tab wait only once the session has been busy since the
 prompt (it may already be `done`); a session that exits (or is stopped) resumes either at once, `exited`.
 The worktree and branch steps need a worktree (the run's, or the one Create worktree made); so do Set
-ticket status, Comment on PR, Custom tags and a Run quick button with `where: new`. Start agent without one starts a
-Global session (with `where: global`, always). Every change a step
+ticket status, Comment on PR, Custom tags, a Run quick button with `where: new`, and with `workflowPrimary` Promote
+and Return from primary. Start agent without one starts a
+Global session (with `where: global`, always; a run that lost its worktree after a Promote fails it instead, see
+Promote and Return from primary). Every change a step
 makes (`worktree.create`, tags, note, ticket, pull request link, with `workflowWrites` a ticket's
-status and a PR comment, and with `workflowTrekSteps` custom tags) is made as `trek` with the reason `workflow <name> run <id>`.
+status and a PR comment, with `workflowTrekSteps` custom tags, and with `workflowPrimary` a promote and a demote) is made as `trek` with the reason `workflow <name> run <id>`.
 
 **Validation.** `validateWorkflow` (`src/shared/workflows/validate.ts`, also the canvas's) gives a
 list of problems `{severity: 'error' | 'warning', message, nodeId?, edgeId?, field?}`. The main rules:
@@ -1509,8 +1514,9 @@ step or End); a node the trigger can't reach is a warning; a loop must have a Wa
 only on a step with one port; each node's config values (the table above), each expression and template
 checked against what the node can read (below), a Send prompt's `from` (and a Run quick button's with
 `where: step`) naming a Start agent (or Run quick button) that succeeded before it on every path (`<Send prompt|Run quick button>
-needs that Start agent or Run quick button step to run before it on every path`), and a node that needs a worktree
-(the shell, tag, note, ticket and pull request steps, Custom tags, Run quick button with `where: new`; one with
+needs that Start agent or Run quick button step to run before it on every path`), with `workflowPrimary` a Return
+from primary that some Promote runs before on every path (see Promote and Return from primary), and a node that needs a worktree
+(the shell, tag, note, ticket and pull request steps, Custom tags, Promote, Return from primary, Run quick button with `where: new`; one with
 `where: step` goes where its named step's tab is, which that step's own check covers) only where the run has one:
 when the trigger forbids runs without one, or after a Create worktree that succeeded on every path in. With
 `workflowTrekSteps`, `validateWorkflow(draft, refs?)` also takes the project's quick buttons, session types and
@@ -1586,8 +1592,10 @@ group is killed, so nothing started in the background outlives the step (on Wind
 at the timeout or a stop). A long-running server belongs in the worktree's stack, not a step.
 
 **Runs.** A `WorkflowRun` is `{id, projectId, workflowId, workflowName, workflowVersion, snapshot:
-{inputs, nodes, edges}, subject, concurrencyKey, inputs, trigger: {kind, by, test, …the kind's fields}, status, steps, wait?, error?, startedBy?, cancelledBy?, startedAt, updatedAt, endedAt?}`. `subject` is `{repositoryId,
-worktreeId}` or `null`; Create worktree sets it. `concurrencyKey` is the worktree id the run started
+{inputs, nodes, edges}, subject, concurrencyKey, inputs, trigger: {kind, by, test, …the kind's fields}, status, steps, wait?, error?, startedBy?, cancelledBy?, primary?, notes?, startedAt, updatedAt, endedAt?}`. `subject` is `{repositoryId,
+worktreeId}` or `null`; Create worktree sets it, and with `workflowPrimary` Promote and Return from primary (the main
+checkout's id, then the new worktree's) and the automatic return; a dropped hold points it at the worktree that has the
+branch, else `null` (see Promote and Return from primary). `concurrencyKey` is the worktree id the run started
 on (or `null`) and never changes. `trigger.kind` is the trigger node's kind without `trigger.` (`manual`, `schedule` with `slot`, `pr` with `event`, `checks`, `comments`, `task` with `task`, `ticket` with `from`, `to`, `byWorkflow`). `trigger.by` is the caller's actor for a hand run (`user`, `mcp`, `trek`), else the event's source (`schedule`, `pr`, `task`, `ticket`). `trigger.test` is true for a hand run with a test event (a run stored before `workflowTriggers` has none). A `WorkflowRunSummary` (in the
 project and in `workflowRun.list`) is `{id, workflowId, status, subject, by, startedAt, updatedAt,
 endedAt?, nodeId?, error?, test?}`, `by` the run's `trigger.by` (who started it) and `nodeId` the step it is
@@ -1613,8 +1621,13 @@ decision: `{question}`); `port` the one it left by; `decision` a Decide step's r
 Request decision answered over MCP: `{kind: 'mcp', terminalId?, sessionTitle?, reason?, runId?}`; `reads`
 (`workflowData`) `{ticket?, pr?}`, when the step's ticket and PR reads were made (ms; see Ticket and PR data). A
 `WaitCondition`, `run.wait`, is `{kind: 'session', sessionId, timeoutAt, needsBusy?, busySeen?}`,
-`{kind: 'time', at}` or, for a Request decision, `{kind: 'decision', question, options, timeoutAt?}`
-(`question` rendered).
+`{kind: 'time', at}`, for a Request decision `{kind: 'decision', question, options, timeoutAt?}`
+(`question` rendered), or for a Promote (`workflowPrimary`) `{kind: 'primary', repositoryId, queuedAt, timeoutAt, position?}`
+(`position` filled by `workflowRun.get` only, never stored). With `workflowPrimary`, `primary` is `{repositoryId, branch,
+mainWorktreeId, at, promoting?}` while the run holds a main checkout (`promoting: true` while the hold is provisional: its
+Promote's promote has begun and not yet returned), a Promote's `StepRecord.promotingAt` is when its promote began (ms;
+it stays on the record), and `notes` lists what the server did for the run outside its steps (the newest 20 kept, each
+cut to 500 characters, code points: `MAX_RUN_NOTES`, `MAX_RUN_NOTE`).
 
 Cancelling (`workflowRun.cancel`) ends the run `cancelled` and its current step with it: a running shell
 command is killed. After a server restart the engine recovers each unfinished run (`recover()`; runs a client started
@@ -1626,7 +1639,8 @@ until it is resumed, resumes the run at once, the last as `exited` (one marked `
 come likewise; a Request decision without a time limit waits on); a queued run starts when its turn comes; a running run whose step
 has no side effects (If, End, Wait, Decide, Request decision, the trigger) goes on by running that step again; one whose step acts
 outside the run (everything else) fails, the step `interrupted` with `the server stopped during this
-step`.
+step`. With `workflowPrimary`, a running Promote whose promote hadn't begun goes back to waiting in line instead, and
+runs that end holding a main checkout give it back (see Promote and Return from primary).
 
 | Method | Params | Result |
 |---|---|---|
@@ -1942,6 +1956,125 @@ running when the server stopped is `interrupted`, never repeated.
   workflow: the step that names it fails when it runs, and its On error applies. So `list_workflows` can list
   such a problem on a workflow it still calls `runnable`. The desktop's editor and Workflows list check with the
   project's lists, as a save does; the phone checks without them, as a run's start does.
+
+**Promote and Return from primary** (`workflowPrimary`). Two steps take a repository's main checkout for the run's
+branch and give it back, unattended: no window confirms them, unlike `promote_to_primary`. Both need a worktree.
+An agent's `run_workflow` can start an enabled workflow with a Promote, so it is a promote no window confirms.
+- **Promote** (`action.promote`) acts on the run's worktree (its `subject`). Before anything else, each time it runs,
+  it fails `this run's worktree is gone` (no worktree, or it no longer exists), `this run's worktree is already the
+  main checkout`, `the worktree has no branch (detached HEAD)`, `this run already has a main checkout; return it
+  first` (a run holds at most one main checkout, so a flow over two repositories needs a Return between its
+  Promotes), `the repository's main checkout is missing`, or `this server can't promote from a workflow`. Its `inputs`
+  are `{branch}`.
+  - It waits until the repository's main checkout is *free*: present, on the repository's default branch, with no
+    uncommitted changes (untracked files count), and no promote, demote or other operation changing or blocking it
+    (`mainCheckoutFree`, `server/src/promote/promoteHandlers.ts`). The default branch is the one `worktree.demote` goes
+    back to (`defaultBranch`, `src/host/gitService.ts`): what `origin/HEAD` names, else the first of `origin/master`,
+    `origin/main`, `master`, `main` that exists. So without a recorded `origin/HEAD`, `master` wins over `main` when
+    both exist, and a repository whose default has another name (`trunk`, `develop`) and no `origin/HEAD` naming it is
+    never free: its Promote waits until its time limit. A look that fails counts as not free.
+  - Runs wait for a main checkout in a queue per project and repository, first come, first served. The step's wait is
+    `{kind: 'primary', repositoryId, queuedAt, timeoutAt}`, `queuedAt` the step's start. Only the first in line (the
+    oldest `queuedAt`, then the lower run id) may take it, and one run at a time; a run that reaches Promote while
+    others wait queues behind them, even when the main checkout is free. A Promote first tries at once, and goes on at
+    once when it is first and the main checkout is free.
+  - The server looks at the first in line every 10 s (`PRIMARY_POLL_MS`) while any run waits; when the repository's
+    worktree activity says one changed (`worktree.head`: the git poller saw a worktree's HEAD commit move;
+    `worktree.created`, `worktree.removed`); when a run's Return or automatic return lets go of it, or its Promote
+    step ends; and when a waiting run leaves the queue (its time limit, a cancel). Uncommitted changes coming or going
+    raise no event, and a window's own promote or demote is no nudge of its own, so a main checkout that becomes free
+    may be seen only at the next poll; so may a worktree change during a look already under way.
+  - The first in line, when the main checkout is free, runs the step again (in the same step record, with its
+    `queuedAt` and `timeoutAt`): it looks once more, and goes back to waiting if it is no longer free. The wait is
+    stored with the run, so a restart re-arms it with its `queuedAt`; at `timeoutAt` (`timeoutMinutes`, default 60) the
+    step fails `the main checkout wasn't free within <n> minutes` (`1 minute` for 1), at once when that time passed while the server was
+    stopped.
+  - When its turn comes it promotes as `worktree.promote` does, in the server (`promoteToPrimary`), with the teardown
+    items `worktree.teardownPlan {op: 'promote'}` ticks by default (`defaultTeardown`). Nobody is there to tick the
+    rest, so it refuses (`CONFLICT`, nothing changed): `couldn't check <ids> before promoting; nothing was changed`
+    (a participant whose plan failed), and `<label> is running and a promote would leave it behind; stop it first`
+    (`<a>, <b>, <c> and <n> more are running and a promote would leave them behind; stop them first` for more: an
+    item running but not ticked by default, which would be left behind with its worktree gone).
+  - A busy agent in the worktree is stopped and resumed in the main checkout, as with a window's promote.
+  - Besides promote's own refusals (`worktree.promote`'s errors, as their messages), it refuses, both before and
+    inside the repository's lock, a main checkout no longer on its default branch (`the main checkout <path> isn't on
+    <branch>`), and files in the worktree flagged skip-worktree or assume-unchanged whose changes a promote would lose
+    (`1 file flagged skip-worktree or assume-unchanged has changes a promote would lose: <file>`, or `<n> files …
+    have …`, the first five named, then `, and <m> more`). Any of these fails the step (its On error applies).
+  - The worktree's ignored files and folders are deleted with it. `outputs` are `{branch, notes}`: the promote's notes,
+    and when any ignored entries were deleted `deleted 1 ignored file or folder with the worktree` or `deleted <n>
+    ignored files and folders with the worktree`.
+  - Afterwards the run's `subject` is the main checkout and later steps (and `worktree.*`, `[worktree_path]`,
+    `[branch]`) act there; `concurrencyKey` doesn't change. Sessions that moved keep their ids, so a later Send prompt
+    or Run quick button naming an earlier step still reaches its session; a session the promote closed is gone for it:
+    `step <id>'s session is gone`. The run then *holds* the main checkout: `run.primary` `{repositoryId, branch,
+    mainWorktreeId, at, moved}` (`moved`: the ids of the sessions the promote moved). The worktree history records `promoted` on the branch, as `trek` with the run's reason.
+  - Just before the promote begins (after its last cancel check) the step stores `promotingAt` and a provisional hold
+    (`primary.promoting: true`); the promote's result replaces it. A promote that throws drops it, so the run holds
+    nothing (On error applies).
+- **Return from primary** (`action.returnFromPrimary`) needs some Promote (any one) before it on every path: with every
+  Promote taken out of the graph the trigger must not reach it (`Return from primary needs a Promote before it on every
+  path`). Two Promotes on the two branches of an If satisfy it, and so does a Promote with On error continue. It acts on
+  the run's hold, not on the subject's worktree. Its `inputs` are `{branch}`.
+  - It fails `this run doesn't have the main checkout` without a hold (for example, after a Promote that failed and
+    continued).
+  - It fails `the main checkout isn't on <branch> any more` when the main checkout was changed meanwhile. The hold is
+    dropped: the run's `subject` becomes the worktree that now has the branch (one returned from a window, say), else
+    `null`. A later Start agent then fails `this run's worktree is gone` rather than opening a Global tab, and the
+    worktree steps fail as in a run with no worktree.
+  - Otherwise it demotes as `worktree.demote` does (`demoteFromPrimary`), recorded as `demoted` by `trek` with the
+    run's reason: the branch and its uncommitted work go into a new worktree at the default path, and the main
+    checkout goes back to its default branch. Only the run's own sessions follow the branch (`demoteFromPrimary`'s
+    `carry`): those in `primary.moved` and those the run started (`Session.context` `{kind: 'workflow', runId}` of this
+    run); the user's other sessions in the main checkout stay there, as sessions that can't follow do. A window's
+    `worktree.demote` still takes every session that can follow. Any other failure (`<path> already exists`, `this server can't return
+    from a workflow`, …) fails the step and keeps the hold; the automatic return tries again when the run ends.
+  - Afterwards the subject is the new worktree, the run holds nothing, and the next run in line may take the main
+    checkout. `outputs` are `{worktreeId, notes}`.
+- **Who follows the branch.** When a Promote, Return, automatic return or dropped hold moves a run's subject off a
+  worktree, the runs of the same workflow queued behind it (`concurrency: queue`, same `concurrencyKey`) on that
+  worktree move with it; their `concurrencyKey` stays. A run left with no worktree leaves them as they are.
+- **Automatic return.** A run that ends while it holds a main checkout gives it back as Return does (only its own
+  sessions follow the branch), whatever ended it:
+  an End, a failure, a cancel, or a restart that interrupted it. The run's status doesn't change. The server adds one
+  note to `run.notes`, and the hold goes whatever happened:
+  - `Returned <branch> from the main checkout to <path>`: the subject is then the new worktree.
+  - `<branch> is already back in a worktree (<path>); nothing to return`, or `the main checkout isn't on <branch> any
+    more; nothing to return`: the subject follows the branch, as for a dropped hold.
+  - `the promote of <branch> didn't go through; nothing to return (the server stopped during it)`: a provisional hold
+    whose promote never finished.
+  - `Couldn't return <branch> from the main checkout: <message>`: the branch stays in the main checkout for the user,
+    and runs in line wait until it is free.
+
+  The next queued run of the same workflow and key starts only once the automatic return is done (`settled()` waits
+  for it too). A run cancelled while its Promote or Return is in flight waits for that step, which can't be stopped
+  half-way (the env checks the cancel only before the promote or demote starts): it keeps what the step did (a
+  Promote that went through adds the note `<branch> was promoted after the run was cancelled`, or `… was over`), then
+  gives a hold back. Any other step doesn't delay the return. The turn a cancelled Promote took is let go at once
+  unless its promote had begun.
+- **Restarts.** A Promote running when the server stopped goes back to waiting (same `queuedAt` and time limit) when
+  its promote hadn't begun (no `promotingAt`); with `promotingAt` it is `interrupted`, the run fails, and the
+  provisional or real hold is given back (or noted as not gone through). A Return running then is `interrupted` and
+  its hold, still set, is given back. After recovering the active runs the server gives back the main checkouts of
+  ended runs that still hold one (a stop during their automatic return), and a queued run waits while an ended run
+  of its key still holds one.
+- **Cancel.** A run cancelled while it waits in line leaves the queue; one woken for its turn but not yet promoting
+  lets the turn go at once.
+- `workflowRun.get` fills a waiting Promote's `wait.position`: 1 + the runs waiting ahead of it (a run taking or
+  holding the main checkout isn't counted), so 1 is next. The desktop's run view and the phone show `Waiting for the
+  main checkout (2nd in line)` (`Waiting for the main checkout` without a place), and `Holding the main checkout` (`Moving <branch> into the main checkout…` while the
+  hold is provisional), and list the run's notes; the place in line is as of the last time the run was read.
+- A person's own promote or demote in a window isn't blocked by a run. A run whose main checkout was changed under it
+  fails its Return, or notes it when it ends.
+- **Known gaps.** The queue is per project: a repository registered in two projects has two queues, and two runs from
+  them that both see it free race; the repository's lock and the in-lock re-check fail the second (`the main checkout
+  <path> isn't on <branch>`, or another `CONFLICT`) instead of making it wait. A promote or demote can't be aborted
+  part-way. A promote that throws after it could not put things back (`… so it was not put back: it is on <branch>
+  …`) leaves the branch in the main checkout with no hold, so nothing gives it back: its error says what to check,
+  and runs in line wait until the main checkout is free again. A main checkout loaded in another project (with
+  running sessions there) makes Return fail `IN_USE` (`<path> has running sessions in <project>; unload it there
+  first`), and the automatic return then notes it (`Couldn't return <branch> from the main checkout: …`). Ended runs are pruned to `MAX_KEPT_RUNS` per workflow;
+  in theory one still giving its main checkout back could be pruned first.
 
 **Sessions.** A session that Start agent (or with `workflowTrekSteps` Run quick button) starts carries the server-only `Session.context`
 `{kind: 'workflow', workflowId, runId, nodeId}`, titled `<title>` (default `<workflow name> · <node id>`; with a
@@ -2937,7 +3070,7 @@ or `null`, and `watchingPullRequest` says the server watches the branch's pull r
 | `archive_task` | `task`; `archived?` (boolean, default true; false restores) | the task as `list_tasks` shows it; through `task.setArchived` (same-value is a no-op); `BAD_REQUEST` for a non-boolean |
 | `list_workflows` | none | workflow entries: `{id, name, description, enabled, trigger, runnable, problems?, inputs: [{name, label, type, required, values?}], lastRun}`; `trigger` the trigger's kind without `trigger.` (`null` without one); `runnable` true for a Run by hand workflow that is on with no error-level problems; `problems` the error-level problems' messages (a node's begins `<nodeId>: `), at most 5; `values` an enum input's; `lastRun` `{id, status, startedAt}` or `null`; times are ISO |
 | `list_workflow_runs` | `workflow?`; `limit?` (1 to 100, default 20) | run entries newest first, through `workflowRun.list`: `{id, workflowId, workflowName, status, trigger: {kind, by, test}, subject, startedAt, endedAt?, waiting?, error?}`; `subject` `{worktreeId, branch?}` (`branch` while the worktree is there) or `null`; `waiting` the question of the Request decision it waits on; another `limit` is `BAD_REQUEST` |
-| `get_workflow_run` | `runId` | the run entry with `inputs`, `startedBy?`, `cancelledBy?` and `steps: [{index, nodeId, kind, label, status, port?, inputs?, outputs?, error?, sessionId?, answeredBy?, reads?, startedAt, endedAt?}]` (`label` the node kind's; `reads` `{ticket?, pr?}` as ISO times, when the step read its ticket or PR), and `decision: {question, options: [{key, label}], nodeId, step}` while it waits on a Request decision; through `workflowRun.get` (another project's run is `NOT_FOUND`). Each string in the run's and its steps' `inputs`, `outputs` and `error` (and a run entry's `error` in `list_workflow_runs` too) is cut to 4000 characters, code points (ending `… (cut: <n> characters)`, `1 character`); a list past 100 items keeps 100 and a `… (<n> more)` item, an object past 100 entries keeps 100 and a `…` entry `(<n> more)`, and a list or object nested past 8 levels is `… (cut: nested)`.<br>Budget: only the newest steps are listed, at most 100 and as many as fit in about 100 000 characters of JSON (a step too big on its own keeps its record with `inputs`/`outputs` `… (cut: too large)`); `truncatedSteps` says how many older steps were left out.<br>Who acted: `startedBy`, `cancelledBy` (`{terminalId?, sessionTitle?, reason?, runId?}`, `runId` the caller's own run when a workflow started its session) and a step's `answeredBy` (`{kind: 'mcp', terminalId?, sessionTitle?, reason?, runId?}`) are the MCP calls that started, cancelled or answered the run, as stored, when one did |
+| `get_workflow_run` | `runId` | the run entry with `inputs`, `startedBy?`, `cancelledBy?`, `primary?` (`workflowPrimary`: `{repositoryId, branch, mainWorktreeId, at, promoting?}`, `at` an ISO time, while the run holds a main checkout), `notes?` (`workflowPrimary`: the run's notes, each cut as `error` is; absent when none) and `steps: [{index, nodeId, kind, label, status, port?, inputs?, outputs?, error?, sessionId?, answeredBy?, reads?, startedAt, endedAt?}]` (`label` the node kind's; `reads` `{ticket?, pr?}` as ISO times, when the step read its ticket or PR), and `decision: {question, options: [{key, label}], nodeId, step}` while it waits on a Request decision; through `workflowRun.get` (another project's run is `NOT_FOUND`). Each string in the run's and its steps' `inputs`, `outputs` and `error` (and a run entry's `error` in `list_workflow_runs` too) is cut to 4000 characters, code points (ending `… (cut: <n> characters)`, `1 character`); a list past 100 items keeps 100 and a `… (<n> more)` item, an object past 100 entries keeps 100 and a `…` entry `(<n> more)`, and a list or object nested past 8 levels is `… (cut: nested)`.<br>Budget: only the newest steps are listed, at most 100 and as many as fit in about 100 000 characters of JSON (a step too big on its own keeps its record with `inputs`/`outputs` `… (cut: too large)`); `truncatedSteps` says how many older steps were left out.<br>Who acted: `startedBy`, `cancelledBy` (`{terminalId?, sessionTitle?, reason?, runId?}`, `runId` the caller's own run when a workflow started its session) and a step's `answeredBy` (`{kind: 'mcp', terminalId?, sessionTitle?, reason?, runId?}`) are the MCP calls that started, cancelled or answered the run, as stored, when one did |
 | `run_workflow` | `workflow`; `worktreeId?` (a worktree id, else its path or branch; omit for none); `inputs?`; `terminalId?`; `reason?` | `{runId, status}` (`running` or `queued`), through `workflow.run` with its checks; the run's `trigger.by` is `mcp` and its `startedBy` the caller. `BAD_REQUEST` for a workflow whose trigger is not Run by hand (`<name> starts on a schedule; run it from Trek to test it`; `a PR event`, `a task starting`, `a ticket's status change`); `BAD_REQUEST` for an empty or non-string `worktreeId` (`worktreeId must be a worktree id, path or branch`); `CONFLICT` when `terminalId` is a session a run of that workflow started (`<name> can't start itself: this session is one of its runs`), or one that comes from such a run through a chain of runs (`… this session comes from one of its runs (through <workflow names>)`) |
 | `cancel_workflow_run` | `runId`; `terminalId?`; `reason?` | `{cancelled: runId}`, through `workflowRun.cancel`; the run keeps the caller as `cancelledBy`. `CONFLICT` when `terminalId` is a session of that run (`this session belongs to that run: it can't cancel it`) |
 | `answer_workflow_decision` | `runId`, `option` (a key, else a label, case-insensitive); `terminalId?`; `reason?` | `{answered: key}`, through `workflowRun.answer` with the `nodeId` and `step` the run waits at; the step keeps the caller as `answeredBy` and its outputs' `answeredBy` is `mcp`. `CONFLICT` when the run waits on no decision (`run <id> isn't waiting on a decision`), when another answer came first, and when `terminalId` is a session of that run (`… it can't answer it`); `BAD_REQUEST` naming the options for an `option` that is none of them, and listing the keys for a label several options share (`"<option>" names several options: pass the key (<keys>)`); a key is matched first |
