@@ -85,8 +85,12 @@ export interface PrRemote {
   review: PrReview
 }
 
-/** A PR provider's view (the watcher's PrView) as `pr.*` reads it */
+/** A PR provider's view (the watcher's PrView) as `pr.*` reads it; throws a plain Error when the view is malformed */
 export function prRemote(view: PrView): PrRemote {
+  const v = view as Partial<Record<keyof PrView, unknown>> | null
+  if (!v || typeof v.state !== 'string' || typeof v.mergeable !== 'string' || typeof v.checks !== 'string' || !Array.isArray(v.failed)) {
+    throw new Error("the provider's answer is malformed")
+  }
   return {
     number: view.number,
     state: view.state.toLowerCase() as PrState,

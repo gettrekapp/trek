@@ -69,3 +69,11 @@ test('prRemote: a provider view as the run reads it', () => {
   const { review, ...noReview } = view
   assert.equal(prRemote(noReview).review, 'none')
 })
+
+test('prRemote: a malformed provider view is a clear error, not a TypeError', () => {
+  const view = { number: 12, state: 'OPEN', mergeable: 'CONFLICTING', headSha: 'abc', checks: 'failing', failed: ['lint'], commentTimes: [] }
+  for (const bad of [{ state: undefined }, { mergeable: null }, { checks: 3 }, { failed: 'lint' }, { failed: undefined }]) {
+    assert.throws(() => prRemote({ ...view, ...bad }), (err) => !(err instanceof TypeError) && err.message === "the provider's answer is malformed", JSON.stringify(bad))
+  }
+  assert.throws(() => prRemote(null), { message: "the provider's answer is malformed" })
+})

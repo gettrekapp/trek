@@ -13,8 +13,11 @@ import type { ProjectState } from '../projects/state.ts'
 import { findWorkflow } from './model.ts'
 import { NODE_HANDLERS, messageOf, type NodeHandler, type NodeResult, type NodeRunContext, type WaitEvent, type WorkflowEnv } from './nodes.ts'
 import { isActive, type WorkflowRunStore } from './runStore.ts'
-import { runValues, subjectWorktree } from './values.ts'
+import { linkedOf, runValues, subjectWorktree, type RemoteValues } from './values.ts'
+import { remoteReads } from '../../../src/shared/workflows/reads.ts'
 import { recordWorkflowRun } from './history.ts'
+import type { TicketDetails } from '../../../src/shared/plugins/server.ts'
+import type { PrRemote } from '../../../src/shared/workflows/reads.ts'
 
 export interface EngineTimers {
   set(fn: () => void, ms: number): unknown
@@ -58,6 +61,9 @@ const SETTLED: ReadonlySet<string> = new Set<SessionEnd>(['done', 'complete', 'e
 /** Statuses that show a session took up a prompt: a needsBusy wait resumes only on a settle after one */
 const BUSY: ReadonlySet<string> = new Set(['working', 'attention'])
 const MAX_TIMER_MS = 2 ** 31 - 1
+/** W5: a run reuses its ticket or PR read for this long */
+export const READ_CACHE_MS = 30_000
+const CANT_READ = "this server can't read tickets or pull requests"
 const bad = (m: string): Error => codedError('BAD_REQUEST', m)
 
 const realTimers: EngineTimers = {
@@ -81,6 +87,8 @@ export class WorkflowEngine {
   private readonly again = new Set<string>()
   /** runId → the step running now, aborted when the run ends, the engine stops or its project goes (a shell step's command is killed) */
   private readonly stepping = new Map<string, { projectId: string; controller: AbortController }>()
+  /** runId → its last ticket and PR reads (W5): reused for READ_CACHE_MS, dropped when the run ends */
+  private readonly readCache = new Map<string, ReadCache>()
   private stopped = false
 
   constructor(deps: EngineDeps) {
@@ -351,7 +359,11 @@ export class WorkflowEngine {
       const controller = new AbortController()
       this.stepping.set(run.id, { projectId: run.projectId, controller })
       try {
-        result = await this.handlers[node.kind].run(this.contextFor(run, node, controller.signal))
+        // W5: a failed read fails the step, as its handler would (On error applies). A step that reads
+        // nothing doesn't wait here, so it moves on as it did before W5
+        const need = remoteReads(node)
+        const remote = need.ticket || need.pr ? await this.remoteFor(run, need, step, controller.signal) : {}
+        result = await this.handlers[node.kind].run(this.contextFor(run, node, controller.signal, remote))
       } catch (err) {
         // Stopped (shutdown) mid-step: the abort is what failed it, so it stays running in the store for recovery to interrupt
         if (this.stopped || !this.stillRunning(run)) return
@@ -366,10 +378,52 @@ export class WorkflowEngine {
     }
   }
 
-  /** The whole run, and the project as it is now (a worktree a step created is there for the next) */
-  private contextFor(run: WorkflowRun, node: WorkflowNode, signal?: AbortSignal): NodeRunContext {
+  /**
+   * The whole run, and the project as it is now (a worktree a step created is there for the next);
+   * `remote`: what the step read of its ticket and PR (W5). A resumed step passes none: no resume
+   * handler renders the run's values (its texts were rendered when the step started).
+   */
+  private contextFor(run: WorkflowRun, node: WorkflowNode, signal?: AbortSignal, remote: RemoteValues = {}): NodeRunContext {
     const project = this.deps.projects.require(run.projectId)
-    return { project, run, node, values: runValues(project, run), env: this.deps.env, ...(signal ? { signal } : {}) }
+    return { project, run, node, values: runValues(project, run, remote), env: this.deps.env, ...(signal ? { signal } : {}) }
+  }
+
+  /**
+   * W5: reads what the step's expressions need (`need`: remoteReads of its node) of its linked ticket and PR (a read of the same ticket or
+   * PR by this run within READ_CACHE_MS is reused) and records the reads' times on the step. A root
+   * that isn't linked is not read (it stays null). Throws the read's error, or CANT_READ without env.reads.
+   */
+  private async remoteFor(run: WorkflowRun, need: { ticket: boolean; pr: boolean }, step: StepRecord, signal: AbortSignal): Promise<RemoteValues> {
+    const linked = linkedOf(this.deps.projects.require(run.projectId), run.subject)
+    const ticketId = need.ticket ? linked.ticket : null
+    const prUrl = need.pr ? linked.pr : null
+    if (!ticketId && !prUrl) return {}
+    const reads = this.deps.env.reads
+    const cache = this.readCache.get(run.id) ?? {}
+    this.readCache.set(run.id, cache)
+    const fresh = <T>(hit: Cached<T> | undefined, key: string): hit is Cached<T> => hit !== undefined && hit.key === key && this.deps.env.now() - hit.at < READ_CACHE_MS
+    const out: RemoteValues = {}
+    const at: NonNullable<StepRecord['reads']> = {}
+    if (ticketId) {
+      if (!fresh(cache.ticket, ticketId)) {
+        if (!reads) throw new Error(CANT_READ)
+        const value = await reads.ticket(run.projectId, ticketId, signal)
+        cache.ticket = { key: ticketId, at: this.deps.env.now(), value }
+      }
+      out.ticket = cache.ticket!.value
+      at.ticket = cache.ticket!.at
+    }
+    if (prUrl) {
+      if (!fresh(cache.pr, prUrl)) {
+        if (!reads) throw new Error(CANT_READ)
+        const value = await reads.pr(run.projectId, prUrl, signal)
+        cache.pr = { key: prUrl, at: this.deps.env.now(), value }
+      }
+      out.pr = cache.pr!.value
+      at.pr = cache.pr!.at
+    }
+    step.reads = at
+    return out
   }
 
   private apply(run: WorkflowRun, node: WorkflowNode, step: StepRecord, result: NodeResult): void {
@@ -499,6 +553,7 @@ export class WorkflowEngine {
   private end(run: WorkflowRun, status: 'succeeded' | 'failed' | 'cancelled', error?: string): void {
     this.disarm(run.id)
     this.abortStep(run.id)
+    this.readCache.delete(run.id)
     run.status = status
     delete run.wait
     if (error) run.error = error
@@ -554,6 +609,17 @@ export class WorkflowEngine {
     }
     if (changed) this.deps.onDecisionsChange?.()
   }
+}
+
+/** A run's ticket or PR read (W5): what was read, for which ticket id or PR link, and when */
+interface Cached<T> {
+  key: string
+  at: number
+  value: T
+}
+interface ReadCache {
+  ticket?: Cached<TicketDetails>
+  pr?: Cached<PrRemote>
 }
 
 export function summaryOf(r: WorkflowRun): WorkflowRunSummary {

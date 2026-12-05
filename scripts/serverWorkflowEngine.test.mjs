@@ -756,3 +756,86 @@ test('W3b: a write step running when the server stopped is interrupted on recove
   assert.deepEqual([run.status, run.steps.at(-1).nodeId, run.steps.at(-1).status, run.error], ['failed', 'status1', 'interrupted', 'status1: the server stopped during this step'])
   assert.equal(comments, 0)
 })
+
+// ---- W5: reading the ticket and PR before a step ----
+
+const TICKET = { title: 'Fix login', description: '', status: 'In Review', statusKind: 'started', assignee: 'Sam', assignedToMe: true, labels: ['bug'], priority: 'high' }
+const PR = { number: 3, state: 'open', mergeable: 'mergeable', checks: 'passing', failedChecks: [], review: 'approved' }
+const dataFlow = ({ route = false } = {}) => workflow(
+  [node('t', 'trigger.manual'), node('if1', 'logic.if', { condition: 'pr.checks == "passing" && ticket.assignedToMe' }, route ? { onError: 'route' } : {}), node('if2', 'logic.if', { condition: 'ticket.priority == "high"' }), node('plain', 'logic.if', { condition: 'ticket.id == "TOW-1"' }), node('ok', 'logic.end'), node('no', 'logic.end', { outcome: 'failed' })],
+  [edge('t', 'next', 'if1'), edge('if1', 'true', 'if2'), edge('if1', 'false', 'no'), edge('if2', 'true', 'plain'), edge('if2', 'false', 'no'), edge('plain', 'true', 'ok'), edge('plain', 'false', 'no'), ...(route ? [edge('if1', 'error', 'ok')] : [])]
+)
+const readsEnv = (log, { ticket = async () => TICKET, pr = async () => PR } = {}) => ({
+  reads: { ticket: async (_p, id, s) => { log.push(['ticket', id]); return ticket(id, s) }, pr: async (_p, url, s) => { log.push(['pr', url]); return pr(url, s) } }
+})
+
+test('W5: a step reads its ticket and PR just before it runs, once within 30 s; steps that need neither read nothing', async () => {
+  const log = []
+  const s = setup([dataFlow()], { env: readsEnv(log) })
+  linkBranch(s)
+  const run = await s.engine.settled('p1', s.engine.start('p1', 'w1', { subject: SUBJECT, inputs: {}, by: 'user' }).id)
+  assert.equal(run.status, 'succeeded')
+  assert.deepEqual(log, [['ticket', 'TOW-1'], ['pr', 'https://github.com/o/r/pull/3']], 'if2 used the cached ticket; plain read nothing')
+  assert.deepEqual(run.steps.find((x) => x.nodeId === 'if1').reads, { ticket: 1_000, pr: 1_000 })
+  assert.deepEqual(run.steps.find((x) => x.nodeId === 'if2').reads, { ticket: 1_000 })
+  assert.equal(run.steps.find((x) => x.nodeId === 'plain').reads, undefined)
+})
+
+test('W5: after 30 s the next step reads again, and records the new time', async () => {
+  const log = []
+  const flow = workflow(
+    [node('t', 'trigger.manual'), node('a', 'logic.if', { condition: 'ticket.status == "In Review"' }), node('w', 'logic.wait', { minutes: 1 }), node('b', 'logic.if', { condition: 'ticket.status == "In Review"' }), node('ok', 'logic.end')],
+    [edge('t', 'next', 'a'), edge('a', 'true', 'w'), edge('a', 'false', 'ok'), edge('w', 'next', 'b'), edge('b', 'true', 'ok'), edge('b', 'false', 'ok')]
+  )
+  const s = setup([flow], { env: readsEnv(log) })
+  linkBranch(s)
+  const id = s.engine.start('p1', 'w1', { subject: SUBJECT, inputs: {}, by: 'user' }).id
+  assert.equal((await s.engine.settled('p1', id)).status, 'waiting')
+  await s.tick(60_000)
+  const run = await s.engine.settled('p1', id)
+  assert.equal(run.status, 'succeeded')
+  assert.deepEqual(log.map((l) => l[0]), ['ticket', 'ticket'])
+  assert.deepEqual(run.steps.find((x) => x.nodeId === 'b').reads, { ticket: 61_000 })
+})
+
+test('W5: a step whose condition only checks pr != null reads nothing', async () => {
+  const log = []
+  const flow = workflow(
+    [node('t', 'trigger.manual'), node('has', 'logic.if', { condition: 'pr != null' }), node('ok', 'logic.end'), node('no', 'logic.end', { outcome: 'failed' })],
+    [edge('t', 'next', 'has'), edge('has', 'true', 'ok'), edge('has', 'false', 'no')]
+  )
+  const s = setup([flow], { env: readsEnv(log) })
+  linkBranch(s)
+  const run = await s.engine.settled('p1', s.engine.start('p1', 'w1', { subject: SUBJECT, inputs: {}, by: 'user' }).id)
+  assert.equal(run.status, 'succeeded')
+  assert.deepEqual(log, [])
+  assert.equal(run.steps.find((x) => x.nodeId === 'has').reads, undefined)
+})
+
+test('W5: no ticket linked: no read, ticket is empty; a failed read fails the step and On error applies', async () => {
+  const log = []
+  const s = setup([dataFlow()], { env: readsEnv(log) })
+  const run = await s.engine.settled('p1', s.engine.start('p1', 'w1', { subject: SUBJECT, inputs: {}, by: 'user' }).id)
+  assert.deepEqual(log, [])
+  assert.equal(run.status, 'failed', 'pr.checks on an empty pr is not "passing": the run ends at no')
+  assert.equal(run.steps.at(-1).nodeId, 'no')
+  assert.equal(run.steps.find((x) => x.nodeId === 'if1').reads, undefined)
+
+  const failing = setup([dataFlow()], { env: readsEnv([], { ticket: async () => { throw new Error("Couldn't read TOW-1: Linear: Rate limited") } }) })
+  linkBranch(failing)
+  const r2 = await failing.engine.settled('p1', failing.engine.start('p1', 'w1', { subject: SUBJECT, inputs: {}, by: 'user' }).id)
+  assert.deepEqual([r2.status, r2.error], ['failed', "if1: Couldn't read TOW-1: Linear: Rate limited"])
+
+  const routed = setup([dataFlow({ route: true })], { env: readsEnv([], { pr: async () => { throw new Error("Couldn't read PR #3: timed out") } }) })
+  linkBranch(routed)
+  const r3 = await routed.engine.settled('p1', routed.engine.start('p1', 'w1', { subject: SUBJECT, inputs: {}, by: 'user' }).id)
+  const if1 = r3.steps.find((x) => x.nodeId === 'if1')
+  assert.deepEqual([r3.status, if1.status, if1.port, if1.error, r3.steps.at(-1).nodeId], ['succeeded', 'failed', 'error', "Couldn't read PR #3: timed out", 'ok'])
+})
+
+test('W5: an env without reads fails a step that needs one', async () => {
+  const s = setup([dataFlow()])
+  linkBranch(s)
+  const run = await s.engine.settled('p1', s.engine.start('p1', 'w1', { subject: SUBJECT, inputs: {}, by: 'user' }).id)
+  assert.deepEqual([run.status, run.error], ['failed', "if1: this server can't read tickets or pull requests"])
+})

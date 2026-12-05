@@ -1,7 +1,8 @@
-// Workflows W3b/W5: the writes and reads a workflow's steps make outside Trek (a ticket's status, a pull request
-// comment; W5: a ticket's details, a pull request's state), through the project's ticket and PR providers. Core names no tracker or host: it picks the
-// provider that owns the ticket id or the link, and turns a provider's failure into a step error's
-// text. Shared by the workflow env (env.ts) and `workflow.ticketStatuses`.
+// Workflows W3b/W5: the writes and reads a workflow's steps make outside Trek (a ticket's status, a
+// pull request comment; W5: a ticket's details, a pull request's state), through the project's
+// ticket and PR providers. Core names no tracker or host: it picks the provider that owns the ticket
+// id or the link, and turns a provider's failure into a step error's text. Shared by the workflow env
+// (env.ts) and `workflow.ticketStatuses`.
 import type { TicketStatuses } from '../../../src/shared/model/workflows.ts'
 import type { TicketDetails, TicketWriter } from '../../../src/shared/plugins/server.ts'
 import { prOwner, safeParse } from '../../../src/shared/plugins/pullRequests.ts'

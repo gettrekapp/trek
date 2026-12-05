@@ -2,6 +2,8 @@
 // src/shared/workflows/properties.ts's base scope), from the project as it is now.
 import type { Project } from '../../../src/shared/model/types'
 import type { RunTask, WorkflowRun } from '../../../src/shared/model/workflows.ts'
+import type { TicketDetails } from '../../../src/shared/plugins/server.ts'
+import type { PrRemote } from '../../../src/shared/workflows/reads.ts'
 
 export function subjectWorktree(project: Project, subject: WorkflowRun['subject']) {
   if (!subject) return undefined
@@ -20,10 +22,29 @@ function triggerValues(t: WorkflowRun['trigger']): { trigger: Record<string, unk
   return { trigger: { ...t, test } }
 }
 
-export function runValues(project: Project, run: Pick<WorkflowRun, 'subject' | 'inputs' | 'trigger' | 'steps'>): Record<string, unknown> {
-  const found = subjectWorktree(project, run.subject)
+/** W5: what a step read before it ran: `ticket.*` / `pr.*` beyond their local fields */
+export interface RemoteValues {
+  ticket?: TicketDetails
+  pr?: PrRemote
+}
+
+/** The subject's branch's data (its ticket, PR, tag…), when it has a worktree on a branch */
+function branchDataOf(project: Project, subject: WorkflowRun['subject']) {
+  const found = subjectWorktree(project, subject)
   const branch = found?.worktree.branch
   const data = found && branch && Object.hasOwn(found.repo.branchData, branch) ? found.repo.branchData[branch] : undefined
+  return { found, branch, data }
+}
+
+/** W5: the ticket id and PR link the run's subject links now (null when none) */
+export function linkedOf(project: Project, subject: WorkflowRun['subject']): { ticket: string | null; pr: string | null } {
+  const { data } = branchDataOf(project, subject)
+  return { ticket: data?.ticket || null, pr: data?.pr || null }
+}
+
+/** `remote`: the step's ticket and PR reads (W5), merged over the local fields; only when that root is linked */
+export function runValues(project: Project, run: Pick<WorkflowRun, 'subject' | 'inputs' | 'trigger' | 'steps'>, remote: RemoteValues = {}): Record<string, unknown> {
+  const { found, branch, data } = branchDataOf(project, run.subject)
   const steps: Record<string, unknown> = {}
   for (const s of run.steps) {
     if (s.status === 'running' || s.status === 'waiting') continue
@@ -34,8 +55,8 @@ export function runValues(project: Project, run: Pick<WorkflowRun, 'subject' | '
     worktree: found && branch
       ? { id: found.worktree.id, name: found.worktree.name, branch, path: found.worktree.path, tag: data?.tag ?? null, customTags: data?.customTags ?? [], note: data?.note ?? null }
       : null,
-    ticket: data?.ticket ? { id: data.ticket } : null,
-    pr: data?.pr ? { url: data.pr, watched: data.prWatch !== undefined } : null,
+    ticket: data?.ticket ? { ...remote.ticket, id: data.ticket } : null,
+    pr: data?.pr ? { ...remote.pr, url: data.pr, watched: data.prWatch !== undefined } : null,
     trigger,
     ...(task ? { task } : {}),
     inputs: run.inputs,
