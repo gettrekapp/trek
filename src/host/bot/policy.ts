@@ -44,6 +44,8 @@ const FREE_TOOLS = new Set([
   'get_worktree_history', 'get_project_history',
   // Read-only: the project's workflows and their runs (W4a)
   'list_workflows', 'list_workflow_runs', 'get_workflow_run',
+  // A workflow's agent reporting what it found to its own run (W7b): it changes nothing outside that run
+  'report_finding',
   // The sim plugin's (iOS Simulator S4): looking at the worktree's simulator
   'sim_device', 'sim_screenshot', 'sim_describe_ui', 'sim_logs'
 ])

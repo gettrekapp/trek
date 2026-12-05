@@ -158,7 +158,7 @@ test('the tool list matches decision 5', () => {
   assert.deepEqual(MCP_TOOLS.map((t) => t.name).sort(), [
     'add_review_comment', 'answer_workflow_decision', 'archive_task', 'cancel_workflow_run', 'close_session', 'complete_task', 'create_worktree', 'delete_automation', 'delete_session_type', 'enqueue_prompt', 'focus_session', 'get_current_session', 'get_project_history', 'get_pull_request', 'get_review_comments', 'get_selected_worktree', 'get_stack', 'get_task', 'get_workflow_run', 'get_worktree_history',
     'list_automations', 'list_session_types', 'list_tasks', 'list_workflow_runs', 'list_workflows', 'list_worktrees', 'load_worktree', 'mark_session_complete', 'promote_to_primary', 'read_stack_log', 'read_terminal', 'remove_queued_prompt', 'remove_review_comment', 'remove_worktree',
-    'rename_session', 'request_decision', 'restart_session', 'run_automation', 'run_workflow', 'save_automation', 'save_session_type', 'save_task', 'send_keys', 'send_prompt', 'set_worktree_custom_tag', 'set_worktree_note',
+    'rename_session', 'report_finding', 'request_decision', 'restart_session', 'run_automation', 'run_workflow', 'save_automation', 'save_session_type', 'save_task', 'send_keys', 'send_prompt', 'set_worktree_custom_tag', 'set_worktree_note',
     'set_worktree_pull_request', 'set_worktree_tag', 'set_worktree_ticket', 'start_session', 'start_stack', 'stop_stack', 'unload_worktree',
     'wait_for_sessions', 'watch_pull_request'
   ])
@@ -1751,6 +1751,34 @@ const runSession = (s, { workflowId, runId, id = 'wf-agent' }) => s.projects.app
 /** A plain agent session in the main worktree */
 const fixLogin = (s) => s.projects.apply(s.projectId, (d) => {
   d.repositories[0].worktrees[0].sessions.push({ id: 'term-1', title: 'Fix login', llm: { provider: 'claude' }, queue: [], status: 'idle' })
+})
+
+test('report_finding: a session a run started records a finding on its run: {recorded, id}', async (t) => {
+  const s = await workflowSetup(t)
+  s.workflowRuns.save(storedRun(s.projectId, 'live', [
+    { nodeId: 't', kind: 'trigger.manual', status: 'succeeded', port: 'next', startedAt: 1000, endedAt: 1000 },
+    { nodeId: 'a', kind: 'action.startAgent', status: 'waiting', sessionId: 'wf-agent', inputs: { prompt: 'Review', title: 'Release review' }, startedAt: 1000 }
+  ], { status: 'waiting', endedAt: undefined }))
+  runSession(s, { workflowId: 'w', runId: 'live' })
+  assert.deepEqual(await s.call('report_finding', { terminalId: 'wf-agent', severity: 'critical', title: 'SQL injection', file: 'src/login.ts', line: 42 }), { recorded: true, id: 'f1' })
+  const [found] = s.workflowRuns.get(s.projectId, 'live').findings
+  assert.deepEqual([found.nodeId, found.pass, found.sessionId, found.agent, found.severity, found.title, found.file, found.line], ['a', 1, 'wf-agent', 'Release review', 'critical', 'SQL injection', 'src/login.ts', 42])
+})
+
+test('report_finding refuses: a session no workflow started, an ended run, bad arguments, a session its step has no record of', async (t) => {
+  const s = await workflowSetup(t)
+  const refused = (args, re) => assert.rejects(s.call('report_finding', args), (e) => e.code === 'BAD_REQUEST' && re.test(e.message))
+  fixLogin(s)
+  await refused({ terminalId: 'term-1', severity: 'minor', title: 'T' }, /^this session wasn't started by a workflow, so there's no run to report to$/)
+  s.workflowRuns.save(storedRun(s.projectId, 'done', []))
+  runSession(s, { workflowId: 'w', runId: 'done' })
+  await refused({ terminalId: 'wf-agent', severity: 'minor', title: 'T' }, /^the run that started this session has ended$/)
+  s.workflowRuns.save(storedRun(s.projectId, 'live', [], { status: 'running', endedAt: undefined }))
+  runSession(s, { workflowId: 'w', runId: 'live', id: 'wf-2' })
+  await refused({ terminalId: 'wf-2', severity: 'urgent', title: 'T' }, /^severity must be critical, important or minor$/)
+  await refused({ terminalId: 'wf-2', severity: 'minor', title: 'x'.repeat(201) }, /^title is longer than 200 characters$/)
+  await refused({ terminalId: 'wf-2', severity: 'minor', title: 'T', line: 0 }, /^line must be a whole number from 1$/)
+  await refused({ terminalId: 'wf-2', severity: 'minor', title: 'T' }, /^this session's step has no record in its run/)
 })
 
 test('run_workflow: the worktree by id or branch, or none; inputs as given; startedBy and the history name the session and reason', async (t) => {
