@@ -7,8 +7,7 @@
 import { createHash } from 'node:crypto'
 import type { LinearIssue, LinearKeyResult } from '../shared/types.ts'
 import { LINEAR_ISSUE_ID } from '../shared/ticket.ts'
-import { MAX_JSON_BYTES, PRESENT_ERROR, pluginError, readBodyCapped, type KeySlot, type TicketDetails, type TicketStatusChoice, type TicketStatusOf } from '../../../src/shared/plugins/server.ts'
-import { TICKET_STATUS_KINDS, type TicketStatusKind } from '../../../src/shared/model/workflows.ts'
+import { MAX_JSON_BYTES, PRESENT_ERROR, pluginError, readBodyCapped, type KeySlot, TICKET_STATUS_KINDS, type TicketDetails, type TicketStatusKind, type TicketStatusChoice, type TicketStatusOf } from '../../../src/shared/plugins/server.ts'
 
 export const LINEAR_ENDPOINT = 'https://api.linear.app/graphql'
 /** Linear caps query complexity, so large lookups are split into batches. */

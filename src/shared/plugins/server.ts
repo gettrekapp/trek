@@ -9,6 +9,10 @@ import type { TicketProvider, TicketStatusChoice } from './tickets.ts'
 import type { ParsedPr, PromptHint, PrProvider, PrView } from './pullRequests.ts'
 import type { TeardownItem, WorktreeOp } from '../teardown.ts'
 import type { TicketPriority, TicketStatusKind } from '../model/workflows.ts'
+
+/** The ticket status kinds and priorities a plugin's TicketDetails may name (Workflows W5), for plugins' use */
+export { TICKET_PRIORITIES, TICKET_STATUS_KINDS } from '../model/workflows.ts'
+export type { TicketPriority, TicketStatusKind } from '../model/workflows.ts'
 export type { TeardownItem, WorktreeOp } from '../teardown.ts'
 export type { TicketStatusChoice } from './tickets.ts'
 
