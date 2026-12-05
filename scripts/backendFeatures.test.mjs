@@ -22,7 +22,7 @@ test('an empty window has no feature (4e: no file windows)', () => {
 
 test('a server window can have settings editing, the Global panel, the server\'s features and this machine\'s', () => {
   const on = FEATURE_NAMES.filter((name) => V2_FEATURES[name])
-  assert.deepEqual(on, ['docker', 'stacks', 'skills', 'prWatch', 'review', 'moveWorktree', 'reveal', 'openInEditor', 'promote', 'ui', 'automations', 'tasks', 'workflows', 'workflowDecide', 'workflowRequest', 'workflowTriggers', 'workflowWrites', 'workflowTicketTrigger', 'workflowData', 'workflowTrekSteps', 'history', 'projectHistory', 'mcpTools', 'settingsEdit', 'globalPanel', 'prResolve'])
+  assert.deepEqual(on, ['docker', 'stacks', 'skills', 'prWatch', 'review', 'moveWorktree', 'reveal', 'openInEditor', 'promote', 'ui', 'automations', 'tasks', 'workflows', 'workflowDecide', 'workflowRequest', 'workflowTriggers', 'workflowWrites', 'workflowTicketTrigger', 'workflowData', 'workflowTrekSteps', 'workflowPrimary', 'history', 'projectHistory', 'mcpTools', 'settingsEdit', 'globalPanel', 'prResolve'])
 })
 
 test('moving a worktree to another server follows move (5d)', () => {
@@ -188,4 +188,10 @@ test('the ticket trigger follows workflowTicketTrigger (W3c): an older server re
   assert.equal(v2Features(['workflows', 'workflowTriggers', 'workflowWrites', 'workflowTicketTrigger']).workflowTicketTrigger, true)
   assert.equal(v2Features(['workflows', 'workflowTriggers', 'workflowWrites']).workflowTicketTrigger, false)
   assert.equal(v2Features(undefined).workflowTicketTrigger, false)
+})
+
+test('Promote and Return from primary follow workflowPrimary (W6b): an older server refuses them', () => {
+  assert.equal(v2Features(['workflows', 'workflowPrimary']).workflowPrimary, true)
+  assert.equal(v2Features(['workflows', 'workflowTrekSteps']).workflowPrimary, false)
+  assert.equal(v2Features(undefined).workflowPrimary, false)
 })

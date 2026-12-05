@@ -23,6 +23,7 @@ export type FeatureName =
   | 'workflowTicketTrigger'
   | 'workflowData'
   | 'workflowTrekSteps'
+  | 'workflowPrimary'
   | 'history'
   | 'projectHistory'
   | 'mcpTools'
@@ -54,6 +55,7 @@ export const FEATURE_NAMES: readonly FeatureName[] = [
   'workflowTicketTrigger',
   'workflowData',
   'workflowTrekSteps',
+  'workflowPrimary',
   'history',
   'projectHistory',
   'mcpTools',
@@ -85,6 +87,7 @@ export const NO_FEATURES: BackendFeatures = Object.fromEntries(FEATURE_NAMES.map
  * - The PR trigger's Opened event needs `workflowData` (W5): an older server refuses it.
  * - Run quick button, Custom tags and Speak steps, and Start agent's session type and location, need
  *   `workflowTrekSteps` (W6a): an older server refuses those kinds.
+ * - Promote and Return from primary need `workflowPrimary` (W6b): an older server refuses those kinds.
  * - The History tab needs `history`: an older server records nothing.
  * - The History page needs `projectHistory`: an older server keeps branch history only.
  * - The quick button editor's MCP tool list needs `mcpTools`: an older server has no `mcpTools.list`.
@@ -128,6 +131,7 @@ export const V2_FEATURES: BackendFeatures = {
   workflowTicketTrigger: true,
   workflowData: true,
   workflowTrekSteps: true,
+  workflowPrimary: true,
   history: true,
   projectHistory: true,
   mcpTools: true,
@@ -163,6 +167,7 @@ const CAPABILITY_FOR: Partial<Record<FeatureName, string>> = {
   workflowTicketTrigger: 'workflowTicketTrigger',
   workflowData: 'workflowData',
   workflowTrekSteps: 'workflowTrekSteps',
+  workflowPrimary: 'workflowPrimary',
   history: 'history',
   projectHistory: 'projectHistory',
   mcpTools: 'mcpTools',

@@ -342,6 +342,11 @@ export const CAPABILITY = {
    * Start agent's `sessionTypeId` / `where`
    */
   workflowTrekSteps: 'workflowTrekSteps',
+  /**
+   * Workflows' Promote and Return from primary (W6b): the `action.promote` and `action.returnFromPrimary` node kinds, the
+   * `primary` wait, `WorkflowRun.primary` and `WorkflowRun.notes`
+   */
+  workflowPrimary: 'workflowPrimary',
   /** Tasks: `task.save`, `task.setCompleted`, `task.setArchived`, `task.delete`, `task.reorder`, `task.start`, `Project.tasks` and the `tasksEnabled` setting */
   tasks: 'tasks',
   /** `plugins.install` and `plugins.remove`: a client may install a plugin on the server, or remove one (theme plugins) */
