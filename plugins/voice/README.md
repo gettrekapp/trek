@@ -47,7 +47,7 @@ characters) → `{played: true, windows}` (the connections it went to), or `{pla
 voice is not set up (no key or no voice, or an unreadable secrets file), or no connection has the
 project open (nothing is synthesized in either case), or every connection with the project open is
 more than 4 MiB behind. A failed synthesis is a tool error. The summary goes as **`voice.summary`**
-`{projectId, sessionId, text, audio}` (an mp3, base64) to every connection subscribed to the
+`{projectId, sessionId, source?, text, audio}` (an mp3, base64; `source` only from a workflow's Speak step, W6a) to every connection subscribed to the
 project's topic. Whether a client plays it is the client's: the desktop plays it unless its user set
 the app to Busy (the plugin's per-app pref `active`, not the server's).
 

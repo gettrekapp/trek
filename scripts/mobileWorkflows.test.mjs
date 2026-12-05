@@ -432,7 +432,11 @@ test("run view (W6a): Run quick button names its button, Custom tags the branch'
     stepOf('tags', 'action.customTags', { status: 'failed', error: 'this run has no worktree (or its worktree is gone)' }),
     stepOf('say', 'action.speak', { inputs: { text: 'Done' }, outputs: { played: true, windows: 2 } }),
     stepOf('say', 'action.speak', { inputs: { text: 'Done' }, outputs: { played: false, windows: 0 } }),
-    stepOf('say', 'action.speak', { status: 'failed', error: "Voice isn't set up on this server" })
+    stepOf('say', 'action.speak', { status: 'failed', error: "Voice isn't set up on this server" }),
+    stepOf('again', 'action.quickButton', { inputs: { button: 'Request Changes', text: 'Fix it', where: 'step' }, sessionId: 's1' }),
+    stepOf('tags', 'action.customTags', { outputs: {} }),
+    stepOf('tags', 'action.customTags', { outputs: { tags: [3, 'Backend', null] } }),
+    stepOf('tags', 'action.customTags', { outputs: { tags: [3] } })
   ])
   assert.deepEqual(stepRows(run).map((r) => [r.label, r.result]), [
     ['Run quick button', 'Linear Plan · session'],
@@ -443,7 +447,13 @@ test("run view (W6a): Run quick button names its button, Custom tags the branch'
     ['Custom tags', ''],
     ['Speak', 'spoken'],
     ['Speak', 'nobody listening'],
-    ['Speak', '']
+    ['Speak', ''],
+    // In an earlier step's tab: that step's session
+    ['Run quick button', 'Request Changes · session'],
+    // No tags output, or one from something else: only its names count
+    ['Custom tags', ''],
+    ['Custom tags', 'Backend'],
+    ['Custom tags', 'no tags']
   ])
 })
 

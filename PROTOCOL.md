@@ -1594,7 +1594,7 @@ endedAt?, nodeId?, error?, test?}`, `by` the run's `trigger.by` (who started it)
 on or ended at. `test` (true) marks a test run. `startedBy` and `cancelledBy` are `{terminalId?, sessionTitle?,
 reason?, runId?}`: the MCP call that started the run (its `trigger.by` is then `mcp`) or cancelled it, with its session when
 the call's `terminalId` named one of the project's and the reason it gave, and `runId` the run that session belongs to
-when a workflow's Start agent step opened it (read from the session's `context`, never from the call); only the server
+when a workflow's Start agent or Run quick button step opened it (read from the session's `context`, never from the call); only the server
 sets them, and a client's run or cancel has none. A run started over MCP is the calling session's in the project history (`actor` `{kind: 'mcp',
 terminalId?, sessionTitle?}`), with its reason; a run an agent cancelled names the cancelling session and its reason
 there too, and an MCP run a person cancelled still names its starting session but leaves the starter's reason out. The server cuts a caller's `terminalId` and `sessionTitle` to 200 characters and its `reason` to 500.
@@ -1622,7 +1622,7 @@ before it, which the engine is already moving or has armed, are left alone), hav
 `Project.workflowRuns` and each workflow's `lastRun` from the store: waiting runs are re-armed (a
 session that settled meanwhile, is gone, or that no agent runs, as every session is after a restart
 until it is resumed, resumes the run at once, the last as `exited` (one marked `complete` keeps
-`complete`, unless a Send prompt wait still needs it to take up the prompt); a wait whose time or timeout has
+`complete`, unless a Send prompt or Run quick button (in an earlier step's tab) wait still needs it to take up the prompt); a wait whose time or timeout has
 come likewise; a Request decision without a time limit waits on); a queued run starts when its turn comes; a running run whose step
 has no side effects (If, End, Wait, Decide, Request decision, the trigger) goes on by running that step again; one whose step acts
 outside the run (everything else) fails, the step `interrupted` with `the server stopped during this
@@ -1908,7 +1908,7 @@ running when the server stopped is `interrupted`, never repeated.
   | The speaker rejects with `NOT_CONFIGURED` (no key or voice) | fails: `Voice isn't set up on this server` |
   | Any other rejection (`UPSTREAM`: the provider's failure) | fails: `Couldn't speak: <message>` |
   | Not done within 35 s (`SPEAK_TIMEOUT_MS`; the voice plugin's own 30 s request limit usually answers first) | fails: `Couldn't speak: timed out` |
-  | No window has the project open | succeeds, `{played: false, windows: 0}` |
+  | No window has the project open (nothing is synthesized), or after synthesis the event reached none (every window with it open more than 4 MiB behind, or the plugin switched off there meanwhile) | succeeds, `{played: false, windows: 0}` |
   | Played | succeeds, `{played: true, windows}` |
 
   A cancelled run stops it, and stays cancelled (never `Couldn't speak`); the voice plugin then plays nothing.
@@ -2954,7 +2954,7 @@ workflow tools are `TOOL_ERROR` ("this server runs no workflows") on a server th
 change nothing a window could not: every rule of `workflow.run` and `workflowRun.*` applies (a
 disabled or invalid workflow, inputs, concurrency, the first answer wins). Over MCP only Run by hand
 workflows run; the others are tested from a window's Run dialog. A session a workflow's Start agent
-step started (`context.kind` `workflow`) can't start its own workflow with `run_workflow`, nor
+or Run quick button step started (`context.kind` `workflow`; a Run quick button in an earlier step's tab starts none) can't start its own workflow with `run_workflow`, nor
 cancel or answer its own run (`CONFLICT`). `run_workflow` also walks the chain up by run ids:
 from the caller's run to the run that started it (its `startedBy.runId`, kept from the starting
 session's context, so the chain holds after that session closes; for a run without it, the run of
