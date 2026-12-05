@@ -1,10 +1,12 @@
-// scripts/server-workflows-writes-smoke.mjs — workflow writes (W3b): Set ticket status, Comment on PR, the Approved event.
+// scripts/server-workflows-writes-smoke.mjs — workflow writes (W3b): Set ticket status, Comment on PR, the Approved event;
+// and (W5) a step gating on its ticket's and PR's data, read just before it runs, and the PR trigger's Opened event.
 //
 // Run: npm run smoke:server-workflows-writes   (builds the app and the server, then runs this script)
 //
 // A plain `trek-server start` runs with its own HOME and:
 //   - TREK_SERVER_LINEAR_URL pointed at a fake Linear GraphQL endpoint in this process: two teams (ENG with In Review,
 //     OPS without), their workflow states in two pages, issues ENG-7 (In Progress) and OPS-3 (Todo), and issueUpdate;
+//     W5: the key's viewer (u-me) and an issue's details (ENG-7: assigned to u-me, priority 2 = high, label bug);
 //   - TREK_SERVER_GH pointed at a signed-in stub gh: `api graphql` answers from a file this script rewrites (polled every
 //     second, TREK_SERVER_PR_POLL_MS), `pr comment` records its arguments and stdin and prints a comment URL;
 //   - a lingering fake agent.
@@ -19,7 +21,15 @@
 //   - "Comment only": Run by hand → Comment on PR, on main: fails (no linked PR);
 //   - "On approval": On a PR event (approved) → Set note "Review: {{ trigger.event }}", with feature-x's PR watched:
 //     unchanged polls start nothing; the review decision turning APPROVED starts one run; the next polls none; the
-//     watch reports nothing for it.
+//     watch reports nothing for it;
+//   - W5 "Gate on data": Run by hand → If `pr.checks == "passing" && ticket.assignedToMe && ticket.priority == "high"` →
+//     (true) Set note "Ready: {{ ticket.title }} ({{ pr.number }})" → End, (false) End as failed. On feature-x with the
+//     PR's checks passing it succeeds and writes "Ready: Fix login (12)", the If's step records both reads, Linear got one
+//     details and one viewer request (the note step reuses the run's reads); with a failing check it ends failed by the
+//     If's false port, Linear asked for the details again but not the viewer;
+//   - W5 "On open": On a PR event (opened) → Set note "Opened: {{ trigger.event }}": feature-x's PR, linked in section 1
+//     and never read by the watch, is still marked; turning the workflow on starts one run (event opened) and clears the
+//     mark, later polls start nothing; unlinking and linking the PR again starts one more.
 // Also checked: the capability and the window's feature, the palette's two actions, the card summaries, the status
 // select and its hints, the PR trigger's review checkboxes, the History page, every Linear request carrying the key,
 // every gh call, no page errors, no error dialogs, neither the token nor the Linear key in the renderer.
@@ -103,7 +113,8 @@ const STATES = [
   { id: 'ops-canceled', name: 'Canceled', type: 'canceled', color: '#95a2b3', position: 5, team: 'OPS' }
 ]
 const ISSUES = [
-  { id: 'issue-eng-7', identifier: 'ENG-7', title: 'Ship the login fix', team: 'ENG', stateId: 'eng-progress' },
+  // W5: description, priority (Linear's 2 = high), assignee and labels: only the details query (detailsOf) reads them
+  { id: 'issue-eng-7', identifier: 'ENG-7', title: 'Fix login', team: 'ENG', stateId: 'eng-progress', description: '', priority: 2, assignee: { id: 'u-me', name: 'Sam' }, labels: ['bug'] },
   { id: 'issue-ops-3', identifier: 'OPS-3', title: 'Rotate the certs', team: 'OPS', stateId: 'ops-todo' }
 ]
 const stateOf = (id) => STATES.find((s) => s.id === id)
@@ -112,7 +123,8 @@ const stateNode = (s) => ({ id: s.id, name: s.name, type: s.type, color: s.color
 const linearRequests = []
 const linearMutations = []
 // Matches the Linear plugin's own queries (plugins/linear/server/linearService.ts: STATES_QUERY, ISSUE_STATES_QUERY,
-// SET_STATE_MUTATION) by their variables, as scripts/linearPlugin.test.mjs's linearWritesStub answers them.
+// SET_STATE_MUTATION; W5: ISSUE_DETAILS_QUERY, VIEWER_QUERY) by their variables, as scripts/linearPlugin.test.mjs's
+// linearWritesStub answers them.
 const linear = createHttpServer((req, res) => {
   let body = ''
   req.on('data', (c) => (body += c))
@@ -132,7 +144,8 @@ const linear = createHttpServer((req, res) => {
     const v = parsed.variables ?? {}
     linearRequests.push({ auth: req.headers.authorization, query, variables: v })
     if (req.headers.authorization !== LINEAR_KEY) return json(401, {})
-    if (/\bviewer\b/.test(query)) return json(200, { data: { viewer: { name: 'Smoke Tester' } } })
+    // The key check asks the viewer's name; W5's assignedToMe its id
+    if (/\bviewer\b/.test(query)) return json(200, { data: { viewer: { id: 'u-me', name: 'Smoke Tester' } } })
     if (query.includes('issueUpdate')) {
       // SET_STATE_MUTATION: { id: the issue's internal id (from the look-up), stateId }
       const issue = ISSUES.find((i) => i.id === v.id) ?? null
@@ -147,6 +160,24 @@ const linear = createHttpServer((req, res) => {
       const second = v.after === 'page-2'
       const nodes = STATES.filter((s) => s.team === (second ? 'OPS' : 'ENG')).map(stateNode)
       return json(200, { data: { workflowStates: { nodes, pageInfo: { hasNextPage: !second, endCursor: second ? 'page-end' : 'page-2' } } } })
+    }
+    if (query.includes('issue(id: $id)') && query.includes('assignee')) {
+      // W5's ISSUE_DETAILS_QUERY: { id: the identifier }. Title, description, priority, state, assignee, labels
+      const issue = ISSUES.find((i) => i.identifier === v.id)
+      if (!issue) return json(200, { data: { issue: null }, errors: [{ message: 'Entity not found: Issue - Could not find referenced Issue.' }] })
+      const state = stateOf(issue.stateId)
+      return json(200, {
+        data: {
+          issue: {
+            title: issue.title,
+            description: issue.description ?? '',
+            priority: issue.priority ?? 0,
+            state: { name: state.name, type: state.type },
+            assignee: issue.assignee ?? null,
+            labels: { nodes: (issue.labels ?? []).map((name) => ({ name })) }
+          }
+        }
+      })
     }
     if (query.includes('issue(id: $id)')) {
       // ISSUE_STATES_QUERY: { id: the identifier }. The issue, its state and its own team's states
@@ -168,6 +199,9 @@ const linear = createHttpServer((req, res) => {
 await new Promise((r) => linear.listen(0, '127.0.0.1', r))
 const linearUrl = `http://127.0.0.1:${linear.address().port}/graphql`
 const statePages = () => linearRequests.filter((r) => r.query.includes('workflowStates')).length
+/** W5: detailsOf's requests (an issue's details; the key's own user) */
+const detailRequests = () => linearRequests.filter((r) => r.query.includes('issue(id: $id)') && r.query.includes('assignee')).length
+const viewerIdRequests = () => linearRequests.filter((r) => /\bviewer\s*\{\s*id\b/.test(r.query)).length
 
 // ---- The stub gh ---------------------------------------------------------------
 // `auth status`: signed in. `api graphql`: gh-pr.json. `pr comment`: its args and stdin to gh-comments, a URL on stdout.
@@ -203,7 +237,7 @@ const ghStub = process.platform === 'win32' ? join(stubs, 'gh.mjs') : ghLauncher
 // The answer to PR_QUERY (with Task 3's `reviewDecision`): no checks, no reviews or comments; `reviewDecision` is what
 // section 7 flips. No review nodes on purpose: another person's review counts as a comment on a watched PR (a prompt).
 const pr = (overrides = {}) => {
-  const o = { number: 12, state: 'OPEN', mergeable: 'MERGEABLE', headRefOid: 'aaa', author: { login: 'me' }, reviewDecision: 'REVIEW_REQUIRED', reviews: [], comments: [], ...overrides }
+  const o = { number: 12, state: 'OPEN', mergeable: 'MERGEABLE', headRefOid: 'aaa', author: { login: 'me' }, reviewDecision: 'REVIEW_REQUIRED', reviews: [], comments: [], checks: null, ...overrides }
   const pullRequest = {
     number: o.number,
     state: o.state,
@@ -213,7 +247,8 @@ const pr = (overrides = {}) => {
     reviewDecision: o.reviewDecision,
     reviews: { nodes: o.reviews },
     comments: { nodes: o.comments },
-    commits: { nodes: [{ commit: { statusCheckRollup: null } }] }
+    // W5: `checks` (CheckRun nodes) for the data gate; null, no checks, everywhere else
+    commits: { nodes: [{ commit: { statusCheckRollup: o.checks === null ? null : { contexts: { nodes: o.checks } } } }] }
   }
   writeFileSync(prJson, JSON.stringify({ data: { viewer: { login: 'agent' }, repository: { pullRequest } } }))
 }
@@ -322,6 +357,26 @@ const approvalDraft = draft(
   [node('trigger', 'trigger.pr', 0, { events: ['approved'] }), node('note1', 'action.setNote', 280, { note: 'Review: {{ trigger.event }}', mode: 'replace' }), node('end', 'logic.end', 560)],
   [edge('trigger', 'next', 'note1'), edge('note1', 'next', 'end')]
 )
+// W5: the If reads the PR's checks and the ticket's assignee and priority; the note, its title and the PR's number
+const GATE = 'pr.checks == "passing" && ticket.assignedToMe && ticket.priority == "high"'
+const gateDraft = draft(
+  'Gate on data',
+  [
+    node('trigger', 'trigger.manual', 0),
+    node('if1', 'logic.if', 280, { condition: GATE }),
+    node('note1', 'action.setNote', 560, { note: 'Ready: {{ ticket.title }} ({{ pr.number }})', mode: 'replace' }),
+    node('done', 'logic.end', 840),
+    node('notReady', 'logic.end', 560, { outcome: 'failed' })
+  ],
+  [edge('trigger', 'next', 'if1'), edge('if1', 'true', 'note1'), edge('note1', 'next', 'done'), edge('if1', 'false', 'notReady')]
+)
+const openedDraft = draft(
+  'On open',
+  [node('trigger', 'trigger.pr', 0, { events: ['opened'] }), node('note1', 'action.setNote', 280, { note: 'Opened: {{ trigger.event }}', mode: 'replace' }), node('end', 'logic.end', 560)],
+  [edge('trigger', 'next', 'note1'), edge('note1', 'next', 'end')]
+)
+const CHECK_OK = { __typename: 'CheckRun', name: 'build', status: 'COMPLETED', conclusion: 'SUCCESS' }
+const CHECK_FAILED = { __typename: 'CheckRun', name: 'build', status: 'COMPLETED', conclusion: 'FAILURE' }
 
 try {
   // ---- 1. The server, the fake Linear, and a project with three worktrees --------------------------------
@@ -365,6 +420,7 @@ try {
   sdk = await connect(url, 'server-workflows-writes-smoke')
   check('the server offers workflow writes', sdk.welcome?.capabilities.includes('workflowWrites') ?? null, true)
   check('…and the PR watch (gh is signed in)', sdk.welcome?.capabilities.includes('prWatch') ?? null, true)
+  check('…and workflow data (W5)', sdk.welcome?.capabilities.includes('workflowData') ?? null, true)
   const { projectId } = await sdk.request('project.create', { name: 'writes', repositories: [{ path: repo }] })
   const topic = `project:${projectId}`
   const project = async () => {
@@ -458,6 +514,51 @@ try {
   check('…saying so', (await stepOf(noPrRun, 'comment1'))?.error ?? null, 'this worktree has no linked pull request')
   check('…and gh got no second comment', comments().length, 1)
   check('no history on ops-y or main', [(await historyOf('ops-y')).length, (await historyOf('main')).length], [0, 0])
+
+  // ---- 5b. W5: a step gates on its ticket's and PR's data; the PR trigger's Opened event --------------------------
+  // No PR-triggered workflow is on yet, so nothing polls the PR: its only reads here are the steps' own.
+
+  const runsOf = async (workflowId) => (await sdk.request('workflowRun.list', { projectId, workflowId })).runs
+  const savedGate = await sdk.request('workflow.save', { projectId, workflow: gateDraft })
+  check('Gate on data saves with no problems', savedGate.problems, [])
+  pr({ checks: [CHECK_OK] })
+  const [detailsBefore, viewerBefore, viewsBefore] = [detailRequests(), viewerIdRequests(), prViews().length]
+  const gateRun = await start(savedGate.id, featureId)
+  check('with passing checks, Gate on data succeeds on feature-x', await ended(gateRun, 'succeeded'), 'succeeded')
+  check('…the If took its true port', (await stepOf(gateRun, 'if1'))?.port ?? null, 'true')
+  check('…and the note has the ticket\'s title and the PR\'s number', await until(async () => (await branchData('feature-x'))?.note ?? null, 'Ready: Fix login (12)'), 'Ready: Fix login (12)')
+  const ifReads = (await stepOf(gateRun, 'if1'))?.reads ?? {}
+  check("…the If's step records when it read the ticket and the PR", [Object.keys(ifReads).sort(), typeof ifReads.ticket, typeof ifReads.pr], [['pr', 'ticket'], 'number', 'number'])
+  check('…Linear got one details request and one viewer request (the note reused the run\'s reads)', [detailRequests() - detailsBefore, viewerIdRequests() - viewerBefore], [1, 1])
+  check('…and gh one PR query', prViews().length - viewsBefore, 1)
+  check('…its details request named ENG-7', linearRequests.filter((r) => r.query.includes('assignee')).at(-1)?.variables ?? null, { id: 'ENG-7' })
+
+  pr({ checks: [CHECK_FAILED] })
+  const failRun = await start(savedGate.id, featureId)
+  check('with a failing check it fails', await ended(failRun, 'failed'), 'failed')
+  check('…by the If\'s false port, at the failing End', [(await stepOf(failRun, 'if1'))?.port ?? null, (await runOf(failRun)).steps.at(-1)?.nodeId ?? null], ['false', 'notReady'])
+  check('…the note is unchanged', (await branchData('feature-x'))?.note ?? null, 'Ready: Fix login (12)')
+  check("…a new run reads the details again; the key's user is remembered", [detailRequests() - detailsBefore, viewerIdRequests() - viewerBefore], [2, 1])
+  pr()
+
+  // Opened: feature-x's PR was linked by branch.setPr in section 1 and no watch has read it since
+  check("feature-x's PR is still marked for the opened event", (await branchData('feature-x'))?.prOpenPending ?? null, PR_URL)
+  const savedOpened = await sdk.request('workflow.save', { projectId, workflow: openedDraft })
+  check('the PR workflow on Opened saves with no problems', savedOpened.problems, [])
+  check('turning it on: the next poll starts one run', await until(async () => (await runsOf(savedOpened.id)).length, 1, 20_000), 1)
+  const openedRun = (await runsOf(savedOpened.id))[0]
+  check('…started by the PR event, on feature-x', [openedRun.by, openedRun.test ?? null, openedRun.subject?.worktreeId ?? null], ['pr', null, featureId])
+  check('…its trigger: opened, no checks, no comments', pick((await runOf(openedRun.id)).trigger, ['kind', 'by', 'test', 'event', 'checks', 'comments']), { kind: 'pr', by: 'pr', test: false, event: 'opened', checks: [], comments: 0 })
+  check('…it succeeds and writes the note', [await ended(openedRun.id, 'succeeded'), await until(async () => (await branchData('feature-x'))?.note ?? null, 'Opened: opened')], ['succeeded', 'Opened: opened'])
+  check('…and the mark is gone', [(await branchData('feature-x'))?.prOpenPending ?? null, (await branchData('feature-x'))?.prOpenPendingAt ?? null], [null, null])
+  const polledOpen = prViews().length
+  await until(() => prViews().length >= polledOpen + 2, true)
+  check('two more polls start nothing more', (await runsOf(savedOpened.id)).length, 1)
+  await sdk.request('branch.setPr', { projectId, repoId, branch: 'feature-x', pr: null })
+  await sdk.request('branch.setPr', { projectId, repoId, branch: 'feature-x', pr: PR_URL })
+  check('unlinking and linking the PR again starts one more', await until(async () => (await runsOf(savedOpened.id)).length, 2, 20_000), 2)
+  check('…which succeeds', await ended((await runsOf(savedOpened.id))[0].id, 'succeeded'), 'succeeded')
+  await sdk.request('workflow.delete', { projectId, workflowId: savedOpened.id })
 
   // ---- 6. The app: the palette, the cards, the inspector, the History page ------------------------------
 
@@ -571,7 +672,6 @@ try {
   check('the watch takes its baseline: no review decision', await until(async () => (await branchData('feature-x'))?.prWatch?.seen?.review ?? null, 'none'), 'none')
   const savedApproval = await sdk.request('workflow.save', { projectId, workflow: approvalDraft })
   check('the PR workflow on Approved saves with no problems', savedApproval.problems, [])
-  const runsOf = async (workflowId) => (await sdk.request('workflowRun.list', { projectId, workflowId })).runs
   await openEditor(savedApproval.id)
   check("its card's summary names the event", await until(async () => ((await summary('trigger')) ?? '').toLowerCase(), 'pr: approved'), 'pr: approved')
   check('its trigger is selected in the inspector', await selectStep('trigger'), 'trigger')
