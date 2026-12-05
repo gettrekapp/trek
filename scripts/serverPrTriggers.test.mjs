@@ -226,3 +226,85 @@ test('prTriggerEventOf (W3b): approved and changes requested carry no checks and
   assert.deepEqual(prTriggerEventOf({ ...base, event: { kind: 'approved' } }), { kind: 'pr', ...base, event: 'approved', checks: [], comments: 0 })
   assert.deepEqual(prTriggerEventOf({ ...base, event: { kind: 'changesRequested' } }), { kind: 'pr', ...base, event: 'changesRequested', checks: [], comments: 0 })
 })
+
+// ---- Workflows W5: opened, once per link branch.setPr set -----------------------------------------
+
+/** A project as branch.setPr leaves it: the link, and its opened event still to fire */
+const linked = (over = {}) => {
+  const p = project(over)
+  p.repositories[0].branchData.feature.prOpenPending = EX
+  return p
+}
+
+test('W5: opened fires once, for a PR linked by branch.setPr, on its first open read; saved, so a restart does not repeat it', async () => {
+  const saved = []
+  const s = setup({ initial: linked(), views: [open(), open()] })
+  const realApply = s.projects.apply.bind(s.projects)
+  s.projects.apply = (id, fn, o) => {
+    const before = s.projects.require(id)
+    const out = realApply(id, fn, o)
+    if (s.projects.require(id) !== before && o?.persist !== false) saved.push(structuredClone(s.projects.require(id)))
+    return out
+  }
+  await s.round()
+  assert.deepEqual(s.events, [fact({ kind: 'opened' })], 'not held back by the baseline')
+  assert.equal(s.data().prOpenPending, undefined)
+  assert.equal(saved.length, 1, 'cleared in one save')
+  assert.equal(saved[0].repositories[0].branchData.feature.prOpenPending, undefined)
+  assert.deepEqual([s.queued, s.reports, s.worktree().prNotice], [[], [], undefined], 'never prompted, reported or noticed')
+  await s.round()
+  assert.deepEqual(s.events.length, 1, 'not again on the next poll')
+  assert.equal(saved.length, 1, 'a poll with nothing pending saves nothing')
+  const restarted = setup({ initial: saved[0], views: [open()] })
+  await restarted.round()
+  assert.deepEqual([restarted.reads.length, restarted.events], [1, []], 'a new watcher over the saved project does not repeat it')
+})
+
+test('W5: a merged or closed read clears prOpenPending without opened; a pre-W5 link (no prOpenPending) never fires', async () => {
+  for (const state of ['MERGED', 'CLOSED']) {
+    const s = setup({ initial: linked(), views: [open({ state })] })
+    await s.round()
+    assert.deepEqual(s.events, [], state)
+    assert.equal(s.data().prOpenPending, undefined, state)
+  }
+  const watched = setup({ initial: linked({ prWatch: {} }), views: [open({ state: 'MERGED' })] })
+  await watched.round()
+  assert.deepEqual(watched.events, [])
+  assert.deepEqual(watched.data(), { pr: EX }, 'the watch ended and the mark went with it')
+  const old = setup({ views: [open(), open()] })
+  await old.round()
+  await old.round()
+  assert.deepEqual(old.events, [])
+  const oldWatched = setup({ initial: project({ prWatch: {} }), views: [open(), open()] })
+  await oldWatched.round()
+  await oldWatched.round()
+  assert.deepEqual(oldWatched.events, [])
+})
+
+test('W5: a stale prOpenPending (for another link) is dropped without opened', async () => {
+  const p = project()
+  p.repositories[0].branchData.feature.prOpenPending = 'https://code.example/app/pr/4'
+  const s = setup({ initial: p, views: [open()] })
+  await s.round()
+  assert.deepEqual(s.events, [])
+  assert.equal(s.data().prOpenPending, undefined)
+})
+
+test('W5: a watched PR fires opened too, on its first poll since start (the W3a baseline does not hold it back), never prompted or noticed', async () => {
+  const s = setup({ initial: linked({ prWatch: {} }), views: [open({ checks: 'failing', failed: ['build'] }), open({ checks: 'failing', failed: ['build'] }), open({ checks: 'passing' })] })
+  await s.round()
+  assert.deepEqual(s.events, [fact({ kind: 'opened' })], 'the baseline holds back nothing but the other events')
+  assert.equal(s.data().prOpenPending, undefined)
+  assert.ok(s.data().prWatch.seen, 'the watch saved what it saw, in the same save')
+  assert.deepEqual([s.queued, s.reports, s.worktree().prNotice], [[], [], undefined], 'opened is never prompted, reported or noticed')
+  await s.round()
+  await s.round()
+  assert.deepEqual(s.events, [fact({ kind: 'opened' }), fact({ kind: 'checksPassed' })], 'opened once; later events as before')
+  assert.equal(s.reports.length, 1)
+  assert.doesNotMatch(s.queued[0].text, /opened/i)
+})
+
+test('prTriggerEventOf (W5): opened carries no checks and no comments', () => {
+  const base = { projectId: 'p1', repoId: 'r1', branch: 'b', url: EX }
+  assert.deepEqual(prTriggerEventOf({ ...base, event: { kind: 'opened' } }), { kind: 'pr', ...base, event: 'opened', checks: [], comments: 0 })
+})

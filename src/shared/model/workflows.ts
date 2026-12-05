@@ -58,9 +58,10 @@ export type TriggerKind = (typeof TRIGGER_KINDS)[number]
 /**
  * What a PR trigger listens for: the pull request watch's events (src/shared/prWatch.ts `PrEvent` kinds).
  * W3b adds approved and changesRequested: the PR's review decision changing (trigger-only: the watch
- * never prompts or notices for them).
+ * never prompts or notices for them). W5 adds opened: a PR newly linked by `branch.setPr`, read open for the
+ * first time (trigger-only too).
  */
-export const PR_TRIGGER_EVENTS = ['checksFailed', 'checksPassed', 'comments', 'conflict', 'merged', 'closed', 'approved', 'changesRequested'] as const
+export const PR_TRIGGER_EVENTS = ['opened', 'checksFailed', 'checksPassed', 'comments', 'conflict', 'merged', 'closed', 'approved', 'changesRequested'] as const
 export type PrTriggerEvent = (typeof PR_TRIGGER_EVENTS)[number]
 
 /** Workflows W5: a ticket's kind of status (Linear's state types), and its priority */

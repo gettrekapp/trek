@@ -601,10 +601,25 @@ test('branch.setPr: a different PR, or none, ends the watch; the same one keeps 
   assert.deepEqual(c.data(), { pr: URL, prWatch: {} })
   assert.deepEqual(c.forgot, [], 'the same PR keeps the watch')
   c.call('branch.setPr', { repoId: 'r1', branch: 'feature', pr: 'https://github.com/acme/app/pull/13' })
-  assert.deepEqual(c.data(), { pr: 'https://github.com/acme/app/pull/13' })
+  assert.deepEqual(c.data(), { pr: 'https://github.com/acme/app/pull/13', prOpenPending: 'https://github.com/acme/app/pull/13' })
   assert.deepEqual(c.forgot, [['p1', 'r1', 'feature']], 'the watch ended')
   c.call('branch.setPr', { repoId: 'r1', branch: 'feature', pr: null })
   assert.equal(c.data(), undefined)
+})
+
+test('branch.setPr (W5): a new PR stamps prOpenPending; the same PR again keeps it as it was; clearing the PR removes it', () => {
+  const c = ctxFor(project({ prWatch: null, pr: null }))
+  c.call('branch.setPr', { repoId: 'r1', branch: 'feature', pr: URL })
+  assert.deepEqual(c.data(), { pr: URL, prOpenPending: URL })
+  c.projects.apply('p1', (d) => { delete d.repositories[0].branchData.feature.prOpenPending }) // the watcher read it
+  c.call('branch.setPr', { repoId: 'r1', branch: 'feature', pr: URL })
+  assert.deepEqual(c.data(), { pr: URL }, 'the same PR does not re-arm it')
+  c.projects.apply('p1', (d) => { d.repositories[0].branchData.feature.prOpenPending = URL })
+  c.call('branch.setPr', { repoId: 'r1', branch: 'feature', pr: URL })
+  assert.deepEqual(c.data(), { pr: URL, prOpenPending: URL }, 'nor drop it')
+  c.projects.apply('p1', (d) => { d.repositories[0].branchData.feature.note = 'n' })
+  c.call('branch.setPr', { repoId: 'r1', branch: 'feature', pr: null })
+  assert.deepEqual(c.data(), { note: 'n' })
 })
 
 test('prWatch.dismiss clears the notice; an unknown worktree is NOT_FOUND', () => {

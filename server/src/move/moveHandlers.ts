@@ -238,6 +238,8 @@ function exportBranchData(project: Project, data: BranchData | undefined): MoveB
   if (data.note) out.note = data.note
   if (data.ticket) out.ticket = data.ticket
   if (data.pr) out.pr = data.pr
+  // W5: the workflows' opened event still to fire for this link moves with it
+  if (data.pr && data.prOpenPending === data.pr) out.prOpenPending = true
   if (data.prWatch) out.prWatch = true
   if (data.env) out.env = data.env
   if (data.pluginSettings) out.pluginSettings = structuredClone(data.pluginSettings)
@@ -333,6 +335,8 @@ function checkBranchData(value: unknown): MoveBranchData {
   }
   if (value.prWatch !== undefined && typeof value.prWatch !== 'boolean') throw bad('branchData.prWatch must be a boolean')
   if (value.prWatch === true) out.prWatch = true
+  if (value.prOpenPending !== undefined && typeof value.prOpenPending !== 'boolean') throw bad('branchData.prOpenPending must be a boolean')
+  if (value.prOpenPending === true && out.pr) out.prOpenPending = true
   // By shape only (plugins E1): a plugin this server lacks, or one for another platform, keeps its values.
   if (value.pluginSettings !== undefined) {
     const problem = pluginSettingsShapeProblem(value.pluginSettings)
@@ -360,8 +364,13 @@ function mergeBranchData(project: Project, existing: BranchData | undefined, inc
     data.pluginSettings = merged
   }
   if (incoming.pr) {
-    if (data.pr !== incoming.pr) delete data.prWatch
+    if (data.pr !== incoming.pr) {
+      delete data.prWatch
+      delete data.prOpenPending
+    }
     data.pr = incoming.pr
+    // W5: the opened event still to fire comes along; one already pending here for this link stays
+    if (incoming.prOpenPending) data.prOpenPending = incoming.pr
   }
   if (incoming.tag) {
     const tag = project.settings.worktreeTags?.find((t) => t.name === incoming.tag)

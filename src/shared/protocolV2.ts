@@ -332,6 +332,11 @@ export const CAPABILITY = {
    * `workflow.run`'s ticket test event
    */
   workflowTicketTrigger: 'workflowTicketTrigger',
+  /**
+   * Workflows' ticket and PR data (W5): `ticket.*` / `pr.*` beyond their ids (read by the server just before a step
+   * that uses them), `StepRecord.reads`, and the PR trigger's `opened` event
+   */
+  workflowData: 'workflowData',
   /** Tasks: `task.save`, `task.setCompleted`, `task.setArchived`, `task.delete`, `task.reorder`, `task.start`, `Project.tasks` and the `tasksEnabled` setting */
   tasks: 'tasks',
   /** `plugins.install` and `plugins.remove`: a client may install a plugin on the server, or remove one (theme plugins) */

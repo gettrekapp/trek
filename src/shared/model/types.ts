@@ -75,6 +75,11 @@ export interface BranchData {
   env?: string
   /** The server watches `pr` (5c-1): on while present; cleared with `pr`, and by the server after merged or closed */
   prWatch?: PrWatch
+  /**
+   * W5: the PR link `branch.setPr` set, until the watcher first reads it: open → the workflows' `opened` event, merged
+   * or closed → nothing. Cleared with `pr`. A link from before W5 has none, so it never fires.
+   */
+  prOpenPending?: string
   /** Each plugin's per-branch settings (plugins E1, its manifest's `branchSettings`), by plugin id; they move with the branch */
   pluginSettings?: Record<string, PluginSettingValues>
 }

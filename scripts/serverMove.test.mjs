@@ -261,6 +261,23 @@ test('a move builds the worktree on the target and removes the source', async (t
   assert.ok(existsSync(join(projectDir(s.path), `${CLAUDE_ID}.jsonl`)))
 })
 
+test('W5: the workflows\' opened event still to fire for the PR moves with it; one for another link does not', async (t) => {
+  const s = await setup(t)
+  const PR = 'https://github.com/o/r/pull/3'
+  s.A.projects.apply(s.A.projectId, (d) => { d.repositories[0].branchData.feat.prOpenPending = PR })
+  const { exported, received } = await move(s)
+  assert.equal(received.ok, true, JSON.stringify(received))
+  assert.equal(exported.branchData.prOpenPending, true)
+  assert.equal(s.B.project().repositories[0].branchData.feat.prOpenPending, PR)
+
+  const stale = await setup(t)
+  stale.A.projects.apply(stale.A.projectId, (d) => { d.repositories[0].branchData.feat.prOpenPending = 'https://github.com/o/r/pull/2' })
+  const moved = await move(stale)
+  assert.equal(moved.received.ok, true, JSON.stringify(moved.received))
+  assert.equal(moved.exported.branchData.prOpenPending, undefined)
+  assert.equal(stale.B.project().repositories[0].branchData.feat.prOpenPending, undefined)
+})
+
 test('a PR watch whose link no provider on the target owns is dropped, named so', async (t) => {
   const s = await setup(t)
   const B = await server(t, s.dir, 'b3', s.b, true, [])

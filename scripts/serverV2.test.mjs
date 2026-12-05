@@ -388,7 +388,7 @@ test('project.delete ends the project topic for its subscribers, before the serv
 })
 
 test('welcome capabilities: mcp while the listener is up, then what the server always has and the plugins’ legacy capabilities, pairing on every server, then phoneAccess and local on the local server', () => {
-  const all = ['topicEnd', 'decisions', 'dequeue', 'agents', 'docker', 'stacks', 'skills', 'review', 'move', 'promote', 'push', 'automations', 'workflows', 'workflowDecide', 'workflowRequest', 'workflowTriggers', 'workflowWrites', 'workflowTicketTrigger', 'tasks', 'history', 'projectHistory', 'ui', 'mcpTools', 'worktreeTeardown', 'agentInfo']
+  const all = ['topicEnd', 'decisions', 'dequeue', 'agents', 'docker', 'stacks', 'skills', 'review', 'move', 'promote', 'push', 'automations', 'workflows', 'workflowDecide', 'workflowRequest', 'workflowTriggers', 'workflowWrites', 'workflowTicketTrigger', 'workflowData', 'tasks', 'history', 'projectHistory', 'ui', 'mcpTools', 'worktreeTeardown', 'agentInfo']
   // A macOS or Linux server's (a Windows one's are in serverWindowsMachine.test.mjs).
   assert.deepEqual(welcomeCapabilities(true, false, false, [], 'linux'), ['mcp', ...all, 'pairing'])
   assert.deepEqual(welcomeCapabilities(false, false, false, [], 'linux'), [...all, 'pairing'])
@@ -505,6 +505,8 @@ test('branch.* set and clear branch data; an empty entry disappears', async (t) 
   await call('branch.setEnv', { ...ref, env: 'A=1' })
   assert.deepEqual((await snap()).repositories[0].branchData['feature/x'], {
     tag: 'review', customTags: ['ui'], note: 'hello', ticket: 'TOW-1', pr: 'https://github.com/o/r/pull/1', env: 'A=1',
+    // The workflows' opened event still to fire for the new link (W5)
+    prOpenPending: 'https://github.com/o/r/pull/1',
     // The env plugin's copy (plugins E2, legacyEnv.ts).
     pluginSettings: { env: { env: 'A=1' } }
   })
