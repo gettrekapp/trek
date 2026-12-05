@@ -1,11 +1,11 @@
 // Workflows W5: which of a step's expressions read its ticket or PR beyond the local fields (so the
 // engine reads them just before the step), and a PR provider's view as a run reads it. Pure.
-import type { WorkflowNode } from '../model/workflows.ts'
+import type { PrChecks, PrMergeable, PrReview, PrState, WorkflowNode } from '../model/workflows.ts'
 import type { PrView } from '../prWatch.ts'
 import { parseExpr, type Expr } from './expr.ts'
 import { remoteRoot } from './properties.ts'
 import { NODE_DEFS, isNodeKind } from './registry.ts'
-import { templatePaths } from './template.ts'
+import { shellTemplatePaths, templatePaths } from './template.ts'
 
 /** Every path an expression reads, in order */
 export function exprPaths(e: Expr): string[][] {
@@ -25,6 +25,28 @@ export function exprPaths(e: Expr): string[][] {
   }
 }
 
+const isNullLit = (e: Expr): boolean => e.t === 'lit' && e.value === null
+const isBareRoot = (e: Expr): boolean => e.t === 'path' && e.path.length === 1 && (e.path[0] === 'ticket' || e.path[0] === 'pr')
+
+/** The paths an expression reads from the run's data: exprPaths, but a bare ticket or pr compared with null is a presence check, known without a read */
+function readPaths(e: Expr): string[][] {
+  if (e.t === 'cmp' && (e.op === '==' || e.op === '!=') && ((isBareRoot(e.l) && isNullLit(e.r)) || (isNullLit(e.l) && isBareRoot(e.r)))) return []
+  switch (e.t) {
+    case 'path':
+      return [e.path]
+    case 'lit':
+      return []
+    case 'list':
+      return e.items.flatMap(readPaths)
+    case 'not':
+      return readPaths(e.e)
+    case 'and':
+    case 'or':
+    case 'cmp':
+      return [...readPaths(e.l), ...readPaths(e.r)]
+  }
+}
+
 /** Whether the node reads its ticket / PR beyond their local fields; a text that does not parse reads nothing (the checker reports it) */
 export function remoteReads(node: Pick<WorkflowNode, 'kind' | 'config'>): { ticket: boolean; pr: boolean } {
   const out = { ticket: false, pr: false }
@@ -33,10 +55,12 @@ export function remoteReads(node: Pick<WorkflowNode, 'kind' | 'config'>): { tick
   for (const f of NODE_DEFS[node.kind].expressions(node.config)) {
     if (f.kind === 'expr') {
       try {
-        paths.push(...exprPaths(parseExpr(f.text)))
+        paths.push(...readPaths(parseExpr(f.text)))
       } catch {
         // reported by validateWorkflow
       }
+    } else if (f.kind === 'shell') {
+      paths.push(...shellTemplatePaths(f.text))
     } else {
       paths.push(...templatePaths(f.text))
     }
@@ -51,12 +75,22 @@ export function remoteReads(node: Pick<WorkflowNode, 'kind' | 'config'>): { tick
   return out
 }
 
+/** `pr.*` beyond the local fields, as a run reads it (Workflows W5) */
+export interface PrRemote {
+  number: number
+  state: PrState
+  mergeable: PrMergeable
+  checks: PrChecks
+  failedChecks: string[]
+  review: PrReview
+}
+
 /** A PR provider's view (the watcher's PrView) as `pr.*` reads it */
-export function prRemote(view: PrView): Record<string, unknown> {
+export function prRemote(view: PrView): PrRemote {
   return {
     number: view.number,
-    state: view.state.toLowerCase(),
-    mergeable: view.mergeable.toLowerCase(),
+    state: view.state.toLowerCase() as PrState,
+    mergeable: view.mergeable.toLowerCase() as PrMergeable,
     checks: view.checks,
     failedChecks: [...view.failed],
     review: view.review ?? 'none'

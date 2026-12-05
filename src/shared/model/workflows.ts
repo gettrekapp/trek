@@ -70,9 +70,13 @@ export const TICKET_PRIORITIES = ['none', 'urgent', 'high', 'medium', 'low'] as 
 export type TicketPriority = (typeof TICKET_PRIORITIES)[number]
 /** Workflows W5: a pull request's values as a run reads them */
 export const PR_STATES = ['open', 'merged', 'closed'] as const
+export type PrState = (typeof PR_STATES)[number]
 export const PR_MERGEABLE = ['mergeable', 'conflicting', 'unknown'] as const
+export type PrMergeable = (typeof PR_MERGEABLE)[number]
 export const PR_CHECKS = ['none', 'pending', 'passing', 'failing'] as const
+export type PrChecks = (typeof PR_CHECKS)[number]
 export const PR_REVIEWS = ['approved', 'changesRequested', 'none'] as const
+export type PrReview = (typeof PR_REVIEWS)[number]
 
 /** Who started a run: a hand run's caller (user, mcp, trek), or the event source that started it (W3a; W3c: ticket) */
 export const RUN_BY = ['user', 'mcp', 'trek', 'schedule', 'pr', 'task', 'ticket'] as const

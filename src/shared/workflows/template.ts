@@ -242,13 +242,22 @@ function shellScan(text: string): { holes: ShellHole[]; escapes: number[] } {
   return { holes, escapes }
 }
 
+/** A shell command's text with each literal `\{{` blanked (same length), so it is not read as a hole */
+function withoutEscapes(text: string, escapes: number[]): string {
+  let plain = text
+  for (const at of escapes) plain = plain.slice(0, at) + '   ' + plain.slice(at + 3)
+  return plain
+}
+
+/** templatePaths for a shell command: a literal `\{{` is not a hole (Workflows W5) */
+export function shellTemplatePaths(text: string): string[][] {
+  return templatePaths(withoutEscapes(text, shellScan(text).escapes))
+}
+
 /** checkTemplate, plus the holes a shell command can't place safely (a shell command passes values through its environment) */
 export function checkShellTemplate(text: string, scope: PropertyType): ExprProblem[] {
   const { holes: found, escapes } = shellScan(text)
-  // A literal `\{{` is not a hole
-  let plain = text
-  for (const at of escapes) plain = plain.slice(0, at) + '   ' + plain.slice(at + 3)
-  const problems = checkTemplate(plain, scope)
+  const problems = checkTemplate(withoutEscapes(text, escapes), scope)
   for (const h of found) if (h.refusal) problems.push({ message: h.refusal, at: h.at })
   return problems.sort((a, b) => a.at - b.at)
 }

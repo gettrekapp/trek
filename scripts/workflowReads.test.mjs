@@ -17,6 +17,9 @@ test('remoteRoot: the local fields read nothing; any other field, or the root wh
   assert.equal(remoteRoot(['pr', 'checks']), 'pr')
   assert.equal(remoteRoot(['worktree', 'branch']), null)
   assert.equal(remoteRoot(['inputs', 'ticket']), null)
+  assert.equal(remoteRoot(['prx', 'a']), null)
+  assert.equal(remoteRoot(['tickets']), null)
+  assert.equal(remoteRoot(['pr']), 'pr')
 })
 
 test('exprPaths walks every path of an expression', () => {
@@ -35,6 +38,21 @@ test('remoteReads: If conditions, templates, commands, Decide prompts and state,
   assert.deepEqual(remoteReads(n('logic.wait', { minutes: 5 })), { ticket: false, pr: false })
   assert.deepEqual(remoteReads(n('logic.if', { condition: 'pr.checks ==' })), { ticket: false, pr: false }, 'a condition that does not parse reads nothing (the checker reports it)')
   assert.deepEqual(remoteReads(n('no.such.kind', {})), { ticket: false, pr: false })
+  assert.deepEqual(remoteReads(n('decide.ask', { question: 'Ready?', state: ['ticket.id', 'pr.url'], options: [] })), { ticket: false, pr: false })
+  assert.deepEqual(remoteReads(n('decide.ask', { question: 'Ready?', state: [' pr.checks '], options: [] })), { ticket: false, pr: true })
+})
+
+test('remoteReads: a bare ticket or pr compared with null is a presence check, not a read', () => {
+  assert.deepEqual(remoteReads(n('logic.if', { condition: 'pr == null' })), { ticket: false, pr: false })
+  assert.deepEqual(remoteReads(n('logic.if', { condition: 'null != ticket' })), { ticket: false, pr: false })
+  assert.deepEqual(remoteReads(n('logic.if', { condition: 'pr == null || pr.checks == "passing"' })), { ticket: false, pr: true })
+  assert.deepEqual(remoteReads(n('logic.if', { condition: 'ticket == "x"' })), { ticket: true, pr: false }, 'only null comparisons are exempt')
+  assert.deepEqual(remoteReads(n('action.setNote', { mode: 'replace', note: '{{ pr }}' })), { ticket: false, pr: true }, 'a bare root in a template still reads')
+})
+
+test('remoteReads: an escaped hole in a shell command is not a read', () => {
+  assert.deepEqual(remoteReads(n('action.shell', { command: 'echo \\{{ pr.number }}' })), { ticket: false, pr: false })
+  assert.deepEqual(remoteReads(n('action.shell', { command: 'echo {{ pr.number }}' })), { ticket: false, pr: true })
 })
 
 test('the scope types the new fields; enums check, wrong literals are errors', () => {

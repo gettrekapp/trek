@@ -55,6 +55,9 @@ export const PR_TYPE = T.object({
   review: T.enumOf([...PR_REVIEWS])
 })
 
+/** `task.*`: the task a task-started run is for (W3a) */
+export const TASK_TYPE = T.object({ id: T.string, title: T.string, description: T.string, branch: T.string })
+
 /** W5: the fields a run knows without a read (from the project) */
 const LOCAL_FIELDS: Record<'ticket' | 'pr', ReadonlySet<string>> = { ticket: new Set(['id']), pr: new Set(['url', 'watched']) }
 
@@ -65,8 +68,6 @@ export function remoteRoot(path: readonly string[]): 'ticket' | 'pr' | null {
   if (path.length === 1) return root
   return LOCAL_FIELDS[root].has(path[1]) ? null : root
 }
-/** `task.*`: the task a task-started run is for (W3a) */
-export const TASK_TYPE = T.object({ id: T.string, title: T.string, description: T.string, branch: T.string })
 
 /** `trigger.*`: what every trigger has (kind, by, test) and its kind's own fields (W3a); none = Run by hand */
 export function triggerType(trigger: Pick<WorkflowNode, 'kind'> | null | undefined): PropertyType {
