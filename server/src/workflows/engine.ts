@@ -314,6 +314,7 @@ export class WorkflowEngine {
     for (const [runId, c] of [...this.readCache]) if (c.projectId === projectId) this.readCache.delete(runId)
     for (const [key] of [...this.taking]) if (key.startsWith(`${projectId}\n`)) this.taking.delete(key)
     for (const [runId, w] of [...this.woken]) if (w.projectId === projectId) this.woken.delete(runId)
+    for (const key of [...this.freeFailed]) if (key.startsWith(`${projectId}\n`)) this.freeFailed.delete(key)
   }
 
   private abortStep(runId: string): void {
@@ -523,10 +524,16 @@ export class WorkflowEngine {
     const outputs = (err as { outputs?: Record<string, unknown> } | null)?.outputs
     const decision = (err as { decision?: StepRecord['decision'] } | null)?.decision
     Object.assign(step, { status: 'failed', error: message, endedAt: this.deps.env.now(), ...(outputs ? { outputs } : {}), ...(decision ? { decision } : {}) })
+    // W6b: a Return that found the main checkout changed: the run holds nothing any more
+    const held = (err as { dropsHold?: boolean } | null)?.dropsHold === true ? run.primary : undefined
+    if (held) delete run.primary
     const onError = node.onError ?? 'fail'
-    if (onError === 'fail') return this.end(run, 'failed', `${node.id}: ${message}`)
-    step.port = onError === 'route' ? 'error' : portsOf(node)[0]
-    this.save(run)
+    if (onError === 'fail') this.end(run, 'failed', `${node.id}: ${message}`)
+    else {
+      step.port = onError === 'route' ? 'error' : portsOf(node)[0]
+      this.save(run)
+    }
+    if (held) void this.checkKey(primaryKey(run.projectId, held.repositoryId))
   }
 
   // ——— waiting ———

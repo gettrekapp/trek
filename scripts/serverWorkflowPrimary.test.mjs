@@ -577,7 +577,7 @@ test("primaryFree failing: the step waits instead of failing; the queue logs it 
   await until(() => s.run(a).wait?.kind === 'decision', 'taken')
 })
 
-test('stop() clears the poll; forgetProject drops the project\'s woken runs', async () => {
+test('stop() clears the poll; forgetProject drops the project\'s woken runs, turns and failed looks', async () => {
   const s = setup([line([node('pr', 'action.promote'), ask()])])
   s.git.main = 'other'
   const a = s.start(SUBJECT)
@@ -595,9 +595,12 @@ test('stop() clears the poll; forgetProject drops the project\'s woken runs', as
   t.git.main = 'main'
   await t.engine.onWorktreeChange('p1', 'r1')
   assert.equal(t.engine.woken.size, 1)
+  t.engine.freeFailed.add('p1\nr1')
+  t.engine.freeFailed.add('p2\nr1')
   t.engine.forgetProject('p1')
   assert.equal(t.engine.woken.size, 0)
   assert.equal(t.engine.taking.size, 0)
+  assert.deepEqual([...t.engine.freeFailed], ['p2\nr1'], "forgetProject drops only the project's failed looks")
 })
 
 test('a wake whose save fails takes no turn and keeps the timer: the next look wakes it', async () => {
@@ -622,4 +625,76 @@ test('a wake whose save fails takes no turn and keeps the timer: the next look w
   assert.ok(s.logs.some((m) => m.includes('disk full')))
   await s.tick(10_000)
   await until(() => s.run(a).wait?.kind === 'decision', 'the poll wakes it')
+})
+
+test('Return from primary: the branch back in a new worktree; later steps follow the subject; a moved session is still reached', async () => {
+  const s = setup([line([
+    node('agent', 'action.startAgent', { prompt: 'go' }),
+    node('pr', 'action.promote'),
+    node('qb', 'action.quickButton', { buttonId: 'b1', where: 'step', from: 'agent' }),
+    node('sh1', 'action.shell', { command: 'ls' }),
+    node('ret', 'action.returnFromPrimary'),
+    node('sh2', 'action.shell', { command: 'ls' })
+  ])])
+  const run = await s.engine.settled('p1', s.start())
+  assert.equal(run.status, 'succeeded', run.error)
+  const step = (id) => run.steps.find((x) => x.nodeId === id)
+  // The agent's session moved to the main checkout with its id: Run quick button reached it there, [branch] its branch
+  assert.equal(step('qb').sessionId, 's1')
+  assert.deepEqual(s.calls.filter(([m]) => m === 'session.sendPrompt'), [['session.sendPrompt', { sessionId: 's1', text: 'Plan x' }]])
+  assert.deepEqual(s.shells, ['/repo', '/wt/x'])
+  assert.deepEqual([step('ret').inputs, step('ret').outputs], [{ branch: 'x' }, { worktreeId: 'x-back', notes: [] }])
+  assert.deepEqual(run.subject, { repositoryId: 'r1', worktreeId: 'x-back' })
+  assert.equal(run.primary, undefined)
+  assert.deepEqual(s.git.demotes, [['x', `workflow Ship run ${run.id}`]])
+  assert.equal(run.notes, undefined, 'nothing left to return when it ended')
+})
+
+test("a session the promote closed is gone for a later step", async () => {
+  const s = setup([line([
+    node('agent', 'action.startAgent', { prompt: 'go', title: 'closing' }),
+    node('pr', 'action.promote'),
+    node('qb', 'action.quickButton', { buttonId: 'b1', where: 'step', from: 'agent' })
+  ])])
+  const run = await s.engine.settled('p1', s.start())
+  assert.equal(run.status, 'failed')
+  assert.equal(run.error, "qb: step agent's session is gone")
+})
+
+test("Return's refusals: no hold; the main checkout changed meanwhile (the hold goes); a failed demote keeps the hold", async () => {
+  const noHold = setup([line([node('pr', 'action.promote', {}, { onError: 'continue' }), node('ret', 'action.returnFromPrimary')])])
+  noHold.git.failPromote = 'boom'
+  const a = await noHold.engine.settled('p1', noHold.start())
+  assert.equal(a.error, "ret: this run doesn't have the main checkout")
+
+  const moved = setup([line([node('pr', 'action.promote'), ask(), node('ret', 'action.returnFromPrimary')])])
+  const id = moved.start()
+  await moved.engine.settled('p1', id)
+  moved.git.main = 'main' // someone put the main checkout back by hand
+  moved.answer(id)
+  const b = await moved.engine.settled('p1', id)
+  assert.equal(b.error, "ret: the main checkout isn't on x any more")
+  assert.equal(b.primary, undefined)
+  assert.deepEqual(moved.git.demotes, [])
+
+  const stuck = setup([line([node('pr', 'action.promote'), node('ret', 'action.returnFromPrimary', {}, { onError: 'continue' }), ask('ask2')])])
+  stuck.git.failDemote = '/wt/x already exists'
+  const c = await stuck.engine.settled('p1', stuck.start())
+  assert.equal(c.wait?.kind, 'decision')
+  assert.deepEqual([c.steps.find((x) => x.nodeId === 'ret').status, c.steps.find((x) => x.nodeId === 'ret').error], ['failed', '/wt/x already exists'])
+  assert.equal(c.primary?.branch, 'x', 'still held')
+})
+
+test('the queue moves on a Return: the next run in line takes the main checkout', async () => {
+  const s = setup([line([node('pr', 'action.promote'), ask(), node('ret', 'action.returnFromPrimary')])])
+  const a = s.start(SUBJECT)
+  await s.engine.settled('p1', a)
+  assert.equal(s.run(a).primary.branch, 'x')
+  const b = s.start(OTHER)
+  await until(() => s.run(b).wait?.kind === 'primary', 'B waits behind A')
+  s.answer(a)
+  await until(() => s.run(a).status === 'succeeded', 'A returns and ends')
+  await until(() => s.run(b).wait?.kind === 'decision', 'B takes it')
+  assert.equal(s.run(b).primary.branch, 'y')
+  assert.deepEqual(s.git.promotes.map(([w]) => w), ['wt1', 'wt2'])
 })

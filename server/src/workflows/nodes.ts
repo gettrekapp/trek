@@ -202,10 +202,13 @@ export class StepError extends Error {
   outputs?: Record<string, unknown>
   /** A Decide step's record so far (W2a): kept on the failed step */
   decision?: DecisionRecord
-  constructor(message: string, outputs?: Record<string, unknown>, decision?: DecisionRecord) {
+  /** W6b: the run no longer holds its main checkout (a Return found it changed under the run) */
+  dropsHold?: boolean
+  constructor(message: string, outputs?: Record<string, unknown>, decision?: DecisionRecord, dropsHold?: boolean) {
     super(message)
     this.outputs = outputs
     this.decision = decision
+    if (dropsHold) this.dropsHold = true
   }
 }
 
@@ -499,6 +502,48 @@ const promoteStep: NodeHandler = {
 
 export const messageOf = (err: unknown): string => (err instanceof Error ? err.message : String(err))
 
+/** W6b: what giving a main checkout back did */
+export type GiveBack =
+  | { kind: 'returned'; worktreeId: string; path: string; moved: string[]; notes: string[] }
+  /** The main checkout wasn't on the run's branch any more: nothing to give back */
+  | { kind: 'moved' }
+  | { kind: 'failed'; message: string }
+
+/** W6b: demotes the run's branch out of the main checkout it holds (Return, and the engine's automatic return). Never rejects. */
+export async function giveBack(env: WorkflowEnv, projectId: string, held: RunPrimary, reason: string, signal?: AbortSignal): Promise<GiveBack> {
+  if (!env.demote) return { kind: 'failed', message: "this server can't return from a workflow" }
+  try {
+    return { kind: 'returned', ...(await env.demote(projectId, held.repositoryId, held.branch, reason, signal)) }
+  } catch (err) {
+    if ((err as { details?: { reason?: unknown } } | null)?.details?.reason === 'primaryMoved') return { kind: 'moved' }
+    return { kind: 'failed', message: messageOf(err) }
+  }
+}
+
+/**
+ * Return from primary (W6b): the branch the run holds the main checkout for goes back into a new worktree (the main
+ * checkout back on its default branch); the run's subject is that worktree and it holds nothing. A main checkout no
+ * longer on the branch fails the step and drops the hold; a demote that failed keeps it (the automatic return tries again).
+ * It acts on the hold, not on the subject's worktree.
+ */
+const returnFromPrimary: NodeHandler = {
+  run: async (ctx) => {
+    const held = ctx.run.primary
+    if (!held) throw new StepError("this run doesn't have the main checkout")
+    ctx.signal?.throwIfAborted()
+    const r = await giveBack(ctx.env, ctx.project.id, held, reasonOf(ctx), ctx.signal)
+    if (r.kind === 'moved') throw new StepError(`the main checkout isn't on ${held.branch} any more`, undefined, undefined, true)
+    if (r.kind === 'failed') throw new StepError(r.message)
+    return {
+      port: 'next',
+      inputs: { branch: held.branch },
+      outputs: { worktreeId: r.worktreeId, notes: r.notes },
+      subject: { repositoryId: held.repositoryId, worktreeId: r.worktreeId },
+      primary: null
+    }
+  }
+}
+
 /**
  * A Decide step (W2a, PROTOCOL.md "The Decide step"): renders the question and context, builds the
  * state, asks Jev or the agent (auto: Jev while it has a key, falling back to the agent once when
@@ -694,7 +739,7 @@ export const NODE_HANDLERS: Record<NodeKind, NodeHandler> = {
   'action.speak': speakHandler(),
   'action.promote': promoteStep,
   // W6b: built in Task 5 of the W6b plan
-  'action.returnFromPrimary': { run: async () => { throw new StepError("Return from primary isn't built yet") } },
+  'action.returnFromPrimary': returnFromPrimary,
   'decide.ask': { run: decide },
   'decide.request': requestDecision
 }
