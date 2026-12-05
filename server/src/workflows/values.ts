@@ -22,10 +22,13 @@ function triggerValues(t: WorkflowRun['trigger']): { trigger: Record<string, unk
   return { trigger: { ...t, test } }
 }
 
-/** W5: what a step read before it ran: `ticket.*` / `pr.*` beyond their local fields */
+/**
+ * W5: what a step read before it ran: `ticket.*` / `pr.*` beyond their local fields, with the ticket id
+ * or PR link each was read for (a root relinked meanwhile keeps only its local fields)
+ */
 export interface RemoteValues {
-  ticket?: TicketDetails
-  pr?: PrRemote
+  ticket?: { id: string; details: TicketDetails }
+  pr?: { url: string; details: PrRemote }
 }
 
 /** The subject's branch's data (its ticket, PR, tag…), when it has a worktree on a branch */
@@ -42,7 +45,7 @@ export function linkedOf(project: Project, subject: WorkflowRun['subject']): { t
   return { ticket: data?.ticket || null, pr: data?.pr || null }
 }
 
-/** `remote`: the step's ticket and PR reads (W5), merged over the local fields; only when that root is linked */
+/** `remote`: the step's ticket and PR reads (W5), merged under the local fields; only while that root still links what was read */
 export function runValues(project: Project, run: Pick<WorkflowRun, 'subject' | 'inputs' | 'trigger' | 'steps'>, remote: RemoteValues = {}): Record<string, unknown> {
   const { found, branch, data } = branchDataOf(project, run.subject)
   const steps: Record<string, unknown> = {}
@@ -55,8 +58,8 @@ export function runValues(project: Project, run: Pick<WorkflowRun, 'subject' | '
     worktree: found && branch
       ? { id: found.worktree.id, name: found.worktree.name, branch, path: found.worktree.path, tag: data?.tag ?? null, customTags: data?.customTags ?? [], note: data?.note ?? null }
       : null,
-    ticket: data?.ticket ? { ...remote.ticket, id: data.ticket } : null,
-    pr: data?.pr ? { ...remote.pr, url: data.pr, watched: data.prWatch !== undefined } : null,
+    ticket: data?.ticket ? { ...(remote.ticket?.id === data.ticket ? remote.ticket.details : {}), id: data.ticket } : null,
+    pr: data?.pr ? { ...(remote.pr?.url === data.pr ? remote.pr.details : {}), url: data.pr, watched: data.prWatch !== undefined } : null,
     trigger,
     ...(task ? { task } : {}),
     inputs: run.inputs,

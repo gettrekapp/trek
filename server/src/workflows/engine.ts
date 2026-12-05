@@ -288,6 +288,7 @@ export class WorkflowEngine {
   forgetProject(projectId: string): void {
     for (const [runId, s] of [...this.stepping]) if (s.projectId === projectId) this.abortStep(runId)
     for (const run of this.deps.runs.active()) if (run.projectId === projectId) this.disarm(run.id)
+    for (const [runId, c] of [...this.readCache]) if (c.projectId === projectId) this.readCache.delete(runId)
   }
 
   private abortStep(runId: string): void {
@@ -363,6 +364,8 @@ export class WorkflowEngine {
         // nothing doesn't wait here, so it moves on as it did before W5
         const need = remoteReads(node)
         const remote = need.ticket || need.pr ? await this.remoteFor(run, need, step, controller.signal) : {}
+        // Cancelled or stopped while reading (a read that ignores its signal): the step's handler never runs
+        controller.signal.throwIfAborted()
         result = await this.handlers[node.kind].run(this.contextFor(run, node, controller.signal, remote))
       } catch (err) {
         // Stopped (shutdown) mid-step: the abort is what failed it, so it stays running in the store for recovery to interrupt
@@ -389,9 +392,11 @@ export class WorkflowEngine {
   }
 
   /**
-   * W5: reads what the step's expressions need (`need`: remoteReads of its node) of its linked ticket and PR (a read of the same ticket or
-   * PR by this run within READ_CACHE_MS is reused) and records the reads' times on the step. A root
-   * that isn't linked is not read (it stays null). Throws the read's error, or CANT_READ without env.reads.
+   * W5: reads what the step's expressions need (`need`: remoteReads of its node) of its linked ticket
+   * and PR, both at once; a read of the same ticket or PR by this run within READ_CACHE_MS is reused.
+   * A root that isn't linked is not read (it stays null). Records on the step when each read it used
+   * was made, a read that worked included when the other failed; then throws the first failure (the
+   * ticket's before the PR's), or CANT_READ without env.reads.
    */
   private async remoteFor(run: WorkflowRun, need: { ticket: boolean; pr: boolean }, step: StepRecord, signal: AbortSignal): Promise<RemoteValues> {
     const linked = linkedOf(this.deps.projects.require(run.projectId), run.subject)
@@ -399,30 +404,33 @@ export class WorkflowEngine {
     const prUrl = need.pr ? linked.pr : null
     if (!ticketId && !prUrl) return {}
     const reads = this.deps.env.reads
-    const cache = this.readCache.get(run.id) ?? {}
-    this.readCache.set(run.id, cache)
-    const fresh = <T>(hit: Cached<T> | undefined, key: string): hit is Cached<T> => hit !== undefined && hit.key === key && this.deps.env.now() - hit.at < READ_CACHE_MS
+    let cache = this.readCache.get(run.id)
+    if (!cache) this.readCache.set(run.id, (cache = { projectId: run.projectId }))
+    const kept = cache
+    const take = async <T>(hit: Cached<T> | undefined, key: string, read: (r: NonNullable<WorkflowEnv['reads']>) => Promise<T>): Promise<Cached<T>> => {
+      if (hit && hit.key === key && this.deps.env.now() - hit.at < READ_CACHE_MS) return hit
+      if (!reads) throw new Error(CANT_READ)
+      const value = await read(reads)
+      return { key, at: this.deps.env.now(), value }
+    }
+    const [ticket, pr] = await Promise.allSettled([
+      ticketId ? take(kept.ticket, ticketId, (r) => r.ticket(run.projectId, ticketId, signal)) : undefined,
+      prUrl ? take(kept.pr, prUrl, (r) => r.pr(run.projectId, prUrl, signal)) : undefined
+    ])
     const out: RemoteValues = {}
     const at: NonNullable<StepRecord['reads']> = {}
-    if (ticketId) {
-      if (!fresh(cache.ticket, ticketId)) {
-        if (!reads) throw new Error(CANT_READ)
-        const value = await reads.ticket(run.projectId, ticketId, signal)
-        cache.ticket = { key: ticketId, at: this.deps.env.now(), value }
-      }
-      out.ticket = cache.ticket!.value
-      at.ticket = cache.ticket!.at
+    if (ticket.status === 'fulfilled' && ticket.value) {
+      kept.ticket = ticket.value
+      out.ticket = { id: ticket.value.key, details: ticket.value.value }
+      at.ticket = ticket.value.at
     }
-    if (prUrl) {
-      if (!fresh(cache.pr, prUrl)) {
-        if (!reads) throw new Error(CANT_READ)
-        const value = await reads.pr(run.projectId, prUrl, signal)
-        cache.pr = { key: prUrl, at: this.deps.env.now(), value }
-      }
-      out.pr = cache.pr!.value
-      at.pr = cache.pr!.at
+    if (pr.status === 'fulfilled' && pr.value) {
+      kept.pr = pr.value
+      out.pr = { url: pr.value.key, details: pr.value.value }
+      at.pr = pr.value.at
     }
-    step.reads = at
+    if (Object.keys(at).length > 0) step.reads = at
+    for (const r of [ticket, pr]) if (r.status === 'rejected') throw r.reason
     return out
   }
 
@@ -618,6 +626,7 @@ interface Cached<T> {
   value: T
 }
 interface ReadCache {
+  projectId: string
   ticket?: Cached<TicketDetails>
   pr?: Cached<PrRemote>
 }

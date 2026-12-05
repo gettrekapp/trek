@@ -839,3 +839,111 @@ test('W5: an env without reads fails a step that needs one', async () => {
   const run = await s.engine.settled('p1', s.engine.start('p1', 'w1', { subject: SUBJECT, inputs: {}, by: 'user' }).id)
   assert.deepEqual([run.status, run.error], ['failed', "if1: this server can't read tickets or pull requests"])
 })
+
+/** A read whose first call waits for release() (or its signal's abort, unless ignoreAbort); later calls answer at once */
+function pendingRead(value, { ignoreAbort = false } = {}) {
+  let started, release
+  let calls = 0
+  const called = new Promise((r) => { started = r })
+  const read = (_id, signal) => ++calls > 1 ? Promise.resolve(value) : new Promise((resolve, reject) => {
+    release = () => resolve(value)
+    if (!ignoreAbort) signal?.addEventListener('abort', () => reject(new Error('cancelled')))
+    started()
+  })
+  return { read, called, release: () => release() }
+}
+/** logic.if that records the values it saw and goes true */
+const seeingIf = (seen, also = () => {}) => ({ 'logic.if': { run: async (ctx) => { seen.push({ node: ctx.node.id, ticket: ctx.values.ticket, pr: ctx.values.pr }); also(ctx); return { port: 'true' } } } })
+const twoReads = () => workflow(
+  [node('t', 'trigger.manual'), node('a', 'logic.if', { condition: 'ticket.status == "In Review"' }), node('b', 'logic.if', { condition: 'ticket.status == "In Review"' }), node('ok', 'logic.end')],
+  [edge('t', 'next', 'a'), edge('a', 'true', 'b'), edge('a', 'false', 'ok'), edge('b', 'true', 'ok'), edge('b', 'false', 'ok')]
+)
+
+test('W5: a cancel during a pending read cancels the run; a read that ignores its signal never lets the step run', async () => {
+  for (const ignoreAbort of [false, true]) {
+    const seen = []
+    const p = pendingRead(TICKET, { ignoreAbort })
+    const s = setup([twoReads()], { env: readsEnv([], { ticket: p.read }), handlers: seeingIf(seen) })
+    linkBranch(s)
+    const id = s.engine.start('p1', 'w1', { subject: SUBJECT, inputs: {}, by: 'user' }).id
+    await p.called
+    s.engine.cancel('p1', id)
+    if (ignoreAbort) p.release()
+    await new Promise((r) => setImmediate(r))
+    const run = s.runs.get('p1', id)
+    assert.deepEqual([run.status, run.error, run.steps.at(-1).nodeId, run.steps.at(-1).status], ['cancelled', undefined, 'a', 'cancelled'], String(ignoreAbort))
+    assert.deepEqual(seen, [], 'the handler never ran')
+  }
+})
+
+test('W5: the ticket relinked between two steps within 30 s: the second step reads the new ticket', async () => {
+  const log = []
+  const seen = []
+  const relink = (ctx) => { if (ctx.node.id === 'a') ctx.env.relink() }
+  const s = setup([twoReads()], { env: { ...readsEnv(log, { ticket: async (id) => ({ ...TICKET, title: `Title of ${id}` }) }), relink: () => s.projects.apply('p1', (d) => { d.repositories[0].branchData.x.ticket = 'TOW-2' }) }, handlers: seeingIf(seen, relink) })
+  linkBranch(s)
+  const run = await s.engine.settled('p1', s.engine.start('p1', 'w1', { subject: SUBJECT, inputs: {}, by: 'user' }).id)
+  assert.equal(run.status, 'succeeded')
+  assert.deepEqual(log, [['ticket', 'TOW-1'], ['ticket', 'TOW-2']])
+  assert.deepEqual(seen.map((x) => [x.node, x.ticket.id, x.ticket.title]), [['a', 'TOW-1', 'Title of TOW-1'], ['b', 'TOW-2', 'Title of TOW-2']])
+})
+
+test('W5: relinked while the read is pending: the step sees the new link without the old ticket\'s fields', async () => {
+  const seen = []
+  const p = pendingRead(TICKET)
+  const s = setup([twoReads()], { env: readsEnv([], { ticket: p.read }), handlers: seeingIf(seen) })
+  linkBranch(s)
+  const id = s.engine.start('p1', 'w1', { subject: SUBJECT, inputs: {}, by: 'user' }).id
+  await p.called
+  s.projects.apply('p1', (d) => { d.repositories[0].branchData.x.ticket = 'TOW-2' })
+  p.release()
+  await s.engine.settled('p1', id)
+  assert.deepEqual(seen[0].ticket, { id: 'TOW-2' })
+})
+
+test('W5: a Request decision renders its question from the ticket read', async () => {
+  const flow = workflow(
+    [node('t', 'trigger.manual'), node('ask', 'decide.request', { question: '{{ ticket.title }}?', options: [{ key: 'yes', label: 'Yes' }, { key: 'no', label: 'No' }] }), node('ok', 'logic.end')],
+    [edge('t', 'next', 'ask'), edge('ask', 'yes', 'ok'), edge('ask', 'no', 'ok')]
+  )
+  const s = setup([flow], { env: readsEnv([]) })
+  linkBranch(s)
+  const run = await s.engine.settled('p1', s.engine.start('p1', 'w1', { subject: SUBJECT, inputs: {}, by: 'user' }).id)
+  assert.deepEqual([run.status, run.wait.question, run.steps[1].inputs], ['waiting', 'Fix login?', { question: 'Fix login?' }])
+})
+
+test('W5: the cache is per run: a second run within 30 s reads again', async () => {
+  const log = []
+  const s = setup([dataFlow()], { env: readsEnv(log) })
+  linkBranch(s)
+  for (let i = 0; i < 2; i++) assert.equal((await s.engine.settled('p1', s.engine.start('p1', 'w1', { subject: SUBJECT, inputs: {}, by: 'user' }).id)).status, 'succeeded')
+  assert.deepEqual(log.map((l) => l[0]), ['ticket', 'pr', 'ticket', 'pr'])
+})
+
+test('W5: ticket and PR are read together; a read that worked is recorded even when the other fails', async () => {
+  const p = pendingRead(PR)
+  const order = []
+  const s = setup([dataFlow()], { env: readsEnv(order, { ticket: async () => { throw new Error("Couldn't read TOW-1: gone") }, pr: p.read }) })
+  linkBranch(s)
+  const id = s.engine.start('p1', 'w1', { subject: SUBJECT, inputs: {}, by: 'user' }).id
+  await p.called
+  assert.deepEqual(order.map((l) => l[0]), ['ticket', 'pr'], 'the PR read started before the ticket read settled the step')
+  p.release()
+  const run = await s.engine.settled('p1', id)
+  assert.deepEqual([run.status, run.error, run.steps[1].reads], ['failed', "if1: Couldn't read TOW-1: gone", { pr: 1_000 }])
+})
+
+test('W5: forgetProject drops its runs\' read cache', async () => {
+  const s = setup([dataFlow()], { env: readsEnv([]) })
+  linkBranch(s)
+  const id = s.engine.start('p1', 'w1', { subject: SUBJECT, inputs: {}, by: 'user' }).id
+  await s.engine.settled('p1', id)
+  // An ended run has no cache; a waiting one keeps it until forgetProject
+  const flow = workflow([node('t', 'trigger.manual'), node('a', 'logic.if', { condition: 'ticket.status == "x"' }), node('w', 'logic.wait', { minutes: 1 }), node('ok', 'logic.end')], [edge('t', 'next', 'a'), edge('a', 'true', 'w'), edge('a', 'false', 'w'), edge('w', 'next', 'ok')], { id: 'w2' })
+  s.projects.apply('p1', (d) => { d.workflows.push(flow) })
+  const waiting = await s.engine.settled('p1', s.engine.start('p1', 'w2', { subject: SUBJECT, inputs: {}, by: 'user' }).id)
+  assert.equal(waiting.status, 'waiting')
+  assert.equal(s.engine.readCache.size, 1)
+  s.engine.forgetProject('p1')
+  assert.equal(s.engine.readCache.size, 0)
+})

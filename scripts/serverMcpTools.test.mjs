@@ -1660,6 +1660,19 @@ const storedRun = (projectId, id, steps, extra = {}) => ({
   status: 'succeeded', steps, startedAt: 1000, updatedAt: 2000, endedAt: 2000, ...extra
 })
 
+test('get_workflow_run: a step that read its ticket or PR says when, as ISO times (W5)', async (t) => {
+  const s = await workflowSetup(t)
+  const steps = [
+    { nodeId: 'a', kind: 'logic.if', status: 'succeeded', port: 'true', startedAt: 1000, endedAt: 1001, reads: { ticket: 1000, pr: 1000 } },
+    { nodeId: 'b', kind: 'logic.if', status: 'succeeded', port: 'true', startedAt: 2000, endedAt: 2001, reads: { pr: 1000 } },
+    { nodeId: 'c', kind: 'logic.if', status: 'succeeded', port: 'true', startedAt: 3000, endedAt: 3001 }
+  ]
+  s.workflowRuns.save(storedRun(s.projectId, 'reads', steps))
+  const got = await s.call('get_workflow_run', { runId: 'reads' })
+  const at = new Date(1000).toISOString()
+  assert.deepEqual(got.steps.map((x) => x.reads), [{ ticket: at, pr: at }, { pr: at }, undefined])
+})
+
 test('get_workflow_run keeps its steps under about 100 000 characters of JSON: the newest, the older ones counted in truncatedSteps', async (t) => {
   const s = await workflowSetup(t)
   // 60 Shell steps, each with about 3 x 4000 characters of output: far past the budget though under 100 steps

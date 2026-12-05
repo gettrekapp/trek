@@ -406,6 +406,8 @@ test('attention: a waiting Request decision is republished on the topic as it co
   assert.equal(last()[0].since, projects.require('p1').pendingDecisions[0].since)
   assert.equal((await call('workflowRun.answer', { runId, nodeId: 'ask', step: 1, key: 'ship' })).ok, true)
   assert.deepEqual(last(), [])
+  // The answered run ends before the next starts (concurrency skip)
+  assert.equal((await workflows.settled('p1', runId)).status, 'succeeded')
   // Another waiting run, then the project is deleted: its entry goes with it
   const second = (await call('workflow.run', { workflowId: saved.id, worktreeId: 'wt1' })).result.runId
   await workflows.settled('p1', second)
