@@ -238,7 +238,7 @@ test('no findings to fix: the step succeeds at once, done 0 of 0, no session', a
   const r = await s.run()
   s.settleTeam()
   const done = await s.engine.settled('p1', r.id)
-  assert.deepEqual([done.status, fixStep(done).outputs, fixStep(done).progress, s.started.length], ['succeeded', { done: 0, total: 0, sessionId: null }, { index: 0, total: 0 }, 3])
+  assert.deepEqual([done.status, fixStep(done).outputs, fixStep(done).progress, s.started.length], ['succeeded', { done: 0, total: 0, sessionId: null }, { index: 0, total: 0, ids: [] }, 3])
 })
 
 test('a new fixer: the most severe first as its first message, then each next one once it settles; minor left out by default', async () => {
@@ -246,16 +246,16 @@ test('a new fixer: the most severe first as its first message, then each next on
   const { r, now } = await atFix(s)
   assert.deepEqual([now.status, now.wait.kind, now.wait.sessionId, now.wait.needsBusy], ['waiting', 'session', 's4', undefined])
   assert.deepEqual([s.started[3].prompt, s.started[3].title, s.started[3].context.nodeId], ['Fix SQL injection (critical from luffy) at src/login.ts:42', 'Ship · fix', 'fix'])
-  assert.deepEqual(fixStep(now).progress, { index: 0, total: 2 })
+  assert.deepEqual(fixStep(now).progress, { index: 0, total: 2, ids: ['f2', 'f1'] })
   s.engine.onSessionStatus('p1', 's4', 'done')
   const second = await s.engine.settled('p1', r.id)
-  assert.deepEqual([second.status, second.wait.needsBusy, fixStep(second).progress, fixStep(second).outputs], ['waiting', true, { index: 1, total: 2 }, { done: 1, total: 2, sessionId: 's4' }])
+  assert.deepEqual([second.status, second.wait.needsBusy, fixStep(second).progress, fixStep(second).outputs], ['waiting', true, { index: 1, total: 2, ids: ['f2', 'f1'] }, { done: 1, total: 2, sessionId: 's4' }])
   assert.deepEqual(sent(s), [['s4', 'Fix Port clash (important from franky) at ']])
   // One record for the step, however many findings
   assert.equal(second.steps.filter((x) => x.nodeId === 'fix').length, 1)
   s.engine.onSessionStatus('p1', 's4', 'done')
   const done = await s.engine.settled('p1', r.id)
-  assert.deepEqual([done.status, fixStep(done).status, fixStep(done).outputs, fixStep(done).progress, fixStep(done).inputs], ['succeeded', 'succeeded', { done: 2, total: 2, sessionId: 's4' }, { index: 2, total: 2 }, { where: 'new', total: 2 }])
+  assert.deepEqual([done.status, fixStep(done).status, fixStep(done).outputs, fixStep(done).progress, fixStep(done).inputs], ['succeeded', 'succeeded', { done: 2, total: 2, sessionId: 's4' }, { index: 2, total: 2, ids: ['f2', 'f1'] }, { where: 'new', total: 2 }])
 })
 
 test("in an earlier step's tab: every finding is a prompt to that agent, each waiting for it to be busy then settle", async () => {
@@ -308,7 +308,7 @@ test('after a restart the step keeps its place and fails there (no agent runs th
   const fresh = s.restart()
   fresh.recover()
   const done = await fresh.settled('p1', r.id)
-  assert.deepEqual([done.status, fixStep(done).error, fixStep(done).progress], ['failed', 'the fixer session ended at finding 2 of 2', { index: 1, total: 2 }])
+  assert.deepEqual([done.status, fixStep(done).error, fixStep(done).progress], ['failed', 'the fixer session ended at finding 2 of 2', { index: 1, total: 2, ids: ['f2', 'f1'] }])
 })
 
 test('a cancel while it waits ends the run: no more prompts', async () => {
@@ -343,7 +343,7 @@ test('a fixer already settled when its wait is armed: the step goes on to the ne
   s.statuses.set('s4', 'done')
   const { r, now } = await atFix(s)
   // The first wait resumed inside arm; the next loop ran the same record and sent the second finding
-  assert.deepEqual([now.status, now.wait.kind, now.wait.needsBusy, fixStep(now).progress, fixStep(now).status], ['waiting', 'session', true, { index: 1, total: 2 }, 'waiting'])
+  assert.deepEqual([now.status, now.wait.kind, now.wait.needsBusy, fixStep(now).progress, fixStep(now).status], ['waiting', 'session', true, { index: 1, total: 2, ids: ['f2', 'f1'] }, 'waiting'])
   assert.deepEqual(sent(s), [['s4', 'Fix Port clash (important from franky) at ']])
   assert.equal(now.steps.filter((x) => x.nodeId === 'fix').length, 1)
   s.engine.onSessionStatus('p1', 's4', 'working')
@@ -396,4 +396,82 @@ test('a cancel while the next finding is being sent: that prompt goes, then noth
   s.engine.onSessionStatus('p1', 's4', 'done')
   for (let i = 0; i < 20; i++) await new Promise((res) => setImmediate(res))
   assert.deepEqual([done.status, sent(s).length, s.runs.get('p1', r.id).status], ['cancelled', 1, 'cancelled'])
+})
+
+test('the list is fixed by id on the first pass: a report in the same millisecond afterwards shifts neither its total nor its order', async () => {
+  const s = setup([line([team(), fix()])])
+  const { r } = await atFix(s)
+  // No tick: the clock still reads the step's start
+  s.report(s.engine, r.id, 'team', 's3', { severity: 'critical', title: 'Late critical' })
+  s.engine.onSessionStatus('p1', 's4', 'done')
+  const second = await s.engine.settled('p1', r.id)
+  assert.deepEqual([fixStep(second).progress, sent(s)], [{ index: 1, total: 2, ids: ['f2', 'f1'] }, [['s4', 'Fix Port clash (important from franky) at ']]])
+  s.engine.onSessionStatus('p1', 's4', 'done')
+  const done = await s.engine.settled('p1', r.id)
+  assert.deepEqual([done.status, fixStep(done).outputs], ['succeeded', { done: 2, total: 2, sessionId: 's4' }])
+})
+
+test('a cancel while the next finding is being sent: the step is cancelled where it was, no wait left, one prompt', async () => {
+  const s = setup([line([team(), fix()])])
+  let release
+  const { r } = await atFix(s)
+  const orig = s.env.call
+  s.env.call = (...a) => { orig(...a); return new Promise((res) => { release = res }) }
+  s.engine.onSessionStatus('p1', 's4', 'done')
+  await new Promise((res) => setImmediate(res))
+  const mid = s.runs.get('p1', r.id)
+  assert.deepEqual([mid.status, fixStep(mid).status, fixStep(mid).progress.index], ['running', 'running', 1])
+  s.engine.cancel('p1', r.id)
+  release(null)
+  await s.engine.settled('p1', r.id)
+  await new Promise((res) => setImmediate(res))
+  const fin = s.runs.get('p1', r.id)
+  assert.deepEqual([fin.status, fixStep(fin).status, fixStep(fin).progress.index, fin.wait, sent(s).length], ['cancelled', 'cancelled', 1, undefined, 1])
+})
+
+test('a restart while the next finding was being sent (stored running): the step is interrupted, its place and outputs kept', async () => {
+  const s = setup([line([team(), fix()])])
+  const { r } = await atFix(s)
+  s.env.call = () => new Promise(() => {})
+  s.engine.onSessionStatus('p1', 's4', 'done')
+  await new Promise((res) => setImmediate(res))
+  s.engine.stop()
+  const fresh = s.restart()
+  fresh.recover()
+  const done = await fresh.settled('p1', r.id)
+  assert.deepEqual([done.status, fixStep(done).status, fixStep(done).error, fixStep(done).progress, fixStep(done).outputs], [
+    'failed', 'interrupted', 'the server stopped during this step', { index: 1, total: 2, ids: ['f2', 'f1'] }, { done: 1, total: 2, sessionId: 's4' }
+  ])
+})
+
+test("in an earlier step's tab no agent runs on the first pass: the step fails at finding 1, its place kept", async () => {
+  const s = setup([line([team(), fix({ where: 'step', stepFrom: 'team', agent: 'franky' })])])
+  const r = await s.run()
+  s.report(s.engine, r.id, 'team', 's1', SQL)
+  s.statuses.set('s2', 'stopped')
+  s.settleTeam()
+  const done = await s.engine.settled('p1', r.id)
+  assert.deepEqual([done.status, fixStep(done).error, fixStep(done).outputs, fixStep(done).progress, sent(s)], [
+    'failed', 'the fixer session ended at finding 1 of 1', { done: 0, total: 1, sessionId: 's2' }, { index: 0, total: 1, ids: ['f1'] }, []
+  ])
+})
+
+test('a first pass that fails before any session (worktree gone, session type gone): done 0, no session, its place kept', async () => {
+  const s = setup([line([team(), fix()])])
+  const r = await s.run()
+  s.report(s.engine, r.id, 'team', 's1', SQL)
+  s.projects.apply('p1', (d) => { d.repositories[0].worktrees = [] })
+  s.settleTeam()
+  const gone = await s.engine.settled('p1', r.id)
+  assert.deepEqual([gone.status, fixStep(gone).error, fixStep(gone).outputs, fixStep(gone).progress], [
+    'failed', "this run's worktree is gone", { done: 0, total: 1, sessionId: null }, { index: 0, total: 1, ids: ['f1'] }
+  ])
+  const t = setup([line([team(), fix({ sessionTypeId: 'deleted' })])])
+  const r2 = await t.run()
+  t.report(t.engine, r2.id, 'team', 's1', SQL)
+  t.settleTeam()
+  const typeGone = await t.engine.settled('p1', r2.id)
+  assert.deepEqual([typeGone.status, fixStep(typeGone).error, fixStep(typeGone).outputs, t.started.length], [
+    'failed', "the session type deleted isn't in this project any more", { done: 0, total: 1, sessionId: null }, 3
+  ])
 })

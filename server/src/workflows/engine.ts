@@ -644,7 +644,9 @@ export class WorkflowEngine {
     const message = messageOf(err)
     const outputs = (err as { outputs?: Record<string, unknown> } | null)?.outputs
     const decision = (err as { decision?: StepRecord['decision'] } | null)?.decision
-    Object.assign(step, { status: 'failed', error: message, endedAt: this.deps.env.now(), ...(outputs ? { outputs } : {}), ...(decision ? { decision } : {}) })
+    // W7b: Work through findings' place when it failed
+    const progress = (err as { progress?: StepRecord['progress'] } | null)?.progress
+    Object.assign(step, { status: 'failed', error: message, endedAt: this.deps.env.now(), ...(outputs ? { outputs } : {}), ...(decision ? { decision } : {}), ...(progress ? { progress } : {}) })
     // W6b: a Return that found the main checkout changed: the run holds nothing any more
     const held = dropsHold(node, err) ? run.primary : undefined
     if (held) this.dropHold(run, held)

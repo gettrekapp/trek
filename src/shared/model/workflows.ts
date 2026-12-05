@@ -383,10 +383,11 @@ export interface StepRecord {
    */
   promotingAt?: number
   /**
-   * W7b: Work through findings: the finding it is on (0-based; `total` once all are done) and how many it works through.
+   * W7b: Work through findings: the finding it is on (0-based; `total` once all are done), how many it works through, and
+   * which (`ids`, the run's finding ids in the order worked, fixed on its first pass so a later report never shifts them).
    * A restart keeps it (the step fails there, PROTOCOL.md "Findings")
    */
-  progress?: { index: number; total: number }
+  progress?: { index: number; total: number; ids?: string[] }
   startedAt: number
   endedAt?: number
 }
