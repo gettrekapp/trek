@@ -204,8 +204,9 @@ export const PALETTE: readonly PaletteGroup[] = [
 /**
  * The palette's groups for this server: Decide only with `workflowDecide`, Request decision only with
  * `workflowRequest`, the event triggers only with `workflowTriggers`, Set ticket status and Comment on PR
- * only with `workflowWrites`, the ticket trigger only with `workflowTicketTrigger` (an older server refuses
- * those kinds); a group with nothing left goes. Run by hand is always offered.
+ * only with `workflowWrites`, the ticket trigger only with `workflowTicketTrigger`, Run quick button, Custom tags
+ * and Speak only with `workflowTrekSteps` (an older server refuses those kinds); a group with nothing left goes.
+ * Run by hand is always offered.
  */
 export function paletteGroups(decide: boolean, request = false, triggers = false, writes = false, ticket = false, trekSteps = false): readonly PaletteGroup[] {
   const offered = (k: NodeKind): boolean => {

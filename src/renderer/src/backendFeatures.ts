@@ -22,6 +22,7 @@ export type FeatureName =
   | 'workflowWrites'
   | 'workflowTicketTrigger'
   | 'workflowData'
+  | 'workflowTrekSteps'
   | 'history'
   | 'projectHistory'
   | 'mcpTools'
@@ -52,6 +53,7 @@ export const FEATURE_NAMES: readonly FeatureName[] = [
   'workflowWrites',
   'workflowTicketTrigger',
   'workflowData',
+  'workflowTrekSteps',
   'history',
   'projectHistory',
   'mcpTools',
@@ -81,6 +83,8 @@ export const NO_FEATURES: BackendFeatures = Object.fromEntries(FEATURE_NAMES.map
  * - Set ticket status and Comment on PR steps, the PR trigger's Approved / Changes requested events and the status list need `workflowWrites`: an older server refuses those kinds and events and has no `workflow.ticketStatuses`.
  * - The Ticket status changed trigger needs `workflowTicketTrigger`: an older server refuses a `trigger.ticket` node and its test event.
  * - The PR trigger's Opened event needs `workflowData` (W5): an older server refuses it.
+ * - Run quick button, Custom tags and Speak steps, and Start agent's session type and location, need
+ *   `workflowTrekSteps` (W6a): an older server refuses those kinds.
  * - The History tab needs `history`: an older server records nothing.
  * - The History page needs `projectHistory`: an older server keeps branch history only.
  * - The quick button editor's MCP tool list needs `mcpTools`: an older server has no `mcpTools.list`.
@@ -123,6 +127,7 @@ export const V2_FEATURES: BackendFeatures = {
   workflowWrites: true,
   workflowTicketTrigger: true,
   workflowData: true,
+  workflowTrekSteps: true,
   history: true,
   projectHistory: true,
   mcpTools: true,
@@ -157,6 +162,7 @@ const CAPABILITY_FOR: Partial<Record<FeatureName, string>> = {
   workflowWrites: 'workflowWrites',
   workflowTicketTrigger: 'workflowTicketTrigger',
   workflowData: 'workflowData',
+  workflowTrekSteps: 'workflowTrekSteps',
   history: 'history',
   projectHistory: 'projectHistory',
   mcpTools: 'mcpTools',

@@ -337,6 +337,11 @@ export const CAPABILITY = {
    * that uses them), `StepRecord.reads`, and the PR trigger's `opened` event
    */
   workflowData: 'workflowData',
+  /**
+   * Workflows' Trek steps (W6a): the `action.quickButton`, `action.customTags` and `action.speak` node kinds, and
+   * Start agent's `sessionTypeId` / `where`
+   */
+  workflowTrekSteps: 'workflowTrekSteps',
   /** Tasks: `task.save`, `task.setCompleted`, `task.setArchived`, `task.delete`, `task.reorder`, `task.start`, `Project.tasks` and the `tasksEnabled` setting */
   tasks: 'tasks',
   /** `plugins.install` and `plugins.remove`: a client may install a plugin on the server, or remove one (theme plugins) */

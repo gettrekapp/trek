@@ -361,6 +361,10 @@ test('welcome lists workflowData (W5)', () => {
   assert.ok(welcomeCapabilities(false).includes('workflowData'))
 })
 
+test('welcome lists workflowTrekSteps (W6a)', () => {
+  assert.ok(welcomeCapabilities(false).includes('workflowTrekSteps'))
+})
+
 test('workflow.run (W3c): a ticket trigger runs on a from/to test event, on a worktree that links a ticket', async () => {
   const s = setup()
   const ticket = draft({ nodes: [node('t', 'trigger.ticket', { to: ['In Review'], from: [] }), node('end', 'logic.end')] })
