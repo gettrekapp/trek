@@ -928,7 +928,7 @@ function startAgentSummary(c: Record<string, unknown>, refs: WorkflowRefs | unde
 
 /** W6b: the inspector's lines under Promote and Return from primary (the renderer can't tell a repository's default branch) */
 export const PROMOTE_HINT =
-  "Waits until the main checkout is on the default branch (main or master) with no changes, then moves this run's branch there. The worktree folder is removed (its ignored files with it). The worktree's default teardown runs unattended (its dev stack and Colima VM, if any, are torn down); the step fails if something running wouldn't be torn down."
+  "Waits until the main checkout is on the default branch (main or master) with no changes, then moves this run's branch there. The worktree folder is removed (its ignored files with it). What removing a worktree tears down by default (a dev stack, a VM) is torn down without asking; the step fails if something running wouldn't be torn down."
 export const RETURN_HINT = "Moves the branch back into a new worktree; the main checkout goes back to the default branch. Only this run's sessions move with the branch; the others stay in the main checkout."
 
 /** How a summary names a quick button or session type the project's lists lack: `(not found)` after its id (the editor), or its id alone (a run's snapshot) */
