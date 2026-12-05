@@ -384,6 +384,10 @@ function KindFields({ node, draft, scope, disabled, set }: KindProps): React.JSX
       )
     case 'decide.request':
       return null // StepInspector draws RequestFields, which needs the graph
+    case 'action.quickButton':
+    case 'action.customTags':
+    case 'action.speak':
+      return null // W6a: their forms come with the editor's task
   }
 }
 

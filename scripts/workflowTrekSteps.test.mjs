@@ -1,0 +1,108 @@
+// scripts/workflowTrekSteps.test.mjs — Workflows W6a: Run quick button, Custom tags, Speak, Start agent's session type and Global.
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { validateWorkflow } from '../src/shared/workflows/validate.ts'
+import { NODE_DEFS, needsWorktreeOf } from '../src/shared/workflows/registry.ts'
+
+const node = (id, kind, config = {}) => ({ id, kind, position: { x: 0, y: 0 }, config })
+const edge = (from, port, to) => ({ id: `${from}-${port}`, from: { node: from, port }, to: { node: to } })
+/** trigger → ...steps in a line → end; the manual trigger allows no worktree unless `worktree` */
+const line = (steps, { worktree = false } = {}) => {
+  const nodes = [node('t', 'trigger.manual', worktree ? {} : { allowNoWorktree: true }), ...steps, node('end', 'logic.end')]
+  const edges = nodes.slice(0, -1).map((n, i) => edge(n.id, 'next', nodes[i + 1].id))
+  return { inputs: [], nodes, edges }
+}
+const errors = (w, refs) => validateWorkflow(w, refs).filter((p) => p.severity === 'error').map((p) => `${p.nodeId ?? ''}:${p.field ?? ''}:${p.message}`)
+const REFS = {
+  quickButtons: [{ id: 'qb1', label: 'Linear Plan', text: 'Plan {TICKET} on [branch]' }],
+  globalQuickButtons: [{ id: 'gb1', label: 'Request Changes', text: 'Request changes on [pr_url]' }],
+  sessionTypes: [{ id: 'st1', name: 'Doctor Chopper', initialMessage: 'Check it' }],
+  customTags: [{ id: 'ct1', name: 'My Pr' }, { id: 'ct2', name: 'Review' }]
+}
+
+test('the three kinds are known actions with next ports', () => {
+  for (const k of ['action.quickButton', 'action.customTags', 'action.speak']) {
+    assert.equal(NODE_DEFS[k].group, 'action')
+    assert.deepEqual(NODE_DEFS[k].ports({}), ['next'])
+  }
+  assert.equal(NODE_DEFS['action.quickButton'].label, 'Run quick button')
+  assert.equal(NODE_DEFS['action.customTags'].label, 'Custom tags')
+  assert.equal(NODE_DEFS['action.speak'].label, 'Speak')
+})
+
+test('Run quick button: needs a worktree unless Global; config checks', () => {
+  assert.equal(needsWorktreeOf('action.quickButton', { where: 'new' }), true)
+  assert.equal(needsWorktreeOf('action.quickButton', { where: 'step' }), true)
+  assert.equal(needsWorktreeOf('action.quickButton', { where: 'global' }), false)
+  assert.equal(needsWorktreeOf('action.speak', {}), false)
+  assert.equal(needsWorktreeOf('action.customTags', {}), true)
+  assert.equal(needsWorktreeOf('action.setTag', {}), true)
+  // No worktree in a run that allows none: new needs one, global doesn't
+  assert.ok(errors(line([node('q', 'action.quickButton', { buttonId: 'qb1', where: 'new', inputs: { TICKET: 'x' } })])).some((e) => e.includes('needs a worktree')))
+  assert.deepEqual(errors(line([node('q', 'action.quickButton', { buttonId: 'gb1', where: 'global' })])), [])
+  assert.ok(errors(line([node('q', 'action.quickButton', { where: 'global' })])).some((e) => e.includes('q:buttonId:Choose a quick button')))
+  assert.ok(errors(line([node('q', 'action.quickButton', { buttonId: 'gb1', where: 'elsewhere' })])).some((e) => e.includes('q:where:')))
+  assert.ok(errors(line([node('q', 'action.quickButton', { buttonId: 'gb1', where: 'global', timeoutMinutes: 0 })])).some((e) => e.includes('q:timeoutMinutes:')))
+})
+
+test('Run quick button: input templates are type-checked; where step needs an earlier session step on every path', () => {
+  assert.ok(errors(line([node('q', 'action.quickButton', { buttonId: 'gb1', where: 'global', inputs: { X: '{{ nope }}' } })])).some((e) => e.startsWith('q:inputs.X:')))
+  const ok = line([node('a', 'action.startAgent', { prompt: 'go', where: 'global' }), node('q', 'action.quickButton', { buttonId: 'gb1', where: 'step', from: 'a' })])
+  // where: step runs in a's tab; a is Global here, so no worktree is needed for q either
+  assert.deepEqual(errors(ok).filter((e) => e.startsWith('q:')), [])
+  const qq = line([node('q1', 'action.quickButton', { buttonId: 'gb1', where: 'global' }), node('q2', 'action.quickButton', { buttonId: 'gb1', where: 'step', from: 'q1' })])
+  assert.deepEqual(errors(qq).filter((e) => e.startsWith('q2:')), [])
+  const bad = line([node('q', 'action.quickButton', { buttonId: 'gb1', where: 'step', from: 'end' })])
+  assert.ok(errors(bad).some((e) => e.startsWith('q:from:')))
+  // Send prompt may now name a Run quick button step
+  const sp = line([node('q', 'action.quickButton', { buttonId: 'gb1', where: 'global' }), node('s', 'action.sendPrompt', { from: 'q', prompt: 'more' })])
+  assert.deepEqual(errors(sp).filter((e) => e.startsWith('s:')), [])
+})
+
+test('Start agent: prompt optional with a session type; where must be worktree or global', () => {
+  assert.ok(errors(line([node('a', 'action.startAgent', { prompt: '' })])).some((e) => e.startsWith('a:prompt:')))
+  assert.deepEqual(errors(line([node('a', 'action.startAgent', { prompt: '', sessionTypeId: 'st1' })])), [])
+  assert.ok(errors(line([node('a', 'action.startAgent', { prompt: 'x', where: 'mars' })])).some((e) => e.startsWith('a:where:')))
+  assert.ok(errors(line([node('a', 'action.startAgent', { prompt: 'x', sessionTypeId: '' })])).some((e) => e.startsWith('a:sessionTypeId:')))
+})
+
+test('Custom tags: at least one tag, none in both lists, needs a worktree', () => {
+  assert.ok(errors(line([node('c', 'action.customTags', { add: [], remove: [] })], { worktree: true })).some((e) => e.startsWith('c:add:')))
+  assert.ok(errors(line([node('c', 'action.customTags', { add: ['ct1'], remove: ['ct1'] })], { worktree: true })).some((e) => e.startsWith('c:remove:')))
+  assert.ok(errors(line([node('c', 'action.customTags', { add: 'ct1', remove: [] })], { worktree: true })).some((e) => e.startsWith('c:add:')))
+  assert.deepEqual(errors(line([node('c', 'action.customTags', { add: ['ct1'], remove: ['ct2'] })], { worktree: true })), [])
+  assert.ok(errors(line([node('c', 'action.customTags', { add: ['ct1'], remove: [] })])).some((e) => e.includes('needs a worktree')))
+})
+
+test('Speak: text required and type-checked', () => {
+  assert.ok(errors(line([node('s', 'action.speak', { text: '' })])).some((e) => e.startsWith('s:text:')))
+  assert.ok(errors(line([node('s', 'action.speak', { text: 'Done {{ nope }}' })])).some((e) => e.startsWith('s:text:')))
+  assert.deepEqual(errors(line([node('s', 'action.speak', { text: 'Done with {{ trigger.by }}' })])), [])
+})
+
+test('references: checked only when refs are given', () => {
+  const w = line([
+    node('q', 'action.quickButton', { buttonId: 'gone', where: 'global' }),
+    node('a', 'action.startAgent', { prompt: '', sessionTypeId: 'gone', where: 'global' })
+  ])
+  assert.deepEqual(errors(w), [])
+  const found = errors(w, REFS)
+  assert.ok(found.includes("q:buttonId:that quick button isn't in this project"))
+  assert.ok(found.includes("a:sessionTypeId:that session type isn't in this project"))
+  // where decides the list: a worktree button id isn't a Global button
+  assert.ok(errors(line([node('q', 'action.quickButton', { buttonId: 'qb1', where: 'global' })]), REFS).includes("q:buttonId:that quick button isn't in this project"))
+})
+
+test('references: every {INPUT} filled; an unused input warns', () => {
+  const w = (inputs) => line([node('q', 'action.quickButton', { buttonId: 'qb1', where: 'new', inputs })], { worktree: true })
+  assert.ok(errors(w({}), REFS).includes('q:inputs.TICKET:Fill TICKET: the quick button asks for it'))
+  assert.deepEqual(errors(w({ TICKET: '{{ ticket.id }}' }), REFS), [])
+  const warns = validateWorkflow(w({ TICKET: 'x', OLD: 'y' }), REFS).filter((p) => p.severity === 'warning').map((p) => `${p.field}:${p.message}`)
+  assert.ok(warns.includes("inputs.OLD:the quick button doesn't ask for OLD any more"))
+})
+
+test('references: a custom tag no longer in the project warns', () => {
+  const w = line([node('c', 'action.customTags', { add: ['ct1', 'gone'], remove: [] })], { worktree: true })
+  const warns = validateWorkflow(w, REFS).filter((p) => p.severity === 'warning').map((p) => `${p.field}:${p.message}`)
+  assert.ok(warns.includes("add:a tag isn't in this project any more (gone)"))
+})

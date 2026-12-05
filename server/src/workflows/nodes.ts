@@ -177,6 +177,12 @@ const setTicketStatus: NodeHandler = {
  * linked pull request through its provider. The step keeps the body's length, never the body; the
  * `pr.comment` history line keeps its first PR_COMMENT_HISTORY_CHARS characters on one line.
  */
+const notYet: NodeHandler = {
+  run: async () => {
+    throw new StepError("this server can't run this step yet")
+  }
+}
+
 const commentOnPr: NodeHandler = {
   run: async (ctx) => {
     const { repoId, branch, pr } = branchOf(ctx)
@@ -405,6 +411,10 @@ export const NODE_HANDLERS: Record<NodeKind, NodeHandler> = {
   },
   'action.setTicketStatus': setTicketStatus,
   'action.commentOnPr': commentOnPr,
+  // W6a: placeholders until their handlers land (the step fails, On error applies)
+  'action.quickButton': notYet,
+  'action.customTags': notYet,
+  'action.speak': notYet,
   'decide.ask': { run: decide },
   'decide.request': requestDecision
 }

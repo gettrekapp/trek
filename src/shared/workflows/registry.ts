@@ -2,8 +2,8 @@
 // the server's engine and validation and by the canvas, so the two always agree.
 import type { DecideOption, NodeKind, PrTriggerEvent, PropertyType, RequestOption, TriggerKind, WorkflowNode, WorkflowProblem } from '../model/workflows.ts'
 import {
-  DECIDE_KEY_RE, DECIDE_LIMITS, DECIDE_RESERVED_KEYS, MAX_DECIDE_STATE, MAX_PR_COMMENT, MAX_REQUEST_LABEL, MAX_TICKET_STATUS, MAX_TICKET_TRIGGER_STATUSES, PR_TRIGGER_EVENTS,
-  REQUEST_LIMITS, REQUEST_RESERVED_KEYS, REQUEST_TIMEOUT_LIMITS, TRIGGER_KINDS
+  AGENT_WHERE, DECIDE_KEY_RE, DECIDE_LIMITS, DECIDE_RESERVED_KEYS, MAX_DECIDE_STATE, MAX_PR_COMMENT, MAX_REQUEST_LABEL, MAX_TICKET_STATUS, MAX_TICKET_TRIGGER_STATUSES, PR_TRIGGER_EVENTS,
+  QUICK_BUTTON_WHERE, REQUEST_LIMITS, REQUEST_RESERVED_KEYS, REQUEST_TIMEOUT_LIMITS, TRIGGER_KINDS
 } from '../model/workflows.ts'
 import { minGapOk, nextSlot, parseCron, validTimeZone, type CronSpec } from '../cron.ts'
 import { T } from './properties.ts'
@@ -30,7 +30,8 @@ export interface NodeDef {
   check(config: Record<string, unknown>): WorkflowProblem[]
   /** The config's expression and template fields */
   expressions(config: Record<string, unknown>): ExpressionField[]
-  needsWorktree: boolean
+  /** Whether a step needs the run's worktree; a function when it depends on the config (W6a: Run quick button's where). Read it with needsWorktreeOf */
+  needsWorktree: boolean | ((config: Record<string, unknown>) => boolean)
   /** Acts on something outside the run: never run twice after a restart */
   sideEffects: boolean
   waits(config: Record<string, unknown>): boolean
@@ -47,6 +48,9 @@ const wholeIn = (config: Record<string, unknown>, field: string, label: string, 
   if (optional && v === undefined) return []
   return Number.isInteger(v) && (v as number) >= min && (v as number) <= max ? [] : [problem(field, `${label} must be a whole number from ${min} to ${max}`)]
 }
+const oneOf = (config: Record<string, unknown>, field: string, label: string, values: readonly string[], optional: boolean): WorkflowProblem[] =>
+  (optional && config[field] === undefined) || values.includes(config[field] as string) ? [] : [problem(field, `${label} must be one of ${values.join(', ')}`)]
+const idList = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [])
 const template = (config: Record<string, unknown>, ...fields: string[]): ExpressionField[] =>
   fields.filter((f) => typeof config[f] === 'string').map((f) => ({ field: f, kind: 'template' as const, text: config[f] as string }))
 const SESSION_STATUS = T.enumOf(['started', 'done', 'complete', 'exited', 'timeout'])
@@ -326,7 +330,12 @@ export const NODE_DEFS: Record<NodeKind, NodeDef> = {
   }),
   'action.startAgent': action('action.startAgent', 'Start agent', {
     outputs: () => ({ sessionId: T.string, status: SESSION_STATUS }),
-    check: (c) => [...required(c, 'prompt', 'Prompt'), ...wholeIn(c, 'timeoutMinutes', 'Timeout', 1, 1440, true)],
+    check: (c) => [
+      // W6a: with a session type the Prompt may be empty (the type's first message is sent)
+      ...(c.sessionTypeId === undefined ? required(c, 'prompt', 'Prompt') : typeof c.sessionTypeId === 'string' && c.sessionTypeId.trim() !== '' ? [] : [problem('sessionTypeId', 'Choose a session type, or none')]),
+      ...oneOf(c, 'where', 'Where', AGENT_WHERE, true),
+      ...wholeIn(c, 'timeoutMinutes', 'Timeout', 1, 1440, true)
+    ],
     expressions: (c) => template(c, 'prompt', 'title'),
     waits: (c) => c.wait === true
   }),
@@ -373,6 +382,46 @@ export const NODE_DEFS: Record<NodeKind, NodeDef> = {
     expressions: (c) => template(c, 'body'),
     needsWorktree: true
   }),
+  // W6a: Trek's own steps
+  'action.quickButton': action('action.quickButton', 'Run quick button', {
+    outputs: () => ({ sessionId: T.string, status: SESSION_STATUS }),
+    check: (c) => [
+      ...required(c, 'buttonId', 'Quick button').map((p) => ({ ...p, message: 'Choose a quick button' })),
+      ...oneOf(c, 'where', 'Where', QUICK_BUTTON_WHERE, false),
+      ...(c.where === 'step' ? required(c, 'from', 'Session') : []),
+      ...(c.inputs === undefined || (isObject(c.inputs) && Object.values(c.inputs).every((v) => typeof v === 'string')) ? [] : [problem('inputs', 'Inputs must be text')]),
+      ...wholeIn(c, 'timeoutMinutes', 'Timeout', 1, 1440, true)
+    ],
+    expressions: (c) => [
+      ...(isObject(c.inputs) ? Object.entries(c.inputs).filter(([, v]) => typeof v === 'string').map(([k, v]) => ({ field: `inputs.${k}`, kind: 'template' as const, text: v as string })) : []),
+      ...template(c, 'title')
+    ],
+    waits: (c) => c.wait === true,
+    // A Global tab needs none; where: 'step' runs in the named step's tab, which is in a worktree only when that
+    // step's was: the checker leaves it to that step's own check (validate.ts)
+    needsWorktree: (c) => c.where !== 'global'
+  }),
+  'action.customTags': action('action.customTags', 'Custom tags', {
+    outputs: () => ({ tags: T.list(T.string) }),
+    check: (c) => {
+      const out: WorkflowProblem[] = []
+      if (c.add !== undefined && !Array.isArray(c.add)) out.push(problem('add', 'Add must be a list of tags'))
+      if (c.remove !== undefined && !Array.isArray(c.remove)) out.push(problem('remove', 'Remove must be a list of tags'))
+      if (out.length) return out
+      const add = idList(c.add)
+      const remove = idList(c.remove)
+      if (add.length === 0 && remove.length === 0) out.push(problem('add', 'Choose a tag to add or remove'))
+      const both = add.filter((id) => remove.includes(id))
+      if (both.length) out.push(problem('remove', `A tag can't be added and removed (${both.join(', ')})`))
+      return out
+    },
+    needsWorktree: true
+  }),
+  'action.speak': action('action.speak', 'Speak', {
+    outputs: () => ({ played: T.boolean, windows: T.number }),
+    check: (c) => required(c, 'text', 'Text'),
+    expressions: (c) => template(c, 'text')
+  }),
   'decide.ask': {
     kind: 'decide.ask', group: 'decide', label: 'Decide',
     ports: (c) => [...decideKeys(c), 'low_confidence'],
@@ -390,6 +439,12 @@ export const NODE_DEFS: Record<NodeKind, NodeDef> = {
     expressions: (c) => template(c, 'question'),
     needsWorktree: false, sideEffects: false, waits: () => true
   }
+}
+
+/** Whether a step of this kind, with this config, needs the run's worktree (W6a: Run quick button by its where) */
+export function needsWorktreeOf(kind: NodeKind, config: Record<string, unknown>): boolean {
+  const n = NODE_DEFS[kind].needsWorktree
+  return typeof n === 'function' ? n(config) : n
 }
 
 export function isNodeKind(kind: unknown): kind is NodeKind {

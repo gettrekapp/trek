@@ -117,6 +117,12 @@ export function defaultConfig(kind: NodeKind, ctx: DefaultsContext): Record<stri
       return { status: '' }
     case 'action.commentOnPr':
       return { body: '' }
+    case 'action.quickButton':
+      return { buttonId: '', where: 'new', wait: true }
+    case 'action.customTags':
+      return { add: [], remove: [] }
+    case 'action.speak':
+      return { text: '' }
     case 'decide.ask':
       return {
         mode: 'choice',
@@ -159,6 +165,9 @@ const ID_BASE: Record<NodeKind, string> = {
   'action.linkPr': 'pr',
   'action.setTicketStatus': 'status',
   'action.commentOnPr': 'comment',
+  'action.quickButton': 'button',
+  'action.customTags': 'labels',
+  'action.speak': 'speak',
   'decide.ask': 'decide',
   'decide.request': 'request'
 }
@@ -185,7 +194,7 @@ export const PALETTE: readonly PaletteGroup[] = [
     title: 'Actions',
     kinds: [
       'action.startAgent', 'action.sendPrompt', 'action.shell', 'action.createWorktree', 'action.setTag', 'action.setNote', 'action.setTicket', 'action.linkPr',
-      'action.setTicketStatus', 'action.commentOnPr'
+      'action.setTicketStatus', 'action.commentOnPr', 'action.quickButton', 'action.customTags', 'action.speak'
     ]
   },
   { group: 'logic', title: 'Logic', kinds: ['logic.if', 'logic.wait', 'logic.end'] },
@@ -198,8 +207,10 @@ export const PALETTE: readonly PaletteGroup[] = [
  * only with `workflowWrites`, the ticket trigger only with `workflowTicketTrigger` (an older server refuses
  * those kinds); a group with nothing left goes. Run by hand is always offered.
  */
-export function paletteGroups(decide: boolean, request = false, triggers = false, writes = false, ticket = false): readonly PaletteGroup[] {
+export function paletteGroups(decide: boolean, request = false, triggers = false, writes = false, ticket = false, trekSteps = false): readonly PaletteGroup[] {
   const offered = (k: NodeKind): boolean => {
+    // W6a: Run quick button, Custom tags and Speak, with `workflowTrekSteps`
+    if (k === 'action.quickButton' || k === 'action.customTags' || k === 'action.speak') return trekSteps
     if (k === 'decide.ask') return decide
     if (k === 'decide.request') return request
     if (k === 'trigger.ticket') return ticket
@@ -285,6 +296,9 @@ export const KIND_LINES: Record<NodeKind, string> = {
   'action.linkPr': 'Links a pull request to the worktree',
   'action.setTicketStatus': "Sets the linked ticket's status",
   'action.commentOnPr': 'Comments on the linked pull request',
+  'action.quickButton': 'Runs a quick button in a tab',
+  'action.customTags': "Adds or removes the worktree's custom tags",
+  'action.speak': 'Says something aloud',
   'decide.ask': 'Asks AI which way to go',
   'decide.request': 'Waits for you to choose'
 }

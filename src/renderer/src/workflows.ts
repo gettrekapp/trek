@@ -841,6 +841,12 @@ export function nodeSummary(n: WorkflowNode): string {
       return typeof c.status === 'string' && c.status.trim() !== '' ? `Set ticket to ${firstLine(c.status, 60)}` : 'Set ticket status'
     case 'action.commentOnPr':
       return commentSummary(c.body) || 'Comment on PR'
+    case 'action.quickButton':
+      return 'Run quick button'
+    case 'action.customTags':
+      return 'Custom tags'
+    case 'action.speak':
+      return firstLine(c.text) || 'Nothing to say yet'
     case 'decide.ask': {
       const mode = c.mode === 'yesno' || c.mode === 'score' ? c.mode : 'choice'
       return `${DECIDE_MODE_WORDS[mode]} · ${firstLine(c.question, 60) || 'No question yet'}`
