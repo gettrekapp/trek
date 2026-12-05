@@ -1,12 +1,14 @@
 // Linear's ticket lookups with the server's API key (phase 5b; the Linear plugin's since plugin
 // system phase 2), the workflows' writes (Workflows W3b): every team's statuses, and an issue's
-// status set by name, and the ticket watcher's read of issues' current states (Workflows W3c). The
+// status set by name, the ticket watcher's read of issues' current states (Workflows W3c) and a
+// step's read of its ticket's details (Workflows W5). The
 // key is in a slot the host owns (the server's secrets file), and the endpoint can be pointed
 // elsewhere (a test's stub server).
 import { createHash } from 'node:crypto'
 import type { LinearIssue, LinearKeyResult } from '../shared/types.ts'
 import { LINEAR_ISSUE_ID } from '../shared/ticket.ts'
-import { MAX_JSON_BYTES, PRESENT_ERROR, pluginError, readBodyCapped, type KeySlot, type TicketStatusChoice, type TicketStatusOf } from '../../../src/shared/plugins/server.ts'
+import { MAX_JSON_BYTES, PRESENT_ERROR, pluginError, readBodyCapped, type KeySlot, type TicketDetails, type TicketStatusChoice, type TicketStatusOf } from '../../../src/shared/plugins/server.ts'
+import { TICKET_STATUS_KINDS, type TicketStatusKind } from '../../../src/shared/model/workflows.ts'
 
 export const LINEAR_ENDPOINT = 'https://api.linear.app/graphql'
 /** Linear caps query complexity, so large lookups are split into batches. */
@@ -36,6 +38,13 @@ const SET_STATE_MUTATION = 'mutation ($id: String!, $stateId: String!) { issueUp
 const CHIP_FIELDS = 'identifier title url state { name type color }'
 /** What statusesOf reads of each issue (Workflows W3c): the state's id too, so a renamed state is no change */
 const STATUS_FIELDS = 'identifier state { id name }'
+/** What detailsOf reads of an issue (Workflows W5) */
+const ISSUE_DETAILS_QUERY =
+  'query ($id: String!) { issue(id: $id) { identifier title description priority state { name type } assignee { id name } labels { nodes { name } } } }'
+/** The key's own user (W5: assignedToMe) */
+const VIEWER_QUERY = 'query { viewer { id } }'
+/** Linear's priority number (0 none … 4 low) as TICKET_PRIORITIES names it */
+const PRIORITY_NAMES = ['none', 'urgent', 'high', 'medium', 'low'] as const
 
 /** Linear's error for an issue that doesn't exist or the key can't see (statusesOf leaves such tickets out) */
 const ENTITY_NOT_FOUND = /^Entity not found/i
@@ -79,6 +88,12 @@ export interface LinearService {
    * (the batch's reply has no data); the caller's abort as it came.
    */
   statusesOf(ids: string[], signal?: AbortSignal): Promise<Record<string, TicketStatusOf>>
+  /**
+   * The issues' details (Workflows W5: ticket.* for a step), keyed by the ids as asked: one request per valid id, plus
+   * the key's own user once per key (assignedToMe). Ids that aren't Linear's, issues that don't exist or the key can't
+   * see are left out. NOT_CONFIGURED without a key; UPSTREAM when Linear fails or an issue's status kind is unknown.
+   */
+  detailsOf(ids: string[], signal?: AbortSignal): Promise<Record<string, TicketDetails>>
 }
 
 interface GraphQLResponse<T> {
@@ -152,6 +167,30 @@ export function foldStates(states: readonly unknown[]): TicketStatusChoice[] {
     .map((e) => ({ ...e.choice, teams: [...e.choice.teams].sort() }))
 }
 
+/** One issue as a step reads it (Workflows W5); UPSTREAM for an issue with no status or a status kind outside TICKET_STATUS_KINDS */
+export function detailsFrom(issue: Record<string, unknown>, viewerId: string): TicketDetails {
+  const state = isRecord(issue.state) ? issue.state : null
+  const status = state ? str(state.name) : ''
+  if (!state || !status) throw upstream('the reply has an issue with no status')
+  const kind = str(state.type)
+  if (!(TICKET_STATUS_KINDS as readonly string[]).includes(kind)) throw upstream(`unknown status kind ${kind || '(none)'}`)
+  const p = typeof issue.priority === 'number' && Number.isInteger(issue.priority) && issue.priority >= 0 && issue.priority <= 4 ? issue.priority : 0
+  const assignee = isRecord(issue.assignee) ? issue.assignee : null
+  const assigneeId = assignee ? str(assignee.id) : ''
+  return {
+    title: str(issue.title),
+    description: str(issue.description),
+    status,
+    statusKind: kind as TicketStatusKind,
+    assignee: assignee ? str(assignee.name) || null : null,
+    assignedToMe: assigneeId !== '' && assigneeId === viewerId,
+    labels: nodesOf(issue.labels)
+      .map((l) => str(l.name))
+      .filter((name) => name !== ''),
+    priority: PRIORITY_NAMES[p]
+  }
+}
+
 export function createLinearService(options: { key: KeySlot; endpoint?: string; fetch?: typeof fetch; now?: () => number; timeoutMs?: number }): LinearService {
   const endpoint = options.endpoint ?? LINEAR_ENDPOINT
   const doFetch = options.fetch ?? fetch
@@ -161,6 +200,8 @@ export function createLinearService(options: { key: KeySlot; endpoint?: string; 
   let statusCache: { keyHash: string; at: number; statuses: TicketStatusChoice[] } | undefined
   /** statusesOf's tickets Linear said are missing, for one key hash: id → when last seen missing */
   let missingMemo: { keyHash: string; ids: Map<string, number> } | undefined
+  /** The key's own user id (W5: assignedToMe), for one key hash */
+  let viewerMemo: { keyHash: string; id: string } | undefined
   /** The status list being read, per key hash: two cold callers share one read */
   const statusReads = new Map<string, Promise<TicketStatusChoice[]>>()
 
@@ -204,6 +245,17 @@ export function createLinearService(options: { key: KeySlot; endpoint?: string; 
       if (signal?.aborted) throw err
       throw upstream(err instanceof Error ? err.message : String(err))
     }
+  }
+
+  /** The key's own user id, asked once per key (Workflows W5) */
+  async function viewerId(apiKey: string, signal?: AbortSignal): Promise<string> {
+    const hash = keyHash(apiKey)
+    if (viewerMemo?.keyHash === hash) return viewerMemo.id
+    const reply = await request<{ viewer?: { id?: unknown } }>(apiKey, VIEWER_QUERY, {}, signal)
+    const id = typeof reply.data?.viewer?.id === 'string' ? reply.data.viewer.id : ''
+    if (!id) throw upstream(reply.errors?.[0]?.message ?? 'the reply has no viewer')
+    viewerMemo = { keyHash: hash, id }
+    return id
   }
 
   /** Every page of workflow states (at most STATES_MAX_PAGES), folded, and kept in the cache */
@@ -385,6 +437,28 @@ export function createLinearService(options: { key: KeySlot; endpoint?: string; 
           memo.ids.delete(id)
         }
         for (const id of missing) memo.ids.set(id, now())
+      }
+      return answer
+    },
+
+    async detailsOf(ids, signal) {
+      if (!Array.isArray(ids)) throw pluginError('BAD_REQUEST', 'ids must be a list of Linear issue ids')
+      const apiKey = keyOrThrow()
+      const valid = [...new Set(ids.filter((id): id is string => typeof id === 'string' && LINEAR_ISSUE_ID.test(id)))]
+      if (valid.length === 0) return {}
+      const me = await viewerId(apiKey, signal)
+      const answer: Record<string, TicketDetails> = {}
+      for (const id of valid) {
+        signal?.throwIfAborted()
+        const found = await request<{ issue?: unknown }>(apiKey, ISSUE_DETAILS_QUERY, { id }, signal)
+        const issue = found.data?.issue
+        if (!isRecord(issue)) {
+          const message = found.errors?.[0]?.message
+          // Linear answers an issue that isn't there (or the key can't see) with "Entity not found"
+          if (message && !ENTITY_NOT_FOUND.test(message)) throw upstream(message)
+          continue
+        }
+        answer[id] = detailsFrom(issue, me)
       }
       return answer
     }

@@ -565,7 +565,9 @@ export function createPluginRegistry(options: PluginRegistryOptions): PluginRegi
             ? 'its ticket writer has a listStatuses or setStatus that is not a function'
             : writer.statusesOf !== undefined && typeof writer.statusesOf !== 'function'
               ? "its ticket writer's statusesOf is not a function"
-              : null
+              : writer.detailsOf !== undefined && typeof writer.detailsOf !== 'function'
+                ? "its ticket writer's detailsOf is not a function"
+                : null
     const commentProblem =
       instance.prProvider && instance.prProvider.comment !== undefined && typeof instance.prProvider.comment !== 'function' ? "its pull request provider's comment is not a function" : null
     if (writerProblem || commentProblem) {

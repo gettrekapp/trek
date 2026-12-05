@@ -618,3 +618,78 @@ test('statusesOf (W3c): an abort between the halves sends no more requests', asy
   await assert.rejects(linear.statusesOf(['ENG-1', 'ENG-404'], ac.signal), (e) => e.code !== 'UPSTREAM' && e.name === 'AbortError')
   assert.equal(statusReads(stub).length, 1)
 })
+
+// ---- Workflows W5: detailsOf (a step reading ticket.*) ----------------------------------------
+
+/** A stub of Linear for detailsOf: `good-key` is valid; `viewer` answers the key's user; `issues` by id */
+async function linearDetailsStub(t, { issues = {}, viewer = 'u-me', fail } = {}) {
+  const requests = []
+  const server = createServer((req, res) => {
+    let body = ''
+    req.on('data', (c) => (body += c))
+    req.on('end', () => {
+      const parsed = JSON.parse(body)
+      requests.push(parsed)
+      const send = (value) => {
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(JSON.stringify(value))
+      }
+      if (req.headers.authorization !== 'good-key') {
+        res.writeHead(401)
+        return res.end('{}')
+      }
+      if (fail) return send({ data: null, errors: [{ message: fail }] })
+      if (parsed.query.includes('viewer')) return send({ data: { viewer: { id: viewer } } })
+      const issue = issues[parsed.variables?.id]
+      if (!issue) return send({ data: null, errors: [{ message: 'Entity not found: Issue - Could not find referenced Issue.' }] })
+      send({ data: { issue } })
+    })
+  })
+  await new Promise((r) => server.listen(0, '127.0.0.1', r))
+  t.after(() => server.close())
+  return { url: `http://127.0.0.1:${server.address().port}/graphql`, requests }
+}
+
+const DETAILS_ISSUE = {
+  identifier: 'ENG-1',
+  title: 'Fix login',
+  description: 'It times out',
+  priority: 2,
+  state: { name: 'In Review', type: 'started' },
+  assignee: { id: 'u-me', name: 'Sam' },
+  labels: { nodes: [{ name: 'bug' }, { name: 'auth' }] }
+}
+
+test('detailsOf (W5): title, description, status and kind, assignee and assignedToMe, labels, priority', async (t) => {
+  const stub = await linearDetailsStub(t, {
+    issues: {
+      'ENG-1': DETAILS_ISSUE,
+      'ENG-2': { ...DETAILS_ISSUE, identifier: 'ENG-2', description: null, priority: 0, assignee: { id: 'u-other', name: 'Kim' }, labels: { nodes: [] } },
+      'ENG-3': { ...DETAILS_ISSUE, identifier: 'ENG-3', assignee: null, priority: 4 }
+    }
+  })
+  const writer = writerOver(stub.url)
+  const answer = await writer.detailsOf(['ENG-1', 'ENG-2', 'ENG-3', 'ENG-9', 'nope', 42])
+  assert.deepEqual(answer['ENG-1'], { title: 'Fix login', description: 'It times out', status: 'In Review', statusKind: 'started', assignee: 'Sam', assignedToMe: true, labels: ['bug', 'auth'], priority: 'high' })
+  assert.deepEqual([answer['ENG-2'].description, answer['ENG-2'].priority, answer['ENG-2'].assignee, answer['ENG-2'].assignedToMe, answer['ENG-2'].labels], ['', 'none', 'Kim', false, []])
+  assert.deepEqual([answer['ENG-3'].assignee, answer['ENG-3'].assignedToMe, answer['ENG-3'].priority], [null, false, 'low'])
+  assert.equal('ENG-9' in answer, false, 'a missing issue is left out')
+  assert.deepEqual(Object.keys(answer).sort(), ['ENG-1', 'ENG-2', 'ENG-3'])
+  assert.equal(stub.requests.filter((r) => r.query.includes('viewer')).length, 1)
+  assert.equal(stub.requests.filter((r) => !r.query.includes('viewer')).length, 4, 'one issue query per valid id')
+  await writer.detailsOf(['ENG-1'])
+  assert.equal(stub.requests.filter((r) => r.query.includes('viewer')).length, 1, 'the viewer is asked once per key')
+  assert.deepEqual(await writer.detailsOf(['nope']), {}, 'no valid id: no request')
+  assert.equal(stub.requests.length, 6)
+})
+
+test('detailsOf (W5): an unknown status kind or a failing Linear is UPSTREAM without the key; no key is NOT_CONFIGURED', async (t) => {
+  const odd = await linearDetailsStub(t, { issues: { 'ENG-1': { ...DETAILS_ISSUE, state: { name: 'Odd', type: 'parked' } } } })
+  await assert.rejects(writerOver(odd.url).detailsOf(['ENG-1']), (err) => err.code === 'UPSTREAM' && /unknown status kind parked/.test(err.message))
+  const down = await linearDetailsStub(t, { fail: 'Rate limited' })
+  await assert.rejects(writerOver(down.url).detailsOf(['ENG-1']), (err) => err.code === 'UPSTREAM' && err.message === 'Linear: Rate limited' && !err.message.includes('good-key'))
+  const before = odd.requests.length
+  await assert.rejects(writerOver(odd.url, null).detailsOf(['ENG-1']), (err) => err.code === 'NOT_CONFIGURED' && err.message === NO_KEY)
+  assert.equal(odd.requests.length, before, 'no key: no request')
+  await assert.rejects(writerOver(odd.url, 'secret-bad-key').detailsOf(['ENG-1']), (err) => err.code === 'UPSTREAM' && err.message === 'Linear rejected the API key' && !err.message.includes('secret-bad-key'))
+})

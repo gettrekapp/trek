@@ -26,7 +26,9 @@ export function setupLinear(host: ServerPluginHost, options: { fetch?: typeof fe
     listStatuses: (signal) => linear.workflowStates(signal),
     setStatus: (ticketId, status, signal) => linear.setStatus(ticketId, status, signal),
     // Workflows W3c: the ticket watcher's read of linked tickets' statuses
-    statusesOf: (ids, signal) => linear.statusesOf(ids, signal)
+    statusesOf: (ids, signal) => linear.statusesOf(ids, signal),
+    // Workflows W5: a step reading its ticket's details (ticket.title, ticket.statusKind …)
+    detailsOf: (ids, signal) => linear.detailsOf(ids, signal)
   }
   return {
     handlers: {

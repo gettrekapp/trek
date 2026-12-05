@@ -506,6 +506,18 @@ test("ticketWriters (W3c): a writer's statusesOf, when it has one, must be a fun
   assert.deepEqual(asked, [[['R-1', 'R-2'], ac.signal]])
 })
 
+test("ticketWriters (W5): a writer's detailsOf, when it has one, must be a function", (t) => {
+  const provider = (id) => ({ id, hint: '', owns: () => false, parse: () => null, label: (x) => x, url: () => null })
+  let disposed = 0
+  const good = { manifest: manifest('good'), setup: () => ({ handlers: {}, ticketProvider: provider('good'), ticketWriter: { id: 'good', detailsOf: async () => ({}) } }) }
+  const bad = { manifest: manifest('bad'), setup: () => ({ handlers: {}, ticketProvider: provider('bad'), ticketWriter: { id: 'bad', detailsOf: 'yes' }, dispose: () => disposed++ }) }
+  const { registry, warnings } = setup(t, [good, bad])
+  assert.deepEqual(registry.presence().map((p) => p.id), ['good'])
+  assert.match(warnings.join('\n'), /bad not loaded: its ticket writer's detailsOf is not a function/)
+  assert.equal(disposed, 1)
+  assert.equal(typeof registry.ticketWriters('p1')[0].detailsOf, 'function')
+})
+
 test("a pull request provider's comment (W3b), when it has one, must be a function", (t) => {
   const pr = (id, more = {}) => ({
     id, hint: '', signInName: 'x', parse: () => null, owns: () => false, available: async () => true,
