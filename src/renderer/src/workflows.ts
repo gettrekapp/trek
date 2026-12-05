@@ -19,7 +19,7 @@ import type {
   WorkflowRunSummary,
   WorkflowSettings
 } from '../../shared/model/workflows.ts'
-import { MAX_WORKFLOW_INPUTS, MAX_WORKFLOW_NAME, PR_TRIGGER_EVENTS, START_AGENTS_LIMITS } from '../../shared/model/workflows.ts'
+import { AGENT_KEY_RE, MAX_WORKFLOW_INPUTS, MAX_WORKFLOW_NAME, PR_TRIGGER_EVENTS, START_AGENTS_LIMITS } from '../../shared/model/workflows.ts'
 import type { TicketStatusChoice } from '../../shared/plugins/tickets.ts'
 import { describeCron, formatWall, validTimeZone } from '../../shared/cron.ts'
 import { templateInputs } from '../../shared/quickButtonTemplate.ts'
@@ -923,6 +923,14 @@ export function agentChanged(c: Record<string, unknown>, index: number, patch: R
       return row
     })
   }
+}
+
+/** W7a: why `key` can't be the key of the agent at `index` (the editor's Key field, before it commits); null when it can */
+export function agentKeyProblem(c: Record<string, unknown>, index: number, key: string): string | null {
+  if (key === '') return `Agent ${index + 1} has no key`
+  if (!AGENT_KEY_RE.test(key)) return `"${key}" isn't a usable key: a lowercase letter, then lowercase letters, digits or _ (at most 24)`
+  if (agentsList(c).some((a, i) => i !== index && agentRow(a).key === key)) return 'Another agent has this key'
+  return null
 }
 
 /** W7a: the agents a step naming `from` can pick (its usable keys); null when `from` isn't a Start agents step */

@@ -60,6 +60,7 @@ import {
   agentAdded,
   agentChanged,
   agentChoices,
+  agentKeyProblem,
   agentRemoved,
   branchChoices,
   customTagsToggled,
@@ -439,7 +440,7 @@ function SessionSourceSelect({ value, sources, disabled, onChange }: { value: st
     <label className="wf-field">
       <span className="wf-field-label">Session</span>
       <select value={value} disabled={disabled} onChange={(e) => onChange(e.target.value)}>
-        <option value="">{sources.length === 0 ? 'No Start agent or Run quick button step runs before it' : 'Choose a step'}</option>
+        <option value="">{sources.length === 0 ? 'No Start agent, Start agents or Run quick button step runs before it' : 'Choose a step'}</option>
         {value !== '' && !sources.some((s) => s.id === value) && <option value={value}>{value} (not before it on every path)</option>}
         {sources.map((s) => (
           <option key={s.id} value={s.id}>
@@ -523,10 +524,12 @@ function AgentKeySelect({ from, nodes, value, disabled, onChange }: { from: stri
 function StartAgentsFields({ node, scope, disabled, set }: Omit<KindProps, 'draft'>): React.JSX.Element {
   const c = node.config
   const types = useAppStore((s) => s.project?.sessionTypes)
+  const on = useFeatures().workflowAgents
   const rows = Array.isArray(c.agents) ? c.agents : []
   const [min, max] = START_AGENTS_LIMITS
   return (
     <>
+      {!on && <p className="muted wf-field-hint wf-needs-newer">Start agents needs a newer server: this step is kept as it is, but this server can&apos;t run it.</p>}
       <label className="wf-field">
         <span className="wf-field-label">Runs in</span>
         <select value={c.where === 'global' ? 'global' : 'worktree'} disabled={disabled} onChange={(e) => set({ where: e.target.value === 'global' ? 'global' : undefined })}>
@@ -543,7 +546,15 @@ function StartAgentsFields({ node, scope, disabled, set }: Omit<KindProps, 'draf
             <legend className="wf-inspector-heading">{name}</legend>
             <label className="wf-field">
               <span className="wf-field-label">Key</span>
-              <input type="text" aria-label={`${name}'s key`} value={text(a.key)} onChange={(e) => set(agentChanged(c, i, { key: e.target.value }), `agents.${i}.key`)} />
+              <OptionKeyField
+                label={`${name}'s key`}
+                value={text(a.key)}
+                keys={[]}
+                index={i}
+                problemOf={(key) => agentKeyProblem(c, i, key)}
+                disabled={disabled}
+                onRename={(key) => set(agentChanged(c, i, { key }))}
+              />
               <span className="wf-field-hint muted">
                 Later steps name this agent by it: <code>{`steps.${node.id}.agents.${text(a.key) || 'key'}`}</code>
               </span>
@@ -579,7 +590,7 @@ function StartAgentsFields({ node, scope, disabled, set }: Omit<KindProps, 'draf
               onChange={(v) => set(agentChanged(c, i, { title: v === '' ? undefined : v }), `agents.${i}.title`)}
               placeholder="Optional"
             />
-            <AgentChoice llm={a.llm as LlmSelection | undefined} disabled={disabled} onChange={(llm) => set(agentChanged(c, i, { llm }))} />
+            <AgentChoice label={`${name}: the project's default agent`} llm={a.llm as LlmSelection | undefined} disabled={disabled} onChange={(llm) => set(agentChanged(c, i, { llm }))} />
             <button type="button" className="link-button" disabled={disabled || rows.length <= min} onClick={() => set(agentRemoved(c, i))}>
               Remove {name}
             </button>
@@ -1033,14 +1044,27 @@ function WaitFields({
   )
 }
 
-/** The agent a Start agent step runs: the project's default, or one picked (as the Automations editor does) */
-function AgentChoice({ llm, disabled, onChange }: { llm: LlmSelection | undefined; disabled: boolean; onChange(llm: LlmSelection | undefined): void }): React.JSX.Element {
+/**
+ * The agent a Start agent step runs: the project's default, or one picked (as the Automations editor does). `label`: the
+ * checkbox's accessible name where several sit in one step (W7a: each of Start agents' agents)
+ */
+function AgentChoice({
+  llm,
+  disabled,
+  onChange,
+  label
+}: {
+  llm: LlmSelection | undefined
+  disabled: boolean
+  onChange(llm: LlmSelection | undefined): void
+  label?: string
+}): React.JSX.Element {
   const catalog = useAgentCatalog()
   const serverDefault = useAppStore((s) => s.serverAgents?.llmDefault)
   return (
     <fieldset className="wf-field wf-agent-choice" disabled={disabled}>
       <label className="wf-check">
-        <input type="checkbox" checked={!llm} onChange={(e) => onChange(e.target.checked ? undefined : globalStart(serverDefault, catalog))} />
+        <input type="checkbox" aria-label={label} checked={!llm} onChange={(e) => onChange(e.target.checked ? undefined : globalStart(serverDefault, catalog))} />
         The project&apos;s default agent
       </label>
       <span className="wf-field-hint muted">
@@ -1379,13 +1403,17 @@ function ThresholdField({ value, disabled, onChange }: { value: unknown; disable
   )
 }
 
-/** An option's key, edited as text and renamed (its connection moving with it) on Enter or leaving the field, once it is a usable key; Escape puts it back */
+/**
+ * An option's key, edited as text and renamed (its connection moving with it) on Enter or leaving the field, once it is a
+ * usable key; Escape puts it back. W7a: Start agents' agent keys use it too, with their own `problemOf`
+ */
 function OptionKeyField({
   label,
   value,
   keys,
   index,
   reserved,
+  problemOf,
   disabled,
   onRename
 }: {
@@ -1395,6 +1423,8 @@ function OptionKeyField({
   index: number
   /** The step kind's own ways out (reservedKeys) */
   reserved?: readonly string[]
+  /** Why a draft can't be the key (null when it can); decideKeyProblem over `keys` when absent */
+  problemOf?(key: string): string | null
   disabled: boolean
   onRename(key: string): void
 }): React.JSX.Element {
@@ -1405,7 +1435,7 @@ function OptionKeyField({
     setSeen(value)
     setDraft(value)
   }
-  const problem = draft === value ? null : decideKeyProblem(keys, index, draft, reserved)
+  const problem = draft === value ? null : problemOf ? problemOf(draft) : decideKeyProblem(keys, index, draft, reserved)
   const errorId = useId()
   const commit = (): void => {
     if (draft !== value && problem === null) onRename(draft)

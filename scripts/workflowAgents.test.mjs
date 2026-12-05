@@ -148,7 +148,7 @@ test('the palette: Start agents after Start agent, offered only with workflowAge
 })
 
 // ---- The desktop (Task 6) ----
-import { agentAdded, agentChanged, agentChoices, agentRemoved, fromPicked, newAgentKey, nodeSummary, quickButtonFromChanged, quickButtonWhereChanged } from '../src/renderer/src/workflows.ts'
+import { agentAdded, agentChanged, agentChoices, agentKeyProblem, agentRemoved, fromPicked, newAgentKey, nodeSummary, quickButtonFromChanged, quickButtonWhereChanged } from '../src/renderer/src/workflows.ts'
 import { sessionSources } from '../src/renderer/src/workflowScope.ts'
 import { stepRows } from '../src/renderer/src/workflowRuns.ts'
 import { agentSessionsOf, agentsLabel } from '../src/shared/workflows/runs.ts'
@@ -164,6 +164,14 @@ test('agent rows: add up to 6 with the next free key, remove down to 2, change o
   assert.deepEqual(agentRemoved(three(), 1), { agents: [three().agents[0], three().agents[2]] })
   assert.deepEqual(agentChanged(two, 1, { prompt: 'y', title: undefined, sessionTypeId: 'reviewer' }), { agents: [two.agents[0], { key: 'luffy', prompt: 'y', extra: 1, sessionTypeId: 'reviewer' }] })
   assert.deepEqual(agentChanged({ agents: [{ key: 'a', title: 't' }, 'odd'] }, 0, { title: undefined }), { agents: [{ key: 'a' }, 'odd'] })
+})
+
+test("an agent's Key field: no key, an unusable key, another agent's key; its own key and a free one are fine", () => {
+  assert.equal(agentKeyProblem(three(), 1, ''), 'Agent 2 has no key')
+  assert.equal(agentKeyProblem(three(), 1, 'Bad'), '"Bad" isn\'t a usable key: a lowercase letter, then lowercase letters, digits or _ (at most 24)')
+  assert.equal(agentKeyProblem(three(), 1, 'nami'), 'Another agent has this key')
+  assert.equal(agentKeyProblem(three(), 1, 'franky'), null)
+  assert.equal(agentKeyProblem(three(), 1, 'zoro'), null)
 })
 
 test("a later step's agent: the keys of the Start agents step it names; picking another step clears it", () => {
@@ -208,6 +216,9 @@ test("the run view: each agent's session, and the step's line", () => {
   assert.equal(agentsLabel(step('succeeded', allDone)), '3 agents · all done')
   assert.equal(agentsLabel(step('failed', ended)), '2 of 3 done')
   assert.equal(agentsLabel(step('failed', { agents: { luffy: { sessionId: 's1', status: 'started' } } })), '1 agent started')
+  // A cancelled or interrupted step (agents left running, never resumed) reads as started
+  assert.equal(agentsLabel(step('cancelled', started)), '3 agents started')
+  assert.equal(agentsLabel(step('interrupted', started)), '3 agents started')
   assert.equal(agentsLabel(step('running', undefined)), '')
   assert.equal(agentsLabel(step('succeeded', started, 'action.startAgent')), '')
   const rows = stepRows({ steps: [step('failed', ended), { nodeId: 'p', kind: 'action.sendPrompt', status: 'succeeded', sessionId: 's2', startedAt: 0 }] })
