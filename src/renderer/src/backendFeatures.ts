@@ -93,7 +93,7 @@ export const NO_FEATURES: BackendFeatures = Object.fromEntries(FEATURE_NAMES.map
  *   `workflowTrekSteps` (W6a): an older server refuses those kinds.
  * - Promote and Return from primary need `workflowPrimary` (W6b): an older server refuses those kinds.
  * - Start agents, and picking one of its agents in a later step, need `workflowAgents` (W7a): an older server refuses the kind.
- * - Work through findings, and a Start agent's findings in the property list, need `workflowFindings` (W7b): an older server refuses the kind and has no findings.
+ * - Work through findings needs `workflowFindings` (W7b): an older server refuses the kind and has no findings.
  * - The History tab needs `history`: an older server records nothing.
  * - The History page needs `projectHistory`: an older server keeps branch history only.
  * - The quick button editor's MCP tool list needs `mcpTools`: an older server has no `mcpTools.list`.
