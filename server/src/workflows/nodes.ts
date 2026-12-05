@@ -3,7 +3,7 @@
 // with `outputs` keeps them on the step (a command's exit code and output).
 import type { Project } from '../../../src/shared/model/types'
 import type { HistoryValue } from '../../../src/shared/model/history.ts'
-import type { DecisionRecord, NodeKind, QuickButtonWhere, RunSubject, StepRecord, TicketStatuses, WaitCondition, WorkflowNode, WorkflowRun } from '../../../src/shared/model/workflows.ts'
+import type { DecisionRecord, NodeKind, QuickButtonWhere, RunPrimary, RunSubject, StepRecord, TicketStatuses, WaitCondition, WorkflowNode, WorkflowRun } from '../../../src/shared/model/workflows.ts'
 import { DECIDE_DEFAULT_THRESHOLD, MAX_PR_COMMENT, PR_COMMENT_HISTORY_CHARS } from '../../../src/shared/model/workflows.ts'
 import { evalExpr } from '../../../src/shared/workflows/expr.ts'
 import { renderShellCommand, renderTemplate } from '../../../src/shared/workflows/template.ts'
@@ -135,7 +135,16 @@ export interface PrimaryDemoted {
 }
 
 export type NodeResult =
-  | { port: string; outputs?: Record<string, unknown>; inputs?: Record<string, unknown>; sessionId?: string; subject?: RunSubject; decision?: DecisionRecord }
+  | {
+      port: string
+      outputs?: Record<string, unknown>
+      inputs?: Record<string, unknown>
+      sessionId?: string
+      subject?: RunSubject
+      decision?: DecisionRecord
+      /** W6b: the main checkout the run holds from now on (Promote), or null: it holds none any more (Return) */
+      primary?: RunPrimary | null
+    }
   | { wait: WaitCondition; outputs?: Record<string, unknown>; inputs?: Record<string, unknown>; sessionId?: string }
 
 export type WaitEvent =
@@ -148,6 +157,23 @@ export type WaitEvent =
    */
   | { kind: 'decision'; key: string; by: string; answeredBy?: StepRecord['answeredBy'] }
 
+/** W6b: a Promote step woken from its primary wait: its place in line and its deadline, kept as they were */
+export interface PrimaryTurn {
+  queuedAt: number
+  timeoutAt: number
+}
+
+/** W6b: the engine's queue for each repository's main checkout */
+export interface PrimaryQueue {
+  /**
+   * Takes this run's turn at the repository's main checkout. True when no other run is taking it now and no run
+   * waiting for it is ahead (an older `queuedAt`, then a lower run id); `queuedAt` is this run's place (now, on a
+   * first try). A turn lasts until the step ends (the engine releases it then), so the run must promote, or wait,
+   * within this step.
+   */
+  claim(repositoryId: string, queuedAt: number): boolean
+}
+
 export interface NodeRunContext {
   project: Project
   run: Pick<WorkflowRun, 'id' | 'workflowId' | 'workflowName' | 'subject'> & Partial<WorkflowRun>
@@ -156,6 +182,10 @@ export interface NodeRunContext {
   env: WorkflowEnv
   /** Aborted when the run is cancelled or ends, the engine stops, or the project is deleted */
   signal?: AbortSignal
+  /** W6b: the main checkout's queue (Promote); absent in a context that can't take turns (a resume) */
+  primary?: PrimaryQueue
+  /** W6b: set when a Promote step runs again after its primary wait was woken */
+  woken?: PrimaryTurn
 }
 
 export interface NodeHandler {
@@ -180,7 +210,9 @@ const nonEmpty = (text: string, label: string): string => {
   return text
 }
 const minutes = (v: unknown, fallback: number): number => (Number.isInteger(v) ? (v as number) : fallback)
-const reasonOf = (ctx: NodeRunContext): string => `workflow ${ctx.run.workflowName} run ${ctx.run.id}`
+/** The reason a run's changes are recorded with (the history's `reason`): the engine's automatic return uses it too */
+export const runReason = (run: Pick<WorkflowRun, 'workflowName' | 'id'>): string => `workflow ${run.workflowName} run ${run.id}`
+const reasonOf = (ctx: NodeRunContext): string => runReason(ctx.run)
 
 function branchOf(ctx: NodeRunContext): { repoId: string; branch: string; path: string; note?: string; ticket?: string; pr?: string; customTags?: string[] } {
   const found = subjectWorktree(ctx.project, ctx.run.subject)
@@ -415,6 +447,45 @@ const requestDecision: NodeHandler = {
   }
 }
 
+/**
+ * Promote (W6b, PROTOCOL.md "Promote and Return from primary"): when this run's turn comes (its claim) and the main
+ * checkout is free (on its default branch, clean), the run's branch is promoted there in-process; otherwise the step
+ * waits (`primary`), and the engine runs it again, with `ctx.woken`, when it is first in line and the checkout is free.
+ * Afterwards the run's subject is the main checkout and the run holds it (`primary`).
+ */
+const promoteStep: NodeHandler = {
+  run: async (ctx) => {
+    const found = subjectWorktree(ctx.project, ctx.run.subject)
+    if (!found) throw new StepError("this run's worktree is gone")
+    if (found.worktree.isMain) throw new StepError("this run's worktree is already the main checkout")
+    const branch = found.worktree.branch
+    if (!branch) throw new StepError('the worktree has no branch (detached HEAD)')
+    if (!ctx.env.primaryFree || !ctx.env.promote || !ctx.primary) throw new StepError("this server can't promote from a workflow")
+    const repositoryId = found.repo.id
+    const queuedAt = ctx.woken?.queuedAt ?? ctx.env.now()
+    const timeoutAt = ctx.woken?.timeoutAt ?? queuedAt + minutes(ctx.node.config.timeoutMinutes, 60) * 60_000
+    const wait: NodeResult = { wait: { kind: 'primary', repositoryId, queuedAt, timeoutAt }, inputs: { branch } }
+    if (!ctx.primary.claim(repositoryId, queuedAt)) return wait
+    if (!(await ctx.env.primaryFree(ctx.project.id, repositoryId))) return wait
+    // Cancelled while it looked: nothing was promoted
+    ctx.signal?.throwIfAborted()
+    const r = await ctx.env.promote(ctx.project.id, found.worktree.id, reasonOf(ctx), ctx.signal)
+    const ignored = r.ignoredCount === 1 ? 'deleted 1 ignored file or folder with the worktree' : `deleted ${r.ignoredCount} ignored files and folders with the worktree`
+    return {
+      port: 'next',
+      inputs: { branch },
+      outputs: { branch: r.branch, notes: r.ignoredCount > 0 ? [...r.notes, ignored] : r.notes },
+      subject: { repositoryId, worktreeId: r.mainWorktreeId },
+      primary: { repositoryId, branch: r.branch, mainWorktreeId: r.mainWorktreeId, at: ctx.env.now() }
+    }
+  },
+  // The engine wakes a waiting Promote by running it again (above); only its time limit resumes it
+  resume: (ctx, event) => {
+    if (event.kind === 'timeout') throw new StepError(`the main checkout wasn't free within ${minutes(ctx.node.config.timeoutMinutes, 60)} minutes`)
+    throw new StepError('the promote was resumed without its turn')
+  }
+}
+
 export const messageOf = (err: unknown): string => (err instanceof Error ? err.message : String(err))
 
 /**
@@ -610,8 +681,8 @@ export const NODE_HANDLERS: Record<NodeKind, NodeHandler> = {
   'action.quickButton': runQuickButton,
   'action.customTags': customTags,
   'action.speak': speakHandler(),
-  // W6b: built in Tasks 4 and 5 of the W6b plan
-  'action.promote': { run: async () => { throw new StepError("Promote isn't built yet") } },
+  'action.promote': promoteStep,
+  // W6b: built in Task 5 of the W6b plan
   'action.returnFromPrimary': { run: async () => { throw new StepError("Return from primary isn't built yet") } },
   'decide.ask': { run: decide },
   'decide.request': requestDecision

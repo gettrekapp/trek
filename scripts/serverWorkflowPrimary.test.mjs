@@ -1,0 +1,454 @@
+// scripts/serverWorkflowPrimary.test.mjs — Workflows W6b: the engine's Promote / Return from primary with a fake env (no git):
+// the primary wait and its queue, the hold, the subject following it, the automatic return.
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { TopicHub } from '../server/src/topicHub.ts'
+import { ProjectState } from '../server/src/projects/state.ts'
+import { WorkflowRunStore } from '../server/src/workflows/runStore.ts'
+import { WorkflowEngine, primaryPosition } from '../server/src/workflows/engine.ts'
+import { NODE_HANDLERS } from '../server/src/workflows/nodes.ts'
+
+const dirs = []
+test.after(() => { for (const d of dirs) rmSync(d, { recursive: true, force: true }) })
+const tempDir = () => { const d = mkdtempSync(join(tmpdir(), 'trek-wfprimary-')); dirs.push(d); return d }
+
+const node = (id, kind, config = {}, extra = {}) => ({ id, kind, position: { x: 0, y: 0 }, config, ...extra })
+const edge = (from, port, to) => ({ id: `${from}-${port}`, from: { node: from, port }, to: { node: to } })
+/** A Request decision: the run waits there until it is answered (ok goes on, no ends) */
+const ask = (id = 'ask') => node(id, 'decide.request', { question: 'Go on?', options: [{ key: 'ok', label: 'OK' }, { key: 'no', label: 'No' }] })
+/** trigger → steps in a line → end */
+const line = (steps, over = {}) => {
+  const nodes = [node('t', 'trigger.manual'), ...steps, node('end', 'logic.end')]
+  const edges = []
+  nodes.slice(0, -1).forEach((n, i) => {
+    const to = nodes[i + 1].id
+    if (n.kind === 'decide.request') edges.push(edge(n.id, 'ok', to), edge(n.id, 'no', 'end'))
+    else edges.push(edge(n.id, 'next', to))
+  })
+  return { id: 'w1', name: 'Ship', enabled: true, version: 1, inputs: [], nodes, edges, settings: { concurrency: 'parallel' }, createdAt: 0, updatedAt: 0, ...over }
+}
+const row = (id, path, branch, isMain = false) => ({ id, name: branch, path, branch, isMain, loaded: true, sessions: [] })
+const SUBJECT = { repositoryId: 'r1', worktreeId: 'wt1' }
+const OTHER = { repositoryId: 'r1', worktreeId: 'wt2' }
+
+/** Lets pending promises (checks, loops, returns) run */
+const settle = async () => { for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r)) }
+/** Waits, a few hundred turns at most, for `fn()` to be true */
+const until = async (fn, what) => {
+  for (let i = 0; i < 500; i++) {
+    if (fn()) return
+    await new Promise((r) => setImmediate(r))
+  }
+  assert.fail(`never: ${what}`)
+}
+
+/**
+ * One project, repository r1 with its main checkout main1 (/repo, on main) and worktrees wt1 (/x, branch x) and wt2
+ * (/y, branch y). `git` is the fake repository: the main checkout's branch, whether it is dirty, what failed, and what
+ * was promoted and returned. The fake promote moves the worktree's sessions to main1 (a "closed…" one is closed) and
+ * removes the worktree row; the fake demote adds `<branch>-back` at /wt/<branch> with main1's sessions. Repository r2
+ * (main checkout main2 on `git.main2`, worktree wt3 /z branch z) has its own queue. `git.freeGate(n)`, when set, may
+ * return a promise the n-th look at a main checkout waits for; `git.hold`, every promote; `git.looks` counts the looks.
+ */
+function setup(workflows, { env: more = {} } = {}) {
+  const hub = new TopicHub()
+  const project = {
+    id: 'p1', name: 'Demo', globalSessions: [], workflows,
+    settings: { terminalButtons: [{ id: 'b1', label: 'Plan', text: 'Plan [branch]' }] },
+    repositories: [
+      { id: 'r1', name: 'app', path: '/repo', branchData: {}, worktrees: [row('main1', '/repo', 'main', true), row('wt1', '/x', 'x'), row('wt2', '/y', 'y')] },
+      { id: 'r2', name: 'lib', path: '/lib', branchData: {}, worktrees: [row('main2', '/lib', 'main', true), row('wt3', '/z', 'z')] }
+    ]
+  }
+  const projects = new ProjectState({ hub, store: { save() {}, remove() {} }, onSummariesChange() {} }, [project])
+  const runs = new WorkflowRunStore(tempDir())
+  let clock = 1_000
+  const timers = []
+  const git = { main: 'main', main2: 'main', dirty: false, failPromote: null, failDemote: null, hold: null, freeGate: null, shellExit: 0, shellHang: false, promotes: [], demotes: [], looks: 0 }
+  const calls = []
+  const shells = []
+  let sessions = 0
+  const env = {
+    now: () => clock,
+    call: async (_p, method, params) => { calls.push([method, params]); return null },
+    startSession: (p) => {
+      const id = p.title === 'closing' ? `closed${++sessions}` : `s${++sessions}`
+      projects.apply('p1', (d) => { d.repositories[0].worktrees.find((w) => w.id === p.worktreeId).sessions.push({ id, title: p.title ?? 'Agent', status: 'working', llm: { provider: 'claude' } }) })
+      return id
+    },
+    sessionStatus: () => ({ status: 'done', running: true }),
+    shell: async (_command, cwd) => {
+      shells.push(cwd)
+      if (git.shellHang) await new Promise(() => {})
+      return { exitCode: git.shellExit, stdout: '', stderr: '', timedOut: false }
+    },
+    async primaryFree(_p, repositoryId) {
+      git.looks++
+      if (git.freeGate) await git.freeGate(git.looks)
+      return repositoryId === 'r2' ? git.main2 === 'main' : git.main === 'main' && !git.dirty
+    },
+    async promote(_p, worktreeId, reason) {
+      if (git.hold) await git.hold
+      if (git.failPromote) throw new Error(git.failPromote)
+      let branch = ''
+      let repoId = ''
+      projects.apply('p1', (d) => {
+        const repo = d.repositories.find((r) => r.worktrees.some((w) => w.id === worktreeId))
+        repoId = repo.id
+        const wt = repo.worktrees.find((w) => w.id === worktreeId)
+        const main = repo.worktrees.find((w) => w.isMain)
+        branch = wt.branch
+        main.branch = wt.branch
+        main.sessions.push(...wt.sessions.filter((x) => !x.id.startsWith('closed')))
+        repo.worktrees = repo.worktrees.filter((w) => w.id !== worktreeId)
+      })
+      if (repoId === 'r2') git.main2 = branch
+      else git.main = branch
+      git.promotes.push([worktreeId, reason])
+      return { mainWorktreeId: repoId === 'r2' ? 'main2' : 'main1', branch, moved: [], notes: ['a note'], ignoredCount: 2 }
+    },
+    async demote(_p, _repositoryId, branch, reason) {
+      if (git.main !== branch) throw Object.assign(new Error(`the main checkout isn't on ${branch} any more`), { details: { reason: 'primaryMoved' } })
+      if (git.failDemote) throw new Error(git.failDemote)
+      const id = `${branch}-back`
+      projects.apply('p1', (d) => {
+        const repo = d.repositories[0]
+        const main = repo.worktrees.find((w) => w.isMain)
+        repo.worktrees.push({ ...row(id, `/wt/${branch}`, branch), sessions: main.sessions })
+        main.sessions = []
+        main.branch = 'main'
+      })
+      git.main = 'main'
+      git.demotes.push([branch, reason])
+      return { worktreeId: id, path: `/wt/${branch}`, moved: [], notes: [] }
+    },
+    ...more
+  }
+  let ids = 0
+  const make = () => new WorkflowEngine({
+    projects, runs, env, handlers: NODE_HANDLERS, newId: () => `run${++ids}`,
+    timers: { set: (fn, ms) => { const t = { fn, at: clock + ms }; timers.push(t); return t }, clear: (t) => { t.cleared = true } }
+  })
+  const s = { engine: make(), projects, runs, git, calls, shells, project: () => projects.require('p1') }
+  s.tick = async (ms) => {
+    clock += ms
+    for (const t of timers.filter((x) => !x.cleared && !x.fired && x.at <= clock)) { t.fired = true; t.fn() }
+    await settle()
+  }
+  s.make = make
+  s.restart = () => { s.engine.stop(); s.engine = make(); s.engine.recover() }
+  s.run = (id) => runs.get('p1', id)
+  s.start = (subject = SUBJECT) => s.engine.start('p1', 'w1', { subject, inputs: {}, by: 'user' }).id
+  s.answer = (id, key = 'ok') => s.engine.answer('p1', id, s.run(id).steps.at(-1).nodeId, s.run(id).steps.length - 1, key, 'desktop')
+  return s
+}
+
+test('Promote: a free main checkout is taken at once; the run holds it and acts on it', async () => {
+  const s = setup([line([node('pr', 'action.promote', { timeoutMinutes: 5 }), ask()])])
+  const run = await s.engine.settled('p1', s.start())
+  assert.equal(run.status, 'waiting')
+  assert.equal(run.wait.kind, 'decision')
+  const pr = run.steps.find((x) => x.nodeId === 'pr')
+  assert.deepEqual([pr.status, pr.port, pr.inputs], ['succeeded', 'next', { branch: 'x' }])
+  assert.deepEqual(pr.outputs, { branch: 'x', notes: ['a note', 'deleted 2 ignored files and folders with the worktree'] })
+  assert.deepEqual(run.subject, { repositoryId: 'r1', worktreeId: 'main1' })
+  assert.deepEqual(run.primary, { repositoryId: 'r1', branch: 'x', mainWorktreeId: 'main1', at: 1000 })
+  assert.equal(run.concurrencyKey, 'wt1')
+  assert.deepEqual(s.git.promotes, [['wt1', `workflow Ship run ${run.id}`]])
+})
+
+test('Promote waits for a busy main checkout: looked at again every 10 s and on a worktree change; one step record', async () => {
+  const s = setup([line([node('pr', 'action.promote', { timeoutMinutes: 5 }), ask()])])
+  s.git.main = 'other'
+  const id = s.start()
+  await until(() => s.run(id).wait?.kind === 'primary', 'the primary wait')
+  assert.deepEqual(s.run(id).wait, { kind: 'primary', repositoryId: 'r1', queuedAt: 1000, timeoutAt: 1000 + 5 * 60_000 })
+  assert.equal(s.run(id).steps.at(-1).status, 'waiting')
+  await s.tick(10_000)
+  assert.equal(s.run(id).wait?.kind, 'primary', 'still busy')
+  s.git.main = 'main'
+  await s.tick(10_000)
+  await until(() => s.run(id).wait?.kind === 'decision', 'the promote after the poll')
+  assert.equal(s.run(id).primary.branch, 'x')
+  assert.equal(s.run(id).steps.filter((x) => x.nodeId === 'pr').length, 1)
+  assert.equal(s.run(id).steps.find((x) => x.nodeId === 'pr').status, 'succeeded')
+  // A nudge (a worktree changed) looks at once
+  const t = setup([line([node('pr', 'action.promote'), ask()])])
+  t.git.dirty = true
+  const other = t.start()
+  await until(() => t.run(other).wait?.kind === 'primary', 'the second wait')
+  t.git.dirty = false
+  await t.engine.onWorktreeChange('p1', 'r1')
+  await until(() => t.run(other).wait?.kind === 'decision', 'the promote after the nudge')
+})
+
+test("Promote's wait times out: the step fails with the minutes", async () => {
+  const s = setup([line([node('pr', 'action.promote', { timeoutMinutes: 5 }), ask()])])
+  s.git.main = 'other'
+  const id = s.start()
+  await until(() => s.run(id).wait?.kind === 'primary', 'the primary wait')
+  await s.tick(5 * 60_000)
+  const run = await s.engine.settled('p1', id)
+  assert.equal(run.status, 'failed')
+  assert.equal(run.error, "pr: the main checkout wasn't free within 5 minutes")
+  assert.equal(run.steps.at(-1).status, 'failed')
+  assert.equal(run.primary, undefined)
+})
+
+test('the queue: the oldest waiting run goes first; a new run queues behind the waiting ones even when it is free', async () => {
+  const s = setup([line([node('pr', 'action.promote'), ask()])])
+  s.git.main = 'other'
+  const a = s.start(SUBJECT)
+  await until(() => s.run(a).wait?.kind === 'primary', 'A waits')
+  await s.tick(1)
+  const b = s.start(OTHER)
+  await until(() => s.run(b).wait?.kind === 'primary', 'B waits')
+  assert.deepEqual([primaryPosition(s.run(a), s.runs.active()), primaryPosition(s.run(b), s.runs.active())], [1, 2])
+  // Free now, but nothing has looked yet: C tries at once, can't claim (A and B are ahead) and waits; its wait's own
+  // look at the queue then wakes A, the first in line
+  s.git.main = 'main'
+  await s.tick(1)
+  const c = s.start(OTHER)
+  await until(() => s.run(c).wait?.kind === 'primary', 'C waits')
+  assert.equal(s.run(c).wait.queuedAt, 1002)
+  await until(() => s.run(a).wait?.kind === 'decision', 'A takes it')
+  assert.equal(s.run(a).primary.branch, 'x')
+  assert.deepEqual([s.run(b).wait?.kind, s.run(c).wait?.kind], ['primary', 'primary'])
+  assert.deepEqual([primaryPosition(s.run(b), s.runs.active()), primaryPosition(s.run(c), s.runs.active())], [1, 2])
+  assert.equal(primaryPosition(s.run(a), s.runs.active()), undefined)
+  assert.deepEqual(s.git.promotes.map(([w]) => w), ['wt1'])
+})
+
+test('a primary wait survives a restart: re-armed with its queuedAt, then taken', async () => {
+  const s = setup([line([node('pr', 'action.promote', { timeoutMinutes: 5 }), ask()])])
+  s.git.main = 'other'
+  const id = s.start()
+  await until(() => s.run(id).wait?.kind === 'primary', 'the primary wait')
+  await s.tick(30_000)
+  s.restart()
+  await settle()
+  assert.deepEqual(s.run(id).wait, { kind: 'primary', repositoryId: 'r1', queuedAt: 1000, timeoutAt: 301_000 })
+  s.git.main = 'main'
+  await s.engine.onWorktreeChange('p1', 'r1')
+  await until(() => s.run(id).wait?.kind === 'decision', 'taken after the restart')
+})
+
+test("Promote's refusals: the main checkout itself, a gone worktree, a failed promote (its turn is freed), no env", async () => {
+  const s = setup([line([node('pr', 'action.promote'), ask()])])
+  const onMain = await s.engine.settled('p1', s.start({ repositoryId: 'r1', worktreeId: 'main1' }))
+  assert.equal(onMain.error, "pr: this run's worktree is already the main checkout")
+  s.git.failPromote = 'another promote is changing /repo right now; try again once it is done'
+  const failed = await s.engine.settled('p1', s.start())
+  assert.equal(failed.error, 'pr: another promote is changing /repo right now; try again once it is done')
+  assert.equal(failed.primary, undefined)
+  s.git.failPromote = null
+  const ok = await s.engine.settled('p1', s.start())
+  assert.equal(ok.wait?.kind, 'decision', 'the failed run did not keep the turn')
+  // wt2's run waits behind a busy main checkout; meanwhile wt2 goes away
+  const t = setup([line([node('pr', 'action.promote'), ask()])])
+  t.git.main = 'other'
+  const gone = t.start(OTHER)
+  await until(() => t.run(gone).wait?.kind === 'primary', 'the wait')
+  t.projects.apply('p1', (d) => { d.repositories[0].worktrees.find((w) => w.id === 'wt2').missing = true })
+  t.git.main = 'main'
+  await t.engine.onWorktreeChange('p1', 'r1')
+  await until(() => t.run(gone).status === 'failed', 'the gone worktree fails it')
+  assert.equal(t.run(gone).error, "pr: this run's worktree is gone")
+  const u = setup([line([node('pr', 'action.promote'), ask()])], { env: { promote: undefined } })
+  assert.equal((await u.engine.settled('p1', u.start())).error, "pr: this server can't promote from a workflow")
+})
+
+test('Promote with On error continue: a failed promote leaves no hold and the run goes on', async () => {
+  const s = setup([line([node('pr', 'action.promote', {}, { onError: 'continue' }), ask()])])
+  s.git.failPromote = 'boom'
+  const run = await s.engine.settled('p1', s.start())
+  assert.equal(run.wait?.kind, 'decision')
+  assert.deepEqual([run.steps.find((x) => x.nodeId === 'pr').status, run.steps.find((x) => x.nodeId === 'pr').error], ['failed', 'boom'])
+  assert.equal(run.primary, undefined)
+  assert.deepEqual(run.subject, SUBJECT)
+})
+
+/** A promise and its resolve: a gate a test opens */
+const gate = () => { let open; const p = new Promise((r) => { open = r }); return { p, open } }
+
+test('a promote that throws while woken frees its turn: the next run in line takes the main checkout', async () => {
+  const s = setup([line([node('pr', 'action.promote'), ask()])])
+  s.git.main = 'other'
+  const a = s.start(SUBJECT)
+  await until(() => s.run(a).wait?.kind === 'primary', 'A waits')
+  await s.tick(1)
+  const b = s.start(OTHER)
+  await until(() => s.run(b).wait?.kind === 'primary', 'B waits')
+  s.git.main = 'main'
+  s.git.failPromote = 'GIT_ERROR: boom'
+  await s.engine.onWorktreeChange('p1', 'r1')
+  await until(() => s.run(a).status === 'failed', 'A fails')
+  assert.equal(s.run(a).error, 'pr: GIT_ERROR: boom')
+  // B was woken by A's released turn, and failed too (the same fake failure): nobody kept a turn
+  await until(() => s.run(b).status === 'failed', 'B was woken and tried')
+  s.git.failPromote = null
+  const c = s.start(SUBJECT)
+  assert.equal((await s.engine.settled('p1', c)).wait?.kind, 'decision', 'no stale turn: C takes it at once')
+})
+
+test('a cancelled waiting run leaves the queue: the next one takes the main checkout', async () => {
+  const s = setup([line([node('pr', 'action.promote'), ask()])])
+  s.git.main = 'other'
+  const a = s.start(SUBJECT)
+  await until(() => s.run(a).wait?.kind === 'primary', 'A waits')
+  await s.tick(1)
+  const b = s.start(OTHER)
+  await until(() => s.run(b).wait?.kind === 'primary', 'B waits')
+  assert.equal(primaryPosition(s.run(b), s.runs.active()), 2)
+  s.engine.cancel('p1', a)
+  assert.equal(s.run(a).status, 'cancelled')
+  assert.equal(primaryPosition(s.run(b), s.runs.active()), 1)
+  s.git.main = 'main'
+  await s.engine.onWorktreeChange('p1', 'r1')
+  await until(() => s.run(b).wait?.kind === 'decision', 'B takes it')
+  assert.deepEqual(s.git.promotes.map(([w]) => w), ['wt2'])
+  // B's own timeout timer and the cancelled A's are gone; the poll's next look finds nobody waiting
+  await s.tick(60 * 60_000)
+  assert.equal(s.run(b).wait?.kind, 'decision')
+})
+
+test('a woken run cancelled while it looks again leaves no stale turn', async () => {
+  const s = setup([line([node('pr', 'action.promote'), ask()])])
+  s.git.main = 'other'
+  const a = s.start(SUBJECT)
+  await until(() => s.run(a).wait?.kind === 'primary', 'A waits')
+  await s.tick(1)
+  const b = s.start(OTHER)
+  await until(() => s.run(b).wait?.kind === 'primary', 'B waits')
+  s.git.main = 'main'
+  // The queue's look passes; A is woken and its own look (in its Promote step, the next one) is held at the gate
+  const g = gate()
+  const before = s.git.looks
+  s.git.freeGate = (n) => (n === before + 2 ? g.p : null)
+  await s.engine.onWorktreeChange('p1', 'r1')
+  await until(() => s.run(a).status === 'running' && s.git.looks === before + 2, 'A is woken and looks')
+  // Woken but not promoted: a new run can't jump in
+  const c = s.start(OTHER)
+  await until(() => s.run(c).wait?.kind === 'primary', 'C waits behind')
+  assert.equal(s.git.looks, before + 2, 'C did not even look: A has the turn')
+  s.engine.cancel('p1', a)
+  g.open()
+  await until(() => s.run(b).wait?.kind === 'decision', 'B, next in line, takes it')
+  assert.deepEqual(s.git.promotes.map(([w]) => w), ['wt2'])
+  assert.equal(s.run(a).status, 'cancelled')
+  assert.equal(s.run(a).primary, undefined)
+  assert.equal(s.run(c).wait?.kind, 'primary', 'C still waits (B holds the main checkout now)')
+})
+
+test('a run woken while its loop is still winding down, then cancelled before the loop starts again, frees its turn', async () => {
+  // The window between wake() and the loop re-entering is only open when the run's previous loop hasn't finished
+  // (kick() then defers to `again`); timing can't reach it here, so this holds the run as still moving (engine internals)
+  const s = setup([line([node('pr', 'action.promote'), ask()])])
+  s.git.main = 'other'
+  const a = s.start(SUBJECT)
+  await until(() => s.run(a).wait?.kind === 'primary', 'A waits')
+  s.engine.moving.add(a)
+  s.git.main = 'main'
+  await s.engine.onWorktreeChange('p1', 'r1')
+  assert.equal(s.run(a).status, 'running', 'woken')
+  assert.equal(s.engine.taking.size, 1, 'its turn is taken before its loop starts')
+  s.engine.cancel('p1', a)
+  assert.equal(s.engine.taking.size, 0, 'the cancel released the turn')
+  assert.equal(s.engine.woken.size, 0)
+  s.engine.moving.delete(a)
+  s.engine.again.delete(a)
+  const b = await s.engine.settled('p1', s.start(OTHER))
+  assert.equal(b.wait?.kind, 'decision', 'the next run takes the main checkout at once')
+})
+
+test('a run cancelled mid-promote keeps its turn until the promote is done; nobody promotes over it', async () => {
+  const s = setup([line([node('pr', 'action.promote'), ask()])])
+  const g = gate()
+  s.git.hold = g.p
+  const a = s.start(SUBJECT)
+  await until(() => s.git.looks === 1, 'A looks')
+  await settle()
+  const b = s.start(OTHER)
+  await until(() => s.run(b).wait?.kind === 'primary', 'B waits behind the promote in flight')
+  s.engine.cancel('p1', a)
+  await s.engine.onWorktreeChange('p1', 'r1')
+  await settle()
+  assert.equal(s.run(b).wait?.kind, 'primary', 'the turn is still the cancelled promote\'s')
+  s.git.hold = null
+  g.open()
+  await settle()
+  assert.deepEqual(s.git.promotes.map(([w]) => w), ['wt1'])
+  // A's promote went through: the main checkout is on x, so B keeps waiting until it is free again
+  assert.equal(s.run(b).wait?.kind, 'primary')
+  s.git.main = 'main'
+  await s.engine.onWorktreeChange('p1', 'r1')
+  await until(() => s.run(b).wait?.kind === 'decision', 'B takes it once free')
+})
+
+test('a stopped engine mid-promote: the finished promote is kept; the next engine goes on and the queue is not stuck', async () => {
+  const s = setup([line([node('pr', 'action.promote'), ask()])])
+  const g = gate()
+  s.git.hold = g.p
+  const a = s.start(SUBJECT)
+  await until(() => s.git.looks === 1, 'A looks')
+  await settle()
+  s.engine.stop()
+  s.git.hold = null
+  g.open()
+  await settle()
+  const stored = s.run(a)
+  assert.equal(stored.status, 'running')
+  assert.equal(stored.steps.find((x) => x.nodeId === 'pr').status, 'succeeded')
+  assert.equal(stored.primary.branch, 'x')
+  s.engine = s.make()
+  s.engine.recover()
+  await until(() => s.run(a).wait?.kind === 'decision', 'A goes on after the restart')
+  // wt2's run on the same repository waits (A holds it); r2's run is not blocked by it
+  const b = s.start(OTHER)
+  await until(() => s.run(b).wait?.kind === 'primary', 'B waits')
+  const other = s.start({ repositoryId: 'r2', worktreeId: 'wt3' })
+  const run = await s.engine.settled('p1', other)
+  assert.equal(run.wait?.kind, 'decision')
+  assert.deepEqual(run.primary, { repositoryId: 'r2', branch: 'z', mainWorktreeId: 'main2', at: 1000 })
+})
+
+test('two repositories have their own queues: a wait or a promote in flight on one never blocks the other', async () => {
+  const s = setup([line([node('pr', 'action.promote'), ask()])])
+  s.git.main = 'other'
+  const a = s.start(SUBJECT)
+  await until(() => s.run(a).wait?.kind === 'primary', 'A waits on r1')
+  const b = await s.engine.settled('p1', s.start({ repositoryId: 'r2', worktreeId: 'wt3' }))
+  assert.equal(b.wait?.kind, 'decision', 'B took r2 at once')
+  assert.equal(b.primary.repositoryId, 'r2')
+  assert.equal(primaryPosition(s.run(a), s.runs.active()), 1)
+  // A promote in flight on r1 (A woken) doesn't stop a run on r2 either
+  const t = setup([line([node('pr', 'action.promote'), ask()])])
+  const g = gate()
+  t.git.hold = g.p
+  const c = t.start(SUBJECT)
+  await until(() => t.git.looks === 1, 'C looks')
+  await settle()
+  t.git.hold = null
+  const d = await t.engine.settled('p1', t.start({ repositoryId: 'r2', worktreeId: 'wt3' }))
+  assert.equal(d.wait?.kind, 'decision')
+  g.open()
+  await until(() => t.run(c).wait?.kind === 'decision', 'C finishes')
+})
+
+test('workflowRun.get says a waiting run\'s place in line without storing it', async () => {
+  const { workflowHandlers } = await import('../server/src/workflows/workflowHandlers.ts')
+  const s = setup([line([node('pr', 'action.promote'), ask()])])
+  s.git.main = 'other'
+  const a = s.start(SUBJECT)
+  await until(() => s.run(a).wait?.kind === 'primary', 'A waits')
+  await s.tick(1)
+  const b = s.start(OTHER)
+  await until(() => s.run(b).wait?.kind === 'primary', 'B waits')
+  const ctx = { projects: s.projects, workflows: s.engine, workflowRuns: s.runs }
+  const got = workflowHandlers['workflowRun.get']({ projectId: 'p1', runId: b }, ctx)
+  assert.equal(got.run.wait.position, 2)
+  assert.equal(s.run(b).wait.position, undefined)
+})
