@@ -698,3 +698,90 @@ test('the queue moves on a Return: the next run in line takes the main checkout'
   assert.equal(s.run(b).primary.branch, 'y')
   assert.deepEqual(s.git.promotes.map(([w]) => w), ['wt1', 'wt2'])
 })
+
+/** Someone returned A's branch x from a window: the main checkout is back on main, x in a new worktree (`id`, or none) */
+const returnedByHand = (s, id) => {
+  s.git.main = 'main'
+  s.projects.apply('p1', (d) => {
+    const repo = d.repositories[0]
+    repo.worktrees.find((w) => w.isMain).branch = 'main'
+    if (id) repo.worktrees.push(row(id, '/xw', 'x'))
+  })
+}
+
+test("a Return that finds the main checkout moved, On error route: the run follows its branch to its worktree; the next in line goes at once", async () => {
+  const wf = line([node('pr', 'action.promote'), ask(), node('ret', 'action.returnFromPrimary', {}, { onError: 'route' }), node('sh', 'action.shell', { command: 'ls' })])
+  wf.nodes.push(ask('after'))
+  wf.edges.push(edge('ret', 'error', 'after'), edge('after', 'ok', 'end'), edge('after', 'no', 'end'))
+  const s = setup([wf])
+  const a = s.start(SUBJECT)
+  await s.engine.settled('p1', a)
+  const b = s.start(OTHER)
+  await until(() => s.run(b).wait?.kind === 'primary', 'B waits behind A')
+  returnedByHand(s, 'x-win')
+  s.answer(a)
+  // No timer tick, no worktree nudge: dropping the hold looks at the queue
+  await until(() => s.run(b).wait?.kind === 'decision', 'B takes the main checkout')
+  const run = s.run(a)
+  assert.equal(run.wait?.kind, 'decision')
+  assert.equal(run.steps.at(-1).nodeId, 'after')
+  const ret = run.steps.find((x) => x.nodeId === 'ret')
+  assert.deepEqual([ret.status, ret.port, ret.error], ['failed', 'error', "the main checkout isn't on x any more"])
+  assert.equal(run.primary, undefined)
+  assert.deepEqual(run.subject, { repositoryId: 'r1', worktreeId: 'x-win' })
+  assert.equal(s.run(b).primary.branch, 'y')
+  assert.deepEqual(s.shells, [])
+})
+
+test("a Return that finds the main checkout moved, On error continue, the branch nowhere: no subject; worktree steps fail, Shell never runs at the project root", async () => {
+  const s = setup([line([
+    node('pr', 'action.promote'), ask(),
+    node('ret', 'action.returnFromPrimary', {}, { onError: 'continue' }),
+    node('agent', 'action.startAgent', { prompt: 'go' }, { onError: 'continue' }),
+    node('qb', 'action.quickButton', { buttonId: 'b1', where: 'new' }, { onError: 'continue' }),
+    node('sh', 'action.shell', { command: 'ls' }, { onError: 'continue' }),
+    node('note', 'action.setNote', { note: 'n', mode: 'replace' }, { onError: 'continue' }),
+    node('pr2', 'action.promote', {}, { onError: 'continue' }),
+    ask('ask2')
+  ])])
+  const a = s.start(SUBJECT)
+  await s.engine.settled('p1', a)
+  const b = s.start(OTHER)
+  await until(() => s.run(b).wait?.kind === 'primary', 'B waits behind A')
+  returnedByHand(s, null)
+  s.answer(a)
+  await until(() => s.run(b).wait?.kind === 'decision', 'B takes the main checkout')
+  const run = await s.engine.settled('p1', a)
+  assert.equal(run.wait?.kind, 'decision')
+  assert.equal(run.steps.at(-1).nodeId, 'ask2')
+  const step = (id) => run.steps.find((x) => x.nodeId === id)
+  assert.deepEqual([step('ret').status, step('ret').port], ['failed', 'next'])
+  assert.equal(run.primary, undefined)
+  assert.equal(run.subject, null)
+  assert.equal(step('agent').error, "this run's worktree is gone")
+  assert.equal(step('qb').error, "this run's worktree is gone")
+  assert.equal(step('sh').error, 'this run has no worktree (or its worktree is gone)')
+  assert.equal(step('note').error, 'this run has no worktree (or its worktree is gone)')
+  assert.equal(step('pr2').error, "this run's worktree is gone")
+  assert.deepEqual(s.shells, [])
+  assert.deepEqual(s.calls.filter(([m]) => m !== 'session.sendPrompt'), [])
+  assert.equal(s.project().globalSessions.length, 0, 'no Global session started instead')
+})
+
+test('a run cancelled while its Return demotes: the queue looks at once when the demote is done', async () => {
+  const s = setup([line([node('pr', 'action.promote'), ask(), node('ret', 'action.returnFromPrimary')])])
+  const a = s.start(SUBJECT)
+  await s.engine.settled('p1', a)
+  const b = s.start(OTHER)
+  await until(() => s.run(b).wait?.kind === 'primary', 'B waits behind A')
+  let release
+  const gate = new Promise((r) => { release = r })
+  const demote = s.engine.deps.env.demote
+  s.engine.deps.env.demote = async (...args) => { await gate; return demote(...args) }
+  s.answer(a)
+  await settle()
+  s.engine.cancel('p1', a)
+  release()
+  // No timer tick, no worktree nudge
+  await until(() => s.run(b).wait?.kind === 'decision', 'B takes the main checkout')
+})

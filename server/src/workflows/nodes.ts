@@ -222,6 +222,12 @@ export const minutes = (v: unknown, fallback: number): number => (Number.isInteg
 /** The reason a run's changes are recorded with (the history's `reason`): the engine's automatic return uses it too */
 export const runReason = (run: Pick<WorkflowRun, 'workflowName' | 'id'>): string => `workflow ${run.workflowName} run ${run.id}`
 const reasonOf = (ctx: NodeRunContext): string => runReason(ctx.run)
+/**
+ * W6b: the run had a worktree and lost it (a Return found the main checkout moved and its branch in no worktree): its
+ * subject is null, but a step that would act on "no worktree" (a Global tab) must fail instead
+ */
+const lostWorktree = (run: NodeRunContext['run']): boolean =>
+  run.subject === null && (run.steps ?? []).some((s) => s.kind === 'action.promote' && s.status === 'succeeded')
 
 function branchOf(ctx: NodeRunContext): { repoId: string; branch: string; path: string; note?: string; ticket?: string; pr?: string; customTags?: string[] } {
   const found = subjectWorktree(ctx.project, ctx.run.subject)
@@ -516,6 +522,9 @@ export async function giveBack(env: WorkflowEnv, projectId: string, held: RunPri
     return { kind: 'returned', ...(await env.demote(projectId, held.repositoryId, held.branch, reason, signal)) }
   } catch (err) {
     if ((err as { details?: { reason?: unknown } } | null)?.details?.reason === 'primaryMoved') return { kind: 'moved' }
+    // Anything else, an AbortError included (the env checks the signal only before the demote starts, so an abort
+    // means nothing was moved): the branch is still in the main checkout, so the hold stays and the automatic
+    // return tries again when the run ends
     return { kind: 'failed', message: messageOf(err) }
   }
 }
@@ -649,7 +658,7 @@ export const NODE_HANDLERS: Record<NodeKind, NodeHandler> = {
       // W6a: where 'global' starts a Global tab even when the run has a worktree
       const global = c.where === 'global'
       const found = global ? undefined : subjectWorktree(ctx.project, ctx.run.subject)
-      if (!global && ctx.run.subject && !found) throw new StepError("this run's worktree is gone")
+      if (!global && (ctx.run.subject || lostWorktree(ctx.run)) && !found) throw new StepError("this run's worktree is gone")
       const sessionId = ctx.env.startSession({
         projectId: ctx.project.id, worktreeId: found ? found.worktree.id : null,
         ...(title !== undefined ? { title } : {}), ...(prompt !== undefined ? { prompt } : {}),

@@ -415,7 +415,13 @@ export class WorkflowEngine {
           if (this.stepping.get(run.id)?.controller === controller) this.stepping.delete(run.id)
         }
         // A step that finished after a stop is kept (a wait is stored, and armed by recover())
-        if (!this.stillRunning(run)) return
+        if (!this.stillRunning(run)) {
+          // W6b: a Promote or Return that finished after the run ended (a cancel mid-promote or mid-demote) changed the
+          // main checkout: the queue looks now rather than at the next poll
+          const repositoryId = 'port' in result && result.primary !== undefined ? (result.primary ?? run.primary)?.repositoryId : undefined
+          if (repositoryId && !this.stopped) void this.checkKey(primaryKey(run.projectId, repositoryId))
+          return
+        }
         this.apply(run, node, step, result)
       } finally {
         // W6b: a turn at a main checkout lasts one step: promoted, failed or waiting again, it is released here
@@ -526,7 +532,14 @@ export class WorkflowEngine {
     Object.assign(step, { status: 'failed', error: message, endedAt: this.deps.env.now(), ...(outputs ? { outputs } : {}), ...(decision ? { decision } : {}) })
     // W6b: a Return that found the main checkout changed: the run holds nothing any more
     const held = (err as { dropsHold?: boolean } | null)?.dropsHold === true ? run.primary : undefined
-    if (held) delete run.primary
+    if (held) {
+      delete run.primary
+      // The run no longer points at the main checkout (the next run in line may promote into it): it follows its
+      // branch to the worktree that has it now (e.g. returned from a window), or has no worktree (later worktree steps fail)
+      const repo = this.deps.projects.require(run.projectId).repositories.find((r) => r.id === held.repositoryId)
+      const at = repo?.worktrees.find((w) => !w.isMain && !w.missing && w.branch === held.branch)
+      run.subject = at ? { repositoryId: held.repositoryId, worktreeId: at.id } : null
+    }
     const onError = node.onError ?? 'fail'
     if (onError === 'fail') this.end(run, 'failed', `${node.id}: ${message}`)
     else {
