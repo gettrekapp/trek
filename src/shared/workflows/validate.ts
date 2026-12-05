@@ -6,7 +6,7 @@ import { MAX_TICKET_STATUS } from '../model/workflows.ts'
 import { T, baseScope, typeAt } from './properties.ts'
 import { checkExpr } from './expr.ts'
 import { checkShellTemplate, checkTemplate } from './template.ts'
-import { NODE_DEFS, idList, isNodeKind, isObject, isTriggerKind, needsWorktreeOf, portsOf, prTriggerEvents, startAgentsKeys, startAgentsRows, ticketTriggerStatuses, triggerNeedsWorktree } from './registry.ts'
+import { NODE_DEFS, idList, isNodeKind, isObject, isTriggerKind, needsWorktreeOf, portsOf, prTriggerEvents, startAgentsEntries, startAgentsKeys, ticketTriggerStatuses, triggerNeedsWorktree } from './registry.ts'
 import { templateInputs } from '../quickButtonTemplate.ts'
 import { quickButtonListOf } from './quickButton.ts'
 import { DEFAULT_AGENT_ID } from '../plugins/agents.ts'
@@ -235,7 +235,7 @@ export function validateWorkflow(draft: Graph, refs?: WorkflowRefs): WorkflowPro
       const named = typeof n.config.from === 'string' && n.config.from.trim() !== ''
       if (named && (!from || !SESSION_STEPS.includes(from.kind) || !a.succeededBefore.get(n.id)?.has(from.id))) {
         const who = n.kind === 'action.sendPrompt' ? 'Send prompt' : 'Run quick button'
-        problems.push(err(`${who} needs that Start agent or Run quick button step to run before it on every path`, n.id, { field: 'from' }))
+        problems.push(err(`${who} needs that Start agent, Start agents or Run quick button step to run before it on every path`, n.id, { field: 'from' }))
       }
       // W7a: a Start agents step has a tab per agent: `agent` picks one by its key
       if (named && from?.kind === 'action.startAgents') {
@@ -317,7 +317,7 @@ export function referenceProblems(nodes: readonly WorkflowNode[], refs: Workflow
     }
     // W7a: each agent's session type, as Start agent's
     if (n.kind === 'action.startAgents') {
-      startAgentsRows(c).forEach((a, i) => {
+      startAgentsEntries(c).forEach(({ index: i, row: a }) => {
         if (typeof a.sessionTypeId !== 'string' || a.sessionTypeId.trim() === '') return
         const who = a.key !== '' ? a.key : `Agent ${i + 1}`
         const type = refs.sessionTypes.find((t) => t.id === a.sessionTypeId)

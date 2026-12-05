@@ -74,16 +74,32 @@ export interface StartAgentsRow {
   llm?: unknown
 }
 
-/** W7a: a Start agents step's agents, read leniently: objects only, a missing key or prompt as '', a non-text title dropped */
-export function startAgentsRows(config: Record<string, unknown>): StartAgentsRow[] {
+/**
+ * W7a: a Start agents step's agents with their index in `config.agents` (what a problem's or template's field
+ * `agents.<index>.*` names), read leniently: objects only, a missing key or prompt as '', a non-text title dropped
+ */
+export function startAgentsEntries(config: Record<string, unknown>): Array<{ index: number; row: StartAgentsRow }> {
   if (!Array.isArray(config.agents)) return []
-  return config.agents.filter(isObject).map((a) => ({
-    key: str(a.key),
-    ...(a.sessionTypeId !== undefined ? { sessionTypeId: a.sessionTypeId } : {}),
-    prompt: str(a.prompt),
-    ...(typeof a.title === 'string' ? { title: a.title } : {}),
-    ...(a.llm !== undefined ? { llm: a.llm } : {})
-  }))
+  const out: Array<{ index: number; row: StartAgentsRow }> = []
+  config.agents.forEach((a: unknown, index: number) => {
+    if (!isObject(a)) return
+    out.push({
+      index,
+      row: {
+        key: str(a.key),
+        ...(a.sessionTypeId !== undefined ? { sessionTypeId: a.sessionTypeId } : {}),
+        prompt: str(a.prompt),
+        ...(typeof a.title === 'string' ? { title: a.title } : {}),
+        ...(a.llm !== undefined ? { llm: a.llm } : {})
+      }
+    })
+  })
+  return out
+}
+
+/** W7a: a Start agents step's agents, read leniently (startAgentsEntries without their indexes) */
+export function startAgentsRows(config: Record<string, unknown>): StartAgentsRow[] {
+  return startAgentsEntries(config).map((e) => e.row)
 }
 
 /** W7a: the keys a later step can name (and `steps.<id>.agents.*`): usable ones, each once, in order */
@@ -98,15 +114,16 @@ function checkStartAgents(c: Record<string, unknown>): WorkflowProblem[] {
   const [min, max] = START_AGENTS_LIMITS
   const raw = c.agents
   if (!Array.isArray(raw) || raw.length < min || raw.length > max) problems.push(problem('agents', `Start agents needs ${min} to ${max} agents`))
-  if (Array.isArray(raw) && raw.some((a) => !isObject(a))) problems.push(problem('agents', 'Each agent needs a key and a prompt or session type'))
-  const rows = startAgentsRows(c)
-  const keys = rows.map((a) => a.key)
-  rows.forEach((a, i) => {
+  // Each problem names the agent's own index in `agents` (a non-object one too), as the editor's rows do
+  if (Array.isArray(raw)) raw.forEach((a: unknown, i: number) => { if (!isObject(a)) problems.push(problem(`agents.${i}`, 'Each agent needs a key and a prompt or session type')) })
+  const entries = startAgentsEntries(c)
+  const keys = entries.map((e) => e.row.key)
+  entries.forEach(({ index: i, row: a }, n) => {
     const field = (name: string): string => `agents.${i}.${name}`
     const who = a.key !== '' ? a.key : `Agent ${i + 1}`
     if (a.key === '') problems.push(problem(field('key'), `Agent ${i + 1} has no key`))
     else if (!AGENT_KEY_RE.test(a.key)) problems.push(problem(field('key'), `"${a.key}" isn't a usable key: a lowercase letter, then lowercase letters, digits or _ (at most 24)`))
-    else if (keys.indexOf(a.key) !== i) problems.push(problem(field('key'), `"${a.key}" is used twice`))
+    else if (keys.indexOf(a.key) !== n) problems.push(problem(field('key'), `"${a.key}" is used twice`))
     // As Start agent (W6a): with a session type the prompt may be empty (the type's first message is sent)
     if (a.sessionTypeId === undefined) {
       if (a.prompt.trim() === '') problems.push(problem(field('prompt'), `${who}: Prompt is empty`))
@@ -417,7 +434,7 @@ export const NODE_DEFS: Record<NodeKind, NodeDef> = {
     outputs: (c) => ({ agents: T.object(Object.fromEntries(startAgentsKeys(c).map((k) => [k, AGENT_OUTPUT]))) }),
     check: checkStartAgents,
     expressions: (c) =>
-      startAgentsRows(c).flatMap((a, i) => [
+      startAgentsEntries(c).flatMap(({ index: i, row: a }) => [
         { field: `agents.${i}.prompt`, kind: 'template' as const, text: a.prompt },
         ...(a.title !== undefined ? [{ field: `agents.${i}.title`, kind: 'template' as const, text: a.title }] : [])
       ]),

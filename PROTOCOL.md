@@ -1514,7 +1514,7 @@ step or End); a node the trigger can't reach is a warning; a loop must have a Wa
 only on a step with one port; each node's config values (the table above), each expression and template
 checked against what the node can read (below), a Send prompt's `from` (and a Run quick button's with
 `where: step`) naming a Start agent (or Run quick button) that succeeded before it on every path (`<Send prompt|Run quick button>
-needs that Start agent or Run quick button step to run before it on every path`), with `workflowPrimary` a Return
+needs that Start agent, Start agents or Run quick button step to run before it on every path`), with `workflowPrimary` a Return
 from primary that some Promote runs before on every path (see Promote and Return from primary), and a node that needs a worktree
 (the shell, tag, note, ticket and pull request steps, Custom tags, Promote, Return from primary, Run quick button with `where: new`; one with
 `where: step` goes where its named step's tab is, which that step's own check covers) only where the run has one:

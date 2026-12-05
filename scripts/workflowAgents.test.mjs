@@ -47,7 +47,7 @@ test("Start agents' check: 2 to 6 agents, usable unique keys, a prompt or a sess
   assert.deepEqual(check({}), [COUNT])
   assert.deepEqual(check({ agents: [{ key: 'luffy', prompt: 'x' }] }), [COUNT])
   assert.deepEqual(check({ agents: Array.from({ length: 7 }, (_, i) => ({ key: `a${i}`, prompt: 'x' })) }), [COUNT])
-  assert.deepEqual(check({ agents: [{ key: 'luffy', prompt: 'x' }, 'nope'] }), ['agents:Each agent needs a key and a prompt or session type'])
+  assert.deepEqual(check({ agents: [{ key: 'luffy', prompt: 'x' }, 'nope'] }), ['agents.1:Each agent needs a key and a prompt or session type'])
   assert.deepEqual(check({ agents: [{ key: '', prompt: 'x' }, { key: 'Bad', prompt: 'x' }, { key: 'nami', prompt: 'x' }, { key: 'nami', prompt: 'x' }] }), [
     'agents.0.key:Agent 1 has no key',
     'agents.1.key:"Bad" isn\'t a usable key: a lowercase letter, then lowercase letters, digits or _ (at most 24)',
@@ -71,6 +71,20 @@ test('the rows and keys are read leniently: objects only, a usable key once', ()
   ])
   assert.deepEqual(startAgentsKeys(c), ['luffy', 'nami'])
   assert.deepEqual(startAgentsRows({}), [])
+})
+
+test("problem and template fields name each agent's own index in agents, past a non-object entry", () => {
+  const agents = ['nope', { key: '', prompt: ' ' }, { key: 'nami', prompt: 'x', title: '{{ nope.x }}', sessionTypeId: 'gone' }, null]
+  assert.deepEqual(NODE_DEFS['action.startAgents'].check({ agents }).map((p) => `${p.field}:${p.message}`), [
+    'agents.0:Each agent needs a key and a prompt or session type',
+    'agents.3:Each agent needs a key and a prompt or session type',
+    'agents.1.key:Agent 2 has no key',
+    'agents.1.prompt:Agent 2: Prompt is empty'
+  ])
+  assert.deepEqual(NODE_DEFS['action.startAgents'].expressions({ agents }).map((f) => f.field), ['agents.1.prompt', 'agents.2.prompt', 'agents.2.title'])
+  const w = line([node('team', 'action.startAgents', { agents })])
+  assert.ok(errors(w).includes('team:agents.2.title:unknown property nope'))
+  assert.ok(errors(w, REFS).includes("team:agents.2.sessionTypeId:nami: that session type isn't in this project"))
 })
 
 test("each agent's prompt and title are templates checked against the step's scope; later steps read agents.<key>.*", () => {
@@ -98,7 +112,7 @@ test('Send prompt and Run quick button in a Start agents tab need an agent of th
   assert.deepEqual(errors(line([node('a', 'action.startAgent', { prompt: 'x' }), node('p', 'action.sendPrompt', { from: 'a', prompt: 'go', agent: 'luffy' })])), [])
   // A Start agents step that may have failed (continue on error) can't be named, as Start agent
   assert.deepEqual(errors(line([node('team', 'action.startAgents', three(), { onError: 'continue' }), node('p', 'action.sendPrompt', { from: 'team', prompt: 'go', agent: 'luffy' })])), [
-    'p:from:Send prompt needs that Start agent or Run quick button step to run before it on every path'
+    'p:from:Send prompt needs that Start agent, Start agents or Run quick button step to run before it on every path'
   ])
 })
 
