@@ -9,8 +9,9 @@ import { evalExpr } from '../../../src/shared/workflows/expr.ts'
 import { renderShellCommand, renderTemplate } from '../../../src/shared/workflows/template.ts'
 import { subjectWorktree } from './values.ts'
 import { resolveDecideProvider, type DecideAvailability } from '../../../src/shared/workflows/validate.ts'
-import { decideKeys, idList, isObject, requestOptions } from '../../../src/shared/workflows/registry.ts'
+import { decideKeys, idList, isObject, requestOptions, startAgentsRows } from '../../../src/shared/workflows/registry.ts'
 import { quickButtonOf, quickButtonText } from '../../../src/shared/workflows/quickButton.ts'
+import { agentSessionsOf } from '../../../src/shared/workflows/runs.ts'
 import { JEV_NEEDS_KEY, afterJevFailed, agentPrompt, agentRetryPrompt, decideStateOf, fromJev, jevQuestion, parseAgentReply, type DecideAnswer } from '../../../src/shared/workflows/decide.ts'
 import { DEFAULT_AGENT_ID } from '../../../src/shared/plugins/agents.ts'
 import type { DecisionReply, DecisionRequest } from '../../../src/shared/plugins/decisions.ts'
@@ -150,6 +151,8 @@ export type NodeResult =
 
 export type WaitEvent =
   | { kind: 'session'; status: 'done' | 'complete' | 'exited' }
+  /** W7a: every session of a `sessions` wait has settled */
+  | { kind: 'sessions' }
   | { kind: 'time' }
   | { kind: 'timeout' }
   /**
@@ -194,6 +197,8 @@ export interface NodeRunContext {
   primary?: PrimaryQueue
   /** W6b: set when a Promote step runs again after its primary wait was woken */
   woken?: PrimaryTurn
+  /** W7a: in a resume, the wait the step left (the engine has already taken it off the run): a `sessions` wait's `settled` */
+  wait?: WaitCondition
 }
 
 export interface NodeHandler {
@@ -254,11 +259,21 @@ const next = async (): Promise<NodeResult> => ({ port: 'next' })
 /** A tab title is one line: a value's newlines and tabs become single spaces (other control characters are still refused), at most 80 characters */
 const oneLineTitle = (text: string): string => Array.from(text.replace(/\s*[\t\n\r\v\f]\s*/g, ' ').trim()).slice(0, 80).join('')
 
-/** The session a step started earlier in this run (Send prompt, Run quick button where: 'step') */
-function sessionOfStep(ctx: NodeRunContext, from: string): string {
-  const sessionId = ctx.run.steps?.findLast((s) => s.nodeId === from)?.sessionId
+/**
+ * The session a step started earlier in this run (Send prompt, Run quick button where: 'step'). W7a: a Start agents step
+ * has one per agent: `agent` (its key) picks it, and is returned to be recorded; a step of another kind ignores `agent`
+ */
+function sessionOfStep(ctx: NodeRunContext, from: string, agent = ''): { sessionId: string; agent?: string } {
+  const step = ctx.run.steps?.findLast((s) => s.nodeId === from)
+  if (step?.kind === 'action.startAgents') {
+    if (agent === '') throw new StepError(`step ${from} started several agents; choose which one this step uses`)
+    const sessionId = agentSessionsOf(step.outputs).find((a) => a.key === agent)?.sessionId ?? ''
+    if (!sessionId) throw new StepError(`step ${from} started no agent ${agent} in this run`)
+    return { sessionId, agent }
+  }
+  const sessionId = step?.sessionId
   if (!sessionId) throw new StepError(`step ${from} started no session in this run`)
-  return sessionId
+  return { sessionId }
 }
 
 /** A session of the project, in a worktree (`at`: its repository and worktree) or the Global panel (`at` null) */
@@ -292,6 +307,130 @@ const resumeSessionStep = (ctx: NodeRunContext, event: WaitEvent): NodeResult =>
 }
 
 /**
+ * W7a: a Start agents step's outputs: `prev` (what the step has recorded so far; W7b adds keys beside `agents`) with
+ * `agents` set to these, key → { sessionId, status }, in order
+ */
+function agentsOutputs(prev: Record<string, unknown> | undefined, agents: ReadonlyArray<readonly [string, { sessionId: string; status: string }]>): Record<string, unknown> {
+  return { ...(prev ?? {}), agents: Object.fromEntries(agents) }
+}
+
+/**
+ * W7a: a settled agent's status from its session now, read as the engine's single-session wait reads one:
+ * - gone, exited, or no agent runs it and it isn't complete: `exited`
+ * - complete: `complete`
+ * - anything else (done, or busy again): `done`
+ */
+function endedStatus(found: { status: string; running: boolean } | undefined): string {
+  if (!found || found.status === 'exited' || (!found.running && found.status !== 'complete')) return 'exited'
+  return found.status === 'complete' ? 'complete' : 'done'
+}
+
+/** W6a/W7a: an agent to start (Start agent, or one of Start agents'), as `prepareAgent` makes it ready */
+interface PreparedAgent {
+  typeId?: string
+  prompt?: string
+  title?: string
+  llm?: unknown
+  /** What the session got (the step's inputs): the type's first message and name stand in for an empty prompt and title */
+  got: { prompt: string; title: string; sessionTypeId?: string }
+}
+
+/**
+ * W6a/W7a: makes an agent ready to start: its session type looked up now (it follows edits; one gone throws), its prompt and
+ * title rendered. With a type, an empty prompt or title is left out (the type's first message and name); without one, an
+ * empty title is `fallbackTitle`
+ */
+function prepareAgent(ctx: NodeRunContext, a: { sessionTypeId?: unknown; prompt: string; title?: string; llm?: unknown }, fallbackTitle: string): PreparedAgent {
+  const typeId = typeof a.sessionTypeId === 'string' && a.sessionTypeId !== '' ? a.sessionTypeId : undefined
+  const type = typeId !== undefined ? ctx.project.settings.sessionTypes?.find((t) => t.id === typeId) : undefined
+  if (typeId !== undefined && !type) throw new StepError(`the session type ${typeId} isn't in this project any more`)
+  const rendered = renderTemplate(a.prompt, ctx.values)
+  const prompt = typeId !== undefined && rendered.trim() === '' ? undefined : rendered
+  const titled = a.title ? oneLineTitle(renderTemplate(a.title, ctx.values)) : ''
+  const title = titled !== '' ? titled : typeId !== undefined ? undefined : oneLineTitle(fallbackTitle)
+  return {
+    ...(typeId !== undefined ? { typeId } : {}), ...(prompt !== undefined ? { prompt } : {}), ...(title !== undefined ? { title } : {}),
+    ...(a.llm !== undefined ? { llm: a.llm } : {}),
+    got: { prompt: prompt ?? type?.initialMessage ?? '', title: title ?? type?.name ?? '', ...(typeId !== undefined ? { sessionTypeId: typeId } : {}) }
+  }
+}
+
+/** W6a/W7a: starts a prepared agent's session for this step, in `worktreeId` or (null) the Global panel */
+function startPrepared(ctx: NodeRunContext, worktreeId: string | null, a: PreparedAgent): string {
+  return ctx.env.startSession({
+    projectId: ctx.project.id, worktreeId,
+    ...(a.title !== undefined ? { title: a.title } : {}), ...(a.prompt !== undefined ? { prompt: a.prompt } : {}),
+    ...(a.llm !== undefined ? { llm: a.llm } : {}), ...(a.typeId !== undefined ? { sessionTypeId: a.typeId } : {}),
+    context: { kind: 'workflow', workflowId: ctx.run.workflowId, runId: ctx.run.id, nodeId: ctx.node.id },
+    reason: reasonOf(ctx)
+  })
+}
+
+/** W7a: "luffy", "luffy and franky", "luffy, franky and nami" */
+function keysText(keys: readonly string[]): string {
+  if (keys.length === 0) return 'the agents'
+  if (keys.length === 1) return keys[0]
+  return `${keys.slice(0, -1).join(', ')} and ${keys[keys.length - 1]}`
+}
+
+/**
+ * Start agents (W7a, PROTOCOL.md "Start agents"): 2–6 agents, each started as Start agent starts one, all before the step
+ * waits. Every agent is made ready first (its type looked up, its prompt and title rendered), so a gone type starts none;
+ * a start that throws leaves the ones before it running and fails the step with them on its record. `outputs.agents` is
+ * recorded at once (status `started`); with Wait the step waits for all of them (`sessions`) and the statuses are filled in
+ * when it resumes.
+ */
+const startAgents: NodeHandler = {
+  run: async (ctx) => {
+    const c = ctx.node.config
+    // As Start agent (W6a): where 'global' starts Global tabs even when the run has a worktree; no worktree, Global tabs too
+    const global = c.where === 'global'
+    const found = global ? undefined : subjectWorktree(ctx.project, ctx.run.subject)
+    if (!global && (ctx.run.subject || lostWorktree(ctx.run)) && !found) throw new StepError("this run's worktree is gone")
+    const ready = startAgentsRows(c).map((a) => {
+      try {
+        return { key: a.key, ...prepareAgent(ctx, a, `${ctx.run.workflowName} · ${ctx.node.id} · ${a.key}`) }
+      } catch (err) {
+        throw new StepError(`couldn't start ${a.key}: ${messageOf(err)}`)
+      }
+    })
+    const started: [string, { sessionId: string; status: string }][] = []
+    for (const a of ready) {
+      let sessionId: string
+      try {
+        sessionId = startPrepared(ctx, found ? found.worktree.id : null, a)
+      } catch (err) {
+        // The agents already started keep running (as the spec says); the step's record lists them
+        throw new StepError(`couldn't start ${a.key}: ${messageOf(err)}`, started.length > 0 ? agentsOutputs(undefined, started) : undefined)
+      }
+      started.push([a.key, { sessionId, status: 'started' }])
+    }
+    // What each session got (as Start agent's)
+    const inputs = {
+      agents: Object.fromEntries(ready.map((a) => [a.key, a.got])),
+      ...(global ? { where: 'global' } : {})
+    }
+    const outputs = agentsOutputs(undefined, started)
+    if (c.wait !== true) return { port: 'next', inputs, outputs }
+    const timeoutAt = ctx.env.now() + minutes(c.timeoutMinutes, 60) * 60_000
+    return { wait: { kind: 'sessions', sessionIds: started.map(([, a]) => a.sessionId), settled: [], timeoutAt }, inputs, outputs }
+  },
+  resume: (ctx, event) => {
+    const prev = ctx.run.steps?.findLast((s) => s.nodeId === ctx.node.id)?.outputs
+    const agents = agentSessionsOf(prev)
+    const settled = ctx.wait?.kind === 'sessions' ? ctx.wait.settled : []
+    const statusOf = (sessionId: string): string => endedStatus(ctx.env.sessionStatus(ctx.project.id, sessionId))
+    if (event.kind === 'timeout') {
+      const late = agents.filter((a) => !settled.includes(a.sessionId)).map((a) => a.key)
+      const out = agents.map((a) => [a.key, { sessionId: a.sessionId, status: settled.includes(a.sessionId) ? statusOf(a.sessionId) : 'timeout' }] as const)
+      const n = minutes(ctx.node.config.timeoutMinutes, 60)
+      throw new StepError(`${keysText(late)} didn't finish within ${n} ${n === 1 ? 'minute' : 'minutes'}`, agentsOutputs(prev, out))
+    }
+    return { port: 'next', outputs: agentsOutputs(prev, agents.map((a) => [a.key, { sessionId: a.sessionId, status: statusOf(a.sessionId) }] as const)) }
+  }
+}
+
+/**
  * Run quick button (W6a, PROTOCOL.md): the project's button by id (its current text), its {INPUT} holes filled with the
  * step's rendered templates and its [builtin] holes from the run (quickButtonText), sent as the first message of a new
  * tab in the run's worktree or the Global panel, or as a prompt to an earlier step's tab.
@@ -306,9 +445,13 @@ const runQuickButton: NodeHandler = {
     // tab (not the run's, which a later Create worktree may have moved), else the run's while it is there
     let subject: RunSubject | null = found ? (ctx.run.subject ?? null) : null
     let target: { id: string; title: string; agentSessionId?: string; inWorktree: boolean; provider: string } | null = null
+    // W7a: the agent of a Start agents step whose tab it runs in (recorded)
+    let agentKey: string | undefined
     if (where === 'step') {
       const from = str(c.from)
-      const sessionId = sessionOfStep(ctx, from)
+      const picked = sessionOfStep(ctx, from, str(c.agent))
+      const sessionId = picked.sessionId
+      agentKey = picked.agent
       // Closed, or its worktree removed with it
       const session = findSession(ctx.project, sessionId)
       if (!session) throw new StepError(`step ${from}'s session is gone`)
@@ -331,7 +474,7 @@ const runQuickButton: NodeHandler = {
       agent, ticketUrl: (id) => ctx.env.ticketUrl?.(ctx.project.id, id) ?? null, now: new Date(ctx.env.now())
     })
     if (text.trim() === '') throw new StepError(`the quick button ${button.label} has no text`)
-    const record = { button: button.label, text, where }
+    const record = { button: button.label, text, where, ...(agentKey !== undefined ? { agent: agentKey } : {}) }
     if (target) {
       await ctx.env.call(ctx.project.id, 'session.sendPrompt', { sessionId: target.id, text }, reasonOf(ctx))
       return sessionStep(ctx, target.id, record, true)
@@ -659,41 +802,31 @@ export const NODE_HANDLERS: Record<NodeKind, NodeHandler> = {
   'action.startAgent': {
     run: async (ctx) => {
       const c = ctx.node.config
-      // W6a: a session type, looked up now (it follows edits); its name and first message stand in for an empty title and prompt
-      const typeId = typeof c.sessionTypeId === 'string' && c.sessionTypeId !== '' ? c.sessionTypeId : undefined
-      if (typeId !== undefined && !ctx.project.settings.sessionTypes?.some((t) => t.id === typeId)) {
-        throw new StepError(`the session type ${typeId} isn't in this project any more`)
-      }
-      const rendered = renderTemplate(str(c.prompt), ctx.values)
-      const prompt = typeId !== undefined && rendered.trim() === '' ? undefined : rendered
-      const titled = str(c.title) ? oneLineTitle(renderTemplate(str(c.title), ctx.values)) : ''
-      const title = titled !== '' ? titled : typeId !== undefined ? undefined : oneLineTitle(`${ctx.run.workflowName} · ${ctx.node.id}`)
+      // W6a: the session type and stand-ins (prepareAgent)
+      const agent = prepareAgent(ctx, { sessionTypeId: c.sessionTypeId, prompt: str(c.prompt), title: str(c.title), ...(c.llm !== undefined ? { llm: c.llm } : {}) }, `${ctx.run.workflowName} · ${ctx.node.id}`)
       // W6a: where 'global' starts a Global tab even when the run has a worktree
       const global = c.where === 'global'
       const found = global ? undefined : subjectWorktree(ctx.project, ctx.run.subject)
       if (!global && (ctx.run.subject || lostWorktree(ctx.run)) && !found) throw new StepError("this run's worktree is gone")
-      const sessionId = ctx.env.startSession({
-        projectId: ctx.project.id, worktreeId: found ? found.worktree.id : null,
-        ...(title !== undefined ? { title } : {}), ...(prompt !== undefined ? { prompt } : {}),
-        ...(c.llm !== undefined ? { llm: c.llm } : {}), ...(typeId !== undefined ? { sessionTypeId: typeId } : {}),
-        context: { kind: 'workflow', workflowId: ctx.run.workflowId, runId: ctx.run.id, nodeId: ctx.node.id },
-        reason: reasonOf(ctx)
-      })
+      const sessionId = startPrepared(ctx, found ? found.worktree.id : null, agent)
       // What the session got: the type's first message and name stand in for an empty prompt and title (as the manager does)
-      const type = typeId !== undefined ? ctx.project.settings.sessionTypes?.find((t) => t.id === typeId) : undefined
-      const inputs = { prompt: prompt ?? type?.initialMessage ?? '', title: title ?? type?.name ?? '', ...(typeId !== undefined ? { sessionTypeId: typeId } : {}), ...(global ? { where: 'global' } : {}) }
+      const inputs = { ...agent.got, ...(global ? { where: 'global' } : {}) }
       return sessionStep(ctx, sessionId, inputs, false)
     },
     resume: resumeSessionStep
   },
+  // W7a
+  'action.startAgents': startAgents,
   'action.sendPrompt': {
     run: async (ctx) => {
       const c = ctx.node.config
-      const sessionId = sessionOfStep(ctx, str(c.from))
+      const { sessionId, agent } = sessionOfStep(ctx, str(c.from), str(c.agent))
       const prompt = renderTemplate(str(c.prompt), ctx.values)
+      // W7a: the agent of a Start agents step it prompted
+      const inputs = { prompt, ...(agent !== undefined ? { agent } : {}) }
       await ctx.env.call(ctx.project.id, 'session.sendPrompt', { sessionId, text: prompt }, reasonOf(ctx))
-      if (c.wait !== true) return { port: 'next', inputs: { prompt }, sessionId, outputs: { status: 'started' } }
-      return { wait: { kind: 'session', sessionId, timeoutAt: ctx.env.now() + minutes(c.timeoutMinutes, 60) * 60_000, needsBusy: true }, inputs: { prompt }, sessionId }
+      if (c.wait !== true) return { port: 'next', inputs, sessionId, outputs: { status: 'started' } }
+      return { wait: { kind: 'session', sessionId, timeoutAt: ctx.env.now() + minutes(c.timeoutMinutes, 60) * 60_000, needsBusy: true }, inputs, sessionId }
     },
     resume: (ctx, event) => {
       const mins = minutes(ctx.node.config.timeoutMinutes, 60)

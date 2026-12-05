@@ -28,6 +28,8 @@ import { CAPABILITY } from '../../src/shared/protocolV2.ts'
  * agent's `sessionTypeId` / `where`.
  * `workflowPrimary` (W6b): the `action.promote` and `action.returnFromPrimary` node kinds, the `primary` wait, a run's
  * `primary` and `notes`.
+ * `workflowAgents` (W7a): the `action.startAgents` node kind, the `sessions` wait, `agent` on Send prompt and Run quick
+ * button.
  * `tasks`: `task.*`, `Project.tasks` and the `tasksEnabled` setting.
  * `history`: `history.list` and the
  * `history.added` event, the worktree history. `projectHistory` (All History): `history.list`'s
@@ -60,6 +62,7 @@ export const STATIC_CAPABILITIES: readonly string[] = [
   CAPABILITY.workflowData,
   CAPABILITY.workflowTrekSteps,
   CAPABILITY.workflowPrimary,
+  CAPABILITY.workflowAgents,
   CAPABILITY.tasks,
   CAPABILITY.history,
   CAPABILITY.projectHistory,

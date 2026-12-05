@@ -19,13 +19,13 @@ import type {
   WorkflowRunSummary,
   WorkflowSettings
 } from '../../shared/model/workflows.ts'
-import { MAX_WORKFLOW_INPUTS, MAX_WORKFLOW_NAME, PR_TRIGGER_EVENTS } from '../../shared/model/workflows.ts'
+import { AGENT_KEY_RE, MAX_WORKFLOW_INPUTS, MAX_WORKFLOW_NAME, PR_TRIGGER_EVENTS, START_AGENTS_LIMITS } from '../../shared/model/workflows.ts'
 import type { TicketStatusChoice } from '../../shared/plugins/tickets.ts'
 import { describeCron, formatWall, validTimeZone } from '../../shared/cron.ts'
 import { templateInputs } from '../../shared/quickButtonTemplate.ts'
 import type { Task } from '../../shared/model/types.ts'
 import type { GitWorktreeInfo } from '../../shared/types'
-import { NODE_DEFS, isNodeKind, ticketTriggerStatuses, triggerNeedsWorktree } from '../../shared/workflows/registry.ts'
+import { NODE_DEFS, isNodeKind, startAgentsEntries, startAgentsKeys, ticketTriggerStatuses, triggerNeedsWorktree } from '../../shared/workflows/registry.ts'
 import { hasErrors, validateWorkflow } from '../../shared/workflows/validate.ts'
 import { quickButtonListOf, type QuickButtonList } from '../../shared/workflows/quickButton.ts'
 import { errorCode } from './v2/errors.ts'
@@ -864,16 +864,22 @@ function keepButtonIn(node: WorkflowNode, nodes: readonly WorkflowNode[], refs: 
 
 /**
  * Another where picked: a button that isn't in the list under the new place's tab is cleared (with its inputs); the
- * earlier step goes when leaving 'step', the tab title and agent (new tabs' only) when going to it
+ * earlier step (and an agent of it, W7a) goes when leaving 'step', the tab title and agent choice (new tabs' only) when
+ * going to it
  */
 export function quickButtonWhereChanged(node: WorkflowNode, nodes: readonly WorkflowNode[], refs: WorkflowRefs | undefined, where: QuickButtonWhere): Record<string, unknown> {
-  const patch: Record<string, unknown> = where === 'step' ? { where, title: undefined, llm: undefined } : { where, from: undefined }
+  // W7a: an agent of the step it ran in goes with that step
+  const agent = Object.hasOwn(node.config ?? {}, 'agent') ? { agent: undefined } : {}
+  const patch: Record<string, unknown> = where === 'step' ? { where, title: undefined, llm: undefined } : { where, from: undefined, ...agent }
   return keepButtonIn(node, nodes, refs, patch)
 }
 
-/** Another earlier step picked (where 'step'): the button goes when it isn't under that step's tab (Global or worktree) */
+/**
+ * Another earlier step picked (where 'step'): the button goes when it isn't under that step's tab (Global or worktree);
+ * an agent it had goes too (W7a: it named an agent of the old step)
+ */
 export function quickButtonFromChanged(node: WorkflowNode, nodes: readonly WorkflowNode[], refs: WorkflowRefs | undefined, from: string): Record<string, unknown> {
-  return keepButtonIn(node, nodes, refs, { from })
+  return keepButtonIn(node, nodes, refs, { from, ...(Object.hasOwn(node.config ?? {}, 'agent') ? { agent: undefined } : {}) })
 }
 
 /**
@@ -882,6 +888,60 @@ export function quickButtonFromChanged(node: WorkflowNode, nodes: readonly Workf
  */
 export function sessionTypePicked(value: string): { sessionTypeId: string | undefined } {
   return { sessionTypeId: value === '' ? undefined : value }
+}
+
+// ---- Start agents (W7a) ----
+
+const agentsList = (c: Record<string, unknown>): unknown[] => (Array.isArray(c.agents) ? c.agents : [])
+const agentRow = (v: unknown): Record<string, unknown> => (v !== null && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {})
+
+/** W7a: a new agent's key: agent<n>, the smallest n none of the step's agents has */
+export function newAgentKey(c: Record<string, unknown>): string {
+  const used = new Set(agentsList(c).map((a) => agentRow(a).key))
+  for (let n = 1; ; n++) if (!used.has(`agent${n}`)) return `agent${n}`
+}
+
+/** W7a: the step's agents with one more (a new key, an empty prompt); the same at the most (START_AGENTS_LIMITS) */
+export function agentAdded(c: Record<string, unknown>): { agents: unknown[] } {
+  const list = agentsList(c)
+  return list.length >= START_AGENTS_LIMITS[1] ? { agents: [...list] } : { agents: [...list, { key: newAgentKey(c), prompt: '' }] }
+}
+
+/** W7a: the step's agents without the one at `index`; the same at the least */
+export function agentRemoved(c: Record<string, unknown>, index: number): { agents: unknown[] } {
+  const list = agentsList(c)
+  return list.length <= START_AGENTS_LIMITS[0] ? { agents: [...list] } : { agents: list.filter((_, i) => i !== index) }
+}
+
+/** W7a: the step's agents with `patch` merged into the one at `index` (an undefined value takes its key away; other keys kept) */
+export function agentChanged(c: Record<string, unknown>, index: number, patch: Record<string, unknown>): { agents: unknown[] } {
+  return {
+    agents: agentsList(c).map((a, i) => {
+      if (i !== index) return a
+      const row: Record<string, unknown> = { ...agentRow(a), ...patch }
+      for (const [k, v] of Object.entries(patch)) if (v === undefined) delete row[k]
+      return row
+    })
+  }
+}
+
+/** W7a: why `key` can't be the key of the agent at `index` (the editor's Key field, before it commits); null when it can */
+export function agentKeyProblem(c: Record<string, unknown>, index: number, key: string): string | null {
+  if (key === '') return `Agent ${index + 1} has no key`
+  if (!AGENT_KEY_RE.test(key)) return `"${key}" isn't a usable key: a lowercase letter, then lowercase letters, digits or _ (at most 24)`
+  if (agentsList(c).some((a, i) => i !== index && agentRow(a).key === key)) return 'Another agent has this key'
+  return null
+}
+
+/** W7a: the agents a step naming `from` can pick (its usable keys); null when `from` isn't a Start agents step */
+export function agentChoices(nodes: readonly WorkflowNode[], from: string): string[] | null {
+  const n = nodes.find((x) => x.id === from)
+  return n?.kind === 'action.startAgents' ? startAgentsKeys(n.config ?? {}) : null
+}
+
+/** W7a: a Send prompt's earlier step picked: an `agent` it had goes (it named an agent of the old step) */
+export function fromPicked(c: Record<string, unknown>, from: string): Record<string, unknown> {
+  return { from, ...(Object.hasOwn(c, 'agent') ? { agent: undefined } : {}) }
 }
 
 const idsOf = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [])
@@ -924,6 +984,24 @@ function startAgentSummary(c: Record<string, unknown>, refs: WorkflowRefs | unde
   const known = refs?.sessionTypes.find((t) => t.id === c.sessionTypeId)
   const type = known ? known.name : refs && missing === 'notFound' ? `${c.sessionTypeId} (not found)` : c.sessionTypeId
   return firstLine(`${what ? `${type}: ${what}` : type}${place}`)
+}
+
+/**
+ * W7a: a Start agents' line: its agents' session type names (else their keys, "Agent <n>" without one, n its place in
+ * `agents`); " in Global". A session type the project's lists lack reads as Start agent's does (`missing`); without the
+ * lists, the agent's key
+ */
+function startAgentsSummary(c: Record<string, unknown>, refs: WorkflowRefs | undefined, missing: MissingRef): string {
+  const entries = startAgentsEntries(c)
+  if (entries.length === 0) return 'No agents yet'
+  const names = entries.map(({ index, row: a }) => {
+    const typeId = typeof a.sessionTypeId === 'string' && a.sessionTypeId !== '' ? a.sessionTypeId : undefined
+    const type = typeId !== undefined ? refs?.sessionTypes.find((t) => t.id === typeId) : undefined
+    if (type) return type.name
+    if (typeId !== undefined && refs) return missing === 'notFound' ? `${typeId} (not found)` : typeId
+    return a.key || `Agent ${index + 1}`
+  })
+  return firstLine(`${names.join(', ')}${c.where === 'global' ? ' in Global' : ''}`)
 }
 
 /** W6b: the inspector's lines under Promote and Return from primary (the renderer can't tell a repository's default branch) */
@@ -970,6 +1048,8 @@ export function nodeSummary(n: WorkflowNode, refs?: WorkflowRefs, missing: Missi
       return firstLine(c.branch) || 'No branch yet'
     case 'action.startAgent':
       return startAgentSummary(c, refs, missing)
+    case 'action.startAgents':
+      return startAgentsSummary(c, refs, missing)
     case 'action.sendPrompt':
       return typeof c.from === 'string' && c.from ? `To ${c.from}: ${firstLine(c.prompt, 60)}` : 'No session yet'
     case 'action.shell':

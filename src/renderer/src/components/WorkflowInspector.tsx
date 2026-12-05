@@ -3,7 +3,7 @@
 // Every change is a graph edit handed to `onChange` (typing into one field is one undo step).
 import { useId, useMemo, useState } from 'react'
 import type { DecideMode, NodeKind, OnError, QuickButtonWhere, Workflow, WorkflowNode, WorkflowProblem } from '../../../shared/model/workflows'
-import { DECIDE_LIMITS, REQUEST_LIMITS } from '../../../shared/model/workflows'
+import { DECIDE_LIMITS, REQUEST_LIMITS, START_AGENTS_LIMITS } from '../../../shared/model/workflows'
 import type { LlmSelection } from '../../../shared/providers/types'
 import { globalStart } from '../../../shared/agents/catalog.ts'
 import { describeCron } from '../../../shared/cron.ts'
@@ -57,8 +57,14 @@ import {
   PR_EVENT_LABEL,
   RETURN_HINT,
   TICKET_TRIGGER_NOTE,
+  agentAdded,
+  agentChanged,
+  agentChoices,
+  agentKeyProblem,
+  agentRemoved,
   branchChoices,
   customTagsToggled,
+  fromPicked,
   prEventChoices,
   prEventsOf,
   quickButtonChoices,
@@ -303,10 +309,13 @@ function KindFields({ node, draft, scope, disabled, set }: KindProps): React.JSX
           <WaitFields config={c} disabled={disabled} set={set} />
         </>
       )
+    case 'action.startAgents':
+      return <StartAgentsFields node={node} scope={scope} disabled={disabled} set={set} />
     case 'action.sendPrompt':
       return (
         <>
-          <SessionSourceSelect value={text(c.from)} sources={sessionSources(draft, node.id)} disabled={disabled} onChange={(from) => set({ from })} />
+          <SessionSourceSelect value={text(c.from)} sources={sessionSources(draft, node.id)} disabled={disabled} onChange={(from) => set(fromPicked(c, from))} />
+          <AgentKeySelect from={text(c.from)} nodes={draft.nodes} value={text(c.agent)} disabled={disabled} onChange={(agent) => set({ agent })} />
           <ExpressionField label="Prompt" kind="template" multiline value={text(c.prompt)} scope={scope} disabled={disabled} onChange={(v) => set({ prompt: v }, 'prompt')} />
           <WaitFields config={c} disabled={disabled} set={set} />
         </>
@@ -431,7 +440,7 @@ function SessionSourceSelect({ value, sources, disabled, onChange }: { value: st
     <label className="wf-field">
       <span className="wf-field-label">Session</span>
       <select value={value} disabled={disabled} onChange={(e) => onChange(e.target.value)}>
-        <option value="">{sources.length === 0 ? 'No Start agent or Run quick button step runs before it' : 'Choose a step'}</option>
+        <option value="">{sources.length === 0 ? 'No Start agent, Start agents or Run quick button step runs before it' : 'Choose a step'}</option>
         {value !== '' && !sources.some((s) => s.id === value) && <option value={value}>{value} (not before it on every path)</option>}
         {sources.map((s) => (
           <option key={s.id} value={s.id}>
@@ -481,6 +490,121 @@ function StartAgentPlace({ node, disabled, set }: { node: WorkflowNode; disabled
   )
 }
 
+/**
+ * W7a: which agent of the Start agents step `from` names gets the prompt or the button (Send prompt, Run quick button in a
+ * step's tab); nothing for another step
+ */
+function AgentKeySelect({ from, nodes, value, disabled, onChange }: { from: string; nodes: readonly WorkflowNode[]; value: string; disabled: boolean; onChange(agent: string | undefined): void }): React.JSX.Element | null {
+  const keys = agentChoices(nodes, from)
+  if (keys === null) return null
+  return (
+    <label className="wf-field">
+      <span className="wf-field-label">Which agent</span>
+      <select value={value} disabled={disabled} onChange={(e) => onChange(e.target.value === '' ? undefined : e.target.value)}>
+        <option value="">Choose an agent</option>
+        {value !== '' && !keys.includes(value) && (
+          <option value={value}>
+            {value} (not in {from})
+          </option>
+        )}
+        {keys.map((k) => (
+          <option key={k} value={k}>
+            {k}
+          </option>
+        ))}
+      </select>
+    </label>
+  )
+}
+
+/**
+ * W7a: a Start agents step: where its agents run, a box per agent (its key, session type, prompt, tab title and agent) with
+ * Remove (down to 2) and + Add agent (up to 6), and Wait for all of them
+ */
+function StartAgentsFields({ node, scope, disabled, set }: Omit<KindProps, 'draft'>): React.JSX.Element {
+  const c = node.config
+  const types = useAppStore((s) => s.project?.sessionTypes)
+  const on = useFeatures().workflowAgents
+  const rows = Array.isArray(c.agents) ? c.agents : []
+  const [min, max] = START_AGENTS_LIMITS
+  return (
+    <>
+      {!on && <p className="muted wf-field-hint wf-needs-newer">Start agents needs a newer server: this step is kept as it is, but this server can&apos;t run it.</p>}
+      <label className="wf-field">
+        <span className="wf-field-label">Runs in</span>
+        <select value={c.where === 'global' ? 'global' : 'worktree'} disabled={disabled} onChange={(e) => set({ where: e.target.value === 'global' ? 'global' : undefined })}>
+          <option value="worktree">This run&apos;s worktree</option>
+          <option value="global">New Global tabs</option>
+        </select>
+      </label>
+      {rows.map((raw, i) => {
+        const a: Record<string, unknown> = raw !== null && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {}
+        const typeId = text(a.sessionTypeId)
+        const name = text(a.key) || `Agent ${i + 1}`
+        return (
+          <fieldset key={i} className="wf-inspector-section wf-agent-row" disabled={disabled}>
+            <legend className="wf-inspector-heading">{name}</legend>
+            <label className="wf-field">
+              <span className="wf-field-label">Key</span>
+              <OptionKeyField
+                label={`${name}'s key`}
+                value={text(a.key)}
+                keys={[]}
+                index={i}
+                problemOf={(key) => agentKeyProblem(c, i, key)}
+                disabled={disabled}
+                onRename={(key) => set(agentChanged(c, i, { key }))}
+              />
+              <span className="wf-field-hint muted">
+                Later steps name this agent by it: <code>{`steps.${node.id}.agents.${text(a.key) || 'key'}`}</code>
+              </span>
+            </label>
+            <label className="wf-field">
+              <span className="wf-field-label">Session type</span>
+              <select aria-label={`${name}'s session type`} value={typeId} onChange={(e) => set(agentChanged(c, i, sessionTypePicked(e.target.value)))}>
+                <option value="">None</option>
+                {typeId !== '' && !types?.some((t) => t.id === typeId) && <option value={typeId}>{typeId} (not in this project)</option>}
+                {(types ?? []).map((t) => (
+                  <option key={t.id} value={t.id}>
+                    {t.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <ExpressionField
+              label="Prompt"
+              kind="template"
+              multiline
+              value={text(a.prompt)}
+              scope={scope}
+              disabled={disabled}
+              onChange={(v) => set(agentChanged(c, i, { prompt: v }), `agents.${i}.prompt`)}
+              placeholder={a.sessionTypeId !== undefined ? "Optional: replaces the type's first message" : undefined}
+            />
+            <ExpressionField
+              label="Tab title"
+              kind="template"
+              value={text(a.title)}
+              scope={scope}
+              disabled={disabled}
+              onChange={(v) => set(agentChanged(c, i, { title: v === '' ? undefined : v }), `agents.${i}.title`)}
+              placeholder="Optional"
+            />
+            <AgentChoice label={`${name}: the project's default agent`} llm={a.llm as LlmSelection | undefined} disabled={disabled} onChange={(llm) => set(agentChanged(c, i, { llm }))} />
+            <button type="button" className="link-button" disabled={disabled || rows.length <= min} onClick={() => set(agentRemoved(c, i))}>
+              Remove {name}
+            </button>
+          </fieldset>
+        )
+      })}
+      <button type="button" className="link-button" disabled={disabled || rows.length >= max} title={rows.length >= max ? `At most ${max} agents` : undefined} onClick={() => set(agentAdded(c))}>
+        + Add agent
+      </button>
+      <WaitFields config={c} disabled={disabled} set={set} label="Wait for all the agents to finish" />
+    </>
+  )
+}
+
 const QUICK_BUTTON_PLACES: readonly { value: QuickButtonWhere; label: string }[] = [
   { value: 'new', label: 'A new tab in the worktree' },
   { value: 'global', label: 'A new Global tab' },
@@ -512,7 +636,10 @@ function QuickButtonFields({ node, draft, scope, disabled, set }: KindProps): Re
         </select>
       </label>
       {where === 'step' && (
-        <SessionSourceSelect value={text(c.from)} sources={sessionSources(draft, node.id)} disabled={disabled} onChange={(from) => set(quickButtonFromChanged(node, draft.nodes, refs, from))} />
+        <>
+          <SessionSourceSelect value={text(c.from)} sources={sessionSources(draft, node.id)} disabled={disabled} onChange={(from) => set(quickButtonFromChanged(node, draft.nodes, refs, from))} />
+          <AgentKeySelect from={text(c.from)} nodes={draft.nodes} value={text(c.agent)} disabled={disabled} onChange={(agent) => set({ agent })} />
+        </>
       )}
       <label className="wf-field">
         <span className="wf-field-label">Quick button</span>
@@ -893,12 +1020,22 @@ function NumberField({ label, value, disabled, onChange }: { label: string; valu
   )
 }
 
-function WaitFields({ config, disabled, set }: { config: Record<string, unknown>; disabled: boolean; set(patch: Record<string, unknown>, field?: string): void }): React.JSX.Element {
+function WaitFields({
+  config,
+  disabled,
+  set,
+  label = 'Wait for the agent to finish'
+}: {
+  config: Record<string, unknown>
+  disabled: boolean
+  set(patch: Record<string, unknown>, field?: string): void
+  label?: string
+}): React.JSX.Element {
   return (
     <>
       <label className="wf-check">
         <input type="checkbox" checked={config.wait === true} disabled={disabled} onChange={(e) => set({ wait: e.target.checked })} />
-        Wait for the agent to finish
+        {label}
       </label>
       {(config.wait === true || config.timeoutMinutes !== undefined) && (
         <NumberField label="Time limit (minutes, default 60)" value={config.timeoutMinutes} disabled={disabled} onChange={(v) => set({ timeoutMinutes: v }, 'timeoutMinutes')} />
@@ -907,14 +1044,27 @@ function WaitFields({ config, disabled, set }: { config: Record<string, unknown>
   )
 }
 
-/** The agent a Start agent step runs: the project's default, or one picked (as the Automations editor does) */
-function AgentChoice({ llm, disabled, onChange }: { llm: LlmSelection | undefined; disabled: boolean; onChange(llm: LlmSelection | undefined): void }): React.JSX.Element {
+/**
+ * The agent a Start agent step runs: the project's default, or one picked (as the Automations editor does). `label`: the
+ * checkbox's accessible name where several sit in one step (W7a: each of Start agents' agents)
+ */
+function AgentChoice({
+  llm,
+  disabled,
+  onChange,
+  label
+}: {
+  llm: LlmSelection | undefined
+  disabled: boolean
+  onChange(llm: LlmSelection | undefined): void
+  label?: string
+}): React.JSX.Element {
   const catalog = useAgentCatalog()
   const serverDefault = useAppStore((s) => s.serverAgents?.llmDefault)
   return (
     <fieldset className="wf-field wf-agent-choice" disabled={disabled}>
       <label className="wf-check">
-        <input type="checkbox" checked={!llm} onChange={(e) => onChange(e.target.checked ? undefined : globalStart(serverDefault, catalog))} />
+        <input type="checkbox" aria-label={label} checked={!llm} onChange={(e) => onChange(e.target.checked ? undefined : globalStart(serverDefault, catalog))} />
         The project&apos;s default agent
       </label>
       <span className="wf-field-hint muted">
@@ -1253,13 +1403,17 @@ function ThresholdField({ value, disabled, onChange }: { value: unknown; disable
   )
 }
 
-/** An option's key, edited as text and renamed (its connection moving with it) on Enter or leaving the field, once it is a usable key; Escape puts it back */
+/**
+ * An option's key, edited as text and renamed (its connection moving with it) on Enter or leaving the field, once it is a
+ * usable key; Escape puts it back. W7a: Start agents' agent keys use it too, with their own `problemOf`
+ */
 function OptionKeyField({
   label,
   value,
   keys,
   index,
   reserved,
+  problemOf,
   disabled,
   onRename
 }: {
@@ -1269,6 +1423,8 @@ function OptionKeyField({
   index: number
   /** The step kind's own ways out (reservedKeys) */
   reserved?: readonly string[]
+  /** Why a draft can't be the key (null when it can); decideKeyProblem over `keys` when absent */
+  problemOf?(key: string): string | null
   disabled: boolean
   onRename(key: string): void
 }): React.JSX.Element {
@@ -1279,7 +1435,7 @@ function OptionKeyField({
     setSeen(value)
     setDraft(value)
   }
-  const problem = draft === value ? null : decideKeyProblem(keys, index, draft, reserved)
+  const problem = draft === value ? null : problemOf ? problemOf(draft) : decideKeyProblem(keys, index, draft, reserved)
   const errorId = useId()
   const commit = (): void => {
     if (draft !== value && problem === null) onRename(draft)

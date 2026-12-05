@@ -1245,3 +1245,19 @@ test('get_workflow_run shows the hold (promoting while it is provisional) and th
   const plain = describeRun(project, { ...run, primary: undefined, notes: undefined })
   assert.deepEqual(['primary' in plain, 'notes' in plain], [false, false])
 })
+
+test('W7a: a run holding the main checkout, waiting on its Start agents, is cancelled: the automatic return happens, the agents keep running', async () => {
+  const agents = { agents: [{ key: 'luffy', prompt: 'Review' }, { key: 'nami', prompt: 'Plan' }], wait: true }
+  const s = setup([line([node('pr', 'action.promote'), node('team', 'action.startAgents', agents)])], { env: { sessionStatus: () => ({ status: 'working', running: true }) } })
+  const id = s.start()
+  const waiting = await s.engine.settled('p1', id)
+  assert.deepEqual([waiting.status, waiting.wait?.kind, waiting.wait?.sessionIds], ['waiting', 'sessions', ['s1', 's2']])
+  assert.deepEqual(s.project().repositories[0].worktrees.find((w) => w.id === 'main1').sessions.map((x) => x.id), ['s1', 's2'])
+  s.engine.cancel('p1', id)
+  const run = await s.engine.settled('p1', id)
+  assert.deepEqual([run.status, run.notes, run.primary, run.wait], ['cancelled', [RETURNED], undefined, undefined])
+  // The agents' sessions went back with the branch and were never stopped
+  assert.deepEqual(s.project().repositories[0].worktrees.find((w) => w.id === 'x-back').sessions.map((x) => x.id), ['s1', 's2'])
+  assert.deepEqual(s.calls.filter(([m]) => /session\.(stop|close|kill)/.test(m)), [])
+  assert.deepEqual(run.steps.at(-1).outputs, { agents: { luffy: { sessionId: 's1', status: 'started' }, nami: { sessionId: 's2', status: 'started' } } })
+})

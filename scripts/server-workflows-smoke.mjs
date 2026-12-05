@@ -16,6 +16,8 @@
 // W6b (Promote / Return from primary), saved and run through the server: Create worktree → Start agent → Promote → Run
 // quick button in the moved session → Return from primary; a second run queued behind a first takes the main checkout
 // after the first returns it; a run cancelled while holding it returns it automatically.
+// W7a (Start agents), saved and run through the server: three fake agents in one Start agents step (one of a session type),
+// a wait for all three, then Run quick button in one agent's tab.
 //
 // Prints SERVER WORKFLOWS SMOKE PASS (n checks) or SERVER WORKFLOWS SMOKE FAIL and exits 0 or 1.
 import './smokeGh.mjs'
@@ -32,8 +34,9 @@ import { fileURLToPath } from 'node:url'
 import { realPath } from '../src/host/pathContainment.ts'
 
 // W6b's section 5 adds about 45 s (two promotes and returns, an agent settling, and a queued run that may wait for the
-// engine's 10 s poll) to the earlier sections' run, with room left for a slow machine
-const WATCHDOG_MS = 300_000
+// engine's 10 s poll), W7a's section 6 about 15 s (three agents settling, a quick button), to the earlier sections' run,
+// with room left for a slow machine
+const WATCHDOG_MS = 360_000
 const DAEMON_READY_MS = 15_000
 
 const checks = []
@@ -556,6 +559,54 @@ try {
   }, ['cancelled', true, null], 30_000), ['cancelled', true, null])
   check('…and the main checkout is back on main, clean', [headOf(), statusOf()], ['main', ''])
   check("…and B's branch is in a worktree again", await until(async () => (await project()).repositories[0].worktrees.some((w) => w.branch === 'w6b-b' && !w.isMain), true), true)
+
+  // ---- 6. W7a, Start agents: three fake agents in one step, a wait for all of them, a quick button into one's tab ------
+
+  check('the server offers Start agents', sdk.welcome?.capabilities.includes('workflowAgents') ?? null, true)
+  check("the window's agents feature follows the capability", await until(() => win.evaluate(() => window.__features().workflowAgents), true), true)
+  const agentsDraft = {
+    name: 'Three agents',
+    enabled: true,
+    inputs: [],
+    nodes: [
+      wfNode('trigger', 'trigger.manual', 0),
+      wfNode('team', 'action.startAgents', 280, {
+        agents: [
+          // Section 4's session type, no prompt: the type's first message
+          { key: 'luffy', sessionTypeId: 'chopper', prompt: '' },
+          { key: 'franky', prompt: 'Check the Docker setup on {{ worktree.branch }}' },
+          { key: 'nami', prompt: 'Plan the work', title: "Nami's Plan" }
+        ],
+        wait: true,
+        timeoutMinutes: 2
+      }),
+      wfNode('qb1', 'action.quickButton', 560, { buttonId: 'linear-plan', where: 'step', from: 'team', agent: 'franky', inputs: { TICKET: 'ENG-9' }, wait: true }),
+      wfNode('end', 'logic.end', 840)
+    ],
+    edges: [wfEdge('trigger', 'next', 'team'), wfEdge('team', 'next', 'qb1'), wfEdge('qb1', 'next', 'end')],
+    settings: { concurrency: 'skip' }
+  }
+  const savedAgents = await sdk.request('workflow.save', { projectId, workflow: agentsDraft })
+  check('the Start agents workflow saves with no problems', savedAgents.problems, [])
+  // The main checkout, back on main after section 5
+  const w7Main = (await project()).repositories[0].worktrees.find((w) => w.isMain)
+  const { runId: agentsRun } = await sdk.request('workflow.run', { projectId, workflowId: savedAgents.id, worktreeId: w7Main.id, inputs: {} })
+  const agentsRunOf = async () => (await sdk.request('workflowRun.get', { projectId, runId: agentsRun })).run
+  check('the Start agents run succeeds', await until(async () => (await agentsRunOf()).status, 'succeeded', 60_000), 'succeeded')
+  const agentsDone = await agentsRunOf()
+  const teamStep = agentsDone.steps.find((s) => s.nodeId === 'team') ?? null
+  const teamAgents = teamStep?.outputs?.agents ?? {}
+  check('Start agents waited for all three, each done', Object.entries(teamAgents).map(([key, a]) => [key, a.status]), [['luffy', 'done'], ['franky', 'done'], ['nami', 'done']])
+  const w7Ids = Object.values(teamAgents).map((a) => a.sessionId)
+  const w7Sessions = (await project()).repositories[0].worktrees.find((w) => w.id === w7Main.id)?.sessions ?? []
+  check("…three sessions in the run's worktree, the run's, titled as the step says", w7Ids.map((id) => {
+    const session = w7Sessions.find((s) => s.id === id)
+    return [session?.title ?? null, session?.context?.nodeId ?? null]
+  }), [['Doctor Chopper', 'team'], ['Three agents · team · franky', 'team'], ["Nami's Plan", 'team']])
+  check('…and the step recorded what each got', Object.values(teamStep?.inputs?.agents ?? {}).map((a) => a.prompt), [TYPE_MESSAGE, 'Check the Docker setup on main', 'Plan the work'])
+  const w7Button = agentsDone.steps.find((s) => s.nodeId === 'qb1') ?? null
+  check("Run quick button went to franky's tab", [w7Button?.sessionId === teamAgents.franky?.sessionId, w7Button?.inputs?.agent ?? null, w7Button?.inputs?.text ?? null], [true, 'franky', 'Plan ENG-9 on main'])
+  check('…and franky read it', await until(async () => (await typed()).includes('Plan ENG-9 on main'), true, 30_000), true)
 
   check('no page errors', pageErrors, [])
   check('no error dialogs', (await app.evaluate(() => globalThis.__dialogs)).filter((d) => d.type === 'error'), [])

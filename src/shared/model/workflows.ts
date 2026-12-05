@@ -37,6 +37,7 @@ export type NodeKind =
   | 'logic.wait'
   | 'action.createWorktree'
   | 'action.startAgent'
+  | 'action.startAgents'
   | 'action.sendPrompt'
   | 'action.shell'
   | 'action.setTag'
@@ -288,6 +289,19 @@ export type WaitCondition =
       /** Set by the engine once the session has been busy (working, attention) since the wait began */
       busySeen?: boolean
     }
+  /**
+   * Start agents (W7a): until every one of its sessions has settled (done, complete, exited; gone or no agent runs it),
+   * or `timeoutAt`. `settled` lists those that have, in about the order they did (those found settled
+   * together, as when the wait begins or after a restart, in `sessionIds` order); stored at once, so a restart keeps them
+   */
+  | {
+      kind: 'sessions'
+      sessionIds: string[]
+      settled: string[]
+      timeoutAt: number
+      /** Never set: the agents are new sessions, so no wait needs them busy first (as Start agent's) */
+      needsBusy?: false
+    }
   /** Wait: until `at` */
   | { kind: 'time'; at: number }
   /** Request decision (W2b): until someone picks an option (workflowRun.answer), or `timeoutAt` */
@@ -439,6 +453,10 @@ export const MAX_KEPT_RUNS = 50
 export const MAX_SHELL_OUTPUT = 64 * 1024
 /** A Decide option's or level's key (it is also the step's port) */
 export const DECIDE_KEY_RE = /^[a-z][a-z0-9_]{0,29}$/
+/** W7a: a Start agents agent's key (`steps.<id>.agents.<key>`, a later step's `agent`) */
+export const AGENT_KEY_RE = /^[a-z][a-z0-9_]{0,23}$/
+/** W7a: [min, max] agents of a Start agents step */
+export const START_AGENTS_LIMITS = [2, 6] as const
 /** Ports every Decide step has: no option may take their names */
 export const DECIDE_RESERVED_KEYS: readonly string[] = ['low_confidence', 'error']
 /** [min, max] options for a choice, levels for a score */

@@ -60,6 +60,11 @@ type SessionEnd = 'done' | 'complete' | 'exited'
 const SETTLED: ReadonlySet<string> = new Set<SessionEnd>(['done', 'complete', 'exited'])
 /** Statuses that show a session took up a prompt: a needsBusy wait resumes only on a settle after one */
 const BUSY: ReadonlySet<string> = new Set(['working', 'attention'])
+/**
+ * W7a: whether a `sessions` wait counts this session as settled: gone, settled (done, complete, exited), or no agent runs
+ * it (stopped, or not resumed since a restart). A session wait's rule without needsBusy
+ */
+const sessionEnded = (found: { status: string; running: boolean } | undefined): boolean => !found || SETTLED.has(found.status) || !found.running
 const MAX_TIMER_MS = 2 ** 31 - 1
 /** W5: a run reuses its ticket or PR read for this long */
 export const READ_CACHE_MS = 30_000
@@ -238,6 +243,11 @@ export class WorkflowEngine {
     if (this.stopped) return
     for (const run of this.deps.runs.active()) {
       const wait = run.wait
+      // W7a: one of a Start agents step's sessions settled
+      if (run.projectId === projectId && run.status === 'waiting' && wait?.kind === 'sessions') {
+        if (SETTLED.has(status)) this.settle(run, [sessionId])
+        continue
+      }
       if (run.projectId !== projectId || run.status !== 'waiting' || wait?.kind !== 'session' || wait.sessionId !== sessionId) continue
       if (BUSY.has(status) && wait.needsBusy && !wait.busySeen) {
         wait.busySeen = true
@@ -247,6 +257,21 @@ export class WorkflowEngine {
         this.resume(run, { kind: 'session', status: status as SessionEnd })
       }
     }
+  }
+
+  /**
+   * W7a: sessions of the run's `sessions` wait settled. Stored at once (a restart keeps them settled); once all have, the
+   * step resumes. Sessions the wait doesn't have, or has already, change nothing
+   */
+  private settle(run: WorkflowRun, ids: readonly string[]): void {
+    const wait = run.wait
+    if (wait?.kind !== 'sessions') return
+    const fresh = ids.filter((id, i) => wait.sessionIds.includes(id) && !wait.settled.includes(id) && ids.indexOf(id) === i)
+    if (fresh.length === 0) return
+    wait.settled = [...wait.settled, ...fresh]
+    // Saved before resume: resume re-reads the run from the store
+    this.save(run)
+    if (wait.sessionIds.every((id) => wait.settled.includes(id))) this.resume(run, { kind: 'sessions' })
   }
 
   /**
@@ -619,7 +644,9 @@ export class WorkflowEngine {
   /**
    * Arms the run's timer and, for a session wait, resumes at once if the session has already settled
    * (for a needsBusy wait, only once it has been busy since the wait began), has exited (no agent runs
-   * it: after a restart too) or is gone; a session already busy counts as busy seen.
+   * it: after a restart too) or is gone; a session already busy counts as busy seen. W7a: for a `sessions` wait, every
+   * session not yet settled that has already settled, exited or is gone counts as settled at once (and resumes it when
+   * that was the last).
    */
   private arm(run: WorkflowRun): void {
     const wait = run.wait
@@ -644,6 +671,12 @@ export class WorkflowEngine {
         wait.busySeen = true
         this.save(run)
       }
+    }
+    if (wait.kind === 'sessions') {
+      // W7a: sessions that settled before the wait began or while the server was down, or that are gone or no agent runs,
+      // count now; those already settled stay so (after a restart too)
+      const ended = wait.sessionIds.filter((id) => !wait.settled.includes(id) && sessionEnded(this.deps.env.sessionStatus(run.projectId, id)))
+      if (ended.length > 0) this.settle(run, ended)
     }
     if (wait.kind === 'primary') {
       // W6b: its timer is its time limit (above); its turn comes from the poll and worktree changes
@@ -679,7 +712,8 @@ export class WorkflowEngine {
       if (event.kind === 'decision' && event.answeredBy) step.answeredBy = event.answeredBy
       try {
         const handler = this.handlers[node.kind]
-        const result: NodeResult = handler.resume ? handler.resume(this.contextFor(run, node), event) : { port: 'next' }
+        // W7a: the handler sees the wait it left (a `sessions` wait's settled sessions)
+        const result: NodeResult = handler.resume ? handler.resume({ ...this.contextFor(run, node), ...(wait ? { wait } : {}) }, event) : { port: 'next' }
         this.apply(run, node, step, result)
       } catch (err) {
         this.failStep(run, node, step, err)
