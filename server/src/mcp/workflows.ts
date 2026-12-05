@@ -8,6 +8,7 @@ import { referenceProblems, validateWorkflow, workflowRefsOf } from '../../../sr
 import { codedError } from '../errors.ts'
 import { pendingDecisionsOf } from '../workflows/engine.ts'
 import { subjectWorktree } from '../workflows/values.ts'
+import { FINDING_STEPS, findingsAt } from '../../../src/shared/workflows/findings.ts'
 
 const bad = (message: string): Error => codedError('BAD_REQUEST', message)
 const iso = (ms: number): string => new Date(ms).toISOString()
@@ -145,6 +146,13 @@ function callerOf(by: { terminalId?: string; sessionTitle?: string; reason?: str
  * last steps (at most MAX_SHOWN_STEPS, and as many of the newest as fit in MAX_STEPS_JSON characters of
  * JSON), and the decision it waits on
  */
+/** W7b: a Start agent(s) record's findings (its pass), cut as the run's other data; none when it has none or isn't one */
+function findingsOfStep(run: WorkflowRun, index: number): { findings?: unknown } {
+  if (!FINDING_STEPS.includes(run.steps[index].kind)) return {}
+  const found = findingsAt(run, index)
+  return found.total > 0 ? { findings: cutStrings(found) } : {}
+}
+
 export function describeRun(project: Project, run: WorkflowRun) {
   const first = Math.max(0, run.steps.length - MAX_SHOWN_STEPS)
   const decision = waitingDecision(run)
@@ -158,6 +166,9 @@ export function describeRun(project: Project, run: WorkflowRun) {
       ...(s.port ? { port: s.port } : {}),
       ...(s.inputs ? { inputs: cutStrings(s.inputs) } : {}),
       ...(s.outputs ? { outputs: cutStrings(s.outputs) } : {}),
+      // W7b: the findings its agents reported; Work through findings' place (its worked ids as stored)
+      ...findingsOfStep(run, first + i),
+      ...(s.progress ? { progress: cutStrings(s.progress) } : {}),
       ...(s.error ? { error: cutText(s.error) } : {}),
       ...(s.sessionId ? { sessionId: s.sessionId } : {}),
       ...(s.answeredBy ? { answeredBy: { kind: s.answeredBy.kind, ...callerOf(s.answeredBy) } } : {}),
@@ -167,7 +178,10 @@ export function describeRun(project: Project, run: WorkflowRun) {
     }
     // A step too big for the whole budget on its own keeps its record but not its inputs and outputs
     return JSON.stringify(step).length > MAX_STEPS_JSON
-      ? { ...step, ...(s.inputs ? { inputs: '… (cut: too large)' } : {}), ...(s.outputs ? { outputs: '… (cut: too large)' } : {}) }
+      ? {
+          ...step, ...(s.inputs ? { inputs: '… (cut: too large)' } : {}), ...(s.outputs ? { outputs: '… (cut: too large)' } : {}),
+          ...('findings' in step ? { findings: '… (cut: too large)' } : {})
+        }
       : step
   })
   // The newest steps that fit the budget; the older ones are left out with the rest

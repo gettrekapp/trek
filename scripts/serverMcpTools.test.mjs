@@ -1744,6 +1744,25 @@ test('the workflow read tools say so on a server without workflows', async (t) =
   }
 })
 
+test('get_workflow_run: a Start agents step lists its findings; Work through findings its progress (W7b)', async (t) => {
+  const s = await workflowSetup(t)
+  const steps = [
+    { nodeId: 'team', kind: 'action.startAgents', status: 'succeeded', port: 'next', outputs: { agents: { luffy: { sessionId: 's1', status: 'done' } } }, startedAt: 1000, endedAt: 1001 },
+    { nodeId: 'fix', kind: 'action.workFindings', status: 'succeeded', port: 'next', outputs: { done: 1, total: 1, sessionId: 's4' }, progress: { index: 1, total: 1 }, startedAt: 1002, endedAt: 1003 },
+    { nodeId: 'quiet', kind: 'action.startAgent', status: 'succeeded', port: 'next', sessionId: 's5', outputs: { sessionId: 's5', status: 'done' }, startedAt: 1004, endedAt: 1005 }
+  ]
+  const findings = [{ id: 'f1', nodeId: 'team', pass: 0, sessionId: 's1', agent: 'luffy', severity: 'critical', title: 'SQL injection', file: 'a.ts', line: 3, at: 1000 }]
+  s.workflowRuns.save(storedRun(s.projectId, 'found', steps, { findings }))
+  const got = await s.call('get_workflow_run', { runId: 'found' })
+  assert.deepEqual(got.steps[0].findings, { critical: 1, important: 0, minor: 0, total: 1, items: [{ severity: 'critical', title: 'SQL injection', detail: '', file: 'a.ts', line: 3, agent: 'luffy' }] })
+  assert.deepEqual(got.steps[1].progress, { index: 1, total: 1 })
+  assert.equal(Object.hasOwn(got.steps[2], 'findings'), false, 'none: left out')
+  // The worked list's ids, as stored
+  steps[1].progress = { index: 1, total: 1, ids: ['f1'] }
+  s.workflowRuns.save(storedRun(s.projectId, 'found2', steps, { findings }))
+  assert.deepEqual((await s.call('get_workflow_run', { runId: 'found2' })).steps[1].progress, { index: 1, total: 1, ids: ['f1'] })
+})
+
 /** A session a run's Start agent step started: its context names the run (as env.startSession sets it) */
 const runSession = (s, { workflowId, runId, id = 'wf-agent' }) => s.projects.apply(s.projectId, (d) => {
   d.repositories[0].worktrees[0].sessions.push({ id, title: 'Release agent', llm: { provider: 'claude' }, queue: [], status: 'idle', context: { kind: 'workflow', workflowId, runId, nodeId: 'a' } })
