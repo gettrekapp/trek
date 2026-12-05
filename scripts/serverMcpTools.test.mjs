@@ -1956,3 +1956,17 @@ test("run_workflow's chain follows run ids: with A's session closed, B's agent s
   const plain = await s.call('run_workflow', { workflow: b, terminalId: 'term-1', runId: runA.runId })
   assert.deepEqual(s.workflowRuns.get(s.projectId, plain.runId).startedBy, { terminalId: 'term-1', sessionTitle: 'Fix login' }, 'a runId argument is not read')
 })
+
+test("list_workflows (W6a): names a quick button the project lost since the save; runnable still follows run_workflow, which starts it", async (t) => {
+  const s = await workflowSetup(t)
+  s.projects.apply(s.projectId, (d) => { d.settings.terminalButtons = [{ id: 'qb1', label: 'Fix', text: 'Fix it' }] })
+  const id = await s.save({
+    name: 'Quick', nodes: [wfNode('t', 'trigger.manual'), wfNode('q', 'action.quickButton', { buttonId: 'qb1', where: 'new' }), wfNode('end', 'logic.end')],
+    edges: [wfEdge('t', 'next', 'q'), wfEdge('q', 'next', 'end')]
+  })
+  let [listed] = await s.call('list_workflows', {})
+  assert.deepEqual([listed.id, listed.enabled, listed.runnable, listed.problems], [id, true, true, undefined])
+  s.projects.apply(s.projectId, (d) => { d.settings.terminalButtons = [] })
+  ;[listed] = await s.call('list_workflows', {})
+  assert.deepEqual([listed.enabled, listed.runnable, listed.problems], [true, true, ["q: that quick button isn't in this project"]])
+})

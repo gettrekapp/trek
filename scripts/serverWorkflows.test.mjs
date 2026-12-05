@@ -507,3 +507,41 @@ test('W4a: an MCP caller\'s session id and title and its reason are bounded as h
   assert.equal((await s.call('workflowRun.cancel', { runId: second }, long)).ok, true)
   assert.deepEqual((await s.call('workflowRun.get', { runId: second })).result.run.cancelledBy, bounded)
 })
+
+test('workflow.save (W6a): a step naming a quick button, session type or custom tag the project lacks is a problem; a run starts anyway and the step fails', async () => {
+  const s = setup()
+  s.projects.apply('p1', (d) => {
+    d.settings.terminalButtons = [{ id: 'qb1', label: 'Fix', text: 'Fix {TICKET}' }]
+    d.settings.sessionTypes = [{ id: 'st1', name: 'Review', systemPrompt: '' }]
+    d.settings.customTags = [{ id: 'ct1', name: 'Hot', color: '#ff0000' }]
+  })
+  const flow = (config) => draft({
+    nodes: [node('t', 'trigger.manual'), node('q', 'action.quickButton', { where: 'new', ...config }), node('end', 'logic.end')],
+    edges: [{ id: 'e1', from: { node: 't', port: 'next' }, to: { node: 'q' } }, { id: 'e2', from: { node: 'q', port: 'next' }, to: { node: 'end' } }]
+  })
+  const gone = await s.call('workflow.save', { workflow: flow({ buttonId: 'gone' }) })
+  assert.deepEqual(gone.result.problems, [{ severity: 'error', nodeId: 'q', field: 'buttonId', message: "that quick button isn't in this project" }])
+  assert.equal(s.projects.require('p1').workflows.find((w) => w.id === gone.result.id).enabled, false)
+  const unfilled = await s.call('workflow.save', { workflow: flow({ buttonId: 'qb1' }) })
+  assert.deepEqual(unfilled.result.problems.map((p) => [p.severity, p.field]), [['error', 'inputs.TICKET']])
+  const ok = await s.call('workflow.save', { workflow: flow({ buttonId: 'qb1', inputs: { TICKET: 'ENG-1' } }) })
+  assert.deepEqual(ok.result.problems, [])
+  assert.equal(s.projects.require('p1').workflows.find((w) => w.id === ok.result.id).enabled, true)
+  // Session type and custom tags
+  const typed = await s.call('workflow.save', { workflow: draft({
+    nodes: [node('t', 'trigger.manual'), node('a', 'action.startAgent', { prompt: 'hi', sessionTypeId: 'nope' }), node('c', 'action.customTags', { add: ['ct1', 'zz'], remove: [] }), node('end', 'logic.end')],
+    edges: [{ id: 'e1', from: { node: 't', port: 'next' }, to: { node: 'a' } }, { id: 'e2', from: { node: 'a', port: 'next' }, to: { node: 'c' } }, { id: 'e3', from: { node: 'c', port: 'next' }, to: { node: 'end' } }]
+  }) })
+  assert.deepEqual(typed.result.problems.map((p) => [p.severity, p.nodeId, p.field, p.message]), [
+    ['error', 'a', 'sessionTypeId', "that session type isn't in this project"],
+    ['warning', 'c', 'add', "a tag isn't in this project any more (zz)"]
+  ])
+  // The button deleted after the save: a run by hand starts, and the step fails
+  s.projects.apply('p1', (d) => { d.settings.terminalButtons = [] })
+  const ran = await s.call('workflow.run', { workflowId: ok.result.id, worktreeId: 'wt1' })
+  assert.equal(ran.ok, true, JSON.stringify(ran))
+  const run = await s.workflows.settled('p1', ran.result.runId)
+  assert.equal(run.status, 'failed')
+  const step = run.steps.find((x) => x.nodeId === 'q')
+  assert.deepEqual([step.status, step.error], ['failed', "the quick button qb1 isn't in this project any more"])
+})

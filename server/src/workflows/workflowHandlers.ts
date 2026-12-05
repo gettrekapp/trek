@@ -14,7 +14,7 @@ import { decideAvailability } from './decideStatus.ts'
 import { ticketStatuses } from './ticketWrites.ts'
 import { branchTicket } from './ticketWatch.ts'
 import { summaryOf, type WorkflowEngine } from './engine.ts'
-import { checkWorkflowInput, deleteWorkflow, findWorkflow, saveWorkflow } from './model.ts'
+import { checkWorkflowInput, deleteWorkflow, findWorkflow, saveWorkflow, workflowRefsOf } from './model.ts'
 import { isActive, type WorkflowRunStore } from './runStore.ts'
 
 type Handler = (params: any, ctx: V2Context) => unknown
@@ -98,7 +98,9 @@ export const workflowHandlers: Record<string, Handler> = {
     let saved: Workflow | undefined
     const result = ctx.projects.apply(projectId, (d) => {
       const stored = input.id === undefined ? undefined : d.workflows?.find((w) => w.id === input.id)
-      const { list, id, problems, changed } = saveWorkflow(d.workflows ?? [], input, now(ctx), ctx.projects.newId, input.id === undefined ? undefined : expected)
+      const { list, id, problems, changed } = saveWorkflow(
+        d.workflows ?? [], input, now(ctx), ctx.projects.newId, input.id === undefined ? undefined : expected, workflowRefsOf(d.settings)
+      )
       const version = list.find((w) => w.id === id)!.version
       if (!changed) return { id, version, problems }
       d.workflows = list
