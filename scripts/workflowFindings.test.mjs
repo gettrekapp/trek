@@ -9,6 +9,8 @@ import {
 } from '../src/shared/workflows/findings.ts'
 import { FINDING_SEVERITIES, MAX_RUN_FINDINGS, WORK_FINDINGS_DEFAULT_PROMPT } from '../src/shared/model/workflows.ts'
 import { KIND_LINES, PALETTE, defaultConfig, newNodeId, paletteGroups } from '../src/renderer/src/workflowGraph.ts'
+import { findingFromToggled, nodeSummary, severitiesToggled, workFindingsWherePicked } from '../src/renderer/src/workflows.ts'
+import { findingSources, scopeForStep, scopePaths } from '../src/renderer/src/workflowScope.ts'
 
 const node = (id, kind, config = {}, extra = {}) => ({ id, kind, position: { x: 0, y: 0 }, config, ...extra })
 const edge = (from, port, to) => ({ id: `${from}-${port}`, from: { node: from, port }, to: { node: to } })
@@ -194,4 +196,31 @@ test('the palette: Work through findings after Start agents, offered only with w
   assert.deepEqual(defaultConfig('action.workFindings', { repositoryIds: [], tagIds: [] }), { from: [], severities: ['critical', 'important'], where: 'new', prompt: WORK_FINDINGS_DEFAULT_PROMPT })
   assert.equal(newNodeId('action.workFindings', []), 'fix1')
   assert.equal(KIND_LINES['action.workFindings'], 'Sends each finding to an agent to fix')
+})
+
+// ---- The desktop editor (Task 6) ----
+
+test("the editor's helpers: from and severities toggled, where picked (the other place's settings go)", () => {
+  assert.deepEqual(findingFromToggled(['a'], 'b', true), ['a', 'b'])
+  assert.deepEqual(findingFromToggled(['a', 'b'], 'a', false), ['b'])
+  assert.deepEqual(findingFromToggled(['a'], 'a', true), ['a'])
+  assert.deepEqual(severitiesToggled(['important'], 'critical', true), ['critical', 'important'])
+  assert.deepEqual(severitiesToggled(['critical', 'important'], 'critical', false), ['important'])
+  assert.deepEqual(workFindingsWherePicked({ where: 'new', sessionTypeId: 'fixer', title: 'T', llm: { provider: 'claude' } }, 'step'), { where: 'step', sessionTypeId: undefined, title: undefined, llm: undefined })
+  assert.deepEqual(workFindingsWherePicked({ where: 'step', stepFrom: 'team', agent: 'luffy' }, 'new'), { where: 'new', stepFrom: undefined, agent: undefined })
+  assert.deepEqual(workFindingsWherePicked({ where: 'new' }, 'step'), { where: 'step' })
+})
+
+test("Work through findings' card line", () => {
+  assert.equal(nodeSummary(fix()), 'Critical, important from team in a new tab')
+  assert.equal(nodeSummary(fix({ from: ['team', 'one'], severities: ['minor'], where: 'step', stepFrom: 'team', agent: 'franky' })), "Minor from team, one in team's tab (franky)")
+  assert.equal(nodeSummary(fix({ from: [] })), 'No steps yet')
+})
+
+test("the property list: a Start agent's findings; finding.* only in Work through findings' prompt (findingSources lists the steps)", () => {
+  const draft = { ...line([team(), node('one', 'action.startAgent', { prompt: 'x' }), fix()]) }
+  const paths = scopePaths(scopeForStep(draft, 'fix')).map((p) => p.path)
+  assert.ok(paths.includes('steps.team.findings.critical') && paths.includes('steps.one.findings.total') && paths.includes('steps.team.findings.items'))
+  assert.equal(paths.some((p) => p.startsWith('finding.')), false)
+  assert.deepEqual(findingSources(draft, 'fix'), [{ id: 'team', label: 'Start agents · team' }, { id: 'one', label: 'Start agent · one' }])
 })
