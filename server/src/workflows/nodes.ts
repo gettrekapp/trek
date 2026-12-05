@@ -9,7 +9,7 @@ import { evalExpr } from '../../../src/shared/workflows/expr.ts'
 import { renderShellCommand, renderTemplate } from '../../../src/shared/workflows/template.ts'
 import { subjectWorktree } from './values.ts'
 import { resolveDecideProvider, type DecideAvailability } from '../../../src/shared/workflows/validate.ts'
-import { decideKeys, idList, isObject, requestOptions } from '../../../src/shared/workflows/registry.ts'
+import { decideKeys, idList, isObject, requestOptions, startAgentsRows } from '../../../src/shared/workflows/registry.ts'
 import { quickButtonOf, quickButtonText } from '../../../src/shared/workflows/quickButton.ts'
 import { JEV_NEEDS_KEY, afterJevFailed, agentPrompt, agentRetryPrompt, decideStateOf, fromJev, jevQuestion, parseAgentReply, type DecideAnswer } from '../../../src/shared/workflows/decide.ts'
 import { DEFAULT_AGENT_ID } from '../../../src/shared/plugins/agents.ts'
@@ -293,6 +293,97 @@ const resumeSessionStep = (ctx: NodeRunContext, event: WaitEvent): NodeResult =>
   if (event.kind === 'timeout') throw new StepError(`the agent did not finish within ${mins} minutes`, { status: 'timeout', ...(sessionId ? { sessionId } : {}) })
   if (!sessionId) throw new StepError('this step started no session')
   return { port: 'next', outputs: { sessionId, status: event.kind === 'session' ? event.status : 'done' } }
+}
+
+/** W7a: a Start agents step's agents as its outputs record them: key → { sessionId, status } (malformed entries left out) */
+export function agentsOf(outputs: Record<string, unknown> | undefined): Record<string, { sessionId: string; status: string }> {
+  const raw = outputs?.agents
+  if (!isObject(raw)) return {}
+  return Object.fromEntries(Object.entries(raw).flatMap(([key, a]) => (isObject(a) && typeof a.sessionId === 'string' ? [[key, { sessionId: a.sessionId, status: str(a.status) }]] : [])))
+}
+
+/** W7a: a settled agent's status from its session now: its settled status; one busy again `done`; gone or no agent runs it `exited` */
+function endedStatus(found: { status: string; running: boolean } | undefined): string {
+  if (!found) return 'exited'
+  if (found.status === 'done' || found.status === 'complete' || found.status === 'exited') return found.status
+  return found.running ? 'done' : 'exited'
+}
+
+/** W7a: "luffy", "luffy and franky", "luffy, franky and nami" */
+function keysText(keys: readonly string[]): string {
+  if (keys.length === 0) return 'the agents'
+  if (keys.length === 1) return keys[0]
+  return `${keys.slice(0, -1).join(', ')} and ${keys[keys.length - 1]}`
+}
+
+/**
+ * Start agents (W7a, PROTOCOL.md "Start agents"): 2–6 agents, each started as Start agent starts one, all before the step
+ * waits. Every agent is made ready first (its type looked up, its prompt and title rendered), so a gone type starts none;
+ * a start that throws leaves the ones before it running and fails the step with them on its record. `outputs.agents` is
+ * recorded at once (status `started`); with Wait the step waits for all of them (`sessions`) and the statuses are filled in
+ * when it resumes.
+ */
+const startAgents: NodeHandler = {
+  run: async (ctx) => {
+    const c = ctx.node.config
+    // As Start agent (W6a): where 'global' starts Global tabs even when the run has a worktree; no worktree, Global tabs too
+    const global = c.where === 'global'
+    const found = global ? undefined : subjectWorktree(ctx.project, ctx.run.subject)
+    if (!global && (ctx.run.subject || lostWorktree(ctx.run)) && !found) throw new StepError("this run's worktree is gone")
+    const types = ctx.project.settings.sessionTypes ?? []
+    const ready = startAgentsRows(c).map((a) => {
+      try {
+        const typeId = typeof a.sessionTypeId === 'string' && a.sessionTypeId !== '' ? a.sessionTypeId : undefined
+        const type = typeId !== undefined ? types.find((t) => t.id === typeId) : undefined
+        if (typeId !== undefined && !type) throw new StepError(`the session type ${typeId} isn't in this project any more`)
+        const rendered = renderTemplate(a.prompt, ctx.values)
+        const prompt = typeId !== undefined && rendered.trim() === '' ? undefined : rendered
+        const titled = a.title ? oneLineTitle(renderTemplate(a.title, ctx.values)) : ''
+        const title = titled !== '' ? titled : typeId !== undefined ? undefined : oneLineTitle(`${ctx.run.workflowName} · ${ctx.node.id} · ${a.key}`)
+        return { key: a.key, typeId, type, prompt, title, llm: a.llm }
+      } catch (err) {
+        throw new StepError(`couldn't start ${a.key}: ${messageOf(err)}`)
+      }
+    })
+    const started: [string, { sessionId: string; status: string }][] = []
+    for (const a of ready) {
+      let sessionId: string
+      try {
+        sessionId = ctx.env.startSession({
+          projectId: ctx.project.id, worktreeId: found ? found.worktree.id : null,
+          ...(a.title !== undefined ? { title: a.title } : {}), ...(a.prompt !== undefined ? { prompt: a.prompt } : {}),
+          ...(a.llm !== undefined ? { llm: a.llm } : {}), ...(a.typeId !== undefined ? { sessionTypeId: a.typeId } : {}),
+          context: { kind: 'workflow', workflowId: ctx.run.workflowId, runId: ctx.run.id, nodeId: ctx.node.id },
+          reason: reasonOf(ctx)
+        })
+      } catch (err) {
+        // The agents already started keep running (as the spec says); the step's record lists them
+        throw new StepError(`couldn't start ${a.key}: ${messageOf(err)}`, started.length > 0 ? { agents: Object.fromEntries(started) } : undefined)
+      }
+      started.push([a.key, { sessionId, status: 'started' }])
+    }
+    // What each session got: the type's first message and name stand in for an empty prompt and title (as Start agent's)
+    const inputs = {
+      agents: Object.fromEntries(ready.map((a) => [a.key, { prompt: a.prompt ?? a.type?.initialMessage ?? '', title: a.title ?? a.type?.name ?? '', ...(a.typeId !== undefined ? { sessionTypeId: a.typeId } : {}) }])),
+      ...(global ? { where: 'global' } : {})
+    }
+    const outputs = { agents: Object.fromEntries(started) }
+    if (c.wait !== true) return { port: 'next', inputs, outputs }
+    const timeoutAt = ctx.env.now() + minutes(c.timeoutMinutes, 60) * 60_000
+    return { wait: { kind: 'sessions', sessionIds: started.map(([, a]) => a.sessionId), settled: [], timeoutAt }, inputs, outputs }
+  },
+  resume: (ctx, event) => {
+    const agents = agentsOf(ctx.run.steps?.findLast((s) => s.nodeId === ctx.node.id)?.outputs)
+    const settled = ctx.wait?.kind === 'sessions' ? ctx.wait.settled : []
+    const statusOf = (sessionId: string): string => endedStatus(ctx.env.sessionStatus(ctx.project.id, sessionId))
+    if (event.kind === 'timeout') {
+      const late = Object.entries(agents).filter(([, a]) => !settled.includes(a.sessionId)).map(([key]) => key)
+      const out = Object.fromEntries(Object.entries(agents).map(([key, a]) => [key, { sessionId: a.sessionId, status: settled.includes(a.sessionId) ? statusOf(a.sessionId) : 'timeout' }]))
+      const n = minutes(ctx.node.config.timeoutMinutes, 60)
+      throw new StepError(`${keysText(late)} didn't finish within ${n} ${n === 1 ? 'minute' : 'minutes'}`, { agents: out })
+    }
+    return { port: 'next', outputs: { agents: Object.fromEntries(Object.entries(agents).map(([key, a]) => [key, { sessionId: a.sessionId, status: statusOf(a.sessionId) }])) } }
+  }
 }
 
 /**
@@ -690,8 +781,8 @@ export const NODE_HANDLERS: Record<NodeKind, NodeHandler> = {
     },
     resume: resumeSessionStep
   },
-  // W7a: built in Task 3 of the W7a plan
-  'action.startAgents': { run: async () => { throw new StepError("Start agents isn't built yet") } },
+  // W7a
+  'action.startAgents': startAgents,
   'action.sendPrompt': {
     run: async (ctx) => {
       const c = ctx.node.config

@@ -156,3 +156,106 @@ test('a sessions wait: a cancelled run ignores later settles', async () => {
   const stored = s.runs.get('p1', r.id)
   assert.deepEqual([stored.status, stored.wait], ['cancelled', undefined])
 })
+
+// ---- The Start agents handler (Task 3) ----
+
+test('Start agents starts every agent, in order, before it waits; records what each got and its session', async () => {
+  const s = setup([line([team({ agents: [
+    { key: 'luffy', sessionTypeId: 'reviewer', prompt: '' },
+    { key: 'franky', prompt: 'Docker on {{ worktree.branch }}', llm: { provider: 'codex' } },
+    { key: 'nami', prompt: 'Plan it', title: "Nami's {{ worktree.branch }}" }
+  ], wait: true })])])
+  const r = await s.run()
+  assert.equal(r.status, 'waiting', r.error)
+  assert.deepEqual(s.started.map((p) => [p.worktreeId, p.sessionTypeId, p.prompt, p.title, p.llm]), [
+    ['wt1', 'reviewer', undefined, undefined, undefined],
+    ['wt1', undefined, 'Docker on x', 'Ship · team · franky', { provider: 'codex' }],
+    ['wt1', undefined, 'Plan it', "Nami's x", undefined]
+  ])
+  for (const p of s.started) assert.deepEqual(p.context, { kind: 'workflow', workflowId: 'w1', runId: r.id, nodeId: 'team' })
+  assert.deepEqual(r.wait, { kind: 'sessions', sessionIds: ['s1', 's2', 's3'], settled: [], timeoutAt: 1_000 + 60 * 60_000 })
+  const step = r.steps[1]
+  assert.deepEqual(step.inputs, { agents: {
+    luffy: { prompt: 'Review it', title: 'Luffy Reviewer', sessionTypeId: 'reviewer' },
+    franky: { prompt: 'Docker on x', title: 'Ship · team · franky' },
+    nami: { prompt: 'Plan it', title: "Nami's x" }
+  } })
+  assert.deepEqual(step.outputs, { agents: { luffy: { sessionId: 's1', status: 'started' }, franky: { sessionId: 's2', status: 'started' }, nami: { sessionId: 's3', status: 'started' } } })
+  assert.equal(step.sessionId, undefined)
+})
+
+test("Start agents: once all settle, each agent's status is its session's (busy again: done; gone or stopped: exited)", async () => {
+  const s = setup([line([team()])])
+  const r = await s.run()
+  s.statuses.set('s1', 'done')
+  s.engine.onSessionStatus('p1', 's1', 'done')
+  s.statuses.set('s1', 'working')
+  s.statuses.set('s2', 'complete')
+  s.engine.onSessionStatus('p1', 's2', 'complete')
+  s.statuses.set('s3', 'gone')
+  s.engine.onSessionStatus('p1', 's3', 'exited')
+  const done = await s.engine.settled('p1', r.id)
+  assert.equal(done.status, 'succeeded', done.error)
+  assert.deepEqual(done.steps[1].outputs, { agents: { luffy: { sessionId: 's1', status: 'done' }, franky: { sessionId: 's2', status: 'complete' }, nami: { sessionId: 's3', status: 'exited' } } })
+})
+
+test("Start agents: the timeout names the agents that hadn't finished; theirs is timeout", async () => {
+  const s = setup([line([team(three({ timeoutMinutes: 1 }))])])
+  const r = await s.run()
+  s.statuses.set('s2', 'done')
+  s.engine.onSessionStatus('p1', 's2', 'done')
+  await s.tick(60_000)
+  const ended = await s.engine.settled('p1', r.id)
+  assert.deepEqual([ended.status, ended.error], ['failed', "team: luffy and nami didn't finish within 1 minute"])
+  assert.deepEqual(ended.steps[1].outputs, { agents: { luffy: { sessionId: 's1', status: 'timeout' }, franky: { sessionId: 's2', status: 'done' }, nami: { sessionId: 's3', status: 'timeout' } } })
+
+  const one = setup([line([team(three({ timeoutMinutes: 2 }))])])
+  const r1 = await one.run()
+  for (const id of ['s2', 's3']) { one.statuses.set(id, 'done'); one.engine.onSessionStatus('p1', id, 'done') }
+  await one.tick(2 * 60_000)
+  assert.equal((await one.engine.settled('p1', r1.id)).error, "team: luffy didn't finish within 2 minutes")
+
+  const all = setup([line([team()])])
+  const r3 = await all.run()
+  await all.tick(60 * 60_000)
+  assert.equal((await all.engine.settled('p1', r3.id)).error, "team: luffy, franky and nami didn't finish within 60 minutes")
+})
+
+test('Start agents without Wait goes on at once; Global starts every agent in the Global panel', async () => {
+  const s = setup([line([team(three({ wait: false, where: 'global' }))])])
+  const r = await s.run()
+  assert.equal(r.status, 'succeeded', r.error)
+  assert.deepEqual(s.started.map((p) => p.worktreeId), [null, null, null])
+  assert.deepEqual(r.steps[1].outputs.agents.nami, { sessionId: 's3', status: 'started' })
+  assert.equal(r.steps[1].inputs.where, 'global')
+  assert.deepEqual(s.project().globalSessions.map((x) => x.id), ['s1', 's2', 's3'])
+})
+
+test("Start agents: a start that fails fails the step; the agents already started keep running and are on its record", async () => {
+  const s = setup([line([team()])], { startFails: (p) => p.title === 'Ship · team · franky' })
+  const r = await s.run()
+  assert.deepEqual([r.status, r.error], ['failed', "team: couldn't start franky: no agent CLI"])
+  assert.deepEqual(s.started.map((p) => p.title), ['Ship · team · luffy'])
+  assert.deepEqual(r.steps[1].outputs, { agents: { luffy: { sessionId: 's1', status: 'started' } } })
+  assert.deepEqual(s.project().repositories[0].worktrees[0].sessions.map((x) => x.id), ['s1'])
+
+  const first = setup([line([team()])], { startFails: () => true })
+  const r1 = await first.run()
+  assert.deepEqual([r1.error, r1.steps[1].outputs], ["team: couldn't start luffy: no agent CLI", undefined])
+})
+
+test('Start agents: a session type gone from the project fails the step before any agent starts', async () => {
+  const s = setup([line([team({ agents: [{ key: 'luffy', prompt: 'x' }, { key: 'nami', sessionTypeId: 'gone', prompt: '' }] })])])
+  const r = await s.run()
+  assert.deepEqual([r.status, r.error], ['failed', "team: couldn't start nami: the session type gone isn't in this project any more"])
+  assert.equal(s.started.length, 0)
+})
+
+test("Start agents: a run whose worktree is gone fails the step", async () => {
+  const s = setup([line([team()])])
+  const id = s.engine.start('p1', 'w1', { subject: SUBJECT, inputs: {}, by: 'user' }).id
+  s.projects.apply('p1', (d) => { d.repositories[0].worktrees = [] })
+  const r = await s.engine.settled('p1', id)
+  assert.deepEqual([r.status, r.error], ['failed', "team: this run's worktree is gone"])
+  assert.equal(s.started.length, 0)
+})
