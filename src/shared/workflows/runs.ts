@@ -1,7 +1,7 @@
 // What a client says about a workflow run and what its Run form sends (W4b: the desktop's Workflows page
 // and the phone's Workflows screens use the same words and the same input rules). Pure and
 // dependency-free beyond the model, so the phone imports it (scripts/sharedForMobile.test.mjs).
-import type { RunBy, StepRecord, WorkflowInput, WorkflowRun, WorkflowRunSummary } from '../model/workflows.ts'
+import type { RunBy, StepRecord, WaitCondition, WorkflowInput, WorkflowRun, WorkflowRunSummary } from '../model/workflows.ts'
 import { MAX_RUN_INPUT_TEXT } from '../model/workflows.ts'
 
 const STARTED_BY: Record<RunBy, string> = {
@@ -112,4 +112,34 @@ export function primaryLines(run: Pick<WorkflowRun, 'status' | 'primary' | 'wait
     lines.push(wait.position !== undefined ? `Waiting for the main checkout (${ordinal(wait.position)} in line)` : 'Waiting for the main checkout')
   }
   return lines
+}
+
+/** W7a: a Start agents step's agents and their sessions, as its outputs record them, in order; malformed entries left out */
+export function agentSessionsOf(outputs: Record<string, unknown> | undefined): { key: string; sessionId: string; status: string }[] {
+  const agents = outputs?.agents
+  if (!agents || typeof agents !== 'object' || Array.isArray(agents)) return []
+  return Object.entries(agents as Record<string, unknown>).flatMap(([key, a]) => {
+    if (!a || typeof a !== 'object') return []
+    const { sessionId, status } = a as { sessionId?: unknown; status?: unknown }
+    return typeof sessionId === 'string' ? [{ key, sessionId, status: typeof status === 'string' ? status : '' }] : []
+  })
+}
+
+const AGENT_ENDED: ReadonlySet<string> = new Set(['done', 'complete', 'exited'])
+
+/**
+ * W7a: a Start agents step's line, for the desktop's run view and the phone: "3 agents · all done", "2 of 3 done" (while it
+ * waits, by its `sessions` wait's settled sessions: pass the run's wait for its last step only), "3 agents started" (no
+ * Wait, or a start that failed part way); '' for another kind or a step that recorded no agents
+ */
+export function agentsLabel(step: Pick<StepRecord, 'kind' | 'status' | 'outputs'>, wait?: WaitCondition): string {
+  if (step.kind !== 'action.startAgents') return ''
+  const agents = agentSessionsOf(step.outputs)
+  const n = agents.length
+  if (n === 0) return ''
+  const done = step.status === 'waiting' && wait?.kind === 'sessions' ? agents.filter((a) => wait.settled.includes(a.sessionId)).length : agents.filter((a) => AGENT_ENDED.has(a.status)).length
+  const count = `${n} ${n === 1 ? 'agent' : 'agents'}`
+  if (done === n) return `${count} · all done`
+  if (step.status !== 'waiting' && agents.every((a) => a.status === 'started')) return `${count} started`
+  return `${done} of ${n} done`
 }

@@ -7003,6 +7003,8 @@ span.wf-strip-item { cursor: default; }
 .wf-decide-option-key { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .wf-decide-option-key input, .wf-decide-option-description { width: 100%; min-width: 0; }
 .wf-decide-option-buttons { display: flex; gap: 2px; }
+.wf-agent-row { padding: 8px; border: 1px solid var(--border); border-radius: 6px; }
+.wf-agent-row > legend { padding: 0 4px; }
 .wf-decide-add { align-self: flex-start; }
 .wf-mono { font-family: var(--mono); font-size: 12px; }
 .wf-decide-state-group { display: flex; flex-direction: column; gap: 3px; }

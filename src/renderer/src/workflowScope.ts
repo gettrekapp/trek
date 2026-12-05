@@ -143,12 +143,12 @@ export function fieldProblems(kind: FieldKind, text: string, scope: PropertyType
   return found.map((p) => ({ message: p.message, at: p.at, near: nearText(text, p.at) }))
 }
 
-/** The kinds whose tab a later step can name, with the label a step of each shows without a title (W6a adds Run quick button) */
-const SESSION_SOURCE_LABEL: Partial<Record<string, string>> = { 'action.startAgent': 'Start agent', 'action.quickButton': 'Run quick button' }
+/** The kinds whose tab a later step can name, with the label a step of each shows without a title (W6a adds Run quick button, W7a Start agents) */
+const SESSION_SOURCE_LABEL: Partial<Record<string, string>> = { 'action.startAgent': 'Start agent', 'action.startAgents': 'Start agents', 'action.quickButton': 'Run quick button' }
 
 /**
- * The Start agent and Run quick button steps whose session a Send prompt or a Run quick button at `nodeId` can use:
- * those that succeeded on every path in
+ * The Start agent and Run quick button steps, and Start agents steps (W7a), whose session a Send prompt or a Run quick
+ * button at `nodeId` can use: those that succeeded on every path in
  */
 export function sessionSources(draft: Draft, nodeId: string): { id: string; label: string }[] {
   const scope = scopeAt(draft, nodeId)
@@ -158,7 +158,8 @@ export function sessionSources(draft: Draft, nodeId: string): { id: string; labe
     .filter((n) => SESSION_SOURCE_LABEL[n.kind] !== undefined)
     .filter((n) => {
       const out = steps.fields[n.id]
-      const session = out?.kind === 'object' ? out.fields.sessionId : undefined
+      // W7a: a Start agents step's tabs are its agents' (a later step picks one with `agent`)
+      const session = out?.kind === 'object' ? (n.kind === 'action.startAgents' ? out.fields.agents : out.fields.sessionId) : undefined
       return session !== undefined && !session.nullable
     })
     .map((n) => {

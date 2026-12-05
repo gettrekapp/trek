@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import type { Workflow, WorkflowRun, WorkflowRunSummary } from '../../../shared/model/workflows'
 import { formatWall } from '../../../shared/cron.ts'
-import { primaryLines, readsText } from '../../../shared/workflows/runs.ts'
+import { agentsLabel, primaryLines, readsText } from '../../../shared/workflows/runs.ts'
 import { mergedWorktrees, useAppStore } from '../store'
 import { getBackend } from '../backend'
 import { revealTerminal } from '../terminals'
@@ -294,6 +294,8 @@ function RunView({ runId, workflowId, timeZone, offline, visible, label, onBack 
           <ol className="workflow-run-steps" ref={stepsRef}>
             {stepRows(run).map((s, i) => {
               const reads = readsText(s.reads, at)
+              // W7a: "2 of 3 done": the run's wait belongs to its last step only
+              const agentsText = agentsLabel(run.steps[i], i === run.steps.length - 1 ? run.wait : undefined)
               return (
                 <li key={i} className={`workflow-run-step ${s.status}`} data-node={s.nodeId}>
                   <div className="workflow-step-head">
@@ -303,12 +305,20 @@ function RunView({ runId, workflowId, timeZone, offline, visible, label, onBack 
                       {when(s.startedAt)}
                       {s.endedAt !== undefined ? ` – ${at(s.endedAt)}` : ''}
                       {s.port ? ` · left by ${s.port}` : ''}
+                      {agentsText ? ` · ${agentsText}` : ''}
                     </span>
                     {s.sessionId && Object.hasOwn(terminals, s.sessionId) && (
                       <button type="button" className="link-button" onClick={() => revealTerminal(s.sessionId as string)}>
                         Show session
                       </button>
                     )}
+                    {(s.agents ?? [])
+                      .filter((a) => Object.hasOwn(terminals, a.sessionId))
+                      .map((a) => (
+                        <button key={a.key} type="button" className="link-button" onClick={() => revealTerminal(a.sessionId)}>
+                          Show {a.key}
+                        </button>
+                      ))}
                   </div>
                   {reads && <div className="muted workflow-step-reads">{reads}</div>}
                   {s.error && <div className="error-text">{s.error}</div>}

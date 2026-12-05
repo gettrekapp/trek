@@ -146,3 +146,71 @@ test('the palette: Start agents after Start agent, offered only with workflowAge
   assert.equal(newNodeId('action.startAgents', []), 'agents1')
   assert.equal(KIND_LINES['action.startAgents'], 'Starts 2 to 6 agents at once')
 })
+
+// ---- The desktop (Task 6) ----
+import { agentAdded, agentChanged, agentChoices, agentRemoved, fromPicked, newAgentKey, nodeSummary, quickButtonFromChanged, quickButtonWhereChanged } from '../src/renderer/src/workflows.ts'
+import { sessionSources } from '../src/renderer/src/workflowScope.ts'
+import { stepRows } from '../src/renderer/src/workflowRuns.ts'
+import { agentSessionsOf, agentsLabel } from '../src/shared/workflows/runs.ts'
+
+test('agent rows: add up to 6 with the next free key, remove down to 2, change one and keep the rest', () => {
+  const two = { agents: [{ key: 'agent1', prompt: '' }, { key: 'luffy', prompt: 'x', extra: 1 }] }
+  assert.equal(newAgentKey(two), 'agent2')
+  assert.deepEqual(agentAdded(two), { agents: [...two.agents, { key: 'agent2', prompt: '' }] })
+  assert.deepEqual(agentAdded({}), { agents: [{ key: 'agent1', prompt: '' }] })
+  const six = { agents: Array.from({ length: 6 }, (_, i) => ({ key: `a${i}`, prompt: '' })) }
+  assert.deepEqual(agentAdded(six), { agents: six.agents })
+  assert.deepEqual(agentRemoved(two, 0), { agents: two.agents })
+  assert.deepEqual(agentRemoved(three(), 1), { agents: [three().agents[0], three().agents[2]] })
+  assert.deepEqual(agentChanged(two, 1, { prompt: 'y', title: undefined, sessionTypeId: 'reviewer' }), { agents: [two.agents[0], { key: 'luffy', prompt: 'y', extra: 1, sessionTypeId: 'reviewer' }] })
+  assert.deepEqual(agentChanged({ agents: [{ key: 'a', title: 't' }, 'odd'] }, 0, { title: undefined }), { agents: [{ key: 'a' }, 'odd'] })
+})
+
+test("a later step's agent: the keys of the Start agents step it names; picking another step clears it", () => {
+  const nodes = [node('team', 'action.startAgents', three()), node('a', 'action.startAgent', { prompt: 'x' })]
+  assert.deepEqual(agentChoices(nodes, 'team'), ['luffy', 'franky', 'nami'])
+  assert.equal(agentChoices(nodes, 'a'), null)
+  assert.equal(agentChoices(nodes, ''), null)
+  assert.deepEqual(fromPicked({ from: 'team', agent: 'luffy' }, 'a'), { from: 'a', agent: undefined })
+  assert.deepEqual(fromPicked({ from: '' }, 'team'), { from: 'team' })
+  const qb = (config) => node('q', 'action.quickButton', config)
+  assert.deepEqual(quickButtonFromChanged(qb({ where: 'step', from: 'team', agent: 'nami', buttonId: '' }), nodes, undefined, 'a'), { from: 'a', agent: undefined })
+  assert.deepEqual(quickButtonWhereChanged(qb({ where: 'step', from: 'team', agent: 'nami', buttonId: '' }), nodes, undefined, 'new'), { where: 'new', from: undefined, agent: undefined })
+  // Without an agent the patches are as before (W6a)
+  assert.deepEqual(quickButtonWhereChanged(qb({ where: 'step', from: 'team', buttonId: '' }), nodes, undefined, 'new'), { where: 'new', from: undefined })
+})
+
+test("Start agents' card: the agents' session type names, else their keys; in Global", () => {
+  const c = { agents: [{ key: 'luffy', sessionTypeId: 'reviewer', prompt: '' }, { key: 'franky', prompt: 'x' }, { key: '', prompt: 'y' }] }
+  assert.equal(nodeSummary(node('team', 'action.startAgents', c), REFS), 'Luffy Reviewer, franky, Agent 3')
+  assert.equal(nodeSummary(node('team', 'action.startAgents', { ...c, where: 'global' })), 'luffy, franky, Agent 3 in Global')
+  assert.equal(nodeSummary(node('team', 'action.startAgents', {})), 'No agents yet')
+})
+
+test('sessionSources: a Start agents step that succeeded on every path in', () => {
+  const send = node('p', 'action.sendPrompt', { from: '', prompt: 'x' })
+  assert.deepEqual(sessionSources(line([node('team', 'action.startAgents', three()), send]), 'p'), [{ id: 'team', label: 'Start agents · team' }])
+  assert.deepEqual(sessionSources(line([node('team', 'action.startAgents', three(), { onError: 'continue' }), send]), 'p'), [])
+})
+
+test("the run view: each agent's session, and the step's line", () => {
+  const ended = { agents: { luffy: { sessionId: 's1', status: 'done' }, franky: { sessionId: 's2', status: 'timeout' }, nami: { sessionId: 's3', status: 'exited' } } }
+  const started = { agents: { luffy: { sessionId: 's1', status: 'started' }, franky: { sessionId: 's2', status: 'started' }, nami: { sessionId: 's3', status: 'started' } } }
+  const allDone = { agents: { luffy: { sessionId: 's1', status: 'done' }, franky: { sessionId: 's2', status: 'complete' }, nami: { sessionId: 's3', status: 'exited' } } }
+  assert.deepEqual(agentSessionsOf(ended), [{ key: 'luffy', sessionId: 's1', status: 'done' }, { key: 'franky', sessionId: 's2', status: 'timeout' }, { key: 'nami', sessionId: 's3', status: 'exited' }])
+  assert.deepEqual(agentSessionsOf({ agents: { a: 'x', b: { sessionId: 3 } } }), [])
+  assert.deepEqual(agentSessionsOf(undefined), [])
+  const step = (status, outputs, kind = 'action.startAgents') => ({ nodeId: 'team', kind, status, outputs, startedAt: 0 })
+  const wait = (settled) => ({ kind: 'sessions', sessionIds: ['s1', 's2', 's3'], settled, timeoutAt: 0 })
+  assert.equal(agentsLabel(step('waiting', started), wait(['s2'])), '1 of 3 done')
+  assert.equal(agentsLabel(step('waiting', started), wait([])), '0 of 3 done')
+  assert.equal(agentsLabel(step('succeeded', started)), '3 agents started')
+  assert.equal(agentsLabel(step('succeeded', allDone)), '3 agents · all done')
+  assert.equal(agentsLabel(step('failed', ended)), '2 of 3 done')
+  assert.equal(agentsLabel(step('failed', { agents: { luffy: { sessionId: 's1', status: 'started' } } })), '1 agent started')
+  assert.equal(agentsLabel(step('running', undefined)), '')
+  assert.equal(agentsLabel(step('succeeded', started, 'action.startAgent')), '')
+  const rows = stepRows({ steps: [step('failed', ended), { nodeId: 'p', kind: 'action.sendPrompt', status: 'succeeded', sessionId: 's2', startedAt: 0 }] })
+  assert.deepEqual(rows[0].agents, [{ key: 'luffy', sessionId: 's1' }, { key: 'franky', sessionId: 's2' }, { key: 'nami', sessionId: 's3' }])
+  assert.equal(rows[1].agents, undefined)
+})

@@ -4,6 +4,7 @@
 import type { DecisionRecord, RequestOption, RunStatus, RunSubject, StepRecord, StepStatus, WorkflowRun, WorkflowRunSummary } from '../../shared/model/workflows.ts'
 import { NODE_DEFS, isNodeKind, requestOptions } from '../../shared/workflows/registry.ts'
 import { mentionsJevFailure } from '../../shared/workflows/decide.ts'
+import { agentSessionsOf } from '../../shared/workflows/runs.ts'
 import type { GitWorktreeInfo } from '../../shared/types'
 import { errorCode } from './v2/errors.ts'
 
@@ -87,6 +88,8 @@ export interface StepRow {
   port?: string
   error?: string
   sessionId?: string
+  /** W7a: a Start agents step's agents and their sessions (Show <key>) */
+  agents?: { key: string; sessionId: string }[]
   /** A Decide step's record */
   decision?: DecisionRecord
   /** A Decide step's answer as recorded (null: an invalid agent reply sent to low_confidence); absent without one */
@@ -129,6 +132,7 @@ export function stepRows(run: Pick<WorkflowRun, 'steps'>): StepRow[] {
     ...(s.port ? { port: s.port } : {}),
     ...(s.error ? { error: s.error } : {}),
     ...(s.sessionId ? { sessionId: s.sessionId } : {}),
+    ...(s.kind === 'action.startAgents' ? { agents: agentSessionsOf(s.outputs).map(({ key, sessionId }) => ({ key, sessionId })) } : {}),
     ...(s.decision ? { decision: s.decision } : {}),
     ...(s.decision && s.outputs && (typeof s.outputs.answer === 'string' || s.outputs.answer === null) ? { answer: s.outputs.answer } : {}),
     ...(s.kind === 'decide.request' && typeof s.outputs?.answeredBy === 'string' ? { answeredBy: s.outputs.answeredBy } : {}),
