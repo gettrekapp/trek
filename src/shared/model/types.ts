@@ -80,6 +80,8 @@ export interface BranchData {
    * or closed → nothing. Cleared with `pr`. A link from before W5 has none, so it never fires.
    */
   prOpenPending?: string
+  /** W5: when `branch.setPr` set `prOpenPending` (ms); `opened` fires only within PR_OPENED_WINDOW_MS of it, and never without it */
+  prOpenPendingAt?: number
   /** Each plugin's per-branch settings (plugins E1, its manifest's `branchSettings`), by plugin id; they move with the branch */
   pluginSettings?: Record<string, PluginSettingValues>
 }

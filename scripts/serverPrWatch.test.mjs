@@ -601,22 +601,27 @@ test('branch.setPr: a different PR, or none, ends the watch; the same one keeps 
   assert.deepEqual(c.data(), { pr: URL, prWatch: {} })
   assert.deepEqual(c.forgot, [], 'the same PR keeps the watch')
   c.call('branch.setPr', { repoId: 'r1', branch: 'feature', pr: 'https://github.com/acme/app/pull/13' })
-  assert.deepEqual(c.data(), { pr: 'https://github.com/acme/app/pull/13', prOpenPending: 'https://github.com/acme/app/pull/13' })
+  const { prOpenPendingAt, ...rest } = c.data()
+  assert.deepEqual(rest, { pr: 'https://github.com/acme/app/pull/13', prOpenPending: 'https://github.com/acme/app/pull/13' })
+  assert.equal(typeof prOpenPendingAt, 'number')
   assert.deepEqual(c.forgot, [['p1', 'r1', 'feature']], 'the watch ended')
   c.call('branch.setPr', { repoId: 'r1', branch: 'feature', pr: null })
   assert.equal(c.data(), undefined)
 })
 
-test('branch.setPr (W5): a new PR stamps prOpenPending; the same PR again keeps it as it was; clearing the PR removes it', () => {
+test('branch.setPr (W5): a new PR stamps prOpenPending and its time; the same PR again keeps them as they were; clearing the PR removes them', () => {
   const c = ctxFor(project({ prWatch: null, pr: null }))
+  const t0 = Date.now()
   c.call('branch.setPr', { repoId: 'r1', branch: 'feature', pr: URL })
-  assert.deepEqual(c.data(), { pr: URL, prOpenPending: URL })
-  c.projects.apply('p1', (d) => { delete d.repositories[0].branchData.feature.prOpenPending }) // the watcher read it
+  const { prOpenPendingAt, ...rest } = c.data()
+  assert.deepEqual(rest, { pr: URL, prOpenPending: URL })
+  assert.ok(prOpenPendingAt >= t0 && prOpenPendingAt <= Date.now())
+  c.projects.apply('p1', (d) => { const b = d.repositories[0].branchData.feature; delete b.prOpenPending; delete b.prOpenPendingAt }) // the watcher read it
   c.call('branch.setPr', { repoId: 'r1', branch: 'feature', pr: URL })
   assert.deepEqual(c.data(), { pr: URL }, 'the same PR does not re-arm it')
-  c.projects.apply('p1', (d) => { d.repositories[0].branchData.feature.prOpenPending = URL })
+  c.projects.apply('p1', (d) => { Object.assign(d.repositories[0].branchData.feature, { prOpenPending: URL, prOpenPendingAt: 5 }) })
   c.call('branch.setPr', { repoId: 'r1', branch: 'feature', pr: URL })
-  assert.deepEqual(c.data(), { pr: URL, prOpenPending: URL }, 'nor drop it')
+  assert.deepEqual(c.data(), { pr: URL, prOpenPending: URL, prOpenPendingAt: 5 }, 'nor drop or restamp it')
   c.projects.apply('p1', (d) => { d.repositories[0].branchData.feature.note = 'n' })
   c.call('branch.setPr', { repoId: 'r1', branch: 'feature', pr: null })
   assert.deepEqual(c.data(), { note: 'n' })

@@ -507,6 +507,7 @@ test('branch.* set and clear branch data; an empty entry disappears', async (t) 
     tag: 'review', customTags: ['ui'], note: 'hello', ticket: 'TOW-1', pr: 'https://github.com/o/r/pull/1', env: 'A=1',
     // The workflows' opened event still to fire for the new link (W5)
     prOpenPending: 'https://github.com/o/r/pull/1',
+    prOpenPendingAt: (await snap()).repositories[0].branchData['feature/x'].prOpenPendingAt,
     // The env plugin's copy (plugins E2, legacyEnv.ts).
     pluginSettings: { env: { env: 'A=1' } }
   })

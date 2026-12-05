@@ -264,14 +264,29 @@ test('a move builds the worktree on the target and removes the source', async (t
 test('W5: the workflows\' opened event still to fire for the PR moves with it; one for another link does not', async (t) => {
   const s = await setup(t)
   const PR = 'https://github.com/o/r/pull/3'
-  s.A.projects.apply(s.A.projectId, (d) => { d.repositories[0].branchData.feat.prOpenPending = PR })
+  s.A.projects.apply(s.A.projectId, (d) => { Object.assign(d.repositories[0].branchData.feat, { prOpenPending: PR, prOpenPendingAt: 1234 }) })
   const { exported, received } = await move(s)
   assert.equal(received.ok, true, JSON.stringify(received))
-  assert.equal(exported.branchData.prOpenPending, true)
-  assert.equal(s.B.project().repositories[0].branchData.feat.prOpenPending, PR)
+  assert.deepEqual([exported.branchData.prOpenPending, exported.branchData.prOpenPendingAt], [true, 1234])
+  const data = s.B.project().repositories[0].branchData.feat
+  assert.deepEqual([data.prOpenPending, data.prOpenPendingAt], [PR, 1234], 'its time comes along')
+
+  const untimed = await setup(t)
+  untimed.A.projects.apply(untimed.A.projectId, (d) => { d.repositories[0].branchData.feat.prOpenPending = PR })
+  const u = await move(untimed)
+  assert.equal(u.received.ok, true, JSON.stringify(u.received))
+  assert.equal(u.exported.branchData.prOpenPending, undefined, 'a mark without its time is not sent')
+  assert.equal(untimed.B.project().repositories[0].branchData.feat.prOpenPending, undefined)
+
+  const own = await setup(t)
+  own.B.projects.apply(own.B.projectId, (d) => { d.repositories[0].branchData.feat = { pr: PR, prOpenPending: PR, prOpenPendingAt: 99 } })
+  const o = await move(own)
+  assert.equal(o.received.ok, true, JSON.stringify(o.received))
+  const kept = own.B.project().repositories[0].branchData.feat
+  assert.deepEqual([kept.prOpenPending, kept.prOpenPendingAt], [PR, 99], 'a target with the same link keeps its own mark')
 
   const stale = await setup(t)
-  stale.A.projects.apply(stale.A.projectId, (d) => { d.repositories[0].branchData.feat.prOpenPending = 'https://github.com/o/r/pull/2' })
+  stale.A.projects.apply(stale.A.projectId, (d) => { Object.assign(d.repositories[0].branchData.feat, { prOpenPending: 'https://github.com/o/r/pull/2', prOpenPendingAt: 1 }) })
   const moved = await move(stale)
   assert.equal(moved.received.ok, true, JSON.stringify(moved.received))
   assert.equal(moved.exported.branchData.prOpenPending, undefined)
@@ -299,6 +314,14 @@ test('a tag the target lacks, and a PR watch without gh there, are reported as d
   assert.match(received.result.dropped.join('\n'), /Only on A/)
   assert.match(received.result.dropped.join('\n'), /gh is not installed or not signed in/)
   assert.equal(B.project().repositories[0].branchData.feat.prWatch, undefined)
+})
+
+test('W5: move.receive refuses a prOpenPendingAt that is not a finite number', async (t) => {
+  const s = await setup(t)
+  const exported = (await s.A.call('move.export', s.ref)).result
+  const res = await s.B.call('move.receive', { projectId: s.B.projectId, repoId: s.B.repoId, branch: 'feat', head: exported.head, patch: exported.patch, sessions: [], branchData: { pr: 'https://github.com/o/r/pull/3', prOpenPending: true, prOpenPendingAt: 'soon' } })
+  assert.equal(res.error?.code, 'BAD_REQUEST')
+  assert.match(res.error.message, /prOpenPendingAt must be a finite number/)
 })
 
 test('move.receive undoes everything when origin is not at the source head', async (t) => {

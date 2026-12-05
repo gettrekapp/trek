@@ -238,8 +238,8 @@ test("a branch's pull request watch must be an object; what it saw is dropped, s
   const { registry, guard, project } = setup(t)
   const ctx = { registry, guard, existingIds: new Set(), projectId: 'pid' }
   const p = project()
-  p.repositories[0].branchData.feature = { pr: 'https://github.com/acme/app/pull/12', prWatch: { seen: { checks: 'aaa failing', conflict: false, commentsAt: '2099-01-01T00:00:00Z' } } }
-  assert.deepEqual(checkImport(p, ctx).repositories[0].branchData.feature, { pr: 'https://github.com/acme/app/pull/12', prWatch: {} })
+  p.repositories[0].branchData.feature = { pr: 'https://github.com/acme/app/pull/12', prWatch: { seen: { checks: 'aaa failing', conflict: false, commentsAt: '2099-01-01T00:00:00Z' } }, prOpenPending: 'https://github.com/acme/app/pull/12', prOpenPendingAt: 1 }
+  assert.deepEqual(checkImport(p, ctx).repositories[0].branchData.feature, { pr: 'https://github.com/acme/app/pull/12', prWatch: {} }, 'W5: no opened event for an imported link')
   for (const bad of [true, 'on', [], null]) {
     const q = project()
     q.repositories[0].branchData.feature = { prWatch: bad }
