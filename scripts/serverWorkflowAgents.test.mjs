@@ -386,3 +386,14 @@ test('Send prompt to an agent whose session has exited still sends it (as to a S
   assert.deepEqual(s.calls.filter((c) => c.method === 'session.sendPrompt').map((c) => c.params), [{ sessionId: 's1', text: 'again' }])
   assert.deepEqual(r.steps[2].inputs, { prompt: 'again', agent: 'luffy' })
 })
+
+// ---- MCP (Task 7) ----
+import { describeRun } from '../server/src/mcp/workflows.ts'
+
+test("get_workflow_run shows a Start agents step's agents as stored, and no sessionId of its own", async () => {
+  const s = setup([line([team(three({ wait: false }))])])
+  const r = await s.run()
+  const step = describeRun(s.project(), r).steps.find((x) => x.nodeId === 'team')
+  assert.deepEqual(step.outputs, r.steps[1].outputs)
+  assert.equal(step.sessionId, undefined)
+})

@@ -7,7 +7,7 @@
 // the rest follows the desktop's Workflows page (src/renderer/src/workflows.ts and workflowRuns.ts,
 // which the phone cannot import). Runs have no number: a run is told by its worktree and its age.
 // Pure.
-import { NODE_DEFS, answeredByText, describeCron, hasErrors, isNodeKind, readsText, runInputsFrom, startedByText, triggerNeedsWorktree, validateWorkflow } from '../shared.ts'
+import { NODE_DEFS, agentsLabel, answeredByText, describeCron, hasErrors, isNodeKind, readsText, runInputsFrom, startedByText, triggerNeedsWorktree, validateWorkflow } from '../shared.ts'
 import type {
   PendingWorkflowDecision,
   Project,
@@ -446,7 +446,7 @@ function waitUntil(run: Pick<WorkflowRun, 'wait' | 'steps' | 'snapshot'>, index:
   return typeof minutes === 'number' ? s.startedAt + minutes * 60_000 : null
 }
 
-/** A step's short result: "exit 0", "→ yes", the tag, the status, "commented", "session", the button, the custom tags, "spoken", "promoted <branch>", "back in a worktree", "until 09:30"; '' for none */
+/** A step's short result: "exit 0", "→ yes", the tag, the status, "commented", "session", "2 of 3 done" (Start agents), the button, the custom tags, "spoken", "promoted <branch>", "back in a worktree", "until 09:30"; '' for none */
 export function stepResult(run: Pick<WorkflowRun, 'wait' | 'steps' | 'snapshot'>, index: number): string {
   const s = run.steps[index]
   switch (s.kind) {
@@ -468,6 +468,9 @@ export function stepResult(run: Pick<WorkflowRun, 'wait' | 'steps' | 'snapshot'>
     case 'action.startAgent':
     case 'action.sendPrompt':
       return s.sessionId ? 'session' : ''
+    case 'action.startAgents':
+      // W7a: the run's wait is its last step's only
+      return agentsLabel(s, index === run.steps.length - 1 ? run.wait : undefined)
     case 'action.quickButton': {
       const button = typeof s.inputs?.button === 'string' ? s.inputs.button : ''
       return button && s.sessionId ? `${button} · session` : button

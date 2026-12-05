@@ -225,3 +225,18 @@ test("the run view: each agent's session, and the step's line", () => {
   assert.deepEqual(rows[0].agents, [{ key: 'luffy', sessionId: 's1' }, { key: 'franky', sessionId: 's2' }, { key: 'nami', sessionId: 's3' }])
   assert.equal(rows[1].agents, undefined)
 })
+
+// ---- The phone (Task 7) ----
+import { stepResult } from '../apps/mobile/src/logic/workflows.ts'
+
+test("the phone's step label for Start agents", () => {
+  const started = { agents: { luffy: { sessionId: 's1', status: 'started' }, franky: { sessionId: 's2', status: 'started' }, nami: { sessionId: 's3', status: 'started' } } }
+  const allDone = { agents: { luffy: { sessionId: 's1', status: 'done' }, franky: { sessionId: 's2', status: 'done' }, nami: { sessionId: 's3', status: 'complete' } } }
+  const step = (status, outputs) => ({ nodeId: 'team', kind: 'action.startAgents', status, outputs, startedAt: 0 })
+  const run = (steps, wait) => ({ steps, wait, snapshot: { nodes: [], edges: [], inputs: [] } })
+  const wait = { kind: 'sessions', sessionIds: ['s1', 's2', 's3'], settled: ['s1', 's3'], timeoutAt: 0 }
+  assert.equal(stepResult(run([step('waiting', started)], wait), 0), '2 of 3 done')
+  assert.equal(stepResult(run([step('succeeded', allDone)]), 0), '3 agents · all done')
+  // An earlier visit in a loop doesn't read the run's wait (it belongs to the last step)
+  assert.equal(stepResult(run([step('succeeded', started), step('waiting', started)], wait), 0), '3 agents started')
+})
