@@ -11,6 +11,7 @@ import { subjectWorktree } from './values.ts'
 import { resolveDecideProvider, type DecideAvailability } from '../../../src/shared/workflows/validate.ts'
 import { decideKeys, idList, isObject, requestOptions, startAgentsRows } from '../../../src/shared/workflows/registry.ts'
 import { quickButtonOf, quickButtonText } from '../../../src/shared/workflows/quickButton.ts'
+import { agentSessionsOf } from '../../../src/shared/workflows/runs.ts'
 import { JEV_NEEDS_KEY, afterJevFailed, agentPrompt, agentRetryPrompt, decideStateOf, fromJev, jevQuestion, parseAgentReply, type DecideAnswer } from '../../../src/shared/workflows/decide.ts'
 import { DEFAULT_AGENT_ID } from '../../../src/shared/plugins/agents.ts'
 import type { DecisionReply, DecisionRequest } from '../../../src/shared/plugins/decisions.ts'
@@ -266,8 +267,7 @@ function sessionOfStep(ctx: NodeRunContext, from: string, agent = ''): { session
   const step = ctx.run.steps?.findLast((s) => s.nodeId === from)
   if (step?.kind === 'action.startAgents') {
     if (agent === '') throw new StepError(`step ${from} started several agents; choose which one this step uses`)
-    const agents = agentsOf(step.outputs)
-    const sessionId = Object.hasOwn(agents, agent) ? agents[agent].sessionId : ''
+    const sessionId = agentSessionsOf(step.outputs).find((a) => a.key === agent)?.sessionId ?? ''
     if (!sessionId) throw new StepError(`step ${from} started no agent ${agent} in this run`)
     return { sessionId, agent }
   }
@@ -306,11 +306,12 @@ const resumeSessionStep = (ctx: NodeRunContext, event: WaitEvent): NodeResult =>
   return { port: 'next', outputs: { sessionId, status: event.kind === 'session' ? event.status : 'done' } }
 }
 
-/** W7a: a Start agents step's agents as its outputs record them: key → { sessionId, status } (malformed entries left out) */
-export function agentsOf(outputs: Record<string, unknown> | undefined): Record<string, { sessionId: string; status: string }> {
-  const raw = outputs?.agents
-  if (!isObject(raw)) return {}
-  return Object.fromEntries(Object.entries(raw).flatMap(([key, a]) => (isObject(a) && typeof a.sessionId === 'string' ? [[key, { sessionId: a.sessionId, status: str(a.status) }]] : [])))
+/**
+ * W7a: a Start agents step's outputs: `prev` (what the step has recorded so far; W7b adds keys beside `agents`) with
+ * `agents` set to these, key → { sessionId, status }, in order
+ */
+function agentsOutputs(prev: Record<string, unknown> | undefined, agents: ReadonlyArray<readonly [string, { sessionId: string; status: string }]>): Record<string, unknown> {
+  return { ...(prev ?? {}), agents: Object.fromEntries(agents) }
 }
 
 /**
@@ -400,7 +401,7 @@ const startAgents: NodeHandler = {
         sessionId = startPrepared(ctx, found ? found.worktree.id : null, a)
       } catch (err) {
         // The agents already started keep running (as the spec says); the step's record lists them
-        throw new StepError(`couldn't start ${a.key}: ${messageOf(err)}`, started.length > 0 ? { agents: Object.fromEntries(started) } : undefined)
+        throw new StepError(`couldn't start ${a.key}: ${messageOf(err)}`, started.length > 0 ? agentsOutputs(undefined, started) : undefined)
       }
       started.push([a.key, { sessionId, status: 'started' }])
     }
@@ -409,22 +410,23 @@ const startAgents: NodeHandler = {
       agents: Object.fromEntries(ready.map((a) => [a.key, a.got])),
       ...(global ? { where: 'global' } : {})
     }
-    const outputs = { agents: Object.fromEntries(started) }
+    const outputs = agentsOutputs(undefined, started)
     if (c.wait !== true) return { port: 'next', inputs, outputs }
     const timeoutAt = ctx.env.now() + minutes(c.timeoutMinutes, 60) * 60_000
     return { wait: { kind: 'sessions', sessionIds: started.map(([, a]) => a.sessionId), settled: [], timeoutAt }, inputs, outputs }
   },
   resume: (ctx, event) => {
-    const agents = agentsOf(ctx.run.steps?.findLast((s) => s.nodeId === ctx.node.id)?.outputs)
+    const prev = ctx.run.steps?.findLast((s) => s.nodeId === ctx.node.id)?.outputs
+    const agents = agentSessionsOf(prev)
     const settled = ctx.wait?.kind === 'sessions' ? ctx.wait.settled : []
     const statusOf = (sessionId: string): string => endedStatus(ctx.env.sessionStatus(ctx.project.id, sessionId))
     if (event.kind === 'timeout') {
-      const late = Object.entries(agents).filter(([, a]) => !settled.includes(a.sessionId)).map(([key]) => key)
-      const out = Object.fromEntries(Object.entries(agents).map(([key, a]) => [key, { sessionId: a.sessionId, status: settled.includes(a.sessionId) ? statusOf(a.sessionId) : 'timeout' }]))
+      const late = agents.filter((a) => !settled.includes(a.sessionId)).map((a) => a.key)
+      const out = agents.map((a) => [a.key, { sessionId: a.sessionId, status: settled.includes(a.sessionId) ? statusOf(a.sessionId) : 'timeout' }] as const)
       const n = minutes(ctx.node.config.timeoutMinutes, 60)
-      throw new StepError(`${keysText(late)} didn't finish within ${n} ${n === 1 ? 'minute' : 'minutes'}`, { agents: out })
+      throw new StepError(`${keysText(late)} didn't finish within ${n} ${n === 1 ? 'minute' : 'minutes'}`, agentsOutputs(prev, out))
     }
-    return { port: 'next', outputs: { agents: Object.fromEntries(Object.entries(agents).map(([key, a]) => [key, { sessionId: a.sessionId, status: statusOf(a.sessionId) }])) } }
+    return { port: 'next', outputs: agentsOutputs(prev, agents.map((a) => [a.key, { sessionId: a.sessionId, status: statusOf(a.sessionId) }] as const)) }
   }
 }
 

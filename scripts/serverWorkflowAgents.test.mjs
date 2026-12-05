@@ -397,3 +397,21 @@ test("get_workflow_run shows a Start agents step's agents as stored, and no sess
   assert.deepEqual(step.outputs, r.steps[1].outputs)
   assert.equal(step.sessionId, undefined)
 })
+
+test('Start agents keeps what else its outputs hold (W7b adds findings) when it resumes or times out', () => {
+  const s = setup([])
+  const prev = { agents: { luffy: { sessionId: 's1', status: 'started' }, nami: { sessionId: 's2', status: 'started' } }, findings: ['f1'] }
+  const ctx = (wait) => ({
+    project: s.project(), env: s.env, values: {}, node: team(three({ timeoutMinutes: 1 })), wait,
+    run: { id: 'r', workflowId: 'w1', workflowName: 'Ship', subject: SUBJECT, steps: [{ nodeId: 'team', kind: 'action.startAgents', status: 'waiting', outputs: prev, startedAt: 0 }] }
+  })
+  s.statuses.set('s1', 'done')
+  s.statuses.set('s2', 'complete')
+  const done = NODE_HANDLERS['action.startAgents'].resume(ctx({ kind: 'sessions', sessionIds: ['s1', 's2'], settled: ['s1', 's2'], timeoutAt: 0 }), { kind: 'sessions' })
+  assert.deepEqual(done.outputs, { agents: { luffy: { sessionId: 's1', status: 'done' }, nami: { sessionId: 's2', status: 'complete' } }, findings: ['f1'] })
+  assert.throws(() => NODE_HANDLERS['action.startAgents'].resume(ctx({ kind: 'sessions', sessionIds: ['s1', 's2'], settled: ['s1'], timeoutAt: 0 }), { kind: 'timeout' }), (err) => {
+    assert.equal(err.message, "nami didn't finish within 1 minute")
+    assert.deepEqual(err.outputs, { agents: { luffy: { sessionId: 's1', status: 'done' }, nami: { sessionId: 's2', status: 'timeout' } }, findings: ['f1'] })
+    return true
+  })
+})

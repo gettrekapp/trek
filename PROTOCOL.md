@@ -1605,7 +1605,7 @@ endedAt?, nodeId?, error?, test?}`, `by` the run's `trigger.by` (who started it)
 on or ended at. `test` (true) marks a test run. `startedBy` and `cancelledBy` are `{terminalId?, sessionTitle?,
 reason?, runId?}`: the MCP call that started the run (its `trigger.by` is then `mcp`) or cancelled it, with its session when
 the call's `terminalId` named one of the project's and the reason it gave, and `runId` the run that session belongs to
-when a workflow's Start agent or Run quick button step opened it (read from the session's `context`, never from the call); only the server
+when a workflow's Start agent, Start agents (each of its agents) or Run quick button step opened it (read from the session's `context`, never from the call); only the server
 sets them, and a client's run or cancel has none. A run started over MCP is the calling session's in the project history (`actor` `{kind: 'mcp',
 terminalId?, sessionTitle?}`), with its reason; a run an agent cancelled names the cancelling session and its reason
 there too, and an MCP run a person cancelled still names its starting session but leaves the starter's reason out. The server cuts a caller's `terminalId` and `sessionTitle` to 200 characters and its `reason` to 500.
@@ -1897,11 +1897,14 @@ running when the server stopped is `interrupted`, never repeated.
   `new` starts a tab in the run's worktree and `global` a Global tab, either with the filled text as its first
   message, the agent `llm` (absent: that place's default) and the title `title` (rendered, one line, at most 80
   characters; absent or rendering empty: the button's label). `step` sends the text (`session.sendPrompt`) to
-  the session that the step `from` (a Start agent or Run quick button) started in this run, as Send prompt does.
+  the session that the step `from` (a Start agent, Start agents or Run quick button) started in this run, as Send
+  prompt does; from a Start agents step (`workflowAgents`), `agent` names which of its agents (its key) gets it.
   The step records its session, so a later Send prompt or Run quick button can name it. Its `inputs` are
-  `{button, text, where}`: the button's label, the filled text and the place. Failures, in this order: `step
-  <from> started no session in this run` and `step <from>'s session is gone` (closed, or removed with its
-  worktree), `the quick button <id> isn't in this project any more` (the step stores only the id; not in the list
+  `{button, text, where, agent?}`: the button's label, the filled text, the place, and with `step` from a Start
+  agents step the agent's key (an `agent` beside another kind of `from` is ignored, not recorded). Failures, in
+  this order: `step <from> started no session in this run`, from a Start agents step `step <from> started several
+  agents; choose which one this step uses` (no `agent`) and `step <from> started no agent <key> in this run`, and
+  `step <from>'s session is gone` (closed, or removed with its worktree), `the quick button <id> isn't in this project any more` (the step stores only the id; not in the list
   under its tab), `this run's worktree is gone` (`new`, checked before the text is filled), `the quick button <label> has no text` (the filled text is blank),
   a template's own errors, and with `wait` the timeout, as Start agent's.
 - **Start agent's session type and place.** `sessionTypeId` is looked up when the step runs and passed to the
