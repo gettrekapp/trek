@@ -3,8 +3,8 @@
 // session events and timers resume it. One loop per run; runs are independent. Nothing a handler
 // or the store throws escapes: a step fails, or the run fails with an internal error.
 import type { Project } from '../../../src/shared/model/types'
-import type { NodeKind, PendingWorkflowDecision, RunBy, RunCaller, RunPrimary, RunSubject, RunTrigger, RunTriggerFields, StepRecord, WorkflowNode, WorkflowRun, WorkflowRunSummary } from '../../../src/shared/model/workflows.ts'
-import { MAX_RUN_INPUT_TEXT, MAX_RUN_NOTE, MAX_RUN_NOTES, MAX_RUN_STEPS, MAX_TRIGGER_PROBLEM } from '../../../src/shared/model/workflows.ts'
+import type { FindingInput, NodeKind, PendingWorkflowDecision, RunBy, RunCaller, RunPrimary, RunSubject, RunTrigger, RunTriggerFields, StepRecord, WorkflowNode, WorkflowRun, WorkflowRunSummary } from '../../../src/shared/model/workflows.ts'
+import { MAX_RUN_FINDINGS, MAX_RUN_INPUT_TEXT, MAX_RUN_NOTE, MAX_RUN_NOTES, MAX_RUN_STEPS, MAX_TRIGGER_PROBLEM } from '../../../src/shared/model/workflows.ts'
 import { NODE_DEFS, portsOf, triggerNeedsWorktree } from '../../../src/shared/workflows/registry.ts'
 import { validateWorkflow } from '../../../src/shared/workflows/validate.ts'
 import { codedError } from '../errors.ts'
@@ -15,6 +15,7 @@ import { NODE_HANDLERS, giveBack, messageOf, minutes, runReason, type NodeHandle
 import { isActive, type WorkflowRunStore } from './runStore.ts'
 import { linkedOf, runValues, subjectWorktree, type RemoteValues } from './values.ts'
 import { remoteReads } from '../../../src/shared/workflows/reads.ts'
+import { agentSessionsOf } from '../../../src/shared/workflows/runs.ts'
 import { recordWorkflowRun } from './history.ts'
 import type { TicketDetails } from '../../../src/shared/plugins/server.ts'
 import type { PrRemote } from '../../../src/shared/workflows/reads.ts'
@@ -238,6 +239,29 @@ export class WorkflowEngine {
     this.resume(run, { kind: 'decision', key, by, ...(answeredBy ? { answeredBy: structuredClone(answeredBy) } : {}) })
   }
 
+  /**
+   * W7b: records a finding an agent of the run reported (report_finding). `nodeId` is the step that started the reporting
+   * session (its context), `sessionId` the session. The finding belongs to that step's last record listing the session
+   * (its pass); its `agent` is a Start agents key, else the record's tab title, else the node id. Refuses an ended or
+   * missing run, a session no record of the step lists (a server stopped while starting it), and a run at
+   * MAX_RUN_FINDINGS; never throws for those
+   */
+  reportFinding(projectId: string, runId: string, nodeId: string, sessionId: string, input: FindingInput): { ok: true; id: string } | { ok: false; message: string } {
+    const run = this.deps.runs.get(projectId, runId)
+    if (!run || !isActive(run)) return { ok: false, message: 'the run that started this session has ended' }
+    const pass = run.steps.findLastIndex((s) => s.nodeId === nodeId && (s.sessionId === sessionId || agentSessionsOf(s.outputs).some((a) => a.sessionId === sessionId)))
+    if (pass < 0) return { ok: false, message: "this session's step has no record in its run (the server may have stopped while starting it)" }
+    const findings = run.findings ?? []
+    if (findings.length >= MAX_RUN_FINDINGS) return { ok: false, message: `this run already has ${MAX_RUN_FINDINGS} findings` }
+    const step = run.steps[pass]
+    const key = agentSessionsOf(step.outputs).find((a) => a.sessionId === sessionId)?.key
+    const title = typeof step.inputs?.title === 'string' && step.inputs.title.trim() !== '' ? step.inputs.title.trim() : nodeId
+    const id = `f${findings.length + 1}`
+    run.findings = [...findings, { id, nodeId, pass, sessionId, agent: key ?? title, ...input, at: this.deps.env.now() }]
+    this.save(run)
+    return { ok: true, id }
+  }
+
   /** A session's status changed (from the activity feed) */
   onSessionStatus(projectId: string, sessionId: string, status: string): void {
     if (this.stopped) return
@@ -430,6 +454,9 @@ export class WorkflowEngine {
   private async advance(run: WorkflowRun): Promise<void> {
     while (run.status === 'running' && !this.stopped) {
       try {
+        // W7b: findings reported meanwhile went to the stored run (reportFinding), not this copy: the step reads them
+        const findings = this.deps.runs.get(run.projectId, run.id)?.findings
+        if (findings) run.findings = findings
         // W6b: a Promote step woken from its primary wait runs again, in its own record
         const turn = this.woken.get(run.id)
         this.woken.delete(run.id)

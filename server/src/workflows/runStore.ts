@@ -4,7 +4,7 @@
 // memory only and the file is left alone), and a failed write is logged and keeps the runs in memory.
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
-import type { RunStatus, WorkflowRun } from '../../../src/shared/model/workflows.ts'
+import type { Finding, RunStatus, WorkflowRun } from '../../../src/shared/model/workflows.ts'
 import { MAX_KEPT_RUNS } from '../../../src/shared/model/workflows.ts'
 import { renameRetrySync, writeFileAtomic } from '../../../src/host/atomicWrite.ts'
 
@@ -15,6 +15,16 @@ export const MAX_RUN_FILE_BYTES = 16 * 1024 * 1024
 const OUTPUT_TAIL = 4096
 const ACTIVE: ReadonlySet<RunStatus> = new Set(['queued', 'running', 'waiting'])
 export const isActive = (r: Pick<WorkflowRun, 'status'>): boolean => ACTIVE.has(r.status)
+
+/**
+ * W7b: a run's findings after a save: the stored ones first, then the saved copy's new ones (by id). report_finding saves
+ * the stored run while a step's loop holds an older copy, which it saves later: findings are never removed, so a save
+ * never drops one
+ */
+export function mergeFindings(stored: readonly Finding[], mine: readonly Finding[] | undefined): Finding[] {
+  const ids = new Set(stored.map((f) => f.id))
+  return [...stored, ...(mine ?? []).filter((f) => !ids.has(f.id))]
+}
 
 /** Test seams */
 export interface WorkflowRunStoreDeps {
@@ -118,6 +128,9 @@ export class WorkflowRunStore {
   save(run: WorkflowRun): void {
     try {
       const mine = structuredClone(run)
+      // W7b: keep the findings reported since the caller read its copy
+      const stored = this.load(run.projectId).find((r) => r.id === run.id)
+      if (stored?.findings?.length) mine.findings = mergeFindings(stored.findings, mine.findings)
       if (!isActive(mine)) trimOutputs(mine)
       const others = this.load(run.projectId).filter((r) => r.id !== run.id)
       const all = [mine, ...others].sort((a, b) => b.startedAt - a.startedAt)
