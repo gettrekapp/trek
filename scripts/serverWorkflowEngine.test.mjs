@@ -888,7 +888,7 @@ test('W5: the ticket relinked between two steps within 30 s: the second step rea
   assert.deepEqual(seen.map((x) => [x.node, x.ticket.id, x.ticket.title]), [['a', 'TOW-1', 'Title of TOW-1'], ['b', 'TOW-2', 'Title of TOW-2']])
 })
 
-test('W5: relinked while the read is pending: the step sees the new link without the old ticket\'s fields', async () => {
+test('W5: relinked while the read is pending: the step fails, its handler never runs, that read is not recorded', async () => {
   const seen = []
   const p = pendingRead(TICKET)
   const s = setup([twoReads()], { env: readsEnv([], { ticket: p.read }), handlers: seeingIf(seen) })
@@ -897,8 +897,19 @@ test('W5: relinked while the read is pending: the step sees the new link without
   await p.called
   s.projects.apply('p1', (d) => { d.repositories[0].branchData.x.ticket = 'TOW-2' })
   p.release()
-  await s.engine.settled('p1', id)
-  assert.deepEqual(seen[0].ticket, { id: 'TOW-2' })
+  const run = await s.engine.settled('p1', id)
+  assert.deepEqual([run.status, run.error, run.steps.at(-1).nodeId, run.steps.at(-1).status, run.steps.at(-1).reads], ['failed', 'a: the ticket changed while it was being read', 'a', 'failed', undefined])
+  assert.deepEqual(seen, [])
+  // Ticket and PR together, the ticket relinked: the PR's read is still recorded
+  const t2 = pendingRead(TICKET)
+  const both = setup([dataFlow()], { env: readsEnv([], { ticket: t2.read }) })
+  linkBranch(both)
+  const id2 = both.engine.start('p1', 'w1', { subject: SUBJECT, inputs: {}, by: 'user' }).id
+  await t2.called
+  both.projects.apply('p1', (d) => { d.repositories[0].branchData.x.ticket = 'TOW-2' })
+  t2.release()
+  const r2 = await both.engine.settled('p1', id2)
+  assert.deepEqual([r2.status, r2.error, r2.steps[1].reads], ['failed', 'if1: the ticket changed while it was being read', { pr: 1_000 }])
 })
 
 test('W5: a Request decision renders its question from the ticket read', async () => {

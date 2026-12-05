@@ -396,7 +396,8 @@ export class WorkflowEngine {
    * and PR, both at once; a read of the same ticket or PR by this run within READ_CACHE_MS is reused.
    * A root that isn't linked is not read (it stays null). Records on the step when each read it used
    * was made, a read that worked included when the other failed; then throws the first failure (the
-   * ticket's before the PR's), or CANT_READ without env.reads.
+   * ticket's before the PR's), or CANT_READ without env.reads. A root relinked while it was read fails
+   * the step ("the ticket changed while it was being read"); that read is neither cached nor recorded.
    */
   private async remoteFor(run: WorkflowRun, need: { ticket: boolean; pr: boolean }, step: StepRecord, signal: AbortSignal): Promise<RemoteValues> {
     const linked = linkedOf(this.deps.projects.require(run.projectId), run.subject)
@@ -417,20 +418,26 @@ export class WorkflowEngine {
       ticketId ? take(kept.ticket, ticketId, (r) => r.ticket(run.projectId, ticketId, signal)) : undefined,
       prUrl ? take(kept.pr, prUrl, (r) => r.pr(run.projectId, prUrl, signal)) : undefined
     ])
+    // Relinked while it was read: that read is not used, cached or recorded, and the step fails
+    const now = linkedOf(this.deps.projects.require(run.projectId), run.subject)
+    const changed: string[] = []
+    if (ticketId && now.ticket !== ticketId) changed.push('the ticket changed while it was being read')
+    if (prUrl && now.pr !== prUrl) changed.push('the pull request changed while it was being read')
     const out: RemoteValues = {}
     const at: NonNullable<StepRecord['reads']> = {}
-    if (ticket.status === 'fulfilled' && ticket.value) {
+    if (ticket.status === 'fulfilled' && ticket.value && now.ticket === ticketId) {
       kept.ticket = ticket.value
       out.ticket = { id: ticket.value.key, details: ticket.value.value }
       at.ticket = ticket.value.at
     }
-    if (pr.status === 'fulfilled' && pr.value) {
+    if (pr.status === 'fulfilled' && pr.value && now.pr === prUrl) {
       kept.pr = pr.value
       out.pr = { url: pr.value.key, details: pr.value.value }
       at.pr = pr.value.at
     }
     if (Object.keys(at).length > 0) step.reads = at
     for (const r of [ticket, pr]) if (r.status === 'rejected') throw r.reason
+    if (changed.length > 0) throw new Error(changed[0])
     return out
   }
 
