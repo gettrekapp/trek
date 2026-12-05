@@ -111,7 +111,9 @@ export function WorkflowRunSheet({ serverId, projectId, workflow, project, asked
         onPress={() => pick(id)}
         style={({ pressed }) => [ui.row, { paddingVertical: 8, paddingHorizontal: 4 }, pressed ? { opacity: 0.7 } : null]}
       >
-        <Text style={{ width: 18, color: colors.accent, fontSize: 15 }}>{on ? '✓' : ''}</Text>
+        <View style={{ width: 20, height: 20, borderRadius: 10, borderWidth: 2, borderColor: on ? colors.accent : colors.muted, alignItems: 'center', justifyContent: 'center' }}>
+          {on ? <View style={{ width: 10, height: 10, borderRadius: 5, backgroundColor: colors.accent }} /> : null}
+        </View>
         <Text style={[ui.text, { flex: 1 }]}>{label}</Text>
       </Pressable>
     )

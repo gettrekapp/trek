@@ -10,6 +10,7 @@ import { NO_WORKFLOWS, sortWorkflows, waitingCards, workflowCard } from '../../.
 import { workflowRoute, workflowRunRoute } from '../../../../../src/logic/routes.ts'
 import { useConnectionNotice, useServer, useTopic } from '../../../../../src/state/hooks.ts'
 import { WorkflowDecisionCard } from '../../../../../src/ui/WorkflowDecisionCard.tsx'
+import { TONE_COLOR } from '../../../../../src/ui/workflowTone.ts'
 import { ui } from '../../../../../src/ui/theme.ts'
 
 export default function WorkflowsScreen(): React.JSX.Element {
@@ -77,7 +78,7 @@ export default function WorkflowsScreen(): React.JSX.Element {
               {card.off ? ' · Off' : ''}
             </Text>
             {card.problem ? <Text style={ui.warn}>⚠ {card.problem}</Text> : null}
-            <Text style={ui.text}>{card.last}</Text>
+            <Text style={[ui.text, { color: TONE_COLOR[card.lastTone] }]}>{card.last}</Text>
           </Pressable>
         )
       })}
