@@ -60,7 +60,7 @@ async function setup(t, { startFails = false, startError, full = false, repos = 
     }
   }
   // No plugins: no PR provider, and no plugin method (an unknown method is NOT_FOUND).
-  const plugins = { prProviders: () => [], handler: () => undefined }
+  const plugins = { prProviders: () => [], ticketProviders: () => [], ticketWriters: () => [], handler: () => undefined }
   // W3a: `triggers(projects)` makes the context's workflowTriggers (none: the server runs no workflows)
   const workflowTriggers = triggers?.(projects)
   const call = (method, params) => dispatchV2(method, params, { store, hub, subscriber: { send() {} }, projects, poller, sessions, plugins, ...(workflowTriggers ? { workflowTriggers } : {}) })
