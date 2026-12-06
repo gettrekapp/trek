@@ -9,6 +9,8 @@ import type {
   QuickButtonWhere,
   RunStatus,
   RunTrigger,
+  TicketScope,
+  TicketSearchProvider,
   TicketStatuses,
   Workflow,
   WorkflowInput,
@@ -25,7 +27,7 @@ import { describeCron, formatWall, validTimeZone } from '../../shared/cron.ts'
 import { templateInputs } from '../../shared/quickButtonTemplate.ts'
 import type { Task } from '../../shared/model/types.ts'
 import type { GitWorktreeInfo } from '../../shared/types'
-import { NODE_DEFS, idList, isNodeKind, startAgentsEntries, startAgentsKeys, ticketTriggerStatuses, triggerNeedsWorktree, workFindingsSeverities } from '../../shared/workflows/registry.ts'
+import { NODE_DEFS, idList, isNodeKind, startAgentsEntries, startAgentsKeys, ticketScopeOf, ticketSearchFilter, ticketTriggerStatuses, triggerNeedsWorktree, workFindingsSeverities } from '../../shared/workflows/registry.ts'
 import { hasErrors, validateWorkflow } from '../../shared/workflows/validate.ts'
 import { quickButtonListOf, type QuickButtonList } from '../../shared/workflows/quickButton.ts'
 import { errorCode } from './v2/errors.ts'
@@ -74,10 +76,17 @@ export function triggerOf(w: Pick<Workflow, 'nodes'>): WorkflowNode | undefined 
   return w.nodes.find((n) => isNodeKind(n.kind) && NODE_DEFS[n.kind].group === 'trigger')
 }
 
-/** What starts it, for its row and head: "Manual" for Run by hand, else the trigger card's line ("Weekdays at 09:00", "PR: merged") */
+/**
+ * What starts it, for its row and head: "Manual" for Run by hand, else the trigger card's line ("Weekdays at 09:00", "PR: merged");
+ * W7c: a ticket trigger for any ticket reads "Any ticket in <statuses>" (" · mine" when only the user's)
+ */
 export function triggerSummary(w: Pick<Workflow, 'nodes'>): string {
   const trigger = triggerOf(w)
   if (!trigger) return 'No trigger'
+  if (trigger.kind === 'trigger.ticket' && ticketScopeOf(trigger.config) === 'any') {
+    const { statuses, assignedToMe } = ticketSearchFilter(trigger.config ?? {})
+    return statuses.length === 0 ? 'Any ticket: no status yet' : firstLine(`Any ticket in ${statuses.join(', ')}${assignedToMe ? ' · mine' : ''}`)
+  }
   return trigger.kind === 'trigger.manual' ? 'Manual' : nodeSummary(trigger) || NODE_DEFS[trigger.kind].label
 }
 
@@ -611,6 +620,57 @@ export function ticketTestChoices(config: Record<string, unknown>, view: TicketS
   return { to: keep(ticketTriggerNames(config, 'to'), form.to), from: keep(from.length > 0 ? from : listed, form.from) }
 }
 
+// ---- Ticket trigger for any ticket (W7c) ----------------------------------------------------------------
+
+/** W7c: the note under an any-ticket trigger's fields */
+export const TICKET_ANY_NOTE = 'Checked every minute. A ticket that enters one of these statuses starts a run with no worktree: add Create worktree to give it one.'
+
+/**
+ * W7c: a ticket trigger's scope switched (a setConfig patch). Any: the statuses come from To (cleaned), From goes, and
+ * `provider` is the first that can search ('' when none can yet). Linked: To comes from the statuses, the search's
+ * settings go
+ */
+export function ticketScopeChanged(c: Record<string, unknown>, scope: TicketScope, provider?: string): Record<string, unknown> {
+  if (scope === 'any') return { scope: 'any', provider: provider ?? '', statuses: ticketTriggerStatuses(c).to, to: undefined, from: undefined }
+  return { scope: undefined, provider: undefined, statuses: undefined, assignedToMe: undefined, to: ticketSearchFilter(c).statuses }
+}
+
+/**
+ * W7c: the providers an any-ticket trigger may pick: those that can search, by their plugins' names. A stored one that
+ * isn't among them stays at the end, marked: "(can't search tickets)" when it is on but can't, "(not on in this project)"
+ * when the answer lacks it
+ */
+export function searchProviderChoices(providers: readonly TicketSearchProvider[], current: string): { id: string; label: string }[] {
+  const out = providers.filter((p) => p.canSearch).map((p) => ({ id: p.id, label: p.name }))
+  if (current === '' || out.some((p) => p.id === current)) return out
+  const known = providers.find((p) => p.id === current)
+  return [...out, { id: current, label: known ? `${known.name} (can't search tickets)` : `${current} (not on in this project)` }]
+}
+
+/** What an any-ticket trigger's inspector has from workflow.ticketSearchProviders: null while asking, the answer, or why the ask failed */
+export type TicketSearchProvidersView = { providers: TicketSearchProvider[] } | { unsupported: string } | { failed: string } | null
+
+/**
+ * W7c: an any-ticket trigger's provider select: with an answer, searchProviderChoices and, when none can search, why; without
+ * one (asking, unsupported, failed), the stored id as it is and why
+ */
+export function searchProviderSelect(view: TicketSearchProvidersView, stored: string): { options: { id: string; label: string }[]; hint: string | null } {
+  if (view && 'providers' in view) {
+    const options = searchProviderChoices(view.providers, stored)
+    return { options, hint: view.providers.some((p) => p.canSearch) ? null : 'No ticket provider on in this project can search tickets' }
+  }
+  const options = stored === '' ? [] : [{ id: stored, label: stored }]
+  if (view === null) return { options, hint: 'Asking the server for the ticket providers…' }
+  return { options, hint: 'failed' in view ? `Couldn't list the ticket providers: ${view.failed}` : view.unsupported }
+}
+
+/** W7c: an any-ticket trigger's `statuses` with one name ticked (added at the end) or unticked, built on its cleaned names */
+export function ticketAnyStatusesWith(config: Record<string, unknown>, name: string, on: boolean): string[] {
+  const names = ticketSearchFilter(config).statuses
+  if (!on) return names.filter((n) => n !== name)
+  return names.includes(name) ? names : [...names, name]
+}
+
 /** A Schedule trigger's pinned worktree (a repository of the project and a branch, maybe still being typed); null: none */
 export function schedulePin(config: Record<string, unknown>): { repoId: string; branch: string } | null {
   const w = config.worktree
@@ -823,8 +883,9 @@ const commentSummary = (v: unknown, max = 40): string => {
 
 // ---- Trek steps (W6a) ----
 
-/** A Run quick button's where: 'new' (the default), 'global' or 'step' */
-export const quickButtonWhereOf = (c: Record<string, unknown>): QuickButtonWhere => (c.where === 'global' || c.where === 'step' ? c.where : 'new')
+/** A Run quick button's where: 'new' (the default), 'global', 'step' or (W7c) 'globalTab' */
+export const quickButtonWhereOf = (c: Record<string, unknown>): QuickButtonWhere =>
+  c.where === 'global' || c.where === 'step' || c.where === 'globalTab' ? c.where : 'new'
 
 /** The buttons in a list (the Global panel's or the worktree terminals'; quickButtonListOf picks a step's) */
 export function quickButtonChoices(refs: WorkflowRefs | undefined, list: QuickButtonList): { id: string; label: string }[] {
@@ -867,12 +928,19 @@ function keepButtonIn(node: WorkflowNode, nodes: readonly WorkflowNode[], refs: 
 /**
  * Another where picked: a button that isn't in the list under the new place's tab is cleared (with its inputs); the
  * earlier step (and an agent of it, W7a) goes when leaving 'step', the tab title and agent choice (new tabs' only) when
- * going to it
+ * going to it or to an open Global tab (W7c), whose own tab title goes when leaving it (only when the step has one)
  */
 export function quickButtonWhereChanged(node: WorkflowNode, nodes: readonly WorkflowNode[], refs: WorkflowRefs | undefined, where: QuickButtonWhere): Record<string, unknown> {
+  const c = node.config ?? {}
   // W7a: an agent of the step it ran in goes with that step
-  const agent = Object.hasOwn(node.config ?? {}, 'agent') ? { agent: undefined } : {}
-  const patch: Record<string, unknown> = where === 'step' ? { where, title: undefined, llm: undefined } : { where, from: undefined, ...agent }
+  const agent = Object.hasOwn(c, 'agent') ? { agent: undefined } : {}
+  const tabTitle = Object.hasOwn(c, 'tabTitle') ? { tabTitle: undefined } : {}
+  const patch: Record<string, unknown> =
+    where === 'step'
+      ? { where, title: undefined, llm: undefined, ...tabTitle }
+      : where === 'globalTab'
+        ? { where, from: undefined, ...agent, title: undefined, llm: undefined }
+        : { where, from: undefined, ...agent, ...tabTitle }
   return keepButtonIn(node, nodes, refs, patch)
 }
 
@@ -988,7 +1056,7 @@ export function customTagsToggled(c: Record<string, unknown>, list: 'add' | 'rem
 
 const nameOf = (list: ReadonlyArray<{ id: string; name: string }> | undefined, id: string): string => list?.find((t) => t.id === id)?.name ?? id
 
-/** A Run quick button's line: "<button> in a new tab" (the button's label from the project; its id when unknown) */
+/** A Run quick button's line: "<button> in a new tab", W7c "<button> in Global tab “Claude”" (the button's label from the project; its id when unknown) */
 function quickButtonSummary(n: WorkflowNode, refs: WorkflowRefs | undefined, missing: MissingRef, nodes: readonly WorkflowNode[]): string {
   const c: Record<string, unknown> = n.config ?? {}
   const id = typeof c.buttonId === 'string' ? c.buttonId : ''
@@ -997,7 +1065,9 @@ function quickButtonSummary(n: WorkflowNode, refs: WorkflowRefs | undefined, mis
   const choice = refs ? quickButtonChoices(refs, quickButtonListOf(nodes, n)).find((b) => b.id === id) : undefined
   const button = choice ? choice.label : refs && missing === 'notFound' ? `${id} (not found)` : id
   const from = typeof c.from === 'string' && c.from !== '' ? c.from : 'a step'
-  const place = where === 'global' ? 'in Global' : where === 'step' ? `in ${from}'s tab` : 'in a new tab'
+  const tab = typeof c.tabTitle === 'string' ? c.tabTitle.trim() : ''
+  const place =
+    where === 'global' ? 'in Global' : where === 'step' ? `in ${from}'s tab` : where === 'globalTab' ? (tab ? `in Global tab “${tab}”` : 'in an open Global tab') : 'in a new tab'
   return firstLine(`${button} ${place}`)
 }
 
@@ -1064,6 +1134,11 @@ export function nodeSummary(n: WorkflowNode, refs?: WorkflowRefs, missing: Missi
     case 'trigger.task':
       return 'When a task starts'
     case 'trigger.ticket': {
+      if (ticketScopeOf(c) === 'any') {
+        // W7c: any ticket that enters one of the statuses
+        const { statuses, assignedToMe } = ticketSearchFilter(c)
+        return statuses.length === 0 ? 'Any ticket: no status yet' : firstLine(`Any ticket → ${statuses.join(', ')}${assignedToMe ? ' · mine' : ''}`)
+      }
       const to = ticketTriggerNames(c, 'to')
       const from = ticketTriggerNames(c, 'from')
       if (to.length === 0) return 'Ticket: no status yet'

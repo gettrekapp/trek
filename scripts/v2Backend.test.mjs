@@ -1546,6 +1546,19 @@ test('workflow writes (W3b): ticketStatuses asks the server with workflowWrites;
   assert.deepEqual(old.calls, [], 'an older server has no workflow.ticketStatuses: nothing is sent')
 })
 
+test('W7c: workflows.ticketSearchProviders asks workflow.ticketSearchProviders with workflowExtras; without it, none', async () => {
+  const answer = { providers: [{ id: 'linear', name: 'Linear', canSearch: true }, { id: 'azure-devops', name: 'Azure DevOps', canSearch: false }] }
+  const on = setup({ replies: { 'workflow.ticketSearchProviders': answer }, capabilities: ['mcp', 'workflows', 'workflowExtras'] })
+  assert.deepEqual(await on.backend.workflows.ticketSearchProviders(), answer)
+  assert.deepEqual(on.calls, [['workflow.ticketSearchProviders', { projectId: 'p1' }]])
+  const refused = setup({ replies: { 'workflow.ticketSearchProviders': new CodedError('NOT_FOUND', 'no such project') }, capabilities: ['mcp', 'workflows', 'workflowExtras'] })
+  await assert.rejects(refused.backend.workflows.ticketSearchProviders(), (err) => err.code === 'NOT_FOUND')
+  const old = setup({ capabilities: ['mcp', 'workflows', 'workflowWrites'] })
+  assert.deepEqual(await old.backend.workflows.ticketSearchProviders(), { unsupported: "This server can't search tickets: update it" })
+  assert.deepEqual(old.calls, [], 'an older server has no workflow.ticketSearchProviders: nothing is sent')
+  await assert.rejects(idleBackend.workflows.ticketSearchProviders(), /No project is open/)
+})
+
 test("an empty window's workflows reject", async () => {
   await assert.rejects(idleBackend.workflows.save({}), /No project is open/)
   await assert.rejects(idleBackend.workflows.remove('wf1'), /No project is open/)
