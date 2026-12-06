@@ -22,7 +22,7 @@ export { BRANCH_SOURCE, MAX_REVIEW_BODY, commentAuthorLabel, placeComments, revi
 export { describeCron, formatWall, nextSlots, parseCron, slotsBetween } from '../../../src/shared/cron.ts'
 // Workflows (W4b): a workflow's problems and trigger as the desktop and the server read them, and a run's words and Run form rules.
 export { hasErrors, validateWorkflow } from '../../../src/shared/workflows/validate.ts'
-export { NODE_DEFS, isNodeKind, ticketScopeOf, ticketSearchFilter, triggerNeedsWorktree } from '../../../src/shared/workflows/registry.ts'
+export { NODE_DEFS, anyTicketLabel, isNodeKind, ticketScopeOf, ticketSearchFilter, triggerNeedsWorktree } from '../../../src/shared/workflows/registry.ts'
 export { agentSessionsOf, agentsLabel, answeredByText, initialRunForm, ordinal, primaryLines, readsText, runInputsFrom, startedByText, ticketSearchProblem } from '../../../src/shared/workflows/runs.ts'
 export type { RunForm } from '../../../src/shared/workflows/runs.ts'
 // W7b: a run's findings, as the desktop and the server read them

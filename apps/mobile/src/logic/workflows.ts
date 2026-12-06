@@ -11,6 +11,7 @@ import {
   FINDING_STEPS,
   NODE_DEFS,
   agentsLabel,
+  anyTicketLabel,
   answeredByText,
   describeCron,
   findingGroups,
@@ -123,10 +124,7 @@ const isAnyTicket = (t: WorkflowNode): boolean => t.kind === 'trigger.ticket' &&
 export function triggerLine(w: Pick<Workflow, 'nodes'>): string {
   const t = triggerOf(w)
   if (!t) return 'No trigger'
-  if (isAnyTicket(t)) {
-    const { statuses, assignedToMe } = ticketSearchFilter(t.config ?? {})
-    return statuses.length === 0 ? 'Any ticket: no status yet' : `Any ticket in ${statuses.join(', ')}${assignedToMe ? ' · mine' : ''}`
-  }
+  if (isAnyTicket(t)) return anyTicketLabel(t.config)
   switch (t.kind) {
     case 'trigger.manual':
       return 'Run by hand'

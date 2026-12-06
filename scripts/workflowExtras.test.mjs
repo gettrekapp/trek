@@ -3,7 +3,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { checkTestTrigger, referenceProblems, sampleTrigger, validateWorkflow, workflowRefsOf } from '../src/shared/workflows/validate.ts'
-import { NODE_DEFS, needsWorktreeOf, ticketScopeOf, ticketSearchFilter, triggerNeedsWorktree } from '../src/shared/workflows/registry.ts'
+import { NODE_DEFS, anyTicketLabel, needsWorktreeOf, ticketScopeOf, ticketSearchFilter, triggerNeedsWorktree } from '../src/shared/workflows/registry.ts'
 import { triggerType } from '../src/shared/workflows/properties.ts'
 import { quickButtonListOf } from '../src/shared/workflows/quickButton.ts'
 import { QUICK_BUTTON_WHERE, TICKET_SEARCH_FAILED } from '../src/shared/model/workflows.ts'
@@ -129,4 +129,17 @@ test("the project's ticket providers: one that can't search is a save error; one
   assert.deepEqual(problems(node('t', 'trigger.ticket', { to: ['Done'] })), [], 'a linked trigger names no provider')
   assert.deepEqual(referenceProblems([anyTicket({ provider: 'azure-devops' })], workflowRefsOf({})), [])
   assert.equal(TICKET_SEARCH_FAILED, 'Ticket search failed: ')
+})
+
+test('anyTicketLabel: "Any ticket in <statuses>" (" · mine"), "no status yet" when none, cut to 80 characters (79 and an ellipsis)', () => {
+  assert.equal(anyTicketLabel({ statuses: ['In Review', ' Ready '] }), 'Any ticket in In Review, Ready')
+  assert.equal(anyTicketLabel({ statuses: ['In Review'], assignedToMe: true }), 'Any ticket in In Review · mine')
+  assert.equal(anyTicketLabel({ statuses: [] }), 'Any ticket: no status yet')
+  assert.equal(anyTicketLabel({}), 'Any ticket: no status yet')
+  const long = anyTicketLabel({ statuses: ['A'.repeat(40), 'B'.repeat(40)], assignedToMe: true })
+  assert.equal(long.length, 80)
+  assert.equal(long, `${`Any ticket in ${'A'.repeat(40)}, ${'B'.repeat(40)}`.slice(0, 79)}…`)
+  // Exactly 80 is kept whole
+  const exact = { statuses: ['C'.repeat(80 - 'Any ticket in '.length)] }
+  assert.equal(anyTicketLabel(exact), `Any ticket in ${'C'.repeat(66)}`)
 })

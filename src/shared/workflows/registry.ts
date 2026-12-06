@@ -241,6 +241,20 @@ export function ticketSearchFilter(config: Record<string, unknown>): { provider:
   return { provider: str(config.provider).trim(), statuses: ticketStatusNames(config.statuses), assignedToMe: config.assignedToMe === true }
 }
 
+/** The most characters anyTicketLabel gives (UTF-16 units, as the desktop's card lines): past it, 79 and an ellipsis */
+export const ANY_TICKET_LABEL_MAX = 80
+
+/**
+ * W7c: an any-ticket trigger in words, for the desktop's row and head and the phone's card: "Any ticket in In Review, Ready"
+ * (" · mine" when only the user's), "Any ticket: no status yet" with none; cut to ANY_TICKET_LABEL_MAX
+ */
+export function anyTicketLabel(config: Record<string, unknown> | undefined): string {
+  const { statuses, assignedToMe } = ticketSearchFilter(config ?? {})
+  if (statuses.length === 0) return 'Any ticket: no status yet'
+  const line = `Any ticket in ${statuses.join(', ')}${assignedToMe ? ' · mine' : ''}`
+  return line.length > ANY_TICKET_LABEL_MAX ? `${line.slice(0, ANY_TICKET_LABEL_MAX - 1)}…` : line
+}
+
 /** One of a ticket trigger's lists (W3c): `min` to MAX_TICKET_TRIGGER_STATUSES fixed names, each once; each problem said once */
 function checkStatusList(c: Record<string, unknown>, field: 'to' | 'from' | 'statuses', label: string, min: number): WorkflowProblem[] {
   const raw = c[field]

@@ -27,7 +27,7 @@ import { describeCron, formatWall, validTimeZone } from '../../shared/cron.ts'
 import { templateInputs } from '../../shared/quickButtonTemplate.ts'
 import type { Task } from '../../shared/model/types.ts'
 import type { GitWorktreeInfo } from '../../shared/types'
-import { NODE_DEFS, idList, isNodeKind, startAgentsEntries, startAgentsKeys, ticketScopeOf, ticketSearchFilter, ticketTriggerStatuses, triggerNeedsWorktree, workFindingsSeverities } from '../../shared/workflows/registry.ts'
+import { NODE_DEFS, anyTicketLabel, idList, isNodeKind, startAgentsEntries, startAgentsKeys, ticketScopeOf, ticketSearchFilter, ticketTriggerStatuses, triggerNeedsWorktree, workFindingsSeverities } from '../../shared/workflows/registry.ts'
 import { hasErrors, validateWorkflow } from '../../shared/workflows/validate.ts'
 import { ticketSearchProblem } from '../../shared/workflows/runs.ts'
 import { quickButtonListOf, type QuickButtonList } from '../../shared/workflows/quickButton.ts'
@@ -84,10 +84,7 @@ export function triggerOf(w: Pick<Workflow, 'nodes'>): WorkflowNode | undefined 
 export function triggerSummary(w: Pick<Workflow, 'nodes'>): string {
   const trigger = triggerOf(w)
   if (!trigger) return 'No trigger'
-  if (trigger.kind === 'trigger.ticket' && ticketScopeOf(trigger.config) === 'any') {
-    const { statuses, assignedToMe } = ticketSearchFilter(trigger.config ?? {})
-    return statuses.length === 0 ? 'Any ticket: no status yet' : firstLine(`Any ticket in ${statuses.join(', ')}${assignedToMe ? ' · mine' : ''}`)
-  }
+  if (trigger.kind === 'trigger.ticket' && ticketScopeOf(trigger.config) === 'any') return anyTicketLabel(trigger.config)
   return trigger.kind === 'trigger.manual' ? 'Manual' : nodeSummary(trigger) || NODE_DEFS[trigger.kind].label
 }
 
