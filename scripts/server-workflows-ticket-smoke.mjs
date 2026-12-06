@@ -7,8 +7,8 @@
 //     OPS without), their workflow states in two pages, the issue ENG-7 (In Progress) whose state this script moves,
 //     the plugin's batched issue look-up (aliased `issue(id: $iN)` fields, with each state's id; an unknown issue a
 //     null alias with Linear's "Entity not found" error), the setStatus look-up and issueUpdate (applied before
-//     its answer, as Linear does);
-//   - TREK_SERVER_TICKET_WATCH_MS=1000: the ticket watcher ticks every second;
+//     its answer, as Linear does), and (W7c) the search `issues(filter: …)`, answered from a list this script changes;
+//   - TREK_SERVER_TICKET_WATCH_MS=1000: the ticket watcher and (W7c) the search watch tick every second;
 //   - smokeGh.mjs's not-signed-in gh, and a fake agent that is never started.
 // No real Linear, gh, agent or network. The built app runs with a temp HOME and --user-data-dir, no Local server, and
 // main's dialogs and notifications stubbed.
@@ -21,7 +21,12 @@
 //   - "Ping" (To: In Review → Done) and "Pong" (To: Done → In Review): ten runs each, then the loop guard's problem;
 //   - "Code review" (To: In Code Review): renaming In Review's state (same id) starts nothing; a later real change to it
 //     does; a test event from the Run dialog; a test event on main is refused (no linked ticket);
-//   - "Shown" (off; To: In Review, Done; From: In Progress): the card summary and the inspector's checkboxes.
+//   - "Shown" (off; To: In Review, Done; From: In Progress): the card summary and the inspector's checkboxes;
+//   - W7c, "Any ticket" (any ticket in In Review on Linear → Create worktree fix/{{ trigger.ticket.id }}), through the
+//     protocol: the first searches are a baseline; ENG-40 entering starts one run with no worktree, the trigger's ticket
+//     values and the key ticket:ENG-40; staying starts nothing; leaving and entering again starts another; a failed
+//     search is "Ticket search failed: …" on the workflow until a good one; Azure DevOps (can't search) is an error on
+//     save, a provider not on here a warning and a search failure; workflow.ticketSearchProviders lists Linear.
 // Also checked: the capability and the window's feature, the palette's trigger, the run view's trigger line (with
 // "(by a workflow)"), every Linear request carrying the key and being one the plugin makes, no page errors, no error
 // dialogs, neither the token nor the Linear key in the renderer.
@@ -43,7 +48,8 @@ import { realPath } from '../src/host/pathContainment.ts'
 import { homeEnv } from './smokeShell.mjs'
 import { writeFakeAgent, lingeringAgent, isFakeAgentCommand } from './fakeAgent.mjs'
 
-const WATCHDOG_MS = 300_000
+// W7c's section 9 adds about 30 s (a dozen one-second searches, two runs) to the earlier sections' run
+const WATCHDOG_MS = 360_000
 const DAEMON_READY_MS = 15_000
 
 const checks = []
@@ -105,6 +111,17 @@ const STATES = [
 ]
 const ISSUES = [{ id: 'issue-eng-7', identifier: 'ENG-7', title: 'Ship the login fix', team: 'ENG', stateId: 'eng-progress' }]
 const stateOf = (id) => STATES.find((s) => s.id === id)
+/**
+ * W7c: what the any-ticket trigger's search finds (its `issues(filter:)` query), as Linear's issue list would be. The
+ * script adds and removes tickets here; `assignee: 'me'` marks one assigned to the key's user. Not linked to ISSUES.
+ */
+const SEARCH = [
+  { identifier: 'ENG-30', title: 'Already in review', state: { name: 'In Review', type: 'started' } },
+  { identifier: 'ENG-31', title: 'Not started', state: { name: 'Todo', type: 'unstarted' } }
+]
+const searchTicket = (identifier, title, stateName, type = 'started') => ({ identifier, title, url: `https://linear.app/smoke/issue/${identifier}`, state: { name: stateName, type } })
+/** W7c: while true, a search answers Linear's rate-limit error (and no data) */
+let searchFails = false
 const eng7 = () => ISSUES[0]
 const issueState = () => stateOf(eng7().stateId).name
 /** This script moves ENG-7, as someone in Linear would */
@@ -119,7 +136,8 @@ const linearMutations = []
 // Matches the Linear plugin's own queries (plugins/linear/server/linearService.ts) as scripts/linearPlugin.test.mjs's
 // stubs answer them: issueUpdate, workflowStates, the setStatus look-up `issue(id: $id)`, viewer, and any query of
 // aliased `issue(id: $var)` fields (the chips' fetchBatch and statusesOf, whichever builder makes it): each alias gets
-// its variable's issue, with the state's id, name, type and color (a query reads what it asks for).
+// its variable's issue, with the state's id, name, type and color (a query reads what it asks for); W7c: the search,
+// `issues(filter: $filter, …)`, answered from SEARCH.
 const linear = createHttpServer((req, res) => {
   let body = ''
   req.on('data', (c) => (body += c))
@@ -146,11 +164,13 @@ const linear = createHttpServer((req, res) => {
           ? 'states'
           : query.includes('issue(id: $id)')
             ? 'issue'
-            : fields.length > 0
-              ? 'batch'
-              : 'other'
+            : query.includes('issues(')
+              ? 'search'
+              : fields.length > 0
+                ? 'batch'
+                : 'other'
     const ids = fields.map((f) => v[f.variable])
-    linearRequests.push({ auth: req.headers.authorization, kind, ids, at: Date.now() })
+    linearRequests.push({ auth: req.headers.authorization, kind, ids, at: Date.now(), ...(kind === 'search' ? { filter: v.filter ?? null } : {}) })
     if (req.headers.authorization !== LINEAR_KEY) return json(401, {})
     if (kind === 'viewer') return json(200, { data: { viewer: { name: 'Smoke Tester' } } })
     if (kind === 'update') {
@@ -176,6 +196,16 @@ const linear = createHttpServer((req, res) => {
       if (!issue) return json(200, { data: { issue: null }, errors: [{ message: 'Entity not found: Issue - Could not find referenced Issue.' }] })
       const states = STATES.filter((s) => s.team === issue.team).map((s) => ({ id: s.id, name: s.name }))
       return json(200, { data: { issue: { id: issue.id, state: { name: stateOf(issue.stateId).name }, team: { key: issue.team, states: { nodes: states } } } } })
+    }
+    if (kind === 'search') {
+      // SEARCH_QUERY: { filter: { state: { name: { in } }, assignee?: { isMe: { eq: true } } }, first }
+      if (searchFails) return json(200, { errors: [{ message: 'Rate limit exceeded' }] })
+      const names = v.filter?.state?.name?.in ?? []
+      const mine = v.filter?.assignee?.isMe?.eq === true
+      const nodes = SEARCH.filter((t) => names.includes(t.state.name) && (!mine || t.assignee === 'me'))
+        .slice(0, v.first ?? 50)
+        .map((t) => ({ identifier: t.identifier, title: t.title ?? '', url: t.url ?? `https://linear.app/smoke/issue/${t.identifier}`, state: { name: t.state.name, type: t.state.type } }))
+      return json(200, { data: { issues: { nodes } } })
     }
     if (kind === 'batch') {
       // As Linear answers: every alias present; an unknown issue is a null alias with an "Entity not found" error on
@@ -203,6 +233,12 @@ const polls = () => linearRequests.filter((r) => r.kind === 'batch' && r.ids.inc
 const morePolls = async (n) => {
   const from = polls()
   return (await until(() => polls() >= from + n, true, 20_000)) ? n : `fewer than ${n}`
+}
+/** W7c: the search watch's searches, and `n` more of them (a tick's search starts after the last tick ended) */
+const searches = () => linearRequests.filter((r) => r.kind === 'search').length
+const moreSearches = async (n) => {
+  const from = searches()
+  return (await until(() => searches() >= from + n, true, 20_000)) ? n : `fewer than ${n}`
 }
 
 const agentPids = join(work, 'agent-pids')
@@ -591,10 +627,75 @@ try {
     return t.includes('Started by a ticket status change') && t.includes('Ticket: In Review → Done (by a workflow)')
   }, true), true)
 
-  // ---- 9. The end -----------------------------------------------------------------------------------------
+  // ---- 9. W7c, any ticket: a search, a baseline, a ticket entering (and again), a failed search, the providers --------
+
+  check('the server offers the extras', sdk.welcome?.capabilities.includes('workflowExtras') ?? null, true)
+  const { providers: searchProviders } = await sdk.request('workflow.ticketSearchProviders', { projectId })
+  check('workflow.ticketSearchProviders lists Linear, which can search', searchProviders.find((p) => p.id === 'linear') ?? null, { id: 'linear', name: 'Linear', canSearch: true })
+  check('…and nothing has searched Linear yet', searches(), 0)
+  const anyDraft = (provider, enabled = true) =>
+    ticketDraft('Any ticket', { scope: 'any', provider, statuses: ['In Review'] }, node('wt1', 'action.createWorktree', 280, { repositoryId: repoId, branch: 'fix/{{ trigger.ticket.id }}' }), enabled)
+  const anyTicket = await save(anyDraft('linear'))
+  check('"Any ticket" saves with no problems, on', [anyTicket.problems, (await stored(anyTicket.id))?.enabled ?? null], [[], true])
+  // The first good answer is the baseline: ENG-30, already In Review, starts nothing (ENG-31, Todo, isn't asked for)
+  check('turned on, the search watch searches Linear', await moreSearches(2), 2)
+  check('…for In Review, anyone\'s', linearRequests.filter((r) => r.kind === 'search').at(-1)?.filter ?? null, { state: { name: { in: ['In Review'] } } })
+  check('the first searches are a baseline: no run', await runCount(anyTicket.id), 0)
+  const worktreesBefore = (await worktrees()).map((w) => w.id)
+  SEARCH.push(searchTicket('ENG-40', 'Fix the search', 'In Review'))
+  check('ENG-40 enters In Review: one run', await until(() => runCount(anyTicket.id), 1, 20_000), 1)
+  const anyRun = (await runsOf(anyTicket.id))[0]
+  const anyRunFull = await runOf(anyRun.id)
+  const ANY_KEYS = ['kind', 'by', 'test', 'scope', 'event']
+  check('…started by the ticket, its trigger: entered, any ticket', pick(anyRunFull.trigger, ANY_KEYS), { kind: 'ticket', by: 'ticket', test: false, scope: 'any', event: 'entered' })
+  check('…trigger.ticket is ENG-40 as the search found it', pick(anyRunFull.trigger.ticket, ['id', 'status', 'title', 'url']), { id: 'ENG-40', status: 'In Review', title: 'Fix the search', url: 'https://linear.app/smoke/issue/ENG-40' })
+  check('…keyed for concurrency on the ticket', anyRunFull.concurrencyKey, 'ticket:ENG-40')
+  check('…it succeeds', await ended(anyRun.id, 'succeeded'), 'succeeded')
+  const fixWt = await until(async () => (await wt('fix/ENG-40'))?.isMain ?? null, false)
+  check('…with a new worktree on fix/ENG-40', fixWt, false)
+  const fixId = (await wt('fix/ENG-40'))?.id ?? null
+  // It started with no worktree: its subject is only the one its Create worktree step made
+  check("…the run's subject is that new worktree, which wasn't there before it", [(await runOf(anyRun.id)).subject?.worktreeId === fixId, worktreesBefore.includes(fixId)], [true, false])
+  await moreSearches(2)
+  check('ENG-40 still In Review, searched again: no more runs', await runCount(anyTicket.id), 1)
+  // Leaves, then enters again: a second run (its branch freed first, so Create worktree can make it again)
+  await sdk.request('worktree.remove', { projectId, worktreeId: fixId })
+  await until(async () => (await wt('fix/ENG-40')) ?? null, null)
+  spawnSync('git', ['-C', repo, 'branch', '-D', 'fix/ENG-40'])
+  SEARCH.splice(SEARCH.findIndex((t) => t.identifier === 'ENG-40'), 1)
+  await moreSearches(2)
+  check('ENG-40 leaves In Review: no run', await runCount(anyTicket.id), 1)
+  SEARCH.push(searchTicket('ENG-40', 'Fix the search', 'In Review'))
+  check('…and enters again: a second run', await until(() => runCount(anyTicket.id), 2, 20_000), 2)
+  const againRun = (await runsOf(anyTicket.id)).find((r) => r.id !== anyRun.id)
+  check('…for ENG-40 again, and it succeeds', [(await runOf(againRun.id)).trigger.ticket?.id ?? null, await ended(againRun.id, 'succeeded')], ['ENG-40', 'succeeded'])
+  // A failed search is the workflow's problem at once; the next good one clears it
+  const SEARCH_FAILED = 'Ticket search failed: Linear: Rate limit exceeded'
+  searchFails = true
+  check('a failed search shows on the workflow', await until(async () => (await stored(anyTicket.id))?.lastTriggerProblem?.text ?? null, SEARCH_FAILED, 20_000), SEARCH_FAILED)
+  searchFails = false
+  check('…and a good one clears it', await until(async () => (await stored(anyTicket.id))?.lastTriggerProblem ?? null, null, 20_000), null)
+  check('…starting nothing (what was seen was kept)', await runCount(anyTicket.id), 2)
+  // A provider that can't search is an error on save (stored off); one that isn't on is a warning, and the watch says so
+  const azure = searchProviders.find((p) => p.id === 'azure-devops') ?? null
+  if (azure) {
+    check('Azure DevOps is listed, and it cannot search', azure, { id: 'azure-devops', name: 'Azure DevOps', canSearch: false })
+    const onAzure = await save(anyDraft('azure-devops'), anyTicket.id)
+    check('saving it for Azure DevOps answers the error', onAzure.problems.map((p) => [p.severity, p.nodeId ?? null, p.field ?? null, p.message]), [['error', 'trigger', 'provider', "Azure DevOps can't search tickets yet"]])
+    check('…and stores it off', (await stored(anyTicket.id))?.enabled ?? null, false)
+  } else console.log('     (Azure DevOps is not on in this project: its save check is skipped)')
+  const unknown = await save(anyDraft('no-such-tracker'), anyTicket.id)
+  check('saving it for a provider not on here answers a warning', unknown.problems.map((p) => [p.severity, p.nodeId ?? null, p.field ?? null, p.message]), [['warning', 'trigger', 'provider', "that ticket provider isn't on in this project"]])
+  check('…and stores it on', (await stored(anyTicket.id))?.enabled ?? null, true)
+  const NOT_ON = "Ticket search failed: no-such-tracker isn't on in this project"
+  check('…where the search watch says so', await until(async () => (await stored(anyTicket.id))?.lastTriggerProblem?.text ?? null, NOT_ON, 20_000), NOT_ON)
+  await turn(anyDraft('linear'), anyTicket.id, false)
+  check('…and it ran nothing more', await runCount(anyTicket.id), 2)
+
+  // ---- 10. The end -----------------------------------------------------------------------------------------
 
   check('every Linear request carried the key', [...new Set(linearRequests.map((r) => r.auth))], [LINEAR_KEY])
-  check('…and was one the plugin makes', [...new Set(linearRequests.map((r) => r.kind))].sort(), ['batch', 'issue', 'states', 'update', 'viewer'])
+  check('…and was one the plugin makes', [...new Set(linearRequests.map((r) => r.kind))].sort(), ['batch', 'issue', 'search', 'states', 'update', 'viewer'])
   const held = await win.evaluate(() => [JSON.stringify(window.__store.getState()), document.documentElement.outerHTML].join('\n'))
   check("the renderer's store and page never hold the server token or the Linear key", [held.includes(token), held.includes(LINEAR_KEY)], [false, false])
   check('no error dialogs', (await app.evaluate(() => globalThis.__dialogs)).filter((d) => d.type === 'error'), [])

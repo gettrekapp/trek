@@ -23,6 +23,9 @@
 // Work through findings in a new fixer tab (two findings, most severe first) → back to Start agents → a second pass with
 // no findings goes to End; report_finding from a session no workflow started, with a bad severity, and from an ended run,
 // is refused.
+// W7c (Run quick button into an open Global tab), saved and run through the server: a Global quick button typed into the
+// Global tab the user opened as "Claude" (found by its title) by a run with no worktree; a tab title no open tab has fails
+// the step "no open Global tab named Nobody".
 //
 // Prints SERVER WORKFLOWS SMOKE PASS (n checks) or SERVER WORKFLOWS SMOKE FAIL and exits 0 or 1.
 import './smokeGh.mjs'
@@ -40,9 +43,9 @@ import { realPath } from '../src/host/pathContainment.ts'
 
 // W6b's section 5 adds about 45 s (two promotes and returns, an agent settling, and a queued run that may wait for the
 // engine's 10 s poll), W7a's section 6 about 15 s (three agents settling, a quick button), W7b's section 7 about 30 s (two
-// passes of two agents, two findings fixed, a decision answered twice), to the earlier sections' run, with room left for a
-// slow machine
-const WATCHDOG_MS = 420_000
+// passes of two agents, two findings fixed, a decision answered twice), W7c's section 8 about 5 s (one Global tab, two short
+// runs), to the earlier sections' run, with room left for a slow machine
+const WATCHDOG_MS = 450_000
 const DAEMON_READY_MS = 15_000
 
 const checks = []
@@ -690,6 +693,48 @@ try {
   const ended = await findingsRunOf()
   check('…the If went true then false', ended.steps.filter((s) => s.nodeId === 'any').map((s) => s.port), ['true', 'false'])
   check('a report after the run ended is refused', await report(reviewers.luffy?.sessionId, { severity: 'minor', title: 'late' }), { error: 'the run that started this session has ended' })
+
+  // ---- 8. W7c, Run quick button into an open Global tab: found by its title, the newest one an agent runs ------------
+
+  check('the server offers the extras', sdk.welcome?.capabilities.includes('workflowExtras') ?? null, true)
+  await sdk.request('project.updateSettings', { projectId, settings: { globalTerminalButtons: [{ id: 'say-hi', label: 'Say hi', text: 'hi from [session_title]' }] } })
+  check('the Global quick button is saved', await until(async () => (await project()).settings.globalTerminalButtons?.map((b) => b.label) ?? null, ['Say hi']), ['Say hi'])
+  // A Global tab the user opened (no workflow started it), its agent settled before the run types into it
+  const { sessionId: claudeTab } = await sdk.request('session.start', { projectId, worktreeId: null, cols: 80, rows: 24, title: 'Claude' })
+  const globalTab = async () => (await project()).globalSessions?.find((s) => s.id === claudeTab) ?? null
+  check('the Global tab Claude is open', await until(async () => {
+    const s = await globalTab()
+    return [s?.title ?? null, s?.status === 'exited']
+  }, ['Claude', false]), ['Claude', false])
+  const tabDraft = (tabTitle, id) => ({
+    ...(id ? { id } : {}),
+    name: 'Into the Claude tab',
+    enabled: true,
+    inputs: [],
+    nodes: [
+      wfNode('trigger', 'trigger.manual', 0, { allowNoWorktree: true }),
+      wfNode('qb1', 'action.quickButton', 280, { buttonId: 'say-hi', where: 'globalTab', tabTitle, wait: false }),
+      wfNode('end', 'logic.end', 560)
+    ],
+    edges: [wfEdge('trigger', 'next', 'qb1'), wfEdge('qb1', 'next', 'end')],
+    settings: { concurrency: 'skip' }
+  })
+  const savedTab = await sdk.request('workflow.save', { projectId, workflow: tabDraft('Claude') })
+  check('the Global tab workflow saves with no problems', savedTab.problems, [])
+  // By hand, with no worktree
+  const { runId: tabRun } = await sdk.request('workflow.run', { projectId, workflowId: savedTab.id, inputs: {} })
+  check('the run succeeds', await until(async () => (await runOf(tabRun)).status, 'succeeded', 30_000), 'succeeded')
+  const tabDone = await runOf(tabRun)
+  const tabStep = tabDone.steps.find((s) => s.nodeId === 'qb1') ?? null
+  check("…with no worktree, Run quick button went to the Claude tab with the button's filled text", [tabDone.subject ?? null, tabStep?.sessionId === claudeTab, tabStep?.inputs?.where ?? null, tabStep?.inputs?.tab ?? null, tabStep?.inputs?.button ?? null, tabStep?.inputs?.text ?? null], [null, true, 'globalTab', 'Claude', 'Say hi', 'hi from Claude'])
+  check('…and the agent read it from its terminal', await until(async () => (await typed()).includes('hi from Claude'), true, 30_000), true)
+  // No open tab by that name: the step fails
+  const savedNobody = await sdk.request('workflow.save', { projectId, workflow: tabDraft('Nobody', savedTab.id) })
+  check('saved for a tab named Nobody, with no problems (the title is found when it runs)', savedNobody.problems, [])
+  const { runId: nobodyRun } = await sdk.request('workflow.run', { projectId, workflowId: savedTab.id, inputs: {} })
+  check('the run fails', await until(async () => (await runOf(nobodyRun)).status, 'failed', 30_000), 'failed')
+  const nobodyStep = (await runOf(nobodyRun)).steps.find((s) => s.nodeId === 'qb1') ?? null
+  check('…at Run quick button: no open Global tab named Nobody', [nobodyStep?.status ?? null, nobodyStep?.error ?? null], ['failed', 'no open Global tab named Nobody'])
 
   check('no page errors', pageErrors, [])
   check('no error dialogs', (await app.evaluate(() => globalThis.__dialogs)).filter((d) => d.type === 'error'), [])
