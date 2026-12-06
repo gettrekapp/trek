@@ -110,3 +110,9 @@ test('globalTab: the newest tab an agent runs, past a newer one no agent runs', 
   const done = await s.engine.settled('p1', s.start().id)
   assert.deepEqual([done.status, s.calls[0].params.sessionId], ['succeeded', 'g1'])
 })
+
+test('globalTab: the button comes from the Global list, never the worktree one', async () => {
+  const s = setup([line(manualNone(), [qbTab({ buttonId: 'wt-only' })])], { globals: [g('g1', 'Claude')] })
+  const ended = await s.engine.settled('p1', s.start({ subject: SUBJECT }).id)
+  assert.deepEqual([ended.status, ended.steps[1].error, s.calls.length], ['failed', "the quick button wt-only isn't in this project any more", 0])
+})

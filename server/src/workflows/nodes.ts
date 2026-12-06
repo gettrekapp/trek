@@ -563,7 +563,7 @@ const runQuickButton: NodeHandler = {
       if (tab === '') throw new StepError('the tab title is empty in this run')
       const named = ctx.project.globalSessions.filter((s) => s.status !== 'exited' && s.title.trim() === tab)
       if (named.length === 0) throw new StepError(`no open Global tab named ${tab}`)
-      // Started last is listed last (the manager appends); after a restart no agent runs a tab until it is restarted
+      // Started last is listed last (the manager appends); after a server restart a tab has no agent until the user restarts it
       const session = named.filter((s) => ctx.env.sessionStatus(ctx.project.id, s.id)?.running === true).at(-1)
       if (!session) throw new StepError(`the Global tab ${tab} has no agent running: restart it`)
       target = { id: session.id, title: session.title, ...(session.agentSessionId ? { agentSessionId: session.agentSessionId } : {}), inWorktree: false, provider: session.llm.provider }
