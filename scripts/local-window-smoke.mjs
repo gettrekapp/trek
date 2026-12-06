@@ -649,6 +649,10 @@ try {
   check("api's feature row: its tag, ticket and PR chips", [await apiFeatureRow.locator('.mini-chip', { hasText: 'In Review' }).count(), await apiFeatureRow.locator('.mini-chip.ticket').count(), await apiFeatureRow.locator('.mini-chip.pr').count()], [1, 1, 1])
   check("web's row of the same branch has none of them", [await webFeatureRow.locator('.mini-chip', { hasText: 'In Review' }).count(), await webFeatureRow.locator('.mini-chip.ticket').count(), await webFeatureRow.locator('.mini-chip.pr').count()], [0, 0, 0])
   // Resting the pointer on a row shows its card beside it; the card goes when the pointer leaves.
+  // Bring the row into view first: a scroll of the list puts the card away (Sidebar's onScroll), and on a
+  // short window hover() would scroll the list itself, which can land after the pointer arrives
+  await apiFeatureRow.scrollIntoViewIfNeeded()
+  await win.waitForTimeout(300)
   await apiFeatureRow.hover()
   const card = sw.locator('.wt-card')
   const cardText = async () => (await card.count()) ? await card.innerText() : ''
