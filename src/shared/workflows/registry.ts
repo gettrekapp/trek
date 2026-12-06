@@ -7,8 +7,10 @@ import {
   WORK_FINDINGS_DEFAULT_SEVERITIES, WORK_FINDINGS_WHERE
 } from '../model/workflows.ts'
 import { minGapOk, nextSlot, parseCron, validTimeZone, type CronSpec } from '../cron.ts'
-import { T } from './properties.ts'
+import { T, ticketScopeOf } from './properties.ts'
 import { FINDINGS_TYPE } from './findings.ts'
+
+export { ticketScopeOf } from './properties.ts'
 
 export type NodeGroup = 'trigger' | 'action' | 'logic' | 'decide'
 
@@ -234,12 +236,18 @@ export function ticketTriggerStatuses(config: Record<string, unknown>): { to: st
   return { to: ticketStatusNames(config.to), from: ticketStatusNames(config.from) }
 }
 
+/** W7c: an any-ticket trigger's search, read leniently (the watch's and the editor's): the provider id trimmed, the statuses as ticketStatusNames reads them */
+export function ticketSearchFilter(config: Record<string, unknown>): { provider: string; statuses: string[]; assignedToMe: boolean } {
+  return { provider: str(config.provider).trim(), statuses: ticketStatusNames(config.statuses), assignedToMe: config.assignedToMe === true }
+}
+
 /** One of a ticket trigger's lists (W3c): `min` to MAX_TICKET_TRIGGER_STATUSES fixed names, each once; each problem said once */
-function checkStatusList(c: Record<string, unknown>, field: 'to' | 'from', label: string, min: number): WorkflowProblem[] {
+function checkStatusList(c: Record<string, unknown>, field: 'to' | 'from' | 'statuses', label: string, min: number): WorkflowProblem[] {
   const raw = c[field]
   if (raw === undefined && min === 0) return []
-  if (!Array.isArray(raw)) return [problem(field, min > 0 ? 'Pick at least one status to change to' : `${label} must be a list of statuses`)]
-  if (raw.length < min) return [problem(field, 'Pick at least one status to change to')]
+  const pickOne = field === 'statuses' ? 'Pick at least one status' : 'Pick at least one status to change to'
+  if (!Array.isArray(raw)) return [problem(field, min > 0 ? pickOne : `${label} must be a list of statuses`)]
+  if (raw.length < min) return [problem(field, pickOne)]
   if (raw.length > MAX_TICKET_TRIGGER_STATUSES) return [problem(field, `${label}: pick at most ${MAX_TICKET_TRIGGER_STATUSES} statuses`)]
   const messages = new Set<string>()
   const seen = new Set<string>()
@@ -261,9 +269,17 @@ function checkStatusList(c: Record<string, unknown>, field: 'to' | 'from', label
 
 /**
  * A ticket trigger (W3c): To, 1–20 names; From, 0–20 (none: any status). From and To the same single name
- * never fires (a status doesn't change to itself)
+ * never fires (a status doesn't change to itself). W7c: `scope: 'any'` has a provider, 1–20 Statuses and assignedToMe instead
  */
 function checkTicketTrigger(c: Record<string, unknown>): WorkflowProblem[] {
+  if (c.scope !== undefined && c.scope !== 'linked' && c.scope !== 'any') return [problem('scope', 'Scope must be linked or any')]
+  if (c.scope === 'any') {
+    const anyProblems: WorkflowProblem[] = []
+    if (str(c.provider).trim() === '') anyProblems.push(problem('provider', 'Choose a ticket provider that can search'))
+    anyProblems.push(...checkStatusList(c, 'statuses', 'Statuses', 1))
+    if (c.assignedToMe !== undefined && typeof c.assignedToMe !== 'boolean') anyProblems.push(problem('assignedToMe', 'Assigned to me must be yes or no'))
+    return anyProblems
+  }
   const problems = [...checkStatusList(c, 'to', 'To', 1), ...checkStatusList(c, 'from', 'From', 0)]
   const { to, from } = ticketTriggerStatuses(c)
   if (to.length === 1 && from.length === 1 && to[0] === from[0]) problems.push(problem('from', 'From and To are the same status: this trigger never fires'))
@@ -408,7 +424,8 @@ export const NODE_DEFS: Record<NodeKind, NodeDef> = {
   'trigger.schedule': trigger('trigger.schedule', 'On a schedule', checkSchedule),
   'trigger.pr': trigger('trigger.pr', 'On a PR event', checkPrTrigger),
   'trigger.task': trigger('trigger.task', 'When a task starts', () => []),
-  // W3c: a linked ticket's status changed (the server's ticket watcher); its runs are on the worktrees that link the ticket
+  // W3c: a linked ticket's status changed (the server's ticket watcher); its runs are on the worktrees that link the ticket. W7c: scope any, a
+  // ticket that entered a status (the search watch), no worktree
   'trigger.ticket': trigger('trigger.ticket', "When a ticket's status changes", checkTicketTrigger),
   'logic.if': {
     kind: 'logic.if', group: 'logic', label: 'If', ports: () => ['true', 'false'], outputs: none,
@@ -524,18 +541,21 @@ export const NODE_DEFS: Record<NodeKind, NodeDef> = {
       ...required(c, 'buttonId', 'Quick button').map((p) => ({ ...p, message: 'Choose a quick button' })),
       ...oneOf(c, 'where', 'Where', QUICK_BUTTON_WHERE, false),
       ...(c.where === 'step' ? required(c, 'from', 'Session') : []),
+      // W7c: an open Global tab, found by its title when the step runs
+      ...(c.where === 'globalTab' ? required(c, 'tabTitle', 'Tab title') : []),
       ...agentField(c),
       ...(c.inputs === undefined || (isObject(c.inputs) && Object.values(c.inputs).every((v) => typeof v === 'string')) ? [] : [problem('inputs', 'Inputs must be text')]),
       ...wholeIn(c, 'timeoutMinutes', 'Timeout', 1, 1440, true)
     ],
     expressions: (c) => [
       ...(isObject(c.inputs) ? Object.entries(c.inputs).filter(([, v]) => typeof v === 'string').map(([k, v]) => ({ field: `inputs.${k}`, kind: 'template' as const, text: v as string })) : []),
-      ...template(c, 'title')
+      ...template(c, 'title'),
+      ...(c.where === 'globalTab' ? template(c, 'tabTitle') : [])
     ],
     waits: (c) => c.wait === true,
-    // A Global tab needs none; where: 'step' runs in the named step's tab, which is in a worktree only when that
+    // A Global tab needs none (a new one, or W7c an open one); where: 'step' runs in the named step's tab, which is in a worktree only when that
     // step's was: the checker leaves it to that step's own check (validate.ts)
-    needsWorktree: (c) => c.where !== 'global'
+    needsWorktree: (c) => c.where !== 'global' && c.where !== 'globalTab'
   }),
   'action.customTags': action('action.customTags', 'Custom tags', {
     outputs: () => ({ tags: T.list(T.string) }),
@@ -599,12 +619,14 @@ export function isTriggerKind(kind: unknown): kind is TriggerKind {
 /**
  * Whether a run must have a subject worktree from the start (W3a): Run by hand unless it allows none;
  * a schedule only with a pinned worktree; a PR event, a task or a ticket's status always (the PR's, the
- * task's new one, a worktree that links the ticket)
+ * task's new one, a worktree that links the ticket), unless (W7c) it is for any ticket
  */
 export function triggerNeedsWorktree(trigger: Pick<WorkflowNode, 'kind' | 'config'>): boolean {
   const c = trigger.config ?? {}
   if (trigger.kind === 'trigger.manual') return c.allowNoWorktree !== true
   if (trigger.kind === 'trigger.schedule') return c.worktree !== undefined
+  // W7c: a ticket trigger for any ticket starts with no worktree
+  if (trigger.kind === 'trigger.ticket') return ticketScopeOf(c) !== 'any'
   return true
 }
 

@@ -665,6 +665,8 @@ export function triggerDetailText(trigger: RunTrigger, tz: string): string | nul
     case 'task':
       return `task “${trigger.task.title}”`
     case 'ticket':
+      // W7c: an any-ticket run's detail is Task 8's; until then, none
+      if (trigger.scope === 'any') return null
       return `Ticket: ${trigger.from} → ${trigger.to}${trigger.byWorkflow ? ' (by a workflow)' : ''}`
     default:
       return null
