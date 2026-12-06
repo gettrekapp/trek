@@ -226,7 +226,9 @@ export function createTriggerRouter(deps: TriggerRouterDeps): TriggerRouter {
         return event.worktrees.map((w) => ({ subject: { repositoryId: w.repoId, worktreeId: w.worktreeId }, fields }))
       }
       case 'ticketEntered':
-        return [{ subject: null, fields: { kind: 'ticket', test: false, scope: 'any', event: 'entered', ticket: cutRunTicket(event.ticket) } }]
+        // fire() has already cut the ticket (cutRunTicket); a blank id would key every such run on `ticket:`
+        if (event.ticket.id.trim() === '') throw new Error('the ticket has no id')
+        return [{ subject: null, fields: { kind: 'ticket', test: false, scope: 'any', event: 'entered', ticket: { ...event.ticket } } }]
     }
   }
 
@@ -235,7 +237,9 @@ export function createTriggerRouter(deps: TriggerRouterDeps): TriggerRouter {
       for (const key of [...ticketStarts.keys()]) if ((JSON.parse(key) as string[])[0] === projectId) ticketStarts.delete(key)
     },
     loopGuardSize: () => ticketStarts.size,
-    async fire(event) {
+    async fire(raw) {
+      // W7c: an entered ticket is cut once, so the run, the loop guard's key and its refusal all name the same id
+      const event: TriggerEvent = raw.kind === 'ticketEntered' ? { ...raw, ticket: cutRunTicket(raw.ticket) } : raw
       const outcome: TriggerOutcome = { started: [], refused: [] }
       sweepGuard()
       let list: readonly Workflow[]

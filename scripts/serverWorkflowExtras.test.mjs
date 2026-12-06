@@ -144,3 +144,17 @@ test("the scope must match: a linked ticket event can't start an any-ticket work
   const linked = setup([line(node('t', 'trigger.ticket', { to: ['In Review'] }), [])])
   assert.throws(() => linked.start({ subject: SUBJECT, by: 'ticket', trigger: ENTERED() }), /is for linked tickets/)
 })
+
+test('an any-ticket workflow that queues: a second run for the ticket queues, another ticket runs, ending the first starts the queued one', async () => {
+  const s = setup([line(anyTicket(), [node('w', 'logic.wait', { minutes: 60 })], { settings: { concurrency: 'queue' } })])
+  const first = s.start({ by: 'ticket', trigger: ENTERED() })
+  const second = s.start({ by: 'ticket', trigger: ENTERED() })
+  const other = s.start({ by: 'ticket', trigger: ENTERED('ENG-2') })
+  assert.deepEqual([first.status, second.status, other.status], ['running', 'queued', 'running'])
+  assert.deepEqual([second.concurrencyKey, other.concurrencyKey], ['ticket:ENG-1', 'ticket:ENG-2'])
+  assert.equal((await s.engine.settled('p1', first.id)).status, 'waiting')
+  s.engine.cancel('p1', first.id)
+  const next = await s.engine.settled('p1', second.id)
+  assert.deepEqual([next.status, next.steps[1]?.nodeId], ['waiting', 'w'])
+  assert.equal((await s.engine.settled('p1', other.id)).status, 'waiting')
+})

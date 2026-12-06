@@ -378,3 +378,26 @@ test('W7c: listening and listeners are linked ticket triggers only; searchTrigge
   assert.deepEqual(listeningWorkflowIds(list, 'ticket'), ['wl'])
   assert.deepEqual(searchTriggers(list).map((t) => [t.workflowId, t.filter]), [['wa', { provider: 'linear', statuses: ['Done'], assignedToMe: false }]])
 })
+
+test('W7c: a ticketEntered ticket is cut once: the loop guard keys on, and its refusal names, the cut id; a blank id is refused', async () => {
+  const s = setup([flow('wa', node('t', 'trigger.ticket', { scope: 'any', provider: 'linear', statuses: ['In Review'] }))], { now: () => 1_000 })
+  const long = 'E'.repeat(150)
+  const ticket = { id: long, status: 'In Review', title: '', url: '' }
+  for (let i = 0; i < LOOP_GUARD_STARTS; i++) {
+    // Ids differing only past the cut are one ticket for the guard, as for the run
+    const out = await s.router.fire({ kind: 'ticketEntered', projectId: 'p1', workflowId: 'wa', ticket: { ...ticket, id: `${long}${i}` } })
+    assert.equal(out.started.length, 1)
+    assert.equal((await s.engine.settled('p1', out.started[0])).concurrencyKey, `ticket:${'E'.repeat(100)}`)
+  }
+  const guarded = await s.router.fire({ kind: 'ticketEntered', projectId: 'p1', workflowId: 'wa', ticket })
+  assert.deepEqual(guarded.started, [])
+  assert.ok(guarded.refused[0].text.startsWith(`${'E'.repeat(100)} started this workflow`))
+  assert.equal(s.router.loopGuardSize(), 1)
+  // A blank id: refused, kept as the workflow's trigger problem, never counted
+  for (const id of ['', '   ']) {
+    const blank = await s.router.fire({ kind: 'ticketEntered', projectId: 'p1', workflowId: 'wa', ticket: { ...ticket, id } })
+    assert.deepEqual(blank, { started: [], refused: [{ workflowId: 'wa', text: 'the ticket has no id' }] })
+  }
+  assert.equal(s.wf('wa').lastTriggerProblem.text, 'the ticket has no id')
+  assert.equal(s.router.loopGuardSize(), 1)
+})
