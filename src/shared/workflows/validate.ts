@@ -530,8 +530,8 @@ export function checkTestTrigger(trigger: Pick<WorkflowNode, 'kind' | 'config'>,
         const title = t.title === undefined ? '' : t.title
         if (typeof title !== 'string' || Array.from(title).length > MAX_RUN_TICKET_TITLE) return no(`ticket.title must be text of at most ${MAX_RUN_TICKET_TITLE} characters`)
         const url = t.url === undefined ? '' : t.url
-        if (typeof url !== 'string' || url.length > MAX_RUN_TICKET_URL) return no(`ticket.url must be text of at most ${MAX_RUN_TICKET_URL} characters`)
-        return { ok: true, trigger: { kind: 'ticket', test: true, scope: 'any', event: 'entered', ticket: { id: t.id, status: t.status, title, url } } }
+        if (typeof url !== 'string' || Array.from(url).length > MAX_RUN_TICKET_URL) return no(`ticket.url must be text of at most ${MAX_RUN_TICKET_URL} characters`)
+        return { ok: true, trigger: { kind: 'ticket', test: true, scope: 'any', event: 'entered', ticket: { id: t.id.trim(), status: t.status, title, url } } }
       }
       const statuses = ticketTriggerStatuses(trigger.config ?? {})
       if (statuses.to.length === 0) return no('this trigger has no statuses: pick at least one')

@@ -98,6 +98,8 @@ test("an any-ticket trigger's test event: { ticket: { id, status, title?, url? }
   const ticket = { id: 'ENG-1', status: 'Todo', title: 'Fix login', url: 'https://tracker.example/ENG-1' }
   assert.deepEqual(checkTestTrigger(t, { ticket }), { ok: true, trigger: { kind: 'ticket', test: true, scope: 'any', event: 'entered', ticket } })
   assert.deepEqual(checkTestTrigger(t, { ticket: { id: 'ENG-1', status: 'Todo' } }), { ok: true, trigger: { kind: 'ticket', test: true, scope: 'any', event: 'entered', ticket: { id: 'ENG-1', status: 'Todo', title: '', url: '' } } })
+  const spaced = checkTestTrigger(t, { ticket: { id: ' ENG-1 ', status: 'Todo' } })
+  assert.equal(spaced.ok && spaced.trigger.ticket.id, 'ENG-1', 'the id is trimmed')
   const no = (fields) => {
     const r = checkTestTrigger(t, fields)
     return r.ok ? 'ok' : r.problem
