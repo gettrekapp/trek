@@ -137,6 +137,8 @@ const BUILTIN_PLUGINS = [
   ...(process.platform === 'darwin' ? [{ id: 'sim', version: '1.0.0', defaultEnabled: true }] : []),
   // Colima environments (plugins E2): registered everywhere, set up only on macOS and Linux.
   ...(process.platform === 'win32' ? [] : [{ id: 'env', version: '1.0.0', defaultEnabled: true }]),
+  // TypeSafe (Workflows W2a): answers workflow Decide steps, set up on every platform.
+  { id: 'typesafe', version: '1.0.0', defaultEnabled: true },
   // The campsite (pixel hikers on tabs, terminals and a strip): client-only, on by default.
   { id: 'campsite', version: '1.0.0', defaultEnabled: true },
   ...(process.platform === 'darwin' ? [] : [{ id: 'sim', version: '1.0.0', defaultEnabled: true, available: false }]),
