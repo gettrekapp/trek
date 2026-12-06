@@ -182,9 +182,34 @@ export interface TicketDetails {
   priority: TicketPriority
 }
 
+/** Workflows W7c: what a ticket search asks (`TicketWriter.search`) */
+export interface TicketSearchFilter {
+  /** Status names, exact (as the tracker spells them); a ticket in any of them matches. None: nothing matches */
+  statuses: string[]
+  /** Only tickets assigned to the tracker's signed-in user (the key's owner) */
+  assignedToMe?: boolean
+  /** Only tickets updated at or after this time (ms since 1970) */
+  updatedSince?: number
+}
+
+/** Workflows W7c: one ticket a search found */
+export interface TicketSummary {
+  /** The id a worktree would link (`ENG-12`) */
+  id: string
+  status: string
+  statusKind: TicketStatusKind
+  /** '' when it has none */
+  title: string
+  /** Its browser link; '' when there is none */
+  url: string
+}
+
+/** Workflows W7c: a search answers at most this many tickets (the most recently updated first) */
+export const MAX_TICKET_SEARCH = 100
+
 /**
  * A ticket provider's server-side writes for workflows (Workflows W3b) and its status read for the ticket
- * trigger's watch (W3c: `statusesOf`), beside its TicketProvider on the same plugin; every method optional. Rejects with the step's text as the message: `NOT_CONFIGURED`
+ * trigger's watch (W3c: `statusesOf`), and (W7c: `search`) its ticket search for the any-ticket trigger, beside its TicketProvider on the same plugin; every method optional. Rejects with the step's text as the message: `NOT_CONFIGURED`
  * (no key), `NOT_FOUND` (no such ticket; "ENG has no status named In Review"), `UPSTREAM` (the tracker
  * failed: "Linear: …", never a key), `BAD_REQUEST` (an id that isn't its own); an abort as it came.
  */
@@ -207,6 +232,13 @@ export interface TicketWriter {
    * sends a status kind outside TICKET_STATUS_KINDS); an abort as it came. Reads only, never caches the ticket.
    */
   detailsOf?(ids: string[], signal?: AbortSignal): Promise<Record<string, TicketDetails>>
+  /**
+   * The tickets matching the filter now (Workflows W7c: the ticket trigger for any ticket polls it every minute), at most
+   * MAX_TICKET_SEARCH, the most recently updated first. NOT_CONFIGURED without a key, UPSTREAM when the tracker fails (or
+   * sends a status kind outside TICKET_STATUS_KINDS), BAD_REQUEST for a filter that isn't one; an abort as it came. Reads
+   * only: never writes, never caches. A provider without it can't back an any-ticket trigger.
+   */
+  search?(filter: TicketSearchFilter, signal?: AbortSignal): Promise<TicketSummary[]>
 }
 
 /** A worktree as a plugin sees it (plugins E1): host.worktree(s) and the worktree lifecycle's hooks. Read only. */

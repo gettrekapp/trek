@@ -753,3 +753,109 @@ test('detailsFrom (W5): no status is UPSTREAM; empty label names dropped; an ass
   assert.equal(detailsFrom({ ...DETAILS_ISSUE, priority: 2.5 }, 'u-me').priority, 'none')
   assert.equal(detailsFrom({ ...DETAILS_ISSUE, priority: 9 }, 'u-me').priority, 'none')
 })
+
+// ---- Workflows W7c: search (the any-ticket trigger's watch) ----------------------------------------
+
+/**
+ * A stub of Linear's `issues(filter:, first:, orderBy:)` for search: `good-key` (viewer u-me); `issues` as Linear holds
+ * them ({ identifier, title, url, state: { name, type }, assignee: 'u-me' | 'u-other' | null }). It applies the filter's
+ * state name `in`, `assignee.isMe.eq` and `updatedAt.gte` (an issue's `updatedAt` ISO time), answers at most `first`, and
+ * records each request's variables. `fail` errors every request; `raw` is the whole reply.
+ */
+async function linearSearchStub(t, { issues = [], fail, raw } = {}) {
+  const requests = []
+  const server = createServer((req, res) => {
+    let body = ''
+    req.on('data', (c) => (body += c))
+    req.on('end', () => {
+      const parsed = JSON.parse(body)
+      requests.push({ auth: req.headers.authorization, ...parsed })
+      const send = (value) => {
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(JSON.stringify(value))
+      }
+      if (req.headers.authorization !== 'good-key') {
+        res.writeHead(401)
+        return res.end('{}')
+      }
+      if (fail) return send({ data: null, errors: [{ message: fail }] })
+      if (raw !== undefined) return send(raw)
+      const f = parsed.variables?.filter ?? {}
+      const names = f.state?.name?.in ?? []
+      const nodes = issues
+        .filter((i) => names.includes(i.state.name))
+        .filter((i) => (f.assignee?.isMe?.eq === true ? i.assignee === 'u-me' : true))
+        .filter((i) => (f.updatedAt?.gte ? (i.updatedAt ?? '') >= f.updatedAt.gte : true))
+        .slice(0, parsed.variables?.first ?? 50)
+        .map(({ assignee, updatedAt, ...rest }) => rest)
+      send({ data: { issues: { nodes } } })
+    })
+  })
+  await new Promise((r) => server.listen(0, '127.0.0.1', r))
+  t.after(() => server.close())
+  return { url: `http://127.0.0.1:${server.address().port}/graphql`, requests }
+}
+
+const issue = (identifier, state, type, assignee = null, extra = {}) => ({
+  identifier, title: `Title ${identifier}`, url: `https://linear.app/x/issue/${identifier}`, state: { name: state, type }, assignee, ...extra
+})
+
+test('search (W7c): the issues in the statuses, as { id, status, statusKind, title, url }, in one request of at most 100', async (t) => {
+  const stub = await linearSearchStub(t, {
+    issues: [issue('ENG-1', 'In Review', 'started', 'u-me'), issue('ENG-2', 'Todo', 'unstarted', 'u-other'), issue('OPS-3', 'In Review', 'started', null)]
+  })
+  const writer = writerOver(stub.url)
+  assert.deepEqual(await writer.search({ statuses: ['In Review'] }), [
+    { id: 'ENG-1', status: 'In Review', statusKind: 'started', title: 'Title ENG-1', url: 'https://linear.app/x/issue/ENG-1' },
+    { id: 'OPS-3', status: 'In Review', statusKind: 'started', title: 'Title OPS-3', url: 'https://linear.app/x/issue/OPS-3' }
+  ])
+  assert.equal(stub.requests.length, 1)
+  assert.match(stub.requests[0].query, /issues\(filter: \$filter, first: \$first, orderBy: updatedAt\)/)
+  assert.deepEqual(stub.requests[0].variables, { filter: { state: { name: { in: ['In Review'] } } }, first: 100 })
+  assert.equal(stub.requests[0].auth, 'good-key')
+})
+
+test("search (W7c): assignedToMe is Linear's isMe; updatedSince is updatedAt >= its ISO time; no status asks nothing", async (t) => {
+  const stub = await linearSearchStub(t, {
+    issues: [
+      issue('ENG-1', 'In Review', 'started', 'u-me', { updatedAt: '2026-12-05T10:00:00.000Z' }),
+      issue('ENG-2', 'In Review', 'started', 'u-other', { updatedAt: '2026-12-05T10:00:00.000Z' }),
+      issue('ENG-3', 'In Review', 'started', 'u-me', { updatedAt: '2026-12-01T10:00:00.000Z' })
+    ]
+  })
+  const writer = writerOver(stub.url)
+  assert.deepEqual((await writer.search({ statuses: ['In Review'], assignedToMe: true })).map((x) => x.id), ['ENG-1', 'ENG-3'])
+  assert.deepEqual(stub.requests[0].variables.filter, { state: { name: { in: ['In Review'] } }, assignee: { isMe: { eq: true } } })
+  const since = Date.parse('2026-12-04T00:00:00.000Z')
+  assert.deepEqual((await writer.search({ statuses: ['In Review'], updatedSince: since })).map((x) => x.id), ['ENG-1', 'ENG-2'])
+  assert.deepEqual(stub.requests[1].variables.filter.updatedAt, { gte: '2026-12-04T00:00:00.000Z' })
+  assert.deepEqual(await writer.search({ statuses: [] }), [])
+  assert.deepEqual(await writer.search({ statuses: [' ', 7] }), [])
+  assert.equal(stub.requests.length, 2, 'no statuses: no request')
+})
+
+test('search (W7c): no key is NOT_CONFIGURED; Linear failing or an odd reply is UPSTREAM without the key; a bad filter is BAD_REQUEST; an abort comes back as it was', async (t) => {
+  const stub = await linearSearchStub(t, { issues: [issue('ENG-1', 'In Review', 'started')] })
+  await assert.rejects(writerOver(stub.url, null).search({ statuses: ['In Review'] }), (e) => e.code === 'NOT_CONFIGURED' && e.message === NO_KEY)
+  await assert.rejects(writerOver(stub.url, 'secret-bad-key').search({ statuses: ['In Review'] }), (e) => e.code === 'UPSTREAM' && !e.message.includes('secret-bad-key'))
+  const limited = await linearSearchStub(t, { fail: 'Rate limit exceeded' })
+  await assert.rejects(writerOver(limited.url).search({ statuses: ['In Review'] }), (e) => e.code === 'UPSTREAM' && e.message === 'Linear: Rate limit exceeded')
+  for (const raw of [{ data: {} }, { data: { issues: {} } }, { data: { issues: { nodes: [{ identifier: 'ENG-1', title: 'x', url: 'u' }] } } }, { data: { issues: { nodes: [issue('ENG-1', 'In Review', 'weird')] } } }]) {
+    const odd = await linearSearchStub(t, { raw })
+    await assert.rejects(writerOver(odd.url).search({ statuses: ['In Review'] }), (e) => e.code === 'UPSTREAM', JSON.stringify(raw))
+  }
+  await assert.rejects(writerOver(stub.url).search(null), (e) => e.code === 'BAD_REQUEST')
+  await assert.rejects(writerOver(stub.url).search({ statuses: 'In Review' }), (e) => e.code === 'BAD_REQUEST')
+  const ac = new AbortController()
+  ac.abort()
+  await assert.rejects(writerOver(stub.url).search({ statuses: ['In Review'] }, ac.signal), (e) => e.code !== 'UPSTREAM' && e.name === 'AbortError')
+})
+
+test('search (W7c): more than 100 answered keeps 100; an issue with no identifier is skipped; title and url default to empty', async (t) => {
+  const many = Array.from({ length: 120 }, (_, i) => issue(`ENG-${i + 1}`, 'Todo', 'unstarted'))
+  const stub = await linearSearchStub(t, { raw: { data: { issues: { nodes: [...many, { title: 'no id', state: { name: 'Todo', type: 'unstarted' } }] } } } })
+  const answer = await writerOver(stub.url).search({ statuses: ['Todo'] })
+  assert.equal(answer.length, 100)
+  const bare = await linearSearchStub(t, { raw: { data: { issues: { nodes: [{ identifier: 'ENG-9', state: { name: 'Todo', type: 'unstarted' } }] } } } })
+  assert.deepEqual(await writerOver(bare.url).search({ statuses: ['Todo'] }), [{ id: 'ENG-9', status: 'Todo', statusKind: 'unstarted', title: '', url: '' }])
+})

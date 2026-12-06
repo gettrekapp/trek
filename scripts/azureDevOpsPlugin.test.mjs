@@ -85,3 +85,8 @@ test("through the registry: azureDevOpsBaseUrl checked as the plugin's; the prov
   assert.deepEqual(registry.ticketProviders('on').map((p) => p.id), ['azure-devops'])
   assert.deepEqual(registry.ticketProviders('off'), [])
 })
+
+test("W7c: Azure DevOps has no ticket writer, so it can't search tickets (the any-ticket trigger refuses it)", () => {
+  const instance = azureDevOpsServerPlugin.setup({})
+  assert.equal(instance.ticketWriter, undefined)
+})
