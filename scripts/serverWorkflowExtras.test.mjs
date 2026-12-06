@@ -116,3 +116,31 @@ test('globalTab: the button comes from the Global list, never the worktree one',
   const ended = await s.engine.settled('p1', s.start({ subject: SUBJECT }).id)
   assert.deepEqual([ended.status, ended.steps[1].error, s.calls.length], ['failed', "the quick button wt-only isn't in this project any more", 0])
 })
+
+// ---- Any-ticket runs ----
+
+const anyTicket = (over = {}) => node('t', 'trigger.ticket', { scope: 'any', provider: 'linear', statuses: ['In Review'], ...over })
+const ENTERED = (id = 'ENG-1') => ({ kind: 'ticket', test: false, scope: 'any', event: 'entered', ticket: { id, status: 'In Review', title: 'Fix login', url: 'https://t/ENG-1' } })
+
+test('an any-ticket run: no subject, trigger.ticket and trigger.event in its values, keyed on the ticket for concurrency', async () => {
+  const iff = line(anyTicket(), [node('n', 'logic.if', { condition: 'trigger.ticket.id == "ENG-1" && trigger.event == "entered"' })])
+  iff.edges = [edge('t', 'next', 'n'), edge('n', 'true', 'end'), edge('n', 'false', 'end')]
+  const s = setup([iff])
+  const run = s.start({ by: 'ticket', trigger: ENTERED() })
+  assert.deepEqual([run.subject, run.concurrencyKey], [null, 'ticket:ENG-1'])
+  assert.deepEqual(run.trigger, { ...ENTERED(), by: 'ticket' })
+  const done = await s.engine.settled('p1', run.id)
+  assert.deepEqual([done.status, done.steps[1].port], ['succeeded', 'true'])
+  // A second for the same ticket, while the first runs, is skipped; another ticket runs beside it
+  const slow = setup([line(anyTicket(), [node('w', 'logic.wait', { minutes: 60 })])])
+  slow.start({ by: 'ticket', trigger: ENTERED() })
+  assert.throws(() => slow.start({ by: 'ticket', trigger: ENTERED() }), (e) => e.code === 'CONFLICT' && e.message === 'Review is already running for ENG-1')
+  assert.equal(slow.start({ by: 'ticket', trigger: ENTERED('ENG-2') }).concurrencyKey, 'ticket:ENG-2')
+})
+
+test("the scope must match: a linked ticket event can't start an any-ticket workflow, nor the reverse", () => {
+  const any = setup([line(anyTicket(), [])])
+  assert.throws(() => any.start({ by: 'ticket', trigger: { kind: 'ticket', test: false, from: 'Todo', to: 'In Review', byWorkflow: false } }), /is for any ticket/)
+  const linked = setup([line(node('t', 'trigger.ticket', { to: ['In Review'] }), [])])
+  assert.throws(() => linked.start({ subject: SUBJECT, by: 'ticket', trigger: ENTERED() }), /is for linked tickets/)
+})
