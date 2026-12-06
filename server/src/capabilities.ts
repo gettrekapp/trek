@@ -32,6 +32,8 @@ import { CAPABILITY } from '../../src/shared/protocolV2.ts'
  * button.
  * `workflowFindings` (W7b): the MCP tool report_finding, `WorkflowRun.findings`, Start agent's and Start agents' `findings`
  * output, the `action.workFindings` node kind and `StepRecord.progress`.
+ * `workflowExtras` (W7c): Run quick button into an open Global tab, the ticket trigger for any ticket (the server's search
+ * watch), and `workflow.ticketSearchProviders`.
  * `tasks`: `task.*`, `Project.tasks` and the `tasksEnabled` setting.
  * `history`: `history.list` and the
  * `history.added` event, the worktree history. `projectHistory` (All History): `history.list`'s
@@ -66,6 +68,7 @@ export const STATIC_CAPABILITIES: readonly string[] = [
   CAPABILITY.workflowPrimary,
   CAPABILITY.workflowAgents,
   CAPABILITY.workflowFindings,
+  CAPABILITY.workflowExtras,
   CAPABILITY.tasks,
   CAPABILITY.history,
   CAPABILITY.projectHistory,

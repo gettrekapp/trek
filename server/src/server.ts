@@ -42,6 +42,7 @@ import { createEventSink, type Machine } from './integrations/machineHandlers.ts
 import { agentIntegrations, type Integrations } from './integrations/integrations.ts'
 import type { PluginStreamHandler, ServerPlugin } from '../../src/shared/plugins/server.ts'
 import { projectTopic } from '../../src/shared/model/topics.ts'
+import { TICKET_SEARCH_FAILED } from '../../src/shared/model/workflows.ts'
 import { legacyCapabilitiesOf, type PluginPresence } from '../../src/shared/plugins/manifest.ts'
 import { createPluginRegistry, type PluginRegistry } from './plugins/registry.ts'
 import { createAgentRegistry, type AgentRegistry } from './agents/registry.ts'
@@ -58,6 +59,7 @@ import { createWorkflowEnv } from './workflows/env.ts'
 import { WorkflowRunStore } from './workflows/runStore.ts'
 import { createTriggerRouter, listeningWorkflowIds, prTriggerEventOf, ticketListeners, ticketTriggerEventOf, workflowsListening, worktreeOnBranch, type TriggerRouter } from './workflows/triggers.ts'
 import { createTicketWatch, type TicketWatch } from './workflows/ticketWatch.ts'
+import { createTicketSearch, type TicketSearchWatch } from './workflows/ticketSearch.ts'
 import { createWorkflowSchedule } from './workflows/schedule.ts'
 import { decisionRecorder } from './history/sessionRecorder.ts'
 import { HistoryStore } from './history/store.ts'
@@ -380,6 +382,30 @@ export function startServer(
       },
       setProblem: (projectId, text) => {
         for (const id of listeningWorkflowIds(projects.require(projectId).workflows ?? [], 'ticket')) engine.noteTriggerProblem(projectId, id, text)
+      },
+      tickMs: options.ticketWatch?.tickMs,
+      log: (message) => console.error(message)
+    })
+  }
+  // Workflows' ticket trigger for any ticket (W7c): the trigger's provider is searched every minute (the ticket watch's
+  // interval); a ticket that enters one of its statuses goes to the router, which starts that workflow with no worktree
+  let ticketSearch: TicketSearchWatch | undefined
+  if (workflows && workflowTriggers && plugins) {
+    const engine = workflows
+    const router = workflowTriggers
+    ticketSearch = createTicketSearch({
+      projects,
+      plugins,
+      onEntered: (e) => {
+        void router.fire({ kind: 'ticketEntered', ...e }).catch((err: unknown) => console.error(`[workflows] ${e.ticket.id} entering: ${(err as Error).message}`))
+      },
+      setProblem: (projectId, workflowId, text) => engine.noteTriggerProblem(projectId, workflowId, text),
+      // Called on every trigger's baseline too: only a stored search failure goes (a start refusal stays until a start
+      // clears it), and nothing is saved when there is none
+      clearProblem: (projectId, workflowId) => {
+        const project = [...projects.all()].find((p) => p.id === projectId)
+        const w = project?.workflows?.find((x) => x.id === workflowId)
+        if (w?.lastTriggerProblem?.text.startsWith(TICKET_SEARCH_FAILED)) engine.clearTriggerProblem(projectId, workflowId)
       },
       tickMs: options.ticketWatch?.tickMs,
       log: (message) => console.error(message)
@@ -1023,6 +1049,7 @@ export function startServer(
         workflowTriggers,
         workflowSchedule,
         ticketWatch,
+        ticketSearch,
         activity,
         promoteRequests,
         promoteRecoveryDir: options.promoteRecoveryDir,
@@ -1138,6 +1165,7 @@ export function startServer(
         workflows?.recover()
         workflowSchedule?.start()
         ticketWatch?.start()
+        ticketSearch?.start()
       }
     })
   } else {
@@ -1145,6 +1173,7 @@ export function startServer(
     workflows?.recover()
     workflowSchedule?.start()
     ticketWatch?.start()
+    ticketSearch?.start()
   }
 
   const shutdown = (reason: string, detail?: { version?: string }): Promise<void> => {
@@ -1155,9 +1184,10 @@ export function startServer(
     poller.stop()
     prWatch?.stop()
     automations.stop()
-    // The schedule and the ticket watch first: a tick after the engine stops would only record refusals
+    // The schedule and the ticket watches first: a tick after the engine stops would only record refusals
     workflowSchedule?.stop()
     ticketWatch?.stop()
+    ticketSearch?.stop()
     workflows?.stop()
     // Shell steps' commands end with the server, not after it
     workflowEnv?.stopAll()

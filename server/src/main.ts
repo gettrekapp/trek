@@ -361,7 +361,8 @@ const server = startServer(
       tickMs: pollMsFromEnv(process.env.TREK_SERVER_AUTOMATION_TICK_MS),
       now: clockFromFile(process.env.TREK_SERVER_AUTOMATION_CLOCK_FILE)
     },
-    // Workflows' ticket watch (W3c): the smokes' knob, the time between reads (a whole number of ms, at least 1000)
+    // Workflows' ticket watch (W3c) and ticket search (W7c): the smokes' knob, the time between reads and between
+    // searches, one interval for both (a whole number of ms, at least 1000)
     ticketWatch: { tickMs: pollMsFromEnv(process.env.TREK_SERVER_TICKET_WATCH_MS) },
     // Background push (6b): the phones' relay grants live in the same secrets file.
     push: { secretsFile: secretsPathFor(resolve(args.configPath)) },

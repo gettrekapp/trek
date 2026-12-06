@@ -24,7 +24,7 @@ const draft = (over = {}) => ({
   edges: [{ id: 'e1', from: { node: 't', port: 'next' }, to: { node: 'end' } }], ...over
 })
 
-function setup({ sessionStatus = () => 'done' } = {}) {
+function setup({ sessionStatus = () => 'done', plugins } = {}) {
   const hub = new TopicHub()
   const project = { id: 'p1', name: 'Demo', settings: {}, globalSessions: [], repositories: [{ id: 'r1', name: 'app', path: '/repo', branchData: {}, worktrees: [{ id: 'wt1', name: 'x', path: '/x', branch: 'x', isMain: false, loaded: true, sessions: [] }] }] }
   const projects = new ProjectState({ hub, store: { save() {}, remove() {} }, onSummariesChange() {} }, [project])
@@ -33,7 +33,7 @@ function setup({ sessionStatus = () => 'done' } = {}) {
   // A clock that moves on each read, as a real one does between two runs (a stuck clock leaves same-ms runs to the id tie-break)
   let clock = 0
   const workflows = new WorkflowEngine({ projects, runs, history, env: { now: () => ++clock, call: async () => null, startSession: () => 's', sessionStatus: (_p, id) => { const status = sessionStatus(id); return status === undefined ? undefined : { status, running: true } }, shell: async () => ({}) } })
-  const base = { hub, projects, history, workflows, workflowRuns: runs, sessions: { agentRegistry: { checkOn() {} } } }
+  const base = { hub, projects, history, workflows, workflowRuns: runs, sessions: { agentRegistry: { checkOn() {} } }, ...(plugins ? { plugins } : {}) }
   const call = (method, params, attribution) => dispatchV2(method, { projectId: 'p1', ...params }, { ...base, ...(attribution ? { attribution } : {}) })
   const callFrom = (clientKind, method, params) => dispatchV2(method, { projectId: 'p1', ...params }, { ...base, clientKind })
   const kinds = () => history.feed('p1', { types: ['workflow'] }).events.map((e) => e.kind)
@@ -255,6 +255,64 @@ test('workflow.ticketStatuses (W3b): the statuses a Set ticket status step can p
   assert.deepEqual((await call({ projectId: 'p1' }, keyless)).result, { unsupported: noKey })
   assert.equal((await call({ projectId: 'zz' }, [])).error.code, 'NOT_FOUND')
   assert.deepEqual([(await call({}, [])).error.code, (await call({}, [])).error.message], ['BAD_REQUEST', 'projectId is required'])
+})
+
+test('welcome lists workflowExtras (W7c)', () => {
+  assert.ok(welcomeCapabilities(false).includes('workflowExtras'))
+})
+
+/** W7c: a plugin registry with Linear (can search) and Azure DevOps (can't) on */
+const searchPlugins = () => ({
+  ticketProviders: () => [{ id: 'linear' }, { id: 'azure-devops' }],
+  ticketWriters: () => [{ id: 'linear', search: async () => [] }, { id: 'azure-devops' }],
+  prProviders: () => [],
+  pluginName: (id) => ({ linear: 'Linear', 'azure-devops': 'Azure DevOps' })[id]
+})
+
+test('W7c: workflow.ticketSearchProviders lists the providers on in the project and whether each can search', async () => {
+  const hub = new TopicHub()
+  const project = { id: 'p1', name: 'Demo', settings: {}, globalSessions: [], repositories: [] }
+  const projects = new ProjectState({ hub, store: { save() {}, remove() {} }, onSummariesChange() {} }, [project])
+  const call = (params, plugins) => dispatchV2('workflow.ticketSearchProviders', params, { hub, projects, ...(plugins ? { plugins } : {}) })
+  assert.deepEqual((await call({ projectId: 'p1' }, searchPlugins())).result, {
+    providers: [{ id: 'linear', name: 'Linear', canSearch: true }, { id: 'azure-devops', name: 'Azure DevOps', canSearch: false }]
+  })
+  // A provider the registry has no name for is named by its id
+  const unnamed = { ...searchPlugins(), pluginName: () => undefined }
+  assert.deepEqual((await call({ projectId: 'p1' }, unnamed)).result.providers.map((p) => p.name), ['linear', 'azure-devops'])
+  // No plugin registry: none
+  assert.deepEqual((await call({ projectId: 'p1' })).result, { providers: [] })
+  assert.equal((await call({ projectId: 'zz' }, searchPlugins())).error.code, 'NOT_FOUND')
+  assert.deepEqual([(await call({})).error.code, (await call({})).error.message], ['BAD_REQUEST', 'projectId is required'])
+})
+
+test("W7c: workflow.save refuses an any-ticket trigger whose provider can't search; a linked trigger's test event checks the worktree's ticket, an any-ticket's needs no worktree", async () => {
+  const s = setup({ plugins: searchPlugins() })
+  const any = (provider) => draft({ nodes: [node('t', 'trigger.ticket', { scope: 'any', provider, statuses: ['Todo'] }), node('end', 'logic.end')] })
+  const azure = await s.call('workflow.save', { workflow: any('azure-devops') })
+  assert.equal(azure.ok, true, JSON.stringify(azure))
+  assert.deepEqual(azure.result.problems, [{ severity: 'error', nodeId: 't', field: 'provider', message: "Azure DevOps can't search tickets yet" }])
+  assert.equal(s.projects.require('p1').workflows.find((w) => w.id === azure.result.id).enabled, false)
+  // A provider that isn't on is a warning: it saves on
+  const off = await s.call('workflow.save', { workflow: any('jira') })
+  assert.deepEqual(off.result.problems, [{ severity: 'warning', nodeId: 't', field: 'provider', message: "that ticket provider isn't on in this project" }])
+  assert.equal(s.projects.require('p1').workflows.find((w) => w.id === off.result.id).enabled, true)
+  const linear = await s.call('workflow.save', { workflow: any('linear') })
+  assert.deepEqual(linear.result.problems, [])
+  assert.equal(s.projects.require('p1').workflows.find((w) => w.id === linear.result.id).enabled, true)
+  const event = { ticket: { id: 'ENG-1', status: 'Todo' } }
+  // No worktree
+  const ran = await s.call('workflow.run', { workflowId: linear.result.id, worktreeId: null, trigger: event })
+  assert.equal(ran.ok, true, JSON.stringify(ran))
+  const run = await s.workflows.settled('p1', ran.result.runId)
+  assert.deepEqual([run.status, run.subject, run.trigger.scope, run.trigger.ticket.id], ['succeeded', null, 'any', 'ENG-1'])
+  // A subject worktree that links no ticket isn't refused: the trigger isn't about linked tickets
+  const onWorktree = await s.call('workflow.run', { workflowId: linear.result.id, worktreeId: 'wt1', trigger: event })
+  assert.equal(onWorktree.ok, true, JSON.stringify(onWorktree))
+  assert.equal((await s.workflows.settled('p1', onWorktree.result.runId)).status, 'succeeded')
+  // Without a plugin registry the provider isn't checked
+  const bare = setup()
+  assert.deepEqual((await bare.call('workflow.save', { workflow: any('azure-devops') })).result.problems, [])
 })
 
 test('welcome lists workflowWrites (W3b)', () => {

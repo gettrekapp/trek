@@ -13,7 +13,7 @@ import type {
 } from './model/topics.ts'
 import type { AutomationInput, ProjectSettings, ProjectSummary, Project, TaskInput } from './model/types.ts'
 import type { LlmProviderId, LlmSelection } from './providers/types.ts'
-import type { RunStatus, TicketStatuses, WorkflowInputDraft, WorkflowProblem, WorkflowRun, WorkflowRunSummary } from './model/workflows.ts'
+import type { RunStatus, TicketSearchProvider, TicketStatuses, WorkflowInputDraft, WorkflowProblem, WorkflowRun, WorkflowRunSummary } from './model/workflows.ts'
 import type { DecideAvailability } from './workflows/validate.ts'
 import type { StatePatch } from './sync/topicState.ts'
 import type { PushKinds } from './push.ts'
@@ -357,6 +357,12 @@ export const CAPABILITY = {
    * output, the `action.workFindings` node kind and `StepRecord.progress`
    */
   workflowFindings: 'workflowFindings',
+  /**
+   * Workflows' extras (W7c): Run quick button into an open Global tab (`where: 'globalTab'`), the ticket trigger for any
+   * ticket (`scope: 'any'`, the server's search watch, `trigger.event` / `trigger.ticket` on its runs and its test event),
+   * and `workflow.ticketSearchProviders`
+   */
+  workflowExtras: 'workflowExtras',
   /** Tasks: `task.save`, `task.setCompleted`, `task.setArchived`, `task.delete`, `task.reorder`, `task.start`, `Project.tasks` and the `tasksEnabled` setting */
   tasks: 'tasks',
   /** `plugins.install` and `plugins.remove`: a client may install a plugin on the server, or remove one (theme plugins) */
@@ -417,6 +423,10 @@ export interface WelcomeFrameV2 {
 interface ProjectRef {
   projectId: string
 }
+/** `workflow.ticketSearchProviders` (W7c) */
+export interface WorkflowTicketSearchProvidersParams { projectId: string }
+/** The ticket providers on in the project, and whether each can search (a ticket trigger for any ticket can use it) */
+export interface WorkflowTicketSearchProvidersResult { providers: TicketSearchProvider[] }
 interface RepoRef extends ProjectRef {
   repoId: string
 }
@@ -579,6 +589,8 @@ export interface MethodParamsV2 {
   'workflow.decideStatus': ProjectRef
   /** With `workflowWrites` (W3b) */
   'workflow.ticketStatuses': ProjectRef
+  /** With `workflowExtras` (W7c) */
+  'workflow.ticketSearchProviders': WorkflowTicketSearchProvidersParams
   // Tasks
   'task.save': ProjectRef & { task: TaskInput; expectedUpdatedAt?: number }
   'task.setCompleted': ProjectRef & { taskId: string; completed: boolean }
@@ -857,6 +869,7 @@ export interface MethodResultsV2 {
   'workflowRun.answer': null
   'workflow.decideStatus': DecideAvailability
   'workflow.ticketStatuses': TicketStatuses
+  'workflow.ticketSearchProviders': WorkflowTicketSearchProvidersResult
   'task.save': { id: string; updatedAt: number }
   'task.setCompleted': null
   'task.setArchived': null

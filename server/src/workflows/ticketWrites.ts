@@ -3,7 +3,7 @@
 // ticket and PR providers. Core names no tracker or host: it picks the provider that owns the ticket
 // id or the link, and turns a provider's failure into a step error's text. Shared by the workflow env
 // (env.ts) and `workflow.ticketStatuses`.
-import type { TicketStatuses } from '../../../src/shared/model/workflows.ts'
+import type { TicketSearchProvider, TicketStatuses } from '../../../src/shared/model/workflows.ts'
 import type { TicketDetails, TicketWriter } from '../../../src/shared/plugins/server.ts'
 import { prOwner, safeParse } from '../../../src/shared/plugins/pullRequests.ts'
 import { ticketOwner } from '../../../src/shared/tickets.ts'
@@ -62,6 +62,16 @@ export async function ticketStatuses(ctx: WritesContext, projectId: string, sign
     }
   }
   return { unsupported: `${nameOf(ctx, providers[0].id)} can't set statuses yet` }
+}
+
+/** W7c: the ticket providers on in the project, and whether each can search (its writer has `search`) */
+export function ticketSearchProviders(ctx: WritesContext, projectId: string): TicketSearchProvider[] {
+  const writers = ctx.plugins?.ticketWriters(projectId) ?? []
+  return (ctx.plugins?.ticketProviders(projectId) ?? []).map((p) => ({
+    id: p.id,
+    name: nameOf(ctx, p.id),
+    canSearch: typeof writers.find((w) => w.id === p.id)?.search === 'function'
+  }))
 }
 
 /** Sets the ticket's status by name through its provider's writer; rejects with the step error's text */
