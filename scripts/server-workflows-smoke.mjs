@@ -699,7 +699,7 @@ try {
   check('the server offers the extras', sdk.welcome?.capabilities.includes('workflowExtras') ?? null, true)
   await sdk.request('project.updateSettings', { projectId, settings: { globalTerminalButtons: [{ id: 'say-hi', label: 'Say hi', text: 'hi from [session_title]' }] } })
   check('the Global quick button is saved', await until(async () => (await project()).settings.globalTerminalButtons?.map((b) => b.label) ?? null, ['Say hi']), ['Say hi'])
-  // A Global tab the user opened (no workflow started it), its agent settled before the run types into it
+  // A Global tab the user opened (no workflow started it); the smoke doesn't wait for its agent: session.sendPrompt waits for the tab to settle
   const { sessionId: claudeTab } = await sdk.request('session.start', { projectId, worktreeId: null, cols: 80, rows: 24, title: 'Claude' })
   const globalTab = async () => (await project()).globalSessions?.find((s) => s.id === claudeTab) ?? null
   check('the Global tab Claude is open', await until(async () => {
