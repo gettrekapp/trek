@@ -43,6 +43,7 @@ const ISSUE_DETAILS_QUERY =
 /** The key's own user (W5: assignedToMe) */
 const VIEWER_QUERY = 'query { viewer { id } }'
 /** Workflows W7c: the issues in some states (and assigned to the key's user, updated since), the most recently updated first */
+// Linear's `orderBy: updatedAt` answers the most recently updated issues first: the contract's order rests on it
 const SEARCH_QUERY =
   'query ($filter: IssueFilter, $first: Int!) { issues(filter: $filter, first: $first, orderBy: updatedAt) { nodes { identifier title url state { name type } } } }'
 /** Linear's priority number (0 none … 4 low) as TICKET_PRIORITIES names it */
@@ -498,6 +499,8 @@ export function createLinearService(options: { key: KeySlot; endpoint?: string; 
     },
 
     async search(filter, signal) {
+      // An already-aborted call rejects with its abort before anything else (no key check, no empty answer)
+      signal?.throwIfAborted()
       if (!isRecord(filter) || !Array.isArray(filter.statuses)) throw pluginError('BAD_REQUEST', 'statuses must be a list of status names')
       const apiKey = keyOrThrow()
       const statuses = [...new Set(filter.statuses.filter((s): s is string => typeof s === 'string' && s.trim() !== ''))]
@@ -505,7 +508,6 @@ export function createLinearService(options: { key: KeySlot; endpoint?: string; 
       const where: Record<string, unknown> = { state: { name: { in: statuses } } }
       if (filter.assignedToMe === true) where.assignee = { isMe: { eq: true } }
       if (typeof filter.updatedSince === 'number' && Number.isFinite(filter.updatedSince)) where.updatedAt = { gte: new Date(filter.updatedSince).toISOString() }
-      signal?.throwIfAborted()
       const reply: unknown = await request<unknown>(apiKey, SEARCH_QUERY, { filter: where, first: MAX_TICKET_SEARCH }, signal)
       const data = isRecord(reply) && isRecord(reply.data) ? reply.data : null
       const connection = data && isRecord(data.issues) ? data.issues : null

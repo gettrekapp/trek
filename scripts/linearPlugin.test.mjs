@@ -859,3 +859,12 @@ test('search (W7c): more than 100 answered keeps 100; an issue with no identifie
   const bare = await linearSearchStub(t, { raw: { data: { issues: { nodes: [{ identifier: 'ENG-9', state: { name: 'Todo', type: 'unstarted' } }] } } } })
   assert.deepEqual(await writerOver(bare.url).search({ statuses: ['Todo'] }), [{ id: 'ENG-9', status: 'Todo', statusKind: 'unstarted', title: '', url: '' }])
 })
+
+test('search (W7c): an already-aborted call rejects with the abort, even with no statuses or no key, and asks nothing', async (t) => {
+  const stub = await linearSearchStub(t, { issues: [issue('ENG-1', 'In Review', 'started')] })
+  const ac = new AbortController()
+  ac.abort()
+  await assert.rejects(writerOver(stub.url).search({ statuses: [] }, ac.signal), (e) => e.name === 'AbortError')
+  await assert.rejects(writerOver(stub.url, null).search({ statuses: ['In Review'] }, ac.signal), (e) => e.name === 'AbortError')
+  assert.equal(stub.requests.length, 0)
+})
