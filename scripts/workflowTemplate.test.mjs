@@ -31,14 +31,54 @@ test('renderTemplate: numbers, booleans, non-paths, lists of objects, list field
   assert.throws(() => renderTemplate('{{ x }}', { x: [{ a: 1 }] }), /\{\{ x \}\} is a list of objects/)
 })
 
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
+import { existsSync } from 'node:fs'
+import { dirname, join as joinPath } from 'node:path'
 import { checkShellTemplate, renderShellCommand } from '../src/shared/workflows/template.ts'
+import { commandPath } from '../src/host/commandPath.ts'
 
-// Real /bin/sh, fixed harmless commands only: the values are what is hostile.
-const sh = (text, values) => {
+// Real shells, fixed harmless commands only: the values are what is hostile.
+// The shell a Run command step gets (server/src/workflows/env.ts shellRunner): /bin/sh on POSIX
+// (bash in sh mode on macOS, dash on Debian/Ubuntu), the sh on PATH on Windows (Git for Windows').
+const PROD_SH = (() => {
+  if (process.platform !== 'win32') return '/bin/sh'
+  try {
+    return commandPath('sh')
+  } catch {
+    return null
+  }
+})()
+const runs = (shell) => shell !== null && spawnSync(shell, ['-c', ':'], { stdio: 'ignore' }).status === 0
+// bash, for the assertions on bash-only syntax ($'…', <<<, $[ ]) the renderer must still place
+// right when /bin/sh is bash (macOS). On Windows the bash beside that sh, never System32's WSL bash.
+const BASH = (() => {
+  const bash = process.platform === 'win32' ? (PROD_SH && existsSync(joinPath(dirname(PROD_SH), 'bash.exe')) ? joinPath(dirname(PROD_SH), 'bash.exe') : null) : 'bash'
+  return runs(bash) ? bash : null
+})()
+// The POSIX-portable assertions run under the production shell and, where they are installed,
+// dash and bash too, so a bash-only construct shows on a Mac before it breaks Linux CI.
+const POSIX_SHELLS = [...new Set([PROD_SH, ...(process.platform === 'win32' ? [] : [runs('dash') ? 'dash' : null]), BASH].filter(Boolean))]
+const NO_BASH = BASH ? false : 'bash is not installed: the bash-only syntax assertions need it'
+
+// `text` rendered with `values`, run under each of `shells`: their output, which must agree.
+const runUnder = (shells, text, values, cwd) => {
+  assert.ok(PROD_SH !== null, 'no sh on PATH: a Run command step could not run here either')
   const { command, env } = renderShellCommand(text, values)
-  return execFileSync('/bin/sh', ['-c', command], { env: { ...process.env, ...env }, encoding: 'utf8' })
+  let first
+  for (const shell of shells) {
+    let out
+    try {
+      out = execFileSync(shell, ['-c', command], { env: { ...process.env, ...env }, cwd, encoding: 'utf8' })
+    } catch (err) {
+      err.message = `${shell}: ${err.message}`
+      throw err
+    }
+    if (first === undefined) first = out
+    else assert.equal(out, first, `${shell} disagrees with ${shells[0]} on ${JSON.stringify(text)}`)
+  }
+  return first
 }
+const sh = (text, values) => runUnder(POSIX_SHELLS, text, values)
 
 test('renderShellCommand: a bare hole is one safe argument', () => {
   for (const msg of ['$(echo INJECTED)', '; echo INJECTED', '`echo INJECTED`', 'a b  c']) {
@@ -74,16 +114,14 @@ import { mkdtempSync, writeFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-// A temp dir with two files, so an unquoted `*` would glob into FILE_A FILE_B.
-const withDir = (fn) => {
+// A temp dir with two files, so an unquoted `*` would glob into FILE_A FILE_B. The commands run
+// under the POSIX shells, or under `shells` (bash for the bash-only syntax).
+const withDir = (fn, shells = POSIX_SHELLS) => {
   const dir = mkdtempSync(join(tmpdir(), 'trek-wf-sh-'))
   try {
     writeFileSync(join(dir, 'FILE_A'), '')
     writeFileSync(join(dir, 'FILE_B'), '')
-    return fn((text, values) => {
-      const { command, env } = renderShellCommand(text, values)
-      return execFileSync('/bin/sh', ['-c', command], { env: { ...process.env, ...env }, cwd: dir, encoding: 'utf8' })
-    })
+    return fn((text, values) => runUnder(shells, text, values, dir))
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
@@ -108,20 +146,26 @@ test('renderShellCommand: holes in contexts it cannot place are refused', () => 
   assert.throws(() => renderShellCommand("printf %s $'a' $'it\\'s {{ x }}'", V), /is inside '…' quotes/)
 })
 
-test('renderShellCommand: comments, $\'…\', herestrings and the literal brace escape', () => {
+test('renderShellCommand: comments and the literal brace escape', () => {
   withDir((sh) => {
     assert.equal(sh('# say "hi"\nprintf "<%s>" {{ x }}', V), '<a   b *>')
     assert.equal(sh("# don't\nprintf \"<%s>\" {{ x }}", V), '<a   b *>')
     assert.equal(sh('printf "<%s>" 1 # {{ nothing }} here\n', V), '<1>')
-    assert.equal(sh("printf %s $'it\\'s' {{ x }}", V), "it'sa   b *")
     assert.equal(sh('printf %s \\{{x}}', V), '{{x}}')
-    assert.equal(sh('cat <<< {{ x }}', V), 'a   b *\n')
     assert.equal(sh('echo $(echo hi) {{ x }}', V), 'hi a   b *\n')
     assert.equal(sh('echo "$(echo hi)" "{{ x }}"', V), 'hi a   b *\n')
     assert.equal(sh('printf "<%s>" {{ x }} | cat', V), '<a   b *>')
   })
   assert.equal(renderShellCommand("awk '\\{{print}}'", {}).command, "awk '{{print}}'")
   assert.deepEqual(checkShellTemplate("awk '\\{{print}}' {{ ticket.id }}", scope), [])
+})
+
+// bash-only syntax (dash, Debian's /bin/sh, has none of it): run under bash.
+test('renderShellCommand: $\'…\' and herestrings, under bash', { skip: NO_BASH }, () => {
+  withDir((sh) => {
+    assert.equal(sh("printf %s $'it\\'s' {{ x }}", V), "it'sa   b *")
+    assert.equal(sh('cat <<< {{ x }}', V), 'a   b *\n')
+  }, [BASH])
 })
 
 test('renderShellCommand: evaluating contexts are refused wherever the command sits', () => {
@@ -158,8 +202,11 @@ test('renderShellCommand: $[ ] arithmetic; . and source only as commands; trap',
   withDir((sh) => {
     assert.equal(sh('find . -name {{ x }}', { x: 'FILE_A' }).trim(), './FILE_A')
     assert.equal(sh('find . -name {{ x }}', { x: '*' }).split('\n').filter(Boolean).sort().join(), '.,./FILE_A,./FILE_B')
-    assert.equal(sh('echo "a$[1+1]" {{ x }}', { x: 'v' }), 'a2 v\n')
   })
+})
+
+test('renderShellCommand: $[ ] arithmetic outside the holes, under bash', { skip: NO_BASH }, () => {
+  withDir((sh) => assert.equal(sh('echo "a$[1+1]" {{ x }}', { x: 'v' }), 'a2 v\n'), [BASH])
 })
 
 test('renderShellCommand: builtins that evaluate their arguments as variable names', () => {
