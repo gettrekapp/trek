@@ -69,6 +69,8 @@ export function createTicketSearch(deps: TicketSearchDeps): TicketSearchWatch {
   let job: ScheduledJob | undefined
   let stopped = false
   let running: AbortController | undefined
+  /** Projects forgotten while the running tick goes on: it neither fires for them nor stores their state */
+  const forgotten = new Set<string>()
 
   const keyOf = (projectId: string, workflowId: string): string => JSON.stringify([projectId, workflowId])
 
@@ -117,56 +119,93 @@ export function createTicketSearch(deps: TicketSearchDeps): TicketSearchWatch {
     }
   }
 
+  /** The project's searching triggers now, by workflow id → the filter's signature (statuses sorted: order doesn't matter) */
+  function triggersNow(project: Pick<Project, 'workflows'>): Map<string, { sig: string; provider: string; statuses: string[]; assignedToMe: boolean }> {
+    const out = new Map<string, { sig: string; provider: string; statuses: string[]; assignedToMe: boolean }>()
+    for (const t of searchTriggers(project.workflows ?? [])) {
+      const statuses = [...t.filter.statuses].sort()
+      out.set(t.workflowId, { sig: JSON.stringify([t.filter.provider, statuses, t.filter.assignedToMe]), provider: t.filter.provider, statuses, assignedToMe: t.filter.assignedToMe })
+    }
+    return out
+  }
+
+  /** The project as the store has it now (it may replace objects); undefined when gone */
+  function currentProject(projectId: string): Project | undefined {
+    for (const p of deps.projects.all()) if (p.id === projectId) return p
+    return undefined
+  }
+
   async function searchProject(project: Project, signal: AbortSignal, live: Set<string>): Promise<void> {
-    const triggers = searchTriggers(project.workflows ?? [])
-    if (triggers.length === 0) return
-    const providers = deps.plugins.ticketProviders(project.id)
-    const writers = deps.plugins.ticketWriters(project.id)
-    // One search per (provider, filter)
+    const triggers = triggersNow(project)
+    if (triggers.size === 0) return
+    // One search per (provider, filter); every trigger is live before anything can throw, so a throw keeps its state
     const groups = new Map<string, { provider: string; filter: { statuses: string[]; assignedToMe: boolean }; workflowIds: string[] }>()
-    for (const t of triggers) {
-      const sig = JSON.stringify([t.filter.provider, t.filter.statuses, t.filter.assignedToMe])
-      const key = keyOf(project.id, t.workflowId)
+    for (const [workflowId, t] of triggers) {
+      const key = keyOf(project.id, workflowId)
       live.add(key)
       // Another filter than last time: a new baseline
-      if (state.get(key)?.sig !== sig) state.delete(key)
-      const group = groups.get(sig)
-      if (group) group.workflowIds.push(t.workflowId)
-      else groups.set(sig, { provider: t.filter.provider, filter: { statuses: t.filter.statuses, assignedToMe: t.filter.assignedToMe }, workflowIds: [t.workflowId] })
+      if (state.get(key)?.sig !== t.sig) state.delete(key)
+      const group = groups.get(t.sig)
+      if (group) group.workflowIds.push(workflowId)
+      else groups.set(t.sig, { provider: t.provider, filter: { statuses: t.statuses, assignedToMe: t.assignedToMe }, workflowIds: [workflowId] })
+    }
+    let providers: readonly TicketProvider[]
+    let writers: readonly TicketWriter[]
+    try {
+      providers = deps.plugins.ticketProviders(project.id)
+      writers = deps.plugins.ticketWriters(project.id)
+    } catch (err) {
+      for (const id of triggers.keys()) tell(project.id, id, `${TICKET_SEARCH_FAILED}${messageOf(err)}`)
+      return
     }
     for (const [sig, g] of groups) {
-      if (signal.aborted) return
+      if (signal.aborted || forgotten.has(project.id)) return
       const name = deps.plugins.pluginName?.(g.provider) ?? g.provider
-      const fail = (text: string): void => { for (const id of g.workflowIds) tell(project.id, id, `${TICKET_SEARCH_FAILED}${text}`) }
-      if (!providers.some((p) => p.id === g.provider)) { fail(`${name} isn't on in this project`); continue }
+      const fail = (ids: readonly string[], text: string): void => { for (const id of ids) tell(project.id, id, `${TICKET_SEARCH_FAILED}${text}`) }
+      if (!providers.some((p) => p.id === g.provider)) { fail(g.workflowIds, `${name} isn't on in this project`); continue }
       const writer = writers.find((w) => w.id === g.provider)
       const search = writer?.search
-      if (!writer || typeof search !== 'function') { fail(`${name} can't search tickets yet`); continue }
-      let answer: TicketSummary[]
+      if (!writer || typeof search !== 'function') { fail(g.workflowIds, `${name} can't search tickets yet`); continue }
+      let answer: unknown
+      let failure: string | undefined
       try {
         answer = await bounded((s) => search.call(writer, { ...g.filter, statuses: [...g.filter.statuses] }, s), signal)
         if (!Array.isArray(answer)) throw new Error("its answer isn't a list of tickets")
       } catch (err) {
         if (signal.aborted) return
-        fail(writeFailure(err, name))
+        failure = writeFailure(err, name)
+      }
+      if (signal.aborted || forgotten.has(project.id)) return
+      // The workflows may have changed while the search ran: only those still searching with this filter take its answer
+      const now = currentProject(project.id)
+      if (!now) return
+      const current = triggersNow(now)
+      const ids = g.workflowIds.filter((id) => current.get(id)?.sig === sig)
+      if (failure !== undefined) {
+        fail(ids, failure)
         continue // what was seen is kept
       }
-      if (signal.aborted) return
-      // A summary without a usable id is skipped: never fired (the router refuses a blank id), never seen
-      const found = answer.filter((t) => t !== null && typeof t === 'object' && typeof t.id === 'string' && t.id.trim() !== '')
-      const full = answer.length >= MAX_TICKET_SEARCH
-      for (const workflowId of g.workflowIds) {
+      const list = (answer as unknown[]).slice(0, MAX_TICKET_SEARCH)
+      const full = list.length >= MAX_TICKET_SEARCH
+      // A summary without a usable id is skipped: never fired (the router refuses a blank id), never seen; an id twice counts once
+      const found = new Map<string, TicketSummary>()
+      for (const t of list) {
+        const id = (t as { id?: unknown } | null)?.id
+        if (t !== null && typeof t === 'object' && typeof id === 'string' && id.trim() !== '' && !found.has(id)) found.set(id, t as TicketSummary)
+      }
+      const str = (v: unknown): string => (typeof v === 'string' ? v : '')
+      for (const workflowId of ids) {
         const key = keyOf(project.id, workflowId)
         const before = state.get(key)
         good(project.id, workflowId, !before)
-        const now = new Set(found.map((t) => t.id))
-        if (full && before) for (const id of before.seen) if (now.size < MAX_SEEN) now.add(id)
-        state.set(key, { sig, seen: now })
+        const seen = new Set(found.keys())
+        if (full && before) for (const id of before.seen) if (seen.size < MAX_SEEN) seen.add(id)
+        state.set(key, { sig, seen })
         if (!before) continue // a baseline
-        for (const t of found) {
-          if (before.seen.has(t.id)) continue
-          const fact: TicketEnteredFact = { projectId: project.id, workflowId, ticket: { id: t.id, status: String(t.status ?? ''), title: String(t.title ?? ''), url: String(t.url ?? '') } }
-          const lost = (err: unknown): void => log(`[workflows] ticket search: ${t.id} entering in project ${project.id} did not reach the router: ${messageOf(err)}`)
+        for (const [id, t] of found) {
+          if (before.seen.has(id)) continue
+          const fact: TicketEnteredFact = { projectId: project.id, workflowId, ticket: { id, status: str(t.status), title: str(t.title), url: str(t.url) } }
+          const lost = (err: unknown): void => log(`[workflows] ticket search: ${id} entering in project ${project.id} did not reach the router: ${messageOf(err)}`)
           try {
             const r: unknown = deps.onEntered(fact)
             if (r instanceof Promise) r.catch(lost)
@@ -186,6 +225,7 @@ export function createTicketSearch(deps: TicketSearchDeps): TicketSearchWatch {
     try {
       for (const project of [...deps.projects.all()]) {
         if (controller.signal.aborted) return
+        if (forgotten.has(project.id)) continue
         try {
           await searchProject(project, controller.signal, live)
         } catch (err) {
@@ -197,7 +237,10 @@ export function createTicketSearch(deps: TicketSearchDeps): TicketSearchWatch {
       for (const key of [...state.keys()]) if (!live.has(key)) state.delete(key)
       for (const key of [...told.keys()]) if (!live.has(key)) told.delete(key)
     } finally {
-      if (running === controller) running = undefined
+      if (running === controller) {
+        running = undefined
+        forgotten.clear()
+      }
     }
   }
 
@@ -223,6 +266,7 @@ export function createTicketSearch(deps: TicketSearchDeps): TicketSearchWatch {
       running?.abort()
     },
     forgetProject(projectId) {
+      if (running) forgotten.add(projectId)
       for (const map of [state, told]) for (const key of [...map.keys()]) if ((JSON.parse(key) as string[])[0] === projectId) map.delete(key)
     }
   }
