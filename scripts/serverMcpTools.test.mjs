@@ -2029,3 +2029,15 @@ test("list_workflows (W6a): names a quick button the project lost since the save
   ;[listed] = await s.call('list_workflows', {})
   assert.deepEqual([listed.enabled, listed.runnable, listed.problems], [true, true, ["q: that quick button isn't in this project"]])
 })
+
+test('W7c: an any-ticket run\'s trigger has event and ticket in list_workflow_runs and get_workflow_run; a linked one keeps kind, by and test', async (t) => {
+  const s = await workflowSetup(t)
+  const ticket = { id: 'ENG-7', status: 'In Review', title: 'Fix login', url: 'https://linear.example/ENG-7' }
+  s.workflowRuns.save(storedRun(s.projectId, 'any', [], { trigger: { kind: 'ticket', by: 'ticket', test: false, scope: 'any', event: 'entered', ticket }, startedAt: 3000 }))
+  s.workflowRuns.save(storedRun(s.projectId, 'linked', [], { trigger: { kind: 'ticket', by: 'ticket', test: true, from: 'Todo', to: 'Done', byWorkflow: false }, startedAt: 2000 }))
+  const [any, linked] = await s.call('list_workflow_runs', {})
+  assert.deepEqual([any.id, any.trigger], ['any', { kind: 'ticket', by: 'ticket', test: false, event: 'entered', ticket }])
+  assert.deepEqual([linked.id, linked.trigger], ['linked', { kind: 'ticket', by: 'ticket', test: true }])
+  assert.deepEqual((await s.call('get_workflow_run', { runId: 'any' })).trigger, { kind: 'ticket', by: 'ticket', test: false, event: 'entered', ticket })
+  assert.deepEqual((await s.call('get_workflow_run', { runId: 'linked' })).trigger, { kind: 'ticket', by: 'ticket', test: true })
+})
