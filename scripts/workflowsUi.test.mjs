@@ -78,6 +78,8 @@ import {
   searchProviderChoices,
   searchProviderSelect,
   ticketAnyStatusesWith,
+  ticketAnyTestChoices,
+  ticketSearchProblem,
   ticketScopeChanged,
   sessionTypePicked
 } from '../src/renderer/src/workflows.ts'
@@ -475,6 +477,50 @@ test('branchChoices: the branches checked out in a repository\'s worktrees, once
   ]
   assert.deepEqual(branchChoices(rows, 'r1'), ['feat/a', 'feat/b', 'main'])
   assert.deepEqual(branchChoices(rows, 'r3'), [])
+})
+
+test('W7c: an any-ticket run in the run view; a search failure on the list row and the detail', () => {
+  const t = { kind: 'ticket', by: 'ticket', test: false, scope: 'any', event: 'entered', ticket: { id: 'ENG-1', status: 'In Review', title: 'Fix login', url: '' } }
+  assert.equal(triggerDetailText(t, 'UTC'), 'Ticket ENG-1 “Fix login” entered In Review')
+  assert.equal(triggerDetailText({ ...t, ticket: { ...t.ticket, title: '' } }, 'UTC'), 'Ticket ENG-1 entered In Review')
+  const anyTrigger = { id: 'trigger', kind: 'trigger.ticket', position: { x: 0, y: 0 }, config: { scope: 'any', provider: 'linear', statuses: ['In Review'] } }
+  const w = wf('a', { nodes: [anyTrigger, end()], lastTriggerProblem: { at: 0, text: 'Ticket search failed: Linear: Rate limit exceeded' } })
+  assert.equal(listRowState(w, []).line, 'Any ticket in In Review · Ticket search failed: Linear: Rate limit exceeded')
+  assert.equal(listRowState(w, [run('r1', 'a', 'running')]).line, 'Any ticket in In Review · Ticket search failed: Linear: Rate limit exceeded', 'a run going does not hide it')
+  assert.equal(listRowState(w, [run('r1', 'a', 'running')]).mark, 'running', 'the mark is still the runs\'')
+  assert.equal(listRowState({ ...w, enabled: false }, []).line, 'Any ticket in In Review · Off', 'off: not shown')
+  assert.equal(listRowState({ ...w, lastTriggerProblem: { at: 0, text: 'the workflow is disabled' } }, []).line, 'Any ticket in In Review · Not run yet', 'another problem: not on the row')
+  assert.equal(triggerProblemText(w.lastTriggerProblem, 'UTC'), 'Ticket search failed (1970-01-01 00:00): Linear: Rate limit exceeded')
+  assert.equal(triggerProblemText({ at: 0, text: 'the workflow is disabled' }, 'UTC'), "Last event didn't start a run (1970-01-01 00:00): the workflow is disabled")
+  assert.equal(ticketSearchProblem(w), 'Ticket search failed: Linear: Rate limit exceeded')
+  assert.equal(ticketSearchProblem({ ...w, enabled: false }), null)
+  assert.equal(ticketSearchProblem({ ...w, lastTriggerProblem: undefined }), null)
+})
+
+test("W7c: the Run dialog's test event for an any-ticket trigger", () => {
+  const trig = { id: 'trigger', kind: 'trigger.ticket', position: { x: 0, y: 0 }, config: { scope: 'any', provider: 'linear', statuses: ['In Review', 'Todo'] } }
+  const form = testFormFrom(sampleTrigger(trig, 0, null), 0)
+  assert.deepEqual(form.ticket, { id: 'SAMPLE-1', status: 'In Review', title: 'Sample ticket', url: '' })
+  assert.equal(testFormFrom({ from: 'Todo', to: 'Done', byWorkflow: false }, 0).ticket, undefined, 'a linked sample: no ticket fields')
+  const made = testEventFrom(trig, { ...form, ticket: { id: ' ENG-1 ', status: 'Todo', title: '', url: '' } }, '')
+  assert.deepEqual(made, { fields: { ticket: { id: 'ENG-1', status: 'Todo' } } })
+  assert.deepEqual(checkTestTrigger(trig, made.fields).ok, true, 'the shared check takes it')
+  assert.deepEqual(testEventFrom(trig, { ...form, ticket: { id: 'ENG-1', status: 'Todo', title: 'Fix', url: 'https://x/ENG-1' } }, ''), {
+    fields: { ticket: { id: 'ENG-1', status: 'Todo', title: 'Fix', url: 'https://x/ENG-1' } }
+  })
+  assert.deepEqual(testEventFrom(trig, { ...form, ticket: { ...form.ticket, id: '  ' } }, ''), { error: 'Give the ticket an id' })
+  assert.deepEqual(testEventFrom(trig, { ...form, ticket: { ...form.ticket, status: '' } }, ''), { error: 'Pick the status it entered' })
+  assert.deepEqual(testEventFrom(trig, { ...form, ticket: undefined }, ''), { error: 'Give the ticket an id' })
+  // The sample made from it passes the shared check
+  assert.equal(checkTestTrigger(trig, testEventFrom(trig, form, '').fields).ok, true)
+  // A linked trigger given as a node reads as its kind did
+  const linked = { ...trig, config: { to: ['Done'] } }
+  assert.deepEqual(testEventFrom(linked, testFormFrom(sampleTrigger(linked, 0, null), 0), ''), { fields: { from: 'In Progress', to: 'Done', byWorkflow: false } })
+  // The status choices: the trigger's statuses, the current pick kept first when they lack it
+  assert.deepEqual(ticketAnyTestChoices(trig.config, form), ['In Review', 'Todo'])
+  assert.deepEqual(ticketAnyTestChoices(trig.config, { ...form, ticket: { ...form.ticket, status: 'Gone' } }), ['Gone', 'In Review', 'Todo'])
+  assert.deepEqual(ticketAnyTestChoices({ scope: 'any', statuses: [] }, { ...form, ticket: { ...form.ticket, status: '' } }), [])
+  assert.deepEqual(runSubjectMode(trig), { kind: 'pick', allowNone: true })
 })
 
 const scheduled = (config, over = {}) => wf('s', { nodes: [{ ...trigger(config), kind: 'trigger.schedule' }, end()], ...over })

@@ -1,8 +1,8 @@
 // What a client says about a workflow run and what its Run form sends (W4b: the desktop's Workflows page
 // and the phone's Workflows screens use the same words and the same input rules). Pure and
 // dependency-free beyond the model, so the phone imports it (scripts/sharedForMobile.test.mjs).
-import type { RunBy, StepRecord, WaitCondition, WorkflowInput, WorkflowRun, WorkflowRunSummary } from '../model/workflows.ts'
-import { MAX_RUN_INPUT_TEXT } from '../model/workflows.ts'
+import type { RunBy, StepRecord, WaitCondition, Workflow, WorkflowInput, WorkflowRun, WorkflowRunSummary } from '../model/workflows.ts'
+import { MAX_RUN_INPUT_TEXT, TICKET_SEARCH_FAILED } from '../model/workflows.ts'
 
 const STARTED_BY: Record<RunBy, string> = {
   user: 'Started by you',
@@ -25,6 +25,15 @@ export function startedByText(r: Pick<WorkflowRunSummary, 'by' | 'test'> | Pick<
   const session = 'trigger' in r && by === 'mcp' ? r.startedBy?.sessionTitle : undefined
   const words = session ? `Started by ${session} (agent)` : (STARTED_BY[by] ?? `Started by ${String(by)}`)
   return `${words}${test ? ' (test)' : ''}`
+}
+
+/**
+ * W7c: the workflow's ticket search failure ("Ticket search failed: …") while it is on, for its list row (desktop and
+ * phone); null when it is off, has no problem or has another one
+ */
+export function ticketSearchProblem(w: Pick<Workflow, 'enabled' | 'lastTriggerProblem'>): string | null {
+  const text = w.lastTriggerProblem?.text
+  return w.enabled && typeof text === 'string' && text.startsWith(TICKET_SEARCH_FAILED) ? text : null
 }
 
 /**

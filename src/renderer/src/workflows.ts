@@ -21,7 +21,7 @@ import type {
   WorkflowRunSummary,
   WorkflowSettings
 } from '../../shared/model/workflows.ts'
-import { AGENT_KEY_RE, FINDING_SEVERITIES, MAX_WORKFLOW_INPUTS, MAX_WORKFLOW_NAME, PR_TRIGGER_EVENTS, START_AGENTS_LIMITS, type FindingSeverity } from '../../shared/model/workflows.ts'
+import { AGENT_KEY_RE, FINDING_SEVERITIES, MAX_WORKFLOW_INPUTS, MAX_WORKFLOW_NAME, PR_TRIGGER_EVENTS, START_AGENTS_LIMITS, TICKET_SEARCH_FAILED, type FindingSeverity } from '../../shared/model/workflows.ts'
 import type { TicketStatusChoice } from '../../shared/plugins/tickets.ts'
 import { describeCron, formatWall, validTimeZone } from '../../shared/cron.ts'
 import { templateInputs } from '../../shared/quickButtonTemplate.ts'
@@ -29,6 +29,7 @@ import type { Task } from '../../shared/model/types.ts'
 import type { GitWorktreeInfo } from '../../shared/types'
 import { NODE_DEFS, idList, isNodeKind, startAgentsEntries, startAgentsKeys, ticketScopeOf, ticketSearchFilter, ticketTriggerStatuses, triggerNeedsWorktree, workFindingsSeverities } from '../../shared/workflows/registry.ts'
 import { hasErrors, validateWorkflow } from '../../shared/workflows/validate.ts'
+import { ticketSearchProblem } from '../../shared/workflows/runs.ts'
 import { quickButtonListOf, type QuickButtonList } from '../../shared/workflows/quickButton.ts'
 import { errorCode } from './v2/errors.ts'
 import { localTimeZone } from './workflowGraph.ts'
@@ -124,12 +125,16 @@ export interface WorkflowRowState {
   invalid: boolean
 }
 
-/** A list row: an active run's state first (running, then waiting, then queued), else the last run's; `refs` as isInvalid's */
+/**
+ * A list row: an active run's state first (running, then waiting, then queued), else the last run's; `refs` as isInvalid's.
+ * W7c: a ticket search failure takes the state's place while the workflow is on
+ */
 export function listRowState(w: Workflow, active: readonly WorkflowRunSummary[] | undefined, refs?: WorkflowRefs): WorkflowRowState {
   const mine = activeRunsOf(w.id, active)
   const going = (['running', 'waiting', 'queued'] as const).find((s) => mine.some((r) => r.status === s))
   const mark: RunMark = going ?? w.lastRun?.status ?? 'never'
-  const state = !w.enabled && mine.length === 0 ? 'Off' : RUN_MARK_WORDS[mark]
+  // W7c: a failing ticket search shows while the workflow is on, runs going or not (it is why no new ones come)
+  const state = ticketSearchProblem(w) ?? (!w.enabled && mine.length === 0 ? 'Off' : RUN_MARK_WORDS[mark])
   return { mark, line: `${triggerSummary(w)} · ${state}`, invalid: isInvalid(w, refs) }
 }
 
@@ -622,6 +627,13 @@ export function ticketTestChoices(config: Record<string, unknown>, view: TicketS
 
 // ---- Ticket trigger for any ticket (W7c) ----------------------------------------------------------------
 
+/** W7c: the Run dialog's Status choices for an any-ticket test event: the trigger's statuses, the current pick kept first when they lack it */
+export function ticketAnyTestChoices(config: Record<string, unknown>, form: Pick<TestEventForm, 'ticket'>): string[] {
+  const names = ticketSearchFilter(config).statuses
+  const picked = form.ticket?.status ?? ''
+  return picked === '' || names.includes(picked) ? names : [picked, ...names]
+}
+
 /** W7c: the note under an any-ticket trigger's fields */
 export const TICKET_ANY_NOTE = 'Checked every minute. A ticket that enters one of these statuses starts a run with no worktree: add Create worktree to give it one.'
 
@@ -700,7 +712,7 @@ export function branchChoices(worktrees: readonly GitWorktreeInfo[], repoId: str
 }
 
 /** Who or what started a run: the shared words (src/shared/workflows/runs.ts), which the phone's run view uses too */
-export { startedByText } from '../../shared/workflows/runs.ts'
+export { startedByText, ticketSearchProblem } from '../../shared/workflows/runs.ts'
 
 /** A time in the given zone ("2026-01-05 09:00"); in UTC, marked so, when this computer doesn't know the zone */
 function wallOrUtc(ms: number, tz: string): string {
@@ -711,7 +723,7 @@ function wallOrUtc(ms: number, tz: string): string {
   }
 }
 
-/** What the event was (the run view, after "Started by …"): the slot, the PR event (with its failed checks or new comments), the task, the ticket's change; null for a hand run */
+/** What the event was (the run view, after "Started by …"): the slot, the PR event (with its failed checks or new comments), the task, the ticket's change (W7c: or the ticket that entered a status); null for a hand run */
 export function triggerDetailText(trigger: RunTrigger, tz: string): string | null {
   switch (trigger.kind) {
     case 'schedule':
@@ -725,8 +737,8 @@ export function triggerDetailText(trigger: RunTrigger, tz: string): string | nul
     case 'task':
       return `task “${trigger.task.title}”`
     case 'ticket':
-      // W7c: an any-ticket run's detail is Task 8's; until then, none
-      if (trigger.scope === 'any') return null
+      // W7c: the ticket that entered one of the trigger's statuses
+      if (trigger.scope === 'any') return `Ticket ${trigger.ticket.id}${trigger.ticket.title ? ` “${trigger.ticket.title}”` : ''} entered ${trigger.ticket.status}`
       return `Ticket: ${trigger.from} → ${trigger.to}${trigger.byWorkflow ? ' (by a workflow)' : ''}`
     default:
       return null
@@ -744,8 +756,9 @@ export function nextRunText(w: Pick<Workflow, 'nodes' | 'enabled' | 'nextRunAt'>
   return w.enabled && typeof w.nextRunAt === 'number' ? `Next: ${wallOrUtc(w.nextRunAt, tz)}` : null
 }
 
-/** The workflow page's line for the latest event that could not start a run */
+/** The workflow page's line for the latest event that could not start a run; W7c: a ticket search failure reads as itself */
 export function triggerProblemText(problem: { at: number; text: string }, tz: string): string {
+  if (problem.text.startsWith(TICKET_SEARCH_FAILED)) return `Ticket search failed (${wallOrUtc(problem.at, tz)}): ${problem.text.slice(TICKET_SEARCH_FAILED.length)}`
   return `Last event didn't start a run (${wallOrUtc(problem.at, tz)}): ${problem.text}`
 }
 
@@ -787,6 +800,16 @@ export interface TestEventForm {
   from: string
   to: string
   byWorkflow: boolean
+  /** W7c, an any-ticket trigger: the ticket that entered one of its statuses (title and url may be blank); absent for the others */
+  ticket?: TestTicketForm
+}
+
+/** W7c: an any-ticket test event's ticket, as typed */
+export interface TestTicketForm {
+  id: string
+  status: string
+  title: string
+  url: string
 }
 
 const pad2 = (n: number): string => String(n).padStart(2, '0')
@@ -805,7 +828,11 @@ export function slotFromText(text: string): number {
 /** The Test event's fields from the shared sample (sampleTrigger), each kind's own read where it has one */
 export function testFormFrom(sample: Record<string, unknown>, now: number): TestEventForm {
   const task = sample.task && typeof sample.task === 'object' ? (sample.task as Record<string, unknown>) : {}
+  // W7c: an any-ticket trigger's sample is a ticket
+  const ticket = sample.ticket && typeof sample.ticket === 'object' ? (sample.ticket as Record<string, unknown>) : null
+  const text = (v: unknown): string => (typeof v === 'string' ? v : '')
   return {
+    ...(ticket ? { ticket: { id: text(ticket.id), status: text(ticket.status), title: text(ticket.title), url: text(ticket.url) } } : {}),
     slot: slotText(typeof sample.slot === 'number' ? sample.slot : now),
     event: PR_TRIGGER_EVENTS.find((e) => e === sample.event) ?? 'checksFailed',
     checks: Array.isArray(sample.checks) ? sample.checks.filter((c): c is string => typeof c === 'string').join(', ') : '',
@@ -835,10 +862,13 @@ export function testTaskPicked(form: TestEventForm, task: Pick<Task, 'id' | 'tit
 }
 
 /**
- * The test event's fields as `workflow.run` sends them (`trigger`), for the trigger's kind; `branch` is the run's
- * worktree's (a task's branch). The shared checkTestTrigger checks the result before it is sent.
+ * The test event's fields as `workflow.run` sends them (`trigger`), for the trigger (its kind, or the node: W7c, an
+ * any-ticket trigger's event is the ticket that entered, read from its config); `branch` is the run's worktree's (a
+ * task's branch). The shared checkTestTrigger checks the result before it is sent.
  */
-export function testEventFrom(kind: NodeKind, form: TestEventForm, branch: string): { fields: Record<string, unknown> } | { error: string } {
+export function testEventFrom(trigger: NodeKind | Pick<WorkflowNode, 'kind' | 'config'>, form: TestEventForm, branch: string): { fields: Record<string, unknown> } | { error: string } {
+  const kind = typeof trigger === 'string' ? trigger : trigger.kind
+  if (typeof trigger !== 'string' && kind === 'trigger.ticket' && ticketScopeOf(trigger.config) === 'any') return testTicketEventFrom(form.ticket)
   switch (kind) {
     case 'trigger.schedule': {
       const slot = slotFromText(form.slot)
@@ -865,6 +895,16 @@ export function testEventFrom(kind: NodeKind, form: TestEventForm, branch: strin
     default:
       return { fields: {} }
   }
+}
+
+/** W7c: an any-ticket test event, `{ticket: {id, status, title?, url?}}`: the id trimmed, a blank title or link left out */
+function testTicketEventFrom(t: TestTicketForm | undefined): { fields: Record<string, unknown> } | { error: string } {
+  const id = t?.id.trim() ?? ''
+  if (!t || id === '') return { error: 'Give the ticket an id' }
+  if (t.status === '') return { error: 'Pick the status it entered' }
+  const title = t.title.trim()
+  const url = t.url.trim()
+  return { fields: { ticket: { id, status: t.status, ...(title ? { title } : {}), ...(url ? { url } : {}) } } }
 }
 
 // ---- Step summaries (the canvas's cards) ----
