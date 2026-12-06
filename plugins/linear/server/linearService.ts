@@ -1,13 +1,13 @@
 // Linear's ticket lookups with the server's API key (phase 5b; the Linear plugin's since plugin
 // system phase 2), the workflows' writes (Workflows W3b): every team's statuses, and an issue's
 // status set by name, the ticket watcher's read of issues' current states (Workflows W3c) and a
-// step's read of its ticket's details (Workflows W5). The
+// step's read of its ticket's details (Workflows W5), and the any-ticket trigger's search (Workflows W7c). The
 // key is in a slot the host owns (the server's secrets file), and the endpoint can be pointed
 // elsewhere (a test's stub server).
 import { createHash } from 'node:crypto'
 import type { LinearIssue, LinearKeyResult } from '../shared/types.ts'
 import { LINEAR_ISSUE_ID } from '../shared/ticket.ts'
-import { MAX_JSON_BYTES, PRESENT_ERROR, pluginError, readBodyCapped, type KeySlot, TICKET_STATUS_KINDS, type TicketDetails, type TicketStatusKind, type TicketStatusChoice, type TicketStatusOf } from '../../../src/shared/plugins/server.ts'
+import { MAX_JSON_BYTES, MAX_TICKET_SEARCH, PRESENT_ERROR, pluginError, readBodyCapped, type KeySlot, TICKET_STATUS_KINDS, type TicketDetails, type TicketStatusKind, type TicketStatusChoice, type TicketStatusOf, type TicketSearchFilter, type TicketSummary } from '../../../src/shared/plugins/server.ts'
 
 export const LINEAR_ENDPOINT = 'https://api.linear.app/graphql'
 /** Linear caps query complexity, so large lookups are split into batches. */
@@ -42,6 +42,10 @@ const ISSUE_DETAILS_QUERY =
   'query ($id: String!) { issue(id: $id) { title description priority state { name type } assignee { id name } labels { nodes { name } } } }'
 /** The key's own user (W5: assignedToMe) */
 const VIEWER_QUERY = 'query { viewer { id } }'
+/** Workflows W7c: the issues in some states (and assigned to the key's user, updated since), the most recently updated first */
+// Linear's `orderBy: updatedAt` answers the most recently updated issues first: the contract's order rests on it
+const SEARCH_QUERY =
+  'query ($filter: IssueFilter, $first: Int!) { issues(filter: $filter, first: $first, orderBy: updatedAt) { nodes { identifier title url state { name type } } } }'
 /** Linear's priority number (0 none … 4 low) as TICKET_PRIORITIES names it */
 const PRIORITY_NAMES = ['none', 'urgent', 'high', 'medium', 'low'] as const
 
@@ -93,6 +97,13 @@ export interface LinearService {
    * see are left out. NOT_CONFIGURED without a key; UPSTREAM when Linear fails or an issue's status kind is unknown.
    */
   detailsOf(ids: string[], signal?: AbortSignal): Promise<Record<string, TicketDetails>>
+  /**
+   * The issues in the filter's states (Workflows W7c), the most recently updated first, at most MAX_TICKET_SEARCH, in one
+   * request: `state.name in`, `assignee.isMe` for assignedToMe, `updatedAt gte` for updatedSince. No status: none, no
+   * request. BAD_REQUEST (no filter, statuses not a list), NOT_CONFIGURED (no key), UPSTREAM (Linear failing, an issue with
+   * no status or an unknown kind); the caller's abort as it came.
+   */
+  search(filter: TicketSearchFilter, signal?: AbortSignal): Promise<TicketSummary[]>
 }
 
 interface GraphQLResponse<T> {
@@ -190,6 +201,18 @@ export function detailsFrom(issue: Record<string, unknown>, viewerId: string): T
       .filter((name) => name !== ''),
     priority: PRIORITY_NAMES[p]
   }
+}
+
+/** One issue of a search's answer (Workflows W7c); null for one with no identifier; UPSTREAM for no status or an unknown kind */
+export function summaryFrom(issue: Record<string, unknown>): TicketSummary | null {
+  const id = str(issue.identifier)
+  if (!id) return null
+  const state = isRecord(issue.state) ? issue.state : null
+  const status = state ? str(state.name) : ''
+  if (!state || !status) throw upstream('the reply has an issue with no status')
+  const kind = str(state.type)
+  if (!(TICKET_STATUS_KINDS as readonly string[]).includes(kind)) throw upstream(`unknown status kind ${kind || '(none)'}`)
+  return { id, status, statusKind: kind as TicketStatusKind, title: str(issue.title), url: str(issue.url) }
 }
 
 /** A GraphQL reply's first error message, when the reply has one as a string (a malformed reply has none) */
@@ -473,6 +496,30 @@ export function createLinearService(options: { key: KeySlot; endpoint?: string; 
         answer[id] = detailsFrom(issue, me)
       }
       return answer
+    },
+
+    async search(filter, signal) {
+      // An already-aborted call rejects with its abort before anything else (no key check, no empty answer)
+      signal?.throwIfAborted()
+      if (!isRecord(filter) || !Array.isArray(filter.statuses)) throw pluginError('BAD_REQUEST', 'statuses must be a list of status names')
+      const apiKey = keyOrThrow()
+      const statuses = [...new Set(filter.statuses.filter((s): s is string => typeof s === 'string' && s.trim() !== ''))]
+      if (statuses.length === 0) return []
+      const where: Record<string, unknown> = { state: { name: { in: statuses } } }
+      if (filter.assignedToMe === true) where.assignee = { isMe: { eq: true } }
+      if (typeof filter.updatedSince === 'number' && Number.isFinite(filter.updatedSince)) where.updatedAt = { gte: new Date(filter.updatedSince).toISOString() }
+      const reply: unknown = await request<unknown>(apiKey, SEARCH_QUERY, { filter: where, first: MAX_TICKET_SEARCH }, signal)
+      const data = isRecord(reply) && isRecord(reply.data) ? reply.data : null
+      const connection = data && isRecord(data.issues) ? data.issues : null
+      if (!connection || !Array.isArray(connection.nodes)) throw upstream(firstError(reply) ?? 'the reply has no issues')
+      const out: TicketSummary[] = []
+      for (const node of connection.nodes) {
+        if (out.length >= MAX_TICKET_SEARCH) break
+        if (!isRecord(node)) continue
+        const summary = summaryFrom(node)
+        if (summary) out.push(summary)
+      }
+      return out
     }
   }
 }

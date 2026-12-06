@@ -1,12 +1,12 @@
 // Workflow graph validation (PROTOCOL.md, "Workflows"): the structure, the loops, and each node's
 // expressions against the properties guaranteed to reach it. Shared by the server (save, run) and
 // the canvas (problems strip, inspector autocomplete).
-import type { NodeKind, PrTriggerEvent, PropertyType, RunTriggerFields, Workflow, WorkflowNode, WorkflowProblem, WorkflowRefs } from '../model/workflows.ts'
-import { MAX_TICKET_STATUS } from '../model/workflows.ts'
+import type { NodeKind, PrTriggerEvent, PropertyType, RunTriggerFields, TicketSearchProvider, Workflow, WorkflowNode, WorkflowProblem, WorkflowRefs } from '../model/workflows.ts'
+import { MAX_RUN_TICKET_ID, MAX_RUN_TICKET_TITLE, MAX_RUN_TICKET_URL, MAX_TICKET_STATUS } from '../model/workflows.ts'
 import { T, baseScope, typeAt } from './properties.ts'
 import { checkExpr } from './expr.ts'
 import { checkShellTemplate, checkTemplate } from './template.ts'
-import { NODE_DEFS, idList, isNodeKind, isObject, isTriggerKind, needsWorktreeOf, portsOf, prTriggerEvents, startAgentsEntries, startAgentsKeys, ticketTriggerStatuses, triggerNeedsWorktree } from './registry.ts'
+import { NODE_DEFS, idList, isNodeKind, isObject, isTriggerKind, needsWorktreeOf, portsOf, prTriggerEvents, startAgentsEntries, startAgentsKeys, ticketScopeOf, ticketSearchFilter, ticketTriggerStatuses, triggerNeedsWorktree } from './registry.ts'
 import { templateInputs } from '../quickButtonTemplate.ts'
 import { quickButtonListOf } from './quickButton.ts'
 import { DEFAULT_AGENT_ID } from '../plugins/agents.ts'
@@ -280,7 +280,10 @@ export function validateWorkflow(draft: Graph, refs?: WorkflowRefs): WorkflowPro
     if (!inStepTab && needsWorktreeOf(n.kind, n.config)) {
       const wt = scope.kind === 'object' ? scope.fields.worktree : undefined
       if (wt?.nullable) {
-        const how = a.trigger?.kind === 'trigger.schedule' ? 'pin one on the schedule' : 'turn off "allow runs without a worktree"'
+        const how =
+          a.trigger?.kind === 'trigger.schedule' ? 'pin one on the schedule'
+          : a.trigger?.kind === 'trigger.ticket' ? 'start it from a linked ticket'
+          : 'turn off "allow runs without a worktree"'
         problems.push(err(`needs a worktree: ${how} or add Create worktree before it`, n.id))
       }
     }
@@ -299,15 +302,17 @@ export interface WorkflowRefSettings {
 
 /**
  * The project's lists a workflow's steps may name (W6a): what a save, list_workflows' problems and the editor check
- * references against. Starting a run never does (a step naming a deleted one fails when it runs).
+ * references against. Starting a run never does (a step naming a deleted one fails when it runs). W7c: `ticketProviders`,
+ * the ticket providers on in the project (workflow.save's, from the plugin registry): absent, an any-ticket trigger's provider isn't checked
  */
-export function workflowRefsOf(settings: WorkflowRefSettings): WorkflowRefs {
+export function workflowRefsOf(settings: WorkflowRefSettings, ticketProviders?: ReadonlyArray<TicketSearchProvider>): WorkflowRefs {
   return {
     quickButtons: settings.terminalButtons ?? [],
     globalQuickButtons: settings.globalTerminalButtons ?? [],
     // With their initialMessage: a typed Start agent with Wait needs a first message from its Prompt or its type
     sessionTypes: settings.sessionTypes ?? [],
-    customTags: settings.customTags ?? []
+    customTags: settings.customTags ?? [],
+    ...(ticketProviders ? { ticketProviders } : {})
   }
 }
 
@@ -347,6 +352,14 @@ export function referenceProblems(nodes: readonly WorkflowNode[], refs: Workflow
           out.push(err(`${type.name} has no first message: give ${who} a Prompt, or turn off Wait`, n.id, { field: `agents.${i}.prompt` }))
         }
       })
+    }
+    // W7c: an any-ticket trigger's provider, against the project's ticket providers (when the caller knows them); a blank one is
+    // the registry's "Choose a ticket provider that can search"
+    if (n.kind === 'trigger.ticket' && ticketScopeOf(c) === 'any' && refs.ticketProviders) {
+      const { provider } = ticketSearchFilter(c)
+      const found = refs.ticketProviders.find((p) => p.id === provider)
+      if (provider !== '' && !found) out.push({ severity: 'warning', nodeId: n.id, field: 'provider', message: "that ticket provider isn't on in this project" })
+      else if (found && !found.canSearch) out.push(err(`${found.name} can't search tickets yet`, n.id, { field: 'provider' }))
     }
     if (n.kind === 'action.customTags') {
       for (const field of ['add', 'remove'] as const) {
@@ -430,6 +443,13 @@ export function decideProblems(draft: Pick<Graph, 'nodes'>, availability: Decide
   return problems
 }
 
+/** Control and formatting characters, as prWatch's checkName strips them */
+const CONTROL_CHARS = /[\x00-\x1f\x7f-\x9f\u2028\u2029\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/
+/** A status name as a tracker gives one: text, not blank, at most MAX_TICKET_STATUS characters, no control characters */
+const isStatusName = (v: unknown): v is string => typeof v === 'string' && v.trim() !== '' && Array.from(v).length <= MAX_TICKET_STATUS && !CONTROL_CHARS.test(v)
+/** W7c: an any-ticket test event's `ticket` fields */
+const TEST_TICKET_FIELDS = ['id', 'status', 'title', 'url']
+
 /** A test event's fields per trigger kind (W3a): `workflow.run`'s `trigger` */
 const TEST_FIELDS: Record<string, readonly string[]> = {
   'trigger.manual': [],
@@ -440,8 +460,6 @@ const TEST_FIELDS: Record<string, readonly string[]> = {
 }
 /** The largest time a Date can hold (milliseconds since 1970) */
 const MAX_DATE = 8.64e15
-/** Control and formatting characters, as prWatch's checkName strips them */
-const CONTROL_CHARS = /[\x00-\x1f\x7f-\x9f\u2028\u2029\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/
 /** A test event's task text, at most (a task's own limits) */
 const TASK_FIELD_MAX: Record<'id' | 'title' | 'description' | 'branch', number> = { id: 80, title: 200, description: 20_000, branch: 250 }
 
@@ -450,6 +468,7 @@ const TASK_FIELD_MAX: Record<'id' | 'title' | 'description' | 'branch', number> 
  * its kind's fields with their types, nothing else. Run by hand takes none (absent or `{}`); the others
  * come back with `test: true`. A PR test event must be one of the trigger's events; a ticket test event's
  * `to` one of the trigger's To names and its `from` one of its From names (any name when From is empty).
+ * W7c: an any-ticket trigger's test event is `{ticket: {id, status, title?, url?}}`, its status one of the trigger's statuses.
  */
 export function checkTestTrigger(trigger: Pick<WorkflowNode, 'kind' | 'config'>, fields: unknown): { ok: true; trigger: RunTriggerFields } | { ok: false; problem: string } {
   const no = (problem: string): { ok: false; problem: string } => ({ ok: false, problem })
@@ -457,7 +476,9 @@ export function checkTestTrigger(trigger: Pick<WorkflowNode, 'kind' | 'config'>,
   if (!isTriggerKind(kind)) return no(`${kind} isn't a trigger`)
   if (fields !== undefined && !isObject(fields)) return no('the test event must be an object')
   const f: Record<string, unknown> = fields ?? {}
-  for (const key of Object.keys(f)) if (!TEST_FIELDS[kind].includes(key)) return no(`no test event field named ${key}`)
+  // W7c: an any-ticket trigger's event is the ticket that entered
+  const allowed = kind === 'trigger.ticket' && ticketScopeOf(trigger.config) === 'any' ? ['ticket'] : TEST_FIELDS[kind]
+  for (const key of Object.keys(f)) if (!allowed.includes(key)) return no(`no test event field named ${key}`)
   switch (kind) {
     case 'trigger.manual':
       return { ok: true, trigger: { kind: 'manual', test: false } }
@@ -496,13 +517,27 @@ export function checkTestTrigger(trigger: Pick<WorkflowNode, 'kind' | 'config'>,
       return { ok: true, trigger: { kind: 'task', test: true, task: { id: t.id as string, title: t.title as string, description: t.description as string, branch: t.branch as string } } }
     }
     case 'trigger.ticket': {
+      if (ticketScopeOf(trigger.config) === 'any') {
+        const { statuses } = ticketSearchFilter(trigger.config ?? {})
+        if (statuses.length === 0) return no('this trigger has no statuses: pick at least one')
+        const t = f.ticket
+        if (!isObject(t)) return no('ticket must be { id, status, title, url }')
+        for (const key of Object.keys(t)) if (!TEST_TICKET_FIELDS.includes(key)) return no(`no test event field named ticket.${key}`)
+        if (typeof t.id !== 'string' || t.id.trim() === '' || Array.from(t.id).length > MAX_RUN_TICKET_ID || CONTROL_CHARS.test(t.id)) {
+          return no(`ticket.id must be an id of at most ${MAX_RUN_TICKET_ID} characters`)
+        }
+        if (!isStatusName(t.status) || !statuses.includes(t.status)) return no(`ticket.status must be one of this trigger's statuses: ${statuses.join(', ')}`)
+        const title = t.title === undefined ? '' : t.title
+        if (typeof title !== 'string' || Array.from(title).length > MAX_RUN_TICKET_TITLE) return no(`ticket.title must be text of at most ${MAX_RUN_TICKET_TITLE} characters`)
+        const url = t.url === undefined ? '' : t.url
+        if (typeof url !== 'string' || Array.from(url).length > MAX_RUN_TICKET_URL) return no(`ticket.url must be text of at most ${MAX_RUN_TICKET_URL} characters`)
+        return { ok: true, trigger: { kind: 'ticket', test: true, scope: 'any', event: 'entered', ticket: { id: t.id.trim(), status: t.status, title, url } } }
+      }
       const statuses = ticketTriggerStatuses(trigger.config ?? {})
       if (statuses.to.length === 0) return no('this trigger has no statuses: pick at least one')
-      // A status name as a tracker gives one: text, not blank, at most MAX_TICKET_STATUS characters, no control characters
-      const isName = (v: unknown): v is string => typeof v === 'string' && v.trim() !== '' && Array.from(v).length <= MAX_TICKET_STATUS && !CONTROL_CHARS.test(v)
       const { from, to } = f
-      if (!isName(from)) return no(`from must be a status name of at most ${MAX_TICKET_STATUS} characters`)
-      if (!isName(to)) return no(`to must be a status name of at most ${MAX_TICKET_STATUS} characters`)
+      if (!isStatusName(from)) return no(`from must be a status name of at most ${MAX_TICKET_STATUS} characters`)
+      if (!isStatusName(to)) return no(`to must be a status name of at most ${MAX_TICKET_STATUS} characters`)
       if (!statuses.to.includes(to)) return no(`to must be one of this trigger's statuses: ${statuses.to.join(', ')}`)
       if (statuses.from.length > 0 && !statuses.from.includes(from)) return no(`from must be one of this trigger's From statuses: ${statuses.from.join(', ')}`)
       const byWorkflow = f.byWorkflow === undefined ? false : f.byWorkflow
@@ -529,6 +564,10 @@ export function sampleTrigger(trigger: Pick<WorkflowNode, 'kind' | 'config'>, no
     case 'trigger.task':
       return { task: { id: 'sample', title: 'Sample task', description: '', branch: subjectBranch ?? '' } }
     case 'trigger.ticket': {
+      // W7c: a sample ticket in the trigger's first status
+      if (ticketScopeOf(trigger.config) === 'any') {
+        return { ticket: { id: 'SAMPLE-1', status: ticketSearchFilter(trigger.config ?? {}).statuses[0] ?? 'Todo', title: 'Sample ticket', url: '' } }
+      }
       const statuses = ticketTriggerStatuses(trigger.config ?? {})
       return { from: statuses.from[0] ?? 'In Progress', to: statuses.to[0] ?? 'In Review', byWorkflow: false }
     }

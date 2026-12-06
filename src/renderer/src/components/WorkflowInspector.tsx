@@ -2,7 +2,7 @@
 // leads, what happens when it fails, its problems; with no step selected, the workflow's inputs.
 // Every change is a graph edit handed to `onChange` (typing into one field is one undo step).
 import { useId, useMemo, useState } from 'react'
-import type { DecideMode, NodeKind, OnError, QuickButtonWhere, Workflow, WorkflowNode, WorkflowProblem } from '../../../shared/model/workflows'
+import type { DecideMode, NodeKind, OnError, QuickButtonWhere, TicketScope, Workflow, WorkflowNode, WorkflowProblem } from '../../../shared/model/workflows'
 import { DECIDE_LIMITS, FINDING_SEVERITIES, REQUEST_LIMITS, START_AGENTS_LIMITS } from '../../../shared/model/workflows'
 import type { LlmSelection } from '../../../shared/providers/types'
 import { globalStart } from '../../../shared/agents/catalog.ts'
@@ -10,7 +10,7 @@ import { describeCron } from '../../../shared/cron.ts'
 import { DEFAULT_AGENT_ID } from '../../../shared/plugins/agents'
 import { DEFAULT_WORKTREE_TAGS } from '../../../shared/types'
 import { SEVERITY_LABEL, withFinding } from '../../../shared/workflows/findings'
-import { NODE_DEFS, canRouteErrors, idList, isNodeKind, requestOptions, workFindingsSeverities } from '../../../shared/workflows/registry'
+import { NODE_DEFS, canRouteErrors, idList, isNodeKind, requestOptions, ticketScopeOf, ticketSearchFilter, workFindingsSeverities } from '../../../shared/workflows/registry'
 import type { DecideAvailability } from '../../../shared/workflows/validate'
 import { quickButtonListOf } from '../../../shared/workflows/quickButton'
 import { resolveDecideProvider } from '../../../shared/workflows/validate'
@@ -57,6 +57,7 @@ import {
   PROMOTE_HINT,
   PR_EVENT_LABEL,
   RETURN_HINT,
+  TICKET_ANY_NOTE,
   TICKET_TRIGGER_NOTE,
   agentAdded,
   agentChanged,
@@ -78,11 +79,15 @@ import {
   quickButtonWhereOf,
   saveNotice,
   schedulePin,
+  searchProviderChoices,
+  searchProviderSelect,
   sessionTypePicked,
   severitiesToggled,
   statusChecks,
   statusSelect,
   supportedTimeZones,
+  ticketAnyStatusesWith,
+  ticketScopeChanged,
   ticketTriggerNames,
   ticketTriggerNamesWith,
   timeZoneChoices,
@@ -91,6 +96,7 @@ import {
 } from '../workflows'
 import type { ScopePath } from '../workflowScope'
 import { LIVE_FIELD, findingSources, scopeForStep, scopePaths, sessionSources } from '../workflowScope'
+import { useTicketSearchProviders } from './useTicketSearchProviders'
 import { useTicketStatuses } from './useTicketStatuses'
 import { AgentNote } from './AgentBits'
 import { ConditionField } from './ConditionField'
@@ -703,14 +709,21 @@ function WorkFindingsFields({ node, draft, scope, disabled, set }: KindProps): R
 const QUICK_BUTTON_PLACES: readonly { value: QuickButtonWhere; label: string }[] = [
   { value: 'new', label: 'A new tab in the worktree' },
   { value: 'global', label: 'A new Global tab' },
-  { value: 'step', label: 'A tab a step started' }
+  { value: 'step', label: 'A tab a step started' },
+  { value: 'globalTab', label: 'An open Global tab' }
 ]
 
-/** A Run quick button step: where it runs, the button (from that place's list), a field per {INPUT} it asks for, a new tab's title and agent, Wait */
+/**
+ * A Run quick button step: where it runs, the button (from that place's list), a field per {INPUT} it asks for, a new tab's
+ * title and agent, an open Global tab's title (W7c), Wait. An open Global tab is offered with workflowExtras; a step that
+ * already runs there shows it either way, marked as needing a newer server
+ */
 function QuickButtonFields({ node, draft, scope, disabled, set }: KindProps): React.JSX.Element {
   const c = node.config
   const refs = useWorkflowRefs()
+  const extras = useFeatures().workflowExtras
   const where = quickButtonWhereOf(c)
+  const places = QUICK_BUTTON_PLACES.filter((p) => p.value !== 'globalTab' || extras || where === 'globalTab')
   // The buttons under the tab it runs in: an earlier step's tab is a Global one when that step runs in Global
   const list = quickButtonListOf(draft.nodes, node)
   const buttonId = text(c.buttonId)
@@ -723,13 +736,25 @@ function QuickButtonFields({ node, draft, scope, disabled, set }: KindProps): Re
       <label className="wf-field">
         <span className="wf-field-label">Runs in</span>
         <select value={where} disabled={disabled} onChange={(e) => set(quickButtonWhereChanged(node, draft.nodes, refs, e.target.value as QuickButtonWhere))}>
-          {QUICK_BUTTON_PLACES.map((p) => (
+          {places.map((p) => (
             <option key={p.value} value={p.value}>
               {p.label}
+              {p.value === 'globalTab' && !extras ? ' (needs a newer server)' : ''}
             </option>
           ))}
         </select>
       </label>
+      {where === 'globalTab' && (
+        <ExpressionField
+          label="Tab title"
+          kind="template"
+          value={text(c.tabTitle)}
+          scope={scope}
+          disabled={disabled}
+          onChange={(v) => set({ tabTitle: v }, 'tabTitle')}
+          hint="The newest open Global tab with this title gets the button."
+        />
+      )}
       {where === 'step' && (
         <>
           <SessionSourceSelect value={text(c.from)} sources={sessionSources(draft, node.id)} disabled={disabled} onChange={(from) => set(quickButtonFromChanged(node, draft.nodes, refs, from))} />
@@ -769,7 +794,7 @@ function QuickButtonFields({ node, draft, scope, disabled, set }: KindProps): Re
           onChange={(v) => set({ inputs: quickButtonInputsWith(c.inputs, asked, name, v) }, `inputs.${name}`)}
         />
       ))}
-      {where !== 'step' && (
+      {(where === 'new' || where === 'global') && (
         <>
           <ExpressionField
             label="Tab title"
@@ -996,12 +1021,97 @@ function PrTriggerFields({ node, disabled, set }: { node: WorkflowNode; disabled
 }
 
 /**
- * A ticket trigger: the statuses a linked ticket's change goes to (at least one; its check says so) and, unless any status
+ * A ticket trigger (W7c: first which tickets, Linked to a worktree or Any ticket; Any is offered with workflowExtras, and a
+ * stored one shows either way, marked). Linked: the statuses a linked ticket's change goes to (at least one; its check says so) and, unless any status
  * will do, comes from, ticked from the project's ticket provider's list (workflow.ticketStatuses). A ticked name the list
  * lacks stays, marked; without a list the ticked names show as they are, with why. Unticking "Any status" shows the list
  * without changing anything (no From name yet is still any status); ticking it clears the From names.
  */
 function TicketTriggerFields({ node, disabled, set }: { node: WorkflowNode; disabled: boolean; set(patch: Record<string, unknown>, field?: string): void }): React.JSX.Element {
+  const extras = useFeatures().workflowExtras
+  const scope = ticketScopeOf(node.config)
+  const providers = useTicketSearchProviders()
+  const offerAny = extras || scope === 'any'
+  return (
+    <>
+      {offerAny && (
+        <label className="wf-field wf-trigger-ticket-scope">
+          <span className="wf-field-label">Tickets</span>
+          <select
+            aria-label="Tickets"
+            value={scope}
+            disabled={disabled}
+            onChange={(e) => {
+              const next = e.target.value as TicketScope
+              if (next === scope) return
+              // The first provider that can search, when the server has said which
+              const first = providers && 'providers' in providers ? searchProviderChoices(providers.providers, '')[0]?.id : undefined
+              set(ticketScopeChanged(node.config, next, first))
+            }}
+          >
+            <option value="linked">Linked to a worktree</option>
+            <option value="any">Any ticket{extras ? '' : ' (needs a newer server)'}</option>
+          </select>
+        </label>
+      )}
+      {scope === 'any' ? <AnyTicketFields node={node} providers={providers} disabled={disabled} set={set} /> : <LinkedTicketFields node={node} disabled={disabled} set={set} />}
+    </>
+  )
+}
+
+/**
+ * W7c: a ticket trigger for any ticket: the provider whose tickets it searches (those that can search, from
+ * workflow.ticketSearchProviders; a stored one that can't stays, marked), the statuses a ticket enters (ticked from the
+ * project's ticket provider's list, as a linked trigger's To) and Only tickets assigned to me
+ */
+function AnyTicketFields({
+  node,
+  providers,
+  disabled,
+  set
+}: {
+  node: WorkflowNode
+  providers: ReturnType<typeof useTicketSearchProviders>
+  disabled: boolean
+  set(patch: Record<string, unknown>, field?: string): void
+}): React.JSX.Element {
+  const view = useTicketStatuses()
+  const filter = ticketSearchFilter(node.config)
+  const stored = text(node.config.provider)
+  const select = searchProviderSelect(providers, stored)
+  const checks = statusChecks(view, filter.statuses)
+  return (
+    <div className="wf-trigger-ticket wf-trigger-ticket-any">
+      <label className="wf-field">
+        <span className="wf-field-label">Ticket provider</span>
+        <select aria-label="Ticket provider" value={stored} disabled={disabled} onChange={(e) => set({ provider: e.target.value })}>
+          {stored === '' && <option value="">{select.options.length === 0 ? 'No provider to choose' : 'Choose a ticket provider'}</option>}
+          {select.options.map((p) => (
+            <option key={p.id} value={p.id}>
+              {p.label}
+            </option>
+          ))}
+        </select>
+        {select.hint && <span className="wf-field-hint muted wf-ticket-providers-hint">{select.hint}</span>}
+      </label>
+      <fieldset className="wf-inspector-section wf-trigger-ticket-statuses" disabled={disabled}>
+        <legend className="wf-inspector-heading">Statuses</legend>
+        {checks.checks.map((s) => (
+          <StatusCheckbox key={s.name} check={s} onChange={(on) => set({ statuses: ticketAnyStatusesWith(node.config, s.name, on) })} />
+        ))}
+        {checks.hint && <span className="wf-field-hint muted wf-ticket-statuses-hint">{checks.hint}</span>}
+      </fieldset>
+      <label className="wf-check">
+        <input type="checkbox" className="wf-ticket-mine" checked={filter.assignedToMe} disabled={disabled} onChange={(e) => set({ assignedToMe: e.target.checked ? true : undefined })} />
+        Only tickets assigned to me
+      </label>
+      <span className="wf-field-hint muted wf-trigger-ticket-note">{TICKET_ANY_NOTE}</span>
+    </div>
+  )
+}
+
+/** A ticket trigger for linked tickets (W3c): see TicketTriggerFields */
+function LinkedTicketFields({ node, disabled, set }: { node: WorkflowNode; disabled: boolean; set(patch: Record<string, unknown>, field?: string): void }): React.JSX.Element {
   const view = useTicketStatuses()
   const to = ticketTriggerNames(node.config, 'to')
   const from = ticketTriggerNames(node.config, 'from')

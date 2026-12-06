@@ -237,6 +237,8 @@ class NoTriggersError extends Error {
 
 /** `workflows.ticketStatuses` on a server without `workflowWrites` (W3b): no list, and why; nothing is sent */
 const NO_WRITES = "This server can't change tickets: update it"
+/** `workflows.ticketSearchProviders` on a server without `workflowExtras` (W7c): no providers, and why; nothing is sent */
+const NO_SEARCH = "This server can't search tickets: update it"
 
 const REMOVE_FAILED = 'Could not delete worktree'
 
@@ -1034,6 +1036,11 @@ export function createV2Backend(deps: V2BackendDeps): WindowBackend {
         // An older server has no workflow.ticketStatuses: the inspector shows why instead of an error
         if (!can(CAPABILITY.workflowWrites)) return { unsupported: NO_WRITES }
         return request('workflow.ticketStatuses', { projectId })
+      },
+      ticketSearchProviders: async () => {
+        // An older server has no workflow.ticketSearchProviders: the inspector shows why instead of an error
+        if (!can(CAPABILITY.workflowExtras)) return { unsupported: NO_SEARCH }
+        return request('workflow.ticketSearchProviders', { projectId })
       },
       runs: {
         list: async (workflowId, limit) =>

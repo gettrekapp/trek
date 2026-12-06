@@ -278,6 +278,85 @@ test("the ticket watch (W3c): a status a workflow's step set starts the ticket-t
   assert.equal((await s.request('project.delete', { projectId: 'p1' })).ok, true)
 })
 
+test('the ticket search (W7c): a ticket entering an any-ticket trigger\'s status starts the workflow with no worktree; a failed search is the workflow\'s problem until the next good one', async (t) => {
+  /** What the fake tracker's search answers, or throws while `failing` */
+  const tickets = []
+  let failing = false
+  let searches = 0
+  /** Searches whose filter includes Done (the test's second filter) */
+  let doneSearches = 0
+  const tracker = {
+    manifest: { id: 'tracker', version: '1.0.0', name: 'Tracker', description: '', defaultEnabled: true },
+    setup: () => ({
+      handlers: {},
+      ticketProvider: { id: 'tracker', hint: 'a tracker ticket', owns: (id) => /^ENG-\d+$/.test(id), parse: () => null, label: (id) => id, url: () => null },
+      ticketWriter: {
+        id: 'tracker',
+        search: async (filter) => {
+          searches++
+          if (filter.statuses.includes('Done')) doneSearches++
+          if (failing) throw new Error('the tracker is down')
+          return tickets.filter((x) => filter.statuses.includes(x.status))
+        }
+      }
+    })
+  }
+  const s = await server(t, { plugins: [tracker], ticketWatch: { tickMs: 25 } })
+  const saved = await s.request('workflow.save', {
+    projectId: 'p1',
+    workflow: {
+      name: 'Review', enabled: true, inputs: [], settings: { concurrency: 'skip' },
+      nodes: [node('t', 'trigger.ticket', { scope: 'any', provider: 'tracker', statuses: ['In Review'] }), node('end', 'logic.end')],
+      edges: [{ id: 'e1', from: { node: 't', port: 'next' }, to: { node: 'end' } }]
+    }
+  })
+  assert.equal(saved.ok, true, JSON.stringify(saved))
+  assert.deepEqual(saved.result.problems, [])
+  const id = saved.result.id
+  const until = async (pred, what) => {
+    for (let i = 0; i < 400; i++) {
+      if (await pred()) return
+      await new Promise((r) => setTimeout(r, 25))
+    }
+    assert.fail(`${what} did not happen`)
+  }
+  // The baseline: the first good answer starts nothing
+  await until(() => searches >= 1, 'the baseline search')
+  tickets.push({ id: 'ENG-9', status: 'In Review', statusKind: 'started', title: 'Fix it', url: 'https://tracker.example/ENG-9' })
+  let runs = []
+  await until(async () => {
+    runs = (await s.request('workflowRun.list', { projectId: 'p1', workflowId: id })).result.runs
+    return runs.length > 0
+  }, 'a run for ENG-9')
+  assert.equal(runs.length, 1)
+  const run = (await s.request('workflowRun.get', { projectId: 'p1', runId: runs[0].id })).result.run
+  assert.deepEqual([run.subject, run.trigger], [null, { kind: 'ticket', by: 'ticket', test: false, scope: 'any', event: 'entered', ticket: { id: 'ENG-9', status: 'In Review', title: 'Fix it', url: 'https://tracker.example/ENG-9' } }])
+  const problem = () => s.trek.projects.require('p1').workflows.find((w) => w.id === id).lastTriggerProblem
+  failing = true
+  await until(() => problem()?.text.startsWith('Ticket search failed: '), 'the search failure on the workflow')
+  assert.equal(problem().text, 'Ticket search failed: Tracker: the tracker is down')
+  failing = false
+  await until(() => problem() === undefined, 'the problem clearing')
+  // A new filter takes a new baseline, whose good search clears only a search failure: another problem stays
+  const refilter = (statuses, text) => s.trek.projects.apply('p1', (d) => {
+    const w = d.workflows.find((x) => x.id === id)
+    w.nodes[0].config.statuses = statuses
+    w.lastTriggerProblem = { at: 1, text }
+  })
+  refilter(['In Review', 'Done'], 'Review did not start: something else')
+  // Wait for a search with the new filter: its answer is the new baseline, taken with the refusal stored
+  await until(() => doneSearches >= 1, 'a search with the new filter')
+  // and one more tick, so that search's answer has been handled
+  const after = searches
+  await until(() => searches > after, 'the next search')
+  assert.equal(problem()?.text, 'Review did not start: something else')
+  // A search failure stored before (a restart) goes at the baseline
+  refilter(['In Review'], 'Ticket search failed: Tracker: an old failure')
+  await until(() => problem() === undefined, 'the stored search failure clearing')
+  assert.equal((await s.request('workflowRun.list', { projectId: 'p1', workflowId: id })).result.runs.length, 1, 'ENG-9 entered once')
+  assert.equal((await s.request('project.delete', { projectId: 'p1' })).ok, true)
+})
+
 /**
  * W4a: a client of the server's trek-dev MCP endpoint for project p1. Its token is the one the server hands
  * an agent session it launches there (the session manager's mcpAccess), read here so no agent is launched.

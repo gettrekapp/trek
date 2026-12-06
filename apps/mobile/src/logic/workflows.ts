@@ -11,6 +11,7 @@ import {
   FINDING_STEPS,
   NODE_DEFS,
   agentsLabel,
+  anyTicketLabel,
   answeredByText,
   describeCron,
   findingGroups,
@@ -23,6 +24,9 @@ import {
   readsText,
   runInputsFrom,
   startedByText,
+  ticketScopeOf,
+  ticketSearchFilter,
+  ticketSearchProblem,
   triggerNeedsWorktree,
   validateWorkflow
 } from '../shared.ts'
@@ -110,10 +114,17 @@ function scheduleText(config: Record<string, unknown>): string {
   return describeCron(typeof config.cron === 'string' ? config.cron : '')
 }
 
-/** What starts it: "Run by hand", "Schedule · Weekdays at 09:00", "PR event", "Task started", "Ticket status" */
+/** W7c: a ticket trigger for any ticket (not only a worktree's linked one) */
+const isAnyTicket = (t: WorkflowNode): boolean => t.kind === 'trigger.ticket' && ticketScopeOf(t.config) === 'any'
+
+/**
+ * What starts it: "Run by hand", "Schedule · Weekdays at 09:00", "PR event", "Task started", "Ticket status";
+ * W7c: "Any ticket in In Review, Ready" (" · mine" when only the user's), as the desktop's row says
+ */
 export function triggerLine(w: Pick<Workflow, 'nodes'>): string {
   const t = triggerOf(w)
   if (!t) return 'No trigger'
+  if (isAnyTicket(t)) return anyTicketLabel(t.config)
   switch (t.kind) {
     case 'trigger.manual':
       return 'Run by hand'
@@ -130,8 +141,12 @@ export function triggerLine(w: Pick<Workflow, 'nodes'>): string {
   }
 }
 
-/** An event-started workflow's line where Run… would be: "Starts on a schedule (Weekdays at 09:00)" */
+/** An event-started workflow's line where Run… would be: "Starts on a schedule (Weekdays at 09:00)"; W7c "Starts when a ticket enters In Review (mine)" */
 export function startsOnText(trigger: WorkflowNode): string {
+  if (isAnyTicket(trigger)) {
+    const { statuses, assignedToMe } = ticketSearchFilter(trigger.config ?? {})
+    return `Starts when a ticket enters ${statuses.length ? statuses.join(', ') : 'a status'}${assignedToMe ? ' (mine)' : ''}`
+  }
   switch (trigger.kind) {
     case 'trigger.schedule':
       return `Starts on a schedule (${scheduleText(trigger.config ?? {})})`
@@ -194,6 +209,7 @@ export function lastRunTone(w: Workflow, active: readonly WorkflowRunSummary[] |
 export interface WorkflowCard {
   id: string
   name: string
+  /** triggerLine; W7c: then " · Ticket search failed: …" while it is on and its search fails */
   trigger: string
   /** Turned off */
   off: boolean
@@ -205,7 +221,9 @@ export interface WorkflowCard {
 
 export function workflowCard(w: Workflow, active: readonly WorkflowRunSummary[] | undefined, now: number): WorkflowCard {
   const problem = firstProblem(w)
-  return { id: w.id, name: w.name, trigger: triggerLine(w), off: !w.enabled, problem: problem ? `Can't run: ${problem}` : null, last: lastRunLine(w, active, now), lastTone: lastRunTone(w, active) }
+  // W7c: a failing ticket search follows the trigger while the workflow is on (it is why no runs come)
+  const searchProblem = ticketSearchProblem(w)
+  return { id: w.id, name: w.name, trigger: searchProblem ? `${triggerLine(w)} · ${searchProblem}` : triggerLine(w), off: !w.enabled, problem: problem ? `Can't run: ${problem}` : null, last: lastRunLine(w, active, now), lastTone: lastRunTone(w, active) }
 }
 
 /** The project screen's row: "Workflows · <n>" and how many decisions wait; null when the project has no workflow and nothing waits */
@@ -500,7 +518,10 @@ export function stepResult(run: Pick<WorkflowRun, 'wait' | 'steps' | 'snapshot'>
       return fixedLabel(s)
     case 'action.quickButton': {
       const button = typeof s.inputs?.button === 'string' ? s.inputs.button : ''
-      return button && s.sessionId ? `${button} · session` : button
+      // W7c: an open Global tab's title, as the desktop's summary names it
+      const tab = s.inputs?.where === 'globalTab' && typeof s.inputs.tab === 'string' && s.inputs.tab ? ` in Global tab “${s.inputs.tab}”` : ''
+      const named = button ? `${button}${tab}` : ''
+      return named && s.sessionId ? `${named} · session` : named
     }
     case 'action.customTags': {
       const tags = s.outputs?.tags

@@ -1,5 +1,5 @@
 // The property types a workflow reads: constructors, labels, and the scope every node starts from.
-import type { PropertyType, WorkflowInput, WorkflowNode } from '../model/workflows.ts'
+import type { PropertyType, TicketScope, WorkflowInput, WorkflowNode } from '../model/workflows.ts'
 import { PR_CHECKS, PR_MERGEABLE, PR_REVIEWS, PR_STATES, PR_TRIGGER_EVENTS, RUN_BY, TICKET_PRIORITIES, TICKET_STATUS_KINDS } from '../model/workflows.ts'
 
 export const T = {
@@ -69,14 +69,27 @@ export function remoteRoot(path: readonly string[]): 'ticket' | 'pr' | null {
   return LOCAL_FIELDS[root].has(path[1]) ? null : root
 }
 
-/** `trigger.*`: what every trigger has (kind, by, test) and its kind's own fields (W3a); none = Run by hand */
-export function triggerType(trigger: Pick<WorkflowNode, 'kind'> | null | undefined): PropertyType {
+/** W7c: a ticket trigger's scope: 'any' only when it says so (absent or anything else is W3c's linked tickets) */
+export function ticketScopeOf(config: Record<string, unknown> | undefined): TicketScope {
+  return config?.scope === 'any' ? 'any' : 'linked'
+}
+
+/** W7c: an any-ticket run's `trigger.ticket` */
+export const TRIGGER_TICKET_TYPE = T.object({ id: T.string, status: T.string, title: T.string, url: T.string })
+
+/** `trigger.*`: what every trigger has (kind, by, test) and its kind's own fields (W3a); none = Run by hand. W7c: a ticket trigger by its scope */
+export function triggerType(trigger: (Pick<WorkflowNode, 'kind'> & { config?: Record<string, unknown> }) | null | undefined): PropertyType {
   const kind = trigger?.kind ?? 'trigger.manual'
   const base: Record<string, PropertyType> = { kind: T.enumOf([kind.replace(/^trigger\./, '')]), by: T.enumOf([...RUN_BY]), test: T.boolean }
   if (kind === 'trigger.schedule') return T.object({ ...base, slot: T.datetime })
   if (kind === 'trigger.pr') return T.object({ ...base, event: T.enumOf([...PR_TRIGGER_EVENTS]), checks: T.list(T.string), comments: T.number })
-  // W3c: the status names before and after; byWorkflow, a workflow's Set ticket status step made the change
-  if (kind === 'trigger.ticket') return T.object({ ...base, from: T.string, to: T.string, byWorkflow: T.boolean })
+  // W3c: the status names before and after; byWorkflow, a workflow's Set ticket status step made the change. W7c: any ticket: the
+  // ticket that entered one of its statuses
+  if (kind === 'trigger.ticket') {
+    return ticketScopeOf(trigger?.config) === 'any'
+      ? T.object({ ...base, event: T.enumOf(['entered']), ticket: TRIGGER_TICKET_TYPE })
+      : T.object({ ...base, from: T.string, to: T.string, byWorkflow: T.boolean })
+  }
   return T.object(base)
 }
 

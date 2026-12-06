@@ -75,6 +75,12 @@ import {
   quickButtonPicked,
   quickButtonWhereChanged,
   quickButtonWhereOf,
+  searchProviderChoices,
+  searchProviderSelect,
+  ticketAnyStatusesWith,
+  ticketAnyTestChoices,
+  ticketSearchProblem,
+  ticketScopeChanged,
   sessionTypePicked
 } from '../src/renderer/src/workflows.ts'
 import { localTimeZone, setConfig } from '../src/renderer/src/workflowGraph.ts'
@@ -471,6 +477,50 @@ test('branchChoices: the branches checked out in a repository\'s worktrees, once
   ]
   assert.deepEqual(branchChoices(rows, 'r1'), ['feat/a', 'feat/b', 'main'])
   assert.deepEqual(branchChoices(rows, 'r3'), [])
+})
+
+test('W7c: an any-ticket run in the run view; a search failure on the list row and the detail', () => {
+  const t = { kind: 'ticket', by: 'ticket', test: false, scope: 'any', event: 'entered', ticket: { id: 'ENG-1', status: 'In Review', title: 'Fix login', url: '' } }
+  assert.equal(triggerDetailText(t, 'UTC'), 'Ticket ENG-1 “Fix login” entered In Review')
+  assert.equal(triggerDetailText({ ...t, ticket: { ...t.ticket, title: '' } }, 'UTC'), 'Ticket ENG-1 entered In Review')
+  const anyTrigger = { id: 'trigger', kind: 'trigger.ticket', position: { x: 0, y: 0 }, config: { scope: 'any', provider: 'linear', statuses: ['In Review'] } }
+  const w = wf('a', { nodes: [anyTrigger, end()], lastTriggerProblem: { at: 0, text: 'Ticket search failed: Linear: Rate limit exceeded' } })
+  assert.equal(listRowState(w, []).line, 'Any ticket in In Review · Ticket search failed: Linear: Rate limit exceeded')
+  assert.equal(listRowState(w, [run('r1', 'a', 'running')]).line, 'Any ticket in In Review · Ticket search failed: Linear: Rate limit exceeded', 'a run going does not hide it')
+  assert.equal(listRowState(w, [run('r1', 'a', 'running')]).mark, 'running', 'the mark is still the runs\'')
+  assert.equal(listRowState({ ...w, enabled: false }, []).line, 'Any ticket in In Review · Off', 'off: not shown')
+  assert.equal(listRowState({ ...w, lastTriggerProblem: { at: 0, text: 'the workflow is disabled' } }, []).line, 'Any ticket in In Review · Not run yet', 'another problem: not on the row')
+  assert.equal(triggerProblemText(w.lastTriggerProblem, 'UTC'), 'Ticket search failed (1970-01-01 00:00): Linear: Rate limit exceeded')
+  assert.equal(triggerProblemText({ at: 0, text: 'the workflow is disabled' }, 'UTC'), "Last event didn't start a run (1970-01-01 00:00): the workflow is disabled")
+  assert.equal(ticketSearchProblem(w), 'Ticket search failed: Linear: Rate limit exceeded')
+  assert.equal(ticketSearchProblem({ ...w, enabled: false }), null)
+  assert.equal(ticketSearchProblem({ ...w, lastTriggerProblem: undefined }), null)
+})
+
+test("W7c: the Run dialog's test event for an any-ticket trigger", () => {
+  const trig = { id: 'trigger', kind: 'trigger.ticket', position: { x: 0, y: 0 }, config: { scope: 'any', provider: 'linear', statuses: ['In Review', 'Todo'] } }
+  const form = testFormFrom(sampleTrigger(trig, 0, null), 0)
+  assert.deepEqual(form.ticket, { id: 'SAMPLE-1', status: 'In Review', title: 'Sample ticket', url: '' })
+  assert.equal(testFormFrom({ from: 'Todo', to: 'Done', byWorkflow: false }, 0).ticket, undefined, 'a linked sample: no ticket fields')
+  const made = testEventFrom(trig, { ...form, ticket: { id: ' ENG-1 ', status: 'Todo', title: '', url: '' } }, '')
+  assert.deepEqual(made, { fields: { ticket: { id: 'ENG-1', status: 'Todo' } } })
+  assert.deepEqual(checkTestTrigger(trig, made.fields).ok, true, 'the shared check takes it')
+  assert.deepEqual(testEventFrom(trig, { ...form, ticket: { id: 'ENG-1', status: 'Todo', title: 'Fix', url: 'https://x/ENG-1' } }, ''), {
+    fields: { ticket: { id: 'ENG-1', status: 'Todo', title: 'Fix', url: 'https://x/ENG-1' } }
+  })
+  assert.deepEqual(testEventFrom(trig, { ...form, ticket: { ...form.ticket, id: '  ' } }, ''), { error: 'Give the ticket an id' })
+  assert.deepEqual(testEventFrom(trig, { ...form, ticket: { ...form.ticket, status: '' } }, ''), { error: 'Pick the status it entered' })
+  assert.deepEqual(testEventFrom(trig, { ...form, ticket: undefined }, ''), { error: 'Give the ticket an id' })
+  // The sample made from it passes the shared check
+  assert.equal(checkTestTrigger(trig, testEventFrom(trig, form, '').fields).ok, true)
+  // A linked trigger given as a node reads as its kind did
+  const linked = { ...trig, config: { to: ['Done'] } }
+  assert.deepEqual(testEventFrom(linked, testFormFrom(sampleTrigger(linked, 0, null), 0), ''), { fields: { from: 'In Progress', to: 'Done', byWorkflow: false } })
+  // The status choices: the trigger's statuses, the current pick kept first when they lack it
+  assert.deepEqual(ticketAnyTestChoices(trig.config, form), ['In Review', 'Todo'])
+  assert.deepEqual(ticketAnyTestChoices(trig.config, { ...form, ticket: { ...form.ticket, status: 'Gone' } }), ['Gone', 'In Review', 'Todo'])
+  assert.deepEqual(ticketAnyTestChoices({ scope: 'any', statuses: [] }, { ...form, ticket: { ...form.ticket, status: '' } }), [])
+  assert.deepEqual(runSubjectMode(trig), { kind: 'pick', allowNone: true })
 })
 
 const scheduled = (config, over = {}) => wf('s', { nodes: [{ ...trigger(config), kind: 'trigger.schedule' }, end()], ...over })
@@ -889,4 +939,68 @@ test("nodeSummary (W6a): missing 'id' names a reference the project lacks by its
   assert.equal(nodeSummary(step('action.startAgent', { sessionTypeId: 'st9' }), REFS, 'id'), 'st9')
   assert.equal(nodeSummary(step('action.startAgent', { sessionTypeId: 'st1' }), REFS, 'id'), 'Doctor Chopper')
   assert.equal(nodeSummary(step('action.quickButton', { buttonId: 'qb9', where: 'new' }), REFS, 'notFound'), 'qb9 (not found) in a new tab')
+})
+
+// ---- Extras (W7c) ----
+
+test('W7c: a quick button into an open Global tab: the place, its summary, and what a change of place keeps', () => {
+  assert.equal(quickButtonWhereOf({ where: 'globalTab' }), 'globalTab')
+  const qb = (config) => ({ ...step('action.quickButton', config), id: 'q' })
+  // To it from a new tab: the new tab's title and agent go; a Global button stays
+  const fromGlobal = qb({ buttonId: 'gb1', where: 'global', title: 'T', llm: { provider: 'claude' } })
+  assert.deepEqual(quickButtonWhereChanged(fromGlobal, [fromGlobal], REFS, 'globalTab'), { where: 'globalTab', from: undefined, title: undefined, llm: undefined })
+  // From a worktree tab: the worktree button goes too (the list is the Global one)
+  const fromNew = qb({ buttonId: 'qb1', where: 'new' })
+  assert.deepEqual(quickButtonWhereChanged(fromNew, [fromNew], REFS, 'globalTab'), { where: 'globalTab', from: undefined, title: undefined, llm: undefined, buttonId: '', inputs: undefined })
+  // Away from it: its tab title goes
+  const back = qb({ buttonId: 'gb1', where: 'globalTab', tabTitle: 'Claude' })
+  assert.deepEqual(quickButtonWhereChanged(back, [back], REFS, 'global'), { where: 'global', from: undefined, tabTitle: undefined })
+  assert.deepEqual(quickButtonWhereChanged(back, [back], REFS, 'step'), { where: 'step', title: undefined, llm: undefined, tabTitle: undefined, buttonId: '', inputs: undefined })
+  // An agent of an earlier step goes when going to it from 'step'
+  const fromStep = qb({ buttonId: 'gb1', where: 'step', from: 'ga', agent: 'luffy' })
+  assert.deepEqual(quickButtonWhereChanged(fromStep, [fromStep], REFS, 'globalTab'), { where: 'globalTab', from: undefined, agent: undefined, title: undefined, llm: undefined })
+  // Summaries
+  assert.equal(nodeSummary(back, REFS), 'Request Changes in Global tab “Claude”')
+  assert.equal(nodeSummary(qb({ buttonId: 'gb1', where: 'globalTab', tabTitle: '  ' }), REFS), 'Request Changes in an open Global tab')
+  assert.equal(nodeSummary(qb({ buttonId: 'qb1', where: 'globalTab', tabTitle: 'Claude' }), REFS), 'qb1 (not found) in Global tab “Claude”', 'a worktree button under an open Global tab')
+})
+
+test('W7c: the ticket trigger by scope: its card line, the scope switch, the providers that can search', () => {
+  const t = (config) => ({ id: 'trigger', kind: 'trigger.ticket', position: { x: 0, y: 0 }, config })
+  assert.equal(nodeSummary(t({ scope: 'any', provider: 'linear', statuses: ['In Review', 'Todo'], assignedToMe: true })), 'Any ticket → In Review, Todo · mine')
+  assert.equal(nodeSummary(t({ scope: 'any', provider: 'linear', statuses: ['Done'] })), 'Any ticket → Done')
+  assert.equal(nodeSummary(t({ scope: 'any', provider: 'linear', statuses: [] })), 'Any ticket: no status yet')
+  assert.equal(nodeSummary(t({ to: ['Done'] })), 'Ticket → Done', 'linked: unchanged')
+  assert.equal(nodeSummary(t({ scope: 'linked', to: ['Done'], from: ['Todo'] })), 'Ticket Todo → Done')
+  // The list row's first part
+  const w = (config) => ({ nodes: [t(config)] })
+  assert.equal(triggerSummary(w({ scope: 'any', provider: 'linear', statuses: ['In Review'] })), 'Any ticket in In Review')
+  assert.equal(triggerSummary(w({ scope: 'any', provider: 'linear', statuses: ['In Review', 'Todo'], assignedToMe: true })), 'Any ticket in In Review, Todo · mine')
+  assert.equal(triggerSummary(w({ to: ['Done'] })), 'Ticket → Done', 'linked: the card line, as before')
+  // The scope switch
+  assert.deepEqual(ticketScopeChanged({ to: ['Done'], from: ['Todo'] }, 'any', 'linear'), { scope: 'any', provider: 'linear', statuses: ['Done'], to: undefined, from: undefined })
+  assert.deepEqual(ticketScopeChanged({ to: [] }, 'any'), { scope: 'any', provider: '', statuses: [], to: undefined, from: undefined }, 'no provider can search yet')
+  assert.deepEqual(ticketScopeChanged({ scope: 'any', provider: 'linear', statuses: ['Done'], assignedToMe: true }, 'linked'), { scope: undefined, provider: undefined, statuses: undefined, assignedToMe: undefined, to: ['Done'] })
+  // The provider choice
+  const providers = [{ id: 'linear', name: 'Linear', canSearch: true }, { id: 'azure-devops', name: 'Azure DevOps', canSearch: false }]
+  assert.deepEqual(searchProviderChoices(providers, 'linear'), [{ id: 'linear', label: 'Linear' }])
+  assert.deepEqual(searchProviderChoices(providers, ''), [{ id: 'linear', label: 'Linear' }])
+  assert.deepEqual(searchProviderChoices(providers, 'azure-devops'), [{ id: 'linear', label: 'Linear' }, { id: 'azure-devops', label: "Azure DevOps (can't search tickets)" }])
+  assert.deepEqual(searchProviderChoices(providers, 'jira'), [{ id: 'linear', label: 'Linear' }, { id: 'jira', label: 'jira (not on in this project)' }])
+  assert.deepEqual(searchProviderChoices([], ''), [])
+})
+
+test('W7c: the any-ticket trigger\'s provider select and statuses', () => {
+  const providers = [{ id: 'linear', name: 'Linear', canSearch: true }, { id: 'azure-devops', name: 'Azure DevOps', canSearch: false }]
+  assert.deepEqual(searchProviderSelect({ providers }, 'linear'), { options: [{ id: 'linear', label: 'Linear' }], hint: null })
+  assert.deepEqual(searchProviderSelect({ providers: [providers[1]] }, ''), { options: [], hint: 'No ticket provider on in this project can search tickets' })
+  assert.deepEqual(searchProviderSelect(null, 'linear'), { options: [{ id: 'linear', label: 'linear' }], hint: 'Asking the server for the ticket providers…' }, 'asking: the stored one as it is')
+  assert.deepEqual(searchProviderSelect(null, ''), { options: [], hint: 'Asking the server for the ticket providers…' })
+  assert.deepEqual(searchProviderSelect({ failed: 'offline' }, 'linear'), { options: [{ id: 'linear', label: 'linear' }], hint: "Couldn't list the ticket providers: offline" })
+  assert.deepEqual(searchProviderSelect({ unsupported: "This server can't search tickets: update it" }, ''), { options: [], hint: "This server can't search tickets: update it" })
+  // Statuses ticked and unticked, on the cleaned names
+  assert.deepEqual(ticketAnyStatusesWith({ statuses: [' Todo '] }, 'Done', true), ['Todo', 'Done'])
+  assert.deepEqual(ticketAnyStatusesWith({ statuses: ['Todo', 'Done'] }, 'Todo', false), ['Done'])
+  assert.deepEqual(ticketAnyStatusesWith({ statuses: ['Todo'] }, 'Todo', true), ['Todo'])
+  assert.deepEqual(ticketAnyStatusesWith({}, 'Todo', true), ['Todo'])
 })

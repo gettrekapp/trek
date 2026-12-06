@@ -2,7 +2,7 @@
 // carries them and the active runs' summaries); a run's steps are read with workflowRun.get.
 import { MAX_HISTORY_FIELD, MAX_HISTORY_REASON } from '../../../src/shared/model/history.ts'
 import type { RunCaller, RunSubject, RunTriggerFields, Workflow } from '../../../src/shared/model/workflows.ts'
-import { isTriggerKind } from '../../../src/shared/workflows/registry.ts'
+import { isTriggerKind, ticketScopeOf } from '../../../src/shared/workflows/registry.ts'
 import { checkTestTrigger, workflowRefsOf } from '../../../src/shared/workflows/validate.ts'
 import { deepEqual } from '../../../src/shared/sync/jsonDiff.ts'
 import { codedError } from '../errors.ts'
@@ -11,7 +11,7 @@ import { findSession } from '../sessions/locate.ts'
 import { requireString } from '../validate.ts'
 import type { V2Context } from '../v2.ts'
 import { decideAvailability } from './decideStatus.ts'
-import { ticketStatuses } from './ticketWrites.ts'
+import { ticketSearchProviders, ticketStatuses } from './ticketWrites.ts'
 import { branchTicket } from './ticketWatch.ts'
 import { primaryPosition, summaryOf, type WorkflowEngine } from './engine.ts'
 import { checkWorkflowInput, deleteWorkflow, findWorkflow, saveWorkflow } from './model.ts'
@@ -94,12 +94,16 @@ export const workflowHandlers: Record<string, Handler> = {
     const projectId = requireString(p.projectId, 'projectId')
     const input = checkWorkflowInput(p.workflow)
     const expected = expectedVersion(p.expectedVersion)
+    // W7c: an any-ticket trigger's provider is checked against the plugin registry's (none: not checked)
+    // (an unknown project is NOT_FOUND first)
+    ctx.projects.require(projectId)
+    const ticketProviders = ctx.plugins ? ticketSearchProviders(ctx, projectId) : undefined
     let before: Workflow | undefined
     let saved: Workflow | undefined
     const result = ctx.projects.apply(projectId, (d) => {
       const stored = input.id === undefined ? undefined : d.workflows?.find((w) => w.id === input.id)
       const { list, id, problems, changed } = saveWorkflow(
-        d.workflows ?? [], input, now(ctx), ctx.projects.newId, input.id === undefined ? undefined : expected, workflowRefsOf(d.settings)
+        d.workflows ?? [], input, now(ctx), ctx.projects.newId, input.id === undefined ? undefined : expected, workflowRefsOf(d.settings, ticketProviders)
       )
       const version = list.find((w) => w.id === id)!.version
       if (!changed) return { id, version, problems }
@@ -146,18 +150,22 @@ export const workflowHandlers: Record<string, Handler> = {
     }
     // W3a: a hand run of an event trigger runs on a test event, checked against the trigger
     let trigger: RunTriggerFields | undefined
+    /** W3c's ticket trigger: for the tickets the project's worktrees link (ticketScopeOf), not W7c's for any ticket */
+    let linkedTicketTrigger = false
     if (p.trigger !== undefined && p.trigger !== null) {
       const node = findWorkflow(project.workflows ?? [], workflowId).nodes.find((n) => isTriggerKind(n.kind))
       if (node) {
+        linkedTicketTrigger = node.kind === 'trigger.ticket' && ticketScopeOf(node.config) === 'linked'
         const checked = checkTestTrigger(node, p.trigger)
         if (!checked.ok) throw codedError('BAD_REQUEST', checked.problem)
         trigger = checked.trigger
       }
     }
     // W3c: a ticket trigger's test event runs on a worktree that links a ticket, as a real change does
-    // (no worktree, or one with no branch checked out: the engine's own refusal says so)
+    // (no worktree, or one with no branch checked out: the engine's own refusal says so). W7c: not one for any ticket,
+    // which needs no worktree, and whose subject worktree needn't link one
     const on = subject
-    if (trigger?.kind === 'ticket' && on) {
+    if (trigger?.kind === 'ticket' && linkedTicketTrigger && on) {
       const repo = project.repositories.find((r) => r.id === on.repositoryId)
       const branch = repo?.worktrees.find((w) => w.id === on.worktreeId)?.branch
       if (repo && branch && branchTicket(repo, branch) === undefined) throw codedError('BAD_REQUEST', 'this worktree has no linked ticket')
@@ -236,5 +244,12 @@ export const workflowHandlers: Record<string, Handler> = {
   'workflow.decideStatus': (p, ctx) => decideAvailability(ctx, requireString(p.projectId, 'projectId')),
 
   /** The status names a Set ticket status step can pick (W3b): the inspector's list, or why there is none; read only */
-  'workflow.ticketStatuses': (p, ctx) => ticketStatuses(ctx, requireString(p.projectId, 'projectId'))
+  'workflow.ticketStatuses': (p, ctx) => ticketStatuses(ctx, requireString(p.projectId, 'projectId')),
+
+  /** W7c: the ticket providers on in the project and whether each can search (the any-ticket trigger's provider choice) */
+  'workflow.ticketSearchProviders': (p, ctx) => {
+    const projectId = requireString(p.projectId, 'projectId')
+    ctx.projects.require(projectId)
+    return { providers: ticketSearchProviders(ctx, projectId) }
+  }
 }

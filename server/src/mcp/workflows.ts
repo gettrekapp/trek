@@ -87,16 +87,20 @@ export function waitingDecision(run: WorkflowRun): PendingWorkflowDecision | und
   return pendingDecisionsOf([run])[0]
 }
 
-/** What list_workflow_runs returns for one run (`branch`: the subject worktree's, while it is there) */
+/**
+ * What list_workflow_runs returns for one run (`branch`: the subject worktree's, while it is there); W7c: an any-ticket
+ * run's trigger also has its event and the ticket that entered ({ id, status, title, url })
+ */
 export function runSummary(project: Project, run: WorkflowRun) {
   const branch = subjectWorktree(project, run.subject)?.worktree.branch
   const waiting = waitingDecision(run)
+  const t = run.trigger
   return {
     id: run.id,
     workflowId: run.workflowId,
     workflowName: run.workflowName,
     status: run.status,
-    trigger: { kind: run.trigger.kind, by: run.trigger.by, test: run.trigger.test === true },
+    trigger: { kind: t.kind, by: t.by, test: t.test === true, ...(t.kind === 'ticket' && t.scope === 'any' ? { event: t.event, ticket: t.ticket } : {}) },
     subject: run.subject ? { worktreeId: run.subject.worktreeId, ...(branch ? { branch } : {}) } : null,
     startedAt: iso(run.startedAt),
     ...(run.endedAt !== undefined ? { endedAt: iso(run.endedAt) } : {}),

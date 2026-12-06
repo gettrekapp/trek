@@ -35,6 +35,7 @@ import type { WorkflowRunStore } from './workflows/runStore.ts'
 import type { TriggerRouter } from './workflows/triggers.ts'
 import type { WorkflowSchedule } from './workflows/schedule.ts'
 import type { TicketWatch } from './workflows/ticketWatch.ts'
+import type { TicketSearchWatch } from './workflows/ticketSearch.ts'
 import { reviewHandlers } from './review/reviewHandlers.ts'
 import { moveHandlers } from './move/moveHandlers.ts'
 import { promoteHandlers } from './promote/promoteHandlers.ts'
@@ -115,6 +116,8 @@ export interface V2Context {
   workflowSchedule?: WorkflowSchedule
   /** Workflows' ticket watch (W3c): a deleted project's read in flight and what it saw go with it */
   ticketWatch?: Pick<TicketWatch, 'forgetProject'>
+  /** Workflows' ticket search (W7c): a deleted project's search in flight and what it saw go with it */
+  ticketSearch?: Pick<TicketSearchWatch, 'forgetProject'>
   /** promote_to_primary's confirmations (5e): `promote.listen`, `promote.claim`, `promote.answer` and `worktree.promote {requestId}` */
   promoteRequests?: PromoteRequests
   /** What each client shows (`ui.report`), for get_selected_worktree and focus_session */
@@ -316,6 +319,7 @@ const handlers: Record<string, Handler> = {
     // Its runs' running steps stop (a shell step's command is killed) before their file goes
     ctx.workflows?.forgetProject(id)
     ctx.ticketWatch?.forgetProject(id)
+    ctx.ticketSearch?.forgetProject(id)
     ctx.workflowTriggers?.forgetProject(id)
     ctx.workflowRuns?.removeProject(id)
     // Only once the project is gone: a delete that fails leaves its sessions running.

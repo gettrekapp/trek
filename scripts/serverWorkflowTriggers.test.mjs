@@ -9,7 +9,7 @@ import { TopicHub } from '../server/src/topicHub.ts'
 import { ProjectState } from '../server/src/projects/state.ts'
 import { WorkflowRunStore } from '../server/src/workflows/runStore.ts'
 import { WorkflowEngine } from '../server/src/workflows/engine.ts'
-import { LOOP_GUARD_MS, LOOP_GUARD_STARTS, clockTime, createTriggerRouter, listeningWorkflowIds, prTriggerEventOf, ticketListeners, ticketTriggerEventOf, ticketTriggerMatches, workflowsListening, worktreeOnBranch } from '../server/src/workflows/triggers.ts'
+import { LOOP_GUARD_MS, LOOP_GUARD_STARTS, clockTime, createTriggerRouter, listeningWorkflowIds, prTriggerEventOf, searchTriggers, ticketListeners, ticketTriggerEventOf, ticketTriggerMatches, workflowsListening, worktreeOnBranch } from '../server/src/workflows/triggers.ts'
 import { dispatchV2 } from '../server/src/v2.ts'
 
 const dirs = []
@@ -337,4 +337,67 @@ test("router.forgetProject drops the project's loop guard counts (project.delete
   const forgotten = []
   const out = await dispatchV2('project.delete', { projectId: 'p1' }, { hub: s.hub, projects: s.projects, sessions: { forgetProject() {}, refreshAttention() {} }, workflowTriggers: { fire: s.router.fire, forgetProject: (id) => { forgotten.push(id); s.router.forgetProject(id) } } })
   assert.deepEqual([out.ok, forgotten, s.router.loopGuardSize()], [true, ['p1'], 0])
+})
+
+test('W7c: ticketEntered starts the workflow it names, with no worktree; the loop guard counts it per ticket; linked events never reach it', async () => {
+  const s = setup([
+    flow('wa', node('t', 'trigger.ticket', { scope: 'any', provider: 'linear', statuses: ['In Review'] })),
+    flow('wl', node('t', 'trigger.ticket', { to: ['In Review'] }))
+  ], { now: () => 1_000 })
+  const ticket = { id: 'ENG-1', status: 'In Review', title: 'Fix login', url: 'https://t/ENG-1' }
+  const out = await s.router.fire({ kind: 'ticketEntered', projectId: 'p1', workflowId: 'wa', ticket })
+  assert.deepEqual([out.started.length, out.refused], [1, []])
+  const run = await s.engine.settled('p1', out.started[0])
+  assert.deepEqual([run.status, run.subject, run.concurrencyKey, run.trigger], ['succeeded', null, 'ticket:ENG-1', { kind: 'ticket', by: 'ticket', test: false, scope: 'any', event: 'entered', ticket }])
+  // A linked change to In Review: wl's only (no worktree links ENG-1 here, so it skips); wa is never matched
+  const linked = await s.router.fire({ kind: 'ticket', projectId: 'p1', ticketId: 'ENG-1', from: 'Todo', to: 'In Review', byWorkflow: false, worktrees: [] })
+  assert.deepEqual(linked, { started: [], refused: [] })
+  // A linked change with a worktree starts wl only
+  const onWt = await s.router.fire({ kind: 'ticket', projectId: 'p1', ticketId: 'ENG-1', from: 'Todo', to: 'In Review', byWorkflow: false, worktrees: [{ repoId: 'r1', worktreeId: 'wt1' }] })
+  assert.deepEqual([onWt.started.length, (await s.engine.settled('p1', onWt.started[0])).workflowId], [1, 'wl'])
+  // Long fields are cut
+  const long = await s.router.fire({ kind: 'ticketEntered', projectId: 'p1', workflowId: 'wa', ticket: { ...ticket, id: 'ENG-2', title: 't'.repeat(900), url: 'u'.repeat(3000) } })
+  const cut = (await s.engine.settled('p1', long.started[0])).trigger.ticket
+  assert.deepEqual([cut.title.length, cut.url.length], [500, 2000])
+  // The loop guard counts ticketEntered starts per workflow and ticket (ENG-1 started wa once above; wl's start is its own)
+  for (let i = 1; i < LOOP_GUARD_STARTS; i++) {
+    const again = await s.router.fire({ kind: 'ticketEntered', projectId: 'p1', workflowId: 'wa', ticket })
+    assert.equal(again.started.length, 1)
+    await s.engine.settled('p1', again.started[0])
+  }
+  const guarded = await s.router.fire({ kind: 'ticketEntered', projectId: 'p1', workflowId: 'wa', ticket })
+  assert.deepEqual([guarded.started, guarded.refused.length], [[], 1])
+  assert.match(guarded.refused[0].text, /^ENG-1 started this workflow 10 times in the last hour/)
+})
+
+test('W7c: listening and listeners are linked ticket triggers only; searchTriggers lists the any-ticket ones', () => {
+  const wf = (id, config, enabled = true) => ({ id, enabled, nodes: [{ id: 't', kind: 'trigger.ticket', config }] })
+  const list = [wf('wl', { to: ['Done'] }), wf('wa', { scope: 'any', provider: 'linear', statuses: ['Done'] }), wf('off', { scope: 'any', provider: 'linear', statuses: ['Done'] }, false)]
+  assert.equal(workflowsListening([list[1]], 'ticket'), false)
+  assert.equal(workflowsListening(list, 'ticket'), true)
+  assert.deepEqual(listeningWorkflowIds(list, 'ticket'), ['wl'])
+  assert.deepEqual(searchTriggers(list).map((t) => [t.workflowId, t.filter]), [['wa', { provider: 'linear', statuses: ['Done'], assignedToMe: false }]])
+})
+
+test('W7c: a ticketEntered ticket is cut once: the loop guard keys on, and its refusal names, the cut id; a blank id is refused', async () => {
+  const s = setup([flow('wa', node('t', 'trigger.ticket', { scope: 'any', provider: 'linear', statuses: ['In Review'] }))], { now: () => 1_000 })
+  const long = 'E'.repeat(150)
+  const ticket = { id: long, status: 'In Review', title: '', url: '' }
+  for (let i = 0; i < LOOP_GUARD_STARTS; i++) {
+    // Ids differing only past the cut are one ticket for the guard, as for the run
+    const out = await s.router.fire({ kind: 'ticketEntered', projectId: 'p1', workflowId: 'wa', ticket: { ...ticket, id: `${long}${i}` } })
+    assert.equal(out.started.length, 1)
+    assert.equal((await s.engine.settled('p1', out.started[0])).concurrencyKey, `ticket:${'E'.repeat(100)}`)
+  }
+  const guarded = await s.router.fire({ kind: 'ticketEntered', projectId: 'p1', workflowId: 'wa', ticket })
+  assert.deepEqual(guarded.started, [])
+  assert.ok(guarded.refused[0].text.startsWith(`${'E'.repeat(100)} started this workflow`))
+  assert.equal(s.router.loopGuardSize(), 1)
+  // A blank id: refused, kept as the workflow's trigger problem, never counted
+  for (const id of ['', '   ']) {
+    const blank = await s.router.fire({ kind: 'ticketEntered', projectId: 'p1', workflowId: 'wa', ticket: { ...ticket, id } })
+    assert.deepEqual(blank, { started: [], refused: [{ workflowId: 'wa', text: 'the ticket has no id' }] })
+  }
+  assert.equal(s.wf('wa').lastTriggerProblem.text, 'the ticket has no id')
+  assert.equal(s.router.loopGuardSize(), 1)
 })

@@ -5,7 +5,7 @@
 import type { Project } from '../../../src/shared/model/types'
 import type { Finding, FindingInput, NodeKind, PendingWorkflowDecision, RunBy, RunCaller, RunPrimary, RunSubject, RunTrigger, RunTriggerFields, StepRecord, WorkflowNode, WorkflowRun, WorkflowRunSummary } from '../../../src/shared/model/workflows.ts'
 import { MAX_RUN_FINDINGS, MAX_RUN_INPUT_TEXT, MAX_RUN_NOTE, MAX_RUN_NOTES, MAX_RUN_STEPS, MAX_TRIGGER_PROBLEM } from '../../../src/shared/model/workflows.ts'
-import { NODE_DEFS, portsOf, triggerNeedsWorktree } from '../../../src/shared/workflows/registry.ts'
+import { NODE_DEFS, portsOf, ticketScopeOf, triggerNeedsWorktree } from '../../../src/shared/workflows/registry.ts'
 import { validateWorkflow } from '../../../src/shared/workflows/validate.ts'
 import { codedError } from '../errors.ts'
 import type { HistoryStore } from '../history/store.ts'
@@ -146,6 +146,11 @@ export class WorkflowEngine {
     if (`trigger.${fields.kind}` !== trigger.kind) {
       throw bad(fields.kind === 'manual' ? "this workflow's trigger needs a test event" : `this workflow's trigger is "${NODE_DEFS[trigger.kind].label}"`)
     }
+    // W7c: a ticket trigger's events are of its scope (the router never mixes them; a hand test event is checked the same)
+    if (fields.kind === 'ticket') {
+      const anyScope = ticketScopeOf(trigger.config) === 'any'
+      if (anyScope !== (fields.scope === 'any')) throw bad(`this workflow's ticket trigger is for ${anyScope ? 'any ticket' : 'linked tickets'}`)
+    }
     if (req.subject === null && triggerNeedsWorktree(trigger)) throw bad('choose a worktree')
     if (req.subject) {
       const found = subjectWorktree(project, req.subject)
@@ -158,11 +163,14 @@ export class WorkflowEngine {
     const run: WorkflowRun = {
       id: this.newId(), projectId, workflowId, workflowName: w.name, workflowVersion: w.version,
       snapshot: structuredClone({ inputs: w.inputs, nodes: w.nodes, edges: w.edges }),
-      subject: req.subject, concurrencyKey: req.subject?.worktreeId ?? null, inputs, trigger: { ...structuredClone(fields), by: req.by } as RunTrigger, status: 'running', steps: [], startedAt: now, updatedAt: now,
+      subject: req.subject, concurrencyKey: concurrencyKeyOf(req.subject, fields), inputs, trigger: { ...structuredClone(fields), by: req.by } as RunTrigger, status: 'running', steps: [], startedAt: now, updatedAt: now,
       ...(req.startedBy ? { startedBy: structuredClone(req.startedBy) } : {})
     }
     const busy = this.deps.runs.active().some((r) => r.projectId === projectId && r.workflowId === workflowId && keyOf(r) === run.concurrencyKey)
-    if (busy && w.settings.concurrency === 'skip') throw codedError('CONFLICT', `${w.name} is already running on this ${req.subject ? 'worktree' : 'project'}`)
+    if (busy && w.settings.concurrency === 'skip') {
+      const on = fields.kind === 'ticket' && fields.scope === 'any' ? `for ${fields.ticket.id}` : `on this ${req.subject ? 'worktree' : 'project'}`
+      throw codedError('CONFLICT', `${w.name} is already running ${on}`)
+    }
     if (busy && w.settings.concurrency === 'queue') run.status = 'queued'
     this.save(run)
     if (run.status === 'running') this.kick(run)
@@ -1239,4 +1247,13 @@ export function checkRunInputs(defs: WorkflowRun['snapshot']['inputs'], raw: unk
     out[d.key] = v
   }
   return out
+}
+
+/**
+ * Which runs of a workflow are "the same" for its concurrency: the subject worktree's id; W7c: an any-ticket run's
+ * `ticket:<id>` (the prefix keeps it apart from any worktree id); null, the project's one slot
+ */
+export function concurrencyKeyOf(subject: RunSubject | null, fields: RunTriggerFields): string | null {
+  if (fields.kind === 'ticket' && fields.scope === 'any') return `ticket:${fields.ticket.id}`
+  return subject?.worktreeId ?? null
 }

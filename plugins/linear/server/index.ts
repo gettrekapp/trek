@@ -1,6 +1,6 @@
 // The Linear plugin's server half (plugin system phase 2; phase 5b's linear.*): the server's API
 // key, issue lookups, its tickets (set_worktree_ticket), their statuses for workflows (W3b) and its
-// workspace setting's check. Wire names unchanged: `linear.status`, `linear.setKey`,
+// workspace setting's check, its search for the any-ticket trigger (W7c). Wire names unchanged: `linear.status`, `linear.setKey`,
 // `linear.clearKey`, `linear.issues`.
 import { defineServerPlugin, optionalFlag, pluginError, requireApiKey, type ServerPluginHost, type TicketWriter } from '../../../src/shared/plugins/server.ts'
 import { LINEAR_MANIFEST } from '../manifest.ts'
@@ -28,7 +28,9 @@ export function setupLinear(host: ServerPluginHost, options: { fetch?: typeof fe
     // Workflows W3c: the ticket watcher's read of linked tickets' statuses
     statusesOf: (ids, signal) => linear.statusesOf(ids, signal),
     // Workflows W5: a step reading its ticket's details (ticket.title, ticket.statusKind …)
-    detailsOf: (ids, signal) => linear.detailsOf(ids, signal)
+    detailsOf: (ids, signal) => linear.detailsOf(ids, signal),
+    // Workflows W7c: the ticket trigger for any ticket (issues in some states, mine only if asked)
+    search: (filter, signal) => linear.search(filter, signal)
   }
   return {
     handlers: {

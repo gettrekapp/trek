@@ -527,12 +527,13 @@ const workFindings: NodeHandler = {
 /**
  * Run quick button (W6a, PROTOCOL.md): the project's button by id (its current text), its {INPUT} holes filled with the
  * step's rendered templates and its [builtin] holes from the run (quickButtonText), sent as the first message of a new
- * tab in the run's worktree or the Global panel, or as a prompt to an earlier step's tab.
+ * tab in the run's worktree or the Global panel, or as a prompt to an earlier step's tab or (W7c) to the newest open
+ * Global tab with the rendered tabTitle.
  */
 const runQuickButton: NodeHandler = {
   run: async (ctx) => {
     const c = ctx.node.config
-    const where: QuickButtonWhere = c.where === 'global' || c.where === 'step' ? c.where : 'new'
+    const where: QuickButtonWhere = c.where === 'global' || c.where === 'step' || c.where === 'globalTab' ? c.where : 'new'
     const buttonId = str(c.buttonId)
     const found = subjectWorktree(ctx.project, ctx.run.subject)
     // The worktree the [worktree]/[branch]/… builtins describe: a tab's own worktree when the text goes to a worktree
@@ -555,6 +556,18 @@ const runQuickButton: NodeHandler = {
         inWorktree: session.at !== null, provider: session.session.llm.provider
       }
     }
+    // W7c: an open Global tab, by its title: the newest one an agent runs
+    let tab: string | undefined
+    if (where === 'globalTab') {
+      tab = renderTemplate(str(c.tabTitle), ctx.values).trim()
+      if (tab === '') throw new StepError('the tab title is empty in this run')
+      const named = ctx.project.globalSessions.filter((s) => s.status !== 'exited' && s.title.trim() === tab)
+      if (named.length === 0) throw new StepError(`no open Global tab named ${tab}`)
+      // Started last is listed last (the manager appends); after a server restart a tab has no agent until the user restarts it
+      const session = named.filter((s) => ctx.env.sessionStatus(ctx.project.id, s.id)?.running === true).at(-1)
+      if (!session) throw new StepError(`the Global tab ${tab} has no agent running: restart it`)
+      target = { id: session.id, title: session.title, ...(session.agentSessionId ? { agentSessionId: session.agentSessionId } : {}), inWorktree: false, provider: session.llm.provider }
+    }
     // The buttons under the tab the text goes to: an earlier step's tab by where it actually is (the checker can
     // only follow the graph), a new tab by its place
     const button = quickButtonOf(ctx.project.settings, (target ? !target.inWorktree : where === 'global') ? 'global' : 'worktree', buttonId)
@@ -568,7 +581,7 @@ const runQuickButton: NodeHandler = {
       agent, ticketUrl: (id) => ctx.env.ticketUrl?.(ctx.project.id, id) ?? null, now: new Date(ctx.env.now())
     })
     if (text.trim() === '') throw new StepError(`the quick button ${button.label} has no text`)
-    const record = { button: button.label, text, where, ...(agentKey !== undefined ? { agent: agentKey } : {}) }
+    const record = { button: button.label, text, where, ...(agentKey !== undefined ? { agent: agentKey } : {}), ...(tab !== undefined ? { tab } : {}) }
     if (target) {
       await ctx.env.call(ctx.project.id, 'session.sendPrompt', { sessionId: target.id, text }, reasonOf(ctx))
       return sessionStep(ctx, target.id, record, true)

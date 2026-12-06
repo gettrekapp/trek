@@ -667,7 +667,7 @@ export function coreTools(agentIds: readonly string[], mcpAgentIds: readonly str
     },
     {
       name: 'list_workflow_runs',
-      description: `List workflow runs, newest first: one workflow's, or the whole project's. Each has id, workflowId, workflowName, status (queued, running, waiting, succeeded, failed or cancelled), trigger (kind, by, test), subject (the worktree it runs on: worktreeId, and branch while the worktree is there; null for none), startedAt, endedAt, waiting (its question, while it waits on a Request decision: answer_workflow_decision answers it) and error. get_workflow_run has a run's steps. ${RUN_DATA}`,
+      description: `List workflow runs, newest first: one workflow's, or the whole project's. Each has id, workflowId, workflowName, status (queued, running, waiting, succeeded, failed or cancelled), trigger (kind, by, test; a run started by any ticket entering a status also has event: entered and ticket: { id, status, title, url }), subject (the worktree it runs on: worktreeId, and branch while the worktree is there; null for none), startedAt, endedAt, waiting (its question, while it waits on a Request decision: answer_workflow_decision answers it) and error. get_workflow_run has a run's steps. ${RUN_DATA}`,
       inputSchema: {
         type: 'object',
         properties: {

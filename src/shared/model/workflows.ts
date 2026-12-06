@@ -58,8 +58,11 @@ export type NodeKind =
 /** The steps that write outside Trek (W3b: a ticket's status, a pull request comment); offered only with `workflowWrites` */
 export const WRITE_KINDS = ['action.setTicketStatus', 'action.commentOnPr'] as const
 
-/** Where a Run quick button step runs its button (W6a): a new tab in the run's worktree, a new Global tab, or an earlier step's tab */
-export const QUICK_BUTTON_WHERE = ['new', 'global', 'step'] as const
+/**
+ * Where a Run quick button step runs its button (W6a): a new tab in the run's worktree, a new Global tab, or an earlier
+ * step's tab; W7c: an open Global tab found by its title (`tabTitle`)
+ */
+export const QUICK_BUTTON_WHERE = ['new', 'global', 'step', 'globalTab'] as const
 export type QuickButtonWhere = (typeof QUICK_BUTTON_WHERE)[number]
 /** Where Start agent starts its session (W6a); absent = 'worktree' */
 export const AGENT_WHERE = ['worktree', 'global'] as const
@@ -71,6 +74,11 @@ export interface WorkflowRefs {
   /** `initialMessage`: the type's first message, for a typed Start agent with Wait and no Prompt */
   sessionTypes: ReadonlyArray<{ id: string; name: string; initialMessage?: string }>
   customTags: ReadonlyArray<{ id: string; name: string }>
+  /**
+   * W7c: the ticket providers on in the project, with whether each can search (`TicketWriter.search`), for a ticket trigger
+   * for any ticket; absent = not checked (only `workflow.save` fills it, from the plugin registry)
+   */
+  ticketProviders?: ReadonlyArray<TicketSearchProvider>
 }
 
 /** The trigger kinds (W3a adds schedule, PR event and task started; W3c a linked ticket's status changing); a workflow has exactly one */
@@ -115,6 +123,31 @@ export interface RunTask {
   branch: string
 }
 
+/** W7c: the ticket an any-ticket run is for (`trigger.ticket.*`): what the search found, cut to MAX_RUN_TICKET_* */
+export interface RunTicket {
+  id: string
+  /** The status it entered, as the tracker spells it */
+  status: string
+  /** '' when it has none */
+  title: string
+  /** Its link; '' when the tracker gave none */
+  url: string
+}
+
+/** W7c: a ticket provider on in the project, as `workflow.ticketSearchProviders` lists it */
+export interface TicketSearchProvider {
+  /** Its plugin's id ('linear') */
+  id: string
+  /** Its plugin's name ('Linear') */
+  name: string
+  /** Its plugin's writer has `search`: a ticket trigger for any ticket can use it */
+  canSearch: boolean
+}
+
+/** W7c: a ticket trigger's scope; absent = 'linked' (W3c: tickets linked to the project's worktrees) */
+export const TICKET_SCOPES = ['linked', 'any'] as const
+export type TicketScope = (typeof TICKET_SCOPES)[number]
+
 /**
  * What started a run (`run.trigger`); `kind` is the trigger node's kind without `trigger.`. `test`: a
  * hand run of an event trigger with a test event (its `by` is the caller). A run stored before W3a has no `test`.
@@ -125,7 +158,9 @@ export type RunTrigger =
   | { kind: 'pr'; by: RunBy; test: boolean; event: PrTriggerEvent; checks: string[]; comments: number }
   | { kind: 'task'; by: RunBy; test: boolean; task: RunTask }
   /** W3c: a linked ticket's status changed from `from` to `to`; `byWorkflow`: a workflow's Set ticket status step made the change */
-  | { kind: 'ticket'; by: RunBy; test: boolean; from: string; to: string; byWorkflow: boolean }
+  | { kind: 'ticket'; by: RunBy; test: boolean; scope?: 'linked'; from: string; to: string; byWorkflow: boolean }
+  /** W7c: a ticket entered one of an any-ticket trigger's statuses (the search watch), with no worktree */
+  | { kind: 'ticket'; by: RunBy; test: boolean; scope: 'any'; event: 'entered'; ticket: RunTicket }
 
 type WithoutBy<T> = T extends unknown ? Omit<T, 'by'> : never
 /** A run's trigger without `by`: what an event, or a hand run's test event, gives the engine's start */
@@ -531,6 +566,12 @@ export const MAX_TRIGGER_PROBLEM = 300
 export const MAX_TICKET_STATUS = 100
 /** Statuses a ticket trigger's To (at least 1) or From (0: any status) lists, at most (W3c) */
 export const MAX_TICKET_TRIGGER_STATUSES = 20
+/** W7c: an any-ticket run's `trigger.ticket` fields, at most (characters; the router cuts a search's, a test event is refused past them) */
+export const MAX_RUN_TICKET_ID = 100
+export const MAX_RUN_TICKET_TITLE = 500
+export const MAX_RUN_TICKET_URL = 2000
+/** W7c: how a failed ticket search starts the workflow's lastTriggerProblem (the list row tells it by this) */
+export const TICKET_SEARCH_FAILED = 'Ticket search failed: '
 /** Longest Comment on PR body (W3b), in characters, as written and as rendered */
 export const MAX_PR_COMMENT = 10_000
 /** Characters of a comment kept in its `pr.comment` history entry (W3b) */

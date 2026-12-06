@@ -551,3 +551,24 @@ test('W7b: a Start agent(s) step shows its finding counts; Work through findings
   assert.deepEqual(sheet.findings.map((g) => [g.label, g.items.map((i) => [i.title, i.agent, i.where])]), [['Critical', [['SQL injection', 'luffy', 'a.ts:3']]], ['Important', [['Port clash', 'franky', '']]]])
   assert.deepEqual([stepSheet(run, 2).findings, stepSheet(run, 2).findingsText], [[], null])
 })
+
+test('W7c: the phone labels an any-ticket trigger and shows its search failure on the card while it is on; a quick button into an open Global tab names the tab', () => {
+  const any = (config, over = {}) => ({ ...withTrigger('trigger.ticket', { scope: 'any', provider: 'linear', ...config }), ...over })
+  const failing = { lastTriggerProblem: { at: 0, text: 'Ticket search failed: Linear: Rate limit exceeded' } }
+  assert.equal(triggerLine(any({ statuses: ['In Review'] })), 'Any ticket in In Review')
+  assert.equal(triggerLine(any({ statuses: ['In Review', 'Ready'], assignedToMe: true })), 'Any ticket in In Review, Ready · mine')
+  assert.equal(triggerLine(any({ statuses: [] })), 'Any ticket: no status yet')
+  // A linked ticket trigger reads as before
+  assert.equal(triggerLine(withTrigger('trigger.ticket', { scope: 'linked', to: ['Done'] })), 'Ticket status')
+  assert.equal(runBlock(any({ statuses: ['In Review', 'Ready'] })), 'Starts when a ticket enters In Review, Ready')
+  assert.equal(runBlock(any({ statuses: ['In Review'], assignedToMe: true })), 'Starts when a ticket enters In Review (mine)')
+  assert.equal(workflowCard(any({ statuses: ['In Review'] }, failing), [], NOW).trigger, 'Any ticket in In Review · Ticket search failed: Linear: Rate limit exceeded')
+  // Only while it is on, and only a search failure
+  assert.equal(workflowCard(any({ statuses: ['In Review'] }, { ...failing, enabled: false }), [], NOW).trigger, 'Any ticket in In Review')
+  assert.equal(workflowCard(any({ statuses: ['In Review'] }, { lastTriggerProblem: { at: 0, text: 'Another run is going' } }), [], NOW).trigger, 'Any ticket in In Review')
+  const run = runOf([
+    stepOf('plan', 'action.quickButton', { inputs: { button: 'Linear Plan', text: 'Plan it', where: 'globalTab', tab: 'Claude' }, sessionId: 's1' }),
+    stepOf('plan', 'action.quickButton', { status: 'failed', error: 'no open Global tab named Claude' })
+  ])
+  assert.deepEqual(stepRows(run).map((r) => r.result), ['Linear Plan in Global tab “Claude” · session', ''])
+})
