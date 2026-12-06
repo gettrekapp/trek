@@ -310,6 +310,10 @@ test("W7c: workflow.save refuses an any-ticket trigger whose provider can't sear
   const onWorktree = await s.call('workflow.run', { workflowId: linear.result.id, worktreeId: 'wt1', trigger: event })
   assert.equal(onWorktree.ok, true, JSON.stringify(onWorktree))
   assert.equal((await s.workflows.settled('p1', onWorktree.result.runId)).status, 'succeeded')
+  // A linked trigger's test event on wt1 (no linked ticket) is still refused
+  const linked = await s.call('workflow.save', { workflow: draft({ nodes: [node('t', 'trigger.ticket', { to: ['In Review'], from: [] }), node('end', 'logic.end')] }) })
+  const refused = await s.call('workflow.run', { workflowId: linked.result.id, worktreeId: 'wt1', trigger: { from: 'In Progress', to: 'In Review', byWorkflow: false } })
+  assert.deepEqual([refused.error?.code, refused.error?.message], ['BAD_REQUEST', 'this worktree has no linked ticket'])
   // Without a plugin registry the provider isn't checked
   const bare = setup()
   assert.deepEqual((await bare.call('workflow.save', { workflow: any('azure-devops') })).result.problems, [])

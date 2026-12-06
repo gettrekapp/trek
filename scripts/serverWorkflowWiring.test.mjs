@@ -283,6 +283,8 @@ test('the ticket search (W7c): a ticket entering an any-ticket trigger\'s status
   const tickets = []
   let failing = false
   let searches = 0
+  /** Searches whose filter includes Done (the test's second filter) */
+  let doneSearches = 0
   const tracker = {
     manifest: { id: 'tracker', version: '1.0.0', name: 'Tracker', description: '', defaultEnabled: true },
     setup: () => ({
@@ -292,6 +294,7 @@ test('the ticket search (W7c): a ticket entering an any-ticket trigger\'s status
         id: 'tracker',
         search: async (filter) => {
           searches++
+          if (filter.statuses.includes('Done')) doneSearches++
           if (failing) throw new Error('the tracker is down')
           return tickets.filter((x) => filter.statuses.includes(x.status))
         }
@@ -341,8 +344,11 @@ test('the ticket search (W7c): a ticket entering an any-ticket trigger\'s status
     w.lastTriggerProblem = { at: 1, text }
   })
   refilter(['In Review', 'Done'], 'Review did not start: something else')
-  const before = searches
-  await until(() => searches >= before + 3, 'more searches')
+  // Wait for a search with the new filter: its answer is the new baseline, taken with the refusal stored
+  await until(() => doneSearches >= 1, 'a search with the new filter')
+  // and one more tick, so that search's answer has been handled
+  const after = searches
+  await until(() => searches > after, 'the next search')
   assert.equal(problem()?.text, 'Review did not start: something else')
   // A search failure stored before (a restart) goes at the baseline
   refilter(['In Review'], 'Ticket search failed: Tracker: an old failure')
