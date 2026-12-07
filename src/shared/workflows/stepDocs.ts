@@ -1,0 +1,106 @@
+// The step catalog agents read (describe_workflow_steps): what each node kind does, its config fields and an example
+// config that validates. Ports, outputs and flags come from the registry (registry.ts); this file only holds the words.
+// scripts/workflowStepDocs.test.mjs checks every example validates and every checked field is documented.
+import type { NodeKind } from '../model/workflows.ts'
+import {
+  AGENT_WHERE, DECIDE_DEFAULT_THRESHOLD, FINDING_SEVERITIES, MAX_NODE_CONFIG, MAX_WORKFLOWS, MAX_WORKFLOW_EDGES, MAX_WORKFLOW_INPUTS,
+  MAX_WORKFLOW_NODES, PR_TRIGGER_EVENTS, QUICK_BUTTON_WHERE, WORK_FINDINGS_WHERE
+} from '../model/workflows.ts'
+
+export interface NodeFieldDoc {
+  name: string
+  /** In words: string, template, expression, shell template, number, boolean, list of …, object … */
+  type: string
+  required: boolean
+  values?: readonly string[]
+  description: string
+}
+
+export interface NodeDoc {
+  /** One sentence: what the step does */
+  summary: string
+  fields: NodeFieldDoc[]
+  /** A config that validates in a minimal workflow (after a Start agent step `agent1` for non-triggers) */
+  example: Record<string, unknown>
+}
+
+const f = (name: string, type: string, required: boolean, description: string, values?: readonly string[]): NodeFieldDoc =>
+  ({ name, type, required, description, ...(values ? { values } : {}) })
+
+const TIMEOUT = (max: number) => f('timeoutMinutes', 'number', false, `Whole minutes, 1 to ${max}; the step fails when it runs longer`)
+const WAIT = f('wait', 'boolean', false, 'true: the step waits until the agent is done (or its timeout); false or absent: it goes on at once')
+const LLM = f('llm', 'object { provider, model?, effort? }', false, "The agent to run (absent: the project's default); provider ids as list_session_types' agents use")
+
+/** The rules every workflow follows, in words, for agents building one */
+export const STEP_RULES: Record<string, string> = {
+  graph:
+    'A workflow is { name, description?, inputs, nodes, edges, settings }. Exactly one node is a trigger (kind trigger.*). Each node is { id, kind, config, position?, onError? }; each edge is { id?, from: { node, port }, to: { node } }. A port has at most one edge; every port must be wired except optional ones (a Decide step\'s low_confidence). Steps not reachable from the trigger are a warning. Loops back to an earlier step are allowed.',
+  ids: 'Node ids: a letter, then letters, digits or _ (at most 40), unique in the workflow; readable ones such as review1 or tests. Input keys: a lowercase letter, then letters, digits or _ (at most 40).',
+  limits: `At most ${MAX_WORKFLOW_NODES} nodes, ${MAX_WORKFLOW_EDGES} edges and ${MAX_WORKFLOW_INPUTS} inputs per workflow; a node's config at most ${MAX_NODE_CONFIG} characters as JSON; at most ${MAX_WORKFLOWS} workflows per project.`,
+  onError: 'onError on any step but a trigger or End: fail (the default: the run fails), continue (go on by the step\'s usual port), or route (adds an error port that must be wired).',
+  expressions:
+    'An If condition is an expression: paths (steps.review1.status, inputs.target, worktree.branch), literals ("text", 3, true, null), lists [a, b], comparisons == != < > <= >= contains in, and && || ! with parentheses. No calls.',
+  templates:
+    'Text fields marked template take {{ path }} holes, paths only (no expressions): "Fix {{ ticket.title }} on {{ worktree.branch }}". A shell template is the same, each value quoted for the shell when the command runs.',
+  scope:
+    'A step can read: worktree.* (id, name, branch, path, tag, customTags, note; null on a run without a worktree), ticket.* and pr.* (the worktree\'s linked ticket and pull request, or null), trigger.* (kind, by, test, and the trigger\'s own fields), task.* (a task trigger only), inputs.<key>, and steps.<id>.<output> for steps that ran on every path before it. Work through findings\' prompt also reads finding.* (title, severity, agent, location, detail).',
+  settings:
+    'settings.concurrency: parallel (runs side by side), skip (a new run is skipped while one is going) or queue (it waits its turn). settings.decideProvider (optional): auto, jev or agent, the default for Decide steps.',
+  inputs:
+    'inputs: [{ key, label, type: string | number | boolean | enum, options? (an enum\'s, 1–50), required }]; a Run by hand workflow asks for them, run_workflow passes them by key.'
+}
+
+export const STEP_DOCS: Record<NodeKind, NodeDoc> = {
+  'trigger.manual': {
+    summary: 'Starts a run when someone presses Run in Trek or an agent calls run_workflow.',
+    fields: [f('allowNoWorktree', 'boolean', false, 'true: a run may start without a worktree (worktree.* is then null); absent or false: every run is on a worktree')],
+    example: { allowNoWorktree: false }
+  },
+  'trigger.schedule': {
+    summary: 'Starts a run on a cron schedule, at most every 5 minutes.',
+    fields: [
+      f('cron', 'string', true, 'Five-field cron line (minute hour day-of-month month day-of-week), e.g. "0 9 * * 1-5" for weekdays at 09:00'),
+      f('timeZone', 'string', true, 'IANA time zone, e.g. "Europe/London" or "UTC"'),
+      f('worktree', 'object { repoId, branch }', false, 'Run on this branch\'s worktree (repoId from list_worktrees); absent: runs have no worktree')
+    ],
+    example: { cron: '0 9 * * 1-5', timeZone: 'UTC' }
+  },
+  'trigger.pr': {
+    summary: "Starts a run on a worktree when its linked pull request has one of the events picked.",
+    fields: [f('events', 'list of string', true, 'One or more PR events, each once', PR_TRIGGER_EVENTS)],
+    example: { events: ['checksFailed'] }
+  },
+  'trigger.task': {
+    summary: "Starts a run when a task is started in a new worktree from the Tasks page; task.* has the task.",
+    fields: [],
+    example: {}
+  },
+  'trigger.ticket': {
+    summary: "Starts a run when a ticket's status changes: a ticket linked to a worktree (scope linked), or any ticket the provider finds (scope any).",
+    fields: [
+      f('scope', 'string', false, 'linked (the default): tickets linked to worktrees; any: any ticket the provider\'s search finds, runs without a worktree', ['linked', 'any']),
+      f('to', 'list of string', false, 'scope linked: 1–20 status names the ticket changes to (names exactly as the ticket provider has them)'),
+      f('from', 'list of string', false, 'scope linked: 0–20 status names it changes from (empty: any status)'),
+      f('provider', 'string', false, 'scope any: the ticket provider\'s plugin id (one that can search)'),
+      f('statuses', 'list of string', false, 'scope any: 1–20 status names a ticket enters'),
+      f('assignedToMe', 'boolean', false, "scope any: only the user's tickets")
+    ],
+    example: { to: ['In Review'], from: [] }
+  },
+  'logic.if': {
+    summary: 'Goes on by its true or false port, by a condition.',
+    fields: [f('condition', 'expression', true, 'An expression (see rules.expressions) that is true or false')],
+    example: { condition: 'steps.agent1.status == "done"' }
+  },
+  'logic.end': {
+    summary: 'Ends the run (no ports). Any path may end at its own End.',
+    fields: [f('outcome', 'string', false, 'How the run ends here (absent: succeeded)', ['succeeded', 'failed'])],
+    example: { outcome: 'succeeded' }
+  },
+  'logic.wait': {
+    summary: 'Waits a number of minutes, then goes on.',
+    fields: [f('minutes', 'number', true, 'Whole minutes, 1 to 10080 (a week)')],
+    example: { minutes: 5 }
+  },
+  // Task 2 adds the action kinds, Task 3 the decide kinds
+} as Record<NodeKind, NodeDoc>
