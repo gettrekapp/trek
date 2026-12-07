@@ -18,7 +18,7 @@ export { fillTemplate, parseTemplate, planQuickButton, resolveBuiltins, template
 export type { BuiltinContext, BuiltinValues, QuickButtonPlan } from '../../../src/shared/quickButtonTemplate.ts'
 export { missingPatchNote, numberedLines, patchBody } from '../../../src/shared/changes.ts'
 export type { NumberedLine } from '../../../src/shared/changes.ts'
-export { BRANCH_SOURCE, MAX_REVIEW_BODY, commentAuthorLabel, placeComments, reviewLineText, reviewPrompt, sameSource, sourceKey, sourceLabel } from '../../../src/shared/review.ts'
+export { BRANCH_SOURCE, DEFAULT_SOURCE, MAX_REVIEW_BODY, commentAuthorLabel, placeComments, reviewLineText, reviewPrompt, sameSource, sourceKey, sourceLabel } from '../../../src/shared/review.ts'
 export { describeCron, formatWall, nextSlots, parseCron, slotsBetween } from '../../../src/shared/cron.ts'
 // Workflows (W4b): a workflow's problems and trigger as the desktop and the server read them, and a run's words and Run form rules.
 export { hasErrors, validateWorkflow } from '../../../src/shared/workflows/validate.ts'

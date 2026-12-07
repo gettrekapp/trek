@@ -244,10 +244,11 @@ try {
   const shownFiles = () => panel.locator('.changes-path').allTextContents()
   const kind = panel.locator('.changes-source-kind')
   const picked = async () => [await kind.inputValue(), await kind.locator('option:checked').textContent()]
-  check('the picker starts on the branch against its base (named once the summary is in)', await until(picked, ['branch', 'Branch vs main']), ['branch', 'Branch vs main'])
-  check('the branch: its commits and the uncommitted work', await until(shownFiles, ['a.txt', 'b.txt', 'c.txt']), ['a.txt', 'b.txt', 'c.txt'])
-  await kind.selectOption('uncommitted')
+  check('the picker starts on uncommitted only', await until(picked, ['uncommitted', 'Uncommitted only']), ['uncommitted', 'Uncommitted only'])
   check('uncommitted only: the edit and the untracked file', await until(shownFiles, ['b.txt', 'c.txt']), ['b.txt', 'c.txt'])
+  await kind.selectOption('branch')
+  check('the branch against its base (named once the summary is in)', await until(picked, ['branch', 'Branch vs main']), ['branch', 'Branch vs main'])
+  check('the branch: its commits and the uncommitted work', await until(shownFiles, ['a.txt', 'b.txt', 'c.txt']), ['a.txt', 'b.txt', 'c.txt'])
   await kind.selectOption('commit')
   const commitSelect = panel.locator('.changes-source-commit')
   check('one commit: the newest is picked first', await until(() => commitSelect.inputValue().catch(() => null), newestSha), newestSha)
@@ -263,13 +264,13 @@ try {
   }
   await commitSelect.selectOption(newestSha)
   await until(shownFiles, ['a.txt'])
-  // Another worktree selected and back: the tab shows the branch again.
+  // Another worktree selected and back: the tab shows the uncommitted work again.
   await rows.filter({ hasNotText: 'feature-x' }).first().click()
   await until(async () => (await detail.locator('.detail-path').textContent()).includes('feature-x'), false)
   await rows.filter({ hasText: 'feature-x' }).click()
   await detail.locator('.detail-path', { hasText: worktree }).waitFor({ timeout: 10_000 })
   await detail.locator('.panel-btn[title^="Changes"]').click()
-  check('a selection change resets the source to the branch', await until(() => kind.inputValue(), 'branch'), 'branch')
+  check('a selection change resets the source to uncommitted only', await until(() => kind.inputValue(), 'uncommitted'), 'uncommitted')
   await kind.selectOption('commit')
   await until(() => commitSelect.inputValue().catch(() => null), newestSha)
   await until(shownFiles, ['a.txt'])

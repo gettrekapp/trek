@@ -28,7 +28,7 @@ import { StackPanel } from './StackPanel'
 import { STACK_STATE_LABELS, stackState, stackUrls } from '../../../shared/stacks'
 import { NotesPanel } from './NotesPanel'
 import { ChangesPanel, useWorktreeChanges, type ReviewTarget } from './ChangesPanel'
-import { BRANCH_SOURCE } from '../../../shared/review'
+import { DEFAULT_SOURCE } from '../../../shared/review'
 import type { ChangesSource } from '../../../shared/types'
 import { changesTabLabel } from '../../../shared/changes'
 import { HistoryPanel } from './HistoryPanel'
@@ -166,14 +166,14 @@ export function WorktreeDetail({
   // What the Changes tab compares (5c-2): a server without `review` is asked without a source.
   // Held with the worktree it was picked on, so a new selection never asks for the old source
   // with the new path (the reset below lands a render later).
-  const [changesPick, setChangesPick] = useState<{ path: string | undefined; source: ChangesSource }>({ path, source: BRANCH_SOURCE })
-  const changesSource = changesPick.path === path ? changesPick.source : BRANCH_SOURCE
+  const [changesPick, setChangesPick] = useState<{ path: string | undefined; source: ChangesSource }>({ path, source: DEFAULT_SOURCE })
+  const changesSource = changesPick.path === path ? changesPick.source : DEFAULT_SOURCE
   const setChangesSource = useCallback((source: ChangesSource) => setChangesPick({ path, source }), [path])
   const changesState = useWorktreeChanges(path, offline, panel === 'changes', features.review ? changesSource : undefined)
   useEffect(() => {
     // Selection changed: back to the sessions view, drop transient UI state.
     setPanel('sessions')
-    setChangesPick({ path, source: BRANCH_SOURCE })
+    setChangesPick({ path, source: DEFAULT_SOURCE })
     setMenuOpen(false)
     setTagMenuOpen(false)
     setCustomTagMenuOpen(false)
