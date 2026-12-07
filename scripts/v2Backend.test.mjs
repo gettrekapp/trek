@@ -411,6 +411,18 @@ test('closing the last Global tab starts none: zero Global tabs is a state of it
   assert.deepEqual(calls.slice(1), [['session.start', { projectId: 'p1', worktreeId: null, ...V2_START_SIZE }]])
 })
 
+test('a Global start of a session type sends its id; a double press starts one per type', async () => {
+  const { backend, calls } = setup({ replies: { 'session.start': { sessionId: 'g2', ptyId: 'pg' } } })
+  const review = { id: 'rev', name: 'Review', systemPrompt: 'Review it' }
+  await Promise.all([backend.sessions.startGlobal(review), backend.sessions.startGlobal(review), backend.sessions.startGlobal()])
+  assert.deepEqual(calls, [
+    ['session.start', { projectId: 'p1', worktreeId: null, sessionTypeId: 'rev', ...V2_START_SIZE }],
+    ['session.start', { projectId: 'p1', worktreeId: null, ...V2_START_SIZE }]
+  ])
+  await backend.sessions.startGlobal(review)
+  assert.equal(calls.length, 3, 'once the first is in, the type starts another')
+})
+
 test('a failed global start rejects and clears the shared promise', async () => {
   let n = 0
   const replies = { 'session.start': () => (n++ === 0 ? new CodedError('CAPACITY', 'full') : { sessionId: 'g1', ptyId: 'pg' }) }

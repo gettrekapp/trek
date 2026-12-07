@@ -5702,7 +5702,8 @@ body.resizing-row {
   animation: pulse 1.2s ease-in-out infinite;
 }
 
-.global-tab-add {
+.global-tab-add,
+.global-tab-more {
   height: 22px;
   width: 22px;
   flex: 0 0 auto;
@@ -5715,7 +5716,8 @@ body.resizing-row {
   cursor: pointer;
 }
 
-.global-tab-add:hover {
+.global-tab-add:hover,
+.global-tab-more:hover {
   color: #fff;
   background: rgba(255, 255, 255, 0.08);
 }
@@ -6122,6 +6124,10 @@ body.resizing-row {
   display: inline-flex;
   align-items: center;
   justify-content: center;
+}
+.global-tab-more.session-add-more {
+  width: 16px;
+  margin-left: -2px;
 }
 .new-session-choose {
   display: flex;

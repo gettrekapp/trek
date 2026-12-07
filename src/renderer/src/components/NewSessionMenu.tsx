@@ -20,6 +20,11 @@ interface Props {
   title: string
   /** Start a session — of a type and/or with a one-off agent pick; neither = the default */
   onStart: (sessionType?: SessionType, llm?: LlmSelection) => void
+  /**
+   * The Global panel's menu: the Global agent (this label) runs every tab, a session type's
+   * included, so it offers just Default and the session types, and only while there are any.
+   */
+  global?: { defaultLabel: string }
 }
 
 /**
@@ -28,13 +33,15 @@ interface Props {
  * "Choose…" picker and the session types. Until the server answers, or from a server without
  * `agents`, it offers the agents the project's settings already name. A session type whose agent is
  * off in the project, or not on the server, is shown greyed out with the reason: the server would
- * refuse it.
+ * refuse it. The Global panel's (`global`) offers Default and the session types only: the Global
+ * agent runs them all.
  */
-export function NewSessionMenu({ disabled, title, onStart }: Props): React.JSX.Element {
+export function NewSessionMenu({ disabled, title, onStart, global }: Props): React.JSX.Element {
   const [open, setOpen] = useState(false)
   const [choosing, setChoosing] = useState(false)
   const [pick, setPick] = useState<LlmSelection>({ provider: DEFAULT_AGENT_ID })
-  const [pos, setPos] = useState({ x: 0, y: 0 })
+  /** `up`: the menu opens above the trigger (the Global panel's, docked to the window's bottom), `y` its bottom edge from the window's */
+  const [pos, setPos] = useState({ x: 0, y: 0, up: false })
   const triggerRef = useRef<HTMLButtonElement>(null)
   const sessionTypes = useAppStore((s) => s.project?.sessionTypes) ?? []
   const llmDefault = useAppStore((s) => s.project?.llmDefault)
@@ -42,9 +49,10 @@ export function NewSessionMenu({ disabled, title, onStart }: Props): React.JSX.E
   const serverEntryId = useAppStore((s) => s.serverWindow?.serverEntryId ?? null)
   const serverAgents = useAppStore((s) => s.serverAgents)
   const catalog = useAgentCatalog()
-  const listed = serverAgents ? v2ServerAgents({ llmDefault }, serverAgents, catalog) : null
-  const interim = listed ? null : v2SessionChoices({ llmDefault, globalLlm, sessionTypes }, catalog)
-  const defaultLabel = listed?.defaultLabel ?? interim?.defaultLabel ?? ''
+  const listed = serverAgents && !global ? v2ServerAgents({ llmDefault }, serverAgents, catalog) : null
+  const interim = listed || global ? null : v2SessionChoices({ llmDefault, globalLlm, sessionTypes }, catalog)
+  const defaultLabel = global?.defaultLabel ?? listed?.defaultLabel ?? interim?.defaultLabel ?? ''
+  const addClass = global ? 'global-tab-add' : 'session-add'
   /** What "Choose…" starts from: the last pick on this server while it offers its agent, else the default the session would get. */
   const firstPick = (): LlmSelection =>
     serverFirstPick(
@@ -98,10 +106,10 @@ export function NewSessionMenu({ disabled, title, onStart }: Props): React.JSX.E
       return
     }
     const rect = triggerRef.current!.getBoundingClientRect()
-    setPos({
-      x: Math.max(8, Math.min(rect.left, window.innerWidth - MENU_WIDTH - 8)),
-      y: rect.bottom + 6
-    })
+    const x = Math.max(8, Math.min(rect.left, window.innerWidth - MENU_WIDTH - 8))
+    // In the bottom half of the window there is more room above it.
+    const up = rect.top > window.innerHeight / 2
+    setPos({ x, y: up ? window.innerHeight - rect.top + 6 : rect.bottom + 6, up })
     setPick(firstPick())
     setChoosing(false)
     setOpen(true)
@@ -109,25 +117,27 @@ export function NewSessionMenu({ disabled, title, onStart }: Props): React.JSX.E
 
   return (
     <>
-      <button className="session-add" title={title} disabled={disabled} onClick={() => start()}>
+      <button className={addClass} title={title} disabled={disabled} onClick={() => start()}>
         +
       </button>
-      <button
-        ref={triggerRef}
-        className="session-add session-add-more"
-        title="New session with…"
-        disabled={disabled}
-        onClick={toggleMenu}
-      >
-        <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
-          <path d="M1.5 3.5 5 7l3.5-3.5" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
-        </svg>
-      </button>
+      {!(global && sessionTypes.length === 0) && (
+        <button
+          ref={triggerRef}
+          className={`${global ? 'global-tab-more' : 'session-add'} session-add-more`}
+          title={global ? 'New Global tab of a session type…' : 'New session with…'}
+          disabled={disabled}
+          onClick={toggleMenu}
+        >
+          <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
+            <path d="M1.5 3.5 5 7l3.5-3.5" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
+        </button>
+      )}
       {open &&
         createPortal(
           <div
             className="skill-menu"
-            style={{ left: pos.x, top: pos.y, width: MENU_WIDTH }}
+            style={{ left: pos.x, width: MENU_WIDTH, ...(pos.up ? { bottom: pos.y } : { top: pos.y }) }}
             onMouseDown={(e) => e.stopPropagation()}
           >
             <button className="skill-menu-item" onClick={() => start()}>
@@ -179,7 +189,9 @@ export function NewSessionMenu({ disabled, title, onStart }: Props): React.JSX.E
             {sessionTypes.length > 0 && <div className="skill-menu-group">Session types</div>}
             {sessionTypes.map((type) => {
               // Only once the server listed its agents: before, every agent counts as on.
+              // In the Global panel the Global agent runs it: the type's own agent is not asked for.
               const note = listed ? agentNote(type.llm, catalog) : null
+              const ownAgent = global ? undefined : type.llm
               return (
                 <button
                   key={type.id}
@@ -192,8 +204,8 @@ export function NewSessionMenu({ disabled, title, onStart }: Props): React.JSX.E
                   <span className="session-type-menu-text">
                     <span className="skill-menu-name">
                       {type.name.trim() || 'Untitled'}
-                      {type.llm && describeAgent(type.llm, catalog) !== defaultLabel && (
-                        <span className="session-type-llm-chip">{describeAgent(type.llm, catalog)}</span>
+                      {ownAgent && describeAgent(ownAgent, catalog) !== defaultLabel && (
+                        <span className="session-type-llm-chip">{describeAgent(ownAgent, catalog)}</span>
                       )}
                     </span>
                     {note ? (

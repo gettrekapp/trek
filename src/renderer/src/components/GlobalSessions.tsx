@@ -10,6 +10,8 @@ import { StatusBadge } from './StatusBadge'
 import { SessionIndicator } from '../plugins/SessionIndicator'
 import { DecisionIcon } from './DecisionIcon'
 import { TerminalPane } from './TerminalPane'
+import { NewSessionMenu } from './NewSessionMenu'
+import type { SessionType } from '../../../shared/types'
 
 // The key from when this was the Global Claude panel: a user's height survives the rename.
 const HEIGHT_KEY = 'globalClaudeHeight'
@@ -62,6 +64,7 @@ export function GlobalSessions({ readOnly = false }: Props): React.JSX.Element {
   const serverDefault = useAppStore((s) => s.serverAgents?.llmDefault)
   const catalog = useAgentCatalog()
   const offline = useAppStore((s) => s.serverOffline)
+  const globalLabel = v2GlobalLabel({ globalLlm, llmDefault }, serverDefault, catalog)
   const [height, setHeight] = useState(storedHeight)
   const [error, setError] = useState<string | null>(null)
   const [editingId, setEditingId] = useState<string | null>(null)
@@ -114,12 +117,12 @@ export function GlobalSessions({ readOnly = false }: Props): React.JSX.Element {
 
   const toggle = (): void => useAppStore.getState().setGlobalPanelOpen(!open)
 
-  const newTab = (): void => {
+  const newTab = (sessionType?: SessionType): void => {
     if (offline || readOnly) return
     useAppStore.getState().setGlobalView('sessions')
     setError(null)
     const backend = getBackend()
-    backend.sessions.startGlobal().catch((err) => setError(backend.errors.inline(err)))
+    backend.sessions.startGlobal(sessionType).catch((err) => setError(backend.errors.inline(err)))
   }
 
   const selectTab = (id: string): void => {
@@ -225,14 +228,12 @@ export function GlobalSessions({ readOnly = false }: Props): React.JSX.Element {
               </div>
             )
           })}
-          <button
-            className="global-tab-add"
-            onClick={newTab}
+          <NewSessionMenu
+            global={{ defaultLabel: globalLabel }}
             disabled={offline || readOnly}
             title={offline ? 'Server disconnected' : readOnly ? NO_MCP : 'New Global tab'}
-          >
-            +
-          </button>
+            onStart={(sessionType) => newTab(sessionType)}
+          />
         </div>
         <div className="global-terminal" style={{ display: view !== 'bot' ? undefined : 'none' }}>
           {tabIds.map((id) => (
@@ -254,8 +255,7 @@ export function GlobalSessions({ readOnly = false }: Props): React.JSX.Element {
       >
         <span className="global-chevron">{open ? '▾' : '▴'}</span>
         <span className="global-title">
-          Global ·{' '}
-          {v2GlobalLabel({ globalLlm, llmDefault }, serverDefault, catalog)}
+          Global · {globalLabel}
         </span>
         <StatusBadge status={status ?? null} />
         {decisionCount > 0 && (

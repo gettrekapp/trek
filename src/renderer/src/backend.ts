@@ -112,8 +112,8 @@ export interface WindowBackend {
   readonly sessions: {
     /** Resolves the new terminal id, or null when the target is unknown */
     start(target: SessionTarget, sessionType?: SessionType, llm?: LlmSelection): Promise<string | null>
-    /** A new Global panel tab: resolves its terminal id, or null when none started */
-    startGlobal(): Promise<string | null>
+    /** A new Global panel tab, of a session type or plain: resolves its terminal id, or null when none started. The Global agent runs it, not the type's own */
+    startGlobal(sessionType?: SessionType): Promise<string | null>
     restart(terminalId: string): Promise<void>
     /** Ends the session for good, wherever it runs */
     close(terminalId: string): Promise<void>
