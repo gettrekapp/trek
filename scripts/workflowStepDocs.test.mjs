@@ -22,15 +22,23 @@ function graphFor(kind, config) {
   const optional = def.optionalPorts?.(config) ?? []
   const wired = portsOf(step).filter((p) => !optional.includes(p)).map((port) => ({ id: `step-${port}`, from: { node: 'step', port }, to: { node: 'end' } }))
   if (def.group === 'trigger') return { nodes: [step, end], edges: wired, inputs: [] }
+  // Return from primary needs a Promote before it on every path
+  const promote = kind === 'action.returnFromPrimary'
   return {
     nodes: [
       { id: 't', kind: 'trigger.manual', position: at, config: {} },
       { id: 'agent1', kind: 'action.startAgent', position: at, config: { prompt: 'Review the branch', wait: true } },
+      ...(promote ? [{ id: 'promote1', kind: 'action.promote', position: at, config: {} }] : []),
       step, end
     ],
     edges: [
       { id: 't-next', from: { node: 't', port: 'next' }, to: { node: 'agent1' } },
-      { id: 'agent1-next', from: { node: 'agent1', port: 'next' }, to: { node: 'step' } },
+      ...(promote
+        ? [
+            { id: 'agent1-next', from: { node: 'agent1', port: 'next' }, to: { node: 'promote1' } },
+            { id: 'promote1-next', from: { node: 'promote1', port: 'next' }, to: { node: 'step' } }
+          ]
+        : [{ id: 'agent1-next', from: { node: 'agent1', port: 'next' }, to: { node: 'step' } }]),
       ...wired
     ],
     inputs: []

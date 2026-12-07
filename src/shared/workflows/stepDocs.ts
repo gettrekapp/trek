@@ -102,5 +102,136 @@ export const STEP_DOCS: Record<NodeKind, NodeDoc> = {
     fields: [f('minutes', 'number', true, 'Whole minutes, 1 to 10080 (a week)')],
     example: { minutes: 5 }
   },
-  // Task 2 adds the action kinds, Task 3 the decide kinds
+  'action.createWorktree': {
+    summary: "Creates a worktree on a new branch and makes it the run's worktree from here on.",
+    fields: [
+      f('repositoryId', 'string', true, "The repository's id (describe_workflow_steps' project.repositories, or list_worktrees' repoId)"),
+      f('branch', 'template', true, 'The new branch\'s name, e.g. "fix/{{ ticket.id }}"')
+    ],
+    example: { repositoryId: 'repo1', branch: 'fix/{{ worktree.name }}-followup' }
+  },
+  'action.promote': {
+    summary: "Moves the run's branch into its repository's main checkout (waiting while another run holds it); Return from primary moves it back. A run that ends returns it automatically.",
+    fields: [TIMEOUT(1440)],
+    example: { timeoutMinutes: 30 }
+  },
+  'action.returnFromPrimary': {
+    summary: 'Moves the branch a Promote step put in the main checkout back to its own worktree.',
+    fields: [],
+    example: {}
+  },
+  'action.startAgent': {
+    summary: 'Starts one agent session with a prompt (in the worktree or a Global tab); with wait, waits until it is done. Its findings (report_finding) are steps.<id>.findings.',
+    fields: [
+      f('prompt', 'template', false, 'The first message; required unless sessionTypeId is set (then the type\'s first message is used when this is empty)'),
+      f('sessionTypeId', 'string', false, 'A session type id from list_session_types or project.sessionTypes'),
+      f('title', 'template', false, "The session's tab title"),
+      f('where', 'string', false, 'worktree (the default) or global (a Global tab)', AGENT_WHERE),
+      LLM, WAIT, TIMEOUT(1440)
+    ],
+    example: { prompt: 'Review the changes on {{ worktree.branch }} and report each problem with report_finding', title: 'Reviewer', where: 'worktree', wait: true, timeoutMinutes: 60 }
+  },
+  'action.startAgents': {
+    summary: 'Starts 2–6 agent sessions at once; with wait, waits for all of them. steps.<id>.agents.<key> has each one\'s sessionId and status.',
+    fields: [
+      f('agents', 'list of object { key, prompt, sessionTypeId?, title?, llm? }', true, '2–6 agents. key: a lowercase letter then lowercase letters, digits or _ (at most 24), unique; prompt is a template, required unless sessionTypeId is set'),
+      f('where', 'string', false, 'worktree (the default) or global', AGENT_WHERE),
+      WAIT, TIMEOUT(1440)
+    ],
+    example: { agents: [{ key: 'security', prompt: 'Review {{ worktree.branch }} for security problems' }, { key: 'tests', prompt: 'Check the test coverage of {{ worktree.branch }}' }], wait: true }
+  },
+  'action.workFindings': {
+    summary: 'Works through the findings earlier Start agent / Start agents steps reported, one at a time, most severe first, with one fixer session.',
+    fields: [
+      f('from', 'list of string', true, 'Ids of earlier Start agent or Start agents steps whose findings it works through'),
+      f('severities', 'list of string', false, 'Which severities (absent: critical and important)', FINDING_SEVERITIES),
+      f('where', 'string', true, 'new: a new fixer session; step: an earlier step\'s session (stepFrom)', WORK_FINDINGS_WHERE),
+      f('stepFrom', 'string', false, 'where step: the id of the step whose session fixes them'),
+      f('agent', 'string', false, 'where step on a Start agents step: the agent\'s key'),
+      f('sessionTypeId', 'string', false, 'where new: the fixer\'s session type'),
+      f('prompt', 'template', true, 'Sent once per finding; can read finding.* (title, severity, agent, location, detail)'),
+      f('title', 'template', false, "The fixer's tab title"),
+      TIMEOUT(1440)
+    ],
+    example: { from: ['agent1'], severities: ['critical', 'important'], where: 'new', prompt: 'Fix {{ finding.title }} ({{ finding.severity }}) at {{ finding.location }}' }
+  },
+  'action.sendPrompt': {
+    summary: "Sends a prompt to the session an earlier step started.",
+    fields: [
+      f('from', 'string', true, 'The id of an earlier Start agent, Start agents or Run quick button step'),
+      f('agent', 'string', false, 'from a Start agents step: the agent\'s key'),
+      f('prompt', 'template', true, 'The message'),
+      WAIT, TIMEOUT(1440)
+    ],
+    example: { from: 'agent1', prompt: 'Now write tests for what you changed', wait: true }
+  },
+  'action.shell': {
+    summary: "Runs a shell command in the run's worktree; steps.<id> has exitCode, stdout and stderr. A non-zero exit fails the step.",
+    fields: [f('command', 'shell template', true, 'The command line'), TIMEOUT(120)],
+    example: { command: 'npm test', timeoutMinutes: 20 }
+  },
+  'action.setTag': {
+    summary: "Sets the worktree's workflow tag (or clears it).",
+    fields: [f('tag', 'string or null', true, 'A tag id from project.worktreeTags, or null to clear')],
+    example: { tag: null }
+  },
+  'action.setNote': {
+    summary: "Replaces or appends to the worktree's note.",
+    fields: [
+      f('mode', 'string', true, 'replace or append', ['replace', 'append']),
+      f('note', 'template', false, 'The text')
+    ],
+    example: { mode: 'append', note: 'Reviewed by {{ steps.agent1.status }} agent' }
+  },
+  'action.setTicket': {
+    summary: 'Links a ticket to the worktree.',
+    fields: [f('ticket', 'template', true, 'A ticket id or URL the project\'s ticket provider knows')],
+    example: { ticket: 'ENG-42' }
+  },
+  'action.linkPr': {
+    summary: 'Links a pull request to the worktree, and optionally watches it.',
+    fields: [
+      f('url', 'template', true, 'The pull request\'s URL'),
+      f('watch', 'boolean', false, 'true: the server follows its checks and reviews')
+    ],
+    example: { url: 'https://github.com/acme/app/pull/12', watch: true }
+  },
+  'action.setTicketStatus': {
+    summary: "Sets the linked ticket's status in the ticket provider (needs a provider that can write).",
+    fields: [f('status', 'string', true, 'A status name exactly as the provider has it; not a template')],
+    example: { status: 'In Review' }
+  },
+  'action.commentOnPr': {
+    summary: 'Posts a comment on the linked pull request (needs a PR provider that can write).',
+    fields: [f('body', 'template', true, 'The comment, at most 10000 characters')],
+    example: { body: 'The review agent finished: {{ steps.agent1.status }}' }
+  },
+  'action.quickButton': {
+    summary: "Runs one of the project's quick buttons: types its text into a session.",
+    fields: [
+      f('buttonId', 'string', true, 'A quick button id from project.quickButtons (where new or step) or project.globalQuickButtons (where global or globalTab)'),
+      f('where', 'string', true, 'new: a new session in the worktree; global: a new Global tab; step: the session an earlier step started (from); globalTab: an open Global tab by title', QUICK_BUTTON_WHERE),
+      f('from', 'string', false, 'where step: the earlier step\'s id'),
+      f('agent', 'string', false, 'where step on a Start agents step: the agent\'s key'),
+      f('tabTitle', 'template', false, 'where globalTab: the open Global tab\'s title'),
+      f('inputs', 'object of template', false, "Values for the button's [placeholders], by name"),
+      f('title', 'template', false, "A new session's tab title"),
+      WAIT, TIMEOUT(1440)
+    ],
+    example: { buttonId: 'run-tests', where: 'new', wait: true }
+  },
+  'action.customTags': {
+    summary: "Adds and removes the worktree's custom tags.",
+    fields: [
+      f('add', 'list of string', false, 'Custom tag ids from project.customTags'),
+      f('remove', 'list of string', false, 'Custom tag ids to remove; at least one of add or remove, no id in both')
+    ],
+    example: { add: ['needs-review'], remove: [] }
+  },
+  'action.speak': {
+    summary: "Reads a short text aloud in the user's Trek windows (needs a voice plugin key).",
+    fields: [f('text', 'template', true, 'What to say')],
+    example: { text: 'The review of {{ worktree.branch }} is done' }
+  },
+  // DECIDE
 } as Record<NodeKind, NodeDoc>
