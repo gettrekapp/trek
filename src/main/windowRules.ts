@@ -147,6 +147,15 @@ export function boundsOnScreen(bounds: WindowBounds, workAreas: WindowBounds[]):
   )
 }
 
+/**
+ * A window placed at `target` got there but kept another size. A move onto a screen with another
+ * scale factor (macOS) or DPI (Windows) can drop the size; setting the bounds again fixes it. A
+ * window somewhere else has been moved since, and is left alone.
+ */
+export function sizeDidNotTake(actual: WindowBounds, target: WindowBounds): boolean {
+  return actual.x === target.x && actual.y === target.y && (actual.width !== target.width || actual.height !== target.height)
+}
+
 /** The smallest a window gets: Arrange Windows makes no tile smaller. */
 export const MIN_WINDOW_WIDTH = 480
 export const MIN_WINDOW_HEIGHT = 320

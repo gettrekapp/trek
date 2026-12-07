@@ -23,6 +23,7 @@ import {
   routeSelect,
   sameTarget,
   serializeOpenWindow,
+  sizeDidNotTake,
   slotTitle,
   type OpenWindowEntry,
   type ServerTarget,
@@ -110,6 +111,24 @@ export function focusWindow(win: BrowserWindow): void {
   win.focus()
 }
 
+/** After a move onto another screen settles: the system can apply a lost size late, or not at all. */
+const BOUNDS_SETTLE_MS = 250
+
+/**
+ * Sets a window's bounds, and sets them again when the window reached its spot but kept another
+ * size: moving onto a screen with another scale factor (macOS) or DPI (Windows) can drop the size.
+ * Checked at once and again once the move has settled.
+ */
+function setBoundsFirmly(win: BrowserWindow, bounds: WindowBounds): void {
+  const check = (): void => {
+    if (win.isDestroyed() || win.isMinimized() || win.isMaximized() || win.isFullScreen()) return
+    if (sizeDidNotTake(win.getBounds(), bounds)) win.setBounds(bounds)
+  }
+  win.setBounds(bounds)
+  check()
+  setTimeout(check, BOUNDS_SETTLE_MS)
+}
+
 /**
  * Puts a window at `bounds`: a minimised window is restored and a maximised one unmaximised first.
  * A full-screen window leaves full screen first, and since that animates on macOS, it is placed
@@ -123,13 +142,13 @@ export function placeWindow(win: BrowserWindow, bounds: WindowBounds): void {
       if (win.isDestroyed()) return
       // A window maximised before full screen comes back maximised (Windows; zoomed on macOS).
       if (win.isMaximized()) win.unmaximize()
-      win.setBounds(bounds)
+      setBoundsFirmly(win, bounds)
     })
     win.setFullScreen(false)
     return
   }
   if (win.isMaximized()) win.unmaximize()
-  win.setBounds(bounds)
+  setBoundsFirmly(win, bounds)
 }
 
 /**
@@ -310,6 +329,8 @@ export function createWindow(
     markTaken
   }
   windows.set(state.id, state)
+  // A window opening on another screen than the primary can come up at the wrong size there.
+  if (bounds) setBoundsFirmly(win, bounds)
 
   win.on('close', (event) => {
     event.preventDefault()
