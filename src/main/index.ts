@@ -41,6 +41,7 @@ import {
   arrangeWindows,
   closeAllForQuit,
   createWindow,
+  duplicateWindow,
   isQuitting,
   pinWindow,
   registerWindowHandlers,
@@ -247,6 +248,12 @@ function buildMenu(): void {
         { role: 'minimize' },
         { role: 'zoom' },
         { type: 'separator' },
+        {
+          label: 'Duplicate Window',
+          // macOS only, like Arrange Windows: Ctrl+Alt is AltGr on Windows and Linux.
+          accelerator: isMac ? 'Cmd+Alt+N' : undefined,
+          click: (_item, win) => duplicateWindow(win)
+        },
         {
           label: 'Arrange Windows',
           // macOS only: Ctrl+Alt is AltGr on Windows and Linux, where AltGr+A types a letter on some layouts.
