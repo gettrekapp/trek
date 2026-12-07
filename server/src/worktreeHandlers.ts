@@ -42,6 +42,19 @@ export function defaultWorktreePath(repoPath: string, branch: string, platform: 
   return join(dirname(repoPath), safeDirName(`${basename(repoPath)}-${branch.replace(/[/\\]/g, '-')}`, platform))
 }
 
+/** `worktree.create`'s `name`: one folder name, never a path. */
+function requireFolderName(value: unknown): string {
+  const name = requireString(value, 'name').trim()
+  if (name === '' || name === '.' || name === '..' || /[/\\]/.test(name)) throw bad('name must be a folder name: not empty, no / or \\')
+  return name
+}
+
+/** `name` next to the repo; a folder already there gets the default <repo>-<branch> instead. */
+export function namedWorktreePath(repoPath: string, branch: string, name: string, platform: NodeJS.Platform = process.platform): string {
+  const named = join(dirname(repoPath), safeDirName(name, platform))
+  return existsSync(named) ? defaultWorktreePath(repoPath, branch, platform) : named
+}
+
 /** Runs a git operation; any failure reaches the client as GIT_ERROR with git's message. */
 export async function viaGit<T>(operation: () => Promise<T>): Promise<T> {
   try {
@@ -206,6 +219,8 @@ export const worktreeHandlers: Record<string, Handler> = {
   'worktree.create': async (p, ctx) => {
     const branch = requireBranch(p.branch)
     const createBranch = requireBoolean(p.createBranch, 'createBranch')
+    const name = p.name === undefined ? undefined : requireFolderName(p.name)
+    if (name !== undefined && p.path !== undefined) throw bad('pass path or name, not both')
     let fromPr: number | undefined
     if (p.fromPr !== undefined) {
       if (!Number.isInteger(p.fromPr) || p.fromPr < 1) throw bad('fromPr must be a positive integer')
@@ -235,7 +250,7 @@ export const worktreeHandlers: Record<string, Handler> = {
       }
     }
     findRegistered(ctx.store.config.repos, repo.path)
-    const requested = p.path === undefined ? defaultWorktreePath(repo.path, branch) : requireAbsolutePath(p.path, 'path')
+    const requested = p.path !== undefined ? requireAbsolutePath(p.path, 'path') : name !== undefined ? namedWorktreePath(repo.path, branch, name) : defaultWorktreePath(repo.path, branch)
     const target = ctx.store.guard.check(requested)
     assertNotRepository(ctx.store.config.repos, target, 'path', requested)
     if (existsSync(target)) throw bad(`${requested} already exists`)
