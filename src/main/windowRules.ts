@@ -58,10 +58,10 @@ export function isTargetId(value: unknown): value is string {
   return typeof value === 'string' && value !== '' && value.length <= MAX_TARGET_ID
 }
 
-/** The highest slot accepted from disk or kept for a window: more windows of one project than this share the lowest free slot rules anyway. */
+/** The highest slot read from disk: a larger one reads as 0, and the window takes the lowest free slot. */
 export const MAX_SLOT = 63
 
-function isSlot(value: unknown): value is number {
+export function isSlot(value: unknown): value is number {
   return Number.isInteger(value) && (value as number) >= 0 && (value as number) <= MAX_SLOT
 }
 

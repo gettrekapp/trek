@@ -1,6 +1,6 @@
 // Window layouts (window-layouts.json): display setups, their screens, pins and saved layouts.
 // No Electron: displays come in as DisplayInfo, and everything here is tested directly.
-import { MAX_SLOT, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, isTargetId, sameTarget, type ServerTarget, type WindowBounds } from './windowRules.ts'
+import { MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, isSlot, isTargetId, sameTarget, type ServerTarget, type WindowBounds } from './windowRules.ts'
 
 /** A rectangle as fractions (0–1) of a screen's work area. */
 export interface Rect {
@@ -114,7 +114,7 @@ function readTarget(v: unknown): ServerTarget | null {
 }
 
 function readSlot(v: unknown): number {
-  return Number.isInteger(v) && (v as number) >= 0 && (v as number) <= MAX_SLOT ? (v as number) : 0
+  return isSlot(v) ? v : 0
 }
 
 /** The placement is `target`'s window in `slot`. */
