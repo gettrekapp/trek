@@ -1,7 +1,7 @@
 // scripts/windowRules.test.mjs
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { MAX_SLOT, lowestFreeSlot, claimSlot, slotTitle, mostRecent, cascadeBounds, MAX_LABEL_LENGTH, MAX_TARGET_ID, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, arrangeTiles, boundsOnScreen, gridRows, isTargetId, capLabel, decideOpen, initialFromTarget, parseOpenWindows, routeSelect, sameTarget, serializeOpenWindow } from '../src/main/windowRules.ts'
+import { MAX_SLOT, lowestFreeSlot, claimSlot, slotTitle, mostRecent, cascadeBounds, MAX_LABEL_LENGTH, MAX_TARGET_ID, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, arrangeTiles, boundsOnScreen, gridRows, sizeDidNotTake, isTargetId, capLabel, decideOpen, initialFromTarget, parseOpenWindows, routeSelect, sameTarget, serializeOpenWindow } from '../src/main/windowRules.ts'
 
 test('an open project is focused, whatever the sender holds', () => {
   assert.equal(decideOpen(true, true), 'focus-existing')
@@ -314,4 +314,15 @@ test('serializeOpenWindow writes a slot only after the first', () => {
   assert.deepEqual(serializeOpenWindow({ target }), { kind: 'server', serverEntryId: 's', projectId: 'p' })
   assert.deepEqual(serializeOpenWindow({ target, slot: 0 }), { kind: 'server', serverEntryId: 's', projectId: 'p' })
   assert.deepEqual(serializeOpenWindow({ target, slot: 2 }), { kind: 'server', serverEntryId: 's', projectId: 'p', slot: 2 })
+})
+
+test('sizeDidNotTake: the window got to the spot but kept its old size', () => {
+  const target = { x: -5120, y: -1762, width: 1707, height: 1065 }
+  // Moved onto another screen, size left behind (macOS across scale factors, Windows across DPIs).
+  assert.equal(sizeDidNotTake({ x: -5120, y: -1762, width: 576, height: 542 }, target), true)
+  assert.equal(sizeDidNotTake({ x: -5120, y: -1762, width: 1707, height: 542 }, target), true)
+  // Placed as asked.
+  assert.equal(sizeDidNotTake({ ...target }, target), false)
+  // Moved elsewhere since (by the user, or by the system): left alone.
+  assert.equal(sizeDidNotTake({ x: 0, y: 33, width: 576, height: 542 }, target), false)
 })
