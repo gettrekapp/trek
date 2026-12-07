@@ -129,12 +129,19 @@ function fields(values: Record<string, unknown> | undefined): StepField[] {
 
 /** The run's steps in the order they ran, labelled from the node registry */
 export function stepRows(run: Pick<WorkflowRun, 'steps'> & Partial<Pick<WorkflowRun, 'findings'>>): StepRow[] {
+  // W8: a step that runs more than once in the run (a loop) is labelled with its pass
+  const visits = new Map<string, number>()
+  for (const s of run.steps) visits.set(s.nodeId, (visits.get(s.nodeId) ?? 0) + 1)
+  const seen = new Map<string, number>()
   return run.steps.map((s, i) => {
+    const pass = (seen.get(s.nodeId) ?? 0) + 1
+    seen.set(s.nodeId, pass)
+    const base = isNodeKind(s.kind) ? NODE_DEFS[s.kind].label : String(s.kind)
     const found = FINDING_STEPS.includes(s.kind) ? findingsAt(run, i) : undefined
     const fixed = fixedLabel(s)
     return {
       nodeId: s.nodeId,
-      label: isNodeKind(s.kind) ? NODE_DEFS[s.kind].label : String(s.kind),
+      label: (visits.get(s.nodeId) ?? 0) > 1 ? `${base} · pass ${pass}` : base,
       kind: String(s.kind),
       status: s.status,
       startedAt: s.startedAt,

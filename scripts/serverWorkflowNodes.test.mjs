@@ -20,7 +20,7 @@ test('runValues: subject, inputs, trigger and step outputs', () => {
   assert.deepEqual(v.pr, { url: 'https://github.com/o/r/pull/3', watched: true })
   assert.deepEqual(v.inputs, { env: 'dev' })
   assert.deepEqual(v.trigger, { kind: 'manual', by: 'user', test: false }, 'a run stored before W3a reads test as false')
-  assert.deepEqual(v.steps, { sh: { error: null, exitCode: 0 }, bad: { error: null } })
+  assert.deepEqual(v.steps, { sh: { error: null, exitCode: 0, passes: 1 }, bad: { error: null, passes: 1 } })
 })
 
 test('runValues (W3a): a task run has task.*, and its trigger without the task', () => {
@@ -593,4 +593,13 @@ test("action.commentOnPr (W3b): the history line never ends in a space where the
   const { env, recorded } = writesEnv()
   await NODE_HANDLERS['action.commentOnPr'].run(ctxOf(commentNode(`${'a'.repeat(119)} ${'b'.repeat(30)}`), env))
   assert.equal(recorded[0][1].to.text, 'a'.repeat(119))
+})
+
+test('runValues (W8): passes counts a step\'s finished records; a running one is not counted', () => {
+  const steps = [
+    { nodeId: 'review', status: 'succeeded', outputs: {} }, { nodeId: 'fix', status: 'succeeded' },
+    { nodeId: 'review', status: 'failed' }, { nodeId: 'fix', status: 'running' }
+  ]
+  const v = runValues(project, { ...baseRun, steps })
+  assert.deepEqual([v.steps.review.passes, v.steps.fix.passes], [2, 1])
 })

@@ -39,3 +39,28 @@ test('W8: the Create worktree card says what it checks out', () => {
   assert.equal(nodeSummary(n({ repositoryId: 'r1', source: 'pr', pr: '{{ inputs.pr }}' })), 'PR {{ inputs.pr }}')
   assert.equal(nodeSummary(n({ repositoryId: 'r1', source: 'pr' })), 'No pull request yet')
 })
+
+import { validateWorkflow } from '../src/shared/workflows/validate.ts'
+import { stepRows } from '../src/renderer/src/workflowRuns.ts'
+
+test('W8: an If may read steps.<id>.passes; it is a number', () => {
+  const at = { x: 0, y: 0 }
+  const n = (id, kind, config = {}) => ({ id, kind, position: at, config })
+  const e = (from, port, to) => ({ id: `${from}-${port}`, from: { node: from, port }, to: { node: to } })
+  const g = (condition) => ({
+    inputs: [],
+    nodes: [n('t', 'trigger.manual'), n('review', 'action.startAgent', { prompt: 'Review', wait: true }), n('cap', 'logic.if', { condition }), n('ask', 'decide.request', { question: 'Again?', options: [{ key: 'again', label: 'Again' }, { key: 'stop', label: 'Stop' }] }), n('end', 'logic.end')],
+    edges: [e('t', 'next', 'review'), e('review', 'next', 'cap'), e('cap', 'true', 'end'), e('cap', 'false', 'ask'), e('ask', 'again', 'review'), e('ask', 'stop', 'end')]
+  })
+  assert.deepEqual(validateWorkflow(g('steps.review.passes >= 3')).filter((p) => p.severity === 'error'), [])
+  assert.ok(validateWorkflow(g('steps.review.passes == "3"')).some((p) => p.severity === 'error'), 'passes is a number')
+})
+
+test('W8: the run view numbers a step that ran more than once', () => {
+  const rows = stepRows({ steps: [
+    { nodeId: 'review', kind: 'action.startAgent', status: 'succeeded', startedAt: 1 },
+    { nodeId: 'fix', kind: 'action.shell', status: 'succeeded', startedAt: 2 },
+    { nodeId: 'review', kind: 'action.startAgent', status: 'running', startedAt: 3 }
+  ] })
+  assert.deepEqual(rows.map((r) => r.label), ['Start agent · pass 1', 'Run command', 'Start agent · pass 2'])
+})
