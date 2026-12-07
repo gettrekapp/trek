@@ -1503,7 +1503,13 @@ returns the current `id`, `version` and `problems`.
 With `wait` on, Start agent, Send prompt and Run quick button park the run until the session settles (`done`,
 `complete`, `exited`, or gone) or `timeoutMinutes` pass (the step then fails, `status` `timeout`);
 Send prompt and a Run quick button in an earlier step's tab wait only once the session has been busy since the
-prompt (it may already be `done`); a session that exits (or is stopped) resumes either at once, `exited`. With `workflowAgents`, Start agents waits for all of its agents' sessions (see Start agents). With `workflowFindings`, Work through findings waits on its fixer once per finding (see Findings).
+prompt (it may already be `done`); a session that exits (or is stopped) resumes either at once, `exited`. With
+`workflowReviewLoops`, a session `done` with an open decision (its agent called `request_decision`) has not settled:
+the step waits on. A decision answered starts the agent's next turn, so the step settles only at a `done` after the
+session has been busy again (`working` or `attention`); a decision dismissed settles a session that is `done` (or
+`idle`: done, then viewed) as `done`, or `complete` as `complete`. `complete` (marked by the user) settles even with a
+decision open. Start agents counts each of its sessions the same way (`run.wait.busyNeeded` lists those whose answered
+decision still needs them busy again). With `workflowAgents`, Start agents waits for all of its agents' sessions (see Start agents). With `workflowFindings`, Work through findings waits on its fixer once per finding (see Findings).
 The worktree and branch steps need a worktree (the run's, or the one Create worktree made); so do Set
 ticket status, Comment on PR, Custom tags, a Run quick button with `where: new`, and with `workflowPrimary` Promote
 and Return from primary. Start agent without one starts a
@@ -1631,7 +1637,7 @@ decision: `{question}`); `port` the one it left by; `decision` a Decide step's r
 Request decision answered over MCP: `{kind: 'mcp', terminalId?, sessionTitle?, reason?, runId?}`; `reads`
 (`workflowData`) `{ticket?, pr?}`, when the step's ticket and PR reads were made (ms; see Ticket and PR data). A
 `WaitCondition`, `run.wait`, is `{kind: 'session', sessionId, timeoutAt, needsBusy?, busySeen?}`, for Start agents
-(`workflowAgents`) `{kind: 'sessions', sessionIds, settled, timeoutAt}` (`settled`: the sessions that have, in that order),
+(`workflowAgents`) `{kind: 'sessions', sessionIds, settled, timeoutAt, busyNeeded?}` (`settled`: the sessions that have, in that order; `busyNeeded`, `workflowReviewLoops`: see above),
 `{kind: 'time', at}`, for a Request decision `{kind: 'decision', question, options, timeoutAt?}`
 (`question` rendered), or for a Promote (`workflowPrimary`) `{kind: 'primary', repositoryId, queuedAt, timeoutAt, position?}`
 (`position` filled by `workflowRun.get` only, never stored). With `workflowPrimary`, `primary` is `{repositoryId, branch,

@@ -315,7 +315,10 @@ export interface RunPrimary {
 }
 
 export type WaitCondition =
-  /** Start agent / Send prompt: until the session settles (done, complete, exited) or `timeoutAt` */
+  /**
+   * Start agent / Send prompt: until the session settles (done with no open decision, complete, exited) or `timeoutAt`.
+   * W8: a decision answered sets `needsBusy` again (the answer starts a new turn)
+   */
   | {
       kind: 'session'
       sessionId: string
@@ -326,7 +329,8 @@ export type WaitCondition =
       busySeen?: boolean
     }
   /**
-   * Start agents (W7a): until every one of its sessions has settled (done, complete, exited; gone or no agent runs it),
+   * Start agents (W7a): until every one of its sessions has settled (done with no open decision, complete, exited; gone
+   * or no agent runs it),
    * or `timeoutAt`. `settled` lists those that have, in about the order they did (those found settled
    * together, as when the wait begins or after a restart, in `sessionIds` order); stored at once, so a restart keeps them
    */
@@ -335,6 +339,11 @@ export type WaitCondition =
       sessionIds: string[]
       settled: string[]
       timeoutAt: number
+      /**
+       * W8: sessions whose open decision was answered while they weren't busy: the answer starts a new turn, so each
+       * settles only once it has been busy (working, attention) again, or has exited. Absent when none
+       */
+      busyNeeded?: string[]
       /** Never set: the agents are new sessions, so no wait needs them busy first (as Start agent's) */
       needsBusy?: false
     }
