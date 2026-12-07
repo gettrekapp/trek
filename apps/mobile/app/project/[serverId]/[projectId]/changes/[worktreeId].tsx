@@ -10,6 +10,7 @@ import { Stack, useLocalSearchParams } from 'expo-router'
 import { useHeaderHeight } from 'expo-router/react-navigation'
 import {
   BRANCH_SOURCE,
+  DEFAULT_SOURCE,
   CAPABILITY,
   sameSource,
   sourceKey,
@@ -216,7 +217,7 @@ function ReviewChanges({ serverId, projectId, worktreeId }: Params): React.JSX.E
   }, [])
 
   // ── What is compared, its files and their patches ──
-  const [source, setSource] = useState<ChangesSource>(BRANCH_SOURCE)
+  const [source, setSource] = useState<ChangesSource>(DEFAULT_SOURCE)
   const sourceRef = useRef(source)
   sourceRef.current = source
   const view = `${projectId}\n${worktreeId}\n${sourceKey(source)}`

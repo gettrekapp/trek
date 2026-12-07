@@ -812,14 +812,21 @@ try {
   // The first of its tabs; a row with a session has ⏏ Unload before it.
   const changesTab = detail.locator('.session-row .panel-btn', { hasText: /^(Changes|\d+ files? )/ })
   const title = (text) => changesTab.filter({ hasText: text }).waitFor({ timeout: 12_000 }).then(() => text, async () => (await changesTab.textContent()).trim())
-  check('branch commits, edits and untracked files are totalled', await title('3 files +4 −1'), '3 files +4 −1')
+  // The tab starts on the uncommitted work only: the edit and the untracked file, not the commit.
+  check('edits and untracked files are totalled, not the commit', await title('2 files +2 −1'), '2 files +2 −1')
   await changesTab.click()
   const fileRows = detail.locator('.changes-file-row')
   await fileRows.first().waitFor({ timeout: 10_000 })
   await detail.locator('.changes-line.add', { hasText: 'changed' }).waitFor({ timeout: 10_000 })
-  // The base is named in the source picker (5c-2), on the branch against it.
-  const basePicked = detail.locator('.changes-panel .changes-source-kind option:checked')
-  check('one row per file, the deleted line, the base', [await fileRows.count(), await detail.locator('.changes-line.del', { hasText: 'two' }).count(), await until(async () => (await basePicked.textContent()).trim(), 'Branch vs main')], [3, 1, 'Branch vs main'])
+  const sourceKind = detail.locator('.changes-panel .changes-source-kind')
+  const basePicked = sourceKind.locator('option:checked')
+  check('the picker starts on uncommitted only', [await until(() => sourceKind.inputValue(), 'uncommitted'), (await basePicked.textContent()).trim()], ['uncommitted', 'Uncommitted only'])
+  check('one row per uncommitted file', await until(() => fileRows.count(), 2), 2)
+  // The branch against its base: the commit too, and the base named in the picker (5c-2).
+  await sourceKind.selectOption('branch')
+  check('branch commits, edits and untracked files are totalled', await title('3 files +4 −1'), '3 files +4 −1')
+  await detail.locator('.changes-line.add', { hasText: 'changed' }).waitFor({ timeout: 10_000 })
+  check('one row per file, the deleted line, the base', [await until(() => fileRows.count(), 3), await detail.locator('.changes-line.del', { hasText: 'two' }).count(), await until(async () => (await basePicked.textContent()).trim(), 'Branch vs main')], [3, 1, 'Branch vs main'])
   writeFileSync(join(apiFeature, 'edited.txt'), 'one\nREWRITTEN\n')
   await detail.locator('.changes-line.add', { hasText: 'REWRITTEN' }).waitFor({ timeout: 15_000 })
   check('a same-count edit replaces the patch', [await detail.locator('.changes-line.add', { hasText: 'REWRITTEN' }).count(), await detail.locator('.changes-line.add', { hasText: 'changed' }).count()], [1, 0])

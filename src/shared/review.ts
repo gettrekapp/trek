@@ -28,6 +28,8 @@ export function isCommitSha(value: unknown): value is string {
 }
 
 export const BRANCH_SOURCE: ChangesSource = { kind: 'branch' }
+/** What the Changes tab shows first on a server with `review`: the uncommitted work only. */
+export const DEFAULT_SOURCE: ChangesSource = { kind: 'uncommitted' }
 
 export function sameSource(a: ChangesSource, b: ChangesSource): boolean {
   if (a.kind !== b.kind) return false
