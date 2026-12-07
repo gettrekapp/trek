@@ -40,24 +40,25 @@ import { commandPath } from '../src/host/commandPath.ts'
 // Real shells, fixed harmless commands only: the values are what is hostile.
 // The shell a Run command step gets (server/src/workflows/env.ts shellRunner): /bin/sh on POSIX
 // (bash in sh mode on macOS, dash on Debian/Ubuntu), the sh on PATH on Windows (Git for Windows').
-const PROD_SH = (() => {
-  if (process.platform !== 'win32') return '/bin/sh'
+const ON_WINDOWS = process.platform === 'win32'
+const shOnPath = () => {
   try {
     return commandPath('sh')
   } catch {
     return null
   }
-})()
+}
+const PROD_SH = ON_WINDOWS ? shOnPath() : '/bin/sh'
 const runs = (shell) => shell !== null && spawnSync(shell, ['-c', ':'], { stdio: 'ignore' }).status === 0
 // bash, for the assertions on bash-only syntax ($'…', <<<, $[ ]) the renderer must still place
 // right when /bin/sh is bash (macOS). On Windows the bash beside that sh, never System32's WSL bash.
 const BASH = (() => {
-  const bash = process.platform === 'win32' ? (PROD_SH && existsSync(joinPath(dirname(PROD_SH), 'bash.exe')) ? joinPath(dirname(PROD_SH), 'bash.exe') : null) : 'bash'
+  const bash = ON_WINDOWS ? (PROD_SH && existsSync(joinPath(dirname(PROD_SH), 'bash.exe')) ? joinPath(dirname(PROD_SH), 'bash.exe') : null) : 'bash'
   return runs(bash) ? bash : null
 })()
 // The POSIX-portable assertions run under the production shell and, where they are installed,
 // dash and bash too, so a bash-only construct shows on a Mac before it breaks Linux CI.
-const POSIX_SHELLS = [...new Set([PROD_SH, ...(process.platform === 'win32' ? [] : [runs('dash') ? 'dash' : null]), BASH].filter(Boolean))]
+const POSIX_SHELLS = [...new Set([PROD_SH, ...(ON_WINDOWS ? [] : [runs('dash') ? 'dash' : null]), BASH].filter(Boolean))]
 const NO_BASH = BASH ? false : 'bash is not installed: the bash-only syntax assertions need it'
 
 // `text` rendered with `values`, run under each of `shells`: their output, which must agree.
