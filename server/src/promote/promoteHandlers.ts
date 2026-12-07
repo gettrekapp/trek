@@ -8,12 +8,15 @@
 //   removed after it (a removal that fails is a note: the main checkout has the work). Its
 //   sessions that can follow (their agents' history: Claude and Local) move to the main checkout with
 //   their histories and resume there; the main checkout's own sessions keep running, on the new
-//   branch.
+//   branch. When the main checkout is on another (not the default) branch with sessions of its own
+//   that can follow, that branch is "promoted out" first: it gets a worktree at the default path and
+//   those sessions move there (`outgoing`), so they don't stay on with the incoming branch.
 // - `worktree.demote` ("Promote branch to worktree"): the main checkout's branch gets a new
 //   worktree at the default path (`worktree add --force`, while the main checkout still has it),
 //   the main checkout's uncommitted work is applied there and checked, taken off the main checkout
 //   (`apply -R`, its index reset), and the main checkout switches back to the default branch (the
-//   point of commitment). Its sessions that can follow move to the new worktree; the others stay.
+//   point of commitment). Its sessions that belong to the branch and can follow move to the new
+//   worktree; the others (those started on the default branch, those that can't follow) stay.
 //
 // Before the first step that changes a checkout, the carried work is saved to a recovery file
 // under the server's data dir (0600), deleted once all went well and named in any failure or note.
@@ -35,6 +38,7 @@ import {
   MAX_PROMOTE_LISTED_PATHS,
   MAX_PROMOTE_PATCH_BYTES,
   type PromoteClaimResult,
+  type PromoteOutgoing,
   type PromotePlan,
   type PromoteResult,
   type PromoteSessionInfo,
@@ -180,14 +184,27 @@ async function moveHistories(sessions: readonly Session[], from: string, to: str
   return notes
 }
 
-/** The session as it arrives in the other checkout: no pty, no exit, no open question. */
-function handedOver(s: Session): Session {
+/**
+ * The session as it arrives in the other checkout: no pty, no exit, no open question. `branch`: the branch it
+ * belongs to in the main checkout it arrives in; absent: it arrives in a worktree, which needs none.
+ */
+function handedOver(s: Session, branch?: string): Session {
   const out: Session = structuredClone(s)
   delete out.ptyId
   delete out.exitCode
   delete out.decision
+  if (branch) out.branch = branch
+  else delete out.branch
   if (out.status !== 'complete') out.status = 'idle'
   return out
+}
+
+/**
+ * Whether one of the main checkout's sessions belongs to `branch`: marked so, or not marked (from before the
+ * mark, as every session followed the branch then). One marked with another branch (the default one) stays.
+ */
+function belongsTo(s: Session, branch: string): boolean {
+  return s.branch === undefined || s.branch === branch
 }
 
 /** The draft moves to a row that has none: a revision above both rows' last, so none ever repeats. */
@@ -352,6 +369,41 @@ interface PromoteChecked {
   branch: string
   mainHead: { branch: string | null; sha: string }
   plan: PromotePlan
+  /** The main checkout's branch that moves out to a worktree first (the plan's `outgoing`), and where to */
+  outgoing?: { branch: string; target: string }
+}
+
+/** CONFLICT, or BAD_REQUEST, when a new worktree can't be made at `requested` (as a demote checks it); the path checked. */
+function newWorktreeTarget(ctx: V2Context, repo: Repository, requested: string, blocked: boolean, what: string): string {
+  const target = ctx.store.guard.check(requested)
+  assertNotRepository(ctx.store.config.repos, target, 'path', requested)
+  if (blocked) assertNotBlocked(ctx, [target])
+  if (existsSync(target)) throw codedError('CONFLICT', `${requested} already exists${what}`)
+  const inside = (root: string): boolean => isInside(real(root), target, process.platform, true)
+  if (ctx.store.config.repos.some((r) => inside(r.path)) || repo.worktrees.some((w) => !w.missing && inside(w.path))) {
+    throw bad(`${requested} is inside an existing checkout`)
+  }
+  return target
+}
+
+/**
+ * A promote with the main checkout on a branch other than the default one, where sessions that belong to it
+ * and can follow are: that branch moves out to a worktree of its own at the default path, those sessions with
+ * it, so they don't stay on with the incoming branch. undefined otherwise (detached, the default branch, or
+ * none of its sessions can follow): the main checkout's sessions stay, as they always did.
+ */
+async function outgoingOf(ctx: V2Context, repo: Repository, main: Worktree, current: string | null, blocked: boolean): Promise<{ plan: PromoteOutgoing; target: string } | undefined> {
+  if (!current) return undefined
+  const defaultBranch = await gitService.defaultBranch(repo.path)
+  if (!defaultBranch || current === defaultBranch) return undefined
+  const { info, moving } = splitSessions(main.sessions.filter((s) => belongsTo(s, current)), 'it stays in the main checkout', ctx.sessions.agentRegistry)
+  if (moving.length === 0) return undefined
+  const why = `, so “${current}”, which the main checkout is on, can't move out to it with its sessions; remove it first`
+  const listed = await viaGit(() => gitService.listWorktrees(repo.path))
+  const other = listed.find((w) => w.branch === current && real(w.path) !== real(main.path))
+  if (other) throw codedError('CONFLICT', `${current} is checked out at ${other.path} too, so its sessions in the main checkout can't move out to a worktree of their own; remove that worktree first`)
+  const target = newWorktreeTarget(ctx, repo, defaultWorktreePath(repo.path, current), blocked, why)
+  return { plan: { branch: current, worktreePath: target, sessions: info }, target }
 }
 
 /**
@@ -405,18 +457,35 @@ async function checkPromote(ctx: V2Context, p: any, blocked = true, strict = fal
     ...(await mainIgnoredOf(main, repo, branch))
   }
   if (strict && plan.hiddenChangesCount > 0) throw codedError('CONFLICT', hiddenChangesMessage(plan))
-  return { project: ctx.projects.require(projectId), repo, worktree, main, branch, mainHead, plan }
+  const outgoing = await outgoingOf(ctx, repo, main, mainHead.branch, blocked)
+  if (outgoing) plan.outgoing = outgoing.plan
+  return {
+    project: ctx.projects.require(projectId),
+    repo,
+    worktree,
+    main,
+    branch,
+    mainHead,
+    plan,
+    ...(outgoing ? { outgoing: { branch: outgoing.plan.branch, target: outgoing.target } } : {})
+  }
 }
 
 /**
  * The promote itself, inside the repository's lock with both paths blocked: the worktree's stays
  * blocked until its row is gone, the main checkout's until its sessions resume.
  */
-async function promote(ctx: V2Context, c: PromoteChecked, unblock: { main: () => void; worktree: () => void }): Promise<PromoteResult> {
-  const { project, repo, worktree, main, branch, mainHead } = c
+async function promote(ctx: V2Context, c: PromoteChecked, unblock: { main: () => void; worktree: () => void; outgoing?: () => void }): Promise<PromoteResult> {
+  const { project, repo, worktree, main, branch, mainHead, outgoing } = c
   // Read after the paths were blocked: nothing can load the worktree or start a session in it now.
   const before = locate(ctx.projects.require(project.id), worktree.id).worktree
   const wasLoaded = before.loaded
+  // The main checkout's branch that moves out first: its sessions that can follow go with it (stopped first).
+  const mainBefore = locate(ctx.projects.require(project.id), main.id).worktree
+  const mainWasLoaded = mainBefore.loaded
+  const outTied = outgoing ? mainBefore.sessions.filter((s) => belongsTo(s, outgoing.branch)) : []
+  const outMoving = outgoing ? splitSessions(outTied, 'it stays in the main checkout', ctx.sessions.agentRegistry).moving : []
+  const outIds = outMoving.map((s) => s.id)
   const undo: (() => Promise<unknown>)[] = []
   let recovery: string | undefined
   let failure: Error | undefined
@@ -424,8 +493,9 @@ async function promote(ctx: V2Context, c: PromoteChecked, unblock: { main: () =>
   let removalFailed = false
   try {
     // Its agents stop first, and are gone, before its work is packed: none may write to it now.
-    const ptys = ptysOf(before.sessions)
+    const ptys = [...ptysOf(before.sessions), ...ptysOf(outMoving)]
     ctx.sessions.unloadWorktree({ projectId: project.id, worktreeId: worktree.id })
+    if (outIds.length > 0) ctx.sessions.suspendSessions(project.id, outIds)
     await agentsGone(ctx, ptys)
     const { patch } = await patchOf(worktree.path, repo)
     recovery = await saveRecovery(ctx, repo, branch, patch)
@@ -445,6 +515,13 @@ async function promote(ctx: V2Context, c: PromoteChecked, unblock: { main: () =>
       if (!(await holdsExactly(main.path, repo, ''))) throw new StopUndo(moved ? changed : changedUnswitched)
       if (moved) await gitService.forceCheckoutHead(main.path, mainHead)
     })
+    if (outgoing) {
+      // The main checkout's branch gets its worktree while the main checkout still has it (as a demote does); the
+      // main checkout is clean, so there is no work to carry, and the new worktree holds nothing of its own to lose.
+      await viaGit(() => gitService.addWorktreeOfCheckedOut(repo.path, outgoing.target, outgoing.branch))
+      undo.push(() => gitService.removeWorktreeForce(repo.path, outgoing.target, repo.linkedDirs ?? []))
+      for (const warning of await gitService.linkDirs(repo.path, outgoing.target, repo.linkedDirs ?? [])) console.warn(`linkedDirs in ${outgoing.target}: ${warning}`)
+    }
     await promoteTestHooks.beforePromoteSwitch?.(main.path)
     await viaGit(() => gitService.checkoutIgnoringOtherWorktrees(main.path, branch))
     if (patch !== '') {
@@ -480,11 +557,19 @@ async function promote(ctx: V2Context, c: PromoteChecked, unblock: { main: () =>
   if (failure) {
     unblock.main()
     unblock.worktree()
+    unblock.outgoing?.()
     if (wasLoaded) {
       try {
         ctx.sessions.loadWorktree({ projectId: project.id, worktreeId: worktree.id })
       } catch (err) {
         console.error(`could not load ${worktree.path} again after a failed promote`, err)
+      }
+    }
+    if (mainWasLoaded && outIds.length > 0) {
+      try {
+        ctx.sessions.resumeSessions(project.id, outIds)
+      } catch (err) {
+        console.error(`could not resume the main checkout's sessions after a failed promote`, err)
       }
     }
     await ctx.poller.refresh(repo.path).catch(() => false)
@@ -499,14 +584,55 @@ async function promote(ctx: V2Context, c: PromoteChecked, unblock: { main: () =>
   for (const s of from) if (!migrates(ctx.sessions.agentRegistry, s)) notes.push(`“${s.title}” was closed: ${labelOf(ctx.sessions.agentRegistry, s.llm.provider)} can't follow a worktree to another folder`)
   let movedIds = moving.map((s) => s.id)
   let mainLoaded = false
+  // The outgoing branch's worktree, as the worktrees now list it: its sessions move there.
+  const outRow = outgoing
+    ? repoIn(ctx.projects.require(project.id), repo.id).worktrees.find((w) => !w.isMain && real(w.path) === real(outgoing.target))
+    : undefined
+  let outMoved = outRow ? outIds : []
+  let tagged: HistoryValue | undefined
+  if (outgoing) {
+    if (outRow) {
+      notes.push(...(await moveHistories(outMoving, main.path, outgoing.target, ctx.sessions.agentRegistry)))
+      for (const s of outTied) {
+        if (!outIds.includes(s.id)) notes.push(`“${s.title}” stays in the main checkout: ${labelOf(ctx.sessions.agentRegistry, s.llm.provider)} can't follow ${outgoing.branch} to its worktree`)
+      }
+    } else if (outIds.length > 0) {
+      notes.push(
+        `${outgoing.branch} is now at ${outgoing.target}, but the worktrees could not be re-read (${ctx.poller.warning(repo.path)?.message ?? 'it is not listed'}); its sessions stayed in the main checkout`
+      )
+    }
+  }
   // After the commitment nothing throws: records that can't be updated are a note.
   try {
     ctx.projects.apply(project.id, (d) => {
       const r = repoIn(d, repo.id)
       const fromRow = r.worktrees.find((w) => w.id === worktree.id)
       const to = r.worktrees.find((w) => w.id === main.id)
+      const outTo = outRow ? r.worktrees.find((w) => w.id === outRow.id) : undefined
+      if (to && outTo && outgoing) {
+        // First what belongs to the outgoing branch leaves the main checkout: its sessions, review draft and PR notice.
+        outTo.sessions.push(...to.sessions.filter((s) => outMoved.includes(s.id)).map((s) => handedOver(s)))
+        to.sessions = to.sessions.filter((s) => !outMoved.includes(s.id))
+        if (to.review && to.review.comments.length > 0 && carryReview(to, outTo)) delete to.review
+        if (to.prNotice) {
+          outTo.prNotice = to.prNotice
+          delete to.prNotice
+        }
+        // As worktree.create: a branch without a tag gets the first workflow tag.
+        const firstTag = d.settings.worktreeTags?.[0]?.id
+        const data = Object.hasOwn(r.branchData, outgoing.branch) ? r.branchData[outgoing.branch] : undefined
+        if (firstTag && !data?.tag && outTo.branch === outgoing.branch) {
+          r.branchData[outgoing.branch] = { ...data, tag: firstTag }
+          tagged = tagValue(d.settings.worktreeTags, firstTag)
+        }
+      }
+      if (to && mainHead.branch) {
+        // The sessions that stay and aren't marked (from before the mark) lived on the branch the main checkout
+        // leaves: they belong to it, so a later promote off the incoming branch doesn't take them along.
+        for (const s of to.sessions) if (s.branch === undefined) s.branch = mainHead.branch
+      }
       if (to && fromRow) {
-        to.sessions.push(...fromRow.sessions.filter((s) => movedIds.includes(s.id)).map(handedOver))
+        to.sessions.push(...fromRow.sessions.filter((s) => movedIds.includes(s.id)).map((s) => handedOver(s, branch)))
         if (fromRow.review && fromRow.review.comments.length > 0 && !carryReview(fromRow, to)) {
           notes.push(`The worktree's review draft (${fromRow.review.comments.length} comments) was dropped: the main checkout has a draft of its own`)
         }
@@ -518,10 +644,14 @@ async function promote(ctx: V2Context, c: PromoteChecked, unblock: { main: () =>
     })
   } catch (err) {
     movedIds = []
+    outMoved = []
+    tagged = undefined
     notes.push(`${branch} is now in the main checkout, but the project's records could not be updated (${(err as Error).message}); its sessions did not move: reopen the project`)
   }
+  if (tagged && outgoing) recordHistory(ctx, project.id, repo.id, outgoing.branch, [{ kind: 'status', to: tagged }], BY_TREK)
   unblock.worktree()
   unblock.main()
+  unblock.outgoing?.()
   // The sessions resume where they now are when either checkout was running.
   if (movedIds.length > 0 && (wasLoaded || mainLoaded)) {
     try {
@@ -531,10 +661,26 @@ async function promote(ctx: V2Context, c: PromoteChecked, unblock: { main: () =>
       notes.push(`The sessions moved but could not be resumed: ${(err as Error).message}`)
     }
   }
+  // The outgoing branch's sessions were running in the main checkout: they resume in its worktree, or, when they
+  // could not move there, where they are.
+  if (mainWasLoaded && outIds.length > 0) {
+    try {
+      if (outRow && outMoved.length > 0) ctx.sessions.loadWorktree({ projectId: project.id, worktreeId: outRow.id })
+      else ctx.sessions.resumeSessions(project.id, outIds)
+    } catch (err) {
+      notes.push(`The sessions of ${outgoing!.branch} could not be resumed: ${(err as Error).message}`)
+    }
+  }
   ctx.sessions.refreshAttention()
   // The copy is kept while the worktree's folder is still there, for the user to check against.
   if (recovery && !removalFailed) await rm(recovery, { force: true }).catch(() => {})
-  return { worktreeId: main.id, moved: movedIds, notes, ...(recovery && removalFailed ? { recoveryFile: recovery } : {}) }
+  return {
+    worktreeId: main.id,
+    moved: movedIds,
+    notes,
+    ...(recovery && removalFailed ? { recoveryFile: recovery } : {}),
+    ...(outgoing && outRow ? { promotedOut: { worktreeId: outRow.id, branch: outgoing.branch, path: outRow.path, moved: outMoved } } : {})
+  }
 }
 
 interface DemoteChecked {
@@ -575,16 +721,13 @@ async function checkDemote(ctx: V2Context, p: any, blocked = true, expectBranch?
   // `worktree add --force` would put the branch in a third checkout.
   const other = listed.find((w) => w.branch === branch && real(w.path) !== real(main.path))
   if (other) throw codedError('CONFLICT', `${branch} is checked out at ${other.path} too; remove that worktree, or promote it, instead`)
-  const requested = defaultWorktreePath(repo.path, branch)
-  const target = ctx.store.guard.check(requested)
-  assertNotRepository(ctx.store.config.repos, target, 'path', requested)
-  if (blocked) assertNotBlocked(ctx, [main.path, target])
-  if (existsSync(target)) throw codedError('CONFLICT', `${requested} already exists`)
-  const inside = (root: string): boolean => isInside(real(root), target, process.platform, true)
-  if (ctx.store.config.repos.some((r) => inside(r.path)) || repo.worktrees.some((w) => !w.missing && inside(w.path))) {
-    throw bad(`${requested} is inside an existing checkout`)
-  }
-  const { info } = splitSessions(main.sessions, 'it stays in the main checkout', ctx.sessions.agentRegistry)
+  if (blocked) assertNotBlocked(ctx, [main.path])
+  const target = newWorktreeTarget(ctx, repo, defaultWorktreePath(repo.path, branch), blocked, '')
+  const info = main.sessions.map((s): PromoteSessionInfo =>
+    belongsTo(s, branch)
+      ? splitSessions([s], 'it stays in the main checkout', ctx.sessions.agentRegistry).info[0]
+      : { title: s.title, provider: s.llm.provider, carried: false, kept: true, reason: `it was started on ${s.branch}, so it stays in the main checkout` }
+  )
   const reviewComments = main.review?.comments.length ?? 0
   const plan: PromotePlan = {
     branch,
@@ -612,7 +755,9 @@ async function demote(ctx: V2Context, c: DemoteChecked, unblock: () => void, car
   // Read after the paths were blocked: no session can start in the main checkout now.
   const before = locate(ctx.projects.require(project.id), main.id).worktree
   // `carry` (a workflow's return): only the sessions it picks follow; the others stay, as those that can't follow do
-  const { moving } = splitSessions(carry ? before.sessions.filter(carry) : before.sessions, 'it stays in the main checkout', ctx.sessions.agentRegistry)
+  // Without it: the sessions that belong to the branch (started on it, or brought in with it); those started on the
+  // default branch stay.
+  const { moving } = splitSessions(before.sessions.filter(carry ?? ((s) => belongsTo(s, branch))), 'it stays in the main checkout', ctx.sessions.agentRegistry)
   const movingIds = moving.map((s) => s.id)
   const wasLoaded = before.loaded
   const undo: (() => Promise<unknown>)[] = []
@@ -729,7 +874,7 @@ async function demote(ctx: V2Context, c: DemoteChecked, unblock: () => void, car
       const to = r.worktrees.find((w) => w.id === worktreeId)
       if (!to) return
       if (from) {
-        to.sessions.push(...from.sessions.filter((s) => movingIds.includes(s.id)).map(handedOver))
+        to.sessions.push(...from.sessions.filter((s) => movingIds.includes(s.id)).map((s) => handedOver(s)))
         from.sessions = from.sessions.filter((s) => !movingIds.includes(s.id))
         if (from.review && from.review.comments.length > 0 && carryReview(from, to)) delete from.review
         if (from.prNotice) {
@@ -846,10 +991,17 @@ export async function promoteToPrimary(ctx: V2Context, p: { projectId: string; w
         // worktree's block is ours, taken above).
         assertNotBlocked(ctx, [first.main.path])
         const unblockMain = ctx.sessions.blockPath(first.main.path)
+        let unblockOutgoing = (): void => {}
         try {
           const checked = await checkPromote(ctx, p, false, strict)
-          return { result: await promote(ctx, checked, { main: unblockMain, worktree: unblockWorktree }), checked }
+          // The outgoing branch's new worktree path: no other operation may take it while this one runs.
+          if (checked.outgoing) {
+            assertNotBlocked(ctx, [checked.outgoing.target])
+            unblockOutgoing = ctx.sessions.blockPath(checked.outgoing.target)
+          }
+          return { result: await promote(ctx, checked, { main: unblockMain, worktree: unblockWorktree, outgoing: unblockOutgoing }), checked }
         } finally {
+          unblockOutgoing()
           unblockMain()
         }
       })
@@ -859,6 +1011,7 @@ export async function promoteToPrimary(ctx: V2Context, p: { projectId: string; w
       unblockWorktree()
     }
   })
+  if (result.promotedOut) recordHistory(ctx, first.project.id, checked.repo.id, result.promotedOut.branch, [{ kind: 'demoted' }], o.attribution ?? ctx.attribution)
   recordHistory(ctx, first.project.id, checked.repo.id, checked.branch, [{ kind: 'promoted' }], o.attribution ?? ctx.attribution)
   return { result, repoId: checked.repo.id, branch: checked.branch, plan: checked.plan }
 }

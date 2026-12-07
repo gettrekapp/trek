@@ -329,8 +329,12 @@ export class SessionManager {
     if (systemPrompt) session.systemPrompt = systemPrompt
 
     this.deps.projects.apply(project.id, (d) => {
-      if (worktree) findWorktree(d, worktree.id).worktree.sessions.push(session)
-      else d.globalSessions.push(session)
+      if (worktree) {
+        const row = findWorktree(d, worktree.id).worktree
+        // The main checkout's sessions belong to the branch it is on (a promote off it takes them along)
+        if (row.isMain && row.branch) session.branch = row.branch
+        row.sessions.push(session)
+      } else d.globalSessions.push(session)
     })
     let ptyId: string
     try {

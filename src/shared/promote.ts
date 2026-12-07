@@ -38,6 +38,21 @@ export interface PromoteSessionInfo {
   carried: boolean
   /** Why not, when it is not: it is closed (promote) or stays in the main checkout (demote) */
   reason?: string
+  /** Demote: it belongs to the default branch (started there), so it stays in the main checkout */
+  kept?: true
+}
+
+/**
+ * Promote with the main checkout on another branch whose sessions are there: that branch moves out to a
+ * worktree of its own (at the default path) first, with the main checkout's sessions that belong to it.
+ */
+export interface PromoteOutgoing {
+  /** The branch the main checkout is on now */
+  branch: string
+  /** Its new worktree */
+  worktreePath: string
+  /** The main checkout's sessions that belong to it: those that can follow move (carried); the others stay */
+  sessions: PromoteSessionInfo[]
 }
 
 /** What a promote or a demote would do, read only (`dryRun: true`); the same checks refuse a real one. */
@@ -75,6 +90,8 @@ export interface PromotePlan {
    */
   overwrittenIgnored: string[]
   overwrittenIgnoredCount: number
+  /** Promote only: the main checkout's branch that moves out to a worktree first, with its sessions */
+  outgoing?: PromoteOutgoing
 }
 
 /** A promote or a demote that went through. */
@@ -90,6 +107,8 @@ export interface PromoteResult {
   notes: string[]
   /** A copy of the carried work kept on the server's disk (named in a note), when a step after the commitment failed */
   recoveryFile?: string
+  /** Promote: the main checkout's previous branch, moved out to a worktree with its sessions (the plan's `outgoing`) */
+  promotedOut?: { worktreeId: string; branch: string; path: string; moved: string[] }
 }
 
 /** `promote.request`: an agent's promote_to_primary asks the project's windows to confirm. */
