@@ -32,6 +32,11 @@
 // with no positions or edge ids (stored off, laid out), the user turning it on, run_workflow running it to succeeded, and an
 // update keeping it on.
 //
+// Run workflow (section 11), saved and run through the server: a parent Run workflow step starts "Child review" with an input from its
+// worktree and waits; the child run is stamped started by the parent run and its command got the input; a workflow naming itself is
+// refused (stored off); on the desktop the parent's run opens the child's ("Open the Child review run") and its head reads
+// "Started by Hand off (workflow)".
+//
 // Prints SERVER WORKFLOWS SMOKE PASS (n checks) or SERVER WORKFLOWS SMOKE FAIL and exits 0 or 1.
 import './smokeGh.mjs'
 import { _electron as electron } from 'playwright-core'
@@ -49,7 +54,8 @@ import { realPath } from '../src/host/pathContainment.ts'
 // W6b's section 5 adds about 45 s (two promotes and returns, an agent settling, and a queued run that may wait for the
 // engine's 10 s poll), W7a's section 6 about 15 s (three agents settling, a quick button), W7b's section 7 about 30 s (two
 // passes of two agents, two findings fixed, a decision answered twice), W7c's section 8 about 5 s (one Global tab, two short
-// runs), to the earlier sections' run, with room left for a slow machine
+// runs), and the Run workflow section 11 about 10 s (a child run waited for, two short saves, one run opened in the UI), to the
+// earlier sections' run, with room left for a slow machine
 const WATCHDOG_MS = 450_000
 const DAEMON_READY_MS = 15_000
 
@@ -751,7 +757,7 @@ try {
     return JSON.parse(r.content[0].text)
   }
   const catalog = await tool('describe_workflow_steps', {})
-  check('describe_workflow_steps lists every step kind', catalog.steps.length, 27)
+  check('describe_workflow_steps lists every step kind', catalog.steps.length, 28)
   check('…and the shell step in full', (await tool('describe_workflow_steps', { kinds: ['action.shell'] })).steps[0].ports, ['next'])
   const built = await tool('save_workflow', {
     workflow: {
@@ -800,6 +806,68 @@ try {
   check('…and a second run uses that worktree as it is', [again.status, again.step?.outputs?.created, again.step?.outputs?.worktreeId], ['succeeded', false, existing.step?.outputs?.worktreeId])
   const fresh = await runCreate('w8/fresh')
   check('a branch nobody has is created', [fresh.status, fresh.step?.inputs?.used], ['succeeded', 'new'])
+
+  // ---- 11. Run workflow: a parent starts a child, waits for it, branches on how it ended ----
+  const subMain = (await project()).repositories[0].worktrees.find((w) => w.isMain)
+  const savedChild = await sdk.request('workflow.save', {
+    projectId,
+    workflow: {
+      name: 'Child review', enabled: true,
+      inputs: [{ key: 'focus', label: 'Focus', type: 'string', required: true }],
+      nodes: [wfNode('trigger', 'trigger.manual', 0, { allowNoWorktree: false }), wfNode('sh', 'action.shell', 280, { command: 'echo reviewing {{ inputs.focus }}' }), wfNode('end', 'logic.end', 560)],
+      edges: [wfEdge('trigger', 'next', 'sh'), wfEdge('sh', 'next', 'end')],
+      settings: { concurrency: 'skip' }
+    }
+  })
+  check('the Child review workflow saves with no problems', savedChild.problems, [])
+  const savedParent = await sdk.request('workflow.save', {
+    projectId,
+    workflow: {
+      name: 'Hand off', enabled: true, inputs: [],
+      nodes: [
+        wfNode('trigger', 'trigger.manual', 0, {}),
+        wfNode('run1', 'action.runWorkflow', 280, { workflowId: savedChild.id, inputs: { focus: '{{ worktree.branch }}' }, wait: true, timeoutMinutes: 2 }),
+        wfNode('ok', 'logic.if', 560, { condition: 'steps.run1.status == "succeeded"' }),
+        wfNode('end', 'logic.end', 840),
+        wfNode('failed', 'logic.end', 840, { outcome: 'failed' })
+      ],
+      edges: [wfEdge('trigger', 'next', 'run1'), wfEdge('run1', 'next', 'ok'), wfEdge('ok', 'true', 'end'), wfEdge('ok', 'false', 'failed')],
+      settings: { concurrency: 'skip' }
+    }
+  })
+  check('the Hand off workflow saves with no problems', savedParent.problems, [])
+  check('the capability for Run workflow is offered', sdk.welcome?.capabilities.includes('workflowSubruns') ?? null, true)
+  const { runId: parentRunId } = await sdk.request('workflow.run', { projectId, workflowId: savedParent.id, worktreeId: subMain.id, inputs: {} })
+  check('the parent run succeeds, after the child it waited for', await until(async () => (await runOf(parentRunId)).status, 'succeeded', 30_000), 'succeeded')
+  const parentDone = await runOf(parentRunId)
+  const run1 = parentDone.steps.find((s) => s.nodeId === 'run1') ?? null
+  check('…Run workflow ended succeeded, with the child run it started', [run1?.status ?? null, run1?.outputs?.status ?? null, typeof run1?.outputs?.runId], ['succeeded', 'succeeded', 'string'])
+  const childRun = run1?.outputs?.runId ? await runOf(run1.outputs.runId) : null
+  check('…the child run is the Child review workflow, started by the parent', [childRun?.workflowId ?? null, childRun?.trigger?.by ?? null, childRun?.startedByRun?.runId ?? null], [savedChild.id, 'workflow', parentRunId])
+  const childOut = childRun?.steps.find((s) => s.nodeId === 'sh')?.outputs?.stdout ?? ''
+  check("…and its command got the parent's input", String(childOut).includes(`reviewing ${subMain.branch ?? 'main'}`), true)
+  // A workflow naming itself: saved (create, then update with its id), the problem answers and it is stored off
+  const selfDraft = (id) => ({
+    ...(id ? { id } : {}),
+    name: 'Starts itself', enabled: true, inputs: [],
+    nodes: [wfNode('trigger', 'trigger.manual', 0, { allowNoWorktree: true }), wfNode('run1', 'action.runWorkflow', 280, { workflowId: id ?? savedChild.id, inputs: {}, wait: false, timeoutMinutes: 2 }), wfNode('end', 'logic.end', 560)],
+    edges: [wfEdge('trigger', 'next', 'run1'), wfEdge('run1', 'next', 'end')],
+    settings: { concurrency: 'skip' }
+  })
+  const selfFirst = await sdk.request('workflow.save', { projectId, workflow: selfDraft(null) })
+  const selfSaved = await sdk.request('workflow.save', { projectId, workflow: selfDraft(selfFirst.id) })
+  check('a workflow that starts itself saves with a problem', selfSaved.problems.filter((p) => p.severity === 'error').map((p) => [p.nodeId, p.message]), [['run1', "a workflow can't start itself"]])
+  check('…and is stored off', (await project()).workflows.find((w) => w.id === selfFirst.id)?.enabled ?? null, false)
+  // The desktop: the parent's run links to the child's, and the child's head says who started it
+  await panel.locator(`.workflow-row[data-workflow="${savedParent.id}"] .ld-row-main`).click()
+  await panel.locator('.workflow-tabs .settings-tab:text-is("Runs")').click()
+  const allRuns = panel.locator('button:has-text("All runs")')
+  if (await allRuns.count()) await allRuns.click()
+  await panel.locator('.workflow-run-open').first().click()
+  const openChild = panel.locator('button:has-text("Open the Child review run")')
+  check('the parent run shows a button to the child run', await until(() => openChild.isVisible(), true), true)
+  await openChild.click()
+  check("the child run's head says it was started by the parent workflow", await until(() => panel.locator('.workflow-run-head .workflow-run-by').textContent().catch(() => null), 'Started by Hand off (workflow)'), 'Started by Hand off (workflow)')
 
   check('no page errors', pageErrors, [])
   check('no error dialogs', (await app.evaluate(() => globalThis.__dialogs)).filter((d) => d.type === 'error'), [])
