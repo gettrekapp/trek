@@ -10,16 +10,20 @@ import {
   arrangeTiles,
   boundsOnScreen,
   capLabel,
+  cascadeBounds,
+  claimSlot,
   decideOpen,
   initialFromTarget,
   isTargetId,
   MAX_TARGET_ID,
   MIN_WINDOW_HEIGHT,
   MIN_WINDOW_WIDTH,
+  mostRecent,
   parseOpenWindows,
   routeSelect,
   sameTarget,
   serializeOpenWindow,
+  slotTitle,
   type OpenWindowEntry,
   type ServerTarget,
   type WindowBounds
@@ -48,8 +52,14 @@ interface PendingClose {
 interface WindowState {
   win: BrowserWindow
   id: number
-  /** The server project the window holds; a target is claimed by at most one window. */
+  /** The server project the window holds; several windows may hold one, each in its own slot. */
   target: ServerTarget | null
+  /** Which of its project's windows this is (0 first): its title's number and its pin. 0 when empty. */
+  slot: number
+  /** When the window last had focus, as a count of focus events: the most recent holder is shown first. */
+  focusedAt: number
+  /** The name the renderer last reported, so the title can be built again with the slot. */
+  reportedName: string
   initial: { server: ReturnType<typeof initialFromTarget>; menu: InitialWindowState['menu'] } | null
   /** The renderer is listening, so closing has to ask it first. */
   rendererReady: boolean
@@ -63,6 +73,9 @@ interface WindowState {
 }
 
 const windows = new Map<number, WindowState>()
+
+/** Grows with each window focus: the order windows were used in. */
+let focusCount = 0
 
 export function windowHasProject(contents: WebContents): boolean {
   return windows.get(contents.id)?.target != null
@@ -79,8 +92,18 @@ export function showStartView(contents: WebContents, view: NonNullable<InitialWi
   else state.initial = { server: null, ...state.initial, menu: view }
 }
 
+function windowsHolding(target: ServerTarget): WindowState[] {
+  return [...windows.values()].filter((state) => state.target !== null && sameTarget(state.target, target))
+}
+
+/** The project's most recently focused window, if any holds it. */
 function windowHolding(target: ServerTarget): WindowState | undefined {
-  return [...windows.values()].find((state) => state.target !== null && sameTarget(state.target, target))
+  return mostRecent(windowsHolding(target))
+}
+
+/** The slots the project's windows use, leaving out `except`. */
+function slotsOf(target: ServerTarget, except?: WindowState): number[] {
+  return windowsHolding(target).flatMap((s) => (s === except ? [] : [s.slot]))
 }
 
 export function focusWindow(win: BrowserWindow): void {
@@ -132,7 +155,7 @@ export function focusedWindowTarget(): {
 
 /**
  * Shows a session of a server project (attention: a notification or a menu
- * entry was clicked): the window holding the project is focused and told to
+ * entry was clicked): the project's most recently focused window is focused and told to
  * select it, or a new window opens on the project and selects it once loaded.
  * Not recorded as a recent: the user did not pick the project.
  */
@@ -149,14 +172,14 @@ export function showServerSession(serverEntryId: string, projectId: string, sele
       holder!.pendingSelect = select
       return
     case 'open': {
-      const win = createWindow({ initialTarget: target, bounds: pinFor(target) ?? undefined })
+      const win = createWindow({ initialTarget: target })
       windows.get(win.webContents.id)!.pendingSelect = select
     }
   }
 }
 
 /**
- * Opens a server project: focuses the window that holds it, takes `sender` when that window is
+ * Opens a server project: focuses its most recently focused window, takes `sender` when the sender is
  * empty (`opened: true`: its renderer switches to the project, told by the IPC reply, or by
  * `window:showServer` with `announce`), or opens a new window (at `bounds`, when given).
  * `sender` null always means a new window. Recorded as a recent.
@@ -193,13 +216,13 @@ export async function openServerTarget(
       focusWindow(holder!.win)
       return { opened: false }
     case 'new-window':
-      createWindow({ initialTarget: target, bounds: pinFor(target) ?? opts.bounds })
+      createWindow({ initialTarget: target, bounds: opts.bounds })
       await remember()
       return { opened: false }
     case 'use-sender': {
       claimTarget(sender!, target)
-      // An empty window taking a pinned project goes to the project's pin.
-      const pin = pinFor(target)
+      // An empty window taking a pinned project goes to its slot's pin.
+      const pin = state ? pinFor(target, state.slot) : null
       if (pin && state) placeWindow(state.win, pin)
       // A main-side open (an import): the window hears it here, not from an IPC reply.
       if (opts.announce) sender!.send('window:showServer', { serverEntryId: target.serverEntryId, projectId: target.projectId })
@@ -212,6 +235,7 @@ export async function openServerTarget(
 function claimTarget(contents: WebContents, target: ServerTarget): void {
   const state = windows.get(contents.id)
   if (!state) return
+  state.slot = claimSlot(undefined, slotsOf(target, state))
   state.target = target
   schedulePersist()
 }
@@ -241,12 +265,23 @@ function guardNavigation(contents: WebContents): void {
 }
 
 export function createWindow(
-  opts: { initialTarget?: ServerTarget; menu?: InitialWindowState['menu']; bounds?: WindowBounds; sidebarHidden?: boolean } = {}
+  opts: {
+    initialTarget?: ServerTarget
+    /** The slot a restored window had; another window holding it, or none given, means the lowest free. */
+    slot?: number
+    menu?: InitialWindowState['menu']
+    /** Where the window goes when its slot has no pin (and where an empty window goes). */
+    bounds?: WindowBounds
+    sidebarHidden?: boolean
+  } = {}
 ): BrowserWindow {
+  const target = opts.initialTarget ?? null
+  const slot = target ? claimSlot(opts.slot, slotsOf(target)) : 0
+  const bounds = (target && pinFor(target, slot)) ?? opts.bounds
   const win = new BrowserWindow({
     width: 1400,
     height: 900,
-    ...opts.bounds,
+    ...bounds,
     minWidth: MIN_WINDOW_WIDTH,
     minHeight: MIN_WINDOW_HEIGHT,
     title: 'Trek Dev',
@@ -265,8 +300,11 @@ export function createWindow(
   const state: WindowState = {
     win,
     id: win.webContents.id,
-    target: opts.initialTarget ?? null,
-    initial: { server: initialFromTarget(opts.initialTarget ?? null), menu: opts.menu ?? null },
+    target,
+    slot,
+    focusedAt: ++focusCount,
+    reportedName: '',
+    initial: { server: initialFromTarget(target), menu: opts.menu ?? null },
     rendererReady: false,
     pendingSelect: null,
     sidebarHidden: opts.sidebarHidden === true,
@@ -290,6 +328,9 @@ export function createWindow(
   })
   win.on('resize', schedulePersist)
   win.on('move', schedulePersist)
+  win.on('focus', () => {
+    state.focusedAt = ++focusCount
+  })
 
   guardNavigation(win.webContents)
 
@@ -393,6 +434,7 @@ let persistTimer: ReturnType<typeof setTimeout> | null = null
 function entryFor(state: WindowState, target: ServerTarget): OpenWindowEntry<ServerTarget> {
   const entry: OpenWindowEntry<ServerTarget> = { target, bounds: state.win.getNormalBounds() }
   if (state.sidebarHidden) entry.sidebarHidden = true
+  if (state.slot > 0) entry.slot = state.slot
   return entry
 }
 
@@ -445,12 +487,13 @@ export async function restoreWindows(): Promise<number> {
   const onDisk: string[] = []
   for (const path of files) if (await access(path).then(() => true, () => false)) onDisk.push(path)
   if (onDisk.length > 0) await keepRecentFiles(onDisk).catch((err) => console.warn('[windows] could not keep the unrestored files in the recents:', err))
-  for (const { target, bounds, sidebarHidden } of entries) {
+  for (const { target, bounds, sidebarHidden, slot } of entries) {
     // A server window comes back even if its entry is gone: it shows "Server removed".
+    // A pin for its slot on this monitor setup wins over where the window was at quit (createWindow).
     const win = createWindow({
       initialTarget: target,
-      // A pin on this monitor setup wins over where the window was at quit.
-      bounds: pinFor(target) ?? (bounds && boundsOnScreen(bounds, workAreas) ? bounds : undefined),
+      slot,
+      bounds: bounds && boundsOnScreen(bounds, workAreas) ? bounds : undefined,
       sidebarHidden
     })
     restored++
@@ -497,29 +540,43 @@ function stateOf(win: BaseWindow | undefined | null): WindowState | undefined {
 }
 
 /**
- * Window → Snap Back: every open pinned window goes back to its pin. Unpinned windows stay, and,
+ * Window → Snap Back: every open pinned window goes back to its slot's pin. Unpinned windows stay, and,
  * as with Arrange Windows, a minimised or full-screen window is left as it is.
  */
 export function snapBack(): void {
   for (const state of windows.values()) {
     if (!state.target || state.win.isDestroyed() || state.win.isMinimized() || state.win.isFullScreen()) continue
-    const pin = pinFor(state.target)
+    const pin = pinFor(state.target, state.slot)
     if (pin) placeWindow(state.win, pin)
   }
 }
 
-/** Window → Pin Window Here: pins the window's project to its spot, snapped to the grid, and moves it onto the snapped spot. */
+/** Window → Pin Window Here: pins the window's slot to its spot, snapped to the grid, and moves it onto the snapped spot. */
 export function pinWindow(win: BaseWindow | undefined | null): void {
   const state = stateOf(win)
   if (!state?.target || state.win.isDestroyed()) return
   const bounds = state.win.isMaximized() || state.win.isFullScreen() ? state.win.getNormalBounds() : state.win.getBounds()
-  placeWindow(state.win, pinAt(state.target, bounds))
+  placeWindow(state.win, pinAt(state.target, bounds, state.slot))
 }
 
-/** Window → Unpin Window: the project opens where it was last again. */
+/** Window → Unpin Window: removes its slot's pin, so the window opens where it was last again. */
 export function unpinWindow(win: BaseWindow | undefined | null): void {
   const state = stateOf(win)
-  if (state?.target) unpin(state.target)
+  if (state?.target) unpin(state.target, state.slot)
+}
+
+// ---- Duplicating -----------------------------------------------------------
+
+/**
+ * Window → Duplicate Window: another window on the focused window's project, in the project's
+ * lowest free slot, at that slot's pin or just below and right of the window. Nothing for an
+ * empty window. Not a recent: the user did not pick a project.
+ */
+export function duplicateWindow(win: BaseWindow | undefined | null): void {
+  const state = stateOf(win)
+  if (!state?.target || state.win.isDestroyed()) return
+  const workAreas = screen.getAllDisplays().map((d) => d.workArea)
+  createWindow({ initialTarget: state.target, bounds: cascadeBounds(state.win.getNormalBounds(), workAreas) })
 }
 
 // ---- IPC -------------------------------------------------------------------
@@ -542,7 +599,9 @@ export function registerWindowHandlers(): void {
 
   ipcMain.on('window:reportTitle', (event, name: unknown) => {
     const state = windows.get(event.sender.id)
-    if (state && !state.win.isDestroyed()) state.win.setTitle(capLabel(name) || 'Trek Dev')
+    if (!state || state.win.isDestroyed()) return
+    state.reportedName = capLabel(name)
+    state.win.setTitle(slotTitle(state.reportedName, state.target ? state.slot : 0))
   })
 
   ipcMain.on('window:setSidebarHidden', (event, hidden: unknown) => {
@@ -557,6 +616,8 @@ export function registerWindowHandlers(): void {
     const state = windows.get(event.sender.id)
     if (!state?.target) return
     state.target = null
+    state.slot = 0
+    state.reportedName = ''
     if (!state.win.isDestroyed()) state.win.setTitle('Trek Dev')
     schedulePersist()
   })

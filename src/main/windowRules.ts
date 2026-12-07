@@ -1,6 +1,9 @@
 export type OpenDecision = 'focus-existing' | 'new-window' | 'use-sender'
 
-/** Where a project opens. Opening never replaces a project, so it never kills sessions. */
+/**
+ * Where a project opens. Opening never replaces a project, so it never kills sessions.
+ * focus-existing: a window holds the project (the most recently focused one is shown).
+ */
 export function decideOpen(senderHasProject: boolean, fileAlreadyOpen: boolean): OpenDecision {
   if (fileAlreadyOpen) return 'focus-existing'
   return senderHasProject ? 'new-window' : 'use-sender'
@@ -204,7 +207,7 @@ export function initialFromTarget(target: ServerTarget | null): { serverEntryId:
 
 /**
  * Where a "show this session" request (a click on a notification or a menu
- * entry) goes: to the window holding the project if its renderer is listening
+ * entry) goes: to the project's most recently focused window if its renderer is listening
  * (`send`), kept for that window's `window:takeInitial` while it is still
  * loading (`queue`), or to a new window for the project, which takes it with
  * its initial state (`open`).

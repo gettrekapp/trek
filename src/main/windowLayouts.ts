@@ -41,21 +41,21 @@ export function currentDisplays(): DisplayInfo[] {
   return screen.getAllDisplays().map((d) => toInfo(d, primaryId))
 }
 
-/** Where a pinned project opens now, or null when it has no pin on this monitor setup. */
-export function pinFor(target: ServerTarget): WindowBounds | null {
-  return pinnedBounds(current, currentDisplays(), target)
+/** Where a project's window in `slot` opens now, or null when it has no pin on this monitor setup. */
+export function pinFor(target: ServerTarget, slot = 0): WindowBounds | null {
+  return pinnedBounds(current, currentDisplays(), target, slot)
 }
 
-/** Pins the project to its window's spot (snapped to the grid) and returns the snapped bounds. */
-export function pinAt(target: ServerTarget, bounds: WindowBounds): WindowBounds {
+/** Pins a project's window in `slot` to its spot (snapped to the grid) and returns the snapped bounds. */
+export function pinAt(target: ServerTarget, bounds: WindowBounds, slot = 0): WindowBounds {
   const displayId = screen.getDisplayMatching(bounds).id
-  const result = pinWindowAt(current, currentDisplays(), target, bounds, displayId, new Date().toISOString())
+  const result = pinWindowAt(current, currentDisplays(), target, bounds, displayId, new Date().toISOString(), slot)
   save(result.file)
   return result.bounds
 }
 
-export function unpin(target: ServerTarget): void {
-  const next = clearPin(current, currentDisplays(), target, new Date().toISOString())
+export function unpin(target: ServerTarget, slot = 0): void {
+  const next = clearPin(current, currentDisplays(), target, new Date().toISOString(), slot)
   if (next !== current) save(next)
 }
 
