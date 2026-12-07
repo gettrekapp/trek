@@ -197,7 +197,7 @@ export const STEP_DOCS: Record<NodeKind, NodeDoc> = {
       field('url', 'template', true, 'The pull request\'s URL'),
       field('watch', 'boolean', false, 'true: the server follows its checks and reviews')
     ],
-    example: { url: 'https://github.com/acme/app/pull/12', watch: true }
+    example: { url: 'https://git.example.com/acme/app/pull/12', watch: true }
   },
   'action.setTicketStatus': {
     summary: "Sets the linked ticket's status in the ticket provider (needs a provider that can write).",
