@@ -132,7 +132,7 @@ export function applyActivity(camp: Camp, e: ActivityEvent, now: number, rules: 
     release(camp, e.terminalId, now)
     return out
   }
-  trailEvent(camp, e, now)
+  const summited = trailEvent(camp, e, now)
   stampActive(camp, e.projectId, now)
   switch (e.kind) {
     case 'session.started':
@@ -183,6 +183,12 @@ export function applyActivity(camp: Camp, e: ActivityEvent, now: number, rules: 
       break
     case 'pr.checks':
       if (e.result === 'passed') pay(camp, { key: `checks:${e.url}:${e.headSha}`, wood: WOOD.checksPassed, markers: 0, source: 'outcomes', reason: 'checks passed' }, out, now)
+      break
+    case 'worktree.removed':
+      // A local merge summited its trail (no pull request): paid like a merged one, once (its key)
+      if (summited && pay(camp, { key: `merged:${e.projectId}:${e.worktreeId}`, wood: WOOD.merged, markers: 1, source: 'outcomes', reason: 'summit: branch merged' }, out, now)) {
+        camp.summits++
+      }
       break
     case 'pr.ended':
       // Paid once (its key), so each summit is noted, and counted toward the cairn, once

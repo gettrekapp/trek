@@ -751,6 +751,23 @@ test('trails (3c): a worktree event reconciles its project; a removed worktree t
   assert.throws(() => inst.handlers.trailLog({}, {}), (err) => err.code === 'BAD_REQUEST')
 })
 
+test('trails: a worktree removed with its branch merged (a local merge) summits its trail, pays once and sends summit', async (t) => {
+  const worktrees = { m: MAIN_W, w: W }
+  const h = fakeHost(t, { worktrees })
+  const { inst, c } = pastGrace(t, h)
+  assert.equal((await inst.handlers.state({ projectId: 'p' }, { projectId: 'p', caller: 'c' })).trails.length, 1)
+  h.fire({ kind: 'worktree.head', projectId: 'p', at: c.now, repoId: 'r', worktreeId: 'w', branch: 'b', from: 'x', to: 'y' })
+  c.now += 5
+  delete worktrees.w
+  const removed = { kind: 'worktree.removed', projectId: 'p', at: c.now, repoId: 'r', worktreeId: 'w', branch: 'b', merged: true }
+  h.fire(removed)
+  h.fire(removed)
+  const snap = await inst.handlers.state({}, {})
+  assert.deepEqual([snap.trails, snap.summits], [[], 1])
+  assert.deepEqual((await inst.handlers.trailLog({ projectId: 'p' }, {})).log.map((r) => [r.branch, r.result]), [['b', 'summited']])
+  assert.deepEqual(h.emitted.filter(([e]) => e === 'summit'), [['summit', { projectId: 'p', worktreeId: 'w', branch: 'b' }]])
+})
+
 test("trails (3c): a window's state naming its project reconciles it once; the 10-minute tick turns back a gone project's trails and leaves a project with the plugin off as it is", async (t) => {
   const h = fakeHost(t, { worktrees: { m: MAIN_W, w: W } })
   const { inst, c } = pastGrace(t, h)
