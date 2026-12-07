@@ -34,7 +34,7 @@ import { activeTicketProviders, parseTicketInput, pluginOn, ticketView } from '.
 import { COLIMA_MANIFEST } from '../plugins/colima/manifest.ts'
 import { GITHUB_MANIFEST } from '../plugins/github/manifest.ts'
 import { activePrProviders } from '../apps/mobile/src/logic/pullRequests.ts'
-import { UNTAGGED, cleanTagFilter, matchesTagFilter, tagFilterLabel, tagFilterOptions, toggledTagFilter } from '../apps/mobile/src/logic/worktreeFilter.ts'
+import { UNTAGGED, cleanTagFilter, cycledTagFilter, matchesTagFilter, tagFilterLabel, tagFilterMode, tagFilterOptions } from '../apps/mobile/src/logic/worktreeFilter.ts'
 import { TEARDOWN_UNCHECKED, teardownBlocker, teardownPlan } from '../apps/mobile/src/state/teardown.ts'
 import { defaultTeardown, promoteTeardownFailure, teardownFailed, teardownNote, teardownSentence, withTeardownBypass } from '../src/shared/teardown.ts'
 import { branchLine, branchParts, repoFolder, worktreeOnBranch } from '../apps/mobile/src/logic/worktreeList.ts'
@@ -3140,7 +3140,7 @@ test('tag filter: the options are the workflow tags, the custom tags and Untagge
   assert.deepEqual(tagFilterOptions({}).custom, [])
 })
 
-test('tag filter: a worktree matches any picked tag', () => {
+test('tag filter: a worktree matches any included tag and no excluded one', () => {
   const settings = {
     worktreeTags: [{ id: 'wip', name: 'WIP', color: '#111' }, { id: 'rev', name: 'Review', color: '#333' }],
     customTags: [{ id: 'fe', name: 'frontend', color: '#222' }]
@@ -3154,35 +3154,54 @@ test('tag filter: a worktree matches any picked tag', () => {
     }
   }
   const wt = (branch) => ({ branch })
+  const inc = (...ids) => ids.map((id) => ({ id, mode: 'include' }))
+  const exc = (...ids) => ids.map((id) => ({ id, mode: 'exclude' }))
   assert.equal(matchesTagFilter(settings, repo, wt('a'), []), true, 'no filter: all')
-  assert.equal(matchesTagFilter(settings, repo, wt('a'), ['wip']), true)
-  assert.equal(matchesTagFilter(settings, repo, wt('b'), ['wip']), false)
-  assert.equal(matchesTagFilter(settings, repo, wt('b'), ['wip', 'rev']), true, 'any of them')
-  assert.equal(matchesTagFilter(settings, repo, wt('a'), ['fe']), true, 'a custom tag')
-  assert.equal(matchesTagFilter(settings, repo, wt('d'), ['fe']), true)
+  assert.equal(matchesTagFilter(settings, repo, wt('a'), inc('wip')), true)
+  assert.equal(matchesTagFilter(settings, repo, wt('b'), inc('wip')), false)
+  assert.equal(matchesTagFilter(settings, repo, wt('b'), inc('wip', 'rev')), true, 'any of them')
+  assert.equal(matchesTagFilter(settings, repo, wt('a'), inc('fe')), true, 'a custom tag')
+  assert.equal(matchesTagFilter(settings, repo, wt('d'), inc('fe')), true)
   // Untagged: no workflow tag the project still has.
-  assert.equal(matchesTagFilter(settings, repo, wt('c'), [UNTAGGED]), true)
-  assert.equal(matchesTagFilter(settings, repo, wt('d'), [UNTAGGED]), true)
-  assert.equal(matchesTagFilter(settings, repo, wt('a'), [UNTAGGED]), false)
-  assert.equal(matchesTagFilter(settings, repo, wt('none'), [UNTAGGED]), true, 'no branch data')
-  assert.equal(matchesTagFilter(settings, repo, { branch: undefined }, [UNTAGGED]), true, 'detached')
-  assert.equal(matchesTagFilter(settings, repo, { branch: undefined }, ['wip']), false)
+  assert.equal(matchesTagFilter(settings, repo, wt('c'), inc(UNTAGGED)), true)
+  assert.equal(matchesTagFilter(settings, repo, wt('d'), inc(UNTAGGED)), true)
+  assert.equal(matchesTagFilter(settings, repo, wt('a'), inc(UNTAGGED)), false)
+  assert.equal(matchesTagFilter(settings, repo, wt('none'), inc(UNTAGGED)), true, 'no branch data')
+  assert.equal(matchesTagFilter(settings, repo, { branch: undefined }, inc(UNTAGGED)), true, 'detached')
+  assert.equal(matchesTagFilter(settings, repo, { branch: undefined }, inc('wip')), false)
   // A custom tag id the project no longer has does not match.
-  assert.equal(matchesTagFilter(settings, repo, wt('d'), ['gone-custom']), false)
+  assert.equal(matchesTagFilter(settings, repo, wt('d'), inc('gone-custom')), false)
+  // Excluded only: every worktree but those with the tag.
+  assert.equal(matchesTagFilter(settings, repo, wt('a'), exc('wip')), false)
+  assert.equal(matchesTagFilter(settings, repo, wt('b'), exc('wip')), true)
+  assert.equal(matchesTagFilter(settings, repo, wt('d'), exc('wip')), true)
+  assert.equal(matchesTagFilter(settings, repo, wt('a'), exc('fe')), false, 'a custom tag')
+  assert.equal(matchesTagFilter(settings, repo, wt('c'), exc(UNTAGGED)), false)
+  assert.equal(matchesTagFilter(settings, repo, wt('b'), exc(UNTAGGED)), true)
+  // Both: an included tag and no excluded one.
+  assert.equal(matchesTagFilter(settings, repo, wt('a'), [...inc('wip'), ...exc('fe')]), false, 'excluded wins')
+  assert.equal(matchesTagFilter(settings, repo, wt('d'), [...inc(UNTAGGED), ...exc('fe')]), false)
+  assert.equal(matchesTagFilter(settings, repo, wt('c'), [...inc(UNTAGGED), ...exc('fe')]), true)
 })
 
-test('tag filter: ids of deleted tags drop out, picking toggles, and the label', () => {
+test('tag filter: ids of deleted tags drop out, a tap cycles none → include → exclude → none, and the label', () => {
   const settings = {
     worktreeTags: [{ id: 'wip', name: 'WIP', color: '#111' }],
     customTags: [{ id: 'fe', name: 'frontend', color: '#222' }]
   }
-  assert.deepEqual(cleanTagFilter(settings, ['wip', 'gone', UNTAGGED, 'fe']), ['wip', UNTAGGED, 'fe'])
-  assert.deepEqual(toggledTagFilter(['wip'], 'fe'), ['wip', 'fe'])
-  assert.deepEqual(toggledTagFilter(['wip', 'fe'], 'wip'), ['fe'])
+  const e = (id, mode = 'include') => ({ id, mode })
+  assert.deepEqual(cleanTagFilter(settings, [e('wip'), e('gone'), e(UNTAGGED, 'exclude'), e('fe')]), [e('wip'), e(UNTAGGED, 'exclude'), e('fe')])
+  assert.deepEqual(cycledTagFilter([e('wip')], 'fe'), [e('wip'), e('fe')], 'none → include')
+  assert.deepEqual(cycledTagFilter([e('wip'), e('fe')], 'wip'), [e('wip', 'exclude'), e('fe')], 'include → exclude, in place')
+  assert.deepEqual(cycledTagFilter([e('wip', 'exclude'), e('fe')], 'wip'), [e('fe')], 'exclude → none')
+  assert.equal(tagFilterMode([e('wip', 'exclude')], 'wip'), 'exclude')
+  assert.equal(tagFilterMode([e('wip')], 'fe'), undefined)
   assert.deepEqual(tagFilterLabel(settings, []), { text: 'Tag: All', colors: [] })
-  assert.deepEqual(tagFilterLabel(settings, ['wip']), { text: 'Tag: WIP', colors: ['#111'] })
-  assert.deepEqual(tagFilterLabel(settings, [UNTAGGED]), { text: 'Tag: Untagged', colors: [] })
-  assert.deepEqual(tagFilterLabel(settings, ['wip', 'fe', UNTAGGED]), { text: 'Tag: 3 tags', colors: ['#111', '#222'] })
+  assert.deepEqual(tagFilterLabel(settings, [e('wip')]), { text: 'Tag: WIP', colors: ['#111'] })
+  assert.deepEqual(tagFilterLabel(settings, [e('wip', 'exclude')]), { text: 'Tag: not WIP', colors: ['#111'] })
+  assert.deepEqual(tagFilterLabel(settings, [e(UNTAGGED)]), { text: 'Tag: Untagged', colors: [] })
+  assert.deepEqual(tagFilterLabel(settings, [e(UNTAGGED, 'exclude')]), { text: 'Tag: not Untagged', colors: [] })
+  assert.deepEqual(tagFilterLabel(settings, [e('wip'), e('fe', 'exclude'), e(UNTAGGED)]), { text: 'Tag: 3 tags', colors: ['#111', '#222'] })
 })
 
 test('updates: when the phone checks for an over-the-air update', () => {

@@ -1471,6 +1471,15 @@ button:disabled {
   font-size: 11px;
 }
 
+/* An excluded tag in the Tag filter menu: muted, with a red ✕ in place of the ✓. */
+.tag-menu-item.excluded {
+  color: var(--text-muted);
+}
+
+.tag-check.tag-excluded {
+  color: var(--danger);
+}
+
 .tag-dot {
   width: 8px;
   height: 8px;
