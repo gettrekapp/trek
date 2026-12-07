@@ -49,7 +49,7 @@ test('childInputs renders text and coerces by the input type', () => {
   const render = (t) => t.replace('{{ x }}', 'X')
   assert.deepEqual(childInputs(defs, { title: 'Fix {{ x }}', count: ' 3 ', deep: 'TRUE', mode: ' dev ', empty: '  ', extra: 'ignored' }, render), { title: 'Fix X', count: 3, deep: true, mode: 'dev' })
   assert.deepEqual(childInputs(defs, { count: 4, deep: false }, render), { count: 4, deep: false })
-  assert.deepEqual(childInputs(defs, undefined, render), {})
+  assert.deepEqual(childInputs(defs, undefined, render), { deep: false })
   assert.throws(() => childInputs(defs, { count: 'many' }, render), /Count: "many" isn't a number/)
   assert.throws(() => childInputs(defs, { deep: 'maybe' }, render), /Deep: "maybe" isn't true or false/)
 })
@@ -130,4 +130,15 @@ test('the workflowSubruns capability is offered and is a client feature', () => 
   assert.equal(CAPABILITY.workflowSubruns, 'workflowSubruns')
   assert.ok(STATIC_CAPABILITIES.includes('workflowSubruns'))
   assert.ok(FEATURE_NAMES.includes('workflowSubruns'))
+})
+
+test('a yes/no input left out is false, and is not "Fill"ed', () => {
+  const defs = [{ key: 'deep', label: 'Deep', type: 'boolean', required: true }]
+  assert.deepEqual(childInputs(defs, {}, (t) => t), { deep: false })
+  assert.deepEqual(childInputs(defs, { deep: '  ' }, (t) => t), { deep: false })
+  assert.deepEqual(childInputs(defs, { deep: true }, (t) => t), { deep: true })
+  const target = { id: 'w2', name: 'Review', inputs: defs, nodes: [{ kind: 'trigger.manual', config: {} }] }
+  const r = workflowRefsOf({ workflows: [target] })
+  const nodes = [{ id: 'run1', kind: 'action.runWorkflow', position: { x: 0, y: 0 }, config: { workflowId: 'w2', inputs: {} } }]
+  assert.deepEqual(referenceProblems(nodes, r, 'w1').map((p) => p.message), [])
 })

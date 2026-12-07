@@ -349,7 +349,8 @@ function runWorkflowProblems(nodeId: string, c: Record<string, unknown>, workflo
   for (const d of target.inputs) {
     const v = given[d.key]
     const empty = v === undefined || (typeof v === 'string' && v.trim() === '')
-    if (empty && d.required) out.push(err(`Fill ${d.label}: ${target.name} needs it`, nodeId, { field: `inputs.${d.key}` }))
+    if (empty && d.required && d.type !== 'boolean') out.push(err(`Fill ${d.label}: ${target.name} needs it`, nodeId, { field: `inputs.${d.key}` }))
+    else if (empty) continue
     else if (d.type === 'enum' && typeof v === 'string' && !v.includes('{{') && v.trim() !== '' && !(d.options ?? []).includes(v.trim())) {
       out.push(err(`${d.label} must be one of ${(d.options ?? []).join(', ')}`, nodeId, { field: `inputs.${d.key}` }))
     }

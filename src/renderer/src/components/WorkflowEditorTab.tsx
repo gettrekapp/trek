@@ -56,7 +56,7 @@ function EditorBody({ workflow, offline, visible }: Props): React.JSX.Element {
   // what only this window knows: whether Jev and the chosen agents can answer (decideProblems). The server doesn't
   // check those: it doesn't refuse Turn it on for them, and the step fails when it runs instead (spec §2).
   const problems = useMemo(() => {
-    const draft = { inputs: workflow.inputs, ...state.graph }
+    const draft = { id: workflow.id, inputs: workflow.inputs, ...state.graph }
     const own = validateWorkflow(draft, refs)
     return decide ? [...own, ...decideProblems(draft, decide)] : own
   }, [workflow.inputs, state.graph, decide, refs])

@@ -252,6 +252,7 @@ function RunView({ runId, workflowId, timeZone, offline, visible, label, onBack 
   const detail = run ? triggerDetailText(run.trigger, timeZone) : null
   /** W4a: the agent that cancelled it over MCP; null otherwise */
   const cancelledBy = run ? cancelledByText(run) : null
+  const parent = run ? parentRunOf(run) : null
 
   return (
     <div className="workflow-run-view" ref={rootRef}>
@@ -277,9 +278,9 @@ function RunView({ runId, workflowId, timeZone, offline, visible, label, onBack 
               </button>
             )}
           </div>
-          {parentRunOf(run) && (
-            <button type="button" className="link-button" onClick={() => showWorkflow(parentRunOf(run)!.workflowId, parentRunOf(run)!.runId)}>
-              {parentRunOf(run)!.label}
+          {parent && (
+            <button type="button" className="link-button" onClick={() => showWorkflow(parent.workflowId, parent.runId)}>
+              {parent.label}
             </button>
           )}
           {run.error && <div className="error-text">{run.error}</div>}

@@ -8,7 +8,7 @@ const PLAIN_NUMBER = /^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/
 
 /**
  * The target's inputs from the step's `inputs` (key → template text, or a number / yes-no literal): text is rendered,
- * then read by the input's type (number, true/false, an enum option trimmed). Empty and absent values are left out
+ * then read by the input's type (number, true/false, an enum option trimmed). Empty and absent values are left out (a yes/no input becomes false)
  * (the engine's checkRunInputs then says when a required one is missing); keys the target doesn't declare are ignored.
  * Throws an Error naming the input's label when a value can't be its type.
  */
@@ -23,10 +23,17 @@ export function childInputs(defs: readonly WorkflowInput[], given: unknown, rend
       else throw new Error(`${d.label}: ${String(v)} isn't ${d.type === 'boolean' ? 'true or false' : d.type === 'number' ? 'a number' : d.type === 'enum' ? 'one of the options' : 'text'}`)
       continue
     }
-    if (typeof v !== 'string') continue
+    if (typeof v !== 'string') {
+      // A checkbox has no "not given" (the Run by hand form sends false)
+      if (d.type === 'boolean') out[d.key] = false
+      continue
+    }
     const text = render(v)
     const t = text.trim()
-    if (t === '') continue
+    if (t === '') {
+      if (d.type === 'boolean') out[d.key] = false
+      continue
+    }
     if (d.type === 'string') out[d.key] = text
     else if (d.type === 'enum') out[d.key] = t
     else if (d.type === 'number') {

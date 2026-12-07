@@ -1275,7 +1275,7 @@ function RunWorkflowFields({ node, scope, disabled, set }: KindProps): React.JSX
         <span className="wf-field-hint muted">Starts it on this run's worktree. Only Run by hand workflows can be started by another.</span>
       </label>
       {target?.inputs.map((d) =>
-        d.type === 'boolean' ? (
+        d.type === 'boolean' && typeof given[d.key] !== 'string' ? (
           <label key={d.key} className="wf-check">
             <input type="checkbox" checked={given[d.key] === true || given[d.key] === 'true'} disabled={disabled} onChange={(e) => setInput(d.key, e.target.checked)} />
             {d.label}
@@ -1288,6 +1288,7 @@ function RunWorkflowFields({ node, scope, disabled, set }: KindProps): React.JSX
             </span>
             <select value={text(given[d.key])} disabled={disabled} onChange={(e) => setInput(d.key, e.target.value)}>
               <option value="">{d.required ? 'Choose one' : 'None'}</option>
+              {text(given[d.key]) !== '' && !(d.options ?? []).includes(text(given[d.key])) && <option value={text(given[d.key])}>{text(given[d.key])}</option>}
               {(d.options ?? []).map((o) => (
                 <option key={o} value={o}>
                   {o}
