@@ -28,7 +28,7 @@ export const STEP_STATUS_WORDS: Record<StepStatus, string> = {
 }
 
 /** Who started a run, in the History page's words (historyText.ts actorLabel) */
-export const STARTED_BY_WORDS: Record<WorkflowRunSummary['by'], string> = { user: 'You', mcp: 'MCP', trek: 'Trek', schedule: 'Schedule', pr: 'PR event', task: 'Task', ticket: 'Ticket' }
+export const STARTED_BY_WORDS: Record<WorkflowRunSummary['by'], string> = { user: 'You', mcp: 'MCP', trek: 'Trek', schedule: 'Schedule', pr: 'PR event', task: 'Task', ticket: 'Ticket', workflow: 'Workflow' }
 
 /** Who started it: a summary's `by`, or a full run's `trigger.by` (a newer server's unknown `by` as it is) */
 export function byLabel(r: Pick<WorkflowRunSummary, 'by'> | Pick<WorkflowRun, 'trigger'>): string {

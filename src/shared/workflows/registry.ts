@@ -3,7 +3,7 @@
 import type { DecideOption, NodeKind, PrTriggerEvent, PropertyType, RequestOption, TriggerKind, WorkflowNode, WorkflowProblem } from '../model/workflows.ts'
 import {
   AGENT_KEY_RE, AGENT_WHERE, DECIDE_KEY_RE, DECIDE_LIMITS, DECIDE_RESERVED_KEYS, FINDING_SEVERITIES, MAX_DECIDE_STATE, MAX_PR_COMMENT, MAX_REQUEST_LABEL, MAX_TICKET_STATUS, MAX_TICKET_TRIGGER_STATUSES,
-  PR_TRIGGER_EVENTS, QUICK_BUTTON_WHERE, REQUEST_LIMITS, REQUEST_RESERVED_KEYS, REQUEST_TIMEOUT_LIMITS, START_AGENTS_LIMITS, TRIGGER_KINDS,
+  PR_TRIGGER_EVENTS, QUICK_BUTTON_WHERE, REQUEST_LIMITS, REQUEST_RESERVED_KEYS, REQUEST_TIMEOUT_LIMITS, RUN_WORKFLOW_STATUSES, START_AGENTS_LIMITS, TRIGGER_KINDS,
   WORK_FINDINGS_DEFAULT_SEVERITIES, WORK_FINDINGS_WHERE
 } from '../model/workflows.ts'
 import { minGapOk, nextSlot, parseCron, validTimeZone, type CronSpec } from '../cron.ts'
@@ -424,6 +424,15 @@ function checkWorkFindings(c: Record<string, unknown>): WorkflowProblem[] {
   return problems
 }
 
+/** Run workflow's own values (validate.ts checks the target against the project's workflows) */
+function checkRunWorkflow(c: Record<string, unknown>): WorkflowProblem[] {
+  const out = required(c, 'workflowId', 'Workflow').map((p) => ({ ...p, message: 'Choose a workflow' }))
+  const literal = (v: unknown): boolean => typeof v === 'string' || typeof v === 'boolean' || (typeof v === 'number' && Number.isFinite(v))
+  if (c.inputs !== undefined && !(isObject(c.inputs) && Object.values(c.inputs).every(literal))) out.push(problem('inputs', 'Inputs must be text, numbers or yes/no values'))
+  out.push(...wholeIn(c, 'timeoutMinutes', 'Timeout', 1, 1440, true))
+  return out
+}
+
 const action = (kind: NodeKind, label: string, d: Partial<NodeDef>): NodeDef => ({
   kind, group: 'action', label, ports: next, outputs: none, check: () => [], expressions: noExpr,
   needsWorktree: false, sideEffects: true, waits: never, ...d
@@ -601,6 +610,14 @@ export const NODE_DEFS: Record<NodeKind, NodeDef> = {
     outputs: () => ({ played: T.boolean, windows: T.number }),
     check: (c) => required(c, 'text', 'Text'),
     expressions: (c) => template(c, 'text')
+  }),
+  // Another Run by hand workflow, on this run's worktree; with wait, until it ends (the engine's `run` wait)
+  'action.runWorkflow': action('action.runWorkflow', 'Run workflow', {
+    outputs: () => ({ runId: T.string, status: T.enumOf([...RUN_WORKFLOW_STATUSES]), error: T.nullable(T.string) }),
+    check: checkRunWorkflow,
+    expressions: (c) =>
+      isObject(c.inputs) ? Object.entries(c.inputs).filter(([, v]) => typeof v === 'string').map(([k, v]) => ({ field: `inputs.${k}`, kind: 'template' as const, text: v as string })) : [],
+    waits: (c) => c.wait === true
   }),
   'decide.ask': {
     kind: 'decide.ask', group: 'decide', label: 'Decide',

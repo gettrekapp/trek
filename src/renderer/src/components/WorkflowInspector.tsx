@@ -445,6 +445,9 @@ function KindFields({ node, draft, scope, disabled, set }: KindProps): React.JSX
       return <QuickButtonFields node={node} draft={draft} scope={scope} disabled={disabled} set={set} />
     case 'action.customTags':
       return <CustomTagsFields node={node} disabled={disabled} set={set} />
+    case 'action.runWorkflow':
+      // Task 7 adds its fields (workflow picker, inputs, wait)
+      return null
     case 'action.speak':
       return (
         <ExpressionField

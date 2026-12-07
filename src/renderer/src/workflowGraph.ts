@@ -130,6 +130,8 @@ export function defaultConfig(kind: NodeKind, ctx: DefaultsContext): Record<stri
       return { add: [], remove: [] }
     case 'action.speak':
       return { text: '' }
+    case 'action.runWorkflow':
+      return { workflowId: '', inputs: {}, wait: true }
     case 'decide.ask':
       return {
         mode: 'choice',
@@ -179,6 +181,7 @@ const ID_BASE: Record<NodeKind, string> = {
   'action.quickButton': 'button',
   'action.customTags': 'labels',
   'action.speak': 'speak',
+  'action.runWorkflow': 'run',
   'decide.ask': 'decide',
   'decide.request': 'request'
 }
@@ -205,7 +208,7 @@ export const PALETTE: readonly PaletteGroup[] = [
     title: 'Actions',
     kinds: [
       'action.startAgent', 'action.startAgents', 'action.workFindings', 'action.sendPrompt', 'action.shell', 'action.createWorktree', 'action.promote', 'action.returnFromPrimary',
-      'action.setTag', 'action.setNote', 'action.setTicket', 'action.linkPr', 'action.setTicketStatus', 'action.commentOnPr', 'action.quickButton', 'action.customTags', 'action.speak'
+      'action.setTag', 'action.setNote', 'action.setTicket', 'action.linkPr', 'action.setTicketStatus', 'action.commentOnPr', 'action.quickButton', 'action.customTags', 'action.speak', 'action.runWorkflow'
     ]
   },
   { group: 'logic', title: 'Logic', kinds: ['logic.if', 'logic.wait', 'logic.end'] },
@@ -218,10 +221,12 @@ export const PALETTE: readonly PaletteGroup[] = [
  * only with `workflowWrites`, the ticket trigger only with `workflowTicketTrigger`, Run quick button, Custom tags
  * and Speak only with `workflowTrekSteps` (an older server refuses those kinds), Promote and Return from primary only
  * with `workflowPrimary` (W6b), Start agents only with `workflowAgents` (W7a), Work through findings only with
- * `workflowFindings` (W7b); a group with nothing left goes. Run by hand is always offered.
+ * `workflowFindings` (W7b), Run workflow only with `workflowSubruns`; a group with nothing left goes. Run by hand is always offered.
  */
-export function paletteGroups(decide: boolean, request = false, triggers = false, writes = false, ticket = false, trekSteps = false, primary = false, agents = false, findings = false): readonly PaletteGroup[] {
+export function paletteGroups(decide: boolean, request = false, triggers = false, writes = false, ticket = false, trekSteps = false, primary = false, agents = false, findings = false, subruns = false): readonly PaletteGroup[] {
   const offered = (k: NodeKind): boolean => {
+    // Run workflow, with `workflowSubruns`
+    if (k === 'action.runWorkflow') return subruns
     // W7b: Work through findings, with `workflowFindings`
     if (k === 'action.workFindings') return findings
     // W7a: Start agents, with `workflowAgents`
@@ -322,6 +327,7 @@ export const KIND_LINES: Record<NodeKind, string> = {
   'action.quickButton': 'Runs a quick button in a tab',
   'action.customTags': "Adds or removes the worktree's custom tags",
   'action.speak': 'Says something aloud',
+  'action.runWorkflow': 'Starts another workflow',
   'decide.ask': 'Asks AI which way to go',
   'decide.request': 'Waits for you to choose'
 }

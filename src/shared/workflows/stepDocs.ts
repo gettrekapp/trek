@@ -239,6 +239,16 @@ export const STEP_DOCS: Record<NodeKind, NodeDoc> = {
     fields: [field('text', 'template', true, 'What to say')],
     example: { text: 'The review of {{ worktree.branch }} is done' }
   },
+  'action.runWorkflow': {
+    summary: "Starts another Run by hand workflow of the project; with wait, waits until it ends. status: started or queued, or with wait succeeded, failed, cancelled (a time limit fails the step).",
+    fields: [
+      field('workflowId', 'string', true, 'A Run by hand workflow id from project.workflows; not this workflow, and not one already running in this chain of starts'),
+      field('inputs', 'object of template, number or boolean', false, "Values for that workflow's inputs, by key: text is a template, read as the input's type when the step runs; every required input needs one"),
+      field('wait', 'boolean', false, 'true: the step waits until the run it started ends (or its time limit); false or absent: it goes on at once'),
+      TIMEOUT(1440, 60)
+    ],
+    example: { workflowId: 'review-ticket', inputs: { focus: '{{ worktree.branch }}' }, wait: true }
+  },
   'decide.ask': {
     summary: 'An AI picks an option from the run\'s state; goes on by the port named after its key (yes or no in yesno mode), or low_confidence (optional) below the threshold.',
     fields: [

@@ -6,7 +6,7 @@ import type { HistoryStore } from '../history/store.ts'
 
 /** Event-started runs (W3a; W3c's ticket) are Trek's */
 const ACTOR: Record<RunBy, HistoryActor> = {
-  user: { kind: 'user' }, mcp: { kind: 'mcp' }, trek: { kind: 'trek' }, schedule: { kind: 'trek' }, pr: { kind: 'trek' }, task: { kind: 'trek' }, ticket: { kind: 'trek' }
+  user: { kind: 'user' }, mcp: { kind: 'mcp' }, trek: { kind: 'trek' }, schedule: { kind: 'trek' }, pr: { kind: 'trek' }, task: { kind: 'trek' }, ticket: { kind: 'trek' }, workflow: { kind: 'trek' }
 }
 
 /**

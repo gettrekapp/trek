@@ -50,6 +50,8 @@ export type NodeKind =
   | 'action.quickButton'
   | 'action.customTags'
   | 'action.speak'
+  /** Starts another Run by hand workflow of the project as this run's child; with wait, waits for it */
+  | 'action.runWorkflow'
   | 'action.promote'
   | 'action.returnFromPrimary'
   | 'decide.ask'
@@ -68,6 +70,16 @@ export type QuickButtonWhere = (typeof QUICK_BUTTON_WHERE)[number]
 export const AGENT_WHERE = ['worktree', 'global'] as const
 
 /** The project lists a workflow's steps name (W6a), for the checker's reference problems; absent = not checked */
+/** A workflow as a Run workflow step's reference check sees it (subruns.ts runWorkflowTargetOf) */
+export interface WorkflowRefTarget {
+  id: string
+  name: string
+  /** Its trigger's kind; null with none */
+  trigger: string | null
+  needsWorktree: boolean
+  inputs: WorkflowInput[]
+}
+
 export interface WorkflowRefs {
   quickButtons: ReadonlyArray<{ id: string; label: string; text: string }>
   globalQuickButtons: ReadonlyArray<{ id: string; label: string; text: string }>
@@ -79,6 +91,11 @@ export interface WorkflowRefs {
    * for any ticket; absent = not checked (only `workflow.save` fills it, from the plugin registry)
    */
   ticketProviders?: ReadonlyArray<TicketSearchProvider>
+  /**
+   * The project's workflows a Run workflow step may start (its target, whether it runs by hand, needs a worktree, its
+   * inputs); absent = not checked
+   */
+  workflows?: ReadonlyArray<WorkflowRefTarget>
 }
 
 /** The trigger kinds (W3a adds schedule, PR event and task started; W3c a linked ticket's status changing); a workflow has exactly one */
@@ -110,7 +127,7 @@ export const PR_REVIEWS = ['approved', 'changesRequested', 'none'] as const
 export type PrReview = (typeof PR_REVIEWS)[number]
 
 /** Who started a run: a hand run's caller (user, mcp, trek), or the event source that started it (W3a; W3c: ticket) */
-export const RUN_BY = ['user', 'mcp', 'trek', 'schedule', 'pr', 'task', 'ticket'] as const
+export const RUN_BY = ['user', 'mcp', 'trek', 'schedule', 'pr', 'task', 'ticket', 'workflow'] as const
 export type RunBy = (typeof RUN_BY)[number]
 
 /** The task a task-started run is for: `task.*` in its expressions */
@@ -349,6 +366,8 @@ export type WaitCondition =
     }
   /** Wait: until `at` */
   | { kind: 'time'; at: number }
+  /** Run workflow: until the run it started ends, or `timeoutAt` */
+  | { kind: 'run'; runId: string; timeoutAt: number }
   /** Request decision (W2b): until someone picks an option (workflowRun.answer), or `timeoutAt` */
   | {
       kind: 'decision'
@@ -394,6 +413,14 @@ export interface DecisionRecord {
  * Who started, cancelled or answered a run over MCP (W4a): the calling session, when the call's
  * terminalId named one of the project's, and the reason it gave. Set by the server only.
  */
+/** The run (and its Run workflow step) that started this one: `WorkflowRun.startedByRun` */
+export interface RunParent {
+  runId: string
+  nodeId: string
+  workflowId: string
+  workflowName: string
+}
+
 export interface RunCaller {
   terminalId?: string
   sessionTitle?: string
@@ -455,6 +482,8 @@ export interface WorkflowRun {
   error?: string
   /** W4a: the MCP call that started it (`trigger.by` is `mcp`) */
   startedBy?: RunCaller
+  /** The run whose Run workflow step started this one (`trigger.by` is `workflow`) */
+  startedByRun?: RunParent
   /** W4a: the MCP call that cancelled it */
   cancelledBy?: RunCaller
   /** W6b: the main checkout this run holds (set by Promote, cleared by Return or the automatic return) */
@@ -510,6 +539,10 @@ export const DECIDE_KEY_RE = /^[a-z][a-z0-9_]{0,29}$/
 export const AGENT_KEY_RE = /^[a-z][a-z0-9_]{0,23}$/
 /** W7a: [min, max] agents of a Start agents step */
 export const START_AGENTS_LIMITS = [2, 6] as const
+/** A Run workflow step's `status` output: no wait, `started` or `queued`; with wait, how the run it started ended, or `timedOut` */
+export const RUN_WORKFLOW_STATUSES = ['started', 'queued', 'succeeded', 'failed', 'cancelled', 'timedOut'] as const
+/** Runs a chain of starts may hold (a run, the run that started it, …): run_workflow's guard and Run workflow's */
+export const MAX_RUN_CHAIN = 10
 
 /** W7b: a finding's severity, most severe first */
 export const FINDING_SEVERITIES = ['critical', 'important', 'minor'] as const

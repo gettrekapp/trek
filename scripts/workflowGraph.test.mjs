@@ -373,7 +373,7 @@ test('the write steps (W3b): defaults, ids and lines; in the palette and the qui
   assert.equal(KIND_LINES['action.commentOnPr'], 'Comments on the linked pull request')
   const actions = (groups) => groups.find((g) => g.group === 'action')?.kinds ?? []
   // W6a's steps follow the writes
-  assert.deepEqual(PALETTE.find((g) => g.group === 'action')?.kinds.slice(-5), ['action.setTicketStatus', 'action.commentOnPr', 'action.quickButton', 'action.customTags', 'action.speak'])
+  assert.deepEqual(PALETTE.find((g) => g.group === 'action')?.kinds.slice(-6), ['action.setTicketStatus', 'action.commentOnPr', 'action.quickButton', 'action.customTags', 'action.speak', 'action.runWorkflow'])
   for (const kind of ['action.setTicketStatus', 'action.commentOnPr']) {
     assert.equal(actions(paletteGroups(true, true, true)).includes(kind), false, kind)
     assert.equal(actions(paletteGroups(false)).includes(kind), false, kind)
