@@ -698,6 +698,12 @@ try {
   await win.locator('.tag-filter-menu .tag-menu-item', { hasText: 'Ready to Deploy' }).click()
   await sw.locator('.sidebar-tag-filter .detail-menu-backdrop').click()
   check('filtered: one row, and the section with no match is hidden', [await until(() => rows.count(), 1), await sections.count(), (await sw.locator('.tag-filter-btn').innerText()).includes('Ready to Deploy')], [1, 1, true])
+  // A second click on the tag excludes it: every row but that one.
+  await sw.locator('.tag-filter-btn').click()
+  await win.locator('.tag-filter-menu .tag-menu-item', { hasText: 'Ready to Deploy' }).click()
+  check('the tag is marked excluded in the menu', await win.locator('.tag-filter-menu .tag-menu-item.excluded', { hasText: 'Ready to Deploy' }).count(), 1)
+  await sw.locator('.sidebar-tag-filter .detail-menu-backdrop').click()
+  check('excluded: every row but the tagged one', [await until(() => rows.count(), 3), (await sw.locator('.tag-filter-btn').innerText()).includes('not Ready to Deploy')], [3, true])
   await sw.locator('.tag-filter-clear').click()
   check('cleared: every row again', await until(() => rows.count(), 4), 4)
 

@@ -28,6 +28,8 @@ export const MOBILE_ENTRIES = [
   'src/shared/ui.ts',
   'src/shared/push.ts',
   'src/shared/quickButtonTemplate.ts',
+  // The worktree list's Tag filter: include/exclude rules, as the desktop sidebar's.
+  'src/shared/tagFilter.ts',
   // The Changes screen's review: numbering a patch, and where a draft's comments sit on it.
   'src/shared/changes.ts',
   'src/shared/review.ts',

@@ -44,6 +44,15 @@ import {
 } from '../sidebarRow'
 import { WorktreeHoverCard, type HoverCardProps } from './WorktreeHoverCard'
 import { sameWorktree, worktreeKey } from '../../../shared/types'
+import {
+  UNTAGGED,
+  cleanTagFilter,
+  cycledTagFilter,
+  matchesTagFilter,
+  tagFilterLabel,
+  tagFilterMode,
+  type TagFilter
+} from '../../../shared/tagFilter.ts'
 import type { GitWorktreeInfo, Repository, TerminalStatus } from '../../../shared/types'
 
 interface Props {
@@ -197,8 +206,8 @@ export function Sidebar({ worktrees, onAdd }: Props): React.JSX.Element {
   // The window's connection is down: its commands are disabled until it is back.
   const offline = useAppStore((s) => s.serverOffline)
   const [filter, setFilter] = useState('')
-  // Tag ids (or 'untagged'); a worktree matching any of them is shown. Empty = all.
-  const [tagFilterValue, setTagFilter] = useState<string[]>([])
+  // Included and excluded tag ids (or 'untagged'), shared/tagFilter.ts. Empty = all.
+  const [tagFilterValue, setTagFilter] = useState<TagFilter>([])
   const [tagFilterOpen, setTagFilterOpen] = useState(false)
   // How the list is ordered and how dense its rows are (the Sort menu).
   const [view, setViewState] = useState<SidebarView>(storedView)
@@ -229,10 +238,8 @@ export function Sidebar({ worktrees, onAdd }: Props): React.JSX.Element {
   const tags = project.worktreeTags ?? []
   const customTags = project.customTags ?? []
   // Filters on since-deleted tags are dropped.
-  const filterTags = [...tags, ...customTags].filter((t) => tagFilterValue.includes(t.id))
-  const tagFilter = tagFilterValue.filter(
-    (id) => id === 'untagged' || filterTags.some((t) => t.id === id)
-  )
+  const tagFilter = cleanTagFilter(tagFilterValue, [...tags, ...customTags])
+  const filterLabel = tagFilterLabel(tagFilter, [...tags, ...customTags])
   const tagOf = (w: GitWorktreeInfo): string | undefined =>
     branchTag(project, repoOfInfo(project, w), w.branch)?.id
   const rank = new Map((project.worktreeOrder ?? []).map((key, i) => [key, i]))
@@ -266,25 +273,33 @@ export function Sidebar({ worktrees, onAdd }: Props): React.JSX.Element {
     })
     .filter((w) => {
       if (tagFilter.length === 0) return true
-      const tag = tagOf(w)
       const custom = (w.branch && repoOfInfo(project, w).branchCustomTags?.[w.branch]) || []
-      return tagFilter.some((id) =>
-        id === 'untagged' ? !tag : tag === id || custom.includes(id)
-      )
+      return matchesTagFilter(tagFilter, tagOf(w), custom)
     })
 
-  const toggleTagFilter = (id: string): void =>
-    setTagFilter(
-      tagFilter.includes(id) ? tagFilter.filter((x) => x !== id) : [...tagFilter, id]
+  // A click cycles a tag: not picked → included (✓) → excluded (✕) → not picked.
+  const cycleTagFilter = (id: string): void => setTagFilter(cycledTagFilter(tagFilter, id))
+  const tagFilterItem = (id: string, label: React.ReactNode): React.JSX.Element => {
+    const mode = tagFilterMode(tagFilter, id)
+    return (
+      <div
+        key={id}
+        className={`tag-menu-item ${mode ? 'active' : ''} ${mode === 'exclude' ? 'excluded' : ''}`}
+        title={
+          mode === 'include'
+            ? 'Included — click to exclude'
+            : mode === 'exclude'
+              ? 'Excluded — click to clear'
+              : 'Click to include; click again to exclude'
+        }
+        onClick={() => cycleTagFilter(id)}
+      >
+        {label}
+        {mode === 'include' && <span className="tag-check">✓</span>}
+        {mode === 'exclude' && <span className="tag-check tag-excluded">✕</span>}
+      </div>
     )
-  const filterLabel =
-    tagFilter.length === 0
-      ? 'All'
-      : tagFilter.length > 1
-        ? `${tagFilter.length} tags`
-        : tagFilter[0] === 'untagged'
-          ? 'Untagged'
-          : filterTags[0]?.name
+  }
 
   // The hover card: shown beside a row once the pointer has rested on it, and at once when
   // moving on from a row whose card was just up. A press, a drag or a scroll puts it away.
@@ -780,10 +795,10 @@ export function Sidebar({ worktrees, onAdd }: Props): React.JSX.Element {
             title="Filter worktrees by tag"
             onClick={() => setTagFilterOpen((v) => !v)}
           >
-            {filterTags.map((t) => (
-              <span key={t.id} className="tag-dot" style={{ color: t.color }} />
+            {filterLabel.colors.map((c, i) => (
+              <span key={i} className="tag-dot" style={{ color: c }} />
             ))}
-            Tag: {filterLabel}
+            {filterLabel.text}
             <span className="chip-caret">▾</span>
           </button>
           {tagFilter.length > 0 && (
@@ -809,37 +824,27 @@ export function Sidebar({ worktrees, onAdd }: Props): React.JSX.Element {
                   All
                   {tagFilter.length === 0 && <span className="tag-check">✓</span>}
                 </div>
-                {tags.map((t) => (
-                  <div
-                    key={t.id}
-                    className={`tag-menu-item ${tagFilter.includes(t.id) ? 'active' : ''}`}
-                    onClick={() => toggleTagFilter(t.id)}
-                  >
-                    <span className="tag-dot" style={{ color: t.color }} />
-                    {t.name}
-                    {tagFilter.includes(t.id) && <span className="tag-check">✓</span>}
-                  </div>
-                ))}
+                {tags.map((t) =>
+                  tagFilterItem(
+                    t.id,
+                    <>
+                      <span className="tag-dot" style={{ color: t.color }} />
+                      {t.name}
+                    </>
+                  )
+                )}
                 {customTags.length > 0 && <div className="detail-menu-divider" />}
-                {customTags.map((t) => (
-                  <div
-                    key={t.id}
-                    className={`tag-menu-item ${tagFilter.includes(t.id) ? 'active' : ''}`}
-                    onClick={() => toggleTagFilter(t.id)}
-                  >
-                    <span className="tag-dot" style={{ color: t.color }} />
-                    {t.name}
-                    {tagFilter.includes(t.id) && <span className="tag-check">✓</span>}
-                  </div>
-                ))}
+                {customTags.map((t) =>
+                  tagFilterItem(
+                    t.id,
+                    <>
+                      <span className="tag-dot" style={{ color: t.color }} />
+                      {t.name}
+                    </>
+                  )
+                )}
                 <div className="detail-menu-divider" />
-                <div
-                  className={`tag-menu-item ${tagFilter.includes('untagged') ? 'active' : ''}`}
-                  onClick={() => toggleTagFilter('untagged')}
-                >
-                  Untagged
-                  {tagFilter.includes('untagged') && <span className="tag-check">✓</span>}
-                </div>
+                {tagFilterItem(UNTAGGED, 'Untagged')}
               </div>
             </>
           )}
