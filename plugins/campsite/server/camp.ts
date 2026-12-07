@@ -405,6 +405,10 @@ export function createCampServer(host: CampHost, o: CampServerOptions = {}): Plu
       if (e.kind === 'pr.ended' && e.result === 'merged' && paid.some((r) => r.key === `merged:${e.url}`)) {
         for (const t of trailsOn(camp, e)) if (t.stage === SUMMIT) host.emitAll('summit', { projectId: t.projectId, worktreeId: t.worktreeId, branch: t.branch })
       }
+      // A local merge summited the removed worktree's trail (paid once): celebrated the same way
+      if (e.kind === 'worktree.removed' && e.branch !== null && paid.some((r) => r.key === `merged:${e.projectId}:${e.worktreeId}`)) {
+        host.emitAll('summit', { projectId: e.projectId, worktreeId: e.worktreeId, branch: e.branch })
+      }
     } catch (err) {
       warn(e.kind, err)
     }

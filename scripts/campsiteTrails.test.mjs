@@ -306,6 +306,35 @@ test('summits: counted once per merged pull request, when its merge is first pai
   assert.equal(camp.summits, 2)
 })
 
+test('trailEvent: a worktree removed with its branch merged (a local merge) summits its trail if it had commits; at the trailhead, unmerged or already summited, it does not', () => {
+  const camp = fresh()
+  for (const w of ['a', 'b', 'c', 'd']) trailEvent(camp, ev('worktree.created', { worktreeId: w, branch: `feature/${w}` }), T0)
+  for (const w of ['a', 'c', 'd']) trailEvent(camp, ev('worktree.head', { worktreeId: w, branch: `feature/${w}`, from: 'x', to: 'y' }), T0 + 1)
+  trailEvent(camp, ev('pr.ended', { branch: 'feature/d', url: 'u', result: 'merged' }), T0 + 2)
+  const a = trailEvent(camp, ev('worktree.removed', { worktreeId: 'a', branch: 'feature/a', merged: true }), T0 + 3)
+  assert.deepEqual([a.worktreeId, a.stage, a.stageAt], ['a', SUMMIT, T0 + 3])
+  assert.equal(trailEvent(camp, ev('worktree.removed', { worktreeId: 'b', branch: 'feature/b', merged: true }), T0 + 4), null, 'no commits of its own')
+  assert.equal(trailEvent(camp, ev('worktree.removed', { worktreeId: 'c', branch: 'feature/c', merged: false }), T0 + 5), null)
+  assert.equal(trailEvent(camp, ev('worktree.removed', { worktreeId: 'd', branch: 'feature/d', merged: true }), T0 + 6), null, 'its pull request summited it already')
+  assert.equal(trailEvent(camp, ev('worktree.removed', { worktreeId: 'zz', branch: 'feature/zz', merged: true }), T0 + 7), null, 'no trail')
+  assert.deepEqual(camp.trailLog.p.map((r) => [r.branch, r.result]), [['feature/a', 'summited'], ['feature/b', 'turned-back'], ['feature/c', 'turned-back'], ['feature/d', 'summited']])
+  assert.deepEqual([camp.trails, camp.trailsDone], [{}, {}])
+})
+
+test('summits: a local merge (its worktree removed, merged) pays like a merged pull request and counts once; a pull request merge then removal counts once', () => {
+  const camp = fresh()
+  for (const w of ['a', 'b']) applyActivity(camp, ev('worktree.created', { worktreeId: w, branch: `feature/${w}` }), T0)
+  for (const w of ['a', 'b']) applyActivity(camp, ev('worktree.head', { worktreeId: w, branch: `feature/${w}`, from: 'x', to: 'y' }), T0 + 1)
+  const wood = camp.wood
+  const paid = applyActivity(camp, ev('worktree.removed', { worktreeId: 'a', branch: 'feature/a', merged: true }), T0 + 2)
+  assert.deepEqual(paid.map((r) => [r.key, r.wood, r.markers]), [['merged:p:a', 50, 1]])
+  assert.deepEqual([camp.summits, camp.wood - wood], [1, 50])
+  assert.deepEqual(applyActivity(camp, ev('worktree.removed', { worktreeId: 'a', branch: 'feature/a', merged: true }), T0 + 3), [], 'again: no trail, no pay')
+  applyActivity(camp, ev('pr.ended', { branch: 'feature/b', url: 'u', result: 'merged' }), T0 + 4)
+  assert.deepEqual(applyActivity(camp, ev('worktree.removed', { worktreeId: 'b', branch: 'feature/b', merged: true }), T0 + 5), [])
+  assert.equal(camp.summits, 2)
+})
+
 test('cairnSize: none below 1 summit, then sizes 1–6 at 1, 3, 10, 25, 50 and 100', () => {
   assert.deepEqual([0, 1, 2, 3, 9, 10, 24, 25, 49, 50, 99, 100, 500].map(cairnSize), [0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6])
 })

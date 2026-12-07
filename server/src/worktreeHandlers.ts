@@ -353,6 +353,9 @@ export const worktreeHandlers: Record<string, Handler> = {
     // Held for the teardown and the removal: a worktree being torn down (by this or another
     // operation) is CONFLICT, with or without `teardown`. From before the teardown until the
     // re-read has marked the row missing, no session or load may start in it.
+    // Before git removes it: whether its branch is already in the default branch (a local merge),
+    // for the activity feed (campsite summits the trail). Never fails the remove.
+    const merged = worktree.branch ? await gitService.isInDefaultBranch(repo.path, `refs/heads/${worktree.branch}`).catch(() => false) : false
     const tornDown = await holdWorktree(worktree.path, 'removing it', async (hold) => {
       const unblock = ctx.sessions.blockPath(worktree.path)
       // What ran before a later failure: its error says so (`details.tornDown`).
@@ -398,7 +401,7 @@ export const worktreeHandlers: Record<string, Handler> = {
     // The `attention` topic lists the row's PR notice (5c-1), if it had one.
     ctx.sessions.refreshAttention()
     recordHistory(ctx, requireString(p.projectId, 'projectId'), repo.id, worktree.branch, [{ kind: 'removed', from: { text: worktree.path } }])
-    ctx.activity?.emit({ kind: 'worktree.removed', projectId: requireString(p.projectId, 'projectId'), at: Date.now(), repoId: repo.id, worktreeId: worktree.id, branch: worktree.branch ?? null })
+    ctx.activity?.emit({ kind: 'worktree.removed', projectId: requireString(p.projectId, 'projectId'), at: Date.now(), repoId: repo.id, worktreeId: worktree.id, branch: worktree.branch ?? null, merged })
     // What was torn down first (plugins E1): the labels of the items that ran, none skipped.
     return { tornDown }
   },

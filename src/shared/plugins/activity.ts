@@ -21,6 +21,9 @@
 // - worktree.created / worktree.removed: worktrees made or removed through Trek, not ones git's own
 //   commands add or remove outside it (those only show up as the poller lists them). A move's source
 //   (move.finish, once the worktree is on the other server) is a worktree.removed too.
+// - worktree.removed `merged`: a remove's (not a move's): whether its branch's head was already in the
+//   repository's default branch (local or origin's) just before git removed it, as after a local
+//   merge. A branch with no commits of its own is in it too: the listener tells those apart.
 
 import type { AgentTool } from './agents.ts'
 
@@ -76,5 +79,6 @@ export type ActivityEvent = Readonly<
   | (PrFact & { kind: 'pr.checks'; result: 'passed' | 'failed'; headSha: string })
   | (PrFact & { kind: 'pr.ended'; result: 'merged' | 'closed' })
   | (WorktreeFact & { kind: 'worktree.head'; from: string; to: string })
-  | (WorktreeFact & { kind: 'worktree.created' | 'worktree.removed' })
+  | (WorktreeFact & { kind: 'worktree.created' })
+  | (WorktreeFact & { kind: 'worktree.removed'; merged?: boolean })
 >

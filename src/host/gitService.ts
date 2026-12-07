@@ -87,6 +87,22 @@ export async function defaultBaseBranch(repoPath: string): Promise<string | null
   return null
 }
 
+/** Whether a commit (any ref git resolves) is already in the default branch, locally or on origin; false when there is none, or git can't tell */
+export async function isInDefaultBranch(repoPath: string, ref: string): Promise<boolean> {
+  const base = await defaultBaseBranch(repoPath)
+  if (!base) return false
+  for (const into of new Set([base.replace(/^origin\//, ''), base])) {
+    try {
+      // Exit 0: an ancestor. 1 (not one) and 128 (a ref that doesn't exist) both throw.
+      await git(repoPath, ['merge-base', '--is-ancestor', ref, into])
+      return true
+    } catch {
+      // not in this one
+    }
+  }
+  return false
+}
+
 export function parseWorktreeList(porcelain: string, platform: NodeJS.Platform = process.platform): GitWorktreeInfo[] {
   const entries: GitWorktreeInfo[] = []
   let current: Partial<GitWorktreeInfo> = {}
