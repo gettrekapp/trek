@@ -34,6 +34,8 @@ import { CAPABILITY } from '../../src/shared/protocolV2.ts'
  * output, the `action.workFindings` node kind and `StepRecord.progress`.
  * `workflowExtras` (W7c): Run quick button into an open Global tab, the ticket trigger for any ticket (the server's search
  * watch), and `workflow.ticketSearchProviders`.
+ * `workflowReviewLoops` (W8): Create worktree's `source` / `pr` and `created` / `pr` outputs, `steps.<id>.passes`, agent
+ * waits that hold on an open decision, and the findings note.
  * `tasks`: `task.*`, `Project.tasks` and the `tasksEnabled` setting.
  * `history`: `history.list` and the
  * `history.added` event, the worktree history. `projectHistory` (All History): `history.list`'s
@@ -69,6 +71,7 @@ export const STATIC_CAPABILITIES: readonly string[] = [
   CAPABILITY.workflowAgents,
   CAPABILITY.workflowFindings,
   CAPABILITY.workflowExtras,
+  CAPABILITY.workflowReviewLoops,
   CAPABILITY.tasks,
   CAPABILITY.history,
   CAPABILITY.projectHistory,

@@ -363,6 +363,12 @@ export const CAPABILITY = {
    * and `workflow.ticketSearchProviders`
    */
   workflowExtras: 'workflowExtras',
+  /**
+   * Workflows' review loops (W8): Create worktree's `source` (`'branch'`: an existing branch is used, never a failure;
+   * `'pr'` with `pr`) and its `created` / `pr` outputs, `steps.<id>.passes`, agent waits that hold while the session has
+   * an open decision, and the findings note on Start agent / Start agents' first messages
+   */
+  workflowReviewLoops: 'workflowReviewLoops',
   /** Tasks: `task.save`, `task.setCompleted`, `task.setArchived`, `task.delete`, `task.reorder`, `task.start`, `Project.tasks` and the `tasksEnabled` setting */
   tasks: 'tasks',
   /** `plugins.install` and `plugins.remove`: a client may install a plugin on the server, or remove one (theme plugins) */
