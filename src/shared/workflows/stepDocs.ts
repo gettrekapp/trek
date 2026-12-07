@@ -37,7 +37,7 @@ export const STEP_RULES: Record<string, string> = {
     'A workflow is { name, description?, inputs, nodes, edges, settings }. Exactly one node is a trigger (kind trigger.*). Each node is { id, kind, config, position?, onError? }; each edge is { id?, from: { node, port }, to: { node } }. A port has at most one edge; every port must be wired except optional ones (a Decide step\'s low_confidence). Steps not reachable from the trigger are a warning. Loops back to an earlier step are allowed.',
   ids: 'Node ids: a letter, then letters, digits or _ (at most 40), unique in the workflow; readable ones such as review1 or tests. Input keys: a lowercase letter, then letters, digits or _ (at most 40).',
   limits: `At most ${MAX_WORKFLOW_NODES} nodes, ${MAX_WORKFLOW_EDGES} edges and ${MAX_WORKFLOW_INPUTS} inputs per workflow; a node's config at most ${MAX_NODE_CONFIG} characters as JSON; at most ${MAX_WORKFLOWS} workflows per project.`,
-  onError: 'onError on any step but a trigger or End: fail (the default: the run fails), continue (go on by the step\'s usual port), or route (adds an error port that must be wired).',
+  onError: 'onError on any step but a trigger or End: fail (the default: the run fails), continue (go on by the step\'s usual port; only for a step with one way out), or route (adds an error port that must be wired).',
   expressions:
     'An If condition is an expression: paths (steps.review1.status, inputs.target, worktree.branch), literals ("text", 3, true, null), lists [a, b], comparisons == != < > <= >= contains in, and && || ! with parentheses. No calls.',
   templates:
@@ -233,5 +233,33 @@ export const STEP_DOCS: Record<NodeKind, NodeDoc> = {
     fields: [f('text', 'template', true, 'What to say')],
     example: { text: 'The review of {{ worktree.branch }} is done' }
   },
-  // DECIDE
-} as Record<NodeKind, NodeDoc>
+  'decide.ask': {
+    summary: 'An AI picks one of the options (or yes/no, or a score) from the run\'s state; goes on by the answer\'s port, or low_confidence (optional) below the threshold.',
+    fields: [
+      f('mode', 'string', true, 'choice (2–20 options), yesno (ports yes and no) or score (2–10 levels)', ['choice', 'yesno', 'score']),
+      f('question', 'template', true, 'What to decide'),
+      f('options', 'list of object { key, description }', false, 'choice and score: each key is a port (a lowercase letter then lowercase letters, digits or _, at most 30)'),
+      f('yesMeans', 'string', false, 'yesno: what yes means'),
+      f('noMeans', 'string', false, 'yesno: what no means'),
+      f('threshold', 'number', true, `Confidence from 0 to 1 below which it goes by low_confidence (the canvas uses ${DECIDE_DEFAULT_THRESHOLD})`),
+      f('provider', 'string', true, 'auto, jev (TypeSafe AI) or agent', ['auto', 'jev', 'agent']),
+      f('agent', 'string', false, 'provider agent: the agent id that answers'),
+      f('state', 'list of string', true, 'Paths the decider reads (e.g. "steps.agent1.findings", "pr.checks"); at most 50; may be empty'),
+      f('context', 'template', false, 'Extra text for the decider')
+    ],
+    example: {
+      mode: 'choice', question: 'Is {{ worktree.branch }} ready to ship?',
+      options: [{ key: 'ship', description: 'No open findings and checks pass' }, { key: 'fix', description: 'Anything left to fix' }],
+      threshold: DECIDE_DEFAULT_THRESHOLD, provider: 'auto', state: ['steps.agent1.findings']
+    }
+  },
+  'decide.request': {
+    summary: "Asks the user to pick an option in Trek (and on the phone); the run waits, then goes on by the option's port, or timeout.",
+    fields: [
+      f('question', 'template', true, 'What to ask'),
+      f('options', 'list of object { key, label }', true, '2–6 options; each key is a port (a lowercase letter then lowercase letters, digits or _, at most 30), label at most 60 characters'),
+      f('timeoutMinutes', 'number', false, '1 to 10080: adds a timeout port taken when nobody answers in time')
+    ],
+    example: { question: 'Merge {{ worktree.branch }}?', options: [{ key: 'merge', label: 'Merge it' }, { key: 'hold', label: 'Hold' }], timeoutMinutes: 1440 }
+  }
+}
