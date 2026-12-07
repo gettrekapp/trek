@@ -54,7 +54,7 @@ export function describeSteps(kinds: unknown, project: Project) {
   return { steps: [...new Set(kinds as NodeKind[])].map(stepDetail) }
 }
 
-const problemOut = (p: WorkflowProblem) => ({
+export const problemOut = (p: WorkflowProblem) => ({
   severity: p.severity, message: p.message, ...(p.nodeId ? { nodeId: p.nodeId } : {}), ...(p.edgeId ? { edgeId: p.edgeId } : {}), ...(p.field ? { field: p.field } : {})
 })
 
