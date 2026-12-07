@@ -12,7 +12,7 @@ import { createPluginRegistry } from '../server/src/plugins/registry.ts'
 import { dispatchV2, isCoreMethod } from '../server/src/v2.ts'
 import { applySettingsPatch } from '../server/src/projects/settings.ts'
 import { linearServerPlugin, setupLinear } from '../plugins/linear/server/index.ts'
-import { NO_KEY, STATUS_CACHE_MS, createLinearService, detailsFrom, foldStates } from '../plugins/linear/server/linearService.ts'
+import { NO_KEY, STATUS_CACHE_MS, createLinearService, detailsFrom, foldStates, issueDetailFrom } from '../plugins/linear/server/linearService.ts'
 import { linearTickets, workspaceProblem } from '../plugins/linear/shared/ticket.ts'
 import { parseTicketWith, ticketView } from '../src/shared/tickets.ts'
 import { removeDir } from './testPlatform.mjs'
@@ -867,4 +867,146 @@ test('search (W7c): an already-aborted call rejects with the abort, even with no
   await assert.rejects(writerOver(stub.url).search({ statuses: [] }, ac.signal), (e) => e.name === 'AbortError')
   await assert.rejects(writerOver(stub.url, null).search({ statuses: ['In Review'] }, ac.signal), (e) => e.name === 'AbortError')
   assert.equal(stub.requests.length, 0)
+})
+
+// ---- Worktree chips: one issue's state and assignee, and changing them ---------------------------
+
+const PICKER_ISSUE = {
+  identifier: 'ENG-1',
+  title: 'Fix login',
+  url: 'https://linear.app/x/issue/ENG-1',
+  state: { id: 's2', name: 'In Progress', type: 'started', color: '#f2c94c', position: 2 },
+  assignee: { id: 'u1', name: 'Ada Lovelace', displayName: 'ada' },
+  team: {
+    states: {
+      nodes: [
+        { id: 's3', name: 'Done', type: 'completed', color: '#5e6ad2', position: 3 },
+        { id: 's2', name: 'In Progress', type: 'started', color: '#f2c94c', position: 2 },
+        { id: 's0', name: 'Triage', type: 'triage', color: '#fc7840', position: 0 },
+        { id: 's1', name: 'Todo', type: 'unstarted', color: '#e2e2e2', position: 1 },
+        { id: 's4', name: 'Backlog', type: 'backlog', color: '#bbb', position: 0 }
+      ]
+    },
+    members: {
+      nodes: [
+        { id: 'u2', name: 'Kim Park', displayName: '', active: true },
+        { id: 'u1', name: 'Ada Lovelace', displayName: 'ada', active: true },
+        { id: 'u3', name: 'Gone', displayName: 'gone', active: false }
+      ]
+    }
+  }
+}
+
+/** A stub of Linear for the chips: `good-key` only; issue ENG-1; `fail` errors every request, `updateError` the mutation */
+async function linearPickerStub(t, options = {}) {
+  const requests = []
+  const issue = structuredClone(PICKER_ISSUE)
+  const server = createServer((req, res) => {
+    let body = ''
+    req.on('data', (c) => (body += c))
+    req.on('end', () => {
+      const parsed = JSON.parse(body)
+      requests.push(parsed)
+      const send = (value) => {
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(JSON.stringify(value))
+      }
+      if (req.headers.authorization !== 'good-key') {
+        res.writeHead(401)
+        return res.end('{}')
+      }
+      if (options.fail) return send({ data: null, errors: [{ message: options.fail }] })
+      const missing = { data: null, errors: [{ message: 'Entity not found: Issue' }] }
+      if (parsed.query.startsWith('mutation')) {
+        if (parsed.variables.id !== 'ENG-1') return send(missing)
+        if (options.updateError) return send({ data: null, errors: [{ message: options.updateError }] })
+        const input = parsed.variables.input
+        if ('stateId' in input) issue.state = issue.team.states.nodes.find((s) => s.id === input.stateId)
+        if ('assigneeId' in input) issue.assignee = input.assigneeId === null ? null : issue.team.members.nodes.find((m) => m.id === input.assigneeId)
+        return send({ data: { issueUpdate: { success: true } } })
+      }
+      if (parsed.variables.id !== 'ENG-1') return send(missing)
+      send({ data: { issue } })
+    })
+  })
+  await new Promise((r) => server.listen(0, '127.0.0.1', r))
+  t.after(() => server.close())
+  return { url: `http://127.0.0.1:${server.address().port}/graphql`, requests }
+}
+
+const serviceOver = (url, key = 'good-key') => createLinearService({ key: slotWith(key), endpoint: url })
+
+const EXPECTED_DETAIL = {
+  identifier: 'ENG-1',
+  title: 'Fix login',
+  url: 'https://linear.app/x/issue/ENG-1',
+  state: { id: 's2', name: 'In Progress', type: 'started', color: '#f2c94c' },
+  assignee: { id: 'u1', name: 'ada' },
+  states: [
+    { id: 's4', name: 'Backlog', type: 'backlog', color: '#bbb' },
+    { id: 's1', name: 'Todo', type: 'unstarted', color: '#e2e2e2' },
+    { id: 's2', name: 'In Progress', type: 'started', color: '#f2c94c' },
+    { id: 's3', name: 'Done', type: 'completed', color: '#5e6ad2' },
+    { id: 's0', name: 'Triage', type: 'triage', color: '#fc7840' }
+  ],
+  members: [
+    { id: 'u1', name: 'ada' },
+    { id: 'u2', name: 'Kim Park' }
+  ]
+}
+
+test("issueDetail: the state and assignee, the team's states in Linear's order and its active members by name", async (t) => {
+  const stub = await linearPickerStub(t)
+  assert.deepEqual(await serviceOver(stub.url).issueDetail('ENG-1'), EXPECTED_DETAIL)
+  assert.equal(stub.requests.length, 1)
+  assert.deepEqual(stub.requests[0].variables, { id: 'ENG-1' })
+})
+
+test('issueDetailFrom: no assignee is null; a member without a display name uses the name; no state is UPSTREAM', () => {
+  const detail = issueDetailFrom({ ...PICKER_ISSUE, assignee: null })
+  assert.equal(detail.assignee, null)
+  assert.deepEqual(
+    detail.members.find((m) => m.id === 'u2'),
+    { id: 'u2', name: 'Kim Park' }
+  )
+  assert.throws(() => issueDetailFrom({ ...PICKER_ISSUE, state: null }), { code: 'UPSTREAM' })
+})
+
+test('setIssueState / setIssueAssignee: one issueUpdate, then the issue read again; null unassigns', async (t) => {
+  const stub = await linearPickerStub(t)
+  const linear = serviceOver(stub.url)
+  const moved = await linear.setIssueState('ENG-1', 's3')
+  assert.equal(moved.state.name, 'Done')
+  assert.deepEqual(stub.requests[0].variables, { id: 'ENG-1', input: { stateId: 's3' } })
+  const given = await linear.setIssueAssignee('ENG-1', 'u2')
+  assert.deepEqual(given.assignee, { id: 'u2', name: 'Kim Park' })
+  const none = await linear.setIssueAssignee('ENG-1', null)
+  assert.equal(none.assignee, null)
+  assert.deepEqual(stub.requests[4].variables, { id: 'ENG-1', input: { assigneeId: null } })
+  assert.equal(stub.requests.length, 6, 'each change: a mutation and a read')
+})
+
+test('chips: no key NOT_CONFIGURED; an unknown issue NOT_FOUND; Linear failing UPSTREAM; bad ids BAD_REQUEST before any request', async (t) => {
+  const stub = await linearPickerStub(t)
+  const linear = serviceOver(stub.url)
+  await assert.rejects(serviceOver(stub.url, null).issueDetail('ENG-1'), { code: 'NOT_CONFIGURED' })
+  await assert.rejects(linear.issueDetail('ENG-9'), { code: 'NOT_FOUND' })
+  await assert.rejects(linear.setIssueState('ENG-9', 's1'), { code: 'NOT_FOUND' })
+  await assert.rejects(linear.issueDetail('nope'), { code: 'BAD_REQUEST' })
+  await assert.rejects(linear.setIssueState('ENG-1', ''), { code: 'BAD_REQUEST' })
+  await assert.rejects(linear.setIssueAssignee('ENG-1', 42), { code: 'BAD_REQUEST' })
+  assert.equal(stub.requests.length, 2)
+  const failing = serviceOver((await linearPickerStub(t, { fail: 'Rate limit exceeded' })).url)
+  await assert.rejects(failing.issueDetail('ENG-1'), { code: 'UPSTREAM', message: 'Linear: Rate limit exceeded' })
+  const refusing = serviceOver((await linearPickerStub(t, { updateError: 'Not allowed' })).url)
+  await assert.rejects(refusing.setIssueAssignee('ENG-1', 'u2'), { code: 'UPSTREAM', message: 'Linear: Not allowed' })
+})
+
+test('linear.issue / linear.setState / linear.setAssignee through the plugin', async (t) => {
+  const stub = await linearPickerStub(t)
+  const handlers = setupLinear({ secret: () => slotWith('good-key'), testEndpoint: () => stub.url, changed() {} }).handlers
+  assert.deepEqual(await handlers.issue({ id: 'ENG-1' }), EXPECTED_DETAIL)
+  assert.equal((await handlers.setState({ id: 'ENG-1', stateId: 's1' })).state.name, 'Todo')
+  assert.equal((await handlers.setAssignee({ id: 'ENG-1', assigneeId: null })).assignee, null)
+  await assert.rejects(async () => handlers.setAssignee({ id: 'ENG-1' }), { code: 'BAD_REQUEST' })
 })

@@ -13,7 +13,9 @@ and a 0.2.x client that knows only the `linear` capability still works with it (
 - `shared/types.ts`: the wire types
 - `server/`: the methods, the provider and the workspace's check
 - `client/`: the Runtime (key check, issue lookups every 5 minutes and on focus, published to the
-  chips), the Settings section (the key), the provider
+  chips), the worktree header's status and assignee chips (`worktreeChip`: the linked issue's state
+  and assignee, each changed from a dropdown of its team's states and members), the Settings
+  section (the key), the provider
 
 ## Methods
 
@@ -33,6 +35,9 @@ with no spaces.
 | `linear.setKey` | `{apiKey, ifAbsent?}` | `{ok: true, user}` (the key's Linear user; empty for `ifAbsent`) or `{ok: false, error, present?}` |
 | `linear.clearKey` | `{}` | `null` |
 | `linear.issues` | `{ids}` (at most 500 strings of at most 64 characters) | the `LinearIssue`s that exist and the key can see; ids that are not `ABC-123` are left out; `[]` without a key |
+| `linear.issue` | `{id}` | `LinearIssueDetail`: the issue's state and assignee, its team's states (Linear's order: backlog, unstarted, started, completed, canceled, then others) and active members (by name); `NOT_CONFIGURED` without a key, `NOT_FOUND` for an issue the key can't see, `UPSTREAM` when Linear fails, `BAD_REQUEST` for an id that is not `ABC-123` |
+| `linear.setState` | `{id, stateId}` | the issue as `linear.issue` gives it, after moving it to that state of its team; errors as `linear.issue`'s |
+| `linear.setAssignee` | `{id, assigneeId}` (a user's id, or `null` to unassign) | the issue as `linear.issue` gives it, after assigning it; errors as `linear.issue`'s |
 
 A failure of Linear (unreachable, a revoked key) is `TOOL_ERROR` with its message. A stored key
 (`ok: true`) and `linear.clearKey` send `plugins.changed {id: 'linear'}` and, for 0.2.x clients,
