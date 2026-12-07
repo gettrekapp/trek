@@ -4,7 +4,7 @@
 //
 // The built app runs with a temp HOME (its supervisor starts the run's own Local server, in
 // ~/.config/trek-server/local-dev, which outlives each quit as it does for a user) and one temp
-// --user-data-dir across two launches, with window restore on: restore is under test. Three
+// --user-data-dir across four launches, with window restore on: restore is under test. Three
 // projects (alpha, beta, gamma) are made on Local through the SDK. It checks:
 //   - an empty window takes a project; a second project opens in a window of its own; opening a
 //     project another window holds focuses it (main's win.focus() on alpha's) and adds no window;
@@ -29,6 +29,11 @@
 //   - a window never loads a foreign page, the api stays, http(s) links go to the browser and
 //     other schemes are dropped, window.open adds no window;
 //   - the open windows are recorded at quit;
+//   - Window → Duplicate Window opens a second window on alpha ("alpha — 2"), which shows alpha
+//     and its session; Opening alpha again focuses one of its windows and adds none; the second
+//     window pins to its own spot (a pin with slot 1) without moving alpha's; after a relaunch both
+//     come back (open-windows.json has alpha at slots 0 and 1), "alpha — 2" at its pin;
+//   - Duplicate Window on an empty window adds none;
 //   - no error dialogs (main's dialogs are stubbed), no console or page errors.
 //
 // Prints WINDOWS SMOKE PASS (n checks) or WINDOWS SMOKE FAIL and exits 0 or 1.
@@ -46,7 +51,7 @@ import { fileURLToPath } from 'node:url'
 import { realPath } from '../src/host/pathContainment.ts'
 import { writeFakeAgent } from './fakeAgent.mjs'
 
-const WATCHDOG_MS = 240_000
+const WATCHDOG_MS = 330_000
 
 const checks = []
 const failedChecks = []
@@ -610,6 +615,63 @@ try {
   const saved = JSON.parse(readFileSync(openWindowsPath, 'utf8'))
   const want = [['server', 'local', ids.alpha], ['server', 'local', ids.beta], ['server', missing.serverEntryId, missing.projectId]].sort()
   check('quit records the three windows by server target, the unknown server’s too', saved.map((e) => [e.kind, e.serverEntryId, e.projectId]).sort(), want)
+
+  // ---- Several windows of one project ---------------------------------------------------------------------
+
+  app = await launch()
+  await app.firstWindow()
+  await pageFor(ids.alpha)
+  await until(windowCount, 3)
+  await windowMenu('Duplicate Window', 'alpha')
+  check('Duplicate Window opens a second window on alpha', await until(windowCount, 4), 4)
+  check('titled alpha — 2', await until(titles, ['Server removed', 'alpha', 'alpha — 2', 'beta'].sort()), ['Server removed', 'alpha', 'alpha — 2', 'beta'].sort())
+  const alphaPages = async () => {
+    const out = []
+    for (const page of app.windows()) if (!page.isClosed() && (await targetOf(page)) === ids.alpha) out.push(page)
+    return out
+  }
+  check('both windows show alpha', await until(async () => (await alphaPages()).length, 2), 2)
+  for (const page of await alphaPages()) check('each lists alpha’s session', await until(() => sessionsIn(page), [sa]), [sa])
+  const rbAgain = await pageFor(ids.beta)
+  check('opening alpha again adds no window', [await openIn(rbAgain, ids.alpha, 'alpha'), await windowCount()], [false, 4])
+  // The Server removed window still holds its target in main, so the empty window is a New Window.
+  await app.evaluate(({ Menu }) => Menu.getApplicationMenu().items.find((i) => i.label === 'File').submenu.items.find((i) => i.label === 'New Window').click())
+  check('New Window adds an empty one', await until(windowCount, 5), 5)
+  await until(titles, ['Server removed', 'Trek Dev', 'alpha', 'alpha — 2', 'beta'].sort())
+  await windowMenu('Duplicate Window', 'Trek Dev')
+  await sleep(800)
+  check('Duplicate Window on a window with no project adds none', await windowCount(), 5)
+  await closeByTitle('Trek Dev')
+  check('the empty window closes', await until(windowCount, 4), 4)
+
+  const pinSlots = () =>
+    existsSync(layoutsPath)
+      ? JSON.parse(readFileSync(layoutsPath, 'utf8')).setups.flatMap((s) => s.pins.filter((p) => p.target.projectId === ids.alpha).map((p) => p.slot ?? 0)).sort()
+      : []
+  const alphaBeforePin = await boundsOf('alpha')
+  await windowMenu('Pin Window Here', 'alpha — 2')
+  check('the second window pins its own slot', await until(pinSlots, [1]), [1])
+  await sleep(300)
+  const secondPin = await boundsOf('alpha — 2')
+  check('alpha’s first window did not move', await boundsOf('alpha'), alphaBeforePin)
+  await moveBy('alpha — 2', 37, 23)
+  await windowMenu('Snap Back', 'alpha — 2')
+  check('Snap Back returns the second window to its pin', await until(() => boundsOf('alpha — 2'), secondPin, 5000), secondPin)
+  await moveBy('alpha — 2', 41, 29)
+
+  await sleep(800)
+  await collectDialogs()
+  await closeApp(app)
+  const alphaSlots = JSON.parse(readFileSync(openWindowsPath, 'utf8')).filter((e) => e.projectId === ids.alpha).map((e) => e.slot ?? 0).sort()
+  check('quit records alpha at slots 0 and 1', alphaSlots, [0, 1])
+
+  app = await launch()
+  await app.firstWindow()
+  check('after a relaunch both alpha windows are back', await until(titles, ['Server removed', 'alpha', 'alpha — 2', 'beta'].sort()), ['Server removed', 'alpha', 'alpha — 2', 'beta'].sort())
+  check('the second at its pin', await until(() => boundsOf('alpha — 2'), secondPin), secondPin)
+  await collectDialogs()
+  await closeApp(app)
+  app = null
   check('no error dialogs', errorBoxes, [])
   check('no console or page errors', pageErrors, [])
   exitCode = failedChecks.length ? 1 : 0

@@ -271,3 +271,48 @@ test('clearPin on a setup not seen before makes it without the pin, and leaves t
   assert.equal(pinnedBounds(cleared, now, target('p1')), null)
   assert.equal(cleared.setups.find((s) => s.fingerprint === fingerprint([laptop, dellRight])).pins.length, 1)
 })
+
+test('each window slot of a project has its own pin', () => {
+  const displays = [laptop, dellRight]
+  const first = pinWindowAt(EMPTY_LAYOUTS, displays, target('p1'), laptop.workArea, 1, NOW)
+  const second = pinWindowAt(first.file, displays, target('p1'), { x: 1520, y: 30, width: 950, height: 1040 }, 2, NOW, 1)
+  assert.deepEqual(pinnedBounds(second.file, displays, target('p1')), first.bounds)
+  assert.deepEqual(pinnedBounds(second.file, displays, target('p1'), 1), second.bounds)
+  assert.equal(pinnedBounds(second.file, displays, target('p1'), 2), null)
+  const pins = second.file.setups[0].pins
+  assert.equal(pins.length, 2)
+  assert.equal('slot' in pins[0], false, 'slot 0 is written without a slot')
+  assert.equal(pins[1].slot, 1)
+})
+
+test('clearPin on one slot leaves the others', () => {
+  const displays = [laptop, dellRight]
+  const a = pinWindowAt(EMPTY_LAYOUTS, displays, target('p1'), laptop.workArea, 1, NOW)
+  const b = pinWindowAt(a.file, displays, target('p1'), laptop.workArea, 1, NOW, 1)
+  const cleared = clearPin(b.file, displays, target('p1'), NOW, 1)
+  assert.deepEqual(pinnedBounds(cleared, displays, target('p1')), a.bounds)
+  assert.equal(pinnedBounds(cleared, displays, target('p1'), 1), null)
+})
+
+test('parseWindowLayouts keeps a pin once per slot, an old pin as slot 0', () => {
+  const displays = [laptop, dellRight]
+  const { file } = pinWindowAt(EMPTY_LAYOUTS, displays, target('p1'), laptop.workArea, 1, NOW)
+  const pin = file.setups[0].pins[0]
+  const raw = JSON.parse(JSON.stringify({ ...file, setups: [{ ...file.setups[0], pins: [pin, { ...pin, slot: 0 }, { ...pin, slot: 1 }, { ...pin, slot: 1 }, { ...pin, slot: -1 }] }] }))
+  const pins = parseWindowLayouts(raw).setups[0].pins
+  assert.deepEqual(pins.map((p) => p.slot ?? 0), [0, 1])
+  assert.equal('slot' in pins[0], false)
+})
+
+test('a borrowed pin keeps its slot', () => {
+  const { file } = pinWindowAt(EMPTY_LAYOUTS, [laptop, dellRight], target('p1'), laptop.workArea, 1, NOW, 1)
+  const { setup } = ensureSetup(file, [laptop], NOW)
+  assert.deepEqual(setup.pins.map((p) => p.slot), [1])
+})
+
+test('a first window’s pin is written first, for an older Trek that reads only the first', () => {
+  const displays = [laptop, dellRight]
+  const a = pinWindowAt(EMPTY_LAYOUTS, displays, target('p1'), laptop.workArea, 1, NOW, 1)
+  const b = pinWindowAt(a.file, displays, target('p1'), laptop.workArea, 1, NOW)
+  assert.deepEqual(b.file.setups[0].pins.map((p) => p.slot ?? 0), [0, 1])
+})
