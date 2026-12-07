@@ -11,12 +11,19 @@ const ownValues = (map: Readonly<Record<string, PluginSettingValues>> | undefine
   map && Object.hasOwn(map, pluginId) ? map[pluginId] : undefined
 
 /** A row of the window as a plugin's worktree; `worktreeId` maps its path to the server's id. */
-export function pluginWorktreeOf(info: GitWorktreeInfo, worktreeId: (path: string) => string | undefined): PluginWorktree {
+export function pluginWorktreeOf(
+  info: GitWorktreeInfo,
+  worktreeId: (path: string) => string | undefined,
+  /** The repository's tickets by branch, for the row's `ticketId` */
+  tickets?: Readonly<Record<string, string>>
+): PluginWorktree {
+  const ticketId = info.branch && tickets && Object.hasOwn(tickets, info.branch) ? tickets[info.branch] : undefined
   return {
     id: worktreeId(info.path) ?? '',
     repoId: info.repoId ?? '',
     path: info.path,
     ...(info.branch ? { branch: info.branch } : {}),
+    ...(ticketId ? { ticketId } : {}),
     isMain: info.isMain,
     missing: info.prunable === true
   }
@@ -42,7 +49,7 @@ export function pluginReposOf(
       path: repo.path,
       settings: ownValues(repo.pluginSettings, pluginId) ?? NONE,
       branchSettings,
-      worktrees: (hostWorktrees[`${repo.id} ${hostKey()}`] ?? []).map((info) => pluginWorktreeOf(info, worktreeId))
+      worktrees: (hostWorktrees[`${repo.id} ${hostKey()}`] ?? []).map((info) => pluginWorktreeOf(info, worktreeId, repo.branchTickets))
     }
   })
 }
