@@ -37,7 +37,7 @@ test('runValues: no subject, or a subject that is gone, reads as nulls', () => {
   assert.deepEqual([runValues(project, { ...baseRun, subject: null }).worktree, runValues(project, { ...baseRun, subject: { repositoryId: 'r1', worktreeId: 'gone' } }).ticket], [null, null])
 })
 
-import { NODE_HANDLERS } from '../server/src/workflows/nodes.ts'
+import { NODE_HANDLERS, StepError } from '../server/src/workflows/nodes.ts'
 
 function fakeEnv({ branches = {}, resolve = { url: 'https://github.com/o/r/pull/7', number: 7, label: '#7', providerId: 'github', headBranch: 'feat/pr7' } } = {}) {
   const calls = []
@@ -109,6 +109,16 @@ test('branch actions call the v2 methods on the subject branch', async () => {
   assert.equal(calls[0][2], 'workflow Ship run run1')
 })
 
+// W8 review: a repository with a main checkout, a detached worktree and one Trek marks missing
+const wtProject = { ...project, repositories: [{ ...project.repositories[0], worktrees: [
+  ...project.repositories[0].worktrees,
+  { id: 'wtm', name: 'main', path: '/repo', branch: 'main', isMain: true, loaded: true, sessions: [] },
+  { id: 'wtd', name: 'detached', path: '/repo-d', branch: null, isMain: false, loaded: true, sessions: [] },
+  { id: 'wtg', name: 'gone', path: '/repo-gone', branch: 'gone/branch', isMain: false, loaded: false, missing: true, sessions: [] }
+] }] }
+const wtCtx = (node, env) => ({ ...ctxOf(node, env), project: wtProject })
+const MISSING = /gone\/branch is checked out in a worktree that is missing \(\/repo-gone\): restore it or remove it in Trek first/
+
 const mk = (config) => ({ id: 'mk', kind: 'action.createWorktree', config: { repositoryId: 'r1', ...config } })
 
 test('action.createWorktree: a new branch is created and becomes the subject', async () => {
@@ -153,6 +163,24 @@ test('action.createWorktree (W8): a PR with no usable head branch goes to pr/<n>
   const b = await NODE_HANDLERS['action.createWorktree'].run(ctxOf(mk({ source: 'pr', pr: '3' }), there.env))
   assert.deepEqual(there.calls.map((c) => c[0]), ['pr.resolve', 'branch.setPr'])
   assert.deepEqual([b.outputs.worktreeId, b.outputs.created, b.inputs.used], ['wt1', false, 'worktree'])
+})
+
+test('action.createWorktree (W8 review): the main checkout is reused; a detached worktree never matches', async () => {
+  const a = fakeEnv()
+  const r = await NODE_HANDLERS['action.createWorktree'].run(wtCtx(mk({ branch: 'main' }), a.env))
+  assert.deepEqual([a.calls, r.outputs.worktreeId, r.outputs.created, r.inputs.used], [[], 'wtm', false, 'worktree'])
+  const b = fakeEnv()
+  const n = await NODE_HANDLERS['action.createWorktree'].run(wtCtx(mk({ branch: 'new/one' }), b.env))
+  assert.deepEqual([n.outputs.worktreeId, n.outputs.created], ['wt9', true])
+})
+
+test('action.createWorktree (W8 review): a branch checked out in a missing worktree fails the step, creating nothing', async () => {
+  const a = fakeEnv()
+  await assert.rejects(NODE_HANDLERS['action.createWorktree'].run(wtCtx(mk({ branch: 'gone/branch' }), a.env)), (e) => MISSING.test(e.message) && e instanceof StepError)
+  assert.deepEqual(a.calls, [])
+  const b = fakeEnv({ resolve: { url: 'https://github.com/o/r/pull/9', number: 9, label: '#9', providerId: 'github', headBranch: 'gone/branch' } })
+  await assert.rejects(NODE_HANDLERS['action.createWorktree'].run(wtCtx(mk({ source: 'pr', pr: '9' }), b.env)), MISSING)
+  assert.deepEqual(b.calls.map((c) => c[0]), ['pr.resolve'])
 })
 
 test('action.createWorktree (W8): an empty pull request fails the step', async () => {

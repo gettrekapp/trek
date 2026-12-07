@@ -911,6 +911,11 @@ export const NODE_HANDLERS: Record<NodeKind, NodeHandler> = {
       // A repository gone from the project: worktree.create says so
       const worktrees = ctx.project.repositories.find((r) => r.id === repositoryId)?.worktrees ?? []
       const onBranch = (branch: string) => worktrees.find((w) => !w.missing && w.branch === branch)
+      // git still has the branch checked out in a worktree Trek marks missing: worktree.create would fail with git's raw message
+      const checkMissing = (branch: string): void => {
+        const gone = worktrees.find((w) => w.missing && w.branch === branch)
+        if (gone) throw new StepError(`${branch} is checked out in a worktree that is missing (${gone.path}): restore it or remove it in Trek first`)
+      }
       const reason = reasonOf(ctx)
       const create = async (params: Record<string, unknown>): Promise<string> =>
         ((await ctx.env.call(ctx.project.id, 'worktree.create', { repoId: repositoryId, ...params }, reason)) as { worktreeId: string }).worktreeId
@@ -922,13 +927,17 @@ export const NODE_HANDLERS: Record<NodeKind, NodeHandler> = {
         const pr = (await ctx.env.call(ctx.project.id, 'pr.resolve', { repoId: repositoryId, input: text }, reason)) as { url: string; number: number; headBranch: string | null }
         const branch = pr.headBranch ?? `pr/${pr.number}`
         const found = onBranch(branch)
+        if (!found) checkMissing(branch)
         const worktreeId = found ? found.id : await create({ branch, createBranch: false, fromPr: pr.number, prUrl: pr.url })
+        // If linking fails (or the server stops) after the worktree was made, the run fails without making it the subject;
+        // a re-run reuses it (created false)
         await ctx.env.call(ctx.project.id, 'branch.setPr', { repoId: repositoryId, branch, pr: pr.url }, reason)
         return done(worktreeId, branch, !found, found ? 'worktree' : 'pr', pr.url, { pr: text })
       }
       const branch = nonEmpty(renderTemplate(str(c.branch), ctx.values).trim(), 'Branch')
       const found = onBranch(branch)
       if (found) return done(found.id, branch, false, 'worktree', null, { branch })
+      checkMissing(branch)
       const state = await ctx.env.branchState(ctx.project.id, repositoryId, branch)
       const worktreeId = await create({ branch, createBranch: state === 'none' })
       return done(worktreeId, branch, true, state === 'none' ? 'new' : state, null, { branch })

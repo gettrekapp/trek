@@ -466,7 +466,7 @@ export const NODE_DEFS: Record<NodeKind, NodeDef> = {
     outputs: () => ({ worktreeId: T.string, branch: T.string, created: T.boolean, pr: T.nullable(T.string) }),
     check: (c) => [
       ...required(c, 'repositoryId', 'Repository'),
-      ...(c.source === undefined ? [] : oneOf(c, 'source', 'Source', CREATE_WORKTREE_SOURCES, false)),
+      ...oneOf(c, 'source', 'Source', CREATE_WORKTREE_SOURCES, true),
       ...(createWorktreeSource(c) === 'pr' ? required(c, 'pr', 'Pull request') : required(c, 'branch', 'Branch'))
     ],
     expressions: (c) => (createWorktreeSource(c) === 'pr' ? template(c, 'pr') : template(c, 'branch')),
