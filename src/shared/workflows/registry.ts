@@ -62,6 +62,10 @@ const SESSION_STATUS = T.enumOf(['started', 'done', 'complete', 'exited', 'timeo
 /** W7a: one Start agents agent's outputs */
 const AGENT_OUTPUT = T.object({ sessionId: T.string, status: SESSION_STATUS })
 
+/** W8: what Create worktree checks out: a branch by name (created when it doesn't exist) or a pull request's branch */
+export const CREATE_WORKTREE_SOURCES = ['branch', 'pr'] as const
+export const createWorktreeSource = (c: Record<string, unknown>): 'branch' | 'pr' => (c.source === 'pr' ? 'pr' : 'branch')
+
 const none = (): Record<string, PropertyType> => ({})
 const next = (): string[] => ['next']
 const never = (): boolean => false
@@ -457,10 +461,15 @@ export const NODE_DEFS: Record<NodeKind, NodeDef> = {
     check: (c) => wholeIn(c, 'minutes', 'Minutes', 1, 10080, false),
     expressions: noExpr, needsWorktree: false, sideEffects: false, waits: () => true
   },
+  // W8: source 'branch' (absent too) uses the branch when it exists, else creates it; 'pr' checks out a pull request's branch
   'action.createWorktree': action('action.createWorktree', 'Create worktree', {
-    outputs: () => ({ worktreeId: T.string, branch: T.string }),
-    check: (c) => [...required(c, 'repositoryId', 'Repository'), ...required(c, 'branch', 'Branch')],
-    expressions: (c) => template(c, 'branch'),
+    outputs: () => ({ worktreeId: T.string, branch: T.string, created: T.boolean, pr: T.nullable(T.string) }),
+    check: (c) => [
+      ...required(c, 'repositoryId', 'Repository'),
+      ...(c.source === undefined ? [] : oneOf(c, 'source', 'Source', CREATE_WORKTREE_SOURCES, false)),
+      ...(createWorktreeSource(c) === 'pr' ? required(c, 'pr', 'Pull request') : required(c, 'branch', 'Branch'))
+    ],
+    expressions: (c) => (createWorktreeSource(c) === 'pr' ? template(c, 'pr') : template(c, 'branch')),
     setsSubject: true
   }),
   // W6b: the run's branch into its repository's main checkout (waiting until it is free), and back out
