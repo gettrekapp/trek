@@ -274,16 +274,33 @@ test("run view: each step's mark, label and short result", () => {
     ['✓', 'Comment on PR', 'commented'],
     ['✓', 'Start agent', 'session'],
     ['✓', 'Wait', `until ${new Date(Date.UTC(2026, 11, 4, 9, 30)).getHours().toString().padStart(2, '0')}:30`],
-    ['–', 'Request decision', ''],
+    // W8: a node visited more than once is labelled with its pass
+    ['–', 'Request decision · pass 1', ''],
     // A Request decision names the option's label, or its key when the snapshot has no such option
-    ['✓', 'Request decision', '→ Ship it'],
-    ['✓', 'Request decision', '→ gone']
+    ['✓', 'Request decision · pass 2', '→ Ship it'],
+    ['✓', 'Request decision · pass 3', '→ gone']
   ])
   // A Wait step that waits now reads the run's own wait
   const waiting = runOf([stepOf('pause', 'logic.wait', { status: 'waiting', endedAt: undefined })], { status: 'waiting', wait: { kind: 'time', at: Date.UTC(2026, 11, 4, 9, 45) } })
   assert.match(stepResult(waiting, 0), /^until \d\d:45$/)
   assert.equal(rows[0].tone, 'ok')
   assert.equal(rows[2].tone, 'bad')
+})
+
+test('run view (W8): a step the run visits more than once is labelled with its pass, in the rows and its sheet', () => {
+  const run = runOf([
+    stepOf('start', 'trigger.manual', { port: 'next' }),
+    stepOf('review', 'action.startAgent', { sessionId: 's1' }),
+    stepOf('fix', 'action.workFindings'),
+    stepOf('review', 'action.startAgent', { sessionId: 's2' }),
+    stepOf('fix', 'action.workFindings', { status: 'failed', error: 'no' }),
+    stepOf('review', 'action.startAgent', { sessionId: 's3' }),
+    stepOf('done', 'logic.end')
+  ])
+  assert.deepEqual(stepRows(run).map((r) => r.label), [
+    'Run by hand', 'Start agent · pass 1', 'Work through findings · pass 1', 'Start agent · pass 2', 'Work through findings · pass 2', 'Start agent · pass 3', 'End'
+  ])
+  assert.deepEqual([stepSheet(run, 1).label, stepSheet(run, 4).label, stepSheet(run, 6).label], ['Start agent · pass 1', 'Work through findings · pass 2', 'End'])
 })
 
 test('run view: a long run shows its last 50 steps first; the header, the waiting decision and Cancel', () => {
@@ -424,19 +441,19 @@ test("run view: Decide names its port, Request its option's label; Send prompt n
 
 test("run view (W6a): Run quick button names its button, Custom tags the branch's tags, Speak whether anyone heard", () => {
   const run = runOf([
-    stepOf('plan', 'action.quickButton', { inputs: { button: 'Linear Plan', text: 'Plan it', where: 'new' }, sessionId: 's1' }),
-    stepOf('plan', 'action.quickButton', { status: 'failed', inputs: { button: 'Linear Plan', text: 'Plan it', where: 'step' } }),
-    stepOf('plan', 'action.quickButton', { status: 'failed', error: "the quick button qb1 isn't in this project any more" }),
-    stepOf('tags', 'action.customTags', { inputs: { add: ['Needs review'], remove: [] }, outputs: { tags: ['Backend', 'Needs review'] } }),
-    stepOf('tags', 'action.customTags', { inputs: { add: [], remove: ['Backend'] }, outputs: { tags: [] } }),
-    stepOf('tags', 'action.customTags', { status: 'failed', error: 'this run has no worktree (or its worktree is gone)' }),
-    stepOf('say', 'action.speak', { inputs: { text: 'Done' }, outputs: { played: true, windows: 2 } }),
-    stepOf('say', 'action.speak', { inputs: { text: 'Done' }, outputs: { played: false, windows: 0 } }),
-    stepOf('say', 'action.speak', { status: 'failed', error: "Voice isn't set up on this server" }),
+    stepOf('plan1', 'action.quickButton', { inputs: { button: 'Linear Plan', text: 'Plan it', where: 'new' }, sessionId: 's1' }),
+    stepOf('plan2', 'action.quickButton', { status: 'failed', inputs: { button: 'Linear Plan', text: 'Plan it', where: 'step' } }),
+    stepOf('plan3', 'action.quickButton', { status: 'failed', error: "the quick button qb1 isn't in this project any more" }),
+    stepOf('tags1', 'action.customTags', { inputs: { add: ['Needs review'], remove: [] }, outputs: { tags: ['Backend', 'Needs review'] } }),
+    stepOf('tags2', 'action.customTags', { inputs: { add: [], remove: ['Backend'] }, outputs: { tags: [] } }),
+    stepOf('tags3', 'action.customTags', { status: 'failed', error: 'this run has no worktree (or its worktree is gone)' }),
+    stepOf('say1', 'action.speak', { inputs: { text: 'Done' }, outputs: { played: true, windows: 2 } }),
+    stepOf('say2', 'action.speak', { inputs: { text: 'Done' }, outputs: { played: false, windows: 0 } }),
+    stepOf('say3', 'action.speak', { status: 'failed', error: "Voice isn't set up on this server" }),
     stepOf('again', 'action.quickButton', { inputs: { button: 'Request Changes', text: 'Fix it', where: 'step' }, sessionId: 's1' }),
-    stepOf('tags', 'action.customTags', { outputs: {} }),
-    stepOf('tags', 'action.customTags', { outputs: { tags: [3, 'Backend', null] } }),
-    stepOf('tags', 'action.customTags', { outputs: { tags: [3] } })
+    stepOf('tags4', 'action.customTags', { outputs: {} }),
+    stepOf('tags5', 'action.customTags', { outputs: { tags: [3, 'Backend', null] } }),
+    stepOf('tags6', 'action.customTags', { outputs: { tags: [3] } })
   ])
   assert.deepEqual(stepRows(run).map((r) => [r.label, r.result]), [
     ['Run quick button', 'Linear Plan · session'],

@@ -561,8 +561,29 @@ export interface StepRow {
   result: string
 }
 
+/**
+ * W8 (as the desktop's stepRows): a step's label; a node the run visits more than once (a loop) is labelled with its pass,
+ * `<label> · pass N`, N its 1-based visit (stepRows counts the same way in one go)
+ */
+function stepLabel(run: Pick<WorkflowRun, 'steps'>, index: number): string {
+  const s = run.steps[index]
+  const base = labelOf(s.kind)
+  const visits = run.steps.filter((x) => x.nodeId === s.nodeId).length
+  if (visits <= 1) return base
+  const pass = run.steps.slice(0, index + 1).filter((x) => x.nodeId === s.nodeId).length
+  return `${base} · pass ${pass}`
+}
+
 export function stepRows(run: Pick<WorkflowRun, 'wait' | 'steps' | 'snapshot'> & Partial<Pick<WorkflowRun, 'findings'>>): StepRow[] {
-  return run.steps.map((s, index) => ({ index, label: labelOf(s.kind), mark: stepMark(s.status), tone: toneOf(s.status), result: stepResult(run, index) }))
+  const visits = new Map<string, number>()
+  for (const s of run.steps) visits.set(s.nodeId, (visits.get(s.nodeId) ?? 0) + 1)
+  const seen = new Map<string, number>()
+  return run.steps.map((s, index) => {
+    const pass = (seen.get(s.nodeId) ?? 0) + 1
+    seen.set(s.nodeId, pass)
+    const label = (visits.get(s.nodeId) ?? 0) > 1 ? `${labelOf(s.kind)} · pass ${pass}` : labelOf(s.kind)
+    return { index, label, mark: stepMark(s.status), tone: toneOf(s.status), result: stepResult(run, index) }
+  })
 }
 
 /** A long run's last STEPS_SHOWN rows, and how many earlier ones "Show earlier steps" adds */
@@ -654,7 +675,7 @@ export function stepSheet(run: Pick<WorkflowRun, 'steps' | 'snapshot'> & Partial
   const by = s.kind === 'decide.request' && typeof s.outputs?.answeredBy === 'string' ? s.outputs.answeredBy : null
   const key = by !== null && typeof s.outputs?.answer === 'string' ? s.outputs.answer : null
   return {
-    label: labelOf(s.kind),
+    label: stepLabel(run, index),
     kind: s.kind,
     nodeId: s.nodeId,
     mark: stepMark(s.status),

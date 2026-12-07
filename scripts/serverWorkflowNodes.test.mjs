@@ -616,3 +616,36 @@ test('Start agent (W8): the findings note goes after the prompt only when a late
   await NODE_HANDLERS['action.startAgent'].run(ctxWith([reviewer], unused.env))
   assert.equal(unused.calls.find((c) => c[0] === 'startSession')[1].prompt, 'Review TOW-1')
 })
+
+const NOTE = 'This session was started by the workflow "Ship". Report each problem you find with the report_finding tool (pass your $TREK_TERMINAL_ID), one call per problem, as well as anything else you were asked to write.'
+/** W8: a run context whose snapshot has these nodes (a later Work through findings reading `from`), in a project with a reviewer type */
+const typedCtx = (node, from, env) => ({
+  ...ctxOf(node, env),
+  project: { ...project, settings: { sessionTypes: [{ id: 'reviewer', name: 'Reviewer', initialMessage: 'Review it' }] } },
+  run: {
+    id: 'run1', workflowId: 'w1', workflowName: 'Ship', subject: baseRun.subject, steps: [],
+    snapshot: { inputs: [], edges: [], nodes: [node, { id: 'fix', kind: 'action.workFindings', config: { from: [from], prompt: 'Fix' } }].map((x) => ({ position: { x: 0, y: 0 }, ...x })) }
+  }
+})
+
+test('Start agent (W8): with a session type and an empty prompt, the note follows the type\'s first message; the record shows both', async () => {
+  const typed = { id: 'rev', kind: 'action.startAgent', config: { sessionTypeId: 'reviewer', prompt: '', wait: true } }
+  const { env, calls } = fakeEnv()
+  const r = await NODE_HANDLERS['action.startAgent'].run(typedCtx(typed, 'rev', env))
+  const expected = `Review it\n\n${NOTE}`
+  const sent = calls.find((c) => c[0] === 'startSession')[1]
+  assert.deepEqual([sent.prompt, sent.sessionTypeId], [expected, 'reviewer'])
+  assert.deepEqual([r.inputs.prompt, r.inputs.sessionTypeId], [expected, 'reviewer'])
+})
+
+test('Start agents (W8): when a later step reads its findings, every agent\'s first message gets the note', async () => {
+  const team = {
+    id: 'team', kind: 'action.startAgents',
+    config: { agents: [{ key: 'luffy', prompt: 'Review' }, { key: 'nami', sessionTypeId: 'reviewer', prompt: '' }], wait: true }
+  }
+  const { env, calls } = fakeEnv()
+  const r = await NODE_HANDLERS['action.startAgents'].run(typedCtx(team, 'team', env))
+  const sent = calls.filter((c) => c[0] === 'startSession').map((c) => c[1].prompt)
+  assert.deepEqual(sent, [`Review\n\n${NOTE}`, `Review it\n\n${NOTE}`])
+  assert.deepEqual([r.inputs.agents.luffy.prompt, r.inputs.agents.nami.prompt], sent)
+})
