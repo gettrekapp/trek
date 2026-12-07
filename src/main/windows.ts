@@ -58,8 +58,6 @@ interface WindowState {
   slot: number
   /** When the window last had focus, as a count of focus events: the most recent holder is shown first. */
   focusedAt: number
-  /** The name the renderer last reported, so the title can be built again with the slot. */
-  reportedName: string
   initial: { server: ReturnType<typeof initialFromTarget>; menu: InitialWindowState['menu'] } | null
   /** The renderer is listening, so closing has to ask it first. */
   rendererReady: boolean
@@ -303,7 +301,6 @@ export function createWindow(
     target,
     slot,
     focusedAt: ++focusCount,
-    reportedName: '',
     initial: { server: initialFromTarget(target), menu: opts.menu ?? null },
     rendererReady: false,
     pendingSelect: null,
@@ -600,8 +597,7 @@ export function registerWindowHandlers(): void {
   ipcMain.on('window:reportTitle', (event, name: unknown) => {
     const state = windows.get(event.sender.id)
     if (!state || state.win.isDestroyed()) return
-    state.reportedName = capLabel(name)
-    state.win.setTitle(slotTitle(state.reportedName, state.target ? state.slot : 0))
+    state.win.setTitle(slotTitle(name, state.target ? state.slot : 0))
   })
 
   ipcMain.on('window:setSidebarHidden', (event, hidden: unknown) => {
@@ -617,7 +613,6 @@ export function registerWindowHandlers(): void {
     if (!state?.target) return
     state.target = null
     state.slot = 0
-    state.reportedName = ''
     if (!state.win.isDestroyed()) state.win.setTitle('Trek Dev')
     schedulePersist()
   })
