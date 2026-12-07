@@ -2,7 +2,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readsText } from '../src/shared/workflows/runs.ts'
-import { answerErrorText, answeredByText, byLabel, cancelledByText, decisionBars, decisionConfidenceLine, decisionProviderLine, decisionUsageText, runDuration, runFollowKey, runsListKey, requestAnswerLabel, requestWait, stepRows, subjectLabel, subjectWorktree, valueText } from '../src/renderer/src/workflowRuns.ts'
+import { childRunOf, parentRunOf, answerErrorText, answeredByText, byLabel, cancelledByText, decisionBars, decisionConfidenceLine, decisionProviderLine, decisionUsageText, runDuration, runFollowKey, runsListKey, requestAnswerLabel, requestWait, stepRows, subjectLabel, subjectWorktree, valueText } from '../src/renderer/src/workflowRuns.ts'
 
 const summary = (over = {}) => ({ id: 'r1', workflowId: 'w', status: 'running', subject: null, by: 'user', startedAt: 1, updatedAt: 5, ...over })
 
@@ -253,4 +253,13 @@ test("W5: stepRows carries a step's reads; none without", () => {
   const rows = stepRows({ steps: [{ ...step, reads: { ticket: 1 } }, step] })
   assert.deepEqual(rows[0].reads, { ticket: 1 })
   assert.equal('reads' in rows[1], false)
+})
+
+test("Run workflow links: a step's child run, a run's parent", () => {
+  const step = { kind: 'action.runWorkflow', inputs: { workflowId: 'w2', workflowName: 'Review' }, outputs: { runId: 'c1', status: 'started', error: null } }
+  assert.deepEqual(childRunOf(step), { workflowId: 'w2', runId: 'c1', label: 'Open the Review run' })
+  assert.equal(childRunOf({ kind: 'action.shell' }), null)
+  assert.equal(childRunOf({ kind: 'action.runWorkflow', inputs: { workflowId: 'w2' } }), null)
+  assert.deepEqual(parentRunOf({ startedByRun: { runId: 'p1', nodeId: 'run1', workflowId: 'w1', workflowName: 'Triage' } }), { workflowId: 'w1', runId: 'p1', label: 'Open the Triage run that started it' })
+  assert.equal(parentRunOf({}), null)
 })

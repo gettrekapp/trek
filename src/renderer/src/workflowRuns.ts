@@ -262,3 +262,19 @@ export function requestAnswerLabel(run: Pick<WorkflowRun, 'snapshot'>, row: Pick
   // Trimmed, as the step trims the labels it waits with
   return requestOptions(node.config).find((o) => o.key === key)?.label.trim() || null
 }
+
+/** Run workflow: the run a step started, to open it (its workflow's Runs tab); null for other steps or before it started one */
+export function childRunOf(s: Pick<StepRecord, 'kind' | 'inputs' | 'outputs'>): { workflowId: string; runId: string; label: string } | null {
+  if (s.kind !== 'action.runWorkflow') return null
+  const workflowId = s.inputs?.workflowId
+  const runId = s.outputs?.runId
+  if (typeof workflowId !== 'string' || typeof runId !== 'string') return null
+  const name = typeof s.inputs?.workflowName === 'string' ? s.inputs.workflowName : 'workflow'
+  return { workflowId, runId, label: `Open the ${name} run` }
+}
+
+/** The run whose Run workflow step started this one, to open it; null when none did */
+export function parentRunOf(run: Partial<Pick<WorkflowRun, 'startedByRun'>>): { workflowId: string; runId: string; label: string } | null {
+  const p = run.startedByRun
+  return p ? { workflowId: p.workflowId, runId: p.runId, label: `Open the ${p.workflowName} run that started it` } : null
+}

@@ -13,10 +13,12 @@ import {
   answerErrorText,
   answeredByText,
   cancelledByText,
+  childRunOf,
   decisionBars,
   decisionConfidenceLine,
   decisionProviderLine,
   decisionUsageText,
+  parentRunOf,
   runDuration,
   runFollowKey,
   runsListKey,
@@ -170,6 +172,7 @@ interface RunViewProps {
 function RunView({ runId, workflowId, timeZone, offline, visible, label, onBack }: RunViewProps): React.JSX.Element {
   const followKey = useAppStore((s) => runFollowKey(runId, s.project?.workflowRuns))
   const terminals = useAppStore((s) => s.terminals)
+  const showWorkflow = useAppStore((s) => s.showWorkflow)
   const [run, setRun] = useState<WorkflowRun | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [cancelling, setCancelling] = useState(false)
@@ -274,6 +277,11 @@ function RunView({ runId, workflowId, timeZone, offline, visible, label, onBack 
               </button>
             )}
           </div>
+          {parentRunOf(run) && (
+            <button type="button" className="link-button" onClick={() => showWorkflow(parentRunOf(run)!.workflowId, parentRunOf(run)!.runId)}>
+              {parentRunOf(run)!.label}
+            </button>
+          )}
           {run.error && <div className="error-text">{run.error}</div>}
           {cancelledBy && <div className="muted workflow-run-cancelled-by">{cancelledBy}</div>}
           {primaryLines(run).map((text) => (
@@ -315,6 +323,14 @@ function RunView({ runId, workflowId, timeZone, offline, visible, label, onBack 
                         Show session
                       </button>
                     )}
+                    {(() => {
+                      const child = childRunOf(run.steps[i])
+                      return child ? (
+                        <button type="button" className="link-button" onClick={() => showWorkflow(child.workflowId, child.runId)}>
+                          {child.label}
+                        </button>
+                      ) : null
+                    })()}
                     {(s.agents ?? [])
                       .filter((a) => Object.hasOwn(terminals, a.sessionId))
                       .map((a) => (
