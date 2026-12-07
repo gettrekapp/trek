@@ -1,0 +1,32 @@
+/* The worktree header's Linear chips (status, assignee); their menus are the header's tag menus */
+.linear-chip {
+  border: none;
+  font-family: inherit;
+  background: rgba(94, 106, 210, 0.16);
+  color: #aab1f0;
+  cursor: pointer;
+}
+
+.linear-chip:hover:not(:disabled) {
+  background: rgba(94, 106, 210, 0.26);
+}
+
+.linear-chip .linear-icon {
+  flex: 0 0 auto;
+  opacity: 0.9;
+}
+
+.linear-chip.unassigned {
+  color: var(--text-muted);
+}
+
+.linear-chip:disabled {
+  opacity: 0.6;
+  cursor: progress;
+}
+
+.linear-menu {
+  width: 220px;
+  max-height: 320px;
+  overflow-y: auto;
+}

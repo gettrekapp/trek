@@ -56,6 +56,10 @@ export function LinearRuntime(): null {
     }
     refresh()
     const offIds = host.onTicketIdsChanged(refresh)
+    // The worktree's status or assignee chip changed an issue
+    const offNudge = useLinearStore.subscribe((state, previous) => {
+      if (state.refreshNonce !== previous.refreshNonce) refresh()
+    })
     const timer = setInterval(() => {
       if (document.hasFocus()) refresh()
     }, REFRESH_MS)
@@ -66,6 +70,7 @@ export function LinearRuntime(): null {
     return () => {
       cancelled = true
       offIds()
+      offNudge()
       clearInterval(timer)
       window.removeEventListener('focus', onFocus)
       host.setTicketInfo({})

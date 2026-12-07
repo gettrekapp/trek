@@ -189,3 +189,12 @@ test('runDot: busy anywhere is attention, else running anywhere, else exited', (
   assert.equal(runDot([undefined, 'exited']), 'exited')
   assert.equal(runDot([]), 'exited')
 })
+
+test("pluginWorktreeOf / pluginReposOf: the branch's linked ticket as ticketId", () => {
+  const tickets = { feat: 'TOW-7' }
+  assert.equal(pluginWorktreeOf({ path: '/r-feat', repoId: 'r1', branch: 'feat', isMain: false }, worktreeId, tickets).ticketId, 'TOW-7')
+  assert.equal('ticketId' in pluginWorktreeOf({ path: '/r', repoId: 'r1', branch: 'main', isMain: true }, worktreeId, tickets), false)
+  assert.equal('ticketId' in pluginWorktreeOf({ path: '/x', isMain: false }, worktreeId, tickets), false, 'detached: none')
+  const withTickets = { repositories: [{ ...project.repositories[0], branchTickets: tickets }] }
+  assert.deepEqual(pluginReposOf(withTickets, rows, 'env', worktreeId)[0].worktrees.map((w) => w.ticketId), [undefined, 'TOW-7'])
+})
