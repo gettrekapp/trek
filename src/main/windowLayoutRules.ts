@@ -1,6 +1,6 @@
 // Window layouts (window-layouts.json): display setups, their screens, pins and saved layouts.
 // No Electron: displays come in as DisplayInfo, and everything here is tested directly.
-import { MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, isTargetId, sameTarget, type ServerTarget, type WindowBounds } from './windowRules.ts'
+import { MAX_SLOT, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, isTargetId, sameTarget, type ServerTarget, type WindowBounds } from './windowRules.ts'
 
 /** A rectangle as fractions (0–1) of a screen's work area. */
 export interface Rect {
@@ -48,6 +48,8 @@ export interface ScreenSnapshot {
 
 export interface Placement {
   target: ServerTarget
+  /** Which of the project's windows (0 first). Absent for 0. */
+  slot?: number
   spot: Spot
 }
 
@@ -111,6 +113,20 @@ function readTarget(v: unknown): ServerTarget | null {
   return { kind: 'server', serverEntryId: v.serverEntryId, projectId: v.projectId }
 }
 
+function readSlot(v: unknown): number {
+  return Number.isInteger(v) && (v as number) >= 0 && (v as number) <= MAX_SLOT ? (v as number) : 0
+}
+
+/** The placement is `target`'s window in `slot`. */
+function isPin(p: Placement, target: ServerTarget, slot: number): boolean {
+  return sameTarget(p.target, target) && (p.slot ?? 0) === slot
+}
+
+/** A placement as stored: slot 0 has no slot field. */
+function placement(target: ServerTarget, slot: number, spot: Spot): Placement {
+  return slot > 0 ? { target, slot, spot } : { target, spot }
+}
+
 function readPlacements(v: unknown): Placement[] {
   if (!Array.isArray(v)) return []
   const out: Placement[] = []
@@ -119,8 +135,9 @@ function readPlacements(v: unknown): Placement[] {
     const target = readTarget(item.target)
     const rect = readRect(item.spot.rect)
     if (!target || !rect || !shortString(item.spot.screen)) continue
-    if (out.some((p) => sameTarget(p.target, target))) continue
-    out.push({ target, spot: { screen: item.spot.screen, rect } })
+    const slot = readSlot(item.slot)
+    if (out.some((p) => isPin(p, target, slot))) continue
+    out.push(placement(target, slot, { screen: item.spot.screen, rect }))
   }
   return out
 }
@@ -326,10 +343,8 @@ export function ensureSetup(file: WindowLayoutsFile, displays: DisplayInfo[], no
     return { file: replaceSetup(file, setup), setup }
   }
   const fallback = primaryKey(displays)
-  const move = (p: Placement): Placement => ({
-    target: p.target,
-    spot: { screen: match?.screenMap.get(p.spot.screen) ?? fallback, rect: { ...p.spot.rect } }
-  })
+  const move = (p: Placement): Placement =>
+    placement(p.target, p.slot ?? 0, { screen: match?.screenMap.get(p.spot.screen) ?? fallback, rect: { ...p.spot.rect } })
   const previous = match
     ? match.setup.screens.flatMap((s) => {
         const key = match.screenMap.get(s.key)
@@ -348,14 +363,14 @@ export function ensureSetup(file: WindowLayoutsFile, displays: DisplayInfo[], no
 }
 
 /**
- * Where a pinned project opens on the connected displays, or null when it has no pin. The
+ * Where a pinned project window (in `slot`, 0 its first) opens on the connected displays, or null when it has no pin. The
  * connected setup's own pins count when it has been seen before; otherwise the closest setup's.
  * A pin whose screen has no match opens on the primary screen.
  */
-export function pinnedBounds(file: WindowLayoutsFile, displays: DisplayInfo[], target: ServerTarget): WindowBounds | null {
+export function pinnedBounds(file: WindowLayoutsFile, displays: DisplayInfo[], target: ServerTarget, slot = 0): WindowBounds | null {
   if (displays.length === 0) return null
   const match = matchSetup(file.setups, displays)
-  const pin = match?.setup.pins.find((p) => sameTarget(p.target, target))
+  const pin = match?.setup.pins.find((p) => isPin(p, target, slot))
   if (!match || !pin) return null
   const key = match.screenMap.get(pin.spot.screen) ?? primaryKey(displays)
   const display = displays.find((d) => screenKey(d) === key) ?? displays[0]
@@ -363,7 +378,7 @@ export function pinnedBounds(file: WindowLayoutsFile, displays: DisplayInfo[], t
 }
 
 /**
- * Pins a project's window to where it is: its bounds snapped to the grid of the display it is on
+ * Pins a project's window (in `slot`, 0 its first) to where it is: its bounds snapped to the grid of the display it is on
  * (`displayId`). Returns the file and the bounds the window should take.
  */
 export function pinWindowAt(
@@ -372,21 +387,22 @@ export function pinWindowAt(
   target: ServerTarget,
   bounds: WindowBounds,
   displayId: number,
-  nowIso: string
+  nowIso: string,
+  slot = 0
 ): { file: WindowLayoutsFile; bounds: WindowBounds } {
   const ensured = ensureSetup(file, displays, nowIso)
   if (!ensured.setup) return { file, bounds }
   const shot = ensured.setup.screens.find((s) => s.key === String(displayId)) ?? ensured.setup.screens.find((s) => s.primary) ?? ensured.setup.screens[0]
   const spot = boundsToSpot(bounds, shot)
-  const setup: DisplaySetup = { ...ensured.setup, pins: [...ensured.setup.pins.filter((p) => !sameTarget(p.target, target)), { target, spot }] }
+  const setup: DisplaySetup = { ...ensured.setup, pins: [...ensured.setup.pins.filter((p) => !isPin(p, target, slot)), placement(target, slot, spot)] }
   return { file: replaceSetup(ensured.file, setup), bounds: spotToBounds(spot.rect, shot.workArea) }
 }
 
-/** Unpins a project on the connected setup. The file is returned as it was when the project had no pin. */
-export function clearPin(file: WindowLayoutsFile, displays: DisplayInfo[], target: ServerTarget, nowIso: string): WindowLayoutsFile {
-  if (pinnedBounds(file, displays, target) === null) return file
+/** Unpins a project's window (in `slot`) on the connected setup. The file is returned as it was when the project had no pin. */
+export function clearPin(file: WindowLayoutsFile, displays: DisplayInfo[], target: ServerTarget, nowIso: string, slot = 0): WindowLayoutsFile {
+  if (pinnedBounds(file, displays, target, slot) === null) return file
   const ensured = ensureSetup(file, displays, nowIso)
   if (!ensured.setup) return file
-  const setup: DisplaySetup = { ...ensured.setup, pins: ensured.setup.pins.filter((p) => !sameTarget(p.target, target)) }
+  const setup: DisplaySetup = { ...ensured.setup, pins: ensured.setup.pins.filter((p) => !isPin(p, target, slot)) }
   return replaceSetup(ensured.file, setup)
 }
