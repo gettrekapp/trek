@@ -260,7 +260,10 @@ try {
   for (const repoId of [apiId, webId]) await sdk.request('worktree.create', { projectId, repoId, branch: 'feature-auth', createBranch: true })
   // api's branch: a commit, an edit and an untracked file; its data: a tag, a ticket, a PR, notes.
   writeFileSync(join(apiFeature, 'committed.txt'), 'a\nb\n')
-  git(apiFeature, 'add', '.')
+  // Only the new file: on Windows the server checked edited.txt out with CRLF (autocrlf) and this
+  // git may not share that setting, so `add .` could commit edited.txt's CRLF and turn every line
+  // of the uncommitted edit below into a change.
+  git(apiFeature, 'add', 'committed.txt')
   git(apiFeature, 'commit', '-q', '-m', 'work')
   writeFileSync(join(apiFeature, 'edited.txt'), 'one\nchanged\n')
   writeFileSync(join(apiFeature, 'untracked.txt'), 'x\n')
