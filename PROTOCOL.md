@@ -245,7 +245,7 @@ server restarts. A server without this field simply leaves it out.
 | Docker | `docker.list`, `docker.container`, `docker.compose` |
 | Environments | `env.check`, `env.list`, `env.up`, `env.stop`, `env.destroy`, `env.ps`, `env.composeFiles`, `env.logs` |
 | Stacks | `stack.status`, `stack.up`, `stack.down`, `stack.destroy`, `stack.log` |
-| Plugins | `<id>.*`, each plugin's own: the voice plugin's `voice.settings`, `voice.setKey`, `voice.clearKey`, `voice.voices`, `voice.setConfig`, `voice.synthesize`; the Linear plugin's `linear.status`, `linear.setKey`, `linear.clearKey`, `linear.issues`; the TypeSafe plugin's `typesafe.status` (`{hasKey}`), `typesafe.setKey` (`{apiKey}` → `{ok: true}`, stored without a check) and `typesafe.clearKey` (`null`) (see [Plugins](#plugins)). Installed plugins: `plugins.bundle`, `plugins.install`, `plugins.remove` (see [Installed plugins](#installed-plugins)) |
+| Plugins | `<id>.*`, each plugin's own: the voice plugin's `voice.settings`, `voice.setKey`, `voice.clearKey`, `voice.voices`, `voice.setConfig`, `voice.synthesize`; the Linear plugin's `linear.status`, `linear.setKey`, `linear.clearKey`, `linear.issues`, `linear.issue`, `linear.setState`, `linear.setAssignee`; the TypeSafe plugin's `typesafe.status` (`{hasKey}`), `typesafe.setKey` (`{apiKey}` → `{ok: true}`, stored without a check) and `typesafe.clearKey` (`null`) (see [Plugins](#plugins)). Installed plugins: `plugins.bundle`, `plugins.install`, `plugins.remove` (see [Installed plugins](#installed-plugins)) |
 | Skills | `skills.list` |
 | Pull request watch | `pr.resolve`, `prWatch.dismiss` (and `branch.setPrWatch`) |
 | Automations | `automation.save`, `automation.delete`, `automation.runNow`, `automation.resolveMissed` |
