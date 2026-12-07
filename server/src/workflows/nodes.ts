@@ -10,7 +10,7 @@ import { renderShellCommand, renderTemplate } from '../../../src/shared/workflow
 import { subjectWorktree } from './values.ts'
 import { resolveDecideProvider, type DecideAvailability } from '../../../src/shared/workflows/validate.ts'
 import { createWorktreeSource, decideKeys, idList, isObject, requestOptions, startAgentsRows, workFindingsSeverities } from '../../../src/shared/workflows/registry.ts'
-import { findingValues, findingsToWork } from '../../../src/shared/workflows/findings.ts'
+import { FINDING_STEPS, findingValues, findingsNote, findingsToWork } from '../../../src/shared/workflows/findings.ts'
 import { quickButtonOf, quickButtonText } from '../../../src/shared/workflows/quickButton.ts'
 import { agentSessionsOf } from '../../../src/shared/workflows/runs.ts'
 import { JEV_NEEDS_KEY, afterJevFailed, agentPrompt, agentRetryPrompt, decideStateOf, fromJev, jevQuestion, parseAgentReply, type DecideAnswer } from '../../../src/shared/workflows/decide.ts'
@@ -19,7 +19,7 @@ import type { DecisionReply, DecisionRequest } from '../../../src/shared/plugins
 import type { TicketDetails } from '../../../src/shared/plugins/server.ts'
 import { spokenText } from '../../../src/shared/plugins/speech.ts'
 import { withTimeout } from './ticketWrites.ts'
-import type { PrRemote } from '../../../src/shared/workflows/reads.ts'
+import { findingsReaders, type PrRemote } from '../../../src/shared/workflows/reads.ts'
 
 export interface WorkflowEnv {
   now(): number
@@ -360,7 +360,11 @@ function prepareAgent(ctx: NodeRunContext, a: { sessionTypeId?: unknown; prompt:
   const type = typeId !== undefined ? ctx.project.settings.sessionTypes?.find((t) => t.id === typeId) : undefined
   if (typeId !== undefined && !type) throw new StepError(`the session type ${typeId} isn't in this project any more`)
   const rendered = renderTemplate(a.prompt, ctx.values)
-  const prompt = typeId !== undefined && rendered.trim() === '' ? undefined : rendered
+  const own = typeId !== undefined && rendered.trim() === '' ? undefined : rendered
+  // W8: a Start agent / Start agents step whose findings a later step uses: its agents are told to report them
+  const reports = FINDING_STEPS.includes(ctx.node.kind) && findingsReaders(ctx.run.snapshot?.nodes ?? []).has(ctx.node.id)
+  const first = own ?? type?.initialMessage
+  const prompt = reports ? [first?.trimEnd(), findingsNote(ctx.run.workflowName)].filter((x) => x).join('\n\n') : own
   const titled = a.title ? oneLineTitle(renderTemplate(a.title, ctx.values)) : ''
   const title = titled !== '' ? titled : typeId !== undefined ? undefined : oneLineTitle(fallbackTitle)
   return {

@@ -603,3 +603,16 @@ test('runValues (W8): passes counts a step\'s finished records; a running one is
   const v = runValues(project, { ...baseRun, steps })
   assert.deepEqual([v.steps.review.passes, v.steps.fix.passes], [2, 1])
 })
+
+test('Start agent (W8): the findings note goes after the prompt only when a later step reads its findings', async () => {
+  const reviewer = { id: 'rev', kind: 'action.startAgent', config: { prompt: 'Review {{ ticket.id }}', wait: true } }
+  const snapshotOf = (nodes) => ({ inputs: [], edges: [], nodes: nodes.map((x) => ({ position: { x: 0, y: 0 }, ...x })) })
+  const ctxWith = (nodes, env) => ({ ...ctxOf(reviewer, env), run: { id: 'run1', workflowId: 'w1', workflowName: 'Ship', subject: baseRun.subject, steps: [], snapshot: snapshotOf(nodes) } })
+  const used = fakeEnv()
+  await NODE_HANDLERS['action.startAgent'].run(ctxWith([reviewer, { id: 'fix', kind: 'action.workFindings', config: { from: ['rev'], prompt: 'Fix' } }], used.env))
+  const sent = used.calls.find((c) => c[0] === 'startSession')[1].prompt
+  assert.ok(sent.startsWith('Review TOW-1\n\nThis session was started by the workflow "Ship".'), sent)
+  const unused = fakeEnv()
+  await NODE_HANDLERS['action.startAgent'].run(ctxWith([reviewer], unused.env))
+  assert.equal(unused.calls.find((c) => c[0] === 'startSession')[1].prompt, 'Review TOW-1')
+})

@@ -27,6 +27,11 @@ export interface Findings {
 /** The kinds whose agents' findings are a step output */
 export const FINDING_STEPS: readonly string[] = ['action.startAgent', 'action.startAgents']
 
+/** W8: the paragraph added to the first message of an agent whose findings the workflow uses */
+export function findingsNote(workflowName: string): string {
+  return `This session was started by the workflow "${workflowName}". Report each problem you find with the report_finding tool (pass your $TREK_TERMINAL_ID), one call per problem, as well as anything else you were asked to write.`
+}
+
 const RANK: Record<FindingSeverity, number> = { critical: 0, important: 1, minor: 2 }
 export const SEVERITY_LABEL: Record<FindingSeverity, string> = { critical: 'Critical', important: 'Important', minor: 'Minor' }
 

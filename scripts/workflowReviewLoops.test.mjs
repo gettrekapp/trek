@@ -64,3 +64,24 @@ test('W8: the run view numbers a step that ran more than once', () => {
   ] })
   assert.deepEqual(rows.map((r) => r.label), ['Start agent · pass 1', 'Run command', 'Start agent · pass 2'])
 })
+
+import { findingsReaders } from '../src/shared/workflows/reads.ts'
+import { findingsNote } from '../src/shared/workflows/findings.ts'
+
+test('W8: which steps\' findings the workflow uses', () => {
+  const n = (id, kind, config = {}) => ({ id, kind, config })
+  const nodes = [
+    n('a', 'action.startAgent', { prompt: 'x' }), n('b', 'action.startAgents', {}), n('c', 'action.startAgent', { prompt: 'x' }),
+    n('d', 'action.startAgent', { prompt: 'x' }), n('e', 'action.startAgent', { prompt: 'x' }),
+    n('fix', 'action.workFindings', { from: ['a'], prompt: 'Fix {{ finding.title }}' }),
+    n('if', 'logic.if', { condition: 'steps.b.findings.total > 0 && steps.c.status == "done"' }),
+    n('ask', 'decide.ask', { mode: 'yesno', question: 'Ship?', state: ['steps.d.findings'] }),
+    n('note', 'action.setNote', { note: '{{ steps.e.sessionId }}', mode: 'append' })
+  ]
+  assert.deepEqual([...findingsReaders(nodes)].sort(), ['a', 'b', 'd'])
+})
+
+test('W8: the findings note names the workflow and report_finding', () => {
+  const note = findingsNote('Review and fix')
+  assert.ok(note.includes('"Review and fix"') && note.includes('report_finding') && note.includes('$TREK_TERMINAL_ID'))
+})
