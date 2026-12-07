@@ -4,7 +4,7 @@
 import type { NodeKind } from '../model/workflows.ts'
 import {
   AGENT_WHERE, DECIDE_DEFAULT_THRESHOLD, FINDING_SEVERITIES, MAX_NODE_CONFIG, MAX_WORKFLOWS, MAX_WORKFLOW_EDGES, MAX_WORKFLOW_INPUTS,
-  MAX_WORKFLOW_NODES, PR_TRIGGER_EVENTS, QUICK_BUTTON_WHERE, WORK_FINDINGS_WHERE
+  MAX_WORKFLOW_DESCRIPTION, MAX_WORKFLOW_NAME, MAX_WORKFLOW_NODES, MAX_TICKET_STATUS, DECIDE_RESERVED_KEYS, REQUEST_RESERVED_KEYS, PR_TRIGGER_EVENTS, QUICK_BUTTON_WHERE, WORK_FINDINGS_WHERE
 } from '../model/workflows.ts'
 
 export interface NodeFieldDoc {
@@ -27,27 +27,28 @@ export interface NodeDoc {
 const f = (name: string, type: string, required: boolean, description: string, values?: readonly string[]): NodeFieldDoc =>
   ({ name, type, required, description, ...(values ? { values } : {}) })
 
-const TIMEOUT = (max: number) => f('timeoutMinutes', 'number', false, `Whole minutes, 1 to ${max}; the step fails when it runs longer`)
+const TIMEOUT = (max: number, dflt: number, waitOnly = true) =>
+  f('timeoutMinutes', 'number', false, `Whole minutes, 1 to ${max} (default ${dflt}); the step fails when it ${waitOnly ? 'waits' : 'runs'} longer${waitOnly ? ' (it applies only while the step waits)' : ''}`)
 const WAIT = f('wait', 'boolean', false, 'true: the step waits until the agent is done (or its timeout); false or absent: it goes on at once')
 const LLM = f('llm', 'object { provider, model?, effort? }', false, "The agent to run (absent: the project's default); provider ids as list_session_types' agents use")
 
 /** The rules every workflow follows, in words, for agents building one */
 export const STEP_RULES: Record<string, string> = {
   graph:
-    'A workflow is { name, description?, inputs, nodes, edges, settings }. Exactly one node is a trigger (kind trigger.*). Each node is { id, kind, config, position?, onError? }; each edge is { id?, from: { node, port }, to: { node } }. A port has at most one edge; every port must be wired except optional ones (a Decide step\'s low_confidence). Steps not reachable from the trigger are a warning. Loops back to an earlier step are allowed.',
+    'A workflow is { name, description?, inputs, nodes, edges, settings }. Exactly one node is a trigger (kind trigger.*). Each node is { id, kind, config, position?, onError? }; each edge is { id?, from: { node, port }, to: { node } }. A port has at most one edge; every port must be wired except optional ones (a Decide step\'s low_confidence). Steps not reachable from the trigger are a warning. A loop back to an earlier step is allowed only when the loop has a Wait or a Request decision step in it; otherwise every step in the loop is an error.',
   ids: 'Node ids: a letter, then letters, digits or _ (at most 40), unique in the workflow; readable ones such as review1 or tests. Input keys: a lowercase letter, then letters, digits or _ (at most 40).',
-  limits: `At most ${MAX_WORKFLOW_NODES} nodes, ${MAX_WORKFLOW_EDGES} edges and ${MAX_WORKFLOW_INPUTS} inputs per workflow; a node's config at most ${MAX_NODE_CONFIG} characters as JSON; at most ${MAX_WORKFLOWS} workflows per project.`,
+  limits: `At most ${MAX_WORKFLOW_NODES} nodes, ${MAX_WORKFLOW_EDGES} edges and ${MAX_WORKFLOW_INPUTS} inputs per workflow; a node's config at most ${MAX_NODE_CONFIG} characters as JSON; at most ${MAX_WORKFLOWS} workflows per project; a workflow name is 1–${MAX_WORKFLOW_NAME} characters, its description at most ${MAX_WORKFLOW_DESCRIPTION}; an edge id is 1–80 characters.`,
   onError: 'onError on any step but a trigger or End: fail (the default: the run fails), continue (go on by the step\'s usual port; only for a step with one way out), or route (adds an error port that must be wired).',
   expressions:
     'An If condition is an expression: paths (steps.review1.status, inputs.target, worktree.branch), literals ("text", 3, true, null), lists [a, b], comparisons == != < > <= >= contains in, and && || ! with parentheses. No calls.',
   templates:
-    'Text fields marked template take {{ path }} holes, paths only (no expressions): "Fix {{ ticket.title }} on {{ worktree.branch }}". A shell template is the same, each value quoted for the shell when the command runs.',
+    'Text fields marked template take {{ path }} holes, paths only (no expressions): "Fix {{ ticket.title }} on {{ worktree.branch }}". A hole whose value is empty (null) in a run fails the step; a list of plain values is joined with ", ". A shell template is the same, each value quoted for the shell when the command runs.',
   scope:
-    'A step can read: worktree.* (id, name, branch, path, tag, customTags, note; null on a run without a worktree), ticket.* and pr.* (the worktree\'s linked ticket and pull request, or null), trigger.* (kind, by, test, and the trigger\'s own fields), task.* (a task trigger only), inputs.<key>, and steps.<id>.<output> for steps that ran on every path before it. Work through findings\' prompt also reads finding.* (title, severity, agent, location, detail).',
+    'A step can read: worktree.* (id, name, branch, path, tag, customTags, note; null on a run without a worktree), ticket.* (id, title, description, status, statusKind, assignee, assignedToMe, labels, priority) and pr.* (url, watched, number, state, mergeable, checks, failedChecks, review) of the worktree\'s linked ticket and pull request (or null), task.* (id, title, description, branch; a task trigger only), inputs.<key>, and steps.<id>.<output> for steps that ran on every path before it. trigger.* has kind, by, test and, by trigger: schedule slot; PR event, checks, comments; ticket linked from, to, byWorkflow; ticket any event and ticket { id, status, title, url }. Work through findings\' prompt also reads finding.* (severity, title, detail, file, line, location, agent; all text). A step that needs a worktree is an error where the run may have none (Run by hand with allowNoWorktree, a schedule without a worktree, an any-ticket trigger) unless a Create worktree step ran before it.',
   settings:
     'settings.concurrency: parallel (runs side by side), skip (a new run is skipped while one is going) or queue (it waits its turn). settings.decideProvider (optional): auto, jev or agent, the default for Decide steps.',
   inputs:
-    'inputs: [{ key, label, type: string | number | boolean | enum, options? (an enum\'s, 1–50), required }]; a Run by hand workflow asks for them, run_workflow passes them by key.'
+    'inputs: [{ key, label, type: string | number | boolean | enum, options? (an enum\'s, 1–50), required }]; label 1–80 characters; enum options 1–50 distinct, each 1–80 characters. A Run by hand workflow asks for them, run_workflow passes them by key. On any other trigger a required input is an error (an event cannot fill it): make it optional.'
 }
 
 export const STEP_DOCS: Record<NodeKind, NodeDoc> = {
@@ -79,7 +80,7 @@ export const STEP_DOCS: Record<NodeKind, NodeDoc> = {
     summary: "Starts a run when a ticket's status changes: a ticket linked to a worktree (scope linked), or any ticket the provider finds (scope any).",
     fields: [
       f('scope', 'string', false, 'linked (the default): tickets linked to worktrees; any: any ticket the provider\'s search finds, runs without a worktree', ['linked', 'any']),
-      f('to', 'list of string', false, 'scope linked: 1–20 status names the ticket changes to (names exactly as the ticket provider has them)'),
+      f('to', 'list of string', false, `scope linked: 1–20 status names the ticket changes to (names exactly as the ticket provider has them, each once, at most ${MAX_TICKET_STATUS} characters, no control characters; a single To equal to a single From never fires and is an error)`),
       f('from', 'list of string', false, 'scope linked: 0–20 status names it changes from (empty: any status)'),
       f('provider', 'string', false, 'scope any: the ticket provider\'s plugin id (one that can search)'),
       f('statuses', 'list of string', false, 'scope any: 1–20 status names a ticket enters'),
@@ -112,7 +113,7 @@ export const STEP_DOCS: Record<NodeKind, NodeDoc> = {
   },
   'action.promote': {
     summary: "Moves the run's branch into its repository's main checkout (waiting while another run holds it); Return from primary moves it back. A run that ends returns it automatically.",
-    fields: [TIMEOUT(1440)],
+    fields: [TIMEOUT(1440, 60)],
     example: { timeoutMinutes: 30 }
   },
   'action.returnFromPrimary': {
@@ -127,7 +128,7 @@ export const STEP_DOCS: Record<NodeKind, NodeDoc> = {
       f('sessionTypeId', 'string', false, 'A session type id from list_session_types or project.sessionTypes'),
       f('title', 'template', false, "The session's tab title"),
       f('where', 'string', false, 'worktree (the default) or global (a Global tab)', AGENT_WHERE),
-      LLM, WAIT, TIMEOUT(1440)
+      LLM, WAIT, TIMEOUT(1440, 60)
     ],
     example: { prompt: 'Review the changes on {{ worktree.branch }} and report each problem with report_finding', title: 'Reviewer', where: 'worktree', wait: true, timeoutMinutes: 60 }
   },
@@ -136,7 +137,7 @@ export const STEP_DOCS: Record<NodeKind, NodeDoc> = {
     fields: [
       f('agents', 'list of object { key, prompt, sessionTypeId?, title?, llm? }', true, '2–6 agents. key: a lowercase letter then lowercase letters, digits or _ (at most 24), unique; prompt is a template, required unless sessionTypeId is set'),
       f('where', 'string', false, 'worktree (the default) or global', AGENT_WHERE),
-      WAIT, TIMEOUT(1440)
+      WAIT, TIMEOUT(1440, 60)
     ],
     example: { agents: [{ key: 'security', prompt: 'Review {{ worktree.branch }} for security problems' }, { key: 'tests', prompt: 'Check the test coverage of {{ worktree.branch }}' }], wait: true }
   },
@@ -149,25 +150,25 @@ export const STEP_DOCS: Record<NodeKind, NodeDoc> = {
       f('stepFrom', 'string', false, 'where step: the id of the step whose session fixes them'),
       f('agent', 'string', false, 'where step on a Start agents step: the agent\'s key'),
       f('sessionTypeId', 'string', false, 'where new: the fixer\'s session type'),
-      f('prompt', 'template', true, 'Sent once per finding; can read finding.* (title, severity, agent, location, detail)'),
+      f('prompt', 'template', true, 'Sent once per finding; can read finding.* (severity, title, detail, file, line, location, agent; all text)'),
       f('title', 'template', false, "The fixer's tab title"),
-      TIMEOUT(1440)
+      TIMEOUT(1440, 60)
     ],
     example: { from: ['agent1'], severities: ['critical', 'important'], where: 'new', prompt: 'Fix {{ finding.title }} ({{ finding.severity }}) at {{ finding.location }}' }
   },
   'action.sendPrompt': {
     summary: "Sends a prompt to the session an earlier step started.",
     fields: [
-      f('from', 'string', true, 'The id of an earlier Start agent, Start agents or Run quick button step'),
+      f('from', 'string', true, 'The id of a Start agent, Start agents or Run quick button step that has run (succeeded) before this one on every path'),
       f('agent', 'string', false, 'from a Start agents step: the agent\'s key'),
       f('prompt', 'template', true, 'The message'),
-      WAIT, TIMEOUT(1440)
+      WAIT, TIMEOUT(1440, 60)
     ],
     example: { from: 'agent1', prompt: 'Now write tests for what you changed', wait: true }
   },
   'action.shell': {
     summary: "Runs a shell command in the run's worktree; steps.<id> has exitCode, stdout and stderr. A non-zero exit fails the step.",
-    fields: [f('command', 'shell template', true, 'The command line'), TIMEOUT(120)],
+    fields: [f('command', 'shell template', true, 'The command line'), TIMEOUT(120, 10, false)],
     example: { command: 'npm test', timeoutMinutes: 20 }
   },
   'action.setTag': {
@@ -198,7 +199,7 @@ export const STEP_DOCS: Record<NodeKind, NodeDoc> = {
   },
   'action.setTicketStatus': {
     summary: "Sets the linked ticket's status in the ticket provider (needs a provider that can write).",
-    fields: [f('status', 'string', true, 'A status name exactly as the provider has it; not a template')],
+    fields: [f('status', 'string', true, `A status name exactly as the provider has it, at most ${MAX_TICKET_STATUS} characters; not a template`)],
     example: { status: 'In Review' }
   },
   'action.commentOnPr': {
@@ -216,7 +217,8 @@ export const STEP_DOCS: Record<NodeKind, NodeDoc> = {
       f('tabTitle', 'template', false, 'where globalTab: the open Global tab\'s title'),
       f('inputs', 'object of template', false, "Values for the button's [placeholders], by name"),
       f('title', 'template', false, "A new session's tab title"),
-      WAIT, TIMEOUT(1440)
+      f('llm', 'object { provider, model?, effort? }', false, 'where new or global: the agent to run in the new session (absent: the project\'s default)'),
+      WAIT, TIMEOUT(1440, 60)
     ],
     example: { buttonId: 'run-tests', where: 'new', wait: true }
   },
@@ -238,7 +240,7 @@ export const STEP_DOCS: Record<NodeKind, NodeDoc> = {
     fields: [
       f('mode', 'string', true, 'choice (2–20 options), yesno (ports yes and no) or score (2–10 levels)', ['choice', 'yesno', 'score']),
       f('question', 'template', true, 'What to decide'),
-      f('options', 'list of object { key, description }', false, 'choice and score: each key is a port (a lowercase letter then lowercase letters, digits or _, at most 30)'),
+      f('options', 'list of object { key, description }', false, `choice and score: each key is a port (a lowercase letter then lowercase letters, digits or _, at most 30; not ${DECIDE_RESERVED_KEYS.join(' or ')})`),
       f('yesMeans', 'string', false, 'yesno: what yes means'),
       f('noMeans', 'string', false, 'yesno: what no means'),
       f('threshold', 'number', true, `Confidence from 0 to 1 below which it goes by low_confidence (the canvas uses ${DECIDE_DEFAULT_THRESHOLD})`),
@@ -257,7 +259,7 @@ export const STEP_DOCS: Record<NodeKind, NodeDoc> = {
     summary: "Asks the user to pick an option in Trek (and on the phone); the run waits, then goes on by the option's port, or timeout.",
     fields: [
       f('question', 'template', true, 'What to ask'),
-      f('options', 'list of object { key, label }', true, '2–6 options; each key is a port (a lowercase letter then lowercase letters, digits or _, at most 30), label at most 60 characters'),
+      f('options', 'list of object { key, label }', true, `2–6 options; each key is a port (a lowercase letter then lowercase letters, digits or _, at most 30; not ${REQUEST_RESERVED_KEYS.join(' or ')}), label at most 60 characters`),
       f('timeoutMinutes', 'number', false, '1 to 10080: adds a timeout port taken when nobody answers in time')
     ],
     example: { question: 'Merge {{ worktree.branch }}?', options: [{ key: 'merge', label: 'Merge it' }, { key: 'hold', label: 'Hold' }], timeoutMinutes: 1440 }
