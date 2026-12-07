@@ -1063,7 +1063,7 @@ export function createToolCaller(deps: ToolDeps): (projectId: string) => ToolCal
      * started again by it: A's agent starting B whose agent starts A is the same loop as A starting itself. Run ids
      * keep the chain whole after the sessions in it close.
      */
-    const notOwnChain = (context: SessionContext | undefined, project: Project, workflow: Workflow): void => {
+    const notOwnChain = (context: SessionContext | undefined, project: Project, workflow: Workflow, verb: 'start' | 'change' | 'delete' = 'start'): void => {
       const { runs } = workflowStore()
       const nameOf = (id: string): string => project.workflows?.find((w) => w.id === id)?.name ?? id
       type Link = { workflowId: string; runId: string }
@@ -1075,12 +1075,13 @@ export function createToolCaller(deps: ToolDeps): (projectId: string) => ToolCal
         if (parent) return { workflowId: parent.workflowId, runId: parent.id }
         return linkOf(sessionContext(project, startedBy?.terminalId))
       }
+      const what = verb === 'start' ? 'start itself' : verb === 'change' ? 'be changed by its own runs' : 'be deleted by its own runs'
       const through: string[] = []
       let at = linkOf(context)
       for (let seen = 0; at && seen < MAX_RUN_CHAIN; seen++) {
         if (at.workflowId === workflow.id) {
-          if (through.length === 0) throw codedError('CONFLICT', `${workflow.name} can't start itself: this session is one of its runs`)
-          throw codedError('CONFLICT', `${workflow.name} can't start itself: this session comes from one of its runs (through ${through.join(', ')})`)
+          if (through.length === 0) throw codedError('CONFLICT', `${workflow.name} can't ${what}: this session is one of its runs`)
+          throw codedError('CONFLICT', `${workflow.name} can't ${what}: this session comes from one of its runs (through ${through.join(', ')})`)
         }
         through.unshift(nameOf(at.workflowId))
         at = parentOf(at)
