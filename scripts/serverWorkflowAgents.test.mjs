@@ -456,6 +456,27 @@ test('W8: a sessions wait: an answer waits for the turn it starts, a dismiss aft
   assert.deepEqual([ended.status, ended.steps[1].outputs.settled], ['succeeded', ['s1', 's2', 's3']])
 })
 
+test('W8: a sessions wait: answered while done, then marked complete, settles and leaves busyNeeded', async () => {
+  const s = setup([line([team()])], { handlers: fake })
+  const r = await s.run()
+  const stored = () => s.runs.get('p1', r.id)
+  s.statuses.set('s1', { status: 'done', running: true, decision: true })
+  s.engine.onSessionStatus('p1', 's1', 'done')
+  s.statuses.set('s1', 'done')
+  s.engine.onSessionDecision('p1', 's1', 'answered')
+  assert.deepEqual([stored().wait.settled, stored().wait.busyNeeded], [[], ['s1']])
+  s.statuses.set('s1', 'complete')
+  s.engine.onSessionStatus('p1', 's1', 'complete')
+  assert.deepEqual([stored().wait.settled, stored().wait.busyNeeded], [['s1'], undefined])
+  // s2: answered while done, marked complete, then a dismiss settles it as complete
+  s.statuses.set('s2', 'done')
+  s.engine.onSessionDecision('p1', 's2', 'answered')
+  assert.deepEqual(stored().wait.busyNeeded, ['s2'])
+  s.statuses.set('s2', 'complete')
+  s.engine.onSessionDecision('p1', 's2', 'dismissed')
+  assert.deepEqual([stored().wait.settled, stored().wait.busyNeeded], [['s1', 's2'], undefined])
+})
+
 test('W8: an answer to a sessions wait while already working needs no new busy; a dismiss while working settles nothing', async () => {
   const s = setup([line([team()])], { handlers: fake })
   const r = await s.run()

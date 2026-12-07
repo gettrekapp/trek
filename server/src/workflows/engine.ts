@@ -299,20 +299,22 @@ export class WorkflowEngine {
       // W7a: one of a Start agents step's sessions settled
       if (run.projectId === projectId && run.status === 'waiting' && wait?.kind === 'sessions') {
         // W8: a session whose answered decision started a new turn settles only once busy again (or exited)
+        // Complete (the user marked the session finished) settles it whatever its answer's turn
         const pending = wait.busyNeeded?.includes(sessionId) === true
-        if (pending && (BUSY.has(status) || status === 'exited')) {
+        if (pending && (BUSY.has(status) || status === 'exited' || status === 'complete')) {
           this.unneedBusy(wait, sessionId)
           this.save(run)
         }
-        if (status === 'exited' || (!pending && settles(status, this.deciding(projectId, sessionId)))) this.settle(run, [sessionId])
+        if (status === 'exited' || status === 'complete' || (!pending && settles(status, this.deciding(projectId, sessionId)))) this.settle(run, [sessionId])
         continue
       }
       if (run.projectId !== projectId || run.status !== 'waiting' || wait?.kind !== 'session' || wait.sessionId !== sessionId) continue
       if (BUSY.has(status) && wait.needsBusy && !wait.busySeen) {
         wait.busySeen = true
         this.save(run)
-      } else if (status === 'exited' || ((!wait.needsBusy || wait.busySeen) && settles(status, this.deciding(projectId, sessionId)))) {
-        // An exited session never takes up the prompt: it resumes even before it was busy
+      } else if (status === 'exited' || status === 'complete' || ((!wait.needsBusy || wait.busySeen) && settles(status, this.deciding(projectId, sessionId)))) {
+        // An exited session never takes up the prompt: it resumes even before it was busy. Complete comes only from the
+        // user marking the session finished (input and prompts move a complete session to working first): it always resumes
         this.resume(run, { kind: 'session', status: status as SessionEnd })
       }
     }
@@ -322,15 +324,17 @@ export class WorkflowEngine {
    * W8: a session's open decision cleared (`session.decision` answered or dismissed; a stopped agent's is cleared too,
    * but `session.stopped` ends its waits). Answered: the answer starts a new turn, so the session's waits need it busy
    * again before it settles (a `session` wait's needsBusy, a `sessions` wait's busyNeeded); the status may already be
-   * busy, as `session.status` comes first when input moves attention to working. Dismissed: a session done, idle (done,
-   * then viewed) or complete has settled now; one gone, exited or that no agent runs, as exited; one busy settles later
+   * busy, as `session.status` comes first when input moves attention to working. Dismissed: a session done, idle (its turn
+   * ended and it was viewed, or went quiet) or complete has settled now (idle as done; complete even with an answer's turn
+   * pending); one gone, exited or that no agent runs, as exited; one busy settles later
    */
   onSessionDecision(projectId: string, sessionId: string, state: 'answered' | 'dismissed'): void {
     if (this.stopped) return
     const found = this.deps.env.sessionStatus(projectId, sessionId)
     if (!found || found.status === 'exited' || !found.running) return this.onSessionStatus(projectId, sessionId, 'exited')
     const busy = BUSY.has(found.status)
-    // Dismissed: idle is done the user has viewed. A newer decision asked meanwhile holds done (complete settles anyway)
+    // Dismissed: idle means the agent's turn ended and the session was viewed (or went quiet), so dismissing settles it as
+    // done. A newer decision asked meanwhile holds done; complete settles anyway, whatever an answer's pending turn
     const end: SessionEnd | undefined = state !== 'dismissed' ? undefined
       : found.status === 'complete' ? 'complete'
       : (found.status === 'done' || found.status === 'idle') && found.decision !== true ? 'done'
@@ -343,13 +347,16 @@ export class WorkflowEngine {
           wait.needsBusy = true
           wait.busySeen = busy
           this.save(run)
-        } else if (end && (!wait.needsBusy || wait.busySeen)) this.resume(run, { kind: 'session', status: end })
+        } else if (end === 'complete' || (end && (!wait.needsBusy || wait.busySeen))) this.resume(run, { kind: 'session', status: end })
       } else if (wait.kind === 'sessions' && wait.sessionIds.includes(sessionId) && !wait.settled.includes(sessionId)) {
         if (state === 'answered') {
           if (!busy && !wait.busyNeeded?.includes(sessionId)) {
             wait.busyNeeded = [...(wait.busyNeeded ?? []), sessionId]
             this.save(run)
           }
+        } else if (end === 'complete') {
+          if (wait.busyNeeded?.includes(sessionId)) this.unneedBusy(wait, sessionId)
+          this.settle(run, [sessionId])
         } else if (end && !wait.busyNeeded?.includes(sessionId)) this.settle(run, [sessionId])
       }
     }

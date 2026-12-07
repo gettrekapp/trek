@@ -1397,6 +1397,26 @@ test('W8: marked complete with a decision still open settles, as complete', asyn
   assert.deepEqual([ended.status, ended.steps[1].outputs.status], ['succeeded', 'complete'])
 })
 
+test('W8: answered while done, then marked complete, resumes with complete (complete ignores the pending turn)', async () => {
+  const { s, r, to, clear, stored } = await deciding()
+  to('done', true)
+  clear('answered')
+  assert.deepEqual([stored().status, stored().wait.needsBusy, stored().wait.busySeen], ['waiting', true, false])
+  to('complete')
+  const ended = await s.engine.settled('p1', r.id)
+  assert.deepEqual([ended.status, ended.steps[1].outputs.status], ['succeeded', 'complete'])
+})
+
+test('W8: answered while done, marked complete (no event seen), then dismissed resumes with complete', async () => {
+  const { s, r, to, clear, state } = await deciding()
+  to('done', true)
+  clear('answered')
+  state.s1 = { status: 'complete', running: true }
+  s.engine.onSessionDecision('p1', 's1', 'dismissed')
+  const ended = await s.engine.settled('p1', r.id)
+  assert.deepEqual([ended.status, ended.steps[1].outputs.status], ['succeeded', 'complete'])
+})
+
 test('W8: a session already complete with a decision open when the wait begins settles at once', async () => {
   const { s, r } = await deciding({ status: 'complete', running: true, decision: true })
   const ended = await s.engine.settled('p1', r.id)
