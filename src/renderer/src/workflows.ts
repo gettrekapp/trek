@@ -27,7 +27,7 @@ import { describeCron, formatWall, validTimeZone } from '../../shared/cron.ts'
 import { templateInputs } from '../../shared/quickButtonTemplate.ts'
 import type { Task } from '../../shared/model/types.ts'
 import type { GitWorktreeInfo } from '../../shared/types'
-import { NODE_DEFS, anyTicketLabel, idList, isNodeKind, startAgentsEntries, startAgentsKeys, ticketScopeOf, ticketSearchFilter, ticketTriggerStatuses, triggerNeedsWorktree, workFindingsSeverities } from '../../shared/workflows/registry.ts'
+import { NODE_DEFS, anyTicketLabel, createWorktreeSource, idList, isNodeKind, startAgentsEntries, startAgentsKeys, ticketScopeOf, ticketSearchFilter, ticketTriggerStatuses, triggerNeedsWorktree, workFindingsSeverities } from '../../shared/workflows/registry.ts'
 import { hasErrors, validateWorkflow } from '../../shared/workflows/validate.ts'
 import { ticketSearchProblem } from '../../shared/workflows/runs.ts'
 import { quickButtonListOf, type QuickButtonList } from '../../shared/workflows/quickButton.ts'
@@ -1188,6 +1188,8 @@ export function nodeSummary(n: WorkflowNode, refs?: WorkflowRefs, missing: Missi
     case 'logic.wait':
       return typeof c.minutes === 'number' ? `${c.minutes} min` : 'No time set'
     case 'action.createWorktree':
+      // W8: a pull request's branch, or a branch by name
+      if (createWorktreeSource(c) === 'pr') return firstLine(c.pr) ? `PR ${firstLine(c.pr)}` : 'No pull request yet'
       return firstLine(c.branch) || 'No branch yet'
     case 'action.startAgent':
       return startAgentSummary(c, refs, missing)

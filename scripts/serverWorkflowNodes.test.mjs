@@ -20,7 +20,7 @@ test('runValues: subject, inputs, trigger and step outputs', () => {
   assert.deepEqual(v.pr, { url: 'https://github.com/o/r/pull/3', watched: true })
   assert.deepEqual(v.inputs, { env: 'dev' })
   assert.deepEqual(v.trigger, { kind: 'manual', by: 'user', test: false }, 'a run stored before W3a reads test as false')
-  assert.deepEqual(v.steps, { sh: { error: null, exitCode: 0 }, bad: { error: null } })
+  assert.deepEqual(v.steps, { sh: { error: null, exitCode: 0, passes: 1 }, bad: { error: null, passes: 1 } })
 })
 
 test('runValues (W3a): a task run has task.*, and its trigger without the task', () => {
@@ -37,17 +37,19 @@ test('runValues: no subject, or a subject that is gone, reads as nulls', () => {
   assert.deepEqual([runValues(project, { ...baseRun, subject: null }).worktree, runValues(project, { ...baseRun, subject: { repositoryId: 'r1', worktreeId: 'gone' } }).ticket], [null, null])
 })
 
-import { NODE_HANDLERS } from '../server/src/workflows/nodes.ts'
+import { NODE_HANDLERS, StepError } from '../server/src/workflows/nodes.ts'
 
-function fakeEnv() {
+function fakeEnv({ branches = {}, resolve = { url: 'https://github.com/o/r/pull/7', number: 7, label: '#7', providerId: 'github', headBranch: 'feat/pr7' } } = {}) {
   const calls = []
   const env = {
     now: () => 10_000,
     call: async (projectId, method, params, reason) => {
       calls.push([method, params, reason])
       if (method === 'worktree.create') return { worktreeId: 'wt9' }
+      if (method === 'pr.resolve') return resolve
       return null
     },
+    branchState: async (projectId, repositoryId, branch) => { calls.push(['branchState', repositoryId, branch]); return branches[branch] ?? 'none' },
     startSession: (p) => { calls.push(['startSession', p]); return 's1' },
     sessionStatus: () => ({ status: 'working', running: true }),
     parseTicket: (projectId, text) => text.replace(/^.*\/browse\//, ''),
@@ -107,11 +109,83 @@ test('branch actions call the v2 methods on the subject branch', async () => {
   assert.equal(calls[0][2], 'workflow Ship run run1')
 })
 
-test('action.createWorktree makes the worktree the subject', async () => {
+// W8 review: a repository with a main checkout, a detached worktree and one Trek marks missing
+const wtProject = { ...project, repositories: [{ ...project.repositories[0], worktrees: [
+  ...project.repositories[0].worktrees,
+  { id: 'wtm', name: 'main', path: '/repo', branch: 'main', isMain: true, loaded: true, sessions: [] },
+  { id: 'wtd', name: 'detached', path: '/repo-d', branch: null, isMain: false, loaded: true, sessions: [] },
+  { id: 'wtg', name: 'gone', path: '/repo-gone', branch: 'gone/branch', isMain: false, loaded: false, missing: true, sessions: [] }
+] }] }
+const wtCtx = (node, env) => ({ ...ctxOf(node, env), project: wtProject })
+const MISSING = /gone\/branch is checked out in a worktree that is missing \(\/repo-gone\): restore it or remove it in Trek first/
+
+const mk = (config) => ({ id: 'mk', kind: 'action.createWorktree', config: { repositoryId: 'r1', ...config } })
+
+test('action.createWorktree: a new branch is created and becomes the subject', async () => {
   const { env, calls } = fakeEnv()
-  const r = await NODE_HANDLERS['action.createWorktree'].run(ctxOf({ id: 'mk', kind: 'action.createWorktree', config: { repositoryId: 'r1', branch: 'wf/{{ inputs.env }}' } }, env))
-  assert.deepEqual(calls[0].slice(0, 2), ['worktree.create', { repoId: 'r1', branch: 'wf/dev', createBranch: true }])
-  assert.deepEqual([r.subject, r.outputs], [{ repositoryId: 'r1', worktreeId: 'wt9' }, { worktreeId: 'wt9', branch: 'wf/dev' }])
+  const r = await NODE_HANDLERS['action.createWorktree'].run(ctxOf(mk({ branch: 'wf/{{ inputs.env }}' }), env))
+  assert.deepEqual(calls.map((c) => c.slice(0, 2)), [['branchState', 'r1'], ['worktree.create', { repoId: 'r1', branch: 'wf/dev', createBranch: true }]])
+  assert.deepEqual([r.subject, r.outputs, r.inputs.used], [{ repositoryId: 'r1', worktreeId: 'wt9' }, { worktreeId: 'wt9', branch: 'wf/dev', created: true, pr: null }, 'new'])
+})
+
+test('action.createWorktree (W8): a branch a worktree is on is used as it is: nothing created', async () => {
+  const { env, calls } = fakeEnv()
+  const r = await NODE_HANDLERS['action.createWorktree'].run(ctxOf(mk({ branch: 'feat/x' }), env))
+  assert.deepEqual(calls, [])
+  assert.deepEqual([r.subject, r.outputs, r.inputs.used], [{ repositoryId: 'r1', worktreeId: 'wt1' }, { worktreeId: 'wt1', branch: 'feat/x', created: false, pr: null }, 'worktree'])
+})
+
+test('action.createWorktree (W8): a local or remote branch with no worktree is checked out, never created', async () => {
+  for (const state of ['local', 'remote']) {
+    const { env, calls } = fakeEnv({ branches: { 'fix/old': state } })
+    const r = await NODE_HANDLERS['action.createWorktree'].run(ctxOf(mk({ branch: 'fix/old' }), env))
+    assert.deepEqual(calls.at(-1).slice(0, 2), ['worktree.create', { repoId: 'r1', branch: 'fix/old', createBranch: false }], state)
+    assert.deepEqual([r.outputs.created, r.inputs.used], [true, state], state)
+  }
+})
+
+test('action.createWorktree (W8): a pull request: its head branch, fetched, then linked', async () => {
+  const { env, calls } = fakeEnv()
+  const r = await NODE_HANDLERS['action.createWorktree'].run(ctxOf(mk({ source: 'pr', pr: '7' }), env))
+  assert.deepEqual(calls.map((c) => c.slice(0, 2)), [
+    ['pr.resolve', { repoId: 'r1', input: '7' }],
+    ['worktree.create', { repoId: 'r1', branch: 'feat/pr7', createBranch: false, fromPr: 7, prUrl: 'https://github.com/o/r/pull/7' }],
+    ['branch.setPr', { repoId: 'r1', branch: 'feat/pr7', pr: 'https://github.com/o/r/pull/7' }]
+  ])
+  assert.deepEqual([r.subject, r.outputs, r.inputs.used], [{ repositoryId: 'r1', worktreeId: 'wt9' }, { worktreeId: 'wt9', branch: 'feat/pr7', created: true, pr: 'https://github.com/o/r/pull/7' }, 'pr'])
+})
+
+test('action.createWorktree (W8): a PR with no usable head branch goes to pr/<n>; one already checked out is reused and linked', async () => {
+  const none = fakeEnv({ resolve: { url: 'https://github.com/o/r/pull/8', number: 8, label: '#8', providerId: 'github', headBranch: null } })
+  const a = await NODE_HANDLERS['action.createWorktree'].run(ctxOf(mk({ source: 'pr', pr: '8' }), none.env))
+  assert.equal(a.outputs.branch, 'pr/8')
+  const there = fakeEnv({ resolve: { url: 'https://github.com/o/r/pull/3', number: 3, label: '#3', providerId: 'github', headBranch: 'feat/x' } })
+  const b = await NODE_HANDLERS['action.createWorktree'].run(ctxOf(mk({ source: 'pr', pr: '3' }), there.env))
+  assert.deepEqual(there.calls.map((c) => c[0]), ['pr.resolve', 'branch.setPr'])
+  assert.deepEqual([b.outputs.worktreeId, b.outputs.created, b.inputs.used], ['wt1', false, 'worktree'])
+})
+
+test('action.createWorktree (W8 review): the main checkout is reused; a detached worktree never matches', async () => {
+  const a = fakeEnv()
+  const r = await NODE_HANDLERS['action.createWorktree'].run(wtCtx(mk({ branch: 'main' }), a.env))
+  assert.deepEqual([a.calls, r.outputs.worktreeId, r.outputs.created, r.inputs.used], [[], 'wtm', false, 'worktree'])
+  const b = fakeEnv()
+  const n = await NODE_HANDLERS['action.createWorktree'].run(wtCtx(mk({ branch: 'new/one' }), b.env))
+  assert.deepEqual([n.outputs.worktreeId, n.outputs.created], ['wt9', true])
+})
+
+test('action.createWorktree (W8 review): a branch checked out in a missing worktree fails the step, creating nothing', async () => {
+  const a = fakeEnv()
+  await assert.rejects(NODE_HANDLERS['action.createWorktree'].run(wtCtx(mk({ branch: 'gone/branch' }), a.env)), (e) => MISSING.test(e.message) && e instanceof StepError)
+  assert.deepEqual(a.calls, [])
+  const b = fakeEnv({ resolve: { url: 'https://github.com/o/r/pull/9', number: 9, label: '#9', providerId: 'github', headBranch: 'gone/branch' } })
+  await assert.rejects(NODE_HANDLERS['action.createWorktree'].run(wtCtx(mk({ source: 'pr', pr: '9' }), b.env)), MISSING)
+  assert.deepEqual(b.calls.map((c) => c[0]), ['pr.resolve'])
+})
+
+test('action.createWorktree (W8): an empty pull request fails the step', async () => {
+  const { env } = fakeEnv()
+  await assert.rejects(NODE_HANDLERS['action.createWorktree'].run(ctxOf(mk({ source: 'pr', pr: ' ' }), env)), /Pull request is empty in this run/)
 })
 
 test('logic.wait waits until a time; logic.end has no handler port', async () => {
@@ -519,4 +593,59 @@ test("action.commentOnPr (W3b): the history line never ends in a space where the
   const { env, recorded } = writesEnv()
   await NODE_HANDLERS['action.commentOnPr'].run(ctxOf(commentNode(`${'a'.repeat(119)} ${'b'.repeat(30)}`), env))
   assert.equal(recorded[0][1].to.text, 'a'.repeat(119))
+})
+
+test('runValues (W8): passes counts a step\'s finished records; a running one is not counted', () => {
+  const steps = [
+    { nodeId: 'review', status: 'succeeded', outputs: {} }, { nodeId: 'fix', status: 'succeeded' },
+    { nodeId: 'review', status: 'failed' }, { nodeId: 'fix', status: 'running' }
+  ]
+  const v = runValues(project, { ...baseRun, steps })
+  assert.deepEqual([v.steps.review.passes, v.steps.fix.passes], [2, 1])
+})
+
+test('Start agent (W8): the findings note goes after the prompt only when a later step reads its findings', async () => {
+  const reviewer = { id: 'rev', kind: 'action.startAgent', config: { prompt: 'Review {{ ticket.id }}', wait: true } }
+  const snapshotOf = (nodes) => ({ inputs: [], edges: [], nodes: nodes.map((x) => ({ position: { x: 0, y: 0 }, ...x })) })
+  const ctxWith = (nodes, env) => ({ ...ctxOf(reviewer, env), run: { id: 'run1', workflowId: 'w1', workflowName: 'Ship', subject: baseRun.subject, steps: [], snapshot: snapshotOf(nodes) } })
+  const used = fakeEnv()
+  await NODE_HANDLERS['action.startAgent'].run(ctxWith([reviewer, { id: 'fix', kind: 'action.workFindings', config: { from: ['rev'], prompt: 'Fix' } }], used.env))
+  const sent = used.calls.find((c) => c[0] === 'startSession')[1].prompt
+  assert.ok(sent.startsWith('Review TOW-1\n\nThis session was started by the workflow "Ship".'), sent)
+  const unused = fakeEnv()
+  await NODE_HANDLERS['action.startAgent'].run(ctxWith([reviewer], unused.env))
+  assert.equal(unused.calls.find((c) => c[0] === 'startSession')[1].prompt, 'Review TOW-1')
+})
+
+const NOTE = 'This session was started by the workflow "Ship". Report each problem you find with the report_finding tool (pass your $TREK_TERMINAL_ID), one call per problem, as well as anything else you were asked to write.'
+/** W8: a run context whose snapshot has these nodes (a later Work through findings reading `from`), in a project with a reviewer type */
+const typedCtx = (node, from, env) => ({
+  ...ctxOf(node, env),
+  project: { ...project, settings: { sessionTypes: [{ id: 'reviewer', name: 'Reviewer', initialMessage: 'Review it' }] } },
+  run: {
+    id: 'run1', workflowId: 'w1', workflowName: 'Ship', subject: baseRun.subject, steps: [],
+    snapshot: { inputs: [], edges: [], nodes: [node, { id: 'fix', kind: 'action.workFindings', config: { from: [from], prompt: 'Fix' } }].map((x) => ({ position: { x: 0, y: 0 }, ...x })) }
+  }
+})
+
+test('Start agent (W8): with a session type and an empty prompt, the note follows the type\'s first message; the record shows both', async () => {
+  const typed = { id: 'rev', kind: 'action.startAgent', config: { sessionTypeId: 'reviewer', prompt: '', wait: true } }
+  const { env, calls } = fakeEnv()
+  const r = await NODE_HANDLERS['action.startAgent'].run(typedCtx(typed, 'rev', env))
+  const expected = `Review it\n\n${NOTE}`
+  const sent = calls.find((c) => c[0] === 'startSession')[1]
+  assert.deepEqual([sent.prompt, sent.sessionTypeId], [expected, 'reviewer'])
+  assert.deepEqual([r.inputs.prompt, r.inputs.sessionTypeId], [expected, 'reviewer'])
+})
+
+test('Start agents (W8): when a later step reads its findings, every agent\'s first message gets the note', async () => {
+  const team = {
+    id: 'team', kind: 'action.startAgents',
+    config: { agents: [{ key: 'luffy', prompt: 'Review' }, { key: 'nami', sessionTypeId: 'reviewer', prompt: '' }], wait: true }
+  }
+  const { env, calls } = fakeEnv()
+  const r = await NODE_HANDLERS['action.startAgents'].run(typedCtx(team, 'team', env))
+  const sent = calls.filter((c) => c[0] === 'startSession').map((c) => c[1].prompt)
+  assert.deepEqual(sent, [`Review\n\n${NOTE}`, `Review it\n\n${NOTE}`])
+  assert.deepEqual([r.inputs.agents.luffy.prompt, r.inputs.agents.nami.prompt], sent)
 })

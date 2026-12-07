@@ -123,7 +123,8 @@ function scopeFor(w: Graph, a: Analysis, nodeId: string): PropertyType {
     const n = a.nodes.get(id)!
     const def = NODE_DEFS[n.kind]
     const outs = Object.fromEntries(Object.entries(def.outputs(n.config)).map(([k, t]) => [k, ok.has(id) ? t : T.nullable(t)]))
-    steps[id] = { ...outs, error: T.nullable(T.string) }
+    // W8: passes, how many times the step has finished in this run
+    steps[id] = { ...outs, error: T.nullable(T.string), passes: T.number }
     if (def.setsSubject && ok.has(id)) worktreeRequired = true
   }
   return baseScope({ worktreeRequired, trigger: a.trigger ?? null, inputs: w.inputs, steps })

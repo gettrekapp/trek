@@ -29,10 +29,9 @@ function readPaths(e: Expr): string[][] {
   }
 }
 
-/** Whether the node reads its ticket / PR beyond their local fields; a text that does not parse reads nothing (the checker reports it) */
-export function remoteReads(node: Pick<WorkflowNode, 'kind' | 'config'>): { ticket: boolean; pr: boolean } {
-  const out = { ticket: false, pr: false }
-  if (!isNodeKind(node.kind)) return out
+/** Every path the node's expressions, templates, shell templates and (Decide) state read; a text that doesn't parse reads nothing */
+function nodePaths(node: Pick<WorkflowNode, 'kind' | 'config'>): string[][] {
+  if (!isNodeKind(node.kind)) return []
   const paths: string[][] = []
   for (const f of NODE_DEFS[node.kind].expressions(node.config)) {
     if (f.kind === 'expr') {
@@ -50,11 +49,27 @@ export function remoteReads(node: Pick<WorkflowNode, 'kind' | 'config'>): { tick
   if (node.kind === 'decide.ask' && Array.isArray(node.config.state)) {
     for (const s of node.config.state) if (typeof s === 'string' && s.trim() !== '') paths.push(s.trim().split('.'))
   }
-  for (const p of paths) {
+  return paths
+}
+
+/** Whether the node reads its ticket / PR beyond their local fields; a text that does not parse reads nothing (the checker reports it) */
+export function remoteReads(node: Pick<WorkflowNode, 'kind' | 'config'>): { ticket: boolean; pr: boolean } {
+  const out = { ticket: false, pr: false }
+  for (const p of nodePaths(node)) {
     const root = remoteRoot(p)
     if (root) out[root] = true
   }
   return out
+}
+
+/** W8: the steps whose findings the workflow uses: named in a Work through findings' from, or read as steps.<id>.findings */
+export function findingsReaders(nodes: readonly Pick<WorkflowNode, 'kind' | 'config'>[]): Set<string> {
+  const used = new Set<string>()
+  for (const n of nodes) {
+    if (n.kind === 'action.workFindings' && Array.isArray(n.config.from)) for (const id of n.config.from) if (typeof id === 'string') used.add(id)
+    for (const p of nodePaths(n)) if (p.length >= 3 && p[0] === 'steps' && p[2] === 'findings') used.add(p[1])
+  }
+  return used
 }
 
 /** `pr.*` beyond the local fields, as a run reads it (Workflows W5) */

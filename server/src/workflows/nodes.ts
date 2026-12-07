@@ -9,8 +9,8 @@ import { evalExpr } from '../../../src/shared/workflows/expr.ts'
 import { renderShellCommand, renderTemplate } from '../../../src/shared/workflows/template.ts'
 import { subjectWorktree } from './values.ts'
 import { resolveDecideProvider, type DecideAvailability } from '../../../src/shared/workflows/validate.ts'
-import { decideKeys, idList, isObject, requestOptions, startAgentsRows, workFindingsSeverities } from '../../../src/shared/workflows/registry.ts'
-import { findingValues, findingsToWork } from '../../../src/shared/workflows/findings.ts'
+import { createWorktreeSource, decideKeys, idList, isObject, requestOptions, startAgentsRows, workFindingsSeverities } from '../../../src/shared/workflows/registry.ts'
+import { FINDING_STEPS, findingValues, findingsNote, findingsToWork } from '../../../src/shared/workflows/findings.ts'
 import { quickButtonOf, quickButtonText } from '../../../src/shared/workflows/quickButton.ts'
 import { agentSessionsOf } from '../../../src/shared/workflows/runs.ts'
 import { JEV_NEEDS_KEY, afterJevFailed, agentPrompt, agentRetryPrompt, decideStateOf, fromJev, jevQuestion, parseAgentReply, type DecideAnswer } from '../../../src/shared/workflows/decide.ts'
@@ -19,11 +19,13 @@ import type { DecisionReply, DecisionRequest } from '../../../src/shared/plugins
 import type { TicketDetails } from '../../../src/shared/plugins/server.ts'
 import { spokenText } from '../../../src/shared/plugins/speech.ts'
 import { withTimeout } from './ticketWrites.ts'
-import type { PrRemote } from '../../../src/shared/workflows/reads.ts'
+import { findingsReaders, type PrRemote } from '../../../src/shared/workflows/reads.ts'
 
 export interface WorkflowEnv {
   now(): number
   call(projectId: string, method: string, params: Record<string, unknown>, reason: string): Promise<unknown>
+  /** W8: where a branch of the repository exists (Create worktree uses one that does); throws when git can't tell */
+  branchState(projectId: string, repositoryId: string, branch: string): Promise<'local' | 'remote' | 'none'>
   /**
    * Starts the session (its agent running); `reason` is the run's, for the project history. W6a: `sessionTypeId` starts it as
    * that session type; an absent title or prompt is the type's name or first message (no type: the place's default title, no message)
@@ -38,9 +40,10 @@ export interface WorkflowEnv {
   agentLabel?(projectId: string, p: { provider: string } | { global: boolean; llm?: unknown }): string
   /**
    * The session's status and whether an agent runs it now (it has a pty; not after it was stopped, nor
-   * since a server restart until it is resumed); `undefined` when it is gone
+   * since a server restart until it is resumed); `undefined` when it is gone. `decision`: the session's agent asked the
+   * user something (request_decision) that is still open (W8)
    */
-  sessionStatus(projectId: string, sessionId: string): { status: string; running: boolean } | undefined
+  sessionStatus(projectId: string, sessionId: string): { status: string; running: boolean; decision?: boolean } | undefined
   /** The ticket id to store for what the user typed (an id or a link); throws when no ticket provider reads it */
   parseTicket(projectId: string, text: string): string
   /** The canonical pull request link to store for a link or number in this repository; throws when no provider reads it */
@@ -357,7 +360,11 @@ function prepareAgent(ctx: NodeRunContext, a: { sessionTypeId?: unknown; prompt:
   const type = typeId !== undefined ? ctx.project.settings.sessionTypes?.find((t) => t.id === typeId) : undefined
   if (typeId !== undefined && !type) throw new StepError(`the session type ${typeId} isn't in this project any more`)
   const rendered = renderTemplate(a.prompt, ctx.values)
-  const prompt = typeId !== undefined && rendered.trim() === '' ? undefined : rendered
+  const own = typeId !== undefined && rendered.trim() === '' ? undefined : rendered
+  // W8: a Start agent / Start agents step whose findings a later step uses: its agents are told to report them
+  const reports = FINDING_STEPS.includes(ctx.node.kind) && findingsReaders(ctx.run.snapshot?.nodes ?? []).has(ctx.node.id)
+  const first = own ?? type?.initialMessage
+  const prompt = reports ? [first?.trimEnd(), findingsNote(ctx.run.workflowName)].filter((x) => x).join('\n\n') : own
   const titled = a.title ? oneLineTitle(renderTemplate(a.title, ctx.values)) : ''
   const title = titled !== '' ? titled : typeId !== undefined ? undefined : oneLineTitle(fallbackTitle)
   return {
@@ -898,12 +905,46 @@ export const NODE_HANDLERS: Record<NodeKind, NodeHandler> = {
   'logic.wait': {
     run: async (ctx) => ({ wait: { kind: 'time', at: ctx.env.now() + minutes(ctx.node.config.minutes, 1) * 60_000 } })
   },
+  // W8 (PROTOCOL.md "Create worktree"): a branch a worktree is on is used as it is; a local or remote branch is checked
+  // out; only a branch nobody has is created. source 'pr': the PR's head branch (pr/<n> when the provider gives none), then
+  // the PR is linked to it
   'action.createWorktree': {
     run: async (ctx) => {
-      const repositoryId = str(ctx.node.config.repositoryId)
-      const branch = nonEmpty(renderTemplate(str(ctx.node.config.branch), ctx.values).trim(), 'Branch')
-      const created = (await ctx.env.call(ctx.project.id, 'worktree.create', { repoId: repositoryId, branch, createBranch: true }, reasonOf(ctx))) as { worktreeId: string }
-      return { port: 'next', inputs: { repositoryId, branch }, outputs: { worktreeId: created.worktreeId, branch }, subject: { repositoryId, worktreeId: created.worktreeId } }
+      const c = ctx.node.config
+      const repositoryId = str(c.repositoryId)
+      // A repository gone from the project: worktree.create says so
+      const worktrees = ctx.project.repositories.find((r) => r.id === repositoryId)?.worktrees ?? []
+      const onBranch = (branch: string) => worktrees.find((w) => !w.missing && w.branch === branch)
+      // git still has the branch checked out in a worktree Trek marks missing: worktree.create would fail with git's raw message
+      const checkMissing = (branch: string): void => {
+        const gone = worktrees.find((w) => w.missing && w.branch === branch)
+        if (gone) throw new StepError(`${branch} is checked out in a worktree that is missing (${gone.path}): restore it or remove it in Trek first`)
+      }
+      const reason = reasonOf(ctx)
+      const create = async (params: Record<string, unknown>): Promise<string> =>
+        ((await ctx.env.call(ctx.project.id, 'worktree.create', { repoId: repositoryId, ...params }, reason)) as { worktreeId: string }).worktreeId
+      const done = (worktreeId: string, branch: string, created: boolean, used: string, pr: string | null, input: Record<string, unknown>): NodeResult => ({
+        port: 'next', inputs: { repositoryId, ...input, used }, outputs: { worktreeId, branch, created, pr }, subject: { repositoryId, worktreeId }
+      })
+      if (createWorktreeSource(c) === 'pr') {
+        const text = nonEmpty(renderTemplate(str(c.pr), ctx.values).trim(), 'Pull request')
+        const pr = (await ctx.env.call(ctx.project.id, 'pr.resolve', { repoId: repositoryId, input: text }, reason)) as { url: string; number: number; headBranch: string | null }
+        const branch = pr.headBranch ?? `pr/${pr.number}`
+        const found = onBranch(branch)
+        if (!found) checkMissing(branch)
+        const worktreeId = found ? found.id : await create({ branch, createBranch: false, fromPr: pr.number, prUrl: pr.url })
+        // If linking fails (or the server stops) after the worktree was made, the run fails without making it the subject;
+        // a re-run reuses it (created false)
+        await ctx.env.call(ctx.project.id, 'branch.setPr', { repoId: repositoryId, branch, pr: pr.url }, reason)
+        return done(worktreeId, branch, !found, found ? 'worktree' : 'pr', pr.url, { pr: text })
+      }
+      const branch = nonEmpty(renderTemplate(str(c.branch), ctx.values).trim(), 'Branch')
+      const found = onBranch(branch)
+      if (found) return done(found.id, branch, false, 'worktree', null, { branch })
+      checkMissing(branch)
+      const state = await ctx.env.branchState(ctx.project.id, repositoryId, branch)
+      const worktreeId = await create({ branch, createBranch: state === 'none' })
+      return done(worktreeId, branch, true, state === 'none' ? 'new' : state, null, { branch })
     }
   },
   'action.startAgent': {

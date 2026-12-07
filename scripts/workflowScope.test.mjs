@@ -62,7 +62,7 @@ test('completionAt (expr): the word at the caret, not inside quotes, not a numbe
   const text = 'steps.sh'
   const c = completionAt(text, text.length, paths, 'expr')
   assert.deepEqual([c.from, c.to], [0, 8])
-  assert.deepEqual(c.items.map((i) => i.path), ['steps.shell1.exitCode', 'steps.shell1.stdout', 'steps.shell1.stderr'])
+  assert.deepEqual(c.items.map((i) => i.path), ['steps.shell1.exitCode', 'steps.shell1.stdout', 'steps.shell1.stderr', 'steps.shell1.passes'])
   assert.equal(completionAt('x == "tick', 10, paths, 'expr'), null)
   assert.equal(completionAt('x == 12', 7, paths, 'expr'), null)
   assert.equal(completionAt('', 0, paths, 'expr'), null)

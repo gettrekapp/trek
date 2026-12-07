@@ -31,7 +31,7 @@ function setup(workflows, { handlers = {}, sessionStatus = () => 'working', call
   const runs = new WorkflowRunStore(tempDir())
   let clock = 1_000
   const timers = []
-  const env = { now: () => clock, call, startSession: () => 's1', sessionStatus: (_p, id) => live(sessionStatus(id)), shell: async () => ({ exitCode: 0, stdout: '', stderr: '', timedOut: false }), ...more }
+  const env = { now: () => clock, branchState: async () => 'none', call, startSession: () => 's1', sessionStatus: (_p, id) => live(sessionStatus(id)), shell: async () => ({ exitCode: 0, stdout: '', stderr: '', timedOut: false }), ...more }
   let ids = 0
   const engine = new WorkflowEngine({
     projects, runs, env, handlers: { ...NODE_HANDLERS, ...handlers }, newId: () => `run${++ids}`,
@@ -1328,4 +1328,126 @@ test('Speak (W6a): a speaker that never answers times out: "Couldn\'t speak: tim
   const run = await s.run()
   assert.deepEqual([run.status, run.steps[1].error], ['failed', "Couldn't speak: timed out"])
   assert.equal(aborted, true, 'the speaker\'s signal is aborted at the timeout')
+})
+
+/** W8: a run waiting at Start agent on s1, whose status is `state.s1` */
+async function deciding(initial = { status: 'working', running: true }, flow = agentFlow()) {
+  const state = { s1: initial }
+  const s = setup([flow], { env: { sessionStatus: (_p, id) => state[id] } })
+  const r = await s.engine.settled('p1', s.engine.start('p1', 'w1', { subject: SUBJECT, inputs: {}, by: 'user' }).id)
+  /** Sets s1's status (with or without an open decision) and sends its status event */
+  const to = (status, decision) => { state.s1 = { status, running: true, ...(decision ? { decision: true } : {}) }; s.engine.onSessionStatus('p1', 's1', status) }
+  /** Clears the decision (status unchanged) and sends the decision event */
+  const clear = (how) => { const { decision: _d, ...rest } = state.s1; state.s1 = rest; s.engine.onSessionDecision('p1', 's1', how) }
+  return { s, r, state, to, clear, stored: () => s.runs.get('p1', r.id) }
+}
+
+test('W8: done with a decision open is not settled; a dismiss settles it', async () => {
+  const { s, r, to, clear, stored } = await deciding()
+  to('done', true)
+  assert.equal(stored().status, 'waiting', 'an open decision holds the step')
+  clear('dismissed')
+  const ended = await s.engine.settled('p1', r.id)
+  assert.deepEqual([ended.status, ended.steps[1].outputs.status], ['succeeded', 'done'])
+})
+
+test('W8: an answer typed into a done session waits for the turn it starts (done stays done on input)', async () => {
+  const { s, r, to, clear, stored } = await deciding()
+  to('done', true)
+  clear('answered')
+  assert.equal(stored().status, 'waiting', 'answered while still done: the new turn has not run yet')
+  assert.deepEqual([stored().wait.needsBusy, stored().wait.busySeen], [true, false])
+  s.engine.onSessionStatus('p1', 's1', 'done')
+  assert.equal(stored().status, 'waiting', 'a done before the new turn is the old one')
+  to('working')
+  assert.equal(stored().status, 'waiting')
+  to('done')
+  const ended = await s.engine.settled('p1', r.id)
+  assert.deepEqual([ended.status, ended.steps[1].outputs.status], ['succeeded', 'done'])
+})
+
+test('W8: an answer to an agent in attention (status event first: already working) settles at the next done', async () => {
+  const { s, r, to, clear, stored } = await deciding()
+  to('attention', true)
+  // attention → working on input: session.status comes before session.decision 'answered'
+  to('working', true)
+  clear('answered')
+  assert.deepEqual([stored().status, stored().wait.needsBusy, stored().wait.busySeen], ['waiting', true, true])
+  to('done')
+  const ended = await s.engine.settled('p1', r.id)
+  assert.deepEqual([ended.status, ended.steps[1].outputs.status], ['succeeded', 'done'])
+})
+
+test('W8: a decision held at done, then viewed (idle), then dismissed resumes with done', async () => {
+  const { s, r, to, clear, stored } = await deciding()
+  to('done', true)
+  to('idle', true)
+  assert.equal(stored().status, 'waiting', 'idle settles nothing')
+  clear('dismissed')
+  const ended = await s.engine.settled('p1', r.id)
+  assert.deepEqual([ended.status, ended.steps[1].outputs.status], ['succeeded', 'done'])
+})
+
+test('W8: marked complete with a decision still open settles, as complete', async () => {
+  const { s, r, to, stored } = await deciding()
+  to('done', true)
+  assert.equal(stored().status, 'waiting')
+  to('complete', true)
+  const ended = await s.engine.settled('p1', r.id)
+  assert.deepEqual([ended.status, ended.steps[1].outputs.status], ['succeeded', 'complete'])
+})
+
+test('W8: answered while done, then marked complete, resumes with complete (complete ignores the pending turn)', async () => {
+  const { s, r, to, clear, stored } = await deciding()
+  to('done', true)
+  clear('answered')
+  assert.deepEqual([stored().status, stored().wait.needsBusy, stored().wait.busySeen], ['waiting', true, false])
+  to('complete')
+  const ended = await s.engine.settled('p1', r.id)
+  assert.deepEqual([ended.status, ended.steps[1].outputs.status], ['succeeded', 'complete'])
+})
+
+test('W8: answered while done, marked complete (no event seen), then dismissed resumes with complete', async () => {
+  const { s, r, to, clear, state } = await deciding()
+  to('done', true)
+  clear('answered')
+  state.s1 = { status: 'complete', running: true }
+  s.engine.onSessionDecision('p1', 's1', 'dismissed')
+  const ended = await s.engine.settled('p1', r.id)
+  assert.deepEqual([ended.status, ended.steps[1].outputs.status], ['succeeded', 'complete'])
+})
+
+test('W8: a session already complete with a decision open when the wait begins settles at once', async () => {
+  const { s, r } = await deciding({ status: 'complete', running: true, decision: true })
+  const ended = await s.engine.settled('p1', r.id)
+  assert.deepEqual([ended.status, ended.steps[1].outputs.status], ['succeeded', 'complete'])
+})
+
+test('W8: a Send prompt wait (busy seen) held by a decision, then answered, waits for busy again', async () => {
+  const { s, r, to, clear, stored } = await deciding(undefined, promptFlow())
+  to('done')
+  await s.engine.settled('p1', r.id)
+  assert.deepEqual([stored().steps.at(-1).nodeId, stored().wait.needsBusy], ['sp', true])
+  to('working')
+  assert.equal(stored().wait.busySeen, true)
+  to('done', true)
+  assert.equal(stored().status, 'waiting', 'held by the decision')
+  clear('answered')
+  assert.deepEqual([stored().status, stored().wait.busySeen], ['waiting', false])
+  s.engine.onSessionStatus('p1', 's1', 'done')
+  assert.equal(stored().status, 'waiting', 'the answer\'s turn has not run yet')
+  to('working')
+  to('done')
+  const ended = await s.engine.settled('p1', r.id)
+  assert.deepEqual([ended.status, ended.steps[2].outputs], ['succeeded', { status: 'done' }])
+})
+
+test('W8: a session already done with a decision open when the wait begins holds it; exited always resumes', async () => {
+  const state = { s1: { status: 'done', running: true, decision: true } }
+  const s = setup([agentFlow()], { env: { sessionStatus: (_p, id) => state[id] } })
+  const r = await s.engine.settled('p1', s.engine.start('p1', 'w1', { subject: SUBJECT, inputs: {}, by: 'user' }).id)
+  assert.equal(r.status, 'waiting')
+  state.s1 = { status: 'exited', running: false, decision: true }
+  s.engine.onSessionStatus('p1', 's1', 'exited')
+  assert.equal((await s.engine.settled('p1', r.id)).status, 'succeeded')
 })

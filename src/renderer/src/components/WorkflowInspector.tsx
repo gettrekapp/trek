@@ -257,6 +257,7 @@ const text = (v: unknown): string => (typeof v === 'string' ? v : '')
 function KindFields({ node, draft, scope, disabled, set }: KindProps): React.JSX.Element | null {
   const c = node.config
   const repositories = useAppStore((s) => s.project?.repositories)
+  const features = useFeatures()
   const tags = useAppStore((s) => s.project?.worktreeTags) ?? DEFAULT_WORKTREE_TAGS
   const kind: NodeKind = node.kind
   switch (kind) {
@@ -297,7 +298,23 @@ function KindFields({ node, draft, scope, disabled, set }: KindProps): React.JSX
               ))}
             </select>
           </label>
-          <ExpressionField label="Branch" kind="template" value={text(c.branch)} scope={scope} disabled={disabled} onChange={(v) => set({ branch: v }, 'branch')} placeholder="fix/{{ ticket.id }}" />
+          {(features.workflowReviewLoops || c.source === 'pr') && (
+            <label className="wf-field">
+              <span className="wf-field-label">Source</span>
+              <select value={c.source === 'pr' ? 'pr' : 'branch'} disabled={disabled} onChange={(e) => set({ source: e.target.value === 'pr' ? 'pr' : undefined })}>
+                <option value="branch">Branch</option>
+                <option value="pr">Pull request</option>
+              </select>
+            </label>
+          )}
+          {c.source === 'pr' ? (
+            <ExpressionField label="Pull request" kind="template" value={text(c.pr)} scope={scope} disabled={disabled} onChange={(v) => set({ pr: v }, 'pr')} placeholder="{{ pr.url }} or 12" />
+          ) : (
+            <>
+              <ExpressionField label="Branch" kind="template" value={text(c.branch)} scope={scope} disabled={disabled} onChange={(v) => set({ branch: v }, 'branch')} placeholder="fix/{{ ticket.id }}" />
+              {features.workflowReviewLoops && <span className="wf-field-hint muted">Uses the branch if it already exists.</span>}
+            </>
+          )}
         </>
       )
     case 'action.startAgent':

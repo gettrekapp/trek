@@ -37,7 +37,7 @@ const LLM = field('llm', 'object { provider, model?, effort? }', false, "The age
 /** The rules every workflow follows, in words, for agents building one */
 export const STEP_RULES: Record<string, string> = {
   graph:
-    'A workflow is { name, description?, inputs?, nodes, edges, settings? }. Exactly one node is a trigger (kind trigger.*). Each node is { id, kind, config, position?, onError? }; each edge is { id?, from: { node, port }, to: { node } }. A port has at most one edge; every port must be wired except optional ones (a Decide step\'s low_confidence). Steps not reachable from the trigger are a warning. A loop back to an earlier step is allowed only when the loop has a Wait or a Request decision step in it; otherwise every step in the loop is an error.',
+    'A workflow is { name, description?, inputs?, nodes, edges, settings? }. Exactly one node is a trigger (kind trigger.*). Each node is { id, kind, config, position?, onError? }; each edge is { id?, from: { node, port }, to: { node } }. A port has at most one edge; every port must be wired except optional ones (a Decide step\'s low_confidence). Steps not reachable from the trigger are a warning. A loop back to an earlier step is allowed only when the loop has a Wait or a Request decision step in it; otherwise every step in the loop is an error. Each pass of a loop runs its steps again (a Start agent starts a fresh session each time); steps.<id> is the step\'s latest pass, and steps.<id>.passes counts its passes, so an If such as steps.review.passes >= 3 can end the loop. A Work through findings step works through the findings of each named step\'s latest pass only.',
   ids: 'Node ids: a letter, then letters, digits or _ (at most 40), unique in the workflow; readable ones such as review1 or tests. Input keys: a lowercase letter, then letters, digits or _ (at most 40).',
   limits: `At most ${MAX_WORKFLOW_NODES} nodes, ${MAX_WORKFLOW_EDGES} edges and ${MAX_WORKFLOW_INPUTS} inputs per workflow; a node's config at most ${MAX_NODE_CONFIG} characters as JSON; at most ${MAX_WORKFLOWS} workflows per project; a workflow name is 1–${MAX_WORKFLOW_NAME} characters, its description at most ${MAX_WORKFLOW_DESCRIPTION}; an edge id is 1–80 characters.`,
   onError: 'onError on any step but a trigger or End: fail (the default: the run fails), continue (go on by the step\'s usual port; only for a step with one way out), or route (adds an error port that must be wired).',
@@ -46,7 +46,7 @@ export const STEP_RULES: Record<string, string> = {
   templates:
     'Text fields marked template take {{ path }} holes, paths only (no expressions): "Fix {{ ticket.title }} on {{ worktree.branch }}". A hole fails the step when its value is empty (null) in the run, is an object, or is a list of objects; a list of text, numbers or yes/no values is joined with ", ". A shell template is the same, each value quoted for the shell when the command runs.',
   scope:
-    'A step can read: worktree.* (id, name, branch, path, tag, customTags, note; null on a run without a worktree), ticket.* (id, title, description, status, statusKind, assignee, assignedToMe, labels, priority) and pr.* (url, watched, number, state, mergeable, checks, failedChecks, review) of the worktree\'s linked ticket and pull request (or null), task.* (id, title, description, branch; a task trigger only), inputs.<key>, and steps.<id>.<output> for steps that ran on every path before it. trigger.* has kind, by, test and, by trigger: schedule slot; PR event, checks, comments; ticket linked from, to, byWorkflow; ticket any event and ticket { id, status, title, url }. Work through findings\' prompt also reads finding.* (severity, title, detail, file, line, location, agent; all text). A step that needs a worktree is an error where the run may have none (Run by hand with allowNoWorktree, a schedule without a worktree, an any-ticket trigger) unless a Create worktree step ran before it.',
+    'A step can read: worktree.* (id, name, branch, path, tag, customTags, note; null on a run without a worktree), ticket.* (id, title, description, status, statusKind, assignee, assignedToMe, labels, priority) and pr.* (url, watched, number, state, mergeable, checks, failedChecks, review) of the worktree\'s linked ticket and pull request (or null), task.* (id, title, description, branch; a task trigger only), inputs.<key>, and steps.<id>.<output> for steps that ran on every path before it (every step also has error and passes). trigger.* has kind, by, test and, by trigger: schedule slot; PR event, checks, comments; ticket linked from, to, byWorkflow; ticket any event and ticket { id, status, title, url }. Work through findings\' prompt also reads finding.* (severity, title, detail, file, line, location, agent; all text). A step that needs a worktree is an error where the run may have none (Run by hand with allowNoWorktree, a schedule without a worktree, an any-ticket trigger) unless a Create worktree step ran before it.',
   settings:
     'settings.concurrency: parallel (runs side by side), skip (a new run is skipped while one is going) or queue (it waits its turn). settings.decideProvider (optional): auto, jev or agent, the default for Decide steps.',
   inputs:
@@ -93,7 +93,7 @@ export const STEP_DOCS: Record<NodeKind, NodeDoc> = {
   'logic.if': {
     summary: 'Branches on a condition: its true port when it holds, else its false port.',
     fields: [field('condition', 'expression', true, 'An expression (see rules.expressions) that is true or false')],
-    example: { condition: 'steps.agent1.status == "done"' }
+    example: { condition: 'steps.agent1.findings.critical > 0 || steps.agent1.passes >= 3' }
   },
   'logic.end': {
     summary: 'Ends the run (no ports). Any path may end at its own End.',
@@ -106,12 +106,14 @@ export const STEP_DOCS: Record<NodeKind, NodeDoc> = {
     example: { minutes: 5 }
   },
   'action.createWorktree': {
-    summary: "Creates a worktree on a new branch and makes it the run's worktree from here on.",
+    summary: "Makes a worktree the run's worktree from here on, on an existing branch, a new one, or a pull request's. steps.<id>.created says whether a worktree was made.",
     fields: [
       field('repositoryId', 'string', true, "The repository's id (describe_workflow_steps' project.repositories, or list_worktrees' repoId)"),
-      field('branch', 'template', true, 'The new branch\'s name, e.g. "fix/{{ ticket.id }}"')
+      field('source', 'string', false, 'branch (absent too): a worktree already on the branch is used as it is, a local or remote branch is checked out, and only a branch that doesn\'t exist is created; pr: the pull request\'s branch is checked out (or its worktree used) and the PR is linked to it', ['branch', 'pr']),
+      field('branch', 'template', false, 'source branch: the branch\'s name, e.g. "fix/{{ ticket.id }}"; required for it'),
+      field('pr', 'template', false, 'source pr: a pull request link, or its number once the repository has a linked PR; required for it')
     ],
-    example: { repositoryId: 'repo1', branch: 'fix/{{ worktree.name }}-followup' }
+    example: { repositoryId: 'repo1', source: 'branch', branch: 'fix/{{ worktree.name }}-followup' }
   },
   'action.promote': {
     summary: "Moves the run's branch into its repository's main checkout (waiting while another run holds it); Return from primary moves it back. A run that ends returns it automatically.",
@@ -124,7 +126,7 @@ export const STEP_DOCS: Record<NodeKind, NodeDoc> = {
     example: {}
   },
   'action.startAgent': {
-    summary: 'Starts one agent session with a prompt (in the worktree or a Global tab); with wait, waits until it is done. Its findings (report_finding) are steps.<id>.findings.',
+    summary: 'Starts one agent session with a prompt; with wait, waits until done. Its report_finding findings are steps.<id>.findings (critical, important, minor, total: numbers; items).',
     fields: [
       field('prompt', 'template', false, 'The first message; required unless sessionTypeId is set (then the type\'s first message is used when this is empty)'),
       field('sessionTypeId', 'string', false, 'A session type id from list_session_types or project.sessionTypes'),
@@ -135,7 +137,7 @@ export const STEP_DOCS: Record<NodeKind, NodeDoc> = {
     example: { prompt: 'Review the changes on {{ worktree.branch }} and report each problem with report_finding', title: 'Reviewer', where: 'worktree', wait: true, timeoutMinutes: 60 }
   },
   'action.startAgents': {
-    summary: `Starts ${START_AGENTS_LIMITS[0]}–${START_AGENTS_LIMITS[1]} agent sessions at once; with wait, waits for all of them. steps.<id>.agents.<key> has each one's sessionId and status.`,
+    summary: `Starts ${START_AGENTS_LIMITS[0]}–${START_AGENTS_LIMITS[1]} agent sessions at once; with wait, waits for all of them. steps.<id>.agents.<key> has each one's sessionId and status. Findings: steps.<id>.findings (counts, items).`,
     fields: [
       field('agents', 'list of object { key, prompt, sessionTypeId?, title?, llm? }', true, `${START_AGENTS_LIMITS[0]}–${START_AGENTS_LIMITS[1]} agents. key: a lowercase letter then lowercase letters, digits or _ (at most 24), unique; prompt is a template, required unless sessionTypeId is set`),
       field('where', 'string', false, 'worktree (the default) or global', AGENT_WHERE),

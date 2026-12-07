@@ -346,6 +346,8 @@ export function startServer(
     activity.subscribe((e) => {
       if (e.kind === 'session.status') workflows.onSessionStatus(e.projectId, e.terminalId, e.to)
       else if (e.kind === 'session.closed' || e.kind === 'session.stopped') workflows.onSessionStatus(e.projectId, e.terminalId, 'exited')
+      // W8: a decision answered or dismissed: an agent step waiting on that session looks again
+      else if (e.kind === 'session.decision' && e.state !== 'asked') workflows.onSessionDecision(e.projectId, e.terminalId, e.state)
       // W6b: a worktree's HEAD moved, or one was added or removed: runs waiting for that repository's main checkout look again
       else if (e.kind === 'worktree.head' || e.kind === 'worktree.created' || e.kind === 'worktree.removed') void workflows.onWorktreeChange(e.projectId, e.repoId)
     })

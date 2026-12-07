@@ -25,6 +25,7 @@ import { dispatchV2, type V2Context } from '../v2.ts'
 import { decideAvailability } from './decideStatus.ts'
 import { commentOnPr, readPr, readTicket, setTicketStatus, ticketStatuses } from './ticketWrites.ts'
 import type { WorkflowEnv } from './nodes.ts'
+import { branchState } from '../worktreeHandlers.ts'
 
 type Shell = WorkflowEnv['shell']
 type ShellResult = Awaited<ReturnType<Shell>>
@@ -225,6 +226,10 @@ export function createWorkflowEnv(ctx: V2Context, options: WorkflowEnvOptions = 
       return outcome.result
     },
 
+    async branchState(projectId, repositoryId, branch) {
+      return branchState(repoIn(ctx.projects.require(projectId), repositoryId).path, branch)
+    },
+
     startSession(p) {
       // The server's own path: a client's session.start can't set a context. An absent title or first message is the
       // session type's name or initialMessage (W6a), as the manager falls back
@@ -242,7 +247,7 @@ export function createWorkflowEnv(ctx: V2Context, options: WorkflowEnvOptions = 
     },
 
     sessionStatus(projectId, sessionId) {
-      const statusOf = (s: { status: string; ptyId?: string }) => ({ status: s.status, running: s.ptyId !== undefined })
+      const statusOf = (s: { status: string; ptyId?: string; decision?: unknown }) => ({ status: s.status, running: s.ptyId !== undefined, decision: s.decision !== undefined })
       let project
       try {
         project = ctx.projects.require(projectId)

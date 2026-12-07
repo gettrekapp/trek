@@ -311,7 +311,7 @@ test('validateWorkflow (W3b): a later step reads Set ticket status\'s outputs; b
     'error:comment1:needs a worktree: turn off "allow runs without a worktree" or add Create worktree before it'
   ])
   const status1 = fieldOf(fieldOf(scopeAt(wf(nodes('x'), edges), 'comment1'), 'steps'), 'status1')
-  assert.deepEqual(status1.fields, { status: { kind: 'string' }, previous: { kind: 'string' }, changed: { kind: 'boolean' }, error: { kind: 'string', nullable: true } })
+  assert.deepEqual(status1.fields, { status: { kind: 'string' }, previous: { kind: 'string' }, changed: { kind: 'boolean' }, error: { kind: 'string', nullable: true }, passes: { kind: 'number' } })
 })
 
 const note = (id) => node(id, 'action.setNote', { note: '{{ steps.sh.error }}', mode: 'replace' })

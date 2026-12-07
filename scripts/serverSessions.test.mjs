@@ -14,6 +14,8 @@ import { McpAccessStore } from '../server/src/mcp/access.ts'
 import { dispatchV2 } from '../server/src/v2.ts'
 import { builtinAgentEntries, builtinAgents } from './agentsHarness.mjs'
 import { createAgentRegistry } from '../server/src/agents/registry.ts'
+import { WorkflowEngine } from '../server/src/workflows/engine.ts'
+import { WorkflowRunStore } from '../server/src/workflows/runStore.ts'
 
 // The server resolves paths as pathContainment's realPath does: on Windows the native realpath,
 // which also expands an 8.3 temp folder (C:\Users\RUNNER~1\…) to its long name.
@@ -1281,6 +1283,64 @@ test('requestDecision flags the session and lists it, unsaved; real input clears
   assert.equal(decisionOf(s), undefined)
   assert.equal(statusOf(s), 'idle', 'input to an idle session leaves its status alone')
   assert.deepEqual(attention(s), [])
+})
+
+test('W8: a workflow agent step on a real SessionManager: a decision holds done, an answer waits for the next turn', async (t) => {
+  // The activity feed reaches the engine as server.ts wires it; sessionStatus reads the session as workflows/env.ts does
+  let engine
+  const feed = {
+    emit: (e) => {
+      if (e.kind === 'session.status') engine.onSessionStatus(e.projectId, e.terminalId, e.to)
+      else if (e.kind === 'session.closed' || e.kind === 'session.stopped') engine.onSessionStatus(e.projectId, e.terminalId, 'exited')
+      else if (e.kind === 'session.decision' && e.state !== 'asked') engine.onSessionDecision(e.projectId, e.terminalId, e.state)
+    }
+  }
+  const s = setup(t, { activity: feed })
+  const pos = { x: 0, y: 0 }
+  s.projects.apply(s.projectId, (d) => {
+    d.workflows = [{
+      id: 'w1', name: 'Ship', enabled: true, version: 1, inputs: [], settings: { concurrency: 'skip' }, createdAt: 0, updatedAt: 0,
+      nodes: [{ id: 't', kind: 'trigger.manual', position: pos, config: {} }, { id: 'ag', kind: 'action.startAgent', position: pos, config: { prompt: 'go', wait: true, timeoutMinutes: 60 } }, { id: 'end', kind: 'logic.end', position: pos, config: {} }],
+      edges: [{ id: 'e1', from: { node: 't', port: 'next' }, to: { node: 'ag' } }, { id: 'e2', from: { node: 'ag', port: 'next' }, to: { node: 'end' } }]
+    }]
+  })
+  const started = []
+  engine = new WorkflowEngine({
+    projects: s.projects, runs: new WorkflowRunStore(join(s.dir, 'runs')),
+    timers: { set: () => ({}), clear() {} },
+    env: {
+      now: () => s.clock.t,
+      startSession: (p) => { const r = s.sessions.start({ projectId: p.projectId, worktreeId: p.worktreeId, ...size }); started.push(r); return r.sessionId },
+      sessionStatus: (projectId, sessionId) => {
+        const x = findSession(s.projects.require(projectId), sessionId).session
+        return { status: x.status, running: x.ptyId !== undefined, decision: x.decision !== undefined }
+      }
+    }
+  })
+  t.after(() => engine.stop())
+  const run = await engine.settled(s.projectId, engine.start(s.projectId, 'w1', { subject: { repositoryId: s.project().repositories[0].id, worktreeId: 'wx' }, inputs: {}, by: 'user' }).id)
+  assert.equal(run.status, 'waiting')
+  const [{ sessionId, ptyId }] = started
+  const status = async () => (await engine.settled(s.projectId, run.id)).status
+  // The agent works, asks a decision, and its turn ends: done, held by the decision
+  s.spawned[0].emit('Thinking… (esc to interrupt)')
+  await s.sessions.terminals.settledAll()
+  s.sessions.requestDecision({ projectId: s.projectId, sessionId, question: 'Which one?' })
+  fireQuiet(s)
+  assert.equal(statusOf(s), 'done')
+  assert.equal(await status(), 'waiting', 'done with a decision open does not resume')
+  // The user types the answer: the decision clears, done stays done, the step waits for the turn the answer starts
+  s.sessions.noteInput(ptyId, '1')
+  assert.deepEqual([decisionOf(s), statusOf(s)], [undefined, 'done'])
+  assert.equal(await status(), 'waiting', 'the answer\'s turn has not run yet')
+  // The answer's turn: working, then done again
+  s.spawned[0].emit('Thinking… (esc to interrupt)')
+  await s.sessions.terminals.settledAll()
+  assert.equal(statusOf(s), 'working')
+  assert.equal(await status(), 'waiting')
+  fireQuiet(s)
+  const ended = await engine.settled(s.projectId, run.id)
+  assert.deepEqual([ended.status, ended.steps[1].outputs.status], ['succeeded', 'done'])
 })
 
 test('a decision on a done session: input clears it in one patch and keeps done and its since', async (t) => {

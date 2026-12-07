@@ -26,6 +26,8 @@
 // W7c (Run quick button into an open Global tab), saved and run through the server: a Global quick button typed into the
 // Global tab the user opened as "Claude" (found by its title) by a run with no worktree; a tab title no open tab has fails
 // the step "no open Global tab named Nobody".
+// W8 (review loops): steps.<id>.passes in the findings If, the report_finding note in the reviewers' first messages, and
+// Create worktree on a branch that exists locally (checked out; a second run reuses it) or that nobody has (created).
 // Workflow authoring (MCP), over the MCP endpoint: describe_workflow_steps, save_workflow of Run by hand → Run command → End
 // with no positions or edge ids (stored off, laid out), the user turning it on, run_workflow running it to succeeded, and an
 // update keeping it on.
@@ -650,7 +652,7 @@ try {
       wfNode('trigger', 'trigger.manual', 0),
       wfNode('review', 'action.startAgents', 280, { agents: [{ key: 'luffy', prompt: 'Review the login code' }, { key: 'franky', prompt: 'Review the Docker setup' }], wait: true, timeoutMinutes: 2 }),
       wfNode('reported', 'decide.request', 560, { question: 'Findings reported?', options: [{ key: 'go', label: 'Go on' }, { key: 'stop', label: 'Stop' }] }),
-      wfNode('any', 'logic.if', 840, { condition: 'steps.review.findings.critical > 0 || steps.review.findings.important > 0' }),
+      wfNode('any', 'logic.if', 840, { condition: 'steps.review.passes <= 2 && (steps.review.findings.critical > 0 || steps.review.findings.important > 0)' }),
       wfNode('fix', 'action.workFindings', 1120, { from: ['review'], where: 'new', prompt: 'Fix {{ finding.title }} ({{ finding.severity }} from {{ finding.agent }}) at {{ finding.location }}', timeoutMinutes: 2 }),
       wfNode('end', 'logic.end', 1400)
     ],
@@ -662,6 +664,7 @@ try {
   }
   const savedFindings = await sdk.request('workflow.save', { projectId, workflow: findingsDraft })
   check('the findings workflow saves with no problems', savedFindings.problems, [])
+  check('the capability for W8 is offered', sdk.welcome?.capabilities.includes('workflowReviewLoops') ?? null, true)
   const { runId: findingsRun } = await sdk.request('workflow.run', { projectId, workflowId: savedFindings.id, worktreeId: w7bMain.id, inputs: {} })
   const findingsRunOf = async () => (await sdk.request('workflowRun.get', { projectId, runId: findingsRun })).run
   const waitingAt = async () => {
@@ -669,6 +672,7 @@ try {
     return r.status === 'waiting' && r.wait?.kind === 'decision' ? r.steps.findLastIndex((s) => s.status === 'waiting') : null
   }
   check('both reviewers finish and the run waits at the decision', await until(async () => (await waitingAt()) !== null, true, 60_000), true)
+  check("the reviewers' first messages ask for report_finding (W8)", await until(() => readFileSync(agentArgs, 'utf8').includes('This session was started by the workflow "Review and fix". Report each problem you find with the report_finding tool'), true), true)
   const pass1 = await findingsRunOf()
   const reviewers = pass1.steps.find((s) => s.nodeId === 'review')?.outputs?.agents ?? {}
   check('luffy reports a critical finding', await report(reviewers.luffy?.sessionId, { severity: 'critical', title: 'SQL injection in login', file: 'src/login.ts', line: 42, detail: 'Use a bound parameter' }), { recorded: true, id: 'f1' })
@@ -772,6 +776,30 @@ try {
   const got = await tool('get_workflow', { workflow: 'Built by an agent' })
   const renamed = await tool('save_workflow', { workflow: { ...got, name: 'Built and renamed' }, expectedVersion: got.version, reason: 'Rename' })
   check('an agent update keeps it on', [renamed.enabled, renamed.changed], [true, true])
+
+  // ---- 10. W8, Create worktree: a branch that exists is used, never a failure ------------
+  git('-C', repo, 'branch', 'w8/existing')
+  const w8RepoId = (await project()).repositories[0].id
+  const createDraft = (branch) => ({
+    name: `Create ${branch}`, enabled: true, inputs: [],
+    nodes: [wfNode('trigger', 'trigger.manual', 0, { allowNoWorktree: true }), wfNode('mk', 'action.createWorktree', 280, { repositoryId: w8RepoId, branch }), wfNode('end', 'logic.end', 560)],
+    edges: [wfEdge('trigger', 'next', 'mk'), wfEdge('mk', 'next', 'end')],
+    settings: { concurrency: 'skip' }
+  })
+  const runCreate = async (branch) => {
+    const saved = await sdk.request('workflow.save', { projectId, workflow: createDraft(branch) })
+    check(`the Create ${branch} workflow saves with no problems`, saved.problems, [])
+    const { runId } = await sdk.request('workflow.run', { projectId, workflowId: saved.id, inputs: {} })
+    await until(async () => ['succeeded', 'failed'].includes((await sdk.request('workflowRun.get', { projectId, runId })).run.status), true, 30_000)
+    const run = (await sdk.request('workflowRun.get', { projectId, runId })).run
+    return { status: run.status, step: run.steps.find((st) => st.nodeId === 'mk') }
+  }
+  const existing = await runCreate('w8/existing')
+  check('a local branch with no worktree is checked out (W8)', [existing.status, existing.step?.outputs?.created, existing.step?.inputs?.used], ['succeeded', true, 'local'])
+  const again = await runCreate('w8/existing')
+  check('…and a second run uses that worktree as it is', [again.status, again.step?.outputs?.created, again.step?.outputs?.worktreeId], ['succeeded', false, existing.step?.outputs?.worktreeId])
+  const fresh = await runCreate('w8/fresh')
+  check('a branch nobody has is created', [fresh.status, fresh.step?.inputs?.used], ['succeeded', 'new'])
 
   check('no page errors', pageErrors, [])
   check('no error dialogs', (await app.evaluate(() => globalThis.__dialogs)).filter((d) => d.type === 'error'), [])
