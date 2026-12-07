@@ -140,7 +140,7 @@ sends every action to its server, and every other window on that project sees it
   scoped to the session's own project (list worktrees, start, load and unload sessions,
   send prompts and keystrokes, read terminal output, wait for sessions, rename, restart
   and mark sessions complete, edit a queue, set a branch's tag, note or ticket, manage
-  and run the project's automations, list and run its workflows, follow their runs and
+  and run the project's automations, list, run, build, change and delete its workflows, follow their runs and
   answer their decisions, see what the user is looking at and show them a session, ask
   the user to decide). See
   [PROTOCOL.md](PROTOCOL.md#mcp-trek-dev-on-the-server).
@@ -171,11 +171,11 @@ run or delete something outside the sandbox, so they always ask for your approva
 whatever `POLICY.json` says: `start_session`, `restart_session`, `send_prompt`, `send_keys`, `start_stack`,
 `create_worktree`, `load_worktree`, `remove_worktree`, `save_session_type`,
 `delete_session_type`, `save_automation`, `delete_automation`, `run_automation`,
-`run_workflow`, `cancel_workflow_run`, `answer_workflow_decision`, and the
+`run_workflow`, `cancel_workflow_run`, `answer_workflow_decision`, `save_workflow`, `delete_workflow` (an agent's new workflow is saved off: the user turns it on), and the
 iOS Simulator tools that act on a device: `sim_boot`, `sim_shutdown`, `sim_use_own_device`,
 `sim_tap`, `sim_swipe`, `sim_type`, `sim_press`, `sim_open_url`, `sim_install_app`,
 `sim_launch_app`. The ones that only look (`sim_device`, `sim_screenshot`,
-`sim_describe_ui`, `sim_logs`) are free. `report_finding` is never allowed, even with your
+`sim_describe_ui`, `sim_logs`) are free, as are the ones that only read workflows (`get_workflow`, `describe_workflow_steps`). `report_finding` is never allowed, even with your
 approval: only the agents a workflow starts report findings.
 
 **What it doesn't do yet:** it does not stop a determined, prompt-injected bot from

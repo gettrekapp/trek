@@ -26,6 +26,9 @@
 // W7c (Run quick button into an open Global tab), saved and run through the server: a Global quick button typed into the
 // Global tab the user opened as "Claude" (found by its title) by a run with no worktree; a tab title no open tab has fails
 // the step "no open Global tab named Nobody".
+// Workflow authoring (MCP), over the MCP endpoint: describe_workflow_steps, save_workflow of Run by hand → Run command → End
+// with no positions or edge ids (stored off, laid out), the user turning it on, run_workflow running it to succeeded, and an
+// update keeping it on.
 //
 // Prints SERVER WORKFLOWS SMOKE PASS (n checks) or SERVER WORKFLOWS SMOKE FAIL and exits 0 or 1.
 import './smokeGh.mjs'
@@ -735,6 +738,40 @@ try {
   check('the run fails', await until(async () => (await runOf(nobodyRun)).status, 'failed', 30_000), 'failed')
   const nobodyStep = (await runOf(nobodyRun)).steps.find((s) => s.nodeId === 'qb1') ?? null
   check('…at Run quick button: no open Global tab named Nobody', [nobodyStep?.status ?? null, nobodyStep?.error ?? null], ['failed', 'no open Global tab named Nobody'])
+
+  // ---- 9. Workflow authoring over MCP: built by an agent, stored off, turned on by the user, run ------------
+
+  const tool = async (name, args) => {
+    const r = await mcp('tools/call', { name, arguments: args })
+    if (r.isError) throw new Error(`${name}: ${r.content[0].text}`)
+    return JSON.parse(r.content[0].text)
+  }
+  const catalog = await tool('describe_workflow_steps', {})
+  check('describe_workflow_steps lists every step kind', catalog.steps.length, 27)
+  check('…and the shell step in full', (await tool('describe_workflow_steps', { kinds: ['action.shell'] })).steps[0].ports, ['next'])
+  const built = await tool('save_workflow', {
+    workflow: {
+      name: 'Built by an agent',
+      nodes: [{ id: 'start', kind: 'trigger.manual', config: {} }, { id: 'say', kind: 'action.shell', config: { command: 'echo built-by-mcp' } }, { id: 'done', kind: 'logic.end', config: {} }],
+      edges: [{ from: { node: 'start', port: 'next' }, to: { node: 'say' } }, { from: { node: 'say', port: 'next' }, to: { node: 'done' } }],
+      enabled: true
+    },
+    reason: 'The smoke builds a workflow'
+  })
+  check('save_workflow stores it off, with no problems', [built.enabled, built.problems, built.note], [false, [], 'Only the user turns a workflow on or off, on the Workflows page.'])
+  const builtStored = () => project().then((p) => p.workflows.find((w) => w.id === built.id))
+  check('…laid out left to right, edge ids filled', await builtStored().then((w) => [w.nodes.map((n) => n.position.x), w.edges.map((e) => e.id)]), [[0, 280, 560], ['start-next', 'say-next']])
+  // The user turns it on, as Turn it on does
+  const before = await builtStored()
+  await sdk.request('workflow.save', { projectId, workflow: { ...before, enabled: true }, expectedVersion: before.version })
+  check('the user turned it on', (await builtStored()).enabled, true)
+  const builtMain = (await project()).repositories[0].worktrees.find((w) => w.isMain)
+  const { runId: builtRun } = await tool('run_workflow', { workflow: built.id, worktreeId: builtMain.id, reason: 'The smoke runs it' })
+  check('run_workflow runs it to succeeded', await until(async () => (await sdk.request('workflowRun.get', { projectId, runId: builtRun })).run.status, 'succeeded', 30_000), 'succeeded')
+  check('…its command printed', (await sdk.request('workflowRun.get', { projectId, runId: builtRun })).run.steps.find((st) => st.nodeId === 'say')?.outputs?.stdout?.trim() ?? null, 'built-by-mcp')
+  const got = await tool('get_workflow', { workflow: 'Built by an agent' })
+  const renamed = await tool('save_workflow', { workflow: { ...got, name: 'Built and renamed' }, expectedVersion: got.version, reason: 'Rename' })
+  check('an agent update keeps it on', [renamed.enabled, renamed.changed], [true, true])
 
   check('no page errors', pageErrors, [])
   check('no error dialogs', (await app.evaluate(() => globalThis.__dialogs)).filter((d) => d.type === 'error'), [])

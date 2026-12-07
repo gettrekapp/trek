@@ -42,8 +42,8 @@ const FREE_TOOLS = new Set([
   'list_tasks', 'get_task', 'save_task', 'complete_task', 'archive_task',
   // Read-only: the worktree's and the project's history
   'get_worktree_history', 'get_project_history',
-  // Read-only: the project's workflows and their runs (W4a)
-  'list_workflows', 'list_workflow_runs', 'get_workflow_run',
+  // Read-only: the project's workflows and their runs (W4a), a workflow's definition and the step catalog
+  'list_workflows', 'list_workflow_runs', 'get_workflow_run', 'get_workflow', 'describe_workflow_steps',
   // The sim plugin's (iOS Simulator S4): looking at the worktree's simulator
   'sim_device', 'sim_screenshot', 'sim_describe_ui', 'sim_logs'
 ])
@@ -52,7 +52,7 @@ const FREE_TOOLS = new Set([
  * Trek tools that run or delete something outside the bot's OS sandbox: a worktree session (start, restart,
  * prompt, keys), a stack's scripts, a worktree's setup or removal, a session type that later sessions run,
  * an automation (a prompt that runs unattended, now or on a schedule), a workflow run (W4a: starting one, which
- * runs its commands and agents; cancelling one; answering its decision, which lets it go on), or the sim plugin's tools that
+ * runs its commands and agents; cancelling one; answering its decision, which lets it go on), a workflow's definition (saving one, which runs once the user turns it on (or at once, for an update to a workflow that is already on); deleting one), or the sim plugin's tools that
  * act on a simulator (iOS Simulator S4: booting, input, opening URLs, installing and launching apps). They
  * always need the user's approval: POLICY.json can't make them free. `enqueue_prompt` stays free.
  */
@@ -60,7 +60,7 @@ export const ALWAYS_ASK_TOOLS: ReadonlySet<string> = new Set([
   'start_session', 'restart_session', 'send_prompt', 'send_keys',
   'start_stack', 'create_worktree', 'load_worktree', 'remove_worktree', 'save_session_type', 'delete_session_type',
   'save_automation', 'delete_automation', 'run_automation',
-  'run_workflow', 'cancel_workflow_run', 'answer_workflow_decision',
+  'run_workflow', 'cancel_workflow_run', 'answer_workflow_decision', 'save_workflow', 'delete_workflow',
   'sim_boot', 'sim_shutdown', 'sim_use_own_device', 'sim_tap', 'sim_swipe', 'sim_type', 'sim_press',
   'sim_open_url', 'sim_install_app', 'sim_launch_app'
 ])
