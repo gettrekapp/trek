@@ -69,7 +69,6 @@ export type QuickButtonWhere = (typeof QUICK_BUTTON_WHERE)[number]
 /** Where Start agent starts its session (W6a); absent = 'worktree' */
 export const AGENT_WHERE = ['worktree', 'global'] as const
 
-/** The project lists a workflow's steps name (W6a), for the checker's reference problems; absent = not checked */
 /** A workflow as a Run workflow step's reference check sees it (subruns.ts runWorkflowTargetOf) */
 export interface WorkflowRefTarget {
   id: string
@@ -80,6 +79,7 @@ export interface WorkflowRefTarget {
   inputs: WorkflowInput[]
 }
 
+/** The project lists a workflow's steps name (W6a), for the checker's reference problems; absent = not checked */
 export interface WorkflowRefs {
   quickButtons: ReadonlyArray<{ id: string; label: string; text: string }>
   globalQuickButtons: ReadonlyArray<{ id: string; label: string; text: string }>
@@ -413,20 +413,20 @@ export interface DecisionRecord {
  * Who started, cancelled or answered a run over MCP (W4a): the calling session, when the call's
  * terminalId named one of the project's, and the reason it gave. Set by the server only.
  */
-/** The run (and its Run workflow step) that started this one: `WorkflowRun.startedByRun` */
-export interface RunParent {
-  runId: string
-  nodeId: string
-  workflowId: string
-  workflowName: string
-}
-
 export interface RunCaller {
   terminalId?: string
   sessionTitle?: string
   reason?: string
   /** The run the calling session belongs to (a session a Start agent step opened), set by the server from that session's context: run_workflow's loop guard follows it */
   runId?: string
+}
+
+/** The run (and its Run workflow step) that started this one: `WorkflowRun.startedByRun` */
+export interface RunParent {
+  runId: string
+  nodeId: string
+  workflowId: string
+  workflowName: string
 }
 
 export interface StepRecord {

@@ -18,7 +18,9 @@ export function childInputs(defs: readonly WorkflowInput[], given: unknown, rend
   for (const d of defs) {
     const v = raw[d.key]
     if (typeof v === 'boolean' || (typeof v === 'number' && Number.isFinite(v))) {
-      out[d.key] = v
+      if (typeof v === d.type) out[d.key] = v
+      else if (d.type === 'string' && typeof v === 'number') out[d.key] = String(v)
+      else throw new Error(`${d.label}: ${String(v)} isn't ${d.type === 'boolean' ? 'true or false' : d.type === 'number' ? 'a number' : d.type === 'enum' ? 'one of the options' : 'text'}`)
       continue
     }
     if (typeof v !== 'string') continue

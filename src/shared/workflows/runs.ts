@@ -19,7 +19,7 @@ const STARTED_BY: Record<RunBy, string> = {
  * Who or what started a run, " (test)" for a hand run with a test event: a summary's `by`/`test`, or a full
  * run's trigger; a full run an agent started over MCP names its session when the call did (W4a)
  */
-export function startedByText(r: Pick<WorkflowRunSummary, 'by' | 'test'> | Pick<WorkflowRun, 'trigger' | 'startedBy'> & Partial<Pick<WorkflowRun, 'startedByRun'>>): string {
+export function startedByText(r: Pick<WorkflowRunSummary, 'by' | 'test'> | (Pick<WorkflowRun, 'trigger' | 'startedBy'> & Partial<Pick<WorkflowRun, 'startedByRun'>>)): string {
   const by = 'trigger' in r ? r.trigger.by : r.by
   // Runs stored before W3a have no trigger.test: only `true` is a test
   const test = 'trigger' in r ? r.trigger.test === true : r.test === true

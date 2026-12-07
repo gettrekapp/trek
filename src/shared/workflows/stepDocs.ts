@@ -240,7 +240,7 @@ export const STEP_DOCS: Record<NodeKind, NodeDoc> = {
     example: { text: 'The review of {{ worktree.branch }} is done' }
   },
   'action.runWorkflow': {
-    summary: "Starts another Run by hand workflow of the project; with wait, waits until it ends. status: started or queued, or with wait succeeded, failed, cancelled (a time limit fails the step).",
+    summary: "Starts another Run by hand workflow of the project; with wait, waits until it ends. status: started or queued, or with wait succeeded, failed, cancelled; a time limit fails the step (timedOut).",
     fields: [
       field('workflowId', 'string', true, 'A Run by hand workflow id from project.workflows; not this workflow, and not one already running in this chain of starts'),
       field('inputs', 'object of template, number or boolean', false, "Values for that workflow's inputs, by key: text is a template, read as the input's type when the step runs; every required input needs one"),

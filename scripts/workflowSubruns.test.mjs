@@ -69,3 +69,19 @@ test('Run workflow is documented and its example validates its own check', () =>
   assert.deepEqual(doc.fields.map((f) => f.name), ['workflowId', 'inputs', 'wait', 'timeoutMinutes'])
   assert.deepEqual(def.check(doc.example), [])
 })
+
+test('childInputs: literals respect the input type', () => {
+  const defs = [
+    { key: 's', label: 'S', type: 'string', required: false },
+    { key: 'n', label: 'N', type: 'number', required: false },
+    { key: 'b', label: 'B', type: 'boolean', required: false },
+    { key: 'e', label: 'E', type: 'enum', options: ['x'], required: false }
+  ]
+  const id = (t) => t
+  assert.deepEqual(childInputs(defs, { s: 5, n: 2, b: true }, id), { s: '5', n: 2, b: true })
+  assert.throws(() => childInputs(defs, { s: true }, id), /S: true isn't text/)
+  assert.throws(() => childInputs(defs, { n: true }, id), /N: true isn't a number/)
+  assert.throws(() => childInputs(defs, { e: true }, id), /E: true isn't one of the options/)
+  assert.throws(() => childInputs(defs, { b: 1 }, id), /B: 1 isn't true or false/)
+  assert.throws(() => childInputs(defs, { e: 1 }, id), /E: 1 isn't one of the options/)
+})
