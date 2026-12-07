@@ -40,9 +40,10 @@ export interface WorkflowEnv {
   agentLabel?(projectId: string, p: { provider: string } | { global: boolean; llm?: unknown }): string
   /**
    * The session's status and whether an agent runs it now (it has a pty; not after it was stopped, nor
-   * since a server restart until it is resumed); `undefined` when it is gone
+   * since a server restart until it is resumed); `undefined` when it is gone. `decision`: the session's agent asked the
+   * user something (request_decision) that is still open (W8)
    */
-  sessionStatus(projectId: string, sessionId: string): { status: string; running: boolean } | undefined
+  sessionStatus(projectId: string, sessionId: string): { status: string; running: boolean; decision?: boolean } | undefined
   /** The ticket id to store for what the user typed (an id or a link); throws when no ticket provider reads it */
   parseTicket(projectId: string, text: string): string
   /** The canonical pull request link to store for a link or number in this repository; throws when no provider reads it */

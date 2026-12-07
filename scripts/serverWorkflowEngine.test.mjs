@@ -1329,3 +1329,39 @@ test('Speak (W6a): a speaker that never answers times out: "Couldn\'t speak: tim
   assert.deepEqual([run.status, run.steps[1].error], ['failed', "Couldn't speak: timed out"])
   assert.equal(aborted, true, 'the speaker\'s signal is aborted at the timeout')
 })
+
+test('W8: done with a decision open is not settled; a dismiss settles it, an answer settles at the next done', async () => {
+  const state = { s1: { status: 'working', running: true } }
+  const s = setup([agentFlow()], { env: { sessionStatus: (_p, id) => state[id] } })
+  const r = await s.engine.settled('p1', s.engine.start('p1', 'w1', { subject: SUBJECT, inputs: {}, by: 'user' }).id)
+  state.s1 = { status: 'done', running: true, decision: true }
+  s.engine.onSessionStatus('p1', 's1', 'done')
+  assert.equal(s.runs.get('p1', r.id).status, 'waiting', 'an open decision holds the step')
+  state.s1 = { status: 'done', running: true }
+  s.engine.onSessionDecision('p1', 's1')
+  const ended = await s.engine.settled('p1', r.id)
+  assert.deepEqual([ended.status, ended.steps[1].outputs.status], ['succeeded', 'done'])
+
+  const t = setup([agentFlow()], { env: { sessionStatus: (_p, id) => state[id] } })
+  state.s1 = { status: 'working', running: true }
+  const r2 = await t.engine.settled('p1', t.engine.start('p1', 'w1', { subject: SUBJECT, inputs: {}, by: 'user' }).id)
+  state.s1 = { status: 'done', running: true, decision: true }
+  t.engine.onSessionStatus('p1', 's1', 'done')
+  state.s1 = { status: 'working', running: true }
+  t.engine.onSessionStatus('p1', 's1', 'working')
+  t.engine.onSessionDecision('p1', 's1')
+  assert.equal(t.runs.get('p1', r2.id).status, 'waiting', 'answered: working again, not settled')
+  state.s1 = { status: 'done', running: true }
+  t.engine.onSessionStatus('p1', 's1', 'done')
+  assert.equal((await t.engine.settled('p1', r2.id)).status, 'succeeded')
+})
+
+test('W8: a session already done with a decision open when the wait begins holds it; exited always resumes', async () => {
+  const state = { s1: { status: 'done', running: true, decision: true } }
+  const s = setup([agentFlow()], { env: { sessionStatus: (_p, id) => state[id] } })
+  const r = await s.engine.settled('p1', s.engine.start('p1', 'w1', { subject: SUBJECT, inputs: {}, by: 'user' }).id)
+  assert.equal(r.status, 'waiting')
+  state.s1 = { status: 'exited', running: false, decision: true }
+  s.engine.onSessionStatus('p1', 's1', 'exited')
+  assert.equal((await s.engine.settled('p1', r.id)).status, 'succeeded')
+})

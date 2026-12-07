@@ -247,7 +247,7 @@ export function createWorkflowEnv(ctx: V2Context, options: WorkflowEnvOptions = 
     },
 
     sessionStatus(projectId, sessionId) {
-      const statusOf = (s: { status: string; ptyId?: string }) => ({ status: s.status, running: s.ptyId !== undefined })
+      const statusOf = (s: { status: string; ptyId?: string; decision?: unknown }) => ({ status: s.status, running: s.ptyId !== undefined, decision: s.decision !== undefined })
       let project
       try {
         project = ctx.projects.require(projectId)

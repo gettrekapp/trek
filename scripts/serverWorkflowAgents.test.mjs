@@ -415,3 +415,15 @@ test('Start agents keeps what else its outputs hold (W7b adds findings) when it 
     return true
   })
 })
+
+test('W8: a sessions wait does not count a session with an open decision until it clears', async () => {
+  const s = setup([line([team()])], { handlers: fake })
+  s.statuses.set('s1', { status: 'done', running: true, decision: true })
+  const r = await s.run()
+  assert.deepEqual(r.wait.settled, [], 'already done, but deciding')
+  s.engine.onSessionStatus('p1', 's1', 'done')
+  assert.deepEqual(s.runs.get('p1', r.id).wait.settled, [])
+  s.statuses.set('s1', 'done')
+  s.engine.onSessionDecision('p1', 's1')
+  assert.deepEqual(s.runs.get('p1', r.id).wait.settled, ['s1'])
+})
