@@ -70,3 +70,90 @@ export function describeWorkflowFull(w: Workflow, project: Project) {
     ...(w.lastTriggerProblem ? { lastTriggerProblem: { at: iso(w.lastTriggerProblem.at), text: w.lastTriggerProblem.text } } : {})
   }
 }
+
+const COLUMN = 280
+const ROW = 160
+const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
+const hasPosition = (n: Record<string, unknown>): boolean =>
+  isRecord(n.position) && Number.isFinite(n.position.x) && Number.isFinite(n.position.y)
+
+/** Edge ids where missing: `<from>-<port>` (the canvas's edgeIdOf), then `-2`, `-3`… when taken */
+export function edgeIdsFilled(edges: unknown[]): unknown[] {
+  const taken = new Set(edges.flatMap((e) => (isRecord(e) && typeof e.id === 'string' && e.id !== '' ? [e.id] : [])))
+  return edges.map((e) => {
+    if (!isRecord(e) || (typeof e.id === 'string' && e.id !== '')) return e
+    const from = isRecord(e.from) ? e.from : {}
+    const base = `${String(from.node)}-${String(from.port)}`
+    let id = base
+    for (let n = 2; taken.has(id); n++) id = `${base}-${n}`
+    taken.add(id)
+    return { ...e, id }
+  })
+}
+
+/**
+ * Positions for nodes without one: column = steps from the trigger (breadth-first, so loops are fine), rows in
+ * the order reached; unreachable nodes in the column after the last. When some nodes have positions, the laid-out
+ * ones start a row below the lowest of them.
+ */
+export function layoutMissing(nodes: unknown[], edges: unknown[]): unknown[] {
+  const records = nodes.filter(isRecord)
+  const missing = records.filter((n) => !hasPosition(n))
+  if (missing.length === 0) return nodes
+  const next = new Map<string, string[]>()
+  for (const e of edges) {
+    if (!isRecord(e) || !isRecord(e.from) || !isRecord(e.to)) continue
+    const from = String(e.from.node)
+    next.set(from, [...(next.get(from) ?? []), String(e.to.node)])
+  }
+  const column = new Map<string, number>()
+  const trigger = records.find((n) => isNodeKind(n.kind) && NODE_DEFS[n.kind].group === 'trigger')
+  const queue: string[] = trigger ? [String(trigger.id)] : []
+  if (trigger) column.set(String(trigger.id), 0)
+  while (queue.length > 0) {
+    const id = queue.shift()!
+    for (const to of next.get(id) ?? []) {
+      if (column.has(to)) continue
+      column.set(to, column.get(id)! + 1)
+      queue.push(to)
+    }
+  }
+  const lastColumn = Math.max(-1, ...column.values())
+  const given = records.filter(hasPosition).map((n) => (n.position as { y: number }).y)
+  const top = given.length > 0 ? Math.max(...given) + ROW : 0
+  const rows = new Map<number, number>()
+  const placed = new Map<unknown, { x: number; y: number }>()
+  // Rows in the order reached: by column, then by the breadth-first order the map kept
+  const reached = new Map([...column.keys()].map((id, i) => [id, i]))
+  const colOf = (n: Record<string, unknown>): number => column.get(String(n.id)) ?? lastColumn + 1
+  const order = [...missing].sort((a, b) => colOf(a) - colOf(b) || (reached.get(String(a.id)) ?? 0) - (reached.get(String(b.id)) ?? 0))
+  for (const n of order) {
+    const col = colOf(n)
+    const row = rows.get(col) ?? 0
+    rows.set(col, row + 1)
+    placed.set(n, { x: col * COLUMN, y: top + row * ROW })
+  }
+  return nodes.map((n) => (placed.has(n) ? { ...(n as Record<string, unknown>), position: placed.get(n) } : n))
+}
+
+/**
+ * save_workflow's draft for workflow.save. `enabled`: off on a create, the stored value on an update (`askedOther`:
+ * the agent asked for something else). `settings` and `inputs` left out: the defaults, or the stored ones.
+ * Positions and edge ids filled where missing. Every other check is workflow.save's.
+ */
+export function prepareDraft(raw: unknown, stored: Workflow | undefined): { draft: Record<string, unknown>; askedOther: boolean } {
+  if (!isRecord(raw)) throw bad('workflow is required: the whole definition, as get_workflow returns it (without id to create one)')
+  const enabled = stored ? stored.enabled : false
+  const askedOther = typeof raw.enabled === 'boolean' && raw.enabled !== enabled
+  const edges = Array.isArray(raw.edges) ? edgeIdsFilled(raw.edges) : raw.edges
+  const nodes = Array.isArray(raw.nodes) ? layoutMissing(raw.nodes, Array.isArray(edges) ? edges : []) : raw.nodes
+  const { version: _v, createdAt: _c, updatedAt: _u, lastRun: _l, lastTriggerProblem: _p, problems: _pr, trigger: _t, ...rest } = raw
+  return {
+    draft: {
+      ...rest, enabled, nodes, edges,
+      settings: raw.settings ?? stored?.settings ?? { concurrency: 'queue' },
+      inputs: raw.inputs ?? stored?.inputs ?? []
+    },
+    askedOther
+  }
+}

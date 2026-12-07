@@ -78,3 +78,67 @@ test('describeWorkflowFull: every problem, with severity, node and field; a miss
   assert.ok(out.problems.some((p) => p.nodeId === 's0' && p.field === 'command' && p.severity === 'error'))
   assert.ok(out.problems.some((p) => p.nodeId === 'qb' && /quick button/i.test(p.message)))
 })
+
+import { prepareDraft } from '../server/src/mcp/workflowAuthoring.ts'
+
+const bare = (id, kind, config = {}) => ({ id, kind, config })
+const link = (from, port, to) => ({ from: { node: from, port }, to: { node: to } })
+
+test('prepareDraft: a create is stored off whatever it asks; an update keeps the stored on/off', () => {
+  const asked = { name: 'X', enabled: true, nodes: [], edges: [] }
+  assert.equal(prepareDraft(asked, undefined).draft.enabled, false)
+  assert.equal(prepareDraft(asked, undefined).askedOther, true)
+  assert.equal(prepareDraft({ ...asked, enabled: false }, undefined).askedOther, false)
+  assert.equal(prepareDraft({ name: 'X', nodes: [], edges: [] }, undefined).askedOther, false, 'absent asks nothing')
+  assert.equal(prepareDraft({ ...asked, id: 'w1', enabled: false }, wf({ enabled: true })).draft.enabled, true)
+  assert.equal(prepareDraft({ ...asked, id: 'w1', enabled: false }, wf({ enabled: true })).askedOther, true)
+})
+
+test('prepareDraft: settings and inputs left out are the defaults on a create, the stored ones on an update', () => {
+  assert.deepEqual(prepareDraft({ name: 'X', nodes: [], edges: [] }, undefined).draft.settings, { concurrency: 'queue' })
+  assert.deepEqual(prepareDraft({ name: 'X', nodes: [], edges: [] }, undefined).draft.inputs, [])
+  const stored = wf({ settings: { concurrency: 'skip' }, inputs: [{ key: 'target', label: 'Target', type: 'string', required: true }] })
+  const { draft } = prepareDraft({ id: 'w1', name: 'X', nodes: [], edges: [] }, stored)
+  assert.deepEqual(draft.settings, { concurrency: 'skip' })
+  assert.deepEqual(draft.inputs, stored.inputs)
+  assert.deepEqual(prepareDraft({ name: 'X', nodes: [], edges: [], settings: { concurrency: 'parallel' } }, undefined).draft.settings, { concurrency: 'parallel' })
+})
+
+test('prepareDraft: edge ids filled as <from>-<port>, a taken one numbered; given ids kept', () => {
+  const { draft } = prepareDraft({
+    name: 'X',
+    nodes: [bare('t', 'trigger.manual'), bare('a', 'logic.wait', { minutes: 1 }), bare('end', 'logic.end')],
+    edges: [{ id: 'a-next', from: { node: 't', port: 'next' }, to: { node: 'a' } }, link('a', 'next', 'end'), link('a', 'next', 't')]
+  }, undefined)
+  assert.deepEqual(draft.edges.map((e) => e.id), ['a-next', 'a-next-2', 'a-next-3'])
+})
+
+const LOOPED = {
+  nodes: [bare('end', 'logic.end'), bare('if', 'logic.if', { condition: 'true' }), bare('t', 'trigger.manual'), bare('a', 'action.shell', { command: 'x' }), bare('lost', 'logic.end')],
+  // a goes back to the If: a loop
+  edges: [link('t', 'next', 'if'), link('if', 'true', 'a'), link('if', 'false', 'end'), link('a', 'next', 'if')]
+}
+const positions = (draft) => Object.fromEntries(draft.nodes.map((n) => [n.id, n.position]))
+
+test('prepareDraft: missing positions laid out left to right by distance from the trigger, loops and all', () => {
+  const pos = positions(prepareDraft({ name: 'X', ...LOOPED }, undefined).draft)
+  assert.deepEqual(pos, {
+    t: { x: 0, y: 0 }, if: { x: 280, y: 0 },
+    // One step past the If, in the order its edges reach them
+    a: { x: 560, y: 0 }, end: { x: 560, y: 160 },
+    // Unreachable: the column after the last
+    lost: { x: 840, y: 0 }
+  })
+})
+
+test('prepareDraft: given positions are kept; laid-out nodes start a row below the lowest of them', () => {
+  const pos = positions(prepareDraft({ name: 'X', ...LOOPED, nodes: [...LOOPED.nodes, { ...bare('kept', 'logic.end'), position: { x: 5, y: 7 } }] }, undefined).draft)
+  assert.deepEqual(pos, {
+    t: { x: 0, y: 167 }, if: { x: 280, y: 167 }, a: { x: 560, y: 167 }, end: { x: 560, y: 327 }, lost: { x: 840, y: 167 }, kept: { x: 5, y: 7 }
+  })
+})
+
+test('prepareDraft: not an object, or nodes/edges not lists, are left to workflow.save to refuse', () => {
+  assert.throws(() => prepareDraft('x', undefined), (e) => e.code === 'BAD_REQUEST' && /workflow is required/.test(e.message))
+  assert.equal(prepareDraft({ name: 'X', nodes: 'no', edges: 7 }, undefined).draft.nodes, 'no')
+})
