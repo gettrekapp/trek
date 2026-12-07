@@ -24,6 +24,8 @@ import type { PrRemote } from '../../../src/shared/workflows/reads.ts'
 export interface WorkflowEnv {
   now(): number
   call(projectId: string, method: string, params: Record<string, unknown>, reason: string): Promise<unknown>
+  /** W8: where a branch of the repository exists (Create worktree uses one that does); throws when git can't tell */
+  branchState(projectId: string, repositoryId: string, branch: string): Promise<'local' | 'remote' | 'none'>
   /**
    * Starts the session (its agent running); `reason` is the run's, for the project history. W6a: `sessionTypeId` starts it as
    * that session type; an absent title or prompt is the type's name or first message (no type: the place's default title, no message)

@@ -25,6 +25,7 @@ import { dispatchV2, type V2Context } from '../v2.ts'
 import { decideAvailability } from './decideStatus.ts'
 import { commentOnPr, readPr, readTicket, setTicketStatus, ticketStatuses } from './ticketWrites.ts'
 import type { WorkflowEnv } from './nodes.ts'
+import { branchState } from '../worktreeHandlers.ts'
 
 type Shell = WorkflowEnv['shell']
 type ShellResult = Awaited<ReturnType<Shell>>
@@ -223,6 +224,10 @@ export function createWorkflowEnv(ctx: V2Context, options: WorkflowEnvOptions = 
       const outcome = await dispatch(method, { ...params, projectId }, { ...ctx, attribution: { actor: { kind: 'trek' }, reason } })
       if (!outcome.ok) throw codedError(outcome.error.code, outcome.error.message, outcome.error.details)
       return outcome.result
+    },
+
+    async branchState(projectId, repositoryId, branch) {
+      return branchState(repoIn(ctx.projects.require(projectId), repositoryId).path, branch)
     },
 
     startSession(p) {

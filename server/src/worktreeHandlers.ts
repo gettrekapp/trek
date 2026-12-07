@@ -113,6 +113,21 @@ async function assertRemovable(ctx: V2Context, repoPath: string, worktreePath: s
   }
 }
 
+/**
+ * W8: where a (valid) branch name exists: `local` (refs/heads), `remote` (only as a remote-tracking branch of the same
+ * name, which `git worktree add` turns into a local tracking branch), or `none`
+ */
+export async function branchState(repoPath: string, branch: string): Promise<'local' | 'remote' | 'none'> {
+  const local = await gitService.git(repoPath, ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`]).then(() => true, () => false)
+  if (local) return 'local'
+  const remotes = await viaGit(() => gitService.git(repoPath, ['for-each-ref', '--format=%(refname)', 'refs/remotes']))
+  const tracked = remotes.split('\n').some((ref) => {
+    const rest = ref.startsWith('refs/remotes/') ? ref.slice('refs/remotes/'.length) : ''
+    return rest.slice(rest.indexOf('/') + 1) === branch && rest.includes('/')
+  })
+  return tracked ? 'remote' : 'none'
+}
+
 /** Only a real branch name: not a revision expression like @{-1}, nor HEAD, a tag or a SHA. */
 export async function checkBranchName(repoPath: string, branch: string, mustExist: boolean): Promise<void> {
   if (branch.startsWith('-')) throw bad('branch must not start with "-"')
@@ -124,15 +139,7 @@ export async function checkBranchName(repoPath: string, branch: string, mustExis
     throw bad(`"${branch}" is not a valid branch name`)
   }
   if (!mustExist) return
-  const exists = await gitService.git(repoPath, ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`]).then(() => true, () => false)
-  if (exists) return
-  // git creates a tracking branch from a remote branch of the same name.
-  const remotes = await viaGit(() => gitService.git(repoPath, ['for-each-ref', '--format=%(refname)', 'refs/remotes']))
-  const tracked = remotes.split('\n').some((ref) => {
-    const rest = ref.startsWith('refs/remotes/') ? ref.slice('refs/remotes/'.length) : ''
-    return rest.slice(rest.indexOf('/') + 1) === branch && rest.includes('/')
-  })
-  if (!tracked) throw codedError('GIT_ERROR', `no branch named "${branch}"`)
+  if ((await branchState(repoPath, branch)) === 'none') throw codedError('GIT_ERROR', `no branch named "${branch}"`)
 }
 
 /** The worktree with this id and its repository; NOT_FOUND if unknown. */
