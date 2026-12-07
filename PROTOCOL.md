@@ -1516,7 +1516,7 @@ status and a PR comment, with `workflowTrekSteps` custom tags, and with `workflo
 list of problems `{severity: 'error' | 'warning', message, nodeId?, edgeId?, field?}`. The main rules:
 exactly one trigger; every edge joins known nodes by a port the source has, at most one edge per
 port, none into the trigger; every port of a node the trigger reaches is connected (to the next
-step or End); a node the trigger can't reach is a warning; a loop must have a Wait (or a Request decision) in it; `continue`
+step or End); a node the trigger can't reach is a warning; a loop must have a Wait (or a Request decision) in it (an If on `steps.<id>.passes`, e.g. `steps.review.passes >= 3`, can end it); `continue`
 only on a step with one port; each node's config values (the table above), each expression and template
 checked against what the node can read (below), a Send prompt's `from` (and a Run quick button's with
 `where: step`) naming a Start agent (or Run quick button, or with `workflowAgents` Start agents) that succeeded before it on every path (`<Send prompt|Run quick button>
@@ -1567,6 +1567,7 @@ What a node can read (`src/shared/workflows/properties.ts`):
 | `inputs.<key>` | the input's type, or empty when optional |
 | `steps.<id>.<output>` | the step's outputs (table above); empty-able when the step may have been skipped or failed |
 | `steps.<id>.error` | text or empty |
+| `steps.<id>.passes` | a number: how many times the step has finished in this run (W8; a loop's passes, counted when the value is read) |
 
 Only steps that ran on every path to the node are readable (`steps.<id>` of a step on one branch of an
 `if` is not, after the branches join). A step that may have failed on the way (an `error` edge, or
