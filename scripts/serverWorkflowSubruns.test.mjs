@@ -1,6 +1,13 @@
 // scripts/serverWorkflowSubruns.test.mjs — Run workflow: the handler (fake context), then the engine (Task 3)
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { TopicHub } from '../server/src/topicHub.ts'
+import { ProjectState } from '../server/src/projects/state.ts'
+import { WorkflowRunStore } from '../server/src/workflows/runStore.ts'
+import { WorkflowEngine, runChain } from '../server/src/workflows/engine.ts'
 import { NODE_HANDLERS, StepError } from '../server/src/workflows/nodes.ts'
 
 const h = NODE_HANDLERS['action.runWorkflow']
@@ -54,4 +61,214 @@ test('resume: the child ended (any way) → next with its status; gone or timed 
   assert.deepEqual(h.resume(ctx, { kind: 'run', status: 'succeeded' }), { port: 'next', outputs: { runId: 'child1', status: 'succeeded', error: null } })
   assert.throws(() => h.resume(ctx, { kind: 'timeout' }), (e) => e.message === "the workflow run didn't finish within 2 minutes" && e.outputs.status === 'timedOut')
   assert.throws(() => h.resume(ctx, { kind: 'run', status: 'gone' }), /the workflow run it started is gone/)
+})
+
+// ——— the engine (Task 3) ———
+
+const dirs = []
+test.after(() => { for (const d of dirs) rmSync(d, { recursive: true, force: true }) })
+const tempDir = () => { const d = mkdtempSync(join(tmpdir(), 'trek-wfsub-')); dirs.push(d); return d }
+const node = (id, kind, config = {}, extra = {}) => ({ id, kind, position: { x: 0, y: 0 }, config, ...extra })
+const edge = (from, port, to) => ({ id: `${from}-${port}`, from: { node: from, port }, to: { node: to } })
+const ask = (id = 'ask') => node(id, 'decide.request', { question: 'Go on?', options: [{ key: 'ok', label: 'OK' }, { key: 'no', label: 'No' }] })
+/** A workflow: trigger → steps in a line → End (a Request decision's ok goes on, no ends) */
+const wf = (id, name, steps, over = {}) => {
+  const nodes = [node('t', 'trigger.manual', over.trigger ?? {}), ...steps, node('end', 'logic.end')]
+  const edges = []
+  nodes.slice(0, -1).forEach((n, i) => {
+    const to = nodes[i + 1].id
+    if (n.kind === 'decide.request') edges.push(edge(n.id, 'ok', to), edge(n.id, 'no', 'end'))
+    else edges.push(edge(n.id, 'next', to))
+  })
+  return { id, name, enabled: true, version: 1, inputs: over.inputs ?? [], nodes, edges, settings: { concurrency: over.concurrency ?? 'parallel' }, createdAt: 0, updatedAt: 0 }
+}
+const settle = async () => { for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r)) }
+const until = async (fn, what) => { for (let i = 0; i < 500; i++) { if (fn()) return; await new Promise((r) => setImmediate(r)) } assert.fail(`never: ${what}`) }
+const SUBJECT = { repositoryId: 'r1', worktreeId: 'wt1' }
+
+function setup(workflows) {
+  const project = {
+    id: 'p1', name: 'Demo', globalSessions: [], workflows, settings: {},
+    repositories: [{ id: 'r1', name: 'app', path: '/repo', branchData: {}, worktrees: [{ id: 'wt1', name: 'x', path: '/x', branch: 'x', isMain: false, loaded: true, sessions: [] }] }]
+  }
+  const projects = new ProjectState({ hub: new TopicHub(), store: { save() {}, remove() {} }, onSummariesChange() {} }, [project])
+  const runs = new WorkflowRunStore(tempDir())
+  let clock = 1_000
+  const timers = []
+  const env = {
+    now: () => clock, branchState: async () => 'none', call: async () => null, startSession: () => 's1',
+    sessionStatus: () => ({ status: 'done', running: true }), shell: async () => ({ exitCode: 0, stdout: '', stderr: '', timedOut: false })
+  }
+  let ids = 0
+  const make = () => new WorkflowEngine({
+    projects, runs, env, handlers: NODE_HANDLERS, newId: () => `run${++ids}`, log: () => {},
+    timers: { set: (fn, ms) => { const t = { fn, at: clock + ms }; timers.push(t); return t }, clear: (t) => { t.cleared = true } }
+  })
+  const s = { engine: make(), runs, env }
+  s.tick = async (ms) => { clock += ms; for (const t of timers.filter((x) => !x.cleared && !x.fired && x.at <= clock)) { t.fired = true; t.fn() } await settle() }
+  s.restart = () => { s.engine.stop(); s.engine = make(); s.engine.recover() }
+  s.run = (id) => runs.get('p1', id)
+  s.all = () => runs.list('p1')
+  s.start = (workflowId = 'w1', subject = SUBJECT) => s.engine.start('p1', workflowId, { subject, inputs: {}, by: 'user' }).id
+  s.answer = (id, key = 'ok') => s.engine.answer('p1', id, s.run(id).steps.at(-1).nodeId, s.run(id).steps.length - 1, key, 'desktop')
+  s.childOf = (id) => s.run(id).steps.find((x) => x.kind === 'action.runWorkflow')?.outputs?.runId
+  return s
+}
+
+const CHILD_INPUTS = [{ key: 'focus', label: 'Focus', type: 'string', required: true }]
+
+test('engine: without wait the child starts on the same worktree, linked to its parent, and the parent ends', async () => {
+  const s = setup([wf('w1', 'Triage', [node('run1', 'action.runWorkflow', { workflowId: 'w2', inputs: { focus: 'on {{ worktree.branch }}' } })]), wf('w2', 'Review', [ask()], { inputs: CHILD_INPUTS })])
+  const id = s.start()
+  const parent = await s.engine.settled('p1', id)
+  assert.equal(parent.status, 'succeeded')
+  const child = s.run(s.childOf(id))
+  assert.deepEqual([child.workflowId, child.trigger.by, child.subject, child.inputs, child.status], ['w2', 'workflow', SUBJECT, { focus: 'on x' }, 'waiting'])
+  assert.deepEqual(child.startedByRun, { runId: id, nodeId: 'run1', workflowId: 'w1', workflowName: 'Triage' })
+})
+
+test('engine: with wait the parent waits, then goes on with how the child ended', async () => {
+  const s = setup([
+    wf('w1', 'Triage', [node('run1', 'action.runWorkflow', { workflowId: 'w2', inputs: { focus: 'a' }, wait: true }), ask('after')]),
+    wf('w2', 'Review', [ask()], { inputs: CHILD_INPUTS })
+  ])
+  const id = s.start()
+  await until(() => s.run(id).wait?.kind === 'run', 'the run wait')
+  const childId = s.childOf(id)
+  assert.equal(s.run(id).wait.runId, childId)
+  await until(() => s.run(childId).wait?.kind === 'decision', 'the child waits')
+  s.answer(childId, 'no')
+  await until(() => s.run(id).wait?.kind === 'decision', 'the parent went on')
+  assert.deepEqual(s.run(id).steps.find((x) => x.nodeId === 'run1').outputs, { runId: childId, status: 'succeeded', error: null })
+})
+
+test('engine: a child that ends before the wait is stored settles it at once (arm)', async () => {
+  // The child is trigger → End: its loop ends it while the parent's step is still returning its wait
+  const s = setup([wf('w1', 'Triage', [node('run1', 'action.runWorkflow', { workflowId: 'w2', wait: true }), ask('after')]), wf('w2', 'Quick', [])])
+  const id = s.start()
+  await until(() => s.run(id).wait?.kind === 'decision', 'the parent went on')
+  const childId = s.childOf(id)
+  assert.equal(s.run(childId).status, 'succeeded')
+  assert.deepEqual(s.run(id).steps.find((x) => x.nodeId === 'run1').outputs, { runId: childId, status: 'succeeded', error: null })
+})
+
+test('engine: a failed child → status failed with its error; the parent goes on', async () => {
+  const s = setup([
+    wf('w1', 'Triage', [node('run1', 'action.runWorkflow', { workflowId: 'w2', wait: true }), ask('after')]),
+    wf('w2', 'Broken', [node('sh', 'action.shell', { command: 'false' })])
+  ])
+  s.env.shell = async () => ({ exitCode: 1, stdout: '', stderr: '', timedOut: false })
+  const id = s.start()
+  await until(() => s.run(id).wait?.kind === 'decision', 'the parent went on')
+  const out = s.run(id).steps.find((x) => x.nodeId === 'run1').outputs
+  assert.equal(out.status, 'failed')
+  assert.match(out.error, /^sh: /)
+})
+
+test('engine: the time limit fails the step (timedOut); the child keeps going', async () => {
+  const s = setup([wf('w1', 'Triage', [node('run1', 'action.runWorkflow', { workflowId: 'w2', wait: true, timeoutMinutes: 1 })]), wf('w2', 'Review', [ask()])])
+  const id = s.start()
+  await until(() => s.run(id).wait?.kind === 'run', 'the run wait')
+  await s.tick(60_000)
+  await until(() => s.run(id).status === 'failed', 'the parent failed')
+  assert.equal(s.run(id).steps.find((x) => x.nodeId === 'run1').outputs.status, 'timedOut')
+  assert.equal(s.run(s.childOf(id)).status, 'waiting')
+})
+
+test('engine: cancelling a waiting parent cancels its child, with a note; an unwaited child keeps going', async () => {
+  const s = setup([
+    wf('w1', 'Triage', [node('run1', 'action.runWorkflow', { workflowId: 'w2', wait: true })]),
+    wf('w3', 'Fire', [node('run1', 'action.runWorkflow', { workflowId: 'w2' }), ask()]),
+    wf('w2', 'Review', [ask()])
+  ])
+  const id = s.start('w1')
+  await until(() => s.run(id).wait?.kind === 'run', 'the run wait')
+  const childId = s.childOf(id)
+  s.engine.cancel('p1', id)
+  assert.equal(s.run(id).status, 'cancelled')
+  assert.equal(s.run(childId).status, 'cancelled')
+  assert.deepEqual(s.run(childId).notes, ['Cancelled with its Triage run'])
+  const fire = s.start('w3')
+  await until(() => s.run(fire).wait?.kind === 'decision', 'the fire-and-forget parent goes on')
+  const other = s.childOf(fire)
+  s.engine.cancel('p1', fire)
+  assert.equal(s.run(other).status, 'waiting')
+})
+
+test('engine: cancelling the child wakes its waiting parent with cancelled', async () => {
+  const s = setup([wf('w1', 'Triage', [node('run1', 'action.runWorkflow', { workflowId: 'w2', wait: true }), ask('after')]), wf('w2', 'Review', [ask()])])
+  const id = s.start()
+  await until(() => s.run(id).wait?.kind === 'run', 'the run wait')
+  s.engine.cancel('p1', s.childOf(id))
+  await until(() => s.run(id).wait?.kind === 'decision', 'the parent went on')
+  assert.equal(s.run(id).steps.find((x) => x.nodeId === 'run1').outputs.status, 'cancelled')
+})
+
+test('engine: after a restart a waiting parent picks up a child that ended meanwhile', async () => {
+  const s = setup([wf('w1', 'Triage', [node('run1', 'action.runWorkflow', { workflowId: 'w2', wait: true }), ask('after')]), wf('w2', 'Review', [ask()])])
+  const id = s.start()
+  await until(() => s.run(id).wait?.kind === 'run', 'the run wait')
+  const childId = s.childOf(id)
+  s.engine.stop()
+  // The child ended while the server was down
+  const child = s.run(childId)
+  delete child.wait
+  s.runs.save({ ...child, status: 'succeeded', endedAt: 2_000 })
+  s.restart()
+  await until(() => s.run(id).wait?.kind === 'decision', 'the parent went on after the restart')
+  assert.equal(s.run(id).steps.find((x) => x.nodeId === 'run1').outputs.status, 'succeeded')
+})
+
+test('engine: after a restart a parent whose child is gone fails its step', async () => {
+  const s = setup([wf('w1', 'Triage', [node('run1', 'action.runWorkflow', { workflowId: 'w2', wait: true })]), wf('w2', 'Review', [ask()])])
+  const id = s.start()
+  await until(() => s.run(id).wait?.kind === 'run', 'the run wait')
+  s.engine.stop()
+  const parent = s.run(id)
+  s.runs.save({ ...parent, wait: { ...parent.wait, runId: 'nope' } })
+  s.restart()
+  await until(() => s.run(id).status === 'failed', 'the parent failed')
+  assert.match(s.run(id).error, /the workflow run it started is gone/)
+})
+
+test('engine: a workflow already in the chain is refused', async () => {
+  const s = setup([
+    wf('w1', 'A', [node('run1', 'action.runWorkflow', { workflowId: 'w2', wait: true })]),
+    wf('w2', 'B', [node('run1', 'action.runWorkflow', { workflowId: 'w1', wait: true })])
+  ])
+  const id = s.start('w1')
+  await until(() => s.all().some((r) => r.workflowId === 'w2' && r.status === 'failed'), 'B refused to start A')
+  const b = s.all().find((r) => r.workflowId === 'w2')
+  assert.match(b.steps.find((x) => x.nodeId === 'run1').error, /^couldn't start A: A is already running in this chain of workflows \(A → B\)/)
+  await until(() => s.run(id).status === 'succeeded', 'A goes on (B failed) and ends')
+  assert.equal(s.run(id).steps.find((x) => x.nodeId === 'run1').outputs.status, 'failed')
+})
+
+test('engine: a chain at the limit is refused', async () => {
+  // w0 → w1 → … → w10, each waiting on the next: the eleventh can't start
+  const flows = Array.from({ length: 11 }, (_, i) => wf(`w${i}`, `W${i}`, i < 10 ? [node('run1', 'action.runWorkflow', { workflowId: `w${i + 1}`, wait: true })] : [ask()]))
+  const s = setup(flows)
+  s.start('w0')
+  await until(() => s.all().some((r) => r.workflowId === 'w9' && r.status === 'failed'), 'the tenth refused')
+  const tenth = s.all().find((r) => r.workflowId === 'w9')
+  assert.match(tenth.steps.find((x) => x.nodeId === 'run1').error, /too many workflows started one another \(at most 10 in a chain\)/)
+  assert.ok(!s.all().some((r) => r.workflowId === 'w10'))
+})
+
+test('runChain: this run first, then up through its parents', () => {
+  const byId = { a: { workflowId: 'w1' }, b: { workflowId: 'w2', startedByRun: { runId: 'a', workflowId: 'w1' } } }
+  assert.deepEqual(runChain({ workflowId: 'w3', startedByRun: { runId: 'b', workflowId: 'w2' } }, (id) => byId[id]), ['w3', 'w2', 'w1'])
+  assert.deepEqual(runChain({ workflowId: 'w3' }, () => undefined), ['w3'])
+})
+
+test('engine: a waiting step refuses while the run holds a main checkout', async () => {
+  const s = setup([wf('w1', 'Triage', [ask('hold'), node('run1', 'action.runWorkflow', { workflowId: 'w2', wait: true })]), wf('w2', 'Review', [ask()])])
+  const id = s.start()
+  await until(() => s.run(id).wait?.kind === 'decision', 'the hold step')
+  const r = s.run(id)
+  s.runs.save({ ...r, primary: { repositoryId: 'r1', branch: 'x', mainWorktreeId: 'wt1', at: 1, moved: [] } })
+  s.answer(id)
+  await until(() => s.run(id).status === 'failed', 'the step refused')
+  assert.match(s.run(id).error, /Return from primary first/)
+  assert.equal(s.childOf(id), undefined)
 })
