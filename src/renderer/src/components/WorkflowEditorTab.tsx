@@ -87,9 +87,10 @@ function EditorBody({ workflow, offline, visible }: Props): React.JSX.Element {
   const primaryOn = features.workflowPrimary
   const agentsOn = features.workflowAgents
   const findingsOn = features.workflowFindings
+  const subrunsOn = features.workflowSubruns
   const groups = useMemo(
-    () => paletteGroups(decideOn, requestOn, triggersOn, writesOn, ticketOn, trekOn, primaryOn, agentsOn, findingsOn),
-    [decideOn, requestOn, triggersOn, writesOn, ticketOn, trekOn, primaryOn, agentsOn, findingsOn]
+    () => paletteGroups(decideOn, requestOn, triggersOn, writesOn, ticketOn, trekOn, primaryOn, agentsOn, findingsOn, subrunsOn),
+    [decideOn, requestOn, triggersOn, writesOn, ticketOn, trekOn, primaryOn, agentsOn, findingsOn, subrunsOn]
   )
   const [quickAdd, setQuickAdd] = useState<{ at: Spot; left: number; top: number } | null>(null)
 

@@ -1219,6 +1219,12 @@ export function nodeSummary(n: WorkflowNode, refs?: WorkflowRefs, missing: Missi
       return customTagsSummary(c, refs)
     case 'action.speak':
       return firstLine(c.text) || 'Nothing to say yet'
+    case 'action.runWorkflow': {
+      const id = typeof c.workflowId === 'string' ? c.workflowId : ''
+      if (id === '') return 'No workflow yet'
+      const name = refs?.workflows?.find((w) => w.id === id)?.name
+      return `${name ? `Runs ${name}` : "Runs a workflow that's gone"}${c.wait === true ? ' · waits' : ''}`
+    }
     case 'action.promote': {
       const t = c.timeoutMinutes
       const minutes = typeof t === 'number' && Number.isInteger(t) && t >= 1 && t <= 1440 ? t : 60

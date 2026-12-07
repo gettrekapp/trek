@@ -1004,3 +1004,13 @@ test('W7c: the any-ticket trigger\'s provider select and statuses', () => {
   assert.deepEqual(ticketAnyStatusesWith({ statuses: ['Todo'] }, 'Todo', true), ['Todo'])
   assert.deepEqual(ticketAnyStatusesWith({}, 'Todo', true), ['Todo'])
 })
+
+test('nodeSummary: Run workflow names its target and whether it waits', () => {
+  const n = (config) => ({ id: 'x', kind: 'action.runWorkflow', position: { x: 0, y: 0 }, config })
+  const review = { id: 'w2', name: 'Review', inputs: [], nodes: [{ kind: 'trigger.manual', config: {} }] }
+  const refs = workflowRefsOf({ workflows: [review] })
+  assert.equal(nodeSummary(n({ workflowId: 'w2', wait: true }), refs), 'Runs Review · waits')
+  assert.equal(nodeSummary(n({ workflowId: 'w2' }), refs), 'Runs Review')
+  assert.equal(nodeSummary(n({ workflowId: 'nope' }), refs), "Runs a workflow that's gone")
+  assert.equal(nodeSummary(n({}), refs), 'No workflow yet')
+})

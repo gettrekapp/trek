@@ -817,3 +817,10 @@ test("the ticket trigger (W3c): defaults, id and line; in the palette and Replac
   const g = { nodes: [node('trigger', 'trigger.manual'), node('end', 'logic.end', {}, 280, 0)], edges: [edge('trigger', 'next', 'end')] }
   assert.deepEqual(replaceTrigger(g, 'trigger.ticket', ctx).graph.nodes[0].config, { to: [], from: [] })
 })
+
+test('paletteGroups: Run workflow only with workflowSubruns (the 10th argument)', () => {
+  const actions = (g) => g.find((x) => x.group === 'action')?.kinds ?? []
+  assert.equal(actions(paletteGroups(true, true, true, true, true, true, true, true, true, true)).includes('action.runWorkflow'), true)
+  assert.equal(actions(paletteGroups(true, true, true, true, true, true, true, true, true, false)).includes('action.runWorkflow'), false)
+  assert.equal(actions(paletteGroups(true, true, true, true, true, true, true, true, true)).includes('action.runWorkflow'), false)
+})
