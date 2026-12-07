@@ -2135,10 +2135,12 @@ An agent's `run_workflow` can start an enabled workflow with a Promote, so it is
   the run's hold, not on the subject's worktree. Its `inputs` are `{branch}`.
   - It fails `this run doesn't have the main checkout` without a hold (for example, after a Promote that failed and
     continued).
-  - It fails `the main checkout isn't on <branch> any more` when the main checkout was changed meanwhile. The hold is
-    dropped: the run's `subject` becomes the worktree that now has the branch (one returned from a window, say), else
-    `null`. A later Start agent then fails `this run's worktree is gone` rather than opening a Global tab, and the
-    worktree steps fail as in a run with no worktree.
+  - When the main checkout is no longer on the branch (changed meanwhile: returned from a window, say), there is
+    nothing to return and the step succeeds: the hold is dropped and the run's `subject` becomes the worktree that now
+    has the branch, else `null`. `outputs` are `{worktreeId, notes}`: that worktree's id or `null`, and one note,
+    `<branch> is already back in a worktree (<path>); nothing to return` or `the main checkout isn't on <branch> any
+    more; nothing to return`. With no worktree a later Start agent fails `this run's worktree is gone` rather than
+    opening a Global tab, and the worktree steps fail as in a run with no worktree.
   - Otherwise it demotes as `worktree.demote` does (`demoteFromPrimary`), recorded as `demoted` by `trek` with the
     run's reason: the branch and its uncommitted work go into a new worktree at the default path, and the main
     checkout goes back to its default branch. Only the run's own sessions follow the branch (`demoteFromPrimary`'s

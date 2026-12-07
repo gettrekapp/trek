@@ -692,7 +692,7 @@ test("a session the promote closed is gone for a later step", async () => {
   assert.equal(run.error, "qb: step agent's session is gone")
 })
 
-test("Return's refusals: no hold; the main checkout changed meanwhile (the hold goes); a failed demote keeps the hold", async () => {
+test("Return's refusals: no hold; a failed demote keeps the hold. The main checkout changed meanwhile: nothing to return, it succeeds (the hold goes)", async () => {
   const noHold = setup([line([node('pr', 'action.promote', {}, { onError: 'continue' }), node('ret', 'action.returnFromPrimary')])])
   noHold.git.failPromote = 'boom'
   const a = await noHold.engine.settled('p1', noHold.start())
@@ -704,7 +704,9 @@ test("Return's refusals: no hold; the main checkout changed meanwhile (the hold 
   moved.git.main = 'main' // someone put the main checkout back by hand
   moved.answer(id)
   const b = await moved.engine.settled('p1', id)
-  assert.equal(b.error, "ret: the main checkout isn't on x any more")
+  assert.equal(b.status, 'succeeded')
+  const bRet = b.steps.find((x) => x.nodeId === 'ret')
+  assert.deepEqual([bRet.status, bRet.port, bRet.outputs], ['succeeded', 'next', { worktreeId: null, notes: ["the main checkout isn't on x any more; nothing to return"] }])
   assert.equal(b.primary, undefined)
   assert.deepEqual(moved.git.demotes, [])
 
@@ -740,11 +742,8 @@ const returnedByHand = (s, id) => {
   })
 }
 
-test("a Return that finds the main checkout moved, On error route: the run follows its branch to its worktree; the next in line goes at once", async () => {
-  const wf = line([node('pr', 'action.promote'), ask(), node('ret', 'action.returnFromPrimary', {}, { onError: 'route' }), node('sh', 'action.shell', { command: 'ls' })])
-  wf.nodes.push(ask('after'))
-  wf.edges.push(edge('ret', 'error', 'after'), edge('after', 'ok', 'end'), edge('after', 'no', 'end'))
-  const s = setup([wf])
+test("a Return that finds the main checkout moved succeeds: the run follows its branch to its worktree; the next in line goes at once", async () => {
+  const s = setup([line([node('pr', 'action.promote'), ask(), node('ret', 'action.returnFromPrimary'), node('sh', 'action.shell', { command: 'ls' }), ask('after')])])
   const a = s.start(SUBJECT)
   await s.engine.settled('p1', a)
   const b = s.start(OTHER)
@@ -755,16 +754,16 @@ test("a Return that finds the main checkout moved, On error route: the run follo
   await until(() => s.run(b).wait?.kind === 'decision', 'B takes the main checkout')
   const run = s.run(a)
   assert.equal(run.wait?.kind, 'decision')
-  assert.equal(run.steps.at(-1).nodeId, 'after')
   const ret = run.steps.find((x) => x.nodeId === 'ret')
-  assert.deepEqual([ret.status, ret.port, ret.error], ['failed', 'error', "the main checkout isn't on x any more"])
+  assert.deepEqual([ret.status, ret.port, ret.error], ['succeeded', 'next', undefined])
+  assert.deepEqual(ret.outputs, { worktreeId: 'x-win', notes: ['x is already back in a worktree (/xw); nothing to return'] })
   assert.equal(run.primary, undefined)
   assert.deepEqual(run.subject, { repositoryId: 'r1', worktreeId: 'x-win' })
   assert.equal(s.run(b).primary.branch, 'y')
-  assert.deepEqual(s.shells, [])
+  assert.deepEqual(s.shells, ['/xw'], 'the next step ran in the worktree that has the branch')
 })
 
-test("a Return that finds the main checkout moved, On error continue, the branch nowhere: no subject; worktree steps fail, Shell never runs at the project root", async () => {
+test("a Return that finds the main checkout moved, the branch nowhere: it succeeds with no subject; worktree steps fail, Shell never runs at the project root", async () => {
   const s = setup([line([
     node('pr', 'action.promote'), ask(),
     node('ret', 'action.returnFromPrimary', {}, { onError: 'continue' }),
@@ -786,7 +785,7 @@ test("a Return that finds the main checkout moved, On error continue, the branch
   assert.equal(run.wait?.kind, 'decision')
   assert.equal(run.steps.at(-1).nodeId, 'ask2')
   const step = (id) => run.steps.find((x) => x.nodeId === id)
-  assert.deepEqual([step('ret').status, step('ret').port], ['failed', 'next'])
+  assert.deepEqual([step('ret').status, step('ret').port, step('ret').outputs?.worktreeId], ['succeeded', 'next', null])
   assert.equal(run.primary, undefined)
   assert.equal(run.subject, null)
   assert.equal(step('agent').error, "this run's worktree is gone")
