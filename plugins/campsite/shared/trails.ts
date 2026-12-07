@@ -1,7 +1,7 @@
 // Trails and summits (campsite part 3c): every worktree with a branch (not a repository's main
 // checkout) is a trail on its project's mountain, at one of five stages that only real milestones
-// move (a commit, the pull request, green checks, the merge). Ended trails go to their project's
-// history; merges count toward the camp's cairn. A trail keeps its agent's latest report (part 5),
+// move (a commit, the pull request, green checks, the merge; a local merge counts when its worktree
+// is removed). Ended trails go to their project's history; merges count toward the camp's cairn. A trail keeps its agent's latest report (part 5),
 // and its history entry keeps it when it ends. Pure.
 import type { ActivityEvent } from '../../../src/shared/plugins/activity.ts'
 import type { PluginWorktree } from '../../../src/shared/plugins/server.ts'
@@ -128,8 +128,12 @@ export function trailsOn(camp: Pick<Camp, 'trails'>, pr: { projectId: string; re
  * from it to the ridge), merged the summit, closed back to the switchbacks. A PR event lifts a trail
  * straight to its stage; only checks failing and a close move one down. The checks' result is kept
  * on the trail with its time (part 3d-1: the weather) until a new pull request is linked or it is merged or closed.
+ * A worktree removed with its branch merged into the default branch (`merged`: a local merge, no pull
+ * request) summits its trail first, if it had commits (past the trailhead): it ends summited. Returns
+ * that trail (a copy, as it ended), for the summit's pay; null for every other event.
  */
-export function trailEvent(camp: Trails, e: ActivityEvent, now: number): void {
+export function trailEvent(camp: Trails, e: ActivityEvent, now: number): Trail | null {
+  let summited: Trail | null = null
   switch (e.kind) {
     case 'worktree.created':
       if (e.branch !== null) open(camp, e.projectId, e.worktreeId, e.repoId, e.branch, now)
@@ -148,7 +152,16 @@ export function trailEvent(camp: Trails, e: ActivityEvent, now: number): void {
     }
     case 'worktree.removed': {
       const key = trailKey(e.projectId, e.worktreeId)
-      if (Object.hasOwn(camp.trails, key)) close(camp, key, now)
+      if (Object.hasOwn(camp.trails, key)) {
+        const t = camp.trails[key]
+        // A local merge: its branch is in the default branch, and it had commits of its own (a trail
+        // still at the trailhead has none, and its head is in the default branch from the start)
+        if (e.merged === true && t.stage >= 1 && t.stage < SUMMIT) {
+          setStage(t, SUMMIT, now)
+          summited = { ...t }
+        }
+        close(camp, key, now)
+      }
       // The worktree is gone: a summited branch's memory of it goes too
       delete camp.trailsDone[key]
       break
@@ -179,6 +192,7 @@ export function trailEvent(camp: Trails, e: ActivityEvent, now: number): void {
     default:
       break
   }
+  return summited
 }
 
 /** A worktree that is a trail: present, on a branch, not its repository's main checkout */

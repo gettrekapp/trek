@@ -232,8 +232,15 @@ export function WorktreeDetail({
 
   // The worktree as the plugins' slots see it, and their Run-menu entries for it (plugins E3).
   const pluginWorktree = useMemo(
-    () => (info ? pluginWorktreeOf(info, (path) => getBackend().plugins.worktreeId(path)) : undefined),
-    // The project's patches map the paths to the server's ids.
+    () =>
+      info
+        ? pluginWorktreeOf(
+            info,
+            (path) => getBackend().plugins.worktreeId(path),
+            project.repositories.find((r) => r.id === info.repoId)?.branchTickets
+          )
+        : undefined,
+    // The project's patches map the paths to the server's ids (and change the branches' tickets).
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [info?.path, info?.repoId, info?.branch, info?.isMain, info?.prunable, project]
   )

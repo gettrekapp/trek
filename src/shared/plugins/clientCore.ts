@@ -10,6 +10,8 @@ export interface PluginWorktree {
   path: string
   /** Absent on a detached HEAD */
   branch?: string
+  /** The ticket the branch links to (`TOW-123`), when it has one */
+  ticketId?: string
   isMain: boolean
   /** Git no longer lists it on the server: nothing can run in it */
   missing: boolean

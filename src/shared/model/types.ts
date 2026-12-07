@@ -42,6 +42,13 @@ export interface Session {
   decision?: SessionDecision
   /** What the server opened the session for; set by the server only. Absent: a normal session. */
   context?: SessionContext
+  /**
+   * Main checkout sessions only, set by the server: the branch the session belongs to (the one the main checkout
+   * was on when it started there, or the branch a promote brought it in with). A promote that switches the main
+   * checkout off that branch, or a demote of it, takes the session along to the branch's worktree; a session on
+   * the default branch stays. Absent (a worktree's session, or one from before): it goes with the main checkout's branch.
+   */
+  branch?: string
 }
 
 /**

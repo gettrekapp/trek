@@ -51,6 +51,17 @@ export function promotePrompt(plan: PromotePlan, options: { also?: readonly stri
       (plan.mainBranch ? ` (now on ${plan.mainBranch})` : '') +
       `, then the worktree at ${plan.worktreePath} is deleted.`
   )
+  if (plan.outgoing) {
+    const out = plan.outgoing
+    const going = out.sessions.filter((s) => s.carried)
+    const left = out.sessions.filter((s) => !s.carried)
+    parts.push(
+      `First, “${out.branch}” moves to its own worktree at ${out.worktreePath}` +
+        (going.length > 0 ? `, with ${count(going.length, 'session')} (${going.map((s) => s.title).join(', ')})` : '') +
+        '.'
+    )
+    if (left.length > 0) parts.push(`${left.map((s) => `“${s.title}”`).join(', ')} can't follow and ${left.length === 1 ? 'stays' : 'stay'} in the main checkout.`)
+  }
   parts.push(plan.dirty ? 'Its uncommitted changes move with it (unstaged).' : 'It has no uncommitted changes.')
   if (carried.length > 0) {
     parts.push(`${count(carried.length, 'session')} (${carried.map((s) => s.title).join(', ')}) move to the main checkout${plan.loaded ? ' and resume' : ''}.`)
@@ -81,13 +92,15 @@ export function promotePrompt(plan: PromotePlan, options: { also?: readonly stri
 /** The confirmation of "Promote branch to worktree". */
 export function demotePrompt(plan: PromotePlan): PromoteQuestion {
   const carried = plan.sessions.filter((s) => s.carried)
-  const staying = plan.sessions.filter((s) => !s.carried)
+  const staying = plan.sessions.filter((s) => !s.carried && !s.kept)
+  const kept = plan.sessions.filter((s) => s.kept)
   const parts: string[] = [
     `A worktree for “${plan.branch}” will be created at ${plan.worktreePath}, and the main checkout goes back to “${plan.mainBranch}”.`,
     plan.dirty ? 'Its uncommitted changes move to the new worktree (unstaged).' : 'It has no uncommitted changes.'
   ]
   if (carried.length > 0) parts.push(`${count(carried.length, 'session')} (${carried.map((s) => s.title).join(', ')}) move to the new worktree${plan.loaded ? ' and resume' : ''}.`)
   if (staying.length > 0) parts.push(`${staying.map((s) => `“${s.title}”`).join(', ')} can't follow and ${staying.length === 1 ? 'stays' : 'stay'} in the main checkout, which will be on “${plan.mainBranch}”.`)
+  if (kept.length > 0) parts.push(`${kept.map((s) => `“${s.title}”`).join(', ')} ${kept.length === 1 ? 'stays' : 'stay'} in the main checkout: started there on another branch.`)
   if (plan.reviewComments > 0) parts.push(`Its review draft (${count(plan.reviewComments, 'comment')}) moves too.`)
   parts.push(...mainIgnoredParts(plan, true))
   return { title: 'Promote Branch to Worktree', message: `Move “${plan.branch}” into its own worktree?`, detail: parts.join(' '), confirmLabel: 'Move to Worktree' }

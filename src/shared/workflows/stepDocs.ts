@@ -110,7 +110,7 @@ export const STEP_DOCS: Record<NodeKind, NodeDoc> = {
     fields: [
       field('repositoryId', 'string', true, "The repository's id (describe_workflow_steps' project.repositories, or list_worktrees' repoId)"),
       field('source', 'string', false, 'branch (absent too): a worktree already on the branch is used as it is, a local or remote branch is checked out, and only a branch that doesn\'t exist is created; pr: the pull request\'s branch is checked out (or its worktree used) and the PR is linked to it', ['branch', 'pr']),
-      field('branch', 'template', false, 'source branch: the branch\'s name, e.g. "fix/{{ ticket.id }}"; required for it'),
+      field('branch', 'template', false, 'source branch: the branch\'s name, e.g. "fix/{{ ticket.id }}"; required for it. A new worktree\'s folder is the branch\'s last part (feature/eng-3150-tester → eng-3150-tester), or <repository>-<branch> when that folder exists'),
       field('pr', 'template', false, 'source pr: a pull request link, or its number once the repository has a linked PR; required for it')
     ],
     example: { repositoryId: 'repo1', source: 'branch', branch: 'fix/{{ worktree.name }}-followup' }

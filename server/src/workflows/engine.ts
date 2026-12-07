@@ -11,7 +11,7 @@ import { codedError } from '../errors.ts'
 import type { HistoryStore } from '../history/store.ts'
 import type { ProjectState } from '../projects/state.ts'
 import { findWorkflow } from './model.ts'
-import { NODE_HANDLERS, giveBack, messageOf, minutes, runReason, type NodeHandler, type NodeResult, type NodeRunContext, type PrimaryTurn, type WaitEvent, type WorkflowEnv } from './nodes.ts'
+import { NODE_HANDLERS, giveBack, messageOf, minutes, nothingToReturn, runReason, type NodeHandler, type NodeResult, type NodeRunContext, type PrimaryTurn, type WaitEvent, type WorkflowEnv } from './nodes.ts'
 import { isActive, type WorkflowRunStore } from './runStore.ts'
 import { linkedOf, runValues, subjectWorktree, type RemoteValues } from './values.ts'
 import { remoteReads } from '../../../src/shared/workflows/reads.ts'
@@ -751,14 +751,20 @@ export class WorkflowEngine {
       return
     }
     Object.assign(step, { status: 'succeeded', port: result.port, endedAt: this.deps.env.now() })
-    const from = run.subject?.worktreeId
-    if (result.subject) run.subject = result.subject
-    // W6b: the runs queued behind it on that worktree follow it (a Promote or Return removed the worktree)
-    if (HOLD_KINDS.has(node.kind)) this.followSubject(run, from)
-    // W6b: Promote takes the main checkout, Return gives it back (the next run in line may take it then)
     const held = run.primary
-    if (result.primary === null) delete run.primary
-    else if (result.primary) run.primary = result.primary
+    if (result.holdGone && held) {
+      // W6b: a Return with nothing to return (the main checkout left the branch): the run follows its branch
+      const at = this.dropHold(run, held)
+      step.outputs = { worktreeId: at?.id ?? null, notes: [nothingToReturn(held.branch, at)] }
+    } else {
+      const from = run.subject?.worktreeId
+      if (result.subject) run.subject = result.subject
+      // W6b: the runs queued behind it on that worktree follow it (a Promote or Return removed the worktree)
+      if (HOLD_KINDS.has(node.kind)) this.followSubject(run, from)
+      // W6b: Promote takes the main checkout, Return gives it back (the next run in line may take it then)
+      if (result.primary === null) delete run.primary
+      else if (result.primary) run.primary = result.primary
+    }
     // W5: the run changed its ticket's status, so its ticket read is stale: the next step reads again
     if (node.kind === 'action.setTicketStatus') delete this.readCache.get(run.id)?.ticket
     if (node.kind === 'logic.end') {
@@ -776,16 +782,12 @@ export class WorkflowEngine {
     // W7b: Work through findings' place when it failed
     const progress = (err as { progress?: StepRecord['progress'] } | null)?.progress
     Object.assign(step, { status: 'failed', error: message, endedAt: this.deps.env.now(), ...(outputs ? { outputs } : {}), ...(decision ? { decision } : {}), ...(progress ? { progress } : {}) })
-    // W6b: a Return that found the main checkout changed: the run holds nothing any more
-    const held = dropsHold(node, err) ? run.primary : undefined
-    if (held) this.dropHold(run, held)
     const onError = node.onError ?? 'fail'
     if (onError === 'fail') this.end(run, 'failed', `${node.id}: ${message}`)
     else {
       step.port = onError === 'route' ? 'error' : portsOf(node)[0]
       this.save(run)
     }
-    if (held) void this.checkKey(primaryKey(run.projectId, held.repositoryId))
   }
 
   /**
@@ -1008,7 +1010,7 @@ export class WorkflowEngine {
   /**
    * A step that returned (or threw) after its run ended (a cancel mid-step) or the engine stopped: the stored run keeps
    * what the step did to its subject and hold: a promote's hold (a provisional one goes when the promote threw), a
-   * Return's release (or its dropped hold when the main checkout had moved). Then an ended run still holding gives it
+   * Return's release (or, with nothing to return, its dropped hold). Then an ended run still holding gives it
    * back (not while stopped: recovery does, or interrupts a run still running); a released hold lets the queue look.
    */
   private afterEndedMidStep(stale: WorkflowRun, node: WorkflowNode, step: StepRecord, outcome: { result: NodeResult } | { error: unknown }): void {
@@ -1020,7 +1022,12 @@ export class WorkflowEngine {
       // Only a Promote or Return changes the subject or hold
     } else if ('result' in outcome) {
       const r = outcome.result
-      if ('port' in r && (r.subject || r.primary !== undefined)) {
+      if ('port' in r && r.holdGone) {
+        if (held) {
+          this.dropHold(run, held)
+          changed = true
+        }
+      } else if ('port' in r && (r.subject || r.primary !== undefined)) {
         const from = run.subject?.worktreeId
         if (r.subject) run.subject = r.subject
         this.followSubject(run, from)
@@ -1034,9 +1041,6 @@ export class WorkflowEngine {
     } else if (promoteBegan(node, step)) {
       changed = run.primary !== undefined
       delete run.primary
-    } else if (held && dropsHold(node, outcome.error)) {
-      this.dropHold(run, held)
-      changed = true
     }
     if (changed) this.save(run)
     if (isActive(run)) return
@@ -1075,9 +1079,7 @@ export class WorkflowEngine {
           run,
           held.promoting
             ? `the promote of ${held.branch} didn't go through; nothing to return (the server stopped during it)`
-            : at
-              ? `${held.branch} is already back in a worktree (${at.path}); nothing to return`
-              : `the main checkout isn't on ${held.branch} any more; nothing to return`
+            : nothingToReturn(held.branch, at)
         )
       } else {
         delete run.primary
@@ -1397,9 +1399,6 @@ export function addRunNote(run: Pick<WorkflowRun, 'notes'>, text: string): void 
 
 /** W6b: the step is a Promote whose promote began (its provisional hold is stored) */
 const promoteBegan = (node: WorkflowNode, step: StepRecord): boolean => node.kind === 'action.promote' && step.promotingAt !== undefined
-
-/** W6b: a Return found the main checkout on another branch: the run holds nothing any more */
-const dropsHold = (node: WorkflowNode, err: unknown): boolean => node.kind === 'action.returnFromPrimary' && (err as { dropsHold?: boolean } | null)?.dropsHold === true
 
 /** W6b: the steps that change a run's hold on a main checkout */
 const HOLD_KINDS: ReadonlySet<NodeKind> = new Set<NodeKind>(['action.promote', 'action.returnFromPrimary'])

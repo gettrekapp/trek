@@ -71,6 +71,23 @@ test('worktree.create cuts a new branch at <repo>-<branch> and lists it', async 
   assert.ok(existsSync(wt.path))
 })
 
+test('worktree.create with name puts the worktree in that folder next to the repo; a folder already there falls back to <repo>-<branch>', async (t) => {
+  const s = await setup(t)
+  const base = { projectId: s.projectId, repoId: s.repoId, createBranch: true }
+  const res = await s.call('worktree.create', { ...base, branch: 'feature/eng-3150-tester', name: 'eng-3150-tester' })
+  assert.equal(res.ok, true, JSON.stringify(res))
+  assert.equal(s.worktree(res.result.worktreeId).path, join(s.dir, 'repos', 'eng-3150-tester'))
+  assert.equal(s.worktree(res.result.worktreeId).branch, 'feature/eng-3150-tester')
+  const taken = await s.call('worktree.create', { ...base, branch: 'other/eng-3150-tester', name: 'eng-3150-tester' })
+  assert.equal(taken.ok, true, JSON.stringify(taken))
+  assert.equal(s.worktree(taken.result.worktreeId).path, join(s.dir, 'repos', 'a-other-eng-3150-tester'))
+  const code = async (params) => (await s.call('worktree.create', { ...base, branch: 'ok', ...params })).error?.code
+  assert.equal(await code({ name: 'x/y' }), 'BAD_REQUEST')
+  assert.equal(await code({ name: '..' }), 'BAD_REQUEST')
+  assert.equal(await code({ name: ' ' }), 'BAD_REQUEST')
+  assert.equal(await code({ name: 'x', path: join(s.dir, 'repos', 'x') }), 'BAD_REQUEST')
+})
+
 test('worktree.create checks out an existing branch at a given path', async (t) => {
   const s = await setup(t)
   git(s.a, 'branch', 'old')
@@ -354,8 +371,23 @@ test('activity: worktree.create is worktree.created, worktree.remove is worktree
   assert.equal(res.ok, true, JSON.stringify(res))
   assert.deepEqual(events.map(({ at, ...e }) => (assert.equal(typeof at, 'number'), e)), [
     { kind: 'worktree.created', projectId: s.projectId, repoId: s.repoId, worktreeId: wt.id, branch: 'camp' },
-    { kind: 'worktree.removed', projectId: s.projectId, repoId: s.repoId, worktreeId: wt.id, branch: 'camp' }
+    { kind: 'worktree.removed', projectId: s.projectId, repoId: s.repoId, worktreeId: wt.id, branch: 'camp', merged: true }
   ])
+})
+
+test('activity: worktree.removed says whether its branch was merged into the default branch (a local merge) before git removed it', async (t) => {
+  const events = []
+  const s = await setup(t, { activity: { emit: (e) => events.push(e) } })
+  const merged = await withWorktree(s, 'landed')
+  git(merged.path, 'commit', '--allow-empty', '-q', '-m', 'work')
+  git(s.a, 'merge', '-q', '--no-ff', '-m', 'merge landed', 'landed')
+  const open = await withWorktree(s, 'pending')
+  git(open.path, 'commit', '--allow-empty', '-q', '-m', 'work')
+  for (const wt of [merged, open]) {
+    const res = await s.call('worktree.remove', { projectId: s.projectId, worktreeId: wt.id, force: true })
+    assert.equal(res.ok, true, JSON.stringify(res))
+  }
+  assert.deepEqual(events.filter((e) => e.kind === 'worktree.removed').map((e) => [e.branch, e.merged]), [['landed', true], ['pending', false]])
 })
 
 /** Gives a worktree a PR notice (5c-1) and republishes attention, as the PR watch does. */

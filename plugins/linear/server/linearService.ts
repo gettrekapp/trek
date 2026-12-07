@@ -5,7 +5,7 @@
 // key is in a slot the host owns (the server's secrets file), and the endpoint can be pointed
 // elsewhere (a test's stub server).
 import { createHash } from 'node:crypto'
-import type { LinearIssue, LinearKeyResult } from '../shared/types.ts'
+import type { LinearIssue, LinearIssueDetail, LinearKeyResult, LinearState, LinearUser } from '../shared/types.ts'
 import { LINEAR_ISSUE_ID } from '../shared/ticket.ts'
 import { MAX_JSON_BYTES, MAX_TICKET_SEARCH, PRESENT_ERROR, pluginError, readBodyCapped, type KeySlot, TICKET_STATUS_KINDS, type TicketDetails, type TicketStatusKind, type TicketStatusChoice, type TicketStatusOf, type TicketSearchFilter, type TicketSummary } from '../../../src/shared/plugins/server.ts'
 
@@ -46,6 +46,12 @@ const VIEWER_QUERY = 'query { viewer { id } }'
 // Linear's `orderBy: updatedAt` answers the most recently updated issues first: the contract's order rests on it
 const SEARCH_QUERY =
   'query ($filter: IssueFilter, $first: Int!) { issues(filter: $filter, first: $first, orderBy: updatedAt) { nodes { identifier title url state { name type } } } }'
+/** One issue for the worktree's chips: its state and assignee, and its team's states and members */
+const ISSUE_PICKER_QUERY =
+  'query ($id: String!) { issue(id: $id) { identifier title url state { id name type color position } assignee { id name displayName } team { states(first: 250) { nodes { id name type color position } } members(first: 250) { nodes { id name displayName active } } } } }'
+const ISSUE_UPDATE_MUTATION = 'mutation ($id: String!, $input: IssueUpdateInput!) { issueUpdate(id: $id, input: $input) { success } }'
+/** A state or user id the chips send, at most */
+const MAX_REF = 64
 /** Linear's priority number (0 none … 4 low) as TICKET_PRIORITIES names it */
 const PRIORITY_NAMES = ['none', 'urgent', 'high', 'medium', 'low'] as const
 
@@ -104,6 +110,12 @@ export interface LinearService {
    * no status or an unknown kind); the caller's abort as it came.
    */
   search(filter: TicketSearchFilter, signal?: AbortSignal): Promise<TicketSummary[]>
+  /** One issue for the worktree's chips (LinearIssueDetail). BAD_REQUEST (not a Linear id), NOT_CONFIGURED, NOT_FOUND, UPSTREAM. */
+  issueDetail(identifier: string, signal?: AbortSignal): Promise<LinearIssueDetail>
+  /** Moves the issue to the state with this id (one of its team's), then reads it again. Errors as issueDetail's (BAD_REQUEST for a bad state id too). */
+  setIssueState(identifier: string, stateId: string, signal?: AbortSignal): Promise<LinearIssueDetail>
+  /** Assigns the issue to this user (null: unassigned), then reads it again. Errors as setIssueState's. */
+  setIssueAssignee(identifier: string, assigneeId: string | null, signal?: AbortSignal): Promise<LinearIssueDetail>
 }
 
 interface GraphQLResponse<T> {
@@ -213,6 +225,37 @@ export function summaryFrom(issue: Record<string, unknown>): TicketSummary | nul
   const kind = str(state.type)
   if (!(TICKET_STATUS_KINDS as readonly string[]).includes(kind)) throw upstream(`unknown status kind ${kind || '(none)'}`)
   return { id, status, statusKind: kind as TicketStatusKind, title: str(issue.title), url: str(issue.url) }
+}
+
+const stateFrom = (s: Record<string, unknown>): LinearState => ({ id: str(s.id), name: str(s.name), type: str(s.type), color: str(s.color) })
+const userFrom = (u: Record<string, unknown>): LinearUser => ({ id: str(u.id), name: str(u.displayName) || str(u.name) })
+const rankOf = (type: unknown): number => {
+  const i = KIND_ORDER.indexOf(str(type))
+  return i < 0 ? KIND_ORDER.length : i
+}
+const positionOf = (s: Record<string, unknown>): number => (typeof s.position === 'number' && Number.isFinite(s.position) ? s.position : 0)
+
+/** One issue as the worktree's chips read it; UPSTREAM for an issue with no state */
+export function issueDetailFrom(issue: Record<string, unknown>): LinearIssueDetail {
+  if (!isRecord(issue.state) || !str(issue.state.id)) throw upstream('the reply has an issue with no status')
+  const team: Record<string, unknown> = isRecord(issue.team) ? issue.team : {}
+  const states = nodesOf(team.states)
+    .filter((s) => str(s.id) && str(s.name))
+    .sort((a, b) => rankOf(a.type) - rankOf(b.type) || positionOf(a) - positionOf(b))
+    .map(stateFrom)
+  const members = nodesOf(team.members)
+    .filter((m) => m.active !== false && str(m.id))
+    .map(userFrom)
+    .sort((a, b) => a.name.localeCompare(b.name))
+  return {
+    identifier: str(issue.identifier),
+    title: str(issue.title),
+    url: str(issue.url),
+    state: stateFrom(issue.state),
+    assignee: isRecord(issue.assignee) && str(issue.assignee.id) ? userFrom(issue.assignee) : null,
+    states,
+    members
+  }
 }
 
 /** A GraphQL reply's first error message, when the reply has one as a string (a malformed reply has none) */
@@ -378,6 +421,40 @@ export function createLinearService(options: { key: KeySlot; endpoint?: string; 
     return { found, missing }
   }
 
+  function requireIssue(identifier: unknown): string {
+    if (typeof identifier !== 'string' || !LINEAR_ISSUE_ID.test(identifier)) throw pluginError('BAD_REQUEST', `${String(identifier)} is not a Linear issue id`)
+    return identifier
+  }
+
+  function requireRef(value: unknown, name: string): string {
+    if (typeof value !== 'string' || value === '' || value.length > MAX_REF) throw pluginError('BAD_REQUEST', `${name} must be a Linear id of at most ${MAX_REF} characters`)
+    return value
+  }
+
+  /** A reply without the issue: Linear's "Entity not found" (or no error at all) is NOT_FOUND, any other error UPSTREAM */
+  function noIssue(reply: unknown, identifier: string): Error {
+    const message = firstError(reply)
+    if (message !== undefined && !ENTITY_NOT_FOUND.test(message)) return upstream(message)
+    return pluginError('NOT_FOUND', `Linear has no issue ${identifier} (or the API key can't see it)`)
+  }
+
+  /** The worktree chips' read of one issue */
+  async function readDetail(apiKey: string, identifier: string, signal?: AbortSignal): Promise<LinearIssueDetail> {
+    const reply: unknown = await request<unknown>(apiKey, ISSUE_PICKER_QUERY, { id: identifier }, signal)
+    const issue = isRecord(reply) && isRecord(reply.data) ? reply.data.issue : undefined
+    if (!isRecord(issue)) throw noIssue(reply, identifier)
+    return issueDetailFrom(issue)
+  }
+
+  /** One issueUpdate (Linear takes the identifier as the id), then the issue read again */
+  async function updateIssue(identifier: string, input: Record<string, unknown>, signal?: AbortSignal): Promise<LinearIssueDetail> {
+    const apiKey = keyOrThrow()
+    const reply: unknown = await request<unknown>(apiKey, ISSUE_UPDATE_MUTATION, { id: identifier, input }, signal)
+    const result = isRecord(reply) && isRecord(reply.data) ? reply.data.issueUpdate : undefined
+    if (!isRecord(result) || result.success !== true) throw noIssue(reply, identifier)
+    return readDetail(apiKey, identifier, signal)
+  }
+
   return {
     hasKey: () => !!options.key.get(),
 
@@ -520,6 +597,21 @@ export function createLinearService(options: { key: KeySlot; endpoint?: string; 
         if (summary) out.push(summary)
       }
       return out
+    },
+
+    async issueDetail(identifier, signal) {
+      const id = requireIssue(identifier)
+      return readDetail(keyOrThrow(), id, signal)
+    },
+
+    async setIssueState(identifier, stateId, signal) {
+      const id = requireIssue(identifier)
+      return updateIssue(id, { stateId: requireRef(stateId, 'stateId') }, signal)
+    },
+
+    async setIssueAssignee(identifier, assigneeId, signal) {
+      const id = requireIssue(identifier)
+      return updateIssue(id, { assigneeId: assigneeId === null ? null : requireRef(assigneeId, 'assigneeId') }, signal)
     }
   }
 }

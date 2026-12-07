@@ -154,6 +154,11 @@ export type NodeResult =
       decision?: DecisionRecord
       /** W6b: the main checkout the run holds from now on (Promote), or null: it holds none any more (Return) */
       primary?: RunPrimary | null
+      /**
+       * W6b, Return: the main checkout already left the held branch, so there was nothing to return. The engine drops the
+       * hold, the run follows its branch to the worktree that has it now (or has none), and the step's outputs say so
+       */
+      holdGone?: true
       progress?: StepProgress
     }
   | { wait: WaitCondition; outputs?: Record<string, unknown>; inputs?: Record<string, unknown>; sessionId?: string; progress?: StepProgress }
@@ -228,15 +233,12 @@ export class StepError extends Error {
   outputs?: Record<string, unknown>
   /** A Decide step's record so far (W2a): kept on the failed step */
   decision?: DecisionRecord
-  /** W6b: the run no longer holds its main checkout (a Return found it changed under the run) */
-  dropsHold?: boolean
   /** W7b: Work through findings' place when it failed (kept on the failed step) */
   progress?: StepProgress
-  constructor(message: string, outputs?: Record<string, unknown>, decision?: DecisionRecord, dropsHold?: boolean) {
+  constructor(message: string, outputs?: Record<string, unknown>, decision?: DecisionRecord) {
     super(message)
     this.outputs = outputs
     this.decision = decision
-    if (dropsHold) this.dropsHold = true
   }
 }
 
@@ -804,10 +806,16 @@ export async function giveBack(env: WorkflowEnv, run: { id: string; projectId: s
   }
 }
 
+/** W6b: what a Return or automatic return says when the main checkout already left the branch: where the branch is now */
+export function nothingToReturn(branch: string, at: { path: string } | undefined): string {
+  return at ? `${branch} is already back in a worktree (${at.path}); nothing to return` : `the main checkout isn't on ${branch} any more; nothing to return`
+}
+
 /**
  * Return from primary (W6b): the branch the run holds the main checkout for goes back into a new worktree (the main
  * checkout back on its default branch); the run's subject is that worktree and it holds nothing. A main checkout no
- * longer on the branch fails the step and drops the hold; a demote that failed keeps it (the automatic return tries again).
+ * longer on the branch has nothing to return: the step succeeds, drops the hold and follows the branch to the worktree
+ * that has it (or none); a demote that failed keeps it (the automatic return tries again).
  * It acts on the hold, not on the subject's worktree.
  */
 const returnFromPrimary: NodeHandler = {
@@ -816,7 +824,9 @@ const returnFromPrimary: NodeHandler = {
     if (!held) throw new StepError("this run doesn't have the main checkout")
     ctx.signal?.throwIfAborted()
     const r = await giveBack(ctx.env, { id: ctx.run.id, projectId: ctx.project.id }, held, reasonOf(ctx), ctx.signal)
-    if (r.kind === 'moved') throw new StepError(`the main checkout isn't on ${held.branch} any more`, undefined, undefined, true)
+    // The main checkout already left the branch (the user returned it from a window, say): what Return is for is done,
+    // so the step succeeds; the engine drops the hold and the run follows its branch
+    if (r.kind === 'moved') return { port: 'next', inputs: { branch: held.branch }, holdGone: true }
     if (r.kind === 'failed') throw new StepError(r.message)
     return {
       port: 'next',
@@ -944,6 +954,12 @@ const runWorkflow: NodeHandler = {
   }
 }
 
+/** A Create worktree step's folder: the branch's last part; a bare number (pr/8) or none keeps the whole branch, / as - */
+export function worktreeFolderName(branch: string): string {
+  const leaf = branch.split('/').filter(Boolean).at(-1) ?? ''
+  return leaf === '' || /^\d+$/.test(leaf) ? branch.replace(/\/+/g, '-') : leaf
+}
+
 export const NODE_HANDLERS: Record<NodeKind, NodeHandler> = {
   'trigger.manual': { run: next },
   // W3a: an event trigger only starts the run; its event's fields are the run's trigger values
@@ -974,8 +990,9 @@ export const NODE_HANDLERS: Record<NodeKind, NodeHandler> = {
         if (gone) throw new StepError(`${branch} is checked out in a worktree that is missing (${gone.path}): restore it or remove it in Trek first`)
       }
       const reason = reasonOf(ctx)
-      const create = async (params: Record<string, unknown>): Promise<string> =>
-        ((await ctx.env.call(ctx.project.id, 'worktree.create', { repoId: repositoryId, ...params }, reason)) as { worktreeId: string }).worktreeId
+      // The folder is named for the branch's last part (feature/eng-3150-tester → eng-3150-tester)
+      const create = async (params: { branch: string } & Record<string, unknown>): Promise<string> =>
+        ((await ctx.env.call(ctx.project.id, 'worktree.create', { repoId: repositoryId, ...params, name: worktreeFolderName(params.branch) }, reason)) as { worktreeId: string }).worktreeId
       const done = (worktreeId: string, branch: string, created: boolean, used: string, pr: string | null, input: Record<string, unknown>): NodeResult => ({
         port: 'next', inputs: { repositoryId, ...input, used }, outputs: { worktreeId, branch, created, pr }, subject: { repositoryId, worktreeId }
       })

@@ -1,7 +1,8 @@
 // The Linear plugin's server half (plugin system phase 2; phase 5b's linear.*): the server's API
 // key, issue lookups, its tickets (set_worktree_ticket), their statuses for workflows (W3b) and its
-// workspace setting's check, its search for the any-ticket trigger (W7c). Wire names unchanged: `linear.status`, `linear.setKey`,
-// `linear.clearKey`, `linear.issues`.
+// workspace setting's check, its search for the any-ticket trigger (W7c), and the worktree header's status and assignee
+// chips. Wire names unchanged: `linear.status`, `linear.setKey`, `linear.clearKey`, `linear.issues`; new: `linear.issue`,
+// `linear.setState`, `linear.setAssignee`.
 import { defineServerPlugin, optionalFlag, pluginError, requireApiKey, type ServerPluginHost, type TicketWriter } from '../../../src/shared/plugins/server.ts'
 import { LINEAR_MANIFEST } from '../manifest.ts'
 import { WORKSPACE_SETTING, linearTickets, workspaceProblem } from '../shared/ticket.ts'
@@ -48,7 +49,12 @@ export function setupLinear(host: ServerPluginHost, options: { fetch?: typeof fe
         host.changed()
         return null
       },
-      issues: (p: Record<string, unknown>) => linear.issues(requireIssueIds(p.ids))
+      issues: (p: Record<string, unknown>) => linear.issues(requireIssueIds(p.ids)),
+      // The worktree header's status and assignee chips (the service checks each argument's type)
+      issue: (p: Record<string, unknown>) => linear.issueDetail(p.id as string),
+      setState: (p: Record<string, unknown>) => linear.setIssueState(p.id as string, p.stateId as string),
+      // assigneeId: a user's id, or null to unassign (absent is not null: BAD_REQUEST)
+      setAssignee: (p: Record<string, unknown>) => linear.setIssueAssignee(p.id as string, p.assigneeId === null ? null : (p.assigneeId as string))
     },
     ticketProvider: linearTickets,
     ticketWriter,
