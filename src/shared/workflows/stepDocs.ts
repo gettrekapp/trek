@@ -106,12 +106,14 @@ export const STEP_DOCS: Record<NodeKind, NodeDoc> = {
     example: { minutes: 5 }
   },
   'action.createWorktree': {
-    summary: "Creates a worktree on a new branch and makes it the run's worktree from here on.",
+    summary: "Makes a worktree the run's worktree from here on, on an existing branch, a new one, or a pull request's. steps.<id>.created says whether a worktree was made.",
     fields: [
       field('repositoryId', 'string', true, "The repository's id (describe_workflow_steps' project.repositories, or list_worktrees' repoId)"),
-      field('branch', 'template', true, 'The new branch\'s name, e.g. "fix/{{ ticket.id }}"')
+      field('source', 'string', false, 'branch (absent too): a worktree already on the branch is used as it is, a local or remote branch is checked out, and only a branch that doesn\'t exist is created; pr: the pull request\'s branch is checked out (or its worktree used) and the PR is linked to it', ['branch', 'pr']),
+      field('branch', 'template', false, 'source branch: the branch\'s name, e.g. "fix/{{ ticket.id }}"; required for it'),
+      field('pr', 'template', false, 'source pr: a pull request link, or its number once the repository has a linked PR; required for it')
     ],
-    example: { repositoryId: 'repo1', branch: 'fix/{{ worktree.name }}-followup' }
+    example: { repositoryId: 'repo1', source: 'branch', branch: 'fix/{{ worktree.name }}-followup' }
   },
   'action.promote': {
     summary: "Moves the run's branch into its repository's main checkout (waiting while another run holds it); Return from primary moves it back. A run that ends returns it automatically.",
