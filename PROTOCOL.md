@@ -132,6 +132,7 @@ new optional field needs no capability: its absence says enough.
 | `decisions` | Sessions carry `decision`, set by the MCP tool `request_decision`, and `session.dismissDecision` clears it (see Decisions) |
 | `dequeue` | `session.dequeue` removes one queued prompt, compare-and-set (see Prompts) |
 | `agents` | `server.agents` lists the agents the server can launch (see Sessions) |
+| `listDirs` | `server.listDirs` lists the folders inside a path on the server's machine, for Add repository's folder browser (see the server repo registry below) |
 | `agentInfo` | `server.agents` also says each agent's `glyph`, `plugin`, `capabilities`, `models`, `efforts`, `approvalModes`, `defaultApprovalMode`, `listsModels` and, with a `projectId`, `on`; `agents.models` lists an agent's models (see Sessions) |
 | `docker` | `docker.list`, `docker.container` and `docker.compose` run docker on the server's machine, and `docker.log` streams compose's output (see [Docker, environments and stacks](#docker-environments-and-stacks)) |
 | `env` | `env.*` run the worktrees' Colima environments on the server's machine, and `env.log` streams their output. Since plugins E2 they are the built-in `env` plugin's ("Colima environments", `plugins/colima`), with the same names, payloads and answers, and this is its legacy capability: listed while it is set up, so never on Windows, where `welcome.plugins` lists it `available: false` and `env.*` is no method (`NOT_FOUND`) |
@@ -239,7 +240,7 @@ server restarts. A server without this field simply leaves it out.
 | Branch data | `branch.setTag`, `branch.setCustomTags`, `branch.setNote`, `branch.setTicket`, `branch.setPr`, `branch.setPrWatch`, `branch.setEnv` |
 | Sessions | `session.start`, `session.restart`, `session.close`, `session.rename`, `session.sendPrompt`, `session.enqueue`, `session.setQueue`, `session.dequeue`, `session.markComplete`, `session.seen`, `session.dismissDecision` |
 | Terminal stream | `pty.attach`, `pty.detach`, `pty.write`, `pty.resize` (see [Sessions](#sessions)) |
-| Server repo registry | `server.addRepo`, `server.removeRepo` |
+| Server repo registry | `server.addRepo`, `server.removeRepo`, `server.listDirs` |
 | Agents | `server.agents`, `agents.models` |
 | Stopping (local server only) | `server.stop` |
 | Docker | `docker.list`, `docker.container`, `docker.compose` |
@@ -469,6 +470,19 @@ unknown id and with `IN_USE` while a project uses the repo. Both change the
 server's config file and patch the `server` topic. Edits made with the
 `trek-server` CLI on the server reach subscribers the same way, without a
 restart.
+
+`server.listDirs {path?}` (capability `listDirs`) lists the folders inside the
+absolute `path`, for picking a repository to add: `{path, parent, roots,
+entries: [{name, path, repo}], truncated}`. `path` comes back resolved (links
+followed); `parent` is the folder above while it is still allowed, else null.
+`roots` are where browsing can start: the allowed roots, outermost only, or the
+home folder on the local server. With no `path` it lists the first root.
+Hidden (dot) folders are left out, links to folders are followed, and the
+entries are sorted by name; `repo` says the folder is a repository's main
+checkout (its `.git` is a folder; a linked worktree is not marked). At most 1000
+entries are returned, and `truncated` says there were more. A path outside the
+allowed roots fails with `PATH_DENIED` (the local server allows any), and one
+that can't be read with `NOT_FOUND`.
 
 Tokens are named, one per device (`trek-server token add <name>`). Revoking a
 token closes its open connections with `4003`, and ends the web client's browser

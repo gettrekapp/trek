@@ -26,6 +26,7 @@ import { createSettingsWriter, type ConflictChoice } from './settingsWriter'
 import { v2SettingsOverrides, type SettingsRequests } from './settingsOverrides'
 import { ClientError } from '../../../shared/client/index.ts'
 import { isLocalEntryId } from '../../../shared/appServerRules'
+import { CAPABILITY } from '../../../shared/protocolV2.ts'
 import { createProjectionWaits, PROJECTION_WAIT_MS } from './projectionWaits'
 import { INSTALL_PATCH, LEAVE_PATCH } from './windowState'
 import { subscribeBackend, type WindowBackend } from '../backend'
@@ -147,7 +148,13 @@ export function installV2Window(entryId: string, projectId: string): V2Window {
     setActiveTerminal: (worktreeId, terminalId) => useAppStore.getState().setActiveTerminal(worktreeId, terminalId),
     confirm: (prompt) => (left ? Promise.resolve(false) : window.api.confirm(prompt)),
     showError,
-    promptRepoPath: requestRepoPath,
+    // With a folder browser when the server can list its folders (`listDirs`).
+    promptRepoPath: () =>
+      requestRepoPath(
+        registered()?.connection.welcome?.capabilities.includes(CAPABILITY.listDirs)
+          ? (path) => request('server.listDirs', path === undefined ? {} : { path })
+          : undefined
+      ),
     registeredRepoPath,
     removalBlock,
     teardown,

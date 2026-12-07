@@ -1,7 +1,7 @@
 // scripts/v2RepoPathPrompt.test.mjs — the "Add repository" path request of a server window.
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { answerRepoPath, cancelRepoPath, requestRepoPath } from '../src/renderer/src/v2/repoPathPrompt.ts'
+import { answerRepoPath, cancelRepoPath, repoPathRequest, requestRepoPath } from '../src/renderer/src/v2/repoPathPrompt.ts'
 
 test('a second request resolves the first with null', async () => {
   const first = requestRepoPath()
@@ -35,4 +35,16 @@ test('cancel resolves the pending request with null', async () => {
   const pending = requestRepoPath()
   cancelRepoPath()
   assert.equal(await pending, null)
+})
+
+test('the request carries the folder browser while it is up', async () => {
+  const browse = async () => ({ path: '/srv', parent: null, roots: ['/srv'], entries: [], truncated: false })
+  const withBrowser = requestRepoPath(browse)
+  assert.equal(repoPathRequest().browse, browse)
+  const plain = requestRepoPath()
+  assert.equal(await withBrowser, null)
+  assert.deepEqual(repoPathRequest(), {})
+  answerRepoPath('/srv/app')
+  assert.equal(await plain, '/srv/app')
+  assert.equal(repoPathRequest(), null)
 })

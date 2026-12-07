@@ -2,7 +2,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, realpathSync, symlinkSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { welcomeCapabilities } from '../server/src/capabilities.ts'
@@ -13,6 +13,7 @@ import { ProjectState } from '../server/src/projects/state.ts'
 import { publishServerState } from '../server/src/serverState.ts'
 import { TopicHub } from '../server/src/topicHub.ts'
 import { dispatchV2, responseRev } from '../server/src/v2.ts'
+import { listDirs } from '../server/src/listDirs.ts'
 import { applyStatePatch } from '../src/shared/sync/topicState.ts'
 import { removeDir } from './testPlatform.mjs'
 
@@ -205,6 +206,68 @@ test('server.addRepo needs an absolute path', async (t) => {
   assert.equal((await call('server.addRepo', { path: 'repos/a' })).error.code, 'BAD_REQUEST')
 })
 
+test('server.listDirs: the first root by default, folders only, A to Z, repos marked', async (t) => {
+  const { dir, a, call } = setup(t)
+  const repos = join(dir, 'repos')
+  for (const name of ['Zeta', 'plain', '.hidden', 'b10', 'b9']) mkdirSync(join(repos, name))
+  writeFileSync(join(repos, 'file.txt'), '')
+  // A linked worktree's .git is a file: not offered as a repo.
+  writeFileSync(join(repos, 'b9', '.git'), 'gitdir: elsewhere')
+  mkdirSync(join(repos, 'b10', '.git'))
+  if (process.platform !== 'win32') symlinkSync(join(repos, 'plain'), join(repos, 'link'))
+  const res = await call('server.listDirs', {})
+  assert.equal(res.ok, true, JSON.stringify(res))
+  const { path, parent, roots, entries, truncated } = res.result
+  assert.equal(path, repos)
+  assert.equal(parent, null)
+  assert.deepEqual(roots, [repos])
+  assert.equal(truncated, false)
+  const names = process.platform !== 'win32' ? ['a', 'b9', 'b10', 'link', 'plain', 'Zeta'] : ['a', 'b9', 'b10', 'plain', 'Zeta']
+  assert.deepEqual(entries.map((e) => e.name), names)
+  assert.deepEqual(entries.filter((e) => e.repo).map((e) => e.name), ['a', 'b10'])
+  assert.equal(entries[0].path, a)
+  const inside = await call('server.listDirs', { path: a })
+  assert.equal(inside.result.parent, repos)
+  assert.deepEqual(inside.result.entries, [])
+})
+
+test('server.listDirs errors: relative, outside the roots, missing', async (t) => {
+  const { dir, call } = setup(t)
+  mkdirSync(join(dir, 'outside'))
+  assert.equal((await call('server.listDirs', { path: 'repos' })).error.code, 'BAD_REQUEST')
+  assert.equal((await call('server.listDirs', { path: join(dir, 'outside') })).error.code, 'PATH_DENIED')
+  assert.equal((await call('server.listDirs', { path: dir })).error.code, 'PATH_DENIED')
+  assert.equal((await call('server.listDirs', { path: join(dir, 'repos', 'gone') })).error.code, 'NOT_FOUND')
+})
+
+test('server.listDirs on the local server: starts at home, goes anywhere, up to the top', async (t) => {
+  const { dir, store, call } = setup(t, { permissive: true })
+  mkdirSync(join(dir, 'outside', 'deep'), { recursive: true })
+  const home = listDirs(store.guard, undefined, join(dir, 'outside'))
+  assert.equal(home.path, join(dir, 'outside'))
+  assert.deepEqual(home.roots, [join(dir, 'outside')])
+  assert.deepEqual(home.entries.map((e) => e.name), ['deep'])
+  assert.equal(home.parent, dir)
+  const res = await call('server.listDirs', { path: dir })
+  assert.deepEqual(res.result.entries.map((e) => e.name), ['outside', 'repos'])
+  let top = res.result
+  while (top.parent) top = listDirs(store.guard, top.parent)
+  assert.equal(top.parent, null)
+})
+
+test('server.listDirs: nested roots collapse to the outermost; none at all is NOT_FOUND', async (t) => {
+  const { dir, store } = setup(t)
+  store.update((config) => {
+    config.worktreeRoots = [join(dir, 'repos', 'a', 'wt'), join(dir, 'trees')]
+  })
+  assert.deepEqual(listDirs(store.guard, undefined).roots, [join(dir, 'repos'), join(dir, 'trees')].sort())
+  store.update((config) => {
+    config.repos = []
+    config.worktreeRoots = []
+  })
+  assert.throws(() => listDirs(store.guard, undefined), (err) => err.code === 'NOT_FOUND')
+})
+
 async function snapshotOf(call, projectId) {
   return (await call('sub.subscribe', { topic: `project:${projectId}` })).result.snapshot
 }
@@ -388,7 +451,7 @@ test('project.delete ends the project topic for its subscribers, before the serv
 })
 
 test('welcome capabilities: mcp while the listener is up, then what the server always has and the plugins’ legacy capabilities, pairing on every server, then phoneAccess and local on the local server', () => {
-  const all = ['topicEnd', 'decisions', 'dequeue', 'agents', 'docker', 'stacks', 'skills', 'review', 'move', 'promote', 'push', 'automations', 'workflows', 'workflowDecide', 'workflowRequest', 'workflowTriggers', 'workflowWrites', 'workflowTicketTrigger', 'workflowData', 'workflowTrekSteps', 'workflowPrimary', 'workflowAgents', 'workflowFindings', 'workflowExtras', 'tasks', 'history', 'projectHistory', 'ui', 'mcpTools', 'worktreeTeardown', 'agentInfo']
+  const all = ['topicEnd', 'decisions', 'dequeue', 'agents', 'docker', 'stacks', 'skills', 'review', 'move', 'promote', 'push', 'automations', 'workflows', 'workflowDecide', 'workflowRequest', 'workflowTriggers', 'workflowWrites', 'workflowTicketTrigger', 'workflowData', 'workflowTrekSteps', 'workflowPrimary', 'workflowAgents', 'workflowFindings', 'workflowExtras', 'tasks', 'history', 'projectHistory', 'ui', 'mcpTools', 'worktreeTeardown', 'agentInfo', 'listDirs']
   // A macOS or Linux server's (a Windows one's are in serverWindowsMachine.test.mjs).
   assert.deepEqual(welcomeCapabilities(true, false, false, [], 'linux'), ['mcp', ...all, 'pairing'])
   assert.deepEqual(welcomeCapabilities(false, false, false, [], 'linux'), [...all, 'pairing'])

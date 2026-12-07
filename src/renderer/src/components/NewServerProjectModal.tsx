@@ -1,9 +1,11 @@
-import { useEffect, useId, useRef, useState } from 'react'
+import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { pathBaseName } from '../../../shared/pathName'
 import { errorCode, errorText } from '../v2/errors'
 import { whileCreating } from '../createGuard'
 import type { RegisteredServer } from '../../../shared/client/index.ts'
-import type { RemoteRepo } from '../../../shared/protocolV2'
+import { CAPABILITY, type RemoteRepo } from '../../../shared/protocolV2'
+import { RepoFolderBrowser } from './RepoFolderBrowser'
+import type { ListDirs } from '../v2/repoPathPrompt'
 
 /**
  * Create a project on a trek-server from repos registered there (`server` topic `repos`).
@@ -114,6 +116,15 @@ export function NewServerProjectModal({ registered, serverName, repos, onClose, 
     void addRepo(initialPath)
   })
 
+  // A remote server that lists its folders (`listDirs`) offers them to browse above the path field.
+  const browse = useMemo<ListDirs | undefined>(
+    () =>
+      !local && registered.connection.welcome?.capabilities.includes(CAPABILITY.listDirs)
+        ? (path) => registered.connection.request('server.listDirs', path === undefined ? {} : { path })
+        : undefined,
+    [local, registered]
+  )
+
   const pickFolder = async (): Promise<void> => {
     const path = await window.api.selectDirectory('Choose a repository')
     if (path) await addRepo(path)
@@ -201,6 +212,7 @@ export function NewServerProjectModal({ registered, serverName, repos, onClose, 
             <h3>
               <label htmlFor={pathId}>Add repo by path…</label>
             </h3>
+            {browse && <RepoFolderBrowser list={browse} selected={addPath.trim()} onSelect={setAddPath} onChoose={(path) => void addRepo(path)} />}
             <div className="create-row">
               <input
                 id={pathId}
