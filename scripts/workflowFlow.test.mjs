@@ -161,3 +161,9 @@ test('runMarks: a Request decision step’s answer as its card’s result; "time
   const waiting = { snapshot: { inputs: [], nodes: [], edges: [] }, steps: [{ nodeId: 'request1', kind: 'decide.request', status: 'waiting', startedAt: 1 }] }
   assert.equal(runMarks(waiting).result.has('request1'), false, 'no result while it waits')
 })
+
+test('runMarks: the last step waiting on its own work is running; on a decision, waiting', () => {
+  const run = { snapshot: { nodes: [], edges: [] }, steps: [{ nodeId: 'w', kind: 'logic.wait', status: 'waiting', startedAt: 1 }] }
+  assert.equal(runMarks({ ...run, wait: { kind: 'time', at: 9 } }).status.get('w'), 'running')
+  assert.equal(runMarks({ ...run, wait: { kind: 'decision', question: 'q', options: [] } }).status.get('w'), 'waiting')
+})

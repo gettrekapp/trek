@@ -15,7 +15,7 @@ import { NODE_HANDLERS, giveBack, messageOf, minutes, nothingToReturn, runReason
 import { isActive, type WorkflowRunStore } from './runStore.ts'
 import { linkedOf, runValues, subjectWorktree, type RemoteValues } from './values.ts'
 import { remoteReads } from '../../../src/shared/workflows/reads.ts'
-import { agentSessionsOf } from '../../../src/shared/workflows/runs.ts'
+import { agentSessionsOf, shownRunStatus } from '../../../src/shared/workflows/runs.ts'
 import { recordWorkflowRun } from './history.ts'
 import type { TicketDetails } from '../../../src/shared/plugins/server.ts'
 import type { PrRemote } from '../../../src/shared/workflows/reads.ts'
@@ -1220,10 +1220,11 @@ interface ReadCache {
   pr?: Cached<PrRemote>
 }
 
+/** A run as lists show it: its status as shown (waiting only on a decision or the main checkout: shownRunStatus) */
 export function summaryOf(r: WorkflowRun): WorkflowRunSummary {
   const nodeId = r.steps.at(-1)?.nodeId
   return {
-    id: r.id, workflowId: r.workflowId, status: r.status, subject: r.subject, by: r.trigger.by, startedAt: r.startedAt, updatedAt: r.updatedAt,
+    id: r.id, workflowId: r.workflowId, status: shownRunStatus(r), subject: r.subject, by: r.trigger.by, startedAt: r.startedAt, updatedAt: r.updatedAt,
     ...(r.endedAt !== undefined ? { endedAt: r.endedAt } : {}), ...(nodeId ? { nodeId } : {}), ...(r.error ? { error: r.error } : {}),
     ...(r.trigger.test === true ? { test: true as const } : {})
   }
