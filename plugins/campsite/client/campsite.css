@@ -23,10 +23,12 @@
   0% { visibility: hidden; }
   50% { visibility: visible; }
 }
-.cs-bob { animation: cs-bob 1.4s ease-in-out infinite; }
-.cs-wave { animation: cs-bob 0.5s ease-in-out infinite; }
-.cs-hop { animation: cs-hop 0.9s ease-in-out infinite; }
-.cs-breathe { animation: cs-breathe 3s ease-in-out infinite; transform-origin: bottom center; }
+/* Pixel-art moves step from pose to pose: a smooth (eased) one would redraw at the display's rate
+   for as long as the hiker holds the state (scripts/idleAnimations.test.mjs) */
+.cs-bob { animation: cs-bob 1.4s steps(1) infinite; }
+.cs-wave { animation: cs-bob 0.5s steps(1) infinite; }
+.cs-hop { animation: cs-hop 0.9s steps(2) infinite; }
+.cs-breathe { animation: cs-breathe 3s steps(1) infinite; transform-origin: bottom center; }
 .cs-step { animation: cs-bob 0.35s steps(2) infinite; }
 .cs-sign { animation: cs-pulse 1s steps(2) infinite; }
 /* A sleeper's second z comes and goes with its breath, not at the chores' pace */

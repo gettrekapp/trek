@@ -434,7 +434,7 @@ button:disabled {
 
 .wt-dot.running {
   background: var(--done);
-  animation: twPulse 2s infinite;
+  animation: twPulse 2s steps(6) infinite;
 }
 
 .wt-dot.done {
@@ -443,7 +443,7 @@ button:disabled {
 
 .wt-dot.attention {
   background: var(--attention);
-  animation: twPulseAttention 1.4s infinite;
+  animation: twPulseAttention 1.4s steps(6) infinite;
 }
 
 /* Unloaded worktree with saved sessions — a hollow ring, not a live dot */
@@ -486,7 +486,7 @@ button:disabled {
   background: transparent;
   border: 2px solid var(--done);
   border-right-color: transparent;
-  animation: wtSpin 0.9s linear infinite;
+  animation: wtSpin 0.9s steps(8) infinite;
 }
 
 .wt-row > .wt-dot.running {
@@ -772,9 +772,11 @@ button:disabled {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  animation: twPulseAttention 1.4s infinite;
+  animation: twPulseAttention 1.4s steps(6) infinite;
 }
 
+/* Pulses and spinners that last as long as a state step (steps(n)): smooth ones redraw at the
+   display's rate the whole time (scripts/idleAnimations.test.mjs) */
 @keyframes twPulse {
   0% {
     box-shadow: 0 0 0 0 rgba(48, 164, 108, 0.5);
@@ -2694,7 +2696,7 @@ body.resizing-col {
 .badge-working {
   border: 2px solid var(--done);
   border-right-color: transparent;
-  animation: spin 0.9s linear infinite;
+  animation: spin 0.9s steps(8) infinite;
 }
 
 @keyframes spin {
@@ -5488,7 +5490,7 @@ input.plugin-switch:checked {
 .chip-env.busy {
   background: rgba(255, 178, 36, 0.12);
   color: var(--attention);
-  animation: twPulse 1.5s infinite;
+  animation: twPulse 1.5s steps(6) infinite;
 }
 
 /* Sidebar row: the environment, as a word whose color is its state */
@@ -5511,7 +5513,7 @@ input.plugin-switch:checked {
 
 .docker-dot.attention {
   background: var(--attention);
-  animation: twPulse 1.5s infinite;
+  animation: twPulse 1.5s steps(6) infinite;
 }
 
 /* Settings: VM size inputs + orphan list */
@@ -5699,7 +5701,7 @@ body.resizing-row {
 
 .global-tab.status-attention:not(.active) {
   color: var(--attention);
-  animation: pulse 1.2s ease-in-out infinite;
+  animation: pulse 1.2s steps(4) infinite;
 }
 
 .global-tab-add,
@@ -5775,7 +5777,7 @@ body.resizing-row {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  animation: twPulseDecision 1.6s infinite;
+  animation: twPulseDecision 1.6s steps(6) infinite;
 }
 
 .decision-icon.clickable {
@@ -6619,7 +6621,7 @@ body.resizing-row {
 .automation-mark.never::before { background: var(--surface); }
 .automation-mark.failed::before { background: var(--danger); }
 .automation-mark.paused::before { border: 1.5px solid var(--surface); }
-.automation-mark.running::before { width: 10px; height: 10px; border: 2px solid var(--done-soft); border-right-color: transparent; animation: automation-spin 1s linear infinite; }
+.automation-mark.running::before { width: 10px; height: 10px; border: 2px solid var(--done-soft); border-right-color: transparent; animation: automation-spin 1s steps(8) infinite; }
 .automation-mark.missed { border-radius: 50%; background: var(--attention); color: #1a1405; font-size: 10px; font-weight: 700; }
 .automation-mark.missed::before { content: none; }
 @keyframes automation-spin { to { transform: rotate(360deg); } }
@@ -6815,7 +6817,7 @@ body.resizing-row {
 .workflow-mark.cancelled::before { background: none; border: 1.5px solid var(--text-muted); }
 .workflow-mark.queued::before { background: none; border: 1.5px dashed var(--done-soft); }
 .workflow-mark.waiting::before { background: var(--attention); }
-.workflow-mark.running::before { width: 10px; height: 10px; background: none; border: 2px solid var(--done-soft); border-right-color: transparent; animation: automation-spin 1s linear infinite; }
+.workflow-mark.running::before { width: 10px; height: 10px; background: none; border: 2px solid var(--done-soft); border-right-color: transparent; animation: automation-spin 1s steps(8) infinite; }
 @media (prefers-reduced-motion: reduce) { .workflow-mark.running::before { animation: none; } }
 /* The Runs tab: the list (the automation history's table), then one run's steps. */
 .workflow-runs, .workflow-run-view { display: flex; flex-direction: column; gap: 10px; }
