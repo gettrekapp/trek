@@ -31,7 +31,7 @@ function setup(workflows, { handlers = {}, sessionStatus = () => 'working', call
   const runs = new WorkflowRunStore(tempDir())
   let clock = 1_000
   const timers = []
-  const env = { now: () => clock, call, startSession: () => 's1', sessionStatus: (_p, id) => live(sessionStatus(id)), shell: async () => ({ exitCode: 0, stdout: '', stderr: '', timedOut: false }), ...more }
+  const env = { now: () => clock, branchState: async () => 'none', call, startSession: () => 's1', sessionStatus: (_p, id) => live(sessionStatus(id)), shell: async () => ({ exitCode: 0, stdout: '', stderr: '', timedOut: false }), ...more }
   let ids = 0
   const engine = new WorkflowEngine({
     projects, runs, env, handlers: { ...NODE_HANDLERS, ...handlers }, newId: () => `run${++ids}`,

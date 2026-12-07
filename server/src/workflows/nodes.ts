@@ -9,7 +9,7 @@ import { evalExpr } from '../../../src/shared/workflows/expr.ts'
 import { renderShellCommand, renderTemplate } from '../../../src/shared/workflows/template.ts'
 import { subjectWorktree } from './values.ts'
 import { resolveDecideProvider, type DecideAvailability } from '../../../src/shared/workflows/validate.ts'
-import { decideKeys, idList, isObject, requestOptions, startAgentsRows, workFindingsSeverities } from '../../../src/shared/workflows/registry.ts'
+import { createWorktreeSource, decideKeys, idList, isObject, requestOptions, startAgentsRows, workFindingsSeverities } from '../../../src/shared/workflows/registry.ts'
 import { findingValues, findingsToWork } from '../../../src/shared/workflows/findings.ts'
 import { quickButtonOf, quickButtonText } from '../../../src/shared/workflows/quickButton.ts'
 import { agentSessionsOf } from '../../../src/shared/workflows/runs.ts'
@@ -900,12 +900,37 @@ export const NODE_HANDLERS: Record<NodeKind, NodeHandler> = {
   'logic.wait': {
     run: async (ctx) => ({ wait: { kind: 'time', at: ctx.env.now() + minutes(ctx.node.config.minutes, 1) * 60_000 } })
   },
+  // W8 (PROTOCOL.md "Create worktree"): a branch a worktree is on is used as it is; a local or remote branch is checked
+  // out; only a branch nobody has is created. source 'pr': the PR's head branch (pr/<n> when the provider gives none), then
+  // the PR is linked to it
   'action.createWorktree': {
     run: async (ctx) => {
-      const repositoryId = str(ctx.node.config.repositoryId)
-      const branch = nonEmpty(renderTemplate(str(ctx.node.config.branch), ctx.values).trim(), 'Branch')
-      const created = (await ctx.env.call(ctx.project.id, 'worktree.create', { repoId: repositoryId, branch, createBranch: true }, reasonOf(ctx))) as { worktreeId: string }
-      return { port: 'next', inputs: { repositoryId, branch }, outputs: { worktreeId: created.worktreeId, branch }, subject: { repositoryId, worktreeId: created.worktreeId } }
+      const c = ctx.node.config
+      const repositoryId = str(c.repositoryId)
+      // A repository gone from the project: worktree.create says so
+      const worktrees = ctx.project.repositories.find((r) => r.id === repositoryId)?.worktrees ?? []
+      const onBranch = (branch: string) => worktrees.find((w) => !w.missing && w.branch === branch)
+      const reason = reasonOf(ctx)
+      const create = async (params: Record<string, unknown>): Promise<string> =>
+        ((await ctx.env.call(ctx.project.id, 'worktree.create', { repoId: repositoryId, ...params }, reason)) as { worktreeId: string }).worktreeId
+      const done = (worktreeId: string, branch: string, created: boolean, used: string, pr: string | null, input: Record<string, unknown>): NodeResult => ({
+        port: 'next', inputs: { repositoryId, ...input, used }, outputs: { worktreeId, branch, created, pr }, subject: { repositoryId, worktreeId }
+      })
+      if (createWorktreeSource(c) === 'pr') {
+        const text = nonEmpty(renderTemplate(str(c.pr), ctx.values).trim(), 'Pull request')
+        const pr = (await ctx.env.call(ctx.project.id, 'pr.resolve', { repoId: repositoryId, input: text }, reason)) as { url: string; number: number; headBranch: string | null }
+        const branch = pr.headBranch ?? `pr/${pr.number}`
+        const found = onBranch(branch)
+        const worktreeId = found ? found.id : await create({ branch, createBranch: false, fromPr: pr.number, prUrl: pr.url })
+        await ctx.env.call(ctx.project.id, 'branch.setPr', { repoId: repositoryId, branch, pr: pr.url }, reason)
+        return done(worktreeId, branch, !found, found ? 'worktree' : 'pr', pr.url, { pr: text })
+      }
+      const branch = nonEmpty(renderTemplate(str(c.branch), ctx.values).trim(), 'Branch')
+      const found = onBranch(branch)
+      if (found) return done(found.id, branch, false, 'worktree', null, { branch })
+      const state = await ctx.env.branchState(ctx.project.id, repositoryId, branch)
+      const worktreeId = await create({ branch, createBranch: state === 'none' })
+      return done(worktreeId, branch, true, state === 'none' ? 'new' : state, null, { branch })
     }
   },
   'action.startAgent': {

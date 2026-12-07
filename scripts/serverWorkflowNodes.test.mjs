@@ -39,15 +39,17 @@ test('runValues: no subject, or a subject that is gone, reads as nulls', () => {
 
 import { NODE_HANDLERS } from '../server/src/workflows/nodes.ts'
 
-function fakeEnv() {
+function fakeEnv({ branches = {}, resolve = { url: 'https://github.com/o/r/pull/7', number: 7, label: '#7', providerId: 'github', headBranch: 'feat/pr7' } } = {}) {
   const calls = []
   const env = {
     now: () => 10_000,
     call: async (projectId, method, params, reason) => {
       calls.push([method, params, reason])
       if (method === 'worktree.create') return { worktreeId: 'wt9' }
+      if (method === 'pr.resolve') return resolve
       return null
     },
+    branchState: async (projectId, repositoryId, branch) => { calls.push(['branchState', repositoryId, branch]); return branches[branch] ?? 'none' },
     startSession: (p) => { calls.push(['startSession', p]); return 's1' },
     sessionStatus: () => ({ status: 'working', running: true }),
     parseTicket: (projectId, text) => text.replace(/^.*\/browse\//, ''),
@@ -107,11 +109,55 @@ test('branch actions call the v2 methods on the subject branch', async () => {
   assert.equal(calls[0][2], 'workflow Ship run run1')
 })
 
-test('action.createWorktree makes the worktree the subject', async () => {
+const mk = (config) => ({ id: 'mk', kind: 'action.createWorktree', config: { repositoryId: 'r1', ...config } })
+
+test('action.createWorktree: a new branch is created and becomes the subject', async () => {
   const { env, calls } = fakeEnv()
-  const r = await NODE_HANDLERS['action.createWorktree'].run(ctxOf({ id: 'mk', kind: 'action.createWorktree', config: { repositoryId: 'r1', branch: 'wf/{{ inputs.env }}' } }, env))
-  assert.deepEqual(calls[0].slice(0, 2), ['worktree.create', { repoId: 'r1', branch: 'wf/dev', createBranch: true }])
-  assert.deepEqual([r.subject, r.outputs], [{ repositoryId: 'r1', worktreeId: 'wt9' }, { worktreeId: 'wt9', branch: 'wf/dev' }])
+  const r = await NODE_HANDLERS['action.createWorktree'].run(ctxOf(mk({ branch: 'wf/{{ inputs.env }}' }), env))
+  assert.deepEqual(calls.map((c) => c.slice(0, 2)), [['branchState', 'r1'], ['worktree.create', { repoId: 'r1', branch: 'wf/dev', createBranch: true }]])
+  assert.deepEqual([r.subject, r.outputs, r.inputs.used], [{ repositoryId: 'r1', worktreeId: 'wt9' }, { worktreeId: 'wt9', branch: 'wf/dev', created: true, pr: null }, 'new'])
+})
+
+test('action.createWorktree (W8): a branch a worktree is on is used as it is: nothing created', async () => {
+  const { env, calls } = fakeEnv()
+  const r = await NODE_HANDLERS['action.createWorktree'].run(ctxOf(mk({ branch: 'feat/x' }), env))
+  assert.deepEqual(calls, [])
+  assert.deepEqual([r.subject, r.outputs, r.inputs.used], [{ repositoryId: 'r1', worktreeId: 'wt1' }, { worktreeId: 'wt1', branch: 'feat/x', created: false, pr: null }, 'worktree'])
+})
+
+test('action.createWorktree (W8): a local or remote branch with no worktree is checked out, never created', async () => {
+  for (const state of ['local', 'remote']) {
+    const { env, calls } = fakeEnv({ branches: { 'fix/old': state } })
+    const r = await NODE_HANDLERS['action.createWorktree'].run(ctxOf(mk({ branch: 'fix/old' }), env))
+    assert.deepEqual(calls.at(-1).slice(0, 2), ['worktree.create', { repoId: 'r1', branch: 'fix/old', createBranch: false }], state)
+    assert.deepEqual([r.outputs.created, r.inputs.used], [true, state], state)
+  }
+})
+
+test('action.createWorktree (W8): a pull request: its head branch, fetched, then linked', async () => {
+  const { env, calls } = fakeEnv()
+  const r = await NODE_HANDLERS['action.createWorktree'].run(ctxOf(mk({ source: 'pr', pr: '7' }), env))
+  assert.deepEqual(calls.map((c) => c.slice(0, 2)), [
+    ['pr.resolve', { repoId: 'r1', input: '7' }],
+    ['worktree.create', { repoId: 'r1', branch: 'feat/pr7', createBranch: false, fromPr: 7, prUrl: 'https://github.com/o/r/pull/7' }],
+    ['branch.setPr', { repoId: 'r1', branch: 'feat/pr7', pr: 'https://github.com/o/r/pull/7' }]
+  ])
+  assert.deepEqual([r.subject, r.outputs, r.inputs.used], [{ repositoryId: 'r1', worktreeId: 'wt9' }, { worktreeId: 'wt9', branch: 'feat/pr7', created: true, pr: 'https://github.com/o/r/pull/7' }, 'pr'])
+})
+
+test('action.createWorktree (W8): a PR with no usable head branch goes to pr/<n>; one already checked out is reused and linked', async () => {
+  const none = fakeEnv({ resolve: { url: 'https://github.com/o/r/pull/8', number: 8, label: '#8', providerId: 'github', headBranch: null } })
+  const a = await NODE_HANDLERS['action.createWorktree'].run(ctxOf(mk({ source: 'pr', pr: '8' }), none.env))
+  assert.equal(a.outputs.branch, 'pr/8')
+  const there = fakeEnv({ resolve: { url: 'https://github.com/o/r/pull/3', number: 3, label: '#3', providerId: 'github', headBranch: 'feat/x' } })
+  const b = await NODE_HANDLERS['action.createWorktree'].run(ctxOf(mk({ source: 'pr', pr: '3' }), there.env))
+  assert.deepEqual(there.calls.map((c) => c[0]), ['pr.resolve', 'branch.setPr'])
+  assert.deepEqual([b.outputs.worktreeId, b.outputs.created, b.inputs.used], ['wt1', false, 'worktree'])
+})
+
+test('action.createWorktree (W8): an empty pull request fails the step', async () => {
+  const { env } = fakeEnv()
+  await assert.rejects(NODE_HANDLERS['action.createWorktree'].run(ctxOf(mk({ source: 'pr', pr: ' ' }), env)), /Pull request is empty in this run/)
 })
 
 test('logic.wait waits until a time; logic.end has no handler port', async () => {

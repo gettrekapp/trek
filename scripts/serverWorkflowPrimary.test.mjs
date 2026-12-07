@@ -73,6 +73,7 @@ function setup(workflows, { env: more = {} } = {}) {
   const shells = []
   let sessions = 0
   const env = {
+    branchState: async () => 'none',
     now: () => clock,
     call: async (_p, method, params) => { calls.push([method, params]); return null },
     startSession: (p) => {
