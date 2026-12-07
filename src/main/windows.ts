@@ -439,9 +439,14 @@ function currentEntries(): OpenWindowEntry<ServerTarget>[] {
   return [...windows.values()].flatMap((s) => (s.target ? [entryFor(s, s.target)] : []))
 }
 
+/** First windows first (a stable sort): an older Trek restores only a project's first entry. */
+function firstWindowsFirst(entries: OpenWindowEntry<ServerTarget>[]): OpenWindowEntry<ServerTarget>[] {
+  return [...entries].sort((a, b) => (a.slot ?? 0) - (b.slot ?? 0))
+}
+
 async function writeOpenWindows(entries: OpenWindowEntry<ServerTarget>[]): Promise<void> {
   if (RESTORE_DISABLED) return
-  await writeFile(openWindowsFile(), JSON.stringify(entries.map(serializeOpenWindow), null, 2), 'utf8').catch((err) =>
+  await writeFile(openWindowsFile(), JSON.stringify(firstWindowsFirst(entries).map(serializeOpenWindow), null, 2), 'utf8').catch((err) =>
     console.error('Could not record open windows', err)
   )
 }

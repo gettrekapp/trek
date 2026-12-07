@@ -61,7 +61,7 @@ export function isTargetId(value: unknown): value is string {
   return typeof value === 'string' && value !== '' && value.length <= MAX_TARGET_ID
 }
 
-/** The highest slot read from disk: a larger one reads as 0, and the window takes the lowest free slot. */
+/** The highest slot read from disk: a larger or bad one reads as 0 (and is dropped as a duplicate when slot 0 is there). */
 export const MAX_SLOT = 63
 
 export function isSlot(value: unknown): value is number {

@@ -309,3 +309,10 @@ test('a borrowed pin keeps its slot', () => {
   const { setup } = ensureSetup(file, [laptop], NOW)
   assert.deepEqual(setup.pins.map((p) => p.slot), [1])
 })
+
+test('a first window’s pin is written first, for an older Trek that reads only the first', () => {
+  const displays = [laptop, dellRight]
+  const a = pinWindowAt(EMPTY_LAYOUTS, displays, target('p1'), laptop.workArea, 1, NOW, 1)
+  const b = pinWindowAt(a.file, displays, target('p1'), laptop.workArea, 1, NOW)
+  assert.deepEqual(b.file.setups[0].pins.map((p) => p.slot ?? 0), [0, 1])
+})

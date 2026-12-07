@@ -394,7 +394,10 @@ export function pinWindowAt(
   if (!ensured.setup) return { file, bounds }
   const shot = ensured.setup.screens.find((s) => s.key === String(displayId)) ?? ensured.setup.screens.find((s) => s.primary) ?? ensured.setup.screens[0]
   const spot = boundsToSpot(bounds, shot)
-  const setup: DisplaySetup = { ...ensured.setup, pins: [...ensured.setup.pins.filter((p) => !isPin(p, target, slot)), placement(target, slot, spot)] }
+  // A first window's pin goes first: an older Trek reads only a project's first pin.
+  const others = ensured.setup.pins.filter((p) => !isPin(p, target, slot))
+  const pin = placement(target, slot, spot)
+  const setup: DisplaySetup = { ...ensured.setup, pins: slot === 0 ? [pin, ...others] : [...others, pin] }
   return { file: replaceSetup(ensured.file, setup), bounds: spotToBounds(spot.rect, shot.workArea) }
 }
 
