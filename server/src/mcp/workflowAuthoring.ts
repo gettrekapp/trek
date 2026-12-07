@@ -24,7 +24,9 @@ function projectIds(project: Project) {
     customTags: (s.customTags ?? []).map((t) => ({ id: t.id, name: t.name })),
     quickButtons: (s.terminalButtons ?? []).map((b) => ({ id: b.id, label: b.label })),
     globalQuickButtons: (s.globalTerminalButtons ?? []).map((b) => ({ id: b.id, label: b.label })),
-    sessionTypes: (s.sessionTypes ?? []).map((t) => ({ id: t.id, name: t.name }))
+    sessionTypes: (s.sessionTypes ?? []).map((t) => ({ id: t.id, name: t.name })),
+    // Run workflow's targets: the Run by hand workflows
+    workflows: (project.workflows ?? []).filter((w) => triggerOf(w) === 'trigger.manual').map((w) => ({ id: w.id, name: w.name }))
   }
 }
 

@@ -1929,6 +1929,25 @@ test("the server instructions name the six workflow tools; the run tools' descri
   }
 })
 
+test('get_workflow_run says which run step started a run (startedByRun)', async (t) => {
+  const s = await workflowSetup(t)
+  const link = { runId: 'rA', nodeId: 'sub', workflowId: 'A', workflowName: 'Parent' }
+  s.workflowRuns.save(storedRun(s.projectId, 'child', [], { startedByRun: link }))
+  s.workflowRuns.save(storedRun(s.projectId, 'plain', []))
+  assert.deepEqual((await s.call('get_workflow_run', { runId: 'child' })).startedByRun, link)
+  assert.equal((await s.call('get_workflow_run', { runId: 'plain' })).startedByRun, undefined)
+})
+
+test("run_workflow's chain follows a Run workflow start: B started by A's step can't start A, whatever started B's session", async (t) => {
+  const s = await workflowSetup(t)
+  const a = await s.save({ ...HAND, name: 'A' })
+  const b = await s.save({ ...HAND, name: 'B' })
+  s.workflowRuns.save(storedRun(s.projectId, 'rA', [], { workflowId: a, workflowName: 'A' }))
+  s.workflowRuns.save(storedRun(s.projectId, 'rB', [], { workflowId: b, workflowName: 'B', startedByRun: { runId: 'rA', nodeId: 'sub', workflowId: a, workflowName: 'A' } }))
+  runSession(s, { workflowId: b, runId: 'rB', id: 'b-agent' })
+  await assert.rejects(s.call('run_workflow', { workflow: 'A', terminalId: 'b-agent' }), (e) => e.code === 'CONFLICT' && e.message === "A can't start itself: this session comes from one of its runs (through B)")
+})
+
 test('run_workflow follows the chain of runs: A whose agent started B is refused to B\'s agent, C is not; past 10 runs the walk stops', async (t) => {
   const s = await workflowSetup(t)
   const a = await s.save({ ...HAND, name: 'A' })
@@ -2054,7 +2073,7 @@ const storedWf = (s, id) => s.projects.require(s.projectId).workflows?.find((w) 
 test("describe_workflow_steps: the index with the project's ids, and kinds in full", async (t) => {
   const s = await workflowSetup(t)
   const index = await s.call('describe_workflow_steps', {})
-  assert.equal(index.steps.length, 27)
+  assert.equal(index.steps.length, 28)
   assert.equal(index.project.repositories[0].id, s.projects.require(s.projectId).repositories[0].id)
   const { steps } = await s.call('describe_workflow_steps', { kinds: ['action.shell'] })
   assert.equal(steps[0].kind, 'action.shell')
