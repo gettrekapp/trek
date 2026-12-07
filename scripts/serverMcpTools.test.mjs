@@ -2135,4 +2135,51 @@ test("an agent's save and delete name its session and reason in the project's hi
     ['workflow', 'Built', 'MCP · Fix login', 'Replaced'],
     ['workflow', 'Built', 'MCP · Fix login', 'User asked for a test runner']
   ])
+  assert.deepEqual(s.history.feed(s.projectId, { types: ['workflow'] }).events.map((e) => e.kind), ['workflow.deleted', 'workflow.created'])
+})
+
+test('save_workflow: errors that turn an enabled workflow off say so; a stored-off one asked on stays off with the other note', async (t) => {
+  const s = await workflowSetup(t)
+  const id = await s.save(HAND)
+  const got = await s.call('get_workflow', { workflow: id })
+  const saved = await s.call('save_workflow', { workflow: { ...got, edges: [] }, expectedVersion: got.version, })
+  assert.equal(saved.enabled, false)
+  assert.equal(saved.note, 'Its errors turned it off; only the user can turn it on again, on the Workflows page. Tell them once it is fixed.')
+  const off = await s.call('get_workflow', { workflow: id })
+  const again = await s.call('save_workflow', { workflow: { ...off, enabled: true }, expectedVersion: off.version })
+  assert.equal(again.enabled, false)
+  assert.equal(again.note, 'Only the user turns a workflow on or off, on the Workflows page.')
+})
+
+test('delete_workflow removes its past runs', async (t) => {
+  const s = await workflowSetup(t)
+  const tidy = await s.save(HAND)
+  const run = await s.call('run_workflow', { workflow: tidy })
+  await s.workflows.settled(s.projectId, run.runId)
+  assert.equal(s.workflowRuns.list(s.projectId, tidy).length, 1)
+  await s.call('delete_workflow', { workflow: tidy })
+  assert.deepEqual(s.workflowRuns.list(s.projectId, tidy), [])
+})
+
+test("save_workflow's chain guard names the runs a session came through", async (t) => {
+  const s = await workflowSetup(t)
+  const a = await s.save({ ...HAND, name: 'A' })
+  const b = await s.save({ ...HAND, name: 'B' })
+  const runA = await s.call('run_workflow', { workflow: a })
+  runSession(s, { workflowId: a, runId: runA.runId, id: 'a-agent' })
+  const runB = await s.call('run_workflow', { workflow: b, terminalId: 'a-agent' })
+  runSession(s, { workflowId: b, runId: runB.runId, id: 'b-agent' })
+  const got = await s.call('get_workflow', { workflow: a })
+  await assert.rejects(s.call('save_workflow', { workflow: got, expectedVersion: got.version, terminalId: 'b-agent' }), (e) => e.code === 'CONFLICT' && e.message === "A can't be changed by its own runs: this session comes from one of its runs (through B)")
+  await assert.rejects(s.call('delete_workflow', { workflow: a, terminalId: 'b-agent' }), (e) => e.code === 'CONFLICT' && e.message === "A can't be deleted by its own runs: this session comes from one of its runs (through B)")
+})
+
+test('save_workflow: a null id creates; an id that is not a string is BAD_REQUEST; expectedVersion without an id is refused', async (t) => {
+  const s = await workflowSetup(t)
+  const made = await s.call('save_workflow', { workflow: { ...SHELL_FLOW, id: null } })
+  assert.equal(made.version, 1)
+  for (const id of [5, '', '  ']) {
+    await assert.rejects(s.call('save_workflow', { workflow: { ...SHELL_FLOW, id }, expectedVersion: 1 }), (e) => e.code === 'BAD_REQUEST' && e.message === 'workflow.id must be a workflow id from get_workflow; omit it to create one', String(id))
+  }
+  await assert.rejects(s.call('save_workflow', { workflow: { ...SHELL_FLOW, name: 'Other' }, expectedVersion: 1 }), (e) => e.code === 'BAD_REQUEST' && e.message === "expectedVersion is for an update: pass the workflow's id")
 })

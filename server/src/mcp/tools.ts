@@ -748,7 +748,7 @@ export function coreTools(agentIds: readonly string[], mcpAgentIds: readonly str
     {
       name: 'save_workflow',
       description:
-        "Create a workflow (no id) or replace one's whole definition (its id, with expectedVersion from get_workflow). describe_workflow_steps has the step kinds and rules. A node's position and an edge's id may be left out: they are filled in. Saves are kept even with problems (returned in full; fix them and save again), but a workflow with errors is stored off. An agent can't turn a workflow on or off: a new one is stored off and an update keeps whether it is on; the user turns it on on the Workflows page, so tell them when it is ready. Returns { id, version, enabled, changed, problems, note? }. CONFLICT when it was changed since your get_workflow: read it again. Pass your $TREK_TERMINAL_ID as terminalId: a session one of this workflow's runs started can't change it.",
+        "Create a workflow (no id) or replace one's whole definition (its id, with expectedVersion from get_workflow). describe_workflow_steps has the step kinds and rules. A node's position and an edge's id may be left out: they are filled in. Saves are kept even with problems (returned in full; fix them and save again), but a workflow with errors is stored off, and stays off until the user turns it on again. An agent can't turn a workflow on or off: a new one is stored off and an update keeps whether it is on; the user turns it on on the Workflows page, so tell them when it is ready. Returns { id, version, enabled, changed, problems, note? }. CONFLICT when it was changed since your get_workflow: read it again. Pass your $TREK_TERMINAL_ID as terminalId: a session one of this workflow's runs started can't change it.",
       inputSchema: {
         type: 'object',
         properties: {
@@ -1780,12 +1780,15 @@ export function createToolCaller(deps: ToolDeps): (projectId: string) => ToolCal
         const { by, context } = workflowCaller(args, project)
         const raw = args.workflow
         let stored: Workflow | undefined
-        if (raw && typeof raw === 'object' && !Array.isArray(raw) && (raw as Record<string, unknown>).id !== undefined) {
-          const id = (raw as Record<string, unknown>).id
-          stored = (project.workflows ?? []).find((w) => w.id === id)
-          if (!stored) throw codedError('NOT_FOUND', `No workflow with id "${String(id)}"; omit id to create one`)
+        const rawId = raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>).id : undefined
+        if (rawId !== undefined && rawId !== null) {
+          if (typeof rawId !== 'string' || !rawId.trim()) throw bad('workflow.id must be a workflow id from get_workflow; omit it to create one')
+          stored = (project.workflows ?? []).find((w) => w.id === rawId)
+          if (!stored) throw codedError('NOT_FOUND', `No workflow with id "${rawId}"; omit id to create one`)
           notOwnChain(context, project, stored, 'change')
           if (args.expectedVersion === undefined || args.expectedVersion === null) throw bad('expectedVersion is required to update a workflow: the version get_workflow returned')
+        } else if (args.expectedVersion !== undefined && args.expectedVersion !== null) {
+          throw bad("expectedVersion is for an update: pass the workflow's id")
         }
         const { draft, askedOther } = prepareDraft(raw, stored)
         const saved = (await v2('workflow.save', { workflow: draft, ...(stored ? { expectedVersion: args.expectedVersion } : {}) }, by)) as { id: string; version: number; problems: WorkflowProblem[] }
@@ -1794,7 +1797,9 @@ export function createToolCaller(deps: ToolDeps): (projectId: string) => ToolCal
           id: saved.id, version: saved.version, enabled: now?.enabled ?? false,
           changed: !stored || saved.version !== stored.version,
           problems: saved.problems.map(problemOut),
-          ...(askedOther ? { note: 'Only the user turns a workflow on or off, on the Workflows page.' } : {})
+          ...(stored?.enabled && !now?.enabled
+            ? { note: 'Its errors turned it off; only the user can turn it on again, on the Workflows page. Tell them once it is fixed.' }
+            : askedOther ? { note: 'Only the user turns a workflow on or off, on the Workflows page.' } : {})
         }
       },
 

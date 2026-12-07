@@ -147,10 +147,10 @@ export function prepareDraft(raw: unknown, stored: Workflow | undefined): { draf
   const askedOther = raw.enabled !== undefined && raw.enabled !== enabled
   const edges = Array.isArray(raw.edges) ? edgeIdsFilled(raw.edges) : raw.edges
   const nodes = Array.isArray(raw.nodes) ? layoutMissing(raw.nodes, Array.isArray(edges) ? edges : []) : raw.nodes
-  const { version: _v, createdAt: _c, updatedAt: _u, lastRun: _l, lastTriggerProblem: _p, problems: _pr, trigger: _t, ...rest } = raw
+  const { id: rawId, version: _v, createdAt: _c, updatedAt: _u, lastRun: _l, lastTriggerProblem: _p, problems: _pr, trigger: _t, ...rest } = raw
   return {
     draft: {
-      ...rest, enabled, nodes, edges,
+      ...rest, ...(rawId === null ? {} : rawId === undefined ? {} : { id: rawId }), enabled, nodes, edges,
       settings: raw.settings ?? stored?.settings ?? { concurrency: 'queue' },
       inputs: raw.inputs ?? stored?.inputs ?? []
     },
