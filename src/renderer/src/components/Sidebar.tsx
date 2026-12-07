@@ -252,6 +252,8 @@ export function Sidebar({ worktrees, onAdd }: Props): React.JSX.Element {
     view.sort === 'alphabetical'
       ? [...ordered].sort((a, b) => compareLabels(branchLabel(a), branchLabel(b)))
       : ordered
+  // Rows a search matched that the tag filter would hide (shown greyed out).
+  const tagHidden = new Set<string>()
   const rows = shown
     .filter((w) => {
       if (!query) return true
@@ -274,7 +276,11 @@ export function Sidebar({ worktrees, onAdd }: Props): React.JSX.Element {
     .filter((w) => {
       if (tagFilter.length === 0) return true
       const custom = (w.branch && repoOfInfo(project, w).branchCustomTags?.[w.branch]) || []
-      return matchesTagFilter(tagFilter, tagOf(w), custom)
+      if (matchesTagFilter(tagFilter, tagOf(w), custom)) return true
+      // A search still finds a row the tag filter hides: it shows greyed out, and still selects.
+      if (!query) return false
+      tagHidden.add(worktreeKey(w))
+      return true
     })
 
   // A click cycles a tag: not picked → included (✓) → excluded (✕) → not picked.
@@ -416,7 +422,7 @@ export function Sidebar({ worktrees, onAdd }: Props): React.JSX.Element {
     return (
       <div
         key={key}
-        className={`wt-row ${isSelected ? 'selected' : ''} ${unseen ? 'unseen' : ''} ${dot === 'dormant' ? 'dormant' : ''} ${missing ? 'missing' : ''} ${view.compact ? 'compact' : ''} ${dragKey === key ? 'dragging' : ''} ${dropClass}`}
+        className={`wt-row ${isSelected ? 'selected' : ''} ${unseen ? 'unseen' : ''} ${dot === 'dormant' ? 'dormant' : ''} ${missing ? 'missing' : ''} ${view.compact ? 'compact' : ''} ${tagHidden.has(key) ? 'tag-hidden' : ''} ${dragKey === key ? 'dragging' : ''} ${dropClass}`}
         // Attention first is a view of the list, not an order: rows only drag in the manual order.
         draggable={!offline && view.sort === 'manual'}
         onMouseEnter={(e) => showCardSoon(key, e.currentTarget)}
@@ -720,7 +726,7 @@ export function Sidebar({ worktrees, onAdd }: Props): React.JSX.Element {
         </button>
       </div>
       <div className="sidebar-heading">
-        <span className="sidebar-heading-label">Worktrees · {rows.length}</span>
+        <span className="sidebar-heading-label">Worktrees · {rows.length - tagHidden.size}</span>
         <div className="sidebar-sort">
           <button
             className={`sort-btn ${sidebarViewChanged(view) ? 'filtered' : ''}`}
