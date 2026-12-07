@@ -1274,6 +1274,18 @@ try {
   await sleep(1500)
   check('…and starts no new one: the panel is left with just the +', [await globalTabs.count(), (await projectNow()).globalSessions.length, await globalAdd.count()], [0, 0, 1])
   if (process.env.SHOT_DIR) await w1.screenshot({ path: join(process.env.SHOT_DIR, 'global-empty.png') })
+  // The ▾ beside the + starts a Global tab of a session type (the Review one from 7a), run by the Global agent.
+  await w1.locator('.server-window .global-tab-more').click()
+  const globalMenu = w1.locator('.skill-menu')
+  check("the Global ▾ offers Default and the project's session types", await globalMenu.locator('.skill-menu-name').allTextContents(), ['Default', 'Review'])
+  if (process.env.SHOT_DIR) await w1.screenshot({ path: join(process.env.SHOT_DIR, 'global-types-menu.png') })
+  await globalMenu.locator('.session-type-menu-item', { hasText: 'Review' }).click()
+  await globalTabs.first().waitFor({ timeout: 10_000 })
+  const typed = await until(async () => (await projectNow()).globalSessions.map((x) => [x.title, x.sessionTypeId !== undefined, x.llm.provider]), [['Review', true, 'claude']])
+  check('picking it starts a Global tab of that type', typed, [['Review', true, 'claude']])
+  check('…shown in the strip under its name', await globalTabs.first().locator('.global-tab-title').textContent(), 'Review')
+  await globalTabs.first().locator('.session-tab-close').click()
+  check('…and it closes like any Global tab', await until(async () => (await projectNow()).globalSessions.length, 0), 0)
   await w1.locator('.server-window .global-bar').click()
 
   // ---- 7c. Attention across windows (3d): main's list in another project's bell, one OS

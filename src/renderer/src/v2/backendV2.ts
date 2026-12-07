@@ -39,7 +39,7 @@ import type { SessionTarget, WindowBackend } from '../backend'
 import type { TerminalMeta } from '../store'
 import type { EventPayloadsV2, MethodNameV2, MethodParamsV2, MethodResultsV2, TopicRev } from '../../../shared/protocolV2'
 import type { RevResult } from '../../../shared/client/connection'
-import type { GitWorktreeInfo, ProjectFile, Repository, SessionSelect } from '../../../shared/types'
+import type { GitWorktreeInfo, ProjectFile, Repository, SessionSelect, SessionType } from '../../../shared/types'
 import type { PluginStream } from '../../../shared/plugins/client.ts'
 import { createStreamTracker, unavailableStream } from '../plugins/pluginStream.ts'
 
@@ -295,14 +295,25 @@ export function createV2Backend(deps: V2BackendDeps): WindowBackend {
     return sessionId
   }
 
-  let globalStart: Promise<string | null> | null = null
-  const startGlobal = (): Promise<string | null> => {
-    globalStart ??= requestWithRev('session.start', { projectId, worktreeId: null, ...V2_START_SIZE })
-      .then(showStarted)
-      .finally(() => {
-        globalStart = null
+  /** The Global starts in flight, one per session type ('' for none): a double press starts one tab, not two */
+  const globalStarts = new Map<string, Promise<string | null>>()
+  const startGlobal = (sessionType?: SessionType): Promise<string | null> => {
+    const key = sessionType?.id ?? ''
+    let started = globalStarts.get(key)
+    if (!started) {
+      started = requestWithRev('session.start', {
+        projectId,
+        worktreeId: null,
+        ...(sessionType ? { sessionTypeId: sessionType.id } : {}),
+        ...V2_START_SIZE
       })
-    return globalStart
+        .then(showStarted)
+        .finally(() => {
+          globalStarts.delete(key)
+        })
+      globalStarts.set(key, started)
+    }
+    return started
   }
 
   const repoOf = (repoId: string): Repository | undefined =>
