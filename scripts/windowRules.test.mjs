@@ -1,7 +1,7 @@
 // scripts/windowRules.test.mjs
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { MAX_LABEL_LENGTH, MAX_TARGET_ID, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, arrangeTiles, boundsOnScreen, gridRows, isTargetId, capLabel, decideOpen, initialFromTarget, parseOpenWindows, routeSelect, sameTarget, serializeOpenWindow } from '../src/main/windowRules.ts'
+import { MAX_SLOT, lowestFreeSlot, claimSlot, slotTitle, mostRecent, cascadeBounds, MAX_LABEL_LENGTH, MAX_TARGET_ID, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, arrangeTiles, boundsOnScreen, gridRows, isTargetId, capLabel, decideOpen, initialFromTarget, parseOpenWindows, routeSelect, sameTarget, serializeOpenWindow } from '../src/main/windowRules.ts'
 
 test('an open project is focused, whatever the sender holds', () => {
   assert.equal(decideOpen(true, true), 'focus-existing')
@@ -252,4 +252,66 @@ test('arrangeTiles: on a work area smaller than the minimum, tiles start at its 
   assert.deepEqual([...arrangeTiles(work, pile(1)).values()], [work])
   // Two windows: each is the minimum width (the window would not go narrower), neither starts off the display.
   assert.deepEqual([...arrangeTiles(work, pile(2)).values()].map((t) => [t.x, t.y, t.width]), [[0, 0, 480], [0, 0, 480]])
+})
+
+test('lowestFreeSlot takes the lowest number no window uses', () => {
+  assert.equal(lowestFreeSlot([]), 0)
+  assert.equal(lowestFreeSlot([0]), 1)
+  assert.equal(lowestFreeSlot([1, 2]), 0)
+  assert.equal(lowestFreeSlot([0, 2]), 1)
+})
+
+test('claimSlot keeps a wanted slot that is free, else the lowest free', () => {
+  assert.equal(claimSlot(2, [0]), 2)
+  assert.equal(claimSlot(0, [0, 1]), 2)
+  assert.equal(claimSlot(undefined, [0]), 1)
+  assert.equal(claimSlot(-1, []), 0)
+  assert.equal(claimSlot(1.5, []), 0)
+  assert.equal(claimSlot(MAX_SLOT + 1, []), 0)
+})
+
+test('slotTitle numbers every window after the first', () => {
+  assert.equal(slotTitle('trek', 0), 'trek')
+  assert.equal(slotTitle('trek', 1), 'trek — 2')
+  assert.equal(slotTitle('', 0), 'Trek Dev')
+  assert.equal(slotTitle('', 2), 'Trek Dev — 3')
+  assert.equal(slotTitle('x'.repeat(MAX_LABEL_LENGTH + 50), 1), `${'x'.repeat(MAX_LABEL_LENGTH)} — 2`)
+})
+
+test('mostRecent picks the highest focusedAt, the first on a tie', () => {
+  const a = { id: 'a', focusedAt: 3 }
+  const b = { id: 'b', focusedAt: 7 }
+  const c = { id: 'c', focusedAt: 7 }
+  assert.equal(mostRecent([]), undefined)
+  assert.equal(mostRecent([a]), a)
+  assert.equal(mostRecent([a, b, c]), b)
+})
+
+test('cascadeBounds offsets by 30, or gives up off screen', () => {
+  const area = { x: 0, y: 0, width: 1000, height: 800 }
+  assert.deepEqual(cascadeBounds({ x: 10, y: 20, width: 500, height: 400 }, [area]), { x: 40, y: 50, width: 500, height: 400 })
+  assert.equal(cascadeBounds({ x: 2000, y: 20, width: 500, height: 400 }, [area]), undefined)
+})
+
+test('parseOpenWindows keeps a project once per slot, reading a missing or bad slot as 0', () => {
+  const t = { kind: 'server', serverEntryId: 's', projectId: 'p' }
+  assert.deepEqual(
+    parseOpenWindows([
+      { ...t },
+      { ...t, slot: 1 },
+      { ...t, slot: 1 },
+      { ...t, slot: 0 },
+      { ...t, slot: -3 },
+      { ...t, slot: 'two' },
+      { ...t, slot: 2 }
+    ]),
+    [{ target: t }, { target: t, slot: 1 }, { target: t, slot: 2 }]
+  )
+})
+
+test('serializeOpenWindow writes a slot only after the first', () => {
+  const target = { kind: 'server', serverEntryId: 's', projectId: 'p' }
+  assert.deepEqual(serializeOpenWindow({ target }), { kind: 'server', serverEntryId: 's', projectId: 'p' })
+  assert.deepEqual(serializeOpenWindow({ target, slot: 0 }), { kind: 'server', serverEntryId: 's', projectId: 'p' })
+  assert.deepEqual(serializeOpenWindow({ target, slot: 2 }), { kind: 'server', serverEntryId: 's', projectId: 'p', slot: 2 })
 })

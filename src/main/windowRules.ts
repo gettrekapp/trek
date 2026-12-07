@@ -42,6 +42,8 @@ export interface OpenWindowEntry<T extends WindowTarget = WindowTarget> {
   bounds?: WindowBounds
   /** The window's sidebar is hidden (View → Toggle Sidebar). Absent when shown. */
   sidebarHidden?: true
+  /** Which of the project's windows this is (0 first). Absent for 0. */
+  slot?: number
 }
 
 function targetKey(t: WindowTarget): string {
@@ -56,6 +58,44 @@ export function isTargetId(value: unknown): value is string {
   return typeof value === 'string' && value !== '' && value.length <= MAX_TARGET_ID
 }
 
+/** The highest slot accepted from disk or kept for a window: more windows of one project than this share the lowest free slot rules anyway. */
+export const MAX_SLOT = 63
+
+function isSlot(value: unknown): value is number {
+  return Number.isInteger(value) && (value as number) >= 0 && (value as number) <= MAX_SLOT
+}
+
+/** The lowest slot none of `used` holds: a project's next window. */
+export function lowestFreeSlot(used: number[]): number {
+  let slot = 0
+  while (used.includes(slot)) slot++
+  return slot
+}
+
+/** The slot a window takes: `wanted` (a restored window's) when it is valid and free, else the lowest free. */
+export function claimSlot(wanted: unknown, used: number[]): number {
+  return isSlot(wanted) && !used.includes(wanted) ? wanted : lowestFreeSlot(used)
+}
+
+/** A window's title: the project's name, numbered after its first window ("trek — 2"). */
+export function slotTitle(name: unknown, slot: number): string {
+  const base = capLabel(name) || 'Trek Dev'
+  return slot > 0 ? `${base} — ${slot + 1}` : base
+}
+
+/** The most recently focused of `states` (the first on a tie), or undefined when there are none. */
+export function mostRecent<T extends { focusedAt: number }>(states: T[]): T | undefined {
+  let best: T | undefined
+  for (const s of states) if (!best || s.focusedAt > best.focusedAt) best = s
+  return best
+}
+
+/** A new window's bounds beside `source`: 30 px down and right, or undefined (the default place) when that is off every screen. */
+export function cascadeBounds(source: WindowBounds, workAreas: WindowBounds[]): WindowBounds | undefined {
+  const next = { ...source, x: source.x + 30, y: source.y + 30 }
+  return boundsOnScreen(next, workAreas) ? next : undefined
+}
+
 function readTarget(item: Record<string, unknown>): WindowTarget | null {
   const str = (v: unknown): v is string => typeof v === 'string' && v !== ''
   if (item.kind === 'server') {
@@ -65,19 +105,23 @@ function readTarget(item: Record<string, unknown>): WindowTarget | null {
   return str(item.filePath) ? { kind: 'file', path: item.filePath } : null // legacy entry
 }
 
-/** Tolerates anything on disk: bad entries are dropped, and a target appears once. */
+/** Tolerates anything on disk: bad entries are dropped, and a target appears once per slot. */
 export function parseOpenWindows(raw: unknown): OpenWindowEntry[] {
   if (!Array.isArray(raw)) return []
   const entries = new Map<string, OpenWindowEntry>()
   for (const item of raw) {
     if (typeof item !== 'object' || item === null) continue
     const target = readTarget(item as Record<string, unknown>)
-    if (!target || entries.has(targetKey(target))) continue
-    const { bounds, sidebarHidden } = item as { bounds?: unknown; sidebarHidden?: unknown }
+    if (!target) continue
+    const { bounds, sidebarHidden, slot: rawSlot } = item as { bounds?: unknown; sidebarHidden?: unknown; slot?: unknown }
+    const slot = isSlot(rawSlot) ? rawSlot : 0
+    const key = `${targetKey(target)}\0${slot}`
+    if (entries.has(key)) continue
     const entry: OpenWindowEntry = { target }
     if (isBounds(bounds)) entry.bounds = bounds
     if (sidebarHidden === true) entry.sidebarHidden = true
-    entries.set(targetKey(target), entry)
+    if (slot > 0) entry.slot = slot
+    entries.set(key, entry)
   }
   return [...entries.values()]
 }
@@ -86,7 +130,8 @@ export function parseOpenWindows(raw: unknown): OpenWindowEntry[] {
 export function serializeOpenWindow(entry: OpenWindowEntry<ServerTarget>): Record<string, unknown> {
   const bounds = entry.bounds ? { bounds: entry.bounds } : {}
   const sidebar = entry.sidebarHidden ? { sidebarHidden: true } : {}
-  return { kind: 'server', serverEntryId: entry.target.serverEntryId, projectId: entry.target.projectId, ...bounds, ...sidebar }
+  const slot = entry.slot ? { slot: entry.slot } : {}
+  return { kind: 'server', serverEntryId: entry.target.serverEntryId, projectId: entry.target.projectId, ...bounds, ...sidebar, ...slot }
 }
 
 export function boundsOnScreen(bounds: WindowBounds, workAreas: WindowBounds[]): boolean {
