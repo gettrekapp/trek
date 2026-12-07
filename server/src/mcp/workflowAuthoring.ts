@@ -81,7 +81,7 @@ const hasPosition = (n: Record<string, unknown>): boolean =>
 export function edgeIdsFilled(edges: unknown[]): unknown[] {
   const taken = new Set(edges.flatMap((e) => (isRecord(e) && typeof e.id === 'string' && e.id !== '' ? [e.id] : [])))
   return edges.map((e) => {
-    if (!isRecord(e) || (typeof e.id === 'string' && e.id !== '')) return e
+    if (!isRecord(e) || (e.id !== undefined && e.id !== '')) return e
     const from = isRecord(e.from) ? e.from : {}
     const base = `${String(from.node)}-${String(from.port)}`
     let id = base
@@ -144,7 +144,7 @@ export function layoutMissing(nodes: unknown[], edges: unknown[]): unknown[] {
 export function prepareDraft(raw: unknown, stored: Workflow | undefined): { draft: Record<string, unknown>; askedOther: boolean } {
   if (!isRecord(raw)) throw bad('workflow is required: the whole definition, as get_workflow returns it (without id to create one)')
   const enabled = stored ? stored.enabled : false
-  const askedOther = typeof raw.enabled === 'boolean' && raw.enabled !== enabled
+  const askedOther = raw.enabled !== undefined && raw.enabled !== enabled
   const edges = Array.isArray(raw.edges) ? edgeIdsFilled(raw.edges) : raw.edges
   const nodes = Array.isArray(raw.nodes) ? layoutMissing(raw.nodes, Array.isArray(edges) ? edges : []) : raw.nodes
   const { version: _v, createdAt: _c, updatedAt: _u, lastRun: _l, lastTriggerProblem: _p, problems: _pr, trigger: _t, ...rest } = raw

@@ -1,7 +1,7 @@
 // scripts/serverMcpWorkflowAuthoring.test.mjs — server/src/mcp/workflowAuthoring.ts: the catalog, the full description, the save draft
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { describeSteps, describeWorkflowFull } from '../server/src/mcp/workflowAuthoring.ts'
+import { describeSteps, describeWorkflowFull, prepareDraft } from '../server/src/mcp/workflowAuthoring.ts'
 import { NODE_DEFS } from '../src/shared/workflows/registry.ts'
 import { STEP_DOCS } from '../src/shared/workflows/stepDocs.ts'
 
@@ -79,7 +79,6 @@ test('describeWorkflowFull: every problem, with severity, node and field; a miss
   assert.ok(out.problems.some((p) => p.nodeId === 'qb' && /quick button/i.test(p.message)))
 })
 
-import { prepareDraft } from '../server/src/mcp/workflowAuthoring.ts'
 
 const bare = (id, kind, config = {}) => ({ id, kind, config })
 const link = (from, port, to) => ({ from: { node: from, port }, to: { node: to } })
@@ -141,4 +140,30 @@ test('prepareDraft: given positions are kept; laid-out nodes start a row below t
 test('prepareDraft: not an object, or nodes/edges not lists, are left to workflow.save to refuse', () => {
   assert.throws(() => prepareDraft('x', undefined), (e) => e.code === 'BAD_REQUEST' && /workflow is required/.test(e.message))
   assert.equal(prepareDraft({ name: 'X', nodes: 'no', edges: 7 }, undefined).draft.nodes, 'no')
+})
+
+test('get -> save round trip keeps every stored field and drops the read-only ones', () => {
+  const w = wf({ description: '', lastRun: { id: 'r1', status: 'succeeded', startedAt: T }, lastTriggerProblem: { at: T, text: 'x' } })
+  const { draft, askedOther } = prepareDraft(describeWorkflowFull(w, project()), w)
+  assert.equal(askedOther, false)
+  for (const k of ['id', 'name', 'description', 'enabled', 'inputs', 'nodes', 'edges', 'settings']) assert.deepEqual(draft[k], w[k], k)
+  for (const k of ['version', 'createdAt', 'updatedAt', 'lastRun', 'lastTriggerProblem', 'problems', 'trigger']) assert.equal(k in draft, false, k)
+})
+
+test('prepareDraft: non-object nodes pass through; no trigger lays out in column 0 without throwing', () => {
+  assert.deepEqual(prepareDraft({ name: 'X', nodes: ['a', 3], edges: [] }, undefined).draft.nodes, ['a', 3])
+  const { draft } = prepareDraft({ name: 'X', nodes: [bare('a', 'logic.end'), bare('b', 'logic.end')], edges: [] }, undefined)
+  assert.deepEqual(draft.nodes.map((n) => n.position), [{ x: 0, y: 0 }, { x: 0, y: 160 }])
+})
+
+test('describeWorkflowFull: lastTriggerProblem.at is ISO', () => {
+  const out = describeWorkflowFull(wf({ lastTriggerProblem: { at: T, text: 'boom' } }), project())
+  assert.deepEqual(out.lastTriggerProblem, { at: '2026-12-07T09:00:00.000Z', text: 'boom' })
+})
+
+test('prepareDraft: a non-boolean enabled is forced and reported; a numeric edge id is kept', () => {
+  const r = prepareDraft({ name: 'X', enabled: 'yes', nodes: [], edges: [{ id: 5, from: { node: 'a', port: 'next' }, to: { node: 'b' } }] }, undefined)
+  assert.equal(r.draft.enabled, false)
+  assert.equal(r.askedOther, true)
+  assert.equal(r.draft.edges[0].id, 5)
 })
