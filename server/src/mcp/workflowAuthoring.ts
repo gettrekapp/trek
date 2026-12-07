@@ -61,7 +61,7 @@ export const problemOut = (p: WorkflowProblem) => ({
 /** get_workflow: the definition as stored (so get → save changes nothing), every problem, the last run */
 export function describeWorkflowFull(w: Workflow, project: Project) {
   const trigger = triggerOf(w)
-  const problems = [...validateWorkflow(w), ...referenceProblems(w.nodes, workflowRefsOf(project.settings))].map(problemOut)
+  const problems = [...validateWorkflow(w), ...referenceProblems(w.nodes, workflowRefsOf({ ...project.settings, workflows: project.workflows ?? [] }), w.id)].map(problemOut)
   return {
     id: w.id, version: w.version, name: w.name, description: w.description ?? '', enabled: w.enabled,
     trigger: trigger ? trigger.slice('trigger.'.length) : null,

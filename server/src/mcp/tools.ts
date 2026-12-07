@@ -1688,7 +1688,7 @@ export function createToolCaller(deps: ToolDeps): (projectId: string) => ToolCal
 
       list_workflows: (_args, project) => {
         workflowStore()
-        return (project.workflows ?? []).map((w) => describeWorkflow(w, project.settings))
+        return (project.workflows ?? []).map((w) => describeWorkflow(w, project.settings, project.workflows ?? []))
       },
 
       // Through workflowRun.list (its order and checks); each summary's run is read from the store for its trigger, name and question

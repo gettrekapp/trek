@@ -6,6 +6,7 @@ import { STEP_DOCS } from '../src/shared/workflows/stepDocs.ts'
 import { childInputs, runWorkflowTargetOf } from '../src/shared/workflows/subruns.ts'
 import { startedByText } from '../src/shared/workflows/runs.ts'
 import { RUN_BY, MAX_RUN_CHAIN } from '../src/shared/model/workflows.ts'
+import { validateWorkflow, workflowRefsOf, referenceProblems } from '../src/shared/workflows/validate.ts'
 
 const def = NODE_DEFS['action.runWorkflow']
 
@@ -84,4 +85,40 @@ test('childInputs: literals respect the input type', () => {
   assert.throws(() => childInputs(defs, { e: true }, id), /E: true isn't one of the options/)
   assert.throws(() => childInputs(defs, { b: 1 }, id), /B: 1 isn't true or false/)
   assert.throws(() => childInputs(defs, { e: 1 }, id), /E: 1 isn't one of the options/)
+})
+
+const vnode = (id, kind, config = {}) => ({ id, kind, position: { x: 0, y: 0 }, config })
+const vedge = (from, port, to) => ({ id: `${from}-${port}`, from: { node: from, port }, to: { node: to } })
+const parent = (config, trigger = {}) => ({
+  id: 'w1', name: 'Triage', inputs: [], settings: { concurrency: 'parallel' },
+  nodes: [vnode('t', 'trigger.manual', trigger), vnode('run1', 'action.runWorkflow', config), vnode('end', 'logic.end')],
+  edges: [vedge('t', 'next', 'run1'), vedge('run1', 'next', 'end')]
+})
+const review = { id: 'w2', name: 'Review', inputs: [{ key: 'focus', label: 'Focus', type: 'string', required: true }, { key: 'mode', label: 'Mode', type: 'enum', options: ['a', 'b'], required: false }], nodes: [vnode('t', 'trigger.manual', {})] }
+const nightly = { id: 'w3', name: 'Nightly', inputs: [], nodes: [vnode('t', 'trigger.schedule', { cron: '0 9 * * *', timeZone: 'UTC' })] }
+const refs = workflowRefsOf({ workflows: [review, nightly, { id: 'w1', name: 'Triage', inputs: [], nodes: [vnode('t', 'trigger.manual', {})] }] })
+const msgs = (w) => validateWorkflow(w, refs).filter((p) => p.nodeId === 'run1').map((p) => [p.severity, p.field, p.message])
+
+test('references: target, self, trigger, inputs', () => {
+  assert.deepEqual(msgs(parent({ workflowId: 'w2', inputs: { focus: 'x' } })), [])
+  assert.deepEqual(msgs(parent({ workflowId: 'nope' })), [['error', 'workflowId', "that workflow isn't in this project"]])
+  assert.deepEqual(msgs(parent({ workflowId: 'w1' })), [['error', 'workflowId', "a workflow can't start itself"]])
+  assert.deepEqual(msgs(parent({ workflowId: 'w3' })), [['error', 'workflowId', 'Nightly starts On a schedule, not by hand: only Run by hand workflows can be started by another']])
+  assert.deepEqual(msgs(parent({ workflowId: 'w2' })), [['error', 'inputs.focus', 'Fill Focus: Review needs it']])
+  assert.deepEqual(msgs(parent({ workflowId: 'w2', inputs: { focus: 'x', mode: 'c', old: 'y' } })), [
+    ['error', 'inputs.mode', 'Mode must be one of a, b'],
+    ['warning', 'inputs.old', 'Review has no input old any more']
+  ])
+  // A template value for an enum is only checked when the step runs
+  assert.deepEqual(msgs({ ...parent({ workflowId: 'w2', inputs: { focus: 'x', mode: '{{ inputs.m }}' } }), inputs: [{ key: 'm', label: 'M', type: 'string', required: false }] }).filter((m) => m[1] === 'inputs.mode'), [])
+})
+
+test('references: a target that needs a worktree, from a run that may have none', () => {
+  const m = msgs(parent({ workflowId: 'w2', inputs: { focus: 'x' } }, { allowNoWorktree: true }))
+  assert.deepEqual(m, [['error', 'workflowId', 'Review runs on a worktree, and this run may have none: add Create worktree before it, or let Review run without one']])
+})
+
+test('references are not checked without the project\'s workflows', () => {
+  assert.deepEqual(validateWorkflow(parent({ workflowId: 'nope' }), workflowRefsOf({})).filter((p) => p.nodeId === 'run1'), [])
+  assert.deepEqual(referenceProblems(parent({ workflowId: 'w1' }).nodes, refs, 'w1').map((p) => p.message), ["a workflow can't start itself"])
 })

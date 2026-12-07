@@ -64,10 +64,10 @@ export function resolveWorkflow(project: Project, ref: unknown): Workflow {
  * `problems` names the project's references too (W6a: a deleted quick button or session type), as a save and the
  * editor do; `runnable` doesn't, as starting a run doesn't (the step naming one fails when it runs).
  */
-export function describeWorkflow(w: Workflow, settings: Project['settings']) {
+export function describeWorkflow(w: Workflow, settings: Project['settings'], workflows?: readonly Workflow[]) {
   const trigger = triggerOf(w)
   const graphErrors = validateWorkflow(w).filter((p) => p.severity === 'error')
-  const refErrors = referenceProblems(w.nodes, workflowRefsOf(settings)).filter((p) => p.severity === 'error')
+  const refErrors = referenceProblems(w.nodes, workflowRefsOf({ ...settings, ...(workflows ? { workflows } : {}) }), w.id).filter((p) => p.severity === 'error')
   const problems = [...graphErrors, ...refErrors].map((p) => (p.nodeId ? `${p.nodeId}: ${p.message}` : p.message))
   return {
     id: w.id,
