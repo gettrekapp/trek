@@ -123,6 +123,8 @@ export class WorkflowEngine {
   private readonly inFlight = new Map<string, NodeKind>()
   /** W6b: runId → its automatic return while it runs (settled() and notify wait for it) */
   private readonly returning = new Map<string, Promise<void>>()
+  /** Run workflow: ended runs whose waiting parents are woken once they are settled (their hold given back), not in end() */
+  private readonly parentsDeferred = new Set<string>()
   private stopped = false
 
   constructor(deps: EngineDeps) {
@@ -867,9 +869,10 @@ export class WorkflowEngine {
     }
     if (wait.kind === 'run') {
       // Run workflow: a child that ended before the wait began, or while the server was down, settles it now
+      // (one still holding a main checkout settles it once its automatic return is done: autoReturn wakes the parents)
       const child = this.deps.runs.get(run.projectId, wait.runId)
       if (!child) this.resume(run, { kind: 'run', status: 'gone' })
-      else if (!isActive(child)) this.resume(run, childEnd(child))
+      else if (childSettled(child) && !this.returning.has(child.id)) this.childEnded(run, child)
     }
     if (wait.kind === 'primary') {
       // W6b: its timer is its time limit (above); its turn comes from the poll and worktree changes
@@ -1041,6 +1044,8 @@ export class WorkflowEngine {
       if (held) void this.checkKey(primaryKey(run.projectId, held.repositoryId))
       // end() left the next queued run of the workflow to this (the step could still have changed the hold)
       this.startQueued(run.projectId, run.workflowId, keyOf(run))
+      // Run workflow: and its waiting parents
+      if (this.parentsDeferred.delete(run.id)) this.wakeParents(run)
     }
   }
 
@@ -1089,6 +1094,9 @@ export class WorkflowEngine {
           this.notify(ended)
           // The next queued run of its workflow (end() left it to this)
           this.startQueued(ended.projectId, ended.workflowId, keyOf(ended))
+          // Run workflow: its waiting parents go on now that it is settled (after a restart too: arm left them to this)
+          this.parentsDeferred.delete(ended.id)
+          this.wakeParents(ended)
         })
         .catch((err) => this.log(`[workflows] run ${ended.id}: ${messageOf(err)}`))
     )
@@ -1202,16 +1210,50 @@ export class WorkflowEngine {
     this.notify(run)
     // W6b: a run giving its main checkout back (or about to: a Promote or Return still in flight) lets the next queued
     // run of its workflow go once that is done (autoReturn or afterEndedMidStep starts it)
-    if (!this.returning.has(run.id) && !(midStep && run.primary)) this.startQueued(run.projectId, run.workflowId, keyOf(run))
+    const settling = this.returning.has(run.id) || (midStep && run.primary !== undefined)
+    if (!settling) this.startQueued(run.projectId, run.workflowId, keyOf(run))
     // W6b: a run that waited for a main checkout leaves its queue
     if (wait?.kind === 'primary') void this.checkKey(primaryKey(run.projectId, wait.repositoryId))
-    this.wakeParents(run)
+    // Run workflow: its waiting parents go on, once it has given its main checkout back (autoReturn or afterEndedMidStep
+    // wakes them then)
+    if (settling) this.parentsDeferred.add(run.id)
+    else this.wakeParents(run)
   }
 
-  /** Run workflow: the parents waiting on this run (now ended) go on */
-  private wakeParents(child: WorkflowRun): void {
-    for (const r of this.deps.runs.active()) {
-      if (r.projectId === child.projectId && r.status === 'waiting' && r.wait?.kind === 'run' && r.wait.runId === child.id) this.resume(r, childEnd(child))
+  /** Run workflow: the parents waiting on this run (ended and settled) go on. Never throws */
+  private wakeParents(stale: WorkflowRun): void {
+    try {
+      // Re-read: an automatic return may have moved it to another worktree
+      const child = this.deps.runs.get(stale.projectId, stale.id) ?? stale
+      for (const r of this.deps.runs.active()) {
+        if (r.projectId === child.projectId && r.status === 'waiting' && r.wait?.kind === 'run' && r.wait.runId === child.id) this.childEnded(r, child)
+      }
+    } catch (err) {
+      this.log(`[workflows] run ${stale.id}: could not wake the runs waiting on it: ${messageOf(err)}`)
+    }
+  }
+
+  /**
+   * Run workflow: `parent`'s child ended: it goes on with how. A parent whose worktree is gone (the child promoted it, and
+   * its return made a new one) follows the child to its worktree; one whose worktree is still there stays
+   */
+  private childEnded(parent: WorkflowRun, child: WorkflowRun): void {
+    if (parent.subject && child.subject && !this.worktreeExists(parent)) {
+      const from = parent.subject.worktreeId
+      parent.subject = { ...child.subject }
+      this.followSubject(parent, from)
+      // Saved before resume: resume re-reads the run from the store
+      this.save(parent)
+    }
+    this.resume(parent, childEnd(child))
+  }
+
+  /** Whether the run's subject worktree is still in its project (a gone project: no) */
+  private worktreeExists(run: WorkflowRun): boolean {
+    try {
+      return subjectWorktree(this.deps.projects.require(run.projectId), run.subject) !== undefined
+    } catch {
+      return false
     }
   }
 
@@ -1395,6 +1437,9 @@ export function runChain(run: Pick<WorkflowRun, 'workflowId' | 'startedByRun'>, 
   }
   return out
 }
+
+/** Run workflow: the child run has ended and holds no main checkout (an ended one still holding gives it back first) */
+const childSettled = (child: WorkflowRun): boolean => !isActive(child) && child.primary === undefined
 
 /** Run workflow: how a child run ended, as its parent's wait event */
 function childEnd(child: WorkflowRun): WaitEvent {

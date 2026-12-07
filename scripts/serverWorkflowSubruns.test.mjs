@@ -86,25 +86,31 @@ const settle = async () => { for (let i = 0; i < 20; i++) await new Promise((r) 
 const until = async (fn, what) => { for (let i = 0; i < 500; i++) { if (fn()) return; await new Promise((r) => setImmediate(r)) } assert.fail(`never: ${what}`) }
 const SUBJECT = { repositoryId: 'r1', worktreeId: 'wt1' }
 
-function setup(workflows) {
+const row = (id, path, branch, isMain = false) => ({ id, name: branch, path, branch, isMain, loaded: true, sessions: [] })
+
+/** `env(projects)`: more of the fake env (a promote and demote) */
+function setup(workflows, { env: more } = {}) {
   const project = {
     id: 'p1', name: 'Demo', globalSessions: [], workflows, settings: {},
-    repositories: [{ id: 'r1', name: 'app', path: '/repo', branchData: {}, worktrees: [{ id: 'wt1', name: 'x', path: '/x', branch: 'x', isMain: false, loaded: true, sessions: [] }] }]
+    repositories: [{ id: 'r1', name: 'app', path: '/repo', branchData: {}, worktrees: [row('main1', '/repo', 'main', true), row('wt1', '/x', 'x')] }]
   }
   const projects = new ProjectState({ hub: new TopicHub(), store: { save() {}, remove() {} }, onSummariesChange() {} }, [project])
   const runs = new WorkflowRunStore(tempDir())
   let clock = 1_000
   const timers = []
+  const shells = []
   const env = {
     now: () => clock, branchState: async () => 'none', call: async () => null, startSession: () => 's1',
-    sessionStatus: () => ({ status: 'done', running: true }), shell: async () => ({ exitCode: 0, stdout: '', stderr: '', timedOut: false })
+    sessionStatus: () => ({ status: 'done', running: true }),
+    shell: async (_command, cwd) => { shells.push(cwd); return { exitCode: 0, stdout: '', stderr: '', timedOut: false } },
+    ...(more ? more(projects) : {})
   }
   let ids = 0
   const make = () => new WorkflowEngine({
     projects, runs, env, handlers: NODE_HANDLERS, newId: () => `run${++ids}`, log: () => {},
     timers: { set: (fn, ms) => { const t = { fn, at: clock + ms }; timers.push(t); return t }, clear: (t) => { t.cleared = true } }
   })
-  const s = { engine: make(), runs, env }
+  const s = { engine: make(), runs, env, projects, shells }
   s.tick = async (ms) => { clock += ms; for (const t of timers.filter((x) => !x.cleared && !x.fired && x.at <= clock)) { t.fired = true; t.fn() } await settle() }
   s.restart = () => { s.engine.stop(); s.engine = make(); s.engine.recover() }
   s.run = (id) => runs.get('p1', id)
@@ -271,4 +277,121 @@ test('engine: a waiting step refuses while the run holds a main checkout', async
   await until(() => s.run(id).status === 'failed', 'the step refused')
   assert.match(s.run(id).error, /Return from primary first/)
   assert.equal(s.childOf(id), undefined)
+})
+
+/**
+ * A fake git for Promote / Return (as serverWorkflowPrimary.test.mjs's): promote removes the worktree and puts its
+ * branch in main1; demote, once `gate` resolves, adds `<branch>-back` at /wt/<branch>
+ */
+function promoteEnv(git) {
+  return (projects) => ({
+    primaryFree: async () => git.main === 'main',
+    async promote(_p, worktreeId) {
+      let branch = ''
+      projects.apply('p1', (d) => {
+        const repo = d.repositories[0]
+        branch = repo.worktrees.find((w) => w.id === worktreeId).branch
+        repo.worktrees.find((w) => w.isMain).branch = branch
+        repo.worktrees = repo.worktrees.filter((w) => w.id !== worktreeId)
+      })
+      git.main = branch
+      return { mainWorktreeId: 'main1', branch, moved: [], notes: [] }
+    },
+    async demote(_p, _repositoryId, branch) {
+      git.demoting = true
+      await git.gate
+      const id = `${branch}-back`
+      projects.apply('p1', (d) => {
+        const repo = d.repositories[0]
+        repo.worktrees.push(row(id, `/wt/${branch}`, branch))
+        repo.worktrees.find((w) => w.isMain).branch = 'main'
+      })
+      git.main = 'main'
+      return { worktreeId: id, path: `/wt/${branch}`, moved: [], notes: [] }
+    }
+  })
+}
+
+test('engine: a child that promotes the worktree: its waiting parent goes on after the return, in the returned worktree', async () => {
+  let open
+  const git = { main: 'main', demoting: false, gate: new Promise((r) => { open = r }) }
+  const s = setup([
+    wf('w1', 'Triage', [node('run1', 'action.runWorkflow', { workflowId: 'w2', wait: true }), node('sh', 'action.shell', { command: 'ls' }), ask('after')]),
+    wf('w2', 'Ship', [node('pr', 'action.promote')])
+  ], { env: promoteEnv(git) })
+  const id = s.start()
+  await until(() => git.demoting, 'the child gives the main checkout back')
+  const childId = s.childOf(id)
+  assert.equal(s.run(childId).status, 'succeeded')
+  await settle()
+  // The child ended, but it is still returning: the parent waits
+  assert.equal(s.run(id).wait?.kind, 'run')
+  open()
+  await until(() => s.run(id).wait?.kind === 'decision', 'the parent went on')
+  assert.deepEqual(s.run(childId).subject, { repositoryId: 'r1', worktreeId: 'x-back' })
+  assert.deepEqual(s.run(id).subject, { repositoryId: 'r1', worktreeId: 'x-back' })
+  assert.equal(s.run(id).concurrencyKey, 'wt1')
+  assert.deepEqual(s.shells, ['/wt/x'])
+  assert.equal(s.run(id).steps.filter((x) => x.nodeId === 'run1').length, 1)
+  assert.equal(s.run(id).steps.find((x) => x.nodeId === 'run1').outputs.status, 'succeeded')
+})
+
+test('engine: a parent whose worktree is still there stays on it whatever worktree its child ended on', async () => {
+  const s = setup([
+    wf('w1', 'Triage', [node('run1', 'action.runWorkflow', { workflowId: 'w2', wait: true }), node('sh', 'action.shell', { command: 'ls' }), ask('after')]),
+    wf('w2', 'Review', [ask()])
+  ])
+  const id = s.start()
+  await until(() => s.run(id).wait?.kind === 'run', 'the run wait')
+  const childId = s.childOf(id)
+  await until(() => s.run(childId).wait?.kind === 'decision', 'the child waits')
+  // As if the child had moved to a worktree it created
+  s.projects.apply('p1', (d) => { d.repositories[0].worktrees.push(row('wt2', '/y', 'y')) })
+  s.runs.save({ ...s.run(childId), subject: { repositoryId: 'r1', worktreeId: 'wt2' } })
+  s.answer(childId, 'no')
+  await until(() => s.run(id).wait?.kind === 'decision', 'the parent went on')
+  assert.deepEqual(s.run(id).subject, SUBJECT)
+  assert.deepEqual(s.shells, ['/x'])
+})
+
+test('engine: cancelling a grandparent cancels down the chain of waited runs, each with its note', async () => {
+  const s = setup([
+    wf('w1', 'Top', [node('run1', 'action.runWorkflow', { workflowId: 'w2', wait: true })]),
+    wf('w2', 'Middle', [node('run1', 'action.runWorkflow', { workflowId: 'w3', wait: true })]),
+    wf('w3', 'Bottom', [ask()])
+  ])
+  const id = s.start('w1')
+  await until(() => s.all().some((r) => r.workflowId === 'w3' && r.wait?.kind === 'decision'), 'the grandchild waits')
+  const mid = s.childOf(id)
+  const low = s.childOf(mid)
+  s.engine.cancel('p1', id)
+  assert.deepEqual([id, mid, low].map((r) => s.run(r).status), ['cancelled', 'cancelled', 'cancelled'])
+  assert.deepEqual(s.run(mid).notes, ['Cancelled with its Top run'])
+  assert.deepEqual(s.run(low).notes, ['Cancelled with its Middle run'])
+})
+
+test('engine: recover(): a child interrupted on restart wakes its waiting parent listed after it, once', async () => {
+  const s = setup([
+    wf('w1', 'Triage', [node('run1', 'action.runWorkflow', { workflowId: 'w2', wait: true }), ask('after')]),
+    wf('w2', 'Review', [ask(), node('sh', 'action.shell', { command: 'ls' })])
+  ])
+  const id = s.start()
+  await until(() => s.run(id).wait?.kind === 'run', 'the run wait')
+  const childId = s.childOf(id)
+  await until(() => s.run(childId).wait?.kind === 'decision', 'the child waits')
+  s.engine.stop()
+  // The child was in its shell step when the server stopped, and is listed first
+  const child = s.run(childId)
+  delete child.wait
+  child.steps.at(-1).status = 'succeeded'
+  child.steps.at(-1).port = 'ok'
+  child.steps.push({ nodeId: 'sh', kind: 'action.shell', status: 'running', startedAt: 500 })
+  s.runs.save({ ...child, status: 'running', startedAt: 500 })
+  s.restart()
+  await until(() => s.run(id).wait?.kind === 'decision', 'the parent went on')
+  assert.equal(s.run(childId).status, 'failed')
+  const parent = s.run(id)
+  assert.equal(parent.steps.filter((x) => x.nodeId === 'run1').length, 1)
+  assert.deepEqual(parent.steps.map((x) => x.nodeId), ['t', 'run1', 'after'])
+  assert.equal(parent.steps.find((x) => x.nodeId === 'run1').outputs.status, 'failed')
 })
