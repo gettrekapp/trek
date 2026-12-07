@@ -318,7 +318,8 @@ test('worktree.demote: the branch and its work go to a new worktree, the main ch
   assert.equal(plan.result.branch, 'feat')
   assert.equal(plan.result.mainBranch, 'main')
   assert.equal(plan.result.worktreePath, s.path)
-  assert.deepEqual(plan.result.sessions.map((x) => [x.title, x.carried]), [['Main Claude', true], ['Claude 1', true], ['Codex main', false]])
+  // Main Claude was in the main checkout before feat came in: it belongs to main and stays.
+  assert.deepEqual(plan.result.sessions.map((x) => [x.title, x.carried, x.kept ?? false]), [['Main Claude', false, true], ['Claude 1', true, false], ['Codex main', false, false]])
   const r = await s.call('worktree.demote', { projectId: s.projectId, repoId: s.repoId })
   assert.equal(r.ok, true, JSON.stringify(r))
   assert.equal(branchOf(s.app), 'main')
@@ -328,11 +329,10 @@ test('worktree.demote: the branch and its work go to a new worktree, the main ch
   const rows = s.repo().worktrees
   const created = rows.find((w) => w.id === r.result.worktreeId)
   assert.ok(created && !created.isMain)
-  assert.deepEqual(created.sessions.map((x) => x.id).sort(), [CLAUDE_ID, MAIN_ID].sort())
-  assert.deepEqual(rows.find((w) => w.isMain).sessions.map((x) => x.id), ['codex-main'])
+  assert.deepEqual(created.sessions.map((x) => x.id), [CLAUDE_ID])
+  assert.deepEqual(rows.find((w) => w.isMain).sessions.map((x) => x.id), [MAIN_ID, 'codex-main'])
   assert.equal(created.review.comments.length, 1)
   assert.equal(rows.find((w) => w.isMain).review, undefined)
-  assert.ok(existsSync(join(projectDir(s.path), `${MAIN_ID}.jsonl`)) || !existsSync(join(projectDir(s.app), `${MAIN_ID}.jsonl`)))
   assert.ok(existsSync(join(projectDir(s.path), `${CLAUDE_ID}.jsonl`)))
 })
 
