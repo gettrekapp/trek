@@ -599,6 +599,6 @@ test('Run workflow: result text, the child run to open, and the parent run link'
   assert.equal(stepSheet(run, 0).childRunId, 'c1')
   assert.equal(stepSheet(run, 1).childRunId, null)
   const child = { ...run, startedByRun: { runId: 'p1', nodeId: 'sub', workflowId: 'wf0', workflowName: 'Triage' } }
-  assert.deepEqual(runHeader(child, PROJECT, NOW).parent, { runId: 'p1', label: 'Started by Triage — open that run' })
+  assert.deepEqual(runHeader(child, PROJECT, NOW).parent, { runId: 'p1', label: 'Open the Triage run' })
   assert.equal(runHeader(run, PROJECT, NOW).parent, null)
 })

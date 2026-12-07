@@ -449,7 +449,7 @@ export function runHeader(run: WorkflowRun, project: Repos | null, now: number):
     status: runWords(run.status),
     line: `${startedByText(run)} · ${ago(run.startedAt, now)}`,
     cancellable: isActiveStatus(run.status),
-    parent: run.startedByRun ? { runId: run.startedByRun.runId, label: `Started by ${run.startedByRun.workflowName} — open that run` } : null
+    parent: run.startedByRun ? { runId: run.startedByRun.runId, label: `Open the ${run.startedByRun.workflowName} run` } : null
   }
 }
 

@@ -123,8 +123,8 @@ export class WorkflowEngine {
   private readonly inFlight = new Map<string, NodeKind>()
   /** W6b: runId → its automatic return while it runs (settled() and notify wait for it) */
   private readonly returning = new Map<string, Promise<void>>()
-  /** Run workflow: ended runs whose waiting parents are woken once they are settled (their hold given back), not in end() */
-  private readonly parentsDeferred = new Set<string>()
+  /** Run workflow: ended run id → its project, for runs whose waiting parents are woken once they are settled (their hold given back), not in end() */
+  private readonly parentsDeferred = new Map<string, string>()
   private stopped = false
 
   constructor(deps: EngineDeps) {
@@ -528,6 +528,7 @@ export class WorkflowEngine {
     for (const [runId, c] of [...this.readCache]) if (c.projectId === projectId) this.readCache.delete(runId)
     for (const [key] of [...this.taking]) if (key.startsWith(`${projectId}\n`)) this.taking.delete(key)
     for (const [runId, w] of [...this.woken]) if (w.projectId === projectId) this.woken.delete(runId)
+    for (const [runId, p] of [...this.parentsDeferred]) if (p === projectId) this.parentsDeferred.delete(runId)
     for (const key of [...this.freeFailed]) if (key.startsWith(`${projectId}\n`)) this.freeFailed.delete(key)
   }
 
@@ -1216,7 +1217,7 @@ export class WorkflowEngine {
     if (wait?.kind === 'primary') void this.checkKey(primaryKey(run.projectId, wait.repositoryId))
     // Run workflow: its waiting parents go on, once it has given its main checkout back (autoReturn or afterEndedMidStep
     // wakes them then)
-    if (settling) this.parentsDeferred.add(run.id)
+    if (settling) this.parentsDeferred.set(run.id, run.projectId)
     else this.wakeParents(run)
   }
 
