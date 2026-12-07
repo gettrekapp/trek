@@ -369,6 +369,8 @@ export const CAPABILITY = {
    * an open decision, and the findings note on Start agent / Start agents' first messages
    */
   workflowReviewLoops: 'workflowReviewLoops',
+  /** Run workflow steps (`action.runWorkflow`, the `run` wait, `WorkflowRun.startedByRun`, `trigger.by` `workflow`) */
+  workflowSubruns: 'workflowSubruns',
   /** Tasks: `task.save`, `task.setCompleted`, `task.setArchived`, `task.delete`, `task.reorder`, `task.start`, `Project.tasks` and the `tasksEnabled` setting */
   tasks: 'tasks',
   /** `plugins.install` and `plugins.remove`: a client may install a plugin on the server, or remove one (theme plugins) */

@@ -36,6 +36,8 @@ import { CAPABILITY } from '../../src/shared/protocolV2.ts'
  * watch), and `workflow.ticketSearchProviders`.
  * `workflowReviewLoops` (W8): Create worktree's `source` / `pr` and `created` / `pr` outputs, `steps.<id>.passes`, agent
  * waits that hold on an open decision, and the findings note.
+ * `workflowSubruns`: Run workflow steps (`action.runWorkflow`, the `run` wait, `WorkflowRun.startedByRun`, `trigger.by` `workflow`). A
+ * client without it doesn't offer the step.
  * `tasks`: `task.*`, `Project.tasks` and the `tasksEnabled` setting.
  * `history`: `history.list` and the
  * `history.added` event, the worktree history. `projectHistory` (All History): `history.list`'s
@@ -72,6 +74,7 @@ export const STATIC_CAPABILITIES: readonly string[] = [
   CAPABILITY.workflowFindings,
   CAPABILITY.workflowExtras,
   CAPABILITY.workflowReviewLoops,
+  CAPABILITY.workflowSubruns,
   CAPABILITY.tasks,
   CAPABILITY.history,
   CAPABILITY.projectHistory,

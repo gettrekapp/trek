@@ -4,6 +4,9 @@ import assert from 'node:assert/strict'
 import { NODE_DEFS, portsOf } from '../src/shared/workflows/registry.ts'
 import { STEP_DOCS } from '../src/shared/workflows/stepDocs.ts'
 import { childInputs, runWorkflowTargetOf } from '../src/shared/workflows/subruns.ts'
+import { CAPABILITY } from '../src/shared/protocolV2.ts'
+import { STATIC_CAPABILITIES } from '../server/src/capabilities.ts'
+import { FEATURE_NAMES } from '../src/renderer/src/backendFeatures.ts'
 import { startedByText } from '../src/shared/workflows/runs.ts'
 import { RUN_BY, MAX_RUN_CHAIN } from '../src/shared/model/workflows.ts'
 import { validateWorkflow, workflowRefsOf, referenceProblems } from '../src/shared/workflows/validate.ts'
@@ -121,4 +124,10 @@ test('references: a target that needs a worktree, from a run that may have none'
 test('references are not checked without the project\'s workflows', () => {
   assert.deepEqual(validateWorkflow(parent({ workflowId: 'nope' }), workflowRefsOf({})).filter((p) => p.nodeId === 'run1'), [])
   assert.deepEqual(referenceProblems(parent({ workflowId: 'w1' }).nodes, refs, 'w1').map((p) => p.message), ["a workflow can't start itself"])
+})
+
+test('the workflowSubruns capability is offered and is a client feature', () => {
+  assert.equal(CAPABILITY.workflowSubruns, 'workflowSubruns')
+  assert.ok(STATIC_CAPABILITIES.includes('workflowSubruns'))
+  assert.ok(FEATURE_NAMES.includes('workflowSubruns'))
 })
