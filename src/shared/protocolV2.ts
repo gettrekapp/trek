@@ -500,6 +500,8 @@ export interface MethodParamsV2 {
     branch: string
     createBranch: boolean
     path?: string
+    /** Not with `path`: the new folder's name, next to the repo; one already there falls back to <repo>-<branch> */
+    name?: string
     fromPr?: number
     /** The PR's link: its provider names the ref `fromPr` fetches (`prResolve`) */
     prUrl?: string

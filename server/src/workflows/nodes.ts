@@ -891,6 +891,12 @@ async function decide(ctx: NodeRunContext): Promise<NodeResult> {
   return leave(answer, 'jev', (low) => ({ provider: 'jev', ...(answer.probabilities ? { probabilities: answer.probabilities } : {}), usage, lowConfidence: low, state }))
 }
 
+/** A Create worktree step's folder: the branch's last part; a bare number (pr/8) or none keeps the whole branch, / as - */
+export function worktreeFolderName(branch: string): string {
+  const leaf = branch.split('/').filter(Boolean).at(-1) ?? ''
+  return leaf === '' || /^\d+$/.test(leaf) ? branch.replace(/\/+/g, '-') : leaf
+}
+
 export const NODE_HANDLERS: Record<NodeKind, NodeHandler> = {
   'trigger.manual': { run: next },
   // W3a: an event trigger only starts the run; its event's fields are the run's trigger values
@@ -921,8 +927,9 @@ export const NODE_HANDLERS: Record<NodeKind, NodeHandler> = {
         if (gone) throw new StepError(`${branch} is checked out in a worktree that is missing (${gone.path}): restore it or remove it in Trek first`)
       }
       const reason = reasonOf(ctx)
-      const create = async (params: Record<string, unknown>): Promise<string> =>
-        ((await ctx.env.call(ctx.project.id, 'worktree.create', { repoId: repositoryId, ...params }, reason)) as { worktreeId: string }).worktreeId
+      // The folder is named for the branch's last part (feature/eng-3150-tester → eng-3150-tester)
+      const create = async (params: { branch: string } & Record<string, unknown>): Promise<string> =>
+        ((await ctx.env.call(ctx.project.id, 'worktree.create', { repoId: repositoryId, ...params, name: worktreeFolderName(params.branch) }, reason)) as { worktreeId: string }).worktreeId
       const done = (worktreeId: string, branch: string, created: boolean, used: string, pr: string | null, input: Record<string, unknown>): NodeResult => ({
         port: 'next', inputs: { repositoryId, ...input, used }, outputs: { worktreeId, branch, created, pr }, subject: { repositoryId, worktreeId }
       })
