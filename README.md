@@ -171,7 +171,7 @@ run or delete something outside the sandbox, so they always ask for your approva
 whatever `POLICY.json` says: `start_session`, `restart_session`, `send_prompt`, `send_keys`, `start_stack`,
 `create_worktree`, `load_worktree`, `remove_worktree`, `save_session_type`,
 `delete_session_type`, `save_automation`, `delete_automation`, `run_automation`,
-`run_workflow`, `cancel_workflow_run`, `answer_workflow_decision`, `save_workflow`, `delete_workflow` (an agent's workflow is saved off: the user turns it on), and the
+`run_workflow`, `cancel_workflow_run`, `answer_workflow_decision`, `save_workflow`, `delete_workflow` (an agent's new workflow is saved off: the user turns it on), and the
 iOS Simulator tools that act on a device: `sim_boot`, `sim_shutdown`, `sim_use_own_device`,
 `sim_tap`, `sim_swipe`, `sim_type`, `sim_press`, `sim_open_url`, `sim_install_app`,
 `sim_launch_app`. The ones that only look (`sim_device`, `sim_screenshot`,

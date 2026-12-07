@@ -52,7 +52,7 @@ const FREE_TOOLS = new Set([
  * Trek tools that run or delete something outside the bot's OS sandbox: a worktree session (start, restart,
  * prompt, keys), a stack's scripts, a worktree's setup or removal, a session type that later sessions run,
  * an automation (a prompt that runs unattended, now or on a schedule), a workflow run (W4a: starting one, which
- * runs its commands and agents; cancelling one; answering its decision, which lets it go on), a workflow's definition (saving one, which runs when the user turns it on or already has; deleting one), or the sim plugin's tools that
+ * runs its commands and agents; cancelling one; answering its decision, which lets it go on), a workflow's definition (saving one, which runs once the user turns it on (or at once, for an update to a workflow that is already on); deleting one), or the sim plugin's tools that
  * act on a simulator (iOS Simulator S4: booting, input, opening URLs, installing and launching apps). They
  * always need the user's approval: POLICY.json can't make them free. `enqueue_prompt` stays free.
  */
