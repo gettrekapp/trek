@@ -30,3 +30,12 @@ test('W8: Create worktree outputs and the templates it renders', () => {
   assert.deepEqual(def.expressions({ source: 'pr', pr: '{{ inputs.pr }}', branch: 'ignored' }), [{ field: 'pr', kind: 'template', text: '{{ inputs.pr }}' }])
   assert.deepEqual(def.expressions({ branch: 'fix/{{ ticket.id }}' }), [{ field: 'branch', kind: 'template', text: 'fix/{{ ticket.id }}' }])
 })
+
+import { nodeSummary } from '../src/renderer/src/workflows.ts'
+
+test('W8: the Create worktree card says what it checks out', () => {
+  const n = (config) => ({ id: 'mk', kind: 'action.createWorktree', position: { x: 0, y: 0 }, config })
+  assert.equal(nodeSummary(n({ repositoryId: 'r1', branch: 'fix/{{ ticket.id }}' })), 'fix/{{ ticket.id }}')
+  assert.equal(nodeSummary(n({ repositoryId: 'r1', source: 'pr', pr: '{{ inputs.pr }}' })), 'PR {{ inputs.pr }}')
+  assert.equal(nodeSummary(n({ repositoryId: 'r1', source: 'pr' })), 'No pull request yet')
+})
