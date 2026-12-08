@@ -1,0 +1,86 @@
+// Worker servers: the home project as published, with each worker's worktrees appended to the
+// matching repository (approach A, spec section 2). Pure: home's own state is never changed.
+import type { Project, ServerLoad, Session, WorkerStatus, Worktree } from '../../../src/shared/model/types'
+import { encodePtyId } from './ptyIds.ts'
+
+/** What home knows about one attached worker, for one home project. */
+export interface WorkerView {
+  workerId: string
+  name: string
+  /** Its runtime index, for pty ids */
+  index: number
+  /** The worker project's mirrored tree, or null before the first snapshot */
+  project: Project | null
+  /** The link is down: rows are the last known state */
+  offline: boolean
+  /** Home repository id → the worker project's repository id */
+  repoMap: Record<string, string>
+  status: WorkerStatus
+}
+
+function overlaySession(s: Session, index: number): Session {
+  return s.ptyId ? { ...s, ptyId: encodePtyId(index, s.ptyId) } : s
+}
+
+function overlayRow(w: Worktree, view: WorkerView): Worktree {
+  return {
+    ...w,
+    sessions: w.sessions.map((s) => overlaySession(s, view.index)),
+    server: { id: view.workerId, name: view.name },
+    ...(view.offline ? { serverOffline: true } : {})
+  }
+}
+
+/** The project to publish. With no workers attached, `project` itself. */
+export function composeProject(project: Project, views: readonly WorkerView[], homeLoad: ServerLoad | undefined): Project {
+  if (!project.workers || project.workers.length === 0) return project
+  const workerStatus: Record<string, WorkerStatus> = {}
+  for (const v of views) workerStatus[v.workerId] = v.status
+  return {
+    ...project,
+    workerStatus,
+    ...(homeLoad ? { homeLoad } : {}),
+    repositories: project.repositories.map((repo) => {
+      const extra: Worktree[] = []
+      for (const v of views) {
+        const workerRepoId = v.repoMap[repo.id]
+        const workerRepo = workerRepoId ? v.project?.repositories.find((r) => r.id === workerRepoId) : undefined
+        if (!workerRepo) continue
+        for (const w of workerRepo.worktrees) if (!w.isMain) extra.push(overlayRow(w, v))
+      }
+      return extra.length === 0 ? repo : { ...repo, worktrees: [...repo.worktrees, ...extra] }
+    })
+  }
+}
+
+export interface WorktreeOwner {
+  workerId: string
+  /** The worker project's repository id */
+  repoId: string
+  homeRepoId: string
+}
+
+export interface OwnershipIndex {
+  worktrees: Map<string, WorktreeOwner>
+  /** Session id → worker id */
+  sessions: Map<string, string>
+}
+
+/** Who owns each worker worktree and session (ids are the worker's own; ptys go by `decodePtyId`). */
+export function ownershipIndex(views: readonly WorkerView[]): OwnershipIndex {
+  const worktrees = new Map<string, WorktreeOwner>()
+  const sessions = new Map<string, string>()
+  for (const v of views) {
+    if (!v.project) continue
+    for (const [homeRepoId, repoId] of Object.entries(v.repoMap)) {
+      const repo = v.project.repositories.find((r) => r.id === repoId)
+      if (!repo) continue
+      for (const w of repo.worktrees) {
+        if (w.isMain) continue
+        worktrees.set(w.id, { workerId: v.workerId, repoId, homeRepoId })
+        for (const s of w.sessions) sessions.set(s.id, v.workerId)
+      }
+    }
+  }
+  return { worktrees, sessions }
+}
