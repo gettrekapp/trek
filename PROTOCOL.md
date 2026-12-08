@@ -2318,7 +2318,8 @@ have finished: the run stays at one step with one wait (there are no parallel pa
     the step `couldn't close <session title or id>: <message>`, with `outputs.closed` counting those before it.
     `inputs` is `{from}`; `outputs` `{closed}`. It needs no worktree (a Global session closes too) and doesn't wait.
     Closing emits `session.closed`, which a wait reads as `exited`; a reuse step that runs after it starts new sessions
-    (rule above: they are gone). Its checks are Work through findings' on `from`.
+    (rule above: they are gone). A `from` naming another kind, or a step that doesn't run before it on every path, is a
+    problem: `Close sessions needs <id> to be a Start agent, Start agents or Work through findings step that runs before it on every path`.
 - Cancelling the run leaves its agents running, as Start agent's.
 
 **Findings** (`workflowFindings`). An agent a workflow started reports what it found with the MCP tool `report_finding`;
