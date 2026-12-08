@@ -16,8 +16,11 @@ export type NoteNode = Node<NoteCardData, 'note'>
 export type FrameNode = Node<FrameCardData, 'frame'>
 
 export interface BoardActions {
-  /** Apply `edit` to the canvas's current graph; `coalesce` joins typing into one undo step */
-  change(edit: (g: Graph) => Graph, coalesce?: string): void
+  /**
+   * Apply `edit` to the canvas's current graph; `coalesce` joins typing into one undo step (`held`: however
+   * long the pauses, so the key must be new for each edit session)
+   */
+  change(edit: (g: Graph) => Graph, coalesce?: string, held?: boolean): void
   /** The flow id whose text is being edited (a new note or frame starts in edit) */
   editing: string | null
   setEditing(flowId: string | null): void
@@ -55,10 +58,23 @@ function BoardBar({ flowId, color, label }: { flowId: string; color: BoardColor;
   )
 }
 
-/** Whether this card's text is being edited, and the calls that start and end it */
-function useInPlace(flowId: string): { editing: boolean; start(): void; stop(): void } {
+let editSeq = 0
+
+/**
+ * Whether this card's text is being edited, the calls that start and end it, and the edit's coalesce key:
+ * new each time an edit starts, so one edit (pauses and all) is one undo step and the next is another
+ */
+function useInPlace(flowId: string): { editing: boolean; key: string; start(): void; stop(): void } {
   const board = useBoard()
-  return { editing: board.editing === flowId, start: () => board.setEditing(flowId), stop: () => board.setEditing(null) }
+  const editing = board.editing === flowId
+  const [key, setKey] = useState(flowId)
+  const [was, setWas] = useState(false)
+  if (editing !== was) {
+    // Set during render (React's "adjust state when a prop changes"), so the first keystroke already has it
+    setWas(editing)
+    if (editing) setKey(`${flowId}:${++editSeq}`)
+  }
+  return { editing, key, start: () => board.setEditing(flowId), stop: () => board.setEditing(null) }
 }
 
 /** The field's own copy of `value`, reset whenever the graph's copy changes */
@@ -100,7 +116,7 @@ export function BoardNoteCard({ data, selected }: NodeProps<NoteNode>): React.JS
           value={typed}
           onChange={(e) => {
             setTyped(e.target.value)
-            board.change((g) => setNoteText(g, data.boardId, e.target.value), flowId)
+            board.change((g) => setNoteText(g, data.boardId, e.target.value), edit.key, true)
           }}
           onBlur={edit.stop}
           onKeyDown={(e) => {
@@ -142,7 +158,7 @@ export function BoardFrameCard({ data, selected }: NodeProps<FrameNode>): React.
             value={typed}
             onChange={(e) => {
               setTyped(e.target.value)
-              board.change((g) => setFrameLabel(g, data.boardId, e.target.value), flowId)
+              board.change((g) => setFrameLabel(g, data.boardId, e.target.value), edit.key, true)
             }}
             onBlur={edit.stop}
             onKeyDown={(e) => {

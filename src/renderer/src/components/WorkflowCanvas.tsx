@@ -52,7 +52,8 @@ interface Props {
   onSelect(id: string | null): void
   /** A card was clicked, selected already or not (onSelect only tells of a selection that changed) */
   onNodeClick?(id: string): void
-  onChange(next: Graph, coalesce?: string): void
+  /** `coalesce` / `held`: as canvasSession's change (typing into one field is one undo step) */
+  onChange(next: Graph, coalesce?: string, held?: boolean): void
   /**
    * A double-click on the empty canvas. `at`: the raw cursor point in flow coordinates (not a card's
    * top-left; the editor places the new step from it with freeSpot); `screen`: the cursor on screen.
@@ -165,7 +166,7 @@ export function WorkflowCanvas({ graph, problems, readOnly, visible, focus, onSe
 
   // The board's cards edit the current graph through this; `editing`: the card whose text is being typed
   const [editing, setEditing] = useState<string | null>(null)
-  const boardActions = useMemo<BoardActions>(() => ({ change: (edit, coalesce) => onChange(edit(current.current), coalesce), editing, setEditing }), [onChange, editing])
+  const boardActions = useMemo<BoardActions>(() => ({ change: (edit, coalesce, held) => onChange(edit(current.current), coalesce, held), editing, setEditing }), [onChange, editing])
   /** Measured step sizes, for wrapping steps in a frame and for a frame's members */
   const stepSizes = useCallback(
     (): Map<string, BoardSize> =>
