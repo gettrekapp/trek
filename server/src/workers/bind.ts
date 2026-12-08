@@ -131,6 +131,9 @@ export const bindHandlers = {
     if (homeTools && toolBridges && caller && sendEvent) {
       const instructions = typeof p.homeInstructions === 'string' ? p.homeInstructions.slice(0, MAX_INSTRUCTIONS) : ''
       toolBridges.bind(projectId, { caller, send: sendEvent }, homeTools, instructions)
+    } else if (homeTools === undefined && toolBridges) {
+      // A re-bind without home's tools (home went back to an older version): the agents use this server's MCP.
+      toolBridges.forget(projectId)
     }
     const project = ctx.projects.require(projectId)
     const idOf = (path: string): string | null => project.repositories.find((r) => realOrResolved(r.path) === realOrResolved(path))?.id ?? null
@@ -144,9 +147,9 @@ export const bindHandlers = {
     const projectId = requireId(p.projectId, 'projectId')
     const callId = requireId(p.callId, 'callId')
     if (!ctx.projects.require(projectId).workerOf) throw codedError('NOT_FOUND', `No worker project with id "${projectId}"`)
-    const hasResult = 'result' in p
+    // Neither is a null result: JSON drops `result: undefined`.
     const hasError = p.error !== undefined
-    if (hasResult === hasError) throw codedError('BAD_REQUEST', 'exactly one of result and error')
+    if ('result' in p && hasError) throw codedError('BAD_REQUEST', 'exactly one of result and error')
     let error: { code: string; message: string } | undefined
     if (hasError) {
       if (!isRecord(p.error)) throw codedError('BAD_REQUEST', 'error must be an object')
@@ -157,7 +160,7 @@ export const bindHandlers = {
       if (message.length > MAX_ERROR_MESSAGE) throw codedError('BAD_REQUEST', `error.message must be at most ${MAX_ERROR_MESSAGE} characters`)
       error = { code, message }
     }
-    const answered = ctx.toolBridges?.result(ctx.caller ?? '', error ? { projectId, callId, error } : { projectId, callId, result: p.result })
+    const answered = ctx.toolBridges?.result(ctx.caller ?? '', error ? { projectId, callId, error } : { projectId, callId, result: p.result ?? null })
     if (!answered) throw codedError('BAD_REQUEST', 'no such call on this connection')
     return null
   }

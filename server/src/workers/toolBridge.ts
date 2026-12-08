@@ -17,11 +17,18 @@ function aborted(): Error {
 
 const MAX_TOOLS = 300
 const MAX_TOOLS_JSON = 1024 * 1024
+/** Closed connections remembered, so a bind that finishes after its connection closed stores none */
+const MAX_DROPPED = 10_000
+
+function notConnected(): Error {
+  return codedError('NOT_CONNECTED', 'the home server is not connected: its tools are not available now')
+}
 
 export interface BridgeConnection {
   /** The connection's id (`V2Context.caller`) */
   caller: string
-  send(event: string, payload: unknown): void
+  /** False when the frame did not go out (the connection is closed). */
+  send(event: string, payload: unknown): boolean
 }
 
 interface Binding {
@@ -64,6 +71,8 @@ export function checkHomeTools(value: unknown): BridgedToolWire[] {
 export class ToolBridges {
   private readonly bindings = new Map<string, Binding>()
   private readonly pending = new Map<string, Pending>()
+  /** Callers already dropped, oldest first (a Set keeps insertion order) */
+  private readonly dropped = new Set<string>()
   private readonly callMs: number
   private readonly newId: () => string
 
@@ -74,11 +83,14 @@ export class ToolBridges {
 
   /** worker.bind from `connection` with home's tools: later calls in `projectId` go to it. */
   bind(projectId: string, connection: BridgeConnection, tools: BridgedToolWire[], instructions: string): void {
-    this.bindings.set(projectId, { connection, tools, instructions })
+    // The bind awaited git: its connection may have closed meanwhile. Keep the tools, so agents get "not connected".
+    this.bindings.set(projectId, { connection: this.dropped.has(connection.caller) ? null : connection, tools, instructions })
   }
 
   /** A connection closed: its open calls fail; its projects keep home's tool list but have no one to answer. */
   drop(caller: string): void {
+    this.dropped.add(caller)
+    if (this.dropped.size > MAX_DROPPED) this.dropped.delete(this.dropped.values().next().value as string)
     for (const [callId, p] of this.pending) {
       if (p.caller !== caller) continue
       this.settle(callId)
@@ -87,9 +99,14 @@ export class ToolBridges {
     for (const b of this.bindings.values()) if (b.connection?.caller === caller) b.connection = null
   }
 
-  /** The project was deleted on this worker. */
+  /** The project was deleted on this worker, or re-bound without home's tools: its open calls fail. */
   forget(projectId: string): void {
     this.bindings.delete(projectId)
+    for (const [callId, p] of this.pending) {
+      if (p.projectId !== projectId) continue
+      this.settle(callId)
+      p.reject(codedError('NOT_FOUND', 'the project was removed'))
+    }
   }
 
   has(projectId: string): boolean {
@@ -115,7 +132,7 @@ export class ToolBridges {
   private call(projectId: string, tool: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<unknown> {
     const b = this.bindings.get(projectId)
     const connection = b?.connection
-    if (!connection) return Promise.reject(codedError('NOT_CONNECTED', 'the home server is not connected: its tools are not available now'))
+    if (!b || !connection) return Promise.reject(notConnected())
     if (signal?.aborted) return Promise.reject(aborted())
     const callId = this.newId()
     return new Promise((resolve, reject) => {
@@ -132,7 +149,12 @@ export class ToolBridges {
         signal.addEventListener('abort', entry.onAbort, { once: true })
       }
       this.pending.set(callId, entry)
-      connection.send('worker.toolCall', { projectId, callId, tool, args })
+      if (connection.send('worker.toolCall', { projectId, callId, tool, args }) === false) {
+        // The connection closed without drop() reaching this binding yet: fail now, and later calls too.
+        this.settle(callId)
+        if (b.connection === connection) b.connection = null
+        reject(notConnected())
+      }
     })
   }
 

@@ -932,7 +932,7 @@ export function startServer(
     /** This connection's id for plugins' host.emitTo (plugins E1): opaque, never sent to anyone */
     const caller = randomUUID()
     /** This connection, for any event, never dropped: a bridged tool call to home (worker servers 2a) */
-    const sendEvent = (event: string, payload: unknown): void => sendFrame(ws, { type: 'event', event, payload })
+    const sendEvent = (event: string, payload: unknown): boolean => sendFrame(ws, { type: 'event', event, payload })
     let disconnectCaller: (() => void) | undefined
     const subscriber: Subscriber = {
       send(topic, rev, ops) {
@@ -1352,8 +1352,11 @@ function requestUrl(req: IncomingMessage): URL | undefined {
   }
 }
 
-function sendFrame(ws: WebSocket, frame: ServerFrameV2): void {
-  if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(frame))
+/** True when the frame went out (the socket was open). */
+function sendFrame(ws: WebSocket, frame: ServerFrameV2): boolean {
+  if (ws.readyState !== WebSocket.OPEN) return false
+  ws.send(JSON.stringify(frame))
+  return true
 }
 
 function bearerToken(header: string | undefined): string | undefined {

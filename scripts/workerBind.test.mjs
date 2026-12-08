@@ -374,7 +374,6 @@ test('worker.toolResult answers only an open call of the same connection, in a w
   // Bad shapes: both, neither, a bad error, a long id.
   for (const bad of [
     { projectId, callId: 'call1', result: 1, error: { code: 'X', message: 'm' } },
-    { projectId, callId: 'call1' },
     { projectId, callId: 'call1', error: 'boom' },
     { projectId, callId: 'call1', error: { code: 5, message: 'm' } },
     { projectId, callId: 'call1', error: { code: 'X'.repeat(65), message: 'm' } },
@@ -389,6 +388,29 @@ test('worker.toolResult answers only an open call of the same connection, in a w
   const errored = await dispatchV2('worker.toolResult', { projectId, callId: 'call1', error: { code: 'NOT_FOUND', message: 'no task' } }, ctx)
   assert.deepEqual(errored, { ok: true, result: null })
   await assert.rejects(call, (err) => err.code === 'NOT_FOUND' && err.message === 'no task')
+})
+
+test('worker.toolResult with neither result nor error answers with a null result', async (t) => {
+  const base = await setup(t)
+  const { ctx, toolBridges } = withBridges(base.ctx)
+  const out = await dispatchV2('worker.bind', { homeServerId: 'S', homeProjectId: 'HP', homeProjectName: 'Home', repos: [{ repoId: 'hr', origin: base.originUrl }], homeTools: HOME_TOOLS }, ctx)
+  const projectId = out.result.projectId
+  const call = toolBridges.context(projectId).call('list_tasks', {})
+  const answered = await dispatchV2('worker.toolResult', { projectId, callId: 'call1' }, ctx)
+  assert.deepEqual(answered, { ok: true, result: null })
+  assert.equal(await call, null)
+})
+
+test('a re-bind without homeTools removes the bridge', async (t) => {
+  const base = await setup(t)
+  const { ctx, toolBridges } = withBridges(base.ctx)
+  const args = { homeServerId: 'S', homeProjectId: 'HP', homeProjectName: 'Home', repos: [{ repoId: 'hr', origin: base.originUrl }] }
+  const out = await dispatchV2('worker.bind', { ...args, homeTools: HOME_TOOLS }, ctx)
+  assert.equal(toolBridges.has(out.result.projectId), true)
+  const again = await dispatchV2('worker.bind', args, ctx)
+  assert.equal(again.ok, true, JSON.stringify(again))
+  assert.equal(again.result.projectId, out.result.projectId)
+  assert.equal(toolBridges.has(out.result.projectId), false)
 })
 
 test('project.delete forgets a worker project\'s bridge', async (t) => {

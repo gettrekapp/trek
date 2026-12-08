@@ -172,6 +172,8 @@ new optional field needs no capability: its absence says enough.
 | `projectHistory` | `history.list`'s project feed (no branch, or `scope: 'feed'`), and automation, workflow, task and session entries in the history (see [Project history](#project-history)); a client without it hides the project's History page |
 | `ui` | Clients say what they show (see [What a client shows](#what-a-client-shows)): `ui.report`, the event `ui.focus`, and the MCP tools `get_selected_worktree` and `focus_session` |
 | `mcpTools` | `mcpTools.list`: the MCP tools a session can call, Trek's and the other servers' configured for Claude Code on the server's machine (see [MCP tools a session can call](#mcp-tools-a-session-can-call)) |
+| `worker` | Worker servers (see [Worker servers](#worker-servers)): `server.load`, `server.mintWorkerToken`, `worker.bind`, `project.attachWorker`, `project.detachWorker`, `project.reattachWorker`, `project.setWorker`, `worktree.create`'s `server`, `Project.workers`, `Project.workerStatus`, `Project.homeLoad` and `Worktree.server` rows. Home and the worker must both list it; home marks a worker without it `incompatible` |
+| `workerTools` | A worker's agents use home's MCP tools (worker servers 2a; see [Worker servers](#worker-servers), "Agents on a worker"): `worker.bind`'s `homeTools` and `homeInstructions`, the `worker.toolCall` event and `worker.toolResult`. Home sends `homeTools` only to a worker that lists it; without it the worker's agents keep the worker's own MCP |
 | `pairing` | Phone pairing (see [Phone pairing](#phone-pairing)): `pairing.create`, and a `pairingCode` redeemed at `hello`. Every server; a phone reaches the local one only through its phone listener (`phoneAccess`) |
 | `update` | This server can update itself (see [Updating the server](#updating-the-server)): `update.status`, `update.check` and `update.apply`, and the `update.changed` event to every authenticated connection. Listed only by a release tarball install on macOS or Linux whose build has an update key; never by the local server (it is updated with the app). Decided when the server starts |
 | `pluginInstall` | The server takes `plugins.install` and `plugins.remove` from a client (see [Installed plugins](#installed-plugins)). Not listed when its config has `"plugins": {"remoteInstall": false}`; the local server lists it too. Read from the config as each welcome is sent |
@@ -251,7 +253,7 @@ server restarts. A server without this field simply leaves it out.
 | Sessions | `session.start`, `session.restart`, `session.close`, `session.rename`, `session.sendPrompt`, `session.enqueue`, `session.setQueue`, `session.dequeue`, `session.markComplete`, `session.seen`, `session.dismissDecision` |
 | Terminal stream | `pty.attach`, `pty.detach`, `pty.write`, `pty.resize` (see [Sessions](#sessions)) |
 | Server repo registry | `server.addRepo`, `server.removeRepo`, `server.listDirs`, `server.load`, `server.mintWorkerToken` |
-| Worker servers | `worker.bind` |
+| Worker servers | `worker.bind`, `worker.toolResult` |
 | Agents | `server.agents`, `agents.models`, `agents.usage` |
 | Stopping (local server only) | `server.stop` |
 | Docker | `docker.list`, `docker.container`, `docker.compose` |
@@ -2830,10 +2832,14 @@ project was bound by a home that sent `homeTools` (and `homeInstructions`), the 
 `worker.toolCall {projectId, callId, tool, args}` event on the connection that bound the project. Home runs it on
 the home project as the session the agent names in `terminalId` (only a session of that worker's rows; another's is
 `FORBIDDEN`), and answers `worker.toolResult {projectId, callId, result | error: {code, message}}` (answer `null`),
-accepted only from the binding connection for an open call. Machine-local tools (`sim_*`, `get_stack`,
+accepted only from the binding connection for an open call; one with neither `result` nor `error` is a `null` result
+(JSON drops `result: undefined`), and one with both is `BAD_REQUEST`. Machine-local tools (`sim_*`, `get_stack`,
 `start_stack`, `stop_stack`, `read_stack_log`) answer "not available on worker servers yet". A call waits at most
 660 s (the longest tool wait, 600 s, plus a margin); a dropped binding connection fails open calls with
-`NOT_CONNECTED`, and later calls answer "the home server is not connected". Home sends `homeTools` only to a worker
+`NOT_CONNECTED`, and later calls answer "the home server is not connected" (also when the connection closed while
+the bind was still running, or a call could not be sent on it). A re-bind without `homeTools` removes the bridge (the
+agents get the worker's own MCP back), and so does deleting the worker project; either fails its open calls with
+`NOT_FOUND` ("the project was removed"). Home sends `homeTools` only to a worker
 whose welcome lists `workerTools`. After 2a, tools naming a worker's worktree or session still answer `NOT_FOUND` (2b).
 
 **Model.** `Project.workers` (saved on home): `[{id, url, name, accepting}]`. Published only while
@@ -3812,6 +3818,7 @@ URL, each at most 200 characters.
 | `update.changed` | The whole `UpdateStatus` (see [Updating the server](#updating-the-server)): to every authenticated connection, whatever it subscribes to, for each change of the server's update state and each whole percent of a download. Not replayed to a connection that signs in later: it reads `update.status` |
 | `docker.log` | `{data, done?}`: a `docker.compose` run's output, only to the connection that asked for it (chunks may be dropped under backpressure, see [Docker, environments and stacks](#docker-environments-and-stacks)); `done` on its last |
 | `env.log` | `{profile, data, done?, step?}`: an `env.up`, `env.stop` or `env.destroy`'s output, only to the connection that asked for it; `step` (`vm`, `compose`, `ready`) marks an `env.up` phase, `done` its last |
+| `worker.toolCall` | `{projectId, callId, tool, args}`: worker → home, on the connection that bound the worker project (capability `workerTools`); home answers with `worker.toolResult` (see [Worker servers](#worker-servers), "Agents on a worker") |
 | `<id>.<event>` | A plugin's event (see [Plugins](#plugins)): the voice plugin's `voice.summary` |
 | `plugins.changed` | `{id}`: a plugin's server-wide state (a key, its config) changed, by any client, to every authenticated connection. Also sent for an installed plugin that was added, replaced or removed, after that change's `plugins.list` |
 | `plugins.list` | `{plugins}`: the welcome's `plugins` as it now is, after an installed plugin was added, replaced or removed (see [Installed plugins](#installed-plugins)), to every authenticated connection |

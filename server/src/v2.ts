@@ -163,7 +163,7 @@ export interface V2Context {
    * This connection, as a receiver of any event, never dropped (unlike `events`): a bridged tool call
    * (`worker.toolCall`) goes to home through it. Absent for a call from no connection (an MCP tool).
    */
-  sendEvent?: (event: string, payload: unknown) => void
+  sendEvent?: (event: string, payload: unknown) => boolean
 }
 
 type Handler = (params: any, ctx: V2Context) => unknown

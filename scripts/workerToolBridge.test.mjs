@@ -69,6 +69,64 @@ test('a new bind replaces the connection; the old one can no longer answer', asy
   assert.equal(await p, 7)
 })
 
+test('a bind from a connection that already closed stores no connection: calls fail fast with NOT_CONNECTED', async () => {
+  const b = new ToolBridges({ callMs: 60_000 })
+  const sent = []
+  b.drop('gone')
+  b.bind('P', { caller: 'gone', send: (event, payload) => { sent.push({ event, payload }); return true } }, tools, 'hi')
+  assert.equal(b.has('P'), true)
+  assert.deepEqual(b.context('P').tools, tools)
+  await assert.rejects(b.context('P').call('x', {}), (e) => e.code === 'NOT_CONNECTED' && /home server is not connected/.test(e.message))
+  assert.deepEqual(sent, [], 'nothing sent on a dead connection')
+})
+
+test('a send that does not go out fails the call at once and later calls fail fast', async () => {
+  const b = new ToolBridges({ callMs: 60_000 })
+  let sends = 0
+  b.bind('P', { caller: 'conn1', send: () => { sends++; return false } }, tools, '')
+  await assert.rejects(b.context('P').call('x', {}), (e) => e.code === 'NOT_CONNECTED' && /home server is not connected/.test(e.message))
+  await assert.rejects(b.context('P').call('x', {}), (e) => e.code === 'NOT_CONNECTED')
+  assert.equal(sends, 1, 'the second call is not sent')
+  assert.equal(b.result('conn1', { projectId: 'P', callId: 'whatever', result: 1 }), false)
+})
+
+test('forget rejects the project\'s open calls with NOT_FOUND; other projects\' calls stay open', async () => {
+  const { b } = setup()
+  b.bind('Q', { caller: 'conn1', send: () => true }, tools, '')
+  const p = b.context('P').call('x', {})
+  const q = b.context('Q').call('x', {})
+  b.forget('P')
+  await assert.rejects(p, (e) => e.code === 'NOT_FOUND' && /the project was removed/.test(e.message))
+  assert.equal(b.has('P'), false)
+  assert.equal(b.result('conn1', { projectId: 'Q', callId: 'c2', result: 3 }), true)
+  assert.equal(await q, 3)
+})
+
+test('an abort after the answer is a no-op: the result stands', async () => {
+  const { b } = setup()
+  const ac = new AbortController()
+  const p = b.context('P').call('x', {}, ac.signal)
+  assert.equal(b.result('conn1', { projectId: 'P', callId: 'c1', result: 'done' }), true)
+  ac.abort()
+  assert.equal(await p, 'done')
+})
+
+test('a call opened on conn1 before a re-bind to conn2 is answered by conn1 and failed by drop(conn1)', async () => {
+  const { b, sent } = setup()
+  const first = b.context('P').call('x', {})
+  const second = b.context('P').call('y', {})
+  b.bind('P', { caller: 'conn2', send: (event, payload) => sent.push({ event, payload, via: 2 }) }, tools, '')
+  assert.equal(b.result('conn2', { projectId: 'P', callId: 'c1', result: 1 }), false)
+  assert.equal(b.result('conn1', { projectId: 'P', callId: 'c1', result: 1 }), true)
+  assert.equal(await first, 1)
+  b.drop('conn1')
+  await assert.rejects(second, (e) => e.code === 'NOT_CONNECTED')
+  // conn2's binding still works.
+  const third = b.context('P').call('z', {})
+  assert.equal(b.result('conn2', { projectId: 'P', callId: 'c3', result: 3 }), true)
+  assert.equal(await third, 3)
+})
+
 test('checkHomeTools: a list of at most 300 named tools, 1 MiB of JSON in all', () => {
   assert.deepEqual(checkHomeTools(tools), tools)
   assert.throws(() => checkHomeTools('x'), /homeTools/)
