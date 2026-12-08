@@ -39,7 +39,8 @@ export class ProjectState {
   }
 
   list(): ProjectSummary[] {
-    return [...this.projects.values()].map(({ id, name }) => ({ id, name }))
+    // Worker servers: a project that holds another server's worktrees is never listed (Open Project, `server` topic).
+    return [...this.projects.values()].filter((p) => !p.workerOf).map(({ id, name }) => ({ id, name }))
   }
 
   all(): Iterable<Project> {
@@ -74,8 +75,9 @@ export class ProjectState {
     return result
   }
 
-  create(name: string, repositories: { registered: RemoteRepo; name: string | undefined }[]): string {
-    const project = newProject(name, repositories, this.newId)
+  /** `extra` lands on the project before its first publish (a worker's hidden project is never listed, even for an instant). */
+  create(name: string, repositories: { registered: RemoteRepo; name: string | undefined }[], extra?: Pick<Project, 'workerOf'>): string {
+    const project = { ...newProject(name, repositories, this.newId), ...extra }
     this.commit(project)
     this.deps.onSummariesChange()
     return project.id

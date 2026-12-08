@@ -119,6 +119,7 @@ export function attentionEntries(
     return fallback
   }
   for (const project of projects) {
+    if (project.workerOf) continue // a worker server's rows are the home's to show
     const add = (worktreeId: string | null, s: Project['globalSessions'][number]): void => {
       const flagged = s.status === 'attention' || s.status === 'done'
       if (!flagged && !s.decision) return

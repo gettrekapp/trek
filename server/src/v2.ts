@@ -38,6 +38,7 @@ import type { TicketWatch } from './workflows/ticketWatch.ts'
 import type { TicketSearchWatch } from './workflows/ticketSearch.ts'
 import { reviewHandlers } from './review/reviewHandlers.ts'
 import { moveHandlers } from './move/moveHandlers.ts'
+import { bindHandlers } from './workers/bind.ts'
 import { promoteHandlers } from './promote/promoteHandlers.ts'
 import { uiHandlers } from './ui/uiHandlers.ts'
 import type { UiSelections } from './ui/selections.ts'
@@ -605,6 +606,7 @@ const handlers: Record<string, Handler> = {
   ...taskHandlers,
   ...reviewHandlers,
   ...moveHandlers,
+  ...bindHandlers,
   ...promoteHandlers,
   ...uiHandlers,
   ...historyHandlers,
