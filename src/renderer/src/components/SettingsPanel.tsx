@@ -10,6 +10,7 @@ import { AgentsTab } from './settings/AgentsTab'
 import { SessionsTab } from './settings/SessionsTab'
 import { WorktreesTab } from './settings/WorktreesTab'
 import { UsageTab } from './settings/UsageTab'
+import { ServersTab } from './settings/ServersTab'
 import { useFeatures } from '../useFeatures'
 import { RepoSelector } from './settings/RepoSelector'
 import { PluginRepoSettings, usePluginSettingsTabs } from '../plugins/WorktreeSlots'
@@ -59,6 +60,7 @@ export function SettingsPanel({ visible }: Props): React.JSX.Element {
   const tabs = visibleSettingsTabs({
     plugins: hasPluginSettings(pluginEntries),
     usage: features.agentUsage,
+    servers: features.worker,
     pluginTabs
   })
   const active = resolveSettingsTab(chosen, tabs)
@@ -108,6 +110,7 @@ export function SettingsPanel({ visible }: Props): React.JSX.Element {
           {active === 'agents' && <AgentsTab />}
           {active === 'sessions' && <SessionsTab />}
           {active === 'worktrees' && <WorktreesTab repo={settingsRepo} repoSelector={repoSelector} />}
+          {active === 'servers' && <ServersTab />}
           {active === 'plugins' && <PluginsSettings chosen={pluginSelection} onChoose={(selection) => setPluginPick({ backend, selection })} />}
           {/* A plugin's repository settings (plugins E3): core's heading and repository picker, then its own part. */}
           {pluginTab && (

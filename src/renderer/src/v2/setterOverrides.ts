@@ -11,6 +11,7 @@
 // Pure: installV2.ts hands the result to the store (setProjectSetters) and takes it back when the
 // window leaves the server project.
 import { errorCode } from './errors.ts'
+import { sessionReachable } from './workers.ts'
 import type { WindowBackend } from '../backend'
 import type { AppState, SessionSetter } from '../store'
 
@@ -51,14 +52,17 @@ export function v2SetterOverrides(backend: WindowBackend, state: () => Slice, re
     renameTerminal: (id, title, expected) =>
       send('Could not rename the session', backend.sessions.rename(id, title, expected)),
     toggleTerminalComplete: (id) => {
-      const status = state().terminals[id]?.status
-      if (!status || status === 'exited') return
-      send('Could not update the session', backend.sessions.markComplete(id, status !== 'complete'))
+      // Not for an exited session, nor one whose worker server is offline (it keeps its status there).
+      const meta = state().terminals[id]
+      if (!meta || !sessionReachable(meta, false)) return
+      send('Could not update the session', backend.sessions.markComplete(id, meta.status !== 'complete'))
     },
     // Only what `seen` clears: focusTerminal calls this on every click and show.
     clearTerminalAttention: (id) => {
-      const status = state().terminals[id]?.status
-      if ((status !== 'attention' && status !== 'done') || seenInFlight.has(id)) return
+      const meta = state().terminals[id]
+      const status = meta?.status
+      // A session whose worker server is offline can't be told; a focus after it is back sends it.
+      if ((status !== 'attention' && status !== 'done') || meta?.workerOffline !== undefined || seenInFlight.has(id)) return
       seenInFlight.add(id)
       backend.sessions
         .seen(id)

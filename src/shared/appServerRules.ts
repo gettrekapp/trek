@@ -3,6 +3,9 @@ import type { ConnectionStatus } from './client/connection.ts'
 import type { LocalServerStatus } from './types.ts'
 import type { PhoneAccess } from './protocolV2.ts'
 
+/** The web client's one app-server entry: the server that served the page (src/web/webApi.ts) */
+export const WEB_ENTRY_ID = 'web'
+
 /** The synthetic app-server entry's id, for the Local server: recents and open-windows.json are keyed by it. */
 export const LOCAL_ENTRY_ID = 'local'
 
@@ -144,4 +147,13 @@ export function parsePhonePort(text: string): number | null {
   if (!/^\d{1,5}$/.test(digits)) return null
   const port = Number(digits)
   return port >= 1024 && port <= 65535 ? port : null
+}
+
+/** Whether two server URLs name the same address (trimmed, URL-normalised); false when either does not parse. */
+export function sameServerUrl(a: string, b: string): boolean {
+  try {
+    return new URL(a.trim()).href === new URL(b.trim()).href
+  } catch {
+    return false
+  }
 }

@@ -106,3 +106,10 @@ test('sessionsSource: an identity-equal state is not derived again', () => {
   assert.equal(reads, derived, 'no metadata read: nothing derived again')
   assert.equal(heard, 0)
 })
+
+test("pluginSessions: an offline worker server's session reads idle to plugins (not running here now)", () => {
+  const terminals = { ...input().terminals, a: { id: 'a', worktreeId: 'w2', title: 'Claude', status: 'working', workerOffline: 'Server B' } }
+  const list = pluginSessions(input({ terminals }))
+  assert.equal(list.find((s) => s.terminalId === 'a').status, 'idle')
+  assert.equal(list.find((s) => s.terminalId === 'd').status, 'done', 'a home session keeps its status')
+})

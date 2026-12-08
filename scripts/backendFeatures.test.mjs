@@ -22,7 +22,13 @@ test('an empty window has no feature (4e: no file windows)', () => {
 
 test('a server window can have settings editing, the Global panel, the server\'s features and this machine\'s', () => {
   const on = FEATURE_NAMES.filter((name) => V2_FEATURES[name])
-  assert.deepEqual(on, ['docker', 'stacks', 'skills', 'prWatch', 'review', 'moveWorktree', 'reveal', 'openInEditor', 'promote', 'ui', 'automations', 'tasks', 'workflows', 'workflowDecide', 'workflowRequest', 'workflowTriggers', 'workflowWrites', 'workflowTicketTrigger', 'workflowData', 'workflowTrekSteps', 'workflowPrimary', 'workflowAgents', 'workflowFindings', 'workflowExtras', 'workflowReviewLoops', 'workflowReadTicket', 'workflowStepApproval', 'workflowSessionReuse', 'automationWorkflows', 'workflowBoard', 'workflowTicketAssignee', 'workflowSubruns', 'stackLimit', 'history', 'projectHistory', 'mcpTools', 'settingsEdit', 'globalPanel', 'prResolve', 'agentUsage'])
+  assert.deepEqual(on, ['docker', 'stacks', 'skills', 'prWatch', 'review', 'moveWorktree', 'reveal', 'openInEditor', 'promote', 'ui', 'automations', 'tasks', 'workflows', 'workflowDecide', 'workflowRequest', 'workflowTriggers', 'workflowWrites', 'workflowTicketTrigger', 'workflowData', 'workflowTrekSteps', 'workflowPrimary', 'workflowAgents', 'workflowFindings', 'workflowExtras', 'workflowReviewLoops', 'workflowReadTicket', 'workflowStepApproval', 'workflowSessionReuse', 'automationWorkflows', 'workflowBoard', 'workflowTicketAssignee', 'workflowSubruns', 'stackLimit', 'history', 'projectHistory', 'mcpTools', 'settingsEdit', 'globalPanel', 'prResolve', 'agentUsage', 'worker'])
+})
+
+test('worker servers follow worker (1b)', () => {
+  assert.equal(v2Features(['worker']).worker, true)
+  assert.equal(v2Features([]).worker, false)
+  assert.equal(v2Features(['move', 'mcp']).worker, false)
 })
 
 test('moving a worktree to another server follows move (5d)', () => {

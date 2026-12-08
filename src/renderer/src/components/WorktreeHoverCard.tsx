@@ -23,6 +23,8 @@ export interface HoverCardProps {
   path: string
   isMain: boolean
   missing: boolean
+  /** Worker servers: rowServer()'s title ("On worker server B…") on a worker's row; absent on home's rows */
+  server?: string
   /** The workflow tag first, then the custom tags */
   tags: WorktreeTag[]
   ticket?: { label: string; status?: string; statusColor?: string; title?: string }
@@ -60,6 +62,7 @@ export function WorktreeHoverCard(props: HoverCardProps): React.JSX.Element {
         </div>
       </div>
       {props.missing && <div className="wt-card-missing">Git no longer lists this worktree on the server. Delete it to drop it.</div>}
+      {props.server && <div className="wt-card-server">{props.server}</div>}
       {props.tags.length > 0 && (
         <div className="wt-card-tags">
           {props.tags.map((t) => (

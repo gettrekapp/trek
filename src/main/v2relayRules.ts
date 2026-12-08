@@ -123,3 +123,23 @@ export function relayRefusal(before: { url: string }, now: { url: string } | und
   if (now.url !== before.url) return { ok: false, removed: false, reason: 'Server changed' }
   return null
 }
+
+/** Methods a window's socket may not call: main does them for it (a worker token never reaches a renderer). */
+const MAIN_ONLY_METHODS = new Set(['server.mintWorkerToken'])
+
+/**
+ * A window's frame that main answers itself instead of sending: the error response (as the
+ * server's, so the SDK rejects the request), or null to send the frame as it is.
+ */
+export function blockedFrame(text: string): string | null {
+  let frame: unknown
+  try {
+    frame = JSON.parse(text)
+  } catch {
+    return null
+  }
+  if (!frame || typeof frame !== 'object') return null
+  const { type, id, method } = frame as { type?: unknown; id?: unknown; method?: unknown }
+  if (type !== 'req' || typeof method !== 'string' || !MAIN_ONLY_METHODS.has(method)) return null
+  return JSON.stringify({ type: 'res', id, ok: false, error: { code: 'BAD_REQUEST', message: 'only the Trek app mints worker tokens' } })
+}

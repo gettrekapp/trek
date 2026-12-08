@@ -511,6 +511,18 @@ test('unloadAll skips stale ids, and one refusal does not stop the rest', async 
   assert.deepEqual(reports, [['Could not unload every worktree', 'IN_USE']])
 })
 
+test('unloadAll leaves out a worktree on an offline worker server (home cannot reach it)', async () => {
+  const hostWorktrees = {
+    'r1 local': [
+      { path: '/r', repoId: 'r1', isMain: true },
+      { path: '/r-feat', repoId: 'r1', isMain: false, worker: { id: 'wk', name: 'B' }, workerOffline: true }
+    ]
+  }
+  const { backend, calls } = setup({ state: { hostWorktrees, loadedWorktrees: { [PRIMARY]: true, w2: true } } })
+  await backend.worktrees.unloadAll()
+  assert.deepEqual(calls.map(([, p]) => p.worktreeId), ['wm'])
+})
+
 test('create sends worktree.create and resolves the path once the mirror shows the worktree', async () => {
   const projectedAfter = [
     (st, idMap) => {
@@ -522,6 +534,32 @@ test('create sends worktree.create and resolves the path once the mirror shows t
   const created = await backend.worktrees.create({ repoId: 'r1', branch: 'pr-7', createBranch: false, fromPr: 7 })
   assert.deepEqual(created, { path: '/r-pr-7', worktreeId: 'w3' })
   assert.deepEqual(calls, [['worktree.create', { projectId: 'p1', repoId: 'r1', branch: 'pr-7', createBranch: false, fromPr: 7 }]])
+})
+
+test('create sends server when given (worker servers), none when not, and returns the server it went to', async () => {
+  const projectedAfter = () => [
+    (st, idMap) => {
+      st.project.repositories[0].worktrees.push({ id: 'w3', name: 'x', path: '/r-x' })
+      idMap.legacyByWorktree.w3 = 'w3'
+    }
+  ]
+  const auto = setup({ replies: { 'worktree.create': { worktreeId: 'w3', server: 'wk1' } }, projectedAfter: projectedAfter() })
+  const created = await auto.backend.worktrees.create({ repoId: 'r1', branch: 'x', createBranch: true, server: 'auto' })
+  assert.deepEqual(created, { path: '/r-x', worktreeId: 'w3', server: 'wk1' })
+  assert.deepEqual(auto.calls, [['worktree.create', { projectId: 'p1', repoId: 'r1', branch: 'x', createBranch: true, server: 'auto' }]])
+  const plain = setup({ replies: { 'worktree.create': { worktreeId: 'w3' } }, projectedAfter: projectedAfter() })
+  assert.deepEqual(await plain.backend.worktrees.create({ repoId: 'r1', branch: 'x', createBranch: true }), { path: '/r-x', worktreeId: 'w3' })
+  assert.equal(Object.hasOwn(plain.calls[0][1], 'server'), false)
+})
+
+test('workers: setAccepting sends project.setWorker, detach project.detachWorker', async () => {
+  const { backend, calls } = setup({ replies: { 'project.setWorker': null, 'project.detachWorker': null } })
+  assert.equal(await backend.workers.setAccepting('wk1', false), undefined)
+  assert.equal(await backend.workers.detach('wk1'), undefined)
+  assert.deepEqual(calls, [
+    ['project.setWorker', { projectId: 'p1', workerId: 'wk1', accepting: false }],
+    ['project.detachWorker', { projectId: 'p1', workerId: 'wk1' }]
+  ])
 })
 
 test('create rejects with the server error, or when the worktree never shows up', async () => {

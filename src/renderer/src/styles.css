@@ -610,6 +610,10 @@ button:disabled {
   color: var(--danger);
 }
 
+.wt-card-server {
+  color: var(--text-muted);
+}
+
 .wt-card-tags {
   display: flex;
   flex-wrap: wrap;
@@ -984,6 +988,33 @@ button:disabled {
   line-height: inherit;
 }
 
+/* Worker servers: which server a worker's row lives on; struck through while that server is offline.
+   It doesn't shrink: a long branch name clips first (the badge keeps its own max-width) */
+.wt-server {
+  flex: 0 0 auto;
+  min-width: 0;
+  max-width: 10em;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--text-muted);
+  font-size: 10.5px;
+}
+
+.wt-server.offline {
+  opacity: 0.6;
+  text-decoration: line-through;
+}
+
+.wt-row.worker-offline .wt-main {
+  opacity: 0.6;
+}
+
+/* The row is already dimmed: the badge keeps its line-through without dimming twice (0.6 × 0.6) */
+.wt-row.worker-offline .wt-server.offline {
+  opacity: 1;
+}
+
 /* Ahead/behind counts, after a neutral dot when there is uncommitted work */
 .wt-git {
   flex: 0 0 auto;
@@ -1219,11 +1250,19 @@ button:disabled {
 }
 
 .detail-title {
+  display: flex;
+  align-items: baseline;
+  min-width: 0;
   font-size: 18px;
   font-weight: 600;
   letter-spacing: -0.01em;
   color: #fff;
   white-space: nowrap;
+}
+
+/* The prefix and name: they clip, not the server badge after them */
+.detail-title-name {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
 }
@@ -1231,6 +1270,13 @@ button:disabled {
 .detail-title .wt-prefix {
   font-weight: 400;
   color: rgba(255, 255, 255, 0.4);
+}
+
+/* The detail header's server badge: after the name, which clips first; the badge keeps its own max-width */
+.detail-title .wt-server {
+  flex-shrink: 0;
+  margin-left: 8px;
+  font-weight: 400;
 }
 
 /* The path is in the header's menu now; here it stays for screen readers only */
@@ -4380,6 +4426,77 @@ input.plugin-switch:checked {
   border-color: var(--accent);
 }
 
+/* Settings → Servers (worker servers 1b): home and each worker, and the Add worker dialog's list */
+.worker-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 12px;
+  background: var(--bg);
+  border: 1px solid var(--bg-lighter);
+  border-radius: 8px;
+}
+
+.worker-row .settings-label {
+  flex: 1;
+  min-width: 0;
+}
+
+.worker-url {
+  overflow-wrap: anywhere;
+}
+
+.worker-accepting {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+.worker-row .error {
+  margin-top: 6px;
+}
+
+.worker-actions {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+  flex: 0 0 auto;
+}
+
+.worker-candidates {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 10px;
+}
+
+.worker-candidate {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--bg-lighter);
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.worker-candidate input {
+  margin-top: 3px;
+}
+
+.worker-candidate.disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.worker-modal-footer {
+  gap: 8px;
+}
+
 /* ─── Docker panel ─────────────────────────────────────────────────────── */
 
 .docker-panel {
@@ -5087,6 +5204,27 @@ input.plugin-switch:checked {
   display: flex;
   align-items: center;
   gap: 10px;
+}
+
+.create-server {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 10px;
+  font-size: 13px;
+  color: var(--text-muted);
+}
+
+.create-server select {
+  flex: 1;
+  min-width: 0;
+  padding: 6px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--surface);
+  background: var(--bg-darker);
+  color: var(--text);
+  font-family: inherit;
+  font-size: 13px;
 }
 
 .create-row input[type='text'] {

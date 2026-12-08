@@ -46,6 +46,7 @@ import {
 import { WorktreeHoverCard, type HoverCardProps } from './WorktreeHoverCard'
 import { useWorktreeWorkflowRun } from './useWorktreeWorkflowRun'
 import { workflowsForWorktree } from '../workflows'
+import { offlineWorkerIds, rowServer, sessionReachable, shownStatus } from '../v2/workers'
 import { sameWorktree, worktreeKey } from '../../../shared/types'
 import {
   UNTAGGED,
@@ -365,12 +366,15 @@ export function Sidebar({ worktrees, onAdd }: Props): React.JSX.Element {
     endDrag()
   }
 
+  // Not one whose worker server is offline: it keeps its status, but can't be reached.
   const runningSessions = Object.values(terminals).filter(
-    (t) => t.status !== 'exited' && t.worktreeId !== GLOBAL_WORKTREE_ID
+    (t) => sessionReachable(t, false) && t.worktreeId !== GLOBAL_WORKTREE_ID
   ).length
-  // Only worktrees that actually hold terminals are worth offering to unload.
+  // Only worktrees that actually hold terminals are worth offering to unload, and not one on an
+  // offline worker server (home can't reach it; Unload all leaves it out too).
+  const workerDownIds = offlineWorkerIds(worktrees, (info) => instanceForInfo(project, info)?.id)
   const loadedCount = Object.keys(loadedWorktrees).filter(
-    (id) => (terminalOrder[id]?.length ?? 0) > 0
+    (id) => (terminalOrder[id]?.length ?? 0) > 0 && !workerDownIds.has(id)
   ).length
 
   /** Everything a row — and its hover card — derives from a worktree. */
@@ -405,6 +409,8 @@ export function Sidebar({ worktrees, onAdd }: Props): React.JSX.Element {
         (info.isMain && selected?.path === repo.path))
     // A worktree git no longer lists on the server: it can only be deleted (Notes for 3c-2 #9).
     const missing = !!info.prunable
+    // Worker servers: the server badge on a worker's row (null on home's own rows)
+    const server = rowServer(info)
     // What takes over the second line: the row says why it wants the user, not that it does.
     // Only look the row's server id up when some run waits at all
     const rowWorkflow = pendingCount > 0 ? rowWorkflowDecisions(pendingDecisions, getBackend().plugins.worktreeId(info.path)) : []
@@ -420,14 +426,14 @@ export function Sidebar({ worktrees, onAdd }: Props): React.JSX.Element {
       dot === 'done' || dot === 'attention' || reason?.kind === 'decision' || reason?.kind === 'workflow' || reason?.kind === 'notice'
     return {
       repo, instance, order, loaded, rowDecisions, rowWorkflow, dormant, dot, name, prefix, git, tag, rowCustomTags,
-      ticket, ticketInfo, pullRequest, prNotice, isSelected, missing, reason, unseen
+      ticket, ticketInfo, pullRequest, prNotice, isSelected, missing, reason, unseen, server
     }
   }
 
   const renderRow = (info: GitWorktreeInfo): React.JSX.Element => {
     const {
       instance, order, loaded, dormant, dot, name, git, tag, rowCustomTags, ticket, ticketInfo,
-      pullRequest, isSelected, missing, reason, unseen, rowWorkflow
+      pullRequest, isSelected, missing, reason, unseen, rowWorkflow, server
     } = rowModel(info)
     const key = worktreeKey(info)
     const dropClass =
@@ -439,7 +445,7 @@ export function Sidebar({ worktrees, onAdd }: Props): React.JSX.Element {
     return (
       <div
         key={key}
-        className={`wt-row ${isSelected ? 'selected' : ''} ${unseen ? 'unseen' : ''} ${dot === 'dormant' ? 'dormant' : ''} ${missing ? 'missing' : ''} ${view.compact ? 'compact' : ''} ${tagHidden.has(key) ? 'tag-hidden' : ''} ${dragKey === key ? 'dragging' : ''} ${dropClass}`}
+        className={`wt-row ${isSelected ? 'selected' : ''} ${unseen ? 'unseen' : ''} ${dot === 'dormant' ? 'dormant' : ''} ${missing ? 'missing' : ''} ${server?.offline ? 'worker-offline' : ''} ${view.compact ? 'compact' : ''} ${tagHidden.has(key) ? 'tag-hidden' : ''} ${dragKey === key ? 'dragging' : ''} ${dropClass}`}
         // Attention first is a view of the list, not an order: rows only drag in the manual order.
         draggable={!offline && view.sort === 'manual'}
         onMouseEnter={(e) => showCardSoon(key, e.currentTarget)}
@@ -466,9 +472,10 @@ export function Sidebar({ worktrees, onAdd }: Props): React.JSX.Element {
         }}
         onDragEnd={endDrag}
         onClick={() => selectWorktree({ path: info.path }, instance?.id)}
-        // Right-click: run a workflow on it (a worktree with no branch, or one git no longer lists, has nothing to run)
+        // Right-click: run a workflow on it (a worktree with no branch, or one git no longer lists, has nothing to run;
+        // workflows can't act on a worker server's worktrees yet)
         onContextMenu={(e) => {
-          if (!features.workflows || !info.branch || missing) return
+          if (!features.workflows || !info.branch || missing || info.worker) return
           e.preventDefault()
           hideCard()
           setRowMenu({ info, x: Math.min(e.clientX, window.innerWidth - 200), y: Math.min(e.clientY, window.innerHeight - 120), open: false })
@@ -487,6 +494,11 @@ export function Sidebar({ worktrees, onAdd }: Props): React.JSX.Element {
               <span className="wt-name">{name}</span>
             </span>
             {info.isMain && <span className="primary-tag">primary</span>}
+            {server && (
+              <span className={`wt-server${server.offline ? ' offline' : ''}`} title={server.title}>
+                ⛰ {server.name}
+              </span>
+            )}
             {/* A compact row has no second line, so its PR number moves up beside the git marks */}
             {view.compact && !reason && pullRequest && <span className="wt-compact-pr">{pullRequestLabel(pullRequest)}</span>}
             {git && (
@@ -499,8 +511,8 @@ export function Sidebar({ worktrees, onAdd }: Props): React.JSX.Element {
             {instance && loaded && (order?.length ?? 0) > 0 && (
               <button
                 className="wt-power loaded"
-                title="Unload — end this worktree's sessions (they stay saved)"
-                disabled={offline}
+                title={server?.offline ? `Worker server ${server.name} is offline` : "Unload — end this worktree's sessions (they stay saved)"}
+                disabled={offline || server?.offline}
                 onClick={(e) => {
                   e.stopPropagation()
                   void getBackend().worktrees.unload(instance.id)
@@ -512,8 +524,8 @@ export function Sidebar({ worktrees, onAdd }: Props): React.JSX.Element {
             {instance && dormant.length > 0 && !missing && (
               <button
                 className="wt-power dormant"
-                title={`Load ${dormant.length} saved session${dormant.length === 1 ? '' : 's'}`}
-                disabled={offline}
+                title={server?.offline ? `Worker server ${server.name} is offline` : `Load ${dormant.length} saved session${dormant.length === 1 ? '' : 's'}`}
+                disabled={offline || server?.offline}
                 onClick={(e) => {
                   e.stopPropagation()
                   void getBackend().worktrees.load(instance.id)
@@ -576,7 +588,8 @@ export function Sidebar({ worktrees, onAdd }: Props): React.JSX.Element {
                   </span>
                 )}
                 {pullRequest && <span className="mini-chip pr">{pullRequestLabel(pullRequest)}</span>}
-                {badgeSlots && <PluginWorktreeSlot name="sidebarBadge" worktree={asPluginWorktree(info)} />}
+                {/* Not on a worker server's row: the plugins act on this machine or home's */}
+                {badgeSlots && !info.worker && <PluginWorktreeSlot name="sidebarBadge" worktree={asPluginWorktree(info)} />}
               </div>
             )
           )}
@@ -595,6 +608,7 @@ export function Sidebar({ worktrees, onAdd }: Props): React.JSX.Element {
       path: info.path,
       isMain: !!info.isMain,
       missing: m.missing,
+      server: m.server?.title,
       tags: [...(m.tag ? [m.tag] : []), ...m.rowCustomTags],
       ticket:
         m.ticket && m.ticketInfo
@@ -614,13 +628,13 @@ export function Sidebar({ worktrees, onAdd }: Props): React.JSX.Element {
         : undefined,
       git: gitWords(info),
       worktree: asPluginWorktree(info),
-      pluginRows: hoverSlots,
+      pluginRows: hoverSlots && !info.worker,
       questions: m.rowDecisions.map((d) => d.question).filter((q): q is string => !!q),
       workflowRuns: features.workflows ? rowWorkflowRuns(project.workflowRuns, project.workflows, getBackend().plugins.worktreeId(info.path)) : [],
       sessions: [
         ...(m.order ?? []).flatMap((id) => {
           const meta = terminals[id]
-          return meta ? [{ key: id, title: meta.title, ...sessionLine(meta.status) }] : []
+          return meta ? [{ key: id, title: meta.title, ...sessionLine(shownStatus(meta)) }] : []
         }),
         ...m.dormant.map((t, i) => ({ key: `saved-${i}`, title: t.title, dot: 'dormant' as const, word: 'saved' }))
       ]

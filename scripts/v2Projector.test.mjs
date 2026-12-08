@@ -631,3 +631,67 @@ test("an automation's run tab carries its context; a normal tab has none", () =>
   assert.equal('context' in slice.terminals.g1, false)
   assert.deepEqual(slice.terminalOrder.__global__, ['g1', 'g2', 'g3'])
 })
+
+// Worker servers (1b): the fields home's topic carries for the project's workers and the rows on them.
+function workerFixture(serverOffline) {
+  const p = fixture()
+  p.workers = [{ id: 'w1', url: 'ws://b/', name: 'Server B', accepting: true }]
+  p.workerStatus = { w1: serverOffline ? { state: 'offline' } : { state: 'connected', load: { runningAgents: 1, loadavg1: 0.5, cpus: 8 } } }
+  p.homeLoad = { runningAgents: 2, loadavg1: 1.5, cpus: 10 }
+  p.repositories[0].worktrees.push({
+    id: 'w-remote',
+    name: 'remote',
+    path: '/b/one-remote',
+    branch: 'remote',
+    isMain: false,
+    loaded: true,
+    server: { id: 'w1', name: 'Server B' },
+    ...(serverOffline ? { serverOffline: true } : {}),
+    sessions: [session('s9', { status: 'working' })]
+  })
+  return p
+}
+
+test('worker servers: the project carries workers, workerStatus and homeLoad as they are; none, no keys', () => {
+  const p = workerFixture(false)
+  const { slice } = projectV2(p)
+  assert.deepEqual(slice.project.workers, p.workers)
+  assert.deepEqual(slice.project.workerStatus, p.workerStatus)
+  assert.deepEqual(slice.project.homeLoad, p.homeLoad)
+  const bare = projectV2(fixture()).slice.project
+  for (const key of ['workers', 'workerStatus', 'homeLoad']) assert.equal(Object.hasOwn(bare, key), false, key)
+  const next = shareSlice(slice, projectV2(workerFixture(false)).slice)
+  assert.equal(next.project.workers, slice.project.workers)
+})
+
+test('worker servers: a worker row has worker (and workerOffline while offline); a home row has neither', () => {
+  const rows = (p) => projectV2(p).slice.hostWorktrees['r1 local']
+  const online = rows(workerFixture(false))
+  assert.deepEqual(online.find((r) => r.path === '/b/one-remote'), {
+    path: '/b/one-remote', repoId: 'r1', isMain: false, branch: 'remote', worker: { id: 'w1', name: 'Server B' }
+  })
+  const home = online.find((r) => r.path === '/r/one-feat')
+  assert.equal(Object.hasOwn(home, 'worker'), false)
+  assert.equal(Object.hasOwn(home, 'workerOffline'), false)
+  const offline = rows(workerFixture(true)).find((r) => r.path === '/b/one-remote')
+  assert.equal(offline.workerOffline, true)
+  assert.deepEqual(offline.worker, { id: 'w1', name: 'Server B' })
+})
+
+test("worker servers: an offline worker's session keeps its status with no pty and names the worker; a connected one's is exited", () => {
+  const off = projectV2(workerFixture(true))
+  assert.equal(off.slice.terminals.s9.status, 'working')
+  assert.equal(off.slice.terminals.s9.workerOffline, 'Server B')
+  assert.equal(off.ids.sessions.s9.ptyId, null)
+  const on = projectV2(workerFixture(false))
+  assert.equal(on.slice.terminals.s9.status, 'exited')
+  assert.equal(Object.hasOwn(on.slice.terminals.s9, 'workerOffline'), false)
+  // Home's own sessions are untouched.
+  assert.equal(Object.hasOwn(off.slice.terminals.s1, 'workerOffline'), false)
+})
+
+test("worker servers: the id map marks a worker row's worktree (worker: true); home's rows have no worker key", () => {
+  const { ids } = projectV2(workerFixture(false))
+  assert.deepEqual(ids.worktrees['w-remote'], { repoId: 'r1', worktreeId: 'w-remote', worker: true })
+  for (const [id, ref] of Object.entries(ids.worktrees)) if (id !== 'w-remote') assert.equal(Object.hasOwn(ref, 'worker'), false, id)
+})

@@ -67,6 +67,8 @@ export interface CreateWorktreeRequest {
   fromPr?: number
   /** The PR's link: its provider names the ref fromPr fetches (`features.prResolve`) */
   prUrl?: string
+  /** Worker servers (`features.worker`): where to create it, a worker's id; absent is 'home' */
+  server?: 'auto' | 'home' | string
 }
 
 /** `history.feed`'s filters: each one given narrows the project feed (PROTOCOL.md, "Project history") */
@@ -138,7 +140,8 @@ export interface WindowBackend {
     unload(worktreeId: string): Promise<void>
     unloadAll(): Promise<void>
     /** Resolves the new worktree's path and its v2 id. Rejects on failure, for the caller to show. */
-    create(req: CreateWorktreeRequest): Promise<{ path: string; worktreeId?: string }>
+    /** `server`: the worker it went to, when the reply names one (worker servers) */
+    create(req: CreateWorktreeRequest): Promise<{ path: string; worktreeId?: string; server?: string }>
     /**
      * Asks the user first; resolves without removing anything if they decline.
      * Reports a failure in its own dialog and resolves.
@@ -219,6 +222,11 @@ export interface WindowBackend {
   readonly agents: {
     models(provider: string): Promise<AgentModel[]>
     usage(): Promise<AgentUsageEntry[]>
+  }
+  /** Worker servers (1b): the window's project's workers. Attach and re-attach go through main (the token stays there). */
+  readonly workers: {
+    setAccepting(workerId: string, accepting: boolean): Promise<void>
+    detach(workerId: string): Promise<void>
   }
   /**
    * The Changes tab's draft review of the worktree at `path` (feature `review`, 5c-2). The draft
@@ -444,6 +452,7 @@ export const idleBackend: WindowBackend = {
   stacks: { status: noProject, up: noProject, down: noProject, destroy: noProject, log: noProject, usage: noProject },
   skills: { list: noProject },
   agents: { models: noProject, usage: noProject },
+  workers: { setAccepting: noProject, detach: noProject },
   review: { add: noProject, edit: noProject, remove: noProject, clear: noProject, send: noProject },
   branch: {
     setTag: noProject,

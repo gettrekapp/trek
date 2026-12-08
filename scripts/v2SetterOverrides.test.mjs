@@ -238,3 +238,16 @@ test('a failed dismiss is reported as an acknowledgement', async () => {
   await tick()
   assert.deepEqual(reports, [['report', 'Could not dismiss the decision', 'NOT_FOUND']])
 })
+
+test('complete and seen are not sent for a session whose worker server is offline (it keeps its status)', async () => {
+  const { backend, calls } = fakeBackend()
+  const away = {
+    terminals: { far: { status: 'busy', workerOffline: 'Server B' }, bell: { status: 'attention', workerOffline: 'Server B' } },
+    terminalQueues: {}
+  }
+  const o = v2SetterOverrides(backend, () => away, quiet)
+  o.toggleTerminalComplete('far')
+  o.clearTerminalAttention('bell')
+  await tick()
+  assert.deepEqual(calls, [])
+})

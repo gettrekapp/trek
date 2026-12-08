@@ -154,6 +154,8 @@ export interface TerminalMeta {
   sessionPending?: boolean
   /** Why the server opened it (`Session.context`): an automation's run tab, or a workflow run's session (an agent step). Absent: a normal tab. */
   context?: SessionContext
+  /** The worker server's name while the session's worker is offline: the pane shows it offline, not exited */
+  workerOffline?: string
 }
 
 /** A session asked the user to make a call (request_decision MCP tool). */
@@ -522,18 +524,4 @@ export function dormantSessions(
   return repo.worktrees.find((w) => w.id === worktreeId)?.terminals ?? []
 }
 
-/** Highest-priority status across a worktree's terminals, for tab badges. */
-export function worktreeStatus(
-  terminals: Record<string, TerminalMeta>,
-  order: string[] | undefined
-): TerminalStatus | null {
-  if (!order || order.length === 0) return null
-  const statuses = order.map((id) => terminals[id]?.status).filter(Boolean) as TerminalStatus[]
-  // Completed terminals are acknowledged — they never pull the aggregate.
-  const active: TerminalStatus[] = statuses.filter((s) => s !== 'complete')
-  for (const s of ['attention', 'working', 'done', 'exited'] as TerminalStatus[]) {
-    if (active.includes(s)) return s
-  }
-  if (statuses.length > 0 && statuses.every((s) => s === 'complete')) return 'complete'
-  return null
-}
+export { worktreeStatus } from './worktreeStatus.ts'

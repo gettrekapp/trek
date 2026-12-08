@@ -11,6 +11,7 @@
 //   - everything that needs this machine (folders, Finder, VS Code, the Local
 //     server, .trekproj files, the bot) is refused: its features are off for a
 //     non-Local entry, so the UI does not offer it.
+import { WEB_ENTRY_ID } from '../shared/appServerRules.ts'
 import { createAttention, type AttentionSource } from '../main/attention.ts'
 import { dismissRequest } from '../main/attentionRules.ts'
 import { DEFAULT_APP_SETTINGS, parseAppSettings, type AppSettings, type AppSettingsPatch } from '../shared/appSettings.ts'
@@ -21,7 +22,7 @@ import { browserRelay, socketUrl, type BrowserSocketClass } from './browserRelay
 import { cancelDialogById, webDialogs } from './dialogQueue.ts'
 
 /** The page's one server entry: the server that served it. */
-export const WEB_ENTRY_ID = 'web'
+export { WEB_ENTRY_ID }
 
 const APP_SETTINGS_KEY = 'trek.appSettings'
 const NOT_HERE = 'Not available in the browser'
@@ -142,6 +143,9 @@ export function createWebApi(Socket: BrowserSocketClass = WebSocket as unknown a
       test: refuse,
       pairPhone: refuse,
       cancelPairing: async () => false,
+      // Attaching a worker mints a token on a second server over the app's own connection: a page has only one.
+      attachWorker: refuse,
+      reattachWorker: refuse,
       // Phone access is the Local server's, set from the Trek app: a page has no Local entry.
       phoneAccess: { get: refuse, set: refuse, revoke: refuse, onChanged: none },
       // Updating a server is done from the Trek app: the page's entry never offers it.

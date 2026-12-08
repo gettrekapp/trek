@@ -38,7 +38,8 @@ import { UNTAGGED, cleanTagFilter, cycledTagFilter, matchesTagFilter, tagFilterL
 import { TEARDOWN_UNCHECKED, teardownBlocker, teardownPlan } from '../apps/mobile/src/state/teardown.ts'
 import { defaultTeardown, promoteTeardownFailure, teardownFailed, teardownNote, teardownSentence, withTeardownBypass } from '../src/shared/teardown.ts'
 import { branchLine, branchParts, repoFolder, worktreeOnBranch } from '../apps/mobile/src/logic/worktreeList.ts'
-import { rowGit, rowLabel, rowMark, rowReason, rowSaved, sessionMark } from '../apps/mobile/src/logic/worktreeRow.ts'
+import { rowGit, rowLabel, rowMark, rowReason, rowSaved, rowServer, sessionMark } from '../apps/mobile/src/logic/worktreeRow.ts'
+import { WORKER_REFUSAL_TEXT, errorMessage } from '../apps/mobile/src/logic/errors.ts'
 import { beginNoteEdit, chipColors, isNoteConflict, noteConflicted, noteSave, pullRequestInput, pullRequestText, toggledCustomTags, webLink } from '../apps/mobile/src/logic/branchDetails.ts'
 import { BAR_HEIGHT, focusPlace, inTray, snapHeight, stepHeight, tapHeight, trayHeights, trayLayout, trayTab } from '../apps/mobile/src/logic/globalTray.ts'
 import { globalAgentLabel, globalRow, normalGlobalSessions } from '../apps/mobile/src/logic/globalSessions.ts'
@@ -2906,6 +2907,13 @@ test('rowMark: the most pressing session state; nothing for an unloaded or empty
   assert.equal(sessionMark({ status: 'done' }), 'done')
 })
 
+test("rowMark: an offline worker server's row is idle (nothing runs here now), attention only for a decision", () => {
+  const wt = (...sessions) => ({ loaded: true, serverOffline: true, sessions: sessions.map((s) => (typeof s === 'string' ? { status: s } : s)) })
+  assert.equal(rowMark(wt('working', 'done', 'attention')), 'idle')
+  assert.equal(rowMark(wt('working', { status: 'idle', decision: { question: 'Q?', at: 1 } })), 'attention')
+  assert.equal(rowMark({ ...wt('working'), loaded: false }), 'none')
+})
+
 test('rowGit and rowSaved: the marks at the right of a row', () => {
   assert.equal(rowGit({}), null)
   assert.equal(rowGit({ ahead: 0, behind: 0, dirty: false }), null)
@@ -3347,4 +3355,38 @@ test('pluginOn (plugins A1b): a plugin the server lists as required is on whatev
   const off = { plugins: { linear: { enabled: false } } }
   assert.equal(pluginOn(linear, { plugins: [{ id: 'linear', version: '1.0.0', defaultEnabled: false, required: true }], capabilities: [] }, off), true)
   assert.equal(pluginOn(linear, { plugins: [{ id: 'linear', version: '1.0.0', defaultEnabled: false }], capabilities: [] }, off), false, 'not listed so: the setting holds')
+})
+
+test('rowServer: a worker row names its server, offline marked; home rows none', () => {
+  assert.equal(rowServer({}), null)
+  assert.deepEqual(rowServer({ server: { id: 'w1', name: 'Server B' } }), { name: 'Server B', offline: false })
+  assert.deepEqual(rowServer({ server: { id: 'w1', name: 'Server B' }, serverOffline: true }), { name: 'Server B', offline: true })
+})
+
+test('rowLabel says the server', () => {
+  assert.equal(
+    rowLabel({ name: 'feat', isMain: false, mark: 'none', saved: 0, git: null, line: '', server: { name: 'Server B', offline: true } }),
+    'feat, on Server B, offline, no sessions'
+  )
+  assert.equal(rowLabel({ name: 'feat', isMain: false, mark: 'idle', saved: 0, git: null, line: '', server: { name: 'Server B', offline: false } }), 'feat, on Server B, idle')
+  assert.equal(rowLabel({ name: 'feat', isMain: false, mark: 'idle', saved: 0, git: null, line: '', server: null }), 'feat, idle')
+})
+
+test("errorMessage: the server's words, except a worker refusal", () => {
+  assert.equal(WORKER_REFUSAL_TEXT, 'Not available on worker servers yet')
+  assert.equal(errorMessage(new ClientError('BAD_REQUEST', 'x', { reason: 'worker' })), 'Not available on worker servers yet')
+  assert.equal(errorMessage({ code: 'BAD_REQUEST', details: { reason: 'worker' }, message: 'x' }), 'Not available on worker servers yet')
+  assert.equal(errorMessage(new ClientError('BAD_REQUEST', 'bad branch', { reason: 'other' })), 'bad branch')
+  assert.equal(errorMessage(new ClientError('BAD_REQUEST', 'bad branch')), 'bad branch')
+  assert.equal(errorMessage(new Error('boom')), 'boom')
+  assert.equal(errorMessage('plain'), 'plain')
+})
+
+test('review: Send to… says when the worker server is offline', () => {
+  // An offline worker's sessions are published without a pty, so none is a target.
+  const worktree = { loaded: true, server: { id: 'w1', name: 'Server B' }, serverOffline: true, sessions: [{ id: 's1', title: 'S', status: 'idle', queue: [] }] }
+  assert.deepEqual(sendTargets(worktree), [])
+  assert.equal(noTargetsText(true, 'Server B'), 'Server B is offline: send the review when the worker server is back')
+  assert.equal(noTargetsText(false, 'Server B'), 'Server B is offline: send the review when the worker server is back')
+  assert.equal(noTargetsText(true, undefined), 'Start a session in this worktree to send the review to')
 })
