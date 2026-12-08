@@ -1,7 +1,7 @@
 // When a plan limit runs out at the current pace, and the usage page's approximate chart line
 // (AI usage page). Pure: the renderer formats what this decides.
 import type { AgentUsageBucket, AgentUsageLimit } from './plugins/agents.ts'
-import { HOUR_MS } from './agentUsage.ts'
+import { HOUR_MS } from './plugins/usage.ts'
 
 /** Less use than this into a window is too little to estimate from */
 export const MIN_ELAPSED_MS = 5 * 60_000

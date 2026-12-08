@@ -2,7 +2,7 @@
 // agents (claude-* models are Claude's, any other model Local's: Claude Code against Ollama or LM
 // Studio), and Claude gets the plan limits.
 import type { AgentConfig, AgentUsage, AgentUsageLimit } from '../../../src/shared/plugins/agents.ts'
-import { summarizeUsage } from '../../../src/shared/agentUsage.ts'
+import { summarizeUsage } from '../../../src/shared/plugins/usage.ts'
 import { createClaudeLogScanner, type ClaudeLogScanner } from './claudeLogs.ts'
 import { fetchClaudeLimits, readClaudeCredentials } from './claudeLimits.ts'
 

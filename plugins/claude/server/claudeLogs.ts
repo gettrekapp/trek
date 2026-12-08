@@ -7,7 +7,7 @@ import type { Stats } from 'node:fs'
 import { open, readdir, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { WEEK_MS, type UsageRecord } from '../../../src/shared/agentUsage.ts'
+import { WEEK_MS, type UsageRecord } from '../../../src/shared/plugins/usage.ts'
 
 export function claudeProjectsRoot(env: NodeJS.ProcessEnv = process.env): string {
   const dir = env.CLAUDE_CONFIG_DIR?.trim()

@@ -1,7 +1,7 @@
 // scripts/usageProjection.test.mjs — when a plan limit runs out at the current pace, and the approximate chart line.
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { HOUR_MS, WEEK_MS, FIVE_HOURS_MS } from '../src/shared/agentUsage.ts'
+import { HOUR_MS, WEEK_MS, FIVE_HOURS_MS } from '../src/shared/plugins/usage.ts'
 import { chartLine, projectLimit } from '../src/shared/usageProjection.ts'
 
 const NOW = Date.parse('2026-12-08T12:00:00.000Z')

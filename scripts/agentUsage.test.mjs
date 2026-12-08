@@ -1,7 +1,7 @@
 // scripts/agentUsage.test.mjs — the usage page's shared aggregation: window starts, per-model counts, hourly series.
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { FIVE_HOURS_MS, HOUR_MS, WEEK_MS, summarizeUsage, windowStart } from '../src/shared/agentUsage.ts'
+import { FIVE_HOURS_MS, HOUR_MS, WEEK_MS, summarizeUsage, windowStart } from '../src/shared/plugins/usage.ts'
 
 const NOW = Date.parse('2026-12-08T12:30:00.000Z')
 const rec = (msAgo, model, input, output = 0, cacheWrite = 0, cacheRead = 0) => ({ at: NOW - msAgo, model, input, output, cacheWrite, cacheRead })

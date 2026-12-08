@@ -8,7 +8,7 @@ import { readFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import type { AgentUsageLimit } from '../../../src/shared/plugins/agents.ts'
-import { FIVE_HOURS_MS, WEEK_MS } from '../../../src/shared/agentUsage.ts'
+import { FIVE_HOURS_MS, WEEK_MS } from '../../../src/shared/plugins/usage.ts'
 
 export const USAGE_URL = 'https://api.anthropic.com/api/oauth/usage'
 export const SIGN_IN_NOTE = 'Open Claude Code to refresh its sign-in'

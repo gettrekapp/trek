@@ -1,6 +1,6 @@
-// The usage page's shared aggregation (AI usage page): agents' usage hooks turn their log records
+// The usage page's shared aggregation (AI usage page), part of the plugin contract: agents' usage hooks turn their log records
 // into per-model counts and an hourly series. Pure: imported by plugins and tests.
-import type { AgentModelUsage, AgentTokenCounts, AgentUsage, AgentUsageBucket, AgentUsageLimit } from './plugins/agents.ts'
+import type { AgentModelUsage, AgentTokenCounts, AgentUsage, AgentUsageBucket, AgentUsageLimit } from './agents.ts'
 
 export const HOUR_MS = 3_600_000
 export const FIVE_HOURS_MS = 5 * HOUR_MS
