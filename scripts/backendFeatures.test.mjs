@@ -22,7 +22,7 @@ test('an empty window has no feature (4e: no file windows)', () => {
 
 test('a server window can have settings editing, the Global panel, the server\'s features and this machine\'s', () => {
   const on = FEATURE_NAMES.filter((name) => V2_FEATURES[name])
-  assert.deepEqual(on, ['docker', 'stacks', 'skills', 'prWatch', 'review', 'moveWorktree', 'reveal', 'openInEditor', 'promote', 'ui', 'automations', 'tasks', 'workflows', 'workflowDecide', 'workflowRequest', 'workflowTriggers', 'workflowWrites', 'workflowTicketTrigger', 'workflowData', 'workflowTrekSteps', 'workflowPrimary', 'workflowAgents', 'workflowFindings', 'workflowExtras', 'workflowReviewLoops', 'history', 'projectHistory', 'mcpTools', 'settingsEdit', 'globalPanel', 'prResolve'])
+  assert.deepEqual(on, ['docker', 'stacks', 'skills', 'prWatch', 'review', 'moveWorktree', 'reveal', 'openInEditor', 'promote', 'ui', 'automations', 'tasks', 'workflows', 'workflowDecide', 'workflowRequest', 'workflowTriggers', 'workflowWrites', 'workflowTicketTrigger', 'workflowData', 'workflowTrekSteps', 'workflowPrimary', 'workflowAgents', 'workflowFindings', 'workflowExtras', 'workflowReviewLoops', 'workflowStepApproval', 'history', 'projectHistory', 'mcpTools', 'settingsEdit', 'globalPanel', 'prResolve'])
 })
 
 test('moving a worktree to another server follows move (5d)', () => {

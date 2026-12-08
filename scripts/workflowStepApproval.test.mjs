@@ -10,6 +10,9 @@ import { ProjectState } from '../server/src/projects/state.ts'
 import { WorkflowRunStore } from '../server/src/workflows/runStore.ts'
 import { WorkflowEngine } from '../server/src/workflows/engine.ts'
 import { NODE_HANDLERS } from '../server/src/workflows/nodes.ts'
+import { CAPABILITY } from '../src/shared/protocolV2.ts'
+import { STATIC_CAPABILITIES } from '../server/src/capabilities.ts'
+import { FEATURE_NAMES } from '../src/renderer/src/backendFeatures.ts'
 
 test('stepGate: which kinds pause, and the wait they get', () => {
   assert.equal(isGated('trigger.manual'), false)
@@ -133,4 +136,10 @@ test('engine: a Request decision step after its gate waits for its own answer', 
   s.engine.answer('p1', r.id, 'a', 1, 'yes', 'desktop')
   r = await s.engine.settled('p1', r.id)
   assert.deepEqual(gateAt(r), ['waiting', 'b', 'waiting', true])
+})
+
+test('the workflowStepApproval capability is offered and is a client feature', () => {
+  assert.equal(CAPABILITY.workflowStepApproval, 'workflowStepApproval')
+  assert.ok(STATIC_CAPABILITIES.includes('workflowStepApproval'))
+  assert.ok(FEATURE_NAMES.includes('workflowStepApproval'))
 })

@@ -28,6 +28,7 @@ export type FeatureName =
   | 'workflowFindings'
   | 'workflowExtras'
   | 'workflowReviewLoops'
+  | 'workflowStepApproval'
   | 'history'
   | 'projectHistory'
   | 'mcpTools'
@@ -64,6 +65,7 @@ export const FEATURE_NAMES: readonly FeatureName[] = [
   'workflowFindings',
   'workflowExtras',
   'workflowReviewLoops',
+  'workflowStepApproval',
   'history',
   'projectHistory',
   'mcpTools',
@@ -148,6 +150,7 @@ export const V2_FEATURES: BackendFeatures = {
   workflowFindings: true,
   workflowExtras: true,
   workflowReviewLoops: true,
+  workflowStepApproval: true,
   history: true,
   projectHistory: true,
   mcpTools: true,
@@ -188,6 +191,7 @@ const CAPABILITY_FOR: Partial<Record<FeatureName, string>> = {
   workflowFindings: 'workflowFindings',
   workflowExtras: 'workflowExtras',
   workflowReviewLoops: 'workflowReviewLoops',
+  workflowStepApproval: 'workflowStepApproval',
   history: 'history',
   projectHistory: 'projectHistory',
   mcpTools: 'mcpTools',
