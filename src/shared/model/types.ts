@@ -126,6 +126,40 @@ export interface PrNotice {
   at: number
 }
 
+/** A worker server attached to a project on its home server (worker servers). Saved on home. */
+export interface WorkerEntry {
+  /** Home-assigned id */
+  id: string
+  /** ws:// or wss:// URL home connects to */
+  url: string
+  /** The worker's server name, refreshed on each welcome */
+  name: string
+  /** Whether Auto may place new worktrees there */
+  accepting: boolean
+}
+
+/** One server's load, from `server.load`. `loadavg1` is null on Windows. */
+export interface ServerLoad {
+  runningAgents: number
+  loadavg1: number | null
+  cpus: number
+}
+
+/** A worker's link as home sees it. Runtime only. */
+export interface WorkerStatus {
+  state: 'connecting' | 'connected' | 'offline' | 'needs-auth' | 'incompatible'
+  message?: string
+  load?: ServerLoad
+  /** Home repositories this worker has no clone of (no registered repo with the same origin) */
+  unmatchedRepoIds?: string[]
+}
+
+/** Which worker a worktree row lives on (absent: the home server itself). */
+export interface WorktreeServer {
+  id: string
+  name: string
+}
+
 export interface Worktree {
   id: string
   /** Display name, defaults to branch or directory name */
@@ -158,6 +192,10 @@ export interface Worktree {
    * revision never repeats on a worktree.
    */
   reviewRevision?: number
+  /** Worker servers: the worker this row lives on; absent for the server's own worktrees. Set by the home server. */
+  server?: WorktreeServer
+  /** Worker servers: the worker is not connected; the row is its last known state. */
+  serverOffline?: boolean
 }
 
 /** A worktree's draft review: line comments on its diffs, sent to a session as one prompt (5c-2). */
@@ -342,6 +380,14 @@ export interface Project {
    * old fields sets it (plugins E3, revision 2).
    */
   envFieldsRetired?: boolean
+  /** Worker servers attached to this project (home side; saved) */
+  workers?: WorkerEntry[]
+  /** Each worker's link (runtime, published only while `workers` is non-empty) */
+  workerStatus?: Record<string, WorkerStatus>
+  /** The home server's own load (runtime, published only while `workers` is non-empty) */
+  homeLoad?: ServerLoad
+  /** Worker side: this project exists to hold a home project's worktrees; hidden from lists and attention */
+  workerOf?: { serverId: string; projectId: string }
 }
 
 export interface HealthWarning {

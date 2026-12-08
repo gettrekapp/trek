@@ -11,7 +11,7 @@ import type {
   Topic,
   TopicSnapshot
 } from './model/topics.ts'
-import type { AutomationInput, ProjectSettings, ProjectSummary, Project, TaskInput } from './model/types.ts'
+import type { AutomationInput, ProjectSettings, ProjectSummary, Project, ServerLoad, TaskInput } from './model/types.ts'
 import type { LlmProviderId, LlmSelection } from './providers/types.ts'
 import type { RunStatus, TicketSearchProvider, TicketStatuses, WorkflowInputDraft, WorkflowProblem, WorkflowRun, WorkflowRunSummary } from './model/workflows.ts'
 import type { DecideAvailability } from './workflows/validate.ts'
@@ -246,6 +246,8 @@ export const CAPABILITY = {
   agentInfo: 'agentInfo',
   /** `agents.usage`: each agent's plan limits and tokens by model on the server's machine (AI usage page) */
   agentUsage: 'agentUsage',
+  /** Worker servers: `server.load`, `server.mintWorkerToken`, `worker.bind`, `project.attachWorker` / `detachWorker` / `setWorker`, `worktree.create`'s `server`, `Worktree.server` rows */
+  worker: 'worker',
   /** This is the machine's own local server (`trek-server start --local`): it takes any path the user picks */
   local: 'local',
   /** `server.listDirs` lists the folders inside a path on the server's machine (Add repository's folder browser) */
@@ -539,6 +541,8 @@ export interface MethodParamsV2 {
     fromPr?: number
     /** The PR's link: its provider names the ref `fromPr` fetches (`prResolve`) */
     prUrl?: string
+    /** Worker servers (`worker`): where to create it; absent is 'home' */
+    server?: 'auto' | 'home' | string
   }
   /** What would be torn down first (plugins E1, `worktreeTeardown`): every participant's items, ids `<participant>:<item>` */
   'worktree.teardownPlan': WorktreeRef & { op: WorktreeOp }
@@ -750,6 +754,12 @@ export interface MethodParamsV2 {
   'server.removeRepo': { repoId: string }
   /** The folders inside `path` (capability `listDirs`); no path opens the first root. PATH_DENIED outside the allowed roots */
   'server.listDirs': { path?: string }
+  'project.attachWorker': ProjectRef & { url: string; token: string }
+  'project.detachWorker': ProjectRef & { workerId: string }
+  'project.setWorker': ProjectRef & { workerId: string; accepting: boolean }
+  'server.load': Record<string, never>
+  'server.mintWorkerToken': { homeServerId: string; homeName: string }
+  'worker.bind': { homeServerId: string; homeProjectId: string; homeProjectName: string; repos: { repoId: string; origin: string | null }[] }
   /** The agents the server can launch; with `projectId`, Claude's command is that project's `claudeCommand` when it has one */
   'server.agents': { projectId?: string }
   /** An agent's models (capability `agentInfo`): its endpoint's (Local) or its static list; `projectId` reads that project's settings */
@@ -884,7 +894,7 @@ export interface MethodResultsV2 {
   'repo.setPluginSettings': null
   'repo.listBranches': string[]
   /** linkWarnings: linkedDirs entries that could not be linked (Windows: a file copied instead) */
-  'worktree.create': { worktreeId: string; linkWarnings?: string[] }
+  'worktree.create': { worktreeId: string; linkWarnings?: string[]; server?: string }
   /** `unplanned` (plugins E3): the participants whose plan failed or took over 10 s; absent when none did */
   'worktree.teardownPlan': { items: TeardownItem[]; unplanned?: string[] }
   /** `tornDown`: the labels of the teardown items that ran first, in order (`[]` with no `teardown`) */
@@ -981,6 +991,12 @@ export interface MethodResultsV2 {
   'server.addRepo': { repoId: string }
   'server.removeRepo': null
   'server.listDirs': DirListing
+  'project.attachWorker': { workerId: string }
+  'project.detachWorker': null
+  'project.setWorker': null
+  'server.load': ServerLoad
+  'server.mintWorkerToken': { token: string; name: string }
+  'worker.bind': { projectId: string; repos: { homeRepoId: string; repoId: string | null }[] }
   'server.agents': ServerAgents
   'agents.models': { models: AgentModel[] }
   'agents.usage': { agents: AgentUsageEntry[] }

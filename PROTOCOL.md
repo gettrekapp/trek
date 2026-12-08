@@ -238,13 +238,14 @@ server restarts. A server without this field simply leaves it out.
 
 | Group | Methods |
 |---|---|
-| Projects | `project.list`, `project.create`, `project.import`, `project.rename`, `project.delete`, `project.updateSettings` |
+| Projects | `project.list`, `project.create`, `project.import`, `project.rename`, `project.delete`, `project.updateSettings`, `project.attachWorker`, `project.detachWorker`, `project.setWorker` |
 | Repositories | `repo.add`, `repo.remove`, `repo.update`, `repo.listBranches` |
 | Worktrees | `worktree.create`, `worktree.teardownPlan`, `worktree.remove`, `worktree.load`, `worktree.unload`, `worktree.pull`, `worktree.push`, `worktree.changes`, `worktree.diff`, `worktree.commits`, `worktree.dirty` |
 | Branch data | `branch.setTag`, `branch.setCustomTags`, `branch.setNote`, `branch.setTicket`, `branch.setPr`, `branch.setPrWatch`, `branch.setEnv` |
 | Sessions | `session.start`, `session.restart`, `session.close`, `session.rename`, `session.sendPrompt`, `session.enqueue`, `session.setQueue`, `session.dequeue`, `session.markComplete`, `session.seen`, `session.dismissDecision` |
 | Terminal stream | `pty.attach`, `pty.detach`, `pty.write`, `pty.resize` (see [Sessions](#sessions)) |
-| Server repo registry | `server.addRepo`, `server.removeRepo`, `server.listDirs` |
+| Server repo registry | `server.addRepo`, `server.removeRepo`, `server.listDirs`, `server.load`, `server.mintWorkerToken` |
+| Worker servers | `worker.bind` |
 | Agents | `server.agents`, `agents.models`, `agents.usage` |
 | Stopping (local server only) | `server.stop` |
 | Docker | `docker.list`, `docker.container`, `docker.compose` |
@@ -2585,6 +2586,79 @@ split, ignored files, and changes to files flagged assume-unchanged or skip-work
 two are deleted with the source; `move.prepare` lists them so the client can warn). A Docker environment (VM) or dev stack for it on the source's machine is not moved: the app
 tears it down (step 7) when the user leaves "Tear down its VM and stack" ticked, and refuses to
 move while one runs when they untick it (a stopped one then stays behind).
+
+## Worker servers
+
+Capability `worker`. One project can run its worktrees on several servers. The project lives on one
+**home** server (settings, tasks, workflows, automations, history, branch data); the user attaches
+**worker** servers, each holding a clone of the same repository. Clients keep one connection, to
+home: the home server connects to its workers (as an ordinary v2 client), merges their worktrees into
+the project topic and routes calls for them. Both home and the worker must advertise `worker`.
+
+**Attaching.** The client calls `server.mintWorkerToken {homeServerId, homeName}` on the worker over
+its own connection; the worker creates a named token (`worker-<homeName slug>`, full access) and
+returns `{token, name}`, the plaintext once. The client then calls
+`project.attachWorker {projectId, url, token}` on home, which stores the token in its 0600 secrets
+(keyed by the worker id), saves the entry and connects; the answer is `{workerId}`. On each
+connection home calls `worker.bind {homeServerId, homeProjectId, homeProjectName, repos: [{repoId, origin}]}`
+on the worker. The worker creates, or reuses (same `workerOf`), a project holding, for each home repository,
+the registered repo whose origin names the same repository (`normalizeOrigin`), and answers
+`{projectId, repos: [{homeRepoId, repoId | null}]}`. A `null` repoId means the repository is not on that
+worker: nothing for it is placed there. `project.detachWorker {projectId, workerId}` disconnects, drops
+the overlay and the token; the worktrees stay on the worker, and attaching again brings them back.
+The worker's token is not revoked by it. `project.setWorker {projectId, workerId, accepting}` sets
+whether Auto may place new worktrees there.
+
+**Model.** `Project.workers` (saved on home): `[{id, url, name, accepting}]`. Published only while
+`workers` is non-empty: `Project.workerStatus[workerId]` = `{state, message?, load?, unmatchedRepoIds?}`
+(`state`: `connecting`, `connected`, `offline`, `needs-auth`, `incompatible`) and `Project.homeLoad`
+(`{runningAgents, loadavg1, cpus}`). A worker's worktrees (main checkouts excluded) are appended to the
+matching home repository's `worktrees[]` with `server: {id, name}`, and `serverOffline: true` while the
+worker is not connected (its last known rows). Worker worktree and session ids are kept as they are.
+Note, tags, custom tags, ticket and PR link for a worker worktree's branch live in home's branch data. A
+branch checked out anywhere in the project (home or any connected worker) is refused on another server with
+`CONFLICT`. On the worker, the project made by `worker.bind` has `workerOf: {serverId, projectId}`: it is
+left out of that server's `project.list`, its `server` topic project list and its `attention` topic.
+
+**Placement.** `server.load` answers `{runningAgents, loadavg1, cpus}` (`loadavg1` is `null` on Windows).
+Home polls each connected worker every 15 s and reads its own load in process. `worktree.create` takes
+`server?: 'auto' | 'home' | <workerId>`; absent means `'home'`, so a client that does not send it keeps
+today's behaviour. `auto` picks, among home and the connected, accepting workers that have the repository,
+the fewest `runningAgents`, then the lowest `loadavg1 / cpus` (null counts as 0); ties go to home. The
+result has `server: 'home' | <workerId>`. On a worker a new branch is cut from origin's default branch, as on
+home; an existing branch is fetched from origin first (best effort). `fromPr` is refused on workers.
+
+**Routing.** Home keeps an index of which worker owns each worktree, session and pty. These are
+forwarded to the worker, with `projectId` (and `repoId`) rewritten to the worker's, when the worktree,
+session or pty they name is a worker's: `worktree.remove`, `worktree.teardownPlan`, `worktree.load`,
+`worktree.unload`, `worktree.pull`, `worktree.push`, `worktree.changes`, `worktree.diff`, `worktree.commits`,
+`worktree.dirty`, `session.start`, `session.restart`, `session.close`, `session.rename`, `session.sendPrompt`,
+`session.enqueue`, `session.setQueue`, `session.dequeue`, `session.markComplete`, `session.seen`,
+`session.dismissDecision`, `review.add`, `review.edit`, `review.remove`, `review.clear`, `review.send`, and
+the `pty.*` calls. After a forwarded call succeeds, home waits until its mirror of the worker has reached the
+worker's response rev and the overlay is republished, then answers with its own project rev (a client never
+sees a worker's rev). A worker's error passes through unchanged (code, message, details). A call to an offline
+worker answers `NOT_CONNECTED`.
+
+Any other method naming a worker's worktree, session or pty (stacks, env, Docker, move, promote, PR watch, worktree
+history, and the MCP tools, workflows and automations acting on one) answers `BAD_REQUEST` with
+`details.reason: 'worker'` ("not available on worker servers yet"). `branch.*` stays on home. Sessions running on
+a worker reach that worker's own `trek-dev` MCP, scoped to its hidden worker project.
+
+**Terminals.** A pty on a worker is published with the id `w<n>:<ptyId>` (n is the worker's index in home's
+runtime table), so it never collides with home's. When a client attaches to one, home attaches to it on the
+worker once (shared by all of home's clients attached to it) and relays `pty.data` (including replay),
+`pty.write` and `pty.resize`; it detaches from the worker when its last client detaches. The congestion rules
+apply on both hops. A `w<n>:` id whose worker index is unknown answers `NOT_FOUND`.
+
+**Failures.** A worker that is unreachable keeps its rows with `serverOffline: true` and its sessions greyed;
+calls answer `NOT_CONNECTED`; home reconnects with the SDK's backoff. A refused token is `needs-auth` (the client
+offers to re-attach, which mints a new token). A worker without `worker` or with a too-old protocol is
+`incompatible`. When a worker restarts, home resubscribes and replaces that worker's overlay (the worker's revs
+start again at 0; a pending rev wait fails with `NOT_CONNECTED`). If the worker's project ends (`topic.ended`),
+home calls `worker.bind` again. A forwarded call whose answer is lost passes the SDK's `TIMEOUT` or
+`NOT_CONNECTED` through. Older clients see the worker rows in the same tree and their calls are routed on the
+server, but they show no server badge.
 
 ## Promote to primary
 
