@@ -125,6 +125,23 @@ export const STEP_DOCS: Record<NodeKind, NodeDoc> = {
     fields: [],
     example: {}
   },
+  'action.startStack': {
+    summary:
+      "Starts the worktree's dev stack once the project has a free slot (maxRunningStacks; runs wait in line). Already up: started false. The run stops a stack it started when it ends, unless keepRunning.",
+    fields: [
+      field('starter', 'boolean', false, 'Restore a new stack database from the starter dataset instead of the slim one'),
+      field('waitUntilRunning', 'boolean', false, 'Wait until its containers run (default true); false goes on once stack.sh up has started'),
+      field('runningTimeoutMinutes', 'number', false, 'With waitUntilRunning: whole minutes, 1 to 240 (default 30), before the step fails'),
+      field('timeoutMinutes', 'number', false, 'Whole minutes, 1 to 1440 (default 60), to wait for a slot before the step fails'),
+      field('keepRunning', 'boolean', false, 'Leave the stack running when the run ends (it keeps its slot)')
+    ],
+    example: { waitUntilRunning: true, timeoutMinutes: 60 }
+  },
+  'action.stopStack': {
+    summary: "Stops the run's worktree's dev stack (stack.sh down: its containers go, its database stays), freeing its slot. Already stopped: succeeds (wasRunning false).",
+    fields: [],
+    example: {}
+  },
   'action.startAgent': {
     summary: 'Starts one agent session with a prompt; with wait, waits until done. Its report_finding findings are steps.<id>.findings (critical, important, minor, total: numbers; items).',
     fields: [

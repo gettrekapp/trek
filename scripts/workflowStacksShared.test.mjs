@@ -31,3 +31,24 @@ test('maxRunningStacks is a whole number from 1 to 50; null clears it', () => {
     assert.throws(() => applySettingsPatch({}, { maxRunningStacks: bad }), /maxRunningStacks must be a whole number from 1 to 50/)
   }
 })
+
+import { NODE_DEFS } from '../src/shared/workflows/registry.ts'
+import { STEP_DOCS } from '../src/shared/workflows/stepDocs.ts'
+
+test('Start stack and Stop stack: worktree steps with side effects; Start stack waits', () => {
+  const start = NODE_DEFS['action.startStack']
+  assert.equal(start.label, 'Start stack')
+  assert.equal(start.needsWorktree, true)
+  assert.equal(start.sideEffects, true)
+  assert.equal(start.waits({}), true)
+  assert.deepEqual(Object.keys(start.outputs({})), ['slug', 'port', 'appUrl', 'apiUrl', 'state', 'started'])
+  assert.deepEqual(start.check({ timeoutMinutes: 0 }).map((p) => p.field), ['timeoutMinutes'])
+  assert.deepEqual(start.check({ runningTimeoutMinutes: 999 }).map((p) => p.field), ['runningTimeoutMinutes'])
+  assert.deepEqual(start.check({ starter: 'yes' }).map((p) => p.field), ['starter'])
+  assert.deepEqual(start.check({}), [])
+  const stop = NODE_DEFS['action.stopStack']
+  assert.equal(stop.label, 'Stop stack')
+  assert.equal(stop.needsWorktree, true)
+  assert.deepEqual(Object.keys(stop.outputs({})), ['wasRunning'])
+  assert.ok(STEP_DOCS['action.startStack'].summary.includes('slot'))
+})
