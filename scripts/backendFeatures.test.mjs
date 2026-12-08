@@ -22,7 +22,7 @@ test('an empty window has no feature (4e: no file windows)', () => {
 
 test('a server window can have settings editing, the Global panel, the server\'s features and this machine\'s', () => {
   const on = FEATURE_NAMES.filter((name) => V2_FEATURES[name])
-  assert.deepEqual(on, ['docker', 'stacks', 'skills', 'prWatch', 'review', 'moveWorktree', 'reveal', 'openInEditor', 'promote', 'ui', 'automations', 'tasks', 'workflows', 'workflowDecide', 'workflowRequest', 'workflowTriggers', 'workflowWrites', 'workflowTicketTrigger', 'workflowData', 'workflowTrekSteps', 'workflowPrimary', 'workflowAgents', 'workflowFindings', 'workflowExtras', 'workflowReviewLoops', 'history', 'projectHistory', 'mcpTools', 'settingsEdit', 'globalPanel', 'prResolve'])
+  assert.deepEqual(on, ['docker', 'stacks', 'skills', 'prWatch', 'review', 'moveWorktree', 'reveal', 'openInEditor', 'promote', 'ui', 'automations', 'tasks', 'workflows', 'workflowDecide', 'workflowRequest', 'workflowTriggers', 'workflowWrites', 'workflowTicketTrigger', 'workflowData', 'workflowTrekSteps', 'workflowPrimary', 'workflowAgents', 'workflowFindings', 'workflowExtras', 'workflowReviewLoops', 'history', 'projectHistory', 'mcpTools', 'settingsEdit', 'globalPanel', 'prResolve', 'agentUsage'])
 })
 
 test('moving a worktree to another server follows move (5d)', () => {
@@ -212,4 +212,9 @@ test('the Global tab quick button and the ticket trigger for any ticket follow w
   assert.equal(v2Features(['workflows', 'workflowExtras']).workflowExtras, true)
   assert.equal(v2Features(['workflows', 'workflowFindings']).workflowExtras, false)
   assert.equal(v2Features(undefined).workflowExtras, false)
+})
+
+test('the Usage tab needs the agentUsage capability', () => {
+  assert.equal(v2Features(['agentUsage']).agentUsage, true)
+  assert.equal(v2Features(['agentInfo']).agentUsage, false)
 })

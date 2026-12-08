@@ -301,6 +301,13 @@ test("an agent's models are asked of the window's server, for the window's proje
   assert.deepEqual(calls, [['agents.models', { projectId: 'p1', provider: 'local' }]])
 })
 
+test('agents.usage asks for the window\'s project and resolves its agents', async () => {
+  const agents = [{ provider: 'claude', label: 'Claude', usage: { limits: [], models: [], series: [] } }]
+  const { backend, calls } = setup({ replies: { 'agents.usage': { agents } } })
+  assert.deepEqual(await backend.agents.usage(), agents)
+  assert.deepEqual(calls, [['agents.usage', { projectId: 'p1' }]])
+})
+
 test("a refused agents.models rejects with the server's error, untouched (the picker shows it and offers Retry)", async () => {
   const refusal = new CodedError('MODELS_UNAVAILABLE', 'Local could not be reached at its endpoint')
   const { backend, ui, reports } = setup({ replies: { 'agents.models': refusal } })

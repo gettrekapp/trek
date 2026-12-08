@@ -896,7 +896,8 @@ export function createV2Backend(deps: V2BackendDeps): WindowBackend {
       list: async (loc) => request('skills.list', { projectId, worktreeId: worktreeAt(loc.path) })
     },
     agents: {
-      models: async (provider) => (await request('agents.models', { projectId, provider })).models
+      models: async (provider) => (await request('agents.models', { projectId, provider })).models,
+      usage: async () => (await request('agents.usage', { projectId })).agents
     },
     // The draft is the worktree's `review` in the project topic: the patch is the answer.
     review: {

@@ -18,6 +18,7 @@ import { unavailableStream } from './plugins/pluginStream.ts'
 import type { PluginStream } from '../../shared/plugins/client.ts'
 import type { LlmSelection } from '../../shared/providers/types'
 import type { AgentModel } from '../../shared/plugins/agents'
+import type { AgentUsageEntry } from '../../shared/protocolV2'
 import type {
   ChangesSource,
   CommitInfo,
@@ -206,9 +207,10 @@ export interface WindowBackend {
   readonly skills: {
     list(loc: WorktreeLocator): Promise<SkillInfo[]>
   }
-  /** The agents' model lists, asked on the window's server (`agents.models`, capability `agentInfo`, plugins A2): an endpoint's (Local's) or the static list */
+  /** The agents' model lists, asked on the window's server (`agents.models`, capability `agentInfo`, plugins A2): an endpoint's (Local's) or the static list; and their usage there (`agents.usage`, feature `agentUsage`) */
   readonly agents: {
     models(provider: string): Promise<AgentModel[]>
+    usage(): Promise<AgentUsageEntry[]>
   }
   /**
    * The Changes tab's draft review of the worktree at `path` (feature `review`, 5c-2). The draft
@@ -432,7 +434,7 @@ export const idleBackend: WindowBackend = {
   docker: { list: noProject, container: noProject, compose: noProject, onLog: () => () => {} },
   stacks: { status: noProject, up: noProject, down: noProject, destroy: noProject, log: noProject },
   skills: { list: noProject },
-  agents: { models: noProject },
+  agents: { models: noProject, usage: noProject },
   review: { add: noProject, edit: noProject, remove: noProject, clear: noProject, send: noProject },
   branch: {
     setTag: noProject,

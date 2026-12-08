@@ -2,6 +2,7 @@
 import type { CreateWorktreeRequest, SessionTarget, TicketSearchProvidersAnswer, TicketStatusesAnswer, WindowBackend } from './backend'
 import type { BackendFeatures } from './backendFeatures'
 import type { AgentModel } from '../../shared/plugins/agents'
+import type { AgentUsageEntry } from '../../shared/protocolV2'
 import type { RunStatus, TicketSearchProvider, WorkflowProblem, WorkflowRun, WorkflowRunSummary } from '../../shared/model/workflows'
 import type { DecideAvailability } from '../../shared/workflows/validate'
 import type { TicketStatusChoice } from '../../shared/plugins/tickets'
@@ -55,6 +56,7 @@ export function checks(backend: WindowBackend): void {
   assertType<Returns<typeof backend.git.diff, Promise<Record<string, string>>>>()
   // An agent's models come back as the server lists them (plugins A2).
   assertType<Returns<typeof backend.agents.models, Promise<AgentModel[]>>>()
+  assertType<Returns<typeof backend.agents.usage, Promise<AgentUsageEntry[]>>>()
   // Workflows: every call returns a promise; a run names the window's row by path (null: none); a save may name the version it replaces.
   const { workflows } = backend
   assertType<Returns<typeof workflows.save, Promise<{ id: string; version: number; problems: WorkflowProblem[] }>>>()
