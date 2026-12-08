@@ -169,34 +169,26 @@ export function sessionSources(draft: Draft, nodeId: string): { id: string; labe
 }
 
 const FINDING_SOURCE_LABEL: Partial<Record<string, string>> = { 'action.startAgent': 'Start agent', 'action.startAgents': 'Start agents' }
+const CLOSE_SOURCE_LABEL: Partial<Record<string, string>> = { ...FINDING_SOURCE_LABEL, 'action.workFindings': 'Work through findings' }
+
+/** The steps of a kind in `labels` that run before `nodeId` on every path (in its scope, succeeded or not), each with its label */
+function sourcesOf(draft: Draft, nodeId: string, labels: Partial<Record<string, string>>): { id: string; label: string }[] {
+  const scope = scopeAt(draft, nodeId)
+  const steps = scope?.kind === 'object' ? scope.fields.steps : undefined
+  if (!steps || steps.kind !== 'object') return []
+  return draft.nodes
+    .filter((n) => labels[n.kind] !== undefined && steps.fields[n.id] !== undefined)
+    .map((n) => {
+      const title = typeof n.config.title === 'string' ? n.config.title.trim() : ''
+      return { id: n.id, label: `${title || labels[n.kind]} · ${n.id}` }
+    })
+}
 
 /**
  * W7b: the Start agent and Start agents steps whose findings a Work through findings at `nodeId` can work through: those
  * that run before it on every path (in its scope, succeeded or not)
  */
-export function findingSources(draft: Draft, nodeId: string): { id: string; label: string }[] {
-  const scope = scopeAt(draft, nodeId)
-  const steps = scope?.kind === 'object' ? scope.fields.steps : undefined
-  if (!steps || steps.kind !== 'object') return []
-  return draft.nodes
-    .filter((n) => FINDING_SOURCE_LABEL[n.kind] !== undefined && steps.fields[n.id] !== undefined)
-    .map((n) => {
-      const title = typeof n.config.title === 'string' ? n.config.title.trim() : ''
-      return { id: n.id, label: `${title || FINDING_SOURCE_LABEL[n.kind]} · ${n.id}` }
-    })
-}
-
-const CLOSE_SOURCE_LABEL: Partial<Record<string, string>> = { 'action.startAgent': 'Start agent', 'action.startAgents': 'Start agents', 'action.workFindings': 'Work through findings' }
+export const findingSources = (draft: Draft, nodeId: string): { id: string; label: string }[] => sourcesOf(draft, nodeId, FINDING_SOURCE_LABEL)
 
 /** Close sessions: the Start agent, Start agents and Work through findings steps whose sessions a Close sessions at `nodeId` can close: those before it on every path */
-export function closeSources(draft: Draft, nodeId: string): { id: string; label: string }[] {
-  const scope = scopeAt(draft, nodeId)
-  const steps = scope?.kind === 'object' ? scope.fields.steps : undefined
-  if (!steps || steps.kind !== 'object') return []
-  return draft.nodes
-    .filter((n) => CLOSE_SOURCE_LABEL[n.kind] !== undefined && steps.fields[n.id] !== undefined)
-    .map((n) => {
-      const title = typeof n.config.title === 'string' ? n.config.title.trim() : ''
-      return { id: n.id, label: `${title || CLOSE_SOURCE_LABEL[n.kind]} · ${n.id}` }
-    })
-}
+export const closeSources = (draft: Draft, nodeId: string): { id: string; label: string }[] => sourcesOf(draft, nodeId, CLOSE_SOURCE_LABEL)

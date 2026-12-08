@@ -66,7 +66,7 @@ import {
   agentRemoved,
   branchChoices,
   customTagsToggled,
-  findingFromToggled,
+  idToggled,
   fromPicked,
   prEventChoices,
   prEventsOf,
@@ -629,6 +629,30 @@ function StartAgentsFields({ node, scope, disabled, set }: Omit<KindProps, 'draf
   )
 }
 
+/** A "from" list: the earlier steps a step takes (Work through findings, Close sessions), and a ticked one that no longer runs before it on every path */
+function FromList({ className, legend, emptyText, sources, from, disabled, set }: { className: string; legend: string; emptyText: string; sources: { id: string; label: string }[]; from: string[]; disabled: boolean; set(patch: Record<string, unknown>): void }): React.JSX.Element {
+  return (
+    <fieldset className={`wf-inspector-section ${className}`} disabled={disabled}>
+      <legend className="wf-inspector-heading">{legend}</legend>
+      {sources.length === 0 && <span className="wf-field-hint muted">{emptyText}</span>}
+      {sources.map((s) => (
+        <label key={s.id} className="wf-check">
+          <input type="checkbox" checked={from.includes(s.id)} onChange={(e) => set({ from: idToggled(from, s.id, e.target.checked) })} />
+          {s.label}
+        </label>
+      ))}
+      {from
+        .filter((id) => !sources.some((s) => s.id === id))
+        .map((id) => (
+          <label key={id} className="wf-check">
+            <input type="checkbox" checked onChange={() => set({ from: idToggled(from, id, false) })} />
+            {id} (not before it on every path)
+          </label>
+        ))}
+    </fieldset>
+  )
+}
+
 /** Reuse: on a later pass of a loop, prompt the sessions the step started before (and what they're sent) */
 function ReuseFields({ config: c, scope, disabled, set }: { config: Record<string, unknown>; scope: KindProps['scope']; disabled: boolean; set(patch: Record<string, unknown>, field?: string): void }): React.JSX.Element | null {
   const on = useFeatures().workflowSessionReuse
@@ -646,7 +670,7 @@ function ReuseFields({ config: c, scope, disabled, set }: { config: Record<strin
           multiline
           value={text(c.reusePrompt)}
           scope={scope}
-          disabled={disabled}
+          disabled={disabled || !on}
           onChange={(v) => set({ reusePrompt: v === '' ? undefined : v }, 'reusePrompt')}
           placeholder="Empty: the agent's own prompt again"
           hint="When the loop comes back to this step, the sessions it started get this instead of new tabs. One that ended is started again."
@@ -664,22 +688,7 @@ function CloseSessionsFields({ node, draft, disabled, set }: Omit<KindProps, 'sc
   return (
     <>
       {!on && <p className="muted wf-field-hint wf-needs-newer">Close sessions needs a newer server: this step is kept as it is, but this server can&apos;t run it.</p>}
-      <fieldset className="wf-inspector-section" disabled={disabled}>
-        <legend className="wf-inspector-heading">Close the sessions of</legend>
-        {sources.length === 0 && <span className="wf-field-hint muted">No Start agent, Start agents or Work through findings step runs before it on every path</span>}
-        {sources.map((s) => (
-          <label key={s.id} className="wf-check">
-            <input type="checkbox" checked={from.includes(s.id)} onChange={(e) => set({ from: findingFromToggled(from, s.id, e.target.checked) })} />
-            {s.label}
-          </label>
-        ))}
-        {from.filter((id) => !sources.some((s) => s.id === id)).map((id) => (
-          <label key={id} className="wf-check">
-            <input type="checkbox" checked onChange={() => set({ from: findingFromToggled(from, id, false) })} />
-            {id} (not before it on every path)
-          </label>
-        ))}
-      </fieldset>
+      <FromList className="wf-close-from" legend="Close the sessions of" emptyText="No Start agent, Start agents or Work through findings step runs before it on every path" sources={sources} from={from} disabled={disabled} set={set} />
       <span className="wf-field-hint muted">Closes every session those steps started in this run, on every pass, even one still working.</span>
     </>
   )
@@ -702,24 +711,7 @@ function WorkFindingsFields({ node, draft, scope, disabled, set }: KindProps): R
   return (
     <>
       {!on && <p className="muted wf-field-hint wf-needs-newer">Work through findings needs a newer server: this step is kept as it is, but this server can&apos;t run it.</p>}
-      <fieldset className="wf-inspector-section wf-findings-from" disabled={disabled}>
-        <legend className="wf-inspector-heading">Findings from</legend>
-        {sources.length === 0 && <span className="wf-field-hint muted">No Start agent or Start agents step runs before it on every path</span>}
-        {sources.map((s) => (
-          <label key={s.id} className="wf-check">
-            <input type="checkbox" checked={from.includes(s.id)} onChange={(e) => set({ from: findingFromToggled(from, s.id, e.target.checked) })} />
-            {s.label}
-          </label>
-        ))}
-        {from
-          .filter((id) => !sources.some((s) => s.id === id))
-          .map((id) => (
-            <label key={id} className="wf-check">
-              <input type="checkbox" checked onChange={() => set({ from: findingFromToggled(from, id, false) })} />
-              {id} (not before it on every path)
-            </label>
-          ))}
-      </fieldset>
+      <FromList className="wf-findings-from" legend="Findings from" emptyText="No Start agent or Start agents step runs before it on every path" sources={sources} from={from} disabled={disabled} set={set} />
       <fieldset className="wf-inspector-section wf-findings-severities" disabled={disabled}>
         <legend className="wf-inspector-heading">Severities</legend>
         {FINDING_SEVERITIES.map((sev) => (

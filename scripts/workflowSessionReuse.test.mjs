@@ -4,6 +4,10 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { NODE_DEFS } from '../src/shared/workflows/registry.ts'
 import { validateWorkflow } from '../src/shared/workflows/validate.ts'
+import { agentsLabel } from '../src/shared/workflows/runs.ts'
+import { defaultConfig, newNodeId, paletteGroups, KIND_LINES } from '../src/renderer/src/workflowGraph.ts'
+import { closeSources } from '../src/renderer/src/workflowScope.ts'
+import { nodeSummary } from '../src/renderer/src/workflows.ts'
 
 const node = (id, kind, config = {}) => ({ id, kind, position: { x: 0, y: 0 }, config })
 const edge = (from, port, to) => ({ id: `${from}-${port}`, from: { node: from, port }, to: { node: to } })
@@ -65,7 +69,6 @@ test("Close sessions' from: a step that runs on only one branch of an If, or a m
   assert.deepEqual(missing.map((p) => p.message), ['Close sessions needs ghost to be a Start agent, Start agents or Work through findings step that runs before it on every path'])
 })
 
-import { agentsLabel } from '../src/shared/workflows/runs.ts'
 
 test('agentsLabel says how many agents were reused', () => {
   const step = (over) => ({ kind: 'action.startAgents', status: 'succeeded', outputs: { agents: { luffy: { sessionId: 's1', status: 'done' }, nami: { sessionId: 's2', status: 'done' } } }, ...over })
@@ -74,8 +77,6 @@ test('agentsLabel says how many agents were reused', () => {
   assert.equal(agentsLabel(step({})), '2 agents · all done')
 })
 
-import { defaultConfig, newNodeId, paletteGroups, KIND_LINES } from '../src/renderer/src/workflowGraph.ts'
-import { closeSources } from '../src/renderer/src/workflowScope.ts'
 
 test('the palette offers Close sessions only with workflowSessionReuse; its default, id and line', () => {
   const kinds = (on) => paletteGroups(true, true, true, true, true, true, true, true, true, true, on).flatMap((g) => g.kinds)
@@ -105,4 +106,28 @@ test('closeSources lists Start agent, Start agents and Work through findings ste
     { id: 'one', label: 'Start agent · one' },
     { id: 'fix1', label: 'Work through findings · fix1' }
   ])
+})
+
+test('agentsLabel keeps the reused tail on the started and N of M done lines', () => {
+  const agents = { luffy: { sessionId: 's1', status: 'started' }, nami: { sessionId: 's2', status: 'started' } }
+  assert.equal(agentsLabel({ kind: 'action.startAgents', status: 'succeeded', outputs: { agents }, inputs: { reused: ['luffy'] } }), '2 agents started · 1 reused')
+  const mixed = { luffy: { sessionId: 's1', status: 'done' }, nami: { sessionId: 's2', status: 'started' } }
+  assert.equal(agentsLabel({ kind: 'action.startAgents', status: 'running', outputs: { agents: mixed }, inputs: { reused: ['luffy', 'nami'] } }), '1 of 2 done · all reused')
+})
+
+test('the node summary of Close sessions names its steps, or says none yet', () => {
+  assert.equal(nodeSummary(node('c', 'action.closeSessions', { from: ['team', 'one'] })), 'Closes team, one')
+  assert.equal(nodeSummary(node('c', 'action.closeSessions', { from: [] })), 'No steps yet')
+})
+
+test('closeSources leaves out a step that runs on only one branch of an If', () => {
+  const nodes = [
+    node('t', 'trigger.manual'),
+    node('check', 'logic.if', { condition: 'worktree.branch == "x"' }),
+    team(),
+    node('close', 'action.closeSessions', { from: [] }),
+    node('end', 'logic.end')
+  ]
+  const edges = [edge('t', 'next', 'check'), edge('check', 'true', 'team'), edge('team', 'next', 'close'), edge('check', 'false', 'close'), edge('close', 'next', 'end')]
+  assert.deepEqual(closeSources({ inputs: [], nodes, edges }, 'close'), [])
 })
