@@ -13,9 +13,12 @@ export const GATE_OPTIONS: readonly RequestOption[] = [
   { key: GATE_STOP, label: 'Stop run' }
 ]
 
-/** Whether a run with step approval pauses before a step of this kind: all but the trigger and End */
+/**
+ * Whether a run with step approval pauses before a step of this kind: all but the trigger, End and Request decision (it
+ * already waits for a person; a gate before it would share its run, step and index, so a late gate answer could answer it)
+ */
 export function isGated(kind: NodeKind): boolean {
-  return !kind.startsWith('trigger.') && kind !== 'logic.end'
+  return !kind.startsWith('trigger.') && kind !== 'logic.end' && kind !== 'decide.request'
 }
 
 /** The gate before step `nodeId` (`label`: its kind's name, NODE_DEFS[kind].label) */

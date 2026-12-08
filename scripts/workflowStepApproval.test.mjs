@@ -19,7 +19,8 @@ test('stepGate: which kinds pause, and the wait they get', () => {
   assert.equal(isGated('trigger.manual'), false)
   assert.equal(isGated('trigger.schedule'), false)
   assert.equal(isGated('logic.end'), false)
-  for (const k of ['logic.if', 'logic.wait', 'action.shell', 'action.startAgent', 'decide.request']) assert.equal(isGated(k), true, k)
+  assert.equal(isGated('decide.request'), false, 'it already waits for a person')
+  for (const k of ['logic.if', 'logic.wait', 'action.shell', 'action.startAgent', 'decide.ask']) assert.equal(isGated(k), true, k)
   assert.deepEqual(GATE_OPTIONS.map((o) => o.key), ['run', 'rest', 'stop'])
   const w = gateWait('build', 'Run command')
   assert.deepEqual(w, { kind: 'decision', gate: true, question: 'Run step build (Run command)?', options: [{ key: 'run', label: 'Run step' }, { key: 'rest', label: 'Run the rest' }, { key: 'stop', label: 'Stop run' }] })
@@ -43,7 +44,7 @@ const gated = (settings = { concurrency: 'parallel', stepApproval: true }) => ({
   edges: [edge('t', 'next', 'a'), edge('a', 'next', 'b'), edge('b', 'next', 'end')]
 })
 
-function setup(workflows, runsDir = tempDir(), projectsIn) {
+function setup(workflows, runsDir = tempDir(), projectsIn, extraHandlers = {}) {
   const ran = []
   const projects = projectsIn ?? new ProjectState({ hub: new TopicHub(), store: { save() {}, remove() {} }, onSummariesChange() {} }, [{
     id: 'p1', name: 'Demo', settings: {}, globalSessions: [], workflows,
@@ -53,7 +54,7 @@ function setup(workflows, runsDir = tempDir(), projectsIn) {
   let clock = 1_000
   const env = { now: () => ++clock, branchState: async () => 'none', call: async () => null, startSession: () => 's1', sessionStatus: () => undefined, shell: async () => ({ exitCode: 0, stdout: '', stderr: '', timedOut: false }) }
   let ids = 0
-  const handlers = { ...NODE_HANDLERS, 'action.shell': { run: async (ctx) => { ran.push(ctx.node.id); return { port: 'next', outputs: { exitCode: 0 } } } } }
+  const handlers = { ...NODE_HANDLERS, 'action.shell': { run: async (ctx) => { ran.push(ctx.node.id); return { port: 'next', outputs: { exitCode: 0 } } } }, ...extraHandlers }
   const engine = new WorkflowEngine({ projects, runs, env, handlers, newId: () => `run${++ids}`, timers: { set: () => ({}), clear() {} } })
   return { engine, projects, runs, ran, runsDir, project: () => projects.require('p1') }
 }
@@ -124,19 +125,68 @@ test('engine: a cancel at the gate; the gate survives a restart', async () => {
   assert.deepEqual([done.status, fresh.ran], ['succeeded', ['a', 'b']])
 })
 
-test('engine: a Request decision step after its gate waits for its own answer', async () => {
+test('engine: a Request decision step is not gated: the run waits on its own question', async () => {
   const w = gated()
   w.nodes[1] = node('a', 'decide.request', { question: 'Ship?', options: [{ key: 'yes', label: 'Yes' }, { key: 'no', label: 'No' }] })
   w.nodes.push(node('stop2', 'logic.end'))
   w.edges = [edge('t', 'next', 'a'), edge('a', 'yes', 'b'), edge('a', 'no', 'stop2'), edge('b', 'next', 'end')]
   const s = setup([w])
   let r = await start(s)
-  s.engine.answer('p1', r.id, 'a', 1, 'run', 'desktop')
-  r = await s.engine.settled('p1', r.id)
-  assert.deepEqual([r.status, r.wait.gate, r.wait.question, r.steps.length], ['waiting', undefined, 'Ship?', 2])
+  assert.deepEqual([r.status, r.wait.gate, r.wait.question, r.steps.length, r.steps[1].approval], ['waiting', undefined, 'Ship?', 2, undefined])
   s.engine.answer('p1', r.id, 'a', 1, 'yes', 'desktop')
   r = await s.engine.settled('p1', r.id)
   assert.deepEqual(gateAt(r), ['waiting', 'b', 'waiting', true])
+  assert.equal(r.steps[1].port, 'yes')
+})
+
+test('engine: after Run the rest the stored run has no stepApproval', async () => {
+  const s = setup([gated()])
+  const r = await start(s)
+  s.engine.answer('p1', r.id, 'a', 1, 'rest', 'desktop')
+  await s.engine.settled('p1', r.id)
+  assert.equal('stepApproval' in s.runs.get('p1', r.id), false)
+})
+
+/** A stored run whose gate at `a` was approved but whose step hadn't run when the server stopped */
+async function approvedThenStopped(w) {
+  const s = setup([w])
+  const r = await start(s)
+  s.engine.stop()
+  const stored = s.runs.get('p1', r.id)
+  stored.status = 'running'
+  delete stored.wait
+  Object.assign(stored.steps.at(-1), { status: 'running', approval: { key: 'run', by: 'desktop', at: 5 } })
+  s.runs.save(stored)
+  const fresh = setup([w], s.runsDir, s.projects)
+  fresh.engine.recover()
+  return { fresh, id: r.id }
+}
+
+test('engine: restart after an approval: a pure step waits at its gate again, a side effect is interrupted', async () => {
+  const pure = gated()
+  pure.nodes[1] = node('a', 'logic.if', { condition: 'true == true' })
+  pure.edges = [edge('t', 'next', 'a'), edge('a', 'true', 'b'), edge('a', 'false', 'end'), edge('b', 'next', 'end')]
+  let { fresh, id } = await approvedThenStopped(pure)
+  let r = await fresh.engine.settled('p1', id)
+  assert.deepEqual(gateAt(r), ['waiting', 'a', 'waiting', true])
+  assert.deepEqual([r.steps.length, r.steps[1].approval], [2, undefined], 'a fresh record')
+  ;({ fresh, id } = await approvedThenStopped(gated()))
+  r = await fresh.engine.settled('p1', id)
+  assert.deepEqual([r.status, r.steps.at(-1).status, r.error, fresh.ran], ['failed', 'interrupted', 'a: the server stopped during this step', []])
+})
+
+test('engine: a record that runs again is not gated again', async () => {
+  const w = gated()
+  w.nodes[1] = node('a', 'logic.if', { condition: 'true == true' })
+  w.edges = [edge('t', 'next', 'a'), edge('a', 'true', 'b'), edge('a', 'false', 'end'), edge('b', 'next', 'end')]
+  let calls = 0
+  const s = setup([w], undefined, undefined, { 'logic.if': { run: async () => (++calls === 1 ? { again: true, progress: { done: [] } } : { port: 'true' }) } })
+  let r = await start(s)
+  s.engine.answer('p1', r.id, 'a', 1, 'run', 'desktop')
+  r = await s.engine.settled('p1', r.id)
+  assert.equal(calls, 2)
+  assert.deepEqual(gateAt(r), ['waiting', 'b', 'waiting', true])
+  assert.deepEqual(r.steps.map((x) => [x.nodeId, x.status]), [['t', 'succeeded'], ['a', 'succeeded'], ['b', 'waiting']], 'one record, one gate for a')
 })
 
 test('the workflowStepApproval capability is offered and is a client feature', () => {

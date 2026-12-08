@@ -216,7 +216,7 @@ export interface WorkflowSettings {
   concurrency: 'parallel' | 'skip' | 'queue'
   /** A new Decide step's provider; absent = 'auto' (workflows saved before W2a have none) */
   decideProvider?: DecideProviderSetting
-  /** Approve each step: a run pauses before every step but the trigger and End until someone approves it; absent = off */
+  /** Approve each step: a run pauses before every step but the trigger, End and Request decision until someone approves it; absent = off */
   stepApproval?: boolean
 }
 

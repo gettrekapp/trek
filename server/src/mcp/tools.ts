@@ -695,7 +695,7 @@ export function coreTools(agentIds: readonly string[], mcpAgentIds: readonly str
             description: 'The worktree it runs on: an id from list_worktrees (its path or branch works too). Omit for none, which only a workflow that allows runs without a worktree takes.'
           },
           inputs: { type: 'object', description: "Its inputs by name, as list_workflows lists them: a string, number, boolean, or one of an enum's values" },
-          stepApproval: { type: 'boolean', description: "Approve each step for this run: true pauses before every step (Request decisions the user answers: Run step, Run the rest, Stop run), false runs straight through; omit for the workflow's own setting" },
+          stepApproval: { type: 'boolean', description: "Approve each step for this run: true pauses before every step but the trigger, End and Request decision steps (Request decisions the user answers: Run step, Run the rest, Stop run), false runs straight through; omit for the workflow's own setting" },
           ...ATTRIBUTION_PARAMS,
           reason: { type: 'string', description: `Why you are running it, in a sentence; shown on the run in the project's history (at most ${MAX_HISTORY_REASON} characters)` },
           terminalId: { type: 'string', description: "Value of $TREK_TERMINAL_ID, so the run names your session. A session one of this workflow's runs started, directly or through runs of other workflows, is refused; any other caller runs it." }
