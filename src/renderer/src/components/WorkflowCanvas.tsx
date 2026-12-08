@@ -70,12 +70,14 @@ interface Props {
    * deleted, and a step named by a deleted quick button, type or tag reads as its id. Pass `readOnly` too.
    */
   marks?: RunMarks
+  /** The server keeps notes and frames (`workflowBoard`): without it the canvas draws and offers none */
+  board?: boolean
 }
 
 /** How the canvas fits its steps when it opens (and when its owner fits it again) */
 export const CANVAS_FIT = { padding: 0.2, maxZoom: 1 } as const
 
-export function WorkflowCanvas({ graph, problems, readOnly, visible, focus, onSelect, onNodeClick, onChange, onPaneDoubleClick, onDropKind, containerRef, refs, marks }: Props): React.JSX.Element {
+export function WorkflowCanvas({ graph, problems, readOnly, visible, focus, onSelect, onNodeClick, onChange, onPaneDoubleClick, onDropKind, containerRef, refs, marks, board = false }: Props): React.JSX.Element {
   const [nodes, setNodes, onNodesChange] = useNodesState<CanvasNode>([])
   const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>([])
   const flow = useReactFlow()
@@ -94,6 +96,8 @@ export function WorkflowCanvas({ graph, problems, readOnly, visible, focus, onSe
   /** A board item just added: selected (and the rest deselected) when its card first appears */
   const selectNew = useRef<string | null>(null)
 
+  // No board on a run's graph, nor where the server doesn't keep one (no workflowBoard)
+  const noBoard = !!marks || !board
   // Cards follow the graph, keeping what React Flow knows of each: its measured size, its selection, a
   // drag in progress. An unchanged card keeps its object, so React Flow doesn't render it again. The
   // board (notes and frames) is drawn on the edit canvas only, never on a run's.
@@ -109,7 +113,7 @@ export function WorkflowCanvas({ graph, problems, readOnly, visible, focus, onSe
         if (samePosition(old.position, position) && old.deletable === n.deletable && sameData(old.data, n.data)) return old
         return { ...old, ...n, position, selected: old.selected }
       })
-      const board = marks
+      const boardCards = noBoard
         ? []
         : boardFlowNodes(graph, !readOnly).map((made): CanvasNode => {
             const n = made as CanvasNode
@@ -120,7 +124,7 @@ export function WorkflowCanvas({ graph, problems, readOnly, visible, focus, onSe
             return same ? old : ({ ...old, ...n, position, selected: old.selected } as CanvasNode)
           })
       // Frames behind (first), then steps, then notes
-      let next = [...board.filter((n) => n.type === 'frame'), ...steps, ...board.filter((n) => n.type === 'note')]
+      let next = [...boardCards.filter((n) => n.type === 'frame'), ...steps, ...boardCards.filter((n) => n.type === 'note')]
       const fresh = selectNew.current
       if (fresh && !was.has(fresh) && next.some((n) => n.id === fresh)) {
         selectNew.current = null
@@ -128,7 +132,7 @@ export function WorkflowCanvas({ graph, problems, readOnly, visible, focus, onSe
       }
       return next.length === prev.length && next.every((n, i) => n === prev[i]) ? prev : next
     })
-  }, [graph, problems, refs, marks, readOnly, setNodes])
+  }, [graph, problems, refs, marks, readOnly, noBoard, setNodes])
   useEffect(() => {
     setEdges((prev) => {
       const was = new Map(prev.map((e) => [e.id, e]))
@@ -322,7 +326,7 @@ export function WorkflowCanvas({ graph, problems, readOnly, visible, focus, onSe
           // A selected frame stays behind the steps (zIndex -1) instead of rising above them
           elevateNodesOnSelect={false}
         >
-          {!marks && (
+          {!noBoard && (
             <Panel position="top-right" className="wf-board-add">
               <button type="button" disabled={readOnly} onClick={onAddNote}>
                 + Note

@@ -403,6 +403,8 @@ export const CAPABILITY = {
   workflowReadTicket: 'workflowReadTicket',
   /** Approve each step: `settings.stepApproval`, `workflow.run`'s `stepApproval`, `WorkflowRun.stepApproval`, the decision wait's `gate` and `StepRecord.approval` */
   workflowStepApproval: 'workflowStepApproval',
+  /** The edit canvas's board: `Workflow.notes` and `Workflow.frames`, kept by `workflow.save` (left out: the stored ones) */
+  workflowBoard: 'workflowBoard',
   /** Tasks: `task.save`, `task.setCompleted`, `task.setArchived`, `task.delete`, `task.reorder`, `task.start`, `Project.tasks` and the `tasksEnabled` setting */
   tasks: 'tasks',
   /** `plugins.install` and `plugins.remove`: a client may install a plugin on the server, or remove one (theme plugins) */

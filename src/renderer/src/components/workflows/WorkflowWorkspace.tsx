@@ -263,6 +263,7 @@ function Workspace({ workflow, offline, visible, mode, onMode, busy, focusName, 
           }}
           containerRef={canvasRef}
           refs={refs}
+          board={features.workflowBoard}
         />
         <WorkflowSidePanel mode="edit" label={current === null ? 'Workflow settings' : 'Step'} expandSeq={expandSeq}>
           {current === null ? (

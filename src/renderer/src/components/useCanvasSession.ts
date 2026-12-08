@@ -6,6 +6,7 @@ import { getBackend } from '../backend'
 import type { CanvasSession, CanvasState } from '../canvasSession'
 import { createCanvasSession } from '../canvasSession'
 import { useAppStore } from '../store'
+import { useFeatures } from '../useFeatures'
 import { errorCode } from '../v2/errors'
 import { graphOf } from '../workflowGraph'
 import { deletedHere, workflowSaves } from '../workflowSaves'
@@ -21,6 +22,9 @@ export function useCanvasSession(workflow: Workflow, onNotice: (text: string | n
   const id = workflow.id
   const notice = useRef(onNotice)
   notice.current = onNotice
+  // An older server (no workflowBoard) drops notes and frames: none are sent, so its saves stay as they were
+  const boardOn = useRef(false)
+  boardOn.current = useFeatures().workflowBoard
   const [session] = useState(() =>
     createCanvasSession({
       // A fresh graph on every call (graphOf clones): the session tells stored graphs apart by identity
@@ -31,7 +35,9 @@ export function useCanvasSession(workflow: Workflow, onNotice: (text: string | n
       save: async (pick) => {
         const done = await workflowSaves.enqueue(id, (latest) => {
           const graph = pick(graphOf(latest))
-          return graph ? { ...draftFromWorkflow(latest), nodes: graph.nodes, edges: graph.edges, notes: graph.notes, frames: graph.frames } : null
+          if (!graph) return null
+          const draft = { ...draftFromWorkflow(latest), nodes: graph.nodes, edges: graph.edges }
+          return boardOn.current ? { ...draft, notes: graph.notes, frames: graph.frames } : draft
         })
         if (done.sent) notice.current(saveNotice(done.from, {}, done.result.problems))
         return { sent: done.sent }
