@@ -22,7 +22,7 @@ import { activeRunsOf, runBlocked } from '../../workflows'
 import { useCanvasSession } from '../useCanvasSession'
 import { useDecideStatus } from '../useDecideStatus'
 import { useWorkflowRefs } from '../useWorkflowRefs'
-import { CARD_MID_Y, CARD_WIDTH, WorkflowCanvas } from '../WorkflowCanvas'
+import { CANVAS_FIT, CARD_MID_Y, CARD_WIDTH, WorkflowCanvas } from '../WorkflowCanvas'
 import type { StepFocus } from '../WorkflowCanvas'
 import { WorkflowInspector } from '../WorkflowInspector'
 import { QUICK_ADD_HEIGHT, QUICK_ADD_WIDTH, QuickAdd, WorkflowPalette } from '../WorkflowPalette'
@@ -159,6 +159,26 @@ function Workspace({ workflow, offline, visible, mode, onMode, busy, focusName, 
       top: box && top + QUICK_ADD_HEIGHT > box.height ? Math.max(0, top - QUICK_ADD_HEIGHT) : top
     })
   }
+
+  // Mounted while hidden (another workflow chosen while Runs shows, or the page not shown), the canvas fitted its
+  // steps to a box of no size: fit them again, once, the first time it shows. Two frames on: the canvas learns its
+  // size from a ResizeObserver, which runs after the frame's own callbacks.
+  const shown = visible && editing
+  const fitted = useRef(shown)
+  useEffect(() => {
+    if (fitted.current || !shown) return
+    let second = 0
+    const first = requestAnimationFrame(() => {
+      second = requestAnimationFrame(() => {
+        fitted.current = true
+        void flow.fitView(CANVAS_FIT)
+      })
+    })
+    return () => {
+      cancelAnimationFrame(first)
+      cancelAnimationFrame(second)
+    }
+  }, [shown, flow])
 
   // Back online: a save that failed while the connection was down goes out again (nothing to do when nothing is unsaved)
   useEffect(() => {
