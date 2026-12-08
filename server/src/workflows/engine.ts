@@ -19,6 +19,7 @@ import { agentSessionsOf } from '../../../src/shared/workflows/runs.ts'
 import { recordWorkflowRun } from './history.ts'
 import type { TicketDetails } from '../../../src/shared/plugins/server.ts'
 import type { PrRemote } from '../../../src/shared/workflows/reads.ts'
+import { GATE_REST, GATE_STOP, gateWait, isGated, isGateWait } from '../../../src/shared/workflows/stepGate.ts'
 
 export interface EngineTimers {
   set(fn: () => void, ms: number): unknown
@@ -55,6 +56,8 @@ export interface StartRequest {
   trigger?: RunTriggerFields
   /** W4a: the MCP call that started it (its session and reason); the run keeps a copy */
   startedBy?: RunCaller
+  /** Approve each step for this run; absent = the workflow's settings.stepApproval */
+  stepApproval?: boolean
 }
 
 type SessionEnd = 'done' | 'complete' | 'exited'
@@ -113,6 +116,8 @@ export class WorkflowEngine {
   private readonly woken = new Map<string, PrimaryTurn & { projectId: string }>()
   /** W7b: runIds whose last step runs again in its own record (a Work through findings step's next finding) */
   private readonly continuing = new Set<string>()
+  /** Approve each step: runIds whose gate was answered Run step / Run the rest: their next loop runs the waiting record */
+  private readonly approved = new Set<string>()
   /** W6b: keys whose last queue look failed (logged once until a look works) */
   private readonly freeFailed = new Set<string>()
   /** W6b: the poll's timer while any run waits for a main checkout */
@@ -171,7 +176,8 @@ export class WorkflowEngine {
       id: this.newId(), projectId, workflowId, workflowName: w.name, workflowVersion: w.version,
       snapshot: structuredClone({ inputs: w.inputs, nodes: w.nodes, edges: w.edges }),
       subject: req.subject, concurrencyKey: concurrencyKeyOf(req.subject, fields), inputs, trigger: { ...structuredClone(fields), by: req.by } as RunTrigger, status: 'running', steps: [], startedAt: now, updatedAt: now,
-      ...(req.startedBy ? { startedBy: structuredClone(req.startedBy) } : {})
+      ...(req.startedBy ? { startedBy: structuredClone(req.startedBy) } : {}),
+      ...((req.stepApproval ?? w.settings.stepApproval === true) ? { stepApproval: true as const } : {})
     }
     const busy = this.deps.runs.active().some((r) => r.projectId === projectId && r.workflowId === workflowId && keyOf(r) === run.concurrencyKey)
     if (busy && w.settings.concurrency === 'skip') {
@@ -483,6 +489,7 @@ export class WorkflowEngine {
       if (run.projectId !== projectId) continue
       this.disarm(run.id)
       this.continuing.delete(run.id)
+      this.approved.delete(run.id)
     }
     for (const [runId, c] of [...this.readCache]) if (c.projectId === projectId) this.readCache.delete(runId)
     for (const [key] of [...this.taking]) if (key.startsWith(`${projectId}\n`)) this.taking.delete(key)
@@ -555,10 +562,12 @@ export class WorkflowEngine {
         const woken: PrimaryTurn | undefined = turn && { queuedAt: turn.queuedAt, timeoutAt: turn.timeoutAt }
         // W7b: a Work through findings step runs again for its next finding, in its own record
         const going = this.continuing.delete(run.id)
+        // Approve each step: an approved gate runs its waiting record (the gate set it running)
+        const approved = this.approved.delete(run.id)
         const last = run.steps.at(-1)
         let node: WorkflowNode | undefined
         let step: StepRecord
-        if (woken || going) {
+        if (woken || going || approved) {
           node = last && this.nodeOf(run, last.nodeId)
           if (!last || !node) return this.end(run, 'failed', 'internal error: the waiting step is missing')
           step = last
@@ -566,8 +575,17 @@ export class WorkflowEngine {
           node = this.nextNode(run)
           if (!node) return this.end(run, 'failed', `${last?.nodeId}: nothing is connected to ${last?.port}`)
           if (run.steps.length >= MAX_RUN_STEPS) return this.end(run, 'failed', `step limit reached (${MAX_RUN_STEPS})`)
-          step = { nodeId: node.id, kind: node.kind, status: 'running', startedAt: this.deps.env.now() }
+          // Approve each step: a new record of a gated kind waits for its approval before it runs
+          const gate = run.stepApproval === true && isGated(node.kind)
+          step = { nodeId: node.id, kind: node.kind, status: gate ? 'waiting' : 'running', startedAt: this.deps.env.now() }
           run.steps.push(step)
+          if (gate) {
+            run.status = 'waiting'
+            run.wait = gateWait(node.id, NODE_DEFS[node.kind].label)
+            this.save(run)
+            this.arm(run)
+            return
+          }
           this.save(run)
         }
         let result: NodeResult
@@ -854,6 +872,8 @@ export class WorkflowEngine {
       const wait = run.wait
       delete run.wait
       if (event.kind === 'decision' && event.answeredBy) step.answeredBy = event.answeredBy
+      // Approve each step: the gate's answer runs the waiting step or stops the run; the step's own handler isn't asked
+      if (event.kind === 'decision' && isGateWait(wait)) return this.passGate(run, step, event)
       try {
         const handler = this.handlers[node.kind]
         // W7a: the handler sees the wait it left (a `sessions` wait's settled sessions)
@@ -869,6 +889,24 @@ export class WorkflowEngine {
     } catch (err) {
       this.internalError(stale, err)
     }
+  }
+
+  /** Approve each step: Run step / Run the rest run the waiting record in the run's next loop; Stop run cancels the run */
+  private passGate(run: WorkflowRun, step: StepRecord, event: Extract<WaitEvent, { kind: 'decision' }>): void {
+    const now = this.deps.env.now()
+    if (event.key === GATE_STOP) {
+      if (event.answeredBy) {
+        const { kind: _, ...caller } = event.answeredBy
+        run.cancelledBy = caller
+      }
+      Object.assign(step, { status: 'cancelled', endedAt: now })
+      return this.end(run, 'cancelled')
+    }
+    if (event.key === GATE_REST) delete run.stepApproval
+    Object.assign(step, { status: 'running', startedAt: now, approval: { key: event.key === GATE_REST ? 'rest' : 'run', by: event.by, at: now } })
+    this.approved.add(run.id)
+    this.save(run)
+    this.kick(run)
   }
 
   private recoverRunning(run: WorkflowRun): void {
@@ -1141,6 +1179,7 @@ export class WorkflowEngine {
     this.readCache.delete(run.id)
     this.woken.delete(run.id)
     this.continuing.delete(run.id)
+    this.approved.delete(run.id)
     if (!keepTurn) this.releaseTakes(run.id)
     const wait = run.wait
     run.status = status
