@@ -1,4 +1,5 @@
 // The Usage tab's formatting and which agents get a card (AI usage page). Pure: imported by tests.
+import type { AgentModelUsage } from '../../shared/plugins/agents'
 import type { AgentInfo, AgentUsageEntry } from '../../shared/protocolV2'
 import type { Projection } from '../../shared/usageProjection'
 
@@ -65,4 +66,10 @@ export function usageCards(entries: readonly AgentUsageEntry[], agents: readonly
 export function oldestChecked(entries: readonly Pick<AgentUsageEntry, 'checkedAt'>[]): number | null {
   const times = entries.map((e) => (e.checkedAt ? Date.parse(e.checkedAt) : NaN)).filter(Number.isFinite)
   return times.length > 0 ? Math.min(...times) : null
+}
+
+/** A window's model rows: biggest total (all four counts) first, models with none in the window left out */
+export function modelRows(models: readonly AgentModelUsage[], span: 'fiveHour' | 'week'): AgentModelUsage[] {
+  const total = (m: AgentModelUsage): number => m[span].input + m[span].output + m[span].cacheWrite + m[span].cacheRead
+  return models.filter((m) => total(m) > 0).sort((a, b) => total(b) - total(a))
 }

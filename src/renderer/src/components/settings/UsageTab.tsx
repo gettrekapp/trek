@@ -4,7 +4,7 @@ import { getBackend, subscribeBackend } from '../../backend'
 import type { AgentUsageEntry } from '../../../../shared/protocolV2'
 import type { AgentModelUsage, AgentUsage, AgentUsageLimit } from '../../../../shared/plugins/agents'
 import { chartLine, projectLimit } from '../../../../shared/usageProjection'
-import { barLevel, formatTokens, formatWhen, oldestChecked, projectionText, usageCards } from '../../usageView'
+import { barLevel, formatTokens, formatWhen, modelRows, oldestChecked, projectionText, usageCards } from '../../usageView'
 import { UsageChart } from './UsageChart'
 
 const REFRESH_MS = 60_000
@@ -170,6 +170,8 @@ function LimitRow({ limit, series, now }: { limit: AgentUsageLimit; series: Agen
 }
 
 function ModelTable({ models, span }: { models: AgentModelUsage[]; span: Span }): React.JSX.Element {
+  const rows = modelRows(models, span)
+  if (rows.length === 0) return <p className="settings-desc">{span === 'fiveHour' ? 'No usage in the last 5 hours.' : 'No usage in the last 7 days.'}</p>
   return (
     <div className="usage-models">
       <table className="usage-table">
@@ -183,7 +185,7 @@ function ModelTable({ models, span }: { models: AgentModelUsage[]; span: Span })
           </tr>
         </thead>
         <tbody>
-          {models.map((m) => {
+          {rows.map((m) => {
             const c = m[span]
             return (
               <tr key={m.model}>

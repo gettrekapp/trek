@@ -2,7 +2,7 @@
 process.env.TZ = 'UTC'
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { barLevel, formatDuration, formatTokens, formatWhen, oldestChecked, projectionText, usageCards } from '../src/renderer/src/usageView.ts'
+import { barLevel, formatDuration, formatTokens, formatWhen, modelRows, oldestChecked, projectionText, usageCards } from '../src/renderer/src/usageView.ts'
 
 const NOW = Date.parse('2026-12-08T12:00:00.000Z')
 
@@ -74,4 +74,16 @@ test('oldestChecked: the oldest checkedAt, null when none', () => {
   assert.equal(oldestChecked([]), null)
   assert.equal(oldestChecked([{}, { checkedAt: 'junk' }]), null)
   assert.equal(oldestChecked([{ checkedAt: '2026-12-08T12:00:00.000Z' }, {}, { checkedAt: '2026-12-08T11:00:00.000Z' }]), Date.parse('2026-12-08T11:00:00.000Z'))
+})
+
+test('modelRows: the window\'s rows sorted by its total (all four counts), empty ones hidden', () => {
+  const z = { input: 0, output: 0, cacheWrite: 0, cacheRead: 0 }
+  const models = [
+    { model: 'small', fiveHour: { input: 1, output: 1, cacheWrite: 0, cacheRead: 0 }, week: { input: 100, output: 0, cacheWrite: 0, cacheRead: 0 } },
+    { model: 'idle', fiveHour: z, week: { input: 5, output: 5, cacheWrite: 0, cacheRead: 0 } },
+    { model: 'cached', fiveHour: { input: 0, output: 0, cacheWrite: 0, cacheRead: 50 }, week: z }
+  ]
+  assert.deepEqual(modelRows(models, 'fiveHour').map((m) => m.model), ['cached', 'small'])
+  assert.deepEqual(modelRows(models, 'week').map((m) => m.model), ['small', 'idle'])
+  assert.deepEqual(modelRows([models[1]], 'fiveHour'), [])
 })
