@@ -46,17 +46,22 @@ test('projectionText: each projection as a sentence', () => {
 
 test('usageCards: an agent without usage data shows only while it is installed', () => {
   const entries = [
-    { provider: 'claude', label: 'Claude', usage: { limits: [], models: [], series: [] } },
+    { provider: 'claude', label: 'Claude', usage: { limits: [{ label: 'Weekly', usedPercent: 5 }], models: [], series: [] } },
     { provider: 'codex', label: 'Codex', error: 'x' },
     { provider: 'gemini', label: 'Gemini' },
-    { provider: 'grok', label: 'Grok' }
+    { provider: 'grok', label: 'Grok' },
+    // a hook that found nothing (no limits, no models), on an agent that is not installed
+    { provider: 'local', label: 'Local', usage: { limits: [], models: [], series: [], note: 'n' } },
+    { provider: 'kimi', label: 'Kimi', usage: { limits: [], models: [], series: [] } }
   ]
   const agents = [
     { provider: 'claude', label: 'Claude', installed: false },
     { provider: 'codex', label: 'Codex', installed: false },
     { provider: 'gemini', label: 'Gemini', installed: true },
-    { provider: 'grok', label: 'Grok', installed: false }
+    { provider: 'grok', label: 'Grok', installed: false },
+    { provider: 'local', label: 'Local', installed: false },
+    { provider: 'kimi', label: 'Kimi', installed: true }
   ]
-  assert.deepEqual(usageCards(entries, agents).map((e) => e.provider), ['claude', 'codex', 'gemini'])
-  assert.deepEqual(usageCards(entries, undefined).map((e) => e.provider), ['claude', 'codex', 'gemini', 'grok'])
+  assert.deepEqual(usageCards(entries, agents).map((e) => e.provider), ['claude', 'codex', 'gemini', 'local', 'kimi'])
+  assert.deepEqual(usageCards(entries, undefined).map((e) => e.provider), ['claude', 'codex', 'gemini', 'grok', 'local', 'kimi'])
 })

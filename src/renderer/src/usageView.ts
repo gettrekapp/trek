@@ -51,7 +51,10 @@ export function projectionText(p: Projection, when: (ms: number) => string): str
   }
 }
 
-/** The agents to show: those with usage or an error, and those without while installed (none known: all) */
+/** The agents to show: those with usage data (limits, models or a note) or an error, and the others while installed (none known: all) */
 export function usageCards(entries: readonly AgentUsageEntry[], agents: readonly Pick<AgentInfo, 'provider' | 'installed'>[] | undefined): AgentUsageEntry[] {
-  return entries.filter((e) => e.usage !== undefined || e.error !== undefined || agents === undefined || agents.some((a) => a.provider === e.provider && a.installed))
+  // A hook that found nothing (no limits, models or note) counts as no data: Codex's hook answers even where Codex was never installed.
+  const hasData = (e: AgentUsageEntry): boolean =>
+    e.error !== undefined || (e.usage !== undefined && (e.usage.limits.length > 0 || e.usage.models.length > 0 || e.usage.note !== undefined))
+  return entries.filter((e) => hasData(e) || agents === undefined || agents.some((a) => a.provider === e.provider && a.installed))
 }
