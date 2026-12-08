@@ -287,6 +287,10 @@ export interface Workflow {
   nodes: WorkflowNode[]
   edges: WorkflowEdge[]
   settings: WorkflowSettings
+  /** Board notes; absent when there are none */
+  notes?: WorkflowNote[]
+  /** Board frames; absent when there are none */
+  frames?: WorkflowFrame[]
   createdAt: number
   updatedAt: number
   /** The newest run's summary; set by the server */
@@ -311,6 +315,9 @@ export interface WorkflowInputDraft {
   nodes: WorkflowNode[]
   edges: WorkflowEdge[]
   settings: WorkflowSettings
+  /** Absent: keep the stored ones (a create: none). [] clears. */
+  notes?: WorkflowNote[]
+  frames?: WorkflowFrame[]
 }
 
 export interface WorkflowProblem {
@@ -530,6 +537,41 @@ export const MAX_WORKFLOW_DESCRIPTION = 500
 export const MAX_WORKFLOW_NODES = 200
 export const MAX_WORKFLOW_EDGES = 400
 export const MAX_WORKFLOW_INPUTS = 20
+/** Board items (notes and frames): visual only, never in validation or a run's snapshot */
+export const MAX_WORKFLOW_NOTES = 50
+export const MAX_WORKFLOW_FRAMES = 50
+export const MAX_NOTE_TEXT = 2000
+export const MAX_FRAME_LABEL = 80
+export const BOARD_MIN_SIZE = 80
+export const BOARD_MAX_SIZE = 4000
+export const BOARD_COLORS = ['yellow', 'green', 'blue', 'pink', 'grey'] as const
+export type BoardColor = (typeof BOARD_COLORS)[number]
+
+export interface BoardSize {
+  w: number
+  h: number
+}
+
+/** A sticky note on the canvas: plain text, line breaks kept */
+export interface WorkflowNote {
+  /** 1–40 characters, unique among the workflow's notes and frames */
+  id: string
+  position: { x: number; y: number }
+  size: BoardSize
+  /** At most MAX_NOTE_TEXT characters; may be empty */
+  text: string
+  color: BoardColor
+}
+
+/** A labeled box drawn behind steps; what lies inside it moves with it (by position, never stored) */
+export interface WorkflowFrame {
+  id: string
+  position: { x: number; y: number }
+  size: BoardSize
+  /** At most MAX_FRAME_LABEL characters; may be empty */
+  label: string
+  color: BoardColor
+}
 /** A node's config, as JSON */
 export const MAX_NODE_CONFIG = 32_000
 /** Characters in one string run input */
