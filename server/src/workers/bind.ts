@@ -11,6 +11,8 @@ import { addToken } from '../tokens.ts'
 import { isRecord, requireName, requireString } from '../validate.ts'
 import type { V2Context } from '../v2.ts'
 import { serverLoad } from './load.ts'
+import { applyWorkerSettings, checkWorkerSettings } from './settings.ts'
+import type { AgentRegistry } from '../agents/registry.ts'
 
 const NAME_UNSAFE = /[^A-Za-z0-9._-]+/g
 
@@ -52,6 +54,17 @@ function addMissingRepos(ctx: V2Context, projectId: string, matches: Match[]): v
   })
 }
 
+/** The plugins that offer this server's agents: their `plugins` entries (on or off) come from home */
+function agentPluginIds(ctx: V2Context): Set<string> {
+  const agents = (ctx.sessions as { agentRegistry?: AgentRegistry } | undefined)?.agentRegistry
+  const ids = new Set<string>()
+  for (const agent of agents?.all() ?? []) {
+    const plugin = agents!.pluginOf(agent.id)
+    if (plugin) ids.add(plugin)
+  }
+  return ids
+}
+
 export const bindHandlers = {
   'server.mintWorkerToken': (p: any, ctx: V2Context) => {
     requireId(p.homeServerId, 'homeServerId')
@@ -70,6 +83,7 @@ export const bindHandlers = {
     const homeProjectId = requireId(p.homeProjectId, 'homeProjectId')
     const homeProjectName = requireName(p.homeProjectName, 'homeProjectName')
     if (!Array.isArray(p.repos) || p.repos.length === 0 || p.repos.length > 50) throw codedError('BAD_REQUEST', 'repos must be 1 to 50 entries')
+    if (p.settings !== undefined && !isRecord(p.settings)) throw codedError('BAD_REQUEST', 'settings must be an object')
     const wanted = p.repos.map((r: unknown, i: number) => {
       if (!isRecord(r)) throw codedError('BAD_REQUEST', `repos[${i}] must be an object`)
       const origin = r.origin === null ? null : normalizeOrigin(requireString(r.origin, `repos[${i}].origin`))
@@ -97,6 +111,12 @@ export const bindHandlers = {
       const repos = matches.flatMap((m) => (m.registered ? [{ registered: m.registered, name: undefined }] : []))
       if (repos.length === 0) throw codedError('BAD_REQUEST', 'this server has no registered repository with the same origin as the home project’s')
       projectId = ctx.projects.create(`${homeProjectName} · worker`, repos, { workerOf: { serverId: homeServerId, projectId: homeProjectId } })
+    }
+    if (p.settings !== undefined) {
+      const agentPlugins = agentPluginIds(ctx)
+      ctx.projects.apply(projectId, (d) => {
+        d.settings = applyWorkerSettings(d.settings, checkWorkerSettings(p.settings, d.settings, ctx.plugins?.settingRules, agentPlugins), agentPlugins)
+      })
     }
     const project = ctx.projects.require(projectId)
     const idOf = (path: string): string | null => project.repositories.find((r) => realOrResolved(r.path) === realOrResolved(path))?.id ?? null

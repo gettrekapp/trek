@@ -116,7 +116,7 @@ const HOME_PROJECT = {
 const workerSnapshot = (id, name = 'Home · worker') => ({ id, name, settings: {}, globalSessions: [], repositories: [], workerOf: { serverId: 'H', projectId: 'hp' } })
 const LOAD = { runningAgents: 2, loadavg1: 1.5, cpus: 8 }
 
-function setup({ token = 'tk', homeServerId = 'H', originOf } = {}) {
+function setup({ token = 'tk', homeServerId = 'H', originOf, homeProject = () => HOME_PROJECT } = {}) {
   const clock = fakeTimers()
   let conn = null
   let changes = 0
@@ -125,7 +125,7 @@ function setup({ token = 'tk', homeServerId = 'H', originOf } = {}) {
   const link = new WorkerLink(entry, 1, token, {
     homeServerId,
     homeProjectId: 'hp',
-    homeProject: () => HOME_PROJECT,
+    homeProject,
     originOf: originOf ?? (async (repo) => (repo.id === 'hr' ? 'github.com/o/r' : null)),
     connect: (url, tk) => (conn = fakeConn(clock, url, tk)),
     onChange: () => changes++,
@@ -634,4 +634,24 @@ test('close stops the poll and closes the connection; later events change nothin
   assert.equal(conn.of('server.load').length, loads)
   assert.equal(conn.of('worker.bind').length, 1)
   assert.equal(changes(), after)
+})
+
+test("worker.bind sends home's session settings; rebind binds again with the new ones", async () => {
+  const types = [{ id: 'rev', name: 'Review', systemPrompt: 'look' }]
+  let settings = { sessionTypes: types, llmDefault: { provider: 'codex' }, audioAlerts: true, claudeCommand: '/opt/claude', claudeArgs: '--x' }
+  const { conn, link } = setup({ homeProject: () => ({ ...HOME_PROJECT, settings }) })
+  link.rebind()
+  assert.equal(conn.of('worker.bind').length, 0, 'nothing before a welcome')
+  await bindUp(conn)
+  assert.deepEqual(conn.of('worker.bind')[0].params.settings, { sessionTypes: types, llmDefault: { provider: 'codex' } }, "only the synced keys: not an agent plugin's own (a path on home)")
+  settings = { audioAlerts: true }
+  link.rebind()
+  await tick()
+  const again = conn.open('worker.bind')
+  assert.deepEqual(again.params.settings, {})
+  again.resolve({ projectId: 'wp', repos: [{ homeRepoId: 'hr', repoId: 'wr' }, { homeRepoId: 'hr2', repoId: null }] })
+  await tick()
+  assert.equal(link.view().status.state, 'connected')
+  assert.equal(conn.of('sub.subscribe').length, 1, 'the same project: no new subscription')
+  assert.equal(conn.of('worker.bind').length, 2)
 })

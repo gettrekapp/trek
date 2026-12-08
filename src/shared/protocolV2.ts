@@ -425,6 +425,13 @@ export const CAPABILITY = {
   worktreeTeardown: 'worktreeTeardown'
 } as const
 
+/**
+ * Worker servers: the project settings home sends with each `worker.bind`, the ones a session start
+ * reads (the server's WORKER_SETTINGS: session types, the default agent, the shared session prompt and
+ * which agents' plugins are on). The worker keeps them in its hidden project, replaced on every bind.
+ */
+export type WorkerSettings = Partial<ProjectSettings>
+
 /** Close reasons for a refused pairing hello (sent with CLOSE_UNAUTHORIZED, 4003). */
 export const PAIRING_CLOSE_REASON = {
   expired: 'pairing code expired',
@@ -767,7 +774,8 @@ export interface MethodParamsV2 {
   'project.reattachWorker': ProjectRef & { workerId: string; token: string }
   'server.load': Record<string, never>
   'server.mintWorkerToken': { homeServerId: string; homeName: string }
-  'worker.bind': { homeServerId: string; homeProjectId: string; homeProjectName: string; repos: { repoId: string; origin: string | null }[] }
+  /** `settings`: home's project settings a worker's sessions start with (WorkerSettings); absent from an older home: none change */
+  'worker.bind': { homeServerId: string; homeProjectId: string; homeProjectName: string; repos: { repoId: string; origin: string | null }[]; settings?: WorkerSettings }
   /** The agents the server can launch; with `projectId`, Claude's command is that project's `claudeCommand` when it has one */
   'server.agents': { projectId?: string }
   /** An agent's models (capability `agentInfo`): its endpoint's (Local) or its static list; `projectId` reads that project's settings */

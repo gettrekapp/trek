@@ -63,6 +63,10 @@ function fakeFactory({ changeOnCreate = false } = {}) {
       },
       setToken(t) {
         link.tokens.push(t)
+      },
+      rebinds: 0,
+      rebind() {
+        link.rebinds++
       }
     }
     made.push(link)
@@ -688,4 +692,26 @@ test('decoratedAll reuses the last decorated project until it or its links chang
   // A project without workers is passed through as it is.
   const plain = s.projects.create('Plain', [])
   assert.equal(s.workers.decoratedAll().find((p) => p.id === plain), s.projects.require(plain))
+})
+
+test("a change to home's synced settings rebinds the project's links once; other changes do not", async () => {
+  const s = setup()
+  await s.call('project.attachWorker', { projectId: s.projectId, url: 'ws://h:1', token: 't' })
+  const link = s.made[0]
+  await Promise.resolve()
+  assert.equal(link.rebinds, 0, 'attaching binds on its own')
+  s.projects.apply(s.projectId, (d) => {
+    d.settings = { ...d.settings, sessionTypes: [{ id: 'rev', name: 'Review', systemPrompt: '' }] }
+  })
+  await Promise.resolve()
+  assert.equal(link.rebinds, 1)
+  s.projects.apply(s.projectId, (d) => {
+    d.settings = { ...d.settings, audioAlerts: true }
+  })
+  s.projects.apply(s.projectId, (d) => {
+    d.name = 'Renamed'
+  })
+  s.workers.changed(s.projectId)
+  await Promise.resolve()
+  assert.equal(link.rebinds, 1, 'unrelated changes do not rebind')
 })

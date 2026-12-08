@@ -18,6 +18,8 @@ import { dispatchV2 } from '../server/src/v2.ts'
 import { attentionEntries } from '../server/src/sessions/status.ts'
 import { workerTokenName } from '../server/src/workers/bind.ts'
 import { removeDir } from './testPlatform.mjs'
+import { SessionManager } from '../server/src/sessions/manager.ts'
+import { builtinAgents } from './agentsHarness.mjs'
 
 const gitEnv = { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' }
 const git = (...args) => execFileSync('git', args, { env: gitEnv, encoding: 'utf8' })
@@ -210,4 +212,74 @@ test('worktree.create in a worker project fetches a branch that exists only on o
   const created = repo.worktrees.find((w) => !w.isMain)
   assert.ok(created)
   assert.equal(git('-C', created.path, 'rev-parse', '--abbrev-ref', 'HEAD').trim(), 'feat-x')
+})
+
+/** A SessionManager on the worker (fake ptys), so session.start runs as on a real worker. */
+function withSessions(t, ctx) {
+  const spawned = []
+  const spawner = (opts) => {
+    const proc = { opts, onData() {}, onExit(cb) { proc.exitCb = cb }, write() {}, resize() {}, pause() {}, resume() {}, kill() { setImmediate(() => proc.exitCb?.(129)) } }
+    spawned.push(proc)
+    return proc
+  }
+  const sessions = new SessionManager({ projects: ctx.projects, store: ctx.store, hub: ctx.hub, spawner, agents: builtinAgents(), now: () => 1_000, schedule: () => ({ cancel() {} }), platform: 'linux' })
+  t.after(() => sessions.stopAll())
+  return { ctx: { ...ctx, sessions }, sessions, spawned }
+}
+
+test("worker.bind stores home's session settings in the hidden project, replacing them on each bind", async (t) => {
+  const base = await setup(t)
+  const { ctx, sessions, spawned } = withSessions(t, base.ctx)
+  const bind = (settings) => dispatchV2('worker.bind', { homeServerId: 'S', homeProjectId: 'HP', homeProjectName: 'Home', repos: [{ repoId: 'hr', origin: base.originUrl }], settings }, ctx)
+  const types = [{ id: 'rev', name: 'Review', systemPrompt: 'look closely' }]
+  const first = await bind({ sessionTypes: types, llmDefault: { provider: 'codex' }, sessionSystemPrompt: 'shared', plugins: { codex: { enabled: true }, linear: { enabled: true } } })
+  assert.equal(first.ok, true, JSON.stringify(first))
+  const projectId = first.result.projectId
+  const settings = () => ctx.projects.require(projectId).settings
+  assert.deepEqual(settings().sessionTypes, types)
+  assert.deepEqual(settings().llmDefault, { provider: 'codex' })
+  assert.equal(settings().sessionSystemPrompt, 'shared')
+  assert.deepEqual(settings().plugins, { codex: { enabled: true } }, "only agents' plugins are taken")
+
+  // session.start with home's session type on the worker's checkout
+  const main = ctx.projects.require(projectId).repositories[0].worktrees[0]
+  const started = sessions.start({ projectId, worktreeId: main.id, sessionTypeId: 'rev', cols: 80, rows: 24 })
+  const session = ctx.projects.require(projectId).repositories[0].worktrees[0].sessions.find((x) => x.id === started.sessionId)
+  assert.equal(session.sessionTypeId, 'rev')
+  assert.equal(session.title, 'Review')
+  assert.equal(session.llm.provider, 'codex', "home's default agent")
+  assert.equal(spawned.length, 1)
+
+  // A setting the worker keeps for itself stays; the synced ones follow home's (absent → removed).
+  ctx.projects.apply(projectId, (d) => {
+    d.settings = { ...d.settings, audioAlerts: true }
+  })
+  const second = await bind({ llmDefault: { provider: 'claude' } })
+  assert.equal(second.ok, true)
+  assert.equal(settings().sessionTypes, undefined)
+  assert.equal(settings().sessionSystemPrompt, undefined)
+  assert.equal(settings().plugins, undefined)
+  assert.deepEqual(settings().llmDefault, { provider: 'claude' })
+  assert.equal(settings().audioAlerts, true)
+  // No settings at all (an older home): nothing changes.
+  await bind(undefined)
+  assert.deepEqual(settings().llmDefault, { provider: 'claude' })
+})
+
+test('worker.bind validates the synced settings: a bad session type or value is left out, a non-object is BAD_REQUEST', async (t) => {
+  const base = await setup(t)
+  const withAgents = withSessions(t, base.ctx)
+  // As a server with plugins: a session type's agent must be one of this server's.
+  const known = new Set(withAgents.sessions.agentRegistry.all().map((a) => a.id))
+  const ctx = { ...withAgents.ctx, plugins: { settingRules: { kind: () => undefined, check: () => null, knownAgent: (id) => known.has(id) } } }
+  const bind = (settings) => dispatchV2('worker.bind', { homeServerId: 'S', homeProjectId: 'HP', homeProjectName: 'Home', repos: [{ repoId: 'hr', origin: base.originUrl }], settings }, ctx)
+  const out = await bind({ sessionTypes: [{ id: 'ok', name: 'Fine', systemPrompt: '' }, { id: 'x', name: 'Nope', systemPrompt: '', llm: { provider: 'nosuch' } }, 'junk'], llmDefault: 'claude', sessionSystemPrompt: 5 })
+  assert.equal(out.ok, true)
+  const settings = ctx.projects.require(out.result.projectId).settings
+  assert.deepEqual(settings.sessionTypes.map((x) => x.id), ['ok'])
+  assert.equal(settings.llmDefault, undefined)
+  assert.equal(settings.sessionSystemPrompt, undefined)
+  const bad = await bind('nope')
+  assert.equal(bad.ok, false)
+  assert.equal(bad.error.code, 'BAD_REQUEST')
 })

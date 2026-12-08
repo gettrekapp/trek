@@ -5,6 +5,7 @@ import type { Project, Repository, WorkerEntry, WorkerStatus } from '../../../sr
 import { CAPABILITY } from '../../../src/shared/protocolV2.ts'
 import { TopicMirror, type ServerConnection, type ServerEvent, type StatusChange, type WelcomeInfo } from '../../../src/shared/client/index.ts'
 import type { WorkerView } from './overlay.ts'
+import { pickWorkerSettings } from './settings.ts'
 
 export const LOAD_POLL_MS = 15_000
 /** A failed worker.bind on a live connection retries after 5 s, doubling to 60 s */
@@ -14,8 +15,8 @@ export const BIND_RETRY_MAX_MS = 60_000
 export interface LinkDeps {
   homeServerId: string
   homeProjectId: string
-  /** The home project now (name and repositories, for worker.bind) */
-  homeProject: () => Pick<Project, 'name' | 'repositories'>
+  /** The home project now (name, repositories and the synced settings, for worker.bind; settings absent: none sent) */
+  homeProject: () => Pick<Project, 'name' | 'repositories'> & { settings?: Project['settings'] }
   /** Each home repository's origin, normalized, or null (`readOrigin(repo.path)` in production) */
   originOf: (repo: Repository) => Promise<string | null>
   /** Builds the connection (tests pass a fake) */
@@ -109,6 +110,17 @@ export class WorkerLink {
     this.stopLoad()
     this.set({ state: 'connecting' })
     this.conn.setToken(token)
+  }
+
+  /**
+   * Home's synced settings changed: bind again now, which sends them (the worker replaces its copy).
+   * Only on a live connection past its welcome; otherwise the next welcome's bind sends them.
+   */
+  rebind(): void {
+    if (this.closed || this.conn.status !== 'connected' || this.workerServerId === null) return
+    const state = this.status.state
+    if (state === 'incompatible' || state === 'needs-auth') return
+    void this.bind(this.nextGeneration())
   }
 
   close(): void {
@@ -208,7 +220,8 @@ export class WorkerLink {
         homeServerId: this.deps.homeServerId,
         homeProjectId: this.deps.homeProjectId,
         homeProjectName: home.name,
-        repos
+        repos,
+        ...(home.settings ? { settings: pickWorkerSettings(home.settings) } : {})
       })
       if (generation !== this.generation) return
       this.repoMap = Object.fromEntries(bound.repos.flatMap((r) => (r.repoId ? [[r.homeRepoId, r.repoId]] : [])))

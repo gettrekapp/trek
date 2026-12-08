@@ -2603,11 +2603,17 @@ returns `{token, name}`, the plaintext once. The client then calls
 (keyed by the worker id), saves the entry and connects; the answer is `{workerId}`. The token is a full-access token on the
 worker, and home connects out to the URL as given: only a signed-in client of home can ask it to, and agents'
 MCP tools, workflows and automations cannot attach, detach or route through workers. On each
-connection home calls `worker.bind {homeServerId, homeProjectId, homeProjectName, repos: [{repoId, origin}]}`
+connection home calls `worker.bind {homeServerId, homeProjectId, homeProjectName, repos: [{repoId, origin}], settings?}`
 on the worker. The worker creates, or reuses (same `workerOf`), a project holding, for each home repository,
 the registered repo whose origin names the same repository (`normalizeOrigin`), and answers
 `{projectId, repos: [{homeRepoId, repoId | null}]}`. A `null` repoId means the repository is not on that
-worker: nothing for it is placed there. `project.detachWorker {projectId, workerId}` disconnects, drops
+worker: nothing for it is placed there. `settings` carries the home project's settings a session start
+reads (`sessionTypes`, `llmDefault`, `sessionSystemPrompt` and `plugins`; not the agent plugins' own launch
+settings, which may name a path on home's machine: a worker launches with its plugins' defaults). The worker stores them in
+its hidden project, replacing that subset on each bind (a key home no longer has is removed), checked as
+`project.updateSettings` checks them: a value that fails there (a session type naming an agent the worker
+lacks) is left out, not the bind; of `plugins` only the worker's agents' plugins' entries are taken. Without
+`settings` (an older home) nothing changes. Home binds again whenever that subset of its settings changes. `project.detachWorker {projectId, workerId}` disconnects, drops
 the overlay and the token; the worktrees stay on the worker, and attaching again brings them back.
 The worker's token is not revoked by it. `project.setWorker {projectId, workerId, accepting}` sets
 whether Auto may place new worktrees there. A second entry that reaches a server already attached under

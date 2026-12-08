@@ -19,6 +19,7 @@ import { CREATE_TIMEOUT_MS, REV_WAIT_MS, badServer, classify, refusal, rewritePa
 import type { WorkerLink } from './link.ts'
 import { composeProject, ownershipIndex, type OwnershipIndex } from './overlay.ts'
 import { pickServer, type PlacementCandidate } from './placement.ts'
+import { workerSettingsKey } from './settings.ts'
 import { encodePtyId } from './ptyIds.ts'
 
 /** The connection a relayed worker pty's output goes to (the pty relay, Task 9) */
@@ -106,6 +107,8 @@ export class WorkerHub {
   /** Each project's last decorate: its input (stored projects are replaced, never mutated) and output */
   private readonly decorated = new Map<string, { source: Project; out: Project }>()
   private readonly timers: Pick<Timers, 'setInterval' | 'clearInterval'>
+  /** Each project's synced settings (workerSettingsKey) as of its last decorate: a change rebinds its links */
+  private readonly settingsKeys = new Map<string, string>()
   /** Home's load as last read; publishes use it, so a republish alone never changes it */
   private homeLoad: ServerLoad | undefined
   private loadTimer: unknown = null
@@ -123,8 +126,10 @@ export class WorkerHub {
     if (!project.workers?.length) {
       this.indexes.delete(project.id)
       this.decorated.delete(project.id)
+      this.settingsKeys.delete(project.id)
       return project
     }
+    this.noteSettings(project)
     // Only saved entries show: during a detach the entry goes before its link is stopped.
     const saved = new Set(project.workers.map((w) => w.id))
     const views = this.linksOf(project.id).filter((l) => saved.has(l.entry.id)).map((l) => l.view())
@@ -147,6 +152,21 @@ export class WorkerHub {
       out.push(p.workers?.length ? this.decoratedFor(p) : p)
     }
     return out
+  }
+
+  /**
+   * The synced settings (session types, default agent…) went to the workers with their last bind:
+   * when home's change, each link binds again, after this publish (not inside it).
+   */
+  private noteSettings(project: Project): void {
+    const key = workerSettingsKey(project.settings)
+    const was = this.settingsKeys.get(project.id)
+    this.settingsKeys.set(project.id, key)
+    if (was === undefined || was === key) return
+    const links = this.linksOf(project.id)
+    queueMicrotask(() => {
+      for (const link of links) link.rebind()
+    })
   }
 
   index(projectId: string): OwnershipIndex | undefined {
@@ -232,6 +252,7 @@ export class WorkerHub {
     this.links.delete(projectId)
     this.indexes.delete(projectId)
     this.decorated.delete(projectId)
+    this.settingsKeys.delete(projectId)
   }
 
   /** Server shutdown */
