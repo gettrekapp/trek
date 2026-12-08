@@ -47,6 +47,7 @@ import {
   workflowSave,
   workflowsForTask,
   workflowsForWorktree,
+  worktreeRunAction,
   SAMPLE_TASK_ID,
   nextRunText,
   pinnedWorktreePath,
@@ -141,6 +142,17 @@ test('runBlocked and workflowsForWorktree: only enabled workflows without errors
   assert.deepEqual(workflowsForWorktree(list, { branch: 'feat' }).map((w) => w.id), ['d', 'b'])
   assert.deepEqual(workflowsForWorktree(list, {}), [], 'a detached worktree: the server refuses it')
   assert.deepEqual(workflowsForWorktree(undefined, { branch: 'feat' }), [])
+})
+
+test('workflowsForWorktree: only Run by hand workflows (an event trigger could only run a test there)', () => {
+  const onTask = wf('t', { nodes: [{ id: 'trigger', kind: 'trigger.task', position: { x: 0, y: 0 }, config: {} }, end()] })
+  assert.equal(runBlocked(onTask), null)
+  assert.deepEqual(workflowsForWorktree([onTask, wf('m')], { branch: 'feat' }).map((w) => w.id), ['m'])
+})
+
+test('worktreeRunAction: no inputs starts now, any input opens the Run dialog', () => {
+  assert.equal(worktreeRunAction(wf('a')), 'start')
+  assert.equal(worktreeRunAction(wf('b', { inputs: [{ key: 'n', label: 'N', type: 'string', required: false }] })), 'dialog')
 })
 
 test('newWorkflowDraft: a Manual trigger straight into End, named, off until turned on, with no problems', () => {

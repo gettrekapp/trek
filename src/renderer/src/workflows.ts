@@ -161,9 +161,17 @@ export function runBlocked(w: Workflow): string | null {
   return null
 }
 
-/** What a worktree's "Run workflow ▸" offers: the workflows that can run, by name; none on a worktree with no branch (the server refuses it) */
+/**
+ * What a worktree's "Run workflow ▸" offers (its "…" menu and the sidebar row's right-click): the Run by hand workflows that
+ * can run, by name (an event trigger could only run a test there); none on a worktree with no branch (the server refuses it)
+ */
 export function workflowsForWorktree(list: readonly Workflow[] | undefined, worktree: { branch?: string }): Workflow[] {
-  return worktree.branch ? sortWorkflows(list).filter((w) => runBlocked(w) === null) : []
+  return worktree.branch ? sortWorkflows(list).filter((w) => triggerOf(w)?.kind === 'trigger.manual' && runBlocked(w) === null) : []
+}
+
+/** Picking one there: with no inputs it starts at once, otherwise the Run dialog asks for them */
+export function worktreeRunAction(w: Pick<Workflow, 'inputs'>): 'start' | 'dialog' {
+  return w.inputs.length === 0 ? 'start' : 'dialog'
 }
 
 /** What a task's "Start with workflow…" offers (W3a): the workflows that start on a task and can run now, by name */
