@@ -1064,8 +1064,9 @@ try {
   // Environments too since 5a: the server runs them on its own machine.
   // Not on Windows, whose server has no environments: no Environments tab there.
   // Usage first and open by default: the smoke's server reports usage (agentUsage).
+  // Servers since worker servers 1b: the smoke's server lists `worker`.
   check("a server window's Settings show the project's tabs, Usage first", [await settingsTabNames(settings), await settings.locator('.settings-tab.active').textContent()], [
-    ['Usage', 'General', 'Agents', 'Sessions', 'Worktrees', ...(SERVER_HAS_SIM ? ['Simulator'] : []), ...(SERVER_HAS_ENVS ? ['Environments'] : []), 'Plugins'],
+    ['Usage', 'General', 'Agents', 'Sessions', 'Worktrees', 'Servers', ...(SERVER_HAS_SIM ? ['Simulator'] : []), ...(SERVER_HAS_ENVS ? ['Environments'] : []), 'Plugins'],
     'Usage'
   ])
   const tabHeadings = async (name) => {
