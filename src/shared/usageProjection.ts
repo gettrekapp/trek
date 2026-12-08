@@ -4,7 +4,7 @@ import type { AgentUsageBucket, AgentUsageLimit } from './plugins/agents.ts'
 import { HOUR_MS } from './plugins/usage.ts'
 
 /** Less use than this into a window is too little to estimate from */
-export const MIN_ELAPSED_MS = 5 * 60_000
+const MIN_ELAPSED_MS = 5 * 60_000
 
 export type Projection =
   | { kind: 'unknown' }

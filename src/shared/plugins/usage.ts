@@ -13,7 +13,10 @@ export interface UsageRecord extends AgentTokenCounts {
   model: string
 }
 
-export const zeroCounts = (): AgentTokenCounts => ({ input: 0, output: 0, cacheWrite: 0, cacheRead: 0 })
+const zeroCounts = (): AgentTokenCounts => ({ input: 0, output: 0, cacheWrite: 0, cacheRead: 0 })
+
+/** The note for log locations a scan could not read (none: undefined) */
+export const skippedLogsNote = (n: number): string | undefined => (n > 0 ? `${n} log location${n === 1 ? '' : 's'} could not be read` : undefined)
 
 const total = (c: AgentTokenCounts): number => c.input + c.output + c.cacheWrite + c.cacheRead
 

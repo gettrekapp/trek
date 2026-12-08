@@ -8,7 +8,7 @@
 import { readFile, readdir, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { AgentConfig, AgentUsage, AgentUsageLimit } from '../../../src/shared/plugins/agents.ts'
-import { WEEK_MS, summarizeUsage, type UsageRecord } from '../../../src/shared/plugins/usage.ts'
+import { WEEK_MS, skippedLogsNote, summarizeUsage, type UsageRecord } from '../../../src/shared/plugins/usage.ts'
 import { codexSessionsRoot } from './discovery.ts'
 
 const num = (x: unknown): number | undefined => (typeof x === 'number' && Number.isFinite(x) ? x : undefined)
@@ -193,11 +193,11 @@ export function createCodexScanner(
 export function codexUsageHook(scanner = createCodexScanner(), now: () => number = Date.now): (config: AgentConfig) => Promise<AgentUsage> {
   return async () => {
     const scan = await scanner.scan(now())
-    const n = scan.skippedFiles
+    const skipped = skippedLogsNote(scan.skippedFiles)
     return {
       limits: scan.limits,
       ...summarizeUsage(scan.records, scan.limits, now()),
-      ...(n > 0 ? { note: `${n} log location${n === 1 ? '' : 's'} could not be read` } : {})
+      ...(skipped ? { note: skipped } : {})
     }
   }
 }

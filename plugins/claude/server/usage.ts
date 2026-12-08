@@ -2,7 +2,7 @@
 // agents (claude-* models are Claude's, any other model Local's: Claude Code against Ollama or LM
 // Studio), and Claude gets the plan limits.
 import type { AgentConfig, AgentUsage, AgentUsageLimit } from '../../../src/shared/plugins/agents.ts'
-import { summarizeUsage } from '../../../src/shared/plugins/usage.ts'
+import { skippedLogsNote, summarizeUsage } from '../../../src/shared/plugins/usage.ts'
 import { createClaudeLogScanner, type ClaudeLogScanner } from './claudeLogs.ts'
 import { fetchClaudeLimits, readClaudeCredentials } from './claudeLimits.ts'
 
@@ -16,7 +16,6 @@ type UsageHook = (config: AgentConfig, signal?: AbortSignal) => Promise<AgentUsa
 
 /** Also behind a provider prefix: 'us.anthropic.claude-…', 'anthropic/claude-…' */
 const isClaude = (model: string): boolean => /(^|[./])claude-/.test(model)
-const skippedNote = (n: number): string | undefined => (n > 0 ? `${n} log location${n === 1 ? '' : 's'} could not be read` : undefined)
 const joined = (...notes: (string | undefined)[]): { note?: string } => {
   const note = notes.filter(Boolean).join(' · ')
   return note ? { note } : {}
@@ -27,12 +26,12 @@ export function claudeUsageHooks(deps: ClaudeUsageDeps): { claude: UsageHook; lo
     claude: async (_config, signal) => {
       const [scan, limits] = await Promise.all([deps.scanner.scan(deps.now()), deps.limits(signal)])
       const records = scan.records.filter((r) => isClaude(r.model))
-      return { limits: limits.limits, ...summarizeUsage(records, limits.limits, deps.now()), ...joined(limits.note, skippedNote(scan.skippedFiles)) }
+      return { limits: limits.limits, ...summarizeUsage(records, limits.limits, deps.now()), ...joined(limits.note, skippedLogsNote(scan.skippedFiles)) }
     },
     local: async () => {
       const scan = await deps.scanner.scan(deps.now())
       const records = scan.records.filter((r) => !isClaude(r.model))
-      return { limits: [], ...summarizeUsage(records, [], deps.now()), ...joined(skippedNote(scan.skippedFiles)) }
+      return { limits: [], ...summarizeUsage(records, [], deps.now()), ...joined(skippedLogsNote(scan.skippedFiles)) }
     }
   }
 }
