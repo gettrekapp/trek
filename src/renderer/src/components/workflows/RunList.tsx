@@ -23,7 +23,7 @@ export function RunList({ runs, selected, visible, label, onSelect }: Props): Re
       {runs.map((r) => (
         <li key={r.id}>
           <button type="button" className="workflow-run-open" data-run={r.id} aria-current={r.id === selected ? 'true' : undefined} onClick={() => onSelect(r.id)}>
-            <WorkflowMark status={r.status} label={RUN_STATUS_WORDS[r.status]} />
+            <WorkflowMark status={r.status} label={RUN_STATUS_WORDS[r.status]} decorative />
             <span className="wf-run-row-main">
               <strong>{RUN_STATUS_WORDS[r.status]}</strong> · {runDuration(r, now)} · {when(r.startedAt)}
             </span>

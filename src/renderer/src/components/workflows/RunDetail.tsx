@@ -96,7 +96,7 @@ export function RunDetail({ run, currentVersion, timeZone, offline, visible, lab
     <div className="workflow-run-view" ref={rootRef}>
       {cancelError && <div className="error">{cancelError}</div>}
       <div className="workflow-run-head">
-        <WorkflowMark status={status} label={RUN_STATUS_WORDS[status]} />
+        <WorkflowMark status={status} label={RUN_STATUS_WORDS[status]} decorative />
         <strong>{RUN_STATUS_WORDS[status]}</strong>
         {going && (
           <button type="button" className="workflow-cancel" disabled={offline || cancelling} onClick={() => void cancel()}>
