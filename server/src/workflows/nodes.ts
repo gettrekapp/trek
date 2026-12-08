@@ -957,6 +957,34 @@ export function worktreeFolderName(branch: string): string {
   return leaf === '' || /^\d+$/.test(leaf) ? branch.replace(/\/+/g, '-') : leaf
 }
 
+/**
+ * Close sessions: closes every session the `from` steps used in this run, across all their passes (a record's `sessionId`,
+ * and Start agents' agents), each once, in record order. One no longer in the project is skipped; a busy one is closed too.
+ * A close that fails fails the step, `closed` counting those before it
+ */
+const closeSessions: NodeHandler = {
+  run: async (ctx) => {
+    const from = idList(ctx.node.config.from)
+    const ids: string[] = []
+    for (const s of ctx.run.steps ?? []) {
+      if (!from.includes(s.nodeId)) continue
+      for (const id of [s.sessionId, ...agentSessionsOf(s.outputs).map((a) => a.sessionId)]) if (id && !ids.includes(id)) ids.push(id)
+    }
+    let closed = 0
+    for (const id of ids) {
+      const found = findSession(ctx.project, id)
+      if (!found) continue
+      try {
+        await ctx.env.call(ctx.project.id, 'session.close', { sessionId: id }, reasonOf(ctx))
+      } catch (err) {
+        throw new StepError(`couldn't close ${found.session.title || id}: ${messageOf(err)}`, { closed })
+      }
+      closed++
+    }
+    return { port: 'next', inputs: { from }, outputs: { closed } }
+  }
+}
+
 export const NODE_HANDLERS: Record<NodeKind, NodeHandler> = {
   'trigger.manual': { run: next },
   // W3a: an event trigger only starts the run; its event's fields are the run's trigger values
@@ -1023,6 +1051,15 @@ export const NODE_HANDLERS: Record<NodeKind, NodeHandler> = {
       const global = c.where === 'global'
       const found = global ? undefined : subjectWorktree(ctx.project, ctx.run.subject)
       if (!global && (ctx.run.subject || lostWorktree(ctx.run)) && !found) throw new StepError("this run's worktree is gone")
+      // Reuse: on a later pass, the session the last pass started takes the prompt if it can (one that ended: a fresh one)
+      const prev = c.reuse === true ? previousPass(ctx)?.sessionId : undefined
+      const state = prev ? reuseState(ctx.env.sessionStatus(ctx.project.id, prev)) : 'fresh'
+      if (state === 'busy') throw new StepError('the agent is still working on its last pass')
+      if (state === 'reuse' && prev) {
+        const text = reusedPrompt(ctx, agent)
+        await ctx.env.call(ctx.project.id, 'session.sendPrompt', { sessionId: prev, text }, reasonOf(ctx))
+        return sessionStep(ctx, prev, { ...agent.got, prompt: text, ...(global ? { where: 'global' } : {}), reused: true }, true)
+      }
       const sessionId = startPrepared(ctx, found ? found.worktree.id : null, agent)
       // What the session got: the type's first message and name stand in for an empty prompt and title (as the manager does)
       const inputs = { ...agent.got, ...(global ? { where: 'global' } : {}) }
@@ -1034,6 +1071,8 @@ export const NODE_HANDLERS: Record<NodeKind, NodeHandler> = {
   'action.startAgents': startAgents,
   // W7b
   'action.workFindings': workFindings,
+  // Close sessions
+  'action.closeSessions': closeSessions,
   'action.sendPrompt': {
     run: async (ctx) => {
       const c = ctx.node.config

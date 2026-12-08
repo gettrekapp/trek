@@ -178,3 +178,72 @@ test('reuse: a finding reported after the second pass started counts for that pa
   const passes = run.steps.map((x, i) => [x.nodeId, i]).filter(([id]) => id === 'team').map(([, i]) => i)
   assert.deepEqual(run.findings.map((f) => [f.title, f.pass]), [['Old', passes[0]], ['New', passes[1]]])
 })
+
+const loopOne = (config) => {
+  const w = loop({})
+  w.nodes[1] = node('team', 'action.startAgent', config)
+  return w
+}
+
+test('Start agent reuse: the second pass prompts the same session and its wait needs it busy first', async () => {
+  const s = setup([loopOne({ prompt: 'Review', wait: true, reuse: true, reusePrompt: 'Again' })])
+  const r = await s.run()
+  await settleAndMove(s, r, ['s1'])
+  await s.tick(60_000)
+  await s.engine.settled('p1', r.id) // the second pass has run (settled answers once the run waits or ends)
+  assert.equal(s.started.length, 1)
+  assert.deepEqual(s.calls.map((c) => [c.method, c.params]), [['session.sendPrompt', { sessionId: 's1', text: 'Again' }]])
+  const run = s.runs.get('p1', r.id)
+  assert.deepEqual([teamPasses(run)[1].sessionId, teamPasses(run)[1].inputs.reused, teamPasses(run)[1].inputs.prompt], ['s1', true, 'Again'])
+  assert.deepEqual(run.wait, { kind: 'session', sessionId: 's1', timeoutAt: run.wait.timeoutAt, needsBusy: true })
+})
+
+test('Start agent reuse: a gone session starts a fresh one; a busy one fails the step', async () => {
+  const s = setup([loopOne({ prompt: 'Review', wait: true, reuse: true })])
+  const r = await s.run()
+  s.statuses.set('s1', 'gone')
+  s.engine.onSessionStatus('p1', 's1', 'exited')
+  await s.engine.settled('p1', r.id)
+  await s.tick(60_000)
+  await s.engine.settled('p1', r.id) // the second pass has run (settled answers once the run waits or ends)
+  assert.deepEqual(s.started.map((p) => p.prompt), ['Review', 'Review'])
+  assert.equal(teamPasses(s.runs.get('p1', r.id))[1].sessionId, 's2')
+
+  const b = setup([loopOne({ prompt: 'Review', wait: false, reuse: true })])
+  const rb = await b.run()
+  await b.tick(60_000)
+  assert.equal((await b.engine.settled('p1', rb.id)).error, 'team: the agent is still working on its last pass')
+  assert.deepEqual(b.calls, [])
+  assert.equal(b.started.length, 1)
+})
+
+test('Close sessions closes every session the steps started, across passes, once each; one already gone is skipped', async () => {
+  const w = loop(two({ reuse: false }))
+  w.nodes.push(node('close', 'action.closeSessions', { from: ['team'] }))
+  w.edges = w.edges.map((e) => (e.from.node === 'again' && e.from.port === 'false' ? edge('again', 'false', 'close') : e))
+  w.edges.push(edge('close', 'next', 'end'))
+  const s = setup([w])
+  const r = await s.run()
+  await settleAndMove(s, r, ['s1', 's2'])
+  await s.tick(60_000)
+  await s.engine.settled('p1', r.id) // the second pass has run (settled answers once the run waits or ends)
+  // s1 was closed by the user meanwhile: gone from the project
+  s.projects.apply('p1', (d) => { const wt = d.repositories[0].worktrees[0]; wt.sessions = wt.sessions.filter((x) => x.id !== 's1') })
+  settle(s, ['s3', 's4'])
+  const done = await s.engine.settled('p1', r.id)
+  assert.equal(done.status, 'succeeded', done.error)
+  assert.deepEqual(s.calls.filter((c) => c.method === 'session.close').map((c) => c.params.sessionId), ['s2', 's3', 's4'])
+  assert.deepEqual(done.steps.find((x) => x.nodeId === 'close').outputs, { closed: 3 })
+})
+
+test('Close sessions: a close that fails fails the step with the count so far', async () => {
+  const w = line([node('team', 'action.startAgents', two({ reuse: false })), node('close', 'action.closeSessions', { from: ['team'] })])
+  const s = setup([w])
+  const realCall = s.env.call
+  s.env.call = async (p, method, params) => { if (method === 'session.close' && params.sessionId === 's2') throw new Error('nope'); return realCall(p, method, params) }
+  const r = await s.run()
+  settle(s, ['s1', 's2'])
+  const done = await s.engine.settled('p1', r.id)
+  assert.match(done.error, /^close: couldn't close .+: nope$/)
+  assert.deepEqual(done.steps.find((x) => x.nodeId === 'close').outputs, { closed: 1 })
+})
