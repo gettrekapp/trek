@@ -16,6 +16,7 @@ function fakeConn(clock, url, token) {
     url,
     token,
     status: 'disconnected',
+    statusMessage: '',
     welcome: null,
     timers: clock.timers,
     connects: 0,
@@ -30,6 +31,18 @@ function fakeConn(clock, url, token) {
       conn.connects++
       conn.setStatus('connecting')
     },
+    setToken(t) {
+      conn.token = t
+      conn.reconnect()
+    },
+    reconnect() {
+      if (conn.closed) return
+      conn.failPending()
+      conn.connects++
+      conn.setStatus('connecting')
+    },
+    /** Set to simulate a reply that arrives after a drop (the real connection fails them) */
+    keepPendingOnDrop: false,
     close() {
       conn.closed = true
       conn.failPending()
@@ -57,7 +70,10 @@ function fakeConn(clock, url, token) {
       return conn.request(method, params).then((result) => ({ result }))
     },
     setStatus(status, message = '') {
+      // As the real connection: an identical status + message is not emitted again.
+      if (conn.status === status && conn.statusMessage === message) return
       conn.status = status
+      conn.statusMessage = message
       for (const fn of [...listeners.status]) fn({ status, message })
     },
     failPending() {
@@ -70,7 +86,7 @@ function fakeConn(clock, url, token) {
       for (const fn of [...listeners.welcome]) fn(w)
     },
     emitStatus(status, message = '') {
-      if (status !== 'connected') conn.failPending()
+      if (status !== 'connected' && !conn.keepPendingOnDrop) conn.failPending()
       conn.setStatus(status, message)
     },
     emitEvent(event, payload) {
@@ -100,20 +116,36 @@ const HOME_PROJECT = {
 const workerSnapshot = (id, name = 'Home · worker') => ({ id, name, settings: {}, globalSessions: [], repositories: [], workerOf: { serverId: 'H', projectId: 'hp' } })
 const LOAD = { runningAgents: 2, loadavg1: 1.5, cpus: 8 }
 
-function setup({ token = 'tk', homeServerId = 'H' } = {}) {
+function setup({ token = 'tk', homeServerId = 'H', originOf } = {}) {
   const clock = fakeTimers()
   let conn = null
   let changes = 0
+  const names = []
   const entry = { id: 'k1', url: 'ws://box:7777/', name: 'box:7777', accepting: true }
   const link = new WorkerLink(entry, 1, token, {
     homeServerId,
     homeProjectId: 'hp',
     homeProject: () => HOME_PROJECT,
-    originOf: async (repo) => (repo.id === 'hr' ? 'github.com/o/r' : null),
+    originOf: originOf ?? (async (repo) => (repo.id === 'hr' ? 'github.com/o/r' : null)),
     connect: (url, tk) => (conn = fakeConn(clock, url, tk)),
-    onChange: () => changes++
+    onChange: () => changes++,
+    onName: (n) => names.push(n)
   })
-  return { clock, conn, link, entry, changes: () => changes }
+  return { clock, conn, link, entry, names, changes: () => changes }
+}
+
+/** originOf answers held until `release(i)`: each call waits on its own promise. */
+function deferredOrigins() {
+  const waits = []
+  return {
+    waits,
+    originOf: (repo) =>
+      new Promise((resolve) => waits.push({ repo, resolve: () => resolve(repo.id === 'hr' ? 'github.com/o/r' : null) })),
+    /** Resolves every origin asked for in call batch `from..to` */
+    release(from = 0, to = waits.length) {
+      for (const w of waits.slice(from, to)) w.resolve()
+    }
+  }
 }
 
 /** Welcome → bind answered with `projectId` → subscribe answered → first load answered. */
@@ -162,7 +194,7 @@ test('connects, binds, subscribes and reports connected with the worker’s proj
   assert.equal(v.project, null, 'no snapshot yet')
   assert.deepEqual(v.repoMap, { hr: 'wr' })
   assert.equal(v.name, 'Box', 'the welcome’s server name')
-  assert.equal(entry.name, 'Box')
+  assert.equal(entry.name, 'box:7777', 'the entry is not mutated')
   assert.equal(v.workerId, 'k1')
   assert.equal(v.index, 1)
 
@@ -343,7 +375,9 @@ test('topic.ended then a bind to the same id subscribes again', async () => {
   assert.equal(link.view().project.name, 'Recreated')
 })
 
-test('a worker.bind failure is offline with its message and retries on the next welcome only', async () => {
+const BOUND = { projectId: 'wp', repos: [{ homeRepoId: 'hr', repoId: 'wr' }, { homeRepoId: 'hr2', repoId: null }] }
+
+test('a worker.bind failure on a live connection is offline and retries with back-off', async () => {
   const { conn, link, clock } = setup()
   conn.emitWelcome(WELCOME)
   await tick()
@@ -351,30 +385,239 @@ test('a worker.bind failure is offline with its message and retries on the next 
   await tick()
   assert.deepEqual(link.view().status, { state: 'offline', message: 'bind exploded' })
   assert.equal(link.view().offline, true)
-  clock.advance(10 * LOAD_POLL_MS)
-  await tick()
-  assert.equal(conn.of('worker.bind').length, 1, 'no retry loop')
   assert.equal(conn.of('server.load').length, 0, 'no load poll while unbound')
-  assert.equal(conn.of('sub.subscribe').length, 0)
-
-  conn.emitStatus('disconnected', 'socket closed')
-  conn.emitWelcome(WELCOME)
+  clock.advance(4999)
+  await tick()
+  assert.equal(conn.of('worker.bind').length, 1, 'no tight loop')
+  clock.advance(1)
+  await tick()
+  assert.equal(conn.of('worker.bind').length, 2, 'retried at 5 s')
+  conn.open('worker.bind').reject(new ClientError('INTERNAL', 'bind exploded'))
+  await tick()
+  clock.advance(9999)
   await tick()
   assert.equal(conn.of('worker.bind').length, 2)
-  conn.open('worker.bind').resolve({ projectId: 'wp', repos: [{ homeRepoId: 'hr', repoId: 'wr' }, { homeRepoId: 'hr2', repoId: null }] })
+  clock.advance(1)
+  await tick()
+  assert.equal(conn.of('worker.bind').length, 3, 'then at 10 s')
+  conn.open('worker.bind').resolve(BOUND)
   await tick()
   assert.equal(link.view().status.state, 'connected')
   assert.equal(conn.of('sub.subscribe').length, 1)
+  clock.advance(120_000)
+  await tick()
+  assert.equal(conn.of('worker.bind').length, 3, 'no retry once bound')
 })
 
-test('a drop while the bind is in flight stays offline', async () => {
-  const { conn, link } = setup()
+test('the bind back-off doubles up to 60 s', async () => {
+  const { conn, clock } = setup()
   conn.emitWelcome(WELCOME)
   await tick()
+  const gaps = []
+  let last = 0
+  let now = 0
+  for (let i = 0; i < 6; i++) {
+    conn.open('worker.bind').reject(new ClientError('INTERNAL', 'no'))
+    await tick()
+    const before = conn.of('worker.bind').length
+    while (conn.of('worker.bind').length === before && now - last <= 120_000) {
+      clock.advance(1000)
+      now += 1000
+      await tick()
+    }
+    gaps.push(now - last)
+    last = now
+  }
+  assert.deepEqual(gaps, [5000, 10_000, 20_000, 40_000, 60_000, 60_000])
+})
+
+test('close and a drop cancel the bind retry; the next welcome binds', async () => {
+  const a = setup()
+  a.conn.emitWelcome(WELCOME)
+  await tick()
+  a.conn.open('worker.bind').reject(new ClientError('INTERNAL', 'no'))
+  await tick()
+  a.link.close()
+  a.clock.advance(120_000)
+  await tick()
+  assert.equal(a.conn.of('worker.bind').length, 1)
+
+  const b = setup()
+  b.conn.emitWelcome(WELCOME)
+  await tick()
+  b.conn.open('worker.bind').reject(new ClientError('INTERNAL', 'no'))
+  await tick()
+  b.conn.emitStatus('disconnected', 'socket closed')
+  b.clock.advance(120_000)
+  await tick()
+  assert.equal(b.conn.of('worker.bind').length, 1, 'no retry while down')
+  b.conn.emitWelcome(WELCOME)
+  await tick()
+  b.conn.open('worker.bind').resolve(BOUND)
+  await tick()
+  assert.equal(b.link.view().status.state, 'connected')
+})
+
+test('the welcome’s server name: an empty one keeps the name, a new one calls onName once', async () => {
+  const { conn, link, names, entry } = setup()
+  assert.equal(link.view().name, 'box:7777')
+  conn.emitWelcome({ ...WELCOME, serverName: '' })
+  await tick()
+  assert.equal(link.view().name, 'box:7777')
+  assert.deepEqual(names, [])
+  conn.emitStatus('disconnected', 'x')
+  conn.emitWelcome(WELCOME)
+  await tick()
+  assert.equal(link.view().name, 'Box')
+  assert.deepEqual(names, ['Box'])
+  conn.emitStatus('disconnected', 'y')
+  conn.emitWelcome(WELCOME)
+  await tick()
+  assert.deepEqual(names, ['Box'], 'unchanged name: no call')
+  assert.equal(entry.name, 'box:7777')
+})
+
+test('setToken after an empty-token start connects and binds', async () => {
+  const { conn, link } = setup({ token: '' })
+  assert.equal(conn.connects, 0)
+  link.setToken('fresh')
+  assert.equal(conn.token, 'fresh')
+  assert.equal(conn.connects, 1)
+  assert.deepEqual(link.view().status, { state: 'connecting' })
+  await bindUp(conn)
+  assert.equal(link.view().status.state, 'connected')
+  assert.equal(link.view().project.id, 'wp')
+})
+
+test('setToken on a live link stops the poll and goes back to connecting; after close it does nothing', async () => {
+  const { conn, link, clock } = setup()
+  await bindUp(conn)
+  const loads = conn.of('server.load').length
+  link.setToken('again')
+  assert.deepEqual(link.view().status, { state: 'connecting' })
+  clock.advance(3 * LOAD_POLL_MS)
+  await tick()
+  assert.equal(conn.of('server.load').length, loads)
+  link.close()
+  link.setToken('ignored')
+  assert.equal(conn.token, 'again')
+})
+
+test('identical loads and repeated offline messages do not fire onChange', async () => {
+  const { conn, link, clock, changes } = setup()
+  await bindUp(conn)
+  const before = changes()
+  clock.advance(LOAD_POLL_MS)
+  conn.open('server.load').resolve({ ...LOAD })
+  await tick()
+  assert.equal(changes(), before, 'same load')
+  clock.advance(LOAD_POLL_MS)
+  conn.open('server.load').resolve({ ...LOAD, runningAgents: 3 })
+  await tick()
+  assert.equal(changes(), before + 1)
+  assert.equal(link.view().status.load.runningAgents, 3)
+
+  conn.emitStatus('disconnected', 'gone')
+  const offline = changes()
+  conn.emitStatus('error', 'gone')
+  assert.equal(changes(), offline, 'already offline with that message')
+  conn.emitStatus('disconnected', 'other')
+  assert.equal(changes(), offline + 1)
+})
+
+test('an incompatible welcome unsubscribes the mirrored topic and keeps the rows; an upgraded worker recovers', async () => {
+  const { conn, link } = setup()
+  await bindUp(conn)
+  conn.emitStatus('disconnected', 'x')
+  conn.emitWelcome({ ...WELCOME, capabilities: [] })
+  await tick()
+  assert.equal(link.view().status.state, 'incompatible')
+  assert.deepEqual(conn.of('sub.unsubscribe').map((c) => c.params), [{ topic: 'project:wp' }])
+  assert.deepEqual(link.view().project, workerSnapshot('wp'), 'rows kept as they were')
+  conn.emitEvent('state.patch', { topic: 'project:wp', rev: 1, ops: [{ op: 'replace', path: '/name', value: 'nope' }] })
+  assert.equal(link.view().project.name, 'Home · worker')
+
+  conn.emitStatus('disconnected', 'y')
+  conn.emitWelcome(WELCOME)
+  await tick()
+  const subs = conn.of('sub.subscribe').length
+  conn.open('worker.bind').resolve(BOUND)
+  await tick()
+  assert.equal(conn.of('sub.subscribe').length, subs + 1, 'subscribed again')
+  assert.equal(link.view().status.state, 'connected')
+})
+
+test('only the current generation’s bind is applied: deferred origins across welcome → drop → welcome', async () => {
+  const d = deferredOrigins()
+  const { conn, link } = setup({ originOf: d.originOf })
+  conn.emitWelcome(WELCOME)
+  await tick()
+  assert.equal(d.waits.length, 2)
+  conn.emitStatus('disconnected', 'x')
+  conn.emitWelcome(WELCOME)
+  await tick()
+  assert.equal(d.waits.length, 4)
+  d.release(0, 2)
+  await tick()
+  assert.equal(conn.of('worker.bind').length, 0, 'the old generation sends nothing')
+  d.release(2, 4)
+  await tick()
+  assert.equal(conn.of('worker.bind').length, 1)
+  conn.open('worker.bind').resolve(BOUND)
+  await tick()
+  assert.equal(link.view().status.state, 'connected')
+})
+
+test('a bind pending across topic.ended is dropped; the rebind wins', async () => {
+  const { conn, link } = setup()
+  await bindUp(conn)
+  conn.emitStatus('disconnected', 'x')
+  conn.emitWelcome(WELCOME) // bind A goes out; the mirror resubscribes project:wp
+  await tick()
+  const bindA = conn.open('worker.bind')
+  conn.emitEvent('topic.ended', { topic: 'project:wp', reason: 'deleted' })
+  await tick()
+  const bindB = conn.open('worker.bind')
+  assert.notEqual(bindA, bindB)
+  bindA.resolve(BOUND)
+  await tick()
+  assert.equal(link.boundProjectId, null, 'A is stale')
+  bindB.resolve({ ...BOUND, projectId: 'wp4' })
+  await tick()
+  assert.equal(link.boundProjectId, 'wp4')
+  assert.deepEqual(conn.of('sub.subscribe').at(-1).params, { topic: 'project:wp4' })
+  assert.equal(link.view().status.state, 'connected')
+})
+
+test('close while originOf is pending never fires onChange', async () => {
+  const d = deferredOrigins()
+  const { conn, link, changes } = setup({ originOf: d.originOf })
+  conn.emitWelcome(WELCOME)
+  await tick()
+  link.close()
+  const after = changes()
+  d.release()
+  await tick()
+  assert.equal(changes(), after)
+  assert.equal(conn.of('worker.bind').length, 0)
+})
+
+test('a drop while the bind is in flight stays offline, and a late answer changes nothing', async () => {
+  const { conn, link, changes } = setup()
+  conn.emitWelcome(WELCOME)
+  await tick()
+  const bind = conn.open('worker.bind')
+  conn.keepPendingOnDrop = true
   conn.emitStatus('disconnected', 'socket closed')
   await tick()
   assert.deepEqual(link.view().status, { state: 'offline', message: 'socket closed' })
+  const after = changes()
+  bind.resolve(BOUND)
+  await tick()
+  assert.deepEqual(link.view().status, { state: 'offline', message: 'socket closed' })
+  assert.equal(link.boundProjectId, null)
   assert.equal(conn.of('sub.subscribe').length, 0)
+  assert.equal(changes(), after)
 })
 
 test('close stops the poll and closes the connection; later events change nothing', async () => {
