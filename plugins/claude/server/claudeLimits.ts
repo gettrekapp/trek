@@ -2,7 +2,7 @@
 // Code's own sign-in, read from the macOS Keychain ("Claude Code-credentials") or
 // $CLAUDE_CONFIG_DIR/.credentials.json (~/.claude). Trek never refreshes or writes the token: a
 // refresh rotates it and could sign Claude Code out. An expired token asks the user to open Claude
-// Code, which refreshes it.
+// Code, which refreshes it. No stored sign-in at all (an API key, or never signed in) has no limits and no note.
 import { execFile } from 'node:child_process'
 import { readFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
@@ -34,17 +34,22 @@ export function readClaudeCredentials(platform: NodeJS.Platform = process.platfo
   })
 }
 
-/** The OAuth access token, while it has not expired */
-export function accessToken(credentials: string | undefined, now: number): string | undefined {
+/** The stored OAuth access token and whether it has expired; undefined when no sign-in is stored */
+function storedToken(credentials: string | undefined, now: number): { token: string; expired: boolean } | undefined {
   if (!credentials) return undefined
   try {
     const o = JSON.parse(credentials)?.claudeAiOauth
     if (typeof o?.accessToken !== 'string' || !o.accessToken) return undefined
-    if (typeof o.expiresAt === 'number' && o.expiresAt <= now) return undefined
-    return o.accessToken
+    return { token: o.accessToken, expired: typeof o.expiresAt === 'number' && o.expiresAt <= now }
   } catch {
     return undefined
   }
+}
+
+/** The OAuth access token, while it has not expired */
+export function accessToken(credentials: string | undefined, now: number): string | undefined {
+  const stored = storedToken(credentials, now)
+  return stored && !stored.expired ? stored.token : undefined
 }
 
 const percent = (x: unknown): number | undefined => (typeof x === 'number' && Number.isFinite(x) ? x : undefined)
@@ -112,8 +117,11 @@ const message = (err: unknown): string => (err instanceof Error ? err.message : 
 export async function fetchClaudeLimits(deps: ClaudeLimitsDeps, signal?: AbortSignal): Promise<{ limits: AgentUsageLimit[]; note?: string }> {
   const credentials = await deps.readCredentials().catch(() => undefined)
   if (typeof credentials === 'object') return { limits: [], note: KEYCHAIN_NOTE }
-  const token = accessToken(credentials, deps.now())
-  if (!token) return { limits: [], note: SIGN_IN_NOTE }
+  const stored = storedToken(credentials, deps.now())
+  // No stored sign-in (an API-key user, or Claude Code never signed in): nothing to fix, so no note
+  if (!stored) return { limits: [] }
+  if (stored.expired) return { limits: [], note: SIGN_IN_NOTE }
+  const token = stored.token
   let res: Awaited<ReturnType<ClaudeLimitsDeps['fetch']>>
   try {
     res = await deps.fetch(USAGE_URL, {

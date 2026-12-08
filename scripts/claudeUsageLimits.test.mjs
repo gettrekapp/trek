@@ -63,11 +63,12 @@ test('fetchClaudeLimits: asks the endpoint with the token', async () => {
   assert.equal(got.note, undefined)
 })
 
-test('fetchClaudeLimits: no sign-in, an expired one or a 401 asks for a fresh sign-in; other failures say why', async () => {
+test('fetchClaudeLimits: an expired sign-in or a 401 asks for a fresh one, no stored sign-in says nothing; other failures say why', async () => {
   const never = async () => { throw new Error('must not be called') }
-  assert.deepEqual(await fetchClaudeLimits({ readCredentials: async () => undefined, fetch: never, now: () => NOW }), { limits: [], note: SIGN_IN_NOTE })
+  assert.deepEqual(await fetchClaudeLimits({ readCredentials: async () => undefined, fetch: never, now: () => NOW }), { limits: [] })
+  assert.deepEqual(await fetchClaudeLimits({ readCredentials: async () => '{}', fetch: never, now: () => NOW }), { limits: [] })
   assert.deepEqual(await fetchClaudeLimits({ readCredentials: async () => creds({ expiresAt: NOW - 1 }), fetch: never, now: () => NOW }), { limits: [], note: SIGN_IN_NOTE })
-  assert.deepEqual(await fetchClaudeLimits({ readCredentials: async () => { throw new Error('keychain') }, fetch: never, now: () => NOW }), { limits: [], note: SIGN_IN_NOTE })
+  assert.deepEqual(await fetchClaudeLimits({ readCredentials: async () => { throw new Error('keychain') }, fetch: never, now: () => NOW }), { limits: [] })
   assert.deepEqual(await fetchClaudeLimits({ readCredentials: async () => creds(), fetch: reply(401, {}), now: () => NOW }), { limits: [], note: SIGN_IN_NOTE })
   assert.deepEqual(await fetchClaudeLimits({ readCredentials: async () => creds(), fetch: reply(429, {}), now: () => NOW }), { limits: [], note: 'Plan limits could not be read: HTTP 429' })
   const offline = async () => { throw new Error('getaddrinfo ENOTFOUND') }
