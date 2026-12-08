@@ -2908,7 +2908,9 @@ Claude's from Claude Code's sign-in, Codex's from its session logs), `models` (`
 week}`, each `{input, output, cacheWrite, cacheRead}` tokens) and `series` (hourly
 `{at, tokens}` over the last 7 days), with an optional one-line `note`. An agent whose plugin
 reads no usage has neither field; a plugin that fails or takes over 10 s gives `error`. Answers
-are kept 2 minutes per agent (an error is not), and callers at the same time share one read.
+are kept 2 minutes per agent (an error is not kept, except that while a timed-out read has not
+settled, up to 4 minutes after it started, callers get its timeout error instead of a second read),
+and callers at the same time share one read.
 An unknown `projectId` is `NOT_FOUND`.
 
 **Starting.** `session.start {projectId, worktreeId, title?, llm?, sessionTypeId?,

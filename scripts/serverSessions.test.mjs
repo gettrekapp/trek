@@ -2048,13 +2048,36 @@ test('agents.usage: a hook that never settles is run once, not again, until it s
   const { call } = v2(s)
   const ask = async () => (await call('agents.usage', { projectId: s.projectId })).result.agents.find((a) => a.provider === 'claude')
   assert.match((await ask()).error, /no answer in 10 s/)
-  s.clock.t += 500_000
+  s.clock.t += 239_999
   assert.match((await ask()).error, /no answer in 10 s/)
   assert.match((await ask()).error, /no answer in 10 s/)
   assert.equal(runs, 1)
   release(someUsage(7))
   await tick()
   assert.equal((await ask()).error, undefined, 'a late answer is not kept: asked again')
+  assert.equal(runs, 2)
+})
+
+test('agents.usage: a hook still unsettled 2 x TTL after it started is replaced by a fresh run; its late answer does not clobber', async (t) => {
+  let runs = 0
+  let release
+  const s = setup(t, {
+    usageTimeoutMs: 20,
+    agents: usageAgents({ claude: () => { if (++runs > 1) return Promise.resolve(someUsage(8)); return new Promise((resolve) => { release = resolve }) } })
+  })
+  const { call } = v2(s)
+  const ask = async () => (await call('agents.usage', { projectId: s.projectId })).result.agents.find((a) => a.provider === 'claude')
+  assert.match((await ask()).error, /no answer in 10 s/)
+  s.clock.t += 239_999
+  assert.match((await ask()).error, /no answer in 10 s/)
+  assert.equal(runs, 1)
+  s.clock.t += 1
+  const fresh = await ask()
+  assert.equal(runs, 2)
+  assert.equal(fresh.usage.limits[0].usedPercent, 8)
+  release(someUsage(7))
+  await tick()
+  assert.equal((await ask()).usage.limits[0].usedPercent, 8, 'the old hook settling later changes nothing')
   assert.equal(runs, 2)
 })
 
