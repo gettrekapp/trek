@@ -56,7 +56,8 @@ export function UsageTab({ visible }: { visible: boolean }): React.JSX.Element {
     return () => clearInterval(id)
   }, [visible])
 
-  const cards = entries ? usageCards(entries, serverAgents?.agents) : []
+  // Until the server's agent list is known the installed filter can't apply: no cards rather than a flicker of unfiltered ones
+  const cards = entries && serverAgents ? usageCards(entries, serverAgents.agents) : []
   const glyphs = new Map((serverAgents?.agents ?? []).map((a) => [a.provider, a.glyph]))
 
   const checked = (entries ? oldestChecked(cards) : null) ?? loadedAt
@@ -104,8 +105,11 @@ export function UsageTab({ visible }: { visible: boolean }): React.JSX.Element {
           </button>
         </div>
       )}
-      {entries === null && !error && <p className="settings-desc">Loading usage…</p>}
-      {entries !== null && cards.length === 0 && <p className="settings-desc">No agents are on in this project.</p>}
+      {(entries === null || (serverAgents === null && entries.length > 0)) && !error && <p className="settings-desc">Loading usage…</p>}
+      {entries !== null && entries.length === 0 && <p className="settings-desc">No agents are on in this project.</p>}
+      {entries !== null && entries.length > 0 && serverAgents !== null && cards.length === 0 && (
+        <p className="settings-desc">None of this project&apos;s agents report usage on this server.</p>
+      )}
       {cards.map((entry) => (
         <AgentCard key={entry.provider} entry={entry} glyph={glyphs.get(entry.provider)} now={now} span={span} />
       ))}
