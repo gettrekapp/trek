@@ -216,6 +216,8 @@ export interface WorkflowSettings {
   concurrency: 'parallel' | 'skip' | 'queue'
   /** A new Decide step's provider; absent = 'auto' (workflows saved before W2a have none) */
   decideProvider?: DecideProviderSetting
+  /** Approve each step: a run pauses before every step but the trigger and End until someone approves it; absent = off */
+  stepApproval?: boolean
 }
 
 export type RunStatus = 'queued' | 'running' | 'waiting' | 'succeeded' | 'failed' | 'cancelled'
@@ -357,6 +359,8 @@ export type WaitCondition =
       options: RequestOption[]
       /** Absent: it waits until answered or cancelled */
       timeoutAt?: number
+      /** Approve each step: the gate before the waiting step runs (its options are stepGate.ts' GATE_OPTIONS), not a Request decision */
+      gate?: true
     }
   /**
    * Promote (W6b): until the repository's main checkout is free and this run is first in its queue, or `timeoutAt`.
@@ -419,6 +423,8 @@ export interface StepRecord {
   decision?: DecisionRecord
   /** W4a: a Request decision answered over MCP (its outputs' `answeredBy` is then `mcp`) */
   answeredBy?: { kind: 'mcp' } & RunCaller
+  /** Approve each step: who let this step run (`rest`: and the rest of the run), and when; `by` as a decision's (client kind or `mcp`) */
+  approval?: { key: 'run' | 'rest'; by: string; at: number }
   /** W5: when this step read its ticket or PR (ms; a cached read keeps the read's own time) */
   reads?: { ticket?: number; pr?: number }
   /**
@@ -463,6 +469,8 @@ export interface WorkflowRun {
   notes?: string[]
   /** W7b: what the run's agents reported with report_finding, in report order: at most MAX_RUN_FINDINGS */
   findings?: Finding[]
+  /** Approve each step: fixed at start (the workflow's setting or the hand run's choice); cleared by a Run the rest answer */
+  stepApproval?: true
   startedAt: number
   updatedAt: number
   endedAt?: number
