@@ -2830,7 +2830,8 @@ the answer is `null`, and an unknown worker is `NOT_FOUND`.
 project was bound by a home that sent `homeTools` (and `homeInstructions`), the worker answers `initialize` with
 `homeInstructions` and `tools/list` with `homeTools`, and each `tools/call` becomes a
 `worker.toolCall {projectId, callId, tool, args}` event on the connection that bound the project. Home runs it on
-the home project as the session the agent names in `terminalId` (only a session of that worker's rows; another's is
+the home project as the session the agent names in `terminalId` (only a session of that worker's rows as home
+publishes them; one of home's own, another worker's, one two workers both report, or one home has not seen yet is
 `FORBIDDEN`), and answers `worker.toolResult {projectId, callId, result | error: {code, message}}` (answer `null`),
 accepted only from the binding connection for an open call; one with neither `result` nor `error` is a `null` result
 (JSON drops `result: undefined`), and one with both is `BAD_REQUEST`. Machine-local tools (`sim_*`, `get_stack`,
@@ -2840,7 +2841,11 @@ accepted only from the binding connection for an open call; one with neither `re
 the bind was still running, or a call could not be sent on it). A re-bind without `homeTools` removes the bridge (the
 agents get the worker's own MCP back), and so does deleting the worker project; either fails its open calls with
 `NOT_FOUND` ("the project was removed"). Home sends `homeTools` only to a worker
-whose welcome lists `workerTools`. After 2a, tools naming a worker's worktree or session still answer `NOT_FOUND` (2b).
+whose welcome lists `workerTools`, and leaves the machine-local tools out of them. Home answers a call it had
+running when the worker went offline on a still-open connection (a failed re-bind, say) with `NOT_CONNECTED` at once.
+Trust: a call without `terminalId` runs unattributed on the home project, like any home agent's, so an attached
+worker's agents can do what home's agents can (start sessions, run workflows): attach only workers you trust as much
+as home. After 2a, tools naming a worker's worktree or session still answer `NOT_FOUND` (2b).
 
 **Model.** `Project.workers` (saved on home): `[{id, url, name, accepting}]`. Published only while
 `workers` is non-empty: `Project.workerStatus[workerId]` = `{state, message?, load?, unmatchedRepoIds?}`

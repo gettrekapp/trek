@@ -17,12 +17,12 @@ import type { TerminalSink } from '../sessions/terminalHost.ts'
 import { isRecord } from '../validate.ts'
 import { REV_WAIT_MS, badServer, classify, forwardTimeoutMs, refusal, rewriteParams } from './forward.ts'
 import type { WorkerLink } from './link.ts'
-import { composeProject, ownershipIndex, type OwnershipIndex } from './overlay.ts'
+import { composeWithIndex, type OwnershipIndex } from './overlay.ts'
 import { pickServer, type PlacementCandidate } from './placement.ts'
 import { workerSettingsKey } from './settings.ts'
 import { publishedLoad } from './load.ts'
 import { encodePtyId } from './ptyIds.ts'
-import { bridgedCallProblem } from './bridgeGuard.ts'
+import { bridgedCallProblem, isMachineLocalTool } from './bridgeGuard.ts'
 
 /** The connection a relayed worker pty's output goes to (the pty relay, Task 9) */
 export type PtyRelaySink = TerminalSink
@@ -165,8 +165,10 @@ export class WorkerHub {
   /** Worker servers 2a: runs home's tools for agents on workers; unset: home has no MCP */
   private toolRunner: BridgedToolRunner | undefined
   private toolList: ((homeProjectId: string) => HomeToolList) | undefined
-  /** Each link's bridged tool calls running now */
-  private readonly bridgedCalls = new Map<WorkerLink, Set<AbortController>>()
+  /** Each link's bridged tool calls not yet aborted: aborting one answers it NOT_CONNECTED while the socket is up */
+  private readonly bridgedCalls = new Map<WorkerLink, Map<AbortController, WorkerToolCallEventWire>>()
+  /** Each link's bridged tool calls still running, aborted or not (the CAPACITY bound) */
+  private readonly inFlight = new Map<WorkerLink, number>()
   /** Home's load as last read; publishes use it, so a republish alone never changes it */
   private homeLoad: ServerLoad | undefined
   private loadTimer: unknown = null
@@ -193,8 +195,8 @@ export class WorkerHub {
       const saved = new Set(project.workers.map((w) => w.id))
       const views = this.linksOf(project.id).filter((l) => saved.has(l.entry.id)).map((l) => l.view())
       this.homeLoad ??= publishedLoad(this.deps.homeLoad())
-      const out = composeProject(project, views, this.homeLoad)
-      this.indexes.set(project.id, ownershipIndex(views))
+      const { project: out, index } = composeWithIndex(project, views, this.homeLoad)
+      this.indexes.set(project.id, index)
       this.decorated.set(project.id, { source: project, out })
       return out
     } catch (err) {
@@ -263,7 +265,11 @@ export class WorkerHub {
    * start, before any link has bound; the bind keys are re-read without rebinding.
    */
   setToolList(list: (homeProjectId: string) => HomeToolList): void {
-    this.toolList = list
+    // Machine-local tools are refused for workers' agents (bridgeGuard): they are not offered either.
+    this.toolList = (projectId) => {
+      const all = list(projectId)
+      return { ...all, tools: all.tools.filter((t) => !isMachineLocalTool(t.name)) }
+    }
     this.settingsKeys.clear()
   }
 
@@ -273,17 +279,25 @@ export class WorkerHub {
    * arguments and results are never logged (they may hold secrets).
    */
   private async runBridged(projectId: string, workerId: string, link: WorkerLink, call: WorkerToolCallEventWire): Promise<void> {
-    let calls = this.bridgedCalls.get(link)
-    if (calls && calls.size >= MAX_BRIDGED_CALLS) {
+    const running = this.inFlight.get(link) ?? 0
+    if (running >= MAX_BRIDGED_CALLS) {
       return this.answerBridged(projectId, workerId, link, call, { error: { code: 'CAPACITY', message: `home runs at most ${MAX_BRIDGED_CALLS} tool calls at once for a worker server` } })
     }
-    const problem = bridgedCallProblem({ tool: call.tool, args: call.args, workerId, index: this.index(projectId) })
+    const problem = bridgedCallProblem({
+      tool: call.tool,
+      args: call.args,
+      workerId,
+      index: this.index(projectId),
+      isHomeSession: (id) => this.homeOwns(projectId, { sessionId: id })
+    })
     if (problem) return this.answerBridged(projectId, workerId, link, call, { error: { code: problem.code, message: problem.message } })
     const run = this.toolRunner
     if (!run) return this.answerBridged(projectId, workerId, link, call, { error: { code: 'NOT_FOUND', message: 'the home server has no MCP' } })
-    if (!calls) this.bridgedCalls.set(link, (calls = new Set()))
+    let calls = this.bridgedCalls.get(link)
+    if (!calls) this.bridgedCalls.set(link, (calls = new Map()))
     const controller = new AbortController()
-    calls.add(controller)
+    calls.set(controller, call)
+    this.inFlight.set(link, running + 1)
     let answer: BridgedAnswer
     try {
       answer = bridgedResult(await run(projectId, call.tool, call.args, controller.signal))
@@ -292,8 +306,12 @@ export class WorkerHub {
     } finally {
       calls.delete(controller)
       if (calls.size === 0 && this.bridgedCalls.get(link) === calls) this.bridgedCalls.delete(link)
+      // Only here: an aborted call that is still running keeps its slot, across offline cycles too.
+      const left = (this.inFlight.get(link) ?? 1) - 1
+      if (left > 0) this.inFlight.set(link, left)
+      else this.inFlight.delete(link)
     }
-    // The link stopped or went offline meanwhile: the worker has already failed the call.
+    // Aborted meanwhile: already answered NOT_CONNECTED (socket up), or the worker has failed it (socket gone).
     if (controller.signal.aborted) return
     this.answerBridged(projectId, workerId, link, call, answer)
   }
@@ -307,12 +325,21 @@ export class WorkerHub {
     })
   }
 
-  /** The link stopped or went offline: its running bridged calls are aborted (and not answered). */
-  private abortBridged(link: WorkerLink): void {
+  /**
+   * The link stopped or went offline: its running bridged calls are aborted. Offline on a socket
+   * that is still up (a failed bind or re-bind, a snapshot home cannot read, incompatible,
+   * needs-auth) answers each NOT_CONNECTED now: the worker would otherwise wait out its 660 s.
+   * A stopped link, or a dropped socket, answers nothing (the worker fails them itself).
+   */
+  private abortBridged(projectId: string, workerId: string, link: WorkerLink): void {
     const calls = this.bridgedCalls.get(link)
     if (!calls) return
     this.bridgedCalls.delete(link)
-    for (const controller of calls) controller.abort()
+    const answer = link.conn.status === 'connected'
+    for (const [controller, call] of calls) {
+      controller.abort()
+      if (answer) this.answerBridged(projectId, workerId, link, call, { error: { code: 'NOT_CONNECTED', message: 'the home server lost this worker; try again' } })
+    }
   }
 
   index(projectId: string): OwnershipIndex | undefined {
@@ -604,7 +631,7 @@ export class WorkerHub {
     let built: WorkerLink | undefined
     const hooks: LinkHooks = {
       onChange: () => {
-        if (built?.view().offline) this.abortBridged(built)
+        if (built?.view().offline) this.abortBridged(projectId, entry.id, built)
         this.changed(projectId)
       },
       onName: (name) => this.saveName(projectId, entry.id, name),
@@ -662,7 +689,7 @@ export class WorkerHub {
     map.delete(workerId)
     if (map.size === 0) this.links.delete(projectId)
     this.byIndex.delete(link.index)
-    this.abortBridged(link)
+    this.abortBridged(projectId, workerId, link)
     link.close()
     if (this.links.size === 0) this.stopLoadPoll()
   }

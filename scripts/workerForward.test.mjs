@@ -235,7 +235,8 @@ test("home first: a worker row whose id is also one of home's routes home", () =
   const p = workerProject([{ id: 'hw', name: 'dup', path: '/w/dup', branch: 'dup', isMain: false, loaded: true, sessions: [{ id: 'hs', name: 'x' }] }])
   link.project = p
   workers.changed(projectId)
-  assert.equal(workers.index(projectId).worktrees.get('hw')?.workerId, link.entry.id, 'the index has the worker row')
+  assert.equal(workers.index(projectId).worktrees.has('hw'), false, "the index leaves out a worker row with one of home's ids")
+  assert.equal(workers.index(projectId).sessions.has('hs'), false)
   assert.equal(route('worktree.diff', { worktreeId: 'hw' }), undefined)
   assert.equal(route('session.close', { sessionId: 'hs' }), undefined)
   assert.equal(route('stack.up', { worktreeId: 'hw' }), undefined, 'not refused either')

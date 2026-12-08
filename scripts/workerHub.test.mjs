@@ -846,7 +846,7 @@ test('a refused bridged call answers the guard\'s error without running', async 
   await flush()
   assert.equal(runs, 0)
   assert.deepEqual(s.results(), [
-    { projectId: 'wp', callId: 'f', error: { code: 'FORBIDDEN', message: 'terminalId is not a session on this worker server' } },
+    { projectId: 'wp', callId: 'f', error: { code: 'FORBIDDEN', message: 'terminalId is not a session on this worker server (or home has not seen it yet)' } },
     { projectId: 'wp', callId: 'm', error: { code: 'BAD_REQUEST', message: 'sim_tap is not available on worker servers yet' } }
   ])
 })
@@ -922,6 +922,73 @@ test('the worker going offline aborts its in-flight bridged calls', async () => 
   assert.equal(signals[0].aborted, true)
   await flush()
   assert.deepEqual(s.results(), [])
+})
+
+test('a link going offline on a live connection (a failed re-bind) answers its in-flight calls NOT_CONNECTED at once, and only once', async () => {
+  const s = await bridged()
+  s.link.conn.status = 'connected'
+  const finish = []
+  const signals = []
+  s.workers.setToolRunner((_pid, _tool, _args, signal) => new Promise((resolve) => {
+    signals.push(signal)
+    finish.push(resolve)
+  }))
+  s.tool('a')
+  s.tool('b')
+  await flush()
+  s.link.status = { state: 'offline', message: 'worker.bind failed' }
+  s.link.hooks.onChange()
+  assert.ok(signals.every((x) => x.aborted))
+  const lost = { code: 'NOT_CONNECTED', message: 'the home server lost this worker; try again' }
+  assert.deepEqual(s.results(), [
+    { projectId: 'wp', callId: 'a', error: lost },
+    { projectId: 'wp', callId: 'b', error: lost }
+  ])
+  for (const f of finish) f({ late: true })
+  await flush()
+  assert.equal(s.results().length, 2, 'the late results are not sent')
+})
+
+test('calls aborted by an offline link but still running keep their capacity until they end', async () => {
+  const s = await bridged()
+  const waits = []
+  s.workers.setToolRunner(() => new Promise((resolve) => waits.push(resolve)))
+  for (let i = 0; i < MAX_BRIDGED_CALLS; i++) s.tool(`c${i}`)
+  await flush()
+  s.link.status = { state: 'offline', message: 'gone' }
+  s.link.hooks.onChange()
+  s.link.status = { state: 'connected' }
+  s.link.hooks.onChange()
+  s.tool('more')
+  await flush()
+  assert.equal(waits.length, MAX_BRIDGED_CALLS, 'the aborted calls still run, so the new one is not started')
+  assert.deepEqual(s.results(), [{ projectId: 'wp', callId: 'more', error: { code: 'CAPACITY', message: `home runs at most ${MAX_BRIDGED_CALLS} tool calls at once for a worker server` } }])
+  waits[0](null)
+  await flush()
+  s.tool('again')
+  await flush()
+  assert.equal(waits.length, MAX_BRIDGED_CALLS + 1, 'an aborted call that ends frees its slot')
+})
+
+test("a worker session with the id of one of home's sessions is not the worker's: FORBIDDEN, and not in the index", async () => {
+  const s = await bridged()
+  let runs = 0
+  s.workers.setToolRunner(async () => (runs++, null))
+  s.projects.apply(s.projectId, (d) => {
+    d.globalSessions = [...d.globalSessions, { id: 'ks', title: 'home', llm: { provider: 'claude' }, status: 'idle', queue: [] }]
+  })
+  assert.equal(s.workers.index(s.projectId).sessions.has('ks'), false)
+  s.tool('x', 'send_keys', { terminalId: 'ks', keys: 'y' })
+  await flush()
+  assert.equal(runs, 0)
+  assert.equal(s.results()[0].error.code, 'FORBIDDEN')
+})
+
+test('the tool list sent to workers leaves out machine-local tools', async () => {
+  const s = await bridged()
+  const names = ['list_tasks', 'sim_tap', 'start_stack', 'get_stack', 'stop_stack', 'read_stack_log', 'send_keys']
+  s.workers.setToolList(() => ({ tools: names.map((name) => ({ name, description: '', inputSchema: {} })), instructions: 'I' }))
+  assert.deepEqual(s.link.hooks.homeTools().tools.map((t) => t.name), ['list_tasks', 'send_keys'])
 })
 
 test('a refused worker.toolResult is one console.warn line without the result', async (t) => {

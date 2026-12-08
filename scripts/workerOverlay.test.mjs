@@ -2,7 +2,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { decodePtyId, encodePtyId } from '../server/src/workers/ptyIds.ts'
-import { composeProject, ownershipIndex } from '../server/src/workers/overlay.ts'
+import { composeProject, composeWithIndex, ownershipIndex } from '../server/src/workers/overlay.ts'
 
 const session = (id, ptyId) => ({ id, title: id, llm: { provider: 'claude' }, status: 'idle', queue: [], ...(ptyId ? { ptyId } : {}) })
 const wt = (id, branch, extra = {}) => ({ id, name: branch, path: `/w/${branch}`, branch, isMain: false, loaded: false, sessions: [], ...extra })
@@ -60,7 +60,7 @@ test('composeProject skips a worker with no mirror yet and a repo the worker lac
 })
 
 test('ownershipIndex maps worker worktrees and sessions to their worker', () => {
-  const idx = ownershipIndex([{ workerId: 'k1', name: 'Box', index: 1, project: workerProject(), offline: false, repoMap: { hr: 'wr' }, status: { state: 'connected' } }])
+  const idx = ownershipIndex(home(), [{ workerId: 'k1', name: 'Box', index: 1, project: workerProject(), offline: false, repoMap: { hr: 'wr' }, status: { state: 'connected' } }])
   assert.deepEqual(idx.worktrees.get('k1w'), { workerId: 'k1', repoId: 'wr', homeRepoId: 'hr' })
   assert.equal(idx.sessions.get('ks1'), 'k1')
   assert.equal(idx.worktrees.has('kmain'), false)
@@ -76,7 +76,7 @@ test('a worker repo mapped by two home repos shows once, under the first; the in
   const out = composeProject(h, [v], undefined)
   assert.equal(out.repositories[0].worktrees.length, 3)
   assert.equal(out.repositories[1].worktrees.length, 0)
-  assert.equal(ownershipIndex([v]).worktrees.get('k1w').homeRepoId, 'hr')
+  assert.equal(ownershipIndex(h, [v]).worktrees.get('k1w').homeRepoId, 'hr')
 })
 
 test('every attached worker has a status; one with no view is connecting', () => {
@@ -98,7 +98,9 @@ test('two workers: rows follow view order; a session without a pty is unchanged'
 })
 
 test('ownershipIndex keeps an offline view’s project; a null-project view adds nothing', () => {
-  const idx = ownershipIndex([view({ offline: true }), view({ workerId: 'k2', project: null })])
+  const h = home()
+  h.workers.push({ id: 'k2', url: 'ws://y', name: 'Two', accepting: true })
+  const idx = ownershipIndex(h, [view({ offline: true }), view({ workerId: 'k2', project: null })])
   assert.equal(idx.worktrees.get('k1w').workerId, 'k1')
   assert.equal(idx.worktrees.size, 1)
   assert.equal(idx.sessions.size, 1)
@@ -119,8 +121,11 @@ test("composeProject drops a worker row whose id, or a session id in it, is one 
   h.workers.push({ id: 'k2', url: 'ws://y', name: 'Two', accepting: true })
   const rows = composeProject(h, views, undefined).repositories[0].worktrees
   assert.deepEqual(rows.map((r) => `${r.id}@${r.server?.id ?? 'home'}`), ['hmain@home', 'h1@home', 'k1w@k1', 'dup@k1', 'k2w@k2'])
-  const idx = ownershipIndex(views)
+  const idx = ownershipIndex(h, views)
   assert.equal(idx.worktrees.get('dup').workerId, 'k1', 'the first worker keeps a shared id in the index too')
+  assert.deepEqual([...idx.worktrees.keys()].sort(), ['dup', 'k1w', 'k2w'], 'the index has exactly the rows shown')
+  assert.equal(idx.sessions.has('hs1'), false, "a worker session with home's session id is not the worker's")
+  assert.equal(idx.sessions.has('hg'), false, "nor one with a home Global session's id")
 })
 
 test("composeProject drops a worker row whose path is one of home's worktree or repository paths, or another worker row's", () => {
@@ -136,4 +141,30 @@ test("composeProject drops a worker row whose path is one of home's worktree or 
   ]
   const rows = composeProject(h, views, undefined).repositories[0].worktrees
   assert.deepEqual(rows.map((r) => `${r.id}@${r.server?.id ?? 'home'}`), ['hmain@home', 'h1@home', 'k1w@k1', 'k1s@k1', 'k2w@k2'])
+})
+
+test('a session id two workers both report is in the index for neither', () => {
+  const h = home()
+  h.workers.push({ id: 'k2', url: 'ws://y', name: 'Two', accepting: true })
+  const k2 = workerProject()
+  k2.repositories[0].worktrees[1] = wt('k2w', 'feat-c', { sessions: [session('ks1'), session('ks2')] })
+  const idx = ownershipIndex(h, [view(), view({ workerId: 'k2', name: 'Two', index: 2, project: k2 })])
+  assert.equal(idx.sessions.has('ks1'), false)
+  assert.equal(idx.sessions.get('ks2'), 'k2')
+  assert.deepEqual([...idx.worktrees.keys()].sort(), ['k1w', 'k2w'])
+})
+
+test('the index follows the overlay: a worker repo mapped by two home repos is under the first home repo, whatever the map order', () => {
+  const h = home()
+  h.repositories.push({ id: 'hr2', name: 'r2', path: '/h/r2', branchData: {}, worktrees: [] })
+  const idx = ownershipIndex(h, [view({ repoMap: { hr2: 'wr', hr: 'wr' } })])
+  assert.equal(idx.worktrees.get('k1w').homeRepoId, 'hr')
+})
+
+test('composeWithIndex gives the published project and its index together; no workers: an empty index', () => {
+  const { project, index } = composeWithIndex(home(), [view()], undefined)
+  assert.deepEqual(project, composeProject(home(), [view()], undefined))
+  assert.equal(index.sessions.get('ks1'), 'k1')
+  const none = composeWithIndex({ ...home(), workers: undefined }, [view()], undefined)
+  assert.deepEqual([none.index.worktrees.size, none.index.sessions.size], [0, 0])
 })

@@ -502,5 +502,5 @@ test('worker servers 2a: an agent on a worker calls a tool and home runs it in t
   }
   assert.match(JSON.stringify(listed), /feature\/home-only/, JSON.stringify(listed))
   // The guard on home: a terminalId that is no session of this worker is refused.
-  assert.deepEqual(await mcp.call('list_worktrees', { terminalId: 'nobody' }), { error: 'terminalId is not a session on this worker server' })
+  assert.deepEqual(await mcp.call('list_worktrees', { terminalId: 'nobody' }), { error: 'terminalId is not a session on this worker server (or home has not seen it yet)' })
 })
