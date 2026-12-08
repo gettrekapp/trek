@@ -52,11 +52,15 @@ button.wf-problem-item:hover { background: var(--bg-lighter); }
 .wf-settings-meta { margin: -8px 0 0; font-size: 12px; }
 .wf-setting { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .wf-setting-name { color: var(--text-muted); font-size: 11px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; }
-/* The field look the Settings tab gave its own inputs and the inputs editor's (was .workflow-settings :is(...)) */
-.wf-settings :is(input[type='text'], select, textarea) { height: 28px; padding: 0 8px; border: 1px solid var(--surface); border-radius: 7px; background: var(--bg-lighter); color: var(--text); font-family: inherit; font-size: 12.5px; color-scheme: dark; }
-.wf-settings :is(input, select, textarea):focus { outline: none; border-color: var(--accent); }
+/* One field look for the whole Workflows page: workflow settings, the step form, the inputs editor and the
+   Run dialog. Text-like fields, selects and textareas only; checkboxes, radios and switches keep theirs. */
+:is(.wf-settings, .wf-inspector, .workflow-inputs, .workflow-run-dialog) :is(input:is([type='text'], [type='number'], [type='search'], [type='time'], [type='datetime-local'], :not([type])), select, textarea) {
+  box-sizing: border-box; height: 28px; padding: 0 8px; border: 1px solid var(--surface); border-radius: 7px; background: var(--bg-lighter); color: var(--text); font-family: inherit; font-size: 12.5px; color-scheme: dark;
+}
+:is(.wf-settings, .wf-inspector, .workflow-inputs, .workflow-run-dialog) :is(input, select, textarea):focus { outline: none; border-color: var(--accent); }
+:is(.wf-settings, .wf-inspector, .workflow-inputs, .workflow-run-dialog) textarea { height: auto; min-height: 64px; padding: 7px 8px; line-height: 1.5; resize: vertical; }
+:is(.wf-settings, .wf-inspector, .workflow-inputs, .workflow-run-dialog) .wf-mono { font-family: var(--mono); font-size: 12px; }
 .wf-setting > :is(input[type='text'], textarea) { width: 100%; min-width: 0; }
-.wf-setting > textarea { height: auto; min-height: 64px; padding: 7px 8px; line-height: 1.5; resize: vertical; }
 .wf-settings .workflow-field-error { margin-top: -8px; font-size: 12px; }
 .wf-setting .workflow-choices { display: flex; flex-direction: column; gap: 4px; }
 
