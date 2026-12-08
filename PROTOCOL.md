@@ -1760,7 +1760,7 @@ the run fails at the step limit. The step has no side effects.
 With `workflowStepApproval`, a run with `stepApproval: true` (the workflow's `settings.stepApproval`, or a hand run's
 `workflow.run` `stepApproval`, fixed at start) waits before every step but the trigger and End. The step's record is
 added as `waiting` (no inputs yet: its templates render when it runs) and the run waits on
-`{kind: 'decision', gate: true, question: 'Run step <id> (<kind>)?', options: [run "Run step", rest "Run the rest", stop "Stop run"]}`
+`{kind: 'decision', gate: true, question: 'Run step <id> (<kind label>)?', options: [run "Run step", rest "Run the rest", stop "Stop run"]}`
 with no time limit. It is a pending decision like a Request decision's (`Project.pendingDecisions`, the `attention`
 topic, `workflowRun.answer`, MCP `answer_workflow_decision`). `run` runs the step in that record (its `startedAt` the
 answer's time, `approval: {key, by, at}` kept on it); `rest` does too and clears `run.stepApproval`, so later steps
