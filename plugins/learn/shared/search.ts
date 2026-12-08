@@ -10,6 +10,8 @@ export interface SearchQuery {
   paths?: string[]
   includeSuperseded?: boolean
   limit?: number
+  /** The most `limit` may ask for; 50 unless the caller allows more (the Settings view's list) */
+  maxLimit?: number
 }
 
 export interface SearchResult {
@@ -69,6 +71,7 @@ export function searchKnowledge(entries: readonly KnowledgeEntry[], q: SearchQue
     out.push({ id: e.id, kind: e.kind, title: e.title, tags: e.tags, paths: e.paths, status: e.status, snippet: snippet(e.body, words), score, updatedAt: e.updatedAt })
   }
   out.sort((a, b) => b.score - a.score || b.updatedAt.localeCompare(a.updatedAt))
-  const limit = Number.isFinite(q.limit) ? Math.min(Math.max(1, Math.floor(q.limit as number)), 50) : 10
+  const max = Number.isFinite(q.maxLimit) ? Math.max(1, Math.floor(q.maxLimit as number)) : 50
+  const limit = Number.isFinite(q.limit) ? Math.min(Math.max(1, Math.floor(q.limit as number)), max) : Math.min(10, max)
   return out.slice(0, limit)
 }

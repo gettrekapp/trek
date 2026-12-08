@@ -39,8 +39,16 @@ test('learned set: add, has, forget by worktree sessions', () => {
   const { store } = fresh()
   store.markLearned('p1', ['t1', 't2'])
   assert.deepEqual([store.isLearned('p1', 't1'), store.isLearned('p1', 't3')], [true, false])
-  store.forget('p1', ['t1'])
+  assert.equal(store.forget('p1', ['t1', 't9']), 1, 'only the sessions actually learned count')
   assert.equal(store.isLearned('p1', 't1'), false)
+  assert.equal(store.forget('p9', ['t1']), 0, 'a project with nothing learned')
+})
+
+test('an update appends only sources it does not have yet (same session in the same worktree)', () => {
+  const { store } = fresh()
+  store.save('p1', { kind: 'decision', title: 'T', body: 'B' }, [src])
+  store.save('p1', { id: 'id1', kind: 'decision', title: 'T', body: 'B2' }, [{ ...src, at: '2026-12-09T00:00:00.000Z' }, { ...src, worktreeId: 'w2' }, { ...src, sessionId: 't2' }, { ...src, sessionId: 't2' }])
+  assert.deepEqual(store.get('p1', 'id1').sources.map((s) => `${s.worktreeId}/${s.sessionId}`), ['w1/t1', 'w2/t1', 'w1/t2'])
 })
 
 test('unknown id to update or supersede is NOT_FOUND; bad input is BAD_REQUEST', () => {

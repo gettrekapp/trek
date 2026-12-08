@@ -42,3 +42,10 @@ test('a non-finite limit means 10; paths match case-insensitively and with backs
   assert.deepEqual(searchKnowledge(entries, { query: '', paths: ['server\\src\\db\\retry.ts'] }).map((r) => r.id), ['b'])
   assert.deepEqual(searchKnowledge(entries, { query: '', paths: ['.\\server\\src\\'] }).map((r) => r.id), ['b'])
 })
+
+test('limit is capped at 50, or at maxLimit when given (the Settings view)', () => {
+  const many = Array.from({ length: 250 }, (_, i) => e(`m${i}`, { title: `sqlite ${i}` }))
+  assert.equal(searchKnowledge(many, { query: 'sqlite', limit: 500 }).length, 50)
+  assert.equal(searchKnowledge(many, { query: 'sqlite', limit: 500, maxLimit: 200 }).length, 200)
+  assert.equal(searchKnowledge(many, { query: 'sqlite', limit: 120, maxLimit: 200 }).length, 120)
+})

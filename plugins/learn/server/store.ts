@@ -69,7 +69,8 @@ export interface KnowledgeStore {
   delete(projectId: string, id: string): void
   isLearned(projectId: string, sessionId: string): boolean
   markLearned(projectId: string, sessionIds: readonly string[]): void
-  forget(projectId: string, sessionIds: readonly string[]): void
+  /** Un-learns the sessions; how many of them were learned */
+  forget(projectId: string, sessionIds: readonly string[]): number
 }
 
 export function createKnowledgeStore(opts: { file: string; now?: () => string; newId?: () => string; warn: (m: string) => void }): KnowledgeStore {
@@ -107,6 +108,18 @@ export function createKnowledgeStore(opts: { file: string; now?: () => string; n
     return e
   }
   const union = (a: string[], b: string[] = []): string[] => [...new Set([...a, ...b])]
+  /** Sources not already there: one per session and worktree, the first kept */
+  const addSources = (have: KnowledgeSource[], more: readonly KnowledgeSource[]): KnowledgeSource[] => {
+    const out = [...have]
+    const seen = new Set(have.map((s) => `${s.worktreeId}\0${s.sessionId}`))
+    for (const s of more) {
+      const k = `${s.worktreeId}\0${s.sessionId}`
+      if (seen.has(k)) continue
+      seen.add(k)
+      out.push(s)
+    }
+    return out
+  }
 
   return {
     list: (projectId) => structuredClone(data.projects[projectId]?.entries ?? []),
@@ -133,7 +146,7 @@ export function createKnowledgeStore(opts: { file: string; now?: () => string; n
         e.body = input.body
         e.tags = tags
         e.paths = paths
-        e.sources = [...e.sources, ...sources]
+        e.sources = addSources(e.sources, sources)
         if (input.status) e.status = input.status
         if (e.status === 'active') delete e.supersededBy
         e.updatedAt = at
@@ -141,7 +154,7 @@ export function createKnowledgeStore(opts: { file: string; now?: () => string; n
         created = false
       } else {
         id = newId()
-        project(projectId).entries.push({ id, kind: input.kind, title: input.title, body: input.body, tags: input.tags ?? [], paths: input.paths ?? [], sources, status: 'active', createdAt: at, updatedAt: at })
+        project(projectId).entries.push({ id, kind: input.kind, title: input.title, body: input.body, tags: input.tags ?? [], paths: input.paths ?? [], sources: addSources([], sources), status: 'active', createdAt: at, updatedAt: at })
         created = true
       }
       if (old && old.id !== id) {
@@ -166,10 +179,13 @@ export function createKnowledgeStore(opts: { file: string; now?: () => string; n
     },
     forget(projectId, sessionIds) {
       const p = data.projects[projectId]
-      if (!p) return
+      if (!p) return 0
       const drop = new Set(sessionIds)
+      const before = p.learned.length
       p.learned = p.learned.filter((s) => !drop.has(s))
-      write()
+      const removed = before - p.learned.length
+      if (removed > 0) write()
+      return removed
     }
   }
 }

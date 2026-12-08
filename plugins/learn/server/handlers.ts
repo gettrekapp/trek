@@ -1,8 +1,12 @@
 // learn.* (learn plugin): Learn From, its running passes, and the Settings view's read/edit/delete.
 import { pluginError, type PluginHandler, type ServerPluginHost } from '../../../src/shared/plugins/server.ts'
 import { searchKnowledge } from '../shared/search.ts'
+import { KNOWLEDGE_KINDS, type KnowledgeKind } from '../shared/types.ts'
 import type { EntryInput, KnowledgeStore } from './store.ts'
 import type { Passes } from './passes.ts'
+
+/** The most matches the Settings view's search lists */
+const LIST_LIMIT = 200
 
 export function learnHandlers(deps: { host: Pick<ServerPluginHost, 'isEnabled' | 'emit' | 'worktreeSessions'>; store: KnowledgeStore; passes: Passes }): Record<string, PluginHandler> {
   const { host, store, passes } = deps
@@ -35,10 +39,11 @@ export function learnHandlers(deps: { host: Pick<ServerPluginHost, 'isEnabled' |
       const projectId = project(p)
       const all = store.list(projectId)
       const query = typeof p.query === 'string' ? p.query.trim() : ''
-      const kind = p.kind === 'decision' || p.kind === 'convention' ? p.kind : undefined
+      if (p.kind !== undefined && !KNOWLEDGE_KINDS.includes(p.kind as KnowledgeKind)) throw pluginError('BAD_REQUEST', 'kind must be "decision" or "convention"')
+      const kind = p.kind as KnowledgeKind | undefined
       const tag = typeof p.tag === 'string' && p.tag ? p.tag.trim().toLowerCase() : undefined
       const filtered = query
-        ? searchKnowledge(all, { query, kind, includeSuperseded: true, limit: 50 }).map((r) => all.find((e) => e.id === r.id)!)
+        ? searchKnowledge(all, { query, kind, includeSuperseded: true, limit: LIST_LIMIT, maxLimit: LIST_LIMIT }).map((r) => all.find((e) => e.id === r.id)!)
         : [...all].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).filter((e) => !kind || e.kind === kind)
       return { entries: tag ? filtered.filter((e) => e.tags.includes(tag)) : filtered }
     },
@@ -63,8 +68,9 @@ export function learnHandlers(deps: { host: Pick<ServerPluginHost, 'isEnabled' |
     forget: (p) => {
       const projectId = project(p)
       const sessions = host.worktreeSessions(projectId, id(p, 'worktreeId')).map((s) => s.terminalId)
-      store.forget(projectId, sessions)
-      return { forgotten: sessions.length }
+      const forgotten = store.forget(projectId, sessions)
+      changed(projectId)
+      return { forgotten }
     }
   }
 }

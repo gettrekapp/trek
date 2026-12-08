@@ -23,13 +23,13 @@ const tempDir = (t) => {
 }
 
 // A fake host for setup() (campsitePlugin.test.mjs style), with the session methods.
-function fakeHost(dir, { enabled = true, sessionOf, startGlobalSession } = {}) {
+function fakeHost(dir, { enabled = true, sessionOf, startGlobalSession, emitted = [] } = {}) {
   writeFileSync(join(dir, 't1.jsonl'), 'raw')
   return {
     id: 'learn',
     dataFile: (n) => join(dir, n),
     isEnabled: () => enabled,
-    emit: () => 0,
+    emit: (projectId, event, payload) => (emitted.push([projectId, event, payload]), 0),
     onActivity: () => () => {},
     session: sessionOf ?? ((_p, t) => ({ sessionId: t, global: true, worktreeId: null })),
     worktree: (_p, id) => ({ id, repoId: 'r1', repoPath: '/repo', path: '/wt', branch: 'feat/x', present: true }),
@@ -47,7 +47,8 @@ const setup = (t, host) => {
 const call = (instance, name, args, projectId = 'p1') => instance.mcpTools.find((tool) => tool.definition.name === name).call(args, { projectId })
 
 test('tools: only the Learn session writes; reads find what it wrote; finish marks learned', async (t) => {
-  const instance = setup(t, fakeHost(tempDir(t)))
+  const emitted = []
+  const instance = setup(t, fakeHost(tempDir(t), { emitted }))
   assert.deepEqual(instance.mcpTools.map((tool) => tool.definition.name).sort(), ['finish_learning', 'get_knowledge', 'save_knowledge', 'search_knowledge'])
   assert.match(instance.mcpInstructions, /search_knowledge/)
   await assert.rejects(async () => call(instance, 'save_knowledge', { terminalId: 'other', kind: 'decision', title: 'T', body: 'B' }), (e) => e.code === 'BAD_REQUEST' && /Learn session/.test(e.message))
@@ -56,10 +57,13 @@ test('tools: only the Learn session writes; reads find what it wrote; finish mar
   assert.equal(started.started, true)
   const saved = await call(instance, 'save_knowledge', { terminalId: 'learn-1', kind: 'decision', title: 'Use sqlite', body: 'One binary.', tags: ['db'], paths: ['src/db.ts'] })
   assert.equal(saved.created, true)
+  assert.deepEqual(emitted.at(-1), ['p1', 'changed', { projectId: 'p1' }], 'save_knowledge tells open windows')
+  const before = emitted.length
   // An update by the same pass counts once, by its latest kind
   await call(instance, 'save_knowledge', { terminalId: 'learn-1', id: saved.id, kind: 'decision', title: 'Use sqlite', body: 'One binary, no daemon.' })
   // A Learn session can't set an entry's status itself
   await call(instance, 'save_knowledge', { terminalId: 'learn-1', id: saved.id, kind: 'decision', title: 'Use sqlite', body: 'One binary, no daemon.', status: 'superseded' })
+  assert.equal(emitted.length, before + 2, 'each save_knowledge emits changed')
   const found = await call(instance, 'search_knowledge', { query: 'sqlite' })
   assert.deepEqual(found.map((r) => r.id), [saved.id])
   await assert.rejects(async () => call(instance, 'search_knowledge', { query: 'x', kind: 'idea' }), (e) => e.code === 'BAD_REQUEST')
@@ -82,12 +86,14 @@ test('get_knowledge names the entry that superseded it', async (t) => {
 })
 
 test('handlers: list/get/save/delete/status/forget; off in the project is refused', async (t) => {
-  const instance = setup(t, fakeHost(tempDir(t)))
+  const emitted = []
+  const instance = setup(t, fakeHost(tempDir(t), { emitted }))
   const ctx = { projectId: 'p1', caller: '' }
   const { id } = await instance.handlers.save({ projectId: 'p1', entry: { kind: 'convention', title: 'No docker', body: 'In tests.', tags: ['tests', 'ci'] } }, ctx)
   assert.deepEqual((await instance.handlers.list({ projectId: 'p1' }, ctx)).entries.map((e) => e.id), [id])
   assert.deepEqual((await instance.handlers.list({ projectId: 'p1', query: 'docker' }, ctx)).entries.map((e) => e.id), [id])
   assert.deepEqual((await instance.handlers.list({ projectId: 'p1', kind: 'decision' }, ctx)).entries, [])
+  await assert.rejects(async () => instance.handlers.list({ projectId: 'p1', kind: 'idea' }, ctx), (e) => e.code === 'BAD_REQUEST' && /kind/.test(e.message))
   assert.deepEqual((await instance.handlers.list({ projectId: 'p1', tag: 'CI' }, ctx)).entries.map((e) => e.id), [id])
   assert.equal((await instance.handlers.get({ projectId: 'p1', id }, ctx)).title, 'No docker')
   // The Settings view's save replaces the lists (a tag can be removed)
@@ -100,11 +106,24 @@ test('handlers: list/get/save/delete/status/forget; off in the project is refuse
   assert.deepEqual((await instance.handlers.list({ projectId: 'p1' }, ctx)).entries, [])
   await instance.handlers.start({ projectId: 'p1', worktreeId: 'w1' }, ctx)
   assert.deepEqual(await instance.handlers.status({ projectId: 'p1' }, ctx), { running: [{ worktreeId: 'w1', terminalId: 'learn-1' }] })
-  // forget only works on a worktree's sessions (here t1), whether learned or not
+  // forget counts the worktree's sessions it actually un-learned: t1 is not learned yet
+  assert.deepEqual(await instance.handlers.forget({ projectId: 'p1', worktreeId: 'w1' }, ctx), { forgotten: 0 })
+  await call(instance, 'finish_learning', { terminalId: 'learn-1', summary: 'ok' })
+  const n = emitted.length
   assert.deepEqual(await instance.handlers.forget({ projectId: 'p1', worktreeId: 'w1' }, ctx), { forgotten: 1 })
+  assert.deepEqual(emitted.slice(n), [['p1', 'changed', { projectId: 'p1' }]], 'forget tells open windows')
+  assert.equal((await instance.handlers.start({ projectId: 'p1', worktreeId: 'w1' }, ctx)).started, true, 'forgotten sessions can be learned again')
   await assert.rejects(async () => instance.handlers.start({ projectId: 'p1' }, ctx), (e) => e.code === 'BAD_REQUEST' && /worktreeId/.test(e.message))
   const off = setup(t, fakeHost(tempDir(t), { enabled: false }))
   await assert.rejects(async () => off.handlers.list({ projectId: 'p1' }, ctx), (e) => e.code === 'BAD_REQUEST' && /off/.test(e.message))
+})
+
+test('learn.list with a query returns up to 200 matches; search_knowledge stays at 50', async (t) => {
+  const instance = setup(t, fakeHost(tempDir(t)))
+  const ctx = { projectId: 'p1', caller: '' }
+  for (let i = 0; i < 210; i++) await instance.handlers.save({ projectId: 'p1', entry: { kind: 'decision', title: `sqlite ${i}`, body: 'B' } }, ctx)
+  assert.equal((await instance.handlers.list({ projectId: 'p1', query: 'sqlite' }, ctx)).entries.length, 200)
+  assert.equal((await call(instance, 'search_knowledge', { query: 'sqlite', limit: 500 })).length, 50)
 })
 
 test("learn.start: a server that can't start sessions is a TOOL_ERROR, not NOT_CONFIGURED", async (t) => {
