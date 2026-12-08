@@ -988,9 +988,10 @@ button:disabled {
   line-height: inherit;
 }
 
-/* Worker servers: which server a worker's row lives on; struck through while that server is offline */
+/* Worker servers: which server a worker's row lives on; struck through while that server is offline.
+   It doesn't shrink: a long branch name clips first (the badge keeps its own max-width) */
 .wt-server {
-  flex: 0 1 auto;
+  flex: 0 0 auto;
   min-width: 0;
   max-width: 10em;
   overflow: hidden;
