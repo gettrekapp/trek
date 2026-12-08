@@ -109,3 +109,15 @@ test('relayRefusal: after the token read, the open goes on only if the entry sti
   assert.deepEqual(relayRefusal(before, undefined, false), { ok: false, removed: true, reason: SERVER_REMOVED_MESSAGE }, 'removed and written: final')
   assert.deepEqual(relayRefusal(before, undefined, true), { ok: false, removed: false, reason: 'Server being removed' }, 'removing: temporary')
 })
+
+test("blockedFrame: a window's server.mintWorkerToken request is answered BAD_REQUEST by main, not sent", async () => {
+  const { blockedFrame } = await import('../src/main/v2relayRules.ts')
+  const answer = blockedFrame(JSON.stringify({ type: 'req', id: 7, method: 'server.mintWorkerToken', params: { homeServerId: 'h', homeName: 'H' } }))
+  assert.deepEqual(JSON.parse(answer), { type: 'res', id: 7, ok: false, error: { code: 'BAD_REQUEST', message: 'only the Trek app mints worker tokens' } })
+  for (const text of [
+    JSON.stringify({ type: 'req', id: 8, method: 'server.load', params: {} }),
+    JSON.stringify({ type: 'hello', token: 't' }),
+    'not json',
+    'null'
+  ]) assert.equal(blockedFrame(text), null, text)
+})
