@@ -18,7 +18,7 @@ import type { DecideAvailability } from './workflows/validate.ts'
 import type { StatePatch } from './sync/topicState.ts'
 import type { PushKinds } from './push.ts'
 import type { PluginPresence, PluginSettingValues } from './plugins/manifest.ts'
-import type { AgentApprovalMode, AgentCapabilities, AgentModel } from './plugins/agents.ts'
+import type { AgentApprovalMode, AgentCapabilities, AgentModel, AgentUsage } from './plugins/agents.ts'
 import type { HistoryAddedEvent, HistoryEvent, HistoryPage } from './model/history.ts'
 import type { PromoteClaimResult, PromotePlan, PromoteRequestEvent, PromoteResult, PromoteSettledEvent } from './promote.ts'
 import type { UiFocusEvent, UiReportParams } from './ui.ts'
@@ -221,6 +221,8 @@ export const CAPABILITY = {
    * there; `agents.models` lists an agent's models (plugins A1b)
    */
   agentInfo: 'agentInfo',
+  /** `agents.usage`: each agent's plan limits and tokens by model on the server's machine (AI usage page) */
+  agentUsage: 'agentUsage',
   /** This is the machine's own local server (`trek-server start --local`): it takes any path the user picks */
   local: 'local',
   /** `docker.list`, `docker.container` and `docker.compose` run docker on the server's machine */
@@ -710,6 +712,8 @@ export interface MethodParamsV2 {
   'server.agents': { projectId?: string }
   /** An agent's models (capability `agentInfo`): its endpoint's (Local) or its static list; `projectId` reads that project's settings */
   'agents.models': { provider: string; projectId?: string }
+  /** Each agent on in the project: its plan limits and tokens by model on the server's machine (capability `agentUsage`) */
+  'agents.usage': { projectId: string }
   /** The local server only, from its own `local` token: answers, then shuts down as SIGTERM would (`trek-server stop --local`) */
   'server.stop': Record<string, never>
   // Docker on the server's machine (capability `docker`)
@@ -801,6 +805,14 @@ export interface AgentInfo {
   decide?: boolean
   /** With `agentInfo` and a `projectId`: its plugin is on in that project (an off agent is hidden for new sessions) */
   on?: boolean
+}
+
+/** One agent's usage (`agents.usage`, capability `agentUsage`): `usage` from its hook, `error` when the hook failed, neither when it has none */
+export interface AgentUsageEntry {
+  provider: LlmProviderId
+  label: string
+  usage?: AgentUsage
+  error?: string
 }
 
 export interface ServerAgents {
@@ -925,6 +937,7 @@ export interface MethodResultsV2 {
   'server.removeRepo': null
   'server.agents': ServerAgents
   'agents.models': { models: AgentModel[] }
+  'agents.usage': { agents: AgentUsageEntry[] }
   'server.stop': null
   'docker.list': ContainerInfo[]
   'docker.container': null
