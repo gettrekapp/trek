@@ -318,6 +318,12 @@ try {
   check('…and a button per option, in order', await until(() => request.locator('.workflow-request-options button').allTextContents(), ['Approve', 'Reject']), ['Approve', 'Reject'])
   check('…keyed by option', await request.locator('.workflow-request-option').evaluateAll((els) => els.map((e) => e.dataset.key)), ['approve', 'reject'])
   check('…and no time limit', await request.locator('.workflow-request-limit').count(), 0)
+  // The answer box is on screen as the run opens: above the step records, with no scrolling of the side panel
+  check('the answer box is in view without scrolling the side panel', await until(async () => {
+    const body = panel.locator('.wf-run .wf-side-body')
+    const [outer, box, scrolled] = [await body.boundingBox(), await request.boundingBox(), await body.evaluate((el) => el.scrollTop)]
+    return !!outer && !!box && scrolled === 0 && box.y >= outer.y && box.y + box.height <= outer.y + outer.height
+  }, true), true)
   // A double click sends one answer: a second would be refused ("Someone already answered this")
   await request.locator('.workflow-request-option[data-key="approve"]').dblclick()
   check('the run goes on and succeeds', await until(head, 'Succeeded'), 'Succeeded')
