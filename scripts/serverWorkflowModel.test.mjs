@@ -149,3 +149,11 @@ test("saveWorkflow: a client draft's scheduleState, missed, nextRunAt and lastTr
   const same = saveWorkflow([stored], { ...checkWorkflowInput(scheduled({ id })), ...forged }, now, newId)
   assert.deepEqual([same.changed, same.list[0]], [false, stored])
 })
+
+test('checkWorkflowInput: settings.stepApproval is kept when given and stays absent when not', () => {
+  assert.equal(checkWorkflowInput(draft()).settings.stepApproval, undefined)
+  assert.deepEqual(checkWorkflowInput(draft({ settings: { concurrency: 'skip', stepApproval: true } })).settings, { concurrency: 'skip', stepApproval: true })
+  assert.deepEqual(checkWorkflowInput(draft({ settings: { concurrency: 'skip', stepApproval: false } })).settings, { concurrency: 'skip', stepApproval: false })
+  assert.deepEqual(checkWorkflowInput(draft({ settings: { concurrency: 'queue', decideProvider: 'jev', stepApproval: true } })).settings, { concurrency: 'queue', decideProvider: 'jev', stepApproval: true })
+  assert.equal(code(() => checkWorkflowInput(draft({ settings: { concurrency: 'skip', stepApproval: 'yes' } }))), 'BAD_REQUEST: settings.stepApproval must be true or false')
+})

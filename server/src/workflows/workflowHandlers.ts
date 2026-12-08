@@ -170,9 +170,10 @@ export const workflowHandlers: Record<string, Handler> = {
       const branch = repo?.worktrees.find((w) => w.id === on.worktreeId)?.branch
       if (repo && branch && branchTicket(repo, branch) === undefined) throw codedError('BAD_REQUEST', 'this worktree has no linked ticket')
     }
+    if (p.stepApproval !== undefined && typeof p.stepApproval !== 'boolean') throw codedError('BAD_REQUEST', 'stepApproval must be true or false')
     const by = ctx.attribution?.actor.kind ?? 'user'
     const startedBy = mcpCaller(ctx, projectId)
-    const run = e.start(projectId, workflowId, { subject, inputs: p.inputs, by, ...(trigger ? { trigger } : {}), ...(startedBy ? { startedBy } : {}) })
+    const run = e.start(projectId, workflowId, { subject, inputs: p.inputs, by, ...(trigger ? { trigger } : {}), ...(startedBy ? { startedBy } : {}), ...(typeof p.stepApproval === 'boolean' ? { stepApproval: p.stepApproval } : {}) })
     return { runId: run.id, status: run.status }
   },
 

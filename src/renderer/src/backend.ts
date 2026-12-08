@@ -294,7 +294,7 @@ export interface WindowBackend {
      */
     run(
       workflowId: string,
-      options: { worktreePath?: string | null; inputs: Record<string, unknown>; trigger?: Record<string, unknown> }
+      options: { worktreePath?: string | null; inputs: Record<string, unknown>; trigger?: Record<string, unknown>; stepApproval?: boolean }
     ): Promise<{ runId: string; status: RunStatus }>
     /** What can answer Decide steps in this project now (feature `workflowDecide`): Jev (a TypeSafe key is set, the plugin on), and the agents with a decide hook */
     decideStatus(): Promise<DecideAvailability>

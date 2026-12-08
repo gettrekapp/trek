@@ -52,6 +52,7 @@ export function WorkflowSettingsPanel({ workflow, offline, focusName }: Props): 
     // When it turns true, not only on mount: the page's `created` state can land a render after the
     // store's selection mounts this panel
   }, [focusName])
+  const stepApprovalOn = useFeatures().workflowStepApproval
 
   /** A text field's save went through: tell the user when its problems keep it (or turned it) off */
   const noticeAfter =
@@ -143,6 +144,15 @@ export function WorkflowSettingsPanel({ workflow, offline, focusName }: Props): 
           ))}
         </div>
       </div>
+      {stepApprovalOn && (
+        <div className="wf-setting">
+          <span className="wf-setting-name">Approve each step</span>
+          <label className="workflow-check">
+            <input type="checkbox" checked={workflow.settings.stepApproval === true} disabled={offline} onChange={(e) => saveNow({ stepApproval: e.target.checked })} />
+            Pause before every step until someone approves it (a hand run can choose otherwise)
+          </label>
+        </div>
+      )}
       {decideOn && (
         <div className="wf-setting">
           <span className="wf-setting-name">Default Decide provider</span>

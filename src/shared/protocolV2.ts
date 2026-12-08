@@ -401,6 +401,8 @@ export const CAPABILITY = {
    * pr (also the plugin contract's optional TicketDetails url / branchName / pullRequests)
    */
   workflowReadTicket: 'workflowReadTicket',
+  /** Approve each step: `settings.stepApproval`, `workflow.run`'s `stepApproval`, `WorkflowRun.stepApproval`, the decision wait's `gate` and `StepRecord.approval` */
+  workflowStepApproval: 'workflowStepApproval',
   /** Tasks: `task.save`, `task.setCompleted`, `task.setArchived`, `task.delete`, `task.reorder`, `task.start`, `Project.tasks` and the `tasksEnabled` setting */
   tasks: 'tasks',
   /** `plugins.install` and `plugins.remove`: a client may install a plugin on the server, or remove one (theme plugins) */
@@ -627,7 +629,7 @@ export interface MethodParamsV2 {
   'automation.resolveMissed': ProjectRef & { run: string[]; dismiss: string[] }
   'workflow.save': ProjectRef & { workflow: WorkflowInputDraft; expectedVersion?: number }
   'workflow.delete': ProjectRef & { workflowId: string }
-  'workflow.run': ProjectRef & { workflowId: string; worktreeId?: string | null; inputs?: Record<string, unknown>; trigger?: Record<string, unknown> }
+  'workflow.run': ProjectRef & { workflowId: string; worktreeId?: string | null; inputs?: Record<string, unknown>; trigger?: Record<string, unknown>; stepApproval?: boolean }
   'workflow.resolveMissed': ProjectRef & { workflowId: string; action: 'runOnce' | 'skip' }
   'workflowRun.list': ProjectRef & { workflowId?: string; limit?: number }
   'workflowRun.get': ProjectRef & { runId: string }
