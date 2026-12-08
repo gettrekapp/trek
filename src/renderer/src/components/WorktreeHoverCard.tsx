@@ -1,6 +1,7 @@
 import { tagStyle } from '../store'
 import { safeStatusColor } from '../plugins/ticketProviders'
-import type { DotKind } from '../sidebarRow'
+import type { CardWorkflowRun, DotKind } from '../sidebarRow'
+import { WorkflowMark } from './workflows/WorkflowMark'
 import type { WorktreeTag } from '../../../shared/types'
 import { PluginWorktreeSlot } from '../plugins/WorktreeSlots'
 import type { PluginWorktree } from '../../../shared/plugins/client.ts'
@@ -34,12 +35,14 @@ export interface HoverCardProps {
   pluginRows: boolean
   /** Open decisions' questions */
   questions: string[]
+  /** The workflow runs going on this worktree (rowWorkflowRuns) */
+  workflowRuns: CardWorkflowRun[]
   sessions: HoverCardSession[]
 }
 
 /**
  * What a sidebar row no longer spells out, shown beside it after the pointer rests there:
- * the full branch and path, the tags by name, the ticket and PR in words, and each session.
+ * the full branch and path, the tags by name, the ticket and PR in words, the workflows running on it, and each session.
  * It only informs — it takes no pointer events, so it can never be in the way of a click.
  */
 export function WorktreeHoverCard(props: HoverCardProps): React.JSX.Element {
@@ -108,6 +111,17 @@ export function WorktreeHoverCard(props: HoverCardProps): React.JSX.Element {
         <div className="wt-card-decisions">
           {props.questions.map((q, i) => (
             <div key={i}>Decision: {q}</div>
+          ))}
+        </div>
+      )}
+      {props.workflowRuns.length > 0 && (
+        <div className="wt-card-workflows">
+          {props.workflowRuns.map((r) => (
+            <div key={r.runId} className="wt-card-session wt-card-workflow">
+              <WorkflowMark status={r.status} label={r.word} decorative />
+              <span className="wt-card-session-title">{r.name}</span>
+              <span className="wt-card-session-word">{r.word}</span>
+            </div>
           ))}
         </div>
       )}
