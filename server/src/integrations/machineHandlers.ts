@@ -12,6 +12,7 @@
 // `details.reason: missing`, never a crash.
 import * as docker from '../../../src/host/dockerService.ts'
 import type { StackService } from '../../../src/host/stackService.ts'
+import { stackState } from '../../../src/shared/stacks.ts'
 import type { EventPayloadsV2 } from '../../../src/shared/protocolV2'
 import { codedError } from '../errors.ts'
 import { assertNotTearingDown } from '../teardown/teardown.ts'
@@ -116,6 +117,26 @@ const allMachineHandlers: Record<string, Handler> = {
   'stack.status': (p, ctx) => {
     const { worktree } = present(ctx, p)
     return viaTool(() => machine(ctx).stacks.status(worktree.path))
+  },
+
+  // Stack slots: the project's worktrees whose stack is starting or running (one stack.status each; a worktree that
+  // fails its checks or has no stack.sh counts as none) and its limit
+  'stack.usage': async (p, ctx) => {
+    const project = ctx.projects.require(p.projectId)
+    const { stacks } = machine(ctx)
+    const ids = project.repositories.flatMap((r) => r.worktrees.filter((w) => !w.missing).map((w) => w.id))
+    const states = await Promise.all(
+      ids.map(async (worktreeId) => {
+        try {
+          const { worktree } = present(ctx, { projectId: p.projectId, worktreeId })
+          return stackState(await stacks.status(worktree.path))
+        } catch {
+          return 'stopped' as const
+        }
+      })
+    )
+    const max = project.settings.maxRunningStacks
+    return { running: states.filter((x) => x === 'starting' || x === 'running').length, max: typeof max === 'number' ? max : null }
   },
 
   'stack.up': async (p, ctx) => {
