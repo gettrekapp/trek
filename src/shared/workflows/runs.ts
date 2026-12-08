@@ -102,9 +102,9 @@ export function runInputsFrom(form: RunForm, defs: readonly WorkflowInput[]): { 
 }
 
 /**
- * A wait the run can't end by itself: a Request decision (someone has to answer) or a Promote's wait for the main
- * checkout (another run holds it), or a Start stack's wait for a dev stack slot (other stacks hold them). Only these show as Waiting; a step waiting on its own work (its agents, a
- * prompt's turn, a Wait step's timer) is still running.
+ * A wait the run can't end by itself: a Request decision (someone has to answer), a Promote's wait for the main
+ * checkout (another run holds it), or a Start stack's wait for a dev stack slot (other stacks hold them). Only these
+ * show as Waiting; a step waiting on its own work (its agents, a prompt's turn, a Wait step's timer) is still running.
  */
 export function waitsOnOthers(wait: Pick<WaitCondition, 'kind'> | undefined): boolean {
   return wait?.kind === 'decision' || wait?.kind === 'primary' || wait?.kind === 'stackSlot'

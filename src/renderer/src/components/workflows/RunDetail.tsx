@@ -3,7 +3,7 @@
 // step's record. The canvas beside it draws the same run; a card picked there unfolds its record here.
 import { useEffect, useRef, useState } from 'react'
 import type { WorkflowRun, WorkflowRunSummary } from '../../../../shared/model/workflows'
-import { primaryLines, shownRunStatus } from '../../../../shared/workflows/runs.ts'
+import { primaryLines, shownRunStatus, stackLines } from '../../../../shared/workflows/runs.ts'
 import { getBackend } from '../../backend'
 import { useAppStore } from '../../store'
 import { isActiveStatus, startedByText, triggerDetailText } from '../../workflows'
@@ -112,6 +112,11 @@ export function RunDetail({ run, currentVersion, timeZone, offline, visible, lab
       {run.error && <div className="error-text">{run.error}</div>}
       {cancelledBy && <div className="muted workflow-run-cancelled-by">{cancelledBy}</div>}
       {primaryLines(run).map((text) => (
+        <div key={text} className="muted workflow-run-primary">
+          {text}
+        </div>
+      ))}
+      {stackLines(run).map((text) => (
         <div key={text} className="muted workflow-run-primary">
           {text}
         </div>

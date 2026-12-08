@@ -55,6 +55,8 @@ import {
 import {
   DECIDE_PROVIDER_OPTIONS,
   PROMOTE_HINT,
+  START_STACK_HINT,
+  STOP_STACK_HINT,
   PR_EVENT_LABEL,
   RETURN_HINT,
   TICKET_ANY_NOTE,
@@ -430,6 +432,30 @@ function KindFields({ node, draft, scope, disabled, set }: KindProps): React.JSX
       )
     case 'action.returnFromPrimary':
       return <span className="wf-field-hint muted">{RETURN_HINT}</span>
+    case 'action.startStack':
+      return (
+        <>
+          <label className="wf-check">
+            <input type="checkbox" checked={c.starter === true} disabled={disabled} onChange={(e) => set({ starter: e.target.checked ? true : undefined })} />
+            Starter data
+          </label>
+          <label className="wf-check">
+            <input type="checkbox" checked={c.waitUntilRunning !== false} disabled={disabled} onChange={(e) => set({ waitUntilRunning: e.target.checked })} />
+            Wait until running
+          </label>
+          {c.waitUntilRunning !== false && (
+            <NumberField label="Running within (minutes, default 30)" value={c.runningTimeoutMinutes} disabled={disabled} onChange={(v) => set({ runningTimeoutMinutes: v }, 'runningTimeoutMinutes')} />
+          )}
+          <NumberField label="Wait for a slot up to (minutes, default 60)" value={c.timeoutMinutes} disabled={disabled} onChange={(v) => set({ timeoutMinutes: v }, 'timeoutMinutes')} />
+          <label className="wf-check">
+            <input type="checkbox" checked={c.keepRunning === true} disabled={disabled} onChange={(e) => set({ keepRunning: e.target.checked ? true : undefined })} />
+            Keep running after the run
+          </label>
+          <span className="wf-field-hint muted">{START_STACK_HINT}</span>
+        </>
+      )
+    case 'action.stopStack':
+      return <span className="wf-field-hint muted">{STOP_STACK_HINT}</span>
     case 'decide.request':
       return null // StepInspector draws RequestFields, which needs the graph
     case 'action.quickButton':

@@ -81,3 +81,28 @@ test('workflowRun.get says a stackSlot wait\'s place and the usage the queue las
   assert.deepEqual(got.run.wait, { kind: 'stackSlot', queuedAt: 2, timeoutAt: 99, position: 2, running: 3, max: 3 })
   assert.equal(b.wait.position, undefined)
 })
+
+test('stackLines: no limit, a slot wait on a run that is not waiting, a queued run with stacks', () => {
+  assert.deepEqual(
+    stackLines({ status: 'waiting', wait: { kind: 'stackSlot', queuedAt: 1, timeoutAt: 2, position: 2, running: 3, max: null } }),
+    ['Waiting for a dev stack slot (2nd in line · 3 running)']
+  )
+  assert.deepEqual(stackLines({ status: 'running', wait: { kind: 'stackSlot', queuedAt: 1, timeoutAt: 2, position: 1 } }), [])
+  assert.deepEqual(stackLines({ status: 'queued', stacks: [{ worktreeId: 'wt1', branch: 'x', at: 1 }] }), ['Stops the dev stack of x when it ends'])
+})
+
+test('workflowRun.get: no usage seen leaves running and max out; a primary wait gets a position only', async () => {
+  const { workflowHandlers } = await import('../server/src/workflows/workflowHandlers.ts')
+  const stackRun = { id: 'r1', projectId: 'p1', status: 'waiting', wait: { kind: 'stackSlot', queuedAt: 1, timeoutAt: 99 } }
+  const primaryRun = { id: 'r2', projectId: 'p1', status: 'waiting', wait: { kind: 'primary', repositoryId: 'a', queuedAt: 1, timeoutAt: 99 } }
+  const all = [stackRun, primaryRun]
+  const ctx = {
+    projects: { require: () => ({}) },
+    workflows: { stackUsage: () => undefined },
+    workflowRuns: { get: (_p, id) => structuredClone(all.find((r) => r.id === id)), active: () => all }
+  }
+  const a = workflowHandlers['workflowRun.get']({ projectId: 'p1', runId: 'r1' }, ctx)
+  assert.deepEqual(a.run.wait, { kind: 'stackSlot', queuedAt: 1, timeoutAt: 99, position: 1 })
+  const b = workflowHandlers['workflowRun.get']({ projectId: 'p1', runId: 'r2' }, ctx)
+  assert.deepEqual(b.run.wait, { kind: 'primary', repositoryId: 'a', queuedAt: 1, timeoutAt: 99, position: 1 })
+})

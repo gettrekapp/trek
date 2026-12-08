@@ -140,3 +140,17 @@ test("the phone's step results: promoted <branch>, back in a worktree", () => {
   assert.equal(stepResult(run({ nodeId: 'r', kind: 'action.returnFromPrimary', status: 'succeeded', outputs: { worktreeId: 'w', notes: [] }, startedAt: 0 }), 0), 'back in a worktree')
   assert.equal(stepResult(run({ nodeId: 'r', kind: 'action.returnFromPrimary', status: 'failed', startedAt: 0 }), 0), '')
 })
+
+test('stack steps: offered only with stackLimit; ids; summaries', async () => {
+  const { newNodeId } = await import('../src/renderer/src/workflowGraph.ts')
+  const kinds = (g) => g.flatMap((x) => x.kinds)
+  assert.ok(!kinds(paletteGroups(true, true, true, true, true, true, true, true, true, true)).includes('action.startStack'))
+  assert.ok(kinds(paletteGroups(true, true, true, true, true, true, true, true, true, true, true)).includes('action.startStack'))
+  assert.ok(kinds(paletteGroups(true, true, true, true, true, true, true, true, true, true, true)).includes('action.stopStack'))
+  assert.equal(newNodeId('action.startStack', []), 'stack1')
+  assert.equal(newNodeId('action.stopStack', []), 'stopStack1')
+  const n = (kind, config = {}) => ({ id: 'a', kind, position: { x: 0, y: 0 }, config })
+  assert.equal(nodeSummary(n('action.startStack')), 'Waits up to 60 minutes for a slot')
+  assert.equal(nodeSummary(n('action.startStack', { timeoutMinutes: 1, keepRunning: true })), 'Waits up to 1 minute for a slot · keeps running')
+  assert.equal(nodeSummary(n('action.stopStack')), 'Stops the dev stack')
+})

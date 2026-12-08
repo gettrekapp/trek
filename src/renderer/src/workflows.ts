@@ -1158,6 +1158,11 @@ export const PROMOTE_HINT =
   "Waits until the main checkout is on the default branch (main or master) with no changes, then moves this run's branch there. The worktree folder is removed (its ignored files with it). What removing a worktree tears down by default (a dev stack, a VM) is torn down without asking; the step fails if something running wouldn't be torn down."
 export const RETURN_HINT = "Moves the branch back into a new worktree; the main checkout goes back to the default branch. Only this run's sessions move with the branch; the others stay in the main checkout."
 
+/** Stack slots: the inspector's lines under Start stack and Stop stack */
+export const START_STACK_HINT =
+  "Runs docker/stack/stack.sh up in the run's worktree once the project has a free slot: Settings → Worktrees → Max running dev stacks (none set: no limit). Runs wait in line, first come first served. A stack already up goes on at once. The run stops the stack when it ends, unless Keep running is on."
+export const STOP_STACK_HINT = "Runs stack.sh down in the run's worktree: its containers go, its database stays. Frees its slot for the next run in line."
+
 /** How a summary names a quick button or session type the project's lists lack: `(not found)` after its id (the editor), or its id alone (a run's snapshot) */
 export type MissingRef = 'notFound' | 'id'
 
@@ -1239,6 +1244,13 @@ export function nodeSummary(n: WorkflowNode, refs?: WorkflowRefs, missing: Missi
     }
     case 'action.returnFromPrimary':
       return 'Back into a worktree'
+    case 'action.startStack': {
+      const t = c.timeoutMinutes
+      const minutes = typeof t === 'number' && Number.isInteger(t) && t >= 1 && t <= 1440 ? t : 60
+      return `Waits up to ${minutes} minute${minutes === 1 ? '' : 's'} for a slot${c.keepRunning === true ? ' · keeps running' : ''}`
+    }
+    case 'action.stopStack':
+      return 'Stops the dev stack'
     case 'decide.ask': {
       const mode = c.mode === 'yesno' || c.mode === 'score' ? c.mode : 'choice'
       return `${DECIDE_MODE_WORDS[mode]} · ${firstLine(c.question, 60) || 'No question yet'}`

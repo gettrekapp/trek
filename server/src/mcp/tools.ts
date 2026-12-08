@@ -1242,7 +1242,8 @@ export function createToolCaller(deps: ToolDeps): (projectId: string) => ToolCal
           if (args.starter !== undefined && typeof args.starter !== 'boolean') throw bad('starter must be a boolean')
           const state = stackState(status)
           if (state !== 'stopped') throw bad(`The stack is already ${state}`)
-          // Stack slots: at the project's limit an agent is refused (a workflow's Start stack waits in line instead)
+          // Stack slots: at the project's limit an agent is refused (a workflow's Start stack waits in line instead).
+          // Best effort: two agents' calls can pass this check together, while workflows take turns.
           const usage = (await v2('stack.usage', {})) as StackUsage
           if (!stackSlotFree(usage)) throw bad(`${usage.running} of ${usage.max} dev stacks are running in this project (its limit); stop one or wait`)
           await v2('stack.up', { ...ref, starter: args.starter === true })
