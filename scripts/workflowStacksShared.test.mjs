@@ -4,6 +4,9 @@ import assert from 'node:assert/strict'
 import { MAX_STACK_LIMIT, stackSlotFree, stackUsageText } from '../src/shared/stacks.ts'
 import { CAPABILITY } from '../src/shared/protocolV2.ts'
 import { welcomeCapabilities } from '../server/src/capabilities.ts'
+import { applySettingsPatch } from '../server/src/projects/settings.ts'
+import { NODE_DEFS } from '../src/shared/workflows/registry.ts'
+import { STEP_DOCS } from '../src/shared/workflows/stepDocs.ts'
 
 test('a slot is free under the limit, always without one', () => {
   assert.equal(stackSlotFree({ running: 2, max: 3 }), true)
@@ -22,8 +25,6 @@ test('stackLimit is listed, but not on Windows', () => {
   assert.ok(!welcomeCapabilities(false, false, false, [], 'win32').includes(CAPABILITY.stackLimit))
 })
 
-import { applySettingsPatch } from '../server/src/projects/settings.ts'
-
 test('maxRunningStacks is a whole number from 1 to 50; null clears it', () => {
   assert.equal(applySettingsPatch({}, { maxRunningStacks: 3 }).maxRunningStacks, 3)
   assert.equal(applySettingsPatch({ maxRunningStacks: 3 }, { maxRunningStacks: null }).maxRunningStacks, undefined)
@@ -31,9 +32,6 @@ test('maxRunningStacks is a whole number from 1 to 50; null clears it', () => {
     assert.throws(() => applySettingsPatch({}, { maxRunningStacks: bad }), /maxRunningStacks must be a whole number from 1 to 50/)
   }
 })
-
-import { NODE_DEFS } from '../src/shared/workflows/registry.ts'
-import { STEP_DOCS } from '../src/shared/workflows/stepDocs.ts'
 
 test('Start stack and Stop stack: worktree steps with side effects; Start stack waits', () => {
   const start = NODE_DEFS['action.startStack']

@@ -3,11 +3,11 @@
 // server stores and returns, not acts on.
 import type { BranchData, ProjectSettings, Repository } from '../../../src/shared/model/types'
 import { DEFAULT_WORKTREE_TAGS } from '../../../src/shared/types.ts'
+import { MAX_STACK_LIMIT } from '../../../src/shared/stacks.ts'
 import { AGENT_ID_RE } from '../../../src/shared/plugins/agents.ts'
 import { codedError } from '../errors.ts'
 import { checkTitle, MAX_QUEUE_ENTRY, MAX_SESSION_TYPES } from '../sessions/limits.ts'
 import { assertNoProtoKeys, isRecord } from '../validate.ts'
-import { MAX_STACK_LIMIT } from '../../../src/shared/stacks.ts'
 import { pluginSettingsProblem } from '../../../src/shared/plugins/manifest.ts'
 
 type Kind = 'string' | 'boolean' | 'array' | 'stringArray' | 'object' | 'count'

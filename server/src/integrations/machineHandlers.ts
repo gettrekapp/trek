@@ -131,6 +131,8 @@ const allMachineHandlers: Record<string, Handler> = {
           const { worktree } = present(ctx, { projectId: p.projectId, worktreeId })
           return stackState(await stacks.status(worktree.path))
         } catch {
+          // Deliberate undercount: a worktree whose status can't be read (docker missing, failed checks) counts as no
+          // stack, so the limit is best effort.
           return 'stopped' as const
         }
       })
