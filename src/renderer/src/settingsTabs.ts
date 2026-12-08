@@ -9,6 +9,7 @@ export interface SettingsTab {
 export type SettingsTabId = string
 
 export const SETTINGS_TABS: readonly SettingsTab[] = [
+  { id: 'usage', label: 'Usage' },
   { id: 'general', label: 'General' },
   { id: 'agents', label: 'Agents' },
   { id: 'sessions', label: 'Sessions' },
@@ -16,15 +17,18 @@ export const SETTINGS_TABS: readonly SettingsTab[] = [
   { id: 'plugins', label: 'Plugins' }
 ]
 
-/** The tabs to show: the plugins' repository settings tabs (plugins E3) right before Plugins, Plugins where there is one to list. */
-export function visibleSettingsTabs(has: { plugins: boolean; pluginTabs?: readonly SettingsTab[] }): SettingsTab[] {
-  const core = SETTINGS_TABS.filter((t) => t.id !== 'plugins')
+/**
+ * The tabs to show: Usage first where the server reports usage (feature `agentUsage`), the plugins'
+ * repository settings tabs (plugins E3) right before Plugins, Plugins where there is one to list.
+ */
+export function visibleSettingsTabs(has: { plugins: boolean; usage?: boolean; pluginTabs?: readonly SettingsTab[] }): SettingsTab[] {
+  const core = SETTINGS_TABS.filter((t) => t.id !== 'plugins' && (t.id !== 'usage' || has.usage === true))
   return [...core, ...(has.pluginTabs ?? []), ...(has.plugins ? SETTINGS_TABS.filter((t) => t.id === 'plugins') : [])]
 }
 
-/** The tab on screen: the chosen one while it shows, General once it is gone. */
-export function resolveSettingsTab(chosen: SettingsTabId, visible: readonly SettingsTab[]): SettingsTabId {
-  return visible.some((t) => t.id === chosen) ? chosen : 'general'
+/** The tab on screen: the chosen one while it shows, else (nothing chosen yet, or it is gone) the first one shown. */
+export function resolveSettingsTab(chosen: SettingsTabId | null, visible: readonly SettingsTab[]): SettingsTabId {
+  return chosen !== null && visible.some((t) => t.id === chosen) ? chosen : (visible[0]?.id ?? 'general')
 }
 
 /** The tab a key in the strip moves to; null where it moves nowhere (an end, or another key). */

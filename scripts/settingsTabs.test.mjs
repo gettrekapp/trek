@@ -7,6 +7,7 @@ const ids = (tabs) => tabs.map((t) => t.id)
 
 test('the tabs, in order, with their labels', () => {
   assert.deepEqual(SETTINGS_TABS, [
+    { id: 'usage', label: 'Usage' },
     { id: 'general', label: 'General' },
     { id: 'agents', label: 'Agents' },
     { id: 'sessions', label: 'Sessions' },
@@ -44,4 +45,18 @@ test("visibleSettingsTabs (plugins E3): a plugin's repository settings tab comes
   assert.deepEqual(ids(visibleSettingsTabs({ plugins: true, pluginTabs })), ['general', 'agents', 'sessions', 'worktrees', 'plugin:env', 'plugins'])
   assert.deepEqual(ids(visibleSettingsTabs({ plugins: false, pluginTabs })), ['general', 'agents', 'sessions', 'worktrees', 'plugin:env'])
   assert.equal(resolveSettingsTab('plugin:env', visibleSettingsTabs({ plugins: true })), 'general', 'gone once the plugin is off')
+})
+
+test('visibleSettingsTabs: Usage first where the server reports usage', () => {
+  assert.deepEqual(ids(visibleSettingsTabs({ plugins: true, usage: true })), ['usage', 'general', 'agents', 'sessions', 'worktrees', 'plugins'])
+  assert.deepEqual(ids(visibleSettingsTabs({ plugins: false })), ['general', 'agents', 'sessions', 'worktrees'])
+})
+
+test('resolveSettingsTab: no choice yet, or a choice that is gone, is the first tab shown', () => {
+  const withUsage = visibleSettingsTabs({ plugins: true, usage: true })
+  assert.equal(resolveSettingsTab(null, withUsage), 'usage')
+  assert.equal(resolveSettingsTab('plugin:env', withUsage), 'usage')
+  const without = visibleSettingsTabs({ plugins: true })
+  assert.equal(resolveSettingsTab(null, without), 'general')
+  assert.equal(resolveSettingsTab('usage', without), 'general')
 })
