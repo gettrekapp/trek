@@ -1208,6 +1208,8 @@ export function nodeSummary(n: WorkflowNode, refs?: WorkflowRefs, missing: Missi
       return startAgentsSummary(c, refs, missing)
     case 'action.workFindings':
       return workFindingsSummary(c)
+    case 'action.closeSessions':
+      return idList(c.from).length > 0 ? `Closes ${idList(c.from).join(', ')}` : 'No steps yet'
     case 'action.sendPrompt':
       return typeof c.from === 'string' && c.from ? `To ${c.from}: ${firstLine(c.prompt, 60)}` : 'No session yet'
     case 'action.shell':

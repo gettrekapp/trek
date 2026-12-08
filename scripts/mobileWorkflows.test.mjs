@@ -569,6 +569,12 @@ test('W7b: a Start agent(s) step shows its finding counts; Work through findings
   assert.deepEqual([stepSheet(run, 2).findings, stepSheet(run, 2).findingsText], [[], null])
 })
 
+test('Close sessions: the phone reads "closed N"', () => {
+  const run = runOf([stepOf('c', 'action.closeSessions', { outputs: { closed: 3 } }), stepOf('d', 'action.closeSessions', { outputs: { closed: 1 } })])
+  assert.equal(stepResult(run, 0), 'closed 3')
+  assert.equal(stepResult(run, 1), 'closed 1')
+})
+
 test('W7c: the phone labels an any-ticket trigger and shows its search failure on the card while it is on; a quick button into an open Global tab names the tab', () => {
   const any = (config, over = {}) => ({ ...withTrigger('trigger.ticket', { scope: 'any', provider: 'linear', ...config }), ...over })
   const failing = { lastTriggerProblem: { at: 0, text: 'Ticket search failed: Linear: Rate limit exceeded' } }

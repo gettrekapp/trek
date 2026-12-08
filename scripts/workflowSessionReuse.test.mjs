@@ -64,3 +64,12 @@ test("Close sessions' from: a step that runs on only one branch of an If, or a m
   const missing = errors(line([team(), node('close', 'action.closeSessions', { from: ['ghost'] })])).filter((p) => p.field === 'from')
   assert.deepEqual(missing.map((p) => p.message), ['Close sessions needs ghost to be a Start agent, Start agents or Work through findings step that runs before it on every path'])
 })
+
+import { agentsLabel } from '../src/shared/workflows/runs.ts'
+
+test('agentsLabel says how many agents were reused', () => {
+  const step = (over) => ({ kind: 'action.startAgents', status: 'succeeded', outputs: { agents: { luffy: { sessionId: 's1', status: 'done' }, nami: { sessionId: 's2', status: 'done' } } }, ...over })
+  assert.equal(agentsLabel(step({ inputs: { reused: ['luffy'] } })), '2 agents · all done · 1 reused')
+  assert.equal(agentsLabel(step({ inputs: { reused: ['luffy', 'nami'] } })), '2 agents · all done · all reused')
+  assert.equal(agentsLabel(step({})), '2 agents · all done')
+})

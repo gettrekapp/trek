@@ -161,19 +161,22 @@ const AGENT_ENDED: ReadonlySet<string> = new Set(['done', 'complete', 'exited'])
  * waits, by its `sessions` wait's settled sessions: pass the run's wait for its last step only), "3 agents started" (no
  * Wait, or a start that failed part way); '' for another kind or a step that recorded no agents
  */
-export function agentsLabel(step: Pick<StepRecord, 'kind' | 'status' | 'outputs'>, wait?: WaitCondition): string {
+export function agentsLabel(step: Pick<StepRecord, 'kind' | 'status' | 'outputs' | 'inputs'>, wait?: WaitCondition): string {
   if (step.kind !== 'action.startAgents') return ''
   const agents = agentSessionsOf(step.outputs)
   const n = agents.length
   if (n === 0) return ''
   const done = step.status === 'waiting' && wait?.kind === 'sessions' ? agents.filter((a) => wait.settled.includes(a.sessionId)).length : agents.filter((a) => AGENT_ENDED.has(a.status)).length
   const count = `${n} ${n === 1 ? 'agent' : 'agents'}`
+  const reused = Array.isArray(step.inputs?.reused) ? step.inputs.reused.length : 0
+  // Reuse: how many agents a later pass prompted again instead of starting
+  const tail = reused === 0 ? '' : reused === n ? ' · all reused' : ` · ${reused} reused`
   if (done === n) {
     // Ended: an agent whose session exited (stopped, closed, or gone) didn't finish its work as done does
     const exited = agents.filter((a) => a.status === 'exited').length
-    if (exited === 0) return `${count} · all done`
-    return exited === n ? `${count} · all exited` : `${count} · ${n - exited} done, ${exited} exited`
+    if (exited === 0) return `${count} · all done${tail}`
+    return exited === n ? `${count} · all exited${tail}` : `${count} · ${n - exited} done, ${exited} exited${tail}`
   }
-  if (step.status !== 'waiting' && agents.every((a) => a.status === 'started')) return `${count} started`
-  return `${done} of ${n} done`
+  if (step.status !== 'waiting' && agents.every((a) => a.status === 'started')) return `${count} started${tail}`
+  return `${done} of ${n} done${tail}`
 }
