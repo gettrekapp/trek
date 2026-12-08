@@ -96,7 +96,7 @@ function workerProject(extra = []) {
  * A home project with one repository holding a home worktree `hw` on branch `hb` (session `hs`), and
  * one attached worker whose fake link is connected and bound to `wp`, its repo `wr` mapped.
  */
-function setup({ homeLoad = { runningAgents: 3, loadavg1: 0, cpus: 4 }, workerLoad = { runningAgents: 0, loadavg1: 0, cpus: 4 } } = {}) {
+function setup({ homeLoad = { runningAgents: 3, loadavg1: 0, cpus: 4 }, workerLoad = { runningAgents: 0, loadavg1: 0, cpus: 4 }, readHomeLoad = () => homeLoad } = {}) {
   const hub = new TopicHub()
   let n = 0
   const projects = new ProjectState({ hub, store: { save() {}, remove() {} }, onSummariesChange() {}, newId: () => `id${++n}` })
@@ -143,7 +143,7 @@ function setup({ homeLoad = { runningAgents: 3, loadavg1: 0, cpus: 4 }, workerLo
     made.push(link)
     return link
   }
-  const workers = new WorkerHub({ projects, secrets: memorySecrets(), newLink, homeLoad: () => homeLoad, refreshAttention() {}, timers: fakeTimers().timers })
+  const workers = new WorkerHub({ projects, secrets: memorySecrets(), newLink, homeLoad: readHomeLoad, refreshAttention() {}, timers: fakeTimers().timers })
   const workerId = workers.attach(projectId, 'ws://k1.example:7000', 'tok')
   const link = made[0]
   workers.changed(projectId)
@@ -283,6 +283,18 @@ test('worktree.create auto: the least loaded eligible worker gets it, repo id re
   assert.equal(link.calls[0].method, 'worktree.create')
   assert.deepEqual(link.calls[0].params, { projectId: 'wp', repoId: 'wr', branch: 'new', createBranch: true })
   assert.deepEqual(link.calls[0].opts, { timeoutMs: CREATE_TIMEOUT_MS })
+})
+
+test("worktree.create auto reads home's load now, not the poll's copy, and publishes it", async () => {
+  // Published (and cached) while home ran nothing; then home starts an agent, before the next poll.
+  let home = { runningAgents: 0, loadavg1: 0, cpus: 4 }
+  const { route, link, homeRepoId, workerId, snapshot } = setup({ readHomeLoad: () => home })
+  assert.equal(snapshot().homeLoad.runningAgents, 0)
+  home = { runningAgents: 1, loadavg1: 0, cpus: 4 }
+  link.reply = async () => ({ result: { worktreeId: 'nw' }, rev: { topic: 'project:wp', rev: 9 } })
+  const outcome = await route('worktree.create', { repoId: homeRepoId, branch: 'new', createBranch: true, server: 'auto' })
+  assert.deepEqual(outcome, { ok: true, result: { worktreeId: 'nw', server: workerId } })
+  assert.equal(snapshot().homeLoad.runningAgents, 1, 'the fresh load is published')
 })
 
 test('worktree.create auto stays home when home is less loaded, the worker is not accepting or lacks the repo', () => {

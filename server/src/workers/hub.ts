@@ -51,7 +51,7 @@ export interface HubDeps {
    * read; `noTokenMessage` then says why (the link's needs-auth message).
    */
   newLink: (projectId: string, entry: WorkerEntry, index: number, token: string, hooks: LinkHooks, noTokenMessage?: string) => WorkerLink
-  /** This server's own load, published as `homeLoad` and used by Auto; read every HOME_LOAD_POLL_MS while any project has workers */
+  /** This server's own load, published as `homeLoad` and used by Auto; read every HOME_LOAD_POLL_MS while any project has workers, and on each Auto placement */
   homeLoad: () => ServerLoad
   /** For the home load poll (default: real timers, unref'd) */
   timers?: Pick<Timers, 'setInterval' | 'clearInterval'>
@@ -365,7 +365,8 @@ export class WorkerHub {
 
   /** Auto: home and the connected, accepting (as saved) workers holding the repository; home on a tie or when none qualifies. */
   private pickFor(projectId: string, entries: readonly WorkerEntry[], repoId: string | undefined): string {
-    this.homeLoad ??= this.deps.homeLoad()
+    // Home's load is read now (it is in process): the 15 s poll's copy misses agents started since.
+    this.refreshHomeLoad()
     const candidates: PlacementCandidate[] = [{ id: 'home', load: this.homeLoad, eligible: true }]
     for (const entry of entries) {
       const link = this.link(projectId, entry.id)
@@ -465,12 +466,15 @@ export class WorkerHub {
   private startLoadPoll(): void {
     if (this.loadTimer !== null) return
     this.homeLoad = undefined // read afresh by the next publish
-    this.loadTimer = this.timers.setInterval(() => {
-      const next = this.deps.homeLoad()
-      if (this.homeLoad && sameLoad(this.homeLoad, next)) return
-      this.homeLoad = next
-      for (const [projectId, map] of this.links) if (map.size > 0) this.changed(projectId)
-    }, HOME_LOAD_POLL_MS)
+    this.loadTimer = this.timers.setInterval(() => this.refreshHomeLoad(), HOME_LOAD_POLL_MS)
+  }
+
+  /** Reads home's load; a change republishes each project with links. */
+  private refreshHomeLoad(): void {
+    const next = this.deps.homeLoad()
+    if (this.homeLoad && sameLoad(this.homeLoad, next)) return
+    this.homeLoad = next
+    for (const [projectId, map] of this.links) if (map.size > 0) this.changed(projectId)
   }
 
   private stopLoadPoll(): void {
