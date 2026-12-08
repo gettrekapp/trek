@@ -742,6 +742,8 @@ try {
   await sw.locator('.sidebar button[title="App settings"]').click()
   const settings = sw.locator('.settings-panel')
   await settings.waitFor({ timeout: 5000 })
+  // Usage is the first tab and opens by default; Audio alerts are on General.
+  await openSettingsTab(settings, 'General')
   const audio = settings.getByRole('checkbox', { name: /^Audio alerts/ })
   check('Audio alerts start off', await audio.isChecked(), false)
   await audio.click()

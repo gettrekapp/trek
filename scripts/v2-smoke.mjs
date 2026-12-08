@@ -1063,9 +1063,10 @@ try {
   await settings.waitFor({ timeout: 5000 })
   // Environments too since 5a: the server runs them on its own machine.
   // Not on Windows, whose server has no environments: no Environments tab there.
-  check("a server window's Settings show the project's tabs, General first", [await settingsTabNames(settings), await settings.locator('.settings-tab.active').textContent()], [
-    ['General', 'Agents', 'Sessions', 'Worktrees', ...(SERVER_HAS_SIM ? ['Simulator'] : []), ...(SERVER_HAS_ENVS ? ['Environments'] : []), 'Plugins'],
-    'General'
+  // Usage first and open by default: the smoke's server reports usage (agentUsage).
+  check("a server window's Settings show the project's tabs, Usage first", [await settingsTabNames(settings), await settings.locator('.settings-tab.active').textContent()], [
+    ['Usage', 'General', 'Agents', 'Sessions', 'Worktrees', ...(SERVER_HAS_SIM ? ['Simulator'] : []), ...(SERVER_HAS_ENVS ? ['Environments'] : []), 'Plugins'],
+    'Usage'
   ])
   const tabHeadings = async (name) => {
     await openSettingsTab(settings, name)
