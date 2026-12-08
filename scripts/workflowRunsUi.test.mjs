@@ -2,6 +2,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readsText } from '../src/shared/workflows/runs.ts'
+import { runGraphHeight, RUN_GRAPH_DEFAULT_HEIGHT, RUN_GRAPH_MIN_HEIGHT } from '../src/renderer/src/workflowRuns.ts'
 import { answerErrorText, answeredByText, byLabel, cancelledByText, decisionBars, decisionConfidenceLine, decisionProviderLine, decisionUsageText, runDuration, runFollowKey, runsListKey, requestAnswerLabel, requestWait, stepRows, subjectLabel, subjectWorktree, valueText } from '../src/renderer/src/workflowRuns.ts'
 
 const summary = (over = {}) => ({ id: 'r1', workflowId: 'w', status: 'running', subject: null, by: 'user', startedAt: 1, updatedAt: 5, ...over })
@@ -253,4 +254,14 @@ test("W5: stepRows carries a step's reads; none without", () => {
   const rows = stepRows({ steps: [{ ...step, reads: { ticket: 1 } }, step] })
   assert.deepEqual(rows[0].reads, { ticket: 1 })
   assert.equal('reads' in rows[1], false)
+})
+
+test('runGraphHeight: the stored or dragged height, kept between the least and the window less some room', () => {
+  assert.equal(runGraphHeight(0, 900), RUN_GRAPH_DEFAULT_HEIGHT, 'nothing stored')
+  assert.equal(runGraphHeight(NaN, 900), RUN_GRAPH_DEFAULT_HEIGHT, 'a stored value not a number')
+  assert.equal(runGraphHeight(-40, 900), RUN_GRAPH_DEFAULT_HEIGHT)
+  assert.equal(runGraphHeight(500.4, 900), 500)
+  assert.equal(runGraphHeight(50, 900), RUN_GRAPH_MIN_HEIGHT, 'dragged too small')
+  assert.equal(runGraphHeight(2000, 900), 740, 'dragged past the window')
+  assert.equal(runGraphHeight(400, 200), RUN_GRAPH_MIN_HEIGHT, 'a tiny window still keeps the least')
 })
