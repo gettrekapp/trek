@@ -24,7 +24,7 @@ import { at, when } from './runHooks'
 import { WorkflowMark } from './WorkflowMark'
 
 /** W7b: what a step's agents reported, by severity: each finding's title, agent and place; its detail folded */
-export function FindingsList({ groups }: { groups: FindingGroup[] }): React.JSX.Element {
+function FindingsList({ groups }: { groups: FindingGroup[] }): React.JSX.Element {
   return (
     <div className="workflow-findings">
       {groups.map((g) => (
@@ -59,7 +59,7 @@ export function FindingsList({ groups }: { groups: FindingGroup[] }): React.JSX.
 }
 
 /** Who answered a Request decision step, and the answer's label (the record keeps only its key) */
-export function AnsweredLine({ run, row }: { run: WorkflowRun; row: StepRow }): React.JSX.Element {
+function AnsweredLine({ run, row }: { run: WorkflowRun; row: StepRow }): React.JSX.Element {
   const label = requestAnswerLabel(run, row)
   return (
     <div className="workflow-request-record">
@@ -69,7 +69,7 @@ export function AnsweredLine({ run, row }: { run: WorkflowRun; row: StepRow }): 
   )
 }
 
-export function StepFields({ title, fields }: { title: string; fields: StepField[] }): React.JSX.Element | null {
+function StepFields({ title, fields }: { title: string; fields: StepField[] }): React.JSX.Element | null {
   if (fields.length === 0) return null
   return (
     <div className="workflow-step-fields-group">
@@ -100,7 +100,7 @@ export function StepFields({ title, fields }: { title: string; fields: StepField
 }
 
 /** A Decide step's record: who answered, the probabilities as bars (each with its percent as text), what a low confidence did, its reason, token usage, and the state it sent (folded). The record holds no secrets. */
-export function DecisionDetail({ row }: { row: StepRow }): React.JSX.Element | null {
+function DecisionDetail({ row }: { row: StepRow }): React.JSX.Element | null {
   const catalog = useAgentCatalog()
   const d = row.decision
   if (!d) return null

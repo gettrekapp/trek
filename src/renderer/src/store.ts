@@ -195,7 +195,7 @@ export interface AppState {
   /** The workflow the Workflows page shows (null: the list's first) */
   workflowChosen: string | null
   setWorkflowChosen: (id: string | null) => void
-  /** The run the Workflows page's Runs tab has open (null: the list of runs) */
+  /** The run the Workflows page's Runs mode was asked to show (null: its newest run) */
   workflowRunChosen: string | null
   setWorkflowRunChosen: (id: string | null) => void
   /** Opens the Workflows page on that workflow; with a run, its Runs tab on that run */

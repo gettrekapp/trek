@@ -36,20 +36,6 @@ export function byLabel(r: Pick<WorkflowRunSummary, 'by'> | Pick<WorkflowRun, 't
   return STARTED_BY_WORDS[by] ?? String(by)
 }
 
-/** The run graph's height before the user drags it, and the least it goes to */
-export const RUN_GRAPH_DEFAULT_HEIGHT = 320
-export const RUN_GRAPH_MIN_HEIGHT = 160
-/** Room the run graph always leaves in the window (its header and the step records' start) */
-const RUN_GRAPH_ROOM = 160
-
-/** The run graph's height: `wanted` (a drag, or the stored height) kept between the least and the
- *  window's height less some room; anything not a positive number is the default */
-export function runGraphHeight(wanted: number, windowHeight: number): number {
-  const most = Math.max(RUN_GRAPH_MIN_HEIGHT, windowHeight - RUN_GRAPH_ROOM)
-  const height = Number.isFinite(wanted) && wanted > 0 ? wanted : RUN_GRAPH_DEFAULT_HEIGHT
-  return Math.round(Math.max(RUN_GRAPH_MIN_HEIGHT, Math.min(height, most)))
-}
-
 /** How long it ran (to `now` while it goes on) */
 export function runDuration(r: { startedAt: number; endedAt?: number }, now: number): string {
   const s = Math.max(0, Math.floor(((r.endedAt ?? now) - r.startedAt) / 1000))

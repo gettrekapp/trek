@@ -82,7 +82,7 @@ export interface ViewState extends ConsoleState {
   activeWorktreeId: string | null
   globalPanelOpen: boolean
   globalView: string
-  /** The Workflows page's run open on screen (WorkflowRunsTab's RunView); absent or null: none */
+  /** The Workflows page's run open on screen (RunDetail in WorkflowRunArea's side panel); absent or null: none */
   workflowRunInView?: string | null
 }
 
