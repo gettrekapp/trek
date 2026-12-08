@@ -146,7 +146,7 @@ interface StepRecordProps {
   last: boolean
   /** Its card is the one picked */
   picked: boolean
-  /** Not 0, and new each time its card is picked on the canvas: unfold it; the first record of that step scrolls into view */
+  /** Not 0, and new each time its card is picked on the canvas: unfold it; the first record of that step scrolls into view. Back to 0 once that is done (RunDetail's onRevealed), so a record mounted later does not do it again */
   reveal: number
   /** The first record of its step (a loop gives a step several) */
   first: boolean

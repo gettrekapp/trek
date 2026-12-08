@@ -42,6 +42,8 @@ interface Props {
   focus: StepFocus | null
   /** The selected step (the first, when several are) or null */
   onSelect(id: string | null): void
+  /** A card was clicked, selected already or not (onSelect only tells of a selection that changed) */
+  onNodeClick?(id: string): void
   onChange(next: Graph, coalesce?: string): void
   /**
    * A double-click on the empty canvas. `at`: the raw cursor point in flow coordinates (not a card's
@@ -65,7 +67,7 @@ interface Props {
 /** How the canvas fits its steps when it opens (and when its owner fits it again) */
 export const CANVAS_FIT = { padding: 0.2, maxZoom: 1 } as const
 
-export function WorkflowCanvas({ graph, problems, readOnly, visible, focus, onSelect, onChange, onPaneDoubleClick, onDropKind, containerRef, refs, marks }: Props): React.JSX.Element {
+export function WorkflowCanvas({ graph, problems, readOnly, visible, focus, onSelect, onNodeClick, onChange, onPaneDoubleClick, onDropKind, containerRef, refs, marks }: Props): React.JSX.Element {
   const [nodes, setNodes, onNodesChange] = useNodesState<StepNode>([])
   const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>([])
   const flow = useReactFlow()
@@ -156,6 +158,7 @@ export function WorkflowCanvas({ graph, problems, readOnly, visible, focus, onSe
   // Only with focus in the canvas: a selection left behind must not go when Backspace is pressed elsewhere
   const onBeforeDelete = useCallback(async () => !!box.current && box.current.contains(document.activeElement), [])
   const onSelectionChange = useCallback(({ nodes: picked }: OnSelectionChangeParams) => onSelect(picked[0]?.id ?? null), [onSelect])
+  const handleNodeClick = useCallback((_e: React.MouseEvent, n: StepNode) => onNodeClick?.(n.id), [onNodeClick])
 
   const onDoubleClick = (e: React.MouseEvent): void => {
     if (readOnly || !onPaneDoubleClick) return
@@ -188,6 +191,7 @@ export function WorkflowCanvas({ graph, problems, readOnly, visible, focus, onSe
         onBeforeDelete={onBeforeDelete}
         onDelete={onDelete}
         onSelectionChange={onSelectionChange}
+        onNodeClick={handleNodeClick}
         nodesDraggable={!readOnly}
         nodesConnectable={!readOnly}
         deleteKeyCode={readOnly || !visible ? null : DELETE_KEYS}

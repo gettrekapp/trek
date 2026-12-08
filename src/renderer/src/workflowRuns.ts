@@ -1,4 +1,4 @@
-// The Workflows page's Runs tab, pure: run words, durations, a run's step records as the run view
+// The Workflows page's Runs mode, pure: run words, durations, a run's step records as the run view
 // shows them, and when the window refetches. There is no workflows topic: an active run's summary in
 // Project.workflowRuns moves (updatedAt) with every change to the run and drops out when it ends.
 import type { DecisionRecord, RequestOption, RunStatus, RunSubject, StepRecord, StepStatus, WorkflowRun, WorkflowRunSummary } from '../../shared/model/workflows.ts'
@@ -264,9 +264,19 @@ export function requestAnswerLabel(run: Pick<WorkflowRun, 'snapshot'>, row: Pick
   return requestOptions(node.config).find((o) => o.key === key)?.label.trim() || null
 }
 
-/** The run Runs mode shows: the one chosen (a row clicked, a notification, the Run dialog), else the newest; null with no runs or while the list loads */
-export function runToShow(chosen: string | null, runs: readonly { id: string }[] | null): string | null {
-  return chosen ?? runs?.[0]?.id ?? null
+/** The run Runs mode shows: the one chosen (a row clicked, a notification, the Run dialog), else the one held by default (runPin), else the newest; null with no runs or while the list loads */
+export function runToShow(chosen: string | null, runs: readonly { id: string }[] | null, pin: string | null = null): string | null {
+  return chosen ?? pin ?? runs?.[0]?.id ?? null
+}
+
+/**
+ * The run Runs mode shows by default, held: with no run chosen, the newest run of the first list that has
+ * one, and that same run from then on (a run that starts later joins the list without taking the view). A
+ * chosen run drops it, so a choice dropped later gives the newest run again.
+ */
+export function runPin(pin: string | null, chosen: string | null, runs: readonly { id: string }[] | null): string | null {
+  if (chosen !== null) return null
+  return pin ?? runs?.[0]?.id ?? null
 }
 
 /** A step's record starts unfolded when its card is picked, when it is the run's last, or when it did anything but succeed */

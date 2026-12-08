@@ -2,7 +2,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readsText } from '../src/shared/workflows/runs.ts'
-import { answerErrorText, answeredByText, byLabel, cancelledByText, decisionBars, decisionConfidenceLine, decisionProviderLine, decisionUsageText, runDuration, runFollowKey, runsListKey, runToShow, runVersionLabel, stepRecordOpen, requestAnswerLabel, requestWait, stepRows, subjectLabel, subjectWorktree, valueText } from '../src/renderer/src/workflowRuns.ts'
+import { answerErrorText, answeredByText, byLabel, cancelledByText, decisionBars, decisionConfidenceLine, decisionProviderLine, decisionUsageText, runDuration, runFollowKey, runsListKey, runPin, runToShow, runVersionLabel, stepRecordOpen, requestAnswerLabel, requestWait, stepRows, subjectLabel, subjectWorktree, valueText } from '../src/renderer/src/workflowRuns.ts'
 
 const summary = (over = {}) => ({ id: 'r1', workflowId: 'w', status: 'running', subject: null, by: 'user', startedAt: 1, updatedAt: 5, ...over })
 
@@ -297,6 +297,18 @@ test('runToShow: the chosen run, else the newest listed, else none', () => {
   assert.equal(runToShow(null, [{ id: 'r2' }, { id: 'r1' }]), 'r2')
   assert.equal(runToShow(null, []), null)
   assert.equal(runToShow(null, null), null, 'the list is still loading')
+})
+
+test('runPin + runToShow: the newest run, once shown by default, stays shown when a newer one starts', () => {
+  assert.equal(runPin(null, null, null), null, 'the list is still loading: nothing to pin')
+  assert.equal(runPin(null, null, []), null)
+  const pin = runPin(null, null, [{ id: 'r1' }])
+  assert.equal(pin, 'r1', 'the first list pins its newest run')
+  assert.equal(runPin(pin, null, [{ id: 'r2' }, { id: 'r1' }]), 'r1', 'a newer run does not move the pin')
+  assert.equal(runToShow(null, [{ id: 'r2' }, { id: 'r1' }], pin), 'r1', 'the pinned run is the one shown')
+  assert.equal(runToShow('r2', [{ id: 'r2' }, { id: 'r1' }], pin), 'r2', 'a chosen run wins over the pin')
+  assert.equal(runPin(pin, 'r2', [{ id: 'r2' }, { id: 'r1' }]), null, 'a chosen run drops the pin')
+  assert.equal(runPin(null, null, [{ id: 'r3' }, { id: 'r2' }]), 'r3', 'the choice dropped later: the newest run then')
 })
 
 test('stepRecordOpen: the picked step, the last record, and anything that did not succeed', () => {

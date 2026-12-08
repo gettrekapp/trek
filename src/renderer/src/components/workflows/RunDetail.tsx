@@ -1,5 +1,5 @@
 // src/renderer/src/components/workflows/RunDetail.tsx
-// The run shown: its heading, Cancel while it goes on, its notes, the answer it waits for, and each
+// The run shown: its heading, Cancel while it goes on, the answer it waits for, its notes, and each
 // step's record. The canvas beside it draws the same run; a card picked there unfolds its record here.
 import { useEffect, useRef, useState } from 'react'
 import type { WorkflowRun, WorkflowRunSummary } from '../../../../shared/model/workflows'
@@ -24,15 +24,17 @@ interface Props {
   label(subject: WorkflowRunSummary['subject']): string
   /** The step whose card is picked */
   picked: string | null
-  /** The step a canvas click last picked, with a count that grows each time: its records unfold */
+  /** The step a canvas click just picked, with a count that grows each time: its records unfold. Null once its records have (onRevealed) */
   reveal: { nodeId: string; seq: number } | null
+  /** That reveal's records have unfolded: it is not done again when this mounts anew (the side panel folded and shown) */
+  onRevealed(seq: number): void
   onPickStep(nodeId: string): void
   /** An answer was sent: fetch the run once more */
   onAnswered(): void
 }
 
 /** Mounted with `key={run.id}`: what it holds (Cancel's refusal) is one run's */
-export function RunDetail({ run, currentVersion, timeZone, offline, visible, label, picked, reveal, onPickStep, onAnswered }: Props): React.JSX.Element {
+export function RunDetail({ run, currentVersion, timeZone, offline, visible, label, picked, reveal, onRevealed, onPickStep, onAnswered }: Props): React.JSX.Element {
   const [cancelling, setCancelling] = useState(false)
   /** Cancel's refusal: its own, so a refetch does not wipe it */
   const [cancelError, setCancelError] = useState<string | null>(null)
@@ -60,6 +62,12 @@ export function RunDetail({ run, currentVersion, timeZone, offline, visible, lab
       if (useAppStore.getState().workflowRunInView === runId) useAppStore.getState().setWorkflowRunInView(null)
     }
   }, [runId, onScreen])
+
+  // After the records' own effects (a child's run first): each reveal unfolds and scrolls once
+  const revealSeq = reveal?.seq ?? null
+  useEffect(() => {
+    if (revealSeq !== null) onRevealed(revealSeq)
+  }, [revealSeq, onRevealed])
 
   const going = isActiveStatus(run.status)
   const wait = requestWait(run)
@@ -100,6 +108,7 @@ export function RunDetail({ run, currentVersion, timeZone, offline, visible, lab
           {detail ? ` · ${detail}` : ''} · {label(run.subject)} · {runDuration(run, now)} · {version ?? `version ${run.workflowVersion}`}
         </span>
       </div>
+      {wait && <RequestAnswer key={`${run.id}:${wait.step}`} runId={run.id} wait={wait} offline={offline} onAnswered={onAnswered} />}
       {run.error && <div className="error-text">{run.error}</div>}
       {cancelledBy && <div className="muted workflow-run-cancelled-by">{cancelledBy}</div>}
       {primaryLines(run).map((text) => (
@@ -116,7 +125,6 @@ export function RunDetail({ run, currentVersion, timeZone, offline, visible, lab
           ))}
         </ul>
       )}
-      {wait && <RequestAnswer key={`${run.id}:${wait.step}`} runId={run.id} wait={wait} offline={offline} onAnswered={onAnswered} />}
       <h4 className="wf-inspector-heading">Steps</h4>
       <ol className="workflow-run-steps">
         {rows.map((s, i) => {

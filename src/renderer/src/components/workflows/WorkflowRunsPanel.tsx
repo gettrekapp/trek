@@ -19,6 +19,7 @@ interface Props {
   visible: boolean
   picked: string | null
   reveal: { nodeId: string; seq: number } | null
+  onRevealed(seq: number): void
   onSelectRun(runId: string): void
   onPickStep(nodeId: string): void
   onAnswered(): void
@@ -59,6 +60,7 @@ export function WorkflowRunsPanel(p: Props): React.JSX.Element {
             label={label}
             picked={p.picked}
             reveal={p.reveal}
+            onRevealed={p.onRevealed}
             onPickStep={p.onPickStep}
             onAnswered={p.onAnswered}
           />
