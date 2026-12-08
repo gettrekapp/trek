@@ -10,6 +10,7 @@ import { ProjectState } from '../server/src/projects/state.ts'
 import { WorkflowRunStore } from '../server/src/workflows/runStore.ts'
 import { WorkflowEngine } from '../server/src/workflows/engine.ts'
 import { NODE_HANDLERS } from '../server/src/workflows/nodes.ts'
+import { withSettings } from '../src/renderer/src/workflows.ts'
 import { CAPABILITY } from '../src/shared/protocolV2.ts'
 import { STATIC_CAPABILITIES } from '../server/src/capabilities.ts'
 import { FEATURE_NAMES } from '../src/renderer/src/backendFeatures.ts'
@@ -142,4 +143,11 @@ test('the workflowStepApproval capability is offered and is a client feature', (
   assert.equal(CAPABILITY.workflowStepApproval, 'workflowStepApproval')
   assert.ok(STATIC_CAPABILITIES.includes('workflowStepApproval'))
   assert.ok(FEATURE_NAMES.includes('workflowStepApproval'))
+})
+
+test('withSettings: stepApproval on and off', () => {
+  const w = { ...gated({ concurrency: 'skip' }), description: undefined }
+  assert.equal(withSettings(w, { stepApproval: true }).settings.stepApproval, true)
+  assert.equal(withSettings({ ...w, settings: { concurrency: 'skip', stepApproval: true } }, { stepApproval: false }).settings.stepApproval, false)
+  assert.equal(withSettings(w, { name: 'x' }).settings.stepApproval, undefined)
 })

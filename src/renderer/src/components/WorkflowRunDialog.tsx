@@ -91,6 +91,7 @@ export function WorkflowRunDialog({ workflow, worktreePath, onClose }: Props): R
   const [testError, setTestError] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  const [stepApproval, setStepApproval] = useState(workflow.settings.stepApproval === true)
   const blocked = runBlocked(workflow)
   const pinnedPath = mode.kind === 'pinned' ? pinnedWorktreePath(worktrees, mode) : undefined
   const subjectPath = mode.kind === 'pick' ? path : (pinnedPath ?? '')
@@ -178,7 +179,12 @@ export function WorkflowRunDialog({ workflow, worktreePath, onClose }: Props): R
     setError(null)
     const backend = getBackend()
     try {
-      const { runId } = await backend.workflows.run(workflow.id, { worktreePath: subjectPath || null, inputs, ...(testEvent ? { trigger: testEvent } : {}) })
+      const { runId } = await backend.workflows.run(workflow.id, {
+        worktreePath: subjectPath || null,
+        inputs,
+        ...(testEvent ? { trigger: testEvent } : {}),
+        ...(features.workflowStepApproval ? { stepApproval } : {})
+      })
       useAppStore.getState().showWorkflow(workflow.id, runId)
       onClose()
     } catch (err) {
@@ -374,6 +380,12 @@ export function WorkflowRunDialog({ workflow, worktreePath, onClose }: Props): R
             </div>
           )
         })}
+        {features.workflowStepApproval && (
+          <label className="workflow-check">
+            <input type="checkbox" checked={stepApproval} onChange={(e) => setStepApproval(e.target.checked)} />
+            Approve each step
+          </label>
+        )}
         {error && <div className="error">{error}</div>}
         <div className="modal-footer workflow-run-footer">
           <button type="button" onClick={onClose}>

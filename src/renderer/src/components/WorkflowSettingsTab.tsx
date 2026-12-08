@@ -39,6 +39,7 @@ export function WorkflowSettingsTab({ workflow, offline }: Props): React.JSX.Ele
   const id = workflow.id
   // A server without workflowDecide has no Decide steps, so no default for them
   const decideOn = useFeatures().workflowDecide
+  const stepApprovalOn = useFeatures().workflowStepApproval
 
   /** A text field's save went through: tell the user when its problems keep it (or turned it) off */
   const noticeAfter =
@@ -141,6 +142,15 @@ export function WorkflowSettingsTab({ workflow, offline }: Props): React.JSX.Ele
           ))}
         </div>
       </div>
+      {stepApprovalOn && (
+        <div className="settings-row">
+          <span className="settings-name">Approve each step</span>
+          <label className="workflow-check">
+            <input type="checkbox" checked={workflow.settings.stepApproval === true} disabled={offline} onChange={(e) => saveNow({ stepApproval: e.target.checked })} />
+            Pause before every step until someone approves it (a hand run can choose otherwise)
+          </label>
+        </div>
+      )}
       {decideOn && (
         <div className="settings-row">
           <span className="settings-name">Default Decide provider</span>

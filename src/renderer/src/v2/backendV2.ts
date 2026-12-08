@@ -1027,11 +1027,11 @@ export function createV2Backend(deps: V2BackendDeps): WindowBackend {
         const { rev } = await requestWithRev('workflow.delete', { projectId, workflowId })
         if (rev) await deps.whenProjected(() => true, rev)
       },
-      run: async (workflowId, { worktreePath, inputs, trigger }) => {
+      run: async (workflowId, { worktreePath, inputs, trigger, stepApproval }) => {
         if (trigger) needTriggers()
         // The window's row → the server's worktree; a row the projection does not know is refused here, nothing sent.
         const worktreeId = worktreePath ? worktreeAt(worktreePath) : null
-        const { result, rev } = await requestWithRev('workflow.run', { projectId, workflowId, worktreeId, inputs, ...(trigger ? { trigger } : {}) })
+        const { result, rev } = await requestWithRev('workflow.run', { projectId, workflowId, worktreeId, inputs, ...(trigger ? { trigger } : {}), ...(stepApproval !== undefined ? { stepApproval } : {}) })
         // The run's summary is then in the project, so the Runs tab lists it at once.
         if (rev) await deps.whenProjected(() => true, rev)
         return result

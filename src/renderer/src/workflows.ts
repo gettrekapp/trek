@@ -230,6 +230,8 @@ export interface SettingsPatch {
   inputs?: WorkflowInput[]
   /** The workflow's default Decide provider */
   decideProvider?: DecideProviderSetting
+  /** Approve each step (settings.stepApproval) */
+  stepApproval?: boolean
 }
 
 /** The stored workflow with the patch applied, as a save */
@@ -243,6 +245,7 @@ export function withSettings(w: Workflow, patch: SettingsPatch): WorkflowInputDr
   }
   if (patch.concurrency !== undefined) d.settings = { ...d.settings, concurrency: patch.concurrency }
   if (patch.decideProvider !== undefined) d.settings = { ...d.settings, decideProvider: patch.decideProvider }
+  if (patch.stepApproval !== undefined) d.settings = { ...d.settings, stepApproval: patch.stepApproval }
   if (patch.enabled !== undefined) d.enabled = patch.enabled
   if (patch.inputs !== undefined) d.inputs = structuredClone(patch.inputs)
   if (patch.allowNoWorktree !== undefined) {
