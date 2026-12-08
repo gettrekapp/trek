@@ -27,11 +27,13 @@ export type BarLevel = 'ok' | 'warn' | 'high'
 
 export const barLevel = (percent: number): BarLevel => (percent >= 90 ? 'high' : percent >= 75 ? 'warn' : 'ok')
 
-/** The time when it is today, else the short weekday and the time (ICU's narrow no-break space before AM/PM made a plain one) */
+/** The time when it is today, the short weekday and time within the next 6 days, else the short date and time (ICU's narrow no-break space before AM/PM made a plain one) */
 export function formatWhen(ms: number, now: number, locale?: string): string {
   const time = new Date(ms).toLocaleTimeString(locale, { hour: 'numeric', minute: '2-digit' }).replace(/\u202f/g, ' ')
   if (new Date(ms).toDateString() === new Date(now).toDateString()) return time
-  return `${new Date(ms).toLocaleDateString(locale, { weekday: 'short' })} ${time}`
+  const ahead = ms - now
+  if (ahead > 0 && ahead < 6 * 86_400_000) return `${new Date(ms).toLocaleDateString(locale, { weekday: 'short' })} ${time}`
+  return `${new Date(ms).toLocaleDateString(locale, { month: 'short', day: 'numeric' })}, ${time}`
 }
 
 export function projectionText(p: Projection, when: (ms: number) => string): string {

@@ -29,9 +29,13 @@ test('barLevel: amber from 75%, red from 90%', () => {
   assert.equal(barLevel(90), 'high')
 })
 
-test('formatWhen: the time today, else the weekday and time', () => {
+test('formatWhen: the time today, the weekday within 6 days, else the date', () => {
   assert.equal(formatWhen(NOW + 2 * 3_600_000, NOW, 'en-US'), '2:00 PM')
   assert.equal(formatWhen(NOW + 26 * 3_600_000, NOW, 'en-US'), 'Wed 2:00 PM')
+  assert.equal(formatWhen(NOW + 5 * 86_400_000 + 2 * 3_600_000, NOW, 'en-US'), 'Sun 2:00 PM')
+  assert.equal(formatWhen(NOW + 6 * 86_400_000 + 2 * 3_600_000, NOW, 'en-US'), 'Dec 14, 2:00 PM')
+  assert.equal(formatWhen(NOW + 7 * 86_400_000 + 2 * 3_600_000, NOW, 'en-US'), 'Dec 15, 2:00 PM')
+  assert.equal(formatWhen(NOW - 26 * 3_600_000, NOW, 'en-US'), 'Dec 7, 10:00 AM')
 })
 
 test('projectionText: each projection as a sentence', () => {
