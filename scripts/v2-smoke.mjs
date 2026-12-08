@@ -533,13 +533,25 @@ try {
   check('Create starts disabled', await modal.locator('button', { hasText: 'Create' }).isDisabled(), true)
   check('the name and path inputs are labelled', [await modal.getByLabel('Project name').count(), await modal.getByLabel('Add repo by path…').count()], [1, 1])
   const addInput = modal.locator('input[placeholder^="/home/dev"]')
+  // The folder browser (server.listDirs) opens at the allowed root: the repos folder, its repos marked.
+  const browser = modal.locator('.folder-browser')
+  await browser.locator('.folder-browser-row').first().waitFor({ timeout: 5000 })
+  const rows = () => browser.locator('.folder-browser-row').evaluateAll((els) => els.map((el) => `${el.classList.contains('repo') ? 'repo' : 'dir'}:${el.querySelector('.folder-browser-name').title}`))
+  check('the folder browser lists the root, repos marked', await rows(), [`repo:${repoA}`, `repo:${repoB}`, `dir:${notRepo}`])
+  await browser.locator('.folder-browser-row.repo', { hasText: 'beta' }).locator('.folder-browser-name').click()
+  check('clicking a repo puts its path in the field', await addInput.inputValue(), repoB)
+  await browser.locator('.folder-browser-row', { hasText: 'plain' }).locator('.folder-browser-name').click()
+  check('clicking a folder opens it, and Up goes back', [await until(() => addInput.inputValue(), notRepo, 5000), await browser.locator('.folder-browser-up').isDisabled()], [notRepo, false])
+  await browser.locator('.folder-browser-up').click()
+  check('Up stops at the root', await until(() => browser.locator('.folder-browser-up').isDisabled(), true, 5000), true)
+  if (process.env.SHOT_DIR) await win.screenshot({ path: join(process.env.SHOT_DIR, 'folder-browser.png') })
   await addInput.fill(join(outside, 'x'))
-  await modal.locator('button', { hasText: 'Add' }).click()
+  await modal.getByRole('button', { name: 'Add', exact: true }).click()
   await modal.locator('.error').waitFor({ timeout: 5000 })
   const denied = await modal.locator('.error').textContent()
   check('a path outside the roots is PATH_DENIED with the hint', denied.includes('Run trek-server add <path> on the server.'), true)
   await addInput.fill(notRepo)
-  await modal.locator('button', { hasText: 'Add' }).click()
+  await modal.getByRole('button', { name: 'Add', exact: true }).click()
   // Wait for the error to change from the PATH_DENIED one.
   const errorText = () => modal.locator('.error').textContent()
   for (let deadline = Date.now() + 5000; (await errorText()) === denied && Date.now() < deadline; ) await sleep(100)
@@ -1249,6 +1261,14 @@ try {
     await detail.locator('.session-add').first().isDisabled(),
     await sidebar.locator('.sidebar-nav-row', { hasText: 'Add repository…' }).isDisabled()
   ], [0, false, false])
+  // Add repository… browses the server's folders; Cancel adds nothing.
+  await sidebar.locator('.sidebar-nav-row', { hasText: 'Add repository…' }).click()
+  const pathPrompt = w1.locator('.modal.repo-path-prompt.browsing')
+  await pathPrompt.locator('.folder-browser-row.repo').first().waitFor({ timeout: 5000 })
+  check('Add repository shows the folder browser with the repos', await pathPrompt.locator('.folder-browser-row.repo .folder-browser-name').evaluateAll((els) => els.map((el) => el.title)), [repoA, repoB])
+  if (process.env.SHOT_DIR) await w1.screenshot({ path: join(process.env.SHOT_DIR, 'add-repository.png') })
+  await pathPrompt.locator('.modal-footer button', { hasText: 'Cancel' }).click()
+  await pathPrompt.waitFor({ state: 'detached', timeout: 5000 })
 
   // ---- 7b. The Global panel: the server has MCP, so it is offered. Opening it starts nothing (just
   // the +); the + starts one session, and closing the last tab leaves none, not a new one.

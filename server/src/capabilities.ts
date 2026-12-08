@@ -44,7 +44,7 @@ import { CAPABILITY } from '../../src/shared/protocolV2.ts'
  * `mcpTools.list`, the tools a session can call (Trek's and the other configured MCP servers').
  * `worktreeTeardown` (plugins E1): the server tears a worktree's dev stack, VM and plugins' parts
  * down itself, as the client chooses. `agentInfo` (plugins A1b): `server.agents`' per-agent facts
- * and `agents.models`.
+ * and `agents.models`. `listDirs`: `server.listDirs`, the folders inside a path (Add repository's folder browser).
  */
 export const STATIC_CAPABILITIES: readonly string[] = [
   CAPABILITY.topicEnd,
@@ -78,7 +78,8 @@ export const STATIC_CAPABILITIES: readonly string[] = [
   CAPABILITY.ui,
   CAPABILITY.mcpTools,
   CAPABILITY.worktreeTeardown,
-  CAPABILITY.agentInfo
+  CAPABILITY.agentInfo,
+  CAPABILITY.listDirs
 ]
 
 /**

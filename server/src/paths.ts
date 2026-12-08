@@ -55,6 +55,19 @@ export class PathGuard {
     this.roots = [...roots]
   }
 
+  /** The local server's guard: every path is allowed. */
+  get isPermissive(): boolean {
+    return this.permissive
+  }
+
+  /**
+   * The allowed roots as places to start browsing (`server.listDirs`): each outermost one (a root
+   * inside another is reached from it), sorted.
+   */
+  browseRoots(): string[] {
+    return this.roots.filter((root) => !this.roots.some((other) => other !== root && isInside(other, root, this.platform, true))).sort()
+  }
+
   /**
    * Windows: throws PATH_DENIED for a UNC path, as given or as it resolves (a mapped drive, a
    * junction or symlink onto a share). Network and WSL shares: git and file watching over them

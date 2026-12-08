@@ -64,6 +64,7 @@ import type { SessionManager } from './sessions/manager.ts'
 import { DEFAULT_WORKTREE_TAGS, type WorktreeTag } from '../../src/shared/types.ts'
 import { applySettingsPatch, isSettingsKey, pruneDeletedTagsReporting, type RemovedTags } from './projects/settings.ts'
 import { realOrResolved } from './repos.ts'
+import { listDirs } from './listDirs.ts'
 import { checkSetGrant, type PushGrants } from './push/grants.ts'
 import { LOCAL_TOKEN_NAME } from '../../src/shared/localServer.ts'
 import {
@@ -580,6 +581,11 @@ const handlers: Record<string, Handler> = {
     if (ctx.tokenName !== LOCAL_TOKEN_NAME) throw codedError('UNAUTHORIZED', `Only the "${LOCAL_TOKEN_NAME}" token may stop the local server`)
     ctx.requestStop()
     return null
+  },
+
+  'server.listDirs': (p, ctx) => {
+    const path = p.path === undefined ? undefined : requireAbsolutePath(p.path, 'path')
+    return listDirs(ctx.store.guard, path)
   },
 
   'server.removeRepo': (p, ctx) => {

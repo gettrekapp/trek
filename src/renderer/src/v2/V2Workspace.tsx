@@ -18,6 +18,7 @@ import { TasksPanel } from '../components/TasksPanel'
 import { HistoryPage } from '../components/HistoryPage'
 import { PluginSlot } from '../plugins/PluginHost'
 import { answerRepoPath, cancelRepoPath, useRepoPathRequest } from './repoPathPrompt'
+import { RepoFolderBrowser } from '../components/RepoFolderBrowser'
 import { defaultTeardown, teardownBlocking } from '../../../shared/teardown'
 import { usePluginEntries } from '../plugins/PluginHost'
 import { answerTeardown, hostTeardownPrompt, teardownHeld, uncheckedText, useTeardownQuestion, type TeardownQuestion } from './teardownPrompt'
@@ -130,22 +131,34 @@ export function V2Workspace(): React.JSX.Element {
   )
 }
 
-/** "Add repository…": the repository is on the server, so its path is typed. */
+/** "Add repository…": the repository is on the server, so it is browsed for there (`listDirs`) or its path typed. */
 function RepoPathPrompt(): React.JSX.Element | null {
-  const open = useRepoPathRequest()
+  const request = useRepoPathRequest()
   const [path, setPath] = useState('')
   // Gone with the workspace (Pick another project, Server removed): the request ends with null.
   useEffect(() => cancelRepoPath, [])
-  if (!open) return null
+  if (!request) return null
   const answer = (value: string | null): void => {
     setPath('')
     answerRepoPath(value)
   }
+  const browse = request.browse
   return (
     <div className="modal-backdrop" onMouseDown={() => answer(null)}>
-      <div className="modal repo-path-prompt" onMouseDown={(e) => e.stopPropagation()}>
+      <div
+        className={browse ? 'modal repo-path-prompt browsing' : 'modal repo-path-prompt'}
+        onMouseDown={(e) => e.stopPropagation()}
+        onKeyDown={(e) => {
+          if (e.key === 'Escape') answer(null)
+        }}
+      >
         <h2>Add repository</h2>
-        <p className="muted">The path of a git repository on the server, under one of its allowed roots.</p>
+        <p className="muted">
+          {browse
+            ? 'Choose a git repository on the server: click one to select it, double-click to add it.'
+            : 'The path of a git repository on the server, under one of its allowed roots.'}
+        </p>
+        {browse && <RepoFolderBrowser list={browse} selected={path.trim()} onSelect={setPath} onChoose={(chosen) => answer(chosen)} />}
         <div className="create-row">
           <label className="visually-hidden" htmlFor="repo-path-input">
             Repository path on the server
@@ -160,7 +173,6 @@ function RepoPathPrompt(): React.JSX.Element | null {
             onChange={(e) => setPath(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === 'Enter' && path.trim()) answer(path)
-              if (e.key === 'Escape') answer(null)
             }}
           />
           <button className="primary" disabled={!path.trim()} onClick={() => answer(path)}>
