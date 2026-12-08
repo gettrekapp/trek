@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import type { Workflow, WorkflowRun, WorkflowRunSummary } from '../../../shared/model/workflows'
 import { formatWall } from '../../../shared/cron.ts'
-import { agentsLabel, primaryLines, readsText } from '../../../shared/workflows/runs.ts'
+import { agentsLabel, primaryLines, readsText, shownRunStatus } from '../../../shared/workflows/runs.ts'
 import { findingLocation, type FindingGroup } from '../../../shared/workflows/findings.ts'
 import { mergedWorktrees, useAppStore } from '../store'
 import { getBackend } from '../backend'
@@ -262,8 +262,8 @@ function RunView({ runId, workflowId, timeZone, offline, visible, label, onBack 
       ) : (
         <>
           <div className="workflow-run-head">
-            <WorkflowMark status={run.status} label={RUN_STATUS_WORDS[run.status]} />
-            <strong>{RUN_STATUS_WORDS[run.status]}</strong>
+            <WorkflowMark status={shownRunStatus(run)} label={RUN_STATUS_WORDS[shownRunStatus(run)]} />
+            <strong>{RUN_STATUS_WORDS[shownRunStatus(run)]}</strong>
             <span className="muted">
               {when(run.startedAt)} · <span className="workflow-run-by">{startedByText(run)}</span>
               {detail ? ` · ${detail}` : ''} · {label(run.subject)} · {runDuration(run, now)} · version {run.workflowVersion}

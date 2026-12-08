@@ -7,6 +7,7 @@ import type { StepStatus, WorkflowProblem, WorkflowRefs, WorkflowRun } from '../
 import type { NodeGroup } from '../../shared/workflows/registry.ts'
 import { NODE_DEFS, isNodeKind, portsOf } from '../../shared/workflows/registry.ts'
 import { reachableSteps } from '../../shared/workflows/validate.ts'
+import { shownStepStatus } from '../../shared/workflows/runs.ts'
 import type { Graph } from './workflowGraph.ts'
 import { nodeSummary, type MissingRef } from './workflows.ts'
 
@@ -133,12 +134,12 @@ function requestResult(outputs: Record<string, unknown> | undefined): string | n
   return outputs.answer === 'timeout' && outputs.answeredBy === '' ? 'timed out' : outputs.answer
 }
 
-export function runMarks(run: Pick<WorkflowRun, 'snapshot' | 'steps'>): RunMarks {
+export function runMarks(run: Pick<WorkflowRun, 'snapshot' | 'steps'> & Partial<Pick<WorkflowRun, 'wait'>>): RunMarks {
   const status = new Map<string, StepStatus>()
   const result = new Map<string, string>()
   const runs = new Map<string, number>()
-  for (const s of run.steps) {
-    status.set(s.nodeId, s.status)
+  for (const [i, s] of run.steps.entries()) {
+    status.set(s.nodeId, shownStepStatus(s, i === run.steps.length - 1 ? run.wait : undefined))
     runs.set(s.nodeId, (runs.get(s.nodeId) ?? 0) + 1)
     const text = s.kind === 'decide.ask' ? decisionResult(s.outputs) : s.kind === 'decide.request' ? requestResult(s.outputs) : null
     if (text !== null) result.set(s.nodeId, text)

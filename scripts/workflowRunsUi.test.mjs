@@ -70,7 +70,7 @@ test('stepRows: in the order they ran, labelled from the registry; values as tex
     ]
   }
   const rows = stepRows(run)
-  assert.deepEqual(rows.map((r) => [r.nodeId, r.label, r.status]), [['trigger', 'Run by hand', 'succeeded'], ['build', 'Run command', 'failed'], ['agent', 'Start agent', 'waiting']])
+  assert.deepEqual(rows.map((r) => [r.nodeId, r.label, r.status]), [['trigger', 'Run by hand', 'succeeded'], ['build', 'Run command', 'failed'], ['agent', 'Start agent', 'running']], 'waiting on its own agent is running')
   assert.deepEqual(rows[0], { nodeId: 'trigger', label: 'Run by hand', kind: 'trigger.manual', status: 'succeeded', startedAt: 1, endedAt: 1, port: 'next', inputs: [], outputs: [] })
   assert.deepEqual(rows[1].outputs, [{ name: 'exitCode', text: '1', long: false }, { name: 'stdout', text: 'a\nb', long: true }, { name: 'stderr', text: '', long: true }])
   assert.equal(rows[1].error, 'exit code 1')
@@ -264,4 +264,41 @@ test('runGraphHeight: the stored or dragged height, kept between the least and t
   assert.equal(runGraphHeight(50, 900), RUN_GRAPH_MIN_HEIGHT, 'dragged too small')
   assert.equal(runGraphHeight(2000, 900), 740, 'dragged past the window')
   assert.equal(runGraphHeight(400, 200), RUN_GRAPH_MIN_HEIGHT, 'a tiny window still keeps the least')
+})
+
+test('a run or step shows as waiting only on a decision or the main checkout; waiting on its own work is running', async () => {
+  const { shownRunStatus, shownStepStatus, waitsOnOthers } = await import('../src/shared/workflows/runs.ts')
+  const waits = {
+    session: { kind: 'session', sessionId: 's1', timeoutAt: 9 },
+    sessions: { kind: 'sessions', sessionIds: ['s1'], settled: [], timeoutAt: 9 },
+    time: { kind: 'time', at: 9 },
+    decision: { kind: 'decision', question: 'Ship it?', options: [] },
+    primary: { kind: 'primary', repositoryId: 'r1', queuedAt: 1, timeoutAt: 9 }
+  }
+  const shown = Object.fromEntries(Object.entries(waits).map(([k, wait]) => [k, [waitsOnOthers(wait), shownRunStatus({ status: 'waiting', wait }), shownStepStatus({ status: 'waiting' }, wait)]]))
+  assert.deepEqual(shown, {
+    session: [false, 'running', 'running'],
+    sessions: [false, 'running', 'running'],
+    time: [false, 'running', 'running'],
+    decision: [true, 'waiting', 'waiting'],
+    primary: [true, 'waiting', 'waiting']
+  })
+  assert.equal(shownRunStatus({ status: 'waiting' }), 'running', 'no wait recorded')
+  for (const status of ['queued', 'running', 'succeeded', 'failed', 'cancelled']) assert.equal(shownRunStatus({ status, wait: waits.decision }), status)
+  assert.equal(shownStepStatus({ status: 'succeeded' }, waits.decision), 'succeeded')
+
+  const steps = [
+    { nodeId: 'trigger', kind: 'trigger.manual', status: 'succeeded', port: 'next', startedAt: 1, endedAt: 1 },
+    { nodeId: 'ask', kind: 'decide.request', status: 'waiting', startedAt: 2 }
+  ]
+  assert.equal(stepRows({ steps, wait: waits.decision })[1].status, 'waiting')
+  assert.equal(stepRows({ steps, wait: waits.time })[1].status, 'running')
+})
+
+test('summaryOf: lists show a run waiting on its agent as running, on a decision or the main checkout as waiting', async () => {
+  const { summaryOf } = await import('../server/src/workflows/engine.ts')
+  const run = { id: 'r1', workflowId: 'w1', status: 'waiting', subject: null, trigger: { by: 'user' }, startedAt: 1, updatedAt: 2, steps: [{ nodeId: 'a', kind: 'action.startAgent', status: 'waiting', startedAt: 1 }] }
+  assert.equal(summaryOf({ ...run, wait: { kind: 'session', sessionId: 's1', timeoutAt: 9 } }).status, 'running')
+  assert.equal(summaryOf({ ...run, wait: { kind: 'decision', question: 'Ship it?', options: [] } }).status, 'waiting')
+  assert.equal(summaryOf({ ...run, wait: { kind: 'primary', repositoryId: 'x', queuedAt: 1, timeoutAt: 9 } }).status, 'waiting')
 })

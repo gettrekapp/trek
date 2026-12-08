@@ -4,7 +4,7 @@
 import type { DecisionRecord, RequestOption, RunStatus, RunSubject, StepRecord, StepStatus, WorkflowRun, WorkflowRunSummary } from '../../shared/model/workflows.ts'
 import { NODE_DEFS, isNodeKind, requestOptions } from '../../shared/workflows/registry.ts'
 import { mentionsJevFailure } from '../../shared/workflows/decide.ts'
-import { agentSessionsOf } from '../../shared/workflows/runs.ts'
+import { agentSessionsOf, shownStepStatus } from '../../shared/workflows/runs.ts'
 import { FINDING_STEPS, findingGroups, findingsAt, findingsCountText, fixedLabel, type FindingGroup } from '../../shared/workflows/findings.ts'
 import type { GitWorktreeInfo } from '../../shared/types'
 import { errorCode } from './v2/errors.ts'
@@ -142,7 +142,7 @@ function fields(values: Record<string, unknown> | undefined): StepField[] {
 }
 
 /** The run's steps in the order they ran, labelled from the node registry */
-export function stepRows(run: Pick<WorkflowRun, 'steps'> & Partial<Pick<WorkflowRun, 'findings'>>): StepRow[] {
+export function stepRows(run: Pick<WorkflowRun, 'steps'> & Partial<Pick<WorkflowRun, 'findings' | 'wait'>>): StepRow[] {
   // W8: a step that runs more than once in the run (a loop) is labelled with its pass
   const visits = new Map<string, number>()
   for (const s of run.steps) visits.set(s.nodeId, (visits.get(s.nodeId) ?? 0) + 1)
@@ -157,7 +157,8 @@ export function stepRows(run: Pick<WorkflowRun, 'steps'> & Partial<Pick<Workflow
       nodeId: s.nodeId,
       label: (visits.get(s.nodeId) ?? 0) > 1 ? `${base} · pass ${pass}` : base,
       kind: String(s.kind),
-      status: s.status,
+      // Waiting only on a decision or the main checkout; the run's wait belongs to its last step
+      status: shownStepStatus(s, i === run.steps.length - 1 ? run.wait : undefined),
       startedAt: s.startedAt,
       ...(s.endedAt !== undefined ? { endedAt: s.endedAt } : {}),
       ...(s.port ? { port: s.port } : {}),

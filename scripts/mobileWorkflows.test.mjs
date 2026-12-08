@@ -589,3 +589,16 @@ test('W7c: the phone labels an any-ticket trigger and shows its search failure o
   ])
   assert.deepEqual(stepRows(run).map((r) => r.result), ['Linear Plan in Global tab “Claude” · session', ''])
 })
+
+test('phone: a run waiting on its own agent reads Running; on a decision, Waiting', () => {
+  const steps = [{ nodeId: 'a', kind: 'action.startAgent', status: 'waiting', startedAt: 1 }]
+  const run = { id: 'r1', workflowId: 'w1', workflowName: 'Review', status: 'waiting', subject: null, trigger: { by: 'user' }, startedAt: 1, updatedAt: 1, steps, snapshot: { nodes: [], edges: [] } }
+  const agent = { ...run, wait: { kind: 'session', sessionId: 's1', timeoutAt: 9 } }
+  const decision = { ...run, wait: { kind: 'decision', question: 'q', options: [] } }
+  assert.equal(runHeader(agent, null, 2).status, 'Running')
+  assert.equal(runHeader(decision, null, 2).status, 'Waiting')
+  assert.equal(stepSheet(agent, 0).status, 'Running')
+  assert.equal(stepSheet(decision, 0).status, 'Waiting')
+  assert.equal(stepRows(agent)[0].tone, toneOf('running'))
+  assert.equal(runHeader(agent, null, 2).cancellable, true)
+})
