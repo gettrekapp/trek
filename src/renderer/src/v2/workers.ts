@@ -2,6 +2,7 @@
 // fields come from home's project topic (1a); node --test imports this.
 import type { ServerLoad, WorkerEntry, WorkerStatus, WorktreeServer } from '../../../shared/model/types.ts'
 import type { AppServerLink } from '../../../shared/types.ts'
+import { sameServerUrl } from '../../../shared/appServerRules.ts'
 
 export const WORKER_REFUSAL_TEXT = 'Not available on worker servers yet'
 
@@ -116,15 +117,6 @@ export function shownStatus<S extends string>(meta: { status: S; workerOffline?:
 export function shownStatus<S extends string>(meta: { status: S; workerOffline?: string } | undefined): S | 'idle' | undefined {
   if (!meta) return undefined
   return meta.workerOffline !== undefined ? 'idle' : meta.status
-}
-
-/** Whether two server addresses are the same once normalised (`new URL().href`); a bad URL matches nothing. */
-export function sameServerUrl(a: string, b: string): boolean {
-  try {
-    return new URL(a).href === new URL(b).href
-  } catch {
-    return false
-  }
 }
 
 export interface WorkerCandidate {

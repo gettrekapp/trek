@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { loadLabel, workerStateText, serverChoices, pickedServer, rowServer, isWorkerRefusal, sessionReachable, workerCandidates, sameServerUrl, WORKER_REFUSAL_TEXT } from '../src/renderer/src/v2/workers.ts'
+import { loadLabel, workerStateText, serverChoices, pickedServer, rowServer, isWorkerRefusal, sessionReachable, workerCandidates, WORKER_REFUSAL_TEXT } from '../src/renderer/src/v2/workers.ts'
+import { sameServerUrl } from '../src/shared/appServerRules.ts'
 import { errorText } from '../src/renderer/src/v2/errors.ts'
 
 const load = (runningAgents, loadavg1, cpus = 8) => ({ runningAgents, loadavg1, cpus })

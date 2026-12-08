@@ -145,3 +145,12 @@ export function parsePhonePort(text: string): number | null {
   const port = Number(digits)
   return port >= 1024 && port <= 65535 ? port : null
 }
+
+/** Whether two server URLs name the same address (trimmed, URL-normalised); false when either does not parse. */
+export function sameServerUrl(a: string, b: string): boolean {
+  try {
+    return new URL(a.trim()).href === new URL(b.trim()).href
+  } catch {
+    return false
+  }
+}

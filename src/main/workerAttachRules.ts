@@ -1,6 +1,6 @@
 // Worker servers (1b): whether an app server may be attached as a worker of this window's project.
 // Pure, so node --test covers it; appServers.ts calls it with main's own links.
-import { isLoopbackUrl } from '../shared/appServerRules.ts'
+import { isLoopbackUrl, sameServerUrl } from '../shared/appServerRules.ts'
 
 export interface AttachSide {
   url: string
@@ -41,15 +41,6 @@ export function windowAttachProblem(
 /** An error message on its way to a window, with every copy of `secret` taken out. */
 export function scrubSecret(message: string, secret: string): string {
   return secret === '' ? message : message.split(secret).join('[token]')
-}
-
-/** Whether two server URLs name the same address (URL-normalised); false when either does not parse. */
-export function sameServerUrl(a: string, b: string): boolean {
-  try {
-    return new URL(a.trim()).href === new URL(b.trim()).href
-  } catch {
-    return false
-  }
 }
 
 /** Codes after which home may have taken the worker without answering. */

@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { attachFlow, reattachFlow, sameServerUrl, scrubSecret, windowAttachProblem, workerAttachProblem } from '../src/main/workerAttachRules.ts'
+import { attachFlow, reattachFlow, scrubSecret, windowAttachProblem, workerAttachProblem } from '../src/main/workerAttachRules.ts'
+import { sameServerUrl } from '../src/shared/appServerRules.ts'
 
 const side = (over = {}) => ({ url: 'wss://b.example/', connected: true, capabilities: ['worker'], serverId: 'B', ...over })
 
@@ -47,6 +48,7 @@ test('sameServerUrl compares normalised URLs; false when either does not parse',
   assert.equal(sameServerUrl('wss://b.example:1/', 'wss://b.example:2/'), false)
   assert.equal(sameServerUrl('not a url', 'not a url'), false)
   assert.equal(sameServerUrl('', 'wss://b.example/'), false)
+  assert.equal(sameServerUrl(' wss://b.example ', 'wss://b.example/'), true, 'trimmed')
 })
 
 const TOKEN = 'tok_SECRET_123'
