@@ -23,6 +23,7 @@
 // Work through findings in a new fixer tab (two findings, most severe first) → back to Start agents → a second pass with
 // no findings goes to End; report_finding from a session no workflow started, with a bad severity, and from an ended run,
 // is refused.
+// Session reuse: a two-pass loop with reuse prompts the same two agents again, then Close sessions closes them.
 // W7c (Run quick button into an open Global tab), saved and run through the server: a Global quick button typed into the
 // Global tab the user opened as "Claude" (found by its title) by a run with no worktree; a tab title no open tab has fails
 // the step "no open Global tab named Nobody".
@@ -56,9 +57,9 @@ const shot = async (win, name) => {
 
 // W6b's section 5 adds about 45 s (two promotes and returns, an agent settling, and a queued run that may wait for the
 // engine's 10 s poll), W7a's section 6 about 15 s (three agents settling, a quick button), W7b's section 7 about 30 s (two
-// passes of two agents, two findings fixed, a decision answered twice), W7c's section 8 about 5 s (one Global tab, two short
-// runs), to the earlier sections' run, with room left for a slow machine
-const WATCHDOG_MS = 450_000
+// passes of two agents, two findings fixed, a decision answered twice), 7b about 75 s (a 1-minute Wait between two passes),
+// W7c's section 8 about 5 s (one Global tab, two short runs), to the earlier sections' run, with room left for a slow machine
+const WATCHDOG_MS = 540_000
 const DAEMON_READY_MS = 15_000
 
 const checks = []
@@ -999,6 +1000,40 @@ try {
   check('…the If went true then false', ended.steps.filter((s) => s.nodeId === 'any').map((s) => s.port), ['true', 'false'])
   check('a report after the run ended is refused', await report(reviewers.luffy?.sessionId, { severity: 'minor', title: 'late' }), { error: 'the run that started this session has ended' })
 
+  // ---- 7b. Session reuse: a loop's second pass prompts the same reviewers; Close sessions closes them ------------
+
+  check('the server offers session reuse', sdk.welcome?.capabilities.includes('workflowSessionReuse') ?? null, true)
+  // Reuse: the first pass starts luffy and franky; after a 1-minute Wait the second pass sends them "Check the fixes again"
+  const reuseDraft = {
+    name: 'Review again',
+    enabled: true,
+    inputs: [],
+    nodes: [
+      wfNode('trigger', 'trigger.manual', 0),
+      wfNode('review', 'action.startAgents', 280, { agents: [{ key: 'luffy', prompt: 'Reuse review one' }, { key: 'franky', prompt: 'Reuse review two' }], wait: true, timeoutMinutes: 2, reuse: true, reusePrompt: 'Check the fixes again' }),
+      wfNode('again', 'logic.if', 560, { condition: 'steps.review.passes < 2' }),
+      wfNode('pause', 'logic.wait', 840, { minutes: 1 }),
+      wfNode('close', 'action.closeSessions', 1120, { from: ['review'] }),
+      wfNode('end', 'logic.end', 1400)
+    ],
+    edges: [wfEdge('trigger', 'next', 'review'), wfEdge('review', 'next', 'again'), wfEdge('again', 'true', 'pause'), wfEdge('pause', 'next', 'review'), wfEdge('again', 'false', 'close'), wfEdge('close', 'next', 'end')],
+    settings: { concurrency: 'skip' }
+  }
+  const savedReuse = await sdk.request('workflow.save', { projectId, workflow: reuseDraft })
+  check('the reuse workflow saves with no problems', savedReuse.problems, [])
+  const { runId: reuseRun } = await sdk.request('workflow.run', { projectId, workflowId: savedReuse.id, worktreeId: w7bMain.id, inputs: {} })
+  check('the reuse run succeeds after two passes', await until(async () => (await runOf(reuseRun)).status, 'succeeded', 120_000), 'succeeded')
+  const reuseDone = await runOf(reuseRun)
+  const reusePasses = reuseDone.steps.filter((s) => s.nodeId === 'review')
+  const idsOf = (p) => Object.values(p?.outputs?.agents ?? {}).map((a) => a.sessionId)
+  check('…both passes used the same two sessions', [reusePasses.length, idsOf(reusePasses[0]).length, JSON.stringify(idsOf(reusePasses[0])) === JSON.stringify(idsOf(reusePasses[1]))], [2, 2, true])
+  check('…the second pass says it reused both', reusePasses[1]?.inputs?.reused ?? null, ['luffy', 'franky'])
+  check('…the reviewers read the later-pass prompt', await until(async () => (await typed()).filter((l) => l.startsWith('Check the fixes again')).length >= 2, true, 30_000), true)
+  // Close sessions: both reviewers' tabs, once each across the two passes
+  check('…Close sessions closed both', reuseDone.steps.find((s) => s.nodeId === 'close')?.outputs ?? null, { closed: 2 })
+  const openIds = async () => (await project()).repositories.flatMap((r) => r.worktrees.flatMap((w) => w.sessions.map((s) => s.id)))
+  check('…and their tabs are gone', await until(async () => (await openIds()).filter((id) => idsOf(reusePasses[0]).includes(id)).length, 0, 15_000), 0)
+
   // ---- 8. W7c, Run quick button into an open Global tab: found by its title, the newest one an agent runs ------------
 
   check('the server offers the extras', sdk.welcome?.capabilities.includes('workflowExtras') ?? null, true)
@@ -1049,7 +1084,7 @@ try {
     return JSON.parse(r.content[0].text)
   }
   const catalog = await tool('describe_workflow_steps', {})
-  check('describe_workflow_steps lists every step kind', catalog.steps.length, 28)
+  check('describe_workflow_steps lists every step kind', catalog.steps.length, 29)
   check('…and the shell step in full', (await tool('describe_workflow_steps', { kinds: ['action.shell'] })).steps[0].ports, ['next'])
   const built = await tool('save_workflow', {
     workflow: {
