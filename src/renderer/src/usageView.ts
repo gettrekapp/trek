@@ -58,3 +58,9 @@ export function usageCards(entries: readonly AgentUsageEntry[], agents: readonly
     e.error !== undefined || (e.usage !== undefined && (e.usage.limits.length > 0 || e.usage.models.length > 0 || e.usage.note !== undefined))
   return entries.filter((e) => hasData(e) || agents === undefined || agents.some((a) => a.provider === e.provider && a.installed))
 }
+
+/** The oldest `checkedAt` among the entries (ms), or null when none has one or it does not parse */
+export function oldestChecked(entries: readonly Pick<AgentUsageEntry, 'checkedAt'>[]): number | null {
+  const times = entries.map((e) => (e.checkedAt ? Date.parse(e.checkedAt) : NaN)).filter(Number.isFinite)
+  return times.length > 0 ? Math.min(...times) : null
+}

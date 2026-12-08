@@ -1969,8 +1969,8 @@ test('agents.usage (AI usage page): every agent on in the project, its usage, an
   const { agents } = (await call('agents.usage', { projectId: s.projectId })).result
   // the registry's order, grok (off) left out
   assert.deepEqual(agents.map((a) => a.provider), builtinAgents().all().map((x) => x.id).filter((id) => id !== 'grok'))
-  assert.deepEqual(agents.find((a) => a.provider === 'claude'), { provider: 'claude', label: 'Claude', usage: someUsage(40) })
-  assert.deepEqual(agents.find((a) => a.provider === 'codex'), { provider: 'codex', label: 'Codex', error: "Codex's usage could not be read: logs locked" })
+  assert.deepEqual(agents.find((a) => a.provider === 'claude'), { provider: 'claude', label: 'Claude', usage: someUsage(40), checkedAt: new Date(s.clock.t).toISOString() })
+  assert.deepEqual(agents.find((a) => a.provider === 'codex'), { provider: 'codex', label: 'Codex', error: "Codex's usage could not be read: logs locked", checkedAt: new Date(s.clock.t).toISOString() })
   assert.deepEqual(agents.find((a) => a.provider === 'gemini'), { provider: 'gemini', label: 'Gemini' })
   assert.equal((await call('agents.usage', {})).error.code, 'BAD_REQUEST')
   assert.equal((await call('agents.usage', { projectId: 'nope' })).error.code, 'NOT_FOUND')
@@ -1996,6 +1996,20 @@ test('agents.usage: callers share one run, its answer is kept 2 minutes, an erro
   assert.equal((await ask()).usage.limits[0].usedPercent, 4, 'an error is not kept')
 })
 
+test('agents.usage: checkedAt is when the run settled; a kept answer keeps it, a new run gets a new one', async (t) => {
+  const s = setup(t, { agents: usageAgents({ claude: async () => someUsage(1) }) })
+  const { call } = v2(s)
+  const ask = async () => (await call('agents.usage', { projectId: s.projectId })).result.agents.find((a) => a.provider === 'claude')
+  const first = await ask()
+  assert.equal(first.checkedAt, new Date(s.clock.t).toISOString())
+  s.clock.t += 60_000
+  assert.equal((await ask()).checkedAt, first.checkedAt, 'within the TTL: the original time')
+  s.clock.t += 60_000
+  const later = await ask()
+  assert.equal(later.checkedAt, new Date(s.clock.t).toISOString())
+  assert.notEqual(later.checkedAt, first.checkedAt)
+})
+
 test('agents.usage: a hook past its time limit is that agent\'s error, and its signal is aborted', async (t) => {
   let aborted = false
   const s = setup(t, {
@@ -2019,7 +2033,7 @@ test('agents.usage: a hook\'s answer is cleaned (extra fields dropped); junk is 
   })
   const { call } = v2(s)
   const { agents } = (await call('agents.usage', { projectId: s.projectId })).result
-  assert.deepEqual(agents.find((a) => a.provider === 'claude'), { provider: 'claude', label: 'Claude', usage: { limits: [{ label: 'Weekly', usedPercent: 5 }], models: [], series: [] } })
+  assert.deepEqual(agents.find((a) => a.provider === 'claude'), { provider: 'claude', label: 'Claude', usage: { limits: [{ label: 'Weekly', usedPercent: 5 }], models: [], series: [] }, checkedAt: new Date(s.clock.t).toISOString() })
   assert.equal(agents.find((a) => a.provider === 'codex').error, "Codex's usage could not be read: the plugin returned no usage")
   assert.equal(agents.find((a) => a.provider === 'local').error, "Local's usage could not be read: the plugin returned no usage")
 })

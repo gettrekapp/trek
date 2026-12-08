@@ -2901,7 +2901,7 @@ config's is asked, and a redirect is refused. An agent the server lacks is
 fragment).
 
 `agents.usage {projectId}` (capability `agentUsage`) returns `{agents}`: one entry per agent on in
-the project, in `server.agents` order, `{provider, label, usage?, error?}`. `usage` is what the
+the project, in `server.agents` order, `{provider, label, usage?, error?, checkedAt?}`. `checkedAt` (ISO) is when the server's hook run finished, set with `usage` or `error`; a kept answer keeps its original time. `usage` is what the
 agent's plugin reads on the server's machine (every session's, Trek's or not):
 `limits` (`{label, usedPercent, resetsAt?, windowMs?}`, the plan limits its provider reports:
 Claude's from Claude Code's sign-in, Codex's from its session logs), `models` (`{model, fiveHour,

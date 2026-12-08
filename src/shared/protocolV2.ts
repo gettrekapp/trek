@@ -813,6 +813,8 @@ export interface AgentUsageEntry {
   label: string
   usage?: AgentUsage
   error?: string
+  /** ISO time the server's hook run finished (with `usage` or `error`); a kept answer keeps its original time */
+  checkedAt?: string
 }
 
 export interface ServerAgents {

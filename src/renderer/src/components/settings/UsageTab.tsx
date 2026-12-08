@@ -4,7 +4,7 @@ import { getBackend, subscribeBackend } from '../../backend'
 import type { AgentUsageEntry } from '../../../../shared/protocolV2'
 import type { AgentModelUsage, AgentUsage, AgentUsageLimit } from '../../../../shared/plugins/agents'
 import { chartLine, projectLimit } from '../../../../shared/usageProjection'
-import { barLevel, formatTokens, formatWhen, projectionText, usageCards } from '../../usageView'
+import { barLevel, formatTokens, formatWhen, oldestChecked, projectionText, usageCards } from '../../usageView'
 import { UsageChart } from './UsageChart'
 
 const REFRESH_MS = 60_000
@@ -59,6 +59,8 @@ export function UsageTab({ visible }: { visible: boolean }): React.JSX.Element {
   const cards = entries ? usageCards(entries, serverAgents?.agents) : []
   const glyphs = new Map((serverAgents?.agents ?? []).map((a) => [a.provider, a.glyph]))
 
+  const checked = (entries ? oldestChecked(cards) : null) ?? loadedAt
+
   return (
     <>
       <div className="usage-head">
@@ -67,7 +69,7 @@ export function UsageTab({ visible }: { visible: boolean }): React.JSX.Element {
           the pace so far this window continues.
         </p>
         <div className="usage-head-actions">
-          {loadedAt !== null && <span className="settings-desc">Checked {formatWhen(loadedAt, now)}</span>}
+          {checked !== null && <span className="settings-desc">Checked {formatWhen(checked, now)}</span>}
           <button
             type="button"
             className="btn btn-ghost btn-icon"

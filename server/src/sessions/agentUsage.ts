@@ -71,9 +71,9 @@ export class AgentUsageService {
     const entry = (async (): Promise<AgentUsageEntry> => {
       try {
         const clean = normalizeUsage(await Promise.race([hook, timeout]))
-        return clean ? { ...base, usage: clean } : failed('the plugin returned no usage')
+        return { ...(clean ? { ...base, usage: clean } : failed('the plugin returned no usage')), checkedAt: new Date(this.deps.now()).toISOString() }
       } catch (err) {
-        return failed(message(err))
+        return { ...failed(message(err)), checkedAt: new Date(this.deps.now()).toISOString() }
       } finally {
         clearTimeout(timer)
       }

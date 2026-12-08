@@ -2,7 +2,7 @@
 process.env.TZ = 'UTC'
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { barLevel, formatDuration, formatTokens, formatWhen, projectionText, usageCards } from '../src/renderer/src/usageView.ts'
+import { barLevel, formatDuration, formatTokens, formatWhen, oldestChecked, projectionText, usageCards } from '../src/renderer/src/usageView.ts'
 
 const NOW = Date.parse('2026-12-08T12:00:00.000Z')
 
@@ -64,4 +64,10 @@ test('usageCards: an agent without usage data shows only while it is installed',
   ]
   assert.deepEqual(usageCards(entries, agents).map((e) => e.provider), ['claude', 'codex', 'gemini', 'local', 'kimi'])
   assert.deepEqual(usageCards(entries, undefined).map((e) => e.provider), ['claude', 'codex', 'gemini', 'grok', 'local', 'kimi'])
+})
+
+test('oldestChecked: the oldest checkedAt, null when none', () => {
+  assert.equal(oldestChecked([]), null)
+  assert.equal(oldestChecked([{}, { checkedAt: 'junk' }]), null)
+  assert.equal(oldestChecked([{ checkedAt: '2026-12-08T12:00:00.000Z' }, {}, { checkedAt: '2026-12-08T11:00:00.000Z' }]), Date.parse('2026-12-08T11:00:00.000Z'))
 })
