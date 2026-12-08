@@ -1,7 +1,13 @@
 // Worker servers, home side (spec sections 1, 2, 5): every project's links to its workers, the
 // overlay ProjectState publishes (decorate), and attaching, detaching and re-attaching workers.
 // Routing wire calls to workers (the forwarder, route()) is added below in its own section.
+//
+// Security: a worker token is a full-access token on the worker (tokens carry no scope), kept only
+// in home's 0600 secrets file. `project.attachWorker` makes home connect out to whatever URL the
+// caller gives, with that token; any signed-in client can already do as much on this machine. Only
+// the wire dispatch context gets `workers`: MCP tools, workflows and automations never see it.
 import type { Project, ServerLoad, WorkerEntry } from '../../../src/shared/model/types'
+import type { Timers } from '../../../src/shared/client/socket.ts'
 import { codedError } from '../errors.ts'
 import type { ProjectState } from '../projects/state.ts'
 import type { SecretFile } from '../secrets.ts'
@@ -11,6 +17,8 @@ import { composeProject, ownershipIndex, type OwnershipIndex } from './overlay.t
 /** A worker's token in home's secrets file */
 export const workerSecretName = (workerId: string): string => `worker:${workerId}`
 
+/** How often home re-reads its own load while any project has workers */
+export const HOME_LOAD_POLL_MS = 15_000
 const MAX_URL = 2048
 const MAX_TOKEN = 512
 
@@ -20,15 +28,22 @@ export interface LinkHooks {
   onChange: () => void
   /** The worker's server name changed: saved to `Project.workers[].name` */
   onName: (name: string) => void
+  /** Another link of the same project already reached this serverId: its name (see LinkDeps.duplicateOf) */
+  duplicateOf: (serverId: string) => string | undefined
 }
 
 export interface HubDeps {
   projects: ProjectState
   secrets: SecretFile
-  /** Builds a link (WorkerLink in production; tests pass a fake). `token` is '' when none is stored. */
-  newLink: (projectId: string, entry: WorkerEntry, index: number, token: string, hooks: LinkHooks) => WorkerLink
-  /** This server's own load, published as `homeLoad` and used by Auto */
+  /**
+   * Builds a link (WorkerLink in production; tests pass a fake). `token` is '' when none could be
+   * read; `noTokenMessage` then says why (the link's needs-auth message).
+   */
+  newLink: (projectId: string, entry: WorkerEntry, index: number, token: string, hooks: LinkHooks, noTokenMessage?: string) => WorkerLink
+  /** This server's own load, published as `homeLoad` and used by Auto; read every HOME_LOAD_POLL_MS while any project has workers */
   homeLoad: () => ServerLoad
+  /** For the home load poll (default: real timers, unref'd) */
+  timers?: Pick<Timers, 'setInterval' | 'clearInterval'>
   /** Called after a link change republished its project: home's attention topic reads decorated projects */
   refreshAttention: () => void
 }
@@ -54,6 +69,17 @@ function sameUrl(a: string, b: string): boolean {
   }
 }
 
+const unrefTimers: Pick<Timers, 'setInterval' | 'clearInterval'> = {
+  setInterval: (fn, ms) => {
+    const h = setInterval(fn, ms)
+    h.unref()
+    return h
+  },
+  clearInterval: (h) => clearInterval(h as ReturnType<typeof setInterval>)
+}
+
+const sameLoad = (a: ServerLoad, b: ServerLoad): boolean => a.runningAgents === b.runningAgents && a.loadavg1 === b.loadavg1 && a.cpus === b.cpus
+
 function checkToken(token: string): void {
   if (token === '' || token.length > MAX_TOKEN) throw codedError('BAD_REQUEST', `token must be 1 to ${MAX_TOKEN} characters`)
 }
@@ -67,9 +93,14 @@ export class WorkerHub {
   private nextIndex = 1
   /** Each project's ownership index, as of its last publish */
   private readonly indexes = new Map<string, OwnershipIndex>()
+  private readonly timers: Pick<Timers, 'setInterval' | 'clearInterval'>
+  /** Home's load as last read; publishes use it, so a republish alone never changes it */
+  private homeLoad: ServerLoad | undefined
+  private loadTimer: unknown = null
 
   constructor(deps: HubDeps) {
     this.deps = deps
+    this.timers = deps.timers ?? unrefTimers
     for (const p of deps.projects.all()) for (const w of p.workers ?? []) this.startLink(p.id, w)
     // Republishes every project through the overlay (the boot publishes ran undecorated).
     deps.projects.setDecorator((p) => this.decorate(p))
@@ -77,10 +108,16 @@ export class WorkerHub {
 
   /** The project as published: its workers' rows appended, `workerStatus` and `homeLoad` set. */
   decorate(project: Project): Project {
-    const links = this.links.get(project.id)
-    const views = links ? [...links.values()].map((l) => l.view()) : []
+    if (!project.workers?.length) {
+      this.indexes.delete(project.id)
+      return project
+    }
+    // Only saved entries show: during a detach the entry goes before its link is stopped.
+    const saved = new Set(project.workers.map((w) => w.id))
+    const views = this.linksOf(project.id).filter((l) => saved.has(l.entry.id)).map((l) => l.view())
     this.indexes.set(project.id, ownershipIndex(views))
-    return composeProject(project, views, project.workers?.length ? this.deps.homeLoad() : undefined)
+    this.homeLoad ??= this.deps.homeLoad()
+    return composeProject(project, views, this.homeLoad)
   }
 
   /** The decorated user-visible projects, for home's attention topic */
@@ -134,12 +171,13 @@ export class WorkerHub {
 
   detach(projectId: string, workerId: string): void {
     this.requireEntry(projectId, workerId)
-    this.stopLink(projectId, workerId)
+    // The entry goes first: if saving fails, the link and the token stay as they were.
     this.deps.projects.apply(projectId, (d) => {
       const rest = (d.workers ?? []).filter((w) => w.id !== workerId)
       if (rest.length) d.workers = rest
       else delete d.workers
     })
+    this.stopLink(projectId, workerId)
     this.deps.secrets.set(workerSecretName(workerId), null)
     this.changed(projectId)
   }
@@ -155,6 +193,7 @@ export class WorkerHub {
     this.changed(projectId)
   }
 
+  /** Saved on the entry only: Auto (Task 8) reads `accepting` from `project.workers`, never from a link's copy of the entry. */
   setAccepting(projectId: string, workerId: string, accepting: boolean): void {
     this.deps.projects.apply(projectId, (d) => {
       const w = (d.workers ?? []).find((x) => x.id === workerId)
@@ -173,6 +212,7 @@ export class WorkerHub {
   /** Server shutdown */
   closeAll(): void {
     for (const projectId of [...this.links.keys()]) this.forgetProject(projectId)
+    this.stopLoadPoll()
   }
 
   // ── Routing (forwarder, pty relay) goes here: route(method, params, sink) ──
@@ -184,16 +224,56 @@ export class WorkerHub {
   }
 
   private startLink(projectId: string, entry: WorkerEntry): void {
-    const token = this.deps.secrets.get(workerSecretName(entry.id)) ?? ''
+    let token = ''
+    let noTokenMessage: string | undefined
+    try {
+      token = this.deps.secrets.get(workerSecretName(entry.id)) ?? ''
+    } catch (err) {
+      // A corrupt secrets file must not stop the server: the link waits for a re-attach.
+      noTokenMessage = `the secrets file cannot be read: ${(err as Error).message}`
+      console.warn(`[workers] worker ${entry.id}: ${noTokenMessage}`)
+    }
     const index = this.nextIndex++
-    const link = this.deps.newLink(projectId, { ...entry }, index, token, {
+    const hooks: LinkHooks = {
       onChange: () => this.changed(projectId),
-      onName: (name) => this.saveName(projectId, entry.id, name)
-    })
+      onName: (name) => this.saveName(projectId, entry.id, name),
+      duplicateOf: (serverId) => this.duplicateOf(projectId, entry.id, serverId)
+    }
+    const link = this.deps.newLink(projectId, { ...entry }, index, token, hooks, noTokenMessage)
     let map = this.links.get(projectId)
     if (!map) this.links.set(projectId, (map = new Map()))
     map.set(entry.id, link)
     this.byIndex.set(index, link)
+    this.startLoadPoll()
+  }
+
+  /** Another live link of this project that reached `serverId` (one worker under two URLs): its name. */
+  private duplicateOf(projectId: string, workerId: string, serverId: string): string | undefined {
+    if (!serverId) return undefined
+    for (const [id, link] of this.links.get(projectId) ?? []) {
+      if (id === workerId || link.serverId !== serverId) continue
+      const view = link.view()
+      if (view.status.state !== 'incompatible') return view.name
+    }
+    return undefined
+  }
+
+  /** Re-reads home's load while any project has links; a change republishes those projects. */
+  private startLoadPoll(): void {
+    if (this.loadTimer !== null) return
+    this.homeLoad = undefined // read afresh by the next publish
+    this.loadTimer = this.timers.setInterval(() => {
+      const next = this.deps.homeLoad()
+      if (this.homeLoad && sameLoad(this.homeLoad, next)) return
+      this.homeLoad = next
+      for (const [projectId, map] of this.links) if (map.size > 0) this.changed(projectId)
+    }, HOME_LOAD_POLL_MS)
+  }
+
+  private stopLoadPoll(): void {
+    if (this.loadTimer === null) return
+    this.timers.clearInterval(this.loadTimer)
+    this.loadTimer = null
   }
 
   private stopLink(projectId: string, workerId: string): void {
@@ -201,8 +281,10 @@ export class WorkerHub {
     const link = map?.get(workerId)
     if (!map || !link) return
     map.delete(workerId)
+    if (map.size === 0) this.links.delete(projectId)
     this.byIndex.delete(link.index)
     link.close()
+    if (this.links.size === 0) this.stopLoadPoll()
   }
 
   private saveName(projectId: string, workerId: string, name: string): void {

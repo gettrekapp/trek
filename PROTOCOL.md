@@ -2599,7 +2599,9 @@ the project topic and routes calls for them. Both home and the worker must adver
 its own connection; the worker creates a named token (`worker-<homeName slug>`, full access) and
 returns `{token, name}`, the plaintext once. The client then calls
 `project.attachWorker {projectId, url, token}` on home, which stores the token in its 0600 secrets
-(keyed by the worker id), saves the entry and connects; the answer is `{workerId}`. On each
+(keyed by the worker id), saves the entry and connects; the answer is `{workerId}`. The token is a full-access token on the
+worker, and home connects out to the URL as given: only a signed-in client of home can ask it to, and agents'
+MCP tools, workflows and automations cannot attach, detach or route through workers. On each
 connection home calls `worker.bind {homeServerId, homeProjectId, homeProjectName, repos: [{repoId, origin}]}`
 on the worker. The worker creates, or reuses (same `workerOf`), a project holding, for each home repository,
 the registered repo whose origin names the same repository (`normalizeOrigin`), and answers
@@ -2607,7 +2609,8 @@ the registered repo whose origin names the same repository (`normalizeOrigin`), 
 worker: nothing for it is placed there. `project.detachWorker {projectId, workerId}` disconnects, drops
 the overlay and the token; the worktrees stay on the worker, and attaching again brings them back.
 The worker's token is not revoked by it. `project.setWorker {projectId, workerId, accepting}` sets
-whether Auto may place new worktrees there. `project.reattachWorker {projectId, workerId, token}` replaces
+whether Auto may place new worktrees there. A second entry that reaches a server already attached under
+another URL (the same serverId) stays `incompatible` ("already attached as <name>") and never binds. `project.reattachWorker {projectId, workerId, token}` replaces
 a worker's stored token (after `needs-auth`, with one newly minted on the worker) and reconnects with it;
 the answer is `null`, and an unknown worker is `NOT_FOUND`.
 

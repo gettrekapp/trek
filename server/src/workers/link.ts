@@ -27,6 +27,12 @@ export interface LinkDeps {
   onChange: () => void
   /** The worker's server name changed (from a welcome): the hub saves it to `Project.workers` */
   onName?: (name: string) => void
+  /**
+   * The name of another link of the same home project that already reached this worker's server
+   * (the same serverId under another URL), or undefined. Asked on each welcome, before binding:
+   * a duplicate goes 'incompatible' and never binds.
+   */
+  duplicateOf?: (serverId: string) => string | undefined
 }
 
 export class WorkerLink {
@@ -51,8 +57,11 @@ export class WorkerLink {
   private retryTimer: unknown = null
   private retryDelay = BIND_RETRY_MIN_MS
   private closed = false
+  /** The worker's serverId, from its last welcome */
+  private workerServerId: string | null = null
 
-  constructor(entry: WorkerEntry, index: number, token: string, deps: LinkDeps) {
+  /** `noTokenMessage`: the needs-auth message when `token` is '' (default: no token stored). */
+  constructor(entry: WorkerEntry, index: number, token: string, deps: LinkDeps, noTokenMessage?: string) {
     this.entry = entry
     this.index = index
     this.deps = deps
@@ -65,10 +74,15 @@ export class WorkerLink {
     this.conn.on('welcome', (w) => void this.onWelcome(w))
     this.conn.on('event', (e) => this.onEvent(e))
     if (token === '') {
-      this.status = { state: 'needs-auth', message: 'no token stored for this worker' }
+      this.status = { state: 'needs-auth', message: noTokenMessage ?? 'no token stored for this worker' }
       return
     }
     this.conn.connect()
+  }
+
+  /** The worker's serverId as its last welcome gave it; null before the first */
+  get serverId(): string | null {
+    return this.workerServerId
   }
 
   /** The worker's project id, once bound */
@@ -144,6 +158,9 @@ export class WorkerLink {
     this.stopLoad()
     if (w.serverId === this.deps.homeServerId) return this.setIncompatible('this is the home server')
     if (!w.capabilities.includes(CAPABILITY.worker)) return this.setIncompatible('this server is too old for worker servers')
+    this.workerServerId = w.serverId
+    const other = this.deps.duplicateOf?.(w.serverId)
+    if (other !== undefined) return this.setIncompatible(`already attached as ${other}`)
     if (w.serverName && w.serverName !== this.name) {
       this.name = w.serverName
       this.deps.onName?.(w.serverName)

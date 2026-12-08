@@ -286,23 +286,27 @@ export function startServer(
 
   // Worker servers, home side: a link to each project's workers, their worktrees in its topic.
   // Tokens live in the server's secrets file (beside its config, as the plugins' and push's).
-  const workers = options.workers === false
+  // A link tells a worker home's serverId (main.ts sets it before starting): without one, no hub.
+  const homeServerId = store.config.serverId ?? ''
+  if (options.workers !== false && !homeServerId) console.warn('[workers] this server has no serverId: worker servers are off')
+  const workers = options.workers === false || !homeServerId
     ? undefined
     : new WorkerHub({
         projects,
         secrets: createSecretFile(secretsPathFor(store.path)),
         homeLoad: () => serverLoad(projects.all()),
         refreshAttention: () => sessions.refreshAttention(),
-        newLink: (projectId, entry, index, token, hooks) =>
+        newLink: (projectId, entry, index, token, hooks, noTokenMessage) =>
           new WorkerLink(entry, index, token, {
-            homeServerId: store.config.serverId ?? '',
+            homeServerId,
             homeProjectId: projectId,
             homeProject: () => projects.require(projectId),
             originOf: (repo) => readOrigin(repo.path),
             connect: (url, tk) => new ServerConnection({ url, token: tk, createSocket: globalSocketFactory, client: 'trek-server', clientVersion: daemonVersion }),
             onChange: hooks.onChange,
-            onName: hooks.onName
-          })
+            onName: hooks.onName,
+            duplicateOf: hooks.duplicateOf
+          }, noTokenMessage)
       })
 
   // Workflows' event triggers (W3a): set below, once the engine exists. Declared before the PR watcher,
