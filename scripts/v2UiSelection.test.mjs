@@ -105,3 +105,11 @@ test('the reporter sends the first selection, skips a repeat, sends a change, an
   reporter.report({ worktreeId: 'w2', sessionId: null })
   assert.equal(sent.length, 3, 'a forced send is remembered as the last sent')
 })
+
+test("a worker server's worktree is reported as nothing selected: home refuses ui.report naming it (reason worker)", () => {
+  const onWorker = ids({ worktrees: { [PRIMARY]: { repoId: 'r1', worktreeId: 'wm' }, w2: { repoId: 'r1', worktreeId: 'w2', worker: true } } })
+  assert.deepEqual(selectionOf(state(), onWorker), { worktreeId: null, sessionId: null })
+  assert.deepEqual(selectionOf(state({ activeTerminal: {} }), onWorker), { worktreeId: null, sessionId: null })
+  // Home's own rows are reported as before.
+  assert.deepEqual(selectionOf(state({ activeWorktreeId: PRIMARY, selected: { path: '/r' } }), onWorker), { worktreeId: 'wm', sessionId: 'sm' })
+})

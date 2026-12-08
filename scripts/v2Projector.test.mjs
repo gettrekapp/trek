@@ -689,3 +689,9 @@ test("worker servers: an offline worker's session keeps its status with no pty a
   // Home's own sessions are untouched.
   assert.equal(Object.hasOwn(off.slice.terminals.s1, 'workerOffline'), false)
 })
+
+test("worker servers: the id map marks a worker row's worktree (worker: true); home's rows have no worker key", () => {
+  const { ids } = projectV2(workerFixture(false))
+  assert.deepEqual(ids.worktrees['w-remote'], { repoId: 'r1', worktreeId: 'w-remote', worker: true })
+  for (const [id, ref] of Object.entries(ids.worktrees)) if (id !== 'w-remote') assert.equal(Object.hasOwn(ref, 'worker'), false, id)
+})

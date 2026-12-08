@@ -49,6 +49,8 @@ export function legacyStatus(session: Session): TerminalStatus {
 export interface V2WorktreeRef {
   repoId: string
   worktreeId: string
+  /** On a worker server (worker servers): home refuses some calls naming it, `ui.report` among them */
+  worker?: true
 }
 
 export interface V2SessionRef {
@@ -291,7 +293,7 @@ export function projectV2(project: Project, options: ProjectionOptions = {}): V2
     ids.worktreeByPath[repo.path] = primaryWorktreeId(repo.id)
     for (const worktree of repo.worktrees) {
       const legacyId = legacyWorktreeId(repo.id, worktree)
-      ids.worktrees[legacyId] = { repoId: repo.id, worktreeId: worktree.id }
+      ids.worktrees[legacyId] = { repoId: repo.id, worktreeId: worktree.id, ...(worktree.server ? { worker: true as const } : {}) }
       ids.legacyByWorktree[worktree.id] = legacyId
       ids.worktreeByPath[worktree.path] = legacyId
       rows.push(gitRow(repo.id, worktree))
