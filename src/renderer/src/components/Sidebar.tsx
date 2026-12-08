@@ -46,6 +46,7 @@ import {
 import { WorktreeHoverCard, type HoverCardProps } from './WorktreeHoverCard'
 import { useWorktreeWorkflowRun } from './useWorktreeWorkflowRun'
 import { workflowsForWorktree } from '../workflows'
+import { rowServer } from '../v2/workers'
 import { sameWorktree, worktreeKey } from '../../../shared/types'
 import {
   UNTAGGED,
@@ -405,6 +406,8 @@ export function Sidebar({ worktrees, onAdd }: Props): React.JSX.Element {
         (info.isMain && selected?.path === repo.path))
     // A worktree git no longer lists on the server: it can only be deleted (Notes for 3c-2 #9).
     const missing = !!info.prunable
+    // Worker servers: the server badge on a worker's row (null on home's own rows)
+    const server = rowServer(info)
     // What takes over the second line: the row says why it wants the user, not that it does.
     // Only look the row's server id up when some run waits at all
     const rowWorkflow = pendingCount > 0 ? rowWorkflowDecisions(pendingDecisions, getBackend().plugins.worktreeId(info.path)) : []
@@ -420,14 +423,14 @@ export function Sidebar({ worktrees, onAdd }: Props): React.JSX.Element {
       dot === 'done' || dot === 'attention' || reason?.kind === 'decision' || reason?.kind === 'workflow' || reason?.kind === 'notice'
     return {
       repo, instance, order, loaded, rowDecisions, rowWorkflow, dormant, dot, name, prefix, git, tag, rowCustomTags,
-      ticket, ticketInfo, pullRequest, prNotice, isSelected, missing, reason, unseen
+      ticket, ticketInfo, pullRequest, prNotice, isSelected, missing, reason, unseen, server
     }
   }
 
   const renderRow = (info: GitWorktreeInfo): React.JSX.Element => {
     const {
       instance, order, loaded, dormant, dot, name, git, tag, rowCustomTags, ticket, ticketInfo,
-      pullRequest, isSelected, missing, reason, unseen, rowWorkflow
+      pullRequest, isSelected, missing, reason, unseen, rowWorkflow, server
     } = rowModel(info)
     const key = worktreeKey(info)
     const dropClass =
@@ -439,7 +442,7 @@ export function Sidebar({ worktrees, onAdd }: Props): React.JSX.Element {
     return (
       <div
         key={key}
-        className={`wt-row ${isSelected ? 'selected' : ''} ${unseen ? 'unseen' : ''} ${dot === 'dormant' ? 'dormant' : ''} ${missing ? 'missing' : ''} ${view.compact ? 'compact' : ''} ${tagHidden.has(key) ? 'tag-hidden' : ''} ${dragKey === key ? 'dragging' : ''} ${dropClass}`}
+        className={`wt-row ${isSelected ? 'selected' : ''} ${unseen ? 'unseen' : ''} ${dot === 'dormant' ? 'dormant' : ''} ${missing ? 'missing' : ''} ${server?.offline ? 'worker-offline' : ''} ${view.compact ? 'compact' : ''} ${tagHidden.has(key) ? 'tag-hidden' : ''} ${dragKey === key ? 'dragging' : ''} ${dropClass}`}
         // Attention first is a view of the list, not an order: rows only drag in the manual order.
         draggable={!offline && view.sort === 'manual'}
         onMouseEnter={(e) => showCardSoon(key, e.currentTarget)}
@@ -466,9 +469,10 @@ export function Sidebar({ worktrees, onAdd }: Props): React.JSX.Element {
         }}
         onDragEnd={endDrag}
         onClick={() => selectWorktree({ path: info.path }, instance?.id)}
-        // Right-click: run a workflow on it (a worktree with no branch, or one git no longer lists, has nothing to run)
+        // Right-click: run a workflow on it (a worktree with no branch, or one git no longer lists, has nothing to run;
+        // workflows can't act on a worker server's worktrees yet)
         onContextMenu={(e) => {
-          if (!features.workflows || !info.branch || missing) return
+          if (!features.workflows || !info.branch || missing || info.worker) return
           e.preventDefault()
           hideCard()
           setRowMenu({ info, x: Math.min(e.clientX, window.innerWidth - 200), y: Math.min(e.clientY, window.innerHeight - 120), open: false })
@@ -487,6 +491,11 @@ export function Sidebar({ worktrees, onAdd }: Props): React.JSX.Element {
               <span className="wt-name">{name}</span>
             </span>
             {info.isMain && <span className="primary-tag">primary</span>}
+            {server && (
+              <span className={`wt-server${server.offline ? ' offline' : ''}`} title={server.title}>
+                ⛰ {server.name}
+              </span>
+            )}
             {/* A compact row has no second line, so its PR number moves up beside the git marks */}
             {view.compact && !reason && pullRequest && <span className="wt-compact-pr">{pullRequestLabel(pullRequest)}</span>}
             {git && (
@@ -595,6 +604,7 @@ export function Sidebar({ worktrees, onAdd }: Props): React.JSX.Element {
       path: info.path,
       isMain: !!info.isMain,
       missing: m.missing,
+      server: m.server?.title,
       tags: [...(m.tag ? [m.tag] : []), ...m.rowCustomTags],
       ticket:
         m.ticket && m.ticketInfo

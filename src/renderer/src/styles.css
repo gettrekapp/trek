@@ -610,6 +610,10 @@ button:disabled {
   color: var(--danger);
 }
 
+.wt-card-server {
+  color: var(--text-muted);
+}
+
 .wt-card-tags {
   display: flex;
   flex-wrap: wrap;
@@ -982,6 +986,27 @@ button:disabled {
   font-size: inherit;
   font-weight: 400;
   line-height: inherit;
+}
+
+/* Worker servers: which server a worker's row lives on; struck through while that server is offline */
+.wt-server {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 10em;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--text-muted);
+  font-size: 10.5px;
+}
+
+.wt-server.offline {
+  opacity: 0.6;
+  text-decoration: line-through;
+}
+
+.wt-row.worker-offline .wt-main {
+  opacity: 0.6;
 }
 
 /* Ahead/behind counts, after a neutral dot when there is uncommitted work */
