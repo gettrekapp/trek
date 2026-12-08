@@ -369,6 +369,10 @@ export function agentProblem(value: unknown): string | null {
     if (typeof d?.launch !== 'function' || typeof d.reply !== 'function') return 'has a decide without launch and reply functions'
   }
   if (a.activity !== undefined && typeof (a.activity as Partial<AgentActivity> | null)?.watch !== 'function') return 'has an activity without a watch function'
+  if (a.transcript !== undefined) {
+    const t = a.transcript as Partial<AgentTranscript> | null
+    if (typeof t?.file !== 'function' || typeof t.digest !== 'function') return 'has a transcript without file and digest functions'
+  }
   if (a.history !== undefined) {
     const history = a.history as Partial<AgentHistory> | null
     if (typeof history?.migrate !== 'function') return 'has a history without a migrate function'

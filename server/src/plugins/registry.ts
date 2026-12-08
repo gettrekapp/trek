@@ -18,7 +18,7 @@ import {
   type PluginSettingValues
 } from '../../../src/shared/plugins/manifest.ts'
 import { agentProblem, type AgentProvider } from '../../../src/shared/plugins/agents.ts'
-import type { PluginHandler, PluginInstance, PluginStreamHandler, PluginMcpTool, PluginWorktree, PrServerProvider, ServerPlugin, ServerPluginHost, Speaker, TicketWriter, WorktreeLifecycle } from '../../../src/shared/plugins/server.ts'
+import { pluginError, type PluginHandler, type PluginInstance, type PluginStreamHandler, type PluginMcpTool, type PluginWorktree, type PrServerProvider, type ServerPlugin, type ServerPluginHost, type Speaker, type TicketWriter, type WorktreeLifecycle } from '../../../src/shared/plugins/server.ts'
 import type { TicketProvider } from '../../../src/shared/plugins/tickets.ts'
 import type { DecisionProvider } from '../../../src/shared/plugins/decisions.ts'
 import type { ActivityEvent } from '../../../src/shared/plugins/activity.ts'
@@ -33,6 +33,7 @@ import { findSession } from '../sessions/locate.ts'
 import { commandFromEnv, runCommand, spawnCommand, SPAWN_KILL_GRACE_MS } from './run.ts'
 import { realOrResolved } from '../repos.ts'
 import { pluginRepo, pluginWorktree, pluginWorktreeIn } from './worktrees.ts'
+import type { SessionAccess } from './sessionAccess.ts'
 import { anyBusy, busyReason } from '../teardown/teardown.ts'
 import type { TopicHub } from '../topicHub'
 
@@ -103,6 +104,8 @@ export interface PluginRegistryOptions {
   importFrom?: string
   /** Core's activity feed (campsite part 2): what host.onActivity hears */
   activity?: { subscribe(listener: (event: ActivityEvent) => void): () => void }
+  /** Plugins' session access (learn plugin): unset in tests and on servers without sessions */
+  sessionAccess?: SessionAccess
 }
 
 /** A plugin's worktree lifecycle, with the id its items are namespaced by (plugins E1). */
@@ -419,6 +422,12 @@ export function createPluginRegistry(options: PluginRegistryOptions): PluginRegi
         if (typeof terminalId !== 'string' || !terminalId) throw codedError('BAD_REQUEST', 'terminalId is required')
         const found = findSession(options.projects.require(projectId), terminalId)
         return { sessionId: found.session.id, global: !found.worktree, worktreeId: found.worktree?.id ?? null }
+      },
+      worktreeSessions: (projectId, worktreeId) => options.sessionAccess?.worktreeSessions(projectId, worktreeId) ?? [],
+      agentTranscript: async (provider, cwd, agentSessionId) => (options.sessionAccess ? options.sessionAccess.agentTranscript(provider, cwd, agentSessionId) : null),
+      startGlobalSession: (projectId, p) => {
+        if (!options.sessionAccess) throw pluginError('NOT_CONFIGURED', 'This server runs no sessions')
+        return options.sessionAccess.startGlobalSession(projectId, p)
       },
       projectName: (projectId) => options.projects.require(projectId).name,
       worktrees: (projectId) => options.projects.require(projectId).repositories.flatMap((r) => r.worktrees.map((w) => pluginWorktree(r, w))),

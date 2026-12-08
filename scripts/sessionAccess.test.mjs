@@ -1,0 +1,63 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { createSessionAccess } from '../server/src/plugins/sessionAccess.ts'
+
+// History events' `at` is epoch ms (HistoryEvent); the host answers ISO times
+const project = {
+  id: 'p1',
+  globalSessions: [],
+  repositories: [{
+    id: 'r1', path: '/repo',
+    worktrees: [{ id: 'w1', path: '/repo-wt', branch: 'feat/x', sessions: [
+      { id: 't-live', title: 'Live one', agentSessionId: 'a-live', llm: { provider: 'claude' } }
+    ] }]
+  }]
+}
+const projects = { require: (id) => { if (id !== 'p1') throw new Error('no'); return project } }
+const history = {
+  feed: (_projectId, opts) => {
+    assert.deepEqual([opts.types, opts.repoId, opts.branch], [['session'], 'r1', 'feat/x'])
+    return { events: [
+      { id: 'e3', at: Date.parse('2026-12-08T03:00:00Z'), kind: 'session.started', subject: { type: 'session', id: 't-live', name: 'Live one' } },
+      { id: 'e2', at: Date.parse('2026-12-08T02:00:00Z'), kind: 'session.closed', subject: { type: 'session', id: 't-old', name: 'Old' } },
+      { id: 'e1', at: Date.parse('2026-12-08T01:00:00Z'), kind: 'session.started', subject: { type: 'session', id: 't-old', name: 'Old' } }
+    ], more: false }
+  }
+}
+
+test('worktreeSessions: live ones (with agent id and provider), then ended ones from history, no duplicates', () => {
+  const access = createSessionAccess({ projects, history, sessions: () => undefined, providers: () => [] })
+  assert.deepEqual(access.worktreeSessions('p1', 'w1'), [
+    { terminalId: 't-live', agentSessionId: 'a-live', provider: 'claude', title: 'Live one', startedAt: '2026-12-08T03:00:00.000Z', live: true },
+    { terminalId: 't-old', agentSessionId: null, provider: null, title: 'Old', startedAt: '2026-12-08T01:00:00.000Z', live: false }
+  ])
+})
+
+test('worktreeSessions without history: live ones only', () => {
+  const access = createSessionAccess({ projects, history: undefined, sessions: () => undefined, providers: () => [] })
+  assert.equal(access.worktreeSessions('p1', 'w1').length, 1)
+})
+
+test('agentTranscript: the named provider, else each provider in order; null when none finds it', async () => {
+  const providers = [
+    { id: 'codex' },
+    { id: 'claude', transcript: { file: async (cwd, id) => (id === 'a1' ? `${cwd}/${id}.jsonl` : null), digest: (t) => `D:${t}` } }
+  ]
+  const access = createSessionAccess({ projects, history: undefined, sessions: () => undefined, providers: () => providers })
+  const found = await access.agentTranscript(null, '/repo-wt', 'a1')
+  assert.deepEqual([found.provider, found.file, found.digest('x')], ['claude', '/repo-wt/a1.jsonl', 'D:x'])
+  assert.equal(await access.agentTranscript('codex', '/repo-wt', 'a1'), null)
+  assert.equal(await access.agentTranscript(null, '/repo-wt', 'nope'), null)
+})
+
+test('startGlobalSession: starts a Global session with title + first message, records it; NOT_CONFIGURED without sessions', () => {
+  const calls = []
+  const sessions = { start: (p, o) => { calls.push([p, o]); return { sessionId: 't-new', ptyId: 'x' } } }
+  const recorded = []
+  const access = createSessionAccess({ projects, history: { feed: history.feed, record: () => {} }, sessions: () => sessions, providers: () => [], recordStarted: (id) => recorded.push(id) })
+  assert.deepEqual(access.startGlobalSession('p1', { title: 'Learn: feat/x', prompt: 'Go' }), { terminalId: 't-new' })
+  assert.deepEqual(calls[0][0], { projectId: 'p1', worktreeId: null, title: 'Learn: feat/x', initialMessage: 'Go', cols: 120, rows: 32 })
+  assert.deepEqual(recorded, ['t-new'])
+  const none = createSessionAccess({ projects, history: undefined, sessions: () => undefined, providers: () => [] })
+  assert.throws(() => none.startGlobalSession('p1', { title: 't', prompt: 'p' }), (e) => e.code === 'NOT_CONFIGURED')
+})
