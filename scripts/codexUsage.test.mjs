@@ -179,7 +179,7 @@ test('the hook words its note like Claude\'s', async () => {
   assert.equal((await hook({})).note, '2 log locations could not be read')
 })
 
-test('scan: date folders older than a week are not walked; other names are', async () => {
+test('scan: a rollout in an old date folder with a fresh mtime is read (resumed sessions append there)', async () => {
   await withRoot(async (root) => {
     mkdirSync(join(root, '2020', '01', '01'), { recursive: true })
     writeFileSync(join(root, '2020', '01', '01', 'rollout-old.jsonl'), rollout(10, 9))
@@ -187,10 +187,8 @@ test('scan: date folders older than a week are not walked; other names are', asy
     writeFileSync(join(root, 'misc', 'rollout-x.jsonl'), rollout(10, 3))
     mkdirSync(join(root, '2026', '12', '07'), { recursive: true })
     writeFileSync(join(root, '2026', '12', '07', 'rollout-new.jsonl'), rollout(10, 4))
-    mkdirSync(join(root, '2026', '11', '01'), { recursive: true })
-    writeFileSync(join(root, '2026', '11', '01', 'rollout-mid.jsonl'), rollout(10, 5))
     const scan = await createCodexScanner(() => root).scan(NOW)
-    assert.deepEqual(scan.records.map((r) => r.input).sort(), [3, 4])
+    assert.deepEqual(scan.records.map((r) => r.input).sort(), [3, 4, 9])
   })
 })
 

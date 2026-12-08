@@ -85,19 +85,6 @@ export function parseCodexRollout(text: string): CodexRollout {
   return { records, ...(limits ? { limits } : {}) }
 }
 
-const DAY_MS = 86_400_000
-
-/** When the date folder named by `parts` (YYYY, YYYY/MM, YYYY/MM/DD) ends; Infinity for any other folder, which is walked */
-function dateFolderEnd(parts: string[]): number {
-  const [y, m, d] = parts
-  if (parts.length > 3 || !/^\d{4}$/.test(y)) return Infinity
-  if (parts.length === 1) return Date.UTC(+y + 1, 0, 1)
-  if (!/^\d{2}$/.test(m) || +m < 1 || +m > 12) return Infinity
-  if (parts.length === 2) return Date.UTC(+y, +m, 1)
-  if (!/^\d{2}$/.test(d)) return Infinity
-  return Date.UTC(+y, +m - 1, +d + 1)
-}
-
 /** A limit that has reset, whose window has ended, or (with neither known) whose event is over 5 hours old */
 function staleLimit(l: AgentUsageLimit, at: number, now: number): boolean {
   if (l.resetsAt !== undefined) return Date.parse(l.resetsAt) <= now
@@ -129,22 +116,20 @@ export function createCodexScanner(
   const files = new Map<string, CachedRollout>()
   let running: Promise<CodexScan> | undefined
 
-  /** The .jsonl files under `dir` (`parts`: the YYYY/MM/DD names above it); an unreadable folder is one skipped file */
-  async function walk(dir: string, out: string[], parts: string[], now: number): Promise<number> {
+  /** The .jsonl files under `dir`; an unreadable folder is one skipped file. Date folders are not skipped by name: a resumed session appends to its rollout in the start date's folder, so the file's mtime decides. */
+  async function walk(dir: string, out: string[], top: boolean): Promise<number> {
     let entries
     try {
       entries = await readdir(dir, { withFileTypes: true })
     } catch (err) {
-      if (parts.length === 0) throw err
+      if (top) throw err
       return (err as NodeJS.ErrnoException)?.code === 'ENOENT' ? 0 : 1
     }
     let skipped = 0
     for (const entry of entries) {
       const path = join(dir, entry.name)
       if (entry.isDirectory()) {
-        const next = [...parts, entry.name]
-        if (dateFolderEnd(next) < now - WEEK_MS - DAY_MS) continue
-        skipped += await walk(path, out, next, now)
+        skipped += await walk(path, out, false)
       } else if (entry.isFile() && entry.name.endsWith('.jsonl')) out.push(path)
     }
     return skipped
@@ -168,7 +153,7 @@ export function createCodexScanner(
     const paths: string[] = []
     let skippedFiles: number
     try {
-      skippedFiles = await walk(root(), paths, [], now)
+      skippedFiles = await walk(root(), paths, true)
     } catch (err) {
       if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') {
         files.clear()
