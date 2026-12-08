@@ -240,12 +240,38 @@ test("home first: a worker row whose id is also one of home's routes home", () =
   assert.equal(route('stack.up', { worktreeId: 'hw' }), undefined, 'not refused either')
 })
 
-test('worker ptys: an unknown index is NOT_FOUND, a known one goes to the pty relay', async () => {
-  const { route, link } = setup()
+test('worker ptys: an unknown index is NOT_FOUND, a known one goes to its link\'s relay', async () => {
+  const { workers, link } = setup()
+  const calls = []
+  link.attachPty = async (ptyId, s) => (calls.push(['attach', ptyId, s]), { ptyId: `w${link.index}:${ptyId}`, cols: 80, rows: 24 })
+  link.detachPty = async (ptyId, s) => void calls.push(['detach', ptyId, s])
+  link.ptyRequest = async (method, ptyId, params, s) => (calls.push([method, ptyId, params, s]), null)
+  link.dropSink = (s) => calls.push(['drop', s])
+  const route = (method, params) => workers.route(method, params, sink)
   assert.equal((await route('pty.attach', { ptyId: 'w99:p9' })).error.code, 'NOT_FOUND')
-  const routed = await route('pty.write', { ptyId: `w${link.index}:p9`, data: 'x' })
-  assert.ok(routed, 'answered on home, never dispatched as a home pty')
-  assert.equal(route('pty.write', { ptyId: 'p1', data: 'x' }), undefined)
+  assert.equal(route('pty.write', { ptyId: 'p1', data: 'x' }), undefined, "home's own pty")
+  const id = `w${link.index}:p9`
+  assert.deepEqual(await route('pty.attach', { ptyId: id }), { ok: true, result: { ptyId: id, cols: 80, rows: 24 } })
+  assert.deepEqual(await route('pty.write', { ptyId: id, data: 'x' }), { ok: true, result: null })
+  assert.deepEqual(await route('pty.resize', { ptyId: id, cols: 90, rows: 20 }), { ok: true, result: null })
+  assert.deepEqual(await route('pty.detach', { ptyId: id }), { ok: true, result: null })
+  assert.equal((await route('pty.bogus', { ptyId: id })).error.code, 'NOT_FOUND')
+  workers.dropSink(sink)
+  assert.deepEqual(calls, [
+    ['attach', 'p9', sink],
+    ['pty.write', 'p9', { ptyId: id, data: 'x' }, sink],
+    ['pty.resize', 'p9', { ptyId: id, cols: 90, rows: 20 }, sink],
+    ['detach', 'p9', sink],
+    ['drop', sink]
+  ])
+  link.attachPty = async () => {
+    throw new ClientError('CONGESTED', 'busy')
+  }
+  assert.deepEqual(await route('pty.attach', { ptyId: id }), { ok: false, error: { code: 'CONGESTED', message: 'busy' } })
+  link.status = { state: 'offline' }
+  assert.equal((await route('pty.attach', { ptyId: id })).error.code, 'NOT_CONNECTED')
+  assert.deepEqual(await route('pty.detach', { ptyId: id }), { ok: true, result: null }, 'a detach from an offline worker still answers')
+  link.status = { state: 'connected' }
 })
 
 test('worktree.create auto: the least loaded eligible worker gets it, repo id rewritten, server dropped', async () => {

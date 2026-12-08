@@ -1164,6 +1164,8 @@ export function startServer(
       selections.forget(subscriber)
       // PTYs keep running — the client reattaches on its next connection.
       sessions.terminals.detachAll(terminal)
+      // Worker ptys it held through home: the last client of one detaches home on the worker.
+      workers?.dropSink(terminal)
     })
   })
 

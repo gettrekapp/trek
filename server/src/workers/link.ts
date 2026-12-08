@@ -3,8 +3,11 @@
 import { projectTopic } from '../../../src/shared/model/topics.ts'
 import type { Project, Repository, WorkerEntry, WorkerStatus } from '../../../src/shared/model/types'
 import { CAPABILITY } from '../../../src/shared/protocolV2.ts'
-import { TopicMirror, type ServerConnection, type ServerEvent, type StatusChange, type WelcomeInfo } from '../../../src/shared/client/index.ts'
+import { ClientError, TopicMirror, type ServerConnection, type ServerEvent, type StatusChange, type WelcomeInfo } from '../../../src/shared/client/index.ts'
 import type { WorkerView } from './overlay.ts'
+import { encodePtyId } from './ptyIds.ts'
+import type { TerminalSink } from '../sessions/terminalHost.ts'
+import { codedError } from '../errors.ts'
 import { pickWorkerSettings } from './settings.ts'
 
 export const LOAD_POLL_MS = 15_000
@@ -36,6 +39,20 @@ export interface LinkDeps {
   duplicateOf?: (serverId: string) => string | undefined
 }
 
+/** Home's clients of one worker pty (the relay, spec section 4) */
+interface RelayEntry {
+  /** Attached through home: live output, pty.exit and pty.resized */
+  attached: Set<TerminalSink>
+  /** Attaches in flight: the worker's replay for that attach, and live output */
+  pending: Set<TerminalSink>
+  /** The pty's attaches run one at a time */
+  queue: Promise<unknown>
+  /** Attaches queued or in flight */
+  waiting: number
+  /** Home is attached to the pty on the worker */
+  onWorker: boolean
+}
+
 export class WorkerLink {
   /** The link's own copy of the entry, as given; never mutated (the current name is `view().name`) */
   readonly entry: WorkerEntry
@@ -60,6 +77,8 @@ export class WorkerLink {
   private closed = false
   /** The worker's serverId, from its last welcome */
   private workerServerId: string | null = null
+  /** Worker pty id → home's clients attached to it through this link */
+  private readonly relays = new Map<string, RelayEntry>()
 
   /** `noTokenMessage`: the needs-auth message when `token` is '' (default: no token stored). */
   constructor(entry: WorkerEntry, index: number, token: string, deps: LinkDeps, noTokenMessage?: string) {
@@ -126,6 +145,7 @@ export class WorkerLink {
   close(): void {
     if (this.closed) return
     this.closed = true
+    this.clearRelays()
     this.nextGeneration()
     this.stopLoad()
     this.unsubscribe?.()
@@ -145,7 +165,98 @@ export class WorkerLink {
 
   private onEvent({ event, payload }: ServerEvent): void {
     if (this.closed) return
-    if (event === 'topic.ended') this.onTopicEnded(payload)
+    if (event === 'pty.data' || event === 'pty.exit' || event === 'pty.resized') this.relayEvent(event, payload)
+    else if (event === 'topic.ended') this.onTopicEnded(payload)
+  }
+
+  // ── The pty relay ──
+
+  /**
+   * One worker pty's event to home's clients, its id as home publishes it: a replay chunk only to
+   * the clients whose attach is in flight (the worker replays on each attach of home's one
+   * connection), anything else to every attached and pending client. Exit ends the entry.
+   */
+  private relayEvent(event: 'pty.data' | 'pty.exit' | 'pty.resized', payload: unknown): void {
+    const p = payload as { ptyId?: unknown; replay?: unknown } | null
+    if (!p || typeof p.ptyId !== 'string') return
+    const entry = this.relays.get(p.ptyId)
+    if (!entry) return
+    const out = { ...p, ptyId: encodePtyId(this.index, p.ptyId) }
+    const targets = event === 'pty.data' && p.replay === true ? [...entry.pending] : [...entry.attached, ...entry.pending]
+    for (const sink of targets) sink.send(event, out as never)
+    if (event === 'pty.exit') this.relays.delete(p.ptyId)
+  }
+
+  /**
+   * A home client attaches to worker pty `ptyId` (the worker's own id): home attaches on the worker
+   * (once per client attach, one at a time per pty, so each replay reaches only its own client).
+   * Resolves with the worker's PtyInfo, its id re-encoded.
+   */
+  attachPty(ptyId: string, sink: TerminalSink): Promise<unknown> {
+    let entry = this.relays.get(ptyId)
+    if (!entry) this.relays.set(ptyId, (entry = { attached: new Set(), pending: new Set(), queue: Promise.resolve(), waiting: 0, onWorker: false }))
+    const e = entry
+    e.waiting++
+    const run = async (): Promise<unknown> => {
+      try {
+        // The worker connection went while this attach waited its turn: its relays are gone.
+        if (this.relays.get(ptyId) !== e) throw new ClientError('NOT_CONNECTED', `worker ${this.name} is not connected`)
+        e.pending.add(sink)
+        const info = (await this.conn.request('pty.attach', { ptyId })) as unknown
+        if (this.relays.get(ptyId) === e) {
+          e.onWorker = true
+          // Not if the client detached while its attach was in flight
+          if (e.pending.has(sink)) e.attached.add(sink)
+        }
+        const i = info as { ptyId?: unknown } | null
+        return i && typeof i === 'object' && typeof i.ptyId === 'string' ? { ...i, ptyId: encodePtyId(this.index, i.ptyId) } : info
+      } finally {
+        e.pending.delete(sink)
+        e.waiting--
+        this.settle(ptyId, e)
+      }
+    }
+    const next = e.queue.then(run, run)
+    e.queue = next.catch(() => {})
+    return next
+  }
+
+  /** A home client detaches; when none is left, home detaches on the worker. */
+  async detachPty(ptyId: string, sink: TerminalSink): Promise<void> {
+    const entry = this.relays.get(ptyId)
+    if (!entry) return
+    entry.attached.delete(sink)
+    entry.pending.delete(sink)
+    await this.settle(ptyId, entry)
+  }
+
+  /** With no client attached or attaching: detach home on the worker (if attached there), and drop the entry once no attach waits. */
+  private async settle(ptyId: string, e: RelayEntry): Promise<void> {
+    if (this.relays.get(ptyId) !== e || e.attached.size > 0 || e.pending.size > 0) return
+    if (e.waiting === 0) this.relays.delete(ptyId)
+    if (!e.onWorker) return
+    e.onWorker = false
+    await this.conn.request('pty.detach', { ptyId }).catch(() => {})
+  }
+
+  /** `pty.write` / `pty.resize` from a home client attached to the pty, sent with the worker's id. */
+  ptyRequest(method: 'pty.write' | 'pty.resize', ptyId: string, params: Record<string, unknown>, sink: TerminalSink): Promise<unknown> {
+    if (!this.relays.get(ptyId)?.attached.has(sink)) return Promise.reject(codedError('BAD_REQUEST', 'attach to the pty first'))
+    return this.conn.request(method, { ...params, ptyId } as never)
+  }
+
+  /** A home client's connection closed: every worker pty it held. */
+  dropSink(sink: TerminalSink): void {
+    for (const [ptyId, entry] of [...this.relays]) if (entry.attached.has(sink) || entry.pending.has(sink)) void this.detachPty(ptyId, sink)
+  }
+
+  /**
+   * The worker connection dropped (or a new one began): its attaches are gone on the worker. Cleared
+   * silently: the worker's rows lose their ptys while offline, so clients detach, and attach again
+   * (a fresh replay) when the rows have them back.
+   */
+  private clearRelays(): void {
+    this.relays.clear()
   }
 
   private onStatus({ status, message }: StatusChange): void {
@@ -153,6 +264,7 @@ export class WorkerLink {
     // 'connected' comes just before the welcome, which binds; 'connecting' is a reconnect attempt
     // and keeps the state until it succeeds; 'closed' is only ever ours.
     if (status === 'connected' || status === 'connecting' || status === 'closed') return
+    this.clearRelays()
     this.nextGeneration()
     this.stopLoad()
     if (status === 'needs-auth') this.set({ state: 'needs-auth', message })
@@ -166,6 +278,7 @@ export class WorkerLink {
 
   private async onWelcome(w: WelcomeInfo): Promise<void> {
     if (this.closed) return
+    this.clearRelays()
     const generation = this.nextGeneration()
     this.stopLoad()
     if (w.serverId === this.deps.homeServerId) return this.setIncompatible('this is the home server')

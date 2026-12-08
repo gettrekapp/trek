@@ -655,3 +655,220 @@ test("worker.bind sends home's session settings; rebind binds again with the new
   assert.equal(conn.of('sub.subscribe').length, 1, 'the same project: no new subscription')
   assert.equal(conn.of('worker.bind').length, 2)
 })
+
+// ── Task 9: the pty relay ──
+
+function sink() {
+  const got = []
+  return { got, send: (event, payload) => got.push({ event, ...payload }), bufferedAmount: () => 0 }
+}
+const dataOf = (s) => s.got.filter((g) => g.event === 'pty.data').map((g) => `${g.data}${g.replay ? '(r)' : ''}`)
+
+test('the first client attach attaches on the worker and gets replay + live', async () => {
+  const { conn, link } = setup()
+  await bindUp(conn)
+  const a = sink()
+  const attaching = link.attachPty('p9', a)
+  await tick()
+  const req = conn.open('pty.attach')
+  assert.deepEqual(req.params, { ptyId: 'p9' })
+  conn.emitEvent('pty.data', { ptyId: 'p9', seq: 1, data: 'old', replay: true })
+  req.resolve({ ptyId: 'p9', cols: 80, rows: 24 })
+  assert.deepEqual(await attaching, { ptyId: 'w1:p9', cols: 80, rows: 24 })
+  conn.emitEvent('pty.data', { ptyId: 'p9', seq: 2, data: 'new' })
+  assert.deepEqual(dataOf(a), ['old(r)', 'new'])
+  assert.ok(a.got.every((g) => g.ptyId === 'w1:p9'))
+  conn.emitEvent('pty.data', { ptyId: 'other', seq: 1, data: 'x' })
+  assert.equal(a.got.length, 2, "another pty's output is not relayed")
+})
+
+test('a second client gets its own replay; the first sees live output only, in seq order', async () => {
+  const { conn, link } = setup()
+  await bindUp(conn)
+  const a = sink()
+  const b = sink()
+  const first = link.attachPty('p9', a)
+  const second = link.attachPty('p9', b)
+  await tick()
+  assert.equal(conn.of('pty.attach').length, 1, 'attaches are serialized per pty')
+  conn.emitEvent('pty.data', { ptyId: 'p9', seq: 1, data: 'old', replay: true })
+  conn.open('pty.attach').resolve({ ptyId: 'p9', cols: 80, rows: 24 })
+  await first
+  await tick()
+  assert.equal(conn.of('pty.attach').length, 2)
+  conn.emitEvent('pty.data', { ptyId: 'p9', seq: 1, data: 'old', replay: true })
+  conn.emitEvent('pty.data', { ptyId: 'p9', seq: 2, data: 'mid' })
+  conn.open('pty.attach').resolve({ ptyId: 'p9', cols: 80, rows: 24 })
+  await second
+  conn.emitEvent('pty.data', { ptyId: 'p9', seq: 3, data: 'new' })
+  assert.deepEqual(dataOf(a), ['old(r)', 'mid', 'new'])
+  assert.deepEqual(dataOf(b), ['old(r)', 'mid', 'new'])
+  const live = a.got.filter((g) => !g.replay).map((g) => g.seq)
+  assert.deepEqual(live, [2, 3], "the first client's live seqs never go back")
+})
+
+test('write and resize go to the worker with its own pty id; only from an attached client', async () => {
+  const { conn, link } = setup()
+  await bindUp(conn)
+  const a = sink()
+  await assert.rejects(link.ptyRequest('pty.write', 'p9', { data: 'x' }, a), (e) => e.code === 'BAD_REQUEST')
+  const attaching = link.attachPty('p9', a)
+  await tick()
+  conn.open('pty.attach').resolve({ ptyId: 'p9', cols: 80, rows: 24 })
+  await attaching
+  const w = link.ptyRequest('pty.write', 'p9', { ptyId: 'w1:p9', data: 'ls' }, a)
+  await tick()
+  assert.deepEqual(conn.open('pty.write').params, { ptyId: 'p9', data: 'ls' })
+  conn.open('pty.write').resolve(null)
+  assert.equal(await w, null)
+  const r = link.ptyRequest('pty.resize', 'p9', { ptyId: 'w1:p9', cols: 100, rows: 30 }, a)
+  await tick()
+  assert.deepEqual(conn.open('pty.resize').params, { ptyId: 'p9', cols: 100, rows: 30 })
+  conn.open('pty.resize').resolve(null)
+  await r
+})
+
+test('the last detach detaches on the worker; dropSink detaches everything that sink held', async () => {
+  const { conn, link } = setup()
+  await bindUp(conn)
+  const a = sink()
+  const b = sink()
+  for (const [s, id] of [[a, 'p1'], [b, 'p1'], [a, 'p2']]) {
+    const p = link.attachPty(id, s)
+    await tick()
+    conn.open('pty.attach').resolve({ ptyId: id, cols: 80, rows: 24 })
+    await p
+  }
+  await link.detachPty('p1', a)
+  assert.equal(conn.of('pty.detach').length, 0, 'b still holds p1')
+  link.dropSink(b)
+  await tick()
+  assert.deepEqual(conn.of('pty.detach').map((c) => c.params), [{ ptyId: 'p1' }])
+  link.dropSink(a)
+  await tick()
+  assert.deepEqual(conn.of('pty.detach').map((c) => c.params), [{ ptyId: 'p1' }, { ptyId: 'p2' }])
+  conn.emitEvent('pty.data', { ptyId: 'p2', seq: 9, data: 'late' })
+  assert.equal(dataOf(a).includes('late'), false)
+})
+
+test('pty.exit and pty.resized reach every attached client; exit ends the relay entry', async () => {
+  const { conn, link } = setup()
+  await bindUp(conn)
+  const a = sink()
+  const b = sink()
+  for (const s of [a, b]) {
+    const p = link.attachPty('p9', s)
+    await tick()
+    conn.open('pty.attach').resolve({ ptyId: 'p9', cols: 80, rows: 24 })
+    await p
+  }
+  conn.emitEvent('pty.resized', { ptyId: 'p9', cols: 90, rows: 20 })
+  conn.emitEvent('pty.exit', { ptyId: 'p9', exitCode: 0 })
+  for (const s of [a, b]) {
+    assert.deepEqual(s.got.map((g) => g.event), ['pty.resized', 'pty.exit'])
+    assert.equal(s.got[1].ptyId, 'w1:p9')
+  }
+  await link.detachPty('p9', a)
+  assert.equal(conn.of('pty.detach').length, 0, 'nothing left to detach on the worker')
+})
+
+test('a failed worker attach leaves no relay entry', async () => {
+  const { conn, link } = setup()
+  await bindUp(conn)
+  const a = sink()
+  const p = link.attachPty('p9', a)
+  await tick()
+  conn.open('pty.attach').reject(new ClientError('PTY_NOT_FOUND', 'gone'))
+  await assert.rejects(p, (e) => e.code === 'PTY_NOT_FOUND')
+  link.dropSink(a)
+  await tick()
+  assert.equal(conn.of('pty.detach').length, 0)
+})
+
+test('a drop clears the relays silently; after the reconnect a client attaches again and gets a fresh replay', async () => {
+  const { conn, link } = setup()
+  await bindUp(conn)
+  const a = sink()
+  const p = link.attachPty('p9', a)
+  await tick()
+  conn.open('pty.attach').resolve({ ptyId: 'p9', cols: 80, rows: 24 })
+  await p
+  conn.emitStatus('disconnected', 'gone')
+  conn.emitEvent('pty.data', { ptyId: 'p9', seq: 5, data: 'stale' })
+  assert.deepEqual(a.got, [], 'nothing is sent: the row loses its pty while offline, and clients detach')
+  await link.detachPty('p9', a)
+  assert.equal(conn.of('pty.detach').length, 0, 'no relay entry left')
+  await bindUp(conn)
+  const again = link.attachPty('p9', a)
+  await tick()
+  assert.equal(conn.of('pty.attach').length, 2, 'attached again on the worker')
+  conn.emitEvent('pty.data', { ptyId: 'p9', seq: 1, data: 'old', replay: true })
+  conn.open('pty.attach').resolve({ ptyId: 'p9', cols: 80, rows: 24 })
+  await again
+  assert.deepEqual(dataOf(a), ['old(r)'])
+})
+
+test('a client that detaches while its attach is in flight is not attached; home detaches on the worker after', async () => {
+  const { conn, link } = setup()
+  await bindUp(conn)
+  const a = sink()
+  const p = link.attachPty('p9', a)
+  await tick()
+  await link.detachPty('p9', a)
+  assert.equal(conn.of('pty.detach').length, 0, 'not attached on the worker yet')
+  conn.open('pty.attach').resolve({ ptyId: 'p9', cols: 80, rows: 24 })
+  await p
+  await tick()
+  assert.deepEqual(conn.of('pty.detach').map((c) => c.params), [{ ptyId: 'p9' }])
+  conn.emitEvent('pty.data', { ptyId: 'p9', seq: 2, data: 'x' })
+  assert.deepEqual(a.got, [])
+})
+
+test('the last client leaving while another attach waits: detach, then that attach attaches again', async () => {
+  const { conn, link } = setup()
+  await bindUp(conn)
+  const a = sink()
+  const b = sink()
+  const c = sink()
+  const pa = link.attachPty('p9', a)
+  const pb = link.attachPty('p9', b)
+  await tick()
+  conn.open('pty.attach').resolve({ ptyId: 'p9', cols: 80, rows: 24 })
+  await pa
+  await tick()
+  // b's attach is in flight; a leaves: b still counts, no detach
+  await link.detachPty('p9', a)
+  assert.equal(conn.of('pty.detach').length, 0)
+  const pc = link.attachPty('p9', c)
+  conn.open('pty.attach').resolve({ ptyId: 'p9', cols: 80, rows: 24 })
+  await pb
+  await tick()
+  conn.open('pty.attach').resolve({ ptyId: 'p9', cols: 80, rows: 24 })
+  await pc
+  conn.emitEvent('pty.data', { ptyId: 'p9', seq: 5, data: 'live' })
+  assert.deepEqual(dataOf(b), ['live'])
+  assert.deepEqual(dataOf(c), ['live'])
+  await link.detachPty('p9', b)
+  void link.detachPty('p9', c) // waits for the worker's answer
+  await tick()
+  assert.deepEqual(conn.of('pty.detach').map((x) => x.params), [{ ptyId: 'p9' }])
+  conn.open('pty.detach').resolve(null)
+})
+
+test('an attach that waited across a drop fails NOT_CONNECTED and sends nothing', async () => {
+  const { conn, link } = setup()
+  await bindUp(conn)
+  const a = sink()
+  const b = sink()
+  const pa = link.attachPty('p9', a)
+  const pb = link.attachPty('p9', b)
+  await tick()
+  conn.keepPendingOnDrop = true
+  conn.emitStatus('disconnected', 'gone')
+  conn.open('pty.attach').resolve({ ptyId: 'p9', cols: 80, rows: 24 })
+  await pa
+  await assert.rejects(pb, (e) => e.code === 'NOT_CONNECTED')
+  assert.equal(conn.of('pty.attach').length, 1)
+  conn.emitEvent('pty.data', { ptyId: 'p9', seq: 5, data: 'x' })
+  assert.deepEqual(a.got, [])
+})

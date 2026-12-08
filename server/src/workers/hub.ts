@@ -10,7 +10,7 @@ import type { Project, ServerLoad, WorkerEntry } from '../../../src/shared/model
 import type { Timers } from '../../../src/shared/client/socket.ts'
 import { ClientError } from '../../../src/shared/client/index.ts'
 import type { WireErrorCode } from '../../../src/shared/protocolV2.ts'
-import { codedError, type Outcome } from '../errors.ts'
+import { codedError, isPassthroughCode, type Outcome } from '../errors.ts'
 import type { ProjectState } from '../projects/state.ts'
 import type { SecretFile } from '../secrets.ts'
 import type { TerminalSink } from '../sessions/terminalHost.ts'
@@ -283,9 +283,31 @@ export class WorkerHub {
     return this.forward(projectId!, route.workerId, method, p)
   }
 
-  /** The pty relay (Task 9) fills this in; until then a worker's pty is not reachable through home. */
-  private ptyCall(method: string, _route: { workerId: string; ptyId: string }, _p: Record<string, unknown>, _sink: PtyRelaySink): Outcome {
-    return refusal(method)
+  /** A `pty.*` call for a worker pty, through its link's relay (`sink`: the calling connection). */
+  private async ptyCall(method: string, route: { workerId: string; ptyId: string }, p: Record<string, unknown>, sink: PtyRelaySink): Promise<Outcome> {
+    const link = [...this.byIndex.values()].find((l) => l.entry.id === route.workerId)
+    if (!link) return { ok: false, error: { code: 'NOT_FOUND', message: `No pty ${String(p.ptyId)}` } }
+    try {
+      // A detach always answers: an offline link's relays are already gone.
+      if (method === 'pty.detach') {
+        await link.detachPty(route.ptyId, sink)
+        return { ok: true, result: null }
+      }
+      if (link.view().offline) return { ok: false, error: { code: 'NOT_CONNECTED', message: `worker ${link.view().name} is not connected` } }
+      if (method === 'pty.attach') return { ok: true, result: await link.attachPty(route.ptyId, sink) }
+      if (method === 'pty.write' || method === 'pty.resize') return { ok: true, result: await link.ptyRequest(method, route.ptyId, p, sink) }
+      return { ok: false, error: { code: 'NOT_FOUND', message: `Unknown method: ${method}` } }
+    } catch (err) {
+      const e = err as { code?: unknown; message?: unknown; details?: unknown }
+      if (err instanceof ClientError) return { ok: false, error: { code: err.code as WireErrorCode, message: err.message, ...(err.details ? { details: err.details } : {}) } }
+      if (typeof e?.code === 'string' && isPassthroughCode(e.code)) return { ok: false, error: { code: e.code, message: String(e.message) } }
+      return { ok: false, error: { code: 'INTERNAL', message: err instanceof Error ? err.message : String(err) } }
+    }
+  }
+
+  /** A client connection closed: the worker ptys it held through home are let go. */
+  dropSink(sink: PtyRelaySink): void {
+    for (const link of this.byIndex.values()) link.dropSink(sink)
   }
 
   /** Whether the saved (undecorated) project has a worktree or session with the id the call names. */

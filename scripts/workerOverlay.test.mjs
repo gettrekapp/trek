@@ -43,6 +43,8 @@ test('composeProject marks an offline worker’s rows, and leaves the input unto
   const before = structuredClone(input)
   const out = composeProject(input, [{ workerId: 'k1', name: 'Box', index: 1, project: workerProject(), offline: true, repoMap: { hr: 'wr' }, status: { state: 'offline' } }], { runningAgents: 0, loadavg1: 1, cpus: 4 })
   assert.equal(out.repositories[0].worktrees[2].serverOffline, true)
+  // No pty while offline: clients detach (a session with no pty) and attach again when it is back.
+  assert.equal('ptyId' in out.repositories[0].worktrees[2].sessions[0], false)
   assert.deepEqual(out.homeLoad, { runningAgents: 0, loadavg1: 1, cpus: 4 })
   assert.deepEqual(input, before)
 })

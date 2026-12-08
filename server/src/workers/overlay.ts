@@ -18,8 +18,15 @@ export interface WorkerView {
   status: WorkerStatus
 }
 
-function overlaySession(s: Session, index: number): Session {
-  return s.ptyId ? { ...s, ptyId: encodePtyId(index, s.ptyId) } : s
+// While the worker is offline its sessions show no pty: home's relay for them is gone, so clients
+// detach (as from a session that stopped) and attach again, with a fresh replay, once it is back.
+function overlaySession(s: Session, index: number, offline: boolean): Session {
+  if (!s.ptyId) return s
+  if (offline) {
+    const { ptyId: _gone, ...rest } = s
+    return rest
+  }
+  return { ...s, ptyId: encodePtyId(index, s.ptyId) }
 }
 
 // Worker rows keep the worker's own path, prNotice, review and missing: clients must check `server`
@@ -27,7 +34,7 @@ function overlaySession(s: Session, index: number): Session {
 function overlayRow(w: Worktree, view: WorkerView): Worktree {
   return {
     ...w,
-    sessions: w.sessions.map((s) => overlaySession(s, view.index)),
+    sessions: w.sessions.map((s) => overlaySession(s, view.index, view.offline)),
     server: { id: view.workerId, name: view.name },
     ...(view.offline ? { serverOffline: true } : {})
   }
