@@ -366,6 +366,17 @@ button:disabled {
   right: 12px;
 }
 
+/* A worktree row's right-click menu: placed at the cursor */
+.tag-menu.wt-context-menu {
+  position: fixed;
+  max-height: 60vh;
+  overflow-y: auto;
+}
+
+.tag-menu-item.wt-context-sub {
+  padding-left: 22px;
+}
+
 .tag-menu-item.disabled {
   opacity: 0.45;
   cursor: not-allowed;
