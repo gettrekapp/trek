@@ -1,0 +1,135 @@
+// Learn passes (learn plugin): one per worktree at a time, in memory. start() digests the worktree's
+// sessions not learned yet and starts the Learn session; finish() (finish_learning) marks them learned;
+// the Learn session ending first drops the pass (they stay unlearned). Digests live only while a pass runs.
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { randomUUID } from 'node:crypto'
+import { pluginError, type ServerPluginHost } from '../../../src/shared/plugins/server.ts'
+import type { KnowledgeKind, KnowledgeSource, LearnStartResult } from '../shared/types.ts'
+import { capDigest } from './digests.ts'
+import { learningPrompt } from './prompt.ts'
+import type { KnowledgeStore } from './store.ts'
+
+export interface Pass {
+  passId: string
+  projectId: string
+  worktreeId: string
+  terminalId: string
+  dir: string
+  sources: KnowledgeSource[]
+  counts: { decisions: number; conventions: number }
+}
+
+type Host = Pick<ServerPluginHost, 'worktree' | 'worktreeSessions' | 'agentTranscript' | 'startGlobalSession' | 'onActivity' | 'emit' | 'log'>
+
+export interface Passes {
+  start(projectId: string, worktreeId: string): Promise<LearnStartResult>
+  byTerminal(projectId: string, terminalId: string): Pass | undefined
+  counted(projectId: string, terminalId: string, kind: KnowledgeKind): void
+  finish(projectId: string, terminalId: string, summary: string): { decisions: number; conventions: number; sessions: number }
+  running(projectId: string): { worktreeId: string; terminalId: string }[]
+  dispose(): void
+}
+
+export function createPasses(deps: { host: Host; store: KnowledgeStore; digestDir: string; newId?: () => string }): Passes {
+  const { host, store } = deps
+  const newId = deps.newId ?? randomUUID
+  const passes = new Map<string, Pass>() // key: projectId/worktreeId
+  const starting = new Set<string>()
+  const key = (projectId: string, worktreeId: string): string => `${projectId}/${worktreeId}`
+  const changed = (projectId: string): void => {
+    host.emit(projectId, 'changed', { projectId })
+  }
+  const drop = (pass: Pass): void => {
+    passes.delete(key(pass.projectId, pass.worktreeId))
+    rmSync(pass.dir, { recursive: true, force: true })
+    changed(pass.projectId)
+  }
+  const byTerminal = (projectId: string, terminalId: string): Pass | undefined =>
+    [...passes.values()].find((p) => p.projectId === projectId && p.terminalId === terminalId)
+
+  const off = host.onActivity((e) => {
+    if (!('terminalId' in e)) return
+    const ended = e.kind === 'session.stopped' || e.kind === 'session.closed' || (e.kind === 'session.status' && e.to === 'exited')
+    if (!ended) return
+    const pass = byTerminal(e.projectId, e.terminalId)
+    if (pass) {
+      host.log.info(`[learn] Learn session ${e.terminalId} ended without finish_learning; its sessions stay unlearned`)
+      drop(pass)
+    }
+  })
+
+  return {
+    async start(projectId, worktreeId) {
+      const k = key(projectId, worktreeId)
+      if (passes.has(k) || starting.has(k)) throw pluginError('CONFLICT', 'Learn From is already running for this worktree')
+      starting.add(k)
+      const passId = newId()
+      const dir = join(deps.digestDir, projectId, passId)
+      try {
+        const worktree = host.worktree(projectId, worktreeId)
+        const fresh = host.worktreeSessions(projectId, worktreeId).filter((s) => !store.isLearned(projectId, s.terminalId))
+        if (fresh.length === 0) return { started: false, reason: 'nothing-new', skipped: [] }
+        const skipped: { title: string; reason: string }[] = []
+        const digests: string[] = []
+        const sources: KnowledgeSource[] = []
+        for (const s of fresh) {
+          const found = await host.agentTranscript(s.provider, worktree.path, s.agentSessionId ?? s.terminalId)
+          if (!found) {
+            skipped.push({ title: s.title, reason: s.provider && s.provider !== 'claude' ? 'transcripts not supported' : 'no transcript found' })
+            continue
+          }
+          let text: string
+          try {
+            text = found.digest(readFileSync(found.file, 'utf8'))
+          } catch (err) {
+            skipped.push({ title: s.title, reason: `unreadable: ${(err as Error).message}` })
+            continue
+          }
+          if (!text.trim()) {
+            skipped.push({ title: s.title, reason: 'empty transcript' })
+            continue
+          }
+          mkdirSync(dir, { recursive: true, mode: 0o700 })
+          const file = join(dir, `${s.terminalId}.md`)
+          writeFileSync(file, `# Session: ${s.title}\n\n${capDigest(text)}`, { mode: 0o600 })
+          digests.push(file)
+          sources.push({ worktreeId, branch: worktree.branch ?? '', sessionId: s.terminalId, at: s.startedAt ?? new Date().toISOString() })
+        }
+        if (digests.length === 0) return { started: false, reason: 'no-transcripts', skipped }
+        const branch = worktree.branch ?? worktree.path
+        const { terminalId } = host.startGlobalSession(projectId, { title: `Learn: ${branch}`, prompt: learningPrompt({ branch, worktreePath: worktree.path, repoPath: worktree.repoPath, digests, skipped }) })
+        passes.set(k, { passId, projectId, worktreeId, terminalId, dir, sources, counts: { decisions: 0, conventions: 0 } })
+        changed(projectId)
+        return { started: true, terminalId, sessions: digests.length, skipped }
+      } catch (err) {
+        // No pass was set up (a lookup, a read or the session start failed): leave no digests behind
+        rmSync(dir, { recursive: true, force: true })
+        throw err
+      } finally {
+        starting.delete(k)
+      }
+    },
+    byTerminal,
+    counted(projectId, terminalId, kind) {
+      const pass = byTerminal(projectId, terminalId)
+      if (!pass) return
+      if (kind === 'decision') pass.counts.decisions++
+      else pass.counts.conventions++
+    },
+    finish(projectId, terminalId, summary) {
+      const pass = byTerminal(projectId, terminalId)
+      if (!pass) throw pluginError('BAD_REQUEST', 'This session is not a running Learn session')
+      store.markLearned(projectId, pass.sources.map((s) => s.sessionId))
+      host.log.info(`[learn] ${pass.worktreeId}: ${pass.counts.decisions} decisions, ${pass.counts.conventions} conventions — ${summary.slice(0, 200)}`)
+      drop(pass)
+      return { ...pass.counts, sessions: pass.sources.length }
+    },
+    running: (projectId) => [...passes.values()].filter((p) => p.projectId === projectId).map((p) => ({ worktreeId: p.worktreeId, terminalId: p.terminalId })),
+    dispose() {
+      off()
+      for (const p of [...passes.values()]) rmSync(p.dir, { recursive: true, force: true })
+      passes.clear()
+    }
+  }
+}
