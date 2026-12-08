@@ -199,7 +199,7 @@ export function eventSummary(events: ReportedPrEvent[]): string {
 }
 
 /** Where the prompt went, for the notice. */
-export type PromptOutcome = { queuedFor: string } | 'noSession' | 'queueFull'
+export type PromptOutcome = { queuedFor: string } | { startedAs: string } | 'noSession' | 'queueFull'
 
 /** The notice's one line: "Checks failed · 1 new comment — prompt queued for Claude". */
 export function noticeText(events: ReportedPrEvent[], outcome: PromptOutcome): string {
@@ -210,6 +210,8 @@ export function noticeText(events: ReportedPrEvent[], outcome: PromptOutcome): s
       ? 'no agent session to send it to'
       : outcome === 'queueFull'
         ? 'its session’s queue is full'
-        : `prompt queued for ${outcome.queuedFor}`
+        : 'startedAs' in outcome
+          ? `prompt sent to a new session, ${outcome.startedAs}`
+          : `prompt queued for ${outcome.queuedFor}`
   return `${capital} — ${where}`
 }

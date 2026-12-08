@@ -13,6 +13,7 @@ import type { PrServerProvider } from '../../../src/shared/plugins/server.ts'
 import type { ActivityEvent } from '../../../src/shared/plugins/activity.ts'
 import type { HistoryStore } from '../history/store.ts'
 import { BY_TREK, recordHistory } from '../history/record.ts'
+import { recordSessionStarted } from '../history/sessionRecorder.ts'
 import type { ProjectState } from '../projects/state.ts'
 import { MAX_QUEUE_LENGTH } from '../sessions/limits.ts'
 
@@ -26,6 +27,9 @@ export const SIGN_IN_READY_MS = 3000
 export const FAILS_BEFORE_NOTICE = 3
 /** A failure's reason in that notice is cut to this many characters */
 const MAX_REASON = 120
+/** A session a report starts: its terminal's size until a client shows it (as a workflow's) */
+const SESSION_COLS = 120
+const SESSION_ROWS = 32
 
 /**
  * `TREK_SERVER_PR_POLL_MS` from the server's environment, for the smokes: a whole number of
@@ -43,10 +47,16 @@ export interface ScheduledJob {
 
 export interface PrWatcherDeps {
   projects: ProjectState
-  /** The SessionManager's: queues a prompt (throws when the queue is full or the session is gone), and republishes `attention` */
+  /**
+   * The SessionManager's: queues a prompt (throws when the queue is full or the session is gone), and republishes
+   * `attention`. A report loads an unloaded worktree (its sessions resume) and, with no session to queue on, starts one
+   * with the prompt as its first message: both optional (without them the notice alone reports it)
+   */
   sessions: {
     enqueue(p: { projectId: string; sessionId: string; text: string }): unknown
     refreshAttention(): void
+    loadWorktree?(p: { projectId: string; worktreeId: string }): unknown
+    start?(p: { projectId: string; worktreeId: string; title: string; initialMessage: string; cols: number; rows: number }): { sessionId: string }
   }
   /** The PR providers: those on for a project (its links are polled through them), and every registered one (their sign-ins are checked) */
   providers: { forProject(projectId: string): PrServerProvider[]; all(): PrServerProvider[] }
@@ -645,20 +655,33 @@ export class PrWatcher {
   }
 
   /**
-   * Queues the prompt on the worktree's newest session, and sets the worktree's notice. The newest
-   * session's full queue is reported as such (the prompt is not moved to another session); a
-   * session that refuses it otherwise (closed meanwhile) passes it to the next newest. With none
-   * left, the notice alone reports it.
+   * Queues the prompt on the worktree's newest session that has not exited (loading an unloaded worktree
+   * first, so its sessions resume), and sets the worktree's notice. The newest session's full queue is
+   * reported as such (the prompt is not moved to another session); a session that refuses it otherwise
+   * (closed meanwhile) passes it to the next newest. With none left, a new session starts on the prompt;
+   * one that can't start leaves the notice alone to report it.
    */
   private report(target: Target, events: ReportedPrEvent[], provider: PrServerProvider): void {
     // apply() ran in this same tick and found the worktree; this guard only covers a future await.
-    const worktree = this.worktreeOf(target)
+    let worktree = this.worktreeOf(target)
     if (!worktree) return
+    // An unloaded worktree's sessions have no agent running: load it, so they resume and the prompt reaches one
+    if (!worktree.loaded && this.deps.sessions.loadWorktree) {
+      try {
+        this.deps.sessions.loadWorktree({ projectId: target.projectId, worktreeId: worktree.id })
+      } catch (err) {
+        console.warn(`[prWatch] could not load ${worktree.name} for ${target.url}: ${(err as Error).message}`)
+      }
+      worktree = this.worktreeOf(target)
+      if (!worktree) return
+    }
     // The provider that read it, even if its plugin was turned off since: `seen` has already moved.
     const text = promptText(target.url, target.label, events, provider.promptHint)
     let outcome: PromptOutcome = 'noSession'
-    // Sessions are kept in the order they were started; every v2 session runs an agent.
+    // Sessions are kept in the order they were started; every v2 session runs an agent (an exited one's
+    // agent has ended: a prompt queued there would wait for a restart nobody asked for).
     for (const session of [...worktree.sessions].reverse()) {
+      if (session.status === 'exited') continue
       if (session.queue.length >= MAX_QUEUE_LENGTH) {
         outcome = 'queueFull'
         break
@@ -671,12 +694,28 @@ export class PrWatcher {
         console.warn(`[prWatch] could not queue the prompt for ${target.url} on ${session.title}: ${(err as Error).message}`)
       }
     }
+    if (outcome === 'noSession') outcome = this.startFor(target, worktree, text) ?? outcome
     this.setNotice(target, worktree.id, { title: `PR ${target.label}`, text: noticeText(events, outcome), url: target.url, at: this.now() })
     try {
       const projectName = [...this.deps.projects.all()].find((p) => p.id === target.projectId)?.name ?? ''
       this.deps.onReport?.({ projectId: target.projectId, projectName, worktreeId: worktree.id, events })
     } catch (err) {
       console.warn('[prWatch] onReport failed', err)
+    }
+  }
+
+  /** No session took the prompt: a new one in the worktree, with the prompt as its first message (undefined when it can't start) */
+  private startFor(target: Target, worktree: Worktree, text: string): PromptOutcome | undefined {
+    const start = this.deps.sessions.start
+    if (!start) return undefined
+    const title = `PR ${target.label}`
+    try {
+      const { sessionId } = start({ projectId: target.projectId, worktreeId: worktree.id, title, initialMessage: text, cols: SESSION_COLS, rows: SESSION_ROWS })
+      recordSessionStarted({ history: this.deps.history, attribution: BY_TREK }, () => this.deps.projects.require(target.projectId), sessionId)
+      return { startedAs: title }
+    } catch (err) {
+      console.warn(`[prWatch] could not start a session for ${target.url} in ${worktree.name}: ${(err as Error).message}`)
+      return undefined
     }
   }
 }

@@ -1362,13 +1362,17 @@ closed). After that it reports: checks failed (as soon as one has, with their na
 (a finished check whose conclusion is not a failure, `STALE` included, is settled), once per head
 commit; new reviews or comments by anyone but the PR's author and gh's signed-in user (bots
 count); a merge conflict when GitHub starts saying so (`UNKNOWN` keeps the last answer); merged;
-closed. A report is one prompt queued on the worktree's newest session (the last of its `sessions`;
-every v2 session runs an agent), saying what changed and which `gh` command shows it, and the
+closed. A report first loads the worktree if it is unloaded (as `worktree.load`: its sessions resume).
+It is one prompt queued on the worktree's newest session that has not exited (the last of its
+`sessions`; every v2 session runs an agent), saying what changed and which `gh` command shows it, and the
 worktree's `prNotice` `{title, text, url, at}` (runtime only, like a status), which the `attention`
 topic lists. A failed check's name in the prompt is one line without control characters, at most
 100 characters, and at most 10 are named. With the newest session's queue full nothing is queued and
 the notice says so; a session that refuses the prompt otherwise (closed meanwhile) passes it to the
-next newest; with no session left the notice alone reports it. No session is started. After merged
+next newest; with no session left a new one is started in the worktree, titled `PR <label>` (`PR #12`),
+with the prompt as its first message (recorded as Trek's `session.started`), and the notice says
+`prompt sent to a new session, PR #12`; one that can't start (the session cap) leaves the notice alone
+to report it. After merged
 or closed the watch removes itself; the link stays. A failed `gh` call leaves the watch as it was
 and is logged once while it lasts; three failures in a row set the worktree's notice to `Can’t be
 read: <reason>`, once, and the next good poll withdraws it.
