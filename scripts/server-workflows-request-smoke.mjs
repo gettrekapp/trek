@@ -240,6 +240,8 @@ try {
   check('the stepped workflow saves with no problems, its setting kept', [stepped.problems, (await project()).workflows.find((w) => w.id === stepped.id)?.settings.stepApproval], [[], true])
   const getRun = async (runId) => (await sdk.request('workflowRun.get', { projectId, runId })).run
   const gateOf = async (runId) => { const r = await getRun(runId); return r.status === 'waiting' ? [r.steps.at(-1).nodeId, r.steps.length - 1, r.wait?.gate ?? false] : r.status }
+  // A run needs the worktree's branch, which the server's first scan fills in a moment after project.create
+  check('the server knows the worktree\'s branch', await until(async () => !!(await project()).repositories[0].worktrees[0].branch, true), true)
   const s1 = await sdk.request('workflow.run', { projectId, workflowId: stepped.id, worktreeId })
   check('a stepped run waits before its first step', await until(() => gateOf(s1.runId), ['noteA', 1, true]), ['noteA', 1, true])
   check('...as a pending decision', ((await project()).pendingDecisions ?? []).map((d) => [d.runId, d.question]), [[s1.runId, 'Run step noteA (Set note)?']])
