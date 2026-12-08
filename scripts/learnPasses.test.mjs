@@ -56,6 +56,9 @@ test('start: digests the unlearned sessions, skips missing transcripts, starts t
   assert.deepEqual(files, ['t1.md', 't2.md'])
   assert.equal(readFileSync(join(dir, 'digests', 'p1', 'pass1', 't1.md'), 'utf8'), '# Session: One\n\nDIGEST(raw-t1)')
   assert.equal(started[0].title, 'Learn: feat/x')
+  // I1/I2: the agent that wrote the transcripts, reading the pass's own digest folder and the worktree
+  assert.equal(started[0].provider, 'claude')
+  assert.deepEqual(started[0].addDirs, [join(dir, 'digests', 'p1', 'pass1'), '/wt'])
   assert.deepEqual(passes.running('p1'), [{ worktreeId: 'w1', terminalId: 'learn-1' }])
   await assert.rejects(passes.start('p1', 'w1'), (e) => e.code === 'CONFLICT')
 })
@@ -137,7 +140,7 @@ test('a Learn session that ends before its start returns is not registered', asy
   let ctx
   ctx = setup({ startGlobalSession: () => { ctx.fire(ended('session.status')); return { terminalId: 'learn-1' } } })
   const r = await ctx.passes.start('p1', 'w1')
-  assert.equal(r.started, true)
+  assert.deepEqual(r, { started: false, reason: 'ended', skipped: [{ title: 'Three', reason: 'no transcript found' }] })
   assert.deepEqual(ctx.passes.running('p1'), [])
   assert.equal(existsSync(join(ctx.dir, 'digests', 'p1', 'pass1')), false)
   assert.equal(ctx.store.isLearned('p1', 't1'), false)
@@ -164,4 +167,17 @@ test('re-saving an entry counts it once; a kind change counts the latest kind', 
   passes.counted('p1', 'learn-1', 'e2', 'decision')
   passes.counted('p1', 'learn-1', 'e2', 'convention')
   assert.deepEqual(passes.finish('p1', 'learn-1', 'x'), { decisions: 1, conventions: 1, sessions: 2 })
+})
+
+test('the provider passed is the one most digests came from', async () => {
+  const { dir, passes, started } = setup({ agentTranscript: async (_p, _c, id) => ({ provider: id === 't1' ? 'claude' : 'codex', file: join(dir, `${id}.jsonl`), digest: (t) => t }) })
+  await passes.start('p1', 'w1')
+  assert.equal(started[0].provider, 'codex')
+})
+
+test('an unreadable transcript is skipped', async () => {
+  const { dir, passes } = setup({ agentTranscript: async (_p, _c, id) => ({ provider: 'claude', file: join(dir, id === 't1' ? 'missing.jsonl' : `${id}.jsonl`), digest: (t) => t }) })
+  const r = await passes.start('p1', 'w1')
+  assert.equal(r.sessions, 2)
+  assert.match(r.skipped.find((x) => x.title === 'One').reason, /^unreadable: /)
 })

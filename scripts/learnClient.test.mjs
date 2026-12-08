@@ -11,6 +11,7 @@ test('startMessage: started, nothing new, no transcripts, with skipped counts', 
   assert.equal(startMessage({ started: true, terminalId: 't', sessions: 2, skipped: [] }), 'Learning from 2 sessions…')
   assert.equal(startMessage({ started: true, terminalId: 't', sessions: 1, skipped: [{ title: 'a', reason: 'r' }] }), 'Learning from 1 session… (1 skipped: no transcript)')
   assert.equal(startMessage({ started: false, reason: 'nothing-new', skipped: [] }), 'Nothing new to learn: every session here was learned from already.')
+  assert.equal(startMessage({ started: false, reason: 'ended', skipped: [] }), 'The Learn session ended before it could start; try again.')
   assert.equal(startMessage({ started: false, reason: 'no-transcripts', skipped: [{ title: 'a', reason: 'r' }] }), "No transcripts to learn from (1 session's transcript couldn't be read).")
   assert.equal(startMessage({ started: false, reason: 'no-transcripts', skipped: [{ title: 'a', reason: 'r' }, { title: 'b', reason: 'r' }] }), "No transcripts to learn from (2 sessions' transcripts couldn't be read).")
 })
@@ -59,8 +60,8 @@ test('menu: Learn From; disabled while its pass runs; run starts it and focuses 
   item.run()
   await tick()
   assert.deepEqual(state.requests.filter(([m]) => m === 'start'), [['start', { projectId: 'p1', worktreeId: 'w1' }]])
-  // the first items() read learn.status; the start's answer reads it again
-  assert.deepEqual(state.requests.map(([m]) => m), ['status', 'start', 'status'])
+  // items() with no subscriber reads nothing; the start's answer reads learn.status
+  assert.deepEqual(state.requests.map(([m]) => m), ['start', 'status'])
   assert.deepEqual([state.focused, shown], [['learn-1'], ['Learning from 1 session…']])
   state.running = [{ worktreeId: 'w1', terminalId: 'learn-1' }]
   await menu.refresh(host)
@@ -107,7 +108,26 @@ test('menu: a new host forgets the old one: its events unsubscribed, running res
   off()
 })
 
-test('menu: the last unsubscribe stops watching; the next items() watches again', async () => {
+test('menu: items() with no subscriber (a right-click) watches nothing; the first subscribe watches the host items() saw', async () => {
+  const { host, state } = fakeHost()
+  const menu = createLearnMenu({ show: () => {} })
+  const told = []
+  const unknown = menu.subscribe(() => told.push('early'))
+  unknown()
+  menu.items(host, wt)
+  menu.items(host, { ...wt, id: 'w2' })
+  assert.deepEqual([state.events.length, state.changed.length, state.requests.length], [0, 0, 0])
+  state.running = [{ worktreeId: 'w1', terminalId: 'x' }]
+  const off = menu.subscribe(() => told.push('refreshed'))
+  assert.deepEqual([state.events.map(([n]) => n), state.changed.length], [['changed'], 1])
+  await tick()
+  assert.deepEqual(state.requests.map(([m]) => m), ['status'])
+  assert.deepEqual(told, ['refreshed'])
+  assert.equal(menu.items(host, wt)[0].disabled, true)
+  off()
+})
+
+test('menu: the last unsubscribe stops watching; the next subscribe watches again', async () => {
   const offs = []
   const { host, state } = fakeHost({ onEvent: (n, l) => { state.events.push([n, l]); return () => offs.push('event') }, onChanged: (l) => { state.changed.push(l); return () => offs.push('changed') } })
   const menu = createLearnMenu({ show: () => {} })
@@ -121,8 +141,11 @@ test('menu: the last unsubscribe stops watching; the next items() watches again'
   assert.deepEqual(offs, ['event', 'changed'])
   const statuses = state.requests.filter(([m]) => m === 'status').length
   menu.items(host, wt)
+  assert.equal(state.events.length, 1, 'a right-click alone does not watch')
+  const off3 = menu.subscribe(() => {})
   assert.equal(state.events.length, 2, 'watching again')
   assert.equal(state.requests.filter(([m]) => m === 'status').length, statuses + 1)
+  off3()
 })
 
 test('menu: a failed start shows why; a failed status reads as nothing running', async () => {

@@ -2,7 +2,8 @@
 // sessions not learned yet and starts the Learn session; finish() (finish_learning) marks them learned;
 // the Learn session ending first drops the pass (they stay unlearned). Digests live only while a pass runs:
 // any found at setup are a previous run's and belong to no pass.
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { pluginError, type ServerPluginHost } from '../../../src/shared/plugins/server.ts'
@@ -86,6 +87,8 @@ export function createPasses(deps: { host: Host; store: KnowledgeStore; digestDi
         const skipped: { title: string; reason: string }[] = []
         const digests: string[] = []
         const sources: KnowledgeSource[] = []
+        /** Digests per provider: the Learn session runs the agent most of them came from */
+        const providers = new Map<string, number>()
         for (const s of fresh) {
           const found = await host.agentTranscript(s.provider, worktree.path, s.agentSessionId ?? s.terminalId)
           if (!found) {
@@ -94,7 +97,7 @@ export function createPasses(deps: { host: Host; store: KnowledgeStore; digestDi
           }
           let text: string
           try {
-            text = found.digest(readFileSync(found.file, 'utf8'))
+            text = found.digest(await readFile(found.file, 'utf8'))
           } catch (err) {
             skipped.push({ title: s.title, reason: `unreadable: ${(err as Error).message}` })
             continue
@@ -107,17 +110,25 @@ export function createPasses(deps: { host: Host; store: KnowledgeStore; digestDi
           const file = join(dir, `${s.terminalId}.md`)
           writeFileSync(file, `# Session: ${s.title}\n\n${capDigest(text)}`, { mode: 0o600 })
           digests.push(file)
+          providers.set(found.provider, (providers.get(found.provider) ?? 0) + 1)
           sources.push({ worktreeId, branch: worktree.branch ?? '', sessionId: s.terminalId, at: s.startedAt ?? new Date().toISOString() })
         }
         if (disposed) throw pluginError('CONFLICT', 'The learn plugin stopped while Learn From was starting')
         if (digests.length === 0) return { started: false, reason: 'no-transcripts', skipped }
         const branch = worktree.branch ?? worktree.path
-        const { terminalId } = host.startGlobalSession(projectId, { title: `Learn: ${branch}`, prompt: learningPrompt({ branch, worktreePath: worktree.path, repoPath: worktree.repoPath, digests, skipped }) })
+        const provider = [...providers.entries()].sort((a, b) => b[1] - a[1])[0][0]
+        const { terminalId } = host.startGlobalSession(projectId, {
+          title: `Learn: ${branch}`,
+          prompt: learningPrompt({ branch, worktreePath: worktree.path, repoPath: worktree.repoPath, digests, skipped }),
+          provider,
+          // Only this pass's digests and the learned worktree: never the plugin's whole data folder
+          addDirs: [dir, worktree.path]
+        })
         if (endedWhileStarting.has(key(projectId, terminalId))) {
           // The Learn session ended before it could be tracked: no pass, its sessions stay unlearned
           host.log.info(`[learn] Learn session ${terminalId} ended as it started; its sessions stay unlearned`)
           rmSync(dir, { recursive: true, force: true })
-          return { started: true, terminalId, sessions: digests.length, skipped }
+          return { started: false, reason: 'ended', skipped }
         }
         passes.set(k, { passId, projectId, worktreeId, terminalId, dir, sources, saved: new Map() })
         changed(projectId)

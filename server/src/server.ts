@@ -231,6 +231,7 @@ export function startServer(
     history,
     sessions: () => sessionsLate,
     providers: () => agentsLate?.all() ?? [],
+    agentOn: (projectId, id) => agentsLate?.isOn(projectId, id) ?? false,
     recordStarted: (terminalId, projectId) => recordSessionStarted({ history, attribution: BY_TREK }, () => projects.require(projectId), terminalId)
   })
   const plugins: PluginRegistry | undefined = options.plugins

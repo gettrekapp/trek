@@ -69,7 +69,13 @@ git('-C', repo, '-c', 'user.name=c', '-c', 'user.email=c@c', 'commit', '-q', '-m
 
 // The server's agent (both the worktree session and the Learn session): it lingers.
 const agentPids = join(work, 'agent-pids')
-const fakeAgent = writeFakeAgent(work, 'fake-agent', lingeringAgent({ pidFile: agentPids, print: ["'FAKE_AGENT'"] }))
+// Each launch appends its argv (JSON, a line) to agent-args: the Learn session's --add-dir folders are checked.
+const agentArgs = join(work, 'agent-args')
+const fakeAgent = writeFakeAgent(
+  work,
+  'fake-agent',
+  `${lingeringAgent({ pidFile: agentPids, print: ["'FAKE_AGENT'"] })}\nappendFileSync(${JSON.stringify(agentArgs)}, JSON.stringify(process.argv.slice(2)) + '\\n')`
+)
 const configPath = join(work, 'config.json')
 writeFileSync(configPath, JSON.stringify({ tokenHash, repos: [{ id: 'app', name: 'app', path: repo }], llm: { providers: { claude: { command: fakeAgent } } } }))
 
@@ -195,6 +201,16 @@ try {
   check("the pass's digests folder holds the session's digest", passDirs.length === 1 ? readdirSync(join(projectDigests, passDirs[0])) : passDirs, [`${started.sessionId}.md`])
   const digest = passDirs.length === 1 ? readFileSync(join(projectDigests, passDirs[0], `${started.sessionId}.md`), 'utf8') : ''
   check("the digest has the user's words and the agent's", [digest.includes('Use sqlite, not postgres'), digest.includes('Switching to sqlite.')], [true, true])
+  // The Learn session may read its pass's digest folder and the worktree (I1): its launch's --add-dir folders
+  const passDir = passDirs.length === 1 ? join(projectDigests, passDirs[0]) : null
+  const addDirsOf = (argv) => argv.flatMap((a, i) => (argv[i - 1] === '--add-dir' ? [a] : []))
+  const learnLaunch = await until(async () => {
+    const lines = existsSync(agentArgs) ? readFileSync(agentArgs, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []
+    return lines.some((argv) => passDir !== null && addDirsOf(argv).includes(passDir))
+  }, true)
+  check("the Learn session's launch has its digest folder as an --add-dir", learnLaunch, true)
+  const learnArgv = existsSync(agentArgs) ? readFileSync(agentArgs, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)).find((argv) => addDirsOf(argv).includes(passDir)) : null
+  check("…and the worktree, and nothing else of the plugin's data", learnArgv ? addDirsOf(learnArgv).filter((d) => d !== passDir) : null, [worktreePath])
   check('a second start while the pass runs is refused', /already running/.test((await rejection(sdk.request('learn.start', { projectId, worktreeId }))) ?? ''), true)
 
   // ---- 5. The MCP tools ------------------------------------------------------------------------------

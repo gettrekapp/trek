@@ -52,11 +52,12 @@ test('agentTranscript: the named provider, else each provider in order; null whe
 
 test('startGlobalSession: starts a Global session with title + first message, records it; NOT_CONFIGURED without sessions', () => {
   const calls = []
-  const sessions = { start: (p, o) => { calls.push([p, o]); return { sessionId: 't-new', ptyId: 'x' } } }
+  const sessions = { start: (p, o) => { calls.push([p, o]); return { sessionId: 't-new', ptyId: 'x' } }, agentFor: () => ({ provider: 'claude' }) }
   const recorded = []
-  const access = createSessionAccess({ projects, history: { feed: history.feed, record: () => {} }, sessions: () => sessions, providers: () => [], recordStarted: (id) => recorded.push(id) })
+  const access = createSessionAccess({ projects, history: { feed: history.feed, record: () => {} }, sessions: () => sessions, providers: () => [{ id: 'claude', capabilities: { mcp: true } }], agentOn: () => true, recordStarted: (id) => recorded.push(id) })
   assert.deepEqual(access.startGlobalSession('p1', { title: 'Learn: feat/x', prompt: 'Go' }), { terminalId: 't-new' })
   assert.deepEqual(calls[0][0], { projectId: 'p1', worktreeId: null, title: 'Learn: feat/x', initialMessage: 'Go', cols: 120, rows: 32 })
+  assert.deepEqual(calls[0][1], { addDirs: [] })
   assert.deepEqual(recorded, ['t-new'])
   const none = createSessionAccess({ projects, history: undefined, sessions: () => undefined, providers: () => [] })
   assert.throws(() => none.startGlobalSession('p1', { title: 't', prompt: 'p' }), (e) => e.code === 'NOT_CONFIGURED')
@@ -103,4 +104,45 @@ test('agentTranscript: a provider whose transcript.file throws is skipped', asyn
   const access = createSessionAccess({ projects, history: undefined, sessions: () => undefined, providers: () => providers })
   assert.equal((await access.agentTranscript(null, '/w', 'a1')).provider, 'claude')
   assert.equal(await access.agentTranscript('broken', '/w', 'a1'), null)
+})
+
+// I2: the agent a plugin's Global session runs: the asked provider when it has MCP and is on, else the default
+// Global agent only when it has MCP, else TOOL_ERROR. I1: server-given addDirs go to start's server options.
+const agent = (id, mcp) => ({ id, capabilities: { mcp } })
+function globalAccess({ defaultProvider = 'claude', on = () => true, agents = [agent('claude', true), agent('codex', true), agent('grok', false)] } = {}) {
+  const calls = []
+  const sessions = {
+    start: (p, o) => { calls.push([p, o]); return { sessionId: 't-new', ptyId: 'x' } },
+    agentFor: () => ({ provider: defaultProvider })
+  }
+  const access = createSessionAccess({ projects, history: undefined, sessions: () => sessions, providers: () => agents, agentOn: (_p, id) => on(id) })
+  return { access, calls }
+}
+
+test('startGlobalSession: provider with MCP and on is used; addDirs reach start as server options', () => {
+  const { access, calls } = globalAccess({ defaultProvider: 'claude' })
+  access.startGlobalSession('p1', { title: 't', prompt: 'p', provider: 'codex', addDirs: ['/data/learn/digests/p1/pass1', '/repo-wt'] })
+  assert.deepEqual(calls[0][0].llm, { provider: 'codex' })
+  assert.deepEqual(calls[0][1], { addDirs: ['/data/learn/digests/p1/pass1', '/repo-wt'] })
+})
+
+test('startGlobalSession: the provider equal to the default Global agent keeps the default (its model/effort)', () => {
+  const { access, calls } = globalAccess({ defaultProvider: 'claude' })
+  access.startGlobalSession('p1', { title: 't', prompt: 'p', provider: 'claude' })
+  assert.equal(calls[0][0].llm, undefined)
+})
+
+test('startGlobalSession: a provider without MCP, off or unknown falls back to the default Global agent when it has MCP', () => {
+  for (const provider of ['grok', 'codex', 'nope']) {
+    const { access, calls } = globalAccess({ defaultProvider: 'claude', on: (id) => id !== 'codex' })
+    access.startGlobalSession('p1', { title: 't', prompt: 'p', provider })
+    assert.equal(calls[0][0].llm, undefined, provider)
+  }
+})
+
+test('startGlobalSession: TOOL_ERROR when neither the provider nor the default Global agent has MCP', () => {
+  const { access, calls } = globalAccess({ defaultProvider: 'grok' })
+  assert.throws(() => access.startGlobalSession('p1', { title: 't', prompt: 'p', provider: 'grok' }), (e) => e.code === 'TOOL_ERROR' && /MCP/.test(e.message))
+  assert.throws(() => access.startGlobalSession('p1', { title: 't', prompt: 'p' }), (e) => e.code === 'TOOL_ERROR')
+  assert.equal(calls.length, 0)
 })

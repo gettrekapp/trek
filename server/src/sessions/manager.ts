@@ -2,6 +2,7 @@
 // ProjectState.apply); their ptys live in a TerminalHost. Every agent command
 // line is built here, never by a client.
 import { randomUUID } from 'node:crypto'
+import { isAbsolute } from 'node:path'
 import type { AttentionTopic } from '../../../src/shared/model/topics'
 import type { Project, Session, SessionContext, SessionStatus, Worktree } from '../../../src/shared/model/types'
 import { pickClaimant, pollDelay } from '../../../src/shared/providers/discovery.ts'
@@ -287,9 +288,11 @@ export class SessionManager {
 
   /**
    * `p` is the client's `session.start`; `options` are the server's own (the scheduler's), out of a
-   * client's reach: `context` marks an automation's run tab.
+   * client's reach: `context` marks an automation's run tab; `addDirs` are more folders the agent may read
+   * (a plugin's, such as the learn plugin's digests: not checked against the allowlist), for this first
+   * launch only (a restart or resume loses them), for agents that take extra folders.
    */
-  start(p: any, options: { context?: SessionContext } = {}): { sessionId: string; ptyId: string } {
+  start(p: any, options: { context?: SessionContext; addDirs?: string[] } = {}): { sessionId: string; ptyId: string } {
     this.assertRunning()
     const { cols, rows } = requireSize(p)
     const project = this.deps.projects.require(p.projectId)
@@ -305,6 +308,9 @@ export class SessionManager {
     }
     const pick = checkLlm(p.llm, this.deps.agents)
     if (p.context !== undefined) throw bad('context is set by the server')
+    if (p.addDirs !== undefined) throw bad('addDirs is set by the server')
+    const extraDirs = options.addDirs ?? []
+    if (!extraDirs.every((d) => typeof d === 'string' && isAbsolute(d))) throw bad('addDirs must be absolute paths')
     const context = options.context === undefined ? undefined : checkContext(project, options.context, global)
     const llm = this.defaultLlm(project, global, pick, sessionType?.llm)
     if (p.title !== undefined && typeof p.title !== 'string') throw bad('title must be a string')
@@ -348,7 +354,8 @@ export class SessionManager {
         cols,
         rows,
         fresh: true,
-        initialMessage: p.initialMessage ?? sessionType?.initialMessage
+        initialMessage: p.initialMessage ?? sessionType?.initialMessage,
+        addDirs: extraDirs
       })
     } catch (err) {
       // The agent never ran: a record left behind would resume a session that does not exist.
@@ -900,7 +907,7 @@ export class SessionManager {
   private spawnSession(
     projectId: string,
     sessionId: string,
-    run: { cols: number; rows: number; fresh?: boolean; initialMessage?: string }
+    run: { cols: number; rows: number; fresh?: boolean; initialMessage?: string; addDirs?: string[] }
   ): string {
     this.assertCapacity()
     const project = this.deps.projects.require(projectId)
@@ -924,6 +931,8 @@ export class SessionManager {
       addDirs = project.repositories.slice(1).map((r) => r.path)
       for (const dir of addDirs) this.deps.store.guard.check(dir)
     }
+    // The server's own (start's options), unchecked: they may lie outside the allowlist
+    if (run.addDirs?.length) addDirs = [...(addDirs ?? []), ...run.addDirs.filter((d) => d !== cwd && !addDirs?.includes(d))]
     let mcp: McpAccess | undefined
     try {
       mcp = this.deps.mcpAccess?.(projectId)

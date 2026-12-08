@@ -11,8 +11,16 @@ import type { HistoryStore } from '../history/store.ts'
 export interface SessionAccessDeps {
   projects: { require(projectId: string): Project }
   history: Pick<HistoryStore, 'feed'> | undefined
-  sessions: () => { start(p: Record<string, unknown>, options?: Record<string, unknown>): { sessionId: string } } | undefined
-  providers: () => readonly Pick<AgentProvider, 'id' | 'transcript'>[]
+  sessions: () =>
+    | {
+        start(p: Record<string, unknown>, options?: { addDirs?: string[] }): { sessionId: string }
+        /** The agent a new Global session would run (SessionManager.agentFor) */
+        agentFor(projectId: string, global: boolean): { provider: string }
+      }
+    | undefined
+  providers: () => readonly Pick<AgentProvider, 'id' | 'transcript' | 'capabilities'>[]
+  /** Whether the agent is on in the project (AgentRegistry.isOn); absent: none is */
+  agentOn?: (projectId: string, id: string) => boolean
   /** recordSessionStarted for the history, as Trek (server.ts binds it); left out in tests */
   recordStarted?: (terminalId: string, projectId: string) => void
 }
@@ -20,7 +28,16 @@ export interface SessionAccessDeps {
 export interface SessionAccess {
   worktreeSessions(projectId: string, worktreeId: string): PluginWorktreeSession[]
   agentTranscript(provider: string | null, cwd: string, agentSessionId: string): Promise<PluginTranscript | null>
-  startGlobalSession(projectId: string, p: { title: string; prompt: string }): { terminalId: string }
+  startGlobalSession(projectId: string, p: GlobalSessionStart): { terminalId: string }
+}
+
+export interface GlobalSessionStart {
+  title: string
+  prompt: string
+  /** The agent to run, when it has MCP and is on; else the default Global agent if it has MCP */
+  provider?: string
+  /** More folders the agent may read (server-given, never a client's) */
+  addDirs?: string[]
 }
 
 /** How many history pages of a branch's sessions are read at most (HISTORY_PAGE_SIZE events each) */
@@ -85,7 +102,21 @@ export function createSessionAccess(deps: SessionAccessDeps): SessionAccess {
     startGlobalSession(projectId, p) {
       const sessions = deps.sessions()
       if (!sessions) throw pluginError('NOT_CONFIGURED', 'This server runs no sessions')
-      const { sessionId } = sessions.start({ projectId, worktreeId: null, title: p.title, initialMessage: p.prompt, cols: 120, rows: 32 })
+      const withMcp = (id: string | undefined): boolean => {
+        const agent = id === undefined ? undefined : deps.providers().find((a) => a.id === id)
+        return !!agent?.capabilities.mcp && (deps.agentOn?.(projectId, agent.id) ?? false)
+      }
+      // The session needs Trek's MCP tools: the asked agent, else the default Global agent, only with them
+      const fallback = sessions.agentFor(projectId, true).provider
+      let llm: { provider: string } | undefined
+      if (p.provider !== undefined && p.provider !== fallback && withMcp(p.provider)) llm = { provider: p.provider }
+      else if (!withMcp(fallback)) {
+        throw pluginError('TOOL_ERROR', `No agent with Trek's MCP tools is on in this project${p.provider ? ` (${p.provider} is not usable)` : ''}: turn one on, or set a Global agent that has them`)
+      }
+      const { sessionId } = sessions.start(
+        { projectId, worktreeId: null, title: p.title, initialMessage: p.prompt, cols: 120, rows: 32, ...(llm ? { llm } : {}) },
+        { addDirs: [...(p.addDirs ?? [])] }
+      )
       deps.recordStarted?.(sessionId, projectId)
       return { terminalId: sessionId }
     }

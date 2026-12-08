@@ -62,6 +62,7 @@ const plural = (n: number, one: string, many = `${one}s`): string => `${n} ${n =
 export function startMessage(r: LearnStartResult): string {
   if (r.started) return `Learning from ${plural(r.sessions, 'session')}…${r.skipped.length ? ` (${r.skipped.length} skipped: no transcript)` : ''}`
   if (r.reason === 'nothing-new') return 'Nothing new to learn: every session here was learned from already.'
+  if (r.reason === 'ended') return 'The Learn session ended before it could start; try again.'
   return `No transcripts to learn from (${plural(r.skipped.length, "session's transcript", "sessions' transcripts")} couldn't be read).`
 }
 

@@ -29,4 +29,4 @@ export const LIMITS = { title: 120, body: 4000, tags: 12, tag: 40, paths: 20, pa
 /** learn.start's answer */
 export type LearnStartResult =
   | { started: true; terminalId: string; sessions: number; skipped: { title: string; reason: string }[] }
-  | { started: false; reason: 'nothing-new' | 'no-transcripts'; skipped: { title: string; reason: string }[] }
+  | { started: false; reason: 'nothing-new' | 'no-transcripts' | 'ended'; skipped: { title: string; reason: string }[] }

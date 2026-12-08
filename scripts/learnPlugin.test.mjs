@@ -137,6 +137,19 @@ test("learn.start: a server that can't start sessions is a TOOL_ERROR, not NOT_C
   await assert.rejects(async () => busy.handlers.start({ projectId: 'p1', worktreeId: 'w1' }, { projectId: 'p1', caller: '' }), (e) => e.code === 'CONFLICT')
 })
 
+test('learn.start: runs the transcripts\' agent with the pass\'s digest folder and the worktree as extra folders; no MCP agent is a TOOL_ERROR', async (t) => {
+  const dir = tempDir(t)
+  const calls = []
+  const instance = setup(t, fakeHost(dir, { startGlobalSession: (_p, p) => { calls.push(p); return { terminalId: 'learn-1' } } }))
+  await instance.handlers.start({ projectId: 'p1', worktreeId: 'w1' }, { projectId: 'p1', caller: '' })
+  assert.equal(calls[0].provider, 'claude')
+  assert.equal(calls[0].addDirs.length, 2)
+  assert.ok(calls[0].addDirs[0].startsWith(join(dir, 'digests', 'p1')) && calls[0].addDirs[0] !== join(dir, 'digests', 'p1'), calls[0].addDirs[0])
+  assert.equal(calls[0].addDirs[1], '/wt')
+  const noMcp = setup(t, fakeHost(tempDir(t), { startGlobalSession: () => { throw pluginError('TOOL_ERROR', "No agent with Trek's MCP tools is on in this project") } }))
+  await assert.rejects(async () => noMcp.handlers.start({ projectId: 'p1', worktreeId: 'w1' }, { projectId: 'p1', caller: '' }), (e) => e.code === 'TOOL_ERROR' && /MCP/.test(e.message))
+})
+
 test('registered right after github; bot: writes never', () => {
   const ids = BUILTIN_SERVER_PLUGINS.map((p) => p.manifest.id)
   assert.equal(ids.indexOf('learn'), ids.indexOf('github') + 1)

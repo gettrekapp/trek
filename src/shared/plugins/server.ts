@@ -363,11 +363,14 @@ export interface ServerPluginHost {
    */
   agentTranscript(provider: string | null, cwd: string, agentSessionId: string): Promise<PluginTranscript | null>
   /**
-   * Starts a Global session in the project with the default agent, `prompt` as its first message, recorded
-   * in the history as Trek's. Throws NOT_CONFIGURED on a server without sessions: not a wire code (it
-   * reaches a client as TOOL_ERROR), so callers map it to their own answer.
+   * Starts a Global session in the project, `prompt` as its first message, recorded in the history as
+   * Trek's. It runs `provider` when that agent is on and has Trek's MCP tools, else the project's Global
+   * agent when it has them, else throws TOOL_ERROR. `addDirs`: more folders the agent may read (outside the
+   * project too, such as the plugin's data folder), for its first launch only (a restart or resume loses
+   * them); for agents that take extra folders. Throws NOT_CONFIGURED on a server without sessions: not a
+   * wire code (it reaches a client as TOOL_ERROR), so callers map it to their own answer.
    */
-  startGlobalSession(projectId: string, p: { title: string; prompt: string }): { terminalId: string }
+  startGlobalSession(projectId: string, p: { title: string; prompt: string; provider?: string; addDirs?: string[] }): { terminalId: string }
   /** The project's name (campsite part 3b); NOT_FOUND for a project that is not there */
   projectName(projectId: string): string
   /** The project's worktrees, every repository's, in order (plugins E1); NOT_FOUND for a project that is not there */

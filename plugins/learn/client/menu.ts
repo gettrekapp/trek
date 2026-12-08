@@ -16,6 +16,8 @@ export function createLearnMenu(deps: { show(text: string): void }): LearnMenu {
   let running = new Set<string>()
   // The host whose events refresh `running`, and their unsubscribes.
   let watching: ClientPluginHost | undefined
+  // The host the latest items() was given: the first subscribe watches it
+  let known: ClientPluginHost | undefined
   let unwatch: (() => void)[] = []
   // Only the latest refresh's answer counts.
   let seq = 0
@@ -43,8 +45,8 @@ export function createLearnMenu(deps: { show(text: string): void }): LearnMenu {
     seq++
   }
 
-  // Called from `items` (during render): subscribes once per host while someone listens; a new host
-  // (the window moved to another server or project) takes the old one's place, its state forgotten.
+  // Subscribes once per host, only while someone listens (from subscribe, and from items() then); a new
+  // host (the window moved to another server or project) takes the old one's place, its state forgotten.
   const watch = (host: ClientPluginHost): void => {
     if (watching === host) return
     stopWatching()
@@ -60,6 +62,8 @@ export function createLearnMenu(deps: { show(text: string): void }): LearnMenu {
       // A Set would merge a listener subscribed twice: wrap each subscription.
       const entry = (): void => listener()
       listeners.add(entry)
+      // A menu mounting reads items() first (useSyncExternalStore), then subscribes: watch that host
+      if (known) watch(known)
       return () => {
         listeners.delete(entry)
         // The last listener gone (the plugin switched off, the window's menus unmounted): stop watching.
@@ -67,8 +71,10 @@ export function createLearnMenu(deps: { show(text: string): void }): LearnMenu {
       }
     },
     items(host, worktree: PluginWorktree): PluginMenuItem[] {
+      known = host
+      // No listener (the sidebar's right-click only counts the items): don't start watching
+      if (listeners.size > 0) watch(host)
       if (!worktree.id || worktree.missing) return []
-      watch(host)
       const busy = running.has(worktree.id)
       return [
         {
