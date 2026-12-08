@@ -2289,7 +2289,7 @@ run's `subject`): without one, or when it is gone, they fail `this run's worktre
   failure), when a run leaves the queue (a cancel, a time limit, a Start stack's `stack.up` returning), when one of
   the project's worktrees is removed, and when `project.updateSettings` sets or clears `maxRunningStacks`. Each look
   first reads `stack.status` for every waiting run's worktree: a run whose own stack is already starting or running
-  (started outside it, or its own before a restart) needs no slot, so it goes at once, out of turn, and its Start
+  (started outside it, or found already up by its Start stack before a restart) needs no slot, so it goes at once, out of turn, and its Start
   stack succeeds with `started: false` (a look that fails leaves that run in line). The first in line of the
   others, with a free slot, runs the step again in its own record
   (it looks once more, and goes back to waiting when the slot went meanwhile); the turn is kept until `stack.up` has
