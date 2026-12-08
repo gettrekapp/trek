@@ -103,6 +103,7 @@ test('runMarks: a looping step has its last status and every connection it took'
   assert.equal(marks.status.get('a'), 'failed')
   assert.equal(marks.status.get('b'), 'succeeded')
   assert.deepEqual([...marks.taken].sort(), ['a-next', 'b-next', 'trigger-next'])
+  assert.deepEqual([...marks.runs], [['trigger', 1], ['a', 2], ['b', 1]])
 })
 
 test('runMarks: a failed step that continued marks failed and still takes its connection', () => {

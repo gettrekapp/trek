@@ -1,5 +1,5 @@
 // A run's graph, read-only: the run's own snapshot (the workflow as it was when the run started),
-// each step coloured by its last record's status, the connections it took highlighted. A click on a
+// each step coloured by its last record's status (with ×N when a loop ran it N times), the connections it took highlighted. A click on a
 // step shows its record below. Controlled without onNodesChange: React Flow 13 keeps the cards'
 // measured sizes and handles in its own lookup while a card's object stays the same, and measures a
 // new object again (hidden until then) — so a refetch of a live run keeps the cards that didn't change.
@@ -28,7 +28,9 @@ export function WorkflowRunGraph({ run, onPick }: { run: WorkflowRun; onPick(nod
     const graph = { nodes: run.snapshot.nodes, edges: run.snapshot.edges }
     // The project's lists name buttons, types and tags (W6a); one deleted since the run reads as its id, not "(not found)"
     const cards = flowNodes(graph, [], marks.status, marks.result, refs, 'id').map((n): StepNode => {
-      const card: StepNode = { ...n, draggable: false, deletable: false, selectable: false }
+      const runs = marks.runs.get(n.id) ?? 0
+      const data = runs > 1 ? { ...n.data, runs } : n.data
+      const card: StepNode = { ...n, data, draggable: false, deletable: false, selectable: false }
       const old = drawn.current.get(n.id)
       return old && sameCard(old, card) ? old : card
     })
