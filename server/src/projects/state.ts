@@ -38,6 +38,7 @@ export class ProjectState {
     }
   }
 
+  /** User-visible projects only: a worker's hidden `workerOf` projects are left out. Use all() for every project. */
   list(): ProjectSummary[] {
     // Worker servers: a project that holds another server's worktrees is never listed (Open Project, `server` topic).
     return [...this.projects.values()].filter((p) => !p.workerOf).map(({ id, name }) => ({ id, name }))

@@ -3,6 +3,7 @@
 import * as gitService from '../../../src/host/gitService.ts'
 import { normalizeOrigin } from '../../../src/shared/move.ts'
 import type { RemoteRepo } from '../../../src/shared/protocolV2'
+import { randomBytes } from 'node:crypto'
 import { codedError } from '../errors.ts'
 import { newRepository } from '../projects/model.ts'
 import { realOrResolved } from '../repos.ts'
@@ -13,10 +14,17 @@ import { serverLoad } from './load.ts'
 
 const NAME_UNSAFE = /[^A-Za-z0-9._-]+/g
 
-/** `worker-<homeName>`, made a valid token name (1–64 of [A-Za-z0-9._-], starting alphanumeric). */
+/** `worker-<homeName>-<8 hex>`, a valid token name (1–64 of [A-Za-z0-9._-], starting alphanumeric); unique per mint. */
 export function workerTokenName(homeName: string): string {
-  const slug = homeName.replace(NAME_UNSAFE, '-').replace(/^[-._]+|[-._]+$/g, '').slice(0, 57)
-  return `worker-${slug || 'home'}`
+  const slug = homeName.replace(NAME_UNSAFE, '-').replace(/^[-._]+|[-._]+$/g, '').slice(0, 44)
+  return `worker-${slug || 'home'}-${randomBytes(4).toString('hex')}`
+}
+
+const MAX_ID = 200
+function requireId(value: unknown, field: string): string {
+  const id = requireString(value, field)
+  if (id.length > MAX_ID) throw codedError('BAD_REQUEST', `${field} must be at most ${MAX_ID} characters`)
+  return id
 }
 
 /** A repository's normalized origin; null when it has none or git fails. */
@@ -46,7 +54,7 @@ function addMissingRepos(ctx: V2Context, projectId: string, matches: Match[]): v
 
 export const bindHandlers = {
   'server.mintWorkerToken': (p: any, ctx: V2Context) => {
-    requireString(p.homeServerId, 'homeServerId')
+    requireId(p.homeServerId, 'homeServerId')
     const name = workerTokenName(requireName(p.homeName, 'homeName'))
     let token = ''
     ctx.store.update((c) => {
@@ -58,24 +66,29 @@ export const bindHandlers = {
   'server.load': (_p: any, ctx: V2Context) => serverLoad(ctx.projects.all()),
 
   'worker.bind': async (p: any, ctx: V2Context) => {
-    const homeServerId = requireString(p.homeServerId, 'homeServerId')
-    const homeProjectId = requireString(p.homeProjectId, 'homeProjectId')
+    const homeServerId = requireId(p.homeServerId, 'homeServerId')
+    const homeProjectId = requireId(p.homeProjectId, 'homeProjectId')
     const homeProjectName = requireName(p.homeProjectName, 'homeProjectName')
     if (!Array.isArray(p.repos) || p.repos.length === 0 || p.repos.length > 50) throw codedError('BAD_REQUEST', 'repos must be 1 to 50 entries')
     const wanted = p.repos.map((r: unknown, i: number) => {
       if (!isRecord(r)) throw codedError('BAD_REQUEST', `repos[${i}] must be an object`)
       const origin = r.origin === null ? null : normalizeOrigin(requireString(r.origin, `repos[${i}].origin`))
-      return { homeRepoId: requireString(r.repoId, `repos[${i}].repoId`), origin }
+      return { homeRepoId: requireId(r.repoId, `repos[${i}].repoId`), origin }
     })
     const registered = await Promise.all(ctx.store.config.repos.map(async (r) => ({ r, origin: await readOrigin(r.path) })))
     // A registered repo goes to the first home repo with its origin only (the overlay's rule).
+    // An existing project's own repo with that origin is preferred over another registered match.
+    // No await from the `existing` lookup to create(): two concurrent binds can't both create.
+    const existing = [...ctx.projects.all()].find((pr) => pr.workerOf?.serverId === homeServerId && pr.workerOf.projectId === homeProjectId)
+    const ownRepos = new Set((existing?.repositories ?? []).map((r) => realOrResolved(r.path)))
     const taken = new Set<string>()
     const matches: Match[] = wanted.map((w: { homeRepoId: string; origin: string | null }) => {
-      const hit = w.origin === null ? undefined : registered.find((x) => x.origin === w.origin && !taken.has(x.r.path))?.r
+      const fits = w.origin === null ? [] : registered.filter((x) => x.origin === w.origin && !taken.has(x.r.path))
+      const hit = (fits.find((x) => ownRepos.has(realOrResolved(x.r.path))) ?? fits[0])?.r
       if (hit) taken.add(hit.path)
       return { homeRepoId: w.homeRepoId, registered: hit }
     })
-    const existing = [...ctx.projects.all()].find((pr) => pr.workerOf?.serverId === homeServerId && pr.workerOf.projectId === homeProjectId)
+    // A reused bind with no matches succeeds with every repoId null; a first bind with none is BAD_REQUEST.
     let projectId: string
     if (existing) {
       projectId = existing.id

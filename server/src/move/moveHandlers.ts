@@ -600,6 +600,7 @@ export const moveHandlers: Record<string, Handler> = {
     const origins = new Map<string, string | null>()
     const out: MoveCandidate[] = []
     for (const project of ctx.projects.all()) {
+      if (project.workerOf) continue // a worker's hidden project is not a place to move to
       for (const repo of project.repositories) {
         try {
           findRegistered(ctx.store.config.repos, repo.path)

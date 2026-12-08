@@ -81,10 +81,102 @@ test('server.mintWorkerToken adds a named token and returns it once', async (t) 
   const { ctx } = await setup(t)
   const out = await dispatchV2('server.mintWorkerToken', { homeServerId: 'S', homeName: 'My Mac' }, ctx)
   assert.equal(out.ok, true)
-  assert.equal(out.result.name, 'worker-My-Mac')
+  assert.match(out.result.name, /^worker-My-Mac-[0-9a-f]{8}$/)
   assert.ok(out.result.token.length > 20)
-  assert.ok(ctx.store.config.tokens.some((tk) => tk.name === 'worker-My-Mac'))
-  assert.equal(workerTokenName('!!!'), 'worker-home')
+  assert.ok(ctx.store.config.tokens.some((tk) => tk.name === out.result.name))
+  assert.match(workerTokenName('!!!'), /^worker-home-[0-9a-f]{8}$/)
+})
+
+test('server.mintWorkerToken: two mints stay valid; a long name still fits', async (t) => {
+  const { ctx } = await setup(t)
+  const a = await dispatchV2('server.mintWorkerToken', { homeServerId: 'S', homeName: 'Mac' }, ctx)
+  const b = await dispatchV2('server.mintWorkerToken', { homeServerId: 'S', homeName: 'Mac' }, ctx)
+  assert.notEqual(a.result.name, b.result.name)
+  const names = ctx.store.config.tokens.map((tk) => tk.name)
+  assert.ok(names.includes(a.result.name) && names.includes(b.result.name))
+  const long = await dispatchV2('server.mintWorkerToken', { homeServerId: 'S', homeName: 'x'.repeat(100) }, ctx)
+  assert.equal(long.ok, true)
+  assert.ok(long.result.name.length <= 64)
+  assert.match(long.result.name, /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/)
+})
+
+test('worker.bind: bad repos lists and ids are BAD_REQUEST', async (t) => {
+  const { ctx, originUrl } = await setup(t)
+  const base = { homeServerId: 'S', homeProjectId: 'HP', homeProjectName: 'Home' }
+  const bad = async (params) => {
+    const out = await dispatchV2('worker.bind', { ...base, ...params }, ctx)
+    assert.equal(out.ok, false)
+    assert.equal(out.error.code, 'BAD_REQUEST')
+  }
+  await bad({ repos: [] })
+  await bad({ repos: Array.from({ length: 51 }, (_, i) => ({ repoId: `r${i}`, origin: originUrl })) })
+  await bad({ repos: ['x'] })
+  await bad({ repos: [{ repoId: 'x'.repeat(201), origin: originUrl }] })
+  await bad({ homeProjectId: 'x'.repeat(201), repos: [{ repoId: 'x', origin: originUrl }] })
+  // origin null matches nothing: BAD_REQUEST on a first bind
+  await bad({ repos: [{ repoId: 'x', origin: null }] })
+})
+
+test('worker.bind reuse: adds a newly registered repo, prefers the project’s own repo, and survives no matches', async (t) => {
+  const { ctx, dir, origin, originUrl, repoPath } = await setup(t)
+  const bind = (repos) => dispatchV2('worker.bind', { homeServerId: 'S', homeProjectId: 'HP', homeProjectName: 'Home', repos }, ctx)
+  const first = await bind([{ repoId: 'h1', origin: originUrl }])
+  assert.equal(first.ok, true)
+  // A second registered clone of the same origin, registered ahead of the first.
+  const second = join(dir, 'repos', 'second')
+  git('clone', '-q', origin, second)
+  ctx.store.update((c) => { c.repos.unshift({ id: 'b', name: 'second', path: second }) })
+  const reused = await bind([{ repoId: 'h1', origin: originUrl }])
+  assert.equal(reused.result.projectId, first.result.projectId)
+  assert.equal(reused.result.repos[0].repoId, first.result.repos[0].repoId, 'the project’s own repo wins')
+  assert.equal(ctx.projects.require(first.result.projectId).repositories[0].path, repoPath)
+  // A different home repo with another origin, now registered: added to the project.
+  const third = join(dir, 'repos', 'third')
+  const thirdOrigin = join(dir, 'third.git')
+  git('init', '-q', '--bare', '-b', 'main', thirdOrigin)
+  git('clone', '-q', thirdOrigin, third)
+  ctx.store.update((c) => { c.repos.push({ id: 'c', name: 'third', path: third }) })
+  const added = await bind([{ repoId: 'h1', origin: originUrl }, { repoId: 'h2', origin: thirdOrigin }])
+  assert.ok(added.result.repos[1].repoId)
+  assert.equal(ctx.projects.require(first.result.projectId).repositories.length, 2)
+  // No match at all on a reused bind still succeeds, every repoId null.
+  const none = await bind([{ repoId: 'h9', origin: 'https://example.com/none.git' }])
+  assert.equal(none.ok, true)
+  assert.deepEqual(none.result.repos, [{ homeRepoId: 'h9', repoId: null }])
+})
+
+test('project.list leaves the hidden project out; move.candidates skips it', async (t) => {
+  const { ctx, originUrl } = await setup(t)
+  const bound = await dispatchV2('worker.bind', { homeServerId: 'S', homeProjectId: 'HP', homeProjectName: 'Home', repos: [{ repoId: 'h', origin: originUrl }] }, ctx)
+  assert.equal(bound.ok, true)
+  const list = await dispatchV2('project.list', {}, ctx)
+  assert.deepEqual(list.result, [])
+  const cands = await dispatchV2('move.candidates', { origin: originUrl, branch: 'feat' }, ctx)
+  assert.equal(cands.ok, true)
+  assert.deepEqual(cands.result, [])
+})
+
+test('worktree.create in a worker project refuses a refspec-shaped branch and creates no ref', async (t) => {
+  const { ctx, originUrl, repoPath } = await setup(t)
+  const bound = await dispatchV2('worker.bind', { homeServerId: 'S', homeProjectId: 'HP', homeProjectName: 'Home', repos: [{ repoId: 'h', origin: originUrl }] }, ctx)
+  const out = await dispatchV2('worktree.create', { projectId: bound.result.projectId, repoId: bound.result.repos[0].repoId, branch: 'a:refs/heads/b', createBranch: false }, ctx)
+  assert.equal(out.ok, false)
+  assert.equal(out.error.code, 'BAD_REQUEST')
+  assert.equal(git('-C', repoPath, 'branch', '--list', 'b').trim(), '')
+})
+
+test('worktree.create in a normal project does not fetch', async (t) => {
+  const { ctx, dir, originUrl, repoPath, poller } = await setup(t)
+  const other = join(dir, 'other')
+  git('clone', '-q', originUrl, other)
+  git('-C', other, 'checkout', '-q', '-b', 'feat-y')
+  git('-C', other, 'commit', '--allow-empty', '-q', '-m', 'y')
+  git('-C', other, 'push', '-q', 'origin', 'feat-y')
+  const made = await dispatchV2('project.create', { name: 'P', repositories: [{ path: repoPath }] }, ctx)
+  await poller.refresh(repoPath)
+  const repoId = ctx.projects.require(made.result.projectId).repositories[0].id
+  await dispatchV2('worktree.create', { projectId: made.result.projectId, repoId, branch: 'feat-y', createBranch: false }, ctx)
+  assert.equal(git('-C', repoPath, 'branch', '-r', '--list', 'origin/feat-y').trim(), '', 'origin/feat-y was never fetched')
 })
 
 test('attention leaves out workerOf projects', () => {

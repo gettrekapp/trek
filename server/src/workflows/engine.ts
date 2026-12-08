@@ -428,7 +428,7 @@ export class WorkflowEngine {
 
   /** Each project's workflowRuns and each workflow's lastRun as the store has them (a set-aside runs file or a crash leaves no phantom runs) */
   private rebuildSummaries(): void {
-    for (const { id: projectId } of this.deps.projects.list()) {
+    for (const { id: projectId } of this.deps.projects.all()) {
       try {
         const runs = this.deps.runs.list(projectId)
         const active = runs.filter(isActive).sort((a, b) => a.startedAt - b.startedAt)
@@ -459,7 +459,7 @@ export class WorkflowEngine {
 
   /** W6b, recover()'s last part: runs that ended holding a main checkout (the server stopped during their return) give it back */
   private recoverHolds(): void {
-    for (const { id: projectId } of this.deps.projects.list()) {
+    for (const { id: projectId } of this.deps.projects.all()) {
       let stored: WorkflowRun[]
       try {
         stored = this.deps.runs.list(projectId)
