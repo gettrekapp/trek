@@ -225,6 +225,36 @@ try {
   const stored = async () => (await project()).workflows?.find((w) => w.id === workflowId) ?? null
   check('…and is on', (await stored())?.enabled ?? null, true)
 
+  // ---- 2b. Approve each step: a run waits before each step; Run step, Run the rest, Stop run --------------
+  // (Set note steps: they leave the worktree's tag alone, which the app section below expects untouched.)
+
+  check('the server offers Approve each step', sdk.welcome?.capabilities.includes('workflowStepApproval') ?? null, true)
+  const stepped = await sdk.request('workflow.save', {
+    projectId,
+    workflow: {
+      name: 'Stepped', enabled: true, inputs: [], settings: { concurrency: 'parallel', stepApproval: true },
+      nodes: [node('trigger', 'trigger.manual', 0), node('noteA', 'action.setNote', 280, { mode: 'append', note: 'A' }), node('noteB', 'action.setNote', 560, { mode: 'append', note: 'B' }), node('end', 'logic.end', 840)],
+      edges: [edge('trigger', 'next', 'noteA'), edge('noteA', 'next', 'noteB'), edge('noteB', 'next', 'end')]
+    }
+  })
+  check('the stepped workflow saves with no problems, its setting kept', [stepped.problems, (await project()).workflows.find((w) => w.id === stepped.id)?.settings.stepApproval], [[], true])
+  const getRun = async (runId) => (await sdk.request('workflowRun.get', { projectId, runId })).run
+  const gateOf = async (runId) => { const r = await getRun(runId); return r.status === 'waiting' ? [r.steps.at(-1).nodeId, r.steps.length - 1, r.wait?.gate ?? false] : r.status }
+  const s1 = await sdk.request('workflow.run', { projectId, workflowId: stepped.id, worktreeId })
+  check('a stepped run waits before its first step', await until(() => gateOf(s1.runId), ['noteA', 1, true]), ['noteA', 1, true])
+  check('...as a pending decision', ((await project()).pendingDecisions ?? []).map((d) => [d.runId, d.question]), [[s1.runId, 'Run step noteA (Set note)?']])
+  check('Run step is accepted', await codeOf(sdk.request('workflowRun.answer', { projectId, runId: s1.runId, nodeId: 'noteA', step: 1, key: 'run' })), 'ok')
+  check('...and it waits before the next', await until(() => gateOf(s1.runId), ['noteB', 2, true]), ['noteB', 2, true])
+  check('Run the rest is accepted', await codeOf(sdk.request('workflowRun.answer', { projectId, runId: s1.runId, nodeId: 'noteB', step: 2, key: 'rest' })), 'ok')
+  check('...and the run ends', await until(() => gateOf(s1.runId), 'succeeded'), 'succeeded')
+  const s2 = await sdk.request('workflow.run', { projectId, workflowId: stepped.id, worktreeId, stepApproval: false })
+  check('a hand run can turn it off', await until(() => gateOf(s2.runId), 'succeeded'), 'succeeded')
+  const s3 = await sdk.request('workflow.run', { projectId, workflowId: stepped.id, worktreeId })
+  await until(() => gateOf(s3.runId), ['noteA', 1, true])
+  check('Stop run is accepted', await codeOf(sdk.request('workflowRun.answer', { projectId, runId: s3.runId, nodeId: 'noteA', step: 1, key: 'stop' })), 'ok')
+  check('...and the run is cancelled', await until(() => gateOf(s3.runId), 'cancelled'), 'cancelled')
+  check('nothing is pending afterwards', (await project()).pendingDecisions ?? null, null)
+
   // ---- 3. The app and the project's window -------------------------------------------------------------
 
   const env = { ...process.env, HOME: appHome, XDG_DATA_HOME: join(appHome, '.local', 'share'), TREK_NO_LOCAL_SERVER: '1', TREK_NO_WINDOW_RESTORE: '1', TREK_NO_UPDATE_CHECK: '1' }
