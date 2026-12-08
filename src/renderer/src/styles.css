@@ -1249,11 +1249,19 @@ button:disabled {
 }
 
 .detail-title {
+  display: flex;
+  align-items: baseline;
+  min-width: 0;
   font-size: 18px;
   font-weight: 600;
   letter-spacing: -0.01em;
   color: #fff;
   white-space: nowrap;
+}
+
+/* The prefix and name: they clip, not the server badge after them */
+.detail-title-name {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
 }
@@ -1263,11 +1271,11 @@ button:disabled {
   color: rgba(255, 255, 255, 0.4);
 }
 
-/* The detail header's server badge: inline in the title's nowrap/ellipsis line, so a long branch name can still clip it */
+/* The detail header's server badge: after the name, which clips first; the badge keeps its own max-width */
 .detail-title .wt-server {
+  flex-shrink: 0;
   margin-left: 8px;
   font-weight: 400;
-  vertical-align: middle;
 }
 
 /* The path is in the header's menu now; here it stays for screen readers only */

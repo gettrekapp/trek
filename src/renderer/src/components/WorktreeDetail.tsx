@@ -417,8 +417,11 @@ export function WorktreeDetail({
       <div className="detail-header">
         <div className="detail-title-block">
           <div className="detail-title">
-            <span className="wt-prefix">{prefix}</span>
-            {name}
+            {/* The name clips with an ellipsis, so a long branch name leaves the server badge whole */}
+            <span className="detail-title-name">
+              <span className="wt-prefix">{prefix}</span>
+              {name}
+            </span>
             {server && (
               <span className={`wt-server${server.offline ? ' offline' : ''}`} title={server.title}>
                 ⛰ {server.name}
