@@ -8,6 +8,7 @@ import { Background, Controls, MiniMap, ReactFlow, useEdgesState, useNodesState,
 import type { Connection, Edge, NodeChangeset, OnSelectionChangeParams } from '@xyflow/react'
 import type { WorkflowProblem, WorkflowRefs } from '../../../shared/model/workflows'
 import { flowEdges, flowNodes } from '../workflowFlow'
+import type { RunMarks } from '../workflowFlow'
 import type { Graph, Spot } from '../workflowGraph'
 import { connect, connectBlocked, moveNodes, removeElements } from '../workflowGraph'
 import { STEP_NODE_TYPES } from './WorkflowNodeCard'
@@ -53,12 +54,18 @@ interface Props {
   containerRef?: React.Ref<HTMLDivElement>
   /** The project's quick buttons, session types and tags, for the cards' lines (W6a) */
   refs?: WorkflowRefs
+  /**
+   * Run mode: the graph is a run's snapshot. Each card shows its last record's status (and ×N when a loop
+   * ran it N times), the connections the run took are highlighted, nothing can be moved, connected or
+   * deleted, and a step named by a deleted quick button, type or tag reads as its id. Pass `readOnly` too.
+   */
+  marks?: RunMarks
 }
 
 /** How the canvas fits its steps when it opens (and when its owner fits it again) */
 export const CANVAS_FIT = { padding: 0.2, maxZoom: 1 } as const
 
-export function WorkflowCanvas({ graph, problems, readOnly, visible, focus, onSelect, onChange, onPaneDoubleClick, onDropKind, containerRef, refs }: Props): React.JSX.Element {
+export function WorkflowCanvas({ graph, problems, readOnly, visible, focus, onSelect, onChange, onPaneDoubleClick, onDropKind, containerRef, refs, marks }: Props): React.JSX.Element {
   const [nodes, setNodes, onNodesChange] = useNodesState<StepNode>([])
   const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>([])
   const flow = useReactFlow()
@@ -79,7 +86,9 @@ export function WorkflowCanvas({ graph, problems, readOnly, visible, focus, onSe
   useEffect(() => {
     setNodes((prev) => {
       const was = new Map(prev.map((n) => [n.id, n]))
-      const next = flowNodes(graph, problems, undefined, undefined, refs).map((n): StepNode => {
+      const next = flowNodes(graph, problems, marks?.status, marks?.result, refs, marks ? 'id' : 'notFound').map((made): StepNode => {
+        const times = marks?.runs.get(made.id) ?? 0
+        const n: StepNode = marks ? { ...made, deletable: false, data: times > 1 ? { ...made.data, runs: times } : made.data } : made
         const old = was.get(n.id)
         if (!old) return n
         const position = old.dragging ? old.position : n.position
@@ -88,18 +97,19 @@ export function WorkflowCanvas({ graph, problems, readOnly, visible, focus, onSe
       })
       return next.length === prev.length && next.every((n, i) => n === prev[i]) ? prev : next
     })
-  }, [graph, problems, refs, setNodes])
+  }, [graph, problems, refs, marks, setNodes])
   useEffect(() => {
     setEdges((prev) => {
       const was = new Map(prev.map((e) => [e.id, e]))
-      const next = flowEdges(graph).map((e): Edge => {
+      const next = flowEdges(graph, marks?.taken).map((made): Edge => {
+        const e: Edge = marks ? { ...made, selectable: false, deletable: false } : made
         const old = was.get(e.id)
         if (old && old.source === e.source && old.sourceHandle === e.sourceHandle && old.target === e.target && old.label === e.label && old.className === e.className) return old
         return { ...e, selected: old?.selected ?? false }
       })
       return next.length === prev.length && next.every((e, i) => e === prev[i]) ? prev : next
     })
-  }, [graph, setEdges])
+  }, [graph, marks, setEdges])
 
   useEffect(() => {
     if (!focus) return
@@ -166,7 +176,7 @@ export function WorkflowCanvas({ graph, problems, readOnly, visible, focus, onSe
   }
 
   return (
-    <div className="wf-canvas" ref={setBox} onDoubleClick={onDoubleClick} onDragOver={onDragOver} onDrop={onDrop}>
+    <div className={`wf-canvas${marks ? ' wf-run-graph' : ''}`} ref={setBox} onDoubleClick={onDoubleClick} onDragOver={onDragOver} onDrop={onDrop}>
       <ReactFlow
         nodes={nodes}
         edges={edges}
@@ -189,7 +199,7 @@ export function WorkflowCanvas({ graph, problems, readOnly, visible, focus, onSe
       >
         <Background gap={16} />
         <Controls showInteractive={false} />
-        <MiniMap pannable zoomable />
+        {!marks && <MiniMap pannable zoomable />}
       </ReactFlow>
     </div>
   )
