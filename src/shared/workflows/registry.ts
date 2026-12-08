@@ -2,8 +2,8 @@
 // the server's engine and validation and by the canvas, so the two always agree.
 import type { DecideOption, NodeKind, PrTriggerEvent, PropertyType, RequestOption, TriggerKind, WorkflowNode, WorkflowProblem } from '../model/workflows.ts'
 import {
-  AGENT_KEY_RE, AGENT_WHERE, DECIDE_KEY_RE, DECIDE_LIMITS, DECIDE_RESERVED_KEYS, FINDING_SEVERITIES, MAX_DECIDE_STATE, MAX_PR_COMMENT, MAX_REQUEST_LABEL, MAX_TICKET_STATUS, MAX_TICKET_TRIGGER_STATUSES,
-  PR_TRIGGER_EVENTS, QUICK_BUTTON_WHERE, REQUEST_LIMITS, REQUEST_RESERVED_KEYS, REQUEST_TIMEOUT_LIMITS, START_AGENTS_LIMITS, TRIGGER_KINDS,
+  AGENT_KEY_RE, AGENT_WHERE, DECIDE_KEY_RE, DECIDE_LIMITS, DECIDE_RESERVED_KEYS, FINDING_SEVERITIES, MAX_DECIDE_STATE, MAX_PR_COMMENT, MAX_REQUEST_LABEL, MAX_TICKET_ASSIGNEE, MAX_TICKET_STATUS, MAX_TICKET_TRIGGER_STATUSES,
+  PR_TRIGGER_EVENTS, QUICK_BUTTON_WHERE, REQUEST_LIMITS, REQUEST_RESERVED_KEYS, REQUEST_TIMEOUT_LIMITS, START_AGENTS_LIMITS, TICKET_ASSIGNEE_TO, TRIGGER_KINDS,
   WORK_FINDINGS_DEFAULT_SEVERITIES, WORK_FINDINGS_WHERE
 } from '../model/workflows.ts'
 import { minGapOk, nextSlot, parseCron, validTimeZone, type CronSpec } from '../cron.ts'
@@ -219,6 +219,16 @@ function checkTicketStatus(c: Record<string, unknown>): WorkflowProblem[] {
   if (status === '') return [problem('status', 'Status is empty')]
   if (chars(status) > MAX_TICKET_STATUS) return [problem('status', `Status is longer than ${MAX_TICKET_STATUS} characters`)]
   if (status.includes('{{')) return [problem('status', 'Status is a name from the list, not a template')]
+  return []
+}
+
+/** Set ticket assignee: who (me, nobody or person), and with person a name or email (a template) */
+function checkTicketAssignee(c: Record<string, unknown>): WorkflowProblem[] {
+  const who = oneOf(c, 'assignee', 'Assign to', TICKET_ASSIGNEE_TO, false)
+  if (who.length || c.assignee !== 'person') return who
+  const person = str(c.person).trim()
+  if (person === '') return [problem('person', 'Person is empty')]
+  if (chars(person) > MAX_TICKET_ASSIGNEE) return [problem('person', `Person is longer than ${MAX_TICKET_ASSIGNEE} characters`)]
   return []
 }
 
@@ -556,6 +566,13 @@ export const NODE_DEFS: Record<NodeKind, NodeDef> = {
   'action.setTicketStatus': action('action.setTicketStatus', 'Set ticket status', {
     outputs: () => ({ status: T.string, previous: T.string, changed: T.boolean }),
     check: checkTicketStatus,
+    needsWorktree: true
+  }),
+  // Set ticket assignee: the linked ticket's assignee, through its provider (me = the provider's signed-in user)
+  'action.setTicketAssignee': action('action.setTicketAssignee', 'Set ticket assignee', {
+    outputs: () => ({ assignee: T.string, previous: T.string, changed: T.boolean }),
+    check: checkTicketAssignee,
+    expressions: (c) => (c.assignee === 'person' ? template(c, 'person') : []),
     needsWorktree: true
   }),
   'action.commentOnPr': action('action.commentOnPr', 'Comment on PR', {

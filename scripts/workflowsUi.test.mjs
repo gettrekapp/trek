@@ -1021,3 +1021,12 @@ test('nodeSummary: Read ticket names its ticket', () => {
   assert.equal(nodeSummary({ id: 'read1', kind: 'action.readTicket', position: { x: 0, y: 0 }, config: { ticket: '{{ inputs.ticket }}' } }), 'Read {{ inputs.ticket }}')
   assert.equal(nodeSummary({ id: 'read1', kind: 'action.readTicket', position: { x: 0, y: 0 }, config: { ticket: '' } }), 'No ticket yet')
 })
+
+test('nodeSummary: Set ticket assignee names who', () => {
+  const n = (config) => nodeSummary({ id: 'assign1', kind: 'action.setTicketAssignee', position: { x: 0, y: 0 }, config })
+  assert.equal(n({ assignee: 'me' }), 'Assign to me')
+  assert.equal(n({}), 'Assign to me')
+  assert.equal(n({ assignee: 'nobody' }), 'Unassign the ticket')
+  assert.equal(n({ assignee: 'person', person: '{{ inputs.who }}' }), 'Assign to {{ inputs.who }}')
+  assert.equal(n({ assignee: 'person', person: '' }), 'No person yet')
+})

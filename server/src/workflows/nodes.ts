@@ -4,7 +4,8 @@
 import type { Project } from '../../../src/shared/model/types'
 import type { HistoryValue } from '../../../src/shared/model/history.ts'
 import type { DecisionRecord, NodeKind, QuickButtonWhere, RunPrimary, RunSubject, StepRecord, TicketStatuses, WaitCondition, WorkflowNode, WorkflowRun } from '../../../src/shared/model/workflows.ts'
-import { DECIDE_DEFAULT_THRESHOLD, MAX_PR_COMMENT, PR_COMMENT_HISTORY_CHARS } from '../../../src/shared/model/workflows.ts'
+import { DECIDE_DEFAULT_THRESHOLD, MAX_PR_COMMENT, MAX_TICKET_ASSIGNEE, PR_COMMENT_HISTORY_CHARS } from '../../../src/shared/model/workflows.ts'
+import type { TicketAssigneeTarget } from '../../../src/shared/plugins/server.ts'
 import { evalExpr } from '../../../src/shared/workflows/expr.ts'
 import { renderShellCommand, renderTemplate } from '../../../src/shared/workflows/template.ts'
 import { subjectWorktree } from './values.ts'
@@ -94,6 +95,8 @@ export interface WorkflowEnv {
     statuses(projectId: string, signal?: AbortSignal): Promise<TicketStatuses>
     /** Sets the ticket's status by name, in the ticket's own team; the status before and after */
     setStatus(projectId: string, ticketId: string, status: string, signal?: AbortSignal): Promise<{ previous: string; status: string; changed: boolean }>
+    /** Sets the ticket's assignee (me, nobody or a person by name or email); the names before and after, '' for nobody */
+    setAssignee?(projectId: string, ticketId: string, to: TicketAssigneeTarget, signal?: AbortSignal): Promise<{ previous: string; assignee: string; changed: boolean }>
   }
   /** Pull request writes (W3b), through the PR provider on in the project that owns the link */
   prs: {
@@ -116,7 +119,7 @@ export interface WorkflowEnv {
 export interface WorktreeEntry {
   repoId: string
   branch: string
-  kind: 'ticket.status' | 'pr.comment'
+  kind: 'ticket.status' | 'ticket.assignee' | 'pr.comment'
   from?: HistoryValue
   to?: HistoryValue
 }
@@ -654,6 +657,38 @@ const setTicketStatus: NodeHandler = {
   }
 }
 
+/**
+ * Set ticket assignee: the subject worktree's linked ticket gets assigned to the provider's own user (`me`), nobody, or
+ * a person by name or email (a template, rendered and trimmed when the step runs). A change is a `ticket.assignee`
+ * history line; assigning whoever it already has records nothing. Never retried, as Set ticket status.
+ */
+const setTicketAssignee: NodeHandler = {
+  run: async (ctx) => {
+    const { repoId, branch, ticket } = branchOf(ctx)
+    if (!ticket) throw new StepError('this worktree has no linked ticket')
+    const set = ctx.env.tickets.setAssignee
+    if (!set) throw new StepError("this server can't set assignees")
+    const kind = str(ctx.node.config.assignee)
+    let to: TicketAssigneeTarget
+    if (kind === 'me' || kind === 'nobody') to = { to: kind }
+    else if (kind === 'person') {
+      const person = nonEmpty(renderTemplate(str(ctx.node.config.person), ctx.values).trim(), 'Person')
+      if (chars(person) > MAX_TICKET_ASSIGNEE) throw new StepError(`Person is longer than ${MAX_TICKET_ASSIGNEE} characters in this run`)
+      to = { to: 'person', person }
+    } else throw new StepError('Assign to must be me, nobody or person')
+    const r = await set(ctx.project.id, ticket, to, ctx.signal)
+    if (r.changed) {
+      ctx.env.recordWorktree(
+        ctx.project.id,
+        { repoId, branch, kind: 'ticket.assignee', ...(r.previous ? { from: { text: r.previous } } : {}), ...(r.assignee ? { to: { text: r.assignee } } : {}) },
+        reasonOf(ctx)
+      )
+    }
+    const inputs = to.to === 'person' ? { ticket, assignee: 'person', person: to.person } : { ticket, assignee: to.to }
+    return { port: 'next', inputs, outputs: { assignee: r.assignee, previous: r.previous, changed: r.changed } }
+  }
+}
+
 /** W6a: how long a Speak step waits for its speech (synthesis included); over the voice plugin's own 30 s request timeout, so the provider's wins */
 export const SPEAK_TIMEOUT_MS = 35_000
 
@@ -1068,6 +1103,7 @@ export const NODE_HANDLERS: Record<NodeKind, NodeHandler> = {
     }
   },
   'action.setTicketStatus': setTicketStatus,
+  'action.setTicketAssignee': setTicketAssignee,
   'action.commentOnPr': commentOnPr,
   'action.quickButton': runQuickButton,
   'action.customTags': customTags,

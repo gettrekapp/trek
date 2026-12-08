@@ -90,7 +90,7 @@ test('registry (W3b): Set ticket status and Comment on PR act on the worktree, o
   }
   assert.deepEqual(NODE_DEFS['action.setTicketStatus'].outputs({}), { status: { kind: 'string' }, previous: { kind: 'string' }, changed: { kind: 'boolean' } })
   assert.deepEqual(NODE_DEFS['action.commentOnPr'].outputs({}), { url: { kind: 'string' } })
-  assert.deepEqual([...WRITE_KINDS], ['action.setTicketStatus', 'action.commentOnPr'])
+  assert.deepEqual([...WRITE_KINDS], ['action.setTicketStatus', 'action.setTicketAssignee', 'action.commentOnPr'])
 })
 
 const writeMessages = (kind, config) => NODE_DEFS[kind].check(config).map((p) => `${p.field}: ${p.message}`)
@@ -783,4 +783,28 @@ test('Read ticket: needs a ticket, needs no worktree, and its outputs are typed 
     [{ key: 'ticket', label: 'Ticket', type: 'string', required: true }]
   )
   assert.deepEqual(messages(w), [])
+})
+
+test('Set ticket assignee: a write on the worktree; who is me, nobody or a person (a template, 1-200 characters); outputs for later steps', () => {
+  const d = NODE_DEFS['action.setTicketAssignee']
+  assert.equal(d.label, 'Set ticket assignee')
+  assert.deepEqual([d.group, d.needsWorktree, d.sideEffects, d.waits({})], ['action', true, true, false])
+  assert.deepEqual(d.outputs({}), { assignee: { kind: 'string' }, previous: { kind: 'string' }, changed: { kind: 'boolean' } })
+  const check = (c) => d.check(c).map((p) => `${p.field}: ${p.message}`)
+  assert.deepEqual(check({ assignee: 'me' }), [])
+  assert.deepEqual(check({ assignee: 'nobody', person: '' }), [], 'person is read only with person')
+  assert.deepEqual(check({}), ['assignee: Assign to must be one of me, nobody, person'])
+  assert.deepEqual(check({ assignee: 'Me' }), ['assignee: Assign to must be one of me, nobody, person'])
+  assert.deepEqual(check({ assignee: 'person', person: '  ' }), ['person: Person is empty'])
+  assert.deepEqual(check({ assignee: 'person', person: 'é'.repeat(201) }), ['person: Person is longer than 200 characters'])
+  assert.deepEqual(check({ assignee: 'person', person: 'é'.repeat(200) }), [])
+  assert.deepEqual(d.expressions({ assignee: 'person', person: '{{ inputs.who }}' }), [{ field: 'person', kind: 'template', text: '{{ inputs.who }}' }])
+  assert.deepEqual(d.expressions({ assignee: 'me', person: '{{ nope }}' }), [], 'a person left over from before is not checked')
+  const w = (person) => wf(
+    [node('t', 'trigger.manual'), node('assign1', 'action.setTicketAssignee', { assignee: 'person', person }), node('n', 'action.setNote', { note: 'Assigned {{ steps.assign1.assignee }} (was {{ steps.assign1.previous }}, {{ steps.assign1.changed }})', mode: 'replace' }), node('end', 'logic.end')],
+    [edge('e1', 't', 'next', 'assign1'), edge('e2', 'assign1', 'next', 'n'), edge('e3', 'n', 'next', 'end')],
+    [{ key: 'who', label: 'Who', type: 'string', required: true }]
+  )
+  assert.deepEqual(messages(w('{{ inputs.who }}')), [])
+  assert.deepEqual(messages(w('{{ inputs.nope }}')), ['error:assign1:unknown property inputs.nope'])
 })

@@ -37,6 +37,7 @@ import { CAPABILITY } from '../../src/shared/protocolV2.ts'
  * `workflowReviewLoops` (W8): Create worktree's `source` / `pr` and `created` / `pr` outputs, `steps.<id>.passes`, agent
  * waits that hold on an open decision, and the findings note.
  * `workflowReadTicket`: the `action.readTicket` node kind and ticket reads' url, branchName, pullRequests, prCount and pr.
+ * `workflowTicketAssignee`: the `action.setTicketAssignee` node kind and the `ticket.assignee` history kind.
  * `workflowStepApproval`: Approve each step (settings.stepApproval, workflow.run's stepApproval, the gate wait).
  * `tasks`: `task.*`, `Project.tasks` and the `tasksEnabled` setting.
  * `history`: `history.list` and the
@@ -76,6 +77,7 @@ export const STATIC_CAPABILITIES: readonly string[] = [
   CAPABILITY.workflowReviewLoops,
   CAPABILITY.workflowReadTicket,
   CAPABILITY.workflowStepApproval,
+  CAPABILITY.workflowTicketAssignee,
   CAPABILITY.tasks,
   CAPABILITY.history,
   CAPABILITY.projectHistory,

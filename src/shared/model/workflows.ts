@@ -47,6 +47,7 @@ export type NodeKind =
   | 'action.linkPr'
   | 'action.readTicket'
   | 'action.setTicketStatus'
+  | 'action.setTicketAssignee'
   | 'action.commentOnPr'
   | 'action.quickButton'
   | 'action.customTags'
@@ -56,8 +57,11 @@ export type NodeKind =
   | 'decide.ask'
   | 'decide.request'
 
-/** The steps that write outside Trek (W3b: a ticket's status, a pull request comment); offered only with `workflowWrites` */
-export const WRITE_KINDS = ['action.setTicketStatus', 'action.commentOnPr'] as const
+/**
+ * The steps that write outside Trek (W3b: a ticket's status, a pull request comment; a ticket's assignee); offered only
+ * with `workflowWrites` (Set ticket assignee also needs `workflowTicketAssignee`)
+ */
+export const WRITE_KINDS = ['action.setTicketStatus', 'action.setTicketAssignee', 'action.commentOnPr'] as const
 
 /**
  * Where a Run quick button step runs its button (W6a): a new tab in the run's worktree, a new Global tab, or an earlier
@@ -617,6 +621,11 @@ export const MAX_TRIGGER_PROBLEM = 300
 
 /** Longest status name a Set ticket status step takes (W3b), in characters */
 export const MAX_TICKET_STATUS = 100
+/** Who a Set ticket assignee step assigns: the provider's signed-in user (its API key's), nobody, or a person by name or email */
+export const TICKET_ASSIGNEE_TO = ['me', 'nobody', 'person'] as const
+export type TicketAssigneeTo = (typeof TICKET_ASSIGNEE_TO)[number]
+/** Longest person (name or email) a Set ticket assignee step takes, as written and as rendered, in characters */
+export const MAX_TICKET_ASSIGNEE = 200
 /** Statuses a ticket trigger's To (at least 1) or From (0: any status) lists, at most (W3c) */
 export const MAX_TICKET_TRIGGER_STATUSES = 20
 /** W7c: an any-ticket run's `trigger.ticket` fields, at most (characters; the router cuts a search's, a test event is refused past them) */

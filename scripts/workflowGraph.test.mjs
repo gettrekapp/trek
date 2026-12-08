@@ -373,7 +373,7 @@ test('the write steps (W3b): defaults, ids and lines; in the palette and the qui
   assert.equal(KIND_LINES['action.commentOnPr'], 'Comments on the linked pull request')
   const actions = (groups) => groups.find((g) => g.group === 'action')?.kinds ?? []
   // W6a's steps follow the writes
-  assert.deepEqual(PALETTE.find((g) => g.group === 'action')?.kinds.slice(-5), ['action.setTicketStatus', 'action.commentOnPr', 'action.quickButton', 'action.customTags', 'action.speak'])
+  assert.deepEqual(PALETTE.find((g) => g.group === 'action')?.kinds.slice(-6), ['action.setTicketStatus', 'action.setTicketAssignee', 'action.commentOnPr', 'action.quickButton', 'action.customTags', 'action.speak'])
   for (const kind of ['action.setTicketStatus', 'action.commentOnPr']) {
     assert.equal(actions(paletteGroups(true, true, true)).includes(kind), false, kind)
     assert.equal(actions(paletteGroups(false)).includes(kind), false, kind)
@@ -825,4 +825,17 @@ test('Read ticket: default config, id base, offered only with workflowReadTicket
   assert.equal(actions(false).includes('action.readTicket'), false)
   assert.equal(actions(true).includes('action.readTicket'), true)
   assert.ok(actions(true).indexOf('action.readTicket') < actions(true).indexOf('action.setTicket'), 'next to the other ticket steps, before Set ticket')
+})
+
+test('Set ticket assignee: default config (me), id base, line; offered only with workflowWrites and workflowTicketAssignee, after Set ticket status', () => {
+  assert.deepEqual(defaultConfig('action.setTicketAssignee', ctx), { assignee: 'me' })
+  assert.deepEqual(NODE_DEFS['action.setTicketAssignee'].check(defaultConfig('action.setTicketAssignee', ctx)), [], 'the default is ready to run')
+  assert.equal(newNodeId('action.setTicketAssignee', []), 'assign1')
+  assert.equal(KIND_LINES['action.setTicketAssignee'], 'Assigns the linked ticket to you, nobody or a person')
+  const actions = (writes, assignee) => paletteGroups(true, true, true, writes, true, true, true, true, true, true, assignee).find((g) => g.group === 'action').kinds
+  assert.equal(actions(true, false).includes('action.setTicketAssignee'), false)
+  assert.equal(actions(false, true).includes('action.setTicketAssignee'), false)
+  const on = actions(true, true)
+  assert.equal(on.indexOf('action.setTicketAssignee'), on.indexOf('action.setTicketStatus') + 1)
+  assert.deepEqual(quickAddItems(base(), 'assignee', paletteGroups(true, true, true, true, true, true, true, true, true, true, true)), ['action.setTicketAssignee'])
 })

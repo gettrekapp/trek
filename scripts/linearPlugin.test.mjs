@@ -12,7 +12,7 @@ import { createPluginRegistry } from '../server/src/plugins/registry.ts'
 import { dispatchV2, isCoreMethod } from '../server/src/v2.ts'
 import { applySettingsPatch } from '../server/src/projects/settings.ts'
 import { linearServerPlugin, setupLinear } from '../plugins/linear/server/index.ts'
-import { NO_KEY, STATUS_CACHE_MS, createLinearService, detailsFrom, foldStates, issueDetailFrom, pullRequestsFrom } from '../plugins/linear/server/linearService.ts'
+import { NO_KEY, STATUS_CACHE_MS, createLinearService, detailsFrom, foldStates, issueDetailFrom, memberFor, pullRequestsFrom } from '../plugins/linear/server/linearService.ts'
 import { linearTickets, workspaceProblem } from '../plugins/linear/shared/ticket.ts'
 import { parseTicketWith, ticketView } from '../src/shared/tickets.ts'
 import { removeDir } from './testPlatform.mjs'
@@ -1072,4 +1072,107 @@ test('linear.issue / linear.setState / linear.setAssignee through the plugin', a
   assert.equal((await handlers.setState({ id: 'ENG-1', stateId: 's1' })).state.name, 'Todo')
   assert.equal((await handlers.setAssignee({ id: 'ENG-1', assigneeId: null })).assignee, null)
   await assert.rejects(async () => handlers.setAssignee({ id: 'ENG-1' }), { code: 'BAD_REQUEST' })
+})
+
+// ——— Set ticket assignee ———
+
+const MEMBERS = {
+  ENG: [
+    { id: 'u-sam', name: 'Sam Rivera', displayName: 'sam', email: 'sam@acme.dev', active: true },
+    { id: 'u-ada', name: 'Ada Byron', displayName: 'ada', email: 'ada@acme.dev', active: true },
+    { id: 'u-alex1', name: 'Alex Kim', displayName: 'alexk', email: 'alex.kim@acme.dev', active: true },
+    { id: 'u-alex2', name: 'Alex Kim', displayName: 'alex', email: 'alex@acme.dev', active: true },
+    { id: 'u-gone', name: 'Old Timer', displayName: 'old', email: 'old@acme.dev', active: false }
+  ]
+}
+
+async function linearAssigneeStub(t, { updateFails = false, viewer = { id: 'u-me', name: 'Me Myself', displayName: 'me' } } = {}) {
+  const requests = []
+  const issues = { 'ENG-1': { id: 'uuid-eng-1', team: 'ENG', assignee: 'u-sam' }, 'ENG-2': { id: 'uuid-eng-2', team: 'ENG', assignee: null } }
+  const users = [...MEMBERS.ENG, viewer]
+  const userOf = (id) => {
+    const u = users.find((x) => x.id === id)
+    return u ? { id: u.id, name: u.name, displayName: u.displayName } : null
+  }
+  const server = createServer((req, res) => {
+    let body = ''
+    req.on('data', (c) => (body += c))
+    req.on('end', () => {
+      const parsed = JSON.parse(body)
+      requests.push({ auth: req.headers.authorization, ...parsed })
+      const send = (status, value) => {
+        res.writeHead(status, { 'content-type': 'application/json' })
+        res.end(JSON.stringify(value))
+      }
+      if (req.headers.authorization !== 'good-key') return send(401, {})
+      const v = parsed.variables ?? {}
+      if (parsed.query.includes('issueUpdate')) {
+        if (updateFails) return send(200, { data: { issueUpdate: { success: false, issue: null } } })
+        const issue = Object.values(issues).find((i) => i.id === v.id)
+        issue.assignee = v.assigneeId
+        return send(200, { data: { issueUpdate: { success: true, issue: { assignee: issue.assignee ? userOf(issue.assignee) : null } } } })
+      }
+      const issue = issues[v.id]
+      if (!issue) return send(200, { data: { viewer, issue: null }, errors: [{ message: 'Entity not found: Issue - Could not find referenced Issue.' }] })
+      const team = { key: issue.team, members: { nodes: MEMBERS[issue.team] } }
+      send(200, { data: { viewer, issue: { id: issue.id, assignee: issue.assignee ? userOf(issue.assignee) : null, team } } })
+    })
+  })
+  await new Promise((r) => server.listen(0, '127.0.0.1', r))
+  t.after(() => server.close())
+  const of = (word) => requests.filter((r) => r.query.includes(word))
+  return { url: `http://127.0.0.1:${server.address().port}/graphql`, requests, issues, of }
+}
+
+test('setAssignee: me is the key\'s own user, nobody unassigns; names before and after; no write when it already has them', async (t) => {
+  const stub = await linearAssigneeStub(t)
+  const writer = writerOver(stub.url)
+  assert.equal(typeof writer.setAssignee, 'function')
+  assert.deepEqual(await writer.setAssignee('ENG-1', { to: 'me' }), { previous: 'sam', assignee: 'me', changed: true })
+  assert.deepEqual(stub.of('issueUpdate').map((r) => r.variables), [{ id: 'uuid-eng-1', assigneeId: 'u-me' }], 'by the issue\'s uuid')
+  assert.equal(stub.requests[0].variables.person, false, 'no team members read for me')
+  assert.deepEqual(await writer.setAssignee('ENG-1', { to: 'me' }), { previous: 'me', assignee: 'me', changed: false })
+  assert.equal(stub.of('issueUpdate').length, 1, 'already theirs: nothing written')
+  assert.deepEqual(await writer.setAssignee('ENG-1', { to: 'nobody' }), { previous: 'me', assignee: '', changed: true })
+  assert.deepEqual(stub.of('issueUpdate').at(-1).variables, { id: 'uuid-eng-1', assigneeId: null })
+  assert.deepEqual(await writer.setAssignee('ENG-2', { to: 'nobody' }), { previous: '', assignee: '', changed: false })
+  assert.equal(stub.of('issueUpdate').length, 2)
+})
+
+test('setAssignee: a person by email, then display name, then name, case ignored and a leading @ dropped; only active team members', async (t) => {
+  const stub = await linearAssigneeStub(t)
+  const writer = writerOver(stub.url)
+  const assign = async (person) => {
+    await writer.setAssignee('ENG-2', { to: 'person', person })
+    return stub.issues['ENG-2'].assignee
+  }
+  assert.equal(await assign('ADA@acme.dev'), 'u-ada')
+  assert.equal(stub.requests[0].variables.person, true)
+  assert.equal(await assign('  @sam '), 'u-sam')
+  assert.equal(await assign('Ada Byron'), 'u-ada')
+  // Two Alex Kims by name, but each display name and email is one person's
+  assert.equal(await assign('alex'), 'u-alex2')
+  assert.equal(await assign('alex.kim@acme.dev'), 'u-alex1')
+  await assert.rejects(writer.setAssignee('ENG-2', { to: 'person', person: 'Alex Kim' }), (e) => e.code === 'BAD_REQUEST' && e.message === '2 people in ENG are named Alex Kim: use their email')
+  await assert.rejects(writer.setAssignee('ENG-2', { to: 'person', person: 'old' }), (e) => e.code === 'NOT_FOUND' && e.message === 'ENG has no member named old', 'inactive')
+  await assert.rejects(writer.setAssignee('ENG-2', { to: 'person', person: 'Grace' }), (e) => e.code === 'NOT_FOUND' && e.message === 'ENG has no member named Grace')
+})
+
+test('setAssignee: bad arguments are BAD_REQUEST before any request; an unknown issue NOT_FOUND; no key NOT_CONFIGURED; a failed update UPSTREAM', async (t) => {
+  const stub = await linearAssigneeStub(t)
+  const writer = writerOver(stub.url)
+  await assert.rejects(writer.setAssignee('eng-1', { to: 'me' }), (e) => e.code === 'BAD_REQUEST' && e.message === 'eng-1 is not a Linear issue id')
+  await assert.rejects(writer.setAssignee('ENG-1', { to: 'someone' }), (e) => e.code === 'BAD_REQUEST')
+  await assert.rejects(writer.setAssignee('ENG-1', { to: 'person', person: '  ' }), (e) => e.code === 'BAD_REQUEST' && e.message === 'a name or email is required')
+  assert.equal(stub.requests.length, 0)
+  await assert.rejects(writer.setAssignee('ENG-404', { to: 'me' }), (e) => e.code === 'NOT_FOUND' && e.message === "Linear has no issue ENG-404 (or the API key can't see it)")
+  await assert.rejects(writerOver(stub.url, null).setAssignee('ENG-1', { to: 'me' }), (e) => e.code === 'NOT_CONFIGURED')
+  const failing = writerOver((await linearAssigneeStub(t, { updateFails: true })).url)
+  await assert.rejects(failing.setAssignee('ENG-2', { to: 'me' }), (e) => e.code === 'UPSTREAM' && e.message === 'Linear: the assignee was not changed')
+})
+
+test('memberFor: none for an empty list; inactive members never match', () => {
+  assert.equal(memberFor([], 'sam', 'ENG'), undefined)
+  assert.equal(memberFor(MEMBERS.ENG, 'old@acme.dev', 'ENG'), undefined)
+  assert.equal(memberFor(MEMBERS.ENG, 'SAM', 'ENG').id, 'u-sam')
 })
