@@ -64,11 +64,20 @@ function RunArea({ workflow, graph, refs, offline, visible, runBlocked, onRun }:
   const drawnNow = useRef(drawn)
   drawnNow.current = drawn
   const [picked, setPicked] = useState<Picked | null>(null)
-  const mine = picked !== null && picked.run === drawn ? picked : null
   const [expandSeq, setExpandSeq] = useState(0)
   /** The card the canvas last said is selected, and the one a record asked it to select (its report is then no canvas click), each with its run */
   const onCanvas = useRef<{ run: string; id: string | null } | null>(null)
   const asked = useRef<{ run: string; id: string } | null>(null)
+  // Another run drawn: what was picked in the one before is forgotten, so coming back to that run
+  // does not hand its fresh canvas (keyed by the run, nothing selected) the old pick to select again
+  const [pickedFor, setPickedFor] = useState(drawn)
+  if (pickedFor !== drawn) {
+    setPickedFor(drawn)
+    setPicked(null)
+    onCanvas.current = null
+    asked.current = null
+  }
+  const mine = picked !== null && picked.run === drawn ? picked : null
 
   const marks = useMemo(() => (run ? runMarks(run) : NO_MARKS), [run])
   const shown = useMemo<Graph>(() => (run ? { nodes: run.snapshot.nodes, edges: run.snapshot.edges } : graph), [run, graph])
@@ -90,7 +99,7 @@ function RunArea({ workflow, graph, refs, offline, visible, runBlocked, onRun }:
     asked.current = null
     setPicked((p) => {
       const base = p !== null && p.run === at ? p : nothing(at)
-      if (id === null) return { ...base, step: null, reveal: null }
+      if (id === null) return nothing(at)
       if (own) return { ...base, step: id }
       return { ...base, step: id, reveal: { nodeId: id, seq: (base.reveal?.seq ?? 0) + 1 } }
     })
