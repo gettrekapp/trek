@@ -197,12 +197,90 @@ test("a change queues one prompt on the worktree's newest session and sets the w
   assert.equal(s.queued.length, 1)
 })
 
-test('no session: the notice says so and nothing is queued or started', async () => {
+test('no session, and nothing to start one with: the notice says so and nothing is queued', async () => {
   const s = setup(project({ ...watching, sessions: [] }), [view(failing)])
   await s.watcher.ready
   await s.watcher.poll(target)
   assert.deepEqual(s.queued, [])
   assert.equal(s.worktree().prNotice.text, 'Checks failed — no agent session to send it to')
+})
+
+/** The SessionManager's loadWorktree and start, as fakes over the setup's project state */
+function withLoadAndStart(s, { startFails = false } = {}) {
+  const loads = []
+  const starts = []
+  s.watcher.deps.sessions.loadWorktree = ({ projectId, worktreeId }) => {
+    loads.push(worktreeId)
+    s.projects.apply(projectId, (d) => {
+      for (const r of d.repositories) for (const w of r.worktrees) if (w.id === worktreeId) w.loaded = true
+    }, { persist: false })
+    return null
+  }
+  s.watcher.deps.sessions.start = (p) => {
+    if (startFails) throw new Error('at the session cap')
+    starts.push(p)
+    s.projects.apply(p.projectId, (d) => {
+      for (const r of d.repositories) for (const w of r.worktrees) if (w.id === p.worktreeId) w.sessions.push({ ...session('new', p.title), queue: [] })
+    })
+    return { sessionId: 'new', ptyId: 'pty-new' }
+  }
+  return { loads, starts }
+}
+
+test('merged on an unloaded worktree: it is loaded, so its sessions resume, and the prompt is queued on the newest', async () => {
+  const p = project({ prWatch: { seen: { checks: 'aaa passing', conflict: false } } })
+  p.repositories[0].worktrees[1].loaded = false
+  const s = setup(p, [view({ state: 'MERGED' })])
+  const { loads, starts } = withLoadAndStart(s)
+  await s.watcher.ready
+  await s.watcher.poll(target)
+  assert.deepEqual(loads, ['w1'])
+  assert.equal(s.worktree().loaded, true)
+  assert.deepEqual(s.queued.map((q) => q.sessionId), ['s2'])
+  assert.deepEqual(starts, [])
+  assert.equal(s.worktree().prNotice.text, 'Merged — prompt queued for Claude')
+})
+
+test('merged with no session: one is started in the worktree with the prompt as its first message, and recorded as Trek', async () => {
+  const p = project({ prWatch: { seen: { checks: 'aaa passing', conflict: false } }, sessions: [] })
+  p.repositories[0].worktrees[1].loaded = false
+  const s = setup(p, [view({ state: 'MERGED' })])
+  const { loads, starts } = withLoadAndStart(s)
+  await s.watcher.ready
+  await s.watcher.poll(target)
+  assert.deepEqual(loads, ['w1'])
+  assert.deepEqual(s.queued, [])
+  assert.equal(starts.length, 1)
+  assert.equal(starts[0].projectId, 'p1')
+  assert.equal(starts[0].worktreeId, 'w1')
+  assert.equal(starts[0].title, 'PR #12')
+  assert.match(starts[0].initialMessage, /It was merged\./)
+  assert.equal(s.worktree().prNotice.text, 'Merged — prompt sent to a new session, PR #12')
+  const started = s.history.feed('p1').events.find((e) => e.kind === 'session.started')
+  assert.ok(started, 'the start is in the project history')
+  assert.deepEqual(started.actor, { kind: 'trek' })
+})
+
+test("exited sessions don't take the prompt: a new session is started instead", async () => {
+  const gone = { ...session('s1', 'Old'), status: 'exited' }
+  const s = setup(project({ ...watching, sessions: [gone] }), [view(failing)])
+  const { starts } = withLoadAndStart(s)
+  await s.watcher.ready
+  await s.watcher.poll(target)
+  assert.deepEqual(s.queued, [])
+  assert.equal(starts.length, 1)
+  assert.equal(s.worktree().prNotice.text, 'Checks failed — prompt sent to a new session, PR #12')
+})
+
+test('a session that cannot start (the cap): logged, and the notice alone reports it', async (t) => {
+  const warned = []
+  t.mock.method(console, 'warn', (m) => warned.push(m))
+  const s = setup(project({ ...watching, sessions: [] }), [view(failing)])
+  withLoadAndStart(s, { startFails: true })
+  await s.watcher.ready
+  await s.watcher.poll(target)
+  assert.equal(s.worktree().prNotice.text, 'Checks failed — no agent session to send it to')
+  assert.ok(warned.some((m) => /could not start a session/.test(m) && /at the session cap/.test(m)))
 })
 
 test('a full queue: nothing is queued, the notice says so', async () => {

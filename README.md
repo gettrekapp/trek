@@ -294,8 +294,9 @@ other window on that project sees them live.
   fail or pass, new reviews or comments arrive, it gets a merge conflict, or it is
   merged or closed, a prompt saying so (and which `gh` command shows it) is queued on
   the worktree's newest session, and the worktree is flagged in the sidebar and the
-  notifications menu until you dismiss it. Nothing is started for a worktree with no
-  session. After merged or closed the watch turns itself off. A pull request the
+  notifications menu until you dismiss it. An unloaded worktree is loaded first, so its
+  sessions resume; a worktree with no session gets a new one (`PR #12`) that starts on
+  the prompt. After merged or closed the watch turns itself off. A pull request the
   server cannot read three polls in a row flags the worktree too. It needs `gh`
   installed and signed in (`gh auth login`) as the server's user; without that the
   menu item is not shown (a sign-in or sign-out on the server shows within about 10
