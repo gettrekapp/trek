@@ -13,7 +13,7 @@ import { usePrProviders } from '../plugins/usePrProviders'
 import { prLabel, prOwner } from '../../../shared/plugins/pullRequests.ts'
 import { cycleTab, focusInGlobalPanel, focusTerminal, tabCycleStep } from '../terminals'
 import { getBackend } from '../backend'
-import { PluginPanels, PluginWorktreeSide, PluginWorktreeSlot, usePluginPanels, useWorktreeSide } from '../plugins/WorktreeSlots'
+import { PluginPanels, PluginWorktreeSide, PluginWorktreeSlot, usePluginMenuItems, usePluginPanels, useWorktreeSide } from '../plugins/WorktreeSlots'
 import { pluginWorktreeOf } from '../plugins/projectView'
 import { runDot as runMenuDot } from '../plugins/slots'
 import { useFeatures } from '../useFeatures'
@@ -235,6 +235,8 @@ export function WorktreeDetail({
     [info?.path, info?.repoId, info?.branch, info?.isMain, info?.prunable, project]
   )
   const pluginPanels = usePluginPanels(pluginWorktree)
+  // The plugins' entries in the ⋯ menu (learn plugin).
+  const pluginMenu = usePluginMenuItems(pluginWorktree)
   // The plugin column beside the terminal card, if one is open (S1b-1).
   const sideEntry = useWorktreeSide()
   // A plugin's panel whose entry went (the plugin switched off, or it left this worktree out): back to the sessions.
@@ -776,6 +778,20 @@ export function WorktreeDetail({
                   ))}
               </>
             )}
+            {pluginMenu.map((item) => (
+              <div
+                key={`${item.pluginId}:${item.label}`}
+                className={`detail-menu-item ${offline || item.disabled ? 'disabled' : ''}`}
+                title={item.title}
+                onClick={() => {
+                  if (offline || item.disabled) return
+                  setMenuOpen(false)
+                  item.run()
+                }}
+              >
+                <div className="detail-menu-name">{item.label}</div>
+              </div>
+            ))}
             <div className="detail-menu-divider" />
             {instance && loaded && order.length > 0 && (
               <div

@@ -16,7 +16,8 @@ import { prLabel } from '../../../shared/plugins/pullRequests.ts'
 import { NotificationsMenu } from './NotificationsMenu'
 import { toggleSidebar } from '../sidebarToggle'
 import { PluginSlot } from '../plugins/PluginHost'
-import { PluginWorktreeSlot, useSlotEntries } from '../plugins/WorktreeSlots'
+import { PluginWorktreeSlot, usePluginMenuItems, useSlotEntries } from '../plugins/WorktreeSlots'
+import type { PluginWorktree } from '../../../shared/plugins/client.ts'
 import { pluginWorktreeOf } from '../plugins/projectView'
 import { removalBlock } from '../repoRemoval'
 import { getBackend } from '../backend'
@@ -186,6 +187,8 @@ export function Sidebar({ worktrees, onAdd }: Props): React.JSX.Element {
   // The plugins' badges and hover rows (plugins E3): a row's second line and its card make room for them.
   const badgeSlots = useSlotEntries('sidebarBadge').length > 0
   const hoverSlots = useSlotEntries('hoverRow').length > 0
+  // The plugins that add entries to a row's right-click menu (learn plugin): the menu opens for them without workflows too.
+  const menuPlugins = useSlotEntries('worktreeMenu')
   const asPluginWorktree = (info: GitWorktreeInfo) => pluginWorktreeOf(info, (path) => getBackend().plugins.worktreeId(path))
   const projectPage = useAppStore((s) => s.projectPage)
   const toggleProjectPage = useAppStore((s) => s.toggleProjectPage)
@@ -465,12 +468,12 @@ export function Sidebar({ worktrees, onAdd }: Props): React.JSX.Element {
         }}
         onDragEnd={endDrag}
         onClick={() => selectWorktree({ path: info.path }, instance?.id)}
-        // Right-click: run a workflow on it (a worktree with no branch, or one git no longer lists, has nothing to run)
+        // Right-click: run a workflow on it, or a plugin's entries (a worktree with no branch, or one git no longer lists, has nothing to run)
         onContextMenu={(e) => {
-          if (!features.workflows || !info.branch || missing) return
+          if (!info.branch || missing || (!features.workflows && menuPlugins.length === 0)) return
           e.preventDefault()
           hideCard()
-          setRowMenu({ info, x: Math.min(e.clientX, window.innerWidth - 200), y: Math.min(e.clientY, window.innerHeight - 120), open: false })
+          setRowMenu({ info, x: Math.min(e.clientX, window.innerWidth - 200), y: Math.min(e.clientY, window.innerHeight - 160), open: false })
         }}
       >
         {dot === 'attention' ? (
@@ -1005,44 +1008,75 @@ export function Sidebar({ worktrees, onAdd }: Props): React.JSX.Element {
             }}
           />
           <div className="tag-menu wt-context-menu" role="menu" aria-label={`${branchLabel(rowMenu.info)} menu`} style={{ left: rowMenu.x, top: rowMenu.y }}>
-            <div
-              className={`tag-menu-item ${offline ? 'disabled' : ''}`}
-              role="menuitem"
-              aria-expanded={rowMenu.open}
-              title="Run one of the project's Run by hand workflows on this worktree"
-              onClick={() => !offline && setRowMenu({ ...rowMenu, open: !rowMenu.open })}
-            >
-              Run workflow {rowMenu.open ? '▾' : '▸'}
-            </div>
-            {rowMenu.open &&
-              (() => {
-                const list = workflowsForWorktree(project.workflows, rowMenu.info)
-                if (list.length === 0) {
-                  return (
-                    <div className="tag-menu-item wt-context-sub disabled" title="None is Run by hand, on and free of problems">
-                      No workflows to run
-                    </div>
-                  )
-                }
-                return list.map((w) => (
-                  <div
-                    key={w.id}
-                    className={`tag-menu-item wt-context-sub ${offline ? 'disabled' : ''}`}
-                    role="menuitem"
-                    onClick={() => {
-                      if (offline) return
-                      setRowMenu(null)
-                      pickWorkflow(w, rowMenu.info.path)
-                    }}
-                  >
-                    {w.name}
-                  </div>
-                ))
-              })()}
+            {features.workflows && (
+              <>
+                <div
+                  className={`tag-menu-item ${offline ? 'disabled' : ''}`}
+                  role="menuitem"
+                  aria-expanded={rowMenu.open}
+                  title="Run one of the project's Run by hand workflows on this worktree"
+                  onClick={() => !offline && setRowMenu({ ...rowMenu, open: !rowMenu.open })}
+                >
+                  Run workflow {rowMenu.open ? '▾' : '▸'}
+                </div>
+                {rowMenu.open &&
+                  (() => {
+                    const list = workflowsForWorktree(project.workflows, rowMenu.info)
+                    if (list.length === 0) {
+                      return (
+                        <div className="tag-menu-item wt-context-sub disabled" title="None is Run by hand, on and free of problems">
+                          No workflows to run
+                        </div>
+                      )
+                    }
+                    return list.map((w) => (
+                      <div
+                        key={w.id}
+                        className={`tag-menu-item wt-context-sub ${offline ? 'disabled' : ''}`}
+                        role="menuitem"
+                        onClick={() => {
+                          if (offline) return
+                          setRowMenu(null)
+                          pickWorkflow(w, rowMenu.info.path)
+                        }}
+                      >
+                        {w.name}
+                      </div>
+                    ))
+                  })()}
+              </>
+            )}
+            <RowMenuPluginItems worktree={asPluginWorktree(rowMenu.info)} offline={offline} close={() => setRowMenu(null)} />
           </div>
         </>
       )}
       {runDialog}
     </aside>
+  )
+}
+
+/** The plugins' entries in a worktree row's right-click menu (learn plugin), after Run workflow */
+function RowMenuPluginItems({ worktree, offline, close }: { worktree: PluginWorktree; offline: boolean; close: () => void }): React.JSX.Element | null {
+  const items = usePluginMenuItems(worktree)
+  if (items.length === 0) return null
+  return (
+    <>
+      {items.map((item) => (
+        <div
+          key={`${item.pluginId}:${item.label}`}
+          className={`tag-menu-item ${offline || item.disabled ? 'disabled' : ''}`}
+          role="menuitem"
+          aria-disabled={offline || item.disabled}
+          title={item.title}
+          onClick={() => {
+            if (offline || item.disabled) return
+            close()
+            item.run()
+          }}
+        >
+          {item.label}
+        </div>
+      ))}
+    </>
   )
 }
