@@ -6,10 +6,10 @@ import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'reac
 import type { PluginWorktree } from '../../../shared/plugins/client.ts'
 import { PluginScope, usePluginEntries, type PluginEntry } from './PluginHost'
 import { pluginActive } from './presence'
-import { panelEntries, pluginSlotId, subscribeAll, type PluginPanel } from './slots'
+import { menuItems, panelEntries, pluginSlotId, subscribeAll, WORKTREE_MENU, type PluginMenuEntry, type PluginPanel } from './slots'
 import { clampWidth, pickSideSlot, sideStore, type SideState } from './sideColumn'
 
-type WorktreeSlot = 'worktreePanel' | 'worktreeChip' | 'sidebarBadge' | 'hoverRow' | 'repoSettings' | 'worktreeSide'
+type WorktreeSlot = 'worktreePanel' | 'worktreeChip' | 'sidebarBadge' | 'hoverRow' | 'repoSettings' | 'worktreeSide' | 'worktreeMenu'
 
 /** The active plugins that fill a slot, in built-in order. */
 export function useSlotEntries(name: WorktreeSlot): PluginEntry[] {
@@ -23,6 +23,19 @@ export function usePluginPanels(worktree: PluginWorktree | undefined): PluginPan
   const subscribe = useMemo(() => (listener: () => void) => subscribeAll(sources, listener), [sources])
   const key = useSyncExternalStore(subscribe, () => JSON.stringify(panelEntries(sources, worktree)))
   return useMemo(() => JSON.parse(key) as PluginPanel[], [key])
+}
+
+/** Reads the menu items for a snapshot without warning: the real read below warns once */
+const silent = (): void => {}
+
+/** The plugins' entries in the worktree's menus (learn plugin), kept current with each plugin's state. */
+export function usePluginMenuItems(worktree: PluginWorktree | undefined): PluginMenuEntry[] {
+  const sources = useSlotEntries('worktreeMenu')
+  const subscribe = useMemo(() => (listener: () => void) => subscribeAll(sources, listener, undefined, WORKTREE_MENU), [sources])
+  const snapshot = useSyncExternalStore(subscribe, () => JSON.stringify(menuItems(sources, worktree, silent).map(({ run: _run, ...rest }) => rest)))
+  // run() can't be serialised: re-read the items for their run functions when the snapshot changes
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  return useMemo(() => menuItems(sources, worktree), [snapshot, sources, worktree])
 }
 
 /** Each shown entry's panel, mounted while its entry shows; visible while it is the open one. */

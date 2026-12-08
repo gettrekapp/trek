@@ -45,6 +45,7 @@ import { projectTopic } from '../../src/shared/model/topics.ts'
 import { TICKET_SEARCH_FAILED } from '../../src/shared/model/workflows.ts'
 import { legacyCapabilitiesOf, type PluginPresence } from '../../src/shared/plugins/manifest.ts'
 import { createPluginRegistry, type PluginRegistry } from './plugins/registry.ts'
+import { createSessionAccess } from './plugins/sessionAccess.ts'
 import { createAgentRegistry, type AgentRegistry } from './agents/registry.ts'
 import { DEFAULT_AGENT_ID } from '../../src/shared/plugins/agents.ts'
 import { pluginPathChecks } from './plugins/coreChecks.ts'
@@ -61,8 +62,9 @@ import { createTriggerRouter, listeningWorkflowIds, prTriggerEventOf, ticketList
 import { createTicketWatch, type TicketWatch } from './workflows/ticketWatch.ts'
 import { createTicketSearch, type TicketSearchWatch } from './workflows/ticketSearch.ts'
 import { createWorkflowSchedule } from './workflows/schedule.ts'
-import { decisionRecorder } from './history/sessionRecorder.ts'
+import { decisionRecorder, recordSessionStarted } from './history/sessionRecorder.ts'
 import { HistoryStore } from './history/store.ts'
+import { BY_TREK } from './history/record.ts'
 import { PromoteRequests } from './promote/requests.ts'
 import { UiSelections } from './ui/selections.ts'
 import { ToolCatalog, agentMcpServers } from './mcp/toolCatalog.ts'
@@ -232,6 +234,17 @@ export function startServer(
     onAttentionChange: () => sessions.refreshAttention(),
     activity
   })
+  // Plugins' session access (learn plugin): the SessionManager and agents are made below, read at call time.
+  let sessionsLate: SessionManager | undefined
+  let agentsLate: AgentRegistry | undefined
+  const sessionAccess = createSessionAccess({
+    projects,
+    history,
+    sessions: () => sessionsLate,
+    providers: () => agentsLate?.all() ?? [],
+    agentOn: (projectId, id) => agentsLate?.isOn(projectId, id) ?? false,
+    recordStarted: (terminalId, projectId) => recordSessionStarted({ history, attribution: BY_TREK }, () => projects.require(projectId), terminalId)
+  })
   const plugins: PluginRegistry | undefined = options.plugins
     ? createPluginRegistry({
         plugins: options.plugins.list,
@@ -245,7 +258,8 @@ export function startServer(
         paths: pluginPathChecks({ projects, store, poller }),
         siblingDataDirs: options.plugins.siblingDataDirs,
         importFrom: options.plugins.importFrom,
-        activity
+        activity,
+        sessionAccess
       })
     : undefined
   // The agents this server can launch (plugins A1): those its set-up plugins offer; none without plugins.
@@ -254,6 +268,7 @@ export function startServer(
     serverConfig: (id) => store.agentServerConfig(id),
     enabled: (projectId, pluginId) => plugins?.enabled(projectId, pluginId) ?? true
   })
+  agentsLate = agents
   if (!agents.has(DEFAULT_AGENT_ID)) console.warn(`[agents] no ${DEFAULT_AGENT_ID} agent: its plugin is not set up, so sessions cannot start`)
   // The core MCP tools with the server's agents in their enums (plugins A1): the agents are fixed for the server's life.
   const trekTools = coreTools(agents.all().map((a) => a.id), agents.all().filter((a) => a.capabilities.mcp).map((a) => a.id))
@@ -284,6 +299,7 @@ export function startServer(
     onSessionExit: (p) => pusher?.notify({ kind: 'session-stopped', ...p }),
     activity
   })
+  sessionsLate = sessions
 
   // Worker servers, home side: a link to each project's workers, their worktrees in its topic.
   // Tokens live in the server's secrets file (beside its config, as the plugins' and push's).

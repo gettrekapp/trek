@@ -20,7 +20,7 @@ const trek = (name) => `mcp__trek-dev__${name}`
 const bash = (command) => ({ tool: 'Bash', input: { command } })
 
 test('free Trek tools are allowed', { skip }, () => {
-  for (const name of ['list_worktrees', 'enqueue_prompt', 'remove_queued_prompt', 'get_stack', 'stop_stack', 'set_worktree_note', 'request_approval', 'list_automations', 'get_review_comments', 'add_review_comment', 'remove_review_comment', 'rename_session', 'mark_session_complete', 'get_pull_request', 'get_selected_worktree', 'list_tasks', 'get_task', 'save_task', 'complete_task', 'archive_task', 'get_worktree_history', 'get_project_history', 'list_workflows', 'list_workflow_runs', 'get_workflow_run', 'get_workflow', 'describe_workflow_steps', 'sim_device', 'sim_screenshot', 'sim_describe_ui', 'sim_logs']) {
+  for (const name of ['list_worktrees', 'enqueue_prompt', 'remove_queued_prompt', 'get_stack', 'stop_stack', 'set_worktree_note', 'request_approval', 'list_automations', 'get_review_comments', 'add_review_comment', 'remove_review_comment', 'rename_session', 'mark_session_complete', 'get_pull_request', 'get_selected_worktree', 'list_tasks', 'get_task', 'save_task', 'complete_task', 'archive_task', 'get_worktree_history', 'get_project_history', 'list_workflows', 'list_workflow_runs', 'get_workflow_run', 'get_workflow', 'describe_workflow_steps', 'sim_device', 'sim_screenshot', 'sim_describe_ui', 'sim_logs', 'search_knowledge', 'get_knowledge']) {
     assert.equal(decide({ tool: trek(name), input: {} }, ctx()).decision, 'allow', name)
   }
 })
@@ -727,6 +727,18 @@ test('protected and secret checks hold for paths under a symlinked parent, both 
     expectAll('allow', ['cat src/../src/a.txt', 'cd src/.. && cat src/a.txt', 'echo x > b.trekbot/knowledge/../MEMORY.md', 'cat b.trekbot/knowledge/../POLICY.json'], inWs)
   } finally {
     removeDir(root)
+  }
+})
+
+test("save_knowledge and finish_learning are never the bot's (learn plugin): denied even when POLICY.json frees them or the user approved them", { skip }, () => {
+  for (const name of ['save_knowledge', 'finish_learning']) {
+    const call = { tool: trek(name), input: { terminalId: 't' } }
+    const denied = decide(call, ctx())
+    assert.equal(denied.decision, 'deny', name)
+    assert.match(denied.reason, /Learn session/, name)
+    assert.equal(decide(call, ctx({ overrides: { free: [name] } })).decision, 'deny', name)
+    const approvals = [{ id: 'a1', tool: call.tool, input: call.input, reason: 'r', requestedAt: 1, status: 'approved' }]
+    assert.equal(decide(call, ctx({ approvals })).decision, 'deny', name)
   }
 })
 

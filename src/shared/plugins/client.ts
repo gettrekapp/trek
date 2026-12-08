@@ -200,6 +200,22 @@ export interface WorktreePanelSlot {
   Component: FC<WorktreeSlotProps & { visible: boolean }>
 }
 
+/** One entry a plugin adds to a worktree's menus (the sidebar row's right-click menu and the header's ⋯) */
+export interface PluginMenuItem {
+  label: string
+  title?: string
+  disabled?: boolean
+  run(): void
+}
+
+/** A plugin's entries in a worktree's menus (learn plugin). Called during render: no hooks. */
+export interface WorktreeMenuSlot {
+  /** Called during render, and often (each render of an open menu, each right-click): must be cheap; any setup must happen once. */
+  items(host: ClientPluginHost, worktree: PluginWorktree): PluginMenuItem[]
+  /** Re-reads `items` when the plugin's own state changes; returns the unsubscribe */
+  subscribe(listener: () => void): () => void
+}
+
 /**
  * The old-server fallback (a server without `worktreeTeardown`, plugins E1): what the plugin tears
  * down itself before a worktree is deleted, promoted or moved, and whether it keeps a repository in
@@ -255,6 +271,8 @@ export interface ClientPlugin {
     bottomBar?: FC
     /** An entry in a worktree's Run menu, between Docker and Stack, and the panel it opens (plugins E3) */
     worktreePanel?: WorktreePanelSlot
+    /** Entries in the worktree's menus, after core's (learn plugin) */
+    worktreeMenu?: WorktreeMenuSlot
     /** In a worktree's header, after its git chip (plugins E3); `openPanel` opens the plugin's worktreePanel */
     worktreeChip?: FC<WorktreeSlotProps & { openPanel(): void; toggleSide(): void; sideOpen: boolean }>
     /** A column beside the worktree's terminal; the chip's `toggleSide` and `sideOpen` show and hide it (S1b-1) */

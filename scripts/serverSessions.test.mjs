@@ -2,7 +2,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { findSession, findWorktree } from '../server/src/sessions/locate.ts'
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, statSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { saveConfig } from '../server/src/config.ts'
@@ -248,6 +248,20 @@ test('Global sessions run in the first repo with the others as addDirs', (t) => 
   assert.equal(proc.opts.env.TREK_WORKTREE_ID, undefined)
   s.sessions.start({ projectId: s.projectId, worktreeId: null, ...size })
   assert.equal(s.project().globalSessions[1].title, 'Claude 2')
+})
+
+test("start: the server's addDirs (outside the allowlist too) join the launch's; a client's are refused; a restart loses them", (t) => {
+  const s = setup(t)
+  const outside = mkdtempSync(join(tmpdir(), 'trek-adddirs-'))
+  t.after(() => rmSync(outside, { recursive: true, force: true }))
+  assert.equal(codeOf(() => s.sessions.start({ projectId: s.projectId, worktreeId: null, addDirs: [outside], ...size })), 'BAD_REQUEST')
+  const { sessionId } = s.sessions.start({ projectId: s.projectId, worktreeId: null, ...size }, { addDirs: [outside, s.wx().path] })
+  const launched = cmd(s.spawned.at(-1))
+  assert.ok(launched.includes(`--add-dir '${outside}'`), launched)
+  assert.ok(launched.includes(`--add-dir '${s.wx().path}'`), launched)
+  s.spawned.at(-1).exit(0)
+  s.sessions.restart({ projectId: s.projectId, sessionId, ...size })
+  assert.doesNotMatch(cmd(s.spawned.at(-1)), /--add-dir/)
 })
 
 test('exit marks the session exited; restart resumes it; restart while running is refused', (t) => {
