@@ -40,6 +40,7 @@ import { CAPABILITY } from '../../src/shared/protocolV2.ts'
  * `workflowStepApproval`: Approve each step (settings.stepApproval, workflow.run's stepApproval, the gate wait).
  * `workflowSessionReuse`: Start agent / Start agents' reuse and reusePrompt, and the `action.closeSessions` node kind.
  * `automationWorkflows`: automations that run a Run by hand workflow (`Automation.workflow`, `AutomationRun.workflowRunId`).
+ * `workflowBoard`: the edit canvas's notes and frames (`Workflow.notes` / `frames`, kept by `workflow.save`).
  * `stackLimit`: `stack.usage`, the maxRunningStacks setting and Start stack / Stop stack (off on Windows, as `stacks`).
  * `tasks`: `task.*`, `Project.tasks` and the `tasksEnabled` setting.
  * `history`: `history.list` and the
@@ -81,6 +82,7 @@ export const STATIC_CAPABILITIES: readonly string[] = [
   CAPABILITY.workflowStepApproval,
   CAPABILITY.workflowSessionReuse,
   CAPABILITY.automationWorkflows,
+  CAPABILITY.workflowBoard,
   CAPABILITY.stackLimit,
   CAPABILITY.tasks,
   CAPABILITY.history,

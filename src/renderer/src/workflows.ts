@@ -209,7 +209,9 @@ export function draftFromWorkflow(w: Workflow): WorkflowInputDraft {
     inputs: w.inputs,
     nodes: w.nodes,
     edges: w.edges,
-    settings: w.settings
+    settings: w.settings,
+    ...(w.notes?.length ? { notes: w.notes } : {}),
+    ...(w.frames?.length ? { frames: w.frames } : {})
   })
 }
 

@@ -420,6 +420,8 @@ export const CAPABILITY = {
   workflowSessionReuse: 'workflowSessionReuse',
   /** Automations that run a workflow: `Automation.workflow`, `AutomationRun.workflowRunId`, `automation.runNow`'s `workflowRunId`, runs' `by: 'automation'` */
   automationWorkflows: 'automationWorkflows',
+  /** The edit canvas's board: `Workflow.notes` and `Workflow.frames`, kept by `workflow.save` (left out: the stored ones) */
+  workflowBoard: 'workflowBoard',
   /**
    * Stack slots: `stack.usage`, the `maxRunningStacks` setting, the `action.startStack` / `action.stopStack` node kinds,
    * the `stackSlot` wait and `WorkflowRun.stacks`; MCP start_stack refuses at the limit
