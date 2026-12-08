@@ -12,7 +12,7 @@ import { TopicHub } from '../server/src/topicHub.ts'
 import { dispatchV2 } from '../server/src/v2.ts'
 import { resetRuntime } from '../server/src/projects/model.ts'
 import { CAPABILITY } from '../src/shared/protocolV2.ts'
-import { HOME_LOAD_POLL_MS, WorkerHub, workerSecretName } from '../server/src/workers/hub.ts'
+import { HOME_LOAD_POLL_MS, MAX_BRIDGED_CALLS, MAX_BRIDGED_RESULT_BYTES, WorkerHub, workerSecretName } from '../server/src/workers/hub.ts'
 import { WorkerLink } from '../server/src/workers/link.ts'
 import { saveConfig } from '../server/src/config.ts'
 import { ConfigStore } from '../server/src/configStore.ts'
@@ -53,7 +53,15 @@ function fakeFactory({ changeOnCreate = false } = {}) {
       repoMap: {},
       name: entry.name,
       boundProjectId: null,
-      conn: {},
+      conn: {
+        /** Every request: {method, params}; `answer(method, params)` gives its outcome (default null) */
+        calls: [],
+        answer: () => Promise.resolve(null),
+        request(method, params) {
+          link.conn.calls.push({ method, params })
+          return link.conn.answer(method, params)
+        }
+      },
       mirror: {},
       view() {
         return { workerId: entry.id, name: link.name, index, project: link.project, offline: link.status.state !== 'connected', repoMap: link.repoMap, status: link.status }
@@ -768,4 +776,195 @@ test("a change to home's repositories rebinds the project's links", async () => 
   })
   await Promise.resolve()
   assert.equal(link.rebinds, 1, 'a worktree change is not a repository change')
+})
+
+// ── Worker servers 2a: home runs tool calls from agents on its workers ──
+
+/** A hub with one connected worker (session `ks` on it, bound worker project `wp`) */
+async function bridged(t) {
+  const s = setup()
+  const { result } = await s.call('project.attachWorker', { projectId: s.projectId, url: 'ws://h:1', token: 't' })
+  const workerId = result.workerId
+  const link = s.made[0]
+  link.boundProjectId = 'wp'
+  showWorkerSession(s, 'working')
+  const results = () => link.conn.calls.filter((c) => c.method === 'worker.toolResult').map((c) => c.params)
+  const tool = (callId, tool = 'list_worktrees', args = {}) => link.hooks.onToolCall({ projectId: 'wp', callId, tool, args })
+  t?.mock?.method(console, 'warn', () => {})
+  return { ...s, workerId, link, results, tool }
+}
+
+const flush = async () => {
+  for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r))
+}
+
+test('a bridged tool call runs with the home project id and answers worker.toolResult', async () => {
+  const s = await bridged()
+  const runs = []
+  s.workers.setToolRunner(async (pid, tool, args, signal) => {
+    runs.push({ pid, tool, args, aborted: signal.aborted })
+    return tool === 'nothing' ? undefined : { ok: 1 }
+  })
+  s.tool('c1', 'list_worktrees', { terminalId: 'ks', x: 1 })
+  s.tool('c2', 'nothing')
+  await flush()
+  assert.deepEqual(runs, [
+    { pid: s.projectId, tool: 'list_worktrees', args: { terminalId: 'ks', x: 1 }, aborted: false },
+    { pid: s.projectId, tool: 'nothing', args: {}, aborted: false }
+  ])
+  assert.deepEqual(s.results(), [
+    { projectId: 'wp', callId: 'c1', result: { ok: 1 } },
+    { projectId: 'wp', callId: 'c2', result: null }
+  ])
+})
+
+test('a bridged call that throws answers its code (INTERNAL without one), its message cut to 4 KiB, no stack', async () => {
+  const s = await bridged()
+  s.workers.setToolRunner(async (_pid, tool) => {
+    if (tool === 'coded') throw Object.assign(new Error('nope'), { code: 'BAD_REQUEST' })
+    if (tool === 'long') throw new Error('x'.repeat(10_000))
+    if (tool === 'numeric') throw Object.assign(new Error('n'), { code: 7 })
+    throw 'a string'
+  })
+  for (const tool of ['coded', 'long', 'numeric', 'plain']) s.tool(tool, tool)
+  await flush()
+  const [coded, long, numeric, plain] = s.results()
+  assert.deepEqual(coded, { projectId: 'wp', callId: 'coded', error: { code: 'BAD_REQUEST', message: 'nope' } })
+  assert.equal(long.error.code, 'INTERNAL')
+  assert.equal(long.error.message.length, 4096)
+  assert.deepEqual(numeric.error, { code: 'INTERNAL', message: 'n' })
+  assert.deepEqual(plain.error, { code: 'INTERNAL', message: 'a string' })
+  for (const r of s.results()) assert.equal('result' in r, false)
+})
+
+test('a refused bridged call answers the guard\'s error without running', async () => {
+  const s = await bridged()
+  let runs = 0
+  s.workers.setToolRunner(async () => (runs++, null))
+  s.tool('f', 'list_worktrees', { terminalId: 'someone-else' })
+  s.tool('m', 'sim_tap', {})
+  await flush()
+  assert.equal(runs, 0)
+  assert.deepEqual(s.results(), [
+    { projectId: 'wp', callId: 'f', error: { code: 'FORBIDDEN', message: 'terminalId is not a session on this worker server' } },
+    { projectId: 'wp', callId: 'm', error: { code: 'BAD_REQUEST', message: 'sim_tap is not available on worker servers yet' } }
+  ])
+})
+
+test('without a tool runner (no MCP on home) a bridged call answers NOT_FOUND', async () => {
+  const s = await bridged()
+  s.tool('c')
+  await flush()
+  assert.deepEqual(s.results(), [{ projectId: 'wp', callId: 'c', error: { code: 'NOT_FOUND', message: 'the home server has no MCP' } }])
+})
+
+test('a result that cannot be sent answers INTERNAL: a cycle, or one over the frame bound', async () => {
+  const s = await bridged()
+  const cycle = { a: 1 }
+  cycle.self = cycle
+  s.workers.setToolRunner(async (_pid, tool) => (tool === 'cycle' ? cycle : tool === 'big' ? { text: 'x'.repeat(MAX_BRIDGED_RESULT_BYTES) } : 10n))
+  s.tool('c', 'cycle')
+  s.tool('b', 'big')
+  s.tool('n', 'bigint')
+  await flush()
+  assert.deepEqual(s.results(), [
+    { projectId: 'wp', callId: 'c', error: { code: 'INTERNAL', message: 'the tool result could not be sent' } },
+    { projectId: 'wp', callId: 'b', error: { code: 'INTERNAL', message: 'the tool result is too large to send' } },
+    { projectId: 'wp', callId: 'n', error: { code: 'INTERNAL', message: 'the tool result could not be sent' } }
+  ])
+  assert.ok(MAX_BRIDGED_RESULT_BYTES < 16 * 1024 * 1024, 'under the server\'s 16 MiB frame bound')
+})
+
+test(`more than ${16} bridged calls in flight on one link answer CAPACITY`, async () => {
+  const s = await bridged()
+  assert.equal(MAX_BRIDGED_CALLS, 16)
+  const waits = []
+  s.workers.setToolRunner(() => new Promise((resolve) => waits.push(resolve)))
+  for (let i = 0; i < MAX_BRIDGED_CALLS + 1; i++) s.tool(`c${i}`)
+  await flush()
+  assert.equal(waits.length, MAX_BRIDGED_CALLS)
+  assert.deepEqual(s.results(), [{ projectId: 'wp', callId: `c${MAX_BRIDGED_CALLS}`, error: { code: 'CAPACITY', message: `home runs at most ${MAX_BRIDGED_CALLS} tool calls at once for a worker server` } }])
+  waits[0]('done')
+  await flush()
+  s.tool('again')
+  await flush()
+  assert.equal(waits.length, MAX_BRIDGED_CALLS + 1, 'a finished call frees its slot')
+})
+
+test('detaching the worker aborts its in-flight bridged calls and answers nothing', async () => {
+  const s = await bridged()
+  const signals = []
+  s.workers.setToolRunner((_pid, _tool, _args, signal) => new Promise((resolve) => {
+    signals.push(signal)
+    signal.addEventListener('abort', () => resolve('late'))
+  }))
+  s.tool('a')
+  s.tool('b')
+  await flush()
+  assert.equal(signals.length, 2)
+  await s.call('project.detachWorker', { projectId: s.projectId, workerId: s.workerId })
+  assert.ok(signals.every((x) => x.aborted))
+  await flush()
+  assert.deepEqual(s.results(), [])
+})
+
+test('the worker going offline aborts its in-flight bridged calls', async () => {
+  const s = await bridged()
+  const signals = []
+  s.workers.setToolRunner((_pid, _tool, _args, signal) => new Promise((_resolve, reject) => {
+    signals.push(signal)
+    signal.addEventListener('abort', () => reject(new Error('aborted')))
+  }))
+  s.tool('a')
+  await flush()
+  s.link.status = { state: 'offline', message: 'gone' }
+  s.link.hooks.onChange()
+  assert.equal(signals[0].aborted, true)
+  await flush()
+  assert.deepEqual(s.results(), [])
+})
+
+test('a refused worker.toolResult is one console.warn line without the result', async (t) => {
+  const s = await bridged()
+  const warn = t.mock.method(console, 'warn', () => {})
+  s.link.conn.answer = () => Promise.reject(Object.assign(new Error('no such call on this connection'), { code: 'BAD_REQUEST' }))
+  s.workers.setToolRunner(async () => ({ secret: 'hunter2' }))
+  s.tool('c', 'list_worktrees', { token: 'sekrit' })
+  await flush()
+  assert.equal(warn.mock.callCount(), 1)
+  const line = warn.mock.calls[0].arguments.join(' ')
+  assert.doesNotMatch(line, /hunter2|sekrit/)
+  assert.doesNotMatch(line, /\n/)
+})
+
+test("binds get home's tool list; a change to it rebinds the project's links once", async () => {
+  const s = await bridged()
+  await Promise.resolve()
+  const before = s.link.rebinds
+  const list = (pid) => {
+    const on = s.projects.require(pid).settings.plugins?.x?.enabled === true
+    return { tools: [{ name: 'a', description: '', inputSchema: {} }, ...(on ? [{ name: 'x_tool', description: '', inputSchema: {} }] : [])], instructions: 'I' }
+  }
+  s.workers.setToolList(list)
+  assert.deepEqual(s.link.hooks.homeTools(), list(s.projectId))
+  s.projects.apply(s.projectId, (d) => {
+    d.name = 'N'
+  })
+  await Promise.resolve()
+  assert.equal(s.link.rebinds, before, 'setting the list rebinds nothing; neither does a change that keeps it')
+  s.projects.apply(s.projectId, (d) => {
+    d.settings = { ...d.settings, plugins: { x: { enabled: true } } }
+  })
+  await Promise.resolve()
+  assert.equal(s.link.rebinds, before + 1, 'a plugin turned on in the project')
+  s.projects.apply(s.projectId, (d) => {
+    d.name = 'M'
+  })
+  await Promise.resolve()
+  assert.equal(s.link.rebinds, before + 1)
+})
+
+test('homeTools is undefined without a tool list (MCP off)', async () => {
+  const s = await bridged()
+  assert.equal(s.link.hooks.homeTools(), undefined)
 })

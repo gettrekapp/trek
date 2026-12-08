@@ -9,7 +9,7 @@
 import type { Project, ServerLoad, WorkerEntry } from '../../../src/shared/model/types'
 import type { Timers } from '../../../src/shared/client/socket.ts'
 import { ClientError } from '../../../src/shared/client/index.ts'
-import type { WireErrorCode } from '../../../src/shared/protocolV2.ts'
+import type { BridgedToolWire, WireErrorCode, WorkerToolCallEventWire } from '../../../src/shared/protocolV2.ts'
 import { codedError, isPassthroughCode, type Outcome } from '../errors.ts'
 import type { ProjectState } from '../projects/state.ts'
 import type { SecretFile } from '../secrets.ts'
@@ -22,6 +22,7 @@ import { pickServer, type PlacementCandidate } from './placement.ts'
 import { workerSettingsKey } from './settings.ts'
 import { publishedLoad } from './load.ts'
 import { encodePtyId } from './ptyIds.ts'
+import { bridgedCallProblem } from './bridgeGuard.ts'
 
 /** The connection a relayed worker pty's output goes to (the pty relay, Task 9) */
 export type PtyRelaySink = TerminalSink
@@ -31,6 +32,13 @@ export const workerSecretName = (workerId: string): string => `worker:${workerId
 
 /** How often home re-reads its own load while any project has workers */
 export const HOME_LOAD_POLL_MS = 15_000
+/** Tool calls from one worker's agents home runs at once; more answer CAPACITY */
+export const MAX_BRIDGED_CALLS = 16
+/** A bridged result's JSON, at most: the worker reads frames of at most 16 MiB (its maxPayload), and a bigger one would close the link */
+export const MAX_BRIDGED_RESULT_BYTES = 15 * 1024 * 1024
+/** The worker refuses a longer error message or code (worker.toolResult) */
+const MAX_BRIDGED_ERROR_MESSAGE = 4 * 1024
+const MAX_BRIDGED_ERROR_CODE = 64
 const MAX_URL = 2048
 const MAX_TOKEN = 512
 
@@ -42,6 +50,45 @@ export interface LinkHooks {
   onName: (name: string) => void
   /** Another link of the same project already reached this serverId: its name (see LinkDeps.duplicateOf) */
   duplicateOf: (serverId: string) => string | undefined
+  /** Worker servers 2a: home's MCP tools for the project, for the bind (see LinkDeps.homeTools) */
+  homeTools: () => HomeToolList | undefined
+  /** Worker servers 2a: a tool call from an agent on the worker (see LinkDeps.onToolCall) */
+  onToolCall: (call: WorkerToolCallEventWire) => void
+}
+
+/** Home's MCP for one project, as a worker's agents see it */
+export interface HomeToolList {
+  tools: BridgedToolWire[]
+  instructions: string
+}
+
+/** Runs one of home's MCP tools in a home project (server.ts: the project's mcpContext) */
+export type BridgedToolRunner = (homeProjectId: string, tool: string, args: Record<string, unknown>, signal: AbortSignal) => Promise<unknown>
+
+type BridgedAnswer = { result: unknown } | { error: { code: string; message: string } }
+
+/** A thrown error as a worker.toolResult error: its string code (else INTERNAL) and message, bounded; never its stack. */
+function bridgedError(err: unknown): { code: string; message: string } {
+  const code = (err as { code?: unknown } | null)?.code
+  const message = err instanceof Error ? err.message : String(err)
+  return {
+    code: typeof code === 'string' && code !== '' && code.length <= MAX_BRIDGED_ERROR_CODE ? code : 'INTERNAL',
+    message: message.slice(0, MAX_BRIDGED_ERROR_MESSAGE)
+  }
+}
+
+/** A tool's result as it can cross the link: JSON, within the worker's frame bound. */
+function bridgedResult(result: unknown): BridgedAnswer {
+  const value = result ?? null
+  let json: string | undefined
+  try {
+    json = JSON.stringify(value)
+  } catch {
+    json = undefined
+  }
+  if (json === undefined) return { error: { code: 'INTERNAL', message: 'the tool result could not be sent' } }
+  if (Buffer.byteLength(json) > MAX_BRIDGED_RESULT_BYTES) return { error: { code: 'INTERNAL', message: 'the tool result is too large to send' } }
+  return { result: value }
 }
 
 export interface HubDeps {
@@ -108,8 +155,18 @@ export class WorkerHub {
   /** Each project's last decorate: its input (stored projects are replaced, never mutated) and output */
   private readonly decorated = new Map<string, { source: Project; out: Project }>()
   private readonly timers: Pick<Timers, 'setInterval' | 'clearInterval'>
-  /** Each project's synced settings (workerSettingsKey) as of its last decorate: a change rebinds its links */
+  /**
+   * Each project's bind key as last checked: the synced settings (workerSettingsKey), the
+   * repositories and home's tool list for it. A change rebinds its links.
+   */
   private readonly settingsKeys = new Map<string, string>()
+  /** Projects with a bind-key check queued (one per tick) */
+  private readonly bindChecks = new Set<string>()
+  /** Worker servers 2a: runs home's tools for agents on workers; unset: home has no MCP */
+  private toolRunner: BridgedToolRunner | undefined
+  private toolList: ((homeProjectId: string) => HomeToolList) | undefined
+  /** Each link's bridged tool calls running now */
+  private readonly bridgedCalls = new Map<WorkerLink, Set<AbortController>>()
   /** Home's load as last read; publishes use it, so a republish alone never changes it */
   private homeLoad: ServerLoad | undefined
   private loadTimer: unknown = null
@@ -164,18 +221,98 @@ export class WorkerHub {
   }
 
   /**
-   * The synced settings (session types, default agent…) and the repositories went to the workers
-   * with their last bind: when home's change, each link binds again, after this publish (not inside it).
+   * The synced settings (session types, default agent…), the repositories and home's tool list went
+   * to the workers with their last bind: when home's change, each link binds again. Checked after
+   * this publish (not inside it), on the stored project: a publish runs before the store is updated,
+   * and the tool list (plugins on in the project) is read from the store.
    */
   private noteBind(project: Project): void {
-    const key = `${workerSettingsKey(project.settings)}\n${project.repositories.map((r) => `${r.id}:${r.path}`).join('\n')}`
-    const was = this.settingsKeys.get(project.id)
-    this.settingsKeys.set(project.id, key)
-    if (was === undefined || was === key) return
-    const links = this.linksOf(project.id)
+    if (this.bindChecks.has(project.id)) return
+    this.bindChecks.add(project.id)
     queueMicrotask(() => {
-      for (const link of links) link.rebind()
+      this.bindChecks.delete(project.id)
+      try {
+        this.checkBind(project.id)
+      } catch (err) {
+        console.warn(`[workers] project ${project.id}: could not check what its workers were sent: ${(err as Error).message}`)
+      }
     })
+  }
+
+  private checkBind(projectId: string): void {
+    const project = this.savedProject(projectId)
+    if (!project?.workers?.length) return
+    const tools = this.toolList?.(projectId)
+    const toolKey = tools ? `${tools.tools.map((t) => t.name).join(',')}\n${tools.instructions}` : ''
+    const key = `${workerSettingsKey(project.settings)}\n${project.repositories.map((r) => `${r.id}:${r.path}`).join('\n')}\n${toolKey}`
+    const was = this.settingsKeys.get(projectId)
+    this.settingsKeys.set(projectId, key)
+    if (was === undefined || was === key) return
+    for (const link of this.linksOf(projectId)) link.rebind()
+  }
+
+  // ── Worker servers 2a: home runs tool calls from agents on its workers ──
+
+  /** Home's MCP tool runner (server.ts, when MCP is on); without one, bridged calls answer NOT_FOUND. */
+  setToolRunner(run: BridgedToolRunner): void {
+    this.toolRunner = run
+  }
+
+  /**
+   * Home's MCP tool list per project, sent with each bind to workers that take it. Set at server
+   * start, before any link has bound; the bind keys are re-read without rebinding.
+   */
+  setToolList(list: (homeProjectId: string) => HomeToolList): void {
+    this.toolList = list
+    this.settingsKeys.clear()
+  }
+
+  /**
+   * An agent on worker `workerId` called one of home's tools: home runs it in its own project
+   * (unless the guard refuses it) and answers worker.toolResult on the link. Never throws; tool
+   * arguments and results are never logged (they may hold secrets).
+   */
+  private async runBridged(projectId: string, workerId: string, link: WorkerLink, call: WorkerToolCallEventWire): Promise<void> {
+    let calls = this.bridgedCalls.get(link)
+    if (calls && calls.size >= MAX_BRIDGED_CALLS) {
+      return this.answerBridged(projectId, workerId, link, call, { error: { code: 'CAPACITY', message: `home runs at most ${MAX_BRIDGED_CALLS} tool calls at once for a worker server` } })
+    }
+    const problem = bridgedCallProblem({ tool: call.tool, args: call.args, workerId, index: this.index(projectId) })
+    if (problem) return this.answerBridged(projectId, workerId, link, call, { error: { code: problem.code, message: problem.message } })
+    const run = this.toolRunner
+    if (!run) return this.answerBridged(projectId, workerId, link, call, { error: { code: 'NOT_FOUND', message: 'the home server has no MCP' } })
+    if (!calls) this.bridgedCalls.set(link, (calls = new Set()))
+    const controller = new AbortController()
+    calls.add(controller)
+    let answer: BridgedAnswer
+    try {
+      answer = bridgedResult(await run(projectId, call.tool, call.args, controller.signal))
+    } catch (err) {
+      answer = { error: bridgedError(err) }
+    } finally {
+      calls.delete(controller)
+      if (calls.size === 0 && this.bridgedCalls.get(link) === calls) this.bridgedCalls.delete(link)
+    }
+    // The link stopped or went offline meanwhile: the worker has already failed the call.
+    if (controller.signal.aborted) return
+    this.answerBridged(projectId, workerId, link, call, answer)
+  }
+
+  private answerBridged(projectId: string, workerId: string, link: WorkerLink, call: WorkerToolCallEventWire, answer: BridgedAnswer): void {
+    if (this.link(projectId, workerId) !== link) return
+    link.conn.request('worker.toolResult', { projectId: call.projectId, callId: call.callId, ...answer }).catch((err: unknown) => {
+      // The worker gave up on the call (timed out, its agent went away) or the link closed.
+      const why = bridgedError(err)
+      console.warn(`[workers] worker ${link.view().name}: the answer to a tool call was not taken: ${why.code} ${why.message.replace(/\s+/g, ' ').slice(0, 200)}`)
+    })
+  }
+
+  /** The link stopped or went offline: its running bridged calls are aborted (and not answered). */
+  private abortBridged(link: WorkerLink): void {
+    const calls = this.bridgedCalls.get(link)
+    if (!calls) return
+    this.bridgedCalls.delete(link)
+    for (const controller of calls) controller.abort()
   }
 
   index(projectId: string): OwnershipIndex | undefined {
@@ -460,12 +597,22 @@ export class WorkerHub {
       console.warn(`[workers] worker ${entry.id}: ${noTokenMessage}`)
     }
     const index = this.nextIndex++
+    // Unset while the link is being built (its onChange may fire from the constructor).
+    let built: WorkerLink | undefined
     const hooks: LinkHooks = {
-      onChange: () => this.changed(projectId),
+      onChange: () => {
+        if (built?.view().offline) this.abortBridged(built)
+        this.changed(projectId)
+      },
       onName: (name) => this.saveName(projectId, entry.id, name),
-      duplicateOf: (serverId) => this.duplicateOf(projectId, entry.id, serverId)
+      duplicateOf: (serverId) => this.duplicateOf(projectId, entry.id, serverId),
+      homeTools: () => this.toolList?.(projectId),
+      onToolCall: (call) => {
+        if (built) void this.runBridged(projectId, entry.id, built, call)
+      }
     }
     const link = this.deps.newLink(projectId, { ...entry }, index, token, hooks, noTokenMessage)
+    built = link
     let map = this.links.get(projectId)
     if (!map) this.links.set(projectId, (map = new Map()))
     map.set(entry.id, link)
@@ -512,6 +659,7 @@ export class WorkerHub {
     map.delete(workerId)
     if (map.size === 0) this.links.delete(projectId)
     this.byIndex.delete(link.index)
+    this.abortBridged(link)
     link.close()
     if (this.links.size === 0) this.stopLoadPoll()
   }

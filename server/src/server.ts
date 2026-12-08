@@ -325,7 +325,9 @@ export function startServer(
             connect: (url, tk) => new ServerConnection({ url, token: tk, createSocket: globalSocketFactory, client: 'trek-server', clientVersion: daemonVersion }),
             onChange: hooks.onChange,
             onName: hooks.onName,
-            duplicateOf: hooks.duplicateOf
+            duplicateOf: hooks.duplicateOf,
+            homeTools: hooks.homeTools,
+            onToolCall: hooks.onToolCall
           }, noTokenMessage)
       })
   // Home's attention lists its workers' sessions too (under the home project).
@@ -1235,6 +1237,13 @@ export function startServer(
       }
       return workerOf ? toolBridges.context(projectId) : undefined
     }
+    // Worker servers 2a: agents on this project's workers use home's tools (core + the project's plugins).
+    // Without MCP (no access) none is set: workers get no tool list, and a call answers NOT_FOUND.
+    workers?.setToolRunner((projectId, tool, args, signal) => mcpContext(projectId, callerFor(projectId), plugins, trekTools).call(tool, args, signal))
+    workers?.setToolList((projectId) => {
+      const context = mcpContext(projectId, callerFor(projectId), plugins, trekTools)
+      return { tools: context.tools.map(({ name, description, inputSchema }) => ({ name, description, inputSchema })), instructions: context.instructions }
+    })
     const prWatchReady = trek.ready
     const mcpUp = startMcpListener({
       access,

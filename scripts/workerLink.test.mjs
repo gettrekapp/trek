@@ -116,7 +116,7 @@ const HOME_PROJECT = {
 const workerSnapshot = (id, name = 'Home · worker') => ({ id, name, settings: {}, globalSessions: [], repositories: [], workerOf: { serverId: 'H', projectId: 'hp' } })
 const LOAD = { runningAgents: 2, loadavg1: 1.5, cpus: 8 }
 
-function setup({ token = 'tk', homeServerId = 'H', originOf, homeProject = () => HOME_PROJECT } = {}) {
+function setup({ token = 'tk', homeServerId = 'H', originOf, homeProject = () => HOME_PROJECT, homeTools, onToolCall } = {}) {
   const clock = fakeTimers()
   let conn = null
   let changes = 0
@@ -129,7 +129,9 @@ function setup({ token = 'tk', homeServerId = 'H', originOf, homeProject = () =>
     originOf: originOf ?? (async (repo) => (repo.id === 'hr' ? 'github.com/o/r' : null)),
     connect: (url, tk) => (conn = fakeConn(clock, url, tk)),
     onChange: () => changes++,
-    onName: (n) => names.push(n)
+    onName: (n) => names.push(n),
+    ...(homeTools ? { homeTools } : {}),
+    ...(onToolCall ? { onToolCall } : {})
   })
   return { clock, conn, link, entry, names, changes: () => changes }
 }
@@ -149,8 +151,8 @@ function deferredOrigins() {
 }
 
 /** Welcome → bind answered with `projectId` → subscribe answered → first load answered. */
-async function bindUp(conn, projectId = 'wp', { load = LOAD, snapshot = workerSnapshot(projectId) } = {}) {
-  conn.emitWelcome(WELCOME)
+async function bindUp(conn, projectId = 'wp', { load = LOAD, snapshot = workerSnapshot(projectId), welcome = WELCOME } = {}) {
+  conn.emitWelcome(welcome)
   await tick()
   conn.open('worker.bind').resolve({ projectId, repos: [{ homeRepoId: 'hr', repoId: 'wr' }, { homeRepoId: 'hr2', repoId: null }] })
   await tick()
@@ -1075,4 +1077,62 @@ test('relayed pty events carry only their known fields', async () => {
     { event: 'pty.resized', ptyId: 'w1:p9', cols: 90, rows: 20 },
     { event: 'pty.exit', ptyId: 'w1:p9', exitCode: 0 }
   ])
+})
+
+// ── Worker servers 2a: home's tools over the link ──
+
+const TOOLS = { tools: [{ name: 'list_worktrees', description: 'lists', inputSchema: { type: 'object' } }], instructions: 'Controls this Trek project' }
+const TOOLS_WELCOME = { ...WELCOME, capabilities: ['worker', 'workerTools'] }
+
+test('worker.bind sends homeTools and homeInstructions to a worker with the workerTools capability', async () => {
+  let tools = TOOLS
+  const { conn, link } = setup({ homeTools: () => tools })
+  await bindUp(conn, 'wp', { welcome: TOOLS_WELCOME })
+  const first = conn.of('worker.bind')[0].params
+  assert.deepEqual(first.homeTools, TOOLS.tools)
+  assert.equal(first.homeInstructions, TOOLS.instructions)
+  // No MCP on home (the list is undefined): neither key
+  tools = undefined
+  link.rebind()
+  await tick()
+  const again = conn.open('worker.bind').params
+  assert.equal('homeTools' in again, false)
+  assert.equal('homeInstructions' in again, false)
+})
+
+test('worker.bind sends no home tools to a worker without the workerTools capability, nor without a homeTools dep', async () => {
+  let asked = 0
+  const a = setup({ homeTools: () => (asked++, TOOLS) })
+  await bindUp(a.conn)
+  const params = a.conn.of('worker.bind')[0].params
+  assert.equal('homeTools' in params, false)
+  assert.equal('homeInstructions' in params, false)
+  assert.equal(asked, 0, 'the list is not even built')
+
+  const b = setup()
+  await bindUp(b.conn, 'wp', { welcome: TOOLS_WELCOME })
+  assert.equal('homeTools' in b.conn.of('worker.bind')[0].params, false)
+})
+
+test('a worker.toolCall for the bound worker project reaches onToolCall once; anything else is ignored', async () => {
+  const calls = []
+  const { conn, link } = setup({ homeTools: () => TOOLS, onToolCall: (c) => calls.push(c) })
+  conn.emitEvent('worker.toolCall', { projectId: 'wp', callId: 'c0', tool: 'list_worktrees', args: {} })
+  assert.equal(calls.length, 0, 'not bound yet')
+  await bindUp(conn, 'wp', { welcome: TOOLS_WELCOME })
+  const good = { projectId: 'wp', callId: 'c1', tool: 'list_worktrees', args: { a: 1 } }
+  conn.emitEvent('worker.toolCall', good)
+  assert.deepEqual(calls, [good])
+  conn.emitEvent('worker.toolCall', { ...good, projectId: 'other' })
+  conn.emitEvent('worker.toolCall', null)
+  conn.emitEvent('worker.toolCall', 'x')
+  conn.emitEvent('worker.toolCall', { ...good, callId: 5 })
+  conn.emitEvent('worker.toolCall', { ...good, tool: undefined })
+  conn.emitEvent('worker.toolCall', { ...good, args: [] })
+  conn.emitEvent('worker.toolCall', { ...good, args: null })
+  conn.emitEvent('worker.toolCall', { ...good, args: 'x' })
+  assert.equal(calls.length, 1)
+  link.close()
+  conn.emitEvent('worker.toolCall', good)
+  assert.equal(calls.length, 1, 'nothing after close')
 })
