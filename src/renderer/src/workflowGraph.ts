@@ -220,13 +220,16 @@ export const PALETTE: readonly PaletteGroup[] = [
 ]
 
 /**
- * The palette's groups for this server: Decide only with `workflowDecide`, Request decision only with
- * `workflowRequest`, the event triggers only with `workflowTriggers`, Set ticket status and Comment on PR
- * only with `workflowWrites`, the ticket trigger only with `workflowTicketTrigger`, Run quick button, Custom tags
- * and Speak only with `workflowTrekSteps` (an older server refuses those kinds), Promote and Return from primary only
- * with `workflowPrimary` (W6b), Start agents only with `workflowAgents` (W7a), Work through findings only with
- * `workflowFindings` (W7b), Read ticket only with `workflowReadTicket`, Start stack and Stop stack only with `stackLimit`; a group with nothing left goes. Run by hand is
- * always offered.
+ * The palette's groups for this server:
+ * - Decide only with `workflowDecide`, Request decision only with `workflowRequest`.
+ * - The event triggers only with `workflowTriggers`; the ticket trigger only with `workflowTicketTrigger`.
+ * - Set ticket status and Comment on PR only with `workflowWrites`.
+ * - Run quick button, Custom tags and Speak only with `workflowTrekSteps` (an older server refuses those kinds).
+ * - Promote and Return from primary only with `workflowPrimary` (W6b).
+ * - Start agents only with `workflowAgents` (W7a); Work through findings only with `workflowFindings` (W7b).
+ * - Read ticket only with `workflowReadTicket`.
+ * - Start stack and Stop stack only with `stackLimit`.
+ * A group with nothing left goes. Run by hand is always offered.
  */
 export function paletteGroups(decide: boolean, request = false, triggers = false, writes = false, ticket = false, trekSteps = false, primary = false, agents = false, findings = false, readTicket = false, stacks = false): readonly PaletteGroup[] {
   const offered = (k: NodeKind): boolean => {

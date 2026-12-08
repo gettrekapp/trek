@@ -440,7 +440,7 @@ function KindFields({ node, draft, scope, disabled, set }: KindProps): React.JSX
             Starter data
           </label>
           <label className="wf-check">
-            <input type="checkbox" checked={c.waitUntilRunning !== false} disabled={disabled} onChange={(e) => set({ waitUntilRunning: e.target.checked })} />
+            <input type="checkbox" checked={c.waitUntilRunning !== false} disabled={disabled} onChange={(e) => set({ waitUntilRunning: e.target.checked, ...(e.target.checked ? {} : { runningTimeoutMinutes: undefined }) })} />
             Wait until running
           </label>
           {c.waitUntilRunning !== false && (

@@ -72,10 +72,9 @@ export function WorktreesTab({ repo, repoSelector }: Props): React.JSX.Element {
               value={maxRunningStacks === undefined ? '' : String(maxRunningStacks)}
               onCommit={(text) => {
                 const t = text.trim()
-                const n = Number(t)
-                // Anything but empty or a whole number in range is dropped: the field shows the saved value again
+                // Anything but empty or plain digits in range is dropped: the field shows the saved value again
                 if (t === '') setMaxRunningStacks(undefined)
-                else if (Number.isInteger(n) && n >= 1 && n <= MAX_STACK_LIMIT) setMaxRunningStacks(n)
+                else if (/^\d+$/.test(t) && Number(t) >= 1 && Number(t) <= MAX_STACK_LIMIT) setMaxRunningStacks(Number(t))
               }}
             />
           </div>
