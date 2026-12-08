@@ -210,17 +210,9 @@ function EditorBody({ workflow, offline, visible }: Props): React.JSX.Element {
           containerRef={canvasRef}
           refs={refs}
         />
-        <WorkflowInspector
-          workflow={workflow}
-          graph={state.graph}
-          nodeId={current}
-          problems={problems}
-          decide={decide}
-          disabled={offline}
-          onChange={session.change}
-          onNotice={setNotice}
-          onDeselect={() => setSelected(null)}
-        />
+        {current !== null && (
+          <WorkflowInspector workflow={workflow} graph={state.graph} nodeId={current} problems={problems} decide={decide} disabled={offline} onChange={session.change} onDeselect={() => setSelected(null)} />
+        )}
         {quickAdd && (
           <QuickAdd
             graph={state.graph}

@@ -77,7 +77,6 @@ import {
   quickButtonPicked,
   quickButtonWhereChanged,
   quickButtonWhereOf,
-  saveNotice,
   schedulePin,
   searchProviderChoices,
   searchProviderSelect,
@@ -102,37 +101,27 @@ import { AgentNote } from './AgentBits'
 import { ConditionField } from './ConditionField'
 import { ExpressionField } from './ExpressionField'
 import { LlmPicker } from './LlmPicker'
-import { WorkflowInputsEditor } from './WorkflowInputsEditor'
 import { ProblemList } from './WorkflowProblemList'
 import { useWorkflowRefs } from './useWorkflowRefs'
 
 interface Props {
   workflow: Workflow
   graph: Graph
-  nodeId: string | null
+  /** The selected step */
+  nodeId: string
   problems: readonly WorkflowProblem[]
   /** What can answer Decide steps now (useDecideStatus); null while unknown */
   decide: DecideAvailability | null
   disabled: boolean
   onChange(next: Graph, coalesce?: string): void
-  /** The Editor's notice: an inputs save that turned the workflow off */
-  onNotice(text: string | null): void
   /** No step is selected any more (after Delete step) */
   onDeselect(): void
 }
 
-export function WorkflowInspector({ workflow, graph, nodeId, problems, decide, disabled, onChange, onNotice, onDeselect }: Props): React.JSX.Element {
-  const node = nodeId === null ? undefined : graph.nodes.find((n) => n.id === nodeId)
-  if (!node || !isNodeKind(node.kind)) {
-    return (
-      <aside className="wf-inspector" aria-label="Workflow inputs">
-        <h3 className="wf-inspector-title">{workflow.name}</h3>
-        <p className="muted">Select a step to edit it. Add steps from the left, by dragging one onto the canvas, or by double-clicking the canvas.</p>
-        <h4 className="wf-inspector-heading">Inputs</h4>
-        <WorkflowInputsEditor workflow={workflow} offline={disabled} onSaved={(r, from) => onNotice(saveNotice(from, {}, r.problems))} />
-      </aside>
-    )
-  }
+export function WorkflowInspector({ workflow, graph, nodeId, problems, decide, disabled, onChange, onDeselect }: Props): React.JSX.Element | null {
+  const node = graph.nodes.find((n) => n.id === nodeId)
+  // Gone between renders (a delete, an undo): the workspace shows the workflow's settings next
+  if (!node || !isNodeKind(node.kind)) return null
   // Keyed by step: every field's own state (the If builder's rows, an open completion list) belongs to one step
   return <StepInspector key={node.id} workflow={workflow} graph={graph} node={node} problems={problems} decide={decide} disabled={disabled} onChange={onChange} onDeselect={onDeselect} />
 }
