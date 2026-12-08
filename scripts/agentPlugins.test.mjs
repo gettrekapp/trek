@@ -207,6 +207,13 @@ test('agentProblem: a decide hook needs launch and reply functions', () => {
   assert.equal(agentProblem({ ...base, decide: 'yes' }), 'has a decide without launch and reply functions')
 })
 
+test('agentProblem: usage and listModels, when given, must be functions', () => {
+  const base = agentPlugins.flatMap(agentsOf).find((a) => a.id === 'codex')
+  assert.equal(agentProblem({ ...base, usage: async () => ({ limits: [], models: [], series: [] }) }), null)
+  assert.equal(agentProblem({ ...base, usage: 'yes' }), 'has a usage that is not a function')
+  assert.equal(agentProblem({ ...base, listModels: {} }), 'has a listModels that is not a function')
+})
+
 test("Claude's decide reply reads the envelope strictly: errors first, login-shell noise before it, no type no envelope", () => {
   const { decide } = agentPlugins.flatMap(agentsOf).find((a) => a.id === 'claude')
   assert.throws(() => decide.reply('{"type":"result","is_error":true,"subtype":"error_during_execution","errors":["x"]}'), /^Error: Claude: x$/)

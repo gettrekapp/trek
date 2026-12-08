@@ -2009,6 +2009,41 @@ test('agents.usage: a hook past its time limit is that agent\'s error, and its s
   assert.equal(agents.find((a) => a.provider === 'local').usage.limits[0].usedPercent, 9)
 })
 
+test('agents.usage: a hook\'s answer is cleaned (extra fields dropped); junk is that agent\'s error', async (t) => {
+  const s = setup(t, {
+    agents: usageAgents({
+      claude: async () => ({ limits: [{ label: 'Weekly', usedPercent: 5, extra: 1 }], models: [], series: [], secret: 'x' }),
+      codex: async () => 'junk',
+      local: async () => ({ limits: 'no', models: [], series: [] })
+    })
+  })
+  const { call } = v2(s)
+  const { agents } = (await call('agents.usage', { projectId: s.projectId })).result
+  assert.deepEqual(agents.find((a) => a.provider === 'claude'), { provider: 'claude', label: 'Claude', usage: { limits: [{ label: 'Weekly', usedPercent: 5 }], models: [], series: [] } })
+  assert.equal(agents.find((a) => a.provider === 'codex').error, "Codex's usage could not be read: the plugin returned no usage")
+  assert.equal(agents.find((a) => a.provider === 'local').error, "Local's usage could not be read: the plugin returned no usage")
+})
+
+test('agents.usage: a hook that never settles is run once, not again, until it settles', async (t) => {
+  let runs = 0
+  let release
+  const s = setup(t, {
+    usageTimeoutMs: 20,
+    agents: usageAgents({ claude: () => { if (++runs > 1) return Promise.resolve(someUsage(8)); return new Promise((resolve) => { release = resolve }) } })
+  })
+  const { call } = v2(s)
+  const ask = async () => (await call('agents.usage', { projectId: s.projectId })).result.agents.find((a) => a.provider === 'claude')
+  assert.match((await ask()).error, /no answer in 10 s/)
+  s.clock.t += 500_000
+  assert.match((await ask()).error, /no answer in 10 s/)
+  assert.match((await ask()).error, /no answer in 10 s/)
+  assert.equal(runs, 1)
+  release(someUsage(7))
+  await tick()
+  assert.equal((await ask()).error, undefined, 'a late answer is not kept: asked again')
+  assert.equal(runs, 2)
+})
+
 test("activity: every session event names the session's agent and its type (campsite part 3b), as the settings name it now", async (t) => {
   const feed = recorder()
   const s = setup(t, { activity: feed })

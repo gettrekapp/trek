@@ -229,8 +229,9 @@ export class SessionManager {
   /** sessionId → when it entered attention or done */
   private readonly since = new Map<string, number>()
   private readonly probe: CommandProbe
-  /** agents.models' asks by agent and config: one in flight is shared; an answer is kept until `until`, a failure dropped. */
+  /** agents.usage's service (AI usage page): its own asks, cache and time limit */
   private readonly usage: AgentUsageService
+  /** agents.models' asks by agent and config: one in flight is shared; an answer is kept until `until`, a failure dropped. */
   private readonly modelAsks = new Map<string, { models: Promise<AgentModel[]>; until: number }>()
   private stopped = false
 

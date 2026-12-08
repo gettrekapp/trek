@@ -349,7 +349,7 @@ export function agentProblem(value: unknown): string | null {
   if (file !== undefined && (typeof file?.suffix !== 'string' || !MCP_FILE_RE.test(file.suffix) || typeof file.content !== 'function')) {
     return 'has an MCP file whose suffix is not like .json or .name.json'
   }
-  for (const hook of ['globalPrompt', 'discoverSessionId'] as const) {
+  for (const hook of ['globalPrompt', 'discoverSessionId', 'listModels', 'usage'] as const) {
     if (a[hook] !== undefined && typeof a[hook] !== 'function') return `has a ${hook} that is not a function`
   }
   if (a.decide !== undefined) {

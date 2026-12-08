@@ -2,10 +2,11 @@
 // the same time share one run per agent and config; an answer is kept USAGE_TTL_MS (the Claude
 // endpoint rate-limits quickly), an error is not. Each hook gets USAGE_TIMEOUT_MS, then its signal is
 // aborted and it is that agent's error; one agent never holds up or breaks another.
-import type { AgentProvider, AgentUsage } from '../../../src/shared/plugins/agents.ts'
+import type { AgentProvider } from '../../../src/shared/plugins/agents.ts'
 import type { AgentUsageEntry } from '../../../src/shared/protocolV2.ts'
 import type { ProjectSettings } from '../../../src/shared/model/types'
 import type { AgentRegistry } from '../agents/registry.ts'
+import { normalizeUsage } from './normalizeUsage.ts'
 
 export const USAGE_TTL_MS = 120_000
 export const USAGE_TIMEOUT_MS = 10_000
@@ -40,11 +41,13 @@ export class AgentUsageService {
     if (!usage) return Promise.resolve(base)
     const config = this.deps.agents.config(agent.id, settings)
     const key = `${agent.id}\n${JSON.stringify(config)}`
+    // Kept (until) or still running (until Infinity, even after the time limit: one run per key until the hook itself settles)
     const kept = this.asks.get(key)
     if (kept && kept.until > this.deps.now()) return kept.entry
-    const ask = { entry: this.run(base, (signal) => usage.call(agent, config, signal)), until: Infinity }
+    const run = this.run(base, (signal) => usage.call(agent, config, signal))
+    const ask = { entry: run.entry, until: Infinity }
     this.asks.set(key, ask)
-    void ask.entry.then((result) => {
+    void Promise.all([run.entry, run.settled]).then(([result]) => {
       if (this.asks.get(key) !== ask) return
       if (result.error !== undefined) this.asks.delete(key)
       else ask.until = this.deps.now() + USAGE_TTL_MS
@@ -52,8 +55,12 @@ export class AgentUsageService {
     return ask.entry
   }
 
-  private async run(base: { provider: string; label: string }, usage: (signal: AbortSignal) => Promise<AgentUsage>): Promise<AgentUsageEntry> {
+  /** `entry`: the answer or the error (at the latest at the time limit); `settled`: when the hook itself has finished */
+  private run(base: { provider: string; label: string }, usage: (signal: AbortSignal) => Promise<unknown>): { entry: Promise<AgentUsageEntry>; settled: Promise<void> } {
     const controller = new AbortController()
+    const hook = (async () => usage(controller.signal))()
+    const settled = hook.then(() => undefined, () => undefined)
+    const failed = (reason: string): AgentUsageEntry => ({ ...base, error: `${base.label}'s usage could not be read: ${reason}` })
     let timer: ReturnType<typeof setTimeout> | undefined
     const timeout = new Promise<never>((_, reject) => {
       timer = setTimeout(() => {
@@ -61,12 +68,16 @@ export class AgentUsageService {
         reject(new Error(`no answer in ${USAGE_TIMEOUT_MS / 1000} s`))
       }, this.deps.timeoutMs ?? USAGE_TIMEOUT_MS)
     })
-    try {
-      return { ...base, usage: await Promise.race([usage(controller.signal), timeout]) }
-    } catch (err) {
-      return { ...base, error: `${base.label}'s usage could not be read: ${message(err)}` }
-    } finally {
-      clearTimeout(timer)
-    }
+    const entry = (async (): Promise<AgentUsageEntry> => {
+      try {
+        const clean = normalizeUsage(await Promise.race([hook, timeout]))
+        return clean ? { ...base, usage: clean } : failed('the plugin returned no usage')
+      } catch (err) {
+        return failed(message(err))
+      } finally {
+        clearTimeout(timer)
+      }
+    })()
+    return { entry, settled }
   }
 }
