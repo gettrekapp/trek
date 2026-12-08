@@ -6967,7 +6967,7 @@ body.resizing-row {
 .workflow-run-pinned { font-size: 12.5px; }
 .workflow-trigger-problem { font-size: 12px; overflow-wrap: anywhere; }
 
-/* A step's head in the run view (WorkflowRunsTab.tsx) and the problem lists (WorkflowProblemList.tsx). */
+/* A step's head in the run's detail (StepRecord.tsx) and the problem lists (WorkflowProblemList.tsx). */
 .workflow-step-head code { font-family: var(--mono); font-size: 12px; color: var(--text-muted); }
 .workflow-problems { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; font-size: 12px; }
 .workflow-warning { color: var(--attention); }
@@ -6985,7 +6985,7 @@ body.resizing-row {
 .workflow-add-input { align-self: flex-start; }
 :is(.workflow-input-remove, .workflow-add-input):disabled { opacity: 0.45; cursor: default; }
 
-/* A workflow run's or step's state (WorkflowRunsTab.tsx): the automation marks' shapes. */
+/* A workflow run's or step's state (WorkflowMark.tsx): the automation marks' shapes. */
 .workflow-mark { flex: 0 0 14px; width: 14px; height: 14px; display: inline-grid; place-items: center; vertical-align: middle; }
 .workflow-mark::before { content: ''; box-sizing: border-box; width: 8px; height: 8px; border-radius: 50%; background: var(--surface); }
 .workflow-mark.succeeded::before { background: var(--done-soft); }
@@ -6995,11 +6995,9 @@ body.resizing-row {
 .workflow-mark.waiting::before { background: var(--attention); }
 .workflow-mark.running::before { width: 10px; height: 10px; background: none; border: 2px solid var(--done-soft); border-right-color: transparent; animation: automation-spin 1s steps(8) infinite; }
 @media (prefers-reduced-motion: reduce) { .workflow-mark.running::before { animation: none; } }
-/* The Runs tab: the list (the automation history's table), then one run's steps. */
-.workflow-runs, .workflow-run-view { display: flex; flex-direction: column; gap: 10px; }
-.workflow-run-open { display: inline-flex; align-items: center; gap: 4px; color: var(--text); text-decoration: none; }
+/* The run shown in Runs mode's side panel (RunDetail.tsx); the run list's rules are in workflows.css. */
+.workflow-run-view { display: flex; flex-direction: column; gap: 10px; }
 .workflow-run-error { max-width: 280px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11.5px; }
-.workflow-run-view > .link-button { align-self: flex-start; text-decoration: none; }
 .workflow-run-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; font-size: 12.5px; }
 .workflow-cancel { margin-left: auto; padding: 5px 12px; border-radius: 6px; border: 1px solid var(--danger); background: transparent; color: var(--text); font: inherit; font-size: 12px; cursor: pointer; }
 .workflow-cancel:disabled { opacity: 0.45; cursor: default; }
@@ -7109,14 +7107,6 @@ body.resizing-row {
 .wf-node .react-flow__handle { width: 10px; height: 10px; }
 .wf-canvas .react-flow__edge.port-error .react-flow__edge-path,
 .wf-run-graph .react-flow__edge.port-error .react-flow__edge-path { stroke: var(--danger); stroke-dasharray: 4 3; }
-.wf-run-graph { position: relative; flex: none; height: 320px; border: 1px solid var(--border-strong); border-radius: 8px; overflow: hidden; }
-/* Full screen: the whole window, over everything (a portal on the body) */
-.wf-run-graph.full { position: fixed; inset: 0; z-index: 1000; height: auto; border: 0; border-radius: 0; background: var(--bg-darker); }
-.wf-run-graph-full { position: absolute; top: 8px; right: 8px; z-index: 5; padding: 3px 9px; border: 1px solid var(--border-strong); border-radius: 6px; background: var(--panel); color: var(--text); font-size: 12px; cursor: pointer; }
-.wf-run-graph-full:hover { background: var(--bg-lighter); }
-/* The bottom edge drags the graph's height */
-.wf-run-graph-resize { position: absolute; left: 0; right: 0; bottom: 0; z-index: 5; height: 6px; cursor: row-resize; }
-.wf-run-graph-resize:hover { background: var(--accent); opacity: 0.5; }
 .wf-node.status-succeeded { border-color: var(--done); }
 .wf-node.status-failed,
 .wf-node.status-interrupted { border-color: var(--danger); }

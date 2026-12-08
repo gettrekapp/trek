@@ -275,7 +275,7 @@ try {
     return x && y ? x.x < y.x + y.width && y.x < x.x + x.width && x.y < y.y + y.height && y.y < x.y + x.height : null
   }
   check("the side panel's collapse button is clear of the settings title", await overlap(panel.locator('.wf-side-collapse'), panel.locator('.wf-settings .wf-inspector-title')), false)
-  const canvas = panel.locator('.wf-canvas')
+  const canvas = panel.locator('.wf-edit .wf-canvas')
   const inspector = panel.locator('.wf-inspector')
   const card = (id) => canvas.locator(`.wf-node[data-step="${id}"]`)
   const stepConfig = async (id) => (await stored())?.nodes.find((n) => n.id === id)?.config ?? null
@@ -505,26 +505,120 @@ try {
   check("the command's output is in its record", await until(async () => (await panel.locator('.workflow-run-step[data-node="shell1"]').textContent()).includes('hello'), true), true)
   check("the run set the worktree's tag", await until(async () => (await project()).repositories[0].branchData?.main?.tag ?? null, 'In Review'), 'In Review')
 
-  // The run graph's bottom edge drags its height; Full screen covers the window, Esc leaves it
-  const graphHeight = () => graph.evaluate((el) => Math.round(el.getBoundingClientRect().height))
-  const graphBefore = await graphHeight()
-  const edge = await graph.locator('.wf-run-graph-resize').boundingBox()
-  await win.mouse.move(edge.x + edge.width / 2, edge.y + edge.height / 2)
-  await win.mouse.down()
-  await win.mouse.move(edge.x + edge.width / 2, edge.y + edge.height / 2 + 120, { steps: 4 })
-  await win.mouse.up()
-  check('dragging the bottom edge makes the graph taller', await until(async () => (await graphHeight()) - graphBefore >= 100, true), true)
-  check('…and remembers the height', await win.evaluate(() => Number(localStorage.getItem('workflowRunGraphHeight')) > 320), true)
-  await graph.locator('.wf-run-graph-full').click()
-  const fullGraph = win.locator('body > .wf-run-graph.full')
-  check('Full screen covers the window', await until(() => fullGraph.evaluate((el) => {
-    const r = el.getBoundingClientRect()
-    return r.width === window.innerWidth && r.height === window.innerHeight
-  }).catch(() => false), true), true)
-  check('…with every step still drawn', await until(() => fullGraph.locator('.wf-node.status-succeeded').count(), 5), 5)
-  await win.keyboard.press('Escape')
-  check('Esc leaves full screen', await until(() => win.locator('.wf-run-graph.full').count(), 0), 0)
-  check('…back to the dragged height', await until(async () => (await graphHeight()) - graphBefore >= 100, true), true)
+  // Runs mode: the run is drawn on the canvas, its list and detail are in the side panel
+  check('the run canvas fills the height above the campsite', await until(async () => {
+    const box = await graph.boundingBox()
+    const campsiteTop = (await win.locator('.campsite').first().boundingBox())?.y ?? Infinity
+    return !!box && box.height >= 300 && box.y + box.height <= campsiteTop
+  }, true), true)
+  check('…labelled as a read-only run', await until(async () => ((await panel.locator('.wf-run-label').textContent().catch(() => '')) ?? '').endsWith('· read-only'), true), true)
+  check('the run list shows it, selected', await until(() => panel.locator('.workflow-runs .workflow-run-open[aria-current="true"]').count(), 1), 1)
+  check('a card on the run canvas cannot be dragged', await graph.locator('.wf-node[data-step="shell1"]').evaluate((el) => el.closest('.react-flow__node')?.classList.contains('draggable') ?? false), false)
+  // The run canvas and the side panel share the workspace's width; the panel's collapse button is clear of its title
+  const runSide = panel.locator('.wf-run .wf-side')
+  const boxOf = async (l) => {
+    const b = await l.boundingBox()
+    return b && { x: Math.round(b.x), y: Math.round(b.y), w: Math.round(b.width), h: Math.round(b.height) }
+  }
+  console.log(`     (Runs at the default window size: run canvas ${(await boxOf(graph))?.w}px wide, side panel ${(await boxOf(runSide))?.w}px)`)
+  check('at the default window size the run canvas keeps at least 310px beside the side panel', ((await graph.boundingBox())?.width ?? 0) >= 310, true)
+  check("the side panel's collapse button is clear of the Runs title", await overlap(runSide.locator('.wf-side-collapse'), runSide.locator('.wf-inspector-title')), false)
+  // A succeeded step's record starts folded; picking its card unfolds it and marks it
+  const record = (id) => panel.locator(`.workflow-run-step[data-node="${id}"]`)
+  const recordOpen = (id) => record(id).locator('details').first().evaluate((el) => el.open)
+  const marker = (id) => record(id).locator('summary').first().evaluate((el) => getComputedStyle(el, '::before').content)
+  check('a succeeded step that is not the last starts folded', await recordOpen('shell1'), false)
+  check('…its head marked ▸', await marker('shell1'), '"▸"')
+  check('…its fields hidden', await record('shell1').locator('.workflow-step-body').isVisible(), false)
+  await graph.locator('.wf-node[data-step="shell1"]').click()
+  check('picking its card unfolds its record', await until(() => recordOpen('shell1'), true), true)
+  check('…and marks it', await until(() => record('shell1').evaluate((el) => el.classList.contains('picked')), true), true)
+  check('…its head now marked ▾', await marker('shell1'), '"▾"')
+  await shot(win, '5-runs-card-picked')
+  // …and a record's head picks its card, unfolding or folding its record
+  await record('trigger').locator('summary').click()
+  check("a record's head selects its card", await until(() => graph.locator('.react-flow__node.selected .wf-node[data-step="trigger"]').count(), 1), 1)
+  check('…unfolds its record', await until(() => recordOpen('trigger'), true), true)
+  check('…and marks it, not the one before', await until(async () => [await record('trigger').evaluate((el) => el.classList.contains('picked')), await record('shell1').evaluate((el) => el.classList.contains('picked'))], [true, false]), [true, false])
+  await record('trigger').locator('summary').click()
+  check('its head again folds it, its card still selected', [await until(() => recordOpen('trigger'), false), await graph.locator('.react-flow__node.selected .wf-node[data-step="trigger"]').count()], [false, 1])
+  // The card already selected, clicked again: its record unfolds (no selection changes, the click itself says so)
+  await graph.locator('.wf-node[data-step="trigger"]').click()
+  check('the selected card, clicked again, unfolds its folded record', await until(() => recordOpen('trigger'), true), true)
+  check('…its card still selected, its record still marked', [await graph.locator('.react-flow__node.selected .wf-node[data-step="trigger"]').count(), await record('trigger').evaluate((el) => el.classList.contains('picked'))], [1, true])
+  await record('trigger').locator('summary').click()
+  check('…and its head folds it once more: the head does not unfold what it just folded', [await until(() => recordOpen('trigger'), false), await sleep(400), await recordOpen('trigger')], [false, undefined, false])
+  // The empty canvas clicked: nothing is picked
+  await graph.locator('.react-flow__pane').click({ position: { x: 12, y: 60 } })
+  check('a click on the empty run canvas picks nothing', await until(() => panel.locator('.workflow-run-step.picked').count(), 0), 0)
+  check('the page did not scroll', await panel.evaluate((el) => el.scrollTop), 0)
+  check('in Runs the page has nothing to scroll: the side panel scrolls instead', await panel.evaluate((el) => el.scrollHeight <= el.clientHeight), true)
+
+  // A second run: each run is fitted to the run canvas when it shows
+  const runView = () => graph.locator('.react-flow__viewport').getAttribute('style')
+  const runFit = async () => {
+    let [last, now] = [null, await runView()]
+    while (now !== last) {
+      await sleep(300)
+      ;[last, now] = [now, await runView()]
+    }
+    const box = await graph.boundingBox()
+    const boxes = await graph.locator('.wf-node').evaluateAll((els) => els.map((e) => e.getBoundingClientRect()).map((r) => ({ x: r.x, y: r.y, w: r.width, h: r.height })))
+    const inside = boxes.filter((r) => r.w > 0 && r.h > 0 && r.x >= box.x && r.y >= box.y && r.x + r.w <= box.x + box.width && r.y + r.h <= box.y + box.height).length
+    return { cards: inside, zoomed: Number(/scale\(([\d.]+)\)/.exec(now ?? '')?.[1] ?? NaN) > 0.3 }
+  }
+  check('the run canvas fits its five cards at a sane zoom', await runFit(), { cards: 5, zoomed: true })
+  const firstRun = await panel.locator('.workflow-runs .workflow-run-open[aria-current="true"]').getAttribute('data-run')
+  await panel.locator('.wf-toolbar-run').click()
+  await dialog.locator('.workflow-run-footer button[type="submit"]').click()
+  check('a second run joins the list', await until(() => panel.locator('.workflow-runs .workflow-run-open').count(), 2), 2)
+  check('…and is the one shown', await until(async () => {
+    const shown = await panel.locator('.workflow-runs .workflow-run-open[aria-current="true"]').getAttribute('data-run').catch(() => null)
+    return shown !== null && shown !== firstRun
+  }, true), true)
+  check('…run to its end', await until(() => graph.locator('.wf-node.status-succeeded').count(), 5, 30_000), 5)
+  check('…fitted to the run canvas', await runFit(), { cards: 5, zoomed: true })
+  // From one run to another: the canvas keeps the run it drew (under that run's own label) until the next
+  // one arrives. It never draws the workflow as it is now (a canvas with no run label) in between.
+  const secondRun = await panel.locator('.workflow-runs .workflow-run-open[aria-current="true"]').getAttribute('data-run')
+  check("the run label names the run drawn", await until(() => panel.locator('.wf-run-label').getAttribute('data-run').catch(() => null), secondRun), secondRun)
+  await win.evaluate(() => {
+    const area = document.querySelector('.wf-run')
+    const seen = { bare: false, labels: [], mismatched: false }
+    const look = () => {
+      const label = area.querySelector('.wf-run-label')?.getAttribute('data-run') ?? null
+      if (area.querySelector('.wf-run-graph') && label === null) seen.bare = true
+      if (label !== null && seen.labels.at(-1) !== label) seen.labels.push(label)
+      // A detail in the panel is the run chosen: once it shows, the canvas draws that run too
+      const selected = area.querySelector('.workflow-run-open[aria-current="true"]')?.getAttribute('data-run') ?? null
+      if (area.querySelector('.workflow-run-view') && label !== selected) seen.mismatched = true
+    }
+    look()
+    window.__runSwitch = { seen, observer: new MutationObserver(look) }
+    window.__runSwitch.observer.observe(area, { subtree: true, childList: true, attributes: true })
+  })
+  await panel.locator(`.workflow-runs .workflow-run-open[data-run="${firstRun}"]`).click()
+  check('the first run, chosen in the list, is the one shown', await until(() => panel.locator('.workflow-runs .workflow-run-open[aria-current="true"]').getAttribute('data-run'), firstRun), firstRun)
+  check('…with nothing picked', await until(() => panel.locator('.workflow-run-step.picked').count(), 0), 0)
+  check('…fitted to the run canvas too', await runFit(), { cards: 5, zoomed: true })
+  check('between the two runs the canvas never drew the workflow without a run, and its label went from one run to the other', await win.evaluate(() => {
+    window.__runSwitch.observer.disconnect()
+    return window.__runSwitch.seen
+  }), { bare: false, labels: [secondRun, firstRun], mismatched: false })
+  // The workflow changed since: a run of an earlier version says so
+  await saveElsewhere('failed')
+  check('a run of an earlier version says so', await until(async () => /version \d+, current is \d+/.test((await panel.locator('.wf-run-label').textContent().catch(() => '')) ?? ''), true), true)
+  await saveElsewhere(null)
+  // Folded, the side panel is a rail at the run area's right edge; a card picked unfolds it
+  await runSide.locator('.wf-side-collapse').click()
+  const rail = panel.locator('.wf-run .wf-side-rail')
+  check('the side panel folds to a rail', await until(() => rail.count(), 1), 1)
+  check('…at the right edge of the run area, as tall as it', await until(async () => {
+    const [area, r] = [await panel.locator('.wf-run').boundingBox(), await rail.boundingBox()]
+    return !!area && !!r && Math.abs(r.x + r.width - (area.x + area.width)) <= 1 && Math.abs(r.height - area.height) <= 1
+  }, true), true)
+  await graph.locator('.wf-node[data-step="if1"]').click()
+  check('a card picked unfolds the panel, its record open', await until(async () => (await runSide.count()) === 1 && (await recordOpen('if1').catch(() => false)), true), true)
   // Edit and back: the canvas was kept while Runs showed, and still draws its cards inside its box
   await panel.locator('.wf-mode button[data-mode="edit"]').click()
   const cardsInCanvas = async () => {
@@ -555,6 +649,10 @@ try {
   check('Duplicate makes a copy, off', await until(async () => (await copyOf())?.enabled ?? null, false), false)
   const copyId = (await copyOf()).id
   check('…and opens it, still in Runs', [await until(() => panel.locator('.wf-toolbar-name').textContent(), 'New workflow copy'), await panel.locator('.wf-mode button[data-mode="runs"]').getAttribute('aria-pressed')], ['New workflow copy', 'true'])
+  check('a workflow with no runs says so, with a way to start one', await until(() => panel.locator('.wf-empty .wf-empty-run').count(), 1), 1)
+  check('…and its canvas shows its steps, all unreached', await until(async () => (await panel.locator('.wf-run-graph .wf-node').count()) > 0 && (await panel.locator('.wf-run-graph .wf-node[class*="status-"]').count()) === 0, true), true)
+  check('…with no run label', await panel.locator('.wf-run-label').count(), 0)
+  await shot(win, '6-runs-empty')
   await panel.locator('.wf-mode button[data-mode="edit"]').click()
   const copyFit = await fitted()
   console.log(`     (the copy, first drawn hidden: ${copyFit.cards} of 5 cards inside the canvas, viewport ${await viewport()})`)
@@ -562,6 +660,15 @@ try {
   await panel.locator('.wf-mode button[data-mode="runs"]').click()
   await panel.locator(`.workflow-row[data-workflow="${firstId}"] .ld-row-main`).click()
   check("the first workflow's row, clicked in Runs, opens it in Runs", [await until(() => panel.locator('.wf-toolbar-name').textContent(), 'New workflow'), await panel.locator('.wf-mode button[data-mode="runs"]').getAttribute('aria-pressed')], ['New workflow', 'true'])
+  // No run is chosen now (the row's click dropped the choice): the newest run shows, and it stays the one
+  // shown when another starts elsewhere (over the sdk, as a trigger's would: nothing chooses that one)
+  const shownRun = () => panel.locator('.workflow-runs .workflow-run-open[aria-current="true"]').getAttribute('data-run').catch(() => null)
+  check('with no run chosen the newest run shows', [await win.evaluate(() => window.__store.getState().workflowRunChosen), await until(shownRun, secondRun), await until(() => panel.locator('.wf-run-label').getAttribute('data-run').catch(() => null), secondRun)], [null, secondRun, secondRun])
+  const { runId: thirdRun } = await sdk.request('workflow.run', { projectId, workflowId: firstId, worktreeId: (await project()).repositories[0].worktrees.find((w) => w.branch === 'main').id, inputs: {} })
+  check('a run started elsewhere joins the list, on top', [await until(() => panel.locator('.workflow-runs .workflow-run-open').count(), 3), await panel.locator('.workflow-runs .workflow-run-open').first().getAttribute('data-run')], [3, thirdRun])
+  check('…and runs to its end', await until(async () => (await sdk.request('workflowRun.get', { projectId, runId: thirdRun })).run.status, 'succeeded', 30_000), 'succeeded')
+  check('…its row says so', await until(() => panel.locator(`.workflow-runs .workflow-run-open[data-run="${thirdRun}"] strong`).textContent().catch(() => null), 'Succeeded'), 'Succeeded')
+  check('…while the run that was shown stays shown: list, canvas and detail', [await win.evaluate(() => window.__store.getState().workflowRunChosen), await shownRun(), await panel.locator('.wf-run-label').getAttribute('data-run'), await panel.locator('.workflow-run-view').count()], [null, secondRun, secondRun, 1])
   await panel.locator('.wf-mode button[data-mode="edit"]').click()
   const rowFit = await fitted()
   console.log(`     (the first workflow, chosen in Runs: ${rowFit.cards} of 5 cards inside the canvas, viewport ${await viewport()})`)

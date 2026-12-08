@@ -195,12 +195,12 @@ export interface AppState {
   /** The workflow the Workflows page shows (null: the list's first) */
   workflowChosen: string | null
   setWorkflowChosen: (id: string | null) => void
-  /** The run the Workflows page's Runs tab has open (null: the list of runs) */
+  /** The run the Workflows page's Runs mode was asked to show (null: its newest run) */
   workflowRunChosen: string | null
   setWorkflowRunChosen: (id: string | null) => void
-  /** Opens the Workflows page on that workflow; with a run, its Runs tab on that run */
+  /** Opens the Workflows page on that workflow; with a run, Runs mode on that run */
   showWorkflow: (id: string, runId?: string) => void
-  /** Bumped by each showWorkflow: a narrow page opens its detail pane, and a run opens the Runs tab */
+  /** Bumped by each showWorkflow: a narrow page opens its detail pane, and a run opens Runs mode */
   workflowShown: number
   /** The run the Workflows page shows on screen now (its RunView, while the page is visible): reported to main so its decision isn't notified */
   workflowRunInView: string | null

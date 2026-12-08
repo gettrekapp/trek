@@ -1,4 +1,4 @@
-// The Workflows page's Runs tab, pure: run words, durations, a run's step records as the run view
+// The Workflows page's Runs mode, pure: run words, durations, a run's step records as the run view
 // shows them, and when the window refetches. There is no workflows topic: an active run's summary in
 // Project.workflowRuns moves (updatedAt) with every change to the run and drops out when it ends.
 import type { DecisionRecord, RequestOption, RunStatus, RunSubject, StepRecord, StepStatus, WorkflowRun, WorkflowRunSummary } from '../../shared/model/workflows.ts'
@@ -34,20 +34,6 @@ export const STARTED_BY_WORDS: Record<WorkflowRunSummary['by'], string> = { user
 export function byLabel(r: Pick<WorkflowRunSummary, 'by'> | Pick<WorkflowRun, 'trigger'>): string {
   const by = 'by' in r ? r.by : r.trigger.by
   return STARTED_BY_WORDS[by] ?? String(by)
-}
-
-/** The run graph's height before the user drags it, and the least it goes to */
-export const RUN_GRAPH_DEFAULT_HEIGHT = 320
-export const RUN_GRAPH_MIN_HEIGHT = 160
-/** Room the run graph always leaves in the window (its header and the step records' start) */
-const RUN_GRAPH_ROOM = 160
-
-/** The run graph's height: `wanted` (a drag, or the stored height) kept between the least and the
- *  window's height less some room; anything not a positive number is the default */
-export function runGraphHeight(wanted: number, windowHeight: number): number {
-  const most = Math.max(RUN_GRAPH_MIN_HEIGHT, windowHeight - RUN_GRAPH_ROOM)
-  const height = Number.isFinite(wanted) && wanted > 0 ? wanted : RUN_GRAPH_DEFAULT_HEIGHT
-  return Math.round(Math.max(RUN_GRAPH_MIN_HEIGHT, Math.min(height, most)))
 }
 
 /** How long it ran (to `now` while it goes on) */
@@ -276,4 +262,29 @@ export function requestAnswerLabel(run: Pick<WorkflowRun, 'snapshot'>, row: Pick
   if (key === undefined || !node) return null
   // Trimmed, as the step trims the labels it waits with
   return requestOptions(node.config).find((o) => o.key === key)?.label.trim() || null
+}
+
+/** The run Runs mode shows: the one chosen (a row clicked, a notification, the Run dialog), else the one held by default (runPin), else the newest; null with no runs or while the list loads */
+export function runToShow(chosen: string | null, runs: readonly { id: string }[] | null, pin: string | null = null): string | null {
+  return chosen ?? pin ?? runs?.[0]?.id ?? null
+}
+
+/**
+ * The run Runs mode shows by default, held: with no run chosen, the newest run of the first list that has
+ * one, and that same run from then on (a run that starts later joins the list without taking the view). A
+ * chosen run drops it, so a choice dropped later gives the newest run again.
+ */
+export function runPin(pin: string | null, chosen: string | null, runs: readonly { id: string }[] | null): string | null {
+  if (chosen !== null) return null
+  return pin ?? runs?.[0]?.id ?? null
+}
+
+/** A step's record starts unfolded when its card is picked, when it is the run's last, or when it did anything but succeed */
+export function stepRecordOpen(status: string, picked: boolean, last: boolean): boolean {
+  return picked || last || status !== 'succeeded'
+}
+
+/** On a run of another version than the workflow has now; null when they match */
+export function runVersionLabel(runVersion: number, currentVersion: number): string | null {
+  return runVersion === currentVersion ? null : `version ${runVersion}, current is ${currentVersion}`
 }

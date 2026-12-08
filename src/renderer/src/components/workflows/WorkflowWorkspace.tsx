@@ -1,6 +1,7 @@
 // src/renderer/src/components/workflows/WorkflowWorkspace.tsx
 // One workflow, open: the toolbar, and under it either the edit area (palette, canvas and a side panel
-// with the workflow's settings or the selected step's form) or its runs. Edits go through a canvas
+// with the workflow's settings or the selected step's form) or, in Runs, the run shown on a read-only
+// canvas with the run list and its detail beside it. Edits go through a canvas
 // session (useCanvasSession): autosaved, undoable, with a prompt when another window changed the steps
 // meanwhile. The edit area stays mounted while Runs shows, so the canvas keeps its view and selection.
 // The page mounts it with `key={workflow.id}`.
@@ -26,7 +27,7 @@ import { CANVAS_FIT, CARD_MID_Y, CARD_WIDTH, WorkflowCanvas } from '../WorkflowC
 import type { StepFocus } from '../WorkflowCanvas'
 import { WorkflowInspector } from '../WorkflowInspector'
 import { QUICK_ADD_HEIGHT, QUICK_ADD_WIDTH, QuickAdd, WorkflowPalette } from '../WorkflowPalette'
-import { WorkflowRunsTab } from '../WorkflowRunsTab'
+import { WorkflowRunArea } from './WorkflowRunArea'
 import { WorkflowSettingsPanel } from './WorkflowSettingsPanel'
 import { WorkflowSidePanel } from './WorkflowSidePanel'
 import { WorkflowToolbar } from './WorkflowToolbar'
@@ -293,11 +294,7 @@ function Workspace({ workflow, offline, visible, mode, onMode, busy, focusName, 
           />
         )}
       </div>
-      {!editing && (
-        <div className="wf-runs-area">
-          <WorkflowRunsTab workflow={workflow} offline={offline} visible={visible} />
-        </div>
-      )}
+      {!editing && <WorkflowRunArea workflow={workflow} graph={state.graph} refs={refs} offline={offline} visible={visible} runBlocked={runBlocked(workflow)} onRun={onRun} />}
     </div>
   )
 }

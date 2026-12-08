@@ -1,6 +1,6 @@
 // A step on the canvas (React Flow custom node `step`): its kind in a header coloured by group, its
 // id, its problems, a one-line summary, an input on the left (not the trigger) and a labelled
-// output per port on the right. The run graph uses it too, with the step's status.
+// output per port on the right. The canvas's run mode uses it too, with the step's status.
 import { Handle, Position } from '@xyflow/react'
 import type { Node, NodeProps } from '@xyflow/react'
 import type { StepCardData } from '../workflowFlow'

@@ -520,7 +520,6 @@ try {
   check('…with the prefilled sample event', pick((await runOf(testRun.id)).trigger, RUN_TRIGGER_KEYS.pr), { kind: 'pr', by: 'user', test: true, event: 'checksFailed', checks: ['build'], comments: 0 })
   check('…which runs the steps for real', await until(async () => (await branchData('main'))?.note ?? null, 'PR checksFailed'), 'PR checksFailed')
   check('the window opened the run', await until(() => win.evaluate(() => window.__store.getState().workflowRunChosen), testRun.id), testRun.id)
-  await panel.locator('.workflow-run-view > button.link-button', { hasText: 'All runs' }).click()
   check('Runs: a test run by you, then the PR event', await until(() => runBy.allTextContents(), ['Started by you (test)', 'Started by a PR event']), ['Started by you (test)', 'Started by a PR event'])
   check('a test event with a field the trigger lacks is refused', await errCode(sdk.request('workflow.run', { projectId, workflowId: prWorkflowId, worktreeId: mainId, trigger: { event: 'checksFailed', checks: ['build'], comments: 0, slot: 1 } })), 'BAD_REQUEST')
   check("…and one with a PR event the trigger doesn't listen for", await errCode(sdk.request('workflow.run', { projectId, workflowId: prWorkflowId, worktreeId: mainId, trigger: { event: 'merged', checks: [], comments: 0 } })), 'BAD_REQUEST')
@@ -563,7 +562,6 @@ try {
   check('…on the Workflows page', await until(() => panel.isVisible(), true), true)
   await sleep(1500)
   check('no agent was launched', launches(), launchesBefore)
-  await panel.locator('.workflow-run-view > button.link-button', { hasText: 'All runs' }).click()
   check('Runs: started from a task', await until(() => runBy.allTextContents(), ['Started from a task']), ['Started from a task'])
   check('the window lists the new worktree', await until(() => rows.count(), 3), 3)
   // Back on the Tasks page: the task's Started line names the workflow instead of a session

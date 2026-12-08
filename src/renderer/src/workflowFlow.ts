@@ -1,6 +1,6 @@
 // src/renderer/src/workflowFlow.ts
 // The graph as React Flow draws it — a card per step, a line per connection — and a run's marks
-// for the read-only run graph. Pure: these are React Flow's node and edge shapes written out, so the
+// for the canvas's run mode. Pure: these are React Flow's node and edge shapes written out, so the
 // tests need no React Flow. Connections React Flow can't draw (to a step that is gone or unknown, from
 // a port the step doesn't have, into the trigger) are left out: the problems strip lists them.
 import type { StepStatus, WorkflowProblem, WorkflowRefs, WorkflowRun } from '../../shared/model/workflows.ts'
