@@ -1,0 +1,16 @@
+/* src/renderer/src/components/workflows/workflows.css
+   The Workflows page's frame: toolbar, workspace, side panel, list collapse. Prefix wf-.
+   The editor's own parts (canvas, cards, palette, inspector fields) are still in styles.css. */
+
+.wf-quiet { padding: 2px 7px; border: 1px solid transparent; border-radius: 5px; background: none; color: var(--text-muted); font-size: 13px; line-height: 1.2; cursor: pointer; }
+.wf-quiet:hover:not(:disabled) { border-color: var(--border-strong); color: var(--text); }
+.wf-quiet:disabled { opacity: 0.4; cursor: default; }
+
+/* ---- Side panel ---- */
+.wf-side { position: relative; display: flex; flex: 0 0 auto; flex-direction: column; min-width: 240px; max-width: calc(100% - 320px); min-height: 0; border: 1px solid var(--border-strong); border-radius: 8px; background: var(--bg); }
+.wf-side-resize { position: absolute; top: 0; bottom: 0; left: -6px; z-index: 2; width: 10px; cursor: col-resize; touch-action: none; }
+.wf-side-resize:hover, .wf-side-resize:focus-visible { background: linear-gradient(90deg, transparent 4px, var(--accent) 4px, var(--accent) 6px, transparent 6px); outline: none; }
+.wf-side-collapse { position: absolute; top: 6px; right: 6px; z-index: 1; }
+.wf-side-body { display: flex; flex: 1; flex-direction: column; min-height: 0; overflow-y: auto; }
+.wf-side-rail { flex: 0 0 22px; padding: 0; border: 1px solid var(--border-strong); border-radius: 8px; background: var(--bg); color: var(--text-muted); cursor: pointer; }
+.wf-side-rail:hover { color: var(--text); }
