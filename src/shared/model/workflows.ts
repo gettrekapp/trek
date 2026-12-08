@@ -145,7 +145,7 @@ export const PR_REVIEWS = ['approved', 'changesRequested', 'none'] as const
 export type PrReview = (typeof PR_REVIEWS)[number]
 
 /** Who started a run: a hand run's caller (user, mcp, trek), or the event source that started it (W3a; W3c: ticket) */
-export const RUN_BY = ['user', 'mcp', 'trek', 'schedule', 'pr', 'task', 'ticket'] as const
+export const RUN_BY = ['user', 'mcp', 'trek', 'schedule', 'pr', 'task', 'ticket', 'automation'] as const
 export type RunBy = (typeof RUN_BY)[number]
 
 /** The task a task-started run is for: `task.*` in its expressions */

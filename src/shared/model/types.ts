@@ -239,6 +239,8 @@ export interface AutomationRun {
   outcome: 'ran' | 'failed' | 'skipped'
   /** The Global session it ran in (ran): the automation's run tab, new or renewed */
   sessionId?: string
+  /** The workflow run it started (ran, for an automation that runs a workflow) */
+  workflowRunId?: string
   /** Why it failed or was skipped, at most 200 characters */
   error?: string
 }
@@ -251,7 +253,21 @@ export interface AutomationMissed {
   count: number
 }
 
-/** A project's scheduled prompt: each run starts its run tab (one Global session) anew with `prompt` as its first message. */
+/**
+ * What an automation that runs a workflow starts on each run: a Run by hand workflow, on the worktree that has
+ * `worktree.branch` checked out in `worktree.repoId` (a schedule trigger's pin; absent for a workflow that allows
+ * no worktree), with `inputs` (by input key).
+ */
+export interface AutomationWorkflow {
+  workflowId: string
+  worktree?: { repoId: string; branch: string }
+  inputs?: Record<string, unknown>
+}
+
+/**
+ * A project's scheduled prompt: each run starts its run tab (one Global session) anew with `prompt` as its first message.
+ * With `workflow`, each run starts a run of that workflow instead (no run tab; `prompt` is unused and may be '').
+ */
 export interface Automation {
   id: string
   name: string
@@ -260,6 +276,8 @@ export interface Automation {
   enabled: boolean
   /** Unset: the project's Global agent */
   llm?: LlmSelection
+  /** Set: the automation runs this workflow instead of sending `prompt` */
+  workflow?: AutomationWorkflow
   createdAt: number
   /** The latest slot handled (ran, failed or counted as missed); starts at createdAt */
   lastSlot: number
@@ -276,6 +294,8 @@ export interface AutomationInput {
   schedule: AutomationSchedule
   enabled: boolean
   llm?: LlmSelection | null
+  /** Absent: keeps the stored one (an older client's save never drops it); null: a prompt automation */
+  workflow?: AutomationWorkflow | null
 }
 
 /** One time a task was started in a new worktree (task.start). */

@@ -441,7 +441,7 @@ export function syncRowIds(ids: readonly string[], count: number, fresh: () => s
 // ---- The Run dialog -------------------------------------------------------------------------------
 
 /** The dialog's fields by input key, its start and its check: the shared rules (src/shared/workflows/runs.ts), which the phone's Run sheet uses too */
-export { initialRunForm, runInputsFrom, type RunForm } from '../../shared/workflows/runs.ts'
+export { initialRunForm, runFormFrom, runInputsFrom, type RunForm } from '../../shared/workflows/runs.ts'
 
 export interface WorktreeChoice {
   /** The window's row (backend.workflows.run takes it) */

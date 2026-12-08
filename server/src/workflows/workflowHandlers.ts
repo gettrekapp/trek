@@ -77,7 +77,7 @@ function sessionRun(ctx: V2Context, projectId: string, terminalId: string | unde
  * is the calling session's own run, read here from the session's context (never from the call's arguments),
  * so run_workflow's loop guard can follow a chain of runs after its sessions close.
  */
-function mcpCaller(ctx: V2Context, projectId: string): RunCaller | undefined {
+export function mcpCaller(ctx: V2Context, projectId: string): RunCaller | undefined {
   const a = ctx.attribution
   if (a?.actor.kind !== 'mcp') return undefined
   const runId = sessionRun(ctx, projectId, a.actor.terminalId)

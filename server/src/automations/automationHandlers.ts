@@ -5,9 +5,10 @@ import type { Automation } from '../../../src/shared/model/types'
 import { codedError } from '../errors.ts'
 import { deepEqual } from '../../../src/shared/sync/jsonDiff.ts'
 import { recordSubject } from '../history/record.ts'
+import { mcpCaller } from '../workflows/workflowHandlers.ts'
 import { requireString } from '../validate.ts'
 import type { V2Context } from '../v2.ts'
-import { MAX_AUTOMATIONS, checkInput, clearMissed, deleteAutomation, saveAutomation } from './model.ts'
+import { MAX_AUTOMATIONS, checkInput, checkWorkflowChoice, clearMissed, deleteAutomation, saveAutomation } from './model.ts'
 import type { AutomationScheduler } from './scheduler.ts'
 
 type Handler = (params: any, ctx: V2Context) => unknown
@@ -33,7 +34,8 @@ function recordAutomationSave(ctx: V2Context, projectId: string, before: Automat
   }
   const edited =
     before.name !== saved.name || before.prompt !== saved.prompt ||
-    !deepEqual(before.schedule, saved.schedule) || !deepEqual(before.llm ?? null, saved.llm ?? null)
+    !deepEqual(before.schedule, saved.schedule) || !deepEqual(before.llm ?? null, saved.llm ?? null) ||
+    !deepEqual(before.workflow ?? null, saved.workflow ?? null)
   if (edited) recordSubject(ctx, projectId, subject, 'automation.edited')
   if (before.enabled !== saved.enabled) recordSubject(ctx, projectId, subject, saved.enabled ? 'automation.enabled' : 'automation.disabled')
 }
@@ -47,13 +49,23 @@ export const automationHandlers: Record<string, Handler> = {
     let saved: Automation | undefined
     const result = ctx.projects.apply(p.projectId, (d) => {
       // Checked against the stored automation: its own agent, unchanged, passes even when the server lacks it.
-      const input = checkInput(p.automation, now, agents, (id) => d.automations?.find((a) => a.id === id)?.llm)
+      const storedOf = (id: string): Automation | undefined => d.automations?.find((a) => a.id === id)
+      const input = checkInput(p.automation, now, agents, (id) => storedOf(id)?.llm, (id) => storedOf(id)?.workflow)
+      // A workflow chosen (or kept, its inputs re-checked only when it is given again) must be the project's
+      if (input.workflow) input.workflow = checkWorkflowChoice(d, input.workflow)
       // An agent turned off in the project is refused only when the automation takes it now (plugins
       // A1b): one that already had it stays editable (to disable it, say). Its runs fail meanwhile.
       const stored = input.id === undefined ? undefined : d.automations?.find((a) => a.id === input.id)
       if (input.llm && input.llm.provider !== stored?.llm?.provider) agents.checkOn(d.id, input.llm.provider)
       const { list, id } = saveAutomation(d.automations ?? [], input, now, ctx.projects.newId)
       d.automations = list
+      // Now running a workflow: its run tab, from its prompt runs, stays open as a normal Global session (as on delete)
+      const after = list.find((a) => a.id === id)
+      if (after?.workflow && !stored?.workflow) {
+        for (const s of d.globalSessions) {
+          if (s.context?.kind === 'automation' && s.context.automationId === id) delete s.context
+        }
+      }
       // Copies: the draft is not ours once apply returns
       before = stored && structuredClone(stored)
       saved = structuredClone(list.find((a) => a.id === id))
@@ -83,9 +95,11 @@ export const automationHandlers: Record<string, Handler> = {
 
   'automation.runNow': (p, ctx) => {
     const id = requireString(p.automationId, 'automationId')
-    const { run, error } = scheduler(ctx).run(requireString(p.projectId, 'projectId'), id, 'manual', undefined, ctx.attribution)
+    const projectId = requireString(p.projectId, 'projectId')
+    // A workflow it starts keeps the calling session (and its run, for run_workflow's loop guard), as workflow.run's does
+    const { run, error } = scheduler(ctx).run(projectId, id, 'manual', undefined, ctx.attribution, mcpCaller(ctx, projectId))
     if (error !== undefined) throw error
-    return { sessionId: run.sessionId }
+    return run.workflowRunId !== undefined ? { workflowRunId: run.workflowRunId } : { sessionId: run.sessionId }
   },
 
   'automation.resolveMissed': (p, ctx) => {
@@ -102,7 +116,8 @@ export const automationHandlers: Record<string, Handler> = {
     return {
       started: toRun.map((automationId) => {
         const { run: r } = s.run(projectId, automationId, 'missed')
-        return r.outcome === 'ran' ? { automationId, sessionId: r.sessionId } : { automationId, error: r.error }
+        if (r.outcome !== 'ran') return { automationId, error: r.error }
+        return r.workflowRunId !== undefined ? { automationId, workflowRunId: r.workflowRunId } : { automationId, sessionId: r.sessionId }
       })
     }
   }

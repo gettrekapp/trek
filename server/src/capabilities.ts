@@ -39,6 +39,7 @@ import { CAPABILITY } from '../../src/shared/protocolV2.ts'
  * `workflowReadTicket`: the `action.readTicket` node kind and ticket reads' url, branchName, pullRequests, prCount and pr.
  * `workflowStepApproval`: Approve each step (settings.stepApproval, workflow.run's stepApproval, the gate wait).
  * `workflowSessionReuse`: Start agent / Start agents' reuse and reusePrompt, and the `action.closeSessions` node kind.
+ * `automationWorkflows`: automations that run a Run by hand workflow (`Automation.workflow`, `AutomationRun.workflowRunId`).
  * `tasks`: `task.*`, `Project.tasks` and the `tasksEnabled` setting.
  * `history`: `history.list` and the
  * `history.added` event, the worktree history. `projectHistory` (All History): `history.list`'s
@@ -78,6 +79,7 @@ export const STATIC_CAPABILITIES: readonly string[] = [
   CAPABILITY.workflowReadTicket,
   CAPABILITY.workflowStepApproval,
   CAPABILITY.workflowSessionReuse,
+  CAPABILITY.automationWorkflows,
   CAPABILITY.tasks,
   CAPABILITY.history,
   CAPABILITY.projectHistory,

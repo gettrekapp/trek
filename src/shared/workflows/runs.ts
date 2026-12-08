@@ -11,7 +11,8 @@ const STARTED_BY: Record<RunBy, string> = {
   schedule: 'Started by its schedule',
   pr: 'Started by a PR event',
   task: 'Started from a task',
-  ticket: 'Started by a ticket status change'
+  ticket: 'Started by a ticket status change',
+  automation: 'Started by an automation'
 }
 
 /**
@@ -61,6 +62,17 @@ const PLAIN_NUMBER = /^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/
 
 export function initialRunForm(defs: readonly WorkflowInput[]): RunForm {
   return Object.fromEntries(defs.map((d) => [d.key, d.type === 'boolean' ? false : '']))
+}
+
+/** A Run form filled from saved inputs (a workflow automation's), runInputsFrom's reverse: what no input has is left as initialRunForm's */
+export function runFormFrom(defs: readonly WorkflowInput[], inputs: Record<string, unknown> | undefined): RunForm {
+  const form = initialRunForm(defs)
+  for (const d of defs) {
+    const v = inputs?.[d.key]
+    if (d.type === 'boolean') form[d.key] = v === true
+    else if (typeof v === 'string' || (typeof v === 'number' && Number.isFinite(v))) form[d.key] = String(v)
+  }
+  return form
 }
 
 /**
