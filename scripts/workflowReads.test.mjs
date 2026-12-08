@@ -1,7 +1,7 @@
 // scripts/workflowReads.test.mjs — Workflows W5: which steps read their ticket or PR, and the PR's values.
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { remoteReads, prRemote } from '../src/shared/workflows/reads.ts'
+import { remoteReads, prRemote, pickPr, ticketRead } from '../src/shared/workflows/reads.ts'
 import { remoteRoot, baseScope, typeAt } from '../src/shared/workflows/properties.ts'
 import { checkExpr } from '../src/shared/workflows/expr.ts'
 
@@ -75,4 +75,42 @@ test('prRemote: a malformed provider view is a clear error, not a TypeError', ()
     assert.throws(() => prRemote({ ...view, ...bad }), (err) => !(err instanceof TypeError) && err.message === "the provider's answer is malformed", JSON.stringify(bad))
   }
   assert.throws(() => prRemote(null), { message: "the provider's answer is malformed" })
+})
+
+// ---- Read ticket: the full read and the pr pick ----
+
+const D = { title: 'T', description: '', status: 'Todo', statusKind: 'unstarted', assignee: null, assignedToMe: false, labels: [], priority: 'none' }
+
+test('pickPr: the newest open PR; none open → the newest; none → null', () => {
+  const pr = (url, state) => ({ url, state })
+  assert.equal(pickPr([]), null)
+  assert.equal(pickPr([pr('a', 'merged'), pr('b', 'open'), pr('c', 'open')]), 'b', 'the list is newest first: the first open one')
+  assert.equal(pickPr([pr('a', 'closed'), pr('b', 'merged')]), 'a')
+  assert.equal(pickPr([pr('a', 'unknown'), pr('b', 'unknown')]), 'a', 'unknown states: simply the newest')
+})
+
+test('ticketRead: defaults for a writer without the new fields; the link from the provider', () => {
+  assert.deepEqual(ticketRead(D, 'https://linear.app/x/issue/ENG-1'), {
+    ...D, url: 'https://linear.app/x/issue/ENG-1', branchName: '', pullRequests: [], prCount: 0, pr: null
+  })
+  assert.equal(ticketRead(D, null).url, '', 'no link anywhere: empty text')
+  const prs = [{ url: 'https://github.com/o/r/pull/2', state: 'merged' }, { url: 'https://github.com/o/r/pull/1', state: 'open' }]
+  const r = ticketRead({ ...D, url: 'https://own/link', branchName: 'sam/eng-1-fix', pullRequests: prs }, 'https://fallback')
+  assert.deepEqual([r.url, r.branchName, r.prCount, r.pr], ['https://own/link', 'sam/eng-1-fix', 2, 'https://github.com/o/r/pull/1'])
+  assert.deepEqual(r.pullRequests, prs)
+})
+
+test('ticketRead: malformed new fields from a plugin fall back, never throw', () => {
+  const r = ticketRead({ ...D, branchName: 7, url: '', pullRequests: [{ url: 'u', state: 'weird' }, null, { url: 3 }, { url: 'u', state: 'open' }] }, 'https://f')
+  assert.deepEqual([r.branchName, r.url], ['', 'https://f'])
+  assert.deepEqual(r.pullRequests, [{ url: 'u', state: 'unknown' }], 'bad entries dropped, a state it does not know is unknown, the same URL once')
+})
+
+test('the scope types the Read ticket fields on ticket.*', () => {
+  assert.equal(typeAt(scope, ['ticket', 'branchName']).type.kind, 'string')
+  assert.equal(typeAt(scope, ['ticket', 'prCount']).type.kind, 'number')
+  assert.equal(typeAt(scope, ['ticket', 'pr']).type.nullable, true)
+  assert.equal(typeAt(scope, ['ticket', 'pullRequests']).type.kind, 'list')
+  assert.deepEqual(checkExpr('ticket.pr != null && ticket.prCount == 1 && ticket.url != ""', scope, 'boolean'), [])
+  assert.deepEqual(remoteReads(n('logic.if', { condition: 'ticket.branchName == ""' })), { ticket: true, pr: false }, 'the new fields need a read')
 })

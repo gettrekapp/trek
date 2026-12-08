@@ -47,9 +47,9 @@ test('completionAt (template): inside an open {{ }}, the paths that start with w
   const text = 'Fix {{ tick'
   const c = completionAt(text, text.length, paths, 'template')
   assert.deepEqual([c.from, c.to], [7, 11])
-  assert.deepEqual(c.items.map((i) => i.path), ['ticket.id', 'ticket.title', 'ticket.description', 'ticket.status', 'ticket.statusKind', 'ticket.assignee', 'ticket.assignedToMe', 'ticket.labels', 'ticket.priority'])
+  assert.deepEqual(c.items.map((i) => i.path), ['ticket.id', 'ticket.title', 'ticket.description', 'ticket.status', 'ticket.statusKind', 'ticket.assignee', 'ticket.assignedToMe', 'ticket.labels', 'ticket.priority', 'ticket.url', 'ticket.branchName', 'ticket.pullRequests', 'ticket.prCount', 'ticket.pr'])
   const branch = completionAt('{{ br', 5, paths, 'template')
-  assert.deepEqual(branch.items.map((i) => i.path), ['worktree.branch'])
+  assert.deepEqual(branch.items.map((i) => i.path), ['worktree.branch', 'ticket.branchName'])
   assert.equal(completionAt('no hole here', 5, paths, 'template'), null)
   assert.equal(completionAt('{{ ticket.id }} and more', 20, paths, 'template'), null)
   assert.equal(completionAt('{{ ticket.id', 12, paths, 'template'), null) // already the one match

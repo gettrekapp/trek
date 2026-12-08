@@ -1,7 +1,6 @@
 // The property types a workflow reads: constructors, labels, and the scope every node starts from.
 import type { PropertyType, TicketScope, WorkflowInput, WorkflowNode } from '../model/workflows.ts'
-import { PR_CHECKS, PR_MERGEABLE, PR_REVIEWS, PR_STATES, PR_TRIGGER_EVENTS, RUN_BY, TICKET_PRIORITIES, TICKET_STATUS_KINDS } from '../model/workflows.ts'
-
+import { PR_CHECKS, PR_MERGEABLE, PR_REVIEWS, PR_STATES, PR_TRIGGER_EVENTS, RUN_BY, TICKET_PRIORITIES, TICKET_PR_STATES, TICKET_STATUS_KINDS } from '../model/workflows.ts'
 export const T = {
   string: { kind: 'string' } as PropertyType,
   number: { kind: 'number' } as PropertyType,
@@ -33,6 +32,16 @@ export const WORKTREE_TYPE = T.object({
   id: T.string, name: T.string, branch: T.string, path: T.string,
   tag: T.nullable(T.string), customTags: T.list(T.string), note: T.nullable(T.string)
 })
+/** Read ticket: one attached pull request */
+export const TICKET_PR_TYPE = T.object({ url: T.string, state: T.enumOf([...TICKET_PR_STATES]) })
+/** Read ticket: what a ticket read gives beyond W5's fields (ticket.* and the Read ticket step's outputs) */
+const TICKET_READ_EXTRA = {
+  url: T.string,
+  branchName: T.string,
+  pullRequests: T.list(TICKET_PR_TYPE),
+  prCount: T.number,
+  pr: T.nullable(T.string)
+}
 export const TICKET_TYPE = T.object({
   id: T.string,
   title: T.string,
@@ -42,8 +51,11 @@ export const TICKET_TYPE = T.object({
   assignee: T.nullable(T.string),
   assignedToMe: T.boolean,
   labels: T.list(T.string),
-  priority: T.enumOf([...TICKET_PRIORITIES])
+  priority: T.enumOf([...TICKET_PRIORITIES]),
+  ...TICKET_READ_EXTRA
 })
+/** Read ticket: the step's outputs, read as steps.<id>.<field> */
+export const TICKET_READ_OUTPUTS: Record<string, PropertyType> = TICKET_TYPE.kind === 'object' ? TICKET_TYPE.fields : {}
 export const PR_TYPE = T.object({
   url: T.string,
   watched: T.boolean,

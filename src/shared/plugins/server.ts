@@ -8,11 +8,11 @@ import type { PluginManifest, PluginSettingValues } from './manifest.ts'
 import type { TicketProvider, TicketStatusChoice } from './tickets.ts'
 import type { ParsedPr, PromptHint, PrProvider, PrView } from './pullRequests.ts'
 import type { TeardownItem, WorktreeOp } from '../teardown.ts'
-import type { TicketPriority, TicketStatusKind } from '../model/workflows.ts'
+import type { TicketDetails, TicketPriority, TicketStatusKind } from '../model/workflows.ts'
 
 /** The ticket status kinds and priorities a plugin's TicketDetails may name (Workflows W5), for plugins' use */
-export { TICKET_PRIORITIES, TICKET_STATUS_KINDS } from '../model/workflows.ts'
-export type { TicketPriority, TicketStatusKind } from '../model/workflows.ts'
+export { TICKET_PRIORITIES, TICKET_STATUS_KINDS, TICKET_PR_STATES } from '../model/workflows.ts'
+export type { TicketDetails, TicketPriority, TicketPrState, TicketPullRequest, TicketStatusKind } from '../model/workflows.ts'
 export type { TeardownItem, WorktreeOp } from '../teardown.ts'
 export type { TicketStatusChoice } from './tickets.ts'
 
@@ -164,22 +164,6 @@ export interface TicketStatusOf {
   status: string
   /** The status's own id, when the tracker has one: a renamed status keeps it, so the watcher reads a rename as no change */
   statusId?: string
-}
-
-/** A ticket as a workflow step reads it (Workflows W5): `ticket.*` beyond its id */
-export interface TicketDetails {
-  title: string
-  /** '' when it has none */
-  description: string
-  /** The status's name, as the tracker spells it ('In Review') */
-  status: string
-  statusKind: TicketStatusKind
-  /** The assignee's display name; null when unassigned; '' when the tracker gives no name */
-  assignee: string | null
-  /** The assignee is the tracker's signed-in user (the key's owner) */
-  assignedToMe: boolean
-  labels: string[]
-  priority: TicketPriority
 }
 
 /** Workflows W7c: what a ticket search asks (`TicketWriter.search`) */
