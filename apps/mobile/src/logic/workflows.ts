@@ -539,6 +539,10 @@ export function stepResult(run: Pick<WorkflowRun, 'wait' | 'steps' | 'snapshot'>
       return s.status === 'succeeded' && typeof s.outputs?.branch === 'string' ? `promoted ${s.outputs.branch}` : ''
     case 'action.returnFromPrimary':
       return s.status === 'succeeded' ? 'back in a worktree' : ''
+    case 'action.startStack':
+      return s.status === 'succeeded' ? (s.outputs?.started === false ? 'already up' : `started ${String(s.outputs?.slug ?? '')}`.trim()) : ''
+    case 'action.stopStack':
+      return s.status === 'succeeded' ? (s.outputs?.wasRunning === false ? 'already stopped' : 'stopped') : ''
     case 'logic.wait': {
       const until = waitUntil(run, index)
       return until === null ? '' : `until ${historyTime(until)}`

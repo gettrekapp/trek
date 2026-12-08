@@ -154,3 +154,12 @@ test('stack steps: offered only with stackLimit; ids; summaries', async () => {
   assert.equal(nodeSummary(n('action.startStack', { timeoutMinutes: 1, keepRunning: true })), 'Waits up to 1 minute for a slot · keeps running')
   assert.equal(nodeSummary(n('action.stopStack')), 'Stops the dev stack')
 })
+
+test("the phone's step results: started <slug>, already up, stopped", () => {
+  const run = (step) => ({ steps: [step] })
+  const s = (kind, outputs) => run({ nodeId: 'p', kind, status: 'succeeded', outputs, startedAt: 0 })
+  assert.equal(stepResult(s('action.startStack', { started: true, slug: 'x' }), 0), 'started x')
+  assert.equal(stepResult(s('action.startStack', { started: false }), 0), 'already up')
+  assert.equal(stepResult(s('action.stopStack', { wasRunning: false }), 0), 'already stopped')
+  assert.equal(stepResult(s('action.stopStack', { wasRunning: true }), 0), 'stopped')
+})

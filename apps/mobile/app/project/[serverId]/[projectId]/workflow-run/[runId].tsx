@@ -7,7 +7,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Pressable, ScrollView, Text, View } from 'react-native'
 import { router, Stack, useFocusEffect, useLocalSearchParams } from 'expo-router'
-import { CAPABILITY, primaryLines, type WorkflowRun } from '../../../../../src/shared.ts'
+import { CAPABILITY, primaryLines, stackLines, type WorkflowRun } from '../../../../../src/shared.ts'
 import { CANCEL_QUESTION, RUN_GONE, STEP_HINT, isRunGone, requestWait, runFollowKey, runHeader, shownSteps, stepRows, stepSheet, stepWords } from '../../../../../src/logic/workflows.ts'
 import { sessionRoute } from '../../../../../src/logic/routes.ts'
 import { errorMessage, useConnectionNotice, useServer, useServerStatus, useTopic } from '../../../../../src/state/hooks.ts'
@@ -171,6 +171,13 @@ export default function WorkflowRunScreen(): React.JSX.Element {
           ) : null}
           {run
             ? primaryLines(run).map((text) => (
+                <Text key={text} style={ui.muted}>
+                  {text}
+                </Text>
+              ))
+            : null}
+          {run
+            ? stackLines(run).map((text) => (
                 <Text key={text} style={ui.muted}>
                   {text}
                 </Text>
