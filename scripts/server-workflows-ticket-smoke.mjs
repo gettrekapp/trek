@@ -545,7 +545,7 @@ try {
   const openEditor = async (workflowId) => {
     await win.evaluate((id) => window.__store.getState().showWorkflow(id), workflowId)
     await until(() => panel.isVisible(), true)
-    await panel.locator('.settings-tab:text-is("Editor")').click()
+    await panel.locator('.wf-mode button[data-mode="edit"]').click()
   }
   const viewport = () => canvas.locator('.react-flow__viewport').getAttribute('style')
   const settle = async () => {
@@ -599,7 +599,7 @@ try {
 
   // The Run dialog: a test event for "Code review", on feature-x
   await win.evaluate((id) => window.__store.getState().showWorkflow(id), codeReview.id)
-  await panel.locator('.automation-actions button', { hasText: 'Run…' }).click()
+  await panel.locator('.wf-toolbar-run').click()
   const dialog = win.locator('.workflow-run-dialog')
   check('the Run dialog has a Test event section', await until(() => dialog.locator('.workflow-test-event').count(), 1), 1)
   check('…with From and To prefilled from the sample', [

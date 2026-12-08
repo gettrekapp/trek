@@ -623,7 +623,7 @@ try {
   const openEditor = async (workflowId) => {
     await win.evaluate((id) => window.__store.getState().showWorkflow(id), workflowId)
     await until(() => panel.isVisible(), true)
-    await panel.locator('.settings-tab:text-is("Editor")').click()
+    await panel.locator('.wf-mode button[data-mode="edit"]').click()
   }
   const viewport = () => canvas.locator('.react-flow__viewport').getAttribute('style')
   const settle = async () => {

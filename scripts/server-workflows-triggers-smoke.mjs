@@ -23,7 +23,7 @@
 //     Tasks page's "Start with workflow…": a new worktree, the run on it, no agent session; the task's
 //     Started line names the workflow.
 // Also checked: the capability and the window's feature, the palette's Triggers group, the trigger
-// cards' summaries, the cron read-out and the pin, the missed-runs row's words, the header's next run and trigger problem, the run rows'
+// cards' summaries, the cron read-out and the pin, the missed-runs row's words, the workflow settings' next run and trigger problem, the run rows'
 // "started by" text, PR polling only while a PR-triggered workflow is on, every gh call, no page
 // errors, no error dialogs, no token in the renderer.
 //
@@ -382,7 +382,7 @@ try {
   const openEditor = async (workflowId) => {
     await win.evaluate((id) => window.__store.getState().showWorkflow(id), workflowId)
     await until(() => panel.isVisible(), true)
-    await panel.locator('.settings-tab:text-is("Editor")').click()
+    await panel.locator('.wf-mode button[data-mode="edit"]').click()
   }
   await openEditor(scheduleId)
   const triggerKinds = () => panel.locator('.wf-palette-item.group-trigger').evaluateAll((els) => els.map((e) => e.dataset.kind))
@@ -438,13 +438,13 @@ try {
   check('…and no second run', (await runsOf(scheduleId)).length, 1)
   check('the next run moves on: 09:10', (await stored(scheduleId))?.nextRunAt ?? null, Date.UTC(2026, 0, 5, 9, 10))
 
-  // The header: the next run and the problem, read on the schedule workflow's page
+  // The workflow's settings (the side panel, no step selected): the next run and the problem, on the schedule workflow's page
   await win.evaluate((id) => window.__store.getState().showWorkflow(id), scheduleId)
-  const nextRun = panel.locator('.workflow-next-run')
+  const nextRun = panel.locator('.wf-settings .wf-settings-meta').first()
   const problemLine = panel.locator('.workflow-trigger-problem')
   // The automations' date format, in the schedule's own time zone (UTC)
-  check('the header says when it runs next', await until(() => nextRun.textContent().catch(() => null), 'Next: 2026-01-05 09:10'), 'Next: 2026-01-05 09:10')
-  check('…and shows the trigger problem', await until(async () => ((await problemLine.textContent().catch(() => '')) ?? '').includes(problemText), true), true)
+  check('the workflow settings say when it runs next', await until(async () => (await nextRun.isVisible()) && ((await nextRun.textContent().catch(() => '')) ?? '').endsWith(' · Next: 2026-01-05 09:10'), true), true)
+  check('…and show the trigger problem', await until(async () => (await problemLine.isVisible()) && ((await problemLine.textContent().catch(() => '')) ?? '').includes(problemText), true), true)
 
   const waitingStep = async (runId) => (await runOf(runId)).steps.findLastIndex((s) => s.status === 'waiting')
   await sdk.request('workflowRun.answer', { projectId, runId: run1.id, nodeId: 'request1', step: await waitingStep(run1.id), key: 'go' })
@@ -472,20 +472,20 @@ try {
   const run2 = (await runsOf(scheduleId))[0]
   check("…for the latest missed slot, started by the schedule", pick((await runOf(run2.id)).trigger, RUN_TRIGGER_KEYS.schedule), { kind: 'schedule', by: 'schedule', test: false, slot: Date.UTC(2026, 0, 5, 11, 0) })
   check('a successful start clears the trigger problem', await until(async () => (await stored(scheduleId))?.lastTriggerProblem ?? null, null), null)
-  check('…and the header drops it', await until(() => problemLine.count(), 0), 0)
+  check('…and the settings drop it', await until(() => problemLine.count(), 0), 0)
   await until(async () => (await runOf(run2.id)).status, 'waiting')
   await sdk.request('workflowRun.cancel', { projectId, runId: run2.id })
   check('(the missed run, waiting on its decision, is cancelled)', await until(async () => (await runOf(run2.id)).status, 'cancelled'), 'cancelled')
 
-  // The Runs tab says who started them
-  await panel.locator('.settings-tab:text-is("Runs")').click()
+  // Runs says who started them
+  await panel.locator('.wf-mode button[data-mode="runs"]').click()
   const runBy = panel.locator('.workflow-runs .workflow-run-by')
-  check("the Runs tab: both started by its schedule", await until(() => runBy.allTextContents(), ['Started by its schedule', 'Started by its schedule']), ['Started by its schedule', 'Started by its schedule'])
+  check("Runs: both started by its schedule", await until(() => runBy.allTextContents(), ['Started by its schedule', 'Started by its schedule']), ['Started by its schedule', 'Started by its schedule'])
 
   // Off: no next run
   await sdk.request('workflow.save', { projectId, workflow: { ...scheduleDraft(repoId), id: scheduleId, enabled: false } })
   check('turned off, it has no next run', await until(async () => (await stored(scheduleId))?.nextRunAt ?? null, null), null)
-  check('…and the header shows none', await until(() => nextRun.count(), 0), 0)
+  check('…and its settings show none', await until(async () => ((await nextRun.textContent().catch(() => null)) ?? 'Next:').includes('Next:'), false), false)
 
   // ---- 7. A PR event on an unwatched PR: checks fail -------------------------------------------------------
 
@@ -506,7 +506,7 @@ try {
   // ---- 8. A hand run with a test event, from the Run dialog --------------------------------------------------
 
   await win.evaluate((id) => window.__store.getState().showWorkflow(id), prWorkflowId)
-  await panel.locator('.automation-actions button', { hasText: 'Run…' }).click()
+  await panel.locator('.wf-toolbar-run').click()
   const dialog = win.locator('.workflow-run-dialog')
   check('the Run dialog has a Test event section', await until(() => dialog.locator('.workflow-test-event').count(), 1), 1)
   // The test run goes on main, so its note can't be mistaken for the event run's on feature-x
@@ -521,7 +521,7 @@ try {
   check('…which runs the steps for real', await until(async () => (await branchData('main'))?.note ?? null, 'PR checksFailed'), 'PR checksFailed')
   check('the window opened the run', await until(() => win.evaluate(() => window.__store.getState().workflowRunChosen), testRun.id), testRun.id)
   await panel.locator('.workflow-run-view > button.link-button', { hasText: 'All runs' }).click()
-  check('the Runs tab: a test run by you, then the PR event', await until(() => runBy.allTextContents(), ['Started by you (test)', 'Started by a PR event']), ['Started by you (test)', 'Started by a PR event'])
+  check('Runs: a test run by you, then the PR event', await until(() => runBy.allTextContents(), ['Started by you (test)', 'Started by a PR event']), ['Started by you (test)', 'Started by a PR event'])
   check('a test event with a field the trigger lacks is refused', await errCode(sdk.request('workflow.run', { projectId, workflowId: prWorkflowId, worktreeId: mainId, trigger: { event: 'checksFailed', checks: ['build'], comments: 0, slot: 1 } })), 'BAD_REQUEST')
   check("…and one with a PR event the trigger doesn't listen for", await errCode(sdk.request('workflow.run', { projectId, workflowId: prWorkflowId, worktreeId: mainId, trigger: { event: 'merged', checks: [], comments: 0 } })), 'BAD_REQUEST')
 
@@ -564,7 +564,7 @@ try {
   await sleep(1500)
   check('no agent was launched', launches(), launchesBefore)
   await panel.locator('.workflow-run-view > button.link-button', { hasText: 'All runs' }).click()
-  check('the Runs tab: started from a task', await until(() => runBy.allTextContents(), ['Started from a task']), ['Started from a task'])
+  check('Runs: started from a task', await until(() => runBy.allTextContents(), ['Started from a task']), ['Started from a task'])
   check('the window lists the new worktree', await until(() => rows.count(), 3), 3)
   // Back on the Tasks page: the task's Started line names the workflow instead of a session
   await tasksRow.click()
