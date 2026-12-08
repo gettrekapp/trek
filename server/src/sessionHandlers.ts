@@ -48,6 +48,7 @@ export const sessionHandlers: Record<string, Handler> = {
 
   'server.agents': (p, ctx) => ctx.sessions.agents(p),
   'agents.models': (p, ctx) => ctx.sessions.agentModels(p),
+  'agents.usage': (p, ctx) => ctx.sessions.agentUsage(p),
 
   'worktree.load': (p, ctx) => ctx.sessions.loadWorktree(p),
   'worktree.unload': (p, ctx) => ctx.sessions.unloadWorktree(p),

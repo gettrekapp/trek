@@ -133,6 +133,7 @@ new optional field needs no capability: its absence says enough.
 | `dequeue` | `session.dequeue` removes one queued prompt, compare-and-set (see Prompts) |
 | `agents` | `server.agents` lists the agents the server can launch (see Sessions) |
 | `agentInfo` | `server.agents` also says each agent's `glyph`, `plugin`, `capabilities`, `models`, `efforts`, `approvalModes`, `defaultApprovalMode`, `listsModels` and, with a `projectId`, `on`; `agents.models` lists an agent's models (see Sessions) |
+| `agentUsage` | `agents.usage`: each agent's plan limits and tokens by model on the server's machine (see Sessions) |
 | `docker` | `docker.list`, `docker.container` and `docker.compose` run docker on the server's machine, and `docker.log` streams compose's output (see [Docker, environments and stacks](#docker-environments-and-stacks)) |
 | `env` | `env.*` run the worktrees' Colima environments on the server's machine, and `env.log` streams their output. Since plugins E2 they are the built-in `env` plugin's ("Colima environments", `plugins/colima`), with the same names, payloads and answers, and this is its legacy capability: listed while it is set up, so never on Windows, where `welcome.plugins` lists it `available: false` and `env.*` is no method (`NOT_FOUND`) |
 | `stacks` | `stack.*` run the worktrees' `docker/stack/stack.sh` dev stacks on the server's machine |
@@ -241,7 +242,7 @@ server restarts. A server without this field simply leaves it out.
 | Sessions | `session.start`, `session.restart`, `session.close`, `session.rename`, `session.sendPrompt`, `session.enqueue`, `session.setQueue`, `session.dequeue`, `session.markComplete`, `session.seen`, `session.dismissDecision` |
 | Terminal stream | `pty.attach`, `pty.detach`, `pty.write`, `pty.resize` (see [Sessions](#sessions)) |
 | Server repo registry | `server.addRepo`, `server.removeRepo` |
-| Agents | `server.agents`, `agents.models` |
+| Agents | `server.agents`, `agents.models`, `agents.usage` |
 | Stopping (local server only) | `server.stop` |
 | Docker | `docker.list`, `docker.container`, `docker.compose` |
 | Environments | `env.check`, `env.list`, `env.up`, `env.stop`, `env.destroy`, `env.ps`, `env.composeFiles`, `env.logs` |
@@ -2898,6 +2899,17 @@ config's is asked, and a redirect is refused. An agent the server lacks is
 `BAD_REQUEST`, an unknown `projectId` `NOT_FOUND`; an endpoint that fails is
 `TOOL_ERROR` with its reason (the URL without its user name, password, query or
 fragment).
+
+`agents.usage {projectId}` (capability `agentUsage`) returns `{agents}`: one entry per agent on in
+the project, in `server.agents` order, `{provider, label, usage?, error?}`. `usage` is what the
+agent's plugin reads on the server's machine (every session's, Trek's or not):
+`limits` (`{label, usedPercent, resetsAt?, windowMs?}`, the plan limits its provider reports:
+Claude's from Claude Code's sign-in, Codex's from its session logs), `models` (`{model, fiveHour,
+week}`, each `{input, output, cacheWrite, cacheRead}` tokens) and `series` (hourly
+`{at, tokens}` over the last 7 days), with an optional one-line `note`. An agent whose plugin
+reads no usage has neither field; a plugin that fails or takes over 10 s gives `error`. Answers
+are kept 2 minutes per agent (an error is not), and callers at the same time share one read.
+An unknown `projectId` is `NOT_FOUND`.
 
 **Starting.** `session.start {projectId, worktreeId, title?, llm?, sessionTypeId?,
 initialMessage?, cols, rows}` returns `{sessionId, ptyId}`. `worktreeId: null`

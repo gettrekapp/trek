@@ -17,6 +17,7 @@ import { realOrResolved as real } from '../repos.ts'
 import type { TopicHub } from '../topicHub.ts'
 import { checkExpected, isRecord, requireBoolean, requireName, requireString } from '../validate.ts'
 import type { McpAccess } from '../mcp/access.ts'
+import { AgentUsageService } from './agentUsage.ts'
 import { agentLaunch, sessionEnv, sessionProcess } from './launch.ts'
 import { MAX_COLS, MAX_PTY_WRITE, MAX_QUEUE_ENTRY, MAX_QUEUE_LENGTH, MAX_ROWS, MAX_SESSIONS_PER_PROJECT, checkQuestion, checkQueue, checkTitle } from './limits.ts'
 import { findSession, findWorktree, sessionList } from './locate.ts'
@@ -33,7 +34,7 @@ import {
 } from './status.ts'
 import { TerminalHost, type PtySpawner } from './terminalHost.ts'
 import { commandBinary, CommandProbe, platformCommandExists } from './agents.ts'
-import type { ServerAgents } from '../../../src/shared/protocolV2'
+import type { AgentUsageEntry, ServerAgents } from '../../../src/shared/protocolV2'
 import type { ActivityEvent, ActivitySessionType, SessionCause } from '../../../src/shared/plugins/activity.ts'
 
 export const LOAD_COLS = 120
@@ -64,6 +65,8 @@ export interface SessionManagerDeps {
   schedule?: (fn: () => void | Promise<void>, ms: number) => ScheduledJob
   newId?: () => string
   now?: () => number
+  /** Tests: agents.usage's per-hook limit (default 10 s) */
+  usageTimeoutMs?: number
   /** The MCP access a project's sessions launch with; without it sessions launch without MCP */
   mcpAccess?: (projectId: string) => McpAccess | undefined
   /** Added to the prompt of a session that has the MCP tools: the plugins' prompts in its project (plugin system phase 1) */
@@ -227,6 +230,7 @@ export class SessionManager {
   private readonly since = new Map<string, number>()
   private readonly probe: CommandProbe
   /** agents.models' asks by agent and config: one in flight is shared; an answer is kept until `until`, a failure dropped. */
+  private readonly usage: AgentUsageService
   private readonly modelAsks = new Map<string, { models: Promise<AgentModel[]>; until: number }>()
   private stopped = false
 
@@ -235,6 +239,7 @@ export class SessionManager {
     this.agentRegistry = deps.agents
     this.newId = deps.newId ?? randomUUID
     this.now = deps.now ?? Date.now
+    this.usage = new AgentUsageService({ agents: deps.agents, now: () => this.now(), ...(deps.usageTimeoutMs !== undefined ? { timeoutMs: deps.usageTimeoutMs } : {}) })
     this.discover =
       deps.discover ??
       ((cwd, ageMs, exclude, agentId) => this.deps.agents.get(agentId).discoverSessionId?.({ cwd, ageMs, exclude }) ?? Promise.resolve(undefined))
@@ -625,6 +630,12 @@ export class SessionManager {
     } catch (err) {
       throw codedError('TOOL_ERROR', `${agent.label}'s models could not be listed: ${err instanceof Error ? err.message : String(err)}`)
     }
+  }
+
+  /** Each agent on in the project: its usage on this machine (agents.usage, AI usage page) */
+  agentUsage(p: any): Promise<{ agents: AgentUsageEntry[] }> {
+    const project = this.deps.projects.require(requireString(p.projectId, 'projectId'))
+    return this.usage.forProject(project.id, project.settings)
   }
 
   /** True once the session's current run has produced live output (cleared when its pty ends). */

@@ -73,7 +73,7 @@ const tick = () => new Promise((r) => setImmediate(r))
 /** The agent command a spawn ran (the shell's -c argument). */
 const cmd = (proc) => proc.opts.args.at(-1)
 
-function setup(t, { llm, maxSessions, mcpAccess, pluginEnv, activity, commandExists, platform = 'linux', enabled, agents = (store) => builtinAgents({ serverConfig: (id) => store.agentServerConfig(id), enabled }) } = {}) {
+function setup(t, { llm, maxSessions, mcpAccess, pluginEnv, activity, commandExists, platform = 'linux', enabled, usageTimeoutMs, agents = (store) => builtinAgents({ serverConfig: (id) => store.agentServerConfig(id), enabled }) } = {}) {
   const dir = real(mkdtempSync(join(tmpdir(), 'trek-sessions-')))
   t.after(() => removeDir(dir))
   const a = join(dir, 'repos', 'a')
@@ -100,7 +100,7 @@ function setup(t, { llm, maxSessions, mcpAccess, pluginEnv, activity, commandExi
   // Windows launches are checked in serverWinLaunch.test.mjs.
   const sessions = new SessionManager({
     projects, store, hub, spawner: fake.spawner, now: () => clock.t, mcpAccess, pluginEnv, activity, commandExists, platform,
-    agents: agents(store),
+    agents: agents(store), usageTimeoutMs,
     discover: async (cwd, ageMs, exclude, agentId) => {
       discoveries.push({ cwd, ageMs, exclude, agentId })
       const next = sessions.__nextDiscovery
@@ -1947,6 +1947,66 @@ test('agents.models (plugins A1b): core passes listModels no signal, only the ag
   assert.equal(calls.length, 1)
   assert.equal(calls[0].length, 1, 'the config alone: no AbortSignal in A1b')
   assert.deepEqual(Object.keys(calls[0][0]).sort(), ['project', 'server'])
+})
+
+/** The built-in agents with these usage hooks (`null`: no hook); the others keep none either, so no test reads this machine's logs */
+const usageAgents = (hooks, enabled) => (store) => {
+  const registry = builtinAgents({ serverConfig: (id) => store.agentServerConfig(id), enabled })
+  for (const agent of registry.all()) {
+    if (Object.hasOwn(hooks, agent.id) && hooks[agent.id]) agent.usage = hooks[agent.id]
+    else delete agent.usage
+  }
+  return registry
+}
+const someUsage = (n) => ({ limits: [{ label: 'Weekly', usedPercent: n }], models: [], series: [] })
+
+test('agents.usage (AI usage page): every agent on in the project, its usage, an error or neither', async (t) => {
+  const s = setup(t, {
+    enabled: (_projectId, pluginId) => pluginId !== 'grok',
+    agents: usageAgents({ claude: async () => someUsage(40), codex: async () => { throw new Error('logs locked') } }, (_p, pluginId) => pluginId !== 'grok')
+  })
+  const { call } = v2(s)
+  const { agents } = (await call('agents.usage', { projectId: s.projectId })).result
+  // the registry's order, grok (off) left out
+  assert.deepEqual(agents.map((a) => a.provider), builtinAgents().all().map((x) => x.id).filter((id) => id !== 'grok'))
+  assert.deepEqual(agents.find((a) => a.provider === 'claude'), { provider: 'claude', label: 'Claude', usage: someUsage(40) })
+  assert.deepEqual(agents.find((a) => a.provider === 'codex'), { provider: 'codex', label: 'Codex', error: "Codex's usage could not be read: logs locked" })
+  assert.deepEqual(agents.find((a) => a.provider === 'gemini'), { provider: 'gemini', label: 'Gemini' })
+  assert.equal((await call('agents.usage', {})).error.code, 'BAD_REQUEST')
+  assert.equal((await call('agents.usage', { projectId: 'nope' })).error.code, 'NOT_FOUND')
+})
+
+test('agents.usage: callers share one run, its answer is kept 2 minutes, an error is not kept', async (t) => {
+  let calls = 0
+  let fail = false
+  const s = setup(t, { agents: usageAgents({ claude: async () => { calls++; if (fail) throw new Error('down'); return someUsage(calls) } }) })
+  const { call } = v2(s)
+  const ask = async () => (await call('agents.usage', { projectId: s.projectId })).result.agents.find((a) => a.provider === 'claude')
+  const [a, b] = await Promise.all([ask(), ask()])
+  assert.equal(calls, 1)
+  assert.deepEqual(a, b)
+  s.clock.t += 119_999
+  assert.equal((await ask()).usage.limits[0].usedPercent, 1, 'kept')
+  s.clock.t += 1
+  assert.equal((await ask()).usage.limits[0].usedPercent, 2, 'asked again after 2 minutes')
+  s.clock.t += 120_000
+  fail = true
+  assert.match((await ask()).error, /down/)
+  fail = false
+  assert.equal((await ask()).usage.limits[0].usedPercent, 4, 'an error is not kept')
+})
+
+test('agents.usage: a hook past its time limit is that agent\'s error, and its signal is aborted', async (t) => {
+  let aborted = false
+  const s = setup(t, {
+    usageTimeoutMs: 20,
+    agents: usageAgents({ claude: (_config, signal) => new Promise(() => { signal.addEventListener('abort', () => { aborted = true }) }), local: async () => someUsage(9) })
+  })
+  const { call } = v2(s)
+  const { agents } = (await call('agents.usage', { projectId: s.projectId })).result
+  assert.equal(agents.find((a) => a.provider === 'claude').error, "Claude's usage could not be read: no answer in 10 s")
+  assert.equal(aborted, true)
+  assert.equal(agents.find((a) => a.provider === 'local').usage.limits[0].usedPercent, 9)
 })
 
 test("activity: every session event names the session's agent and its type (campsite part 3b), as the settings name it now", async (t) => {
