@@ -14,15 +14,24 @@ export const SETTINGS_TABS: readonly SettingsTab[] = [
   { id: 'agents', label: 'Agents' },
   { id: 'sessions', label: 'Sessions' },
   { id: 'worktrees', label: 'Worktrees' },
+  { id: 'servers', label: 'Servers' },
   { id: 'plugins', label: 'Plugins' }
 ]
 
 /**
  * The tabs to show: Usage first where the server reports usage (feature `agentUsage`), the plugins'
- * repository settings tabs (plugins E3) right before Plugins, Plugins where there is one to list.
+ * repository settings tabs (plugins E3) right before Plugins, Plugins where there is one to list, Servers
+ * after Worktrees where the server can have worker servers (feature `worker`).
  */
-export function visibleSettingsTabs(has: { plugins: boolean; usage?: boolean; pluginTabs?: readonly SettingsTab[] }): SettingsTab[] {
-  const core = SETTINGS_TABS.filter((t) => t.id !== 'plugins' && (t.id !== 'usage' || has.usage === true))
+export function visibleSettingsTabs(has: {
+  plugins: boolean
+  usage?: boolean
+  servers?: boolean
+  pluginTabs?: readonly SettingsTab[]
+}): SettingsTab[] {
+  const core = SETTINGS_TABS.filter(
+    (t) => t.id !== 'plugins' && (t.id !== 'usage' || has.usage === true) && (t.id !== 'servers' || has.servers === true)
+  )
   return [...core, ...(has.pluginTabs ?? []), ...(has.plugins ? SETTINGS_TABS.filter((t) => t.id === 'plugins') : [])]
 }
 

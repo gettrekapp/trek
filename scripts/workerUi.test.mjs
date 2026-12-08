@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { loadLabel, workerStateText, serverChoices, pickedServer, rowServer, isWorkerRefusal, sessionReachable, WORKER_REFUSAL_TEXT } from '../src/renderer/src/v2/workers.ts'
+import { loadLabel, workerStateText, serverChoices, pickedServer, rowServer, isWorkerRefusal, sessionReachable, workerCandidates, sameServerUrl, WORKER_REFUSAL_TEXT } from '../src/renderer/src/v2/workers.ts'
 import { errorText } from '../src/renderer/src/v2/errors.ts'
 
 const load = (runningAgents, loadavg1, cpus = 8) => ({ runningAgents, loadavg1, cpus })
@@ -83,4 +83,60 @@ test('sessionReachable: not exited, the window online and its worker not offline
   assert.equal(sessionReachable({ status: 'running', workerOffline: 'Server B' }, false), false)
   assert.equal(sessionReachable({ status: 'running', workerOffline: '' }, false), false)
   assert.equal(sessionReachable({ status: 'running', workerOffline: undefined }, false), true)
+})
+
+const link = (id, url, status = 'connected', capabilities = ['worker'], name = id) => ({ id, name, url, hasToken: true, status, message: '', capabilities })
+
+test('workerCandidates: every app server but the window own, pickable when connected with the worker capability', () => {
+  const servers = [
+    link('home', 'ws://home:7070'),
+    link('a', 'ws://a:7070'),
+    link('b', 'ws://b:7070', 'offline'),
+    link('c', 'ws://c:7070', null),
+    link('d', 'ws://d:7070', 'connected', ['v2'])
+  ]
+  const got = workerCandidates(servers, 'home', { kind: 'add' })
+  assert.deepEqual(
+    got.map((c) => [c.id, c.disabled, c.reason]),
+    [
+      ['a', false, ''],
+      ['b', true, 'not connected'],
+      ['c', true, 'not connected'],
+      ['d', true, 'too old to be a worker']
+    ]
+  )
+  assert.equal(workerCandidates(null, 'home', { kind: 'add' }).length, 0)
+})
+
+test('workerCandidates: re-attach offers only the entry at the worker saved address', () => {
+  const servers = [link('a', 'ws://a:7070/'), link('b', 'ws://b:7070'), link('x', 'ws://A:7070', 'offline')]
+  const got = workerCandidates(servers, 'home', { kind: 'reattach', workerUrl: 'ws://a:7070' })
+  assert.deepEqual(
+    got.map((c) => [c.id, c.disabled, c.reason]),
+    [
+      ['a', false, ''],
+      ['b', true, 'not at ws://a:7070'],
+      ['x', true, 'not connected']
+    ]
+  )
+})
+
+test('sameServerUrl: compares normalised URLs; a bad URL matches nothing', () => {
+  assert.equal(sameServerUrl('ws://a:7070', 'ws://a:7070/'), true)
+  assert.equal(sameServerUrl('ws://A:7070', 'ws://a:7070'), true)
+  assert.equal(sameServerUrl('ws://a:7070', 'ws://a:7071'), false)
+  assert.equal(sameServerUrl('not a url', 'not a url'), false)
+})
+
+test('offlineWorkerIds: the ids of rows on an offline worker, rows without an id left out', async () => {
+  const { offlineWorkerIds } = await import('../src/renderer/src/v2/workers.ts')
+  const rows = [
+    { path: '/home', repoId: 'r1', isMain: true },
+    { path: '/far', repoId: 'r1', isMain: false, worker: { id: 'w1', name: 'B' }, workerOffline: true },
+    { path: '/near', repoId: 'r1', isMain: false, worker: { id: 'w2', name: 'C' } },
+    { path: '/lost', repoId: 'r1', isMain: false, worker: { id: 'w1', name: 'B' }, workerOffline: true }
+  ]
+  const ids = { '/home': 'h', '/far': 'f', '/near': 'n' }
+  assert.deepEqual([...offlineWorkerIds(rows, (r) => ids[r.path])], ['f'])
+  assert.equal(offlineWorkerIds([], () => 'x').size, 0)
 })

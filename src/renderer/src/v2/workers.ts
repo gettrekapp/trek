@@ -1,6 +1,7 @@
 // Worker servers (1b): what the app says about a project's workers and the rows on them. Pure: the
 // fields come from home's project topic (1a); node --test imports this.
 import type { ServerLoad, WorkerEntry, WorkerStatus, WorktreeServer } from '../../../shared/model/types.ts'
+import type { AppServerLink } from '../../../shared/types.ts'
 
 export const WORKER_REFUSAL_TEXT = 'Not available on worker servers yet'
 
@@ -103,4 +104,61 @@ export function isWorkerRefusal(err: unknown): boolean {
  */
 export function sessionReachable(meta: { status: string; workerOffline?: string }, windowOffline: boolean): boolean {
   return meta.status !== 'exited' && !windowOffline && meta.workerOffline === undefined
+}
+
+/** Whether two server addresses are the same once normalised (`new URL().href`); a bad URL matches nothing. */
+export function sameServerUrl(a: string, b: string): boolean {
+  try {
+    return new URL(a).href === new URL(b).href
+  } catch {
+    return false
+  }
+}
+
+export interface WorkerCandidate {
+  id: string
+  name: string
+  url: string
+  disabled: boolean
+  /** Why it can't be picked; '' when it can */
+  reason: string
+}
+
+/**
+ * The app servers the Add worker dialog lists: all but the window's own entry, pickable when main is
+ * connected to it and it has the `worker` capability. Re-attaching offers only the entry at the
+ * worker's saved address (main refuses any other). Main checks again: this is for display.
+ */
+export function workerCandidates(
+  servers: readonly AppServerLink[] | null,
+  ownEntryId: string,
+  mode: { kind: 'add' } | { kind: 'reattach'; workerUrl: string }
+): WorkerCandidate[] {
+  return (servers ?? [])
+    .filter((s) => s.id !== ownEntryId)
+    .map((s) => {
+      const reason =
+        mode.kind === 'reattach' && !sameServerUrl(s.url, mode.workerUrl)
+          ? `not at ${mode.workerUrl}`
+          : s.status !== 'connected'
+            ? 'not connected'
+            : !s.capabilities?.includes('worker')
+              ? 'too old to be a worker'
+              : ''
+      return { id: s.id, name: s.serverName || s.name, url: s.url, disabled: reason !== '', reason }
+    })
+}
+
+/**
+ * The worktree ids (`idOf`, e.g. the legacy instance id) of rows on a worker server that is offline:
+ * home can't reach them, so Unload all leaves them out.
+ */
+export function offlineWorkerIds<R extends { workerOffline?: boolean }>(rows: Iterable<R>, idOf: (row: R) => string | undefined): Set<string> {
+  const out = new Set<string>()
+  for (const row of rows) {
+    if (row.workerOffline !== true) continue
+    const id = idOf(row)
+    if (id !== undefined) out.add(id)
+  }
+  return out
 }

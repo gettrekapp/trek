@@ -4405,6 +4405,77 @@ input.plugin-switch:checked {
   border-color: var(--accent);
 }
 
+/* Settings → Servers (worker servers 1b): home and each worker, and the Add worker dialog's list */
+.worker-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 12px;
+  background: var(--bg);
+  border: 1px solid var(--bg-lighter);
+  border-radius: 8px;
+}
+
+.worker-row .settings-label {
+  flex: 1;
+  min-width: 0;
+}
+
+.worker-url {
+  overflow-wrap: anywhere;
+}
+
+.worker-accepting {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+.worker-row .error {
+  margin-top: 6px;
+}
+
+.worker-actions {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+  flex: 0 0 auto;
+}
+
+.worker-candidates {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 10px;
+}
+
+.worker-candidate {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--bg-lighter);
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.worker-candidate input {
+  margin-top: 3px;
+}
+
+.worker-candidate.disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.worker-modal-footer {
+  gap: 8px;
+}
+
 /* ─── Docker panel ─────────────────────────────────────────────────────── */
 
 .docker-panel {
