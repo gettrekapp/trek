@@ -45,7 +45,9 @@ const FREE_TOOLS = new Set([
   // Read-only: the project's workflows and their runs (W4a), a workflow's definition and the step catalog
   'list_workflows', 'list_workflow_runs', 'get_workflow_run', 'get_workflow', 'describe_workflow_steps',
   // The sim plugin's (iOS Simulator S4): looking at the worktree's simulator
-  'sim_device', 'sim_screenshot', 'sim_describe_ui', 'sim_logs'
+  'sim_device', 'sim_screenshot', 'sim_describe_ui', 'sim_logs',
+  // The learn plugin's (Learn From): reading the project's knowledge base
+  'search_knowledge', 'get_knowledge'
 ])
 
 /**
@@ -66,11 +68,17 @@ export const ALWAYS_ASK_TOOLS: ReadonlySet<string> = new Set([
 ])
 
 /**
- * Trek tools the bot may never call, even with the user's approval. `report_finding` (W7b) is for the agents a workflow
- * starts: its `terminalId` is self-reported, so the bot could report findings into any workflow run of the project
+ * Trek tools the bot may never call, even with the user's approval, each with its reason. `report_finding` (W7b) is for
+ * the agents a workflow starts: its `terminalId` is self-reported, so the bot could report findings into any workflow run
+ * of the project. `save_knowledge` and `finish_learning` (learn plugin) are the Learn session's: that session is Trek's
+ * own, never a bot's, and their `terminalId` is self-reported too.
  */
-export const NEVER_TOOLS: ReadonlySet<string> = new Set(['report_finding'])
-const NEVER_TOOL_REASON = "Only the agents a workflow starts report findings; the bot can't."
+const NEVER_TOOL_REASONS: Readonly<Record<string, string>> = {
+  report_finding: "Only the agents a workflow starts report findings; the bot can't.",
+  save_knowledge: "Only a Learn session writes to the knowledge base; the bot can't.",
+  finish_learning: "Only a Learn session finishes learning; the bot can't."
+}
+export const NEVER_TOOLS: ReadonlySet<string> = new Set(Object.keys(NEVER_TOOL_REASONS))
 
 const FILE_WRITE_TOOLS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit'])
 const SHELL_TOOLS = new Set(['Bash', 'PowerShell', 'REPL'])
@@ -269,7 +277,10 @@ function shellNever(command: string, ctx: PolicyContext, secrets: Secrets): stri
 }
 
 function neverReason(call: ToolCall, ctx: PolicyContext): string | null {
-  if (call.tool.startsWith(TREK_PREFIX) && NEVER_TOOLS.has(call.tool.slice(TREK_PREFIX.length))) return NEVER_TOOL_REASON
+  if (call.tool.startsWith(TREK_PREFIX)) {
+    const name = call.tool.slice(TREK_PREFIX.length)
+    if (NEVER_TOOLS.has(name)) return NEVER_TOOL_REASONS[name]
+  }
   const secrets = secretsOf(ctx)
   if (!SHELL_TOOLS.has(call.tool)) return fileToolNever(call, ctx, secrets)
   return typeof call.input.command === 'string' ? shellNever(call.input.command, ctx, secrets) : null
