@@ -49,7 +49,8 @@ import {
   showStartView,
   snapBack,
   unpinWindow,
-  windowHasProject
+  windowHasProject,
+  windowServerTarget
 } from './windows'
 import { loadWindowLayouts } from './windowLayouts'
 
@@ -292,7 +293,7 @@ app.whenReady().then(async () => {
   // Before the links: their first connections are linked to the aggregator as they are made.
   registerAttentionHandlers()
   const attention = attentionHooks()
-  registerAppServerHandlers({ linked: attention.linked, unlinked: attention.unlinked, listChanged: attention.relabel })
+  registerAppServerHandlers({ linked: attention.linked, unlinked: attention.unlinked, listChanged: attention.relabel, windowTarget: windowServerTarget })
   registerV2Relay()
   registerStreamRelay()
   registerLocalServerHandlers()
