@@ -2,7 +2,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
-  FRAME_HEAD, FRAME_PAD, NOTE_SIZE, FRAME_SIZE, addFrame, addNote, boardIdOf, frameAround, frameFlowId, frameMembers,
+  FRAME_HEAD, FRAME_PAD, NOTE_NUDGE, NOTE_SIZE, FRAME_SIZE, addFrame, addNote, freeNoteSpot, boardIdOf, frameAround, frameFlowId, frameMembers,
   moveCanvasItems, newBoardId, noteFlowId, removeBoardItems, resizeBoardItem, setBoardColor, setFrameLabel, setNoteText
 } from '../src/renderer/src/workflowBoard.ts'
 
@@ -77,4 +77,28 @@ test('resize, recolor, retext, relabel, remove', () => {
   assert.equal(g.frames[0].label, 'Review loop')
   g = removeBoardItems(g, ['note:n1', 'a'])
   assert.deepEqual([g.notes, g.frames.length, g.nodes.length], [[], 1, 3])
+})
+
+test('freeNoteSpot: the spot when free, else nudged down until it overlaps no note', () => {
+  const note = (id, x, y, w = NOTE_SIZE.w, h = NOTE_SIZE.h) => ({ id, position: { x, y }, size: { w, h }, text: '', color: 'yellow' })
+  assert.deepEqual(freeNoteSpot(g0(), { x: 10.4, y: 20.6 }), { x: 10, y: 21 })
+  // Touching edges is not overlapping; steps and frames don't count
+  const beside = { ...g0(), notes: [note('n1', 200, 0)], frames: [{ id: 'f1', position: { x: 0, y: 0 }, size: { w: 480, h: 300 }, label: '', color: 'grey' }] }
+  assert.deepEqual(freeNoteSpot(beside, { x: 0, y: 0 }), { x: 0, y: 0 })
+  const g = { ...g0(), notes: [note('n1', 0, 0)] }
+  const p = freeNoteSpot(g, { x: 50, y: 10 })
+  assert.equal(p.x, 50)
+  assert.ok(p.y >= NOTE_SIZE.h && p.y < NOTE_SIZE.h + NOTE_NUDGE, `just below n1, got ${p.y}`)
+  assert.equal((p.y - 10) % NOTE_NUDGE, 0)
+  // Past two stacked notes
+  const two = { ...g0(), notes: [note('n1', 0, 0), note('n2', 0, 130)] }
+  assert.ok(freeNoteSpot(two, { x: 0, y: 0 }).y >= 250)
+})
+
+test('addNote: a second note at the same centre does not cover the first', () => {
+  const first = addNote(g0(), { x: 100, y: 100 })
+  const second = addNote(first.graph, { x: 100, y: 100 })
+  const [a, b] = second.graph.notes
+  assert.equal(b.position.x, a.position.x)
+  assert.ok(b.position.y >= a.position.y + NOTE_SIZE.h)
 })

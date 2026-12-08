@@ -36,12 +36,27 @@ export function newBoardId(graph: Graph, prefix: 'n' | 'f'): string {
   for (let k = 1; ; k++) if (!taken.has(`${prefix}${k}`)) return `${prefix}${k}`
 }
 
-/** A new empty yellow note centred on `at`; null at the limit */
+interface Box { x: number; y: number; w: number; h: number }
+
+/** How far a new note moves down each time it would overlap another note */
+export const NOTE_NUDGE = 24
+
+const overlaps = (a: Box, b: Box): boolean => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h
+
+/** `topLeft`, or below it in NOTE_NUDGE steps, where a note of `size` overlaps no other note's box */
+export function freeNoteSpot(graph: Graph, topLeft: Spot, size: BoardSize = NOTE_SIZE): Spot {
+  let p = round(topLeft)
+  while (graph.notes.some((n) => overlaps({ ...p, ...size }, { ...n.position, ...n.size }))) p = { x: p.x, y: p.y + NOTE_NUDGE }
+  return p
+}
+
+/** A new empty yellow note centred on `at`, nudged down off other notes (freeNoteSpot); null at the limit */
 export function addNote(graph: Graph, at: Spot): { graph: Graph; id: string } | null {
   if (graph.notes.length >= MAX_WORKFLOW_NOTES) return null
   const id = newBoardId(graph, 'n')
   const c = round(at)
-  const note: WorkflowNote = { id, position: { x: c.x - NOTE_SIZE.w / 2, y: c.y - NOTE_SIZE.h / 2 }, size: { ...NOTE_SIZE }, text: '', color: 'yellow' }
+  const position = freeNoteSpot(graph, { x: c.x - NOTE_SIZE.w / 2, y: c.y - NOTE_SIZE.h / 2 })
+  const note: WorkflowNote = { id, position, size: { ...NOTE_SIZE }, text: '', color: 'yellow' }
   return { graph: { ...graph, notes: [...graph.notes, note] }, id }
 }
 
@@ -70,7 +85,6 @@ export function addFrame(graph: Graph, at: Spot, selectedSteps: readonly string[
   return { graph: { ...graph, frames: [...graph.frames, frame] }, id }
 }
 
-interface Box { x: number; y: number; w: number; h: number }
 const inside = (a: Box, b: Box): boolean => a.x >= b.x && a.y >= b.y && a.x + a.w <= b.x + b.w && a.y + a.h <= b.y + b.h
 
 /** The flow ids of what lies fully inside frame `frameId`: steps, notes and other frames (never itself) */
