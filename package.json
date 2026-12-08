@@ -46,6 +46,7 @@
     "smoke:server-review": "npm run build && node scripts/server-review-smoke.mjs",
     "smoke:server-pairing": "npm run build && node scripts/server-pairing-smoke.mjs",
     "smoke:server-move": "npm run build && node scripts/server-move-smoke.mjs",
+    "smoke:workers-ui": "npm run build && node scripts/workers-ui-smoke.mjs",
     "smoke:server-workers": "npm run build:server && node scripts/server-workers-smoke.mjs",
     "smoke:server-promote": "npm run build && node scripts/server-promote-smoke.mjs",
     "smoke:server-web": "npm run build && node scripts/server-web-smoke.mjs",
