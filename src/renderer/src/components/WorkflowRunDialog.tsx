@@ -37,6 +37,8 @@ interface Props {
   workflow: Workflow
   /** The worktree row to start on (from that worktree's "…" menu) */
   worktreePath?: string
+  /** A start from a worktree's menu that failed: shown until the next try */
+  initialError?: string
   onClose: () => void
 }
 
@@ -70,7 +72,7 @@ function testErrorField(text: string | null): TestField | null {
  * declared inputs as typed fields. An event trigger (W3a) runs with a test event: its fields prefilled with sample
  * values, recorded on the run as a test. Once the run has started, the Workflows page shows it on the Runs tab.
  */
-export function WorkflowRunDialog({ workflow, worktreePath, onClose }: Props): React.JSX.Element {
+export function WorkflowRunDialog({ workflow, worktreePath, initialError, onClose }: Props): React.JSX.Element {
   const project = useAppStore((s) => s.project)
   const hostWorktrees = useAppStore((s) => s.hostWorktrees)
   const offline = useAppStore((s) => s.serverOffline)
@@ -89,7 +91,7 @@ export function WorkflowRunDialog({ workflow, worktreePath, onClose }: Props): R
   })
   const [errors, setErrors] = useState<Record<string, string>>({})
   const [testError, setTestError] = useState<string | null>(null)
-  const [error, setError] = useState<string | null>(null)
+  const [error, setError] = useState<string | null>(initialError ?? null)
   const [busy, setBusy] = useState(false)
   const blocked = runBlocked(workflow)
   const pinnedPath = mode.kind === 'pinned' ? pinnedWorktreePath(worktrees, mode) : undefined

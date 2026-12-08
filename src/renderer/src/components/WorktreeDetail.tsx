@@ -36,7 +36,7 @@ import { TerminalPane } from './TerminalPane'
 import { TicketModal } from './TicketModal'
 import { PullRequestModal } from './PullRequestModal'
 import { MoveWorktreeModal } from './MoveWorktreeModal'
-import { WorkflowRunDialog } from './WorkflowRunDialog'
+import { useWorktreeWorkflowRun } from './useWorktreeWorkflowRun'
 import { workflowsForWorktree } from '../workflows'
 import { useAppServerLinks } from '../useAppServerLinks'
 import { moveTargets } from '../v2/moveFlow'
@@ -117,9 +117,9 @@ export function WorktreeDetail({
 
   const [panel, setPanel] = useState<Panel>('sessions')
   const [menuOpen, setMenuOpen] = useState(false)
-  // "Run workflow ▸" folded open inside the menu, and the workflow (and row) whose Run dialog is up.
+  // "Run workflow ▸" folded open inside the menu; the picked workflow's run (or its Run dialog, which holds its own row).
   const [workflowsOpen, setWorkflowsOpen] = useState(false)
-  const [runWorkflow, setRunWorkflow] = useState<{ workflowId: string; path: string } | null>(null)
+  const { pick: pickWorkflow, dialog: runModal } = useWorktreeWorkflowRun()
   // The Run menu (Docker, Env, Stack): a press anywhere outside it, or the Docker ▾ menu, closes it.
   const [runOpen, setRunOpen] = useState(false)
   useEffect(() => {
@@ -219,16 +219,6 @@ export function WorktreeDetail({
 
   // Rendered whatever the detail shows now: the moved worktree's row goes when the move finishes.
   const moveModal = moving && <MoveWorktreeModal from={moving.from} info={moving.info} name={moving.name} onClose={() => setMoving(null)} />
-  // The Run dialog holds its own row: it stays on it if the detail moves to another worktree meanwhile.
-  const runningWorkflow = runWorkflow ? project.workflows?.find((w) => w.id === runWorkflow.workflowId) : undefined
-  const runModal = runWorkflow && runningWorkflow && (
-    <WorkflowRunDialog workflow={runningWorkflow} worktreePath={runWorkflow.path} onClose={() => setRunWorkflow(null)} />
-  )
-  // Its workflow was deleted meanwhile: the dialog's state goes with it.
-  const runGone = !!runWorkflow && !runningWorkflow
-  useEffect(() => {
-    if (runGone) setRunWorkflow(null)
-  }, [runGone])
 
   // The worktree as the plugins' slots see it, and their Run-menu entries for it (plugins E3).
   const pluginWorktree = useMemo(
@@ -777,7 +767,7 @@ export function WorktreeDetail({
                         onClick={() => {
                           if (offline) return
                           setMenuOpen(false)
-                          setRunWorkflow({ workflowId: w.id, path: info.path })
+                          pickWorkflow(w, info.path)
                         }}
                       >
                         <div className="detail-menu-name">{w.name}</div>
