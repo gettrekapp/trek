@@ -36,7 +36,7 @@ button.wf-problem-item:hover { background: var(--bg-lighter); }
 .wf-problem-item.warning { color: var(--attention); }
 .wf-problem-item code { font-family: var(--mono); }
 .wf-save-state { flex: 0 1 auto; min-width: 0; overflow: hidden; font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
-.wf-toolbar-end { display: flex; flex: 1 0 auto; align-items: center; justify-content: flex-end; gap: 8px; min-width: 0; }
+.wf-toolbar-end { display: flex; flex: 1 1 auto; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; min-width: 0; }
 .wf-toolbar-switch { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; }
 .wf-toolbar-run { padding: 4px 12px; border: 1px solid var(--accent); border-radius: 6px; font-size: 12px; cursor: pointer; }
 .wf-toolbar-run:disabled { opacity: 0.45; cursor: default; }
@@ -45,7 +45,7 @@ button.wf-problem-item:hover { background: var(--bg-lighter); }
 .wf-menu button:hover:not(:disabled) { background: var(--bg-lighter); }
 .wf-menu button.danger { color: var(--danger); }
 .wf-menu button:disabled { opacity: 0.45; cursor: default; }
-.wf-confirm { min-width: 0; font-size: 12px; overflow-wrap: anywhere; }
+.wf-confirm { flex: 0 1 auto; min-width: 0; font-size: 12px; overflow-wrap: anywhere; }
 /* ---- Workflow settings (side panel, nothing selected) ---- */
 .wf-settings { display: flex; flex-direction: column; gap: 12px; padding: 10px 12px; font-size: 12.5px; }
 .wf-settings .wf-inspector-title { margin: 0; padding-right: 28px; }
@@ -57,7 +57,7 @@ button.wf-problem-item:hover { background: var(--bg-lighter); }
 .wf-settings :is(input, select, textarea):focus { outline: none; border-color: var(--accent); }
 .wf-setting > :is(input[type='text'], textarea) { width: 100%; min-width: 0; }
 .wf-setting > textarea { height: auto; min-height: 64px; padding: 7px 8px; line-height: 1.5; resize: vertical; }
-.wf-settings .workflow-field-error { margin-top: -8px; padding-left: 0; }
+.wf-settings .workflow-field-error { margin-top: -8px; font-size: 12px; }
 .wf-setting .workflow-choices { display: flex; flex-direction: column; gap: 4px; }
 
 /* ---- Workspace ---- */
