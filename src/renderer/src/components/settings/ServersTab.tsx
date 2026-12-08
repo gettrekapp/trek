@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { useAppStore } from '../../store'
 import { getBackend } from '../../backend'
 import { errorText } from '../../v2/errors'
-import { loadLabel, workerStateText } from '../../v2/workers'
+import { canAttachWorkers, loadLabel, workerStateText } from '../../v2/workers'
 import { useAppServerLinks } from '../../useAppServerLinks'
 import { AddWorkerModal, type AddWorkerMode } from '../AddWorkerModal'
 import type { WorkerEntry, WorkerStatus } from '../../../../shared/model/types.ts'
@@ -57,6 +57,8 @@ export function ServersTab(): React.JSX.Element {
   }
 
   const homeLoadText = loadLabel(homeLoad)
+  // The web client: no attaching (Detach and Accepting still work, through home).
+  const attaching = canAttachWorkers(ownEntry)
 
   return (
     <>
@@ -101,7 +103,7 @@ export function ServersTab(): React.JSX.Element {
               {errors[w.id] && <div className="error">{errors[w.id]}</div>}
             </div>
             <div className="worker-actions">
-              {status?.state === 'needs-auth' && (
+              {attaching && status?.state === 'needs-auth' && (
                 <button type="button" className="btn btn-ghost" disabled={rowBusy} onClick={() => setModal({ kind: 'reattach', worker: w })}>
                   Re-attach…
                 </button>
@@ -113,11 +115,15 @@ export function ServersTab(): React.JSX.Element {
           </div>
         )
       })}
-      <div>
-        <button type="button" className="btn btn-ghost" onClick={() => setModal({ kind: 'add' })}>
-          Add worker server…
-        </button>
-      </div>
+      {attaching ? (
+        <div>
+          <button type="button" className="btn btn-ghost" onClick={() => setModal({ kind: 'add' })}>
+            Add worker server…
+          </button>
+        </div>
+      ) : (
+        <p className="settings-desc">Attach worker servers from the Trek app.</p>
+      )}
       {modal && <AddWorkerModal mode={modal} onClose={() => setModal(null)} />}
     </>
   )

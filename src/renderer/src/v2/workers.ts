@@ -2,7 +2,7 @@
 // fields come from home's project topic (1a); node --test imports this.
 import type { ServerLoad, WorkerEntry, WorkerStatus, WorktreeServer } from '../../../shared/model/types.ts'
 import type { AppServerLink } from '../../../shared/types.ts'
-import { sameServerUrl } from '../../../shared/appServerRules.ts'
+import { WEB_ENTRY_ID, sameServerUrl } from '../../../shared/appServerRules.ts'
 
 export const WORKER_REFUSAL_TEXT = 'Not available on worker servers yet'
 
@@ -117,6 +117,14 @@ export function shownStatus<S extends string>(meta: { status: S; workerOffline?:
 export function shownStatus<S extends string>(meta: { status: S; workerOffline?: string } | undefined): S | 'idle' | undefined {
   if (!meta) return undefined
   return meta.workerOffline !== undefined ? 'idle' : meta.status
+}
+
+/**
+ * Whether this window can attach (or re-attach) worker servers: the app can, its main holding a
+ * connection to each server; the web client can't (a page has one server, and no token for another).
+ */
+export function canAttachWorkers(ownEntryId: string): boolean {
+  return ownEntryId !== WEB_ENTRY_ID
 }
 
 export interface WorkerCandidate {

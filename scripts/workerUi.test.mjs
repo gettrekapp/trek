@@ -151,3 +151,11 @@ test("shownStatus: an offline worker's session shows as idle (not running here n
   assert.equal(shownStatus({ status: 'exited' }), 'exited')
   assert.equal(shownStatus(undefined), undefined)
 })
+
+test('canAttachWorkers: not in the web client (its one entry is the page\'s server); in the app, yes', async () => {
+  const { canAttachWorkers } = await import('../src/renderer/src/v2/workers.ts')
+  const { WEB_ENTRY_ID } = await import('../src/web/webApi.ts')
+  assert.equal(canAttachWorkers(WEB_ENTRY_ID), false)
+  assert.equal(canAttachWorkers('3f1c-uuid'), true)
+  assert.equal(canAttachWorkers('local'), true)
+})

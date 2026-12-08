@@ -3,6 +3,9 @@ import type { ConnectionStatus } from './client/connection.ts'
 import type { LocalServerStatus } from './types.ts'
 import type { PhoneAccess } from './protocolV2.ts'
 
+/** The web client's one app-server entry: the server that served the page (src/web/webApi.ts) */
+export const WEB_ENTRY_ID = 'web'
+
 /** The synthetic app-server entry's id, for the Local server: recents and open-windows.json are keyed by it. */
 export const LOCAL_ENTRY_ID = 'local'
 
