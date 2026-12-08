@@ -20,6 +20,9 @@ import { spokenText } from '../../../src/shared/plugins/speech.ts'
 import { withTimeout } from './ticketWrites.ts'
 import { findingsReaders, type PrRemote, type TicketRead } from '../../../src/shared/workflows/reads.ts'
 
+/** The failure of a step that needs a read on a server whose env has none */
+export const CANT_READ = "this server can't read tickets or pull requests"
+
 export interface WorkflowEnv {
   now(): number
   call(projectId: string, method: string, params: Record<string, unknown>, reason: string): Promise<unknown>
@@ -1059,7 +1062,7 @@ export const NODE_HANDLERS: Record<NodeKind, NodeHandler> = {
     run: async (ctx) => {
       const ticket = ctx.env.parseTicket(ctx.project.id, nonEmpty(renderTemplate(str(ctx.node.config.ticket), ctx.values).trim(), 'Ticket'))
       const read = ctx.env.reads?.ticket
-      if (!read) throw new StepError("this server can't read tickets")
+      if (!read) throw new StepError(CANT_READ)
       const details = await read(ctx.project.id, ticket, ctx.signal)
       return { port: 'next', inputs: { ticket }, outputs: { ...details, id: ticket } }
     }

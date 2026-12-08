@@ -682,7 +682,7 @@ test('action.readTicket: an empty ticket, a failed read and a server without rea
   const { env } = fakeEnv()
   const node = (ticket) => ({ id: 'read1', kind: 'action.readTicket', config: { ticket } })
   await assert.rejects(NODE_HANDLERS['action.readTicket'].run(ctxOf(node('  '), env)), /Ticket is empty in this run/)
-  await assert.rejects(NODE_HANDLERS['action.readTicket'].run(ctxOf(node('ENG-7'), env)), /this server can't read tickets/)
+  await assert.rejects(NODE_HANDLERS['action.readTicket'].run(ctxOf(node('ENG-7'), env)), /this server can't read tickets or pull requests/)
   env.reads = { ticket: async () => { throw new Error("Couldn't read ENG-7: Linear can't see it") } }
   await assert.rejects(NODE_HANDLERS['action.readTicket'].run(ctxOf(node('ENG-7'), env)), { message: "Couldn't read ENG-7: Linear can't see it" })
 })

@@ -534,6 +534,10 @@ export const MAX_RUN_NOTES = 20
 export const MAX_RUN_NOTE = 500
 /** Ended runs kept per workflow */
 export const MAX_KEPT_RUNS = 50
+/** Read ticket: the most characters of a ticket's description a read keeps (the run record stores it); cut with a note */
+export const MAX_TICKET_DESCRIPTION = 20_000
+/** Read ticket: the most pull requests of a ticket a read keeps */
+export const MAX_TICKET_PRS = 50
 /** Shell output kept per stream per step, in bytes (UTF-8) */
 export const MAX_SHELL_OUTPUT = 64 * 1024
 /** A Decide option's or level's key (it is also the step's port) */

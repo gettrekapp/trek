@@ -1,6 +1,7 @@
 // scripts/workflowReads.test.mjs — Workflows W5: which steps read their ticket or PR, and the PR's values.
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { MAX_TICKET_DESCRIPTION } from '../src/shared/model/workflows.ts'
 import { remoteReads, prRemote, pickPr, ticketRead } from '../src/shared/workflows/reads.ts'
 import { remoteRoot, baseScope, typeAt } from '../src/shared/workflows/properties.ts'
 import { checkExpr } from '../src/shared/workflows/expr.ts'
@@ -104,6 +105,19 @@ test('ticketRead: malformed new fields from a plugin fall back, never throw', ()
   const r = ticketRead({ ...D, branchName: 7, url: '', pullRequests: [{ url: 'u', state: 'weird' }, null, { url: 3 }, { url: 'u', state: 'open' }] }, 'https://f')
   assert.deepEqual([r.branchName, r.url], ['', 'https://f'])
   assert.deepEqual(r.pullRequests, [{ url: 'u', state: 'unknown' }], 'bad entries dropped, a state it does not know is unknown, the same URL once')
+})
+
+test('ticketRead: only the known fields, typed; description and PR list capped', () => {
+  const r = ticketRead({ ...D, title: 5, description: 'x'.repeat(MAX_TICKET_DESCRIPTION + 10), assignee: 4, labels: ['a', 3, null, 'b'], secret: 'token', extra: { a: 1 } }, null)
+  assert.equal(r.secret, undefined)
+  assert.equal(r.extra, undefined)
+  assert.deepEqual([r.title, r.assignee, r.labels], ['', null, ['a', 'b']])
+  assert.equal(r.description.length, MAX_TICKET_DESCRIPTION + '…(truncated)'.length)
+  assert.ok(r.description.endsWith('…(truncated)'))
+  assert.deepEqual(Object.keys(ticketRead(D, null)).sort(), ['assignedToMe', 'assignee', 'branchName', 'description', 'labels', 'pr', 'prCount', 'priority', 'pullRequests', 'status', 'statusKind', 'title', 'url'])
+  const many = Array.from({ length: 80 }, (_, i) => ({ url: `https://github.com/o/r/pull/${i}`, state: 'open' }))
+  const m = ticketRead({ ...D, pullRequests: many }, null)
+  assert.deepEqual([m.pullRequests.length, m.prCount], [50, 50])
 })
 
 test('the scope types the Read ticket fields on ticket.*', () => {
