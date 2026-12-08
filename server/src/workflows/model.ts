@@ -71,11 +71,18 @@ function checkInputDef(raw: unknown, i: number): WorkflowInput {
 function checkSettings(raw: unknown): WorkflowSettings {
   if (!isRecord(raw)) throw bad('settings must be an object')
   if (raw.concurrency !== 'parallel' && raw.concurrency !== 'skip' && raw.concurrency !== 'queue') throw bad('settings.concurrency must be parallel, skip or queue')
+  const out: WorkflowSettings = { concurrency: raw.concurrency }
   const provider = raw.decideProvider
-  if (provider === undefined) return { concurrency: raw.concurrency }
-  if (provider !== 'auto' && provider !== 'jev' && provider !== 'agent') throw bad('settings.decideProvider must be auto, jev or agent')
-  // Kept as given and absent when absent: an unchanged save of a workflow from before W2a changes nothing
-  return { concurrency: raw.concurrency, decideProvider: provider }
+  if (provider !== undefined) {
+    if (provider !== 'auto' && provider !== 'jev' && provider !== 'agent') throw bad('settings.decideProvider must be auto, jev or agent')
+    // Kept as given and absent when absent: an unchanged save of a workflow from before W2a changes nothing
+    out.decideProvider = provider
+  }
+  if (raw.stepApproval !== undefined) {
+    if (typeof raw.stepApproval !== 'boolean') throw bad('settings.stepApproval must be true or false')
+    out.stepApproval = raw.stepApproval
+  }
+  return out
 }
 
 const list = <T>(raw: unknown, field: string, max: number, check: (v: unknown, i: number) => T): T[] => {
