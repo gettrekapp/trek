@@ -277,3 +277,18 @@ export function requestAnswerLabel(run: Pick<WorkflowRun, 'snapshot'>, row: Pick
   // Trimmed, as the step trims the labels it waits with
   return requestOptions(node.config).find((o) => o.key === key)?.label.trim() || null
 }
+
+/** The run Runs mode shows: the one chosen (a row clicked, a notification, the Run dialog), else the newest; null with no runs or while the list loads */
+export function runToShow(chosen: string | null, runs: readonly { id: string }[] | null): string | null {
+  return chosen ?? runs?.[0]?.id ?? null
+}
+
+/** A step's record starts unfolded when its card is picked, when it is the run's last, or when it did anything but succeed */
+export function stepRecordOpen(status: string, picked: boolean, last: boolean): boolean {
+  return picked || last || status !== 'succeeded'
+}
+
+/** On a run of another version than the workflow has now; null when they match */
+export function runVersionLabel(runVersion: number, currentVersion: number): string | null {
+  return runVersion === currentVersion ? null : `version ${runVersion}, current is ${currentVersion}`
+}

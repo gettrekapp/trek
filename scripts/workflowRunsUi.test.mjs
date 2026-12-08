@@ -3,7 +3,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readsText } from '../src/shared/workflows/runs.ts'
 import { runGraphHeight, RUN_GRAPH_DEFAULT_HEIGHT, RUN_GRAPH_MIN_HEIGHT } from '../src/renderer/src/workflowRuns.ts'
-import { answerErrorText, answeredByText, byLabel, cancelledByText, decisionBars, decisionConfidenceLine, decisionProviderLine, decisionUsageText, runDuration, runFollowKey, runsListKey, requestAnswerLabel, requestWait, stepRows, subjectLabel, subjectWorktree, valueText } from '../src/renderer/src/workflowRuns.ts'
+import { answerErrorText, answeredByText, byLabel, cancelledByText, decisionBars, decisionConfidenceLine, decisionProviderLine, decisionUsageText, runDuration, runFollowKey, runsListKey, runToShow, runVersionLabel, stepRecordOpen, requestAnswerLabel, requestWait, stepRows, subjectLabel, subjectWorktree, valueText } from '../src/renderer/src/workflowRuns.ts'
 
 const summary = (over = {}) => ({ id: 'r1', workflowId: 'w', status: 'running', subject: null, by: 'user', startedAt: 1, updatedAt: 5, ...over })
 
@@ -301,4 +301,24 @@ test('summaryOf: lists show a run waiting on its agent as running, on a decision
   assert.equal(summaryOf({ ...run, wait: { kind: 'session', sessionId: 's1', timeoutAt: 9 } }).status, 'running')
   assert.equal(summaryOf({ ...run, wait: { kind: 'decision', question: 'Ship it?', options: [] } }).status, 'waiting')
   assert.equal(summaryOf({ ...run, wait: { kind: 'primary', repositoryId: 'x', queuedAt: 1, timeoutAt: 9 } }).status, 'waiting')
+})
+
+test('runToShow: the chosen run, else the newest listed, else none', () => {
+  assert.equal(runToShow('r9', [{ id: 'r2' }, { id: 'r1' }]), 'r9', 'a chosen run shows even when the list lacks it (a deep link to an old run)')
+  assert.equal(runToShow(null, [{ id: 'r2' }, { id: 'r1' }]), 'r2')
+  assert.equal(runToShow(null, []), null)
+  assert.equal(runToShow(null, null), null, 'the list is still loading')
+})
+
+test('stepRecordOpen: the picked step, the last record, and anything that did not succeed', () => {
+  assert.equal(stepRecordOpen('succeeded', false, false), false)
+  assert.equal(stepRecordOpen('succeeded', true, false), true)
+  assert.equal(stepRecordOpen('succeeded', false, true), true)
+  assert.equal(stepRecordOpen('failed', false, false), true)
+  assert.equal(stepRecordOpen('running', false, false), true)
+})
+
+test('runVersionLabel: only when the run is of another version', () => {
+  assert.equal(runVersionLabel(12, 12), null)
+  assert.equal(runVersionLabel(11, 12), 'version 11, current is 12')
 })
