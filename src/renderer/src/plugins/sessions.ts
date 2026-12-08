@@ -3,13 +3,14 @@
 // something changes). Pure: the window passes in its store's state (tests pass a literal).
 import type { PluginSession, PluginSessionStatus } from '../../../shared/plugins/client.ts'
 import { DEFAULT_AGENT_ID } from '../../../shared/plugins/agents.ts'
+import { shownStatus } from '../v2/workers.ts'
 
 export interface SessionInput {
   /** The project's worktrees in sidebar order */
   worktrees: readonly { id: string; name: string; branch?: string }[]
   /** The Global panel's worktree id (GLOBAL_WORKTREE_ID) */
   globalId: string
-  terminals: Readonly<Record<string, { id: string; worktreeId: string; title: string; status: string; llm?: { provider: string }; context?: { kind: string } }>>
+  terminals: Readonly<Record<string, { id: string; worktreeId: string; title: string; status: string; workerOffline?: string; llm?: { provider: string }; context?: { kind: string } }>>
   terminalOrder: Readonly<Record<string, readonly string[]>>
   decisions: Readonly<Record<string, unknown>>
   activeWorktreeId: string | null
@@ -29,7 +30,8 @@ export function pluginSessions(input: SessionInput): PluginSession[] {
         terminalId: id,
         label: meta.title,
         provider: meta.llm?.provider ?? DEFAULT_AGENT_ID,
-        status: meta.status as PluginSessionStatus,
+        // An offline worker server's session reads idle: not running here now (worker servers).
+        status: shownStatus(meta) as PluginSessionStatus,
         decision: Object.hasOwn(input.decisions, id),
         worktreeId: worktree ? worktree.id : null,
         worktreeName: worktree ? worktree.name : null,
