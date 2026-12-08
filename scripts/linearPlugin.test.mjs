@@ -734,13 +734,30 @@ test('pullRequestsFrom: states Linear may send, and anything else', () => {
   assert.equal(one({ status: 'draft' }), 'open')
   assert.equal(one({ status: 'merged' }), 'merged')
   assert.equal(one({ status: 'closed' }), 'closed')
-  assert.equal(one({ status: 'reviewing' }), 'unknown')
+  assert.equal(one({ status: 'inReview' }), 'open')
+  assert.equal(one({ status: 'approved' }), 'open')
+  assert.equal(one({ status: 'OPEN' }), 'open')
+  assert.equal(one({ status: 'MERGED' }), 'merged')
+  assert.equal(one({ status: 'Closed' }), 'closed')
+  assert.equal(one({ status: '' }), 'unknown')
+  assert.equal(one({}), 'unknown')
+  assert.equal(one({ status: 3 }), 'unknown')
   assert.equal(one(null), 'unknown')
   assert.equal(one('nope'), 'unknown')
   assert.deepEqual(pullRequestsFrom({}), [], 'no attachments')
   assert.deepEqual(pullRequestsFrom({ attachments: { nodes: [{ url: 'https://github.com/o/r/issues/1' }, { url: 'https://github.com/o/r/pull/x' }, null] } }), [], 'only pull request links')
   const noDate = pullRequestsFrom({ attachments: { nodes: [{ url: 'https://github.com/o/r/pull/1' }, { url: 'https://github.com/o/r/pull/2', createdAt: '2026-12-01T00:00:00Z' }] } })
   assert.deepEqual(noDate.map((p) => p.url), ['https://github.com/o/r/pull/2', 'https://github.com/o/r/pull/1'], 'one without a date goes last')
+  const badDate = pullRequestsFrom({ attachments: { nodes: [{ url: 'https://github.com/o/r/pull/1', createdAt: 'garbage' }, { url: 'https://github.com/o/r/pull/2', createdAt: '2026-12-01T00:00:00Z' }] } })
+  assert.deepEqual(badDate.map((p) => p.url), ['https://github.com/o/r/pull/2', 'https://github.com/o/r/pull/1'], 'unparseable createdAt sorts last')
+  const twoUndated = pullRequestsFrom({ attachments: { nodes: [{ url: 'https://github.com/o/r/pull/3' }, { url: 'https://github.com/o/r/pull/4', createdAt: 'x' }, { url: 'https://github.com/o/r/pull/5' }] } })
+  assert.deepEqual(twoUndated.map((p) => p.url), ['https://github.com/o/r/pull/3', 'https://github.com/o/r/pull/4', 'https://github.com/o/r/pull/5'], 'undated entries keep Linear order')
+  const messy = pullRequestsFrom({ attachments: { nodes: [
+    { url: 'http://www.GitHub.com/Own/Repo/pull/5/files', createdAt: '2026-12-02T00:00:00Z', metadata: { status: 'merged' } },
+    { url: 'https://github.com/Own/Repo/pull/5', createdAt: '2026-12-01T00:00:00Z', metadata: { status: 'open' } },
+    { url: 'https://github.com/o/r/pull/6?x=1#y', createdAt: '2026-12-03T00:00:00Z' }
+  ] } })
+  assert.deepEqual(messy, [{ url: 'https://github.com/o/r/pull/6', state: 'unknown' }, { url: 'https://github.com/Own/Repo/pull/5', state: 'merged' }], 'normalized, deduped on the canonical URL, newest kept')
 })
 
 test('detailsOf (W5): an unknown status kind or a failing Linear is UPSTREAM without the key; no key is NOT_CONFIGURED', async (t) => {

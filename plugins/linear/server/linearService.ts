@@ -189,25 +189,33 @@ export function foldStates(states: readonly unknown[]): TicketStatusChoice[] {
     .map((e) => ({ ...e.choice, teams: [...e.choice.teams].sort() }))
 }
 
-/** A GitHub pull request link, as Linear's GitHub attachments carry it */
-const GITHUB_PR_URL = /^https:\/\/github\.com\/[^/]+\/[^/]+\/pull\/\d+(?:[/?#].*)?$/
-/** Linear's GitHub attachment metadata.status → a TicketPullRequest state ('draft' is still open) */
-const PR_STATUS: Record<string, TicketPullRequest['state']> = { open: 'open', draft: 'open', merged: 'merged', closed: 'closed' }
+/** A GitHub pull request link, as Linear's GitHub attachments carry it (host case-insensitive, optional www and trailing path/query/hash) */
+const GITHUB_PR_URL = /^https?:\/\/(?:www\.)?github\.com\/([^/?#]+)\/([^/?#]+)\/pull\/(\d+)(?:[/?#].*)?$/i
 
 /**
- * Read ticket: the issue's GitHub pull request attachments, newest attached first (one without a date last), each URL once
- * (its newest); the state from the attachment's metadata.status, else 'unknown'. Never throws.
+ * Linear's GitHub attachment metadata.status → a TicketPullRequest state. The values Linear sends are unverified (they may include
+ * in review, approved, changes requested, ...), so only merged and closed are recognised as finished and any other non-empty
+ * status is an open pull request; a missing or empty one is 'unknown'. Case-insensitive.
+ */
+function prState(metadata: unknown): TicketPullRequest['state'] {
+  const status = isRecord(metadata) && typeof metadata.status === 'string' ? metadata.status.trim().toLowerCase() : ''
+  return status === 'merged' ? 'merged' : status === 'closed' ? 'closed' : status ? 'open' : 'unknown'
+}
+
+/**
+ * Read ticket: the issue's GitHub pull request attachments, newest attached first (one without a date last), each canonical URL
+ * once (its newest); the state from the attachment's metadata.status (see prState). Never throws.
  */
 export function pullRequestsFrom(issue: Record<string, unknown>): TicketPullRequest[] {
-  const found = nodesOf(issue.attachments)
-    .map((a) => {
-      const url = str(a.url)
-      const meta = isRecord(a.metadata) ? a.metadata : {}
-      const at = Date.parse(str(a.createdAt))
-      return { url, state: PR_STATUS[str(meta.status)] ?? ('unknown' as const), at: Number.isFinite(at) ? at : -Infinity }
-    })
-    .filter((p) => GITHUB_PR_URL.test(p.url))
-    .sort((a, b) => b.at - a.at)
+  const found: { url: string; state: TicketPullRequest['state']; at: number }[] = []
+  for (const a of nodesOf(issue.attachments)) {
+    const m = GITHUB_PR_URL.exec(str(a.url))
+    if (!m) continue
+    const at = Date.parse(str(a.createdAt))
+    found.push({ url: `https://github.com/${m[1]}/${m[2]}/pull/${m[3]}`, state: prState(a.metadata), at: Number.isFinite(at) ? at : -Infinity })
+  }
+  // not b.at - a.at: -Infinity - -Infinity is NaN; equal dates (two undated) compare 0 so the stable sort keeps Linear's order
+  found.sort((a, b) => (a.at === b.at ? 0 : b.at > a.at ? 1 : -1))
   const seen = new Set<string>()
   const out: TicketPullRequest[] = []
   for (const p of found) {
