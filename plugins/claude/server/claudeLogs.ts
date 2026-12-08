@@ -3,6 +3,7 @@
 // changed in the last week. Claude Code writes one line per content block, each with the reply's
 // usage, and copies replies into a resumed session's file: a reply counts once, by message id and
 // request id. Files are read incrementally: a grown file from the last complete line read.
+import type { Stats } from 'node:fs'
 import { open, readdir, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
@@ -71,12 +72,17 @@ export const READ_CHUNK_BYTES = 8 * 1024 * 1024
 /** A line longer than this without a newline makes the file unreadable (skipped) */
 export const MAX_LINE_BYTES = 64 * 1024 * 1024
 
+class LineTooLong extends Error {}
+
 const emptyState = (): FileState => ({ size: 0, mtimeMs: 0, ino: 0, offset: 0, records: [], keys: new Set() })
 
 /** Parses the complete lines from `state.offset` to `size`, in chunks; moves the offset past the last complete line */
 async function readNew(path: string, state: FileState, size: number, chunkBytes: number, maxLine: number): Promise<void> {
   const file = await open(path, 'r')
   try {
+    // parsed aside and copied into the state only when the whole read succeeds
+    const found: ClaudeRecord[] = []
+    const keys = new Set(state.keys)
     let pos = state.offset
     let carry: Buffer = Buffer.alloc(0)
     let consumedTo = state.offset
@@ -95,16 +101,18 @@ async function readNew(path: string, state: FileState, size: number, chunkBytes:
           const r = claudeRecord(l)
           if (!r) continue
           if (r.key !== undefined) {
-            if (state.keys.has(r.key)) continue
-            state.keys.add(r.key)
+            if (keys.has(r.key)) continue
+            keys.add(r.key)
           }
-          state.records.push(r)
+          found.push(r)
         }
         consumedTo = pos - (data.length - last - 1)
         carry = data.subarray(last + 1)
       }
-      if (carry.length > maxLine) throw new Error('line too long')
+      if (carry.length > maxLine) throw new LineTooLong()
     }
+    state.records = state.records.concat(found)
+    state.keys = keys
     state.offset = consumedTo
   } finally {
     await file.close()
@@ -118,6 +126,8 @@ export interface ClaudeLogScanner {
    * fills the cache for the next.
    */
   scan(now: number): Promise<ClaudeLogScan>
+  /** Files opened for reading so far (for tests) */
+  fileReads(): number
   /** Records held in memory (for tests) */
   cachedRecords(): number
 }
@@ -131,6 +141,9 @@ export function createClaudeLogScanner(root: () => string = () => claudeProjects
   const chunkBytes = options.chunkBytes ?? READ_CHUNK_BYTES
   const maxLine = options.maxLineBytes ?? MAX_LINE_BYTES
   const files = new Map<string, FileState>()
+  /** Files with a line over the limit: not read again until their size, mtime or inode changes */
+  const stuck = new Map<string, { ino: number; size: number; mtimeMs: number }>()
+  let reads = 0
   let running: Promise<ClaudeLogScan> | undefined
 
   /** Every .jsonl under dir; an unreadable subfolder counts as skipped and the rest carries on */
@@ -140,7 +153,8 @@ export function createClaudeLogScanner(root: () => string = () => claudeProjects
       entries = await readdir(dir, { withFileTypes: true })
     } catch (err) {
       if (top) throw err
-      return 1
+      // gone since the listing: normal session cleanup
+      return (err as NodeJS.ErrnoException)?.code === 'ENOENT' ? 0 : 1
     }
     let skipped = 0
     for (const e of entries) {
@@ -183,23 +197,33 @@ export function createClaudeLogScanner(root: () => string = () => claudeProjects
     }
     const live = new Set<string>()
     for (const path of paths) {
+      let st: Stats | undefined
       try {
-        const st = await stat(path)
+        st = await stat(path)
         if (!st.isFile() || st.mtimeMs < now - WEEK_MS) continue
         live.add(path)
         let state = files.get(path)
+        const s0 = stuck.get(path)
+        if (s0 && s0.ino === st.ino && s0.size === st.size && s0.mtimeMs === st.mtimeMs) {
+          skippedFiles++
+          continue
+        }
+        stuck.delete(path)
         if (state && state.size === st.size && state.mtimeMs === st.mtimeMs && state.ino === st.ino) continue
         if (!state || st.size < state.offset || state.ino !== st.ino) state = emptyState()
+        reads++
         await readNew(path, state, st.size, chunkBytes, maxLine)
         state.size = st.size
         state.mtimeMs = st.mtimeMs
         state.ino = st.ino
         files.set(path, state)
-      } catch {
-        skippedFiles++
+      } catch (err) {
+        if (err instanceof LineTooLong && st) stuck.set(path, { ino: st.ino, size: st.size, mtimeMs: st.mtimeMs })
+        if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') skippedFiles++
       }
     }
     for (const path of [...files.keys()]) if (!live.has(path)) files.delete(path)
+    for (const path of [...stuck.keys()]) if (!live.has(path)) stuck.delete(path)
     // drop what left the week, and the keys with it
     for (const state of files.values()) {
       if (state.records.every((r) => r.at >= now - WEEK_MS)) continue
@@ -214,6 +238,7 @@ export function createClaudeLogScanner(root: () => string = () => claudeProjects
       if (!running) running = run(now).finally(() => { running = undefined })
       return running
     },
+    fileReads: () => reads,
     cachedRecords: () => [...files.values()].reduce((n, f) => n + f.records.length, 0)
   }
 }

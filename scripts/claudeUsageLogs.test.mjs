@@ -139,8 +139,48 @@ test('scan: an unreadable subfolder is one skipped; the others are counted', { s
   try {
     const got = await createClaudeLogScanner(() => root).scan(NOW)
     assert.equal(got.records.length, 1)
-    assert.ok(got.skippedFiles >= 1)
+    assert.equal(got.skippedFiles, 1)
   } finally {
     chmodSync(join(root, 'locked'), 0o755)
   }
+}))
+
+const keyless = () => JSON.stringify({ type: 'assistant', timestamp: '2026-12-08T11:00:00.000Z', message: { model: 'claude-opus-5-5', usage: { input_tokens: 1 } } }) + '\n'
+
+test('scan: a failed read commits nothing, so a keyless record is not added again', withRoot(async (root) => {
+  mkdirSync(join(root, 'p'), { recursive: true })
+  const f = join(root, 'p', 'a.jsonl')
+  writeFileSync(f, keyless())
+  const scanner = createClaudeLogScanner(() => root, { chunkBytes: 50, maxLineBytes: 200 })
+  assert.equal((await scanner.scan(NOW)).records.length, 1)
+  appendFileSync(f, keyless() + 'x'.repeat(500))
+  for (let i = 0; i < 3; i++) {
+    const got = await scanner.scan(NOW)
+    assert.equal(got.records.length, 1)
+    assert.equal(scanner.cachedRecords(), 1)
+    appendFileSync(f, 'x') // the file changes, so it is tried again
+  }
+}))
+
+test('scan: a stuck file is not read again until it changes', withRoot(async (root) => {
+  mkdirSync(join(root, 'p'), { recursive: true })
+  const f = join(root, 'p', 'big.jsonl')
+  writeFileSync(f, 'x'.repeat(500))
+  const scanner = createClaudeLogScanner(() => root, { chunkBytes: 50, maxLineBytes: 200 })
+  assert.equal((await scanner.scan(NOW)).skippedFiles, 1)
+  assert.equal(scanner.fileReads(), 1)
+  assert.equal((await scanner.scan(NOW)).skippedFiles, 1)
+  assert.equal(scanner.fileReads(), 1)
+  appendFileSync(f, 'y')
+  assert.equal((await scanner.scan(NOW)).skippedFiles, 1)
+  assert.equal(scanner.fileReads(), 2)
+}))
+
+test('scan: a file deleted between listing and reading is silent', withRoot(async (root) => {
+  mkdirSync(join(root, 'p'), { recursive: true })
+  writeFileSync(join(root, 'p', 'a.jsonl'), line())
+  const scanner = createClaudeLogScanner(() => root)
+  await scanner.scan(NOW)
+  rmSync(join(root, 'p'), { recursive: true })
+  assert.deepEqual(await scanner.scan(NOW), { records: [], skippedFiles: 0 })
 }))

@@ -16,7 +16,7 @@ type UsageHook = (config: AgentConfig, signal?: AbortSignal) => Promise<AgentUsa
 
 /** Also behind a provider prefix: 'us.anthropic.claude-…', 'anthropic/claude-…' */
 const isClaude = (model: string): boolean => /(^|[./])claude-/.test(model)
-const skippedNote = (n: number): string | undefined => (n > 0 ? `${n} log file${n === 1 ? '' : 's'} could not be read` : undefined)
+const skippedNote = (n: number): string | undefined => (n > 0 ? `${n} log location${n === 1 ? '' : 's'} could not be read` : undefined)
 const joined = (...notes: (string | undefined)[]): { note?: string } => {
   const note = notes.filter(Boolean).join(' · ')
   return note ? { note } : {}

@@ -23,8 +23,8 @@ test('claude: claude-* models and the plan limits; local: the other models, no l
 
 test('notes: the limits note and unreadable files, joined', async () => {
   const hooks = claudeUsageHooks({ scanner: scanner([], 2), limits: async () => ({ limits: [], note: 'Open Claude Code to refresh its sign-in' }), now: () => NOW })
-  assert.equal((await hooks.claude({ server: {}, project: {} })).note, 'Open Claude Code to refresh its sign-in · 2 log files could not be read')
-  assert.equal((await hooks.local({ server: {}, project: {} })).note, '2 log files could not be read')
+  assert.equal((await hooks.claude({ server: {}, project: {} })).note, 'Open Claude Code to refresh its sign-in · 2 log locations could not be read')
+  assert.equal((await hooks.local({ server: {}, project: {} })).note, '2 log locations could not be read')
 })
 
 test('the plugin offers usage on Claude and Local', () => {
