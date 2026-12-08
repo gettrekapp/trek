@@ -2,7 +2,9 @@
 // changed in the last week: each `token_count` event's last_token_usage with the model of the
 // `turn_context` before it, and the newest event's rate_limits (primary and secondary windows).
 // Codex's input count includes cached input: that part is a cache read. Not yet checked against a
-// real Codex install (2026-12-08): the parser skips what it does not recognise.
+// real Codex install (2026-12-08): the parser skips what it does not recognise. Also unverified:
+// whether output_tokens already includes reasoning_output_tokens, and whether a resumed or forked
+// session replays earlier token_count events into its new file (that would double-count across files).
 import { readFile, readdir, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { AgentConfig, AgentUsage, AgentUsageLimit } from '../../../src/shared/plugins/agents.ts'
@@ -10,7 +12,7 @@ import { WEEK_MS, summarizeUsage, type UsageRecord } from '../../../src/shared/a
 import { codexSessionsRoot } from './discovery.ts'
 
 const num = (x: unknown): number | undefined => (typeof x === 'number' && Number.isFinite(x) ? x : undefined)
-const count = (x: unknown): number => Math.max(0, num(x) ?? 0)
+const nonNegative = (x: unknown): number => Math.max(0, num(x) ?? 0)
 
 export function windowLabel(minutes: number | undefined): string {
   if (minutes === undefined) return 'Limit'
@@ -29,13 +31,13 @@ export function codexLimit(w: unknown, at: number): AgentUsageLimit | null {
   if (used === undefined) return null
   const minutes = num(v.window_minutes)
   let reset: number | undefined
-  if (typeof v.resets_at === 'number') reset = v.resets_at * 1000
+  if (typeof v.resets_at === 'number') reset = v.resets_at > 1e11 ? v.resets_at : v.resets_at * 1000
   else if (typeof v.resets_at === 'string') reset = Date.parse(v.resets_at)
   else if (num(v.resets_in_seconds) !== undefined) reset = at + (v.resets_in_seconds as number) * 1000
   return {
     label: windowLabel(minutes),
     usedPercent: used,
-    ...(reset !== undefined && Number.isFinite(reset) ? { resetsAt: new Date(reset).toISOString() } : {}),
+    ...(reset !== undefined && Number.isFinite(reset) && Math.abs(reset) <= 8.64e15 ? { resetsAt: new Date(reset).toISOString() } : {}),
     ...(minutes && minutes > 0 ? { windowMs: minutes * 60_000 } : {})
   }
 }
@@ -66,8 +68,12 @@ export function parseCodexRollout(text: string): CodexRollout {
     const u = info?.last_token_usage
     const total = num(info?.total_token_usage?.total_tokens)
     if (u && (total === undefined || total !== lastTotal)) {
-      const cached = count(u.cached_input_tokens)
-      records.push({ at, model, input: Math.max(0, count(u.input_tokens) - cached), output: count(u.output_tokens), cacheWrite: 0, cacheRead: cached })
+      const cached = nonNegative(u.cached_input_tokens)
+      if (cached === 0 && nonNegative(u.input_tokens) === 0 && nonNegative(u.output_tokens) === 0) {
+        if (total !== undefined) lastTotal = total
+        continue
+      }
+      records.push({ at, model, input: Math.max(0, nonNegative(u.input_tokens) - cached), output: nonNegative(u.output_tokens), cacheWrite: 0, cacheRead: cached })
     }
     if (total !== undefined) lastTotal = total
     const rl = v.payload.rate_limits
@@ -79,6 +85,26 @@ export function parseCodexRollout(text: string): CodexRollout {
   return { records, ...(limits ? { limits } : {}) }
 }
 
+const DAY_MS = 86_400_000
+
+/** When the date folder named by `parts` (YYYY, YYYY/MM, YYYY/MM/DD) ends; Infinity for any other folder, which is walked */
+function dateFolderEnd(parts: string[]): number {
+  const [y, m, d] = parts
+  if (parts.length > 3 || !/^\d{4}$/.test(y)) return Infinity
+  if (parts.length === 1) return Date.UTC(+y + 1, 0, 1)
+  if (!/^\d{2}$/.test(m) || +m < 1 || +m > 12) return Infinity
+  if (parts.length === 2) return Date.UTC(+y, +m, 1)
+  if (!/^\d{2}$/.test(d)) return Infinity
+  return Date.UTC(+y, +m - 1, +d + 1)
+}
+
+/** A limit that has reset, whose window has ended, or (with neither known) whose event is over 5 hours old */
+function staleLimit(l: AgentUsageLimit, at: number, now: number): boolean {
+  if (l.resetsAt !== undefined) return Date.parse(l.resetsAt) <= now
+  if (l.windowMs !== undefined) return at + l.windowMs <= now
+  return at + 5 * 3_600_000 <= now
+}
+
 export interface CodexScan {
   records: UsageRecord[]
   limits: AgentUsageLimit[]
@@ -86,7 +112,7 @@ export interface CodexScan {
 }
 
 /** A rollout bigger than this is not read (counted as skipped) */
-export const MAX_ROLLOUT_BYTES = 256 * 1024 * 1024
+export const MAX_ROLLOUT_BYTES = 64 * 1024 * 1024
 
 interface CachedRollout {
   size: number
@@ -103,20 +129,23 @@ export function createCodexScanner(
   const files = new Map<string, CachedRollout>()
   let running: Promise<CodexScan> | undefined
 
-  /** The .jsonl files under `dir`; an unreadable folder is one skipped file */
-  async function walk(dir: string, out: string[], top: boolean): Promise<number> {
+  /** The .jsonl files under `dir` (`parts`: the YYYY/MM/DD names above it); an unreadable folder is one skipped file */
+  async function walk(dir: string, out: string[], parts: string[], now: number): Promise<number> {
     let entries
     try {
       entries = await readdir(dir, { withFileTypes: true })
     } catch (err) {
-      if (top) throw err
-      return 1
+      if (parts.length === 0) throw err
+      return (err as NodeJS.ErrnoException)?.code === 'ENOENT' ? 0 : 1
     }
     let skipped = 0
     for (const entry of entries) {
       const path = join(dir, entry.name)
-      if (entry.isDirectory()) skipped += await walk(path, out, false)
-      else if (entry.isFile() && entry.name.endsWith('.jsonl')) out.push(path)
+      if (entry.isDirectory()) {
+        const next = [...parts, entry.name]
+        if (dateFolderEnd(next) < now - WEEK_MS - DAY_MS) continue
+        skipped += await walk(path, out, next, now)
+      } else if (entry.isFile() && entry.name.endsWith('.jsonl')) out.push(path)
     }
     return skipped
   }
@@ -132,14 +161,14 @@ export function createCodexScanner(
       const l = entry.parsed.limits
       if (l && (!newest || l.at > newest.at)) newest = l
     }
-    return { records, limits: newest?.limits ?? [], skippedFiles }
+    return { records, limits: (newest?.limits ?? []).filter((l) => !staleLimit(l, newest!.at, now)), skippedFiles }
   }
 
   async function run(now: number): Promise<CodexScan> {
     const paths: string[] = []
     let skippedFiles: number
     try {
-      skippedFiles = await walk(root(), paths, true)
+      skippedFiles = await walk(root(), paths, [], now)
     } catch (err) {
       if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') {
         files.clear()
@@ -160,8 +189,8 @@ export function createCodexScanner(
         const kept = files.get(path)
         if (kept && kept.size === st.size && kept.mtimeMs === st.mtimeMs && kept.ino === st.ino) continue
         files.set(path, { size: st.size, mtimeMs: st.mtimeMs, ino: st.ino, parsed: parseCodexRollout(await readFile(path, 'utf8')) })
-      } catch {
-        skippedFiles++
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') skippedFiles++
       }
     }
     for (const path of [...files.keys()]) if (!live.has(path)) files.delete(path)
@@ -183,7 +212,7 @@ export function codexUsageHook(scanner = createCodexScanner(), now: () => number
     return {
       limits: scan.limits,
       ...summarizeUsage(scan.records, scan.limits, now()),
-      ...(n > 0 ? { note: `${n} log file${n === 1 ? '' : 's'} could not be read` } : {})
+      ...(n > 0 ? { note: `${n} log location${n === 1 ? '' : 's'} could not be read` } : {})
     }
   }
 }

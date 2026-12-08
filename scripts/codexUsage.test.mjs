@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import { chmodSync, mkdirSync, mkdtempSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { codexLimit, createCodexScanner, parseCodexRollout, windowLabel } from '../plugins/codex/server/usage.ts'
+import { codexLimit, codexUsageHook, createCodexScanner, parseCodexRollout, windowLabel } from '../plugins/codex/server/usage.ts'
 import { codexServerPlugin } from '../plugins/codex/server/index.ts'
 import { removeDir } from './testPlatform.mjs'
 
@@ -52,8 +52,8 @@ test('scan: rollouts in the last week, the newest limits across files', async ()
   const root = mkdtempSync(join(tmpdir(), 'codex-usage-'))
   try {
     mkdirSync(join(root, '2026', '12', '08'), { recursive: true })
-    writeFileSync(join(root, '2026', '12', '08', 'rollout-a.jsonl'), [ctx(60, 'gpt-5'), tokens(59, { input_tokens: 1, output_tokens: 1 }, 2, { primary: { used_percent: 50, window_minutes: 300, resets_in_seconds: 60 } })].join('\n'))
-    writeFileSync(join(root, '2026', '12', '08', 'rollout-b.jsonl'), [ctx(10, 'gpt-5'), tokens(9, { input_tokens: 2, output_tokens: 2 }, 4, { primary: { used_percent: 55, window_minutes: 300, resets_in_seconds: 60 } })].join('\n'))
+    writeFileSync(join(root, '2026', '12', '08', 'rollout-a.jsonl'), [ctx(60, 'gpt-5'), tokens(59, { input_tokens: 1, output_tokens: 1 }, 2, { primary: { used_percent: 50, window_minutes: 300, resets_in_seconds: 36000 } })].join('\n'))
+    writeFileSync(join(root, '2026', '12', '08', 'rollout-b.jsonl'), [ctx(10, 'gpt-5'), tokens(9, { input_tokens: 2, output_tokens: 2 }, 4, { primary: { used_percent: 55, window_minutes: 300, resets_in_seconds: 36000 } })].join('\n'))
     const scan = await createCodexScanner(() => root).scan(NOW)
     assert.equal(scan.records.length, 2)
     assert.equal(scan.limits[0].usedPercent, 55)
@@ -71,7 +71,7 @@ test('the plugin offers usage on Codex', () => {
 const withRoot = async (fn) => {
   const root = mkdtempSync(join(tmpdir(), 'codex-usage-'))
   try {
-    await fn(root)
+    return await fn(root)
   } finally {
     removeDir(root)
   }
@@ -143,4 +143,64 @@ test('scan: concurrent calls share one run', async () => {
     assert.equal(a, b)
     assert.equal(reads, 1)
   })
+})
+
+test('codexLimit: an unusable reset is left out, never thrown; a number above 1e11 is milliseconds', () => {
+  const t = Date.parse(at(0))
+  assert.equal('resetsAt' in codexLimit({ used_percent: 1, resets_at: 1e300 }, t), false)
+  assert.equal('resetsAt' in codexLimit({ used_percent: 1, resets_in_seconds: 1e300 }, t), false)
+  assert.equal(codexLimit({ used_percent: 1, resets_at: t + 60_000 }, t).resetsAt, new Date(t + 60_000).toISOString())
+})
+
+test('scan: stale limits are dropped (reset passed; no reset and window over; neither and older than 5 hours)', async () => {
+  const run = async (rl, min) =>
+    withRoot(async (root) => {
+      writeFileSync(join(root, 'a.jsonl'), [ctx(min + 1, 'gpt-5'), tokens(min, { input_tokens: 1, output_tokens: 1 }, 2, { primary: rl })].join('\n'))
+      return (await createCodexScanner(() => root).scan(NOW)).limits.length
+    })
+  assert.equal(await run({ used_percent: 5, window_minutes: 300, resets_in_seconds: 60 }, 10), 0) // reset was 9 minutes ago
+  assert.equal(await run({ used_percent: 5, window_minutes: 300, resets_in_seconds: 3600 }, 10), 1)
+  assert.equal(await run({ used_percent: 5, window_minutes: 60 }, 90), 0) // window ended
+  assert.equal(await run({ used_percent: 5, window_minutes: 60 }, 30), 1)
+  assert.equal(await run({ used_percent: 5 }, 6 * 60), 0)
+  assert.equal(await run({ used_percent: 5 }, 60), 1)
+})
+
+test('scan: a file or folder that vanishes between listing and reading is silent', async () => {
+  await withRoot(async (root) => {
+    writeFileSync(join(root, 'a.jsonl'), rollout(10))
+    const scan = await createCodexScanner(() => root).scan(NOW)
+    assert.equal(scan.skippedFiles, 0)
+  })
+})
+
+test('the hook words its note like Claude\'s', async () => {
+  const hook = codexUsageHook({ scan: async () => ({ records: [], limits: [], skippedFiles: 2 }) }, () => NOW)
+  assert.equal((await hook({})).note, '2 log locations could not be read')
+})
+
+test('scan: date folders older than a week are not walked; other names are', async () => {
+  await withRoot(async (root) => {
+    mkdirSync(join(root, '2020', '01', '01'), { recursive: true })
+    writeFileSync(join(root, '2020', '01', '01', 'rollout-old.jsonl'), rollout(10, 9))
+    mkdirSync(join(root, 'misc'), { recursive: true })
+    writeFileSync(join(root, 'misc', 'rollout-x.jsonl'), rollout(10, 3))
+    mkdirSync(join(root, '2026', '12', '07'), { recursive: true })
+    writeFileSync(join(root, '2026', '12', '07', 'rollout-new.jsonl'), rollout(10, 4))
+    mkdirSync(join(root, '2026', '11', '01'), { recursive: true })
+    writeFileSync(join(root, '2026', '11', '01', 'rollout-mid.jsonl'), rollout(10, 5))
+    const scan = await createCodexScanner(() => root).scan(NOW)
+    assert.deepEqual(scan.records.map((r) => r.input).sort(), [3, 4])
+  })
+})
+
+test('parseCodexRollout: all-zero usage is skipped; no total is kept; no turn_context is model unknown; a limits event with a bad timestamp is ignored', () => {
+  const text = [
+    tokens(5, { input_tokens: 0, output_tokens: 0, cached_input_tokens: 0 }, 1),
+    tokens(4, { input_tokens: 3, output_tokens: 1 }, undefined),
+    JSON.stringify({ timestamp: 'nope', type: 'event_msg', payload: { type: 'token_count', info: null, rate_limits: { primary: { used_percent: 9, window_minutes: 300 } } } })
+  ].join('\n')
+  const parsed = parseCodexRollout(text)
+  assert.deepEqual(parsed.records.map((r) => [r.model, r.input, r.output]), [['unknown', 3, 1]])
+  assert.equal(parsed.limits, undefined)
 })
