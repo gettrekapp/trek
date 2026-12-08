@@ -15,7 +15,7 @@ import type { ProjectState } from '../projects/state.ts'
 import type { SecretFile } from '../secrets.ts'
 import type { TerminalSink } from '../sessions/terminalHost.ts'
 import { isRecord } from '../validate.ts'
-import { CREATE_TIMEOUT_MS, REV_WAIT_MS, classify, refusal, rewriteParams } from './forward.ts'
+import { CREATE_TIMEOUT_MS, REV_WAIT_MS, badServer, classify, refusal, rewriteParams } from './forward.ts'
 import type { WorkerLink } from './link.ts'
 import { composeProject, ownershipIndex, type OwnershipIndex } from './overlay.ts'
 import { pickServer, type PlacementCandidate } from './placement.ts'
@@ -291,12 +291,14 @@ export class WorkerHub {
   private routeCreate(projectId: string, p: Record<string, unknown>): Promise<Outcome> | Outcome | undefined {
     const project = this.savedProject(projectId)
     if (!project) return undefined
-    if (p.server !== undefined && typeof p.server !== 'string') return { ok: false, error: { code: 'BAD_REQUEST', message: "server must be 'auto', 'home' or a worker id" } }
+    const bad = badServer(p)
+    if (bad) return bad
     const entries = project.workers ?? []
     if (entries.length === 0 && (p.server === undefined || p.server === 'home')) return undefined
     const repoId = typeof p.repoId === 'string' ? p.repoId : undefined
     let server = (p.server as string | undefined) ?? 'home'
-    if (server === 'auto') server = this.pickFor(projectId, entries, repoId)
+    // A path is on home's machine: Auto keeps it home.
+    if (server === 'auto') server = p.path !== undefined ? 'home' : this.pickFor(projectId, entries, repoId)
     else if (server !== 'home' && !entries.some((w) => w.id === server)) return { ok: false, error: { code: 'NOT_FOUND', message: `no worker ${server} in this project` } }
 
     // One branch, one place: a branch checked out on home or a connected worker is refused elsewhere.
@@ -308,6 +310,7 @@ export class WorkerHub {
     // Home: dispatched as usual; server.ts adds `server: 'home'` to the answer when `server` was given.
     if (server === 'home') return undefined
     if (p.fromPr !== undefined) return refusal('fromPr')
+    if (p.path !== undefined) return refusal('path')
     const link = this.link(projectId, server)
     const view = link?.view()
     if (link?.boundProjectId && view && !view.offline && !(repoId !== undefined && Object.hasOwn(view.repoMap, repoId))) {

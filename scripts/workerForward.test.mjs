@@ -7,7 +7,7 @@ import { ClientError } from '../src/shared/client/index.ts'
 import { ProjectState } from '../server/src/projects/state.ts'
 import { TopicHub } from '../server/src/topicHub.ts'
 import { responseRev } from '../server/src/v2.ts'
-import { CREATE_TIMEOUT_MS, FORWARDED, REV_WAIT_MS, classify, homeCreateAnswer, rewriteParams } from '../server/src/workers/forward.ts'
+import { CREATE_TIMEOUT_MS, FORWARDED, REV_WAIT_MS, classify, createWithoutHub, homeCreateAnswer, rewriteParams } from '../server/src/workers/forward.ts'
 import { WorkerHub } from '../server/src/workers/hub.ts'
 import { fakeServer, fakeTimers } from './clientFakes.mjs'
 import { ServerConnection } from '../src/shared/client/connection.ts'
@@ -372,4 +372,27 @@ test("a forwarded worktree.remove's teardown failure keeps tornDown through the 
   sock.fail(req, 'TOOL_ERROR', 'stack down failed', { reason: 'teardown', tornDown: ['Environment x'] })
   assert.deepEqual(await pending, { ok: false, error: { code: 'TOOL_ERROR', message: 'stack down failed', details: { reason: 'teardown', tornDown: ['Environment x'] } } })
   conn.close()
+})
+
+test('worktree.create with path: Auto picks home, a worker target is refused, name still forwards', async () => {
+  const { route, homeRepoId, workerId, link } = setup()
+  assert.equal(route('worktree.create', { repoId: homeRepoId, branch: 'new', createBranch: true, path: '/x/new', server: 'auto' }), undefined)
+  assert.deepEqual(route('worktree.create', { repoId: homeRepoId, branch: 'new', createBranch: true, path: '/x/new', server: workerId }), {
+    ok: false,
+    error: { code: 'BAD_REQUEST', message: 'not available on worker servers yet: path', details: { reason: 'worker' } }
+  })
+  assert.equal(link.calls.length, 0)
+  link.reply = async () => ({ result: { worktreeId: 'nw' } })
+  assert.deepEqual(await route('worktree.create', { repoId: homeRepoId, branch: 'new', createBranch: true, name: 'nf', server: workerId }), { ok: true, result: { worktreeId: 'nw', server: workerId } })
+  assert.equal(link.calls[0].params.name, 'nf')
+})
+
+test('without a hub: a worker id is NOT_FOUND, auto and home are home', () => {
+  assert.deepEqual(createWithoutHub('worktree.create', { projectId: 'p', server: 'k1' }), { ok: false, error: { code: 'NOT_FOUND', message: 'no worker k1 in this project' } })
+  assert.equal(createWithoutHub('worktree.create', { projectId: 'p', server: 7 }).error.code, 'BAD_REQUEST')
+  assert.equal(createWithoutHub('worktree.create', { projectId: 'p', server: 'auto' }), undefined)
+  assert.equal(createWithoutHub('worktree.create', { projectId: 'p', server: 'home' }), undefined)
+  assert.equal(createWithoutHub('worktree.create', { projectId: 'p' }), undefined)
+  assert.equal(createWithoutHub('worktree.load', { server: 'k1' }), undefined)
+  assert.deepEqual(homeCreateAnswer('worktree.create', { server: 'auto' }, false, { ok: true, result: { worktreeId: 'w' } }), { ok: true, result: { worktreeId: 'w', server: 'home' } })
 })

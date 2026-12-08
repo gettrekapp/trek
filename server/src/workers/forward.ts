@@ -89,3 +89,23 @@ export function homeCreateAnswer(method: string, params: unknown, routed: boolea
   if (!outcome.result || typeof outcome.result !== 'object') return outcome
   return { ok: true, result: { ...(outcome.result as object), server: 'home' } }
 }
+
+const BAD_SERVER: Outcome = { ok: false, error: { code: 'BAD_REQUEST', message: "server must be 'auto', 'home' or a worker id" } }
+
+/** `worktree.create`'s `server` must be a string when given. */
+export function badServer(params: Record<string, unknown>): Outcome | undefined {
+  return params.server !== undefined && typeof params.server !== 'string' ? BAD_SERVER : undefined
+}
+
+/**
+ * A server with no worker hub (no serverId) has no workers: a `worktree.create` naming one is
+ * NOT_FOUND; 'auto' and 'home' are home's (undefined: dispatch as usual).
+ */
+export function createWithoutHub(method: string, params: unknown): Outcome | undefined {
+  if (method !== 'worktree.create' || !params || typeof params !== 'object') return undefined
+  const p = params as Record<string, unknown>
+  const bad = badServer(p)
+  if (bad) return bad
+  if (p.server === undefined || p.server === 'auto' || p.server === 'home') return undefined
+  return { ok: false, error: { code: 'NOT_FOUND', message: `no worker ${String(p.server)} in this project` } }
+}

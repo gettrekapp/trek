@@ -74,7 +74,7 @@ import type { WebBundle } from './web/bundle'
 import { moveTransfers, sweepStaleMoveDirs } from './move/transfers.ts'
 import { createSecretFile, secretsPathFor } from './secrets.ts'
 import { WorkerHub } from './workers/hub.ts'
-import { homeCreateAnswer } from './workers/forward.ts'
+import { createWithoutHub, homeCreateAnswer } from './workers/forward.ts'
 import { WorkerLink } from './workers/link.ts'
 import { readOrigin } from './workers/bind.ts'
 import { serverLoad } from './workers/load.ts'
@@ -1075,7 +1075,7 @@ export function startServer(
       // (forwarded, or refused); undefined, synchronously, for home's own. Only wire calls route:
       // MCP tools and workflows dispatch without `workers`, so a worker id there is home's NOT_FOUND
       // (routing them is a later phase).
-      const routed = workers?.route(frame.method, frame.params, terminal)
+      const routed = workers ? workers.route(frame.method, frame.params, terminal) : createWithoutHub(frame.method, frame.params)
       const outcome = routed ?? dispatchV2(frame.method, frame.params, {
         store,
         hub,
