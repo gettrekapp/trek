@@ -16,10 +16,9 @@ import { agentSessionsOf } from '../../../src/shared/workflows/runs.ts'
 import { JEV_NEEDS_KEY, afterJevFailed, agentPrompt, agentRetryPrompt, decideStateOf, fromJev, jevQuestion, parseAgentReply, type DecideAnswer } from '../../../src/shared/workflows/decide.ts'
 import { DEFAULT_AGENT_ID } from '../../../src/shared/plugins/agents.ts'
 import type { DecisionReply, DecisionRequest } from '../../../src/shared/plugins/decisions.ts'
-import type { TicketDetails } from '../../../src/shared/plugins/server.ts'
 import { spokenText } from '../../../src/shared/plugins/speech.ts'
 import { withTimeout } from './ticketWrites.ts'
-import { findingsReaders, type PrRemote } from '../../../src/shared/workflows/reads.ts'
+import { findingsReaders, type PrRemote, type TicketRead } from '../../../src/shared/workflows/reads.ts'
 
 export interface WorkflowEnv {
   now(): number
@@ -103,7 +102,7 @@ export interface WorkflowEnv {
    * this env can't read (a step that needs one fails). Each rejects with the step error's text; a cancel with its reason.
    */
   reads?: {
-    ticket(projectId: string, ticketId: string, signal?: AbortSignal): Promise<TicketDetails>
+    ticket(projectId: string, ticketId: string, signal?: AbortSignal): Promise<TicketRead>
     pr(projectId: string, url: string, signal?: AbortSignal): Promise<PrRemote>
   }
   /** Records a worktree history line as Trek with the run's reason (W3b: what a write step changed); never throws */

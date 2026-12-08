@@ -2,8 +2,7 @@
 // src/shared/workflows/properties.ts's base scope), from the project as it is now.
 import type { Project } from '../../../src/shared/model/types'
 import type { RunTask, WorkflowRun } from '../../../src/shared/model/workflows.ts'
-import type { TicketDetails } from '../../../src/shared/plugins/server.ts'
-import type { PrRemote } from '../../../src/shared/workflows/reads.ts'
+import type { PrRemote, TicketRead } from '../../../src/shared/workflows/reads.ts'
 import { FINDING_STEPS, findingsAt } from '../../../src/shared/workflows/findings.ts'
 
 export function subjectWorktree(project: Project, subject: WorkflowRun['subject']) {
@@ -28,7 +27,7 @@ function triggerValues(t: WorkflowRun['trigger']): { trigger: Record<string, unk
  * or PR link each was read for (a root relinked meanwhile keeps only its local fields)
  */
 export interface RemoteValues {
-  ticket?: { id: string; details: TicketDetails }
+  ticket?: { id: string; details: TicketRead }
   pr?: { url: string; details: PrRemote }
 }
 

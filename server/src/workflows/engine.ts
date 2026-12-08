@@ -17,8 +17,7 @@ import { linkedOf, runValues, subjectWorktree, type RemoteValues } from './value
 import { remoteReads } from '../../../src/shared/workflows/reads.ts'
 import { agentSessionsOf, shownRunStatus } from '../../../src/shared/workflows/runs.ts'
 import { recordWorkflowRun } from './history.ts'
-import type { TicketDetails } from '../../../src/shared/plugins/server.ts'
-import type { PrRemote } from '../../../src/shared/workflows/reads.ts'
+import type { PrRemote, TicketRead } from '../../../src/shared/workflows/reads.ts'
 
 export interface EngineTimers {
   set(fn: () => void, ms: number): unknown
@@ -1216,7 +1215,7 @@ interface Cached<T> {
 }
 interface ReadCache {
   projectId: string
-  ticket?: Cached<TicketDetails>
+  ticket?: Cached<TicketRead>
   pr?: Cached<PrRemote>
 }
 
