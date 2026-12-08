@@ -55,6 +55,9 @@ interface Props {
   refs?: WorkflowRefs
 }
 
+/** How the canvas fits its steps when it opens (and when its owner fits it again) */
+export const CANVAS_FIT = { padding: 0.2, maxZoom: 1 } as const
+
 export function WorkflowCanvas({ graph, problems, readOnly, visible, focus, onSelect, onChange, onPaneDoubleClick, onDropKind, containerRef, refs }: Props): React.JSX.Element {
   const [nodes, setNodes, onNodesChange] = useNodesState<StepNode>([])
   const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>([])
@@ -180,7 +183,7 @@ export function WorkflowCanvas({ graph, problems, readOnly, visible, focus, onSe
         deleteKeyCode={readOnly || !visible ? null : DELETE_KEYS}
         zoomOnDoubleClick={false}
         fitView
-        fitViewOptions={{ padding: 0.2, maxZoom: 1 }}
+        fitViewOptions={CANVAS_FIT}
         minZoom={0.2}
         maxZoom={1.5}
       >

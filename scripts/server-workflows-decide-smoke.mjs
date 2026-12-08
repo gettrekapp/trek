@@ -274,7 +274,7 @@ try {
   const stored = async () => (await project()).workflows?.[0] ?? null
   check('New saves a workflow', await until(async () => (await stored())?.name ?? null, 'New workflow'), 'New workflow')
   check('…off until it is turned on', (await stored())?.enabled ?? null, false)
-  await panel.locator('.settings-tab:text-is("Editor")').click()
+  await panel.locator('.wf-mode button[data-mode="edit"]').click()
   const canvas = panel.locator('.wf-canvas')
   const inspector = panel.locator('.wf-inspector')
   const card = (id) => canvas.locator(`.wf-node[data-step="${id}"]`)
@@ -362,7 +362,7 @@ try {
     await until(async () => [await edgeTo('trigger-next'), await edgeTo('decide1-bug'), await edgeTo('decide1-feature'), await edgeTo('tag1-next'), await edgeTo('tag2-next')], ['decide1', 'tag1', 'tag2', 'end', 'end']),
     ['decide1', 'tag1', 'tag2', 'end', 'end']
   )
-  check('an unconnected low_confidence is no problem: the strip is clear', await until(() => panel.locator('.wf-strip.ok').count(), 1), 1)
+  check('an unconnected low_confidence is no problem: the status pill is clear', await until(() => panel.locator('.wf-status').getAttribute('data-errors'), '0'), '0')
 
   // Renaming a connected option's key moves its connection, then back
   await key1.fill('fix')
@@ -379,10 +379,10 @@ try {
 
   // ---- 5. Run 1: Jev answers bug -----------------------------------------------------------------------------
 
-  await panel.locator('.wf-strip button:has-text("Turn it on")').click()
-  check('Turn it on enables it', await until(async () => (await stored())?.enabled ?? null, true), true)
+  await panel.locator('.wf-toolbar .plugin-switch').click()
+  check('the toolbar switch enables it', await until(async () => (await stored())?.enabled ?? null, true), true)
   const runIt = async () => {
-    await panel.locator('.automation-actions button:has-text("Run…")').click()
+    await panel.locator('.wf-toolbar-run').click()
     const dialog = win.locator('.workflow-run-dialog')
     await until(() => dialog.isVisible(), true)
     await dialog.locator('.workflow-run-footer button[type="submit"]').click()
@@ -409,7 +409,7 @@ try {
   // ---- 6. No key: run 2, the agent answers feature -------------------------------------------------------------
 
   await sdk.request('typesafe.clearKey', {})
-  await panel.locator('.settings-tab:text-is("Editor")').click()
+  await panel.locator('.wf-mode button[data-mode="edit"]').click()
   await selectCard('decide1')
   check('the key cleared: Auto goes back to the agent', await until(autoLine, 'Auto uses: Claude (Jev unavailable)'), 'Auto uses: Claude (Jev unavailable)')
   await runIt()

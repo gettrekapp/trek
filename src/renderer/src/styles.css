@@ -6965,22 +6965,13 @@ body.resizing-row {
 .workflow-run-field textarea { min-height: 56px; padding: 6px 8px; border-radius: 7px; border: 1px solid var(--surface); background: var(--bg-lighter); color: var(--text); font: inherit; resize: vertical; }
 .workflow-run-field textarea:focus, .workflow-run-field input[type='datetime-local']:focus { outline: none; border-color: var(--accent); }
 .workflow-run-pinned { font-size: 12.5px; }
-.workflow-next-run, .workflow-trigger-problem { font-size: 12px; overflow-wrap: anywhere; }
+.workflow-trigger-problem { font-size: 12px; overflow-wrap: anywhere; }
 
 /* A step's head in the run view (WorkflowRunsTab.tsx) and the problem lists (WorkflowProblemList.tsx). */
 .workflow-step-head code { font-family: var(--mono); font-size: 12px; color: var(--text-muted); }
 .workflow-problems { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; font-size: 12px; }
 .workflow-warning { color: var(--attention); }
 
-/* The workflow Settings tab (WorkflowSettingsTab.tsx): the automation editor's plain form. */
-.workflow-settings { display: flex; flex-direction: column; gap: 14px; max-width: 720px; --workflow-label: 128px; }
-.workflow-settings .settings-row { align-items: flex-start; gap: 12px; padding: 0; background: none; border: none; border-radius: 0; cursor: default; flex-wrap: wrap; }
-.workflow-settings .settings-name { flex: 0 0 var(--workflow-label); font-weight: 500; font-size: 12.5px; line-height: 28px; color: var(--text-muted); }
-.workflow-settings :is(input[type='text'], select, textarea) { height: 28px; padding: 0 8px; border-radius: 7px; border: 1px solid var(--surface); background: var(--bg-lighter); color: var(--text); font-size: 12.5px; font-family: inherit; color-scheme: dark; }
-.workflow-settings :is(input, select, textarea):focus { outline: none; border-color: var(--accent); }
-.workflow-settings .settings-row > input[type='text'] { flex: 1; min-width: 0; max-width: 360px; }
-.workflow-settings .settings-row > textarea { flex: 1; min-width: 0; height: auto; min-height: 64px; padding: 7px 8px; line-height: 1.5; resize: vertical; }
-.workflow-field-error { margin-top: -8px; padding-left: calc(var(--workflow-label) + 12px); font-size: 12px; }
 .workflow-notice { padding: 8px 12px; border-radius: 8px; background: color-mix(in srgb, var(--attention) 14%, transparent); font-size: 12.5px; }
 .workflow-check { display: inline-flex; align-items: center; gap: 8px; min-height: 28px; font-size: 12.5px; }
 .workflow-choices { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; font-size: 12.5px; line-height: 28px; }
@@ -7038,51 +7029,32 @@ body.resizing-row {
 .workflow-step-field summary { cursor: pointer; color: var(--text-muted); font-size: 12px; }
 
 /* The Workflows page (WorkflowsPanel.tsx): the Automations page's frame; the two panes are .list-detail's. */
-.workflows-panel { position: absolute; inset: 0; flex-direction: column; gap: 12px; padding: 16px; overflow-y: auto; background: var(--bg-darker); }
+.workflows-panel { position: absolute; inset: 0; flex-direction: column; gap: 8px; padding: 12px; overflow: hidden; background: var(--bg-darker); }
 .workflows-panel button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.workflows-panel :is(.ld-row-main, .list-detail-back, .settings-tab):focus-visible { outline-offset: -2px; }
+.workflows-panel :is(.ld-row-main, .list-detail-back):focus-visible { outline-offset: -2px; }
 .workflows-header { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; }
 .workflows-header h2 { margin: 0; }
 .workflows-header .primary, .workflows-empty .primary { padding: 5px 12px; border: 1px solid var(--accent); border-radius: 6px; font-size: 12px; cursor: pointer; }
 .workflows-header .primary { margin-left: auto; }
+/* The body fills the page under the banners; the list and the workspace each scroll inside themselves */
+.workflows-body { flex: 1 1 0; align-items: stretch; gap: 12px; min-height: 0; }
+.workflows-list { display: flex; flex-direction: column; gap: 2px; min-height: 0; overflow-y: auto; }
+.workflows-list .workflows-header { align-items: center; flex-wrap: nowrap; gap: 6px; margin-bottom: 8px; }
+.workflows-list .workflows-header h2 { font-size: 16px; }
+/* No list-detail cap (720px): the canvas needs the width */
+.workflow-detail { gap: 8px; max-width: none; min-height: 0; }
 .workflows-header .primary:disabled, .workflows-empty .primary:disabled { opacity: 0.45; cursor: default; }
 .workflows-offline { font-size: 12px; }
 .workflows-empty { display: flex; flex-direction: column; align-items: flex-start; gap: 10px; max-width: 560px; padding: 24px; border: 1px dashed var(--surface); border-radius: 8px; font-size: 12.5px; line-height: 1.5; }
 .workflows-empty strong { font-size: 14px; }
-.workflows-body { flex: 1 0 auto; }
-.workflows-list { display: flex; flex-direction: column; gap: 2px; }
 .workflows-list .ld-row-main { padding-left: 10px; }
-.workflows-how { margin: 10px 8px 0; font-size: 12px; line-height: 1.5; }
 .workflow-invalid { margin-left: 6px; color: var(--attention); font-size: 11px; }
-/* No list-detail cap (720px): the Editor's canvas sits between the palette and the inspector and needs the width */
-.workflow-detail { gap: 14px; max-width: none; }
-/* The Editor fills the page's height (the problems strip stays above the campsite): panel → body →
-   detail → tab panel → editor, each a flex column that grows; past that the page scrolls. */
-.workflows-body { align-items: stretch; }
-.workflow-tabpanel { display: flex; flex: 1 0 auto; flex-direction: column; min-height: 0; }
-.workflow-tabs { padding: 0; }
-.workflow-confirm { align-self: center; min-width: 0; font-size: 12px; overflow-wrap: anywhere; }
-/* The delete question with a long name: the actions wrap rather than push the title out */
-.workflow-detail .automation-actions { flex: 0 1 auto; flex-wrap: wrap; justify-content: flex-end; min-width: 0; }
 
 /* "Run workflow ▸" folded open in a worktree's "…" menu: its workflows, indented under it. */
 .detail-menu-sub { padding-left: 22px; }
 
-/* ---- Workflows: the Editor tab's canvas ---- */
-.wf-editor { container: wfeditor / inline-size; display: flex; flex: 1 0 auto; flex-direction: column; gap: 8px; min-height: 0; }
-.wf-editor-bar { display: flex; align-items: center; gap: 8px; min-height: 28px; }
-.wf-save-state { margin-left: auto; font-size: 12px; }
+/* ---- Workflows: the editor's canvas ---- */
 .wf-clash { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 12px; border: 1px solid var(--attention); border-radius: 8px; color: var(--attention); background: var(--bg); font-size: 12.5px; }
-.wf-strip { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; padding: 8px 10px; border: 1px solid var(--border-strong); border-radius: 8px; background: var(--bg); font-size: 12px; }
-.wf-strip.ok { color: var(--done-soft); }
-.wf-strip-count { font-weight: 600; }
-.wf-strip-list { display: flex; flex-direction: column; gap: 2px; flex-basis: 100%; max-height: 120px; margin: 0; padding: 0; overflow-y: auto; list-style: none; }
-.wf-strip-item { padding: 2px 4px; border: 0; background: none; color: var(--danger); font-size: 12px; text-align: left; cursor: pointer; }
-.wf-strip-item.warning { color: var(--attention); }
-span.wf-strip-item { cursor: default; }
-.wf-strip-warnings { color: var(--attention); }
-.wf-strip-item code { font-family: var(--mono); }
-.wf-editor-main { position: relative; display: flex; flex: 1 0 440px; gap: 10px; min-height: 440px; }
 .wf-canvas { position: relative; flex: 1; min-width: 0; border: 1px solid var(--border-strong); border-radius: 8px; overflow: hidden; }
 .wf-canvas .react-flow,
 .wf-run-graph .react-flow {
@@ -7157,22 +7129,7 @@ span.wf-strip-item { cursor: default; }
 .wf-run-graph .wf-node:not([class*='status-']) { opacity: 0.45; }
 .wf-run-graph .react-flow__edge:not(.taken) { opacity: 0.35; }
 .wf-run-graph .react-flow__edge.taken .react-flow__edge-path { stroke: var(--done-soft); stroke-width: 2; }
-.wf-inspector { flex: 0 0 300px; min-width: 0; overflow-y: auto; padding: 10px 12px; border: 1px solid var(--border-strong); border-radius: 8px; background: var(--bg); font-size: 12.5px; }
-/* A narrower editor: the palette in rows above the canvas; the canvas and a narrower inspector stay
-   side by side and fill the height (the inspector scrolls inside itself: contain: size keeps its
-   content from stretching the row, and the page) */
-@container wfeditor (max-width: 900px) {
-  .wf-editor-main { display: grid; flex: 1 0 auto; grid-template-columns: minmax(0, 1fr) 260px; grid-template-rows: auto minmax(260px, 1fr); min-height: 0; }
-  .wf-palette { grid-column: 1 / -1; }
-  .wf-inspector { contain: size; }
-  /* In a canvas this small the minimap covers the cards (and their ports) */
-  .wf-canvas .react-flow__minimap { display: none; }
-}
-/* A narrow editor: the inspector under a fixed-height canvas, the page scrolls */
-@container wfeditor (max-width: 640px) {
-  .wf-editor-main { flex: none; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto 440px auto; }
-  .wf-inspector { contain: none; overflow-y: visible; }
-}
+.wf-inspector { min-width: 0; font-size: 12.5px; }
 
 .wf-palette { flex: 0 0 170px; display: flex; flex-direction: column; gap: 10px; min-width: 0; overflow-y: auto; }
 .wf-palette-group { display: flex; flex-direction: column; gap: 4px; }
@@ -7250,7 +7207,6 @@ span.wf-strip-item { cursor: default; }
 .wf-tag-chip.gone { font-style: italic; }
 .wf-tag-chip:disabled { cursor: default; opacity: 0.6; }
 
-.workflow-choices-column { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
 .workflow-choices-hint { font-size: 12px; line-height: 1.4; }
 .wf-agent-choice { margin: 0; padding: 0; border: 0; }
 .wf-field-box { position: relative; }

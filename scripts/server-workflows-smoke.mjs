@@ -8,7 +8,7 @@
 // command → If → Set tag in the UI and runs it on the worktree.
 // Checks: palette click and drag, quick-add, a drag-made connection, the inspector's "Goes to",
 // autocomplete, an inline problem, the If builder, autosave, undo by key, a change from elsewhere
-// shown live, a clash and Use theirs, Turn it on, the run graph's colours and path, the tag set by
+// shown live, a clash and Use theirs, the toolbar's switch, the run graph's colours and path, the tag set by
 // the run, no page errors.
 // W6a (Trek steps), saved and run through the server: Start agent with a session type (its first
 // message and system prompt) → Run quick button in that agent's tab → Custom tags → Speak with no voice
@@ -45,6 +45,14 @@ import { ServerConnection, globalSocketFactory } from '../src/shared/client/inde
 import { closeApp, killIfOurs } from './smokeTeardown.mjs'
 import { fileURLToPath } from 'node:url'
 import { realPath } from '../src/host/pathContainment.ts'
+
+// TREK_SMOKE_SHOTS=<dir>: the page as it stands at a few points, for a look by eye. Off by default.
+const SHOTS = process.env.TREK_SMOKE_SHOTS ?? null
+const shot = async (win, name) => {
+  if (!SHOTS) return
+  mkdirSync(SHOTS, { recursive: true })
+  await win.screenshot({ path: join(SHOTS, `${name}.png`) })
+}
 
 // W6b's section 5 adds about 45 s (two promotes and returns, an agent settling, and a queued run that may wait for the
 // engine's 10 s poll), W7a's section 6 about 15 s (three agents settling, a quick button), W7b's section 7 about 30 s (two
@@ -251,7 +259,22 @@ try {
   const stored = async () => (await project()).workflows?.[0] ?? null
   check('New saves a workflow', await until(async () => (await stored())?.name ?? null, 'New workflow'), 'New workflow')
   check('…off until it is turned on', (await stored())?.enabled ?? null, false)
-  await panel.locator('.settings-tab:text-is("Editor")').click()
+  check('a new workflow opens in Edit', await until(() => panel.locator('.wf-mode button[data-mode="edit"]').getAttribute('aria-pressed'), 'true'), 'true')
+  await shot(win, '1-new-workflow-settings')
+  check('…on its settings, the name focused', await until(() => win.evaluate(() => document.activeElement?.closest('.wf-settings') !== null && document.activeElement?.tagName === 'INPUT'), true), true)
+  check('the page has no tabs', await panel.locator('.settings-tab').count(), 0)
+  const textBox = (l) => l.evaluate((el) => {
+    const range = document.createRange()
+    range.selectNodeContents(el)
+    const r = range.getBoundingClientRect()
+    return { x: r.x, y: r.y, width: r.width, height: r.height }
+  }).catch(() => null)
+  /** Whether a button's box and another element's text overlap (null when either is not on screen) */
+  const overlap = async (a, b) => {
+    const [x, y] = [await a.boundingBox(), await textBox(b)]
+    return x && y ? x.x < y.x + y.width && y.x < x.x + x.width && x.y < y.y + y.height && y.y < x.y + x.height : null
+  }
+  check("the side panel's collapse button is clear of the settings title", await overlap(panel.locator('.wf-side-collapse'), panel.locator('.wf-settings .wf-inspector-title')), false)
   const canvas = panel.locator('.wf-canvas')
   const inspector = panel.locator('.wf-inspector')
   const card = (id) => canvas.locator(`.wf-node[data-step="${id}"]`)
@@ -288,9 +311,52 @@ try {
   check('a palette click adds Run command', await until(() => card('shell1').count(), 1), 1)
   check('…selected in the inspector', await until(() => inspector.locator('.wf-inspector-title').textContent().catch(() => null), 'Run command'), 'Run command')
   check('…saved with its problem, and the workflow stays off', await until(async () => (await stored())?.enabled ?? null, false), false)
-  check('…and the strip says it can’t run', await until(() => panel.locator('.wf-strip .wf-strip-count').textContent().catch(() => null), '1 problem, 1 warning · it can’t run until it is fixed'), '1 problem, 1 warning · it can’t run until it is fixed')
+  check('…and the status pill counts them', await until(() => panel.locator('.wf-status').textContent().catch(() => null), '⚠ 1 problem, 1 warning'), '⚠ 1 problem, 1 warning')
+  await panel.locator('.wf-status').click()
+  check('…and its popover says it can’t run', await until(() => panel.locator('.wf-problems-line').textContent().catch(() => null), 'It can’t run until it is fixed.'), 'It can’t run until it is fixed.')
   check('…with no "turned off" notice, since it was never on', await panel.locator('.workflow-notice').count(), 0)
-  check('the strip lists the problem', await until(async () => (await panel.locator('.wf-strip-item').allTextContents()).some((t) => t.includes('Command is empty')), true), true)
+  check('the popover lists the problem', await until(async () => (await panel.locator('.wf-problem-item').allTextContents()).some((t) => t.includes('Command is empty')), true), true)
+  await shot(win, '2-problems-popover')
+  await win.keyboard.press('Escape')
+  check('Esc closes the popover', await until(() => panel.locator('.wf-problems').count(), 0), 0)
+  check("the side panel's collapse button is clear of Delete step", await overlap(panel.locator('.wf-side-collapse'), inspector.locator('.wf-inspector-delete')), false)
+  // The ⋯ menu: Duplicate and Delete…; a click outside closes it
+  await panel.locator('.wf-toolbar-more').click()
+  check('⋯ opens the menu', await until(() => panel.locator('.wf-menu [data-action]').evaluateAll((els) => els.map((e) => e.getAttribute('data-action'))), ['duplicate', 'delete']), ['duplicate', 'delete'])
+  await panel.locator('.wf-toolbar-name').click()
+  check('…and a click outside closes it', await until(() => panel.locator('.wf-menu').count(), 0), 0)
+  // A click on the canvas closes them too (the canvas keeps its mousedown from bubbling)
+  const emptyCanvas = { position: { x: 30, y: 30 } }
+  await panel.locator('.wf-status').click()
+  check('the popover opens again', await until(() => panel.locator('.wf-problems').count(), 1), 1)
+  await canvas.locator('.react-flow__pane').click(emptyCanvas)
+  check('…and a click on the empty canvas closes it', await until(() => panel.locator('.wf-problems').count(), 0), 0)
+  await panel.locator('.wf-toolbar-more').click()
+  check('the menu opens again', await until(() => panel.locator('.wf-menu').count(), 1), 1)
+  await canvas.locator('.react-flow__pane').click(emptyCanvas)
+  check('…and a click on the empty canvas closes it too', await until(() => panel.locator('.wf-menu').count(), 0), 0)
+  // Esc with the focus inside the menu hands it back to ⋯
+  await panel.locator('.wf-toolbar-more').click()
+  await panel.locator('.wf-menu [data-action="duplicate"]').focus()
+  await win.keyboard.press('Escape')
+  check('Esc closes the menu', await until(() => panel.locator('.wf-menu').count(), 0), 0)
+  check('…and the focus is back on ⋯', await win.evaluate(() => document.activeElement?.classList.contains('wf-toolbar-more') ?? false), true)
+  // A folded side panel unfolds for a step picked on the canvas and for a problem clicked, not for a deselect
+  await panel.locator('.wf-side-collapse').click()
+  check('the side panel folds', await until(() => panel.locator('.wf-side').count(), 0), 0)
+  await card('shell1').click()
+  check('a card clicked while it is folded unfolds it on the step', await until(() => inspector.locator('.wf-inspector-title').textContent().catch(() => null), 'Run command'), 'Run command')
+  check('…the inspector visible', await inspector.isVisible(), true)
+  await panel.locator('.wf-side-collapse').click()
+  check('it folds again', await until(() => panel.locator('.wf-side').count(), 0), 0)
+  await canvas.locator('.react-flow__pane').click(emptyCanvas)
+  await sleep(300)
+  check('a deselect leaves it folded', [await panel.locator('.wf-side').count(), await panel.locator('.wf-side-rail').count()], [0, 1])
+  await panel.locator('.wf-status').click()
+  await panel.locator('button.wf-problem-item', { hasText: 'Command is empty' }).click()
+  check('a problem clicked while it is folded unfolds it on its step', await until(() => inspector.locator('.wf-inspector-title').textContent().catch(() => null), 'Run command'), 'Run command')
+  check('…the inspector visible', await inspector.isVisible(), true)
+  check('…and the layout remembers it unfolded', await win.evaluate(() => JSON.parse(localStorage.getItem('workflowLayout')).panelCollapsed), false)
 
   const command = inspector.getByLabel('Command', { exact: true })
   await command.fill('echo {{ work')
@@ -317,14 +383,46 @@ try {
     return !!box && box.x >= 0 && box.y >= 0 && box.x + box.width <= width && box.y + box.height <= Math.min(height, campsiteTop)
   }
   check('…and the inspector is all in view, above the campsite', await until(inView, true), true)
+  await shot(win, '3-edit-step-selected')
   {
     const bottom = async (l) => Math.round(((b) => (b ? b.y + b.height : -1))(await l.boundingBox()))
     const campsiteTop = Math.round((await win.locator('.campsite').first().boundingBox())?.y ?? -1)
-    console.log(`     (canvas ${await canvasWidth()}px wide; bottoms: canvas ${await bottom(canvas)}, inspector ${await bottom(inspector)}, problems strip ${await bottom(panel.locator('.wf-strip'))}; campsite top ${campsiteTop})`)
+    console.log(`     (canvas ${await canvasWidth()}px wide; bottoms: canvas ${await bottom(canvas)}, inspector ${await bottom(inspector)}, side panel ${await bottom(panel.locator('.wf-side'))}, toolbar ${await bottom(panel.locator('.wf-toolbar'))}; campsite top ${campsiteTop}; page scrollTop ${await panel.evaluate((el) => el.scrollTop)})`)
   }
+  // The side panel: its edge drags its width (remembered), it folds to a rail and comes back
+  const side = panel.locator('.wf-side')
+  const sideWidth = () => side.evaluate((el) => Math.round(el.getBoundingClientRect().width))
+  const sideBefore = await sideWidth()
+  const grip = await panel.locator('.wf-side-resize').boundingBox()
+  await win.mouse.move(grip.x + grip.width / 2, grip.y + 80)
+  await win.mouse.down()
+  await win.mouse.move(grip.x + grip.width / 2 - 60, grip.y + 80, { steps: 4 })
+  await win.mouse.up()
+  check('dragging its edge widens the side panel', await until(async () => (await sideWidth()) - sideBefore >= 50, true), true)
+  check('…and the width is remembered', await win.evaluate(() => JSON.parse(localStorage.getItem('workflowLayout')).width.edit > 320), true)
+  await panel.locator('.wf-side-collapse').click()
+  check('it folds to a rail', await until(() => panel.locator('.wf-side').count(), 0), 0)
+  await panel.locator('.wf-side-rail').click()
+  check('…and comes back', await until(() => inspector.isVisible(), true), true)
+  // The workflow list folds too, giving the canvas its width
+  const widthBefore = await canvasWidth()
+  const workspaceWidth = async () => Math.round((await panel.locator('.wf-workspace').boundingBox())?.width ?? 0)
+  const workspaceBefore = await workspaceWidth()
+  await panel.locator('.wf-list-collapse').click()
+  // At this window size that takes the workspace past 900px, so the palette moves from above the canvas to beside
+  // it (170px): the workspace gains the list's width, the canvas what is left of it
+  check('folding the list widens the workspace', await until(async () => (await workspaceWidth()) - workspaceBefore >= 200, true), true)
+  check('…and the canvas', await until(async () => (await canvasWidth()) - widthBefore >= 100, true), true)
+  console.log(`     (list folded: workspace ${workspaceBefore} → ${await workspaceWidth()}px, canvas ${widthBefore} → ${await canvasWidth()}px)`)
+  await panel.locator('.wf-list-rail').click()
+  check('…and the list comes back', await until(() => panel.locator('.workflows-list').isVisible(), true), true)
   await inspector.getByLabel('next goes to').selectOption('shell1')
   check('the inspector wires the trigger to it', await until(() => edgeTo('trigger-next'), 'shell1'), 'shell1')
 
+  // A click on the empty canvas deselects: the workflow's settings come back, without taking the focus again
+  await canvas.locator('.react-flow__pane').click({ position: { x: 30, y: 30 } })
+  check('a click on the empty canvas shows the workflow settings', await until(() => panel.locator('.wf-settings').isVisible(), true), true)
+  check('…and the name does not take the focus again', await win.evaluate(() => document.activeElement?.closest('.wf-settings') ?? null), null)
   // Quick-add an If with a double-click on the empty canvas, then connect Run command to it by dragging
   await canvas.locator('.react-flow__pane').dblclick({ position: { x: 30, y: 30 } })
   await panel.locator('.wf-quick-add input').fill('If')
@@ -364,7 +462,7 @@ try {
   await inspector.getByLabel('true goes to').selectOption('tag1')
   await inspector.getByLabel('false goes to').selectOption('end')
   check('the graph is wired as built', await until(async () => [await edgeTo('if1-true'), await edgeTo('if1-false'), await edgeTo('tag1-next'), (await stepConfig('tag1'))?.tag ?? null], ['tag1', 'end', 'end', 'In Review']), ['tag1', 'end', 'end', 'In Review'])
-  check('the strip says there are no problems', await until(() => panel.locator('.wf-strip.ok').count(), 1), 1)
+  check('the status pill says there are no problems', await until(() => panel.locator('.wf-status').getAttribute('data-errors'), '0'), '0')
 
   // Undo by key: a Wait added, then taken back
   await panel.locator('.wf-palette-item[data-kind="logic.wait"]').click()
@@ -391,10 +489,10 @@ try {
   check('Use theirs shows their steps', await until(() => card('end').locator('.wf-node-summary').textContent(), 'Ends the run'), 'Ends the run')
   check('…and drops the edit', await until(() => command.inputValue(), 'echo hello'), 'echo hello')
 
-  // Turn it on, then run it on the worktree
-  await panel.locator('.wf-strip button:has-text("Turn it on")').click()
-  check('Turn it on enables it', await until(async () => (await stored())?.enabled ?? null, true), true)
-  await panel.locator('.automation-actions button:has-text("Run…")').click()
+  // Turned on with the toolbar's switch, then run on the worktree
+  await panel.locator('.wf-toolbar .plugin-switch').click()
+  check('the toolbar switch enables it', await until(async () => (await stored())?.enabled ?? null, true), true)
+  await panel.locator('.wf-toolbar-run').click()
   const dialog = win.locator('.workflow-run-dialog')
   check('Run opens the dialog', await until(() => dialog.isVisible(), true), true)
   await dialog.locator('.workflow-run-footer button[type="submit"]').click()
@@ -403,6 +501,7 @@ try {
   check('every step on its path succeeded', await until(() => graph.locator('.wf-node.status-succeeded').count(), 5, 30_000), 5)
   check('the path it took is highlighted, the way it did not take is not', await until(() => graph.locator('.react-flow__edge.taken').count(), 4), 4)
   check('the run succeeded', await until(() => panel.locator('.workflow-run-head strong').textContent().catch(() => null), 'Succeeded'), 'Succeeded')
+  await shot(win, '4-runs-mode')
   check("the command's output is in its record", await until(async () => (await panel.locator('.workflow-run-step[data-node="shell1"]').textContent()).includes('hello'), true), true)
   check("the run set the worktree's tag", await until(async () => (await project()).repositories[0].branchData?.main?.tag ?? null, 'In Review'), 'In Review')
 
@@ -426,6 +525,77 @@ try {
   await win.keyboard.press('Escape')
   check('Esc leaves full screen', await until(() => win.locator('.wf-run-graph.full').count(), 0), 0)
   check('…back to the dragged height', await until(async () => (await graphHeight()) - graphBefore >= 100, true), true)
+  // Edit and back: the canvas was kept while Runs showed, and still draws its cards inside its box
+  await panel.locator('.wf-mode button[data-mode="edit"]').click()
+  const cardsInCanvas = async () => {
+    const box = await canvas.boundingBox()
+    if (!box) return null
+    const boxes = await canvas.locator('.wf-node').evaluateAll((els) => els.map((e) => e.getBoundingClientRect()).map((r) => ({ x: r.x, y: r.y, w: r.width, h: r.height })))
+    return boxes.filter((r) => r.w > 0 && r.h > 0 && r.x >= box.x && r.y >= box.y && r.x + r.w <= box.x + box.width && r.y + r.h <= box.y + box.height).length
+  }
+  check('back in Edit the canvas still shows its five cards', await until(cardsInCanvas, 5), 5)
+  console.log(`     (back in Edit: canvas ${await canvasWidth()}px wide; page scrollTop ${await panel.evaluate((el) => el.scrollTop)})`)
+  await panel.locator('.wf-mode button[data-mode="runs"]').click()
+  check('…and Runs still shows the run', await until(() => panel.locator('.workflow-run-head strong').textContent().catch(() => null), 'Succeeded'), 'Succeeded')
+
+  // A workspace first drawn while Runs shows (its canvas mounted hidden) still fits its steps when Edit shows.
+  // Duplicate, from the ⋯ menu in Runs, opens the copy that way; then the first workflow's row, clicked in Runs.
+  const firstId = (await stored()).id
+  const copyOf = async () => (await project()).workflows?.find((w) => w.name === 'New workflow copy') ?? null
+  const zoom = async () => Number(/scale\(([\d.]+)\)/.exec((await viewport()) ?? '')?.[1] ?? NaN)
+  /** In Edit: every card inside the canvas and the zoom, once the view rests */
+  const fitted = async () => {
+    await until(() => canvas.isVisible(), true)
+    await until(cardsInCanvas, 5, 5000)
+    await settle()
+    return { cards: await cardsInCanvas(), zoomed: (await zoom()) > 0.3 }
+  }
+  await panel.locator('.wf-toolbar-more').click()
+  await panel.locator('.wf-menu [data-action="duplicate"]').click()
+  check('Duplicate makes a copy, off', await until(async () => (await copyOf())?.enabled ?? null, false), false)
+  const copyId = (await copyOf()).id
+  check('…and opens it, still in Runs', [await until(() => panel.locator('.wf-toolbar-name').textContent(), 'New workflow copy'), await panel.locator('.wf-mode button[data-mode="runs"]').getAttribute('aria-pressed')], ['New workflow copy', 'true'])
+  await panel.locator('.wf-mode button[data-mode="edit"]').click()
+  const copyFit = await fitted()
+  console.log(`     (the copy, first drawn hidden: ${copyFit.cards} of 5 cards inside the canvas, viewport ${await viewport()})`)
+  check("the copy's canvas, first drawn while Runs showed, fits its five cards at a sane zoom", copyFit, { cards: 5, zoomed: true })
+  await panel.locator('.wf-mode button[data-mode="runs"]').click()
+  await panel.locator(`.workflow-row[data-workflow="${firstId}"] .ld-row-main`).click()
+  check("the first workflow's row, clicked in Runs, opens it in Runs", [await until(() => panel.locator('.wf-toolbar-name').textContent(), 'New workflow'), await panel.locator('.wf-mode button[data-mode="runs"]').getAttribute('aria-pressed')], ['New workflow', 'true'])
+  await panel.locator('.wf-mode button[data-mode="edit"]').click()
+  const rowFit = await fitted()
+  console.log(`     (the first workflow, chosen in Runs: ${rowFit.cards} of 5 cards inside the canvas, viewport ${await viewport()})`)
+  check('…and its canvas fits its five cards at a sane zoom', rowFit, { cards: 5, zoomed: true })
+
+  // The delete question with the longest name a workflow can have: Delete and Keep stay inside the workspace
+  await panel.locator(`.workflow-row[data-workflow="${copyId}"] .ld-row-main`).click()
+  const longName = 'A very long workflow name that goes on and on until it is eighty characters long'
+  check('the long name is 80 characters', longName.length, 80)
+  {
+    const w = await copyOf()
+    await sdk.request('workflow.save', { projectId, workflow: { id: w.id, name: longName, enabled: w.enabled, inputs: w.inputs, nodes: w.nodes, edges: w.edges, settings: w.settings }, expectedVersion: w.version })
+  }
+  check('the copy shows its long name', await until(() => panel.locator('.wf-toolbar-name').textContent(), longName), longName)
+  await panel.locator('.wf-toolbar-more').click()
+  await panel.locator('.wf-menu [data-action="delete"]').click()
+  check('Delete… asks, naming it', await until(() => panel.locator('.wf-confirm').textContent().catch(() => null), `Delete “${longName}” and its runs?`), `Delete “${longName}” and its runs?`)
+  const insideWorkspace = async (l) => {
+    const [box, b] = [await panel.locator('.wf-workspace').boundingBox(), await l.boundingBox()]
+    return !!box && !!b && b.width > 0 && b.x >= box.x && b.y >= box.y && b.x + b.width <= box.x + box.width + 0.5 && b.y + b.height <= box.y + box.height
+  }
+  const deleteButton = panel.locator('.wf-toolbar-end .danger-button')
+  const keepButton = panel.locator('.wf-toolbar-end button:text-is("Keep")')
+  check('Delete and Keep are inside the workspace', [await insideWorkspace(deleteButton), await insideWorkspace(keepButton)], [true, true])
+  check('…the question too', await insideWorkspace(panel.locator('.wf-confirm')), true)
+  await keepButton.click()
+  check('Keep puts the toolbar back', await until(() => panel.locator('.wf-confirm').count(), 0), 0)
+  check('…with the focus on ⋯', await until(() => win.evaluate(() => document.activeElement?.classList.contains('wf-toolbar-more') ?? false), true), true)
+  check('…and the copy is still there', (await copyOf()) === null && (await project()).workflows?.some((w) => w.id === copyId), true)
+  await panel.locator('.wf-toolbar-more').click()
+  await panel.locator('.wf-menu [data-action="delete"]').click()
+  await deleteButton.click()
+  check('Delete removes the copy', await until(async () => (await project()).workflows?.some((w) => w.id === copyId) ?? null, false), false)
+  check('…and the page goes on with the first workflow', await until(() => panel.locator('.wf-toolbar-name').textContent().catch(() => null), 'New workflow'), 'New workflow')
 
   // ---- 4. W6a, Trek steps: a typed agent, a quick button in its tab, custom tags, Speak with no voice key --------------
 
@@ -772,7 +942,7 @@ try {
     return JSON.parse(r.content[0].text)
   }
   const catalog = await tool('describe_workflow_steps', {})
-  check('describe_workflow_steps lists every step kind', catalog.steps.length, 27)
+  check('describe_workflow_steps lists every step kind', catalog.steps.length, 28)
   check('…and the shell step in full', (await tool('describe_workflow_steps', { kinds: ['action.shell'] })).steps[0].ports, ['next'])
   const built = await tool('save_workflow', {
     workflow: {
@@ -786,7 +956,7 @@ try {
   check('save_workflow stores it off, with no problems', [built.enabled, built.problems, built.note], [false, [], 'Only the user turns a workflow on or off, on the Workflows page.'])
   const builtStored = () => project().then((p) => p.workflows.find((w) => w.id === built.id))
   check('…laid out left to right, edge ids filled', await builtStored().then((w) => [w.nodes.map((n) => n.position.x), w.edges.map((e) => e.id)]), [[0, 280, 560], ['start-next', 'say-next']])
-  // The user turns it on, as Turn it on does
+  // The user turns it on, as the toolbar's switch does
   const before = await builtStored()
   await sdk.request('workflow.save', { projectId, workflow: { ...before, enabled: true }, expectedVersion: before.version })
   check('the user turned it on', (await builtStored()).enabled, true)

@@ -5,9 +5,9 @@
 // A plain `trek-server start` with its own HOME; no agent, gh or network is used. The built app runs with
 // a temp HOME and --user-data-dir. A workflow Run by hand → Request decision (approve / reject) → Set tag ×2
 // is saved through the sdk and run on the main worktree three times:
-//   1. answered in the Runs tab, opened by clicking the OS notification (approve → In Review);
+//   1. answered in Runs, opened by clicking the OS notification (approve → In Review);
 //   2. answered through the sdk (reject → Changes Needed); a second answer is refused;
-//   3. cancelled from the Runs tab.
+//   3. cancelled from Runs.
 // Then the Request decision's time limit is set and emptied in the inspector (the timeout port comes and
 // goes; an emptied field clears the limit when it loses focus).
 // Checks: the palette item and the card's ports, the waiting run's question and options, the project's
@@ -252,7 +252,7 @@ try {
   await win.evaluate((id) => window.__store.getState().showWorkflow(id), workflowId)
   const panel = win.locator('.workflows-panel')
   check('the Workflows page opens on the workflow', await until(() => panel.isVisible(), true), true)
-  await panel.locator('.settings-tab:text-is("Editor")').click()
+  await panel.locator('.wf-mode button[data-mode="edit"]').click()
   const canvas = panel.locator('.wf-canvas')
   const inspector = panel.locator('.wf-inspector')
   const card = (id) => canvas.locator(`.wf-node[data-step="${id}"]`)
@@ -343,14 +343,14 @@ try {
   // Read before its view opens (run 1's view is on screen, not run 2's), so suppression cannot race it
   check('main raises its notification', await until(async () => (await notes()).length, 2), 2)
   await win.evaluate(([id, runId]) => window.__store.getState().showWorkflow(id, runId), [workflowId, run2.runId])
-  check('the Runs tab shows its buttons', await until(() => request.locator('.workflow-request-options button').count(), 2), 2)
+  check('Runs shows its buttons', await until(() => request.locator('.workflow-request-options button').count(), 2), 2)
   const step2 = await waitingStep(run2.runId)
   check('an answer with a key that is not an option is refused', await answer(run2.runId, 'request1', step2, 'maybe'), 'BAD_REQUEST')
   check('an answer naming another step is refused', await answer(run2.runId, 'tag1', step2, 'reject'), 'CONFLICT')
   check('an answer naming an earlier step index is refused', await answer(run2.runId, 'request1', step2 - 1, 'reject'), 'CONFLICT')
   check('the sdk answers Reject', await answer(run2.runId, 'request1', step2, 'reject'), 'ok')
   check('…a second answer is refused: already answered', await answer(run2.runId, 'request1', step2, 'approve'), 'CONFLICT')
-  check('the Runs tab follows: succeeded, no buttons', [await until(head, 'Succeeded'), await until(() => request.count(), 0)], ['Succeeded', 0])
+  check('Runs follows: succeeded, no buttons', [await until(head, 'Succeeded'), await until(() => request.count(), 0)], ['Succeeded', 0])
   check('…the reject way', [await until(() => graph.locator('.wf-node[data-step="tag2"].status-succeeded').count(), 1), await graph.locator('.wf-node[data-step="tag1"].status-succeeded').count()], [1, 0])
   check("…the card's result", await until(() => graph.locator('.wf-node[data-step="request1"] .wf-node-result').textContent().catch(() => null), 'reject'), 'reject')
   check("the run set the reject way's tag", await until(async () => (await project()).repositories[0].branchData?.main?.tag ?? null, 'Changes Needed'), 'Changes Needed')
@@ -364,7 +364,7 @@ try {
   check('main raises its notification', await until(async () => (await notes()).length, 3), 3)
   // The flag opens the run (Task 12)
   await flag.click()
-  check('the flag opens the Runs tab on run 3', await until(() => win.evaluate(() => window.__store.getState().workflowRunChosen), run3.runId), run3.runId)
+  check('the flag opens Runs on run 3', await until(() => win.evaluate(() => window.__store.getState().workflowRunChosen), run3.runId), run3.runId)
   check('…waiting, with its buttons', [await until(head, 'Waiting'), await until(() => request.locator('.workflow-request-options button').count(), 2)], ['Waiting', 2])
   const step3 = await waitingStep(run3.runId)
   await panel.locator('.workflow-run-head button.workflow-cancel').click()
@@ -377,7 +377,7 @@ try {
   // ---- 9. The time limit in the inspector: the timeout port comes and goes ----------------------------------
 
   await win.evaluate((id) => window.__store.getState().showWorkflow(id), workflowId)
-  await panel.locator('.settings-tab:text-is("Editor")').click()
+  await panel.locator('.wf-mode button[data-mode="edit"]').click()
   const viewport = () => canvas.locator('.react-flow__viewport').getAttribute('style')
   const settle = async () => {
     let last = null

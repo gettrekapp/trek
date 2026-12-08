@@ -1,58 +1,33 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { Workflow } from '../../../shared/model/workflows'
 import { useAppStore } from '../store'
 import { getBackend } from '../backend'
-import { nextSettingsTab, type SettingsTab } from '../settingsTabs'
 import { deletedHere, workflowSaves } from '../workflowSaves'
-import {
-  ENABLE_BLOCKED,
-  RUN_MARK_WORDS,
-  activeRunsOf,
-  deleteErrorText,
-  duplicateDraft,
-  isInvalid,
-  listRowState,
-  newWorkflowDraft,
-  nextRunText,
-  pickSelection,
-  runBlocked,
-  saveErrorText,
-  saveNotice,
-  sortWorkflows,
-  triggerProblemText,
-  triggerSummary,
-  withSettings
-} from '../workflows'
-import { localTimeZone } from '../workflowGraph'
+import type { WorkspaceMode } from '../workflowLayout'
+import { ENABLE_BLOCKED, RUN_MARK_WORDS, deleteErrorText, duplicateDraft, listRowState, newWorkflowDraft, pickSelection, saveErrorText, saveNotice, sortWorkflows, withSettings } from '../workflows'
 import { useListDetail } from './useListDetail'
 import { useWorkflowRefs } from './useWorkflowRefs'
-import { WorkflowEditorTab } from './WorkflowEditorTab'
-import { WorkflowMark, WorkflowRunsTab } from './WorkflowRunsTab'
-import { WorkflowSettingsTab } from './WorkflowSettingsTab'
+import { WorkflowMark } from './WorkflowRunsTab'
 import { WorkflowRunDialog } from './WorkflowRunDialog'
+import { useWorkflowLayout } from './workflows/useWorkflowLayout'
+import { WorkflowWorkspace } from './workflows/WorkflowWorkspace'
+import './workflows/workflows.css'
 
 interface Props {
   visible: boolean
 }
 
-type DetailTab = 'editor' | 'runs' | 'settings'
-
 const NONE: Workflow[] = []
-const DETAIL_TABS: readonly SettingsTab[] = [
-  { id: 'editor', label: 'Editor' },
-  { id: 'runs', label: 'Runs' },
-  { id: 'settings', label: 'Settings' }
-]
 const ABOUT =
   'A workflow is a set of steps the server runs one after another on a worktree: run commands, start agents, set the worktree’s tag or note, and branch on what happened.'
-const tabDomId = (tab: string): string => `workflow-tab-${tab}`
 
 /**
  * The project's workflows: a list (a run mark, its trigger and state, ⚠ when it has errors, a switch)
- * and the selected one beside it, with Run, Duplicate and Delete, and three tabs: Editor (its steps,
- * read-only until the canvas), Runs and Settings. Saves of an existing workflow go through the
- * window's save queue (workflowSaves); New and Duplicate create one, which the queue can't (it
- * builds each draft from the stored workflow), so they call the backend's save directly.
+ * that folds to a rail, and the selected one's workspace beside it (WorkflowWorkspace: toolbar, canvas,
+ * side panel, runs). The page owns which of Edit and Runs shows, so it holds from one workflow to the
+ * next. Saves of an existing workflow go through the window's save queue (workflowSaves); New and
+ * Duplicate create one, which the queue can't (it builds each draft from the stored workflow), so they
+ * call the backend's save directly.
  */
 export function WorkflowsPanel({ visible }: Props): React.JSX.Element {
   const workflows = useAppStore((s) => s.project?.workflows ?? NONE)
@@ -63,15 +38,17 @@ export function WorkflowsPanel({ visible }: Props): React.JSX.Element {
   const chosen = useAppStore((s) => s.workflowChosen)
   const setChosen = useAppStore((s) => s.setWorkflowChosen)
   // A run already chosen when the page mounts (a notification's click in a window still loading:
-  // showWorkflow ran before this mounted, so the `shown` effect below never sees it): its Runs tab.
-  const [tab, setTab] = useState<DetailTab>(() => (useAppStore.getState().workflowRunChosen ? 'runs' : 'editor'))
+  // showWorkflow ran before this mounted, so the `shown` effect below never sees it): its runs.
+  const [mode, setMode] = useState<WorkspaceMode>(() => (useAppStore.getState().workflowRunChosen ? 'runs' : 'edit'))
+  /** The workflow New just made: its name field takes the focus */
+  const [created, setCreated] = useState<string | null>(null)
+  const [layout, updateLayout] = useWorkflowLayout()
   const [error, setError] = useState<string | null>(null)
   /** Not an error: the switch's save left it off, or the workflow the page was on is gone */
   const [notice, setNotice] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   /** The workflow whose Run dialog is open */
   const [running, setRunning] = useState<string | null>(null)
-  const [confirmDelete, setConfirmDelete] = useState(false)
 
   const loaded = useAppStore((s) => s.project !== null)
   const rows = sortWorkflows(workflows)
@@ -91,13 +68,13 @@ export function WorkflowsPanel({ visible }: Props): React.JSX.Element {
   }, [loaded, missing, missingNotice, selected?.id, chosen, setChosen])
   const pane = useListDetail({ hasSelection: selected !== undefined, scroller: '.workflows-panel', selectedRow: '.ld-row.selected .ld-row-main' })
   // Shown from elsewhere (the Run dialog, a History chip, a worktree's menu): a narrow page shows the
-  // detail, and a run asked for opens the Runs tab.
+  // detail, and a run asked for opens its runs.
   const shown = useAppStore((s) => s.workflowShown)
   const handledShown = useRef(shown)
   useEffect(() => {
     if (shown === handledShown.current) return
     handledShown.current = shown
-    if (useAppStore.getState().workflowRunChosen) setTab('runs')
+    if (useAppStore.getState().workflowRunChosen) setMode('runs')
     pane.open()
   })
   // …and a narrow page shows its detail, as a showWorkflow after mount would.
@@ -106,23 +83,6 @@ export function WorkflowsPanel({ visible }: Props): React.JSX.Element {
     // Once, on mount: later ones come through `shown` above.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
-  // Another workflow selected: no delete question carries over to it.
-  const selectedId = selected?.id
-  useEffect(() => setConfirmDelete(false), [selectedId])
-  // The delete question opens on Keep, and Keep puts the focus back on Delete…
-  const keepButton = useRef<HTMLButtonElement>(null)
-  const deleteButton = useRef<HTMLButtonElement>(null)
-  const focusNext = useRef<'keep' | 'delete' | null>(null)
-  useLayoutEffect(() => {
-    const target = focusNext.current
-    focusNext.current = null
-    if (target === 'keep') keepButton.current?.focus()
-    else if (target === 'delete') deleteButton.current?.focus()
-  }, [confirmDelete])
-  const askDelete = (open: boolean): void => {
-    focusNext.current = open ? 'keep' : 'delete'
-    setConfirmDelete(open)
-  }
 
   const act = async (fn: () => Promise<void>, explain?: (err: unknown) => string | undefined): Promise<void> => {
     setError(null)
@@ -137,9 +97,10 @@ export function WorkflowsPanel({ visible }: Props): React.JSX.Element {
       setBusy(false)
     }
   }
-  /** The user picks a workflow: its Runs tab starts on the list, not on a run of the one before */
+  /** The user picks a workflow: its runs start on the list, not on a run of the one before */
   const choose = (id: string): void => {
     setNotice(null)
+    setCreated(null)
     // The row already shown keeps its open run
     if (id !== selected?.id) useAppStore.getState().setWorkflowRunChosen(null)
     setChosen(id)
@@ -149,7 +110,8 @@ export function WorkflowsPanel({ visible }: Props): React.JSX.Element {
     act(async () => {
       const { id } = await getBackend().workflows.save(newWorkflowDraft())
       choose(id)
-      setTab('settings')
+      setCreated(id)
+      setMode('edit')
     }, saveErrorText)
   const duplicate = (w: Workflow): Promise<void> =>
     act(async () => {
@@ -158,7 +120,7 @@ export function WorkflowsPanel({ visible }: Props): React.JSX.Element {
     }, saveErrorText)
   const remove = (w: Workflow): Promise<void> =>
     act(async () => {
-      // Before the list drops it: its Settings tab's pending edit goes quietly, and no "isn't here" notice
+      // Before the list drops it: its settings' pending edit goes quietly, and no "isn't here" notice
       deletedHere.add(w.id)
       try {
         await getBackend().workflows.remove(w.id)
@@ -166,7 +128,6 @@ export function WorkflowsPanel({ visible }: Props): React.JSX.Element {
         deletedHere.delete(w.id)
         throw err
       }
-      setConfirmDelete(false)
       if (useAppStore.getState().workflowChosen === w.id) setChosen(null)
       useAppStore.getState().setWorkflowRunChosen(null)
       pane.back()
@@ -180,14 +141,6 @@ export function WorkflowsPanel({ visible }: Props): React.JSX.Element {
       setNotice(saveNotice(done.from, patch, done.result.problems))
     }, saveErrorText)
 
-  const onTabKey = (e: React.KeyboardEvent): void => {
-    const next = nextSettingsTab(DETAIL_TABS, tab, e.key)
-    if (!next) return
-    e.preventDefault()
-    setTab(next as DetailTab)
-    document.getElementById(tabDomId(next))?.focus()
-  }
-
   const runningWorkflow = running ? workflows.find((w) => w.id === running) : undefined
   // Its workflow went (deleted elsewhere): the Run dialog closes, and does not come back with it
   useEffect(() => {
@@ -195,21 +148,13 @@ export function WorkflowsPanel({ visible }: Props): React.JSX.Element {
   }, [running, runningWorkflow])
   const empty = workflows.length === 0
 
+  const newButton = (
+    <button className="primary primary-action" disabled={offline || busy} onClick={() => void create()}>
+      + New workflow
+    </button>
+  )
   return (
     <div className="workflows-panel list-detail-host" style={{ display: visible ? 'flex' : 'none' }}>
-      <div className="workflows-header">
-        <h2>Workflows</h2>
-        {!empty && (
-          <span className="muted" title={ABOUT}>
-            {workflows.length} workflow{workflows.length === 1 ? '' : 's'}
-          </span>
-        )}
-        {!empty && (
-          <button className="primary primary-action" disabled={offline || busy} onClick={() => void create()}>
-            + New workflow
-          </button>
-        )}
-      </div>
       {offline && <div className="workflows-offline muted">Not connected. Runs go on on the server.</div>}
       {notice && (
         <div className="workflow-notice" role="status">
@@ -218,16 +163,29 @@ export function WorkflowsPanel({ visible }: Props): React.JSX.Element {
       )}
       {error && <div className="error">{error}</div>}
       {empty ? (
-        <div className="workflows-empty">
-          <strong>Build a process the server runs for you</strong>
-          <span className="muted">{ABOUT}</span>
-          <button className="primary primary-action" disabled={offline || busy} onClick={() => void create()}>
-            + New workflow
-          </button>
-        </div>
+        <>
+          <div className="workflows-header">
+            <h2>Workflows</h2>
+          </div>
+          <div className="workflows-empty">
+            <strong>Build a process the server runs for you</strong>
+            <span className="muted">{ABOUT}</span>
+            {newButton}
+          </div>
+        </>
       ) : (
-        <div className={`list-detail workflows-body${pane.showDetail ? ' detail-open' : ''}`} ref={pane.root}>
+        <div className={`list-detail workflows-body${pane.showDetail ? ' detail-open' : ''}${layout.listCollapsed ? ' list-collapsed' : ''}`} ref={pane.root}>
+          <button type="button" className="wf-list-rail" aria-label="Show workflows" title="Show the workflow list" onClick={() => updateLayout({ listCollapsed: false })}>
+            »
+          </button>
           <nav className="list-detail-list workflows-list" aria-label="Workflows">
+            <div className="workflows-header">
+              <h2 title={ABOUT}>Workflows</h2>
+              <button type="button" className="wf-quiet wf-list-collapse" aria-label="Hide workflows" title="Hide the workflow list" onClick={() => updateLayout({ listCollapsed: true })}>
+                «
+              </button>
+              {newButton}
+            </div>
             {rows.map((w) => {
               const state = listRowState(w, active, refs)
               const isSelected = w.id === selected?.id
@@ -268,7 +226,6 @@ export function WorkflowsPanel({ visible }: Props): React.JSX.Element {
                 </div>
               )
             })}
-            <p className="muted workflows-how">{ABOUT}</p>
           </nav>
           <section className="list-detail-detail workflow-detail" aria-label={selected?.name}>
             {selected && (
@@ -276,72 +233,20 @@ export function WorkflowsPanel({ visible }: Props): React.JSX.Element {
                 <button type="button" className="list-detail-back" ref={pane.backButton} onClick={pane.back}>
                   ‹ Workflows
                 </button>
-                <div className="automation-detail-head">
-                  <div className="automation-detail-title">
-                    <h3>{selected.name}</h3>
-                    <span className="muted">
-                      {triggerSummary(selected)} · version {selected.version}
-                      {selected.description ? ` · ${selected.description}` : ''}
-                    </span>
-                    {nextRunText(selected) && <span className="muted workflow-next-run">{nextRunText(selected)}</span>}
-                    {selected.lastTriggerProblem && (
-                      <span className="muted workflow-trigger-problem" title={selected.lastTriggerProblem.text}>
-                        {triggerProblemText(selected.lastTriggerProblem, localTimeZone())}
-                      </span>
-                    )}
-                  </div>
-                  <span className="automation-actions">
-                    <button disabled={offline || runBlocked(selected) !== null} title={runBlocked(selected) ?? undefined} onClick={() => setRunning(selected.id)}>
-                      Run…
-                    </button>
-                    <button disabled={offline || busy} onClick={() => void duplicate(selected)}>
-                      Duplicate
-                    </button>
-                    {confirmDelete ? (
-                      <>
-                        <span className="workflow-confirm">Delete “{selected.name}” and its runs?</span>
-                        <button className="danger-button" disabled={offline || busy} onClick={() => void remove(selected)}>
-                          Delete
-                        </button>
-                        <button ref={keepButton} onClick={() => askDelete(false)}>
-                          Keep
-                        </button>
-                      </>
-                    ) : (
-                      <button
-                        ref={deleteButton}
-                        className="danger-button"
-                        disabled={offline || busy}
-                        title={activeRunsOf(selected.id, active).length > 0 ? 'A run of it is still going: cancel the run first' : undefined}
-                        onClick={() => askDelete(true)}
-                      >
-                        Delete…
-                      </button>
-                    )}
-                  </span>
-                </div>
-                <div className="settings-tabs workflow-tabs" role="tablist" aria-label="Workflow" onKeyDown={onTabKey}>
-                  {DETAIL_TABS.map((t) => (
-                    <button
-                      key={t.id}
-                      id={tabDomId(t.id)}
-                      role="tab"
-                      aria-selected={t.id === tab}
-                      aria-controls="workflow-tabpanel"
-                      tabIndex={t.id === tab ? 0 : -1}
-                      className={`settings-tab ${t.id === tab ? 'active' : ''}`}
-                      onClick={() => setTab(t.id as DetailTab)}
-                    >
-                      {t.label}
-                      {t.id === 'editor' && isInvalid(selected, refs) ? ' ⚠' : ''}
-                    </button>
-                  ))}
-                </div>
-                <div id="workflow-tabpanel" role="tabpanel" aria-labelledby={tabDomId(tab)} className="workflow-tabpanel">
-                  {tab === 'editor' && <WorkflowEditorTab key={selected.id} workflow={selected} offline={offline} visible={visible} />}
-                  {tab === 'runs' && <WorkflowRunsTab key={selected.id} workflow={selected} offline={offline} visible={visible} />}
-                  {tab === 'settings' && <WorkflowSettingsTab key={selected.id} workflow={selected} offline={offline} />}
-                </div>
+                <WorkflowWorkspace
+                  key={selected.id}
+                  workflow={selected}
+                  offline={offline}
+                  visible={visible}
+                  mode={mode}
+                  onMode={setMode}
+                  busy={busy}
+                  focusName={created === selected.id}
+                  onToggle={(enabled) => void toggle(selected, enabled)}
+                  onRun={() => setRunning(selected.id)}
+                  onDuplicate={() => void duplicate(selected)}
+                  onDelete={() => void remove(selected)}
+                />
               </>
             )}
           </section>
