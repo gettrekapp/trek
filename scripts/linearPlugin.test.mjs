@@ -12,7 +12,7 @@ import { createPluginRegistry } from '../server/src/plugins/registry.ts'
 import { dispatchV2, isCoreMethod } from '../server/src/v2.ts'
 import { applySettingsPatch } from '../server/src/projects/settings.ts'
 import { linearServerPlugin, setupLinear } from '../plugins/linear/server/index.ts'
-import { NO_KEY, STATUS_CACHE_MS, createLinearService, detailsFrom, foldStates, issueDetailFrom } from '../plugins/linear/server/linearService.ts'
+import { NO_KEY, STATUS_CACHE_MS, createLinearService, detailsFrom, foldStates, issueDetailFrom, pullRequestsFrom } from '../plugins/linear/server/linearService.ts'
 import { linearTickets, workspaceProblem } from '../plugins/linear/shared/ticket.ts'
 import { parseTicketWith, ticketView } from '../src/shared/tickets.ts'
 import { removeDir } from './testPlatform.mjs'
@@ -684,7 +684,9 @@ test('detailsOf (W5): title, description, status and kind, assignee and assigned
   })
   const writer = writerOver(stub.url)
   const answer = await writer.detailsOf(['ENG-1', 'ENG-2', 'ENG-3', 'ENG-9', 'nope', 42])
-  assert.deepEqual(answer['ENG-1'], { title: 'Fix login', description: 'It times out', status: 'In Review', statusKind: 'started', assignee: 'Sam', assignedToMe: true, labels: ['bug', 'auth'], priority: 'high' })
+  const { url, branchName, pullRequests, ...w5 } = answer['ENG-1']
+  assert.deepEqual(w5, { title: 'Fix login', description: 'It times out', status: 'In Review', statusKind: 'started', assignee: 'Sam', assignedToMe: true, labels: ['bug', 'auth'], priority: 'high' })
+  assert.deepEqual([url, branchName, pullRequests], ['', '', []], 'an issue without them: empty')
   assert.deepEqual([answer['ENG-2'].description, answer['ENG-2'].priority, answer['ENG-2'].assignee, answer['ENG-2'].assignedToMe, answer['ENG-2'].labels], ['', 'none', 'Kim', false, []])
   assert.deepEqual([answer['ENG-3'].assignee, answer['ENG-3'].assignedToMe, answer['ENG-3'].priority], [null, false, 'low'])
   assert.equal('ENG-9' in answer, false, 'a missing issue is left out')
@@ -695,6 +697,50 @@ test('detailsOf (W5): title, description, status and kind, assignee and assigned
   assert.equal(stub.requests.filter((r) => r.query.includes('viewer')).length, 1, 'the viewer is asked once per key')
   assert.deepEqual(await writer.detailsOf(['nope']), {}, 'no valid id: no request')
   assert.equal(stub.requests.length, 6)
+})
+
+test('detailsOf (Read ticket): the link, branch name and GitHub PR attachments, newest first', async (t) => {
+  const att = (url, createdAt, metadata = {}, sourceType = 'github') => ({ url, createdAt, metadata, sourceType })
+  const stub = await linearDetailsStub(t, {
+    issues: {
+      'ENG-1': {
+        ...DETAILS_ISSUE,
+        url: 'https://linear.app/acme/issue/ENG-1/fix-login',
+        branchName: 'sam/eng-1-fix-login',
+        attachments: { nodes: [
+          att('https://github.com/acme/app/pull/3', '2026-12-01T00:00:00.000Z', { status: 'merged' }),
+          att('https://github.com/acme/app/pull/5', '2026-12-03T00:00:00.000Z', { status: 'open' }),
+          att('https://acme.slack.com/archives/C1/p1', '2026-12-04T00:00:00.000Z', {}, 'slack'),
+          att('https://github.com/acme/app/pull/5', '2026-12-02T00:00:00.000Z', { status: 'closed' })
+        ] }
+      }
+    }
+  })
+  const answer = await writerOver(stub.url).detailsOf(['ENG-1'])
+  assert.equal(answer['ENG-1'].url, 'https://linear.app/acme/issue/ENG-1/fix-login')
+  assert.equal(answer['ENG-1'].branchName, 'sam/eng-1-fix-login')
+  assert.deepEqual(answer['ENG-1'].pullRequests, [
+    { url: 'https://github.com/acme/app/pull/5', state: 'open' },
+    { url: 'https://github.com/acme/app/pull/3', state: 'merged' }
+  ], 'GitHub PR links only, newest first, each URL once (its newest)')
+  const q = stub.requests.find((r) => !r.query.includes('viewer')).query
+  assert.match(q, /\bbranchName\b/)
+  assert.match(q, /\battachments\b/)
+})
+
+test('pullRequestsFrom: states Linear may send, and anything else', () => {
+  const one = (metadata) => pullRequestsFrom({ attachments: { nodes: [{ url: 'https://github.com/o/r/pull/1', createdAt: '2026-12-01T00:00:00Z', metadata }] } })[0].state
+  assert.equal(one({ status: 'open' }), 'open')
+  assert.equal(one({ status: 'draft' }), 'open')
+  assert.equal(one({ status: 'merged' }), 'merged')
+  assert.equal(one({ status: 'closed' }), 'closed')
+  assert.equal(one({ status: 'reviewing' }), 'unknown')
+  assert.equal(one(null), 'unknown')
+  assert.equal(one('nope'), 'unknown')
+  assert.deepEqual(pullRequestsFrom({}), [], 'no attachments')
+  assert.deepEqual(pullRequestsFrom({ attachments: { nodes: [{ url: 'https://github.com/o/r/issues/1' }, { url: 'https://github.com/o/r/pull/x' }, null] } }), [], 'only pull request links')
+  const noDate = pullRequestsFrom({ attachments: { nodes: [{ url: 'https://github.com/o/r/pull/1' }, { url: 'https://github.com/o/r/pull/2', createdAt: '2026-12-01T00:00:00Z' }] } })
+  assert.deepEqual(noDate.map((p) => p.url), ['https://github.com/o/r/pull/2', 'https://github.com/o/r/pull/1'], 'one without a date goes last')
 })
 
 test('detailsOf (W5): an unknown status kind or a failing Linear is UPSTREAM without the key; no key is NOT_CONFIGURED', async (t) => {

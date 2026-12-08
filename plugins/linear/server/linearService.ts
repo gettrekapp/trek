@@ -7,7 +7,7 @@
 import { createHash } from 'node:crypto'
 import type { LinearIssue, LinearIssueDetail, LinearKeyResult, LinearState, LinearUser } from '../shared/types.ts'
 import { LINEAR_ISSUE_ID } from '../shared/ticket.ts'
-import { MAX_JSON_BYTES, MAX_TICKET_SEARCH, PRESENT_ERROR, pluginError, readBodyCapped, type KeySlot, TICKET_STATUS_KINDS, type TicketDetails, type TicketStatusKind, type TicketStatusChoice, type TicketStatusOf, type TicketSearchFilter, type TicketSummary } from '../../../src/shared/plugins/server.ts'
+import { MAX_JSON_BYTES, MAX_TICKET_SEARCH, PRESENT_ERROR, pluginError, readBodyCapped, type KeySlot, TICKET_STATUS_KINDS, type TicketDetails, type TicketStatusKind, type TicketStatusChoice, type TicketStatusOf, type TicketSearchFilter, type TicketPullRequest, type TicketSummary } from '../../../src/shared/plugins/server.ts'
 
 export const LINEAR_ENDPOINT = 'https://api.linear.app/graphql'
 /** Linear caps query complexity, so large lookups are split into batches. */
@@ -39,7 +39,7 @@ const CHIP_FIELDS = 'identifier title url state { name type color }'
 const STATUS_FIELDS = 'identifier state { id name }'
 /** What detailsOf reads of an issue (Workflows W5) */
 const ISSUE_DETAILS_QUERY =
-  'query ($id: String!) { issue(id: $id) { title description priority state { name type } assignee { id name } labels { nodes { name } } } }'
+  'query ($id: String!) { issue(id: $id) { title description priority url branchName state { name type } assignee { id name } labels { nodes { name } } attachments(first: 50) { nodes { url sourceType metadata createdAt } } } }'
 /** The key's own user (W5: assignedToMe) */
 const VIEWER_QUERY = 'query { viewer { id } }'
 /** Workflows W7c: the issues in some states (and assigned to the key's user, updated since), the most recently updated first */
@@ -189,6 +189,35 @@ export function foldStates(states: readonly unknown[]): TicketStatusChoice[] {
     .map((e) => ({ ...e.choice, teams: [...e.choice.teams].sort() }))
 }
 
+/** A GitHub pull request link, as Linear's GitHub attachments carry it */
+const GITHUB_PR_URL = /^https:\/\/github\.com\/[^/]+\/[^/]+\/pull\/\d+(?:[/?#].*)?$/
+/** Linear's GitHub attachment metadata.status → a TicketPullRequest state ('draft' is still open) */
+const PR_STATUS: Record<string, TicketPullRequest['state']> = { open: 'open', draft: 'open', merged: 'merged', closed: 'closed' }
+
+/**
+ * Read ticket: the issue's GitHub pull request attachments, newest attached first (one without a date last), each URL once
+ * (its newest); the state from the attachment's metadata.status, else 'unknown'. Never throws.
+ */
+export function pullRequestsFrom(issue: Record<string, unknown>): TicketPullRequest[] {
+  const found = nodesOf(issue.attachments)
+    .map((a) => {
+      const url = str(a.url)
+      const meta = isRecord(a.metadata) ? a.metadata : {}
+      const at = Date.parse(str(a.createdAt))
+      return { url, state: PR_STATUS[str(meta.status)] ?? ('unknown' as const), at: Number.isFinite(at) ? at : -Infinity }
+    })
+    .filter((p) => GITHUB_PR_URL.test(p.url))
+    .sort((a, b) => b.at - a.at)
+  const seen = new Set<string>()
+  const out: TicketPullRequest[] = []
+  for (const p of found) {
+    if (seen.has(p.url)) continue
+    seen.add(p.url)
+    out.push({ url: p.url, state: p.state })
+  }
+  return out
+}
+
 /** One issue as a step reads it (Workflows W5); UPSTREAM for an issue with no status or a status kind outside TICKET_STATUS_KINDS */
 export function detailsFrom(issue: Record<string, unknown>, viewerId: string): TicketDetails {
   const state = isRecord(issue.state) ? issue.state : null
@@ -211,7 +240,10 @@ export function detailsFrom(issue: Record<string, unknown>, viewerId: string): T
     labels: nodesOf(issue.labels)
       .map((l) => str(l.name))
       .filter((name) => name !== ''),
-    priority: PRIORITY_NAMES[p]
+    priority: PRIORITY_NAMES[p],
+    url: str(issue.url),
+    branchName: str(issue.branchName),
+    pullRequests: pullRequestsFrom(issue)
   }
 }
 
