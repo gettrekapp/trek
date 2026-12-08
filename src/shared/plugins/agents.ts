@@ -127,6 +127,16 @@ export interface AgentHistory {
   migrate(agentSessionId: string, fromCwd: string, toCwd: string): Promise<{ moved: boolean; folderKept?: string }>
 }
 
+/**
+ * A session's transcript, for Learn From (learn plugin): where it is and how to digest it. `file` resolves
+ * to the first existing path or null; `digest` keeps what a reader needs to learn why choices were made
+ * (the user's prompts, the agent's text, one line per tool call) and drops tool output. Pure.
+ */
+export interface AgentTranscript {
+  file(cwd: string, agentSessionId: string): Promise<string | null>
+  digest(text: string): string
+}
+
 /** An MCP server an agent's own config names (plugins A1b: Claude Code's), for `mcpTools.list`. */
 export interface ExternalMcpServer {
   name: string
@@ -310,6 +320,8 @@ export interface AgentProvider {
    */
   discoverSessionId?(query: { cwd: string; ageMs: number; exclude: readonly string[] }): Promise<string | undefined>
   history?: AgentHistory
+  /** A session's transcript for Learn From; omitted when the agent's transcripts can't be found by session id */
+  transcript?: AgentTranscript
   /** The skills and slash commands its sessions can run in a worktree (plugins A1b: Claude Code's `.claude/`), then the server user's */
   skills?(worktreePath: string): Promise<SkillInfo[]>
   /** The other MCP servers its own config names for these project paths (plugins A1b: Claude Code's) */

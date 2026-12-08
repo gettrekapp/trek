@@ -238,6 +238,27 @@ export interface PluginWorktree {
   present: boolean
 }
 
+/** One agent session of a worktree, live or ended (learn plugin) */
+export interface PluginWorktreeSession {
+  /** Trek's session id ($TREK_TERMINAL_ID) */
+  terminalId: string
+  /** The agent's own id: known for a live session; for an ended one, null (try terminalId) */
+  agentSessionId: string | null
+  /** The agent provider's id; null for an ended session (history doesn't say) */
+  provider: string | null
+  title: string
+  /** ISO time of its session.started history entry, or null */
+  startedAt: string | null
+  live: boolean
+}
+
+/** A found transcript: its file, the provider that found it and that provider's digest */
+export interface PluginTranscript {
+  provider: string
+  file: string
+  digest(text: string): string
+}
+
 /** A repository as a plugin sees it (plugins E1). */
 export interface PluginRepo {
   id: string
@@ -331,6 +352,15 @@ export interface ServerPluginHost {
    * iOS Simulator S4); BAD_REQUEST without one, NOT_FOUND when there is none
    */
   session(projectId: string, terminalId: unknown): { sessionId: string; global: boolean; worktreeId: string | null }
+  /** The worktree's agent sessions: its live ones, then ended ones from the history, newest first, no terminalId twice. [] without history. */
+  worktreeSessions(projectId: string, worktreeId: string): PluginWorktreeSession[]
+  /**
+   * The session's transcript: the provider's (when given) `transcript.file`, else each provider's in
+   * registry order; null when none finds one. Never throws for a missing file.
+   */
+  agentTranscript(provider: string | null, cwd: string, agentSessionId: string): Promise<PluginTranscript | null>
+  /** Starts a Global session in the project with the default agent, `prompt` as its first message, recorded in the history as Trek's. Throws NOT_CONFIGURED on a server without sessions. */
+  startGlobalSession(projectId: string, p: { title: string; prompt: string }): { terminalId: string }
   /** The project's name (campsite part 3b); NOT_FOUND for a project that is not there */
   projectName(projectId: string): string
   /** The project's worktrees, every repository's, in order (plugins E1); NOT_FOUND for a project that is not there */
