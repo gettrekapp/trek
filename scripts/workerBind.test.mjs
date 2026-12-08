@@ -283,3 +283,12 @@ test('worker.bind validates the synced settings: a bad session type or value is 
   assert.equal(bad.ok, false)
   assert.equal(bad.error.code, 'BAD_REQUEST')
 })
+
+test('server.mintWorkerToken logs who minted it, never the token', async (t) => {
+  const { ctx } = await setup(t)
+  const log = t.mock.method(console, 'log', () => {})
+  const out = await dispatchV2('server.mintWorkerToken', { homeServerId: 'S', homeName: 'Mac' }, { ...ctx, tokenName: 'laptop' })
+  const lines = log.mock.calls.map((c) => c.arguments.join(' '))
+  assert.ok(lines.includes(`[auth] minted worker token "${out.result.name}" by token "laptop"`), lines.join('\n'))
+  assert.ok(lines.every((l) => !l.includes(out.result.token)))
+})

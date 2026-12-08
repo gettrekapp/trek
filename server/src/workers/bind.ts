@@ -73,6 +73,7 @@ export const bindHandlers = {
     ctx.store.update((c) => {
       token = addToken(c, name)
     })
+    console.log(`[auth] minted worker token "${name}" by token "${ctx.tokenName ?? ''}"`)
     return { token, name }
   },
 

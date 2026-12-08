@@ -7,7 +7,8 @@ import { ClientError } from '../src/shared/client/index.ts'
 import { ProjectState } from '../server/src/projects/state.ts'
 import { TopicHub } from '../server/src/topicHub.ts'
 import { responseRev } from '../server/src/v2.ts'
-import { CREATE_TIMEOUT_MS, FORWARDED, REV_WAIT_MS, classify, createWithoutHub, homeCreateAnswer, rewriteParams } from '../server/src/workers/forward.ts'
+import { CREATE_TIMEOUT_MS, FORWARDED, GIT_SYNC_TIMEOUT_MS, REV_WAIT_MS, classify, createWithoutHub, forwardTimeoutMs, homeCreateAnswer, rewriteParams } from '../server/src/workers/forward.ts'
+import { TEARDOWN_REQUEST_TIMEOUT_MS } from '../src/shared/teardown.ts'
 import { WorkerHub } from '../server/src/workers/hub.ts'
 import { fakeServer, fakeTimers } from './clientFakes.mjs'
 import { ServerConnection } from '../src/shared/client/connection.ts'
@@ -444,4 +445,18 @@ test('dropSink reaches every link', async () => {
   other.dropSink = (s) => dropped.push(['k2', s])
   workers.dropSink(sink)
   assert.deepEqual(dropped, [['k1', sink], ['k2', sink]])
+})
+
+test('forwarded calls get a timeout fit for what the worker does', async () => {
+  assert.equal(forwardTimeoutMs('worktree.create', {}), CREATE_TIMEOUT_MS)
+  assert.equal(forwardTimeoutMs('worktree.remove', { teardown: ['env:x'] }), TEARDOWN_REQUEST_TIMEOUT_MS)
+  assert.equal(forwardTimeoutMs('worktree.remove', { teardown: [] }), undefined)
+  assert.equal(forwardTimeoutMs('worktree.remove', {}), undefined)
+  assert.equal(forwardTimeoutMs('worktree.pull', {}), GIT_SYNC_TIMEOUT_MS)
+  assert.equal(forwardTimeoutMs('worktree.push', {}), GIT_SYNC_TIMEOUT_MS)
+  assert.equal(forwardTimeoutMs('worktree.diff', {}), undefined)
+  const { route, link } = setup()
+  link.reply = async () => ({ result: null })
+  await route('worktree.remove', { worktreeId: 'kw', teardown: ['env:x'] })
+  assert.deepEqual(link.calls[0].opts, { timeoutMs: TEARDOWN_REQUEST_TIMEOUT_MS })
 })

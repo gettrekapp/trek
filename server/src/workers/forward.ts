@@ -3,6 +3,7 @@
 import type { Outcome } from '../errors.ts'
 import type { OwnershipIndex } from './overlay.ts'
 import { decodePtyId } from './ptyIds.ts'
+import { TEARDOWN_REQUEST_TIMEOUT_MS } from '../../../src/shared/teardown.ts'
 
 /** Forwarded when the worktree or session they name is a worker's (pty.* has its own relay). */
 export const FORWARDED: ReadonlySet<string> = new Set([
@@ -36,6 +37,17 @@ export const FORWARDED: ReadonlySet<string> = new Set([
 
 /** worktree.create on a worker may fetch first: a slow fetch must not time the call out. */
 export const CREATE_TIMEOUT_MS = 7 * 60_000
+/** worktree.pull / worktree.push on a worker: the network, so longer than the SDK's minute */
+export const GIT_SYNC_TIMEOUT_MS = 3 * 60_000
+
+/** The timeout of a call forwarded to a worker; undefined: the SDK's default (60 s). */
+export function forwardTimeoutMs(method: string, params: Record<string, unknown>): number | undefined {
+  if (method === 'worktree.create') return CREATE_TIMEOUT_MS
+  if (method === 'worktree.remove' && Array.isArray(params.teardown) && params.teardown.length > 0) return TEARDOWN_REQUEST_TIMEOUT_MS
+  if (method === 'worktree.pull' || method === 'worktree.push') return GIT_SYNC_TIMEOUT_MS
+  return undefined
+}
+
 /** How long a forwarded call waits for home's mirror to reach the worker's response rev */
 export const REV_WAIT_MS = 10_000
 

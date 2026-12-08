@@ -15,7 +15,7 @@ import type { ProjectState } from '../projects/state.ts'
 import type { SecretFile } from '../secrets.ts'
 import type { TerminalSink } from '../sessions/terminalHost.ts'
 import { isRecord } from '../validate.ts'
-import { CREATE_TIMEOUT_MS, REV_WAIT_MS, badServer, classify, refusal, rewriteParams } from './forward.ts'
+import { REV_WAIT_MS, badServer, classify, forwardTimeoutMs, refusal, rewriteParams } from './forward.ts'
 import type { WorkerLink } from './link.ts'
 import { composeProject, ownershipIndex, type OwnershipIndex } from './overlay.ts'
 import { pickServer, type PlacementCandidate } from './placement.ts'
@@ -412,7 +412,7 @@ export class WorkerHub {
     }
     try {
       const params = rewriteParams(p, link.boundProjectId, link.view().repoMap)
-      const timeoutMs = method === 'worktree.create' ? CREATE_TIMEOUT_MS : undefined
+      const timeoutMs = forwardTimeoutMs(method, p)
       const { result, rev } = (await link.conn.requestWithRev(method as never, params as never, { timeoutMs })) as { result: unknown; rev?: { topic: string; rev: number } }
       if (rev) await link.mirror.whenRev(rev.topic as never, rev.rev, { timeoutMs: REV_WAIT_MS }).catch(() => {})
       this.changed(projectId)
