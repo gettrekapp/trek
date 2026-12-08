@@ -288,7 +288,9 @@ export function startServer(
   // Tokens live in the server's secrets file (beside its config, as the plugins' and push's).
   // A link tells a worker home's serverId (main.ts sets it before starting): without one, no hub.
   const homeServerId = store.config.serverId ?? ''
-  if (options.workers !== false && !homeServerId) console.warn('[workers] this server has no serverId: worker servers are off')
+  if (options.workers !== false && !homeServerId && [...projects.all()].some((p) => p.workers?.length)) {
+    console.warn('[workers] this server has no serverId: its projects\' worker servers are not connected')
+  }
   const workers = options.workers === false || !homeServerId
     ? undefined
     : new WorkerHub({
