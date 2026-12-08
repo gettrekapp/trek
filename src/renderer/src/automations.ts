@@ -2,7 +2,8 @@
 // automation's own timezone (the one its schedule is read in).
 import type { Automation, AutomationMissed, AutomationRun } from '../../shared/model/types'
 import type { Workflow } from '../../shared/model/workflows'
-import { scheduleTimeZone } from './workflows.ts'
+import { runWorktreeChoices, scheduleTimeZone } from './workflows.ts'
+import type { GitWorktreeInfo } from '../../shared/types'
 import { WEEKDAY_NAMES, cronFromPicker, describeCron, formatWall, nextSlot, parseCron, pickerFromCron, wallTime, type SchedulePicker } from '../../shared/cron.ts'
 
 export function missedRows(automations: readonly Automation[] | undefined): Automation[] {
@@ -73,7 +74,9 @@ export function lastRunLabel(a: Automation): string {
 /** Run now's refusal shown inline: a CONFLICT is the run tab still busy with the last run. Else undefined (the usual text). */
 export function runNowError(err: unknown): string | undefined {
   const code = err && typeof err === 'object' ? (err as { code?: unknown }).code : undefined
-  return code === 'CONFLICT' ? 'The previous run is still working' : undefined
+  // A busy run tab's; a workflow automation's CONFLICT (its workflow skips a run while one goes) is said as the server says it
+  const message = err instanceof Error ? err.message : ''
+  return code === 'CONFLICT' && message.endsWith(SKIPPED_ERROR) ? 'The previous run is still working' : undefined
 }
 
 /** A missed run that did not start, for the missed-runs modal's list. */
@@ -233,4 +236,59 @@ export function chooseScheduleKind(state: ScheduleChoice, next: SchedulePicker['
   // Leaving cron keeps the line's values where it is of this kind.
   const from = state.advanced ? pickerFromCron(state.cron) : state.picker
   return { ...state, advanced: false, picker: from?.kind === next ? from : defaultPicker(next) }
+}
+
+// ---- Automations that run a workflow (automationWorkflows) ---------------------------------------
+
+/** The workflows an automation can run: the Run by hand ones, by name */
+export function automationWorkflowChoices(workflows: readonly Workflow[] | undefined): Workflow[] {
+  return [...(workflows ?? [])].filter((w) => w.nodes.some((n) => n.kind === 'trigger.manual')).sort((a, b) => a.name.localeCompare(b.name))
+}
+
+/** A workflow automation's workflow in words: its name, on which branch; "a deleted workflow" once it is gone */
+export function automationWorkflowLabel(a: Pick<Automation, 'workflow'>, workflows: readonly Pick<Workflow, 'id' | 'name'>[] | undefined): string {
+  if (!a.workflow) return ''
+  const name = workflows?.find((w) => w.id === a.workflow?.workflowId)?.name ?? 'a deleted workflow'
+  return a.workflow.worktree ? `${name} on ${a.workflow.worktree.branch}` : name
+}
+
+/** A workflow automation's run still going: its newest run's workflow run, while it is queued, running or waiting */
+export function automationRunGoing(a: Pick<Automation, 'workflow' | 'history'>, activeRuns: readonly { id: string }[] | undefined): boolean {
+  if (!a.workflow) return false
+  const newest = a.history.find((h) => h.workflowRunId !== undefined)?.workflowRunId
+  return newest !== undefined && (activeRuns ?? []).some((r) => r.id === newest)
+}
+
+/** A branch a workflow automation's runs can go on: the worktree that has it checked out at each run */
+export interface AutomationBranchChoice {
+  /** `repoId\nbranch` */
+  key: string
+  repoId: string
+  branch: string
+  label: string
+}
+
+export const branchKey = (w: { repoId: string; branch: string }): string => `${w.repoId}\n${w.branch}`
+
+/**
+ * The branches checked out in the project's worktrees, by repository then main first then branch (the repository named
+ * when there are several); the saved one is kept, marked, while no worktree has it checked out
+ */
+export function automationBranchChoices(
+  worktrees: readonly GitWorktreeInfo[],
+  repositories: readonly { id: string; name: string }[],
+  saved?: { repoId: string; branch: string }
+): AutomationBranchChoice[] {
+  const several = repositories.length > 1
+  const repoName = (id: string): string | undefined => repositories.find((r) => r.id === id)?.name
+  const choices = runWorktreeChoices(worktrees, repositories).flatMap((c) => {
+    const w = worktrees.find((x) => x.path === c.path)
+    return w?.repoId && w.branch ? [{ key: branchKey({ repoId: w.repoId, branch: w.branch }), repoId: w.repoId, branch: w.branch, label: c.label }] : []
+  })
+  const unique = choices.filter((c, i) => choices.findIndex((x) => x.key === c.key) === i)
+  if (saved && !unique.some((c) => c.key === branchKey(saved))) {
+    const repo = several ? repoName(saved.repoId) : undefined
+    unique.push({ key: branchKey(saved), ...saved, label: `${repo ? `${repo} · ` : ''}${saved.branch} (not checked out)` })
+  }
+  return unique
 }

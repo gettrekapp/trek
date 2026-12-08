@@ -6841,6 +6841,12 @@ body.resizing-row {
 .automation-section h4 { margin: 0; font-size: 13px; display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; }
 .automation-section h4 .muted { font-weight: 400; font-size: 12px; }
 .automation-prompt { margin: 0; max-height: 240px; overflow-y: auto; padding: 10px 12px; border: 1px solid var(--bg-lighter); border-radius: 8px; background: var(--bg); font-family: var(--mono); font-size: 12px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+.automation-workflow { margin: 0; font-size: 13px; }
+.automation-workflow-inputs { margin: 8px 0 0; display: grid; grid-template-columns: max-content 1fr; gap: 4px 12px; font-size: 12.5px; }
+.automation-workflow-inputs > div { display: contents; }
+.automation-workflow-inputs dt { color: var(--text-muted); }
+.automation-workflow-inputs dd { margin: 0; overflow-wrap: anywhere; user-select: text; }
+.automation-workflow-fields .workflow-run-fields { display: flex; flex-direction: column; gap: 10px; flex: 1; min-width: 0; }
 .automation-history { border: 1px solid var(--bg-lighter); border-radius: 8px; overflow-x: auto; }
 .automation-history table { width: 100%; border-collapse: collapse; text-align: left; font-size: 12px; }
 .automation-history th { padding: 7px 12px; font-weight: 500; color: var(--text-muted); }

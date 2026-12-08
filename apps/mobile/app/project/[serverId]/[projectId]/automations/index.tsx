@@ -167,7 +167,7 @@ export default function AutomationsScreen(): React.JSX.Element {
 
       {project && (automations?.length ?? 0) === 0 ? <Text style={ui.muted}>{NO_AUTOMATIONS}</Text> : null}
       {(automations ?? []).map((a) => {
-        const card = automationCard(a, now, agents)
+        const card = automationCard(a, now, agents, project?.workflows)
         return (
           <Pressable
             key={card.id}

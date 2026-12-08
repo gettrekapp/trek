@@ -150,7 +150,7 @@ async function toolSetup(t, opts = {}) {
     job.fired = true
     job.fn()
   }
-  return { call: callerFor(projectId), callerFor, projects, projectId, sessions, spawned, registered, fireQuiet, a, dir, hub, history, selections, ...wf }
+  return { call: callerFor(projectId), callerFor, projects, projectId, sessions, spawned, registered, fireQuiet, a, dir, hub, history, selections, automations, ...wf }
 }
 
 // speak_summary is the voice plugin's since plugin system phase 1 (scripts/voicePlugin.test.mjs).
@@ -1927,6 +1927,26 @@ test("the server instructions name the six workflow tools; the run tools' descri
   for (const name of ['list_workflow_runs', 'get_workflow_run']) {
     assert.match(MCP_TOOLS.find((tool) => tool.name === name).description, /data written by commands, agents and people/, name)
   }
+})
+
+test('save_automation and run_automation (automationWorkflows): a workflow by name on a branch; its own runs can\'t schedule or run it', async (t) => {
+  const s = await workflowSetup(t)
+  s.automations.setWorkflows(s.workflows)
+  const tidy = await s.save({ ...HAND, inputs: [{ key: 'version', label: 'Version', type: 'string', required: true }] })
+  const other = await s.save({ ...HAND, name: 'Other' })
+  const saved = await s.call('save_automation', { name: 'Nightly tidy', cron: '0 9 * * *', timezone: 'UTC', workflow: 'Tidy', worktreeId: 'main', inputs: { version: '2' } })
+  assert.deepEqual([saved.prompt, saved.workflow], [undefined, { id: tidy, name: 'Tidy', worktree: { branch: 'main' }, inputs: { version: '2' } }])
+  const ran = await s.call('run_automation', { automation: 'Nightly tidy' })
+  assert.equal((await s.workflows.settled(s.projectId, ran.workflowRunId)).status, 'succeeded')
+  // A run of Tidy's session: it can't point an automation at Tidy, nor run one that runs it
+  runSession(s, { workflowId: tidy, runId: ran.workflowRunId })
+  await assert.rejects(s.call('save_automation', { name: 'Loop', cron: '0 9 * * *', workflow: tidy, worktreeId: 'main', inputs: { version: '1' }, terminalId: 'wf-agent' }), (e) => e.code === 'CONFLICT' && /^Tidy can't/.test(e.message))
+  await assert.rejects(s.call('run_automation', { automation: 'Nightly tidy', terminalId: 'wf-agent' }), (e) => e.code === 'CONFLICT' && /^Tidy can't start itself/.test(e.message))
+  const elsewhere = await s.call('save_automation', { name: 'Other one', cron: '0 9 * * *', workflow: other, worktreeId: 'main', terminalId: 'wf-agent' })
+  assert.equal(elsewhere.workflow.id, other, 'another workflow is fine')
+  // Back to a prompt: workflow null, prompt given
+  const prompt = await s.call('save_automation', { automation: 'Nightly tidy', workflow: null, prompt: 'Tidy up' })
+  assert.deepEqual([prompt.prompt, prompt.workflow], ['Tidy up', undefined])
 })
 
 test('run_workflow follows the chain of runs: A whose agent started B is refused to B\'s agent, C is not; past 10 runs the walk stops', async (t) => {
