@@ -2904,6 +2904,13 @@ test('rowMark: the most pressing session state; nothing for an unloaded or empty
   assert.equal(sessionMark({ status: 'done' }), 'done')
 })
 
+test("rowMark: an offline worker server's row is idle (nothing runs here now), attention only for a decision", () => {
+  const wt = (...sessions) => ({ loaded: true, serverOffline: true, sessions: sessions.map((s) => (typeof s === 'string' ? { status: s } : s)) })
+  assert.equal(rowMark(wt('working', 'done', 'attention')), 'idle')
+  assert.equal(rowMark(wt('working', { status: 'idle', decision: { question: 'Q?', at: 1 } })), 'attention')
+  assert.equal(rowMark({ ...wt('working'), loaded: false }), 'none')
+})
+
 test('rowGit and rowSaved: the marks at the right of a row', () => {
   assert.equal(rowGit({}), null)
   assert.equal(rowGit({ ahead: 0, behind: 0, dirty: false }), null)
