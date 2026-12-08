@@ -1,5 +1,5 @@
 // Settings → Plugins → Learn: the project's knowledge base: filter, search, open, edit, delete.
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { usePluginHost } from '../../../src/shared/plugins/client.ts'
 import type { KnowledgeEntry, KnowledgeKind } from '../shared/types.ts'
 
@@ -10,6 +10,9 @@ const list = (s: string, sep: RegExp): string[] =>
     .split(sep)
     .map((x) => x.trim())
     .filter(Boolean)
+/** How long the search waits for typing to pause */
+const SEARCH_DEBOUNCE_MS = 200
+
 const message = (err: unknown): string => (err instanceof Error ? err.message : String(err))
 
 export function KnowledgeSettings(): React.JSX.Element {
@@ -17,23 +20,48 @@ export function KnowledgeSettings(): React.JSX.Element {
   const [entries, setEntries] = useState<KnowledgeEntry[]>([])
   const [kind, setKind] = useState<'' | KnowledgeKind>('')
   const [query, setQuery] = useState('')
+  // The query the list was asked for: `query` once typing pauses.
+  const [search, setSearch] = useState('')
   const [open, setOpen] = useState<KnowledgeEntry | null>(null)
   const [draft, setDraft] = useState<Draft | null>(null)
   const [busy, setBusy] = useState(false)
+  // A save's or delete's failure, kept apart from the list's: a reload doesn't clear it.
   const [error, setError] = useState('')
+  const [loadError, setLoadError] = useState('')
+  // The open entry's id, for a reload to tell whether it is still there.
+  const openId = useRef<string | null>(null)
+  openId.current = open?.id ?? null
+
+  useEffect(() => {
+    const t = setTimeout(() => setSearch(query.trim()), SEARCH_DEBOUNCE_MS)
+    return () => clearTimeout(t)
+  }, [query])
 
   useEffect(() => {
     let live = true
+    // Only the latest load's answer counts.
+    let seq = 0
     const load = (): void => {
+      const mine = ++seq
       host
-        .request<{ entries: KnowledgeEntry[] }>('list', { projectId: host.projectId, ...(query.trim() ? { query } : {}), ...(kind ? { kind } : {}) })
+        .request<{ entries: KnowledgeEntry[] }>('list', { projectId: host.projectId, ...(search ? { query: search } : {}), ...(kind ? { kind } : {}) })
         .then((r) => {
-          if (!live || !host.isCurrent()) return
+          if (!live || mine !== seq || !host.isCurrent()) return
           setEntries(r.entries)
-          setError('')
+          setLoadError('')
+          // The open entry was deleted (here or elsewhere): close its editor. A filtered list may
+          // just leave it out, so ask for it; only "not found" closes (a failed read keeps the draft).
+          const openNow = openId.current
+          if (!openNow || r.entries.some((e) => e.id === openNow)) return
+          host.request('get', { projectId: host.projectId, id: openNow }).catch((err: unknown) => {
+            if (!live || !host.isCurrent() || openId.current !== openNow) return
+            if ((err as { code?: unknown } | null)?.code !== 'NOT_FOUND') return
+            setOpen(null)
+            setDraft(null)
+          })
         })
         .catch((err: unknown) => {
-          if (live && host.isCurrent()) setError(`Couldn't read the knowledge base: ${message(err)}`)
+          if (live && mine === seq && host.isCurrent()) setLoadError(`Couldn't read the knowledge base: ${message(err)}`)
         })
     }
     load()
@@ -44,7 +72,7 @@ export function KnowledgeSettings(): React.JSX.Element {
       offEvent()
       offChanged()
     }
-  }, [host, kind, query])
+  }, [host, kind, search])
 
   const close = (): void => {
     setOpen(null)
@@ -93,6 +121,7 @@ export function KnowledgeSettings(): React.JSX.Element {
             {entries.length} {entries.length === 1 ? 'entry' : 'entries'}
             {query.trim() || kind ? ' found' : ''}. Learn From on a worktree&apos;s menu adds more; agents read them with search_knowledge.
           </span>
+          {loadError && <span className="settings-desc settings-warn">{loadError}</span>}
           {error && <span className="settings-desc settings-warn">{error}</span>}
         </span>
       </div>
@@ -167,7 +196,8 @@ export function KnowledgeSettings(): React.JSX.Element {
                   setDraft(toDraft(e))
                 }}
                 onKeyDown={(ev) => {
-                  if (ev.key !== 'Enter') return
+                  if (ev.key !== 'Enter' && ev.key !== ' ') return
+                  ev.preventDefault()
                   setOpen(e)
                   setDraft(toDraft(e))
                 }}

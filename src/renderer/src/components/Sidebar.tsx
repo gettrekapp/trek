@@ -19,6 +19,7 @@ import { PluginSlot } from '../plugins/PluginHost'
 import { PluginWorktreeSlot, usePluginMenuItems, useSlotEntries } from '../plugins/WorktreeSlots'
 import type { PluginWorktree } from '../../../shared/plugins/client.ts'
 import { pluginWorktreeOf } from '../plugins/projectView'
+import { menuItems } from '../plugins/slots'
 import { removalBlock } from '../repoRemoval'
 import { getBackend } from '../backend'
 import { useFeatures } from '../useFeatures'
@@ -470,7 +471,9 @@ export function Sidebar({ worktrees, onAdd }: Props): React.JSX.Element {
         onClick={() => selectWorktree({ path: info.path }, instance?.id)}
         // Right-click: run a workflow on it, or a plugin's entries (a worktree with no branch, or one git no longer lists, has nothing to run)
         onContextMenu={(e) => {
-          if (!info.branch || missing || (!features.workflows && menuPlugins.length === 0)) return
+          if (!info.branch || missing) return
+          // Without workflows, only a plugin's entries fill the menu: no entries, no (empty) menu.
+          if (!features.workflows && menuItems(menuPlugins, asPluginWorktree(info), () => {}).length === 0) return
           e.preventDefault()
           hideCard()
           setRowMenu({ info, x: Math.min(e.clientX, window.innerWidth - 200), y: Math.min(e.clientY, window.innerHeight - 160), open: false })

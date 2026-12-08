@@ -36,11 +36,19 @@ export function createLearnMenu(deps: { show(text: string): void }): LearnMenu {
     emit()
   }
 
-  // Called from `items` (during render): subscribes once per host; a new host (the window moved to
-  // another server or project) takes the old one's place.
+  const stopWatching = (): void => {
+    for (const off of unwatch) off()
+    unwatch = []
+    watching = undefined
+    seq++
+  }
+
+  // Called from `items` (during render): subscribes once per host while someone listens; a new host
+  // (the window moved to another server or project) takes the old one's place, its state forgotten.
   const watch = (host: ClientPluginHost): void => {
     if (watching === host) return
-    for (const off of unwatch) off()
+    stopWatching()
+    running = new Set()
     watching = host
     unwatch = [host.onEvent('changed', () => void refresh(host)), host.onChanged(() => void refresh(host))]
     void refresh(host)
@@ -49,9 +57,13 @@ export function createLearnMenu(deps: { show(text: string): void }): LearnMenu {
   return {
     refresh,
     subscribe(listener) {
-      listeners.add(listener)
+      // A Set would merge a listener subscribed twice: wrap each subscription.
+      const entry = (): void => listener()
+      listeners.add(entry)
       return () => {
-        listeners.delete(listener)
+        listeners.delete(entry)
+        // The last listener gone (the plugin switched off, the window's menus unmounted): stop watching.
+        if (listeners.size === 0) stopWatching()
       }
     },
     items(host, worktree: PluginWorktree): PluginMenuItem[] {

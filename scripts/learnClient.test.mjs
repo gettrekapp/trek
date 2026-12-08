@@ -89,6 +89,42 @@ test('menu: watches its host once (changed events and reconnects refresh, and te
   off()
 })
 
+test('menu: a new host forgets the old one: its events unsubscribed, running reset', async () => {
+  const offs = []
+  const a = fakeHost({ onEvent: () => () => offs.push('a-event'), onChanged: () => () => offs.push('a-changed') })
+  a.state.running = [{ worktreeId: 'w1', terminalId: 'x' }]
+  const menu = createLearnMenu({ show: () => {} })
+  const off = menu.subscribe(() => {})
+  menu.items(a.host, wt)
+  await tick()
+  assert.equal(menu.items(a.host, wt)[0].disabled, true)
+  let resolveStatus
+  const b = fakeHost({ request: (method) => (method === 'status' ? new Promise((r) => { resolveStatus = r }) : Promise.resolve({})) })
+  assert.equal(menu.items(b.host, wt)[0].disabled, false, "the old host's running set is not the new one's")
+  assert.deepEqual(offs, ['a-event', 'a-changed'])
+  resolveStatus({ running: [] })
+  await tick()
+  off()
+})
+
+test('menu: the last unsubscribe stops watching; the next items() watches again', async () => {
+  const offs = []
+  const { host, state } = fakeHost({ onEvent: (n, l) => { state.events.push([n, l]); return () => offs.push('event') }, onChanged: (l) => { state.changed.push(l); return () => offs.push('changed') } })
+  const menu = createLearnMenu({ show: () => {} })
+  const off1 = menu.subscribe(() => {})
+  const off2 = menu.subscribe(() => {})
+  menu.items(host, wt)
+  await tick()
+  off1()
+  assert.deepEqual(offs, [], 'one listener left: still watching')
+  off2()
+  assert.deepEqual(offs, ['event', 'changed'])
+  const statuses = state.requests.filter(([m]) => m === 'status').length
+  menu.items(host, wt)
+  assert.equal(state.events.length, 2, 'watching again')
+  assert.equal(state.requests.filter(([m]) => m === 'status').length, statuses + 1)
+})
+
 test('menu: a failed start shows why; a failed status reads as nothing running', async () => {
   const shown = []
   const { host } = fakeHost({

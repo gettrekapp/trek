@@ -210,6 +210,7 @@ export interface PluginMenuItem {
 
 /** A plugin's entries in a worktree's menus (learn plugin). Called during render: no hooks. */
 export interface WorktreeMenuSlot {
+  /** Called during render, and often (each render of an open menu, each right-click): must be cheap; any setup must happen once. */
   items(host: ClientPluginHost, worktree: PluginWorktree): PluginMenuItem[]
   /** Re-reads `items` when the plugin's own state changes; returns the unsubscribe */
   subscribe(listener: () => void): () => void
