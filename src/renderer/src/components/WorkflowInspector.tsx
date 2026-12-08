@@ -676,6 +676,9 @@ function ReuseFields({ config: c, scope, disabled, set }: { config: Record<strin
           hint="When the loop comes back to this step, the sessions it started get this instead of new tabs. One that ended is started again."
         />
       )}
+      {!on && c.reuse !== undefined && (
+        <p className="muted wf-field-hint wf-needs-newer">Reusing sessions needs a newer server: this setting is kept as it is, but this server starts new sessions on every pass.</p>
+      )}
     </>
   )
 }
