@@ -102,3 +102,14 @@ test('the variants of the kinds validate with no errors', () => {
     assert.deepEqual(errors, [], `${kind} ${JSON.stringify(config)}: ${JSON.stringify(errors)}`)
   }
 })
+
+test('session reuse: Start agent and Start agents document reuse and reusePrompt; Close sessions has docs', () => {
+  for (const kind of ['action.startAgent', 'action.startAgents']) {
+    const names = STEP_DOCS[kind].fields.map((f) => f.name)
+    assert.ok(names.includes('reuse') && names.includes('reusePrompt'), kind)
+  }
+  const close = STEP_DOCS['action.closeSessions']
+  assert.deepEqual(close.fields.map((f) => [f.name, f.required]), [['from', true]])
+  // The example names agent1, the Start agent step the minimal workflow has before it
+  assert.deepEqual(close.example, { from: ['agent1'] })
+})

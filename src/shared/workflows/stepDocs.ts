@@ -32,6 +32,8 @@ const TIMEOUT = (max: number, dflt: number) =>
   field('timeoutMinutes', 'number', false, `Whole minutes, 1 to ${max} (default ${dflt}); applies only while the step waits, and the step fails past it`)
 const SHELL_TIMEOUT = field('timeoutMinutes', 'number', false, 'Whole minutes, 1 to 120 (default 10); a longer command fails the step')
 const WAIT = field('wait', 'boolean', false, 'true: the step waits until the agent is done (or its timeout); false or absent: it goes on at once')
+const REUSE = field('reuse', 'boolean', false, 'On a later pass of this step in the same run (a loop back to it), send the prompt into the sessions it started before instead of starting new ones; a session that ended is started again. Findings count per pass')
+const REUSE_PROMPT = field('reusePrompt', 'template', false, 'With reuse: what a reused session is sent on a later pass (empty: its own prompt again), e.g. "Your last findings were fixed. Check the fixes and report anything new."')
 const LLM = field('llm', 'object { provider, model?, effort? }', false, "The agent to run (absent: the project's default); provider ids as list_session_types' agents use")
 
 /** The rules every workflow follows, in words, for agents building one */
@@ -132,7 +134,7 @@ export const STEP_DOCS: Record<NodeKind, NodeDoc> = {
       field('sessionTypeId', 'string', false, 'A session type id from list_session_types or project.sessionTypes'),
       field('title', 'template', false, "The session's tab title"),
       field('where', 'string', false, 'worktree (the default) or global (a Global tab)', AGENT_WHERE),
-      LLM, WAIT, TIMEOUT(1440, 60)
+      LLM, REUSE, REUSE_PROMPT, WAIT, TIMEOUT(1440, 60)
     ],
     example: { prompt: 'Review the changes on {{ worktree.branch }} and report each problem with report_finding', title: 'Reviewer', where: 'worktree', wait: true, timeoutMinutes: 60 }
   },
@@ -141,7 +143,7 @@ export const STEP_DOCS: Record<NodeKind, NodeDoc> = {
     fields: [
       field('agents', 'list of object { key, prompt, sessionTypeId?, title?, llm? }', true, `${START_AGENTS_LIMITS[0]}–${START_AGENTS_LIMITS[1]} agents. key: a lowercase letter then lowercase letters, digits or _ (at most 24), unique; prompt is a template, required unless sessionTypeId is set`),
       field('where', 'string', false, 'worktree (the default) or global', AGENT_WHERE),
-      WAIT, TIMEOUT(1440, 60)
+      REUSE, REUSE_PROMPT, WAIT, TIMEOUT(1440, 60)
     ],
     example: { agents: [{ key: 'security', prompt: 'Review {{ worktree.branch }} for security problems' }, { key: 'tests', prompt: 'Check the test coverage of {{ worktree.branch }}' }], wait: true }
   },
@@ -159,6 +161,11 @@ export const STEP_DOCS: Record<NodeKind, NodeDoc> = {
       TIMEOUT(1440, 60)
     ],
     example: { from: ['agent1'], severities: [...WORK_FINDINGS_DEFAULT_SEVERITIES], where: 'new', prompt: 'Fix {{ finding.title }} ({{ finding.severity }}) at {{ finding.location }}' }
+  },
+  'action.closeSessions': {
+    summary: 'Closes every session the chosen Start agent, Start agents or Work through findings steps started in this run (all passes); steps.<id>.closed counts them.',
+    fields: [field('from', 'list of string', true, 'Ids of earlier Start agent, Start agents or Work through findings steps')],
+    example: { from: ['agent1'] }
   },
   'action.sendPrompt': {
     summary: "Sends a prompt to the session an earlier step started.",
