@@ -715,3 +715,57 @@ test("a change to home's synced settings rebinds the project's links once; other
   await Promise.resolve()
   assert.equal(link.rebinds, 1, 'unrelated changes do not rebind')
 })
+
+// ── Final review ──
+
+test('a malformed worker project never breaks home: the project publishes undecorated', async (t) => {
+  const s = setup()
+  const { sessions, attention } = withSessions(t, s)
+  s.onAttention(() => sessions.refreshAttention())
+  await s.call('project.attachWorker', { projectId: s.projectId, url: 'ws://h:1', token: 't' })
+  const link = s.made[0]
+  const warn = t.mock.method(console, 'warn', () => {})
+  const bad = [{}, { repositories: [{ id: 'wr', worktrees: null }] }, { repositories: [{ id: 'wr', worktrees: [{ id: 'kw', isMain: false, sessions: 7 }] }] }]
+  for (const project of bad) {
+    link.status = { state: 'connected' }
+    link.repoMap = { [s.homeRepoId]: 'wr' }
+    link.project = project
+    link.hooks.onChange()
+    s.projects.apply(s.projectId, (d) => {
+      d.name = `P${bad.indexOf(project)}`
+    })
+    assert.equal(s.snapshot().name, `P${bad.indexOf(project)}`)
+    sessions.refreshAttention()
+    assert.deepEqual(attention(), [])
+  }
+  assert.ok(warn.mock.callCount() > 0, 'logged')
+})
+
+test('project.delete clears its workers\' tokens; shutdown keeps them', async () => {
+  const s = setup()
+  const a = await s.call('project.attachWorker', { projectId: s.projectId, url: 'ws://h:1', token: 'ta' })
+  const b = await s.call('project.attachWorker', { projectId: s.projectId, url: 'ws://h:2', token: 'tb' })
+  s.workers.closeAll()
+  assert.equal(s.secrets.get(workerSecretName(a.result.workerId)), 'ta', 'a shutdown keeps the tokens')
+  const out = await s.call('project.delete', { projectId: s.projectId })
+  assert.equal(out.ok, true, JSON.stringify(out))
+  assert.equal(s.secrets.get(workerSecretName(a.result.workerId)), null)
+  assert.equal(s.secrets.get(workerSecretName(b.result.workerId)), null)
+})
+
+test("a change to home's repositories rebinds the project's links", async () => {
+  const s = setup()
+  await s.call('project.attachWorker', { projectId: s.projectId, url: 'ws://h:1', token: 't' })
+  const link = s.made[0]
+  await Promise.resolve()
+  s.projects.apply(s.projectId, (d) => {
+    d.repositories.push({ id: 'r2', name: 'two', path: '/nowhere/two', branchData: {}, worktrees: [] })
+  })
+  await Promise.resolve()
+  assert.equal(link.rebinds, 1)
+  s.projects.apply(s.projectId, (d) => {
+    d.repositories[0].worktrees.push({ id: 'x', name: 'x', path: '/nowhere/x', branch: 'x', isMain: false, loaded: false, sessions: [] })
+  })
+  await Promise.resolve()
+  assert.equal(link.rebinds, 1, 'a worktree change is not a repository change')
+})

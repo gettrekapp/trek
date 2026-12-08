@@ -130,15 +130,23 @@ export class WorkerHub {
       this.settingsKeys.delete(project.id)
       return project
     }
-    this.noteSettings(project)
-    // Only saved entries show: during a detach the entry goes before its link is stopped.
-    const saved = new Set(project.workers.map((w) => w.id))
-    const views = this.linksOf(project.id).filter((l) => saved.has(l.entry.id)).map((l) => l.view())
-    this.indexes.set(project.id, ownershipIndex(views))
-    this.homeLoad ??= publishedLoad(this.deps.homeLoad())
-    const out = composeProject(project, views, this.homeLoad)
-    this.decorated.set(project.id, { source: project, out })
-    return out
+    this.noteBind(project)
+    try {
+      // Only saved entries show: during a detach the entry goes before its link is stopped.
+      const saved = new Set(project.workers.map((w) => w.id))
+      const views = this.linksOf(project.id).filter((l) => saved.has(l.entry.id)).map((l) => l.view())
+      this.homeLoad ??= publishedLoad(this.deps.homeLoad())
+      const out = composeProject(project, views, this.homeLoad)
+      this.indexes.set(project.id, ownershipIndex(views))
+      this.decorated.set(project.id, { source: project, out })
+      return out
+    } catch (err) {
+      // A worker's project that is not what it should be must never stop home publishing its own.
+      console.warn(`[workers] project ${project.id}: its workers' rows are left out: ${(err as Error).message}`)
+      this.indexes.delete(project.id)
+      this.decorated.set(project.id, { source: project, out: project })
+      return project
+    }
   }
 
   /**
@@ -156,11 +164,11 @@ export class WorkerHub {
   }
 
   /**
-   * The synced settings (session types, default agent…) went to the workers with their last bind:
-   * when home's change, each link binds again, after this publish (not inside it).
+   * The synced settings (session types, default agent…) and the repositories went to the workers
+   * with their last bind: when home's change, each link binds again, after this publish (not inside it).
    */
-  private noteSettings(project: Project): void {
-    const key = workerSettingsKey(project.settings)
+  private noteBind(project: Project): void {
+    const key = `${workerSettingsKey(project.settings)}\n${project.repositories.map((r) => `${r.id}:${r.path}`).join('\n')}`
     const was = this.settingsKeys.get(project.id)
     this.settingsKeys.set(project.id, key)
     if (was === undefined || was === key) return
@@ -247,7 +255,20 @@ export class WorkerHub {
     })
   }
 
-  /** A deleted project's links go (project.delete) */
+  /** A deleted project (project.delete): its links go, and its workers' tokens. `workerIds`: its entries, read before the delete. */
+  deleteProject(projectId: string, workerIds: readonly string[]): void {
+    const ids = new Set([...workerIds, ...(this.links.get(projectId)?.keys() ?? [])])
+    this.forgetProject(projectId)
+    for (const id of ids) {
+      try {
+        this.deps.secrets.set(workerSecretName(id), null)
+      } catch (err) {
+        console.warn(`[workers] could not remove worker ${id}'s token: ${(err as Error).message}`)
+      }
+    }
+  }
+
+  /** A project's links go (on a delete, or at shutdown); the tokens stay. */
   forgetProject(projectId: string): void {
     for (const id of [...(this.links.get(projectId)?.keys() ?? [])]) this.stopLink(projectId, id)
     this.links.delete(projectId)

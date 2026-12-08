@@ -41,6 +41,42 @@ export interface LinkDeps {
   duplicateOf?: (serverId: string) => string | undefined
 }
 
+/** Bounds on a worker project home mirrors: a bigger one is refused like a malformed one. */
+export const MAX_WORKER_WORKTREES = 5000
+export const MAX_WORKER_SESSIONS = 5000
+
+/**
+ * What is wrong with a worker's project snapshot, as far as home reads it (the overlay and the
+ * ownership index), or null. Bounds the worktree and session counts.
+ */
+export function workerProjectProblem(value: unknown): string | null {
+  const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
+  if (!isObj(value)) return 'not an object'
+  if (!Array.isArray(value.repositories)) return 'repositories is not an array'
+  let worktrees = 0
+  let sessions = 0
+  for (const [i, r] of value.repositories.entries()) {
+    if (!isObj(r) || typeof r.id !== 'string' || !Array.isArray(r.worktrees)) return `repositories[${i}] needs a string id and a worktrees array`
+    for (const [j, w] of r.worktrees.entries()) {
+      if (!isObj(w) || typeof w.id !== 'string' || typeof w.isMain !== 'boolean' || !Array.isArray(w.sessions)) return `repositories[${i}].worktrees[${j}] needs a string id, isMain and a sessions array`
+      if (w.branch !== undefined && typeof w.branch !== 'string') return `repositories[${i}].worktrees[${j}].branch is not a string`
+      if (++worktrees > MAX_WORKER_WORKTREES) return `more than ${MAX_WORKER_WORKTREES} worktrees`
+      for (const [k, ses] of w.sessions.entries()) {
+        if (!isObj(ses) || typeof ses.id !== 'string' || (ses.ptyId !== undefined && typeof ses.ptyId !== 'string')) return `repositories[${i}].worktrees[${j}].sessions[${k}] needs a string id`
+        if (++sessions > MAX_WORKER_SESSIONS) return `more than ${MAX_WORKER_SESSIONS} sessions`
+      }
+    }
+  }
+  return null
+}
+
+/** A relayed pty event: only its known fields (PtyDataEventWire, PtyExitEventWire, PtyResizedEventWire), with home's pty id. */
+function relayedPayload(event: 'pty.data' | 'pty.exit' | 'pty.resized', p: Record<string, unknown>, ptyId: string): Record<string, unknown> {
+  if (event === 'pty.data') return { ptyId, seq: p.seq, data: p.data, ...(p.replay === true ? { replay: true } : {}) }
+  if (event === 'pty.exit') return { ptyId, exitCode: p.exitCode }
+  return { ptyId, cols: p.cols, rows: p.rows }
+}
+
 /** Home's clients of one worker pty (the relay, spec section 4) */
 interface RelayEntry {
   /** Attached through home, in attach order: the first is the reply owner */
@@ -85,6 +121,8 @@ export class WorkerLink {
   private closed = false
   /** The worker's serverId, from its last welcome */
   private workerServerId: string | null = null
+  /** The worker's last snapshot or patch could not be read (workerProjectProblem) */
+  private malformed = false
   /** Worker pty id → home's clients attached to it through this link */
   private readonly relays = new Map<string, RelayEntry>()
 
@@ -190,7 +228,7 @@ export class WorkerLink {
     if (!p || typeof p.ptyId !== 'string') return
     const entry = this.relays.get(p.ptyId)
     if (!entry) return
-    const out = { ...p, ptyId: encodePtyId(this.index, p.ptyId) }
+    const out = relayedPayload(event, p as Record<string, unknown>, encodePtyId(this.index, p.ptyId))
     const targets = new Set<TerminalSink>()
     if (event === 'pty.data' && p.replay === true) {
       if (entry.pending) {
@@ -425,7 +463,22 @@ export class WorkerLink {
     this.unsubscribe = this.mirror.subscribe(topic, (u) => {
       // Errors (NOT_FOUND, TOPIC_ENDED, CLOSED) keep the last rows; topic.ended rebinds.
       if ('error' in u || this.workerProjectId !== projectId) return
+      const problem = workerProjectProblem(u.snapshot)
+      if (problem) {
+        // The last good rows stay; the link shows offline until a good snapshot or patch comes.
+        if (!this.malformed) console.warn(`[workers] worker ${this.name}: its project cannot be read: ${problem}`)
+        this.malformed = true
+        if (this.status.state === 'connected' || this.status.state === 'offline') this.set({ ...this.status, state: 'offline', message: `home cannot read the worker's project: ${problem}` })
+        return
+      }
       this.project = u.snapshot as Project
+      if (this.malformed) {
+        this.malformed = false
+        if (this.status.state === 'offline') {
+          const { message: _m, ...rest } = this.status
+          this.status = { ...rest, state: 'connected' }
+        }
+      }
       this.deps.onChange()
     })
   }

@@ -1025,3 +1025,54 @@ test('attaches queued behind an exit fail PTY_NOT_FOUND; behind a drop, NOT_CONN
     await assert.rejects(pb, (e) => e.code === 'NOT_CONNECTED')
   }
 })
+
+// ── Final review ──
+
+test('a malformed worker project keeps the last good one and shows offline until a good one comes', async () => {
+  const { conn, link } = setup()
+  await bindUp(conn)
+  const good = { ...workerSnapshot('wp'), repositories: [{ id: 'wr', name: 'r', path: '/w/r', branchData: {}, worktrees: [{ id: 'kw', name: 'k', path: '/w/k', branch: 'k', isMain: false, loaded: true, sessions: [{ id: 'ks', ptyId: 'p9' }] }] }] }
+  conn.emitEvent('state.patch', { topic: 'project:wp', rev: 1, ops: [{ op: 'replace', path: '/repositories', value: good.repositories }] })
+  assert.equal(link.view().project.repositories[0].worktrees[0].id, 'kw')
+  let rev = 1
+  const bads = [null, [{ id: 'wr', worktrees: null }], [{ id: 'wr', worktrees: [{ id: 'kw', isMain: false, sessions: 7 }] }], [{ id: 'wr', worktrees: [{ id: 5, isMain: false, sessions: [] }] }], [{ id: 'wr', worktrees: [{ id: 'kw', isMain: false, sessions: [{ id: 'ks', ptyId: 3 }] }] }]]
+  for (const value of bads) {
+    conn.emitEvent('state.patch', { topic: 'project:wp', rev: ++rev, ops: [{ op: 'replace', path: '/repositories', value }] })
+    assert.equal(link.view().project.repositories[0].worktrees[0].id, 'kw', `kept the last good project (${JSON.stringify(value)})`)
+    assert.equal(link.view().status.state, 'offline')
+    assert.match(link.view().status.message, /cannot read/)
+  }
+  conn.emitEvent('state.patch', { topic: 'project:wp', rev: ++rev, ops: [{ op: 'replace', path: '/repositories', value: good.repositories }] })
+  assert.equal(link.view().status.state, 'connected')
+  assert.equal(link.view().status.message, undefined)
+  assert.deepEqual(link.view().status.load, LOAD, 'the load is kept')
+})
+
+test('a worker project over the size bound is refused', async () => {
+  const { conn, link } = setup()
+  await bindUp(conn)
+  const many = Array.from({ length: 5001 }, (_, i) => ({ id: `w${i}`, name: 'x', path: '/x', isMain: false, loaded: false, sessions: [] }))
+  conn.emitEvent('state.patch', { topic: 'project:wp', rev: 1, ops: [{ op: 'replace', path: '/repositories', value: [{ id: 'wr', name: 'r', path: '/w/r', branchData: {}, worktrees: many }] }] })
+  assert.equal(link.view().status.state, 'offline')
+  assert.deepEqual(link.view().project.repositories, [])
+})
+
+test('relayed pty events carry only their known fields', async () => {
+  const { conn, link } = setup()
+  await bindUp(conn)
+  const a = sink()
+  const p = link.attachPty('p9', a)
+  await tick()
+  conn.emitEvent('pty.data', { ptyId: 'p9', seq: 1, data: 'old', replay: true, extra: 'x' })
+  conn.open('pty.attach').resolve({ ptyId: 'p9', cols: 80, rows: 24 })
+  await p
+  conn.emitEvent('pty.data', { ptyId: 'p9', seq: 2, data: 'new', junk: { big: 1 } })
+  conn.emitEvent('pty.resized', { ptyId: 'p9', cols: 90, rows: 20, data: 'nope' })
+  conn.emitEvent('pty.exit', { ptyId: 'p9', exitCode: 0, cols: 1 })
+  assert.deepEqual(a.got, [
+    { event: 'pty.data', ptyId: 'w1:p9', seq: 1, data: 'old', replay: true },
+    { event: 'pty.data', ptyId: 'w1:p9', seq: 2, data: 'new' },
+    { event: 'pty.resized', ptyId: 'w1:p9', cols: 90, rows: 20 },
+    { event: 'pty.exit', ptyId: 'w1:p9', exitCode: 0 }
+  ])
+})

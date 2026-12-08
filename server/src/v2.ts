@@ -319,7 +319,7 @@ const handlers: Record<string, Handler> = {
   },
 
   'project.delete': (p, ctx) => {
-    const { id } = ctx.projects.require(p.projectId)
+    const { id, workers } = ctx.projects.require(p.projectId)
     ctx.projects.delete(id)
     ctx.history?.dropProject(id)
     // Its runs' running steps stop (a shell step's command is killed) before their file goes
@@ -331,7 +331,8 @@ const handlers: Record<string, Handler> = {
     // Only once the project is gone: a delete that fails leaves its sessions running.
     // The manager tracks its ptys itself, so the records are not needed for this.
     ctx.sessions.forgetProject(id)
-    ctx.workers?.forgetProject(id)
+    // Its workers' links go, and their tokens with them (the workers keep theirs: see PROTOCOL.md).
+    ctx.workers?.deleteProject(id, (workers ?? []).map((w) => w.id))
     try {
       ctx.mcpAccess?.revoke(id)
     } catch (err) {
