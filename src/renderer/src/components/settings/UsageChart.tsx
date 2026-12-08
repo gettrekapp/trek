@@ -7,7 +7,7 @@ const H = 64
 export function UsageChart({ line }: { line: ChartLine }): React.JSX.Element {
   const span = line.end - line.start
   const x = (at: number): number => Math.max(0, Math.min(W, ((at - line.start) / span) * W))
-  const y = (percent: number): number => H - 2 - (Math.min(percent, 100) / 100) * (H - 4)
+  const y = (percent: number): number => H - 2 - (Math.max(0, Math.min(percent, 100)) / 100) * (H - 4)
   const path = (points: { at: number; percent: number }[]): string =>
     points.map((p, i) => `${i ? 'L' : 'M'}${x(p.at).toFixed(1)},${y(p.percent).toFixed(1)}`).join(' ')
   return (

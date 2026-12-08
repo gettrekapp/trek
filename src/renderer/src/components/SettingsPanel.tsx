@@ -18,6 +18,16 @@ interface Props {
   visible: boolean
 }
 
+// A backend's identity, so Usage remounts (drops the old server's answers) when the window's backend changes.
+const backendIds = new WeakMap<WindowBackend, number>()
+let lastBackendId = 0
+const backendKey = (b: WindowBackend): number => {
+  const known = backendIds.get(b)
+  if (known !== undefined) return known
+  backendIds.set(b, ++lastBackendId)
+  return lastBackendId
+}
+
 const tabDomId = (id: SettingsTabId): string => `settings-tab-${id}`
 
 export function SettingsPanel({ visible }: Props): React.JSX.Element {
@@ -53,8 +63,8 @@ export function SettingsPanel({ visible }: Props): React.JSX.Element {
   })
   const active = resolveSettingsTab(chosen, tabs)
   const pluginTab = pluginTabs.find((t) => t.id === active)
-  // A plugin's tab that went (the plugin switched off, or another server): General is chosen, so
-  // the tab doesn't come back by itself when the plugin does.
+  // A tab that went (a plugin switched off, or another server): the first visible tab is used (Usage
+  // where the server reports usage), so the tab doesn't come back by itself when it does.
   useEffect(() => {
     if (chosen !== null && active !== chosen) setChosen(active)
   }, [active, chosen])
@@ -93,7 +103,7 @@ export function SettingsPanel({ visible }: Props): React.JSX.Element {
           aria-labelledby={tabDomId(active)}
           key={`${active} ${reload}`}
         >
-          {active === 'usage' && <UsageTab visible={visible} />}
+          {active === 'usage' && <UsageTab key={backendKey(backend)} visible={visible} />}
           {active === 'general' && <GeneralTab />}
           {active === 'agents' && <AgentsTab />}
           {active === 'sessions' && <SessionsTab />}

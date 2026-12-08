@@ -43,7 +43,10 @@ export function UsageTab({ visible }: { visible: boolean }): React.JSX.Element {
     if (!visible) return
     void load()
     const id = setInterval(() => void load(), REFRESH_MS)
-    return () => clearInterval(id)
+    return () => {
+      clearInterval(id)
+      asked.current++ // an answer still in flight never lands after hide or unmount
+    }
   }, [visible, load])
 
   useEffect(() => {
@@ -64,12 +67,33 @@ export function UsageTab({ visible }: { visible: boolean }): React.JSX.Element {
           the pace so far this window continues.
         </p>
         <div className="usage-head-actions">
-          {loadedAt !== null && <span className="settings-desc">Updated {formatWhen(loadedAt, now)}</span>}
-          <button type="button" className="btn btn-ghost btn-icon" onClick={() => void load()} disabled={loading} aria-label="Refresh usage">
+          {loadedAt !== null && <span className="settings-desc">Checked {formatWhen(loadedAt, now)}</span>}
+          <button
+            type="button"
+            className="btn btn-ghost btn-icon"
+            onClick={() => {
+              if (!loading) void load()
+            }}
+            aria-busy={loading}
+            aria-label="Refresh usage"
+            title="Refresh usage"
+          >
             ↻
           </button>
         </div>
       </div>
+      {entries !== null && cards.some((c) => c.usage && c.usage.models.length > 0) && (
+        <div className="usage-span">
+          <span className="settings-desc">Tokens:</span>
+          <div className="usage-span-buttons" role="group" aria-label="Token window">
+            {(['fiveHour', 'week'] as const).map((s) => (
+              <button key={s} type="button" className={`btn btn-ghost${span === s ? ' open' : ''}`} aria-pressed={span === s} onClick={() => setSpan(s)}>
+                {s === 'fiveHour' ? '5 h' : 'Week'}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
       {error && (
         <div className="usage-error" role="alert">
           Usage could not be loaded: {error}{' '}
@@ -81,13 +105,13 @@ export function UsageTab({ visible }: { visible: boolean }): React.JSX.Element {
       {entries === null && !error && <p className="settings-desc">Loading usage…</p>}
       {entries !== null && cards.length === 0 && <p className="settings-desc">No agents are on in this project.</p>}
       {cards.map((entry) => (
-        <AgentCard key={entry.provider} entry={entry} glyph={glyphs.get(entry.provider)} now={now} span={span} onSpan={setSpan} />
+        <AgentCard key={entry.provider} entry={entry} glyph={glyphs.get(entry.provider)} now={now} span={span} />
       ))}
     </>
   )
 }
 
-function AgentCard({ entry, glyph, now, span, onSpan }: { entry: AgentUsageEntry; glyph?: string; now: number; span: Span; onSpan: (s: Span) => void }): React.JSX.Element {
+function AgentCard({ entry, glyph, now, span }: { entry: AgentUsageEntry; glyph?: string; now: number; span: Span }): React.JSX.Element {
   const usage = entry.usage
   const note = entry.error ?? usage?.note
   return (
@@ -100,10 +124,10 @@ function AgentCard({ entry, glyph, now, span, onSpan }: { entry: AgentUsageEntry
       {!usage && !entry.error && <p className="settings-desc">This agent doesn&apos;t report usage.</p>}
       {usage && (
         <>
-          {usage.limits.map((limit) => (
-            <LimitRow key={limit.label} limit={limit} series={usage.series} now={now} />
+          {usage.limits.map((limit, i) => (
+            <LimitRow key={`${i}:${limit.label}`} limit={limit} series={usage.series} now={now} />
           ))}
-          {usage.models.length === 0 ? <p className="settings-desc">No usage in the last 7 days.</p> : <ModelTable models={usage.models} span={span} onSpan={onSpan} />}
+          {usage.models.length === 0 ? <p className="settings-desc">No usage in the last 7 days.</p> : <ModelTable models={usage.models} span={span} />}
         </>
       )}
     </section>
@@ -114,7 +138,9 @@ function LimitRow({ limit, series, now }: { limit: AgentUsageLimit; series: Agen
   const when = (ms: number): string => formatWhen(ms, now)
   const sentence = projectionText(projectLimit(limit, now), when)
   const line = chartLine(limit, series, now)
-  const resets = limit.resetsAt ? ` · resets ${when(Date.parse(limit.resetsAt))}` : ''
+  const resetsAt = limit.resetsAt ? Date.parse(limit.resetsAt) : NaN
+  const resetsText = Number.isFinite(resetsAt) ? `resets ${when(resetsAt)}` : ''
+  const resets = resetsText ? ` · ${resetsText}` : ''
   return (
     <div className="usage-limit">
       <div className="usage-limit-head">
@@ -123,7 +149,7 @@ function LimitRow({ limit, series, now }: { limit: AgentUsageLimit; series: Agen
           {Math.round(limit.usedPercent)}%{resets}
         </span>
       </div>
-      <div className="usage-bar" role="meter" aria-label={`${limit.label} used`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(limit.usedPercent)}>
+      <div className="usage-bar" role="meter" aria-label={`${limit.label} used`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(limit.usedPercent)} aria-valuetext={`${Math.round(limit.usedPercent)}% used${resetsText ? `, ${resetsText}` : ''}`}>
         <div className={`usage-bar-fill usage-${barLevel(limit.usedPercent)}`} style={{ width: `${Math.min(100, Math.max(0, limit.usedPercent))}%` }} />
       </div>
       {sentence && <span className="settings-desc">{sentence}</span>}
@@ -137,16 +163,9 @@ function LimitRow({ limit, series, now }: { limit: AgentUsageLimit; series: Agen
   )
 }
 
-function ModelTable({ models, span, onSpan }: { models: AgentModelUsage[]; span: Span; onSpan: (s: Span) => void }): React.JSX.Element {
+function ModelTable({ models, span }: { models: AgentModelUsage[]; span: Span }): React.JSX.Element {
   return (
     <div className="usage-models">
-      <div className="usage-span" role="group" aria-label="Window">
-        {(['fiveHour', 'week'] as const).map((s) => (
-          <button key={s} type="button" className={`btn btn-ghost${span === s ? ' open' : ''}`} aria-pressed={span === s} onClick={() => onSpan(s)}>
-            {s === 'fiveHour' ? '5 h' : 'Week'}
-          </button>
-        ))}
-      </div>
       <table className="usage-table">
         <thead>
           <tr>
