@@ -228,6 +228,8 @@ export class SessionManager {
   private readonly outputSeen = new Set<string>()
   /** sessionId → when it entered attention or done */
   private readonly since = new Map<string, number>()
+  /** Worker servers: the worker sessions (overlay rows) that have a `since`, pruned each attention round */
+  private readonly workerSince = new Set<string>()
   private readonly probe: CommandProbe
   /** agents.usage's service (AI usage page): its own asks, cache and time limit */
   private readonly usage: AgentUsageService
@@ -803,6 +805,7 @@ export class SessionManager {
     for (const id of [...this.toolWatches.keys()]) this.stopTools(id)
     this.outputSeen.clear()
     this.since.clear()
+    this.workerSince.clear()
     this.terminals.disposeAll()
   }
 
@@ -1212,7 +1215,7 @@ export class SessionManager {
   /** Republishes the `attention` topic (a no-op when nothing changed). */
   private publishAttention(): void {
     if (!this.deps.hub) return
-    const topic: AttentionTopic = { entries: attentionEntries(this.attentionProjects(), this.since, this.now) }
+    const topic: AttentionTopic = { entries: attentionEntries(this.attentionProjects(), this.since, this.now, this.workerSince) }
     this.deps.hub.publish('attention', topic)
   }
 

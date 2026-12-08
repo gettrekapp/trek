@@ -96,6 +96,27 @@ test('attentionEntries lists attention and done sessions, oldest first, with Glo
   assert.equal(attentionEntries(projects, new Map(), () => 999)[0].since, 999)
 })
 
+test("attentionEntries drops a worker session's since once its row is gone; home sessions keep theirs", () => {
+  const s = (id, status) => ({ id, title: id, llm: { provider: 'claude' }, queue: [], status })
+  const project = (rows) => ({
+    id: 'p', name: 'P', settings: {}, globalSessions: [],
+    repositories: [{ id: 'r', name: 'R', path: '/r', branchData: {}, worktrees: rows }]
+  })
+  const home = { id: 'hw', name: 'hw', path: '/r/hw', isMain: false, loaded: true, sessions: [s('hs', 'done')] }
+  const worker = { id: 'kw', name: 'kw', path: '/w/kw', isMain: false, loaded: true, server: { id: 'k1', name: 'k1' }, sessions: [s('ks', 'attention')] }
+  const since = new Map()
+  const workerSince = new Set()
+  attentionEntries([project([home, worker])], since, () => 100, workerSince)
+  assert.equal(since.get('ks'), 100)
+  assert.equal(since.get('hs'), 100)
+  assert.deepEqual([...workerSince], ['ks'])
+  // The worker row goes (detached, or the worktree removed on the worker) and so does home's row.
+  attentionEntries([project([])], since, () => 200, workerSince)
+  assert.equal(since.has('ks'), false, 'no since is left for the worker session')
+  assert.equal(workerSince.size, 0)
+  assert.equal(since.get('hs'), 100, "home's since handling is unchanged")
+})
+
 test('attentionEntries keeps the since it falls back to, so the next publish has the same one', () => {
   const projects = [{
     id: 'p', name: 'P', settings: {},

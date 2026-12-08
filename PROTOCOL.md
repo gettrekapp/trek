@@ -2623,7 +2623,7 @@ matching home repository's `worktrees[]` with `server: {id, name}`, and `serverO
 worker is not connected (its last known rows). Worker worktree and session ids are kept as they are.
 Note, tags, custom tags, ticket and PR link for a worker worktree's branch live in home's branch data. A
 branch checked out anywhere in the project (home or any connected worker) is refused on another server with
-`CONFLICT`. On the worker, the project made by `worker.bind` has `workerOf: {serverId, projectId}`: it is
+`CONFLICT`; home's main checkout counts, so a worker cannot take the branch home's main checkout is on. On the worker, the project made by `worker.bind` has `workerOf: {serverId, projectId}`: it is
 left out of that server's `project.list`, its `server` topic project list and its `attention` topic.
 
 **Placement.** `server.load` answers `{runningAgents, loadavg1, cpus}` (`loadavg1` is `null` on Windows).
@@ -2632,7 +2632,10 @@ Home polls each connected worker every 15 s and reads its own load in process. `
 today's behaviour. `auto` picks, among home and the connected, accepting workers that have the repository,
 the fewest `runningAgents`, then the lowest `loadavg1 / cpus` (null counts as 0); ties go to home. The
 result has `server: 'home' | <workerId>`. On a worker a new branch is cut from origin's default branch, as on
-home; an existing branch is fetched from origin first (best effort). `fromPr` is refused on workers.
+home; an existing branch is fetched from origin first (best effort). `fromPr` and `path` (a path on home's
+machine) are refused on workers (`BAD_REQUEST`, reason `worker`); with `path`, `auto` picks home; `name` is
+passed on. A server that runs no worker links (it has no serverId) answers `NOT_FOUND` for a worker id and
+creates at home for `auto`.
 
 **Routing.** Home keeps an index of which worker owns each worktree, session and pty. These are
 forwarded to the worker, with `projectId` (and `repoId`) rewritten to the worker's, when the worktree,
@@ -2643,12 +2646,16 @@ session or pty they name is a worker's: `worktree.remove`, `worktree.teardownPla
 `session.dismissDecision`, `review.add`, `review.edit`, `review.remove`, `review.clear`, `review.send`, and
 the `pty.*` calls. After a forwarded call succeeds, home waits until its mirror of the worker has reached the
 worker's response rev and the overlay is republished, then answers with its own project rev (a client never
-sees a worker's rev). A worker's error passes through unchanged (code, message, details). A call to an offline
-worker answers `NOT_CONNECTED`.
+sees a worker's rev). `session.start` and `session.restart` answer the new pty's id as home publishes it
+(`w<n>:<ptyId>`). A worker's error passes through unchanged (code, message, details). A call to an offline
+worker answers `NOT_CONNECTED`. A forwarded call is recorded (worktree history, who did it) on the worker, under
+home's token there, not in home's history (phase 2).
 
-Any other method naming a worker's worktree, session or pty (stacks, env, Docker, move, promote, PR watch, worktree
-history, and the MCP tools, workflows and automations acting on one) answers `BAD_REQUEST` with
-`details.reason: 'worker'` ("not available on worker servers yet"). `branch.*` stays on home. Sessions running on
+Any other wire method naming a worker's worktree, session or pty (stacks, env, Docker, move, promote, PR watch,
+worktree history) answers `BAD_REQUEST` with `details.reason: 'worker'` ("not available on worker servers yet").
+A call naming one of home's own worktree or session ids is home's, whatever a worker has. Only wire calls are
+routed: home's MCP tools, workflows and automations naming a worker's worktree or session get `NOT_FOUND` in
+phase 1. `branch.*` stays on home. Sessions running on
 a worker reach that worker's own `trek-dev` MCP, scoped to its hidden worker project.
 
 **Terminals.** A pty on a worker is published with the id `w<n>:<ptyId>` (n is the worker's index in home's
@@ -2665,6 +2672,10 @@ start again at 0; a pending rev wait fails with `NOT_CONNECTED`). If the worker'
 home calls `worker.bind` again. A forwarded call whose answer is lost passes the SDK's `TIMEOUT` or
 `NOT_CONNECTED` through. Older clients see the worker rows in the same tree and their calls are routed on the
 server, but they show no server badge.
+
+**Attention.** Home's `attention` topic lists its workers' flagged sessions under the home project. A worker
+session's `since` is the time home first saw it flagged; it is dropped once the session is not flagged or its row
+is gone. Known limit: after a home restart, worker sessions already flagged get a new `since` and are pushed again.
 
 ## Promote to primary
 
