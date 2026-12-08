@@ -154,6 +154,8 @@ export interface TerminalMeta {
   sessionPending?: boolean
   /** Why the server opened it (`Session.context`): an automation's run tab, or a workflow run's session (an agent step). Absent: a normal tab. */
   context?: SessionContext
+  /** The worker server's name while the session's worker is offline: the pane shows it offline, not exited */
+  workerOffline?: string
 }
 
 /** A session asked the user to make a call (request_decision MCP tool). */

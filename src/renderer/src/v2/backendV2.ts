@@ -507,14 +507,15 @@ export function createV2Backend(deps: V2BackendDeps): WindowBackend {
         if (failed) report('Could not unload every worktree', failed.reason)
       },
       // The server links the dirs and tags the branch itself.
-      create: async ({ repoId, branch, createBranch, fromPr, prUrl }) => {
+      create: async ({ repoId, branch, createBranch, fromPr, prUrl, server }) => {
         const { result, rev } = await requestWithRev('worktree.create', {
           projectId,
           repoId,
           branch,
           createBranch,
           ...(fromPr !== undefined ? { fromPr } : {}),
-          ...(prUrl !== undefined ? { prUrl } : {})
+          ...(prUrl !== undefined ? { prUrl } : {}),
+          ...(server !== undefined ? { server } : {})
         })
         const { worktreeId } = result
         // The response can come before the patch that lists the worktree.
@@ -523,7 +524,7 @@ export function createV2Backend(deps: V2BackendDeps): WindowBackend {
           return legacyId === undefined ? undefined : instancePath(legacyId)
         }, rev)
         if (path === undefined) throw new Error(`The server created the worktree, but it has not shown up here yet.`)
-        return { path, worktreeId }
+        return { path, worktreeId, ...(result.server ? { server: result.server } : {}) }
       },
       // The server's rules: a loaded worktree is IN_USE, so it is unloaded
       // first, and loaded again when the removal doesn't go through. On a server
@@ -901,6 +902,10 @@ export function createV2Backend(deps: V2BackendDeps): WindowBackend {
     agents: {
       models: async (provider) => (await request('agents.models', { projectId, provider })).models,
       usage: async () => (await request('agents.usage', { projectId })).agents
+    },
+    workers: {
+      setAccepting: (workerId, accepting) => request('project.setWorker', { projectId, workerId, accepting }).then(() => undefined),
+      detach: (workerId) => request('project.detachWorker', { projectId, workerId }).then(() => undefined)
     },
     // The draft is the worktree's `review` in the project topic: the patch is the answer.
     review: {

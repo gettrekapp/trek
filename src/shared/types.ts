@@ -2,7 +2,7 @@ import type { PluginSettingValues, ProjectPluginSettings } from './plugins/manif
 import type { RawProjectFile } from './migration'
 import type { LlmSelection } from './providers/types'
 import type { ConnectionStatus } from './client/connection'
-import type { Automation, ReviewDraft, Task } from './model/types'
+import type { Automation, ReviewDraft, ServerLoad, Task, WorkerEntry, WorkerStatus, WorktreeServer } from './model/types'
 import type { PendingWorkflowDecision, Workflow, WorkflowRunSummary } from './model/workflows'
 import type { UpdateStatus } from './protocolV2.ts'
 
@@ -450,6 +450,12 @@ export interface ProjectFile {
   tasksEnabled?: boolean
   /** Each plugin's on/off for this project (plugin system phase 1); a plugin not named uses its default */
   plugins?: ProjectPluginSettings
+  /** Worker servers (runtime, from home's topic): the project's attached workers; absent when none */
+  workers?: WorkerEntry[]
+  /** Worker servers (runtime, from home's topic): each worker's link, by worker id */
+  workerStatus?: Record<string, WorkerStatus>
+  /** Worker servers (runtime, from home's topic): the home server's own load */
+  homeLoad?: ServerLoad
 }
 
 export interface GlobalSession {
@@ -507,6 +513,10 @@ export interface GitWorktreeInfo {
   ahead?: number
   /** Commits behind upstream (undefined when there is no upstream) */
   behind?: number
+  /** The worker server this row lives on (worker servers); absent: the window's own server */
+  worker?: WorktreeServer
+  /** Worker servers: the row's worker is not connected; the row is its last known state */
+  workerOffline?: boolean
 }
 
 /**

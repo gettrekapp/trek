@@ -113,13 +113,18 @@ export function v2WorktreeOrder(keys: string[], ids: V2IdMap): string[] {
   return out
 }
 
-function terminalMeta(session: Session, worktreeId: string): TerminalMeta {
+/**
+ * `workerOffline`: the name of the session's worker server while it is offline (worker servers).
+ * The session has no pty here then, but it is not exited: it keeps the status home last saw.
+ */
+function terminalMeta(session: Session, worktreeId: string, workerOffline?: string): TerminalMeta {
   return {
     id: session.id,
     worktreeId,
     title: session.title,
     sessionId: session.agentSessionId ?? session.id,
-    status: legacyStatus(session),
+    status: workerOffline !== undefined ? LEGACY_STATUS[session.status] : legacyStatus(session),
+    ...(workerOffline !== undefined ? { workerOffline } : {}),
     ...(session.systemPrompt ? { systemPrompt: session.systemPrompt } : {}),
     ...(session.sessionTypeId ? { sessionTypeId: session.sessionTypeId } : {}),
     llm: session.llm,
@@ -153,7 +158,9 @@ function gitRow(repoId: string, worktree: Worktree): GitWorktreeInfo {
     ...(worktree.missing ? { prunable: true } : {}),
     ...(worktree.dirty !== undefined ? { dirty: worktree.dirty } : {}),
     ...(worktree.ahead !== undefined ? { ahead: worktree.ahead } : {}),
-    ...(worktree.behind !== undefined ? { behind: worktree.behind } : {})
+    ...(worktree.behind !== undefined ? { behind: worktree.behind } : {}),
+    ...(worktree.server ? { worker: { id: worktree.server.id, name: worktree.server.name } } : {}),
+    ...(worktree.serverOffline ? { workerOffline: true } : {})
   }
 }
 
@@ -264,11 +271,12 @@ export function projectV2(project: Project, options: ProjectionOptions = {}): V2
     sessions: Session[],
     legacyId: string,
     repoId: string | null,
-    worktreeId: string | null
+    worktreeId: string | null,
+    workerOffline?: string
   ): void => {
     terminalOrder[legacyId] = sessions.map((s) => s.id)
     for (const s of sessions) {
-      terminals[s.id] = terminalMeta(s, legacyId)
+      terminals[s.id] = terminalMeta(s, legacyId, workerOffline)
       if (s.queue.length > 0) terminalQueues[s.id] = [...s.queue]
       // Shown as the server has it: one line, already cleaned (3c-3a Decision 1).
       if (s.decision) decisions[s.id] = { terminalId: s.id, question: s.decision.question, requestedAt: s.decision.at }
@@ -291,7 +299,7 @@ export function projectV2(project: Project, options: ProjectionOptions = {}): V2
       const saved = worktree.loaded ? [] : worktree.sessions.map(dormantTerminal)
       if (worktree.loaded) {
         loadedWorktrees[legacyId] = true
-        addLive(worktree.sessions, legacyId, repo.id, worktree.id)
+        addLive(worktree.sessions, legacyId, repo.id, worktree.id, worktree.serverOffline ? worktree.server?.name : undefined)
       }
       if (worktree.isMain) {
         if (saved.length > 0) primaryTerminals = saved
@@ -348,7 +356,14 @@ export function projectV2(project: Project, options: ProjectionOptions = {}): V2
     ...(project.tasks?.length ? { tasks: project.tasks } : {}),
     ...(project.workflows?.length ? { workflows: project.workflows } : {}),
     ...(project.workflowRuns?.length ? { workflowRuns: project.workflowRuns } : {}),
-    ...(project.pendingDecisions?.length ? { pendingDecisions: project.pendingDecisions } : {})
+    ...(project.pendingDecisions?.length ? { pendingDecisions: project.pendingDecisions } : {}),
+    ...(project.workers?.length
+      ? {
+          workers: project.workers,
+          ...(project.workerStatus ? { workerStatus: project.workerStatus } : {}),
+          ...(project.homeLoad ? { homeLoad: project.homeLoad } : {})
+        }
+      : {})
   }
 
   return {

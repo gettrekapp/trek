@@ -522,6 +522,32 @@ test('create sends worktree.create and resolves the path once the mirror shows t
   assert.deepEqual(calls, [['worktree.create', { projectId: 'p1', repoId: 'r1', branch: 'pr-7', createBranch: false, fromPr: 7 }]])
 })
 
+test('create sends server when given (worker servers), none when not, and returns the server it went to', async () => {
+  const projectedAfter = () => [
+    (st, idMap) => {
+      st.project.repositories[0].worktrees.push({ id: 'w3', name: 'x', path: '/r-x' })
+      idMap.legacyByWorktree.w3 = 'w3'
+    }
+  ]
+  const auto = setup({ replies: { 'worktree.create': { worktreeId: 'w3', server: 'wk1' } }, projectedAfter: projectedAfter() })
+  const created = await auto.backend.worktrees.create({ repoId: 'r1', branch: 'x', createBranch: true, server: 'auto' })
+  assert.deepEqual(created, { path: '/r-x', worktreeId: 'w3', server: 'wk1' })
+  assert.deepEqual(auto.calls, [['worktree.create', { projectId: 'p1', repoId: 'r1', branch: 'x', createBranch: true, server: 'auto' }]])
+  const plain = setup({ replies: { 'worktree.create': { worktreeId: 'w3' } }, projectedAfter: projectedAfter() })
+  assert.deepEqual(await plain.backend.worktrees.create({ repoId: 'r1', branch: 'x', createBranch: true }), { path: '/r-x', worktreeId: 'w3' })
+  assert.equal(Object.hasOwn(plain.calls[0][1], 'server'), false)
+})
+
+test('workers: setAccepting sends project.setWorker, detach project.detachWorker', async () => {
+  const { backend, calls } = setup({ replies: { 'project.setWorker': null, 'project.detachWorker': null } })
+  assert.equal(await backend.workers.setAccepting('wk1', false), undefined)
+  assert.equal(await backend.workers.detach('wk1'), undefined)
+  assert.deepEqual(calls, [
+    ['project.setWorker', { projectId: 'p1', workerId: 'wk1', accepting: false }],
+    ['project.detachWorker', { projectId: 'p1', workerId: 'wk1' }]
+  ])
+})
+
 test('create rejects with the server error, or when the worktree never shows up', async () => {
   const { backend } = setup({ replies: { 'worktree.create': new CodedError('GIT_ERROR', 'branch exists') } })
   await assert.rejects(backend.worktrees.create({ repoId: 'r1', branch: 'x', createBranch: true }), /branch exists/)

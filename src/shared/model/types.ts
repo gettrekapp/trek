@@ -257,7 +257,20 @@ export interface Repository {
  */
 export type ProjectSettings = Omit<
   ProjectFile,
-  'version' | 'name' | 'repositories' | 'servers' | 'globalSessions' | 'automations' | 'tasks' | 'workflows' | 'workflowRuns' | 'pendingDecisions'
+  | 'version'
+  | 'name'
+  | 'repositories'
+  | 'servers'
+  | 'globalSessions'
+  | 'automations'
+  | 'tasks'
+  | 'workflows'
+  | 'workflowRuns'
+  | 'pendingDecisions'
+  // Worker servers: projected from home's topic, never settings
+  | 'workers'
+  | 'workerStatus'
+  | 'homeLoad'
 >
 
 /** An automation's schedule: a 5-field cron read as wall-clock time in `tz` (src/shared/cron.ts). */
