@@ -1,0 +1,62 @@
+// scripts/usageView.test.mjs — the Usage tab's numbers, levels, sentences and which agents get a card.
+process.env.TZ = 'UTC'
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { barLevel, formatDuration, formatTokens, formatWhen, projectionText, usageCards } from '../src/renderer/src/usageView.ts'
+
+const NOW = Date.parse('2026-12-08T12:00:00.000Z')
+
+test('formatTokens: compact', () => {
+  assert.equal(formatTokens(0), '0')
+  assert.equal(formatTokens(999), '999')
+  assert.equal(formatTokens(12_345), '12.3k')
+  assert.equal(formatTokens(4_500_000), '4.5M')
+  assert.equal(formatTokens(1_200_000_000), '1.2B')
+  assert.equal(formatTokens(100_000), '100k')
+})
+
+test('formatDuration: minutes, hours and minutes, days and hours', () => {
+  assert.equal(formatDuration(45 * 60_000), '45 min')
+  assert.equal(formatDuration(30_000), '1 min')
+  assert.equal(formatDuration(130 * 60_000), '2 h 10 min')
+  assert.equal(formatDuration(120 * 60_000), '2 h')
+  assert.equal(formatDuration((3 * 24 + 4) * 3_600_000), '3 d 4 h')
+})
+
+test('barLevel: amber from 75%, red from 90%', () => {
+  assert.equal(barLevel(74.9), 'ok')
+  assert.equal(barLevel(75), 'warn')
+  assert.equal(barLevel(90), 'high')
+})
+
+test('formatWhen: the time today, else the weekday and time', () => {
+  assert.equal(formatWhen(NOW + 2 * 3_600_000, NOW, 'en-US'), '2:00 PM')
+  assert.equal(formatWhen(NOW + 26 * 3_600_000, NOW, 'en-US'), 'Wed 2:00 PM')
+})
+
+test('projectionText: each projection as a sentence', () => {
+  const when = (ms) => `@${ms - NOW}`
+  assert.equal(projectionText({ kind: 'runsOut', at: NOW + 1000, beforeResetMs: 2 * 3_600_000 }, when), 'Runs out ≈ @1000 (2 h before reset)')
+  assert.equal(projectionText({ kind: 'onPace', percentAtReset: 61.4 }, when), 'On pace: ≈ 61% at reset')
+  assert.equal(projectionText({ kind: 'reached', resetsAt: NOW + 5 }, when), 'Limit reached · resets @5')
+  assert.equal(projectionText({ kind: 'early' }, when), 'Not enough use yet to estimate')
+  assert.equal(projectionText({ kind: 'reset' }, when), 'This window has reset')
+  assert.equal(projectionText({ kind: 'unknown' }, when), '')
+})
+
+test('usageCards: an agent without usage data shows only while it is installed', () => {
+  const entries = [
+    { provider: 'claude', label: 'Claude', usage: { limits: [], models: [], series: [] } },
+    { provider: 'codex', label: 'Codex', error: 'x' },
+    { provider: 'gemini', label: 'Gemini' },
+    { provider: 'grok', label: 'Grok' }
+  ]
+  const agents = [
+    { provider: 'claude', label: 'Claude', installed: false },
+    { provider: 'codex', label: 'Codex', installed: false },
+    { provider: 'gemini', label: 'Gemini', installed: true },
+    { provider: 'grok', label: 'Grok', installed: false }
+  ]
+  assert.deepEqual(usageCards(entries, agents).map((e) => e.provider), ['claude', 'codex', 'gemini'])
+  assert.deepEqual(usageCards(entries, undefined).map((e) => e.provider), ['claude', 'codex', 'gemini', 'grok'])
+})

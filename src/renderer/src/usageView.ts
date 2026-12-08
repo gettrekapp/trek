@@ -1,0 +1,57 @@
+// The Usage tab's formatting and which agents get a card (AI usage page). Pure: imported by tests.
+import type { AgentInfo, AgentUsageEntry } from '../../shared/protocolV2'
+import type { Projection } from '../../shared/usageProjection'
+
+export function formatTokens(n: number): string {
+  const short = (v: number, unit: string): string => `${v >= 100 ? Math.round(v) : Number(v.toFixed(1))}${unit}`
+  if (n >= 1e9) return short(n / 1e9, 'B')
+  if (n >= 1e6) return short(n / 1e6, 'M')
+  if (n >= 1e3) return short(n / 1e3, 'k')
+  return String(Math.round(n))
+}
+
+export function formatDuration(ms: number): string {
+  const minutes = Math.max(1, Math.round(ms / 60_000))
+  if (minutes < 60) return `${minutes} min`
+  const hours = Math.floor(minutes / 60)
+  if (hours < 24) {
+    const m = minutes % 60
+    return m ? `${hours} h ${m} min` : `${hours} h`
+  }
+  const days = Math.floor(hours / 24)
+  const h = hours % 24
+  return h ? `${days} d ${h} h` : `${days} d`
+}
+
+export type BarLevel = 'ok' | 'warn' | 'high'
+
+export const barLevel = (percent: number): BarLevel => (percent >= 90 ? 'high' : percent >= 75 ? 'warn' : 'ok')
+
+/** The time when it is today, else the short weekday and the time (ICU's narrow no-break space before AM/PM made a plain one) */
+export function formatWhen(ms: number, now: number, locale?: string): string {
+  const time = new Date(ms).toLocaleTimeString(locale, { hour: 'numeric', minute: '2-digit' }).replace(/\u202f/g, ' ')
+  if (new Date(ms).toDateString() === new Date(now).toDateString()) return time
+  return `${new Date(ms).toLocaleDateString(locale, { weekday: 'short' })} ${time}`
+}
+
+export function projectionText(p: Projection, when: (ms: number) => string): string {
+  switch (p.kind) {
+    case 'runsOut':
+      return `Runs out ≈ ${when(p.at)} (${formatDuration(p.beforeResetMs)} before reset)`
+    case 'onPace':
+      return `On pace: ≈ ${Math.round(p.percentAtReset)}% at reset`
+    case 'reached':
+      return `Limit reached · resets ${when(p.resetsAt)}`
+    case 'early':
+      return 'Not enough use yet to estimate'
+    case 'reset':
+      return 'This window has reset'
+    case 'unknown':
+      return ''
+  }
+}
+
+/** The agents to show: those with usage or an error, and those without while installed (none known: all) */
+export function usageCards(entries: readonly AgentUsageEntry[], agents: readonly Pick<AgentInfo, 'provider' | 'installed'>[] | undefined): AgentUsageEntry[] {
+  return entries.filter((e) => e.usage !== undefined || e.error !== undefined || agents === undefined || agents.some((a) => a.provider === e.provider && a.installed))
+}
