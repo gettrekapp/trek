@@ -488,7 +488,7 @@ function waitUntil(run: Pick<WorkflowRun, 'wait' | 'steps' | 'snapshot'>, index:
 /**
  * A step's short result: "exit 0", "→ yes", the tag, the status, "commented", "session", "2 of 3 done" (Start agents),
  * "1 critical, 1 important" after a Start agent(s)'s (W7b), "fixed 5 of 7" (Work through findings), the button, the custom
- * tags, "spoken", "promoted <branch>", "back in a worktree", "until 09:30"; '' for none
+ * tags, the ticket and its status (Read ticket), "spoken", "promoted <branch>", "back in a worktree", "until 09:30"; '' for none
  */
 export function stepResult(run: Pick<WorkflowRun, 'wait' | 'steps' | 'snapshot'> & Partial<Pick<WorkflowRun, 'findings'>>, index: number): string {
   const s = run.steps[index]
@@ -502,6 +502,8 @@ export function stepResult(run: Pick<WorkflowRun, 'wait' | 'steps' | 'snapshot'>
       return s.port ? `→ ${optionLabel(run, s.nodeId, s.port) ?? s.port}` : ''
     case 'action.setTag':
       return typeof s.inputs?.tag === 'string' ? s.inputs.tag : s.inputs && s.inputs.tag === null ? 'no tag' : ''
+    case 'action.readTicket':
+      return typeof s.outputs?.id === 'string' && typeof s.outputs?.status === 'string' ? `${s.outputs.id} · ${s.outputs.status}` : ''
     case 'action.setTicketStatus': {
       const status = s.outputs?.status ?? s.inputs?.status
       return typeof status === 'string' ? status : ''

@@ -602,3 +602,11 @@ test('phone: a run waiting on its own agent reads Running; on a decision, Waitin
   assert.equal(stepRows(agent)[0].tone, toneOf('running'))
   assert.equal(runHeader(agent, null, 2).cancellable, true)
 })
+
+test('stepRows: a Read ticket step shows the ticket and its status', () => {
+  const run = runOf([
+    stepOf('read1', 'action.readTicket', { inputs: { ticket: 'ENG-7' }, outputs: { id: 'ENG-7', status: 'In Progress' } }),
+    stepOf('read2', 'action.readTicket', { status: 'failed', inputs: { ticket: 'ENG-9' }, error: "Couldn't read ENG-9: Linear can't see it" })
+  ])
+  assert.deepEqual(stepRows(run).map((r) => [r.label, r.result]), [['Read ticket', 'ENG-7 · In Progress'], ['Read ticket', '']])
+})
