@@ -21,7 +21,7 @@
 //     the Claude config file the worker writes for its hidden project, <data>/mcp/<id>.json; home's
 //     the same way), initialize has home's instructions, tools/list is home's by names,
 //     list_worktrees lists home's rows, get_current_session finds the worker session with server.name,
-//     start_stack is refused, a home session's terminalId is FORBIDDEN; home stopped: "home server is
+//     start_stack is not offered, a home session's terminalId is FORBIDDEN; home stopped: "home server is
 //     not connected" within 5 s; home restarted on its port and data: the call works within 30 s;
 //   - the worker stopped: the row turns serverOffline, its session has no ptyId, workerStatus
 //     offline, worktree.dirty NOT_CONNECTED; restarted: connected again, the row back;
@@ -356,7 +356,9 @@ try {
   const toolNames = (r) => (r.tools ?? []).map((t) => t.name)
   const homeTools = toolNames(await mcp(homeMcp, 'tools/list'))
   const workerTools = toolNames(await mcp(workerMcp, 'tools/list'))
-  check("the worker's tools/list has list_tasks and create_worktree, and is home's by names", [workerTools.includes('list_tasks'), workerTools.includes('create_worktree'), JSON.stringify(workerTools) === JSON.stringify(homeTools)], [true, true, true])
+  // Machine-local tools (sim_*, the stack tools) act on home's machine: home leaves them out of the worker's list.
+  const machineLocal = (n) => n.startsWith('sim_') || ['get_stack', 'start_stack', 'stop_stack', 'read_stack_log'].includes(n)
+  check("the worker's tools/list has list_tasks and create_worktree, and is home's by names less the machine-local ones", [workerTools.includes('list_tasks'), workerTools.includes('create_worktree'), JSON.stringify(workerTools) === JSON.stringify(homeTools.filter((n) => !machineLocal(n)))], [true, true, true])
   const listed = await callTool(workerMcp, 'list_worktrees')
   const worktreePaths = (r) => (r.isError ? [] : JSON.parse(r.text).map((w) => w.path))
   const listedPaths = worktreePaths(listed)
@@ -366,10 +368,9 @@ try {
   const current = await callTool(workerMcp, 'get_current_session', { terminalId: started.sessionId })
   const currentJson = current.isError ? {} : JSON.parse(current.text)
   check('get_current_session on the worker session: that session, server named the worker', [current.isError, currentJson.terminalId, currentJson.server?.id, currentJson.server?.name], [false, started.sessionId, workerId, W.label])
-  const stackCall = await callTool(workerMcp, 'start_stack', { worktree: workerPath, terminalId: started.sessionId })
-  check('start_stack from the worker is refused: not available on worker servers yet', [stackCall.isError, stackCall.text.includes('not available on worker servers yet')], [true, true])
+  check("start_stack is home's but not offered to the worker's agents", [homeTools.includes('start_stack'), workerTools.includes('start_stack')], [true, false])
   const forbidden = await callTool(workerMcp, 'get_current_session', { terminalId: mainSession.sessionId })
-  check("get_current_session with a home session's id from the worker is FORBIDDEN", [forbidden.isError, forbidden.text.includes('not a session on this worker server')], [true, true])
+  check("get_current_session with a home session's id from the worker is FORBIDDEN", [forbidden.isError, forbidden.text.includes("one of the home server's own sessions")], [true, true])
 
   // Home goes away: the worker's bridge answers at once; home back: the link rebinds within 30 s.
   await stopDaemon(H)
