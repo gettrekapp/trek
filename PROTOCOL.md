@@ -89,7 +89,8 @@ Error codes: `UNAUTHORIZED`, `BAD_REQUEST`, `NOT_FOUND`, `PATH_DENIED`, `GIT_ERR
 retryable once something frees up. `TOOL_ERROR` means a docker, colima or stack.sh command on
 the server's machine failed (see [Docker, environments and stacks](#docker-environments-and-stacks)),
 or that `update.check` could not read or verify the release feed (see
-[Updating the server](#updating-the-server)).
+[Updating the server](#updating-the-server)). A home server answers `NOT_CONNECTED` for a call to a
+worker it cannot reach, and passes a worker call's `TIMEOUT` through (see [Worker servers](#worker-servers)).
 An unknown method is `NOT_FOUND`.
 
 Every path is realpath-resolved and must fall under a configured repo root or

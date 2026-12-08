@@ -86,6 +86,13 @@ export type WireErrorCode =
    * service (Linear, ElevenLabs), a PR provider's command (GitHub: gh), and `update.check` when the release feed cannot be read or verified.
    */
   | 'TOOL_ERROR'
+  /**
+   * Worker servers: home could not reach the worker a call was for (offline, or not bound yet).
+   * The same code the client SDK uses for its own lost connection.
+   */
+  | 'NOT_CONNECTED'
+  /** Worker servers: home's call to the worker timed out (the SDK's own code, passed through) */
+  | 'TIMEOUT'
 
 export interface WireError {
   code: WireErrorCode

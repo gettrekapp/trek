@@ -1,6 +1,6 @@
 // Worker servers, home side (spec sections 1, 2, 5): every project's links to its workers, the
 // overlay ProjectState publishes (decorate), and attaching, detaching and re-attaching workers.
-// Routing wire calls to workers (the forwarder, route()) is added below in its own section.
+// Routing wire calls to workers (the forwarder, route()) is in its own section below.
 //
 // Security: a worker token is a full-access token on the worker (tokens carry no scope), kept only
 // in home's 0600 secrets file. `project.attachWorker` makes home connect out to whatever URL the
@@ -8,11 +8,20 @@
 // the wire dispatch context gets `workers`: MCP tools, workflows and automations never see it.
 import type { Project, ServerLoad, WorkerEntry } from '../../../src/shared/model/types'
 import type { Timers } from '../../../src/shared/client/socket.ts'
-import { codedError } from '../errors.ts'
+import { ClientError } from '../../../src/shared/client/index.ts'
+import type { WireErrorCode } from '../../../src/shared/protocolV2.ts'
+import { codedError, type Outcome } from '../errors.ts'
 import type { ProjectState } from '../projects/state.ts'
 import type { SecretFile } from '../secrets.ts'
+import type { TerminalSink } from '../sessions/terminalHost.ts'
+import { isRecord } from '../validate.ts'
+import { CREATE_TIMEOUT_MS, REV_WAIT_MS, classify, refusal, rewriteParams } from './forward.ts'
 import type { WorkerLink } from './link.ts'
 import { composeProject, ownershipIndex, type OwnershipIndex } from './overlay.ts'
+import { pickServer, type PlacementCandidate } from './placement.ts'
+
+/** The connection a relayed worker pty's output goes to (the pty relay, Task 9) */
+export type PtyRelaySink = TerminalSink
 
 /** A worker's token in home's secrets file */
 export const workerSecretName = (workerId: string): string => `worker:${workerId}`
@@ -134,11 +143,7 @@ export class WorkerHub {
     const out: Project[] = []
     for (const p of this.deps.projects.all()) {
       if (p.workerOf) continue
-      if (!p.workers?.length) out.push(p)
-      else {
-        const last = this.decorated.get(p.id)
-        out.push(last && last.source === p ? last.out : this.decorate(p))
-      }
+      out.push(p.workers?.length ? this.decoratedFor(p) : p)
     }
     return out
   }
@@ -211,7 +216,7 @@ export class WorkerHub {
     this.changed(projectId)
   }
 
-  /** Saved on the entry only: Auto (Task 8) reads `accepting` from `project.workers`, never from a link's copy of the entry. */
+  /** Saved on the entry only: Auto (pickFor) reads `accepting` from `project.workers`, never from a link's copy of the entry. */
   setAccepting(projectId: string, workerId: string, accepting: boolean): void {
     this.deps.projects.apply(projectId, (d) => {
       const w = (d.workers ?? []).find((x) => x.id === workerId)
@@ -234,7 +239,135 @@ export class WorkerHub {
     this.stopLoadPoll()
   }
 
-  // ── Routing (forwarder, pty relay) goes here: route(method, params, sink) ──
+  // ── Routing (spec section 4): the forwarder ──
+
+  /**
+   * A wire call for a worker, answered here; undefined when it is home's own (dispatch it as
+   * usual). Home's own calls are undefined synchronously, so they still answer in the same tick.
+   * `ptys` is the calling connection, for the pty relay.
+   */
+  route(method: string, params: unknown, ptys: PtyRelaySink): Promise<Outcome> | Outcome | undefined {
+    const p = isRecord(params) ? params : {}
+    const projectId = typeof p.projectId === 'string' ? p.projectId : undefined
+    if (method === 'worktree.create') return projectId ? this.routeCreate(projectId, p) : undefined
+    const index = projectId ? this.indexes.get(projectId) : undefined
+    // Home first: a worktree or session id of home's own is home's, whatever a worker has.
+    if (index && projectId && this.homeOwns(projectId, p)) return undefined
+    const route = classify(method, params, index, (i) => this.byIndex.get(i)?.entry.id)
+    if (!route) return undefined
+    if (route.kind === 'missing') return { ok: false, error: { code: 'NOT_FOUND', message: `No pty ${String(p.ptyId)}` } }
+    if (route.kind === 'refuse') return refusal(method)
+    if (route.kind === 'pty') return this.ptyCall(method, route, p, ptys)
+    return this.forward(projectId!, route.workerId, method, p)
+  }
+
+  /** The pty relay (Task 9) fills this in; until then a worker's pty is not reachable through home. */
+  private ptyCall(method: string, _route: { workerId: string; ptyId: string }, _p: Record<string, unknown>, _sink: PtyRelaySink): Outcome {
+    return refusal(method)
+  }
+
+  /** Whether the saved (undecorated) project has a worktree or session with the id the call names. */
+  private homeOwns(projectId: string, p: Record<string, unknown>): boolean {
+    const project = this.savedProject(projectId)
+    if (!project) return false
+    const worktreeId = typeof p.worktreeId === 'string' ? p.worktreeId : undefined
+    const sessionId = typeof p.sessionId === 'string' ? p.sessionId : undefined
+    if (worktreeId === undefined && sessionId === undefined) return false
+    if (sessionId !== undefined && project.globalSessions.some((s) => s.id === sessionId)) return true
+    for (const repo of project.repositories) {
+      for (const w of repo.worktrees) {
+        if (w.id === worktreeId) return true
+        if (sessionId !== undefined && w.sessions.some((s) => s.id === sessionId)) return true
+      }
+    }
+    return false
+  }
+
+  /**
+   * worktree.create in a project with workers (or naming a `server`): where it goes (Auto picks),
+   * one branch in one place, then forwarded or left to home (undefined).
+   */
+  private routeCreate(projectId: string, p: Record<string, unknown>): Promise<Outcome> | Outcome | undefined {
+    const project = this.savedProject(projectId)
+    if (!project) return undefined
+    if (p.server !== undefined && typeof p.server !== 'string') return { ok: false, error: { code: 'BAD_REQUEST', message: "server must be 'auto', 'home' or a worker id" } }
+    const entries = project.workers ?? []
+    if (entries.length === 0 && (p.server === undefined || p.server === 'home')) return undefined
+    const repoId = typeof p.repoId === 'string' ? p.repoId : undefined
+    let server = (p.server as string | undefined) ?? 'home'
+    if (server === 'auto') server = this.pickFor(projectId, entries, repoId)
+    else if (server !== 'home' && !entries.some((w) => w.id === server)) return { ok: false, error: { code: 'NOT_FOUND', message: `no worker ${server} in this project` } }
+
+    // One branch, one place: a branch checked out on home or a connected worker is refused elsewhere.
+    if (typeof p.branch === 'string' && repoId !== undefined && entries.length > 0) {
+      const repo = this.decoratedFor(project).repositories.find((r) => r.id === repoId)
+      const row = repo?.worktrees.find((w) => w.branch === p.branch && !w.missing && !w.serverOffline && (w.server?.id ?? 'home') !== server)
+      if (row) return { ok: false, error: { code: 'CONFLICT', message: `${p.branch} is checked out on ${row.server?.name ?? 'home'} already` } }
+    }
+    // Home: dispatched as usual; server.ts adds `server: 'home'` to the answer when `server` was given.
+    if (server === 'home') return undefined
+    if (p.fromPr !== undefined) return refusal('fromPr')
+    const link = this.link(projectId, server)
+    const view = link?.view()
+    if (link?.boundProjectId && view && !view.offline && !(repoId !== undefined && Object.hasOwn(view.repoMap, repoId))) {
+      return { ok: false, error: { code: 'BAD_REQUEST', message: `${view.name} has no clone of this repository` } }
+    }
+    const { server: _server, ...rest } = p
+    return this.forward(projectId, server, 'worktree.create', rest, { server })
+  }
+
+  /** Auto: home and the connected, accepting (as saved) workers holding the repository; home on a tie or when none qualifies. */
+  private pickFor(projectId: string, entries: readonly WorkerEntry[], repoId: string | undefined): string {
+    this.homeLoad ??= this.deps.homeLoad()
+    const candidates: PlacementCandidate[] = [{ id: 'home', load: this.homeLoad, eligible: true }]
+    for (const entry of entries) {
+      const link = this.link(projectId, entry.id)
+      if (!link) continue
+      const view = link.view()
+      const eligible = view.status.state === 'connected' && entry.accepting && !!link.boundProjectId && repoId !== undefined && Object.hasOwn(view.repoMap, repoId)
+      candidates.push({ id: entry.id, load: view.status.load, eligible })
+    }
+    return pickServer(candidates) ?? 'home'
+  }
+
+  /**
+   * Sends the call to the worker with its project and repo ids. On success, waits (bounded) until
+   * home's mirror reached the worker's response rev, then republishes: the answer's rev, read by
+   * server.ts from home's own topic, covers the change.
+   */
+  private async forward(projectId: string, workerId: string, method: string, p: Record<string, unknown>, extra: Record<string, unknown> = {}): Promise<Outcome> {
+    const link = this.link(projectId, workerId)
+    if (!link || link.view().offline || !link.boundProjectId) {
+      return { ok: false, error: { code: 'NOT_CONNECTED', message: `worker ${link?.view().name ?? workerId} is not connected` } }
+    }
+    try {
+      const params = rewriteParams(p, link.boundProjectId, link.view().repoMap)
+      const timeoutMs = method === 'worktree.create' ? CREATE_TIMEOUT_MS : undefined
+      const { result, rev } = (await link.conn.requestWithRev(method as never, params as never, { timeoutMs })) as { result: unknown; rev?: { topic: string; rev: number } }
+      if (rev) await link.mirror.whenRev(rev.topic as never, rev.rev, { timeoutMs: REV_WAIT_MS }).catch(() => {})
+      this.changed(projectId)
+      const out = Object.keys(extra).length > 0 && isRecord(result) ? { ...result, ...extra } : result
+      return { ok: true, result: out }
+    } catch (err) {
+      // The worker's own error (or the SDK's TIMEOUT / NOT_CONNECTED) as is; anything else is ours.
+      if (!(err instanceof ClientError)) return { ok: false, error: { code: 'INTERNAL', message: err instanceof Error ? err.message : String(err) } }
+      return { ok: false, error: { code: err.code as WireErrorCode, message: err.message, ...(err.details ? { details: err.details } : {}) } }
+    }
+  }
+
+  private savedProject(projectId: string): Project | undefined {
+    try {
+      return this.deps.projects.require(projectId)
+    } catch {
+      return undefined
+    }
+  }
+
+  /** The project as last published (decorated again if the stored one changed since). */
+  private decoratedFor(project: Project): Project {
+    const last = this.decorated.get(project.id)
+    return last && last.source === project ? last.out : this.decorate(project)
+  }
 
   private requireEntry(projectId: string, workerId: string): WorkerEntry {
     const entry = (this.deps.projects.require(projectId).workers ?? []).find((w) => w.id === workerId)

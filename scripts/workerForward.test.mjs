@@ -1,0 +1,345 @@
+// scripts/workerForward.test.mjs — home's forwarder: which calls go to a worker, their params,
+// WorkerHub.route against fake links (forward, errors, refusals, Auto placement, one branch one place).
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { projectTopic } from '../src/shared/model/topics.ts'
+import { ClientError } from '../src/shared/client/index.ts'
+import { ProjectState } from '../server/src/projects/state.ts'
+import { TopicHub } from '../server/src/topicHub.ts'
+import { responseRev } from '../server/src/v2.ts'
+import { CREATE_TIMEOUT_MS, FORWARDED, REV_WAIT_MS, classify, homeCreateAnswer, rewriteParams } from '../server/src/workers/forward.ts'
+import { WorkerHub } from '../server/src/workers/hub.ts'
+import { fakeTimers } from './clientFakes.mjs'
+
+// ── Pure parts ──
+
+const idx = { worktrees: new Map([['kw', { workerId: 'k1', repoId: 'wr', homeRepoId: 'hr' }]]), sessions: new Map([['ks', 'k1']]) }
+const byIndex = (i) => (i === 1 ? 'k1' : undefined)
+
+test('a home id or a method naming nothing of a worker stays home', () => {
+  assert.equal(classify('worktree.load', { projectId: 'hp', worktreeId: 'hw' }, idx, byIndex), undefined)
+  assert.equal(classify('project.rename', { projectId: 'hp', name: 'x' }, idx, byIndex), undefined)
+  assert.equal(classify('worktree.load', { projectId: 'hp', worktreeId: 'kw' }, undefined, byIndex), undefined, 'no index: no workers')
+  assert.equal(classify('pty.write', { ptyId: 'p1', data: 'x' }, idx, byIndex), undefined, "home's own pty")
+  assert.equal(classify('worktree.load', null, idx, byIndex), undefined)
+})
+
+test('forwarded methods by worktree, session or pty', () => {
+  assert.deepEqual(classify('worktree.diff', { projectId: 'hp', worktreeId: 'kw' }, idx, byIndex), { kind: 'forward', workerId: 'k1' })
+  assert.deepEqual(classify('session.sendPrompt', { projectId: 'hp', sessionId: 'ks', text: 'x' }, idx, byIndex), { kind: 'forward', workerId: 'k1' })
+  assert.deepEqual(classify('session.start', { projectId: 'hp', worktreeId: 'kw' }, idx, byIndex), { kind: 'forward', workerId: 'k1' })
+  assert.deepEqual(classify('pty.write', { ptyId: 'w1:p9', data: 'x' }, idx, byIndex), { kind: 'pty', workerId: 'k1', ptyId: 'p9' })
+  assert.deepEqual(classify('review.add', { projectId: 'hp', worktreeId: 'kw' }, idx, byIndex), { kind: 'forward', workerId: 'k1' })
+  assert.ok(FORWARDED.has('worktree.teardownPlan'))
+  assert.ok(!FORWARDED.has('worktree.create'), 'worktree.create has its own path')
+})
+
+test('anything else naming a worker worktree is refused with reason worker', () => {
+  assert.deepEqual(classify('stack.up', { projectId: 'hp', worktreeId: 'kw' }, idx, byIndex), { kind: 'refuse' })
+  assert.deepEqual(classify('move.prepare', { projectId: 'hp', worktreeId: 'kw' }, idx, byIndex), { kind: 'refuse' })
+  assert.deepEqual(classify('prWatch.watch', { projectId: 'hp', sessionId: 'ks' }, idx, byIndex), { kind: 'refuse' })
+})
+
+test('an unknown worker pty index is NOT_FOUND', () => {
+  assert.deepEqual(classify('pty.attach', { ptyId: 'w9:p' }, idx, byIndex), { kind: 'missing' })
+})
+
+test('rewriteParams swaps the project id and a repo id', () => {
+  assert.deepEqual(rewriteParams({ projectId: 'hp', worktreeId: 'kw', repoId: 'hr' }, 'wp', { hr: 'wr' }), { projectId: 'wp', worktreeId: 'kw', repoId: 'wr' })
+  assert.deepEqual(rewriteParams({ projectId: 'hp', repoId: 'other' }, 'wp', { hr: 'wr' }), { projectId: 'wp', repoId: 'other' })
+  assert.deepEqual(rewriteParams({ projectId: 'hp', repoId: 'toString' }, 'wp', {}), { projectId: 'wp', repoId: 'toString' }, 'own keys only')
+})
+
+test("homeCreateAnswer adds server 'home' only when the call named a server and home answered", () => {
+  const ok = { ok: true, result: { worktreeId: 'w' } }
+  assert.deepEqual(homeCreateAnswer('worktree.create', { server: 'home' }, false, ok), { ok: true, result: { worktreeId: 'w', server: 'home' } })
+  assert.deepEqual(homeCreateAnswer('worktree.create', { server: 'auto' }, false, ok), { ok: true, result: { worktreeId: 'w', server: 'home' } })
+  assert.equal(homeCreateAnswer('worktree.create', {}, false, ok), ok, 'older clients: unchanged')
+  assert.equal(homeCreateAnswer('worktree.create', { server: 'home' }, true, ok), ok, 'a routed answer is the worker path')
+  assert.equal(homeCreateAnswer('worktree.load', { server: 'home' }, false, ok), ok)
+  const err = { ok: false, error: { code: 'BAD_REQUEST', message: 'm' } }
+  assert.equal(homeCreateAnswer('worktree.create', { server: 'home' }, false, err), err)
+})
+
+// ── WorkerHub.route against fake links ──
+
+const sink = { send() {}, bufferedAmount: () => 0 }
+
+function memorySecrets() {
+  const map = new Map()
+  return { get: (n) => map.get(n) ?? null, set: (n, v) => (v === null ? map.delete(n) : map.set(n, v)), setIfAbsent: () => true, keys: () => [...map.keys()] }
+}
+
+function workerProject(extra = []) {
+  return {
+    id: 'wp',
+    name: 'P',
+    globalSessions: [],
+    repositories: [
+      {
+        id: 'wr',
+        name: 'repo',
+        path: '/w/repo',
+        branchData: {},
+        worktrees: [
+          { id: '', name: 'repo', path: '/w/repo', branch: 'main', isMain: true, loaded: false, sessions: [] },
+          { id: 'kw', name: 'feat', path: '/w/feat', branch: 'feat', isMain: false, loaded: true, sessions: [{ id: 'ks', name: 'claude', ptyId: 'p9' }] },
+          ...extra
+        ]
+      }
+    ]
+  }
+}
+
+/**
+ * A home project with one repository holding a home worktree `hw` on branch `hb` (session `hs`), and
+ * one attached worker whose fake link is connected and bound to `wp`, its repo `wr` mapped.
+ */
+function setup({ homeLoad = { runningAgents: 3, loadavg1: 0, cpus: 4 }, workerLoad = { runningAgents: 0, loadavg1: 0, cpus: 4 } } = {}) {
+  const hub = new TopicHub()
+  let n = 0
+  const projects = new ProjectState({ hub, store: { save() {}, remove() {} }, onSummariesChange() {}, newId: () => `id${++n}` })
+  const projectId = projects.create('P', [{ registered: { id: 'reg', name: 'repo', path: '/nowhere/repo' }, name: undefined }])
+  const homeRepoId = projects.require(projectId).repositories[0].id
+  projects.apply(projectId, (d) => {
+    d.repositories[0].worktrees.push({ id: 'hw', name: 'hb', path: '/nowhere/hb', branch: 'hb', isMain: false, loaded: false, sessions: [{ id: 'hs', name: 'claude' }] })
+  })
+  const made = []
+  const newLink = (pid, entry, index) => {
+    const link = {
+      entry,
+      index,
+      serverId: null,
+      status: { state: 'connected', load: workerLoad },
+      project: workerProject(),
+      repoMap: { [homeRepoId]: 'wr' },
+      boundProjectId: 'wp',
+      calls: [],
+      waits: [],
+      /** What the next requestWithRev does: (method, params) => Promise */
+      reply: async () => ({ result: null, rev: { topic: 'project:wp', rev: 7 } }),
+      /** Runs when the mirror reaches a rev (before whenRev resolves) */
+      onRev: () => {},
+      conn: {
+        requestWithRev: (method, params, opts) => {
+          link.calls.push({ method, params, opts })
+          return link.reply(method, params)
+        }
+      },
+      mirror: {
+        whenRev: async (topic, rev, opts) => {
+          link.waits.push({ topic, rev, opts })
+          link.onRev()
+          return { snapshot: link.project, rev }
+        }
+      },
+      view() {
+        return { workerId: entry.id, name: entry.name, index, project: link.project, offline: link.status.state !== 'connected', repoMap: link.repoMap, status: link.status }
+      },
+      close() {},
+      setToken() {}
+    }
+    made.push(link)
+    return link
+  }
+  const workers = new WorkerHub({ projects, secrets: memorySecrets(), newLink, homeLoad: () => homeLoad, refreshAttention() {}, timers: fakeTimers().timers })
+  const workerId = workers.attach(projectId, 'ws://k1.example:7000', 'tok')
+  const link = made[0]
+  workers.changed(projectId)
+  const route = (method, params) => workers.route(method, { projectId, ...params }, sink)
+  const snapshot = () => hub.subscribe(projectTopic(projectId), { send() {} }).snapshot
+  return { hub, projects, projectId, homeRepoId, workers, workerId, link, route, snapshot }
+}
+
+test('a forwarded call answers the worker result after its mirror reached the response rev', async () => {
+  const { route, link, projectId } = setup()
+  link.reply = async () => ({ result: { files: ['a'] }, rev: { topic: 'project:wp', rev: 7 } })
+  const outcome = await route('worktree.diff', { worktreeId: 'kw' })
+  assert.deepEqual(outcome, { ok: true, result: { files: ['a'] } })
+  assert.deepEqual(link.calls, [{ method: 'worktree.diff', params: { projectId: 'wp', worktreeId: 'kw' }, opts: { timeoutMs: undefined } }])
+  assert.deepEqual(link.waits, [{ topic: 'project:wp', rev: 7, opts: { timeoutMs: REV_WAIT_MS } }])
+  assert.notEqual(projectId, 'wp')
+})
+
+test("a forwarded call's response rev covers the overlay change", async () => {
+  const { route, link, hub, projectId, snapshot } = setup()
+  const before = hub.rev(projectTopic(projectId))
+  link.reply = async () => ({ result: null, rev: { topic: 'project:wp', rev: 8 } })
+  // The worker's patch reaches home's mirror at rev 8: the session is renamed there.
+  link.onRev = () => {
+    const p = workerProject()
+    p.repositories[0].worktrees[1].sessions[0].name = 'renamed'
+    link.project = p
+  }
+  const params = { projectId, sessionId: 'ks', name: 'renamed' }
+  const outcome = await route('session.rename', params)
+  assert.equal(outcome.ok, true)
+  const rev = responseRev('session.rename', params, hub)
+  assert.equal(rev.topic, projectTopic(projectId))
+  assert.ok(rev.rev > before, 'home published the change before answering')
+  assert.equal(rev.rev, hub.rev(projectTopic(projectId)))
+  const row = snapshot().repositories[0].worktrees.find((w) => w.id === 'kw')
+  assert.equal(row.sessions[0].name, 'renamed')
+})
+
+test('a forwarded call whose rev wait fails still answers and republishes', async () => {
+  const { route, link } = setup()
+  link.mirror.whenRev = async () => {
+    throw new ClientError('NOT_CONNECTED', 'stale')
+  }
+  assert.deepEqual(await route('worktree.dirty', { worktreeId: 'kw' }), { ok: true, result: null })
+})
+
+test('a worker error passes through with code, message and details', async () => {
+  const { route, link } = setup()
+  link.reply = async () => {
+    throw new ClientError('IN_USE', 'm', { reason: 'dirty' })
+  }
+  assert.deepEqual(await route('worktree.remove', { worktreeId: 'kw' }), { ok: false, error: { code: 'IN_USE', message: 'm', details: { reason: 'dirty' } } })
+  link.reply = async () => {
+    throw new ClientError('TIMEOUT', 'worktree.remove timed out')
+  }
+  assert.deepEqual(await route('worktree.remove', { worktreeId: 'kw' }), { ok: false, error: { code: 'TIMEOUT', message: 'worktree.remove timed out' } })
+})
+
+test('an offline or unbound link answers NOT_CONNECTED', async () => {
+  const { route, link } = setup()
+  link.status = { state: 'offline', message: 'gone' }
+  const offline = await route('session.sendPrompt', { sessionId: 'ks', text: 'x' })
+  assert.equal(offline.ok, false)
+  assert.equal(offline.error.code, 'NOT_CONNECTED')
+  link.status = { state: 'connected' }
+  link.boundProjectId = null
+  assert.equal((await route('session.sendPrompt', { sessionId: 'ks', text: 'x' })).error.code, 'NOT_CONNECTED')
+  assert.equal(link.calls.length, 0)
+})
+
+test('other methods naming a worker worktree are refused with reason worker', () => {
+  const { route, link } = setup()
+  assert.deepEqual(route('stack.up', { worktreeId: 'kw' }), { ok: false, error: { code: 'BAD_REQUEST', message: 'not available on worker servers yet: stack.up', details: { reason: 'worker' } } })
+  assert.equal(link.calls.length, 0)
+})
+
+test("home's own calls are not routed, synchronously", () => {
+  const { route } = setup()
+  assert.equal(route('worktree.load', { worktreeId: 'hw' }), undefined)
+  assert.equal(route('session.sendPrompt', { sessionId: 'hs', text: 'x' }), undefined)
+  assert.equal(route('project.rename', { name: 'x' }), undefined)
+  assert.equal(route('sub.subscribe', { topic: 'server' }), undefined)
+})
+
+test("home first: a worker row whose id is also one of home's routes home", () => {
+  const { route, link, workers, projectId } = setup()
+  const p = workerProject([{ id: 'hw', name: 'dup', path: '/w/dup', branch: 'dup', isMain: false, loaded: true, sessions: [{ id: 'hs', name: 'x' }] }])
+  link.project = p
+  workers.changed(projectId)
+  assert.equal(workers.index(projectId).worktrees.get('hw')?.workerId, link.entry.id, 'the index has the worker row')
+  assert.equal(route('worktree.diff', { worktreeId: 'hw' }), undefined)
+  assert.equal(route('session.close', { sessionId: 'hs' }), undefined)
+  assert.equal(route('stack.up', { worktreeId: 'hw' }), undefined, 'not refused either')
+})
+
+test('worker ptys: an unknown index is NOT_FOUND, a known one goes to the pty relay', async () => {
+  const { route, link } = setup()
+  assert.equal((await route('pty.attach', { ptyId: 'w99:p9' })).error.code, 'NOT_FOUND')
+  const routed = await route('pty.write', { ptyId: `w${link.index}:p9`, data: 'x' })
+  assert.ok(routed, 'answered on home, never dispatched as a home pty')
+  assert.equal(route('pty.write', { ptyId: 'p1', data: 'x' }), undefined)
+})
+
+test('worktree.create auto: the least loaded eligible worker gets it, repo id rewritten, server dropped', async () => {
+  const { route, link, homeRepoId, workerId } = setup()
+  link.reply = async () => ({ result: { worktreeId: 'nw' }, rev: { topic: 'project:wp', rev: 9 } })
+  const outcome = await route('worktree.create', { repoId: homeRepoId, branch: 'new', createBranch: true, server: 'auto' })
+  assert.deepEqual(outcome, { ok: true, result: { worktreeId: 'nw', server: workerId } })
+  assert.equal(link.calls.length, 1)
+  assert.equal(link.calls[0].method, 'worktree.create')
+  assert.deepEqual(link.calls[0].params, { projectId: 'wp', repoId: 'wr', branch: 'new', createBranch: true })
+  assert.deepEqual(link.calls[0].opts, { timeoutMs: CREATE_TIMEOUT_MS })
+})
+
+test('worktree.create auto stays home when home is less loaded, the worker is not accepting or lacks the repo', () => {
+  {
+    const { route, homeRepoId } = setup({ homeLoad: { runningAgents: 0, loadavg1: 0, cpus: 4 } })
+    assert.equal(route('worktree.create', { repoId: homeRepoId, branch: 'new', createBranch: true, server: 'auto' }), undefined)
+  }
+  {
+    const { route, homeRepoId, workers, projectId, workerId, link } = setup()
+    workers.setAccepting(projectId, workerId, false)
+    assert.equal(link.entry.accepting, true, "the link's copy is stale: the saved entry counts")
+    assert.equal(route('worktree.create', { repoId: homeRepoId, branch: 'new', createBranch: true, server: 'auto' }), undefined)
+  }
+  {
+    const { route, homeRepoId, link } = setup()
+    link.repoMap = {}
+    assert.equal(route('worktree.create', { repoId: homeRepoId, branch: 'new', createBranch: true, server: 'auto' }), undefined)
+  }
+  {
+    const { route, homeRepoId, link } = setup()
+    link.status = { state: 'offline', load: { runningAgents: 0, loadavg1: 0, cpus: 4 } }
+    assert.equal(route('worktree.create', { repoId: homeRepoId, branch: 'new', createBranch: true, server: 'auto' }), undefined)
+  }
+})
+
+test('worktree.create: one branch, one place', () => {
+  const { route, homeRepoId, workerId } = setup()
+  const onHome = route('worktree.create', { repoId: homeRepoId, branch: 'hb', createBranch: false, server: workerId })
+  assert.equal(onHome.ok, false)
+  assert.equal(onHome.error.code, 'CONFLICT')
+  assert.match(onHome.error.message, /hb is checked out on home already/)
+  const onWorker = route('worktree.create', { repoId: homeRepoId, branch: 'feat', createBranch: false, server: 'home' })
+  assert.equal(onWorker.error.code, 'CONFLICT')
+  assert.match(onWorker.error.message, /feat is checked out on k1\.example:7000 already/)
+  const absent = route('worktree.create', { repoId: homeRepoId, branch: 'feat', createBranch: false })
+  assert.equal(absent.error.code, 'CONFLICT', 'also for clients that send no server')
+})
+
+test('worktree.create on a worker for a branch already there is the worker\'s own answer', async () => {
+  const { route, homeRepoId, workerId, link } = setup()
+  link.reply = async () => {
+    throw new ClientError('BAD_REQUEST', 'feat is already checked out')
+  }
+  const outcome = await route('worktree.create', { repoId: homeRepoId, branch: 'feat', createBranch: false, server: workerId })
+  assert.equal(outcome.error.message, 'feat is already checked out')
+})
+
+test('worktree.create refusals: fromPr on a worker, an unknown worker, a worker without the repo, a bad server', () => {
+  const { route, homeRepoId, workerId, link } = setup()
+  assert.deepEqual(route('worktree.create', { repoId: homeRepoId, branch: 'pr/3', createBranch: false, fromPr: 3, server: workerId }), {
+    ok: false,
+    error: { code: 'BAD_REQUEST', message: 'not available on worker servers yet: fromPr', details: { reason: 'worker' } }
+  })
+  assert.equal(route('worktree.create', { repoId: homeRepoId, branch: 'x', createBranch: true, server: 'nope' }).error.code, 'NOT_FOUND')
+  assert.equal(route('worktree.create', { repoId: homeRepoId, branch: 'x', createBranch: true, server: 7 }).error.code, 'BAD_REQUEST')
+  link.repoMap = {}
+  const noRepo = route('worktree.create', { repoId: homeRepoId, branch: 'x', createBranch: true, server: workerId })
+  assert.equal(noRepo.error.code, 'BAD_REQUEST')
+  assert.match(noRepo.error.message, /has no clone of this repository/)
+  assert.equal(link.calls.length, 0)
+})
+
+test("worktree.create with server absent or 'home' and no conflict dispatches as usual, synchronously", () => {
+  const { route, homeRepoId } = setup()
+  assert.equal(route('worktree.create', { repoId: homeRepoId, branch: 'new', createBranch: true }), undefined)
+  assert.equal(route('worktree.create', { repoId: homeRepoId, branch: 'new', createBranch: true, server: 'home' }), undefined)
+})
+
+test('worktree.create in a project without workers is never routed', () => {
+  const hub = new TopicHub()
+  const projects = new ProjectState({ hub, store: { save() {}, remove() {} }, onSummariesChange() {}, newId: () => 'pp' })
+  const projectId = projects.create('P', [{ registered: { id: 'reg', name: 'repo', path: '/nowhere/repo' }, name: undefined }])
+  const workers = new WorkerHub({ projects, secrets: memorySecrets(), newLink: () => assert.fail('no links'), homeLoad: () => ({ runningAgents: 0, loadavg1: 0, cpus: 1 }), refreshAttention() {}, timers: fakeTimers().timers })
+  const repoId = projects.require(projectId).repositories[0].id
+  assert.equal(workers.route('worktree.create', { projectId, repoId, branch: 'b', createBranch: true }, sink), undefined)
+  assert.equal(workers.route('worktree.create', { projectId, repoId, branch: 'b', createBranch: true, server: 'auto' }, sink), undefined)
+  assert.equal(workers.route('worktree.create', { projectId: 'nope', repoId, branch: 'b', createBranch: true, server: 'auto' }, sink), undefined)
+  assert.equal(workers.route('worktree.create', { projectId, repoId, branch: 'b', createBranch: true, server: 'k1' }, sink).error.code, 'NOT_FOUND')
+})
+
+test('a fault that is not a worker error is INTERNAL', async () => {
+  const { route, link } = setup()
+  link.reply = async () => {
+    throw Object.assign(new Error('boom'), { code: 'ECONNRESET' })
+  }
+  assert.deepEqual(await route('worktree.dirty', { worktreeId: 'kw' }), { ok: false, error: { code: 'INTERNAL', message: 'boom' } })
+})

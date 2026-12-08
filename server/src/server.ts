@@ -74,6 +74,7 @@ import type { WebBundle } from './web/bundle'
 import { moveTransfers, sweepStaleMoveDirs } from './move/transfers.ts'
 import { createSecretFile, secretsPathFor } from './secrets.ts'
 import { WorkerHub } from './workers/hub.ts'
+import { homeCreateAnswer } from './workers/forward.ts'
 import { WorkerLink } from './workers/link.ts'
 import { readOrigin } from './workers/bind.ts'
 import { serverLoad } from './workers/load.ts'
@@ -1070,7 +1071,12 @@ export function startServer(
       }
       const id = frame.id
       webSignIns?.used(ws, Date.now())
-      const outcome = dispatchV2(frame.method, frame.params, {
+      // Worker servers: a call naming a worker's worktree, session or pty is answered by the hub
+      // (forwarded, or refused); undefined, synchronously, for home's own. Only wire calls route:
+      // MCP tools and workflows dispatch without `workers`, so a worker id there is home's NOT_FOUND
+      // (routing them is a later phase).
+      const routed = workers?.route(frame.method, frame.params, terminal)
+      const outcome = routed ?? dispatchV2(frame.method, frame.params, {
         store,
         hub,
         subscriber,
@@ -1119,7 +1125,11 @@ export function startServer(
       const method = frame.method
       const params = frame.params
       // A success reports the rev its command left the topic at, read as it answers.
-      const answer = (o: Outcome): void => respond(id, o, o.ok ? responseRev(method, params, hub) : undefined)
+      // A routed call's rev is home's own topic's too: forward() republished before answering.
+      const answer = (o: Outcome): void => {
+        const out = homeCreateAnswer(method, params, routed !== undefined, o)
+        respond(id, out, out.ok ? responseRev(method, params, hub) : undefined)
+      }
       // Answer synchronous handlers in this tick: a sub.subscribe response
       // must reach the client before any patch for the topic it subscribed to.
       if (outcome instanceof Promise) outcome.then(answer).catch(internalError)

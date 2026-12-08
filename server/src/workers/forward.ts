@@ -1,0 +1,91 @@
+// Worker servers: which wire calls go to a worker (spec section 4), and how their params change.
+// Pure: WorkerHub.route looks up home's own state first and does the forwarding.
+import type { Outcome } from '../errors.ts'
+import type { OwnershipIndex } from './overlay.ts'
+import { decodePtyId } from './ptyIds.ts'
+
+/** Forwarded when the worktree or session they name is a worker's (pty.* has its own relay). */
+export const FORWARDED: ReadonlySet<string> = new Set([
+  'worktree.remove',
+  'worktree.teardownPlan',
+  'worktree.load',
+  'worktree.unload',
+  'worktree.pull',
+  'worktree.push',
+  'worktree.changes',
+  'worktree.diff',
+  'worktree.commits',
+  'worktree.dirty',
+  'session.start',
+  'session.restart',
+  'session.close',
+  'session.rename',
+  'session.sendPrompt',
+  'session.enqueue',
+  'session.setQueue',
+  'session.dequeue',
+  'session.markComplete',
+  'session.seen',
+  'session.dismissDecision',
+  'review.add',
+  'review.edit',
+  'review.remove',
+  'review.clear',
+  'review.send'
+])
+
+/** worktree.create on a worker may fetch first: a slow fetch must not time the call out. */
+export const CREATE_TIMEOUT_MS = 7 * 60_000
+/** How long a forwarded call waits for home's mirror to reach the worker's response rev */
+export const REV_WAIT_MS = 10_000
+
+export type Route =
+  | { kind: 'forward'; workerId: string }
+  | { kind: 'pty'; workerId: string; ptyId: string }
+  | { kind: 'refuse' }
+  | { kind: 'missing' }
+  | undefined
+
+/**
+ * Where a call goes: undefined is home. Worker ids in `index` are trusted as distinct from home's;
+ * the caller (WorkerHub.route) sends a call naming one of home's own worktrees or sessions home first.
+ */
+export function classify(method: string, params: unknown, index: OwnershipIndex | undefined, workerByIndex: (i: number) => string | undefined): Route {
+  if (!params || typeof params !== 'object') return undefined
+  const p = params as Record<string, unknown>
+  if (method.startsWith('pty.') && typeof p.ptyId === 'string') {
+    const decoded = decodePtyId(p.ptyId)
+    if (!decoded) return undefined
+    const workerId = workerByIndex(decoded.index)
+    return workerId ? { kind: 'pty', workerId, ptyId: decoded.ptyId } : { kind: 'missing' }
+  }
+  if (!index) return undefined
+  const owner =
+    (typeof p.worktreeId === 'string' ? index.worktrees.get(p.worktreeId)?.workerId : undefined) ??
+    (typeof p.sessionId === 'string' ? index.sessions.get(p.sessionId) : undefined)
+  if (!owner) return undefined
+  return FORWARDED.has(method) ? { kind: 'forward', workerId: owner } : { kind: 'refuse' }
+}
+
+/** The params for the worker: its project id, and its repo id for a home repo id. */
+export function rewriteParams(params: Record<string, unknown>, workerProjectId: string, repoMap: Record<string, string>): Record<string, unknown> {
+  const out: Record<string, unknown> = { ...params, projectId: workerProjectId }
+  if (typeof params.repoId === 'string' && Object.hasOwn(repoMap, params.repoId)) out.repoId = repoMap[params.repoId]
+  return out
+}
+
+/** BAD_REQUEST with reason `worker`: the call names a worker's worktree, session or pty and is not forwarded (yet). */
+export function refusal(what: string): Outcome {
+  return { ok: false, error: { code: 'BAD_REQUEST', message: `not available on worker servers yet: ${what}`, details: { reason: 'worker' } } }
+}
+
+/**
+ * home answered a `worktree.create` that named a `server` itself (explicit 'home', or Auto
+ * picking home): its result says so. Without `server` (an older client) it is unchanged.
+ */
+export function homeCreateAnswer(method: string, params: unknown, routed: boolean, outcome: Outcome): Outcome {
+  if (method !== 'worktree.create' || routed || !outcome.ok) return outcome
+  if (!params || typeof params !== 'object' || (params as { server?: unknown }).server === undefined) return outcome
+  if (!outcome.result || typeof outcome.result !== 'object') return outcome
+  return { ok: true, result: { ...(outcome.result as object), server: 'home' } }
+}
