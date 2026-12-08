@@ -325,6 +325,38 @@ try {
   check('⋯ opens the menu', await until(() => panel.locator('.wf-menu [data-action]').evaluateAll((els) => els.map((e) => e.getAttribute('data-action'))), ['duplicate', 'delete']), ['duplicate', 'delete'])
   await panel.locator('.wf-toolbar-name').click()
   check('…and a click outside closes it', await until(() => panel.locator('.wf-menu').count(), 0), 0)
+  // A click on the canvas closes them too (the canvas keeps its mousedown from bubbling)
+  const emptyCanvas = { position: { x: 30, y: 30 } }
+  await panel.locator('.wf-status').click()
+  check('the popover opens again', await until(() => panel.locator('.wf-problems').count(), 1), 1)
+  await canvas.locator('.react-flow__pane').click(emptyCanvas)
+  check('…and a click on the empty canvas closes it', await until(() => panel.locator('.wf-problems').count(), 0), 0)
+  await panel.locator('.wf-toolbar-more').click()
+  check('the menu opens again', await until(() => panel.locator('.wf-menu').count(), 1), 1)
+  await canvas.locator('.react-flow__pane').click(emptyCanvas)
+  check('…and a click on the empty canvas closes it too', await until(() => panel.locator('.wf-menu').count(), 0), 0)
+  // Esc with the focus inside the menu hands it back to ⋯
+  await panel.locator('.wf-toolbar-more').click()
+  await panel.locator('.wf-menu [data-action="duplicate"]').focus()
+  await win.keyboard.press('Escape')
+  check('Esc closes the menu', await until(() => panel.locator('.wf-menu').count(), 0), 0)
+  check('…and the focus is back on ⋯', await win.evaluate(() => document.activeElement?.classList.contains('wf-toolbar-more') ?? false), true)
+  // A folded side panel unfolds for a step picked on the canvas and for a problem clicked, not for a deselect
+  await panel.locator('.wf-side-collapse').click()
+  check('the side panel folds', await until(() => panel.locator('.wf-side').count(), 0), 0)
+  await card('shell1').click()
+  check('a card clicked while it is folded unfolds it on the step', await until(() => inspector.locator('.wf-inspector-title').textContent().catch(() => null), 'Run command'), 'Run command')
+  check('…the inspector visible', await inspector.isVisible(), true)
+  await panel.locator('.wf-side-collapse').click()
+  check('it folds again', await until(() => panel.locator('.wf-side').count(), 0), 0)
+  await canvas.locator('.react-flow__pane').click(emptyCanvas)
+  await sleep(300)
+  check('a deselect leaves it folded', [await panel.locator('.wf-side').count(), await panel.locator('.wf-side-rail').count()], [0, 1])
+  await panel.locator('.wf-status').click()
+  await panel.locator('button.wf-problem-item', { hasText: 'Command is empty' }).click()
+  check('a problem clicked while it is folded unfolds it on its step', await until(() => inspector.locator('.wf-inspector-title').textContent().catch(() => null), 'Run command'), 'Run command')
+  check('…the inspector visible', await inspector.isVisible(), true)
+  check('…and the layout remembers it unfolded', await win.evaluate(() => JSON.parse(localStorage.getItem('workflowLayout')).panelCollapsed), false)
 
   const command = inspector.getByLabel('Command', { exact: true })
   await command.fill('echo {{ work')
@@ -505,6 +537,65 @@ try {
   console.log(`     (back in Edit: canvas ${await canvasWidth()}px wide; page scrollTop ${await panel.evaluate((el) => el.scrollTop)})`)
   await panel.locator('.wf-mode button[data-mode="runs"]').click()
   check('…and Runs still shows the run', await until(() => panel.locator('.workflow-run-head strong').textContent().catch(() => null), 'Succeeded'), 'Succeeded')
+
+  // A workspace first drawn while Runs shows (its canvas mounted hidden) still fits its steps when Edit shows.
+  // Duplicate, from the ⋯ menu in Runs, opens the copy that way; then the first workflow's row, clicked in Runs.
+  const firstId = (await stored()).id
+  const copyOf = async () => (await project()).workflows?.find((w) => w.name === 'New workflow copy') ?? null
+  const zoom = async () => Number(/scale\(([\d.]+)\)/.exec((await viewport()) ?? '')?.[1] ?? NaN)
+  /** In Edit: every card inside the canvas and the zoom, once the view rests */
+  const fitted = async () => {
+    await until(() => canvas.isVisible(), true)
+    await until(cardsInCanvas, 5, 5000)
+    await settle()
+    return { cards: await cardsInCanvas(), zoomed: (await zoom()) > 0.3 }
+  }
+  await panel.locator('.wf-toolbar-more').click()
+  await panel.locator('.wf-menu [data-action="duplicate"]').click()
+  check('Duplicate makes a copy, off', await until(async () => (await copyOf())?.enabled ?? null, false), false)
+  const copyId = (await copyOf()).id
+  check('…and opens it, still in Runs', [await until(() => panel.locator('.wf-toolbar-name').textContent(), 'New workflow copy'), await panel.locator('.wf-mode button[data-mode="runs"]').getAttribute('aria-pressed')], ['New workflow copy', 'true'])
+  await panel.locator('.wf-mode button[data-mode="edit"]').click()
+  const copyFit = await fitted()
+  console.log(`     (the copy, first drawn hidden: ${copyFit.cards} of 5 cards inside the canvas, viewport ${await viewport()})`)
+  check("the copy's canvas, first drawn while Runs showed, fits its five cards at a sane zoom", copyFit, { cards: 5, zoomed: true })
+  await panel.locator('.wf-mode button[data-mode="runs"]').click()
+  await panel.locator(`.workflow-row[data-workflow="${firstId}"] .ld-row-main`).click()
+  check("the first workflow's row, clicked in Runs, opens it in Runs", [await until(() => panel.locator('.wf-toolbar-name').textContent(), 'New workflow'), await panel.locator('.wf-mode button[data-mode="runs"]').getAttribute('aria-pressed')], ['New workflow', 'true'])
+  await panel.locator('.wf-mode button[data-mode="edit"]').click()
+  const rowFit = await fitted()
+  console.log(`     (the first workflow, chosen in Runs: ${rowFit.cards} of 5 cards inside the canvas, viewport ${await viewport()})`)
+  check('…and its canvas fits its five cards at a sane zoom', rowFit, { cards: 5, zoomed: true })
+
+  // The delete question with the longest name a workflow can have: Delete and Keep stay inside the workspace
+  await panel.locator(`.workflow-row[data-workflow="${copyId}"] .ld-row-main`).click()
+  const longName = 'A very long workflow name that goes on and on until it is eighty characters long'
+  check('the long name is 80 characters', longName.length, 80)
+  {
+    const w = await copyOf()
+    await sdk.request('workflow.save', { projectId, workflow: { id: w.id, name: longName, enabled: w.enabled, inputs: w.inputs, nodes: w.nodes, edges: w.edges, settings: w.settings }, expectedVersion: w.version })
+  }
+  check('the copy shows its long name', await until(() => panel.locator('.wf-toolbar-name').textContent(), longName), longName)
+  await panel.locator('.wf-toolbar-more').click()
+  await panel.locator('.wf-menu [data-action="delete"]').click()
+  check('Delete… asks, naming it', await until(() => panel.locator('.wf-confirm').textContent().catch(() => null), `Delete “${longName}” and its runs?`), `Delete “${longName}” and its runs?`)
+  const insideWorkspace = async (l) => {
+    const [box, b] = [await panel.locator('.wf-workspace').boundingBox(), await l.boundingBox()]
+    return !!box && !!b && b.width > 0 && b.x >= box.x && b.y >= box.y && b.x + b.width <= box.x + box.width + 0.5 && b.y + b.height <= box.y + box.height
+  }
+  const deleteButton = panel.locator('.wf-toolbar-end .danger-button')
+  const keepButton = panel.locator('.wf-toolbar-end button:text-is("Keep")')
+  check('Delete and Keep are inside the workspace', [await insideWorkspace(deleteButton), await insideWorkspace(keepButton)], [true, true])
+  check('…the question too', await insideWorkspace(panel.locator('.wf-confirm')), true)
+  await keepButton.click()
+  check('Keep puts the toolbar back', await until(() => panel.locator('.wf-confirm').count(), 0), 0)
+  check('…with the focus on ⋯', await until(() => win.evaluate(() => document.activeElement?.classList.contains('wf-toolbar-more') ?? false), true), true)
+  check('…and the copy is still there', (await copyOf()) === null && (await project()).workflows?.some((w) => w.id === copyId), true)
+  await panel.locator('.wf-toolbar-more').click()
+  await panel.locator('.wf-menu [data-action="delete"]').click()
+  await deleteButton.click()
+  check('Delete removes the copy', await until(async () => (await project()).workflows?.some((w) => w.id === copyId) ?? null, false), false)
+  check('…and the page goes on with the first workflow', await until(() => panel.locator('.wf-toolbar-name').textContent().catch(() => null), 'New workflow'), 'New workflow')
 
   // ---- 4. W6a, Trek steps: a typed agent, a quick button in its tab, custom tags, Speak with no voice key --------------
 
