@@ -42,6 +42,8 @@ import { CAPABILITY } from '../../src/shared/protocolV2.ts'
  * `workflowSessionReuse`: Start agent / Start agents' reuse and reusePrompt, and the `action.closeSessions` node kind.
  * `automationWorkflows`: automations that run a Run by hand workflow (`Automation.workflow`, `AutomationRun.workflowRunId`).
  * `workflowBoard`: the edit canvas's notes and frames (`Workflow.notes` / `frames`, kept by `workflow.save`).
+ * `workflowSubruns`: Run workflow steps (`action.runWorkflow`, the `run` wait, `WorkflowRun.startedByRun`, `trigger.by` `workflow`). A
+ * client without it doesn't offer the step.
  * `tasks`: `task.*`, `Project.tasks` and the `tasksEnabled` setting.
  * `history`: `history.list` and the
  * `history.added` event, the worktree history. `projectHistory` (All History): `history.list`'s
@@ -84,6 +86,7 @@ export const STATIC_CAPABILITIES: readonly string[] = [
   CAPABILITY.automationWorkflows,
   CAPABILITY.workflowBoard,
   CAPABILITY.workflowTicketAssignee,
+  CAPABILITY.workflowSubruns,
   CAPABILITY.tasks,
   CAPABILITY.history,
   CAPABILITY.projectHistory,

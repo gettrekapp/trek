@@ -13,6 +13,7 @@ export interface WorkflowStepSheetProps {
   sheet: StepSheet
   onClose: () => void
   onOpenSession: (sessionId: string) => void
+  onOpenRun: (runId: string) => void
 }
 
 function Fields({ title, list }: { title: string; list: readonly StepField[] }): React.JSX.Element | null {
@@ -43,7 +44,7 @@ function Fields({ title, list }: { title: string; list: readonly StepField[] }):
   )
 }
 
-export function WorkflowStepSheet({ sheet, onClose, onOpenSession }: WorkflowStepSheetProps): React.JSX.Element {
+export function WorkflowStepSheet({ sheet, onClose, onOpenSession, onOpenRun }: WorkflowStepSheetProps): React.JSX.Element {
   const insets = useSafeAreaInsets()
   const sessionId = sheet.sessionId
   return (
@@ -109,6 +110,11 @@ export function WorkflowStepSheet({ sheet, onClose, onOpenSession }: WorkflowSte
             {sessionId ? (
               <View style={ui.row}>
                 <Button label="Open session" onPress={() => onOpenSession(sessionId)} />
+              </View>
+            ) : null}
+            {sheet.childRunId ? (
+              <View style={ui.row}>
+                <Button label="Open run" onPress={() => onOpenRun(sheet.childRunId as string)} />
               </View>
             ) : null}
             <Fields title="Inputs" list={sheet.inputs} />

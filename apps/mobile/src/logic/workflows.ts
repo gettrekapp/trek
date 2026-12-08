@@ -437,6 +437,8 @@ export interface RunHeader {
   line: string
   /** Cancel run is offered: queued, running or waiting */
   cancellable: boolean
+  /** A run another workflow's Run workflow step started: that run, to open */
+  parent: { runId: string; label: string } | null
 }
 
 /** `where` is '' until the project's snapshot is there (its worktree can't be told yet) */
@@ -448,7 +450,8 @@ export function runHeader(run: WorkflowRun, project: Repos | null, now: number):
     tone: toneOf(shownRunStatus(run)),
     status: runWords(shownRunStatus(run)),
     line: `${startedByText(run)} · ${ago(run.startedAt, now)}`,
-    cancellable: isActiveStatus(run.status)
+    cancellable: isActiveStatus(run.status),
+    parent: run.startedByRun ? { runId: run.startedByRun.runId, label: `Open the ${run.startedByRun.workflowName} run` } : null
   }
 }
 
@@ -519,6 +522,11 @@ export function stepResult(run: Pick<WorkflowRun, 'wait' | 'steps' | 'snapshot'>
       return [s.sessionId ? 'session' : '', findingsCountText(findingsAt(run, index))].filter(Boolean).join(' · ')
     case 'action.sendPrompt':
       return s.sessionId ? 'session' : ''
+    case 'action.runWorkflow': {
+      const name = typeof s.inputs?.workflowName === 'string' ? s.inputs.workflowName : ''
+      const status = typeof s.outputs?.status === 'string' ? s.outputs.status : ''
+      return [name, status].filter(Boolean).join(' · ')
+    }
     case 'action.startAgents':
       // W7a: the run's wait is its last step's only; W7b: its findings' counts after it
       return [agentsLabel(s, index === run.steps.length - 1 ? run.wait : undefined), findingsCountText(findingsAt(run, index))].filter(Boolean).join(' · ')
@@ -667,6 +675,8 @@ export interface StepSheet {
   answer: string | null
   /** The session it started or prompted: Open session */
   sessionId: string | null
+  /** A Run workflow step's child run: Open run */
+  childRunId: string | null
   /** W7b: a Start agent(s) step's findings by severity (each with `where`, its file:line); empty when none */
   findings: Array<{ severity: string; label: string; items: Array<FindingItem & { where: string }> }>
   /** W7b: "1 critical, 1 important"; null when none */
@@ -701,6 +711,7 @@ export function stepSheet(run: Pick<WorkflowRun, 'steps' | 'snapshot'> & Partial
     answeredBy: by === null ? null : answeredByText(by, agentOf(by, s.answeredBy)),
     answer: key !== null ? (optionLabel(run, s.nodeId, key) ?? null) : null,
     sessionId: s.sessionId ?? null,
+    childRunId: s.kind === 'action.runWorkflow' && typeof s.outputs?.runId === 'string' ? s.outputs.runId : null,
     findings: found ? findingGroups(found).map((g) => ({ ...g, items: g.items.map((i) => ({ ...i, where: findingLocation(i) })) })) : [],
     findingsText: found && found.total > 0 ? findingsCountText(found) : null
   }

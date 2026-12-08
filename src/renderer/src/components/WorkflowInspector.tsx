@@ -460,6 +460,8 @@ function KindFields({ node, draft, scope, disabled, set }: KindProps): React.JSX
       return <QuickButtonFields node={node} draft={draft} scope={scope} disabled={disabled} set={set} />
     case 'action.customTags':
       return <CustomTagsFields node={node} disabled={disabled} set={set} />
+    case 'action.runWorkflow':
+      return <RunWorkflowFields node={node} draft={draft} scope={scope} disabled={disabled} set={set} />
     case 'action.speak':
       return (
         <ExpressionField
@@ -1306,6 +1308,76 @@ function NumberField({ label, value, disabled, onChange }: { label: string; valu
       <span className="wf-field-label">{label}</span>
       <input type="text" inputMode="numeric" value={numberText(value)} disabled={disabled} onChange={(e) => onChange(numberConfig(e.target.value))} />
     </label>
+  )
+}
+
+/** Run workflow: the Run by hand workflow it starts (not this one), a field per input of it, Wait */
+function RunWorkflowFields({ node, scope, disabled, set }: KindProps): React.JSX.Element {
+  const c = node.config
+  const refs = useWorkflowRefs()
+  const selfId = useAppStore((s) => s.workflowChosen)
+  const workflowId = text(c.workflowId)
+  const choices = (refs.workflows ?? []).filter((w) => w.trigger === 'trigger.manual' && w.id !== selfId)
+  const target = (refs.workflows ?? []).find((w) => w.id === workflowId)
+  const given = c.inputs && typeof c.inputs === 'object' && !Array.isArray(c.inputs) ? (c.inputs as Record<string, unknown>) : {}
+  const setInput = (key: string, v: unknown): void => {
+    const next = { ...given }
+    if (v === undefined || v === '') delete next[key]
+    else next[key] = v
+    set({ inputs: next }, `inputs.${key}`)
+  }
+  return (
+    <>
+      <label className="wf-field">
+        <span className="wf-field-label">Workflow</span>
+        <select aria-label="Workflow" value={workflowId} disabled={disabled} onChange={(e) => set({ workflowId: e.target.value, inputs: {} }, 'workflowId')}>
+          <option value="">{choices.length === 0 ? 'No other Run by hand workflows' : 'Choose a workflow'}</option>
+          {workflowId !== '' && !choices.some((w) => w.id === workflowId) && <option value={workflowId}>{target?.name ?? workflowId} (can't be started)</option>}
+          {choices.map((w) => (
+            <option key={w.id} value={w.id}>
+              {w.name}
+            </option>
+          ))}
+        </select>
+        <span className="wf-field-hint muted">Starts it on this run's worktree. Only Run by hand workflows can be started by another.</span>
+      </label>
+      {target?.inputs.map((d) =>
+        d.type === 'boolean' && typeof given[d.key] !== 'string' ? (
+          <label key={d.key} className="wf-check">
+            <input type="checkbox" checked={given[d.key] === true || given[d.key] === 'true'} disabled={disabled} onChange={(e) => setInput(d.key, e.target.checked)} />
+            {d.label}
+          </label>
+        ) : d.type === 'enum' ? (
+          <label key={d.key} className="wf-field">
+            <span className="wf-field-label">
+              {d.label}
+              {d.required ? '' : ' (optional)'}
+            </span>
+            <select value={text(given[d.key])} disabled={disabled} onChange={(e) => setInput(d.key, e.target.value)}>
+              <option value="">{d.required ? 'Choose one' : 'None'}</option>
+              {text(given[d.key]) !== '' && !(d.options ?? []).includes(text(given[d.key])) && <option value={text(given[d.key])}>{text(given[d.key])}</option>}
+              {(d.options ?? []).map((o) => (
+                <option key={o} value={o}>
+                  {o}
+                </option>
+              ))}
+            </select>
+          </label>
+        ) : (
+          <ExpressionField
+            key={d.key}
+            label={`${d.label}${d.required ? '' : ' (optional)'}`}
+            kind="template"
+            value={typeof given[d.key] === 'number' ? String(given[d.key]) : text(given[d.key])}
+            scope={scope}
+            disabled={disabled}
+            onChange={(v) => setInput(d.key, v)}
+            placeholder={d.type === 'number' ? 'A number, or {{ … }}' : undefined}
+          />
+        )
+      )}
+      <WaitFields config={c} disabled={disabled} set={set} label="Wait for the run to finish" />
+    </>
   )
 }
 

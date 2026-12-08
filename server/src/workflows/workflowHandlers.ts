@@ -103,7 +103,7 @@ export const workflowHandlers: Record<string, Handler> = {
     const result = ctx.projects.apply(projectId, (d) => {
       const stored = input.id === undefined ? undefined : d.workflows?.find((w) => w.id === input.id)
       const { list, id, problems, changed } = saveWorkflow(
-        d.workflows ?? [], input, now(ctx), ctx.projects.newId, input.id === undefined ? undefined : expected, workflowRefsOf(d.settings, ticketProviders)
+        d.workflows ?? [], input, now(ctx), ctx.projects.newId, input.id === undefined ? undefined : expected, workflowRefsOf({ ...d.settings, workflows: d.workflows ?? [] }, ticketProviders)
       )
       const version = list.find((w) => w.id === id)!.version
       if (!changed) return { id, version, problems }

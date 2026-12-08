@@ -139,6 +139,8 @@ export function defaultConfig(kind: NodeKind, ctx: DefaultsContext): Record<stri
       return { add: [], remove: [] }
     case 'action.speak':
       return { text: '' }
+    case 'action.runWorkflow':
+      return { workflowId: '', inputs: {}, wait: true }
     case 'decide.ask':
       return {
         mode: 'choice',
@@ -191,6 +193,7 @@ const ID_BASE: Record<NodeKind, string> = {
   'action.quickButton': 'button',
   'action.customTags': 'labels',
   'action.speak': 'speak',
+  'action.runWorkflow': 'run',
   'decide.ask': 'decide',
   'decide.request': 'request'
 }
@@ -217,7 +220,7 @@ export const PALETTE: readonly PaletteGroup[] = [
     title: 'Actions',
     kinds: [
       'action.startAgent', 'action.startAgents', 'action.workFindings', 'action.closeSessions', 'action.sendPrompt', 'action.shell', 'action.createWorktree', 'action.promote', 'action.returnFromPrimary',
-      'action.setTag', 'action.setNote', 'action.readTicket', 'action.setTicket', 'action.linkPr', 'action.setTicketStatus', 'action.setTicketAssignee', 'action.commentOnPr', 'action.quickButton', 'action.customTags', 'action.speak'
+      'action.setTag', 'action.setNote', 'action.readTicket', 'action.setTicket', 'action.linkPr', 'action.setTicketStatus', 'action.setTicketAssignee', 'action.commentOnPr', 'action.quickButton', 'action.customTags', 'action.speak', 'action.runWorkflow'
     ]
   },
   { group: 'logic', title: 'Logic', kinds: ['logic.if', 'logic.wait', 'logic.end'] },
@@ -231,11 +234,13 @@ export const PALETTE: readonly PaletteGroup[] = [
  * and Speak only with `workflowTrekSteps` (an older server refuses those kinds), Promote and Return from primary only
  * with `workflowPrimary` (W6b), Start agents only with `workflowAgents` (W7a), Work through findings only with
  * `workflowFindings` (W7b), Read ticket only with `workflowReadTicket`, Close sessions only with `workflowSessionReuse`,
- * Set ticket assignee only with `workflowWrites` and `workflowTicketAssignee`; a group with nothing left goes. Run by hand is
+ * Set ticket assignee only with `workflowWrites` and `workflowTicketAssignee`, Run workflow only with `workflowSubruns`; a group with nothing left goes. Run by hand is
  * always offered.
  */
-export function paletteGroups(decide: boolean, request = false, triggers = false, writes = false, ticket = false, trekSteps = false, primary = false, agents = false, findings = false, readTicket = false, sessionReuse = false, assignee = false): readonly PaletteGroup[] {
+export function paletteGroups(decide: boolean, request = false, triggers = false, writes = false, ticket = false, trekSteps = false, primary = false, agents = false, findings = false, readTicket = false, sessionReuse = false, assignee = false, subruns = false): readonly PaletteGroup[] {
   const offered = (k: NodeKind): boolean => {
+    // Run workflow, with `workflowSubruns`
+    if (k === 'action.runWorkflow') return subruns
     // Close sessions, with `workflowSessionReuse`
     if (k === 'action.closeSessions') return sessionReuse
     // Set ticket assignee, a write, with `workflowTicketAssignee` too
@@ -345,6 +350,7 @@ export const KIND_LINES: Record<NodeKind, string> = {
   'action.quickButton': 'Runs a quick button in a tab',
   'action.customTags': "Adds or removes the worktree's custom tags",
   'action.speak': 'Says something aloud',
+  'action.runWorkflow': 'Starts another workflow',
   'decide.ask': 'Asks AI which way to go',
   'decide.request': 'Waits for you to choose'
 }

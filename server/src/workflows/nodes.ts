@@ -18,6 +18,7 @@ import { JEV_NEEDS_KEY, afterJevFailed, agentPrompt, agentRetryPrompt, decideSta
 import { DEFAULT_AGENT_ID } from '../../../src/shared/plugins/agents.ts'
 import type { DecisionReply, DecisionRequest } from '../../../src/shared/plugins/decisions.ts'
 import { spokenText } from '../../../src/shared/plugins/speech.ts'
+import { childInputs } from '../../../src/shared/workflows/subruns.ts'
 import { withTimeout } from './ticketWrites.ts'
 import { findingsReaders, type PrRemote, type TicketRead } from '../../../src/shared/workflows/reads.ts'
 
@@ -183,6 +184,8 @@ export type WaitEvent =
    * for an agent (W4a), whose session and reason `answeredBy` keeps on the step
    */
   | { kind: 'decision'; key: string; by: string; answeredBy?: StepRecord['answeredBy'] }
+  /** Run workflow: the run it started ended (`status`, its `error`), or (`gone`) it is no longer in the store */
+  | { kind: 'run'; status: 'succeeded' | 'failed' | 'cancelled' | 'gone'; error?: string }
 
 /** W6b: a Promote step woken from its primary wait: its place in line and its deadline, kept as they were */
 export interface PrimaryTurn {
@@ -222,6 +225,8 @@ export interface NodeRunContext {
   woken?: PrimaryTurn
   /** W7a: in a resume, the wait the step left (the engine has already taken it off the run): a `sessions` wait's `settled` */
   wait?: WaitCondition
+  /** Run workflow: starts another workflow's run as this run's child (WorkflowEngine.startChild); absent in a resume */
+  subruns?: { start(workflowId: string, inputs: Record<string, unknown>): Pick<WorkflowRun, 'id' | 'status'> }
 }
 
 export interface NodeHandler {
@@ -1005,6 +1010,54 @@ async function decide(ctx: NodeRunContext): Promise<NodeResult> {
   return leave(answer, 'jev', (low) => ({ provider: 'jev', ...(answer.probabilities ? { probabilities: answer.probabilities } : {}), usage, lowConfidence: low, state }))
 }
 
+/** Why a Run workflow step with Wait refuses to start while its run holds a main checkout (the child's Promote would wait on its parent) */
+export const RUN_WORKFLOW_HELD = "Return from primary first: the workflow it starts can't promote while this run holds the main checkout"
+
+/**
+ * Run workflow (PROTOCOL.md "Run workflow"): the target is read when the step runs (a gone one fails it), its inputs
+ * rendered and read by their types, and the engine starts its run on this run's worktree (its concurrency, chain guard
+ * and checks apply; a refusal fails the step). Without wait: next at once (started, or queued). With wait: a `run` wait
+ * the engine settles when the child ends; a time limit that runs out fails the step (timedOut)
+ */
+const runWorkflow: NodeHandler = {
+  run: async (ctx) => {
+    const c = ctx.node.config
+    const workflowId = str(c.workflowId)
+    const target = (ctx.project.workflows ?? []).find((w) => w.id === workflowId)
+    if (!target) throw new StepError("the workflow it starts isn't in this project any more")
+    if (c.wait === true && ctx.run.primary) throw new StepError(RUN_WORKFLOW_HELD)
+    if (!ctx.subruns) throw new StepError("this step can't start a workflow here")
+    let inputs: Record<string, unknown>
+    try {
+      inputs = childInputs(target.inputs, c.inputs, (t) => renderTemplate(t, ctx.values))
+    } catch (err) {
+      throw new StepError(messageOf(err))
+    }
+    let child: Pick<WorkflowRun, 'id' | 'status'>
+    try {
+      child = ctx.subruns.start(workflowId, inputs)
+    } catch (err) {
+      throw new StepError(`couldn't start ${target.name}: ${messageOf(err)}`)
+    }
+    const stepInputs = { workflowId, workflowName: target.name, inputs }
+    const outputs = { runId: child.id, status: child.status === 'queued' ? 'queued' : 'started', error: null }
+    if (c.wait !== true) return { port: 'next', inputs: stepInputs, outputs }
+    const timeoutAt = ctx.env.now() + minutes(c.timeoutMinutes, 60) * 60_000
+    return { wait: { kind: 'run', runId: child.id, timeoutAt }, inputs: stepInputs, outputs }
+  },
+  resume: (ctx, event) => {
+    const prev = ctx.run.steps?.findLast((s) => s.nodeId === ctx.node.id)?.outputs
+    const runId = typeof prev?.runId === 'string' ? prev.runId : null
+    if (event.kind === 'timeout') {
+      const n = minutes(ctx.node.config.timeoutMinutes, 60)
+      throw new StepError(`the workflow run didn't finish within ${n} ${n === 1 ? 'minute' : 'minutes'}`, { runId, status: 'timedOut', error: null })
+    }
+    if (event.kind !== 'run') throw new StepError('internal error: Run workflow resumed by something else')
+    if (event.status === 'gone') throw new StepError('the workflow run it started is gone', { runId, status: 'failed', error: null })
+    return { port: 'next', outputs: { runId, status: event.status, error: event.error ?? null } }
+  }
+}
+
 /** A Create worktree step's folder: the branch's last part; a bare number (pr/8) or none keeps the whole branch, / as - */
 export function worktreeFolderName(branch: string): string {
   const leaf = branch.split('/').filter(Boolean).at(-1) ?? ''
@@ -1224,6 +1277,7 @@ export const NODE_HANDLERS: Record<NodeKind, NodeHandler> = {
   'action.customTags': customTags,
   'action.speak': speakHandler(),
   'action.promote': promoteStep,
+  'action.runWorkflow': runWorkflow,
   'action.returnFromPrimary': returnFromPrimary,
   'decide.ask': { run: decide },
   'decide.request': requestDecision

@@ -2,7 +2,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readsText } from '../src/shared/workflows/runs.ts'
-import { answerErrorText, answeredByText, byLabel, cancelledByText, decisionBars, decisionConfidenceLine, decisionProviderLine, decisionUsageText, runDuration, runFollowKey, runsListKey, runPin, runToShow, runVersionLabel, stepRecordOpen, requestAnswerLabel, requestWait, stepRows, subjectLabel, subjectWorktree, valueText } from '../src/renderer/src/workflowRuns.ts'
+import { childRunOf, parentRunOf, answerErrorText, answeredByText, byLabel, cancelledByText, decisionBars, decisionConfidenceLine, decisionProviderLine, decisionUsageText, runDuration, runFollowKey, runsListKey, runPin, runToShow, runVersionLabel, stepRecordOpen, requestAnswerLabel, requestWait, stepRows, subjectLabel, subjectWorktree, valueText } from '../src/renderer/src/workflowRuns.ts'
 
 const summary = (over = {}) => ({ id: 'r1', workflowId: 'w', status: 'running', subject: null, by: 'user', startedAt: 1, updatedAt: 5, ...over })
 
@@ -322,4 +322,13 @@ test('stepRecordOpen: the picked step, the last record, and anything that did no
 test('runVersionLabel: only when the run is of another version', () => {
   assert.equal(runVersionLabel(12, 12), null)
   assert.equal(runVersionLabel(11, 12), 'version 11, current is 12')
+})
+
+test("Run workflow links: a step's child run, a run's parent", () => {
+  const step = { kind: 'action.runWorkflow', inputs: { workflowId: 'w2', workflowName: 'Review' }, outputs: { runId: 'c1', status: 'started', error: null } }
+  assert.deepEqual(childRunOf(step), { workflowId: 'w2', runId: 'c1', label: 'Open the Review run' })
+  assert.equal(childRunOf({ kind: 'action.shell' }), null)
+  assert.equal(childRunOf({ kind: 'action.runWorkflow', inputs: { workflowId: 'w2' } }), null)
+  assert.deepEqual(parentRunOf({ startedByRun: { runId: 'p1', nodeId: 'run1', workflowId: 'w1', workflowName: 'Triage' } }), { workflowId: 'w1', runId: 'p1', label: 'Open the Triage run that started it' })
+  assert.equal(parentRunOf({}), null)
 })

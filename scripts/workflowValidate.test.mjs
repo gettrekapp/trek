@@ -32,7 +32,7 @@ test('registry: the trigger kinds (W3a): one next port, no outputs, nothing outs
   assert.equal(isTriggerKind('action.shell'), false)
   assert.equal(isTriggerKind('trigger.nope'), false)
   assert.deepEqual([...PR_TRIGGER_EVENTS], ['opened', 'checksFailed', 'checksPassed', 'comments', 'conflict', 'merged', 'closed', 'approved', 'changesRequested'])
-  assert.deepEqual([...RUN_BY], ['user', 'mcp', 'trek', 'schedule', 'pr', 'task', 'ticket', 'automation'])
+  assert.deepEqual([...RUN_BY], ['user', 'mcp', 'trek', 'schedule', 'pr', 'task', 'ticket', 'automation', 'workflow'])
 })
 
 test('registry: a schedule trigger needs a cron that runs at most every 5 minutes, a time zone, and a whole pin or none', () => {
@@ -518,7 +518,7 @@ test('scope per trigger kind (W3a): trigger.* typed per kind; task.* only under 
   const manual = at(node('t', 'trigger.manual'))
   assert.deepEqual(Object.keys(fieldOf(manual, 'trigger').fields), ['kind', 'by', 'test'])
   assert.deepEqual(fieldOf(fieldOf(manual, 'trigger'), 'kind'), { kind: 'enum', values: ['manual'] })
-  assert.deepEqual(fieldOf(fieldOf(manual, 'trigger'), 'by'), { kind: 'enum', values: ['user', 'mcp', 'trek', 'schedule', 'pr', 'task', 'ticket', 'automation'] })
+  assert.deepEqual(fieldOf(fieldOf(manual, 'trigger'), 'by'), { kind: 'enum', values: ['user', 'mcp', 'trek', 'schedule', 'pr', 'task', 'ticket', 'automation', 'workflow'] })
   assert.deepEqual(fieldOf(fieldOf(manual, 'trigger'), 'test'), { kind: 'boolean' })
   const schedule = at(node('t', 'trigger.schedule', SCHEDULE))
   assert.deepEqual(fieldOf(fieldOf(schedule, 'trigger'), 'kind'), { kind: 'enum', values: ['schedule'] })
@@ -667,6 +667,7 @@ test("registry (W3c): When a ticket's status changes: a trigger with one next po
   assert.equal(triggerNeedsWorktree(node('t', 'trigger.ticket', TICKET)), true)
   assert.equal(MAX_TICKET_TRIGGER_STATUSES, 20)
   assert.ok(RUN_BY.includes('ticket'))
+  assert.equal(RUN_BY.at(-1), 'workflow')
 })
 
 test('registry (W3c): a ticket trigger needs 1–20 To names and 0–20 From names, fixed names of at most 100 characters, each once', () => {

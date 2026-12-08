@@ -34,6 +34,7 @@ export type FeatureName =
   | 'automationWorkflows'
   | 'workflowBoard'
   | 'workflowTicketAssignee'
+  | 'workflowSubruns'
   | 'history'
   | 'projectHistory'
   | 'mcpTools'
@@ -77,6 +78,7 @@ export const FEATURE_NAMES: readonly FeatureName[] = [
   'automationWorkflows',
   'workflowBoard',
   'workflowTicketAssignee',
+  'workflowSubruns',
   'history',
   'projectHistory',
   'mcpTools',
@@ -174,6 +176,7 @@ export const V2_FEATURES: BackendFeatures = {
   automationWorkflows: true,
   workflowBoard: true,
   workflowTicketAssignee: true,
+  workflowSubruns: true,
   history: true,
   projectHistory: true,
   mcpTools: true,
@@ -221,6 +224,7 @@ const CAPABILITY_FOR: Partial<Record<FeatureName, string>> = {
   automationWorkflows: 'automationWorkflows',
   workflowBoard: 'workflowBoard',
   workflowTicketAssignee: 'workflowTicketAssignee',
+  workflowSubruns: 'workflowSubruns',
   history: 'history',
   projectHistory: 'projectHistory',
   mcpTools: 'mcpTools',

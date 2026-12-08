@@ -28,7 +28,7 @@ export const STEP_STATUS_WORDS: Record<StepStatus, string> = {
 }
 
 /** Who started a run, in the History page's words (historyText.ts actorLabel) */
-export const STARTED_BY_WORDS: Record<WorkflowRunSummary['by'], string> = { user: 'You', mcp: 'MCP', trek: 'Trek', schedule: 'Schedule', pr: 'PR event', task: 'Task', ticket: 'Ticket', automation: 'Automation' }
+export const STARTED_BY_WORDS: Record<WorkflowRunSummary['by'], string> = { user: 'You', mcp: 'MCP', trek: 'Trek', schedule: 'Schedule', pr: 'PR event', task: 'Task', ticket: 'Ticket', automation: 'Automation', workflow: 'Workflow' }
 
 /** Who started it: a summary's `by`, or a full run's `trigger.by` (a newer server's unknown `by` as it is) */
 export function byLabel(r: Pick<WorkflowRunSummary, 'by'> | Pick<WorkflowRun, 'trigger'>): string {
@@ -287,4 +287,20 @@ export function stepRecordOpen(status: string, picked: boolean, last: boolean): 
 /** On a run of another version than the workflow has now; null when they match */
 export function runVersionLabel(runVersion: number, currentVersion: number): string | null {
   return runVersion === currentVersion ? null : `version ${runVersion}, current is ${currentVersion}`
+}
+
+/** Run workflow: the run a step started, to open it (its workflow's Runs tab); null for other steps or before it started one */
+export function childRunOf(s: Pick<StepRecord, 'kind' | 'inputs' | 'outputs'>): { workflowId: string; runId: string; label: string } | null {
+  if (s.kind !== 'action.runWorkflow') return null
+  const workflowId = s.inputs?.workflowId
+  const runId = s.outputs?.runId
+  if (typeof workflowId !== 'string' || typeof runId !== 'string') return null
+  const name = typeof s.inputs?.workflowName === 'string' ? s.inputs.workflowName : 'workflow'
+  return { workflowId, runId, label: `Open the ${name} run` }
+}
+
+/** The run whose Run workflow step started this one, to open it; null when none did */
+export function parentRunOf(run: Partial<Pick<WorkflowRun, 'startedByRun'>>): { workflowId: string; runId: string; label: string } | null {
+  const p = run.startedByRun
+  return p ? { workflowId: p.workflowId, runId: p.runId, label: `Open the ${p.workflowName} run that started it` } : null
 }

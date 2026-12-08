@@ -23,15 +23,22 @@ const wf = (over = {}) => ({
   nodes: [node('t', 'trigger.manual'), node('end', 'logic.end')], edges: [edge('t', 'next', 'end')], ...over
 })
 
-test('describeSteps: no kinds is the index of all 27, the rules and the project\'s ids', () => {
+test('describeSteps: no kinds is the index of every kind, the rules and the project\'s ids', () => {
   const out = describeSteps(undefined, project())
   assert.equal(out.steps.length, Object.keys(NODE_DEFS).length)
   assert.deepEqual(out.steps[0], { kind: 'trigger.manual', group: 'trigger', label: 'Run by hand', summary: out.steps[0].summary })
   assert.equal(typeof out.rules.graph, 'string')
   assert.deepEqual(out.project, {
     repositories: [{ id: 'repo1', name: 'app' }], worktreeTags: [{ id: 't1', name: 'Todo' }], customTags: [{ id: 'c1', name: 'needs-review' }],
-    quickButtons: [{ id: 'b1', label: 'Tests' }], globalQuickButtons: [{ id: 'g1', label: 'Hi' }], sessionTypes: [{ id: 'st1', name: 'Reviewer' }]
+    quickButtons: [{ id: 'b1', label: 'Tests' }], globalQuickButtons: [{ id: 'g1', label: 'Hi' }], sessionTypes: [{ id: 'st1', name: 'Reviewer' }], workflows: []
   })
+})
+
+test('describeSteps: project.workflows lists the Run by hand workflows only, for Run workflow', () => {
+  const sched = wf({ id: 'w2', name: 'Nightly', nodes: [node('t', 'trigger.schedule', { cron: '0 0 * * *' }), node('end', 'logic.end')] })
+  const out = describeSteps(undefined, project({ workflows: [wf(), sched] }))
+  assert.deepEqual(out.project.workflows, [{ id: 'w1', name: 'Tidy' }])
+  assert.deepEqual(describeSteps(undefined, project()).project.workflows, [])
 })
 
 test('describeSteps: kinds gives each one in full, ports and outputs from the registry', () => {
