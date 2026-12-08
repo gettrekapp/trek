@@ -27,7 +27,7 @@ interface Props {
   offline: boolean
   /** A page action (save, duplicate, delete) is going */
   busy: boolean
-  /** The canvas has unsaved or in-flight changes: the switch waits for them */
+  /** The canvas has unsaved or in-flight changes: turning on waits for them (turning off does not) */
   unsettled: boolean
   onToggle(enabled: boolean): void
   /** Why Run… can't start (runBlocked), or null */
@@ -39,20 +39,24 @@ interface Props {
   hasActiveRun: boolean
 }
 
-/** Closes a popover on a click outside it or Esc */
-function useDismiss(open: boolean, root: RefObject<HTMLElement | null>, close: () => void): void {
+/** Closes a popover on a click outside it or Esc; Esc with the focus inside it hands the focus back to the button that opened it */
+function useDismiss(open: boolean, root: RefObject<HTMLElement | null>, opener: RefObject<HTMLElement | null>, close: () => void): void {
   useEffect(() => {
     if (!open) return
     const onDown = (e: MouseEvent): void => {
       if (e.target instanceof Node && !root.current?.contains(e.target)) close()
     }
     const onKey = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') close()
+      if (e.key !== 'Escape') return
+      const inside = root.current?.contains(document.activeElement) ?? false
+      close()
+      if (inside) opener.current?.focus()
     }
-    document.addEventListener('mousedown', onDown)
+    // In the capture phase: the canvas stops a mousedown from bubbling (d3-zoom, d3-drag)
+    document.addEventListener('mousedown', onDown, true)
     document.addEventListener('keydown', onKey)
     return () => {
-      document.removeEventListener('mousedown', onDown)
+      document.removeEventListener('mousedown', onDown, true)
       document.removeEventListener('keydown', onKey)
     }
     // close is a new function each render; open and root are what matter
@@ -70,15 +74,23 @@ export function WorkflowToolbar(p: Props): React.JSX.Element {
 
   const [problemsOpen, setProblemsOpen] = useState(false)
   const problemsRoot = useRef<HTMLSpanElement>(null)
-  useDismiss(problemsOpen, problemsRoot, () => setProblemsOpen(false))
+  const pillButton = useRef<HTMLButtonElement>(null)
+  useDismiss(problemsOpen, problemsRoot, pillButton, () => setProblemsOpen(false))
   const [menuOpen, setMenuOpen] = useState(false)
   const menuRoot = useRef<HTMLSpanElement>(null)
-  useDismiss(menuOpen, menuRoot, () => setMenuOpen(false))
+  const more = useRef<HTMLButtonElement>(null)
+  useDismiss(menuOpen, menuRoot, more, () => setMenuOpen(false))
   const [confirmDelete, setConfirmDelete] = useState(false)
   const keep = useRef<HTMLButtonElement>(null)
-  // The delete question opens on Keep
+  /** Keep was pressed: ⋯ (not drawn while the question shows) takes the focus when it is back */
+  const kept = useRef(false)
+  // The delete question opens on Keep; Keep hands the focus back to ⋯, which opened it
   useEffect(() => {
     if (confirmDelete) keep.current?.focus()
+    else if (kept.current) {
+      kept.current = false
+      more.current?.focus()
+    }
   }, [confirmDelete])
 
   return (
@@ -96,6 +108,7 @@ export function WorkflowToolbar(p: Props): React.JSX.Element {
       <span className="wf-status-wrap" ref={problemsRoot}>
         <button
           type="button"
+          ref={pillButton}
           className={`wf-status ${pill.kind}`}
           data-kind={pill.kind}
           data-errors={errors}
@@ -176,7 +189,14 @@ export function WorkflowToolbar(p: Props): React.JSX.Element {
             >
               Delete
             </button>
-            <button type="button" ref={keep} onClick={() => setConfirmDelete(false)}>
+            <button
+              type="button"
+              ref={keep}
+              onClick={() => {
+                kept.current = true
+                setConfirmDelete(false)
+              }}
+            >
               Keep
             </button>
           </>
@@ -191,7 +211,7 @@ export function WorkflowToolbar(p: Props): React.JSX.Element {
                 className="plugin-switch"
                 aria-label={`${p.workflow.name} enabled`}
                 checked={p.workflow.enabled}
-                disabled={p.offline || p.busy || p.unsettled || blocked}
+                disabled={p.offline || p.busy || blocked || (p.unsettled && !p.workflow.enabled)}
                 onChange={(e) => p.onToggle(e.target.checked)}
               />
             </label>
@@ -199,7 +219,7 @@ export function WorkflowToolbar(p: Props): React.JSX.Element {
               ▶ Run…
             </button>
             <span className="wf-menu-wrap" ref={menuRoot}>
-              <button type="button" className="wf-quiet wf-toolbar-more" aria-label="More actions" aria-haspopup="menu" aria-expanded={menuOpen} onClick={() => setMenuOpen((o) => !o)}>
+              <button type="button" ref={more} className="wf-quiet wf-toolbar-more" aria-label="More actions" aria-haspopup="menu" aria-expanded={menuOpen} onClick={() => setMenuOpen((o) => !o)}>
                 ⋯
               </button>
               {menuOpen && (
