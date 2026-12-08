@@ -322,7 +322,7 @@ export const KIND_LINES: Record<NodeKind, string> = {
   'action.setNote': "Sets or adds to the worktree's note",
   'action.setTicket': 'Links a ticket to the worktree',
   'action.linkPr': 'Links a pull request to the worktree',
-  'action.readTicket': 'Reads a ticket by id or link, no worktree needed',
+  'action.readTicket': 'Reads a ticket by id or link',
   'action.setTicketStatus': "Sets the linked ticket's status",
   'action.commentOnPr': 'Comments on the linked pull request',
   'action.quickButton': 'Runs a quick button in a tab',

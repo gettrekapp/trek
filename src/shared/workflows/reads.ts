@@ -1,6 +1,6 @@
 // Workflows W5: which of a step's expressions read its ticket or PR beyond the local fields (so the
 // engine reads them just before the step), and a PR provider's view as a run reads it. Pure.
-import { MAX_TICKET_DESCRIPTION, MAX_TICKET_PRS, TICKET_PR_STATES, type PrChecks, type PrMergeable, type PrReview, type PrState, type TicketDetails, type TicketPullRequest, type WorkflowNode } from '../model/workflows.ts'
+import { MAX_TICKET_DESCRIPTION, MAX_TICKET_PRS, TICKET_PR_STATES, TICKET_PRIORITIES, TICKET_STATUS_KINDS, type PrChecks, type PrMergeable, type PrReview, type PrState, type TicketDetails, type TicketPullRequest, type WorkflowNode } from '../model/workflows.ts'
 import type { PrView } from '../prWatch.ts'
 import { parseExpr, type Expr } from './expr.ts'
 import { remoteRoot } from './properties.ts'
@@ -137,11 +137,11 @@ export function ticketRead(details: TicketDetails, fallbackUrl: string | null): 
     title: str(raw.title),
     description: description.length > MAX_TICKET_DESCRIPTION ? `${description.slice(0, MAX_TICKET_DESCRIPTION)}…(truncated)` : description,
     status: str(raw.status),
-    statusKind: details.statusKind,
+    statusKind: (TICKET_STATUS_KINDS as readonly unknown[]).includes(raw.statusKind) ? details.statusKind : 'backlog',
     assignee: typeof raw.assignee === 'string' ? raw.assignee : null,
     assignedToMe: raw.assignedToMe === true,
     labels: Array.isArray(raw.labels) ? raw.labels.filter((l): l is string => typeof l === 'string') : [],
-    priority: details.priority,
+    priority: (TICKET_PRIORITIES as readonly unknown[]).includes(raw.priority) ? details.priority : 'none',
     url,
     branchName: str(raw.branchName),
     pullRequests,

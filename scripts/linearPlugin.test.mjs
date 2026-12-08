@@ -700,7 +700,7 @@ test('detailsOf (W5): title, description, status and kind, assignee and assigned
 })
 
 test('detailsOf (Read ticket): the link, branch name and GitHub PR attachments, newest first', async (t) => {
-  const att = (url, createdAt, metadata = {}, sourceType = 'github') => ({ url, createdAt, metadata, sourceType })
+  const att = (url, createdAt, metadata = {}) => ({ url, createdAt, metadata })
   const stub = await linearDetailsStub(t, {
     issues: {
       'ENG-1': {

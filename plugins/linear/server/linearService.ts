@@ -39,7 +39,7 @@ const CHIP_FIELDS = 'identifier title url state { name type color }'
 const STATUS_FIELDS = 'identifier state { id name }'
 /** What detailsOf reads of an issue (Workflows W5) */
 const ISSUE_DETAILS_QUERY =
-  'query ($id: String!) { issue(id: $id) { title description priority url branchName state { name type } assignee { id name } labels { nodes { name } } attachments(first: 50) { nodes { url sourceType metadata createdAt } } } }'
+  'query ($id: String!) { issue(id: $id) { title description priority url branchName state { name type } assignee { id name } labels { nodes { name } } attachments(first: 50) { nodes { url metadata createdAt } } } }'
 /** The key's own user (W5: assignedToMe) */
 const VIEWER_QUERY = 'query { viewer { id } }'
 /** Workflows W7c: the issues in some states (and assigned to the key's user, updated since), the most recently updated first */

@@ -119,13 +119,13 @@ const STATES = [
 ]
 const ISSUES = [
   // W5: description, priority (Linear's 2 = high), assignee and labels: only the details query (detailsOf) reads them
-  // Read ticket: branchName and attachments (Linear's GitHub attachments: url, createdAt, metadata.status, sourceType)
+  // Read ticket: branchName and attachments (Linear's GitHub attachments: url, createdAt, metadata.status)
   {
     id: 'issue-eng-7', identifier: 'ENG-7', title: 'Fix login', team: 'ENG', stateId: 'eng-progress', description: '', priority: 2, assignee: { id: 'u-me', name: 'Sam' }, labels: ['bug'],
     branchName: 'sam/eng-7-fix-login',
     attachments: [
-      { url: PR_URL, createdAt: '2026-12-01T00:00:00.000Z', metadata: { status: 'open' }, sourceType: 'github' },
-      { url: 'https://github.com/acme/app/pull/4', createdAt: '2026-11-01T00:00:00.000Z', metadata: { status: 'merged' }, sourceType: 'github' }
+      { url: PR_URL, createdAt: '2026-12-01T00:00:00.000Z', metadata: { status: 'open' } },
+      { url: 'https://github.com/acme/app/pull/4', createdAt: '2026-11-01T00:00:00.000Z', metadata: { status: 'merged' } }
     ]
   },
   { id: 'issue-ops-3', identifier: 'OPS-3', title: 'Rotate the certs', team: 'OPS', stateId: 'ops-todo' }
@@ -397,7 +397,7 @@ const readTicketDraft = (repositoryId) => ({
   ...draft(
     'Read ticket',
     [
-      node('trigger', 'trigger.manual', 0),
+      node('trigger', 'trigger.manual', 0, { allowNoWorktree: true }),
       node('read1', 'action.readTicket', 280, { ticket: '{{ inputs.ticket }}' }),
       node('if1', 'logic.if', 560, { condition: 'steps.read1.statusKind == "started" && steps.read1.pr != null' }),
       node('wt1', 'action.createWorktree', 840, { repositoryId, branch: '{{ steps.read1.branchName }}' }),

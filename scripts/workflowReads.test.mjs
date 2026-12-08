@@ -107,6 +107,13 @@ test('ticketRead: malformed new fields from a plugin fall back, never throw', ()
   assert.deepEqual(r.pullRequests, [{ url: 'u', state: 'unknown' }], 'bad entries dropped, a state it does not know is unknown, the same URL once')
 })
 
+test('ticketRead: a status kind or priority outside the lists falls back', () => {
+  const r = ticketRead({ ...D, statusKind: 'weird', priority: 9 }, null)
+  assert.deepEqual([r.statusKind, r.priority], ['backlog', 'none'])
+  const ok = ticketRead({ ...D, statusKind: 'started', priority: 'high' }, null)
+  assert.deepEqual([ok.statusKind, ok.priority], ['started', 'high'])
+})
+
 test('ticketRead: only the known fields, typed; description and PR list capped', () => {
   const r = ticketRead({ ...D, title: 5, description: 'x'.repeat(MAX_TICKET_DESCRIPTION + 10), assignee: 4, labels: ['a', 3, null, 'b'], secret: 'token', extra: { a: 1 } }, null)
   assert.equal(r.secret, undefined)
