@@ -344,6 +344,11 @@ function endedStatus(found: { status: string; running: boolean } | undefined): s
   return found.status === 'complete' ? 'complete' : 'done'
 }
 
+/** W8: whether this Start agent / Start agents step's findings are read by a later step (its agents are told to report them) */
+function reportsFindings(ctx: NodeRunContext): boolean {
+  return FINDING_STEPS.includes(ctx.node.kind) && findingsReaders(ctx.run.snapshot?.nodes ?? []).has(ctx.node.id)
+}
+
 /** W6a/W7a: an agent to start (Start agent, or one of Start agents'), as `prepareAgent` makes it ready */
 interface PreparedAgent {
   typeId?: string
@@ -366,7 +371,7 @@ function prepareAgent(ctx: NodeRunContext, a: { sessionTypeId?: unknown; prompt:
   const rendered = renderTemplate(a.prompt, ctx.values)
   const own = typeId !== undefined && rendered.trim() === '' ? undefined : rendered
   // W8: a Start agent / Start agents step whose findings a later step uses: its agents are told to report them
-  const reports = FINDING_STEPS.includes(ctx.node.kind) && findingsReaders(ctx.run.snapshot?.nodes ?? []).has(ctx.node.id)
+  const reports = reportsFindings(ctx)
   const first = own ?? type?.initialMessage
   const prompt = reports ? [first?.trimEnd(), findingsNote(ctx.run.workflowName)].filter((x) => x).join('\n\n') : own
   const titled = a.title ? oneLineTitle(renderTemplate(a.title, ctx.values)) : ''
@@ -397,11 +402,58 @@ function keysText(keys: readonly string[]): string {
 }
 
 /**
+ * Reuse: the session this step last used for an agent (`key`, Start agents) or its one session (Start agent): from its
+ * earlier passes in the run, newest first, the first that lists one (a pass that failed may list none, or only some). The
+ * engine has already pushed this pass's own record, so that one is left out. Undefined on the first pass
+ */
+function lastSession(ctx: NodeRunContext, key?: string): string | undefined {
+  const steps = ctx.run.steps ?? []
+  const own = steps.findLastIndex((s) => s.nodeId === ctx.node.id)
+  for (let i = own - 1; i >= 0; i--) {
+    const s = steps[i]
+    if (s.nodeId !== ctx.node.id) continue
+    const id = key === undefined ? s.sessionId : agentSessionsOf(s.outputs).find((a) => a.key === key)?.sessionId
+    if (id) return id
+  }
+  return undefined
+}
+
+/**
+ * Reuse: what a later pass does with a session the step started before: `reuse` it (an agent runs it, it is where this pass
+ * would start one, and it has settled: complete, or done or idle with no open decision), refuse it while it is `busy`, or
+ * start a `fresh` one (gone, exited, no agent runs it, or it is in another worktree or the Global panel than this pass's:
+ * `worktreeId`, null for Global)
+ */
+function reuseState(ctx: NodeRunContext, sessionId: string, worktreeId: string | null): 'reuse' | 'busy' | 'fresh' {
+  const at = findSession(ctx.project, sessionId)
+  if (!at || (at.at?.worktreeId ?? null) !== worktreeId) return 'fresh'
+  const found = ctx.env.sessionStatus(ctx.project.id, sessionId)
+  if (!found || !found.running || found.status === 'exited') return 'fresh'
+  const { status, decision } = found
+  return status === 'complete' || ((status === 'done' || status === 'idle') && decision !== true) ? 'reuse' : 'busy'
+}
+
+/**
+ * Reuse: the text a reused session gets: reusePrompt rendered (with the findings note when a later step reads them), else
+ * what it got first. Empty (a typed agent with no prompt whose type has no first message, and no reusePrompt) is an error:
+ * `who` names the agent in it
+ */
+function reusedPrompt(ctx: NodeRunContext, first: PreparedAgent, who: string): string {
+  const own = renderTemplate(str(ctx.node.config.reusePrompt), ctx.values)
+  if (own.trim() === '') {
+    if (first.got.prompt.trim() === '') throw new StepError(`${who} has nothing to send on a later pass: set Prompt on later passes`)
+    return first.got.prompt
+  }
+  return reportsFindings(ctx) ? `${own.trimEnd()}\n\n${findingsNote(ctx.run.workflowName)}` : own
+}
+
+/**
  * Start agents (W7a, PROTOCOL.md "Start agents"): 2–6 agents, each started as Start agent starts one, all before the step
  * waits. Every agent is made ready first (its type looked up, its prompt and title rendered), so a gone type starts none;
  * a start that throws leaves the ones before it running and fails the step with them on its record. `outputs.agents` is
  * recorded at once (status `started`); with Wait the step waits for all of them (`sessions`) and the statuses are filled in
- * when it resumes.
+ * when it resumes. Reuse: on a later pass with `reuse`, an agent whose last session can take a prompt is sent `reusePrompt`
+ * (or its own prompt) instead; one whose session ended starts fresh; one still busy fails the step before anything is sent.
  */
 const startAgents: NodeHandler = {
   run: async (ctx) => {
@@ -417,26 +469,41 @@ const startAgents: NodeHandler = {
         throw new StepError(`couldn't start ${a.key}: ${messageOf(err)}`)
       }
     })
+    // Reuse: on a later pass, each agent's session from the last pass takes the prompt if it can; all decided before any is sent
+    const worktreeId = found ? found.worktree.id : null
+    const plan = ready.map((a) => {
+      const prev = c.reuse === true ? lastSession(ctx, a.key) : undefined
+      const state = prev ? reuseState(ctx, prev, worktreeId) : 'fresh'
+      if (state === 'busy') throw new StepError(`${a.key} is still working on its last pass`)
+      return { a, reuse: state === 'reuse' && prev ? { sessionId: prev, text: reusedPrompt(ctx, a, a.key) } : undefined }
+    })
     const started: [string, { sessionId: string; status: string }][] = []
-    for (const a of ready) {
+    for (const { a, reuse } of plan) {
       let sessionId: string
       try {
-        sessionId = startPrepared(ctx, found ? found.worktree.id : null, a)
+        if (reuse) {
+          await ctx.env.call(ctx.project.id, 'session.sendPrompt', { sessionId: reuse.sessionId, text: reuse.text }, reasonOf(ctx))
+          sessionId = reuse.sessionId
+        } else sessionId = startPrepared(ctx, worktreeId, a)
       } catch (err) {
-        // The agents already started keep running (as the spec says); the step's record lists them
-        throw new StepError(`couldn't start ${a.key}: ${messageOf(err)}`, started.length > 0 ? agentsOutputs(undefined, started) : undefined)
+        // The agents already handled keep running (as the spec says); the step's record lists them
+        throw new StepError(`couldn't ${reuse ? 'prompt' : 'start'} ${a.key}: ${messageOf(err)}`, started.length > 0 ? agentsOutputs(undefined, started) : undefined)
       }
       started.push([a.key, { sessionId, status: 'started' }])
     }
-    // What each session got (as Start agent's)
+    // What each session got (as Start agent's); reuse: the text a reused one was sent, and which were reused
+    const reused = plan.filter((p) => p.reuse).map((p) => p.a.key)
     const inputs = {
-      agents: Object.fromEntries(ready.map((a) => [a.key, a.got])),
-      ...(global ? { where: 'global' } : {})
+      agents: Object.fromEntries(plan.map(({ a, reuse }) => [a.key, reuse ? { ...a.got, prompt: reuse.text } : a.got])),
+      ...(global ? { where: 'global' } : {}),
+      ...(reused.length > 0 ? { reused } : {})
     }
     const outputs = agentsOutputs(undefined, started)
     if (c.wait !== true) return { port: 'next', inputs, outputs }
     const timeoutAt = ctx.env.now() + minutes(c.timeoutMinutes, 60) * 60_000
-    return { wait: { kind: 'sessions', sessionIds: started.map(([, a]) => a.sessionId), settled: [], timeoutAt }, inputs, outputs }
+    // Reuse: a reused session may still read done from its last pass: it settles only once busy with this prompt (or exited)
+    const busyNeeded = plan.flatMap((p) => (p.reuse ? [p.reuse.sessionId] : []))
+    return { wait: { kind: 'sessions', sessionIds: started.map(([, x]) => x.sessionId), settled: [], ...(busyNeeded.length > 0 ? { busyNeeded } : {}), timeoutAt }, inputs, outputs }
   },
   resume: (ctx, event) => {
     const prev = ctx.run.steps?.findLast((s) => s.nodeId === ctx.node.id)?.outputs
@@ -909,6 +976,39 @@ export function worktreeFolderName(branch: string): string {
   return leaf === '' || /^\d+$/.test(leaf) ? branch.replace(/\/+/g, '-') : leaf
 }
 
+/**
+ * Close sessions: closes every session the `from` steps used in this run, across all their passes (a record's `sessionId`,
+ * and Start agents' agents), each once, in record order. Only sessions this run started are closed (their context names
+ * the run): one an earlier step only used (a Global tab the user opened, sent a quick button or a finding) is left open.
+ * One no longer in the project is skipped (as is one the close itself finds gone: NOT_FOUND); a busy one is closed too. A
+ * close that fails otherwise fails the step, `closed` counting those before it
+ */
+const closeSessions: NodeHandler = {
+  run: async (ctx) => {
+    const from = idList(ctx.node.config.from)
+    const ids: string[] = []
+    for (const s of ctx.run.steps ?? []) {
+      if (!from.includes(s.nodeId)) continue
+      for (const id of [s.sessionId, ...agentSessionsOf(s.outputs).map((a) => a.sessionId)]) if (id && !ids.includes(id)) ids.push(id)
+    }
+    let closed = 0
+    for (const id of ids) {
+      const found = findSession(ctx.project, id)
+      const context = found?.session.context
+      if (!found || context?.kind !== 'workflow' || context.runId !== ctx.run.id) continue
+      try {
+        await ctx.env.call(ctx.project.id, 'session.close', { sessionId: id }, reasonOf(ctx))
+      } catch (err) {
+        // Closed meanwhile (by the user, or its agent exited and it was removed): nothing left to close
+        if ((err as { code?: unknown } | null)?.code === 'NOT_FOUND') continue
+        throw new StepError(`couldn't close ${found.session.title || id}: ${messageOf(err)}`, { closed })
+      }
+      closed++
+    }
+    return { port: 'next', inputs: { from }, outputs: { closed } }
+  }
+}
+
 export const NODE_HANDLERS: Record<NodeKind, NodeHandler> = {
   'trigger.manual': { run: next },
   // W3a: an event trigger only starts the run; its event's fields are the run's trigger values
@@ -975,6 +1075,19 @@ export const NODE_HANDLERS: Record<NodeKind, NodeHandler> = {
       const global = c.where === 'global'
       const found = global ? undefined : subjectWorktree(ctx.project, ctx.run.subject)
       if (!global && (ctx.run.subject || lostWorktree(ctx.run)) && !found) throw new StepError("this run's worktree is gone")
+      // Reuse: on a later pass, the session the last pass started takes the prompt if it can (one that ended: a fresh one)
+      const prev = c.reuse === true ? lastSession(ctx) : undefined
+      const state = prev ? reuseState(ctx, prev, found ? found.worktree.id : null) : 'fresh'
+      if (state === 'busy') throw new StepError('the agent is still working on its last pass')
+      if (state === 'reuse' && prev) {
+        const text = reusedPrompt(ctx, agent, 'the agent')
+        try {
+          await ctx.env.call(ctx.project.id, 'session.sendPrompt', { sessionId: prev, text }, reasonOf(ctx))
+        } catch (err) {
+          throw new StepError(`couldn't prompt the agent: ${messageOf(err)}`)
+        }
+        return sessionStep(ctx, prev, { ...agent.got, prompt: text, ...(global ? { where: 'global' } : {}), reused: true }, true)
+      }
       const sessionId = startPrepared(ctx, found ? found.worktree.id : null, agent)
       // What the session got: the type's first message and name stand in for an empty prompt and title (as the manager does)
       const inputs = { ...agent.got, ...(global ? { where: 'global' } : {}) }
@@ -986,6 +1099,8 @@ export const NODE_HANDLERS: Record<NodeKind, NodeHandler> = {
   'action.startAgents': startAgents,
   // W7b
   'action.workFindings': workFindings,
+  // Close sessions
+  'action.closeSessions': closeSessions,
   'action.sendPrompt': {
     run: async (ctx) => {
       const c = ctx.node.config

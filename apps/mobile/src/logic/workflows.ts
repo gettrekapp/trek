@@ -520,6 +520,8 @@ export function stepResult(run: Pick<WorkflowRun, 'wait' | 'steps' | 'snapshot'>
       return [agentsLabel(s, index === run.steps.length - 1 ? run.wait : undefined), findingsCountText(findingsAt(run, index))].filter(Boolean).join(' · ')
     case 'action.workFindings':
       return fixedLabel(s)
+    case 'action.closeSessions':
+      return typeof s.outputs?.closed === 'number' ? `closed ${s.outputs.closed}` : ''
     case 'action.quickButton': {
       const button = typeof s.inputs?.button === 'string' ? s.inputs.button : ''
       // W7c: an open Global tab's title, as the desktop's summary names it

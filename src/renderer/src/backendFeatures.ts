@@ -30,6 +30,7 @@ export type FeatureName =
   | 'workflowReviewLoops'
   | 'workflowReadTicket'
   | 'workflowStepApproval'
+  | 'workflowSessionReuse'
   | 'automationWorkflows'
   | 'history'
   | 'projectHistory'
@@ -70,6 +71,7 @@ export const FEATURE_NAMES: readonly FeatureName[] = [
   'workflowReviewLoops',
   'workflowReadTicket',
   'workflowStepApproval',
+  'workflowSessionReuse',
   'automationWorkflows',
   'history',
   'projectHistory',
@@ -107,6 +109,7 @@ export const NO_FEATURES: BackendFeatures = Object.fromEntries(FEATURE_NAMES.map
  * - Start agents, and picking one of its agents in a later step, need `workflowAgents` (W7a): an older server refuses the kind.
  * - Work through findings needs `workflowFindings` (W7b): an older server refuses the kind and has no findings.
  * - Read ticket needs `workflowReadTicket`: an older server refuses the kind.
+ * - Reuse on Start agent / Start agents and the Close sessions step need `workflowSessionReuse`: an older server refuses the kind and ignores the fields.
  * - workflowExtras: a quick button into an open Global tab and the ticket trigger for any ticket (W7c): an older server
  *   refuses `where: 'globalTab'` and `scope: 'any'`, and has no `workflow.ticketSearchProviders`.
  * - The History tab needs `history`: an older server records nothing.
@@ -160,6 +163,7 @@ export const V2_FEATURES: BackendFeatures = {
   workflowReviewLoops: true,
   workflowReadTicket: true,
   workflowStepApproval: true,
+  workflowSessionReuse: true,
   automationWorkflows: true,
   history: true,
   projectHistory: true,
@@ -204,6 +208,7 @@ const CAPABILITY_FOR: Partial<Record<FeatureName, string>> = {
   workflowReviewLoops: 'workflowReviewLoops',
   workflowReadTicket: 'workflowReadTicket',
   workflowStepApproval: 'workflowStepApproval',
+  workflowSessionReuse: 'workflowSessionReuse',
   automationWorkflows: 'automationWorkflows',
   history: 'history',
   projectHistory: 'projectHistory',

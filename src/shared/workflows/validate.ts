@@ -2,7 +2,7 @@
 // expressions against the properties guaranteed to reach it. Shared by the server (save, run) and
 // the canvas (problems strip, inspector autocomplete).
 import type { NodeKind, PrTriggerEvent, PropertyType, RunTriggerFields, TicketSearchProvider, Workflow, WorkflowNode, WorkflowProblem, WorkflowRefs } from '../model/workflows.ts'
-import { MAX_RUN_TICKET_ID, MAX_RUN_TICKET_TITLE, MAX_RUN_TICKET_URL, MAX_TICKET_STATUS } from '../model/workflows.ts'
+import { CLOSE_SESSION_STEPS, MAX_RUN_TICKET_ID, MAX_RUN_TICKET_TITLE, MAX_RUN_TICKET_URL, MAX_TICKET_STATUS } from '../model/workflows.ts'
 import { T, baseScope, typeAt } from './properties.ts'
 import { checkExpr } from './expr.ts'
 import { checkShellTemplate, checkTemplate } from './template.ts'
@@ -259,6 +259,16 @@ export function validateWorkflow(draft: Graph, refs?: WorkflowRefs): WorkflowPro
         const from = a.nodes.get(id)
         if (!from || !FINDING_STEPS.includes(from.kind) || !a.before.get(n.id)?.has(id)) {
           problems.push(err(`Work through findings needs ${id} to be a Start agent or Start agents step that runs before it on every path`, n.id, { field: 'from' }))
+        }
+      }
+    }
+    // Close sessions: the steps whose sessions it closes ran before it on every path (succeeded or not)
+    if (n.kind === 'action.closeSessions' && Array.isArray(n.config.from)) {
+      for (const id of n.config.from) {
+        if (typeof id !== 'string' || id.trim() === '') continue
+        const from = a.nodes.get(id)
+        if (!from || !CLOSE_SESSION_STEPS.includes(from.kind) || !a.before.get(n.id)?.has(id)) {
+          problems.push(err(`Close sessions needs ${id} to be a Start agent, Start agents or Work through findings step that runs before it on every path`, n.id, { field: 'from' }))
         }
       }
     }

@@ -403,6 +403,11 @@ export const CAPABILITY = {
   workflowReadTicket: 'workflowReadTicket',
   /** Approve each step: `settings.stepApproval`, `workflow.run`'s `stepApproval`, `WorkflowRun.stepApproval`, the decision wait's `gate` and `StepRecord.approval` */
   workflowStepApproval: 'workflowStepApproval',
+  /**
+   * Workflows' session reuse: Start agent's and Start agents' `reuse` and `reusePrompt` (a later pass prompts the sessions
+   * the step started before) and the `action.closeSessions` node kind
+   */
+  workflowSessionReuse: 'workflowSessionReuse',
   /** Automations that run a workflow: `Automation.workflow`, `AutomationRun.workflowRunId`, `automation.runNow`'s `workflowRunId`, runs' `by: 'automation'` */
   automationWorkflows: 'automationWorkflows',
   /** Tasks: `task.save`, `task.setCompleted`, `task.setArchived`, `task.delete`, `task.reorder`, `task.start`, `Project.tasks` and the `tasksEnabled` setting */

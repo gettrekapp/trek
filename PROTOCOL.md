@@ -161,6 +161,7 @@ new optional field needs no capability: its absence says enough.
 | `workflowReviewLoops` | Workflows' review loops (W8; see [Workflows](#workflows)): Create worktree's `source` (`branch` or `pr`) and `pr` config and its `created` and `pr` outputs (a branch that already exists, or a worktree already on it, is used, never a failure); `steps.<id>.passes`; agent waits held by an open decision (Start agent, Send prompt and Run quick button's `session` wait, and `run.wait.busyNeeded` on Start agents' `sessions` wait); and the findings note added to the first message of the agents whose findings a later step uses (see Findings). A client without it doesn't offer Create worktree's Source picker (the desktop hides it, keeping a stored `source: pr` shown). On a server without it, its checker reports what W8 adds as problems, so a workflow that uses them can't run there: a Create worktree with `source: pr` has no Branch (`Branch is required`), and an expression reading `steps.<id>.passes` or a Create worktree's `created` or `pr` names something it doesn't know; its Create worktree fails on a branch that already exists, its agent steps settle at `done` whatever a decision says, and its agents get no findings note |
 | `workflowReadTicket` | Workflows' Read ticket (see [Workflows](#workflows)): the `action.readTicket` node kind, and ticket reads' `url`, `branchName`, `pullRequests`, `prCount` and `pr` (on `ticket.*` and the step's outputs). A client without it doesn't offer Read ticket. On a server without it, the checker reports `action.readTicket` as an unknown kind and expressions reading the new ticket fields as unknown fields, so a workflow that uses them can't run there. A client without it shows a workflow using `action.readTicket` or the new ticket fields as not runnable (its checker doesn't know them), and shows such a run's steps with their stored outputs |
 | `workflowStepApproval` | Workflows' Approve each step (see [Workflows](#workflows), "Approve each step"): `settings.stepApproval`, `workflow.run`'s `stepApproval`, `WorkflowRun.stepApproval`, the decision wait's `gate` and `StepRecord.approval`. Every step but the trigger, End and Request decision (which already waits for a person) waits. A client without it offers neither checkbox (a gate still shows as a Request decision it can answer). A server without it drops `settings.stepApproval` on save and ignores `workflow.run`'s `stepApproval` |
+| `workflowSessionReuse` | Workflows' session reuse (see [Workflows](#workflows), Start agents, "Reusing sessions"): Start agent's and Start agents' `reuse` and `reusePrompt`, and the `action.closeSessions` node kind. A client without it doesn't offer the fields or the step. A server without it refuses the kind as unknown (`BAD_REQUEST`) and starts new sessions on every pass whatever `reuse` says (its checker ignores the fields). A client without it checks a workflow with Close sessions as not runnable (`Can't run: unknown step kind action.closeSessions`) |
 | `workflowExtras` | Workflows' extras (W7c): Run quick button into an open Global tab (`where: 'globalTab'` with `tabTitle`; see [Workflows](#workflows), "Trek steps"), the ticket trigger for any ticket (`trigger.ticket` with `scope: 'any'`, the server's ticket search, runs with `trigger.event` and `trigger.ticket`, and its test event; see "Ticket trigger"), the plugin contract's optional `TicketWriter.search`, and `workflow.ticketSearchProviders`. A client without it doesn't offer either (the desktop's editor shows a stored one); on a server without it, `workflow.save` returns `where: globalTab` as the problem `Where must be one of new, global, step` and stores the workflow off, and it stores a `scope: 'any'` trigger without reading the scope: as a linked trigger with no `to`, the problem `Pick at least one status to change to` (so stored off). A client without it (a pre-W7c desktop or phone) checks a workflow with its own checker and so shows one that uses either as not runnable (`Can't run: …`) |
 | `history` | `history.list` and the `history.added` event (the worktree history, see [Worktree history](#worktree-history)) |
 | `projectHistory` | `history.list`'s project feed (no branch, or `scope: 'feed'`), and automation, workflow, task and session entries in the history (see [Project history](#project-history)); a client without it hides the project's History page |
@@ -1514,8 +1515,9 @@ returns the current `id`, `version` and `problems`.
 | `logic.end` | `outcome?`: `succeeded` (default) or `failed` | none | none |
 | `logic.wait` | `minutes` (1-10080); waits | none | `next` |
 | `action.createWorktree` | `repositoryId`, `source?` (`branch` default, or `pr`), `branch` (template) or `pr` (template) (`workflowReviewLoops`): source branch: a worktree already on the branch is used as it is, a local or remote branch is checked out, and only a branch that doesn't exist is created (cut from the default branch); source pr: `pr.resolve` gives the head branch (or `pr/<n>` when the provider gives none), an existing worktree on it is reused or the branch is fetched with `fromPr`, then the PR is linked with `branch.setPr`; the worktree becomes the run's subject. A new worktree's folder (`name`) is the branch's last part (`feature/eng-3150-tester` → `eng-3150-tester`; a bare number such as `pr/8` keeps the whole branch, `pr-8`). A branch that exists only on several remotes is ambiguous and git refuses it; a branch checked out in a missing worktree fails the step until it is restored or removed | `worktreeId`, `branch`, `created` (false when reused), `pr` (the PR link for pr, else null) | `next` |
-| `action.startAgent` | `prompt` (template; with a `sessionTypeId` it may be empty), `title?` (template; newlines and tabs become single spaces, then cut to 80 characters), `llm?`, with `workflowTrekSteps` `sessionTypeId?` (a session type's id; absent: none, never `''`) and `where?` (`worktree`, the default, or `global`) (see Trek steps), `wait?`, `timeoutMinutes?` (1-1440, default 60) | `sessionId`, `status` (`started`, or with `wait` `done` / `complete` / `exited` / `timeout`), with `workflowFindings` `findings` (see Findings) | `next` |
-| `action.startAgents` (`workflowAgents`) | `agents` (2-6 `{key, sessionTypeId?, prompt, title?, llm?}`: `key` /^[a-z][a-z0-9_]{0,23}$/ and unique in the step; the rest per agent as Start agent's), `where?` (`worktree`, the default, or `global`), `wait?`, `timeoutMinutes?` (1-1440, default 60) (see Start agents) | `agents`: `{<key>: {sessionId, status}}` (`status` `started`, or with `wait` `done` / `complete` / `exited` / `timeout`), with `workflowFindings` `findings` (see Findings) | `next` |
+| `action.startAgent` | `prompt` (template; with a `sessionTypeId` it may be empty), `title?` (template; newlines and tabs become single spaces, then cut to 80 characters), `llm?`, with `workflowTrekSteps` `sessionTypeId?` (a session type's id; absent: none, never `''`) and `where?` (`worktree`, the default, or `global`) (see Trek steps), `reuse?` (boolean), `reusePrompt?` (template) (`workflowSessionReuse`; see Start agents, "Reusing sessions"), `wait?`, `timeoutMinutes?` (1-1440, default 60) | `sessionId`, `status` (`started`, or with `wait` `done` / `complete` / `exited` / `timeout`), with `workflowFindings` `findings` (see Findings) | `next` |
+| `action.startAgents` (`workflowAgents`) | `agents` (2-6 `{key, sessionTypeId?, prompt, title?, llm?}`: `key` /^[a-z][a-z0-9_]{0,23}$/ and unique in the step; the rest per agent as Start agent's), `where?` (`worktree`, the default, or `global`), `reuse?` (boolean), `reusePrompt?` (template) (`workflowSessionReuse`; one for all the agents), `wait?`, `timeoutMinutes?` (1-1440, default 60) (see Start agents) | `agents`: `{<key>: {sessionId, status}}` (`status` `started`, or with `wait` `done` / `complete` / `exited` / `timeout`), with `workflowFindings` `findings` (see Findings) | `next` |
+| `action.closeSessions` (`workflowSessionReuse`) | `from` (ids of 1 or more Start agent, Start agents or Work through findings steps that run before it on every path, succeeded or not; each once). Closes every session those steps started in this run, across all their passes (only sessions this run started: a tab an earlier step only used stays open); needs no worktree and doesn't wait (see Start agents, "Reusing sessions") | `closed` (number) | `next` |
 | `action.workFindings` (`workflowFindings`) | `from` (ids of 1 or more Start agent or Start agents steps that run before it on every path, succeeded or not; each once), `severities?` (1-3 of `critical`, `important`, `minor`, each once; default `critical` and `important`), `where` (`new` or `step`), `stepFrom?` and `agent?` (with `step`: as Send prompt's `from` and `agent`), `sessionTypeId?`, `title?` (template), `llm?` (with `new`), `prompt` (template; `finding.*` in scope), `timeoutMinutes?` (1-1440 per finding, default 60); always waits (see Findings) | `done`, `total` (numbers), `sessionId` (text or null) | `next` |
 | `action.sendPrompt` | `from` (the id of a Start agent, or with `workflowTrekSteps` a Run quick button, or with `workflowAgents` a Start agents, step that ran before on every path, whose session gets the prompt), `agent?` (`workflowAgents`; with a Start agents `from`, required: the key of the agent whose session gets it), `prompt` (template), `wait?`, `timeoutMinutes?` (1-1440, default 60) | `status` | `next` |
 | `action.shell` | `command` (a shell template, below), `timeoutMinutes?` (1-120, default 10) | `exitCode`, `stdout`, `stderr` | `next` |
@@ -1544,7 +1546,7 @@ session has been busy again (`working` or `attention`); a decision dismissed set
 `idle`: the agent's turn ended and the session was viewed, or went quiet) as `done`, or `complete` as `complete`.
 `complete` (the user marked the session complete) always settles: with a decision open, and after an answered decision
 whose turn hasn't run yet. Start agents counts each of its sessions the same way (`run.wait.busyNeeded` lists those whose answered
-decision still needs them busy again). With `workflowAgents`, Start agents waits for all of its agents' sessions (see Start agents). With `workflowFindings`, Work through findings waits on its fixer once per finding (see Findings).
+decision still needs them busy again, and with `workflowSessionReuse` the reused ones: a session that took a new prompt settles only once busy with it). With `workflowAgents`, Start agents waits for all of its agents' sessions (see Start agents). With `workflowFindings`, Work through findings waits on its fixer once per finding (see Findings).
 The worktree and branch steps need a worktree (the run's, or the one Create worktree made); so do Set
 ticket status, Comment on PR, Custom tags, a Run quick button with `where: new`, and with `workflowPrimary` Promote
 and Return from primary. Start agent without one starts a
@@ -1672,7 +1674,7 @@ decision: `{question}`); `port` the one it left by; `decision` a Decide step's r
 Request decision answered over MCP: `{kind: 'mcp', terminalId?, sessionTitle?, reason?, runId?}`; `reads`
 (`workflowData`) `{ticket?, pr?}`, when the step's ticket and PR reads were made (ms; see Ticket and PR data). A
 `WaitCondition`, `run.wait`, is `{kind: 'session', sessionId, timeoutAt, needsBusy?, busySeen?}`, for Start agents
-(`workflowAgents`) `{kind: 'sessions', sessionIds, settled, timeoutAt, busyNeeded?}` (`settled`: the sessions that have, in that order; `busyNeeded`, `workflowReviewLoops`: see above),
+(`workflowAgents`) `{kind: 'sessions', sessionIds, settled, timeoutAt, busyNeeded?}` (`settled`: the sessions that have, in that order; `busyNeeded`, `workflowReviewLoops`: see above, and Start agents, "Reusing sessions"),
 `{kind: 'time', at}`, for a Request decision `{kind: 'decision', question, options, timeoutAt?}`
 (`question` rendered), or for a Promote (`workflowPrimary`) `{kind: 'primary', repositoryId, queuedAt, timeoutAt, position?}`
 (`position` filled by `workflowRun.get` only, never stored). With `workflowPrimary`, `primary` is `{repositoryId, branch,
@@ -2289,6 +2291,51 @@ have finished: the run stays at one step with one wait (there are no parallel pa
   quick button there picks its button from the list under that agent's tab (the Global panel's when the tab is a Global
   one: the step ran with `where: global` or without a worktree; the checker follows `where` alone) and fills its session
   builtins from it. `agent` on a step whose `from` is another kind is ignored.
+- Reusing sessions (`workflowSessionReuse`): with `reuse: true` on Start agents (or Start agent), a later pass of the step
+  in the same run prompts the sessions it started before instead of opening new tabs, so a review loop (Start agents,
+  findings check, Work through findings, back to Start agents) keeps its reviewers. `reusePrompt` (a template, the same
+  scope as `prompt`; checked when present, kept but unused with reuse off) is the prompt sent into a reused session, one
+  for all the agents of a Start agents step; empty or absent: the agent's own prompt again, as the first pass sent it.
+  The first pass, and a step with `reuse` off, start new sessions as before.
+  - Which session: per agent (Start agents: each key of the current config; Start agent: its one session), the step's
+    earlier records in the run are searched newest first for the first that lists a session for it
+    (`outputs.agents.<key>.sessionId`, or `sessionId`); a record that failed, or listed only some agents, is passed over,
+    and an agent key added since has none. A session that isn't where this pass would start one, in another worktree
+    than the run's now (after Create worktree or Promote/Return) or, for `where: global` or a run without a worktree,
+    not in the Global panel, counts as fresh.
+  - What is done with it: **reused** when an agent runs it, it hasn't exited, and its status is `complete`, or `done` /
+    `idle` with no open decision (the prompt goes in as Send prompt's does, with the run's reason); **fresh** when it is
+    gone, exited, or no agent runs it (a new session starts as on the first pass, with the first pass's prompt, title,
+    type and `llm`); **busy** (`working`, `attention`, or an open decision) fails the step before anything is sent or
+    started: `<key> is still working on its last pass` (Start agent: `the agent is still working on its last pass`).
+    Every agent is checked first, so a failure sends nothing. Then the prompts and starts go out in agent order; a send
+    that fails fails the step `couldn't prompt <key>: <message>` (Start agent: `couldn't prompt the agent: <message>`),
+    the agents already handled kept on its `outputs.agents`.
+  - The reused prompt: `reusePrompt` rendered; when empty, the agent's own prompt as the first pass got it. When that is
+    empty too (a typed agent with no prompt whose type has no first message), the step fails before anything is sent:
+    `<key> has nothing to send on a later pass: set Prompt on later passes` (Start agent: `the agent has nothing to send
+    on a later pass: set Prompt on later passes`). When `reusePrompt` is used and a later step reads the step's
+    findings, the findings note is added after it, as on a first message (the agent's own prompt already has it).
+  - Record: `inputs.agents.<key>.prompt` (Start agent: `inputs.prompt`) is the text that agent got this pass, and
+    `inputs.reused` is `[<keys>]` (Start agent: `true`) when any session was reused; `outputs.agents` lists every agent
+    with its session id, the reused one or the new one, `status` `started`. A finding is filed under the latest record
+    of the step that lists its session, so findings reported from then on count for this pass alone: `steps.<id>.findings`
+    and Work through findings see this pass's findings only, and ones reported before the send stay with the earlier pass.
+  - Waiting: with `wait`, the `sessions` wait lists the reused sessions in `busyNeeded` (Start agent: its `session` wait
+    has `needsBusy: true`), so a reused session still reading `done` from its last pass settles only once busy again
+    with the new prompt (or exited). New sessions wait as before.
+  - Close sessions (`action.closeSessions`): collects every session id its `from` steps started in this run (a record's
+    `sessionId` and `outputs.agents.<key>.sessionId`, across all passes; Work through findings' fixer is its `sessionId`),
+    each once, in record order, and closes each with `session.close` and the run's reason. A busy session is closed too.
+    Only sessions this run started are closed (the session's `context` is `{kind: 'workflow', runId}` of this run); a
+    session an earlier step only used (Run quick button into an open Global tab, Work through findings in another step's
+    tab) is left open.
+    One not in the project any more, or whose close answers `NOT_FOUND`, is skipped. A close that fails otherwise fails
+    the step `couldn't close <session title or id>: <message>`, with `outputs.closed` counting those before it.
+    `inputs` is `{from}`; `outputs` `{closed}`. It needs no worktree (a Global session closes too) and doesn't wait.
+    Closing emits `session.closed`, which a wait reads as `exited`; a reuse step that runs after it starts new sessions
+    (rule above: they are gone). A `from` naming another kind, or a step that doesn't run before it on every path, is a
+    problem: `Close sessions needs <id> to be a Start agent, Start agents or Work through findings step that runs before it on every path`.
 - Cancelling the run leaves its agents running, as Start agent's.
 
 **Findings** (`workflowFindings`). An agent a workflow started reports what it found with the MCP tool `report_finding`;
