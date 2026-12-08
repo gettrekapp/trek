@@ -208,6 +208,12 @@ test('Work through findings follows workflowFindings (W7b): an older server refu
   assert.equal(v2Features(undefined).workflowFindings, false)
 })
 
+test('Read ticket follows workflowReadTicket: an older server refuses it', () => {
+  assert.equal(v2Features(['workflows', 'workflowReadTicket']).workflowReadTicket, true)
+  assert.equal(v2Features(['workflows', 'workflowExtras']).workflowReadTicket, false)
+  assert.equal(v2Features(undefined).workflowReadTicket, false)
+})
+
 test('the Global tab quick button and the ticket trigger for any ticket follow workflowExtras (W7c): an older server refuses them', () => {
   assert.equal(v2Features(['workflows', 'workflowExtras']).workflowExtras, true)
   assert.equal(v2Features(['workflows', 'workflowFindings']).workflowExtras, false)

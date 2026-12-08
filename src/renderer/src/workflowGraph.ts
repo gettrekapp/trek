@@ -220,7 +220,8 @@ export const PALETTE: readonly PaletteGroup[] = [
  * only with `workflowWrites`, the ticket trigger only with `workflowTicketTrigger`, Run quick button, Custom tags
  * and Speak only with `workflowTrekSteps` (an older server refuses those kinds), Promote and Return from primary only
  * with `workflowPrimary` (W6b), Start agents only with `workflowAgents` (W7a), Work through findings only with
- * `workflowFindings` (W7b), Read ticket only with `workflowReadTicket`; a group with nothing left goes. Run by hand is always offered.
+ * `workflowFindings` (W7b), Read ticket only with `workflowReadTicket`; a group with nothing left goes. Run by hand is
+ * always offered.
  */
 export function paletteGroups(decide: boolean, request = false, triggers = false, writes = false, ticket = false, trekSteps = false, primary = false, agents = false, findings = false, readTicket = false): readonly PaletteGroup[] {
   const offered = (k: NodeKind): boolean => {

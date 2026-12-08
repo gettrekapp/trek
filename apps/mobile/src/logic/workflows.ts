@@ -503,7 +503,7 @@ export function stepResult(run: Pick<WorkflowRun, 'wait' | 'steps' | 'snapshot'>
     case 'action.setTag':
       return typeof s.inputs?.tag === 'string' ? s.inputs.tag : s.inputs && s.inputs.tag === null ? 'no tag' : ''
     case 'action.readTicket':
-      return typeof s.outputs?.id === 'string' && typeof s.outputs?.status === 'string' ? `${s.outputs.id} · ${s.outputs.status}` : ''
+      return typeof s.outputs?.id === 'string' ? (typeof s.outputs.status === 'string' && s.outputs.status ? `${s.outputs.id} · ${s.outputs.status}` : s.outputs.id) : ''
     case 'action.setTicketStatus': {
       const status = s.outputs?.status ?? s.inputs?.status
       return typeof status === 'string' ? status : ''
