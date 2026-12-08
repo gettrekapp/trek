@@ -98,7 +98,7 @@ function RunArea({ workflow, graph, refs, offline, visible, runBlocked, onRun }:
   const mine = picked !== null && picked.run === drawn ? picked : null
 
   const marks = useMemo(() => (onCanvasRun ? runMarks(onCanvasRun) : NO_MARKS), [onCanvasRun])
-  const shown = useMemo<Graph>(() => (onCanvasRun ? { nodes: onCanvasRun.snapshot.nodes, edges: onCanvasRun.snapshot.edges } : graph), [onCanvasRun, graph])
+  const shown = useMemo<Graph>(() => (onCanvasRun ? { nodes: onCanvasRun.snapshot.nodes, edges: onCanvasRun.snapshot.edges, notes: [], frames: [] } : graph), [onCanvasRun, graph])
   const shownNow = useRef(shown)
   shownNow.current = shown
 

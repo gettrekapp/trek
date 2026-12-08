@@ -31,7 +31,7 @@ export function useCanvasSession(workflow: Workflow, onNotice: (text: string | n
       save: async (pick) => {
         const done = await workflowSaves.enqueue(id, (latest) => {
           const graph = pick(graphOf(latest))
-          return graph ? { ...draftFromWorkflow(latest), nodes: graph.nodes, edges: graph.edges } : null
+          return graph ? { ...draftFromWorkflow(latest), nodes: graph.nodes, edges: graph.edges, notes: graph.notes, frames: graph.frames } : null
         })
         if (done.sent) notice.current(saveNotice(done.from, {}, done.result.problems))
         return { sent: done.sent }

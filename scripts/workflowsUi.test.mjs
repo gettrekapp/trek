@@ -1021,3 +1021,11 @@ test('nodeSummary: Read ticket names its ticket', () => {
   assert.equal(nodeSummary({ id: 'read1', kind: 'action.readTicket', position: { x: 0, y: 0 }, config: { ticket: '{{ inputs.ticket }}' } }), 'Read {{ inputs.ticket }}')
   assert.equal(nodeSummary({ id: 'read1', kind: 'action.readTicket', position: { x: 0, y: 0 }, config: { ticket: '' } }), 'No ticket yet')
 })
+
+test('draftFromWorkflow and duplicateDraft carry notes and frames', () => {
+  const note = { id: 'n1', position: { x: 0, y: 0 }, size: { w: 200, h: 120 }, text: 'x', color: 'yellow' }
+  const w = { id: 'w1', name: 'A', enabled: false, version: 1, inputs: [], nodes: [], edges: [], settings: { concurrency: 'skip' }, createdAt: 1, updatedAt: 1, notes: [note] }
+  assert.deepEqual(draftFromWorkflow(w).notes, [note])
+  assert.equal('frames' in draftFromWorkflow(w), false)
+  assert.deepEqual(duplicateDraft(w, ['A']).notes, [note])
+})

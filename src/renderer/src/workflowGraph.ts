@@ -1,15 +1,17 @@
 // src/renderer/src/workflowGraph.ts
 // The canvas's edits to a workflow's graph (Editor tab). Pure: no React, no React Flow — the canvas
 // turns its gestures into these, and canvasSession.ts keeps the result, its undo and its saves.
-import type { DecideMode, DecideProviderSetting, NodeKind, OnError, PrTriggerEvent, Workflow, WorkflowEdge, WorkflowNode, WorkflowProblem } from '../../shared/model/workflows.ts'
+import type { DecideMode, DecideProviderSetting, NodeKind, OnError, PrTriggerEvent, Workflow, WorkflowEdge, WorkflowFrame, WorkflowNode, WorkflowNote, WorkflowProblem } from '../../shared/model/workflows.ts'
 import { DECIDE_DEFAULT_THRESHOLD, DECIDE_KEY_RE, DECIDE_RESERVED_KEYS, MAX_WORKFLOW_NODES, PR_TRIGGER_EVENTS, REQUEST_RESERVED_KEYS, WORK_FINDINGS_DEFAULT_PROMPT, WORK_FINDINGS_DEFAULT_SEVERITIES, WRITE_KINDS } from '../../shared/model/workflows.ts'
 import type { NodeGroup } from '../../shared/workflows/registry.ts'
 import { NODE_DEFS, canRouteErrors, decideOptions, isNodeKind, portsOf, requestOptions } from '../../shared/workflows/registry.ts'
 
-/** The part of a workflow the canvas edits */
+/** The part of a workflow the canvas edits: its steps and connections, and its board (notes, frames) */
 export interface Graph {
   nodes: WorkflowNode[]
   edges: WorkflowEdge[]
+  notes: WorkflowNote[]
+  frames: WorkflowFrame[]
 }
 
 export interface Spot {
@@ -18,8 +20,8 @@ export interface Spot {
 }
 
 /** The workflow's graph, as a deep copy */
-export function graphOf(w: Pick<Workflow, 'nodes' | 'edges'>): Graph {
-  return structuredClone({ nodes: w.nodes, edges: w.edges })
+export function graphOf(w: Pick<Workflow, 'nodes' | 'edges'> & Partial<Pick<Workflow, 'notes' | 'frames'>>): Graph {
+  return structuredClone({ nodes: w.nodes, edges: w.edges, notes: w.notes ?? [], frames: w.frames ?? [] })
 }
 
 /** Objects with their keys sorted, recursively; arrays keep their order */
@@ -47,7 +49,9 @@ function canonical(g: Graph): unknown {
       config: sortKeys(n.config),
       onError: n.onError && n.onError !== 'fail' ? n.onError : undefined
     })),
-    edges: g.edges.map((e) => ({ id: e.id, from: e.from.node, port: e.from.port, to: e.to.node }))
+    edges: g.edges.map((e) => ({ id: e.id, from: e.from.node, port: e.from.port, to: e.to.node })),
+    notes: (g.notes ?? []).map((n) => ({ id: n.id, x: n.position.x, y: n.position.y, w: n.size.w, h: n.size.h, text: n.text, color: n.color })),
+    frames: (g.frames ?? []).map((f) => ({ id: f.id, x: f.position.x, y: f.position.y, w: f.size.w, h: f.size.h, label: f.label, color: f.color }))
   }
 }
 
@@ -348,7 +352,7 @@ export function addNode(graph: Graph, kind: NodeKind, position: Spot, ctx: Defau
   if (addBlocked(graph, kind) !== null) return null
   const id = newNodeId(kind, graph.nodes.map((n) => n.id))
   const node: WorkflowNode = { id, kind, position: round(position), config: defaultConfig(kind, ctx) }
-  return { graph: { nodes: [...graph.nodes, node], edges: graph.edges }, id }
+  return { graph: { ...graph, nodes: [...graph.nodes, node] }, id }
 }
 
 /**
@@ -376,11 +380,11 @@ export function freeSpot(graph: Graph, spot: Spot): Spot {
 
 export function moveNodes(graph: Graph, positions: ReadonlyMap<string, Spot>): Graph {
   return {
+    ...graph,
     nodes: graph.nodes.map((n) => {
       const p = positions.get(n.id)
       return p ? { ...n, position: round(p) } : n
-    }),
-    edges: graph.edges
+    })
   }
 }
 
@@ -389,6 +393,7 @@ export function removeElements(graph: Graph, nodeIds: readonly string[], edgeIds
   const gone = new Set(nodeIds.filter((id) => graph.nodes.some((n) => n.id === id && !isTrigger(n))))
   const cut = new Set(edgeIds)
   return {
+    ...graph,
     nodes: graph.nodes.filter((n) => !gone.has(n.id)),
     edges: graph.edges.filter((e) => !cut.has(e.id) && !gone.has(e.from.node) && !gone.has(e.to.node))
   }
@@ -404,7 +409,7 @@ export function replaceTrigger(graph: Graph, kind: NodeKind, ctx: DefaultsContex
   const old = graph.nodes.find(isTrigger)
   if (!old || old.kind === kind) return null
   const nodes = graph.nodes.map((n): WorkflowNode => (n.id === old.id ? { id: n.id, kind, position: n.position, config: defaultConfig(kind, ctx) } : n))
-  return { graph: dropLostPorts({ nodes, edges: graph.edges }, old.id), id: old.id }
+  return { graph: dropLostPorts({ ...graph, nodes }, old.id), id: old.id }
 }
 
 /** A PR trigger's events with `event` ticked (`on`) or unticked, in PR_TRIGGER_EVENTS' order; anything unknown is dropped */
@@ -432,24 +437,24 @@ export function connect(graph: Graph, from: string, port: string, to: string): G
   const id = edgeIdOf(from, port)
   // Also drops an edge with this id but another from/port, so edge ids stay unique
   const edges = graph.edges.filter((e) => !(e.from.node === from && e.from.port === port) && e.id !== id)
-  return { nodes: graph.nodes, edges: [...edges, { id, from: { node: from, port }, to: { node: to } }] }
+  return { ...graph, edges: [...edges, { id, from: { node: from, port }, to: { node: to } }] }
 }
 
 /** `from`'s `port` leads nowhere */
 export function disconnect(graph: Graph, from: string, port: string): Graph {
-  return { nodes: graph.nodes, edges: graph.edges.filter((e) => !(e.from.node === from && e.from.port === port)) }
+  return { ...graph, edges: graph.edges.filter((e) => !(e.from.node === from && e.from.port === port)) }
 }
 
 /** The step's config with `patch` over it; an undefined value removes its key */
 export function setConfig(graph: Graph, nodeId: string, patch: Record<string, unknown>): Graph {
   return {
+    ...graph,
     nodes: graph.nodes.map((n) => {
       if (n.id !== nodeId) return n
       const config: Record<string, unknown> = { ...n.config, ...patch }
       for (const [k, v] of Object.entries(patch)) if (v === undefined) delete config[k]
       return { ...n, config }
-    }),
-    edges: graph.edges
+    })
   }
 }
 
@@ -465,7 +470,7 @@ export function setOnError(graph: Graph, nodeId: string, onError: OnError): Grap
     return next
   })
   const edges = onError === 'route' ? graph.edges : graph.edges.filter((e) => !(e.from.node === nodeId && e.from.port === 'error'))
-  return { nodes, edges }
+  return { ...graph, nodes, edges }
 }
 
 export interface PortTarget {
@@ -549,7 +554,7 @@ function dropLostPorts(graph: Graph, nodeId: string): Graph {
   const n = graph.nodes.find((x) => x.id === nodeId)
   if (!n || !isNodeKind(n.kind)) return graph
   const ports = new Set(portsOf(n))
-  return { nodes: graph.nodes, edges: graph.edges.filter((e) => e.from.node !== nodeId || ports.has(e.from.port)) }
+  return { ...graph, edges: graph.edges.filter((e) => e.from.node !== nodeId || ports.has(e.from.port)) }
 }
 
 /** The option to act on: the one at `at` when it has `key` (the inspector passes its row), else the first with `key`; -1 when none */
@@ -578,7 +583,7 @@ export function renameDecideKey(graph: Graph, nodeId: string, oldKey: string, ne
     // a stale edge from a port named like the new key would share its id
     .filter((e) => !(e.from.node === nodeId && e.from.port === newKey))
     .map((e) => (!portStays && e.from.node === nodeId && e.from.port === oldKey ? { id: edgeIdOf(nodeId, newKey), from: { node: nodeId, port: newKey }, to: e.to } : e))
-  return { nodes: g.nodes, edges }
+  return { ...g, edges }
 }
 
 /** Without option `key` (the one at `at`, when given) and its connection; the connection stays while another option still has `key` */
@@ -591,7 +596,7 @@ export function removeDecideOption(graph: Graph, nodeId: string, key: string, at
   const next = options.filter((_, i) => i !== index)
   const g = setConfig(graph, nodeId, { options: next })
   if (next.some((o) => o.key === key)) return g
-  return { nodes: g.nodes, edges: g.edges.filter((e) => !(e.from.node === nodeId && e.from.port === key)) }
+  return { ...g, edges: g.edges.filter((e) => !(e.from.node === nodeId && e.from.port === key)) }
 }
 
 /** The first free key: option_a … option_z, then option_27 … */

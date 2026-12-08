@@ -75,7 +75,7 @@ const realTimers = {
 export function createCanvasSession(deps: CanvasSessionDeps): CanvasSession {
   const timers = deps.timers ?? realTimers
   const now = deps.now ?? Date.now
-  const first = deps.stored() ?? { nodes: [], edges: [] }
+  const first = deps.stored() ?? { nodes: [], edges: [], notes: [], frames: [] }
   let base: Graph = first
   let inFlight: Graph | null = null
   let undoStack: Graph[] = []
