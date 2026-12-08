@@ -1009,6 +1009,11 @@ button:disabled {
   opacity: 0.6;
 }
 
+/* The row is already dimmed: the badge keeps its line-through without dimming twice (0.6 × 0.6) */
+.wt-row.worker-offline .wt-server.offline {
+  opacity: 1;
+}
+
 /* Ahead/behind counts, after a neutral dot when there is uncommitted work */
 .wt-git {
   flex: 0 0 auto;
@@ -1256,6 +1261,13 @@ button:disabled {
 .detail-title .wt-prefix {
   font-weight: 400;
   color: rgba(255, 255, 255, 0.4);
+}
+
+/* The detail header's server badge: inline in the title's nowrap/ellipsis line, so a long branch name can still clip it */
+.detail-title .wt-server {
+  margin-left: 8px;
+  font-weight: 400;
+  vertical-align: middle;
 }
 
 /* The path is in the header's menu now; here it stays for screen readers only */
