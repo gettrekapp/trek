@@ -157,6 +157,17 @@ export async function withTimeout<T>(work: (signal: AbortSignal) => Promise<T>, 
   }
 }
 
+/** The ticket's link by its owning tracker's link form (as set_worktree_ticket shows it); null for an unknown project or no link */
+export function ticketLinkOf(ctx: WritesContext, projectId: string, ticketId: string): string | null {
+  let project
+  try {
+    project = ctx.projects.require(projectId)
+  } catch {
+    return null
+  }
+  return ticketView(ctx.plugins?.ticketProviders(projectId) ?? [], project.settings as Record<string, unknown>, ticketId).url
+}
+
 /** W5: the ticket's details through the provider that owns its id (as setTicketStatus picks it), with Read ticket's url, branchName, pullRequests, prCount and pr always there; rejects with the step error's text */
 export async function readTicket(ctx: WritesContext, projectId: string, ticketId: string, signal?: AbortSignal, timeoutMs = READ_TIMEOUT_MS): Promise<TicketRead> {
   const provider = ticketOwner(ctx.plugins?.ticketProviders(projectId) ?? [], ticketId)
@@ -175,13 +186,7 @@ export async function readTicket(ctx: WritesContext, projectId: string, ticketId
   const found = answer && Object.hasOwn(answer, ticketId) ? answer[ticketId] : undefined
   if (!found) throw new Error(`Couldn't read ${ticketId}: ${label} can't see it`)
   // The link falls back to the provider's link form when the plugin gives none
-  let fallbackUrl: string | null = null
-  try {
-    fallbackUrl = ticketView(ctx.plugins?.ticketProviders(projectId) ?? [], ctx.projects.require(projectId).settings as Record<string, unknown>, ticketId).url
-  } catch {
-    // An unknown project: no link (the read itself already worked)
-  }
-  return ticketRead(found, fallbackUrl)
+  return ticketRead(found, ticketLinkOf(ctx, projectId, ticketId))
 }
 
 /** W5: the PR as `pr.*` reads it, through the provider that owns the link; rejects with the step error's text */

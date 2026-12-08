@@ -11,6 +11,8 @@ const coded = (code, message) => Object.assign(new Error(message), { code })
 
 const ticketProvider = (id, owns) => ({ id, hint: `a ${id} ticket`, owns, parse: () => null, label: (t) => t, url: () => null })
 const linear = ticketProvider('linear', (t) => /^[A-Z]+-\d+$/.test(t))
+// The same provider with a link form, as the Linear plugin has
+const linearLinked = { ...linear, url: (_settings, t) => `https://linear.app/acme/issue/${t}` }
 const ado = ticketProvider('azure-devops', (t) => /^\d+$/.test(t))
 const github = (more = {}) => ({
   id: 'github', hint: 'a GitHub pull request link', signInName: 'gh',
@@ -168,8 +170,10 @@ test('W5: env.reads.ticket reads through the owning provider; the refusals read 
   const { env } = writes({ ticketProviders: [linear, ado], ticketWriters: [linearWriter, { id: 'azure-devops' }] })
   const read = await env.reads.ticket('p1', 'ENG-1')
   assert.deepEqual({ ...read, url: undefined }, { ...DETAILS, url: undefined, branchName: '', pullRequests: [], prCount: 0, pr: null })
-  assert.equal(typeof read.url, 'string', "the link: the provider's link form when the plugin gives none")
+  assert.equal(read.url, '', 'a provider with no link form gives no link')
   assert.deepEqual(asked, [['ENG-1']])
+  const linked = writes({ ticketProviders: [linearLinked], ticketWriters: [linearWriter] })
+  assert.equal((await linked.env.reads.ticket('p1', 'ENG-1')).url, 'https://linear.app/acme/issue/ENG-1', "the link: the provider's link form when the plugin gives none")
   await assert.rejects(env.reads.ticket('p1', 'ENG-9'), { message: "Couldn't read ENG-9: Linear can't see it" })
   await assert.rejects(env.reads.ticket('p1', '123'), { message: "Azure DevOps can't read tickets yet" })
   await assert.rejects(env.reads.ticket('p1', 'what'), { message: 'no ticket provider knows what' })
@@ -185,6 +189,15 @@ test('Read ticket: env.reads.ticket keeps the plugin\'s link, branch name and PR
   const { env } = writes({ ticketProviders: [linear], ticketWriters: [linearWriter] })
   const read = await env.reads.ticket('p1', 'ENG-1')
   assert.deepEqual([read.url, read.branchName, read.prCount, read.pr], ['https://linear.app/acme/issue/ENG-1/fix', 'sam/eng-1-fix', 2, 'https://github.com/o/r/pull/8'])
+})
+
+test("Read ticket: a plugin's empty link falls back to the provider's link form; an unknown project gives no link but the read still works", async () => {
+  const writer = { id: 'linear', detailsOf: async () => ({ 'ENG-1': { ...DETAILS, url: '' } }) }
+  const { env } = writes({ ticketProviders: [linearLinked], ticketWriters: [writer] })
+  assert.equal((await env.reads.ticket('p1', 'ENG-1')).url, 'https://linear.app/acme/issue/ENG-1')
+  // The test registry answers for any project id, so the read works; only the link needs the project's settings
+  assert.equal((await env.reads.ticket('zz', 'ENG-1')).url, '', 'unknown project: no link, no failure')
+  assert.equal(env.ticketUrl('zz', 'ENG-1'), null)
 })
 
 test('W5: env.reads.pr reads through the PR provider; a failure names the PR', async () => {
