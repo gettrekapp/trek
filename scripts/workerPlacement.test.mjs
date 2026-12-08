@@ -2,7 +2,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { pickServer } from '../server/src/workers/placement.ts'
-import { runningAgents, serverLoad } from '../server/src/workers/load.ts'
+import { publishedLoad, runningAgents, serverLoad } from '../server/src/workers/load.ts'
 
 const c = (id, runningAgents, loadavg1, cpus = 4, ok = true) => ({ id, load: { runningAgents, loadavg1, cpus }, eligible: ok })
 
@@ -31,4 +31,12 @@ test('serverLoad: no load average on win32, at least one cpu', () => {
   assert.equal(l.loadavg1, null)
   assert.ok(l.cpus >= 1)
   assert.equal(l.runningAgents, 0)
+})
+
+test('publishedLoad rounds the load average to 0.1, so small wobbles publish nothing', () => {
+  assert.deepEqual(publishedLoad({ runningAgents: 1, loadavg1: 1.234, cpus: 8 }), { runningAgents: 1, loadavg1: 1.2, cpus: 8 })
+  assert.deepEqual(publishedLoad({ runningAgents: 1, loadavg1: 1.26, cpus: 8 }), { runningAgents: 1, loadavg1: 1.3, cpus: 8 })
+  assert.deepEqual(publishedLoad({ runningAgents: 0, loadavg1: null, cpus: 2 }), { runningAgents: 0, loadavg1: null, cpus: 2 })
+  const l = serverLoad([], 'linux')
+  assert.equal(Math.round(l.loadavg1 * 10) / 10, l.loadavg1, 'serverLoad answers it rounded')
 })

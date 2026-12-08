@@ -12,10 +12,15 @@ export function runningAgents(projects: Iterable<Pick<Project, 'globalSessions' 
   return n
 }
 
+/** The load as published and compared: the load average to 0.1, so its small wobbles republish nothing. */
+export function publishedLoad(load: ServerLoad): ServerLoad {
+  return { ...load, loadavg1: load.loadavg1 === null ? null : Math.round(load.loadavg1 * 10) / 10 }
+}
+
 export function serverLoad(projects: Iterable<Project>, platform: NodeJS.Platform = process.platform): ServerLoad {
-  return {
+  return publishedLoad({
     runningAgents: runningAgents(projects),
-    loadavg1: platform === 'win32' ? null : Math.round(loadavg()[0] * 100) / 100,
+    loadavg1: platform === 'win32' ? null : loadavg()[0],
     cpus: availableParallelism()
-  }
+  })
 }

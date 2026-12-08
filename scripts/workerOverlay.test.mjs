@@ -103,3 +103,22 @@ test('ownershipIndex keeps an offline view’s project; a null-project view adds
   assert.equal(idx.worktrees.size, 1)
   assert.equal(idx.sessions.size, 1)
 })
+
+test("composeProject drops a worker row whose id, or a session id in it, is one of home's, or another worker's row", () => {
+  const h = home()
+  h.repositories[0].worktrees[1].sessions = [session('hs1')]
+  h.globalSessions = [session('hg')]
+  const k1 = workerProject()
+  k1.repositories[0].worktrees.push(wt('h1', 'clash-wt'), wt('k1x', 'clash-s', { sessions: [session('hs1')] }), wt('k1g', 'clash-g', { sessions: [session('hg')] }), wt('dup', 'k1-dup'))
+  const k2 = workerProject()
+  k2.repositories[0].worktrees = [wt('dup', 'k2-dup'), wt('k2w', 'fine')]
+  const views = [
+    { workerId: 'k1', name: 'Box', index: 1, project: k1, offline: false, repoMap: { hr: 'wr' }, status: { state: 'connected' } },
+    { workerId: 'k2', name: 'Two', index: 2, project: k2, offline: false, repoMap: { hr: 'wr' }, status: { state: 'connected' } }
+  ]
+  h.workers.push({ id: 'k2', url: 'ws://y', name: 'Two', accepting: true })
+  const rows = composeProject(h, views, undefined).repositories[0].worktrees
+  assert.deepEqual(rows.map((r) => `${r.id}@${r.server?.id ?? 'home'}`), ['hmain@home', 'h1@home', 'k1w@k1', 'dup@k1', 'k2w@k2'])
+  const idx = ownershipIndex(views)
+  assert.equal(idx.worktrees.get('dup').workerId, 'k1', 'the first worker keeps a shared id in the index too')
+})

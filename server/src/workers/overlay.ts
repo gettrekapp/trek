@@ -40,9 +40,42 @@ function overlayRow(w: Worktree, view: WorkerView): Worktree {
   }
 }
 
+const warned = new Set<string>()
+function warnOnce(key: string, message: string): void {
+  if (warned.has(key)) return
+  if (warned.size > 1000) warned.clear()
+  warned.add(key)
+  console.warn(`[workers] ${message}`)
+}
+
+/** Home's own worktree and session ids: a worker row reusing one is left out (ids must not be ambiguous). */
+function homeIds(project: Project): Set<string> {
+  const ids = new Set<string>()
+  for (const s of project.globalSessions) ids.add(s.id)
+  for (const r of project.repositories) {
+    for (const w of r.worktrees) {
+      ids.add(w.id)
+      for (const s of w.sessions) ids.add(s.id)
+    }
+  }
+  return ids
+}
+
 /** The project to publish. With no workers attached, `project` itself. */
 export function composeProject(project: Project, views: readonly WorkerView[], homeLoad: ServerLoad | undefined): Project {
   if (!project.workers || project.workers.length === 0) return project
+  const taken = homeIds(project)
+  /** Worker row ids already shown, first worker wins */
+  const shown = new Set<string>()
+  const keep = (w: Worktree, v: WorkerView): boolean => {
+    const clash = taken.has(w.id) ? `worktree ${w.id} has the id of one of home's` : w.sessions.find((s) => taken.has(s.id)) ? `a session of worktree ${w.id} has the id of one of home's` : shown.has(w.id) ? `worktree ${w.id} is another worker's id too` : null
+    if (clash) {
+      warnOnce(`${v.workerId}:${w.id}`, `worker ${v.name}: ${clash}; its row is left out`)
+      return false
+    }
+    shown.add(w.id)
+    return true
+  }
   const workerStatus: Record<string, WorkerStatus> = {}
   for (const w of project.workers) workerStatus[w.id] = { state: 'connecting' }
   for (const v of views) workerStatus[v.workerId] = v.status
@@ -59,7 +92,7 @@ export function composeProject(project: Project, views: readonly WorkerView[], h
         const workerRepo = workerRepoId ? v.project?.repositories.find((r) => r.id === workerRepoId) : undefined
         if (!workerRepo || used.has(`${v.workerId}:${workerRepoId}`)) continue
         used.add(`${v.workerId}:${workerRepoId}`)
-        for (const w of workerRepo.worktrees) if (!w.isMain) extra.push(overlayRow(w, v))
+        for (const w of workerRepo.worktrees) if (!w.isMain && keep(w, v)) extra.push(overlayRow(w, v))
       }
       return extra.length === 0 ? repo : { ...repo, worktrees: [...repo.worktrees, ...extra] }
     })
@@ -93,9 +126,10 @@ export function ownershipIndex(views: readonly WorkerView[]): OwnershipIndex {
       const repo = v.project.repositories.find((r) => r.id === repoId)
       if (!repo) continue
       for (const w of repo.worktrees) {
-        if (w.isMain) continue
+        // The first worker keeps an id two share (the overlay shows its row only)
+        if (w.isMain || worktrees.has(w.id)) continue
         worktrees.set(w.id, { workerId: v.workerId, repoId, homeRepoId })
-        for (const s of w.sessions) sessions.set(s.id, v.workerId)
+        for (const s of w.sessions) if (!sessions.has(s.id)) sessions.set(s.id, v.workerId)
       }
     }
   }

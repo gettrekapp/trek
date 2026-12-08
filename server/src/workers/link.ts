@@ -10,6 +10,7 @@ import { SINK_HIGH_WATER, type TerminalSink } from '../sessions/terminalHost.ts'
 import { isQueryReply } from '../sessions/status.ts'
 import { codedError } from '../errors.ts'
 import { pickWorkerSettings } from './settings.ts'
+import { publishedLoad } from './load.ts'
 
 export const LOAD_POLL_MS = 15_000
 /** A failed worker.bind on a live connection retries after 5 s, doubling to 60 s */
@@ -433,8 +434,9 @@ export class WorkerLink {
     if (this.loadTimer !== null) return
     const poll = (): void => {
       this.conn.request('server.load', {}).then(
-        (load) => {
+        (answer) => {
           if (this.closed || this.loadTimer === null || this.status.state !== 'connected') return
+          const load = publishedLoad(answer)
           const was = this.status.load
           if (was && was.runningAgents === load.runningAgents && was.loadavg1 === load.loadavg1 && was.cpus === load.cpus) return
           this.set({ ...this.status, load })

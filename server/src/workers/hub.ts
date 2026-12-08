@@ -20,6 +20,7 @@ import type { WorkerLink } from './link.ts'
 import { composeProject, ownershipIndex, type OwnershipIndex } from './overlay.ts'
 import { pickServer, type PlacementCandidate } from './placement.ts'
 import { workerSettingsKey } from './settings.ts'
+import { publishedLoad } from './load.ts'
 import { encodePtyId } from './ptyIds.ts'
 
 /** The connection a relayed worker pty's output goes to (the pty relay, Task 9) */
@@ -134,7 +135,7 @@ export class WorkerHub {
     const saved = new Set(project.workers.map((w) => w.id))
     const views = this.linksOf(project.id).filter((l) => saved.has(l.entry.id)).map((l) => l.view())
     this.indexes.set(project.id, ownershipIndex(views))
-    this.homeLoad ??= this.deps.homeLoad()
+    this.homeLoad ??= publishedLoad(this.deps.homeLoad())
     const out = composeProject(project, views, this.homeLoad)
     this.decorated.set(project.id, { source: project, out })
     return out
@@ -471,7 +472,7 @@ export class WorkerHub {
 
   /** Reads home's load; a change republishes each project with links. */
   private refreshHomeLoad(): void {
-    const next = this.deps.homeLoad()
+    const next = publishedLoad(this.deps.homeLoad())
     if (this.homeLoad && sameLoad(this.homeLoad, next)) return
     this.homeLoad = next
     for (const [projectId, map] of this.links) if (map.size > 0) this.changed(projectId)
