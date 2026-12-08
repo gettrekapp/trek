@@ -123,9 +123,10 @@ function Workspace({ workflow, offline, visible, mode, onMode, busy, focusName, 
   const findingsOn = features.workflowFindings
   const readTicketOn = features.workflowReadTicket
   const reuseOn = features.workflowSessionReuse
+  const assigneeOn = features.workflowTicketAssignee
   const groups = useMemo(
-    () => paletteGroups(decideOn, requestOn, triggersOn, writesOn, ticketOn, trekOn, primaryOn, agentsOn, findingsOn, readTicketOn, reuseOn),
-    [decideOn, requestOn, triggersOn, writesOn, ticketOn, trekOn, primaryOn, agentsOn, findingsOn, readTicketOn, reuseOn]
+    () => paletteGroups(decideOn, requestOn, triggersOn, writesOn, ticketOn, trekOn, primaryOn, agentsOn, findingsOn, readTicketOn, reuseOn, assigneeOn),
+    [decideOn, requestOn, triggersOn, writesOn, ticketOn, trekOn, primaryOn, agentsOn, findingsOn, readTicketOn, reuseOn, assigneeOn]
   )
   const [quickAdd, setQuickAdd] = useState<{ at: Spot; left: number; top: number } | null>(null)
   const editing = mode === 'edit'

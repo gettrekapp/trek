@@ -1029,3 +1029,12 @@ test('draftFromWorkflow and duplicateDraft carry notes and frames', () => {
   assert.equal('frames' in draftFromWorkflow(w), false)
   assert.deepEqual(duplicateDraft(w, ['A']).notes, [note])
 })
+
+test('nodeSummary: Set ticket assignee names who', () => {
+  const n = (config) => nodeSummary({ id: 'assign1', kind: 'action.setTicketAssignee', position: { x: 0, y: 0 }, config })
+  assert.equal(n({ assignee: 'me' }), 'Assign to me')
+  assert.equal(n({}), 'Assign to me')
+  assert.equal(n({ assignee: 'nobody' }), 'Unassign the ticket')
+  assert.equal(n({ assignee: 'person', person: '{{ inputs.who }}' }), 'Assign to {{ inputs.who }}')
+  assert.equal(n({ assignee: 'person', person: '' }), 'No person yet')
+})

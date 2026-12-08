@@ -2569,6 +2569,9 @@ test('history: every kind of entry is worded as the History panel words it', () 
     [{ kind: 'moved.in' }, 'Moved in from another server'],
     [{ kind: 'ticket.status', from: { text: 'In Progress' }, to: { text: 'In Review' } }, 'Set the ticket to In Review (was In Progress)'],
     [{ kind: 'pr.comment', to: { text: 'Moved to In Review' } }, 'Commented on the PR: Moved to In Review'],
+    [{ kind: 'ticket.assignee', from: { text: 'Sam' }, to: { text: 'Ada' } }, 'Assigned the ticket to Ada (was Sam)'],
+    [{ kind: 'ticket.assignee', to: { text: 'Ada' } }, 'Assigned the ticket to Ada'],
+    [{ kind: 'ticket.assignee', from: { text: 'Sam' } }, 'Unassigned the ticket (was Sam)'],
     // A newer server's kind is shown by its name.
     [{ kind: 'rebased' }, 'rebased']
   ]

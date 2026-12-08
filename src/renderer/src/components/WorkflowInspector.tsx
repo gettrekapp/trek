@@ -411,6 +411,27 @@ function KindFields({ node, draft, scope, disabled, set }: KindProps): React.JSX
       return <TicketTriggerFields node={node} disabled={disabled} set={set} />
     case 'action.setTicketStatus':
       return <TicketStatusFields node={node} disabled={disabled} set={set} />
+    case 'action.setTicketAssignee': {
+      // An assignee the checker refuses (an agent's save) shows Choose…, so picking Me still writes it
+      const who = c.assignee === 'me' || c.assignee === 'nobody' || c.assignee === 'person' ? c.assignee : ''
+      return (
+        <>
+          <label className="wf-field">
+            <span className="wf-field-label">Assign to</span>
+            <select aria-label="Assign to" value={who} disabled={disabled} onChange={(e) => set({ assignee: e.target.value }, 'assignee')}>
+              {who === '' && <option value="">Choose…</option>}
+              <option value="me">Me (the ticket provider&apos;s signed-in user)</option>
+              <option value="nobody">Nobody (unassign)</option>
+              <option value="person">A person…</option>
+            </select>
+          </label>
+          {who === 'person' && (
+            <ExpressionField label="Person" kind="template" value={text(c.person)} scope={scope} disabled={disabled} onChange={(v) => set({ person: v }, 'person')} placeholder="Name or email, e.g. sam@example.com" />
+          )}
+          <span className="wf-field-hint muted">Sets the assignee of the worktree&apos;s linked ticket. A person is matched in the ticket&apos;s team by email, then name.</span>
+        </>
+      )
+    }
     case 'action.commentOnPr':
       return (
         <ExpressionField

@@ -508,6 +508,10 @@ export function stepResult(run: Pick<WorkflowRun, 'wait' | 'steps' | 'snapshot'>
       const status = s.outputs?.status ?? s.inputs?.status
       return typeof status === 'string' ? status : ''
     }
+    case 'action.setTicketAssignee': {
+      const who = s.outputs?.assignee
+      return typeof who === 'string' ? (who === '' ? 'unassigned' : who) : ''
+    }
     case 'action.commentOnPr':
       return s.status === 'succeeded' ? 'commented' : ''
     case 'action.startAgent':

@@ -33,6 +33,7 @@ export type FeatureName =
   | 'workflowSessionReuse'
   | 'automationWorkflows'
   | 'workflowBoard'
+  | 'workflowTicketAssignee'
   | 'history'
   | 'projectHistory'
   | 'mcpTools'
@@ -75,6 +76,7 @@ export const FEATURE_NAMES: readonly FeatureName[] = [
   'workflowSessionReuse',
   'automationWorkflows',
   'workflowBoard',
+  'workflowTicketAssignee',
   'history',
   'projectHistory',
   'mcpTools',
@@ -114,6 +116,7 @@ export const NO_FEATURES: BackendFeatures = Object.fromEntries(FEATURE_NAMES.map
  * - Reuse on Start agent / Start agents and the Close sessions step need `workflowSessionReuse`: an older server refuses the kind and ignores the fields.
  * - The edit canvas's notes and frames need `workflowBoard`: an older server drops them on save, so the canvas
  *   offers none and its saves send none.
+ * - Set ticket assignee needs `workflowTicketAssignee` (and `workflowWrites`): an older server refuses the kind.
  * - workflowExtras: a quick button into an open Global tab and the ticket trigger for any ticket (W7c): an older server
  *   refuses `where: 'globalTab'` and `scope: 'any'`, and has no `workflow.ticketSearchProviders`.
  * - The History tab needs `history`: an older server records nothing.
@@ -170,6 +173,7 @@ export const V2_FEATURES: BackendFeatures = {
   workflowSessionReuse: true,
   automationWorkflows: true,
   workflowBoard: true,
+  workflowTicketAssignee: true,
   history: true,
   projectHistory: true,
   mcpTools: true,
@@ -216,6 +220,7 @@ const CAPABILITY_FOR: Partial<Record<FeatureName, string>> = {
   workflowSessionReuse: 'workflowSessionReuse',
   automationWorkflows: 'automationWorkflows',
   workflowBoard: 'workflowBoard',
+  workflowTicketAssignee: 'workflowTicketAssignee',
   history: 'history',
   projectHistory: 'projectHistory',
   mcpTools: 'mcpTools',

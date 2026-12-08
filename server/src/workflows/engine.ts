@@ -733,8 +733,8 @@ export class WorkflowEngine {
       if (result.primary === null) delete run.primary
       else if (result.primary) run.primary = result.primary
     }
-    // W5: the run changed its ticket's status, so its ticket read is stale: the next step reads again
-    if (node.kind === 'action.setTicketStatus') delete this.readCache.get(run.id)?.ticket
+    // W5: the run changed its ticket's status (or assignee), so its ticket read is stale: the next step reads again
+    if (node.kind === 'action.setTicketStatus' || node.kind === 'action.setTicketAssignee') delete this.readCache.get(run.id)?.ticket
     if (node.kind === 'logic.end') {
       const failed = node.config.outcome === 'failed'
       return this.end(run, failed ? 'failed' : 'succeeded', failed ? `${node.id}: ended as failed` : undefined)

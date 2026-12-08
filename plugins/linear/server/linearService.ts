@@ -7,7 +7,7 @@
 import { createHash } from 'node:crypto'
 import type { LinearIssue, LinearIssueDetail, LinearKeyResult, LinearState, LinearUser } from '../shared/types.ts'
 import { LINEAR_ISSUE_ID } from '../shared/ticket.ts'
-import { MAX_JSON_BYTES, MAX_TICKET_SEARCH, PRESENT_ERROR, pluginError, readBodyCapped, type KeySlot, TICKET_STATUS_KINDS, type TicketDetails, type TicketStatusKind, type TicketStatusChoice, type TicketStatusOf, type TicketSearchFilter, type TicketPullRequest, type TicketSummary } from '../../../src/shared/plugins/server.ts'
+import { MAX_JSON_BYTES, MAX_TICKET_SEARCH, PRESENT_ERROR, pluginError, readBodyCapped, type KeySlot, TICKET_STATUS_KINDS, type TicketDetails, type TicketStatusKind, type TicketStatusChoice, type TicketStatusOf, type TicketSearchFilter, type TicketPullRequest, type TicketSummary, type TicketAssigneeTarget } from '../../../src/shared/plugins/server.ts'
 
 export const LINEAR_ENDPOINT = 'https://api.linear.app/graphql'
 /** Linear caps query complexity, so large lookups are split into batches. */
@@ -32,6 +32,11 @@ const STATES_QUERY =
   'query ($first: Int!, $after: String) { workflowStates(first: $first, after: $after) { nodes { name type color position team { key } } pageInfo { hasNextPage endCursor } } }'
 const ISSUE_STATES_QUERY = 'query ($id: String!) { issue(id: $id) { id state { name } team { key states(first: 250) { nodes { id name } } } } }'
 const SET_STATE_MUTATION = 'mutation ($id: String!, $stateId: String!) { issueUpdate(id: $id, input: { stateId: $stateId }) { success issue { state { name } } } }'
+/** Set ticket assignee: the key's own user, the issue's assignee and, for a person only, its team's first 250 members */
+const ISSUE_ASSIGNEE_QUERY =
+  'query ($id: String!, $person: Boolean!) { viewer { id name displayName } issue(id: $id) { id assignee { id name displayName } team { key members(first: 250) @include(if: $person) { nodes { id name displayName email active } } } } }'
+const SET_ASSIGNEE_MUTATION =
+  'mutation ($id: String!, $assigneeId: String) { issueUpdate(id: $id, input: { assigneeId: $assigneeId }) { success issue { assignee { id name displayName } } } }'
 
 /** What the chips' batch look-up reads of each issue */
 const CHIP_FIELDS = 'identifier title url state { name type color }'
@@ -90,6 +95,13 @@ export interface LinearService {
    * NOT_CONFIGURED (no key), NOT_FOUND (no such issue; "<TEAM> has no status named <name>"), UPSTREAM.
    */
   setStatus(identifier: string, name: string, signal?: AbortSignal): Promise<{ previous: string; status: string; changed: boolean }>
+  /**
+   * Sets the issue's assignee (Set ticket assignee): the key's own user, nobody, or an active member of the issue's own
+   * team found by memberFor; an issue that already has them is not written (`changed: false`). Names as the chips show
+   * them (display name, else name; `''` for nobody). BAD_REQUEST (not a Linear id, no person, a name several share),
+   * NOT_CONFIGURED, NOT_FOUND (no such issue; "ENG has no member named Sam"), UPSTREAM.
+   */
+  setAssignee(identifier: string, to: TicketAssigneeTarget, signal?: AbortSignal): Promise<{ previous: string; assignee: string; changed: boolean }>
   /**
    * The issues' current states (Workflows W3c: the ticket watcher), keyed by the identifier as asked (an issue moved to
    * another team answers under its old id too); in batches of 50 like issues(). Ids that aren't Linear's, issues that
@@ -274,6 +286,22 @@ const rankOf = (type: unknown): number => {
   return i < 0 ? KIND_ORDER.length : i
 }
 const positionOf = (s: Record<string, unknown>): number => (typeof s.position === 'number' && Number.isFinite(s.position) ? s.position : 0)
+
+/**
+ * The team member a Set ticket assignee step names (Linear's own users): matched by email, then display name, then name,
+ * case ignored and a leading @ dropped; only active members. Undefined for none; BAD_REQUEST when several share the
+ * first field that matches.
+ */
+export function memberFor(members: Record<string, unknown>[], person: string, team: string): Record<string, unknown> | undefined {
+  const want = person.trim().replace(/^@/, '').toLowerCase()
+  const active = members.filter((m) => m.active !== false && str(m.id))
+  for (const field of ['email', 'displayName', 'name']) {
+    const hits = active.filter((m) => str(m[field]).toLowerCase() === want)
+    if (hits.length === 1) return hits[0]
+    if (hits.length > 1) throw pluginError('BAD_REQUEST', `${hits.length} people in ${team} are named ${person.trim()}: use their email`)
+  }
+  return undefined
+}
 
 /** One issue as the worktree's chips read it; UPSTREAM for an issue with no state */
 export function issueDetailFrom(issue: Record<string, unknown>): LinearIssueDetail {
@@ -562,6 +590,43 @@ export function createLinearService(options: { key: KeySlot; endpoint?: string; 
       if (!isRecord(result) || result.success !== true) throw upstream(updated.errors?.[0]?.message ?? 'the status was not changed')
       const stateNow = isRecord(result.issue) && isRecord(result.issue.state) ? str(result.issue.state.name) : ''
       return { previous, status: stateNow || name, changed: true }
+    },
+
+    async setAssignee(identifier, to, signal) {
+      if (typeof identifier !== 'string' || !LINEAR_ISSUE_ID.test(identifier)) throw pluginError('BAD_REQUEST', `${String(identifier)} is not a Linear issue id`)
+      const kind = isRecord(to) ? to.to : undefined
+      if (kind !== 'me' && kind !== 'nobody' && kind !== 'person') throw pluginError('BAD_REQUEST', 'assign to me, nobody or a person')
+      const person = kind === 'person' ? str((to as { person?: unknown }).person).trim() : ''
+      if (kind === 'person' && person === '') throw pluginError('BAD_REQUEST', 'a name or email is required')
+      const apiKey = keyOrThrow()
+      const found = await request<{ viewer?: unknown; issue?: unknown }>(apiKey, ISSUE_ASSIGNEE_QUERY, { id: identifier, person: kind === 'person' }, signal)
+      const issue = found.data?.issue
+      if (!isRecord(issue) || typeof issue.id !== 'string') {
+        const message = found.errors?.[0]?.message
+        if (message && !ENTITY_NOT_FOUND.test(message)) throw upstream(message)
+        throw pluginError('NOT_FOUND', `Linear has no issue ${identifier} (or the API key can't see it)`)
+      }
+      const current = isRecord(issue.assignee) && str(issue.assignee.id) ? issue.assignee : null
+      const previous = current ? userFrom(current).name : ''
+      let target: Record<string, unknown> | null = null
+      if (kind === 'me') {
+        const viewer = found.data?.viewer
+        if (!isRecord(viewer) || !str(viewer.id)) throw upstream(found.errors?.[0]?.message ?? 'the reply has no viewer')
+        target = viewer
+      } else if (kind === 'person') {
+        const team: Record<string, unknown> = isRecord(issue.team) ? issue.team : {}
+        const teamName = str(team.key) || 'Its team'
+        const member = memberFor(nodesOf(team.members), person, teamName)
+        if (!member) throw pluginError('NOT_FOUND', `${teamName} has no member named ${person}`)
+        target = member
+      }
+      const targetId = target ? str(target.id) : null
+      if ((current ? str(current.id) : null) === targetId) return { previous, assignee: previous, changed: false }
+      const updated = await request<{ issueUpdate?: unknown }>(apiKey, SET_ASSIGNEE_MUTATION, { id: issue.id, assigneeId: targetId }, signal)
+      const result = updated.data?.issueUpdate
+      if (!isRecord(result) || result.success !== true) throw upstream(updated.errors?.[0]?.message ?? 'the assignee was not changed')
+      const now = isRecord(result.issue) && isRecord(result.issue.assignee) ? userFrom(result.issue.assignee).name : ''
+      return { previous, assignee: now || (target ? userFrom(target).name : ''), changed: true }
     },
 
     async statusesOf(ids, signal) {

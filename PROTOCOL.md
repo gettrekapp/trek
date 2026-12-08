@@ -161,6 +161,7 @@ new optional field needs no capability: its absence says enough.
 | `workflowFindings` | Workflows' findings (W7b; see [Workflows](#workflows), "Findings"): the MCP tool `report_finding`, `WorkflowRun.findings`, the `findings` output of Start agent and Start agents (computed when read), the `action.workFindings` node kind and `StepRecord.progress`. A client without it doesn't offer Work through findings (the desktop's palette leaves it out); a server without it refuses the kind as unknown (`BAD_REQUEST`), has no `report_finding`, and its checker doesn't know `steps.<id>.findings` (an expression using it is a problem). A client without it (a pre-W7b desktop or phone) checks a workflow with its own checker, so it shows one that uses Work through findings or `findings` as not runnable (`Can't run: …`); it shows such a run's steps with their outputs as stored, but no findings or progress |
 | `workflowReviewLoops` | Workflows' review loops (W8; see [Workflows](#workflows)): Create worktree's `source` (`branch` or `pr`) and `pr` config and its `created` and `pr` outputs (a branch that already exists, or a worktree already on it, is used, never a failure); `steps.<id>.passes`; agent waits held by an open decision (Start agent, Send prompt and Run quick button's `session` wait, and `run.wait.busyNeeded` on Start agents' `sessions` wait); and the findings note added to the first message of the agents whose findings a later step uses (see Findings). A client without it doesn't offer Create worktree's Source picker (the desktop hides it, keeping a stored `source: pr` shown). On a server without it, its checker reports what W8 adds as problems, so a workflow that uses them can't run there: a Create worktree with `source: pr` has no Branch (`Branch is required`), and an expression reading `steps.<id>.passes` or a Create worktree's `created` or `pr` names something it doesn't know; its Create worktree fails on a branch that already exists, its agent steps settle at `done` whatever a decision says, and its agents get no findings note |
 | `workflowReadTicket` | Workflows' Read ticket (see [Workflows](#workflows)): the `action.readTicket` node kind, and ticket reads' `url`, `branchName`, `pullRequests`, `prCount` and `pr` (on `ticket.*` and the step's outputs). A client without it doesn't offer Read ticket. On a server without it, the checker reports `action.readTicket` as an unknown kind and expressions reading the new ticket fields as unknown fields, so a workflow that uses them can't run there. A client without it shows a workflow using `action.readTicket` or the new ticket fields as not runnable (its checker doesn't know them), and shows such a run's steps with their stored outputs |
+| `workflowTicketAssignee` | Workflows' Set ticket assignee (see [Workflows](#workflows), "Writes"): the `action.setTicketAssignee` node kind and the `ticket.assignee` history kind. A client without it (or without `workflowWrites`) doesn't offer the step; a server without it refuses the kind as unknown |
 | `workflowStepApproval` | Workflows' Approve each step (see [Workflows](#workflows), "Approve each step"): `settings.stepApproval`, `workflow.run`'s `stepApproval`, `WorkflowRun.stepApproval`, the decision wait's `gate` and `StepRecord.approval`. Every step but the trigger, End and Request decision (which already waits for a person) waits. A client without it offers neither checkbox (a gate still shows as a Request decision it can answer). A server without it drops `settings.stepApproval` on save and ignores `workflow.run`'s `stepApproval` |
 | `workflowSessionReuse` | Workflows' session reuse (see [Workflows](#workflows), Start agents, "Reusing sessions"): Start agent's and Start agents' `reuse` and `reusePrompt`, and the `action.closeSessions` node kind. A client without it doesn't offer the fields or the step. A server without it refuses the kind as unknown (`BAD_REQUEST`) and starts new sessions on every pass whatever `reuse` says (its checker ignores the fields). A client without it checks a workflow with Close sessions as not runnable (`Can't run: unknown step kind action.closeSessions`) |
 | `workflowBoard` | Workflows' board (see [Workflows](#workflows), "Notes and frames"): `Workflow.notes` and `Workflow.frames`, the edit canvas's sticky notes and labeled frames, stored with the workflow (a `workflow.save` without them keeps the stored ones). A client without it draws no notes or frames, offers neither, and its saves send none (so they keep the stored ones). A server without it drops `notes` and `frames` on save and never returns them |
@@ -1536,6 +1537,7 @@ returns the current `id`, `version` and `problems`.
 | `action.linkPr` | `url` (template: a link or number), `watch?` | none | `next` |
 | `action.readTicket` | `ticket` (template): a ticket id or link, parsed as `action.setTicket` parses it (`workflowReadTicket`). Reads the ticket now through the provider that owns its id (the plugin's `TicketWriter.detailsOf`); needs no worktree itself and doesn't change the run's subject (to run it with no worktree, the Run by hand trigger needs Allow runs without a worktree, `allowNoWorktree: true`); no run cache (each pass reads anew). No provider, no key, a tracker failure or a ticket the provider can't see fails the step; a server without reads fails it with `this server can't read tickets or pull requests` | `id`, `url`, `title`, `description` (at most 20,000 characters, longer text is cut and ends `…(truncated)`; the run record keeps one copy per read), `status`, `statusKind`, `assignee`, `assignedToMe`, `labels`, `priority`, `branchName` (the tracker's suggested git branch, `''` when none), `pullRequests` (`{url, state}` with state `open`, `merged`, `closed` or `unknown`, newest attached first, at most 50), `prCount`, `pr` (the newest open one, else the newest, else null). `pullRequests` is a list of objects: it can't go in a template (`{{ steps.<id>.pullRequests }}` fails at run time, as findings items do); use `prCount` and `pr` | `next` |
 | `action.setTicketStatus` (`workflowWrites`) | `status`: a status name, 1-100 characters, not a template (see Writes) | `status`, `previous` (text), `changed` (yes/no) | `next` |
+| `action.setTicketAssignee` (`workflowTicketAssignee`) | `assignee`: `me`, `nobody` or `person`; `person` (template; with `person`: a name or email, 1-200 characters as written and as rendered) (see Writes) | `assignee`, `previous` (the names, `''` for nobody), `changed` (yes/no) | `next` |
 | `action.commentOnPr` (`workflowWrites`) | `body` (template; at most 10,000 characters as written and as rendered) | `url` (the comment's link, `''` when the provider gives none) | `next` |
 | `action.quickButton` (`workflowTrekSteps`) | `buttonId` (a quick button's id), `where`: `new`, `global` or `step` (with `workflowExtras` also `globalTab`), `from` and `agent?` (with `step`: as Send prompt's), `tabTitle` (template; with `globalTab`: the title of the open Global tab it runs in), `inputs?` (one template per `{INPUT}` name in the button's text), `llm?` and `title?` (template; `new` and `global`), `wait?`, `timeoutMinutes?` (1-1440, default 60) (see Trek steps) | `sessionId`, `status` (as Start agent's) | `next` |
 | `action.customTags` (`workflowTrekSteps`) | `add`, `remove`: lists of custom tag ids, at least one tag in all, none in both (see Trek steps) | `tags` (list of text: the branch's custom tags' names after the step) | `next` |
@@ -1842,7 +1844,7 @@ included, leaves it as it is. A run's expressions read `trigger.kind`, `trigger.
 `trigger.ticket` (`{id, status, title, url}`). A task trigger also gives
 `task.id`, `task.title`, `task.description` (the task's details) and `task.branch`.
 
-**Writes** (`workflowWrites`). Two steps act outside Trek, through the plugins on in the project; core
+**Writes** (`workflowWrites`). Three steps act outside Trek, through the plugins on in the project; core
 picks the provider that owns the subject worktree's linked ticket id (`TicketProvider.owns`) or pull
 request link, and names no tracker or host.
 - **Set ticket status** sets the linked ticket's status by name, in the ticket's own team (Linear: the
@@ -1851,6 +1853,15 @@ request link, and names no tracker or host.
   worktree is gone)`, `the worktree has no branch (detached HEAD)`, `this worktree has no linked ticket`,
   `no ticket provider knows <id>`, `<provider> can't set statuses yet` (Azure DevOps today), `Linear has no
   API key: add it in Settings → Plugins → Linear`, `<TEAM> has no status named <name>`, `Linear: <error>`.
+- **Set ticket assignee** (`workflowTicketAssignee`) sets the linked ticket's assignee through the plugin's optional
+  `TicketWriter.setAssignee`: `me` is the provider's signed-in user (Linear: the API key's own user), `nobody`
+  unassigns, and `person` renders the template and matches it, case ignored and a leading `@` dropped, against the
+  active members of the ticket's own team by email, then display name, then name. Outputs `{assignee, previous,
+  changed}` (names as the tracker shows them, `''` for nobody); assigning whoever it already has is `changed: false`
+  and changes nothing. Failures, among them: those of Set ticket status above, `this server can't set assignees`,
+  `<provider> can't set assignees yet` (Azure DevOps today), `Person is empty in this run`, `<TEAM> has no member
+  named <person>`, `Linear: <n> people in <TEAM> are named <person>: use their email`. The step's record keeps
+  `{ticket, assignee}` (with `person` also `person`, as rendered).
 - **Comment on PR** renders `body` and posts it on the linked pull request as the provider's signed-in user
   (GitHub: gh on the server's machine). A body empty after rendering (`the comment is empty`) or longer than
   10,000 characters (`the comment is longer than 10000 characters`) fails before posting. Outputs `{url}`.
@@ -1866,7 +1877,7 @@ request link, and names no tracker or host.
 - Comment on PR is not idempotent: if the provider times out after the comment was posted, the step fails,
   and running it again (a new run, or an On error route back to it) posts a second comment.
 - A change is a worktree history line (actor `trek`, the run's reason): `ticket.status` (from / to the
-  status names) unless nothing changed, and `pr.comment` (to: the body on one line, its first 120 characters).
+  status names) and `ticket.assignee` (from / to the names; no `from` or `to` for nobody) unless nothing changed, and `pr.comment` (to: the body on one line, its first 120 characters).
 - The PR trigger's `approved` and `changesRequested` fire when the pull request's overall review decision
   changes to that value (GitHub's `reviewDecision`; with none required, each reviewer's latest approval or
   change request: any change request wins), once per change; a PR's first poll is a baseline. They are
@@ -2001,7 +2012,7 @@ per key for `assignedToMe`), the pull request through its PR provider's `read` (
   read tickets yet` (Azure DevOps today), `Couldn't read ENG-7: Linear can't see it`, `Couldn't read ENG-7:
   Linear has no API key: add it in Settings → Plugins → Linear`, `Couldn't read ENG-7: Linear: <error>`,
   `…: timed out`, `Couldn't read PR #12: <error>`, and `this server can't read tickets or pull requests`
-  (an engine whose env has no reads). A Set ticket status step that succeeds drops the run's ticket read,
+  (an engine whose env has no reads). A Set ticket status or Set ticket assignee step that succeeds drops the run's ticket read,
   so the next step that needs the ticket reads it again. A ticket or PR relinked while it was read fails the step too (`the ticket changed while it was
   being read`, `the pull request changed while it was being read`); that read is neither reused nor
   recorded. A Linear status kind outside the list fails the read (`Linear: unknown status kind <type>`).
@@ -2992,6 +3003,7 @@ Each branch keeps its newest 500 entries. Recording never fails a command: a wri
 | `note` | `branch.setNote` | to.text `added` / `edited` / `cleared` (not the note); an edit by the same actor within 5 minutes of the branch's newest note entry updates that entry (same id) |
 | `ticket`, `pr` | `branch.setTicket`, `branch.setPr` | the old and new id / URL |
 | `ticket.status` (`workflowWrites`) | a Set ticket status step that changed the status (actor `trek`, the run's reason) | from / to: the status names (no `from` when the ticket had none) |
+| `ticket.assignee` (`workflowTicketAssignee`) | a Set ticket assignee step that changed the assignee (actor `trek`, the run's reason) | from / to: the assignees' names (no `from` when it had none, no `to` when unassigned) |
 | `pr.comment` (`workflowWrites`) | a Comment on PR step (actor `trek`, the run's reason) | to: the comment on one line, its first 120 characters |
 | `prWatch.on`, `prWatch.off` | `branch.setPrWatch`; `branch.setPr` ending a watch; the watch ending on a merge or close (actor `trek`, to.text `merged` / `closed`) | |
 | `promoted`, `demoted` | `worktree.promote`, `worktree.demote` (not a `dryRun`) | |
@@ -3066,7 +3078,7 @@ subject's newest edit updates that entry).
   | level | kinds |
   |---|---|
   | 1 Milestones | `created`, `removed`, `promoted`, `demoted`, `moved.out`, `moved.in`; `pr` set; `prWatch.off` with an ending (merged / closed); `task.completed`, `task.started`; `automation.created`, `automation.deleted`; `automation.run` that failed; `workflow.created`, `workflow.deleted`; `workflow.run` that failed |
-  | 2 Changes | `status`, `label.*`, `note`, `ticket`, `ticket.status`, `pr.comment`, `pr` unlinked; `task.created`, `task.edited`, `task.reopened`, `task.archived`, `task.unarchived`, `task.deleted`; `automation.edited`, `automation.enabled`, `automation.disabled`; `automation.run` that ran; `workflow.edited`, `workflow.enabled`, `workflow.disabled`; `workflow.run` that succeeded or was cancelled |
+  | 2 Changes | `status`, `label.*`, `note`, `ticket`, `ticket.status`, `ticket.assignee`, `pr.comment`, `pr` unlinked; `task.created`, `task.edited`, `task.reopened`, `task.archived`, `task.unarchived`, `task.deleted`; `automation.edited`, `automation.enabled`, `automation.disabled`; `automation.run` that ran; `workflow.edited`, `workflow.enabled`, `workflow.disabled`; `workflow.run` that succeeded or was cancelled |
   | 3 Everything | `prWatch.on`, `prWatch.off` without an ending, `automation.run` skipped, `session.*`, and any kind a client does not know |
 
 - `history.added` carries subject events too. An older client that filters it by `repoId` and

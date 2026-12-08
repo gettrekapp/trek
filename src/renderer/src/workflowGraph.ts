@@ -129,6 +129,8 @@ export function defaultConfig(kind: NodeKind, ctx: DefaultsContext): Record<stri
       return { url: '', watch: false }
     case 'action.setTicketStatus':
       return { status: '' }
+    case 'action.setTicketAssignee':
+      return { assignee: 'me' }
     case 'action.commentOnPr':
       return { body: '' }
     case 'action.quickButton':
@@ -184,6 +186,7 @@ const ID_BASE: Record<NodeKind, string> = {
   'action.linkPr': 'pr',
   'action.readTicket': 'read',
   'action.setTicketStatus': 'status',
+  'action.setTicketAssignee': 'assign',
   'action.commentOnPr': 'comment',
   'action.quickButton': 'button',
   'action.customTags': 'labels',
@@ -214,7 +217,7 @@ export const PALETTE: readonly PaletteGroup[] = [
     title: 'Actions',
     kinds: [
       'action.startAgent', 'action.startAgents', 'action.workFindings', 'action.closeSessions', 'action.sendPrompt', 'action.shell', 'action.createWorktree', 'action.promote', 'action.returnFromPrimary',
-      'action.setTag', 'action.setNote', 'action.readTicket', 'action.setTicket', 'action.linkPr', 'action.setTicketStatus', 'action.commentOnPr', 'action.quickButton', 'action.customTags', 'action.speak'
+      'action.setTag', 'action.setNote', 'action.readTicket', 'action.setTicket', 'action.linkPr', 'action.setTicketStatus', 'action.setTicketAssignee', 'action.commentOnPr', 'action.quickButton', 'action.customTags', 'action.speak'
     ]
   },
   { group: 'logic', title: 'Logic', kinds: ['logic.if', 'logic.wait', 'logic.end'] },
@@ -227,13 +230,16 @@ export const PALETTE: readonly PaletteGroup[] = [
  * only with `workflowWrites`, the ticket trigger only with `workflowTicketTrigger`, Run quick button, Custom tags
  * and Speak only with `workflowTrekSteps` (an older server refuses those kinds), Promote and Return from primary only
  * with `workflowPrimary` (W6b), Start agents only with `workflowAgents` (W7a), Work through findings only with
- * `workflowFindings` (W7b), Read ticket only with `workflowReadTicket`, Close sessions only with `workflowSessionReuse`; a group with nothing left goes. Run by hand is
+ * `workflowFindings` (W7b), Read ticket only with `workflowReadTicket`, Close sessions only with `workflowSessionReuse`,
+ * Set ticket assignee only with `workflowWrites` and `workflowTicketAssignee`; a group with nothing left goes. Run by hand is
  * always offered.
  */
-export function paletteGroups(decide: boolean, request = false, triggers = false, writes = false, ticket = false, trekSteps = false, primary = false, agents = false, findings = false, readTicket = false, sessionReuse = false): readonly PaletteGroup[] {
+export function paletteGroups(decide: boolean, request = false, triggers = false, writes = false, ticket = false, trekSteps = false, primary = false, agents = false, findings = false, readTicket = false, sessionReuse = false, assignee = false): readonly PaletteGroup[] {
   const offered = (k: NodeKind): boolean => {
     // Close sessions, with `workflowSessionReuse`
     if (k === 'action.closeSessions') return sessionReuse
+    // Set ticket assignee, a write, with `workflowTicketAssignee` too
+    if (k === 'action.setTicketAssignee') return writes && assignee
     // Read ticket, with `workflowReadTicket`
     if (k === 'action.readTicket') return readTicket
     // W7b: Work through findings, with `workflowFindings`
@@ -334,6 +340,7 @@ export const KIND_LINES: Record<NodeKind, string> = {
   'action.linkPr': 'Links a pull request to the worktree',
   'action.readTicket': 'Reads a ticket by id or link',
   'action.setTicketStatus': "Sets the linked ticket's status",
+  'action.setTicketAssignee': 'Assigns the linked ticket to you, nobody or a person',
   'action.commentOnPr': 'Comments on the linked pull request',
   'action.quickButton': 'Runs a quick button in a tab',
   'action.customTags': "Adds or removes the worktree's custom tags",

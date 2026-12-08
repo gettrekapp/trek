@@ -22,7 +22,7 @@ import { repoIn } from '../projects/model.ts'
 import { shellLaunch } from '../sessions/launch.ts'
 import { dispatchV2, type V2Context } from '../v2.ts'
 import { decideAvailability } from './decideStatus.ts'
-import { commentOnPr, readPr, readTicket, setTicketStatus, ticketLinkOf, ticketStatuses } from './ticketWrites.ts'
+import { commentOnPr, readPr, readTicket, setTicketAssignee, setTicketStatus, ticketLinkOf, ticketStatuses } from './ticketWrites.ts'
 import type { WorkflowEnv } from './nodes.ts'
 import { branchState } from '../worktreeHandlers.ts'
 
@@ -383,7 +383,8 @@ export function createWorkflowEnv(ctx: V2Context, options: WorkflowEnvOptions = 
         }
         settle(r.changed ? r.status : null)
         return r
-      }
+      },
+      setAssignee: (projectId, ticketId, to, signal) => setTicketAssignee(ctx, projectId, ticketId, to, signal)
     },
 
     prs: {

@@ -1230,6 +1230,8 @@ export function nodeSummary(n: WorkflowNode, refs?: WorkflowRefs, missing: Missi
       return firstLine(c.url) || 'No link yet'
     case 'action.setTicketStatus':
       return typeof c.status === 'string' && c.status.trim() !== '' ? `Set ticket to ${firstLine(c.status, 60)}` : 'Set ticket status'
+    case 'action.setTicketAssignee':
+      return c.assignee === 'nobody' ? 'Unassign the ticket' : c.assignee === 'person' ? (firstLine(c.person, 60) ? `Assign to ${firstLine(c.person, 60)}` : 'No person yet') : 'Assign to me'
     case 'action.commentOnPr':
       return commentSummary(c.body) || 'Comment on PR'
     case 'action.quickButton':

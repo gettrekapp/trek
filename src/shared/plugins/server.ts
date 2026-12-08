@@ -191,6 +191,9 @@ export interface TicketSummary {
 /** Workflows W7c: a search answers at most this many tickets (the most recently updated first) */
 export const MAX_TICKET_SEARCH = 100
 
+/** Who a Set ticket assignee step assigns (TicketWriter.setAssignee); `person` is a name or email, trimmed, never empty */
+export type TicketAssigneeTarget = { to: 'me' } | { to: 'nobody' } | { to: 'person'; person: string }
+
 /**
  * A ticket provider's server-side writes for workflows (Workflows W3b) and its status read for the ticket
  * trigger's watch (W3c: `statusesOf`), and (W7c: `search`) its ticket search for the any-ticket trigger, beside its TicketProvider on the same plugin; every method optional. Rejects with the step's text as the message: `NOT_CONFIGURED`
@@ -204,6 +207,13 @@ export interface TicketWriter {
   listStatuses?(signal?: AbortSignal): Promise<TicketStatusChoice[]>
   /** Sets the ticket's status by exact name, within the ticket's own team; the status before and after (`changed: false`: it already had it, nothing was written) */
   setStatus?(ticketId: string, status: string, signal?: AbortSignal): Promise<{ previous: string; status: string; changed: boolean }>
+  /**
+   * Sets the ticket's assignee (Set ticket assignee): `me` the key's own user, `nobody` none, `person` a member of the
+   * ticket's own team matched by email, then display name, then name (case ignored). Names before and after, `''` for
+   * nobody (`changed: false`: it already had them, nothing was written). NOT_FOUND for no such person, BAD_REQUEST for a
+   * name several members share.
+   */
+  setAssignee?(ticketId: string, to: TicketAssigneeTarget, signal?: AbortSignal): Promise<{ previous: string; assignee: string; changed: boolean }>
   /**
    * The tickets' current statuses (Workflows W3c: the ticket watcher polls the tickets linked to worktrees), keyed by
    * the ids as asked; a ticket the provider can't see (or that isn't its own) is left out. NOT_CONFIGURED without a
