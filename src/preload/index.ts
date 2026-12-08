@@ -78,9 +78,9 @@ const api = {
     /** Worker servers: main mints a token on the worker entry and hands it to this window's server (home); only the id comes back */
     attachWorker: (homeEntryId: string, projectId: string, workerEntryId: string): Promise<{ workerId: string }> =>
       ipcRenderer.invoke('appServers:attachWorker', homeEntryId, projectId, workerEntryId),
-    /** A new token from the worker entry for a worker home already has (after needs-auth); nothing comes back */
-    reattachWorker: (homeEntryId: string, projectId: string, workerId: string, workerEntryId: string): Promise<void> =>
-      ipcRenderer.invoke('appServers:reattachWorker', homeEntryId, projectId, workerId, workerEntryId).then(() => undefined),
+    /** A new token from the worker entry for a worker home already has (after needs-auth); `workerUrl` is its saved address, which the entry must match. Nothing comes back */
+    reattachWorker: (homeEntryId: string, projectId: string, workerId: string, workerEntryId: string, workerUrl: string): Promise<void> =>
+      ipcRenderer.invoke('appServers:reattachWorker', homeEntryId, projectId, workerId, workerEntryId, workerUrl).then(() => undefined),
     /** Drops a pairing code the server gave (New code, or the panel closing): it no longer redeems */
     cancelPairing: (id: string, code: string): Promise<boolean> => ipcRenderer.invoke('appServers:cancelPairing', id, code),
     /** The Local server's listener for phones (Tailscale): its setting, state, address and paired phones */
