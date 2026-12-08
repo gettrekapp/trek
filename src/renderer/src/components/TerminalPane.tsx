@@ -30,6 +30,7 @@ import { activeSlotEntries } from '../plugins/slots.ts'
 import { useOverlayDim } from '../plugins/useOverlayDim'
 import { getBackend } from '../backend'
 import { QueueChip, QueuePanel } from './QueuePanel'
+import { sessionReachable } from '../v2/workers'
 import { moreLabel, moveButton, overflowCount, splitOverflow } from '../quickButtonRow'
 import { STATUS_LABELS } from '../../../shared/appServerRules.ts'
 import type { ConnectionStatus } from '../../../shared/client/connection.ts'
@@ -64,6 +65,9 @@ const QUICK_BUTTON_MIME = 'application/x-trek-quick-button'
 export function TerminalPane({ terminalId, visible, global = false, readOnly, noFocusOnShow = false }: Props): React.JSX.Element {
   const ref = useRef<HTMLDivElement>(null)
   const status = useAppStore((s) => s.terminals[terminalId]?.status)
+  // The name of the session's worker server while it is offline (worker servers): the session keeps
+  // its status (it runs on there), but nothing reaches it until the worker is back.
+  const workerOffline = useAppStore((s) => s.terminals[terminalId]?.workerOffline)
   // Subscribed so the restart label follows the session's agent.
   const llm = useAppStore((s) => s.terminals[terminalId]?.llm)
   const catalog = useAgentCatalog()
@@ -97,7 +101,7 @@ export function TerminalPane({ terminalId, visible, global = false, readOnly, no
   // An exited session keeps its bar so the buttons can still be edited, deleted and sorted; they don't run.
   const exited = status === 'exited'
   const run = (button: TerminalQuickButton): void => {
-    if (exited) return
+    if (exited || workerOffline !== undefined) return
     const ctx = quickButtonContext(terminalId)
     const builtins = ctx ? resolveBuiltins(ctx) : {}
     const plan = planQuickButton(button.text, builtins)
@@ -199,6 +203,9 @@ export function TerminalPane({ terminalId, visible, global = false, readOnly, no
   // A server window whose link is down: input would be dropped, so the pane is covered.
   const offline = useAppStore((s) => s.serverOffline)
   const link = useAppStore((s) => s.serverLink)
+  // The window's link or the session's worker server is down: the pane is covered the same way.
+  const down = offline || workerOffline !== undefined
+  const reachable = status !== undefined && sessionReachable({ status, workerOffline }, offline)
   // Another window (e.g. Trek on the server's machine) sized the pty: this xterm follows it.
   const foreign = useSyncExternalStore(
     subscribeForeignSize,
@@ -233,14 +240,16 @@ export function TerminalPane({ terminalId, visible, global = false, readOnly, no
     }
   }, [visible])
 
-  // Back online: the stream has re-attached (or is about to); a shown pane claims its size again.
-  // Only on the way from offline to online: the show above covers a pane that becomes visible.
-  const wasOffline = useRef(offline)
+  // Back online (the window's link, or the session's worker server): the stream has re-attached (or
+  // is about to: a worker's session reattaches through syncV2Terminals when its ptyId returns); a
+  // shown pane claims its size again. Only on the way from down to up: the show above covers a pane
+  // that becomes visible.
+  const wasDown = useRef(down)
   useEffect(() => {
-    const back = wasOffline.current && !offline
-    wasOffline.current = offline
+    const back = wasDown.current && !down
+    wasDown.current = down
     if (back && visible) requestAnimationFrame(() => sendV2Size(terminalId))
-  }, [visible, offline, terminalId])
+  }, [visible, down, terminalId])
 
   return (
     <>
@@ -251,7 +260,7 @@ export function TerminalPane({ terminalId, visible, global = false, readOnly, no
         onKeyDownCapture={overlay.onKey}
       >
         <div className="terminal-main">
-          {foreign && !offline && (
+          {foreign && !down && (
             <div className="terminal-size-bar" role="status">
               <span>
                 Sized for another window ({foreign.cols}×{foreign.rows})
@@ -272,7 +281,7 @@ export function TerminalPane({ terminalId, visible, global = false, readOnly, no
             <PluginSlot name="terminalOverlay" props={{ terminalId }} />
           </div>
           {/* Over the exited overlay (not the offline one): editing needs no live session */}
-          <div className={`quick-buttons${exited && !offline ? ' exited' : ''}`}>
+          <div className={`quick-buttons${exited && !down ? ' exited' : ''}`}>
             {/* One row: the buttons wrap and everything below the first line is clipped, so what fits shows */}
             <div className="quick-btn-list" ref={listRef} onDragLeave={leaveDrop}>
               {buttons.map((btn) => {
@@ -356,17 +365,19 @@ export function TerminalPane({ terminalId, visible, global = false, readOnly, no
             <div className="quick-bar-end">
               <PluginSlot name="terminalBarEnd" props={{ terminalId }} />
             </div>
-            {!exited && <QueueChip terminalId={terminalId} global={global} />}
+            {reachable && <QueueChip terminalId={terminalId} global={global} />}
           </div>
         </div>
-        {status !== 'exited' && <QueuePanel terminalId={terminalId} global={global} />}
-        {offline && (
+        {reachable && <QueuePanel terminalId={terminalId} global={global} />}
+        {down && (
           <div className="reconnecting-overlay" role="status">
-            <span className="reconnecting-title">{offlineTitle(link)}</span>
+            <span className="reconnecting-title">
+              {offline ? offlineTitle(link) : `Worker server ${workerOffline} is offline`}
+            </span>
             <span className="exited-hint">The session keeps running there. Typing is paused until the connection is back.</span>
           </div>
         )}
-        {!offline && status === 'exited' && (
+        {!down && status === 'exited' && (
           <div className="exited-overlay">
             <span>Process exited</span>
             <button

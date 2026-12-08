@@ -56,7 +56,8 @@ export default function App(): React.JSX.Element {
           if (id) void getBackend().sessions.close(id)
         } else if (state.activeWorktreeId) {
           const id = state.activeTerminal[state.activeWorktreeId]
-          if (id) void getBackend().sessions.close(id)
+          // Not while the session's worker server is offline: home can't reach it to close it.
+          if (id && state.terminals[id]?.workerOffline === undefined) void getBackend().sessions.close(id)
         }
       }),
       window.api.onMenu('toggle-global-panel', () => {

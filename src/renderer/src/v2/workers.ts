@@ -87,3 +87,12 @@ export function isWorkerRefusal(err: unknown): boolean {
   const details = err && typeof err === 'object' ? (err as { details?: unknown }).details : undefined
   return !!details && typeof details === 'object' && (details as { reason?: unknown }).reason === 'worker'
 }
+
+/**
+ * Whether a session can take an action now (send, enqueue, close, mark complete…): not exited, this
+ * window connected, and its worker server not offline. A worker-offline session keeps its status
+ * (it is still running there), so a bare `status !== 'exited'` would offer actions that fail.
+ */
+export function sessionReachable(meta: { status: string; workerOffline?: string }, windowOffline: boolean): boolean {
+  return meta.status !== 'exited' && !windowOffline && meta.workerOffline === undefined
+}

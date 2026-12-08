@@ -46,7 +46,7 @@ import {
 import { WorktreeHoverCard, type HoverCardProps } from './WorktreeHoverCard'
 import { useWorktreeWorkflowRun } from './useWorktreeWorkflowRun'
 import { workflowsForWorktree } from '../workflows'
-import { rowServer } from '../v2/workers'
+import { rowServer, sessionReachable } from '../v2/workers'
 import { sameWorktree, worktreeKey } from '../../../shared/types'
 import {
   UNTAGGED,
@@ -366,8 +366,9 @@ export function Sidebar({ worktrees, onAdd }: Props): React.JSX.Element {
     endDrag()
   }
 
+  // Not one whose worker server is offline: it keeps its status, but can't be reached.
   const runningSessions = Object.values(terminals).filter(
-    (t) => t.status !== 'exited' && t.worktreeId !== GLOBAL_WORKTREE_ID
+    (t) => sessionReachable(t, false) && t.worktreeId !== GLOBAL_WORKTREE_ID
   ).length
   // Only worktrees that actually hold terminals are worth offering to unload.
   const loadedCount = Object.keys(loadedWorktrees).filter(

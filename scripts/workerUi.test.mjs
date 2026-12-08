@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { loadLabel, workerStateText, serverChoices, rowServer, isWorkerRefusal, WORKER_REFUSAL_TEXT } from '../src/renderer/src/v2/workers.ts'
+import { loadLabel, workerStateText, serverChoices, rowServer, isWorkerRefusal, sessionReachable, WORKER_REFUSAL_TEXT } from '../src/renderer/src/v2/workers.ts'
 import { errorText } from '../src/renderer/src/v2/errors.ts'
 
 const load = (runningAgents, loadavg1, cpus = 8) => ({ runningAgents, loadavg1, cpus })
@@ -61,4 +61,14 @@ test("a refusal with details.reason 'worker' reads as not available yet", () => 
   assert.equal(isWorkerRefusal(Object.assign(new Error('x'), { code: 'BAD_REQUEST' })), false)
   assert.equal(errorText(err), WORKER_REFUSAL_TEXT)
   assert.equal(WORKER_REFUSAL_TEXT, 'Not available on worker servers yet')
+})
+
+test('sessionReachable: not exited, the window online and its worker not offline', () => {
+  assert.equal(sessionReachable({ status: 'running' }, false), true)
+  assert.equal(sessionReachable({ status: 'idle' }, false), true)
+  assert.equal(sessionReachable({ status: 'exited' }, false), false)
+  assert.equal(sessionReachable({ status: 'running' }, true), false)
+  assert.equal(sessionReachable({ status: 'running', workerOffline: 'Server B' }, false), false)
+  assert.equal(sessionReachable({ status: 'running', workerOffline: '' }, false), false)
+  assert.equal(sessionReachable({ status: 'running', workerOffline: undefined }, false), true)
 })
