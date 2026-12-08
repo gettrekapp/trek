@@ -181,6 +181,11 @@ export interface WindowBackend {
     push(loc: WorktreeLocator, branch: string): Promise<void>
     /** A fresh `git status` of the worktree on its server; null when git cannot read it */
     dirty(loc: WorktreeLocator): Promise<boolean | null>
+    /**
+     * Throws away uncommitted work (`worktree.discard`): `paths`' files back to HEAD and their
+     * untracked ones deleted, or without `paths` every change and untracked file. Ignored files stay.
+     */
+    discard(loc: WorktreeLocator, paths?: string[]): Promise<void>
   }
   /**
    * Docker on the project's server's machine (feature `docker`). Each rejects with the server's
@@ -428,7 +433,7 @@ export const idleBackend: WindowBackend = {
     followPromoteRequests: () => {},
     followSelection: () => {}
   },
-  git: { listWorktrees: noProject, listBranches: noProject, changes: noProject, diff: noProject, commits: noProject, pull: noProject, push: noProject, dirty: noProject },
+  git: { listWorktrees: noProject, listBranches: noProject, changes: noProject, diff: noProject, commits: noProject, pull: noProject, push: noProject, dirty: noProject, discard: noProject },
   docker: { list: noProject, container: noProject, compose: noProject, onLog: () => () => {} },
   stacks: { status: noProject, up: noProject, down: noProject, destroy: noProject, log: noProject },
   skills: { list: noProject },
