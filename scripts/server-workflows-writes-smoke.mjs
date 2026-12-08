@@ -7,6 +7,7 @@
 //   - TREK_SERVER_LINEAR_URL pointed at a fake Linear GraphQL endpoint in this process: two teams (ENG with In Review,
 //     OPS without), their workflow states in two pages, issues ENG-7 (In Progress) and OPS-3 (Todo), and issueUpdate;
 //     W5: the key's viewer (u-me) and an issue's details (ENG-7: assigned to u-me, priority 2 = high, label bug);
+//     Read ticket: ENG-7's link, branch name (sam/eng-7-fix-login) and two attached GitHub PRs (#12 open and newer, #4 merged);
 //   - TREK_SERVER_GH pointed at a signed-in stub gh: `api graphql` answers from a file this script rewrites (polled every
 //     second, TREK_SERVER_PR_POLL_MS), `pr comment` records its arguments and stdin and prints a comment URL;
 //   - a lingering fake agent.
@@ -30,6 +31,10 @@
 //   - W5 "On open": On a PR event (opened) → Set note "Opened: {{ trigger.event }}": feature-x's PR, linked in section 1
 //     and never read by the watch, is still marked; turning the workflow on starts one run (event opened) and clears the
 //     mark, later polls start nothing; unlinking and linking the PR again starts one more.
+//   - Read ticket "Read ticket": Run by hand (input ticket) → Read ticket → If started and a PR → Create worktree on the
+//     ticket's branch → Link pull request (the ticket's PR) → End, started with no worktree and ticket ENG-7: it succeeds,
+//     the step's outputs carry the link, branch, PR (#12, the open one) and its count (2), the project has a new worktree
+//     on sam/eng-7-fix-login with that PR linked; with ENG-404 (not in the fake) it fails at the Read ticket step.
 // Also checked: the capability and the window's feature, the palette's two actions, the card summaries, the status
 // select and its hints, the PR trigger's review checkboxes, the History page, every Linear request carrying the key,
 // every gh call, no page errors, no error dialogs, neither the token nor the Linear key in the renderer.
@@ -114,7 +119,15 @@ const STATES = [
 ]
 const ISSUES = [
   // W5: description, priority (Linear's 2 = high), assignee and labels: only the details query (detailsOf) reads them
-  { id: 'issue-eng-7', identifier: 'ENG-7', title: 'Fix login', team: 'ENG', stateId: 'eng-progress', description: '', priority: 2, assignee: { id: 'u-me', name: 'Sam' }, labels: ['bug'] },
+  // Read ticket: branchName and attachments (Linear's GitHub attachments: url, createdAt, metadata.status, sourceType)
+  {
+    id: 'issue-eng-7', identifier: 'ENG-7', title: 'Fix login', team: 'ENG', stateId: 'eng-progress', description: '', priority: 2, assignee: { id: 'u-me', name: 'Sam' }, labels: ['bug'],
+    branchName: 'sam/eng-7-fix-login',
+    attachments: [
+      { url: PR_URL, createdAt: '2026-12-01T00:00:00.000Z', metadata: { status: 'open' }, sourceType: 'github' },
+      { url: 'https://github.com/acme/app/pull/4', createdAt: '2026-11-01T00:00:00.000Z', metadata: { status: 'merged' }, sourceType: 'github' }
+    ]
+  },
   { id: 'issue-ops-3', identifier: 'OPS-3', title: 'Rotate the certs', team: 'OPS', stateId: 'ops-todo' }
 ]
 const stateOf = (id) => STATES.find((s) => s.id === id)
@@ -162,7 +175,7 @@ const linear = createHttpServer((req, res) => {
       return json(200, { data: { workflowStates: { nodes, pageInfo: { hasNextPage: !second, endCursor: second ? 'page-end' : 'page-2' } } } })
     }
     if (query.includes('issue(id: $id)') && query.includes('assignee')) {
-      // W5's ISSUE_DETAILS_QUERY: { id: the identifier }. Title, description, priority, state, assignee, labels
+      // W5's ISSUE_DETAILS_QUERY: { id: the identifier }. Title, description, priority, state, assignee, labels (Read ticket: url, branchName, attachments)
       const issue = ISSUES.find((i) => i.identifier === v.id)
       if (!issue) return json(200, { data: { issue: null }, errors: [{ message: 'Entity not found: Issue - Could not find referenced Issue.' }] })
       const state = stateOf(issue.stateId)
@@ -170,6 +183,9 @@ const linear = createHttpServer((req, res) => {
         data: {
           issue: {
             title: issue.title,
+            url: `https://linear.app/smoke/issue/${issue.identifier}`,
+            branchName: issue.branchName ?? '',
+            attachments: { nodes: issue.attachments ?? [] },
             description: issue.description ?? '',
             priority: issue.priority ?? 0,
             state: { name: state.name, type: state.type },
@@ -375,6 +391,24 @@ const openedDraft = draft(
   [node('trigger', 'trigger.pr', 0, { events: ['opened'] }), node('note1', 'action.setNote', 280, { note: 'Opened: {{ trigger.event }}', mode: 'replace' }), node('end', 'logic.end', 560)],
   [edge('trigger', 'next', 'note1'), edge('note1', 'next', 'end')]
 )
+// Read ticket: Run by hand (input ticket) → Read ticket → If started and a PR → Create worktree on the ticket's branch →
+// Link pull request (the ticket's PR) → End; no worktree before the Create worktree step
+const readTicketDraft = (repositoryId) => ({
+  ...draft(
+    'Read ticket',
+    [
+      node('trigger', 'trigger.manual', 0),
+      node('read1', 'action.readTicket', 280, { ticket: '{{ inputs.ticket }}' }),
+      node('if1', 'logic.if', 560, { condition: 'steps.read1.statusKind == "started" && steps.read1.pr != null' }),
+      node('wt1', 'action.createWorktree', 840, { repositoryId, branch: '{{ steps.read1.branchName }}' }),
+      node('link1', 'action.linkPr', 1120, { url: '{{ steps.read1.pr }}' }),
+      node('done', 'logic.end', 1400),
+      node('notReady', 'logic.end', 840, { outcome: 'failed' })
+    ],
+    [edge('trigger', 'next', 'read1'), edge('read1', 'next', 'if1'), edge('if1', 'true', 'wt1'), edge('wt1', 'next', 'link1'), edge('link1', 'next', 'done'), edge('if1', 'false', 'notReady')]
+  ),
+  inputs: [{ key: 'ticket', label: 'Ticket', type: 'string', required: true }]
+})
 const CHECK_OK = { __typename: 'CheckRun', name: 'build', status: 'COMPLETED', conclusion: 'SUCCESS' }
 const CHECK_FAILED = { __typename: 'CheckRun', name: 'build', status: 'COMPLETED', conclusion: 'FAILURE' }
 
@@ -704,6 +738,27 @@ try {
   check('…no notice on the worktree', (await feature()).prNotice ?? null, null)
   check('…no PR notification', await app.evaluate((_electron, from) => globalThis.__notes.slice(from).filter((n) => String(n.title).startsWith('PR #12')).length, notesBefore), 0)
   check('…and the watch goes on', (await branchData('feature-x'))?.prWatch ? true : false, true)
+
+  // ---- 7b. Read ticket: no worktree to start, then a worktree on the ticket's branch with the ticket's PR ----------
+  // After section 7 on purpose: a fourth worktree would change the window's row count checked in section 6.
+
+  check('the server offers Read ticket', sdk.welcome?.capabilities.includes('workflowReadTicket') ?? null, true)
+  check("the window's Read ticket feature follows the capability", await until(() => win.evaluate(() => window.__features().workflowReadTicket), true), true)
+  const savedRead = await sdk.request('workflow.save', { projectId, workflow: readTicketDraft(repoId) })
+  check('Read ticket saves with no problems', savedRead.problems, [])
+  // Started by hand with no worktree (the runs above all name one) and the ticket as its input
+  const startRead = async (ticket) => (await sdk.request('workflow.run', { projectId, workflowId: savedRead.id, worktreeId: null, inputs: { ticket } })).runId
+  const READ_BRANCH = 'sam/eng-7-fix-login'
+  const worktreesBefore = (await worktrees()).length
+  const readRun = await startRead('ENG-7')
+  check('Read ticket run succeeds', await ended(readRun, 'succeeded'), 'succeeded')
+  check('Read ticket outputs', pick((await stepOf(readRun, 'read1'))?.outputs, ['branchName', 'pr', 'prCount', 'url']), { branchName: READ_BRANCH, pr: PR_URL, prCount: 2, url: 'https://linear.app/smoke/issue/ENG-7' })
+  const readWorktree = (await worktrees()).find((w) => w.branch === READ_BRANCH)
+  check("a worktree on the ticket's branch, with the ticket's PR linked", [(await worktrees()).length - worktreesBefore, readWorktree ? true : false, (await branchData(READ_BRANCH))?.pr ?? null], [1, true, PR_URL])
+  await openEditor(savedRead.id)
+  check('Read ticket in the palette', await until(async () => (await actionKinds()).includes('action.readTicket'), true), true)
+  const missingRun = await startRead('ENG-404')
+  check('a ticket the tracker lacks fails the run at Read ticket', [await ended(missingRun, 'failed'), (await stepOf(missingRun, 'read1'))?.error?.includes("Couldn't read ENG-404") ?? null], ['failed', true])
 
   // ---- 8. The end -----------------------------------------------------------------------------------------
 
