@@ -93,7 +93,7 @@ async function server(t, { runs = true, project = PROJECT, seedRuns, automations
     ws.send(JSON.stringify({ type: 'req', id, method, params }))
     return frame((f) => f.type === 'res' && f.id === id, `answer to ${method}`)
   }
-  return { welcome, request, runsDir, trek }
+  return { welcome, request, runsDir, trek, frame, ws }
 }
 
 const node = (id, kind, config = {}) => ({ id, kind, position: { x: 0, y: 0 }, config })
@@ -442,4 +442,31 @@ test('W4a: over the MCP endpoint an agent runs a workflow, answers its Request d
     'mcp', { terminalId: 'agent-1', sessionTitle: 'Release check', reason: 'the build is green' }, { kind: 'mcp', terminalId: 'agent-1', sessionTitle: 'Release check', reason: 'release day' }
   ])
   assert.deepEqual(await mcp.call('answer_workflow_decision', { runId: ran.runId, option: 'ship' }), { error: `run ${ran.runId} isn't waiting on a decision` })
+})
+
+test("worker servers 2a: a bound worker project's MCP endpoint lists and calls home's tools over the binding connection", async (t) => {
+  // A hidden worker project already bound once: a reused bind needs no matching repository (no git here).
+  const s = await server(t, { project: { ...PROJECT, workerOf: { serverId: 'S', projectId: 'HP' } }, mcp: true })
+  const homeTools = [{ name: 'list_tasks', description: "home's tasks", inputSchema: { type: 'object', properties: {} } }]
+  const bound = await s.request('worker.bind', { homeServerId: 'S', homeProjectId: 'HP', homeProjectName: 'Home', repos: [{ repoId: 'h', origin: null }], homeTools, homeInstructions: "home's MCP" })
+  assert.deepEqual([bound.ok, bound.result?.projectId], [true, 'p1'], JSON.stringify(bound))
+  const mcp = await mcpClient(s.trek)
+  const listed = (await mcp.rpc('tools/list', {})).result.tools
+  assert.deepEqual(listed.map((tool) => tool.name), ['list_tasks'])
+  const called = mcp.call('list_tasks', {})
+  const toolCall = await s.frame((f) => f.type === 'event' && f.event === 'worker.toolCall', 'worker.toolCall')
+  assert.deepEqual([toolCall.payload.projectId, toolCall.payload.tool], ['p1', 'list_tasks'])
+  const answered = await s.request('worker.toolResult', { projectId: 'p1', callId: toolCall.payload.callId, result: { tasks: ['a'] } })
+  assert.deepEqual([answered.ok, answered.result], [true, null])
+  assert.deepEqual(await called, { tasks: ['a'] })
+  // The binding connection closes: home's tools are still listed but a call says home is not connected.
+  s.ws.close()
+  for (let i = 0; i < 100; i++) {
+    const out = await mcp.call('list_tasks', {})
+    // A call sent as the socket closed fails with the close (drop); later ones find no connection.
+    if (out.error === 'the home server is not connected: its tools are not available now') return
+    if (out.error) assert.equal(out.error, 'the home server disconnected before answering')
+    await new Promise((r) => setTimeout(r, 20))
+  }
+  assert.fail('the call never failed')
 })

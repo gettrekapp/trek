@@ -79,6 +79,7 @@ import { WorkerHub } from './workers/hub.ts'
 import { createWithoutHub, homeCreateAnswer } from './workers/forward.ts'
 import { WorkerLink } from './workers/link.ts'
 import { readOrigin } from './workers/bind.ts'
+import { ToolBridges, type BridgedContext } from './workers/toolBridge.ts'
 import { serverLoad } from './workers/load.ts'
 import { ServerConnection, globalSocketFactory } from '../../src/shared/client/index.ts'
 import { PushGrants } from './push/grants.ts'
@@ -329,6 +330,9 @@ export function startServer(
       })
   // Home's attention lists its workers' sessions too (under the home project).
   if (workers) sessions.setAttentionProjects(() => workers.decoratedAll())
+  // Worker servers 2a, worker side: a hidden worker project's agents use home's tools, each call
+  // sent over the connection that bound the project. MCP tools never get it (they answer no bridge).
+  const toolBridges = new ToolBridges()
 
   // Workflows' event triggers (W3a): set below, once the engine exists. Declared before the PR watcher,
   // whose W3a hooks (quietTargets, onPrEvent) read it; undefined on a server that runs no workflows.
@@ -927,6 +931,8 @@ export function startServer(
     )
     /** This connection's id for plugins' host.emitTo (plugins E1): opaque, never sent to anyone */
     const caller = randomUUID()
+    /** This connection, for any event, never dropped: a bridged tool call to home (worker servers 2a) */
+    const sendEvent = (event: string, payload: unknown): void => sendFrame(ws, { type: 'event', event, payload })
     let disconnectCaller: (() => void) | undefined
     const subscriber: Subscriber = {
       send(topic, rev, ops) {
@@ -1106,6 +1112,8 @@ export function startServer(
         terminal,
         events,
         caller,
+        sendEvent,
+        toolBridges,
         machine: options.machine,
         integrations: options.integrations ?? agentIntegrations(agents),
         integrationsChanged,
@@ -1172,6 +1180,8 @@ export function startServer(
       stopHeartbeat()
       authed.delete(ws)
       disconnectCaller?.()
+      // Bridged tool calls waiting on this connection fail; its worker projects wait for a new bind.
+      toolBridges.drop(caller)
       localSockets.delete(ws)
       const tokenName = connectedTokens.get(ws)
       connectedTokens.delete(ws)
@@ -1216,11 +1226,21 @@ export function startServer(
       if (!call) callers.set(projectId, (call = caller(projectId)))
       return call
     }
+    const bridgedContext = (projectId: string): BridgedContext | undefined => {
+      let workerOf
+      try {
+        workerOf = projects.require(projectId).workerOf
+      } catch {
+        return undefined
+      }
+      return workerOf ? toolBridges.context(projectId) : undefined
+    }
     const prWatchReady = trek.ready
     const mcpUp = startMcpListener({
       access,
       serverVersion: daemonVersion,
-      contextFor: (projectId) => mcpContext(projectId, callerFor(projectId), plugins, trekTools)
+      // A worker project bound by a home that sent its tools: its agents use home's (worker servers 2a).
+      contextFor: (projectId) => bridgedContext(projectId) ?? mcpContext(projectId, callerFor(projectId), plugins, trekTools)
     }).then(
       (listener) => {
         if (stopped) {
