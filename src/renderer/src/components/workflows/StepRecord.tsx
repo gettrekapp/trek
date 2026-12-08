@@ -1,8 +1,27 @@
 // src/renderer/src/components/workflows/StepRecord.tsx
+// One step's record in the run's detail: a head that folds it, and under it what the step read,
+// decided, found, was answered, took in and gave out.
+import { useEffect, useRef, useState } from 'react'
 import type { WorkflowRun } from '../../../../shared/model/workflows'
 import { findingLocation, type FindingGroup } from '../../../../shared/workflows/findings.ts'
+import { agentsLabel, readsText } from '../../../../shared/workflows/runs.ts'
 import { useAgentCatalog } from '../../agents'
-import { answeredByText, decisionBars, decisionConfidenceLine, decisionProviderLine, decisionUsageText, requestAnswerLabel, type StepField, type StepRow } from '../../workflowRuns'
+import { useAppStore } from '../../store'
+import { revealTerminal } from '../../terminals'
+import {
+  STEP_STATUS_WORDS,
+  answeredByText,
+  decisionBars,
+  decisionConfidenceLine,
+  decisionProviderLine,
+  decisionUsageText,
+  requestAnswerLabel,
+  stepRecordOpen,
+  type StepField,
+  type StepRow
+} from '../../workflowRuns'
+import { at, when } from './runHooks'
+import { WorkflowMark } from './WorkflowMark'
 
 /** W7b: what a step's agents reported, by severity: each finding's title, agent and place; its detail folded */
 export function FindingsList({ groups }: { groups: FindingGroup[] }): React.JSX.Element {
@@ -116,5 +135,80 @@ export function DecisionDetail({ row }: { row: StepRow }): React.JSX.Element | n
         <pre>{JSON.stringify(d.state, null, 2)}</pre>
       </details>
     </div>
+  )
+}
+
+interface StepRecordProps {
+  run: WorkflowRun
+  row: StepRow
+  /** Its place among the run's records */
+  index: number
+  last: boolean
+  /** Its card is the one picked */
+  picked: boolean
+  /** Not 0, and new each time its card is picked on the canvas: unfold it; the first record of that step scrolls into view */
+  reveal: number
+  /** The first record of its step (a loop gives a step several) */
+  first: boolean
+  /** Its head was clicked: pick its card */
+  onPick(nodeId: string): void
+}
+
+/** One step's record, folded to its head: when it ran, how it left, its agents and findings; unfolded, its sessions, what it read, decided, found, took in and gave out */
+export function StepRecord({ run, row: s, index, last, picked, reveal, first, onPick }: StepRecordProps): React.JSX.Element {
+  const terminals = useAppStore((st) => st.terminals)
+  const [open, setOpen] = useState(() => stepRecordOpen(s.status, picked, last))
+  const root = useRef<HTMLLIElement>(null)
+  useEffect(() => {
+    if (reveal === 0) return
+    setOpen(true)
+    if (first) root.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+  }, [reveal, first])
+  const reads = readsText(s.reads, at)
+  // W7a: "2 of 3 done": the run's wait belongs to its last step only
+  const agentsText = agentsLabel(run.steps[index], last ? run.wait : undefined)
+  const session = s.sessionId !== undefined && Object.hasOwn(terminals, s.sessionId) ? s.sessionId : null
+  const agents = (s.agents ?? []).filter((a) => Object.hasOwn(terminals, a.sessionId))
+  return (
+    <li ref={root} className={`workflow-run-step ${s.status}${picked ? ' picked' : ''}`} data-node={s.nodeId}>
+      <details open={open} onToggle={(e) => setOpen(e.currentTarget.open)}>
+        {/* A click folds or unfolds it and picks its card, both */}
+        <summary className="workflow-step-head" onClick={() => onPick(s.nodeId)}>
+          <WorkflowMark status={s.status} label={STEP_STATUS_WORDS[s.status]} />
+          <strong>{s.label}</strong> <code>{s.nodeId}</code>
+          <span className="muted">
+            {when(s.startedAt)}
+            {s.endedAt !== undefined ? ` – ${at(s.endedAt)}` : ''}
+            {s.port ? ` · left by ${s.port}` : ''}
+            {agentsText ? ` · ${agentsText}` : ''}
+            {s.findingsText ? ` · ${s.findingsText}` : ''}
+            {s.fixed ? ` · ${s.fixed}` : ''}
+          </span>
+        </summary>
+        <div className="workflow-step-body">
+          {(session !== null || agents.length > 0) && (
+            <div className="workflow-step-sessions">
+              {session !== null && (
+                <button type="button" className="link-button" onClick={() => revealTerminal(session)}>
+                  Show session
+                </button>
+              )}
+              {agents.map((a) => (
+                <button key={a.key} type="button" className="link-button" onClick={() => revealTerminal(a.sessionId)}>
+                  Show {a.key}
+                </button>
+              ))}
+            </div>
+          )}
+          {reads && <div className="muted workflow-step-reads">{reads}</div>}
+          {s.error && <div className="error-text">{s.error}</div>}
+          {s.findings && <FindingsList groups={s.findings} />}
+          {s.decision && <DecisionDetail row={s} />}
+          {s.answeredBy !== undefined && <AnsweredLine run={run} row={s} />}
+          <StepFields title="Inputs" fields={s.inputs} />
+          <StepFields title="Outputs" fields={s.outputs} />
+        </div>
+      </details>
+    </li>
   )
 }
