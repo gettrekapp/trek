@@ -759,3 +759,28 @@ test("sampleTrigger (W3c): a ticket's first From name (else In Progress) to its 
   assert.deepEqual(sampleTrigger(node('t', 'trigger.ticket', {}), 0, null), { from: 'In Progress', to: 'In Review', byWorkflow: false })
   for (const t of [any, narrow]) assert.equal(checkTestTrigger(t, sampleTrigger(t, 0, null)).ok, true)
 })
+
+test('Read ticket: needs a ticket, needs no worktree, and its outputs are typed for later steps', () => {
+  const d = NODE_DEFS['action.readTicket']
+  assert.equal(d.label, 'Read ticket')
+  assert.equal(d.needsWorktree, false)
+  assert.equal(d.sideEffects, false)
+  assert.deepEqual(d.check({}).map((p) => [p.field, p.message]), [['ticket', 'Ticket is empty']])
+  assert.deepEqual(d.expressions({ ticket: '{{ inputs.ticket }}' }), [{ field: 'ticket', kind: 'template', text: '{{ inputs.ticket }}' }])
+  const out = d.outputs({})
+  for (const f of ['id', 'url', 'title', 'status', 'statusKind', 'branchName', 'pullRequests', 'prCount', 'pr']) assert.ok(out[f], f)
+  // A run by hand with no worktree: read, branch on the status, make the worktree from the branch name, link the PR
+  const w = wf(
+    [
+      node('t', 'trigger.manual'),
+      node('read1', 'action.readTicket', { ticket: '{{ inputs.ticket }}' }),
+      node('if1', 'logic.if', { condition: 'steps.read1.statusKind == "started" && steps.read1.pr != null' }),
+      node('wt', 'action.createWorktree', { repositoryId: 'r1', branch: '{{ steps.read1.branchName }}' }),
+      node('link', 'action.linkPr', { url: '{{ steps.read1.pr }}' }),
+      node('end', 'logic.end')
+    ],
+    [edge('e1', 't', 'next', 'read1'), edge('e2', 'read1', 'next', 'if1'), edge('e3', 'if1', 'true', 'wt'), edge('e4', 'if1', 'false', 'end'), edge('e5', 'wt', 'next', 'link'), edge('e6', 'link', 'next', 'end')],
+    [{ key: 'ticket', label: 'Ticket', type: 'string', required: true }]
+  )
+  assert.deepEqual(messages(w), [])
+})

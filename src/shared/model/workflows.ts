@@ -45,6 +45,7 @@ export type NodeKind =
   | 'action.setNote'
   | 'action.setTicket'
   | 'action.linkPr'
+  | 'action.readTicket'
   | 'action.setTicketStatus'
   | 'action.commentOnPr'
   | 'action.quickButton'

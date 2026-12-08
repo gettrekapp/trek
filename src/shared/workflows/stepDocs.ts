@@ -201,6 +201,18 @@ export const STEP_DOCS: Record<NodeKind, NodeDoc> = {
     ],
     example: { url: 'https://git.example.com/acme/app/pull/12', watch: true }
   },
+  'action.readTicket': {
+    summary: "Reads a ticket by id or link from the project's ticket provider, now; needs no worktree.",
+    fields: [
+      field(
+        'ticket',
+        'template',
+        true,
+        "A ticket id or URL the project's ticket provider knows, e.g. {{ inputs.ticket }}. Outputs (steps.<id>.*): id, url, title, description, status, statusKind, assignee, assignedToMe, labels, priority, branchName (the tracker's suggested git branch, '' if none), pullRequests (attached PRs, newest first, each { url, state: open|merged|closed|unknown }), prCount, and pr (the newest open attached PR, else the newest, else null). A ticket the provider can't see, no key, or a tracker error fails the step."
+      )
+    ],
+    example: { ticket: 'ENG-42' }
+  },
   'action.setTicketStatus': {
     summary: "Sets the linked ticket's status in the ticket provider (needs a provider that can write).",
     fields: [field('status', 'string', true, `A status name exactly as the provider has it, at most ${MAX_TICKET_STATUS} characters; not a template`)],

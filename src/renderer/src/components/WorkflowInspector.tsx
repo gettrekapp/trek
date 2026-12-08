@@ -394,6 +394,7 @@ function KindFields({ node, draft, scope, disabled, set }: KindProps): React.JSX
         </>
       )
     case 'action.setTicket':
+    case 'action.readTicket':
       return <ExpressionField label="Ticket" kind="template" value={text(c.ticket)} scope={scope} disabled={disabled} onChange={(v) => set({ ticket: v }, 'ticket')} placeholder="ENG-123 or a link" />
     case 'action.linkPr':
       return (
