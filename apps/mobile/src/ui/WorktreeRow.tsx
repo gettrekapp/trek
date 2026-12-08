@@ -4,7 +4,7 @@
 import { Pressable, Text, View } from 'react-native'
 import type { PrProvider, ProjectSettings, Repository, TicketProvider, Worktree } from '../shared.ts'
 import { branchParts } from '../logic/worktreeList.ts'
-import { rowGit, rowLabel, rowMark, rowReason, rowSaved } from '../logic/worktreeRow.ts'
+import { rowGit, rowLabel, rowMark, rowReason, rowSaved, rowServer } from '../logic/worktreeRow.ts'
 import { StateMark } from './StateMark.tsx'
 import { colors, ui } from './theme.ts'
 
@@ -24,6 +24,8 @@ export function WorktreeRow(props: {
   const git = rowGit(wt)
   const saved = rowSaved(wt)
   const reason = rowReason(wt)
+  // Worker servers: the ⛰ badge names the worker the row lives on (the desktop's badge too).
+  const srv = rowServer(wt)
   const parts = reason ? [] : branchParts(settings, repo, wt.branch, trackers, prHosts)
   const line = reason ? reason.text : parts.map((p) => p.text).join(' · ')
   // A row that wants you is bold; one with nothing loaded is quieter.
@@ -31,7 +33,7 @@ export function WorktreeRow(props: {
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={rowLabel({ name, isMain: wt.isMain, mark, saved, git, line })}
+      accessibilityLabel={rowLabel({ name, isMain: wt.isMain, mark, saved, git, line, server: srv })}
       accessibilityState={selected === undefined ? undefined : { selected }}
       style={({ pressed }) => [ui.listRow, selected ? { backgroundColor: colors.panel } : null, pressed ? { backgroundColor: colors.panel } : null]}
       onPress={onPress}
@@ -39,10 +41,11 @@ export function WorktreeRow(props: {
       <StateMark mark={mark} />
       <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
         <View style={{ flexDirection: 'row', alignItems: 'baseline', gap: 8 }}>
-          <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, fontSize: 15, fontWeight: wants ? '600' : '500', color: mark === 'none' && !reason ? colors.muted : colors.text }}>
+          <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, fontSize: 15, fontWeight: wants ? '600' : '500', color: srv?.offline || (mark === 'none' && !reason) ? colors.muted : colors.text }}>
             {name}
           </Text>
           {wt.isMain ? <Text style={{ color: colors.muted, fontSize: 12 }}>primary</Text> : null}
+          {srv ? <Text style={{ color: colors.muted, fontSize: 12 }}>⛰ {srv.name}{srv.offline ? ' · offline' : ''}</Text> : null}
           {git?.dirty ? <Text style={{ color: colors.text, fontSize: 10 }}>●</Text> : null}
           {git?.counts ? <Text style={{ color: colors.muted, fontSize: 12 }}>{git.counts}</Text> : null}
           {saved ? <Text style={{ color: colors.muted, fontSize: 12 }}>▸{saved}</Text> : null}

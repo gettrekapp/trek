@@ -29,6 +29,11 @@ export interface SessionListProps {
   run: (fn: () => Promise<unknown>) => Promise<unknown>
   /** The server's connection's request, for Restart and Close */
   request: <M extends SessionMethod>(method: M, params: MethodParamsV2[M]) => Promise<unknown>
+  /**
+   * Worker servers: the worker's name while it is offline. Its sessions say so, carry no mark, and
+   * their ⋯ is off (Restart and Close would only answer that the worker is not connected).
+   */
+  serverOffline?: string
 }
 
 export interface SessionMenuArgs {
@@ -55,15 +60,17 @@ export function sessionMenu({ serverId, projectId, sessionId, title, run, reques
   ])
 }
 
-export function SessionList({ serverId, projectId, sessions, running, disabled, run, request }: SessionListProps): React.JSX.Element {
+export function SessionList({ serverId, projectId, sessions, running, disabled, run, request, serverOffline }: SessionListProps): React.JSX.Element {
   return (
     <>
       {sessions.map((s) => {
         // Running sessions without a terminal: a Global session after the server restarted, or after a
         // repository was removed (a loaded worktree's always have one). ⋯ → Restart brings it back.
+        // An offline worker's sessions are published without a terminal too: they say why instead.
         const stopped = running && !s.ptyId && s.status !== 'exited'
-        const mark = running && !stopped ? sessionMark(s) : 'none'
-        const status = stopped ? 'Not running' : STATUS_TEXT[s.status]
+        const mark = running && !stopped && !serverOffline ? sessionMark(s) : 'none'
+        const status = serverOffline ? `${serverOffline} is offline` : stopped ? 'Not running' : STATUS_TEXT[s.status]
+        const menuOff = disabled || !!serverOffline
         const wants = mark === 'attention' || mark === 'done'
         return (
           <View key={s.id} style={[ui.listRow, { paddingVertical: 0, paddingRight: 0 }]}>
@@ -91,7 +98,7 @@ export function SessionList({ serverId, projectId, sessions, running, disabled, 
                 </View>
               ) : null}
             </View>
-            <Pressable accessibilityRole="button" accessibilityLabel={`${s.title}: restart or close`} disabled={disabled} onPress={() => sessionMenu({ serverId, projectId, sessionId: s.id, title: s.title, run, request })} style={{ paddingHorizontal: 16, paddingVertical: 12, opacity: disabled ? 0.4 : 1 }}>
+            <Pressable accessibilityRole="button" accessibilityLabel={`${s.title}: restart or close`} disabled={menuOff} onPress={() => sessionMenu({ serverId, projectId, sessionId: s.id, title: s.title, run, request })} style={{ paddingHorizontal: 16, paddingVertical: 12, opacity: menuOff ? 0.4 : 1 }}>
               <Text style={{ color: colors.muted, fontSize: 18, lineHeight: 20 }}>⋯</Text>
             </Pressable>
           </View>

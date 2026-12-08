@@ -53,7 +53,6 @@ export function useConnectionNotice(serverId: string): string | null {
   return connectionNotice(useServerStatus(serverId))
 }
 
-/** The server's error message, as the server worded it. */
-export function errorMessage(err: unknown): string {
-  return err instanceof Error ? err.message : String(err)
-}
+/** The server's error message, as the server worded it (a worker refusal in the app's words). */
+export { errorMessage } from '../logic/errors.ts'
+
