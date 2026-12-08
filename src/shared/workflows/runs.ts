@@ -12,7 +12,8 @@ const STARTED_BY: Record<RunBy, string> = {
   schedule: 'Started by its schedule',
   pr: 'Started by a PR event',
   task: 'Started from a task',
-  ticket: 'Started by a ticket status change'
+  ticket: 'Started by a ticket status change',
+  automation: 'Started by an automation'
 }
 
 /**
@@ -62,6 +63,17 @@ const PLAIN_NUMBER = /^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/
 
 export function initialRunForm(defs: readonly WorkflowInput[]): RunForm {
   return Object.fromEntries(defs.map((d) => [d.key, d.type === 'boolean' ? false : '']))
+}
+
+/** A Run form filled from saved inputs (a workflow automation's), runInputsFrom's reverse: what no input has is left as initialRunForm's */
+export function runFormFrom(defs: readonly WorkflowInput[], inputs: Record<string, unknown> | undefined): RunForm {
+  const form = initialRunForm(defs)
+  for (const d of defs) {
+    const v = inputs?.[d.key]
+    if (d.type === 'boolean') form[d.key] = v === true
+    else if (typeof v === 'string' || (typeof v === 'number' && Number.isFinite(v))) form[d.key] = String(v)
+  }
+  return form
 }
 
 /**
@@ -184,21 +196,25 @@ const AGENT_ENDED: ReadonlySet<string> = new Set(['done', 'complete', 'exited'])
  * W7a: a Start agents step's line, for the desktop's run view and the phone: "3 agents · all done" ("· 2 done, 1 exited" or
  * "· all exited" when some ended exited), "2 of 3 done" (while it
  * waits, by its `sessions` wait's settled sessions: pass the run's wait for its last step only), "3 agents started" (no
- * Wait, or a start that failed part way); '' for another kind or a step that recorded no agents
+ * Wait, or a start that failed part way); each of those ends " · 2 reused" or " · all reused" when a later pass prompted agents
+ * again (Reuse); '' for another kind or a step that recorded no agents
  */
-export function agentsLabel(step: Pick<StepRecord, 'kind' | 'status' | 'outputs'>, wait?: WaitCondition): string {
+export function agentsLabel(step: Pick<StepRecord, 'kind' | 'status' | 'outputs' | 'inputs'>, wait?: WaitCondition): string {
   if (step.kind !== 'action.startAgents') return ''
   const agents = agentSessionsOf(step.outputs)
   const n = agents.length
   if (n === 0) return ''
   const done = step.status === 'waiting' && wait?.kind === 'sessions' ? agents.filter((a) => wait.settled.includes(a.sessionId)).length : agents.filter((a) => AGENT_ENDED.has(a.status)).length
   const count = `${n} ${n === 1 ? 'agent' : 'agents'}`
+  const reused = Array.isArray(step.inputs?.reused) ? step.inputs.reused.length : 0
+  // Reuse: how many agents a later pass prompted again instead of starting
+  const tail = reused === 0 ? '' : reused === n ? ' · all reused' : ` · ${reused} reused`
   if (done === n) {
     // Ended: an agent whose session exited (stopped, closed, or gone) didn't finish its work as done does
     const exited = agents.filter((a) => a.status === 'exited').length
-    if (exited === 0) return `${count} · all done`
-    return exited === n ? `${count} · all exited` : `${count} · ${n - exited} done, ${exited} exited`
+    if (exited === 0) return `${count} · all done${tail}`
+    return exited === n ? `${count} · all exited${tail}` : `${count} · ${n - exited} done, ${exited} exited${tail}`
   }
-  if (step.status !== 'waiting' && agents.every((a) => a.status === 'started')) return `${count} started`
-  return `${done} of ${n} done`
+  if (step.status !== 'waiting' && agents.every((a) => a.status === 'started')) return `${count} started${tail}`
+  return `${done} of ${n} done${tail}`
 }

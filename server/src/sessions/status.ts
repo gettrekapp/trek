@@ -104,13 +104,17 @@ export function isQueryReply(data: string): boolean {
  * The `attention` topic's entries: sessions in attention or done, or with an open decision, and
  * worktrees with a pull request notice (5c-1), and workflow runs' waiting Request decisions (W2b), oldest first.
  * A flagged session with no `since` yet gets now, stored into `since` so it stays the same on the next publish.
+ * `workerSince` (worker servers, home side) holds the worker sessions that have a `since`: one not seen
+ * flagged in this round (its row went, or it is no longer flagged) loses it. Home sessions are not in it.
  */
 export function attentionEntries(
   projects: Iterable<Project>,
   since: Map<string, number>,
-  now: () => number
+  now: () => number,
+  workerSince?: Set<string>
 ): AttentionEntry[] {
   const entries: AttentionEntry[] = []
+  const workerFlagged = new Set<string>()
   const fallback = now()
   const sinceOf = (sessionId: string): number => {
     const known = since.get(sessionId)
@@ -119,8 +123,13 @@ export function attentionEntries(
     return fallback
   }
   for (const project of projects) {
-    const add = (worktreeId: string | null, s: Project['globalSessions'][number]): void => {
+    if (project.workerOf) continue // a worker server's rows are the home's to show
+    const add = (worktreeId: string | null, s: Project['globalSessions'][number], onWorker = false): void => {
       const flagged = s.status === 'attention' || s.status === 'done'
+      // A worker's session (an overlay row): its status changes on the worker, so its `since` is
+      // dropped here once it is not flagged, and the next flag gets a new one.
+      if (onWorker && flagged) workerFlagged.add(s.id)
+      else if (onWorker) since.delete(s.id)
       if (!flagged && !s.decision) return
       const entry: AttentionEntry = {
         projectId: project.id,
@@ -138,7 +147,7 @@ export function attentionEntries(
     for (const s of project.globalSessions) add(null, s)
     for (const r of project.repositories) {
       for (const w of r.worktrees) {
-        for (const s of w.sessions) add(w.id, s)
+        for (const s of w.sessions) add(w.id, s, w.server !== undefined)
         // A watched pull request's notice (5c-1): the worktree's entry, with no session.
         if (w.prNotice) {
           const n = w.prNotice
@@ -172,6 +181,11 @@ export function attentionEntries(
       if (project.settings.audioAlerts === true) entry.audioAlerts = true
       entries.push(entry)
     }
+  }
+  if (workerSince) {
+    for (const id of workerSince) if (!workerFlagged.has(id)) since.delete(id)
+    workerSince.clear()
+    for (const id of workerFlagged) workerSince.add(id)
   }
   return entries.sort((a, b) => a.since - b.since)
 }

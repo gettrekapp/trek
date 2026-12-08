@@ -260,9 +260,10 @@ export interface WindowBackend {
     /** Resolves the automation's id once the window's mirror holds the save */
     save(automation: AutomationInput): Promise<string>
     remove(automationId: string): Promise<void>
-    runNow(automationId: string): Promise<string>
+    /** The run tab's session id, or (a workflow automation's) the workflow run it started */
+    runNow(automationId: string): Promise<{ sessionId: string } | { workflowRunId: string }>
     /** The missed-runs answer: `error` per automation whose run did not start */
-    resolveMissed(run: string[], dismiss: string[]): Promise<{ automationId: string; sessionId?: string; error?: string }[]>
+    resolveMissed(run: string[], dismiss: string[]): Promise<{ automationId: string; sessionId?: string; workflowRunId?: string; error?: string }[]>
   }
   /** The project's tasks (feature `tasks`). Each rejects on failure (its `code` is the wire code), for the caller to show. */
   readonly tasks: {

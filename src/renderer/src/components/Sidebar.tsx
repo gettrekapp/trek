@@ -37,6 +37,7 @@ import {
   rowMatchesQuery,
   rowReason,
   rowWorkflowDecisions,
+  rowWorkflowRuns,
   sessionLine,
   sidebarViewChanged,
   type DotKind,
@@ -615,6 +616,7 @@ export function Sidebar({ worktrees, onAdd }: Props): React.JSX.Element {
       worktree: asPluginWorktree(info),
       pluginRows: hoverSlots,
       questions: m.rowDecisions.map((d) => d.question).filter((q): q is string => !!q),
+      workflowRuns: features.workflows ? rowWorkflowRuns(project.workflowRuns, project.workflows, getBackend().plugins.worktreeId(info.path)) : [],
       sessions: [
         ...(m.order ?? []).flatMap((id) => {
           const meta = terminals[id]

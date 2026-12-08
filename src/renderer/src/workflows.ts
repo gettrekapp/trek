@@ -441,7 +441,7 @@ export function syncRowIds(ids: readonly string[], count: number, fresh: () => s
 // ---- The Run dialog -------------------------------------------------------------------------------
 
 /** The dialog's fields by input key, its start and its check: the shared rules (src/shared/workflows/runs.ts), which the phone's Run sheet uses too */
-export { initialRunForm, runInputsFrom, type RunForm } from '../../shared/workflows/runs.ts'
+export { initialRunForm, runFormFrom, runInputsFrom, type RunForm } from '../../shared/workflows/runs.ts'
 
 export interface WorktreeChoice {
   /** The window's row (backend.workflows.run takes it) */
@@ -1062,8 +1062,8 @@ export function fromPicked(c: Record<string, unknown>, from: string): Record<str
   return { from, ...(Object.hasOwn(c, 'agent') ? { agent: undefined } : {}) }
 }
 
-/** W7b: a Work through findings' "Findings from" box ticked or unticked (a step listed once, in the order ticked) */
-export function findingFromToggled(from: readonly string[], id: string, on: boolean): string[] {
+/** A step ticked or unticked in a "from" list (Work through findings, Close sessions): listed once, in the order ticked */
+export function idToggled(from: readonly string[], id: string, on: boolean): string[] {
   const rest = from.filter((x) => x !== id)
   return on ? [...rest, id] : rest
 }
@@ -1213,6 +1213,10 @@ export function nodeSummary(n: WorkflowNode, refs?: WorkflowRefs, missing: Missi
       return startAgentsSummary(c, refs, missing)
     case 'action.workFindings':
       return workFindingsSummary(c)
+    case 'action.closeSessions': {
+      const from = idList(c.from)
+      return from.length > 0 ? `Closes ${from.join(', ')}` : 'No steps yet'
+    }
     case 'action.sendPrompt':
       return typeof c.from === 'string' && c.from ? `To ${c.from}: ${firstLine(c.prompt, 60)}` : 'No session yet'
     case 'action.shell':

@@ -26,6 +26,7 @@ import {
   scheduleWords,
   turnOffQuestion,
   turnOffStillMatches,
+  workflowLine,
   type AutomationEdit
 } from '../../../../../src/logic/automations.ts'
 import { errorMessage, useConnectionNotice, useServer, useTopic } from '../../../../../src/state/hooks.ts'
@@ -34,7 +35,7 @@ import { confirmAlert } from '../../../../../src/ui/alerts.ts'
 import { Button } from '../../../../../src/ui/Button.tsx'
 import { colors, ui } from '../../../../../src/ui/theme.ts'
 import { useGlobalTray } from '../../../../../src/ui/globalTrayContext.tsx'
-import { sessionRoute } from '../../../../../src/logic/routes.ts'
+import { sessionRoute, workflowRunRoute } from '../../../../../src/logic/routes.ts'
 
 /** What a request was for: its error shows under that part of the screen. */
 type Action = 'save' | 'toggle' | 'run'
@@ -133,6 +134,7 @@ export default function AutomationScreen(): React.JSX.Element {
   }
 
   const openSession = (sessionId: string): void => router.push(sessionRoute(serverId, projectId, sessionId))
+  const openRun = (runId: string): void => router.push(workflowRunRoute(serverId, projectId, runId))
 
   const beginEdit = (): void => {
     if (!automation) return
@@ -191,8 +193,11 @@ export default function AutomationScreen(): React.JSX.Element {
     void run(
       'run',
       async () => {
-        const { sessionId } = await connection().request('automation.runNow', { projectId, automationId })
-        if (shown.current) openSession(sessionId)
+        const started = await connection().request('automation.runNow', { projectId, automationId })
+        // A workflow automation's run opens its workflow run's screen
+        if (!shown.current) return
+        if (started.workflowRunId !== undefined) openRun(started.workflowRunId)
+        else openSession(started.sessionId)
       },
       runNowRefusal
     )
@@ -283,10 +288,11 @@ export default function AutomationScreen(): React.JSX.Element {
                     <Text style={[ui.title, { flexShrink: 1 }]} selectable>
                       {automation.name}
                     </Text>
-                    <Button ghost label="Edit" disabled={off} onPress={beginEdit} />
+                    {/* A workflow automation is changed in the desktop app */}
+                    {automation.workflow ? null : <Button ghost label="Edit" disabled={off} onPress={beginEdit} />}
                   </View>
                   <Text style={ui.text} selectable>
-                    {automation.prompt}
+                    {automation.workflow ? workflowLine(automation, project?.workflows) : automation.prompt}
                   </Text>
                 </>
               )}
@@ -339,6 +345,7 @@ export default function AutomationScreen(): React.JSX.Element {
             {runs.length === 0 ? <Text style={ui.muted}>No runs yet.</Text> : null}
             {runs.map((row) => {
               const sessionId = row.sessionId
+              const runId = row.workflowRunId
               const lines = (
                 <>
                   <Text style={ui.text}>
@@ -348,6 +355,14 @@ export default function AutomationScreen(): React.JSX.Element {
                 </>
               )
               // Only the newest run that ran opens its session: the run tab holds that run alone.
+              if (runId) {
+                return (
+                  <Pressable key={row.key} accessibilityRole="button" accessibilityHint="Opens the workflow run" style={ui.card} onPress={() => openRun(runId)}>
+                    {lines}
+                    <Text style={{ color: colors.accent, fontSize: 13 }}>Open run</Text>
+                  </Pressable>
+                )
+              }
               return sessionId ? (
                 <Pressable key={row.key} accessibilityRole="button" accessibilityHint="Opens the run's session" style={ui.card} onPress={() => openSession(sessionId)}>
                   {lines}

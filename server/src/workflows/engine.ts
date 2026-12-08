@@ -456,7 +456,7 @@ export class WorkflowEngine {
 
   /** Each project's workflowRuns and each workflow's lastRun as the store has them (a set-aside runs file or a crash leaves no phantom runs) */
   private rebuildSummaries(): void {
-    for (const { id: projectId } of this.deps.projects.list()) {
+    for (const { id: projectId } of this.deps.projects.all()) {
       try {
         const runs = this.deps.runs.list(projectId)
         const active = runs.filter(isActive).sort((a, b) => a.startedAt - b.startedAt)
@@ -495,7 +495,7 @@ export class WorkflowEngine {
    * or their stop) give the checkout back and, stack slots, stop the stacks
    */
   private recoverHolds(): void {
-    for (const { id: projectId } of this.deps.projects.list()) {
+    for (const { id: projectId } of this.deps.projects.all()) {
       let stored: WorkflowRun[]
       try {
         stored = this.deps.runs.list(projectId)

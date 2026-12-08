@@ -39,6 +39,7 @@ export type NodeKind =
   | 'action.startAgent'
   | 'action.startAgents'
   | 'action.workFindings'
+  | 'action.closeSessions'
   | 'action.sendPrompt'
   | 'action.shell'
   | 'action.setTag'
@@ -69,6 +70,8 @@ export const QUICK_BUTTON_WHERE = ['new', 'global', 'step', 'globalTab'] as cons
 export type QuickButtonWhere = (typeof QUICK_BUTTON_WHERE)[number]
 /** Where Start agent starts its session (W6a); absent = 'worktree' */
 export const AGENT_WHERE = ['worktree', 'global'] as const
+/** Close sessions: the step kinds whose sessions it closes (their `sessionId`, and Start agents' agents) */
+export const CLOSE_SESSION_STEPS: readonly string[] = ['action.startAgent', 'action.startAgents', 'action.workFindings'] satisfies readonly NodeKind[]
 
 /** The project lists a workflow's steps name (W6a), for the checker's reference problems; absent = not checked */
 export interface WorkflowRefs {
@@ -144,7 +147,7 @@ export const PR_REVIEWS = ['approved', 'changesRequested', 'none'] as const
 export type PrReview = (typeof PR_REVIEWS)[number]
 
 /** Who started a run: a hand run's caller (user, mcp, trek), or the event source that started it (W3a; W3c: ticket) */
-export const RUN_BY = ['user', 'mcp', 'trek', 'schedule', 'pr', 'task', 'ticket'] as const
+export const RUN_BY = ['user', 'mcp', 'trek', 'schedule', 'pr', 'task', 'ticket', 'automation'] as const
 export type RunBy = (typeof RUN_BY)[number]
 
 /** The task a task-started run is for: `task.*` in its expressions */
@@ -384,11 +387,11 @@ export type WaitCondition =
       settled: string[]
       timeoutAt: number
       /**
-       * W8: sessions whose open decision was answered while they weren't busy: the answer starts a new turn, so each
-       * settles only once it has been busy (working, attention) again, or has exited. Absent when none
+       * W8: sessions whose open decision was answered while they weren't busy, and (reuse) sessions a later pass prompted
+       * again: each settles only once it has been busy (working, attention) again, or has exited. Absent when none
        */
       busyNeeded?: string[]
-      /** Never set: the agents are new sessions, so no wait needs them busy first (as Start agent's) */
+      /** Never set: busyNeeded lists the sessions that need it (new ones never do) */
       needsBusy?: false
     }
   /** Wait: until `at` */

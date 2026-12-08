@@ -54,6 +54,9 @@ const wholeIn = (config: Record<string, unknown>, field: string, label: string, 
 }
 const oneOf = (config: Record<string, unknown>, field: string, label: string, values: readonly string[], optional: boolean): WorkflowProblem[] =>
   (optional && config[field] === undefined) || values.includes(config[field] as string) ? [] : [problem(field, `${label} must be one of ${values.join(', ')}`)]
+/** Reuse: Start agent / Start agents' `reuse` is yes or no when given */
+const reuseField = (config: Record<string, unknown>): WorkflowProblem[] =>
+  config.reuse === undefined || typeof config.reuse === 'boolean' ? [] : [problem('reuse', 'Reuse sessions must be yes or no')]
 /** The strings in a list (a non-list: none) */
 export const idList = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [])
 const template = (config: Record<string, unknown>, ...fields: string[]): ExpressionField[] =>
@@ -509,21 +512,24 @@ export const NODE_DEFS: Record<NodeKind, NodeDef> = {
       // W6a: with a session type the Prompt may be empty (the type's first message is sent)
       ...(c.sessionTypeId === undefined ? required(c, 'prompt', 'Prompt') : typeof c.sessionTypeId === 'string' && c.sessionTypeId.trim() !== '' ? [] : [problem('sessionTypeId', 'Choose a session type, or none')]),
       ...oneOf(c, 'where', 'Where', AGENT_WHERE, true),
-      ...wholeIn(c, 'timeoutMinutes', 'Timeout', 1, 1440, true)
+      ...wholeIn(c, 'timeoutMinutes', 'Timeout', 1, 1440, true),
+      ...reuseField(c)
     ],
-    expressions: (c) => template(c, 'prompt', 'title'),
+    expressions: (c) => template(c, 'prompt', 'title', 'reusePrompt'),
     waits: (c) => c.wait === true
   }),
   // W7a: several agents at once, one wait for all of them (the engine's `sessions` wait)
   'action.startAgents': action('action.startAgents', 'Start agents', {
     // W7b: `findings` is computed when read (values.ts), never stored in the step's outputs
     outputs: (c) => ({ agents: T.object(Object.fromEntries(startAgentsKeys(c).map((k) => [k, AGENT_OUTPUT]))), findings: FINDINGS_TYPE }),
-    check: checkStartAgents,
-    expressions: (c) =>
-      startAgentsEntries(c).flatMap(({ index: i, row: a }) => [
+    check: (c) => [...checkStartAgents(c), ...reuseField(c)],
+    expressions: (c) => [
+      ...startAgentsEntries(c).flatMap(({ index: i, row: a }) => [
         { field: `agents.${i}.prompt`, kind: 'template' as const, text: a.prompt },
         ...(a.title !== undefined ? [{ field: `agents.${i}.title`, kind: 'template' as const, text: a.title }] : [])
       ]),
+      ...template(c, 'reusePrompt')
+    ],
     waits: (c) => c.wait === true
   }),
   // W7b: the findings of earlier Start agent / Start agents steps, one at a time, to one fixer (PROTOCOL.md "Findings")
@@ -533,6 +539,15 @@ export const NODE_DEFS: Record<NodeKind, NodeDef> = {
     // finding.* is in scope in `prompt` only (validate.ts)
     expressions: (c) => template(c, 'prompt', 'title'),
     waits: () => true
+  }),
+  // Close sessions: closes the sessions earlier Start agent, Start agents or Work through findings steps started in the run
+  'action.closeSessions': action('action.closeSessions', 'Close sessions', {
+    outputs: () => ({ closed: T.number }),
+    check: (c) => {
+      const from = c.from
+      if (!Array.isArray(from) || from.length === 0 || from.some((x) => typeof x !== 'string' || x.trim() === '')) return [problem('from', 'Choose the steps whose sessions it closes')]
+      return new Set(from).size !== from.length ? [problem('from', 'A step is listed twice')] : []
+    }
   }),
   'action.sendPrompt': action('action.sendPrompt', 'Send prompt', {
     outputs: () => ({ status: SESSION_STATUS }),

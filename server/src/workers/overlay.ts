@@ -1,0 +1,137 @@
+// Worker servers: the home project as published, with each worker's worktrees appended to the
+// matching repository (approach A, spec section 2). Pure: home's own state is never changed.
+import type { Project, ServerLoad, Session, WorkerStatus, Worktree } from '../../../src/shared/model/types'
+import { encodePtyId } from './ptyIds.ts'
+
+/** What home knows about one attached worker, for one home project. */
+export interface WorkerView {
+  workerId: string
+  name: string
+  /** Its runtime index, for pty ids */
+  index: number
+  /** The worker project's mirrored tree, or null before the first snapshot */
+  project: Project | null
+  /** The link is down: rows are the last known state */
+  offline: boolean
+  /** Home repository id → the worker project's repository id */
+  repoMap: Record<string, string>
+  status: WorkerStatus
+}
+
+// While the worker is offline its sessions show no pty: home's relay for them is gone, so clients
+// detach (as from a session that stopped) and attach again, with a fresh replay, once it is back.
+function overlaySession(s: Session, index: number, offline: boolean): Session {
+  if (!s.ptyId) return s
+  if (offline) {
+    const { ptyId: _gone, ...rest } = s
+    return rest
+  }
+  return { ...s, ptyId: encodePtyId(index, s.ptyId) }
+}
+
+// Worker rows keep the worker's own path, prNotice, review and missing: clients must check `server`
+// before any machine-local action on `path`.
+function overlayRow(w: Worktree, view: WorkerView): Worktree {
+  return {
+    ...w,
+    sessions: w.sessions.map((s) => overlaySession(s, view.index, view.offline)),
+    server: { id: view.workerId, name: view.name },
+    ...(view.offline ? { serverOffline: true } : {})
+  }
+}
+
+const warned = new Set<string>()
+function warnOnce(key: string, message: string): void {
+  if (warned.has(key)) return
+  if (warned.size > 1000) warned.clear()
+  warned.add(key)
+  console.warn(`[workers] ${message}`)
+}
+
+/** Home's own worktree and session ids: a worker row reusing one is left out (ids must not be ambiguous). */
+function homeIds(project: Project): Set<string> {
+  const ids = new Set<string>()
+  for (const s of project.globalSessions) ids.add(s.id)
+  for (const r of project.repositories) {
+    for (const w of r.worktrees) {
+      ids.add(w.id)
+      for (const s of w.sessions) ids.add(s.id)
+    }
+  }
+  return ids
+}
+
+/** The project to publish. With no workers attached, `project` itself. */
+export function composeProject(project: Project, views: readonly WorkerView[], homeLoad: ServerLoad | undefined): Project {
+  if (!project.workers || project.workers.length === 0) return project
+  const taken = homeIds(project)
+  /** Worker row ids already shown, first worker wins */
+  const shown = new Set<string>()
+  const keep = (w: Worktree, v: WorkerView): boolean => {
+    const clash = taken.has(w.id) ? `worktree ${w.id} has the id of one of home's` : w.sessions.find((s) => taken.has(s.id)) ? `a session of worktree ${w.id} has the id of one of home's` : shown.has(w.id) ? `worktree ${w.id} is another worker's id too` : null
+    if (clash) {
+      warnOnce(`${v.workerId}:${w.id}`, `worker ${v.name}: ${clash}; its row is left out`)
+      return false
+    }
+    shown.add(w.id)
+    return true
+  }
+  const workerStatus: Record<string, WorkerStatus> = {}
+  for (const w of project.workers) workerStatus[w.id] = { state: 'connecting' }
+  for (const v of views) workerStatus[v.workerId] = v.status
+  // A worker repository shows under the first home repository that maps to it.
+  const used = new Set<string>()
+  return {
+    ...project,
+    workerStatus,
+    ...(homeLoad ? { homeLoad } : {}),
+    repositories: project.repositories.map((repo) => {
+      const extra: Worktree[] = []
+      for (const v of views) {
+        const workerRepoId = v.repoMap[repo.id]
+        const workerRepo = workerRepoId ? v.project?.repositories.find((r) => r.id === workerRepoId) : undefined
+        if (!workerRepo || used.has(`${v.workerId}:${workerRepoId}`)) continue
+        used.add(`${v.workerId}:${workerRepoId}`)
+        for (const w of workerRepo.worktrees) if (!w.isMain && keep(w, v)) extra.push(overlayRow(w, v))
+      }
+      return extra.length === 0 ? repo : { ...repo, worktrees: [...repo.worktrees, ...extra] }
+    })
+  }
+}
+
+export interface WorktreeOwner {
+  workerId: string
+  /** The worker project's repository id */
+  repoId: string
+  homeRepoId: string
+}
+
+export interface OwnershipIndex {
+  worktrees: Map<string, WorktreeOwner>
+  /** Session id → worker id */
+  sessions: Map<string, string>
+}
+
+/** Who owns each worker worktree and session (ids are the worker's own; ptys go by `decodePtyId`). */
+// Worker ids are trusted as distinct from home's; the forwarder must look up home's own state first.
+export function ownershipIndex(views: readonly WorkerView[]): OwnershipIndex {
+  const worktrees = new Map<string, WorktreeOwner>()
+  const sessions = new Map<string, string>()
+  for (const v of views) {
+    if (!v.project) continue
+    const seen = new Set<string>()
+    for (const [homeRepoId, repoId] of Object.entries(v.repoMap)) {
+      if (seen.has(repoId)) continue
+      seen.add(repoId)
+      const repo = v.project.repositories.find((r) => r.id === repoId)
+      if (!repo) continue
+      for (const w of repo.worktrees) {
+        // The first worker keeps an id two share (the overlay shows its row only)
+        if (w.isMain || worktrees.has(w.id)) continue
+        worktrees.set(w.id, { workerId: v.workerId, repoId, homeRepoId })
+        for (const s of w.sessions) if (!sessions.has(s.id)) sessions.set(s.id, v.workerId)
+      }
+    }
+  }
+  return { worktrees, sessions }
+}

@@ -38,6 +38,8 @@ import { CAPABILITY } from '../../src/shared/protocolV2.ts'
  * waits that hold on an open decision, and the findings note.
  * `workflowReadTicket`: the `action.readTicket` node kind and ticket reads' url, branchName, pullRequests, prCount and pr.
  * `workflowStepApproval`: Approve each step (settings.stepApproval, workflow.run's stepApproval, the gate wait).
+ * `workflowSessionReuse`: Start agent / Start agents' reuse and reusePrompt, and the `action.closeSessions` node kind.
+ * `automationWorkflows`: automations that run a Run by hand workflow (`Automation.workflow`, `AutomationRun.workflowRunId`).
  * `stackLimit`: `stack.usage`, the maxRunningStacks setting and Start stack / Stop stack (off on Windows, as `stacks`).
  * `tasks`: `task.*`, `Project.tasks` and the `tasksEnabled` setting.
  * `history`: `history.list` and the
@@ -47,7 +49,7 @@ import { CAPABILITY } from '../../src/shared/protocolV2.ts'
  * `mcpTools.list`, the tools a session can call (Trek's and the other configured MCP servers').
  * `worktreeTeardown` (plugins E1): the server tears a worktree's dev stack, VM and plugins' parts
  * down itself, as the client chooses. `agentInfo` (plugins A1b): `server.agents`' per-agent facts
- * and `agents.models`. `listDirs`: `server.listDirs`, the folders inside a path (Add repository's folder browser). `agentUsage` (AI usage page): `agents.usage`.
+ * and `agents.models`. `listDirs`: `server.listDirs`, the folders inside a path (Add repository's folder browser). `agentUsage` (AI usage page): `agents.usage`. `worker` (worker servers): `server.load`, `server.mintWorkerToken`, `worker.bind`, `project.attachWorker` / `detachWorker` / `reattachWorker` / `setWorker`, `worktree.create`'s `server`, and `Worktree.server` rows.
  */
 export const STATIC_CAPABILITIES: readonly string[] = [
   CAPABILITY.topicEnd,
@@ -77,6 +79,8 @@ export const STATIC_CAPABILITIES: readonly string[] = [
   CAPABILITY.workflowReviewLoops,
   CAPABILITY.workflowReadTicket,
   CAPABILITY.workflowStepApproval,
+  CAPABILITY.workflowSessionReuse,
+  CAPABILITY.automationWorkflows,
   CAPABILITY.stackLimit,
   CAPABILITY.tasks,
   CAPABILITY.history,
@@ -86,7 +90,8 @@ export const STATIC_CAPABILITIES: readonly string[] = [
   CAPABILITY.worktreeTeardown,
   CAPABILITY.agentInfo,
   CAPABILITY.listDirs,
-  CAPABILITY.agentUsage
+  CAPABILITY.agentUsage,
+  CAPABILITY.worker
 ]
 
 /**

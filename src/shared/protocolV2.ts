@@ -11,7 +11,7 @@ import type {
   Topic,
   TopicSnapshot
 } from './model/topics.ts'
-import type { AutomationInput, ProjectSettings, ProjectSummary, Project, TaskInput } from './model/types.ts'
+import type { AutomationInput, ProjectSettings, ProjectSummary, Project, ServerLoad, TaskInput } from './model/types.ts'
 import type { LlmProviderId, LlmSelection } from './providers/types.ts'
 import type { RunStatus, TicketSearchProvider, TicketStatuses, WorkflowInputDraft, WorkflowProblem, WorkflowRun, WorkflowRunSummary } from './model/workflows.ts'
 import type { StackUsage } from './stacks.ts'
@@ -87,6 +87,13 @@ export type WireErrorCode =
    * service (Linear, ElevenLabs), a PR provider's command (GitHub: gh), and `update.check` when the release feed cannot be read or verified.
    */
   | 'TOOL_ERROR'
+  /**
+   * Worker servers: home could not reach the worker a call was for (offline, or not bound yet).
+   * The same code the client SDK uses for its own lost connection.
+   */
+  | 'NOT_CONNECTED'
+  /** Worker servers: home's call to the worker timed out (the SDK's own code, passed through) */
+  | 'TIMEOUT'
 
 export interface WireError {
   code: WireErrorCode
@@ -247,6 +254,8 @@ export const CAPABILITY = {
   agentInfo: 'agentInfo',
   /** `agents.usage`: each agent's plan limits and tokens by model on the server's machine (AI usage page) */
   agentUsage: 'agentUsage',
+  /** Worker servers: `server.load`, `server.mintWorkerToken`, `worker.bind`, `project.attachWorker` / `detachWorker` / `reattachWorker` / `setWorker`, `worktree.create`'s `server`, `Worktree.server` rows */
+  worker: 'worker',
   /** This is the machine's own local server (`trek-server start --local`): it takes any path the user picks */
   local: 'local',
   /** `server.listDirs` lists the folders inside a path on the server's machine (Add repository's folder browser) */
@@ -405,6 +414,13 @@ export const CAPABILITY = {
   /** Approve each step: `settings.stepApproval`, `workflow.run`'s `stepApproval`, `WorkflowRun.stepApproval`, the decision wait's `gate` and `StepRecord.approval` */
   workflowStepApproval: 'workflowStepApproval',
   /**
+   * Workflows' session reuse: Start agent's and Start agents' `reuse` and `reusePrompt` (a later pass prompts the sessions
+   * the step started before) and the `action.closeSessions` node kind
+   */
+  workflowSessionReuse: 'workflowSessionReuse',
+  /** Automations that run a workflow: `Automation.workflow`, `AutomationRun.workflowRunId`, `automation.runNow`'s `workflowRunId`, runs' `by: 'automation'` */
+  automationWorkflows: 'automationWorkflows',
+  /**
    * Stack slots: `stack.usage`, the `maxRunningStacks` setting, the `action.startStack` / `action.stopStack` node kinds,
    * the `stackSlot` wait and `WorkflowRun.stacks`; MCP start_stack refuses at the limit
    */
@@ -421,6 +437,13 @@ export const CAPABILITY = {
    */
   worktreeTeardown: 'worktreeTeardown'
 } as const
+
+/**
+ * Worker servers: the project settings home sends with each `worker.bind`, the ones a session start
+ * reads (the server's WORKER_SETTINGS: session types, the default agent, the shared session prompt and
+ * which agents' plugins are on). The worker keeps them in its hidden project, replaced on every bind.
+ */
+export type WorkerSettings = Partial<ProjectSettings>
 
 /** Close reasons for a refused pairing hello (sent with CLOSE_UNAUTHORIZED, 4003). */
 export const PAIRING_CLOSE_REASON = {
@@ -545,6 +568,8 @@ export interface MethodParamsV2 {
     fromPr?: number
     /** The PR's link: its provider names the ref `fromPr` fetches (`prResolve`) */
     prUrl?: string
+    /** Worker servers (`worker`): where to create it; absent is 'home' */
+    server?: 'auto' | 'home' | string
   }
   /** What would be torn down first (plugins E1, `worktreeTeardown`): every participant's items, ids `<participant>:<item>` */
   'worktree.teardownPlan': WorktreeRef & { op: WorktreeOp }
@@ -756,6 +781,14 @@ export interface MethodParamsV2 {
   'server.removeRepo': { repoId: string }
   /** The folders inside `path` (capability `listDirs`); no path opens the first root. PATH_DENIED outside the allowed roots */
   'server.listDirs': { path?: string }
+  'project.attachWorker': ProjectRef & { url: string; token: string }
+  'project.detachWorker': ProjectRef & { workerId: string }
+  'project.setWorker': ProjectRef & { workerId: string; accepting: boolean }
+  'project.reattachWorker': ProjectRef & { workerId: string; token: string }
+  'server.load': Record<string, never>
+  'server.mintWorkerToken': { homeServerId: string; homeName: string }
+  /** `settings`: home's project settings a worker's sessions start with (WorkerSettings); absent from an older home: none change */
+  'worker.bind': { homeServerId: string; homeProjectId: string; homeProjectName: string; repos: { repoId: string; origin: string | null }[]; settings?: WorkerSettings }
   /** The agents the server can launch; with `projectId`, Claude's command is that project's `claudeCommand` when it has one */
   'server.agents': { projectId?: string }
   /** An agent's models (capability `agentInfo`): its endpoint's (Local) or its static list; `projectId` reads that project's settings */
@@ -892,7 +925,7 @@ export interface MethodResultsV2 {
   'repo.setPluginSettings': null
   'repo.listBranches': string[]
   /** linkWarnings: linkedDirs entries that could not be linked (Windows: a file copied instead) */
-  'worktree.create': { worktreeId: string; linkWarnings?: string[] }
+  'worktree.create': { worktreeId: string; linkWarnings?: string[]; server?: string }
   /** `unplanned` (plugins E3): the participants whose plan failed or took over 10 s; absent when none did */
   'worktree.teardownPlan': { items: TeardownItem[]; unplanned?: string[] }
   /** `tornDown`: the labels of the teardown items that ran first, in order (`[]` with no `teardown`) */
@@ -930,8 +963,9 @@ export interface MethodResultsV2 {
   'update.apply': { started: true }
   'automation.save': { id: string }
   'automation.delete': null
-  'automation.runNow': { sessionId: string }
-  'automation.resolveMissed': { started: { automationId: string; sessionId?: string; error?: string }[] }
+  /** automationWorkflows: `{workflowRunId}` for an automation that runs a workflow */
+  'automation.runNow': { sessionId: string; workflowRunId?: undefined } | { workflowRunId: string; sessionId?: undefined }
+  'automation.resolveMissed': { started: { automationId: string; sessionId?: string; workflowRunId?: string; error?: string }[] }
   'workflow.save': { id: string; version: number; problems: WorkflowProblem[] }
   'workflow.delete': null
   'workflow.run': { runId: string; status: RunStatus }
@@ -989,6 +1023,13 @@ export interface MethodResultsV2 {
   'server.addRepo': { repoId: string }
   'server.removeRepo': null
   'server.listDirs': DirListing
+  'project.attachWorker': { workerId: string }
+  'project.detachWorker': null
+  'project.setWorker': null
+  'project.reattachWorker': null
+  'server.load': ServerLoad
+  'server.mintWorkerToken': { token: string; name: string }
+  'worker.bind': { projectId: string; repos: { homeRepoId: string; repoId: string | null }[] }
   'server.agents': ServerAgents
   'agents.models': { models: AgentModel[] }
   'agents.usage': { agents: AgentUsageEntry[] }

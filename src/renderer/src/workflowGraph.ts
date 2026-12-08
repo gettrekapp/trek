@@ -111,6 +111,8 @@ export function defaultConfig(kind: NodeKind, ctx: DefaultsContext): Record<stri
       return { agents: [{ key: 'agent1', prompt: '' }, { key: 'agent2', prompt: '' }], wait: true }
     case 'action.workFindings':
       return { from: [], severities: [...WORK_FINDINGS_DEFAULT_SEVERITIES], where: 'new', prompt: WORK_FINDINGS_DEFAULT_PROMPT }
+    case 'action.closeSessions':
+      return { from: [] }
     case 'action.sendPrompt':
       return { from: '', prompt: '', wait: true }
     case 'action.shell':
@@ -174,6 +176,7 @@ const ID_BASE: Record<NodeKind, string> = {
   'action.startAgent': 'agent',
   'action.startAgents': 'agents',
   'action.workFindings': 'fix',
+  'action.closeSessions': 'close',
   'action.sendPrompt': 'prompt',
   'action.shell': 'shell',
   'action.setTag': 'tag',
@@ -211,7 +214,7 @@ export const PALETTE: readonly PaletteGroup[] = [
     group: 'action',
     title: 'Actions',
     kinds: [
-      'action.startAgent', 'action.startAgents', 'action.workFindings', 'action.sendPrompt', 'action.shell', 'action.createWorktree', 'action.promote', 'action.returnFromPrimary', 'action.startStack', 'action.stopStack',
+      'action.startAgent', 'action.startAgents', 'action.workFindings', 'action.closeSessions', 'action.sendPrompt', 'action.shell', 'action.createWorktree', 'action.promote', 'action.returnFromPrimary', 'action.startStack', 'action.stopStack',
       'action.setTag', 'action.setNote', 'action.readTicket', 'action.setTicket', 'action.linkPr', 'action.setTicketStatus', 'action.commentOnPr', 'action.quickButton', 'action.customTags', 'action.speak'
     ]
   },
@@ -227,14 +230,16 @@ export const PALETTE: readonly PaletteGroup[] = [
  * - Run quick button, Custom tags and Speak only with `workflowTrekSteps` (an older server refuses those kinds).
  * - Promote and Return from primary only with `workflowPrimary` (W6b).
  * - Start agents only with `workflowAgents` (W7a); Work through findings only with `workflowFindings` (W7b).
- * - Read ticket only with `workflowReadTicket`.
+ * - Read ticket only with `workflowReadTicket`; Close sessions only with `workflowSessionReuse`.
  * - Start stack and Stop stack only with `stackLimit`.
  * A group with nothing left goes. Run by hand is always offered.
  */
-export function paletteGroups(decide: boolean, request = false, triggers = false, writes = false, ticket = false, trekSteps = false, primary = false, agents = false, findings = false, readTicket = false, stacks = false): readonly PaletteGroup[] {
+export function paletteGroups(decide: boolean, request = false, triggers = false, writes = false, ticket = false, trekSteps = false, primary = false, agents = false, findings = false, readTicket = false, sessionReuse = false, stacks = false): readonly PaletteGroup[] {
   const offered = (k: NodeKind): boolean => {
     // Start stack and Stop stack, with `stackLimit`
     if (k === 'action.startStack' || k === 'action.stopStack') return stacks
+    // Close sessions, with `workflowSessionReuse`
+    if (k === 'action.closeSessions') return sessionReuse
     // Read ticket, with `workflowReadTicket`
     if (k === 'action.readTicket') return readTicket
     // W7b: Work through findings, with `workflowFindings`
@@ -328,6 +333,7 @@ export const KIND_LINES: Record<NodeKind, string> = {
   'action.startAgent': 'Starts an agent session with a prompt',
   'action.startAgents': 'Starts 2 to 6 agents at once',
   'action.workFindings': 'Sends each finding to an agent to fix',
+  'action.closeSessions': 'Closes the sessions steps started',
   'action.sendPrompt': 'Sends a prompt to a session a step started',
   'action.shell': 'Runs a command in the worktree',
   'action.setTag': "Sets the worktree's tag",

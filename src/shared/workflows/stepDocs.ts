@@ -32,12 +32,14 @@ const TIMEOUT = (max: number, dflt: number) =>
   field('timeoutMinutes', 'number', false, `Whole minutes, 1 to ${max} (default ${dflt}); applies only while the step waits, and the step fails past it`)
 const SHELL_TIMEOUT = field('timeoutMinutes', 'number', false, 'Whole minutes, 1 to 120 (default 10); a longer command fails the step')
 const WAIT = field('wait', 'boolean', false, 'true: the step waits until the agent is done (or its timeout); false or absent: it goes on at once')
+const REUSE = field('reuse', 'boolean', false, 'On a later pass of this step in the same run (a loop back to it), send the prompt into the sessions it started before instead of starting new ones; a session that ended is started again. Findings count per pass')
+const REUSE_PROMPT = field('reusePrompt', 'template', false, 'With reuse: what a reused session is sent on a later pass (empty: its own prompt again), e.g. "Your last findings were fixed. Check the fixes and report anything new."')
 const LLM = field('llm', 'object { provider, model?, effort? }', false, "The agent to run (absent: the project's default); provider ids as list_session_types' agents use")
 
 /** The rules every workflow follows, in words, for agents building one */
 export const STEP_RULES: Record<string, string> = {
   graph:
-    'A workflow is { name, description?, inputs?, nodes, edges, settings? }. Exactly one node is a trigger (kind trigger.*). Each node is { id, kind, config, position?, onError? }; each edge is { id?, from: { node, port }, to: { node } }. A port has at most one edge; every port must be wired except optional ones (a Decide step\'s low_confidence). Steps not reachable from the trigger are a warning. A loop back to an earlier step is allowed only when the loop has a Wait or a Request decision step in it; otherwise every step in the loop is an error. Each pass of a loop runs its steps again (a Start agent starts a fresh session each time); steps.<id> is the step\'s latest pass, and steps.<id>.passes counts its passes, so an If such as steps.review.passes >= 3 can end the loop. A Work through findings step works through the findings of each named step\'s latest pass only.',
+    'A workflow is { name, description?, inputs?, nodes, edges, settings? }. Exactly one node is a trigger (kind trigger.*). Each node is { id, kind, config, position?, onError? }; each edge is { id?, from: { node, port }, to: { node } }. A port has at most one edge; every port must be wired except optional ones (a Decide step\'s low_confidence). Steps not reachable from the trigger are a warning. A loop back to an earlier step is allowed only when the loop has a Wait or a Request decision step in it; otherwise every step in the loop is an error. Each pass of a loop runs its steps again (a Start agent or Start agents starts fresh sessions on each pass, unless reuse is on: then a later pass prompts the sessions it started before); steps.<id> is the step\'s latest pass, and steps.<id>.passes counts its passes, so an If such as steps.review.passes >= 3 can end the loop. A Work through findings step works through the findings of each named step\'s latest pass only.',
   ids: 'Node ids: a letter, then letters, digits or _ (at most 40), unique in the workflow; readable ones such as review1 or tests. Input keys: a lowercase letter, then letters, digits or _ (at most 40).',
   limits: `At most ${MAX_WORKFLOW_NODES} nodes, ${MAX_WORKFLOW_EDGES} edges and ${MAX_WORKFLOW_INPUTS} inputs per workflow; a node's config at most ${MAX_NODE_CONFIG} characters as JSON; at most ${MAX_WORKFLOWS} workflows per project; a workflow name is 1–${MAX_WORKFLOW_NAME} characters, its description at most ${MAX_WORKFLOW_DESCRIPTION}; an edge id is 1–80 characters.`,
   onError: 'onError on any step but a trigger or End: fail (the default: the run fails), continue (go on by the step\'s usual port; only for a step with one way out), or route (adds an error port that must be wired).',
@@ -149,7 +151,7 @@ export const STEP_DOCS: Record<NodeKind, NodeDoc> = {
       field('sessionTypeId', 'string', false, 'A session type id from list_session_types or project.sessionTypes'),
       field('title', 'template', false, "The session's tab title"),
       field('where', 'string', false, 'worktree (the default) or global (a Global tab)', AGENT_WHERE),
-      LLM, WAIT, TIMEOUT(1440, 60)
+      LLM, REUSE, REUSE_PROMPT, WAIT, TIMEOUT(1440, 60)
     ],
     example: { prompt: 'Review the changes on {{ worktree.branch }} and report each problem with report_finding', title: 'Reviewer', where: 'worktree', wait: true, timeoutMinutes: 60 }
   },
@@ -158,7 +160,7 @@ export const STEP_DOCS: Record<NodeKind, NodeDoc> = {
     fields: [
       field('agents', 'list of object { key, prompt, sessionTypeId?, title?, llm? }', true, `${START_AGENTS_LIMITS[0]}–${START_AGENTS_LIMITS[1]} agents. key: a lowercase letter then lowercase letters, digits or _ (at most 24), unique; prompt is a template, required unless sessionTypeId is set`),
       field('where', 'string', false, 'worktree (the default) or global', AGENT_WHERE),
-      WAIT, TIMEOUT(1440, 60)
+      REUSE, REUSE_PROMPT, WAIT, TIMEOUT(1440, 60)
     ],
     example: { agents: [{ key: 'security', prompt: 'Review {{ worktree.branch }} for security problems' }, { key: 'tests', prompt: 'Check the test coverage of {{ worktree.branch }}' }], wait: true }
   },
@@ -176,6 +178,11 @@ export const STEP_DOCS: Record<NodeKind, NodeDoc> = {
       TIMEOUT(1440, 60)
     ],
     example: { from: ['agent1'], severities: [...WORK_FINDINGS_DEFAULT_SEVERITIES], where: 'new', prompt: 'Fix {{ finding.title }} ({{ finding.severity }}) at {{ finding.location }}' }
+  },
+  'action.closeSessions': {
+    summary: 'Closes the sessions the chosen steps started in this run (all passes); a tab they only used, such as a Global tab the user opened, stays open. steps.<id>.closed counts them.',
+    fields: [field('from', 'list of string', true, 'Ids of earlier Start agent, Start agents or Work through findings steps')],
+    example: { from: ['agent1'] }
   },
   'action.sendPrompt': {
     summary: "Sends a prompt to the session an earlier step started.",

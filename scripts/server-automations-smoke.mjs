@@ -325,6 +325,63 @@ try {
   const tabs = (await project()).globalSessions.filter((s) => s.id === tabId).map((s) => [s.id, s.context ?? null])
   check('delete removes it; its tab stays, without context', [(await automation()) ?? null, tabs], [null, [[tabId, null]]])
   check("the deleted automation's tab joins the drawer, and leaves the page", await until(async () => [(await stripTitles()).includes(RUN_TITLE), await panel.locator('.automation-console').count()], [true, 0]), [true, 0])
+
+  // ---- 7. An automation that runs a workflow (automationWorkflows) --------------------------------
+  check('the welcome lists automationWorkflows', sdk.welcome?.capabilities.includes('automationWorkflows'), true)
+  const wfNode = (id, kind, x, config = {}) => ({ id, kind, position: { x, y: 200 }, config })
+  const flow = await sdk.request('workflow.save', {
+    projectId,
+    workflow: {
+      name: 'Smoke flow',
+      enabled: true,
+      inputs: [{ key: 'note', label: 'Note', type: 'string', required: true }],
+      nodes: [wfNode('trigger', 'trigger.manual', 0), wfNode('end', 'logic.end', 280)],
+      edges: [{ id: 'trigger-next', from: { node: 'trigger', port: 'next' }, to: { node: 'end' } }],
+      settings: { concurrency: 'parallel' }
+    }
+  })
+  check('the workflow saves with no problems', flow.problems, [])
+  const repoId = (await project()).repositories[0].id
+  const flowChoice = { workflowId: flow.id, worktree: { repoId, branch: 'main' }, inputs: { note: 'from the smoke' } }
+  check(
+    'a workflow automation missing a required input is refused',
+    await errCode(sdk.request('automation.save', { projectId, automation: { name: 'Flow run', prompt: '', schedule: { cron: '*/5 * * * *', tz: 'UTC' }, enabled: true, workflow: { ...flowChoice, inputs: {} } } })),
+    'BAD_REQUEST'
+  )
+  const { id: flowAutoId } = await sdk.request('automation.save', { projectId, automation: { name: 'Flow run', prompt: '', schedule: { cron: '*/5 * * * *', tz: 'UTC' }, enabled: true, workflow: flowChoice } })
+  const flowAuto = async () => (await project()).automations?.find((a) => a.id === flowAutoId)
+  check('it is saved with its workflow, and no agent', [(await flowAuto())?.workflow ?? null, (await flowAuto())?.llm ?? null], [flowChoice, null])
+  const globalsBefore = (await project()).globalSessions.length
+  setClock(Date.UTC(2026, 0, 5, 11, 5, 20))
+  const ranFlow = await until(async () => (await flowAuto())?.history.map((r) => [r.trigger, r.outcome, typeof r.workflowRunId]) ?? null, [['schedule', 'ran', 'string']])
+  check('its slot starts a run of the workflow', ranFlow, [['schedule', 'ran', 'string']])
+  const flowRunId = (await flowAuto())?.history[0]?.workflowRunId
+  const flowRun = async () => (await sdk.request('workflowRun.get', { projectId, runId: flowRunId })).run
+  check('the run succeeds', await until(async () => (await flowRun()).status, 'succeeded', 30_000), 'succeeded')
+  const fr = await flowRun()
+  const mainWt = (await project()).repositories[0].worktrees.find((w) => w.branch === 'main')
+  check("…started by the automation, on main's worktree, with its inputs", [fr.trigger.by, fr.subject?.worktreeId === mainWt?.id, fr.inputs], ['automation', true, { note: 'from the smoke' }])
+  check('…and no Global session was opened for it', (await project()).globalSessions.length, globalsBefore)
+  const nowRun = await sdk.request('automation.runNow', { projectId, automationId: flowAutoId })
+  check('runNow returns the workflow run it started', [typeof nowRun.workflowRunId, nowRun.sessionId ?? null], ['string', null])
+  // An older client's save (every field it knows, no workflow): the workflow stays
+  await sdk.request('automation.save', { projectId, automation: { id: flowAutoId, name: 'Flow run', prompt: '', schedule: { cron: '*/5 * * * *', tz: 'UTC' }, enabled: true, llm: null } })
+  check("a save without the workflow field keeps it", (await flowAuto())?.workflow ?? null, flowChoice)
+
+  const flowRow = panel.locator('.automation-row', { hasText: 'Flow run' })
+  await until(() => flowRow.count(), 1)
+  await flowRow.locator('.ld-row-main').click()
+  const workflowSection = panel.locator('.automation-section[aria-label="Workflow"]')
+  check('its detail shows the workflow on its branch, no console or prompt', await until(async () => [await workflowSection.locator('.automation-workflow').textContent().catch(() => null), await panel.locator('.automation-console, .automation-console-empty, .automation-prompt').count()], ['Smoke flow on main', 0]), ['Smoke flow on main', 0])
+  await panel.locator('button.automation-edit').click()
+  const doesRadio = editor.locator('[role="radiogroup"][aria-label="Does"] button[aria-checked="true"]')
+  check('its editor is on Run a workflow, with the workflow, branch and input', await until(async () => [await doesRadio.textContent().catch(() => null), await editor.locator('select[aria-label="Workflow"]').inputValue().catch(() => null), await editor.locator('#workflow-input-note').inputValue().catch(() => null)], ['Run a workflow', flow.id, 'from the smoke']), ['Run a workflow', flow.id, 'from the smoke'])
+  await editor.locator('#workflow-input-note').fill('edited in the app')
+  await editor.locator('button', { hasText: 'Save' }).click()
+  check('the editor saves the new input', await until(async () => (await flowAuto())?.workflow?.inputs ?? null, { note: 'edited in the app' }), { note: 'edited in the app' })
+  await panel.locator('.automation-history button.link-button', { hasText: 'Show run' }).first().click()
+  check("the history's Show run opens the run on the Workflows page", await until(() => store(() => [window.__store.getState().projectPage, window.__store.getState().workflowChosen]), ['workflows', flow.id]), ['workflows', flow.id])
+
   check('no page errors', pageErrors, [])
   const held = await win.evaluate(() => [JSON.stringify(window.__store.getState()), document.documentElement.outerHTML].join('\n'))
   check("the renderer's store and page never hold the server token", held.includes(token), false)

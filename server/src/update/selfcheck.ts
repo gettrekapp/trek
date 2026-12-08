@@ -115,7 +115,7 @@ async function serverAnswers(workDir: string, cleanups: Cleanups, openSocket: (u
     store,
     buildInfo().version,
     { create: (hub, onSummariesChange) => new ProjectState({ hub, store: files, onSummariesChange }, files.loadAll()), store: files },
-    { sweepStaleMoves: false }
+    { sweepStaleMoves: false, workers: false }
   )
   let over = false
   cleanups.push(async () => {
