@@ -188,7 +188,10 @@ export type WaitEvent =
    */
   | { kind: 'decision'; key: string; by: string; answeredBy?: StepRecord['answeredBy'] }
 
-/** W6b: a Promote step woken from its primary wait: its place in line and its deadline, kept as they were */
+/**
+ * W6b: a Promote step woken from its primary wait, or (stack slots) a Start stack from its stackSlot wait: its place in
+ * line and its deadline, kept as they were
+ */
 export interface PrimaryTurn {
   queuedAt: number
   timeoutAt: number
@@ -967,6 +970,10 @@ const startStack: NodeHandler = {
       }
     }
     const final = c.waitUntilRunning === false ? await stackStatusOf(ctx, worktreeId) : await untilRunning(ctx, worktreeId, minutes(c.runningTimeoutMinutes, 30), started)
+    // Not waiting until it runs: a stack this step started that is stopped already (stack.sh up exited at once) failed
+    if (started && stackState(final) === 'stopped') {
+      throw new StepError("the stack stopped before it was running: see its log (the worktree's Stack tab, or read_stack_log)", stackOutputs(final, started))
+    }
     return { port: 'next', inputs, outputs: stackOutputs(final, started) }
   },
   // The engine wakes a waiting Start stack by running it again (above); only its time limit resumes it
@@ -979,14 +986,19 @@ const startStack: NodeHandler = {
   }
 }
 
-/** Stop stack (stack slots): stack.sh down for the run's worktree (its database stays); its slot is free and the run won't stop it again */
+/**
+ * Stop stack (stack slots): stack.sh down for the run's worktree (its database stays); its slot is free and the run won't
+ * stop it again. A stack already stopping succeeds without stack.down (wasRunning true)
+ */
 const stopStack: NodeHandler = {
   run: async (ctx) => {
     const { worktreeId } = stackWorktree(ctx)
     const status = await stackStatusOf(ctx, worktreeId)
     if (!status.available) throw new StepError('the worktree has no docker/stack/stack.sh')
-    const wasRunning = stackState(status) !== 'stopped'
-    if (wasRunning) {
+    const state = stackState(status)
+    const wasRunning = state !== 'stopped'
+    // A stack already stopping is as good as stopped (stack.down would refuse it)
+    if (state === 'starting' || state === 'running') {
       const code = await ctx.env.call(ctx.project.id, 'stack.down', { worktreeId }, reasonOf(ctx))
       if (code !== 0) throw new StepError(`stack.sh down exited with code ${String(code)}: see the stack's log`, { wasRunning })
     }

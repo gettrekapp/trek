@@ -365,6 +365,8 @@ const handlers: Record<string, Handler> = {
     }
     // The attention topic carries the project's audioAlerts.
     ctx.sessions.refreshAttention()
+    // Stack slots: a new limit may free slots (or take them) for the runs waiting for one
+    if (Object.hasOwn(patch, 'maxRunningStacks')) void ctx.workflows?.onStackChange(p.projectId as string)
     return null
   },
 

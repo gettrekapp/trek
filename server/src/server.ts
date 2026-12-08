@@ -350,6 +350,8 @@ export function startServer(
       else if (e.kind === 'session.decision' && e.state !== 'asked') workflows.onSessionDecision(e.projectId, e.terminalId, e.state)
       // W6b: a worktree's HEAD moved, or one was added or removed: runs waiting for that repository's main checkout look again
       else if (e.kind === 'worktree.head' || e.kind === 'worktree.created' || e.kind === 'worktree.removed') void workflows.onWorktreeChange(e.projectId, e.repoId)
+      // Stack slots: a worktree that went took its stack's slot with it: runs waiting for a slot look again
+      if (e.kind === 'worktree.removed') void workflows.onStackChange(e.projectId)
     })
   }
   // Workflows' event triggers (W3a): the schedule, the PR watch and task.start start runs through it

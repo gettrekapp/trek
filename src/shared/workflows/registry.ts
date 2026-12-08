@@ -491,7 +491,7 @@ export const NODE_DEFS: Record<NodeKind, NodeDef> = {
     outputs: () => ({ slug: T.string, port: T.nullable(T.number), appUrl: T.string, apiUrl: T.string, state: T.enumOf(['starting', 'running', 'stopping', 'stopped']), started: T.boolean }),
     check: (c) => [
       ...wholeIn(c, 'timeoutMinutes', 'Wait for a slot', 1, 1440, true),
-      ...wholeIn(c, 'runningTimeoutMinutes', 'Wait until running', 1, 240, true),
+      ...wholeIn(c, 'runningTimeoutMinutes', 'Running within', 1, 240, true),
       ...(['starter', 'waitUntilRunning', 'keepRunning'] as const).flatMap((f) =>
         c[f] === undefined || typeof c[f] === 'boolean' ? [] : [problem(f, `${STACK_FLAG_LABELS[f]} must be yes or no`)]
       )

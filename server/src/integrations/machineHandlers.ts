@@ -96,6 +96,11 @@ const machine = (ctx: V2Context): Machine => {
   return ctx.machine
 }
 
+/** Stack slots: the project's workflow runs waiting for a dev stack slot look again (no engine: nothing to do) */
+const stackChanged = (ctx: V2Context, p: Record<string, unknown>): void => {
+  if (typeof p.projectId === 'string') void ctx.workflows?.onStackChange(p.projectId)
+}
+
 const allMachineHandlers: Record<string, Handler> = {
   'docker.list': () => viaTool(() => docker.listContainers()),
 
@@ -141,23 +146,37 @@ const allMachineHandlers: Record<string, Handler> = {
     return { running: states.filter((x) => x === 'starting' || x === 'running').length, max: typeof max === 'number' ? max : null }
   },
 
+  // Stack slots: a stack started or stopped here (however it went) nudges the project's workflow runs waiting for a
+  // slot (a workflow's own steps call these through an env without the engine: the engine nudges itself)
   'stack.up': async (p, ctx) => {
     const starter = requireBoolean(p.starter, 'starter')
     const { worktree } = present(ctx, p)
-    await viaTool(() => machine(ctx).stacks.up(worktree.path, starter))
+    try {
+      await viaTool(() => machine(ctx).stacks.up(worktree.path, starter))
+    } finally {
+      stackChanged(ctx, p)
+    }
     return null
   },
 
-  'stack.down': (p, ctx) => {
+  'stack.down': async (p, ctx) => {
     const { worktree } = present(ctx, p)
-    return viaTool(() => machine(ctx).stacks.down(worktree.path))
+    try {
+      return await viaTool(() => machine(ctx).stacks.down(worktree.path))
+    } finally {
+      stackChanged(ctx, p)
+    }
   },
 
   // Not while the server tears the worktree down (plugins E1): an older client tears down itself.
-  'stack.destroy': (p, ctx) => {
+  'stack.destroy': async (p, ctx) => {
     const { worktree } = present(ctx, p)
     assertNotTearingDown(worktree.path)
-    return viaTool(() => machine(ctx).stacks.destroy(worktree.path))
+    try {
+      return await viaTool(() => machine(ctx).stacks.destroy(worktree.path))
+    } finally {
+      stackChanged(ctx, p)
+    }
   },
 
   'stack.log': (p, ctx) => {

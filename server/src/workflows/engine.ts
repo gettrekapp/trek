@@ -19,7 +19,8 @@ import { agentSessionsOf, shownRunStatus } from '../../../src/shared/workflows/r
 import { recordWorkflowRun } from './history.ts'
 import type { PrRemote, TicketRead } from '../../../src/shared/workflows/reads.ts'
 import { GATE_REST, GATE_STOP, gateWait, isGated, isGateWait } from '../../../src/shared/workflows/stepGate.ts'
-import { stackSlotFree, type StackUsage } from '../../../src/shared/stacks.ts'
+import { stackSlotFree, stackState, type StackUsage } from '../../../src/shared/stacks.ts'
+import type { StackStatus } from '../../../src/shared/types'
 
 export interface EngineTimers {
   set(fn: () => void, ms: number): unknown
@@ -83,7 +84,7 @@ export const READ_CACHE_MS = 30_000
  * W6b: how often runs waiting in a queue look again: for a main checkout (besides worktree changes), or, stack slots, for
  * a free dev stack slot (besides the run-end stops and Stop stack steps that free one)
  */
-export const PRIMARY_POLL_MS = 10_000
+export const QUEUE_POLL_MS = 10_000
 const bad = (m: string): Error => codedError('BAD_REQUEST', m)
 
 const realTimers: EngineTimers = {
@@ -420,6 +421,14 @@ export class WorkflowEngine {
   }
 
   /**
+   * Stack slots: a dev stack of the project started or stopped outside a workflow (stack.up, stack.down, stack.destroy),
+   * a worktree went, or the project's maxRunningStacks changed: the runs waiting for a stack slot look again. Never rejects.
+   */
+  onStackChange(projectId: string): Promise<void> {
+    return this.checkKey(stackKey(projectId))
+  }
+
+  /**
    * On server start: rebuilds the projects' run summaries from the store, then re-arms waiting runs,
    * resumes or fails running ones and starts queued ones. Runs this engine already moves or has
    * armed (started by a client before recover() was called) are left alone.
@@ -431,7 +440,8 @@ export class WorkflowEngine {
       try {
         if (run.status === 'waiting' && run.wait) this.arm(run)
         else if (run.status === 'waiting') this.interrupt(run)
-        // W6b: not while a run of its key that ended still holds a main checkout (its return starts it)
+        // W6b: not while a run of its key that ended still holds a main checkout (its return starts it); stack slots: nor
+        // while one still lists stacks or stops them (their stop starts it)
         else if (run.status === 'queued') {
           if (!this.endedHolder(run.projectId, run.workflowId, keyOf(run))) this.startQueued(run.projectId, run.workflowId, keyOf(run))
         }
@@ -1183,7 +1193,8 @@ export class WorkflowEngine {
   }
 
   /**
-   * Stack slots: an ended run stops the stacks it started (stack.sh down, one at a time), with a note for each, and drops
+   * Stack slots: an ended run stops the stacks it started (stack.sh down, one at a time; one already stopping counts as
+   * stopped), with a note for each, and drops
    * each from `stacks` whatever happened (a failed stop is the user's to look at, in the note). Then the project's slot
    * queue looks again and settled() resolves. Not while stopped (recovery does it). Never throws.
    */
@@ -1195,7 +1206,10 @@ export class WorkflowEngine {
       for (const s of stacks) {
         let note: string
         try {
-          const code = await this.deps.env.call(ended.projectId, 'stack.down', { worktreeId: s.worktreeId }, reason)
+          // A stack already stopping (stopped by hand meanwhile) is as good as stopped: stack.down would refuse it. A
+          // status look that fails leaves it to stack.down, whose failure is the note
+          const status = (await this.deps.env.call(ended.projectId, 'stack.status', { worktreeId: s.worktreeId }, reason).catch(() => null)) as StackStatus | null
+          const code = status && stackState(status) === 'stopping' ? 0 : await this.deps.env.call(ended.projectId, 'stack.down', { worktreeId: s.worktreeId }, reason)
           note = code === 0 ? `Stopped the dev stack of ${s.branch}` : `Couldn't stop the dev stack of ${s.branch}: stack.sh down exited with code ${String(code)}`
         } catch (err) {
           note = (err as { code?: unknown } | null)?.code === 'NOT_FOUND' ? `Couldn't stop the dev stack of ${s.branch}: its worktree is gone` : `Couldn't stop the dev stack of ${s.branch}: ${messageOf(err)}`
@@ -1251,6 +1265,9 @@ export class WorkflowEngine {
    * none: never), or, stack slots, the project under its limit (stack.usage, kept for stackUsage())
    */
   private async checkOnce(key: string): Promise<void> {
+    // Stack slots: a run whose own worktree's stack is already up needs no slot: it goes, outside the line
+    const line = this.waitingFor(key)
+    if (line[0]?.wait?.kind === 'stackSlot') await this.wakeStacksUp(key, line)
     if (this.taking.has(key)) return
     const first = this.waitingFor(key)[0]
     const wait = first?.wait
@@ -1290,10 +1307,38 @@ export class WorkflowEngine {
   }
 
   /**
-   * The run's turn: it leaves its wait and runs its Promote (stack slots: its Start stack) again (advance), holding the
-   * turn until that step ends (a Start stack's: until its stack.up returns)
+   * Stack slots: wakes, without a turn, each run of the stack queue `line` whose subject worktree's stack is starting or
+   * running already (started outside the run, or the run's own before a restart): it needs no slot, and its Start stack
+   * runs again and takes the already-up path (started false). One look at stack.status each, at once; a look that
+   * fails leaves that run in line (the poll looks again). The others keep their places, first come first served.
    */
-  private wake(run: WorkflowRun): void {
+  private async wakeStacksUp(key: string, line: readonly WorkflowRun[]): Promise<void> {
+    const up = await Promise.all(
+      line.map(async (r) => {
+        const worktreeId = r.subject?.worktreeId
+        if (!worktreeId) return false
+        try {
+          const state = stackState((await this.deps.env.call(r.projectId, 'stack.status', { worktreeId }, 'workflow dev stack slots')) as StackStatus)
+          return state === 'starting' || state === 'running'
+        } catch {
+          return false
+        }
+      })
+    )
+    line.forEach((r, i) => {
+      if (!up[i] || this.stopped) return
+      // Re-read: it may have been cancelled, timed out or woken while we looked
+      const run = this.deps.runs.get(r.projectId, r.id)
+      if (run && queueKeyOf(run) === key) this.wake(run, false)
+    })
+  }
+
+  /**
+   * The run's turn: it leaves its wait and runs its Promote (stack slots: its Start stack) again (advance), holding the
+   * turn until that step ends (a Start stack's: until its stack.up returns). Stack slots: `turn` false wakes a Start
+   * stack whose stack is already up without taking the turn (wakeStacksUp)
+   */
+  private wake(run: WorkflowRun, turn = true): void {
     const wait = run.wait
     if (!isQueueWait(wait)) return
     const step = run.steps.at(-1)
@@ -1304,12 +1349,12 @@ export class WorkflowEngine {
     this.save(run)
     this.disarm(run.id)
     // The turn is taken before the loop starts, so the step's claim is its own and no newcomer jumps in meanwhile
-    this.taking.set(waitKey(run.projectId, wait), run.id)
+    if (turn) this.taking.set(waitKey(run.projectId, wait), run.id)
     this.woken.set(run.id, { projectId: run.projectId, queuedAt: wait.queuedAt, timeoutAt: wait.timeoutAt })
     this.kick(run)
   }
 
-  /** Every PRIMARY_POLL_MS while any run waits in a queue (a main checkout's, or stack slots), each such queue looks again */
+  /** Every QUEUE_POLL_MS while any run waits in a queue (a main checkout's, or stack slots), each such queue looks again */
   private schedulePoll(): void {
     if (this.poll !== undefined || this.stopped) return
     this.poll = this.timers.set(() => {
@@ -1322,7 +1367,7 @@ export class WorkflowEngine {
       if (keys.size === 0) return
       for (const key of keys) void this.checkKey(key)
       this.schedulePoll()
-    }, PRIMARY_POLL_MS)
+    }, QUEUE_POLL_MS)
   }
 
   // ——— ending, queue, summaries ———
@@ -1333,7 +1378,7 @@ export class WorkflowEngine {
     // step can't change the hold, so the hold is given back at once (even if that step ignores the abort)
     const midStep = this.holdInFlight(run.id)
     // W6b: a promote in flight (it can't be stopped half-way) keeps its turn until it returns: its loop releases it
-    // then. Otherwise (a step only looking, or a run woken from its primary wait whose loop hasn't started) it goes now.
+    // then. Otherwise (a step only looking, or a run woken from its queue wait whose loop hasn't started) it goes now.
     // A Promote only looking (no promotingAt) can't promote after the abort below, so its turn goes at once
     const keepTurn = this.stepping.has(run.id) && run.steps.at(-1)?.promotingAt !== undefined
     // Stack slots: a Start stack whose stack.up began (stackStartingAt) keeps its stack slot turn until it returns (its
@@ -1439,7 +1484,7 @@ interface ReadCache {
   pr?: Cached<PrRemote>
 }
 
-/** A run as lists show it: its status as shown (waiting only on a decision or the main checkout: shownRunStatus) */
+/** A run as lists show it: its status as shown (waiting only on a decision, the main checkout or a stack slot: shownRunStatus) */
 export function summaryOf(r: WorkflowRun): WorkflowRunSummary {
   const nodeId = r.steps.at(-1)?.nodeId
   return {

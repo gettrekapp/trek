@@ -2157,7 +2157,7 @@ An agent's `run_workflow` can start an enabled workflow with a Promote, so it is
     oldest `queuedAt`, then the lower run id) may take it, and one run at a time; a run that reaches Promote while
     others wait queues behind them, even when the main checkout is free. A Promote first tries at once, and goes on at
     once when it is first and the main checkout is free.
-  - The server looks at the first in line every 10 s (`PRIMARY_POLL_MS`) while any run waits; when the repository's
+  - The server looks at the first in line every 10 s (`QUEUE_POLL_MS`) while any run waits; when the repository's
     worktree activity says one changed (`worktree.head`: the git poller saw a worktree's HEAD commit move;
     `worktree.created`, `worktree.removed`); when a run's Return or automatic return lets go of it, or its Promote
     step ends; and when a waiting run leaves the queue (its time limit, a cancel). Uncommitted changes coming or going
@@ -2267,9 +2267,12 @@ run's `subject`): without one, or when it is gone, they fail `this run's worktre
 - **Start stack** (`action.startStack`). Config: `starter` (restore a new stack database from the starter dataset),
   `waitUntilRunning` (default on; off goes on once `stack.sh up` has started, the stack still `starting`),
   `runningTimeoutMinutes` (1-240, default 30: how long it waits for the containers; the step fails `the stack wasn't
-  running within <n> minutes`, or at once `the stack stopped before it was running: see its log …` when `up` ended),
+  running within <n> minutes`, or at once `the stack stopped before it was running: see its log …` when `up` ended;
+  with `waitUntilRunning` off, that too when a stack this step started is stopped already right after `up`),
   `timeoutMinutes` (1-1440, default 60: how long it waits for a slot) and `keepRunning`. Its `inputs` are `{worktreeId,
   starter}`; its `outputs` are `{slug, port, appUrl, apiUrl, state, started}` (`started`: this step started it).
+  `state` is `running` with `waitUntilRunning` on; with it off, `starting` or `running` (and, for a stack it didn't
+  start, whatever the stack is in at that look: `stopping` or `stopped` when someone stopped it meanwhile).
   - A stack already starting or running succeeds at once with `started: false` and nothing recorded: the run didn't
     start it and won't stop it. So two runs on one worktree at the same time share a stack: run B finds run A's up
     (`started: false`), and A's end stops it under B.
@@ -2280,18 +2283,26 @@ run's `subject`): without one, or when it is gone, they fail `this run's worktre
 - **The wait.** `{kind: 'stackSlot', queuedAt, timeoutAt}` (`queuedAt` the step's start), the run `waiting`. Runs
   wait in a queue per project, first come, first served: only the first in line (the oldest `queuedAt`, then the lower
   run id) may take a slot, one run at a time, and a run that reaches Start stack while others wait queues behind them,
-  even when a slot is free. It is not a wait for a particular worktree. The server looks at the first in line every 10
-  s (`PRIMARY_POLL_MS`) while any run waits, and at once when any stack stops in the project (a Stop stack, a run's
-  end, a cancel, a run leaving the queue). The first in line, with a free slot, runs the step again in its own record
+  even when a slot is free. It is not a wait for a particular worktree. The server looks at the queue every 10 s
+  (`QUEUE_POLL_MS`) while any run waits, and at once when a stack of the project starts or stops (a Stop stack, a
+  run's end stopping its stacks, a `stack.up`, `stack.down` or `stack.destroy` from a window or an agent, success or
+  failure), when a run leaves the queue (a cancel, a time limit, a Start stack's `stack.up` returning), when one of
+  the project's worktrees is removed, and when `project.updateSettings` sets or clears `maxRunningStacks`. Each look
+  first reads `stack.status` for every waiting run's worktree: a run whose own stack is already starting or running
+  (started outside it, or its own before a restart) needs no slot, so it goes at once, out of turn, and its Start
+  stack succeeds with `started: false` (a look that fails leaves that run in line). The first in line of the
+  others, with a free slot, runs the step again in its own record
   (it looks once more, and goes back to waiting when the slot went meanwhile); the turn is kept until `stack.up` has
   started, so the next run in line sees the stack as starting. At `timeoutAt` the step fails `no dev stack slot was free
   within <n> minutes` (`1 minute` for 1), at once when that time passed while the server was stopped. The queue
   isn't shared with Promote's: a run waits for one thing at a time.
 - **Stop stack** (`action.stopStack`). Runs `stack.sh down` for the run's worktree (its containers go, its database
   stays), frees its slot, and takes the stack off `run.stacks` so the run's end won't stop it again. A stack that is
-  stopped already succeeds (`wasRunning: false`); `stack.sh down` failing fails the step (`stack.sh down exited with
+  stopped already succeeds (`wasRunning: false`); one already *stopping* succeeds without `stack.sh down`
+  (`wasRunning: true`); `stack.sh down` failing fails the step (`stack.sh down exited with
   code <n>: see the stack's log`).
-- **When the run ends.** An ended run stops each stack in `run.stacks` (`stack.sh down`, one at a time), whatever
+- **When the run ends.** An ended run stops each stack in `run.stacks` (`stack.sh down`, one at a time; a stack
+  already stopping is not stopped again and counts as stopped), whatever
   ended it (an End, a failure, a cancel, a restart that interrupted it), and adds one note to `run.notes` for each: `Stopped the dev
   stack of <branch>`, or `Couldn't stop the dev stack of <branch>: <message>` (`stack.sh down` exited with a code, or the call failed). Each stack
   leaves `run.stacks` whatever happened: a failed stop is not retried, and is the user's to look at in the note and
@@ -2306,8 +2317,8 @@ run's `subject`): without one, or when it is gone, they fail `this run's worktre
 - **Cancel.** A run cancelled while it waits for a slot leaves the queue; one woken for its turn but with no `stack.up`
   begun lets the turn go at once.
 - `workflowRun.get` fills a waiting Start stack's `wait.position` (1 + the runs waiting ahead of it, so 1 is next),
-  `wait.running` and `wait.max` (the project's `stack.usage`, `max` `null` for no limit; omitted when it could not
-  be read). The desktop's run view and the phone show `Waiting for a dev stack slot (2nd in line · 3 of 3 running)`
+  `wait.running` and `wait.max` (the project's `stack.usage` as the queue last counted them, `max` `null` for no
+  limit; absent before its first count). The desktop's run view and the phone show `Waiting for a dev stack slot (2nd in line · 3 of 3 running)`
   (without a place or a count when the fields are missing, and `1 running` without a limit) and
   `Stops the dev stack of <branch> when it ends` (`<n> dev stacks`; `Stopping the dev stack of <branch>…` once it has ended), and list the run's notes; the place in line
   and count are as of the last time the run was read.

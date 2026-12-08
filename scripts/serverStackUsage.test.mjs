@@ -48,3 +48,18 @@ test('stack.usage on a server with no machine services is NOT_FOUND', { skip }, 
   refused(res, 'NOT_FOUND')
   assert.match(res.error.message, /no machine services/)
 })
+
+test('stack.up, stack.down, stack.destroy and a maxRunningStacks change nudge the workflows\' stack queue', { skip }, async (t) => {
+  const s = await setup(t, { stackBody: 'if [ "$1" = up ]; then sleep 30; fi' })
+  const ref = { projectId: s.projectId, worktreeId: s.worktreeAt(s.feature).id }
+  const nudges = []
+  const ctx = { ...s.ctx, workflows: { onStackChange: (projectId) => { nudges.push(projectId); return Promise.resolve() } } }
+  assert.equal((await s.call('stack.up', { ...ref, starter: false }, ctx)).ok, true)
+  t.after(() => s.call('stack.down', ref))
+  assert.equal((await s.call('stack.down', ref, ctx)).ok, true)
+  assert.equal((await s.call('stack.destroy', ref, ctx)).ok, true)
+  assert.deepEqual(nudges, [s.projectId, s.projectId, s.projectId])
+  assert.equal((await s.call('project.updateSettings', { projectId: s.projectId, settings: { maxRunningStacks: 2 } }, ctx)).ok, true)
+  assert.equal((await s.call('project.updateSettings', { projectId: s.projectId, settings: { dockerFavorites: [] } }, ctx)).ok, true)
+  assert.deepEqual(nudges, [s.projectId, s.projectId, s.projectId, s.projectId])
+})
