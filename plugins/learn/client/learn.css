@@ -1,0 +1,55 @@
+/* The learn plugin: its notice (overlay) and the Knowledge base's entry editor in Settings. */
+.learn-notice {
+  position: fixed;
+  right: 16px;
+  bottom: 16px;
+  z-index: 50;
+  max-width: 360px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-lighter);
+  color: var(--text);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.3);
+  font-size: 13px;
+}
+
+.learn-filters {
+  display: flex;
+  gap: 8px;
+}
+
+.learn-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.learn-list .settings-row {
+  cursor: pointer;
+}
+
+.learn-list .learn-superseded {
+  opacity: 0.6;
+}
+
+.learn-entry {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.learn-entry-row {
+  display: flex;
+  gap: 8px;
+}
+
+.learn-entry textarea {
+  resize: vertical;
+  font-family: inherit;
+}
+
+.learn-entry-actions {
+  display: flex;
+  gap: 8px;
+}

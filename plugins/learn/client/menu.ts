@@ -1,0 +1,80 @@
+// The learn plugin's worktree menu entry: Learn From, or Learning… (disabled) while the worktree's
+// pass runs. Pure (no JSX): the window's menus render what `items` returns.
+import type { ClientPluginHost, PluginMenuItem, PluginWorktree, WorktreeMenuSlot } from '../../../src/shared/plugins/client.ts'
+import type { LearnStartResult } from '../shared/types.ts'
+import { startMessage } from './notice.ts'
+
+export type LearnMenu = WorktreeMenuSlot & {
+  /** Re-reads which worktrees have a pass running (learn.status), then tells the subscribers */
+  refresh(host: ClientPluginHost): Promise<void>
+}
+
+const TITLE = "Have an agent read this worktree's sessions and record the decisions and conventions in the project's knowledge base"
+
+export function createLearnMenu(deps: { show(text: string): void }): LearnMenu {
+  // The worktrees with a pass running, by id, as the last learn.status answered.
+  let running = new Set<string>()
+  // The host whose events refresh `running`, and their unsubscribes.
+  let watching: ClientPluginHost | undefined
+  let unwatch: (() => void)[] = []
+  // Only the latest refresh's answer counts.
+  let seq = 0
+  const listeners = new Set<() => void>()
+  const emit = (): void => listeners.forEach((l) => l())
+
+  const refresh = async (host: ClientPluginHost): Promise<void> => {
+    const mine = ++seq
+    let next: Set<string>
+    try {
+      const { running: list } = await host.request<{ running: { worktreeId: string }[] }>('status', { projectId: host.projectId })
+      next = new Set(list.map((r) => r.worktreeId))
+    } catch {
+      next = new Set()
+    }
+    if (mine !== seq) return
+    running = next
+    emit()
+  }
+
+  // Called from `items` (during render): subscribes once per host; a new host (the window moved to
+  // another server or project) takes the old one's place.
+  const watch = (host: ClientPluginHost): void => {
+    if (watching === host) return
+    for (const off of unwatch) off()
+    watching = host
+    unwatch = [host.onEvent('changed', () => void refresh(host)), host.onChanged(() => void refresh(host))]
+    void refresh(host)
+  }
+
+  return {
+    refresh,
+    subscribe(listener) {
+      listeners.add(listener)
+      return () => {
+        listeners.delete(listener)
+      }
+    },
+    items(host, worktree: PluginWorktree): PluginMenuItem[] {
+      if (!worktree.id || worktree.missing) return []
+      watch(host)
+      const busy = running.has(worktree.id)
+      return [
+        {
+          label: busy ? 'Learning…' : 'Learn From',
+          title: TITLE,
+          disabled: busy,
+          run: () => {
+            void host
+              .request<LearnStartResult>('start', { projectId: host.projectId, worktreeId: worktree.id })
+              .then((r) => {
+                deps.show(startMessage(r))
+                if (r.started) host.focusSession(r.terminalId)
+                void refresh(host)
+              })
+              .catch((err: unknown) => deps.show(`Learn From failed: ${err instanceof Error ? err.message : String(err)}`))
+          }
+        }
+      ]
+    }
+  }
+}
