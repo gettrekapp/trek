@@ -403,6 +403,8 @@ export const CAPABILITY = {
   workflowReadTicket: 'workflowReadTicket',
   /** Approve each step: `settings.stepApproval`, `workflow.run`'s `stepApproval`, `WorkflowRun.stepApproval`, the decision wait's `gate` and `StepRecord.approval` */
   workflowStepApproval: 'workflowStepApproval',
+  /** Automations that run a workflow: `Automation.workflow`, `AutomationRun.workflowRunId`, `automation.runNow`'s `workflowRunId`, runs' `by: 'automation'` */
+  automationWorkflows: 'automationWorkflows',
   /** Tasks: `task.save`, `task.setCompleted`, `task.setArchived`, `task.delete`, `task.reorder`, `task.start`, `Project.tasks` and the `tasksEnabled` setting */
   tasks: 'tasks',
   /** `plugins.install` and `plugins.remove`: a client may install a plugin on the server, or remove one (theme plugins) */
@@ -922,8 +924,9 @@ export interface MethodResultsV2 {
   'update.apply': { started: true }
   'automation.save': { id: string }
   'automation.delete': null
-  'automation.runNow': { sessionId: string }
-  'automation.resolveMissed': { started: { automationId: string; sessionId?: string; error?: string }[] }
+  /** automationWorkflows: `{workflowRunId}` for an automation that runs a workflow */
+  'automation.runNow': { sessionId: string; workflowRunId?: undefined } | { workflowRunId: string; sessionId?: undefined }
+  'automation.resolveMissed': { started: { automationId: string; sessionId?: string; workflowRunId?: string; error?: string }[] }
   'workflow.save': { id: string; version: number; problems: WorkflowProblem[] }
   'workflow.delete': null
   'workflow.run': { runId: string; status: RunStatus }

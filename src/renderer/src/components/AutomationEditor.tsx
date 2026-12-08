@@ -13,8 +13,12 @@ import {
   type SchedulePicker
 } from '../../../shared/cron'
 import { getBackend } from '../backend'
-import { chooseScheduleKind, cronOnly } from '../automations'
-import { useAppStore } from '../store'
+import { automationBranchChoices, automationWorkflowChoices, branchKey, chooseScheduleKind, cronOnly } from '../automations'
+import { mergedWorktrees, useAppStore } from '../store'
+import { useFeatures } from '../useFeatures'
+import { runFormFrom, runInputsFrom, triggerOf, type RunForm } from '../workflows'
+import { triggerNeedsWorktree } from '../../../shared/workflows/registry.ts'
+import { WorkflowInputFields } from './WorkflowInputFields'
 import { LlmPicker } from './LlmPicker'
 import { AgentNote } from './AgentBits'
 import { useAgentCatalog } from '../agents'
@@ -48,7 +52,11 @@ const SCHEDULE_KINDS: { kind: SchedulePicker['kind'] | 'cron'; label: string }[]
   { kind: 'cron', label: 'Cron' }
 ]
 
-/** Name, prompt, schedule (one of the picker's kinds, or cron) with its timezone, and agent; Save / Cancel / Delete. Shown in the Automations page's detail pane. */
+/**
+ * Name, what it does (a prompt for an agent, or with automationWorkflows a run of a Run by hand workflow on a branch's
+ * worktree with its inputs), schedule (one of the picker's kinds, or cron) with its timezone, and agent; Save / Cancel /
+ * Delete. Shown in the Automations page's detail pane.
+ */
 export function AutomationEditor({ automation, onDone }: Props): React.JSX.Element {
   const [name, setName] = useState(automation?.name ?? '')
   const [prompt, setPrompt] = useState(automation?.prompt ?? '')
@@ -67,6 +75,36 @@ export function AutomationEditor({ automation, onDone }: Props): React.JSX.Eleme
   // An automation runs in a Global session: only agents with Trek's tools.
   const catalog = useAgentCatalog()
   const serverDefault = useAppStore((s) => s.serverAgents?.llmDefault)
+  // Run a workflow: a Run by hand workflow, the branch its runs go on, its inputs
+  const features = useFeatures()
+  const canRunWorkflows = features.automationWorkflows && features.workflows
+  const project = useAppStore((s) => s.project)
+  const hostWorktrees = useAppStore((s) => s.hostWorktrees)
+  const [does, setDoes] = useState<'prompt' | 'workflow'>(automation?.workflow ? 'workflow' : 'prompt')
+  const workflows = automationWorkflowChoices(project?.workflows)
+  const [workflowId, setWorkflowId] = useState(automation?.workflow?.workflowId ?? workflows[0]?.id ?? '')
+  const workflow = project?.workflows?.find((w) => w.id === workflowId)
+  const trigger = workflow ? triggerOf(workflow) : undefined
+  const needsWorktree = trigger !== undefined && triggerNeedsWorktree(trigger)
+  const branches = project ? automationBranchChoices(mergedWorktrees(project, hostWorktrees), project.repositories, automation?.workflow?.worktree) : []
+  // '' is no worktree (only for a workflow that allows runs without one)
+  const [branchPick, setBranch] = useState<string | null>(() => (automation?.workflow ? (automation.workflow.worktree ? branchKey(automation.workflow.worktree) : '') : null))
+  // What the select shows is what Save sends: the pick while it is still offered, else the first choice (the worktrees
+  // may load after the editor opens)
+  const offered = (key: string | null): key is string => key !== null && (branches.some((b) => b.key === key) || (key === '' && !needsWorktree))
+  const branch = offered(branchPick) ? branchPick : needsWorktree ? (branches[0]?.key ?? '') : ''
+  /** The saved workflow, when the list no longer offers it (deleted, or no longer Run by hand) */
+  const unlisted = workflowId !== '' && !workflows.some((w) => w.id === workflowId)
+  const [form, setForm] = useState<RunForm>(() => runFormFrom(workflow?.inputs ?? [], automation?.workflow?.inputs))
+  const [inputErrors, setInputErrors] = useState<Record<string, string>>({})
+  const pickWorkflow = (id: string): void => {
+    setWorkflowId(id)
+    const next = project?.workflows?.find((w) => w.id === id)
+    // The saved inputs again when the saved workflow is picked back
+    setForm(runFormFrom(next?.inputs ?? [], id === automation?.workflow?.workflowId ? automation.workflow.inputs : undefined))
+    setInputErrors({})
+  }
+  const runsWorkflow = canRunWorkflows && does === 'workflow'
 
   const effectiveCron = advanced ? cron : cronFromPicker(picker)
   const preview = useMemo(() => {
@@ -92,6 +130,17 @@ export function AutomationEditor({ automation, onDone }: Props): React.JSX.Eleme
   }
 
   const save = async (): Promise<void> => {
+    let choice: AutomationInput['workflow']
+    if (runsWorkflow) {
+      if (!workflow) return setError('Choose a workflow')
+      const { inputs, errors: found } = runInputsFrom(form, workflow.inputs)
+      setInputErrors(found)
+      if (Object.keys(found).length > 0) return
+      const picked = branches.find((b) => b.key === branch)
+      if (needsWorktree && !picked) return setError(`${workflow.name} runs on a worktree: choose its branch`)
+      if (unlisted) return setError(`${workflow.name} is not a Run by hand workflow any more: choose another`)
+      choice = { workflowId: workflow.id, ...(picked ? { worktree: { repoId: picked.repoId, branch: picked.branch } } : {}), ...(Object.keys(inputs).length > 0 ? { inputs } : {}) }
+    } else if (canRunWorkflows) choice = null
     setBusy(true)
     setError(null)
     const input: AutomationInput = {
@@ -100,7 +149,9 @@ export function AutomationEditor({ automation, onDone }: Props): React.JSX.Eleme
       prompt,
       schedule: { cron: effectiveCron, tz },
       enabled,
-      llm: llm ?? null
+      llm: runsWorkflow ? null : (llm ?? null),
+      // Without the capability the server keeps what the automation has (absent)
+      ...(choice !== undefined ? { workflow: choice } : {})
     }
     const backend = getBackend()
     try {
@@ -135,10 +186,77 @@ export function AutomationEditor({ automation, onDone }: Props): React.JSX.Eleme
         <span className="settings-name">Name</span>
         <input type="text" value={name} maxLength={80} autoFocus onChange={(e) => setName(e.target.value)} />
       </label>
-      <label className="settings-row">
-        <span className="settings-name">Prompt</span>
-        <textarea rows={6} value={prompt} onChange={(e) => setPrompt(e.target.value)} placeholder="What the Global agent should do on each run" />
-      </label>
+      {canRunWorkflows && (
+        <div className="settings-row">
+          <span className="settings-name">Does</span>
+          <div className="automation-kinds" role="radiogroup" aria-label="Does">
+            {(
+              [
+                ['prompt', 'Send a prompt'],
+                ['workflow', 'Run a workflow']
+              ] as const
+            ).map(([value, label]) => (
+              <button key={value} type="button" role="radio" aria-checked={does === value} className={does === value ? 'active' : ''} onClick={() => setDoes(value)}>
+                {label}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+      {runsWorkflow ? (
+        <>
+          <label className="settings-row">
+            <span className="settings-name">Workflow</span>
+            {workflows.length === 0 ? (
+              <span className="muted">No Run by hand workflow yet: make one on the Workflows page.</span>
+            ) : (
+              <select aria-label="Workflow" value={workflowId} onChange={(e) => pickWorkflow(e.target.value)}>
+                {(unlisted || workflowId === '') && <option value={workflowId}>{workflowId === '' ? 'Choose…' : workflow ? `${workflow.name} (not Run by hand)` : 'A deleted workflow'}</option>}
+                {workflows.map((w) => (
+                  <option key={w.id} value={w.id}>
+                    {w.name}
+                    {w.enabled ? '' : ' (off)'}
+                  </option>
+                ))}
+              </select>
+            )}
+          </label>
+          {workflow && (
+            <label className="settings-row">
+              <span className="settings-name">Branch</span>
+              <select aria-label="Branch" value={branch} onChange={(e) => setBranch(e.target.value)}>
+                {!needsWorktree && <option value="">No worktree</option>}
+                {needsWorktree && branches.length === 0 && <option value="">No worktree has a branch checked out</option>}
+                {branches.map((b) => (
+                  <option key={b.key} value={b.key}>
+                    {b.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+          {workflow && branch !== '' && <div className="automation-preview muted">Each run goes on the worktree that has this branch checked out then.</div>}
+          {workflow && workflow.inputs.length > 0 && (
+            <div className="settings-row automation-workflow-fields">
+              <span className="settings-name">Inputs</span>
+              <div className="workflow-run-fields">
+                <WorkflowInputFields
+                  inputs={workflow.inputs}
+                  form={form}
+                  errors={inputErrors}
+                  onChange={(key, value) => setForm((f) => ({ ...f, [key]: value }))}
+                />
+              </div>
+            </div>
+          )}
+          {workflow && !workflow.enabled && <div className="automation-preview error-text">{workflow.name} is off: its runs fail until it is turned on.</div>}
+        </>
+      ) : (
+        <label className="settings-row">
+          <span className="settings-name">Prompt</span>
+          <textarea rows={6} value={prompt} onChange={(e) => setPrompt(e.target.value)} placeholder="What the Global agent should do on each run" />
+        </label>
+      )}
       <div className="settings-row">
         <span className="settings-name">Schedule</span>
         <div className="automation-schedule-fields">
@@ -211,15 +329,17 @@ export function AutomationEditor({ automation, onDone }: Props): React.JSX.Eleme
       <div className={`automation-preview ${cronInvalid ? 'error-text' : 'muted'}`}>
         {typeof preview === 'string' ? preview : `${describeCron(effectiveCron)} (${tz}). ${preview.length ? `Next runs: ${preview.join(' · ')}` : 'Never runs'}`}
       </div>
-      <div className="settings-row">
-        <span className="settings-name">Agent</span>
-        <label className="llm-inline-check">
-          <input type="checkbox" checked={!llm} onChange={(e) => setLlm(e.target.checked ? undefined : globalStart(serverDefault, catalog))} />
-          The project&apos;s Global agent
-        </label>
-        {llm && <LlmPicker value={llm} onChange={setLlm} catalog={catalog} offer={(a) => a.capabilities.mcp} />}
-        <AgentNote llm={llm} />
-      </div>
+      {!runsWorkflow && (
+        <div className="settings-row">
+          <span className="settings-name">Agent</span>
+          <label className="llm-inline-check">
+            <input type="checkbox" checked={!llm} onChange={(e) => setLlm(e.target.checked ? undefined : globalStart(serverDefault, catalog))} />
+            The project&apos;s Global agent
+          </label>
+          {llm && <LlmPicker value={llm} onChange={setLlm} catalog={catalog} offer={(a) => a.capabilities.mcp} />}
+          <AgentNote llm={llm} />
+        </div>
+      )}
       <div className="modal-footer automation-footer">
         {automation &&
           (confirmDelete ? (
@@ -233,7 +353,7 @@ export function AutomationEditor({ automation, onDone }: Props): React.JSX.Eleme
           ))}
         <span className="spacer" />
         <button onClick={() => onDone()}>Cancel</button>
-        <button className="primary primary-action" disabled={busy || offline || !name.trim() || !prompt.trim() || noDays || cronInvalid} onClick={() => void save()}>
+        <button className="primary primary-action" disabled={busy || offline || !name.trim() || (runsWorkflow ? !workflow : !prompt.trim()) || noDays || cronInvalid} onClick={() => void save()}>
           Save
         </button>
       </div>

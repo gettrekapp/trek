@@ -8,6 +8,7 @@ import { getBackend } from '../backend'
 import { useFeatures } from '../useFeatures'
 import { localTimeZone } from '../workflowGraph'
 import { useTicketStatuses } from './useTicketStatuses'
+import { WorkflowInputFields } from './WorkflowInputFields'
 import {
   PR_EVENT_LABEL,
   SAMPLE_TASK_ID,
@@ -335,53 +336,7 @@ export function WorkflowRunDialog({ workflow, worktreePath, initialError, onClos
             )}
           </fieldset>
         )}
-        {workflow.inputs.map((d) => {
-          const id = `workflow-input-${d.key}`
-          const why = errors[d.key]
-          const value = form[d.key]
-          const described = why ? `${id}-error` : undefined
-          return (
-            <div key={d.key} className="workflow-run-field">
-              <label htmlFor={id}>
-                {d.label}
-                {d.required && (
-                  <span className="workflow-required" aria-label="required">
-                    {' '}
-                    *
-                  </span>
-                )}
-              </label>
-              {d.type === 'boolean' ? (
-                <input id={id} type="checkbox" checked={value === true} onChange={(e) => set(d.key, e.target.checked)} />
-              ) : d.type === 'enum' ? (
-                <select id={id} value={typeof value === 'string' ? value : ''} aria-invalid={why ? true : undefined} aria-describedby={described} onChange={(e) => set(d.key, e.target.value)}>
-                  <option value="">{d.required ? 'Choose…' : 'None'}</option>
-                  {(d.options ?? []).map((o) => (
-                    <option key={o} value={o}>
-                      {o}
-                    </option>
-                  ))}
-                </select>
-              ) : (
-                // A number as text: a number input hides what it can't parse (an empty value), so runInputsFrom could not say why
-                <input
-                  id={id}
-                  type="text"
-                  inputMode={d.type === 'number' ? 'decimal' : undefined}
-                  value={typeof value === 'string' ? value : ''}
-                  aria-invalid={why ? true : undefined}
-                  aria-describedby={described}
-                  onChange={(e) => set(d.key, e.target.value)}
-                />
-              )}
-              {why && (
-                <span id={described} className="error-text">
-                  {why}
-                </span>
-              )}
-            </div>
-          )
-        })}
+        <WorkflowInputFields inputs={workflow.inputs} form={form} errors={errors} onChange={set} />
         {features.workflowStepApproval && (
           <label className="workflow-check">
             <input type="checkbox" checked={stepApproval} onChange={(e) => setStepApproval(e.target.checked)} />

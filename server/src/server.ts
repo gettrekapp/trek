@@ -340,6 +340,8 @@ export function startServer(
         onDecisionsChange: () => sessions.refreshAttention()
       })
     : undefined
+  // Workflow automations start their runs through the engine
+  automations.setWorkflows(workflows)
   if (workflows) {
     // Agent steps wait on their sessions' status; a session closed, or stopped by Trek, has ended. W6b: Promote steps
     // waiting for a main checkout look again when a worktree of its repository changes

@@ -22,7 +22,7 @@ import { dispatchV2, type V2Context } from '../v2.ts'
 import { describeWorktree, resolveWorktree } from './describe.ts'
 import { describeTask, listTasks, resolveTask, taskSaveInput } from './tasks.ts'
 import { findTask, requireTasksOn } from '../tasks/model.ts'
-import { automationInput, describeAutomation, resolveAutomation } from './automations.ts'
+import { automationInput, describeAutomation, resolveAutomation, workflowChoiceInput } from './automations.ts'
 import type { AutomationScheduler } from '../automations/scheduler.ts'
 import type { WorkflowEngine } from '../workflows/engine.ts'
 import type { WorkflowRunStore } from '../workflows/runStore.ts'
@@ -571,13 +571,13 @@ export function coreTools(agentIds: readonly string[], mcpAgentIds: readonly str
     {
       name: 'list_automations',
       description:
-        "List the project's automations: scheduled prompts that each run unattended in their own Global session (the run tab, which the user sees as the automation's console on the Automations page), started anew on every run. Each has id, name, prompt, cron, timezone, enabled, llm (absent: the project's Global agent), nextRun (absent when disabled), missed (slots that passed while the server could not run them, waiting for the user's answer), runSession (its run tab's terminalId and status, once it has run) and history (its runs, newest first, at most 20: at, trigger, outcome, error).",
+        "List the project's automations: scheduled prompts that each run unattended in their own Global session (the run tab, which the user sees as the automation's console on the Automations page), started anew on every run, or scheduled runs of a Run by hand workflow. Each has id, name, prompt (a prompt automation) or workflow (one that runs a workflow: its id, name (null once deleted), worktree branch and inputs), cron, timezone, enabled, llm (absent: the project's Global agent), nextRun (absent when disabled), missed (slots that passed while the server could not run them, waiting for the user's answer), runSession (its run tab's terminalId and status, once it has run) and history (its runs, newest first, at most 20: at, trigger, outcome, workflowRunId (a workflow run it started; follow it with get_workflow_run), error).",
       inputSchema: { type: 'object', properties: {} }
     },
     {
       name: 'save_automation',
       description:
-        'Create an automation, or update the one `automation` names. An update changes only the arguments you pass. Without `automation` it always creates (names are not unique) and needs name, prompt and cron. To turn one on or off, pass automation and enabled. A schedule change or a re-enable restarts its clock: nothing counts as missed. Returns the saved automation in the same shape as a list_automations entry.',
+        'Create an automation, or update the one `automation` names. An update changes only the arguments you pass. Without `automation` it always creates (names are not unique) and needs name, cron and either prompt (an agent runs it in the run tab) or workflow (each run starts a run of that Run by hand workflow instead, with no agent session). To turn one on or off, pass automation and enabled. A schedule change or a re-enable restarts its clock: nothing counts as missed. Returns the saved automation in the same shape as a list_automations entry.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -590,9 +590,19 @@ export function coreTools(agentIds: readonly string[], mcpAgentIds: readonly str
           },
           timezone: { type: 'string', description: "IANA timezone the cron is read in, e.g. America/New_York. Defaults to the server machine's timezone when creating." },
           enabled: { type: 'boolean', description: 'Whether it runs on schedule. Defaults to true when creating.' },
+          workflow: {
+            type: ['string', 'null'],
+            description: "A Run by hand workflow (id or name, as list_workflows returns them) each run starts instead of sending a prompt; null makes it a prompt automation again (pass prompt then)."
+          },
+          worktreeId: {
+            type: ['string', 'null'],
+            description: "With workflow: the worktree its runs go on, an id from list_worktrees (its path or branch works too). Kept as that worktree's branch: each run goes on the worktree that has it checked out then. Needed unless the workflow allows runs without a worktree; null for none."
+          },
+          inputs: { type: ['object', 'null'], description: "With workflow: its inputs by name, as list_workflows lists them; checked now, and again on each run" },
+          terminalId: { type: 'string', description: "Value of $TREK_TERMINAL_ID. A session one of a workflow's runs started can't make an automation that runs that workflow." },
           llm: {
             type: ['object', 'null'],
-            description: "Agent for its runs: { provider, model?, effort? }; it must be one that can use Trek's tools. null = the project's Global agent.",
+            description: "Agent for its runs (a prompt automation's): { provider, model?, effort? }; it must be one that can use Trek's tools. null = the project's Global agent.",
             properties: {
               ...LLM_PARAMS,
               // Only the agents automation.save takes: those that can use Trek's tools.
@@ -610,7 +620,7 @@ export function coreTools(agentIds: readonly string[], mcpAgentIds: readonly str
     {
       name: 'run_automation',
       description:
-        "Run an automation now, in its run tab, whatever its schedule and whether or not it is enabled. Returns the run tab's terminalId: follow the run with wait_for_sessions and read_terminal. Fails while the tab is still busy with the previous run. The run is recorded in the automation's history. Pass your $TREK_TERMINAL_ID as terminalId: a run cannot start its own automation again, since that would end the session asking.",
+        "Run an automation now, in its run tab, whatever its schedule and whether or not it is enabled. Returns the run tab's terminalId: follow the run with wait_for_sessions and read_terminal. Fails while the tab is still busy with the previous run. An automation that runs a workflow starts a run of it instead and returns { workflowRunId }: follow it with get_workflow_run. The run is recorded in the automation's history. Pass your $TREK_TERMINAL_ID as terminalId: a run cannot start its own automation again, since that would end the session asking, nor a workflow one of whose runs started this session.",
       inputSchema: {
         type: 'object',
         properties: {
@@ -784,7 +794,7 @@ export function coreTools(agentIds: readonly string[], mcpAgentIds: readonly str
 export const MCP_TOOLS: ToolDefinition[] = coreTools([], [])
 
 export const MCP_INSTRUCTIONS =
-  "Controls this Trek project on the Trek server; every tool acts on this project only. Each git worktree can run agent sessions (Claude, Codex, Gemini, Grok or a local model); use list_worktrees to see them, create_worktree to add one, start_session/send_prompt to delegate work or run a skill in a worktree (list_session_types for specialised session types such as reviews), and wait_for_sessions and read_terminal to follow progress; rename_session labels a session, mark_session_complete marks its work finished, and restart_session brings back one whose agent exited. The set_worktree_* tools record a branch's workflow tag, custom tags, note, ticket and pull request (pass reason and your $TREK_TERMINAL_ID so the worktree's history says why and who; get_worktree_history reads it, and get_project_history reads the whole project's history: worktrees, automations, workflows, tasks and sessions), get_pull_request reads that pull request's state, checks and reviews now, and watch_pull_request has the server follow them and its merge state. get_review_comments reads the draft line comments on a worktree's changes (the user's and agents'); add_review_comment leaves one under a line of the diff for the user to read in the Changes tab, and remove_review_comment takes back one an agent wrote. get_stack/start_stack/stop_stack/read_stack_log run a worktree's dev stack on the server's machine. promote_to_primary asks the user to check a worktree's branch out in the main checkout (they confirm in a Trek window). list_automations, save_automation, delete_automation and run_automation manage the project's automations (scheduled prompts that run unattended in their own Global session, shown as the automation's console on the Automations page); a run can be followed with wait_for_sessions and read_terminal. A session can find itself with get_current_session, passing its $TREK_TERMINAL_ID; get_selected_worktree says which worktree and session the user is looking at, and focus_session shows them one. list_tasks, get_task, save_task, complete_task and archive_task read and edit the project's task list (the user's to-dos on the Tasks page): help the user define a task with save_task, and mark one done with complete_task when its work is finished. list_workflows, list_workflow_runs and get_workflow_run read the project's workflows (no-code processes on the Workflows page) and follow their runs; run_workflow starts a Run by hand workflow, cancel_workflow_run cancels a run, and answer_workflow_decision answers the Request decision a run waits on; get_workflow, save_workflow and delete_workflow build and change them (describe_workflow_steps has the step kinds; a workflow an agent creates is stored off until the user turns it on). Pass your $TREK_TERMINAL_ID to run_workflow, cancel_workflow_run, answer_workflow_decision, save_workflow and delete_workflow: a run's own session can't start, change or delete its workflow, or cancel or answer its run. A session a workflow started for a review or check reports each thing it finds with report_finding. Any session that stops to ask the user to make a decision should call request_decision so Trek flags it."
+  "Controls this Trek project on the Trek server; every tool acts on this project only. Each git worktree can run agent sessions (Claude, Codex, Gemini, Grok or a local model); use list_worktrees to see them, create_worktree to add one, start_session/send_prompt to delegate work or run a skill in a worktree (list_session_types for specialised session types such as reviews), and wait_for_sessions and read_terminal to follow progress; rename_session labels a session, mark_session_complete marks its work finished, and restart_session brings back one whose agent exited. The set_worktree_* tools record a branch's workflow tag, custom tags, note, ticket and pull request (pass reason and your $TREK_TERMINAL_ID so the worktree's history says why and who; get_worktree_history reads it, and get_project_history reads the whole project's history: worktrees, automations, workflows, tasks and sessions), get_pull_request reads that pull request's state, checks and reviews now, and watch_pull_request has the server follow them and its merge state. get_review_comments reads the draft line comments on a worktree's changes (the user's and agents'); add_review_comment leaves one under a line of the diff for the user to read in the Changes tab, and remove_review_comment takes back one an agent wrote. get_stack/start_stack/stop_stack/read_stack_log run a worktree's dev stack on the server's machine. promote_to_primary asks the user to check a worktree's branch out in the main checkout (they confirm in a Trek window). list_automations, save_automation, delete_automation and run_automation manage the project's automations (scheduled prompts that run unattended in their own Global session, shown as the automation's console on the Automations page, or scheduled runs of a Run by hand workflow); a run can be followed with wait_for_sessions and read_terminal (a workflow run with get_workflow_run). A session can find itself with get_current_session, passing its $TREK_TERMINAL_ID; get_selected_worktree says which worktree and session the user is looking at, and focus_session shows them one. list_tasks, get_task, save_task, complete_task and archive_task read and edit the project's task list (the user's to-dos on the Tasks page): help the user define a task with save_task, and mark one done with complete_task when its work is finished. list_workflows, list_workflow_runs and get_workflow_run read the project's workflows (no-code processes on the Workflows page) and follow their runs; run_workflow starts a Run by hand workflow, cancel_workflow_run cancels a run, and answer_workflow_decision answers the Request decision a run waits on; get_workflow, save_workflow and delete_workflow build and change them (describe_workflow_steps has the step kinds; a workflow an agent creates is stored off until the user turns it on). Pass your $TREK_TERMINAL_ID to run_workflow, cancel_workflow_run, answer_workflow_decision, save_workflow and delete_workflow: a run's own session can't start, change or delete its workflow, or cancel or answer its run. A session a workflow started for a review or check reports each thing it finds with report_finding. Any session that stops to ask the user to make a decision should call request_decision so Trek flags it."
 
 export interface ToolDeps {
   /** The worktree history: what the tools change is recorded as theirs */
@@ -1624,7 +1634,26 @@ export function createToolCaller(deps: ToolDeps): (projectId: string) => ToolCal
       save_automation: async (args, project) => {
         const at = scheduler().now()
         const existing = args.automation === undefined || args.automation === null ? undefined : resolveAutomation(project, args.automation)
-        const input = automationInput(existing, args, Intl.DateTimeFormat().resolvedOptions().timeZone)
+        // The workflow and worktree by id, name, path or branch; the worktree is kept as its repository and branch
+        const wf = args.workflow === undefined ? undefined : args.workflow === null ? null : resolveWorkflow(project, args.workflow).id
+        let worktree: { repoId: string; branch: string } | null | undefined
+        if (args.worktreeId === null) worktree = null
+        else if (args.worktreeId !== undefined) {
+          if (typeof args.worktreeId !== 'string' || !args.worktreeId.trim()) throw bad('worktreeId must be a worktree id, path or branch')
+          const found = resolveWorktree(project, args.worktreeId.trim())
+          if (!found.worktree.branch) throw bad('that worktree has no branch checked out')
+          worktree = { repoId: found.repo.id, branch: found.worktree.branch }
+        }
+        if (args.inputs !== undefined && args.inputs !== null && (typeof args.inputs !== 'object' || Array.isArray(args.inputs))) throw bad('inputs must be an object')
+        const choice = workflowChoiceInput(existing?.workflow, { workflowId: wf, worktree, inputs: args.inputs as Record<string, unknown> | null | undefined })
+        // A workflow's own runs can't schedule it (save_workflow's and run_workflow's loop guard): its scheduled runs would
+        // carry no chain back to the run that made them
+        if (choice) {
+          const target = project.workflows?.find((w) => w.id === choice.workflowId)
+          if (target) notOwnChain(sessionContext(project, strArg(args.terminalId, 'terminalId')), project, target)
+        }
+        const { workflow: _w, worktreeId: _t, inputs: _i, terminalId: _tid, ...rest } = args
+        const input = automationInput(existing, { ...rest, ...(choice !== undefined ? { workflow: choice } : {}) }, Intl.DateTimeFormat().resolvedOptions().timeZone)
         const { id } = (await v2('automation.save', { automation: input })) as { id: string }
         const fresh = deps.projects.require(projectId)
         const saved = fresh.automations?.find((a) => a.id === id)
@@ -1649,9 +1678,14 @@ export function createToolCaller(deps: ToolDeps): (projectId: string) => ToolCal
         if (caller && runTab?.id === caller) {
           throw codedError('CONFLICT', `${automation.name} can't run itself again: that would end this session. It runs again on its schedule, or another session can run it`)
         }
+        // A workflow automation's run is refused where run_workflow would refuse it: from one of that workflow's runs
+        if (automation.workflow) {
+          const workflow = project.workflows?.find((w) => w.id === automation.workflow!.workflowId)
+          if (workflow) notOwnChain(sessionContext(project, caller), project, workflow)
+        }
         // The run's history entry names the calling session and its reason.
-        const { sessionId } = (await v2('automation.runNow', { automationId: automation.id }, attributionOf(args, project))) as { sessionId: string }
-        return { terminalId: sessionId }
+        const result = (await v2('automation.runNow', { automationId: automation.id }, attributionOf(args, project))) as { sessionId?: string; workflowRunId?: string }
+        return result.workflowRunId !== undefined ? { workflowRunId: result.workflowRunId } : { terminalId: result.sessionId }
       },
 
       list_tasks: (args, project) => {

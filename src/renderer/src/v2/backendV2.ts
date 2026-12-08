@@ -965,9 +965,11 @@ export function createV2Backend(deps: V2BackendDeps): WindowBackend {
       },
       runNow: async (automationId) => {
         const { result, rev } = await requestWithRev('automation.runNow', { projectId, automationId })
+        // A workflow automation's run: the caller shows it on the Workflows page
+        if (typeof result.workflowRunId === 'string') return { workflowRunId: result.workflowRunId }
         // Wait for the run's tab so the caller can focus it.
         await deps.whenProjected(() => deps.state().terminals[result.sessionId], rev)
-        return result.sessionId
+        return { sessionId: result.sessionId }
       },
       resolveMissed: async (run, dismiss) => {
         const { started } = await request('automation.resolveMissed', { projectId, run, dismiss })
