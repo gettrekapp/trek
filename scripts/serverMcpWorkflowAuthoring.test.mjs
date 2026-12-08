@@ -66,7 +66,7 @@ test('describeWorkflowFull: the definition as stored, problems in full, times IS
   const out = describeWorkflowFull(w, project())
   assert.deepEqual(out, {
     id: 'w1', version: 3, name: 'Tidy', description: '', enabled: true, trigger: 'manual',
-    inputs: [], nodes: w.nodes, edges: w.edges, settings: { concurrency: 'queue' }, problems: [],
+    inputs: [], nodes: w.nodes, edges: w.edges, settings: { concurrency: 'queue' }, notes: [], frames: [], problems: [],
     lastRun: { id: 'r1', status: 'succeeded', startedAt: '2026-12-07T09:00:00.000Z' }
   })
 })
@@ -166,4 +166,14 @@ test('prepareDraft: a non-boolean enabled is forced and reported; a numeric edge
   assert.equal(r.draft.enabled, false)
   assert.equal(r.askedOther, true)
   assert.equal(r.draft.edges[0].id, 5)
+})
+
+test('describeWorkflowFull returns notes and frames ([] when none); prepareDraft leaves absent ones absent', () => {
+  const notes = [{ id: 'n1', position: { x: 0, y: 0 }, size: { w: 200, h: 120 }, text: 'x', color: 'yellow' }]
+  const w = wf({ notes })
+  const out = describeWorkflowFull(w, project())
+  assert.deepEqual([out.notes, out.frames], [notes, []])
+  const { draft } = prepareDraft({ name: 'Tidy', nodes: w.nodes, edges: w.edges }, w)
+  assert.equal('notes' in draft, false)
+  assert.deepEqual(prepareDraft({ name: 'Tidy', nodes: w.nodes, edges: w.edges, notes: [] }, w).draft.notes, [])
 })
