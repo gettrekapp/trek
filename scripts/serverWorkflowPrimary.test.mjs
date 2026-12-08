@@ -8,7 +8,7 @@ import { join } from 'node:path'
 import { TopicHub } from '../server/src/topicHub.ts'
 import { ProjectState } from '../server/src/projects/state.ts'
 import { WorkflowRunStore } from '../server/src/workflows/runStore.ts'
-import { WorkflowEngine, addRunNote, primaryPosition } from '../server/src/workflows/engine.ts'
+import { WorkflowEngine, addRunNote, queuePosition } from '../server/src/workflows/engine.ts'
 import { NODE_HANDLERS } from '../server/src/workflows/nodes.ts'
 import { describeRun } from '../server/src/mcp/workflows.ts'
 
@@ -241,7 +241,7 @@ test('the queue: the oldest waiting run goes first; a new run queues behind the 
   await s.tick(1)
   const b = s.start(OTHER)
   await until(() => s.run(b).wait?.kind === 'primary', 'B waits')
-  assert.deepEqual([primaryPosition(s.run(a), s.runs.active()), primaryPosition(s.run(b), s.runs.active())], [1, 2])
+  assert.deepEqual([queuePosition(s.run(a), s.runs.active()), queuePosition(s.run(b), s.runs.active())], [1, 2])
   // Free now, but nothing has looked yet: C tries at once, can't claim (A and B are ahead) and waits; its wait's own
   // look at the queue then wakes A, the first in line
   s.git.main = 'main'
@@ -252,8 +252,8 @@ test('the queue: the oldest waiting run goes first; a new run queues behind the 
   await until(() => s.run(a).wait?.kind === 'decision', 'A takes it')
   assert.equal(s.run(a).primary.branch, 'x')
   assert.deepEqual([s.run(b).wait?.kind, s.run(c).wait?.kind], ['primary', 'primary'])
-  assert.deepEqual([primaryPosition(s.run(b), s.runs.active()), primaryPosition(s.run(c), s.runs.active())], [1, 2])
-  assert.equal(primaryPosition(s.run(a), s.runs.active()), undefined)
+  assert.deepEqual([queuePosition(s.run(b), s.runs.active()), queuePosition(s.run(c), s.runs.active())], [1, 2])
+  assert.equal(queuePosition(s.run(a), s.runs.active()), undefined)
   assert.deepEqual(s.git.promotes.map(([w]) => w), ['wt1'])
 })
 
@@ -337,10 +337,10 @@ test('a cancelled waiting run leaves the queue: the next one takes the main chec
   await s.tick(1)
   const b = s.start(OTHER)
   await until(() => s.run(b).wait?.kind === 'primary', 'B waits')
-  assert.equal(primaryPosition(s.run(b), s.runs.active()), 2)
+  assert.equal(queuePosition(s.run(b), s.runs.active()), 2)
   s.engine.cancel('p1', a)
   assert.equal(s.run(a).status, 'cancelled')
-  assert.equal(primaryPosition(s.run(b), s.runs.active()), 1)
+  assert.equal(queuePosition(s.run(b), s.runs.active()), 1)
   s.git.main = 'main'
   await s.engine.onWorktreeChange('p1', 'r1')
   await until(() => s.run(b).wait?.kind === 'decision', 'B takes it')
@@ -456,7 +456,7 @@ test('two repositories have their own queues: a wait or a promote in flight on o
   const b = await s.engine.settled('p1', s.start({ repositoryId: 'r2', worktreeId: 'wt3' }))
   assert.equal(b.wait?.kind, 'decision', 'B took r2 at once')
   assert.equal(b.primary.repositoryId, 'r2')
-  assert.equal(primaryPosition(s.run(a), s.runs.active()), 1)
+  assert.equal(queuePosition(s.run(a), s.runs.active()), 1)
   // A promote in flight on r1 (A woken) doesn't stop a run on r2 either
   const t = setup([line([node('pr', 'action.promote'), ask()])])
   const g = gate()
@@ -582,7 +582,7 @@ test('a woken run whose own look says busy goes back in line, still first, witho
   const run = s.run(a)
   assert.deepEqual(run.wait, { kind: 'primary', repositoryId: 'r1', queuedAt: 1000, timeoutAt: 301_000 })
   assert.equal(run.steps.length, 2)
-  assert.equal(primaryPosition(run, s.runs.active()), 1)
+  assert.equal(queuePosition(run, s.runs.active()), 1)
   await s.tick(10_000)
   await until(() => s.run(a).wait?.kind === 'decision', 'the poll wakes it')
 })

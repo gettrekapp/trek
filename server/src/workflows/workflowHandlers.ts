@@ -13,7 +13,7 @@ import type { V2Context } from '../v2.ts'
 import { decideAvailability } from './decideStatus.ts'
 import { ticketSearchProviders, ticketStatuses } from './ticketWrites.ts'
 import { branchTicket } from './ticketWatch.ts'
-import { primaryPosition, summaryOf, type WorkflowEngine } from './engine.ts'
+import { queuePosition, summaryOf, type WorkflowEngine } from './engine.ts'
 import { checkWorkflowInput, deleteWorkflow, findWorkflow, saveWorkflow } from './model.ts'
 import { isActive, type WorkflowRunStore } from './runStore.ts'
 
@@ -207,7 +207,7 @@ export const workflowHandlers: Record<string, Handler> = {
     if (!run) throw codedError('NOT_FOUND', `No workflow run with id "${runId}"`)
     // W6b: a run waiting for a main checkout says its place in line (never stored: runs.get returns a copy)
     if (run.status === 'waiting' && run.wait?.kind === 'primary') {
-      const position = primaryPosition(run, runs.active())
+      const position = queuePosition(run, runs.active())
       if (position !== undefined) run.wait.position = position
     }
     return { run }
