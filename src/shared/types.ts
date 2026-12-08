@@ -536,6 +536,12 @@ export interface ChangedFile {
   tooLarge?: boolean
   /** Untracked file that could not be read (e.g. permissions); no line counts */
   unreadable?: boolean
+  /**
+   * It has staged, unstaged or untracked work against HEAD that `worktree.discard` can throw
+   * away: every file of the uncommitted source, those of the branch that have some; never a
+   * commit's. Absent from servers older than discard.
+   */
+  uncommitted?: boolean
 }
 
 /**

@@ -556,6 +556,14 @@ export interface MethodParamsV2 {
   /** A fresh `git status --porcelain` of the worktree (the status poll's `dirty` may be up to 30 s old) */
   'worktree.dirty': WorktreeRef
   /**
+   * Throws away uncommitted work (ignored files stay). `paths` (at most 100, relative, literal;
+   * a rename's old name too): those files go back to HEAD, staged and unstaged, and untracked ones
+   * are deleted with the folders they leave empty. Without: every change against HEAD and every
+   * untracked file and folder (`git clean -fd`). Refused while the repository is being promoted.
+   * Files the Changes tab can offer it for carry `uncommitted`.
+   */
+  'worktree.discard': WorktreeRef & { paths?: string[] }
+  /**
    * 5e: a worktree's branch into the main checkout (which must be clean), its uncommitted work
    * carried, the worktree removed last; its Claude and Local sessions move and resume there.
    * `dryRun` answers the plan. One request: any failure before the commitment puts everything back.
@@ -869,6 +877,7 @@ export interface MethodResultsV2 {
   'worktree.diff': Record<string, string>
   /** null when git cannot read the worktree's status */
   'worktree.dirty': boolean | null
+  'worktree.discard': null
   'worktree.promote': PromotePlan | PromoteResult
   'worktree.demote': PromotePlan | PromoteResult
   'promote.answer': { accepted: boolean }

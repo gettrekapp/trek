@@ -871,7 +871,10 @@ export function createV2Backend(deps: V2BackendDeps): WindowBackend {
       push: async (loc) => {
         await request('worktree.push', { projectId, worktreeId: worktreeAt(loc.path), setUpstream: true })
       },
-      dirty: async (loc) => request('worktree.dirty', { projectId, worktreeId: worktreeAt(loc.path) })
+      dirty: async (loc) => request('worktree.dirty', { projectId, worktreeId: worktreeAt(loc.path) }),
+      discard: async (loc, paths) => {
+        await request('worktree.discard', { projectId, worktreeId: worktreeAt(loc.path), ...(paths ? { paths } : {}) })
+      }
     },
     // Every path the server needs it finds itself, from the ids: a worktree by the store's path,
     // a repository by its id. Nothing else of this machine's goes over.

@@ -442,6 +442,18 @@ export const worktreeHandlers: Record<string, Handler> = {
     return viaGit(() => gitService.worktreeCommits(worktree.path))
   },
 
+  // Throws away uncommitted work: the files of `paths`, or all of it.
+  'worktree.discard': async (p, ctx) => {
+    const paths = checkDiffPaths(p.paths)
+    const outside = paths?.find((path) => !gitService.isWorktreeRelative(path))
+    if (outside !== undefined) throw bad(`not a path inside the worktree: ${outside}`)
+    const { repo, worktree } = present(ctx, p)
+    assertNotPromoting(repo.path)
+    await viaGit(() => gitService.discardChanges(worktree.path, paths))
+    await ctx.poller.refresh(repo.path, { status: true })
+    return null
+  },
+
   // A delete's fresh check before it destroys a worktree's dev stack or VM (the poll's `dirty` can be 30 s old).
   'worktree.dirty': async (p, ctx) => {
     const { worktree } = present(ctx, p)

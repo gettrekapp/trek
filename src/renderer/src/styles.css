@@ -2940,6 +2940,53 @@ body.resizing-col {
   white-space: nowrap;
 }
 
+.changes-header-end {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+/* Discard: quiet until armed, then red until the confirming click */
+.changes-discard {
+  flex: none;
+  height: 20px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 400;
+  cursor: pointer;
+}
+
+.changes-discard:hover:not(:disabled) {
+  color: var(--text);
+}
+
+.changes-discard.armed {
+  border-color: var(--danger);
+  background: var(--danger);
+  color: #111;
+}
+
+.changes-discard:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.changes-discard-file {
+  padding: 0 6px;
+  opacity: 0.5;
+}
+
+.changes-file-row:hover .changes-discard-file,
+.changes-discard-file:focus-visible,
+.changes-discard-file.armed {
+  opacity: 1;
+}
+
 .changes-counts .add {
   color: var(--done-soft);
 }

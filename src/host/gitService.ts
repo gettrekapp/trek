@@ -1160,14 +1160,112 @@ export async function worktreeChanges(path: string, source: ChangesSource = { ki
   const tracked = parseDiffRawNumstat(
     await git(path, ['--no-optional-locks', 'diff', '-M', '-z', '--raw', '--numstat', ...rangeArgs(range), '--'])
   )
-  const untracked = range.untracked
-    ? await mapLimit(await untrackedPaths(path), UNTRACKED_CONCURRENCY, (p) => untrackedFile(path, p))
-    : []
+  const untrackedList = range.untracked ? await untrackedPaths(path) : []
+  const untracked = await mapLimit(untrackedList, UNTRACKED_CONCURRENCY, (p) => untrackedFile(path, p))
   const base = range.base
   const files = mergeChangedFiles(tracked, untracked).sort((a, b) =>
     a.path < b.path ? -1 : a.path > b.path ? 1 : 0
   )
+  // Which of them hold uncommitted work, so the Changes tab can offer to discard it.
+  if (source.kind === 'uncommitted') {
+    for (const file of files) file.uncommitted = true
+  } else if (source.kind === 'branch' && files.length > 0) {
+    const dirty = new Set([...(await headChangedPaths(path)), ...untrackedList])
+    for (const file of files) {
+      if (dirty.has(file.path) || (file.oldPath !== undefined && dirty.has(file.oldPath))) file.uncommitted = true
+    }
+  }
   return { base, files }
+}
+
+/** Whether the worktree has a commit checked out (false before the first commit). */
+async function hasHead(path: string): Promise<boolean> {
+  try {
+    await git(path, ['rev-parse', '--verify', '--quiet', 'HEAD'])
+    return true
+  } catch {
+    return false
+  }
+}
+
+/**
+ * The tracked paths whose staged or unstaged state differs from HEAD (a rename as both its
+ * names), or only those of `only`; every path in the index before the first commit.
+ */
+async function headChangedPaths(path: string, only?: readonly string[]): Promise<string[]> {
+  const spec = only ? ['--', ...only] : ['--']
+  const out = (await hasHead(path))
+    ? await git(path, ['--literal-pathspecs', '--no-optional-locks', 'diff', '--name-only', '--no-renames', '-z', 'HEAD', ...spec])
+    : await git(path, ['--literal-pathspecs', '--no-optional-locks', 'ls-files', '--cached', '-z', ...spec])
+  // A pathspec matches a folder's files too: only the paths asked for are kept.
+  const asked = only ? new Set(only) : null
+  return out.split('\0').filter((p) => p && (!asked || asked.has(p)))
+}
+
+/** Whether a path is relative and stays in the worktree: not empty, not absolute, no `..` part. */
+export function isWorktreeRelative(path: string): boolean {
+  return !(path === '' || path.includes('\0') || isAbsolute(path) || win32.isAbsolute(path) || path.split(/[\\/]/).includes('..'))
+}
+
+function assertWorktreeRelative(path: string): void {
+  if (!isWorktreeRelative(path)) throw new Error(`Not a path inside the worktree: ${path}`)
+}
+
+/** Removes the folders `file` sat in that are now empty, up to (never including) the worktree. */
+async function pruneEmptyParents(worktreePath: string, file: string): Promise<void> {
+  let dir = dirname(join(worktreePath, file))
+  while (isInside(worktreePath, dir) && !samePath(worktreePath, dir)) {
+    try {
+      await rmdir(dir)
+    } catch {
+      return // not empty, or gone
+    }
+    dir = dirname(dir)
+  }
+}
+
+/**
+ * Throws away uncommitted work; ignored files always stay. With `paths` (each relative to the
+ * worktree and matched exactly: never a pattern, a folder names none of its files; give a
+ * rename's old name too): untracked ones are deleted with the folders they leave empty, then the
+ * tracked ones go back to HEAD, staged and unstaged, a file HEAD lacks deleted. A tracked file
+ * whose name is now a folder that still holds files is refused, nothing of it touched. Without: every tracked file goes back to HEAD and every
+ * untracked file and folder goes (`git clean -fd`). Before the first commit tracked files go
+ * back to nothing: they are unstaged and deleted.
+ */
+export async function discardChanges(path: string, paths?: readonly string[]): Promise<void> {
+  if (!paths) {
+    const tracked = await headChangedPaths(path)
+    if (tracked.length > 0) await restoreTracked(path, tracked)
+    await git(path, ['clean', '-f', '-d', '-q'])
+    return
+  }
+  for (const p of paths) assertWorktreeRelative(p)
+  if (paths.length === 0) return
+  // Untracked files first: a tracked file whose name is now a folder of them comes back only
+  // once that folder is gone.
+  const untracked = await untrackedPaths(path, new Set(paths))
+  if (untracked.length > 0) {
+    await git(path, ['--literal-pathspecs', 'clean', '-f', '-q', '--', ...untracked])
+    for (const p of untracked) await pruneEmptyParents(path, p)
+  }
+  const tracked = await headChangedPaths(path, paths)
+  // Restoring a file over a folder would delete what is still in it, files not asked for.
+  for (const p of tracked) {
+    const stats = await lstat(join(path, p)).catch(() => null)
+    if (stats?.isDirectory()) throw new Error(`${p} is now a folder with files in it: discard or move those first`)
+  }
+  if (tracked.length > 0) await restoreTracked(path, tracked)
+}
+
+/** `tracked` back to HEAD, staged and unstaged; before the first commit, unstaged and deleted. */
+async function restoreTracked(path: string, tracked: readonly string[]): Promise<void> {
+  if (await hasHead(path)) {
+    await git(path, ['--literal-pathspecs', 'restore', '--source=HEAD', '--staged', '--worktree', '--', ...tracked])
+  } else {
+    await git(path, ['--literal-pathspecs', 'rm', '-q', '-f', '--cached', '--', ...tracked])
+    await Promise.all(tracked.map((p) => rm(join(path, p), { force: true })))
+  }
 }
 
 /** Flags that pin the patch format regardless of the user's git config. */

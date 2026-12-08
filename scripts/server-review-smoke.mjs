@@ -435,6 +435,37 @@ try {
   check('Discard, confirmed, clears the draft on the server', await until(draft, null), null)
   check('and the bar goes', await until(() => panel.locator('.review-bar').count(), 0), 0)
 
+  // ---- 10. Discarding uncommitted changes -------------------------------------------------------------
+
+  await kind.selectOption('branch')
+  await until(shownFiles, ['a.txt', 'b.txt', 'c.txt'])
+  const discardOf = (path) => fileBox(path).locator('.changes-discard-file')
+  check('on the branch, only files with uncommitted work offer Discard', await until(async () => [await discardOf('a.txt').count(), await discardOf('b.txt').count(), await discardOf('c.txt').count()], [0, 1, 1]), [0, 1, 1])
+  await fileBox('c.txt').locator('.changes-file-row').hover()
+  const chevron = await fileBox('c.txt').locator('.changes-chevron').textContent()
+  await discardOf('c.txt').click()
+  check("a file's Discard arms first; the file stays", [await discardOf('c.txt').textContent(), existsSync(join(worktree, 'c.txt'))], ['Discard?', true])
+  check('arming it does not fold or unfold the file', await fileBox('c.txt').locator('.changes-chevron').textContent(), chevron)
+  await discardOf('c.txt').click()
+  check('confirmed, the untracked file is deleted and leaves the list', await until(shownFiles, ['a.txt', 'b.txt']), ['a.txt', 'b.txt'])
+  check('on disk too', existsSync(join(worktree, 'c.txt')), false)
+
+  mkdirSync(join(worktree, 'tmp'))
+  writeFileSync(join(worktree, 'tmp', 'generated.txt'), 'g\n')
+  await until(shownFiles, ['a.txt', 'b.txt', 'tmp/generated.txt'])
+  const discardAll = panel.locator('.changes-discard-all')
+  await discardAll.click()
+  check('Discard all arms with the count', await discardAll.textContent(), 'Discard 2 files?')
+  // Written while armed, after the list was read (the poll is 5 s): not what the user confirmed.
+  writeFileSync(join(worktree, 'late.txt'), 'written while Discard all was armed\n')
+  await discardAll.click()
+  check('the edit is back to its commit and the untracked folder gone', await until(() => [readFileSync(join(worktree, 'b.txt'), 'utf8'), existsSync(join(worktree, 'tmp'))], ['b1\nb2\n', false]), ['b1\nb2\n', false])
+  check('a file not listed when it was confirmed stays', existsSync(join(worktree, 'late.txt')), true)
+  check('confirmed, the committed work and the late file are left (b.txt was added in a commit)', await until(shownFiles, ['a.txt', 'b.txt', 'late.txt']), ['a.txt', 'b.txt', 'late.txt'])
+  check('only the late file offers Discard now', [await discardOf('a.txt').count(), await discardOf('b.txt').count(), await discardOf('late.txt').count()], [0, 0, 1])
+  rmSync(join(worktree, 'late.txt'))
+  check('with nothing uncommitted, Discard all goes', await until(() => discardAll.count(), 0), 0)
+
   const held = await win.evaluate(() => [JSON.stringify(window.__store.getState()), document.documentElement.outerHTML].join('\n'))
   check("the renderer's store and page never hold the server token", held.includes(token), false)
   check('no error dialogs', (await app.evaluate(() => globalThis.__dialogs)).filter((d) => d.type === 'error'), [])
