@@ -48,7 +48,7 @@ export function AddWorktreeModal({ repoId, onClose }: Props): React.JSX.Element 
     // The picked worker went offline (or lost its clone, or was detached) while the dialog was open.
     if (fallback !== server) setServer(fallback)
   }, [fallback, server])
-  const workerPicked = choices.length > 0 && server !== 'auto' && server !== 'home'
+  const workerPicked = choices.length > 0 && fallback !== 'auto' && fallback !== 'home'
 
   useEffect(() => {
     let cancelled = false
@@ -92,7 +92,8 @@ export function AddWorktreeModal({ repoId, onClose }: Props): React.JSX.Element 
         repoId,
         branch,
         createBranch: !baseExisting,
-        ...(choices.length > 0 ? { server } : {})
+        // What the picker offers now (the effect that resets the pick lands a render later)
+        ...(choices.length > 0 ? { server: fallback } : {})
       })
       await addInstance({ path })
     } catch (err) {
@@ -190,7 +191,7 @@ export function AddWorktreeModal({ repoId, onClose }: Props): React.JSX.Element 
                 New worktrees are created next to that server&apos;s clone of the repository. New branches are cut
                 from origin&apos;s default branch.
               </p>
-            ) : choices.length > 0 && server === 'auto' ? (
+            ) : choices.length > 0 && fallback === 'auto' ? (
               <p className="muted">Auto picks the server with the fewest running agents, then the lowest load.</p>
             ) : (
               <p className="muted">
