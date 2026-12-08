@@ -201,15 +201,16 @@ export function WorkflowCanvas({ graph, problems, readOnly, visible, focus, onSe
   // selected with it); the members follow it here while it moves, and settle with it in one graph edit.
   const carry = useRef<{ frame: string; start: Spot; members: Map<string, Spot> } | null>(null)
   const onNodeDragStart = useCallback(
-    (_e: MouseEvent | TouchEvent, node: CanvasNode) => {
+    (_e: MouseEvent | TouchEvent, node: CanvasNode, dragged: CanvasNode[]) => {
       carry.current = null
       const b = boardIdOf(node.id)
       if (readOnly || b?.kind !== 'frame') return
-      // React Flow already moves what is selected along with the frame
-      const selected = new Set(flow.getNodes().filter((n) => n.selected).map((n) => n.id))
+      // React Flow already moves what it drags with the frame: the selection when the frame was selected,
+      // else the frame alone (whatever the selection said)
+      const moving = new Set(dragged.map((n) => n.id))
       const members = new Map<string, Spot>()
       for (const id of frameMembers(current.current, b.id, stepSizes())) {
-        if (selected.has(id)) continue
+        if (moving.has(id)) continue
         const n = flow.getNode(id)
         if (n) members.set(id, { ...n.position })
       }
