@@ -145,6 +145,11 @@ function checkValue(key: string, value: unknown, field: string, plugins?: Plugin
   }
 }
 
+/** One setting's value, checked as `project.updateSettings` checks it (`current`: the stored settings). Throws BAD_REQUEST. */
+export function checkSetting(key: string, value: unknown, field: string, plugins?: PluginSettingRules, current?: ProjectSettings): void {
+  checkValue(key, value, field, plugins, current)
+}
+
 /** A whole settings object (from an import). */
 export function validateSettings(value: unknown, field: string, plugins?: PluginSettingRules): ProjectSettings {
   if (!isRecord(value)) throw codedError('BAD_REQUEST', `${field} must be an object`)

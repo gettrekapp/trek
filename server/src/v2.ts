@@ -38,6 +38,9 @@ import type { TicketWatch } from './workflows/ticketWatch.ts'
 import type { TicketSearchWatch } from './workflows/ticketSearch.ts'
 import { reviewHandlers } from './review/reviewHandlers.ts'
 import { moveHandlers } from './move/moveHandlers.ts'
+import { bindHandlers } from './workers/bind.ts'
+import type { WorkerHub } from './workers/hub.ts'
+import { workerHandlers } from './workers/workerHandlers.ts'
 import { promoteHandlers } from './promote/promoteHandlers.ts'
 import { uiHandlers } from './ui/uiHandlers.ts'
 import type { UiSelections } from './ui/selections.ts'
@@ -151,6 +154,8 @@ export interface V2Context {
   attribution?: Attribution
   /** Core's activity feed (campsite part 2): a pull request linked */
   activity?: { emit(event: ActivityEvent): void }
+  /** Worker servers, home side: each project's links to its workers; without it `project.*Worker` answer NOT_FOUND */
+  workers?: WorkerHub
 }
 
 type Handler = (params: any, ctx: V2Context) => unknown
@@ -314,7 +319,7 @@ const handlers: Record<string, Handler> = {
   },
 
   'project.delete': (p, ctx) => {
-    const { id } = ctx.projects.require(p.projectId)
+    const { id, workers } = ctx.projects.require(p.projectId)
     ctx.projects.delete(id)
     ctx.history?.dropProject(id)
     // Its runs' running steps stop (a shell step's command is killed) before their file goes
@@ -326,6 +331,8 @@ const handlers: Record<string, Handler> = {
     // Only once the project is gone: a delete that fails leaves its sessions running.
     // The manager tracks its ptys itself, so the records are not needed for this.
     ctx.sessions.forgetProject(id)
+    // Its workers' links go, and their tokens with them (the workers keep theirs: see PROTOCOL.md).
+    ctx.workers?.deleteProject(id, (workers ?? []).map((w) => w.id))
     try {
       ctx.mcpAccess?.revoke(id)
     } catch (err) {
@@ -605,6 +612,8 @@ const handlers: Record<string, Handler> = {
   ...taskHandlers,
   ...reviewHandlers,
   ...moveHandlers,
+  ...bindHandlers,
+  ...workerHandlers,
   ...promoteHandlers,
   ...uiHandlers,
   ...historyHandlers,

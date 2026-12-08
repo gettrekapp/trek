@@ -1,0 +1,124 @@
+// scripts/workerOverlay.test.mjs — worker rows in the home project, and who owns each id.
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { decodePtyId, encodePtyId } from '../server/src/workers/ptyIds.ts'
+import { composeProject, ownershipIndex } from '../server/src/workers/overlay.ts'
+
+const session = (id, ptyId) => ({ id, title: id, llm: { provider: 'claude' }, status: 'idle', queue: [], ...(ptyId ? { ptyId } : {}) })
+const wt = (id, branch, extra = {}) => ({ id, name: branch, path: `/w/${branch}`, branch, isMain: false, loaded: false, sessions: [], ...extra })
+const home = () => ({
+  id: 'hp', name: 'Home', settings: {}, globalSessions: [],
+  repositories: [{ id: 'hr', name: 'r', path: '/h/r', branchData: {}, worktrees: [wt('hmain', 'main', { isMain: true }), wt('h1', 'feat-a')] }],
+  workers: [{ id: 'k1', url: 'ws://x', name: 'Box', accepting: true }]
+})
+const workerProject = () => ({
+  id: 'wp', name: 'Home · worker', settings: {}, globalSessions: [], workerOf: { serverId: 's', projectId: 'hp' },
+  repositories: [{ id: 'wr', name: 'r', path: '/k/r', branchData: { 'feat-b': { note: 'ignored' } }, worktrees: [
+    wt('kmain', 'main', { isMain: true }),
+    wt('k1w', 'feat-b', { loaded: true, sessions: [session('ks1', 'p9')] })
+  ] }]
+})
+
+test('pty ids: encode, decode, and a home id decodes to nothing', () => {
+  assert.equal(encodePtyId(3, 'abc'), 'w3:abc')
+  assert.deepEqual(decodePtyId('w3:abc'), { index: 3, ptyId: 'abc' })
+  assert.equal(decodePtyId('abc'), undefined)
+  assert.equal(decodePtyId('wx:abc'), undefined)
+  assert.deepEqual(decodePtyId('w12:a:b'), { index: 12, ptyId: 'a:b' })
+})
+
+test('composeProject appends worker rows to the matching repository, main checkouts left out', () => {
+  const out = composeProject(home(), [{ workerId: 'k1', name: 'Box', index: 1, project: workerProject(), offline: false, repoMap: { hr: 'wr' }, status: { state: 'connected' } }], undefined)
+  const rows = out.repositories[0].worktrees
+  assert.deepEqual(rows.map((w) => w.id), ['hmain', 'h1', 'k1w'])
+  assert.deepEqual(rows[2].server, { id: 'k1', name: 'Box' })
+  assert.equal(rows[2].sessions[0].ptyId, 'w1:p9')
+  assert.equal('serverOffline' in rows[2], false)
+  assert.deepEqual(out.repositories[0].branchData, {}, 'branch data is home’s only')
+  assert.deepEqual(out.workerStatus, { k1: { state: 'connected' } })
+})
+
+test('composeProject marks an offline worker’s rows, and leaves the input untouched', () => {
+  const input = home()
+  const before = structuredClone(input)
+  const out = composeProject(input, [{ workerId: 'k1', name: 'Box', index: 1, project: workerProject(), offline: true, repoMap: { hr: 'wr' }, status: { state: 'offline' } }], { runningAgents: 0, loadavg1: 1, cpus: 4 })
+  assert.equal(out.repositories[0].worktrees[2].serverOffline, true)
+  // No pty while offline: clients detach (a session with no pty) and attach again when it is back.
+  assert.equal('ptyId' in out.repositories[0].worktrees[2].sessions[0], false)
+  assert.deepEqual(out.homeLoad, { runningAgents: 0, loadavg1: 1, cpus: 4 })
+  assert.deepEqual(input, before)
+})
+
+test('composeProject with no workers returns the project as is (same object)', () => {
+  const p = { ...home(), workers: undefined }
+  assert.equal(composeProject(p, [], undefined), p)
+})
+
+test('composeProject skips a worker with no mirror yet and a repo the worker lacks', () => {
+  const out = composeProject(home(), [{ workerId: 'k1', name: 'Box', index: 1, project: null, offline: false, repoMap: {}, status: { state: 'connecting' } }], undefined)
+  assert.deepEqual(out.repositories[0].worktrees.map((w) => w.id), ['hmain', 'h1'])
+})
+
+test('ownershipIndex maps worker worktrees and sessions to their worker', () => {
+  const idx = ownershipIndex([{ workerId: 'k1', name: 'Box', index: 1, project: workerProject(), offline: false, repoMap: { hr: 'wr' }, status: { state: 'connected' } }])
+  assert.deepEqual(idx.worktrees.get('k1w'), { workerId: 'k1', repoId: 'wr', homeRepoId: 'hr' })
+  assert.equal(idx.sessions.get('ks1'), 'k1')
+  assert.equal(idx.worktrees.has('kmain'), false)
+  assert.equal(idx.worktrees.has('h1'), false)
+})
+
+const view = (over) => ({ workerId: 'k1', name: 'Box', index: 1, project: workerProject(), offline: false, repoMap: { hr: 'wr' }, status: { state: 'connected' }, ...over })
+
+test('a worker repo mapped by two home repos shows once, under the first; the index agrees', () => {
+  const h = home()
+  h.repositories.push({ id: 'hr2', name: 'r2', path: '/h/r2', branchData: {}, worktrees: [] })
+  const v = view({ repoMap: { hr: 'wr', hr2: 'wr' } })
+  const out = composeProject(h, [v], undefined)
+  assert.equal(out.repositories[0].worktrees.length, 3)
+  assert.equal(out.repositories[1].worktrees.length, 0)
+  assert.equal(ownershipIndex([v]).worktrees.get('k1w').homeRepoId, 'hr')
+})
+
+test('every attached worker has a status; one with no view is connecting', () => {
+  const h = home()
+  h.workers.push({ id: 'k2', url: 'ws://y', name: 'Two', accepting: true })
+  const out = composeProject(h, [view()], undefined)
+  assert.deepEqual(out.workerStatus, { k1: { state: 'connected' }, k2: { state: 'connecting' } })
+})
+
+test('two workers: rows follow view order; a session without a pty is unchanged', () => {
+  const h = home()
+  h.workers.push({ id: 'k2', url: 'ws://y', name: 'Two', accepting: true })
+  const p2 = workerProject()
+  p2.repositories[0].worktrees[1] = wt('k2w', 'feat-c', { sessions: [session('ks2')] })
+  const out = composeProject(h, [view(), view({ workerId: 'k2', name: 'Two', index: 2, project: p2 })], undefined)
+  const rows = out.repositories[0].worktrees
+  assert.deepEqual(rows.map((w) => w.id), ['hmain', 'h1', 'k1w', 'k2w'])
+  assert.equal('ptyId' in rows[3].sessions[0], false)
+})
+
+test('ownershipIndex keeps an offline view’s project; a null-project view adds nothing', () => {
+  const idx = ownershipIndex([view({ offline: true }), view({ workerId: 'k2', project: null })])
+  assert.equal(idx.worktrees.get('k1w').workerId, 'k1')
+  assert.equal(idx.worktrees.size, 1)
+  assert.equal(idx.sessions.size, 1)
+})
+
+test("composeProject drops a worker row whose id, or a session id in it, is one of home's, or another worker's row", () => {
+  const h = home()
+  h.repositories[0].worktrees[1].sessions = [session('hs1')]
+  h.globalSessions = [session('hg')]
+  const k1 = workerProject()
+  k1.repositories[0].worktrees.push(wt('h1', 'clash-wt'), wt('k1x', 'clash-s', { sessions: [session('hs1')] }), wt('k1g', 'clash-g', { sessions: [session('hg')] }), wt('dup', 'k1-dup'))
+  const k2 = workerProject()
+  k2.repositories[0].worktrees = [wt('dup', 'k2-dup'), wt('k2w', 'fine')]
+  const views = [
+    { workerId: 'k1', name: 'Box', index: 1, project: k1, offline: false, repoMap: { hr: 'wr' }, status: { state: 'connected' } },
+    { workerId: 'k2', name: 'Two', index: 2, project: k2, offline: false, repoMap: { hr: 'wr' }, status: { state: 'connected' } }
+  ]
+  h.workers.push({ id: 'k2', url: 'ws://y', name: 'Two', accepting: true })
+  const rows = composeProject(h, views, undefined).repositories[0].worktrees
+  assert.deepEqual(rows.map((r) => `${r.id}@${r.server?.id ?? 'home'}`), ['hmain@home', 'h1@home', 'k1w@k1', 'dup@k1', 'k2w@k2'])
+  const idx = ownershipIndex(views)
+  assert.equal(idx.worktrees.get('dup').workerId, 'k1', 'the first worker keeps a shared id in the index too')
+})

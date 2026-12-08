@@ -228,12 +228,16 @@ export class SessionManager {
   private readonly outputSeen = new Set<string>()
   /** sessionId → when it entered attention or done */
   private readonly since = new Map<string, number>()
+  /** Worker servers: the worker sessions (overlay rows) that have a `since`, pruned each attention round */
+  private readonly workerSince = new Set<string>()
   private readonly probe: CommandProbe
   /** agents.usage's service (AI usage page): its own asks, cache and time limit */
   private readonly usage: AgentUsageService
   /** agents.models' asks by agent and config: one in flight is shared; an answer is kept until `until`, a failure dropped. */
   private readonly modelAsks = new Map<string, { models: Promise<AgentModel[]>; until: number }>()
   private stopped = false
+  /** The projects the `attention` topic is built from (worker servers: home's decorated projects) */
+  private attentionProjects: () => Iterable<Project> = () => this.deps.projects.all()
 
   constructor(deps: SessionManagerDeps) {
     this.deps = deps
@@ -801,6 +805,7 @@ export class SessionManager {
     for (const id of [...this.toolWatches.keys()]) this.stopTools(id)
     this.outputSeen.clear()
     this.since.clear()
+    this.workerSince.clear()
     this.terminals.disposeAll()
   }
 
@@ -1198,10 +1203,19 @@ export class SessionManager {
     this.publishAttention()
   }
 
+  /**
+   * Worker servers: the `attention` topic is built from these projects from now on (home's projects
+   * as published, worker sessions included) and is republished now.
+   */
+  setAttentionProjects(projects: () => Iterable<Project>): void {
+    this.attentionProjects = projects
+    this.publishAttention()
+  }
+
   /** Republishes the `attention` topic (a no-op when nothing changed). */
   private publishAttention(): void {
     if (!this.deps.hub) return
-    const topic: AttentionTopic = { entries: attentionEntries(this.deps.projects.all(), this.since, this.now) }
+    const topic: AttentionTopic = { entries: attentionEntries(this.attentionProjects(), this.since, this.now, this.workerSince) }
     this.deps.hub.publish('attention', topic)
   }
 

@@ -72,7 +72,13 @@ import { createWebHandler } from './web/http.ts'
 import { sweepEvery, WebSocketSignIns } from './web/sockets.ts'
 import type { WebBundle } from './web/bundle'
 import { moveTransfers, sweepStaleMoveDirs } from './move/transfers.ts'
-import { createSecretFile } from './secrets.ts'
+import { createSecretFile, secretsPathFor } from './secrets.ts'
+import { WorkerHub } from './workers/hub.ts'
+import { createWithoutHub, homeCreateAnswer } from './workers/forward.ts'
+import { WorkerLink } from './workers/link.ts'
+import { readOrigin } from './workers/bind.ts'
+import { serverLoad } from './workers/load.ts'
+import { ServerConnection, globalSocketFactory } from '../../src/shared/client/index.ts'
 import { PushGrants } from './push/grants.ts'
 import { Pusher } from './push/pusher.ts'
 import { release } from 'node:os'
@@ -173,6 +179,11 @@ export interface ServerOptions {
    * cannot update itself: no capability, and `update.*` answers NOT_FOUND.
    */
   update?: (onChange: (status: UpdateStatus) => void) => Pick<UpdateService, 'status' | 'check' | 'apply'>
+  /**
+   * false: no worker hub (worker servers, home side): saved workers are not connected to and
+   * `project.attachWorker` and the like answer NOT_FOUND. For tests and `trek-server selfcheck`.
+   */
+  workers?: false
 }
 
 export interface ProjectsSetup {
@@ -273,6 +284,35 @@ export function startServer(
     onSessionExit: (p) => pusher?.notify({ kind: 'session-stopped', ...p }),
     activity
   })
+
+  // Worker servers, home side: a link to each project's workers, their worktrees in its topic.
+  // Tokens live in the server's secrets file (beside its config, as the plugins' and push's).
+  // A link tells a worker home's serverId (main.ts sets it before starting): without one, no hub.
+  const homeServerId = store.config.serverId ?? ''
+  if (options.workers !== false && !homeServerId && [...projects.all()].some((p) => p.workers?.length)) {
+    console.warn('[workers] this server has no serverId: its projects\' worker servers are not connected')
+  }
+  const workers = options.workers === false || !homeServerId
+    ? undefined
+    : new WorkerHub({
+        projects,
+        secrets: createSecretFile(secretsPathFor(store.path)),
+        homeLoad: () => serverLoad(projects.all()),
+        refreshAttention: () => sessions.refreshAttention(),
+        newLink: (projectId, entry, index, token, hooks, noTokenMessage) =>
+          new WorkerLink(entry, index, token, {
+            homeServerId,
+            homeProjectId: projectId,
+            homeProject: () => projects.require(projectId),
+            originOf: (repo) => readOrigin(repo.path),
+            connect: (url, tk) => new ServerConnection({ url, token: tk, createSocket: globalSocketFactory, client: 'trek-server', clientVersion: daemonVersion }),
+            onChange: hooks.onChange,
+            onName: hooks.onName,
+            duplicateOf: hooks.duplicateOf
+          }, noTokenMessage)
+      })
+  // Home's attention lists its workers' sessions too (under the home project).
+  if (workers) sessions.setAttentionProjects(() => workers.decoratedAll())
 
   // Workflows' event triggers (W3a): set below, once the engine exists. Declared before the PR watcher,
   // whose W3a hooks (quietTargets, onPrEvent) read it; undefined on a server that runs no workflows.
@@ -1033,7 +1073,12 @@ export function startServer(
       }
       const id = frame.id
       webSignIns?.used(ws, Date.now())
-      const outcome = dispatchV2(frame.method, frame.params, {
+      // Worker servers: a call naming a worker's worktree, session or pty is answered by the hub
+      // (forwarded, or refused); undefined, synchronously, for home's own. Only wire calls route:
+      // MCP tools and workflows dispatch without `workers`, so a worker id there is home's NOT_FOUND
+      // (routing them is a later phase).
+      const routed = workers ? workers.route(frame.method, frame.params, terminal) : createWithoutHub(frame.method, frame.params)
+      const outcome = routed ?? dispatchV2(frame.method, frame.params, {
         store,
         hub,
         subscriber,
@@ -1069,6 +1114,7 @@ export function startServer(
         installed: installedPlugins ? { store: installedPlugins, remoteInstall, fetch: options.plugins?.fetch ?? fetch } : undefined,
         history,
         update: updateService,
+        workers,
         mcpAccess: access
           ? {
               revoke: (id) => {
@@ -1081,7 +1127,11 @@ export function startServer(
       const method = frame.method
       const params = frame.params
       // A success reports the rev its command left the topic at, read as it answers.
-      const answer = (o: Outcome): void => respond(id, o, o.ok ? responseRev(method, params, hub) : undefined)
+      // A routed call's rev is home's own topic's too: forward() republished before answering.
+      const answer = (o: Outcome): void => {
+        const out = homeCreateAnswer(method, params, routed !== undefined, o)
+        respond(id, out, out.ok ? responseRev(method, params, hub) : undefined)
+      }
       // Answer synchronous handlers in this tick: a sub.subscribe response
       // must reach the client before any patch for the topic it subscribed to.
       if (outcome instanceof Promise) outcome.then(answer).catch(internalError)
@@ -1116,6 +1166,8 @@ export function startServer(
       selections.forget(subscriber)
       // PTYs keep running — the client reattaches on its next connection.
       sessions.terminals.detachAll(terminal)
+      // Worker ptys it held through home: the last client of one detaches home on the worker.
+      workers?.dropSink(terminal)
     })
   })
 
@@ -1197,6 +1249,7 @@ export function startServer(
     workflowEnv?.stopAll()
     promoteRequests.stop()
     pusher?.stop()
+    workers?.closeAll()
     sessions.stopAll()
     const pluginsStopped = plugins?.dispose()
     installedPlugins?.dispose()

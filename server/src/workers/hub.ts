@@ -1,0 +1,530 @@
+// Worker servers, home side (spec sections 1, 2, 5): every project's links to its workers, the
+// overlay ProjectState publishes (decorate), and attaching, detaching and re-attaching workers.
+// Routing wire calls to workers (the forwarder, route()) is in its own section below.
+//
+// Security: a worker token is a full-access token on the worker (tokens carry no scope), kept only
+// in home's 0600 secrets file. `project.attachWorker` makes home connect out to whatever URL the
+// caller gives, with that token; any signed-in client can already do as much on this machine. Only
+// the wire dispatch context gets `workers`: MCP tools, workflows and automations never see it.
+import type { Project, ServerLoad, WorkerEntry } from '../../../src/shared/model/types'
+import type { Timers } from '../../../src/shared/client/socket.ts'
+import { ClientError } from '../../../src/shared/client/index.ts'
+import type { WireErrorCode } from '../../../src/shared/protocolV2.ts'
+import { codedError, isPassthroughCode, type Outcome } from '../errors.ts'
+import type { ProjectState } from '../projects/state.ts'
+import type { SecretFile } from '../secrets.ts'
+import type { TerminalSink } from '../sessions/terminalHost.ts'
+import { isRecord } from '../validate.ts'
+import { REV_WAIT_MS, badServer, classify, forwardTimeoutMs, refusal, rewriteParams } from './forward.ts'
+import type { WorkerLink } from './link.ts'
+import { composeProject, ownershipIndex, type OwnershipIndex } from './overlay.ts'
+import { pickServer, type PlacementCandidate } from './placement.ts'
+import { workerSettingsKey } from './settings.ts'
+import { publishedLoad } from './load.ts'
+import { encodePtyId } from './ptyIds.ts'
+
+/** The connection a relayed worker pty's output goes to (the pty relay, Task 9) */
+export type PtyRelaySink = TerminalSink
+
+/** A worker's token in home's secrets file */
+export const workerSecretName = (workerId: string): string => `worker:${workerId}`
+
+/** How often home re-reads its own load while any project has workers */
+export const HOME_LOAD_POLL_MS = 15_000
+const MAX_URL = 2048
+const MAX_TOKEN = 512
+
+/** What a link tells the hub */
+export interface LinkHooks {
+  /** The link's view changed: republish (may fire synchronously while the link is being built) */
+  onChange: () => void
+  /** The worker's server name changed: saved to `Project.workers[].name` */
+  onName: (name: string) => void
+  /** Another link of the same project already reached this serverId: its name (see LinkDeps.duplicateOf) */
+  duplicateOf: (serverId: string) => string | undefined
+}
+
+export interface HubDeps {
+  projects: ProjectState
+  secrets: SecretFile
+  /**
+   * Builds a link (WorkerLink in production; tests pass a fake). `token` is '' when none could be
+   * read; `noTokenMessage` then says why (the link's needs-auth message).
+   */
+  newLink: (projectId: string, entry: WorkerEntry, index: number, token: string, hooks: LinkHooks, noTokenMessage?: string) => WorkerLink
+  /** This server's own load, published as `homeLoad` and used by Auto; read every HOME_LOAD_POLL_MS while any project has workers, and on each Auto placement */
+  homeLoad: () => ServerLoad
+  /** For the home load poll (default: real timers, unref'd) */
+  timers?: Pick<Timers, 'setInterval' | 'clearInterval'>
+  /** Called after a link change republished its project: home's attention topic reads decorated projects */
+  refreshAttention: () => void
+}
+
+/** A ws:// or wss:// URL, normalized (`new URL(url).href`) */
+function parseWorkerUrl(url: string): string {
+  if (url.length > MAX_URL) throw codedError('BAD_REQUEST', `url must be at most ${MAX_URL} characters`)
+  let parsed: URL
+  try {
+    parsed = new URL(url)
+  } catch {
+    throw codedError('BAD_REQUEST', 'url must be a ws:// or wss:// URL')
+  }
+  if (parsed.protocol !== 'ws:' && parsed.protocol !== 'wss:') throw codedError('BAD_REQUEST', 'url must be a ws:// or wss:// URL')
+  return parsed.href
+}
+
+function sameUrl(a: string, b: string): boolean {
+  try {
+    return new URL(a).href === new URL(b).href
+  } catch {
+    return a === b
+  }
+}
+
+const unrefTimers: Pick<Timers, 'setInterval' | 'clearInterval'> = {
+  setInterval: (fn, ms) => {
+    const h = setInterval(fn, ms)
+    h.unref()
+    return h
+  },
+  clearInterval: (h) => clearInterval(h as ReturnType<typeof setInterval>)
+}
+
+const sameLoad = (a: ServerLoad, b: ServerLoad): boolean => a.runningAgents === b.runningAgents && a.loadavg1 === b.loadavg1 && a.cpus === b.cpus
+
+function checkToken(token: string): void {
+  if (token === '' || token.length > MAX_TOKEN) throw codedError('BAD_REQUEST', `token must be 1 to ${MAX_TOKEN} characters`)
+}
+
+export class WorkerHub {
+  private readonly deps: HubDeps
+  /** projectId → workerId → link */
+  private readonly links = new Map<string, Map<string, WorkerLink>>()
+  /** Runtime index (the `w<n>:` of pty ids) → link */
+  private readonly byIndex = new Map<number, WorkerLink>()
+  private nextIndex = 1
+  /** Each project's ownership index, as of its last publish */
+  private readonly indexes = new Map<string, OwnershipIndex>()
+  /** Each project's last decorate: its input (stored projects are replaced, never mutated) and output */
+  private readonly decorated = new Map<string, { source: Project; out: Project }>()
+  private readonly timers: Pick<Timers, 'setInterval' | 'clearInterval'>
+  /** Each project's synced settings (workerSettingsKey) as of its last decorate: a change rebinds its links */
+  private readonly settingsKeys = new Map<string, string>()
+  /** Home's load as last read; publishes use it, so a republish alone never changes it */
+  private homeLoad: ServerLoad | undefined
+  private loadTimer: unknown = null
+
+  constructor(deps: HubDeps) {
+    this.deps = deps
+    this.timers = deps.timers ?? unrefTimers
+    for (const p of deps.projects.all()) for (const w of p.workers ?? []) this.startLink(p.id, w)
+    // Republishes every project through the overlay (the boot publishes ran undecorated).
+    deps.projects.setDecorator((p) => this.decorate(p))
+  }
+
+  /** The project as published: its workers' rows appended, `workerStatus` and `homeLoad` set. */
+  decorate(project: Project): Project {
+    if (!project.workers?.length) {
+      this.indexes.delete(project.id)
+      this.decorated.delete(project.id)
+      this.settingsKeys.delete(project.id)
+      return project
+    }
+    this.noteBind(project)
+    try {
+      // Only saved entries show: during a detach the entry goes before its link is stopped.
+      const saved = new Set(project.workers.map((w) => w.id))
+      const views = this.linksOf(project.id).filter((l) => saved.has(l.entry.id)).map((l) => l.view())
+      this.homeLoad ??= publishedLoad(this.deps.homeLoad())
+      const out = composeProject(project, views, this.homeLoad)
+      this.indexes.set(project.id, ownershipIndex(views))
+      this.decorated.set(project.id, { source: project, out })
+      return out
+    } catch (err) {
+      // A worker's project that is not what it should be must never stop home publishing its own.
+      console.warn(`[workers] project ${project.id}: its workers' rows are left out: ${(err as Error).message}`)
+      this.indexes.delete(project.id)
+      this.decorated.set(project.id, { source: project, out: project })
+      return project
+    }
+  }
+
+  /**
+   * The user-visible projects as published, for home's attention topic (refreshed on every session
+   * status change). Reuses each project's last decorate while the stored project is the same object:
+   * every link or load change republishes, which decorates again.
+   */
+  decoratedAll(): Project[] {
+    const out: Project[] = []
+    for (const p of this.deps.projects.all()) {
+      if (p.workerOf) continue
+      out.push(p.workers?.length ? this.decoratedFor(p) : p)
+    }
+    return out
+  }
+
+  /**
+   * The synced settings (session types, default agent…) and the repositories went to the workers
+   * with their last bind: when home's change, each link binds again, after this publish (not inside it).
+   */
+  private noteBind(project: Project): void {
+    const key = `${workerSettingsKey(project.settings)}\n${project.repositories.map((r) => `${r.id}:${r.path}`).join('\n')}`
+    const was = this.settingsKeys.get(project.id)
+    this.settingsKeys.set(project.id, key)
+    if (was === undefined || was === key) return
+    const links = this.linksOf(project.id)
+    queueMicrotask(() => {
+      for (const link of links) link.rebind()
+    })
+  }
+
+  index(projectId: string): OwnershipIndex | undefined {
+    return this.indexes.get(projectId)
+  }
+
+  link(projectId: string, workerId: string): WorkerLink | undefined {
+    return this.links.get(projectId)?.get(workerId)
+  }
+
+  linkByIndex(index: number): WorkerLink | undefined {
+    return this.byIndex.get(index)
+  }
+
+  linksOf(projectId: string): WorkerLink[] {
+    return [...(this.links.get(projectId)?.values() ?? [])]
+  }
+
+  /** A link's view changed: the project is published again (a no-op publish sends nothing). */
+  changed(projectId: string): void {
+    this.deps.projects.republish(projectId)
+    this.deps.refreshAttention()
+  }
+
+  attach(projectId: string, url: string, token: string): string {
+    const project = this.deps.projects.require(projectId)
+    if (project.workerOf) throw codedError('BAD_REQUEST', 'a worker project cannot have workers')
+    const href = parseWorkerUrl(url)
+    if ((project.workers ?? []).some((w) => sameUrl(w.url, href))) throw codedError('CONFLICT', 'that server is already a worker of this project')
+    checkToken(token)
+    const id = this.deps.projects.newId()
+    const entry: WorkerEntry = { id, url: href, name: new URL(href).host, accepting: true }
+    this.deps.secrets.set(workerSecretName(id), token)
+    try {
+      this.deps.projects.apply(projectId, (d) => {
+        d.workers = [...(d.workers ?? []), entry]
+      })
+    } catch (err) {
+      this.deps.secrets.set(workerSecretName(id), null)
+      throw err
+    }
+    this.startLink(projectId, entry)
+    this.changed(projectId)
+    return id
+  }
+
+  detach(projectId: string, workerId: string): void {
+    this.requireEntry(projectId, workerId)
+    // The entry goes first: if saving fails, the link and the token stay as they were.
+    this.deps.projects.apply(projectId, (d) => {
+      const rest = (d.workers ?? []).filter((w) => w.id !== workerId)
+      if (rest.length) d.workers = rest
+      else delete d.workers
+    })
+    this.stopLink(projectId, workerId)
+    this.deps.secrets.set(workerSecretName(workerId), null)
+    this.changed(projectId)
+  }
+
+  /** Re-attach: a new token (the old one was refused) is stored and the link reconnects with it. */
+  reattach(projectId: string, workerId: string, token: string): void {
+    const entry = this.requireEntry(projectId, workerId)
+    checkToken(token)
+    this.deps.secrets.set(workerSecretName(workerId), token)
+    const link = this.link(projectId, workerId)
+    if (link) link.setToken(token)
+    else this.startLink(projectId, entry)
+    this.changed(projectId)
+  }
+
+  /** Saved on the entry only: Auto (pickFor) reads `accepting` from `project.workers`, never from a link's copy of the entry. */
+  setAccepting(projectId: string, workerId: string, accepting: boolean): void {
+    this.deps.projects.apply(projectId, (d) => {
+      const w = (d.workers ?? []).find((x) => x.id === workerId)
+      if (!w) throw codedError('NOT_FOUND', `no worker ${workerId} in this project`)
+      w.accepting = accepting
+    })
+  }
+
+  /** A deleted project (project.delete): its links go, and its workers' tokens. `workerIds`: its entries, read before the delete. */
+  deleteProject(projectId: string, workerIds: readonly string[]): void {
+    const ids = new Set([...workerIds, ...(this.links.get(projectId)?.keys() ?? [])])
+    this.forgetProject(projectId)
+    for (const id of ids) {
+      try {
+        this.deps.secrets.set(workerSecretName(id), null)
+      } catch (err) {
+        console.warn(`[workers] could not remove worker ${id}'s token: ${(err as Error).message}`)
+      }
+    }
+  }
+
+  /** A project's links go (on a delete, or at shutdown); the tokens stay. */
+  forgetProject(projectId: string): void {
+    for (const id of [...(this.links.get(projectId)?.keys() ?? [])]) this.stopLink(projectId, id)
+    this.links.delete(projectId)
+    this.indexes.delete(projectId)
+    this.decorated.delete(projectId)
+    this.settingsKeys.delete(projectId)
+  }
+
+  /** Server shutdown */
+  closeAll(): void {
+    for (const projectId of [...this.links.keys()]) this.forgetProject(projectId)
+    this.stopLoadPoll()
+  }
+
+  // ── Routing (spec section 4): the forwarder ──
+
+  /**
+   * A wire call for a worker, answered here; undefined when it is home's own (dispatch it as
+   * usual). Home's own calls are undefined synchronously, so they still answer in the same tick.
+   * `ptys` is the calling connection, for the pty relay.
+   */
+  route(method: string, params: unknown, ptys: PtyRelaySink): Promise<Outcome> | Outcome | undefined {
+    const p = isRecord(params) ? params : {}
+    const projectId = typeof p.projectId === 'string' ? p.projectId : undefined
+    if (method === 'worktree.create') return projectId ? this.routeCreate(projectId, p) : undefined
+    const index = projectId ? this.indexes.get(projectId) : undefined
+    // Home first: a worktree or session id of home's own is home's, whatever a worker has.
+    if (index && projectId && this.homeOwns(projectId, p)) return undefined
+    const route = classify(method, params, index, (i) => this.byIndex.get(i)?.entry.id)
+    if (!route) return undefined
+    if (route.kind === 'missing') return { ok: false, error: { code: 'NOT_FOUND', message: `No pty ${String(p.ptyId)}` } }
+    if (route.kind === 'refuse') return refusal(method)
+    if (route.kind === 'pty') return this.ptyCall(method, route, p, ptys)
+    return this.forward(projectId!, route.workerId, method, p)
+  }
+
+  /** A `pty.*` call for a worker pty, through its link's relay (`sink`: the calling connection). */
+  private async ptyCall(method: string, route: { workerId: string; ptyId: string }, p: Record<string, unknown>, sink: PtyRelaySink): Promise<Outcome> {
+    const link = [...this.byIndex.values()].find((l) => l.entry.id === route.workerId)
+    if (!link) return { ok: false, error: { code: 'NOT_FOUND', message: `No pty ${String(p.ptyId)}` } }
+    try {
+      // A detach always answers: an offline link's relays are already gone.
+      if (method === 'pty.detach') {
+        await link.detachPty(route.ptyId, sink)
+        return { ok: true, result: null }
+      }
+      if (link.view().offline) return { ok: false, error: { code: 'NOT_CONNECTED', message: `worker ${link.view().name} is not connected` } }
+      if (method === 'pty.attach') return { ok: true, result: await link.attachPty(route.ptyId, sink) }
+      if (method === 'pty.write' || method === 'pty.resize') return { ok: true, result: await link.ptyRequest(method, route.ptyId, p, sink) }
+      return { ok: false, error: { code: 'NOT_FOUND', message: `Unknown method: ${method}` } }
+    } catch (err) {
+      const e = err as { code?: unknown; message?: unknown; details?: unknown }
+      if (err instanceof ClientError) return { ok: false, error: { code: err.code as WireErrorCode, message: err.message, ...(err.details ? { details: err.details } : {}) } }
+      if (typeof e?.code === 'string' && isPassthroughCode(e.code)) return { ok: false, error: { code: e.code, message: String(e.message) } }
+      return { ok: false, error: { code: 'INTERNAL', message: err instanceof Error ? err.message : String(err) } }
+    }
+  }
+
+  /** A client connection closed: the worker ptys it held through home are let go. */
+  dropSink(sink: PtyRelaySink): void {
+    for (const link of this.byIndex.values()) link.dropSink(sink)
+  }
+
+  /** Whether the saved (undecorated) project has a worktree or session with the id the call names. */
+  private homeOwns(projectId: string, p: Record<string, unknown>): boolean {
+    const project = this.savedProject(projectId)
+    if (!project) return false
+    const worktreeId = typeof p.worktreeId === 'string' ? p.worktreeId : undefined
+    const sessionId = typeof p.sessionId === 'string' ? p.sessionId : undefined
+    if (worktreeId === undefined && sessionId === undefined) return false
+    if (sessionId !== undefined && project.globalSessions.some((s) => s.id === sessionId)) return true
+    for (const repo of project.repositories) {
+      for (const w of repo.worktrees) {
+        if (w.id === worktreeId) return true
+        if (sessionId !== undefined && w.sessions.some((s) => s.id === sessionId)) return true
+      }
+    }
+    return false
+  }
+
+  /**
+   * worktree.create in a project with workers (or naming a `server`): where it goes (Auto picks),
+   * one branch in one place, then forwarded or left to home (undefined).
+   */
+  private routeCreate(projectId: string, p: Record<string, unknown>): Promise<Outcome> | Outcome | undefined {
+    const project = this.savedProject(projectId)
+    if (!project) return undefined
+    const bad = badServer(p)
+    if (bad) return bad
+    const entries = project.workers ?? []
+    if (entries.length === 0 && (p.server === undefined || p.server === 'home')) return undefined
+    const repoId = typeof p.repoId === 'string' ? p.repoId : undefined
+    let server = (p.server as string | undefined) ?? 'home'
+    // A path is on home's machine: Auto keeps it home.
+    if (server === 'auto') server = p.path !== undefined ? 'home' : this.pickFor(projectId, entries, repoId)
+    else if (server !== 'home' && !entries.some((w) => w.id === server)) return { ok: false, error: { code: 'NOT_FOUND', message: `no worker ${server} in this project` } }
+
+    // One branch, one place: a branch checked out on home or a connected worker is refused elsewhere.
+    if (typeof p.branch === 'string' && repoId !== undefined && entries.length > 0) {
+      const repo = this.decoratedFor(project).repositories.find((r) => r.id === repoId)
+      const row = repo?.worktrees.find((w) => w.branch === p.branch && !w.missing && !w.serverOffline && (w.server?.id ?? 'home') !== server)
+      if (row) return { ok: false, error: { code: 'CONFLICT', message: `${p.branch} is checked out on ${row.server?.name ?? 'home'} already` } }
+    }
+    // Home: dispatched as usual; server.ts adds `server: 'home'` to the answer when `server` was given.
+    if (server === 'home') return undefined
+    if (p.fromPr !== undefined) return refusal('fromPr')
+    if (p.path !== undefined) return refusal('path')
+    const link = this.link(projectId, server)
+    const view = link?.view()
+    if (link?.boundProjectId && view && !view.offline && !(repoId !== undefined && Object.hasOwn(view.repoMap, repoId))) {
+      return { ok: false, error: { code: 'BAD_REQUEST', message: `${view.name} has no clone of this repository` } }
+    }
+    const { server: _server, ...rest } = p
+    return this.forward(projectId, server, 'worktree.create', rest, { server })
+  }
+
+  /** Auto: home and the connected, accepting (as saved) workers holding the repository; home on a tie or when none qualifies. */
+  private pickFor(projectId: string, entries: readonly WorkerEntry[], repoId: string | undefined): string {
+    // Home's load is read now (it is in process): the 15 s poll's copy misses agents started since.
+    this.refreshHomeLoad()
+    const candidates: PlacementCandidate[] = [{ id: 'home', load: this.homeLoad, eligible: true }]
+    for (const entry of entries) {
+      const link = this.link(projectId, entry.id)
+      if (!link) continue
+      const view = link.view()
+      const eligible = view.status.state === 'connected' && entry.accepting && !!link.boundProjectId && repoId !== undefined && Object.hasOwn(view.repoMap, repoId)
+      candidates.push({ id: entry.id, load: view.status.load, eligible })
+    }
+    return pickServer(candidates) ?? 'home'
+  }
+
+  /**
+   * Sends the call to the worker with its project and repo ids. On success, waits (bounded) until
+   * home's mirror reached the worker's response rev, then republishes: the answer's rev, read by
+   * server.ts from home's own topic, covers the change.
+   */
+  private async forward(projectId: string, workerId: string, method: string, p: Record<string, unknown>, extra: Record<string, unknown> = {}): Promise<Outcome> {
+    const link = this.link(projectId, workerId)
+    if (!link || link.view().offline || !link.boundProjectId) {
+      return { ok: false, error: { code: 'NOT_CONNECTED', message: `worker ${link?.view().name ?? workerId} is not connected` } }
+    }
+    try {
+      const params = rewriteParams(p, link.boundProjectId, link.view().repoMap)
+      const timeoutMs = forwardTimeoutMs(method, p)
+      const { result, rev } = (await link.conn.requestWithRev(method as never, params as never, { timeoutMs })) as { result: unknown; rev?: { topic: string; rev: number } }
+      if (rev) await link.mirror.whenRev(rev.topic as never, rev.rev, { timeoutMs: REV_WAIT_MS }).catch(() => {})
+      this.changed(projectId)
+      let out = Object.keys(extra).length > 0 && isRecord(result) ? { ...result, ...extra } : result
+      // A new pty is named as home publishes it (`w<n>:`), as the session row already is.
+      if ((method === 'session.start' || method === 'session.restart') && isRecord(out) && typeof out.ptyId === 'string') {
+        out = { ...out, ptyId: encodePtyId(link.index, out.ptyId) }
+      }
+      return { ok: true, result: out }
+    } catch (err) {
+      // The worker's own error (or the SDK's TIMEOUT / NOT_CONNECTED) as is; anything else is ours.
+      if (!(err instanceof ClientError)) return { ok: false, error: { code: 'INTERNAL', message: err instanceof Error ? err.message : String(err) } }
+      return { ok: false, error: { code: err.code as WireErrorCode, message: err.message, ...(err.details ? { details: err.details } : {}) } }
+    }
+  }
+
+  private savedProject(projectId: string): Project | undefined {
+    try {
+      return this.deps.projects.require(projectId)
+    } catch {
+      return undefined
+    }
+  }
+
+  /** The project as last published (decorated again if the stored one changed since). */
+  private decoratedFor(project: Project): Project {
+    const last = this.decorated.get(project.id)
+    return last && last.source === project ? last.out : this.decorate(project)
+  }
+
+  private requireEntry(projectId: string, workerId: string): WorkerEntry {
+    const entry = (this.deps.projects.require(projectId).workers ?? []).find((w) => w.id === workerId)
+    if (!entry) throw codedError('NOT_FOUND', `no worker ${workerId} in this project`)
+    return entry
+  }
+
+  private startLink(projectId: string, entry: WorkerEntry): void {
+    let token = ''
+    let noTokenMessage: string | undefined
+    try {
+      token = this.deps.secrets.get(workerSecretName(entry.id)) ?? ''
+    } catch (err) {
+      // A corrupt secrets file must not stop the server: the link waits for a re-attach.
+      noTokenMessage = `the secrets file cannot be read: ${(err as Error).message}`
+      console.warn(`[workers] worker ${entry.id}: ${noTokenMessage}`)
+    }
+    const index = this.nextIndex++
+    const hooks: LinkHooks = {
+      onChange: () => this.changed(projectId),
+      onName: (name) => this.saveName(projectId, entry.id, name),
+      duplicateOf: (serverId) => this.duplicateOf(projectId, entry.id, serverId)
+    }
+    const link = this.deps.newLink(projectId, { ...entry }, index, token, hooks, noTokenMessage)
+    let map = this.links.get(projectId)
+    if (!map) this.links.set(projectId, (map = new Map()))
+    map.set(entry.id, link)
+    this.byIndex.set(index, link)
+    this.startLoadPoll()
+  }
+
+  /** Another live link of this project that reached `serverId` (one worker under two URLs): its name. */
+  private duplicateOf(projectId: string, workerId: string, serverId: string): string | undefined {
+    if (!serverId) return undefined
+    for (const [id, link] of this.links.get(projectId) ?? []) {
+      if (id === workerId || link.serverId !== serverId) continue
+      const view = link.view()
+      if (view.status.state !== 'incompatible') return view.name
+    }
+    return undefined
+  }
+
+  /** Re-reads home's load while any project has links; a change republishes those projects. */
+  private startLoadPoll(): void {
+    if (this.loadTimer !== null) return
+    this.homeLoad = undefined // read afresh by the next publish
+    this.loadTimer = this.timers.setInterval(() => this.refreshHomeLoad(), HOME_LOAD_POLL_MS)
+  }
+
+  /** Reads home's load; a change republishes each project with links. */
+  private refreshHomeLoad(): void {
+    const next = publishedLoad(this.deps.homeLoad())
+    if (this.homeLoad && sameLoad(this.homeLoad, next)) return
+    this.homeLoad = next
+    for (const [projectId, map] of this.links) if (map.size > 0) this.changed(projectId)
+  }
+
+  private stopLoadPoll(): void {
+    if (this.loadTimer === null) return
+    this.timers.clearInterval(this.loadTimer)
+    this.loadTimer = null
+  }
+
+  private stopLink(projectId: string, workerId: string): void {
+    const map = this.links.get(projectId)
+    const link = map?.get(workerId)
+    if (!map || !link) return
+    map.delete(workerId)
+    if (map.size === 0) this.links.delete(projectId)
+    this.byIndex.delete(link.index)
+    link.close()
+    if (this.links.size === 0) this.stopLoadPoll()
+  }
+
+  private saveName(projectId: string, workerId: string, name: string): void {
+    try {
+      this.deps.projects.apply(projectId, (d) => {
+        const w = (d.workers ?? []).find((x) => x.id === workerId)
+        if (w) w.name = name
+      })
+    } catch (err) {
+      // The project went (deleted) while the link was live: nothing to save.
+      console.warn(`[workers] could not save worker ${workerId}'s name: ${(err as Error).message}`)
+    }
+  }
+}

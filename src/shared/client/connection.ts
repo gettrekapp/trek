@@ -88,6 +88,16 @@ function parseRev(value: unknown): TopicRev | undefined {
   return { topic: topic as TopicRev['topic'], rev: rev as number }
 }
 
+/** Only the fields WireErrorDetails names, with the right types (as the server's own errors.ts). */
+function knownDetails(details: unknown): WireErrorDetails | undefined {
+  if (!details || typeof details !== 'object' || Array.isArray(details)) return undefined
+  const d = details as { reason?: unknown; tornDown?: unknown }
+  const known: WireErrorDetails = {}
+  if (typeof d.reason === 'string') known.reason = d.reason
+  if (Array.isArray(d.tornDown) && d.tornDown.every((label) => typeof label === 'string')) known.tornDown = [...(d.tornDown as string[])]
+  return Object.keys(known).length > 0 ? known : undefined
+}
+
 export class ClientError extends Error {
   readonly code: string
   /** The server's `error.details`, when its reply carried any */
@@ -355,10 +365,7 @@ export class ServerConnection {
         const code = typeof frame.error?.code === 'string' ? frame.error.code : 'INTERNAL'
         const message = typeof frame.error?.message === 'string' ? frame.error.message : 'request failed'
         // Only the fields WireErrorDetails names, with the right types.
-        const details: unknown = frame.error?.details
-        const reason = details && typeof details === 'object' ? (details as { reason?: unknown }).reason : undefined
-        const known: WireErrorDetails | undefined = typeof reason === 'string' ? { reason } : undefined
-        pending.reject(new ClientError(code, message, known))
+        pending.reject(new ClientError(code, message, knownDetails(frame.error?.details)))
       }
       return
     }
