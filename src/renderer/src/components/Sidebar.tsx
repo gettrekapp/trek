@@ -588,7 +588,8 @@ export function Sidebar({ worktrees, onAdd }: Props): React.JSX.Element {
                   </span>
                 )}
                 {pullRequest && <span className="mini-chip pr">{pullRequestLabel(pullRequest)}</span>}
-                {badgeSlots && <PluginWorktreeSlot name="sidebarBadge" worktree={asPluginWorktree(info)} />}
+                {/* Not on a worker server's row: the plugins act on this machine or home's */}
+                {badgeSlots && !info.worker && <PluginWorktreeSlot name="sidebarBadge" worktree={asPluginWorktree(info)} />}
               </div>
             )
           )}
@@ -627,13 +628,13 @@ export function Sidebar({ worktrees, onAdd }: Props): React.JSX.Element {
         : undefined,
       git: gitWords(info),
       worktree: asPluginWorktree(info),
-      pluginRows: hoverSlots,
+      pluginRows: hoverSlots && !info.worker,
       questions: m.rowDecisions.map((d) => d.question).filter((q): q is string => !!q),
       workflowRuns: features.workflows ? rowWorkflowRuns(project.workflowRuns, project.workflows, getBackend().plugins.worktreeId(info.path)) : [],
       sessions: [
         ...(m.order ?? []).flatMap((id) => {
           const meta = terminals[id]
-          return meta ? [{ key: id, title: meta.title, ...sessionLine(shownStatus(meta) ?? meta.status) }] : []
+          return meta ? [{ key: id, title: meta.title, ...sessionLine(shownStatus(meta)) }] : []
         }),
         ...m.dormant.map((t, i) => ({ key: `saved-${i}`, title: t.title, dot: 'dormant' as const, word: 'saved' }))
       ]

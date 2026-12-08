@@ -911,7 +911,7 @@ export function WorktreeDetail({
               >
                 <SessionIndicator
                   terminalId={id}
-                  status={shownStatus(meta) ?? null}
+                  status={shownStatus(meta)}
                   onToggleComplete={unreachable ? undefined : () => toggleTerminalComplete(id)}
                 />
                 <DecisionIcon terminalId={id} />

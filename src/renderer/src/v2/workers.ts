@@ -111,6 +111,8 @@ export function sessionReachable(meta: { status: string; workerOffline?: string 
  * its worker server is offline. It keeps its last status there (it may still run on the worker),
  * but nothing here is running or waiting on the user until the worker is back.
  */
+export function shownStatus<S extends string>(meta: { status: S; workerOffline?: string }): S | 'idle'
+export function shownStatus<S extends string>(meta: { status: S; workerOffline?: string } | undefined): S | 'idle' | undefined
 export function shownStatus<S extends string>(meta: { status: S; workerOffline?: string } | undefined): S | 'idle' | undefined {
   if (!meta) return undefined
   return meta.workerOffline !== undefined ? 'idle' : meta.status
