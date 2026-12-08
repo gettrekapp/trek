@@ -872,3 +872,156 @@ test('an attach that waited across a drop fails NOT_CONNECTED and sends nothing'
   conn.emitEvent('pty.data', { ptyId: 'p9', seq: 5, data: 'x' })
   assert.deepEqual(a.got, [])
 })
+
+// ── Task 9 review ──
+
+/** Attaches `s` to `ptyId` with the worker answering at once (no replay). */
+async function attachNow(conn, link, ptyId, s) {
+  const p = link.attachPty(ptyId, s)
+  await tick()
+  conn.open('pty.attach').resolve({ ptyId, cols: 80, rows: 24 })
+  return p
+}
+
+for (const how of ['detachPty', 'dropSink']) {
+  test(`a queued attach whose client went (${how}) is never sent or attached; home detaches after the first leaves`, async () => {
+    const { conn, link } = setup()
+    await bindUp(conn)
+    const a = sink()
+    const b = sink()
+    const pa = link.attachPty('p9', a)
+    const pb = link.attachPty('p9', b)
+    await tick()
+    if (how === 'detachPty') await link.detachPty('p9', b)
+    else link.dropSink(b)
+    conn.open('pty.attach').resolve({ ptyId: 'p9', cols: 80, rows: 24 })
+    await pa
+    await assert.rejects(pb)
+    await tick()
+    assert.equal(conn.of('pty.attach').length, 1, 'one worker attach')
+    conn.emitEvent('pty.data', { ptyId: 'p9', seq: 2, data: 'live' })
+    assert.deepEqual(b.got, [], 'b never attached')
+    void link.detachPty('p9', a)
+    await tick()
+    assert.deepEqual(conn.of('pty.detach').map((c) => c.params), [{ ptyId: 'p9' }])
+    conn.open('pty.detach').resolve(null)
+  })
+}
+
+test('a second client gets live output only once its replay began: no chunk twice', async () => {
+  const { conn, link } = setup()
+  await bindUp(conn)
+  const a = sink()
+  const b = sink()
+  await attachNow(conn, link, 'p9', a)
+  const pb = link.attachPty('p9', b)
+  await tick()
+  conn.emitEvent('pty.data', { ptyId: 'p9', seq: 1, data: 'Y' }) // live, before the worker ran b's attach
+  conn.emitEvent('pty.data', { ptyId: 'p9', seq: 0, data: 'X', replay: true })
+  conn.emitEvent('pty.data', { ptyId: 'p9', seq: 1, data: 'Y', replay: true })
+  conn.open('pty.attach').resolve({ ptyId: 'p9', cols: 80, rows: 24 })
+  await pb
+  assert.deepEqual(dataOf(b), ['X(r)', 'Y(r)'])
+  assert.deepEqual(dataOf(a), ['Y'])
+})
+
+test('pty.exit and pty.resized reach a client whose attach is in flight', async () => {
+  const { conn, link } = setup()
+  await bindUp(conn)
+  const a = sink()
+  const pa = link.attachPty('p9', a)
+  await tick()
+  conn.emitEvent('pty.resized', { ptyId: 'p9', cols: 90, rows: 20 })
+  conn.emitEvent('pty.exit', { ptyId: 'p9', exitCode: 1 })
+  assert.deepEqual(a.got.map((g) => g.event), ['pty.resized', 'pty.exit'])
+  conn.open('pty.attach').resolve({ ptyId: 'p9', cols: 80, rows: 24 })
+  await pa
+})
+
+test('query replies reach the worker only from the reply owner, the earliest client still attached', async () => {
+  const { conn, link } = setup()
+  await bindUp(conn)
+  const a = sink()
+  const b = sink()
+  await attachNow(conn, link, 'p9', a)
+  await attachNow(conn, link, 'p9', b)
+  const cpr = '\x1b[12;5R'
+  assert.equal(await link.ptyRequest('pty.write', 'p9', { data: cpr }, b), null, "b's reply is dropped")
+  assert.equal(conn.of('pty.write').length, 0)
+  const typed = link.ptyRequest('pty.write', 'p9', { data: 'ls' }, b)
+  await tick()
+  conn.open('pty.write').resolve(null)
+  await typed
+  const owner = link.ptyRequest('pty.write', 'p9', { data: cpr }, a)
+  await tick()
+  conn.open('pty.write').resolve(null)
+  await owner
+  assert.deepEqual(conn.of('pty.write').map((c) => c.params.data), ['ls', cpr])
+  await link.detachPty('p9', a)
+  const next = link.ptyRequest('pty.write', 'p9', { data: cpr }, b)
+  await tick()
+  conn.open('pty.write').resolve(null)
+  await next
+  assert.equal(conn.of('pty.write').length, 3, 'b owns the replies once a detached')
+})
+
+test('a congested client is refused CONGESTED at attach, also when its turn comes', async () => {
+  const { conn, link } = setup()
+  await bindUp(conn)
+  const slow = { ...sink(), bufferedAmount: () => 5 * 1024 * 1024 }
+  await assert.rejects(link.attachPty('p9', slow), (e) => e.code === 'CONGESTED')
+  const a = sink()
+  let backlog = 0
+  const b = { ...sink(), bufferedAmount: () => backlog }
+  const pa = link.attachPty('p9', a)
+  const pb = link.attachPty('p9', b)
+  backlog = 5 * 1024 * 1024
+  await tick()
+  conn.open('pty.attach').resolve({ ptyId: 'p9', cols: 80, rows: 24 })
+  await pa
+  await assert.rejects(pb, (e) => e.code === 'CONGESTED')
+  assert.equal(conn.of('pty.attach').length, 1)
+})
+
+test('a client attached and attaching again gets each live chunk once', async () => {
+  const { conn, link } = setup()
+  await bindUp(conn)
+  const a = sink()
+  await attachNow(conn, link, 'p9', a)
+  const again = link.attachPty('p9', a)
+  await tick()
+  conn.emitEvent('pty.data', { ptyId: 'p9', seq: 0, data: 'old', replay: true })
+  conn.emitEvent('pty.data', { ptyId: 'p9', seq: 1, data: 'live' })
+  conn.open('pty.attach').resolve({ ptyId: 'p9', cols: 80, rows: 24 })
+  await again
+  assert.deepEqual(dataOf(a), ['old(r)', 'live'])
+})
+
+test('attaches queued behind an exit fail PTY_NOT_FOUND; behind a drop, NOT_CONNECTED', async () => {
+  {
+    const { conn, link } = setup()
+    await bindUp(conn)
+    const a = sink()
+    const b = sink()
+    const pa = link.attachPty('p9', a)
+    const pb = link.attachPty('p9', b)
+    await tick()
+    conn.emitEvent('pty.exit', { ptyId: 'p9', exitCode: 0 })
+    conn.open('pty.attach').resolve({ ptyId: 'p9', cols: 80, rows: 24 })
+    await pa
+    await assert.rejects(pb, (e) => e.code === 'PTY_NOT_FOUND')
+    assert.equal(conn.of('pty.attach').length, 1)
+  }
+  {
+    const { conn, link } = setup()
+    await bindUp(conn)
+    const pa = link.attachPty('p9', sink())
+    const pb = link.attachPty('p9', sink())
+    await tick()
+    conn.keepPendingOnDrop = true
+    conn.emitStatus('disconnected', 'gone')
+    conn.open('pty.attach').resolve({ ptyId: 'p9', cols: 80, rows: 24 })
+    await pa
+    await assert.rejects(pb, (e) => e.code === 'NOT_CONNECTED')
+  }
+})

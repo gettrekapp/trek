@@ -2669,19 +2669,23 @@ runtime table), so it never collides with home's. When a client attaches to one,
 worker once (shared by all of home's clients attached to it) and relays `pty.data` (including replay),
 `pty.write` and `pty.resize`; it detaches from the worker when its last client detaches or disconnects.
 Each client's attach is a `pty.attach` of home's on the worker, one at a time per pty, so the worker's replay
-for it goes only to the client whose attach is in flight; live output, `pty.exit` and `pty.resized` go to every
-client attached through home. A client already attached sees no second replay; `seq` is the worker's, so its
-live `seq` keeps increasing. `pty.write` and `pty.resize` need the client to be attached through home. A
+for it goes only to the client whose attach is in flight, which gets live output once its replay has begun (the
+replay carries what came before); live output, `pty.exit` and `pty.resized` go to every client attached through
+home. A client already attached sees no second replay; `seq` is the worker's, so its live `seq` keeps
+increasing. A client that detaches or disconnects while its attach waits its turn is never attached. An attach
+waiting behind the pty's exit answers `PTY_NOT_FOUND`, behind a lost worker connection `NOT_CONNECTED`; a client
+with more than 4 MiB unsent is refused `CONGESTED`, as on home. `pty.write` and `pty.resize` need the client to be
+attached through home, and home applies the reply-owner rule itself: query replies go to the worker only from the
+earliest client still attached through home. A
 `w<n>:` id whose worker index is unknown answers `NOT_FOUND`; a call for a pty of an offline worker answers
 `NOT_CONNECTED`, except `pty.detach`, which always answers.
 
 While a worker is not connected its sessions are published without `ptyId`, and home's relays for it are
-cleared without any event: clients detach, as from a session that stopped, and attach again (with a fresh
-replay) when the rows get their `ptyId` back after the reconnect. Known limits: home is the worker's only
-connection, so it is every relayed client's reply owner there: each client's query replies reach the
-program. Home relays output to its clients always; the worker pauses the pty only for home's own connection's
-backlog, so a slow client of home is not throttled for (home's socket buffers it), and a `CONGESTED` from the
-worker is home's connection's.
+cleared without any event. A client must detach when a session's `ptyId` disappears, even briefly, and attach
+again when it returns (the desktop and the phone do): it then gets a fresh replay. Known limit (phase 1): home
+relays live output to its clients always; the worker pauses the pty only for home's own connection's backlog,
+so a slow client of home is not throttled for (home's socket buffers it), and a `CONGESTED` from the worker is
+home's connection's.
 
 **Failures.** A worker that is unreachable keeps its rows with `serverOffline: true` and its sessions greyed;
 calls answer `NOT_CONNECTED`; home reconnects with the SDK's backoff. A refused token is `needs-auth` (the client

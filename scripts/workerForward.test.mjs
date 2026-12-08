@@ -422,3 +422,14 @@ test('without a hub: a worker id is NOT_FOUND, auto and home are home', () => {
   assert.equal(createWithoutHub('worktree.load', { server: 'k1' }), undefined)
   assert.deepEqual(homeCreateAnswer('worktree.create', { server: 'auto' }, false, { ok: true, result: { worktreeId: 'w' } }), { ok: true, result: { worktreeId: 'w', server: 'home' } })
 })
+
+test('dropSink reaches every link', async () => {
+  const { workers, projectId, link } = setup()
+  const second = workers.attach(projectId, 'ws://k2.example:7000', 'tok')
+  const other = workers.link(projectId, second)
+  const dropped = []
+  link.dropSink = (s) => dropped.push(['k1', s])
+  other.dropSink = (s) => dropped.push(['k2', s])
+  workers.dropSink(sink)
+  assert.deepEqual(dropped, [['k1', sink], ['k2', sink]])
+})
