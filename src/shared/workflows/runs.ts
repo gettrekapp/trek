@@ -1,7 +1,7 @@
 // What a client says about a workflow run and what its Run form sends (W4b: the desktop's Workflows page
 // and the phone's Workflows screens use the same words and the same input rules). Pure and
 // dependency-free beyond the model, so the phone imports it (scripts/sharedForMobile.test.mjs).
-import type { RunBy, StepRecord, WaitCondition, Workflow, WorkflowInput, WorkflowRun, WorkflowRunSummary } from '../model/workflows.ts'
+import type { RunBy, RunStatus, StepRecord, StepStatus, WaitCondition, Workflow, WorkflowInput, WorkflowRun, WorkflowRunSummary } from '../model/workflows.ts'
 import { MAX_RUN_INPUT_TEXT, TICKET_SEARCH_FAILED } from '../model/workflows.ts'
 
 const STARTED_BY: Record<RunBy, string> = {
@@ -98,6 +98,25 @@ export function runInputsFrom(form: RunForm, defs: readonly WorkflowInput[]): { 
     }
   }
   return { inputs, errors }
+}
+
+/**
+ * A wait the run can't end by itself: a Request decision (someone has to answer) or a Promote's wait for the main
+ * checkout (another run holds it). Only these show as Waiting; a step waiting on its own work (its agents, a
+ * prompt's turn, a Wait step's timer) is still running.
+ */
+export function waitsOnOthers(wait: Pick<WaitCondition, 'kind'> | undefined): boolean {
+  return wait?.kind === 'decision' || wait?.kind === 'primary'
+}
+
+/** A run's status as it is shown: 'waiting' only while it waits on others (waitsOnOthers), 'running' otherwise */
+export function shownRunStatus(run: Pick<WorkflowRun, 'status'> & Partial<Pick<WorkflowRun, 'wait'>>): RunStatus {
+  return run.status === 'waiting' && !waitsOnOthers(run.wait) ? 'running' : run.status
+}
+
+/** A step's status as it is shown, by the run's wait (pass it for the run's last step only), as shownRunStatus */
+export function shownStepStatus(step: Pick<StepRecord, 'status'>, wait: WaitCondition | undefined): StepStatus {
+  return step.status === 'waiting' && !waitsOnOthers(wait) ? 'running' : step.status
 }
 
 /** "1st", "2nd", "3rd", "4th", "11th", "21st"… */

@@ -28,6 +28,7 @@ export type FeatureName =
   | 'workflowFindings'
   | 'workflowExtras'
   | 'workflowReviewLoops'
+  | 'workflowReadTicket'
   | 'history'
   | 'projectHistory'
   | 'mcpTools'
@@ -65,6 +66,7 @@ export const FEATURE_NAMES: readonly FeatureName[] = [
   'workflowFindings',
   'workflowExtras',
   'workflowReviewLoops',
+  'workflowReadTicket',
   'history',
   'projectHistory',
   'mcpTools',
@@ -100,6 +102,7 @@ export const NO_FEATURES: BackendFeatures = Object.fromEntries(FEATURE_NAMES.map
  * - Promote and Return from primary need `workflowPrimary` (W6b): an older server refuses those kinds.
  * - Start agents, and picking one of its agents in a later step, need `workflowAgents` (W7a): an older server refuses the kind.
  * - Work through findings needs `workflowFindings` (W7b): an older server refuses the kind and has no findings.
+ * - Read ticket needs `workflowReadTicket`: an older server refuses the kind.
  * - workflowExtras: a quick button into an open Global tab and the ticket trigger for any ticket (W7c): an older server
  *   refuses `where: 'globalTab'` and `scope: 'any'`, and has no `workflow.ticketSearchProviders`.
  * - The History tab needs `history`: an older server records nothing.
@@ -151,6 +154,7 @@ export const V2_FEATURES: BackendFeatures = {
   workflowFindings: true,
   workflowExtras: true,
   workflowReviewLoops: true,
+  workflowReadTicket: true,
   history: true,
   projectHistory: true,
   mcpTools: true,
@@ -192,6 +196,7 @@ const CAPABILITY_FOR: Partial<Record<FeatureName, string>> = {
   workflowFindings: 'workflowFindings',
   workflowExtras: 'workflowExtras',
   workflowReviewLoops: 'workflowReviewLoops',
+  workflowReadTicket: 'workflowReadTicket',
   history: 'history',
   projectHistory: 'projectHistory',
   mcpTools: 'mcpTools',

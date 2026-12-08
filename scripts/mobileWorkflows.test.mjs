@@ -589,3 +589,25 @@ test('W7c: the phone labels an any-ticket trigger and shows its search failure o
   ])
   assert.deepEqual(stepRows(run).map((r) => r.result), ['Linear Plan in Global tab “Claude” · session', ''])
 })
+
+test('phone: a run waiting on its own agent reads Running; on a decision, Waiting', () => {
+  const steps = [{ nodeId: 'a', kind: 'action.startAgent', status: 'waiting', startedAt: 1 }]
+  const run = { id: 'r1', workflowId: 'w1', workflowName: 'Review', status: 'waiting', subject: null, trigger: { by: 'user' }, startedAt: 1, updatedAt: 1, steps, snapshot: { nodes: [], edges: [] } }
+  const agent = { ...run, wait: { kind: 'session', sessionId: 's1', timeoutAt: 9 } }
+  const decision = { ...run, wait: { kind: 'decision', question: 'q', options: [] } }
+  assert.equal(runHeader(agent, null, 2).status, 'Running')
+  assert.equal(runHeader(decision, null, 2).status, 'Waiting')
+  assert.equal(stepSheet(agent, 0).status, 'Running')
+  assert.equal(stepSheet(decision, 0).status, 'Waiting')
+  assert.equal(stepRows(agent)[0].tone, toneOf('running'))
+  assert.equal(runHeader(agent, null, 2).cancellable, true)
+})
+
+test('stepRows: a Read ticket step shows the ticket and its status', () => {
+  const run = runOf([
+    stepOf('read1', 'action.readTicket', { inputs: { ticket: 'ENG-7' }, outputs: { id: 'ENG-7', status: 'In Progress' } }),
+    stepOf('read2', 'action.readTicket', { status: 'failed', inputs: { ticket: 'ENG-9' }, error: "Couldn't read ENG-9: Linear can't see it" }),
+    stepOf('read3', 'action.readTicket', { inputs: { ticket: 'ENG-8' }, outputs: { id: 'ENG-8', status: '' } })
+  ])
+  assert.deepEqual(stepRows(run).map((r) => [r.label, r.result]), [['Read ticket', 'ENG-7 · In Progress'], ['Read ticket', ''], ['Read ticket', 'ENG-8']])
+})

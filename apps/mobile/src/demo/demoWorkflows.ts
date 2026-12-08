@@ -5,6 +5,7 @@
 // summaries, its pending decisions, each workflow's last run) is derived here from the runs, as the
 // real server derives it. Pure, except syncWorkflows, which writes those fields.
 import type { PendingWorkflowDecision, Project, RequestOption, RunStatus, StepRecord, Workflow, WorkflowNode, WorkflowRun, WorkflowRunSummary } from '../shared.ts'
+import { shownRunStatus } from '../shared.ts'
 
 export const DEMO_WORKFLOW_ID = 'wf-review'
 export const DEMO_DONE_RUN_ID = 'run-review-1'
@@ -124,7 +125,7 @@ export function summaryOf(r: WorkflowRun): WorkflowRunSummary {
   return {
     id: r.id,
     workflowId: r.workflowId,
-    status: r.status,
+    status: shownRunStatus(r),
     subject: r.subject,
     by: r.trigger.by,
     startedAt: r.startedAt,

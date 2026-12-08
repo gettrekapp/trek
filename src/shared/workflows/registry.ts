@@ -7,7 +7,7 @@ import {
   WORK_FINDINGS_DEFAULT_SEVERITIES, WORK_FINDINGS_WHERE
 } from '../model/workflows.ts'
 import { minGapOk, nextSlot, parseCron, validTimeZone, type CronSpec } from '../cron.ts'
-import { T, ticketScopeOf } from './properties.ts'
+import { T, TICKET_READ_OUTPUTS, ticketScopeOf } from './properties.ts'
 import { FINDINGS_TYPE } from './findings.ts'
 
 export { ticketScopeOf } from './properties.ts'
@@ -544,6 +544,13 @@ export const NODE_DEFS: Record<NodeKind, NodeDef> = {
     check: (c) => required(c, 'url', 'Pull request link'),
     expressions: (c) => template(c, 'url'),
     needsWorktree: true
+  }),
+  // Read ticket: a ticket by id or link, read now through its provider; no worktree needed; read only
+  'action.readTicket': action('action.readTicket', 'Read ticket', {
+    outputs: () => TICKET_READ_OUTPUTS,
+    check: (c) => required(c, 'ticket', 'Ticket'),
+    expressions: (c) => template(c, 'ticket'),
+    sideEffects: false
   }),
   // W3b: writes outside Trek, through the project's ticket and PR providers (action(): sideEffects, so never run twice)
   'action.setTicketStatus': action('action.setTicketStatus', 'Set ticket status', {

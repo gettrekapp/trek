@@ -3,6 +3,7 @@ import { initiallyExpanded, missingPatchNote, numberedLines, patchBody, type Num
 import {
   BRANCH_SOURCE,
   MAX_REVIEW_BODY,
+  MAX_REVIEW_COMMENTS,
   commentAuthorLabel,
   placeComments,
   reviewLineText,
@@ -16,6 +17,9 @@ import type { ReviewComment, ReviewDraft } from '../../../shared/model/types'
 import type { ChangedFile, ChangesSource, CommitInfo, WorktreeChanges } from '../../../shared/types'
 
 const CHANGES_POLL_MS = 5000
+
+/** Each worktree's running poll, so a discard can ask for its result at once. */
+const pollWakers = new Map<string, () => void>()
 
 export interface ChangesState {
   changes: WorktreeChanges | null
@@ -179,10 +183,13 @@ export function useWorktreeChanges(
       diffFailedFor = null // reopening retries a failed diff
       void poll()
     }
+    const pollNow = (): void => void poll()
+    pollWakers.set(path, pollNow)
     void poll()
     return () => {
       cancelled = true
       wakeRef.current = null
+      if (pollWakers.get(path) === pollNow) pollWakers.delete(path)
       clearTimeout(timer)
     }
   }, [path, paused, key])
@@ -704,6 +711,52 @@ function ReviewBar({ draft, review, elsewhere, actions, onSend, onDiscard, error
   )
 }
 
+/** How long a Discard button waits for its confirming click. */
+const DISCARD_CHANGES_ARMED_MS = 4000
+
+/**
+ * A button that throws work away on its second click: the first arms it ("Discard?"), and it
+ * disarms by itself after a few seconds or when it loses the focus. Clicks don't reach the row.
+ */
+function DiscardButton({ label, armedLabel, title, className, disabled, onDiscard }: {
+  label: string
+  armedLabel: string
+  title: string
+  className: string
+  disabled: boolean
+  onDiscard(): void
+}): React.JSX.Element {
+  const [armed, setArmed] = useState(false)
+  useEffect(() => {
+    if (!armed) return undefined
+    const timer = setTimeout(() => setArmed(false), DISCARD_CHANGES_ARMED_MS)
+    return () => clearTimeout(timer)
+  }, [armed])
+  useEffect(() => {
+    if (disabled) setArmed(false)
+  }, [disabled])
+  return (
+    <button
+      type="button"
+      className={`changes-discard ${className}${armed ? ' armed' : ''}`}
+      title={title}
+      disabled={disabled}
+      onClick={(e) => {
+        e.stopPropagation()
+        if (!armed) {
+          setArmed(true)
+          return
+        }
+        setArmed(false)
+        onDiscard()
+      }}
+      onBlur={() => setArmed(false)}
+    >
+      {armed ? armedLabel : label}
+    </button>
+  )
+}
+
 interface Props {
   visible: boolean
   paused: boolean
@@ -768,6 +821,40 @@ export const ChangesPanel = memo(function ChangesPanel({
   const [busy, setBusy] = useState(false)
   const [reviewError, setReviewError] = useState<string | null>(null)
   const draft = review.enabled ? review.draft : undefined
+  const [discarding, setDiscarding] = useState(false)
+  const [discardError, setDiscardError] = useState<string | null>(null)
+  // A message is about this worktree's discard only.
+  useEffect(() => setDiscardError(null), [path])
+
+  /**
+   * Throws away the uncommitted work of `files`, the ones the user saw and confirmed (never
+   * whatever is uncommitted by then: an agent may have written more since the list was read), in
+   * requests of at most MAX_REVIEW_COMMENTS paths, a rename's two names together; then the list
+   * is asked for again.
+   */
+  const discard = useCallback(async (files: readonly ChangedFile[]): Promise<void> => {
+    const backend = getBackend()
+    setDiscarding(true)
+    setDiscardError(null)
+    try {
+      const batches: string[][] = [[]]
+      for (const f of files) {
+        const names = f.oldPath ? [f.path, f.oldPath] : [f.path]
+        if (batches[batches.length - 1].length + names.length > MAX_REVIEW_COMMENTS) batches.push([])
+        batches[batches.length - 1].push(...names)
+      }
+      for (const paths of batches) if (paths.length > 0) await backend.git.discard({ path }, paths)
+    } catch (err) {
+      const title = files.length === 1 ? `Could not discard ${files[0].path}` : 'Could not discard the changes'
+      const text = errorCode(err) === 'NOT_CONNECTED' ? 'the server may not have done it. Check the list before trying again.' : (backend.errors.inline(err) ?? errorMessage(err))
+      setDiscardError(`${title}: ${text}`)
+    } finally {
+      setDiscarding(false)
+      pollWakers.get(path)?.()
+    }
+  }, [path])
+  const uncommittedFiles = useMemo(() => changes?.files.filter((f) => f.uncommitted) ?? [], [changes])
+  const uncommittedCount = uncommittedFiles.length
 
   // An edited comment that is gone (sent or removed elsewhere) closes its editor. A disconnect
   // leaves an editor open, its Save disabled until the server is back.
@@ -895,18 +982,30 @@ export const ChangesPanel = memo(function ChangesPanel({
         <div ref={panelRef} className="notes-panel changes-panel" style={{ display: visible ? 'flex' : 'none' }}>
           <div className="notes-header">
             <span>Changes</span>
-            {review.enabled ? (
-              <SourcePicker path={path} source={source} onSource={onSource} base={changes?.base} />
-            ) : (
-              <span className="muted">
-                {changes && (changes.base ? `compared to ${changes.base}` : 'comparing uncommitted changes only')}
-                {review.needsUpdate && (
-                  <span className="changes-needs-update" title="This server is older than Trek 5c-2">
-                    {changes ? ' · ' : ''}Update the server to pick a source and comment on lines
-                  </span>
-                )}
-              </span>
-            )}
+            <span className="changes-header-end">
+              {review.enabled ? (
+                <SourcePicker path={path} source={source} onSource={onSource} base={changes?.base} />
+              ) : (
+                <span className="muted">
+                  {changes && (changes.base ? `compared to ${changes.base}` : 'comparing uncommitted changes only')}
+                  {review.needsUpdate && (
+                    <span className="changes-needs-update" title="This server is older than Trek 5c-2">
+                      {changes ? ' · ' : ''}Update the server to pick a source and comment on lines
+                    </span>
+                  )}
+                </span>
+              )}
+              {uncommittedCount > 0 && (
+                <DiscardButton
+                  label="Discard all"
+                  armedLabel={`Discard ${uncommittedCount} ${uncommittedCount === 1 ? 'file' : 'files'}?`}
+                  title="Throw away the uncommitted changes of the files listed: tracked files go back to the last commit, new files are deleted with the folders they leave empty (ignored files stay). This cannot be undone."
+                  className="changes-discard-all"
+                  disabled={discarding || paused}
+                  onDiscard={() => void discard(uncommittedFiles)}
+                />
+              )}
+            </span>
           </div>
           {visible && review.enabled && (
             <ReviewBar
@@ -927,6 +1026,7 @@ export const ChangesPanel = memo(function ChangesPanel({
           )}
           {visible && (
             <div className="changes-list">
+              {discardError && <div className="changes-note changes-error">{discardError}</div>}
               {error && <div className="changes-note changes-error">{error}</div>}
               {!error && diffError && (
                 <div className="changes-note changes-error">Couldn't load the diffs: {diffError}</div>
@@ -962,6 +1062,16 @@ export const ChangesPanel = memo(function ChangesPanel({
                           <span className="add">+{file.added}</span>{' '}
                           <span className="del">−{file.deleted}</span>
                         </span>
+                      )}
+                      {file.uncommitted && (
+                        <DiscardButton
+                          label="↺"
+                          armedLabel="Discard?"
+                          title="Discard this file's uncommitted changes: it goes back to the last commit, or is deleted if it is new since then. This cannot be undone."
+                          className="changes-discard-file"
+                          disabled={discarding || paused}
+                          onDiscard={() => void discard([file])}
+                        />
                       )}
                     </div>
                     {expanded && (

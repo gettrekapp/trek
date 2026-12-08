@@ -1205,6 +1205,8 @@ export function nodeSummary(n: WorkflowNode, refs?: WorkflowRefs, missing: Missi
       return c.tag === null ? 'Clears the tag' : typeof c.tag === 'string' && c.tag ? c.tag : 'No tag yet'
     case 'action.setNote':
       return firstLine(c.note, 60) ? `${c.mode === 'append' ? 'Append' : 'Replace'}: ${firstLine(c.note, 60)}` : 'No note yet'
+    case 'action.readTicket':
+      return firstLine(c.ticket) ? `Read ${firstLine(c.ticket)}` : 'No ticket yet'
     case 'action.setTicket':
       return firstLine(c.ticket) || 'No ticket yet'
     case 'action.linkPr':

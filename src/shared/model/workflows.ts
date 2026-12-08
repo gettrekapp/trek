@@ -45,6 +45,7 @@ export type NodeKind =
   | 'action.setNote'
   | 'action.setTicket'
   | 'action.linkPr'
+  | 'action.readTicket'
   | 'action.setTicketStatus'
   | 'action.commentOnPr'
   | 'action.quickButton'
@@ -99,6 +100,37 @@ export const TICKET_STATUS_KINDS = ['triage', 'backlog', 'unstarted', 'started',
 export type TicketStatusKind = (typeof TICKET_STATUS_KINDS)[number]
 export const TICKET_PRIORITIES = ['none', 'urgent', 'high', 'medium', 'low'] as const
 export type TicketPriority = (typeof TICKET_PRIORITIES)[number]
+
+/** Read ticket: a pull request's state as the tracker's attachment says it ('unknown' when it doesn't) */
+export const TICKET_PR_STATES = ['open', 'merged', 'closed', 'unknown'] as const
+export type TicketPrState = (typeof TICKET_PR_STATES)[number]
+/** Read ticket: one pull request attached to a ticket */
+export interface TicketPullRequest {
+  url: string
+  state: TicketPrState
+}
+
+/** A ticket as a workflow step reads it (Workflows W5): `ticket.*` beyond its id */
+export interface TicketDetails {
+  title: string
+  /** '' when it has none */
+  description: string
+  /** The status's name, as the tracker spells it ('In Review') */
+  status: string
+  statusKind: TicketStatusKind
+  /** The assignee's display name; null when unassigned; '' when the tracker gives no name */
+  assignee: string | null
+  /** The assignee is the tracker's signed-in user (the key's owner) */
+  assignedToMe: boolean
+  labels: string[]
+  priority: TicketPriority
+  /** Read ticket: the ticket's browser link; absent: the server builds it from the provider's link form */
+  url?: string
+  /** Read ticket: the tracker's suggested git branch for the ticket (Linear's branchName); '' or absent when it has none */
+  branchName?: string
+  /** Read ticket: the pull requests attached to the ticket, newest attached first; absent: none */
+  pullRequests?: TicketPullRequest[]
+}
 /** Workflows W5: a pull request's values as a run reads them */
 export const PR_STATES = ['open', 'merged', 'closed'] as const
 export type PrState = (typeof PR_STATES)[number]
@@ -502,6 +534,10 @@ export const MAX_RUN_NOTES = 20
 export const MAX_RUN_NOTE = 500
 /** Ended runs kept per workflow */
 export const MAX_KEPT_RUNS = 50
+/** Read ticket: the most characters of a ticket's description a read keeps (the run record stores it); cut with a note */
+export const MAX_TICKET_DESCRIPTION = 20_000
+/** Read ticket: the most pull requests of a ticket a read keeps */
+export const MAX_TICKET_PRS = 50
 /** Shell output kept per stream per step, in bytes (UTF-8) */
 export const MAX_SHELL_OUTPUT = 64 * 1024
 /** A Decide option's or level's key (it is also the step's port) */

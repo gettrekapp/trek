@@ -16,10 +16,12 @@ import { agentSessionsOf } from '../../../src/shared/workflows/runs.ts'
 import { JEV_NEEDS_KEY, afterJevFailed, agentPrompt, agentRetryPrompt, decideStateOf, fromJev, jevQuestion, parseAgentReply, type DecideAnswer } from '../../../src/shared/workflows/decide.ts'
 import { DEFAULT_AGENT_ID } from '../../../src/shared/plugins/agents.ts'
 import type { DecisionReply, DecisionRequest } from '../../../src/shared/plugins/decisions.ts'
-import type { TicketDetails } from '../../../src/shared/plugins/server.ts'
 import { spokenText } from '../../../src/shared/plugins/speech.ts'
 import { withTimeout } from './ticketWrites.ts'
-import { findingsReaders, type PrRemote } from '../../../src/shared/workflows/reads.ts'
+import { findingsReaders, type PrRemote, type TicketRead } from '../../../src/shared/workflows/reads.ts'
+
+/** The failure of a step that needs a read on a server whose env has none */
+export const CANT_READ = "this server can't read tickets or pull requests"
 
 export interface WorkflowEnv {
   now(): number
@@ -103,7 +105,7 @@ export interface WorkflowEnv {
    * this env can't read (a step that needs one fails). Each rejects with the step error's text; a cancel with its reason.
    */
   reads?: {
-    ticket(projectId: string, ticketId: string, signal?: AbortSignal): Promise<TicketDetails>
+    ticket(projectId: string, ticketId: string, signal?: AbortSignal): Promise<TicketRead>
     pr(projectId: string, url: string, signal?: AbortSignal): Promise<PrRemote>
   }
   /** Records a worktree history line as Trek with the run's reason (W3b: what a write step changed); never throws */
@@ -1052,6 +1054,17 @@ export const NODE_HANDLERS: Record<NodeKind, NodeHandler> = {
       await ctx.env.call(ctx.project.id, 'branch.setPr', { repoId, branch, pr: url }, reasonOf(ctx))
       if (ctx.node.config.watch === true) await ctx.env.call(ctx.project.id, 'branch.setPrWatch', { repoId, branch, watch: true }, reasonOf(ctx))
       return { port: 'next', inputs: { url, watch: ctx.node.config.watch === true } }
+    }
+  },
+  // Read ticket: the ticket the template names, read now through its provider (no worktree, no run cache: a loop sees it
+  // anew); the read's failure is the step's, a cancel stays a cancel
+  'action.readTicket': {
+    run: async (ctx) => {
+      const ticket = ctx.env.parseTicket(ctx.project.id, nonEmpty(renderTemplate(str(ctx.node.config.ticket), ctx.values).trim(), 'Ticket'))
+      const read = ctx.env.reads?.ticket
+      if (!read) throw new StepError(CANT_READ)
+      const details = await read(ctx.project.id, ticket, ctx.signal)
+      return { port: 'next', inputs: { ticket }, outputs: { ...details, id: ticket } }
     }
   },
   'action.setTicketStatus': setTicketStatus,

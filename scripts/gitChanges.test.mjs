@@ -1,11 +1,11 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, rmSync, writeFileSync, mkdirSync, truncateSync, chmodSync, symlinkSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync, truncateSync, chmodSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { limitPatches, splitPatch, worktreeChanges, worktreeCommits, worktreeDiff } from '../src/host/gitService.ts'
+import { discardChanges, limitPatches, splitPatch, worktreeChanges, worktreeCommits, worktreeDiff } from '../src/host/gitService.ts'
 import { posixOnly, removeDir } from './testPlatform.mjs'
 
 // Keep a user's global and system git config (signing, log settings, hooks) out of these tests.
@@ -63,7 +63,8 @@ test('commits, staged and unstaged edits are all counted against the base', asyn
     status: 'modified',
     added: 2,
     deleted: 1,
-    binary: false
+    binary: false,
+    uncommitted: true
   })
 })
 
@@ -92,7 +93,8 @@ test('untracked files are counted, ignored files are not', async (t) => {
     status: 'added',
     added: 3,
     deleted: 0,
-    binary: false
+    binary: false,
+    uncommitted: true
   })
 })
 
@@ -109,7 +111,8 @@ test('binary files are flagged, tracked or untracked', async (t) => {
       status: 'added',
       added: 0,
       deleted: 0,
-      binary: true
+      binary: true,
+      uncommitted: true
     })
   }
 })
@@ -202,7 +205,8 @@ test('a file named HEAD does not make the comparison ambiguous', async (t) => {
     status: 'modified',
     added: 1,
     deleted: 0,
-    binary: false
+    binary: false,
+    uncommitted: true
   })
 })
 
@@ -218,7 +222,8 @@ test('untracked files over 5 MB are flagged tooLarge, not binary', async (t) => 
     added: 0,
     deleted: 0,
     binary: false,
-    tooLarge: true
+    tooLarge: true,
+    uncommitted: true
   })
 })
 
@@ -243,7 +248,8 @@ test('an unreadable untracked file is flagged and does not fail the summary', { 
     added: 0,
     deleted: 0,
     binary: false,
-    unreadable: true
+    unreadable: true,
+    uncommitted: true
   })
   assert.equal(byPath(changes, 'keep.txt').status, 'modified')
 })
@@ -610,4 +616,140 @@ test('source commit: a shallow clone\'s boundary commit is refused, not shown as
   const boundary = sha('HEAD')
   await assert.rejects(worktreeChanges(join(clone, 'c'), { kind: 'commit', sha: boundary }), /shallow clone/)
   await assert.rejects(worktreeDiff(join(clone, 'c'), { kind: 'commit', sha: boundary }), /shallow clone/)
+})
+
+test('uncommitted marks the branch files with work against HEAD; every uncommitted file; no commit file', async (t) => {
+  const { dir, run } = makeRepo(t)
+  writeFileSync(join(dir, 'committed.txt'), 'x\n')
+  writeFileSync(join(dir, 'both.txt'), 'x\n')
+  run('add', '.')
+  run('commit', '-qm', 'work')
+  writeFileSync(join(dir, 'both.txt'), 'x\ny\n')
+  run('mv', 'moved.txt', 'renamed.txt')
+  writeFileSync(join(dir, 'new.txt'), 'n\n')
+
+  const branch = await worktreeChanges(dir)
+  assert.equal(byPath(branch, 'committed.txt').uncommitted, undefined)
+  assert.equal(byPath(branch, 'both.txt').uncommitted, true)
+  assert.equal(byPath(branch, 'renamed.txt').uncommitted, true)
+  assert.equal(byPath(branch, 'new.txt').uncommitted, true)
+
+  const uncommitted = await worktreeChanges(dir, { kind: 'uncommitted' })
+  assert.ok(uncommitted.files.length > 0)
+  assert.ok(uncommitted.files.every((f) => f.uncommitted === true))
+
+  const sha = run('rev-parse', 'HEAD').trim()
+  const commit = await worktreeChanges(dir, { kind: 'commit', sha })
+  assert.ok(commit.files.every((f) => f.uncommitted === undefined))
+})
+
+test('discardChanges with paths restores those files to HEAD and deletes their untracked ones', async (t) => {
+  const { dir, run } = makeRepo(t)
+  writeFileSync(join(dir, 'keep.txt'), 'edited\n')
+  run('add', 'keep.txt')
+  writeFileSync(join(dir, 'keep.txt'), 'edited again\n')
+  run('rm', '-q', 'gone.txt')
+  writeFileSync(join(dir, 'staged new.txt'), 's\n')
+  run('add', 'staged new.txt')
+  mkdirSync(join(dir, 'gen', 'deep'), { recursive: true })
+  writeFileSync(join(dir, 'gen', 'deep', 'out.js'), 'x\n')
+  writeFileSync(join(dir, 'other.txt'), 'stays\n')
+  writeFileSync(join(dir, 'ignored.txt'), 'stays\n')
+
+  await discardChanges(dir, ['keep.txt', 'gone.txt', 'staged new.txt', 'gen/deep/out.js'])
+
+  assert.equal(readFileSync(join(dir, 'keep.txt'), 'utf8'), 'one\ntwo\n')
+  assert.equal(readFileSync(join(dir, 'gone.txt'), 'utf8'), 'bye\n')
+  assert.equal(existsSync(join(dir, 'staged new.txt')), false)
+  assert.equal(existsSync(join(dir, 'gen')), false, 'the folders it left empty go too')
+  assert.equal(existsSync(join(dir, 'other.txt')), true, 'a file not named stays')
+  assert.equal(existsSync(join(dir, 'ignored.txt')), true)
+  assert.deepEqual((await worktreeChanges(dir, { kind: 'uncommitted' })).files.map((f) => f.path), ['other.txt'])
+})
+
+test('discardChanges takes a rename back by both its names', async (t) => {
+  const { dir, run } = makeRepo(t)
+  run('mv', 'moved.txt', 'renamed.txt')
+  await discardChanges(dir, ['renamed.txt', 'moved.txt'])
+  assert.equal(existsSync(join(dir, 'renamed.txt')), false)
+  assert.equal(existsSync(join(dir, 'moved.txt')), true)
+  assert.deepEqual((await worktreeChanges(dir, { kind: 'uncommitted' })).files, [])
+})
+
+test('discardChanges without paths throws away every change and untracked folder, keeping ignored files and commits', async (t) => {
+  const { dir, run } = makeRepo(t)
+  writeFileSync(join(dir, 'committed.txt'), 'x\n')
+  run('add', '.')
+  run('commit', '-qm', 'work')
+  writeFileSync(join(dir, 'keep.txt'), 'edited\n')
+  writeFileSync(join(dir, 'staged.txt'), 's\n')
+  run('add', 'staged.txt')
+  mkdirSync(join(dir, 'tmp'))
+  writeFileSync(join(dir, 'tmp', 'a.txt'), 'a\n')
+  writeFileSync(join(dir, 'ignored.txt'), 'stays\n')
+
+  await discardChanges(dir)
+
+  assert.deepEqual((await worktreeChanges(dir, { kind: 'uncommitted' })).files, [])
+  assert.equal(existsSync(join(dir, 'tmp')), false)
+  assert.equal(existsSync(join(dir, 'ignored.txt')), true)
+  assert.equal(readFileSync(join(dir, 'committed.txt'), 'utf8'), 'x\n')
+})
+
+test('discardChanges names that match nothing, or a pattern, change nothing', async (t) => {
+  const { dir } = makeRepo(t)
+  writeFileSync(join(dir, 'keep.txt'), 'edited\n')
+  writeFileSync(join(dir, 'a.tmp'), 'a\n')
+  await discardChanges(dir, ['no such file.txt', '*.tmp', '*'])
+  assert.equal(readFileSync(join(dir, 'keep.txt'), 'utf8'), 'edited\n')
+  assert.equal(existsSync(join(dir, 'a.tmp')), true)
+  await discardChanges(dir, [])
+  assert.equal(existsSync(join(dir, 'a.tmp')), true)
+})
+
+test('discardChanges refuses paths outside the worktree', async (t) => {
+  const { dir } = makeRepo(t)
+  for (const bad of ['../x', 'a/../../x', '/etc/passwd', '', 'C:\\x']) {
+    await assert.rejects(discardChanges(dir, [bad]), /Not a path inside the worktree/)
+  }
+})
+
+test('discardChanges before the first commit unstages and deletes', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'trek-changes-'))
+  t.after(() => removeDir(dir))
+  execFileSync('git', ['-C', dir, 'init', '-q', '-b', 'main'])
+  writeFileSync(join(dir, 'a.txt'), 'a\n')
+  writeFileSync(join(dir, 'b.txt'), 'b\n')
+  execFileSync('git', ['-C', dir, 'add', 'a.txt'])
+  await discardChanges(dir, ['a.txt'])
+  assert.equal(existsSync(join(dir, 'a.txt')), false)
+  assert.equal(existsSync(join(dir, 'b.txt')), true)
+  writeFileSync(join(dir, 'a.txt'), 'a\n')
+  execFileSync('git', ['-C', dir, 'add', 'a.txt'])
+  await discardChanges(dir)
+  assert.equal(existsSync(join(dir, 'a.txt')), false)
+  assert.equal(existsSync(join(dir, 'b.txt')), false)
+})
+
+test('discardChanges matches paths exactly: a folder name restores none of its files', async (t) => {
+  const { dir, run } = makeRepo(t)
+  mkdirSync(join(dir, 'cfg'))
+  writeFileSync(join(dir, 'cfg', 'x.txt'), 'x\n')
+  run('add', '.')
+  run('commit', '-qm', 'cfg')
+  writeFileSync(join(dir, 'cfg', 'x.txt'), 'precious\n')
+  await discardChanges(dir, ['cfg'])
+  assert.equal(readFileSync(join(dir, 'cfg', 'x.txt'), 'utf8'), 'precious\n')
+})
+
+test('discardChanges refuses a deleted file whose name is now a folder of other files, touching nothing', async (t) => {
+  const { dir, run } = makeRepo(t)
+  run('rm', '-q', 'gone.txt')
+  mkdirSync(join(dir, 'gone.txt'))
+  writeFileSync(join(dir, 'gone.txt', 'new.txt'), 'precious\n')
+  await assert.rejects(discardChanges(dir, ['gone.txt']), /now a folder/)
+  assert.equal(readFileSync(join(dir, 'gone.txt', 'new.txt'), 'utf8'), 'precious\n')
+  // Named too, the folder's files go first and the file comes back.
+  await discardChanges(dir, ['gone.txt', 'gone.txt/new.txt'])
+  assert.equal(readFileSync(join(dir, 'gone.txt'), 'utf8'), 'bye\n')
 })

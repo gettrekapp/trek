@@ -1,6 +1,6 @@
 // Workflows W5: which of a step's expressions read its ticket or PR beyond the local fields (so the
 // engine reads them just before the step), and a PR provider's view as a run reads it. Pure.
-import type { PrChecks, PrMergeable, PrReview, PrState, WorkflowNode } from '../model/workflows.ts'
+import { MAX_TICKET_DESCRIPTION, MAX_TICKET_PRS, TICKET_PR_STATES, TICKET_PRIORITIES, TICKET_STATUS_KINDS, type PrChecks, type PrMergeable, type PrReview, type PrState, type TicketDetails, type TicketPullRequest, type WorkflowNode } from '../model/workflows.ts'
 import type { PrView } from '../prWatch.ts'
 import { parseExpr, type Expr } from './expr.ts'
 import { remoteRoot } from './properties.ts'
@@ -95,5 +95,57 @@ export function prRemote(view: PrView): PrRemote {
     checks: view.checks,
     failedChecks: [...view.failed],
     review: view.review ?? 'none'
+  }
+}
+
+/** Read ticket: a ticket as a run reads it: the plugin's details with the new fields always there */
+export type TicketRead = Omit<TicketDetails, 'url' | 'branchName' | 'pullRequests'> & {
+  url: string
+  branchName: string
+  pullRequests: TicketPullRequest[]
+  prCount: number
+  /** pickPr of pullRequests */
+  pr: string | null
+}
+
+/** Read ticket: the newest open PR (the list is newest first); none open → the newest; none → null */
+export function pickPr(prs: readonly TicketPullRequest[]): string | null {
+  return (prs.find((p) => p.state === 'open') ?? prs[0])?.url ?? null
+}
+
+/**
+ * Read ticket: the full read from a plugin's details. `fallbackUrl`: the provider's link form (ticketView), used when the
+ * plugin gives no link. A plugin's malformed new fields fall back (never throw): bad PR entries are dropped, an unknown
+ * state is 'unknown', a URL kept once (its first, newest, entry).
+ */
+export function ticketRead(details: TicketDetails, fallbackUrl: string | null): TicketRead {
+  const raw = details as unknown as Record<string, unknown>
+  const seen = new Set<string>()
+  const pullRequests: TicketPullRequest[] = []
+  for (const p of Array.isArray(raw.pullRequests) ? raw.pullRequests : []) {
+    if (p === null || typeof p !== 'object') continue
+    const { url, state } = p as Record<string, unknown>
+    if (pullRequests.length >= MAX_TICKET_PRS) break
+    if (typeof url !== 'string' || url === '' || seen.has(url)) continue
+    seen.add(url)
+    pullRequests.push({ url, state: (TICKET_PR_STATES as readonly unknown[]).includes(state) ? (state as TicketPullRequest['state']) : 'unknown' })
+  }
+  const url = typeof raw.url === 'string' && raw.url !== '' ? raw.url : (fallbackUrl ?? '')
+  const str = (v: unknown): string => (typeof v === 'string' ? v : '')
+  const description = str(raw.description)
+  return {
+    title: str(raw.title),
+    description: description.length > MAX_TICKET_DESCRIPTION ? `${description.slice(0, MAX_TICKET_DESCRIPTION)}…(truncated)` : description,
+    status: str(raw.status),
+    statusKind: (TICKET_STATUS_KINDS as readonly unknown[]).includes(raw.statusKind) ? details.statusKind : 'backlog',
+    assignee: typeof raw.assignee === 'string' ? raw.assignee : null,
+    assignedToMe: raw.assignedToMe === true,
+    labels: Array.isArray(raw.labels) ? raw.labels.filter((l): l is string => typeof l === 'string') : [],
+    priority: (TICKET_PRIORITIES as readonly unknown[]).includes(raw.priority) ? details.priority : 'none',
+    url,
+    branchName: str(raw.branchName),
+    pullRequests,
+    prCount: pullRequests.length,
+    pr: pickPr(pullRequests)
   }
 }

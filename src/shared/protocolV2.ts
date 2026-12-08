@@ -116,6 +116,29 @@ export interface WireErrorDetails {
   tornDown?: string[]
 }
 
+/** One folder in a `server.listDirs` listing. */
+export interface DirEntry {
+  name: string
+  /** Its absolute path on the server */
+  path: string
+  /** A repository's main checkout: its `.git` is a folder (a linked worktree's is a file, and is not marked) */
+  repo: boolean
+}
+
+/** `server.listDirs`' answer. */
+export interface DirListing {
+  /** The folder listed, resolved (links followed) */
+  path: string
+  /** The folder above, while it is still under an allowed root; null at the top */
+  parent: string | null
+  /** Where browsing can start: the allowed roots, outermost only (the home folder on the local server) */
+  roots: string[]
+  /** Its folders, hidden ones left out, A to Z */
+  entries: DirEntry[]
+  /** It has more folders than one listing returns (1000) */
+  truncated: boolean
+}
+
 /** A repository the server has registered (`trek-server add`, `server.addRepo`). */
 export interface RemoteRepo {
   id: string
@@ -225,6 +248,8 @@ export const CAPABILITY = {
   agentUsage: 'agentUsage',
   /** This is the machine's own local server (`trek-server start --local`): it takes any path the user picks */
   local: 'local',
+  /** `server.listDirs` lists the folders inside a path on the server's machine (Add repository's folder browser) */
+  listDirs: 'listDirs',
   /** `docker.list`, `docker.container` and `docker.compose` run docker on the server's machine */
   docker: 'docker',
   /**
@@ -371,6 +396,11 @@ export const CAPABILITY = {
    * an open decision, and the findings note on Start agent / Start agents' first messages
    */
   workflowReviewLoops: 'workflowReviewLoops',
+  /**
+   * Workflows' Read ticket: the `action.readTicket` node kind, and `ticket.*`'s url, branchName, pullRequests, prCount and
+   * pr (also the plugin contract's optional TicketDetails url / branchName / pullRequests)
+   */
+  workflowReadTicket: 'workflowReadTicket',
   /** Tasks: `task.save`, `task.setCompleted`, `task.setArchived`, `task.delete`, `task.reorder`, `task.start`, `Project.tasks` and the `tasksEnabled` setting */
   tasks: 'tasks',
   /** `plugins.install` and `plugins.remove`: a client may install a plugin on the server, or remove one (theme plugins) */
@@ -532,6 +562,14 @@ export interface MethodParamsV2 {
   'worktree.commits': WorktreeRef
   /** A fresh `git status --porcelain` of the worktree (the status poll's `dirty` may be up to 30 s old) */
   'worktree.dirty': WorktreeRef
+  /**
+   * Throws away uncommitted work (ignored files stay). `paths` (at most 100, relative, literal;
+   * a rename's old name too): those files go back to HEAD, staged and unstaged, and untracked ones
+   * are deleted with the folders they leave empty. Without: every change against HEAD and every
+   * untracked file and folder (`git clean -fd`). Refused while the repository is being promoted.
+   * Files the Changes tab can offer it for carry `uncommitted`.
+   */
+  'worktree.discard': WorktreeRef & { paths?: string[] }
   /**
    * 5e: a worktree's branch into the main checkout (which must be clean), its uncommitted work
    * carried, the worktree removed last; its Claude and Local sessions move and resume there.
@@ -708,6 +746,8 @@ export interface MethodParamsV2 {
   'server.addRepo': { path: string; name?: string }
   /** Fails with IN_USE while a project uses the repo */
   'server.removeRepo': { repoId: string }
+  /** The folders inside `path` (capability `listDirs`); no path opens the first root. PATH_DENIED outside the allowed roots */
+  'server.listDirs': { path?: string }
   /** The agents the server can launch; with `projectId`, Claude's command is that project's `claudeCommand` when it has one */
   'server.agents': { projectId?: string }
   /** An agent's models (capability `agentInfo`): its endpoint's (Local) or its static list; `projectId` reads that project's settings */
@@ -856,6 +896,7 @@ export interface MethodResultsV2 {
   'worktree.diff': Record<string, string>
   /** null when git cannot read the worktree's status */
   'worktree.dirty': boolean | null
+  'worktree.discard': null
   'worktree.promote': PromotePlan | PromoteResult
   'worktree.demote': PromotePlan | PromoteResult
   'promote.answer': { accepted: boolean }
@@ -937,6 +978,7 @@ export interface MethodResultsV2 {
   /** The id of the new repo, or of the existing one if the path was already registered */
   'server.addRepo': { repoId: string }
   'server.removeRepo': null
+  'server.listDirs': DirListing
   'server.agents': ServerAgents
   'agents.models': { models: AgentModel[] }
   'agents.usage': { agents: AgentUsageEntry[] }

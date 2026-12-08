@@ -537,6 +537,33 @@ test('worktree.changes and worktree.diff report uncommitted work', async (t) => 
   assert.match(diff.result['new.txt'], /\+hello/)
 })
 
+test('worktree.discard throws away the named files, then the rest; it refreshes the dirty flag', async (t) => {
+  const s = await setup(t)
+  const wt = await withWorktree(s, 'discard')
+  writeFileSync(join(wt.path, 'a.txt'), 'a\n')
+  writeFileSync(join(wt.path, 'b.txt'), 'b\n')
+  await s.poller.refresh(s.a, { status: true })
+  assert.equal(s.worktree(wt.id).dirty, true)
+
+  const one = await s.call('worktree.discard', { projectId: s.projectId, worktreeId: wt.id, paths: ['a.txt'] })
+  assert.equal(one.ok, true, JSON.stringify(one))
+  assert.equal(one.result, null)
+  assert.equal(existsSync(join(wt.path, 'a.txt')), false)
+  assert.equal(existsSync(join(wt.path, 'b.txt')), true)
+
+  const all = await s.call('worktree.discard', { projectId: s.projectId, worktreeId: wt.id })
+  assert.equal(all.ok, true, JSON.stringify(all))
+  assert.equal(existsSync(join(wt.path, 'b.txt')), false)
+  assert.equal(s.worktree(wt.id).dirty, false)
+})
+
+test('worktree.discard refusals: paths not an array, a path outside the worktree', async (t) => {
+  const s = await setup(t)
+  const wt = await withWorktree(s, 'discard-bad')
+  assert.equal((await s.call('worktree.discard', { projectId: s.projectId, worktreeId: wt.id, paths: 'a.txt' })).error.code, 'BAD_REQUEST')
+  assert.equal((await s.call('worktree.discard', { projectId: s.projectId, worktreeId: wt.id, paths: ['../x'] })).error.code, 'BAD_REQUEST')
+})
+
 test('worktree.push sets the upstream; worktree.pull fast-forwards', async (t) => {
   const s = await setup(t)
   const origin = join(s.dir, 'origin.git')

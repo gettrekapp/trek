@@ -99,7 +99,8 @@ test('waits for the agent, resumes on its status', async () => {
   const s = setup([agentFlow()])
   const r = await s.engine.settled('p1', s.engine.start('p1', 'w1', { subject: SUBJECT, inputs: {}, by: 'user' }).id)
   assert.deepEqual([r.status, r.wait, r.steps[1].status, r.steps[1].sessionId], ['waiting', { kind: 'session', sessionId: 's1', timeoutAt: 1_000 + 60_000 }, 'waiting', 's1'])
-  assert.deepEqual(s.project().workflowRuns.map((x) => [x.id, x.status, x.nodeId]), [[r.id, 'waiting', 'ag']])
+  // Waiting on its own agent is still running, as lists show it (waiting is for a decision or the main checkout)
+  assert.deepEqual(s.project().workflowRuns.map((x) => [x.id, x.status, x.nodeId]), [[r.id, 'running', 'ag']])
   s.engine.onSessionStatus('p1', 's1', 'attention')
   assert.equal(s.runs.get('p1', r.id).status, 'waiting', 'attention is not settled')
   const done = s.engine.settled('p1', r.id)
@@ -398,7 +399,7 @@ test('recover rebuilds workflowRuns and lastRun from the store', async () => {
   const fresh = new WorkflowEngine({ projects: s.projects, runs: s.runs, timers: { set: () => ({}), clear() {} }, env: { now: () => 2_000, sessionStatus: () => live('working') } })
   fresh.recover()
   const p = s.projects.require('p1')
-  assert.deepEqual(p.workflowRuns.map((x) => [x.id, x.status]), [[a.id, 'waiting']])
+  assert.deepEqual(p.workflowRuns.map((x) => [x.id, x.status]), [[a.id, 'running']], 'waiting on its agent shows as running')
   assert.equal(p.workflows[0].lastRun.id, a.id)
   assert.equal(p.workflows[1].lastRun, undefined, 'no run of it in the store')
   s.runs.removeWorkflow('p1', 'w1')
@@ -874,6 +875,32 @@ test('W5: a cancel during a pending read cancels the run; a read that ignores it
     assert.deepEqual([run.status, run.error, run.steps.at(-1).nodeId, run.steps.at(-1).status], ['cancelled', undefined, 'a', 'cancelled'], String(ignoreAbort))
     assert.deepEqual(seen, [], 'the handler never ran')
   }
+})
+
+const readTicketFlow = () => workflow(
+  [node('t', 'trigger.manual'), node('r1', 'action.readTicket', { ticket: 'ENG-1' }), node('r2', 'action.readTicket', { ticket: 'ENG-1' }), node('if', 'logic.if', { condition: 'steps.r2.pr != null' }), node('ok', 'logic.end'), node('no', 'logic.end', { outcome: 'failed' })],
+  [edge('t', 'next', 'r1'), edge('r1', 'next', 'r2'), edge('r2', 'next', 'if'), edge('if', 'true', 'ok'), edge('if', 'false', 'no')]
+)
+const readEnv = (log, ticket) => ({ parseTicket: (_p, t) => t, ...readsEnv(log, { ticket }) })
+
+test('Read ticket: two steps with no subject both read (no 30 s cache); steps.<id>.pr feeds a later If', async () => {
+  const log = []
+  const s = setup([readTicketFlow()], { env: readEnv(log, async () => ({ ...TICKET, url: 'u', branchName: '', pullRequests: [{ url: 'https://github.com/o/r/pull/3', state: 'open' }], prCount: 1, pr: 'https://github.com/o/r/pull/3' })) })
+  const run = await s.engine.settled('p1', s.engine.start('p1', 'w1', { inputs: {}, by: 'user' }).id)
+  assert.equal(run.status, 'succeeded', run.error)
+  assert.deepEqual(log, [['ticket', 'ENG-1'], ['ticket', 'ENG-1']])
+  assert.equal(run.steps.at(-1).nodeId, 'ok')
+})
+
+test('Read ticket: a cancel while the read is pending ends the run cancelled, not failed', async () => {
+  const p = pendingRead(TICKET)
+  const s = setup([readTicketFlow()], { env: readEnv([], p.read) })
+  const id = s.engine.start('p1', 'w1', { inputs: {}, by: 'user' }).id
+  await p.called
+  s.engine.cancel('p1', id)
+  await new Promise((r) => setImmediate(r))
+  const run = s.runs.get('p1', id)
+  assert.deepEqual([run.status, run.error, run.steps.at(-1).nodeId], ['cancelled', undefined, 'r1'])
 })
 
 test('W5: the ticket relinked between two steps within 30 s: the second step reads the new ticket', async () => {

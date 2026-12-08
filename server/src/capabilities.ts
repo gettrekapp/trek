@@ -36,6 +36,7 @@ import { CAPABILITY } from '../../src/shared/protocolV2.ts'
  * watch), and `workflow.ticketSearchProviders`.
  * `workflowReviewLoops` (W8): Create worktree's `source` / `pr` and `created` / `pr` outputs, `steps.<id>.passes`, agent
  * waits that hold on an open decision, and the findings note.
+ * `workflowReadTicket`: the `action.readTicket` node kind and ticket reads' url, branchName, pullRequests, prCount and pr.
  * `tasks`: `task.*`, `Project.tasks` and the `tasksEnabled` setting.
  * `history`: `history.list` and the
  * `history.added` event, the worktree history. `projectHistory` (All History): `history.list`'s
@@ -44,7 +45,7 @@ import { CAPABILITY } from '../../src/shared/protocolV2.ts'
  * `mcpTools.list`, the tools a session can call (Trek's and the other configured MCP servers').
  * `worktreeTeardown` (plugins E1): the server tears a worktree's dev stack, VM and plugins' parts
  * down itself, as the client chooses. `agentInfo` (plugins A1b): `server.agents`' per-agent facts
- * and `agents.models`. `agentUsage` (AI usage page): `agents.usage`.
+ * and `agents.models`. `listDirs`: `server.listDirs`, the folders inside a path (Add repository's folder browser). `agentUsage` (AI usage page): `agents.usage`.
  */
 export const STATIC_CAPABILITIES: readonly string[] = [
   CAPABILITY.topicEnd,
@@ -72,6 +73,7 @@ export const STATIC_CAPABILITIES: readonly string[] = [
   CAPABILITY.workflowFindings,
   CAPABILITY.workflowExtras,
   CAPABILITY.workflowReviewLoops,
+  CAPABILITY.workflowReadTicket,
   CAPABILITY.tasks,
   CAPABILITY.history,
   CAPABILITY.projectHistory,
@@ -79,6 +81,7 @@ export const STATIC_CAPABILITIES: readonly string[] = [
   CAPABILITY.mcpTools,
   CAPABILITY.worktreeTeardown,
   CAPABILITY.agentInfo,
+  CAPABILITY.listDirs,
   CAPABILITY.agentUsage
 ]
 

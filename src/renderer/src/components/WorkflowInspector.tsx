@@ -393,6 +393,8 @@ function KindFields({ node, draft, scope, disabled, set }: KindProps): React.JSX
           <ExpressionField label="Note" kind="template" multiline value={text(c.note)} scope={scope} disabled={disabled} onChange={(v) => set({ note: v }, 'note')} />
         </>
       )
+    case 'action.readTicket':
+      return <ExpressionField label="Ticket" kind="template" value={text(c.ticket)} scope={scope} disabled={disabled} onChange={(v) => set({ ticket: v }, 'ticket')} placeholder="ENG-123, a link, or {{ inputs.ticket }}" />
     case 'action.setTicket':
       return <ExpressionField label="Ticket" kind="template" value={text(c.ticket)} scope={scope} disabled={disabled} onChange={(v) => set({ ticket: v }, 'ticket')} placeholder="ENG-123 or a link" />
     case 'action.linkPr':

@@ -406,6 +406,27 @@ try {
   check("the command's output is in its record", await until(async () => (await panel.locator('.workflow-run-step[data-node="shell1"]').textContent()).includes('hello'), true), true)
   check("the run set the worktree's tag", await until(async () => (await project()).repositories[0].branchData?.main?.tag ?? null, 'In Review'), 'In Review')
 
+  // The run graph's bottom edge drags its height; Full screen covers the window, Esc leaves it
+  const graphHeight = () => graph.evaluate((el) => Math.round(el.getBoundingClientRect().height))
+  const graphBefore = await graphHeight()
+  const edge = await graph.locator('.wf-run-graph-resize').boundingBox()
+  await win.mouse.move(edge.x + edge.width / 2, edge.y + edge.height / 2)
+  await win.mouse.down()
+  await win.mouse.move(edge.x + edge.width / 2, edge.y + edge.height / 2 + 120, { steps: 4 })
+  await win.mouse.up()
+  check('dragging the bottom edge makes the graph taller', await until(async () => (await graphHeight()) - graphBefore >= 100, true), true)
+  check('…and remembers the height', await win.evaluate(() => Number(localStorage.getItem('workflowRunGraphHeight')) > 320), true)
+  await graph.locator('.wf-run-graph-full').click()
+  const fullGraph = win.locator('body > .wf-run-graph.full')
+  check('Full screen covers the window', await until(() => fullGraph.evaluate((el) => {
+    const r = el.getBoundingClientRect()
+    return r.width === window.innerWidth && r.height === window.innerHeight
+  }).catch(() => false), true), true)
+  check('…with every step still drawn', await until(() => fullGraph.locator('.wf-node.status-succeeded').count(), 5), 5)
+  await win.keyboard.press('Escape')
+  check('Esc leaves full screen', await until(() => win.locator('.wf-run-graph.full').count(), 0), 0)
+  check('…back to the dragged height', await until(async () => (await graphHeight()) - graphBefore >= 100, true), true)
+
   // ---- 4. W6a, Trek steps: a typed agent, a quick button in its tab, custom tags, Speak with no voice key --------------
 
   check('the server offers Trek steps', sdk.welcome?.capabilities.includes('workflowTrekSteps') ?? null, true)

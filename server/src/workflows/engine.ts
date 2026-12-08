@@ -11,14 +11,13 @@ import { codedError } from '../errors.ts'
 import type { HistoryStore } from '../history/store.ts'
 import type { ProjectState } from '../projects/state.ts'
 import { findWorkflow } from './model.ts'
-import { NODE_HANDLERS, giveBack, messageOf, minutes, nothingToReturn, runReason, type NodeHandler, type NodeResult, type NodeRunContext, type PrimaryTurn, type WaitEvent, type WorkflowEnv } from './nodes.ts'
+import { CANT_READ, NODE_HANDLERS, giveBack, messageOf, minutes, nothingToReturn, runReason, type NodeHandler, type NodeResult, type NodeRunContext, type PrimaryTurn, type WaitEvent, type WorkflowEnv } from './nodes.ts'
 import { isActive, type WorkflowRunStore } from './runStore.ts'
 import { linkedOf, runValues, subjectWorktree, type RemoteValues } from './values.ts'
 import { remoteReads } from '../../../src/shared/workflows/reads.ts'
-import { agentSessionsOf } from '../../../src/shared/workflows/runs.ts'
+import { agentSessionsOf, shownRunStatus } from '../../../src/shared/workflows/runs.ts'
 import { recordWorkflowRun } from './history.ts'
-import type { TicketDetails } from '../../../src/shared/plugins/server.ts'
-import type { PrRemote } from '../../../src/shared/workflows/reads.ts'
+import type { PrRemote, TicketRead } from '../../../src/shared/workflows/reads.ts'
 
 export interface EngineTimers {
   set(fn: () => void, ms: number): unknown
@@ -78,7 +77,6 @@ const MAX_TIMER_MS = 2 ** 31 - 1
 export const READ_CACHE_MS = 30_000
 /** W6b: how often runs waiting for a main checkout look again (besides worktree changes) */
 export const PRIMARY_POLL_MS = 10_000
-const CANT_READ = "this server can't read tickets or pull requests"
 const bad = (m: string): Error => codedError('BAD_REQUEST', m)
 
 const realTimers: EngineTimers = {
@@ -1216,14 +1214,15 @@ interface Cached<T> {
 }
 interface ReadCache {
   projectId: string
-  ticket?: Cached<TicketDetails>
+  ticket?: Cached<TicketRead>
   pr?: Cached<PrRemote>
 }
 
+/** A run as lists show it: its status as shown (waiting only on a decision or the main checkout: shownRunStatus) */
 export function summaryOf(r: WorkflowRun): WorkflowRunSummary {
   const nodeId = r.steps.at(-1)?.nodeId
   return {
-    id: r.id, workflowId: r.workflowId, status: r.status, subject: r.subject, by: r.trigger.by, startedAt: r.startedAt, updatedAt: r.updatedAt,
+    id: r.id, workflowId: r.workflowId, status: shownRunStatus(r), subject: r.subject, by: r.trigger.by, startedAt: r.startedAt, updatedAt: r.updatedAt,
     ...(r.endedAt !== undefined ? { endedAt: r.endedAt } : {}), ...(nodeId ? { nodeId } : {}), ...(r.error ? { error: r.error } : {}),
     ...(r.trigger.test === true ? { test: true as const } : {})
   }

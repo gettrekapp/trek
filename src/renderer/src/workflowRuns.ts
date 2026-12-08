@@ -4,7 +4,7 @@
 import type { DecisionRecord, RequestOption, RunStatus, RunSubject, StepRecord, StepStatus, WorkflowRun, WorkflowRunSummary } from '../../shared/model/workflows.ts'
 import { NODE_DEFS, isNodeKind, requestOptions } from '../../shared/workflows/registry.ts'
 import { mentionsJevFailure } from '../../shared/workflows/decide.ts'
-import { agentSessionsOf } from '../../shared/workflows/runs.ts'
+import { agentSessionsOf, shownStepStatus } from '../../shared/workflows/runs.ts'
 import { FINDING_STEPS, findingGroups, findingsAt, findingsCountText, fixedLabel, type FindingGroup } from '../../shared/workflows/findings.ts'
 import type { GitWorktreeInfo } from '../../shared/types'
 import { errorCode } from './v2/errors.ts'
@@ -34,6 +34,20 @@ export const STARTED_BY_WORDS: Record<WorkflowRunSummary['by'], string> = { user
 export function byLabel(r: Pick<WorkflowRunSummary, 'by'> | Pick<WorkflowRun, 'trigger'>): string {
   const by = 'by' in r ? r.by : r.trigger.by
   return STARTED_BY_WORDS[by] ?? String(by)
+}
+
+/** The run graph's height before the user drags it, and the least it goes to */
+export const RUN_GRAPH_DEFAULT_HEIGHT = 320
+export const RUN_GRAPH_MIN_HEIGHT = 160
+/** Room the run graph always leaves in the window (its header and the step records' start) */
+const RUN_GRAPH_ROOM = 160
+
+/** The run graph's height: `wanted` (a drag, or the stored height) kept between the least and the
+ *  window's height less some room; anything not a positive number is the default */
+export function runGraphHeight(wanted: number, windowHeight: number): number {
+  const most = Math.max(RUN_GRAPH_MIN_HEIGHT, windowHeight - RUN_GRAPH_ROOM)
+  const height = Number.isFinite(wanted) && wanted > 0 ? wanted : RUN_GRAPH_DEFAULT_HEIGHT
+  return Math.round(Math.max(RUN_GRAPH_MIN_HEIGHT, Math.min(height, most)))
 }
 
 /** How long it ran (to `now` while it goes on) */
@@ -128,7 +142,7 @@ function fields(values: Record<string, unknown> | undefined): StepField[] {
 }
 
 /** The run's steps in the order they ran, labelled from the node registry */
-export function stepRows(run: Pick<WorkflowRun, 'steps'> & Partial<Pick<WorkflowRun, 'findings'>>): StepRow[] {
+export function stepRows(run: Pick<WorkflowRun, 'steps'> & Partial<Pick<WorkflowRun, 'findings' | 'wait'>>): StepRow[] {
   // W8: a step that runs more than once in the run (a loop) is labelled with its pass
   const visits = new Map<string, number>()
   for (const s of run.steps) visits.set(s.nodeId, (visits.get(s.nodeId) ?? 0) + 1)
@@ -143,7 +157,8 @@ export function stepRows(run: Pick<WorkflowRun, 'steps'> & Partial<Pick<Workflow
       nodeId: s.nodeId,
       label: (visits.get(s.nodeId) ?? 0) > 1 ? `${base} · pass ${pass}` : base,
       kind: String(s.kind),
-      status: s.status,
+      // Waiting only on a decision or the main checkout; the run's wait belongs to its last step
+      status: shownStepStatus(s, i === run.steps.length - 1 ? run.wait : undefined),
       startedAt: s.startedAt,
       ...(s.endedAt !== undefined ? { endedAt: s.endedAt } : {}),
       ...(s.port ? { port: s.port } : {}),

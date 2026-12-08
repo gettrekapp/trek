@@ -23,6 +23,8 @@ import {
   isNodeKind,
   readsText,
   runInputsFrom,
+  shownRunStatus,
+  shownStepStatus,
   startedByText,
   ticketScopeOf,
   ticketSearchFilter,
@@ -442,9 +444,9 @@ export function runHeader(run: WorkflowRun, project: Repos | null, now: number):
   return {
     title: run.workflowName,
     where: project ? worktreeLabel(project, run.subject?.worktreeId) : '',
-    mark: runMark(run.status),
-    tone: toneOf(run.status),
-    status: runWords(run.status),
+    mark: runMark(shownRunStatus(run)),
+    tone: toneOf(shownRunStatus(run)),
+    status: runWords(shownRunStatus(run)),
     line: `${startedByText(run)} · ${ago(run.startedAt, now)}`,
     cancellable: isActiveStatus(run.status)
   }
@@ -486,7 +488,7 @@ function waitUntil(run: Pick<WorkflowRun, 'wait' | 'steps' | 'snapshot'>, index:
 /**
  * A step's short result: "exit 0", "→ yes", the tag, the status, "commented", "session", "2 of 3 done" (Start agents),
  * "1 critical, 1 important" after a Start agent(s)'s (W7b), "fixed 5 of 7" (Work through findings), the button, the custom
- * tags, "spoken", "promoted <branch>", "back in a worktree", "until 09:30"; '' for none
+ * tags, the ticket and its status (Read ticket), "spoken", "promoted <branch>", "back in a worktree", "until 09:30"; '' for none
  */
 export function stepResult(run: Pick<WorkflowRun, 'wait' | 'steps' | 'snapshot'> & Partial<Pick<WorkflowRun, 'findings'>>, index: number): string {
   const s = run.steps[index]
@@ -500,6 +502,8 @@ export function stepResult(run: Pick<WorkflowRun, 'wait' | 'steps' | 'snapshot'>
       return s.port ? `→ ${optionLabel(run, s.nodeId, s.port) ?? s.port}` : ''
     case 'action.setTag':
       return typeof s.inputs?.tag === 'string' ? s.inputs.tag : s.inputs && s.inputs.tag === null ? 'no tag' : ''
+    case 'action.readTicket':
+      return typeof s.outputs?.id === 'string' ? (typeof s.outputs.status === 'string' && s.outputs.status ? `${s.outputs.id} · ${s.outputs.status}` : s.outputs.id) : ''
     case 'action.setTicketStatus': {
       const status = s.outputs?.status ?? s.inputs?.status
       return typeof status === 'string' ? status : ''
@@ -582,7 +586,8 @@ export function stepRows(run: Pick<WorkflowRun, 'wait' | 'steps' | 'snapshot'> &
     const pass = (seen.get(s.nodeId) ?? 0) + 1
     seen.set(s.nodeId, pass)
     const label = (visits.get(s.nodeId) ?? 0) > 1 ? `${labelOf(s.kind)} · pass ${pass}` : labelOf(s.kind)
-    return { index, label, mark: stepMark(s.status), tone: toneOf(s.status), result: stepResult(run, index) }
+    const status = shownStepStatus(s, index === run.steps.length - 1 ? run.wait : undefined)
+    return { index, label, mark: stepMark(status), tone: toneOf(status), result: stepResult(run, index) }
   })
 }
 
@@ -668,9 +673,10 @@ function agentOf(by: string, record: WorkflowRun['steps'][number]['answeredBy'])
   return by === 'mcp' ? {} : undefined
 }
 
-export function stepSheet(run: Pick<WorkflowRun, 'steps' | 'snapshot'> & Partial<Pick<WorkflowRun, 'findings'>>, index: number): StepSheet | null {
+export function stepSheet(run: Pick<WorkflowRun, 'steps' | 'snapshot'> & Partial<Pick<WorkflowRun, 'findings' | 'wait'>>, index: number): StepSheet | null {
   const s = run.steps[index]
   if (!s) return null
+  const status = shownStepStatus(s, index === run.steps.length - 1 ? run.wait : undefined)
   const found = FINDING_STEPS.includes(s.kind) ? findingsAt(run, index) : null
   const by = s.kind === 'decide.request' && typeof s.outputs?.answeredBy === 'string' ? s.outputs.answeredBy : null
   const key = by !== null && typeof s.outputs?.answer === 'string' ? s.outputs.answer : null
@@ -678,9 +684,9 @@ export function stepSheet(run: Pick<WorkflowRun, 'steps' | 'snapshot'> & Partial
     label: stepLabel(run, index),
     kind: s.kind,
     nodeId: s.nodeId,
-    mark: stepMark(s.status),
-    tone: toneOf(s.status),
-    status: stepWords(s.status),
+    mark: stepMark(status),
+    tone: toneOf(status),
+    status: stepWords(status),
     times: s.endedAt !== undefined ? `${historyTime(s.startedAt)} – ${historyTime(s.endedAt)} · ${duration(s.startedAt, s.endedAt)}` : `Since ${historyTime(s.startedAt)}`,
     reads: readsText(s.reads, historyTime),
     error: s.error ? s.error : null,

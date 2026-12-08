@@ -658,3 +658,31 @@ test('Start agents (W8): when a later step reads its findings, every agent\'s fi
   assert.deepEqual(sent, [`Review\n\n${NOTE}`, `Review it\n\n${NOTE}`])
   assert.deepEqual([r.inputs.agents.luffy.prompt, r.inputs.agents.nami.prompt], sent)
 })
+
+// ——— Read ticket ———
+
+const READ = { title: 'Fix login', description: '', status: 'In Progress', statusKind: 'started', assignee: null, assignedToMe: false, labels: [], priority: 'none', url: 'https://linear.app/a/issue/ENG-7', branchName: 'sam/eng-7-fix-login', pullRequests: [{ url: 'https://github.com/o/r/pull/12', state: 'open' }], prCount: 1, pr: 'https://github.com/o/r/pull/12' }
+
+test('action.readTicket reads the ticket the template names, with no worktree, and outputs the read with its id', async () => {
+  const { env } = fakeEnv()
+  const asked = []
+  env.reads = { ticket: async (projectId, id, signal) => { asked.push([projectId, id, signal instanceof AbortSignal]); return READ } }
+  const node = { id: 'read1', kind: 'action.readTicket', config: { ticket: '{{ inputs.ticket }}' } }
+  const noSubject = { ...baseRun, subject: null, inputs: { ticket: 'https://x.atlassian.net/browse/ENG-7' } }
+  const ctx = { ...ctxOf(node, env, runValues(project, noSubject)), signal: new AbortController().signal }
+  ctx.run = { ...ctx.run, subject: null }
+  const r = await NODE_HANDLERS['action.readTicket'].run(ctx)
+  assert.equal(r.port, 'next')
+  assert.deepEqual(r.inputs, { ticket: 'ENG-7' }, 'parsed as Set ticket parses it')
+  assert.deepEqual(r.outputs, { ...READ, id: 'ENG-7' })
+  assert.deepEqual(asked, [['p1', 'ENG-7', true]])
+})
+
+test('action.readTicket: an empty ticket, a failed read and a server without reads fail the step', async () => {
+  const { env } = fakeEnv()
+  const node = (ticket) => ({ id: 'read1', kind: 'action.readTicket', config: { ticket } })
+  await assert.rejects(NODE_HANDLERS['action.readTicket'].run(ctxOf(node('  '), env)), /Ticket is empty in this run/)
+  await assert.rejects(NODE_HANDLERS['action.readTicket'].run(ctxOf(node('ENG-7'), env)), /this server can't read tickets or pull requests/)
+  env.reads = { ticket: async () => { throw new Error("Couldn't read ENG-7: Linear can't see it") } }
+  await assert.rejects(NODE_HANDLERS['action.readTicket'].run(ctxOf(node('ENG-7'), env)), { message: "Couldn't read ENG-7: Linear can't see it" })
+})

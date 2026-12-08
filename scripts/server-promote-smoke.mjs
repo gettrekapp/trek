@@ -432,7 +432,10 @@ try {
   // 5a. Confirmed in the window: it claims it, the other window hears so, the tool returns the main checkout.
   const before = (await confirmOf(PROMOTE_MESSAGE)).length
   const called = await callPromote({ worktree: 'feature-x', terminalId: sessionId })
-  const result = JSON.parse(called.result?.content?.[0]?.text ?? '{}')
+  const calledText = called.result?.content?.[0]?.text ?? '{}'
+  // An error comes back as plain text: show it, rather than dying on the parse.
+  if (called.result?.isError) console.log(`promote_to_primary returned an error: ${calledText}`)
+  const result = called.result?.isError ? {} : JSON.parse(calledText)
   check('confirmed in the window, the tool returns the main checkout', [called.result?.isError === true, result.promoted, result.primary?.primary, result.primary?.branch], [false, true, true, 'feature-x'])
   const mcpPrompt = (await confirmOf(PROMOTE_MESSAGE)).slice(before)
   check('the window asked, saying which session asked', [mcpPrompt.length, /^“Agent” asked for this/.test(mcpPrompt[0]?.detail ?? '')], [1, true])

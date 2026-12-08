@@ -6,8 +6,8 @@
 import type { TicketSearchProvider, TicketStatuses } from '../../../src/shared/model/workflows.ts'
 import type { TicketDetails, TicketWriter } from '../../../src/shared/plugins/server.ts'
 import { prOwner, safeParse } from '../../../src/shared/plugins/pullRequests.ts'
-import { ticketOwner } from '../../../src/shared/tickets.ts'
-import { prRemote, type PrRemote } from '../../../src/shared/workflows/reads.ts'
+import { ticketOwner, ticketView } from '../../../src/shared/tickets.ts'
+import { prRemote, ticketRead, type PrRemote, type TicketRead } from '../../../src/shared/workflows/reads.ts'
 import type { V2Context } from '../v2.ts'
 
 export type WritesContext = Pick<V2Context, 'projects' | 'plugins'>
@@ -157,8 +157,19 @@ export async function withTimeout<T>(work: (signal: AbortSignal) => Promise<T>, 
   }
 }
 
-/** W5: the ticket's details through the provider that owns its id (as setTicketStatus picks it); rejects with the step error's text */
-export async function readTicket(ctx: WritesContext, projectId: string, ticketId: string, signal?: AbortSignal, timeoutMs = READ_TIMEOUT_MS): Promise<TicketDetails> {
+/** The ticket's link by its owning tracker's link form (as set_worktree_ticket shows it); null for an unknown project or no link */
+export function ticketLinkOf(ctx: WritesContext, projectId: string, ticketId: string): string | null {
+  let project
+  try {
+    project = ctx.projects.require(projectId)
+  } catch {
+    return null
+  }
+  return ticketView(ctx.plugins?.ticketProviders(projectId) ?? [], project.settings as Record<string, unknown>, ticketId).url
+}
+
+/** W5: the ticket's details through the provider that owns its id (as setTicketStatus picks it), with Read ticket's url, branchName, pullRequests, prCount and pr always there; rejects with the step error's text */
+export async function readTicket(ctx: WritesContext, projectId: string, ticketId: string, signal?: AbortSignal, timeoutMs = READ_TIMEOUT_MS): Promise<TicketRead> {
   const provider = ticketOwner(ctx.plugins?.ticketProviders(projectId) ?? [], ticketId)
   if (!provider) throw new Error(`no ticket provider knows ${ticketId}`)
   const label = nameOf(ctx, provider.id)
@@ -174,7 +185,8 @@ export async function readTicket(ctx: WritesContext, projectId: string, ticketId
   }
   const found = answer && Object.hasOwn(answer, ticketId) ? answer[ticketId] : undefined
   if (!found) throw new Error(`Couldn't read ${ticketId}: ${label} can't see it`)
-  return found
+  // The link falls back to the provider's link form when the plugin gives none
+  return ticketRead(found, ticketLinkOf(ctx, projectId, ticketId))
 }
 
 /** W5: the PR as `pr.*` reads it, through the provider that owns the link; rejects with the step error's text */
