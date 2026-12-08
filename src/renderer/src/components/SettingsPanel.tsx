@@ -9,6 +9,8 @@ import { GeneralTab } from './settings/GeneralTab'
 import { AgentsTab } from './settings/AgentsTab'
 import { SessionsTab } from './settings/SessionsTab'
 import { WorktreesTab } from './settings/WorktreesTab'
+import { UsageTab } from './settings/UsageTab'
+import { useFeatures } from '../useFeatures'
 import { RepoSelector } from './settings/RepoSelector'
 import { PluginRepoSettings, usePluginSettingsTabs } from '../plugins/WorktreeSlots'
 
@@ -33,8 +35,10 @@ export function SettingsPanel({ visible }: Props): React.JSX.Element {
   const [settingsRepoId, setSettingsRepoId] = useState<string | null>(null)
   const settingsRepo = repositories.find((r) => r.id === settingsRepoId) ?? repositories[0]
   const repoSelector = <RepoSelector repositories={repositories} repo={settingsRepo} onSelect={setSettingsRepoId} />
-  // Kept while the window is open (the panel stays mounted while hidden); General in a new one.
-  const [chosen, setChosen] = useState<SettingsTabId>('general')
+  // Kept while the window is open (the panel stays mounted while hidden). Nothing chosen yet: the first tab
+  // shown (Usage where the server reports usage), so it still opens there when the welcome arrives after the panel mounts.
+  const [chosen, setChosen] = useState<SettingsTabId | null>(null)
+  const features = useFeatures()
   // The Plugins tab's selected row, kept here because the tab's panel remounts on a settings
   // reload. It belongs to the backend it was picked on: another server or project starts afresh.
   // Whether a narrow panel had that row's detail open is not kept: a reload or a return to the tab
@@ -44,6 +48,7 @@ export function SettingsPanel({ visible }: Props): React.JSX.Element {
   const pluginSelection = pluginPick?.backend === backend ? pluginPick.selection : null
   const tabs = visibleSettingsTabs({
     plugins: hasPluginSettings(pluginEntries),
+    usage: features.agentUsage,
     pluginTabs
   })
   const active = resolveSettingsTab(chosen, tabs)
@@ -51,7 +56,7 @@ export function SettingsPanel({ visible }: Props): React.JSX.Element {
   // A plugin's tab that went (the plugin switched off, or another server): General is chosen, so
   // the tab doesn't come back by itself when the plugin does.
   useEffect(() => {
-    if (active !== chosen) setChosen(active)
+    if (chosen !== null && active !== chosen) setChosen(active)
   }, [active, chosen])
 
   const onTabKey = (e: React.KeyboardEvent): void => {
@@ -88,6 +93,7 @@ export function SettingsPanel({ visible }: Props): React.JSX.Element {
           aria-labelledby={tabDomId(active)}
           key={`${active} ${reload}`}
         >
+          {active === 'usage' && <UsageTab visible={visible} />}
           {active === 'general' && <GeneralTab />}
           {active === 'agents' && <AgentsTab />}
           {active === 'sessions' && <SessionsTab />}

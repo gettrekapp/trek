@@ -3796,6 +3796,134 @@ body.resizing-col {
   container-name: listdetail;
 }
 
+/* Settings → Usage (AI usage page) */
+.usage-head {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  justify-content: space-between;
+}
+.usage-head-actions {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-shrink: 0;
+}
+.usage-error {
+  color: var(--danger);
+  font-size: 12px;
+}
+.usage-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  background: var(--panel);
+}
+.usage-card-title {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.usage-glyph {
+  font: 600 10px var(--mono);
+  padding: 2px 4px;
+  border-radius: 4px;
+  background: var(--surface);
+}
+.usage-note {
+  color: var(--attention);
+}
+.usage-limit {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.usage-limit-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}
+.usage-limit-label {
+  font-size: 12px;
+  font-weight: 600;
+}
+.usage-bar {
+  height: 6px;
+  border-radius: 3px;
+  background: var(--surface);
+  overflow: hidden;
+}
+.usage-bar-fill {
+  height: 100%;
+  background: var(--accent);
+}
+.usage-bar-fill.usage-warn {
+  background: var(--attention);
+}
+.usage-bar-fill.usage-high {
+  background: var(--danger);
+}
+.usage-chart {
+  width: 100%;
+  height: 64px;
+  margin-top: 4px;
+}
+.usage-chart-limit {
+  stroke: var(--border-strong);
+  stroke-dasharray: 2 3;
+  vector-effect: non-scaling-stroke;
+}
+.usage-chart-actual,
+.usage-chart-projection {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 1.5;
+  vector-effect: non-scaling-stroke;
+}
+.usage-chart-projection {
+  stroke-dasharray: 4 3;
+  opacity: 0.7;
+}
+.usage-chart-caption {
+  font-size: 11px;
+}
+.usage-models {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.usage-span {
+  display: flex;
+  gap: 4px;
+}
+.usage-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.usage-table th,
+.usage-table td {
+  padding: 4px 6px;
+  text-align: right;
+  border-bottom: 1px solid var(--border);
+}
+.usage-table th:first-child,
+.usage-table td:first-child {
+  text-align: left;
+}
+.usage-table th {
+  color: var(--text-muted);
+  font-weight: 500;
+}
+.usage-model {
+  font-family: var(--mono);
+  word-break: break-all;
+}
+
 /* Any other page with a list and a detail: the container its one-pane layout is measured in. */
 .list-detail-host {
   container-type: inline-size;
