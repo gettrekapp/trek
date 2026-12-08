@@ -1,7 +1,7 @@
 // scripts/claudeUsageLimits.test.mjs — Claude's plan limits from Claude Code's sign-in and the usage endpoint (never called for real here).
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { SIGN_IN_NOTE, USAGE_URL, accessToken, fetchClaudeLimits, parseClaudeLimits } from '../plugins/claude/server/claudeLimits.ts'
+import { KEYCHAIN_NOTE, SIGN_IN_NOTE, USAGE_URL, accessToken, fetchClaudeLimits, parseClaudeLimits, readClaudeCredentials } from '../plugins/claude/server/claudeLimits.ts'
 
 const NOW = Date.parse('2026-12-08T12:00:00.000Z')
 const creds = (o) => JSON.stringify({ claudeAiOauth: { accessToken: 'tok', refreshToken: 'r', expiresAt: NOW + 60_000, ...o } })
@@ -54,11 +54,11 @@ test('parseClaudeLimits: the legacy keys when there is no limits array', () => {
 test('fetchClaudeLimits: asks the endpoint with the token', async () => {
   const asked = []
   const fetch = async (url, init) => {
-    asked.push({ url, auth: init.headers.Authorization, beta: init.headers['anthropic-beta'] })
+    asked.push({ url, auth: init.headers.Authorization, beta: init.headers['anthropic-beta'], redirect: init.redirect })
     return { ok: true, status: 200, json: async () => ({ five_hour: { utilization: 10, resets_at: '2026-12-08T14:00:00Z' } }) }
   }
   const got = await fetchClaudeLimits({ readCredentials: async () => creds(), fetch, now: () => NOW })
-  assert.deepEqual(asked, [{ url: USAGE_URL, auth: 'Bearer tok', beta: 'oauth-2025-04-20' }])
+  assert.deepEqual(asked, [{ url: USAGE_URL, auth: 'Bearer tok', beta: 'oauth-2025-04-20', redirect: 'error' }])
   assert.equal(got.limits.length, 1)
   assert.equal(got.note, undefined)
 })
@@ -72,4 +72,17 @@ test('fetchClaudeLimits: no sign-in, an expired one or a 401 asks for a fresh si
   assert.deepEqual(await fetchClaudeLimits({ readCredentials: async () => creds(), fetch: reply(429, {}), now: () => NOW }), { limits: [], note: 'Plan limits could not be read: HTTP 429' })
   const offline = async () => { throw new Error('getaddrinfo ENOTFOUND') }
   assert.deepEqual(await fetchClaudeLimits({ readCredentials: async () => creds(), fetch: offline, now: () => NOW }), { limits: [], note: 'Plan limits could not be read: getaddrinfo ENOTFOUND' })
+})
+
+test('Keychain: a killed (timed out) security call is its own note, not a silent fallback', async () => {
+  const run = (_f, _a, _o, cb) => cb(Object.assign(new Error('killed'), { killed: true }), '')
+  const got = await readClaudeCredentials('darwin', { CLAUDE_CONFIG_DIR: '/no/such/dir' }, run)
+  assert.deepEqual(got, { timedOut: true })
+  const never = async () => { throw new Error('must not be called') }
+  assert.deepEqual(await fetchClaudeLimits({ readCredentials: async () => got, fetch: never, now: () => NOW }), { limits: [], note: KEYCHAIN_NOTE })
+  // a plain failure still falls back to the file (none here)
+  const fail = (_f, _a, _o, cb) => cb(new Error('not found'), '')
+  assert.equal(await readClaudeCredentials('darwin', { CLAUDE_CONFIG_DIR: '/no/such/dir' }, fail), undefined)
+  const ok = (_f, _a, _o, cb) => cb(null, ' {"x":1}\n')
+  assert.equal(await readClaudeCredentials('darwin', {}, ok), '{"x":1}')
 })

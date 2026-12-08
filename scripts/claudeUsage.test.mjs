@@ -31,3 +31,9 @@ test('the plugin offers usage on Claude and Local', () => {
   const agents = claudeServerPlugin.setup({ id: 'claude', log: { info() {}, warn() {} } }).agentProviders
   assert.deepEqual(agents.map((a) => [a.id, typeof a.usage]), [['claude', 'function'], ['local', 'function']])
 })
+
+test('claude models behind a provider prefix are Claude\'s', async () => {
+  const hooks = claudeUsageHooks({ scanner: scanner([r('us.anthropic.claude-opus-5-5', 1), r('anthropic/claude-haiku-5-5', 2), r('my-claude-fork', 3)]), limits: async () => ({ limits: [] }), now: () => NOW })
+  assert.deepEqual((await hooks.claude({ server: {}, project: {} })).models.map((m) => m.model).sort(), ['anthropic/claude-haiku-5-5', 'us.anthropic.claude-opus-5-5'])
+  assert.deepEqual((await hooks.local({ server: {}, project: {} })).models.map((m) => m.model), ['my-claude-fork'])
+})

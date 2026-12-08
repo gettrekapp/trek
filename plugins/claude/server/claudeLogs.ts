@@ -51,72 +51,107 @@ export function claudeRecord(line: string): ClaudeRecord | null {
 interface FileState {
   size: number
   mtimeMs: number
+  ino: number
   /** Bytes read: up to the last complete line */
   offset: number
+  /** This file's replies of the last week, each reply once */
   records: ClaudeRecord[]
+  keys: Set<string>
 }
 
 export interface ClaudeLogScan {
   records: ClaudeRecord[]
-  /** Files that could not be read this time */
+  /** Files and folders that could not be read this time */
   skippedFiles: number
 }
 
 const NEWLINE = 0x0a
+/** How much of a file is read at a time */
+export const READ_CHUNK_BYTES = 8 * 1024 * 1024
+/** A line longer than this without a newline makes the file unreadable (skipped) */
+export const MAX_LINE_BYTES = 64 * 1024 * 1024
 
-async function readFrom(path: string, from: number, to: number): Promise<{ text: string; consumed: number }> {
+const emptyState = (): FileState => ({ size: 0, mtimeMs: 0, ino: 0, offset: 0, records: [], keys: new Set() })
+
+/** Parses the complete lines from `state.offset` to `size`, in chunks; moves the offset past the last complete line */
+async function readNew(path: string, state: FileState, size: number, chunkBytes: number, maxLine: number): Promise<void> {
   const file = await open(path, 'r')
   try {
-    const buffer = Buffer.alloc(to - from)
-    const { bytesRead } = await file.read(buffer, 0, buffer.length, from)
-    const last = buffer.subarray(0, bytesRead).lastIndexOf(NEWLINE)
-    if (last < 0) return { text: '', consumed: 0 }
-    return { text: buffer.subarray(0, last).toString('utf8'), consumed: last + 1 }
+    let pos = state.offset
+    let carry: Buffer = Buffer.alloc(0)
+    let consumedTo = state.offset
+    const chunk = Buffer.alloc(Math.max(1, Math.min(chunkBytes, size - pos)))
+    while (pos < size) {
+      const { bytesRead } = await file.read(chunk, 0, Math.min(chunk.length, size - pos), pos)
+      if (bytesRead <= 0) break
+      pos += bytesRead
+      const data = carry.length ? Buffer.concat([carry, chunk.subarray(0, bytesRead)]) : Buffer.from(chunk.subarray(0, bytesRead))
+      const last = data.lastIndexOf(NEWLINE)
+      if (last < 0) {
+        carry = data
+      } else {
+        // whole lines only, so no multi-byte character is cut
+        for (const l of data.subarray(0, last).toString('utf8').split('\n')) {
+          const r = claudeRecord(l)
+          if (!r) continue
+          if (r.key !== undefined) {
+            if (state.keys.has(r.key)) continue
+            state.keys.add(r.key)
+          }
+          state.records.push(r)
+        }
+        consumedTo = pos - (data.length - last - 1)
+        carry = data.subarray(last + 1)
+      }
+      if (carry.length > maxLine) throw new Error('line too long')
+    }
+    state.offset = consumedTo
   } finally {
     await file.close()
   }
 }
 
 export interface ClaudeLogScanner {
-  /** Every reply of the last week; callers at the same time share one scan */
+  /**
+   * Every reply of the last week; callers at the same time share one scan. It takes no abort signal:
+   * the scan is shared, so one caller's abort must not cancel it, and an aborted caller's scan still
+   * fills the cache for the next.
+   */
   scan(now: number): Promise<ClaudeLogScan>
+  /** Records held in memory (for tests) */
+  cachedRecords(): number
 }
 
-export function createClaudeLogScanner(root: () => string = () => claudeProjectsRoot()): ClaudeLogScanner {
+export interface ClaudeLogScannerOptions {
+  chunkBytes?: number
+  maxLineBytes?: number
+}
+
+export function createClaudeLogScanner(root: () => string = () => claudeProjectsRoot(), options: ClaudeLogScannerOptions = {}): ClaudeLogScanner {
+  const chunkBytes = options.chunkBytes ?? READ_CHUNK_BYTES
+  const maxLine = options.maxLineBytes ?? MAX_LINE_BYTES
   const files = new Map<string, FileState>()
   let running: Promise<ClaudeLogScan> | undefined
 
-  async function run(now: number): Promise<ClaudeLogScan> {
-    const dir = root()
-    let names: string[]
+  /** Every .jsonl under dir; an unreadable subfolder counts as skipped and the rest carries on */
+  async function walk(dir: string, out: string[], top: boolean): Promise<number> {
+    let entries
     try {
-      names = (await readdir(dir, { recursive: true })).filter((n) => n.endsWith('.jsonl'))
-    } catch {
-      files.clear()
-      return { records: [], skippedFiles: 0 }
+      entries = await readdir(dir, { withFileTypes: true })
+    } catch (err) {
+      if (top) throw err
+      return 1
     }
-    let skippedFiles = 0
-    const live = new Set<string>()
-    for (const name of names) {
-      const path = join(dir, name)
-      try {
-        const st = await stat(path)
-        if (!st.isFile() || st.mtimeMs < now - WEEK_MS) continue
-        live.add(path)
-        let state = files.get(path)
-        if (state && state.size === st.size && state.mtimeMs === st.mtimeMs) continue
-        if (!state || st.size < state.offset) state = { size: 0, mtimeMs: 0, offset: 0, records: [] }
-        const { text, consumed } = await readFrom(path, state.offset, st.size)
-        for (const l of text.split('\n')) {
-          const r = claudeRecord(l)
-          if (r) state.records.push(r)
-        }
-        files.set(path, { size: st.size, mtimeMs: st.mtimeMs, offset: state.offset + consumed, records: state.records })
-      } catch {
-        skippedFiles++
-      }
+    let skipped = 0
+    for (const e of entries) {
+      const path = join(dir, e.name)
+      if (e.isDirectory()) skipped += await walk(path, out, false)
+      else if (e.name.endsWith('.jsonl')) out.push(path)
     }
-    for (const path of files.keys()) if (!live.has(path)) files.delete(path)
+    return skipped
+  }
+
+  function collect(now: number): Pick<ClaudeLogScan, 'records'> {
     const seen = new Set<string>()
     const records: ClaudeRecord[] = []
     for (const state of files.values()) {
@@ -129,13 +164,56 @@ export function createClaudeLogScanner(root: () => string = () => claudeProjects
         records.push(r)
       }
     }
-    return { records, skippedFiles }
+    return { records }
+  }
+
+  async function run(now: number): Promise<ClaudeLogScan> {
+    const dir = root()
+    const paths: string[] = []
+    let skippedFiles: number
+    try {
+      skippedFiles = await walk(dir, paths, true)
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') {
+        files.clear()
+        return { records: [], skippedFiles: 0 }
+      }
+      // unreadable for now: keep what was read
+      return { ...collect(now), skippedFiles: 1 }
+    }
+    const live = new Set<string>()
+    for (const path of paths) {
+      try {
+        const st = await stat(path)
+        if (!st.isFile() || st.mtimeMs < now - WEEK_MS) continue
+        live.add(path)
+        let state = files.get(path)
+        if (state && state.size === st.size && state.mtimeMs === st.mtimeMs && state.ino === st.ino) continue
+        if (!state || st.size < state.offset || state.ino !== st.ino) state = emptyState()
+        await readNew(path, state, st.size, chunkBytes, maxLine)
+        state.size = st.size
+        state.mtimeMs = st.mtimeMs
+        state.ino = st.ino
+        files.set(path, state)
+      } catch {
+        skippedFiles++
+      }
+    }
+    for (const path of [...files.keys()]) if (!live.has(path)) files.delete(path)
+    // drop what left the week, and the keys with it
+    for (const state of files.values()) {
+      if (state.records.every((r) => r.at >= now - WEEK_MS)) continue
+      state.records = state.records.filter((r) => r.at >= now - WEEK_MS)
+      state.keys = new Set(state.records.flatMap((r) => (r.key === undefined ? [] : [r.key])))
+    }
+    return { ...collect(now), skippedFiles }
   }
 
   return {
     scan(now) {
       if (!running) running = run(now).finally(() => { running = undefined })
       return running
-    }
+    },
+    cachedRecords: () => [...files.values()].reduce((n, f) => n + f.records.length, 0)
   }
 }

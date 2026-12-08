@@ -14,7 +14,8 @@ export interface ClaudeUsageDeps {
 
 type UsageHook = (config: AgentConfig, signal?: AbortSignal) => Promise<AgentUsage>
 
-const isClaude = (model: string): boolean => model.startsWith('claude-')
+/** Also behind a provider prefix: 'us.anthropic.claude-…', 'anthropic/claude-…' */
+const isClaude = (model: string): boolean => /(^|[./])claude-/.test(model)
 const skippedNote = (n: number): string | undefined => (n > 0 ? `${n} log file${n === 1 ? '' : 's'} could not be read` : undefined)
 const joined = (...notes: (string | undefined)[]): { note?: string } => {
   const note = notes.filter(Boolean).join(' · ')

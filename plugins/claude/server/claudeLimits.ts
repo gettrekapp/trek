@@ -13,14 +13,22 @@ import { FIVE_HOURS_MS, WEEK_MS } from '../../../src/shared/agentUsage.ts'
 export const USAGE_URL = 'https://api.anthropic.com/api/oauth/usage'
 export const SIGN_IN_NOTE = 'Open Claude Code to refresh its sign-in'
 
-/** Claude Code's stored credentials as JSON text; undefined when there are none */
-export function readClaudeCredentials(platform: NodeJS.Platform = process.platform, env: NodeJS.ProcessEnv = process.env): Promise<string | undefined> {
+/** What readClaudeCredentials found: the JSON text, nothing, or the Keychain not answering in time */
+export type ClaudeCredentials = string | undefined | { timedOut: true }
+
+export const KEYCHAIN_NOTE = "Plan limits could not be read: the Keychain did not answer (allow access for Trek's server)"
+
+type Run = (file: string, args: string[], options: { timeout: number }, cb: (err: (Error & { killed?: boolean }) | null, stdout: string) => void) => unknown
+
+/** Claude Code's stored credentials as JSON text; undefined when there are none; { timedOut } when `security` was killed waiting (an access prompt) */
+export function readClaudeCredentials(platform: NodeJS.Platform = process.platform, env: NodeJS.ProcessEnv = process.env, run: Run = execFile as Run): Promise<ClaudeCredentials> {
   const fromFile = (): Promise<string | undefined> =>
     readFile(join(env.CLAUDE_CONFIG_DIR?.trim() || join(homedir(), '.claude'), '.credentials.json'), 'utf8').catch(() => undefined)
   if (platform !== 'darwin') return fromFile()
   return new Promise((resolve) => {
-    execFile('security', ['find-generic-password', '-s', 'Claude Code-credentials', '-w'], { timeout: 5000 }, (err, stdout) => {
-      if (err || !stdout.trim()) resolve(fromFile())
+    run('security', ['find-generic-password', '-s', 'Claude Code-credentials', '-w'], { timeout: 5000 }, (err, stdout) => {
+      if (err?.killed) resolve({ timedOut: true })
+      else if (err || !stdout.trim()) resolve(fromFile())
       else resolve(stdout.trim())
     })
   })
@@ -94,20 +102,23 @@ export function parseClaudeLimits(body: unknown): AgentUsageLimit[] {
 }
 
 export interface ClaudeLimitsDeps {
-  readCredentials(): Promise<string | undefined>
-  fetch: (url: string, init: { headers: Record<string, string>; signal?: AbortSignal }) => Promise<{ ok: boolean; status: number; json(): Promise<unknown> }>
+  readCredentials(): Promise<ClaudeCredentials>
+  fetch: (url: string, init: { headers: Record<string, string>; redirect: 'error'; signal?: AbortSignal }) => Promise<{ ok: boolean; status: number; json(): Promise<unknown> }>
   now(): number
 }
 
 const message = (err: unknown): string => (err instanceof Error ? err.message : String(err))
 
 export async function fetchClaudeLimits(deps: ClaudeLimitsDeps, signal?: AbortSignal): Promise<{ limits: AgentUsageLimit[]; note?: string }> {
-  const token = accessToken(await deps.readCredentials().catch(() => undefined), deps.now())
+  const credentials = await deps.readCredentials().catch(() => undefined)
+  if (typeof credentials === 'object') return { limits: [], note: KEYCHAIN_NOTE }
+  const token = accessToken(credentials, deps.now())
   if (!token) return { limits: [], note: SIGN_IN_NOTE }
   let res: Awaited<ReturnType<ClaudeLimitsDeps['fetch']>>
   try {
     res = await deps.fetch(USAGE_URL, {
       headers: { Authorization: `Bearer ${token}`, 'anthropic-beta': 'oauth-2025-04-20', accept: 'application/json' },
+      redirect: 'error',
       ...(signal ? { signal } : {})
     })
   } catch (err) {
