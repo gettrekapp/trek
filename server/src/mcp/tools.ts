@@ -797,6 +797,12 @@ export const MCP_INSTRUCTIONS =
   "Controls this Trek project on the Trek server; every tool acts on this project only. Each git worktree can run agent sessions (Claude, Codex, Gemini, Grok or a local model); use list_worktrees to see them, create_worktree to add one, start_session/send_prompt to delegate work or run a skill in a worktree (list_session_types for specialised session types such as reviews), and wait_for_sessions and read_terminal to follow progress; rename_session labels a session, mark_session_complete marks its work finished, and restart_session brings back one whose agent exited. The set_worktree_* tools record a branch's workflow tag, custom tags, note, ticket and pull request (pass reason and your $TREK_TERMINAL_ID so the worktree's history says why and who; get_worktree_history reads it, and get_project_history reads the whole project's history: worktrees, automations, workflows, tasks and sessions), get_pull_request reads that pull request's state, checks and reviews now, and watch_pull_request has the server follow them and its merge state. get_review_comments reads the draft line comments on a worktree's changes (the user's and agents'); add_review_comment leaves one under a line of the diff for the user to read in the Changes tab, and remove_review_comment takes back one an agent wrote. get_stack/start_stack/stop_stack/read_stack_log run a worktree's dev stack on the server's machine. promote_to_primary asks the user to check a worktree's branch out in the main checkout (they confirm in a Trek window). list_automations, save_automation, delete_automation and run_automation manage the project's automations (scheduled prompts that run unattended in their own Global session, shown as the automation's console on the Automations page, or scheduled runs of a Run by hand workflow); a run can be followed with wait_for_sessions and read_terminal (a workflow run with get_workflow_run). A session can find itself with get_current_session, passing its $TREK_TERMINAL_ID; get_selected_worktree says which worktree and session the user is looking at, and focus_session shows them one. list_tasks, get_task, save_task, complete_task and archive_task read and edit the project's task list (the user's to-dos on the Tasks page): help the user define a task with save_task, and mark one done with complete_task when its work is finished. list_workflows, list_workflow_runs and get_workflow_run read the project's workflows (no-code processes on the Workflows page) and follow their runs; run_workflow starts a Run by hand workflow, cancel_workflow_run cancels a run, and answer_workflow_decision answers the Request decision a run waits on; get_workflow, save_workflow and delete_workflow build and change them (describe_workflow_steps has the step kinds; a workflow an agent creates is stored off until the user turns it on). Pass your $TREK_TERMINAL_ID to run_workflow, cancel_workflow_run, answer_workflow_decision, save_workflow and delete_workflow: a run's own session can't start, change or delete its workflow, or cancel or answer its run. A session a workflow started for a review or check reports each thing it finds with report_finding. Any session that stops to ask the user to make a decision should call request_decision so Trek flags it."
 
 export interface ToolDeps {
+  /**
+   * Worker servers: the project as its clients see it, with its workers' worktree rows and sessions. A worker's
+   * agent calls home's tools with its own session id, which only this view has: get_current_session and the
+   * history attribution look there. Without it, the saved project.
+   */
+  merged?: (projectId: string) => Project
   /** The worktree history: what the tools change is recorded as theirs */
   history?: HistoryStore
   /** The server's plugins: their project settings (phase 2) and ticket providers. Without it the tools take no plugin settings and no ticket tracker */
@@ -1103,7 +1109,7 @@ export function createToolCaller(deps: ToolDeps): (projectId: string) => ToolCal
      */
     const workflowCaller = (args: Record<string, unknown>, project: Project): { by: Attribution; context: SessionContext | undefined } => {
       const terminalId = strArg(args.terminalId, 'terminalId')
-      return { by: attributionOf({ ...args, terminalId }, project), context: sessionContext(project, terminalId) }
+      return { by: attributionOf({ ...args, terminalId }, deps.merged?.(projectId) ?? project), context: sessionContext(project, terminalId) }
     }
 
     /** A run's own sessions may not cancel or answer it: that would end, or decide for, the run that asks */
@@ -1226,7 +1232,9 @@ export function createToolCaller(deps: ToolDeps): (projectId: string) => ToolCal
         llm: session.llm,
         queue: session.queue,
         decision: session.decision?.question ?? null,
-        worktree: repo && worktree ? describeWorktree(project, repo, worktree) : null
+        worktree: repo && worktree ? describeWorktree(project, repo, worktree) : null,
+        // A worker row's session (merged view): the server it runs on. Only saved fields are read, never home's terminals.
+        ...(worktree?.server ? { server: { id: worktree.server.id, name: worktree.server.name } } : {})
       }
     }
 
@@ -1290,7 +1298,7 @@ export function createToolCaller(deps: ToolDeps): (projectId: string) => ToolCal
         project.repositories.flatMap((repo) => repo.worktrees.map((w) => describeWorktree(project, repo, w))),
 
       create_worktree: async (args, project) => {
-        const by = attributionOf(args, project)
+        const by = attributionOf(args, deps.merged?.(projectId) ?? project)
         const branch = text(args.branch)
         if (!branch) throw bad('branch is required')
         const repo = targetRepository(project, args.repo)
@@ -1315,7 +1323,7 @@ export function createToolCaller(deps: ToolDeps): (projectId: string) => ToolCal
       },
 
       remove_worktree: async (args, project) => {
-        const by = attributionOf(args, project)
+        const by = attributionOf(args, deps.merged?.(projectId) ?? project)
         if (args.force !== undefined && typeof args.force !== 'boolean') throw bad('force must be a boolean')
         if (args.teardown !== undefined && typeof args.teardown !== 'boolean') throw bad('teardown must be a boolean')
         const { worktree } = resolveWorktree(project, args.worktree)
@@ -1348,7 +1356,7 @@ export function createToolCaller(deps: ToolDeps): (projectId: string) => ToolCal
       },
 
       set_worktree_tag: async (args, project) => {
-        const by = attributionOf(args, project)
+        const by = attributionOf(args, deps.merged?.(projectId) ?? project)
         const { repo, branch } = branchOf(project, args.worktree)
         const name = strArg(args.tag, 'tag')
         const tags = project.settings.worktreeTags ?? []
@@ -1359,7 +1367,7 @@ export function createToolCaller(deps: ToolDeps): (projectId: string) => ToolCal
       },
 
       set_worktree_custom_tag: async (args, project) => {
-        const by = attributionOf(args, project)
+        const by = attributionOf(args, deps.merged?.(projectId) ?? project)
         const { repo, branch } = branchOf(project, args.worktree)
         const name = strArg(args.tag, 'tag')
         if (args.enabled !== undefined && typeof args.enabled !== 'boolean') throw bad('enabled must be a boolean')
@@ -1375,14 +1383,14 @@ export function createToolCaller(deps: ToolDeps): (projectId: string) => ToolCal
       },
 
       set_worktree_note: async (args, project) => {
-        const by = attributionOf(args, project)
+        const by = attributionOf(args, deps.merged?.(projectId) ?? project)
         const { repo, branch } = branchOf(project, args.worktree)
         await v2('branch.setNote', { repoId: repo.id, branch, note: rawArg(args.note, 'note') ?? '' }, by)
         return { branch }
       },
 
       set_worktree_ticket: async (args, project) => {
-        const by = attributionOf(args, project)
+        const by = attributionOf(args, deps.merged?.(projectId) ?? project)
         const { repo, branch } = branchOf(project, args.worktree)
         const input = refArg(args.ticket, 'ticket')
         if (!input) {
@@ -1400,7 +1408,7 @@ export function createToolCaller(deps: ToolDeps): (projectId: string) => ToolCal
       },
 
       set_worktree_pull_request: async (args, project) => {
-        const by = attributionOf(args, project)
+        const by = attributionOf(args, deps.merged?.(projectId) ?? project)
         const { repo, branch } = branchOf(project, args.worktree)
         const input = refArg(args.pullRequest, 'pullRequest')
         const url = input ? pullRequestUrl(input, repo, deps.plugins?.prProviders(projectId) ?? []) : null
@@ -1464,7 +1472,7 @@ export function createToolCaller(deps: ToolDeps): (projectId: string) => ToolCal
           'review.add',
           { worktreeId: worktree.id, source, path, side, line, lineText: reviewLineText(shown.text), body },
           // Only who: this tool takes no reason.
-          attributionOf({ terminalId: args.terminalId }, project)
+          attributionOf({ terminalId: args.terminalId }, deps.merged?.(projectId) ?? project)
         )) as { commentId: string }
         const draft = resolveWorktree(deps.projects.require(projectId), worktree.id).worktree.review
         const added = draft?.comments.find((c) => c.id === commentId)
@@ -1484,7 +1492,7 @@ export function createToolCaller(deps: ToolDeps): (projectId: string) => ToolCal
       },
 
       watch_pull_request: async (args, project) => {
-        const by = attributionOf(args, project)
+        const by = attributionOf(args, deps.merged?.(projectId) ?? project)
         const { repo, branch } = branchOf(project, args.worktree)
         if (args.watch !== undefined && args.watch !== null && typeof args.watch !== 'boolean') throw bad('watch must be a boolean')
         const watch = args.watch !== false
@@ -1581,7 +1589,7 @@ export function createToolCaller(deps: ToolDeps): (projectId: string) => ToolCal
         if (worktree.isMain) throw bad('That worktree is already the primary checkout')
         const mainPath = repo.worktrees.find((w) => w.isMain)?.path ?? repo.path
         if (!worktree.branch) throw bad(`${worktree.path} has no branch checked out (detached HEAD); it can't be promoted`)
-        const by = attributionOf(args, project)
+        const by = attributionOf(args, deps.merged?.(projectId) ?? project)
         // The asking session is only looked up in this project (for the dialog's text, and the
         // queue that hears the outcome if the call drops); an unknown terminal only loses the dialog's "asked by".
         const from = by.actor.kind === 'mcp' ? by.actor.sessionTitle : undefined
@@ -1691,7 +1699,7 @@ export function createToolCaller(deps: ToolDeps): (projectId: string) => ToolCal
           if (workflow) notOwnChain(sessionContext(project, caller), project, workflow)
         }
         // The run's history entry names the calling session and its reason.
-        const result = (await v2('automation.runNow', { automationId: automation.id }, attributionOf(args, project))) as { sessionId?: string; workflowRunId?: string }
+        const result = (await v2('automation.runNow', { automationId: automation.id }, attributionOf(args, deps.merged?.(projectId) ?? project))) as { sessionId?: string; workflowRunId?: string }
         return result.workflowRunId !== undefined ? { workflowRunId: result.workflowRunId } : { terminalId: result.sessionId }
       },
 
@@ -1920,7 +1928,7 @@ export function createToolCaller(deps: ToolDeps): (projectId: string) => ToolCal
         return { deleted: type.name }
       },
 
-      get_current_session: (args) => describeSession(sessionIn(args.terminalId)),
+      get_current_session: (args) => describeSession(sessionIn(args.terminalId, deps.merged?.(projectId))),
 
       get_selected_worktree: (_args, project) => {
         const latest = selections().latest(projectId)

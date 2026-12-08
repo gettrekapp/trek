@@ -574,8 +574,11 @@ export class WorkerHub {
     }
   }
 
-  /** The project as last published (decorated again if the stored one changed since). */
-  private decoratedFor(project: Project): Project {
+  /**
+   * The project as last published (decorated again if the stored one changed since); a project without
+   * workers is returned as is. Also the MCP tools' merged view (2a: a worker session calling home's tools).
+   */
+  decoratedFor(project: Project): Project {
     const last = this.decorated.get(project.id)
     return last && last.source === project ? last.out : this.decorate(project)
   }
