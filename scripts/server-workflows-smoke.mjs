@@ -46,6 +46,14 @@ import { closeApp, killIfOurs } from './smokeTeardown.mjs'
 import { fileURLToPath } from 'node:url'
 import { realPath } from '../src/host/pathContainment.ts'
 
+// TREK_SMOKE_SHOTS=<dir>: the page as it stands at a few points, for a look by eye. Off by default.
+const SHOTS = process.env.TREK_SMOKE_SHOTS ?? null
+const shot = async (win, name) => {
+  if (!SHOTS) return
+  mkdirSync(SHOTS, { recursive: true })
+  await win.screenshot({ path: join(SHOTS, `${name}.png`) })
+}
+
 // W6b's section 5 adds about 45 s (two promotes and returns, an agent settling, and a queued run that may wait for the
 // engine's 10 s poll), W7a's section 6 about 15 s (three agents settling, a quick button), W7b's section 7 about 30 s (two
 // passes of two agents, two findings fixed, a decision answered twice), W7c's section 8 about 5 s (one Global tab, two short
@@ -252,6 +260,7 @@ try {
   check('New saves a workflow', await until(async () => (await stored())?.name ?? null, 'New workflow'), 'New workflow')
   check('…off until it is turned on', (await stored())?.enabled ?? null, false)
   check('a new workflow opens in Edit', await until(() => panel.locator('.wf-mode button[data-mode="edit"]').getAttribute('aria-pressed'), 'true'), 'true')
+  await shot(win, '1-new-workflow-settings')
   check('…on its settings, the name focused', await until(() => win.evaluate(() => document.activeElement?.closest('.wf-settings') !== null && document.activeElement?.tagName === 'INPUT'), true), true)
   check('the page has no tabs', await panel.locator('.settings-tab').count(), 0)
   const textBox = (l) => l.evaluate((el) => {
@@ -307,6 +316,7 @@ try {
   check('…and its popover says it can’t run', await until(() => panel.locator('.wf-problems-line').textContent().catch(() => null), 'It can’t run until it is fixed.'), 'It can’t run until it is fixed.')
   check('…with no "turned off" notice, since it was never on', await panel.locator('.workflow-notice').count(), 0)
   check('the popover lists the problem', await until(async () => (await panel.locator('.wf-problem-item').allTextContents()).some((t) => t.includes('Command is empty')), true), true)
+  await shot(win, '2-problems-popover')
   await win.keyboard.press('Escape')
   check('Esc closes the popover', await until(() => panel.locator('.wf-problems').count(), 0), 0)
   check("the side panel's collapse button is clear of Delete step", await overlap(panel.locator('.wf-side-collapse'), inspector.locator('.wf-inspector-delete')), false)
@@ -341,6 +351,7 @@ try {
     return !!box && box.x >= 0 && box.y >= 0 && box.x + box.width <= width && box.y + box.height <= Math.min(height, campsiteTop)
   }
   check('…and the inspector is all in view, above the campsite', await until(inView, true), true)
+  await shot(win, '3-edit-step-selected')
   {
     const bottom = async (l) => Math.round(((b) => (b ? b.y + b.height : -1))(await l.boundingBox()))
     const campsiteTop = Math.round((await win.locator('.campsite').first().boundingBox())?.y ?? -1)
@@ -458,6 +469,7 @@ try {
   check('every step on its path succeeded', await until(() => graph.locator('.wf-node.status-succeeded').count(), 5, 30_000), 5)
   check('the path it took is highlighted, the way it did not take is not', await until(() => graph.locator('.react-flow__edge.taken').count(), 4), 4)
   check('the run succeeded', await until(() => panel.locator('.workflow-run-head strong').textContent().catch(() => null), 'Succeeded'), 'Succeeded')
+  await shot(win, '4-runs-mode')
   check("the command's output is in its record", await until(async () => (await panel.locator('.workflow-run-step[data-node="shell1"]').textContent()).includes('hello'), true), true)
   check("the run set the worktree's tag", await until(async () => (await project()).repositories[0].branchData?.main?.tag ?? null, 'In Review'), 'In Review')
 
