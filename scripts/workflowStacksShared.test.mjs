@@ -21,3 +21,13 @@ test('stackLimit is listed, but not on Windows', () => {
   assert.ok(welcomeCapabilities(false, false, false, [], 'darwin').includes(CAPABILITY.stackLimit))
   assert.ok(!welcomeCapabilities(false, false, false, [], 'win32').includes(CAPABILITY.stackLimit))
 })
+
+import { applySettingsPatch } from '../server/src/projects/settings.ts'
+
+test('maxRunningStacks is a whole number from 1 to 50; null clears it', () => {
+  assert.equal(applySettingsPatch({}, { maxRunningStacks: 3 }).maxRunningStacks, 3)
+  assert.equal(applySettingsPatch({ maxRunningStacks: 3 }, { maxRunningStacks: null }).maxRunningStacks, undefined)
+  for (const bad of [0, 51, 2.5, '3', true]) {
+    assert.throws(() => applySettingsPatch({}, { maxRunningStacks: bad }), /maxRunningStacks must be a whole number from 1 to 50/)
+  }
+})

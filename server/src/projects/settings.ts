@@ -7,16 +7,18 @@ import { AGENT_ID_RE } from '../../../src/shared/plugins/agents.ts'
 import { codedError } from '../errors.ts'
 import { checkTitle, MAX_QUEUE_ENTRY, MAX_SESSION_TYPES } from '../sessions/limits.ts'
 import { assertNoProtoKeys, isRecord } from '../validate.ts'
+import { MAX_STACK_LIMIT } from '../../../src/shared/stacks.ts'
 import { pluginSettingsProblem } from '../../../src/shared/plugins/manifest.ts'
 
-type Kind = 'string' | 'boolean' | 'array' | 'stringArray' | 'object'
+type Kind = 'string' | 'boolean' | 'array' | 'stringArray' | 'object' | 'count'
 
 const KIND_TEXT: Record<Kind, string> = {
   string: 'a string',
   boolean: 'a boolean',
   array: 'an array',
   stringArray: 'an array of strings',
-  object: 'an object'
+  object: 'an object',
+  count: `a whole number from 1 to ${MAX_STACK_LIMIT}`
 }
 
 /**
@@ -30,6 +32,7 @@ type PluginOwnedSetting = (typeof PLUGIN_OWNED_SETTINGS)[number]
 /** Every core ProjectSettings key; the Record type makes the compiler flag a missing one. */
 const SETTINGS_KINDS: Record<Exclude<keyof ProjectSettings, PluginOwnedSetting>, Kind> = {
   dockerFavorites: 'stringArray',
+  maxRunningStacks: 'count',
   worktreeTags: 'array',
   customTags: 'array',
   audioAlerts: 'boolean',
@@ -122,6 +125,7 @@ function checkValue(key: string, value: unknown, field: string, plugins?: Plugin
     : kind === 'boolean' ? typeof value === 'boolean'
     : kind === 'array' ? Array.isArray(value)
     : kind === 'stringArray' ? Array.isArray(value) && value.every((v) => typeof v === 'string')
+    : kind === 'count' ? Number.isInteger(value) && (value as number) >= 1 && (value as number) <= MAX_STACK_LIMIT
     : isRecord(value)
   if (!ok) throw codedError('BAD_REQUEST', `${field}.${key} must be ${KIND_TEXT[kind]}`)
   assertNoProtoKeys(value, `${field}.${key}`)
