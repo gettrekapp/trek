@@ -33,3 +33,12 @@ test('result shape and snippet around the first body hit', () => {
   assert.equal(snippet('x'.repeat(300) + ' needle ' + 'y'.repeat(300), ['needle']).includes('needle'), true)
   assert.ok(snippet('a'.repeat(1000), []).length <= 201)
 })
+
+test('a non-finite limit means 10; paths match case-insensitively and with backslashes', () => {
+  const many = Array.from({ length: 15 }, (_, i) => e(`m${i}`, { title: `sqlite ${i}` }))
+  assert.equal(searchKnowledge(many, { query: 'sqlite', limit: NaN }).length, 10)
+  assert.equal(searchKnowledge(many, { query: 'sqlite', limit: Infinity }).length, 10)
+  assert.deepEqual(searchKnowledge(entries, { query: '', paths: ['Server/SRC/db'] }).map((r) => r.id), ['b'])
+  assert.deepEqual(searchKnowledge(entries, { query: '', paths: ['server\\src\\db\\retry.ts'] }).map((r) => r.id), ['b'])
+  assert.deepEqual(searchKnowledge(entries, { query: '', paths: ['.\\server\\src\\'] }).map((r) => r.id), ['b'])
+})

@@ -65,3 +65,45 @@ test('a malformed file is kept aside and the store starts empty', () => {
   store.save('p1', { kind: 'decision', title: 't', body: 'b' }, [])
   assert.equal(JSON.parse(readFileSync(file, 'utf8')).projects.p1.entries.length, 1)
 })
+
+test('replaceLists sets tags/paths to the input lists instead of merging', () => {
+  const { store } = fresh()
+  store.save('p1', { kind: 'decision', title: 't', body: 'b', tags: ['a', 'b'], paths: ['x.ts'] }, [])
+  store.save('p1', { id: 'id1', kind: 'decision', title: 't', body: 'b', tags: ['a'], paths: [] }, [], { replaceLists: true })
+  const e = store.get('p1', 'id1')
+  assert.deepEqual([e.tags, e.paths], [['a'], []])
+})
+
+test('a merge past the limits is BAD_REQUEST and changes nothing', () => {
+  const { store } = fresh()
+  const tags = (from, n) => Array.from({ length: n }, (_, i) => `t${from + i}`)
+  store.save('p1', { kind: 'decision', title: 't', body: 'b', tags: tags(0, 8) }, [])
+  assert.throws(() => store.save('p1', { id: 'id1', kind: 'decision', title: 'changed', body: 'b', tags: tags(8, 5) }, [src]), (e) => e.code === 'BAD_REQUEST' && /tags: at most 12 after merging with the entry's 8/.test(e.message))
+  const paths = (from, n) => Array.from({ length: n }, (_, i) => `p${from + i}.ts`)
+  store.save('p1', { kind: 'decision', title: 'u', body: 'b', paths: paths(0, 15) }, [])
+  assert.throws(() => store.save('p1', { id: 'id2', kind: 'decision', title: 'u', body: 'b', paths: paths(15, 6) }, []), (e) => e.code === 'BAD_REQUEST' && /paths/.test(e.message))
+  const e = store.get('p1', 'id1')
+  assert.deepEqual([e.title, e.tags.length, e.sources.length], ['t', 8, 0])
+})
+
+test('an entry cannot supersede itself', () => {
+  const { store } = fresh()
+  store.save('p1', { kind: 'decision', title: 't', body: 'b' }, [])
+  assert.throws(() => store.save('p1', { id: 'id1', kind: 'decision', title: 't', body: 'b', supersedes: 'id1' }, []), (e) => e.code === 'BAD_REQUEST')
+})
+
+test('reads create no projects; get and list return copies; missing project fields are filled', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'learn-store-'))
+  const file = join(dir, 'knowledge.json')
+  writeFileSync(file, JSON.stringify({ version: 1, projects: { p1: {} } }))
+  const store = createKnowledgeStore({ file, newId: () => 'id1', warn: () => {} })
+  assert.deepEqual(store.list('p1'), [])
+  assert.equal(store.isLearned('p1', 't1'), false)
+  assert.throws(() => store.save('p2', { id: 'nope', kind: 'decision', title: 't', body: 'b' }, []), (e) => e.code === 'NOT_FOUND')
+  store.markLearned('p1', ['t1'])
+  assert.deepEqual(Object.keys(JSON.parse(readFileSync(file, 'utf8')).projects), ['p1'])
+  store.save('p1', { kind: 'decision', title: 't', body: 'b', tags: ['x'] }, [])
+  store.get('p1', 'id1').tags.push('mutated')
+  store.list('p1')[0].title = 'mutated'
+  assert.deepEqual([store.get('p1', 'id1').tags, store.get('p1', 'id1').title], [['x'], 't'])
+})

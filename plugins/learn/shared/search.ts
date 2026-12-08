@@ -26,7 +26,8 @@ export interface SearchResult {
 
 const SNIPPET = 200
 export const terms = (q: string): string[] => [...new Set(q.toLowerCase().split(/[^\p{L}\p{N}_./-]+/u).filter((t) => t.length > 1))]
-const trimSlash = (p: string): string => p.replace(/^\.?\/+|\/+$/g, '')
+/** A path as compared: forward slashes, lower case, no leading ./ or /, no trailing / */
+const trimSlash = (p: string): string => p.replace(/\\/g, '/').toLowerCase().replace(/^\.?\/+|\/+$/g, '')
 const related = (a: string, b: string): boolean => {
   const x = trimSlash(a)
   const y = trimSlash(b)
@@ -68,6 +69,6 @@ export function searchKnowledge(entries: readonly KnowledgeEntry[], q: SearchQue
     out.push({ id: e.id, kind: e.kind, title: e.title, tags: e.tags, paths: e.paths, status: e.status, snippet: snippet(e.body, words), score, updatedAt: e.updatedAt })
   }
   out.sort((a, b) => b.score - a.score || b.updatedAt.localeCompare(a.updatedAt))
-  const limit = Math.min(Math.max(1, Math.floor(q.limit ?? 10)), 50)
+  const limit = Number.isFinite(q.limit) ? Math.min(Math.max(1, Math.floor(q.limit as number)), 50) : 10
   return out.slice(0, limit)
 }

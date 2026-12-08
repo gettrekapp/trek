@@ -61,8 +61,11 @@ export function checkEntryInput(raw: unknown): EntryInput {
 export interface KnowledgeStore {
   list(projectId: string): KnowledgeEntry[]
   get(projectId: string, id: string): KnowledgeEntry | undefined
-  /** Creates or (with id) updates an entry; the input is checked and normalised with checkEntryInput */
-  save(projectId: string, input: EntryInput, sources: KnowledgeSource[]): { id: string; created: boolean }
+  /**
+   * Creates or (with id) updates an entry; the input is checked and normalised with checkEntryInput.
+   * An update merges tags and paths into the entry's, unless replaceLists sets them to the input's.
+   */
+  save(projectId: string, input: EntryInput, sources: KnowledgeSource[], opts?: { replaceLists?: boolean }): { id: string; created: boolean }
   delete(projectId: string, id: string): void
   isLearned(projectId: string, sessionId: string): boolean
   markLearned(projectId: string, sessionIds: readonly string[]): void
@@ -77,42 +80,59 @@ export function createKnowledgeStore(opts: { file: string; now?: () => string; n
     try {
       const parsed = JSON.parse(readFileSync(opts.file, 'utf8'))
       if (!isRecord(parsed) || !isRecord(parsed.projects)) throw new Error('not a knowledge file')
+      for (const [id, p] of Object.entries(parsed.projects)) {
+        if (!isRecord(p)) throw new Error(`project ${id} is not an object`)
+        p.entries ??= []
+        p.learned ??= []
+      }
       data = parsed as unknown as FileShape
     } catch (err) {
       const aside = `${opts.file}.bad-${Date.now()}`
+      let where: string
       try {
         renameSync(opts.file, aside)
-      } catch {
+        where = `kept as ${aside}`
+      } catch (renameErr) {
         // left in place; the next write replaces it
+        where = `could not set aside (${(renameErr as Error).message})`
       }
-      opts.warn(`[learn] knowledge file unreadable (${(err as Error).message}); kept as ${aside}, starting empty`)
+      opts.warn(`[learn] knowledge file unreadable (${(err as Error).message}); ${where}, starting empty`)
     }
   }
   const write = (): void => writeFileAtomic(opts.file, `${JSON.stringify(data, null, 2)}\n`, 0o600)
   const project = (id: string): ProjectKnowledge => (data.projects[id] ??= { entries: [], learned: [] })
   const find = (projectId: string, id: string): KnowledgeEntry => {
-    const e = project(projectId).entries.find((x) => x.id === id)
+    const e = data.projects[projectId]?.entries.find((x) => x.id === id)
     if (!e) throw pluginError('NOT_FOUND', `No knowledge entry "${id}"`)
     return e
   }
   const union = (a: string[], b: string[] = []): string[] => [...new Set([...a, ...b])]
 
   return {
-    list: (projectId) => [...(data.projects[projectId]?.entries ?? [])],
-    get: (projectId, id) => data.projects[projectId]?.entries.find((e) => e.id === id),
-    save(projectId, raw, sources) {
+    list: (projectId) => structuredClone(data.projects[projectId]?.entries ?? []),
+    get(projectId, id) {
+      const e = data.projects[projectId]?.entries.find((x) => x.id === id)
+      return e && structuredClone(e)
+    },
+    save(projectId, raw, sources, saveOpts = {}) {
       const input = checkEntryInput(raw)
+      if (input.id && input.id === input.supersedes) throw bad('an entry cannot supersede itself')
       const at = now()
       const old = input.supersedes ? find(projectId, input.supersedes) : undefined
       let id: string
       let created: boolean
       if (input.id) {
         const e = find(projectId, input.id)
+        // Check the merged lists before changing anything
+        const tags = saveOpts.replaceLists ? (input.tags ?? []) : union(e.tags, input.tags)
+        const paths = saveOpts.replaceLists ? (input.paths ?? []) : union(e.paths, input.paths)
+        if (tags.length > LIMITS.tags) throw bad(`tags: at most ${LIMITS.tags} after merging with the entry's ${e.tags.length}`)
+        if (paths.length > LIMITS.paths) throw bad(`paths: at most ${LIMITS.paths} after merging with the entry's ${e.paths.length}`)
         e.kind = input.kind
         e.title = input.title
         e.body = input.body
-        e.tags = union(e.tags, input.tags)
-        e.paths = union(e.paths, input.paths)
+        e.tags = tags
+        e.paths = paths
         e.sources = [...e.sources, ...sources]
         if (input.status) e.status = input.status
         if (e.status === 'active') delete e.supersededBy
@@ -134,7 +154,7 @@ export function createKnowledgeStore(opts: { file: string; now?: () => string; n
     },
     delete(projectId, id) {
       find(projectId, id)
-      const p = project(projectId)
+      const p = data.projects[projectId]
       p.entries = p.entries.filter((e) => e.id !== id)
       write()
     },
@@ -145,7 +165,8 @@ export function createKnowledgeStore(opts: { file: string; now?: () => string; n
       write()
     },
     forget(projectId, sessionIds) {
-      const p = project(projectId)
+      const p = data.projects[projectId]
+      if (!p) return
       const drop = new Set(sessionIds)
       p.learned = p.learned.filter((s) => !drop.has(s))
       write()
