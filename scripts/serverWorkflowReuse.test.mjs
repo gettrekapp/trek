@@ -59,7 +59,7 @@ function setup(workflows, { handlers = {}, startFails = () => false } = {}) {
       if (startFails(p)) throw new Error('no agent CLI')
       started.push(p)
       const id = `s${started.length}`
-      const session = { id, title: p.title ?? 'Luffy Reviewer', llm: p.llm ?? { provider: 'claude' }, status: 'idle', queue: [], agentSessionId: `agent-${id}` }
+      const session = { id, title: p.title ?? 'Luffy Reviewer', llm: p.llm ?? { provider: 'claude' }, status: 'idle', queue: [], agentSessionId: `agent-${id}`, ...(p.context ? { context: p.context } : {}) }
       projects.apply('p1', (d) => { if (p.worktreeId === null) d.globalSessions.push(session); else d.repositories[0].worktrees.find((w) => w.id === p.worktreeId).sessions.push(session) })
       return id
     },
@@ -422,4 +422,73 @@ test("Close sessions closes a Work through findings fixer's session with the age
   assert.equal(done.status, 'succeeded', done.error)
   assert.deepEqual(s.calls.filter((c) => c.method === 'session.close').map((c) => c.params.sessionId), ['s1', 's2', 's3'])
   assert.deepEqual(done.steps.find((x) => x.nodeId === 'close').outputs, { closed: 3 })
+})
+
+test('Close sessions closes only sessions this run started: a Global tab the user opened, used by Work through findings in its tab, stays open', async () => {
+  const w = line([
+    node('team', 'action.startAgents', two({ reuse: false })),
+    node('qb', 'action.quickButton', { buttonId: 'rc', where: 'globalTab', tabTitle: 'Claude', wait: false }),
+    node('fix', 'action.workFindings', { from: ['team'], where: 'step', stepFrom: 'qb', prompt: 'Fix {{ finding.title }}', severities: ['critical'] }),
+    node('close', 'action.closeSessions', { from: ['team', 'fix'] })
+  ])
+  const s = setup([w])
+  s.projects.apply('p1', (d) => {
+    d.settings.globalTerminalButtons = [{ id: 'rc', label: 'Request Changes', text: 'Request changes on [session_title]' }]
+    d.globalSessions.push({ id: 'mine', title: 'Claude', llm: { provider: 'claude' }, status: 'idle', queue: [] })
+  })
+  const r = await s.run()
+  assert.equal(s.engine.reportFinding('p1', r.id, 'team', 's1', { severity: 'critical', title: 'SQL' }).ok, true)
+  await settleAndMove(s, r, ['s1', 's2'])
+  assert.deepEqual(s.calls.map((c) => [c.method, c.params.sessionId]), [['session.sendPrompt', 'mine'], ['session.sendPrompt', 'mine']])
+  assert.equal(s.runs.get('p1', r.id).steps.find((x) => x.nodeId === 'fix').sessionId, 'mine')
+  s.engine.onSessionStatus('p1', 'mine', 'working')
+  s.statuses.set('mine', 'done')
+  s.engine.onSessionStatus('p1', 'mine', 'done')
+  const done = await s.engine.settled('p1', r.id)
+  assert.equal(done.status, 'succeeded', done.error)
+  assert.deepEqual(s.calls.filter((c) => c.method === 'session.close').map((c) => c.params.sessionId), ['s1', 's2'])
+  assert.deepEqual(done.steps.find((x) => x.nodeId === 'close').outputs, { closed: 2 })
+})
+
+test('Close sessions (handler): a session started by another run, or with no context, is left open', async () => {
+  const s = setup([])
+  s.projects.apply('p1', (d) => {
+    const own = { kind: 'workflow', workflowId: 'w1', runId: 'r', nodeId: 'team' }
+    d.globalSessions.push(
+      { id: 'a', title: 'A', llm: { provider: 'claude' }, status: 'idle', queue: [], context: own },
+      { id: 'b', title: 'B', llm: { provider: 'claude' }, status: 'idle', queue: [], context: { ...own, runId: 'other' } },
+      { id: 'c', title: 'C', llm: { provider: 'claude' }, status: 'idle', queue: [] },
+      { id: 'd', title: 'D', llm: { provider: 'claude' }, status: 'idle', queue: [], context: { kind: 'automation', automationId: 'x' } }
+    )
+  })
+  const ctx = {
+    project: s.project(), node: node('close', 'action.closeSessions', { from: ['team'] }), values: {}, env: s.env,
+    run: { id: 'r', workflowId: 'w1', workflowName: 'Ship', subject: null, steps: [{ nodeId: 'team', kind: 'action.startAgent', status: 'succeeded', sessionId: 'a', startedAt: 1 }, { nodeId: 'team', kind: 'action.startAgent', status: 'succeeded', sessionId: 'b', startedAt: 2 }, { nodeId: 'team', kind: 'action.startAgent', status: 'succeeded', sessionId: 'c', startedAt: 3 }, { nodeId: 'team', kind: 'action.startAgent', status: 'succeeded', sessionId: 'd', startedAt: 4 }] }
+  }
+  const result = await NODE_HANDLERS['action.closeSessions'].run(ctx)
+  assert.deepEqual(result.outputs, { closed: 1 })
+  assert.deepEqual(s.calls.map((c) => c.params.sessionId), ['a'])
+})
+
+test('reuse: an agent with nothing to send on a later pass (typed, no prompt, a type with no first message) fails the step before anything is sent', async () => {
+  const w = loop({ agents: [{ key: 'luffy', prompt: 'Review' }, { key: 'nami', prompt: '', sessionTypeId: 'quiet' }], wait: false, reuse: true })
+  const s = setup([w])
+  s.projects.apply('p1', (d) => { d.settings.sessionTypes.push({ id: 'quiet', name: 'Quiet', systemPrompt: 'Hush', initialMessage: '' }) })
+  s.statuses.set('s1', 'done')
+  s.statuses.set('s2', 'done')
+  const r = await s.run()
+  await s.tick(60_000)
+  const ended = await s.engine.settled('p1', r.id)
+  assert.deepEqual([ended.status, ended.error], ['failed', 'team: nami has nothing to send on a later pass: set Prompt on later passes'])
+  assert.deepEqual([s.calls.length, s.started.length], [0, 2])
+})
+
+test('Start agent reuse: nothing to send on a later pass fails the step', async () => {
+  const s = setup([loopOne({ prompt: '', sessionTypeId: 'quiet', wait: false, reuse: true })])
+  s.projects.apply('p1', (d) => { d.settings.sessionTypes.push({ id: 'quiet', name: 'Quiet', systemPrompt: 'Hush', initialMessage: '' }) })
+  s.statuses.set('s1', 'done')
+  const r = await s.run()
+  await s.tick(60_000)
+  const ended = await s.engine.settled('p1', r.id)
+  assert.deepEqual([ended.error, s.calls.length], ['team: the agent has nothing to send on a later pass: set Prompt on later passes', 0])
 })

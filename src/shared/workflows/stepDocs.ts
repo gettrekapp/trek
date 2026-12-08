@@ -163,7 +163,7 @@ export const STEP_DOCS: Record<NodeKind, NodeDoc> = {
     example: { from: ['agent1'], severities: [...WORK_FINDINGS_DEFAULT_SEVERITIES], where: 'new', prompt: 'Fix {{ finding.title }} ({{ finding.severity }}) at {{ finding.location }}' }
   },
   'action.closeSessions': {
-    summary: 'Closes every session the chosen Start agent, Start agents or Work through findings steps started in this run (all passes); steps.<id>.closed counts them.',
+    summary: 'Closes the sessions the chosen steps started in this run (all passes); a tab they only used, such as a Global tab the user opened, stays open. steps.<id>.closed counts them.',
     fields: [field('from', 'list of string', true, 'Ids of earlier Start agent, Start agents or Work through findings steps')],
     example: { from: ['agent1'] }
   },
