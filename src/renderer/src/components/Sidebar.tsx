@@ -46,7 +46,7 @@ import {
 import { WorktreeHoverCard, type HoverCardProps } from './WorktreeHoverCard'
 import { useWorktreeWorkflowRun } from './useWorktreeWorkflowRun'
 import { workflowsForWorktree } from '../workflows'
-import { rowServer, sessionReachable } from '../v2/workers'
+import { offlineWorkerIds, rowServer, sessionReachable } from '../v2/workers'
 import { sameWorktree, worktreeKey } from '../../../shared/types'
 import {
   UNTAGGED,
@@ -370,9 +370,11 @@ export function Sidebar({ worktrees, onAdd }: Props): React.JSX.Element {
   const runningSessions = Object.values(terminals).filter(
     (t) => sessionReachable(t, false) && t.worktreeId !== GLOBAL_WORKTREE_ID
   ).length
-  // Only worktrees that actually hold terminals are worth offering to unload.
+  // Only worktrees that actually hold terminals are worth offering to unload, and not one on an
+  // offline worker server (home can't reach it; Unload all leaves it out too).
+  const workerDownIds = offlineWorkerIds(worktrees, (info) => instanceForInfo(project, info)?.id)
   const loadedCount = Object.keys(loadedWorktrees).filter(
-    (id) => (terminalOrder[id]?.length ?? 0) > 0
+    (id) => (terminalOrder[id]?.length ?? 0) > 0 && !workerDownIds.has(id)
   ).length
 
   /** Everything a row — and its hover card — derives from a worktree. */
@@ -509,8 +511,8 @@ export function Sidebar({ worktrees, onAdd }: Props): React.JSX.Element {
             {instance && loaded && (order?.length ?? 0) > 0 && (
               <button
                 className="wt-power loaded"
-                title="Unload — end this worktree's sessions (they stay saved)"
-                disabled={offline}
+                title={server?.offline ? `Worker server ${server.name} is offline` : "Unload — end this worktree's sessions (they stay saved)"}
+                disabled={offline || server?.offline}
                 onClick={(e) => {
                   e.stopPropagation()
                   void getBackend().worktrees.unload(instance.id)
@@ -522,8 +524,8 @@ export function Sidebar({ worktrees, onAdd }: Props): React.JSX.Element {
             {instance && dormant.length > 0 && !missing && (
               <button
                 className="wt-power dormant"
-                title={`Load ${dormant.length} saved session${dormant.length === 1 ? '' : 's'}`}
-                disabled={offline}
+                title={server?.offline ? `Worker server ${server.name} is offline` : `Load ${dormant.length} saved session${dormant.length === 1 ? '' : 's'}`}
+                disabled={offline || server?.offline}
                 onClick={(e) => {
                   e.stopPropagation()
                   void getBackend().worktrees.load(instance.id)

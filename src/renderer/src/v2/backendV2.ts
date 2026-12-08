@@ -42,6 +42,7 @@ import type { RevResult } from '../../../shared/client/connection'
 import type { GitWorktreeInfo, ProjectFile, Repository, SessionSelect, SessionType } from '../../../shared/types'
 import type { PluginStream } from '../../../shared/plugins/client.ts'
 import { createStreamTracker, unavailableStream } from '../plugins/pluginStream.ts'
+import { offlineWorkerIds } from './workers.ts'
 
 /** `timeoutMs`: for the long ones (an environment's first boot, a compose run): the SDK's default is a minute */
 export type V2Request = <M extends MethodNameV2>(method: M, params: MethodParamsV2[M], options?: { timeoutMs?: number }) => Promise<MethodResultsV2[M]>
@@ -498,9 +499,11 @@ export function createV2Backend(deps: V2BackendDeps): WindowBackend {
         }),
       // Each one on its own: one refusal doesn't keep the rest loaded. The first is reported.
       unloadAll: async () => {
-        const map = ids().worktrees
+        const { worktrees: map, worktreeByPath } = ids()
+        // Not a worktree on an offline worker server: home can't reach it.
+        const down = offlineWorkerIds(Object.values(deps.state().hostWorktrees).flat(), (row) => worktreeByPath[row.path])
         const targets = Object.keys(deps.state().loadedWorktrees).flatMap((legacyId) =>
-          map[legacyId] ? [map[legacyId].worktreeId] : []
+          map[legacyId] && !down.has(legacyId) ? [map[legacyId].worktreeId] : []
         )
         const results = await Promise.allSettled(targets.map((worktreeId) => request('worktree.unload', { projectId, worktreeId })))
         const failed = results.find((r): r is PromiseRejectedResult => r.status === 'rejected')

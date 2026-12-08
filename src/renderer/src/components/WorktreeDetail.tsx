@@ -162,6 +162,11 @@ export function WorktreeDetail({
   const prProviders = usePrProviders()
   // A worker server's row (worker servers 1a): home refuses these on it, or they act on this machine's disk.
   const onWorker = !!info?.worker
+  // Its worker server is offline: what would reach the worktree answers NOT_CONNECTED, so it is
+  // disabled as for a window offline, with the worker named.
+  const workerDown = info?.workerOffline === true
+  const cut = offline || workerDown
+  const cutTitle = offline ? 'Server disconnected' : `Worker server ${info?.worker?.name ?? ''} is offline`
   const canMove = features.moveWorktree && moveTargets(appServers.servers, ownEntry).length > 0 && !onWorker
   const path = info?.path
   // The stack runs on the server's machine (`features.stacks`, any server that has `stacks`); not on a worker's row.
@@ -172,7 +177,7 @@ export function WorktreeDetail({
   const [changesPick, setChangesPick] = useState<{ path: string | undefined; source: ChangesSource }>({ path, source: DEFAULT_SOURCE })
   const changesSource = changesPick.path === path ? changesPick.source : DEFAULT_SOURCE
   const setChangesSource = useCallback((source: ChangesSource) => setChangesPick({ path, source }), [path])
-  const changesState = useWorktreeChanges(path, offline, panel === 'changes', features.review ? changesSource : undefined)
+  const changesState = useWorktreeChanges(path, cut, panel === 'changes', features.review ? changesSource : undefined)
   useEffect(() => {
     // Selection changed: back to the sessions view, drop transient UI state.
     setPanel('sessions')
@@ -226,7 +231,9 @@ export function WorktreeDetail({
   // The worktree as the plugins' slots see it, and their Run-menu entries for it (plugins E3).
   const pluginWorktree = useMemo(
     () =>
-      info
+      // A worker's row: no plugin panels, chips or side column (env plugins and the simulator act
+      // on this machine or home's, not the worker's).
+      info && !onWorker
         ? pluginWorktreeOf(
             info,
             (path) => getBackend().plugins.worktreeId(path),
@@ -235,7 +242,7 @@ export function WorktreeDetail({
         : undefined,
     // The project's patches map the paths to the server's ids (and change the branches' tickets).
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [info?.path, info?.repoId, info?.branch, info?.isMain, info?.prunable, project]
+    [info?.path, info?.repoId, info?.branch, info?.isMain, info?.prunable, onWorker, project]
   )
   const pluginPanels = usePluginPanels(pluginWorktree)
   // The plugin column beside the terminal card, if one is open (S1b-1).
@@ -597,16 +604,16 @@ export function WorktreeDetail({
             <div className="detail-sync">
               <button
                 className={`btn btn-ghost ${info.behind ? '' : 'idle'}`}
-                disabled={offline || syncBusy !== null}
-                title={offline ? 'Server disconnected' : `git pull --ff-only origin ${info.branch}`}
+                disabled={cut || syncBusy !== null}
+                title={cut ? cutTitle : `git pull --ff-only origin ${info.branch}`}
                 onClick={() => void runGitSync('pull')}
               >
                 {syncBusy === 'pull' ? 'Pulling…' : `Pull${info.behind ? ` ↓${info.behind}` : ''}`}
               </button>
               <button
                 className={`btn btn-ghost ${info.ahead ? '' : 'idle'}`}
-                disabled={offline || syncBusy !== null}
-                title={offline ? 'Server disconnected' : `git push origin ${info.branch}`}
+                disabled={cut || syncBusy !== null}
+                title={cut ? cutTitle : `git push origin ${info.branch}`}
                 onClick={() => void runGitSync('push')}
               >
                 {syncBusy === 'push' ? 'Pushing…' : `Push${info.ahead ? ` ↑${info.ahead}` : ''}`}
@@ -789,8 +796,10 @@ export function WorktreeDetail({
             <div className="detail-menu-divider" />
             {instance && loaded && order.length > 0 && (
               <div
-                className={`detail-menu-item ${offline ? 'disabled' : ''}`}
+                className={`detail-menu-item ${cut ? 'disabled' : ''}`}
+                title={workerDown ? cutTitle : undefined}
                 onClick={() => {
+                  if (cut) return
                   setMenuOpen(false)
                   void getBackend().worktrees.unload(instance.id)
                 }}
@@ -857,9 +866,10 @@ export function WorktreeDetail({
             )}
             {!info.isMain && (
               <div
-                className={`detail-menu-item danger ${busy || offline ? 'disabled' : ''}`}
+                className={`detail-menu-item danger ${busy || cut ? 'disabled' : ''}`}
+                title={workerDown ? cutTitle : undefined}
                 onClick={() => {
-                  if (!offline && !busy) void runAction(() => getBackend().worktrees.remove(info, instance))
+                  if (!cut && !busy) void runAction(() => getBackend().worktrees.remove(info, instance))
                 }}
               >
                 <div className="detail-menu-name" title="git worktree remove — deletes the folder">
@@ -940,7 +950,7 @@ export function WorktreeDetail({
                     {meta.title}
                   </span>
                 )}
-                {features.skills && sessionReachable(meta, offline) && (
+                {features.skills && sessionReachable(meta, false) && (
                   <SkillMenu worktree={instance} terminalId={id} />
                 )}
                 <span
@@ -959,8 +969,8 @@ export function WorktreeDetail({
             )
           })}
         <NewSessionMenu
-          title={offline ? 'Server disconnected' : missing ? 'The worktree is missing on the server' : 'New session (⌘T)'}
-          disabled={offline || missing}
+          title={cut ? cutTitle : missing ? 'The worktree is missing on the server' : 'New session (⌘T)'}
+          disabled={cut || missing}
           onStart={(sessionType, llm) => {
             setPanel('sessions')
             void getBackend().sessions.start({ path: info.path }, sessionType, llm)
@@ -1031,7 +1041,8 @@ export function WorktreeDetail({
                   </span>
                   <button
                     className="btn btn-accent"
-                    disabled={offline || missing}
+                    disabled={cut || missing}
+                    title={workerDown ? cutTitle : undefined}
                     onClick={() => void getBackend().worktrees.load(instance.id)}
                   >
                     Load session{dormant.length === 1 ? '' : 's'}
@@ -1047,7 +1058,8 @@ export function WorktreeDetail({
                   <span>No session in this worktree yet.</span>
                   <button
                     className="btn btn-accent"
-                    disabled={offline || missing}
+                    disabled={cut || missing}
+                    title={workerDown ? cutTitle : undefined}
                     onClick={() =>
                       void getBackend().sessions.start(
                         instance ? { worktreeId: instance.id } : { path: info.path }

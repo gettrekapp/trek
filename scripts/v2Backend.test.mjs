@@ -509,6 +509,18 @@ test('unloadAll skips stale ids, and one refusal does not stop the rest', async 
   assert.deepEqual(reports, [['Could not unload every worktree', 'IN_USE']])
 })
 
+test('unloadAll leaves out a worktree on an offline worker server (home cannot reach it)', async () => {
+  const hostWorktrees = {
+    'r1 local': [
+      { path: '/r', repoId: 'r1', isMain: true },
+      { path: '/r-feat', repoId: 'r1', isMain: false, worker: { id: 'wk', name: 'B' }, workerOffline: true }
+    ]
+  }
+  const { backend, calls } = setup({ state: { hostWorktrees, loadedWorktrees: { [PRIMARY]: true, w2: true } } })
+  await backend.worktrees.unloadAll()
+  assert.deepEqual(calls.map(([, p]) => p.worktreeId), ['wm'])
+})
+
 test('create sends worktree.create and resolves the path once the mirror shows the worktree', async () => {
   const projectedAfter = [
     (st, idMap) => {

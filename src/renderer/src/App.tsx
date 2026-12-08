@@ -36,10 +36,12 @@ export default function App(): React.JSX.Element {
       window.api.onMenu('toggle-sidebar', toggleSidebar),
       window.api.onMenu('new-terminal', () => {
         const state = useAppStore.getState()
-        // A server window offline: its commands wait for the connection. A missing worktree runs nothing.
+        // A server window offline: its commands wait for the connection. A missing worktree runs nothing,
+        // nor one on a worker server that is offline.
         if (!state.project || !state.selected || state.serverOffline) return
         const worktrees = mergedWorktrees(state.project, state.hostWorktrees)
-        if (selectedWorktreeInfo(state.project, worktrees, state.selected, state.activeWorktreeId)?.prunable) return
+        const selected = selectedWorktreeInfo(state.project, worktrees, state.selected, state.activeWorktreeId)
+        if (selected?.prunable || selected?.workerOffline) return
         void getBackend().sessions.start(state.selected)
       }),
       window.api.onMenu('close-tab', () => {

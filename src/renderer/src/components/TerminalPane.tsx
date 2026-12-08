@@ -30,7 +30,6 @@ import { activeSlotEntries } from '../plugins/slots.ts'
 import { useOverlayDim } from '../plugins/useOverlayDim'
 import { getBackend } from '../backend'
 import { QueueChip, QueuePanel } from './QueuePanel'
-import { sessionReachable } from '../v2/workers'
 import { moreLabel, moveButton, overflowCount, splitOverflow } from '../quickButtonRow'
 import { STATUS_LABELS } from '../../../shared/appServerRules.ts'
 import type { ConnectionStatus } from '../../../shared/client/connection.ts'
@@ -205,7 +204,6 @@ export function TerminalPane({ terminalId, visible, global = false, readOnly, no
   const link = useAppStore((s) => s.serverLink)
   // The window's link or the session's worker server is down: the pane is covered the same way.
   const down = offline || workerOffline !== undefined
-  const reachable = status !== undefined && sessionReachable({ status, workerOffline }, offline)
   // Another window (e.g. Trek on the server's machine) sized the pty: this xterm follows it.
   const foreign = useSyncExternalStore(
     subscribeForeignSize,
@@ -365,10 +363,11 @@ export function TerminalPane({ terminalId, visible, global = false, readOnly, no
             <div className="quick-bar-end">
               <PluginSlot name="terminalBarEnd" props={{ terminalId }} />
             </div>
-            {reachable && <QueueChip terminalId={terminalId} global={global} />}
+            {!exited && <QueueChip terminalId={terminalId} global={global} />}
           </div>
         </div>
-        {reachable && <QueuePanel terminalId={terminalId} global={global} />}
+        {/* Mounted while the link or the worker is down (the overlay covers it), so a draft survives */}
+        {status !== 'exited' && <QueuePanel terminalId={terminalId} global={global} />}
         {down && (
           <div className="reconnecting-overlay" role="status">
             <span className="reconnecting-title">
