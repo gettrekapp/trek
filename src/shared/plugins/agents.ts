@@ -221,6 +221,44 @@ export interface AgentDecide {
   reply(stdout: string): string
 }
 
+/** A plan limit as the agent's provider reports it (AI usage page) */
+export interface AgentUsageLimit {
+  /** As shown: '5-hour', 'Weekly', 'Weekly · Opus' */
+  label: string
+  /** 0–100; may exceed 100 when the provider says so */
+  usedPercent: number
+  /** ISO time the window resets; absent when the provider gives none */
+  resetsAt?: string
+  /** The window's length: its start is resetsAt − windowMs */
+  windowMs?: number
+}
+
+export interface AgentTokenCounts {
+  input: number
+  output: number
+  cacheWrite: number
+  cacheRead: number
+}
+
+/** One model's tokens in the current 5-hour and weekly windows */
+export interface AgentModelUsage {
+  /** As logged, e.g. 'claude-opus-5-5' */
+  model: string
+  fiveHour: AgentTokenCounts
+  week: AgentTokenCounts
+}
+
+/** What an agent's usage hook reports: on the server's machine, every session's, Trek's or not */
+export interface AgentUsage {
+  limits: AgentUsageLimit[]
+  /** Models with tokens this week, most first */
+  models: AgentModelUsage[]
+  /** Hourly buckets over the last 7 days, oldest first, summed across models: input + output + cacheWrite */
+  series: { at: string; tokens: number }[]
+  /** One line for the user: a sign-in to refresh, logs that could not be read */
+  note?: string
+}
+
 export interface AgentProvider {
   /** AGENT_ID_RE; unique across the server's plugins; what `Session.llm.provider` holds */
   id: string
@@ -248,6 +286,13 @@ export interface AgentProvider {
    * the hook must keep its own time limit.
    */
   listModels?(config: AgentConfig, signal?: AbortSignal): Promise<AgentModel[]>
+
+  /**
+   * Its usage on the server's machine (AI usage page, `agents.usage`): plan limits where the provider
+   * reports them, tokens by model from its logs. Core gives it 10 s (and aborts `signal` then) and keeps
+   * the answer 2 minutes; a throw is shown as that agent's error.
+   */
+  usage?(config: AgentConfig, signal?: AbortSignal): Promise<AgentUsage>
   /** Its MCP file, when it reads Trek's MCP server from one of its own */
   mcpFile?: AgentMcpFile
   /** A Global session's role prompt, when it has the MCP tools; absent: core's globalAgentPrompt(label) */
