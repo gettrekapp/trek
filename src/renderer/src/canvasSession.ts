@@ -10,7 +10,8 @@
 //   user keeps theirs (`keepMine`: saved over the newer one) or takes the stored one (`takeTheirs`).
 //   With no unsaved edit, the stored graph is simply taken, and undo forgets the edits before it.
 // - Undo and redo walk this session's edits (at most HISTORY_LIMIT). Edits with the same coalesce
-//   key less than COALESCE_MS apart (typing into one field) are one step.
+//   key less than COALESCE_MS apart (typing into one field) are one step; `held` edits with the same
+//   key are one step however far apart (a note's text, whose key is new for each edit of it).
 // - A failure keeps the edit with its error; the next edit (or commit) tries again. A failure or a
 //   clash once the tab is gone goes to `lost` (nobody is left to show it to).
 import { SAVE_DELAY_MS } from './draftSaver.ts'
@@ -19,7 +20,7 @@ import { sameGraph } from './workflowGraph.ts'
 
 export const HISTORY_LIMIT = 100
 export const COALESCE_MS = 1000
-export const CLASH_TEXT = 'The steps were changed elsewhere meanwhile, so these changes were not saved'
+export const CLASH_TEXT = "The workflow's canvas was changed elsewhere meanwhile, so these changes were not saved"
 
 export interface CanvasState {
   graph: Graph
@@ -49,8 +50,11 @@ export interface CanvasSession {
   state(): CanvasState
   /** Called on each state change; returns the unsubscribe */
   subscribe(listener: () => void): () => void
-  /** The graph is now `next`; `coalesce` names the field being typed into */
-  change(next: Graph, coalesce?: string): void
+  /**
+   * The graph is now `next`; `coalesce` names the field being typed into. `held`: joins the last edit
+   * with this key however long ago it was (the caller makes the key new for each edit session)
+   */
+  change(next: Graph, coalesce?: string, held?: boolean): void
   undo(): void
   redo(): void
   /** The stored graph may have changed (a save landed, here or elsewhere) */
@@ -75,7 +79,7 @@ const realTimers = {
 export function createCanvasSession(deps: CanvasSessionDeps): CanvasSession {
   const timers = deps.timers ?? realTimers
   const now = deps.now ?? Date.now
-  const first = deps.stored() ?? { nodes: [], edges: [] }
+  const first = deps.stored() ?? { nodes: [], edges: [], notes: [], frames: [] }
   let base: Graph = first
   let inFlight: Graph | null = null
   let undoStack: Graph[] = []
@@ -175,10 +179,10 @@ export function createCanvasSession(deps: CanvasSessionDeps): CanvasSession {
       listeners.add(listener)
       return () => listeners.delete(listener)
     },
-    change(next, coalesce) {
+    change(next, coalesce, held = false) {
       if (disposed || sameGraph(next, state.graph)) return
       const t = now()
-      const merge = coalesce !== undefined && coalesce === lastKey && t - lastAt < COALESCE_MS
+      const merge = coalesce !== undefined && coalesce === lastKey && (held || t - lastAt < COALESCE_MS)
       if (!merge) {
         undoStack.push(state.graph)
         if (undoStack.length > HISTORY_LIMIT) undoStack.shift()

@@ -647,3 +647,17 @@ test('workflow.save (W6a): a step naming a quick button, session type or custom 
   const step = run.steps.find((x) => x.nodeId === 'q')
   assert.deepEqual([step.status, step.error], ['failed', "the quick button qb1 isn't in this project any more"])
 })
+
+test('save history: a save that changes only notes or frames records nothing; one that leaves them out keeps them', async () => {
+  const s = setup()
+  const { id } = (await s.call('workflow.save', { workflow: draft() })).result
+  const notes = [{ id: 'n1', position: { x: 0, y: 0 }, size: { w: 200, h: 120 }, text: 'x', color: 'yellow' }]
+  const frames = [{ id: 'f1', position: { x: 0, y: 0 }, size: { w: 300, h: 200 }, label: 'L', color: 'grey' }]
+  const boarded = await s.call('workflow.save', { workflow: draft({ id, notes, frames }) })
+  assert.equal(boarded.result.version, 2)
+  assert.deepEqual(s.kinds(), ['workflow.created'])
+  await s.call('workflow.save', { workflow: draft({ id, name: 'Ship it' }) })
+  const stored = s.projects.require('p1').workflows[0]
+  assert.deepEqual([stored.notes, stored.frames], [notes, frames])
+  assert.deepEqual(s.kinds(), ['workflow.edited', 'workflow.created'])
+})

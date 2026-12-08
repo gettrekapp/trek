@@ -157,3 +157,55 @@ test('checkWorkflowInput: settings.stepApproval is kept when given and stays abs
   assert.deepEqual(checkWorkflowInput(draft({ settings: { concurrency: 'queue', decideProvider: 'jev', stepApproval: true } })).settings, { concurrency: 'queue', decideProvider: 'jev', stepApproval: true })
   assert.equal(code(() => checkWorkflowInput(draft({ settings: { concurrency: 'skip', stepApproval: 'yes' } }))), 'BAD_REQUEST: settings.stepApproval must be true or false')
 })
+
+const note = (id, over = {}) => ({ id, position: { x: 10, y: 20 }, size: { w: 200, h: 120 }, text: 'Hi', color: 'yellow', ...over })
+const frame = (id, over = {}) => ({ id, position: { x: -50, y: -60 }, size: { w: 480, h: 300 }, label: 'Review loop', color: 'grey', ...over })
+
+test('checkWorkflowInput: notes and frames, absent stays absent', () => {
+  assert.equal(checkWorkflowInput(draft()).notes, undefined)
+  assert.equal(checkWorkflowInput(draft()).frames, undefined)
+  const d = checkWorkflowInput(draft({ notes: [note('n1', { extra: 1 })], frames: [frame('f1')] }))
+  assert.deepEqual(d.notes, [note('n1')])
+  assert.deepEqual(d.frames, [frame('f1')])
+  assert.deepEqual(checkWorkflowInput(draft({ notes: [] })).notes, [])
+})
+
+test('checkWorkflowInput: refuses bad notes and frames', () => {
+  assert.equal(code(() => checkWorkflowInput(draft({ notes: 'x' }))), 'BAD_REQUEST: notes must be a list of at most 50')
+  assert.equal(code(() => checkWorkflowInput(draft({ notes: Array.from({ length: 51 }, (_, i) => note(`n${i}`)) }))), 'BAD_REQUEST: notes must be a list of at most 50')
+  assert.equal(code(() => checkWorkflowInput(draft({ notes: [note('')] }))), 'BAD_REQUEST: notes[0]: id must be 1–40 characters')
+  assert.equal(code(() => checkWorkflowInput(draft({ notes: [note('n1', { color: 'red' })] }))), 'BAD_REQUEST: note n1: color must be yellow, green, blue, pink or grey')
+  assert.equal(code(() => checkWorkflowInput(draft({ notes: [note('n1', { text: 'x'.repeat(2001) })] }))), 'BAD_REQUEST: note n1: text must be at most 2000 characters')
+  assert.equal(code(() => checkWorkflowInput(draft({ notes: [note('n1', { size: { w: 79, h: 100 } })] }))), 'BAD_REQUEST: note n1: size must be { w, h } of 80–4000')
+  assert.equal(code(() => checkWorkflowInput(draft({ notes: [note('n1', { position: { x: 'a', y: 0 } })] }))), 'BAD_REQUEST: note n1: position must be { x, y } numbers')
+  assert.equal(code(() => checkWorkflowInput(draft({ frames: [frame('f1', { label: 'x'.repeat(81) })] }))), 'BAD_REQUEST: frame f1: label must be at most 80 characters')
+  assert.equal(code(() => checkWorkflowInput(draft({ notes: [note('a')], frames: [frame('a')] }))), 'BAD_REQUEST: board item id "a" is used twice')
+})
+
+test('saveWorkflow: notes and frames are kept when a save leaves them out, cleared by [], stored absent when empty', () => {
+  const { list, id } = saveWorkflow([], checkWorkflowInput(draft({ notes: [note('n1')], frames: [frame('f1')] })), T0, newId)
+  assert.deepEqual([list[0].notes, list[0].frames], [[note('n1')], [frame('f1')]])
+  const kept = saveWorkflow(list, checkWorkflowInput(draft({ id, name: 'Renamed' })), T0 + 1, newId)
+  assert.deepEqual([kept.list[0].notes, kept.list[0].frames, kept.list[0].version], [[note('n1')], [frame('f1')], 2])
+  const same = saveWorkflow(kept.list, checkWorkflowInput(draft({ id, name: 'Renamed' })), T0 + 2, newId)
+  assert.equal(same.changed, false)
+  const moved = saveWorkflow(kept.list, checkWorkflowInput(draft({ id, name: 'Renamed', notes: [note('n1', { position: { x: 99, y: 20 } })] })), T0 + 3, newId)
+  assert.deepEqual([moved.changed, moved.list[0].version, moved.list[0].notes[0].position.x, moved.list[0].frames], [true, 3, 99, [frame('f1')]])
+  const cleared = saveWorkflow(moved.list, checkWorkflowInput(draft({ id, name: 'Renamed', notes: [], frames: [] })), T0 + 4, newId)
+  assert.deepEqual(['notes' in cleared.list[0], 'frames' in cleared.list[0]], [false, false])
+  const none = saveWorkflow([], checkWorkflowInput(draft({ notes: [], frames: [] })), T0, newId)
+  assert.deepEqual(['notes' in none.list[0], 'frames' in none.list[0]], [false, false])
+})
+
+test('saveWorkflow: board ids stay unique across a kept list and a sent one', () => {
+  const { list, id } = saveWorkflow([], checkWorkflowInput(draft({ frames: [frame('f1')] })), T0, newId)
+  assert.equal(code(() => saveWorkflow(list, checkWorkflowInput(draft({ id, notes: [note('f1')] })), T0 + 1, newId)), 'BAD_REQUEST: board item id "f1" is used twice')
+  assert.equal(code(() => saveWorkflow(list, checkWorkflowInput(draft({ id, notes: [note('f1')], frames: [] })), T0 + 1, newId)), 'ok')
+  const ok = saveWorkflow(list, checkWorkflowInput(draft({ id, notes: [note('n1')] })), T0 + 1, newId)
+  assert.deepEqual([ok.list[0].notes.map((n) => n.id), ok.list[0].frames.map((f) => f.id)], [['n1'], ['f1']])
+})
+
+test('validateWorkflow ignores notes and frames: no problems from them', () => {
+  const { problems } = saveWorkflow([], checkWorkflowInput(draft({ notes: [note('n1')], frames: [frame('f1')] })), T0, newId)
+  assert.deepEqual(problems, [])
+})

@@ -1,7 +1,7 @@
 // scripts/workflowFlow.test.mjs — the graph as React Flow draws it, and a run's marks (src/renderer/src/workflowFlow.ts).
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { flowEdges, flowNodes, runMarks } from '../src/renderer/src/workflowFlow.ts'
+import { boardFlowNodes, flowEdges, flowNodes, runMarks } from '../src/renderer/src/workflowFlow.ts'
 import { validateWorkflow } from '../src/shared/workflows/validate.ts'
 
 const node = (id, kind, config = {}, x = 0, y = 0) => ({ id, kind, position: { x, y }, config })
@@ -167,4 +167,17 @@ test('runMarks: the last step waiting on its own work is running; on a decision,
   const run = { snapshot: { nodes: [], edges: [] }, steps: [{ nodeId: 'w', kind: 'logic.wait', status: 'waiting', startedAt: 1 }] }
   assert.equal(runMarks({ ...run, wait: { kind: 'time', at: 9 } }).status.get('w'), 'running')
   assert.equal(runMarks({ ...run, wait: { kind: 'decision', question: 'q', options: [] } }).status.get('w'), 'waiting')
+})
+test('boardFlowNodes: frames first (behind, dragged by the head), then notes; sized; editable flag', () => {
+  const graph = {
+    nodes: [], edges: [],
+    notes: [{ id: 'n1', position: { x: 1, y: 2 }, size: { w: 200, h: 120 }, text: 'Hi', color: 'yellow' }],
+    frames: [{ id: 'f1', position: { x: 3, y: 4 }, size: { w: 480, h: 300 }, label: 'L', color: 'grey' }]
+  }
+  assert.deepEqual(boardFlowNodes(graph, true), [
+    { id: 'frame:f1', type: 'frame', position: { x: 3, y: 4 }, width: 480, height: 300, zIndex: -1, dragHandle: '.wf-frame-head', deletable: true, data: { boardId: 'f1', label: 'L', color: 'grey', editable: true } },
+    { id: 'note:n1', type: 'note', position: { x: 1, y: 2 }, width: 200, height: 120, zIndex: 1, deletable: true, data: { boardId: 'n1', text: 'Hi', color: 'yellow', editable: true } }
+  ])
+  assert.equal(boardFlowNodes(graph, false)[0].deletable, false)
+  assert.deepEqual(boardFlowNodes({ nodes: [], edges: [] }, true), [])
 })

@@ -6974,8 +6974,7 @@ body.resizing-row {
 .workflow-run-dialog h2 { margin: 0; overflow-wrap: anywhere; }
 .workflow-run-field { display: flex; flex-direction: column; gap: 4px; font-size: 12.5px; }
 .workflow-run-field > span:first-child, .workflow-run-field > label { color: var(--text-muted); font-weight: 500; }
-.workflow-run-field :is(input[type='text'], select) { height: 28px; padding: 0 8px; border-radius: 7px; border: 1px solid var(--surface); background: var(--bg-lighter); color: var(--text); font: inherit; color-scheme: dark; }
-.workflow-run-field :is(input, select):focus { outline: none; border-color: var(--accent); }
+/* The fields' look: workflows.css, one rule for the whole Workflows page */
 .workflow-run-field input[type='checkbox'] { align-self: flex-start; }
 .workflow-required { color: var(--attention); }
 .workflow-run-footer { gap: 8px; margin-top: 4px; }
@@ -6986,9 +6985,6 @@ body.resizing-row {
 .workflow-test-event { display: flex; flex-direction: column; gap: 8px; margin: 0; padding: 8px 12px 12px; border: 1px solid var(--surface); border-radius: 8px; }
 .workflow-test-event legend { padding: 0 4px; color: var(--text-muted); font-size: 11px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; }
 .workflow-test-hint { font-size: 12px; }
-.workflow-run-field input[type='datetime-local'] { height: 28px; padding: 0 8px; border-radius: 7px; border: 1px solid var(--surface); background: var(--bg-lighter); color: var(--text); font: inherit; color-scheme: dark; }
-.workflow-run-field textarea { min-height: 56px; padding: 6px 8px; border-radius: 7px; border: 1px solid var(--surface); background: var(--bg-lighter); color: var(--text); font: inherit; resize: vertical; }
-.workflow-run-field textarea:focus, .workflow-run-field input[type='datetime-local']:focus { outline: none; border-color: var(--accent); }
 .workflow-run-pinned { font-size: 12.5px; }
 .workflow-trigger-problem { font-size: 12px; overflow-wrap: anywhere; }
 

@@ -419,6 +419,8 @@ export const CAPABILITY = {
   workflowSessionReuse: 'workflowSessionReuse',
   /** Automations that run a workflow: `Automation.workflow`, `AutomationRun.workflowRunId`, `automation.runNow`'s `workflowRunId`, runs' `by: 'automation'` */
   automationWorkflows: 'automationWorkflows',
+  /** The edit canvas's board: `Workflow.notes` and `Workflow.frames`, kept by `workflow.save` (left out: the stored ones) */
+  workflowBoard: 'workflowBoard',
   /** Tasks: `task.save`, `task.setCompleted`, `task.setArchived`, `task.delete`, `task.reorder`, `task.start`, `Project.tasks` and the `tasksEnabled` setting */
   tasks: 'tasks',
   /** `plugins.install` and `plugins.remove`: a client may install a plugin on the server, or remove one (theme plugins) */

@@ -58,7 +58,7 @@ const base = () => ({
 test('graphOf copies the graph; sameGraph compares it', () => {
   const w = { ...base(), name: 'x' }
   const g = graphOf(w)
-  assert.deepEqual(Object.keys(g), ['nodes', 'edges'])
+  assert.deepEqual(Object.keys(g), ['nodes', 'edges', 'notes', 'frames'])
   g.nodes[0].position.x = 5
   assert.equal(w.nodes[0].position.x, 0)
   assert.equal(sameGraph(base(), base()), true)
@@ -825,4 +825,36 @@ test('Read ticket: default config, id base, offered only with workflowReadTicket
   assert.equal(actions(false).includes('action.readTicket'), false)
   assert.equal(actions(true).includes('action.readTicket'), true)
   assert.ok(actions(true).indexOf('action.readTicket') < actions(true).indexOf('action.setTicket'), 'next to the other ticket steps, before Set ticket')
+})
+
+const NOTE = { id: 'n1', position: { x: 0, y: 0 }, size: { w: 200, h: 120 }, text: 'x', color: 'yellow' }
+const FRAME = { id: 'f1', position: { x: -40, y: -60 }, size: { w: 400, h: 300 }, label: 'L', color: 'grey' }
+const boardGraph = () => graphOf({
+  nodes: [{ id: 'trigger', kind: 'trigger.manual', position: { x: 0, y: 0 }, config: {} }, { id: 'end', kind: 'logic.end', position: { x: 280, y: 0 }, config: {} }],
+  edges: [],
+  notes: [NOTE],
+  frames: [FRAME]
+})
+
+test('graphOf reads notes and frames ([] when absent)', () => {
+  assert.deepEqual(graphOf({ nodes: [], edges: [] }), { nodes: [], edges: [], notes: [], frames: [] })
+  assert.deepEqual(boardGraph().notes, [NOTE])
+})
+
+test('step edits keep the board', () => {
+  const g = boardGraph()
+  for (const next of [
+    moveNodes(g, new Map([['end', { x: 300, y: 0 }]])),
+    connect(g, 'trigger', 'next', 'end'),
+    removeElements(g, ['end'], []),
+    setConfig(g, 'end', { outcome: 'failed' })
+  ]) assert.deepEqual([next.notes, next.frames], [[NOTE], [FRAME]])
+})
+
+test('sameGraph compares notes and frames', () => {
+  const g = boardGraph()
+  assert.equal(sameGraph(g, structuredClone(g)), true)
+  assert.equal(sameGraph(g, { ...g, notes: [{ ...NOTE, text: 'y' }] }), false)
+  assert.equal(sameGraph(g, { ...g, frames: [] }), false)
+  assert.equal(sameGraph({ nodes: [], edges: [] }, { nodes: [], edges: [], notes: [], frames: [] }), true)
 })

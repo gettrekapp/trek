@@ -52,11 +52,17 @@ button.wf-problem-item:hover { background: var(--bg-lighter); }
 .wf-settings-meta { margin: -8px 0 0; font-size: 12px; }
 .wf-setting { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .wf-setting-name { color: var(--text-muted); font-size: 11px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; }
-/* The field look the Settings tab gave its own inputs and the inputs editor's (was .workflow-settings :is(...)) */
-.wf-settings :is(input[type='text'], select, textarea) { height: 28px; padding: 0 8px; border: 1px solid var(--surface); border-radius: 7px; background: var(--bg-lighter); color: var(--text); font-family: inherit; font-size: 12.5px; color-scheme: dark; }
-.wf-settings :is(input, select, textarea):focus { outline: none; border-color: var(--accent); }
+/* One field look for the whole Workflows page: workflow settings, the step form, the inputs editor and the
+   Run dialog. Text-like fields, selects and textareas only; checkboxes, radios and switches keep theirs. The
+   fields sit in :where() so the rule weighs one class: the textarea, .wf-mono and .wf-expr.mono rules win. */
+:is(.wf-settings, .wf-inspector, .workflow-inputs, .workflow-run-dialog) :where(input:is([type='text'], [type='number'], [type='search'], [type='time'], [type='datetime-local'], :not([type])), select, textarea) {
+  box-sizing: border-box; height: 28px; padding: 0 8px; border: 1px solid var(--surface); border-radius: 7px; background: var(--bg-lighter); color: var(--text); font-family: inherit; font-size: 12.5px; color-scheme: dark;
+}
+/* Checkboxes and radios keep their focus ring */
+:is(.wf-settings, .wf-inspector, .workflow-inputs, .workflow-run-dialog) :where(input:not([type='checkbox'], [type='radio']), select, textarea):focus { outline: none; border-color: var(--accent); }
+:is(.wf-settings, .wf-inspector, .workflow-inputs, .workflow-run-dialog) textarea { height: auto; min-height: 64px; padding: 7px 8px; line-height: 1.5; resize: vertical; }
+:is(.wf-settings, .wf-inspector, .workflow-inputs, .workflow-run-dialog) .wf-mono { font-family: var(--mono); font-size: 12px; }
 .wf-setting > :is(input[type='text'], textarea) { width: 100%; min-width: 0; }
-.wf-setting > textarea { height: auto; min-height: 64px; padding: 7px 8px; line-height: 1.5; resize: vertical; }
 .wf-settings .workflow-field-error { margin-top: -8px; font-size: 12px; }
 .wf-setting .workflow-choices { display: flex; flex-direction: column; gap: 4px; }
 
@@ -133,3 +139,35 @@ button.wf-problem-item:hover { background: var(--bg-lighter); }
 .workflow-step-body { display: flex; flex-direction: column; gap: 6px; margin-top: 6px; }
 .workflow-step-sessions { display: flex; flex-wrap: wrap; gap: 4px 10px; }
 .workflow-run-step.picked { border-color: var(--accent); }
+
+/* ---- Board: notes and frames on the edit canvas (workflowBoard.ts) ---- */
+.wf-board-yellow { --wf-board: #e9c46a; }
+.wf-board-green { --wf-board: #74c69d; }
+.wf-board-blue { --wf-board: #6ea8fe; }
+.wf-board-pink { --wf-board: #f4a3c0; }
+.wf-board-grey { --wf-board: #9a9aa3; }
+
+.wf-note { width: 100%; height: 100%; box-sizing: border-box; padding: 10px 12px; border-radius: 6px; background: var(--wf-board); color: #1b1b1f; font-size: 12.5px; line-height: 1.45; box-shadow: 0 2px 6px rgba(0, 0, 0, 0.35); overflow: hidden; }
+.wf-note.selected { outline: 2px solid var(--accent); outline-offset: 1px; }
+.wf-note-text { width: 100%; height: 100%; white-space: pre-wrap; overflow-wrap: anywhere; overflow: auto; }
+textarea.wf-note-text { display: block; box-sizing: border-box; padding: 0; border: 0; background: transparent; color: inherit; font: inherit; line-height: inherit; resize: none; outline: none; }
+
+/* The frame's body lets clicks through to the pane, edges and steps under it; only its head, border handles
+   and toolbar take them. !important: React Flow sets pointer-events inline on each node's wrapper. */
+.react-flow__node-frame { pointer-events: none !important; }
+.wf-frame { width: 100%; height: 100%; box-sizing: border-box; border: 1.5px solid var(--wf-board); border-radius: 10px; background: color-mix(in srgb, var(--wf-board) 8%, transparent); }
+.wf-frame.selected { border-color: var(--accent); }
+.wf-frame-head { pointer-events: all; display: flex; align-items: center; height: 28px; padding: 0 10px; cursor: grab; color: var(--wf-board); font-size: 12.5px; font-weight: 600; overflow: hidden; white-space: nowrap; }
+.wf-frame-head span.wf-frame-label { overflow: hidden; text-overflow: ellipsis; }
+.wf-frame-head input.wf-frame-label { pointer-events: all; box-sizing: border-box; height: 22px; width: 100%; padding: 0 6px; border: 1px solid var(--accent); border-radius: 5px; background: var(--bg-lighter); color: var(--text); font: inherit; outline: none; }
+.react-flow__node-frame .react-flow__resize-control { pointer-events: all; }
+.wf-board-placeholder { opacity: 0.55; font-weight: 400; font-style: italic; }
+
+.wf-board-bar { display: flex; align-items: center; gap: 4px; padding: 4px; border: 1px solid var(--surface); border-radius: 8px; background: var(--bg-lighter); }
+.wf-board-swatch { width: 16px; height: 16px; padding: 0; border: 1px solid rgba(0, 0, 0, 0.3); border-radius: 50%; background: var(--wf-board); cursor: pointer; }
+.wf-board-swatch[aria-pressed='true'] { outline: 2px solid var(--text); outline-offset: 1px; }
+.wf-board-delete { margin-left: 4px; padding: 0 8px; height: 22px; border: 1px solid var(--danger); border-radius: 6px; background: transparent; color: var(--danger); font-size: 12px; cursor: pointer; }
+
+.wf-board-add { display: flex; gap: 6px; }
+.wf-board-add button { height: 26px; padding: 0 10px; border: 1px dashed var(--border-strong); border-radius: 7px; background: var(--bg-lighter); color: var(--text); font-size: 12px; cursor: pointer; }
+.wf-board-add button:disabled { opacity: 0.5; cursor: default; }

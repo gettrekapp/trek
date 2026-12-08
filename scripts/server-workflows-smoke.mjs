@@ -7,8 +7,9 @@
 // ElevenLabs or network. The built app runs with a temp HOME and --user-data-dir. Builds Manual → Run
 // command → If → Set tag in the UI and runs it on the worktree.
 // Checks: palette click and drag, quick-add, a drag-made connection, the inspector's "Goes to",
-// autocomplete, an inline problem, the If builder, autosave, undo by key, a change from elsewhere
-// shown live, a clash and Use theirs, the toolbar's switch, the run graph's colours and path, the tag set by
+// autocomplete, an inline problem, the If builder, autosave, undo by key, notes and frames on the canvas (add, type,
+// recolor, wrap steps, a frame dragged carries its step, kept by a save from elsewhere that leaves them out, not drawn on
+// a run's canvas, the shared field look), a change from elsewhere shown live, a clash and Use theirs, the toolbar's switch, the run graph's colours and path, the tag set by
 // the run, no page errors.
 // W6a (Trek steps), saved and run through the server: Start agent with a session type (its first
 // message and system prompt) → Run quick button in that agent's tab → Custom tags → Speak with no voice
@@ -473,6 +474,125 @@ try {
   check(`${mod}+Z takes it back`, await until(() => card('wait1').count(), 0), 0)
   check('…and that is saved too', await until(async () => (await stored())?.nodes.some((n) => n.id === 'wait1') ?? null, false), false)
 
+  // The board: a note and a frame, stored with the workflow
+  await fitView()
+  const boardAdd = canvas.locator('.wf-board-add')
+  await boardAdd.locator('button:has-text("+ Note")').click()
+  const noteText = canvas.locator('textarea.wf-note-text')
+  check('+ Note adds a note in edit', await until(() => noteText.count(), 1), 1)
+  check('…its text focused', await until(() => win.evaluate(() => document.activeElement?.matches('textarea.wf-note-text') ?? false), true), true)
+  await noteText.fill('Remember the review')
+  await canvas.locator('.react-flow__pane').click({ position: { x: 10, y: 10 } })
+  check('…its text is saved', await until(async () => (await stored())?.notes?.[0]?.text ?? null, 'Remember the review'), 'Remember the review')
+  check('…and a click on the canvas ends the edit', await until(() => noteText.count(), 0), 0)
+  await canvas.locator('.wf-note').click()
+  const swatch = canvas.locator('.wf-board-swatch[aria-label="Blue"]')
+  check("a note clicked shows its toolbar, in the canvas's view", await until(async () => {
+    const [b, c] = [await swatch.boundingBox(), await canvas.boundingBox()]
+    return !!b && !!c && b.y >= c.y && b.x >= c.x && b.x + b.width <= c.x + c.width
+  }, true), true)
+  await swatch.click()
+  check('…a swatch recolors it', await until(async () => (await stored())?.notes?.[0]?.color ?? null, 'blue'), 'blue')
+  // Wrap two steps: select both with the modifier, then + Frame
+  await canvas.locator('.react-flow__pane').click({ position: { x: 10, y: 10 } })
+  await fitView()
+  await card('shell1').click()
+  await card('if1').click({ modifiers: [mod] })
+  check('…two steps selected', await until(() => canvas.locator('.react-flow__node.selected .wf-node').count(), 2), 2)
+  await boardAdd.locator('button:has-text("+ Frame")').click()
+  const label = canvas.locator('input.wf-frame-label')
+  check('+ Frame with two steps selected adds a frame in edit', await until(() => label.count(), 1), 1)
+  check('…its label focused', await until(() => win.evaluate(() => document.activeElement?.matches('input.wf-frame-label') ?? false), true), true)
+  await label.fill('Checks')
+  await win.keyboard.press('Enter')
+  const frameStored = async () => (await stored())?.frames?.[0] ?? null
+  check('…its label is saved', await until(async () => (await frameStored())?.label ?? null, 'Checks'), 'Checks')
+  const w0 = await stored()
+  const f0 = w0.frames[0]
+  const inside = (id) => {
+    const s = w0.nodes.find((n) => n.id === id).position
+    return s.x > f0.position.x && s.y > f0.position.y && s.x < f0.position.x + f0.size.w && s.y < f0.position.y + f0.size.h
+  }
+  check('…it wraps the selected steps', [inside('shell1'), inside('if1')], [true, true])
+  await shot(win, '7-board-note-frame')
+  // Drag the frame by its head: the steps inside move with it, in one change
+  await canvas.locator('.react-flow__pane').click({ position: { x: 10, y: 10 } })
+  const s0 = w0.nodes.find((n) => n.id === 'shell1').position
+  const i0 = w0.nodes.find((n) => n.id === 'if1').position
+  const v0 = w0.version
+  const head = canvas.locator('.wf-frame-head')
+  const hb = await head.boundingBox()
+  await win.mouse.move(hb.x + 20, hb.y + hb.height / 2)
+  await win.mouse.down()
+  await win.mouse.move(hb.x + 80, hb.y + hb.height / 2 + 60, { steps: 8 })
+  await win.mouse.up()
+  const carried = async () => {
+    const w = await stored()
+    const f = w?.frames?.[0]
+    const s = w?.nodes.find((n) => n.id === 'shell1')?.position
+    const i = w?.nodes.find((n) => n.id === 'if1')?.position
+    if (!f || !s || !i || f.position.x === f0.position.x) return false
+    const [dx, dy] = [f.position.x - f0.position.x, f.position.y - f0.position.y]
+    return s.x - s0.x === dx && s.y - s0.y === dy && i.x - i0.x === dx && i.y - i0.y === dy
+  }
+  check('dragging a frame moves the steps inside it', await until(carried, true), true)
+  check('…in one save', (await stored())?.version ?? null, v0 + 1)
+  // The note was added at the view's centre, fully inside the frame: it goes along. End lies only partly inside: it stays.
+  {
+    const w = await stored()
+    const [dx, dy] = [w.frames[0].position.x - f0.position.x, w.frames[0].position.y - f0.position.y]
+    const n = w.notes[0].position
+    check('…so does the note fully inside it', [n.x - w0.notes[0].position.x, n.y - w0.notes[0].position.y], [dx, dy])
+    check('…and a step only partly inside it stays', w.nodes.find((x) => x.id === 'end').position, w0.nodes.find((x) => x.id === 'end').position)
+  }
+  await win.keyboard.press(`${mod}+z`)
+  check('…and one undo puts the frame and its steps back', await until(async () => {
+    const w = await stored()
+    return [w?.frames?.[0]?.position ?? null, w?.nodes.find((n) => n.id === 'shell1')?.position ?? null]
+  }, [f0.position, s0]), [f0.position, s0])
+  // A step inside the frame selected first, then the frame grabbed by its head: React Flow drags only the
+  // frame (it wasn't selected), so the step must still be carried
+  await card('shell1').click()
+  check('a step inside the frame is selected', await until(() => canvas.locator('.react-flow__node.selected .wf-node[data-step="shell1"]').count(), 1), 1)
+  {
+    const v1 = (await stored()).version
+    const hb2 = await head.boundingBox()
+    await win.mouse.move(hb2.x + 20, hb2.y + hb2.height / 2)
+    await win.mouse.down()
+    await win.mouse.move(hb2.x + 80, hb2.y + hb2.height / 2 + 60, { steps: 8 })
+    await win.mouse.up()
+    check('…dragging the frame then still moves it and both steps inside', await until(carried, true), true)
+    check('…in one save', (await stored())?.version ?? null, v1 + 1)
+    await win.keyboard.press(`${mod}+z`)
+    check('…and one undo puts them back', await until(async () => {
+      const w = await stored()
+      return [w?.frames?.[0]?.position ?? null, w?.nodes.find((n) => n.id === 'shell1')?.position ?? null]
+    }, [f0.position, s0]), [f0.position, s0])
+  }
+  // Backspace while typing in a note edits the text, never deletes the note
+  await canvas.locator('.wf-note .wf-note-text').dblclick()
+  check('a double-click on a note edits its text', await until(() => noteText.count(), 1), 1)
+  await noteText.press('End')
+  await noteText.press('Backspace')
+  check('Backspace in a note edits its text', await until(async () => (await stored())?.notes?.[0]?.text ?? null, 'Remember the revie'), 'Remember the revie')
+  check('…and the note stays', [await canvas.locator('.wf-note').count(), (await stored())?.notes?.length ?? 0], [1, 1])
+  await win.keyboard.press('Escape')
+  check('Esc ends the edit', await until(() => noteText.count(), 0), 0)
+  // The step form's fields have the page's field look; the autocomplete list sits under its field
+  await selectCard('shell1')
+  check("the step form's fields have the settings panel's look", await inspector.locator('input[type="text"]').first().evaluate((el) => getComputedStyle(el).height), '28px')
+  check("…a textarea keeps its own padding (the Command field)", await command.evaluate((el) => [el.tagName, getComputedStyle(el).paddingTop]), ['TEXTAREA', '7px'])
+  check('…and an expression field (.wf-expr.mono) is monospace', await command.evaluate((el) => el.matches('.wf-expr.mono') && /monospace/.test(getComputedStyle(el).fontFamily)), true)
+  await command.fill('echo {{ work')
+  check('…and the autocomplete list sits right under its field', await until(async () => {
+    const [f, l] = [await command.boundingBox(), await inspector.locator('.wf-complete').boundingBox()]
+    return !!f && !!l && Math.abs(l.y - (f.y + f.height)) <= 6 && Math.abs(l.x - f.x) <= 6
+  }, true), true)
+  await shot(win, '8-step-form-fields')
+  await command.press('Escape')
+  await command.fill('echo hello')
+  check('…and the command is back', await until(async () => (await stepConfig('shell1'))?.command ?? null, 'echo hello'), 'echo hello')
+
   // A change from elsewhere shows at once; one that clashes with an unsaved edit asks
   const saveElsewhere = async (outcome) => {
     const w = await stored()
@@ -481,6 +601,8 @@ try {
   }
   await saveElsewhere('failed')
   check('a change from elsewhere shows on the canvas', await until(() => card('end').locator('.wf-node-summary').textContent(), 'Ends the run as failed'), 'Ends the run as failed')
+  check('…a save that leaves the board out keeps it', await until(async () => { const w = await stored(); return [w?.notes?.length ?? 0, w?.frames?.length ?? 0] }, [1, 1]), [1, 1])
+  check('…and the canvas still shows it', [await canvas.locator('.wf-note').count(), await canvas.locator('.wf-frame').count()], [1, 1])
   await selectCard('shell1')
   await command.fill('echo mine')
   check('the field has the edit', await command.inputValue(), 'echo mine')
@@ -500,6 +622,7 @@ try {
   const graph = panel.locator('.wf-run-graph')
   check('the run view shows its graph', await until(() => graph.isVisible(), true), true)
   check('every step on its path succeeded', await until(() => graph.locator('.wf-node.status-succeeded').count(), 5, 30_000), 5)
+  check("the run's canvas draws no notes or frames", await graph.locator('.wf-note, .wf-frame').count(), 0)
   check('the path it took is highlighted, the way it did not take is not', await until(() => graph.locator('.react-flow__edge.taken').count(), 4), 4)
   check('the run succeeded', await until(() => panel.locator('.workflow-run-head strong').textContent().catch(() => null), 'Succeeded'), 'Succeeded')
   await shot(win, '4-runs-mode')
@@ -524,7 +647,11 @@ try {
   console.log(`     (Runs at the default window size: run canvas ${(await boxOf(graph))?.w}px wide, side panel ${(await boxOf(runSide))?.w}px)`)
   check('at the default window size the run canvas keeps at least 310px beside the side panel', ((await graph.boundingBox())?.width ?? 0) >= 310, true)
   check("the side panel's collapse button is clear of the Runs title", await overlap(runSide.locator('.wf-side-collapse'), runSide.locator('.wf-inspector-title')), false)
-  // A succeeded step's record starts folded; picking its card unfolds it and marks it
+  // A succeeded step's record starts folded; picking its card unfolds it and marks it. Records shown while their step
+  // ran start unfolded (and stay so), so the finished run is shown afresh first: Edit, then Runs again
+  await panel.locator('.wf-mode button[data-mode="edit"]').click()
+  await panel.locator('.wf-mode button[data-mode="runs"]').click()
+  check('…back in Runs, the finished run is shown again', await until(() => graph.locator('.wf-node.status-succeeded').count(), 5), 5)
   const record = (id) => panel.locator(`.workflow-run-step[data-node="${id}"]`)
   const recordOpen = (id) => record(id).locator('details').first().evaluate((el) => el.open)
   const marker = (id) => record(id).locator('summary').first().evaluate((el) => getComputedStyle(el, '::before').content)

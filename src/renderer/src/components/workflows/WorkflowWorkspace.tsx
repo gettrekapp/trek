@@ -233,7 +233,7 @@ function Workspace({ workflow, offline, visible, mode, onMode, busy, focusName, 
       />
       {state.clash && (
         <div className="wf-clash" role="alert">
-          <span>The steps were changed elsewhere while you were editing them.</span>
+          <span>The workflow's canvas was changed elsewhere while you were editing it.</span>
           <button type="button" onClick={session.keepMine}>
             Keep mine
           </button>
@@ -264,6 +264,7 @@ function Workspace({ workflow, offline, visible, mode, onMode, busy, focusName, 
           }}
           containerRef={canvasRef}
           refs={refs}
+          board={features.workflowBoard}
         />
         <WorkflowSidePanel mode="edit" label={current === null ? 'Workflow settings' : 'Step'} expandSeq={expandSeq}>
           {current === null ? (
