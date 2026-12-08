@@ -1053,6 +1053,17 @@ export const NODE_HANDLERS: Record<NodeKind, NodeHandler> = {
       return { port: 'next', inputs: { url, watch: ctx.node.config.watch === true } }
     }
   },
+  // Read ticket: the ticket the template names, read now through its provider (no worktree, no run cache: a loop sees it
+  // anew); the read's failure is the step's, a cancel stays a cancel
+  'action.readTicket': {
+    run: async (ctx) => {
+      const ticket = ctx.env.parseTicket(ctx.project.id, nonEmpty(renderTemplate(str(ctx.node.config.ticket), ctx.values).trim(), 'Ticket'))
+      const read = ctx.env.reads?.ticket
+      if (!read) throw new StepError("this server can't read tickets")
+      const details = await read(ctx.project.id, ticket, ctx.signal)
+      return { port: 'next', inputs: { ticket }, outputs: { ...details, id: ticket } }
+    }
+  },
   'action.setTicketStatus': setTicketStatus,
   'action.commentOnPr': commentOnPr,
   'action.quickButton': runQuickButton,
