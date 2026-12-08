@@ -20,7 +20,7 @@ import { sameGraph } from './workflowGraph.ts'
 
 export const HISTORY_LIMIT = 100
 export const COALESCE_MS = 1000
-export const CLASH_TEXT = 'The steps were changed elsewhere meanwhile, so these changes were not saved'
+export const CLASH_TEXT = "The workflow's canvas was changed elsewhere meanwhile, so these changes were not saved"
 
 export interface CanvasState {
   graph: Graph

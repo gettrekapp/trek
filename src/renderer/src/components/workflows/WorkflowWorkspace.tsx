@@ -232,7 +232,7 @@ function Workspace({ workflow, offline, visible, mode, onMode, busy, focusName, 
       />
       {state.clash && (
         <div className="wf-clash" role="alert">
-          <span>The steps were changed elsewhere while you were editing them.</span>
+          <span>The workflow's canvas was changed elsewhere while you were editing it.</span>
           <button type="button" onClick={session.keepMine}>
             Keep mine
           </button>
