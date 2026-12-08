@@ -14,12 +14,12 @@
 //   - no window's store or page holds A's token, B's token or the minted worker token;
 //   - New worktree (home runs an agent): the Server picker lists Auto, Server A, Server B with load
 //     labels; Auto creates the worktree on B: its row has the badge, its folder is beside B's clone;
-//   - the detail header's badge is not clipped by the worktree's long branch name;
+//   - neither the sidebar row's badge nor the detail header's is clipped by its long branch name;
 //   - the worker row's menu has no Reveal, Open in VS Code, Move, Promote or Run workflow (a home
 //     row's has Move, Promote and Run workflow); no History tab; no right-click menu;
 //   - its first session shows the fake agent's banner; typing comes back;
 //   - the link to B cut (B is saved at a loopback proxy's address, which drops it): the row is
-//     greyed, the pane says Worker server Server B is offline, no Process exited or Restart, New
+//     greyed with a quiet (idle) dot, the pane says Worker server Server B is offline, no Process exited or Restart, New
 //     session disabled, Servers says Offline; the link back: the overlay goes and the terminal
 //     attaches to the same pty again (banner in the replay, typing comes back);
 //   - B stopped (its pid): the same offline checks; started again on the same port: the row is
@@ -386,7 +386,7 @@ try {
   await wRow.waitFor({ timeout: 10_000 })
   check('its sidebar row has the badge "⛰ Server B"', (await wRow.locator('.wt-server').textContent())?.trim(), '⛰ Server B')
   const sideBadge = await wRow.locator('.wt-server').evaluate((el) => ({ width: el.getBoundingClientRect().width, full: el.scrollWidth }))
-  console.log(`info the sidebar row's badge with a long branch name: ${JSON.stringify(sideBadge)}`)
+  check("a long branch name doesn't collapse the sidebar row's badge", sideBadge.full <= Math.ceil(sideBadge.width) + 1 && sideBadge.width > 40, true)
 
   // ---- 4b. The detail header's badge, after a long branch name -----------------------------------
 
@@ -463,6 +463,8 @@ try {
     check(`${why}: within 15 s the row is greyed (worker-offline)`, await until(() => wRow.evaluate((el) => el.classList.contains('worker-offline')), true, 15_000), true)
     check(`${why}: the pane says Worker server Server B is offline`, await until(async () => (await pane.locator('.reconnecting-overlay .reconnecting-title').textContent().catch(() => null)) ?? null, 'Worker server Server B is offline', 5000), 'Worker server Server B is offline')
     check(`${why}: no Process exited and no Restart`, [await detail.locator('.exited-overlay').count(), await detail.getByText('Process exited').count(), await detail.getByRole('button', { name: /^Restart/ }).count()], [0, 0, 0])
+    check(`${why}: the row's dot is quiet (idle), not running or needing you`, await until(() => wRow.locator('.wt-dot, .wt-attn').first().getAttribute('class'), 'wt-dot idle', 5000), 'wt-dot idle')
+    check(`${why}: the session tab shows no working or attention badge`, await detail.locator('.session-tab .badge-working, .session-tab .badge-attention').count(), 0)
     check(`${why}: New session is disabled`, await until(() => detail.locator('button.session-add:not(.session-add-more)').isDisabled().catch(() => null), true, 5000), true)
   }
   const ptyBefore = (await sessionOf())?.ptyId
