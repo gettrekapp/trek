@@ -3,6 +3,7 @@
 // dependency-free beyond the model, so the phone imports it (scripts/sharedForMobile.test.mjs).
 import type { RunBy, RunStatus, StepRecord, StepStatus, WaitCondition, Workflow, WorkflowInput, WorkflowRun, WorkflowRunSummary } from '../model/workflows.ts'
 import { MAX_RUN_INPUT_TEXT, TICKET_SEARCH_FAILED } from '../model/workflows.ts'
+import { stackUsageText } from '../stacks.ts'
 
 const STARTED_BY: Record<RunBy, string> = {
   user: 'Started by you',
@@ -102,11 +103,11 @@ export function runInputsFrom(form: RunForm, defs: readonly WorkflowInput[]): { 
 
 /**
  * A wait the run can't end by itself: a Request decision (someone has to answer) or a Promote's wait for the main
- * checkout (another run holds it). Only these show as Waiting; a step waiting on its own work (its agents, a
+ * checkout (another run holds it), or a Start stack's wait for a dev stack slot (other stacks hold them). Only these show as Waiting; a step waiting on its own work (its agents, a
  * prompt's turn, a Wait step's timer) is still running.
  */
 export function waitsOnOthers(wait: Pick<WaitCondition, 'kind'> | undefined): boolean {
-  return wait?.kind === 'decision' || wait?.kind === 'primary'
+  return wait?.kind === 'decision' || wait?.kind === 'primary' || wait?.kind === 'stackSlot'
 }
 
 /** A run's status as it is shown: 'waiting' only while it waits on others (waitsOnOthers), 'running' otherwise */
@@ -138,6 +139,30 @@ export function primaryLines(run: Pick<WorkflowRun, 'status' | 'primary' | 'wait
   const wait = run.wait
   if (run.status === 'waiting' && wait?.kind === 'primary') {
     lines.push(wait.position !== undefined ? `Waiting for the main checkout (${ordinal(wait.position)} in line)` : 'Waiting for the main checkout')
+  }
+  return lines
+}
+
+/**
+ * Stack slots: a run's lines about dev stacks, for the desktop's run view and the phone's run screen: its wait for a slot
+ * (place in line and the project's usage when `workflowRun.get` said them), and the stacks it stops when it ends (or is
+ * stopping, once ended). Empty when neither.
+ */
+export function stackLines(run: Pick<WorkflowRun, 'status'> & Partial<Pick<WorkflowRun, 'wait' | 'stacks'>>): string[] {
+  const lines: string[] = []
+  const wait = run.wait
+  if (run.status === 'waiting' && wait?.kind === 'stackSlot') {
+    const parts = [
+      ...(wait.position !== undefined ? [`${ordinal(wait.position)} in line`] : []),
+      ...(wait.running !== undefined && wait.max !== undefined ? [stackUsageText({ running: wait.running, max: wait.max })] : [])
+    ]
+    lines.push(parts.length > 0 ? `Waiting for a dev stack slot (${parts.join(' · ')})` : 'Waiting for a dev stack slot')
+  }
+  const stacks = run.stacks ?? []
+  if (stacks.length > 0) {
+    const what = stacks.length === 1 ? `the dev stack of ${stacks[0]!.branch}` : `${stacks.length} dev stacks`
+    const active = run.status === 'queued' || run.status === 'running' || run.status === 'waiting'
+    lines.push(active ? `Stops ${what} when it ends` : `Stopping ${what}…`)
   }
   return lines
 }

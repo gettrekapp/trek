@@ -199,16 +199,22 @@ export const workflowHandlers: Record<string, Handler> = {
   },
 
   'workflowRun.get': (p, ctx) => {
-    const { runs } = engine(ctx)
+    const { runs, engine: e } = engine(ctx)
     const projectId = requireString(p.projectId, 'projectId')
     const runId = requireString(p.runId, 'runId')
     ctx.projects.require(projectId)
     const run = runs.get(projectId, runId)
     if (!run) throw codedError('NOT_FOUND', `No workflow run with id "${runId}"`)
-    // W6b: a run waiting for a main checkout says its place in line (never stored: runs.get returns a copy)
-    if (run.status === 'waiting' && run.wait?.kind === 'primary') {
+    // W6b / stack slots: a run waiting in a queue says its place in line; a stack slot wait also the project's usage as
+    // the queue last saw it (never stored: runs.get returns a copy)
+    const wait = run.wait
+    if (run.status === 'waiting' && (wait?.kind === 'primary' || wait?.kind === 'stackSlot')) {
       const position = queuePosition(run, runs.active())
-      if (position !== undefined) run.wait.position = position
+      if (position !== undefined) wait.position = position
+      if (wait.kind === 'stackSlot') {
+        const usage = e.stackUsage(projectId)
+        if (usage) Object.assign(wait, { running: usage.running, max: usage.max })
+      }
     }
     return { run }
   },
