@@ -1,0 +1,51 @@
+// scripts/workflowSessionReuse.test.mjs — session reuse (Start agent / Start agents' reuse, reusePrompt) and Close sessions:
+// the registry's definitions and the checker.
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { NODE_DEFS } from '../src/shared/workflows/registry.ts'
+import { validateWorkflow } from '../src/shared/workflows/validate.ts'
+
+const node = (id, kind, config = {}) => ({ id, kind, position: { x: 0, y: 0 }, config })
+const edge = (from, port, to) => ({ id: `${from}-${port}`, from: { node: from, port }, to: { node: to } })
+const wf = (nodes, edges) => ({ id: 'w1', name: 'Ship', enabled: true, version: 1, inputs: [], nodes, edges, settings: { concurrency: 'skip' }, createdAt: 0, updatedAt: 0 })
+const line = (steps) => {
+  const nodes = [node('t', 'trigger.manual'), ...steps, node('end', 'logic.end')]
+  return wf(nodes, nodes.slice(0, -1).map((n, i) => edge(n.id, 'next', nodes[i + 1].id)))
+}
+const team = (over = {}) => node('team', 'action.startAgents', { agents: [{ key: 'luffy', prompt: 'Review' }, { key: 'nami', prompt: 'Plan' }], wait: true, ...over })
+const errors = (w) => validateWorkflow(w).filter((p) => p.severity === 'error')
+
+test('Close sessions is an action with a next port, a closed output, side effects, no wait and no worktree', () => {
+  const d = NODE_DEFS['action.closeSessions']
+  assert.deepEqual([d.group, d.label, d.ports({}), d.sideEffects, d.waits({}), d.needsWorktree], ['action', 'Close sessions', ['next'], true, false, false])
+  assert.deepEqual(Object.keys(d.outputs({})), ['closed'])
+})
+
+test("Close sessions' from: 1 or more step ids, each once", () => {
+  const check = NODE_DEFS['action.closeSessions'].check
+  assert.deepEqual(check({ from: ['team'] }), [])
+  for (const from of [undefined, [], [''], 'team']) assert.equal(check({ from })[0]?.field, 'from')
+  assert.equal(check({ from: ['team', 'team'] })[0]?.message, 'A step is listed twice')
+})
+
+test('Close sessions needs each from to be a Start agent, Start agents or Work through findings step before it on every path', () => {
+  assert.deepEqual(errors(line([team(), node('close', 'action.closeSessions', { from: ['team'] })])), [])
+  const fix = node('fix', 'action.workFindings', { from: ['team'], where: 'new', prompt: 'Fix {{ finding.title }}' })
+  assert.deepEqual(errors(line([team(), fix, node('close', 'action.closeSessions', { from: ['team', 'fix'] })])), [])
+  const after = errors(line([node('close', 'action.closeSessions', { from: ['team'] }), team()]))
+  assert.equal(after[0]?.message, 'Close sessions needs team to be a Start agent, Start agents or Work through findings step that runs before it on every path')
+  const shell = errors(line([node('sh', 'action.shell', { command: 'true' }), node('close', 'action.closeSessions', { from: ['sh'] })]))
+  assert.equal(shell[0]?.field, 'from')
+})
+
+test('reuse must be yes or no; reusePrompt is a template checked like the prompt', () => {
+  for (const kind of ['action.startAgent', 'action.startAgents']) {
+    const base = kind === 'action.startAgent' ? { prompt: 'Go' } : team().config
+    const check = NODE_DEFS[kind].check
+    assert.deepEqual(check({ ...base, reuse: true, reusePrompt: 'Again' }), [])
+    assert.equal(check({ ...base, reuse: 'yes' }).find((p) => p.field === 'reuse')?.message, 'Reuse sessions must be yes or no')
+    assert.ok(NODE_DEFS[kind].expressions({ ...base, reusePrompt: 'Check {{ worktree.branch }}' }).some((f) => f.field === 'reusePrompt' && f.kind === 'template'))
+  }
+  const bad = errors(line([team({ reuse: true, reusePrompt: '{{ nope.x }}' })]))
+  assert.equal(bad[0]?.field, 'reusePrompt')
+})
