@@ -68,7 +68,7 @@ function testErrorField(text: string | null): TestField | null {
 /**
  * Runs a workflow by hand: its worktree as its trigger allows (picked, a schedule's pinned one, or none) and its
  * declared inputs as typed fields. An event trigger (W3a) runs with a test event: its fields prefilled with sample
- * values, recorded on the run as a test. Once the run has started, the Workflows page shows it on the Runs tab.
+ * values, recorded on the run as a test. Once the run has started, the Workflows page shows it in Runs mode.
  */
 export function WorkflowRunDialog({ workflow, worktreePath, onClose }: Props): React.JSX.Element {
   const project = useAppStore((s) => s.project)
