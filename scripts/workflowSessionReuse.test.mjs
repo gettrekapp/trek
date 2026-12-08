@@ -73,3 +73,36 @@ test('agentsLabel says how many agents were reused', () => {
   assert.equal(agentsLabel(step({ inputs: { reused: ['luffy', 'nami'] } })), '2 agents · all done · all reused')
   assert.equal(agentsLabel(step({})), '2 agents · all done')
 })
+
+import { defaultConfig, newNodeId, paletteGroups, KIND_LINES } from '../src/renderer/src/workflowGraph.ts'
+import { closeSources } from '../src/renderer/src/workflowScope.ts'
+
+test('the palette offers Close sessions only with workflowSessionReuse; its default, id and line', () => {
+  const kinds = (on) => paletteGroups(true, true, true, true, true, true, true, true, true, true, on).flatMap((g) => g.kinds)
+  assert.equal(kinds(false).includes('action.closeSessions'), false)
+  const on = kinds(true)
+  assert.equal(on.indexOf('action.closeSessions'), on.indexOf('action.workFindings') + 1)
+  assert.deepEqual(defaultConfig('action.closeSessions', { repositoryIds: [], tagIds: [] }), { from: [] })
+  assert.equal(newNodeId('action.closeSessions', []), 'close1')
+  assert.equal(KIND_LINES['action.closeSessions'], 'Closes the sessions steps started')
+})
+
+test('closeSources lists Start agent, Start agents and Work through findings steps before it', () => {
+  const nd = (id, kind, config = {}) => ({ id, kind, position: { x: 0, y: 0 }, config })
+  const ed = (from, to) => ({ id: `${from}-next`, from: { node: from, port: 'next' }, to: { node: to } })
+  const nodes = [
+    nd('t', 'trigger.manual'),
+    nd('team', 'action.startAgents', { agents: [{ key: 'luffy', prompt: 'x' }], wait: true }),
+    nd('one', 'action.startAgent', { prompt: 'x' }),
+    nd('fix1', 'action.workFindings', { from: ['team'], where: 'new', prompt: 'p' }),
+    nd('close1', 'action.closeSessions', { from: [] }),
+    nd('end', 'logic.end')
+  ]
+  const ids = nodes.map((n) => n.id)
+  const draft = { inputs: [], nodes, edges: ids.slice(0, -1).map((id, i) => ed(id, ids[i + 1])) }
+  assert.deepEqual(closeSources(draft, 'close1'), [
+    { id: 'team', label: 'Start agents · team' },
+    { id: 'one', label: 'Start agent · one' },
+    { id: 'fix1', label: 'Work through findings · fix1' }
+  ])
+})

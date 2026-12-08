@@ -94,7 +94,7 @@ import {
   type StatusCheck
 } from '../workflows'
 import type { ScopePath } from '../workflowScope'
-import { LIVE_FIELD, findingSources, scopeForStep, scopePaths, sessionSources } from '../workflowScope'
+import { LIVE_FIELD, closeSources, findingSources, scopeForStep, scopePaths, sessionSources } from '../workflowScope'
 import { useTicketSearchProviders } from './useTicketSearchProviders'
 import { useTicketStatuses } from './useTicketStatuses'
 import { AgentNote } from './AgentBits'
@@ -323,8 +323,11 @@ function KindFields({ node, draft, scope, disabled, set }: KindProps): React.JSX
           <ExpressionField label="Session title" kind="template" value={text(c.title)} scope={scope} disabled={disabled} onChange={(v) => set({ title: v === '' ? undefined : v }, 'title')} placeholder="Optional" />
           <AgentChoice llm={c.llm as LlmSelection | undefined} disabled={disabled} onChange={(llm) => set({ llm })} />
           <WaitFields config={c} disabled={disabled} set={set} />
+          <ReuseFields config={c} scope={scope} disabled={disabled} set={set} />
         </>
       )
+    case 'action.closeSessions':
+      return <CloseSessionsFields node={node} draft={draft} disabled={disabled} set={set} />
     case 'action.startAgents':
       return <StartAgentsFields node={node} scope={scope} disabled={disabled} set={set} />
     case 'action.workFindings':
@@ -621,6 +624,63 @@ function StartAgentsFields({ node, scope, disabled, set }: Omit<KindProps, 'draf
         + Add agent
       </button>
       <WaitFields config={c} disabled={disabled} set={set} label="Wait for all the agents to finish" />
+      <ReuseFields config={c} scope={scope} disabled={disabled} set={set} />
+    </>
+  )
+}
+
+/** Reuse: on a later pass of a loop, prompt the sessions the step started before (and what they're sent) */
+function ReuseFields({ config: c, scope, disabled, set }: { config: Record<string, unknown>; scope: KindProps['scope']; disabled: boolean; set(patch: Record<string, unknown>, field?: string): void }): React.JSX.Element | null {
+  const on = useFeatures().workflowSessionReuse
+  if (!on && c.reuse === undefined) return null
+  return (
+    <>
+      <label className="wf-check">
+        <input type="checkbox" checked={c.reuse === true} disabled={disabled || !on} onChange={(e) => set({ reuse: e.target.checked ? true : undefined })} />
+        Reuse sessions on later passes
+      </label>
+      {c.reuse === true && (
+        <ExpressionField
+          label="Prompt on later passes"
+          kind="template"
+          multiline
+          value={text(c.reusePrompt)}
+          scope={scope}
+          disabled={disabled}
+          onChange={(v) => set({ reusePrompt: v === '' ? undefined : v }, 'reusePrompt')}
+          placeholder="Empty: the agent's own prompt again"
+          hint="When the loop comes back to this step, the sessions it started get this instead of new tabs. One that ended is started again."
+        />
+      )}
+    </>
+  )
+}
+
+/** Close sessions: the earlier steps whose sessions it closes */
+function CloseSessionsFields({ node, draft, disabled, set }: Omit<KindProps, 'scope'>): React.JSX.Element {
+  const on = useFeatures().workflowSessionReuse
+  const sources = closeSources(draft, node.id)
+  const from = idList(node.config.from)
+  return (
+    <>
+      {!on && <p className="muted wf-field-hint wf-needs-newer">Close sessions needs a newer server: this step is kept as it is, but this server can&apos;t run it.</p>}
+      <fieldset className="wf-inspector-section" disabled={disabled}>
+        <legend className="wf-inspector-heading">Close the sessions of</legend>
+        {sources.length === 0 && <span className="wf-field-hint muted">No Start agent, Start agents or Work through findings step runs before it on every path</span>}
+        {sources.map((s) => (
+          <label key={s.id} className="wf-check">
+            <input type="checkbox" checked={from.includes(s.id)} onChange={(e) => set({ from: findingFromToggled(from, s.id, e.target.checked) })} />
+            {s.label}
+          </label>
+        ))}
+        {from.filter((id) => !sources.some((s) => s.id === id)).map((id) => (
+          <label key={id} className="wf-check">
+            <input type="checkbox" checked onChange={() => set({ from: findingFromToggled(from, id, false) })} />
+            {id} (not before it on every path)
+          </label>
+        ))}
+      </fieldset>
+      <span className="wf-field-hint muted">Closes every session those steps started in this run, on every pass, even one still working.</span>
     </>
   )
 }

@@ -185,3 +185,18 @@ export function findingSources(draft: Draft, nodeId: string): { id: string; labe
       return { id: n.id, label: `${title || FINDING_SOURCE_LABEL[n.kind]} · ${n.id}` }
     })
 }
+
+const CLOSE_SOURCE_LABEL: Partial<Record<string, string>> = { 'action.startAgent': 'Start agent', 'action.startAgents': 'Start agents', 'action.workFindings': 'Work through findings' }
+
+/** Close sessions: the Start agent, Start agents and Work through findings steps whose sessions a Close sessions at `nodeId` can close: those before it on every path */
+export function closeSources(draft: Draft, nodeId: string): { id: string; label: string }[] {
+  const scope = scopeAt(draft, nodeId)
+  const steps = scope?.kind === 'object' ? scope.fields.steps : undefined
+  if (!steps || steps.kind !== 'object') return []
+  return draft.nodes
+    .filter((n) => CLOSE_SOURCE_LABEL[n.kind] !== undefined && steps.fields[n.id] !== undefined)
+    .map((n) => {
+      const title = typeof n.config.title === 'string' ? n.config.title.trim() : ''
+      return { id: n.id, label: `${title || CLOSE_SOURCE_LABEL[n.kind]} · ${n.id}` }
+    })
+}
