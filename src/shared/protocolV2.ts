@@ -394,6 +394,11 @@ export const CAPABILITY = {
    * an open decision, and the findings note on Start agent / Start agents' first messages
    */
   workflowReviewLoops: 'workflowReviewLoops',
+  /**
+   * Workflows' Read ticket: the `action.readTicket` node kind, and `ticket.*`'s url, branchName, pullRequests, prCount and
+   * pr (also the plugin contract's optional TicketDetails url / branchName / pullRequests)
+   */
+  workflowReadTicket: 'workflowReadTicket',
   /** Tasks: `task.save`, `task.setCompleted`, `task.setArchived`, `task.delete`, `task.reorder`, `task.start`, `Project.tasks` and the `tasksEnabled` setting */
   tasks: 'tasks',
   /** `plugins.install` and `plugins.remove`: a client may install a plugin on the server, or remove one (theme plugins) */

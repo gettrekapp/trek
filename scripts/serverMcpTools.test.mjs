@@ -2054,7 +2054,7 @@ const storedWf = (s, id) => s.projects.require(s.projectId).workflows?.find((w) 
 test("describe_workflow_steps: the index with the project's ids, and kinds in full", async (t) => {
   const s = await workflowSetup(t)
   const index = await s.call('describe_workflow_steps', {})
-  assert.equal(index.steps.length, 27)
+  assert.equal(index.steps.length, 28)
   assert.equal(index.project.repositories[0].id, s.projects.require(s.projectId).repositories[0].id)
   const { steps } = await s.call('describe_workflow_steps', { kinds: ['action.shell'] })
   assert.equal(steps[0].kind, 'action.shell')

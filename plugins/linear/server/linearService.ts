@@ -7,7 +7,7 @@
 import { createHash } from 'node:crypto'
 import type { LinearIssue, LinearIssueDetail, LinearKeyResult, LinearState, LinearUser } from '../shared/types.ts'
 import { LINEAR_ISSUE_ID } from '../shared/ticket.ts'
-import { MAX_JSON_BYTES, MAX_TICKET_SEARCH, PRESENT_ERROR, pluginError, readBodyCapped, type KeySlot, TICKET_STATUS_KINDS, type TicketDetails, type TicketStatusKind, type TicketStatusChoice, type TicketStatusOf, type TicketSearchFilter, type TicketSummary } from '../../../src/shared/plugins/server.ts'
+import { MAX_JSON_BYTES, MAX_TICKET_SEARCH, PRESENT_ERROR, pluginError, readBodyCapped, type KeySlot, TICKET_STATUS_KINDS, type TicketDetails, type TicketStatusKind, type TicketStatusChoice, type TicketStatusOf, type TicketSearchFilter, type TicketPullRequest, type TicketSummary } from '../../../src/shared/plugins/server.ts'
 
 export const LINEAR_ENDPOINT = 'https://api.linear.app/graphql'
 /** Linear caps query complexity, so large lookups are split into batches. */
@@ -39,7 +39,7 @@ const CHIP_FIELDS = 'identifier title url state { name type color }'
 const STATUS_FIELDS = 'identifier state { id name }'
 /** What detailsOf reads of an issue (Workflows W5) */
 const ISSUE_DETAILS_QUERY =
-  'query ($id: String!) { issue(id: $id) { title description priority state { name type } assignee { id name } labels { nodes { name } } } }'
+  'query ($id: String!) { issue(id: $id) { title description priority url branchName state { name type } assignee { id name } labels { nodes { name } } attachments(first: 50) { nodes { url metadata createdAt } } } }'
 /** The key's own user (W5: assignedToMe) */
 const VIEWER_QUERY = 'query { viewer { id } }'
 /** Workflows W7c: the issues in some states (and assigned to the key's user, updated since), the most recently updated first */
@@ -189,6 +189,43 @@ export function foldStates(states: readonly unknown[]): TicketStatusChoice[] {
     .map((e) => ({ ...e.choice, teams: [...e.choice.teams].sort() }))
 }
 
+/** A GitHub pull request link, as Linear's GitHub attachments carry it (host case-insensitive, optional www and trailing path/query/hash) */
+const GITHUB_PR_URL = /^https?:\/\/(?:www\.)?github\.com\/([^/?#]+)\/([^/?#]+)\/pull\/(\d+)(?:[/?#].*)?$/i
+
+/**
+ * Linear's GitHub attachment metadata.status → a TicketPullRequest state. The values Linear sends are unverified (they may include
+ * in review, approved, changes requested, ...), so only merged and closed are recognised as finished and any other non-empty
+ * status is an open pull request; a missing or empty one is 'unknown'. Case-insensitive.
+ */
+function prState(metadata: unknown): TicketPullRequest['state'] {
+  const status = isRecord(metadata) && typeof metadata.status === 'string' ? metadata.status.trim().toLowerCase() : ''
+  return status === 'merged' ? 'merged' : status === 'closed' ? 'closed' : status ? 'open' : 'unknown'
+}
+
+/**
+ * Read ticket: the issue's GitHub pull request attachments, newest attached first (one without a date last), each canonical URL
+ * once (its newest); the state from the attachment's metadata.status (see prState). Never throws.
+ */
+export function pullRequestsFrom(issue: Record<string, unknown>): TicketPullRequest[] {
+  const found: { url: string; state: TicketPullRequest['state']; at: number }[] = []
+  for (const a of nodesOf(issue.attachments)) {
+    const m = GITHUB_PR_URL.exec(str(a.url))
+    if (!m) continue
+    const at = Date.parse(str(a.createdAt))
+    found.push({ url: `https://github.com/${m[1]}/${m[2]}/pull/${m[3]}`, state: prState(a.metadata), at: Number.isFinite(at) ? at : -Infinity })
+  }
+  // not b.at - a.at: -Infinity - -Infinity is NaN; equal dates (two undated) compare 0 so the stable sort keeps Linear's order
+  found.sort((a, b) => (a.at === b.at ? 0 : b.at > a.at ? 1 : -1))
+  const seen = new Set<string>()
+  const out: TicketPullRequest[] = []
+  for (const p of found) {
+    if (seen.has(p.url)) continue
+    seen.add(p.url)
+    out.push({ url: p.url, state: p.state })
+  }
+  return out
+}
+
 /** One issue as a step reads it (Workflows W5); UPSTREAM for an issue with no status or a status kind outside TICKET_STATUS_KINDS */
 export function detailsFrom(issue: Record<string, unknown>, viewerId: string): TicketDetails {
   const state = isRecord(issue.state) ? issue.state : null
@@ -211,7 +248,10 @@ export function detailsFrom(issue: Record<string, unknown>, viewerId: string): T
     labels: nodesOf(issue.labels)
       .map((l) => str(l.name))
       .filter((name) => name !== ''),
-    priority: PRIORITY_NAMES[p]
+    priority: PRIORITY_NAMES[p],
+    url: str(issue.url),
+    branchName: str(issue.branchName),
+    pullRequests: pullRequestsFrom(issue)
   }
 }
 

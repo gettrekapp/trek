@@ -13,7 +13,6 @@ import { commandPath } from '../../../src/host/commandPath.ts'
 import { hidden } from '../../../src/host/childOptions.ts'
 import { killTree, killTreeSync } from '../../../src/host/processTree.ts'
 import { parseTicketInput, pullRequestUrl } from '../branchLinks.ts'
-import { ticketView } from '../../../src/shared/tickets.ts'
 import { codedError } from '../errors.ts'
 import type { AgentRegistry } from '../agents/registry.ts'
 import { change, recordHistory } from '../history/record.ts'
@@ -23,7 +22,7 @@ import { repoIn } from '../projects/model.ts'
 import { shellLaunch } from '../sessions/launch.ts'
 import { dispatchV2, type V2Context } from '../v2.ts'
 import { decideAvailability } from './decideStatus.ts'
-import { commentOnPr, readPr, readTicket, setTicketStatus, ticketStatuses } from './ticketWrites.ts'
+import { commentOnPr, readPr, readTicket, setTicketStatus, ticketLinkOf, ticketStatuses } from './ticketWrites.ts'
 import type { WorkflowEnv } from './nodes.ts'
 import { branchState } from '../worktreeHandlers.ts'
 
@@ -267,13 +266,7 @@ export function createWorkflowEnv(ctx: V2Context, options: WorkflowEnvOptions = 
 
     ticketUrl(projectId, ticketId) {
       // As set_worktree_ticket shows a link: the owning tracker's, from the project's settings
-      let project
-      try {
-        project = ctx.projects.require(projectId)
-      } catch {
-        return null
-      }
-      return ticketView(ctx.plugins?.ticketProviders(projectId) ?? [], project.settings as Record<string, unknown>, ticketId).url
+      return ticketLinkOf(ctx, projectId, ticketId)
     },
 
     speak(projectId, text, source, signal) {

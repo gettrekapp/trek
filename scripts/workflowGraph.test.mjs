@@ -817,3 +817,12 @@ test("the ticket trigger (W3c): defaults, id and line; in the palette and Replac
   const g = { nodes: [node('trigger', 'trigger.manual'), node('end', 'logic.end', {}, 280, 0)], edges: [edge('trigger', 'next', 'end')] }
   assert.deepEqual(replaceTrigger(g, 'trigger.ticket', ctx).graph.nodes[0].config, { to: [], from: [] })
 })
+
+test('Read ticket: default config, id base, offered only with workflowReadTicket', () => {
+  assert.deepEqual(defaultConfig('action.readTicket', ctx), { ticket: '' })
+  assert.equal(newNodeId('action.readTicket', []), 'read1')
+  const actions = (readTicket) => paletteGroups(true, true, true, true, true, true, true, true, true, readTicket).find((g) => g.group === 'action').kinds
+  assert.equal(actions(false).includes('action.readTicket'), false)
+  assert.equal(actions(true).includes('action.readTicket'), true)
+  assert.ok(actions(true).indexOf('action.readTicket') < actions(true).indexOf('action.setTicket'), 'next to the other ticket steps, before Set ticket')
+})

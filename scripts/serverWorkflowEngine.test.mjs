@@ -877,6 +877,32 @@ test('W5: a cancel during a pending read cancels the run; a read that ignores it
   }
 })
 
+const readTicketFlow = () => workflow(
+  [node('t', 'trigger.manual'), node('r1', 'action.readTicket', { ticket: 'ENG-1' }), node('r2', 'action.readTicket', { ticket: 'ENG-1' }), node('if', 'logic.if', { condition: 'steps.r2.pr != null' }), node('ok', 'logic.end'), node('no', 'logic.end', { outcome: 'failed' })],
+  [edge('t', 'next', 'r1'), edge('r1', 'next', 'r2'), edge('r2', 'next', 'if'), edge('if', 'true', 'ok'), edge('if', 'false', 'no')]
+)
+const readEnv = (log, ticket) => ({ parseTicket: (_p, t) => t, ...readsEnv(log, { ticket }) })
+
+test('Read ticket: two steps with no subject both read (no 30 s cache); steps.<id>.pr feeds a later If', async () => {
+  const log = []
+  const s = setup([readTicketFlow()], { env: readEnv(log, async () => ({ ...TICKET, url: 'u', branchName: '', pullRequests: [{ url: 'https://github.com/o/r/pull/3', state: 'open' }], prCount: 1, pr: 'https://github.com/o/r/pull/3' })) })
+  const run = await s.engine.settled('p1', s.engine.start('p1', 'w1', { inputs: {}, by: 'user' }).id)
+  assert.equal(run.status, 'succeeded', run.error)
+  assert.deepEqual(log, [['ticket', 'ENG-1'], ['ticket', 'ENG-1']])
+  assert.equal(run.steps.at(-1).nodeId, 'ok')
+})
+
+test('Read ticket: a cancel while the read is pending ends the run cancelled, not failed', async () => {
+  const p = pendingRead(TICKET)
+  const s = setup([readTicketFlow()], { env: readEnv([], p.read) })
+  const id = s.engine.start('p1', 'w1', { inputs: {}, by: 'user' }).id
+  await p.called
+  s.engine.cancel('p1', id)
+  await new Promise((r) => setImmediate(r))
+  const run = s.runs.get('p1', id)
+  assert.deepEqual([run.status, run.error, run.steps.at(-1).nodeId], ['cancelled', undefined, 'r1'])
+})
+
 test('W5: the ticket relinked between two steps within 30 s: the second step reads the new ticket', async () => {
   const log = []
   const seen = []
