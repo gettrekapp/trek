@@ -9,7 +9,8 @@ import { TopicHub } from '../server/src/topicHub.ts'
 import { responseRev } from '../server/src/v2.ts'
 import { CREATE_TIMEOUT_MS, FORWARDED, REV_WAIT_MS, classify, homeCreateAnswer, rewriteParams } from '../server/src/workers/forward.ts'
 import { WorkerHub } from '../server/src/workers/hub.ts'
-import { fakeTimers } from './clientFakes.mjs'
+import { fakeServer, fakeTimers } from './clientFakes.mjs'
+import { ServerConnection } from '../src/shared/client/connection.ts'
 
 // ── Pure parts ──
 
@@ -342,4 +343,33 @@ test('a fault that is not a worker error is INTERNAL', async () => {
     throw Object.assign(new Error('boom'), { code: 'ECONNRESET' })
   }
   assert.deepEqual(await route('worktree.dirty', { worktreeId: 'kw' }), { ok: false, error: { code: 'INTERNAL', message: 'boom' } })
+})
+
+test("session.start and session.restart answers carry the worker pty as home publishes it", async () => {
+  const { route, link } = setup()
+  link.reply = async () => ({ result: { sessionId: 'ns', ptyId: 'p5' }, rev: { topic: 'project:wp', rev: 9 } })
+  assert.deepEqual(await route('session.start', { worktreeId: 'kw', agent: 'claude' }), { ok: true, result: { sessionId: 'ns', ptyId: `w${link.index}:p5` } })
+  link.reply = async () => ({ result: { ptyId: 'p6' } })
+  assert.deepEqual(await route('session.restart', { sessionId: 'ks', cols: 80, rows: 24 }), { ok: true, result: { ptyId: `w${link.index}:p6` } })
+  link.reply = async () => ({ result: null })
+  assert.deepEqual(await route('session.close', { sessionId: 'ks' }), { ok: true, result: null }, 'other results unchanged')
+})
+
+test("a forwarded worktree.remove's teardown failure keeps tornDown through the SDK", async () => {
+  const { route, link } = setup()
+  const server = fakeServer()
+  const clock = fakeTimers()
+  const conn = new ServerConnection({ url: 'ws://k1', token: 't', createSocket: server.factory, timers: clock.timers, client: 'trek-server', clientVersion: '1' })
+  conn.connect()
+  const sock = server.last()
+  sock.open()
+  sock.welcome()
+  link.conn = conn
+  const pending = route('worktree.remove', { worktreeId: 'kw', teardown: ['env:x'] })
+  await Promise.resolve()
+  const req = sock.lastReq('worktree.remove')
+  assert.equal(req.params.projectId, 'wp')
+  sock.fail(req, 'TOOL_ERROR', 'stack down failed', { reason: 'teardown', tornDown: ['Environment x'] })
+  assert.deepEqual(await pending, { ok: false, error: { code: 'TOOL_ERROR', message: 'stack down failed', details: { reason: 'teardown', tornDown: ['Environment x'] } } })
+  conn.close()
 })

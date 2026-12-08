@@ -19,6 +19,7 @@ import { CREATE_TIMEOUT_MS, REV_WAIT_MS, classify, refusal, rewriteParams } from
 import type { WorkerLink } from './link.ts'
 import { composeProject, ownershipIndex, type OwnershipIndex } from './overlay.ts'
 import { pickServer, type PlacementCandidate } from './placement.ts'
+import { encodePtyId } from './ptyIds.ts'
 
 /** The connection a relayed worker pty's output goes to (the pty relay, Task 9) */
 export type PtyRelaySink = TerminalSink
@@ -346,7 +347,11 @@ export class WorkerHub {
       const { result, rev } = (await link.conn.requestWithRev(method as never, params as never, { timeoutMs })) as { result: unknown; rev?: { topic: string; rev: number } }
       if (rev) await link.mirror.whenRev(rev.topic as never, rev.rev, { timeoutMs: REV_WAIT_MS }).catch(() => {})
       this.changed(projectId)
-      const out = Object.keys(extra).length > 0 && isRecord(result) ? { ...result, ...extra } : result
+      let out = Object.keys(extra).length > 0 && isRecord(result) ? { ...result, ...extra } : result
+      // A new pty is named as home publishes it (`w<n>:`), as the session row already is.
+      if ((method === 'session.start' || method === 'session.restart') && isRecord(out) && typeof out.ptyId === 'string') {
+        out = { ...out, ptyId: encodePtyId(link.index, out.ptyId) }
+      }
       return { ok: true, result: out }
     } catch (err) {
       // The worker's own error (or the SDK's TIMEOUT / NOT_CONNECTED) as is; anything else is ours.
