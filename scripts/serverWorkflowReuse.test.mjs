@@ -1,0 +1,180 @@
+// scripts/serverWorkflowReuse.test.mjs — session reuse: Start agent / Start agents prompt the sessions they started on an
+// earlier pass (reuse, reusePrompt), and the Close sessions step, with a fake env (no agent CLIs).
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { TopicHub } from '../server/src/topicHub.ts'
+import { ProjectState } from '../server/src/projects/state.ts'
+import { WorkflowRunStore } from '../server/src/workflows/runStore.ts'
+import { WorkflowEngine } from '../server/src/workflows/engine.ts'
+import { NODE_HANDLERS } from '../server/src/workflows/nodes.ts'
+
+const dirs = []
+test.after(() => { for (const d of dirs) rmSync(d, { recursive: true, force: true }) })
+const tempDir = () => { const d = mkdtempSync(join(tmpdir(), 'trek-wfreuse-')); dirs.push(d); return d }
+
+const node = (id, kind, config = {}, extra = {}) => ({ id, kind, position: { x: 0, y: 0 }, config, ...extra })
+const edge = (from, port, to) => ({ id: `${from}-${port}`, from: { node: from, port }, to: { node: to } })
+/** trigger → steps in a line → end */
+const line = (steps, over = {}) => {
+  const nodes = [node('t', 'trigger.manual'), ...steps, node('end', 'logic.end')]
+  const edges = nodes.slice(0, -1).map((n, i) => edge(n.id, 'next', nodes[i + 1].id))
+  return { id: 'w1', name: 'Ship', enabled: true, version: 1, inputs: [], nodes, edges, settings: { concurrency: 'skip' }, createdAt: 0, updatedAt: 0, ...over }
+}
+const three = (over = {}) => ({ agents: [{ key: 'luffy', prompt: 'Review' }, { key: 'franky', prompt: 'Docker' }, { key: 'nami', prompt: 'Plan' }], wait: true, ...over })
+const team = (config = three(), extra = {}) => node('team', 'action.startAgents', config, extra)
+const SUBJECT = { repositoryId: 'r1', worktreeId: 'wt1' }
+
+/**
+ * One project (worktree wt1 at /x on branch x). `startSession` records each call in `started` and adds the session (s1, s2…)
+ * to its worktree or the Global panel; `startFails(p)` makes a start throw "no agent CLI". `statuses` sets what
+ * env.sessionStatus says of a session: a status (an agent runs it), 'gone' (undefined), 'stopped' (idle, no agent) or
+ * `{ status, running }` as is;
+ * absent: working. `calls` records env.call.
+ */
+function setup(workflows, { handlers = {}, startFails = () => false } = {}) {
+  const hub = new TopicHub()
+  const project = {
+    id: 'p1', name: 'Demo', globalSessions: [], workflows,
+    settings: {
+      terminalButtons: [{ id: 'qb1', label: 'Linear Plan', text: 'Plan {TICKET} on [branch]' }],
+      sessionTypes: [{ id: 'reviewer', name: 'Luffy Reviewer', systemPrompt: 'You review', initialMessage: 'Review it' }]
+    },
+    repositories: [{ id: 'r1', name: 'app', path: '/repo', branchData: {}, worktrees: [{ id: 'wt1', name: 'x', path: '/x', branch: 'x', isMain: false, loaded: true, sessions: [] }] }]
+  }
+  const projects = new ProjectState({ hub, store: { save() {}, remove() {} }, onSummariesChange() {} }, [project])
+  const runs = new WorkflowRunStore(tempDir())
+  let clock = 1_000
+  const timers = []
+  const started = []
+  const calls = []
+  const statuses = new Map()
+  const env = {
+    now: () => clock,
+    call: async (_p, method, params) => { calls.push({ method, params }); return null },
+    startSession: (p) => {
+      if (startFails(p)) throw new Error('no agent CLI')
+      started.push(p)
+      const id = `s${started.length}`
+      const session = { id, title: p.title ?? 'Luffy Reviewer', llm: p.llm ?? { provider: 'claude' }, status: 'idle', queue: [], agentSessionId: `agent-${id}` }
+      projects.apply('p1', (d) => { if (p.worktreeId === null) d.globalSessions.push(session); else d.repositories[0].worktrees.find((w) => w.id === p.worktreeId).sessions.push(session) })
+      return id
+    },
+    sessionStatus: (_p, id) => {
+      const v = statuses.has(id) ? statuses.get(id) : 'working'
+      if (typeof v === 'object') return v
+      return v === 'gone' ? undefined : v === 'stopped' ? { status: 'idle', running: false } : { status: v, running: true }
+    },
+    shell: async () => ({ exitCode: 0, stdout: '', stderr: '', timedOut: false })
+  }
+  let ids = 0
+  const timerApi = { set: (fn, ms) => { const t = { fn, at: clock + ms }; timers.push(t); return t }, clear: (t) => { t.cleared = true } }
+  const engine = new WorkflowEngine({ projects, runs, env, handlers: { ...NODE_HANDLERS, ...handlers }, newId: () => `run${++ids}`, timers: timerApi })
+  const tick = async (ms) => { clock += ms; for (const t of timers.filter((x) => !x.cleared && !x.fired && x.at <= clock)) { t.fired = true; t.fn() } }
+  const run = async () => engine.settled('p1', engine.start('p1', 'w1', { subject: SUBJECT, inputs: {}, by: 'user' }).id)
+  /** A second engine on the same store and project, as after a restart */
+  const restart = () => new WorkflowEngine({ projects, runs, env, handlers: { ...NODE_HANDLERS, ...handlers }, newId: () => `run${++ids}`, timers: timerApi })
+  return { engine, projects, runs, env, timers, tick, started, calls, statuses, run, restart, project: () => projects.require('p1') }
+}
+
+/** t → team → again (If: steps.team.passes < 2) — true → wait (1 min) → team; false → end */
+const loop = (config) => {
+  const nodes = [node('t', 'trigger.manual'), node('team', 'action.startAgents', config), node('again', 'logic.if', { condition: 'steps.team.passes < 2' }), node('pause', 'logic.wait', { minutes: 1 }), node('end', 'logic.end')]
+  const edges = [edge('t', 'next', 'team'), edge('team', 'next', 'again'), edge('again', 'true', 'pause'), edge('pause', 'next', 'team'), edge('again', 'false', 'end')]
+  return { id: 'w1', name: 'Ship', enabled: true, version: 1, inputs: [], nodes, edges, settings: { concurrency: 'skip' }, createdAt: 0, updatedAt: 0 }
+}
+const two = (over = {}) => ({ agents: [{ key: 'luffy', prompt: 'Review' }, { key: 'nami', prompt: 'Plan' }], wait: true, reuse: true, ...over })
+/** Settles every listed session as done */
+const settle = (s, ids) => { for (const id of ids) { s.statuses.set(id, 'done'); s.engine.onSessionStatus('p1', id, 'done') } }
+/** Settles them, then lets the run move on to its next wait (the steps after a resume run asynchronously) */
+const settleAndMove = async (s, r, ids) => { settle(s, ids); await s.engine.settled('p1', r.id) }
+const teamPasses = (r) => r.steps.filter((x) => x.nodeId === 'team')
+
+test('reuse: the second pass sends the reusePrompt into the same sessions, starts none, and waits for them to be busy first', async () => {
+  const s = setup([loop(two({ reusePrompt: 'Check the fixes on {{ worktree.branch }}' }))])
+  const r = await s.run()
+  await settleAndMove(s, r, ['s1', 's2'])
+  await s.tick(60_000) // the Wait
+  const p2 = await s.engine.settled('p1', r.id) // the second pass has run (settled answers once the run waits or ends)
+  assert.equal(s.started.length, 2, 'no new session')
+  assert.deepEqual(s.calls.map((c) => [c.method, c.params]), [
+    ['session.sendPrompt', { sessionId: 's1', text: 'Check the fixes on x' }],
+    ['session.sendPrompt', { sessionId: 's2', text: 'Check the fixes on x' }]
+  ])
+  const second = teamPasses(p2)[1]
+  assert.deepEqual(second.outputs, { agents: { luffy: { sessionId: 's1', status: 'started' }, nami: { sessionId: 's2', status: 'started' } } })
+  assert.deepEqual(second.inputs.reused, ['luffy', 'nami'])
+  assert.equal(second.inputs.agents.luffy.prompt, 'Check the fixes on x')
+  assert.deepEqual(p2.wait, { kind: 'sessions', sessionIds: ['s1', 's2'], settled: [], busyNeeded: ['s1', 's2'], timeoutAt: p2.wait.timeoutAt })
+  // Still done from the last pass: no settle until busy
+  s.engine.onSessionStatus('p1', 's1', 'done')
+  assert.deepEqual(s.runs.get('p1', r.id).wait.settled, [])
+  for (const id of ['s1', 's2']) { s.statuses.set(id, 'working'); s.engine.onSessionStatus('p1', id, 'working') }
+  settle(s, ['s1', 's2'])
+  const done = await s.engine.settled('p1', r.id)
+  assert.equal(done.status, 'succeeded', done.error)
+})
+
+test('reuse with no reusePrompt sends the agent\'s own prompt again', async () => {
+  const s = setup([loop(two())])
+  const r = await s.run()
+  await settleAndMove(s, r, ['s1', 's2'])
+  await s.tick(60_000)
+  await s.engine.settled('p1', r.id) // the second pass has run (settled answers once the run waits or ends)
+  assert.deepEqual(s.calls.map((c) => c.params.text), ['Review', 'Plan'])
+  assert.equal(teamPasses(s.runs.get('p1', r.id))[1].inputs.agents.nami.prompt, 'Plan')
+})
+
+test('reuse: an agent whose session ended gets a fresh one with its first prompt; the others are reused', async () => {
+  const s = setup([loop(two({ reusePrompt: 'Again' }))])
+  const r = await s.run()
+  settle(s, ['s1'])
+  s.statuses.set('s2', 'gone')
+  s.engine.onSessionStatus('p1', 's2', 'exited')
+  await s.engine.settled('p1', r.id)
+  await s.tick(60_000)
+  await s.engine.settled('p1', r.id) // the second pass has run (settled answers once the run waits or ends)
+  assert.deepEqual(s.started.map((p) => p.prompt), ['Review', 'Plan', 'Plan'])
+  assert.deepEqual(s.calls.map((c) => [c.method, c.params.sessionId]), [['session.sendPrompt', 's1']])
+  const second = teamPasses(s.runs.get('p1', r.id))[1]
+  assert.deepEqual(second.outputs.agents, { luffy: { sessionId: 's1', status: 'started' }, nami: { sessionId: 's3', status: 'started' } })
+  assert.deepEqual(second.inputs.reused, ['luffy'])
+  assert.deepEqual(s.runs.get('p1', r.id).wait.busyNeeded, ['s1'])
+})
+
+test('reuse: a session still busy from its last pass fails the step and nothing is sent', async () => {
+  // The first pass doesn't wait, so the loop comes back while luffy works
+  const s = setup([loop(two({ wait: false }))])
+  s.statuses.set('s2', 'done')
+  const r = await s.run()
+  await s.tick(60_000)
+  const ended = await s.engine.settled('p1', r.id)
+  assert.deepEqual([ended.status, ended.error], ['failed', 'team: luffy is still working on its last pass'])
+  assert.deepEqual(s.calls, [])
+  assert.equal(s.started.length, 2)
+})
+
+test('reuse off: every pass starts new sessions (unchanged)', async () => {
+  const s = setup([loop(two({ reuse: false }))])
+  const r = await s.run()
+  await settleAndMove(s, r, ['s1', 's2'])
+  await s.tick(60_000)
+  await s.engine.settled('p1', r.id) // the second pass has run (settled answers once the run waits or ends)
+  assert.equal(s.started.length, 4)
+  assert.equal(s.runs.get('p1', r.id).wait.busyNeeded, undefined)
+})
+
+test('reuse: a finding reported after the second pass started counts for that pass only', async () => {
+  const s = setup([loop(two())])
+  const r = await s.run()
+  assert.deepEqual(s.engine.reportFinding('p1', r.id, 'team', 's1', { severity: 'critical', title: 'Old' }).ok, true)
+  await settleAndMove(s, r, ['s1', 's2'])
+  await s.tick(60_000)
+  await s.engine.settled('p1', r.id) // the second pass has run (settled answers once the run waits or ends)
+  s.engine.reportFinding('p1', r.id, 'team', 's1', { severity: 'minor', title: 'New' })
+  const run = s.runs.get('p1', r.id)
+  const passes = run.steps.map((x, i) => [x.nodeId, i]).filter(([id]) => id === 'team').map(([, i]) => i)
+  assert.deepEqual(run.findings.map((f) => [f.title, f.pass]), [['Old', passes[0]], ['New', passes[1]]])
+})

@@ -377,11 +377,11 @@ export type WaitCondition =
       settled: string[]
       timeoutAt: number
       /**
-       * W8: sessions whose open decision was answered while they weren't busy: the answer starts a new turn, so each
-       * settles only once it has been busy (working, attention) again, or has exited. Absent when none
+       * W8: sessions whose open decision was answered while they weren't busy, and (reuse) sessions a later pass prompted
+       * again: each settles only once it has been busy (working, attention) again, or has exited. Absent when none
        */
       busyNeeded?: string[]
-      /** Never set: the agents are new sessions, so no wait needs them busy first (as Start agent's) */
+      /** Never set: busyNeeded lists the sessions that need it (new ones never do) */
       needsBusy?: false
     }
   /** Wait: until `at` */
