@@ -1,0 +1,379 @@
+// scripts/workerHub.test.mjs — home side: WorkerHub decorates the published project, attaches,
+// detaches and re-attaches workers, keeps their tokens in secrets; ProjectState's decorator hooks.
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { mkdtempSync, readFileSync, statSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { projectTopic } from '../src/shared/model/topics.ts'
+import { ProjectState } from '../server/src/projects/state.ts'
+import { createSecretFile } from '../server/src/secrets.ts'
+import { TopicHub } from '../server/src/topicHub.ts'
+import { dispatchV2 } from '../server/src/v2.ts'
+import { WorkerHub, workerSecretName } from '../server/src/workers/hub.ts'
+import { WorkerLink } from '../server/src/workers/link.ts'
+import { fakeTimers } from './clientFakes.mjs'
+import { removeDir } from './testPlatform.mjs'
+
+const HOME_LOAD = { runningAgents: 2, loadavg1: 0.5, cpus: 8 }
+
+function memorySecrets() {
+  const map = new Map()
+  return {
+    map,
+    get: (name) => map.get(name) ?? null,
+    set: (name, value) => (value === null ? map.delete(name) : map.set(name, value)),
+    setIfAbsent: (name, value) => (map.has(name) ? false : (map.set(name, value), true)),
+    keys: () => [...map.keys()]
+  }
+}
+
+/** A stand-in for WorkerLink: its view is whatever the test sets. */
+function fakeFactory({ changeOnCreate = false } = {}) {
+  const made = []
+  const newLink = (projectId, entry, index, token, hooks) => {
+    const link = {
+      projectId,
+      entry,
+      index,
+      token,
+      hooks,
+      closed: false,
+      tokens: [],
+      status: { state: 'connecting' },
+      project: null,
+      repoMap: {},
+      name: entry.name,
+      boundProjectId: null,
+      conn: {},
+      mirror: {},
+      view() {
+        return { workerId: entry.id, name: link.name, index, project: link.project, offline: link.status.state !== 'connected', repoMap: link.repoMap, status: link.status }
+      },
+      close() {
+        link.closed = true
+      },
+      setToken(t) {
+        link.tokens.push(t)
+      }
+    }
+    made.push(link)
+    // The real link may report a change from its constructor, before the hub holds it.
+    if (changeOnCreate) hooks.onChange()
+    return link
+  }
+  return { made, newLink }
+}
+
+function homeState() {
+  const hub = new TopicHub()
+  const saved = []
+  let n = 0
+  const projects = new ProjectState({ hub, store: { save: (p) => saved.push(structuredClone(p)), remove() {} }, onSummariesChange() {}, newId: () => `id${++n}` })
+  const projectId = projects.create('P', [{ registered: { id: 'reg', name: 'repo', path: '/nowhere/repo' }, name: undefined }])
+  const homeRepoId = projects.require(projectId).repositories[0].id
+  return { hub, saved, projects, projectId, homeRepoId }
+}
+
+function setup({ before, changeOnCreate, secrets = memorySecrets(), newLink } = {}) {
+  const state = homeState()
+  before?.(state)
+  const factory = fakeFactory({ changeOnCreate })
+  let attention = 0
+  const workers = new WorkerHub({
+    projects: state.projects,
+    secrets,
+    newLink: newLink ?? factory.newLink,
+    homeLoad: () => HOME_LOAD,
+    refreshAttention: () => attention++
+  })
+  const sessions = { forgetProject() {}, forgetRepo() {}, forgetGlobal() {}, refreshAttention() {}, blockPath: () => () => {} }
+  const ctx = { store: { config: { repos: [] } }, hub: state.hub, subscriber: { send() {} }, projects: state.projects, poller: {}, sessions, terminal: { send() {}, bufferedAmount: () => 0 }, workers }
+  const call = (method, params) => dispatchV2(method, params, ctx)
+  const snapshot = () => state.hub.subscribe(projectTopic(state.projectId), { send() {} }).snapshot
+  return { ...state, workers, secrets, made: factory.made, attention: () => attention, ctx, call, snapshot }
+}
+
+/** A worker project with one main checkout and one worktree with a session, its repo `wr` */
+function workerProject() {
+  return {
+    id: 'wp',
+    name: 'P',
+    globalSessions: [],
+    repositories: [
+      {
+        id: 'wr',
+        name: 'repo',
+        path: '/w/repo',
+        branchData: {},
+        worktrees: [
+          { id: '', name: 'repo', path: '/w/repo', isMain: true, loaded: false, sessions: [] },
+          { id: 'kw', name: 'feat', path: '/w/feat', branch: 'feat', isMain: false, loaded: true, sessions: [{ id: 'ks', name: 'claude', ptyId: 'p9' }] }
+        ]
+      }
+    ]
+  }
+}
+
+test('setDecorator publishes the composed project and republish skips no-op changes', () => {
+  const { hub, projects, projectId } = homeState()
+  const topic = projectTopic(projectId)
+  const rev0 = hub.rev(topic)
+  projects.setDecorator((p) => ({ ...p, x: 1 }))
+  assert.equal(hub.subscribe(topic, { send() {} }).snapshot.x, 1)
+  const rev1 = hub.rev(topic)
+  assert.equal(rev1, rev0 + 1)
+  projects.republish(projectId)
+  projects.republish(projectId)
+  assert.equal(hub.rev(topic), rev1, 'an unchanged republish sends nothing')
+  projects.apply(projectId, (d) => {
+    d.name = 'Q'
+  })
+  const after = hub.subscribe(topic, { send() {} }).snapshot
+  assert.equal(after.x, 1, 'commit publishes through the decorator')
+  assert.equal(after.name, 'Q')
+  assert.equal(projects.require(projectId).x, undefined, 'the stored project is never decorated')
+  projects.republish('no-such-project') // unknown ids are ignored
+})
+
+test('project.attachWorker saves the entry, keeps the token in secrets, starts a link', async () => {
+  const s = setup()
+  const out = await s.call('project.attachWorker', { projectId: s.projectId, url: 'ws://127.0.0.1:1', token: 't' })
+  assert.equal(out.ok, true, JSON.stringify(out))
+  const id = out.result.workerId
+  assert.deepEqual(s.projects.require(s.projectId).workers, [{ id, url: 'ws://127.0.0.1:1/', name: '127.0.0.1:1', accepting: true }])
+  assert.ok(s.saved.at(-1).workers, 'persisted')
+  assert.equal(s.secrets.get(`worker:${id}`), 't')
+  assert.equal(workerSecretName(id), `worker:${id}`)
+  assert.equal(s.made.length, 1)
+  assert.equal(s.made[0].token, 't')
+  assert.equal(s.made[0].entry.id, id)
+  assert.equal(s.workers.link(s.projectId, id), s.made[0])
+  assert.equal(s.workers.linkByIndex(s.made[0].index), s.made[0])
+  const snap = s.snapshot()
+  assert.deepEqual(snap.workerStatus, { [id]: { state: 'connecting' } })
+  assert.deepEqual(snap.homeLoad, HOME_LOAD)
+  assert.equal(s.projects.require(s.projectId).workerStatus, undefined, 'runtime fields stay out of the stored project')
+})
+
+test('attachWorker refuses a non-ws URL, a bad token and a URL already attached', async () => {
+  const s = setup()
+  for (const url of ['http://127.0.0.1:1', 'not a url', 'file:///x']) {
+    const out = await s.call('project.attachWorker', { projectId: s.projectId, url, token: 't' })
+    assert.equal(out.error?.code, 'BAD_REQUEST', url)
+  }
+  assert.equal((await s.call('project.attachWorker', { projectId: s.projectId, url: 'ws://h:1', token: '' })).error?.code, 'BAD_REQUEST')
+  assert.equal((await s.call('project.attachWorker', { projectId: s.projectId, url: 'ws://h:1', token: 'x'.repeat(513) })).error?.code, 'BAD_REQUEST')
+  assert.equal((await s.call('project.attachWorker', { projectId: s.projectId, url: 'ws://h:1', token: 't' })).ok, true)
+  // The same server written differently (case, trailing slash) is the same worker.
+  for (const url of ['ws://h:1', 'ws://H:1/', 'WS://h:1']) {
+    const out = await s.call('project.attachWorker', { projectId: s.projectId, url, token: 't' })
+    assert.equal(out.error?.code, 'CONFLICT', url)
+  }
+  assert.equal(s.made.length, 1)
+  assert.equal(s.secrets.keys().length, 1)
+  assert.equal((await s.call('project.attachWorker', { projectId: 'nope', url: 'ws://h:2', token: 't' })).error?.code, 'NOT_FOUND')
+})
+
+test('attachWorker on a worker project is refused', async () => {
+  const s = setup({
+    before: ({ projects, projectId }) => projects.apply(projectId, (d) => {
+      d.workerOf = { serverId: 'S', projectId: 'HP' }
+    })
+  })
+  assert.equal((await s.call('project.attachWorker', { projectId: s.projectId, url: 'ws://h:1', token: 't' })).error?.code, 'BAD_REQUEST')
+})
+
+test('detachWorker closes the link, removes the entry and the token; the overlay goes', async () => {
+  const s = setup()
+  const { result } = await s.call('project.attachWorker', { projectId: s.projectId, url: 'ws://h:1', token: 't' })
+  const link = s.made[0]
+  link.status = { state: 'connected' }
+  link.project = workerProject()
+  link.repoMap = { [s.homeRepoId]: 'wr' }
+  link.hooks.onChange()
+  assert.equal(s.snapshot().repositories[0].worktrees.length, 2)
+  assert.equal(s.workers.index(s.projectId).worktrees.get('kw').workerId, result.workerId)
+
+  assert.equal((await s.call('project.detachWorker', { projectId: s.projectId, workerId: 'nope' })).error?.code, 'NOT_FOUND')
+  const out = await s.call('project.detachWorker', { projectId: s.projectId, workerId: result.workerId })
+  assert.equal(out.ok, true)
+  assert.equal(out.result, null)
+  assert.equal(link.closed, true)
+  assert.equal(s.projects.require(s.projectId).workers, undefined)
+  assert.equal(s.secrets.get(`worker:${result.workerId}`), null)
+  assert.equal(s.workers.link(s.projectId, result.workerId), undefined)
+  assert.equal(s.workers.linkByIndex(link.index), undefined)
+  const snap = s.snapshot()
+  assert.equal(snap.repositories[0].worktrees.length, 1, 'worker rows gone')
+  assert.equal(snap.workerStatus, undefined)
+  assert.equal(snap.homeLoad, undefined)
+  assert.equal(s.workers.index(s.projectId).worktrees.size, 0)
+})
+
+test('setWorker changes accepting', async () => {
+  const s = setup()
+  const { result } = await s.call('project.attachWorker', { projectId: s.projectId, url: 'ws://h:1', token: 't' })
+  assert.equal((await s.call('project.setWorker', { projectId: s.projectId, workerId: result.workerId, accepting: false })).ok, true)
+  assert.equal(s.projects.require(s.projectId).workers[0].accepting, false)
+  assert.equal(s.saved.at(-1).workers[0].accepting, false, 'persisted')
+  assert.equal((await s.call('project.setWorker', { projectId: s.projectId, workerId: result.workerId, accepting: 'no' })).error?.code, 'BAD_REQUEST')
+  assert.equal((await s.call('project.setWorker', { projectId: s.projectId, workerId: 'nope', accepting: true })).error?.code, 'NOT_FOUND')
+})
+
+test('project.reattachWorker stores the new token and hands it to the link', async () => {
+  const s = setup()
+  const { result } = await s.call('project.attachWorker', { projectId: s.projectId, url: 'ws://h:1', token: 't' })
+  const out = await s.call('project.reattachWorker', { projectId: s.projectId, workerId: result.workerId, token: 't2' })
+  assert.equal(out.ok, true)
+  assert.equal(out.result, null)
+  assert.equal(s.secrets.get(`worker:${result.workerId}`), 't2')
+  assert.deepEqual(s.made[0].tokens, ['t2'])
+  assert.equal(s.made.length, 1, 'the same link reconnects')
+  assert.equal((await s.call('project.reattachWorker', { projectId: s.projectId, workerId: 'nope', token: 't3' })).error?.code, 'NOT_FOUND')
+  assert.equal((await s.call('project.reattachWorker', { projectId: s.projectId, workerId: result.workerId, token: '' })).error?.code, 'BAD_REQUEST')
+  assert.equal(s.secrets.get(`worker:${result.workerId}`), 't2')
+})
+
+test('worker methods without a hub answer NOT_FOUND', async () => {
+  const s = setup()
+  const out = await dispatchV2('project.attachWorker', { projectId: s.projectId, url: 'ws://h:1', token: 't' }, { ...s.ctx, workers: undefined })
+  assert.equal(out.error?.code, 'NOT_FOUND')
+})
+
+test('links start for saved workers at boot, with their stored tokens', () => {
+  const secrets = memorySecrets()
+  secrets.set('worker:w1', 'tok1')
+  const s = setup({
+    secrets,
+    before: ({ projects, projectId }) => projects.apply(projectId, (d) => {
+      d.workers = [
+        { id: 'w1', url: 'ws://a:1/', name: 'a', accepting: true },
+        { id: 'w2', url: 'ws://b:1/', name: 'b', accepting: false }
+      ]
+    })
+  })
+  assert.deepEqual(s.made.map((l) => [l.entry.id, l.token]), [['w1', 'tok1'], ['w2', '']])
+  assert.notEqual(s.made[0].index, s.made[1].index)
+  // The boot publish was undecorated; the hub's decorator republished it.
+  assert.deepEqual(Object.keys(s.snapshot().workerStatus), ['w1', 'w2'])
+})
+
+test('a missing token gives needs-auth without connecting (a real WorkerLink)', () => {
+  const clock = fakeTimers()
+  const conns = []
+  const fakeConn = (url, token) => {
+    const conn = {
+      url,
+      token,
+      status: 'disconnected',
+      timers: clock.timers,
+      connects: 0,
+      on: () => () => {},
+      connect() {
+        conn.connects++
+      },
+      setToken(t) {
+        conn.token = t
+        conn.connects++
+      },
+      close() {
+        conn.status = 'closed'
+      },
+      request: () => Promise.reject(new Error('not connected'))
+    }
+    conns.push(conn)
+    return conn
+  }
+  const s = setup({
+    before: ({ projects, projectId }) => projects.apply(projectId, (d) => {
+      d.workers = [{ id: 'w1', url: 'ws://a:1/', name: 'a', accepting: true }]
+    }),
+    newLink: (projectId, entry, index, token, hooks) =>
+      new WorkerLink(entry, index, token, {
+        homeServerId: 'H',
+        homeProjectId: projectId,
+        homeProject: () => ({ name: 'P', repositories: [] }),
+        originOf: async () => null,
+        connect: fakeConn,
+        onChange: hooks.onChange,
+        onName: hooks.onName
+      })
+  })
+  assert.equal(conns.length, 1)
+  assert.equal(conns[0].connects, 0, 'never connects without a token')
+  assert.equal(s.snapshot().workerStatus.w1.state, 'needs-auth')
+  s.workers.closeAll()
+  assert.equal(conns[0].status, 'closed')
+})
+
+test('the hub republishes the home project and refreshes attention when a link changes', async () => {
+  const s = setup({ changeOnCreate: true })
+  const before = s.attention()
+  const { result } = await s.call('project.attachWorker', { projectId: s.projectId, url: 'ws://h:1', token: 't' })
+  assert.ok(s.attention() > before, 'a change from the link constructor is tolerated')
+  const link = s.made[0]
+  const topic = projectTopic(s.projectId)
+  const rev = s.hub.rev(topic)
+  const count = s.attention()
+  link.status = { state: 'connected' }
+  link.project = workerProject()
+  link.repoMap = { [s.homeRepoId]: 'wr' }
+  link.hooks.onChange()
+  assert.equal(s.hub.rev(topic), rev + 1)
+  assert.equal(s.attention(), count + 1)
+  const rows = s.snapshot().repositories[0].worktrees
+  assert.equal(rows.length, 2)
+  assert.deepEqual(rows[1].server, { id: result.workerId, name: 'h:1' })
+  assert.equal(rows[1].sessions[0].ptyId, `w${link.index}:p9`)
+  assert.equal(s.workers.index(s.projectId).sessions.get('ks'), result.workerId)
+  // A change that changes nothing publishes nothing.
+  link.hooks.onChange()
+  assert.equal(s.hub.rev(topic), rev + 1)
+  // Offline keeps the rows, marked.
+  link.status = { state: 'offline', message: 'gone' }
+  link.hooks.onChange()
+  assert.equal(s.snapshot().repositories[0].worktrees[1].serverOffline, true)
+  // decoratedAll gives attention the overlay.
+  assert.equal(s.workers.decoratedAll()[0].repositories[0].worktrees.length, 2)
+})
+
+test('a link reporting a new name saves it to the worker entry', async () => {
+  const s = setup()
+  const { result } = await s.call('project.attachWorker', { projectId: s.projectId, url: 'ws://h:1', token: 't' })
+  s.made[0].hooks.onName('box')
+  assert.equal(s.projects.require(s.projectId).workers[0].name, 'box')
+  assert.equal(s.saved.at(-1).workers[0].name, 'box', 'persisted')
+  await s.call('project.detachWorker', { projectId: s.projectId, workerId: result.workerId })
+  s.made[0].hooks.onName('late') // the entry is gone: nothing to save, no throw
+  assert.equal(s.projects.require(s.projectId).workers, undefined)
+})
+
+test('project.delete forgets the project\'s links', async () => {
+  const s = setup()
+  await s.call('project.attachWorker', { projectId: s.projectId, url: 'ws://h:1', token: 't' })
+  const out = await s.call('project.delete', { projectId: s.projectId })
+  assert.equal(out.ok, true, JSON.stringify(out))
+  assert.equal(s.made[0].closed, true)
+  assert.deepEqual(s.workers.linksOf(s.projectId), [])
+  assert.equal(s.workers.linkByIndex(s.made[0].index), undefined)
+})
+
+test('closeAll closes every link', async () => {
+  const s = setup()
+  await s.call('project.attachWorker', { projectId: s.projectId, url: 'ws://h:1', token: 't' })
+  await s.call('project.attachWorker', { projectId: s.projectId, url: 'ws://h:2', token: 't' })
+  s.workers.closeAll()
+  assert.deepEqual(s.made.map((l) => l.closed), [true, true])
+  assert.deepEqual(s.workers.linksOf(s.projectId), [])
+})
+
+test('tokens go to the server\'s 0600 secrets file', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'trek-worker-hub-'))
+  t.after(() => removeDir(dir))
+  const path = join(dir, 'secrets.json')
+  const s = setup({ secrets: createSecretFile(path) })
+  const { result } = await s.call('project.attachWorker', { projectId: s.projectId, url: 'ws://h:1', token: 'secret-t' })
+  assert.equal(JSON.parse(readFileSync(path, 'utf8'))[`worker:${result.workerId}`], 'secret-t')
+  if (process.platform !== 'win32') assert.equal(statSync(path).mode & 0o777, 0o600)
+})

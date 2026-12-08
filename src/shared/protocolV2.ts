@@ -246,7 +246,7 @@ export const CAPABILITY = {
   agentInfo: 'agentInfo',
   /** `agents.usage`: each agent's plan limits and tokens by model on the server's machine (AI usage page) */
   agentUsage: 'agentUsage',
-  /** Worker servers: `server.load`, `server.mintWorkerToken`, `worker.bind`, `project.attachWorker` / `detachWorker` / `setWorker`, `worktree.create`'s `server`, `Worktree.server` rows */
+  /** Worker servers: `server.load`, `server.mintWorkerToken`, `worker.bind`, `project.attachWorker` / `detachWorker` / `reattachWorker` / `setWorker`, `worktree.create`'s `server`, `Worktree.server` rows */
   worker: 'worker',
   /** This is the machine's own local server (`trek-server start --local`): it takes any path the user picks */
   local: 'local',
@@ -757,6 +757,7 @@ export interface MethodParamsV2 {
   'project.attachWorker': ProjectRef & { url: string; token: string }
   'project.detachWorker': ProjectRef & { workerId: string }
   'project.setWorker': ProjectRef & { workerId: string; accepting: boolean }
+  'project.reattachWorker': ProjectRef & { workerId: string; token: string }
   'server.load': Record<string, never>
   'server.mintWorkerToken': { homeServerId: string; homeName: string }
   'worker.bind': { homeServerId: string; homeProjectId: string; homeProjectName: string; repos: { repoId: string; origin: string | null }[] }
@@ -994,6 +995,7 @@ export interface MethodResultsV2 {
   'project.attachWorker': { workerId: string }
   'project.detachWorker': null
   'project.setWorker': null
+  'project.reattachWorker': null
   'server.load': ServerLoad
   'server.mintWorkerToken': { token: string; name: string }
   'worker.bind': { projectId: string; repos: { homeRepoId: string; repoId: string | null }[] }

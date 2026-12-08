@@ -39,6 +39,8 @@ import type { TicketSearchWatch } from './workflows/ticketSearch.ts'
 import { reviewHandlers } from './review/reviewHandlers.ts'
 import { moveHandlers } from './move/moveHandlers.ts'
 import { bindHandlers } from './workers/bind.ts'
+import type { WorkerHub } from './workers/hub.ts'
+import { workerHandlers } from './workers/workerHandlers.ts'
 import { promoteHandlers } from './promote/promoteHandlers.ts'
 import { uiHandlers } from './ui/uiHandlers.ts'
 import type { UiSelections } from './ui/selections.ts'
@@ -152,6 +154,8 @@ export interface V2Context {
   attribution?: Attribution
   /** Core's activity feed (campsite part 2): a pull request linked */
   activity?: { emit(event: ActivityEvent): void }
+  /** Worker servers, home side: each project's links to its workers; without it `project.*Worker` answer NOT_FOUND */
+  workers?: WorkerHub
 }
 
 type Handler = (params: any, ctx: V2Context) => unknown
@@ -327,6 +331,7 @@ const handlers: Record<string, Handler> = {
     // Only once the project is gone: a delete that fails leaves its sessions running.
     // The manager tracks its ptys itself, so the records are not needed for this.
     ctx.sessions.forgetProject(id)
+    ctx.workers?.forgetProject(id)
     try {
       ctx.mcpAccess?.revoke(id)
     } catch (err) {
@@ -607,6 +612,7 @@ const handlers: Record<string, Handler> = {
   ...reviewHandlers,
   ...moveHandlers,
   ...bindHandlers,
+  ...workerHandlers,
   ...promoteHandlers,
   ...uiHandlers,
   ...historyHandlers,

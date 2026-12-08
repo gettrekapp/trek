@@ -72,7 +72,12 @@ import { createWebHandler } from './web/http.ts'
 import { sweepEvery, WebSocketSignIns } from './web/sockets.ts'
 import type { WebBundle } from './web/bundle'
 import { moveTransfers, sweepStaleMoveDirs } from './move/transfers.ts'
-import { createSecretFile } from './secrets.ts'
+import { createSecretFile, secretsPathFor } from './secrets.ts'
+import { WorkerHub } from './workers/hub.ts'
+import { WorkerLink } from './workers/link.ts'
+import { readOrigin } from './workers/bind.ts'
+import { serverLoad } from './workers/load.ts'
+import { ServerConnection, globalSocketFactory } from '../../src/shared/client/index.ts'
 import { PushGrants } from './push/grants.ts'
 import { Pusher } from './push/pusher.ts'
 import { release } from 'node:os'
@@ -173,6 +178,11 @@ export interface ServerOptions {
    * cannot update itself: no capability, and `update.*` answers NOT_FOUND.
    */
   update?: (onChange: (status: UpdateStatus) => void) => Pick<UpdateService, 'status' | 'check' | 'apply'>
+  /**
+   * false: no worker hub (worker servers, home side): saved workers are not connected to and
+   * `project.attachWorker` and the like answer NOT_FOUND. For tests and `trek-server selfcheck`.
+   */
+  workers?: false
 }
 
 export interface ProjectsSetup {
@@ -273,6 +283,27 @@ export function startServer(
     onSessionExit: (p) => pusher?.notify({ kind: 'session-stopped', ...p }),
     activity
   })
+
+  // Worker servers, home side: a link to each project's workers, their worktrees in its topic.
+  // Tokens live in the server's secrets file (beside its config, as the plugins' and push's).
+  const workers = options.workers === false
+    ? undefined
+    : new WorkerHub({
+        projects,
+        secrets: createSecretFile(secretsPathFor(store.path)),
+        homeLoad: () => serverLoad(projects.all()),
+        refreshAttention: () => sessions.refreshAttention(),
+        newLink: (projectId, entry, index, token, hooks) =>
+          new WorkerLink(entry, index, token, {
+            homeServerId: store.config.serverId ?? '',
+            homeProjectId: projectId,
+            homeProject: () => projects.require(projectId),
+            originOf: (repo) => readOrigin(repo.path),
+            connect: (url, tk) => new ServerConnection({ url, token: tk, createSocket: globalSocketFactory, client: 'trek-server', clientVersion: daemonVersion }),
+            onChange: hooks.onChange,
+            onName: hooks.onName
+          })
+      })
 
   // Workflows' event triggers (W3a): set below, once the engine exists. Declared before the PR watcher,
   // whose W3a hooks (quietTargets, onPrEvent) read it; undefined on a server that runs no workflows.
@@ -1067,6 +1098,7 @@ export function startServer(
         installed: installedPlugins ? { store: installedPlugins, remoteInstall, fetch: options.plugins?.fetch ?? fetch } : undefined,
         history,
         update: updateService,
+        workers,
         mcpAccess: access
           ? {
               revoke: (id) => {
@@ -1195,6 +1227,7 @@ export function startServer(
     workflowEnv?.stopAll()
     promoteRequests.stop()
     pusher?.stop()
+    workers?.closeAll()
     sessions.stopAll()
     const pluginsStopped = plugins?.dispose()
     installedPlugins?.dispose()

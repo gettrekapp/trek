@@ -28,6 +28,8 @@ export class ProjectState {
   private readonly projects = new Map<string, Project>()
   private readonly deps: ProjectStateDeps
   readonly newId: () => string
+  /** What each publish sends (worker servers: the hub's overlay); the stored project is never changed */
+  private decorate: (p: Project) => Project = (p) => p
 
   constructor(deps: ProjectStateDeps, initial: Project[] = []) {
     this.deps = deps
@@ -36,6 +38,18 @@ export class ProjectState {
       this.projects.set(project.id, project)
       deps.hub.publish(projectTopic(project.id), project)
     }
+  }
+
+  /** Worker servers: each publish sends `decorate(project)` from now on; every project is republished now. */
+  setDecorator(decorate: (p: Project) => Project): void {
+    this.decorate = decorate
+    for (const p of this.projects.values()) this.republish(p.id)
+  }
+
+  /** Publishes the project again through the decorator (the hub drops a publish that changes nothing). Unknown ids are ignored. */
+  republish(projectId: string): void {
+    const project = this.projects.get(projectId)
+    if (project) this.deps.hub.publish(projectTopic(projectId), this.decorate(project))
   }
 
   /** User-visible projects only: a worker's hidden `workerOf` projects are left out. Use all() for every project. */
@@ -115,7 +129,7 @@ export class ProjectState {
 
   /** Publishes first, so a publish that throws leaves memory unchanged. */
   private commit(project: Project, persist = true): void {
-    this.deps.hub.publish(projectTopic(project.id), project)
+    this.deps.hub.publish(projectTopic(project.id), this.decorate(project))
     this.projects.set(project.id, project)
     if (persist) this.deps.store.save(project)
   }

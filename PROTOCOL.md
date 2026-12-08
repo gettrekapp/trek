@@ -238,7 +238,7 @@ server restarts. A server without this field simply leaves it out.
 
 | Group | Methods |
 |---|---|
-| Projects | `project.list`, `project.create`, `project.import`, `project.rename`, `project.delete`, `project.updateSettings`, `project.attachWorker`, `project.detachWorker`, `project.setWorker` |
+| Projects | `project.list`, `project.create`, `project.import`, `project.rename`, `project.delete`, `project.updateSettings`, `project.attachWorker`, `project.detachWorker`, `project.reattachWorker`, `project.setWorker` |
 | Repositories | `repo.add`, `repo.remove`, `repo.update`, `repo.listBranches` |
 | Worktrees | `worktree.create`, `worktree.teardownPlan`, `worktree.remove`, `worktree.load`, `worktree.unload`, `worktree.pull`, `worktree.push`, `worktree.changes`, `worktree.diff`, `worktree.commits`, `worktree.dirty` |
 | Branch data | `branch.setTag`, `branch.setCustomTags`, `branch.setNote`, `branch.setTicket`, `branch.setPr`, `branch.setPrWatch`, `branch.setEnv` |
@@ -2607,7 +2607,9 @@ the registered repo whose origin names the same repository (`normalizeOrigin`), 
 worker: nothing for it is placed there. `project.detachWorker {projectId, workerId}` disconnects, drops
 the overlay and the token; the worktrees stay on the worker, and attaching again brings them back.
 The worker's token is not revoked by it. `project.setWorker {projectId, workerId, accepting}` sets
-whether Auto may place new worktrees there.
+whether Auto may place new worktrees there. `project.reattachWorker {projectId, workerId, token}` replaces
+a worker's stored token (after `needs-auth`, with one newly minted on the worker) and reconnects with it;
+the answer is `null`, and an unknown worker is `NOT_FOUND`.
 
 **Model.** `Project.workers` (saved on home): `[{id, url, name, accepting}]`. Published only while
 `workers` is non-empty: `Project.workerStatus[workerId]` = `{state, message?, load?, unmatchedRepoIds?}`
@@ -2653,7 +2655,7 @@ apply on both hops. A `w<n>:` id whose worker index is unknown answers `NOT_FOUN
 
 **Failures.** A worker that is unreachable keeps its rows with `serverOffline: true` and its sessions greyed;
 calls answer `NOT_CONNECTED`; home reconnects with the SDK's backoff. A refused token is `needs-auth` (the client
-offers to re-attach, which mints a new token). A worker without `worker` or with a too-old protocol is
+offers to re-attach: it mints a new token and calls `project.reattachWorker`). A worker without `worker` or with a too-old protocol is
 `incompatible`. When a worker restarts, home resubscribes and replaces that worker's overlay (the worker's revs
 start again at 0; a pending rev wait fails with `NOT_CONNECTED`). If the worker's project ends (`topic.ended`),
 home calls `worker.bind` again. A forwarded call whose answer is lost passes the SDK's `TIMEOUT` or
