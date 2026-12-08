@@ -32,12 +32,16 @@
 // with no positions or edge ids (stored off, laid out), the user turning it on, run_workflow running it to succeeded, and an
 // update keeping it on.
 //
+// Stack slots (a stub stack.sh whose `up` is a sleep, a stub docker, TREK_STACK_REGISTRY in the temp dir; skipped on Windows):
+// with maxRunningStacks 1, a run's Start stack takes the slot, a second run waits first in line (stackSlot), the first run
+// ending stops its stack (a note) and the second takes the slot; a cancelled run stops the stack it started.
+//
 // Prints SERVER WORKFLOWS SMOKE PASS (n checks) or SERVER WORKFLOWS SMOKE FAIL and exits 0 or 1.
 import './smokeGh.mjs'
 import { _electron as electron } from 'playwright-core'
 import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -118,6 +122,13 @@ exec sleep 300
 `,
   { mode: 0o755 }
 )
+// Stack slots: a stub docker first on the server's PATH (it prints nothing: no containers, so a stack reads `starting` while
+// its `up` lives) and a stack registry in the temp dir, so no real docker or stack state is touched
+const stubBin = join(work, 'stub-bin')
+const stackRegistry = join(work, 'stack-registry')
+mkdirSync(stubBin, { recursive: true })
+mkdirSync(stackRegistry, { recursive: true })
+writeFileSync(join(stubBin, 'docker'), '#!/bin/sh\nexit 0\n', { mode: 0o755 })
 const configPath = join(work, 'config.json')
 writeFileSync(configPath, JSON.stringify({ tokenHash, repos: [{ id: 'app', name: 'app', path: repo }], llm: { providers: { claude: { command: fakeAgent } } } }))
 
@@ -173,6 +184,13 @@ const finish = async (reason) => {
     daemon.kill()
     await Promise.race([new Promise((r) => daemon.once('exit', r)), sleep(5000).then(() => daemon.kill('SIGKILL'))])
   }
+  // The stub stacks' `up` processes (sleep 600), by the pid files the server wrote: only a pid whose command is that sleep
+  const stacksDir = join(data, 'stacks')
+  if (existsSync(stacksDir)) {
+    for (const f of readdirSync(stacksDir).filter((n) => n.endsWith('.pid'))) {
+      killIfOurs(Number(readFileSync(join(stacksDir, f), 'utf8')), (command) => command === 'sleep 600', 'a stub stack up')
+    }
+  }
   const pids = (file) => (existsSync(file) ? readFileSync(file, 'utf8').split('\n').map(Number) : [])
   for (const pid of pids(agentPids)) killIfOurs(pid, (command) => command === 'sleep 300' || command.startsWith(`/bin/sh ${fakeAgent} `), 'a fake agent')
   spawnSync('git', ['-C', repo, 'worktree', 'prune'])
@@ -202,7 +220,9 @@ try {
         ...process.env,
         HOME: serverHome,
         XDG_STATE_HOME: join(serverHome, '.local', 'state'),
-        SHELL: '/bin/sh'
+        SHELL: '/bin/sh',
+        PATH: `${stubBin}${process.platform === 'win32' ? ';' : ':'}${process.env.PATH ?? ''}`,
+        TREK_STACK_REGISTRY: stackRegistry
       },
       stdio: ['ignore', 'pipe', 'pipe']
     })
@@ -1049,7 +1069,7 @@ try {
     return JSON.parse(r.content[0].text)
   }
   const catalog = await tool('describe_workflow_steps', {})
-  check('describe_workflow_steps lists every step kind', catalog.steps.length, 28)
+  check('describe_workflow_steps lists every step kind', catalog.steps.length, 30)
   check('…and the shell step in full', (await tool('describe_workflow_steps', { kinds: ['action.shell'] })).steps[0].ports, ['next'])
   const built = await tool('save_workflow', {
     workflow: {
@@ -1098,6 +1118,83 @@ try {
   check('…and a second run uses that worktree as it is', [again.status, again.step?.outputs?.created, again.step?.outputs?.worktreeId], ['succeeded', false, existing.step?.outputs?.worktreeId])
   const fresh = await runCreate('w8/fresh')
   check('a branch nobody has is created', [fresh.status, fresh.step?.inputs?.used], ['succeeded', 'new'])
+
+  // ---- 11. Stack slots: a project limit of one dev stack, a second run waits in line, a run's end stops its stack ------
+  if (process.platform !== 'win32') {
+    check('the server offers stack limits', sdk.welcome?.capabilities.includes('stackLimit') ?? null, true)
+    // A stub stack.sh committed to the repo (so each worktree has it): `up` stays up, `down` returns at once
+    mkdirSync(join(repo, 'docker', 'stack'), { recursive: true })
+    writeFileSync(join(repo, 'docker', 'stack', 'stack.sh'), '#!/bin/bash\ncase "$1" in\n  up) exec sleep 600;;\n  down|destroy) exit 0;;\nesac\n', { mode: 0o755 })
+    git('-C', repo, 'add', 'docker/stack/stack.sh')
+    git('-C', repo, '-c', 'user.name=c', '-c', 'user.email=c@c', 'commit', '-q', '-m', 'stub stack')
+    for (const name of ['stack-a', 'stack-b']) git('-C', repo, 'worktree', 'add', '-q', '-b', name, join(serverHome, 'repos', name))
+    const idOf = async (name) => {
+      await until(async () => Boolean((await project()).repositories[0].worktrees.find((w) => w.branch === name)), true, 20_000)
+      return (await project()).repositories[0].worktrees.find((w) => w.branch === name)?.id
+    }
+    const stackA = await idOf('stack-a')
+    const stackB = await idOf('stack-b')
+    await sdk.request('project.updateSettings', { projectId, settings: { maxRunningStacks: 1 } })
+    check('stack.usage starts at none running, limit 1', await sdk.request('stack.usage', { projectId }), { running: 0, max: 1 })
+    const stackDraft = {
+      name: 'Stack slot',
+      enabled: true,
+      inputs: [],
+      nodes: [
+        wfNode('trigger', 'trigger.manual', 0),
+        wfNode('stack', 'action.startStack', 280, { waitUntilRunning: false, timeoutMinutes: 5 }),
+        wfNode('ask', 'decide.request', 560, { question: 'Done with the stack?', options: [{ key: 'done', label: 'Done' }, { key: 'keep', label: 'Keep it' }] }),
+        wfNode('end', 'logic.end', 840)
+      ],
+      edges: [wfEdge('trigger', 'next', 'stack'), wfEdge('stack', 'next', 'ask'), wfEdge('ask', 'done', 'end'), wfEdge('ask', 'keep', 'end')],
+      settings: { concurrency: 'parallel' }
+    }
+    const savedStack = await sdk.request('workflow.save', { projectId, workflow: stackDraft })
+    check('the stack workflow saves with no problems', savedStack.problems, [])
+    const stackRunOf = async (runId) => (await sdk.request('workflowRun.get', { projectId, runId })).run
+    const stackWaitOf = async (runId) => {
+      const w = (await stackRunOf(runId)).wait
+      return w?.kind === 'decision' ? ['decision'] : [w?.kind ?? null, w?.position ?? null, w?.running ?? null, w?.max ?? null]
+    }
+    // The stub `up` processes (sleep 600) as the server's pid files name them, noted while they live
+    const upPids = new Set()
+    const noteUpPids = () => {
+      const dir = join(data, 'stacks')
+      if (existsSync(dir)) for (const n of readdirSync(dir).filter((f) => f.endsWith('.pid'))) upPids.add(Number(readFileSync(join(dir, n), 'utf8')))
+    }
+    const { runId: stackRunA } = await sdk.request('workflow.run', { projectId, workflowId: savedStack.id, worktreeId: stackA, inputs: {} })
+    check('run A starts its stack and waits on its decision', await until(() => stackWaitOf(stackRunA), ['decision'], 30_000), ['decision'])
+    noteUpPids()
+    check('…the project has 1 of 1 stacks running', await sdk.request('stack.usage', { projectId }), { running: 1, max: 1 })
+    const { runId: stackRunB } = await sdk.request('workflow.run', { projectId, workflowId: savedStack.id, worktreeId: stackB, inputs: {} })
+    check('run B waits for a stack slot, first in line, with the usage', await until(() => stackWaitOf(stackRunB), ['stackSlot', 1, 1, 1], 30_000), ['stackSlot', 1, 1, 1])
+    const askedA = (await stackRunOf(stackRunA)).steps.findLastIndex((s) => s.status === 'waiting')
+    await sdk.request('workflowRun.answer', { projectId, runId: stackRunA, nodeId: 'ask', step: askedA, key: 'done' })
+    check('run A ends and notes that it stopped its stack', await until(async () => {
+      const r = await stackRunOf(stackRunA)
+      return [r.status, (r.notes ?? []).some((n) => n.startsWith('Stopped the dev stack of stack-a'))]
+    }, ['succeeded', true], 30_000), ['succeeded', true])
+    // B wakes on A's stop, or at the engine's next 10 s poll
+    check('run B takes the slot and waits on its decision', await until(() => stackWaitOf(stackRunB), ['decision'], 30_000), ['decision'])
+    noteUpPids()
+    check('…the project is again 1 of 1', await sdk.request('stack.usage', { projectId }), { running: 1, max: 1 })
+    await sdk.request('workflowRun.cancel', { projectId, runId: stackRunB })
+    check('run B cancelled: its stack is stopped and the slot is free', await until(async () => (await sdk.request('stack.usage', { projectId })).running, 0, 30_000), 0)
+    check('…with a note, and its stack removed from the run', await until(async () => {
+      const r = await stackRunOf(stackRunB)
+      return [r.status, (r.notes ?? []).some((n) => n.startsWith('Stopped the dev stack of stack-b')), r.stacks ?? null]
+    }, ['cancelled', true, null], 30_000), ['cancelled', true, null])
+    // Every `up` the server started is gone once stack.down ran
+    const aliveNow = (pid) => {
+      try {
+        process.kill(pid, 0)
+        return true
+      } catch {
+        return false
+      }
+    }
+    check('no stub stack `up` is left running', [upPids.size, await until(async () => [...upPids].filter(aliveNow).length, 0, 15_000)], [2, 0])
+  }
 
   check('no page errors', pageErrors, [])
   check('no error dialogs', (await app.evaluate(() => globalThis.__dialogs)).filter((d) => d.type === 'error'), [])

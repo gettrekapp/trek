@@ -138,6 +138,7 @@ new optional field needs no capability: its absence says enough.
 | `docker` | `docker.list`, `docker.container` and `docker.compose` run docker on the server's machine, and `docker.log` streams compose's output (see [Docker, environments and stacks](#docker-environments-and-stacks)) |
 | `env` | `env.*` run the worktrees' Colima environments on the server's machine, and `env.log` streams their output. Since plugins E2 they are the built-in `env` plugin's ("Colima environments", `plugins/colima`), with the same names, payloads and answers, and this is its legacy capability: listed while it is set up, so never on Windows, where `welcome.plugins` lists it `available: false` and `env.*` is no method (`NOT_FOUND`) |
 | `stacks` | `stack.*` run the worktrees' `docker/stack/stack.sh` dev stacks on the server's machine |
+| `stackLimit` | Dev stack slots (see [Workflows](#workflows), "Stack slots"): `stack.usage`, the `maxRunningStacks` project setting, the `action.startStack` and `action.stopStack` node kinds, the `stackSlot` wait (`WaitCondition`), `WorkflowRun.stacks` and `StepRecord.stackStartingAt`; the MCP tool `start_stack` is refused at the limit. Not listed on a Windows server (as `stacks`). A client without it shows no limit setting or usage and doesn't offer the two steps; a server without it refuses the kinds as unknown (`BAD_REQUEST`). A client without it that shows such a run lists its steps, but not its place in line or the stacks it stops |
 | `linear` | The Linear plugin's legacy capability: listed while the plugin is registered, for clients older than plugins (see [Plugins](#plugins) and [the Linear plugin](plugins/linear/README.md)) |
 | `voice` | The voice plugin's legacy capability: listed while the plugin is registered, for clients older than plugins (see [Plugins](#plugins) and [the voice plugin](plugins/voice/README.md)) |
 | `skills` | `skills.list` lists a worktree's Claude Code skills and commands on the server's disk |
@@ -1081,6 +1082,12 @@ server user), and they follow the protocol's rules:
   a `stack.up` while that stack is running, starting or stopping, and a `stack.down` or
   `stack.destroy` while it is starting or stopping, are refused (`TOOL_ERROR`); the client retries.
   `stack.down` and `stack.destroy` Ctrl-C the running `up`'s process group first.
+  With `stackLimit`, the project setting `maxRunningStacks` (a whole number, 1 to 50; absent: no limit) caps the
+  stacks that are *starting or running* in the project's worktrees, however they were started (a window, an agent,
+  a workflow). `stack.up` itself never refuses at the limit: a window's start is allowed (its Stack tab says the project is at its limit and that starting there goes over it), MCP `start_stack` is refused (`BAD_REQUEST`, `<n> of <max> dev stacks are running in this project (its
+  limit); stop one or wait`: best effort, two calls at once can both pass), and a workflow's Start stack waits in
+  line (see Stack slots). The count is made with one `docker ps` per worktree that has a stack, as `stack.status`
+  reads it.
 - **Long runs.** `env.up` (a VM's first boot), `docker.compose` (an image build) and
   `stack.down`/`stack.destroy` (each Ctrl-C's a running `up` and waits up to a minute) can take
   minutes; clients give them a long request timeout. A run outlives the connection that asked
@@ -1100,6 +1107,7 @@ server user), and they follow the protocol's rules:
 | `env.composeFiles` | `{projectId, worktreeId}` | the compose files in the worktree's root |
 | `env.logs` | `{projectId, worktreeId, composeFile?, service, tail?}` | the service's last lines |
 | `stack.status` | `{projectId, worktreeId}` | `StackStatus` |
+| `stack.usage` (`stackLimit`) | `{projectId}` | `{running, max}`: how many of the project's worktrees have a stack starting or running, and its `maxRunningStacks` (`null`: no limit); `TOOL_ERROR` `unsupported` on a Windows server |
 | `stack.up` | `{projectId, worktreeId, starter}` | `null`; `stack.sh up` runs detached and outlives the server |
 | `stack.down`, `stack.destroy` | `{projectId, worktreeId}` | stack.sh's exit code |
 | `stack.log` | `{projectId, worktreeId, fileId, offset}` | `StackLogChunk`: from `offset` in the file `fileId` names (at most 1 MiB), else the last 64 KiB of the current one |
@@ -1519,6 +1527,8 @@ returns the current `id`, `version` and `problems`.
 | `action.customTags` (`workflowTrekSteps`) | `add`, `remove`: lists of custom tag ids, at least one tag in all, none in both (see Trek steps) | `tags` (list of text: the branch's custom tags' names after the step) | `next` |
 | `action.speak` (`workflowTrekSteps`) | `text` (template) (see Trek steps) | `played` (yes/no), `windows` (number) | `next` |
 | `action.promote` (`workflowPrimary`) | `timeoutMinutes?` (1-1440, default 60: how long it waits for the main checkout); waits (see Promote and Return from primary) | `branch`, `notes` (list of text) | `next` |
+| `action.startStack` (`stackLimit`) | `starter?`, `waitUntilRunning?` (default on), `runningTimeoutMinutes?` (1-240, default 30), `timeoutMinutes?` (1-1440, default 60: how long it waits for a slot), `keepRunning?`; waits (see Stack slots) | `slug`, `port` (a number or `null`), `appUrl`, `apiUrl` (`''` without a port), `state` (`starting` or `running`), `started` (yes/no) | `next` |
+| `action.stopStack` (`stackLimit`) | none (see Stack slots) | `wasRunning` (yes/no) | `next` |
 | `action.returnFromPrimary` (`workflowPrimary`) | none; some Promote must run before it on every path (see Promote and Return from primary) | `worktreeId`, `notes` (list of text) | `next` |
 | `decide.ask` (`workflowDecide`) | `mode`, `question` (template), `options`, `yesMeans?`, `noMeans?`, `state`, `context?` (template), `threshold`, `provider`, `agent?` (see The Decide step) | `answer` (a key, or `null`), `confidence`, `reason`, `provider` | the keys (or `yes`, `no`), then `low_confidence` |
 | `decide.request` (`workflowRequest`) | `question` (template), `options` (2-6 `{key, label}`), `timeoutMinutes?` (1-10080); waits (see The Request decision step) | `answer` (a key, or `timeout`), `answeredBy` | the keys, then `timeout` when `timeoutMinutes` is set |
@@ -1664,10 +1674,11 @@ Request decision answered over MCP: `{kind: 'mcp', terminalId?, sessionTitle?, r
 (`workflowAgents`) `{kind: 'sessions', sessionIds, settled, timeoutAt, busyNeeded?}` (`settled`: the sessions that have, in that order; `busyNeeded`, `workflowReviewLoops`: see above),
 `{kind: 'time', at}`, for a Request decision `{kind: 'decision', question, options, timeoutAt?}`
 (`question` rendered), or for a Promote (`workflowPrimary`) `{kind: 'primary', repositoryId, queuedAt, timeoutAt, position?}`
-(`position` filled by `workflowRun.get` only, never stored). With `workflowPrimary`, `primary` is `{repositoryId, branch,
+(`position` filled by `workflowRun.get` only, never stored), or for a Start stack (`stackLimit`) `{kind: 'stackSlot', queuedAt, timeoutAt, position?, running?, max?}`
+(`position`, `running` and `max` filled by `workflowRun.get` only, never stored; see Stack slots). With `workflowPrimary`, `primary` is `{repositoryId, branch,
 mainWorktreeId, at, promoting?}` while the run holds a main checkout (`promoting: true` while the hold is provisional: its
 Promote's promote has begun and not yet returned), a Promote's `StepRecord.promotingAt` is when its promote began (ms;
-it stays on the record), and `notes` lists what the server did for the run outside its steps (the newest 20 kept, each
+it stays on the record), with `stackLimit` `stacks` is `[{worktreeId, branch, at}]`, the dev stacks the run started and will stop when it ends, a Start stack's `StepRecord.stackStartingAt` is when its `stack.up` began (ms), and `notes` lists what the server did for the run outside its steps (the newest 20 kept, each
 cut to 500 characters, code points: `MAX_RUN_NOTES`, `MAX_RUN_NOTE`).
 
 With `workflowFindings`:
@@ -1694,7 +1705,7 @@ come likewise; a Request decision without a time limit waits on); a queued run s
 has no side effects (If, End, Wait, Decide, Request decision, the trigger) goes on by running that step again; one whose step acts
 outside the run (everything else) fails, the step `interrupted` with `the server stopped during this
 step`. With `workflowPrimary`, a running Promote whose promote hadn't begun goes back to waiting in line instead, and
-runs that end holding a main checkout give it back (see Promote and Return from primary). With `workflowAgents`, a `sessions` wait is re-armed with the sessions it had settled still settled; each of the others that has settled, is gone, or that no agent runs settles then. With `workflowFindings`, a Work through findings step waiting on its fixer fails then (`the fixer session ended at finding <i> of <n>`, its `progress` and `outputs` kept: no agent runs the fixer after a restart, so nothing can be sent to it again); one stopped while running (sending a finding) is `interrupted`, as any step with side effects.
+runs that end holding a main checkout give it back (see Promote and Return from primary). With `stackLimit`, a Start stack that was only waiting for a slot, or looking for one (no `stackStartingAt`), goes back in line with its `queuedAt` and time limit; one whose `stack.up` had begun is `interrupted` (`the server stopped during this step`), the run fails, and the stacks it lists are stopped; runs that ended with stacks still listed have them stopped after recovery (see Stack slots). With `workflowAgents`, a `sessions` wait is re-armed with the sessions it had settled still settled; each of the others that has settled, is gone, or that no agent runs settles then. With `workflowFindings`, a Work through findings step waiting on its fixer fails then (`the fixer session ended at finding <i> of <n>`, its `progress` and `outputs` kept: no agent runs the fixer after a restart, so nothing can be sent to it again); one stopped while running (sending a finding) is `interrupted`, as any step with side effects.
 
 | Method | Params | Result |
 |---|---|---|
@@ -2245,6 +2256,66 @@ An agent's `run_workflow` can start an enabled workflow with a Promote, so it is
   running sessions there) makes Return fail `IN_USE` (`<path> has running sessions in <project>; unload it there
   first`), and the automatic return then notes it (`Couldn't return <branch> from the main checkout: …`). Ended runs are pruned to `MAX_KEPT_RUNS` per workflow;
   in theory one still giving its main checkout back could be pruned first.
+
+**Stack slots** (`stackLimit`). A project can cap how many dev stacks run at once (`maxRunningStacks`; see Docker,
+environments and stacks), and two steps start and stop a worktree's stack within it. Both need a worktree (the
+run's `subject`): without one, or when it is gone, they fail `this run's worktree is gone`, and they fail `the worktree has no docker/stack/stack.sh` for a worktree without a stack.
+- **What counts.** A worktree whose stack is *starting* (its `up` lives, no containers yet) or *running*, in any of
+  the project's worktrees, however it was started (a window, an agent's `start_stack`, a workflow). A stack that is
+  stopping doesn't count, and a project without `maxRunningStacks` has no limit, so a Start stack never waits.
+  `stack.usage` is the count: `{running, max}`.
+- **Start stack** (`action.startStack`). Config: `starter` (restore a new stack database from the starter dataset),
+  `waitUntilRunning` (default on; off goes on once `stack.sh up` has started, the stack still `starting`),
+  `runningTimeoutMinutes` (1-240, default 30: how long it waits for the containers; the step fails `the stack wasn't
+  running within <n> minutes`, or at once `the stack stopped before it was running: see its log …` when `up` ended),
+  `timeoutMinutes` (1-1440, default 60: how long it waits for a slot) and `keepRunning`. Its `inputs` are `{worktreeId,
+  starter}`; its `outputs` are `{slug, port, appUrl, apiUrl, state, started}` (`started`: this step started it).
+  - A stack already starting or running succeeds at once with `started: false` and nothing recorded: the run didn't
+    start it and won't stop it. So two runs on one worktree at the same time share a stack: run B finds run A's up
+    (`started: false`), and A's end stops it under B.
+  - A stopped stack starts once the project has a free slot and the run is first in line (below). A stack that is
+    still *stopping* waits in line without taking a turn until it has stopped, then starts.
+  - Unless `keepRunning`, the run records the stack (`run.stacks`) just before `stack.up`, so a run that ends,
+    however it ends, stops it. With `keepRunning` nothing is recorded: the stack keeps its slot when the run ends.
+- **The wait.** `{kind: 'stackSlot', queuedAt, timeoutAt}` (`queuedAt` the step's start), the run `waiting`. Runs
+  wait in a queue per project, first come, first served: only the first in line (the oldest `queuedAt`, then the lower
+  run id) may take a slot, one run at a time, and a run that reaches Start stack while others wait queues behind them,
+  even when a slot is free. It is not a wait for a particular worktree. The server looks at the first in line every 10
+  s (`PRIMARY_POLL_MS`) while any run waits, and at once when any stack stops in the project (a Stop stack, a run's
+  end, a cancel, a run leaving the queue). The first in line, with a free slot, runs the step again in its own record
+  (it looks once more, and goes back to waiting when the slot went meanwhile); the turn is kept until `stack.up` has
+  started, so the next run in line sees the stack as starting. At `timeoutAt` the step fails `no dev stack slot was free
+  within <n> minutes` (`1 minute` for 1), at once when that time passed while the server was stopped. The queue
+  isn't shared with Promote's: a run waits for one thing at a time.
+- **Stop stack** (`action.stopStack`). Runs `stack.sh down` for the run's worktree (its containers go, its database
+  stays), frees its slot, and takes the stack off `run.stacks` so the run's end won't stop it again. A stack that is
+  stopped already succeeds (`wasRunning: false`); `stack.sh down` failing fails the step (`stack.sh down exited with
+  code <n>: see the stack's log`).
+- **When the run ends.** An ended run stops each stack in `run.stacks` (`stack.sh down`, one at a time), whatever
+  ended it (an End, a failure, a cancel, a restart that interrupted it), and adds one note to `run.notes` for each: `Stopped the dev
+  stack of <branch>`, or `Couldn't stop the dev stack of <branch>: <message>` (`stack.sh down` exited with a code, or the call failed). Each stack
+  leaves `run.stacks` whatever happened: a failed stop is not retried, and is the user's to look at in the note and
+  the stack's log. The run's status doesn't change. A Start or Stop stack still running when the run is cancelled
+  is waited for first. The next run of the same workflow that was queued behind it (`concurrency: queue`) starts only
+  once its stacks are stopped, and `settled()` waits for it too, so it never finds the stack stopping.
+- **Restarts.** A Start stack waiting for a slot, or looking at the usage (no `stackStartingAt`), is put back in
+  line with its `queuedAt` and time limit. One whose `stack.up` had begun (`stackStartingAt`, stored just before it) is `interrupted`
+  (`the server stopped during this step`) and the run fails: its stacks are stopped as for any ended run, and after
+  recovering the active runs the server stops the stacks of ended runs that still list some (a stop during their
+  end).
+- **Cancel.** A run cancelled while it waits for a slot leaves the queue; one woken for its turn but with no `stack.up`
+  begun lets the turn go at once.
+- `workflowRun.get` fills a waiting Start stack's `wait.position` (1 + the runs waiting ahead of it, so 1 is next),
+  `wait.running` and `wait.max` (the project's `stack.usage`, `max` `null` for no limit; omitted when it could not
+  be read). The desktop's run view and the phone show `Waiting for a dev stack slot (2nd in line · 3 of 3 running)`
+  (without a place or a count when the fields are missing, and `1 running` without a limit) and
+  `Stops the dev stack of <branch> when it ends` (`<n> dev stacks`; `Stopping the dev stack of <branch>…` once it has ended), and list the run's notes; the place in line
+  and count are as of the last time the run was read.
+- **Known gaps.** The queue is per project: a repository registered in two projects has two queues, and the limit
+  counts only each project's own worktrees. A stack started outside a workflow can take a slot between the look and
+  the `stack.up`: the limit is best effort for them (MCP `start_stack`, a window's start), and a workflow's Start stack
+  can then start one over the limit. A failed run-end stop is not retried. The count is read with one `docker ps` per
+  stack worktree, so a look takes longer with many worktrees.
 
 **Start agents** (`workflowAgents`). One step starts 2 to 6 agents at once and, with `wait`, waits until all of them
 have finished: the run stays at one step with one wait (there are no parallel paths in the graph).
