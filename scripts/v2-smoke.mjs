@@ -1090,7 +1090,8 @@ try {
   check('each tab has its sections', [await tabHeadings('Agents'), await tabHeadings('Sessions'), await tabHeadings('Worktrees'), ...(SERVER_HAS_ENVS ? [await tabHeadings('Environments')] : []), await pluginsTabHeadings(), await generalHeadings()], [
     ['Agents', 'Session types'],
     ['Session system prompt', 'Global system prompt'],
-    ['Worktree tags', 'Custom tags', 'Linked directories'],
+    // Dev stacks since the stack slot limit (fee1c7f6): the smoke's server lists `stackLimit`.
+    ['Worktree tags', 'Custom tags', 'Dev stacks', 'Linked directories'],
     ...(SERVER_HAS_ENVS ? [['Environments']] : []),
     // The agent plugins first (plugins A2); the selected first row is Claude Code, with its own section.
     // Plugins not available on the server's platform are grouped after those that are, in registration order
