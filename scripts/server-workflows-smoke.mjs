@@ -549,6 +549,25 @@ try {
     const w = await stored()
     return [w?.frames?.[0]?.position ?? null, w?.nodes.find((n) => n.id === 'shell1')?.position ?? null]
   }, [f0.position, s0]), [f0.position, s0])
+  // A step inside the frame selected first, then the frame grabbed by its head: React Flow drags only the
+  // frame (it wasn't selected), so the step must still be carried
+  await card('shell1').click()
+  check('a step inside the frame is selected', await until(() => canvas.locator('.react-flow__node.selected .wf-node[data-step="shell1"]').count(), 1), 1)
+  {
+    const v1 = (await stored()).version
+    const hb2 = await head.boundingBox()
+    await win.mouse.move(hb2.x + 20, hb2.y + hb2.height / 2)
+    await win.mouse.down()
+    await win.mouse.move(hb2.x + 80, hb2.y + hb2.height / 2 + 60, { steps: 8 })
+    await win.mouse.up()
+    check('…dragging the frame then still moves it and both steps inside', await until(carried, true), true)
+    check('…in one save', (await stored())?.version ?? null, v1 + 1)
+    await win.keyboard.press(`${mod}+z`)
+    check('…and one undo puts them back', await until(async () => {
+      const w = await stored()
+      return [w?.frames?.[0]?.position ?? null, w?.nodes.find((n) => n.id === 'shell1')?.position ?? null]
+    }, [f0.position, s0]), [f0.position, s0])
+  }
   // Backspace while typing in a note edits the text, never deletes the note
   await canvas.locator('.wf-note .wf-note-text').dblclick()
   check('a double-click on a note edits its text', await until(() => noteText.count(), 1), 1)
@@ -561,6 +580,8 @@ try {
   // The step form's fields have the page's field look; the autocomplete list sits under its field
   await selectCard('shell1')
   check("the step form's fields have the settings panel's look", await inspector.locator('input[type="text"]').first().evaluate((el) => getComputedStyle(el).height), '28px')
+  check("…a textarea keeps its own padding (the Command field)", await command.evaluate((el) => [el.tagName, getComputedStyle(el).paddingTop]), ['TEXTAREA', '7px'])
+  check('…and an expression field (.wf-expr.mono) is monospace', await command.evaluate((el) => el.matches('.wf-expr.mono') && /monospace/.test(getComputedStyle(el).fontFamily)), true)
   await command.fill('echo {{ work')
   check('…and the autocomplete list sits right under its field', await until(async () => {
     const [f, l] = [await command.boundingBox(), await inspector.locator('.wf-complete').boundingBox()]
@@ -625,7 +646,11 @@ try {
   console.log(`     (Runs at the default window size: run canvas ${(await boxOf(graph))?.w}px wide, side panel ${(await boxOf(runSide))?.w}px)`)
   check('at the default window size the run canvas keeps at least 310px beside the side panel', ((await graph.boundingBox())?.width ?? 0) >= 310, true)
   check("the side panel's collapse button is clear of the Runs title", await overlap(runSide.locator('.wf-side-collapse'), runSide.locator('.wf-inspector-title')), false)
-  // A succeeded step's record starts folded; picking its card unfolds it and marks it
+  // A succeeded step's record starts folded; picking its card unfolds it and marks it. Records shown while their step
+  // ran start unfolded (and stay so), so the finished run is shown afresh first: Edit, then Runs again
+  await panel.locator('.wf-mode button[data-mode="edit"]').click()
+  await panel.locator('.wf-mode button[data-mode="runs"]').click()
+  check('…back in Runs, the finished run is shown again', await until(() => graph.locator('.wf-node.status-succeeded').count(), 5), 5)
   const record = (id) => panel.locator(`.workflow-run-step[data-node="${id}"]`)
   const recordOpen = (id) => record(id).locator('details').first().evaluate((el) => el.open)
   const marker = (id) => record(id).locator('summary').first().evaluate((el) => getComputedStyle(el, '::before').content)
