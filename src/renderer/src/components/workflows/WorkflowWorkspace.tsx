@@ -63,6 +63,12 @@ function Workspace({ workflow, offline, visible, mode, onMode, busy, focusName, 
   const [focus, setFocus] = useState<StepFocus | null>(null)
   // The selected step, while it exists (a delete, an undo or another window's change can take it away)
   const current = selected !== null && state.graph.nodes.some((n) => n.id === selected) ? selected : null
+  // A just-created workflow's name takes the focus once: not again each time a step is deselected and the
+  // settings come back (that would take the focus from the canvas, its keys and the quick-add box)
+  const [stepShown, setStepShown] = useState(false)
+  useEffect(() => {
+    if (current !== null) setStepShown(true)
+  }, [current])
   const decide = useDecideStatus()
   const refs = useWorkflowRefs()
   // The shared check with the project's quick buttons, session types and tags (as a save checks them), plus what
@@ -221,7 +227,7 @@ function Workspace({ workflow, offline, visible, mode, onMode, busy, focusName, 
         />
         <WorkflowSidePanel mode="edit" label={current === null ? 'Workflow settings' : 'Step'}>
           {current === null ? (
-            <WorkflowSettingsPanel workflow={workflow} offline={offline} focusName={focusName} />
+            <WorkflowSettingsPanel workflow={workflow} offline={offline} focusName={focusName && !stepShown} />
           ) : (
             <WorkflowInspector
               workflow={workflow}
