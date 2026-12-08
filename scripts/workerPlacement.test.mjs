@@ -1,0 +1,28 @@
+// scripts/workerPlacement.test.mjs — the Auto rule and a server's own load.
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { pickServer } from '../server/src/workers/placement.ts'
+import { runningAgents } from '../server/src/workers/load.ts'
+
+const c = (id, runningAgents, loadavg1, cpus = 4, ok = true) => ({ id, load: { runningAgents, loadavg1, cpus }, eligible: ok })
+
+test('fewest running agents wins', () => {
+  assert.equal(pickServer([c('home', 3, 0.1), c('k1', 1, 3.9), c('k2', 2, 0)]), 'k1')
+})
+test('then the lowest load per cpu; null counts as 0', () => {
+  assert.equal(pickServer([c('home', 1, 2, 4), c('k1', 1, 2, 8)]), 'k1')
+  assert.equal(pickServer([c('home', 1, 0.5), c('k1', 1, null)]), 'k1')
+})
+test('ties go to home (listed first); ineligible and loadless servers are skipped', () => {
+  assert.equal(pickServer([c('home', 1, 1), c('k1', 1, 1)]), 'home')
+  assert.equal(pickServer([c('home', 5, 1), c('k1', 0, 0, 4, false)]), 'home')
+  assert.equal(pickServer([c('home', 5, 1), { id: 'k2', eligible: true }]), 'home')
+})
+
+test('runningAgents counts sessions with a live pty that run an agent, not plain terminals', () => {
+  const isAgent = (s) => s.llm.provider !== 'terminal'
+  const projects = [{ globalSessions: [{ ptyId: 'g', llm: { provider: 'claude' } }], repositories: [{ worktrees: [{ sessions: [
+    { ptyId: 'a', llm: { provider: 'claude' } }, { llm: { provider: 'claude' } }, { ptyId: 't', llm: { provider: 'terminal' } }
+  ] }] }] }]
+  assert.equal(runningAgents(projects, isAgent), 2)
+})
