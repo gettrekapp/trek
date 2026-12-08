@@ -14,6 +14,7 @@ import {
   rowMatchesQuery,
   rowReason,
   rowWorkflowDecisions,
+  rowWorkflowRuns,
   sessionLine,
   sidebarViewChanged
 } from '../src/renderer/src/sidebarRow.ts'
@@ -186,4 +187,26 @@ test('rowReason: a waiting workflow decision takes the second line after a sessi
   assert.equal(rowReason({ missing: true, questions: [], workflowDecisions: [{ workflowName: 'A' }] }).kind, 'missing')
   assert.equal(rowReason({ missing: false, questions: [], workflowDecisions: [] }), null)
   assert.equal(attentionGroup('idle', 'workflow'), 'needs')
+})
+
+test('rowWorkflowRuns: the active runs on that worktree only, oldest first, with their workflow names', () => {
+  const run = (id, workflowId, worktreeId, startedAt, status = 'running', extra = {}) => ({
+    id, workflowId, status, subject: worktreeId ? { repositoryId: 'r', worktreeId } : null, by: 'user', startedAt, updatedAt: startedAt, ...extra
+  })
+  const runs = [
+    run('a', 'w1', 'wt1', 20, 'waiting'),
+    run('b', 'w2', 'wt1', 10, 'queued', { test: true }),
+    run('c', 'w1', 'wt2', 5),
+    run('d', 'w1', null, 1),
+    run('e', 'gone', 'wt1', 30, 'running', { endedAt: 40 }),
+    run('f', 'gone', 'wt1', 50)
+  ]
+  const workflows = [{ id: 'w1', name: 'Review' }, { id: 'w2', name: 'Ship' }]
+  assert.deepEqual(rowWorkflowRuns(runs, workflows, 'wt1'), [
+    { runId: 'b', workflowId: 'w2', name: 'Ship', status: 'queued', word: 'Queued · test' },
+    { runId: 'a', workflowId: 'w1', name: 'Review', status: 'waiting', word: 'Waiting' },
+    { runId: 'f', workflowId: 'gone', name: 'Workflow', status: 'running', word: 'Running' }
+  ])
+  assert.deepEqual(rowWorkflowRuns(runs, workflows, undefined), [])
+  assert.deepEqual(rowWorkflowRuns(undefined, workflows, 'wt1'), [])
 })

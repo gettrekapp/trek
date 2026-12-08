@@ -1,7 +1,7 @@
 // What a sidebar row says beyond its name: its git marks, the reason that takes over
 // its second line, and the pieces of the hover card that carries what the row no longer spells out.
 
-import type { PendingWorkflowDecision } from '../../shared/model/workflows.ts'
+import type { PendingWorkflowDecision, RunStatus, WorkflowRunSummary } from '../../shared/model/workflows.ts'
 
 export interface RowGit {
   /** "↑2 ↓1" — empty when the branch is level with its upstream */
@@ -195,4 +195,36 @@ export function rowMatchesQuery(query: string, fields: (string | undefined)[]): 
 export function rowWorkflowDecisions(pending: readonly PendingWorkflowDecision[] | undefined, worktreeId: string | undefined): PendingWorkflowDecision[] {
   if (!pending || worktreeId === undefined) return []
   return pending.filter((d) => d.worktreeId === worktreeId).sort((a, b) => a.since - b.since)
+}
+
+export interface CardWorkflowRun {
+  runId: string
+  workflowId: string
+  /** The workflow's name, or "Workflow" when the window no longer has it */
+  name: string
+  /** Its shown status (the summary's own: 'waiting' only while it waits on others) */
+  status: RunStatus
+  /** "Running", "Queued", "Waiting", plus " · test" for a hand run with a test event */
+  word: string
+}
+
+const CARD_RUN_WORDS: Partial<Record<RunStatus, string>> = { queued: 'Queued', running: 'Running', waiting: 'Waiting' }
+
+/** The active workflow runs (Project.workflowRuns) on a worktree, by its server id, oldest first, for the hover card */
+export function rowWorkflowRuns(
+  runs: readonly WorkflowRunSummary[] | undefined,
+  workflows: readonly { id: string; name: string }[] | undefined,
+  worktreeId: string | undefined
+): CardWorkflowRun[] {
+  if (!runs || worktreeId === undefined) return []
+  return runs
+    .filter((r) => r.subject?.worktreeId === worktreeId && !r.endedAt)
+    .sort((a, b) => a.startedAt - b.startedAt)
+    .map((r) => ({
+      runId: r.id,
+      workflowId: r.workflowId,
+      name: workflows?.find((w) => w.id === r.workflowId)?.name ?? 'Workflow',
+      status: r.status,
+      word: `${CARD_RUN_WORDS[r.status] ?? r.status}${r.test ? ' · test' : ''}`
+    }))
 }

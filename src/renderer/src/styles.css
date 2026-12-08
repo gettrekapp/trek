@@ -655,6 +655,14 @@ button:disabled {
   color: var(--decision);
 }
 
+.wt-card-workflows {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border-strong);
+}
+
 .wt-card-sessions {
   display: flex;
   flex-direction: column;
