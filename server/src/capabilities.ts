@@ -98,7 +98,8 @@ export const STATIC_CAPABILITIES: readonly string[] = [
   CAPABILITY.agentInfo,
   CAPABILITY.listDirs,
   CAPABILITY.agentUsage,
-  CAPABILITY.worker
+  CAPABILITY.worker,
+  CAPABILITY.workerTools
 ]
 
 /**

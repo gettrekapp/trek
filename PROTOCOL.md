@@ -2824,6 +2824,18 @@ another URL (the same serverId) stays `incompatible` ("already attached as <name
 a worker's stored token (after `needs-auth`, with one newly minted on the worker) and reconnects with it;
 the answer is `null`, and an unknown worker is `NOT_FOUND`.
 
+**Agents on a worker (2a).** An agent in a hidden worker project keeps the worker's MCP URL and token. When the
+project was bound by a home that sent `homeTools` (and `homeInstructions`), the worker answers `initialize` with
+`homeInstructions` and `tools/list` with `homeTools`, and each `tools/call` becomes a
+`worker.toolCall {projectId, callId, tool, args}` event on the connection that bound the project. Home runs it on
+the home project as the session the agent names in `terminalId` (only a session of that worker's rows; another's is
+`FORBIDDEN`), and answers `worker.toolResult {projectId, callId, result | error: {code, message}}` (answer `null`),
+accepted only from the binding connection for an open call. Machine-local tools (`sim_*`, `get_stack`,
+`start_stack`, `stop_stack`, `read_stack_log`) answer "not available on worker servers yet". A call waits at most
+660 s (the longest tool wait, 600 s, plus a margin); a dropped binding connection fails open calls with
+`NOT_CONNECTED`, and later calls answer "the home server is not connected". Home sends `homeTools` only to a worker
+whose welcome lists `workerTools`. After 2a, tools naming a worker's worktree or session still answer `NOT_FOUND` (2b).
+
 **Model.** `Project.workers` (saved on home): `[{id, url, name, accepting}]`. Published only while
 `workers` is non-empty: `Project.workerStatus[workerId]` = `{state, message?, load?, unmatchedRepoIds?}`
 (`state`: `connecting`, `connected`, `offline`, `needs-auth`, `incompatible`) and `Project.homeLoad`

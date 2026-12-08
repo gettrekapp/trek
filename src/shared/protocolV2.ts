@@ -256,6 +256,8 @@ export const CAPABILITY = {
   agentUsage: 'agentUsage',
   /** Worker servers: `server.load`, `server.mintWorkerToken`, `worker.bind`, `project.attachWorker` / `detachWorker` / `reattachWorker` / `setWorker`, `worktree.create`'s `server`, `Worktree.server` rows */
   worker: 'worker',
+  /** Worker servers 2a: agents on this worker reach home's MCP over home's link (`worker.toolCall` / `worker.toolResult`) */
+  workerTools: 'workerTools',
   /** This is the machine's own local server (`trek-server start --local`): it takes any path the user picks */
   local: 'local',
   /** `server.listDirs` lists the folders inside a path on the server's machine (Add repository's folder browser) */
@@ -450,6 +452,21 @@ export const CAPABILITY = {
  * which agents' plugins are on). The worker keeps them in its hidden project, replaced on every bind.
  */
 export type WorkerSettings = Partial<ProjectSettings>
+
+/** A tool home's agents see, as `tools/list` gives it (worker servers 2a) */
+export interface BridgedToolWire {
+  name: string
+  description: string
+  inputSchema: Record<string, unknown>
+}
+
+/** worker → home event: an agent in the hidden project `projectId` called `tool` */
+export interface WorkerToolCallEventWire {
+  projectId: string
+  callId: string
+  tool: string
+  args: Record<string, unknown>
+}
 
 /** Close reasons for a refused pairing hello (sent with CLOSE_UNAUTHORIZED, 4003). */
 export const PAIRING_CLOSE_REASON = {
@@ -794,7 +811,9 @@ export interface MethodParamsV2 {
   'server.load': Record<string, never>
   'server.mintWorkerToken': { homeServerId: string; homeName: string }
   /** `settings`: home's project settings a worker's sessions start with (WorkerSettings); absent from an older home: none change */
-  'worker.bind': { homeServerId: string; homeProjectId: string; homeProjectName: string; repos: { repoId: string; origin: string | null }[]; settings?: WorkerSettings }
+  'worker.bind': { homeServerId: string; homeProjectId: string; homeProjectName: string; repos: { repoId: string; origin: string | null }[]; settings?: WorkerSettings; homeTools?: BridgedToolWire[]; homeInstructions?: string }
+  /** Worker servers 2a: home's answer to a `worker.toolCall` (capability `workerTools`) */
+  'worker.toolResult': { projectId: string; callId: string } & ({ result: unknown } | { error: { code: string; message: string } })
   /** The agents the server can launch; with `projectId`, Claude's command is that project's `claudeCommand` when it has one */
   'server.agents': { projectId?: string }
   /** An agent's models (capability `agentInfo`): its endpoint's (Local) or its static list; `projectId` reads that project's settings */
@@ -1036,6 +1055,7 @@ export interface MethodResultsV2 {
   'server.load': ServerLoad
   'server.mintWorkerToken': { token: string; name: string }
   'worker.bind': { projectId: string; repos: { homeRepoId: string; repoId: string | null }[] }
+  'worker.toolResult': null
   'server.agents': ServerAgents
   'agents.models': { models: AgentModel[] }
   'agents.usage': { agents: AgentUsageEntry[] }
@@ -1094,6 +1114,8 @@ export interface StatePatchPayload extends StatePatch {
 }
 
 export interface EventPayloadsV2 {
+  /** Worker servers 2a: an agent on this worker called a home tool (capability `workerTools`) */
+  'worker.toolCall': WorkerToolCallEventWire
   'pty.data': PtyDataEventWire
   'pty.exit': PtyExitEventWire
   /** 6a: an attached connection's `pty.resize` changed the pty's size; to every connection attached to it */
