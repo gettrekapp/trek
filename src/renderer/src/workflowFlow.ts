@@ -28,6 +28,8 @@ export type StepCardData = {
   status: StepStatus | null
   /** On a run's graph: what the step decided (`bug · 0.82`); absent elsewhere */
   result?: string
+  /** On a run's graph: how many times the step ran, when a loop brought the run back to it (2 or more); absent elsewhere */
+  runs?: number
 }
 
 export interface FlowNode {
@@ -112,6 +114,8 @@ export interface RunMarks {
   taken: Set<string>
   /** nodeId → what its last record decided (Decide steps that answered, Request decision steps answered or timed out) */
   result: Map<string, string>
+  /** nodeId → how many records it has: more than 1 when a loop brought the run back to it */
+  runs: Map<string, number>
 }
 
 /** A Decide step's outputs as its card says them: `bug · 0.82`; `no answer` for an invalid agent reply sent to low_confidence; null when it gave none */
@@ -132,8 +136,10 @@ function requestResult(outputs: Record<string, unknown> | undefined): string | n
 export function runMarks(run: Pick<WorkflowRun, 'snapshot' | 'steps'>): RunMarks {
   const status = new Map<string, StepStatus>()
   const result = new Map<string, string>()
+  const runs = new Map<string, number>()
   for (const s of run.steps) {
     status.set(s.nodeId, s.status)
+    runs.set(s.nodeId, (runs.get(s.nodeId) ?? 0) + 1)
     const text = s.kind === 'decide.ask' ? decisionResult(s.outputs) : s.kind === 'decide.request' ? requestResult(s.outputs) : null
     if (text !== null) result.set(s.nodeId, text)
     else result.delete(s.nodeId)
@@ -146,5 +152,5 @@ export function runMarks(run: Pick<WorkflowRun, 'snapshot' | 'steps'>): RunMarks
     const e = run.snapshot.edges.find((x) => x.from.node === a.nodeId && x.from.port === a.port && x.to.node === b.nodeId)
     if (e) taken.add(e.id)
   }
-  return { status, taken, result }
+  return { status, taken, result, runs }
 }

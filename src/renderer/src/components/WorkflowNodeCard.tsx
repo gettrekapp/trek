@@ -21,6 +21,11 @@ export function WorkflowNodeCard({ data, selected }: NodeProps<StepNode>): React
             ⚠ {data.errors}
           </span>
         )}
+        {data.runs !== undefined && data.runs > 1 && (
+          <span className="wf-node-runs" title={`Ran ${data.runs} times`} aria-label={`Ran ${data.runs} times`}>
+            ×{data.runs}
+          </span>
+        )}
         {data.status && <span className="wf-node-status">{STEP_STATUS_WORDS[data.status]}</span>}
       </div>
       <div className="wf-node-summary" title={data.summary}>
