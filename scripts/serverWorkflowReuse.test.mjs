@@ -10,6 +10,7 @@ import { ProjectState } from '../server/src/projects/state.ts'
 import { WorkflowRunStore } from '../server/src/workflows/runStore.ts'
 import { WorkflowEngine } from '../server/src/workflows/engine.ts'
 import { NODE_HANDLERS } from '../server/src/workflows/nodes.ts'
+import { findingsNote } from '../src/shared/workflows/findings.ts'
 
 const dirs = []
 test.after(() => { for (const d of dirs) rmSync(d, { recursive: true, force: true }) })
@@ -246,4 +247,179 @@ test('Close sessions: a close that fails fails the step with the count so far', 
   const done = await s.engine.settled('p1', r.id)
   assert.match(done.error, /^close: couldn't close .+: nope$/)
   assert.deepEqual(done.steps.find((x) => x.nodeId === 'close').outputs, { closed: 1 })
+})
+
+// ---- Review fixes ----
+
+/** Moves a session into another worktree (wt2) or, with `to` null, into the Global panel */
+const moveSession = (s, id, to) => s.projects.apply('p1', (d) => {
+  const repo = d.repositories[0]
+  if (!repo.worktrees.some((w) => w.id === 'wt2')) repo.worktrees.push({ id: 'wt2', name: 'y', path: '/y', branch: 'y', isMain: false, loaded: true, sessions: [] })
+  const all = [d.globalSessions, ...repo.worktrees.map((w) => w.sessions)]
+  const list = all.find((l) => l.some((x) => x.id === id))
+  const session = list.splice(list.findIndex((x) => x.id === id), 1)[0]
+  if (to === null) d.globalSessions.push(session)
+  else repo.worktrees.find((w) => w.id === to).sessions.push(session)
+})
+
+test('reuse: a pass that failed (an agent busy) and was continued past leaves the sessions to the pass after it', async () => {
+  const w = loop(two({ wait: false }))
+  w.nodes[1].onError = 'continue'
+  w.nodes[2].config.condition = 'steps.team.passes < 3'
+  const s = setup([w])
+  s.statuses.set('s2', 'done')
+  const r = await s.run()
+  await s.tick(60_000)
+  const second = await s.engine.settled('p1', r.id)
+  assert.deepEqual(teamPasses(second).map((x) => [x.status, x.error]), [['succeeded', undefined], ['failed', 'luffy is still working on its last pass']])
+  s.statuses.set('s1', 'done')
+  await s.tick(60_000)
+  const third = await s.engine.settled('p1', r.id)
+  assert.equal(s.started.length, 2, 'no new session')
+  assert.deepEqual(s.calls.map((c) => c.params.sessionId), ['s1', 's2'])
+  assert.deepEqual(teamPasses(third)[2].inputs.reused, ['luffy', 'nami'])
+})
+
+test('Start agent reuse: a failed pass in between leaves the session to the pass after it', async () => {
+  const w = loopOne({ prompt: 'Review', wait: false, reuse: true })
+  w.nodes[1].onError = 'continue'
+  w.nodes[2].config.condition = 'steps.team.passes < 3'
+  const s = setup([w])
+  const r = await s.run()
+  await s.tick(60_000)
+  await s.engine.settled('p1', r.id)
+  s.statuses.set('s1', 'done')
+  await s.tick(60_000)
+  const third = await s.engine.settled('p1', r.id)
+  assert.equal(s.started.length, 1)
+  assert.deepEqual(teamPasses(third).map((x) => [x.status, x.sessionId]), [['succeeded', 's1'], ['failed', undefined], ['succeeded', 's1']])
+})
+
+test('reuse: a session now in another worktree than the run\'s is not reused: a fresh one starts', async () => {
+  const s = setup([loop(two({ wait: false }))])
+  s.statuses.set('s1', 'done')
+  s.statuses.set('s2', 'done')
+  const r = await s.run()
+  moveSession(s, 's1', 'wt2')
+  await s.tick(60_000)
+  const run = await s.engine.settled('p1', r.id)
+  assert.deepEqual(s.started.map((p) => [p.prompt, p.worktreeId]), [['Review', 'wt1'], ['Plan', 'wt1'], ['Review', 'wt1']])
+  assert.deepEqual(s.calls.map((c) => c.params.sessionId), ['s2'])
+  assert.deepEqual(teamPasses(run)[1].outputs.agents, { luffy: { sessionId: 's3', status: 'started' }, nami: { sessionId: 's2', status: 'started' } })
+})
+
+test('reuse with where global: only a session still in the Global panel is reused', async () => {
+  const s = setup([loop(two({ wait: false, where: 'global' }))])
+  s.statuses.set('s1', 'done')
+  s.statuses.set('s2', 'done')
+  const r = await s.run()
+  assert.deepEqual(s.started.map((p) => p.worktreeId), [null, null])
+  moveSession(s, 's1', 'wt1')
+  await s.tick(60_000)
+  await s.engine.settled('p1', r.id)
+  assert.deepEqual(s.started.map((p) => p.worktreeId), [null, null, null])
+  assert.deepEqual(s.calls.map((c) => c.params.sessionId), ['s2'])
+})
+
+test('Start agent reuse: a session now in another worktree starts a fresh one', async () => {
+  const s = setup([loopOne({ prompt: 'Review', wait: false, reuse: true })])
+  s.statuses.set('s1', 'done')
+  const r = await s.run()
+  moveSession(s, 's1', 'wt2')
+  await s.tick(60_000)
+  const run = await s.engine.settled('p1', r.id)
+  assert.deepEqual([s.started.length, s.calls.length, teamPasses(run)[1].sessionId], [2, 0, 's2'])
+})
+
+test('reuse: a complete session is reused, even with an open decision; a done one with an open decision is busy', async () => {
+  const s = setup([loop(two({ wait: false }))])
+  s.statuses.set('s1', { status: 'complete', running: true, decision: true })
+  s.statuses.set('s2', 'complete')
+  const r = await s.run()
+  await s.tick(60_000)
+  const run = await s.engine.settled('p1', r.id)
+  assert.equal(run.status, 'succeeded', run.error)
+  assert.deepEqual(s.calls.map((c) => c.params.sessionId), ['s1', 's2'])
+
+  const b = setup([loop(two({ wait: false }))])
+  b.statuses.set('s1', 'done')
+  b.statuses.set('s2', { status: 'done', running: true, decision: true })
+  const rb = await b.run()
+  await b.tick(60_000)
+  const ended = await b.engine.settled('p1', rb.id)
+  assert.deepEqual([ended.error, b.calls.length, b.started.length], ['team: nami is still working on its last pass', 0, 2])
+})
+
+test('reuse: the findings note follows the reusePrompt when a later Work through findings reads the step', async () => {
+  const w = loop(two({ wait: false, reusePrompt: 'Again' }))
+  w.nodes.push(node('fix', 'action.workFindings', { from: ['team'], where: 'new', prompt: 'Fix {{ finding.title }}' }))
+  w.edges = w.edges.map((e) => (e.from.node === 'again' && e.from.port === 'false' ? edge('again', 'false', 'fix') : e))
+  w.edges.push(edge('fix', 'next', 'end'))
+  const s = setup([w])
+  s.statuses.set('s1', 'done')
+  s.statuses.set('s2', 'done')
+  const r = await s.run()
+  await s.tick(60_000)
+  const run = await s.engine.settled('p1', r.id)
+  assert.equal(run.status, 'succeeded', run.error)
+  const text = `Again\n\n${findingsNote('Ship')}`
+  assert.deepEqual(s.calls.map((c) => c.params.text), [text, text])
+  assert.equal(teamPasses(run)[1].inputs.agents.luffy.prompt, text)
+})
+
+test("reuse: a prompt that fails fails the step with the agents handled before it on its record", async () => {
+  const s = setup([loop(two({ wait: false }))])
+  s.statuses.set('s1', 'done')
+  s.statuses.set('s2', 'done')
+  const realCall = s.env.call
+  s.env.call = async (p, method, params) => { if (method === 'session.sendPrompt' && params.sessionId === 's2') throw new Error('nope'); return realCall(p, method, params) }
+  const r = await s.run()
+  await s.tick(60_000)
+  const ended = await s.engine.settled('p1', r.id)
+  assert.equal(ended.error, "team: couldn't prompt nami: nope")
+  assert.deepEqual(teamPasses(ended)[1].outputs, { agents: { luffy: { sessionId: 's1', status: 'started' } } })
+})
+
+test("Start agent reuse: a prompt that fails is the step's error", async () => {
+  const s = setup([loopOne({ prompt: 'Review', wait: false, reuse: true })])
+  s.statuses.set('s1', 'done')
+  s.env.call = async () => { throw new Error('nope') }
+  const r = await s.run()
+  await s.tick(60_000)
+  assert.equal((await s.engine.settled('p1', r.id)).error, "team: couldn't prompt the agent: nope")
+})
+
+test('Close sessions: a session the close finds gone (NOT_FOUND) is skipped, not counted', async () => {
+  const w = line([node('team', 'action.startAgents', two({ reuse: false })), node('close', 'action.closeSessions', { from: ['team'] })])
+  const s = setup([w])
+  const realCall = s.env.call
+  s.env.call = async (p, method, params) => {
+    if (method === 'session.close' && params.sessionId === 's1') throw Object.assign(new Error('No session with id "s1"'), { code: 'NOT_FOUND' })
+    return realCall(p, method, params)
+  }
+  const r = await s.run()
+  settle(s, ['s1', 's2'])
+  const done = await s.engine.settled('p1', r.id)
+  assert.equal(done.status, 'succeeded', done.error)
+  assert.deepEqual(done.steps.find((x) => x.nodeId === 'close').outputs, { closed: 1 })
+  assert.deepEqual(s.calls.filter((c) => c.method === 'session.close').map((c) => c.params.sessionId), ['s2'])
+})
+
+test("Close sessions closes a Work through findings fixer's session with the agents'", async () => {
+  const w = line([
+    node('team', 'action.startAgents', two({ reuse: false })),
+    node('fix', 'action.workFindings', { from: ['team'], where: 'new', prompt: 'Fix {{ finding.title }}', severities: ['critical'] }),
+    node('close', 'action.closeSessions', { from: ['team', 'fix'] })
+  ])
+  const s = setup([w])
+  const r = await s.run()
+  assert.equal(s.engine.reportFinding('p1', r.id, 'team', 's1', { severity: 'critical', title: 'SQL' }).ok, true)
+  await settleAndMove(s, r, ['s1', 's2'])
+  assert.equal(s.started[2].prompt.startsWith('Fix SQL'), true)
+  s.statuses.set('s3', 'done')
+  s.engine.onSessionStatus('p1', 's3', 'done')
+  const done = await s.engine.settled('p1', r.id)
+  assert.equal(done.status, 'succeeded', done.error)
+  assert.deepEqual(s.calls.filter((c) => c.method === 'session.close').map((c) => c.params.sessionId), ['s1', 's2', 's3'])
+  assert.deepEqual(done.steps.find((x) => x.nodeId === 'close').outputs, { closed: 3 })
 })
