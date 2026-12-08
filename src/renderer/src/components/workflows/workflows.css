@@ -78,6 +78,8 @@ button.wf-problem-item:hover { background: var(--bg-lighter); }
   .wf-edit .wf-palette { grid-column: 1 / -1; flex: none; }
   /* cqi, not %: in the grid's auto column a percentage would be of the panel's own track */
   .wf-side { max-width: 60cqi; }
+  /* Runs mode stays a flex row at this width, where a percentage is of the row: the run canvas keeps its minimum */
+  .wf-run > .wf-side { max-width: calc(100% - 320px); }
   /* Its flex-basis no longer applies */
   .wf-side-rail { width: 22px; }
   .wf-canvas .react-flow__minimap { display: none; }
@@ -88,6 +90,7 @@ button.wf-problem-item:hover { background: var(--bg-lighter); }
   /* Placed in the canvas's row, so they cover the canvas and not the palette above it */
   .wf-side, .wf-side-rail { grid-row: 2; grid-column: 1; }
   .wf-side { position: absolute; top: 0; right: 0; bottom: 0; z-index: 5; max-width: 90%; box-shadow: -8px 0 24px rgb(0 0 0 / 0.35); }
+  .wf-run > .wf-side { max-width: 90%; }
   .wf-side-rail { position: absolute; top: 0; right: 0; z-index: 5; height: 28px; }
   .wf-toolbar { flex-wrap: wrap; }
 }
