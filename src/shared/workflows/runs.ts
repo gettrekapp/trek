@@ -13,19 +13,21 @@ const STARTED_BY: Record<RunBy, string> = {
   pr: 'Started by a PR event',
   task: 'Started from a task',
   ticket: 'Started by a ticket status change',
-  automation: 'Started by an automation'
+  automation: 'Started by an automation',
+  workflow: 'Started by another workflow'
 }
 
 /**
  * Who or what started a run, " (test)" for a hand run with a test event: a summary's `by`/`test`, or a full
  * run's trigger; a full run an agent started over MCP names its session when the call did (W4a)
  */
-export function startedByText(r: Pick<WorkflowRunSummary, 'by' | 'test'> | Pick<WorkflowRun, 'trigger' | 'startedBy'>): string {
+export function startedByText(r: Pick<WorkflowRunSummary, 'by' | 'test'> | (Pick<WorkflowRun, 'trigger' | 'startedBy'> & Partial<Pick<WorkflowRun, 'startedByRun'>>)): string {
   const by = 'trigger' in r ? r.trigger.by : r.by
   // Runs stored before W3a have no trigger.test: only `true` is a test
   const test = 'trigger' in r ? r.trigger.test === true : r.test === true
   const session = 'trigger' in r && by === 'mcp' ? r.startedBy?.sessionTitle : undefined
-  const words = session ? `Started by ${session} (agent)` : (STARTED_BY[by] ?? `Started by ${String(by)}`)
+  const parent = 'trigger' in r && by === 'workflow' ? r.startedByRun?.workflowName : undefined
+  const words = session ? `Started by ${session} (agent)` : parent ? `Started by ${parent} (workflow)` : (STARTED_BY[by] ?? `Started by ${String(by)}`)
   return `${words}${test ? ' (test)' : ''}`
 }
 

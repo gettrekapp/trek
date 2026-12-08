@@ -4,7 +4,7 @@
 import type { NodeKind } from '../model/workflows.ts'
 import {
   AGENT_WHERE, DECIDE_DEFAULT_THRESHOLD, FINDING_SEVERITIES, MAX_NODE_CONFIG, MAX_WORKFLOWS, MAX_WORKFLOW_EDGES, MAX_WORKFLOW_INPUTS,
-  DECIDE_LIMITS, MAX_DECIDE_STATE, MAX_PR_COMMENT, MAX_REQUEST_LABEL, MAX_TICKET_STATUS, MAX_TICKET_TRIGGER_STATUSES, MAX_WORKFLOW_DESCRIPTION, MAX_WORKFLOW_NAME,
+  DECIDE_LIMITS, MAX_DECIDE_STATE, MAX_PR_COMMENT, MAX_REQUEST_LABEL, MAX_TICKET_ASSIGNEE, MAX_TICKET_STATUS, MAX_TICKET_TRIGGER_STATUSES, MAX_WORKFLOW_DESCRIPTION, MAX_WORKFLOW_NAME,
   MAX_WORKFLOW_NODES, DECIDE_RESERVED_KEYS, PR_TRIGGER_EVENTS, REQUEST_LIMITS, REQUEST_RESERVED_KEYS, REQUEST_TIMEOUT_LIMITS, START_AGENTS_LIMITS, WORK_FINDINGS_DEFAULT_SEVERITIES, QUICK_BUTTON_WHERE, WORK_FINDINGS_WHERE
 } from '../model/workflows.ts'
 
@@ -242,6 +242,14 @@ export const STEP_DOCS: Record<NodeKind, NodeDoc> = {
     fields: [field('status', 'string', true, `A status name exactly as the provider has it, at most ${MAX_TICKET_STATUS} characters; not a template`)],
     example: { status: 'In Review' }
   },
+  'action.setTicketAssignee': {
+    summary: "Sets the linked ticket's assignee in the ticket provider: me (the provider's signed-in user), nobody, or a person.",
+    fields: [
+      field('assignee', 'string', true, "me: the ticket provider's own signed-in user (Linear: the API key's user); nobody: unassigns; person: the person field", ['me', 'nobody', 'person']),
+      field('person', 'template', false, `With assignee person: a name or email, at most ${MAX_TICKET_ASSIGNEE} characters, matched (case ignored, a leading @ dropped) against the ticket's team by email, then display name, then name. Outputs: assignee, previous (names, '' for nobody), changed`)
+    ],
+    example: { assignee: 'me' }
+  },
   'action.commentOnPr': {
     summary: 'Posts a comment on the linked pull request (needs a PR provider that can write).',
     fields: [field('body', 'template', true, `The comment, at most ${MAX_PR_COMMENT} characters`)],
@@ -274,6 +282,16 @@ export const STEP_DOCS: Record<NodeKind, NodeDoc> = {
     summary: "Reads a short text aloud in the user's Trek windows (needs a voice plugin key).",
     fields: [field('text', 'template', true, 'What to say')],
     example: { text: 'The review of {{ worktree.branch }} is done' }
+  },
+  'action.runWorkflow': {
+    summary: "Starts another Run by hand workflow of the project; with wait, waits until it ends. status: started or queued, or with wait succeeded, failed, cancelled; a time limit fails the step (timedOut).",
+    fields: [
+      field('workflowId', 'string', true, 'A Run by hand workflow id from project.workflows; not this workflow, and not one already running in this chain of starts'),
+      field('inputs', 'object of template, number or boolean', false, "Values for that workflow's inputs, by key: text is a template, read as the input's type when the step runs; every required input needs one"),
+      field('wait', 'boolean', false, 'true: the step waits until the run it started ends (or its time limit); false or absent: it goes on at once'),
+      TIMEOUT(1440, 60)
+    ],
+    example: { workflowId: 'review-ticket', inputs: { focus: '{{ worktree.branch }}' }, wait: true }
   },
   'decide.ask': {
     summary: 'An AI picks an option from the run\'s state; goes on by the port named after its key (yes or no in yesno mode), or low_confidence (optional) below the threshold.',

@@ -39,6 +39,10 @@ export function describeParts(e: HistoryEvent): HistoryPart[] {
     case 'ticket.status':
       if (to && from) return ['Set the ticket to ', to, ' (was ', from, ')']
       return to ? ['Set the ticket to ', to] : ['Set the ticket status']
+    case 'ticket.assignee':
+      if (to && from) return ['Assigned the ticket to ', to, ' (was ', from, ')']
+      if (to) return ['Assigned the ticket to ', to]
+      return from ? ['Unassigned the ticket (was ', from, ')'] : ['Unassigned the ticket']
     case 'pr.comment':
       return to ? ['Commented on the PR: ', to] : ['Commented on the PR']
     case 'prWatch.on':

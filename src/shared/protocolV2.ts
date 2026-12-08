@@ -411,6 +411,8 @@ export const CAPABILITY = {
    * pr (also the plugin contract's optional TicketDetails url / branchName / pullRequests)
    */
   workflowReadTicket: 'workflowReadTicket',
+  /** Workflows' Set ticket assignee: the `action.setTicketAssignee` node kind and the `ticket.assignee` history kind */
+  workflowTicketAssignee: 'workflowTicketAssignee',
   /** Approve each step: `settings.stepApproval`, `workflow.run`'s `stepApproval`, `WorkflowRun.stepApproval`, the decision wait's `gate` and `StepRecord.approval` */
   workflowStepApproval: 'workflowStepApproval',
   /**
@@ -422,6 +424,8 @@ export const CAPABILITY = {
   automationWorkflows: 'automationWorkflows',
   /** The edit canvas's board: `Workflow.notes` and `Workflow.frames`, kept by `workflow.save` (left out: the stored ones) */
   workflowBoard: 'workflowBoard',
+  /** Run workflow steps (`action.runWorkflow`, the `run` wait, `WorkflowRun.startedByRun`, `trigger.by` `workflow`) */
+  workflowSubruns: 'workflowSubruns',
   /**
    * Stack slots: `stack.usage`, the `maxRunningStacks` setting, the `action.startStack` / `action.stopStack` node kinds,
    * the `stackSlot` wait and `WorkflowRun.stacks`; MCP start_stack refuses at the limit

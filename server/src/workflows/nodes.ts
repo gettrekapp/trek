@@ -4,7 +4,8 @@
 import type { Project } from '../../../src/shared/model/types'
 import type { HistoryValue } from '../../../src/shared/model/history.ts'
 import type { DecisionRecord, NodeKind, QuickButtonWhere, RunPrimary, RunStack, RunSubject, StepRecord, TicketStatuses, WaitCondition, WorkflowNode, WorkflowRun } from '../../../src/shared/model/workflows.ts'
-import { DECIDE_DEFAULT_THRESHOLD, MAX_PR_COMMENT, PR_COMMENT_HISTORY_CHARS } from '../../../src/shared/model/workflows.ts'
+import { DECIDE_DEFAULT_THRESHOLD, MAX_PR_COMMENT, MAX_TICKET_ASSIGNEE, PR_COMMENT_HISTORY_CHARS } from '../../../src/shared/model/workflows.ts'
+import type { TicketAssigneeTarget } from '../../../src/shared/plugins/server.ts'
 import { evalExpr } from '../../../src/shared/workflows/expr.ts'
 import { renderShellCommand, renderTemplate } from '../../../src/shared/workflows/template.ts'
 import { subjectWorktree } from './values.ts'
@@ -17,6 +18,7 @@ import { JEV_NEEDS_KEY, afterJevFailed, agentPrompt, agentRetryPrompt, decideSta
 import { DEFAULT_AGENT_ID } from '../../../src/shared/plugins/agents.ts'
 import type { DecisionReply, DecisionRequest } from '../../../src/shared/plugins/decisions.ts'
 import { spokenText } from '../../../src/shared/plugins/speech.ts'
+import { childInputs } from '../../../src/shared/workflows/subruns.ts'
 import { withTimeout } from './ticketWrites.ts'
 import { findingsReaders, type PrRemote, type TicketRead } from '../../../src/shared/workflows/reads.ts'
 import { stackSlotFree, stackState, stackUrls, type StackUsage } from '../../../src/shared/stacks.ts'
@@ -96,6 +98,8 @@ export interface WorkflowEnv {
     statuses(projectId: string, signal?: AbortSignal): Promise<TicketStatuses>
     /** Sets the ticket's status by name, in the ticket's own team; the status before and after */
     setStatus(projectId: string, ticketId: string, status: string, signal?: AbortSignal): Promise<{ previous: string; status: string; changed: boolean }>
+    /** Sets the ticket's assignee (me, nobody or a person by name or email); the names before and after, '' for nobody */
+    setAssignee?(projectId: string, ticketId: string, to: TicketAssigneeTarget, signal?: AbortSignal): Promise<{ previous: string; assignee: string; changed: boolean }>
   }
   /** Pull request writes (W3b), through the PR provider on in the project that owns the link */
   prs: {
@@ -123,7 +127,7 @@ export interface WorkflowEnv {
 export interface WorktreeEntry {
   repoId: string
   branch: string
-  kind: 'ticket.status' | 'pr.comment'
+  kind: 'ticket.status' | 'ticket.assignee' | 'pr.comment'
   from?: HistoryValue
   to?: HistoryValue
 }
@@ -187,6 +191,8 @@ export type WaitEvent =
    * for an agent (W4a), whose session and reason `answeredBy` keeps on the step
    */
   | { kind: 'decision'; key: string; by: string; answeredBy?: StepRecord['answeredBy'] }
+  /** Run workflow: the run it started ended (`status`, its `error`), or (`gone`) it is no longer in the store */
+  | { kind: 'run'; status: 'succeeded' | 'failed' | 'cancelled' | 'gone'; error?: string }
 
 /**
  * W6b: a Promote step woken from its primary wait, or (stack slots) a Start stack from its stackSlot wait: its place in
@@ -252,6 +258,8 @@ export interface NodeRunContext {
   woken?: PrimaryTurn
   /** W7a: in a resume, the wait the step left (the engine has already taken it off the run): a `sessions` wait's `settled` */
   wait?: WaitCondition
+  /** Run workflow: starts another workflow's run as this run's child (WorkflowEngine.startChild); absent in a resume */
+  subruns?: { start(workflowId: string, inputs: Record<string, unknown>): Pick<WorkflowRun, 'id' | 'status'> }
 }
 
 export interface NodeHandler {
@@ -754,6 +762,38 @@ const setTicketStatus: NodeHandler = {
   }
 }
 
+/**
+ * Set ticket assignee: the subject worktree's linked ticket gets assigned to the provider's own user (`me`), nobody, or
+ * a person by name or email (a template, rendered and trimmed when the step runs). A change is a `ticket.assignee`
+ * history line; assigning whoever it already has records nothing. Never retried, as Set ticket status.
+ */
+const setTicketAssignee: NodeHandler = {
+  run: async (ctx) => {
+    const { repoId, branch, ticket } = branchOf(ctx)
+    if (!ticket) throw new StepError('this worktree has no linked ticket')
+    const set = ctx.env.tickets.setAssignee
+    if (!set) throw new StepError("this server can't set assignees")
+    const kind = str(ctx.node.config.assignee)
+    let to: TicketAssigneeTarget
+    if (kind === 'me' || kind === 'nobody') to = { to: kind }
+    else if (kind === 'person') {
+      const person = nonEmpty(renderTemplate(str(ctx.node.config.person), ctx.values).trim(), 'Person')
+      if (chars(person) > MAX_TICKET_ASSIGNEE) throw new StepError(`Person is longer than ${MAX_TICKET_ASSIGNEE} characters in this run`)
+      to = { to: 'person', person }
+    } else throw new StepError('Assign to must be me, nobody or person')
+    const r = await set(ctx.project.id, ticket, to, ctx.signal)
+    if (r.changed) {
+      ctx.env.recordWorktree(
+        ctx.project.id,
+        { repoId, branch, kind: 'ticket.assignee', ...(r.previous ? { from: { text: r.previous } } : {}), ...(r.assignee ? { to: { text: r.assignee } } : {}) },
+        reasonOf(ctx)
+      )
+    }
+    const inputs = to.to === 'person' ? { ticket, assignee: 'person', person: to.person } : { ticket, assignee: to.to }
+    return { port: 'next', inputs, outputs: { assignee: r.assignee, previous: r.previous, changed: r.changed } }
+  }
+}
+
 /** W6a: how long a Speak step waits for its speech (synthesis included); over the voice plugin's own 30 s request timeout, so the provider's wins */
 export const SPEAK_TIMEOUT_MS = 35_000
 
@@ -1142,6 +1182,54 @@ async function decide(ctx: NodeRunContext): Promise<NodeResult> {
   return leave(answer, 'jev', (low) => ({ provider: 'jev', ...(answer.probabilities ? { probabilities: answer.probabilities } : {}), usage, lowConfidence: low, state }))
 }
 
+/** Why a Run workflow step with Wait refuses to start while its run holds a main checkout (the child's Promote would wait on its parent) */
+export const RUN_WORKFLOW_HELD = "Return from primary first: the workflow it starts can't promote while this run holds the main checkout"
+
+/**
+ * Run workflow (PROTOCOL.md "Run workflow"): the target is read when the step runs (a gone one fails it), its inputs
+ * rendered and read by their types, and the engine starts its run on this run's worktree (its concurrency, chain guard
+ * and checks apply; a refusal fails the step). Without wait: next at once (started, or queued). With wait: a `run` wait
+ * the engine settles when the child ends; a time limit that runs out fails the step (timedOut)
+ */
+const runWorkflow: NodeHandler = {
+  run: async (ctx) => {
+    const c = ctx.node.config
+    const workflowId = str(c.workflowId)
+    const target = (ctx.project.workflows ?? []).find((w) => w.id === workflowId)
+    if (!target) throw new StepError("the workflow it starts isn't in this project any more")
+    if (c.wait === true && ctx.run.primary) throw new StepError(RUN_WORKFLOW_HELD)
+    if (!ctx.subruns) throw new StepError("this step can't start a workflow here")
+    let inputs: Record<string, unknown>
+    try {
+      inputs = childInputs(target.inputs, c.inputs, (t) => renderTemplate(t, ctx.values))
+    } catch (err) {
+      throw new StepError(messageOf(err))
+    }
+    let child: Pick<WorkflowRun, 'id' | 'status'>
+    try {
+      child = ctx.subruns.start(workflowId, inputs)
+    } catch (err) {
+      throw new StepError(`couldn't start ${target.name}: ${messageOf(err)}`)
+    }
+    const stepInputs = { workflowId, workflowName: target.name, inputs }
+    const outputs = { runId: child.id, status: child.status === 'queued' ? 'queued' : 'started', error: null }
+    if (c.wait !== true) return { port: 'next', inputs: stepInputs, outputs }
+    const timeoutAt = ctx.env.now() + minutes(c.timeoutMinutes, 60) * 60_000
+    return { wait: { kind: 'run', runId: child.id, timeoutAt }, inputs: stepInputs, outputs }
+  },
+  resume: (ctx, event) => {
+    const prev = ctx.run.steps?.findLast((s) => s.nodeId === ctx.node.id)?.outputs
+    const runId = typeof prev?.runId === 'string' ? prev.runId : null
+    if (event.kind === 'timeout') {
+      const n = minutes(ctx.node.config.timeoutMinutes, 60)
+      throw new StepError(`the workflow run didn't finish within ${n} ${n === 1 ? 'minute' : 'minutes'}`, { runId, status: 'timedOut', error: null })
+    }
+    if (event.kind !== 'run') throw new StepError('internal error: Run workflow resumed by something else')
+    if (event.status === 'gone') throw new StepError('the workflow run it started is gone', { runId, status: 'failed', error: null })
+    return { port: 'next', outputs: { runId, status: event.status, error: event.error ?? null } }
+  }
+}
+
 /** A Create worktree step's folder: the branch's last part; a bare number (pr/8) or none keeps the whole branch, / as - */
 export function worktreeFolderName(branch: string): string {
   const leaf = branch.split('/').filter(Boolean).at(-1) ?? ''
@@ -1355,11 +1443,13 @@ export const NODE_HANDLERS: Record<NodeKind, NodeHandler> = {
     }
   },
   'action.setTicketStatus': setTicketStatus,
+  'action.setTicketAssignee': setTicketAssignee,
   'action.commentOnPr': commentOnPr,
   'action.quickButton': runQuickButton,
   'action.customTags': customTags,
   'action.speak': speakHandler(),
   'action.promote': promoteStep,
+  'action.runWorkflow': runWorkflow,
   'action.returnFromPrimary': returnFromPrimary,
   'action.startStack': startStack,
   'action.stopStack': stopStack,

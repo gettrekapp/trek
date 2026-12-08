@@ -4,7 +4,7 @@
 // id or the link, and turns a provider's failure into a step error's text. Shared by the workflow env
 // (env.ts) and `workflow.ticketStatuses`.
 import type { TicketSearchProvider, TicketStatuses } from '../../../src/shared/model/workflows.ts'
-import type { TicketDetails, TicketWriter } from '../../../src/shared/plugins/server.ts'
+import type { TicketAssigneeTarget, TicketDetails, TicketWriter } from '../../../src/shared/plugins/server.ts'
 import { prOwner, safeParse } from '../../../src/shared/plugins/pullRequests.ts'
 import { ticketOwner, ticketView } from '../../../src/shared/tickets.ts'
 import { prRemote, ticketRead, type PrRemote, type TicketRead } from '../../../src/shared/workflows/reads.ts'
@@ -101,6 +101,32 @@ export async function setTicketStatus(
     status: typeof r?.status === 'string' && r.status !== '' ? r.status : status,
     changed: r?.changed === true
   }
+}
+
+/** Sets the ticket's assignee (me, nobody or a person) through its provider's writer; rejects with the step error's text */
+export async function setTicketAssignee(
+  ctx: WritesContext,
+  projectId: string,
+  ticketId: string,
+  to: TicketAssigneeTarget,
+  signal?: AbortSignal
+): Promise<{ previous: string; assignee: string; changed: boolean }> {
+  // The first owning provider decides, as for Set ticket status
+  const provider = ticketOwner(ctx.plugins?.ticketProviders(projectId) ?? [], ticketId)
+  if (!provider) throw new Error(`no ticket provider knows ${ticketId}`)
+  const label = nameOf(ctx, provider.id)
+  const writer = writerOf(ctx, projectId, provider.id)
+  const set = writer?.setAssignee
+  if (!writer || typeof set !== 'function') throw new Error(`${label} can't set assignees yet`)
+  let r: Awaited<ReturnType<NonNullable<TicketWriter['setAssignee']>>>
+  try {
+    r = await set.call(writer, ticketId, to, signal)
+  } catch (err) {
+    if (signal?.aborted) throw err // a cancel stays a cancel
+    throw new Error(writeFailure(err, label))
+  }
+  const previous = typeof r?.previous === 'string' ? r.previous : ''
+  return { previous, assignee: typeof r?.assignee === 'string' ? r.assignee : '', changed: r?.changed === true }
 }
 
 /** Posts `body` on the pull request at `url` through the PR provider that owns it; rejects with the step error's text */

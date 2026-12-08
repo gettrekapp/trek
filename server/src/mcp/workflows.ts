@@ -29,7 +29,7 @@ export const MAX_RUN_ITEMS = 100
 export const DEFAULT_LISTED_RUNS = 20
 export const MAX_LISTED_RUNS = 100
 /** Runs run_workflow's loop guard walks up from the caller (its run, the run that started that run's session, …) */
-export const MAX_RUN_CHAIN = 10
+export { MAX_RUN_CHAIN } from '../../../src/shared/model/workflows.ts'
 
 /** How run_workflow's refusal names an event trigger (W4a: an MCP run is a Run by hand one) */
 export const TRIGGER_WORDS: Record<Exclude<TriggerKind, 'trigger.manual'>, string> = {
@@ -64,10 +64,10 @@ export function resolveWorkflow(project: Project, ref: unknown): Workflow {
  * `problems` names the project's references too (W6a: a deleted quick button or session type), as a save and the
  * editor do; `runnable` doesn't, as starting a run doesn't (the step naming one fails when it runs).
  */
-export function describeWorkflow(w: Workflow, settings: Project['settings']) {
+export function describeWorkflow(w: Workflow, settings: Project['settings'], workflows?: readonly Workflow[]) {
   const trigger = triggerOf(w)
   const graphErrors = validateWorkflow(w).filter((p) => p.severity === 'error')
-  const refErrors = referenceProblems(w.nodes, workflowRefsOf(settings)).filter((p) => p.severity === 'error')
+  const refErrors = referenceProblems(w.nodes, workflowRefsOf({ ...settings, ...(workflows ? { workflows } : {}) }), w.id).filter((p) => p.severity === 'error')
   const problems = [...graphErrors, ...refErrors].map((p) => (p.nodeId ? `${p.nodeId}: ${p.message}` : p.message))
   return {
     id: w.id,
@@ -203,6 +203,7 @@ export function describeRun(project: Project, run: WorkflowRun) {
     ...runSummary(project, run),
     inputs: cutStrings(run.inputs),
     ...(run.startedBy ? { startedBy: callerOf(run.startedBy) } : {}),
+    ...(run.startedByRun ? { startedByRun: { ...run.startedByRun } } : {}),
     ...(run.cancelledBy ? { cancelledBy: callerOf(run.cancelledBy) } : {}),
     // W6b: the main checkout the run holds (promoting while its Promote is still moving the branch there), and what the
     // server did for it outside its steps

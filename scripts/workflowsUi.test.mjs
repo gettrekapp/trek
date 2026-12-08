@@ -1029,3 +1029,22 @@ test('draftFromWorkflow and duplicateDraft carry notes and frames', () => {
   assert.equal('frames' in draftFromWorkflow(w), false)
   assert.deepEqual(duplicateDraft(w, ['A']).notes, [note])
 })
+
+test('nodeSummary: Set ticket assignee names who', () => {
+  const n = (config) => nodeSummary({ id: 'assign1', kind: 'action.setTicketAssignee', position: { x: 0, y: 0 }, config })
+  assert.equal(n({ assignee: 'me' }), 'Assign to me')
+  assert.equal(n({}), 'Assign to me')
+  assert.equal(n({ assignee: 'nobody' }), 'Unassign the ticket')
+  assert.equal(n({ assignee: 'person', person: '{{ inputs.who }}' }), 'Assign to {{ inputs.who }}')
+  assert.equal(n({ assignee: 'person', person: '' }), 'No person yet')
+})
+
+test('nodeSummary: Run workflow names its target and whether it waits', () => {
+  const n = (config) => ({ id: 'x', kind: 'action.runWorkflow', position: { x: 0, y: 0 }, config })
+  const review = { id: 'w2', name: 'Review', inputs: [], nodes: [{ kind: 'trigger.manual', config: {} }] }
+  const refs = workflowRefsOf({ workflows: [review] })
+  assert.equal(nodeSummary(n({ workflowId: 'w2', wait: true }), refs), 'Runs Review · waits')
+  assert.equal(nodeSummary(n({ workflowId: 'w2' }), refs), 'Runs Review')
+  assert.equal(nodeSummary(n({ workflowId: 'nope' }), refs), "Runs a workflow that's gone")
+  assert.equal(nodeSummary(n({}), refs), 'No workflow yet')
+})

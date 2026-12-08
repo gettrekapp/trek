@@ -93,10 +93,10 @@ function Workspace({ workflow, offline, visible, mode, onMode, busy, focusName, 
   // only this window knows: whether Jev and the chosen agents can answer (decideProblems). The server doesn't
   // check those: it doesn't refuse the switch for them, and the step fails when it runs instead.
   const problems = useMemo(() => {
-    const draft = { inputs: workflow.inputs, ...state.graph }
+    const draft = { id: workflow.id, inputs: workflow.inputs, ...state.graph }
     const own = validateWorkflow(draft, refs)
     return decide ? [...own, ...decideProblems(draft, decide)] : own
-  }, [workflow.inputs, state.graph, decide, refs])
+  }, [workflow.id, workflow.inputs, state.graph, decide, refs])
   const flow = useReactFlow()
   const canvasRef = useRef<HTMLDivElement>(null)
   const editRef = useRef<HTMLDivElement>(null)
@@ -123,10 +123,12 @@ function Workspace({ workflow, offline, visible, mode, onMode, busy, focusName, 
   const findingsOn = features.workflowFindings
   const readTicketOn = features.workflowReadTicket
   const reuseOn = features.workflowSessionReuse
+  const assigneeOn = features.workflowTicketAssignee
+  const subrunsOn = features.workflowSubruns
   const stacksOn = features.stackLimit
   const groups = useMemo(
-    () => paletteGroups(decideOn, requestOn, triggersOn, writesOn, ticketOn, trekOn, primaryOn, agentsOn, findingsOn, readTicketOn, reuseOn, stacksOn),
-    [decideOn, requestOn, triggersOn, writesOn, ticketOn, trekOn, primaryOn, agentsOn, findingsOn, readTicketOn, reuseOn, stacksOn]
+    () => paletteGroups(decideOn, requestOn, triggersOn, writesOn, ticketOn, trekOn, primaryOn, agentsOn, findingsOn, readTicketOn, reuseOn, assigneeOn, subrunsOn, stacksOn),
+    [decideOn, requestOn, triggersOn, writesOn, ticketOn, trekOn, primaryOn, agentsOn, findingsOn, readTicketOn, reuseOn, assigneeOn, subrunsOn, stacksOn]
   )
   const [quickAdd, setQuickAdd] = useState<{ at: Spot; left: number; top: number } | null>(null)
   const editing = mode === 'edit'

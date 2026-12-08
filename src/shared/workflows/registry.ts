@@ -2,8 +2,8 @@
 // the server's engine and validation and by the canvas, so the two always agree.
 import type { DecideOption, NodeKind, PrTriggerEvent, PropertyType, RequestOption, TriggerKind, WorkflowNode, WorkflowProblem } from '../model/workflows.ts'
 import {
-  AGENT_KEY_RE, AGENT_WHERE, DECIDE_KEY_RE, DECIDE_LIMITS, DECIDE_RESERVED_KEYS, FINDING_SEVERITIES, MAX_DECIDE_STATE, MAX_PR_COMMENT, MAX_REQUEST_LABEL, MAX_TICKET_STATUS, MAX_TICKET_TRIGGER_STATUSES,
-  PR_TRIGGER_EVENTS, QUICK_BUTTON_WHERE, REQUEST_LIMITS, REQUEST_RESERVED_KEYS, REQUEST_TIMEOUT_LIMITS, START_AGENTS_LIMITS, TRIGGER_KINDS,
+  AGENT_KEY_RE, AGENT_WHERE, DECIDE_KEY_RE, DECIDE_LIMITS, DECIDE_RESERVED_KEYS, FINDING_SEVERITIES, MAX_DECIDE_STATE, MAX_PR_COMMENT, MAX_REQUEST_LABEL, MAX_TICKET_ASSIGNEE, MAX_TICKET_STATUS, MAX_TICKET_TRIGGER_STATUSES,
+  PR_TRIGGER_EVENTS, QUICK_BUTTON_WHERE, REQUEST_LIMITS, REQUEST_RESERVED_KEYS, REQUEST_TIMEOUT_LIMITS, RUN_WORKFLOW_STATUSES, START_AGENTS_LIMITS, TICKET_ASSIGNEE_TO, TRIGGER_KINDS,
   WORK_FINDINGS_DEFAULT_SEVERITIES, WORK_FINDINGS_WHERE
 } from '../model/workflows.ts'
 import { minGapOk, nextSlot, parseCron, validTimeZone, type CronSpec } from '../cron.ts'
@@ -225,6 +225,16 @@ function checkTicketStatus(c: Record<string, unknown>): WorkflowProblem[] {
   return []
 }
 
+/** Set ticket assignee: who (me, nobody or person), and with person a name or email (a template) */
+function checkTicketAssignee(c: Record<string, unknown>): WorkflowProblem[] {
+  const who = oneOf(c, 'assignee', 'Assign to', TICKET_ASSIGNEE_TO, false)
+  if (who.length || c.assignee !== 'person') return who
+  const person = str(c.person).trim()
+  if (person === '') return [problem('person', 'Person is empty')]
+  if (chars(person) > MAX_TICKET_ASSIGNEE) return [problem('person', `Person is longer than ${MAX_TICKET_ASSIGNEE} characters`)]
+  return []
+}
+
 /** Control and formatting characters (validate.ts's test-event rule): a status name with one can't be test-run */
 const STATUS_CONTROL_CHARS = /[\x00-\x1f\x7f-\x9f\u2028\u2029\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/
 
@@ -427,6 +437,15 @@ function checkWorkFindings(c: Record<string, unknown>): WorkflowProblem[] {
   return problems
 }
 
+/** Run workflow's own values (validate.ts checks the target against the project's workflows) */
+function checkRunWorkflow(c: Record<string, unknown>): WorkflowProblem[] {
+  const out = required(c, 'workflowId', 'Workflow').map((p) => ({ ...p, message: 'Choose a workflow' }))
+  const literal = (v: unknown): boolean => typeof v === 'string' || typeof v === 'boolean' || (typeof v === 'number' && Number.isFinite(v))
+  if (c.inputs !== undefined && !(isObject(c.inputs) && Object.values(c.inputs).every(literal))) out.push(problem('inputs', 'Inputs must be text, numbers or yes/no values'))
+  out.push(...wholeIn(c, 'timeoutMinutes', 'Timeout', 1, 1440, true))
+  return out
+}
+
 const action = (kind: NodeKind, label: string, d: Partial<NodeDef>): NodeDef => ({
   kind, group: 'action', label, ports: next, outputs: none, check: () => [], expressions: noExpr,
   needsWorktree: false, sideEffects: true, waits: never, ...d
@@ -593,6 +612,13 @@ export const NODE_DEFS: Record<NodeKind, NodeDef> = {
     check: checkTicketStatus,
     needsWorktree: true
   }),
+  // Set ticket assignee: the linked ticket's assignee, through its provider (me = the provider's signed-in user)
+  'action.setTicketAssignee': action('action.setTicketAssignee', 'Set ticket assignee', {
+    outputs: () => ({ assignee: T.string, previous: T.string, changed: T.boolean }),
+    check: checkTicketAssignee,
+    expressions: (c) => (c.assignee === 'person' ? template(c, 'person') : []),
+    needsWorktree: true
+  }),
   'action.commentOnPr': action('action.commentOnPr', 'Comment on PR', {
     outputs: () => ({ url: T.string }),
     check: checkComment,
@@ -643,6 +669,14 @@ export const NODE_DEFS: Record<NodeKind, NodeDef> = {
     outputs: () => ({ played: T.boolean, windows: T.number }),
     check: (c) => required(c, 'text', 'Text'),
     expressions: (c) => template(c, 'text')
+  }),
+  // Another Run by hand workflow, on this run's worktree; with wait, until it ends (the engine's `run` wait)
+  'action.runWorkflow': action('action.runWorkflow', 'Run workflow', {
+    outputs: () => ({ runId: T.string, status: T.enumOf([...RUN_WORKFLOW_STATUSES]), error: T.nullable(T.string) }),
+    check: checkRunWorkflow,
+    expressions: (c) =>
+      isObject(c.inputs) ? Object.entries(c.inputs).filter(([, v]) => typeof v === 'string').map(([k, v]) => ({ field: `inputs.${k}`, kind: 'template' as const, text: v as string })) : [],
+    waits: (c) => c.wait === true
   }),
   'decide.ask': {
     kind: 'decide.ask', group: 'decide', label: 'Decide',

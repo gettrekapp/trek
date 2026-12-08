@@ -686,3 +686,57 @@ test('action.readTicket: an empty ticket, a failed read and a server without rea
   env.reads = { ticket: async () => { throw new Error("Couldn't read ENG-7: Linear can't see it") } }
   await assert.rejects(NODE_HANDLERS['action.readTicket'].run(ctxOf(node('ENG-7'), env)), { message: "Couldn't read ENG-7: Linear can't see it" })
 })
+
+// ——— Set ticket assignee ———
+
+const assignNode = (config) => ({ id: 'assign1', kind: 'action.setTicketAssignee', config })
+function assigneeEnv(setAssignee) {
+  const w = writesEnv()
+  w.env.tickets.setAssignee = setAssignee ?? (async (projectId, ticketId, to, signal) => {
+    w.calls.push(['setAssignee', projectId, ticketId, to, signal])
+    return { previous: 'Sam', assignee: to.to === 'nobody' ? '' : to.to === 'me' ? 'Me' : to.person, changed: true }
+  })
+  return w
+}
+
+test("action.setTicketAssignee: me, nobody, or a person the template names; a change is a ticket.assignee history line", async () => {
+  const { env, calls, recorded } = assigneeEnv()
+  const ac = new AbortController()
+  const h = NODE_HANDLERS['action.setTicketAssignee']
+  const me = await h.run({ ...ctxOf(assignNode({ assignee: 'me' }), env), signal: ac.signal })
+  assert.deepEqual([me.port, me.inputs, me.outputs], ['next', { ticket: 'TOW-1', assignee: 'me' }, { assignee: 'Me', previous: 'Sam', changed: true }])
+  const values = { ...runValues(project, baseRun), inputs: { who: 'ada@acme.dev' } }
+  const person = await h.run(ctxOf(assignNode({ assignee: 'person', person: '  {{ inputs.who }} ' }), env, values))
+  assert.deepEqual(person.inputs, { ticket: 'TOW-1', assignee: 'person', person: 'ada@acme.dev' })
+  await h.run(ctxOf(assignNode({ assignee: 'nobody', person: 'ignored' }), env))
+  assert.deepEqual(calls.map((c) => c.slice(0, 4)), [
+    ['setAssignee', 'p1', 'TOW-1', { to: 'me' }],
+    ['setAssignee', 'p1', 'TOW-1', { to: 'person', person: 'ada@acme.dev' }],
+    ['setAssignee', 'p1', 'TOW-1', { to: 'nobody' }]
+  ])
+  assert.equal(calls[0][4], ac.signal)
+  assert.deepEqual(recorded.map((r) => r[1]), [
+    { repoId: 'r1', branch: 'feat/x', kind: 'ticket.assignee', from: { text: 'Sam' }, to: { text: 'Me' } },
+    { repoId: 'r1', branch: 'feat/x', kind: 'ticket.assignee', from: { text: 'Sam' }, to: { text: 'ada@acme.dev' } },
+    { repoId: 'r1', branch: 'feat/x', kind: 'ticket.assignee', from: { text: 'Sam' } }
+  ])
+  assert.equal(recorded[0][2], 'workflow Ship run run1')
+})
+
+test('action.setTicketAssignee: no change records nothing; no ticket, no setAssignee, an empty person or the provider\'s failure fails the step', async () => {
+  const same = assigneeEnv(async () => ({ previous: 'Me', assignee: 'Me', changed: false }))
+  const h = NODE_HANDLERS['action.setTicketAssignee']
+  assert.deepEqual((await h.run(ctxOf(assignNode({ assignee: 'me' }), same.env))).outputs, { assignee: 'Me', previous: 'Me', changed: false })
+  assert.deepEqual(same.recorded, [])
+  const { env, calls } = assigneeEnv()
+  await assert.rejects(h.run({ ...ctxOf(assignNode({ assignee: 'me' }), env), project: unlinked() }), /^Error: this worktree has no linked ticket$/)
+  await assert.rejects(h.run(ctxOf(assignNode({ assignee: 'person', person: '{{ inputs.nope }}' }), env)), /empty in this run/)
+  await assert.rejects(h.run(ctxOf(assignNode({ assignee: 'person', person: 'x'.repeat(201) }), env)), /Person is longer than 200 characters/)
+  await assert.rejects(h.run(ctxOf(assignNode({ assignee: 'them' }), env)), /Assign to must be me, nobody or person/)
+  assert.deepEqual(calls, [])
+  const old = writesEnv()
+  await assert.rejects(h.run(ctxOf(assignNode({ assignee: 'me' }), old.env)), /this server can't set assignees/)
+  const failing = assigneeEnv(async () => { throw new Error('ENG has no member named Grace') })
+  await assert.rejects(h.run(ctxOf(assignNode({ assignee: 'person', person: 'Grace' }), failing.env)), /^Error: ENG has no member named Grace$/)
+  assert.deepEqual(failing.recorded, [])
+})

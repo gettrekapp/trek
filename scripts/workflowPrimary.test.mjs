@@ -144,9 +144,9 @@ test("the phone's step results: promoted <branch>, back in a worktree", () => {
 test('stack steps: offered only with stackLimit; ids; summaries', async () => {
   const { newNodeId } = await import('../src/renderer/src/workflowGraph.ts')
   const kinds = (g) => g.flatMap((x) => x.kinds)
-  assert.ok(!kinds(paletteGroups(true, true, true, true, true, true, true, true, true, true, true)).includes('action.startStack'))
-  assert.ok(kinds(paletteGroups(true, true, true, true, true, true, true, true, true, true, true, true)).includes('action.startStack'))
-  assert.ok(kinds(paletteGroups(true, true, true, true, true, true, true, true, true, true, true, true)).includes('action.stopStack'))
+  assert.ok(!kinds(paletteGroups(true, true, true, true, true, true, true, true, true, true, true, true, true)).includes('action.startStack'))
+  assert.ok(kinds(paletteGroups(true, true, true, true, true, true, true, true, true, true, true, true, true, true)).includes('action.startStack'))
+  assert.ok(kinds(paletteGroups(true, true, true, true, true, true, true, true, true, true, true, true, true, true)).includes('action.stopStack'))
   assert.equal(newNodeId('action.startStack', []), 'stack1')
   assert.equal(newNodeId('action.stopStack', []), 'stopStack1')
   const n = (kind, config = {}) => ({ id: 'a', kind, position: { x: 0, y: 0 }, config })

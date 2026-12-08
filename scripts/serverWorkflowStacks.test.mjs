@@ -811,3 +811,22 @@ test('engine: onStackChange looks at the project\'s stack queue at once', async 
   await s.engine.onStackChange('p1')
   await until(() => onAsk(s, a), 'run1 goes without a poll')
 })
+
+test('engine: Run workflow: a parent waiting on a child goes on only once the child has stopped its stacks', async () => {
+  const parent = line([node('run1', 'action.runWorkflow', { workflowId: 'w2', wait: true }), ask('after')])
+  const s = engineSetup([parent, HOLD({ id: 'w2', name: 'Child' })])
+  const p = s.start('wt1')
+  await until(() => s.run(p).wait?.kind === 'run', 'the parent waits on its child')
+  const c = s.run(p).wait.runId
+  await until(() => onAsk(s, c), 'the child started its stack and waits on its ask')
+  let open
+  s.m.downGate = new Promise((r) => { open = r })
+  s.answer(c, 'no')
+  await until(() => s.run(c).status === 'succeeded', 'the child ended')
+  await settle()
+  assert.equal(s.run(p).wait?.kind, 'run', 'the parent still waits while the child stops its stack')
+  open()
+  await until(() => s.run(p).wait?.kind === 'decision', 'the parent went on')
+  assert.deepEqual(s.run(c).notes, ['Stopped the dev stack of x'])
+  assert.equal(s.run(p).steps.find((x) => x.nodeId === 'run1').outputs.status, 'succeeded')
+})
