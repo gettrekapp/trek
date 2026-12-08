@@ -38,6 +38,7 @@ import { CAPABILITY } from '../../src/shared/protocolV2.ts'
  * waits that hold on an open decision, and the findings note.
  * `workflowReadTicket`: the `action.readTicket` node kind and ticket reads' url, branchName, pullRequests, prCount and pr.
  * `workflowStepApproval`: Approve each step (settings.stepApproval, workflow.run's stepApproval, the gate wait).
+ * `stackLimit`: `stack.usage`, the maxRunningStacks setting and Start stack / Stop stack (off on Windows, as `stacks`).
  * `tasks`: `task.*`, `Project.tasks` and the `tasksEnabled` setting.
  * `history`: `history.list` and the
  * `history.added` event, the worktree history. `projectHistory` (All History): `history.list`'s
@@ -76,6 +77,7 @@ export const STATIC_CAPABILITIES: readonly string[] = [
   CAPABILITY.workflowReviewLoops,
   CAPABILITY.workflowReadTicket,
   CAPABILITY.workflowStepApproval,
+  CAPABILITY.stackLimit,
   CAPABILITY.tasks,
   CAPABILITY.history,
   CAPABILITY.projectHistory,
@@ -110,7 +112,7 @@ export function welcomeCapabilities(
   prResolve = false
 ): string[] {
   // Windows (W1): no dev stacks yet (machineHandlersFor). The env plugin isn't set up there (its platforms), so it lists no env.
-  const windowsOff: readonly string[] = platform === 'win32' ? [CAPABILITY.stacks] : []
+  const windowsOff: readonly string[] = platform === 'win32' ? [CAPABILITY.stacks, CAPABILITY.stackLimit] : []
   return [
     ...(mcp ? [CAPABILITY.mcp] : []),
     ...STATIC_CAPABILITIES.filter((c) => !windowsOff.includes(c)),

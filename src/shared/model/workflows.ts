@@ -53,6 +53,8 @@ export type NodeKind =
   | 'action.speak'
   | 'action.promote'
   | 'action.returnFromPrimary'
+  | 'action.startStack'
+  | 'action.stopStack'
   | 'decide.ask'
   | 'decide.request'
 
@@ -327,6 +329,14 @@ export interface RunSubject {
   worktreeId: string
 }
 
+/** A dev stack a run's Start stack started: stack.sh down runs for it when the run ends (absent: Keep running was on) */
+export interface RunStack {
+  worktreeId: string
+  /** For the run's note */
+  branch: string
+  at: number
+}
+
 /** W6b: the main checkout a run holds, from its Promote until its Return (or the automatic return when it ends) */
 export interface RunPrimary {
   repositoryId: string
@@ -405,6 +415,19 @@ export type WaitCondition =
       queuedAt: number
       timeoutAt: number
       position?: number
+    }
+  /**
+   * Start stack: until the project has a free dev stack slot (stack.usage under settings.maxRunningStacks) and this run is
+   * first in line (older `queuedAt`, then lower run id), or `timeoutAt`. `position` (1: next), `running` and `max` are
+   * filled by `workflowRun.get` only (the engine's last look); never stored.
+   */
+  | {
+      kind: 'stackSlot'
+      queuedAt: number
+      timeoutAt: number
+      position?: number
+      running?: number
+      max?: number | null
     }
 
 export type StepStatus = 'running' | 'waiting' | 'succeeded' | 'failed' | 'interrupted' | 'cancelled'
@@ -497,6 +520,8 @@ export interface WorkflowRun {
   cancelledBy?: RunCaller
   /** W6b: the main checkout this run holds (set by Promote, cleared by Return or the automatic return) */
   primary?: RunPrimary
+  /** The dev stacks this run started and stops when it ends */
+  stacks?: RunStack[]
   /** W6b: what the server did for the run outside its steps (the automatic return): at most MAX_RUN_NOTES, each at most MAX_RUN_NOTE characters */
   notes?: string[]
   /** W7b: what the run's agents reported with report_finding, in report order: at most MAX_RUN_FINDINGS */

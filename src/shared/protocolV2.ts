@@ -14,6 +14,7 @@ import type {
 import type { AutomationInput, ProjectSettings, ProjectSummary, Project, TaskInput } from './model/types.ts'
 import type { LlmProviderId, LlmSelection } from './providers/types.ts'
 import type { RunStatus, TicketSearchProvider, TicketStatuses, WorkflowInputDraft, WorkflowProblem, WorkflowRun, WorkflowRunSummary } from './model/workflows.ts'
+import type { StackUsage } from './stacks.ts'
 import type { DecideAvailability } from './workflows/validate.ts'
 import type { StatePatch } from './sync/topicState.ts'
 import type { PushKinds } from './push.ts'
@@ -403,6 +404,11 @@ export const CAPABILITY = {
   workflowReadTicket: 'workflowReadTicket',
   /** Approve each step: `settings.stepApproval`, `workflow.run`'s `stepApproval`, `WorkflowRun.stepApproval`, the decision wait's `gate` and `StepRecord.approval` */
   workflowStepApproval: 'workflowStepApproval',
+  /**
+   * Stack slots: `stack.usage`, the `maxRunningStacks` setting, the `action.startStack` / `action.stopStack` node kinds,
+   * the `stackSlot` wait and `WorkflowRun.stacks`; MCP start_stack refuses at the limit
+   */
+  stackLimit: 'stackLimit',
   /** Tasks: `task.save`, `task.setCompleted`, `task.setArchived`, `task.delete`, `task.reorder`, `task.start`, `Project.tasks` and the `tasksEnabled` setting */
   tasks: 'tasks',
   /** `plugins.install` and `plugins.remove`: a client may install a plugin on the server, or remove one (theme plugins) */
@@ -777,6 +783,8 @@ export interface MethodParamsV2 {
   'stack.destroy': WorktreeRef
   /** The stack's log from `offset` of the file `fileId` names, or its last 64 KiB when that file is gone */
   'stack.log': WorktreeRef & { fileId: number; offset: number }
+  /** The project's starting and running dev stacks and its limit */
+  'stack.usage': ProjectRef
 
 
   // Skills (capability `skills`)
@@ -994,6 +1002,7 @@ export interface MethodResultsV2 {
   'stack.down': number
   'stack.destroy': number
   'stack.log': StackLogChunk
+  'stack.usage': StackUsage
   'skills.list': SkillInfo[]
   'move.prepare': MovePlan
   'move.export': MoveExport & { fingerprint: string }

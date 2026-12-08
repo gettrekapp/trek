@@ -400,6 +400,8 @@ export interface ProjectFile {
   servers?: ServerConfig[]
   /** Favorited docker containers, by container name */
   dockerFavorites?: string[]
+  /** The most worktree dev stacks that may run at once in the project (a workflow's Start stack waits for a slot); absent = no limit */
+  maxRunningStacks?: number
   /** Azure DevOps org/project URL, e.g. https://dev.azure.com/org/Project (the azure-devops plugin's project setting) */
   azureDevOpsBaseUrl?: string
   /** Linear workspace slug (linear.app/<slug>/...) — turns issue identifiers into links (the linear plugin's project setting) */

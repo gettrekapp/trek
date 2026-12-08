@@ -30,6 +30,7 @@ export type FeatureName =
   | 'workflowReviewLoops'
   | 'workflowReadTicket'
   | 'workflowStepApproval'
+  | 'stackLimit'
   | 'history'
   | 'projectHistory'
   | 'mcpTools'
@@ -69,6 +70,7 @@ export const FEATURE_NAMES: readonly FeatureName[] = [
   'workflowReviewLoops',
   'workflowReadTicket',
   'workflowStepApproval',
+  'stackLimit',
   'history',
   'projectHistory',
   'mcpTools',
@@ -126,6 +128,7 @@ export const NO_FEATURES: BackendFeatures = Object.fromEntries(FEATURE_NAMES.map
  * - Docker and stacks run on the server's machine (5a): each needs its
  *   capability, on any server. The Colima environments are the `env` plugin's
  *   since plugins E3 (its presence, not a feature).
+ * - The dev stack limit and the Start/Stop stack steps need `stackLimit`: an older server has no `stack.usage` and refuses the kinds.
  * - Reveal and Open in VS Code open things on this machine at the project's
  *   paths: only the Local server's paths are on this disk (`MACHINE_FEATURES`).
  */
@@ -158,6 +161,7 @@ export const V2_FEATURES: BackendFeatures = {
   workflowReviewLoops: true,
   workflowReadTicket: true,
   workflowStepApproval: true,
+  stackLimit: true,
   history: true,
   projectHistory: true,
   mcpTools: true,
@@ -201,6 +205,7 @@ const CAPABILITY_FOR: Partial<Record<FeatureName, string>> = {
   workflowReviewLoops: 'workflowReviewLoops',
   workflowReadTicket: 'workflowReadTicket',
   workflowStepApproval: 'workflowStepApproval',
+  stackLimit: 'stackLimit',
   history: 'history',
   projectHistory: 'projectHistory',
   mcpTools: 'mcpTools',

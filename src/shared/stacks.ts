@@ -28,3 +28,18 @@ export function stackUrls(status: StackStatus): { label: string; url: string }[]
     ...(status.hasAdmin ? [{ label: 'Admin', url: `http://${slug}.localhost:${port + 5}` }] : [])
   ]
 }
+
+/** The most a project's maxRunningStacks may be */
+export const MAX_STACK_LIMIT = 50
+
+/** `stack.usage`: the project's worktrees whose stack is starting or running, and its maxRunningStacks (null: no limit) */
+export interface StackUsage {
+  running: number
+  max: number | null
+}
+
+/** Whether one more stack may start: under the limit, or no limit */
+export const stackSlotFree = (u: StackUsage): boolean => u.max === null || u.running < u.max
+
+/** "3 of 3 running", or "1 running" without a limit */
+export const stackUsageText = (u: StackUsage): string => (u.max === null ? `${u.running} running` : `${u.running} of ${u.max} running`)
