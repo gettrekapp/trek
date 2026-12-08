@@ -197,6 +197,14 @@ test('saveWorkflow: notes and frames are kept when a save leaves them out, clear
   assert.deepEqual(['notes' in none.list[0], 'frames' in none.list[0]], [false, false])
 })
 
+test('saveWorkflow: board ids stay unique across a kept list and a sent one', () => {
+  const { list, id } = saveWorkflow([], checkWorkflowInput(draft({ frames: [frame('f1')] })), T0, newId)
+  assert.equal(code(() => saveWorkflow(list, checkWorkflowInput(draft({ id, notes: [note('f1')] })), T0 + 1, newId)), 'BAD_REQUEST: board item id "f1" is used twice')
+  assert.equal(code(() => saveWorkflow(list, checkWorkflowInput(draft({ id, notes: [note('f1')], frames: [] })), T0 + 1, newId)), 'ok')
+  const ok = saveWorkflow(list, checkWorkflowInput(draft({ id, notes: [note('n1')] })), T0 + 1, newId)
+  assert.deepEqual([ok.list[0].notes.map((n) => n.id), ok.list[0].frames.map((f) => f.id)], [['n1'], ['f1']])
+})
+
 test('validateWorkflow ignores notes and frames: no problems from them', () => {
   const { problems } = saveWorkflow([], checkWorkflowInput(draft({ notes: [note('n1')], frames: [frame('f1')] })), T0, newId)
   assert.deepEqual(problems, [])

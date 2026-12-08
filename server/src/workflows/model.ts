@@ -171,6 +171,8 @@ export function saveWorkflow(
   // Absent keeps the stored lists (an older client or an agent that knows nothing of them can't erase them); empty is stored absent
   const notes = input.notes ?? stored0?.notes ?? []
   const frames = input.frames ?? stored0?.frames ?? []
+  // Unique across both lists once merged: a save sending only notes can't reuse a kept frame's id
+  unique([...notes, ...frames].map((b) => b.id), 'board item id')
   const board = { ...(notes.length ? { notes } : {}), ...(frames.length ? { frames } : {}) }
   const fields = {
     name: input.name, ...(input.description ? { description: input.description } : {}), enabled,
