@@ -14,6 +14,10 @@ import { resetRuntime } from '../server/src/projects/model.ts'
 import { CAPABILITY } from '../src/shared/protocolV2.ts'
 import { HOME_LOAD_POLL_MS, WorkerHub, workerSecretName } from '../server/src/workers/hub.ts'
 import { WorkerLink } from '../server/src/workers/link.ts'
+import { saveConfig } from '../server/src/config.ts'
+import { ConfigStore } from '../server/src/configStore.ts'
+import { SessionManager } from '../server/src/sessions/manager.ts'
+import { builtinAgents } from './agentsHarness.mjs'
 import { fakeTimers } from './clientFakes.mjs'
 import { removeDir } from './testPlatform.mjs'
 
@@ -84,6 +88,7 @@ function setup({ before, changeOnCreate, secrets = memorySecrets(), newLink } = 
   before?.(state)
   const factory = fakeFactory({ changeOnCreate })
   let attention = 0
+  let onAttention = () => {}
   const clock = fakeTimers()
   const load = { now: HOME_LOAD, reads: 0 }
   const workers = new WorkerHub({
@@ -91,14 +96,17 @@ function setup({ before, changeOnCreate, secrets = memorySecrets(), newLink } = 
     secrets,
     newLink: newLink ?? factory.newLink,
     homeLoad: () => (load.reads++, load.now),
-    refreshAttention: () => attention++,
+    refreshAttention: () => {
+      attention++
+      onAttention()
+    },
     timers: clock.timers
   })
   const sessions = { forgetProject() {}, forgetRepo() {}, forgetGlobal() {}, refreshAttention() {}, blockPath: () => () => {} }
   const ctx = { store: { config: { repos: [] } }, hub: state.hub, subscriber: { send() {} }, projects: state.projects, poller: {}, sessions, terminal: { send() {}, bufferedAmount: () => 0 }, workers }
   const call = (method, params) => dispatchV2(method, params, ctx)
   const snapshot = () => state.hub.subscribe(projectTopic(state.projectId), { send() {} }).snapshot
-  return { ...state, clock, load, workers, secrets, made: factory.made, attention: () => attention, ctx, call, snapshot }
+  return { ...state, clock, load, workers, secrets, made: factory.made, attention: () => attention, onAttention: (fn) => (onAttention = fn), ctx, call, snapshot }
 }
 
 /** A worker project with one main checkout and one worktree with a session, its repo `wr` */
@@ -589,4 +597,95 @@ test('a project without workers has no ownership index', async () => {
   assert.ok(s.workers.index(s.projectId))
   await s.call('project.detachWorker', { projectId: s.projectId, workerId: result.workerId })
   assert.equal(s.workers.index(s.projectId), undefined)
+})
+
+// ── Task 7: home attention includes worker sessions ──
+
+/** A SessionManager over the setup's projects and hub, as serverSessions.test.mjs builds one (no ptys are started). */
+function withSessions(t, s) {
+  const dir = mkdtempSync(join(tmpdir(), 'trek-worker-attn-'))
+  t.after(() => removeDir(dir))
+  const configPath = join(dir, 'config.json')
+  saveConfig(configPath, { repos: [] })
+  const store = new ConfigStore(configPath)
+  t.after(() => store.close())
+  const clock = { t: 1_000 }
+  const sessions = new SessionManager({
+    projects: s.projects,
+    store,
+    hub: s.hub,
+    agents: builtinAgents(),
+    now: () => clock.t,
+    schedule: () => ({ cancel() {} })
+  })
+  t.after(() => sessions.stopAll())
+  sessions.setAttentionProjects(() => s.workers.decoratedAll())
+  const attention = () => s.hub.subscribe('attention', { send() {} }).snapshot.entries
+  return { sessions, clock, attention }
+}
+
+/** Connects the setup's first fake link with the worker session `ks` in `status` */
+function showWorkerSession(s, status) {
+  const link = s.made[0]
+  const project = workerProject()
+  project.repositories[0].worktrees[1].sessions[0] = { ...project.repositories[0].worktrees[1].sessions[0], title: 'fix it', status }
+  link.status = { state: 'connected' }
+  link.project = project
+  link.repoMap = { [s.homeRepoId]: 'wr' }
+  link.hooks.onChange()
+}
+
+test('home attention lists a worker session under the home project', async (t) => {
+  const s = setup()
+  const { sessions, attention, clock } = withSessions(t, s)
+  // The hub's refreshAttention is the manager's, as server.ts wires it
+  s.onAttention(() => sessions.refreshAttention())
+  await s.call('project.attachWorker', { projectId: s.projectId, url: 'ws://h:1', token: 't' })
+  assert.deepEqual(attention(), [])
+  showWorkerSession(s, 'attention')
+  const entries = attention()
+  assert.equal(entries.length, 1)
+  assert.equal(entries[0].sessionId, 'ks')
+  assert.equal(entries[0].worktreeId, 'kw')
+  assert.equal(entries[0].projectId, s.projectId, 'named by the home project')
+  assert.equal(entries[0].projectName, 'P')
+  assert.equal(entries[0].since, clock.t)
+  // Back to running: gone. Flagged again later: a new `since` (a push keys on it).
+  showWorkerSession(s, 'running')
+  assert.deepEqual(attention(), [])
+  clock.t = 5_000
+  showWorkerSession(s, 'done')
+  assert.equal(attention()[0].since, 5_000)
+})
+
+test('home attention leaves out a worker server\'s hidden projects', (t) => {
+  const s = setup({
+    before: ({ projects }) => {
+      const hidden = projects.create('Hidden', [{ registered: { id: 'r2', name: 'r2', path: '/nowhere/r2' }, name: undefined }], { workerOf: { serverId: 'S', projectId: 'HP' } })
+      projects.apply(hidden, (d) => {
+        d.repositories[0].worktrees.push({ id: 'hw', name: 'w', path: '/nowhere/w', branch: 'w', isMain: false, loaded: true, sessions: [{ id: 'hs', title: 'x', status: 'attention' }] })
+      })
+    }
+  })
+  const { attention } = withSessions(t, s)
+  assert.deepEqual(attention(), [])
+  assert.ok(s.workers.decoratedAll().every((p) => !p.workerOf))
+})
+
+test('decoratedAll reuses the last decorated project until it or its links change', async () => {
+  const s = setup()
+  await s.call('project.attachWorker', { projectId: s.projectId, url: 'ws://h:1', token: 't' })
+  const first = s.workers.decoratedAll()[0]
+  assert.equal(s.workers.decoratedAll()[0], first, 'nothing changed: the same object')
+  showWorkerSession(s, 'attention')
+  const second = s.workers.decoratedAll()[0]
+  assert.notEqual(second, first)
+  assert.equal(second.repositories[0].worktrees.length, 2)
+  s.projects.apply(s.projectId, (d) => {
+    d.name = 'Q'
+  })
+  assert.equal(s.workers.decoratedAll()[0].name, 'Q')
+  // A project without workers is passed through as it is.
+  const plain = s.projects.create('Plain', [])
+  assert.equal(s.workers.decoratedAll().find((p) => p.id === plain), s.projects.require(plain))
 })

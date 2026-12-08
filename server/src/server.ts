@@ -310,6 +310,8 @@ export function startServer(
             duplicateOf: hooks.duplicateOf
           }, noTokenMessage)
       })
+  // Home's attention lists its workers' sessions too (under the home project).
+  if (workers) sessions.setAttentionProjects(() => workers.decoratedAll())
 
   // Workflows' event triggers (W3a): set below, once the engine exists. Declared before the PR watcher,
   // whose W3a hooks (quietTargets, onPrEvent) read it; undefined on a server that runs no workflows.

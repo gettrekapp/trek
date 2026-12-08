@@ -93,6 +93,8 @@ export class WorkerHub {
   private nextIndex = 1
   /** Each project's ownership index, as of its last publish */
   private readonly indexes = new Map<string, OwnershipIndex>()
+  /** Each project's last decorate: its input (stored projects are replaced, never mutated) and output */
+  private readonly decorated = new Map<string, { source: Project; out: Project }>()
   private readonly timers: Pick<Timers, 'setInterval' | 'clearInterval'>
   /** Home's load as last read; publishes use it, so a republish alone never changes it */
   private homeLoad: ServerLoad | undefined
@@ -110,6 +112,7 @@ export class WorkerHub {
   decorate(project: Project): Project {
     if (!project.workers?.length) {
       this.indexes.delete(project.id)
+      this.decorated.delete(project.id)
       return project
     }
     // Only saved entries show: during a detach the entry goes before its link is stopped.
@@ -117,12 +120,27 @@ export class WorkerHub {
     const views = this.linksOf(project.id).filter((l) => saved.has(l.entry.id)).map((l) => l.view())
     this.indexes.set(project.id, ownershipIndex(views))
     this.homeLoad ??= this.deps.homeLoad()
-    return composeProject(project, views, this.homeLoad)
+    const out = composeProject(project, views, this.homeLoad)
+    this.decorated.set(project.id, { source: project, out })
+    return out
   }
 
-  /** The decorated user-visible projects, for home's attention topic */
+  /**
+   * The user-visible projects as published, for home's attention topic (refreshed on every session
+   * status change). Reuses each project's last decorate while the stored project is the same object:
+   * every link or load change republishes, which decorates again.
+   */
   decoratedAll(): Project[] {
-    return [...this.deps.projects.all()].filter((p) => !p.workerOf).map((p) => this.decorate(p))
+    const out: Project[] = []
+    for (const p of this.deps.projects.all()) {
+      if (p.workerOf) continue
+      if (!p.workers?.length) out.push(p)
+      else {
+        const last = this.decorated.get(p.id)
+        out.push(last && last.source === p ? last.out : this.decorate(p))
+      }
+    }
+    return out
   }
 
   index(projectId: string): OwnershipIndex | undefined {
@@ -207,6 +225,7 @@ export class WorkerHub {
     for (const id of [...(this.links.get(projectId)?.keys() ?? [])]) this.stopLink(projectId, id)
     this.links.delete(projectId)
     this.indexes.delete(projectId)
+    this.decorated.delete(projectId)
   }
 
   /** Server shutdown */

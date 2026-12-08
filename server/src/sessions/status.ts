@@ -120,8 +120,11 @@ export function attentionEntries(
   }
   for (const project of projects) {
     if (project.workerOf) continue // a worker server's rows are the home's to show
-    const add = (worktreeId: string | null, s: Project['globalSessions'][number]): void => {
+    const add = (worktreeId: string | null, s: Project['globalSessions'][number], onWorker = false): void => {
       const flagged = s.status === 'attention' || s.status === 'done'
+      // A worker's session (an overlay row): its status changes on the worker, so its `since` is
+      // dropped here once it is not flagged, and the next flag gets a new one.
+      if (onWorker && !flagged) since.delete(s.id)
       if (!flagged && !s.decision) return
       const entry: AttentionEntry = {
         projectId: project.id,
@@ -139,7 +142,7 @@ export function attentionEntries(
     for (const s of project.globalSessions) add(null, s)
     for (const r of project.repositories) {
       for (const w of r.worktrees) {
-        for (const s of w.sessions) add(w.id, s)
+        for (const s of w.sessions) add(w.id, s, w.server !== undefined)
         // A watched pull request's notice (5c-1): the worktree's entry, with no session.
         if (w.prNotice) {
           const n = w.prNotice
