@@ -2,7 +2,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { pickServer } from '../server/src/workers/placement.ts'
-import { runningAgents } from '../server/src/workers/load.ts'
+import { runningAgents, serverLoad } from '../server/src/workers/load.ts'
 
 const c = (id, runningAgents, loadavg1, cpus = 4, ok = true) => ({ id, load: { runningAgents, loadavg1, cpus }, eligible: ok })
 
@@ -19,10 +19,16 @@ test('ties go to home (listed first); ineligible and loadless servers are skippe
   assert.equal(pickServer([c('home', 5, 1), { id: 'k2', eligible: true }]), 'home')
 })
 
-test('runningAgents counts sessions with a live pty that run an agent, not plain terminals', () => {
-  const isAgent = (s) => s.llm.provider !== 'terminal'
+test('runningAgents counts sessions with a live pty, global and worktree', () => {
   const projects = [{ globalSessions: [{ ptyId: 'g', llm: { provider: 'claude' } }], repositories: [{ worktrees: [{ sessions: [
-    { ptyId: 'a', llm: { provider: 'claude' } }, { llm: { provider: 'claude' } }, { ptyId: 't', llm: { provider: 'terminal' } }
+    { ptyId: 'a', llm: { provider: 'claude' } }, { llm: { provider: 'claude' } }
   ] }] }] }]
-  assert.equal(runningAgents(projects, isAgent), 2)
+  assert.equal(runningAgents(projects), 2)
+})
+
+test('serverLoad: no load average on win32, at least one cpu', () => {
+  const l = serverLoad([], 'win32')
+  assert.equal(l.loadavg1, null)
+  assert.ok(l.cpus >= 1)
+  assert.equal(l.runningAgents, 0)
 })

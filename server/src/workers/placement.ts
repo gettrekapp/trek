@@ -10,6 +10,7 @@ export interface PlacementCandidate {
   eligible: boolean
 }
 
+/** The winning id, or undefined when no candidate is eligible with a known load; callers fall back to 'home'. */
 export function pickServer(candidates: readonly PlacementCandidate[]): string | undefined {
   let best: { id: string; agents: number; perCpu: number } | undefined
   for (const c of candidates) {

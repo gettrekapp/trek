@@ -22,6 +22,8 @@ function overlaySession(s: Session, index: number): Session {
   return s.ptyId ? { ...s, ptyId: encodePtyId(index, s.ptyId) } : s
 }
 
+// Worker rows keep the worker's own path, prNotice, review and missing: clients must check `server`
+// before any machine-local action on `path`.
 function overlayRow(w: Worktree, view: WorkerView): Worktree {
   return {
     ...w,
@@ -35,7 +37,10 @@ function overlayRow(w: Worktree, view: WorkerView): Worktree {
 export function composeProject(project: Project, views: readonly WorkerView[], homeLoad: ServerLoad | undefined): Project {
   if (!project.workers || project.workers.length === 0) return project
   const workerStatus: Record<string, WorkerStatus> = {}
+  for (const w of project.workers) workerStatus[w.id] = { state: 'connecting' }
   for (const v of views) workerStatus[v.workerId] = v.status
+  // A worker repository shows under the first home repository that maps to it.
+  const used = new Set<string>()
   return {
     ...project,
     workerStatus,
@@ -45,7 +50,8 @@ export function composeProject(project: Project, views: readonly WorkerView[], h
       for (const v of views) {
         const workerRepoId = v.repoMap[repo.id]
         const workerRepo = workerRepoId ? v.project?.repositories.find((r) => r.id === workerRepoId) : undefined
-        if (!workerRepo) continue
+        if (!workerRepo || used.has(`${v.workerId}:${workerRepoId}`)) continue
+        used.add(`${v.workerId}:${workerRepoId}`)
         for (const w of workerRepo.worktrees) if (!w.isMain) extra.push(overlayRow(w, v))
       }
       return extra.length === 0 ? repo : { ...repo, worktrees: [...repo.worktrees, ...extra] }
@@ -67,12 +73,16 @@ export interface OwnershipIndex {
 }
 
 /** Who owns each worker worktree and session (ids are the worker's own; ptys go by `decodePtyId`). */
+// Worker ids are trusted as distinct from home's; the forwarder must look up home's own state first.
 export function ownershipIndex(views: readonly WorkerView[]): OwnershipIndex {
   const worktrees = new Map<string, WorktreeOwner>()
   const sessions = new Map<string, string>()
   for (const v of views) {
     if (!v.project) continue
+    const seen = new Set<string>()
     for (const [homeRepoId, repoId] of Object.entries(v.repoMap)) {
+      if (seen.has(repoId)) continue
+      seen.add(repoId)
       const repo = v.project.repositories.find((r) => r.id === repoId)
       if (!repo) continue
       for (const w of repo.worktrees) {
