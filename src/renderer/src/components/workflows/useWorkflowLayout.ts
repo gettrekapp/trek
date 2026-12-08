@@ -13,10 +13,14 @@ function read(): StoredLayout {
   }
 }
 
-export function useWorkflowLayout(): [StoredLayout, (patch: Partial<StoredLayout>) => void] {
+/** A change to the layout: the fields to set, or a function of the layout stored now (for a field built from it) */
+export type LayoutPatch = Partial<StoredLayout> | ((stored: StoredLayout) => Partial<StoredLayout>)
+
+export function useWorkflowLayout(): [StoredLayout, (patch: LayoutPatch) => void] {
   const [layout, setLayout] = useState(read)
-  const update = useCallback((patch: Partial<StoredLayout>): void => {
-    const next = { ...read(), ...patch }
+  const update = useCallback((patch: LayoutPatch): void => {
+    const stored = read()
+    const next = { ...stored, ...(typeof patch === 'function' ? patch(stored) : patch) }
     try {
       localStorage.setItem(LAYOUT_KEY, JSON.stringify(next))
     } catch {

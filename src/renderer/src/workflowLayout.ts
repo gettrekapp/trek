@@ -10,9 +10,14 @@ export const SIDE_PANEL_MIN = 240
 export const CANVAS_MIN = 320
 export const SIDE_PANEL_DEFAULT: Readonly<Record<WorkspaceMode, number>> = { edit: 320, runs: 420 }
 
+/** The widest the side panel may be in a workspace `room` wide: what the canvas's own minimum leaves, never under the panel's */
+export function sidePanelMax(room: number): number {
+  return Math.max(SIDE_PANEL_MIN, Math.round(room) - CANVAS_MIN)
+}
+
 /** The side panel's width: the one wanted (stored or dragged), no narrower than its minimum, leaving the canvas its own */
 export function sidePanelWidth(wanted: number, room: number, mode: WorkspaceMode): number {
-  const most = Math.max(SIDE_PANEL_MIN, room - CANVAS_MIN)
+  const most = sidePanelMax(room)
   const width = Number.isFinite(wanted) && wanted > 0 ? wanted : SIDE_PANEL_DEFAULT[mode]
   return Math.round(Math.max(SIDE_PANEL_MIN, Math.min(width, most)))
 }

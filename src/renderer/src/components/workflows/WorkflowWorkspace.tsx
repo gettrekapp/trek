@@ -4,7 +4,7 @@
 // session (useCanvasSession): autosaved, undoable, with a prompt when another window changed the steps
 // meanwhile. The edit area stays mounted while Runs shows, so the canvas keeps its view and selection.
 // The page mounts it with `key={workflow.id}`.
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ReactFlowProvider, useReactFlow } from '@xyflow/react'
 import '@xyflow/react/dist/style.css'
 import './workflows.css'
@@ -69,6 +69,23 @@ function Workspace({ workflow, offline, visible, mode, onMode, busy, focusName, 
   useEffect(() => {
     if (current !== null) setStepShown(true)
   }, [current])
+  // The side panel unfolds when what it shows was asked for: a step shown or picked, a new workflow's name
+  const [expandSeq, setExpandSeq] = useState(0)
+  const expandPanel = useCallback(() => setExpandSeq((n) => n + 1), [])
+  // When it turns true, not only on mount (the settings panel's own focus effect says why)
+  useEffect(() => {
+    if (focusName) expandPanel()
+  }, [focusName, expandPanel])
+  const selectedNow = useRef(selected)
+  selectedNow.current = selected
+  /** The canvas's selection: a step newly picked unfolds the panel, a deselect leaves it as it is */
+  const onSelect = useCallback(
+    (id: string | null): void => {
+      if (id !== null && id !== selectedNow.current) expandPanel()
+      setSelected(id)
+    },
+    [expandPanel]
+  )
   const decide = useDecideStatus()
   const refs = useWorkflowRefs()
   // The shared check with the project's quick buttons, session types and tags (as a save checks them), plus what
@@ -116,6 +133,7 @@ function Workspace({ workflow, offline, visible, mode, onMode, busy, focusName, 
     if (!editing) onMode('edit')
     setSelected(id)
     setFocus((f) => ({ id, seq: (f?.seq ?? 0) + 1 }))
+    expandPanel()
   }
   const addAt = (kind: NodeKind, at: Spot): void => {
     if (!groups.some((g) => g.kinds.includes(kind))) return
@@ -216,7 +234,7 @@ function Workspace({ workflow, offline, visible, mode, onMode, busy, focusName, 
           readOnly={offline}
           visible={visible && editing}
           focus={focus}
-          onSelect={setSelected}
+          onSelect={onSelect}
           onChange={session.change}
           onPaneDoubleClick={openQuickAdd}
           onDropKind={(kind, at) => {
@@ -225,7 +243,7 @@ function Workspace({ workflow, offline, visible, mode, onMode, busy, focusName, 
           containerRef={canvasRef}
           refs={refs}
         />
-        <WorkflowSidePanel mode="edit" label={current === null ? 'Workflow settings' : 'Step'}>
+        <WorkflowSidePanel mode="edit" label={current === null ? 'Workflow settings' : 'Step'} expandSeq={expandSeq}>
           {current === null ? (
             <WorkflowSettingsPanel workflow={workflow} offline={offline} focusName={focusName && !stepShown} />
           ) : (

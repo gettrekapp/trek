@@ -1,7 +1,7 @@
 // scripts/workflowLayout.test.mjs — the Workflows page's frame rules (src/renderer/src/workflowLayout.ts).
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { CANVAS_MIN, DEFAULT_LAYOUT, SIDE_PANEL_DEFAULT, SIDE_PANEL_MIN, parseLayout, runsLabel, sidePanelWidth, statusPill } from '../src/renderer/src/workflowLayout.ts'
+import { CANVAS_MIN, DEFAULT_LAYOUT, SIDE_PANEL_DEFAULT, SIDE_PANEL_MIN, parseLayout, runsLabel, sidePanelMax, sidePanelWidth, statusPill } from '../src/renderer/src/workflowLayout.ts'
 
 test('sidePanelWidth: the stored width, within the minimum and what the canvas leaves', () => {
   assert.equal(sidePanelWidth(400, 1200, 'edit'), 400)
@@ -14,6 +14,13 @@ test('sidePanelWidth: nothing stored is the mode default; a tiny room still give
   assert.equal(sidePanelWidth(NaN, 1200, 'edit'), SIDE_PANEL_DEFAULT.edit)
   assert.equal(sidePanelWidth(0, 1200, 'runs'), SIDE_PANEL_DEFAULT.runs)
   assert.equal(sidePanelWidth(400, 300, 'edit'), SIDE_PANEL_MIN)
+})
+
+test('sidePanelMax: what the canvas leaves, never under the panel minimum', () => {
+  assert.equal(sidePanelMax(1200), 1200 - CANVAS_MIN)
+  assert.equal(sidePanelMax(1000.4), 1000 - CANVAS_MIN)
+  assert.equal(sidePanelMax(300), SIDE_PANEL_MIN)
+  assert.equal(sidePanelMax(Infinity), Infinity)
 })
 
 test('statusPill: errors first, then off, then warnings, then ready', () => {
