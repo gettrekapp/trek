@@ -1,70 +1,28 @@
 import { useEffect, useRef, useState } from 'react'
 import type { Workflow, WorkflowRun, WorkflowRunSummary } from '../../../shared/model/workflows'
-import { formatWall } from '../../../shared/cron.ts'
 import { agentsLabel, primaryLines, readsText, shownRunStatus } from '../../../shared/workflows/runs.ts'
-import { findingLocation, type FindingGroup } from '../../../shared/workflows/findings.ts'
-import { mergedWorktrees, useAppStore } from '../store'
+import { useAppStore } from '../store'
 import { getBackend } from '../backend'
 import { revealTerminal } from '../terminals'
 import { isActiveStatus, scheduleTimeZone, startedByText, triggerDetailText } from '../workflows'
 import {
   RUN_STATUS_WORDS,
   STEP_STATUS_WORDS,
-  answerErrorText,
-  answeredByText,
   cancelledByText,
-  decisionBars,
-  decisionConfidenceLine,
-  decisionProviderLine,
-  decisionUsageText,
   runDuration,
   runFollowKey,
   runsListKey,
-  requestAnswerLabel,
   requestWait,
-  stepRows,
-  subjectLabel,
-  subjectWorktree,
-  type RequestWait,
-  type StepField,
-  type StepRow
+  stepRows
 } from '../workflowRuns'
-import { useAgentCatalog } from '../agents'
 import { WorkflowRunGraph } from './WorkflowRunGraph'
+import { WorkflowMark } from './workflows/WorkflowMark'
+import { OFFLINE_LINE, at, useNow, useSubjectLabel, when } from './workflows/runHooks'
+import { RequestAnswer } from './workflows/RunAnswer'
+import { AnsweredLine, DecisionDetail, FindingsList, StepFields } from './workflows/StepRecord'
 
 /** Runs the list asks for: the server keeps the last 50 ended ones */
 const RUNS_SHOWN = 50
-const localTz = (): string => Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
-const when = (ms: number): string => formatWall(ms, localTz(), true)
-const at = (ms: number): string => formatWall(ms, localTz())
-/** Mounted offline with nothing fetched yet: no endless Loading… */
-const OFFLINE_LINE = 'Not connected. Runs show once the server is back.'
-
-/** A run's or step's state: a dot, a spinner while running (the automation marks' shapes) */
-export function WorkflowMark({ status, label }: { status: string; label: string }): React.JSX.Element {
-  return <span className={`workflow-mark ${status}`} role="img" aria-label={label} title={label} />
-}
-
-/** Now, ticking each second while `live` (a duration still counting) */
-function useNow(live: boolean): number {
-  const [now, setNow] = useState(() => Date.now())
-  useEffect(() => {
-    if (!live) return
-    setNow(Date.now())
-    const timer = setInterval(() => setNow(Date.now()), 1000)
-    return () => clearInterval(timer)
-  }, [live])
-  return now
-}
-
-/** The branch a run's subject worktree is on, by the window's rows */
-function useSubjectLabel(): (subject: WorkflowRunSummary['subject']) => string {
-  const project = useAppStore((s) => s.project)
-  const hostWorktrees = useAppStore((s) => s.hostWorktrees)
-  const worktrees = project ? mergedWorktrees(project, hostWorktrees) : []
-  const idOf = (path: string): string | undefined => getBackend().plugins.worktreeId(path)
-  return (subject) => subjectLabel(subject, subjectWorktree(subject, worktrees, idOf))
-}
 
 interface Props {
   workflow: Workflow
@@ -340,171 +298,3 @@ function RunView({ runId, workflowId, timeZone, offline, visible, label, onBack 
   )
 }
 
-/** W7b: what a step's agents reported, by severity: each finding's title, agent and place; its detail folded */
-function FindingsList({ groups }: { groups: FindingGroup[] }): React.JSX.Element {
-  return (
-    <div className="workflow-findings">
-      {groups.map((g) => (
-        <div key={g.severity} className={`workflow-findings-group ${g.severity}`}>
-          <span className="workflow-findings-title">
-            {g.label} ({g.items.length})
-          </span>
-          <ul>
-            {g.items.map((f, i) => {
-              const where = findingLocation(f)
-              return (
-                <li key={i}>
-                  <strong>{f.title}</strong>{' '}
-                  <span className="muted">
-                    · {f.agent}
-                    {where ? ` · ${where}` : ''}
-                  </span>
-                  {f.detail && (
-                    <details>
-                      <summary>Detail</summary>
-                      <pre className="workflow-finding-detail">{f.detail}</pre>
-                    </details>
-                  )}
-                </li>
-              )
-            })}
-          </ul>
-        </div>
-      ))}
-    </div>
-  )
-}
-
-/**
- * A run waiting on your answer (a Request decision step, W2b): its question and one button per answer.
- * The first answer from any window or the phone wins; a later one says so. Only a `decision` wait shows
- * this, and only a server with `workflowRequest` makes one, so it needs no feature check of its own.
- * Once sent, the buttons stay disabled until the run's refetch shows it moved on (this unmounts then).
- */
-function RequestAnswer({ runId, wait, offline, onAnswered }: { runId: string; wait: RequestWait; offline: boolean; onAnswered: () => void }): React.JSX.Element {
-  const [sending, setSending] = useState<string | null>(null)
-  const [error, setError] = useState<string | null>(null)
-  /** Set on the click itself, so a double click sends once (state lags a render) */
-  const sent = useRef(false)
-  const answer = async (key: string): Promise<void> => {
-    if (sent.current) return
-    sent.current = true
-    setSending(key)
-    setError(null)
-    try {
-      await getBackend().workflows.runs.answer(runId, wait.nodeId, wait.step, key)
-      // Refetch now as well as on the summary's move: "Sending…" stays until a fetch shows the run moved on
-      onAnswered()
-    } catch (err) {
-      setError(answerErrorText(err, getBackend().errors.inline(err)))
-      sent.current = false
-      setSending(null)
-    }
-  }
-  return (
-    <section className="workflow-request" aria-label="Waiting for your answer">
-      <p className="workflow-request-question">{wait.question}</p>
-      <div className="workflow-request-options" role="group" aria-label="Answers">
-        {wait.options.map((o) => (
-          <button
-            key={o.key}
-            type="button"
-            className="workflow-request-option"
-            data-key={o.key}
-            title={o.key}
-            disabled={offline || sending !== null}
-            onClick={() => void answer(o.key)}
-          >
-            {sending === o.key ? 'Sending…' : o.label}
-          </button>
-        ))}
-      </div>
-      {wait.timeoutAt !== undefined && <span className="muted workflow-request-limit">Times out {when(wait.timeoutAt)}</span>}
-      {error && (
-        <div className="error-text" role="alert">
-          {error}
-        </div>
-      )}
-    </section>
-  )
-}
-
-/** Who answered a Request decision step, and the answer's label (the record keeps only its key) */
-function AnsweredLine({ run, row }: { run: WorkflowRun; row: StepRow }): React.JSX.Element {
-  const label = requestAnswerLabel(run, row)
-  return (
-    <div className="workflow-request-record">
-      {label !== null && <span className="workflow-request-picked">“{label}”</span>}
-      <span className="muted workflow-request-answered">{answeredByText(row.answeredBy ?? '', row.answeredByAgent)}</span>
-    </div>
-  )
-}
-
-function StepFields({ title, fields }: { title: string; fields: StepField[] }): React.JSX.Element | null {
-  if (fields.length === 0) return null
-  return (
-    <div className="workflow-step-fields-group">
-      <span className="muted workflow-step-fields-title">{title}</span>
-      <dl className="workflow-step-fields">
-        {fields.map((f) => (
-          <div key={f.name} className="workflow-step-field">
-            <dt>{f.name}</dt>
-            <dd>
-              {f.text === '' ? (
-                <span className="muted">nothing</span>
-              ) : f.long ? (
-                <details>
-                  <summary>
-                    {f.text.split('\n').length} line{f.text.split('\n').length === 1 ? '' : 's'}
-                  </summary>
-                  <pre>{f.text}</pre>
-                </details>
-              ) : (
-                <code>{f.text}</code>
-              )}
-            </dd>
-          </div>
-        ))}
-      </dl>
-    </div>
-  )
-}
-
-/** A Decide step's record: who answered, the probabilities as bars (each with its percent as text), what a low confidence did, its reason, token usage, and the state it sent (folded). The record holds no secrets. */
-function DecisionDetail({ row }: { row: StepRow }): React.JSX.Element | null {
-  const catalog = useAgentCatalog()
-  const d = row.decision
-  if (!d) return null
-  const reason = row.outputs.find((f) => f.name === 'reason')?.text ?? ''
-  const bars = decisionBars(d.probabilities, row.answer, row.port)
-  const low = decisionConfidenceLine(d, row.port)
-  const usage = decisionUsageText(d)
-  return (
-    <div className="wf-decision">
-      <span className="muted wf-decision-provider">{decisionProviderLine(d, (id) => catalog.label(id), row.error, row.answer)}</span>
-      {bars.length > 0 && (
-        <ul className="wf-decision-bars" aria-label="How likely each answer was">
-          {bars.map((b) => (
-            <li key={b.key} className={b.chosen ? 'chosen' : undefined}>
-              <code>{b.key}</code>
-              <span className="wf-decision-bar" aria-hidden="true">
-                <span style={{ width: b.percent }} />
-              </span>
-              <span className="wf-decision-percent">
-                {b.percent}
-                {b.note}
-              </span>
-            </li>
-          ))}
-        </ul>
-      )}
-      {low && <span className="wf-decision-low">{low}</span>}
-      {reason !== '' && <span className="wf-decision-reason">“{reason}”</span>}
-      {usage && <span className="muted wf-decision-usage">{usage}</span>}
-      <details className="wf-decision-state">
-        <summary>What it sent</summary>
-        <pre>{JSON.stringify(d.state, null, 2)}</pre>
-      </details>
-    </div>
-  )
-}
