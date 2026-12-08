@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { loadLabel, workerStateText, serverChoices, rowServer, isWorkerRefusal, sessionReachable, WORKER_REFUSAL_TEXT } from '../src/renderer/src/v2/workers.ts'
+import { loadLabel, workerStateText, serverChoices, pickedServer, rowServer, isWorkerRefusal, sessionReachable, WORKER_REFUSAL_TEXT } from '../src/renderer/src/v2/workers.ts'
 import { errorText } from '../src/renderer/src/v2/errors.ts'
 
 const load = (runningAgents, loadavg1, cpus = 8) => ({ runningAgents, loadavg1, cpus })
@@ -47,6 +47,18 @@ test('serverChoices: none without workers; else Auto, home, then each worker wit
     { value: 'w3', label: 'Server D', detail: 'offline', disabled: true },
     { value: 'w4', label: 'Server E', detail: 'no clone of this repository', disabled: true }
   ])
+})
+
+test('pickedServer: the pick while it is still offered and enabled; else Auto', () => {
+  const choices = serverChoices(project, 'r1', 'Home')
+  assert.equal(pickedServer(choices, 'auto'), 'auto')
+  assert.equal(pickedServer(choices, 'home'), 'home')
+  assert.equal(pickedServer(choices, 'w1'), 'w1')
+  assert.equal(pickedServer(choices, 'w2'), 'w2')
+  assert.equal(pickedServer(choices, 'w3'), 'auto')
+  assert.equal(pickedServer(choices, 'w4'), 'auto')
+  assert.equal(pickedServer(choices, 'gone'), 'auto')
+  assert.equal(pickedServer([], 'w1'), 'auto')
 })
 
 test('rowServer: the badge for a worker row, offline marked; null for home rows', () => {

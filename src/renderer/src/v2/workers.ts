@@ -69,6 +69,14 @@ export function serverChoices(project: WorkersProject, repoId: string, homeName:
   return choices
 }
 
+/**
+ * The Server picker's value to keep: `value` while it is still offered and enabled, else 'auto'
+ * (the picked worker went offline, lost its clone or was detached while the dialog was open).
+ */
+export function pickedServer(choices: ServerChoice[], value: string): string {
+  return choices.some((c) => c.value === value && !c.disabled) ? value : 'auto'
+}
+
 export interface RowServer {
   name: string
   offline: boolean

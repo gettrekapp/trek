@@ -5114,6 +5114,27 @@ input.plugin-switch:checked {
   gap: 10px;
 }
 
+.create-server {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 10px;
+  font-size: 13px;
+  color: var(--text-muted);
+}
+
+.create-server select {
+  flex: 1;
+  min-width: 0;
+  padding: 6px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--surface);
+  background: var(--bg-darker);
+  color: var(--text);
+  font-family: inherit;
+  font-size: 13px;
+}
+
 .create-row input[type='text'] {
   flex: 1;
   padding: 7px 10px;

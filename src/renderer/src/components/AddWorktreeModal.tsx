@@ -4,6 +4,8 @@ import { repoById, useAppStore } from '../store'
 import { getBackend } from '../backend'
 import { errorText } from '../v2/errors'
 import { useFeatures } from '../useFeatures'
+import { useAppServerLinks } from '../useAppServerLinks'
+import { pickedServer, serverChoices } from '../v2/workers'
 import { usePrProviders, usePrProvidersKnown } from '../plugins/usePrProviders'
 import { parsePrWith } from '../../../shared/plugins/pullRequests.ts'
 
@@ -33,6 +35,20 @@ export function AddWorktreeModal({ repoId, onClose }: Props): React.JSX.Element 
   const pr = parsePrWith(providers, prUrl)
 
   const repo = repoById(project, repoId)!
+
+  // Worker servers: where to create it. No picker (and no `server` sent) when the project has none.
+  const appServers = useAppServerLinks()
+  const ownEntry = useAppStore((s) => s.serverWindow?.serverEntryId ?? '')
+  const ownLink = appServers.servers?.find((s) => s.id === ownEntry)
+  const homeName = ownLink?.serverName || ownLink?.name || 'This server'
+  const choices = serverChoices(project, repoId, homeName)
+  const [server, setServer] = useState('auto')
+  const fallback = pickedServer(choices, server)
+  useEffect(() => {
+    // The picked worker went offline (or lost its clone, or was detached) while the dialog was open.
+    if (fallback !== server) setServer(fallback)
+  }, [fallback, server])
+  const workerPicked = choices.length > 0 && server !== 'auto' && server !== 'home'
 
   useEffect(() => {
     let cancelled = false
@@ -75,7 +91,8 @@ export function AddWorktreeModal({ repoId, onClose }: Props): React.JSX.Element 
       const { path } = await getBackend().worktrees.create({
         repoId,
         branch,
-        createBranch: !baseExisting
+        createBranch: !baseExisting,
+        ...(choices.length > 0 ? { server } : {})
       })
       await addInstance({ path })
     } catch (err) {
@@ -128,6 +145,18 @@ export function AddWorktreeModal({ repoId, onClose }: Props): React.JSX.Element 
         ) : (
           <>
             <h3>Create new worktree</h3>
+            {choices.length > 0 && (
+              <label className="create-server">
+                Server
+                <select value={server} onChange={(e) => setServer(e.target.value)} aria-label="Server">
+                  {choices.map((c) => (
+                    <option key={c.value} value={c.value} disabled={c.disabled}>
+                      {c.detail ? `${c.label} — ${c.detail}` : c.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
             <div className="create-row">
               <input
                 type="text"
@@ -156,15 +185,25 @@ export function AddWorktreeModal({ repoId, onClose }: Props): React.JSX.Element 
                 {creating ? 'Creating…' : 'Create'}
               </button>
             </div>
-            <p className="muted">
-              New worktrees are created next to the repository as{' '}
-              <code>
-                {baseName(repo.path)}-&lt;branch&gt;
-              </code>
-              . New branches are cut from the latest master/main (fetched from origin first).
-            </p>
+            {workerPicked ? (
+              <p className="muted">
+                New worktrees are created next to that server&apos;s clone of the repository. New branches are cut
+                from origin&apos;s default branch.
+              </p>
+            ) : choices.length > 0 && server === 'auto' ? (
+              <p className="muted">Auto picks the server with the fewest running agents, then the lowest load.</p>
+            ) : (
+              <p className="muted">
+                New worktrees are created next to the repository as{' '}
+                <code>
+                  {baseName(repo.path)}-&lt;branch&gt;
+                </code>
+                . New branches are cut from the latest master/main (fetched from origin first).
+              </p>
+            )}
 
             <h3>From a pull request</h3>
+            {workerPicked && <p className="muted">A pull request&apos;s worktree is always created on {homeName}.</p>}
             {/* Only once the welcome is in: before it, no provider is known yet (as the phone). */}
             {providersKnown && providers.length === 0 ? (
               <p className="muted">No pull request provider is on in this project (Settings → Plugins).</p>
