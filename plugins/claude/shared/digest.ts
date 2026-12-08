@@ -1,18 +1,23 @@
 // Learn From (learn plugin): a Claude Code transcript as a short digest for a learning agent. The
 // user's prompts and the agent's text as they were, each tool call as one "- <kind> <label>" line
-// (transcript.ts's), tool output, thinking, meta lines and subagent (sidechain) lines dropped. Pure.
+// (transcript.ts's), tool output, thinking, meta lines, compact summaries, transcript-only rows,
+// subagent (sidechain) lines, slash-command wrappers and interruptions dropped. Pure.
 import { toolKind, toolLabelOf } from './transcript.ts'
+
+/** Claude Code's wrappers around a slash command and its local output: a text of only these says nothing */
+const COMMAND_WRAPPER = /<(command-name|command-message|command-args|local-command-stdout|local-command-stderr)>[\s\S]*?<\/\1>/g
+/** A (trimmed, non-empty) user text that is not the user's words */
+const noise = (t: string): boolean => t.startsWith('[Request interrupted by user') || t.replace(COMMAND_WRAPPER, '').trim() === ''
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
 
 function userText(content: unknown): string {
-  if (typeof content === 'string') return content.trim()
-  if (!Array.isArray(content)) return ''
-  return content
-    .filter((b) => isRecord(b) && b.type === 'text' && typeof b.text === 'string')
-    .map((b) => (b as { text: string }).text.trim())
-    .filter(Boolean)
-    .join('\n')
+  const texts = typeof content === 'string'
+    ? [content]
+    : Array.isArray(content)
+      ? content.filter((b) => isRecord(b) && b.type === 'text' && typeof b.text === 'string').map((b) => (b as { text: string }).text)
+      : []
+  return texts.map((t) => t.trim()).filter((t) => t && !noise(t)).join('\n')
 }
 
 function agentLines(content: unknown): string[] {
@@ -40,7 +45,7 @@ export function claudeDigest(text: string): string {
     } catch {
       continue
     }
-    if (!isRecord(row) || row.isMeta === true || row.isSidechain === true || !isRecord(row.message)) continue
+    if (!isRecord(row) || row.isMeta === true || row.isSidechain === true || row.isCompactSummary === true || row.isVisibleInTranscriptOnly === true || !isRecord(row.message)) continue
     let who: 'User' | 'Agent'
     let lines: string[]
     if (row.type === 'user') {

@@ -242,7 +242,10 @@ export interface PluginWorktree {
 export interface PluginWorktreeSession {
   /** Trek's session id ($TREK_TERMINAL_ID) */
   terminalId: string
-  /** The agent's own id: known for a live session; for an ended one, null (try terminalId) */
+  /**
+   * The agent's own id: known for a live session; for an ended one, null (try terminalId). Known limit:
+   * for a session restarted with a fresh agent id, terminalId finds only its first segment's transcript.
+   */
   agentSessionId: string | null
   /** The agent provider's id; null for an ended session (history doesn't say) */
   provider: string | null
@@ -359,7 +362,11 @@ export interface ServerPluginHost {
    * registry order; null when none finds one. Never throws for a missing file.
    */
   agentTranscript(provider: string | null, cwd: string, agentSessionId: string): Promise<PluginTranscript | null>
-  /** Starts a Global session in the project with the default agent, `prompt` as its first message, recorded in the history as Trek's. Throws NOT_CONFIGURED on a server without sessions. */
+  /**
+   * Starts a Global session in the project with the default agent, `prompt` as its first message, recorded
+   * in the history as Trek's. Throws NOT_CONFIGURED on a server without sessions: not a wire code (it
+   * reaches a client as TOOL_ERROR), so callers map it to their own answer.
+   */
   startGlobalSession(projectId: string, p: { title: string; prompt: string }): { terminalId: string }
   /** The project's name (campsite part 3b); NOT_FOUND for a project that is not there */
   projectName(projectId: string): string

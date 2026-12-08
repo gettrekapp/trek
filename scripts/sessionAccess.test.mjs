@@ -61,3 +61,46 @@ test('startGlobalSession: starts a Global session with title + first message, re
   const none = createSessionAccess({ projects, history: undefined, sessions: () => undefined, providers: () => [] })
   assert.throws(() => none.startGlobalSession('p1', { title: 't', prompt: 'p' }), (e) => e.code === 'NOT_CONFIGURED')
 })
+
+const at = (h) => Date.parse(`2026-12-08T${h}:00:00Z`)
+const started = (id, h, name, sid) => ({ id, at: at(h), kind: 'session.started', subject: { type: 'session', id: sid, name } })
+
+test('worktreeSessions: reads every page through `before`; a restarted session keeps its oldest start and newest name', () => {
+  const pages = {
+    '': { events: [started('e4', '04', 'Renamed', 't-old'), started('e3', '03', 'Other', 't-b')], more: true },
+    e3: { events: [started('e1', '01', 'Old', 't-old')], more: false }
+  }
+  const befores = []
+  const paged = { feed: (_p, opts) => { befores.push(opts.before); return pages[opts.before ?? ''] } }
+  const access = createSessionAccess({ projects, history: paged, sessions: () => undefined, providers: () => [] })
+  const ended = access.worktreeSessions('p1', 'w1').filter((s) => !s.live)
+  assert.deepEqual(befores, [undefined, 'e3'])
+  assert.deepEqual(ended.map((s) => [s.terminalId, s.title, s.startedAt]), [
+    ['t-b', 'Other', '2026-12-08T03:00:00.000Z'],
+    ['t-old', 'Renamed', '2026-12-08T01:00:00.000Z']
+  ])
+})
+
+test('worktreeSessions: live sessions newest first, unknown starts last, before the ended ones', () => {
+  const many = {
+    id: 'p1', globalSessions: [],
+    repositories: [{ id: 'r1', path: '/repo', worktrees: [{ id: 'w1', path: '/repo-wt', branch: 'feat/x', sessions: [
+      { id: 't-a', title: 'A', llm: { provider: 'claude' } },
+      { id: 't-b', title: 'B', llm: { provider: 'claude' } },
+      { id: 't-c', title: 'C', llm: { provider: 'claude' } }
+    ] }] }]
+  }
+  const feed = () => ({ events: [started('e3', '03', 'B', 't-b'), started('e2', '02', 'Gone', 't-gone'), started('e1', '01', 'A', 't-a')], more: false })
+  const access = createSessionAccess({ projects: { require: () => many }, history: { feed }, sessions: () => undefined, providers: () => [] })
+  assert.deepEqual(access.worktreeSessions('p1', 'w1').map((s) => s.terminalId), ['t-b', 't-a', 't-c', 't-gone'])
+})
+
+test('agentTranscript: a provider whose transcript.file throws is skipped', async () => {
+  const providers = [
+    { id: 'broken', transcript: { file: async () => { throw new Error('boom') }, digest: (t) => t } },
+    { id: 'claude', transcript: { file: async (cwd, id) => `${cwd}/${id}.jsonl`, digest: (t) => t } }
+  ]
+  const access = createSessionAccess({ projects, history: undefined, sessions: () => undefined, providers: () => providers })
+  assert.equal((await access.agentTranscript(null, '/w', 'a1')).provider, 'claude')
+  assert.equal(await access.agentTranscript('broken', '/w', 'a1'), null)
+})

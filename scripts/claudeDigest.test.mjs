@@ -34,3 +34,21 @@ test('empty or unreadable text gives an empty digest', () => {
   assert.equal(claudeDigest(''), '')
   assert.equal(claudeDigest('{bad\n[1,2]'), '')
 })
+
+test('a label-less tool call is its kind alone; an MCP tool is "mcp <server> <tool>"', () => {
+  const text = line({ type: 'assistant', message: { content: [{ type: 'tool_use', name: 'Edit', input: {} }, { type: 'tool_use', name: 'mcp__trek__list_tasks', input: {} }] } })
+  assert.equal(claudeDigest(text), '## Agent\n- edit\n- mcp trek list_tasks')
+})
+
+test('drops compact summaries, transcript-only rows, slash-command wrappers and interruptions', () => {
+  const text = [
+    line({ type: 'user', isCompactSummary: true, message: { role: 'user', content: 'This session is being continued...' } }),
+    line({ type: 'user', isVisibleInTranscriptOnly: true, message: { role: 'user', content: 'hidden' } }),
+    line({ type: 'user', message: { role: 'user', content: '<command-name>/model</command-name>\n<command-message>model</command-message>\n<command-args></command-args>' } }),
+    line({ type: 'user', message: { role: 'user', content: '<local-command-stdout>Set model</local-command-stdout>' } }),
+    line({ type: 'user', message: { role: 'user', content: '<local-command-stderr>oops</local-command-stderr>' } }),
+    line({ type: 'user', message: { role: 'user', content: [{ type: 'text', text: '[Request interrupted by user for tool use]' }] } }),
+    line({ type: 'user', message: { role: 'user', content: 'Keep <command-name> as a word here' } })
+  ].join('\n')
+  assert.equal(claudeDigest(text), '## User\nKeep <command-name> as a word here')
+})

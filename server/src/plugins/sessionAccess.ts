@@ -30,14 +30,19 @@ export function createSessionAccess(deps: SessionAccessDeps): SessionAccess {
   return {
     worktreeSessions(projectId, worktreeId) {
       const { repo, worktree } = findWorktree(deps.projects.require(projectId), worktreeId)
+      // Per id: `at` from its oldest session.started, `name` from its newest (a restart records another)
       const started = new Map<string, { at: string; name: string }>()
       if (deps.history && worktree.branch) {
         let before: string | undefined
         for (let i = 0; i < MAX_PAGES; i++) {
           const page = deps.history.feed(projectId, { types: ['session'], repoId: repo.id, branch: worktree.branch, before, limit: HISTORY_PAGE_SIZE })
           for (const e of page.events) {
-            // Newest first: the oldest session.started of an id wins (a restart records another)
-            if (e.kind === 'session.started' && e.subject) started.set(e.subject.id, { at: new Date(e.at).toISOString(), name: e.subject.name })
+            if (e.kind !== 'session.started' || !e.subject) continue
+            // Newest first: the first seen gives the name, each later (older) one moves `at` back
+            const seen = started.get(e.subject.id)
+            const iso = new Date(e.at).toISOString()
+            if (seen) seen.at = iso
+            else started.set(e.subject.id, { at: iso, name: e.subject.name })
           }
           if (!page.more || page.events.length === 0) break
           before = page.events[page.events.length - 1].id
@@ -51,6 +56,8 @@ export function createSessionAccess(deps: SessionAccessDeps): SessionAccess {
         startedAt: started.get(s.id)?.at ?? null,
         live: true
       }))
+      // Newest first; a live session without a recorded start goes last (stable among those)
+      out.sort((a, b) => (a.startedAt === null ? (b.startedAt === null ? 0 : 1) : b.startedAt === null ? -1 : b.startedAt.localeCompare(a.startedAt)))
       const live = new Set(out.map((s) => s.terminalId))
       const ended = [...started.entries()]
         .filter(([id]) => !live.has(id))
