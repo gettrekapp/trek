@@ -69,7 +69,7 @@ export type QuickButtonWhere = (typeof QUICK_BUTTON_WHERE)[number]
 /** Where Start agent starts its session (W6a); absent = 'worktree' */
 export const AGENT_WHERE = ['worktree', 'global'] as const
 /** Close sessions: the step kinds whose sessions it closes (their `sessionId`, and Start agents' agents) */
-export const CLOSE_SESSION_STEPS = ['action.startAgent', 'action.startAgents', 'action.workFindings'] as const
+export const CLOSE_SESSION_STEPS: readonly string[] = ['action.startAgent', 'action.startAgents', 'action.workFindings']
 
 /** The project lists a workflow's steps name (W6a), for the checker's reference problems; absent = not checked */
 export interface WorkflowRefs {

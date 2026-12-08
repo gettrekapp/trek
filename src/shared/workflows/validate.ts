@@ -267,7 +267,7 @@ export function validateWorkflow(draft: Graph, refs?: WorkflowRefs): WorkflowPro
       for (const id of n.config.from) {
         if (typeof id !== 'string' || id.trim() === '') continue
         const from = a.nodes.get(id)
-        if (!from || !(CLOSE_SESSION_STEPS as readonly string[]).includes(from.kind) || !a.before.get(n.id)?.has(id)) {
+        if (!from || !CLOSE_SESSION_STEPS.includes(from.kind) || !a.before.get(n.id)?.has(id)) {
           problems.push(err(`Close sessions needs ${id} to be a Start agent, Start agents or Work through findings step that runs before it on every path`, n.id, { field: 'from' }))
         }
       }

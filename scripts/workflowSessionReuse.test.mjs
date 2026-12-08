@@ -49,3 +49,18 @@ test('reuse must be yes or no; reusePrompt is a template checked like the prompt
   const bad = errors(line([team({ reuse: true, reusePrompt: '{{ nope.x }}' })]))
   assert.equal(bad[0]?.field, 'reusePrompt')
 })
+
+test("Close sessions' from: a step that runs on only one branch of an If, or a missing step, is the from problem", () => {
+  const nodes = [
+    node('t', 'trigger.manual'),
+    node('check', 'logic.if', { condition: 'worktree.branch == "x"' }),
+    team(),
+    node('close', 'action.closeSessions', { from: ['team'] }),
+    node('end', 'logic.end')
+  ]
+  const edges = [edge('t', 'next', 'check'), edge('check', 'true', 'team'), edge('team', 'next', 'close'), edge('check', 'false', 'close'), edge('close', 'next', 'end')]
+  const branch = errors(wf(nodes, edges)).filter((p) => p.field === 'from')
+  assert.deepEqual(branch.map((p) => [p.nodeId, p.message]), [['close', 'Close sessions needs team to be a Start agent, Start agents or Work through findings step that runs before it on every path']])
+  const missing = errors(line([team(), node('close', 'action.closeSessions', { from: ['ghost'] })])).filter((p) => p.field === 'from')
+  assert.deepEqual(missing.map((p) => p.message), ['Close sessions needs ghost to be a Start agent, Start agents or Work through findings step that runs before it on every path'])
+})
