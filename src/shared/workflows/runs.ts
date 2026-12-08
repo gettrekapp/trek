@@ -159,7 +159,8 @@ const AGENT_ENDED: ReadonlySet<string> = new Set(['done', 'complete', 'exited'])
  * W7a: a Start agents step's line, for the desktop's run view and the phone: "3 agents · all done" ("· 2 done, 1 exited" or
  * "· all exited" when some ended exited), "2 of 3 done" (while it
  * waits, by its `sessions` wait's settled sessions: pass the run's wait for its last step only), "3 agents started" (no
- * Wait, or a start that failed part way); '' for another kind or a step that recorded no agents
+ * Wait, or a start that failed part way); each of those ends " · 2 reused" or " · all reused" when a later pass prompted agents
+ * again (Reuse); '' for another kind or a step that recorded no agents
  */
 export function agentsLabel(step: Pick<StepRecord, 'kind' | 'status' | 'outputs' | 'inputs'>, wait?: WaitCondition): string {
   if (step.kind !== 'action.startAgents') return ''
