@@ -61,19 +61,45 @@ function homeIds(project: Project): Set<string> {
   return ids
 }
 
+/**
+ * Home's repository and worktree paths: a worker row on one is left out (clients key rows by path,
+ * so two rows on one path would be confused).
+ */
+function homePaths(project: Project): Set<string> {
+  const paths = new Set<string>()
+  for (const r of project.repositories) {
+    paths.add(r.path)
+    for (const w of r.worktrees) paths.add(w.path)
+  }
+  return paths
+}
+
 /** The project to publish. With no workers attached, `project` itself. */
 export function composeProject(project: Project, views: readonly WorkerView[], homeLoad: ServerLoad | undefined): Project {
   if (!project.workers || project.workers.length === 0) return project
   const taken = homeIds(project)
-  /** Worker row ids already shown, first worker wins */
+  const takenPaths = homePaths(project)
+  /** Worker row ids and paths already shown, first worker wins */
   const shown = new Set<string>()
+  const shownPaths = new Set<string>()
   const keep = (w: Worktree, v: WorkerView): boolean => {
-    const clash = taken.has(w.id) ? `worktree ${w.id} has the id of one of home's` : w.sessions.find((s) => taken.has(s.id)) ? `a session of worktree ${w.id} has the id of one of home's` : shown.has(w.id) ? `worktree ${w.id} is another worker's id too` : null
+    const clash = taken.has(w.id)
+      ? `worktree ${w.id} has the id of one of home's`
+      : w.sessions.find((s) => taken.has(s.id))
+        ? `a session of worktree ${w.id} has the id of one of home's`
+        : shown.has(w.id)
+          ? `worktree ${w.id} is another worker's id too`
+          : takenPaths.has(w.path)
+            ? `worktree ${w.id} is at ${w.path}, one of home's paths`
+            : shownPaths.has(w.path)
+              ? `worktree ${w.id} is at ${w.path}, another worker's row's path`
+              : null
     if (clash) {
       warnOnce(`${v.workerId}:${w.id}`, `worker ${v.name}: ${clash}; its row is left out`)
       return false
     }
     shown.add(w.id)
+    shownPaths.add(w.path)
     return true
   }
   const workerStatus: Record<string, WorkerStatus> = {}

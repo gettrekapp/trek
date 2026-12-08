@@ -122,3 +122,18 @@ test("composeProject drops a worker row whose id, or a session id in it, is one 
   const idx = ownershipIndex(views)
   assert.equal(idx.worktrees.get('dup').workerId, 'k1', 'the first worker keeps a shared id in the index too')
 })
+
+test("composeProject drops a worker row whose path is one of home's worktree or repository paths, or another worker row's", () => {
+  const h = home()
+  const k1 = workerProject()
+  k1.repositories[0].worktrees.push(wt('k1h', 'same-as-home', { path: '/w/feat-a' }), wt('k1r', 'same-as-repo', { path: '/h/r' }), wt('k1s', 'shared', { path: '/shared' }))
+  const k2 = workerProject()
+  k2.repositories[0].worktrees = [wt('k2s', 'shared-too', { path: '/shared' }), wt('k2w', 'fine')]
+  h.workers.push({ id: 'k2', url: 'ws://y', name: 'Two', accepting: true })
+  const views = [
+    { workerId: 'k1', name: 'Box', index: 1, project: k1, offline: false, repoMap: { hr: 'wr' }, status: { state: 'connected' } },
+    { workerId: 'k2', name: 'Two', index: 2, project: k2, offline: false, repoMap: { hr: 'wr' }, status: { state: 'connected' } }
+  ]
+  const rows = composeProject(h, views, undefined).repositories[0].worktrees
+  assert.deepEqual(rows.map((r) => `${r.id}@${r.server?.id ?? 'home'}`), ['hmain@home', 'h1@home', 'k1w@k1', 'k1s@k1', 'k2w@k2'])
+})

@@ -2687,7 +2687,8 @@ the answer is `null`, and an unknown worker is `NOT_FOUND`.
 matching home repository's `worktrees[]` with `server: {id, name}`, and `serverOffline: true` while the
 worker is not connected (its last known rows). Worker worktree and session ids are kept as they are; a worker
 row whose id, or a session id in it, is one of home's, or whose id another worker's row already has, is left
-out (and logged). A worker project home cannot read (not the expected shape, or over 5000 worktrees or 5000
+out (and logged). So is a worker row whose `path` is one of home's repository or worktree paths, or another
+worker's row's (clients key rows by path). A worker project home cannot read (not the expected shape, or over 5000 worktrees or 5000
 sessions) is not taken: home keeps its last good rows and shows the worker `offline` with a message until a
 good one comes.
 Note, tags, custom tags, ticket and PR link for a worker worktree's branch live in home's branch data. A
