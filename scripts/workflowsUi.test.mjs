@@ -1004,3 +1004,8 @@ test('W7c: the any-ticket trigger\'s provider select and statuses', () => {
   assert.deepEqual(ticketAnyStatusesWith({ statuses: ['Todo'] }, 'Todo', true), ['Todo'])
   assert.deepEqual(ticketAnyStatusesWith({}, 'Todo', true), ['Todo'])
 })
+
+test('nodeSummary: Read ticket names its ticket', () => {
+  assert.equal(nodeSummary({ id: 'read1', kind: 'action.readTicket', position: { x: 0, y: 0 }, config: { ticket: '{{ inputs.ticket }}' } }), 'Read {{ inputs.ticket }}')
+  assert.equal(nodeSummary({ id: 'read1', kind: 'action.readTicket', position: { x: 0, y: 0 }, config: { ticket: '' } }), 'No ticket yet')
+})

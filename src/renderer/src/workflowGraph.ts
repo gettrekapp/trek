@@ -207,7 +207,7 @@ export const PALETTE: readonly PaletteGroup[] = [
     title: 'Actions',
     kinds: [
       'action.startAgent', 'action.startAgents', 'action.workFindings', 'action.sendPrompt', 'action.shell', 'action.createWorktree', 'action.promote', 'action.returnFromPrimary',
-      'action.setTag', 'action.setNote', 'action.setTicket', 'action.linkPr', 'action.setTicketStatus', 'action.commentOnPr', 'action.quickButton', 'action.customTags', 'action.speak'
+      'action.setTag', 'action.setNote', 'action.readTicket', 'action.setTicket', 'action.linkPr', 'action.setTicketStatus', 'action.commentOnPr', 'action.quickButton', 'action.customTags', 'action.speak'
     ]
   },
   { group: 'logic', title: 'Logic', kinds: ['logic.if', 'logic.wait', 'logic.end'] },
@@ -220,10 +220,12 @@ export const PALETTE: readonly PaletteGroup[] = [
  * only with `workflowWrites`, the ticket trigger only with `workflowTicketTrigger`, Run quick button, Custom tags
  * and Speak only with `workflowTrekSteps` (an older server refuses those kinds), Promote and Return from primary only
  * with `workflowPrimary` (W6b), Start agents only with `workflowAgents` (W7a), Work through findings only with
- * `workflowFindings` (W7b); a group with nothing left goes. Run by hand is always offered.
+ * `workflowFindings` (W7b), Read ticket only with `workflowReadTicket`; a group with nothing left goes. Run by hand is always offered.
  */
-export function paletteGroups(decide: boolean, request = false, triggers = false, writes = false, ticket = false, trekSteps = false, primary = false, agents = false, findings = false): readonly PaletteGroup[] {
+export function paletteGroups(decide: boolean, request = false, triggers = false, writes = false, ticket = false, trekSteps = false, primary = false, agents = false, findings = false, readTicket = false): readonly PaletteGroup[] {
   const offered = (k: NodeKind): boolean => {
+    // Read ticket, with `workflowReadTicket`
+    if (k === 'action.readTicket') return readTicket
     // W7b: Work through findings, with `workflowFindings`
     if (k === 'action.workFindings') return findings
     // W7a: Start agents, with `workflowAgents`
