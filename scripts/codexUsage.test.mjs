@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { codexLimit, codexUsageHook, createCodexScanner, parseCodexRollout, windowLabel } from '../plugins/codex/server/usage.ts'
 import { codexServerPlugin } from '../plugins/codex/server/index.ts'
-import { removeDir } from './testPlatform.mjs'
+import { posixOnly, removeDir } from './testPlatform.mjs'
 
 const NOW = Date.parse('2026-12-08T12:00:00.000Z')
 const at = (min) => new Date(NOW - min * 60_000).toISOString()
@@ -104,7 +104,7 @@ test('scan: a file over the size cap is skipped, not read', async () => {
   })
 })
 
-test('scan: an unreadable subfolder is one skipped file and the walk carries on', { skip: process.platform === 'win32' || process.getuid?.() === 0 }, async () => {
+test('scan: an unreadable subfolder is one skipped file and the walk carries on', { skip: posixOnly('chmod') || (process.getuid?.() === 0 && 'root reads everything') }, async () => {
   await withRoot(async (root) => {
     mkdirSync(join(root, 'locked'))
     mkdirSync(join(root, 'open'))
