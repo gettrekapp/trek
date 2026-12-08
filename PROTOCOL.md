@@ -2906,11 +2906,12 @@ agent's plugin reads on the server's machine (every session's, Trek's or not):
 `limits` (`{label, usedPercent, resetsAt?, windowMs?}`, the plan limits its provider reports:
 Claude's from Claude Code's sign-in, Codex's from its session logs), `models` (`{model, fiveHour,
 week}`, each `{input, output, cacheWrite, cacheRead}` tokens) and `series` (hourly
-`{at, tokens}` over the last 7 days), with an optional one-line `note`. An agent whose plugin
+`{at, tokens}` over the last 7 days; `tokens` is input + output + cacheWrite, cache reads left out),
+with an optional one-line `note` (at most 300 characters). An agent whose plugin
 reads no usage has neither field; a plugin that fails or takes over 10 s gives `error`. Answers
 are kept 2 minutes per agent (an error is not kept, except that while a timed-out read has not
 settled, up to 4 minutes after it started, callers get its timeout error instead of a second read),
-and callers at the same time share one read.
+and callers at the same time share one read. Answers are kept per agent and its config.
 An unknown `projectId` is `NOT_FOUND`.
 
 **Starting.** `session.start {projectId, worktreeId, title?, llm?, sessionTypeId?,
