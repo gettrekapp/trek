@@ -248,13 +248,20 @@ export interface AgentModelUsage {
   week: AgentTokenCounts
 }
 
+/** One hour of tokens in the usage series */
+export interface AgentUsageBucket {
+  /** The hour's start, ISO */
+  at: string
+  tokens: number
+}
+
 /** What an agent's usage hook reports: on the server's machine, every session's, Trek's or not */
 export interface AgentUsage {
   limits: AgentUsageLimit[]
-  /** Models with tokens this week, most first */
+  /** Models with tokens this week, most tokens this week first (all four counts) */
   models: AgentModelUsage[]
   /** Hourly buckets over the last 7 days, oldest first, summed across models: input + output + cacheWrite */
-  series: { at: string; tokens: number }[]
+  series: AgentUsageBucket[]
   /** One line for the user: a sign-in to refresh, logs that could not be read */
   note?: string
 }

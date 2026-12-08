@@ -39,3 +39,21 @@ test('summarizeUsage: hourly series over the week, oldest first, cache reads not
   // 12:00 holds 12:30 (17) and 12:00 (1)
   assert.equal(series.reduce((n, b) => n + b.tokens, 0), 18)
 })
+
+test('summarizeUsage: a provider 5-hour window that started 3 h ago leaves a record 4 h ago in the week only', () => {
+  const limits = [{ label: '5-hour', usedPercent: 10, resetsAt: new Date(NOW + 2 * HOUR_MS).toISOString(), windowMs: FIVE_HOURS_MS }]
+  const { models } = summarizeUsage([rec(4 * HOUR_MS, 'm', 7), rec(1 * HOUR_MS, 'm', 3)], limits, NOW)
+  assert.equal(models[0].fiveHour.input, 3)
+  assert.equal(models[0].week.input, 10)
+})
+
+test('summarizeUsage: records with NaN counts or time are skipped, the model keeps its valid ones', () => {
+  const { models, series } = summarizeUsage([rec(HOUR_MS, 'm', NaN), { ...rec(HOUR_MS, 'm', 5), at: NaN }, rec(HOUR_MS, 'm', -1), rec(HOUR_MS, 'm', 4)], [], NOW)
+  assert.equal(models.length, 1)
+  assert.equal(models[0].week.input, 4)
+  assert.equal(series.reduce((n, b) => n + b.tokens, 0), 4)
+})
+
+test('windowStart: an unparseable resetsAt falls back to the rolling window', () => {
+  assert.equal(windowStart([{ label: 'x', usedPercent: 1, resetsAt: 'soon', windowMs: FIVE_HOURS_MS }], FIVE_HOURS_MS, NOW), NOW - FIVE_HOURS_MS)
+})

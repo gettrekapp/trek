@@ -1,12 +1,12 @@
 // The usage page's shared aggregation (AI usage page): agents' usage hooks turn their log records
 // into per-model counts and an hourly series. Pure: imported by plugins and tests.
-import type { AgentModelUsage, AgentTokenCounts, AgentUsage, AgentUsageLimit } from './plugins/agents.ts'
+import type { AgentModelUsage, AgentTokenCounts, AgentUsage, AgentUsageBucket, AgentUsageLimit } from './plugins/agents.ts'
 
 export const HOUR_MS = 3_600_000
 export const FIVE_HOURS_MS = 5 * HOUR_MS
 export const WEEK_MS = 7 * 24 * HOUR_MS
 
-/** One reply's tokens, as an agent's log records it */
+/** One reply's tokens, as an agent's log records it: counts are finite and ≥ 0; summarizeUsage skips records that are not */
 export interface UsageRecord extends AgentTokenCounts {
   /** ms since the epoch */
   at: number
@@ -43,6 +43,7 @@ export function summarizeUsage(records: readonly UsageRecord[], limits: readonly
   const buckets = new Array<number>((lastHour - firstHour) / HOUR_MS + 1).fill(0)
   const byModel = new Map<string, AgentModelUsage>()
   for (const r of records) {
+    if (!Number.isFinite(r.at) || ![r.input, r.output, r.cacheWrite, r.cacheRead].every((n) => Number.isFinite(n) && n >= 0)) continue
     if (r.at > now || r.at < now - WEEK_MS) continue
     let m = byModel.get(r.model)
     if (!m) {
@@ -57,6 +58,6 @@ export function summarizeUsage(records: readonly UsageRecord[], limits: readonly
   const models = [...byModel.values()]
     .filter((m) => total(m.week) > 0)
     .sort((a, b) => total(b.week) - total(a.week) || a.model.localeCompare(b.model))
-  const series = buckets.map((tokens, i) => ({ at: new Date(firstHour + i * HOUR_MS).toISOString(), tokens }))
+  const series: AgentUsageBucket[] = buckets.map((tokens, i) => ({ at: new Date(firstHour + i * HOUR_MS).toISOString(), tokens }))
   return { models, series }
 }

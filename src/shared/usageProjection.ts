@@ -1,6 +1,6 @@
 // When a plan limit runs out at the current pace, and the usage page's approximate chart line
 // (AI usage page). Pure: the renderer formats what this decides.
-import type { AgentUsageLimit } from './plugins/agents.ts'
+import type { AgentUsageBucket, AgentUsageLimit } from './plugins/agents.ts'
 import { HOUR_MS } from './agentUsage.ts'
 
 /** Less use than this into a window is too little to estimate from */
@@ -21,6 +21,7 @@ interface Window {
 
 function windowOf(limit: AgentUsageLimit): Window | null {
   if (limit.resetsAt === undefined || limit.windowMs === undefined) return null
+  if (!Number.isFinite(limit.windowMs) || limit.windowMs <= 0) return null
   const end = Date.parse(limit.resetsAt)
   if (!Number.isFinite(end)) return null
   return { start: end - limit.windowMs, end }
@@ -28,6 +29,7 @@ function windowOf(limit: AgentUsageLimit): Window | null {
 
 /** The window-average pace: percent used over the time since the window began, carried to 100% or the reset */
 export function projectLimit(limit: AgentUsageLimit, now: number): Projection {
+  if (!Number.isFinite(limit.usedPercent)) return { kind: 'unknown' }
   const w = windowOf(limit)
   if (!w) return { kind: 'unknown' }
   if (w.end <= now) return { kind: 'reset' }
@@ -37,7 +39,7 @@ export function projectLimit(limit: AgentUsageLimit, now: number): Projection {
   const rate = limit.usedPercent / elapsed
   const at = now + (100 - limit.usedPercent) / rate
   if (at < w.end) return { kind: 'runsOut', at: Math.round(at), beforeResetMs: Math.round(w.end - at) }
-  return { kind: 'onPace', percentAtReset: Math.round(rate * (w.end - w.start)) }
+  return { kind: 'onPace', percentAtReset: Math.floor(rate * (w.end - w.start) + 1e-9) }
 }
 
 export interface ChartPoint {
@@ -54,9 +56,10 @@ export interface ChartLine {
   projection: ChartPoint[]
 }
 
-export function chartLine(limit: AgentUsageLimit, series: readonly { at: string; tokens: number }[], now: number): ChartLine | null {
+export function chartLine(limit: AgentUsageLimit, series: readonly AgentUsageBucket[], now: number): ChartLine | null {
+  if (!Number.isFinite(limit.usedPercent)) return null
   const w = windowOf(limit)
-  if (!w) return null
+  if (!w || now < w.start) return null
   const used = limit.usedPercent
   const inWindow = series
     .map((b) => ({ at: Date.parse(b.at), tokens: b.tokens }))

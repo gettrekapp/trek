@@ -43,7 +43,7 @@ test('chartLine: the window curve shaped by the hourly tokens, ending at the use
     { at: start + HOUR_MS, percent: 30 },
     { at: NOW, percent: 40 }
   ])
-  // 40% in 2 h → 20%/h: on pace for 100% exactly at the reset? 40 + 3*20 = 100 → runs out at the reset: onPace 100
+  // reaching 100% exactly at the reset is onPace, not runsOut (the check is at < end)
   assert.deepEqual(line.projection, [{ at: NOW, percent: 40 }, { at: NOW + 3 * HOUR_MS, percent: 100 }])
 })
 
@@ -58,4 +58,25 @@ test('chartLine: a weekly window', () => {
   const weekly = { label: 'Weekly', usedPercent: 10, resetsAt: iso(NOW + 6 * 24 * HOUR_MS), windowMs: WEEK_MS }
   const line = chartLine(weekly, [], NOW)
   assert.equal(line.start, NOW - 24 * HOUR_MS)
+  assert.deepEqual(line.actual, [{ at: NOW - 24 * HOUR_MS, percent: 0 }, { at: NOW, percent: 10 }])
+  // 10% in 1 day → 70% at the 7-day reset
+  assert.deepEqual(line.projection, [{ at: NOW, percent: 10 }, { at: NOW + 6 * 24 * HOUR_MS, percent: 70 }])
+})
+
+test('projectLimit: over 100 is reached; bad provider data is unknown', () => {
+  assert.deepEqual(projectLimit(five(120), NOW), { kind: 'reached', resetsAt: NOW + 3 * HOUR_MS })
+  assert.deepEqual(projectLimit(five(NaN), NOW), { kind: 'unknown' })
+  assert.deepEqual(projectLimit({ ...five(40), windowMs: 0 }, NOW), { kind: 'unknown' })
+  assert.deepEqual(projectLimit({ ...five(40), resetsAt: 'soon' }, NOW), { kind: 'unknown' })
+  assert.equal(chartLine(five(NaN), [], NOW), null)
+  assert.equal(chartLine({ ...five(40), windowMs: 0 }, [], NOW), null)
+})
+
+test('projectLimit: onPace never rounds up to 100', () => {
+  // 19.99% in 2 h → 49.975% at the reset
+  assert.deepEqual(projectLimit(five(19.99), NOW), { kind: 'onPace', percentAtReset: 49 })
+})
+
+test('chartLine: null when the window has not begun (clock skew)', () => {
+  assert.equal(chartLine({ ...five(10), resetsAt: iso(NOW + 6 * HOUR_MS) }, [], NOW), null)
 })
