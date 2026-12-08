@@ -43,6 +43,8 @@ import {
   type SidebarView
 } from '../sidebarRow'
 import { WorktreeHoverCard, type HoverCardProps } from './WorktreeHoverCard'
+import { useWorktreeWorkflowRun } from './useWorktreeWorkflowRun'
+import { workflowsForWorktree } from '../workflows'
 import { sameWorktree, worktreeKey } from '../../../shared/types'
 import {
   UNTAGGED,
@@ -227,10 +229,24 @@ export function Sidebar({ worktrees, onAdd }: Props): React.JSX.Element {
   // Collapsed repository sections. Runtime only, so a reopened project starts expanded.
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({})
   const [repoMenuId, setRepoMenuId] = useState<string | null>(null)
-  // A server window lost its link: a repository's menu could only fail now.
+  // A worktree row's right-click menu, at the cursor; `open`: its "Run workflow ▸" folded open.
+  const [rowMenu, setRowMenu] = useState<{ info: GitWorktreeInfo; x: number; y: number; open: boolean } | null>(null)
+  const { pick: pickWorkflow, dialog: runDialog } = useWorktreeWorkflowRun()
+  // A server window lost its link: a repository's or row's menu could only fail now.
   useEffect(() => {
-    if (offline) setRepoMenuId(null)
+    if (!offline) return
+    setRepoMenuId(null)
+    setRowMenu(null)
   }, [offline])
+  const rowMenuShown = rowMenu !== null
+  useEffect(() => {
+    if (!rowMenuShown) return
+    const onKeyDown = (e: KeyboardEvent): void => {
+      if (e.key === 'Escape') setRowMenu(null)
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [rowMenuShown])
   // Rows only reorder within their own repository's section.
   const [dragRepoId, setDragRepoId] = useState<string | undefined>(undefined)
 
@@ -449,6 +465,13 @@ export function Sidebar({ worktrees, onAdd }: Props): React.JSX.Element {
         }}
         onDragEnd={endDrag}
         onClick={() => selectWorktree({ path: info.path }, instance?.id)}
+        // Right-click: run a workflow on it (a worktree with no branch, or one git no longer lists, has nothing to run)
+        onContextMenu={(e) => {
+          if (!features.workflows || !info.branch || missing) return
+          e.preventDefault()
+          hideCard()
+          setRowMenu({ info, x: Math.min(e.clientX, window.innerWidth - 200), y: Math.min(e.clientY, window.innerHeight - 120), open: false })
+        }}
       >
         {dot === 'attention' ? (
           <span className="wt-attn" title={DOT_TITLES.attention}>
@@ -971,6 +994,55 @@ export function Sidebar({ worktrees, onAdd }: Props): React.JSX.Element {
           )}
         </div>
       </div>
+      {rowMenu && (
+        <>
+          <div
+            className="detail-menu-backdrop"
+            onClick={() => setRowMenu(null)}
+            onContextMenu={(e) => {
+              e.preventDefault()
+              setRowMenu(null)
+            }}
+          />
+          <div className="tag-menu wt-context-menu" role="menu" aria-label={`${branchLabel(rowMenu.info)} menu`} style={{ left: rowMenu.x, top: rowMenu.y }}>
+            <div
+              className={`tag-menu-item ${offline ? 'disabled' : ''}`}
+              role="menuitem"
+              aria-expanded={rowMenu.open}
+              title="Run one of the project's Run by hand workflows on this worktree"
+              onClick={() => !offline && setRowMenu({ ...rowMenu, open: !rowMenu.open })}
+            >
+              Run workflow {rowMenu.open ? '▾' : '▸'}
+            </div>
+            {rowMenu.open &&
+              (() => {
+                const list = workflowsForWorktree(project.workflows, rowMenu.info)
+                if (list.length === 0) {
+                  return (
+                    <div className="tag-menu-item wt-context-sub disabled" title="None is Run by hand, on and free of problems">
+                      No workflows to run
+                    </div>
+                  )
+                }
+                return list.map((w) => (
+                  <div
+                    key={w.id}
+                    className={`tag-menu-item wt-context-sub ${offline ? 'disabled' : ''}`}
+                    role="menuitem"
+                    onClick={() => {
+                      if (offline) return
+                      setRowMenu(null)
+                      pickWorkflow(w, rowMenu.info.path)
+                    }}
+                  >
+                    {w.name}
+                  </div>
+                ))
+              })()}
+          </div>
+        </>
+      )}
+      {runDialog}
     </aside>
   )
 }
