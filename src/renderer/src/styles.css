@@ -6949,7 +6949,14 @@ span.wf-strip-item { cursor: default; }
 .wf-node .react-flow__handle { width: 10px; height: 10px; }
 .wf-canvas .react-flow__edge.port-error .react-flow__edge-path,
 .wf-run-graph .react-flow__edge.port-error .react-flow__edge-path { stroke: var(--danger); stroke-dasharray: 4 3; }
-.wf-run-graph { position: relative; height: 320px; border: 1px solid var(--border-strong); border-radius: 8px; overflow: hidden; }
+.wf-run-graph { position: relative; flex: none; height: 320px; border: 1px solid var(--border-strong); border-radius: 8px; overflow: hidden; }
+/* Full screen: the whole window, over everything (a portal on the body) */
+.wf-run-graph.full { position: fixed; inset: 0; z-index: 1000; height: auto; border: 0; border-radius: 0; background: var(--bg-darker); }
+.wf-run-graph-full { position: absolute; top: 8px; right: 8px; z-index: 5; padding: 3px 9px; border: 1px solid var(--border-strong); border-radius: 6px; background: var(--panel); color: var(--text); font-size: 12px; cursor: pointer; }
+.wf-run-graph-full:hover { background: var(--bg-lighter); }
+/* The bottom edge drags the graph's height */
+.wf-run-graph-resize { position: absolute; left: 0; right: 0; bottom: 0; z-index: 5; height: 6px; cursor: row-resize; }
+.wf-run-graph-resize:hover { background: var(--accent); opacity: 0.5; }
 .wf-node.status-succeeded { border-color: var(--done); }
 .wf-node.status-failed,
 .wf-node.status-interrupted { border-color: var(--danger); }
