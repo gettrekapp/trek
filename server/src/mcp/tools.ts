@@ -39,7 +39,7 @@ import type { ToolDefinition } from './protocol.ts'
 import type { PluginRegistry } from '../plugins/registry.ts'
 import { projectTopic } from '../../../src/shared/model/topics.ts'
 import type { Machine } from '../integrations/machineHandlers.ts'
-import { stackState, stackUrls, stripAnsi } from '../../../src/shared/stacks.ts'
+import { stackSlotFree, stackState, stackUrls, stripAnsi, type StackUsage } from '../../../src/shared/stacks.ts'
 import type { StackStatus } from '../../../src/shared/types'
 import { MAX_INITIAL_LOG } from '../../../src/host/stackService.ts'
 import { HISTORY_PAGE_SIZE, MAX_HISTORY_REASON, type HistoryActor, type HistoryPage } from '../../../src/shared/model/history.ts'
@@ -431,7 +431,7 @@ export function coreTools(agentIds: readonly string[], mcpAgentIds: readonly str
     },
     {
       name: 'start_stack',
-      description: `${STACK_DESCRIPTION} Starts it in the background (stack.sh up) and returns immediately; poll get_stack until state is running and read_stack_log for progress. A first start restores the database and can take minutes.`,
+      description: `${STACK_DESCRIPTION} Starts it in the background (stack.sh up) and returns immediately; poll get_stack until state is running and read_stack_log for progress. A first start restores the database and can take minutes. Refused while the project already runs its limit of dev stacks (Settings -> Worktrees, Max running dev stacks).`,
       inputSchema: {
         type: 'object',
         properties: {
@@ -1242,6 +1242,9 @@ export function createToolCaller(deps: ToolDeps): (projectId: string) => ToolCal
           if (args.starter !== undefined && typeof args.starter !== 'boolean') throw bad('starter must be a boolean')
           const state = stackState(status)
           if (state !== 'stopped') throw bad(`The stack is already ${state}`)
+          // Stack slots: at the project's limit an agent is refused (a workflow's Start stack waits in line instead)
+          const usage = (await v2('stack.usage', {})) as StackUsage
+          if (!stackSlotFree(usage)) throw bad(`${usage.running} of ${usage.max} dev stacks are running in this project (its limit); stop one or wait`)
           await v2('stack.up', { ...ref, starter: args.starter === true })
           return describeStack((await v2('stack.status', ref)) as StackStatus)
         }

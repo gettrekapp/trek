@@ -141,3 +141,11 @@ test('the stack tools refuse a worktree outside the allowlist', { skip }, async 
   })
   await assert.rejects(s.call('get_stack', { worktree: 'out' }), (err) => err.code === 'PATH_DENIED')
 })
+
+test('start_stack is refused while the project is at its stack limit', { skip }, async (t) => {
+  const s = await setup(t, { stackBody: 'if [ "$1" = up ]; then sleep 30; fi' })
+  s.projects.apply(s.projectId, (d) => { d.settings.maxRunningStacks = 1 })
+  await s.call('start_stack', { worktree: 'feature-x' })
+  await assert.rejects(s.call('start_stack', { worktree: 'main' }), /1 of 1 dev stacks are running in this project \(its limit\); stop one or wait/)
+  await s.call('stop_stack', { worktree: 'feature-x' })
+})
