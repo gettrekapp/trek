@@ -37,7 +37,7 @@ function fakeStacks() {
 }
 /** A StackSlots that records what the handler asked */
 function fakeSlots(claims = true) {
-  const s = { log: [], claim: (q) => (s.log.push(['claim', q]), claims), record: (x) => s.log.push(['record', x.worktreeId]), release: () => s.log.push(['release']), forget: (id) => s.log.push(['forget', id]) }
+  const s = { log: [], claim: (q) => (s.log.push(['claim', q]), claims), record: (x) => s.log.push(['record', x.worktreeId]), release: () => s.log.push(['release']), forget: (id) => s.log.push(['forget', id]), starting: () => s.log.push(['starting']) }
   return s
 }
 const ctxFor = (m, config = {}, extra = {}) => ({
@@ -53,7 +53,7 @@ test('Start stack: a free slot starts the stack, records it, releases the turn a
   const r = await NODE_HANDLERS['action.startStack'].run(ctxFor(m, {}, { stacks }))
   assert.equal(r.port, 'next')
   assert.deepEqual(r.outputs, { slug: 'wt1', port: 4100, appUrl: 'http://wt1.localhost:4100', apiUrl: 'http://localhost:4101', state: 'running', started: true })
-  assert.deepEqual(stacks.log.map((e) => e[0]), ['claim', 'record', 'release'])
+  assert.deepEqual(stacks.log.map((e) => e[0]), ['claim', 'starting', 'record', 'release'])
   assert.deepEqual(m.calls, ['stack.status', 'stack.usage', 'stack.up', 'stack.status', 'stack.status'])
 })
 
@@ -88,14 +88,12 @@ test('Start stack: keepRunning starts it without recording it; waitUntilRunning 
   const stacks = fakeSlots()
   const r = await NODE_HANDLERS['action.startStack'].run(ctxFor(m, { keepRunning: true, waitUntilRunning: false }, { stacks }))
   assert.equal(r.outputs.state, 'starting')
-  assert.deepEqual(stacks.log.map((e) => e[0]), ['claim', 'release'])
+  assert.deepEqual(stacks.log.map((e) => e[0]), ['claim', 'starting', 'release'])
 })
 
-test('Start stack: fails without stack.sh, while stopping, when up ends without containers, after its running limit, without slots', async () => {
+test('Start stack: fails without stack.sh, when up ends without containers, after its running limit, without slots', async () => {
   const m = fakeStacks()
   await assert.rejects(NODE_HANDLERS['action.startStack'].run({ ...ctxFor(m, {}, { stacks: fakeSlots() }), run: { id: 'run1', workflowId: 'w1', workflowName: 'Ship', subject: { repositoryId: 'r1', worktreeId: 'nostack' }, steps: [] } }), /no docker\/stack\/stack.sh/)
-  m.state.wt1 = 'stopping'
-  await assert.rejects(NODE_HANDLERS['action.startStack'].run(ctxFor(m, {}, { stacks: fakeSlots() })), /is stopping/)
   m.state.wt1 = 'stopped'
   m.upTo = 'starting'
   m.onSleep = () => { m.state.wt1 = 'stopped' }
@@ -105,6 +103,16 @@ test('Start stack: fails without stack.sh, while stopping, when up ends without 
   await assert.rejects(NODE_HANDLERS['action.startStack'].run(ctxFor(m, { runningTimeoutMinutes: 1 }, { stacks: fakeSlots() })), /wasn't running within 1 minute/)
   m.state.wt1 = 'stopped'
   await assert.rejects(NODE_HANDLERS['action.startStack'].run(ctxFor(m, {})), /can't start dev stacks from a workflow/)
+})
+
+test('Start stack: a stack still stopping waits in line (its stop ending looks again), without taking a turn', async () => {
+  const m = fakeStacks()
+  m.state.wt1 = 'stopping'
+  const stacks = fakeSlots()
+  const r = await NODE_HANDLERS['action.startStack'].run(ctxFor(m, { timeoutMinutes: 5 }, { stacks }))
+  assert.deepEqual(r.wait, { kind: 'stackSlot', queuedAt: 1000, timeoutAt: 1000 + 5 * 60_000 })
+  assert.deepEqual(stacks.log, [])
+  assert.deepEqual(m.calls, ['stack.status'])
 })
 
 test('Start stack: its time limit fails it', () => {
@@ -146,7 +154,7 @@ const line = (steps, over = {}) => {
   return { id: 'w1', name: 'Ship', enabled: true, version: 1, inputs: [], nodes, edges, settings: { concurrency: 'parallel' }, createdAt: 0, updatedAt: 0, ...over }
 }
 /** The workflow most tests run: start the stack (going on while it starts), then wait on a decision holding it */
-const HOLD = () => line([node('stack', 'action.startStack', { waitUntilRunning: false }), ask()])
+const HOLD = (over = {}) => line([node('stack', 'action.startStack', { waitUntilRunning: false }), ask()], over)
 
 /** Lets pending promises (looks, loops, stops) run */
 const settle = async () => { for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r)) }
@@ -163,7 +171,9 @@ const until = async (fn, what) => {
  * One project p1, repository r1 with worktrees wt1 (/x, branch x), wt2 (/y, y) and wt3 (/z, z); settings.maxRunningStacks
  * `opts.max` (default 1; undefined: none). `m` is the fake machine: `m.state` worktreeId → its stack's state ('starting' after stack.up),
  * `m.calls` [method, worktreeId] of every stack call, stack.usage counted from m.state and the project's setting.
- * `m.upGate` / `m.downGate`, when set, are promises stack.up / stack.down wait for; `m.usageThrows` makes stack.usage throw.
+ * `m.upGate` / `m.downGate`, when set, are promises stack.up / stack.down wait for; `m.usageGate(n)` may return one the n-th
+ * stack.usage waits for; `m.usageThrows` makes stack.usage throw. Promote / Return: main1 (/repo) is the main checkout,
+ * `m.main` its branch; a return adds worktree <branch>-back and waits for `m.demoteGate` when set.
  */
 function engineSetup(workflows, opts = {}) {
   const max = 'max' in opts ? opts.max : 1
@@ -171,13 +181,13 @@ function engineSetup(workflows, opts = {}) {
   const project = {
     id: 'p1', name: 'Demo', globalSessions: [], workflows,
     settings: max === undefined ? {} : { maxRunningStacks: max },
-    repositories: [{ id: 'r1', name: 'app', path: '/repo', branchData: {}, worktrees: [row('wt1', 'x'), row('wt2', 'y'), row('wt3', 'z')] }]
+    repositories: [{ id: 'r1', name: 'app', path: '/repo', branchData: {}, worktrees: [{ ...row('main1', 'main'), path: '/repo', isMain: true }, row('wt1', 'x'), row('wt2', 'y'), row('wt3', 'z')] }]
   }
   const projects = new ProjectState({ hub, store: { save() {}, remove() {} }, onSummariesChange() {} }, [project])
   const runs = new WorkflowRunStore(tempDir())
   let clock = 1_000
   const timers = []
-  const m = { state: {}, calls: [], upGate: null, downGate: null, downCode: 0, usageThrows: null }
+  const m = { state: {}, calls: [], upGate: null, downGate: null, downCode: 0, usageThrows: null, usageGate: null, usages: 0, main: 'main', demoteGate: null, demotes: 0 }
   const status = (id) => {
     const st = m.state[id] ?? 'stopped'
     return { available: true, slug: id, port: 4100, containers: st === 'running' ? 1 : 0, upRunning: st === 'starting' || st === 'running', stopping: st === 'stopping', hasAdmin: false, created: true }
@@ -200,6 +210,9 @@ function engineSetup(workflows, opts = {}) {
         return m.downCode
       }
       if (method === 'stack.usage') {
+        m.usages++
+        const gate = m.usageGate?.(m.usages)
+        if (gate) await gate
         if (m.usageThrows) throw new Error(m.usageThrows)
         const limit = projects.require('p1').settings.maxRunningStacks
         return { running: Object.values(m.state).filter((x) => x === 'starting' || x === 'running').length, max: typeof limit === 'number' ? limit : null }
@@ -207,6 +220,19 @@ function engineSetup(workflows, opts = {}) {
       return null
     },
     startSession: () => 's1',
+    // Promote / Return (W6b): main1 takes the branch; the return puts it in a new worktree <branch>-back
+    primaryFree: async () => m.main === 'main',
+    promote: async (_p, worktreeId) => {
+      m.main = projects.require('p1').repositories[0].worktrees.find((w) => w.id === worktreeId).branch
+      return { mainWorktreeId: 'main1', branch: m.main, moved: [], notes: [], ignoredCount: 0 }
+    },
+    demote: async (_p, _r, branch) => {
+      if (m.demoteGate) await m.demoteGate
+      projects.apply('p1', (d) => { d.repositories[0].worktrees.push(row(`${branch}-back`, branch)) })
+      m.main = 'main'
+      m.demotes++
+      return { worktreeId: `${branch}-back`, path: `/${branch}-back`, moved: [], notes: [] }
+    },
     sessionStatus: () => ({ status: 'done', running: true }),
     shell: async () => ({ exitCode: 0, stdout: '', stderr: '', timedOut: false })
   }
@@ -512,7 +538,7 @@ test('engine: a waiting run after a restart is armed again and goes when a slot 
   assert.equal(s.m.state.wt2, 'starting')
 })
 
-test('engine: queuePosition counts the stackSlot line; workflowRun.get fills position, running and max', async () => {
+test('engine: queuePosition counts the stackSlot line; engine.stackUsage is the last look', async () => {
   const s = engineSetup([HOLD()])
   assert.equal(s.engine.stackUsage('p1'), undefined, 'no look yet')
   const a = s.start('wt1')
@@ -545,4 +571,143 @@ test('engine: a stack.usage that throws is "no slot", logged once', async () => 
   await s.tick(PRIMARY_POLL_MS)
   await until(() => onAsk(s, a), 'run1 goes once a look works')
   assert.equal(logged().length, 1)
+})
+
+test('engine: a queued run of the workflow starts only once the ended run has stopped its stacks', async () => {
+  const s = engineSetup([HOLD({ settings: { concurrency: 'queue' } })])
+  const a = s.start('wt1')
+  await until(() => onAsk(s, a), 'run1 on its ask')
+  const b = s.start('wt1')
+  assert.equal(s.run(b).status, 'queued')
+  let open
+  s.m.downGate = new Promise((r) => { open = r })
+  const looks = () => s.m.calls.filter(([method, id]) => method === 'stack.status' && id === 'wt1').length
+  const before = looks()
+  s.answer(a, 'no')
+  await settle()
+  assert.equal(s.run(a).status, 'succeeded')
+  assert.equal(s.run(b).status, 'queued', 'not while the stack stops')
+  assert.equal(looks(), before, 'run2 has not looked at the stack')
+  open()
+  await until(() => onAsk(s, b), 'run2 on its ask')
+  const st = s.run(b).steps.find((x) => x.nodeId === 'stack')
+  assert.equal(st.outputs.started, true, 'run2 started the stack itself')
+  assert.deepEqual(s.run(b).stacks?.map((x) => x.worktreeId), ['wt1'])
+})
+
+test('engine: a cancel while Start stack looks at the usage releases the turn at once', async () => {
+  const s = engineSetup([HOLD()])
+  let open
+  s.m.usageGate = (n) => (n === 1 ? new Promise((r) => { open = r }) : undefined)
+  const a = s.start('wt1')
+  await until(() => s.m.usages === 1, "run1's usage look began")
+  const b = s.start('wt2')
+  await until(() => inLine(s, b), 'run2 in line behind run1')
+  s.engine.cancel('p1', a)
+  await until(() => onAsk(s, b), 'run2 got the turn and started, the gate still held')
+  assert.equal(s.m.state.wt2, 'starting')
+  open()
+  await s.engine.settled('p1', a)
+  assert.equal(s.run(a).status, 'cancelled')
+  assert.equal(s.m.state.wt1, undefined, 'run1 never started its stack')
+  assert.equal(s.run(a).steps.find((x) => x.nodeId === 'stack').stackStartingAt, undefined)
+  assert.deepEqual(s.downs(), [])
+})
+
+test('engine: Start stack stamps stackStartingAt right before stack.up', async () => {
+  const s = engineSetup([HOLD()])
+  const a = s.start('wt1')
+  await until(() => onAsk(s, a), 'run1 on its ask')
+  assert.equal(s.run(a).steps.find((x) => x.nodeId === 'stack').stackStartingAt, 1000)
+})
+
+test('engine: recovery: a Start stack running without stackStartingAt goes back in line where it was', async () => {
+  const s = engineSetup([line([node('stack', 'action.startStack', { waitUntilRunning: false, timeoutMinutes: 5 }), ask()])])
+  s.m.state.wt3 = 'running'
+  const a = s.start('wt1')
+  await until(() => inLine(s, a), 'run1 in line')
+  s.engine.stop()
+  // The server stopped while the step looked: stored running, nothing started
+  const stored = s.run(a)
+  stored.status = 'running'
+  delete stored.wait
+  stored.steps.at(-1).status = 'running'
+  s.runs.save(stored)
+  s.restart()
+  await settle()
+  assert.ok(inLine(s, a), 'back in line')
+  assert.deepEqual(s.run(a).wait, { kind: 'stackSlot', queuedAt: 1000, timeoutAt: 1000 + 5 * 60_000 })
+  assert.equal(s.run(a).steps.at(-1).status, 'waiting')
+  assert.equal(s.run(a).steps.filter((x) => x.nodeId === 'stack').length, 1)
+  s.m.state.wt3 = 'stopped'
+  await s.tick(PRIMARY_POLL_MS)
+  await until(() => onAsk(s, a), 'run1 goes once a slot frees')
+  assert.equal(s.m.state.wt1, 'starting')
+  assert.deepEqual(s.downs(), [])
+})
+
+test('engine: recovery: a Start stack running with stackStartingAt is interrupted and its stack stopped', async () => {
+  const s = engineSetup([line([node('stack', 'action.startStack'), ask()])])
+  let open
+  s.m.upGate = new Promise((r) => { open = r })
+  const a = s.start('wt1')
+  await until(() => s.m.calls.some(([method]) => method === 'stack.up'), 'stack.up began')
+  assert.equal(s.run(a).steps.at(-1).stackStartingAt, 1000)
+  s.restart()
+  open()
+  await until(() => s.run(a).notes?.length === 1, 'stopped on recovery')
+  assert.deepEqual([s.run(a).status, s.run(a).error, s.run(a).steps.at(-1).status], ['failed', 'stack: the server stopped during this step', 'interrupted'])
+  assert.deepEqual([s.run(a).notes, s.run(a).stacks], [['Stopped the dev stack of x'], undefined])
+  assert.deepEqual(s.downs(), ['wt1'])
+})
+
+test('engine: settled() asked before a cancel during stack.up waits until the stack is stopped', async () => {
+  const s = engineSetup([HOLD()])
+  let open
+  s.m.upGate = new Promise((r) => { open = r })
+  const a = s.start('wt1')
+  await until(() => s.m.calls.some(([method]) => method === 'stack.up'), 'stack.up began')
+  let done = null
+  s.engine.settled('p1', a).then((r) => { done = r })
+  s.engine.cancel('p1', a)
+  await settle()
+  assert.equal(done, null, 'not settled while stack.up runs')
+  open()
+  await until(() => done !== null, 'settled')
+  assert.equal(done.status, 'cancelled')
+  assert.equal(done.stacks, undefined)
+  assert.deepEqual(done.notes, ['Stopped the dev stack of x'])
+  assert.deepEqual(s.downs(), ['wt1'])
+})
+
+test('engine: a run holding a main checkout and a stack ends: both go back, settled waits for both, the queued run after both', async () => {
+  const s = engineSetup([line([node('stack', 'action.startStack', { waitUntilRunning: false }), node('pr', 'action.promote'), ask()], { settings: { concurrency: 'queue' } })])
+  const a = s.start('wt1')
+  await until(() => onAsk(s, a), 'run1 on its ask, holding both')
+  assert.equal(s.run(a).primary.branch, 'x')
+  assert.deepEqual(s.run(a).stacks.map((x) => x.worktreeId), ['wt1'])
+  const b = s.start('wt1')
+  assert.equal(s.run(b).status, 'queued')
+  let openDown
+  let openDemote
+  s.m.downGate = new Promise((r) => { openDown = r })
+  s.m.demoteGate = new Promise((r) => { openDemote = r })
+  s.answer(a, 'no')
+  let done = null
+  s.engine.settled('p1', a).then((r) => { done = r })
+  await settle()
+  assert.equal(done, null)
+  assert.equal(s.run(b).status, 'queued')
+  openDemote()
+  await until(() => s.m.demotes === 1, 'returned')
+  await settle()
+  assert.equal(done, null, 'still stopping the stack')
+  assert.equal(s.run(b).status, 'queued', 'not before the stack is stopped')
+  openDown()
+  await until(() => done !== null, 'settled')
+  assert.equal(done.primary, undefined)
+  assert.equal(done.stacks, undefined)
+  assert.deepEqual([...done.notes].sort(), ['Returned x from the main checkout to /x-back', 'Stopped the dev stack of x'])
+  await until(() => onAsk(s, b), 'the queued run goes after both')
+  assert.equal(s.run(b).steps.find((x) => x.nodeId === 'stack').outputs.started, true)
 })

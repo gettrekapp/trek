@@ -488,6 +488,12 @@ export interface StepRecord {
    */
   promotingAt?: number
   /**
+   * Stack slots: a Start stack step's stack.up began then (ms; stored just before it starts). A cancel from here keeps the
+   * stack slot turn until the step returns; recovery puts a running Start stack without it back in its queue (it was only
+   * looking), and interrupts one with it (its run's stacks are stopped)
+   */
+  stackStartingAt?: number
+  /**
    * W7b: Work through findings: the finding it is on (0-based; `total` once all are done), how many it works through, and
    * which (`ids`, the run's finding ids in the order worked, fixed on its first pass so a later report never shifts them).
    * A restart keeps it (the step fails there, PROTOCOL.md "Findings")

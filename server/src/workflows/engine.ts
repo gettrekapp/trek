@@ -470,9 +470,14 @@ export class WorkflowEngine {
     }
   }
 
-  /** W6b: whether an ended run of the workflow's key still holds a main checkout or is giving it back */
+  /**
+   * W6b: whether an ended run of the workflow's key still holds a main checkout or is giving it back; stack slots: or
+   * still lists stacks or is stopping them (its return or stop starts the next queued run)
+   */
   private endedHolder(projectId: string, workflowId: string, key: string | null): boolean {
-    return this.deps.runs.list(projectId, workflowId).some((r) => !isActive(r) && keyOf(r) === key && (r.primary !== undefined || this.returning.has(r.id)))
+    return this.deps.runs
+      .list(projectId, workflowId)
+      .some((r) => !isActive(r) && keyOf(r) === key && (r.primary !== undefined || this.returning.has(r.id) || (r.stacks?.length ?? 0) > 0 || this.stoppingStacks.has(r.id)))
   }
 
   /**
@@ -956,6 +961,16 @@ export class WorkflowEngine {
         this.save(run)
         return this.arm(run)
       }
+      // Stack slots: a Start stack that was only looking (its stack.up never began) goes back in line where it was, as
+      // Promote's; one whose stack.up began is interrupted below (its run's stacks are stopped then)
+      if (node?.kind === 'action.startStack' && step.stackStartingAt === undefined && run.subject) {
+        const queuedAt = step.startedAt
+        run.wait = { kind: 'stackSlot', queuedAt, timeoutAt: queuedAt + minutes(node.config.timeoutMinutes, 60) * 60_000 }
+        step.status = 'waiting'
+        run.status = 'waiting'
+        this.save(run)
+        return this.arm(run)
+      }
       if (node && NODE_DEFS[node.kind].sideEffects) return this.interrupt(run)
       run.steps.pop()
     }
@@ -1013,6 +1028,12 @@ export class WorkflowEngine {
     const key = stackKey(run.projectId)
     return {
       claim: (queuedAt) => this.claim(run, key, queuedAt),
+      starting: () => {
+        const step = run.steps.at(-1)
+        if (!step) return
+        step.stackStartingAt = this.deps.env.now()
+        this.save(run)
+      },
       record: (stack: RunStack) => this.editStacks(run, (list) => [...list.filter((s) => s.worktreeId !== stack.worktreeId), stack]),
       release: () => {
         if (this.taking.get(key) !== run.id) return
@@ -1107,8 +1128,9 @@ export class WorkflowEngine {
     if (run.primary) this.autoReturn(run)
     else {
       if (held) void this.checkKey(primaryKey(run.projectId, held.repositoryId))
-      // end() left the next queued run of the workflow to this (the step could still have changed the hold)
-      this.startQueued(run.projectId, run.workflowId, keyOf(run))
+      // end() left the next queued run of the workflow to this (the step could still have changed the hold or the
+      // stacks); not while its stacks stop (stopStacks starts it then)
+      this.startQueuedAfter(run)
     }
   }
 
@@ -1153,8 +1175,8 @@ export class WorkflowEngine {
           this.returning.delete(ended.id)
           void this.checkKey(primaryKey(ended.projectId, held.repositoryId))
           this.notify(ended)
-          // The next queued run of its workflow (end() left it to this)
-          this.startQueued(ended.projectId, ended.workflowId, keyOf(ended))
+          // The next queued run of its workflow (end() left it to this), once its stacks are stopped too
+          this.startQueuedAfter(ended)
         })
         .catch((err) => this.log(`[workflows] run ${ended.id}: ${messageOf(err)}`))
     )
@@ -1196,6 +1218,8 @@ export class WorkflowEngine {
           this.stoppingStacks.delete(ended.id)
           void this.checkKey(stackKey(ended.projectId))
           this.notify(ended)
+          // The next queued run of its workflow (end() left it to this), once its main checkout is given back too
+          this.startQueuedAfter(ended)
         })
         .catch((err) => this.log(`[workflows] run ${ended.id}: ${messageOf(err)}`))
     )
@@ -1312,10 +1336,10 @@ export class WorkflowEngine {
     // then. Otherwise (a step only looking, or a run woken from its primary wait whose loop hasn't started) it goes now.
     // A Promote only looking (no promotingAt) can't promote after the abort below, so its turn goes at once
     const keepTurn = this.stepping.has(run.id) && run.steps.at(-1)?.promotingAt !== undefined
-    // Stack slots: a Start stack in flight keeps its stack slot turn until it returns (its loop releases it then): its
-    // stack.up can't be stopped half-way, and a stack still starting may not count in stack.usage yet, so a look now could
-    // start one stack too many. A Start stack only looking throws at its abort check, so its turn goes as soon as it does
-    const keepStackTurn = this.stepping.has(run.id) && this.inFlight.get(run.id) === 'action.startStack'
+    // Stack slots: a Start stack whose stack.up began (stackStartingAt) keeps its stack slot turn until it returns (its
+    // loop releases it then): stack.up can't be stopped half-way, and a stack still starting may not count in stack.usage
+    // yet, so a look now could start one stack too many. One only looking can't start after the abort below: its turn goes
+    const keepStackTurn = this.stepping.has(run.id) && this.inFlight.get(run.id) === 'action.startStack' && run.steps.at(-1)?.stackStartingAt !== undefined
     this.disarm(run.id)
     this.abortStep(run.id)
     this.readCache.delete(run.id)
@@ -1336,10 +1360,20 @@ export class WorkflowEngine {
     if (run.primary && !midStep) this.autoReturn(run)
     this.notify(run)
     // W6b: a run giving its main checkout back (or about to: a Promote or Return still in flight) lets the next queued
-    // run of its workflow go once that is done (autoReturn or afterEndedMidStep starts it)
-    if (!this.returning.has(run.id) && !(midStep && run.primary)) this.startQueued(run.projectId, run.workflowId, keyOf(run))
+    // run of its workflow go once that is done (autoReturn or afterEndedMidStep starts it). Stack slots: likewise a run
+    // stopping its stacks (or about to: a Start or Stop stack still in flight), so the next run never finds them stopping
+    if (!(midStep && run.primary) && !(this.stackInFlight(run.id) && run.stacks?.length)) this.startQueuedAfter(run)
     // W6b: a run that waited in a queue (a main checkout's, or stack slots) leaves it
     if (isQueueWait(wait)) void this.checkKey(waitKey(run.projectId, wait))
+  }
+
+  /**
+   * The next queued run of the ended run's workflow, once the ended run is neither giving its main checkout back nor
+   * stopping its stacks (whichever of autoReturn and stopStacks finishes last starts it)
+   */
+  private startQueuedAfter(ended: WorkflowRun): void {
+    if (this.returning.has(ended.id) || this.stoppingStacks.has(ended.id)) return
+    this.startQueued(ended.projectId, ended.workflowId, keyOf(ended))
   }
 
   /** Starts the oldest queued run for the key, once none of its runs is running or waiting */

@@ -219,6 +219,12 @@ export interface StackSlots {
    * and no run waiting for a slot is ahead. Held until release(), or until the step ends (the engine releases it then)
    */
   claim(queuedAt: number): boolean
+  /**
+   * stack.up begins now: called after the step's last abort check and right before record() and stack.up. The step records
+   * `stackStartingAt` (stored), so a cancel from here keeps the turn until the step returns, and a restart from here
+   * interrupts the step instead of putting it back in line
+   */
+  starting(): void
   /** Stores the stack on the run (stored at once), before stack.up: stack.sh down runs for it when the run ends */
   record(stack: RunStack): void
   /** stack.up returned (or threw): the turn is over and the next run in line may look */
@@ -922,7 +928,7 @@ function stackWorktree(ctx: NodeRunContext): { worktreeId: string; branch: strin
  * the project has a free slot (stack.usage); otherwise the step waits (`stackSlot`) and the engine runs it again, with
  * `ctx.woken`, when it is first in line and a slot is free. The stack is recorded on the run before stack.up (unless Keep
  * running), so a run that ends, however it ends, stops it. A stack already starting or running succeeds at once (started
- * false, nothing recorded: the run didn't start it).
+ * false, nothing recorded: the run didn't start it); one still stopping waits in line until it has stopped.
  */
 const startStack: NodeHandler = {
   run: async (ctx) => {
@@ -931,10 +937,10 @@ const startStack: NodeHandler = {
     const status = await stackStatusOf(ctx, worktreeId)
     if (!status.available) throw new StepError('the worktree has no docker/stack/stack.sh')
     const state = stackState(status)
-    if (state === 'stopping') throw new StepError('the stack is stopping; start it again once it has stopped')
     const starter = c.starter === true
     const inputs = { worktreeId, starter }
-    const started = state === 'stopped'
+    // A stack still stopping starts once it has stopped
+    const started = state === 'stopped' || state === 'stopping'
     if (started) {
       if (!ctx.stacks) throw new StepError("this server can't start dev stacks from a workflow")
       // Its place in line is the step's own start, as Promote's
@@ -942,12 +948,16 @@ const startStack: NodeHandler = {
       const queuedAt = ctx.woken?.queuedAt ?? (step?.nodeId === ctx.node.id ? step.startedAt : undefined) ?? ctx.env.now()
       const timeoutAt = ctx.woken?.timeoutAt ?? queuedAt + minutes(c.timeoutMinutes, 60) * 60_000
       const wait: NodeResult = { wait: { kind: 'stackSlot', queuedAt, timeoutAt }, inputs }
+      // Still stopping: the step waits in line without taking a turn; its stop ending (the run-end stop's look, or the
+      // poll) runs it again
+      if (state === 'stopping') return wait
       if (!ctx.stacks.claim(queuedAt)) return wait
       // A look that fails is "no slot": the step waits (the queue's own looks log the failure)
       const usage = (await ctx.env.call(ctx.project.id, 'stack.usage', {}, reasonOf(ctx)).catch(() => null)) as StackUsage | null
       if (!usage || !stackSlotFree(usage)) return wait
-      // Cancelled while it looked: nothing was started. Nothing may come between this check and the record
+      // Cancelled while it looked: nothing was started. Nothing may come between this check and the stack.up's start
       ctx.signal?.throwIfAborted()
+      ctx.stacks.starting()
       if (c.keepRunning !== true) ctx.stacks.record({ worktreeId, branch, at: ctx.env.now() })
       try {
         await ctx.env.call(ctx.project.id, 'stack.up', { worktreeId, starter }, reasonOf(ctx))
