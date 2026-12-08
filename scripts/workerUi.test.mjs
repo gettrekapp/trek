@@ -140,3 +140,13 @@ test('offlineWorkerIds: the ids of rows on an offline worker, rows without an id
   assert.deepEqual([...offlineWorkerIds(rows, (r) => ids[r.path])], ['f'])
   assert.equal(offlineWorkerIds([], () => 'x').size, 0)
 })
+
+test("shownStatus: an offline worker's session shows as idle (not running here now); others keep their status", async () => {
+  const { shownStatus } = await import('../src/renderer/src/v2/workers.ts')
+  for (const status of ['starting', 'working', 'attention', 'done', 'complete', 'idle']) {
+    assert.equal(shownStatus({ status, workerOffline: 'Server B' }), 'idle', status)
+    assert.equal(shownStatus({ status }), status, status)
+  }
+  assert.equal(shownStatus({ status: 'exited' }), 'exited')
+  assert.equal(shownStatus(undefined), undefined)
+})

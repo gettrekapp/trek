@@ -40,7 +40,7 @@ import { useWorktreeWorkflowRun } from './useWorktreeWorkflowRun'
 import { workflowsForWorktree } from '../workflows'
 import { useAppServerLinks } from '../useAppServerLinks'
 import { moveTargets } from '../v2/moveFlow'
-import { rowServer, sessionReachable } from '../v2/workers'
+import { rowServer, sessionReachable, shownStatus } from '../v2/workers'
 import { isPromoting, subscribePromoting } from '../v2/promoteFlow'
 import { describeAgent } from '../../../shared/agents/catalog.ts'
 import { DEFAULT_AGENT_ID } from '../../../shared/plugins/agents.ts'
@@ -898,7 +898,7 @@ export function WorktreeDetail({
             return (
               <div
                 key={id}
-                className={`session-tab ${isActive ? 'active' : ''} status-${meta.status} ${
+                className={`session-tab ${isActive ? 'active' : ''} status-${shownStatus(meta)} ${
                   decisions[id] ? 'has-decision' : ''
                 }`}
                 onClick={() => selectSession(id)}
@@ -911,7 +911,7 @@ export function WorktreeDetail({
               >
                 <SessionIndicator
                   terminalId={id}
-                  status={meta.status}
+                  status={shownStatus(meta) ?? null}
                   onToggleComplete={unreachable ? undefined : () => toggleTerminalComplete(id)}
                 />
                 <DecisionIcon terminalId={id} />

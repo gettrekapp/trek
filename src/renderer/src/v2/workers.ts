@@ -106,6 +106,16 @@ export function sessionReachable(meta: { status: string; workerOffline?: string 
   return meta.status !== 'exited' && !windowOffline && meta.workerOffline === undefined
 }
 
+/**
+ * The status a session's dots show (the sidebar row, its hover card, the session tab): 'idle' while
+ * its worker server is offline. It keeps its last status there (it may still run on the worker),
+ * but nothing here is running or waiting on the user until the worker is back.
+ */
+export function shownStatus<S extends string>(meta: { status: S; workerOffline?: string } | undefined): S | 'idle' | undefined {
+  if (!meta) return undefined
+  return meta.workerOffline !== undefined ? 'idle' : meta.status
+}
+
 /** Whether two server addresses are the same once normalised (`new URL().href`); a bad URL matches nothing. */
 export function sameServerUrl(a: string, b: string): boolean {
   try {

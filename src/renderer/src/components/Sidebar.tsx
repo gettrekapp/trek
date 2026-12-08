@@ -46,7 +46,7 @@ import {
 import { WorktreeHoverCard, type HoverCardProps } from './WorktreeHoverCard'
 import { useWorktreeWorkflowRun } from './useWorktreeWorkflowRun'
 import { workflowsForWorktree } from '../workflows'
-import { offlineWorkerIds, rowServer, sessionReachable } from '../v2/workers'
+import { offlineWorkerIds, rowServer, sessionReachable, shownStatus } from '../v2/workers'
 import { sameWorktree, worktreeKey } from '../../../shared/types'
 import {
   UNTAGGED,
@@ -633,7 +633,7 @@ export function Sidebar({ worktrees, onAdd }: Props): React.JSX.Element {
       sessions: [
         ...(m.order ?? []).flatMap((id) => {
           const meta = terminals[id]
-          return meta ? [{ key: id, title: meta.title, ...sessionLine(meta.status) }] : []
+          return meta ? [{ key: id, title: meta.title, ...sessionLine(shownStatus(meta) ?? meta.status) }] : []
         }),
         ...m.dormant.map((t, i) => ({ key: `saved-${i}`, title: t.title, dot: 'dormant' as const, word: 'saved' }))
       ]

@@ -11,6 +11,7 @@ import type { PluginSettingValues } from '../../shared/plugins/manifest.ts'
 import { viaServerAll } from './projectSetters.ts'
 import { nextProjectPage, type ProjectPage } from './projectPage.ts'
 import { isPrimaryWorktreeId, primaryWorktreeId } from '../../shared/repositories'
+import { shownStatus } from './v2/workers.ts'
 import type {
   GitWorktreeInfo,
   PersistedTerminal,
@@ -527,7 +528,8 @@ export function worktreeStatus(
   order: string[] | undefined
 ): TerminalStatus | null {
   if (!order || order.length === 0) return null
-  const statuses = order.map((id) => terminals[id]?.status).filter(Boolean) as TerminalStatus[]
+  // An offline worker's session counts as idle: not running here now (worker servers).
+  const statuses = order.map((id) => shownStatus(terminals[id])).filter(Boolean) as TerminalStatus[]
   // Completed terminals are acknowledged — they never pull the aggregate.
   const active: TerminalStatus[] = statuses.filter((s) => s !== 'complete')
   for (const s of ['attention', 'working', 'done', 'exited'] as TerminalStatus[]) {
