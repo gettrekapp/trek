@@ -1,9 +1,9 @@
 // Workflows on the server: the input checks and the list mutations (PROTOCOL.md, "Workflows").
 // Pure functions; the handlers apply them to the project. A save keeps a workflow with graph
 // problems (autosave works mid-edit) but stores it disabled while any is an error.
-import type { Workflow, WorkflowEdge, WorkflowInput, WorkflowInputDraft, WorkflowNode, WorkflowProblem, WorkflowRefs, WorkflowSettings } from '../../../src/shared/model/workflows.ts'
+import type { BoardColor, BoardSize, Workflow, WorkflowEdge, WorkflowFrame, WorkflowInput, WorkflowInputDraft, WorkflowNode, WorkflowNote, WorkflowProblem, WorkflowRefs, WorkflowSettings } from '../../../src/shared/model/workflows.ts'
 import {
-  MAX_NODE_CONFIG, MAX_WORKFLOWS, MAX_WORKFLOW_DESCRIPTION, MAX_WORKFLOW_EDGES, MAX_WORKFLOW_INPUTS, MAX_WORKFLOW_NAME, MAX_WORKFLOW_NODES
+  BOARD_COLORS, BOARD_MAX_SIZE, BOARD_MIN_SIZE, MAX_FRAME_LABEL, MAX_NODE_CONFIG, MAX_NOTE_TEXT, MAX_WORKFLOW_FRAMES, MAX_WORKFLOW_NOTES, MAX_WORKFLOWS, MAX_WORKFLOW_DESCRIPTION, MAX_WORKFLOW_EDGES, MAX_WORKFLOW_INPUTS, MAX_WORKFLOW_NAME, MAX_WORKFLOW_NODES
 } from '../../../src/shared/model/workflows.ts'
 import { isNodeKind } from '../../../src/shared/workflows/registry.ts'
 import { hasErrors, validateWorkflow } from '../../../src/shared/workflows/validate.ts'
@@ -68,6 +68,34 @@ function checkInputDef(raw: unknown, i: number): WorkflowInput {
   return { key, label, type: 'enum', options: [...options], required: raw.required }
 }
 
+const COLORS_TEXT = 'yellow, green, blue, pink or grey'
+
+/** A board item's id, position, size and color (what notes and frames share) */
+function checkBoardBase(raw: unknown, i: number, field: 'notes' | 'frames', what: 'note' | 'frame'): { id: string; position: { x: number; y: number }; size: BoardSize; color: BoardColor; raw: Record<string, unknown> } {
+  if (!isRecord(raw)) throw bad(`${field}[${i}] must be an object`)
+  const id = raw.id
+  if (typeof id !== 'string' || id === '' || id.length > 40) throw bad(`${field}[${i}]: id must be 1–40 characters`)
+  const pos = raw.position
+  if (!isRecord(pos) || !Number.isFinite(pos.x) || !Number.isFinite(pos.y)) throw bad(`${what} ${id}: position must be { x, y } numbers`)
+  const size = raw.size
+  const okSide = (v: unknown): boolean => typeof v === 'number' && Number.isFinite(v) && v >= BOARD_MIN_SIZE && v <= BOARD_MAX_SIZE
+  if (!isRecord(size) || !okSide(size.w) || !okSide(size.h)) throw bad(`${what} ${id}: size must be { w, h } of ${BOARD_MIN_SIZE}–${BOARD_MAX_SIZE}`)
+  if (!(BOARD_COLORS as readonly unknown[]).includes(raw.color)) throw bad(`${what} ${id}: color must be ${COLORS_TEXT}`)
+  return { id, position: { x: pos.x as number, y: pos.y as number }, size: { w: size.w as number, h: size.h as number }, color: raw.color as BoardColor, raw }
+}
+
+function checkNote(raw: unknown, i: number): WorkflowNote {
+  const { raw: r, ...base } = checkBoardBase(raw, i, 'notes', 'note')
+  if (typeof r.text !== 'string' || r.text.length > MAX_NOTE_TEXT) throw bad(`note ${base.id}: text must be at most ${MAX_NOTE_TEXT} characters`)
+  return { id: base.id, position: base.position, size: base.size, text: r.text, color: base.color }
+}
+
+function checkFrame(raw: unknown, i: number): WorkflowFrame {
+  const { raw: r, ...base } = checkBoardBase(raw, i, 'frames', 'frame')
+  if (typeof r.label !== 'string' || r.label.length > MAX_FRAME_LABEL) throw bad(`frame ${base.id}: label must be at most ${MAX_FRAME_LABEL} characters`)
+  return { id: base.id, position: base.position, size: base.size, label: r.label, color: base.color }
+}
+
 function checkSettings(raw: unknown): WorkflowSettings {
   if (!isRecord(raw)) throw bad('settings must be an object')
   if (raw.concurrency !== 'parallel' && raw.concurrency !== 'skip' && raw.concurrency !== 'queue') throw bad('settings.concurrency must be parallel, skip or queue')
@@ -112,9 +140,13 @@ export function checkWorkflowInput(raw: unknown): WorkflowInputDraft {
   unique(edges.map((e) => e.id), 'edge id')
   const inputs = list(raw.inputs, 'inputs', MAX_WORKFLOW_INPUTS, checkInputDef)
   unique(inputs.map((i) => i.key), 'input key')
+  const notes = raw.notes === undefined ? undefined : list(raw.notes, 'notes', MAX_WORKFLOW_NOTES, checkNote)
+  const frames = raw.frames === undefined ? undefined : list(raw.frames, 'frames', MAX_WORKFLOW_FRAMES, checkFrame)
+  unique([...(notes ?? []), ...(frames ?? [])].map((b) => b.id), 'board item id')
   return {
     ...(raw.id !== undefined ? { id: raw.id as string } : {}),
-    name, ...(description ? { description } : {}), enabled: raw.enabled, inputs, nodes, edges, settings: checkSettings(raw.settings)
+    name, ...(description ? { description } : {}), enabled: raw.enabled, inputs, nodes, edges, settings: checkSettings(raw.settings),
+    ...(notes !== undefined ? { notes } : {}), ...(frames !== undefined ? { frames } : {})
   }
 }
 
@@ -135,9 +167,14 @@ export function saveWorkflow(
 ): { list: Workflow[]; id: string; problems: WorkflowProblem[]; changed: boolean } {
   const problems = validateWorkflow(input, refs)
   const enabled = input.enabled && !hasErrors(problems)
+  const stored0 = input.id === undefined ? undefined : list.find((w) => w.id === input.id)
+  // Absent keeps the stored lists (an older client or an agent that knows nothing of them can't erase them); empty is stored absent
+  const notes = input.notes ?? stored0?.notes ?? []
+  const frames = input.frames ?? stored0?.frames ?? []
+  const board = { ...(notes.length ? { notes } : {}), ...(frames.length ? { frames } : {}) }
   const fields = {
     name: input.name, ...(input.description ? { description: input.description } : {}), enabled,
-    inputs: input.inputs, nodes: input.nodes, edges: input.edges, settings: input.settings
+    inputs: input.inputs, nodes: input.nodes, edges: input.edges, settings: input.settings, ...board
   }
   if (input.id === undefined) {
     if (list.length >= MAX_WORKFLOWS) throw codedError('CAPACITY', `a project holds at most ${MAX_WORKFLOWS} workflows`)
@@ -151,7 +188,8 @@ export function saveWorkflow(
   const before = findWorkflow(list, input.id)
   const storedFields = {
     name: before.name, ...(before.description ? { description: before.description } : {}), enabled: before.enabled,
-    inputs: before.inputs, nodes: before.nodes, edges: before.edges, settings: before.settings
+    inputs: before.inputs, nodes: before.nodes, edges: before.edges, settings: before.settings,
+    ...(before.notes?.length ? { notes: before.notes } : {}), ...(before.frames?.length ? { frames: before.frames } : {})
   }
   if (deepEqual(storedFields, fields)) return { list: list as Workflow[], id: before.id, problems, changed: false }
   const saved: Workflow = {
