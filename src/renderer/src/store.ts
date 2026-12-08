@@ -277,6 +277,8 @@ export interface AppState {
   setAudioAlerts: (enabled: boolean) => void
   /** The Tasks page on or off for the project (its `tasksEnabled` setting) */
   setTasksEnabled: (enabled: boolean) => void
+  /** The project's Max running dev stacks (its maxRunningStacks setting); undefined: no limit */
+  setMaxRunningStacks: (max: number | undefined) => void
   /** A plugin on or off for the project (its `plugins` setting) */
   setPluginEnabled: (id: string, enabled: boolean) => void
   setProjectName: (name: string) => void
@@ -327,6 +329,7 @@ export type SessionSetter = (typeof SESSION_SETTERS)[number]
 const SETTINGS_SETTERS = [
   'setAudioAlerts',
   'setTasksEnabled',
+  'setMaxRunningStacks',
   'setPluginEnabled',
   'setTitleBarColor',
   'setLogoImage',

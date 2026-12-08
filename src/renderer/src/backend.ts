@@ -36,6 +36,7 @@ import type {
   WorktreeInstance,
   WorktreeLocator
 } from '../../shared/types'
+import type { StackUsage } from '../../shared/stacks'
 import type { PluginWelcome } from './plugins/presence'
 import type { AutomationInput, ReviewComment, TaskInput } from '../../shared/model/types'
 import type { RunStatus, TicketSearchProvider, TicketStatuses, WorkflowInputDraft, WorkflowProblem, WorkflowRun, WorkflowRunSummary } from '../../shared/model/workflows'
@@ -207,6 +208,8 @@ export interface WindowBackend {
     down(loc: WorktreeLocator): Promise<number>
     destroy(loc: WorktreeLocator): Promise<number>
     log(loc: WorktreeLocator, fileId: number, offset: number): Promise<StackLogChunk>
+    /** The project's starting and running dev stacks and its limit (feature `stackLimit`) */
+    usage(): Promise<StackUsage>
   }
   /** A worktree's Claude Code skills and commands, and the server user's (feature `skills`) */
   readonly skills: {
@@ -437,7 +440,7 @@ export const idleBackend: WindowBackend = {
   },
   git: { listWorktrees: noProject, listBranches: noProject, changes: noProject, diff: noProject, commits: noProject, pull: noProject, push: noProject, dirty: noProject, discard: noProject },
   docker: { list: noProject, container: noProject, compose: noProject, onLog: () => () => {} },
-  stacks: { status: noProject, up: noProject, down: noProject, destroy: noProject, log: noProject },
+  stacks: { status: noProject, up: noProject, down: noProject, destroy: noProject, log: noProject, usage: noProject },
   skills: { list: noProject },
   agents: { models: noProject, usage: noProject },
   review: { add: noProject, edit: noProject, remove: noProject, clear: noProject, send: noProject },

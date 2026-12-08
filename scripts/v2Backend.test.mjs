@@ -222,6 +222,7 @@ test("docker and stacks go to the server by id: a worktree by the store's path, 
   await backend.docker.compose('r1', 'upBuild')
   await backend.stacks.status(feat)
   await backend.stacks.up(feat, true)
+  await backend.stacks.usage()
   await backend.stacks.down(feat)
   await backend.stacks.destroy({ path: '/r' })
   await backend.stacks.log(feat, 7, 120)
@@ -233,6 +234,7 @@ test("docker and stacks go to the server by id: a worktree by the store's path, 
     ['docker.compose', { projectId: 'p1', repoId: 'r1', action: 'upBuild' }],
     ['stack.status', w],
     ['stack.up', { ...w, starter: true }],
+    ['stack.usage', { projectId: 'p1' }],
     ['stack.down', w],
     ['stack.destroy', { projectId: 'p1', worktreeId: 'wm' }],
     ['stack.log', { ...w, fileId: 7, offset: 120 }],
