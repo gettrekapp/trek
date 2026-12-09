@@ -3,7 +3,8 @@
 // session. Pure: WorkerHub feeds it its link views on every change; server.ts hands the events to the workflow engine
 // only (never the activity feed: plugins, the campsite and the decision recorder hear home's own sessions alone)
 import type { Project } from '../../../src/shared/model/types.ts'
-import type { WorkerView } from './overlay.ts'
+import type { OwnershipIndex, WorkerView } from './overlay.ts'
+import type { WorkflowEngine } from '../workflows/engine.ts'
 
 export type WorkerSessionEvent =
   | { type: 'session.status'; projectId: string; workerId: string; sessionId: string; worktreeId: string; from: string; to: string }
@@ -31,10 +32,11 @@ interface WorkerSeen {
 /** Working and attention: a turn is under way (an answer typed in moves the session there) */
 const BUSY = new Set(['working', 'attention'])
 
-function sessionsOf(project: Project): Map<string, Seen> {
+/** A worker's sessions; with home's ownership index, only those it gives to this worker (a row the overlay drops for an id clash, or a session id two workers report, is left out) */
+function sessionsOf(project: Project, workerId: string, index: OwnershipIndex | undefined): Map<string, Seen> {
   const out = new Map<string, Seen>()
   for (const repo of project.repositories) {
-    for (const w of repo.worktrees) for (const s of w.sessions) out.set(s.id, { status: s.status, decision: s.decision !== undefined, worktreeId: w.id, running: s.ptyId !== undefined })
+    for (const w of repo.worktrees) for (const s of w.sessions) if (!index || index.sessions.get(s.id) === workerId) out.set(s.id, { status: s.status, decision: s.decision !== undefined, worktreeId: w.id, running: s.ptyId !== undefined })
   }
   return out
 }
@@ -47,8 +49,8 @@ export class WorkerSessionWatch {
     this.emit = emit
   }
 
-  /** A project's links as they are now (WorkerHub.changed) */
-  seen(projectId: string, views: readonly WorkerView[]): void {
+  /** A project's links as they are now (WorkerHub.changed), with the ownership index of its last publish when there is one */
+  seen(projectId: string, views: readonly WorkerView[], index?: OwnershipIndex): void {
     const workers = this.projects.get(projectId) ?? new Map<string, WorkerSeen>()
     this.projects.set(projectId, workers)
     const present = new Set<string>()
@@ -66,7 +68,7 @@ export class WorkerSessionWatch {
         workers.set(v.workerId, { offline: prev?.offline ?? true, sessions: prev?.sessions })
         continue
       }
-      const now = sessionsOf(v.project)
+      const now = sessionsOf(v.project, v.workerId, index)
       if (prev?.sessions) this.diff(projectId, v.workerId, prev.sessions, now)
       workers.set(v.workerId, { offline: false, sessions: now })
       // Online with a snapshot: after offline, or first sight (harmless for runs not on this worker)
@@ -101,4 +103,17 @@ export class WorkerSessionWatch {
       if (!after.has(sessionId)) this.emit({ type: 'session.closed', projectId, workerId, sessionId, worktreeId: s.worktreeId })
     }
   }
+}
+
+/**
+ * Hands a watch event to the workflow engine (server.ts). A session event counts only from the worker an active run
+ * started that session on: a worker's snapshot can name any id (home's, another worker's), and its say must not settle
+ * waits on sessions that aren't its own. `worker.state` goes as it is
+ */
+export function routeWorkerEvent(engine: Pick<WorkflowEngine, 'workerSessionOwner' | 'onSessionStatus' | 'onSessionDecision' | 'onWorkerState'>, e: WorkerSessionEvent): void {
+  if (e.type === 'worker.state') return engine.onWorkerState(e.projectId, e.workerId, e.offline)
+  if (engine.workerSessionOwner(e.projectId, e.sessionId) !== e.workerId) return
+  if (e.type === 'session.status') engine.onSessionStatus(e.projectId, e.sessionId, e.to)
+  else if (e.type === 'session.closed' || e.type === 'session.stopped') engine.onSessionStatus(e.projectId, e.sessionId, 'exited')
+  else if (e.type === 'session.decision' && e.state !== 'asked') engine.onSessionDecision(e.projectId, e.sessionId, e.state)
 }

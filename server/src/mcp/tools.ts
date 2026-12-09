@@ -55,6 +55,7 @@ import { numberedLines, patchBody } from '../../../src/shared/changes.ts'
 import { checkSource } from '../review/draft.ts'
 import type { ChangesSource } from '../../../src/shared/types'
 import type { ServerLabels } from '../../../src/shared/serverLabels.ts'
+import { homeCreateAnswer } from '../workers/forward.ts'
 
 /** The most distinct sources get_review_comments diffs to say which comments are outdated. */
 const MAX_OUTDATED_SOURCES = 5
@@ -1098,8 +1099,10 @@ export function createToolCaller(deps: ToolDeps): (projectId: string) => ToolCal
     /** 2c-1: a call answered by the hub when it names a worker's session or worktree, else by home's dispatch (v2) */
     const routed = async (method: string, params: Record<string, unknown>, attribution?: Attribution): Promise<unknown> => {
       const out = deps.route?.(method, { ...params, projectId })
-      if (out === undefined) return v2(method, params, attribution)
-      const o = await out
+      // Home's dispatch: a worktree.create that asked for a server (or requires) and landed on home says so, as env.ts's
+      const o = out === undefined
+        ? homeCreateAnswer(method, params, false, await dispatchV2(method, { ...params, projectId }, { ...ctx, attribution: attribution ?? BY_MCP }))
+        : await out
       if (!o.ok) throw codedError(o.error.code, o.error.message, o.error.details)
       return o.result
     }
@@ -1118,12 +1121,11 @@ export function createToolCaller(deps: ToolDeps): (projectId: string) => ToolCal
     const serverName = (id: string): string => (id === 'home' ? 'home' : viewOf().workers?.find((w) => w.id === id)?.name ?? id)
 
     /**
-     * 2c-1: a session's workflow context: its own (home's sessions), or, for a worker's session (which never gets one),
-     * the active run's record of the worker session it started
+     * 2c-1: a session's workflow context: its own (home's sessions), or, for a worker's session, only the active run's
+     * record of the worker session it started (a worker row's `context` is the worker's say, mirrored as is: never trusted)
      */
     const contextOf = (found: FoundSession): SessionContext | undefined => {
-      if (found.session.context) return found.session.context
-      if (!found.worktree?.server) return undefined
+      if (!found.worktree?.server) return found.session.context
       const c = deps.workflows?.workerSessionContext(projectId, found.session.id)
       return c ? { kind: 'workflow', ...c } : undefined
     }

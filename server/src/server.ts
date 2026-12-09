@@ -79,7 +79,7 @@ import type { WebBundle } from './web/bundle'
 import { moveTransfers, sweepStaleMoveDirs } from './move/transfers.ts'
 import { createSecretFile, secretsPathFor } from './secrets.ts'
 import { WorkerHub } from './workers/hub.ts'
-import { WorkerSessionWatch } from './workers/sessionWatch.ts'
+import { routeWorkerEvent, WorkerSessionWatch } from './workers/sessionWatch.ts'
 import { createWithoutHub, homeCreateAnswer } from './workers/forward.ts'
 import { WorkerLink } from './workers/link.ts'
 import { readOrigin } from './workers/bind.ts'
@@ -468,12 +468,8 @@ export function startServer(
     })
     // 2c-1: a worker's sessions, from its mirrored snapshots (WorkerSessionWatch): the engine alone hears them, never
     // the activity feed (plugins, the campsite and the decision recorder know home's own sessions only)
-    workers?.setSessionWatch(new WorkerSessionWatch((e) => {
-      if (e.type === 'session.status') workflows.onSessionStatus(e.projectId, e.sessionId, e.to)
-      else if (e.type === 'session.closed' || e.type === 'session.stopped') workflows.onSessionStatus(e.projectId, e.sessionId, 'exited')
-      else if (e.type === 'session.decision' && e.state !== 'asked') workflows.onSessionDecision(e.projectId, e.sessionId, e.state)
-      else if (e.type === 'worker.state') workflows.onWorkerState(e.projectId, e.workerId, e.offline)
-    }))
+    // A session event counts only from the worker the run started that session on (routeWorkerEvent)
+    workers?.setSessionWatch(new WorkerSessionWatch((e) => routeWorkerEvent(workflows, e)))
   }
   // Workflows' event triggers (W3a): the schedule, the PR watch and task.start start runs through it
   if (workflows) {

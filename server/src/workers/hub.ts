@@ -385,7 +385,8 @@ export class WorkerHub {
   changed(projectId: string): void {
     this.deps.projects.republish(projectId)
     this.deps.refreshAttention()
-    this.sessionWatch?.seen(projectId, this.linksOf(projectId).map((l) => l.view()))
+    // The index of the publish just made: the watch diffs only the sessions it gives to each worker
+    this.sessionWatch?.seen(projectId, this.linksOf(projectId).map((l) => l.view()), this.indexes.get(projectId))
   }
 
   attach(projectId: string, url: string, token: string): string {

@@ -124,3 +124,12 @@ test('a pty dropped as the session exits is the exited status alone; a pty start
   s.watch.seen('p1', [view([{ id: 'ks', status: 'exited' }, { id: 'k2', status: 'idle', ptyId: 'p3' }])])
   assert.deepEqual(s.take().map((e) => [e.type, e.sessionId, e.to]), [['session.status', 'ks', 'exited']])
 })
+
+test('with the ownership index: a session the index gives to another worker (or to none) is left out of the diff', () => {
+  const s = setup()
+  const index = { worktrees: new Map(), sessions: new Map([['k1', 'wk1'], ['kb', 'wk2']]) }
+  s.watch.seen('p1', [view([{ id: 'k1', status: 'idle' }, { id: 'kb', status: 'idle' }, { id: 'home1', status: 'idle' }])], index)
+  s.take()
+  s.watch.seen('p1', [view([{ id: 'k1', status: 'working' }, { id: 'kb', status: 'working' }, { id: 'home1', status: 'exited' }])], index)
+  assert.deepEqual(s.take().map((e) => [e.type, e.sessionId, e.to]), [['session.status', 'k1', 'working']])
+})

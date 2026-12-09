@@ -180,6 +180,14 @@ export class WorkflowEngine {
     return undefined
   }
 
+  /** 2c-1: the worker an active run started this session on; undefined for any other session (home's, or no run's) */
+  workerSessionOwner(projectId: string, sessionId: string): string | undefined {
+    for (const run of this.deps.runs.active()) {
+      if (run.projectId === projectId && run.workerSessions?.[sessionId]) return run.workerSessions[sessionId].workerId
+    }
+    return undefined
+  }
+
   /** Stack slots: the project's dev stacks as the queue last saw them, or undefined before any look */
   stackUsage(projectId: string): StackUsage | undefined {
     return this.usage.get(projectId)
@@ -213,6 +221,9 @@ export class WorkflowEngine {
       if (!found) throw codedError('NOT_FOUND', `No worktree with id "${req.subject.worktreeId}"`)
       // Its values (worktree.*) and the branch steps need a branch: a detached HEAD has none
       if (!found.worktree.branch) throw bad('the worktree has no branch checked out')
+      // 2c-1: a worker's row runs only while its worker is online (its steps go through the worker's link)
+      const server = found.worktree.server
+      if (server && this.deps.env.workerState?.(projectId, server.id) !== 'online') throw codedError('NOT_CONNECTED', `${server.name} is offline`)
     }
     const inputs = checkRunInputs(w.inputs, req.inputs)
     const now = this.deps.env.now()

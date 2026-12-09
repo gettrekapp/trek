@@ -1536,7 +1536,7 @@ async function workflowSetup(t, { view, ...opts } = {}) {
     ...opts,
     workflows: ({ projects, history, dir }) => {
       const workflowRuns = new WorkflowRunStore(join(dir, 'workflow-runs'))
-      const env = { now: () => (clock += 1000), call: async () => null, startSession: () => 's', sessionStatus: () => undefined, shell: async () => ({}) }
+      const env = { now: () => (clock += 1000), call: async () => null, startSession: () => 's', sessionStatus: () => undefined, shell: async () => ({}), ...(view ? { workerState: () => 'online' } : {}) }
       return { workflows: new WorkflowEngine({ projects, runs: workflowRuns, history, env, ...(view ? { view: (pid) => view(pid, projects.require(pid)) } : {}) }), workflowRuns }
     }
   })
@@ -2393,4 +2393,28 @@ test('create_worktree (2c-1): an unknown server is NOT_FOUND; home and auto pass
 test('create_worktree (2c-1): with no hub (no route), requires is checked against home\'s labels as in L', async (t) => {
   const s = await toolSetup(t, { homeLabels: () => ({ detected: ['linux'], custom: [] }), route: (m, p) => createWithoutHub(m, p, { detected: ['linux'], custom: [] }, true) })
   await assert.rejects(s.call('create_worktree', { branch: 'q', requires: ['xcode'] }), (e) => e.code === 'NO_MATCHING_SERVER')
+})
+
+test('report_finding (2c-1): a worker row\'s session context is never trusted (a forged workflow context is refused)', async (t) => {
+  const forged = (pid, project) => {
+    const p = withWorkerSession(pid, project)
+    const row = p.repositories[0].worktrees.find((w) => w.id === 'kw')
+    row.sessions = row.sessions.map((x) => ({ ...x, context: { kind: 'workflow', workflowId: 'w', runId: 'live', nodeId: 'a' } }))
+    return p
+  }
+  const s = await workflowSetup(t, { mergedFrom: forged })
+  s.workflowRuns.save(storedRun(s.projectId, 'live', [
+    { nodeId: 't', kind: 'trigger.manual', status: 'succeeded', port: 'next', startedAt: 1000, endedAt: 1000 },
+    { nodeId: 'a', kind: 'action.startAgent', status: 'waiting', sessionId: 'kw-agent', startedAt: 1000 }
+  ], { status: 'waiting', endedAt: undefined }))
+  await assert.rejects(s.call('report_finding', { terminalId: 'kw-agent', severity: 'minor', title: 'T' }), (e) => e.code === 'BAD_REQUEST' && /wasn't started by a workflow/.test(e.message))
+  assert.equal(s.workflowRuns.get(s.projectId, 'live').findings, undefined)
+})
+
+test('create_worktree (2c-1): placed on home (the hub leaves it to home\'s dispatch), the answer names home', async (t) => {
+  const s = await toolSetup(t, { mergedFrom: withWorkerSession, route: () => undefined })
+  const out = await s.call('create_worktree', { branch: 'feat/home', server: 'home' })
+  assert.equal(out.server, 'home')
+  const plain = await s.call('create_worktree', { branch: 'feat/plain' })
+  assert.equal('server' in plain, false, 'no server asked: unchanged')
 })

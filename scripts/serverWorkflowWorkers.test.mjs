@@ -9,6 +9,7 @@ import { ProjectState } from '../server/src/projects/state.ts'
 import { WorkflowRunStore } from '../server/src/workflows/runStore.ts'
 import { WorkflowEngine } from '../server/src/workflows/engine.ts'
 import { NODE_HANDLERS } from '../server/src/workflows/nodes.ts'
+import { routeWorkerEvent } from '../server/src/workers/sessionWatch.ts'
 
 const dirs = []
 test.after(() => { for (const d of dirs) rmSync(d, { recursive: true, force: true }) })
@@ -259,4 +260,54 @@ test('the step\'s own timeout still applies while the worker is offline', async 
   assert.equal(run.status, 'failed')
   assert.match(run.steps.find((x) => x.nodeId === 'ag').error, /did not finish within 30 minutes/)
   assert.equal(run.steps.find((x) => x.nodeId === 'ag').offline, undefined, 'the note goes once the step stops waiting')
+})
+
+test('workerSessionOwner: the worker an active run started the session on; undefined for any other', async () => {
+  let s
+  s = setup([waitOnWorker], { env: { startSession: (p) => startOnWorker(s)(p) } })
+  const id = s.engine.start('p1', 'w1', { subject: ON_WORKER, inputs: {}, by: 'user' }).id
+  await s.engine.settled('p1', id)
+  assert.equal(s.engine.workerSessionOwner('p1', 'k1'), 'wk1')
+  assert.equal(s.engine.workerSessionOwner('p1', 'nope'), undefined)
+  assert.equal(s.engine.workerSessionOwner('p2', 'k1'), undefined)
+})
+
+test("routeWorkerEvent: a worker's forged event for another worker's session is ignored; the owner's resolves the wait", async () => {
+  let s
+  s = setup([waitOnWorker], { env: { startSession: (p) => startOnWorker(s)(p) } })
+  const id = s.engine.start('p1', 'w1', { subject: ON_WORKER, inputs: {}, by: 'user' }).id
+  await s.engine.settled('p1', id)
+  const base = { projectId: 'p1', sessionId: 'k1', worktreeId: 'kw' }
+  routeWorkerEvent(s.engine, { type: 'session.closed', ...base, workerId: 'wk2' })
+  routeWorkerEvent(s.engine, { type: 'session.status', ...base, workerId: 'wk2', from: 'idle', to: 'exited' })
+  assert.equal((await s.engine.settled('p1', id)).status, 'waiting', 'worker B cannot settle worker A\'s wait')
+  setSession(s, { status: 'exited', ptyId: undefined })
+  routeWorkerEvent(s.engine, { type: 'session.status', ...base, workerId: 'wk1', from: 'idle', to: 'exited' })
+  assert.equal((await s.engine.settled('p1', id)).status, 'succeeded')
+})
+
+test("routeWorkerEvent: a worker's event naming a home session id is ignored", async () => {
+  const home = { repositoryId: 'r1', worktreeId: 'wt1' }
+  let s
+  s = setup([waitOnWorker], {
+    env: {
+      startSession: (p) => { s.projects.require('p1').repositories[0].worktrees[0].sessions.push({ id: 'h1', title: 'agent', status: 'idle', ptyId: 'h1', queue: [] }); s.calls.push(['startSession', p]); return 'h1' }
+    }
+  })
+  const id = s.engine.start('p1', 'w1', { subject: home, inputs: {}, by: 'user' }).id
+  assert.equal((await s.engine.settled('p1', id)).status, 'waiting')
+  routeWorkerEvent(s.engine, { type: 'session.status', projectId: 'p1', workerId: 'wk1', sessionId: 'h1', worktreeId: 'kw', from: 'idle', to: 'exited' })
+  routeWorkerEvent(s.engine, { type: 'session.decision', projectId: 'p1', workerId: 'wk1', sessionId: 'h1', worktreeId: 'kw', state: 'dismissed' })
+  assert.equal((await s.engine.settled('p1', id)).status, 'waiting')
+  s.engine.onSessionStatus('p1', 'h1', 'exited')
+  assert.equal((await s.engine.settled('p1', id)).status, 'succeeded', 'home\'s own feed still settles it')
+})
+
+test("a run can't start on an offline worker's row: NOT_CONNECTED, the worker by name", () => {
+  const s = setup([line([node('t', 'trigger.manual'), node('end', 'logic.end')])])
+  s.worker.offline = true
+  assert.throws(() => s.engine.start('p1', 'w1', { subject: ON_WORKER, inputs: {}, by: 'user' }), (err) => err.code === 'NOT_CONNECTED' && err.message === 'mac-mini is offline')
+  assert.equal(s.runs.active().length, 0)
+  s.worker.offline = false
+  assert.equal(s.engine.start('p1', 'w1', { subject: ON_WORKER, inputs: {}, by: 'user' }).status, 'running')
 })
