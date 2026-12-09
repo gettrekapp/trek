@@ -126,6 +126,40 @@ export interface PrNotice {
   at: number
 }
 
+/** A worker server attached to a project on its home server (worker servers). Saved on home. */
+export interface WorkerEntry {
+  /** Home-assigned id */
+  id: string
+  /** ws:// or wss:// URL home connects to */
+  url: string
+  /** The worker's server name, refreshed on each welcome */
+  name: string
+  /** Whether Auto may place new worktrees there */
+  accepting: boolean
+}
+
+/** One server's load, from `server.load`. `loadavg1` is null on Windows. */
+export interface ServerLoad {
+  runningAgents: number
+  loadavg1: number | null
+  cpus: number
+}
+
+/** A worker's link as home sees it. Runtime only. */
+export interface WorkerStatus {
+  state: 'connecting' | 'connected' | 'offline' | 'needs-auth' | 'incompatible'
+  message?: string
+  load?: ServerLoad
+  /** Home repositories this worker has no clone of (no registered repo with the same origin) */
+  unmatchedRepoIds?: string[]
+}
+
+/** Which worker a worktree row lives on (absent: the home server itself). */
+export interface WorktreeServer {
+  id: string
+  name: string
+}
+
 export interface Worktree {
   id: string
   /** Display name, defaults to branch or directory name */
@@ -158,6 +192,10 @@ export interface Worktree {
    * revision never repeats on a worktree.
    */
   reviewRevision?: number
+  /** Worker servers: the worker this row lives on; absent for the server's own worktrees. Set by the home server. */
+  server?: WorktreeServer
+  /** Worker servers: the worker is not connected; the row is its last known state. */
+  serverOffline?: boolean
 }
 
 /** A worktree's draft review: line comments on its diffs, sent to a session as one prompt (5c-2). */
@@ -219,7 +257,20 @@ export interface Repository {
  */
 export type ProjectSettings = Omit<
   ProjectFile,
-  'version' | 'name' | 'repositories' | 'servers' | 'globalSessions' | 'automations' | 'tasks' | 'workflows' | 'workflowRuns' | 'pendingDecisions'
+  | 'version'
+  | 'name'
+  | 'repositories'
+  | 'servers'
+  | 'globalSessions'
+  | 'automations'
+  | 'tasks'
+  | 'workflows'
+  | 'workflowRuns'
+  | 'pendingDecisions'
+  // Worker servers: projected from home's topic, never settings
+  | 'workers'
+  | 'workerStatus'
+  | 'homeLoad'
 >
 
 /** An automation's schedule: a 5-field cron read as wall-clock time in `tz` (src/shared/cron.ts). */
@@ -239,6 +290,8 @@ export interface AutomationRun {
   outcome: 'ran' | 'failed' | 'skipped'
   /** The Global session it ran in (ran): the automation's run tab, new or renewed */
   sessionId?: string
+  /** The workflow run it started (ran, for an automation that runs a workflow) */
+  workflowRunId?: string
   /** Why it failed or was skipped, at most 200 characters */
   error?: string
 }
@@ -251,7 +304,21 @@ export interface AutomationMissed {
   count: number
 }
 
-/** A project's scheduled prompt: each run starts its run tab (one Global session) anew with `prompt` as its first message. */
+/**
+ * What an automation that runs a workflow starts on each run: a Run by hand workflow, on the worktree that has
+ * `worktree.branch` checked out in `worktree.repoId` (a schedule trigger's pin; absent for a workflow that allows
+ * no worktree), with `inputs` (by input key).
+ */
+export interface AutomationWorkflow {
+  workflowId: string
+  worktree?: { repoId: string; branch: string }
+  inputs?: Record<string, unknown>
+}
+
+/**
+ * A project's scheduled prompt: each run starts its run tab (one Global session) anew with `prompt` as its first message.
+ * With `workflow`, each run starts a run of that workflow instead (no run tab; `prompt` is unused and may be '').
+ */
 export interface Automation {
   id: string
   name: string
@@ -260,6 +327,8 @@ export interface Automation {
   enabled: boolean
   /** Unset: the project's Global agent */
   llm?: LlmSelection
+  /** Set: the automation runs this workflow instead of sending `prompt` */
+  workflow?: AutomationWorkflow
   createdAt: number
   /** The latest slot handled (ran, failed or counted as missed); starts at createdAt */
   lastSlot: number
@@ -276,6 +345,8 @@ export interface AutomationInput {
   schedule: AutomationSchedule
   enabled: boolean
   llm?: LlmSelection | null
+  /** Absent: keeps the stored one (an older client's save never drops it); null: a prompt automation */
+  workflow?: AutomationWorkflow | null
 }
 
 /** One time a task was started in a new worktree (task.start). */
@@ -342,6 +413,18 @@ export interface Project {
    * old fields sets it (plugins E3, revision 2).
    */
   envFieldsRetired?: boolean
+  /** Worker servers attached to this project (home side; saved) */
+  workers?: WorkerEntry[]
+  /** Each worker's link (runtime, published only while `workers` is non-empty) */
+  workerStatus?: Record<string, WorkerStatus>
+  /** The home server's own load (runtime, published only while `workers` is non-empty) */
+  homeLoad?: ServerLoad
+  /**
+   * Worker side: this project exists to hold a home project's worktrees; hidden from lists and attention.
+   * `bridged`: its last bind carried home's tools (worker servers 2a), so after a restart, until home
+   * binds again, its agents get no tools rather than this server's own.
+   */
+  workerOf?: { serverId: string; projectId: string; bridged?: boolean }
 }
 
 export interface HealthWarning {

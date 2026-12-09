@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
 import type { StackStatus } from '../../../shared/types'
-import { STACK_STATE_LABELS, stackState, stackUrls, stripAnsi } from '../../../shared/stacks'
+import { STACK_STATE_LABELS, stackSlotFree, stackState, stackUrls, stackUsageText, stripAnsi } from '../../../shared/stacks'
+import type { StackUsage } from '../../../shared/stacks'
 import { getBackend } from '../backend'
+import { useFeatures } from '../useFeatures'
 
 interface Props {
   visible: boolean
@@ -13,6 +15,7 @@ interface Props {
 
 const LOG_POLL_MS = 1000
 const MAX_LOG = 200_000
+const USAGE_POLL_MS = 10_000
 
 /** The Stack tab: start/stop the worktree's docker/stack/stack.sh dev stack, on its server's machine. */
 export function StackPanel({ visible, worktreePath, status, onChanged }: Props): React.JSX.Element {
@@ -20,6 +23,8 @@ export function StackPanel({ visible, worktreePath, status, onChanged }: Props):
   const [pending, setPending] = useState<'start' | 'stop' | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [log, setLog] = useState('')
+  const [usage, setUsage] = useState<StackUsage | null>(null)
+  const stackLimitOn = useFeatures().stackLimit
   const fileRef = useRef({ id: 0, offset: 0 })
   const logRef = useRef<HTMLPreElement>(null)
   const followRef = useRef(true)
@@ -55,6 +60,27 @@ export function StackPanel({ visible, worktreePath, status, onChanged }: Props):
       clearInterval(interval)
     }
   }, [visible, worktreePath])
+
+  // The project's running stacks against its limit: read when the tab shows, when the status changes
+  // (a start or stop) and every 10 s. A failed read keeps the last value.
+  useEffect(() => {
+    if (!visible || !stackLimitOn) return undefined
+    let disposed = false
+    const read = async (): Promise<void> => {
+      try {
+        const next = await getBackend().stacks.usage()
+        if (!disposed) setUsage(next)
+      } catch {
+        // keep the last value; the next read retries
+      }
+    }
+    void read()
+    const interval = setInterval(() => void read(), USAGE_POLL_MS)
+    return () => {
+      disposed = true
+      clearInterval(interval)
+    }
+  }, [visible, stackLimitOn, status])
 
   useEffect(() => {
     const el = logRef.current
@@ -107,6 +133,7 @@ export function StackPanel({ visible, worktreePath, status, onChanged }: Props):
               {status.containers > 0 &&
                 ` · ${status.containers} container${status.containers === 1 ? '' : 's'}`}
               {status.port ? ` · ports ${status.port}–${status.port + 5}` : ''}
+              {usage && usage.max !== null && ` · ${stackUsageText(usage)} in this project`}
             </span>
           </div>
           <div className="docker-actions">
@@ -137,6 +164,12 @@ export function StackPanel({ visible, worktreePath, status, onChanged }: Props):
           </div>
         </div>
         {error && <div className="error">{error}</div>}
+        {!active && usage && !stackSlotFree(usage) && (
+          <p className="muted">
+            The project is at its dev stack limit: workflows wait and agents can&apos;t start one. Starting it here goes
+            over the limit.
+          </p>
+        )}
         {active && urls.length > 0 && (
           <div className="env-links stack-links">
             {urls.map((u) => (

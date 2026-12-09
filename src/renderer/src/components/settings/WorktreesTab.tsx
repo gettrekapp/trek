@@ -1,4 +1,6 @@
 import { useAppStore } from '../../store'
+import { useFeatures } from '../../useFeatures'
+import { MAX_STACK_LIMIT } from '../../../../shared/stacks'
 import { SettingText } from '../SettingText'
 import { WorktreeTagsEditor } from './WorktreeTagsEditor'
 import type { Repository } from '../../../../shared/types'
@@ -26,6 +28,9 @@ export function WorktreesTab({ repo, repoSelector }: Props): React.JSX.Element {
   const setWorktreeTags = useAppStore((s) => s.setWorktreeTags)
   const customTags = useAppStore((s) => s.project?.customTags) ?? []
   const setCustomTags = useAppStore((s) => s.setCustomTags)
+  const stackLimitOn = useFeatures().stackLimit
+  const maxRunningStacks = useAppStore((s) => s.project?.maxRunningStacks)
+  const setMaxRunningStacks = useAppStore((s) => s.setMaxRunningStacks)
 
   return (
     <>
@@ -49,6 +54,32 @@ export function WorktreesTab({ repo, repoSelector }: Props): React.JSX.Element {
             .filter((ids) => ids.includes(id)).length
         }
       />
+      {stackLimitOn && (
+        <>
+          <h3>Dev stacks</h3>
+          <div className="settings-row">
+            <span className="settings-label">
+              <span className="settings-name">Max running dev stacks</span>
+              <span className="settings-desc">
+                How many worktrees&apos; docker/stack/stack.sh stacks may start or run at once, 1 to {MAX_STACK_LIMIT}.
+                A workflow&apos;s Start stack waits for a free slot, and an agent&apos;s start_stack is refused at the
+                limit; you can still start one by hand. Empty: no limit.
+              </span>
+            </span>
+            <SettingText
+              className="settings-select"
+              placeholder="No limit"
+              value={maxRunningStacks === undefined ? '' : String(maxRunningStacks)}
+              onCommit={(text) => {
+                const t = text.trim()
+                // Anything but empty or plain digits in range is dropped: the field shows the saved value again
+                if (t === '') setMaxRunningStacks(undefined)
+                else if (/^\d+$/.test(t) && Number(t) >= 1 && Number(t) <= MAX_STACK_LIMIT) setMaxRunningStacks(Number(t))
+              }}
+            />
+          </div>
+        </>
+      )}
       <h3>Linked directories</h3>
       {repoSelector}
       <div className="settings-row">

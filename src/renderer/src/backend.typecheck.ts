@@ -50,9 +50,12 @@ export function checks(backend: WindowBackend): void {
   void branch.setNote('r1', 'feat', 'new', null)
   void branch.setNote('r1', 'feat', 'new')
   const fromPr: CreateWorktreeRequest = { repoId: 'r1', branch: 'feat', createBranch: false, fromPr: 7 }
-  // A server window also learns the new worktree's v2 id.
-  assertType<Returns<typeof worktrees.create, Promise<{ path: string; worktreeId?: string }>>>()
+  // A server window also learns the new worktree's v2 id, and the worker it went to (worker servers).
+  assertType<Returns<typeof worktrees.create, Promise<{ path: string; worktreeId?: string; server?: string }>>>()
   void worktrees.create(fromPr)
+  void worktrees.create({ repoId: 'r1', branch: 'feat', createBranch: true, server: 'auto' })
+  assertType<Returns<typeof backend.workers.setAccepting, Promise<void>>>()
+  assertType<Returns<typeof backend.workers.detach, Promise<void>>>()
   assertType<Returns<typeof backend.git.diff, Promise<Record<string, string>>>>()
   // An agent's models come back as the server lists them (plugins A2).
   assertType<Returns<typeof backend.agents.models, Promise<AgentModel[]>>>()

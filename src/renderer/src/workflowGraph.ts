@@ -1,15 +1,17 @@
 // src/renderer/src/workflowGraph.ts
 // The canvas's edits to a workflow's graph (Editor tab). Pure: no React, no React Flow — the canvas
 // turns its gestures into these, and canvasSession.ts keeps the result, its undo and its saves.
-import type { DecideMode, DecideProviderSetting, NodeKind, OnError, PrTriggerEvent, Workflow, WorkflowEdge, WorkflowNode, WorkflowProblem } from '../../shared/model/workflows.ts'
+import type { DecideMode, DecideProviderSetting, NodeKind, OnError, PrTriggerEvent, Workflow, WorkflowEdge, WorkflowFrame, WorkflowNode, WorkflowNote, WorkflowProblem } from '../../shared/model/workflows.ts'
 import { DECIDE_DEFAULT_THRESHOLD, DECIDE_KEY_RE, DECIDE_RESERVED_KEYS, MAX_WORKFLOW_NODES, PR_TRIGGER_EVENTS, REQUEST_RESERVED_KEYS, WORK_FINDINGS_DEFAULT_PROMPT, WORK_FINDINGS_DEFAULT_SEVERITIES, WRITE_KINDS } from '../../shared/model/workflows.ts'
 import type { NodeGroup } from '../../shared/workflows/registry.ts'
 import { NODE_DEFS, canRouteErrors, decideOptions, isNodeKind, portsOf, requestOptions } from '../../shared/workflows/registry.ts'
 
-/** The part of a workflow the canvas edits */
+/** The part of a workflow the canvas edits: its steps and connections, and its board (notes, frames) */
 export interface Graph {
   nodes: WorkflowNode[]
   edges: WorkflowEdge[]
+  notes: WorkflowNote[]
+  frames: WorkflowFrame[]
 }
 
 export interface Spot {
@@ -18,8 +20,8 @@ export interface Spot {
 }
 
 /** The workflow's graph, as a deep copy */
-export function graphOf(w: Pick<Workflow, 'nodes' | 'edges'>): Graph {
-  return structuredClone({ nodes: w.nodes, edges: w.edges })
+export function graphOf(w: Pick<Workflow, 'nodes' | 'edges'> & Partial<Pick<Workflow, 'notes' | 'frames'>>): Graph {
+  return structuredClone({ nodes: w.nodes, edges: w.edges, notes: w.notes ?? [], frames: w.frames ?? [] })
 }
 
 /** Objects with their keys sorted, recursively; arrays keep their order */
@@ -47,7 +49,9 @@ function canonical(g: Graph): unknown {
       config: sortKeys(n.config),
       onError: n.onError && n.onError !== 'fail' ? n.onError : undefined
     })),
-    edges: g.edges.map((e) => ({ id: e.id, from: e.from.node, port: e.from.port, to: e.to.node }))
+    edges: g.edges.map((e) => ({ id: e.id, from: e.from.node, port: e.from.port, to: e.to.node })),
+    notes: (g.notes ?? []).map((n) => ({ id: n.id, x: n.position.x, y: n.position.y, w: n.size.w, h: n.size.h, text: n.text, color: n.color })),
+    frames: (g.frames ?? []).map((f) => ({ id: f.id, x: f.position.x, y: f.position.y, w: f.size.w, h: f.size.h, label: f.label, color: f.color }))
   }
 }
 
@@ -101,13 +105,18 @@ export function defaultConfig(kind: NodeKind, ctx: DefaultsContext): Record<stri
       return { repositoryId: ctx.repositoryIds[0] ?? '', branch: '' }
     case 'action.promote':
     case 'action.returnFromPrimary':
+    case 'action.stopStack':
       return {}
+    case 'action.startStack':
+      return { waitUntilRunning: true }
     case 'action.startAgent':
       return { prompt: '', wait: true }
     case 'action.startAgents':
       return { agents: [{ key: 'agent1', prompt: '' }, { key: 'agent2', prompt: '' }], wait: true }
     case 'action.workFindings':
       return { from: [], severities: [...WORK_FINDINGS_DEFAULT_SEVERITIES], where: 'new', prompt: WORK_FINDINGS_DEFAULT_PROMPT }
+    case 'action.closeSessions':
+      return { from: [] }
     case 'action.sendPrompt':
       return { from: '', prompt: '', wait: true }
     case 'action.shell':
@@ -123,6 +132,8 @@ export function defaultConfig(kind: NodeKind, ctx: DefaultsContext): Record<stri
       return { url: '', watch: false }
     case 'action.setTicketStatus':
       return { status: '' }
+    case 'action.setTicketAssignee':
+      return { assignee: 'me' }
     case 'action.commentOnPr':
       return { body: '' }
     case 'action.quickButton':
@@ -131,6 +142,8 @@ export function defaultConfig(kind: NodeKind, ctx: DefaultsContext): Record<stri
       return { add: [], remove: [] }
     case 'action.speak':
       return { text: '' }
+    case 'action.runWorkflow':
+      return { workflowId: '', inputs: {}, wait: true }
     case 'decide.ask':
       return {
         mode: 'choice',
@@ -166,9 +179,12 @@ const ID_BASE: Record<NodeKind, string> = {
   'action.createWorktree': 'worktree',
   'action.promote': 'promote',
   'action.returnFromPrimary': 'return',
+  'action.startStack': 'stack',
+  'action.stopStack': 'stopStack',
   'action.startAgent': 'agent',
   'action.startAgents': 'agents',
   'action.workFindings': 'fix',
+  'action.closeSessions': 'close',
   'action.sendPrompt': 'prompt',
   'action.shell': 'shell',
   'action.setTag': 'tag',
@@ -177,10 +193,12 @@ const ID_BASE: Record<NodeKind, string> = {
   'action.linkPr': 'pr',
   'action.readTicket': 'read',
   'action.setTicketStatus': 'status',
+  'action.setTicketAssignee': 'assign',
   'action.commentOnPr': 'comment',
   'action.quickButton': 'button',
   'action.customTags': 'labels',
   'action.speak': 'speak',
+  'action.runWorkflow': 'run',
   'decide.ask': 'decide',
   'decide.request': 'request'
 }
@@ -206,8 +224,8 @@ export const PALETTE: readonly PaletteGroup[] = [
     group: 'action',
     title: 'Actions',
     kinds: [
-      'action.startAgent', 'action.startAgents', 'action.workFindings', 'action.sendPrompt', 'action.shell', 'action.createWorktree', 'action.promote', 'action.returnFromPrimary',
-      'action.setTag', 'action.setNote', 'action.readTicket', 'action.setTicket', 'action.linkPr', 'action.setTicketStatus', 'action.commentOnPr', 'action.quickButton', 'action.customTags', 'action.speak'
+      'action.startAgent', 'action.startAgents', 'action.workFindings', 'action.closeSessions', 'action.sendPrompt', 'action.shell', 'action.createWorktree', 'action.promote', 'action.returnFromPrimary', 'action.startStack', 'action.stopStack',
+      'action.setTag', 'action.setNote', 'action.readTicket', 'action.setTicket', 'action.linkPr', 'action.setTicketStatus', 'action.setTicketAssignee', 'action.commentOnPr', 'action.quickButton', 'action.customTags', 'action.speak', 'action.runWorkflow'
     ]
   },
   { group: 'logic', title: 'Logic', kinds: ['logic.if', 'logic.wait', 'logic.end'] },
@@ -215,16 +233,28 @@ export const PALETTE: readonly PaletteGroup[] = [
 ]
 
 /**
- * The palette's groups for this server: Decide only with `workflowDecide`, Request decision only with
- * `workflowRequest`, the event triggers only with `workflowTriggers`, Set ticket status and Comment on PR
- * only with `workflowWrites`, the ticket trigger only with `workflowTicketTrigger`, Run quick button, Custom tags
- * and Speak only with `workflowTrekSteps` (an older server refuses those kinds), Promote and Return from primary only
- * with `workflowPrimary` (W6b), Start agents only with `workflowAgents` (W7a), Work through findings only with
- * `workflowFindings` (W7b), Read ticket only with `workflowReadTicket`; a group with nothing left goes. Run by hand is
- * always offered.
+ * The palette's groups for this server:
+ * - Decide only with `workflowDecide`, Request decision only with `workflowRequest`.
+ * - The event triggers only with `workflowTriggers`; the ticket trigger only with `workflowTicketTrigger`.
+ * - Set ticket status and Comment on PR only with `workflowWrites`.
+ * - Run quick button, Custom tags and Speak only with `workflowTrekSteps` (an older server refuses those kinds).
+ * - Promote and Return from primary only with `workflowPrimary` (W6b).
+ * - Start agents only with `workflowAgents` (W7a); Work through findings only with `workflowFindings` (W7b).
+ * - Read ticket only with `workflowReadTicket`; Close sessions only with `workflowSessionReuse`.
+ * - Set ticket assignee only with `workflowWrites` and `workflowTicketAssignee`; Run workflow only with `workflowSubruns`.
+ * - Start stack and Stop stack only with `stackLimit`.
+ * A group with nothing left goes. Run by hand is always offered.
  */
-export function paletteGroups(decide: boolean, request = false, triggers = false, writes = false, ticket = false, trekSteps = false, primary = false, agents = false, findings = false, readTicket = false): readonly PaletteGroup[] {
+export function paletteGroups(decide: boolean, request = false, triggers = false, writes = false, ticket = false, trekSteps = false, primary = false, agents = false, findings = false, readTicket = false, sessionReuse = false, assignee = false, subruns = false, stacks = false): readonly PaletteGroup[] {
   const offered = (k: NodeKind): boolean => {
+    // Run workflow, with `workflowSubruns`
+    if (k === 'action.runWorkflow') return subruns
+    // Start stack and Stop stack, with `stackLimit`
+    if (k === 'action.startStack' || k === 'action.stopStack') return stacks
+    // Close sessions, with `workflowSessionReuse`
+    if (k === 'action.closeSessions') return sessionReuse
+    // Set ticket assignee, a write, with `workflowTicketAssignee` too
+    if (k === 'action.setTicketAssignee') return writes && assignee
     // Read ticket, with `workflowReadTicket`
     if (k === 'action.readTicket') return readTicket
     // W7b: Work through findings, with `workflowFindings`
@@ -313,9 +343,12 @@ export const KIND_LINES: Record<NodeKind, string> = {
   'action.createWorktree': 'Makes a branch and its worktree',
   'action.promote': 'Moves the branch into the main checkout',
   'action.returnFromPrimary': 'Moves the branch back into a worktree',
+  'action.startStack': "Starts the worktree's dev stack when a slot is free",
+  'action.stopStack': "Stops the worktree's dev stack",
   'action.startAgent': 'Starts an agent session with a prompt',
   'action.startAgents': 'Starts 2 to 6 agents at once',
   'action.workFindings': 'Sends each finding to an agent to fix',
+  'action.closeSessions': 'Closes the sessions steps started',
   'action.sendPrompt': 'Sends a prompt to a session a step started',
   'action.shell': 'Runs a command in the worktree',
   'action.setTag': "Sets the worktree's tag",
@@ -324,10 +357,12 @@ export const KIND_LINES: Record<NodeKind, string> = {
   'action.linkPr': 'Links a pull request to the worktree',
   'action.readTicket': 'Reads a ticket by id or link',
   'action.setTicketStatus': "Sets the linked ticket's status",
+  'action.setTicketAssignee': 'Assigns the linked ticket to you, nobody or a person',
   'action.commentOnPr': 'Comments on the linked pull request',
   'action.quickButton': 'Runs a quick button in a tab',
   'action.customTags': "Adds or removes the worktree's custom tags",
   'action.speak': 'Says something aloud',
+  'action.runWorkflow': 'Starts another workflow',
   'decide.ask': 'Asks AI which way to go',
   'decide.request': 'Waits for you to choose'
 }
@@ -348,7 +383,7 @@ export function addNode(graph: Graph, kind: NodeKind, position: Spot, ctx: Defau
   if (addBlocked(graph, kind) !== null) return null
   const id = newNodeId(kind, graph.nodes.map((n) => n.id))
   const node: WorkflowNode = { id, kind, position: round(position), config: defaultConfig(kind, ctx) }
-  return { graph: { nodes: [...graph.nodes, node], edges: graph.edges }, id }
+  return { graph: { ...graph, nodes: [...graph.nodes, node] }, id }
 }
 
 /**
@@ -376,11 +411,11 @@ export function freeSpot(graph: Graph, spot: Spot): Spot {
 
 export function moveNodes(graph: Graph, positions: ReadonlyMap<string, Spot>): Graph {
   return {
+    ...graph,
     nodes: graph.nodes.map((n) => {
       const p = positions.get(n.id)
       return p ? { ...n, position: round(p) } : n
-    }),
-    edges: graph.edges
+    })
   }
 }
 
@@ -389,6 +424,7 @@ export function removeElements(graph: Graph, nodeIds: readonly string[], edgeIds
   const gone = new Set(nodeIds.filter((id) => graph.nodes.some((n) => n.id === id && !isTrigger(n))))
   const cut = new Set(edgeIds)
   return {
+    ...graph,
     nodes: graph.nodes.filter((n) => !gone.has(n.id)),
     edges: graph.edges.filter((e) => !cut.has(e.id) && !gone.has(e.from.node) && !gone.has(e.to.node))
   }
@@ -404,7 +440,7 @@ export function replaceTrigger(graph: Graph, kind: NodeKind, ctx: DefaultsContex
   const old = graph.nodes.find(isTrigger)
   if (!old || old.kind === kind) return null
   const nodes = graph.nodes.map((n): WorkflowNode => (n.id === old.id ? { id: n.id, kind, position: n.position, config: defaultConfig(kind, ctx) } : n))
-  return { graph: dropLostPorts({ nodes, edges: graph.edges }, old.id), id: old.id }
+  return { graph: dropLostPorts({ ...graph, nodes }, old.id), id: old.id }
 }
 
 /** A PR trigger's events with `event` ticked (`on`) or unticked, in PR_TRIGGER_EVENTS' order; anything unknown is dropped */
@@ -432,24 +468,24 @@ export function connect(graph: Graph, from: string, port: string, to: string): G
   const id = edgeIdOf(from, port)
   // Also drops an edge with this id but another from/port, so edge ids stay unique
   const edges = graph.edges.filter((e) => !(e.from.node === from && e.from.port === port) && e.id !== id)
-  return { nodes: graph.nodes, edges: [...edges, { id, from: { node: from, port }, to: { node: to } }] }
+  return { ...graph, edges: [...edges, { id, from: { node: from, port }, to: { node: to } }] }
 }
 
 /** `from`'s `port` leads nowhere */
 export function disconnect(graph: Graph, from: string, port: string): Graph {
-  return { nodes: graph.nodes, edges: graph.edges.filter((e) => !(e.from.node === from && e.from.port === port)) }
+  return { ...graph, edges: graph.edges.filter((e) => !(e.from.node === from && e.from.port === port)) }
 }
 
 /** The step's config with `patch` over it; an undefined value removes its key */
 export function setConfig(graph: Graph, nodeId: string, patch: Record<string, unknown>): Graph {
   return {
+    ...graph,
     nodes: graph.nodes.map((n) => {
       if (n.id !== nodeId) return n
       const config: Record<string, unknown> = { ...n.config, ...patch }
       for (const [k, v] of Object.entries(patch)) if (v === undefined) delete config[k]
       return { ...n, config }
-    }),
-    edges: graph.edges
+    })
   }
 }
 
@@ -465,7 +501,7 @@ export function setOnError(graph: Graph, nodeId: string, onError: OnError): Grap
     return next
   })
   const edges = onError === 'route' ? graph.edges : graph.edges.filter((e) => !(e.from.node === nodeId && e.from.port === 'error'))
-  return { nodes, edges }
+  return { ...graph, nodes, edges }
 }
 
 export interface PortTarget {
@@ -549,7 +585,7 @@ function dropLostPorts(graph: Graph, nodeId: string): Graph {
   const n = graph.nodes.find((x) => x.id === nodeId)
   if (!n || !isNodeKind(n.kind)) return graph
   const ports = new Set(portsOf(n))
-  return { nodes: graph.nodes, edges: graph.edges.filter((e) => e.from.node !== nodeId || ports.has(e.from.port)) }
+  return { ...graph, edges: graph.edges.filter((e) => e.from.node !== nodeId || ports.has(e.from.port)) }
 }
 
 /** The option to act on: the one at `at` when it has `key` (the inspector passes its row), else the first with `key`; -1 when none */
@@ -578,7 +614,7 @@ export function renameDecideKey(graph: Graph, nodeId: string, oldKey: string, ne
     // a stale edge from a port named like the new key would share its id
     .filter((e) => !(e.from.node === nodeId && e.from.port === newKey))
     .map((e) => (!portStays && e.from.node === nodeId && e.from.port === oldKey ? { id: edgeIdOf(nodeId, newKey), from: { node: nodeId, port: newKey }, to: e.to } : e))
-  return { nodes: g.nodes, edges }
+  return { ...g, edges }
 }
 
 /** Without option `key` (the one at `at`, when given) and its connection; the connection stays while another option still has `key` */
@@ -591,7 +627,7 @@ export function removeDecideOption(graph: Graph, nodeId: string, key: string, at
   const next = options.filter((_, i) => i !== index)
   const g = setConfig(graph, nodeId, { options: next })
   if (next.some((o) => o.key === key)) return g
-  return { nodes: g.nodes, edges: g.edges.filter((e) => !(e.from.node === nodeId && e.from.port === key)) }
+  return { ...g, edges: g.edges.filter((e) => !(e.from.node === nodeId && e.from.port === key)) }
 }
 
 /** The first free key: option_a … option_z, then option_27 … */

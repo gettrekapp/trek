@@ -80,6 +80,12 @@ export function windowHasProject(contents: WebContents): boolean {
   return windows.get(contents.id)?.target != null
 }
 
+/** The server project `contents`' window shows (null: an empty window, or not one of ours); attaching a worker checks it. */
+export function windowServerTarget(contents: WebContents): { serverEntryId: string; projectId: string } | null {
+  const target = windows.get(contents.id)?.target
+  return target ? { serverEntryId: target.serverEntryId, projectId: target.projectId } : null
+}
+
 /**
  * File → New Project… / Open on Server… in a window: sent once its renderer listens, or else put in
  * its initial state, which window:takeInitial hands over at boot (so it is shown once, either way).

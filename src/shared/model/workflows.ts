@@ -39,6 +39,7 @@ export type NodeKind =
   | 'action.startAgent'
   | 'action.startAgents'
   | 'action.workFindings'
+  | 'action.closeSessions'
   | 'action.sendPrompt'
   | 'action.shell'
   | 'action.setTag'
@@ -47,17 +48,25 @@ export type NodeKind =
   | 'action.linkPr'
   | 'action.readTicket'
   | 'action.setTicketStatus'
+  | 'action.setTicketAssignee'
   | 'action.commentOnPr'
   | 'action.quickButton'
   | 'action.customTags'
   | 'action.speak'
+  /** Starts another Run by hand workflow of the project as this run's child; with wait, waits for it */
+  | 'action.runWorkflow'
   | 'action.promote'
   | 'action.returnFromPrimary'
+  | 'action.startStack'
+  | 'action.stopStack'
   | 'decide.ask'
   | 'decide.request'
 
-/** The steps that write outside Trek (W3b: a ticket's status, a pull request comment); offered only with `workflowWrites` */
-export const WRITE_KINDS = ['action.setTicketStatus', 'action.commentOnPr'] as const
+/**
+ * The steps that write outside Trek (W3b: a ticket's status, a pull request comment; a ticket's assignee); offered only
+ * with `workflowWrites` (Set ticket assignee also needs `workflowTicketAssignee`)
+ */
+export const WRITE_KINDS = ['action.setTicketStatus', 'action.setTicketAssignee', 'action.commentOnPr'] as const
 
 /**
  * Where a Run quick button step runs its button (W6a): a new tab in the run's worktree, a new Global tab, or an earlier
@@ -67,6 +76,18 @@ export const QUICK_BUTTON_WHERE = ['new', 'global', 'step', 'globalTab'] as cons
 export type QuickButtonWhere = (typeof QUICK_BUTTON_WHERE)[number]
 /** Where Start agent starts its session (W6a); absent = 'worktree' */
 export const AGENT_WHERE = ['worktree', 'global'] as const
+/** Close sessions: the step kinds whose sessions it closes (their `sessionId`, and Start agents' agents) */
+export const CLOSE_SESSION_STEPS: readonly string[] = ['action.startAgent', 'action.startAgents', 'action.workFindings'] satisfies readonly NodeKind[]
+
+/** A workflow as a Run workflow step's reference check sees it (subruns.ts runWorkflowTargetOf) */
+export interface WorkflowRefTarget {
+  id: string
+  name: string
+  /** Its trigger's kind; null with none */
+  trigger: string | null
+  needsWorktree: boolean
+  inputs: WorkflowInput[]
+}
 
 /** The project lists a workflow's steps name (W6a), for the checker's reference problems; absent = not checked */
 export interface WorkflowRefs {
@@ -80,6 +101,11 @@ export interface WorkflowRefs {
    * for any ticket; absent = not checked (only `workflow.save` fills it, from the plugin registry)
    */
   ticketProviders?: ReadonlyArray<TicketSearchProvider>
+  /**
+   * The project's workflows a Run workflow step may start (its target, whether it runs by hand, needs a worktree, its
+   * inputs); absent = not checked
+   */
+  workflows?: ReadonlyArray<WorkflowRefTarget>
 }
 
 /** The trigger kinds (W3a adds schedule, PR event and task started; W3c a linked ticket's status changing); a workflow has exactly one */
@@ -142,7 +168,7 @@ export const PR_REVIEWS = ['approved', 'changesRequested', 'none'] as const
 export type PrReview = (typeof PR_REVIEWS)[number]
 
 /** Who started a run: a hand run's caller (user, mcp, trek), or the event source that started it (W3a; W3c: ticket) */
-export const RUN_BY = ['user', 'mcp', 'trek', 'schedule', 'pr', 'task', 'ticket'] as const
+export const RUN_BY = ['user', 'mcp', 'trek', 'schedule', 'pr', 'task', 'ticket', 'automation', 'workflow'] as const
 export type RunBy = (typeof RUN_BY)[number]
 
 /** The task a task-started run is for: `task.*` in its expressions */
@@ -287,6 +313,10 @@ export interface Workflow {
   nodes: WorkflowNode[]
   edges: WorkflowEdge[]
   settings: WorkflowSettings
+  /** Board notes; absent when there are none */
+  notes?: WorkflowNote[]
+  /** Board frames; absent when there are none */
+  frames?: WorkflowFrame[]
   createdAt: number
   updatedAt: number
   /** The newest run's summary; set by the server */
@@ -311,6 +341,9 @@ export interface WorkflowInputDraft {
   nodes: WorkflowNode[]
   edges: WorkflowEdge[]
   settings: WorkflowSettings
+  /** Absent: keep the stored ones (a create: none). [] clears. */
+  notes?: WorkflowNote[]
+  frames?: WorkflowFrame[]
 }
 
 export interface WorkflowProblem {
@@ -325,6 +358,14 @@ export interface WorkflowProblem {
 export interface RunSubject {
   repositoryId: string
   worktreeId: string
+}
+
+/** A dev stack a run's Start stack started: stack.sh down runs for it when the run ends (absent: Keep running was on) */
+export interface RunStack {
+  worktreeId: string
+  /** For the run's note */
+  branch: string
+  at: number
 }
 
 /** W6b: the main checkout a run holds, from its Promote until its Return (or the automatic return when it ends) */
@@ -374,15 +415,17 @@ export type WaitCondition =
       settled: string[]
       timeoutAt: number
       /**
-       * W8: sessions whose open decision was answered while they weren't busy: the answer starts a new turn, so each
-       * settles only once it has been busy (working, attention) again, or has exited. Absent when none
+       * W8: sessions whose open decision was answered while they weren't busy, and (reuse) sessions a later pass prompted
+       * again: each settles only once it has been busy (working, attention) again, or has exited. Absent when none
        */
       busyNeeded?: string[]
-      /** Never set: the agents are new sessions, so no wait needs them busy first (as Start agent's) */
+      /** Never set: busyNeeded lists the sessions that need it (new ones never do) */
       needsBusy?: false
     }
   /** Wait: until `at` */
   | { kind: 'time'; at: number }
+  /** Run workflow: until the run it started ends, or `timeoutAt` */
+  | { kind: 'run'; runId: string; timeoutAt: number }
   /** Request decision (W2b): until someone picks an option (workflowRun.answer), or `timeoutAt` */
   | {
       kind: 'decision'
@@ -405,6 +448,19 @@ export type WaitCondition =
       queuedAt: number
       timeoutAt: number
       position?: number
+    }
+  /**
+   * Start stack: until the project has a free dev stack slot (stack.usage under settings.maxRunningStacks) and this run is
+   * first in line (older `queuedAt`, then lower run id), or `timeoutAt`. `position` (1: next), `running` and `max` are
+   * filled by `workflowRun.get` only (the engine's last look); never stored.
+   */
+  | {
+      kind: 'stackSlot'
+      queuedAt: number
+      timeoutAt: number
+      position?: number
+      running?: number
+      max?: number | null
     }
 
 export type StepStatus = 'running' | 'waiting' | 'succeeded' | 'failed' | 'interrupted' | 'cancelled'
@@ -438,6 +494,14 @@ export interface RunCaller {
   runId?: string
 }
 
+/** The run (and its Run workflow step) that started this one: `WorkflowRun.startedByRun` */
+export interface RunParent {
+  runId: string
+  nodeId: string
+  workflowId: string
+  workflowName: string
+}
+
 export interface StepRecord {
   nodeId: string
   kind: NodeKind
@@ -464,6 +528,12 @@ export interface StepRecord {
    * without it back in its queue (it was only looking); with it, the step is interrupted as other side effects are
    */
   promotingAt?: number
+  /**
+   * Stack slots: a Start stack step's stack.up began then (ms; stored just before it starts). A cancel from here keeps the
+   * stack slot turn until the step returns; recovery puts a running Start stack without it back in its queue (it was only
+   * looking), and interrupts one with it (its run's stacks are stopped)
+   */
+  stackStartingAt?: number
   /**
    * W7b: Work through findings: the finding it is on (0-based; `total` once all are done), how many it works through, and
    * which (`ids`, the run's finding ids in the order worked, fixed on its first pass so a later report never shifts them).
@@ -493,10 +563,14 @@ export interface WorkflowRun {
   error?: string
   /** W4a: the MCP call that started it (`trigger.by` is `mcp`) */
   startedBy?: RunCaller
+  /** The run whose Run workflow step started this one (`trigger.by` is `workflow`) */
+  startedByRun?: RunParent
   /** W4a: the MCP call that cancelled it */
   cancelledBy?: RunCaller
   /** W6b: the main checkout this run holds (set by Promote, cleared by Return or the automatic return) */
   primary?: RunPrimary
+  /** The dev stacks this run started and stops when it ends */
+  stacks?: RunStack[]
   /** W6b: what the server did for the run outside its steps (the automatic return): at most MAX_RUN_NOTES, each at most MAX_RUN_NOTE characters */
   notes?: string[]
   /** W7b: what the run's agents reported with report_finding, in report order: at most MAX_RUN_FINDINGS */
@@ -530,6 +604,41 @@ export const MAX_WORKFLOW_DESCRIPTION = 500
 export const MAX_WORKFLOW_NODES = 200
 export const MAX_WORKFLOW_EDGES = 400
 export const MAX_WORKFLOW_INPUTS = 20
+/** Board items (notes and frames): visual only, never in validation or a run's snapshot */
+export const MAX_WORKFLOW_NOTES = 50
+export const MAX_WORKFLOW_FRAMES = 50
+export const MAX_NOTE_TEXT = 2000
+export const MAX_FRAME_LABEL = 80
+export const BOARD_MIN_SIZE = 80
+export const BOARD_MAX_SIZE = 4000
+export const BOARD_COLORS = ['yellow', 'green', 'blue', 'pink', 'grey'] as const
+export type BoardColor = (typeof BOARD_COLORS)[number]
+
+export interface BoardSize {
+  w: number
+  h: number
+}
+
+/** A sticky note on the canvas: plain text, line breaks kept */
+export interface WorkflowNote {
+  /** 1–40 characters, unique among the workflow's notes and frames */
+  id: string
+  position: { x: number; y: number }
+  size: BoardSize
+  /** At most MAX_NOTE_TEXT characters; may be empty */
+  text: string
+  color: BoardColor
+}
+
+/** A labeled box drawn behind steps; what lies inside it moves with it (by position, never stored) */
+export interface WorkflowFrame {
+  id: string
+  position: { x: number; y: number }
+  size: BoardSize
+  /** At most MAX_FRAME_LABEL characters; may be empty */
+  label: string
+  color: BoardColor
+}
 /** A node's config, as JSON */
 export const MAX_NODE_CONFIG = 32_000
 /** Characters in one string run input */
@@ -554,6 +663,10 @@ export const DECIDE_KEY_RE = /^[a-z][a-z0-9_]{0,29}$/
 export const AGENT_KEY_RE = /^[a-z][a-z0-9_]{0,23}$/
 /** W7a: [min, max] agents of a Start agents step */
 export const START_AGENTS_LIMITS = [2, 6] as const
+/** A Run workflow step's `status` output: no wait, `started` or `queued`; with wait, how the run it started ended, or `timedOut` */
+export const RUN_WORKFLOW_STATUSES = ['started', 'queued', 'succeeded', 'failed', 'cancelled', 'timedOut'] as const
+/** Runs a chain of starts may hold (a run, the run that started it, …): run_workflow's guard and Run workflow's */
+export const MAX_RUN_CHAIN = 10
 
 /** W7b: a finding's severity, most severe first */
 export const FINDING_SEVERITIES = ['critical', 'important', 'minor'] as const
@@ -617,6 +730,11 @@ export const MAX_TRIGGER_PROBLEM = 300
 
 /** Longest status name a Set ticket status step takes (W3b), in characters */
 export const MAX_TICKET_STATUS = 100
+/** Who a Set ticket assignee step assigns: the provider's signed-in user (its API key's), nobody, or a person by name or email */
+export const TICKET_ASSIGNEE_TO = ['me', 'nobody', 'person'] as const
+export type TicketAssigneeTo = (typeof TICKET_ASSIGNEE_TO)[number]
+/** Longest person (name or email) a Set ticket assignee step takes, as written and as rendered, in characters */
+export const MAX_TICKET_ASSIGNEE = 200
 /** Statuses a ticket trigger's To (at least 1) or From (0: any status) lists, at most (W3c) */
 export const MAX_TICKET_TRIGGER_STATUSES = 20
 /** W7c: an any-ticket run's `trigger.ticket` fields, at most (characters; the router cuts a search's, a test event is refused past them) */

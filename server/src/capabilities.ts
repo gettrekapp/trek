@@ -37,7 +37,14 @@ import { CAPABILITY } from '../../src/shared/protocolV2.ts'
  * `workflowReviewLoops` (W8): Create worktree's `source` / `pr` and `created` / `pr` outputs, `steps.<id>.passes`, agent
  * waits that hold on an open decision, and the findings note.
  * `workflowReadTicket`: the `action.readTicket` node kind and ticket reads' url, branchName, pullRequests, prCount and pr.
+ * `workflowTicketAssignee`: the `action.setTicketAssignee` node kind and the `ticket.assignee` history kind.
  * `workflowStepApproval`: Approve each step (settings.stepApproval, workflow.run's stepApproval, the gate wait).
+ * `workflowSessionReuse`: Start agent / Start agents' reuse and reusePrompt, and the `action.closeSessions` node kind.
+ * `automationWorkflows`: automations that run a Run by hand workflow (`Automation.workflow`, `AutomationRun.workflowRunId`).
+ * `workflowBoard`: the edit canvas's notes and frames (`Workflow.notes` / `frames`, kept by `workflow.save`).
+ * `workflowSubruns`: Run workflow steps (`action.runWorkflow`, the `run` wait, `WorkflowRun.startedByRun`, `trigger.by` `workflow`). A
+ * client without it doesn't offer the step.
+ * `stackLimit`: `stack.usage`, the maxRunningStacks setting and Start stack / Stop stack (off on Windows, as `stacks`).
  * `tasks`: `task.*`, `Project.tasks` and the `tasksEnabled` setting.
  * `history`: `history.list` and the
  * `history.added` event, the worktree history. `projectHistory` (All History): `history.list`'s
@@ -46,7 +53,8 @@ import { CAPABILITY } from '../../src/shared/protocolV2.ts'
  * `mcpTools.list`, the tools a session can call (Trek's and the other configured MCP servers').
  * `worktreeTeardown` (plugins E1): the server tears a worktree's dev stack, VM and plugins' parts
  * down itself, as the client chooses. `agentInfo` (plugins A1b): `server.agents`' per-agent facts
- * and `agents.models`. `listDirs`: `server.listDirs`, the folders inside a path (Add repository's folder browser). `agentUsage` (AI usage page): `agents.usage`.
+ * and `agents.models`. `listDirs`: `server.listDirs`, the folders inside a path (Add repository's folder browser). `agentUsage` (AI usage page): `agents.usage`. `worker` (worker servers): `server.load`, `server.mintWorkerToken`, `worker.bind`, `project.attachWorker` / `detachWorker` / `reattachWorker` / `setWorker`, `worktree.create`'s `server`, and `Worktree.server` rows. `workerTools` (worker servers 2a): `worker.bind`'s
+ * `homeTools` / `homeInstructions`, the `worker.toolCall` event and `worker.toolResult`: a worker's agents use home's MCP tools.
  */
 export const STATIC_CAPABILITIES: readonly string[] = [
   CAPABILITY.topicEnd,
@@ -76,6 +84,12 @@ export const STATIC_CAPABILITIES: readonly string[] = [
   CAPABILITY.workflowReviewLoops,
   CAPABILITY.workflowReadTicket,
   CAPABILITY.workflowStepApproval,
+  CAPABILITY.workflowSessionReuse,
+  CAPABILITY.automationWorkflows,
+  CAPABILITY.workflowBoard,
+  CAPABILITY.workflowTicketAssignee,
+  CAPABILITY.workflowSubruns,
+  CAPABILITY.stackLimit,
   CAPABILITY.tasks,
   CAPABILITY.history,
   CAPABILITY.projectHistory,
@@ -84,7 +98,9 @@ export const STATIC_CAPABILITIES: readonly string[] = [
   CAPABILITY.worktreeTeardown,
   CAPABILITY.agentInfo,
   CAPABILITY.listDirs,
-  CAPABILITY.agentUsage
+  CAPABILITY.agentUsage,
+  CAPABILITY.worker,
+  CAPABILITY.workerTools
 ]
 
 /**
@@ -110,7 +126,7 @@ export function welcomeCapabilities(
   prResolve = false
 ): string[] {
   // Windows (W1): no dev stacks yet (machineHandlersFor). The env plugin isn't set up there (its platforms), so it lists no env.
-  const windowsOff: readonly string[] = platform === 'win32' ? [CAPABILITY.stacks] : []
+  const windowsOff: readonly string[] = platform === 'win32' ? [CAPABILITY.stacks, CAPABILITY.stackLimit] : []
   return [
     ...(mcp ? [CAPABILITY.mcp] : []),
     ...STATIC_CAPABILITIES.filter((c) => !windowsOff.includes(c)),

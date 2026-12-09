@@ -11,6 +11,7 @@ import { revealTerminal } from '../../terminals'
 import {
   STEP_STATUS_WORDS,
   answeredByText,
+  childRunOf,
   decisionBars,
   decisionConfidenceLine,
   decisionProviderLine,
@@ -157,6 +158,7 @@ interface StepRecordProps {
 /** One step's record, folded to its head: when it ran, how it left, its agents and findings; unfolded, its sessions, what it read, decided, found, took in and gave out */
 export function StepRecord({ run, row: s, index, last, picked, reveal, first, onPick }: StepRecordProps): React.JSX.Element {
   const terminals = useAppStore((st) => st.terminals)
+  const showWorkflow = useAppStore((st) => st.showWorkflow)
   const [open, setOpen] = useState(() => stepRecordOpen(s.status, picked, last))
   const root = useRef<HTMLLIElement>(null)
   useEffect(() => {
@@ -169,6 +171,8 @@ export function StepRecord({ run, row: s, index, last, picked, reveal, first, on
   const agentsText = agentsLabel(run.steps[index], last ? run.wait : undefined)
   const session = s.sessionId !== undefined && Object.hasOwn(terminals, s.sessionId) ? s.sessionId : null
   const agents = (s.agents ?? []).filter((a) => Object.hasOwn(terminals, a.sessionId))
+  // Run workflow: the run this step started
+  const child = childRunOf(run.steps[index])
   return (
     <li ref={root} className={`workflow-run-step ${s.status}${picked ? ' picked' : ''}`} data-node={s.nodeId}>
       <details open={open} onToggle={(e) => setOpen(e.currentTarget.open)}>
@@ -186,7 +190,7 @@ export function StepRecord({ run, row: s, index, last, picked, reveal, first, on
           </span>
         </summary>
         <div className="workflow-step-body">
-          {(session !== null || agents.length > 0) && (
+          {(session !== null || agents.length > 0 || child !== null) && (
             <div className="workflow-step-sessions">
               {session !== null && (
                 <button type="button" className="link-button" onClick={() => revealTerminal(session)}>
@@ -198,6 +202,11 @@ export function StepRecord({ run, row: s, index, last, picked, reveal, first, on
                   Show {a.key}
                 </button>
               ))}
+              {child !== null && (
+                <button type="button" className="link-button" onClick={() => showWorkflow(child.workflowId, child.runId)}>
+                  {child.label}
+                </button>
+              )}
             </div>
           )}
           {reads && <div className="muted workflow-step-reads">{reads}</div>}

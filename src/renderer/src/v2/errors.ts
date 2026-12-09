@@ -1,4 +1,5 @@
 // Display text for errors from the v2 SDK and from IPC calls into main. Pure.
+import { isWorkerRefusal, WORKER_REFUSAL_TEXT } from './workers.ts'
 
 /** Electron wraps a rejected invoke as "Error invoking remote method 'x': Error: <message>"; keep the message. */
 export function cleanIpcMessage(message: string): string {
@@ -13,6 +14,7 @@ const HINTS: Record<string, string> = {
 
 /** A `ClientError` (code + message), an IPC rejection or anything else, as one line for the UI. */
 export function errorText(err: unknown): string {
+  if (isWorkerRefusal(err)) return WORKER_REFUSAL_TEXT
   if (err && typeof err === 'object') {
     const { code, message } = err as { code?: unknown; message?: unknown }
     const text = typeof message === 'string' ? cleanIpcMessage(message) : ''

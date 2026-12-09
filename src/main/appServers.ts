@@ -33,10 +33,11 @@ import { closeForServer as closeRelaySockets } from './v2relay'
 import { closeStreamsForServer } from './v2streamIpc'
 import { checkLocalServer, localEntry, localServerUrl, localToken, onLocalServerChanged } from './localServer'
 import { LOCAL_ENTRY_ID } from './localServerRules'
-import { isLocalEntryId, isLoopbackUrl, phoneAccessLabel, phonePairingAddress } from '../shared/appServerRules.ts'
+import { isLocalEntryId, isLoopbackUrl, phoneAccessLabel, phonePairingAddress, sameServerUrl } from '../shared/appServerRules.ts'
 import { createServerLinks, type ServerLinks, type ServerLinksDeps } from './serverLinks'
 import { createServerUpdates, type ServerUpdates } from './serverUpdates'
 import { NOT_CONNECTED, applyServerUpdate } from './applyServerUpdate'
+import { attachFlow, reattachFlow, windowAttachProblem, workerAttachProblem, type AttachSide } from './workerAttachRules'
 import type { PhoneAccess, UpdateStatus } from '../shared/protocolV2.ts'
 import type { RegisteredServer } from '../shared/client/index.ts'
 import type { AppServerInfo, AppServerPairing, AppServersChanged, AppServerTest } from '../shared/types'
@@ -65,6 +66,8 @@ let links: ServerLinks | null = null
 let updates: ServerUpdates | null = null
 /** Hears every change of the list (a rename relabels the attention entries) */
 let listChanged: (() => void) | null = null
+/** The server project a window shows (windows.ts), for attaching workers; null for an empty window */
+let windowTarget: ((contents: WebContents) => { serverEntryId: string; projectId: string } | null) | null = null
 
 /** To every window; one closing meanwhile (or failing the send) never stops the rest. */
 function broadcast(snapshot: AppServersChanged): void {
@@ -364,6 +367,91 @@ async function pairPhone(id: unknown): Promise<AppServerPairing> {
   return { url, code: created.code, expiresAt, link: pairingLink(url, created.code) }
 }
 
+/** The window's own project, checked against the ids a renderer names: a refusal reason, or null. */
+function windowRefusal(sender: WebContents, homeEntryId: string, projectId: string, workerEntryId: string): string | null {
+  return windowAttachProblem(windowTarget?.(sender) ?? null, homeEntryId, projectId, workerEntryId)
+}
+
+/**
+ * Worker servers (1b): the window's own entry (home) and the entry to attach (worker), both connected
+ * over main's links and fit to pair (workerAttachRules). The renderer names entries, never a token.
+ * The window is checked first, before the entries are even looked up.
+ */
+function workerPair(
+  sender: WebContents,
+  homeEntryId: unknown,
+  projectId: unknown,
+  workerEntryId: unknown
+): { home: RegisteredServer; worker: RegisteredServer; homeEntry: AppServer; workerEntry: AppServer; projectId: string } {
+  const homeId = requireId(homeEntryId)
+  const workerId = requireId(workerEntryId)
+  if (typeof projectId !== 'string' || projectId === '') throw new Error('No project named')
+  const refused = windowRefusal(sender, homeId, projectId, workerId)
+  if (refused) throw new Error(refused)
+  const homeEntry = requireKnown(homeId)
+  const workerEntry = requireKnown(workerId)
+  if (isAppServerRemoving(homeEntry.id) || isAppServerRemoving(workerEntry.id)) throw new Error('That server is being removed')
+  const home = links?.get(homeEntry.id)
+  const worker = links?.get(workerEntry.id)
+  const sideOf = (link: RegisteredServer | undefined, url: string): AttachSide => ({
+    url,
+    connected: link?.connection.status === 'connected' && !!link.connection.welcome,
+    capabilities: link?.connection.welcome?.capabilities ?? [],
+    serverId: link?.connection.welcome?.serverId
+  })
+  const problem = workerAttachProblem({ home: sideOf(home, homeEntry.url), worker: sideOf(worker, workerEntry.url) })
+  if (problem || !home || !worker) throw new Error(problem ?? 'Not connected')
+  return { home, worker, homeEntry, workerEntry, projectId }
+}
+
+/** The mint on the worker for home, and the window check again just before home is called. */
+function handOverDeps(sender: WebContents, pair: ReturnType<typeof workerPair>) {
+  const welcome = pair.home.connection.welcome
+  if (!welcome) throw new Error("Not connected to this window's server")
+  return {
+    workerName: pair.workerEntry.name,
+    windowProblem: () =>
+      windowRefusal(sender, pair.homeEntry.id, pair.projectId, pair.workerEntry.id) ??
+      (isAppServerRemoving(pair.homeEntry.id) || isAppServerRemoving(pair.workerEntry.id) ? 'That server is being removed' : null),
+    mint: () => pair.worker.connection.request('server.mintWorkerToken', { homeServerId: welcome.serverId, homeName: welcome.serverName || 'Trek' })
+  }
+}
+
+/**
+ * Worker servers (1b): mints a worker token on `workerEntryId` and hands it to home; the window only
+ * gets the id. The token stays in main: never logged, never returned, scrubbed from every error.
+ */
+async function attachWorker(sender: WebContents, homeEntryId: unknown, projectId: unknown, workerEntryId: unknown): Promise<{ workerId: string }> {
+  const pair = workerPair(sender, homeEntryId, projectId, workerEntryId)
+  return attachFlow({
+    ...handOverDeps(sender, pair),
+    home: (token) => pair.home.connection.request('project.attachWorker', { projectId: pair.projectId, url: pair.workerEntry.url, token })
+  })
+}
+
+/**
+ * Re-attach a worker whose token was refused: a new token from the same server, the entry kept.
+ * `workerUrl` is the worker's saved address on home (Project.workers[].url): the chosen entry must
+ * be at that address, else no token is minted.
+ */
+async function reattachWorker(
+  sender: WebContents,
+  homeEntryId: unknown,
+  projectId: unknown,
+  workerId: unknown,
+  workerEntryId: unknown,
+  workerUrl: unknown
+): Promise<void> {
+  if (typeof workerId !== 'string' || workerId === '') throw new Error('No worker named')
+  if (typeof workerUrl !== 'string' || workerUrl === '') throw new Error("No worker address named")
+  const pair = workerPair(sender, homeEntryId, projectId, workerEntryId)
+  if (!sameServerUrl(workerUrl, pair.workerEntry.url)) throw new Error(`That worker was attached at ${workerUrl}: pick the server saved with that address`)
+  await reattachFlow({
+    ...handOverDeps(sender, pair),
+    home: (token) => pair.home.connection.request('project.reattachWorker', { projectId: pair.projectId, workerId, token })
+  })
+}
+
 /** Main's connection to the Local server, for `phoneAccess.*`: refused unless it is connected and has phone access. */
 function localPhoneLink(): RegisteredServer {
   const link = links?.get(LOCAL_ENTRY_ID)
@@ -484,9 +572,13 @@ export function serverLink(id: string): RegisteredServer | undefined {
 
 /** `hooks`: the attention aggregator hears of each connection made and gone, and of each list change. */
 export function registerAppServerHandlers(
-  hooks: Pick<ServerLinksDeps, 'linked' | 'unlinked'> & { listChanged?: () => void } = {}
+  hooks: Pick<ServerLinksDeps, 'linked' | 'unlinked'> & {
+    listChanged?: () => void
+    windowTarget?: (contents: WebContents) => { serverEntryId: string; projectId: string } | null
+  } = {}
 ): void {
   listChanged = hooks.listChanged ?? null
+  windowTarget = hooks.windowTarget ?? null
   // A server's update state changed: every window hears the links again (under a new seq).
   const following = createServerUpdates({ changed: () => links?.refresh() })
   updates = following
@@ -543,6 +635,14 @@ export function registerAppServerHandlers(
   ipcMain.handle('appServers:remove', (_event, id: unknown) => remove(id))
   ipcMain.handle('appServers:test', (_event, id: unknown) => test(id))
   ipcMain.handle('appServers:pairPhone', (_event, id: unknown) => pairPhone(id))
+  ipcMain.handle('appServers:attachWorker', (event, homeEntryId: unknown, projectId: unknown, workerEntryId: unknown) =>
+    attachWorker(event.sender, homeEntryId, projectId, workerEntryId)
+  )
+  ipcMain.handle(
+    'appServers:reattachWorker',
+    (event, homeEntryId: unknown, projectId: unknown, workerId: unknown, workerEntryId: unknown, workerUrl: unknown) =>
+      reattachWorker(event.sender, homeEntryId, projectId, workerId, workerEntryId, workerUrl)
+  )
   ipcMain.handle('appServers:cancelPairing', (_event, id: unknown, code: unknown) => cancelPairing(id, code))
   ipcMain.handle('appServers:phoneAccess', () => localPhoneLink().connection.request('phoneAccess.get', {}))
   ipcMain.handle('appServers:setPhoneAccess', (_event, patch: unknown) => setPhoneAccess(patch))

@@ -13,7 +13,7 @@ import type { V2Context } from '../v2.ts'
 import { decideAvailability } from './decideStatus.ts'
 import { ticketSearchProviders, ticketStatuses } from './ticketWrites.ts'
 import { branchTicket } from './ticketWatch.ts'
-import { primaryPosition, summaryOf, type WorkflowEngine } from './engine.ts'
+import { queuePosition, summaryOf, type WorkflowEngine } from './engine.ts'
 import { checkWorkflowInput, deleteWorkflow, findWorkflow, saveWorkflow } from './model.ts'
 import { isActive, type WorkflowRunStore } from './runStore.ts'
 
@@ -77,7 +77,7 @@ function sessionRun(ctx: V2Context, projectId: string, terminalId: string | unde
  * is the calling session's own run, read here from the session's context (never from the call's arguments),
  * so run_workflow's loop guard can follow a chain of runs after its sessions close.
  */
-function mcpCaller(ctx: V2Context, projectId: string): RunCaller | undefined {
+export function mcpCaller(ctx: V2Context, projectId: string): RunCaller | undefined {
   const a = ctx.attribution
   if (a?.actor.kind !== 'mcp') return undefined
   const runId = sessionRun(ctx, projectId, a.actor.terminalId)
@@ -103,7 +103,7 @@ export const workflowHandlers: Record<string, Handler> = {
     const result = ctx.projects.apply(projectId, (d) => {
       const stored = input.id === undefined ? undefined : d.workflows?.find((w) => w.id === input.id)
       const { list, id, problems, changed } = saveWorkflow(
-        d.workflows ?? [], input, now(ctx), ctx.projects.newId, input.id === undefined ? undefined : expected, workflowRefsOf(d.settings, ticketProviders)
+        d.workflows ?? [], input, now(ctx), ctx.projects.newId, input.id === undefined ? undefined : expected, workflowRefsOf({ ...d.settings, workflows: d.workflows ?? [] }, ticketProviders)
       )
       const version = list.find((w) => w.id === id)!.version
       if (!changed) return { id, version, problems }
@@ -199,16 +199,22 @@ export const workflowHandlers: Record<string, Handler> = {
   },
 
   'workflowRun.get': (p, ctx) => {
-    const { runs } = engine(ctx)
+    const { runs, engine: e } = engine(ctx)
     const projectId = requireString(p.projectId, 'projectId')
     const runId = requireString(p.runId, 'runId')
     ctx.projects.require(projectId)
     const run = runs.get(projectId, runId)
     if (!run) throw codedError('NOT_FOUND', `No workflow run with id "${runId}"`)
-    // W6b: a run waiting for a main checkout says its place in line (never stored: runs.get returns a copy)
-    if (run.status === 'waiting' && run.wait?.kind === 'primary') {
-      const position = primaryPosition(run, runs.active())
-      if (position !== undefined) run.wait.position = position
+    // W6b / stack slots: a run waiting in a queue says its place in line; a stack slot wait also the project's usage as
+    // the queue last saw it (never stored: runs.get returns a copy)
+    const wait = run.wait
+    if (run.status === 'waiting' && (wait?.kind === 'primary' || wait?.kind === 'stackSlot')) {
+      const position = queuePosition(run, runs.active())
+      if (position !== undefined) wait.position = position
+      if (wait.kind === 'stackSlot') {
+        const usage = e.stackUsage(projectId)
+        if (usage) Object.assign(wait, { running: usage.running, max: usage.max })
+      }
     }
     return { run }
   },

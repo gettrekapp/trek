@@ -134,6 +134,30 @@ test('edits with one coalesce key within COALESCE_MS are one undo step', () => {
   assert.equal(s.state().canUndo, false)
 })
 
+test('held edits with one key are one undo step however far apart; a new key or an undo starts another', () => {
+  const h = harness()
+  const s = h.session
+  s.change(setConfig(s.state().graph, 'end', { note: 'a' }), 'note:n1:1', true)
+  h.advance(COALESCE_MS * 5)
+  s.change(setConfig(s.state().graph, 'end', { note: 'ab' }), 'note:n1:1', true)
+  h.advance(COALESCE_MS * 5)
+  s.change(setConfig(s.state().graph, 'end', { note: 'abc' }), 'note:n1:1', true)
+  // The next edit session of the same note: a new key
+  s.change(setConfig(s.state().graph, 'end', { note: 'abcd' }), 'note:n1:2', true)
+  s.undo()
+  assert.equal(s.state().graph.nodes[1].config.note, 'abc')
+  s.undo()
+  assert.deepEqual(s.state().graph, g0())
+  assert.equal(s.state().canUndo, false)
+  // After an undo the same key starts a new step
+  s.change(setConfig(s.state().graph, 'end', { note: 'x' }), 'note:n1:3', true)
+  s.undo()
+  s.redo()
+  s.change(setConfig(s.state().graph, 'end', { note: 'xy' }), 'note:n1:3', true)
+  s.undo()
+  assert.equal(s.state().graph.nodes[1].config.note, 'x')
+})
+
 test('Replace trigger is one edit: one undo brings the old trigger back, with its settings and its connection', () => {
   const h = harness()
   const s = h.session

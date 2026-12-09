@@ -7,7 +7,9 @@ export const WORKTREE_KINDS = [
   'created', 'removed', 'status', 'label.added', 'label.removed', 'note', 'ticket', 'pr',
   'prWatch.on', 'prWatch.off', 'promoted', 'demoted', 'moved.out', 'moved.in',
   // Workflows W3b: a step set the linked ticket's status, or commented on the linked pull request
-  'ticket.status', 'pr.comment'
+  'ticket.status', 'pr.comment',
+  // Set ticket assignee: a step set the linked ticket's assignee
+  'ticket.assignee'
 ] as const
 
 export const SUBJECT_KINDS = {

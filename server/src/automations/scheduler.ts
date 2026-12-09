@@ -16,6 +16,8 @@ import { BY_USER, clampActor, type Attribution } from '../history/record.ts'
 import type { HistoryStore } from '../history/store.ts'
 import type { ProjectState } from '../projects/state.ts'
 import { MAX_TITLE_LENGTH } from '../sessions/limits.ts'
+import type { RunBy, RunCaller, RunSubject } from '../../../src/shared/model/workflows.ts'
+import { worktreeOnBranch } from '../workflows/triggers.ts'
 
 export const AUTOMATION_TICK_MS = 30_000
 /**
@@ -108,6 +110,11 @@ export interface RenewSession {
   rows: number
 }
 
+/** What a workflow automation's run asks of the workflow engine (WorkflowEngine.start) */
+export interface WorkflowStarter {
+  start(projectId: string, workflowId: string, req: { subject: RunSubject | null; inputs: unknown; by: RunBy; startedBy?: RunCaller }): { id: string }
+}
+
 export interface AutomationSchedulerDeps {
   projects: ProjectState
   sessions: {
@@ -131,10 +138,17 @@ export class AutomationScheduler {
    * after a restart no run tab has a live pty of a run.
    */
   private readonly launched = new Map<string, { ptyId: string; at: number }>()
+  /** The workflow engine, once built (after the scheduler: its env's tool context holds the scheduler) */
+  private workflows: WorkflowStarter | undefined
 
   constructor(deps: AutomationSchedulerDeps) {
     this.deps = deps
     this.now = deps.now ?? Date.now
+  }
+
+  /** Wires in the workflow engine that workflow automations start their runs with; without it their runs fail */
+  setWorkflows(engine: WorkflowStarter | undefined): void {
+    this.workflows = engine
   }
 
   start(): void {
@@ -188,12 +202,13 @@ export class AutomationScheduler {
    * tab is busy. `error`: why it failed (as thrown) or was skipped (CONFLICT). A manual run is the
    * `attribution`'s, its reason included (the user when absent); a scheduled or missed one is Trek's.
    */
-  run(projectId: string, automationId: string, trigger: AutomationRun['trigger'], slot?: number, attribution?: Attribution): { run: AutomationRun; error?: unknown } {
+  run(projectId: string, automationId: string, trigger: AutomationRun['trigger'], slot?: number, attribution?: Attribution, caller?: RunCaller): { run: AutomationRun; error?: unknown } {
     const project = this.deps.projects.require(projectId)
     const a = project.automations?.find((x) => x.id === automationId)
     if (!a) throw codedError('NOT_FOUND', `No automation with id "${automationId}"`)
     const at = this.now()
     const base = { at, ...(slot !== undefined ? { slot } : {}), trigger }
+    if (a.workflow) return this.record(projectId, a, trigger, attribution, this.startWorkflow(project, a, base, trigger, attribution, caller))
     const tab = project.globalSessions.find((s) => s.context?.kind === 'automation' && s.context.automationId === automationId)
     const title = runTitle(a, slot ?? at)
     let run: AutomationRun
@@ -223,17 +238,47 @@ export class AutomationScheduler {
         run = { ...base, outcome: 'failed', error: (err instanceof Error ? err.message : String(err)).slice(0, MAX_ERROR) }
       }
     }
+    return this.record(projectId, a, trigger, attribution, error === undefined ? { run } : { run, error })
+  }
+
+  /**
+   * A workflow automation's run: a run of its workflow on the worktree that has its branch checked out now, by the
+   * automation (scheduled, missed) or by whoever ran it now (manual: the user, or the MCP caller kept as startedBy).
+   * Whatever the engine refuses (the workflow off, deleted or changed, a busy `skip`, inputs no longer right) is the
+   * run's failure, recorded and never retried, as a prompt automation's failed start is.
+   */
+  private startWorkflow(project: Project, a: Automation, base: Pick<AutomationRun, 'at' | 'slot' | 'trigger'>, trigger: AutomationRun['trigger'], attribution: Attribution | undefined, caller: RunCaller | undefined): { run: AutomationRun; error?: unknown } {
+    const w = a.workflow!
+    try {
+      if (!this.workflows) throw codedError('TOOL_ERROR', 'this server runs no workflows')
+      let subject: RunSubject | null = null
+      if (w.worktree) {
+        const found = worktreeOnBranch(project, w.worktree.repoId, w.worktree.branch)
+        if (!found) throw codedError('NOT_FOUND', `no worktree has ${w.worktree.branch} checked out`)
+        subject = { repositoryId: found.repoId, worktreeId: found.worktreeId }
+      }
+      const by: RunBy = trigger === 'manual' ? ((attribution ?? BY_USER).actor.kind === 'mcp' ? 'mcp' : 'user') : 'automation'
+      const started = this.workflows.start(project.id, w.workflowId, { subject, inputs: w.inputs ?? {}, by, ...(caller ? { startedBy: caller } : {}) })
+      return { run: { ...base, outcome: 'ran', workflowRunId: started.id } }
+    } catch (err) {
+      return { run: { ...base, outcome: 'failed', error: (err instanceof Error ? err.message : String(err)).slice(0, MAX_ERROR) }, error: err }
+    }
+  }
+
+  /** Records a run in the automation's `history` and the project history; returns it as given */
+  private record(projectId: string, a: Automation, trigger: AutomationRun['trigger'], attribution: Attribution | undefined, out: { run: AutomationRun; error?: unknown }): { run: AutomationRun; error?: unknown } {
+    const { run } = out
     this.deps.projects.apply(projectId, (d) => {
-      const target = d.automations?.find((x) => x.id === automationId)
+      const target = d.automations?.find((x) => x.id === a.id)
       if (target) target.history = [run, ...target.history].slice(0, AUTOMATION_HISTORY)
     })
     try {
       const manual = trigger === 'manual' ? (attribution ?? BY_USER) : undefined
       this.deps.history?.record(projectId, runEvent(a, run, manual ? clampActor(manual.actor) : { kind: 'trek' }, manual?.reason))
     } catch (err) {
-      this.deps.log?.(`automations: ${projectId}/${automationId}: run not recorded in the history: ${(err as Error).message}`)
+      this.deps.log?.(`automations: ${projectId}/${a.id}: run not recorded in the history: ${(err as Error).message}`)
     }
-    return error === undefined ? { run } : { run, error }
+    return out
   }
 }
 

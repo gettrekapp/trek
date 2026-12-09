@@ -7,7 +7,7 @@ import { randomUUID } from 'node:crypto'
 import { withToken } from './appServersRules'
 import { getAppServer, getAppServerToken, isAppServerRemoving } from './appServers'
 import { isLocalEntryId } from '../shared/appServerRules.ts'
-import { RelayTable, clampCloseCode, clampCloseReason, goneRefusal, relayRefusal, type RelayEntry } from './v2relayRules'
+import { RelayTable, blockedFrame, clampCloseCode, clampCloseReason, goneRefusal, relayRefusal, type RelayEntry } from './v2relayRules'
 import type { V2SocketOpenResult } from '../shared/types'
 
 interface RelaySocket extends RelayEntry<WebContents> {
@@ -126,6 +126,12 @@ export function registerV2Relay(): void {
     const s = sockets.owned(socketId, event.sender)
     if (!s || typeof text !== 'string') return
     if (s.ws.readyState !== WebSocket.OPEN) return
+    // Main answers a worker-token mint itself: the token must never reach a window (worker servers).
+    const blocked = blockedFrame(text)
+    if (blocked !== null) {
+      emit(s, { type: 'message', data: blocked })
+      return
+    }
     try {
       s.ws.send(withToken(text, s.token))
     } catch {

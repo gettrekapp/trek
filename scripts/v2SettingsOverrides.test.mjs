@@ -43,6 +43,7 @@ function setup({ listsPlugin } = {}) {
 const SETTINGS_SETTERS = [
   'setAudioAlerts',
   'setTasksEnabled',
+  'setMaxRunningStacks',
   'setPluginEnabled',
   'setTitleBarColor',
   'setLogoImage',
@@ -111,6 +112,16 @@ test('Tasks back on clears tasksEnabled (absent is on)', () => {
   mirror.settings.tasksEnabled = false
   o.setTasksEnabled(true)
   assert.deepEqual(calls, [['updateSettings', { tasksEnabled: null }, { tasksEnabled: false }]])
+})
+
+test('setMaxRunningStacks writes the number, and null for no limit', () => {
+  const { o, calls } = setup()
+  o.setMaxRunningStacks(3)
+  assert.deepEqual(calls, [['updateSettings', { maxRunningStacks: 3 }, { maxRunningStacks: null }]])
+  const again = setup()
+  again.mirror.settings.maxRunningStacks = 3
+  again.o.setMaxRunningStacks(undefined)
+  assert.deepEqual(again.calls, [['updateSettings', { maxRunningStacks: null }, { maxRunningStacks: 3 }]])
 })
 
 test("setPluginEnabled sends the whole plugins setting, built on what the window shows (a pending edit kept)", async () => {

@@ -45,6 +45,7 @@ import { projectTopic } from '../../src/shared/model/topics.ts'
 import { TICKET_SEARCH_FAILED } from '../../src/shared/model/workflows.ts'
 import { legacyCapabilitiesOf, type PluginPresence } from '../../src/shared/plugins/manifest.ts'
 import { createPluginRegistry, type PluginRegistry } from './plugins/registry.ts'
+import { createSessionAccess } from './plugins/sessionAccess.ts'
 import { createAgentRegistry, type AgentRegistry } from './agents/registry.ts'
 import { DEFAULT_AGENT_ID } from '../../src/shared/plugins/agents.ts'
 import { pluginPathChecks } from './plugins/coreChecks.ts'
@@ -61,8 +62,9 @@ import { createTriggerRouter, listeningWorkflowIds, prTriggerEventOf, ticketList
 import { createTicketWatch, type TicketWatch } from './workflows/ticketWatch.ts'
 import { createTicketSearch, type TicketSearchWatch } from './workflows/ticketSearch.ts'
 import { createWorkflowSchedule } from './workflows/schedule.ts'
-import { decisionRecorder } from './history/sessionRecorder.ts'
+import { decisionRecorder, recordSessionStarted } from './history/sessionRecorder.ts'
 import { HistoryStore } from './history/store.ts'
+import { BY_TREK } from './history/record.ts'
 import { PromoteRequests } from './promote/requests.ts'
 import { UiSelections } from './ui/selections.ts'
 import { ToolCatalog, agentMcpServers } from './mcp/toolCatalog.ts'
@@ -72,7 +74,14 @@ import { createWebHandler } from './web/http.ts'
 import { sweepEvery, WebSocketSignIns } from './web/sockets.ts'
 import type { WebBundle } from './web/bundle'
 import { moveTransfers, sweepStaleMoveDirs } from './move/transfers.ts'
-import { createSecretFile } from './secrets.ts'
+import { createSecretFile, secretsPathFor } from './secrets.ts'
+import { WorkerHub } from './workers/hub.ts'
+import { createWithoutHub, homeCreateAnswer } from './workers/forward.ts'
+import { WorkerLink } from './workers/link.ts'
+import { readOrigin } from './workers/bind.ts'
+import { ToolBridges, type BridgedContext } from './workers/toolBridge.ts'
+import { serverLoad } from './workers/load.ts'
+import { ServerConnection, globalSocketFactory } from '../../src/shared/client/index.ts'
 import { PushGrants } from './push/grants.ts'
 import { Pusher } from './push/pusher.ts'
 import { release } from 'node:os'
@@ -173,6 +182,11 @@ export interface ServerOptions {
    * cannot update itself: no capability, and `update.*` answers NOT_FOUND.
    */
   update?: (onChange: (status: UpdateStatus) => void) => Pick<UpdateService, 'status' | 'check' | 'apply'>
+  /**
+   * false: no worker hub (worker servers, home side): saved workers are not connected to and
+   * `project.attachWorker` and the like answer NOT_FOUND. For tests and `trek-server selfcheck`.
+   */
+  workers?: false
 }
 
 export interface ProjectsSetup {
@@ -221,6 +235,17 @@ export function startServer(
     onAttentionChange: () => sessions.refreshAttention(),
     activity
   })
+  // Plugins' session access (learn plugin): the SessionManager and agents are made below, read at call time.
+  let sessionsLate: SessionManager | undefined
+  let agentsLate: AgentRegistry | undefined
+  const sessionAccess = createSessionAccess({
+    projects,
+    history,
+    sessions: () => sessionsLate,
+    providers: () => agentsLate?.all() ?? [],
+    agentOn: (projectId, id) => agentsLate?.isOn(projectId, id) ?? false,
+    recordStarted: (terminalId, projectId) => recordSessionStarted({ history, attribution: BY_TREK }, () => projects.require(projectId), terminalId)
+  })
   const plugins: PluginRegistry | undefined = options.plugins
     ? createPluginRegistry({
         plugins: options.plugins.list,
@@ -236,7 +261,8 @@ export function startServer(
         importFrom: options.plugins.importFrom,
         activity,
         // The session manager is made below; host.terminals reads it only once a plugin handles a request.
-        terminals: () => sessions
+        terminals: () => sessions,
+        sessionAccess
       })
     : undefined
   // The agents this server can launch (plugins A1): those its set-up plugins offer; none without plugins.
@@ -245,6 +271,7 @@ export function startServer(
     serverConfig: (id) => store.agentServerConfig(id),
     enabled: (projectId, pluginId) => plugins?.enabled(projectId, pluginId) ?? true
   })
+  agentsLate = agents
   if (!agents.has(DEFAULT_AGENT_ID)) console.warn(`[agents] no ${DEFAULT_AGENT_ID} agent: its plugin is not set up, so sessions cannot start`)
   // The core MCP tools with the server's agents in their enums (plugins A1): the agents are fixed for the server's life.
   const trekTools = coreTools(agents.all().map((a) => a.id), agents.all().filter((a) => a.capabilities.mcp).map((a) => a.id))
@@ -275,6 +302,41 @@ export function startServer(
     onSessionExit: (p) => pusher?.notify({ kind: 'session-stopped', ...p }),
     activity
   })
+  sessionsLate = sessions
+
+  // Worker servers, home side: a link to each project's workers, their worktrees in its topic.
+  // Tokens live in the server's secrets file (beside its config, as the plugins' and push's).
+  // A link tells a worker home's serverId (main.ts sets it before starting): without one, no hub.
+  const homeServerId = store.config.serverId ?? ''
+  if (options.workers !== false && !homeServerId && [...projects.all()].some((p) => p.workers?.length)) {
+    console.warn('[workers] this server has no serverId: its projects\' worker servers are not connected')
+  }
+  const workers = options.workers === false || !homeServerId
+    ? undefined
+    : new WorkerHub({
+        projects,
+        secrets: createSecretFile(secretsPathFor(store.path)),
+        homeLoad: () => serverLoad(projects.all()),
+        refreshAttention: () => sessions.refreshAttention(),
+        newLink: (projectId, entry, index, token, hooks, noTokenMessage) =>
+          new WorkerLink(entry, index, token, {
+            homeServerId,
+            homeProjectId: projectId,
+            homeProject: () => projects.require(projectId),
+            originOf: (repo) => readOrigin(repo.path),
+            connect: (url, tk) => new ServerConnection({ url, token: tk, createSocket: globalSocketFactory, client: 'trek-server', clientVersion: daemonVersion }),
+            onChange: hooks.onChange,
+            onName: hooks.onName,
+            duplicateOf: hooks.duplicateOf,
+            homeTools: hooks.homeTools,
+            onToolCall: hooks.onToolCall
+          }, noTokenMessage)
+      })
+  // Home's attention lists its workers' sessions too (under the home project).
+  if (workers) sessions.setAttentionProjects(() => workers.decoratedAll())
+  // Worker servers 2a, worker side: a hidden worker project's agents use home's tools, each call
+  // sent over the connection that bound the project. MCP tools never get it (they answer no bridge).
+  const toolBridges = new ToolBridges()
 
   // Workflows' event triggers (W3a): set below, once the engine exists. Declared before the PR watcher,
   // whose W3a hooks (quietTargets, onPrEvent) read it; undefined on a server that runs no workflows.
@@ -342,6 +404,8 @@ export function startServer(
         onDecisionsChange: () => sessions.refreshAttention()
       })
     : undefined
+  // Workflow automations start their runs through the engine
+  automations.setWorkflows(workflows)
   if (workflows) {
     // Agent steps wait on their sessions' status; a session closed, or stopped by Trek, has ended. W6b: Promote steps
     // waiting for a main checkout look again when a worktree of its repository changes
@@ -352,6 +416,8 @@ export function startServer(
       else if (e.kind === 'session.decision' && e.state !== 'asked') workflows.onSessionDecision(e.projectId, e.terminalId, e.state)
       // W6b: a worktree's HEAD moved, or one was added or removed: runs waiting for that repository's main checkout look again
       else if (e.kind === 'worktree.head' || e.kind === 'worktree.created' || e.kind === 'worktree.removed') void workflows.onWorktreeChange(e.projectId, e.repoId)
+      // Stack slots: a worktree that went took its stack's slot with it: runs waiting for a slot look again
+      if (e.kind === 'worktree.removed') void workflows.onStackChange(e.projectId)
     })
   }
   // Workflows' event triggers (W3a): the schedule, the PR watch and task.start start runs through it
@@ -869,6 +935,8 @@ export function startServer(
     )
     /** This connection's id for plugins' host.emitTo (plugins E1): opaque, never sent to anyone */
     const caller = randomUUID()
+    /** This connection, for any event, never dropped: a bridged tool call to home (worker servers 2a) */
+    const sendEvent = (event: string, payload: unknown): boolean => sendFrame(ws, { type: 'event', event, payload })
     let disconnectCaller: (() => void) | undefined
     const subscriber: Subscriber = {
       send(topic, rev, ops) {
@@ -1033,7 +1101,12 @@ export function startServer(
       }
       const id = frame.id
       webSignIns?.used(ws, Date.now())
-      const outcome = dispatchV2(frame.method, frame.params, {
+      // Worker servers: a call naming a worker's worktree, session or pty is answered by the hub
+      // (forwarded, or refused); undefined, synchronously, for home's own. Only wire calls route:
+      // MCP tools and workflows dispatch without `workers`, so a worker id there is home's NOT_FOUND
+      // (routing them is a later phase).
+      const routed = workers ? workers.route(frame.method, frame.params, terminal) : createWithoutHub(frame.method, frame.params)
+      const outcome = routed ?? dispatchV2(frame.method, frame.params, {
         store,
         hub,
         subscriber,
@@ -1043,6 +1116,8 @@ export function startServer(
         terminal,
         events,
         caller,
+        sendEvent,
+        toolBridges,
         machine: options.machine,
         integrations: options.integrations ?? agentIntegrations(agents),
         integrationsChanged,
@@ -1069,6 +1144,7 @@ export function startServer(
         installed: installedPlugins ? { store: installedPlugins, remoteInstall, fetch: options.plugins?.fetch ?? fetch } : undefined,
         history,
         update: updateService,
+        workers,
         mcpAccess: access
           ? {
               revoke: (id) => {
@@ -1081,7 +1157,11 @@ export function startServer(
       const method = frame.method
       const params = frame.params
       // A success reports the rev its command left the topic at, read as it answers.
-      const answer = (o: Outcome): void => respond(id, o, o.ok ? responseRev(method, params, hub) : undefined)
+      // A routed call's rev is home's own topic's too: forward() republished before answering.
+      const answer = (o: Outcome): void => {
+        const out = homeCreateAnswer(method, params, routed !== undefined, o)
+        respond(id, out, out.ok ? responseRev(method, params, hub) : undefined)
+      }
       // Answer synchronous handlers in this tick: a sub.subscribe response
       // must reach the client before any patch for the topic it subscribed to.
       if (outcome instanceof Promise) outcome.then(answer).catch(internalError)
@@ -1104,6 +1184,8 @@ export function startServer(
       stopHeartbeat()
       authed.delete(ws)
       disconnectCaller?.()
+      // Bridged tool calls waiting on this connection fail; its worker projects wait for a new bind.
+      toolBridges.drop(caller)
       localSockets.delete(ws)
       const tokenName = connectedTokens.get(ws)
       connectedTokens.delete(ws)
@@ -1116,6 +1198,8 @@ export function startServer(
       selections.forget(subscriber)
       // PTYs keep running — the client reattaches on its next connection.
       sessions.terminals.detachAll(terminal)
+      // Worker ptys it held through home: the last client of one detaches home on the worker.
+      workers?.dropSink(terminal)
     })
   })
 
@@ -1140,17 +1224,34 @@ export function startServer(
     shutdown: (reason, detail) => shutdown(reason, detail)
   }
   if (access) {
-    const caller = createToolCaller({ store, hub, projects, poller, sessions, machine: options.machine, prWatch, promoteRequests, plugins, history, automations, workflows, workflowRuns, selections, activity })
+    const caller = createToolCaller({ store, hub, projects, poller, sessions, machine: options.machine, prWatch, promoteRequests, plugins, history, automations, workflows, workflowRuns, selections, activity, merged: (pid) => (workers ? workers.decoratedFor(projects.require(pid)) : projects.require(pid)) })
     const callerFor = (projectId: string): ToolCall => {
       let call = callers.get(projectId)
       if (!call) callers.set(projectId, (call = caller(projectId)))
       return call
     }
+    const bridgedContext = (projectId: string): BridgedContext | undefined => {
+      let workerOf
+      try {
+        workerOf = projects.require(projectId).workerOf
+      } catch {
+        return undefined
+      }
+      return workerOf ? toolBridges.context(projectId, { bridged: workerOf.bridged === true }) : undefined
+    }
+    // Worker servers 2a: agents on this project's workers use home's tools (core + the project's plugins).
+    // Without MCP (no access) none is set: workers get no tool list, and a call answers NOT_FOUND.
+    workers?.setToolRunner((projectId, tool, args, signal) => mcpContext(projectId, callerFor(projectId), plugins, trekTools).call(tool, args, signal))
+    workers?.setToolList((projectId) => {
+      const context = mcpContext(projectId, callerFor(projectId), plugins, trekTools)
+      return { tools: context.tools.map(({ name, description, inputSchema }) => ({ name, description, inputSchema })), instructions: context.instructions }
+    })
     const prWatchReady = trek.ready
     const mcpUp = startMcpListener({
       access,
       serverVersion: daemonVersion,
-      contextFor: (projectId) => mcpContext(projectId, callerFor(projectId), plugins, trekTools)
+      // A worker project bound by a home that sent its tools: its agents use home's (worker servers 2a).
+      contextFor: (projectId) => bridgedContext(projectId) ?? mcpContext(projectId, callerFor(projectId), plugins, trekTools)
     }).then(
       (listener) => {
         if (stopped) {
@@ -1197,6 +1298,7 @@ export function startServer(
     workflowEnv?.stopAll()
     promoteRequests.stop()
     pusher?.stop()
+    workers?.closeAll()
     sessions.stopAll()
     const pluginsStopped = plugins?.dispose()
     installedPlugins?.dispose()
@@ -1261,8 +1363,11 @@ function requestUrl(req: IncomingMessage): URL | undefined {
   }
 }
 
-function sendFrame(ws: WebSocket, frame: ServerFrameV2): void {
-  if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(frame))
+/** True when the frame went out (the socket was open). */
+function sendFrame(ws: WebSocket, frame: ServerFrameV2): boolean {
+  if (ws.readyState !== WebSocket.OPEN) return false
+  ws.send(JSON.stringify(frame))
+  return true
 }
 
 function bearerToken(header: string | undefined): string | undefined {

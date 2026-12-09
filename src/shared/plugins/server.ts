@@ -191,6 +191,9 @@ export interface TicketSummary {
 /** Workflows W7c: a search answers at most this many tickets (the most recently updated first) */
 export const MAX_TICKET_SEARCH = 100
 
+/** Who a Set ticket assignee step assigns (TicketWriter.setAssignee); `person` is a name or email, trimmed, never empty */
+export type TicketAssigneeTarget = { to: 'me' } | { to: 'nobody' } | { to: 'person'; person: string }
+
 /**
  * A ticket provider's server-side writes for workflows (Workflows W3b) and its status read for the ticket
  * trigger's watch (W3c: `statusesOf`), and (W7c: `search`) its ticket search for the any-ticket trigger, beside its TicketProvider on the same plugin; every method optional. Rejects with the step's text as the message: `NOT_CONFIGURED`
@@ -204,6 +207,13 @@ export interface TicketWriter {
   listStatuses?(signal?: AbortSignal): Promise<TicketStatusChoice[]>
   /** Sets the ticket's status by exact name, within the ticket's own team; the status before and after (`changed: false`: it already had it, nothing was written) */
   setStatus?(ticketId: string, status: string, signal?: AbortSignal): Promise<{ previous: string; status: string; changed: boolean }>
+  /**
+   * Sets the ticket's assignee (Set ticket assignee): `me` the key's own user, `nobody` none, `person` a member of the
+   * ticket's own team matched by email, then display name, then name (case ignored). Names before and after, `''` for
+   * nobody (`changed: false`: it already had them, nothing was written). NOT_FOUND for no such person, BAD_REQUEST for a
+   * name several members share.
+   */
+  setAssignee?(ticketId: string, to: TicketAssigneeTarget, signal?: AbortSignal): Promise<{ previous: string; assignee: string; changed: boolean }>
   /**
    * The tickets' current statuses (Workflows W3c: the ticket watcher polls the tickets linked to worktrees), keyed by
    * the ids as asked; a ticket the provider can't see (or that isn't its own) is left out. NOT_CONFIGURED without a
@@ -236,6 +246,30 @@ export interface PluginWorktree {
   branch: string | null
   /** False once git no longer lists it (a `missing` row) */
   present: boolean
+}
+
+/** One agent session of a worktree, live or ended (learn plugin) */
+export interface PluginWorktreeSession {
+  /** Trek's session id ($TREK_TERMINAL_ID) */
+  terminalId: string
+  /**
+   * The agent's own id: known for a live session; for an ended one, null (try terminalId). Known limit:
+   * for a session restarted with a fresh agent id, terminalId finds only its first segment's transcript.
+   */
+  agentSessionId: string | null
+  /** The agent provider's id; null for an ended session (history doesn't say) */
+  provider: string | null
+  title: string
+  /** ISO time of its session.started history entry, or null */
+  startedAt: string | null
+  live: boolean
+}
+
+/** A found transcript: its file, the provider that found it and that provider's digest */
+export interface PluginTranscript {
+  provider: string
+  file: string
+  digest(text: string): string
 }
 
 /** A repository as a plugin sees it (plugins E1). */
@@ -370,6 +404,22 @@ export interface ServerPluginHost {
   readonly terminals?: PluginTerminals
   /** The project's values of this plugin's manifest `projectSettings` keys that hold a string; NOT_FOUND for a project that is not there */
   projectSettings(projectId: string): PluginSettingValues
+  /** The worktree's agent sessions: its live ones, then ended ones from the history, newest first, no terminalId twice. [] without history. */
+  worktreeSessions(projectId: string, worktreeId: string): PluginWorktreeSession[]
+  /**
+   * The session's transcript: the provider's (when given) `transcript.file`, else each provider's in
+   * registry order; null when none finds one. Never throws for a missing file.
+   */
+  agentTranscript(provider: string | null, cwd: string, agentSessionId: string): Promise<PluginTranscript | null>
+  /**
+   * Starts a Global session in the project, `prompt` as its first message, recorded in the history as
+   * Trek's. It runs `provider` when that agent is on and has Trek's MCP tools, else the project's Global
+   * agent when it has them, else throws TOOL_ERROR. `addDirs`: more folders the agent may read (outside the
+   * project too, such as the plugin's data folder), for its first launch only (a restart or resume loses
+   * them); for agents that take extra folders. Throws NOT_CONFIGURED on a server without sessions: not a
+   * wire code (it reaches a client as TOOL_ERROR), so callers map it to their own answer.
+   */
+  startGlobalSession(projectId: string, p: { title: string; prompt: string; provider?: string; addDirs?: string[] }): { terminalId: string }
   /** The project's name (campsite part 3b); NOT_FOUND for a project that is not there */
   projectName(projectId: string): string
   /** The project's worktrees, every repository's, in order (plugins E1); NOT_FOUND for a project that is not there */

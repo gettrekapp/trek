@@ -24,7 +24,9 @@ function projectIds(project: Project) {
     customTags: (s.customTags ?? []).map((t) => ({ id: t.id, name: t.name })),
     quickButtons: (s.terminalButtons ?? []).map((b) => ({ id: b.id, label: b.label })),
     globalQuickButtons: (s.globalTerminalButtons ?? []).map((b) => ({ id: b.id, label: b.label })),
-    sessionTypes: (s.sessionTypes ?? []).map((t) => ({ id: t.id, name: t.name }))
+    sessionTypes: (s.sessionTypes ?? []).map((t) => ({ id: t.id, name: t.name })),
+    // Run workflow's targets: the Run by hand workflows
+    workflows: (project.workflows ?? []).filter((w) => triggerOf(w) === 'trigger.manual').map((w) => ({ id: w.id, name: w.name }))
   }
 }
 
@@ -61,11 +63,11 @@ export const problemOut = (p: WorkflowProblem) => ({
 /** get_workflow: the definition as stored (so get → save changes nothing), every problem, the last run */
 export function describeWorkflowFull(w: Workflow, project: Project) {
   const trigger = triggerOf(w)
-  const problems = [...validateWorkflow(w), ...referenceProblems(w.nodes, workflowRefsOf(project.settings))].map(problemOut)
+  const problems = [...validateWorkflow(w), ...referenceProblems(w.nodes, workflowRefsOf({ ...project.settings, workflows: project.workflows ?? [] }), w.id)].map(problemOut)
   return {
     id: w.id, version: w.version, name: w.name, description: w.description ?? '', enabled: w.enabled,
     trigger: trigger ? trigger.slice('trigger.'.length) : null,
-    inputs: w.inputs, nodes: w.nodes, edges: w.edges, settings: w.settings, problems,
+    inputs: w.inputs, nodes: w.nodes, edges: w.edges, settings: w.settings, notes: w.notes ?? [], frames: w.frames ?? [], problems,
     lastRun: w.lastRun ? { id: w.lastRun.id, status: w.lastRun.status, startedAt: iso(w.lastRun.startedAt) } : null,
     ...(w.lastTriggerProblem ? { lastTriggerProblem: { at: iso(w.lastTriggerProblem.at), text: w.lastTriggerProblem.text } } : {})
   }

@@ -127,6 +127,16 @@ export interface AgentHistory {
   migrate(agentSessionId: string, fromCwd: string, toCwd: string): Promise<{ moved: boolean; folderKept?: string }>
 }
 
+/**
+ * A session's transcript, for Learn From (learn plugin): where it is and how to digest it. `file` resolves
+ * to the first existing path or null; `digest` keeps what a reader needs to learn why choices were made
+ * (the user's prompts, the agent's text, one line per tool call) and drops tool output. Pure.
+ */
+export interface AgentTranscript {
+  file(cwd: string, agentSessionId: string): Promise<string | null>
+  digest(text: string): string
+}
+
 /** An MCP server an agent's own config names (plugins A1b: Claude Code's), for `mcpTools.list`. */
 export interface ExternalMcpServer {
   name: string
@@ -310,6 +320,8 @@ export interface AgentProvider {
    */
   discoverSessionId?(query: { cwd: string; ageMs: number; exclude: readonly string[] }): Promise<string | undefined>
   history?: AgentHistory
+  /** A session's transcript for Learn From; omitted when the agent's transcripts can't be found by session id */
+  transcript?: AgentTranscript
   /** The skills and slash commands its sessions can run in a worktree (plugins A1b: Claude Code's `.claude/`), then the server user's */
   skills?(worktreePath: string): Promise<SkillInfo[]>
   /** The other MCP servers its own config names for these project paths (plugins A1b: Claude Code's) */
@@ -357,6 +369,10 @@ export function agentProblem(value: unknown): string | null {
     if (typeof d?.launch !== 'function' || typeof d.reply !== 'function') return 'has a decide without launch and reply functions'
   }
   if (a.activity !== undefined && typeof (a.activity as Partial<AgentActivity> | null)?.watch !== 'function') return 'has an activity without a watch function'
+  if (a.transcript !== undefined) {
+    const t = a.transcript as Partial<AgentTranscript> | null
+    if (typeof t?.file !== 'function' || typeof t.digest !== 'function') return 'has a transcript without file and digest functions'
+  }
   if (a.history !== undefined) {
     const history = a.history as Partial<AgentHistory> | null
     if (typeof history?.migrate !== 'function') return 'has a history without a migrate function'

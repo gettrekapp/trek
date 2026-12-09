@@ -94,6 +94,23 @@ test('an error reply carries the server\'s details; malformed details are droppe
   await assert.rejects(extra, (e) => JSON.stringify(e.details) === '{"reason":"dirty"}', 'only the named fields')
 })
 
+test("an error reply's tornDown is kept when it is a list of strings", async () => {
+  const { server, conn } = setup()
+  conn.connect()
+  const sock = server.last()
+  sock.open()
+  sock.welcome()
+  const torn = conn.request('worktree.remove', { projectId: 'p', worktreeId: 'w' })
+  sock.fail(sock.lastReq('worktree.remove'), 'TOOL_ERROR', 'teardown failed', { reason: 'teardown', tornDown: ['env', 'stack'] })
+  await assert.rejects(torn, (e) => JSON.stringify(e.details) === '{"reason":"teardown","tornDown":["env","stack"]}')
+  const only = conn.request('worktree.remove', { projectId: 'p', worktreeId: 'w' })
+  sock.fail(sock.lastReq('worktree.remove'), 'INTERNAL', 'x', { tornDown: ['env'] })
+  await assert.rejects(only, (e) => JSON.stringify(e.details) === '{"tornDown":["env"]}', 'without a reason too')
+  const bad = conn.request('worktree.remove', { projectId: 'p', worktreeId: 'w' })
+  sock.fail(sock.lastReq('worktree.remove'), 'TOOL_ERROR', 'x', { reason: 'teardown', tornDown: ['env', 3] })
+  await assert.rejects(bad, (e) => JSON.stringify(e.details) === '{"reason":"teardown"}', 'a list with a non-string is dropped')
+})
+
 test('requestWithRev resolves with the result and the response rev; request() still resolves the bare result', async () => {
   const { server, conn } = setup()
   await assert.rejects(conn.requestWithRev('sys.ping', { t: 1 }), (e) => e.code === 'NOT_CONNECTED')

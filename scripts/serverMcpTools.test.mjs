@@ -150,7 +150,7 @@ async function toolSetup(t, opts = {}) {
     job.fired = true
     job.fn()
   }
-  return { call: callerFor(projectId), callerFor, projects, projectId, sessions, spawned, registered, fireQuiet, a, dir, hub, history, selections, ...wf }
+  return { call: callerFor(projectId), callerFor, projects, projectId, sessions, spawned, registered, fireQuiet, a, dir, hub, history, selections, automations, ...wf }
 }
 
 // speak_summary is the voice plugin's since plugin system phase 1 (scripts/voicePlugin.test.mjs).
@@ -1929,6 +1929,45 @@ test("the server instructions name the six workflow tools; the run tools' descri
   }
 })
 
+test('save_automation and run_automation (automationWorkflows): a workflow by name on a branch; its own runs can\'t schedule or run it', async (t) => {
+  const s = await workflowSetup(t)
+  s.automations.setWorkflows(s.workflows)
+  const tidy = await s.save({ ...HAND, inputs: [{ key: 'version', label: 'Version', type: 'string', required: true }] })
+  const other = await s.save({ ...HAND, name: 'Other' })
+  const saved = await s.call('save_automation', { name: 'Nightly tidy', cron: '0 9 * * *', timezone: 'UTC', workflow: 'Tidy', worktreeId: 'main', inputs: { version: '2' } })
+  assert.deepEqual([saved.prompt, saved.workflow], [undefined, { id: tidy, name: 'Tidy', worktree: { branch: 'main' }, inputs: { version: '2' } }])
+  const ran = await s.call('run_automation', { automation: 'Nightly tidy' })
+  assert.equal((await s.workflows.settled(s.projectId, ran.workflowRunId)).status, 'succeeded')
+  // A run of Tidy's session: it can't point an automation at Tidy, nor run one that runs it
+  runSession(s, { workflowId: tidy, runId: ran.workflowRunId })
+  await assert.rejects(s.call('save_automation', { name: 'Loop', cron: '0 9 * * *', workflow: tidy, worktreeId: 'main', inputs: { version: '1' }, terminalId: 'wf-agent' }), (e) => e.code === 'CONFLICT' && /^Tidy can't/.test(e.message))
+  await assert.rejects(s.call('run_automation', { automation: 'Nightly tidy', terminalId: 'wf-agent' }), (e) => e.code === 'CONFLICT' && /^Tidy can't start itself/.test(e.message))
+  const elsewhere = await s.call('save_automation', { name: 'Other one', cron: '0 9 * * *', workflow: other, worktreeId: 'main', terminalId: 'wf-agent' })
+  assert.equal(elsewhere.workflow.id, other, 'another workflow is fine')
+  // Back to a prompt: workflow null, prompt given
+  const prompt = await s.call('save_automation', { automation: 'Nightly tidy', workflow: null, prompt: 'Tidy up' })
+  assert.deepEqual([prompt.prompt, prompt.workflow], ['Tidy up', undefined])
+})
+
+test('get_workflow_run says which run step started a run (startedByRun)', async (t) => {
+  const s = await workflowSetup(t)
+  const link = { runId: 'rA', nodeId: 'sub', workflowId: 'A', workflowName: 'Parent' }
+  s.workflowRuns.save(storedRun(s.projectId, 'child', [], { startedByRun: link }))
+  s.workflowRuns.save(storedRun(s.projectId, 'plain', []))
+  assert.deepEqual((await s.call('get_workflow_run', { runId: 'child' })).startedByRun, link)
+  assert.equal((await s.call('get_workflow_run', { runId: 'plain' })).startedByRun, undefined)
+})
+
+test("run_workflow's chain follows a Run workflow start: B started by A's step can't start A, whatever started B's session", async (t) => {
+  const s = await workflowSetup(t)
+  const a = await s.save({ ...HAND, name: 'A' })
+  const b = await s.save({ ...HAND, name: 'B' })
+  s.workflowRuns.save(storedRun(s.projectId, 'rA', [], { workflowId: a, workflowName: 'A' }))
+  s.workflowRuns.save(storedRun(s.projectId, 'rB', [], { workflowId: b, workflowName: 'B', startedByRun: { runId: 'rA', nodeId: 'sub', workflowId: a, workflowName: 'A' } }))
+  runSession(s, { workflowId: b, runId: 'rB', id: 'b-agent' })
+  await assert.rejects(s.call('run_workflow', { workflow: 'A', terminalId: 'b-agent' }), (e) => e.code === 'CONFLICT' && e.message === "A can't start itself: this session comes from one of its runs (through B)")
+})
+
 test('run_workflow follows the chain of runs: A whose agent started B is refused to B\'s agent, C is not; past 10 runs the walk stops', async (t) => {
   const s = await workflowSetup(t)
   const a = await s.save({ ...HAND, name: 'A' })
@@ -2054,7 +2093,7 @@ const storedWf = (s, id) => s.projects.require(s.projectId).workflows?.find((w) 
 test("describe_workflow_steps: the index with the project's ids, and kinds in full", async (t) => {
   const s = await workflowSetup(t)
   const index = await s.call('describe_workflow_steps', {})
-  assert.equal(index.steps.length, 28)
+  assert.equal(index.steps.length, 33)
   assert.equal(index.project.repositories[0].id, s.projects.require(s.projectId).repositories[0].id)
   const { steps } = await s.call('describe_workflow_steps', { kinds: ['action.shell'] })
   assert.equal(steps[0].kind, 'action.shell')
@@ -2182,4 +2221,58 @@ test('save_workflow: a null id creates; an id that is not a string is BAD_REQUES
     await assert.rejects(s.call('save_workflow', { workflow: { ...SHELL_FLOW, id }, expectedVersion: 1 }), (e) => e.code === 'BAD_REQUEST' && e.message === 'workflow.id must be a workflow id from get_workflow; omit it to create one', String(id))
   }
   await assert.rejects(s.call('save_workflow', { workflow: { ...SHELL_FLOW, name: 'Other' }, expectedVersion: 1 }), (e) => e.code === 'BAD_REQUEST' && e.message === "expectedVersion is for an update: pass the workflow's id")
+})
+
+// Worker servers 2a: a worker's agent calls home's tools with its own session id, which is only in home's merged view.
+/** toolSetup with a `merged` dep: the saved project plus a worker row (on server w1 "B") holding session ws1. */
+async function mergedSetup(t, { withMerged = true } = {}) {
+  let projects
+  const merged = (pid) => {
+    const saved = projects.require(pid)
+    const repo = saved.repositories[0]
+    const row = {
+      ...repo.worktrees[0], id: 'ww1', path: '/worker/b/feat-w', branch: 'feat/w', isMain: false,
+      sessions: [{ id: 'ws1', title: 'On the worker', llm: { provider: 'claude' }, queue: [], status: 'working', ptyId: 'w0:pty-9' }],
+      server: { id: 'w1', name: 'B' }
+    }
+    return { ...saved, repositories: [{ ...repo, worktrees: [...repo.worktrees, row] }, ...saved.repositories.slice(1)] }
+  }
+  const s = await toolSetup(t, withMerged ? { merged: (pid) => merged(pid) } : {})
+  projects = s.projects
+  return s
+}
+
+test('worker servers: get_current_session finds a worker session in the merged view, with its worktree and server', async (t) => {
+  const s = await mergedSetup(t)
+  const me = await s.call('get_current_session', { terminalId: 'ws1' })
+  assert.equal(me.terminalId, 'ws1')
+  assert.equal(me.title, 'On the worker')
+  assert.equal(me.status, 'working')
+  assert.equal(me.worktree.worktree, 'ww1')
+  assert.equal(me.worktree.branch, 'feat/w')
+  assert.deepEqual(me.server, { id: 'w1', name: 'B' })
+  // A home session has no server.
+  const { terminalId } = await s.call('start_session', { worktree: 'main' })
+  const home = await s.call('get_current_session', { terminalId })
+  assert.equal(home.terminalId, terminalId)
+  assert.equal('server' in home, false)
+})
+
+test('worker servers: without merged, a worker session id is unknown to get_current_session', async (t) => {
+  const s = await mergedSetup(t, { withMerged: false })
+  await assert.rejects(s.call('get_current_session', { terminalId: 'ws1' }), /No session/)
+})
+
+test('worker servers: history attribution names a worker session (merged view); without merged it is left out', async (t) => {
+  const s = await mergedSetup(t)
+  await s.call('set_worktree_note', { worktree: 'main', note: 'n', reason: 'from B', terminalId: 'ws1' })
+  const repoId = s.projects.require(s.projectId).repositories[0].id
+  const [event] = s.history.list(s.projectId, repoId, 'main').events
+  assert.deepEqual([event.kind, event.actor, event.reason], ['note', { kind: 'mcp', terminalId: 'ws1', sessionTitle: 'On the worker' }, 'from B'])
+
+  const plain = await mergedSetup(t, { withMerged: false })
+  await plain.call('set_worktree_note', { worktree: 'main', note: 'n', reason: 'from B', terminalId: 'ws1' })
+  const plainRepo = plain.projects.require(plain.projectId).repositories[0].id
+  const [plainEvent] = plain.history.list(plain.projectId, plainRepo, 'main').events
+  assert.deepEqual(plainEvent.actor, { kind: 'mcp' })
 })

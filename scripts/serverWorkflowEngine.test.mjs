@@ -1005,6 +1005,27 @@ test('W5: Set ticket status drops the run\'s ticket read: the next step within 3
   assert.deepEqual(log, [['ticket', 'TOW-1'], ['ticket', 'TOW-1']])
 })
 
+test('Set ticket assignee drops the run\'s ticket read too: the next step reads the ticket again and sees who has it', async () => {
+  const log = []
+  let assignee = null
+  const flow = workflow(
+    [node('t', 'trigger.manual'), node('a', 'logic.if', { condition: '!ticket.assignedToMe' }), node('set', 'action.setTicketAssignee', { assignee: 'me' }), node('b', 'logic.if', { condition: 'ticket.assignedToMe' }), node('ok', 'logic.end'), node('no', 'logic.end', { outcome: 'failed' })],
+    [edge('t', 'next', 'a'), edge('a', 'true', 'set'), edge('a', 'false', 'no'), edge('set', 'next', 'b'), edge('b', 'true', 'ok'), edge('b', 'false', 'no')]
+  )
+  const history = []
+  const env = {
+    ...readsEnv(log, { ticket: async () => ({ ...TICKET, assignee, assignedToMe: assignee === 'Me' }) }),
+    tickets: { statuses: async () => ({ unsupported: '' }), setStatus: async () => { throw new Error('unused') }, setAssignee: async (_p, _id, to) => { const previous = assignee ?? ''; assignee = to.to === 'me' ? 'Me' : null; return { previous, assignee: assignee ?? '', changed: true } } },
+    recordWorktree: (_p, entry) => history.push(entry.kind)
+  }
+  const s = setup([flow], { env })
+  linkBranch(s)
+  const run = await s.engine.settled('p1', s.engine.start('p1', 'w1', { subject: SUBJECT, inputs: {}, by: 'user' }).id)
+  assert.deepEqual([run.status, run.steps.at(-1).nodeId], ['succeeded', 'ok'])
+  assert.deepEqual(log, [['ticket', 'TOW-1'], ['ticket', 'TOW-1']])
+  assert.deepEqual(history, ['ticket.assignee'])
+})
+
 // W6a: Trek steps
 const settingsW6 = () => ({
   terminalButtons: [{ id: 'qb1', label: 'Linear Plan', text: 'Plan {TICKET} on [branch]' }],

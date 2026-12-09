@@ -161,6 +161,17 @@ export function missedLine(a: Automation, now: number): string | null {
   return `${a.missed.count} missed since ${wall(a.missed.since, a.schedule?.tz) ?? ago(a.missed.since, now)}`
 }
 
+/**
+ * "Runs workflow Nightly checks on main" for an automation that runs a workflow (automationWorkflows), by the
+ * snapshot's workflows ("a deleted workflow" once it is gone); null for a prompt automation. The phone shows it in the
+ * prompt's place and does not edit it.
+ */
+export function workflowLine(a: Pick<Automation, 'workflow'>, workflows: readonly { id: string; name: string }[] | undefined): string | null {
+  if (!a.workflow) return null
+  const name = workflows?.find((w) => w.id === a.workflow?.workflowId)?.name ?? 'a deleted workflow'
+  return `Runs workflow ${name}${a.workflow.worktree ? ` on ${a.workflow.worktree.branch}` : ''}`
+}
+
 /** A card of the automations list. A null line is not drawn. */
 export interface AutomationCard {
   id: string
@@ -171,15 +182,16 @@ export interface AutomationCard {
   next: string | null
   /** `lastRunLine` */
   lastRun: string
-  /** `agentLine` */
+  /** `agentLine`, or `workflowLine` for one that runs a workflow */
   agent: string | null
   /** `missedLine` */
   missed: string | null
 }
 
 /** A card's lines for one of `project.automations`. `agents`: the server's (`server.agents`), when loaded. */
-export function automationCard(a: Automation, now: number, agents?: readonly AgentInfo[]): AutomationCard {
-  return { id: a.id, name: a.name, schedule: scheduleLine(a.schedule), next: nextLine(a, now), lastRun: lastRunLine(a, now), agent: agentLine(a, agents), missed: missedLine(a, now) }
+export function automationCard(a: Automation, now: number, agents?: readonly AgentInfo[], workflows?: readonly { id: string; name: string }[]): AutomationCard {
+  const agent = a.workflow ? workflowLine(a, workflows) : agentLine(a, agents)
+  return { id: a.id, name: a.name, schedule: scheduleLine(a.schedule), next: nextLine(a, now), lastRun: lastRunLine(a, now), agent, missed: missedLine(a, now) }
 }
 
 // ── Missed runs ──────────────────────────────────────────────────────────────────────────────
@@ -257,6 +269,8 @@ export interface RunRow {
   error?: string
   /** The session a tap opens: on the newest run that ran alone, when its session is still one of the project's Global sessions */
   sessionId?: string
+  /** The workflow run a tap opens: a workflow automation's run that ran */
+  workflowRunId?: string
 }
 
 /**
@@ -277,7 +291,8 @@ export function runRows(a: Automation, globalSessions: readonly Pick<Session, 'i
       trigger: TRIGGERS[run.trigger] ?? run.trigger,
       outcome: OUTCOMES[run.outcome] ?? run.outcome,
       ...(error ? { error } : {}),
-      ...(i === newestRan && run.sessionId && open.has(run.sessionId) ? { sessionId: run.sessionId } : {})
+      ...(i === newestRan && run.sessionId && open.has(run.sessionId) ? { sessionId: run.sessionId } : {}),
+      ...(run.outcome === 'ran' && run.workflowRunId ? { workflowRunId: run.workflowRunId } : {})
     }
   })
 }
@@ -295,12 +310,14 @@ export const RUN_TAB_BUSY = 'The previous run is still working.'
 
 /**
  * What the screen says when `automation.runNow` fails (`err`: what the request threw). The
- * server's CONFLICT, its only one, is a busy run tab ("<name>: previous run still working"; the run
+ * server's CONFLICT for a prompt automation is a busy run tab ("<name>: previous run still working"; the run
  * is recorded as skipped): RUN_TAB_BUSY. Anything else is the error's own message, as the server
  * worded it.
  */
 export function runNowRefusal(err: unknown): string {
-  if (!!err && typeof err === 'object' && (err as { code?: unknown }).code === 'CONFLICT') return RUN_TAB_BUSY
+  // A workflow automation's CONFLICT (its workflow skips a run while one goes) is said as the server says it
+  const busyTab = err instanceof Error ? err.message.endsWith(SKIPPED_ERROR) : true
+  if (!!err && typeof err === 'object' && (err as { code?: unknown }).code === 'CONFLICT' && busyTab) return RUN_TAB_BUSY
   return err instanceof Error ? err.message : String(err)
 }
 

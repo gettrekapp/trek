@@ -36,6 +36,7 @@ import type {
   WorktreeInstance,
   WorktreeLocator
 } from '../../shared/types'
+import type { StackUsage } from '../../shared/stacks'
 import type { PluginWelcome } from './plugins/presence'
 import type { AutomationInput, ReviewComment, TaskInput } from '../../shared/model/types'
 import type { RunStatus, TicketSearchProvider, TicketStatuses, WorkflowInputDraft, WorkflowProblem, WorkflowRun, WorkflowRunSummary } from '../../shared/model/workflows'
@@ -66,6 +67,8 @@ export interface CreateWorktreeRequest {
   fromPr?: number
   /** The PR's link: its provider names the ref fromPr fetches (`features.prResolve`) */
   prUrl?: string
+  /** Worker servers (`features.worker`): where to create it, a worker's id; absent is 'home' */
+  server?: 'auto' | 'home' | string
 }
 
 /** `history.feed`'s filters: each one given narrows the project feed (PROTOCOL.md, "Project history") */
@@ -137,7 +140,8 @@ export interface WindowBackend {
     unload(worktreeId: string): Promise<void>
     unloadAll(): Promise<void>
     /** Resolves the new worktree's path and its v2 id. Rejects on failure, for the caller to show. */
-    create(req: CreateWorktreeRequest): Promise<{ path: string; worktreeId?: string }>
+    /** `server`: the worker it went to, when the reply names one (worker servers) */
+    create(req: CreateWorktreeRequest): Promise<{ path: string; worktreeId?: string; server?: string }>
     /**
      * Asks the user first; resolves without removing anything if they decline.
      * Reports a failure in its own dialog and resolves.
@@ -207,6 +211,8 @@ export interface WindowBackend {
     down(loc: WorktreeLocator): Promise<number>
     destroy(loc: WorktreeLocator): Promise<number>
     log(loc: WorktreeLocator, fileId: number, offset: number): Promise<StackLogChunk>
+    /** The project's starting and running dev stacks and its limit (feature `stackLimit`) */
+    usage(): Promise<StackUsage>
   }
   /** A worktree's Claude Code skills and commands, and the server user's (feature `skills`) */
   readonly skills: {
@@ -216,6 +222,11 @@ export interface WindowBackend {
   readonly agents: {
     models(provider: string): Promise<AgentModel[]>
     usage(): Promise<AgentUsageEntry[]>
+  }
+  /** Worker servers (1b): the window's project's workers. Attach and re-attach go through main (the token stays there). */
+  readonly workers: {
+    setAccepting(workerId: string, accepting: boolean): Promise<void>
+    detach(workerId: string): Promise<void>
   }
   /**
    * The Changes tab's draft review of the worktree at `path` (feature `review`, 5c-2). The draft
@@ -257,9 +268,10 @@ export interface WindowBackend {
     /** Resolves the automation's id once the window's mirror holds the save */
     save(automation: AutomationInput): Promise<string>
     remove(automationId: string): Promise<void>
-    runNow(automationId: string): Promise<string>
+    /** The run tab's session id, or (a workflow automation's) the workflow run it started */
+    runNow(automationId: string): Promise<{ sessionId: string } | { workflowRunId: string }>
     /** The missed-runs answer: `error` per automation whose run did not start */
-    resolveMissed(run: string[], dismiss: string[]): Promise<{ automationId: string; sessionId?: string; error?: string }[]>
+    resolveMissed(run: string[], dismiss: string[]): Promise<{ automationId: string; sessionId?: string; workflowRunId?: string; error?: string }[]>
   }
   /** The project's tasks (feature `tasks`). Each rejects on failure (its `code` is the wire code), for the caller to show. */
   readonly tasks: {
@@ -437,9 +449,10 @@ export const idleBackend: WindowBackend = {
   },
   git: { listWorktrees: noProject, listBranches: noProject, changes: noProject, diff: noProject, commits: noProject, pull: noProject, push: noProject, dirty: noProject, discard: noProject },
   docker: { list: noProject, container: noProject, compose: noProject, onLog: () => () => {} },
-  stacks: { status: noProject, up: noProject, down: noProject, destroy: noProject, log: noProject },
+  stacks: { status: noProject, up: noProject, down: noProject, destroy: noProject, log: noProject, usage: noProject },
   skills: { list: noProject },
   agents: { models: noProject, usage: noProject },
+  workers: { setAccepting: noProject, detach: noProject },
   review: { add: noProject, edit: noProject, remove: noProject, clear: noProject, send: noProject },
   branch: {
     setTag: noProject,

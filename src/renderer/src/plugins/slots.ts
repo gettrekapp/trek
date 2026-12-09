@@ -1,7 +1,7 @@
 // Which plugins fill a slot (campsite): the active ones that have it, in built-in order; and the
 // plugins' worktree slots, decided (plugins E3): which Run-menu entries show for a worktree and the
 // Run button's dot. Pure: WorktreeSlots.tsx renders what this picks.
-import type { ClientPlugin, ClientPluginHost, PluginPanelEntry, PluginRunDot, PluginSlotName, PluginWorktree } from '../../../shared/plugins/client.ts'
+import type { ClientPlugin, ClientPluginHost, PluginMenuItem, PluginPanelEntry, PluginRunDot, PluginSlotName, PluginWorktree } from '../../../shared/plugins/client.ts'
 import { pluginActive, type PluginStatus } from './presence.ts'
 
 interface SlotEntry {
@@ -83,6 +83,42 @@ export function panelEntries(sources: readonly SlotSource[], worktree: PluginWor
   })
 }
 
+/** A plugin's entry in a worktree's menus, with its plugin's id */
+export interface PluginMenuEntry {
+  pluginId: string
+  label: string
+  title?: string
+  disabled: boolean
+  run(): void
+}
+
+/**
+ * Each plugin's entries for the worktree's menus (learn plugin), in plugin order; a plugin whose
+ * `items` throws is left out, warned about once; malformed items (no string label or no run) are dropped.
+ */
+export function menuItems(sources: readonly SlotSource[], worktree: PluginWorktree | undefined, log: Log = consoleLog): PluginMenuEntry[] {
+  if (!worktree) return []
+  return sources.flatMap(({ plugin, host }) => {
+    const slot = plugin.slots?.worktreeMenu
+    if (!slot) return []
+    try {
+      const items: unknown = slot.items(host, worktree)
+      return (Array.isArray(items) ? (items as unknown[]) : [])
+        .filter((i): i is PluginMenuItem => !!i && typeof i === 'object' && typeof (i as PluginMenuItem).label === 'string' && typeof (i as PluginMenuItem).run === 'function')
+        .map((i) => ({
+          pluginId: plugin.manifest.id,
+          label: i.label,
+          ...(typeof i.title === 'string' ? { title: i.title } : {}),
+          disabled: i.disabled === true,
+          run: () => i.run()
+        }))
+    } catch (err) {
+      warnOnce(plugin.manifest.id, 'menu', `[plugin ${plugin.manifest.id}] its worktree menu items failed and are left out`, err, log)
+      return []
+    }
+  })
+}
+
 /** Which of a plugin's own subscriptions `subscribeAll` takes: its Run-menu entry's, or another slot's */
 export interface SlotSubscription {
   subscribe(plugin: ClientPlugin, listener: () => void): unknown
@@ -94,6 +130,13 @@ const RUN_MENU: SlotSubscription = {
   has: (plugin) => !!plugin.slots?.worktreePanel,
   subscribe: (plugin, listener) => plugin.slots!.worktreePanel!.subscribe(listener),
   what: 'Run menu subscription'
+}
+
+/** The worktree menus' subscription (learn plugin), for `subscribeAll` */
+export const WORKTREE_MENU: SlotSubscription = {
+  has: (plugin) => !!plugin.slots?.worktreeMenu,
+  subscribe: (plugin, listener) => plugin.slots!.worktreeMenu!.subscribe(listener),
+  what: 'worktree menu subscription'
 }
 
 /**

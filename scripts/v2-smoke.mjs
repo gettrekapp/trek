@@ -1064,8 +1064,9 @@ try {
   // Environments too since 5a: the server runs them on its own machine.
   // Not on Windows, whose server has no environments: no Environments tab there.
   // Usage first and open by default: the smoke's server reports usage (agentUsage).
+  // Servers since worker servers 1b: the smoke's server lists `worker`.
   check("a server window's Settings show the project's tabs, Usage first", [await settingsTabNames(settings), await settings.locator('.settings-tab.active').textContent()], [
-    ['Usage', 'General', 'Agents', 'Sessions', 'Worktrees', ...(SERVER_HAS_SIM ? ['Simulator'] : []), ...(SERVER_HAS_ENVS ? ['Environments'] : []), 'Plugins'],
+    ['Usage', 'General', 'Agents', 'Sessions', 'Worktrees', 'Servers', ...(SERVER_HAS_SIM ? ['Simulator'] : []), ...(SERVER_HAS_ENVS ? ['Environments'] : []), 'Plugins'],
     'Usage'
   ])
   const tabHeadings = async (name) => {
@@ -1089,7 +1090,8 @@ try {
   check('each tab has its sections', [await tabHeadings('Agents'), await tabHeadings('Sessions'), await tabHeadings('Worktrees'), ...(SERVER_HAS_ENVS ? [await tabHeadings('Environments')] : []), await pluginsTabHeadings(), await generalHeadings()], [
     ['Agents', 'Session types'],
     ['Session system prompt', 'Global system prompt'],
-    ['Worktree tags', 'Custom tags', 'Linked directories'],
+    // Dev stacks since the stack slot limit (fee1c7f6): the smoke's server lists `stackLimit`.
+    ['Worktree tags', 'Custom tags', 'Dev stacks', 'Linked directories'],
     ...(SERVER_HAS_ENVS ? [['Environments']] : []),
     // The agent plugins first (plugins A2); the selected first row is Claude Code, with its own section.
     // Plugins not available on the server's platform are grouped after those that are, in registration order
@@ -1097,7 +1099,7 @@ try {
     // Terminals (shell) is off by default, so it follows the ones that are on, before those not available.
     [['Plugins'], [
       'Claude Code', 'Codex', 'Gemini', 'Grok', 'Voice summaries', 'Linear', 'Azure DevOps', 'GitHub',
-      ...(SERVER_HAS_SIM ? ['iOS Simulator'] : []), ...(SERVER_HAS_ENVS ? ['Colima environments'] : []), 'TypeSafe', 'Campsite', 'Terminals',
+      ...(SERVER_HAS_SIM ? ['iOS Simulator'] : []), ...(SERVER_HAS_ENVS ? ['Colima environments'] : []), 'TypeSafe', 'Campsite', 'Learn', 'Terminals',
       ...(SERVER_HAS_SIM ? [] : ['iOS Simulator']), ...(SERVER_HAS_ENVS ? [] : ['Colima environments'])
     ], ['Claude Code']],
     // "Saved tokens" is there only when tokens are stored unencrypted (a Linux runner without a keyring).

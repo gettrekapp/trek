@@ -229,3 +229,20 @@ test('W5: a read that takes too long fails as timed out; a cancel stays a cancel
   const deaf = writes({ prProviders: [github({ read: () => new Promise(() => {}) })] })
   await assert.rejects(readPr(deaf.ctx, 'p1', 'https://github.com/o/r/pull/3', undefined, 20), { message: "Couldn't read PR #3: timed out" })
 })
+
+test('tickets.setAssignee: through the writer of the provider that owns the ticket; normalised; no owner, a provider that can\'t, and failures as step errors', async () => {
+  const seen = []
+  const ac = new AbortController()
+  const setter = { id: 'linear', setAssignee: async (ticketId, to, signal) => { seen.push([ticketId, to, signal]); return { previous: '', assignee: 'Ada', changed: true } } }
+  const { env } = writes({ ticketProviders: [ado, linear], ticketWriters: [setter] })
+  assert.deepEqual(await env.tickets.setAssignee('p1', 'ENG-7', { to: 'person', person: 'ada' }, ac.signal), { previous: '', assignee: 'Ada', changed: true })
+  assert.deepEqual(seen, [['ENG-7', { to: 'person', person: 'ada' }, ac.signal]])
+  const odd = writes({ ticketProviders: [linear], ticketWriters: [{ id: 'linear', setAssignee: async () => ({ changed: 'yes' }) }] }).env
+  assert.deepEqual(await odd.tickets.setAssignee('p1', 'ENG-7', { to: 'me' }), { previous: '', assignee: '', changed: false })
+  await assert.rejects(writes({ ticketProviders: [linear] }).env.tickets.setAssignee('p1', 'what?', { to: 'me' }), /^Error: no ticket provider knows what\?$/)
+  await assert.rejects(writes({ ticketProviders: [linear, ado], ticketWriters: [setter] }).env.tickets.setAssignee('p1', '123', { to: 'me' }), /^Error: Azure DevOps can't set assignees yet$/)
+  const fails = (err) => writes({ ticketProviders: [linear], ticketWriters: [{ id: 'linear', setAssignee: async () => { throw err } }] }).env.tickets.setAssignee('p1', 'ENG-7', { to: 'me' })
+  await assert.rejects(fails(coded('NOT_FOUND', 'ENG has no member named Grace')), /^Error: ENG has no member named Grace$/)
+  await assert.rejects(fails(coded('BAD_REQUEST', '2 people in ENG are named Alex Kim: use their email')), /^Error: Linear: 2 people in ENG are named Alex Kim: use their email$/)
+  await assert.rejects(fails(coded('UPSTREAM', 'rate limited')), /^Error: Linear: rate limited$/)
+})

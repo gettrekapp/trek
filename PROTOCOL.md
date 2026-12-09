@@ -89,7 +89,8 @@ Error codes: `UNAUTHORIZED`, `BAD_REQUEST`, `NOT_FOUND`, `PATH_DENIED`, `GIT_ERR
 retryable once something frees up. `TOOL_ERROR` means a docker, colima or stack.sh command on
 the server's machine failed (see [Docker, environments and stacks](#docker-environments-and-stacks)),
 or that `update.check` could not read or verify the release feed (see
-[Updating the server](#updating-the-server)).
+[Updating the server](#updating-the-server)). A home server answers `NOT_CONNECTED` for a call to a
+worker it cannot reach, and passes a worker call's `TIMEOUT` through (see [Worker servers](#worker-servers)).
 An unknown method is `NOT_FOUND`.
 
 Every path is realpath-resolved and must fall under a configured repo root or
@@ -138,6 +139,7 @@ new optional field needs no capability: its absence says enough.
 | `docker` | `docker.list`, `docker.container` and `docker.compose` run docker on the server's machine, and `docker.log` streams compose's output (see [Docker, environments and stacks](#docker-environments-and-stacks)) |
 | `env` | `env.*` run the worktrees' Colima environments on the server's machine, and `env.log` streams their output. Since plugins E2 they are the built-in `env` plugin's ("Colima environments", `plugins/colima`), with the same names, payloads and answers, and this is its legacy capability: listed while it is set up, so never on Windows, where `welcome.plugins` lists it `available: false` and `env.*` is no method (`NOT_FOUND`) |
 | `stacks` | `stack.*` run the worktrees' `docker/stack/stack.sh` dev stacks on the server's machine |
+| `stackLimit` | Dev stack slots (see [Workflows](#workflows), "Stack slots"): `stack.usage`, the `maxRunningStacks` project setting, the `action.startStack` and `action.stopStack` node kinds, the `stackSlot` wait (`WaitCondition`), `WorkflowRun.stacks` and `StepRecord.stackStartingAt`; the MCP tool `start_stack` is refused at the limit. Not listed on a Windows server (as `stacks`). A client without it shows no limit setting or usage and doesn't offer the two steps; a server without it refuses the kinds as unknown (`BAD_REQUEST`). A client without it that shows such a run lists its steps, but not its place in line or the stacks it stops |
 | `linear` | The Linear plugin's legacy capability: listed while the plugin is registered, for clients older than plugins (see [Plugins](#plugins) and [the Linear plugin](plugins/linear/README.md)) |
 | `voice` | The voice plugin's legacy capability: listed while the plugin is registered, for clients older than plugins (see [Plugins](#plugins) and [the voice plugin](plugins/voice/README.md)) |
 | `skills` | `skills.list` lists a worktree's Claude Code skills and commands on the server's disk |
@@ -160,12 +162,18 @@ new optional field needs no capability: its absence says enough.
 | `workflowFindings` | Workflows' findings (W7b; see [Workflows](#workflows), "Findings"): the MCP tool `report_finding`, `WorkflowRun.findings`, the `findings` output of Start agent and Start agents (computed when read), the `action.workFindings` node kind and `StepRecord.progress`. A client without it doesn't offer Work through findings (the desktop's palette leaves it out); a server without it refuses the kind as unknown (`BAD_REQUEST`), has no `report_finding`, and its checker doesn't know `steps.<id>.findings` (an expression using it is a problem). A client without it (a pre-W7b desktop or phone) checks a workflow with its own checker, so it shows one that uses Work through findings or `findings` as not runnable (`Can't run: …`); it shows such a run's steps with their outputs as stored, but no findings or progress |
 | `workflowReviewLoops` | Workflows' review loops (W8; see [Workflows](#workflows)): Create worktree's `source` (`branch` or `pr`) and `pr` config and its `created` and `pr` outputs (a branch that already exists, or a worktree already on it, is used, never a failure); `steps.<id>.passes`; agent waits held by an open decision (Start agent, Send prompt and Run quick button's `session` wait, and `run.wait.busyNeeded` on Start agents' `sessions` wait); and the findings note added to the first message of the agents whose findings a later step uses (see Findings). A client without it doesn't offer Create worktree's Source picker (the desktop hides it, keeping a stored `source: pr` shown). On a server without it, its checker reports what W8 adds as problems, so a workflow that uses them can't run there: a Create worktree with `source: pr` has no Branch (`Branch is required`), and an expression reading `steps.<id>.passes` or a Create worktree's `created` or `pr` names something it doesn't know; its Create worktree fails on a branch that already exists, its agent steps settle at `done` whatever a decision says, and its agents get no findings note |
 | `workflowReadTicket` | Workflows' Read ticket (see [Workflows](#workflows)): the `action.readTicket` node kind, and ticket reads' `url`, `branchName`, `pullRequests`, `prCount` and `pr` (on `ticket.*` and the step's outputs). A client without it doesn't offer Read ticket. On a server without it, the checker reports `action.readTicket` as an unknown kind and expressions reading the new ticket fields as unknown fields, so a workflow that uses them can't run there. A client without it shows a workflow using `action.readTicket` or the new ticket fields as not runnable (its checker doesn't know them), and shows such a run's steps with their stored outputs |
+| `workflowTicketAssignee` | Workflows' Set ticket assignee (see [Workflows](#workflows), "Writes"): the `action.setTicketAssignee` node kind and the `ticket.assignee` history kind. A client without it (or without `workflowWrites`) doesn't offer the step; a server without it refuses the kind as unknown |
 | `workflowStepApproval` | Workflows' Approve each step (see [Workflows](#workflows), "Approve each step"): `settings.stepApproval`, `workflow.run`'s `stepApproval`, `WorkflowRun.stepApproval`, the decision wait's `gate` and `StepRecord.approval`. Every step but the trigger, End and Request decision (which already waits for a person) waits. A client without it offers neither checkbox (a gate still shows as a Request decision it can answer). A server without it drops `settings.stepApproval` on save and ignores `workflow.run`'s `stepApproval` |
+| `workflowSessionReuse` | Workflows' session reuse (see [Workflows](#workflows), Start agents, "Reusing sessions"): Start agent's and Start agents' `reuse` and `reusePrompt`, and the `action.closeSessions` node kind. A client without it doesn't offer the fields or the step. A server without it refuses the kind as unknown (`BAD_REQUEST`) and starts new sessions on every pass whatever `reuse` says (its checker ignores the fields). A client without it checks a workflow with Close sessions as not runnable (`Can't run: unknown step kind action.closeSessions`) |
+| `workflowBoard` | Workflows' board (see [Workflows](#workflows), "Notes and frames"): `Workflow.notes` and `Workflow.frames`, the edit canvas's sticky notes and labeled frames, stored with the workflow (a `workflow.save` without them keeps the stored ones). A client without it draws no notes or frames, offers neither, and its saves send none (so they keep the stored ones). A server without it drops `notes` and `frames` on save and never returns them |
+| `workflowSubruns` | Workflows' Run workflow step (`action.runWorkflow`; see [Workflows](#workflows), "Run workflow"): the `run` wait, `WorkflowRun.startedByRun`, and `trigger.by` `workflow`. A client without it doesn't offer the step; a server without it reports `unknown step kind action.runWorkflow`, so the workflow can't run there. A client without it (an older desktop or phone) checks a workflow with its own checker and shows one that uses it as not runnable (`Can't run: unknown step kind action.runWorkflow`); it shows such a run's steps with their outputs as stored, `trigger.by` `workflow` as the raw word, and no links between the runs |
 | `workflowExtras` | Workflows' extras (W7c): Run quick button into an open Global tab (`where: 'globalTab'` with `tabTitle`; see [Workflows](#workflows), "Trek steps"), the ticket trigger for any ticket (`trigger.ticket` with `scope: 'any'`, the server's ticket search, runs with `trigger.event` and `trigger.ticket`, and its test event; see "Ticket trigger"), the plugin contract's optional `TicketWriter.search`, and `workflow.ticketSearchProviders`. A client without it doesn't offer either (the desktop's editor shows a stored one); on a server without it, `workflow.save` returns `where: globalTab` as the problem `Where must be one of new, global, step` and stores the workflow off, and it stores a `scope: 'any'` trigger without reading the scope: as a linked trigger with no `to`, the problem `Pick at least one status to change to` (so stored off). A client without it (a pre-W7c desktop or phone) checks a workflow with its own checker and so shows one that uses either as not runnable (`Can't run: …`) |
 | `history` | `history.list` and the `history.added` event (the worktree history, see [Worktree history](#worktree-history)) |
 | `projectHistory` | `history.list`'s project feed (no branch, or `scope: 'feed'`), and automation, workflow, task and session entries in the history (see [Project history](#project-history)); a client without it hides the project's History page |
 | `ui` | Clients say what they show (see [What a client shows](#what-a-client-shows)): `ui.report`, the event `ui.focus`, and the MCP tools `get_selected_worktree` and `focus_session` |
 | `mcpTools` | `mcpTools.list`: the MCP tools a session can call, Trek's and the other servers' configured for Claude Code on the server's machine (see [MCP tools a session can call](#mcp-tools-a-session-can-call)) |
+| `worker` | Worker servers (see [Worker servers](#worker-servers)): `server.load`, `server.mintWorkerToken`, `worker.bind`, `project.attachWorker`, `project.detachWorker`, `project.reattachWorker`, `project.setWorker`, `worktree.create`'s `server`, `Project.workers`, `Project.workerStatus`, `Project.homeLoad` and `Worktree.server` rows. Home and the worker must both list it; home marks a worker without it `incompatible` |
+| `workerTools` | A worker's agents use home's MCP tools (worker servers 2a; see [Worker servers](#worker-servers), "Agents on a worker"): `worker.bind`'s `homeTools` and `homeInstructions`, the `worker.toolCall` event and `worker.toolResult`. Home sends `homeTools` only to a worker that lists it; without it the worker's agents keep the worker's own MCP |
 | `pairing` | Phone pairing (see [Phone pairing](#phone-pairing)): `pairing.create`, and a `pairingCode` redeemed at `hello`. Every server; a phone reaches the local one only through its phone listener (`phoneAccess`) |
 | `update` | This server can update itself (see [Updating the server](#updating-the-server)): `update.status`, `update.check` and `update.apply`, and the `update.changed` event to every authenticated connection. Listed only by a release tarball install on macOS or Linux whose build has an update key; never by the local server (it is updated with the app). Decided when the server starts |
 | `pluginInstall` | The server takes `plugins.install` and `plugins.remove` from a client (see [Installed plugins](#installed-plugins)). Not listed when its config has `"plugins": {"remoteInstall": false}`; the local server lists it too. Read from the config as each welcome is sent |
@@ -238,13 +246,14 @@ server restarts. A server without this field simply leaves it out.
 
 | Group | Methods |
 |---|---|
-| Projects | `project.list`, `project.create`, `project.import`, `project.rename`, `project.delete`, `project.updateSettings` |
+| Projects | `project.list`, `project.create`, `project.import`, `project.rename`, `project.delete`, `project.updateSettings`, `project.attachWorker`, `project.detachWorker`, `project.reattachWorker`, `project.setWorker` |
 | Repositories | `repo.add`, `repo.remove`, `repo.update`, `repo.listBranches` |
 | Worktrees | `worktree.create`, `worktree.teardownPlan`, `worktree.remove`, `worktree.load`, `worktree.unload`, `worktree.pull`, `worktree.push`, `worktree.changes`, `worktree.diff`, `worktree.commits`, `worktree.dirty` |
 | Branch data | `branch.setTag`, `branch.setCustomTags`, `branch.setNote`, `branch.setTicket`, `branch.setPr`, `branch.setPrWatch`, `branch.setEnv` |
 | Sessions | `session.start`, `session.restart`, `session.close`, `session.rename`, `session.sendPrompt`, `session.enqueue`, `session.setQueue`, `session.dequeue`, `session.markComplete`, `session.seen`, `session.dismissDecision` |
 | Terminal stream | `pty.attach`, `pty.detach`, `pty.write`, `pty.resize` (see [Sessions](#sessions)) |
-| Server repo registry | `server.addRepo`, `server.removeRepo`, `server.listDirs` |
+| Server repo registry | `server.addRepo`, `server.removeRepo`, `server.listDirs`, `server.load`, `server.mintWorkerToken` |
+| Worker servers | `worker.bind`, `worker.toolResult` |
 | Agents | `server.agents`, `agents.models`, `agents.usage` |
 | Stopping (local server only) | `server.stop` |
 | Docker | `docker.list`, `docker.container`, `docker.compose` |
@@ -1081,6 +1090,12 @@ server user), and they follow the protocol's rules:
   a `stack.up` while that stack is running, starting or stopping, and a `stack.down` or
   `stack.destroy` while it is starting or stopping, are refused (`TOOL_ERROR`); the client retries.
   `stack.down` and `stack.destroy` Ctrl-C the running `up`'s process group first.
+  With `stackLimit`, the project setting `maxRunningStacks` (a whole number, 1 to 50; absent: no limit) caps the
+  stacks that are *starting or running* in the project's worktrees, however they were started (a window, an agent,
+  a workflow). `stack.up` itself never refuses at the limit: a window's start is allowed (its Stack tab says the project is at its limit and that starting there goes over it), MCP `start_stack` is refused (`BAD_REQUEST`, `<n> of <max> dev stacks are running in this project (its
+  limit); stop one or wait`: best effort, two calls at once can both pass), and a workflow's Start stack waits in
+  line (see Stack slots). The count is made with one `docker ps` per worktree that has a stack, as `stack.status`
+  reads it.
 - **Long runs.** `env.up` (a VM's first boot), `docker.compose` (an image build) and
   `stack.down`/`stack.destroy` (each Ctrl-C's a running `up` and waits up to a minute) can take
   minutes; clients give them a long request timeout. A run outlives the connection that asked
@@ -1100,6 +1115,7 @@ server user), and they follow the protocol's rules:
 | `env.composeFiles` | `{projectId, worktreeId}` | the compose files in the worktree's root |
 | `env.logs` | `{projectId, worktreeId, composeFile?, service, tail?}` | the service's last lines |
 | `stack.status` | `{projectId, worktreeId}` | `StackStatus` |
+| `stack.usage` (`stackLimit`) | `{projectId}` | `{running, max}`: how many of the project's worktrees have a stack starting or running, and its `maxRunningStacks` (`null`: no limit); `TOOL_ERROR` `unsupported` on a Windows server |
 | `stack.up` | `{projectId, worktreeId, starter}` | `null`; `stack.sh up` runs detached and outlives the server |
 | `stack.down`, `stack.destroy` | `{projectId, worktreeId}` | stack.sh's exit code |
 | `stack.log` | `{projectId, worktreeId, fileId, offset}` | `StackLogChunk`: from `offset` in the file `fileId` names (at most 1 MiB), else the last 64 KiB of the current one |
@@ -1348,13 +1364,17 @@ closed). After that it reports: checks failed (as soon as one has, with their na
 (a finished check whose conclusion is not a failure, `STALE` included, is settled), once per head
 commit; new reviews or comments by anyone but the PR's author and gh's signed-in user (bots
 count); a merge conflict when GitHub starts saying so (`UNKNOWN` keeps the last answer); merged;
-closed. A report is one prompt queued on the worktree's newest session (the last of its `sessions`;
-every v2 session runs an agent), saying what changed and which `gh` command shows it, and the
+closed. A report first loads the worktree if it is unloaded (as `worktree.load`: its sessions resume).
+It is one prompt queued on the worktree's newest session that has not exited (the last of its
+`sessions`; every v2 session runs an agent), saying what changed and which `gh` command shows it, and the
 worktree's `prNotice` `{title, text, url, at}` (runtime only, like a status), which the `attention`
 topic lists. A failed check's name in the prompt is one line without control characters, at most
 100 characters, and at most 10 are named. With the newest session's queue full nothing is queued and
 the notice says so; a session that refuses the prompt otherwise (closed meanwhile) passes it to the
-next newest; with no session left the notice alone reports it. No session is started. After merged
+next newest; with no session left a new one is started in the worktree, titled `PR <label>` (`PR #12`),
+with the prompt as its first message (recorded as Trek's `session.started`), and the notice says
+`prompt sent to a new session, PR #12`; one that can't start (the session cap) leaves the notice alone
+to report it. After merged
 or closed the watch removes itself; the link stays. A failed `gh` call leaves the watch as it was
 and is logged once while it lasts; three failures in a row set the worktree's notice to `Can’t be
 read: <reason>`, once, and the next good poll withdraws it.
@@ -1402,6 +1422,17 @@ session; only the server sets it). Each run (scheduled, manual or missed):
   project has repositories, its first one's main worktree is not `missing`) are made before the
   running pty is stopped.
 
+**Workflow automations.** With `automationWorkflows`, an automation can run a workflow instead of
+sending a prompt: `Automation.workflow` is `{workflowId, worktree?: {repoId, branch}, inputs?}`. Each
+run (scheduled, manual or missed) starts a run of that workflow through the engine, as `workflow.run`
+does, with no run tab: on the worktree that has `worktree.branch` checked out in the repository
+`worktree.repoId` at that moment (none: the workflow allows runs without a worktree), with `inputs`.
+The run's `trigger.by` is `automation` for a scheduled or missed run, and `user` or `mcp` (with
+`startedBy`, the MCP caller) for `automation.runNow`. The automation's history records `ran` with
+`workflowRunId`, or `failed` with the engine's refusal (the workflow off, deleted or no longer Run by
+hand, no worktree on the branch, inputs no longer right, `CONFLICT` from a `skip` concurrency setting),
+never retried. A workflow automation has no `llm`, and its `prompt` is unused (may be empty).
+
 Deleting an automation leaves its run tab open as a normal Global session (its `context` is
 removed). `project.import` drops every session's `context` (automations are not imported). At most one run tab per automation means at most 50 per project.
 
@@ -1411,7 +1442,7 @@ names or macros, read as wall-clock time in the IANA timezone `tz`; it must matc
 slots must be at least 5 minutes apart. `lastSlot` is the latest slot handled (ran, failed or counted
 as missed) and starts at `createdAt`. `history` is the last 20 runs, newest first, each `{at, slot?,
 trigger: 'schedule' | 'manual' | 'missed', outcome: 'ran' | 'failed' | 'skipped', sessionId?, error?}`
-(`sessionId`: the run tab, for `ran`); a start that fails, or a skipped run, is recorded (`error`,
+(`sessionId`: the run tab, for `ran`; `workflowRunId` instead for a workflow automation's); a start that fails, or a skipped run, is recorded (`error`,
 at most 200 characters) and never retried. `missed` is `{since,
 count}`: the slots that passed while the server could not run them, waiting for the user's answer.
 
@@ -1425,10 +1456,10 @@ is the scheduler's clock.
 
 | Method | Params | Result |
 |---|---|---|
-| `automation.save` | `{projectId, automation}` | `{id}`. `automation` is `{id?, name, prompt, schedule, enabled, llm?}`: no `id` creates, an `id` updates (`NOT_FOUND` if unknown); `llm` unset or `null` means the project's Global agent. `name` 1-80 characters without control characters, `prompt` 1-20000 after trimming, without control characters other than tab and newline. `schedule.cron` must be valid, match a date and run no more often than every 5 minutes, and `schedule.tz` an IANA timezone, else `BAD_REQUEST`. `llm.provider` must be a known agent that can use Trek's tools (MCP), else `BAD_REQUEST`. `CAPACITY` at 50 automations per project |
+| `automation.save` | `{projectId, automation}` | `{id}`. `automation` is `{id?, name, prompt, schedule, enabled, llm?}`: no `id` creates, an `id` updates (`NOT_FOUND` if unknown); `llm` unset or `null` means the project's Global agent. `name` 1-80 characters without control characters, `prompt` 1-20000 after trimming, without control characters other than tab and newline. `schedule.cron` must be valid, match a date and run no more often than every 5 minutes, and `schedule.tz` an IANA timezone, else `BAD_REQUEST`. `llm.provider` must be a known agent that can use Trek's tools (MCP), else `BAD_REQUEST`. With `automationWorkflows`, `workflow` (absent: the stored one stays, so an older client's save keeps it; `null`: a prompt automation) must name one of the project's Run by hand workflows, with `worktree` (`{repoId, branch}`, `repoId` one of the project's repositories) unless the workflow allows runs without a worktree, and `inputs` that a run of it takes now; then `prompt` may be empty or absent and `llm` is dropped. `CAPACITY` at 50 automations per project |
 | `automation.delete` | `{projectId, automationId}` | `null` (`NOT_FOUND` for an unknown automation). Its run tab stays, without `context` |
-| `automation.runNow` | `{projectId, automationId}` | `{sessionId}` (the run tab): runs it now, even when disabled, recorded in `history` as `manual`, leaving the schedule alone. The start's or renew's error is the method's error (e.g. `CAPACITY`) and is also recorded; a busy run tab is `CONFLICT` (recorded as `skipped`). `NOT_FOUND` for an unknown automation |
-| `automation.resolveMissed` | `{projectId, run: string[], dismiss: string[]}` | `{started: [{automationId, sessionId?, error?}]}`. Clears `missed` on every listed id and runs each `run` id that had one pending (trigger `missed`), `error` when it failed or was skipped (`previous run still working`); ids with nothing pending (or unknown) are ignored, a repeated `run` id runs once, and an id in both lists runs (`run` wins). `BAD_REQUEST` unless both are lists of at most 50 ids |
+| `automation.runNow` | `{projectId, automationId}` | `{sessionId}` (the run tab), or `{workflowRunId}` for a workflow automation (its refusal is the method's error): runs it now, even when disabled, recorded in `history` as `manual`, leaving the schedule alone. The start's or renew's error is the method's error (e.g. `CAPACITY`) and is also recorded; a busy run tab is `CONFLICT` (recorded as `skipped`). `NOT_FOUND` for an unknown automation |
+| `automation.resolveMissed` | `{projectId, run: string[], dismiss: string[]}` | `{started: [{automationId, sessionId?, workflowRunId?, error?}]}`. Clears `missed` on every listed id and runs each `run` id that had one pending (trigger `missed`), `error` when it failed or was skipped (`previous run still working`); ids with nothing pending (or unknown) are ignored, a repeated `run` id runs once, and an id in both lists runs (`run` wins). `BAD_REQUEST` unless both are lists of at most 50 ids |
 
 For the smokes only: `TREK_SERVER_AUTOMATION_TICK_MS` (a whole number of milliseconds, at least
 1000) replaces the 30-second tick, and `TREK_SERVER_AUTOMATION_CLOCK_FILE` names a file whose
@@ -1459,7 +1490,7 @@ step records never grow its patches: newest first, the last 50 ended runs per wo
 (`workflowRun.get`) when its summary's `updatedAt` changes.
 
 **Graph.** A `Workflow` is `{id, name, description?, enabled, version, inputs, nodes, edges,
-settings, createdAt, updatedAt, lastRun?}`. `name` 1-80 characters, `description` at most 500,
+settings, notes?, frames?, createdAt, updatedAt, lastRun?}`. `name` 1-80 characters, `description` at most 500,
 at most 50 workflows per project (`CAPACITY`), 200 nodes, 400 edges and 20 inputs. `version` is 1
 on create and bumped by every save that changes the workflow; a save whose stored result would be
 identical (same name, description, `enabled` after the server's forcing, inputs, nodes with their
@@ -1471,6 +1502,12 @@ returns the current `id`, `version` and `problems`.
   of at most 32,000 characters as JSON (unknown keys are kept).
 - An **edge** is `{id, from: {node, port}, to: {node}}`. Each port has at most one edge; nothing
   leads into the trigger.
+- **Notes and frames** (the canvas's board, `workflowBoard`): `notes` is `[{id, position: {x, y}, size: {w, h}, text, color}]`,
+  `frames` is `[{id, position, size, label, color}]`. `id` 1-40 characters, unique across both lists; `text` at most
+  2,000 characters, `label` at most 80 (both may be empty); `w` and `h` 80-4000; `color` one of `yellow`, `green`,
+  `blue`, `pink`, `grey`; at most 50 of each. They are visual only: never in problems or a run's `snapshot`. On
+  `workflow.save` (and `save_workflow`) a list left out keeps the stored one, `[]` clears it; an empty list is stored
+  absent. Changing them changes the workflow (new `version`) but records no `workflow.edited`, as moving nodes.
 - **Ports.** Most nodes have one, `next`; `logic.if` has `true` and `false`; `logic.end` has none;
   `decide.ask` has its answer keys and `low_confidence` (below); `decide.request` its option keys,
   then `timeout` when it has a time limit.
@@ -1503,8 +1540,9 @@ returns the current `id`, `version` and `problems`.
 | `logic.end` | `outcome?`: `succeeded` (default) or `failed` | none | none |
 | `logic.wait` | `minutes` (1-10080); waits | none | `next` |
 | `action.createWorktree` | `repositoryId`, `source?` (`branch` default, or `pr`), `branch` (template) or `pr` (template) (`workflowReviewLoops`): source branch: a worktree already on the branch is used as it is, a local or remote branch is checked out, and only a branch that doesn't exist is created (cut from the default branch); source pr: `pr.resolve` gives the head branch (or `pr/<n>` when the provider gives none), an existing worktree on it is reused or the branch is fetched with `fromPr`, then the PR is linked with `branch.setPr`; the worktree becomes the run's subject. A new worktree's folder (`name`) is the branch's last part (`feature/eng-3150-tester` → `eng-3150-tester`; a bare number such as `pr/8` keeps the whole branch, `pr-8`). A branch that exists only on several remotes is ambiguous and git refuses it; a branch checked out in a missing worktree fails the step until it is restored or removed | `worktreeId`, `branch`, `created` (false when reused), `pr` (the PR link for pr, else null) | `next` |
-| `action.startAgent` | `prompt` (template; with a `sessionTypeId` it may be empty), `title?` (template; newlines and tabs become single spaces, then cut to 80 characters), `llm?`, with `workflowTrekSteps` `sessionTypeId?` (a session type's id; absent: none, never `''`) and `where?` (`worktree`, the default, or `global`) (see Trek steps), `wait?`, `timeoutMinutes?` (1-1440, default 60) | `sessionId`, `status` (`started`, or with `wait` `done` / `complete` / `exited` / `timeout`), with `workflowFindings` `findings` (see Findings) | `next` |
-| `action.startAgents` (`workflowAgents`) | `agents` (2-6 `{key, sessionTypeId?, prompt, title?, llm?}`: `key` /^[a-z][a-z0-9_]{0,23}$/ and unique in the step; the rest per agent as Start agent's), `where?` (`worktree`, the default, or `global`), `wait?`, `timeoutMinutes?` (1-1440, default 60) (see Start agents) | `agents`: `{<key>: {sessionId, status}}` (`status` `started`, or with `wait` `done` / `complete` / `exited` / `timeout`), with `workflowFindings` `findings` (see Findings) | `next` |
+| `action.startAgent` | `prompt` (template; with a `sessionTypeId` it may be empty), `title?` (template; newlines and tabs become single spaces, then cut to 80 characters), `llm?`, with `workflowTrekSteps` `sessionTypeId?` (a session type's id; absent: none, never `''`) and `where?` (`worktree`, the default, or `global`) (see Trek steps), `reuse?` (boolean), `reusePrompt?` (template) (`workflowSessionReuse`; see Start agents, "Reusing sessions"), `wait?`, `timeoutMinutes?` (1-1440, default 60) | `sessionId`, `status` (`started`, or with `wait` `done` / `complete` / `exited` / `timeout`), with `workflowFindings` `findings` (see Findings) | `next` |
+| `action.startAgents` (`workflowAgents`) | `agents` (2-6 `{key, sessionTypeId?, prompt, title?, llm?}`: `key` /^[a-z][a-z0-9_]{0,23}$/ and unique in the step; the rest per agent as Start agent's), `where?` (`worktree`, the default, or `global`), `reuse?` (boolean), `reusePrompt?` (template) (`workflowSessionReuse`; one for all the agents), `wait?`, `timeoutMinutes?` (1-1440, default 60) (see Start agents) | `agents`: `{<key>: {sessionId, status}}` (`status` `started`, or with `wait` `done` / `complete` / `exited` / `timeout`), with `workflowFindings` `findings` (see Findings) | `next` |
+| `action.closeSessions` (`workflowSessionReuse`) | `from` (ids of 1 or more Start agent, Start agents or Work through findings steps that run before it on every path, succeeded or not; each once). Closes every session those steps started in this run, across all their passes (only sessions this run started: a tab an earlier step only used stays open); needs no worktree and doesn't wait (see Start agents, "Reusing sessions") | `closed` (number) | `next` |
 | `action.workFindings` (`workflowFindings`) | `from` (ids of 1 or more Start agent or Start agents steps that run before it on every path, succeeded or not; each once), `severities?` (1-3 of `critical`, `important`, `minor`, each once; default `critical` and `important`), `where` (`new` or `step`), `stepFrom?` and `agent?` (with `step`: as Send prompt's `from` and `agent`), `sessionTypeId?`, `title?` (template), `llm?` (with `new`), `prompt` (template; `finding.*` in scope), `timeoutMinutes?` (1-1440 per finding, default 60); always waits (see Findings) | `done`, `total` (numbers), `sessionId` (text or null) | `next` |
 | `action.sendPrompt` | `from` (the id of a Start agent, or with `workflowTrekSteps` a Run quick button, or with `workflowAgents` a Start agents, step that ran before on every path, whose session gets the prompt), `agent?` (`workflowAgents`; with a Start agents `from`, required: the key of the agent whose session gets it), `prompt` (template), `wait?`, `timeoutMinutes?` (1-1440, default 60) | `status` | `next` |
 | `action.shell` | `command` (a shell template, below), `timeoutMinutes?` (1-120, default 10) | `exitCode`, `stdout`, `stderr` | `next` |
@@ -1514,12 +1552,16 @@ returns the current `id`, `version` and `problems`.
 | `action.linkPr` | `url` (template: a link or number), `watch?` | none | `next` |
 | `action.readTicket` | `ticket` (template): a ticket id or link, parsed as `action.setTicket` parses it (`workflowReadTicket`). Reads the ticket now through the provider that owns its id (the plugin's `TicketWriter.detailsOf`); needs no worktree itself and doesn't change the run's subject (to run it with no worktree, the Run by hand trigger needs Allow runs without a worktree, `allowNoWorktree: true`); no run cache (each pass reads anew). No provider, no key, a tracker failure or a ticket the provider can't see fails the step; a server without reads fails it with `this server can't read tickets or pull requests` | `id`, `url`, `title`, `description` (at most 20,000 characters, longer text is cut and ends `…(truncated)`; the run record keeps one copy per read), `status`, `statusKind`, `assignee`, `assignedToMe`, `labels`, `priority`, `branchName` (the tracker's suggested git branch, `''` when none), `pullRequests` (`{url, state}` with state `open`, `merged`, `closed` or `unknown`, newest attached first, at most 50), `prCount`, `pr` (the newest open one, else the newest, else null). `pullRequests` is a list of objects: it can't go in a template (`{{ steps.<id>.pullRequests }}` fails at run time, as findings items do); use `prCount` and `pr` | `next` |
 | `action.setTicketStatus` (`workflowWrites`) | `status`: a status name, 1-100 characters, not a template (see Writes) | `status`, `previous` (text), `changed` (yes/no) | `next` |
+| `action.setTicketAssignee` (`workflowTicketAssignee`) | `assignee`: `me`, `nobody` or `person`; `person` (template; with `person`: a name or email, 1-200 characters as written and as rendered) (see Writes) | `assignee`, `previous` (the names, `''` for nobody), `changed` (yes/no) | `next` |
 | `action.commentOnPr` (`workflowWrites`) | `body` (template; at most 10,000 characters as written and as rendered) | `url` (the comment's link, `''` when the provider gives none) | `next` |
 | `action.quickButton` (`workflowTrekSteps`) | `buttonId` (a quick button's id), `where`: `new`, `global` or `step` (with `workflowExtras` also `globalTab`), `from` and `agent?` (with `step`: as Send prompt's), `tabTitle` (template; with `globalTab`: the title of the open Global tab it runs in), `inputs?` (one template per `{INPUT}` name in the button's text), `llm?` and `title?` (template; `new` and `global`), `wait?`, `timeoutMinutes?` (1-1440, default 60) (see Trek steps) | `sessionId`, `status` (as Start agent's) | `next` |
 | `action.customTags` (`workflowTrekSteps`) | `add`, `remove`: lists of custom tag ids, at least one tag in all, none in both (see Trek steps) | `tags` (list of text: the branch's custom tags' names after the step) | `next` |
 | `action.speak` (`workflowTrekSteps`) | `text` (template) (see Trek steps) | `played` (yes/no), `windows` (number) | `next` |
 | `action.promote` (`workflowPrimary`) | `timeoutMinutes?` (1-1440, default 60: how long it waits for the main checkout); waits (see Promote and Return from primary) | `branch`, `notes` (list of text) | `next` |
+| `action.startStack` (`stackLimit`) | `starter?`, `waitUntilRunning?` (default on), `runningTimeoutMinutes?` (1-240, default 30), `timeoutMinutes?` (1-1440, default 60: how long it waits for a slot), `keepRunning?`; waits (see Stack slots) | `slug`, `port` (a number or `null`), `appUrl`, `apiUrl` (`''` without a port), `state` (`starting` or `running`), `started` (yes/no) | `next` |
+| `action.stopStack` (`stackLimit`) | none (see Stack slots) | `wasRunning` (yes/no) | `next` |
 | `action.returnFromPrimary` (`workflowPrimary`) | none; some Promote must run before it on every path (see Promote and Return from primary) | `worktreeId`, `notes` (list of text) | `next` |
+| `action.runWorkflow` (`workflowSubruns`) | `workflowId` (a Run by hand workflow of the project, not this one), `inputs?` (key → template text, number or boolean; text is read as the input's type when the step runs), `wait?`, `timeoutMinutes?` (1-1440, default 60) (see Run workflow): starts that workflow's run on this run's worktree (or none) with `by: workflow` and `startedByRun`; its concurrency applies (`skip`: the step fails; `queue`: the child is queued). With `wait`: a `run` wait until the child has ended and settled; a time limit that runs out fails the step (`timedOut`). Refused: a workflow already on the run's chain of starts, a chain of 10, and (with `wait`) a run holding a main checkout | `runId`, `status` (`started`, `queued`; with `wait` `succeeded`, `failed`, `cancelled`; `timedOut` on a failed step), `error` (text or null) | `next` |
 | `decide.ask` (`workflowDecide`) | `mode`, `question` (template), `options`, `yesMeans?`, `noMeans?`, `state`, `context?` (template), `threshold`, `provider`, `agent?` (see The Decide step) | `answer` (a key, or `null`), `confidence`, `reason`, `provider` | the keys (or `yes`, `no`), then `low_confidence` |
 | `decide.request` (`workflowRequest`) | `question` (template), `options` (2-6 `{key, label}`), `timeoutMinutes?` (1-10080); waits (see The Request decision step) | `answer` (a key, or `timeout`), `answeredBy` | the keys, then `timeout` when `timeoutMinutes` is set |
 
@@ -1533,7 +1575,7 @@ session has been busy again (`working` or `attention`); a decision dismissed set
 `idle`: the agent's turn ended and the session was viewed, or went quiet) as `done`, or `complete` as `complete`.
 `complete` (the user marked the session complete) always settles: with a decision open, and after an answered decision
 whose turn hasn't run yet. Start agents counts each of its sessions the same way (`run.wait.busyNeeded` lists those whose answered
-decision still needs them busy again). With `workflowAgents`, Start agents waits for all of its agents' sessions (see Start agents). With `workflowFindings`, Work through findings waits on its fixer once per finding (see Findings).
+decision still needs them busy again, and with `workflowSessionReuse` the reused ones: a session that took a new prompt settles only once busy with it). With `workflowAgents`, Start agents waits for all of its agents' sessions (see Start agents). With `workflowFindings`, Work through findings waits on its fixer once per finding (see Findings).
 The worktree and branch steps need a worktree (the run's, or the one Create worktree made); so do Set
 ticket status, Comment on PR, Custom tags, a Run quick button with `where: new`, and with `workflowPrimary` Promote
 and Return from primary. Start agent without one starts a
@@ -1593,7 +1635,7 @@ What a node can read (`src/shared/workflows/properties.ts`):
 | `pr.url`, `pr.watched` | text, yes/no; `pr` is empty without a pull request |
 | `pr.number`, `pr.state`, `pr.mergeable` (`workflowData`) | number; `open`, `merged` or `closed`; `mergeable`, `conflicting` or `unknown` |
 | `pr.checks`, `pr.failedChecks`, `pr.review` (`workflowData`) | `none`, `pending`, `passing` or `failing`; list of text (the failed checks' names); `approved`, `changesRequested` or `none` |
-| `trigger.kind`, `trigger.by` | `manual`; `user`, `mcp` or `trek` |
+| `trigger.kind`, `trigger.by` | `manual`; `user`, `mcp` or `trek` (`workflow` with `workflowSubruns`: another run's Run workflow step started it) |
 | `inputs.<key>` | the input's type, or empty when optional |
 | `steps.<id>.<output>` | the step's outputs (table above); empty-able when the step may have been skipped or failed |
 | `steps.<id>.error` | text or empty |
@@ -1632,18 +1674,18 @@ group is killed, so nothing started in the background outlives the step (on Wind
 at the timeout or a stop). A long-running server belongs in the worktree's stack, not a step.
 
 **Runs.** A `WorkflowRun` is `{id, projectId, workflowId, workflowName, workflowVersion, snapshot:
-{inputs, nodes, edges}, subject, concurrencyKey, inputs, trigger: {kind, by, test, …the kind's fields}, status, steps, wait?, error?, startedBy?, cancelledBy?, primary?, notes?, findings?, stepApproval?, startedAt, updatedAt, endedAt?}`. `subject` is `{repositoryId,
+{inputs, nodes, edges}, subject, concurrencyKey, inputs, trigger: {kind, by, test, …the kind's fields}, status, steps, wait?, error?, startedBy?, startedByRun?, cancelledBy?, primary?, notes?, findings?, stepApproval?, startedAt, updatedAt, endedAt?}`. `subject` is `{repositoryId,
 worktreeId}` or `null`; Create worktree sets it, and with `workflowPrimary` Promote and Return from primary (the main
 checkout's id, then the new worktree's) and the automatic return; a dropped hold points it at the worktree that has the
 branch, else `null` (see Promote and Return from primary). `concurrencyKey` is the worktree id the run started
-on (or `null`) and never changes. `trigger.kind` is the trigger node's kind without `trigger.` (`manual`, `schedule` with `slot`, `pr` with `event`, `checks`, `comments`, `task` with `task`, `ticket` with `from`, `to`, `byWorkflow`). `trigger.by` is the caller's actor for a hand run (`user`, `mcp`, `trek`), else the event's source (`schedule`, `pr`, `task`, `ticket`). `trigger.test` is true for a hand run with a test event (a run stored before `workflowTriggers` has none). A `WorkflowRunSummary` (in the
+on (or `null`) and never changes. `trigger.kind` is the trigger node's kind without `trigger.` (`manual`, `schedule` with `slot`, `pr` with `event`, `checks`, `comments`, `task` with `task`, `ticket` with `from`, `to`, `byWorkflow`). `trigger.by` is the caller's actor for a hand run (`user`, `mcp`, `trek`), else the event's source (`schedule`, `pr`, `task`, `ticket`; with `automationWorkflows`, `automation` for a Run by hand run a workflow automation's schedule started; with `workflowSubruns`, `workflow` for a run another run's Run workflow step started, see `startedByRun`). `trigger.test` is true for a hand run with a test event (a run stored before `workflowTriggers` has none). A `WorkflowRunSummary` (in the
 project and in `workflowRun.list`) is `{id, workflowId, status, subject, by, startedAt, updatedAt,
 endedAt?, nodeId?, error?, test?}`, `by` the run's `trigger.by` (who started it) and `nodeId` the step it is
 on or ended at. `test` (true) marks a test run. `startedBy` and `cancelledBy` are `{terminalId?, sessionTitle?,
 reason?, runId?}`: the MCP call that started the run (its `trigger.by` is then `mcp`) or cancelled it, with its session when
 the call's `terminalId` named one of the project's and the reason it gave, and `runId` the run that session belongs to
 when a workflow's Start agent, Start agents (each of its agents) or Run quick button step opened it (read from the session's `context`, never from the call); only the server
-sets them, and a client's run or cancel has none. A run started over MCP is the calling session's in the project history (`actor` `{kind: 'mcp',
+sets them, and a client's run or cancel has none. With `workflowSubruns`, `startedByRun` is `{runId, nodeId, workflowId, workflowName}` on a run a Run workflow step started: the parent run, the step and the parent's workflow (kept as the run's own copy, so the link holds after the parent's workflow is renamed or deleted). A run started over MCP is the calling session's in the project history (`actor` `{kind: 'mcp',
 terminalId?, sessionTitle?}`), with its reason; a run an agent cancelled names the cancelling session and its reason
 there too, and an MCP run a person cancelled still names its starting session but leaves the starter's reason out. The server cuts a caller's `terminalId` and `sessionTitle` to 200 characters and its `reason` to 500.
 
@@ -1661,13 +1703,14 @@ decision: `{question}`); `port` the one it left by; `decision` a Decide step's r
 Request decision answered over MCP: `{kind: 'mcp', terminalId?, sessionTitle?, reason?, runId?}`; `reads`
 (`workflowData`) `{ticket?, pr?}`, when the step's ticket and PR reads were made (ms; see Ticket and PR data). A
 `WaitCondition`, `run.wait`, is `{kind: 'session', sessionId, timeoutAt, needsBusy?, busySeen?}`, for Start agents
-(`workflowAgents`) `{kind: 'sessions', sessionIds, settled, timeoutAt, busyNeeded?}` (`settled`: the sessions that have, in that order; `busyNeeded`, `workflowReviewLoops`: see above),
+(`workflowAgents`) `{kind: 'sessions', sessionIds, settled, timeoutAt, busyNeeded?}` (`settled`: the sessions that have, in that order; `busyNeeded`, `workflowReviewLoops`: see above, and Start agents, "Reusing sessions"),
 `{kind: 'time', at}`, for a Request decision `{kind: 'decision', question, options, timeoutAt?}`
-(`question` rendered), or for a Promote (`workflowPrimary`) `{kind: 'primary', repositoryId, queuedAt, timeoutAt, position?}`
-(`position` filled by `workflowRun.get` only, never stored). With `workflowPrimary`, `primary` is `{repositoryId, branch,
+(`question` rendered), for a Run workflow with `wait` (`workflowSubruns`) `{kind: 'run', runId, timeoutAt}` (the child run; see Run workflow), for a Promote (`workflowPrimary`) `{kind: 'primary', repositoryId, queuedAt, timeoutAt, position?}`
+(`position` filled by `workflowRun.get` only, never stored), or for a Start stack (`stackLimit`) `{kind: 'stackSlot', queuedAt, timeoutAt, position?, running?, max?}`
+(`position`, `running` and `max` filled by `workflowRun.get` only, never stored; see Stack slots). With `workflowPrimary`, `primary` is `{repositoryId, branch,
 mainWorktreeId, at, promoting?}` while the run holds a main checkout (`promoting: true` while the hold is provisional: its
 Promote's promote has begun and not yet returned), a Promote's `StepRecord.promotingAt` is when its promote began (ms;
-it stays on the record), and `notes` lists what the server did for the run outside its steps (the newest 20 kept, each
+it stays on the record), with `stackLimit` `stacks` is `[{worktreeId, branch, at}]`, the dev stacks the run started and will stop when it ends, a Start stack's `StepRecord.stackStartingAt` is when its `stack.up` began (ms), and `notes` lists what the server did for the run outside its steps (the newest 20 kept, each
 cut to 500 characters, code points: `MAX_RUN_NOTES`, `MAX_RUN_NOTE`).
 
 With `workflowFindings`:
@@ -1694,7 +1737,7 @@ come likewise; a Request decision without a time limit waits on); a queued run s
 has no side effects (If, End, Wait, Decide, Request decision, the trigger) goes on by running that step again; one whose step acts
 outside the run (everything else) fails, the step `interrupted` with `the server stopped during this
 step`. With `workflowPrimary`, a running Promote whose promote hadn't begun goes back to waiting in line instead, and
-runs that end holding a main checkout give it back (see Promote and Return from primary). With `workflowAgents`, a `sessions` wait is re-armed with the sessions it had settled still settled; each of the others that has settled, is gone, or that no agent runs settles then. With `workflowFindings`, a Work through findings step waiting on its fixer fails then (`the fixer session ended at finding <i> of <n>`, its `progress` and `outputs` kept: no agent runs the fixer after a restart, so nothing can be sent to it again); one stopped while running (sending a finding) is `interrupted`, as any step with side effects.
+runs that end holding a main checkout give it back (see Promote and Return from primary). With `stackLimit`, a Start stack that was only waiting for a slot, or looking for one (no `stackStartingAt`), goes back in line with its `queuedAt` and time limit; one whose `stack.up` had begun is `interrupted` (`the server stopped during this step`), the run fails, and the stacks it lists are stopped; runs that ended with stacks still listed have them stopped after recovery (see Stack slots). With `workflowAgents`, a `sessions` wait is re-armed with the sessions it had settled still settled; each of the others that has settled, is gone, or that no agent runs settles then. With `workflowFindings`, a Work through findings step waiting on its fixer fails then (`the fixer session ended at finding <i> of <n>`, its `progress` and `outputs` kept: no agent runs the fixer after a restart, so nothing can be sent to it again); one stopped while running (sending a finding) is `interrupted`, as any step with side effects.
 
 | Method | Params | Result |
 |---|---|---|
@@ -1820,7 +1863,7 @@ included, leaves it as it is. A run's expressions read `trigger.kind`, `trigger.
 `trigger.ticket` (`{id, status, title, url}`). A task trigger also gives
 `task.id`, `task.title`, `task.description` (the task's details) and `task.branch`.
 
-**Writes** (`workflowWrites`). Two steps act outside Trek, through the plugins on in the project; core
+**Writes** (`workflowWrites`). Three steps act outside Trek, through the plugins on in the project; core
 picks the provider that owns the subject worktree's linked ticket id (`TicketProvider.owns`) or pull
 request link, and names no tracker or host.
 - **Set ticket status** sets the linked ticket's status by name, in the ticket's own team (Linear: the
@@ -1829,6 +1872,15 @@ request link, and names no tracker or host.
   worktree is gone)`, `the worktree has no branch (detached HEAD)`, `this worktree has no linked ticket`,
   `no ticket provider knows <id>`, `<provider> can't set statuses yet` (Azure DevOps today), `Linear has no
   API key: add it in Settings → Plugins → Linear`, `<TEAM> has no status named <name>`, `Linear: <error>`.
+- **Set ticket assignee** (`workflowTicketAssignee`) sets the linked ticket's assignee through the plugin's optional
+  `TicketWriter.setAssignee`: `me` is the provider's signed-in user (Linear: the API key's own user), `nobody`
+  unassigns, and `person` renders the template and matches it, case ignored and a leading `@` dropped, against the
+  active members of the ticket's own team by email, then display name, then name. Outputs `{assignee, previous,
+  changed}` (names as the tracker shows them, `''` for nobody); assigning whoever it already has is `changed: false`
+  and changes nothing. Failures, among them: those of Set ticket status above, `this server can't set assignees`,
+  `<provider> can't set assignees yet` (Azure DevOps today), `Person is empty in this run`, `<TEAM> has no member
+  named <person>`, `Linear: <n> people in <TEAM> are named <person>: use their email`. The step's record keeps
+  `{ticket, assignee}` (with `person` also `person`, as rendered).
 - **Comment on PR** renders `body` and posts it on the linked pull request as the provider's signed-in user
   (GitHub: gh on the server's machine). A body empty after rendering (`the comment is empty`) or longer than
   10,000 characters (`the comment is longer than 10000 characters`) fails before posting. Outputs `{url}`.
@@ -1844,7 +1896,7 @@ request link, and names no tracker or host.
 - Comment on PR is not idempotent: if the provider times out after the comment was posted, the step fails,
   and running it again (a new run, or an On error route back to it) posts a second comment.
 - A change is a worktree history line (actor `trek`, the run's reason): `ticket.status` (from / to the
-  status names) unless nothing changed, and `pr.comment` (to: the body on one line, its first 120 characters).
+  status names) and `ticket.assignee` (from / to the names; no `from` or `to` for nobody) unless nothing changed, and `pr.comment` (to: the body on one line, its first 120 characters).
 - The PR trigger's `approved` and `changesRequested` fire when the pull request's overall review decision
   changes to that value (GitHub's `reviewDecision`; with none required, each reviewer's latest approval or
   change request: any change request wins), once per change; a PR's first poll is a baseline. They are
@@ -1979,7 +2031,7 @@ per key for `assignedToMe`), the pull request through its PR provider's `read` (
   read tickets yet` (Azure DevOps today), `Couldn't read ENG-7: Linear can't see it`, `Couldn't read ENG-7:
   Linear has no API key: add it in Settings → Plugins → Linear`, `Couldn't read ENG-7: Linear: <error>`,
   `…: timed out`, `Couldn't read PR #12: <error>`, and `this server can't read tickets or pull requests`
-  (an engine whose env has no reads). A Set ticket status step that succeeds drops the run's ticket read,
+  (an engine whose env has no reads). A Set ticket status or Set ticket assignee step that succeeds drops the run's ticket read,
   so the next step that needs the ticket reads it again. A ticket or PR relinked while it was read fails the step too (`the ticket changed while it was
   being read`, `the pull request changed while it was being read`); that read is neither reused nor
   recorded. A Linear status kind outside the list fails the read (`Linear: unknown status kind <type>`).
@@ -2146,7 +2198,7 @@ An agent's `run_workflow` can start an enabled workflow with a Promote, so it is
     oldest `queuedAt`, then the lower run id) may take it, and one run at a time; a run that reaches Promote while
     others wait queues behind them, even when the main checkout is free. A Promote first tries at once, and goes on at
     once when it is first and the main checkout is free.
-  - The server looks at the first in line every 10 s (`PRIMARY_POLL_MS`) while any run waits; when the repository's
+  - The server looks at the first in line every 10 s (`QUEUE_POLL_MS`) while any run waits; when the repository's
     worktree activity says one changed (`worktree.head`: the git poller saw a worktree's HEAD commit move;
     `worktree.created`, `worktree.removed`); when a run's Return or automatic return lets go of it, or its Promote
     step ends; and when a waiting run leaves the queue (its time limit, a cancel). Uncommitted changes coming or going
@@ -2246,6 +2298,77 @@ An agent's `run_workflow` can start an enabled workflow with a Promote, so it is
   first`), and the automatic return then notes it (`Couldn't return <branch> from the main checkout: …`). Ended runs are pruned to `MAX_KEPT_RUNS` per workflow;
   in theory one still giving its main checkout back could be pruned first.
 
+**Stack slots** (`stackLimit`). A project can cap how many dev stacks run at once (`maxRunningStacks`; see Docker,
+environments and stacks), and two steps start and stop a worktree's stack within it. Both need a worktree (the
+run's `subject`): without one, or when it is gone, they fail `this run's worktree is gone`, and they fail `the worktree has no docker/stack/stack.sh` for a worktree without a stack.
+- **What counts.** A worktree whose stack is *starting* (its `up` lives, no containers yet) or *running*, in any of
+  the project's worktrees, however it was started (a window, an agent's `start_stack`, a workflow). A stack that is
+  stopping doesn't count, and a project without `maxRunningStacks` has no limit, so a Start stack never waits.
+  `stack.usage` is the count: `{running, max}`.
+- **Start stack** (`action.startStack`). Config: `starter` (restore a new stack database from the starter dataset),
+  `waitUntilRunning` (default on; off goes on once `stack.sh up` has started, the stack still `starting`),
+  `runningTimeoutMinutes` (1-240, default 30: how long it waits for the containers; the step fails `the stack wasn't
+  running within <n> minutes`, or at once `the stack stopped before it was running: see its log …` when `up` ended;
+  with `waitUntilRunning` off, that too when a stack this step started is stopped already right after `up`),
+  `timeoutMinutes` (1-1440, default 60: how long it waits for a slot) and `keepRunning`. Its `inputs` are `{worktreeId,
+  starter}`; its `outputs` are `{slug, port, appUrl, apiUrl, state, started}` (`started`: this step started it).
+  `state` is `running` with `waitUntilRunning` on; with it off, `starting` or `running` (and, for a stack it didn't
+  start, whatever the stack is in at that look: `stopping` or `stopped` when someone stopped it meanwhile).
+  - A stack already starting or running succeeds at once with `started: false` and nothing recorded: the run didn't
+    start it and won't stop it. So two runs on one worktree at the same time share a stack: run B finds run A's up
+    (`started: false`), and A's end stops it under B.
+  - A stopped stack starts once the project has a free slot and the run is first in line (below). A stack that is
+    still *stopping* waits in line without taking a turn until it has stopped, then starts.
+  - Unless `keepRunning`, the run records the stack (`run.stacks`) just before `stack.up`, so a run that ends,
+    however it ends, stops it. With `keepRunning` nothing is recorded: the stack keeps its slot when the run ends.
+- **The wait.** `{kind: 'stackSlot', queuedAt, timeoutAt}` (`queuedAt` the step's start), the run `waiting`. Runs
+  wait in a queue per project, first come, first served: only the first in line (the oldest `queuedAt`, then the lower
+  run id) may take a slot, one run at a time, and a run that reaches Start stack while others wait queues behind them,
+  even when a slot is free. It is not a wait for a particular worktree. The server looks at the queue every 10 s
+  (`QUEUE_POLL_MS`) while any run waits, and at once when a stack of the project starts or stops (a Stop stack, a
+  run's end stopping its stacks, a `stack.up`, `stack.down` or `stack.destroy` from a window or an agent, success or
+  failure), when a run leaves the queue (a cancel, a time limit, a Start stack's `stack.up` returning), when one of
+  the project's worktrees is removed, and when `project.updateSettings` sets or clears `maxRunningStacks`. Each look
+  first reads `stack.status` for every waiting run's worktree: a run whose own stack is already starting or running
+  (started outside it, or found already up by its Start stack before a restart) needs no slot, so it goes at once, out of turn, and its Start
+  stack succeeds with `started: false` (a look that fails leaves that run in line). The first in line of the
+  others, with a free slot, runs the step again in its own record
+  (it looks once more, and goes back to waiting when the slot went meanwhile); the turn is kept until `stack.up` has
+  started, so the next run in line sees the stack as starting. At `timeoutAt` the step fails `no dev stack slot was free
+  within <n> minutes` (`1 minute` for 1), at once when that time passed while the server was stopped. The queue
+  isn't shared with Promote's: a run waits for one thing at a time.
+- **Stop stack** (`action.stopStack`). Runs `stack.sh down` for the run's worktree (its containers go, its database
+  stays), frees its slot, and takes the stack off `run.stacks` so the run's end won't stop it again. A stack that is
+  stopped already succeeds (`wasRunning: false`); one already *stopping* succeeds without `stack.sh down`
+  (`wasRunning: true`); `stack.sh down` failing fails the step (`stack.sh down exited with
+  code <n>: see the stack's log`).
+- **When the run ends.** An ended run stops each stack in `run.stacks` (`stack.sh down`, one at a time; a stack
+  already stopping is not stopped again and counts as stopped), whatever
+  ended it (an End, a failure, a cancel, a restart that interrupted it), and adds one note to `run.notes` for each: `Stopped the dev
+  stack of <branch>`, or `Couldn't stop the dev stack of <branch>: <message>` (`stack.sh down` exited with a code, or the call failed). Each stack
+  leaves `run.stacks` whatever happened: a failed stop is not retried, and is the user's to look at in the note and
+  the stack's log. The run's status doesn't change. A Start or Stop stack still running when the run is cancelled
+  is waited for first. The next run of the same workflow that was queued behind it (`concurrency: queue`) starts only
+  once its stacks are stopped, and `settled()` waits for it too, so it never finds the stack stopping.
+- **Restarts.** A Start stack waiting for a slot, or looking at the usage (no `stackStartingAt`), is put back in
+  line with its `queuedAt` and time limit. One whose `stack.up` had begun (`stackStartingAt`, stored just before it) is `interrupted`
+  (`the server stopped during this step`) and the run fails: its stacks are stopped as for any ended run, and after
+  recovering the active runs the server stops the stacks of ended runs that still list some (a stop during their
+  end).
+- **Cancel.** A run cancelled while it waits for a slot leaves the queue; one woken for its turn but with no `stack.up`
+  begun lets the turn go at once.
+- `workflowRun.get` fills a waiting Start stack's `wait.position` (1 + the runs waiting ahead of it, so 1 is next),
+  `wait.running` and `wait.max` (the project's `stack.usage` as the queue last counted them, `max` `null` for no
+  limit; absent before its first count). The desktop's run view and the phone show `Waiting for a dev stack slot (2nd in line · 3 of 3 running)`
+  (without a place or a count when the fields are missing, and `1 running` without a limit) and
+  `Stops the dev stack of <branch> when it ends` (`<n> dev stacks`; `Stopping the dev stack of <branch>…` once it has ended), and list the run's notes; the place in line
+  and count are as of the last time the run was read.
+- **Known gaps.** The queue is per project: a repository registered in two projects has two queues, and the limit
+  counts only each project's own worktrees. A stack started outside a workflow can take a slot between the look and
+  the `stack.up`: the limit is best effort for them (MCP `start_stack`, a window's start), and a workflow's Start stack
+  can then start one over the limit. A failed run-end stop is not retried. The count is read with one `docker ps` per
+  stack worktree, so a look takes longer with many worktrees.
+
 **Start agents** (`workflowAgents`). One step starts 2 to 6 agents at once and, with `wait`, waits until all of them
 have finished: the run stays at one step with one wait (there are no parallel paths in the graph).
 
@@ -2278,6 +2401,51 @@ have finished: the run stays at one step with one wait (there are no parallel pa
   quick button there picks its button from the list under that agent's tab (the Global panel's when the tab is a Global
   one: the step ran with `where: global` or without a worktree; the checker follows `where` alone) and fills its session
   builtins from it. `agent` on a step whose `from` is another kind is ignored.
+- Reusing sessions (`workflowSessionReuse`): with `reuse: true` on Start agents (or Start agent), a later pass of the step
+  in the same run prompts the sessions it started before instead of opening new tabs, so a review loop (Start agents,
+  findings check, Work through findings, back to Start agents) keeps its reviewers. `reusePrompt` (a template, the same
+  scope as `prompt`; checked when present, kept but unused with reuse off) is the prompt sent into a reused session, one
+  for all the agents of a Start agents step; empty or absent: the agent's own prompt again, as the first pass sent it.
+  The first pass, and a step with `reuse` off, start new sessions as before.
+  - Which session: per agent (Start agents: each key of the current config; Start agent: its one session), the step's
+    earlier records in the run are searched newest first for the first that lists a session for it
+    (`outputs.agents.<key>.sessionId`, or `sessionId`); a record that failed, or listed only some agents, is passed over,
+    and an agent key added since has none. A session that isn't where this pass would start one, in another worktree
+    than the run's now (after Create worktree or Promote/Return) or, for `where: global` or a run without a worktree,
+    not in the Global panel, counts as fresh.
+  - What is done with it: **reused** when an agent runs it, it hasn't exited, and its status is `complete`, or `done` /
+    `idle` with no open decision (the prompt goes in as Send prompt's does, with the run's reason); **fresh** when it is
+    gone, exited, or no agent runs it (a new session starts as on the first pass, with the first pass's prompt, title,
+    type and `llm`); **busy** (`working`, `attention`, or an open decision) fails the step before anything is sent or
+    started: `<key> is still working on its last pass` (Start agent: `the agent is still working on its last pass`).
+    Every agent is checked first, so a failure sends nothing. Then the prompts and starts go out in agent order; a send
+    that fails fails the step `couldn't prompt <key>: <message>` (Start agent: `couldn't prompt the agent: <message>`),
+    the agents already handled kept on its `outputs.agents`.
+  - The reused prompt: `reusePrompt` rendered; when empty, the agent's own prompt as the first pass got it. When that is
+    empty too (a typed agent with no prompt whose type has no first message), the step fails before anything is sent:
+    `<key> has nothing to send on a later pass: set Prompt on later passes` (Start agent: `the agent has nothing to send
+    on a later pass: set Prompt on later passes`). When `reusePrompt` is used and a later step reads the step's
+    findings, the findings note is added after it, as on a first message (the agent's own prompt already has it).
+  - Record: `inputs.agents.<key>.prompt` (Start agent: `inputs.prompt`) is the text that agent got this pass, and
+    `inputs.reused` is `[<keys>]` (Start agent: `true`) when any session was reused; `outputs.agents` lists every agent
+    with its session id, the reused one or the new one, `status` `started`. A finding is filed under the latest record
+    of the step that lists its session, so findings reported from then on count for this pass alone: `steps.<id>.findings`
+    and Work through findings see this pass's findings only, and ones reported before the send stay with the earlier pass.
+  - Waiting: with `wait`, the `sessions` wait lists the reused sessions in `busyNeeded` (Start agent: its `session` wait
+    has `needsBusy: true`), so a reused session still reading `done` from its last pass settles only once busy again
+    with the new prompt (or exited). New sessions wait as before.
+  - Close sessions (`action.closeSessions`): collects every session id its `from` steps started in this run (a record's
+    `sessionId` and `outputs.agents.<key>.sessionId`, across all passes; Work through findings' fixer is its `sessionId`),
+    each once, in record order, and closes each with `session.close` and the run's reason. A busy session is closed too.
+    Only sessions this run started are closed (the session's `context` is `{kind: 'workflow', runId}` of this run); a
+    session an earlier step only used (Run quick button into an open Global tab, Work through findings in another step's
+    tab) is left open.
+    One not in the project any more, or whose close answers `NOT_FOUND`, is skipped. A close that fails otherwise fails
+    the step `couldn't close <session title or id>: <message>`, with `outputs.closed` counting those before it.
+    `inputs` is `{from}`; `outputs` `{closed}`. It needs no worktree (a Global session closes too) and doesn't wait.
+    Closing emits `session.closed`, which a wait reads as `exited`; a reuse step that runs after it starts new sessions
+    (rule above: they are gone). A `from` naming another kind, or a step that doesn't run before it on every path, is a
+    problem: `Close sessions needs <id> to be a Start agent, Start agents or Work through findings step that runs before it on every path`.
 - Cancelling the run leaves its agents running, as Start agent's.
 
 **Findings** (`workflowFindings`). An agent a workflow started reports what it found with the MCP tool `report_finding`;
@@ -2347,6 +2515,48 @@ the run keeps each one (`run.findings`, see Runs).
 - Clients: the desktop's run view lists a Start agent(s) step's findings by severity (title, agent, `file:line`, detail
   folded) with its counts; the phone shows the counts (`2 critical, 1 important`) on the step and the list in its sheet;
   Work through findings reads `fixing 3 of 7` while it goes on, `fixed 5 of 7` once it ended, or `no findings`.
+
+**Run workflow** (`workflowSubruns`). `action.runWorkflow` starts another Run by hand workflow of the project as the
+run's child, on the run's own worktree (or none), and with `wait` waits for it. The child is an ordinary run: its
+checks, its disabled/invalid refusals and its concurrency apply (`skip` while another run is going fails the step
+with `couldn't start <name>: …`; `queue` queues the child, and the step's `status` is `queued`). Its `trigger.by` is
+`workflow` and its `startedByRun` names the parent run and step. The target is read when the step runs: a workflow
+gone from the project fails the step.
+- **Chain.** A run's chain is its workflow and the workflows of the runs that started it (`startedByRun`), at most
+  10 runs. The step is refused (and fails) when the target is already on the chain (`<name> is already running in
+  this chain of workflows (A → B → C): a workflow can't start itself`) or the chain already has 10. Two chains can
+  still wait on each other through queued concurrency (A waits on B, queued behind another B run that waits on C,
+  which starts A, queued behind the first A): the guard can't see it, and the waits end at their time limits. The engine's chain follows `startedByRun` only, not a run an agent started over MCP (`startedBy`): when A's agent
+  starts B with `run_workflow` and B's Run workflow step starts A, that start goes through once; the MCP guard refuses
+  the next hop (A's agent can't start B again).
+- **Inputs** (`childInputs`, `src/shared/workflows/subruns.ts`). Each `inputs` text is rendered, then read by the
+  target's input type: `string` as it is; `number` a plain decimal (`12`, `-3.5`, `1e3`; not `0x10` or `Infinity`),
+  else the step fails `<label>: "<text>" isn't a number`; `boolean` `true` or `false` in any case (else `isn't true or
+  false`); `enum` trimmed. An empty (or blank) value is left out, as is a key the target doesn't declare; the start's
+  own check then says when a required input is missing. A number or boolean literal (not text) must match the type:
+  a wrong one fails the step, except a number for a text input, which becomes its text.
+- **Without `wait`** the step goes to `next` at once with `status` `started` or `queued`; the child runs on its own
+  and is not cancelled with the parent. A parent that didn't wait is never moved: if its child promotes the shared
+  worktree, the parent's later worktree steps fail as any run's would.
+- **With `wait`** the run waits (`{kind: 'run', runId, timeoutAt}`) until the child has fully settled: ended, and
+  with any main checkout it held given back by its automatic return. It then leaves by `next` with the child's
+  `status` (`succeeded`, `failed` or `cancelled`) and `error`; an If on `steps.<id>.status` branches on it. A child
+  that failed doesn't fail the step. A parent whose worktree is gone by then (the child promoted it, and its return
+  brought the branch back under a new id) follows the child's final worktree; a parent whose worktree still exists
+  never moves. If the child's automatic return failed, that final worktree can be the main checkout. The step fails
+  when the time limit runs out (`status` `timedOut`; the child is not cancelled), when the child is no longer in the
+  store (`the workflow run it started is gone`), and at once, before starting the child, when the run holds a main
+  checkout (`Return from primary first: the workflow it starts can't promote while this run holds the main
+  checkout`). The wait is checked again when armed: after a server restart a child that ended meanwhile settles it, a
+  missing one fails the step. Cancelling a run that waits on a child cancels the child too, with a note on the child
+  (`Cancelled with its <name> run`); a child of a step without `wait` is left running.
+- **References.** A save checks the step against the project's workflows (`runWorkflowProblems`, with
+  `workflowRefsOf`): errors for a missing target (`that workflow isn't in this project`), the workflow itself (`a
+  workflow can't start itself`), a target that isn't Run by hand, a required input not filled
+  (`Fill <label>: <name> needs it`), an enum literal (no `{{`) that isn't one of the target's options, and a target
+  that needs a worktree started from a step where the run may have none (`… add Create worktree before it, or let
+  <name> run without one`). A key the target no longer has is a warning. An error stores the workflow `enabled:
+  false`, as any error does. Starting a run doesn't check them (the step fails when it runs).
 
 **Sessions.** A session that Start agent (or with `workflowTrekSteps` Run quick button, or with `workflowAgents` each agent of Start agents) starts carries the server-only `Session.context`
 `{kind: 'workflow', workflowId, runId, nodeId}`, titled `<title>` (default `<workflow name> · <node id>`, a Start agents agent's `<workflow name> · <node id> · <key>`; with a
@@ -2586,6 +2796,165 @@ two are deleted with the source; `move.prepare` lists them so the client can war
 tears it down (step 7) when the user leaves "Tear down its VM and stack" ticked, and refuses to
 move while one runs when they untick it (a stopped one then stays behind).
 
+## Worker servers
+
+Capability `worker`. One project can run its worktrees on several servers. The project lives on one
+**home** server (settings, tasks, workflows, automations, history, branch data); the user attaches
+**worker** servers, each holding a clone of the same repository. Clients keep one connection, to
+home: the home server connects to its workers (as an ordinary v2 client), merges their worktrees into
+the project topic and routes calls for them. Both home and the worker must advertise `worker`.
+
+**Attaching.** The client calls `server.mintWorkerToken {homeServerId, homeName}` on the worker over
+its own connection; the worker creates a named token (`worker-<homeName slug>-<8 hex>`, full access; the worker logs which token minted it) and
+returns `{token, name}`, the plaintext once. The client then calls
+`project.attachWorker {projectId, url, token}` on home, which stores the token in its 0600 secrets
+(keyed by the worker id), saves the entry and connects; the answer is `{workerId}`. The token is a full-access token on the
+worker, and home connects out to the URL as given: only a signed-in client of home can ask it to, and agents'
+MCP tools, workflows and automations cannot attach, detach or route through workers. On each
+connection home calls `worker.bind {homeServerId, homeProjectId, homeProjectName, repos: [{repoId, origin}], settings?}`
+on the worker. The worker creates, or reuses (same `workerOf`), a project holding, for each home repository,
+the registered repo whose origin names the same repository (`normalizeOrigin`), and answers
+`{projectId, repos: [{homeRepoId, repoId | null}]}`. A `null` repoId means the repository is not on that
+worker: nothing for it is placed there. `settings` carries the home project's settings a session start
+reads (`sessionTypes`, `llmDefault`, `sessionSystemPrompt` and `plugins`; not the agent plugins' own launch
+settings, which may name a path on home's machine: a worker launches with its plugins' defaults). The worker stores them in
+its hidden project, replacing that subset on each bind (a key home no longer has is removed), checked as
+`project.updateSettings` checks them: a value that fails there (a session type naming an agent the worker
+lacks) is left out, not the bind; of `plugins` only the worker's agents' plugins' entries are taken. Without
+`settings` (an older home) nothing changes. Home binds again whenever that subset of its settings, or its repositories, change. `project.detachWorker {projectId, workerId}` disconnects, drops
+the overlay and the token; the worktrees stay on the worker, and attaching again brings them back.
+The worker's token is not revoked by it. Deleting the home project drops its workers' tokens from home's
+secrets too. `project.setWorker {projectId, workerId, accepting}` sets
+whether Auto may place new worktrees there. A second entry that reaches a server already attached under
+another URL (the same serverId) stays `incompatible` ("already attached as <name>") and never binds. `project.reattachWorker {projectId, workerId, token}` replaces
+a worker's stored token (after `needs-auth`, with one newly minted on the worker) and reconnects with it;
+the answer is `null`, and an unknown worker is `NOT_FOUND`.
+
+**Agents on a worker (2a).** An agent in a hidden worker project keeps the worker's MCP URL and token. When the
+project was bound by a home that sent `homeTools` (and `homeInstructions`), the worker answers `initialize` with
+`homeInstructions` and `tools/list` with `homeTools`, and each `tools/call` becomes a
+`worker.toolCall {projectId, callId, tool, args}` event on the connection that bound the project. Home runs it on
+the home project. Where `terminalId` is the caller (`$TREK_TERMINAL_ID`: `get_current_session`, `request_decision`,
+`report_finding`, the attribution `terminalId` of the worktree, review, automation and workflow tools, the plugins'
+tools, and any other tool's),
+home runs it as that session, which must be one of that worker's rows as home publishes them (one of home's own,
+another worker's, one two workers both report, or one home has not seen yet is `FORBIDDEN`). Where `terminalId` is
+the session the tool acts on (`send_prompt`, `enqueue_prompt`, `remove_queued_prompt`, `send_keys`, `read_terminal`,
+`close_session`, `rename_session`, `mark_session_complete`, `restart_session`, `focus_session`), it is not checked:
+a worker's agents act on home's sessions as home's own agents do (a worker's session is `NOT_FOUND` until 2b); these
+tools record no attribution from it. Home answers `worker.toolResult {projectId, callId, result | error: {code, message}}` (answer `null`),
+accepted only from the binding connection for an open call; one with neither `result` nor `error` is a `null` result
+(JSON drops `result: undefined`), and one with both is `BAD_REQUEST`. Machine-local tools (`sim_*`, `get_stack`,
+`start_stack`, `stop_stack`, `read_stack_log`) answer "not available on worker servers yet". A call waits at most
+16 minutes (the longest tool wait, `promote_to_primary`'s 15 minutes for a window's answer, plus a minute); a dropped binding connection fails open calls with
+`NOT_CONNECTED`, and later calls answer "the home server is not connected" (also when the connection closed while
+the bind was still running, or a call could not be sent on it). A bind with `homeTools` also saves `workerOf.bridged: true` on the worker
+project: after the worker restarts, until home binds again, its `tools/list` is empty and every `tools/call` (a tool
+listed before the restart too) answers `NOT_CONNECTED` "the home server is not connected", never the worker's own
+tools. A re-bind without `homeTools` removes the bridge and the flag (the
+agents get the worker's own MCP back), and deleting the worker project removes the bridge; either fails its open calls with
+`NOT_FOUND` ("the project was removed"). Home sends `homeTools` only to a worker
+whose welcome lists `workerTools`, and leaves the machine-local tools out of them. Home answers a call it had
+running when the worker went offline on a still-open connection (a failed re-bind, say) with `NOT_CONNECTED` at once,
+and a new call that comes while it is offline the same way ("the home server lost this worker; try again"). Home
+binds again whenever its tool list for the project changes (a tool added or removed, or a description, input schema
+or the instructions changed).
+Trust: a call without `terminalId` runs unattributed on the home project, like any home agent's, so an attached
+worker's agents can do what home's agents can (start sessions, run workflows): attach only workers you trust as much
+as home. After 2a, tools naming a worker's worktree or session still answer `NOT_FOUND` (2b).
+
+**Model.** `Project.workers` (saved on home): `[{id, url, name, accepting}]`. Published only while
+`workers` is non-empty: `Project.workerStatus[workerId]` = `{state, message?, load?, unmatchedRepoIds?}`
+(`state`: `connecting`, `connected`, `offline`, `needs-auth`, `incompatible`) and `Project.homeLoad`
+(`{runningAgents, loadavg1, cpus}`). A worker's worktrees (main checkouts excluded) are appended to the
+matching home repository's `worktrees[]` with `server: {id, name}`, and `serverOffline: true` while the
+worker is not connected (its last known rows). Worker worktree and session ids are kept as they are; a worker
+row whose id, or a session id in it, is one of home's, or whose id another worker's row already has, is left
+out (and logged). So is a worker row whose `path` is one of home's repository or worktree paths, or another
+worker's row's (clients key rows by path). A worker project home cannot read (not the expected shape, or over 5000 worktrees or 5000
+sessions) is not taken: home keeps its last good rows and shows the worker `offline` with a message until a
+good one comes.
+Note, tags, custom tags, ticket and PR link for a worker worktree's branch live in home's branch data. A
+branch checked out anywhere in the project (home or any connected worker) is refused on another server with
+`CONFLICT`; home's main checkout counts, so a worker cannot take the branch home's main checkout is on. On the worker, the project made by `worker.bind` has `workerOf: {serverId, projectId, bridged?}`: it is
+left out of that server's `project.list`, its `server` topic project list and its `attention` topic.
+
+**Placement.** `server.load` answers `{runningAgents, loadavg1, cpus}` (`loadavg1` is `null` on Windows, else rounded to 0.1).
+Home polls each connected worker every 15 s and reads its own load in process. `worktree.create` takes
+`server?: 'auto' | 'home' | <workerId>`; absent means `'home'`, so a client that does not send it keeps
+today's behaviour. `auto` picks, among home and the connected, accepting workers that have the repository,
+the fewest `runningAgents`, then the lowest `loadavg1 / cpus` (null counts as 0); ties go to home. The
+result has `server: 'home' | <workerId>`. On a worker a new branch is cut from origin's default branch, as on
+home; an existing branch is fetched from origin first (best effort). `fromPr` and `path` (a path on home's
+machine) are refused on workers (`BAD_REQUEST`, reason `worker`); with `path`, `auto` picks home; `name` is
+passed on. A server that runs no worker links (it has no serverId) answers `NOT_FOUND` for a worker id and
+creates at home for `auto`.
+
+**Routing.** Home keeps an index of which worker owns each worktree, session and pty. These are
+forwarded to the worker, with `projectId` (and `repoId`) rewritten to the worker's, when the worktree,
+session or pty they name is a worker's: `worktree.remove`, `worktree.teardownPlan`, `worktree.load`,
+`worktree.unload`, `worktree.pull`, `worktree.push`, `worktree.changes`, `worktree.diff`, `worktree.commits`,
+`worktree.dirty`, `session.start`, `session.restart`, `session.close`, `session.rename`, `session.sendPrompt`,
+`session.enqueue`, `session.setQueue`, `session.dequeue`, `session.markComplete`, `session.seen`,
+`session.dismissDecision`, `review.add`, `review.edit`, `review.remove`, `review.clear`, `review.send`, and
+the `pty.*` calls. After a forwarded call succeeds, home waits until its mirror of the worker has reached the
+worker's response rev and the overlay is republished, then answers with its own project rev (a client never
+sees a worker's rev). `session.start` and `session.restart` answer the new pty's id as home publishes it
+(`w<n>:<ptyId>`). A worker's error passes through unchanged (code, message, details). A call to an offline
+worker answers `NOT_CONNECTED`. A forwarded call is recorded (worktree history, who did it) on the worker, under
+home's token there, not in home's history (phase 2). Home's call to the worker times out after the SDK's 60 s,
+except `worktree.create` (7 minutes: it may fetch), `worktree.remove` with a `teardown` (10 minutes, as a
+client's own teardown request) and `worktree.pull` / `worktree.push` (3 minutes); a timeout answers `TIMEOUT`.
+
+Any other wire method naming a worker's worktree, session or pty (stacks, env, Docker, move, promote, PR watch,
+worktree history) answers `BAD_REQUEST` with `details.reason: 'worker'` ("not available on worker servers yet").
+A call naming one of home's own worktree or session ids is home's, whatever a worker has. Only wire calls are
+routed: home's MCP tools, workflows and automations naming a worker's worktree or session get `NOT_FOUND` in
+phase 1. `branch.*` stays on home. Sessions running on
+a worker reach that worker's own `trek-dev` MCP, scoped to its hidden worker project.
+
+**Terminals.** A pty on a worker is published with the id `w<n>:<ptyId>` (n is the worker's index in home's
+runtime table), so it never collides with home's. When a client attaches to one, home attaches to it on the
+worker once (shared by all of home's clients attached to it) and relays `pty.data` (including replay),
+`pty.write` and `pty.resize`; it detaches from the worker when its last client detaches or disconnects.
+Each client's attach is a `pty.attach` of home's on the worker, one at a time per pty, so the worker's replay
+for it goes only to the client whose attach is in flight, which gets live output once its replay has begun (the
+replay carries what came before); live output, `pty.exit` and `pty.resized` go to every client attached through
+home. A client already attached sees no second replay; `seq` is the worker's, so its live `seq` keeps
+increasing. A client that detaches or disconnects while its attach waits its turn is never attached. An attach
+waiting behind the pty's exit answers `PTY_NOT_FOUND`, behind a lost worker connection `NOT_CONNECTED`; a client
+with more than 4 MiB unsent is refused `CONGESTED`, as on home. `pty.write` and `pty.resize` need the client to be
+attached through home, and home applies the reply-owner rule itself: query replies go to the worker only from the
+earliest client still attached through home. A
+`w<n>:` id whose worker index is unknown answers `NOT_FOUND`; a call for a pty of an offline worker answers
+`NOT_CONNECTED`, except `pty.detach`, which always answers.
+
+While a worker is not connected its sessions are published without `ptyId`, and home's relays for it are
+cleared without any event. A client must detach when a session's `ptyId` disappears, even briefly, and attach
+again when it returns (the desktop and the phone do): it then gets a fresh replay. Known limit (phase 1): home
+relays live output to its clients always; the worker pauses the pty only for home's own connection's backlog,
+so a slow client of home is not throttled for (home's socket buffers it), and a `CONGESTED` from the worker is
+home's connection's.
+
+**Failures.** A worker that is unreachable keeps its rows with `serverOffline: true` and its sessions greyed;
+calls answer `NOT_CONNECTED`; home reconnects with the SDK's backoff. A refused token is `needs-auth` (the client
+offers to re-attach: it mints a new token and calls `project.reattachWorker`). A worker without `worker` or with a too-old protocol is
+`incompatible`. When a worker restarts, home resubscribes and replaces that worker's overlay (the worker's revs
+start again at 0; a pending rev wait fails with `NOT_CONNECTED`). If the worker's project ends (`topic.ended`),
+home calls `worker.bind` again. A forwarded call whose answer is lost passes the SDK's `TIMEOUT` or
+`NOT_CONNECTED` through. Older clients see the worker rows in the same tree and their calls are routed on the
+server, but they show no server badge.
+
+**Attention.** Home's `attention` topic lists its workers' flagged sessions under the home project. A worker
+session's `since` is the time home first saw it flagged; it is dropped once the session is not flagged or its row
+is gone. Known limit: after a home restart, worker sessions already flagged get a new `since` and are pushed again.
+
+**Left on the worker.** Detaching a worker, or deleting the home project, leaves the worker's hidden project, its
+worktrees and their sessions (still running) on the worker, and home's token there; attaching again binds to the
+same hidden project. A home whose serverId changes binds as a new home, and its old hidden project stays behind.
+A clone registered on the worker after a bind is taken into the hidden project on the next bind (each reconnect,
+or a change to home's repositories or synced settings).
+
 ## Promote to primary
 
 With the capability `promote` (phase 5e) a client can check a worktree's branch out in its
@@ -2800,6 +3169,7 @@ Each branch keeps its newest 500 entries. Recording never fails a command: a wri
 | `note` | `branch.setNote` | to.text `added` / `edited` / `cleared` (not the note); an edit by the same actor within 5 minutes of the branch's newest note entry updates that entry (same id) |
 | `ticket`, `pr` | `branch.setTicket`, `branch.setPr` | the old and new id / URL |
 | `ticket.status` (`workflowWrites`) | a Set ticket status step that changed the status (actor `trek`, the run's reason) | from / to: the status names (no `from` when the ticket had none) |
+| `ticket.assignee` (`workflowTicketAssignee`) | a Set ticket assignee step that changed the assignee (actor `trek`, the run's reason) | from / to: the assignees' names (no `from` when it had none, no `to` when unassigned) |
 | `pr.comment` (`workflowWrites`) | a Comment on PR step (actor `trek`, the run's reason) | to: the comment on one line, its first 120 characters |
 | `prWatch.on`, `prWatch.off` | `branch.setPrWatch`; `branch.setPr` ending a watch; the watch ending on a merge or close (actor `trek`, to.text `merged` / `closed`) | |
 | `promoted`, `demoted` | `worktree.promote`, `worktree.demote` (not a `dryRun`) | |
@@ -2849,8 +3219,8 @@ runs and lifecycle entries (`automation.created`, `automation.edited`, ...) roll
 |---|---|---|
 | `automation.created`, `automation.edited`, `automation.enabled`, `automation.disabled`, `automation.deleted` | `automation.save` (created; or edited when anything but `enabled` changed, plus enabled / disabled when `enabled` flipped; an unchanged save records nothing), `automation.delete` | |
 | `automation.run` | the scheduler's runs: `schedule` and `missed` as `trek`, `automation.runNow` with the request's actor and reason (`run_automation`: the calling session); past runs in `Automation.history` are imported at server start (ids `run:<automationId>:<at>`) | to.text `ran` / `failed` / `skipped`; detail: the trigger and the error |
-| `workflow.created`, `workflow.edited`, `workflow.enabled`, `workflow.disabled`, `workflow.deleted` | `workflow.save` (created; or edited when the graph, name, description, inputs or settings changed, node positions apart; plus enabled / disabled when the stored `enabled` flipped: a save the server stores disabled for its problems is only an edit, and an unchanged save records nothing), `workflow.delete` | |
-| `workflow.run` | a run ending (`succeeded`, `failed`, `cancelled`), as the run's `trigger.by` (`user`, `mcp` or `trek`; a run an event started, `schedule`, `pr` or `task`, as `trek`) | to.text the status; detail: the run's error |
+| `workflow.created`, `workflow.edited`, `workflow.enabled`, `workflow.disabled`, `workflow.deleted` | `workflow.save` (created; or edited when the graph, name, description, inputs or settings changed, node positions, notes and frames apart; plus enabled / disabled when the stored `enabled` flipped: a save the server stores disabled for its problems is only an edit, and an unchanged save records nothing), `workflow.delete` | |
+| `workflow.run` | a run ending (`succeeded`, `failed`, `cancelled`), as the run's `trigger.by` (`user`, `mcp` or `trek`; a run an event or an automation started, `schedule`, `pr`, `task` or `automation`, and a run another run's Run workflow step started, `workflow`, as `trek`) | to.text the status; detail: the run's error |
 | `task.created`, `task.edited`, `task.completed`, `task.reopened`, `task.archived`, `task.unarchived`, `task.deleted` | `task.save`, `task.setCompleted`, `task.setArchived`, `task.delete` (a call that changes nothing records nothing; not `task.reorder`) | |
 | `task.started` | `task.start` (context: the new branch), even when its session fails to start | |
 | `session.started`, `session.closed` | `session.start` and `task.start`'s session, `session.close` (context: the worktree; none for a Global session; an automation's run tab is not recorded) | |
@@ -2874,7 +3244,7 @@ subject's newest edit updates that entry).
   | level | kinds |
   |---|---|
   | 1 Milestones | `created`, `removed`, `promoted`, `demoted`, `moved.out`, `moved.in`; `pr` set; `prWatch.off` with an ending (merged / closed); `task.completed`, `task.started`; `automation.created`, `automation.deleted`; `automation.run` that failed; `workflow.created`, `workflow.deleted`; `workflow.run` that failed |
-  | 2 Changes | `status`, `label.*`, `note`, `ticket`, `ticket.status`, `pr.comment`, `pr` unlinked; `task.created`, `task.edited`, `task.reopened`, `task.archived`, `task.unarchived`, `task.deleted`; `automation.edited`, `automation.enabled`, `automation.disabled`; `automation.run` that ran; `workflow.edited`, `workflow.enabled`, `workflow.disabled`; `workflow.run` that succeeded or was cancelled |
+  | 2 Changes | `status`, `label.*`, `note`, `ticket`, `ticket.status`, `ticket.assignee`, `pr.comment`, `pr` unlinked; `task.created`, `task.edited`, `task.reopened`, `task.archived`, `task.unarchived`, `task.deleted`; `automation.edited`, `automation.enabled`, `automation.disabled`; `automation.run` that ran; `workflow.edited`, `workflow.enabled`, `workflow.disabled`; `workflow.run` that succeeded or was cancelled |
   | 3 Everything | `prWatch.on`, `prWatch.off` without an ending, `automation.run` skipped, `session.*`, and any kind a client does not know |
 
 - `history.added` carries subject events too. An older client that filters it by `repoId` and
@@ -3363,10 +3733,10 @@ or `null`, and `watchingPullRequest` says the server watches the branch's pull r
 | `stop_stack` | `worktree` | the stack once `stack.sh down` exited 0; else `BAD_REQUEST` naming the code |
 | `read_stack_log` | `worktree`; `lines?` (default 100, 1 to 2000) | `{output}`: the last lines of the stack's log's last 64 KiB (a line cut at its start left out), colour codes removed |
 | `promote_to_primary` | `worktree`; `terminalId?` (named in the dialog; the session that hears the outcome in its queue if its call drops) | `{promoted: true, primary}` once a window confirmed and promoted (`{promoted: true, path}` if the main checkout can't be described; see [Promote to primary](#promote-to-primary)); a second call for the same worktree joins the first; `BAD_REQUEST` when the user declines, nobody answers in 15 minutes, or no window listens; `GIT_ERROR` when the promote failed (or no open window lists the worktree) |
-| `list_automations` | none | automation entries: `{id, name, prompt, cron, timezone, enabled, llm?, nextRun?, missed?: {since, count}, runSession?: {terminalId, status}, history: [{at, trigger, outcome, error?}]}`; times are ISO; `nextRun` is absent when disabled (or when a stored cron no longer parses); `history` is newest first, at most 20 |
-| `save_automation` | `automation?` (omit to create); `name?`, `prompt?`, `cron?` (all three needed to create); `timezone?` (create: the server machine's); `enabled?` (create: true); `llm?` (`null` = the Global agent) | the saved automation entry; an update changes only what is passed; through `automation.save`, with its checks |
+| `list_automations` | none | automation entries: `{id, name, prompt?, workflow?: {id, name, worktree?: {branch, repository?}, inputs?}, cron, timezone, enabled, llm?, nextRun?, missed?: {since, count}, runSession?: {terminalId, status}, history: [{at, trigger, outcome, workflowRunId?, error?}]}` (`prompt` for a prompt automation, `workflow` for one that runs a workflow: `name` null once the workflow is deleted, `repository` only when the project has several); times are ISO; `nextRun` is absent when disabled (or when a stored cron no longer parses); `history` is newest first, at most 20 |
+| `save_automation` | `automation?` (omit to create); `name?`, `prompt?`, `cron?` (all three needed to create, but `prompt` not with `workflow`); `timezone?` (create: the server machine's); `enabled?` (create: true); `llm?` (`null` = the Global agent); `workflow?` (a workflow id or name; `null`: a prompt automation again); `worktreeId?` (a worktree id, path or branch, kept as its repository and branch; `null`: none); `inputs?` (worktree and inputs absent keep the stored ones while the workflow stays the same) | the saved automation entry; an update changes only what is passed; through `automation.save`, with its checks |
 | `delete_automation` | `automation` | `{deleted: name}`; through `automation.delete`: its run tab stays, as a normal Global session |
-| `run_automation` | `automation`; `terminalId?` (the caller's session); `reason?` | `{terminalId}` of its run tab; through `automation.runNow`, recorded as a `manual` run (its `automation.run` history entry names the calling session and keeps the reason); `CONFLICT` while the tab is busy with the previous run, and when `terminalId` is that run tab itself (a run can't start its own automation again; nothing is recorded) |
+| `run_automation` | `automation`; `terminalId?` (the caller's session); `reason?` | `{terminalId}` of its run tab, or `{workflowRunId}` for a workflow automation (`CONFLICT` when the caller's session comes from a run of that workflow, as run_workflow's loop guard); through `automation.runNow`, recorded as a `manual` run (its `automation.run` history entry names the calling session and keeps the reason); `CONFLICT` while the tab is busy with the previous run, and when `terminalId` is that run tab itself (a run can't start its own automation again; nothing is recorded) |
 | `list_tasks` | `filter?` (`open`, the default; `completed`, which leaves out archived ones; `archived`; `all`) | task entries in list order: `{id, title, status?, createdAt, updatedAt, completedAt?, archivedAt?, startCount}` (times as ISO strings); `BAD_REQUEST` for another filter; `TOOL_ERROR` while Tasks is off in the project (see [Tasks](#tasks)) |
 | `get_task` | `task` (id or title, case-insensitive) | the task with `details?` and `starts: [{at, repositoryId, worktreeId, branch, terminalId?, workflowId?}]` (`terminalId` for an agent session, `workflowId` when a workflow ran instead) instead of `startCount`; `NOT_FOUND` for an unknown task, `BAD_REQUEST` for a title several tasks share (the message lists their ids) |
 | `save_task` | `task?` (omit to create); `title?` (needed to create), `details?`, `status?`; `""` clears details or status, an argument left out keeps the task's value | the saved task as `get_task` shows it; through `task.save`, with `expectedUpdatedAt` the task's `updatedAt` as the tool read it, so `CONFLICT` if it changed meanwhile; `CAPACITY` past 500 tasks |
@@ -3378,9 +3748,9 @@ or `null`, and `watchingPullRequest` says the server watches the branch's pull r
 | `run_workflow` | `workflow`; `worktreeId?` (a worktree id, else its path or branch; omit for none); `inputs?`; `stepApproval?` (boolean, `workflowStepApproval`: pause before each step for this run); `terminalId?`; `reason?` | `{runId, status}` (`running` or `queued`), through `workflow.run` with its checks; the run's `trigger.by` is `mcp` and its `startedBy` the caller. `BAD_REQUEST` for a workflow whose trigger is not Run by hand (`<name> starts on a schedule; run it from Trek to test it`; `a PR event`, `a task starting`, `a ticket's status change`); `BAD_REQUEST` for an empty or non-string `worktreeId` (`worktreeId must be a worktree id, path or branch`); `CONFLICT` when `terminalId` is a session a run of that workflow started (`<name> can't start itself: this session is one of its runs`), or one that comes from such a run through a chain of runs (`… this session comes from one of its runs (through <workflow names>)`) |
 | `cancel_workflow_run` | `runId`; `terminalId?`; `reason?` | `{cancelled: runId}`, through `workflowRun.cancel`; the run keeps the caller as `cancelledBy`. `CONFLICT` when `terminalId` is a session of that run (`this session belongs to that run: it can't cancel it`) |
 | `answer_workflow_decision` | `runId`, `option` (a key, else a label, case-insensitive); `terminalId?`; `reason?` | `{answered: key}`, through `workflowRun.answer` with the `nodeId` and `step` the run waits at; the step keeps the caller as `answeredBy` and its outputs' `answeredBy` is `mcp`. `CONFLICT` when the run waits on no decision (`run <id> isn't waiting on a decision`), when another answer came first, and when `terminalId` is a session of that run (`… it can't answer it`); `BAD_REQUEST` naming the options for an `option` that is none of them, and listing the keys for a label several options share (`"<option>" names several options: pass the key (<keys>)`); a key is matched first |
-| `describe_workflow_steps` | `kinds?` (step kinds) | without `kinds`: `{steps: [{kind, group, label, summary}], rules, project}`; `rules` is `STEP_RULES` from `src/shared/workflows/stepDocs.ts` in words (today graph, ids, limits, onError, expressions, templates, scope, settings and inputs; whatever keys it has); `project` the ids steps name: `{repositories, worktreeTags, customTags, quickButtons, globalQuickButtons, sessionTypes}` (`{id, name}` or `{id, label}`). With `kinds`: `{steps: [{kind, group, label, summary, fields: [{name, type, required, values?, description}], ports, optionalPorts, outputs, needsWorktree, sideEffects, waits, example, note?}]}` (`src/shared/workflows/stepDocs.ts`; `outputs` as type labels); duplicate kinds are collapsed; `BAD_REQUEST` for an empty or non-list `kinds`, and naming unknown kinds |
-| `get_workflow` | `workflow` | `{id, version, name, description (`''` when unset), enabled, trigger (the kind without `trigger.`, or `null`), inputs, nodes, edges, settings, problems: [{severity, message, nodeId?, edgeId?, field?}], lastRun, lastTriggerProblem?}`: the definition as stored (so get then save changes nothing), every problem (graph and the project's references); `lastRun` is `{id, status, startedAt}` or `null`, `lastTriggerProblem` is `{at, text}` (`at` ISO) when the trigger last failed to start a run |
-| `save_workflow` | `workflow` (`{id?, name, description?, inputs?, nodes, edges, settings?}`); `expectedVersion` (required with `id`, `BAD_REQUEST` without one); `terminalId?`; `reason?` | `{id, version, enabled, changed, problems, note?}`, through `workflow.save`; `changed` is true for a create or a new version. The read-only fields of a pasted `get_workflow` result (`version`, `trigger`, `lastRun`, `lastTriggerProblem`, `problems`, `createdAt`, `updatedAt`) are dropped. `id: null` counts as absent (a create); a present `id` that isn't a non-empty string is `BAD_REQUEST`, as is `expectedVersion` without an `id`. `enabled` is never the caller's: `false` on a create, the stored value on an update (`note` `Only the user turns a workflow on or off, on the Workflows page.` when it asked otherwise). Saves are kept with problems, but one with errors is stored off: when that turns an enabled workflow off, `note` is `Its errors turned it off; only the user can turn it on again, on the Workflows page. Tell them once it is fixed.` (this note wins over the other), and a workflow stored off stays off. Left out: a node's `position` (laid out by distance from the trigger), an edge's `id` (`<node>-<port>`; filled only when missing or `''`), `settings` (`{concurrency: 'queue'}`, or the stored), `inputs` (`[]`, or the stored). `NOT_FOUND` for an unknown `id`; `CAPACITY` at 50 workflows; `BAD_REQUEST` from `workflow.save`'s shape checks; `CONFLICT` for a stale `expectedVersion`, and when `terminalId` comes from one of the workflow's runs (as `run_workflow`'s guard) |
+| `describe_workflow_steps` | `kinds?` (step kinds) | without `kinds`: `{steps: [{kind, group, label, summary}], rules, project}`; `rules` is `STEP_RULES` from `src/shared/workflows/stepDocs.ts` in words (today graph, ids, limits, onError, expressions, templates, scope, settings and inputs; whatever keys it has); `project` the ids steps name: `{repositories, worktreeTags, customTags, quickButtons, globalQuickButtons, sessionTypes, workflows}` (`{id, name}` or `{id, label}`; `workflows` the project's Run by hand workflows, the targets of Run workflow). With `kinds`: `{steps: [{kind, group, label, summary, fields: [{name, type, required, values?, description}], ports, optionalPorts, outputs, needsWorktree, sideEffects, waits, example, note?}]}` (`src/shared/workflows/stepDocs.ts`; `outputs` as type labels); duplicate kinds are collapsed; `BAD_REQUEST` for an empty or non-list `kinds`, and naming unknown kinds |
+| `get_workflow` | `workflow` | `{id, version, name, description (`''` when unset), enabled, trigger (the kind without `trigger.`, or `null`), inputs, nodes, edges, settings, notes, frames (`[]` when none), problems: [{severity, message, nodeId?, edgeId?, field?}], lastRun, lastTriggerProblem?}`: the definition as stored (so get then save changes nothing), every problem (graph and the project's references); `lastRun` is `{id, status, startedAt}` or `null`, `lastTriggerProblem` is `{at, text}` (`at` ISO) when the trigger last failed to start a run |
+| `save_workflow` | `workflow` (`{id?, name, description?, inputs?, nodes, edges, settings?, notes?, frames?}`); `expectedVersion` (required with `id`, `BAD_REQUEST` without one); `terminalId?`; `reason?` | `{id, version, enabled, changed, problems, note?}`, through `workflow.save`; `changed` is true for a create or a new version. The read-only fields of a pasted `get_workflow` result (`version`, `trigger`, `lastRun`, `lastTriggerProblem`, `problems`, `createdAt`, `updatedAt`) are dropped. `id: null` counts as absent (a create); a present `id` that isn't a non-empty string is `BAD_REQUEST`, as is `expectedVersion` without an `id`. `enabled` is never the caller's: `false` on a create, the stored value on an update (`note` `Only the user turns a workflow on or off, on the Workflows page.` when it asked otherwise). Saves are kept with problems, but one with errors is stored off: when that turns an enabled workflow off, `note` is `Its errors turned it off; only the user can turn it on again, on the Workflows page. Tell them once it is fixed.` (this note wins over the other), and a workflow stored off stays off. Left out: a node's `position` (laid out by distance from the trigger), an edge's `id` (`<node>-<port>`; filled only when missing or `''`), `settings` (`{concurrency: 'queue'}`, or the stored), `inputs` (`[]`, or the stored), `notes` and `frames` (the stored). `NOT_FOUND` for an unknown `id`; `CAPACITY` at 50 workflows; `BAD_REQUEST` from `workflow.save`'s shape checks; `CONFLICT` for a stale `expectedVersion`, and when `terminalId` comes from one of the workflow's runs (as `run_workflow`'s guard) |
 | `delete_workflow` | `workflow`; `terminalId?`; `reason?` | `{deleted: id}`, through `workflow.delete` (`NOT_FOUND` for an unknown workflow), which also deletes the workflow's past runs (`workflowRuns.removeWorkflow`); `CONFLICT` while a run is going, and when `terminalId` comes from one of its runs |
 
 That is 60 tools, besides the plugins'. Every tool whose change goes in the worktree's history also takes `reason?` (why, in a sentence, shown in the worktree's history) and `terminalId?` (your `$TREK_TERMINAL_ID`, so the history names your session). The stack tools run through `stack.status`, `stack.up`, `stack.down` and
@@ -3410,7 +3780,7 @@ cancel or answer its own run (`CONFLICT`). `run_workflow` also walks the chain u
 from the caller's run to the run that started it (its `startedBy.runId`, kept from the starting
 session's context, so the chain holds after that session closes; for a run without it, the run of
 the session its `startedBy.terminalId` names), and so on, at most 10 runs; a workflow anywhere on
-that chain is refused too (A's agent starts B, B's agent can't start A). The walk stops at a run no
+that chain is refused too (A's agent starts B, B's agent can't start A). With `workflowSubruns` the walk also follows `startedByRun`: a run a Run workflow step started leads to the run whose step started it (A's Run workflow starts B, B's agent can't start A). The walk stops at a run no
 workflow's session started, or whose starter can no longer be found. `terminalId` is trimmed once and the same value names the session in
 the guards and in `startedBy`/`cancelledBy`/`answeredBy`; a `terminalId` naming no session of the
 project is ignored, and without one no guard applies. `list_workflow_runs` and `get_workflow_run` say in their
@@ -3469,6 +3839,7 @@ URL, each at most 200 characters.
 | `update.changed` | The whole `UpdateStatus` (see [Updating the server](#updating-the-server)): to every authenticated connection, whatever it subscribes to, for each change of the server's update state and each whole percent of a download. Not replayed to a connection that signs in later: it reads `update.status` |
 | `docker.log` | `{data, done?}`: a `docker.compose` run's output, only to the connection that asked for it (chunks may be dropped under backpressure, see [Docker, environments and stacks](#docker-environments-and-stacks)); `done` on its last |
 | `env.log` | `{profile, data, done?, step?}`: an `env.up`, `env.stop` or `env.destroy`'s output, only to the connection that asked for it; `step` (`vm`, `compose`, `ready`) marks an `env.up` phase, `done` its last |
+| `worker.toolCall` | `{projectId, callId, tool, args}`: worker → home, on the connection that bound the worker project (capability `workerTools`); home answers with `worker.toolResult` (see [Worker servers](#worker-servers), "Agents on a worker") |
 | `<id>.<event>` | A plugin's event (see [Plugins](#plugins)): the voice plugin's `voice.summary` |
 | `plugins.changed` | `{id}`: a plugin's server-wide state (a key, its config) changed, by any client, to every authenticated connection. Also sent for an installed plugin that was added, replaced or removed, after that change's `plugins.list` |
 | `plugins.list` | `{plugins}`: the welcome's `plugins` as it now is, after an installed plugin was added, replaced or removed (see [Installed plugins](#installed-plugins)), to every authenticated connection |

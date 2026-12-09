@@ -314,7 +314,7 @@ test('run view: a long run shows its last 50 steps first; the header, the waitin
   const run = runOf([stepOf('start', 'trigger.manual', { port: 'next' }), ask], { status: 'waiting', wait: { kind: 'decision', question: 'Ship it?', options: [{ key: 'ship', label: 'Ship it' }] } })
   assert.deepEqual(requestWait(run), { nodeId: 'ask', step: 1, question: 'Ship it?', options: [{ key: 'ship', label: 'Ship it' }] })
   assert.equal(requestWait({ ...run, status: 'running' }), null)
-  assert.deepEqual(runHeader(run, PROJECT, NOW), { title: 'Review a branch', where: 'fix/login-timeout', mark: '●', tone: 'active', status: 'Waiting', line: 'Started by you · 10 min ago', cancellable: true })
+  assert.deepEqual(runHeader(run, PROJECT, NOW), { title: 'Review a branch', where: 'fix/login-timeout', mark: '●', tone: 'active', status: 'Waiting', line: 'Started by you · 10 min ago', cancellable: true, parent: null })
   assert.equal(runHeader({ ...run, status: 'failed' }, PROJECT, NOW).cancellable, false)
   assert.equal(runHeader({ ...run, trigger: { kind: 'schedule', by: 'schedule', test: false, slot: 0 } }, PROJECT, NOW).line, 'Started by its schedule · 10 min ago')
   // Before the project's snapshot is there, its place is not told (not "A worktree no longer here")
@@ -569,6 +569,12 @@ test('W7b: a Start agent(s) step shows its finding counts; Work through findings
   assert.deepEqual([stepSheet(run, 2).findings, stepSheet(run, 2).findingsText], [[], null])
 })
 
+test('Close sessions: the phone reads "closed N"', () => {
+  const run = runOf([stepOf('c', 'action.closeSessions', { outputs: { closed: 3 } }), stepOf('d', 'action.closeSessions', { outputs: { closed: 1 } })])
+  assert.equal(stepResult(run, 0), 'closed 3')
+  assert.equal(stepResult(run, 1), 'closed 1')
+})
+
 test('W7c: the phone labels an any-ticket trigger and shows its search failure on the card while it is on; a quick button into an open Global tab names the tab', () => {
   const any = (config, over = {}) => ({ ...withTrigger('trigger.ticket', { scope: 'any', provider: 'linear', ...config }), ...over })
   const failing = { lastTriggerProblem: { at: 0, text: 'Ticket search failed: Linear: Rate limit exceeded' } }
@@ -610,4 +616,17 @@ test('stepRows: a Read ticket step shows the ticket and its status', () => {
     stepOf('read3', 'action.readTicket', { inputs: { ticket: 'ENG-8' }, outputs: { id: 'ENG-8', status: '' } })
   ])
   assert.deepEqual(stepRows(run).map((r) => [r.label, r.result]), [['Read ticket', 'ENG-7 · In Progress'], ['Read ticket', ''], ['Read ticket', 'ENG-8']])
+})
+
+test('Run workflow: result text, the child run to open, and the parent run link', () => {
+  const run = runOf([
+    stepOf('sub', 'action.runWorkflow', { inputs: { workflowName: 'Review' }, outputs: { runId: 'c1', status: 'succeeded' } }),
+    stepOf('tests', 'action.shell', { outputs: { exitCode: 0 } })
+  ])
+  assert.equal(stepResult(run, 0), 'Review · succeeded')
+  assert.equal(stepSheet(run, 0).childRunId, 'c1')
+  assert.equal(stepSheet(run, 1).childRunId, null)
+  const child = { ...run, startedByRun: { runId: 'p1', nodeId: 'sub', workflowId: 'wf0', workflowName: 'Triage' } }
+  assert.deepEqual(runHeader(child, PROJECT, NOW).parent, { runId: 'p1', label: 'Open the Triage run' })
+  assert.equal(runHeader(run, PROJECT, NOW).parent, null)
 })

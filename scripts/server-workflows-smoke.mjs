@@ -7,8 +7,9 @@
 // ElevenLabs or network. The built app runs with a temp HOME and --user-data-dir. Builds Manual → Run
 // command → If → Set tag in the UI and runs it on the worktree.
 // Checks: palette click and drag, quick-add, a drag-made connection, the inspector's "Goes to",
-// autocomplete, an inline problem, the If builder, autosave, undo by key, a change from elsewhere
-// shown live, a clash and Use theirs, the toolbar's switch, the run graph's colours and path, the tag set by
+// autocomplete, an inline problem, the If builder, autosave, undo by key, notes and frames on the canvas (add, type,
+// recolor, wrap steps, a frame dragged carries its step, kept by a save from elsewhere that leaves them out, not drawn on
+// a run's canvas, the shared field look), a change from elsewhere shown live, a clash and Use theirs, the toolbar's switch, the run graph's colours and path, the tag set by
 // the run, no page errors.
 // W6a (Trek steps), saved and run through the server: Start agent with a session type (its first
 // message and system prompt) → Run quick button in that agent's tab → Custom tags → Speak with no voice
@@ -23,6 +24,7 @@
 // Work through findings in a new fixer tab (two findings, most severe first) → back to Start agents → a second pass with
 // no findings goes to End; report_finding from a session no workflow started, with a bad severity, and from an ended run,
 // is refused.
+// Session reuse: a two-pass loop with reuse prompts the same two agents again, then Close sessions closes them.
 // W7c (Run quick button into an open Global tab), saved and run through the server: a Global quick button typed into the
 // Global tab the user opened as "Claude" (found by its title) by a run with no worktree; a tab title no open tab has fails
 // the step "no open Global tab named Nobody".
@@ -32,12 +34,20 @@
 // with no positions or edge ids (stored off, laid out), the user turning it on, run_workflow running it to succeeded, and an
 // update keeping it on.
 //
+// Run workflow (section 11), saved and run through the server: a parent Run workflow step starts "Child review" with an input from its
+// worktree and waits; the child run is stamped started by the parent run and its command got the input; a workflow naming itself is
+// refused (stored off); on the desktop the parent's run opens the child's ("Open the Child review run") and its head reads
+// "Started by Hand off (workflow)".
+// Stack slots (section 12; a stub stack.sh whose `up` is a sleep, a stub docker, TREK_STACK_REGISTRY in the temp dir; skipped on Windows):
+// with maxRunningStacks 1, a run's Start stack takes the slot, a second run waits first in line (stackSlot), the first run
+// ending stops its stack (a note) and the second takes the slot; a cancelled run stops the stack it started.
+//
 // Prints SERVER WORKFLOWS SMOKE PASS (n checks) or SERVER WORKFLOWS SMOKE FAIL and exits 0 or 1.
 import './smokeGh.mjs'
 import { _electron as electron } from 'playwright-core'
 import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -56,9 +66,10 @@ const shot = async (win, name) => {
 
 // W6b's section 5 adds about 45 s (two promotes and returns, an agent settling, and a queued run that may wait for the
 // engine's 10 s poll), W7a's section 6 about 15 s (three agents settling, a quick button), W7b's section 7 about 30 s (two
-// passes of two agents, two findings fixed, a decision answered twice), W7c's section 8 about 5 s (one Global tab, two short
-// runs), to the earlier sections' run, with room left for a slow machine
-const WATCHDOG_MS = 450_000
+// passes of two agents, two findings fixed, a decision answered twice), 7b about 75 s (a 1-minute Wait between two passes),
+// W7c's section 8 about 5 s (one Global tab, two short runs), and the Run workflow section 11 about 10 s (a child run waited
+// for, two short saves, one run opened in the UI), to the earlier sections' run, with room left for a slow machine
+const WATCHDOG_MS = 560_000
 const DAEMON_READY_MS = 15_000
 
 const checks = []
@@ -118,6 +129,13 @@ exec sleep 300
 `,
   { mode: 0o755 }
 )
+// Stack slots: a stub docker first on the server's PATH (it prints nothing: no containers, so a stack reads `starting` while
+// its `up` lives) and a stack registry in the temp dir, so no real docker or stack state is touched
+const stubBin = join(work, 'stub-bin')
+const stackRegistry = join(work, 'stack-registry')
+mkdirSync(stubBin, { recursive: true })
+mkdirSync(stackRegistry, { recursive: true })
+writeFileSync(join(stubBin, 'docker'), '#!/bin/sh\nexit 0\n', { mode: 0o755 })
 const configPath = join(work, 'config.json')
 writeFileSync(configPath, JSON.stringify({ tokenHash, repos: [{ id: 'app', name: 'app', path: repo }], llm: { providers: { claude: { command: fakeAgent } } } }))
 
@@ -173,6 +191,13 @@ const finish = async (reason) => {
     daemon.kill()
     await Promise.race([new Promise((r) => daemon.once('exit', r)), sleep(5000).then(() => daemon.kill('SIGKILL'))])
   }
+  // The stub stacks' `up` processes (sleep 600), by the pid files the server wrote: only a pid whose command is that sleep
+  const stacksDir = join(data, 'stacks')
+  if (existsSync(stacksDir)) {
+    for (const f of readdirSync(stacksDir).filter((n) => n.endsWith('.pid'))) {
+      killIfOurs(Number(readFileSync(join(stacksDir, f), 'utf8')), (command) => command === 'sleep 600', 'a stub stack up')
+    }
+  }
   const pids = (file) => (existsSync(file) ? readFileSync(file, 'utf8').split('\n').map(Number) : [])
   for (const pid of pids(agentPids)) killIfOurs(pid, (command) => command === 'sleep 300' || command.startsWith(`/bin/sh ${fakeAgent} `), 'a fake agent')
   spawnSync('git', ['-C', repo, 'worktree', 'prune'])
@@ -202,7 +227,9 @@ try {
         ...process.env,
         HOME: serverHome,
         XDG_STATE_HOME: join(serverHome, '.local', 'state'),
-        SHELL: '/bin/sh'
+        SHELL: '/bin/sh',
+        PATH: `${stubBin}${process.platform === 'win32' ? ';' : ':'}${process.env.PATH ?? ''}`,
+        TREK_STACK_REGISTRY: stackRegistry
       },
       stdio: ['ignore', 'pipe', 'pipe']
     })
@@ -472,6 +499,125 @@ try {
   check(`${mod}+Z takes it back`, await until(() => card('wait1').count(), 0), 0)
   check('…and that is saved too', await until(async () => (await stored())?.nodes.some((n) => n.id === 'wait1') ?? null, false), false)
 
+  // The board: a note and a frame, stored with the workflow
+  await fitView()
+  const boardAdd = canvas.locator('.wf-board-add')
+  await boardAdd.locator('button:has-text("+ Note")').click()
+  const noteText = canvas.locator('textarea.wf-note-text')
+  check('+ Note adds a note in edit', await until(() => noteText.count(), 1), 1)
+  check('…its text focused', await until(() => win.evaluate(() => document.activeElement?.matches('textarea.wf-note-text') ?? false), true), true)
+  await noteText.fill('Remember the review')
+  await canvas.locator('.react-flow__pane').click({ position: { x: 10, y: 10 } })
+  check('…its text is saved', await until(async () => (await stored())?.notes?.[0]?.text ?? null, 'Remember the review'), 'Remember the review')
+  check('…and a click on the canvas ends the edit', await until(() => noteText.count(), 0), 0)
+  await canvas.locator('.wf-note').click()
+  const swatch = canvas.locator('.wf-board-swatch[aria-label="Blue"]')
+  check("a note clicked shows its toolbar, in the canvas's view", await until(async () => {
+    const [b, c] = [await swatch.boundingBox(), await canvas.boundingBox()]
+    return !!b && !!c && b.y >= c.y && b.x >= c.x && b.x + b.width <= c.x + c.width
+  }, true), true)
+  await swatch.click()
+  check('…a swatch recolors it', await until(async () => (await stored())?.notes?.[0]?.color ?? null, 'blue'), 'blue')
+  // Wrap two steps: select both with the modifier, then + Frame
+  await canvas.locator('.react-flow__pane').click({ position: { x: 10, y: 10 } })
+  await fitView()
+  await card('shell1').click()
+  await card('if1').click({ modifiers: [mod] })
+  check('…two steps selected', await until(() => canvas.locator('.react-flow__node.selected .wf-node').count(), 2), 2)
+  await boardAdd.locator('button:has-text("+ Frame")').click()
+  const label = canvas.locator('input.wf-frame-label')
+  check('+ Frame with two steps selected adds a frame in edit', await until(() => label.count(), 1), 1)
+  check('…its label focused', await until(() => win.evaluate(() => document.activeElement?.matches('input.wf-frame-label') ?? false), true), true)
+  await label.fill('Checks')
+  await win.keyboard.press('Enter')
+  const frameStored = async () => (await stored())?.frames?.[0] ?? null
+  check('…its label is saved', await until(async () => (await frameStored())?.label ?? null, 'Checks'), 'Checks')
+  const w0 = await stored()
+  const f0 = w0.frames[0]
+  const inside = (id) => {
+    const s = w0.nodes.find((n) => n.id === id).position
+    return s.x > f0.position.x && s.y > f0.position.y && s.x < f0.position.x + f0.size.w && s.y < f0.position.y + f0.size.h
+  }
+  check('…it wraps the selected steps', [inside('shell1'), inside('if1')], [true, true])
+  await shot(win, '7-board-note-frame')
+  // Drag the frame by its head: the steps inside move with it, in one change
+  await canvas.locator('.react-flow__pane').click({ position: { x: 10, y: 10 } })
+  const s0 = w0.nodes.find((n) => n.id === 'shell1').position
+  const i0 = w0.nodes.find((n) => n.id === 'if1').position
+  const v0 = w0.version
+  const head = canvas.locator('.wf-frame-head')
+  const hb = await head.boundingBox()
+  await win.mouse.move(hb.x + 20, hb.y + hb.height / 2)
+  await win.mouse.down()
+  await win.mouse.move(hb.x + 80, hb.y + hb.height / 2 + 60, { steps: 8 })
+  await win.mouse.up()
+  const carried = async () => {
+    const w = await stored()
+    const f = w?.frames?.[0]
+    const s = w?.nodes.find((n) => n.id === 'shell1')?.position
+    const i = w?.nodes.find((n) => n.id === 'if1')?.position
+    if (!f || !s || !i || f.position.x === f0.position.x) return false
+    const [dx, dy] = [f.position.x - f0.position.x, f.position.y - f0.position.y]
+    return s.x - s0.x === dx && s.y - s0.y === dy && i.x - i0.x === dx && i.y - i0.y === dy
+  }
+  check('dragging a frame moves the steps inside it', await until(carried, true), true)
+  check('…in one save', (await stored())?.version ?? null, v0 + 1)
+  // The note was added at the view's centre, fully inside the frame: it goes along. End lies only partly inside: it stays.
+  {
+    const w = await stored()
+    const [dx, dy] = [w.frames[0].position.x - f0.position.x, w.frames[0].position.y - f0.position.y]
+    const n = w.notes[0].position
+    check('…so does the note fully inside it', [n.x - w0.notes[0].position.x, n.y - w0.notes[0].position.y], [dx, dy])
+    check('…and a step only partly inside it stays', w.nodes.find((x) => x.id === 'end').position, w0.nodes.find((x) => x.id === 'end').position)
+  }
+  await win.keyboard.press(`${mod}+z`)
+  check('…and one undo puts the frame and its steps back', await until(async () => {
+    const w = await stored()
+    return [w?.frames?.[0]?.position ?? null, w?.nodes.find((n) => n.id === 'shell1')?.position ?? null]
+  }, [f0.position, s0]), [f0.position, s0])
+  // A step inside the frame selected first, then the frame grabbed by its head: React Flow drags only the
+  // frame (it wasn't selected), so the step must still be carried
+  await card('shell1').click()
+  check('a step inside the frame is selected', await until(() => canvas.locator('.react-flow__node.selected .wf-node[data-step="shell1"]').count(), 1), 1)
+  {
+    const v1 = (await stored()).version
+    const hb2 = await head.boundingBox()
+    await win.mouse.move(hb2.x + 20, hb2.y + hb2.height / 2)
+    await win.mouse.down()
+    await win.mouse.move(hb2.x + 80, hb2.y + hb2.height / 2 + 60, { steps: 8 })
+    await win.mouse.up()
+    check('…dragging the frame then still moves it and both steps inside', await until(carried, true), true)
+    check('…in one save', (await stored())?.version ?? null, v1 + 1)
+    await win.keyboard.press(`${mod}+z`)
+    check('…and one undo puts them back', await until(async () => {
+      const w = await stored()
+      return [w?.frames?.[0]?.position ?? null, w?.nodes.find((n) => n.id === 'shell1')?.position ?? null]
+    }, [f0.position, s0]), [f0.position, s0])
+  }
+  // Backspace while typing in a note edits the text, never deletes the note
+  await canvas.locator('.wf-note .wf-note-text').dblclick()
+  check('a double-click on a note edits its text', await until(() => noteText.count(), 1), 1)
+  await noteText.press('End')
+  await noteText.press('Backspace')
+  check('Backspace in a note edits its text', await until(async () => (await stored())?.notes?.[0]?.text ?? null, 'Remember the revie'), 'Remember the revie')
+  check('…and the note stays', [await canvas.locator('.wf-note').count(), (await stored())?.notes?.length ?? 0], [1, 1])
+  await win.keyboard.press('Escape')
+  check('Esc ends the edit', await until(() => noteText.count(), 0), 0)
+  // The step form's fields have the page's field look; the autocomplete list sits under its field
+  await selectCard('shell1')
+  check("the step form's fields have the settings panel's look", await inspector.locator('input[type="text"]').first().evaluate((el) => getComputedStyle(el).height), '28px')
+  check("…a textarea keeps its own padding (the Command field)", await command.evaluate((el) => [el.tagName, getComputedStyle(el).paddingTop]), ['TEXTAREA', '7px'])
+  check('…and an expression field (.wf-expr.mono) is monospace', await command.evaluate((el) => el.matches('.wf-expr.mono') && /monospace/.test(getComputedStyle(el).fontFamily)), true)
+  await command.fill('echo {{ work')
+  check('…and the autocomplete list sits right under its field', await until(async () => {
+    const [f, l] = [await command.boundingBox(), await inspector.locator('.wf-complete').boundingBox()]
+    return !!f && !!l && Math.abs(l.y - (f.y + f.height)) <= 6 && Math.abs(l.x - f.x) <= 6
+  }, true), true)
+  await shot(win, '8-step-form-fields')
+  await command.press('Escape')
+  await command.fill('echo hello')
+  check('…and the command is back', await until(async () => (await stepConfig('shell1'))?.command ?? null, 'echo hello'), 'echo hello')
+
   // A change from elsewhere shows at once; one that clashes with an unsaved edit asks
   const saveElsewhere = async (outcome) => {
     const w = await stored()
@@ -480,6 +626,8 @@ try {
   }
   await saveElsewhere('failed')
   check('a change from elsewhere shows on the canvas', await until(() => card('end').locator('.wf-node-summary').textContent(), 'Ends the run as failed'), 'Ends the run as failed')
+  check('…a save that leaves the board out keeps it', await until(async () => { const w = await stored(); return [w?.notes?.length ?? 0, w?.frames?.length ?? 0] }, [1, 1]), [1, 1])
+  check('…and the canvas still shows it', [await canvas.locator('.wf-note').count(), await canvas.locator('.wf-frame').count()], [1, 1])
   await selectCard('shell1')
   await command.fill('echo mine')
   check('the field has the edit', await command.inputValue(), 'echo mine')
@@ -499,6 +647,7 @@ try {
   const graph = panel.locator('.wf-run-graph')
   check('the run view shows its graph', await until(() => graph.isVisible(), true), true)
   check('every step on its path succeeded', await until(() => graph.locator('.wf-node.status-succeeded').count(), 5, 30_000), 5)
+  check("the run's canvas draws no notes or frames", await graph.locator('.wf-note, .wf-frame').count(), 0)
   check('the path it took is highlighted, the way it did not take is not', await until(() => graph.locator('.react-flow__edge.taken').count(), 4), 4)
   check('the run succeeded', await until(() => panel.locator('.workflow-run-head strong').textContent().catch(() => null), 'Succeeded'), 'Succeeded')
   await shot(win, '4-runs-mode')
@@ -523,7 +672,11 @@ try {
   console.log(`     (Runs at the default window size: run canvas ${(await boxOf(graph))?.w}px wide, side panel ${(await boxOf(runSide))?.w}px)`)
   check('at the default window size the run canvas keeps at least 310px beside the side panel', ((await graph.boundingBox())?.width ?? 0) >= 310, true)
   check("the side panel's collapse button is clear of the Runs title", await overlap(runSide.locator('.wf-side-collapse'), runSide.locator('.wf-inspector-title')), false)
-  // A succeeded step's record starts folded; picking its card unfolds it and marks it
+  // A succeeded step's record starts folded; picking its card unfolds it and marks it. Records shown while their step
+  // ran start unfolded (and stay so), so the finished run is shown afresh first: Edit, then Runs again
+  await panel.locator('.wf-mode button[data-mode="edit"]').click()
+  await panel.locator('.wf-mode button[data-mode="runs"]').click()
+  check('…back in Runs, the finished run is shown again', await until(() => graph.locator('.wf-node.status-succeeded').count(), 5), 5)
   const record = (id) => panel.locator(`.workflow-run-step[data-node="${id}"]`)
   const recordOpen = (id) => record(id).locator('details').first().evaluate((el) => el.open)
   const marker = (id) => record(id).locator('summary').first().evaluate((el) => getComputedStyle(el, '::before').content)
@@ -999,6 +1152,40 @@ try {
   check('…the If went true then false', ended.steps.filter((s) => s.nodeId === 'any').map((s) => s.port), ['true', 'false'])
   check('a report after the run ended is refused', await report(reviewers.luffy?.sessionId, { severity: 'minor', title: 'late' }), { error: 'the run that started this session has ended' })
 
+  // ---- 7b. Session reuse: a loop's second pass prompts the same reviewers; Close sessions closes them ------------
+
+  check('the server offers session reuse', sdk.welcome?.capabilities.includes('workflowSessionReuse') ?? null, true)
+  // Reuse: the first pass starts luffy and franky; after a 1-minute Wait the second pass sends them "Check the fixes again"
+  const reuseDraft = {
+    name: 'Review again',
+    enabled: true,
+    inputs: [],
+    nodes: [
+      wfNode('trigger', 'trigger.manual', 0),
+      wfNode('review', 'action.startAgents', 280, { agents: [{ key: 'luffy', prompt: 'Reuse review one' }, { key: 'franky', prompt: 'Reuse review two' }], wait: true, timeoutMinutes: 2, reuse: true, reusePrompt: 'Check the fixes again' }),
+      wfNode('again', 'logic.if', 560, { condition: 'steps.review.passes < 2' }),
+      wfNode('pause', 'logic.wait', 840, { minutes: 1 }),
+      wfNode('close', 'action.closeSessions', 1120, { from: ['review'] }),
+      wfNode('end', 'logic.end', 1400)
+    ],
+    edges: [wfEdge('trigger', 'next', 'review'), wfEdge('review', 'next', 'again'), wfEdge('again', 'true', 'pause'), wfEdge('pause', 'next', 'review'), wfEdge('again', 'false', 'close'), wfEdge('close', 'next', 'end')],
+    settings: { concurrency: 'skip' }
+  }
+  const savedReuse = await sdk.request('workflow.save', { projectId, workflow: reuseDraft })
+  check('the reuse workflow saves with no problems', savedReuse.problems, [])
+  const { runId: reuseRun } = await sdk.request('workflow.run', { projectId, workflowId: savedReuse.id, worktreeId: w7bMain.id, inputs: {} })
+  check('the reuse run succeeds after two passes', await until(async () => (await runOf(reuseRun)).status, 'succeeded', 120_000), 'succeeded')
+  const reuseDone = await runOf(reuseRun)
+  const reusePasses = reuseDone.steps.filter((s) => s.nodeId === 'review')
+  const idsOf = (p) => Object.values(p?.outputs?.agents ?? {}).map((a) => a.sessionId)
+  check('…both passes used the same two sessions', [reusePasses.length, idsOf(reusePasses[0]).length, JSON.stringify(idsOf(reusePasses[0])) === JSON.stringify(idsOf(reusePasses[1]))], [2, 2, true])
+  check('…the second pass says it reused both', reusePasses[1]?.inputs?.reused ?? null, ['luffy', 'franky'])
+  check('…the reviewers read the later-pass prompt', await until(async () => (await typed()).filter((l) => l.startsWith('Check the fixes again')).length >= 2, true, 30_000), true)
+  // Close sessions: both reviewers' tabs, once each across the two passes
+  check('…Close sessions closed both', reuseDone.steps.find((s) => s.nodeId === 'close')?.outputs ?? null, { closed: 2 })
+  const openIds = async () => (await project()).repositories.flatMap((r) => r.worktrees.flatMap((w) => w.sessions.map((s) => s.id)))
+  check('…and their tabs are gone', await until(async () => (await openIds()).filter((id) => idsOf(reusePasses[0]).includes(id)).length, 0, 15_000), 0)
+
   // ---- 8. W7c, Run quick button into an open Global tab: found by its title, the newest one an agent runs ------------
 
   check('the server offers the extras', sdk.welcome?.capabilities.includes('workflowExtras') ?? null, true)
@@ -1049,7 +1236,7 @@ try {
     return JSON.parse(r.content[0].text)
   }
   const catalog = await tool('describe_workflow_steps', {})
-  check('describe_workflow_steps lists every step kind', catalog.steps.length, 28)
+  check('describe_workflow_steps lists every step kind', catalog.steps.length, 33)
   check('…and the shell step in full', (await tool('describe_workflow_steps', { kinds: ['action.shell'] })).steps[0].ports, ['next'])
   const built = await tool('save_workflow', {
     workflow: {
@@ -1098,6 +1285,150 @@ try {
   check('…and a second run uses that worktree as it is', [again.status, again.step?.outputs?.created, again.step?.outputs?.worktreeId], ['succeeded', false, existing.step?.outputs?.worktreeId])
   const fresh = await runCreate('w8/fresh')
   check('a branch nobody has is created', [fresh.status, fresh.step?.inputs?.used], ['succeeded', 'new'])
+
+  // ---- 11. Run workflow: a parent starts a child, waits for it, branches on how it ended ----
+  const subMain = (await project()).repositories[0].worktrees.find((w) => w.isMain)
+  const savedChild = await sdk.request('workflow.save', {
+    projectId,
+    workflow: {
+      name: 'Child review', enabled: true,
+      inputs: [{ key: 'focus', label: 'Focus', type: 'string', required: true }],
+      nodes: [wfNode('trigger', 'trigger.manual', 0, { allowNoWorktree: false }), wfNode('sh', 'action.shell', 280, { command: 'echo reviewing {{ inputs.focus }}' }), wfNode('end', 'logic.end', 560)],
+      edges: [wfEdge('trigger', 'next', 'sh'), wfEdge('sh', 'next', 'end')],
+      settings: { concurrency: 'skip' }
+    }
+  })
+  check('the Child review workflow saves with no problems', savedChild.problems, [])
+  const savedParent = await sdk.request('workflow.save', {
+    projectId,
+    workflow: {
+      name: 'Hand off', enabled: true, inputs: [],
+      nodes: [
+        wfNode('trigger', 'trigger.manual', 0, {}),
+        wfNode('run1', 'action.runWorkflow', 280, { workflowId: savedChild.id, inputs: { focus: '{{ worktree.branch }}' }, wait: true, timeoutMinutes: 2 }),
+        wfNode('ok', 'logic.if', 560, { condition: 'steps.run1.status == "succeeded"' }),
+        wfNode('end', 'logic.end', 840),
+        wfNode('failed', 'logic.end', 840, { outcome: 'failed' })
+      ],
+      edges: [wfEdge('trigger', 'next', 'run1'), wfEdge('run1', 'next', 'ok'), wfEdge('ok', 'true', 'end'), wfEdge('ok', 'false', 'failed')],
+      settings: { concurrency: 'skip' }
+    }
+  })
+  check('the Hand off workflow saves with no problems', savedParent.problems, [])
+  check('the capability for Run workflow is offered', sdk.welcome?.capabilities.includes('workflowSubruns') ?? null, true)
+  const { runId: parentRunId } = await sdk.request('workflow.run', { projectId, workflowId: savedParent.id, worktreeId: subMain.id, inputs: {} })
+  check('the parent run succeeds, after the child it waited for', await until(async () => (await runOf(parentRunId)).status, 'succeeded', 30_000), 'succeeded')
+  const parentDone = await runOf(parentRunId)
+  const run1 = parentDone.steps.find((s) => s.nodeId === 'run1') ?? null
+  check('…Run workflow ended succeeded, with the child run it started', [run1?.status ?? null, run1?.outputs?.status ?? null, typeof run1?.outputs?.runId], ['succeeded', 'succeeded', 'string'])
+  const childRun = run1?.outputs?.runId ? await runOf(run1.outputs.runId) : null
+  check('…the child run is the Child review workflow, started by the parent', [childRun?.workflowId ?? null, childRun?.trigger?.by ?? null, childRun?.startedByRun?.runId ?? null], [savedChild.id, 'workflow', parentRunId])
+  const childOut = childRun?.steps.find((s) => s.nodeId === 'sh')?.outputs?.stdout ?? ''
+  check("…and its command got the parent's input", String(childOut).includes(`reviewing ${subMain.branch ?? 'main'}`), true)
+  // A workflow naming itself: saved (create, then update with its id), the problem answers and it is stored off
+  const selfDraft = (id) => ({
+    ...(id ? { id } : {}),
+    name: 'Starts itself', enabled: true, inputs: [],
+    nodes: [wfNode('trigger', 'trigger.manual', 0, { allowNoWorktree: true }), wfNode('run1', 'action.runWorkflow', 280, { workflowId: id ?? savedChild.id, inputs: {}, wait: false, timeoutMinutes: 2 }), wfNode('end', 'logic.end', 560)],
+    edges: [wfEdge('trigger', 'next', 'run1'), wfEdge('run1', 'next', 'end')],
+    settings: { concurrency: 'skip' }
+  })
+  const selfFirst = await sdk.request('workflow.save', { projectId, workflow: selfDraft(null) })
+  const selfSaved = await sdk.request('workflow.save', { projectId, workflow: selfDraft(selfFirst.id) })
+  check('a workflow that starts itself saves with a problem', selfSaved.problems.filter((p) => p.severity === 'error').map((p) => [p.nodeId, p.message]), [['run1', "a workflow can't start itself"]])
+  check('…and is stored off', (await project()).workflows.find((w) => w.id === selfFirst.id)?.enabled ?? null, false)
+  // The desktop: the parent's run links to the child's, and the child's head says who started it
+  await panel.locator(`.workflow-row[data-workflow="${savedParent.id}"] .ld-row-main`).click()
+  await panel.locator('.wf-mode button[data-mode="runs"]').click()
+  await panel.locator(`.workflow-runs .workflow-run-open[data-run="${parentRunId}"]`).click()
+  // Run workflow's record: unfold it if it is folded (a succeeded step that isn't the run's last starts folded)
+  const run1Record = panel.locator('.workflow-run-step[data-node="run1"]:visible')
+  await run1Record.waitFor()
+  if (!(await run1Record.locator('> details').evaluate((d) => d.open))) await run1Record.locator('summary.workflow-step-head').click()
+  const openChild = run1Record.locator('button:has-text("Open the Child review run")')
+  check('the parent run shows a button to the child run', await until(() => openChild.isVisible(), true), true)
+  await openChild.click()
+  check("the child run's head says it was started by the parent workflow", await until(() => panel.locator('.workflow-run-head .workflow-run-by').textContent().catch(() => null), 'Started by Hand off (workflow)'), 'Started by Hand off (workflow)')
+  const openParent = panel.locator('.workflow-run-parent:visible')
+  check('…and links back to the parent run', await until(() => openParent.textContent().catch(() => null), 'Open the Hand off run that started it'), 'Open the Hand off run that started it')
+  await openParent.click()
+  check('…which opens the parent run again', await until(() => panel.locator('.workflow-runs .workflow-run-open[aria-current="true"]').getAttribute('data-run').catch(() => null), parentRunId), parentRunId)
+  // ---- 12. Stack slots: a project limit of one dev stack, a second run waits in line, a run's end stops its stack ------
+  if (process.platform !== 'win32') {
+    check('the server offers stack limits', sdk.welcome?.capabilities.includes('stackLimit') ?? null, true)
+    // A stub stack.sh committed to the repo (so each worktree has it): `up` stays up, `down` returns at once
+    mkdirSync(join(repo, 'docker', 'stack'), { recursive: true })
+    writeFileSync(join(repo, 'docker', 'stack', 'stack.sh'), '#!/bin/bash\ncase "$1" in\n  up) exec sleep 600;;\n  down|destroy) exit 0;;\nesac\n', { mode: 0o755 })
+    git('-C', repo, 'add', 'docker/stack/stack.sh')
+    git('-C', repo, '-c', 'user.name=c', '-c', 'user.email=c@c', 'commit', '-q', '-m', 'stub stack')
+    for (const name of ['stack-a', 'stack-b']) git('-C', repo, 'worktree', 'add', '-q', '-b', name, join(serverHome, 'repos', name))
+    const idOf = async (name) => {
+      await until(async () => Boolean((await project()).repositories[0].worktrees.find((w) => w.branch === name)), true, 20_000)
+      return (await project()).repositories[0].worktrees.find((w) => w.branch === name)?.id
+    }
+    const stackA = await idOf('stack-a')
+    const stackB = await idOf('stack-b')
+    await sdk.request('project.updateSettings', { projectId, settings: { maxRunningStacks: 1 } })
+    check('stack.usage starts at none running, limit 1', await sdk.request('stack.usage', { projectId }), { running: 0, max: 1 })
+    const stackDraft = {
+      name: 'Stack slot',
+      enabled: true,
+      inputs: [],
+      nodes: [
+        wfNode('trigger', 'trigger.manual', 0),
+        wfNode('stack', 'action.startStack', 280, { waitUntilRunning: false, timeoutMinutes: 5 }),
+        wfNode('ask', 'decide.request', 560, { question: 'Done with the stack?', options: [{ key: 'done', label: 'Done' }, { key: 'keep', label: 'Keep it' }] }),
+        wfNode('end', 'logic.end', 840)
+      ],
+      edges: [wfEdge('trigger', 'next', 'stack'), wfEdge('stack', 'next', 'ask'), wfEdge('ask', 'done', 'end'), wfEdge('ask', 'keep', 'end')],
+      settings: { concurrency: 'parallel' }
+    }
+    const savedStack = await sdk.request('workflow.save', { projectId, workflow: stackDraft })
+    check('the stack workflow saves with no problems', savedStack.problems, [])
+    const stackRunOf = async (runId) => (await sdk.request('workflowRun.get', { projectId, runId })).run
+    const stackWaitOf = async (runId) => {
+      const w = (await stackRunOf(runId)).wait
+      return w?.kind === 'decision' ? ['decision'] : [w?.kind ?? null, w?.position ?? null, w?.running ?? null, w?.max ?? null]
+    }
+    // The stub `up` processes (sleep 600) as the server's pid files name them, noted while they live
+    const upPids = new Set()
+    const noteUpPids = () => {
+      const dir = join(data, 'stacks')
+      if (existsSync(dir)) for (const n of readdirSync(dir).filter((f) => f.endsWith('.pid'))) upPids.add(Number(readFileSync(join(dir, n), 'utf8')))
+    }
+    const { runId: stackRunA } = await sdk.request('workflow.run', { projectId, workflowId: savedStack.id, worktreeId: stackA, inputs: {} })
+    check('run A starts its stack and waits on its decision', await until(() => stackWaitOf(stackRunA), ['decision'], 30_000), ['decision'])
+    noteUpPids()
+    check('…the project has 1 of 1 stacks running', await sdk.request('stack.usage', { projectId }), { running: 1, max: 1 })
+    const { runId: stackRunB } = await sdk.request('workflow.run', { projectId, workflowId: savedStack.id, worktreeId: stackB, inputs: {} })
+    check('run B waits for a stack slot, first in line, with the usage', await until(() => stackWaitOf(stackRunB), ['stackSlot', 1, 1, 1], 30_000), ['stackSlot', 1, 1, 1])
+    const askedA = (await stackRunOf(stackRunA)).steps.findLastIndex((s) => s.status === 'waiting')
+    await sdk.request('workflowRun.answer', { projectId, runId: stackRunA, nodeId: 'ask', step: askedA, key: 'done' })
+    check('run A ends and notes that it stopped its stack', await until(async () => {
+      const r = await stackRunOf(stackRunA)
+      return [r.status, (r.notes ?? []).some((n) => n.startsWith('Stopped the dev stack of stack-a'))]
+    }, ['succeeded', true], 30_000), ['succeeded', true])
+    // B wakes on A's stop, or at the engine's next 10 s poll
+    check('run B takes the slot and waits on its decision', await until(() => stackWaitOf(stackRunB), ['decision'], 30_000), ['decision'])
+    noteUpPids()
+    check('…the project is again 1 of 1', await sdk.request('stack.usage', { projectId }), { running: 1, max: 1 })
+    await sdk.request('workflowRun.cancel', { projectId, runId: stackRunB })
+    check('run B cancelled: its stack is stopped and the slot is free', await until(async () => (await sdk.request('stack.usage', { projectId })).running, 0, 30_000), 0)
+    check('…with a note, and its stack removed from the run', await until(async () => {
+      const r = await stackRunOf(stackRunB)
+      return [r.status, (r.notes ?? []).some((n) => n.startsWith('Stopped the dev stack of stack-b')), r.stacks ?? null]
+    }, ['cancelled', true, null], 30_000), ['cancelled', true, null])
+    // Every `up` the server started is gone once stack.down ran
+    const aliveNow = (pid) => {
+      try {
+        process.kill(pid, 0)
+        return true
+      } catch {
+        return false
+      }
+    }
+    check('no stub stack `up` is left running', [upPids.size, await until(async () => [...upPids].filter(aliveNow).length, 0, 15_000)], [2, 0])
+  }
 
   check('no page errors', pageErrors, [])
   check('no error dialogs', (await app.evaluate(() => globalThis.__dialogs)).filter((d) => d.type === 'error'), [])

@@ -10,6 +10,8 @@ import {
   SKIPPED_ERROR,
   TRIGGER_LABELS,
   automationRowLine,
+  automationRunGoing,
+  automationWorkflowLabel,
   automationState,
   lastRunLabel,
   missedBanner,
@@ -32,7 +34,7 @@ interface Props {
 const NONE: Automation[] = []
 
 const HOW_RUNS_WORK =
-  "Each automation has one run console, in its detail here: every run starts it afresh with the prompt, and a run is skipped while the last is still working."
+  "Each automation has one run console, in its detail here: every run starts it afresh with the prompt, and a run is skipped while the last is still working. One that runs a workflow starts a run of it instead, shown on the Workflows page."
 
 /** A state mark's meaning, for a screen reader. */
 const STATE_WORDS: Record<AutomationState, string> = {
@@ -128,13 +130,52 @@ interface DetailProps {
   onEdit: () => void
 }
 
-/** One automation in full: when it runs, how the last run went, its prompt and its history. */
+/** A workflow automation's workflow: what each run starts, on which branch, with which inputs */
+function WorkflowSection({ a }: { a: Automation }): React.JSX.Element {
+  const workflows = useAppStore((s) => s.project?.workflows)
+  const w = workflows?.find((x) => x.id === a.workflow?.workflowId)
+  const inputs = Object.entries(a.workflow?.inputs ?? {})
+  return (
+    <section className="automation-section" aria-label="Workflow">
+      <h4>
+        Workflow <span className="muted">Each run starts a run of it.</span>
+      </h4>
+      <p className="automation-workflow">
+        {w ? (
+          <button className="link-button" onClick={() => useAppStore.getState().showWorkflow(w.id)}>
+            {w.name}
+          </button>
+        ) : (
+          <span className="error-text">Its workflow was deleted: its runs fail until another is chosen.</span>
+        )}
+        {a.workflow?.worktree && <span className="muted"> on {a.workflow.worktree.branch}</span>}
+      </p>
+      {inputs.length > 0 && (
+        <dl className="automation-workflow-inputs">
+          {inputs.map(([key, value]) => (
+            <div key={key}>
+              <dt>{w?.inputs.find((i) => i.key === key)?.label ?? key}</dt>
+              <dd>{typeof value === 'boolean' ? (value ? 'Yes' : 'No') : String(value)}</dd>
+            </div>
+          ))}
+        </dl>
+      )}
+    </section>
+  )
+}
+
+/** One automation in full: when it runs, how the last run went, its prompt (or workflow) and its history. */
 function AutomationDetail({ a, state, now, offline, terminals, visible, onRun, onEdit }: DetailProps): React.JSX.Element {
   const next = nextRunFact(a, now)
   const catalog = useAgentCatalog()
+  const workflows = useAppStore((s) => s.project?.workflows)
   const openable = openableRun(a, terminals)
   const runTab = runTabOf(a.id, terminals)
-  const running = state === 'running'
+  // A workflow automation's Run now is refused, or queued, by its workflow's own concurrency setting
+  const running = state === 'running' && !a.workflow
+  const showRun = (runId: string): void => {
+    if (a.workflow) useAppStore.getState().showWorkflow(a.workflow.workflowId, runId)
+  }
   return (
     <>
       <div className="automation-detail-head">
@@ -168,21 +209,40 @@ function AutomationDetail({ a, state, now, offline, terminals, visible, onRun, o
               Show console
             </button>
           )}
+          {a.workflow && a.history[0]?.workflowRunId && (
+            <button className="link-button" onClick={() => showRun(a.history[0].workflowRunId!)}>
+              Show run
+            </button>
+          )}
         </div>
-        <div className="automation-fact">
-          <span className="muted">Agent</span>
-          <strong>{a.llm ? describeAgent(a.llm, catalog) : "The project's Global agent"}</strong>
-          <AgentNote llm={a.llm} />
-        </div>
+        {a.workflow ? (
+          <div className="automation-fact">
+            <span className="muted">Runs</span>
+            <strong>{automationWorkflowLabel(a, workflows)}</strong>
+          </div>
+        ) : (
+          <div className="automation-fact">
+            <span className="muted">Agent</span>
+            <strong>{a.llm ? describeAgent(a.llm, catalog) : "The project's Global agent"}</strong>
+            <AgentNote llm={a.llm} />
+          </div>
+        )}
       </div>
-      <RunConsole a={a} runTab={runTab} visible={visible} />
-      <section className="automation-section" aria-label="Prompt">
-        <h4>Prompt</h4>
-        <p className="automation-prompt">{a.prompt}</p>
-      </section>
+      {a.workflow ? (
+        <WorkflowSection a={a} />
+      ) : (
+        <>
+          <RunConsole a={a} runTab={runTab} visible={visible} />
+          <section className="automation-section" aria-label="Prompt">
+            <h4>Prompt</h4>
+            <p className="automation-prompt">{a.prompt}</p>
+          </section>
+        </>
+      )}
       <section className="automation-section" aria-label="History">
         <h4>
-          History <span className="muted">The last 20 runs. Only the newest run&apos;s output is kept, in the console.</span>
+          History{' '}
+          <span className="muted">{a.workflow ? 'The last 20 runs, each a run of the workflow.' : "The last 20 runs. Only the newest run's output is kept, in the console."}</span>
         </h4>
         {a.history.length === 0 ? (
           <p className="muted">No runs yet.</p>
@@ -204,6 +264,14 @@ function AutomationDetail({ a, state, now, offline, terminals, visible, onRun, o
                     {r.outcome === 'ran' ? (
                       <td>
                         Ran
+                        {r.workflowRunId && a.workflow && (
+                          <>
+                            {' · '}
+                            <button className="link-button" onClick={() => showRun(r.workflowRunId!)}>
+                              Show run
+                            </button>
+                          </>
+                        )}
                         {openable?.index === i && (
                           <>
                             {' · '}
@@ -238,6 +306,7 @@ export function AutomationsPanel({ visible }: Props): React.JSX.Element {
   const automations = useAppStore((s) => s.project?.automations ?? NONE)
   const terminals = useAppStore((s) => s.terminals)
   const decisions = useAppStore((s) => s.decisions)
+  const activeRuns = useAppStore((s) => s.project?.workflowRuns)
   const offline = useAppStore((s) => s.serverOffline)
   const [editing, setEditing] = useState<string | 'new' | null>(null)
   // In the store: a reveal (a notification, focus_session) picks the automation whose run console it shows.
@@ -255,6 +324,8 @@ export function AutomationsPanel({ visible }: Props): React.JSX.Element {
 
   const rows = sortAutomations(automations)
   const running = runningAutomations(terminals)
+  // A workflow automation runs while its newest workflow run goes
+  for (const a of automations) if (automationRunGoing(a, activeRuns)) running.add(a.id)
   const selected = rows.find((a) => a.id === chosen) ?? rows[0]
   const pane = useListDetail({ hasSelection: selected !== undefined || editing === 'new', scroller: '.automations-panel', selectedRow: '.ld-row.selected .ld-row-main' })
   // Shown from elsewhere (a notification, Run now, focus_session): a narrow page shows the detail, with its console.
@@ -284,7 +355,14 @@ export function AutomationsPanel({ visible }: Props): React.JSX.Element {
     return act(() => getBackend().automations.save({ id: a.id, name: a.name, prompt: a.prompt, schedule: a.schedule, enabled: !a.enabled, llm: a.llm ?? null }))
   }
   // A busy run tab (its last run still working) refuses with CONFLICT: the run is skipped.
-  const runNow = (a: Automation): Promise<void> => act(async () => showConsole(a.id, await getBackend().automations.runNow(a.id)), runNowError)
+  const runNow = (a: Automation): Promise<void> =>
+    act(async () => {
+      const started = await getBackend().automations.runNow(a.id)
+      // A workflow automation's run is on the Workflows page
+      if ('workflowRunId' in started) {
+        if (a.workflow) useAppStore.getState().showWorkflow(a.workflow.workflowId, started.workflowRunId)
+      } else showConsole(a.id, started.sessionId)
+    }, runNowError)
 
   const choose = (id: string): void => {
     setChosen(id)
@@ -363,7 +441,7 @@ export function AutomationsPanel({ visible }: Props): React.JSX.Element {
       {error && <div className="error">{error}</div>}
       {empty ? (
         <div className="automations-empty">
-          <strong>Send a prompt to an agent on a schedule</strong>
+          <strong>Send a prompt to an agent, or run a workflow, on a schedule</strong>
           <span className="muted">{HOW_RUNS_WORK}</span>
           <button className="primary primary-action" disabled={offline} onClick={() => startEditing('new')}>
             New automation

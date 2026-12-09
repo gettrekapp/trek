@@ -30,6 +30,12 @@ export type FeatureName =
   | 'workflowReviewLoops'
   | 'workflowReadTicket'
   | 'workflowStepApproval'
+  | 'workflowSessionReuse'
+  | 'automationWorkflows'
+  | 'workflowBoard'
+  | 'workflowTicketAssignee'
+  | 'workflowSubruns'
+  | 'stackLimit'
   | 'history'
   | 'projectHistory'
   | 'mcpTools'
@@ -37,6 +43,7 @@ export type FeatureName =
   | 'globalPanel'
   | 'prResolve'
   | 'agentUsage'
+  | 'worker'
 
 export type BackendFeatures = Readonly<Record<FeatureName, boolean>>
 
@@ -69,13 +76,20 @@ export const FEATURE_NAMES: readonly FeatureName[] = [
   'workflowReviewLoops',
   'workflowReadTicket',
   'workflowStepApproval',
+  'workflowSessionReuse',
+  'automationWorkflows',
+  'workflowBoard',
+  'workflowTicketAssignee',
+  'workflowSubruns',
+  'stackLimit',
   'history',
   'projectHistory',
   'mcpTools',
   'settingsEdit',
   'globalPanel',
   'prResolve',
-  'agentUsage'
+  'agentUsage',
+  'worker'
 ]
 
 /** An empty window: no project, so nothing to do. */
@@ -105,12 +119,17 @@ export const NO_FEATURES: BackendFeatures = Object.fromEntries(FEATURE_NAMES.map
  * - Start agents, and picking one of its agents in a later step, need `workflowAgents` (W7a): an older server refuses the kind.
  * - Work through findings needs `workflowFindings` (W7b): an older server refuses the kind and has no findings.
  * - Read ticket needs `workflowReadTicket`: an older server refuses the kind.
+ * - Reuse on Start agent / Start agents and the Close sessions step need `workflowSessionReuse`: an older server refuses the kind and ignores the fields.
+ * - The edit canvas's notes and frames need `workflowBoard`: an older server drops them on save, so the canvas
+ *   offers none and its saves send none.
+ * - Set ticket assignee needs `workflowTicketAssignee` (and `workflowWrites`): an older server refuses the kind.
  * - workflowExtras: a quick button into an open Global tab and the ticket trigger for any ticket (W7c): an older server
  *   refuses `where: 'globalTab'` and `scope: 'any'`, and has no `workflow.ticketSearchProviders`.
  * - The History tab needs `history`: an older server records nothing.
  * - The History page needs `projectHistory`: an older server keeps branch history only.
  * - The quick button editor's MCP tool list needs `mcpTools`: an older server has no `mcpTools.list`.
  * - The Settings Usage tab needs `agentUsage`: an older server has no `agents.usage`.
+ * - Worker servers (Settings → Servers, the Server picker) need `worker`: an older server has no `project.attachWorker`.
  * - Asking the server for a pull request's head branch (Add Worktree) needs `prResolve`: an older
  *   server has no `pr.resolve`, and the worktree falls back to `pr/<n>`.
  * - Settings are edited on the server (every v2 server has
@@ -126,6 +145,7 @@ export const NO_FEATURES: BackendFeatures = Object.fromEntries(FEATURE_NAMES.map
  * - Docker and stacks run on the server's machine (5a): each needs its
  *   capability, on any server. The Colima environments are the `env` plugin's
  *   since plugins E3 (its presence, not a feature).
+ * - The dev stack limit and the Start/Stop stack steps need `stackLimit`: an older server has no `stack.usage` and refuses the kinds.
  * - Reveal and Open in VS Code open things on this machine at the project's
  *   paths: only the Local server's paths are on this disk (`MACHINE_FEATURES`).
  */
@@ -158,13 +178,20 @@ export const V2_FEATURES: BackendFeatures = {
   workflowReviewLoops: true,
   workflowReadTicket: true,
   workflowStepApproval: true,
+  workflowSessionReuse: true,
+  automationWorkflows: true,
+  workflowBoard: true,
+  workflowTicketAssignee: true,
+  workflowSubruns: true,
+  stackLimit: true,
   history: true,
   projectHistory: true,
   mcpTools: true,
   settingsEdit: true,
   globalPanel: true,
   prResolve: true,
-  agentUsage: true
+  agentUsage: true,
+  worker: true
 }
 
 /**
@@ -201,11 +228,18 @@ const CAPABILITY_FOR: Partial<Record<FeatureName, string>> = {
   workflowReviewLoops: 'workflowReviewLoops',
   workflowReadTicket: 'workflowReadTicket',
   workflowStepApproval: 'workflowStepApproval',
+  workflowSessionReuse: 'workflowSessionReuse',
+  automationWorkflows: 'automationWorkflows',
+  workflowBoard: 'workflowBoard',
+  workflowTicketAssignee: 'workflowTicketAssignee',
+  workflowSubruns: 'workflowSubruns',
+  stackLimit: 'stackLimit',
   history: 'history',
   projectHistory: 'projectHistory',
   mcpTools: 'mcpTools',
   prResolve: 'prResolve',
-  agentUsage: 'agentUsage'
+  agentUsage: 'agentUsage',
+  worker: 'worker'
 }
 
 /**

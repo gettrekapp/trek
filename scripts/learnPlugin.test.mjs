@@ -1,0 +1,185 @@
+// scripts/learnPlugin.test.mjs — the learn plugin's server half: learn.* handlers, its four MCP tools (only a
+// running Learn session writes), registration after github, the bot's tiers for its tools, and its tools
+// listed over trek-dev only in projects where it is on (it is off by default).
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { learnServerPlugin } from '../plugins/learn/server/index.ts'
+import { BUILTIN_SERVER_PLUGINS } from '../plugins/builtin.server.ts'
+import { NEVER_TOOLS } from '../src/host/bot/policy.ts'
+import { pluginError } from '../src/shared/plugins/server.ts'
+import { createPluginRegistry } from '../server/src/plugins/registry.ts'
+import { mcpContext } from '../server/src/plugins/mcp.ts'
+import { handleMcpBody } from '../server/src/mcp/protocol.ts'
+import { MCP_TOOLS } from '../server/src/mcp/tools.ts'
+import { isCoreMethod } from '../server/src/v2.ts'
+
+const tempDir = (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'learn-plugin-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  return dir
+}
+
+// A fake host for setup() (campsitePlugin.test.mjs style), with the session methods.
+function fakeHost(dir, { enabled = true, sessionOf, startGlobalSession, emitted = [] } = {}) {
+  writeFileSync(join(dir, 't1.jsonl'), 'raw')
+  return {
+    id: 'learn',
+    dataFile: (n) => join(dir, n),
+    isEnabled: () => enabled,
+    emit: (projectId, event, payload) => (emitted.push([projectId, event, payload]), 0),
+    onActivity: () => () => {},
+    session: sessionOf ?? ((_p, t) => ({ sessionId: t, global: true, worktreeId: null })),
+    worktree: (_p, id) => ({ id, repoId: 'r1', repoPath: '/repo', path: '/wt', branch: 'feat/x', present: true }),
+    worktreeSessions: () => [{ terminalId: 't1', agentSessionId: 't1', provider: 'claude', title: 'One', startedAt: null, live: true }],
+    agentTranscript: async () => ({ provider: 'claude', file: join(dir, 't1.jsonl'), digest: (t) => t }),
+    startGlobalSession: startGlobalSession ?? (() => ({ terminalId: 'learn-1' })),
+    log: { info() {}, warn() {} }
+  }
+}
+const setup = (t, host) => {
+  const instance = learnServerPlugin.setup(host)
+  t.after(() => instance.dispose?.())
+  return instance
+}
+const call = (instance, name, args, projectId = 'p1') => instance.mcpTools.find((tool) => tool.definition.name === name).call(args, { projectId })
+
+test('tools: only the Learn session writes; reads find what it wrote; finish marks learned', async (t) => {
+  const emitted = []
+  const instance = setup(t, fakeHost(tempDir(t), { emitted }))
+  assert.deepEqual(instance.mcpTools.map((tool) => tool.definition.name).sort(), ['finish_learning', 'get_knowledge', 'save_knowledge', 'search_knowledge'])
+  assert.match(instance.mcpInstructions, /search_knowledge/)
+  await assert.rejects(async () => call(instance, 'save_knowledge', { terminalId: 'other', kind: 'decision', title: 'T', body: 'B' }), (e) => e.code === 'BAD_REQUEST' && /Learn session/.test(e.message))
+  await assert.rejects(async () => call(instance, 'finish_learning', { terminalId: 'other', summary: 'x' }), (e) => e.code === 'BAD_REQUEST' && /Learn session/.test(e.message))
+  const started = await instance.handlers.start({ projectId: 'p1', worktreeId: 'w1' }, { projectId: 'p1', caller: '' })
+  assert.equal(started.started, true)
+  const saved = await call(instance, 'save_knowledge', { terminalId: 'learn-1', kind: 'decision', title: 'Use sqlite', body: 'One binary.', tags: ['db'], paths: ['src/db.ts'] })
+  assert.equal(saved.created, true)
+  assert.deepEqual(emitted.at(-1), ['p1', 'changed', { projectId: 'p1' }], 'save_knowledge tells open windows')
+  const before = emitted.length
+  // An update by the same pass counts once, by its latest kind
+  await call(instance, 'save_knowledge', { terminalId: 'learn-1', id: saved.id, kind: 'decision', title: 'Use sqlite', body: 'One binary, no daemon.' })
+  // A Learn session can't set an entry's status itself
+  await call(instance, 'save_knowledge', { terminalId: 'learn-1', id: saved.id, kind: 'decision', title: 'Use sqlite', body: 'One binary, no daemon.', status: 'superseded' })
+  assert.equal(emitted.length, before + 2, 'each save_knowledge emits changed')
+  const found = await call(instance, 'search_knowledge', { query: 'sqlite' })
+  assert.deepEqual(found.map((r) => r.id), [saved.id])
+  await assert.rejects(async () => call(instance, 'search_knowledge', { query: 'x', kind: 'idea' }), (e) => e.code === 'BAD_REQUEST')
+  const got = await call(instance, 'get_knowledge', { id: saved.id })
+  assert.deepEqual([got.title, got.status, got.tags, got.sources[0].sessionId, got.sources[0].branch], ['Use sqlite', 'active', ['db'], 't1', 'feat/x'])
+  await assert.rejects(async () => call(instance, 'get_knowledge', { id: 'nope' }), (e) => e.code === 'NOT_FOUND')
+  assert.deepEqual(await call(instance, 'finish_learning', { terminalId: 'learn-1', summary: 'ok' }), { decisions: 1, conventions: 0, sessions: 1 })
+  const again = await instance.handlers.start({ projectId: 'p1', worktreeId: 'w1' }, { projectId: 'p1', caller: '' })
+  assert.deepEqual(again, { started: false, reason: 'nothing-new', skipped: [] })
+})
+
+test('get_knowledge names the entry that superseded it', async (t) => {
+  const instance = setup(t, fakeHost(tempDir(t)))
+  const ctx = { projectId: 'p1', caller: '' }
+  const old = await instance.handlers.save({ projectId: 'p1', entry: { kind: 'decision', title: 'Use npm', body: 'B' } }, ctx)
+  await instance.handlers.start({ projectId: 'p1', worktreeId: 'w1' }, ctx)
+  const replaced = await call(instance, 'save_knowledge', { terminalId: 'learn-1', supersedes: old.id, kind: 'decision', title: 'Use pnpm', body: 'Faster.' })
+  const got = await call(instance, 'get_knowledge', { id: old.id })
+  assert.deepEqual([got.status, got.supersededBy, got.supersededByTitle], ['superseded', replaced.id, 'Use pnpm'])
+})
+
+test('handlers: list/get/save/delete/status/forget; off in the project is refused', async (t) => {
+  const emitted = []
+  const instance = setup(t, fakeHost(tempDir(t), { emitted }))
+  const ctx = { projectId: 'p1', caller: '' }
+  const { id } = await instance.handlers.save({ projectId: 'p1', entry: { kind: 'convention', title: 'No docker', body: 'In tests.', tags: ['tests', 'ci'] } }, ctx)
+  assert.deepEqual((await instance.handlers.list({ projectId: 'p1' }, ctx)).entries.map((e) => e.id), [id])
+  assert.deepEqual((await instance.handlers.list({ projectId: 'p1', query: 'docker' }, ctx)).entries.map((e) => e.id), [id])
+  assert.deepEqual((await instance.handlers.list({ projectId: 'p1', kind: 'decision' }, ctx)).entries, [])
+  await assert.rejects(async () => instance.handlers.list({ projectId: 'p1', kind: 'idea' }, ctx), (e) => e.code === 'BAD_REQUEST' && /kind/.test(e.message))
+  assert.deepEqual((await instance.handlers.list({ projectId: 'p1', tag: 'CI' }, ctx)).entries.map((e) => e.id), [id])
+  assert.equal((await instance.handlers.get({ projectId: 'p1', id }, ctx)).title, 'No docker')
+  // The Settings view's save replaces the lists (a tag can be removed)
+  await instance.handlers.save({ projectId: 'p1', entry: { id, kind: 'convention', title: 'No docker', body: 'In tests.', tags: ['tests'] } }, ctx)
+  assert.deepEqual((await instance.handlers.get({ projectId: 'p1', id }, ctx)).tags, ['tests'])
+  await assert.rejects(async () => instance.handlers.get({ projectId: 'p1', id: 'nope' }, ctx), (e) => e.code === 'NOT_FOUND')
+  await assert.rejects(async () => instance.handlers.save({ projectId: 'p1', entry: { kind: 'idea', title: 'T', body: 'B' } }, ctx), (e) => e.code === 'BAD_REQUEST')
+  assert.deepEqual(await instance.handlers.status({ projectId: 'p1' }, ctx), { running: [] })
+  await instance.handlers.delete({ projectId: 'p1', id }, ctx)
+  assert.deepEqual((await instance.handlers.list({ projectId: 'p1' }, ctx)).entries, [])
+  await instance.handlers.start({ projectId: 'p1', worktreeId: 'w1' }, ctx)
+  assert.deepEqual(await instance.handlers.status({ projectId: 'p1' }, ctx), { running: [{ worktreeId: 'w1', terminalId: 'learn-1' }] })
+  // forget counts the worktree's sessions it actually un-learned: t1 is not learned yet
+  assert.deepEqual(await instance.handlers.forget({ projectId: 'p1', worktreeId: 'w1' }, ctx), { forgotten: 0 })
+  await call(instance, 'finish_learning', { terminalId: 'learn-1', summary: 'ok' })
+  const n = emitted.length
+  assert.deepEqual(await instance.handlers.forget({ projectId: 'p1', worktreeId: 'w1' }, ctx), { forgotten: 1 })
+  assert.deepEqual(emitted.slice(n), [['p1', 'changed', { projectId: 'p1' }]], 'forget tells open windows')
+  assert.equal((await instance.handlers.start({ projectId: 'p1', worktreeId: 'w1' }, ctx)).started, true, 'forgotten sessions can be learned again')
+  await assert.rejects(async () => instance.handlers.start({ projectId: 'p1' }, ctx), (e) => e.code === 'BAD_REQUEST' && /worktreeId/.test(e.message))
+  const off = setup(t, fakeHost(tempDir(t), { enabled: false }))
+  await assert.rejects(async () => off.handlers.list({ projectId: 'p1' }, ctx), (e) => e.code === 'BAD_REQUEST' && /off/.test(e.message))
+})
+
+test('learn.list with a query returns up to 200 matches; search_knowledge stays at 50', async (t) => {
+  const instance = setup(t, fakeHost(tempDir(t)))
+  const ctx = { projectId: 'p1', caller: '' }
+  for (let i = 0; i < 210; i++) await instance.handlers.save({ projectId: 'p1', entry: { kind: 'decision', title: `sqlite ${i}`, body: 'B' } }, ctx)
+  assert.equal((await instance.handlers.list({ projectId: 'p1', query: 'sqlite' }, ctx)).entries.length, 200)
+  assert.equal((await call(instance, 'search_knowledge', { query: 'sqlite', limit: 500 })).length, 50)
+})
+
+test("learn.start: a server that can't start sessions is a TOOL_ERROR, not NOT_CONFIGURED", async (t) => {
+  const instance = setup(t, fakeHost(tempDir(t), { startGlobalSession: () => { throw pluginError('NOT_CONFIGURED', 'This server runs no sessions') } }))
+  await assert.rejects(
+    async () => instance.handlers.start({ projectId: 'p1', worktreeId: 'w1' }, { projectId: 'p1', caller: '' }),
+    (e) => e.code === 'TOOL_ERROR' && e.message === "This server can't start sessions: This server runs no sessions"
+  )
+  // Other errors pass through as they are
+  const busy = setup(t, fakeHost(tempDir(t), { startGlobalSession: () => { throw pluginError('CONFLICT', 'busy') } }))
+  await assert.rejects(async () => busy.handlers.start({ projectId: 'p1', worktreeId: 'w1' }, { projectId: 'p1', caller: '' }), (e) => e.code === 'CONFLICT')
+})
+
+test('learn.start: runs the transcripts\' agent with the pass\'s digest folder and the worktree as extra folders; no MCP agent is a TOOL_ERROR', async (t) => {
+  const dir = tempDir(t)
+  const calls = []
+  const instance = setup(t, fakeHost(dir, { startGlobalSession: (_p, p) => { calls.push(p); return { terminalId: 'learn-1' } } }))
+  await instance.handlers.start({ projectId: 'p1', worktreeId: 'w1' }, { projectId: 'p1', caller: '' })
+  assert.equal(calls[0].provider, 'claude')
+  assert.equal(calls[0].addDirs.length, 2)
+  assert.ok(calls[0].addDirs[0].startsWith(join(dir, 'digests', 'p1')) && calls[0].addDirs[0] !== join(dir, 'digests', 'p1'), calls[0].addDirs[0])
+  assert.equal(calls[0].addDirs[1], '/wt')
+  const noMcp = setup(t, fakeHost(tempDir(t), { startGlobalSession: () => { throw pluginError('TOOL_ERROR', "No agent with Trek's MCP tools is on in this project") } }))
+  await assert.rejects(async () => noMcp.handlers.start({ projectId: 'p1', worktreeId: 'w1' }, { projectId: 'p1', caller: '' }), (e) => e.code === 'TOOL_ERROR' && /MCP/.test(e.message))
+})
+
+test('registered right after github; bot: writes never', () => {
+  const ids = BUILTIN_SERVER_PLUGINS.map((p) => p.manifest.id)
+  assert.equal(ids.indexOf('learn'), ids.indexOf('github') + 1)
+  assert.ok(NEVER_TOOLS.has('save_knowledge') && NEVER_TOOLS.has('finish_learning'))
+})
+
+test('learn MCP: its tools are listed over trek-dev only where Learn is on (off by default)', async (t) => {
+  const dir = tempDir(t)
+  const project = (id, plugins) => ({ id, name: id, settings: plugins ? { plugins } : {}, globalSessions: [], repositories: [{ id: 'r', path: '/r', worktrees: [{ id: 'w', path: '/r', branch: 'main', sessions: [] }] }] })
+  const projects = { on: project('on', { learn: { enabled: true } }), off: project('off') }
+  const registry = createPluginRegistry({
+    plugins: [learnServerPlugin],
+    secretsFile: join(dir, 'secrets.json'),
+    dataDir: join(dir, 'data'),
+    hub: { emit: () => 1, eventSubscriberCount: () => 1 },
+    projects: { require: (id) => { if (!Object.hasOwn(projects, id)) throw Object.assign(new Error(`No project with id "${id}"`), { code: 'NOT_FOUND' }); return projects[id] }, all: () => Object.values(projects) },
+    isCoreMethod,
+    coreToolNames: MCP_TOOLS.map((tool) => tool.name),
+    env: {},
+    warn: () => {}
+  })
+  t.after(() => registry.dispose())
+  const core = async (name) => `core ${name}`
+  const mcp = (projectId) => ({ serverVersion: 'test', ...mcpContext(projectId, core, registry, MCP_TOOLS) })
+  const rpc = async (projectId, method, params) => (await handleMcpBody(JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }), mcp(projectId))).json.result
+  const names = async (projectId) => (await rpc(projectId, 'tools/list', {})).tools.map((tool) => tool.name)
+  const learnTools = ['search_knowledge', 'get_knowledge', 'save_knowledge', 'finish_learning']
+  assert.deepEqual((await names('on')).filter((n) => learnTools.includes(n)).sort(), [...learnTools].sort())
+  assert.equal((await names('off')).some((n) => learnTools.includes(n)), false)
+  assert.match((await rpc('on', 'initialize', {})).instructions, /search_knowledge/)
+  const searched = await rpc('on', 'tools/call', { name: 'search_knowledge', arguments: { query: 'sqlite' } })
+  assert.deepEqual(searched, { content: [{ type: 'text', text: JSON.stringify([], null, 2) }], isError: false })
+})

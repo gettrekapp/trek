@@ -1,10 +1,11 @@
 // Workflow graph validation (PROTOCOL.md, "Workflows"): the structure, the loops, and each node's
 // expressions against the properties guaranteed to reach it. Shared by the server (save, run) and
 // the canvas (problems strip, inspector autocomplete).
-import type { NodeKind, PrTriggerEvent, PropertyType, RunTriggerFields, TicketSearchProvider, Workflow, WorkflowNode, WorkflowProblem, WorkflowRefs } from '../model/workflows.ts'
-import { MAX_RUN_TICKET_ID, MAX_RUN_TICKET_TITLE, MAX_RUN_TICKET_URL, MAX_TICKET_STATUS } from '../model/workflows.ts'
+import type { NodeKind, PrTriggerEvent, PropertyType, RunTriggerFields, TicketSearchProvider, Workflow, WorkflowInput, WorkflowNode, WorkflowProblem, WorkflowRefs } from '../model/workflows.ts'
+import { CLOSE_SESSION_STEPS, MAX_RUN_TICKET_ID, MAX_RUN_TICKET_TITLE, MAX_RUN_TICKET_URL, MAX_TICKET_STATUS } from '../model/workflows.ts'
 import { T, baseScope, typeAt } from './properties.ts'
 import { checkExpr } from './expr.ts'
+import { runWorkflowTargetOf } from './subruns.ts'
 import { checkShellTemplate, checkTemplate } from './template.ts'
 import { NODE_DEFS, idList, isNodeKind, isObject, isTriggerKind, needsWorktreeOf, portsOf, prTriggerEvents, startAgentsEntries, startAgentsKeys, ticketScopeOf, ticketSearchFilter, ticketTriggerStatuses, triggerNeedsWorktree } from './registry.ts'
 import { templateInputs } from '../quickButtonTemplate.ts'
@@ -262,6 +263,16 @@ export function validateWorkflow(draft: Graph, refs?: WorkflowRefs): WorkflowPro
         }
       }
     }
+    // Close sessions: the steps whose sessions it closes ran before it on every path (succeeded or not)
+    if (n.kind === 'action.closeSessions' && Array.isArray(n.config.from)) {
+      for (const id of n.config.from) {
+        if (typeof id !== 'string' || id.trim() === '') continue
+        const from = a.nodes.get(id)
+        if (!from || !CLOSE_SESSION_STEPS.includes(from.kind) || !a.before.get(n.id)?.has(id)) {
+          problems.push(err(`Close sessions needs ${id} to be a Start agent, Start agents or Work through findings step that runs before it on every path`, n.id, { field: 'from' }))
+        }
+      }
+    }
     // W6b: a Return gives back what a Promote took: some Promote (any one) must run before it on every path, so
     // with every Promote taken out of the graph the trigger can't reach it. A Promote that failed and continued
     // still counts (the Return then fails at run time)
@@ -288,9 +299,23 @@ export function validateWorkflow(draft: Graph, refs?: WorkflowRefs): WorkflowPro
         problems.push(err(`needs a worktree: ${how} or add Create worktree before it`, n.id))
       }
     }
+    // Run workflow: a target that needs a worktree, from a step where the run may have none
+    if (n.kind === 'action.runWorkflow' && refs?.workflows) {
+      const target = refs.workflows.find((t) => t.id === n.config.workflowId)
+      const wt = scope.kind === 'object' ? scope.fields.worktree : undefined
+      if (target && target.trigger === 'trigger.manual' && target.needsWorktree && wt?.nullable) {
+        problems.push(err(`${target.name} runs on a worktree, and this run may have none: add Create worktree before it, or let ${target.name} run without one`, n.id, { field: 'workflowId' }))
+      }
+    }
   }
-  if (refs) problems.push(...referenceProblems(w.nodes, refs))
+  if (refs) problems.push(...referenceProblems(w.nodes, refs, selfIdOf(draft)))
   return sortProblems(problems, order)
+}
+
+/** The draft's own id, when it has one (a stored workflow does, a new draft doesn't) */
+function selfIdOf(draft: Graph): string | undefined {
+  const id = (draft as unknown as { id?: unknown }).id
+  return typeof id === 'string' ? id : undefined
 }
 
 /** The project settings a workflow's steps may name (W6a): the server's ProjectSettings and the renderer's project both fit */
@@ -299,6 +324,8 @@ export interface WorkflowRefSettings {
   globalTerminalButtons?: WorkflowRefs['globalQuickButtons']
   sessionTypes?: WorkflowRefs['sessionTypes']
   customTags?: WorkflowRefs['customTags']
+  /** The project's workflows, for Run workflow's target (absent: not checked) */
+  workflows?: ReadonlyArray<{ id: string; name: string; inputs: WorkflowInput[]; nodes: readonly Pick<WorkflowNode, 'kind' | 'config'>[] }>
 }
 
 /**
@@ -313,12 +340,39 @@ export function workflowRefsOf(settings: WorkflowRefSettings, ticketProviders?: 
     // With their initialMessage: a typed Start agent with Wait needs a first message from its Prompt or its type
     sessionTypes: settings.sessionTypes ?? [],
     customTags: settings.customTags ?? [],
-    ...(ticketProviders ? { ticketProviders } : {})
+    ...(ticketProviders ? { ticketProviders } : {}),
+    ...(settings.workflows ? { workflows: settings.workflows.map(runWorkflowTargetOf) } : {})
   }
 }
 
+/** A Run workflow step against the project's workflows: there, not this one, Run by hand, its inputs filled (error) and known (warning) */
+function runWorkflowProblems(nodeId: string, c: Record<string, unknown>, workflows: NonNullable<WorkflowRefs['workflows']>, selfId: string | undefined): WorkflowProblem[] {
+  if (c.workflowId === selfId) return [err("a workflow can't start itself", nodeId, { field: 'workflowId' })]
+  const target = workflows.find((w) => w.id === c.workflowId)
+  if (!target) return [err("that workflow isn't in this project", nodeId, { field: 'workflowId' })]
+  if (target.trigger !== 'trigger.manual') {
+    const how = target.trigger && isNodeKind(target.trigger) ? NODE_DEFS[target.trigger].label : 'no trigger'
+    return [err(`${target.name} starts ${target.trigger ? how : 'with no trigger'}, not by hand: only Run by hand workflows can be started by another`, nodeId, { field: 'workflowId' })]
+  }
+  const out: WorkflowProblem[] = []
+  const given = isObject(c.inputs) ? c.inputs : {}
+  for (const d of target.inputs) {
+    const v = given[d.key]
+    const empty = v === undefined || (typeof v === 'string' && v.trim() === '')
+    if (empty && d.required && d.type !== 'boolean') out.push(err(`Fill ${d.label}: ${target.name} needs it`, nodeId, { field: `inputs.${d.key}` }))
+    else if (empty) continue
+    else if (d.type === 'enum' && typeof v === 'string' && !v.includes('{{') && v.trim() !== '' && !(d.options ?? []).includes(v.trim())) {
+      out.push(err(`${d.label} must be one of ${(d.options ?? []).join(', ')}`, nodeId, { field: `inputs.${d.key}` }))
+    }
+  }
+  for (const key of Object.keys(given)) {
+    if (!target.inputs.some((d) => d.key === key)) out.push({ severity: 'warning', nodeId, field: `inputs.${key}`, message: `${target.name} has no input ${key} any more` })
+  }
+  return out
+}
+
 /** W6a: steps naming a quick button, session type or custom tag the project doesn't have (validateWorkflow's, unsorted) */
-export function referenceProblems(nodes: readonly WorkflowNode[], refs: WorkflowRefs): WorkflowProblem[] {
+export function referenceProblems(nodes: readonly WorkflowNode[], refs: WorkflowRefs, selfId?: string): WorkflowProblem[] {
   const out: WorkflowProblem[] = []
   for (const n of nodes) {
     const c = n.config
@@ -328,6 +382,10 @@ export function referenceProblems(nodes: readonly WorkflowNode[], refs: Workflow
       const button = list.find((b) => b.id === c.buttonId)
       if (!button) out.push(err("that quick button isn't in this project", n.id, { field: 'buttonId' }))
       else out.push(...buttonInputProblems(n.id, button.text, c.inputs))
+    }
+    // Run workflow: the workflow it starts (when the caller knows the project's workflows)
+    if (n.kind === 'action.runWorkflow' && refs.workflows && typeof c.workflowId === 'string' && c.workflowId !== '') {
+      out.push(...runWorkflowProblems(n.id, c, refs.workflows, selfId))
     }
     // A blank id is the registry's "Choose a session type, or none"
     if (n.kind === 'action.startAgent' && typeof c.sessionTypeId === 'string' && c.sessionTypeId.trim() !== '') {

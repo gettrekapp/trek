@@ -37,7 +37,7 @@ function globalTab(s: SelectionState, ids: V2IdMap): string | null {
  * The worktree in the detail pane and its active tab, as v2 ids; the Global panel's tab alone
  * while the panel is open with one (the session the user types in), else the Automations page's
  * run console while it shows one. Null for whatever the id map does not know (a pending or
- * local-only terminal), and for the worktree under a project page.
+ * local-only terminal), for the worktree under a project page, and for a worker server's worktree.
  */
 export function selectionOf(s: SelectionState, ids: V2IdMap | null): UiSelection {
   if (!ids) return { worktreeId: null, sessionId: null }
@@ -48,8 +48,11 @@ export function selectionOf(s: SelectionState, ids: V2IdMap | null): UiSelection
   if (s.projectPage) return { worktreeId: null, sessionId: null }
   // The store's id (a main checkout's is `__primary__:<repoId>`), or the selected row's by its path.
   const legacyId = s.activeWorktreeId ?? (s.selected ? ids.worktreeByPath[s.selected.path] : undefined)
-  const worktreeId = legacyId === undefined ? undefined : ids.worktrees[legacyId]?.worktreeId
-  if (legacyId === undefined || worktreeId === undefined) return { worktreeId: null, sessionId: null }
+  const ref = legacyId === undefined ? undefined : ids.worktrees[legacyId]
+  // A worker server's worktree: home refuses a report naming it (reason worker), and its MCP tools
+  // can't reach it in phase 1, so agents are told nothing is selected rather than an older one.
+  if (legacyId === undefined || ref === undefined || ref.worker) return { worktreeId: null, sessionId: null }
+  const worktreeId = ref.worktreeId
   const tab = s.activeTerminal[legacyId]
   const shown = tab !== undefined && s.terminals[tab]?.worktreeId === legacyId && ids.sessions[tab] !== undefined
   return { worktreeId, sessionId: shown ? tab : null }

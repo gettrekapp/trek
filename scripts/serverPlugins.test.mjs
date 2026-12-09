@@ -1560,8 +1560,9 @@ test("agentProviders (plugins A1): a plugin with a malformed agent, a taken id o
     agentPlugin('badmarkers', [agent('rho', { statusMarkers: ['esc', 3] })]),
     agentPlugin('badmodes', [agent('sigma', { approvalModes: ['auto'] })]),
     agentPlugin('badactivity', [agent('upsilon', { activity: { follow: () => () => {} } })]),
+    agentPlugin('badtranscript', [agent('phi', { transcript: { file: async () => null } })]),
     agentPlugin('okhooks', [
-      agent('tau', { globalPrompt: () => 'g', discoverSessionId: async () => undefined, history: { migrate: async () => ({ moved: false }) }, models: [{ id: 'm', label: 'M', efforts: ['low'] }], statusMarkers: ['esc'], activity: { watch: () => () => {} } })
+      agent('tau', { globalPrompt: () => 'g', discoverSessionId: async () => undefined, history: { migrate: async () => ({ moved: false }) }, models: [{ id: 'm', label: 'M', efforts: ['low'] }], statusMarkers: ['esc'], activity: { watch: () => () => {} }, transcript: { file: async () => null, digest: (t) => t } })
     ])
   ])
   assert.deepEqual(registry.agentProviders().map((a) => a.agent.id), ['alpha', 'tau'])
@@ -1585,7 +1586,8 @@ test("agentProviders (plugins A1): a plugin with a malformed agent, a taken id o
     ['badefforts', /its agent "pi" has efforts that are not all strings/],
     ['badmarkers', /its agent "rho" has status markers that are not all strings/],
     ['badmodes', /its agent "sigma" has an approval mode without a string value and label/],
-    ['badactivity', /its agent "upsilon" has an activity without a watch function/]
+    ['badactivity', /its agent "upsilon" has an activity without a watch function/],
+    ['badtranscript', /its agent "phi" has a transcript without file and digest functions/]
   ]
   assert.equal(warnings.some((w) => w.includes('] okhooks not loaded')), false, 'well-formed hooks are taken')
   for (const [id, why] of expected) {

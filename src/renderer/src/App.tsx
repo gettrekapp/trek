@@ -38,10 +38,12 @@ export default function App(): React.JSX.Element {
       window.api.onMenu('toggle-sidebar', toggleSidebar),
       window.api.onMenu('new-terminal', () => {
         const state = useAppStore.getState()
-        // A server window offline: its commands wait for the connection. A missing worktree runs nothing.
+        // A server window offline: its commands wait for the connection. A missing worktree runs nothing,
+        // nor one on a worker server that is offline.
         if (!state.project || !state.selected || state.serverOffline) return
         const worktrees = mergedWorktrees(state.project, state.hostWorktrees)
-        if (selectedWorktreeInfo(state.project, worktrees, state.selected, state.activeWorktreeId)?.prunable) return
+        const selected = selectedWorktreeInfo(state.project, worktrees, state.selected, state.activeWorktreeId)
+        if (selected?.prunable || selected?.workerOffline) return
         void getBackend().sessions.start(state.selected)
       }),
       window.api.onMenu('close-tab', () => {
@@ -63,7 +65,8 @@ export default function App(): React.JSX.Element {
           const plugin = rowPluginTabs(state.activeWorktreeId).shown
           if (plugin && closePluginTab(plugin, state.activeWorktreeId)) return
           const id = state.activeTerminal[state.activeWorktreeId]
-          if (id) void getBackend().sessions.close(id)
+          // Not while the session's worker server is offline: home can't reach it to close it.
+          if (id && state.terminals[id]?.workerOffline === undefined) void getBackend().sessions.close(id)
         }
       }),
       window.api.onMenu('toggle-global-panel', () => {

@@ -622,7 +622,7 @@ function ReviewChanges({ serverId, projectId, worktreeId }: Params): React.JSX.E
           </ScrollView>
         ) : null}
         {hasDraft ? (
-          <ReviewBar draft={draft} elsewhere={onDiff.elsewhere} targets={worktree ? sendTargets(worktree) : []} noTargets={noTargetsText(worktree?.loaded === true)} onSend={(sessionId, revision) => void send(sessionId, revision)} onDiscard={(revision, count) => void discard(revision, count)} />
+          <ReviewBar draft={draft} elsewhere={onDiff.elsewhere} targets={worktree ? sendTargets(worktree) : []} noTargets={noTargetsText(worktree?.loaded === true, worktree?.serverOffline ? worktree.server?.name : undefined)} onSend={(sessionId, revision) => void send(sessionId, revision)} onDiscard={(revision, count) => void discard(revision, count)} />
         ) : null}
       </ReviewContext.Provider>
     </KeyboardAvoidingView>

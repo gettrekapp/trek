@@ -55,6 +55,8 @@ import {
 import {
   DECIDE_PROVIDER_OPTIONS,
   PROMOTE_HINT,
+  START_STACK_HINT,
+  STOP_STACK_HINT,
   PR_EVENT_LABEL,
   RETURN_HINT,
   TICKET_ANY_NOTE,
@@ -66,7 +68,7 @@ import {
   agentRemoved,
   branchChoices,
   customTagsToggled,
-  findingFromToggled,
+  idToggled,
   fromPicked,
   prEventChoices,
   prEventsOf,
@@ -94,7 +96,7 @@ import {
   type StatusCheck
 } from '../workflows'
 import type { ScopePath } from '../workflowScope'
-import { LIVE_FIELD, findingSources, scopeForStep, scopePaths, sessionSources } from '../workflowScope'
+import { LIVE_FIELD, closeSources, findingSources, scopeForStep, scopePaths, sessionSources } from '../workflowScope'
 import { useTicketSearchProviders } from './useTicketSearchProviders'
 import { useTicketStatuses } from './useTicketStatuses'
 import { AgentNote } from './AgentBits'
@@ -323,8 +325,11 @@ function KindFields({ node, draft, scope, disabled, set }: KindProps): React.JSX
           <ExpressionField label="Session title" kind="template" value={text(c.title)} scope={scope} disabled={disabled} onChange={(v) => set({ title: v === '' ? undefined : v }, 'title')} placeholder="Optional" />
           <AgentChoice llm={c.llm as LlmSelection | undefined} disabled={disabled} onChange={(llm) => set({ llm })} />
           <WaitFields config={c} disabled={disabled} set={set} />
+          <ReuseFields config={c} scope={scope} disabled={disabled} set={set} />
         </>
       )
+    case 'action.closeSessions':
+      return <CloseSessionsFields node={node} draft={draft} disabled={disabled} set={set} />
     case 'action.startAgents':
       return <StartAgentsFields node={node} scope={scope} disabled={disabled} set={set} />
     case 'action.workFindings':
@@ -408,6 +413,27 @@ function KindFields({ node, draft, scope, disabled, set }: KindProps): React.JSX
       return <TicketTriggerFields node={node} disabled={disabled} set={set} />
     case 'action.setTicketStatus':
       return <TicketStatusFields node={node} disabled={disabled} set={set} />
+    case 'action.setTicketAssignee': {
+      // An assignee the checker refuses (an agent's save) shows Choose…, so picking Me still writes it
+      const who = c.assignee === 'me' || c.assignee === 'nobody' || c.assignee === 'person' ? c.assignee : ''
+      return (
+        <>
+          <label className="wf-field">
+            <span className="wf-field-label">Assign to</span>
+            <select aria-label="Assign to" value={who} disabled={disabled} onChange={(e) => set({ assignee: e.target.value }, 'assignee')}>
+              {who === '' && <option value="">Choose…</option>}
+              <option value="me">Me (the ticket provider&apos;s signed-in user)</option>
+              <option value="nobody">Nobody (unassign)</option>
+              <option value="person">A person…</option>
+            </select>
+          </label>
+          {who === 'person' && (
+            <ExpressionField label="Person" kind="template" value={text(c.person)} scope={scope} disabled={disabled} onChange={(v) => set({ person: v }, 'person')} placeholder="Name or email, e.g. sam@example.com" />
+          )}
+          <span className="wf-field-hint muted">Sets the assignee of the worktree&apos;s linked ticket. A person is matched in the ticket&apos;s team by email, then name.</span>
+        </>
+      )
+    }
     case 'action.commentOnPr':
       return (
         <ExpressionField
@@ -430,12 +456,38 @@ function KindFields({ node, draft, scope, disabled, set }: KindProps): React.JSX
       )
     case 'action.returnFromPrimary':
       return <span className="wf-field-hint muted">{RETURN_HINT}</span>
+    case 'action.startStack':
+      return (
+        <>
+          <label className="wf-check">
+            <input type="checkbox" checked={c.starter === true} disabled={disabled} onChange={(e) => set({ starter: e.target.checked ? true : undefined })} />
+            Starter data
+          </label>
+          <label className="wf-check">
+            <input type="checkbox" checked={c.waitUntilRunning !== false} disabled={disabled} onChange={(e) => set({ waitUntilRunning: e.target.checked, ...(e.target.checked ? {} : { runningTimeoutMinutes: undefined }) })} />
+            Wait until running
+          </label>
+          {c.waitUntilRunning !== false && (
+            <NumberField label="Running within (minutes, default 30)" value={c.runningTimeoutMinutes} disabled={disabled} onChange={(v) => set({ runningTimeoutMinutes: v }, 'runningTimeoutMinutes')} />
+          )}
+          <NumberField label="Wait for a slot up to (minutes, default 60)" value={c.timeoutMinutes} disabled={disabled} onChange={(v) => set({ timeoutMinutes: v }, 'timeoutMinutes')} />
+          <label className="wf-check">
+            <input type="checkbox" checked={c.keepRunning === true} disabled={disabled} onChange={(e) => set({ keepRunning: e.target.checked ? true : undefined })} />
+            Keep running after the run
+          </label>
+          <span className="wf-field-hint muted">{START_STACK_HINT}</span>
+        </>
+      )
+    case 'action.stopStack':
+      return <span className="wf-field-hint muted">{STOP_STACK_HINT}</span>
     case 'decide.request':
       return null // StepInspector draws RequestFields, which needs the graph
     case 'action.quickButton':
       return <QuickButtonFields node={node} draft={draft} scope={scope} disabled={disabled} set={set} />
     case 'action.customTags':
       return <CustomTagsFields node={node} disabled={disabled} set={set} />
+    case 'action.runWorkflow':
+      return <RunWorkflowFields node={node} draft={draft} scope={scope} disabled={disabled} set={set} />
     case 'action.speak':
       return (
         <ExpressionField
@@ -621,6 +673,75 @@ function StartAgentsFields({ node, scope, disabled, set }: Omit<KindProps, 'draf
         + Add agent
       </button>
       <WaitFields config={c} disabled={disabled} set={set} label="Wait for all the agents to finish" />
+      <ReuseFields config={c} scope={scope} disabled={disabled} set={set} />
+    </>
+  )
+}
+
+/** A "from" list: the earlier steps a step takes (Work through findings, Close sessions), and a ticked one that no longer runs before it on every path */
+function FromList({ className, legend, emptyText, sources, from, disabled, set }: { className: string; legend: string; emptyText: string; sources: { id: string; label: string }[]; from: string[]; disabled: boolean; set(patch: Record<string, unknown>): void }): React.JSX.Element {
+  return (
+    <fieldset className={`wf-inspector-section ${className}`} disabled={disabled}>
+      <legend className="wf-inspector-heading">{legend}</legend>
+      {sources.length === 0 && <span className="wf-field-hint muted">{emptyText}</span>}
+      {sources.map((s) => (
+        <label key={s.id} className="wf-check">
+          <input type="checkbox" checked={from.includes(s.id)} onChange={(e) => set({ from: idToggled(from, s.id, e.target.checked) })} />
+          {s.label}
+        </label>
+      ))}
+      {from
+        .filter((id) => !sources.some((s) => s.id === id))
+        .map((id) => (
+          <label key={id} className="wf-check">
+            <input type="checkbox" checked onChange={() => set({ from: idToggled(from, id, false) })} />
+            {id} (not before it on every path)
+          </label>
+        ))}
+    </fieldset>
+  )
+}
+
+/** Reuse: on a later pass of a loop, prompt the sessions the step started before (and what they're sent) */
+function ReuseFields({ config: c, scope, disabled, set }: { config: Record<string, unknown>; scope: KindProps['scope']; disabled: boolean; set(patch: Record<string, unknown>, field?: string): void }): React.JSX.Element | null {
+  const on = useFeatures().workflowSessionReuse
+  if (!on && c.reuse === undefined) return null
+  return (
+    <>
+      <label className="wf-check">
+        <input type="checkbox" checked={c.reuse === true} disabled={disabled || !on} onChange={(e) => set({ reuse: e.target.checked ? true : undefined })} />
+        Reuse sessions on later passes
+      </label>
+      {c.reuse === true && (
+        <ExpressionField
+          label="Prompt on later passes"
+          kind="template"
+          multiline
+          value={text(c.reusePrompt)}
+          scope={scope}
+          disabled={disabled || !on}
+          onChange={(v) => set({ reusePrompt: v === '' ? undefined : v }, 'reusePrompt')}
+          placeholder="Empty: the agent's own prompt again"
+          hint="When the loop comes back to this step, the sessions it started get this instead of new tabs. One that ended is started again."
+        />
+      )}
+      {!on && c.reuse !== undefined && (
+        <p className="muted wf-field-hint wf-needs-newer">Reusing sessions needs a newer server: this setting is kept as it is, but this server starts new sessions on every pass.</p>
+      )}
+    </>
+  )
+}
+
+/** Close sessions: the earlier steps whose sessions it closes */
+function CloseSessionsFields({ node, draft, disabled, set }: Omit<KindProps, 'scope'>): React.JSX.Element {
+  const on = useFeatures().workflowSessionReuse
+  const sources = closeSources(draft, node.id)
+  const from = idList(node.config.from)
+  return (
+    <>
+      {!on && <p className="muted wf-field-hint wf-needs-newer">Close sessions needs a newer server: this step is kept as it is, but this server can&apos;t run it.</p>}
+      <FromList className="wf-close-from" legend="Close the sessions of" emptyText="No Start agent, Start agents or Work through findings step runs before it on every path" sources={sources} from={from} disabled={disabled} set={set} />
+      <span className="wf-field-hint muted">Closes every session those steps started in this run, on every pass, even one still working.</span>
     </>
   )
 }
@@ -642,24 +763,7 @@ function WorkFindingsFields({ node, draft, scope, disabled, set }: KindProps): R
   return (
     <>
       {!on && <p className="muted wf-field-hint wf-needs-newer">Work through findings needs a newer server: this step is kept as it is, but this server can&apos;t run it.</p>}
-      <fieldset className="wf-inspector-section wf-findings-from" disabled={disabled}>
-        <legend className="wf-inspector-heading">Findings from</legend>
-        {sources.length === 0 && <span className="wf-field-hint muted">No Start agent or Start agents step runs before it on every path</span>}
-        {sources.map((s) => (
-          <label key={s.id} className="wf-check">
-            <input type="checkbox" checked={from.includes(s.id)} onChange={(e) => set({ from: findingFromToggled(from, s.id, e.target.checked) })} />
-            {s.label}
-          </label>
-        ))}
-        {from
-          .filter((id) => !sources.some((s) => s.id === id))
-          .map((id) => (
-            <label key={id} className="wf-check">
-              <input type="checkbox" checked onChange={() => set({ from: findingFromToggled(from, id, false) })} />
-              {id} (not before it on every path)
-            </label>
-          ))}
-      </fieldset>
+      <FromList className="wf-findings-from" legend="Findings from" emptyText="No Start agent or Start agents step runs before it on every path" sources={sources} from={from} disabled={disabled} set={set} />
       <fieldset className="wf-inspector-section wf-findings-severities" disabled={disabled}>
         <legend className="wf-inspector-heading">Severities</legend>
         {FINDING_SEVERITIES.map((sev) => (
@@ -1230,6 +1334,76 @@ function NumberField({ label, value, disabled, onChange }: { label: string; valu
       <span className="wf-field-label">{label}</span>
       <input type="text" inputMode="numeric" value={numberText(value)} disabled={disabled} onChange={(e) => onChange(numberConfig(e.target.value))} />
     </label>
+  )
+}
+
+/** Run workflow: the Run by hand workflow it starts (not this one), a field per input of it, Wait */
+function RunWorkflowFields({ node, scope, disabled, set }: KindProps): React.JSX.Element {
+  const c = node.config
+  const refs = useWorkflowRefs()
+  const selfId = useAppStore((s) => s.workflowChosen)
+  const workflowId = text(c.workflowId)
+  const choices = (refs.workflows ?? []).filter((w) => w.trigger === 'trigger.manual' && w.id !== selfId)
+  const target = (refs.workflows ?? []).find((w) => w.id === workflowId)
+  const given = c.inputs && typeof c.inputs === 'object' && !Array.isArray(c.inputs) ? (c.inputs as Record<string, unknown>) : {}
+  const setInput = (key: string, v: unknown): void => {
+    const next = { ...given }
+    if (v === undefined || v === '') delete next[key]
+    else next[key] = v
+    set({ inputs: next }, `inputs.${key}`)
+  }
+  return (
+    <>
+      <label className="wf-field">
+        <span className="wf-field-label">Workflow</span>
+        <select aria-label="Workflow" value={workflowId} disabled={disabled} onChange={(e) => set({ workflowId: e.target.value, inputs: {} }, 'workflowId')}>
+          <option value="">{choices.length === 0 ? 'No other Run by hand workflows' : 'Choose a workflow'}</option>
+          {workflowId !== '' && !choices.some((w) => w.id === workflowId) && <option value={workflowId}>{target?.name ?? workflowId} (can't be started)</option>}
+          {choices.map((w) => (
+            <option key={w.id} value={w.id}>
+              {w.name}
+            </option>
+          ))}
+        </select>
+        <span className="wf-field-hint muted">Starts it on this run's worktree. Only Run by hand workflows can be started by another.</span>
+      </label>
+      {target?.inputs.map((d) =>
+        d.type === 'boolean' && typeof given[d.key] !== 'string' ? (
+          <label key={d.key} className="wf-check">
+            <input type="checkbox" checked={given[d.key] === true || given[d.key] === 'true'} disabled={disabled} onChange={(e) => setInput(d.key, e.target.checked)} />
+            {d.label}
+          </label>
+        ) : d.type === 'enum' ? (
+          <label key={d.key} className="wf-field">
+            <span className="wf-field-label">
+              {d.label}
+              {d.required ? '' : ' (optional)'}
+            </span>
+            <select value={text(given[d.key])} disabled={disabled} onChange={(e) => setInput(d.key, e.target.value)}>
+              <option value="">{d.required ? 'Choose one' : 'None'}</option>
+              {text(given[d.key]) !== '' && !(d.options ?? []).includes(text(given[d.key])) && <option value={text(given[d.key])}>{text(given[d.key])}</option>}
+              {(d.options ?? []).map((o) => (
+                <option key={o} value={o}>
+                  {o}
+                </option>
+              ))}
+            </select>
+          </label>
+        ) : (
+          <ExpressionField
+            key={d.key}
+            label={`${d.label}${d.required ? '' : ' (optional)'}`}
+            kind="template"
+            value={typeof given[d.key] === 'number' ? String(given[d.key]) : text(given[d.key])}
+            scope={scope}
+            disabled={disabled}
+            onChange={(v) => setInput(d.key, v)}
+            placeholder={d.type === 'number' ? 'A number, or {{ … }}' : undefined}
+          />
+        )
+      )}
+      <WaitFields config={c} disabled={disabled} set={set} label="Wait for the run to finish" />
+    </>
   )
 }
 

@@ -11,8 +11,12 @@ export function useWorkflowRefs(): WorkflowRefs {
   const globalTerminalButtons = useAppStore((s) => s.project?.globalTerminalButtons)
   const sessionTypes = useAppStore((s) => s.project?.sessionTypes)
   const customTags = useAppStore((s) => s.project?.customTags)
+  const workflows = useAppStore((s) => s.project?.workflows)
+  // Only what a Run workflow check reads: a run's summary changing doesn't make new refs (the problems caches hold)
+  const targetsKey = JSON.stringify((workflows ?? []).map((w) => [w.id, w.name, w.inputs, w.nodes.filter((n) => n.kind.startsWith('trigger.')).map((n) => [n.kind, n.config])]))
   return useMemo(
-    () => workflowRefsOf({ terminalButtons, globalTerminalButtons, sessionTypes, customTags }),
-    [terminalButtons, globalTerminalButtons, sessionTypes, customTags]
+    () => workflowRefsOf({ terminalButtons, globalTerminalButtons, sessionTypes, customTags, workflows: workflows ?? [] }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- targetsKey stands for workflows
+    [terminalButtons, globalTerminalButtons, sessionTypes, customTags, targetsKey]
   )
 }

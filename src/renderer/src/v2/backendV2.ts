@@ -42,6 +42,7 @@ import type { RevResult } from '../../../shared/client/connection'
 import type { GitWorktreeInfo, ProjectFile, Repository, SessionSelect, SessionType } from '../../../shared/types'
 import type { PluginStream } from '../../../shared/plugins/client.ts'
 import { createStreamTracker, unavailableStream } from '../plugins/pluginStream.ts'
+import { offlineWorkerIds } from './workers.ts'
 
 /** `timeoutMs`: for the long ones (an environment's first boot, a compose run): the SDK's default is a minute */
 export type V2Request = <M extends MethodNameV2>(method: M, params: MethodParamsV2[M], options?: { timeoutMs?: number }) => Promise<MethodResultsV2[M]>
@@ -498,23 +499,26 @@ export function createV2Backend(deps: V2BackendDeps): WindowBackend {
         }),
       // Each one on its own: one refusal doesn't keep the rest loaded. The first is reported.
       unloadAll: async () => {
-        const map = ids().worktrees
+        const { worktrees: map, worktreeByPath } = ids()
+        // Not a worktree on an offline worker server: home can't reach it.
+        const down = offlineWorkerIds(Object.values(deps.state().hostWorktrees).flat(), (row) => worktreeByPath[row.path])
         const targets = Object.keys(deps.state().loadedWorktrees).flatMap((legacyId) =>
-          map[legacyId] ? [map[legacyId].worktreeId] : []
+          map[legacyId] && !down.has(legacyId) ? [map[legacyId].worktreeId] : []
         )
         const results = await Promise.allSettled(targets.map((worktreeId) => request('worktree.unload', { projectId, worktreeId })))
         const failed = results.find((r): r is PromiseRejectedResult => r.status === 'rejected')
         if (failed) report('Could not unload every worktree', failed.reason)
       },
       // The server links the dirs and tags the branch itself.
-      create: async ({ repoId, branch, createBranch, fromPr, prUrl }) => {
+      create: async ({ repoId, branch, createBranch, fromPr, prUrl, server }) => {
         const { result, rev } = await requestWithRev('worktree.create', {
           projectId,
           repoId,
           branch,
           createBranch,
           ...(fromPr !== undefined ? { fromPr } : {}),
-          ...(prUrl !== undefined ? { prUrl } : {})
+          ...(prUrl !== undefined ? { prUrl } : {}),
+          ...(server !== undefined ? { server } : {})
         })
         const { worktreeId } = result
         // The response can come before the patch that lists the worktree.
@@ -523,7 +527,7 @@ export function createV2Backend(deps: V2BackendDeps): WindowBackend {
           return legacyId === undefined ? undefined : instancePath(legacyId)
         }, rev)
         if (path === undefined) throw new Error(`The server created the worktree, but it has not shown up here yet.`)
-        return { path, worktreeId }
+        return { path, worktreeId, ...(result.server ? { server: result.server } : {}) }
       },
       // The server's rules: a loaded worktree is IN_USE, so it is unloaded
       // first, and loaded again when the removal doesn't go through. On a server
@@ -893,7 +897,8 @@ export function createV2Backend(deps: V2BackendDeps): WindowBackend {
       },
       down: async (loc) => request('stack.down', { projectId, worktreeId: worktreeAt(loc.path) }, { timeoutMs: SLOW_MS }),
       destroy: async (loc) => request('stack.destroy', { projectId, worktreeId: worktreeAt(loc.path) }, { timeoutMs: SLOW_MS }),
-      log: async (loc, fileId, offset) => request('stack.log', { projectId, worktreeId: worktreeAt(loc.path), fileId, offset })
+      log: async (loc, fileId, offset) => request('stack.log', { projectId, worktreeId: worktreeAt(loc.path), fileId, offset }),
+      usage: async () => request('stack.usage', { projectId })
     },
     skills: {
       list: async (loc) => request('skills.list', { projectId, worktreeId: worktreeAt(loc.path) })
@@ -901,6 +906,10 @@ export function createV2Backend(deps: V2BackendDeps): WindowBackend {
     agents: {
       models: async (provider) => (await request('agents.models', { projectId, provider })).models,
       usage: async () => (await request('agents.usage', { projectId })).agents
+    },
+    workers: {
+      setAccepting: (workerId, accepting) => request('project.setWorker', { projectId, workerId, accepting }).then(() => undefined),
+      detach: (workerId) => request('project.detachWorker', { projectId, workerId }).then(() => undefined)
     },
     // The draft is the worktree's `review` in the project topic: the patch is the answer.
     review: {
@@ -965,9 +974,11 @@ export function createV2Backend(deps: V2BackendDeps): WindowBackend {
       },
       runNow: async (automationId) => {
         const { result, rev } = await requestWithRev('automation.runNow', { projectId, automationId })
+        // A workflow automation's run: the caller shows it on the Workflows page
+        if (typeof result.workflowRunId === 'string') return { workflowRunId: result.workflowRunId }
         // Wait for the run's tab so the caller can focus it.
         await deps.whenProjected(() => deps.state().terminals[result.sessionId], rev)
-        return result.sessionId
+        return { sessionId: result.sessionId }
       },
       resolveMissed: async (run, dismiss) => {
         const { started } = await request('automation.resolveMissed', { projectId, run, dismiss })

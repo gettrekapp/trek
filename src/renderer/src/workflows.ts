@@ -209,7 +209,9 @@ export function draftFromWorkflow(w: Workflow): WorkflowInputDraft {
     inputs: w.inputs,
     nodes: w.nodes,
     edges: w.edges,
-    settings: w.settings
+    settings: w.settings,
+    ...(w.notes?.length ? { notes: w.notes } : {}),
+    ...(w.frames?.length ? { frames: w.frames } : {})
   })
 }
 
@@ -441,7 +443,7 @@ export function syncRowIds(ids: readonly string[], count: number, fresh: () => s
 // ---- The Run dialog -------------------------------------------------------------------------------
 
 /** The dialog's fields by input key, its start and its check: the shared rules (src/shared/workflows/runs.ts), which the phone's Run sheet uses too */
-export { initialRunForm, runInputsFrom, type RunForm } from '../../shared/workflows/runs.ts'
+export { initialRunForm, runFormFrom, runInputsFrom, type RunForm } from '../../shared/workflows/runs.ts'
 
 export interface WorktreeChoice {
   /** The window's row (backend.workflows.run takes it) */
@@ -1062,8 +1064,8 @@ export function fromPicked(c: Record<string, unknown>, from: string): Record<str
   return { from, ...(Object.hasOwn(c, 'agent') ? { agent: undefined } : {}) }
 }
 
-/** W7b: a Work through findings' "Findings from" box ticked or unticked (a step listed once, in the order ticked) */
-export function findingFromToggled(from: readonly string[], id: string, on: boolean): string[] {
+/** A step ticked or unticked in a "from" list (Work through findings, Close sessions): listed once, in the order ticked */
+export function idToggled(from: readonly string[], id: string, on: boolean): string[] {
   const rest = from.filter((x) => x !== id)
   return on ? [...rest, id] : rest
 }
@@ -1158,6 +1160,11 @@ export const PROMOTE_HINT =
   "Waits until the main checkout is on the default branch (main or master) with no changes, then moves this run's branch there. The worktree folder is removed (its ignored files with it). What removing a worktree tears down by default (a dev stack, a VM) is torn down without asking; the step fails if something running wouldn't be torn down."
 export const RETURN_HINT = "Moves the branch back into a new worktree; the main checkout goes back to the default branch. Only this run's sessions move with the branch; the others stay in the main checkout."
 
+/** Stack slots: the inspector's lines under Start stack and Stop stack */
+export const START_STACK_HINT =
+  "Runs docker/stack/stack.sh up in the run's worktree once the project has a free slot: Settings → Worktrees → Max running dev stacks (none set: no limit). Runs wait in line, first come first served. A stack already up goes on at once. The run stops the stack when it ends, unless Keep running is on."
+export const STOP_STACK_HINT = "Runs stack.sh down in the run's worktree: its containers go, its database stays. Frees its slot for the next run in line."
+
 /** How a summary names a quick button or session type the project's lists lack: `(not found)` after its id (the editor), or its id alone (a run's snapshot) */
 export type MissingRef = 'notFound' | 'id'
 
@@ -1208,6 +1215,10 @@ export function nodeSummary(n: WorkflowNode, refs?: WorkflowRefs, missing: Missi
       return startAgentsSummary(c, refs, missing)
     case 'action.workFindings':
       return workFindingsSummary(c)
+    case 'action.closeSessions': {
+      const from = idList(c.from)
+      return from.length > 0 ? `Closes ${from.join(', ')}` : 'No steps yet'
+    }
     case 'action.sendPrompt':
       return typeof c.from === 'string' && c.from ? `To ${c.from}: ${firstLine(c.prompt, 60)}` : 'No session yet'
     case 'action.shell':
@@ -1224,6 +1235,8 @@ export function nodeSummary(n: WorkflowNode, refs?: WorkflowRefs, missing: Missi
       return firstLine(c.url) || 'No link yet'
     case 'action.setTicketStatus':
       return typeof c.status === 'string' && c.status.trim() !== '' ? `Set ticket to ${firstLine(c.status, 60)}` : 'Set ticket status'
+    case 'action.setTicketAssignee':
+      return c.assignee === 'nobody' ? 'Unassign the ticket' : c.assignee === 'person' ? (firstLine(c.person, 60) ? `Assign to ${firstLine(c.person, 60)}` : 'No person yet') : 'Assign to me'
     case 'action.commentOnPr':
       return commentSummary(c.body) || 'Comment on PR'
     case 'action.quickButton':
@@ -1232,6 +1245,12 @@ export function nodeSummary(n: WorkflowNode, refs?: WorkflowRefs, missing: Missi
       return customTagsSummary(c, refs)
     case 'action.speak':
       return firstLine(c.text) || 'Nothing to say yet'
+    case 'action.runWorkflow': {
+      const id = typeof c.workflowId === 'string' ? c.workflowId : ''
+      if (id === '') return 'No workflow yet'
+      const name = refs?.workflows?.find((w) => w.id === id)?.name
+      return `${name ? `Runs ${name}` : "Runs a workflow that's gone"}${c.wait === true ? ' · waits' : ''}`
+    }
     case 'action.promote': {
       const t = c.timeoutMinutes
       const minutes = typeof t === 'number' && Number.isInteger(t) && t >= 1 && t <= 1440 ? t : 60
@@ -1239,6 +1258,13 @@ export function nodeSummary(n: WorkflowNode, refs?: WorkflowRefs, missing: Missi
     }
     case 'action.returnFromPrimary':
       return 'Back into a worktree'
+    case 'action.startStack': {
+      const t = c.timeoutMinutes
+      const minutes = typeof t === 'number' && Number.isInteger(t) && t >= 1 && t <= 1440 ? t : 60
+      return `Waits up to ${minutes} minute${minutes === 1 ? '' : 's'} for a slot${c.keepRunning === true ? ' · keeps running' : ''}`
+    }
+    case 'action.stopStack':
+      return 'Stops the dev stack'
     case 'decide.ask': {
       const mode = c.mode === 'yesno' || c.mode === 'score' ? c.mode : 'choice'
       return `${DECIDE_MODE_WORDS[mode]} · ${firstLine(c.question, 60) || 'No question yet'}`

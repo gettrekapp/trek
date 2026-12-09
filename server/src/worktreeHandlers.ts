@@ -258,6 +258,14 @@ export const worktreeHandlers: Record<string, Handler> = {
     if (ctx.store.config.repos.some((r) => inside(r.path)) || repo.worktrees.some((w) => !w.missing && inside(w.path))) {
       throw bad(`${requested} is inside an existing checkout`)
     }
+    // Worker servers: a home asks for a branch that may exist only on origin so far. The name is
+    // checked first (a branch like `a:refs/heads/b` would be a refspec), then fetched explicitly.
+    if (project.workerOf && !createBranch && fromPr === undefined) {
+      await checkBranchName(repo.path, branch, false)
+      await gitService
+        .git(repo.path, ['fetch', '--no-tags', 'origin', '--', `+refs/heads/${branch}:refs/remotes/origin/${branch}`], { timeout: 15_000, env: { GIT_TERMINAL_PROMPT: '0' } })
+        .catch(() => {})
+    }
     await checkBranchName(repo.path, branch, !createBranch && fromPr === undefined)
 
     if (prRef !== undefined && fromPr !== undefined) {

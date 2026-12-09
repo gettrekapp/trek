@@ -22,8 +22,8 @@ import { repoIn } from '../projects/model.ts'
 import { shellLaunch } from '../sessions/launch.ts'
 import { dispatchV2, type V2Context } from '../v2.ts'
 import { decideAvailability } from './decideStatus.ts'
-import { commentOnPr, readPr, readTicket, setTicketStatus, ticketLinkOf, ticketStatuses } from './ticketWrites.ts'
-import type { WorkflowEnv } from './nodes.ts'
+import { commentOnPr, readPr, readTicket, setTicketAssignee, setTicketStatus, ticketLinkOf, ticketStatuses } from './ticketWrites.ts'
+import { realSleep, type WorkflowEnv } from './nodes.ts'
 import { branchState } from '../worktreeHandlers.ts'
 
 type Shell = WorkflowEnv['shell']
@@ -219,6 +219,9 @@ export function createWorkflowEnv(ctx: V2Context, options: WorkflowEnvOptions = 
   return {
     now: options.now ?? Date.now,
 
+    // Stack slots: Start stack's looks while it waits for its stack to run
+    sleep: realSleep,
+
     async call(projectId, method, params, reason) {
       const outcome = await dispatch(method, { ...params, projectId }, { ...ctx, attribution: { actor: { kind: 'trek' }, reason } })
       if (!outcome.ok) throw codedError(outcome.error.code, outcome.error.message, outcome.error.details)
@@ -383,7 +386,8 @@ export function createWorkflowEnv(ctx: V2Context, options: WorkflowEnvOptions = 
         }
         settle(r.changed ? r.status : null)
         return r
-      }
+      },
+      setAssignee: (projectId, ticketId, to, signal) => setTicketAssignee(ctx, projectId, ticketId, to, signal)
     },
 
     prs: {

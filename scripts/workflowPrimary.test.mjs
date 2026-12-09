@@ -140,3 +140,26 @@ test("the phone's step results: promoted <branch>, back in a worktree", () => {
   assert.equal(stepResult(run({ nodeId: 'r', kind: 'action.returnFromPrimary', status: 'succeeded', outputs: { worktreeId: 'w', notes: [] }, startedAt: 0 }), 0), 'back in a worktree')
   assert.equal(stepResult(run({ nodeId: 'r', kind: 'action.returnFromPrimary', status: 'failed', startedAt: 0 }), 0), '')
 })
+
+test('stack steps: offered only with stackLimit; ids; summaries', async () => {
+  const { newNodeId } = await import('../src/renderer/src/workflowGraph.ts')
+  const kinds = (g) => g.flatMap((x) => x.kinds)
+  assert.ok(!kinds(paletteGroups(true, true, true, true, true, true, true, true, true, true, true, true, true)).includes('action.startStack'))
+  assert.ok(kinds(paletteGroups(true, true, true, true, true, true, true, true, true, true, true, true, true, true)).includes('action.startStack'))
+  assert.ok(kinds(paletteGroups(true, true, true, true, true, true, true, true, true, true, true, true, true, true)).includes('action.stopStack'))
+  assert.equal(newNodeId('action.startStack', []), 'stack1')
+  assert.equal(newNodeId('action.stopStack', []), 'stopStack1')
+  const n = (kind, config = {}) => ({ id: 'a', kind, position: { x: 0, y: 0 }, config })
+  assert.equal(nodeSummary(n('action.startStack')), 'Waits up to 60 minutes for a slot')
+  assert.equal(nodeSummary(n('action.startStack', { timeoutMinutes: 1, keepRunning: true })), 'Waits up to 1 minute for a slot · keeps running')
+  assert.equal(nodeSummary(n('action.stopStack')), 'Stops the dev stack')
+})
+
+test("the phone's step results: started <slug>, already up, stopped", () => {
+  const run = (step) => ({ steps: [step] })
+  const s = (kind, outputs) => run({ nodeId: 'p', kind, status: 'succeeded', outputs, startedAt: 0 })
+  assert.equal(stepResult(s('action.startStack', { started: true, slug: 'x' }), 0), 'started x')
+  assert.equal(stepResult(s('action.startStack', { started: false }), 0), 'already up')
+  assert.equal(stepResult(s('action.stopStack', { wasRunning: false }), 0), 'already stopped')
+  assert.equal(stepResult(s('action.stopStack', { wasRunning: true }), 0), 'stopped')
+})

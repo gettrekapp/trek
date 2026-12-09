@@ -31,7 +31,7 @@ import { sessionTypeNote, startableAgents } from '../../../../../src/logic/agent
 import { activeTicketProviders } from '../../../../../src/logic/tickets.ts'
 import { activePrProviders } from '../../../../../src/logic/pullRequests.ts'
 import { branchParts, type BranchPart } from '../../../../../src/logic/worktreeList.ts'
-import { rowGit } from '../../../../../src/logic/worktreeRow.ts'
+import { rowGit, rowServer } from '../../../../../src/logic/worktreeRow.ts'
 import { refusedAsDirty, removeQuestion, removeWorktree, teardownRemove } from '../../../../../src/logic/worktrees.ts'
 import { demoteBranch, promoteWorktree, type PromoteFlowOutcome } from '../../../../../src/logic/promote.ts'
 import { changesRoute, projectRoute, sessionRoute, simulatorRoute, worktreeRoute } from '../../../../../src/logic/routes.ts'
@@ -372,7 +372,9 @@ export default function WorktreeScreen(): React.JSX.Element {
       ]
     : []
   const off = busy || !server
-  const canPromote = server?.connection.welcome?.capabilities.includes(CAPABILITY.promote) === true
+  // Worker servers: promote is not available on a worker's worktree (the home server refuses it).
+  const canPromote = server?.connection.welcome?.capabilities.includes(CAPABILITY.promote) === true && !worktree?.server
+  const srv = worktree ? rowServer(worktree) : null
   const listRow = ({ pressed }: { pressed: boolean }) => [ui.listRow, { alignItems: 'baseline' as const }, pressed ? { backgroundColor: colors.panel } : null]
 
   // The Branch details' boxes stay above the keyboard, and one tap on Save works with it up.
@@ -394,6 +396,7 @@ export default function WorktreeScreen(): React.JSX.Element {
               ))}
             </Text>
           ) : null}
+          {srv ? <Text style={ui.muted}>⛰ On worker server {srv.name}{srv.offline ? ', which is offline' : ''}</Text> : null}
           {blocked ? <Text style={ui.warn}>{blocked}</Text> : null}
           {error ? <Text style={ui.error}>{error}</Text> : null}
           {/* Keyed by the notice: what was said about one (a failed Open or Dismiss) is not said about the next. */}
@@ -414,6 +417,7 @@ export default function WorktreeScreen(): React.JSX.Element {
               disabled={off}
               run={run}
               request={(method, params) => req!.request(method, params)}
+              serverOffline={srv?.offline ? srv.name : undefined}
             />
             <View style={{ paddingHorizontal: 16, paddingTop: 14, gap: 8 }}>
               <Button label={picking ? 'Cancel' : 'New session'} ghost={picking} disabled={off} onPress={() => setPicking((p) => !p)} />

@@ -4,7 +4,7 @@
 import type { NodeKind } from '../model/workflows.ts'
 import {
   AGENT_WHERE, DECIDE_DEFAULT_THRESHOLD, FINDING_SEVERITIES, MAX_NODE_CONFIG, MAX_WORKFLOWS, MAX_WORKFLOW_EDGES, MAX_WORKFLOW_INPUTS,
-  DECIDE_LIMITS, MAX_DECIDE_STATE, MAX_PR_COMMENT, MAX_REQUEST_LABEL, MAX_TICKET_STATUS, MAX_TICKET_TRIGGER_STATUSES, MAX_WORKFLOW_DESCRIPTION, MAX_WORKFLOW_NAME,
+  DECIDE_LIMITS, MAX_DECIDE_STATE, MAX_PR_COMMENT, MAX_REQUEST_LABEL, MAX_TICKET_ASSIGNEE, MAX_TICKET_STATUS, MAX_TICKET_TRIGGER_STATUSES, MAX_WORKFLOW_DESCRIPTION, MAX_WORKFLOW_NAME,
   MAX_WORKFLOW_NODES, DECIDE_RESERVED_KEYS, PR_TRIGGER_EVENTS, REQUEST_LIMITS, REQUEST_RESERVED_KEYS, REQUEST_TIMEOUT_LIMITS, START_AGENTS_LIMITS, WORK_FINDINGS_DEFAULT_SEVERITIES, QUICK_BUTTON_WHERE, WORK_FINDINGS_WHERE
 } from '../model/workflows.ts'
 
@@ -32,12 +32,14 @@ const TIMEOUT = (max: number, dflt: number) =>
   field('timeoutMinutes', 'number', false, `Whole minutes, 1 to ${max} (default ${dflt}); applies only while the step waits, and the step fails past it`)
 const SHELL_TIMEOUT = field('timeoutMinutes', 'number', false, 'Whole minutes, 1 to 120 (default 10); a longer command fails the step')
 const WAIT = field('wait', 'boolean', false, 'true: the step waits until the agent is done (or its timeout); false or absent: it goes on at once')
+const REUSE = field('reuse', 'boolean', false, 'On a later pass of this step in the same run (a loop back to it), send the prompt into the sessions it started before instead of starting new ones; a session that ended is started again. Findings count per pass')
+const REUSE_PROMPT = field('reusePrompt', 'template', false, 'With reuse: what a reused session is sent on a later pass (empty: its own prompt again), e.g. "Your last findings were fixed. Check the fixes and report anything new."')
 const LLM = field('llm', 'object { provider, model?, effort? }', false, "The agent to run (absent: the project's default); provider ids as list_session_types' agents use")
 
 /** The rules every workflow follows, in words, for agents building one */
 export const STEP_RULES: Record<string, string> = {
   graph:
-    'A workflow is { name, description?, inputs?, nodes, edges, settings? }. Exactly one node is a trigger (kind trigger.*). Each node is { id, kind, config, position?, onError? }; each edge is { id?, from: { node, port }, to: { node } }. A port has at most one edge; every port must be wired except optional ones (a Decide step\'s low_confidence). Steps not reachable from the trigger are a warning. A loop back to an earlier step is allowed only when the loop has a Wait or a Request decision step in it; otherwise every step in the loop is an error. Each pass of a loop runs its steps again (a Start agent starts a fresh session each time); steps.<id> is the step\'s latest pass, and steps.<id>.passes counts its passes, so an If such as steps.review.passes >= 3 can end the loop. A Work through findings step works through the findings of each named step\'s latest pass only.',
+    'A workflow is { name, description?, inputs?, nodes, edges, settings?, notes?, frames? }. Exactly one node is a trigger (kind trigger.*). Each node is { id, kind, config, position?, onError? }; each edge is { id?, from: { node, port }, to: { node } }. A port has at most one edge; every port must be wired except optional ones (a Decide step\'s low_confidence). Steps not reachable from the trigger are a warning. A loop back to an earlier step is allowed only when the loop has a Wait or a Request decision step in it; otherwise every step in the loop is an error. Each pass of a loop runs its steps again (a Start agent or Start agents starts fresh sessions on each pass, unless reuse is on: then a later pass prompts the sessions it started before); steps.<id> is the step\'s latest pass, and steps.<id>.passes counts its passes, so an If such as steps.review.passes >= 3 can end the loop. A Work through findings step works through the findings of each named step\'s latest pass only. notes and frames are the canvas\'s sticky notes ({ id, position, size: { w, h }, text, color }) and labeled boxes ({ id, position, size, label, color }; color yellow, green, blue, pink or grey): visual only, they never change a run. Leave them out to keep the stored ones; [] removes them.',
   ids: 'Node ids: a letter, then letters, digits or _ (at most 40), unique in the workflow; readable ones such as review1 or tests. Input keys: a lowercase letter, then letters, digits or _ (at most 40).',
   limits: `At most ${MAX_WORKFLOW_NODES} nodes, ${MAX_WORKFLOW_EDGES} edges and ${MAX_WORKFLOW_INPUTS} inputs per workflow; a node's config at most ${MAX_NODE_CONFIG} characters as JSON; at most ${MAX_WORKFLOWS} workflows per project; a workflow name is 1–${MAX_WORKFLOW_NAME} characters, its description at most ${MAX_WORKFLOW_DESCRIPTION}; an edge id is 1–80 characters.`,
   onError: 'onError on any step but a trigger or End: fail (the default: the run fails), continue (go on by the step\'s usual port; only for a step with one way out), or route (adds an error port that must be wired).',
@@ -125,6 +127,23 @@ export const STEP_DOCS: Record<NodeKind, NodeDoc> = {
     fields: [],
     example: {}
   },
+  'action.startStack': {
+    summary:
+      "Starts the worktree's dev stack once the project has a free slot (maxRunningStacks; runs wait in line). Already up: started false. The run stops a stack it started when it ends, unless keepRunning.",
+    fields: [
+      field('starter', 'boolean', false, 'Restore a new stack database from the starter dataset instead of the slim one'),
+      field('waitUntilRunning', 'boolean', false, 'Wait until its containers run (default true); false goes on once stack.sh up has started'),
+      field('runningTimeoutMinutes', 'number', false, 'With waitUntilRunning: whole minutes, 1 to 240 (default 30), before the step fails'),
+      field('timeoutMinutes', 'number', false, 'Whole minutes, 1 to 1440 (default 60), to wait for a slot before the step fails'),
+      field('keepRunning', 'boolean', false, 'Leave the stack running when the run ends (it keeps its slot)')
+    ],
+    example: { waitUntilRunning: true, timeoutMinutes: 60 }
+  },
+  'action.stopStack': {
+    summary: "Stops the run's worktree's dev stack (stack.sh down: its containers go, its database stays), freeing its slot. Already stopped: succeeds (wasRunning false).",
+    fields: [],
+    example: {}
+  },
   'action.startAgent': {
     summary: 'Starts one agent session with a prompt; with wait, waits until done. Its report_finding findings are steps.<id>.findings (critical, important, minor, total: numbers; items).',
     fields: [
@@ -132,7 +151,7 @@ export const STEP_DOCS: Record<NodeKind, NodeDoc> = {
       field('sessionTypeId', 'string', false, 'A session type id from list_session_types or project.sessionTypes'),
       field('title', 'template', false, "The session's tab title"),
       field('where', 'string', false, 'worktree (the default) or global (a Global tab)', AGENT_WHERE),
-      LLM, WAIT, TIMEOUT(1440, 60)
+      LLM, REUSE, REUSE_PROMPT, WAIT, TIMEOUT(1440, 60)
     ],
     example: { prompt: 'Review the changes on {{ worktree.branch }} and report each problem with report_finding', title: 'Reviewer', where: 'worktree', wait: true, timeoutMinutes: 60 }
   },
@@ -141,7 +160,7 @@ export const STEP_DOCS: Record<NodeKind, NodeDoc> = {
     fields: [
       field('agents', 'list of object { key, prompt, sessionTypeId?, title?, llm? }', true, `${START_AGENTS_LIMITS[0]}–${START_AGENTS_LIMITS[1]} agents. key: a lowercase letter then lowercase letters, digits or _ (at most 24), unique; prompt is a template, required unless sessionTypeId is set`),
       field('where', 'string', false, 'worktree (the default) or global', AGENT_WHERE),
-      WAIT, TIMEOUT(1440, 60)
+      REUSE, REUSE_PROMPT, WAIT, TIMEOUT(1440, 60)
     ],
     example: { agents: [{ key: 'security', prompt: 'Review {{ worktree.branch }} for security problems' }, { key: 'tests', prompt: 'Check the test coverage of {{ worktree.branch }}' }], wait: true }
   },
@@ -159,6 +178,11 @@ export const STEP_DOCS: Record<NodeKind, NodeDoc> = {
       TIMEOUT(1440, 60)
     ],
     example: { from: ['agent1'], severities: [...WORK_FINDINGS_DEFAULT_SEVERITIES], where: 'new', prompt: 'Fix {{ finding.title }} ({{ finding.severity }}) at {{ finding.location }}' }
+  },
+  'action.closeSessions': {
+    summary: 'Closes the sessions the chosen steps started in this run (all passes); a tab they only used, such as a Global tab the user opened, stays open. steps.<id>.closed counts them.',
+    fields: [field('from', 'list of string', true, 'Ids of earlier Start agent, Start agents or Work through findings steps')],
+    example: { from: ['agent1'] }
   },
   'action.sendPrompt': {
     summary: "Sends a prompt to the session an earlier step started.",
@@ -218,6 +242,14 @@ export const STEP_DOCS: Record<NodeKind, NodeDoc> = {
     fields: [field('status', 'string', true, `A status name exactly as the provider has it, at most ${MAX_TICKET_STATUS} characters; not a template`)],
     example: { status: 'In Review' }
   },
+  'action.setTicketAssignee': {
+    summary: "Sets the linked ticket's assignee in the ticket provider: me (the provider's signed-in user), nobody, or a person.",
+    fields: [
+      field('assignee', 'string', true, "me: the ticket provider's own signed-in user (Linear: the API key's user); nobody: unassigns; person: the person field", ['me', 'nobody', 'person']),
+      field('person', 'template', false, `With assignee person: a name or email, at most ${MAX_TICKET_ASSIGNEE} characters, matched (case ignored, a leading @ dropped) against the ticket's team by email, then display name, then name. Outputs: assignee, previous (names, '' for nobody), changed`)
+    ],
+    example: { assignee: 'me' }
+  },
   'action.commentOnPr': {
     summary: 'Posts a comment on the linked pull request (needs a PR provider that can write).',
     fields: [field('body', 'template', true, `The comment, at most ${MAX_PR_COMMENT} characters`)],
@@ -250,6 +282,16 @@ export const STEP_DOCS: Record<NodeKind, NodeDoc> = {
     summary: "Reads a short text aloud in the user's Trek windows (needs a voice plugin key).",
     fields: [field('text', 'template', true, 'What to say')],
     example: { text: 'The review of {{ worktree.branch }} is done' }
+  },
+  'action.runWorkflow': {
+    summary: "Starts another Run by hand workflow of the project; with wait, waits until it ends. status: started or queued, or with wait succeeded, failed, cancelled; a time limit fails the step (timedOut).",
+    fields: [
+      field('workflowId', 'string', true, 'A Run by hand workflow id from project.workflows; not this workflow, and not one already running in this chain of starts'),
+      field('inputs', 'object of template, number or boolean', false, "Values for that workflow's inputs, by key: text is a template, read as the input's type when the step runs; every required input needs one"),
+      field('wait', 'boolean', false, 'true: the step waits until the run it started ends (or its time limit); false or absent: it goes on at once'),
+      TIMEOUT(1440, 60)
+    ],
+    example: { workflowId: 'review-ticket', inputs: { focus: '{{ worktree.branch }}' }, wait: true }
   },
   'decide.ask': {
     summary: 'An AI picks an option from the run\'s state; goes on by the port named after its key (yes or no in yesno mode), or low_confidence (optional) below the threshold.',

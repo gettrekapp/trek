@@ -3,6 +3,7 @@
 // dependency-free beyond the model, so the phone imports it (scripts/sharedForMobile.test.mjs).
 import type { RunBy, RunStatus, StepRecord, StepStatus, WaitCondition, Workflow, WorkflowInput, WorkflowRun, WorkflowRunSummary } from '../model/workflows.ts'
 import { MAX_RUN_INPUT_TEXT, TICKET_SEARCH_FAILED } from '../model/workflows.ts'
+import { stackUsageText } from '../stacks.ts'
 
 const STARTED_BY: Record<RunBy, string> = {
   user: 'Started by you',
@@ -11,19 +12,22 @@ const STARTED_BY: Record<RunBy, string> = {
   schedule: 'Started by its schedule',
   pr: 'Started by a PR event',
   task: 'Started from a task',
-  ticket: 'Started by a ticket status change'
+  ticket: 'Started by a ticket status change',
+  automation: 'Started by an automation',
+  workflow: 'Started by another workflow'
 }
 
 /**
  * Who or what started a run, " (test)" for a hand run with a test event: a summary's `by`/`test`, or a full
  * run's trigger; a full run an agent started over MCP names its session when the call did (W4a)
  */
-export function startedByText(r: Pick<WorkflowRunSummary, 'by' | 'test'> | Pick<WorkflowRun, 'trigger' | 'startedBy'>): string {
+export function startedByText(r: Pick<WorkflowRunSummary, 'by' | 'test'> | (Pick<WorkflowRun, 'trigger' | 'startedBy'> & Partial<Pick<WorkflowRun, 'startedByRun'>>)): string {
   const by = 'trigger' in r ? r.trigger.by : r.by
   // Runs stored before W3a have no trigger.test: only `true` is a test
   const test = 'trigger' in r ? r.trigger.test === true : r.test === true
   const session = 'trigger' in r && by === 'mcp' ? r.startedBy?.sessionTitle : undefined
-  const words = session ? `Started by ${session} (agent)` : (STARTED_BY[by] ?? `Started by ${String(by)}`)
+  const parent = 'trigger' in r && by === 'workflow' ? r.startedByRun?.workflowName : undefined
+  const words = session ? `Started by ${session} (agent)` : parent ? `Started by ${parent} (workflow)` : (STARTED_BY[by] ?? `Started by ${String(by)}`)
   return `${words}${test ? ' (test)' : ''}`
 }
 
@@ -61,6 +65,17 @@ const PLAIN_NUMBER = /^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/
 
 export function initialRunForm(defs: readonly WorkflowInput[]): RunForm {
   return Object.fromEntries(defs.map((d) => [d.key, d.type === 'boolean' ? false : '']))
+}
+
+/** A Run form filled from saved inputs (a workflow automation's), runInputsFrom's reverse: what no input has is left as initialRunForm's */
+export function runFormFrom(defs: readonly WorkflowInput[], inputs: Record<string, unknown> | undefined): RunForm {
+  const form = initialRunForm(defs)
+  for (const d of defs) {
+    const v = inputs?.[d.key]
+    if (d.type === 'boolean') form[d.key] = v === true
+    else if (typeof v === 'string' || (typeof v === 'number' && Number.isFinite(v))) form[d.key] = String(v)
+  }
+  return form
 }
 
 /**
@@ -101,12 +116,12 @@ export function runInputsFrom(form: RunForm, defs: readonly WorkflowInput[]): { 
 }
 
 /**
- * A wait the run can't end by itself: a Request decision (someone has to answer) or a Promote's wait for the main
- * checkout (another run holds it). Only these show as Waiting; a step waiting on its own work (its agents, a
- * prompt's turn, a Wait step's timer) is still running.
+ * A wait the run can't end by itself: a Request decision (someone has to answer), a Promote's wait for the main
+ * checkout (another run holds it), or a Start stack's wait for a dev stack slot (other stacks hold them). Only these
+ * show as Waiting; a step waiting on its own work (its agents, a prompt's turn, a Wait step's timer) is still running.
  */
 export function waitsOnOthers(wait: Pick<WaitCondition, 'kind'> | undefined): boolean {
-  return wait?.kind === 'decision' || wait?.kind === 'primary'
+  return wait?.kind === 'decision' || wait?.kind === 'primary' || wait?.kind === 'stackSlot'
 }
 
 /** A run's status as it is shown: 'waiting' only while it waits on others (waitsOnOthers), 'running' otherwise */
@@ -142,6 +157,30 @@ export function primaryLines(run: Pick<WorkflowRun, 'status' | 'primary' | 'wait
   return lines
 }
 
+/**
+ * Stack slots: a run's lines about dev stacks, for the desktop's run view and the phone's run screen: its wait for a slot
+ * (place in line and the project's usage when `workflowRun.get` said them), and the stacks it stops when it ends (or is
+ * stopping, once ended). Empty when neither.
+ */
+export function stackLines(run: Pick<WorkflowRun, 'status'> & Partial<Pick<WorkflowRun, 'wait' | 'stacks'>>): string[] {
+  const lines: string[] = []
+  const wait = run.wait
+  if (run.status === 'waiting' && wait?.kind === 'stackSlot') {
+    const parts = [
+      ...(wait.position !== undefined ? [`${ordinal(wait.position)} in line`] : []),
+      ...(wait.running !== undefined && wait.max !== undefined ? [stackUsageText({ running: wait.running, max: wait.max })] : [])
+    ]
+    lines.push(parts.length > 0 ? `Waiting for a dev stack slot (${parts.join(' · ')})` : 'Waiting for a dev stack slot')
+  }
+  const stacks = run.stacks ?? []
+  if (stacks.length > 0) {
+    const what = stacks.length === 1 ? `the dev stack of ${stacks[0]!.branch}` : `${stacks.length} dev stacks`
+    const active = run.status === 'queued' || run.status === 'running' || run.status === 'waiting'
+    lines.push(active ? `Stops ${what} when it ends` : `Stopping ${what}…`)
+  }
+  return lines
+}
+
 /** W7a: a Start agents step's agents and their sessions, as its outputs record them, in order; malformed entries left out */
 export function agentSessionsOf(outputs: Record<string, unknown> | undefined): { key: string; sessionId: string; status: string }[] {
   const agents = outputs?.agents
@@ -159,21 +198,25 @@ const AGENT_ENDED: ReadonlySet<string> = new Set(['done', 'complete', 'exited'])
  * W7a: a Start agents step's line, for the desktop's run view and the phone: "3 agents · all done" ("· 2 done, 1 exited" or
  * "· all exited" when some ended exited), "2 of 3 done" (while it
  * waits, by its `sessions` wait's settled sessions: pass the run's wait for its last step only), "3 agents started" (no
- * Wait, or a start that failed part way); '' for another kind or a step that recorded no agents
+ * Wait, or a start that failed part way); each of those ends " · 2 reused" or " · all reused" when a later pass prompted agents
+ * again (Reuse); '' for another kind or a step that recorded no agents
  */
-export function agentsLabel(step: Pick<StepRecord, 'kind' | 'status' | 'outputs'>, wait?: WaitCondition): string {
+export function agentsLabel(step: Pick<StepRecord, 'kind' | 'status' | 'outputs' | 'inputs'>, wait?: WaitCondition): string {
   if (step.kind !== 'action.startAgents') return ''
   const agents = agentSessionsOf(step.outputs)
   const n = agents.length
   if (n === 0) return ''
   const done = step.status === 'waiting' && wait?.kind === 'sessions' ? agents.filter((a) => wait.settled.includes(a.sessionId)).length : agents.filter((a) => AGENT_ENDED.has(a.status)).length
   const count = `${n} ${n === 1 ? 'agent' : 'agents'}`
+  const reused = Array.isArray(step.inputs?.reused) ? step.inputs.reused.length : 0
+  // Reuse: how many agents a later pass prompted again instead of starting
+  const tail = reused === 0 ? '' : reused === n ? ' · all reused' : ` · ${reused} reused`
   if (done === n) {
     // Ended: an agent whose session exited (stopped, closed, or gone) didn't finish its work as done does
     const exited = agents.filter((a) => a.status === 'exited').length
-    if (exited === 0) return `${count} · all done`
-    return exited === n ? `${count} · all exited` : `${count} · ${n - exited} done, ${exited} exited`
+    if (exited === 0) return `${count} · all done${tail}`
+    return exited === n ? `${count} · all exited${tail}` : `${count} · ${n - exited} done, ${exited} exited${tail}`
   }
-  if (step.status !== 'waiting' && agents.every((a) => a.status === 'started')) return `${count} started`
-  return `${done} of ${n} done`
+  if (step.status !== 'waiting' && agents.every((a) => a.status === 'started')) return `${count} started${tail}`
+  return `${done} of ${n} done${tail}`
 }

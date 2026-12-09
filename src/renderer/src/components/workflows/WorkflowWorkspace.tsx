@@ -93,10 +93,10 @@ function Workspace({ workflow, offline, visible, mode, onMode, busy, focusName, 
   // only this window knows: whether Jev and the chosen agents can answer (decideProblems). The server doesn't
   // check those: it doesn't refuse the switch for them, and the step fails when it runs instead.
   const problems = useMemo(() => {
-    const draft = { inputs: workflow.inputs, ...state.graph }
+    const draft = { id: workflow.id, inputs: workflow.inputs, ...state.graph }
     const own = validateWorkflow(draft, refs)
     return decide ? [...own, ...decideProblems(draft, decide)] : own
-  }, [workflow.inputs, state.graph, decide, refs])
+  }, [workflow.id, workflow.inputs, state.graph, decide, refs])
   const flow = useReactFlow()
   const canvasRef = useRef<HTMLDivElement>(null)
   const editRef = useRef<HTMLDivElement>(null)
@@ -122,9 +122,13 @@ function Workspace({ workflow, offline, visible, mode, onMode, busy, focusName, 
   const agentsOn = features.workflowAgents
   const findingsOn = features.workflowFindings
   const readTicketOn = features.workflowReadTicket
+  const reuseOn = features.workflowSessionReuse
+  const assigneeOn = features.workflowTicketAssignee
+  const subrunsOn = features.workflowSubruns
+  const stacksOn = features.stackLimit
   const groups = useMemo(
-    () => paletteGroups(decideOn, requestOn, triggersOn, writesOn, ticketOn, trekOn, primaryOn, agentsOn, findingsOn, readTicketOn),
-    [decideOn, requestOn, triggersOn, writesOn, ticketOn, trekOn, primaryOn, agentsOn, findingsOn, readTicketOn]
+    () => paletteGroups(decideOn, requestOn, triggersOn, writesOn, ticketOn, trekOn, primaryOn, agentsOn, findingsOn, readTicketOn, reuseOn, assigneeOn, subrunsOn, stacksOn),
+    [decideOn, requestOn, triggersOn, writesOn, ticketOn, trekOn, primaryOn, agentsOn, findingsOn, readTicketOn, reuseOn, assigneeOn, subrunsOn, stacksOn]
   )
   const [quickAdd, setQuickAdd] = useState<{ at: Spot; left: number; top: number } | null>(null)
   const editing = mode === 'edit'
@@ -232,7 +236,7 @@ function Workspace({ workflow, offline, visible, mode, onMode, busy, focusName, 
       />
       {state.clash && (
         <div className="wf-clash" role="alert">
-          <span>The steps were changed elsewhere while you were editing them.</span>
+          <span>The workflow's canvas was changed elsewhere while you were editing it.</span>
           <button type="button" onClick={session.keepMine}>
             Keep mine
           </button>
@@ -263,6 +267,7 @@ function Workspace({ workflow, offline, visible, mode, onMode, busy, focusName, 
           }}
           containerRef={canvasRef}
           refs={refs}
+          board={features.workflowBoard}
         />
         <WorkflowSidePanel mode="edit" label={current === null ? 'Workflow settings' : 'Step'} expandSeq={expandSeq}>
           {current === null ? (

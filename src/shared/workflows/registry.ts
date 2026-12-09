@@ -2,8 +2,8 @@
 // the server's engine and validation and by the canvas, so the two always agree.
 import type { DecideOption, NodeKind, PrTriggerEvent, PropertyType, RequestOption, TriggerKind, WorkflowNode, WorkflowProblem } from '../model/workflows.ts'
 import {
-  AGENT_KEY_RE, AGENT_WHERE, DECIDE_KEY_RE, DECIDE_LIMITS, DECIDE_RESERVED_KEYS, FINDING_SEVERITIES, MAX_DECIDE_STATE, MAX_PR_COMMENT, MAX_REQUEST_LABEL, MAX_TICKET_STATUS, MAX_TICKET_TRIGGER_STATUSES,
-  PR_TRIGGER_EVENTS, QUICK_BUTTON_WHERE, REQUEST_LIMITS, REQUEST_RESERVED_KEYS, REQUEST_TIMEOUT_LIMITS, START_AGENTS_LIMITS, TRIGGER_KINDS,
+  AGENT_KEY_RE, AGENT_WHERE, DECIDE_KEY_RE, DECIDE_LIMITS, DECIDE_RESERVED_KEYS, FINDING_SEVERITIES, MAX_DECIDE_STATE, MAX_PR_COMMENT, MAX_REQUEST_LABEL, MAX_TICKET_ASSIGNEE, MAX_TICKET_STATUS, MAX_TICKET_TRIGGER_STATUSES,
+  PR_TRIGGER_EVENTS, QUICK_BUTTON_WHERE, REQUEST_LIMITS, REQUEST_RESERVED_KEYS, REQUEST_TIMEOUT_LIMITS, RUN_WORKFLOW_STATUSES, START_AGENTS_LIMITS, TICKET_ASSIGNEE_TO, TRIGGER_KINDS,
   WORK_FINDINGS_DEFAULT_SEVERITIES, WORK_FINDINGS_WHERE
 } from '../model/workflows.ts'
 import { minGapOk, nextSlot, parseCron, validTimeZone, type CronSpec } from '../cron.ts'
@@ -54,6 +54,9 @@ const wholeIn = (config: Record<string, unknown>, field: string, label: string, 
 }
 const oneOf = (config: Record<string, unknown>, field: string, label: string, values: readonly string[], optional: boolean): WorkflowProblem[] =>
   (optional && config[field] === undefined) || values.includes(config[field] as string) ? [] : [problem(field, `${label} must be one of ${values.join(', ')}`)]
+/** Reuse: Start agent / Start agents' `reuse` is yes or no when given */
+const reuseField = (config: Record<string, unknown>): WorkflowProblem[] =>
+  config.reuse === undefined || typeof config.reuse === 'boolean' ? [] : [problem('reuse', 'Reuse sessions must be yes or no')]
 /** The strings in a list (a non-list: none) */
 export const idList = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [])
 const template = (config: Record<string, unknown>, ...fields: string[]): ExpressionField[] =>
@@ -219,6 +222,16 @@ function checkTicketStatus(c: Record<string, unknown>): WorkflowProblem[] {
   if (status === '') return [problem('status', 'Status is empty')]
   if (chars(status) > MAX_TICKET_STATUS) return [problem('status', `Status is longer than ${MAX_TICKET_STATUS} characters`)]
   if (status.includes('{{')) return [problem('status', 'Status is a name from the list, not a template')]
+  return []
+}
+
+/** Set ticket assignee: who (me, nobody or person), and with person a name or email (a template) */
+function checkTicketAssignee(c: Record<string, unknown>): WorkflowProblem[] {
+  const who = oneOf(c, 'assignee', 'Assign to', TICKET_ASSIGNEE_TO, false)
+  if (who.length || c.assignee !== 'person') return who
+  const person = str(c.person).trim()
+  if (person === '') return [problem('person', 'Person is empty')]
+  if (chars(person) > MAX_TICKET_ASSIGNEE) return [problem('person', `Person is longer than ${MAX_TICKET_ASSIGNEE} characters`)]
   return []
 }
 
@@ -424,6 +437,15 @@ function checkWorkFindings(c: Record<string, unknown>): WorkflowProblem[] {
   return problems
 }
 
+/** Run workflow's own values (validate.ts checks the target against the project's workflows) */
+function checkRunWorkflow(c: Record<string, unknown>): WorkflowProblem[] {
+  const out = required(c, 'workflowId', 'Workflow').map((p) => ({ ...p, message: 'Choose a workflow' }))
+  const literal = (v: unknown): boolean => typeof v === 'string' || typeof v === 'boolean' || (typeof v === 'number' && Number.isFinite(v))
+  if (c.inputs !== undefined && !(isObject(c.inputs) && Object.values(c.inputs).every(literal))) out.push(problem('inputs', 'Inputs must be text, numbers or yes/no values'))
+  out.push(...wholeIn(c, 'timeoutMinutes', 'Timeout', 1, 1440, true))
+  return out
+}
+
 const action = (kind: NodeKind, label: string, d: Partial<NodeDef>): NodeDef => ({
   kind, group: 'action', label, ports: next, outputs: none, check: () => [], expressions: noExpr,
   needsWorktree: false, sideEffects: true, waits: never, ...d
@@ -432,6 +454,9 @@ const action = (kind: NodeKind, label: string, d: Partial<NodeDef>): NodeDef => 
 const trigger = (kind: TriggerKind, label: string, check: NodeDef['check']): NodeDef => ({
   kind, group: 'trigger', label, ports: next, outputs: none, check, expressions: noExpr, needsWorktree: false, sideEffects: false, waits: never
 })
+
+/** Start stack's yes/no settings, by how the inspector labels them */
+const STACK_FLAG_LABELS = { starter: 'Starter data', waitUntilRunning: 'Wait until running', keepRunning: 'Keep running after the run' } as const
 
 export const NODE_DEFS: Record<NodeKind, NodeDef> = {
   'trigger.manual': {
@@ -483,27 +508,47 @@ export const NODE_DEFS: Record<NodeKind, NodeDef> = {
     outputs: () => ({ worktreeId: T.string, notes: T.list(T.string) }),
     needsWorktree: true
   }),
+  // Stack slots: the run's worktree's dev stack, started when the project has a free slot (maxRunningStacks), and stopped
+  'action.startStack': action('action.startStack', 'Start stack', {
+    outputs: () => ({ slug: T.string, port: T.nullable(T.number), appUrl: T.string, apiUrl: T.string, state: T.enumOf(['starting', 'running', 'stopping', 'stopped']), started: T.boolean }),
+    check: (c) => [
+      ...wholeIn(c, 'timeoutMinutes', 'Wait for a slot', 1, 1440, true),
+      ...wholeIn(c, 'runningTimeoutMinutes', 'Running within', 1, 240, true),
+      ...(['starter', 'waitUntilRunning', 'keepRunning'] as const).flatMap((f) =>
+        c[f] === undefined || typeof c[f] === 'boolean' ? [] : [problem(f, `${STACK_FLAG_LABELS[f]} must be yes or no`)]
+      )
+    ],
+    needsWorktree: true,
+    waits: () => true
+  }),
+  'action.stopStack': action('action.stopStack', 'Stop stack', {
+    outputs: () => ({ wasRunning: T.boolean }),
+    needsWorktree: true
+  }),
   'action.startAgent': action('action.startAgent', 'Start agent', {
     outputs: () => ({ sessionId: T.string, status: SESSION_STATUS, findings: FINDINGS_TYPE }),
     check: (c) => [
       // W6a: with a session type the Prompt may be empty (the type's first message is sent)
       ...(c.sessionTypeId === undefined ? required(c, 'prompt', 'Prompt') : typeof c.sessionTypeId === 'string' && c.sessionTypeId.trim() !== '' ? [] : [problem('sessionTypeId', 'Choose a session type, or none')]),
       ...oneOf(c, 'where', 'Where', AGENT_WHERE, true),
-      ...wholeIn(c, 'timeoutMinutes', 'Timeout', 1, 1440, true)
+      ...wholeIn(c, 'timeoutMinutes', 'Timeout', 1, 1440, true),
+      ...reuseField(c)
     ],
-    expressions: (c) => template(c, 'prompt', 'title'),
+    expressions: (c) => template(c, 'prompt', 'title', 'reusePrompt'),
     waits: (c) => c.wait === true
   }),
   // W7a: several agents at once, one wait for all of them (the engine's `sessions` wait)
   'action.startAgents': action('action.startAgents', 'Start agents', {
     // W7b: `findings` is computed when read (values.ts), never stored in the step's outputs
     outputs: (c) => ({ agents: T.object(Object.fromEntries(startAgentsKeys(c).map((k) => [k, AGENT_OUTPUT]))), findings: FINDINGS_TYPE }),
-    check: checkStartAgents,
-    expressions: (c) =>
-      startAgentsEntries(c).flatMap(({ index: i, row: a }) => [
+    check: (c) => [...checkStartAgents(c), ...reuseField(c)],
+    expressions: (c) => [
+      ...startAgentsEntries(c).flatMap(({ index: i, row: a }) => [
         { field: `agents.${i}.prompt`, kind: 'template' as const, text: a.prompt },
         ...(a.title !== undefined ? [{ field: `agents.${i}.title`, kind: 'template' as const, text: a.title }] : [])
       ]),
+      ...template(c, 'reusePrompt')
+    ],
     waits: (c) => c.wait === true
   }),
   // W7b: the findings of earlier Start agent / Start agents steps, one at a time, to one fixer (PROTOCOL.md "Findings")
@@ -513,6 +558,15 @@ export const NODE_DEFS: Record<NodeKind, NodeDef> = {
     // finding.* is in scope in `prompt` only (validate.ts)
     expressions: (c) => template(c, 'prompt', 'title'),
     waits: () => true
+  }),
+  // Close sessions: closes the sessions earlier Start agent, Start agents or Work through findings steps started in the run
+  'action.closeSessions': action('action.closeSessions', 'Close sessions', {
+    outputs: () => ({ closed: T.number }),
+    check: (c) => {
+      const from = c.from
+      if (!Array.isArray(from) || from.length === 0 || from.some((x) => typeof x !== 'string' || x.trim() === '')) return [problem('from', 'Choose the steps whose sessions it closes')]
+      return new Set(from).size !== from.length ? [problem('from', 'A step is listed twice')] : []
+    }
   }),
   'action.sendPrompt': action('action.sendPrompt', 'Send prompt', {
     outputs: () => ({ status: SESSION_STATUS }),
@@ -556,6 +610,13 @@ export const NODE_DEFS: Record<NodeKind, NodeDef> = {
   'action.setTicketStatus': action('action.setTicketStatus', 'Set ticket status', {
     outputs: () => ({ status: T.string, previous: T.string, changed: T.boolean }),
     check: checkTicketStatus,
+    needsWorktree: true
+  }),
+  // Set ticket assignee: the linked ticket's assignee, through its provider (me = the provider's signed-in user)
+  'action.setTicketAssignee': action('action.setTicketAssignee', 'Set ticket assignee', {
+    outputs: () => ({ assignee: T.string, previous: T.string, changed: T.boolean }),
+    check: checkTicketAssignee,
+    expressions: (c) => (c.assignee === 'person' ? template(c, 'person') : []),
     needsWorktree: true
   }),
   'action.commentOnPr': action('action.commentOnPr', 'Comment on PR', {
@@ -608,6 +669,14 @@ export const NODE_DEFS: Record<NodeKind, NodeDef> = {
     outputs: () => ({ played: T.boolean, windows: T.number }),
     check: (c) => required(c, 'text', 'Text'),
     expressions: (c) => template(c, 'text')
+  }),
+  // Another Run by hand workflow, on this run's worktree; with wait, until it ends (the engine's `run` wait)
+  'action.runWorkflow': action('action.runWorkflow', 'Run workflow', {
+    outputs: () => ({ runId: T.string, status: T.enumOf([...RUN_WORKFLOW_STATUSES]), error: T.nullable(T.string) }),
+    check: checkRunWorkflow,
+    expressions: (c) =>
+      isObject(c.inputs) ? Object.entries(c.inputs).filter(([, v]) => typeof v === 'string').map(([k, v]) => ({ field: `inputs.${k}`, kind: 'template' as const, text: v as string })) : [],
+    waits: (c) => c.wait === true
   }),
   'decide.ask': {
     kind: 'decide.ask', group: 'decide', label: 'Decide',

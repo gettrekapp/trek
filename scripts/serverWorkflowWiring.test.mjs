@@ -18,13 +18,16 @@ import { addToken } from '../server/src/tokens.ts'
 const WAIT_MS = 10_000
 const PROJECT = { id: 'p1', name: 'Demo', settings: {}, globalSessions: [], repositories: [] }
 
-async function server(t, { runs = true, project = PROJECT, seedRuns, automations, plugins, ticketWatch, mcp = false } = {}) {
+async function server(t, { runs = true, project = PROJECT, seedRuns, automations, plugins, ticketWatch, mcp = false, serverId } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'trek-wf-wiring-'))
   const configPath = join(dir, 'config.json')
   saveConfig(configPath, { repos: [] })
   const store = new ConfigStore(configPath)
   let token = ''
-  store.update((config) => { token = addToken(config, 'test') })
+  store.update((config) => {
+    token = addToken(config, 'test')
+    if (serverId) config.serverId = serverId
+  })
   const files = new ProjectStore(join(dir, 'projects'))
   const runsDir = join(dir, 'workflow-runs')
   if (seedRuns) {
@@ -93,7 +96,7 @@ async function server(t, { runs = true, project = PROJECT, seedRuns, automations
     ws.send(JSON.stringify({ type: 'req', id, method, params }))
     return frame((f) => f.type === 'res' && f.id === id, `answer to ${method}`)
   }
-  return { welcome, request, runsDir, trek }
+  return { welcome, request, runsDir, trek, frame, ws, token, port: trek.httpServer.address().port }
 }
 
 const node = (id, kind, config = {}) => ({ id, kind, position: { x: 0, y: 0 }, config })
@@ -361,9 +364,9 @@ test('the ticket search (W7c): a ticket entering an any-ticket trigger\'s status
  * W4a: a client of the server's trek-dev MCP endpoint for project p1. Its token is the one the server hands
  * an agent session it launches there (the session manager's mcpAccess), read here so no agent is launched.
  */
-async function mcpClient(trek) {
+async function mcpClient(trek, projectId = 'p1') {
   await trek.ready
-  const access = trek.sessions.deps.mcpAccess?.('p1')
+  const access = trek.sessions.deps.mcpAccess?.(projectId)
   assert.ok(access, 'the MCP endpoint is up')
   let id = 1
   const rpc = async (method, params) => {
@@ -442,4 +445,75 @@ test('W4a: over the MCP endpoint an agent runs a workflow, answers its Request d
     'mcp', { terminalId: 'agent-1', sessionTitle: 'Release check', reason: 'the build is green' }, { kind: 'mcp', terminalId: 'agent-1', sessionTitle: 'Release check', reason: 'release day' }
   ])
   assert.deepEqual(await mcp.call('answer_workflow_decision', { runId: ran.runId, option: 'ship' }), { error: `run ${ran.runId} isn't waiting on a decision` })
+})
+
+test("worker servers 2a: a bound worker project's MCP endpoint lists and calls home's tools over the binding connection", async (t) => {
+  // A hidden worker project already bound once: a reused bind needs no matching repository (no git here).
+  const s = await server(t, { project: { ...PROJECT, workerOf: { serverId: 'S', projectId: 'HP' } }, mcp: true })
+  const homeTools = [{ name: 'list_tasks', description: "home's tasks", inputSchema: { type: 'object', properties: {} } }]
+  const bound = await s.request('worker.bind', { homeServerId: 'S', homeProjectId: 'HP', homeProjectName: 'Home', repos: [{ repoId: 'h', origin: null }], homeTools, homeInstructions: "home's MCP" })
+  assert.deepEqual([bound.ok, bound.result?.projectId], [true, 'p1'], JSON.stringify(bound))
+  const mcp = await mcpClient(s.trek)
+  const listed = (await mcp.rpc('tools/list', {})).result.tools
+  assert.deepEqual(listed.map((tool) => tool.name), ['list_tasks'])
+  const called = mcp.call('list_tasks', {})
+  const toolCall = await s.frame((f) => f.type === 'event' && f.event === 'worker.toolCall', 'worker.toolCall')
+  assert.deepEqual([toolCall.payload.projectId, toolCall.payload.tool], ['p1', 'list_tasks'])
+  const answered = await s.request('worker.toolResult', { projectId: 'p1', callId: toolCall.payload.callId, result: { tasks: ['a'] } })
+  assert.deepEqual([answered.ok, answered.result], [true, null])
+  assert.deepEqual(await called, { tasks: ['a'] })
+  // The binding connection closes: home's tools are still listed but a call says home is not connected.
+  s.ws.close()
+  for (let i = 0; i < 100; i++) {
+    const out = await mcp.call('list_tasks', {})
+    // A call sent as the socket closed fails with the close (drop); later ones find no connection.
+    if (out.error === 'the home server is not connected: its tools are not available now') return
+    if (out.error) assert.equal(out.error, 'the home server disconnected before answering')
+    await new Promise((r) => setTimeout(r, 20))
+  }
+  assert.fail('the call never failed')
+})
+
+test('worker servers 2a: after a restart a project last bound with home\'s tools lists none and its calls say home is not connected', async (t) => {
+  // Saved by a bind that carried homeTools (workerOf.bridged); this server has just started: no binding yet.
+  const s = await server(t, { project: { ...PROJECT, workerOf: { serverId: 'S', projectId: 'HP', bridged: true } }, mcp: true })
+  const mcp = await mcpClient(s.trek)
+  assert.deepEqual((await mcp.rpc('tools/list', {})).result.tools, [])
+  assert.deepEqual(await mcp.call('create_worktree', { branch: 'x' }), { error: 'the home server is not connected: its tools are not available now' })
+  // Home binds again: its tools.
+  const homeTools = [{ name: 'list_tasks', description: "home's tasks", inputSchema: { type: 'object', properties: {} } }]
+  const bound = await s.request('worker.bind', { homeServerId: 'S', homeProjectId: 'HP', homeProjectName: 'Home', repos: [{ repoId: 'h', origin: null }], homeTools })
+  assert.equal(bound.ok, true, JSON.stringify(bound))
+  assert.deepEqual((await mcp.rpc('tools/list', {})).result.tools.map((tool) => tool.name), ['list_tasks'])
+})
+
+test('worker servers 2a: an agent on a worker calls a tool and home runs it in the home project', async (t) => {
+  // The worker's hidden project for home's `hp`, already bound once (a reused bind needs no git).
+  const worker = await server(t, { project: { ...PROJECT, workerOf: { serverId: 'HOME', projectId: 'hp' } }, mcp: true, serverId: 'WORKER' })
+  const home = await server(t, {
+    project: {
+      ...PROJECT,
+      id: 'hp',
+      repositories: [{
+        id: 'r1', name: 'app', path: join(tmpdir(), 'trek-no-such-repo'), branchData: {},
+        worktrees: [{ id: 'wa', name: 'a', path: join(tmpdir(), 'trek-no-such-worktree'), branch: 'feature/home-only', isMain: false, loaded: true, sessions: [] }]
+      }]
+    },
+    mcp: true,
+    serverId: 'HOME'
+  })
+  await home.trek.ready
+  const attached = await home.request('project.attachWorker', { projectId: 'hp', url: `ws://127.0.0.1:${worker.port}`, token: worker.token })
+  assert.equal(attached.ok, true, JSON.stringify(attached))
+  const mcp = await mcpClient(worker.trek, 'p1')
+  // Once home's link has bound with its tools, the worker's list_worktrees is home's (home's branch).
+  let listed
+  for (let i = 0; i < 250; i++) {
+    listed = await mcp.call('list_worktrees', {})
+    if (JSON.stringify(listed).includes('feature/home-only')) break
+    await new Promise((r) => setTimeout(r, 20))
+  }
+  assert.match(JSON.stringify(listed), /feature\/home-only/, JSON.stringify(listed))
+  // The guard on home: a terminalId that is no session of this worker is refused.
+  assert.deepEqual(await mcp.call('list_worktrees', { terminalId: 'nobody' }), { error: 'terminalId is not a session on this worker server (or home has not seen it yet)' })
 })

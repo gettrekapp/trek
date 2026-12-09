@@ -445,8 +445,12 @@ export function sendTargets(worktree: Pick<Worktree, 'loaded' | 'sessions'>): Se
     .reverse()
 }
 
-/** What "Send to…" says with no session to send to (the desktop's text). */
-export function noTargetsText(loaded: boolean): string {
+/**
+ * What "Send to…" says with no session to send to (the desktop's text). `offlineServer` names the
+ * worktree's worker server while it is offline: its sessions have no pty then, so none is a target.
+ */
+export function noTargetsText(loaded: boolean, offlineServer?: string): string {
+  if (offlineServer) return `${offlineServer} is offline: send the review when the worker server is back`
   return loaded ? 'Start a session in this worktree to send the review to' : 'Load the worktree to send the review to one of its sessions'
 }
 

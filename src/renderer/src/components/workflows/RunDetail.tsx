@@ -3,11 +3,11 @@
 // step's record. The canvas beside it draws the same run; a card picked there unfolds its record here.
 import { useEffect, useRef, useState } from 'react'
 import type { WorkflowRun, WorkflowRunSummary } from '../../../../shared/model/workflows'
-import { primaryLines, shownRunStatus } from '../../../../shared/workflows/runs.ts'
+import { primaryLines, shownRunStatus, stackLines } from '../../../../shared/workflows/runs.ts'
 import { getBackend } from '../../backend'
 import { useAppStore } from '../../store'
 import { isActiveStatus, startedByText, triggerDetailText } from '../../workflows'
-import { RUN_STATUS_WORDS, cancelledByText, requestWait, runDuration, runVersionLabel, stepRows } from '../../workflowRuns'
+import { RUN_STATUS_WORDS, cancelledByText, parentRunOf, requestWait, runDuration, runVersionLabel, stepRows } from '../../workflowRuns'
 import { RequestAnswer } from './RunAnswer'
 import { useNow, when } from './runHooks'
 import { StepRecord } from './StepRecord'
@@ -87,6 +87,9 @@ export function RunDetail({ run, currentVersion, timeZone, offline, visible, lab
   const detail = triggerDetailText(run.trigger, timeZone)
   /** W4a: the agent that cancelled it over MCP; null otherwise */
   const cancelledBy = cancelledByText(run)
+  /** Run workflow: the run whose step started this one */
+  const parent = parentRunOf(run)
+  const showWorkflow = useAppStore((s) => s.showWorkflow)
   const version = runVersionLabel(run.workflowVersion, currentVersion)
   const status = shownRunStatus(run)
   const rows = stepRows(run)
@@ -108,10 +111,20 @@ export function RunDetail({ run, currentVersion, timeZone, offline, visible, lab
           {detail ? ` · ${detail}` : ''} · {label(run.subject)} · {runDuration(run, now)} · {version ?? `version ${run.workflowVersion}`}
         </span>
       </div>
+      {parent && (
+        <button type="button" className="link-button workflow-run-parent" onClick={() => showWorkflow(parent.workflowId, parent.runId)}>
+          {parent.label}
+        </button>
+      )}
       {wait && <RequestAnswer key={`${run.id}:${wait.step}`} runId={run.id} wait={wait} offline={offline} onAnswered={onAnswered} />}
       {run.error && <div className="error-text">{run.error}</div>}
       {cancelledBy && <div className="muted workflow-run-cancelled-by">{cancelledBy}</div>}
       {primaryLines(run).map((text) => (
+        <div key={text} className="muted workflow-run-primary">
+          {text}
+        </div>
+      ))}
+      {stackLines(run).map((text) => (
         <div key={text} className="muted workflow-run-primary">
           {text}
         </div>

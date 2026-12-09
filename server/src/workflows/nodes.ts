@@ -3,8 +3,9 @@
 // with `outputs` keeps them on the step (a command's exit code and output).
 import type { Project } from '../../../src/shared/model/types'
 import type { HistoryValue } from '../../../src/shared/model/history.ts'
-import type { DecisionRecord, NodeKind, QuickButtonWhere, RunPrimary, RunSubject, StepRecord, TicketStatuses, WaitCondition, WorkflowNode, WorkflowRun } from '../../../src/shared/model/workflows.ts'
-import { DECIDE_DEFAULT_THRESHOLD, MAX_PR_COMMENT, PR_COMMENT_HISTORY_CHARS } from '../../../src/shared/model/workflows.ts'
+import type { DecisionRecord, NodeKind, QuickButtonWhere, RunPrimary, RunStack, RunSubject, StepRecord, TicketStatuses, WaitCondition, WorkflowNode, WorkflowRun } from '../../../src/shared/model/workflows.ts'
+import { DECIDE_DEFAULT_THRESHOLD, MAX_PR_COMMENT, MAX_TICKET_ASSIGNEE, PR_COMMENT_HISTORY_CHARS } from '../../../src/shared/model/workflows.ts'
+import type { TicketAssigneeTarget } from '../../../src/shared/plugins/server.ts'
 import { evalExpr } from '../../../src/shared/workflows/expr.ts'
 import { renderShellCommand, renderTemplate } from '../../../src/shared/workflows/template.ts'
 import { subjectWorktree } from './values.ts'
@@ -17,8 +18,11 @@ import { JEV_NEEDS_KEY, afterJevFailed, agentPrompt, agentRetryPrompt, decideSta
 import { DEFAULT_AGENT_ID } from '../../../src/shared/plugins/agents.ts'
 import type { DecisionReply, DecisionRequest } from '../../../src/shared/plugins/decisions.ts'
 import { spokenText } from '../../../src/shared/plugins/speech.ts'
+import { childInputs } from '../../../src/shared/workflows/subruns.ts'
 import { withTimeout } from './ticketWrites.ts'
 import { findingsReaders, type PrRemote, type TicketRead } from '../../../src/shared/workflows/reads.ts'
+import { stackSlotFree, stackState, stackUrls, type StackUsage } from '../../../src/shared/stacks.ts'
+import type { StackStatus } from '../../../src/shared/types'
 
 /** The failure of a step that needs a read on a server whose env has none */
 export const CANT_READ = "this server can't read tickets or pull requests"
@@ -94,6 +98,8 @@ export interface WorkflowEnv {
     statuses(projectId: string, signal?: AbortSignal): Promise<TicketStatuses>
     /** Sets the ticket's status by name, in the ticket's own team; the status before and after */
     setStatus(projectId: string, ticketId: string, status: string, signal?: AbortSignal): Promise<{ previous: string; status: string; changed: boolean }>
+    /** Sets the ticket's assignee (me, nobody or a person by name or email); the names before and after, '' for nobody */
+    setAssignee?(projectId: string, ticketId: string, to: TicketAssigneeTarget, signal?: AbortSignal): Promise<{ previous: string; assignee: string; changed: boolean }>
   }
   /** Pull request writes (W3b), through the PR provider on in the project that owns the link */
   prs: {
@@ -110,13 +116,18 @@ export interface WorkflowEnv {
   }
   /** Records a worktree history line as Trek with the run's reason (W3b: what a write step changed); never throws */
   recordWorktree(projectId: string, entry: WorktreeEntry, reason: string): void
+  /**
+   * Stack slots: waits `ms` (Start stack's looks at its stack while it waits for it to run); rejects with the signal's
+   * reason when `signal` aborts. Absent: a real timer (realSleep)
+   */
+  sleep?(ms: number, signal?: AbortSignal): Promise<void>
 }
 
 /** A worktree history line a step records (W3b) */
 export interface WorktreeEntry {
   repoId: string
   branch: string
-  kind: 'ticket.status' | 'pr.comment'
+  kind: 'ticket.status' | 'ticket.assignee' | 'pr.comment'
   from?: HistoryValue
   to?: HistoryValue
 }
@@ -180,8 +191,13 @@ export type WaitEvent =
    * for an agent (W4a), whose session and reason `answeredBy` keeps on the step
    */
   | { kind: 'decision'; key: string; by: string; answeredBy?: StepRecord['answeredBy'] }
+  /** Run workflow: the run it started ended (`status`, its `error`), or (`gone`) it is no longer in the store */
+  | { kind: 'run'; status: 'succeeded' | 'failed' | 'cancelled' | 'gone'; error?: string }
 
-/** W6b: a Promote step woken from its primary wait: its place in line and its deadline, kept as they were */
+/**
+ * W6b: a Promote step woken from its primary wait, or (stack slots) a Start stack from its stackSlot wait: its place in
+ * line and its deadline, kept as they were
+ */
 export interface PrimaryTurn {
   queuedAt: number
   timeoutAt: number
@@ -205,6 +221,27 @@ export interface PrimaryQueue {
   promoting(provisional: RunPrimary): void
 }
 
+/** Stack slots: the engine's queue for a project's dev stack slots, and the run's stacks it stops when it ends */
+export interface StackSlots {
+  /**
+   * Takes this run's turn at the project's stack slots, as PrimaryQueue.claim: true when no other run is taking it now
+   * and no run waiting for a slot is ahead. Held until release(), or until the step ends (the engine releases it then)
+   */
+  claim(queuedAt: number): boolean
+  /**
+   * stack.up begins now: called after the step's last abort check and right before record() and stack.up. The step records
+   * `stackStartingAt` (stored), so a cancel from here keeps the turn until the step returns, and a restart from here
+   * interrupts the step instead of putting it back in line
+   */
+  starting(): void
+  /** Stores the stack on the run (stored at once), before stack.up: stack.sh down runs for it when the run ends */
+  record(stack: RunStack): void
+  /** stack.up returned (or threw): the turn is over and the next run in line may look */
+  release(): void
+  /** Stop stack: the run no longer stops this worktree's stack when it ends; the project's slot queue looks again */
+  forget(worktreeId: string): void
+}
+
 export interface NodeRunContext {
   project: Project
   run: Pick<WorkflowRun, 'id' | 'workflowId' | 'workflowName' | 'subject'> & Partial<WorkflowRun>
@@ -215,10 +252,14 @@ export interface NodeRunContext {
   signal?: AbortSignal
   /** W6b: the main checkout's queue (Promote); absent in a context that can't take turns (a resume) */
   primary?: PrimaryQueue
-  /** W6b: set when a Promote step runs again after its primary wait was woken */
+  /** Stack slots: the project's stack slot queue and the run's stacks (Start stack, Stop stack); absent in a context that can't take turns (a resume) */
+  stacks?: StackSlots
+  /** W6b: set when a Promote or Start stack step runs again after its queue wait was woken */
   woken?: PrimaryTurn
   /** W7a: in a resume, the wait the step left (the engine has already taken it off the run): a `sessions` wait's `settled` */
   wait?: WaitCondition
+  /** Run workflow: starts another workflow's run as this run's child (WorkflowEngine.startChild); absent in a resume */
+  subruns?: { start(workflowId: string, inputs: Record<string, unknown>): Pick<WorkflowRun, 'id' | 'status'> }
 }
 
 export interface NodeHandler {
@@ -344,6 +385,11 @@ function endedStatus(found: { status: string; running: boolean } | undefined): s
   return found.status === 'complete' ? 'complete' : 'done'
 }
 
+/** W8: whether this Start agent / Start agents step's findings are read by a later step (its agents are told to report them) */
+function reportsFindings(ctx: NodeRunContext): boolean {
+  return FINDING_STEPS.includes(ctx.node.kind) && findingsReaders(ctx.run.snapshot?.nodes ?? []).has(ctx.node.id)
+}
+
 /** W6a/W7a: an agent to start (Start agent, or one of Start agents'), as `prepareAgent` makes it ready */
 interface PreparedAgent {
   typeId?: string
@@ -366,7 +412,7 @@ function prepareAgent(ctx: NodeRunContext, a: { sessionTypeId?: unknown; prompt:
   const rendered = renderTemplate(a.prompt, ctx.values)
   const own = typeId !== undefined && rendered.trim() === '' ? undefined : rendered
   // W8: a Start agent / Start agents step whose findings a later step uses: its agents are told to report them
-  const reports = FINDING_STEPS.includes(ctx.node.kind) && findingsReaders(ctx.run.snapshot?.nodes ?? []).has(ctx.node.id)
+  const reports = reportsFindings(ctx)
   const first = own ?? type?.initialMessage
   const prompt = reports ? [first?.trimEnd(), findingsNote(ctx.run.workflowName)].filter((x) => x).join('\n\n') : own
   const titled = a.title ? oneLineTitle(renderTemplate(a.title, ctx.values)) : ''
@@ -397,11 +443,58 @@ function keysText(keys: readonly string[]): string {
 }
 
 /**
+ * Reuse: the session this step last used for an agent (`key`, Start agents) or its one session (Start agent): from its
+ * earlier passes in the run, newest first, the first that lists one (a pass that failed may list none, or only some). The
+ * engine has already pushed this pass's own record, so that one is left out. Undefined on the first pass
+ */
+function lastSession(ctx: NodeRunContext, key?: string): string | undefined {
+  const steps = ctx.run.steps ?? []
+  const own = steps.findLastIndex((s) => s.nodeId === ctx.node.id)
+  for (let i = own - 1; i >= 0; i--) {
+    const s = steps[i]
+    if (s.nodeId !== ctx.node.id) continue
+    const id = key === undefined ? s.sessionId : agentSessionsOf(s.outputs).find((a) => a.key === key)?.sessionId
+    if (id) return id
+  }
+  return undefined
+}
+
+/**
+ * Reuse: what a later pass does with a session the step started before: `reuse` it (an agent runs it, it is where this pass
+ * would start one, and it has settled: complete, or done or idle with no open decision), refuse it while it is `busy`, or
+ * start a `fresh` one (gone, exited, no agent runs it, or it is in another worktree or the Global panel than this pass's:
+ * `worktreeId`, null for Global)
+ */
+function reuseState(ctx: NodeRunContext, sessionId: string, worktreeId: string | null): 'reuse' | 'busy' | 'fresh' {
+  const at = findSession(ctx.project, sessionId)
+  if (!at || (at.at?.worktreeId ?? null) !== worktreeId) return 'fresh'
+  const found = ctx.env.sessionStatus(ctx.project.id, sessionId)
+  if (!found || !found.running || found.status === 'exited') return 'fresh'
+  const { status, decision } = found
+  return status === 'complete' || ((status === 'done' || status === 'idle') && decision !== true) ? 'reuse' : 'busy'
+}
+
+/**
+ * Reuse: the text a reused session gets: reusePrompt rendered (with the findings note when a later step reads them), else
+ * what it got first. Empty (a typed agent with no prompt whose type has no first message, and no reusePrompt) is an error:
+ * `who` names the agent in it
+ */
+function reusedPrompt(ctx: NodeRunContext, first: PreparedAgent, who: string): string {
+  const own = renderTemplate(str(ctx.node.config.reusePrompt), ctx.values)
+  if (own.trim() === '') {
+    if (first.got.prompt.trim() === '') throw new StepError(`${who} has nothing to send on a later pass: set Prompt on later passes`)
+    return first.got.prompt
+  }
+  return reportsFindings(ctx) ? `${own.trimEnd()}\n\n${findingsNote(ctx.run.workflowName)}` : own
+}
+
+/**
  * Start agents (W7a, PROTOCOL.md "Start agents"): 2–6 agents, each started as Start agent starts one, all before the step
  * waits. Every agent is made ready first (its type looked up, its prompt and title rendered), so a gone type starts none;
  * a start that throws leaves the ones before it running and fails the step with them on its record. `outputs.agents` is
  * recorded at once (status `started`); with Wait the step waits for all of them (`sessions`) and the statuses are filled in
- * when it resumes.
+ * when it resumes. Reuse: on a later pass with `reuse`, an agent whose last session can take a prompt is sent `reusePrompt`
+ * (or its own prompt) instead; one whose session ended starts fresh; one still busy fails the step before anything is sent.
  */
 const startAgents: NodeHandler = {
   run: async (ctx) => {
@@ -417,26 +510,41 @@ const startAgents: NodeHandler = {
         throw new StepError(`couldn't start ${a.key}: ${messageOf(err)}`)
       }
     })
+    // Reuse: on a later pass, each agent's session from the last pass takes the prompt if it can; all decided before any is sent
+    const worktreeId = found ? found.worktree.id : null
+    const plan = ready.map((a) => {
+      const prev = c.reuse === true ? lastSession(ctx, a.key) : undefined
+      const state = prev ? reuseState(ctx, prev, worktreeId) : 'fresh'
+      if (state === 'busy') throw new StepError(`${a.key} is still working on its last pass`)
+      return { a, reuse: state === 'reuse' && prev ? { sessionId: prev, text: reusedPrompt(ctx, a, a.key) } : undefined }
+    })
     const started: [string, { sessionId: string; status: string }][] = []
-    for (const a of ready) {
+    for (const { a, reuse } of plan) {
       let sessionId: string
       try {
-        sessionId = startPrepared(ctx, found ? found.worktree.id : null, a)
+        if (reuse) {
+          await ctx.env.call(ctx.project.id, 'session.sendPrompt', { sessionId: reuse.sessionId, text: reuse.text }, reasonOf(ctx))
+          sessionId = reuse.sessionId
+        } else sessionId = startPrepared(ctx, worktreeId, a)
       } catch (err) {
-        // The agents already started keep running (as the spec says); the step's record lists them
-        throw new StepError(`couldn't start ${a.key}: ${messageOf(err)}`, started.length > 0 ? agentsOutputs(undefined, started) : undefined)
+        // The agents already handled keep running (as the spec says); the step's record lists them
+        throw new StepError(`couldn't ${reuse ? 'prompt' : 'start'} ${a.key}: ${messageOf(err)}`, started.length > 0 ? agentsOutputs(undefined, started) : undefined)
       }
       started.push([a.key, { sessionId, status: 'started' }])
     }
-    // What each session got (as Start agent's)
+    // What each session got (as Start agent's); reuse: the text a reused one was sent, and which were reused
+    const reused = plan.filter((p) => p.reuse).map((p) => p.a.key)
     const inputs = {
-      agents: Object.fromEntries(ready.map((a) => [a.key, a.got])),
-      ...(global ? { where: 'global' } : {})
+      agents: Object.fromEntries(plan.map(({ a, reuse }) => [a.key, reuse ? { ...a.got, prompt: reuse.text } : a.got])),
+      ...(global ? { where: 'global' } : {}),
+      ...(reused.length > 0 ? { reused } : {})
     }
     const outputs = agentsOutputs(undefined, started)
     if (c.wait !== true) return { port: 'next', inputs, outputs }
     const timeoutAt = ctx.env.now() + minutes(c.timeoutMinutes, 60) * 60_000
-    return { wait: { kind: 'sessions', sessionIds: started.map(([, a]) => a.sessionId), settled: [], timeoutAt }, inputs, outputs }
+    // Reuse: a reused session may still read done from its last pass: it settles only once busy with this prompt (or exited)
+    const busyNeeded = plan.flatMap((p) => (p.reuse ? [p.reuse.sessionId] : []))
+    return { wait: { kind: 'sessions', sessionIds: started.map(([, x]) => x.sessionId), settled: [], ...(busyNeeded.length > 0 ? { busyNeeded } : {}), timeoutAt }, inputs, outputs }
   },
   resume: (ctx, event) => {
     const prev = ctx.run.steps?.findLast((s) => s.nodeId === ctx.node.id)?.outputs
@@ -654,6 +762,38 @@ const setTicketStatus: NodeHandler = {
   }
 }
 
+/**
+ * Set ticket assignee: the subject worktree's linked ticket gets assigned to the provider's own user (`me`), nobody, or
+ * a person by name or email (a template, rendered and trimmed when the step runs). A change is a `ticket.assignee`
+ * history line; assigning whoever it already has records nothing. Never retried, as Set ticket status.
+ */
+const setTicketAssignee: NodeHandler = {
+  run: async (ctx) => {
+    const { repoId, branch, ticket } = branchOf(ctx)
+    if (!ticket) throw new StepError('this worktree has no linked ticket')
+    const set = ctx.env.tickets.setAssignee
+    if (!set) throw new StepError("this server can't set assignees")
+    const kind = str(ctx.node.config.assignee)
+    let to: TicketAssigneeTarget
+    if (kind === 'me' || kind === 'nobody') to = { to: kind }
+    else if (kind === 'person') {
+      const person = nonEmpty(renderTemplate(str(ctx.node.config.person), ctx.values).trim(), 'Person')
+      if (chars(person) > MAX_TICKET_ASSIGNEE) throw new StepError(`Person is longer than ${MAX_TICKET_ASSIGNEE} characters in this run`)
+      to = { to: 'person', person }
+    } else throw new StepError('Assign to must be me, nobody or person')
+    const r = await set(ctx.project.id, ticket, to, ctx.signal)
+    if (r.changed) {
+      ctx.env.recordWorktree(
+        ctx.project.id,
+        { repoId, branch, kind: 'ticket.assignee', ...(r.previous ? { from: { text: r.previous } } : {}), ...(r.assignee ? { to: { text: r.assignee } } : {}) },
+        reasonOf(ctx)
+      )
+    }
+    const inputs = to.to === 'person' ? { ticket, assignee: 'person', person: to.person } : { ticket, assignee: to.to }
+    return { port: 'next', inputs, outputs: { assignee: r.assignee, previous: r.previous, changed: r.changed } }
+  }
+}
+
 /** W6a: how long a Speak step waits for its speech (synthesis included); over the voice plugin's own 30 s request timeout, so the provider's wins */
 export const SPEAK_TIMEOUT_MS = 35_000
 
@@ -835,6 +975,145 @@ const returnFromPrimary: NodeHandler = {
   }
 }
 
+/** Stack slots: how often Start stack looks at its stack while it waits for it to run */
+export const STACK_POLL_MS = 3_000
+
+/**
+ * Stack slots: waits `ms` on a real timer; rejects with the signal's reason when `signal` aborts (before or during the
+ * wait). The real env's `sleep`, and Start stack's when its env has none
+ */
+export const realSleep = (ms: number, signal?: AbortSignal): Promise<void> =>
+  new Promise((resolve, reject) => {
+    signal?.throwIfAborted()
+    const t = setTimeout(() => {
+      signal?.removeEventListener('abort', stop)
+      resolve()
+    }, ms)
+    const stop = (): void => {
+      clearTimeout(t)
+      reject(signal?.reason)
+    }
+    signal?.addEventListener('abort', stop, { once: true })
+  })
+
+/** Stack slots: the worktree's stack.status, through the env (its checks and the Windows refusal apply) */
+async function stackStatusOf(ctx: NodeRunContext, worktreeId: string): Promise<StackStatus> {
+  return (await ctx.env.call(ctx.project.id, 'stack.status', { worktreeId }, reasonOf(ctx))) as StackStatus
+}
+
+/** Stack slots: Start stack's outputs for a status (an empty URL when the stack has no port yet); `started`: this step started it */
+function stackOutputs(s: StackStatus, started: boolean): Record<string, unknown> {
+  const url = (label: string): string => stackUrls(s).find((u) => u.label === label)?.url ?? ''
+  return { slug: s.slug ?? '', port: s.port ?? null, appUrl: url('App'), apiUrl: url('API'), state: stackState(s), started }
+}
+
+/**
+ * Stack slots: looks at once, then every STACK_POLL_MS, until the stack runs; fails when it stops first (stack.sh up
+ * ended) or after `limit` minutes. The step's signal stops the wait
+ */
+async function untilRunning(ctx: NodeRunContext, worktreeId: string, limit: number, started: boolean): Promise<StackStatus> {
+  const deadline = ctx.env.now() + limit * 60_000
+  const sleep = ctx.env.sleep ?? realSleep
+  for (;;) {
+    const s = await stackStatusOf(ctx, worktreeId)
+    const state = stackState(s)
+    if (state === 'running') return s
+    if (state === 'stopped' || state === 'stopping') {
+      throw new StepError("the stack stopped before it was running: see its log (the worktree's Stack tab, or read_stack_log)", stackOutputs(s, started))
+    }
+    if (ctx.env.now() >= deadline) throw new StepError(`the stack wasn't running within ${limit} ${limit === 1 ? 'minute' : 'minutes'}`, stackOutputs(s, started))
+    await sleep(STACK_POLL_MS, ctx.signal)
+  }
+}
+
+/** Stack slots: the run's worktree and its branch (for the run's note), for the stack steps */
+function stackWorktree(ctx: NodeRunContext): { worktreeId: string; branch: string } {
+  const found = subjectWorktree(ctx.project, ctx.run.subject)
+  if (!found) throw new StepError("this run's worktree is gone")
+  return { worktreeId: found.worktree.id, branch: found.worktree.branch ?? found.worktree.name }
+}
+
+/**
+ * Start stack (stack slots, PROTOCOL.md "Stack slots"): a stopped stack starts when this run's turn comes (its claim) and
+ * the project has a free slot (stack.usage); otherwise the step waits (`stackSlot`) and the engine runs it again, with
+ * `ctx.woken`, when it is first in line and a slot is free. The stack is recorded on the run before stack.up (unless Keep
+ * running), so a run that ends, however it ends, stops it. A stack already starting or running succeeds at once (started
+ * false, nothing recorded: the run didn't start it); one still stopping waits in line until it has stopped.
+ */
+const startStack: NodeHandler = {
+  run: async (ctx) => {
+    const c = ctx.node.config
+    const { worktreeId, branch } = stackWorktree(ctx)
+    const status = await stackStatusOf(ctx, worktreeId)
+    if (!status.available) throw new StepError('the worktree has no docker/stack/stack.sh')
+    const state = stackState(status)
+    const starter = c.starter === true
+    const inputs = { worktreeId, starter }
+    // A stack still stopping starts once it has stopped
+    const started = state === 'stopped' || state === 'stopping'
+    if (started) {
+      if (!ctx.stacks) throw new StepError("this server can't start dev stacks from a workflow")
+      // Its place in line is the step's own start, as Promote's
+      const step = ctx.run.steps?.at(-1)
+      const queuedAt = ctx.woken?.queuedAt ?? (step?.nodeId === ctx.node.id ? step.startedAt : undefined) ?? ctx.env.now()
+      const timeoutAt = ctx.woken?.timeoutAt ?? queuedAt + minutes(c.timeoutMinutes, 60) * 60_000
+      const wait: NodeResult = { wait: { kind: 'stackSlot', queuedAt, timeoutAt }, inputs }
+      // Still stopping: the step waits in line without taking a turn; its stop ending (the run-end stop's look, or the
+      // poll) runs it again
+      if (state === 'stopping') return wait
+      if (!ctx.stacks.claim(queuedAt)) return wait
+      // A look that fails is "no slot": the step waits (the queue's own looks log the failure)
+      const usage = (await ctx.env.call(ctx.project.id, 'stack.usage', {}, reasonOf(ctx)).catch(() => null)) as StackUsage | null
+      if (!usage || !stackSlotFree(usage)) return wait
+      // Cancelled while it looked: nothing was started. Nothing may come between this check and the stack.up's start
+      ctx.signal?.throwIfAborted()
+      ctx.stacks.starting()
+      if (c.keepRunning !== true) ctx.stacks.record({ worktreeId, branch, at: ctx.env.now() })
+      try {
+        await ctx.env.call(ctx.project.id, 'stack.up', { worktreeId, starter }, reasonOf(ctx))
+      } finally {
+        // The stack counts as starting now: the next run in line may look
+        ctx.stacks.release()
+      }
+    }
+    const final = c.waitUntilRunning === false ? await stackStatusOf(ctx, worktreeId) : await untilRunning(ctx, worktreeId, minutes(c.runningTimeoutMinutes, 30), started)
+    // Not waiting until it runs: a stack this step started that is stopped already (stack.sh up exited at once) failed
+    if (started && stackState(final) === 'stopped') {
+      throw new StepError("the stack stopped before it was running: see its log (the worktree's Stack tab, or read_stack_log)", stackOutputs(final, started))
+    }
+    return { port: 'next', inputs, outputs: stackOutputs(final, started) }
+  },
+  // The engine wakes a waiting Start stack by running it again (above); only its time limit resumes it
+  resume: (ctx, event) => {
+    if (event.kind === 'timeout') {
+      const n = minutes(ctx.node.config.timeoutMinutes, 60)
+      throw new StepError(`no dev stack slot was free within ${n} ${n === 1 ? 'minute' : 'minutes'}`)
+    }
+    throw new StepError('the stack step was resumed without its turn')
+  }
+}
+
+/**
+ * Stop stack (stack slots): stack.sh down for the run's worktree (its database stays); its slot is free and the run won't
+ * stop it again. A stack already stopping succeeds without stack.down (wasRunning true)
+ */
+const stopStack: NodeHandler = {
+  run: async (ctx) => {
+    const { worktreeId } = stackWorktree(ctx)
+    const status = await stackStatusOf(ctx, worktreeId)
+    if (!status.available) throw new StepError('the worktree has no docker/stack/stack.sh')
+    const state = stackState(status)
+    const wasRunning = state !== 'stopped'
+    // A stack already stopping is as good as stopped (stack.down would refuse it)
+    if (state === 'starting' || state === 'running') {
+      const code = await ctx.env.call(ctx.project.id, 'stack.down', { worktreeId }, reasonOf(ctx))
+      if (code !== 0) throw new StepError(`stack.sh down exited with code ${String(code)}: see the stack's log`, { wasRunning })
+    }
+    ctx.stacks?.forget(worktreeId)
+    return { port: 'next', inputs: { worktreeId }, outputs: { wasRunning } }
+  }
+}
+
 /**
  * A Decide step (W2a, PROTOCOL.md "The Decide step"): renders the question and context, builds the
  * state, asks Jev or the agent (auto: Jev while it has a key, falling back to the agent once when
@@ -903,10 +1182,91 @@ async function decide(ctx: NodeRunContext): Promise<NodeResult> {
   return leave(answer, 'jev', (low) => ({ provider: 'jev', ...(answer.probabilities ? { probabilities: answer.probabilities } : {}), usage, lowConfidence: low, state }))
 }
 
+/** Why a Run workflow step with Wait refuses to start while its run holds a main checkout (the child's Promote would wait on its parent) */
+export const RUN_WORKFLOW_HELD = "Return from primary first: the workflow it starts can't promote while this run holds the main checkout"
+
+/**
+ * Run workflow (PROTOCOL.md "Run workflow"): the target is read when the step runs (a gone one fails it), its inputs
+ * rendered and read by their types, and the engine starts its run on this run's worktree (its concurrency, chain guard
+ * and checks apply; a refusal fails the step). Without wait: next at once (started, or queued). With wait: a `run` wait
+ * the engine settles when the child ends; a time limit that runs out fails the step (timedOut)
+ */
+const runWorkflow: NodeHandler = {
+  run: async (ctx) => {
+    const c = ctx.node.config
+    const workflowId = str(c.workflowId)
+    const target = (ctx.project.workflows ?? []).find((w) => w.id === workflowId)
+    if (!target) throw new StepError("the workflow it starts isn't in this project any more")
+    if (c.wait === true && ctx.run.primary) throw new StepError(RUN_WORKFLOW_HELD)
+    if (!ctx.subruns) throw new StepError("this step can't start a workflow here")
+    let inputs: Record<string, unknown>
+    try {
+      inputs = childInputs(target.inputs, c.inputs, (t) => renderTemplate(t, ctx.values))
+    } catch (err) {
+      throw new StepError(messageOf(err))
+    }
+    let child: Pick<WorkflowRun, 'id' | 'status'>
+    try {
+      child = ctx.subruns.start(workflowId, inputs)
+    } catch (err) {
+      throw new StepError(`couldn't start ${target.name}: ${messageOf(err)}`)
+    }
+    const stepInputs = { workflowId, workflowName: target.name, inputs }
+    const outputs = { runId: child.id, status: child.status === 'queued' ? 'queued' : 'started', error: null }
+    if (c.wait !== true) return { port: 'next', inputs: stepInputs, outputs }
+    const timeoutAt = ctx.env.now() + minutes(c.timeoutMinutes, 60) * 60_000
+    return { wait: { kind: 'run', runId: child.id, timeoutAt }, inputs: stepInputs, outputs }
+  },
+  resume: (ctx, event) => {
+    const prev = ctx.run.steps?.findLast((s) => s.nodeId === ctx.node.id)?.outputs
+    const runId = typeof prev?.runId === 'string' ? prev.runId : null
+    if (event.kind === 'timeout') {
+      const n = minutes(ctx.node.config.timeoutMinutes, 60)
+      throw new StepError(`the workflow run didn't finish within ${n} ${n === 1 ? 'minute' : 'minutes'}`, { runId, status: 'timedOut', error: null })
+    }
+    if (event.kind !== 'run') throw new StepError('internal error: Run workflow resumed by something else')
+    if (event.status === 'gone') throw new StepError('the workflow run it started is gone', { runId, status: 'failed', error: null })
+    return { port: 'next', outputs: { runId, status: event.status, error: event.error ?? null } }
+  }
+}
+
 /** A Create worktree step's folder: the branch's last part; a bare number (pr/8) or none keeps the whole branch, / as - */
 export function worktreeFolderName(branch: string): string {
   const leaf = branch.split('/').filter(Boolean).at(-1) ?? ''
   return leaf === '' || /^\d+$/.test(leaf) ? branch.replace(/\/+/g, '-') : leaf
+}
+
+/**
+ * Close sessions: closes every session the `from` steps used in this run, across all their passes (a record's `sessionId`,
+ * and Start agents' agents), each once, in record order. Only sessions this run started are closed (their context names
+ * the run): one an earlier step only used (a Global tab the user opened, sent a quick button or a finding) is left open.
+ * One no longer in the project is skipped (as is one the close itself finds gone: NOT_FOUND); a busy one is closed too. A
+ * close that fails otherwise fails the step, `closed` counting those before it
+ */
+const closeSessions: NodeHandler = {
+  run: async (ctx) => {
+    const from = idList(ctx.node.config.from)
+    const ids: string[] = []
+    for (const s of ctx.run.steps ?? []) {
+      if (!from.includes(s.nodeId)) continue
+      for (const id of [s.sessionId, ...agentSessionsOf(s.outputs).map((a) => a.sessionId)]) if (id && !ids.includes(id)) ids.push(id)
+    }
+    let closed = 0
+    for (const id of ids) {
+      const found = findSession(ctx.project, id)
+      const context = found?.session.context
+      if (!found || context?.kind !== 'workflow' || context.runId !== ctx.run.id) continue
+      try {
+        await ctx.env.call(ctx.project.id, 'session.close', { sessionId: id }, reasonOf(ctx))
+      } catch (err) {
+        // Closed meanwhile (by the user, or its agent exited and it was removed): nothing left to close
+        if ((err as { code?: unknown } | null)?.code === 'NOT_FOUND') continue
+        throw new StepError(`couldn't close ${found.session.title || id}: ${messageOf(err)}`, { closed })
+      }
+      closed++
+    }
+    return { port: 'next', inputs: { from }, outputs: { closed } }
+  }
 }
 
 export const NODE_HANDLERS: Record<NodeKind, NodeHandler> = {
@@ -975,6 +1335,19 @@ export const NODE_HANDLERS: Record<NodeKind, NodeHandler> = {
       const global = c.where === 'global'
       const found = global ? undefined : subjectWorktree(ctx.project, ctx.run.subject)
       if (!global && (ctx.run.subject || lostWorktree(ctx.run)) && !found) throw new StepError("this run's worktree is gone")
+      // Reuse: on a later pass, the session the last pass started takes the prompt if it can (one that ended: a fresh one)
+      const prev = c.reuse === true ? lastSession(ctx) : undefined
+      const state = prev ? reuseState(ctx, prev, found ? found.worktree.id : null) : 'fresh'
+      if (state === 'busy') throw new StepError('the agent is still working on its last pass')
+      if (state === 'reuse' && prev) {
+        const text = reusedPrompt(ctx, agent, 'the agent')
+        try {
+          await ctx.env.call(ctx.project.id, 'session.sendPrompt', { sessionId: prev, text }, reasonOf(ctx))
+        } catch (err) {
+          throw new StepError(`couldn't prompt the agent: ${messageOf(err)}`)
+        }
+        return sessionStep(ctx, prev, { ...agent.got, prompt: text, ...(global ? { where: 'global' } : {}), reused: true }, true)
+      }
       const sessionId = startPrepared(ctx, found ? found.worktree.id : null, agent)
       // What the session got: the type's first message and name stand in for an empty prompt and title (as the manager does)
       const inputs = { ...agent.got, ...(global ? { where: 'global' } : {}) }
@@ -986,6 +1359,8 @@ export const NODE_HANDLERS: Record<NodeKind, NodeHandler> = {
   'action.startAgents': startAgents,
   // W7b
   'action.workFindings': workFindings,
+  // Close sessions
+  'action.closeSessions': closeSessions,
   'action.sendPrompt': {
     run: async (ctx) => {
       const c = ctx.node.config
@@ -1068,12 +1443,16 @@ export const NODE_HANDLERS: Record<NodeKind, NodeHandler> = {
     }
   },
   'action.setTicketStatus': setTicketStatus,
+  'action.setTicketAssignee': setTicketAssignee,
   'action.commentOnPr': commentOnPr,
   'action.quickButton': runQuickButton,
   'action.customTags': customTags,
   'action.speak': speakHandler(),
   'action.promote': promoteStep,
+  'action.runWorkflow': runWorkflow,
   'action.returnFromPrimary': returnFromPrimary,
+  'action.startStack': startStack,
+  'action.stopStack': stopStack,
   'decide.ask': { run: decide },
   'decide.request': requestDecision
 }

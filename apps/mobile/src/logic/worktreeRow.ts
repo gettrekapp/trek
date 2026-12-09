@@ -7,10 +7,14 @@ import { noticeLine } from './prWatch.ts'
 /** The row's one mark: the most pressing of its sessions' states. 'none' has no loaded session. */
 export type RowMark = 'attention' | 'done' | 'working' | 'idle' | 'none'
 
-export function rowMark(worktree: Pick<Worktree, 'loaded'> & { sessions: readonly Pick<Session, 'status' | 'decision'>[] }): RowMark {
+export function rowMark(worktree: Pick<Worktree, 'loaded' | 'serverOffline'> & { sessions: readonly Pick<Session, 'status' | 'decision'>[] }): RowMark {
   if (!worktree.loaded || worktree.sessions.length === 0) return 'none'
+  const decision = worktree.sessions.some((s) => !!s.decision)
+  // On a worker server that is offline: its sessions keep their last status there, but nothing runs
+  // here now; only a decision still waits on the user.
+  if (worktree.serverOffline) return decision ? 'attention' : 'idle'
   const has = (status: Session['status']): boolean => worktree.sessions.some((s) => s.status === status)
-  if (has('attention') || worktree.sessions.some((s) => !!s.decision)) return 'attention'
+  if (has('attention') || decision) return 'attention'
   if (has('done')) return 'done'
   if (has('working')) return 'working'
   return 'idle'
@@ -56,10 +60,18 @@ export function rowReason(worktree: Pick<Worktree, 'missing' | 'prNotice'> & { s
   return null
 }
 
-/** What a screen reader says for the row: its name, state, git marks and second line. */
-export function rowLabel(input: { name: string; isMain: boolean; mark: RowMark; saved: number; git: { counts: string; dirty: boolean } | null; line: string }): string {
+/** The worker server a row lives on (⛰ name) and whether it is offline; null for the server's own rows. */
+export function rowServer(worktree: Pick<Worktree, 'server' | 'serverOffline'>): { name: string; offline: boolean } | null {
+  if (!worktree.server) return null
+  return { name: worktree.server.name, offline: worktree.serverOffline === true }
+}
+
+/** What a screen reader says for the row: its name, server, state, git marks and second line. */
+export function rowLabel(input: { name: string; isMain: boolean; mark: RowMark; saved: number; git: { counts: string; dirty: boolean } | null; line: string; server?: { name: string; offline: boolean } | null }): string {
   const state: Record<RowMark, string> = { attention: 'needs you', done: 'finished', working: 'working', idle: 'idle', none: input.saved ? `${input.saved} saved session${input.saved === 1 ? '' : 's'}` : 'no sessions' }
-  const parts = [input.isMain ? `${input.name}, main checkout` : input.name, state[input.mark]]
+  const parts = [input.isMain ? `${input.name}, main checkout` : input.name]
+  if (input.server) parts.push(`on ${input.server.name}${input.server.offline ? ', offline' : ''}`)
+  parts.push(state[input.mark])
   if (input.git?.dirty) parts.push('uncommitted changes')
   if (input.git?.counts) parts.push(input.git.counts.replace('↑', 'ahead ').replace('↓', 'behind '))
   if (input.line) parts.push(input.line)

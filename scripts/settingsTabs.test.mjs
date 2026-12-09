@@ -12,6 +12,7 @@ test('the tabs, in order, with their labels', () => {
     { id: 'agents', label: 'Agents' },
     { id: 'sessions', label: 'Sessions' },
     { id: 'worktrees', label: 'Worktrees' },
+    { id: 'servers', label: 'Servers' },
     { id: 'plugins', label: 'Plugins' }
   ])
 })
@@ -59,4 +60,19 @@ test('resolveSettingsTab: no choice yet, or a choice that is gone, is the first 
   const without = visibleSettingsTabs({ plugins: true })
   assert.equal(resolveSettingsTab(null, without), 'general')
   assert.equal(resolveSettingsTab('usage', without), 'general')
+})
+
+test('visibleSettingsTabs (worker servers 1b): Servers right after Worktrees only where the server can have workers', () => {
+  assert.deepEqual(ids(visibleSettingsTabs({ plugins: false, servers: true })), ['general', 'agents', 'sessions', 'worktrees', 'servers'])
+  assert.deepEqual(ids(visibleSettingsTabs({ plugins: true, servers: true, pluginTabs: [{ id: 'plugin:env', label: 'Environments' }] })), [
+    'general',
+    'agents',
+    'sessions',
+    'worktrees',
+    'servers',
+    'plugin:env',
+    'plugins'
+  ])
+  assert.ok(!ids(visibleSettingsTabs({ plugins: true })).includes('servers'))
+  assert.ok(!ids(visibleSettingsTabs({ plugins: true, servers: false })).includes('servers'))
 })

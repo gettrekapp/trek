@@ -3,7 +3,7 @@
 // for the canvas's run mode. Pure: these are React Flow's node and edge shapes written out, so the
 // tests need no React Flow. Connections React Flow can't draw (to a step that is gone or unknown, from
 // a port the step doesn't have, into the trigger) are left out: the problems strip lists them.
-import type { StepStatus, WorkflowProblem, WorkflowRefs, WorkflowRun } from '../../shared/model/workflows.ts'
+import type { BoardColor, StepStatus, WorkflowProblem, WorkflowRefs, WorkflowRun } from '../../shared/model/workflows.ts'
 import type { NodeGroup } from '../../shared/workflows/registry.ts'
 import { NODE_DEFS, isNodeKind, portsOf } from '../../shared/workflows/registry.ts'
 import { reachableSteps } from '../../shared/workflows/validate.ts'
@@ -154,4 +154,35 @@ export function runMarks(run: Pick<WorkflowRun, 'snapshot' | 'steps'> & Partial<
     if (e) taken.add(e.id)
   }
   return { status, taken, result, runs }
+}
+
+export type NoteCardData = { boardId: string; text: string; color: BoardColor; editable: boolean }
+export type FrameCardData = { boardId: string; label: string; color: BoardColor; editable: boolean }
+
+export interface BoardFlowNode {
+  id: string
+  type: 'note' | 'frame'
+  position: { x: number; y: number }
+  width: number
+  height: number
+  /** Frames sit behind steps (-1), notes above them (1) */
+  zIndex: number
+  /** Frames are dragged by their label bar only, so edges and steps inside stay clickable */
+  dragHandle?: string
+  deletable: boolean
+  data: NoteCardData | FrameCardData
+}
+
+/** The board's React Flow nodes: frames first (behind), then notes. `editable`: false when offline */
+export function boardFlowNodes(graph: Pick<Graph, 'nodes' | 'edges'> & Partial<Pick<Graph, 'notes' | 'frames'>>, editable: boolean): BoardFlowNode[] {
+  return [
+    ...(graph.frames ?? []).map((f): BoardFlowNode => ({
+      id: `frame:${f.id}`, type: 'frame', position: { ...f.position }, width: f.size.w, height: f.size.h, zIndex: -1, dragHandle: '.wf-frame-head',
+      deletable: editable, data: { boardId: f.id, label: f.label, color: f.color, editable }
+    })),
+    ...(graph.notes ?? []).map((n): BoardFlowNode => ({
+      id: `note:${n.id}`, type: 'note', position: { ...n.position }, width: n.size.w, height: n.size.h, zIndex: 1,
+      deletable: editable, data: { boardId: n.id, text: n.text, color: n.color, editable }
+    }))
+  ]
 }
