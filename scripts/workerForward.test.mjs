@@ -226,6 +226,8 @@ test('an offline or unbound link answers NOT_CONNECTED', async () => {
 test('other methods naming a worker worktree are refused with reason worker', () => {
   const { route, link } = setup()
   assert.deepEqual(route('stack.up', { worktreeId: 'kw' }), { ok: false, error: { code: 'BAD_REQUEST', message: 'not available on worker servers yet: stack.up', details: { reason: 'worker' } } })
+  // A plugin method too: a shell terminal in a worker's worktree (shell terminals run on the home server only)
+  assert.deepEqual(route('shell.open', { worktreeId: 'kw' }), { ok: false, error: { code: 'BAD_REQUEST', message: 'not available on worker servers yet: shell.open', details: { reason: 'worker' } } })
   assert.equal(link.calls.length, 0)
 })
 

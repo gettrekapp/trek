@@ -298,6 +298,46 @@ export interface WorktreeLifecycle {
   beforeRepoRemove?(ctx: PluginCallContext, repo: PluginRepo): Promise<string | null | undefined>
 }
 
+/** A plugin's pty (shell terminals): where and what it runs. Core picks the cwd: the worktree's path, or the Global cwd for null. */
+export interface PluginPtyStart {
+  /** null: the project's Global directory (its first repository's main checkout) */
+  worktreeId: string | null
+  /** An absolute path or a bare name on the server's PATH */
+  file: string
+  args: string[]
+  cols: number
+  rows: number
+  /** Added to the env core builds (the server's, without any TREK_* variable); TREK_* names here are dropped */
+  env?: Record<string, string>
+  /**
+   * false: an unloaded worktree is not loaded (loading resumes its agent sessions); spawn throws BAD_REQUEST with
+   * `details.reason` 'unloaded' (PTY_UNLOADED) instead. Default true. Ignored for the Global directory.
+   */
+  load?: boolean
+}
+
+/** `details.reason` of the BAD_REQUEST host.terminals.spawn throws for an unloaded worktree with `load: false` */
+export const PTY_UNLOADED = 'unloaded'
+
+/** How a plugin pty ended: its process exited by itself, or core (or the plugin) killed it */
+export type PluginPtyEnd = { exitCode: number } | { killed: true }
+
+/**
+ * Ptys a built-in plugin owns (shell terminals). They are no session's: no MCP tool, workflow, history,
+ * activity event or agent sees them. A client attaches with the ptyId through pty.attach.
+ * Core kills them when their worktree unloads, their repository or project goes, the Global directory
+ * changes, or the plugin is turned off in the project. `onEnd` is then called with `{ killed: true }`.
+ * Server shutdown kills them too but calls no onEnd.
+ */
+export interface PluginTerminals {
+  /** Starts one; returns its ptyId. Throws as session.start would (CAPACITY, IN_USE, PATH_DENIED, NOT_FOUND, BAD_REQUEST); BAD_REQUEST where the plugin is off or the worktree is on a worker server. Loads an unloaded worktree first, unless `load` is false. */
+  spawn(projectId: string, start: PluginPtyStart, onEnd: (end: PluginPtyEnd) => void): string
+  /** Kills one of this plugin's ptys (onEnd gets `{ killed: true }`); anything else is a no-op */
+  kill(ptyId: string): void
+  /** Whether it is one of this plugin's live ptys */
+  has(ptyId: string): boolean
+}
+
 export interface ServerPluginHost {
   readonly id: string
   /** A name its manifest lists in `secrets`; any other throws */
@@ -365,6 +405,13 @@ export interface ServerPluginHost {
    * iOS Simulator S4); BAD_REQUEST without one, NOT_FOUND when there is none
    */
   session(projectId: string, terminalId: unknown): { sessionId: string; global: boolean; worktreeId: string | null }
+  /**
+   * Ptys this plugin owns (shell terminals; PluginTerminals). Undefined on a server without sessions. The registry is
+   * built only from BUILTIN_SERVER_PLUGINS, so only a built-in plugin ever has it.
+   */
+  readonly terminals?: PluginTerminals
+  /** The project's values of this plugin's manifest `projectSettings` keys that hold a string; NOT_FOUND for a project that is not there */
+  projectSettings(projectId: string): PluginSettingValues
   /** The worktree's agent sessions: its live ones, then ended ones from the history, newest first, no terminalId twice. [] without history. */
   worktreeSessions(projectId: string, worktreeId: string): PluginWorktreeSession[]
   /**

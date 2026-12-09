@@ -44,7 +44,7 @@ import type { PluginStreamHandler, ServerPlugin } from '../../src/shared/plugins
 import { projectTopic } from '../../src/shared/model/topics.ts'
 import { TICKET_SEARCH_FAILED } from '../../src/shared/model/workflows.ts'
 import { legacyCapabilitiesOf, type PluginPresence } from '../../src/shared/plugins/manifest.ts'
-import { createPluginRegistry, type PluginRegistry } from './plugins/registry.ts'
+import { createPluginRegistry, type PluginRegistry, type PluginTerminalBackend } from './plugins/registry.ts'
 import { ServerLabelsService } from './serverLabels/service.ts'
 import { detectLabels, realProbeDeps } from './serverLabels/detect.ts'
 import { createSessionAccess } from './plugins/sessionAccess.ts'
@@ -267,6 +267,14 @@ export function startServer(
         siblingDataDirs: options.plugins.siblingDataDirs,
         importFrom: options.plugins.importFrom,
         activity,
+        // The session manager is made below; host.terminals reads it only once a plugin handles a request.
+        terminals: (): PluginTerminalBackend => sessions,
+        // The worker hub is made below; read only when a plugin spawns a pty.
+        workerOf: (projectId: string, worktreeId: string): string | undefined => {
+          const workerId = workers ? workers.index(projectId)?.worktrees.get(worktreeId)?.workerId : undefined
+          if (workerId === undefined) return undefined
+          return projects.require(projectId).workers?.find((w) => w.id === workerId)?.name ?? workerId
+        },
         sessionAccess
       })
     : undefined

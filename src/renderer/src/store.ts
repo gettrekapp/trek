@@ -10,6 +10,7 @@ import type { SessionContext } from '../../shared/model/types'
 import type { PluginSettingValues } from '../../shared/plugins/manifest.ts'
 import { viaServerAll } from './projectSetters.ts'
 import { nextProjectPage, type ProjectPage } from './projectPage.ts'
+import { withPluginTab } from './plugins/pluginTabIds.ts'
 import { isPrimaryWorktreeId, primaryWorktreeId } from '../../shared/repositories'
 import type {
   GitWorktreeInfo,
@@ -221,6 +222,11 @@ export interface AppState {
   terminalOrder: Record<string, string[]>
   activeTerminal: Record<string, string>
   /**
+   * The plugin tab shown in a worktree's (or GLOBAL_WORKTREE_ID's) row over its active session tab,
+   * `<pluginId>:<key>` (shell terminals). Selecting a session tab clears its row's.
+   */
+  pluginTab: Record<string, string>
+  /**
    * Worktrees whose sessions are live, by instance id (the server's `loaded`).
    * An unloaded worktree keeps its sessions on the server
    * (WorktreeInstance.terminals / Repository.primaryTerminals in the
@@ -257,6 +263,8 @@ export interface AppState {
    */
   selectWorktree: (loc: WorktreeLocator, instanceId?: string) => void
   setActiveTerminal: (worktreeId: string, terminalId: string) => void
+  /** Shows a plugin tab (`<pluginId>:<key>`) in the row, over its session tab; null shows the session tab again */
+  setPluginTab: (worktreeId: string, id: string | null) => void
   /** `expected`: the title the edit started from (a server window sends it as a compare-and-set) */
   renameTerminal: (id: string, title: string, expected?: string) => void
   clearTerminalAttention: (id: string) => void
@@ -395,6 +403,7 @@ export const useAppStore = create<AppState>((set) => ({
   terminals: {},
   terminalOrder: {},
   activeTerminal: {},
+  pluginTab: {},
   loadedWorktrees: {},
   hostWorktrees: {},
   terminalQueues: {},
@@ -437,8 +446,12 @@ export const useAppStore = create<AppState>((set) => ({
 
   setActiveTerminal: (worktreeId, terminalId) =>
     set((state) => ({
-      activeTerminal: { ...state.activeTerminal, [worktreeId]: terminalId }
+      activeTerminal: { ...state.activeTerminal, [worktreeId]: terminalId },
+      // A session tab chosen in the row takes over from its plugin tab.
+      pluginTab: withPluginTab(state.pluginTab, worktreeId, null)
     })),
+
+  setPluginTab: (worktreeId, id) => set((state) => ({ pluginTab: withPluginTab(state.pluginTab, worktreeId, id) })),
 
   setQueuePanelOpen: (open) => set({ queuePanelOpen: open }),
 

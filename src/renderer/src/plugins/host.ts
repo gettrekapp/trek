@@ -61,7 +61,7 @@ const prefsKey = (prefs: Record<string, PluginPrefValue>): string => JSON.string
 const NO_SESSIONS: readonly PluginSession[] = []
 /** A host without the window's project (a test's): one array, so it is a stable snapshot. */
 const NO_REPOS: readonly PluginRepo[] = []
-const NO_COMPONENTS: ClientPluginHost['components'] = { SettingText: () => null, SettingNumber: () => null }
+const NO_COMPONENTS: ClientPluginHost['components'] = { SettingText: () => null, SettingNumber: () => null, Terminal: () => null }
 /** A host without the window's project (a test's): one object, so it is a stable snapshot. */
 const NO_VALUES: Readonly<Record<string, string>> = Object.freeze({})
 

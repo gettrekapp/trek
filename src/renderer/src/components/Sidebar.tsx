@@ -19,6 +19,7 @@ import { PluginSlot } from '../plugins/PluginHost'
 import { PluginWorktreeSlot, usePluginMenuItems, useSlotEntries } from '../plugins/WorktreeSlots'
 import type { PluginWorktree } from '../../../shared/plugins/client.ts'
 import { pluginWorktreeOf } from '../plugins/projectView'
+import { usePluginTabsOf } from '../plugins/pluginTabs'
 import { menuItems } from '../plugins/slots'
 import { removalBlock } from '../repoRemoval'
 import { getBackend } from '../backend'
@@ -193,6 +194,9 @@ export function Sidebar({ worktrees, onAdd }: Props): React.JSX.Element {
   // The plugins that add entries to a row's right-click menu (learn plugin): the menu opens for them without workflows too.
   const menuPlugins = useSlotEntries('worktreeMenu')
   const asPluginWorktree = (info: GitWorktreeInfo) => pluginWorktreeOf(info, (path) => getBackend().plugins.worktreeId(path))
+  // A row's plugin tabs (shell terminals): a worktree whose only ptys are shells can be unloaded too
+  const pluginTabsOf = usePluginTabsOf()
+  const hasPluginTabs = (info: GitWorktreeInfo): boolean => !info.worker && pluginTabsOf(getBackend().plugins.worktreeId(info.path)).length > 0
   const projectPage = useAppStore((s) => s.projectPage)
   const toggleProjectPage = useAppStore((s) => s.toggleProjectPage)
   const automationCount = project.automations?.length ?? 0
@@ -514,7 +518,7 @@ export function Sidebar({ worktrees, onAdd }: Props): React.JSX.Element {
               </span>
             )}
             {/* Unload shows on hover or focus, in place of the git marks; Load stays, as the saved-session count */}
-            {instance && loaded && (order?.length ?? 0) > 0 && (
+            {instance && loaded && ((order?.length ?? 0) > 0 || hasPluginTabs(info)) && (
               <button
                 className="wt-power loaded"
                 title={server?.offline ? `Worker server ${server.name} is offline` : "Unload — end this worktree's sessions (they stay saved)"}

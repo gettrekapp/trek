@@ -12,6 +12,7 @@ import { azureDevOpsClientPlugin } from './azure-devops/client/index.ts'
 import { githubClientPlugin } from './github/client/index.ts'
 import { learnClientPlugin } from './learn/client/index.tsx'
 import { simClientPlugin } from './sim/client/index.tsx'
+import { shellClientPlugin } from './shell/client/index.tsx'
 import { colimaClientPlugin } from './colima/client/index.tsx'
 import { typesafeClientPlugin } from './typesafe/client/index.tsx'
 import { campsiteClientPlugin } from './campsite/client/index.tsx'
@@ -28,6 +29,7 @@ export const BUILTIN_CLIENT_PLUGINS: readonly ClientPlugin[] = [
   githubClientPlugin,
   learnClientPlugin,
   simClientPlugin,
+  shellClientPlugin,
   colimaClientPlugin,
   typesafeClientPlugin,
   campsiteClientPlugin

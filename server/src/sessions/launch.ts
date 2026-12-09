@@ -130,3 +130,32 @@ export function sessionEnv(
     ...(platform === 'win32' ? { [NO_CWD_EXE_LOOKUP]: '1' } : {})
   }
 }
+
+/** A Trek-owned variable a plain shell must not inherit (any case: Windows env names are case-insensitive) */
+const TREK_VAR = /^TREK_/i
+
+/**
+ * A plugin pty's whole environment (shell terminals): the server's, without any TREK_* variable (no session id,
+ * no worktree, nothing that leads an agent run by hand to Trek's MCP) or ELECTRON_RUN_AS_NODE (either in any case),
+ * plus `extra` (again without those), with TERM for xterm. On Windows, where names are case-insensitive, an `extra`
+ * name replaces the base one in whatever case the base spells it, so the two are never both set.
+ */
+export function plainShellEnv(
+  base: Record<string, string | undefined>,
+  extra: Record<string, string> = {},
+  platform: string = process.platform
+): Record<string, string> {
+  const dropped = (key: string): boolean => TREK_VAR.test(key) || key.toUpperCase() === 'ELECTRON_RUN_AS_NODE'
+  const env: Record<string, string> = {}
+  const extraNames = new Set(Object.keys(extra).filter((k) => !dropped(k)).map((k) => k.toUpperCase()))
+  for (const [key, value] of Object.entries(base)) {
+    if (value === undefined || dropped(key)) continue
+    if (platform === 'win32' && extraNames.has(key.toUpperCase())) continue
+    env[key] = value
+  }
+  for (const [key, value] of Object.entries(extra)) {
+    if (!dropped(key)) env[key] = value
+  }
+  env.TERM = 'xterm-256color'
+  return env
+}

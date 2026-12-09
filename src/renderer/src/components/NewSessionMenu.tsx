@@ -25,7 +25,16 @@ interface Props {
    * included, so it offers just Default and the session types, and only while there are any.
    */
   global?: { defaultLabel: string }
+  /**
+   * Sessions can't start now (why, as a title), while `extraItems` still can: the + and the menu's
+   * session items are disabled, the ▾ still opens (the Global panel while the MCP tools are down)
+   */
+  sessionsOff?: string
+  /** Items after the agents and session types (a plugin's: shell terminals' "Terminal") */
+  extraItems?: readonly { key: string; label: string; description: string; onPick: () => void }[]
 }
+
+const NO_EXTRA: NonNullable<Props['extraItems']> = []
 
 /**
  * The + button on the session row starts a default session straight away; the ▾ beside it opens a
@@ -36,7 +45,7 @@ interface Props {
  * refuse it. The Global panel's (`global`) offers Default and the session types only: the Global
  * agent runs them all.
  */
-export function NewSessionMenu({ disabled, title, onStart, global }: Props): React.JSX.Element {
+export function NewSessionMenu({ disabled, title, onStart, global, sessionsOff, extraItems = NO_EXTRA }: Props): React.JSX.Element {
   const [open, setOpen] = useState(false)
   const [choosing, setChoosing] = useState(false)
   const [pick, setPick] = useState<LlmSelection>({ provider: DEFAULT_AGENT_ID })
@@ -94,6 +103,7 @@ export function NewSessionMenu({ disabled, title, onStart, global }: Props): Rea
   }, [open])
 
   const start = (sessionType?: SessionType, llm?: LlmSelection): void => {
+    if (sessionsOff) return
     setOpen(false)
     setChoosing(false)
     onStart(sessionType, llm)
@@ -117,14 +127,14 @@ export function NewSessionMenu({ disabled, title, onStart, global }: Props): Rea
 
   return (
     <>
-      <button className={addClass} title={title} disabled={disabled} onClick={() => start()}>
+      <button className={addClass} title={sessionsOff ?? title} disabled={disabled || !!sessionsOff} onClick={() => start()}>
         +
       </button>
-      {!(global && sessionTypes.length === 0) && (
+      {!(global && sessionTypes.length === 0 && extraItems.length === 0) && (
         <button
           ref={triggerRef}
           className={`${global ? 'global-tab-more' : 'session-add'} session-add-more`}
-          title={global ? 'New Global tab of a session type…' : 'New session with…'}
+          title={global ? (sessionTypes.length > 0 ? 'New Global tab of a session type…' : 'New Global tab…') : 'New session with…'}
           disabled={disabled}
           onClick={toggleMenu}
         >
@@ -140,7 +150,7 @@ export function NewSessionMenu({ disabled, title, onStart, global }: Props): Rea
             style={{ left: pos.x, width: MENU_WIDTH, ...(pos.up ? { bottom: pos.y } : { top: pos.y }) }}
             onMouseDown={(e) => e.stopPropagation()}
           >
-            <button className="skill-menu-item" onClick={() => start()}>
+            <button className="skill-menu-item" title={sessionsOff} disabled={!!sessionsOff} onClick={() => start()}>
               <span className="skill-menu-name">Default</span>
               <span className="skill-menu-desc">{defaultLabel}</span>
             </button>
@@ -196,8 +206,8 @@ export function NewSessionMenu({ disabled, title, onStart, global }: Props): Rea
                 <button
                   key={type.id}
                   className={`skill-menu-item session-type-menu-item${note ? ' not-installed' : ''}`}
-                  title={note ?? type.systemPrompt}
-                  disabled={note !== null}
+                  title={sessionsOff ?? note ?? type.systemPrompt}
+                  disabled={note !== null || !!sessionsOff}
                   onClick={() => start(type)}
                 >
                   {type.icon && <img className="session-type-menu-icon" src={type.icon} alt="" />}
@@ -217,6 +227,21 @@ export function NewSessionMenu({ disabled, title, onStart, global }: Props): Rea
                 </button>
               )
             })}
+            {extraItems.length > 0 && <div className="skill-menu-group">Other</div>}
+            {extraItems.map((item) => (
+              <button
+                key={item.key}
+                className="skill-menu-item plugin-menu-item"
+                onClick={() => {
+                  setOpen(false)
+                  setChoosing(false)
+                  item.onPick()
+                }}
+              >
+                <span className="skill-menu-name">{item.label}</span>
+                {item.description && <span className="skill-menu-desc">{item.description}</span>}
+              </button>
+            ))}
           </div>,
           document.body
         )}

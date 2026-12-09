@@ -1096,9 +1096,10 @@ try {
     // The agent plugins first (plugins A2); the selected first row is Claude Code, with its own section.
     // Plugins not available on the server's platform are grouped after those that are, in registration order
     // (the iOS Simulator before Colima environments). TypeSafe (Workflows) is available everywhere, before Campsite.
+    // Terminals (shell) is off by default, so it follows the ones that are on, before those not available.
     [['Plugins'], [
       'Claude Code', 'Codex', 'Gemini', 'Grok', 'Voice summaries', 'Linear', 'Azure DevOps', 'GitHub',
-      ...(SERVER_HAS_SIM ? ['iOS Simulator'] : []), ...(SERVER_HAS_ENVS ? ['Colima environments'] : []), 'TypeSafe', 'Campsite', 'Learn',
+      ...(SERVER_HAS_SIM ? ['iOS Simulator'] : []), ...(SERVER_HAS_ENVS ? ['Colima environments'] : []), 'TypeSafe', 'Campsite', 'Learn', 'Terminals',
       ...(SERVER_HAS_SIM ? [] : ['iOS Simulator']), ...(SERVER_HAS_ENVS ? [] : ['Colima environments'])
     ], ['Claude Code']],
     // "Saved tokens" is there only when tokens are stored unencrypted (a Linux runner without a keyring).

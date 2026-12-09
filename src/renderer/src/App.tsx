@@ -7,6 +7,8 @@ import { ServerProjectWindow } from './v2/ServerProjectWindow'
 import { requestSessionSelect, watchAttention } from './attentionSelect'
 import { runningMoveDetail } from './v2/moveFlow'
 import { PluginRuntimes, PluginSlot } from './plugins/PluginHost'
+import { closePluginTab } from './plugins/pluginTabs'
+import { rowPluginTabs } from './plugins/pluginTabIds.ts'
 import { ThemeHost } from './plugins/ThemeHost'
 import { titleBarForeground } from '../../shared/appearance'
 import { isDrawerTab } from './globalTabs'
@@ -48,6 +50,9 @@ export default function App(): React.JSX.Element {
         const state = useAppStore.getState()
         if (state.serverOffline) return
         if (focusInGlobalPanel()) {
+          // A plugin's tab (a shell) shown over the sessions: it closes, never the session under it.
+          const plugin = state.globalView !== 'bot' ? rowPluginTabs(GLOBAL_WORKTREE_ID).shown : null
+          if (plugin && closePluginTab(plugin, GLOBAL_WORKTREE_ID)) return
           // On the Bot tab the active session is hidden, so there is no tab here to close;
           // nor when the active tab is a run tab (the drawer doesn't show those).
           const id = state.globalView !== 'bot' ? state.activeTerminal[GLOBAL_WORKTREE_ID] : undefined
@@ -57,6 +62,8 @@ export default function App(): React.JSX.Element {
           const id = consoleTab(state)
           if (id) void getBackend().sessions.close(id)
         } else if (state.activeWorktreeId) {
+          const plugin = rowPluginTabs(state.activeWorktreeId).shown
+          if (plugin && closePluginTab(plugin, state.activeWorktreeId)) return
           const id = state.activeTerminal[state.activeWorktreeId]
           // Not while the session's worker server is offline: home can't reach it to close it.
           if (id && state.terminals[id]?.workerOffline === undefined) void getBackend().sessions.close(id)
