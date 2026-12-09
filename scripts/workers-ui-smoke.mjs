@@ -18,8 +18,12 @@
 //   - New worktree (home runs an agent): the Server picker lists Auto, Server A, Server B with load
 //     labels; Auto creates the worktree on B: its row has the badge, its folder is beside B's clone;
 //   - neither the sidebar row's badge nor the detail header's is clipped by its long branch name;
-//   - the worker row's menu has no Reveal, Open in VS Code, Move or Promote, but Run workflow (a home
-//     row's has Move, Promote and Run workflow too); no History tab; its right-click menu has only Run workflow, which runs on B;
+//   - the worker row's menu has no Reveal, Open in VS Code or Move, but Promote to primary (2c-2b) and Run workflow
+//     (a home row's has Move, Promote and Run workflow too); no History tab; its right-click menu has only Run workflow, which runs on B;
+//   - 2c-2b: B's main checkout has its own row, tagged (and hover-carded) "main checkout · Server B"; clicking it
+//     shows B's clone, not home's primary tab; a selection of no row falls back to home's main; a fake docker on each
+//     server's PATH and a fake docker/stack/stack.sh: the worker row's Stack panel starts the stack on B (links say
+//     "opens on Server B") and stops it; while B is offline the Stack button stays, disabled;
 //   - its first session shows the fake agent's banner; typing comes back;
 //   - the link to B cut (B is saved at a loopback proxy's address, which drops it): the row is
 //     greyed with a quiet (idle) dot, the pane says Worker server Server B is offline, no Process exited or Restart, New
@@ -28,7 +32,7 @@
 //   - B stopped (its pid): the same offline checks; started again on the same port: the row is
 //     back, unloaded with its session saved, and Load session starts it again on B;
 //   - the Changes tab on the worker row lists a file written in its folder;
-//   - Delete worktree removes the row and the folder;
+//   - Delete worktree (its window confirm offers B's stack as a box) removes the row and the folder;
 //   - Detach (confirmed) leaves "No worker servers yet.";
 //   - no error dialogs, console or page errors.
 //
@@ -37,7 +41,7 @@ import './smokeGh.mjs'
 import { _electron as electron } from 'playwright-core'
 import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { connect as connectTcp, createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -108,15 +112,46 @@ function serverFiles(name) {
   for (const dir of [home, data, configDir]) mkdirSync(dir, { recursive: true })
   const repo = join(home, 'repos', 'app')
   const token = randomBytes(16).toString('base64url')
-  return { name, label: `Server ${name.toUpperCase()}`, home, data, repo, token, configDir, configPath: join(configDir, 'config.json'), port: 0, proc: null, labels: '' }
+  return { name, label: `Server ${name.toUpperCase()}`, home, data, repo, token, configDir, configPath: join(configDir, 'config.json'), port: 0, proc: null, labels: '', env: {} }
 }
 const A = serverFiles('a')
 const B = serverFiles('b')
 // Server labels (L): fixed detected labels per server (TREK_SERVER_TEST_LABELS), not this machine's probes.
 A.labels = 'linux,x64'
 B.labels = 'macos,macos:26.1,xcode,xcode:27.2'
+// 2c-2b: a fake docker per server (first on its PATH): `ps -q --filter label=…=trek-<slug>` lists one container while
+// <its docker state>/trek-<slug> exists. stack.sh (committed below) writes that file and the registry entry on `up`.
+// Nothing runs a real docker
+for (const s of [A, B]) {
+  s.bin = join(work, `${s.name}-bin`)
+  s.dockerState = join(work, `${s.name}-docker`)
+  s.registry = join(work, `${s.name}-stacks`)
+  for (const d of [s.bin, s.dockerState, s.registry]) mkdirSync(d, { recursive: true })
+  writeFileSync(join(s.bin, 'docker'), `#!/bin/sh
+if [ "$1" = ps ]; then
+  for a in "$@"; do case "$a" in label=*) name="\${a##*=}" ;; esac; done
+  [ -n "$name" ] && [ -f '${s.dockerState}'/"$name" ] && echo c1
+fi
+exit 0
+`, { mode: 0o755 })
+  s.env = { ...s.env, PATH: `${s.bin}:${process.env.PATH}`, TREK_STACK_REGISTRY: s.registry, TREK_SMOKE_DOCKER_STATE: s.dockerState }
+}
 git('init', '-q', '-b', 'main', A.repo)
 writeFileSync(join(A.repo, 'README'), 'one\n')
+// 2c-2b: stack.sh on main, so both clones and every worktree have it. The stack service runs it with bash, the worktree
+// as its cwd and the server's env: up registers the worktree on port 4100 and "starts" a container (the fake docker's
+// state file); down and destroy remove it
+mkdirSync(join(A.repo, 'docker', 'stack'), { recursive: true })
+writeFileSync(join(A.repo, 'docker', 'stack', 'stack.sh'), `#!/bin/sh
+# pwd -P: the stack service compares the registry's path with the worktree's physical path (/private/var on macOS)
+ws="$(pwd -P)"
+name="trek-$(basename "$ws")"
+case "$1" in
+  up) printf 'path=%s\\nport=4100\\n' "$ws" > "$TREK_STACK_REGISTRY/$name"; touch "$TREK_SMOKE_DOCKER_STATE/$name"; echo up ;;
+  down|destroy) rm -f "$TREK_SMOKE_DOCKER_STATE/$name"; echo down ;;
+esac
+exit 0
+`, { mode: 0o755 })
 git('-C', A.repo, 'add', '.')
 git('-C', A.repo, 'commit', '-q', '-m', 'init')
 git('-C', A.repo, 'remote', 'add', 'origin', origin)
@@ -200,7 +235,7 @@ async function startDaemon(s) {
   await new Promise((resolve, reject) => {
     const d = spawn(process.execPath, ['dist/trek-server.cjs', 'start', '--config', s.configPath, '--port', String(s.port), '--data-dir', s.data], {
       cwd: join(root, 'server'),
-      env: { ...gitEnv, ...homeEnv(s.home), XDG_STATE_HOME: join(s.home, '.local', 'state'), SHELL: '/bin/sh', TREK_SERVER_TEST_LABELS: s.labels },
+      env: { ...gitEnv, ...homeEnv(s.home), XDG_STATE_HOME: join(s.home, '.local', 'state'), SHELL: '/bin/sh', TREK_SERVER_TEST_LABELS: s.labels, ...s.env },
       stdio: ['ignore', 'pipe', 'pipe']
     })
     s.proc = d
@@ -430,18 +465,23 @@ try {
 
   // ---- 5. No machine-local or refused actions on the worker row --------------------------------
 
-  const menuItems = async () => {
+  /** The detail's Worktree actions menu: each item's text, or with `states` each item's [text, disabled]. */
+  const menuItems = async (states = false) => {
     await detail.locator('.btn-icon[title="Worktree actions"]').click()
     await detail.locator('.detail-menu-item').first().waitFor({ timeout: 5000 })
-    const items = await detail.locator('.detail-menu-item').allTextContents()
+    const items = states
+      ? await detail.locator('.detail-menu-item').evaluateAll((els) => els.map((el) => [el.textContent ?? '', el.classList.contains('disabled')]))
+      : await detail.locator('.detail-menu-item').allTextContents()
     await win.keyboard.press('Escape')
     const backdrop = win.locator('.detail-menu-backdrop')
     if (await backdrop.count()) await backdrop.first().click()
     return items
   }
-  const refused = /Reveal|VS Code|Move to another server|Promote|Return/
+  const refused = /Reveal|VS Code|Move to another server/
   const workerItems = await menuItems()
-  check("the worker row's menu has no Reveal, Open in VS Code, Move or Promote", workerItems.filter((t) => refused.test(t)), [])
+  check("the worker row's menu has no Reveal, Open in VS Code or Move", workerItems.filter((t) => refused.test(t)), [])
+  // 2c-2b: Promote is offered on a worker row now, and enabled (B is online and can)
+  check("2c-2b: the worker row's menu offers Promote to primary…, enabled", (await menuItems(true)).filter(([t]) => /Promote to primary/.test(t)), [['Promote to primary…', false]])
   check("the worker row's menu has Run workflow ▸ (2c-1)", workerItems.filter((t) => /Run workflow/.test(t)).length, 1)
   check('and no History tab', await detail.locator('.panel-btn', { hasText: /^History$/ }).count(), 0)
   // 2c-1: the row's right-click menu offers Run workflow ▸ only (no plugin entries), and runs one on the worker
@@ -476,6 +516,53 @@ try {
   await win.locator('.detail-menu-backdrop').first().click()
   await until(() => win.locator('.wt-context-menu').count(), 0, 5000)
 
+  // ---- 5b. 2c-2b: the worker's main checkout row, and the Stack panel on a worker row ----------------
+
+  const mainTag = 'main checkout · Server B'
+  const workerMainRow = rows.filter({ has: win.locator('.primary-tag', { hasText: mainTag }) })
+  check("the worker's main checkout has its own sidebar row, tagged \"main checkout · Server B\"", await until(() => workerMainRow.count(), 1, 10_000), 1)
+  check("home's main checkout is still the one tagged primary", await rows.filter({ has: win.locator('.primary-tag', { hasText: /^primary$/ }) }).count(), 1)
+  const homeMainRow = rows.filter({ has: win.locator('.primary-tag', { hasText: /^primary$/ }) })
+  // Its hover card says the same
+  await workerMainRow.hover()
+  const card = win.locator('.wt-card')
+  check('its hover card says "main checkout · Server B"', await until(async () => ((await card.locator('.wt-card-path').textContent().catch(() => '')) ?? '').endsWith(` · ${mainTag}`), true, 5000), true)
+  await sidebar.locator('.repo-action').first().hover()
+  await until(() => card.count(), 0, 5000)
+  // Clicking it shows B's main checkout (its own instance), not home's primary tab
+  await workerMainRow.click()
+  check("clicking it shows B's main checkout, not home's", await until(async () => (await detail.locator('.detail-path').textContent())?.trim(), B.repo, 10_000), B.repo)
+  check('and selects that row, not home\'s main', [
+    await until(() => workerMainRow.evaluate((el) => el.classList.contains('selected')), true, 5000),
+    await homeMainRow.evaluate((el) => el.classList.contains('selected'))
+  ], [true, false])
+  check("its menu offers Promote branch to worktree… (2c-2b)", (await menuItems()).filter((t) => /Promote branch to worktree/.test(t)).length, 1)
+  // A selection that names no row exactly falls back to the repository's main checkout: home's, never B's
+  await win.evaluate(() => {
+    const st = window.__store.getState()
+    window.__store.setState({ selected: { path: '/gone/nowhere', repoId: st.project.repositories[0].id }, activeWorktreeId: null, projectPage: null })
+  })
+  check("a selection of no row falls back to home's main checkout, not B's", await until(async () => (await detail.locator('.detail-path').textContent())?.trim(), A.repo, 10_000), A.repo)
+  check('and highlights home\'s main row, not B\'s', [
+    await until(() => homeMainRow.evaluate((el) => el.classList.contains('selected')), true, 5000),
+    await workerMainRow.evaluate((el) => el.classList.contains('selected'))
+  ], [true, false])
+
+  // The Stack panel on the worker's branch row: it runs on B's machine
+  await wRow.click()
+  await detail.locator('.detail-path', { hasText: BRANCH }).waitFor({ timeout: 10_000 })
+  const stackBtn = detail.locator('.panel-btn', { hasText: /^Stack/ })
+  check('the worker row has a Stack panel', await until(() => stackBtn.count(), 1, 10_000), 1)
+  await stackBtn.click()
+  const stackPanel = detail.locator('.env-panel:visible')
+  await stackPanel.locator('button', { hasText: /^Start$/ }).click()
+  check('its links say they open on Server B', await until(() => stackPanel.locator('.stack-links', { hasText: 'opens on Server B' }).count(), 1, 20_000), 1)
+  check("the stack runs on B's machine, not A's", [readdirSync(B.dockerState).length, readdirSync(A.dockerState).length], [1, 0])
+  await stackPanel.locator('button', { hasText: /^Stop$/ }).click()
+  check('Stop stops it on B', await until(() => readdirSync(B.dockerState).length, 0, 20_000), 0)
+  check('and the panel offers Start again', await until(() => stackPanel.locator('button', { hasText: /^Start$/ }).count(), 1, 20_000), 1)
+  await stackBtn.click()
+
   // ---- 6. Its first session on the worker ----------------------------------------------------
 
   await wRow.click()
@@ -506,6 +593,8 @@ try {
     check(`${why}: the row's dot is quiet (idle), not running or needing you`, await until(() => wRow.locator('.wt-dot, .wt-attn').first().getAttribute('class'), 'wt-dot idle', 5000), 'wt-dot idle')
     check(`${why}: the session tab shows no working or attention badge`, await detail.locator('.session-tab .badge-working, .session-tab .badge-attention').count(), 0)
     check(`${why}: New session is disabled`, await until(() => detail.locator('button.session-add:not(.session-add-more)').isDisabled().catch(() => null), true, 5000), true)
+    // 2c-2b: the Stack button stays (the last status), disabled
+    check(`${why}: the Stack button stays, disabled`, await until(async () => [await stackBtn.count(), await stackBtn.isDisabled().catch(() => null)], [1, true], 5000), [1, true])
   }
   const ptyBefore = (await sessionOf())?.ptyId
   await proxy.cut()
@@ -553,12 +642,16 @@ try {
 
   // ---- 9. Delete the worker worktree --------------------------------------------------------
 
-  const dialogsBefore = (await app.evaluate(() => globalThis.__dialogs)).length
+  // 2c-2b: its stack ran (on B), so B's plan has the stack as an item: the confirm is the window's own, a box per item
   await detail.locator('.btn-icon[title="Worktree actions"]').click()
   await detail.locator('.detail-menu-item', { hasText: 'Delete worktree…' }).click()
+  const teardown = win.locator('.teardown-prompt')
+  await teardown.waitFor({ timeout: 10_000 })
+  check('Delete asks first', (await teardown.innerText()).includes(`Delete worktree “${BRANCH}”?`), true)
+  check("and offers B's stack as a box", (await teardown.locator('.teardown-item').allTextContents()).map((t) => t.trim().startsWith('Tear down the dev stack “trek-')), [true])
+  await teardown.locator('button.primary').click()
   check('the row goes', await until(() => wRow.count(), 0, 20_000), 0)
   check('and the folder is gone', await until(() => existsSync(workerPath), false, 10_000), false)
-  check('Delete asked first', (await app.evaluate(() => globalThis.__dialogs)).slice(dialogsBefore).map((d) => d.message)[0], `Delete worktree “${BRANCH}”?`)
 
   // ---- 10. Detach B -------------------------------------------------------------------------
 
