@@ -32,7 +32,7 @@ const TREK_PREFIX = 'mcp__trek-dev__'
 
 const FREE_TOOLS = new Set([
   'Read', 'Glob', 'Grep', 'LS', 'ToolSearch', 'TodoWrite', 'TaskCreate', 'TaskUpdate', 'TaskList',
-  'list_worktrees', 'get_selected_worktree', 'list_session_types', 'list_automations',
+  'list_worktrees', 'get_selected_worktree', 'list_session_types', 'list_automations', 'list_servers',
   'enqueue_prompt', 'remove_queued_prompt',
   'read_terminal', 'wait_for_sessions', 'rename_session', 'mark_session_complete',
   'get_stack', 'stop_stack', 'read_stack_log',

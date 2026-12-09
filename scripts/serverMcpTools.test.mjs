@@ -136,13 +136,13 @@ async function toolSetup(t, opts = {}) {
   // The automations scheduler over the real session manager, never started: runs happen only when a tool asks.
   // `automations: false` in opts leaves it out, as a server without one.
   // `automationsNow` is the scheduler's clock, for tests that move it.
-  const { automations: withAutomations = true, automationsNow, extraPlugins: _extraPlugins, workflows: workflowsFor, ...callerOpts } = opts
+  const { mergedFrom, automations: withAutomations = true, automationsNow, extraPlugins: _extraPlugins, workflows: workflowsFor, ...callerOpts } = opts
   const automations = withAutomations ? new AutomationScheduler({ projects, sessions, history, now: automationsNow }) : undefined
   // What the clients show (ui.report); `selections: undefined` in opts leaves it out, as a server without it.
   const selections = new UiSelections(hub)
   // `workflows` in opts (W4a): ({ projects, history, dir }) => ({ workflows, workflowRuns }), the workflow engine the tools get
   const wf = workflowsFor ? workflowsFor({ projects, history, dir }) : {}
-  const callerFor = createToolCaller({ store, hub, projects, poller, sessions, plugins, history, automations, selections, ...wf, pollMs: 5, graceMs: 10, readyTimeouts: { firstOutputMs: 200, settleMs: 200 }, ...callerOpts })
+  const callerFor = createToolCaller({ store, hub, projects, poller, sessions, plugins, history, automations, selections, ...wf, ...(mergedFrom ? { merged: (pid) => mergedFrom(pid, projects.require(pid)) } : {}), pollMs: 5, graceMs: 10, readyTimeouts: { firstOutputMs: 200, settleMs: 200 }, ...callerOpts })
   /** Fires the one pending 2.5 s quiet timer of a session's current run. */
   const fireQuiet = () => {
     const job = jobs.find((j) => j.ms === 2500 && !j.cancelled && !j.fired)
@@ -157,7 +157,7 @@ async function toolSetup(t, opts = {}) {
 test('the tool list matches decision 5', () => {
   assert.deepEqual(MCP_TOOLS.map((t) => t.name).sort(), [
     'add_review_comment', 'answer_workflow_decision', 'archive_task', 'cancel_workflow_run', 'close_session', 'complete_task', 'create_worktree', 'delete_automation', 'delete_session_type', 'delete_workflow', 'describe_workflow_steps', 'enqueue_prompt', 'focus_session', 'get_current_session', 'get_project_history', 'get_pull_request', 'get_review_comments', 'get_selected_worktree', 'get_stack', 'get_task', 'get_workflow', 'get_workflow_run', 'get_worktree_history',
-    'list_automations', 'list_session_types', 'list_tasks', 'list_workflow_runs', 'list_workflows', 'list_worktrees', 'load_worktree', 'mark_session_complete', 'promote_to_primary', 'read_stack_log', 'read_terminal', 'remove_queued_prompt', 'remove_review_comment', 'remove_worktree',
+    'list_automations', 'list_servers', 'list_session_types', 'list_tasks', 'list_workflow_runs', 'list_workflows', 'list_worktrees', 'load_worktree', 'mark_session_complete', 'promote_to_primary', 'read_stack_log', 'read_terminal', 'remove_queued_prompt', 'remove_review_comment', 'remove_worktree',
     'rename_session', 'report_finding', 'request_decision', 'restart_session', 'run_automation', 'run_workflow', 'save_automation', 'save_session_type', 'save_task', 'save_workflow', 'send_keys', 'send_prompt', 'set_worktree_custom_tag', 'set_worktree_note',
     'set_worktree_pull_request', 'set_worktree_tag', 'set_worktree_ticket', 'start_session', 'start_stack', 'stop_stack', 'unload_worktree',
     'wait_for_sessions', 'watch_pull_request'
@@ -2275,4 +2275,24 @@ test('worker servers: history attribution names a worker session (merged view); 
   const plainRepo = plain.projects.require(plain.projectId).repositories[0].id
   const [plainEvent] = plain.history.list(plain.projectId, plainRepo, 'main').events
   assert.deepEqual(plainEvent.actor, { kind: 'mcp' })
+})
+
+test('list_servers: home alone with its labels when the project has no workers', async (t) => {
+  const s = await toolSetup(t, { homeLabels: () => ({ detected: ['linux', 'x64'], custom: ['gpu'] }) })
+  const out = await s.call('list_servers', {})
+  assert.equal(out.length, 1)
+  assert.equal(out[0].id, 'home')
+  assert.equal(out[0].state, 'connected')
+  assert.deepEqual(out[0].labels, { detected: ['linux', 'x64'], custom: ['gpu'] })
+})
+
+test('list_servers: workers from the merged view, with state, accepting, labels and load', async (t) => {
+  const merged = (pid, project) => ({
+    ...project,
+    workers: [{ id: 'w1', url: 'ws://b:1/', name: 'B', accepting: false }],
+    workerStatus: { w1: { state: 'offline', labels: { detected: ['macos'], custom: [] }, load: { runningAgents: 1, loadavg1: 0.5, cpus: 8 } } }
+  })
+  const s = await toolSetup(t, { homeLabels: () => ({ detected: ['linux'], custom: [] }), mergedFrom: merged })
+  const out = await s.call('list_servers', {})
+  assert.deepEqual(out[1], { id: 'w1', name: 'B', state: 'offline', accepting: false, labels: { detected: ['macos'], custom: [] }, load: { runningAgents: 1, loadavg1: 0.5, cpus: 8 } })
 })

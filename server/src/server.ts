@@ -1249,7 +1249,7 @@ export function startServer(
     shutdown: (reason, detail) => shutdown(reason, detail)
   }
   if (access) {
-    const caller = createToolCaller({ store, hub, projects, poller, sessions, machine: options.machine, prWatch, promoteRequests, plugins, history, automations, workflows, workflowRuns, selections, activity, merged: (pid) => (workers ? workers.decoratedFor(projects.require(pid)) : projects.require(pid)) })
+    const caller = createToolCaller({ store, hub, projects, poller, sessions, machine: options.machine, prWatch, promoteRequests, plugins, history, automations, workflows, workflowRuns, selections, activity, homeLabels: () => labels.current(), merged: (pid) => (workers ? workers.decoratedFor(projects.require(pid)) : projects.require(pid)) })
     const callerFor = (projectId: string): ToolCall => {
       let call = callers.get(projectId)
       if (!call) callers.set(projectId, (call = caller(projectId)))

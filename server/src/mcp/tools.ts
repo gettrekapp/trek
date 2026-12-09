@@ -54,6 +54,7 @@ import { isOutdated, reviewLineText, sourceKey, sourceLabel } from '../../../src
 import { numberedLines, patchBody } from '../../../src/shared/changes.ts'
 import { checkSource } from '../review/draft.ts'
 import type { ChangesSource } from '../../../src/shared/types'
+import type { ServerLabels } from '../../../src/shared/serverLabels.ts'
 
 /** The most distinct sources get_review_comments diffs to say which comments are outdated. */
 const MAX_OUTDATED_SOURCES = 5
@@ -133,6 +134,12 @@ export function coreTools(agentIds: readonly string[], mcpAgentIds: readonly str
       name: 'get_selected_worktree',
       description:
         "What the user is looking at: the worktree selected in the Trek client they used most recently (a desktop window, the web client or the phone), in the same shape as a list_worktrees entry, and terminalId, the session tab shown there. worktree is null when none is selected or the Global panel is shown; terminalId is null when no session is shown. client says which kind of client it is and at when it last said so. Fails when no Trek client has this project open.",
+      inputSchema: { type: 'object', properties: {} }
+    },
+    {
+      name: 'list_servers',
+      description:
+        "The servers this project's worktrees can run on: the home server (id 'home') and each attached worker server, with its state (connected, offline, ...), whether Auto may place new worktrees there (accepting), its labels (detected: OS and version, CPU, Xcode, toolchains; custom: tags the user set) and its load (running agents, load average, cpus). Read-only. Use it to see which server can do a task (an iOS build needs one labelled macos with xcode).",
       inputSchema: { type: 'object', properties: {} }
     },
     {
@@ -794,7 +801,7 @@ export function coreTools(agentIds: readonly string[], mcpAgentIds: readonly str
 export const MCP_TOOLS: ToolDefinition[] = coreTools([], [])
 
 export const MCP_INSTRUCTIONS =
-  "Controls this Trek project on the Trek server; every tool acts on this project only. Each git worktree can run agent sessions (Claude, Codex, Gemini, Grok or a local model); use list_worktrees to see them, create_worktree to add one, start_session/send_prompt to delegate work or run a skill in a worktree (list_session_types for specialised session types such as reviews), and wait_for_sessions and read_terminal to follow progress; rename_session labels a session, mark_session_complete marks its work finished, and restart_session brings back one whose agent exited. The set_worktree_* tools record a branch's workflow tag, custom tags, note, ticket and pull request (pass reason and your $TREK_TERMINAL_ID so the worktree's history says why and who; get_worktree_history reads it, and get_project_history reads the whole project's history: worktrees, automations, workflows, tasks and sessions), get_pull_request reads that pull request's state, checks and reviews now, and watch_pull_request has the server follow them and its merge state. get_review_comments reads the draft line comments on a worktree's changes (the user's and agents'); add_review_comment leaves one under a line of the diff for the user to read in the Changes tab, and remove_review_comment takes back one an agent wrote. get_stack/start_stack/stop_stack/read_stack_log run a worktree's dev stack on the server's machine. promote_to_primary asks the user to check a worktree's branch out in the main checkout (they confirm in a Trek window). list_automations, save_automation, delete_automation and run_automation manage the project's automations (scheduled prompts that run unattended in their own Global session, shown as the automation's console on the Automations page, or scheduled runs of a Run by hand workflow); a run can be followed with wait_for_sessions and read_terminal (a workflow run with get_workflow_run). A session can find itself with get_current_session, passing its $TREK_TERMINAL_ID; get_selected_worktree says which worktree and session the user is looking at, and focus_session shows them one. list_tasks, get_task, save_task, complete_task and archive_task read and edit the project's task list (the user's to-dos on the Tasks page): help the user define a task with save_task, and mark one done with complete_task when its work is finished. list_workflows, list_workflow_runs and get_workflow_run read the project's workflows (no-code processes on the Workflows page) and follow their runs; run_workflow starts a Run by hand workflow, cancel_workflow_run cancels a run, and answer_workflow_decision answers the Request decision a run waits on; get_workflow, save_workflow and delete_workflow build and change them (describe_workflow_steps has the step kinds; a workflow an agent creates is stored off until the user turns it on). Pass your $TREK_TERMINAL_ID to run_workflow, cancel_workflow_run, answer_workflow_decision, save_workflow and delete_workflow: a run's own session can't start, change or delete its workflow, or cancel or answer its run. A session a workflow started for a review or check reports each thing it finds with report_finding. Any session that stops to ask the user to make a decision should call request_decision so Trek flags it."
+  "Controls this Trek project on the Trek server; every tool acts on this project only. Each git worktree can run agent sessions (Claude, Codex, Gemini, Grok or a local model); use list_worktrees to see them, create_worktree to add one, start_session/send_prompt to delegate work or run a skill in a worktree (list_session_types for specialised session types such as reviews), and wait_for_sessions and read_terminal to follow progress; rename_session labels a session, mark_session_complete marks its work finished, and restart_session brings back one whose agent exited. The set_worktree_* tools record a branch's workflow tag, custom tags, note, ticket and pull request (pass reason and your $TREK_TERMINAL_ID so the worktree's history says why and who; get_worktree_history reads it, and get_project_history reads the whole project's history: worktrees, automations, workflows, tasks and sessions), get_pull_request reads that pull request's state, checks and reviews now, and watch_pull_request has the server follow them and its merge state. get_review_comments reads the draft line comments on a worktree's changes (the user's and agents'); add_review_comment leaves one under a line of the diff for the user to read in the Changes tab, and remove_review_comment takes back one an agent wrote. get_stack/start_stack/stop_stack/read_stack_log run a worktree's dev stack on the server's machine. promote_to_primary asks the user to check a worktree's branch out in the main checkout (they confirm in a Trek window). list_automations, save_automation, delete_automation and run_automation manage the project's automations (scheduled prompts that run unattended in their own Global session, shown as the automation's console on the Automations page, or scheduled runs of a Run by hand workflow); a run can be followed with wait_for_sessions and read_terminal (a workflow run with get_workflow_run). A session can find itself with get_current_session, passing its $TREK_TERMINAL_ID; get_selected_worktree says which worktree and session the user is looking at, and focus_session shows them one. list_servers lists the servers the project's worktrees can run on, with their labels (OS, Xcode, toolchains, the user's tags). list_tasks, get_task, save_task, complete_task and archive_task read and edit the project's task list (the user's to-dos on the Tasks page): help the user define a task with save_task, and mark one done with complete_task when its work is finished. list_workflows, list_workflow_runs and get_workflow_run read the project's workflows (no-code processes on the Workflows page) and follow their runs; run_workflow starts a Run by hand workflow, cancel_workflow_run cancels a run, and answer_workflow_decision answers the Request decision a run waits on; get_workflow, save_workflow and delete_workflow build and change them (describe_workflow_steps has the step kinds; a workflow an agent creates is stored off until the user turns it on). Pass your $TREK_TERMINAL_ID to run_workflow, cancel_workflow_run, answer_workflow_decision, save_workflow and delete_workflow: a run's own session can't start, change or delete its workflow, or cancel or answer its run. A session a workflow started for a review or check reports each thing it finds with report_finding. Any session that stops to ask the user to make a decision should call request_decision so Trek flags it."
 
 export interface ToolDeps {
   /**
@@ -803,6 +810,8 @@ export interface ToolDeps {
    * history attribution look there. Without it, the saved project.
    */
   merged?: (projectId: string) => Project
+  /** Server labels (L): this server's own labels, for list_servers; without it home is listed with none */
+  homeLabels?: () => ServerLabels
   /** The worktree history: what the tools change is recorded as theirs */
   history?: HistoryStore
   /** The server's plugins: their project settings (phase 2) and ticket providers. Without it the tools take no plugin settings and no ticket tracker */
@@ -1929,6 +1938,17 @@ export function createToolCaller(deps: ToolDeps): (projectId: string) => ToolCal
       },
 
       get_current_session: (args) => describeSession(sessionIn(args.terminalId, deps.merged?.(projectId))),
+
+      list_servers: (_args, project) => {
+        const view = deps.merged?.(projectId) ?? project
+        const none = { detected: [], custom: [] }
+        const home = { id: 'home', name: deps.store.config.name ?? '', state: 'connected', labels: deps.homeLabels?.() ?? none, ...(view.homeLoad ? { load: view.homeLoad } : {}) }
+        const workers = (view.workers ?? []).map((w) => {
+          const st = view.workerStatus?.[w.id]
+          return { id: w.id, name: w.name, state: st?.state ?? 'connecting', accepting: w.accepting, labels: st?.labels ?? none, ...(st?.load ? { load: st.load } : {}) }
+        })
+        return [home, ...workers]
+      },
 
       get_selected_worktree: (_args, project) => {
         const latest = selections().latest(projectId)
