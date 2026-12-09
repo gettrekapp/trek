@@ -20,7 +20,7 @@ const CHANGES = new Set([
   'status', 'label.added', 'label.removed', 'note', 'ticket', 'ticket.status', 'ticket.assignee', 'pr.comment',
   'task.created', 'task.edited', 'task.reopened', 'task.archived', 'task.unarchived', 'task.deleted',
   'automation.edited', 'automation.enabled', 'automation.disabled',
-  'workflow.edited', 'workflow.enabled', 'workflow.disabled'
+  'workflow.edited', 'workflow.enabled', 'workflow.disabled', 'workflow.held'
 ])
 
 export function historyLevel(e: HistoryEvent): HistoryLevel {

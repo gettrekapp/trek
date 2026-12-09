@@ -25,6 +25,8 @@ test('changes', () => {
   for (const k of ['task.created', 'task.edited', 'task.reopened', 'task.archived', 'task.unarchived', 'task.deleted']) assert.equal(historyLevel(s(k, 'task')), 2, k)
   for (const k of ['automation.edited', 'automation.enabled', 'automation.disabled']) assert.equal(historyLevel(s(k, 'automation')), 2, k)
   assert.equal(historyLevel(s('automation.run', 'automation', { to: { text: 'ran' } })), 2)
+  // 2c-2a: a held trigger event's line (waiting, started, dropped)
+  assert.equal(historyLevel(s('workflow.held', 'workflow', { to: { text: 'PR event for feat/mac waiting for mac-mini' } })), 2)
 })
 
 test('everything', () => {

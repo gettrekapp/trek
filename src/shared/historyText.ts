@@ -71,6 +71,8 @@ export function describeParts(e: HistoryEvent): HistoryPart[] {
     case 'workflow.deleted': return ['Workflow deleted']
     case 'workflow.run':
       return [to?.text === 'failed' ? 'Workflow run failed' : to?.text === 'cancelled' ? 'Workflow run cancelled' : 'Workflow ran']
+    // 2c-2a: the line is the server's own sentence ("PR event for feat/mac waiting for mac-mini")
+    case 'workflow.held': return [to?.text ?? 'Trigger event held']
     case 'task.created': return ['Task created']
     case 'task.edited': return ['Task edited']
     case 'task.completed': return ['Task completed']

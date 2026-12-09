@@ -1,8 +1,10 @@
 // Workflow runs in the project history (PROTOCOL.md, "Workflows"); never throws.
+import { randomUUID } from 'node:crypto'
 import { MAX_HISTORY_FIELD, MAX_HISTORY_REASON, MAX_VALUE_TEXT, type HistoryActor } from '../../../src/shared/model/history.ts'
 import type { RunBy, RunCaller, WorkflowRun } from '../../../src/shared/model/workflows.ts'
 import { clampActor } from '../history/record.ts'
 import type { HistoryStore } from '../history/store.ts'
+import type { HeldMark } from './heldEvents.ts'
 
 /** Event-started runs (W3a; W3c's ticket) are Trek's */
 const ACTOR: Record<RunBy, HistoryActor> = {
@@ -44,6 +46,24 @@ export function recordWorkflowRun(history: HistoryStore | undefined, run: Workfl
       subject: { type: 'workflow', id: run.workflowId.slice(0, MAX_HISTORY_FIELD), name: run.workflowName.slice(0, MAX_HISTORY_FIELD) },
       to: { text: run.status },
       ...(run.error ? { detail: run.error.slice(0, MAX_VALUE_TEXT) } : {})
+    })
+  } catch (err) {
+    console.error(`[workflows] history: ${(err as Error).message}`)
+  }
+}
+
+/** 2c-2a: a held event's line on its workflow (waiting, started, dropped), as Trek; never throws */
+export function recordHeldLine(history: HistoryStore | undefined, mark: HeldMark, text: string, at: number): void {
+  if (!history) return
+  try {
+    history.record(mark.projectId, {
+      id: `workflow-held:${randomUUID()}`,
+      at,
+      kind: 'workflow.held',
+      actor: { kind: 'trek' },
+      subject: { type: 'workflow', id: mark.workflowId.slice(0, MAX_HISTORY_FIELD), name: mark.workflowName.slice(0, MAX_HISTORY_FIELD) },
+      ...(mark.branch ? { context: { repoId: mark.repoId.slice(0, MAX_HISTORY_FIELD), branch: mark.branch.slice(0, MAX_HISTORY_FIELD) } } : {}),
+      to: { text: text.slice(0, MAX_VALUE_TEXT) }
     })
   } catch (err) {
     console.error(`[workflows] history: ${(err as Error).message}`)

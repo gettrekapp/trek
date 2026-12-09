@@ -14,7 +14,8 @@ export const WORKTREE_KINDS = [
 
 export const SUBJECT_KINDS = {
   automation: ['automation.created', 'automation.edited', 'automation.enabled', 'automation.disabled', 'automation.deleted', 'automation.run'],
-  workflow: ['workflow.created', 'workflow.edited', 'workflow.enabled', 'workflow.disabled', 'workflow.deleted', 'workflow.run'],
+  // 2c-2a: workflow.held: a PR or ticket event held while a worker is offline (waiting, started, dropped)
+  workflow: ['workflow.created', 'workflow.edited', 'workflow.enabled', 'workflow.disabled', 'workflow.deleted', 'workflow.run', 'workflow.held'],
   task: ['task.created', 'task.edited', 'task.completed', 'task.reopened', 'task.archived', 'task.unarchived', 'task.deleted', 'task.started'],
   session: ['session.started', 'session.closed', 'session.decision']
 } as const
