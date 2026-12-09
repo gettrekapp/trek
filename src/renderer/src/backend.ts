@@ -225,15 +225,15 @@ export interface WindowBackend {
     usage(): Promise<AgentUsageEntry[]>
   }
   /** Worker servers (1b): the window's project's workers. Attach and re-attach go through main (the token stays there). */
+  readonly workers: {
+    setAccepting(workerId: string, accepting: boolean): Promise<void>
+    detach(workerId: string): Promise<void>
+  }
   /** Server labels (L): this server's labels, and tag edits / re-detects on home ('home') or a worker */
   readonly servers: {
     labels(): Promise<ServerLabels>
     setTags(serverId: string, tags: string[]): Promise<ServerLabels>
     detect(serverId: string): Promise<ServerLabels>
-  }
-  readonly workers: {
-    setAccepting(workerId: string, accepting: boolean): Promise<void>
-    detach(workerId: string): Promise<void>
   }
   /**
    * The Changes tab's draft review of the worktree at `path` (feature `review`, 5c-2). The draft

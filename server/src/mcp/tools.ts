@@ -1942,7 +1942,7 @@ export function createToolCaller(deps: ToolDeps): (projectId: string) => ToolCal
       list_servers: (_args, project) => {
         const view = deps.merged?.(projectId) ?? project
         const none = { detected: [], custom: [] }
-        const home = { id: 'home', name: deps.store.config.name ?? '', state: 'connected', labels: deps.homeLabels?.() ?? none, ...(view.homeLoad ? { load: view.homeLoad } : {}) }
+        const home = { id: 'home', name: deps.store.config.name || 'home', state: 'connected', labels: deps.homeLabels?.() ?? none, ...(view.homeLoad ? { load: view.homeLoad } : {}) }
         const workers = (view.workers ?? []).map((w) => {
           const st = view.workerStatus?.[w.id]
           return { id: w.id, name: w.name, state: st?.state ?? 'connecting', accepting: w.accepting, labels: st?.labels ?? none, ...(st?.load ? { load: st.load } : {}) }

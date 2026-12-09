@@ -2282,6 +2282,7 @@ test('list_servers: home alone with its labels when the project has no workers',
   const out = await s.call('list_servers', {})
   assert.equal(out.length, 1)
   assert.equal(out[0].id, 'home')
+  assert.equal(out[0].name, 'home', 'no configured name: home is called home')
   assert.equal(out[0].state, 'connected')
   assert.deepEqual(out[0].labels, { detected: ['linux', 'x64'], custom: ['gpu'] })
 })

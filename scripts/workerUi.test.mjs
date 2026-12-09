@@ -175,3 +175,20 @@ test('serverChoices with requirements: non-matching servers are greyed with what
   ])
   assert.equal(serverChoices(project, 'r', 'Home', ['gpu'])[0].disabled, true, 'Auto with nothing left is disabled')
 })
+
+test('autoBlockedReasons: greyed servers, then matching workers Auto skips (never empty when Auto is blocked)', async () => {
+  const { autoBlockedReasons } = await import('../src/renderer/src/v2/workers.ts')
+  const project = {
+    workers: [{ id: 'k1', url: 'ws://a/', name: 'Mac', accepting: false }, { id: 'k2', url: 'ws://b/', name: 'Box', accepting: true }],
+    workerStatus: { k1: { state: 'connected', labels: { detected: ['macos'], custom: [] } }, k2: { state: 'connected', labels: { detected: ['linux'], custom: [] } } },
+    homeLabels: { detected: ['linux'], custom: [] }
+  }
+  const choices = serverChoices(project, 'r', 'Home', ['macos'])
+  assert.equal(choices[0].disabled, true, 'Auto skips Mac, which is not accepting')
+  assert.equal(pickedServer(choices, 'k1'), 'k1', 'Mac can still be picked by name')
+  assert.deepEqual(autoBlockedReasons(choices, project.workers), [
+    'Home: no macos',
+    'Mac: not accepting new worktrees (pick it by name)',
+    'Box: no macos'
+  ])
+})

@@ -44,6 +44,7 @@ export type FeatureName =
   | 'prResolve'
   | 'agentUsage'
   | 'worker'
+  | 'serverLabels'
 
 export type BackendFeatures = Readonly<Record<FeatureName, boolean>>
 
@@ -89,7 +90,8 @@ export const FEATURE_NAMES: readonly FeatureName[] = [
   'globalPanel',
   'prResolve',
   'agentUsage',
-  'worker'
+  'worker',
+  'serverLabels'
 ]
 
 /** An empty window: no project, so nothing to do. */
@@ -130,6 +132,8 @@ export const NO_FEATURES: BackendFeatures = Object.fromEntries(FEATURE_NAMES.map
  * - The quick button editor's MCP tool list needs `mcpTools`: an older server has no `mcpTools.list`.
  * - The Settings Usage tab needs `agentUsage`: an older server has no `agents.usage`.
  * - Worker servers (Settings → Servers, the Server picker) need `worker`: an older server has no `project.attachWorker`.
+ * - Server labels (the labels editor in Settings → Servers, Add worktree's Needs labels) need `serverLabels`: an older
+ *   server has no `server.labels` and ignores `worktree.create`'s `requires`.
  * - Asking the server for a pull request's head branch (Add Worktree) needs `prResolve`: an older
  *   server has no `pr.resolve`, and the worktree falls back to `pr/<n>`.
  * - Settings are edited on the server (every v2 server has
@@ -191,7 +195,8 @@ export const V2_FEATURES: BackendFeatures = {
   globalPanel: true,
   prResolve: true,
   agentUsage: true,
-  worker: true
+  worker: true,
+  serverLabels: true
 }
 
 /**
@@ -239,7 +244,8 @@ const CAPABILITY_FOR: Partial<Record<FeatureName, string>> = {
   mcpTools: 'mcpTools',
   prResolve: 'prResolve',
   agentUsage: 'agentUsage',
-  worker: 'worker'
+  worker: 'worker',
+  serverLabels: 'serverLabels'
 }
 
 /**

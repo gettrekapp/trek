@@ -5,7 +5,7 @@ import { getBackend } from '../backend'
 import { errorText } from '../v2/errors'
 import { useFeatures } from '../useFeatures'
 import { useAppServerLinks } from '../useAppServerLinks'
-import { pickedServer, serverChoices } from '../v2/workers'
+import { autoBlockedReasons, pickedServer, serverChoices } from '../v2/workers'
 import { usePrProviders, usePrProvidersKnown } from '../plugins/usePrProviders'
 import { parsePrWith } from '../../../shared/plugins/pullRequests.ts'
 import { useHomeLabels } from './settings/useHomeLabels'
@@ -45,14 +45,17 @@ export function AddWorktreeModal({ repoId, onClose }: Props): React.JSX.Element 
   const homeName = ownLink?.serverName || ownLink?.name || 'This server'
   const home = useHomeLabels()
   const projectWithLabels = { ...project, homeLabels: project.homeLabels ?? home.labels }
-  const [requires, setRequires] = useState<string[]>([])
+  const [typedRequires, setRequires] = useState<string[]>([])
+  // An older server has no labels (and would ignore `requires`): no Needs labels field, nothing sent.
+  const requires = features.serverLabels ? typedRequires : []
   const [reqInput, setReqInput] = useState('')
   const hasWorkers = (project.workers ?? []).length > 0
   const choices = serverChoices(projectWithLabels, repoId, homeName, requires)
-  const autoBlocked =
-    requires.length > 0 && choices.length > 0 && (choices[0].disabled || (!hasWorkers && choices[1].disabled))
   const [server, setServer] = useState('auto')
   const fallback = pickedServer(choices, server)
+  // Only Auto can be blocked: a worker picked by name that has the labels creates there. Without workers
+  // the only target is home, and Auto is disabled exactly when home lacks them.
+  const autoBlocked = requires.length > 0 && choices.length > 0 && fallback === 'auto' && choices[0].disabled
   useEffect(() => {
     // The picked worker went offline (or lost its clone, or was detached) while the dialog was open.
     if (fallback !== server) setServer(fallback)
@@ -156,7 +159,7 @@ export function AddWorktreeModal({ repoId, onClose }: Props): React.JSX.Element 
         ) : (
           <>
             <h3>Create new worktree</h3>
-            {choices.length > 0 && (
+            {hasWorkers && choices.length > 0 && (
               <label className="create-server">
                 Server
                 <select value={server} onChange={(e) => setServer(e.target.value)} aria-label="Server">
@@ -168,7 +171,7 @@ export function AddWorktreeModal({ repoId, onClose }: Props): React.JSX.Element 
                 </select>
               </label>
             )}
-            {(fallback === 'auto' || !hasWorkers) && (
+            {features.serverLabels && (fallback === 'auto' || !hasWorkers) && (
               <div className="create-requires">
                 <span className="settings-desc">Needs labels</span>
                 {requires.map((r) => (
@@ -212,11 +215,7 @@ export function AddWorktreeModal({ repoId, onClose }: Props): React.JSX.Element 
             {autoBlocked && (
               <p className="settings-warn">
                 No server has {requires.join(', ')}.{' '}
-                {choices
-                  .slice(1)
-                  .filter((c) => c.disabled)
-                  .map((c) => `${c.label}: ${c.detail}`)
-                  .join('; ')}
+                {autoBlockedReasons(choices, project.workers ?? []).join('; ')}
               </p>
             )}
             <div className="create-row">
@@ -252,7 +251,7 @@ export function AddWorktreeModal({ repoId, onClose }: Props): React.JSX.Element 
                 New worktrees are created next to that server&apos;s clone of the repository. New branches are cut
                 from origin&apos;s default branch.
               </p>
-            ) : choices.length > 0 && fallback === 'auto' ? (
+            ) : hasWorkers && fallback === 'auto' ? (
               <p className="muted">
                 {requires.length > 0
                   ? 'Auto picks among the servers with these labels: the fewest running agents, then the lowest load.'

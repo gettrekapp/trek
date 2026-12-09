@@ -83,6 +83,18 @@ export function serverChoices(project: WorkersProject, repoId: string, homeName:
 }
 
 /**
+ * Why Auto has nowhere to go (the dialog's "No server has …" line): each greyed-out server with its
+ * reason, then each matching worker Auto skips because it isn't accepting new worktrees.
+ */
+export function autoBlockedReasons(choices: readonly ServerChoice[], workers: readonly WorkerEntry[]): string[] {
+  return choices.slice(1).flatMap((c) => {
+    if (c.disabled) return [`${c.label}: ${c.detail}`]
+    const w = workers.find((x) => x.id === c.value)
+    return w && !w.accepting ? [`${c.label}: not accepting new worktrees (pick it by name)`] : []
+  })
+}
+
+/**
  * The Server picker's value to keep: `value` while it is still offered and enabled, else 'auto'
  * (the picked worker went offline, lost its clone or was detached while the dialog was open).
  */
