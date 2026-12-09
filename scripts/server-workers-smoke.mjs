@@ -16,7 +16,7 @@
 //   - a session on the worker row through home: a w<n>: pty id, attach replays the agent's banner,
 //     a write echoes back on the prefixed id; a second client attaching gets its own replay, the
 //     first none;
-//   - worktree.changes and review.add through home; stack.status is refused with reason worker;
+//   - worktree.changes and review.add through home; worktree.discard is refused with reason worker;
 //   - 2a, the worker's agents use home's MCP: on the worker's loopback MCP (endpoint and token from
 //     the Claude config file the worker writes for its hidden project, <data>/mcp/<id>.json; home's
 //     the same way), initialize has home's instructions, tools/list is home's by names,
@@ -367,7 +367,8 @@ try {
   check("the row's review has one comment in home's topic", await until(() => rowOf()?.review?.comments.length ?? 0, 1, 5000), 1)
 
   // ---- 10. A method not routed ------------------------------------------------
-  check('stack.status on a worker row is BAD_REQUEST, reason worker', await outcome(home.sdk.request('stack.status', wtRef)), { code: 'BAD_REQUEST', reason: 'worker' })
+  // 2c-2b forwards the stack methods; worktree.discard still isn't (a path that isn't there, should it ever be)
+  check('worktree.discard on a worker row is BAD_REQUEST, reason worker', await outcome(home.sdk.request('worktree.discard', { ...wtRef, paths: ['not-there.txt'] })), { code: 'BAD_REQUEST', reason: 'worker' })
 
   // ---- 10b. The worker's agents use home's MCP (2a) ----------------------------------
   // Endpoints and tokens from the Claude config files each server writes in its own data dir.
