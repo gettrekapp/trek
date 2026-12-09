@@ -106,6 +106,16 @@ test('Start agent on a worker row: the step says where, the run keeps the sessio
   assert.deepEqual(again.workerSessions, run.workerSessions, 'saved with the run')
 })
 
+test('Close sessions closes a worker session the run started, through env.call', async () => {
+  const w = line([node('t', 'trigger.manual'), node('ag', 'action.startAgent', { prompt: 'go' }), node('cl', 'action.closeSessions', { from: ['ag'] }), node('end', 'logic.end')])
+  let s
+  s = setup([w], { env: { startSession: (p) => startOnWorker(s)(p) } })
+  const run = await s.engine.settled('p1', s.engine.start('p1', 'w1', { subject: ON_WORKER, inputs: {}, by: 'user' }).id)
+  assert.equal(run.status, 'succeeded', run.error)
+  assert.equal(run.steps.find((x) => x.nodeId === 'cl').outputs.closed, 1)
+  assert.deepEqual(s.calls.find((c) => c[0] === 'session.close')[1], { sessionId: 'k1' })
+})
+
 test('workerSessionContext: an active run\'s worker session reads as its workflow context', async () => {
   const w = line([node('t', 'trigger.manual'), node('ag', 'action.startAgent', { prompt: 'go', wait: true, timeoutMinutes: 5 }), node('end', 'logic.end')])
   let s

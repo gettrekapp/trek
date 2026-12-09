@@ -822,5 +822,11 @@ test('2c-1: Create worktree\'s server and requires are checked; server has a ser
   assert.deepEqual(check({ requires: 'xcode' }), [['requires', 'Needs labels: requires must be an array of strings']])
   assert.deepEqual(check({ requires: ['Not Valid'] }), [['requires', 'Needs labels: "Not Valid" is not a valid requirement (name, name:version or name>=version)']])
   assert.deepEqual(check({ requires: Array.from({ length: 17 }, (_, i) => `l${i}`) }), [['requires', 'Needs labels: at most 16 requirements']])
+  const PR = "Create worktree from a pull request isn't available on worker servers yet (set Server to Home)"
+  assert.deepEqual(check({ source: 'pr', pr: '7' }), [])
+  assert.deepEqual(check({ source: 'pr', pr: '7', server: 'home' }), [])
+  assert.deepEqual(check({ source: 'pr', pr: '7', server: 'auto' }), [['server', PR]])
+  assert.deepEqual(check({ source: 'pr', pr: '7', server: 'wk1' }), [['server', PR]])
+  assert.deepEqual(check({ source: 'pr', pr: '7', requires: ['macos'] }), [['requires', PR]])
   assert.deepEqual(Object.keys(NODE_DEFS['action.createWorktree'].outputs({})), ['worktreeId', 'branch', 'created', 'pr', 'server'])
 })

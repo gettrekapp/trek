@@ -814,19 +814,17 @@ test('2c-1: a branch a worker row is on is used as it is; the step says where; a
   await assert.rejects(NODE_HANDLERS['action.createWorktree'].run(ctxOf(mk({ branch: 'n/1', server: 'auto', requires: ['xcode'] }), refused.env)), /no server has xcode/)
 })
 
-test('2c-1: a worker the project lists is named; a PR on a worker target links on home', async () => {
+test('2c-1: a PR source on a worker, auto or Needs labels target is refused before anything runs', async () => {
   const listed = { ...project, workers: [{ id: 'wk1', url: 'ws://x', name: 'mac-mini', accepting: true }] }
-  const { env, calls } = fakeEnv()
-  env.call = async (projectId, method, params) => {
-    calls.push([method, params])
-    if (method === 'pr.resolve') return { url: 'https://github.com/o/r/pull/7', number: 7, label: '#7', providerId: 'github', headBranch: 'feat/pr7' }
-    if (method === 'worktree.create') return { worktreeId: 'kw9', server: 'wk1' }
-    return null
+  for (const cfg of [{ server: 'wk1' }, { server: 'auto' }, { requires: ['macos'] }]) {
+    const { env, calls } = fakeEnv()
+    env.call = async (projectId, method, params) => { calls.push([method, params]); return null }
+    await assert.rejects(
+      NODE_HANDLERS['action.createWorktree'].run({ ...ctxOf(mk({ source: 'pr', pr: '7', ...cfg }), env), project: listed }),
+      /isn't available on worker servers yet \(set Server to Home\)/
+    )
+    assert.deepEqual(calls, [], 'pr.resolve is not called')
   }
-  const r = await NODE_HANDLERS['action.createWorktree'].run({ ...ctxOf(mk({ source: 'pr', pr: '7', server: 'wk1' }), env), project: listed })
-  assert.deepEqual(calls.map((c) => c[0]), ['pr.resolve', 'worktree.create', 'branch.setPr'])
-  assert.deepEqual(calls[1][1], { repoId: 'r1', branch: 'feat/pr7', createBranch: false, fromPr: 7, prUrl: 'https://github.com/o/r/pull/7', server: 'wk1', name: 'pr7' })
-  assert.deepEqual([r.outputs.server, r.server, r.inputs.server], ['wk1', { id: 'wk1', name: 'mac-mini' }, 'wk1'])
 })
 
 test('2c-1: worktree.server is the worker\'s name, or home', () => {

@@ -11,7 +11,7 @@ import { renderShellCommand, renderTemplate } from '../../../src/shared/workflow
 import { subjectWorktree } from './values.ts'
 import { workerRefusal } from '../../../src/shared/workflows/workerSteps.ts'
 import { resolveDecideProvider, type DecideAvailability } from '../../../src/shared/workflows/validate.ts'
-import { createWorktreeSource, decideKeys, idList, isObject, requestOptions, startAgentsRows, workFindingsSeverities } from '../../../src/shared/workflows/registry.ts'
+import { CREATE_WORKTREE_PR_HOME_ONLY, createWorktreeSource, decideKeys, idList, isObject, requestOptions, startAgentsRows, workFindingsSeverities } from '../../../src/shared/workflows/registry.ts'
 import { FINDING_STEPS, findingValues, findingsNote, findingsToWork } from '../../../src/shared/workflows/findings.ts'
 import { quickButtonOf, quickButtonText } from '../../../src/shared/workflows/quickButton.ts'
 import { agentSessionsOf } from '../../../src/shared/workflows/runs.ts'
@@ -1319,7 +1319,9 @@ const closeSessions: NodeHandler = {
     for (const id of ids) {
       const found = findSession(ctx.project, id)
       const context = found?.session.context
-      if (!found || context?.kind !== 'workflow' || context.runId !== ctx.run.id) continue
+      // A worker's session has no context here: the run's own record (workerSessions) says it started it
+      const mine = (context?.kind === 'workflow' && context.runId === ctx.run.id) || ctx.run.workerSessions?.[id] !== undefined
+      if (!found || !mine) continue
       try {
         await ctx.env.call(ctx.project.id, 'session.close', { sessionId: id }, reasonOf(ctx))
       } catch (err) {
@@ -1385,6 +1387,7 @@ export const NODE_HANDLERS: Record<NodeKind, NodeHandler> = {
         outputs: { worktreeId, branch, created, pr, server: at }, subject: { repositoryId, worktreeId }, ...(where ? { server: where } : {})
       })
       if (createWorktreeSource(c) === 'pr') {
+        if (server !== 'home') throw new StepError(CREATE_WORKTREE_PR_HOME_ONLY)
         const text = nonEmpty(renderTemplate(str(c.pr), ctx.values).trim(), 'Pull request')
         // 2c-1: pr.resolve and branch.setPr stay on home on any target: they are branch data, keyed by repository and branch
         const pr = (await ctx.env.call(ctx.project.id, 'pr.resolve', { repoId: repositoryId, input: text }, reason)) as { url: string; number: number; headBranch: string | null }
