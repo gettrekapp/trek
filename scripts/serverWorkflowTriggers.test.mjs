@@ -2,6 +2,7 @@
 // over a real engine and run store: which workflow an event starts, on which worktree, and what a refused start leaves.
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { WorkerSessionWatch, workerTriggerEvent } from '../server/src/workers/sessionWatch.ts'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -538,4 +539,43 @@ test('2c-2a: without held/rowOf (an older wiring) an offline worker row is the e
   s.state.worker = 'offline'
   const bare = createTriggerRouter({ engine: s.engine, workflows: (id) => s.projects.require(id).workflows ?? [], worktreeFor: s.lookups.worktreeFor, log() {} })
   assert.deepEqual(await bare.fire(MAC_PR), { started: [], refused: [{ workflowId: 'onPr', text: 'mac-mini is offline' }] })
+})
+
+test('2c-2a: a held event is dropped when its workflow no longer listens to it (PR event names, ticket statuses or scope)', async () => {
+  const s = setup([
+    flow('pr', node('t', 'trigger.pr', { events: ['checksFailed'] })),
+    flow('prKept', node('t', 'trigger.pr', { events: ['checksFailed'] })),
+    flow('tk', TICKET(['In Review'])),
+    flow('tkAny', TICKET(['In Review'])),
+    flow('tkKept', TICKET(['In Review']))
+  ], { worker: true })
+  s.state.worker = 'offline'
+  await s.router.fire(MAC_PR)
+  await s.router.fire(ticketEvent({ worktrees: [{ repoId: 'r1', worktreeId: 'kw' }] }))
+  assert.equal(s.held.size(), 5)
+  s.projects.apply('p1', (d) => {
+    d.workflows.find((w) => w.id === 'pr').nodes[0].config = { events: ['merged'] }
+    d.workflows.find((w) => w.id === 'tk').nodes[0].config = { to: ['Done'], from: [] }
+    d.workflows.find((w) => w.id === 'tkAny').nodes[0].config = { scope: 'any', provider: 'linear', statuses: ['In Review'] }
+  })
+  s.router.pruneHeld('p1')
+  assert.deepEqual(s.held.list('p1').map((e) => e.workflowId).sort(), ['prKept', 'tkKept'])
+  const dropped = s.lines.filter((l) => l.includes('dropped'))
+  assert.equal(dropped.length, 3)
+  for (const l of dropped) assert.match(l, /dropped: the workflow no longer listens to it$/)
+})
+
+test("2c-2a: a worker detached with no sessions: its held events are dropped at once (worker.detached prunes)", async () => {
+  const s = setup([flow('onPr', node('t', 'trigger.pr', { events: ['checksFailed'] }))], { worker: true })
+  s.state.worker = 'offline'
+  await s.router.fire(MAC_PR)
+  assert.equal(s.held.size(), 1)
+  const watch = new WorkerSessionWatch((e) => workerTriggerEvent(s.router, e))
+  const v = { workerId: 'wk1', name: 'mac-mini', index: 1, project: null, offline: true, repoMap: {}, status: { state: 'offline' } }
+  watch.seen('p1', [v])
+  assert.equal(s.held.size(), 1, 'offline: still held')
+  s.state.rows = false
+  watch.seen('p1', [])
+  assert.equal(s.held.size(), 0)
+  assert.equal(s.lines.at(-1), 'Held PR event for feat/mac dropped: its worktree is gone')
 })

@@ -24,7 +24,7 @@ const draft = (over = {}) => ({
   edges: [{ id: 'e1', from: { node: 't', port: 'next' }, to: { node: 'end' } }], ...over
 })
 
-function setup({ sessionStatus = () => 'done', plugins } = {}) {
+function setup({ sessionStatus = () => 'done', plugins, workflowTriggers } = {}) {
   const hub = new TopicHub()
   const project = { id: 'p1', name: 'Demo', settings: {}, globalSessions: [], repositories: [{ id: 'r1', name: 'app', path: '/repo', branchData: {}, worktrees: [{ id: 'wt1', name: 'x', path: '/x', branch: 'x', isMain: false, loaded: true, sessions: [] }] }] }
   const projects = new ProjectState({ hub, store: { save() {}, remove() {} }, onSummariesChange() {} }, [project])
@@ -33,7 +33,7 @@ function setup({ sessionStatus = () => 'done', plugins } = {}) {
   // A clock that moves on each read, as a real one does between two runs (a stuck clock leaves same-ms runs to the id tie-break)
   let clock = 0
   const workflows = new WorkflowEngine({ projects, runs, history, env: { now: () => ++clock, call: async () => null, startSession: () => 's', sessionStatus: (_p, id) => { const status = sessionStatus(id); return status === undefined ? undefined : { status, running: true } }, shell: async () => ({}) } })
-  const base = { hub, projects, history, workflows, workflowRuns: runs, sessions: { agentRegistry: { checkOn() {} } }, ...(plugins ? { plugins } : {}) }
+  const base = { hub, projects, history, workflows, workflowRuns: runs, sessions: { agentRegistry: { checkOn() {} } }, ...(plugins ? { plugins } : {}), ...(workflowTriggers ? { workflowTriggers } : {}) }
   const call = (method, params, attribution) => dispatchV2(method, { projectId: 'p1', ...params }, { ...base, ...(attribution ? { attribution } : {}) })
   const callFrom = (clientKind, method, params) => dispatchV2(method, { projectId: 'p1', ...params }, { ...base, clientKind })
   const kinds = () => history.feed('p1', { types: ['workflow'] }).events.map((e) => e.kind)
@@ -660,4 +660,18 @@ test('save history: a save that changes only notes or frames records nothing; on
   const stored = s.projects.require('p1').workflows[0]
   assert.deepEqual([stored.notes, stored.frames], [notes, frames])
   assert.deepEqual(s.kinds(), ['workflow.edited', 'workflow.created'])
+})
+
+test('2c-2a: a workflow saved or deleted prunes the project\'s held trigger events at once; a refused one does not', async () => {
+  const pruned = []
+  const s = setup({ workflowTriggers: { pruneHeld: (projectId) => pruned.push(projectId) } })
+  const saved = await s.call('workflow.save', { workflow: draft() })
+  assert.deepEqual(pruned, ['p1'])
+  await s.call('workflow.save', { workflow: { ...draft({ enabled: false }), id: saved.result.id }, expectedVersion: 1 })
+  assert.deepEqual(pruned, ['p1', 'p1'])
+  assert.equal((await s.call('workflow.save', { workflow: draft({ name: '' }) })).error.code, 'BAD_REQUEST')
+  assert.equal((await s.call('workflow.delete', { workflowId: 'nope' })).error.code, 'NOT_FOUND')
+  assert.deepEqual(pruned, ['p1', 'p1'], 'refused: no prune')
+  assert.equal((await s.call('workflow.delete', { workflowId: saved.result.id })).ok, true)
+  assert.deepEqual(pruned, ['p1', 'p1', 'p1'])
 })

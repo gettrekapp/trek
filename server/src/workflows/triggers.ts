@@ -303,7 +303,14 @@ export function createTriggerRouter(deps: TriggerRouterDeps): TriggerRouter {
     const w = list.find((x) => x.id === e.workflowId)
     if (!w) return 'the workflow was deleted'
     if (!w.enabled) return 'the workflow is off'
-    if (triggerOf(w)?.kind !== (e.by === 'pr' ? 'trigger.pr' : 'trigger.ticket')) return 'the workflow has another trigger now'
+    const t = triggerOf(w)
+    if (t?.kind !== (e.by === 'pr' ? 'trigger.pr' : 'trigger.ticket')) return 'the workflow has another trigger now'
+    // Its trigger was edited: the event's PR event name, or the ticket's change, isn't one it takes any more
+    const f = e.fields
+    const listens = f.kind === 'pr' ? prTriggerEvents(t.config).includes(f.event)
+      : f.kind === 'ticket' && 'from' in f ? linkedTicketTrigger(t) && ticketTriggerMatches(t.config, f.from, f.to)
+      : true
+    if (!listens) return 'the workflow no longer listens to it'
     const row = deps.rowOf?.(e.projectId, e.worktreeId)
     if (!row || row.server?.id !== e.workerId) return 'its worktree is gone'
     return undefined

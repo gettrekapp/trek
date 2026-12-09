@@ -119,6 +119,8 @@ export const workflowHandlers: Record<string, Handler> = {
     })
     // Only once the save went through and changed something: a refused or identical one records nothing
     if (saved) recordSave(ctx, projectId, before, saved, input.enabled)
+    // 2c-2a: a workflow turned off, or its trigger changed, drops its held events now (not at the worker's return)
+    ctx.workflowTriggers?.pruneHeld(projectId)
     return result
   },
 
@@ -136,6 +138,8 @@ export const workflowHandlers: Record<string, Handler> = {
     })
     ctx.workflowRuns?.removeWorkflow(projectId, workflowId)
     recordSubject(ctx, projectId, { type: 'workflow', id: workflowId, name }, 'workflow.deleted')
+    // 2c-2a: a deleted workflow's held events are dropped now
+    ctx.workflowTriggers?.pruneHeld(projectId)
     return null
   },
 

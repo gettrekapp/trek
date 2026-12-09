@@ -5,6 +5,7 @@
 import type { Project } from '../../../src/shared/model/types.ts'
 import type { OwnershipIndex, WorkerView } from './overlay.ts'
 import type { WorkflowEngine } from '../workflows/engine.ts'
+import type { TriggerRouter } from '../workflows/triggers.ts'
 
 export type WorkerSessionEvent =
   | { type: 'session.status'; projectId: string; workerId: string; sessionId: string; worktreeId: string; from: string; to: string }
@@ -13,6 +14,8 @@ export type WorkerSessionEvent =
   /** Its agent stopped without exiting (the worker's unload, suspend, or restart without resume dropped its pty): as home's own `session.stopped` */
   | { type: 'session.stopped'; projectId: string; workerId: string; sessionId: string; worktreeId: string }
   | { type: 'worker.state'; projectId: string; workerId: string; offline: boolean }
+  /** 2c-2a: its link was removed (after a session.closed for each session it had, if any) */
+  | { type: 'worker.detached'; projectId: string; workerId: string }
 
 interface Seen {
   status: string
@@ -74,11 +77,12 @@ export class WorkerSessionWatch {
       // Online with a snapshot: after offline, or first sight (harmless for runs not on this worker)
       if (!prev || prev.offline) this.emit({ type: 'worker.state', projectId, workerId: v.workerId, offline: false })
     }
-    // Detached (its link removed): each session it had is closed for home
+    // Detached (its link removed): each session it had is closed for home, then the worker itself goes
     for (const [workerId, prev] of [...workers]) {
       if (present.has(workerId)) continue
       for (const [sessionId, s] of prev.sessions ?? []) this.emit({ type: 'session.closed', projectId, workerId, sessionId, worktreeId: s.worktreeId })
       workers.delete(workerId)
+      this.emit({ type: 'worker.detached', projectId, workerId })
     }
     if (workers.size === 0) this.projects.delete(projectId)
   }
@@ -112,8 +116,19 @@ export class WorkerSessionWatch {
  */
 export function routeWorkerEvent(engine: Pick<WorkflowEngine, 'workerSessionOwner' | 'onSessionStatus' | 'onSessionDecision' | 'onWorkerState'>, e: WorkerSessionEvent): void {
   if (e.type === 'worker.state') return engine.onWorkerState(e.projectId, e.workerId, e.offline)
+  if (e.type === 'worker.detached') return
   if (engine.workerSessionOwner(e.projectId, e.sessionId) !== e.workerId) return
   if (e.type === 'session.status') engine.onSessionStatus(e.projectId, e.sessionId, e.to)
   else if (e.type === 'session.closed' || e.type === 'session.stopped') engine.onSessionStatus(e.projectId, e.sessionId, 'exited')
   else if (e.type === 'session.decision' && e.state !== 'asked') engine.onSessionDecision(e.projectId, e.sessionId, e.state)
+}
+
+/**
+ * 2c-2a: hands a watch event to the trigger router (server.ts): held trigger events start when their worker is back, and
+ * are dropped when their row goes (a detached worker's sessions are closed for home first; one with none still detaches)
+ */
+export function workerTriggerEvent(triggers: Pick<TriggerRouter, 'onWorkerState' | 'pruneHeld'> | undefined, e: WorkerSessionEvent): void {
+  if (!triggers) return
+  if (e.type === 'worker.state') triggers.onWorkerState(e.projectId, e.workerId, e.offline)
+  else if (e.type === 'session.closed' || e.type === 'worker.detached') triggers.pruneHeld(e.projectId)
 }

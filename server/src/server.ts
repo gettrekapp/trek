@@ -82,7 +82,7 @@ import { moveTransfers, sweepStaleMoveDirs } from './move/transfers.ts'
 import { createSecretFile, secretsPathFor } from './secrets.ts'
 import { WorkerHub } from './workers/hub.ts'
 import { pullRequestRef } from './worktreeHandlers.ts'
-import { routeWorkerEvent, WorkerSessionWatch } from './workers/sessionWatch.ts'
+import { routeWorkerEvent, workerTriggerEvent, WorkerSessionWatch } from './workers/sessionWatch.ts'
 import { createWithoutHub, homeCreateAnswer } from './workers/forward.ts'
 import { WorkerLink } from './workers/link.ts'
 import { readOrigin } from './workers/bind.ts'
@@ -486,8 +486,7 @@ export function startServer(
     // worker's sessions are closed for home first). workflowTriggers is set below; the watch's events come later
     workers?.setSessionWatch(new WorkerSessionWatch((e) => {
       routeWorkerEvent(workflows, e)
-      if (e.type === 'worker.state') workflowTriggers?.onWorkerState(e.projectId, e.workerId, e.offline)
-      else if (e.type === 'session.closed') workflowTriggers?.pruneHeld(e.projectId)
+      workerTriggerEvent(workflowTriggers, e)
     }))
   }
   // Workflows' event triggers (W3a): the schedule, the PR watch and task.start start runs through it
