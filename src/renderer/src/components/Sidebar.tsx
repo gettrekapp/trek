@@ -299,9 +299,10 @@ export function Sidebar({ worktrees, onAdd }: Props): React.JSX.Element {
       return true
     })
 
-  // A click cycles a tag: not picked → included (✓) → excluded (✕) → not picked.
-  const cycleTagFilter = (id: string): void => setTagFilter(cycledTagFilter(tagFilter, id))
-  const tagFilterItem = (id: string, label: React.ReactNode): React.JSX.Element => {
+  // A click cycles a tag: not picked → included (✓) → excluded (✕) → not picked. A custom tag
+  // (excludeOnly) only toggles not picked ↔ excluded.
+  const cycleTagFilter = (id: string, excludeOnly: boolean): void => setTagFilter(cycledTagFilter(tagFilter, id, excludeOnly))
+  const tagFilterItem = (id: string, label: React.ReactNode, excludeOnly = false): React.JSX.Element => {
     const mode = tagFilterMode(tagFilter, id)
     return (
       <div
@@ -312,9 +313,11 @@ export function Sidebar({ worktrees, onAdd }: Props): React.JSX.Element {
             ? 'Included — click to exclude'
             : mode === 'exclude'
               ? 'Excluded — click to clear'
-              : 'Click to include; click again to exclude'
+              : excludeOnly
+                ? 'Click to exclude'
+                : 'Click to include; click again to exclude'
         }
-        onClick={() => cycleTagFilter(id)}
+        onClick={() => cycleTagFilter(id, excludeOnly)}
       >
         {label}
         {mode === 'include' && <span className="tag-check">✓</span>}
@@ -869,7 +872,8 @@ export function Sidebar({ worktrees, onAdd }: Props): React.JSX.Element {
                     <>
                       <span className="tag-dot" style={{ color: t.color }} />
                       {t.name}
-                    </>
+                    </>,
+                    true
                   )
                 )}
                 <div className="detail-menu-divider" />

@@ -1,7 +1,7 @@
 // The worktree list's tag filter (the project screen and the tablet sidebar), as the desktop
 // sidebar's "Tag" menu (src/renderer/src/components/Sidebar.tsx); the rules live in
 // src/shared/tagFilter.ts: each picked tag (workflow, custom, or Untagged) is included or
-// excluded, a tap cycles it none → include → exclude → none, and a worktree shows when it matches
+// excluded, a tap cycles it none → include → exclude → none (a custom tag none ↔ exclude), and a worktree shows when it matches
 // any included tag (every one when none is included) and no excluded one. Pure.
 import {
   DEFAULT_WORKTREE_TAGS,
