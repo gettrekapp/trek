@@ -5,11 +5,16 @@
 // Home (labels linux) and a worker (macos, xcode:27.2) on loopback, each with its own HOME, config, data dir and clone
 // of one bare origin, a fake agent (a sh script) as Claude. A Run by hand workflow:
 //   Create worktree (Needs labels xcode) → Start agent (wait) → Send prompt (wait) → Request decision → Close sessions
-//   → Run command (fails: on a worker) → End
+//   → Run command → End
 // checks the worktree lands on the worker, the agent runs there, its finding and decision reach home's run, the answer
-// resumes it, the sessions close on the worker and Run command fails with its message. Then the offline path: a run
+// resumes it, the sessions close on the worker and Run command runs on the worker (its pwd, a TREK_WF value). 2c-2a:
+// worktree.exec straight from a client (on the worker, or through home) is refused, a long Run command cancelled with
+// its run (its process gone), Decide (agent) on the worker's worktree answered by the fake agent on home in a temp
+// folder, and a pull request's worktree checked out on the worker from a ref home resolved. Then the offline path: a run
 // waiting on a worker session, the worker stopped (the step says offline, the run still waits), the worker started
-// again (its session gone): the wait resolves as exited. Last, MCP create_worktree with server by name.
+// again (its session gone): the wait resolves as exited. 2c-2a: a PR event (home's stub gh, signed in, polled every
+// second) on the worker's row while the worker is offline is held, and starts its run when the worker is back. Last,
+// MCP create_worktree with server by name.
 //
 // Prints SERVER WORKFLOWS WORKERS SMOKE PASS (n checks) or SERVER WORKFLOWS WORKERS SMOKE FAIL and exits 0 or 1.
 import './smokeGh.mjs'
@@ -57,12 +62,17 @@ const git = (...args) => execFileSync('git', ['-c', 'user.name=c', '-c', 'user.e
 
 const fakeAgent = join(work, 'fake-agent.sh')
 const agentPids = join(work, 'agent-pids')
+// 2c-2a: where the fake agent's Decide answer ran (`-p`: Claude's non-interactive mode, the prompt on stdin)
+const decideCwd = join(work, 'decide-cwd')
+// 2c-2a: the long Run command's pid
+const longPid = join(work, 'long-pid')
 // As Claude does while it works: "esc to interrupt" on start and after each line typed, so a session settles as done
 // (a workflow's Wait), then idles. 2c-1: a prompt starting "busy:" (an argument or the first typed line) keeps it working
 // until it is killed
 writeFileSync(
   fakeAgent,
   `#!/bin/sh
+case " $* " in *" -p "*) cat > /dev/null; pwd -P > '${decideCwd}'; printf '%s\\n' '{"type":"result","result":"{\\"answer\\":\\"yes\\",\\"confidence\\":0.9,\\"reason\\":\\"fake\\"}"}'; exit 0 ;; esac
 echo $$ >> '${agentPids}'
 echo "FAKE_AGENT"
 busy() { while :; do echo "esc to interrupt"; sleep 0.5; done; }
@@ -90,13 +100,32 @@ function serverFiles(name, label) {
   const repo = join(home, 'repos', 'app')
   const token = randomBytes(16).toString('base64url')
   const configPath = join(work, `${name}-config.json`)
-  return { name, label, home, data, repo, token, configPath, port: 0, proc: null, labels: '' }
+  return { name, label, home, data, repo, token, configPath, port: 0, proc: null, labels: '', env: {} }
 }
 const H = serverFiles('home', 'Home')
 const W = serverFiles('worker', 'Worker')
 // Server labels (L): fixed detected labels per server (TREK_SERVER_TEST_LABELS), not this machine's probes.
 H.labels = 'linux'
 W.labels = 'macos,xcode,xcode:27.2'
+// 2c-2a: home's gh is a signed-in stub (the worker keeps smokeGh's signed-out one): `auth` succeeds, `api graphql` answers
+// with gh-pr.json (PR #12 on acme/app), every call logged. PRs are polled every second
+const ghStub = join(work, 'gh')
+const prJson = join(work, 'gh-pr.json')
+const ghCalls = join(work, 'gh-calls')
+writeFileSync(ghStub, `#!/bin/sh
+echo "$*" >> '${ghCalls}'
+case "$1" in auth) exit 0 ;; api) cat '${prJson}'; exit 0 ;; esac
+exit 1
+`, { mode: 0o755 })
+/** PR #12's answer to the watch's query: open, its one check `lint` in progress or failed */
+const pr12 = (lint) => {
+  const check = lint === 'failed' ? { __typename: 'CheckRun', name: 'lint', status: 'COMPLETED', conclusion: 'FAILURE' } : { __typename: 'CheckRun', name: 'lint', status: 'IN_PROGRESS', conclusion: '' }
+  const pullRequest = { number: 12, state: 'OPEN', mergeable: 'MERGEABLE', headRefOid: 'aaa', author: { login: 'me' }, reviews: { nodes: [] }, comments: { nodes: [] }, commits: { nodes: [{ commit: { statusCheckRollup: { contexts: { nodes: [check] } } } }] } }
+  writeFileSync(prJson, JSON.stringify({ data: { viewer: { login: 'agent' }, repository: { pullRequest } } }))
+}
+pr12('running')
+const prPolls = () => (existsSync(ghCalls) ? readFileSync(ghCalls, 'utf8').split('\n').filter((l) => l.startsWith('api graphql')).length : 0)
+H.env = { TREK_SERVER_GH: ghStub, TREK_SERVER_PR_POLL_MS: '1000' }
 git('init', '-q', '-b', 'main', H.repo)
 writeFileSync(join(H.repo, 'README'), 'one\n')
 git('-C', H.repo, 'add', '.')
@@ -155,7 +184,7 @@ async function startDaemon(s) {
   await new Promise((resolve, reject) => {
     const d = spawn(process.execPath, ['dist/trek-server.cjs', 'start', '--config', s.configPath, '--port', String(s.port), '--data-dir', s.data], {
       cwd: join(root, 'server'),
-      env: { ...gitEnv, ...homeEnv(s.home), XDG_STATE_HOME: join(s.home, '.local', 'state'), SHELL: '/bin/sh', TREK_SERVER_TEST_LABELS: s.labels },
+      env: { ...gitEnv, ...homeEnv(s.home), XDG_STATE_HOME: join(s.home, '.local', 'state'), SHELL: '/bin/sh', TREK_SERVER_TEST_LABELS: s.labels, ...s.env },
       stdio: ['ignore', 'pipe', 'pipe']
     })
     s.proc = d
@@ -242,6 +271,7 @@ try {
   const worker = await client(W, 'wf-workers-smoke')
   check('home has workerWorkflows and sessionRequestDecision', ['workerWorkflows', 'sessionRequestDecision'].map((c) => home.sdk.welcome.capabilities.includes(c)), [true, true])
   check('the worker has sessionRequestDecision', worker.sdk.welcome.capabilities.includes('sessionRequestDecision'), true)
+  check('2c-2a: the worker has worktreeExec and prRefCreate', ['worktreeExec', 'prRefCreate'].map((c) => worker.sdk.welcome.capabilities.includes(c)), [true, true])
 
   const { projectId } = await home.sdk.request('project.create', { name: 'Split', repositories: [{ path: H.repo }] })
   const homeTopic = follow(home, `project:${projectId}`)
@@ -279,7 +309,7 @@ try {
     node('sp', 'action.sendPrompt', { from: 'ag', prompt: 'and test it', wait: true, timeoutMinutes: 2 }),
     node('ask', 'decide.request', { question: 'Ship it?', options: [{ key: 'yes', label: 'Yes' }, { key: 'no', label: 'No' }] }),
     node('close', 'action.closeSessions', { from: ['ag'] }),
-    node('sh', 'action.shell', { command: 'echo hi' }),
+    node('sh', 'action.shell', { command: 'pwd -P; echo {{ worktree.branch }}' }),
     node('end', 'logic.end')
   ], [
     // Request decision's ports are its option keys: yes goes on to Close sessions, no ends the run
@@ -311,14 +341,61 @@ try {
   await home.sdk.request('session.dismissDecision', { projectId, sessionId })
   check('session.dismissDecision through home clears it', await until(() => sessionOn('wf/mac', sessionId)?.decision ?? null, null, 10_000), null)
 
-  // ---- 4. Request decision → answer → Close sessions → Run command fails --------------
+  // ---- 4. Request decision → answer → Close sessions → Run command on the worker -----------
   const waiting = await runOf(runId)
   const askIndex = waiting.steps.findLastIndex((s) => s.status === 'waiting')
   await home.sdk.request('workflowRun.answer', { projectId, runId, nodeId: 'ask', step: askIndex, key: 'yes' })
-  check('the run fails at Run command', await until(async () => (await runOf(runId)).status, 'failed', 30_000), 'failed')
-  check("Run command's message names the worker", (await stepOf(runId, 'sh'))?.error, `Run command isn't available on worker servers yet (${W.label})`)
+  check('the run succeeds', await until(async () => (await runOf(runId)).status, 'succeeded', 30_000), 'succeeded')
+  const shStep = await stepOf(runId, 'sh')
+  check("Run command ran in the worker's worktree, with the branch as a TREK_WF value", [shStep?.outputs?.exitCode, shStep?.outputs?.stdout], [0, `${rowOf('wf/mac').path}\nwf/mac\n`])
+  check('Run command: the step names the worker', shStep?.server, { id: workerId, name: W.label })
   check('Close sessions closed one session', (await stepOf(runId, 'close'))?.outputs?.closed, 1)
   check('Close sessions closed the agent on the worker', await until(() => sessionOn('wf/mac', sessionId) !== undefined, false, 10_000), false)
+
+  // ---- 4b. 2c-2a: worktree.exec from a client is refused; a long Run command cancelled with its run; Decide (agent) ----
+  const errCode = (p) => p.then(() => 'ok', (err) => err?.code ?? String(err))
+  const execCall = { worktreeId: rowOf('wf/mac').id, command: 'echo sneaky', env: {}, timeoutMs: 10_000, callId: 'smoke' }
+  const direct = await worker.sdk.request('worktree.exec', { projectId: mcpAccess(W).projectId, ...execCall }).then(() => ['ok', ''], (err) => [err?.code, String(err?.message)])
+  check("worktree.exec from a client on the worker (the server's own token) is UNAUTHORIZED", [direct[0], direct[1].includes('only the home server this worker is attached to')], ['UNAUTHORIZED', true])
+  check('worktree.exec from a client through home is UNAUTHORIZED', await errCode(home.sdk.request('worktree.exec', { projectId, ...execCall })), 'UNAUTHORIZED')
+  check('worktree.execCancel from a client through home is UNAUTHORIZED', await errCode(home.sdk.request('worktree.execCancel', { projectId, worktreeId: execCall.worktreeId, callId: 'smoke' })), 'UNAUTHORIZED')
+
+  const alive = (pid) => { try { process.kill(pid, 0); return true } catch { return false } }
+  const longCmd = await save('Long command', [node('t', 'trigger.manual'), node('sh', 'action.shell', { command: `echo $$ > '${longPid}'; exec sleep 30`, timeoutMinutes: 2 }), node('end', 'logic.end')])
+  const { runId: r3 } = await home.sdk.request('workflow.run', { projectId, workflowId: longCmd, worktreeId: rowOf('wf/mac').id, inputs: {} })
+  check('the long command started on the worker', await until(() => existsSync(longPid) && readFileSync(longPid, 'utf8').trim() !== '', true, 15_000), true)
+  const pid = Number(readFileSync(longPid, 'utf8').trim())
+  await home.sdk.request('workflowRun.cancel', { projectId, runId: r3 })
+  check('cancelled: the run ends cancelled', await until(async () => (await runOf(r3)).status, 'cancelled', 15_000), 'cancelled')
+  check("cancelled: the worker stopped the command's process", await until(() => alive(pid), false, 10_000), false)
+
+  const decide = await save('Decide on mac', [
+    node('t', 'trigger.manual'),
+    node('d', 'decide.ask', { mode: 'choice', question: 'Ship {{ worktree.branch }}?', options: [{ key: 'yes', description: 'ship it' }, { key: 'no', description: 'hold it' }], provider: 'agent', threshold: 0.5, state: [] }),
+    node('end', 'logic.end')
+  ], [edge('t', 'next', 'd'), edge('d', 'yes', 'end'), edge('d', 'no', 'end')])
+  const { runId: r4 } = await home.sdk.request('workflow.run', { projectId, workflowId: decide, worktreeId: rowOf('wf/mac').id, inputs: {} })
+  check('Decide (agent) on a worker worktree succeeds', await until(async () => (await runOf(r4)).status, 'succeeded', 30_000), 'succeeded')
+  const dStep = await stepOf(r4, 'd')
+  check('Decide: the fake agent answered yes', [dStep?.port, dStep?.outputs?.answer, dStep?.outputs?.provider], ['yes', 'yes', 'agent'])
+  const dir = existsSync(decideCwd) ? readFileSync(decideCwd, 'utf8').trim() : ''
+  check("Decide ran on home in a temp folder (not the worker's path), removed after", [dir !== '', dir.startsWith(W.home), dir === rowOf('wf/mac').path, dir !== '' && existsSync(dir)], [true, false, false, false])
+
+  // ---- 4c. 2c-2a: a pull request's worktree on the worker -------------------------
+  // The GitHub provider is on by default; its ref for #7 is refs/pull/7/head, which this origin gets by a plain push
+  const contrib = join(work, 'contrib')
+  git('clone', '-q', origin, contrib)
+  git('-C', contrib, 'checkout', '-q', '-b', 'contrib')
+  writeFileSync(join(contrib, 'PR'), 'seven\n')
+  git('-C', contrib, 'add', '.')
+  git('-C', contrib, 'commit', '-q', '-m', 'pr 7')
+  git('-C', contrib, 'push', '-q', 'origin', 'contrib:refs/pull/7/head')
+  const prHead = git('-C', contrib, 'rev-parse', 'HEAD').trim()
+  const made7 = await home.sdk.request('worktree.create', { projectId, repoId, branch: 'pr/7', createBranch: false, fromPr: 7, prUrl: 'https://github.com/acme/app/pull/7', server: workerId })
+  check('a PR worktree with server: the worker answers', made7.server, workerId)
+  check("the PR's row is on the worker", await until(() => rowOf('pr/7')?.server?.id, workerId, 20_000), workerId)
+  check("the worker checked out the PR's head", git('-C', rowOf('pr/7').path, 'rev-parse', 'HEAD').trim(), prHead)
+  check("a client's own fromPrRef is refused", await errCode(home.sdk.request('worktree.create', { projectId, repoId, branch: 'pr/8', createBranch: false, fromPrRef: { number: 8, ref: 'refs/pull/7/head' }, server: workerId })), 'BAD_REQUEST')
 
   // ---- 5. Offline and reconnect --------------------------------------------------
   // A "busy:" prompt keeps the fake agent working (it prints "esc to interrupt" every 500 ms), so the wait is still open
@@ -338,6 +415,27 @@ try {
   check('worker back: its stopped session is gone or exited, and the wait resolves', await until(async () => (await runOf(r2)).status, 'succeeded', 20_000), 'succeeded')
   const st = await stepOf(r2, 'ag')
   check("the step's status is exited, offline cleared", [st.outputs?.status, st.offline ?? false, st.sessionId === s2], ['exited', false, true])
+
+  // ---- 5b. 2c-2a: a PR event on the worker's row while the worker is offline: held, then started when it is back ----
+  await home.sdk.request('branch.setPr', { projectId, repoId, branch: 'wf/mac', pr: 'https://github.com/acme/app/pull/12' })
+  const prFlow = await save('PR failed on mac', [node('t', 'trigger.pr', { events: ['checksFailed'] }), node('end', 'logic.end')])
+  const runsOfFlow = async (workflowId) => (await home.sdk.request('workflowRun.list', { projectId, workflowId })).runs
+  const heldLines = async () =>
+    (await home.sdk.request('history.list', { projectId, scope: 'feed', level: 3, types: ['workflow'] })).events.filter((e) => e.kind === 'workflow.held').map((e) => e.to?.text).reverse()
+  // Two polls of the running PR: the watch's baseline is in before the worker stops
+  const polled = prPolls()
+  check("PR #12 on the worker's row is polled (checks running)", await until(() => prPolls() >= polled + 2, true, 15_000), true)
+  await stopDaemon(W)
+  check('worker stopped again: the row is serverOffline', await until(() => rowOf('wf/mac')?.serverOffline ?? false, true), true)
+  pr12('failed')
+  check('checks failed while the worker is offline: the event is held', await until(heldLines, ['PR event for wf/mac waiting for Worker'], 20_000), ['PR event for wf/mac waiting for Worker'])
+  check('…and no run started', (await runsOfFlow(prFlow)).length, 0)
+  await startDaemon(W)
+  check('worker back: connected again', await until(() => statusOf()?.state, 'connected', 20_000), 'connected')
+  check('worker back: the held event starts its run', await until(async () => (await runsOfFlow(prFlow)).length, 1, 20_000), 1)
+  const prRun = await runOf((await runsOfFlow(prFlow))[0].id)
+  check("…on the worker's row, by the PR event, which succeeds", [prRun.subject?.worktreeId, prRun.trigger?.kind, prRun.trigger?.event, await until(async () => (await runOf(prRun.id)).status, 'succeeded', 15_000)], [rowOf('wf/mac').id, 'pr', 'checksFailed', 'succeeded'])
+  check('the history says waiting, then started', await until(heldLines, ['PR event for wf/mac waiting for Worker', 'PR event for wf/mac started'], 10_000), ['PR event for wf/mac waiting for Worker', 'PR event for wf/mac started'])
 
   // ---- 6. MCP create_worktree with server by name ----------------------------------
   const homeMcp = mcpAccess(H, projectId)
