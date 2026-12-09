@@ -3,6 +3,7 @@
 // tags, ticket and pull request on a line — or the reason it wants you.
 import { Pressable, Text, View } from 'react-native'
 import type { PrProvider, ProjectSettings, Repository, TicketProvider, Worktree } from '../shared.ts'
+import { mainTagText } from '../shared.ts'
 import { branchParts } from '../logic/worktreeList.ts'
 import { rowGit, rowLabel, rowMark, rowReason, rowSaved, rowServer } from '../logic/worktreeRow.ts'
 import { StateMark } from './StateMark.tsx'
@@ -44,7 +45,7 @@ export function WorktreeRow(props: {
           <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, fontSize: 15, fontWeight: wants ? '600' : '500', color: srv?.offline || (mark === 'none' && !reason) ? colors.muted : colors.text }}>
             {name}
           </Text>
-          {wt.isMain ? <Text style={{ color: colors.muted, fontSize: 12 }}>primary</Text> : null}
+          {mainTagText(wt) ? <Text style={{ color: colors.muted, fontSize: 12 }}>{mainTagText(wt)}</Text> : null}
           {srv ? <Text style={{ color: colors.muted, fontSize: 12 }}>⛰ {srv.name}{srv.offline ? ' · offline' : ''}</Text> : null}
           {git?.dirty ? <Text style={{ color: colors.text, fontSize: 10 }}>●</Text> : null}
           {git?.counts ? <Text style={{ color: colors.muted, fontSize: 12 }}>{git.counts}</Text> : null}

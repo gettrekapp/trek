@@ -2,7 +2,8 @@
 // the dry run, the server's teardown plan (or an older server's blocker), the question, the request.
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { demoteBranch, errorCode, promoteWorktree } from '../apps/mobile/src/logic/promote.ts'
+import { mainTagText } from '../src/shared/workerRows.ts'
+import { canPromoteRow, demoteBranch, errorCode, promoteWorktree } from '../apps/mobile/src/logic/promote.ts'
 
 const plan = (extra = {}) => ({
   branch: 'feat', mainPath: '/r', worktreePath: '/r-feat', mainBranch: 'main', dirty: false, loaded: false, otherLoaded: false,
@@ -170,4 +171,19 @@ test('errorCode: a coded error, else null', () => {
   assert.equal(errorCode(coded('IN_USE', 'x')), 'IN_USE')
   assert.equal(errorCode(new Error('x')), null)
   assert.equal(errorCode('x'), null)
+})
+
+test("2c-2b: Promote on a worker's row needs the server's promote and the worker's workerPromote", () => {
+  const welcome = { capabilities: ['promote'] }
+  const project = { workerStatus: { w1: { state: 'connected', capabilities: ['workerPromote'] }, w2: { state: 'connected' } } }
+  assert.equal(canPromoteRow(welcome, project, {}), 'yes', 'a home row')
+  assert.equal(canPromoteRow(welcome, project, { server: { id: 'w1' } }), 'yes')
+  assert.equal(canPromoteRow(welcome, project, { server: { id: 'w2' } }), 'update', 'an older worker')
+  assert.equal(canPromoteRow({ capabilities: [] }, project, { server: { id: 'w1' } }), 'no', 'a server without promote')
+  assert.equal(canPromoteRow(null, project, {}), 'no')
+})
+
+test("2c-2b: the phone's row tag: primary on home's main, 'main checkout · <name>' on a worker's", () => {
+  assert.equal(mainTagText({ isMain: true }), 'primary')
+  assert.equal(mainTagText({ isMain: true, server: { id: 'w1', name: 'Server B' } }), 'main checkout · Server B')
 })

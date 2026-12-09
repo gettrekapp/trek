@@ -15,6 +15,8 @@ import {
   teardownNote,
   teardownSentence,
   withTeardownBypass,
+  workerCan,
+  CAPABILITY,
   type PromotePlan,
   type PromoteQuestion,
   type PromoteResult,
@@ -117,4 +119,18 @@ export async function demoteBranch(deps: DemoteDeps): Promise<PromoteFlowOutcome
   } catch (err) {
     return { kind: 'failed', text: said(err) }
   }
+}
+
+/**
+ * Whether the worktree screen offers Promote (and Promote branch to worktree): 'yes'; 'update' for a row on a worker that
+ * can't yet (shown disabled, "<name> needs an update to promote"); 'no' when the server can't promote at all (hidden).
+ * 2c-2b: a worker's rows promote into that worker's own main checkout
+ */
+export function canPromoteRow(
+  welcome: { capabilities: readonly string[] } | null | undefined,
+  project: Parameters<typeof workerCan>[0],
+  worktree: { server?: { id: string } }
+): 'yes' | 'update' | 'no' {
+  if (welcome?.capabilities.includes(CAPABILITY.promote) !== true) return 'no'
+  return workerCan(project, worktree.server, 'workerPromote') ? 'yes' : 'update'
 }

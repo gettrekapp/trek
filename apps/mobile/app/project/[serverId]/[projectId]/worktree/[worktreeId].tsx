@@ -33,7 +33,7 @@ import { activePrProviders } from '../../../../../src/logic/pullRequests.ts'
 import { branchParts, type BranchPart } from '../../../../../src/logic/worktreeList.ts'
 import { rowGit, rowServer } from '../../../../../src/logic/worktreeRow.ts'
 import { refusedAsDirty, removeQuestion, removeWorktree, teardownRemove } from '../../../../../src/logic/worktrees.ts'
-import { demoteBranch, promoteWorktree, type PromoteFlowOutcome } from '../../../../../src/logic/promote.ts'
+import { canPromoteRow, demoteBranch, promoteWorktree, type PromoteFlowOutcome } from '../../../../../src/logic/promote.ts'
 import { changesRoute, projectRoute, sessionRoute, simulatorRoute, worktreeRoute } from '../../../../../src/logic/routes.ts'
 import { simRowVisible } from '../../../../../src/logic/sim.ts'
 import { errorMessage, useConnectionNotice, useServer, useTopic } from '../../../../../src/state/hooks.ts'
@@ -341,7 +341,7 @@ export default function WorktreeScreen(): React.JSX.Element {
 
   const demote = async (): Promise<void> => {
     if (!server || !found || !found.worktree.isMain || removingNow.current) return
-    const ref = { projectId, repoId: found.repo.id }
+    const ref = { projectId, repoId: found.repo.id, ...(found.worktree.server ? { server: found.worktree.server.id } : {}) }
     await runMove('demote', () => demoteBranch({
       ...ask,
       plan: async () => {
@@ -372,8 +372,8 @@ export default function WorktreeScreen(): React.JSX.Element {
       ]
     : []
   const off = busy || !server
-  // Worker servers: promote is not available on a worker's worktree (the home server refuses it).
-  const canPromote = server?.connection.welcome?.capabilities.includes(CAPABILITY.promote) === true && !worktree?.server
+  // 2c-2b: a worker's row promotes into the worker's own main checkout (its worker must have workerPromote)
+  const promoteState = worktree ? canPromoteRow(server?.connection.welcome, project, worktree) : 'no'
   const srv = worktree ? rowServer(worktree, project) : null
   const listRow = ({ pressed }: { pressed: boolean }) => [ui.listRow, { alignItems: 'baseline' as const }, pressed ? { backgroundColor: colors.panel } : null]
 
@@ -498,16 +498,17 @@ export default function WorktreeScreen(): React.JSX.Element {
               <Text style={{ flex: 1, color: colors.text, fontSize: 15 }}>{worktree.loaded ? 'Unload sessions' : 'Load sessions'}</Text>
             </Pressable>
             {/* 5e: worktree.promote on a worktree, worktree.demote on the main checkout. */}
-            {canPromote && worktree.branch && !worktree.missing ? (
+            {promoteState !== 'no' && worktree.branch && !worktree.missing ? (
               <Pressable
                 accessibilityRole="button"
-                disabled={off}
-                style={(state) => [...listRow(state), { opacity: off ? 0.4 : 1 }]}
+                disabled={off || promoteState === 'update'}
+                style={(state) => [...listRow(state), { opacity: off || promoteState === 'update' ? 0.4 : 1 }]}
                 onPress={() => void (worktree.isMain ? demote() : promote())}
               >
                 <Text style={{ flex: 1, color: colors.text, fontSize: 15 }}>
                   {worktree.isMain ? (moving === 'demote' ? 'Moving…' : 'Promote branch to worktree…') : moving === 'promote' ? 'Promoting…' : 'Promote to primary…'}
                 </Text>
+                {promoteState === 'update' ? <Text style={{ color: colors.muted, fontSize: 12 }}>{worktree.server?.name ?? 'The worker'} needs an update to promote</Text> : null}
               </Pressable>
             ) : null}
             {worktree.isMain ? null : (
