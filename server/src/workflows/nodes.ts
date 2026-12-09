@@ -231,6 +231,8 @@ export type WaitEvent =
   | { kind: 'decision'; key: string; by: string; answeredBy?: StepRecord['answeredBy'] }
   /** Run workflow: the run it started ended (`status`, its `error`), or (`gone`) it is no longer in the store */
   | { kind: 'run'; status: 'succeeded' | 'failed' | 'cancelled' | 'gone'; error?: string }
+  /** 2c-2b: the worker the waiting step acts on was detached (a queue wait: Promote, Start stack) */
+  | { kind: 'workerGone'; name: string }
 
 /**
  * W6b: a Promote step woken from its primary wait, or (stack slots) a Start stack from its stackSlot wait: its place in
@@ -279,6 +281,8 @@ export interface StackSlots {
   release(server?: string): void
   /** Stop stack: the run no longer stops this worktree's stack when it ends; `server`'s slot queue (absent: home's) looks again */
   forget(worktreeId: string, server?: string): void
+  /** 2c-2b: Start stack polls a stack on a worker that is offline now (on) or back (off): the step's offline note */
+  offline(on: boolean): void
 }
 
 export interface NodeRunContext {
@@ -985,8 +989,9 @@ const promoteStep: NodeHandler = {
       ...at
     }
   },
-  // The engine wakes a waiting Promote by running it again (above); only its time limit resumes it
+  // The engine wakes a waiting Promote by running it again (above); only its time limit (or, 2c-2b, its worker's detach) resumes it
   resume: (ctx, event) => {
+    if (event.kind === 'workerGone') throw new StepError(`${event.name} is no longer attached to this project`)
     if (event.kind === 'timeout') {
       const n = minutes(ctx.node.config.timeoutMinutes, 60)
       throw new StepError(`the main checkout wasn't free within ${n} ${n === 1 ? 'minute' : 'minutes'}`)
@@ -1096,19 +1101,36 @@ function stackOutputs(s: StackStatus, started: boolean): Record<string, unknown>
 
 /**
  * Stack slots: looks at once, then every STACK_POLL_MS, until the stack runs; fails when it stops first (stack.sh up
- * ended) or after `limit` minutes. The step's signal stops the wait
+ * ended) or after `limit` minutes. The step's signal stops the wait. 2c-2b: `server`, the worker the stack is on: a look
+ * that fails while it is offline keeps polling (the step's offline note); a detach fails the step
  */
-async function untilRunning(ctx: NodeRunContext, worktreeId: string, limit: number, started: boolean): Promise<StackStatus> {
+async function untilRunning(ctx: NodeRunContext, worktreeId: string, limit: number, started: boolean, server?: StepServer): Promise<StackStatus> {
   const deadline = ctx.env.now() + limit * 60_000
   const sleep = ctx.env.sleep ?? realSleep
   for (;;) {
-    const s = await stackStatusOf(ctx, worktreeId)
-    const state = stackState(s)
-    if (state === 'running') return s
-    if (state === 'stopped' || state === 'stopping') {
-      throw new StepError("the stack stopped before it was running: see its log (the worktree's Stack tab, or read_stack_log)", stackOutputs(s, started))
+    let s: StackStatus | undefined
+    try {
+      s = await stackStatusOf(ctx, worktreeId)
+    } catch (err) {
+      // 2c-2b: a worker that went offline: the stack may still be coming up there; keep looking, with the note
+      const problem = workerProblem(ctx.env, ctx.project.id, server)
+      if (!server || !problem) throw err
+      if (ctx.env.workerState?.(ctx.project.id, server.id) === 'gone') throw new StepError(problem)
+      ctx.stacks?.offline(true)
     }
-    if (ctx.env.now() >= deadline) throw new StepError(`the stack wasn't running within ${limit} ${limit === 1 ? 'minute' : 'minutes'}`, stackOutputs(s, started))
+    if (s) {
+      // Only a worker's stack can have shown the note
+      if (server) ctx.stacks?.offline(false)
+      const state = stackState(s)
+      if (state === 'running') return s
+      if (state === 'stopped' || state === 'stopping') {
+        throw new StepError("the stack stopped before it was running: see its log (the worktree's Stack tab, or read_stack_log)", stackOutputs(s, started))
+      }
+    }
+    if (ctx.env.now() >= deadline) {
+      const message = `the stack wasn't running within ${limit} ${limit === 1 ? 'minute' : 'minutes'}`
+      throw s ? new StepError(message, stackOutputs(s, started)) : new StepError(message)
+    }
     await sleep(STACK_POLL_MS, ctx.signal)
   }
 }
@@ -1171,15 +1193,16 @@ const startStack: NodeHandler = {
         ctx.stacks.release(server?.id)
       }
     }
-    const final = c.waitUntilRunning === false ? await stackStatusOf(ctx, worktreeId) : await untilRunning(ctx, worktreeId, minutes(c.runningTimeoutMinutes, 30), started)
+    const final = c.waitUntilRunning === false ? await stackStatusOf(ctx, worktreeId) : await untilRunning(ctx, worktreeId, minutes(c.runningTimeoutMinutes, 30), started, server)
     // Not waiting until it runs: a stack this step started that is stopped already (stack.sh up exited at once) failed
     if (started && stackState(final) === 'stopped') {
       throw new StepError("the stack stopped before it was running: see its log (the worktree's Stack tab, or read_stack_log)", stackOutputs(final, started))
     }
     return { port: 'next', inputs, outputs: stackOutputs(final, started), ...at }
   },
-  // The engine wakes a waiting Start stack by running it again (above); only its time limit resumes it
+  // The engine wakes a waiting Start stack by running it again (above); only its time limit (or, 2c-2b, its worker's detach) resumes it
   resume: (ctx, event) => {
+    if (event.kind === 'workerGone') throw new StepError(`${event.name} is no longer attached to this project`)
     if (event.kind === 'timeout') {
       const n = minutes(ctx.node.config.timeoutMinutes, 60)
       throw new StepError(`no dev stack slot was free within ${n} ${n === 1 ? 'minute' : 'minutes'}`)

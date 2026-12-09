@@ -317,7 +317,12 @@ export function createWorkflowEnv(ctx: V2Context, options: WorkflowEnvOptions = 
     // 2c-2b: a worker's main checkout is the worker's to say (through home's link); a look that can't be made is "not free"
     primaryFree: async (projectId, repositoryId, server) => {
       if (server === undefined) return mainCheckoutFree(ctx, projectId, repositoryId)
-      const routed = options.route?.('worktree.primaryFree', { projectId, repoId: repositoryId, server })
+      let routed
+      try {
+        routed = options.route?.('worktree.primaryFree', { projectId, repoId: repositoryId, server })
+      } catch {
+        return false
+      }
       if (routed === undefined) return false
       const out = await Promise.resolve(routed).catch(() => null)
       return out?.ok === true && (out.result as { free?: unknown } | null)?.free === true

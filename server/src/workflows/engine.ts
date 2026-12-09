@@ -705,6 +705,12 @@ export class WorkflowEngine {
           // Approve each step: a new record of a gated kind waits for its approval before it runs
           const gate = run.stepApproval === true && isGated(node.kind)
           step = { nodeId: node.id, kind: node.kind, status: gate ? 'waiting' : 'running', startedAt: this.deps.env.now() }
+          // 2c-2b: a queue step (Promote, Start stack) on a worker's row names the worker from its start, so recovery puts it
+          // back in that worker's line before the worker's rows are in the view again
+          if (QUEUE_KINDS.has(node.kind)) {
+            const server = subjectWorktree(this.view(run.projectId), run.subject)?.worktree.server
+            if (server) step.server = { id: server.id, name: server.name }
+          }
           run.steps.push(step)
           if (gate) {
             run.status = 'waiting'
@@ -1040,9 +1046,16 @@ export class WorkflowEngine {
    */
   onWorkerState(projectId: string, workerId: string, offline: boolean): void {
     if (this.stopped) return
+    const look = new Set<string>()
     for (const run of this.deps.runs.active()) {
       if (run.projectId !== projectId || run.status !== 'waiting') continue
       const wait = run.wait
+      if (isQueueWait(wait) && wait.server === workerId) {
+        // 2c-2b: a Promote or Start stack in line for a worker's main checkout or slots: the note, then a look once back
+        this.markOffline(run, offline)
+        if (!offline) look.add(waitKey(run.projectId, wait))
+        continue
+      }
       if (!wait || (wait.kind !== 'session' && wait.kind !== 'sessions')) continue
       const ids = wait.kind === 'session' ? [wait.sessionId] : wait.sessionIds
       if (!ids.some((id) => run.workerSessions?.[id]?.workerId === workerId)) continue
@@ -1051,6 +1064,32 @@ export class WorkflowEngine {
         this.markOffline(run, false)
         this.checkSessionWait(run)
       }
+    }
+    for (const key of look) void this.checkKey(key)
+  }
+
+  /** 2c-2b: a worker's rows changed (WorkerSessionWatch worker.rows): runs waiting for its main checkout look again */
+  onWorkerRows(projectId: string, workerId: string): void {
+    if (this.stopped) return
+    const keys = new Set<string>()
+    for (const run of this.deps.runs.active()) {
+      const wait = run.wait
+      if (run.projectId === projectId && run.status === 'waiting' && wait?.kind === 'primary' && wait.server === workerId) keys.add(waitKey(projectId, wait))
+    }
+    for (const key of keys) void this.checkKey(key)
+  }
+
+  /**
+   * 2c-2b: a worker was detached (WorkerSessionWatch worker.detached): a run in line for its main checkout or stack
+   * slots can't get them; its step fails, naming the worker (Promote's and Start stack's records name it from their start)
+   */
+  onWorkerDetached(projectId: string, workerId: string): void {
+    if (this.stopped) return
+    for (const run of this.deps.runs.active()) {
+      const wait = run.wait
+      if (run.projectId !== projectId || run.status !== 'waiting' || !isQueueWait(wait) || wait.server !== workerId) continue
+      const name = run.steps.at(-1)?.server?.name ?? workerId
+      this.resume(run, { kind: 'workerGone', name })
     }
   }
 
@@ -1127,8 +1166,9 @@ export class WorkflowEngine {
       // time limit fires at once
       if (node?.kind === 'action.promote' && step.promotingAt === undefined && run.subject) {
         const queuedAt = step.startedAt
-        // 2c-2b: a worker's row waits in that worker's own line
-        const server = subjectWorktree(this.view(run.projectId), run.subject)?.worktree.server?.id
+        // 2c-2b: a worker's row waits in that worker's own line. The step's record names it from the step's start: after
+        // a restart the worker has no rows in the view until its first snapshot comes
+        const server = step.server?.id ?? subjectWorktree(this.view(run.projectId), run.subject)?.worktree.server?.id
         run.wait = { kind: 'primary', repositoryId: run.subject.repositoryId, queuedAt, timeoutAt: queuedAt + minutes(node.config.timeoutMinutes, 60) * 60_000, ...(server ? { server } : {}) }
         step.status = 'waiting'
         run.status = 'waiting'
@@ -1139,8 +1179,8 @@ export class WorkflowEngine {
       // Promote's; one whose stack.up began is interrupted below (its run's stacks are stopped then)
       if (node?.kind === 'action.startStack' && step.stackStartingAt === undefined && run.subject) {
         const queuedAt = step.startedAt
-        // 2c-2b: back in its own server's line
-        const server = subjectWorktree(this.view(run.projectId), run.subject)?.worktree.server?.id
+        // 2c-2b: back in its own server's line (the step's record names it, as Promote's)
+        const server = step.server?.id ?? subjectWorktree(this.view(run.projectId), run.subject)?.worktree.server?.id
         run.wait = { kind: 'stackSlot', queuedAt, timeoutAt: queuedAt + minutes(node.config.timeoutMinutes, 60) * 60_000, ...(server ? { server } : {}) }
         step.status = 'waiting'
         run.status = 'waiting'
@@ -1221,7 +1261,9 @@ export class WorkflowEngine {
       forget: (worktreeId, server) => {
         this.editStacks(run, (list) => list.filter((s) => s.worktreeId !== worktreeId))
         void this.checkKey(key(server))
-      }
+      },
+      // 2c-2b: Start stack polling a stack on a worker that is offline (the loop's copy: the run is running)
+      offline: (on) => this.markOffline(run, on)
     }
   }
 
@@ -1802,6 +1844,8 @@ export function addRunNote(run: Pick<WorkflowRun, 'notes'>, text: string): void 
 const promoteBegan = (node: WorkflowNode, step: StepRecord): boolean => node.kind === 'action.promote' && step.promotingAt !== undefined
 
 /** W6b: the steps that change a run's hold on a main checkout */
+/** 2c-2b: the steps that wait in a queue (a main checkout's, stack slots): their record names the worker from their start */
+const QUEUE_KINDS: ReadonlySet<NodeKind> = new Set<NodeKind>(['action.promote', 'action.startStack'])
 const HOLD_KINDS: ReadonlySet<NodeKind> = new Set<NodeKind>(['action.promote', 'action.returnFromPrimary'])
 
 export function checkRunInputs(defs: WorkflowRun['snapshot']['inputs'], raw: unknown): Record<string, unknown> {

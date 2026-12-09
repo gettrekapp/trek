@@ -16,6 +16,8 @@ export type WorkerSessionEvent =
   | { type: 'worker.state'; projectId: string; workerId: string; offline: boolean }
   /** 2c-2a: its link was removed (after a session.closed for each session it had, if any) */
   | { type: 'worker.detached'; projectId: string; workerId: string }
+  /** 2c-2b: one of its worktree rows changed (branch, HEAD, dirty, missing, added or gone): Promote waits on it look again */
+  | { type: 'worker.rows'; projectId: string; workerId: string }
 
 interface Seen {
   status: string
@@ -30,6 +32,15 @@ interface WorkerSeen {
   offline: boolean
   /** The last snapshot's sessions while connected; undefined before the first snapshot */
   sessions: Map<string, Seen> | undefined
+  /** 2c-2b: the last snapshot's rowsKey while connected; undefined before the first snapshot */
+  rows?: string
+}
+
+/** 2c-2b: what of a worker's rows a Promote wait cares about, as one string (compared between snapshots) */
+function rowsKey(project: Project): string {
+  return project.repositories
+    .flatMap((r) => r.worktrees.map((w) => `${r.id}/${w.id}:${w.branch ?? ''}:${w.head ?? ''}:${w.dirty === true ? 1 : 0}:${w.missing === true ? 1 : 0}`))
+    .join('\n')
 }
 
 /** Working and attention: a turn is under way (an answer typed in moves the session there) */
@@ -63,17 +74,20 @@ export class WorkerSessionWatch {
       if (v.offline) {
         // Nothing while the link is down: the last snapshot stays the baseline for the reconnect's diff
         if (prev && !prev.offline) this.emit({ type: 'worker.state', projectId, workerId: v.workerId, offline: true })
-        workers.set(v.workerId, { offline: true, sessions: prev?.sessions })
+        workers.set(v.workerId, { offline: true, sessions: prev?.sessions, rows: prev?.rows })
         continue
       }
       if (!v.project) {
         // Connected, no snapshot yet (home just started, or a reconnect): not online for the engine until one arrives
-        workers.set(v.workerId, { offline: prev?.offline ?? true, sessions: prev?.sessions })
+        workers.set(v.workerId, { offline: prev?.offline ?? true, sessions: prev?.sessions, rows: prev?.rows })
         continue
       }
       const now = sessionsOf(v.project, v.workerId, index)
       if (prev?.sessions) this.diff(projectId, v.workerId, prev.sessions, now)
-      workers.set(v.workerId, { offline: false, sessions: now })
+      // 2c-2b: a change while it was away is seen on the reconnect, before online
+      const rows = rowsKey(v.project)
+      if (prev?.rows !== undefined && prev.rows !== rows) this.emit({ type: 'worker.rows', projectId, workerId: v.workerId })
+      workers.set(v.workerId, { offline: false, sessions: now, rows })
       // Online with a snapshot: after offline, or first sight (harmless for runs not on this worker)
       if (!prev || prev.offline) this.emit({ type: 'worker.state', projectId, workerId: v.workerId, offline: false })
     }
@@ -114,9 +128,11 @@ export class WorkerSessionWatch {
  * started that session on: a worker's snapshot can name any id (home's, another worker's), and its say must not settle
  * waits on sessions that aren't its own. `worker.state` goes as it is
  */
-export function routeWorkerEvent(engine: Pick<WorkflowEngine, 'workerSessionOwner' | 'onSessionStatus' | 'onSessionDecision' | 'onWorkerState'>, e: WorkerSessionEvent): void {
+export function routeWorkerEvent(engine: Pick<WorkflowEngine, 'workerSessionOwner' | 'onSessionStatus' | 'onSessionDecision' | 'onWorkerState' | 'onWorkerRows' | 'onWorkerDetached'>, e: WorkerSessionEvent): void {
   if (e.type === 'worker.state') return engine.onWorkerState(e.projectId, e.workerId, e.offline)
-  if (e.type === 'worker.detached') return
+  // 2c-2b: Promote waits on its main checkout look again; queue waits on a detached worker fail
+  if (e.type === 'worker.rows') return engine.onWorkerRows(e.projectId, e.workerId)
+  if (e.type === 'worker.detached') return engine.onWorkerDetached(e.projectId, e.workerId)
   if (engine.workerSessionOwner(e.projectId, e.sessionId) !== e.workerId) return
   if (e.type === 'session.status') engine.onSessionStatus(e.projectId, e.sessionId, e.to)
   else if (e.type === 'session.closed' || e.type === 'session.stopped') engine.onSessionStatus(e.projectId, e.sessionId, 'exited')

@@ -312,9 +312,9 @@ test("a run can't start on an offline worker's row: NOT_CONNECTED, the worker by
   assert.equal(s.engine.start('p1', 'w1', { subject: ON_WORKER, inputs: {}, by: 'user' }).status, 'running')
 })
 
-test('routeWorkerEvent: worker.detached is not the engine\'s (no call)', () => {
+test('routeWorkerEvent: worker.detached is onWorkerDetached alone (2c-2b: queue waits on the worker fail)', () => {
   const calls = []
   const engine = new Proxy({}, { get: (_, k) => (...a) => { calls.push([k, ...a]) } })
   routeWorkerEvent(engine, { type: 'worker.detached', projectId: 'p1', workerId: 'wk1' })
-  assert.deepEqual(calls, [])
+  assert.deepEqual(calls, [['onWorkerDetached', 'p1', 'wk1']])
 })

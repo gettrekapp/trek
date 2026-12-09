@@ -624,6 +624,8 @@ test("2c-2b: primaryFree on a worker asks worktree.primaryFree through route; a 
   const rejected = createWorkflowEnv(ctx, { route: () => Promise.reject(new Error('boom')) })
   assert.equal(await rejected.primaryFree('p1', 'r1', 'wk1'), false, 'a rejection is not free, never a throw')
   assert.equal(await createWorkflowEnv(ctx).primaryFree('p1', 'r1', 'wk1'), false, 'no hub: home cannot tell')
+  const thrown = createWorkflowEnv(ctx, { route: () => { throw new Error('sync boom') } })
+  assert.equal(await thrown.primaryFree('p1', 'r1', 'wk1'), false, 'a route that throws at once is not free, never a throw')
 })
 
 test("2c-2b: promote on a worker row is worktree.promote {strict, teardown: 'default'} through route; the branch is the row's", async () => {

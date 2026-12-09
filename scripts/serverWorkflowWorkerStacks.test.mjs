@@ -48,13 +48,14 @@ function setup(workflows, { max = 1, workerMain = true } = {}) {
     repositories: [{ id: 'r1', name: 'app', path: '/repo', branchData: {}, worktrees: [row('main1', 'main', { path: '/repo', isMain: true }), row('wt1', 'x'), row('wt2', 'y')] }]
   }
   const projects = new ProjectState({ hub, store: { save() {}, remove() {} }, onSummariesChange() {} }, [project])
-  const worker = { offline: false, gone: false }
+  // rows: false, connected but no snapshot yet (home just restarted): none of its rows are in the view
+  const worker = { offline: false, gone: false, rows: true }
   const m = { state: {}, calls: [], mainOn: { home: 'main', wk1: 'main' }, demotes: [], usageServers: [] }
   const workerRows = () => [...(workerMain ? [row('kmain', m.mainOn.wk1, { path: '/mac/app', isMain: true })] : []), row('kw', 'feat/mac'), row('kw2', 'feat/mac2')]
     .map((w) => ({ ...w, server: MAC, ...(worker.offline ? { serverOffline: true } : {}) }))
   const view = (id) => {
     const p = structuredClone(projects.require(id))
-    if (!worker.gone) p.repositories[0].worktrees.push(...workerRows())
+    if (!worker.gone && worker.rows) p.repositories[0].worktrees.push(...workerRows())
     return p
   }
   const serverOf = (worktreeId) => view('p1').repositories[0].worktrees.find((w) => w.id === worktreeId)?.server?.id ?? 'home'
@@ -71,6 +72,8 @@ function setup(workflows, { max = 1, workerMain = true } = {}) {
     workerState: (_p, workerId) => (workerId !== MAC.id || worker.gone ? 'gone' : worker.offline ? 'offline' : 'online'),
     call: async (_p, method, params) => {
       m.calls.push([method, params])
+      // A row gone from the view (a detached worker's) is not found at home
+      if (params.worktreeId !== undefined && !view('p1').repositories[0].worktrees.some((w) => w.id === params.worktreeId)) throw Object.assign(new Error(`no worktree ${params.worktreeId}`), { code: 'NOT_FOUND' })
       const onWorker = params.worktreeId !== undefined && serverOf(params.worktreeId) !== 'home'
       if (onWorker && worker.offline) throw Object.assign(new Error(`worker ${MAC.name} is not connected`), { code: 'NOT_CONNECTED' })
       if (method === 'stack.status') return status(params.worktreeId)
@@ -79,12 +82,19 @@ function setup(workflows, { max = 1, workerMain = true } = {}) {
       if (method === 'stack.usage') {
         const server = params.server ?? 'home'
         m.usageServers.push(server)
+        if (server !== 'home' && (worker.offline || !worker.rows)) throw Object.assign(new Error(`worker ${MAC.name} is not connected`), { code: 'NOT_CONNECTED' })
+        await m.usageGate
         const running = Object.entries(m.state).filter(([id, st]) => serverOf(id) === server && (st === 'starting' || st === 'running')).length
         return { running, max: projects.require('p1').settings.maxRunningStacks ?? null }
       }
       return null
     },
-    primaryFree: async (_p, _repo, server) => m.mainOn[server ?? 'home'] === 'main',
+    primaryFree: async (_p, _repo, server) => {
+      m.looks = (m.looks ?? 0) + 1
+      if (server !== undefined && (worker.offline || !worker.rows)) throw Object.assign(new Error(`worker ${MAC.name} is not connected`), { code: 'NOT_CONNECTED' })
+      await m.freeGate
+      return m.mainOn[server ?? 'home'] === 'main'
+    },
     promote: async (_p, worktreeId) => {
       const w = view('p1').repositories[0].worktrees.find((x) => x.id === worktreeId)
       const server = w.server?.id ?? 'home'
@@ -100,15 +110,17 @@ function setup(workflows, { max = 1, workerMain = true } = {}) {
   let ids = 0
   const runs = new WorkflowRunStore(tempDir())
   const logs = []
-  const engine = new WorkflowEngine({
+  const make = () => new WorkflowEngine({
     projects, runs, env, view, handlers: NODE_HANDLERS, newId: () => `run${++ids}`, log: (msg) => logs.push(msg),
     timers: { set: (fn, ms) => { const t = { fn, at: clock + ms }; timers.push(t); return t }, clear: (t) => { t.cleared = true } }
   })
-  const s = { engine, projects, runs, worker, m, logs, view }
+  const s = { engine: make(), projects, runs, worker, m, logs, view }
+  /** Home restarts: a new engine over the same store recovers */
+  s.restart = () => { s.engine.stop(); s.engine = make(); s.engine.recover() }
   s.tick = async (ms) => { clock += ms; for (const t of timers.filter((x) => !x.cleared && !x.fired && x.at <= clock)) { t.fired = true; t.fn() } await settle() }
   s.run = (id) => runs.get('p1', id)
-  s.start = (worktreeId) => engine.start('p1', 'w1', { subject: { repositoryId: 'r1', worktreeId }, inputs: {}, by: 'user' }).id
-  s.answer = (id, key = 'ok') => engine.answer('p1', id, s.run(id).steps.at(-1).nodeId, s.run(id).steps.length - 1, key, 'desktop')
+  s.start = (worktreeId) => s.engine.start('p1', 'w1', { subject: { repositoryId: 'r1', worktreeId }, inputs: {}, by: 'user' }).id
+  s.answer = (id, key = 'ok') => s.engine.answer('p1', id, s.run(id).steps.at(-1).nodeId, s.run(id).steps.length - 1, key, 'desktop')
   s.onAsk = (id) => s.run(id)?.wait?.kind === 'decision'
   s.inLine = (id, kind) => s.run(id)?.status === 'waiting' && s.run(id).wait?.kind === kind
   s.downs = () => m.calls.filter(([method]) => method === 'stack.down').map(([, p]) => p.worktreeId)
@@ -280,4 +292,134 @@ test("Promote on a worker row looks for that worker's main checkout, never home'
   const run = await s.engine.settled('p1', s.start('kw'))
   assert.deepEqual([run.status, run.error], ['failed', "promote: mac-mini's main checkout is missing"])
   assert.equal(s.m.mainOn.home, 'main', "home's main checkout untouched")
+})
+
+test("a stack slot wait on a worker that goes offline shows the offline note; back online it looks again", async () => {
+  const s = setup([HOLD_STACK()])
+  const a = s.start('kw')
+  await until(() => s.onAsk(a), 'run1 on its ask')
+  const b = s.start('kw2')
+  await until(() => s.inLine(b, 'stackSlot'), 'run2 in line')
+  s.worker.offline = true
+  s.engine.onWorkerState('p1', 'wk1', true)
+  assert.equal(s.run(b).steps.at(-1).offline, true)
+  assert.equal(s.run(a).steps.at(-1).offline, undefined, 'run1 waits on a decision, not on the worker')
+  const looks = s.m.usageServers.length
+  s.worker.offline = false
+  s.engine.onWorkerState('p1', 'wk1', false)
+  await settle()
+  assert.equal(s.run(b).steps.at(-1).offline, undefined)
+  assert.equal(s.m.usageServers.length, looks + 1, "one look at the worker's slots")
+  assert.ok(s.inLine(b, 'stackSlot'), 'still in line: the slot is taken')
+})
+
+test('a Promote wait on a worker that goes offline shows the note; a home run in line is untouched', async () => {
+  const s = setup([HOLD_MAIN()])
+  const a = s.start('kw')
+  await until(() => s.onAsk(a), 'run1 holds the main checkout')
+  const b = s.start('kw2')
+  await until(() => s.inLine(b, 'primary'), 'run2 in line')
+  s.m.mainOn.home = 'busy'
+  const h = s.start('wt1')
+  await until(() => s.inLine(h, 'primary'), "home's run in home's line")
+  s.worker.offline = true
+  s.engine.onWorkerState('p1', 'wk1', true)
+  assert.equal(s.run(b).steps.at(-1).offline, true)
+  assert.equal(s.run(h).steps.at(-1).offline, undefined, "home's line is not the worker's")
+})
+
+test('a queue wait on a worker that is detached fails: "<name> is no longer attached to this project"', async () => {
+  for (const [hold, kind] of [[HOLD_MAIN, 'primary'], [HOLD_STACK, 'stackSlot']]) {
+    const s = setup([hold()])
+    const a = s.start('kw')
+    await until(() => s.onAsk(a), 'run1 holds the main checkout or slot')
+    const b = s.start('kw2')
+    await until(() => s.inLine(b, kind), 'run2 in line')
+    s.worker.gone = true
+    s.engine.onWorkerDetached('p1', 'wk1')
+    const ended = await s.engine.settled('p1', b)
+    const step = kind === 'primary' ? 'promote' : 'stack'
+    assert.deepEqual([ended.status, ended.error], ['failed', `${step}: mac-mini is no longer attached to this project`], kind)
+  }
+})
+
+test("a Promote wait on a worker wakes when the worker's rows change (its main checkout went back to the default branch)", async () => {
+  const s = setup([HOLD_MAIN()])
+  const a = s.start('kw')
+  await until(() => s.onAsk(a), 'run1 holds the main checkout')
+  const b = s.start('kw2')
+  await until(() => s.inLine(b, 'primary'), 'run2 in line')
+  s.m.mainOn.wk1 = 'main' // the user put the main checkout back from a window
+  s.engine.onWorkerRows('p1', 'wk1')
+  await until(() => s.onAsk(b), 'run2 promoted')
+  assert.equal(s.m.mainOn.wk1, 'feat/mac2')
+})
+
+test('Start stack waiting until running keeps polling while the worker is offline (the note), then goes on', async () => {
+  const s = setup([workflow([node('t', 'trigger.manual'), node('stack', 'action.startStack'), node('end', 'logic.end')])])
+  let sleeps = 0
+  let id
+  const noted = []
+  s.m.onSleep = () => {
+    sleeps++
+    if (sleeps === 1) s.worker.offline = true
+    // The look after the first sleep failed (offline): the stored step shows the note (markOffline saves at once)
+    if (sleeps === 2) noted.push(s.run(id).steps.at(-1).offline)
+    if (sleeps === 3) { s.worker.offline = false; s.m.state.kw = 'running' }
+  }
+  id = s.start('kw')
+  const run = await s.engine.settled('p1', id)
+  assert.equal(run.status, 'succeeded', run.error)
+  assert.deepEqual(noted, [true], 'the step showed the offline note while it polled')
+  assert.equal(run.steps.find((x) => x.nodeId === 'stack').offline, undefined, 'cleared once a look worked')
+})
+
+test('Start stack waiting until running fails when its worker is detached meanwhile', async () => {
+  const s = setup([workflow([node('t', 'trigger.manual'), node('stack', 'action.startStack'), node('end', 'logic.end')])])
+  s.m.onSleep = () => { s.worker.offline = true; s.worker.gone = true }
+  const run = await s.engine.settled('p1', s.start('kw'))
+  assert.deepEqual([run.status, run.error], ['failed', 'stack: mac-mini is no longer attached to this project'])
+})
+
+test('recovery (O): a Promote that was looking on a worker goes back in its line when the worker has no rows yet, then promotes', async () => {
+  const s = setup([HOLD_MAIN()])
+  let open
+  s.m.freeGate = new Promise((r) => { open = r })
+  const a = s.start('kw')
+  await until(() => s.m.looks === 1, 'run1 looks (held)')
+  assert.deepEqual(s.run(a).steps.at(-1).server, MAC, 'the stored record names the worker from the step\'s start')
+  // Home restarts mid-look; the worker is connected but its first snapshot hasn't come: no rows
+  s.worker.rows = false
+  s.restart()
+  open()
+  await settle()
+  const run = s.run(a)
+  assert.equal(run.status, 'waiting', run.error)
+  assert.deepEqual([run.wait.kind, run.wait.server], ['primary', 'wk1'], "in the worker's line, not home's")
+  s.worker.rows = true
+  s.engine.onWorkerState('p1', 'wk1', false)
+  await until(() => s.onAsk(a), 'promoted once the worker is back')
+  assert.equal(s.m.mainOn.wk1, 'feat/mac')
+  assert.equal(s.m.mainOn.home, 'main', "home's main checkout untouched")
+})
+
+test('recovery (O): a Start stack that was looking on a worker goes back in its line when the worker has no rows yet, then starts', async () => {
+  const s = setup([HOLD_STACK()])
+  let open
+  s.m.usageGate = new Promise((r) => { open = r })
+  const a = s.start('kw')
+  await until(() => s.m.usageServers.length === 1, 'run1 looks (held)')
+  assert.deepEqual(s.run(a).steps.at(-1).server, MAC, 'the stored record names the worker from the step\'s start')
+  s.worker.rows = false
+  s.restart()
+  open()
+  delete s.m.usageGate
+  await settle()
+  const run = s.run(a)
+  assert.equal(run.status, 'waiting', run.error)
+  assert.deepEqual([run.wait.kind, run.wait.server], ['stackSlot', 'wk1'], "in the worker's line, not home's")
+  s.worker.rows = true
+  s.engine.onWorkerState('p1', 'wk1', false)
+  await until(() => s.onAsk(a), 'started once the worker is back')
+  assert.equal(s.m.state.kw, 'starting')
 })
