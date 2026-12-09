@@ -365,8 +365,11 @@ origin's same-named branch is the PR head (a same-repository PR), or it is
 On a worker server (2c-2a, `prRefCreate`), `fromPrRef: {number, ref}` takes the place of `fromPr`: the pull request
 home's provider resolved and the ref to fetch from origin. It comes from the home server's link token only
 (`UNAUTHORIZED` otherwise), in a worker project only, never with `fromPr` or `createBranch: true`; `ref` must be a
-plain `refs/…` name (`BAD_REQUEST`). No PR provider is needed on the worker. Home refuses a client's own `fromPrRef`
-(`BAD_REQUEST` "fromPrRef is the home server's own: pass fromPr").
+plain `refs/…` name (`BAD_REQUEST`). No PR provider is needed on the worker. A client's own `fromPrRef` is refused:
+in a project with workers, or with `requires` or a `server` other than `home`, home's hub answers `BAD_REQUEST` "fromPrRef is the
+home server's own: pass fromPr" before anything else; otherwise the handler answers `UNAUTHORIZED` for a caller that
+is not home's link, and `BAD_REQUEST` "fromPrRef is for a worker project" for home's link in a project that is not a
+worker's.
 Any other (a fork PR's head is often `main`) is `BAD_REQUEST` and is never moved.
 When git refuses the fetch or the checkout, the branch this call fetched is
 deleted and the result is `GIT_ERROR`. The server
