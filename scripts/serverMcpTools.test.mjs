@@ -74,6 +74,16 @@ test('resolveWorktree: id, path, then branch or name; ambiguity across repositor
   assert.throws(() => resolveWorktree(project, 'nope'), (e) => e.code === 'NOT_FOUND')
 })
 
+test("resolveWorktree: a path two rows share names home's row (a worker's clone at home's path)", () => {
+  const shared = structuredClone(project)
+  // The overlay appends worker rows to their home repository: here B's worker row sits in A's list, at B's main path
+  shared.repositories[0].worktrees.push({ id: 'kb', name: 'B', path: '/r/b', branch: 'main', isMain: true, loaded: false, sessions: [], server: { id: 'wk', name: 'Box' } })
+  assert.equal(resolveWorktree(shared, '/r/b').worktree.id, 'bm')
+  assert.equal(resolveWorktree(shared, 'kb').worktree.id, 'kb', 'by id it is the worker row')
+  shared.repositories[1].worktrees = []
+  assert.equal(resolveWorktree(shared, '/r/b').worktree.id, 'kb', 'the only row there')
+})
+
 /** A fake pty: records writes, emits output, exits on demand (as in serverSessions.test.mjs). */
 function fakeSpawner() {
   const spawned = []

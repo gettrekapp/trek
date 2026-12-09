@@ -50,6 +50,7 @@ import { checkBranchName, checkedOut, defaultWorktreePath, locate, present } fro
 import { holdWorktree, optionalTeardown, runTeardown, withTornDown } from '../teardown/teardown.ts'
 import { participantsFor } from '../teardown/participants.ts'
 import { moveTransfers, type StagedHistories } from './transfers.ts'
+import { withoutWorktreeOrder } from '../../../src/shared/model/keys.ts'
 
 type Handler = (params: any, ctx: V2Context) => unknown
 
@@ -569,9 +570,9 @@ export const moveHandlers: Record<string, Handler> = {
     ctx.projects.apply(p.projectId, (d) => {
       const r = repoIn(d, repo.id)
       r.worktrees = r.worktrees.filter((w) => w.id !== worktree.id)
-      const orderKey = `${repo.id} ${worktree.path}`
       if (d.settings.worktreeOrder) {
-        const order = d.settings.worktreeOrder.filter((k) => k !== orderKey)
+        // Both forms: the id entry clients write, and a legacy path entry not yet migrated
+        const order = withoutWorktreeOrder(d.settings.worktreeOrder, repo.id, worktree)
         if (order.length > 0) d.settings.worktreeOrder = order
         else delete d.settings.worktreeOrder
       }
@@ -727,9 +728,9 @@ async function unreceive(ctx: V2Context, project: Project, repo: Repository, tok
   ctx.projects.apply(project.id, (d) => {
     const r = repoIn(d, repo.id)
     r.worktrees = r.worktrees.filter((w) => w.id !== receipt.worktreeId)
-    const orderKey = `${repo.id} ${row.path}`
     if (d.settings.worktreeOrder) {
-      const order = d.settings.worktreeOrder.filter((k) => k !== orderKey)
+      // Both forms: the id entry clients write, and a legacy path entry not yet migrated
+      const order = withoutWorktreeOrder(d.settings.worktreeOrder, repo.id, { id: receipt.worktreeId, path: row.path })
       if (order.length > 0) d.settings.worktreeOrder = order
       else delete d.settings.worktreeOrder
     }

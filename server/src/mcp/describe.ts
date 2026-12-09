@@ -38,8 +38,9 @@ export function describeWorktree(project: Project, repo: Repository, w: Worktree
 }
 
 /**
- * A worktree by id, then path, then branch or name; a branch/name in several repositories is ambiguous, unless exactly
- * one of the matches is home's own (no `server`): then that one (2c-2b).
+ * A worktree by id, then path, then branch or name. A path several rows share (a worker's clone at home's path) names
+ * home's own row (no `server`) when there is one, else the first. A branch/name in several repositories is ambiguous,
+ * unless exactly one of the matches is home's own: then that one (2c-2b).
  */
 export function resolveWorktree(project: Project, ref: unknown): { repo: Repository; worktree: Worktree } {
   if (typeof ref !== 'string' || ref.trim() === '') throw codedError('BAD_REQUEST', 'worktree is required')
@@ -47,8 +48,9 @@ export function resolveWorktree(project: Project, ref: unknown): { repo: Reposit
   const byId = all.find((x) => x.worktree.id === ref)
   if (byId) return byId
   if (isAbsolute(ref)) {
-    const byPath = all.find((x) => x.worktree.path === ref || real(x.worktree.path) === real(ref))
-    if (byPath) return byPath
+    const byPath = all.filter((x) => x.worktree.path === ref || real(x.worktree.path) === real(ref))
+    const hit = byPath.find((x) => !x.worktree.server) ?? byPath[0]
+    if (hit) return hit
   }
   const named = all.filter((x) => x.worktree.branch === ref || x.worktree.name === ref)
   if (named.length === 1) return named[0]

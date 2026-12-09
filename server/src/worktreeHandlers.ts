@@ -21,6 +21,7 @@ import { holdWorktree, optionalTeardown, planTeardownReport, requireOp, runTeard
 import { participantsFor } from './teardown/participants.ts'
 import { requireHomeLink } from './workers/homeLink.ts'
 import type { PrServerProvider } from '../../src/shared/plugins/server.ts'
+import { withoutWorktreeOrder } from '../../src/shared/model/keys.ts'
 
 type Handler = (params: any, ctx: V2Context) => unknown
 
@@ -434,9 +435,9 @@ export const worktreeHandlers: Record<string, Handler> = {
         const r = d.repositories.find((x) => x.id === repo.id)
         if (!r) return
         r.worktrees = r.worktrees.filter((w) => w.id !== worktree.id)
-        const orderKey = `${repo.id} ${worktree.path}`
         if (d.settings.worktreeOrder) {
-          const order = d.settings.worktreeOrder.filter((k) => k !== orderKey)
+          // Both forms: the id entry clients write, and a legacy path entry not yet migrated
+          const order = withoutWorktreeOrder(d.settings.worktreeOrder, repo.id, worktree)
           if (order.length > 0) d.settings.worktreeOrder = order
           else delete d.settings.worktreeOrder
         }

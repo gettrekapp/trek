@@ -62,6 +62,15 @@ test('worktree.promote: the main checkout has the branch and its work, the workt
   assert.equal(r.result.recoveryFile, undefined)
 })
 
+test('worktree.promote drops the worktree\'s worktreeOrder entries in both forms', async (t) => {
+  const s = await setup(t)
+  const keep = `${s.repoId} id:${s.mainId}`
+  s.projects.apply(s.projectId, (d) => { d.settings.worktreeOrder = [`${s.repoId} id:${s.worktreeId}`, keep, `${s.repoId} ${s.path}`] })
+  const r = await s.call('worktree.promote', { projectId: s.projectId, worktreeId: s.worktreeId })
+  assert.equal(r.ok, true, JSON.stringify(r))
+  assert.deepEqual(s.project().settings.worktreeOrder, [keep])
+})
+
 test('worktree.promote on a server without claude: sessions of agents it lacks stay behind with their ids as labels; the promote goes through', async (t) => {
   const s = await setup(t, { agentPlugins: AGENT_PLUGINS.filter((p) => p.manifest.id !== 'claude') })
   s.projects.apply(s.projectId, (d) => {

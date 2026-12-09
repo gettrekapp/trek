@@ -575,6 +575,27 @@ test('move.prepare lists ignored files and assume-unchanged / skip-worktree file
   assert.equal(res.result.hiddenChangesCount, 2)
 })
 
+test('move.finish drops the source worktree\'s worktreeOrder entries in both forms', async (t) => {
+  const s = await setup(t)
+  const keep = `${s.A.repoId} id:other`
+  s.A.projects.apply(s.A.projectId, (d) => { d.settings.worktreeOrder = [`${s.A.repoId} id:${s.worktreeId}`, keep, `${s.A.repoId} ${s.path}`] })
+  const { received } = await move(s)
+  assert.equal(received.ok, true, JSON.stringify(received))
+  assert.deepEqual(s.A.project().settings.worktreeOrder, [keep])
+})
+
+test('move.unreceive drops the received worktree\'s worktreeOrder entries in both forms', async (t) => {
+  const s = await setup(t)
+  const { received } = await move(s, { finish: false })
+  assert.equal(received.ok, true, JSON.stringify(received))
+  const target = join(s.dir, 'b', 'app-feat')
+  const keep = `${s.B.repoId} id:other`
+  s.B.projects.apply(s.B.projectId, (d) => { d.settings.worktreeOrder = [`${s.B.repoId} ${target}`, keep, `${s.B.repoId} id:${received.result.worktreeId}`] })
+  const res = await s.B.call('move.unreceive', { projectId: s.B.projectId, repoId: s.B.repoId, undoToken: received.result.undoToken })
+  assert.equal(res.ok, true, JSON.stringify(res))
+  assert.deepEqual(s.B.project().settings.worktreeOrder, [keep])
+})
+
 test('move.unreceive undoes a receive: the worktree, its branch, the branch data, the PR watch, the histories', async (t) => {
   const s = await setup(t)
   s.B.projects.apply(s.B.projectId, (d) => { d.repositories[0].branchData.feat = { note: 'b note' } })

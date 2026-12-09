@@ -351,15 +351,25 @@ test('worktree.remove unblocks when git refuses the removal', async (t) => {
   assert.deepEqual(s.blocked, [wt.path, `unblock ${wt.path}`])
 })
 
-test('worktree.remove deletes a clean worktree and its worktreeOrder entry', async (t) => {
+test('worktree.remove deletes a clean worktree and its worktreeOrder entries in both forms', async (t) => {
   const s = await setup(t)
   const wt = await withWorktree(s, 'gone')
-  const key = `${s.repoId} ${wt.path}`
-  await s.call('project.updateSettings', { projectId: s.projectId, settings: { worktreeOrder: [key] } })
+  const other = await withWorktree(s, 'stays')
+  const keep = `${s.repoId} id:${other.id}`
+  await s.call('project.updateSettings', { projectId: s.projectId, settings: { worktreeOrder: [`${s.repoId} id:${wt.id}`, keep, `${s.repoId} ${wt.path}`] } })
   const res = await s.call('worktree.remove', { projectId: s.projectId, worktreeId: wt.id })
   assert.deepEqual(res, { ok: true, result: { tornDown: [] } })
   assert.equal(existsSync(wt.path), false)
   assert.equal(s.worktree(wt.id), undefined)
+  assert.deepEqual(s.project().settings.worktreeOrder, [keep])
+})
+
+test('worktree.remove drops a lone id-form worktreeOrder entry, and the list with it', async (t) => {
+  const s = await setup(t)
+  const wt = await withWorktree(s, 'lone')
+  await s.call('project.updateSettings', { projectId: s.projectId, settings: { worktreeOrder: [`${s.repoId} id:${wt.id}`] } })
+  const res = await s.call('worktree.remove', { projectId: s.projectId, worktreeId: wt.id })
+  assert.equal(res.ok, true, JSON.stringify(res))
   assert.equal(s.project().settings.worktreeOrder, undefined)
 })
 

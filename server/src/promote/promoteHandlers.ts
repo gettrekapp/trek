@@ -62,6 +62,7 @@ import type { PromoteBinding } from './requests.ts'
 import { defaultTeardown, teardownBlocking, teardownNote } from '../../../src/shared/teardown.ts'
 import { assertNotTearingDown, holdWorktree, optionalTeardown, planTeardownReport, runTeardown, withTornDown } from '../teardown/teardown.ts'
 import { participantsFor } from '../teardown/participants.ts'
+import { withoutWorktreeOrder } from '../../../src/shared/model/keys.ts'
 
 type Handler = (params: any, ctx: V2Context) => unknown
 
@@ -219,10 +220,10 @@ function carryReview(from: Worktree, to: Worktree): boolean {
   return true
 }
 
-function dropOrderKey(d: Project, repoId: string, path: string): void {
-  const orderKey = `${repoId} ${path}`
+function dropOrderKey(d: Project, repoId: string, worktree: { id: string; path: string }): void {
   if (!d.settings.worktreeOrder) return
-  const order = d.settings.worktreeOrder.filter((k) => k !== orderKey)
+  // Both forms: the id entry clients write, and a legacy path entry not yet migrated
+  const order = withoutWorktreeOrder(d.settings.worktreeOrder, repoId, worktree)
   if (order.length > 0) d.settings.worktreeOrder = order
   else delete d.settings.worktreeOrder
 }
@@ -643,7 +644,7 @@ async function promote(ctx: V2Context, c: PromoteChecked, unblock: { main: () =>
         mainLoaded = to.loaded
       }
       r.worktrees = r.worktrees.filter((w) => w.id !== worktree.id)
-      dropOrderKey(d, repo.id, worktree.path)
+      dropOrderKey(d, repo.id, worktree)
     })
   } catch (err) {
     movedIds = []
