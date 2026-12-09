@@ -17,14 +17,6 @@ export function isDrawerTab(id: string | undefined, terminals: Metas): id is str
   return id !== undefined && !!terminals[id] && !isRunTab(terminals[id])
 }
 
-/** The tab `step` away from the active one within the drawer's tabs, wrapping. */
-export function cycleTabs(ids: readonly string[], activeId: string | undefined, step: -1 | 1): string | undefined {
-  if (ids.length === 0) return undefined
-  const index = activeId === undefined ? -1 : ids.indexOf(activeId)
-  if (index < 0) return ids[step > 0 ? 0 : ids.length - 1]
-  return ids[(index + step + ids.length) % ids.length]
-}
-
 export interface DrawerFlags {
   count: number
   /** A tab rang (waits on the user) */

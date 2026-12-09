@@ -1,7 +1,7 @@
 // scripts/globalTabs.test.mjs — which Global tabs the drawer shows (automations' run tabs show on the Automations page).
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { cycleTabs, drawerFlags, drawerTabs, isDrawerTab } from '../src/renderer/src/globalTabs.ts'
+import { drawerFlags, drawerTabs, isDrawerTab } from '../src/renderer/src/globalTabs.ts'
 
 const auto = (id) => ({ kind: 'automation', automationId: id })
 const t = (id, over = {}) => ({ id, worktreeId: '__global__', title: id, sessionId: id, status: 'idle', ...over })
@@ -23,16 +23,6 @@ test('isDrawerTab: a known normal tab', () => {
   assert.equal(isDrawerTab('r1', terminals), false)
   assert.equal(isDrawerTab('gone', terminals), false)
   assert.equal(isDrawerTab(undefined, terminals), false)
-})
-
-test('cycleTabs wraps; from outside the tabs, the first or last', () => {
-  const ids = ['g1', 'g2']
-  assert.equal(cycleTabs(ids, 'g1', 1), 'g2')
-  assert.equal(cycleTabs(ids, 'g2', 1), 'g1')
-  assert.equal(cycleTabs(ids, 'g1', -1), 'g2')
-  assert.equal(cycleTabs(ids, 'r1', 1), 'g1')
-  assert.equal(cycleTabs(ids, undefined, -1), 'g2')
-  assert.equal(cycleTabs([], 'g1', 1), undefined)
 })
 
 test("drawerFlags: the normal tabs' count, attention and decisions; run tabs don't count", () => {
