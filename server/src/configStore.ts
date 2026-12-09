@@ -61,6 +61,9 @@ export function validateConfig(raw: unknown): TrekServerConfig {
     if (!isRecord(raw.plugins)) throw new Error('config.plugins must be an object')
     if (raw.plugins.remoteInstall !== undefined && typeof raw.plugins.remoteInstall !== 'boolean') throw new Error('config.plugins.remoteInstall must be true or false')
   }
+  if (raw.tags !== undefined && (!Array.isArray(raw.tags) || raw.tags.some((t) => typeof t !== 'string'))) {
+    throw new Error('config.tags must be an array of strings')
+  }
   for (const key of ['host', 'serverId', 'name', 'tokenHash', 'dataDir']) {
     if (raw[key] !== undefined && typeof raw[key] !== 'string') throw new Error(`config.${key} must be a string`)
   }

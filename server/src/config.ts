@@ -18,6 +18,8 @@ export interface TrekServerConfig {
   serverId?: string
   /** Display name shown in clients; defaults to the hostname. */
   name?: string
+  /** Server labels (L): the user's custom tags, as `server.setTags` saves them (name or name:version) */
+  tags?: string[]
   /** v1's single token hash. Moved into `tokens` as "default" on start. */
   tokenHash?: string
   /** Named tokens; only sha256 hashes are stored. */
