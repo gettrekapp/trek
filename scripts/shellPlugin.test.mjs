@@ -87,10 +87,19 @@ function fakeHost(t, { enabled = true, settings = {}, endAtSpawn, onSpawn } = {}
     emit: (projectId, event, data) => { emitted.push([projectId, event, data]); return 1 },
     onActivity: (l) => { activity = l; return () => {} },
     projectSettings: () => settings,
-    worktree: (projectId, id) => { if (id !== 'w') throw Object.assign(new Error('no'), { code: 'NOT_FOUND' }); return { id: 'w' } },
+    // The test changes these: a project's worktrees, the deleted projects, the unloaded worktrees
+    worktreeIds: ['w'],
+    goneProjects: new Set(),
+    unloaded: new Set(),
+    worktrees: (projectId) => {
+      if (host.goneProjects.has(projectId)) throw Object.assign(new Error('no project'), { code: 'NOT_FOUND' })
+      return host.worktreeIds.map((id) => ({ id }))
+    },
+    worktree: (projectId, id) => { if (!host.worktrees(projectId).some((w) => w.id === id)) throw Object.assign(new Error('no'), { code: 'NOT_FOUND' }); return { id } },
     log: { info: () => {}, warn: () => {} },
     terminals: {
       spawn: (projectId, start, onEnd) => {
+        if (start.load === false && host.unloaded.has(start.worktreeId)) throw Object.assign(new Error('unloaded'), { code: 'BAD_REQUEST', details: { reason: 'unloaded' } })
         const id = `pty${++n}`
         ptys.set(id, { start, onEnd, killed: false })
         if (endAtSpawn) onEnd(endAtSpawn)
@@ -112,7 +121,7 @@ test('open: a worktree terminal runs $SHELL -il, is listed running with its ptyI
   assert.equal(opened.status, 'running')
   assert.equal(opened.worktreeId, 'w')
   const pty = s.ptys.get(opened.ptyId)
-  assert.deepEqual(pty.start, { worktreeId: 'w', file: '/bin/zsh', args: ['-il'], cols: 100, rows: 40 })
+  assert.deepEqual(pty.start, { worktreeId: 'w', file: '/bin/zsh', args: ['-il'], cols: 100, rows: 40, load: true })
   assert.deepEqual(s.call('list', {}).terminals.map((x) => x.title), ['Terminal'])
   assert.deepEqual(s.emitted.at(-1), ['p', 'changed', { projectId: 'p' }])
   assert.equal(s.call('open', { worktreeId: 'w' }).title, 'Terminal 2')
@@ -225,6 +234,70 @@ test("an old pty's late end leaves the terminal's new pty alone", (t) => {
   const again = s.call('start', { id: a.id })
   old.onEnd({ exitCode: 1 })
   assert.deepEqual(pick(s.call('list', {}).terminals[0]), { status: 'running', exitCode: undefined, ptyId: again.ptyId })
+})
+
+test('start with auto never loads an unloaded worktree: stays stopped, reason unloaded; by hand it starts', (t) => {
+  const s = fakeHost(t)
+  const a = s.call('open', { worktreeId: 'w' })
+  s.host.terminals.kill(a.ptyId)
+  s.host.unloaded.add('w')
+  const changes = s.emitted.length
+  const auto = s.call('start', { id: a.id, auto: true })
+  assert.deepEqual([auto.status, auto.reason, auto.ptyId], ['stopped', 'unloaded', undefined])
+  assert.equal(s.ptys.size, 1, 'nothing spawned')
+  assert.equal(s.emitted.length, changes, 'nothing changed')
+  assert.deepEqual(pick(s.call('list', {}).terminals[0]), { status: 'stopped', exitCode: undefined, ptyId: undefined })
+  assert.equal(s.call('list', {}).terminals[0].reason, undefined, 'the reason is never saved')
+  // By hand: core may load the worktree
+  const manual = s.call('start', { id: a.id })
+  assert.equal(manual.status, 'running')
+  assert.equal(manual.reason, undefined)
+  assert.equal(s.ptys.get(manual.ptyId).start.load, true)
+  // A Global terminal never waits on a load
+  const g = s.call('open', { worktreeId: null })
+  s.host.terminals.kill(g.ptyId)
+  assert.equal(s.call('start', { id: g.id, auto: true }).status, 'running')
+  assert.throws(() => s.call('start', { id: a.id, auto: 'yes' }), (e) => e.code === 'BAD_REQUEST')
+})
+
+test("start with auto on a loaded worktree's stopped terminal starts it without loading anything", (t) => {
+  const s = fakeHost(t)
+  const a = s.call('open', { worktreeId: 'w' })
+  s.host.terminals.kill(a.ptyId)
+  const auto = s.call('start', { id: a.id, auto: true })
+  assert.equal(auto.status, 'running')
+  assert.equal(s.ptys.get(auto.ptyId).start.load, false)
+})
+
+test("list and open drop a deleted project's terminals and a gone worktree's, so they never count toward the limit", (t) => {
+  const s = fakeHost(t)
+  const w = s.call('open', { worktreeId: 'w' })
+  const g = s.call('open', { worktreeId: null })
+  const q = s.call('open', { worktreeId: 'w' }, 'q')
+  // Worktree w removed while the plugin was off (no worktree.removed heard); project q deleted
+  s.host.worktreeIds = []
+  s.host.goneProjects.add('q')
+  const changes = s.emitted.length
+  assert.deepEqual(s.call('list', {}).terminals.map((x) => x.id), [g.id])
+  assert.equal(s.ptys.get(w.ptyId).killed, true)
+  assert.equal(s.ptys.get(q.ptyId).killed, true)
+  assert.deepEqual(s.emitted.slice(changes), [['p', 'changed', { projectId: 'p' }]], "only the project still there hears it")
+  const saved = JSON.parse(readFileSync(join(s.dir, 'terminals.json'), 'utf8'))
+  assert.deepEqual(saved.terminals.map((x) => x.id), [g.id])
+  // A full project: stale records are dropped before open counts
+  s.host.worktreeIds = ['w', 'v']
+  for (let i = 0; i < 49; i++) s.call('open', { worktreeId: 'v' })
+  s.host.worktreeIds = ['w']
+  assert.equal(s.call('open', { worktreeId: null }).status, 'running')
+})
+
+test('a project whose worktrees cannot be read for another reason keeps its terminals', (t) => {
+  const s = fakeHost(t)
+  const a = s.call('open', { worktreeId: 'w' })
+  const worktrees = s.host.worktrees
+  s.host.worktrees = () => { throw Object.assign(new Error('boom'), { code: 'INTERNAL' }) }
+  assert.deepEqual(s.call('list', {}).terminals.map((x) => x.id), [a.id])
+  s.host.worktrees = worktrees
 })
 
 const pick = (x) => ({ status: x.status, exitCode: x.exitCode, ptyId: x.ptyId })

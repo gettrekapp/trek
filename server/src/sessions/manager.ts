@@ -37,7 +37,7 @@ import { TerminalHost, type PtySpawner } from './terminalHost.ts'
 import { commandBinary, CommandProbe, platformCommandExists } from './agents.ts'
 import type { AgentUsageEntry, ServerAgents } from '../../../src/shared/protocolV2'
 import type { ActivityEvent, ActivitySessionType, SessionCause } from '../../../src/shared/plugins/activity.ts'
-import type { PluginPtyEnd, PluginPtyStart } from '../../../src/shared/plugins/server.ts'
+import { PTY_UNLOADED, type PluginPtyEnd, type PluginPtyStart } from '../../../src/shared/plugins/server.ts'
 
 export const LOAD_COLS = 120
 export const LOAD_ROWS = 32
@@ -848,6 +848,8 @@ export class SessionManager {
       repoId = findWorktree(project, worktree.id).repo.id
       // A spawn that throws after this leaves the worktree loaded, as session.start does
       if (!worktree.loaded) {
+        // An automatic start (a shell tab shown) must not undo an unload: loading resumes the agent sessions
+        if (start.load === false) throw codedError('BAD_REQUEST', `${worktree.path} is unloaded`, { reason: PTY_UNLOADED })
         this.loadWorktree({ projectId, worktreeId: worktree.id })
         // Loading resumed the worktree's sessions, which may have taken the last slots
         this.assertCapacity()
@@ -1575,6 +1577,7 @@ function checkPluginCommand(start: PluginPtyStart): void {
   if (start.env !== undefined) {
     if (!isRecord(start.env) || !Object.values(start.env).every((v) => typeof v === 'string')) throw bad('env must map names to strings')
   }
+  if (start.load !== undefined && typeof start.load !== 'boolean') throw bad('load must be a boolean')
 }
 
 /** A plugin's onEnd, which must never break core's exit handling */

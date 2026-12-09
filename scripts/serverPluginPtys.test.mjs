@@ -227,6 +227,25 @@ test('bad cols or rows, an empty file, non-string args or env are BAD_REQUEST, b
   assert.throws(spawn({ args: '-il' }), bad)
   assert.throws(spawn({ args: ['-il', 3] }), bad)
   assert.throws(spawn({ env: { A: 1 } }), bad)
+  assert.throws(spawn({ load: 'no' }), bad)
   assert.equal(s.spawned.length, 0)
   assert.equal(s.project().repositories[0].worktrees[1].loaded, false, 'nothing was loaded')
+})
+
+test('load: false never loads an unloaded worktree: BAD_REQUEST, reason unloaded, nothing spawned; a loaded one spawns', (t) => {
+  const s = setup(t)
+  assert.throws(
+    () => s.sessions.spawnPluginPty('shell', s.projectId, { ...start('wx'), load: false }, () => {}),
+    (e) => e.code === 'BAD_REQUEST' && e.details?.reason === 'unloaded'
+  )
+  assert.equal(s.spawned.length, 0)
+  assert.equal(s.project().repositories[0].worktrees[1].loaded, false, 'still unloaded')
+  // The Global directory has nothing to load: load: false is no refusal there
+  s.sessions.spawnPluginPty('shell', s.projectId, { ...start(null), load: false }, () => {})
+  assert.equal(s.spawned.length, 1)
+  // Loaded by hand: an automatic start runs
+  s.sessions.loadWorktree({ projectId: s.projectId, worktreeId: 'wx' })
+  s.sessions.spawnPluginPty('shell', s.projectId, { ...start('wx'), load: false }, () => {})
+  assert.equal(s.spawned.length, 2)
+  assert.equal(s.spawned[1].opts.cwd, join(s.dir, 'repos', 'a-x'))
 })

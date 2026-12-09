@@ -2,9 +2,9 @@
 // that clients attach to through pty.attach. No MCP tools, no session prompt: agents never learn of them.
 import { randomUUID } from 'node:crypto'
 import { statSync } from 'node:fs'
-import { defineServerPlugin, pluginError, type PluginCallContext, type PluginPtyEnd, type ServerPluginHost } from '../../../src/shared/plugins/server.ts'
+import { defineServerPlugin, pluginError, PTY_UNLOADED, type PluginCallContext, type PluginPtyEnd, type ServerPluginHost } from '../../../src/shared/plugins/server.ts'
 import { SHELL_MANIFEST } from '../manifest.ts'
-import { DEFAULT_COLS, DEFAULT_ROWS, MAX_TERMINALS, MAX_TITLE, nextTitle, type ShellTerminal } from '../shared/terminals.ts'
+import { DEFAULT_COLS, DEFAULT_ROWS, MAX_TERMINALS, MAX_TITLE, nextTitle, type ShellStartResult, type ShellTerminal } from '../shared/terminals.ts'
 import { shellCommand } from './command.ts'
 import { openShellStore } from './store.ts'
 
@@ -16,7 +16,7 @@ export interface ShellServerDeps {
   newId: () => string
 }
 
-type HostPart = Pick<ServerPluginHost, 'dataFile' | 'isEnabled' | 'emit' | 'onActivity' | 'projectSettings' | 'worktree' | 'log' | 'terminals'>
+type HostPart = Pick<ServerPluginHost, 'dataFile' | 'isEnabled' | 'emit' | 'onActivity' | 'projectSettings' | 'worktree' | 'worktrees' | 'log' | 'terminals'>
 
 const bad = (message: string): Error => pluginError('BAD_REQUEST', message)
 
@@ -70,7 +70,7 @@ export function createShellServer(host: HostPart, deps: ShellServerDeps) {
    * A fresh shell for the terminal; the record says running with the new ptyId, or how it ended if it ended at once.
    * The caller says `changed` (once, whichever it is).
    */
-  const launch = (t: ShellTerminal, cols: number, rows: number): ShellTerminal => {
+  const launch = (t: ShellTerminal, cols: number, rows: number, load = true): ShellTerminal => {
     const { shellPath } = host.projectSettings(t.projectId)
     const command = shellCommand(deps.platform, deps.env, typeof shellPath === 'string' ? shellPath : undefined, deps.isFile)
     // An end that comes before the record names the pty waits here, so it is neither lost nor put on another pty;
@@ -78,7 +78,7 @@ export function createShellServer(host: HostPart, deps: ShellServerDeps) {
     let ptyId: string | undefined
     let early: PluginPtyEnd | undefined
     let abandoned = false
-    const spawned = terminals().spawn(t.projectId, { worktreeId: t.worktreeId, file: command.file, args: command.args, cols, rows }, (end) => {
+    const spawned = terminals().spawn(t.projectId, { worktreeId: t.worktreeId, file: command.file, args: command.args, cols, rows, load }, (end) => {
       if (abandoned) return
       if (ptyId === undefined) early = end
       else ended(t.id, ptyId, end)
@@ -98,15 +98,49 @@ export function createShellServer(host: HostPart, deps: ShellServerDeps) {
     return settle(t.id, spawned, early) ?? running
   }
 
+  /**
+   * Drops the records whose project or worktree is gone: a deleted project's, and a worktree's removed while the
+   * plugin was off in its project, or outside Trek (no worktree.removed reached it). Run on list and open, so a
+   * stale record never counts toward MAX_TERMINALS. Says changed for each project, still there, that lost one.
+   */
+  const prune = (): void => {
+    const byProject = new Map<string, ShellTerminal[]>()
+    for (const t of store.all()) byProject.set(t.projectId, [...(byProject.get(t.projectId) ?? []), t])
+    for (const [projectId, list] of byProject) {
+      let ids: Set<string> | null
+      try {
+        ids = new Set(host.worktrees(projectId).map((w) => w.id))
+      } catch (err) {
+        // Only a project that is not there; anything else leaves its records alone
+        if ((err as { code?: unknown } | null)?.code !== 'NOT_FOUND') continue
+        ids = null
+      }
+      const stale = list.filter((t) => ids === null || (t.worktreeId !== null && !ids.has(t.worktreeId)))
+      if (stale.length === 0) continue
+      try {
+        for (const t of stale) {
+          store.remove(t.id)
+          if (t.ptyId) host.terminals?.kill(t.ptyId)
+        }
+      } catch (err) {
+        host.log.warn(`[shell] could not drop stale terminals: ${(err as Error).message}`)
+        continue
+      }
+      if (ids !== null) changed(projectId)
+    }
+  }
+
   const handlers = {
     list: (params: Record<string, unknown>, ctx: PluginCallContext) => {
       const projectId = projectOf(params, ctx)
       requireOn(projectId)
+      prune()
       return { terminals: store.list(projectId) }
     },
     open: (params: Record<string, unknown>, ctx: PluginCallContext) => {
       const projectId = projectOf(params, ctx)
       requireOn(projectId)
+      prune()
       const worktreeId = params.worktreeId ?? null
       if (worktreeId !== null && typeof worktreeId !== 'string') throw bad('worktreeId must be a string or null')
       if (worktreeId !== null) host.worktree(projectId, worktreeId)
@@ -130,14 +164,25 @@ export function createShellServer(host: HostPart, deps: ShellServerDeps) {
         throw err
       }
     },
-    start: (params: Record<string, unknown>, ctx: PluginCallContext) => {
+    // `auto`: the client starts it on its own (its tab shown while stopped). That never loads an unloaded worktree,
+    // which would resume the worktree's agent sessions right after the user unloaded it: the terminal stays stopped,
+    // with reason 'unloaded'. A start by hand (no `auto`) loads it, as open does.
+    start: (params: Record<string, unknown>, ctx: PluginCallContext): ShellStartResult => {
       const projectId = projectOf(params, ctx)
       requireOn(projectId)
       const t = requireTerminal(projectId, params.id)
+      if (params.auto !== undefined && typeof params.auto !== 'boolean') throw bad('auto must be a boolean')
+      const auto = params.auto === true
       if (t.status === 'running' && t.ptyId && terminals().has(t.ptyId)) return t
       const cols = size(params.cols, DEFAULT_COLS, 'cols')
       const rows = size(params.rows, DEFAULT_ROWS, 'rows')
-      const running = launch(t, cols, rows)
+      let running: ShellTerminal
+      try {
+        running = launch(t, cols, rows, !auto)
+      } catch (err) {
+        if (auto && (err as { details?: { reason?: unknown } } | null)?.details?.reason === PTY_UNLOADED) return { ...t, reason: 'unloaded' }
+        throw err
+      }
       changed(projectId)
       return running
     },

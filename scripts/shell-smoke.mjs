@@ -251,6 +251,26 @@ try {
   await focusShell()
   await win.keyboard.type('echo RESTARTED_$((1+1))\n')
   check('the new shell takes keys', await until(async () => (await screen()).includes('RESTARTED_2'), true), true)
+
+  // ---- 5b. Unloaded while shown: the shell stops and the worktree stays unloaded -------------------------
+  // The pane's automatic start never loads the worktree (that would resume its agent sessions); Start does.
+  const worktreeLoaded = async () => {
+    const topic = `project:${projectId}`
+    const { snapshot } = await sdk.request('sub.subscribe', { topic })
+    await sdk.request('sub.unsubscribe', { topic })
+    return snapshot.repositories[0].worktrees[0].loaded
+  }
+  const worktreeId = (await listed())[0].worktreeId
+  await sdk.request('worktree.unload', { projectId, worktreeId })
+  const unloadedBar = win.locator('.shell-pane:visible .shell-unloaded')
+  check('an unload with the shell shown says Worktree unloaded', await until(() => unloadedBar.locator('.shell-ended-text').textContent().catch(() => null), 'Worktree unloaded'), 'Worktree unloaded')
+  check('…its shell is stopped', (await listed()).map((t) => t.status), ['stopped'])
+  await sleep(1500)
+  check('…and the worktree stays unloaded (no automatic load)', [await worktreeLoaded(), (await listed()).map((t) => t.status)], [false, ['stopped']])
+  await unloadedBar.locator('button:has-text("Start")').click()
+  check('Start runs a new shell', await until(async () => (await listed()).map((t) => t.status), ['running']), ['running'])
+  check('…loading the worktree', await worktreeLoaded(), true)
+  check('…and the bar goes', await until(() => unloadedBar.count(), 0), 0)
   await tab.first().locator('.session-tab-close').click()
   check('× closes it on the server', await until(async () => (await listed()).length, 0), 0)
   check('…and its tab goes', await until(() => tab.count(), 0), 0)

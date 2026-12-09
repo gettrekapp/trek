@@ -280,7 +280,7 @@ test('start, rename and close send the project id and update the list at once', 
   assert.equal(store.get('a').status, 'running')
   assert.equal(store.get('a').ptyId, 'fresh')
   assert.notEqual(store.tabs('w'), before, 'a new array after a change')
-  await store.start('a', 80, 24)
+  assert.equal(await store.start('a', { cols: 80, rows: 24 }), undefined)
   assert.deepEqual(host.requests.at(-1), ['start', { projectId: 'p', id: 'a', cols: 80, rows: 24 }])
   await store.rename('b', 'build')
   assert.deepEqual(host.requests.at(-1), ['rename', { projectId: 'p', id: 'b', title: 'build' }])
@@ -288,6 +288,18 @@ test('start, rename and close send the project id and update the list at once', 
   await store.close('a')
   assert.deepEqual(host.requests.at(-1), ['close', { projectId: 'p', id: 'a' }])
   assert.deepEqual(store.tabs('w').map((t) => t.key), ['b'])
+})
+
+test("an automatic start sends auto and resolves the server's reason; the list keeps no reason", async () => {
+  const host = fakeClientHost([[term('a', 'w', { status: 'stopped', ptyId: undefined })]], {
+    start: (p) => ({ ...term(p.id, 'w', { status: 'stopped', ptyId: undefined }), reason: 'unloaded' })
+  })
+  const store = createShellClientStore(host)
+  await store.ready()
+  assert.equal(await store.start('a', { auto: true }), 'unloaded')
+  assert.deepEqual(host.requests.at(-1), ['start', { projectId: 'p', id: 'a', auto: true }])
+  assert.equal(store.get('a').status, 'stopped')
+  assert.equal('reason' in store.get('a'), false)
 })
 
 test('a rejected start leaves the terminal as it was and rejects', async () => {

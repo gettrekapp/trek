@@ -6,6 +6,8 @@ import type { ShellTerminal } from '../shared/terminals.ts'
 export interface ShellStore {
   /** The project's terminals, in creation order */
   list(projectId: string): ShellTerminal[]
+  /** Every project's, in creation order */
+  all(): ShellTerminal[]
   get(id: string): ShellTerminal | undefined
   /** Adds or replaces it, then saves; a failed save throws and changes nothing */
   put(terminal: ShellTerminal): void
@@ -58,6 +60,7 @@ export function openShellStore(file: string, warn: (message: string) => void): S
   }
   return {
     list: (projectId) => [...terminals.values()].filter((t) => t.projectId === projectId),
+    all: () => [...terminals.values()],
     get: (id) => terminals.get(id),
     put: (t) => saved(() => terminals.set(t.id, t)),
     remove: (id) => {

@@ -2,7 +2,7 @@
 // state may have changed (a reconnect, the plugin turned on, watched again after nobody was); tabs() per place,
 // stable until the list changes.
 import type { ClientPluginHost, PluginTab } from '../../../src/shared/plugins/client.ts'
-import type { ShellChanged, ShellTerminal } from '../shared/terminals.ts'
+import type { ShellChanged, ShellStartResult, ShellTerminal } from '../shared/terminals.ts'
 
 type HostPart = Pick<ClientPluginHost, 'projectId' | 'request' | 'onEvent' | 'onChanged'>
 
@@ -16,8 +16,11 @@ export interface ShellClientStore {
   subscribe(listener: () => void): () => void
   /** shell.open; resolves with the new terminal's id */
   open(worktreeId: string | null): Promise<string>
-  /** shell.start: a fresh shell for a stopped or exited terminal */
-  start(id: string, cols?: number, rows?: number): Promise<void>
+  /**
+   * shell.start: a fresh shell for a stopped or exited terminal. `auto` (its tab shown while stopped) never loads an
+   * unloaded worktree: it resolves 'unloaded' then, the terminal still stopped. Otherwise it resolves undefined.
+   */
+  start(id: string, options?: { cols?: number; rows?: number; auto?: boolean }): Promise<'unloaded' | undefined>
   close(id: string): Promise<void>
   rename(id: string, title: string): Promise<void>
 }
@@ -94,8 +97,10 @@ export function createShellClientStore(host: HostPart): ShellClientStore {
       change([...list.filter((t) => t.id !== opened.id), opened])
       return opened.id
     },
-    start: async (id, cols, rows) => {
-      replace(await host.request<ShellTerminal>('start', params({ id, ...(cols && rows ? { cols, rows } : {}) })))
+    start: async (id, { cols, rows, auto } = {}) => {
+      const { reason, ...terminal } = await host.request<ShellStartResult>('start', params({ id, ...(cols && rows ? { cols, rows } : {}), ...(auto ? { auto } : {}) }))
+      replace(terminal)
+      return reason
     },
     close: async (id) => {
       await host.request('close', params({ id }))

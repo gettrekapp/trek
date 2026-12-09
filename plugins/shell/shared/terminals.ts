@@ -1,6 +1,9 @@
 // A shell terminal as the server keeps it and clients list it (shell.list).
 
-/** running: its pty is up. stopped: no pty (the server restarted, its worktree unloaded, the plugin was off): showing its tab starts a fresh shell. exited: the shell ended by itself. */
+/**
+ * running: its pty is up. stopped: no pty (the server restarted, its worktree unloaded, the plugin was off): showing its
+ * tab starts a fresh shell, unless its worktree is unloaded (then Start does, loading it). exited: the shell ended by itself.
+ */
 export type ShellStatus = 'running' | 'stopped' | 'exited'
 
 export interface ShellTerminal {
@@ -16,6 +19,12 @@ export interface ShellTerminal {
   exitCode?: number
   createdAt: number
 }
+
+/**
+ * shell.start's answer: the terminal, and with `auto` why it is still stopped. 'unloaded': its worktree is unloaded, and
+ * an automatic start never loads one (that would resume the worktree's agent sessions); a start by hand does.
+ */
+export type ShellStartResult = ShellTerminal & { reason?: 'unloaded' }
 
 export const MAX_TITLE = 100
 /** Per project, Global ones included */

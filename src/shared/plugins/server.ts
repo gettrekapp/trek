@@ -309,7 +309,15 @@ export interface PluginPtyStart {
   rows: number
   /** Added to the env core builds (the server's, without any TREK_* variable); TREK_* names here are dropped */
   env?: Record<string, string>
+  /**
+   * false: an unloaded worktree is not loaded (loading resumes its agent sessions); spawn throws BAD_REQUEST with
+   * `details.reason` 'unloaded' (PTY_UNLOADED) instead. Default true. Ignored for the Global directory.
+   */
+  load?: boolean
 }
+
+/** `details.reason` of the BAD_REQUEST host.terminals.spawn throws for an unloaded worktree with `load: false` */
+export const PTY_UNLOADED = 'unloaded'
 
 /** How a plugin pty ended: its process exited by itself, or core (or the plugin) killed it */
 export type PluginPtyEnd = { exitCode: number } | { killed: true }
@@ -322,7 +330,7 @@ export type PluginPtyEnd = { exitCode: number } | { killed: true }
  * Server shutdown kills them too but calls no onEnd.
  */
 export interface PluginTerminals {
-  /** Starts one; returns its ptyId. Throws as session.start would (CAPACITY, IN_USE, PATH_DENIED, NOT_FOUND, BAD_REQUEST); BAD_REQUEST where the plugin is off. Loads an unloaded worktree first. */
+  /** Starts one; returns its ptyId. Throws as session.start would (CAPACITY, IN_USE, PATH_DENIED, NOT_FOUND, BAD_REQUEST); BAD_REQUEST where the plugin is off or the worktree is on a worker server. Loads an unloaded worktree first, unless `load` is false. */
   spawn(projectId: string, start: PluginPtyStart, onEnd: (end: PluginPtyEnd) => void): string
   /** Kills one of this plugin's ptys (onEnd gets `{ killed: true }`); anything else is a no-op */
   kill(ptyId: string): void
