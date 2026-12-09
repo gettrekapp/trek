@@ -25,6 +25,7 @@ import { WorkflowEngine } from '../server/src/workflows/engine.ts'
 import { WorkflowRunStore } from '../server/src/workflows/runStore.ts'
 import { BUILTIN_SERVER_PLUGINS } from '../plugins/builtin.server.ts'
 import { createGithubPrProvider } from '../plugins/github/server/provider.ts'
+import { createWithoutHub } from '../server/src/workers/forward.ts'
 import { removeDir } from './testPlatform.mjs'
 import { builtinAgents } from './agentsHarness.mjs'
 
@@ -2356,4 +2357,33 @@ test('run_workflow (2c-1): a worker worktree, by id or branch, starts a run on i
   const id = await s.save({ ...HAND })
   const { runId } = await s.call('run_workflow', { workflow: id, worktreeId: 'feat/mac' })
   assert.deepEqual(s.workflowRuns.get(s.projectId, runId).subject, { repositoryId: s.main.repoId, worktreeId: 'kw' })
+})
+
+test('create_worktree (2c-1): server by name or id, and requires, go through the hub; the answer says where', async (t) => {
+  const routed = []
+  const route = (method, params) => {
+    routed.push([method, params])
+    if (method !== 'worktree.create') return undefined
+    return Promise.resolve({ ok: true, result: { worktreeId: 'kw', server: 'wk1' } })
+  }
+  const s = await toolSetup(t, { mergedFrom: withWorkerSession, route })
+  const out = await s.call('create_worktree', { branch: 'feat/mac', server: 'Mac-Mini', requires: ['xcode'] })
+  assert.deepEqual(routed[0], ['worktree.create', { projectId: s.projectId, repoId: routed[0][1].repoId, branch: 'feat/mac', createBranch: true, server: 'wk1', requires: ['xcode'] }])
+  assert.equal(out.id, 'kw')
+  assert.equal(out.server, 'mac-mini')
+})
+
+test('create_worktree (2c-1): an unknown server is NOT_FOUND; home and auto pass as they are; requires alone is auto', async (t) => {
+  const routed = []
+  const route = (method, params) => { routed.push(params); return Promise.resolve({ ok: true, result: { worktreeId: 'kw', server: 'wk1' } }) }
+  const s = await toolSetup(t, { mergedFrom: withWorkerSession, route })
+  await assert.rejects(s.call('create_worktree', { branch: 'x', server: 'pc' }), (e) => e.code === 'NOT_FOUND' && e.message === 'no server named pc: list_servers names them')
+  await s.call('create_worktree', { branch: 'y', server: 'auto' })
+  await s.call('create_worktree', { branch: 'z', requires: ['macos'] })
+  assert.deepEqual(routed.map((p) => [p.server, p.requires]), [['auto', undefined], [undefined, ['macos']]])
+})
+
+test('create_worktree (2c-1): with no hub (no route), requires is checked against home\'s labels as in L', async (t) => {
+  const s = await toolSetup(t, { homeLabels: () => ({ detected: ['linux'], custom: [] }), route: (m, p) => createWithoutHub(m, p, { detected: ['linux'], custom: [] }, true) })
+  await assert.rejects(s.call('create_worktree', { branch: 'q', requires: ['xcode'] }), (e) => e.code === 'NO_MATCHING_SERVER')
 })

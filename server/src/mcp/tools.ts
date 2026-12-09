@@ -198,6 +198,15 @@ export function coreTools(agentIds: readonly string[], mcpAgentIds: readonly str
             description:
               'Repository name or id (the repo field of list_worktrees). Required when the project has more than one repository.'
           },
+          server: {
+            type: 'string',
+            description: 'Where the worktree goes: home, auto (the least busy server with every requires label), or a server name or id from list_servers. Default home, or auto when requires is given'
+          },
+          requires: {
+            type: 'array',
+            items: { type: 'string' },
+            description: 'Label requirements (list_servers shows each server\'s labels), e.g. ["macos", "xcode>=27"]; the worktree goes to a server that has them all'
+          },
           ...ATTRIBUTION_PARAMS
         },
         required: ['branch']
@@ -801,7 +810,7 @@ export function coreTools(agentIds: readonly string[], mcpAgentIds: readonly str
 export const MCP_TOOLS: ToolDefinition[] = coreTools([], [])
 
 export const MCP_INSTRUCTIONS =
-  "Controls this Trek project on the Trek server; every tool acts on this project only. Each git worktree can run agent sessions (Claude, Codex, Gemini, Grok or a local model); use list_worktrees to see them, create_worktree to add one, start_session/send_prompt to delegate work or run a skill in a worktree (list_session_types for specialised session types such as reviews), and wait_for_sessions and read_terminal to follow progress; rename_session labels a session, mark_session_complete marks its work finished, and restart_session brings back one whose agent exited. The set_worktree_* tools record a branch's workflow tag, custom tags, note, ticket and pull request (pass reason and your $TREK_TERMINAL_ID so the worktree's history says why and who; get_worktree_history reads it, and get_project_history reads the whole project's history: worktrees, automations, workflows, tasks and sessions), get_pull_request reads that pull request's state, checks and reviews now, and watch_pull_request has the server follow them and its merge state. get_review_comments reads the draft line comments on a worktree's changes (the user's and agents'); add_review_comment leaves one under a line of the diff for the user to read in the Changes tab, and remove_review_comment takes back one an agent wrote. get_stack/start_stack/stop_stack/read_stack_log run a worktree's dev stack on the server's machine. promote_to_primary asks the user to check a worktree's branch out in the main checkout (they confirm in a Trek window). list_automations, save_automation, delete_automation and run_automation manage the project's automations (scheduled prompts that run unattended in their own Global session, shown as the automation's console on the Automations page, or scheduled runs of a Run by hand workflow); a run can be followed with wait_for_sessions and read_terminal (a workflow run with get_workflow_run). A session can find itself with get_current_session, passing its $TREK_TERMINAL_ID; get_selected_worktree says which worktree and session the user is looking at, and focus_session shows them one. list_servers lists the servers the project's worktrees can run on, with their labels (OS, Xcode, toolchains, the user's tags). list_tasks, get_task, save_task, complete_task and archive_task read and edit the project's task list (the user's to-dos on the Tasks page): help the user define a task with save_task, and mark one done with complete_task when its work is finished. list_workflows, list_workflow_runs and get_workflow_run read the project's workflows (no-code processes on the Workflows page) and follow their runs; run_workflow starts a Run by hand workflow, cancel_workflow_run cancels a run, and answer_workflow_decision answers the Request decision a run waits on; get_workflow, save_workflow and delete_workflow build and change them (describe_workflow_steps has the step kinds; a workflow an agent creates is stored off until the user turns it on). Pass your $TREK_TERMINAL_ID to run_workflow, cancel_workflow_run, answer_workflow_decision, save_workflow and delete_workflow: a run's own session can't start, change or delete its workflow, or cancel or answer its run. A session a workflow started for a review or check reports each thing it finds with report_finding. Any session that stops to ask the user to make a decision should call request_decision so Trek flags it."
+  "Controls this Trek project on the Trek server; every tool acts on this project only. Each git worktree can run agent sessions (Claude, Codex, Gemini, Grok or a local model); use list_worktrees to see them, create_worktree to add one, start_session/send_prompt to delegate work or run a skill in a worktree (list_session_types for specialised session types such as reviews), and wait_for_sessions and read_terminal to follow progress; rename_session labels a session, mark_session_complete marks its work finished, and restart_session brings back one whose agent exited. The set_worktree_* tools record a branch's workflow tag, custom tags, note, ticket and pull request (pass reason and your $TREK_TERMINAL_ID so the worktree's history says why and who; get_worktree_history reads it, and get_project_history reads the whole project's history: worktrees, automations, workflows, tasks and sessions), get_pull_request reads that pull request's state, checks and reviews now, and watch_pull_request has the server follow them and its merge state. get_review_comments reads the draft line comments on a worktree's changes (the user's and agents'); add_review_comment leaves one under a line of the diff for the user to read in the Changes tab, and remove_review_comment takes back one an agent wrote. get_stack/start_stack/stop_stack/read_stack_log run a worktree's dev stack on the server's machine. promote_to_primary asks the user to check a worktree's branch out in the main checkout (they confirm in a Trek window). list_automations, save_automation, delete_automation and run_automation manage the project's automations (scheduled prompts that run unattended in their own Global session, shown as the automation's console on the Automations page, or scheduled runs of a Run by hand workflow); a run can be followed with wait_for_sessions and read_terminal (a workflow run with get_workflow_run). A session can find itself with get_current_session, passing its $TREK_TERMINAL_ID; get_selected_worktree says which worktree and session the user is looking at, and focus_session shows them one. list_servers names the project's servers and their labels (OS, Xcode, toolchains, the user's tags); create_worktree's requires (and server) put a worktree on one of them. list_tasks, get_task, save_task, complete_task and archive_task read and edit the project's task list (the user's to-dos on the Tasks page): help the user define a task with save_task, and mark one done with complete_task when its work is finished. list_workflows, list_workflow_runs and get_workflow_run read the project's workflows (no-code processes on the Workflows page) and follow their runs; run_workflow starts a Run by hand workflow, cancel_workflow_run cancels a run, and answer_workflow_decision answers the Request decision a run waits on; get_workflow, save_workflow and delete_workflow build and change them (describe_workflow_steps has the step kinds; a workflow an agent creates is stored off until the user turns it on). Pass your $TREK_TERMINAL_ID to run_workflow, cancel_workflow_run, answer_workflow_decision, save_workflow and delete_workflow: a run's own session can't start, change or delete its workflow, or cancel or answer its run. A session a workflow started for a review or check reports each thing it finds with report_finding. Any session that stops to ask the user to make a decision should call request_decision so Trek flags it."
 
 export interface ToolDeps {
   /**
@@ -1038,7 +1047,7 @@ export function createToolCaller(deps: ToolDeps): (projectId: string) => ToolCal
       Object.hasOwn(repo.branchData, branch) ? repo.branchData[branch] : {}
 
     const describeById = (worktreeId: string) => {
-      const project = deps.projects.require(projectId)
+      const project = viewOf()
       for (const repo of project.repositories) {
         const w = repo.worktrees.find((x) => x.id === worktreeId)
         if (w) return describeWorktree(project, repo, w)
@@ -1094,6 +1103,19 @@ export function createToolCaller(deps: ToolDeps): (projectId: string) => ToolCal
       if (!o.ok) throw codedError(o.error.code, o.error.message, o.error.details)
       return o.result
     }
+
+    /** 2c-1: create_worktree's server: home, auto, or a worker's id; a name (any case) is resolved; unknown: NOT_FOUND */
+    const serverArg = (raw: unknown): string | undefined => {
+      if (raw === undefined || raw === null || raw === '') return undefined
+      if (typeof raw !== 'string') throw bad('server must be a string')
+      if (raw === 'home' || raw === 'auto') return raw
+      const workers = viewOf().workers ?? []
+      const hit = workers.find((w) => w.id === raw) ?? workers.find((w) => w.name.toLowerCase() === raw.toLowerCase())
+      if (!hit) throw codedError('NOT_FOUND', `no server named ${raw}: list_servers names them`)
+      return hit.id
+    }
+    /** A placement's id as list_servers names it */
+    const serverName = (id: string): string => (id === 'home' ? 'home' : viewOf().workers?.find((w) => w.id === id)?.name ?? id)
 
     /**
      * 2c-1: a session's workflow context: its own (home's sessions), or, for a worker's session (which never gets one),
@@ -1340,11 +1362,17 @@ export function createToolCaller(deps: ToolDeps): (projectId: string) => ToolCal
         const branch = text(args.branch)
         if (!branch) throw bad('branch is required')
         const repo = targetRepository(project, args.repo)
-        const { worktreeId } = (await v2('worktree.create', {
+        const server = serverArg(args.server)
+        const requires = args.requires === undefined ? undefined : args.requires
+        const result = (await routed('worktree.create', {
           repoId: repo.id,
           branch,
-          createBranch: args.existingBranch !== true
-        }, by)) as { worktreeId: string }
+          createBranch: args.existingBranch !== true,
+          ...(server !== undefined ? { server } : {}),
+          ...(requires !== undefined ? { requires } : {})
+        }, by)) as { worktreeId: string; server?: string }
+        const { worktreeId } = result
+        if (result.server) return { ...describeById(worktreeId), server: serverName(result.server) }
         return describeById(worktreeId)
       },
 
