@@ -16,7 +16,11 @@ import {
  * selection, so a row that later vanishes still has a repository. `path` is only a hint, to find the row again when its
  * id is gone (a re-imported project); two servers' rows can share one.
  */
-export type SelectedWorktree = { worktreeId: string; repoId?: string; path?: string }
+/**
+ * The selected row, by its id. `path` is only a hint for finding the row again when its id is gone (a re-imported
+ * project), and `serverId` (the row's worker server; absent: home) keeps that hint on the row's own server.
+ */
+export type SelectedWorktree = { worktreeId: string; repoId?: string; path?: string; serverId?: string }
 
 export function primaryWorktree(repo: Repository): WorktreeInstance {
   return { id: primaryWorktreeId(repo.id), name: pathBaseName(repo.path), path: repo.path }
@@ -73,7 +77,12 @@ export function rowFor(
 }
 
 export function selectionOfRow(row: GitWorktreeInfo): SelectedWorktree {
-  return { worktreeId: row.worktreeId, path: row.path, ...(row.repoId !== undefined ? { repoId: row.repoId } : {}) }
+  return {
+    worktreeId: row.worktreeId,
+    path: row.path,
+    ...(row.repoId !== undefined ? { repoId: row.repoId } : {}),
+    ...(row.worker ? { serverId: row.worker.id } : {})
+  }
 }
 
 /**

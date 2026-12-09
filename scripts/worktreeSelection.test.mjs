@@ -46,7 +46,8 @@ test("selectTarget: a row by its v2 id; home's main by the primary id; a worker'
   assert.deepEqual(selectTarget(p, host, 'w2'), { selected: { worktreeId: 'w2', path: '/r-feat', repoId: 'r1' }, activeWorktreeId: 'w2' })
   assert.deepEqual(selectTarget(p, host, PRIMARY), { selected: { worktreeId: 'wm', path: '/r', repoId: 'r1' }, activeWorktreeId: PRIMARY })
   assert.deepEqual(selectTarget(p, host, 'wm'), { selected: { worktreeId: 'wm', path: '/r', repoId: 'r1' }, activeWorktreeId: PRIMARY })
-  assert.deepEqual(selectTarget(p, host, 'km'), { selected: { worktreeId: 'km', path: '/r', repoId: 'r1' }, activeWorktreeId: 'km' })
+  // The worker's server rides along, so its path hint never names home's row at that path
+  assert.deepEqual(selectTarget(p, host, 'km'), { selected: { worktreeId: 'km', path: '/r', repoId: 'r1', serverId: 'wk' }, activeWorktreeId: 'km' })
   assert.deepEqual(selectTarget(p, host, 'nope'), { selected: null, activeWorktreeId: null })
 })
 

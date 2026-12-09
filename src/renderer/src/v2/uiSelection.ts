@@ -8,7 +8,7 @@ import { consoleTab, isRunTab, type ConsoleState } from '../automationConsole.ts
 /** The part of the store the selection is read from. */
 export interface SelectionState extends ConsoleState {
   activeWorktreeId: string | null
-  /** The sidebar's row, by path: a worktree with no instance has no `activeWorktreeId` */
+  /** The sidebar's row, by worktree id: a worktree with no instance has no `activeWorktreeId` */
   selected: { worktreeId: string } | null
   /** A project page (Settings, Automations, All Notes) shown over the worktree detail */
   projectPage: unknown

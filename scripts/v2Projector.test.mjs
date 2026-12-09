@@ -444,7 +444,7 @@ const workerMainAtHomePath = () => {
 }
 
 test("reconcileView: a worker's main row at home's main path stays selected as the worker's", () => {
-  const selected = { worktreeId: 'k-main', path: '/r/one', repoId: 'r1' }
+  const selected = { worktreeId: 'k-main', path: '/r/one', repoId: 'r1', serverId: 'w1' }
   const view = reconcileView({ activeWorktreeId: 'k-main', selected, activeTerminal: {} }, projectV2(workerMainAtHomePath()))
   assert.equal(view.selected, selected)
   assert.equal(view.activeWorktreeId, 'k-main')
@@ -471,6 +471,30 @@ test("reconcileView: a gone id is found again by its path hint (a re-imported pr
   const main = reconcileView({ activeWorktreeId: 'old', selected: { worktreeId: 'old', path: '/r/one', repoId: 'r1' }, activeTerminal: {} }, projectV2(workerMainAtHomePath()))
   assert.deepEqual(main.selected, { worktreeId: 'w-main', path: '/r/one', repoId: 'r1' })
   assert.equal(main.activeWorktreeId, '__primary__:r1')
+})
+
+test("reconcileView: the path hint finds a row on the selected row's own server only; else its repository's main checkout", () => {
+  const withTwin = () => {
+    const p = fixture()
+    p.repositories[0].worktrees.unshift({ id: 'k-feat', name: 'feat', path: '/r/one-feat', branch: 'feat-b', isMain: false, loaded: false, server: { id: 'w1', name: 'Server B' }, sessions: [] })
+    return p
+  }
+  // Home's worktree is removed while a worker has a twin at its path: the main checkout, not the twin.
+  const homeGone = withTwin()
+  homeGone.repositories[0].worktrees = homeGone.repositories[0].worktrees.filter((w) => w.id !== 'w-feat')
+  const view = reconcileView({ activeWorktreeId: 'w-feat', selected: { worktreeId: 'w-feat', path: '/r/one-feat', repoId: 'r1' }, activeTerminal: {} }, projectV2(homeGone))
+  assert.deepEqual(view.selected, { worktreeId: 'w-main', path: '/r/one', repoId: 'r1' })
+  assert.equal(view.activeWorktreeId, '__primary__:r1')
+  // The worker's row is removed while home's stays at that path: the main checkout, not home's row.
+  const workerGone = fixture()
+  const kept = reconcileView({ activeWorktreeId: 'k-feat', selected: { worktreeId: 'k-feat', path: '/r/one-feat', repoId: 'r1', serverId: 'w1' }, activeTerminal: {} }, projectV2(workerGone))
+  assert.deepEqual(kept.selected, { worktreeId: 'w-main', path: '/r/one', repoId: 'r1' })
+  // A worker's row still listed keeps its server on the selection; its id gone, the hint finds its own server's row.
+  const listed = reconcileView({ activeWorktreeId: 'k-feat', selected: { worktreeId: 'k-feat', path: '/r/one-feat', repoId: 'r1' }, activeTerminal: {} }, projectV2(withTwin()))
+  assert.deepEqual(listed.selected, { worktreeId: 'k-feat', path: '/r/one-feat', repoId: 'r1', serverId: 'w1' })
+  const again = reconcileView({ activeWorktreeId: 'old', selected: { worktreeId: 'old', path: '/r/one-feat', repoId: 'r1', serverId: 'w1' }, activeTerminal: {} }, projectV2(withTwin()))
+  assert.deepEqual(again.selected, { worktreeId: 'k-feat', path: '/r/one-feat', repoId: 'r1', serverId: 'w1' })
+  assert.equal(again.activeWorktreeId, 'k-feat')
 })
 
 test('reconcileView falls back to the first main checkout and fixes active tabs', () => {

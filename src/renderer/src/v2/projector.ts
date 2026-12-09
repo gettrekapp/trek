@@ -504,9 +504,8 @@ export interface ViewState {
 
 /**
  * Keeps the selection (by worktree id) and each worktree's active tab where they still exist.
- * A gone selection is found again by its path hint (home's row first), else falls back to its repository's main checkout (else the
- * first repository's), a gone
- * tab to the worktree's last one. The selection and
+ * A gone selection is found again by its path hint on its own server, else falls back to its repository's main
+ * checkout (else the first repository's), a gone tab to the worktree's last one. The selection and
  * the active-tab map keep their objects when nothing about them changed, so
  * selectors do not re-render on every patch.
  */
@@ -527,20 +526,33 @@ export function reconcileView(prev: ViewState, projection: Pick<V2Projection, 's
   if (sel && legacyId !== undefined && ref) {
     const row = rows.find((w) => w.worktreeId === ref.worktreeId)
     const path = row ? row.path : sel.path
-    const next: SelectedWorktree = { worktreeId: ref.worktreeId, ...(path !== undefined ? { path } : {}), repoId: ref.repoId }
-    const same = sel.worktreeId === next.worktreeId && sel.repoId === next.repoId && sel.path === next.path
+    const serverId = row ? row.worker?.id : sel.serverId
+    const next: SelectedWorktree = {
+      worktreeId: ref.worktreeId,
+      ...(path !== undefined ? { path } : {}),
+      repoId: ref.repoId,
+      ...(serverId !== undefined ? { serverId } : {})
+    }
+    const same = sel.worktreeId === next.worktreeId && sel.repoId === next.repoId && sel.path === next.path && sel.serverId === next.serverId
     return { activeWorktreeId: legacyId, selected: same ? sel : next, activeTerminal }
   }
-  // The id is gone: its path hint names the row again (a re-imported project), in the same repository, home's row when
-  // several share the path. It runs before the fallback below, so a worker row at a removed home row's path is picked,
-  // as the old path-keyed selection did.
-  const at = sel?.path !== undefined ? rows.filter((w) => w.path === sel.path && (sel.repoId === undefined || w.repoId === sel.repoId)) : []
-  const again = at.find((w) => !w.worker) ?? at[0]
+  // The id is gone: its path hint names the row again (a re-imported project), in the same repository and on the same
+  // server (home's when the selection has no server). Never another server's row at that path: a home worktree removed
+  // while a worker has a twin at its path falls back to the main checkout below, not to the twin.
+  const again =
+    sel?.path !== undefined
+      ? rows.find((w) => w.path === sel.path && (sel.repoId === undefined || w.repoId === sel.repoId) && w.worker?.id === sel.serverId)
+      : undefined
   const againLegacy = again ? ids.legacyByWorktree[again.worktreeId] : undefined
   if (again && againLegacy !== undefined) {
     return {
       activeWorktreeId: againLegacy,
-      selected: { worktreeId: again.worktreeId, path: again.path, ...(again.repoId !== undefined ? { repoId: again.repoId } : {}) },
+      selected: {
+        worktreeId: again.worktreeId,
+        path: again.path,
+        ...(again.repoId !== undefined ? { repoId: again.repoId } : {}),
+        ...(again.worker ? { serverId: again.worker.id } : {})
+      },
       activeTerminal
     }
   }
