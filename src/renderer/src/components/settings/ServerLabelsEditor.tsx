@@ -29,7 +29,9 @@ export function ServerLabelsEditor({ labels, editable, note, setTags, detect, on
     setBusy(kind)
     setError(null)
     try {
-      onChanged?.(await call())
+      // Not `onChanged?.(await call())`: without onChanged (a worker's row) that would skip the call itself.
+      const next = await call()
+      onChanged?.(next)
     } catch (err) {
       setError(errorText(err))
     } finally {
