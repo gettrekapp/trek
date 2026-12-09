@@ -504,6 +504,25 @@ export class WorkerHub {
     return this.forward(projectId!, route.workerId, method, p)
   }
 
+  /** No connection behind a server-side call: a pty relay never comes this way */
+  private static readonly NO_SINK: PtyRelaySink = { send() {}, bufferedAmount: () => 0 }
+
+  /**
+   * 2c-1: `route` for the server's own callers (the workflow env, MCP tools): the same forwarding, placement and
+   * refusals, no pty relay (a `pty.*` call is undefined: home's handler answers it).
+   */
+  routeInternal(method: string, params: unknown): Promise<Outcome> | Outcome | undefined {
+    if (method.startsWith('pty.')) return undefined
+    return this.route(method, params, WorkerHub.NO_SINK)
+  }
+
+  /** 2c-1: whether a project's worker is linked and connected now */
+  workerState(projectId: string, workerId: string): 'online' | 'offline' | 'gone' {
+    const link = this.link(projectId, workerId)
+    if (!link) return 'gone'
+    return link.view().offline ? 'offline' : 'online'
+  }
+
   /** A `pty.*` call for a worker pty, through its link's relay (`sink`: the calling connection). */
   private async ptyCall(method: string, route: { workerId: string; ptyId: string }, p: Record<string, unknown>, sink: PtyRelaySink): Promise<Outcome> {
     const link = [...this.byIndex.values()].find((l) => l.entry.id === route.workerId)

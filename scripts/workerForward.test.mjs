@@ -571,3 +571,20 @@ test("homeCreateAnswer: a create with requires (Auto) that home answered says se
   assert.deepEqual(homeCreateAnswer('worktree.create', { requires: ['linux'] }, false, ok), { ok: true, result: { worktreeId: 'w', server: 'home' } })
   assert.deepEqual(homeCreateAnswer('worktree.create', { requires: [] }, false, ok), ok)
 })
+
+test('routeInternal (2c-1): a server-side call is forwarded like a wire call; pty.* and home ids are undefined', async () => {
+  const s = setup()
+  assert.equal(s.workers.routeInternal('session.rename', { projectId: s.projectId, sessionId: 'hs', title: 'x' }), undefined)
+  assert.equal(s.workers.routeInternal('pty.write', { projectId: s.projectId, ptyId: 'w1:p1', data: 'x' }), undefined)
+  const out = await s.workers.routeInternal('session.rename', { projectId: s.projectId, sessionId: 'ks', title: 'x' })
+  assert.equal(out.ok, true)
+  assert.equal(s.link.calls.at(-1).method, 'session.rename')
+})
+
+test('workerState (2c-1): online, offline while the link is down, gone for no such worker', () => {
+  const s = setup()
+  assert.equal(s.workers.workerState(s.projectId, s.workerId), 'online')
+  s.link.status = { ...s.link.status, state: 'offline' }
+  assert.equal(s.workers.workerState(s.projectId, s.workerId), 'offline')
+  assert.equal(s.workers.workerState(s.projectId, 'nope'), 'gone')
+})
