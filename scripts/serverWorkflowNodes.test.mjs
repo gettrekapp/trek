@@ -746,10 +746,8 @@ const onWorker = { ...project, repositories: [{ ...project.repositories[0], work
 const workerSubject = { repositoryId: 'r1', worktreeId: 'kw' }
 const workerCtx = (node, env) => ({ ...ctxOf(node, env), project: onWorker, run: { ...ctxOf(node, env).run, subject: workerSubject } })
 
-test('2c-1: Start/Stop stack, Promote, Return fail on a worker worktree, naming it, and do nothing', async () => {
+test('2c-1: Promote, Return fail on a worker worktree, naming it, and do nothing (2c-2b: stacks run there, serverWorkflowWorkerStacks)', async () => {
   const cases = [
-    ['action.startStack', 'Start stack', {}],
-    ['action.stopStack', 'Stop stack', {}],
     ['action.promote', 'Promote', {}],
     ['action.returnFromPrimary', 'Return from primary', {}]
   ]

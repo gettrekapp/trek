@@ -260,9 +260,10 @@ export interface PrimaryQueue {
 export interface StackSlots {
   /**
    * Takes this run's turn at the project's stack slots, as PrimaryQueue.claim: true when no other run is taking it now
-   * and no run waiting for a slot is ahead. Held until release(), or until the step ends (the engine releases it then)
+   * and no run waiting for a slot is ahead. Held until release(), or until the step ends (the engine releases it then).
+   * 2c-2b: `server`, the worker whose slots (absent: home's); each server has its own queue
    */
-  claim(queuedAt: number): boolean
+  claim(queuedAt: number, server?: string): boolean
   /**
    * stack.up begins now: called after the step's last abort check and right before record() and stack.up. The step records
    * `stackStartingAt` (stored), so a cancel from here keeps the turn until the step returns, and a restart from here
@@ -271,10 +272,10 @@ export interface StackSlots {
   starting(): void
   /** Stores the stack on the run (stored at once), before stack.up: stack.sh down runs for it when the run ends */
   record(stack: RunStack): void
-  /** stack.up returned (or threw): the turn is over and the next run in line may look */
-  release(): void
-  /** Stop stack: the run no longer stops this worktree's stack when it ends; the project's slot queue looks again */
-  forget(worktreeId: string): void
+  /** stack.up returned (or threw): the turn at `server`'s slots (absent: home's) is over and the next run in line may look */
+  release(server?: string): void
+  /** Stop stack: the run no longer stops this worktree's stack when it ends; `server`'s slot queue (absent: home's) looks again */
+  forget(worktreeId: string, server?: string): void
 }
 
 export interface NodeRunContext {
@@ -1101,12 +1102,16 @@ async function untilRunning(ctx: NodeRunContext, worktreeId: string, limit: numb
   }
 }
 
-/** Stack slots: the run's worktree and its branch (for the run's note), for the stack steps */
-function stackWorktree(ctx: NodeRunContext): { worktreeId: string; branch: string } {
-  refuseOnWorker(ctx)
+/** Stack slots: the run's worktree, its branch (for the run's note) and its worker (2c-2b: absent on home), for the stack steps */
+function stackWorktree(ctx: NodeRunContext): { worktreeId: string; branch: string; server?: StepServer } {
   const found = subjectWorktree(ctx.project, ctx.run.subject)
   if (!found) throw new StepError("this run's worktree is gone")
-  return { worktreeId: found.worktree.id, branch: found.worktree.branch ?? found.worktree.name }
+  const server = found.worktree.server ? { id: found.worktree.server.id, name: found.worktree.server.name } : undefined
+  // 2c-2b: a worker known to be down gets nothing sent at the step's start; a step woken from its queue was in line, and
+  // keeps its place (its calls fail while the worker is down)
+  const problem = ctx.woken ? undefined : workerProblem(ctx.env, ctx.project.id, server)
+  if (problem) throw new StepError(problem)
+  return { worktreeId: found.worktree.id, branch: found.worktree.branch ?? found.worktree.name, ...(server ? { server } : {}) }
 }
 
 /**
@@ -1119,7 +1124,9 @@ function stackWorktree(ctx: NodeRunContext): { worktreeId: string; branch: strin
 const startStack: NodeHandler = {
   run: async (ctx) => {
     const c = ctx.node.config
-    const { worktreeId, branch } = stackWorktree(ctx)
+    const { worktreeId, branch, server } = stackWorktree(ctx)
+    // 2c-2b: the step's record names the worker (StepRecord.server), waiting or done
+    const at = server ? { server } : {}
     const status = await stackStatusOf(ctx, worktreeId)
     if (!status.available) throw new StepError('the worktree has no docker/stack/stack.sh')
     const state = stackState(status)
@@ -1133,23 +1140,24 @@ const startStack: NodeHandler = {
       const step = ctx.run.steps?.at(-1)
       const queuedAt = ctx.woken?.queuedAt ?? (step?.nodeId === ctx.node.id ? step.startedAt : undefined) ?? ctx.env.now()
       const timeoutAt = ctx.woken?.timeoutAt ?? queuedAt + minutes(c.timeoutMinutes, 60) * 60_000
-      const wait: NodeResult = { wait: { kind: 'stackSlot', queuedAt, timeoutAt }, inputs }
+      const wait: NodeResult = { wait: { kind: 'stackSlot', queuedAt, timeoutAt, ...(server ? { server: server.id } : {}) }, inputs, ...at }
       // Still stopping: the step waits in line without taking a turn; its stop ending (the run-end stop's look, or the
       // poll) runs it again
       if (state === 'stopping') return wait
-      if (!ctx.stacks.claim(queuedAt)) return wait
-      // A look that fails is "no slot": the step waits (the queue's own looks log the failure)
-      const usage = (await ctx.env.call(ctx.project.id, 'stack.usage', {}, reasonOf(ctx)).catch(() => null)) as StackUsage | null
+      if (!ctx.stacks.claim(queuedAt, server?.id)) return wait
+      // A look that fails is "no slot": the step waits (the queue's own looks log the failure). 2c-2b: the worker's own
+      // stacks, against home's limit
+      const usage = (await ctx.env.call(ctx.project.id, 'stack.usage', server ? { server: server.id } : {}, reasonOf(ctx)).catch(() => null)) as StackUsage | null
       if (!usage || !stackSlotFree(usage)) return wait
       // Cancelled while it looked: nothing was started. Nothing may come between this check and the stack.up's start
       ctx.signal?.throwIfAborted()
       ctx.stacks.starting()
-      if (c.keepRunning !== true) ctx.stacks.record({ worktreeId, branch, at: ctx.env.now() })
+      if (c.keepRunning !== true) ctx.stacks.record({ worktreeId, branch, at: ctx.env.now(), ...at })
       try {
         await ctx.env.call(ctx.project.id, 'stack.up', { worktreeId, starter }, reasonOf(ctx))
       } finally {
         // The stack counts as starting now: the next run in line may look
-        ctx.stacks.release()
+        ctx.stacks.release(server?.id)
       }
     }
     const final = c.waitUntilRunning === false ? await stackStatusOf(ctx, worktreeId) : await untilRunning(ctx, worktreeId, minutes(c.runningTimeoutMinutes, 30), started)
@@ -1157,7 +1165,7 @@ const startStack: NodeHandler = {
     if (started && stackState(final) === 'stopped') {
       throw new StepError("the stack stopped before it was running: see its log (the worktree's Stack tab, or read_stack_log)", stackOutputs(final, started))
     }
-    return { port: 'next', inputs, outputs: stackOutputs(final, started) }
+    return { port: 'next', inputs, outputs: stackOutputs(final, started), ...at }
   },
   // The engine wakes a waiting Start stack by running it again (above); only its time limit resumes it
   resume: (ctx, event) => {
@@ -1175,7 +1183,7 @@ const startStack: NodeHandler = {
  */
 const stopStack: NodeHandler = {
   run: async (ctx) => {
-    const { worktreeId } = stackWorktree(ctx)
+    const { worktreeId, server } = stackWorktree(ctx)
     const status = await stackStatusOf(ctx, worktreeId)
     if (!status.available) throw new StepError('the worktree has no docker/stack/stack.sh')
     const state = stackState(status)
@@ -1185,8 +1193,8 @@ const stopStack: NodeHandler = {
       const code = await ctx.env.call(ctx.project.id, 'stack.down', { worktreeId }, reasonOf(ctx))
       if (code !== 0) throw new StepError(`stack.sh down exited with code ${String(code)}: see the stack's log`, { wasRunning })
     }
-    ctx.stacks?.forget(worktreeId)
-    return { port: 'next', inputs: { worktreeId }, outputs: { wasRunning } }
+    ctx.stacks?.forget(worktreeId, server?.id)
+    return { port: 'next', inputs: { worktreeId }, outputs: { wasRunning }, ...(server ? { server } : {}) }
   }
 }
 
@@ -1358,14 +1366,25 @@ function workerNamed(ctx: NodeRunContext, id: string): StepServer | undefined {
 }
 
 /**
+ * 2c-2b: why a step that acts on a worker can't start now: "<name> is offline", "<name> is no longer attached to this
+ * project", or undefined (home's row, or the worker is online; an env without workerState can't tell: undefined)
+ */
+export function workerProblem(env: WorkflowEnv, projectId: string, server: StepServer | undefined): string | undefined {
+  if (!server) return undefined
+  const state = env.workerState?.(projectId, server.id)
+  if (state === 'offline') return `${server.name} is offline`
+  if (state === 'gone') return `${server.name} is no longer attached to this project`
+  return undefined
+}
+
+/**
  * 2c-2a: Run command on a worker's worktree runs there (env.workerShell). A worker known to be down gets nothing sent;
  * any failure of the call is the step's, with its message
  */
 async function shellOnWorker(ctx: NodeRunContext, worktreeId: string, server: StepServer, command: string, timeoutMs: number, env: Record<string, string>): Promise<ShellOutcome> {
   if (!ctx.env.workerShell) throw new StepError(`this server can't run commands on ${server.name}`)
-  const state = ctx.env.workerState?.(ctx.project.id, server.id)
-  if (state === 'offline') throw new StepError(`${server.name} is offline`)
-  if (state === 'gone') throw new StepError(`${server.name} is no longer attached to this project`)
+  const problem = workerProblem(ctx.env, ctx.project.id, server)
+  if (problem) throw new StepError(problem)
   try {
     return await ctx.env.workerShell({ projectId: ctx.project.id, worktreeId, workerName: server.name, command, timeoutMs, env, ...(ctx.signal ? { signal: ctx.signal } : {}) })
   } catch (err) {

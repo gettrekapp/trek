@@ -222,7 +222,7 @@ export const workflowHandlers: Record<string, Handler> = {
       const position = queuePosition(run, runs.active())
       if (position !== undefined) wait.position = position
       if (wait.kind === 'stackSlot') {
-        const usage = e.stackUsage(projectId)
+        const usage = e.stackUsage(projectId, wait.server)
         if (usage) Object.assign(wait, { running: usage.running, max: usage.max })
       }
     }
