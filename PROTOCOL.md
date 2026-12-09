@@ -467,7 +467,14 @@ drops that repository's `worktreeOrder` entries. `settings.worktreeOrder` entrie
 (written by clients since the same-path follow-up) or legacy `<repoId> <path>`. A client reads both: a path entry
 names the row at that path, home's when several share it. It writes the id form, and a desktop window writes a list
 with path entries back once in that form. `worktree.remove`, a move's cleanup and a promote drop a worktree's entries
-in both forms. On a server with
+in both forms. Entries a client can't match now are kept as they are, in their places (an id or a path of a worker's row
+while that worker isn't connected), with one exception: in a project with no worker attached every row is home's and
+listed, so a desktop window leaves out, when it writes the order (the write-back or a drag), each id entry no row of its
+repository has (a removed worktree's, which a server older than the same-path follow-up leaves). With a worker attached
+an unknown id may be that worker's row, so it stays. A desktop older than the follow-up reads only path entries and
+writes the path form: with both on one project, each drag on one rewrites the list in its form and the other migrates or
+ignores it, so the order may flip between forms and an older window's rows fall back to the default order until its next
+drag. This is harmless: no row is lost or misplaced on the server. On a server with
 `worktreeTeardown` it is also refused (`BAD_REQUEST`, with the reason) while a
 teardown participant says so: the `env` plugin's (on in the project or not, plugins E3), while a Colima VM of one of its
 worktrees runs. `repo.listBranches` fails with

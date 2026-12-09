@@ -334,8 +334,10 @@ test("the write-back: a shared path's legacy entry goes to home's row, even with
   assert.deepEqual(orderWriteBack, ['r1 id:w-main'])
 })
 
+const withWorker = (p) => ({ ...p, workers: [{ id: 'k1', url: 'ws://k', name: 'Box', accepting: true }] })
+
 test('the write-back keeps, unchanged, every entry it cannot match (a worker not connected yet), in its place', () => {
-  const p = fixture()
+  const p = withWorker(fixture())
   p.settings.worktreeOrder = ['r1 /worker/only', 'r1 /r/one-feat', 'r1 id:k-later', 'nospace', 'r9 /r/one', 'r1 /r/one']
   const { slice, orderMigrated, orderWriteBack } = projectV2(p)
   assert.equal(orderMigrated, true)
@@ -343,16 +345,41 @@ test('the write-back keeps, unchanged, every entry it cannot match (a worker not
   // The Sidebar ranks only what maps; an id entry for a row not listed now ranks nothing.
   assert.deepEqual(slice.project.worktreeOrder, ['id:w-feat', 'id:k-later', 'id:w-main'])
   // A path entry that maps to a row already placed by an id entry is not written twice.
-  const dup = fixture()
+  const dup = withWorker(fixture())
   dup.settings.worktreeOrder = ['r1 id:w-feat', 'r1 /r/one-feat', 'r1 /gone']
   assert.deepEqual(projectV2(dup).orderWriteBack, ['r1 id:w-feat', 'r1 /gone'])
 })
 
-test("ids.serverOrder: the server's order for a drag to merge into, path entries that named rows in the id form, the rest as they are", () => {
+test("F4: with no worker attached, every row is home's: an id entry no row has is gone (written back and dragged without it); path entries are kept", () => {
   const p = fixture()
+  p.settings.worktreeOrder = ['r1 /worker/only', 'r1 /r/one-feat', 'r1 id:k-later', 'r9 id:gone', 'r1 id:w-main']
+  const { slice, orderWriteBack, ids } = projectV2(p)
+  assert.deepEqual(orderWriteBack, ['r1 /worker/only', 'r1 id:w-feat', 'r1 id:w-main'])
+  assert.deepEqual(ids.serverOrder, orderWriteBack, 'a drag merges into the pruned order')
+  assert.deepEqual(slice.project.worktreeOrder, ['id:w-feat', 'id:w-main'])
+  // Ids alone (nothing to migrate): no write-back of its own, but the drag's base is pruned
+  const only = fixture()
+  only.settings.worktreeOrder = ['r1 id:w-feat', 'r1 id:k-later']
+  const again = projectV2(only)
+  assert.equal(again.orderWriteBack, null)
+  assert.deepEqual(again.ids.serverOrder, ['r1 id:w-feat'])
+  // An empty workers list is no worker
+  const empty = { ...fixture(), workers: [] }
+  empty.settings.worktreeOrder = ['r1 id:k-later', 'r1 id:w-main']
+  assert.deepEqual(projectV2(empty).ids.serverOrder, ['r1 id:w-main'])
+})
+
+test('F4: legacyOrderKeys prunes unknown ids only when told every row is known', () => {
+  const p = fixture()
+  assert.deepEqual(legacyOrderKeys(['r1 id:x', 'r1 id:w-feat'], p.repositories).written, ['r1 id:x', 'r1 id:w-feat'])
+  assert.deepEqual(legacyOrderKeys(['r1 id:x', 'r1 id:w-feat'], p.repositories, { pruneUnknownIds: true }), { keys: ['id:w-feat'], migrated: false, written: ['r1 id:w-feat'] })
+})
+
+test("ids.serverOrder: the server's order for a drag to merge into, path entries that named rows in the id form, the rest as they are", () => {
+  const p = withWorker(fixture())
   p.settings.worktreeOrder = ['r1 /worker/only', 'r1 /r/one-feat', 'r1 id:k-later', 'r1 id:w-main']
   assert.deepEqual(projectV2(p).ids.serverOrder, ['r1 /worker/only', 'r1 id:w-feat', 'r1 id:k-later', 'r1 id:w-main'])
-  const ids = fixture()
+  const ids = withWorker(fixture())
   ids.settings.worktreeOrder = ['r1 id:w-feat', 'r1 id:k-later']
   assert.deepEqual(projectV2(ids).ids.serverOrder, ['r1 id:w-feat', 'r1 id:k-later'], 'not migrated: as it is')
   const bare = fixture()

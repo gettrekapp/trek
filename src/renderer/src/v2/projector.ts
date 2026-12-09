@@ -112,10 +112,13 @@ function legacyWorktreeId(repoId: string, worktree: Worktree): string {
  * home's path), as the order did before. `migrated`: some path entry named a row, so the list should be written back
  * in the id form. `written`: that list, in the server's form: each path entry that named a row as its id entry, and
  * every other entry kept as it is, in its place (one no row matches now may be a worker's that hasn't connected yet).
+ * F4: `pruneUnknownIds` (the project has no worker attached, so every row is home's and listed) leaves out each id
+ * entry no row of its repository has (a removed worktree's: an older home leaves them). Path entries are kept either way.
  */
 export function legacyOrderKeys(
   order: readonly string[] | undefined,
-  repositories: readonly V2Repository[]
+  repositories: readonly V2Repository[],
+  options: { pruneUnknownIds?: boolean } = {}
 ): { keys: string[]; migrated: boolean; written: string[] } {
   const keys: string[] = []
   const written: string[] = []
@@ -130,8 +133,10 @@ export function legacyOrderKeys(
   for (const entry of order ?? []) {
     const parsed = parseOrderKey(entry)
     let id: string | undefined
-    if (parsed && 'worktreeId' in parsed) id = parsed.worktreeId
-    else if (parsed) {
+    if (parsed && 'worktreeId' in parsed) {
+      id = parsed.worktreeId
+      if (options.pruneUnknownIds && !repositories.find((r) => r.id === parsed.repoId)?.worktrees.some((w) => w.id === id)) continue
+    } else if (parsed) {
       const rows = repositories.find((r) => r.id === parsed.repoId)?.worktrees.filter((w) => w.path === parsed.path) ?? []
       id = (rows.find((w) => !w.server) ?? rows[0])?.id
       if (id !== undefined) migrated = true
@@ -412,7 +417,8 @@ export function projectV2(project: Project, options: ProjectionOptions = {}): V2
   } = project.settings as Project['settings'] & { servers?: unknown; serverPaths?: unknown }
   void _servers
   void _serverPaths
-  const order = worktreeOrder ? legacyOrderKeys(worktreeOrder, project.repositories) : undefined
+  // F4: with no worker attached every row is home's, so an id entry no row has is stale; with one, it may be that worker's
+  const order = worktreeOrder ? legacyOrderKeys(worktreeOrder, project.repositories, { pruneUnknownIds: !project.workers?.length }) : undefined
   if (order) ids.serverOrder = order.written
   const file: ProjectFile = {
     ...settings,
