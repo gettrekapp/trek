@@ -11,6 +11,7 @@ import { SessionIndicator } from '../plugins/SessionIndicator'
 import { DecisionIcon } from './DecisionIcon'
 import { TerminalPane } from './TerminalPane'
 import { NewSessionMenu } from './NewSessionMenu'
+import { PluginTabButtons, PluginTabPanes, usePluginTabMenuItems, usePluginTabs, useShownPluginTab } from '../plugins/pluginTabs'
 import type { SessionType } from '../../../shared/types'
 
 // The key from when this was the Global Claude panel: a user's height survives the rename.
@@ -82,6 +83,14 @@ export function GlobalSessions({ readOnly = false }: Props): React.JSX.Element {
   const hasTabs = flags.count > 0
   const attention = flags.attention
   const status = attention ? 'attention' : shownId ? terminals[shownId]?.status : undefined
+  // The plugins' tabs beside the sessions (shell terminals); one shown is over the active session tab.
+  const pluginTabs = usePluginTabs(null)
+  const shownPluginTab = useShownPluginTab(GLOBAL_WORKTREE_ID, pluginTabs)
+  const selectPluginTab = (id: string): void => {
+    useAppStore.getState().setGlobalView('sessions')
+    useAppStore.getState().setPluginTab(GLOBAL_WORKTREE_ID, id)
+  }
+  const pluginMenuItems = usePluginTabMenuItems(null, selectPluginTab)
 
   // The active tab is a normal one: the one active is gone (or was a run tab), show the last tab.
   useEffect(() => {
@@ -89,6 +98,11 @@ export function GlobalSessions({ readOnly = false }: Props): React.JSX.Element {
     const ids = drawerTabs(order, terminals)
     const next = ids[ids.length - 1]
     if (next === undefined) return
+    if (useAppStore.getState().pluginTab[GLOBAL_WORKTREE_ID]) {
+      // A plugin tab is shown: the session tab under it changes, the row's choice does not (setActiveTerminal would clear it).
+      useAppStore.setState((s) => ({ activeTerminal: { ...s.activeTerminal, [GLOBAL_WORKTREE_ID]: next } }))
+      return
+    }
     useAppStore.getState().setActiveTerminal(GLOBAL_WORKTREE_ID, next)
     // As selectTab: the shown tab takes focus, which clears its attention; not from the
     // Automations page's run console, where the user may be typing.
@@ -177,7 +191,7 @@ export function GlobalSessions({ readOnly = false }: Props): React.JSX.Element {
           {tabIds.map((id) => {
             const meta = terminals[id]
             if (!meta) return null
-            const isActive = id === shownId && view !== 'bot'
+            const isActive = id === shownId && view !== 'bot' && !shownPluginTab
             return (
               <div
                 key={id}
@@ -228,11 +242,21 @@ export function GlobalSessions({ readOnly = false }: Props): React.JSX.Element {
               </div>
             )
           })}
+          <PluginTabButtons
+            tabs={pluginTabs}
+            shownId={view !== 'bot' ? shownPluginTab : null}
+            offline={offline}
+            tabClass="global-tab"
+            onSelect={selectPluginTab}
+          />
           <NewSessionMenu
             global={{ defaultLabel: globalLabel }}
-            disabled={offline || readOnly}
+            // While the MCP tools are down a plugin's tab (a shell) can still open; no session can.
+            disabled={offline || (readOnly && pluginMenuItems.length === 0)}
+            sessionsOff={readOnly ? NO_MCP : undefined}
             title={offline ? 'Server disconnected' : readOnly ? NO_MCP : 'New Global tab'}
             onStart={(sessionType) => newTab(sessionType)}
+            extraItems={offline ? undefined : pluginMenuItems}
           />
         </div>
         <div className="global-terminal" style={{ display: view !== 'bot' ? undefined : 'none' }}>
@@ -240,11 +264,12 @@ export function GlobalSessions({ readOnly = false }: Props): React.JSX.Element {
             <TerminalPane
               key={id}
               terminalId={id}
-              visible={open && view !== 'bot' && id === shownId}
+              visible={open && view !== 'bot' && id === shownId && !shownPluginTab}
               global
               readOnly={readOnly ? NO_MCP : undefined}
             />
           ))}
+          <PluginTabPanes tabs={pluginTabs} shownId={open && view !== 'bot' ? shownPluginTab : null} />
           {error && <div className="global-error">Couldn't start the session: {error}</div>}
         </div>
       </div>

@@ -2,9 +2,9 @@
 // buttons (select, rename, close), their panes and the + ▾ menu's items. pluginTabIds.ts decides; this renders.
 import { useEffect, useMemo, useReducer, useRef, useState } from 'react'
 import { useAppStore } from '../store'
-import { PluginScope, usePluginEntries, type PluginEntry } from './PluginHost'
+import { PluginScope, pluginEntriesNow, usePluginEntries, type PluginEntry } from './PluginHost'
 import { activeSlotEntries } from './slots.ts'
-import { collectPluginTabs, pluginTabId, shownPluginTabId, type CollectedPluginTab } from './pluginTabIds.ts'
+import { collectPluginTabs, pluginTabId, shownPluginTabId, splitPluginTabId, type CollectedPluginTab } from './pluginTabIds.ts'
 
 export type ShownPluginTab = CollectedPluginTab<PluginEntry>
 
@@ -72,6 +72,23 @@ export function useShownPluginTab(rowId: string | null, tabs: readonly ShownPlug
     }
   }, [rowId, chosen, shown])
   return shown
+}
+
+/**
+ * Closes a plugin tab by its id, outside React (⌘W on a row whose plugin tab is shown). False when no
+ * active plugin owns it: nothing happens then, the row's session is never closed in its place.
+ */
+export function closePluginTab(id: string): boolean {
+  const parts = splitPluginTabId(id)
+  if (!parts) return false
+  const entry = activeSlotEntries(pluginEntriesNow(), 'sessionTabs').find((e) => e.plugin.manifest.id === parts.pluginId)
+  if (!entry) return false
+  try {
+    entry.plugin.slots!.sessionTabs!.close(entry.host, parts.key)
+  } catch (err) {
+    console.error(`[plugin ${parts.pluginId}] its close failed`, err)
+  }
+  return true
 }
 
 export interface PluginTabMenuItem {

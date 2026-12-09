@@ -16,6 +16,7 @@ import { getBackend } from '../backend'
 import { PluginPanels, PluginWorktreeSide, PluginWorktreeSlot, usePluginPanels, useWorktreeSide } from '../plugins/WorktreeSlots'
 import { pluginWorktreeOf } from '../plugins/projectView'
 import { runDot as runMenuDot } from '../plugins/slots'
+import { PluginTabButtons, PluginTabPanes, usePluginTabMenuItems, usePluginTabs, useShownPluginTab } from '../plugins/pluginTabs'
 import { useFeatures } from '../useFeatures'
 import { branchLabel, splitBranch } from './Sidebar'
 import { SessionIndicator } from '../plugins/SessionIndicator'
@@ -237,6 +238,23 @@ export function WorktreeDetail({
   const pluginPanels = usePluginPanels(pluginWorktree)
   // The plugin column beside the terminal card, if one is open (S1b-1).
   const sideEntry = useWorktreeSide()
+  // The plugins' tabs in the session row (shell terminals): asked for by the server's worktree id, chosen in the
+  // store by the row's (the instance's) id. None until the window maps the worktree to the server's.
+  const rowId = (info && instanceForInfo(project, info)?.id) ?? null
+  const pluginTabPlace = rowId !== null && pluginWorktree?.id ? pluginWorktree.id : undefined
+  const pluginTabs = usePluginTabs(pluginTabPlace)
+  /** The plugin tab shown over the session tabs, if it still exists */
+  const shownPluginTab = useShownPluginTab(rowId, pluginTabs)
+  const pluginMenuItems = usePluginTabMenuItems(pluginTabPlace, (id) => {
+    if (rowId === null) return
+    setPanel('sessions')
+    useAppStore.getState().setPluginTab(rowId, id)
+  })
+  const selectPluginTab = (id: string): void => {
+    if (rowId === null) return
+    setPanel('sessions')
+    useAppStore.getState().setPluginTab(rowId, id)
+  }
   // A plugin's panel whose entry went (the plugin switched off, or it left this worktree out): back to the sessions.
   useEffect(() => {
     if (panel.startsWith('plugin:') && !pluginPanels.some((p) => p.panelId === panel)) setPanel('sessions')
@@ -866,7 +884,7 @@ export function WorktreeDetail({
           order.map((id) => {
             const meta = terminals[id]
             if (!meta) return null
-            const isActive = panel === 'sessions' && id === activeId
+            const isActive = panel === 'sessions' && id === activeId && !shownPluginTab
             const icon = meta.sessionTypeId
               ? project.sessionTypes?.find((t) => t.id === meta.sessionTypeId)?.icon
               : undefined
@@ -944,9 +962,19 @@ export function WorktreeDetail({
               </div>
             )
           })}
+        {instance && (
+          <PluginTabButtons
+            tabs={pluginTabs}
+            shownId={panel === 'sessions' ? shownPluginTab : null}
+            offline={offline}
+            tabClass="session-tab"
+            onSelect={selectPluginTab}
+          />
+        )}
         <NewSessionMenu
           title={offline ? 'Server disconnected' : missing ? 'The worktree is missing on the server' : 'New session (⌘T)'}
           disabled={offline || missing}
+          extraItems={offline || missing ? undefined : pluginMenuItems}
           onStart={(sessionType, llm) => {
             setPanel('sessions')
             void getBackend().sessions.start({ path: info.path }, sessionType, llm)
@@ -1004,10 +1032,11 @@ export function WorktreeDetail({
             <TerminalPane
               key={id}
               terminalId={id}
-              visible={panel === 'sessions' && id === activeId && !projectPage}
+              visible={panel === 'sessions' && id === activeId && !projectPage && !shownPluginTab}
             />
           ))}
-          {panel === 'sessions' && order.length === 0 && (
+          {instance && <PluginTabPanes tabs={pluginTabs} shownId={panel === 'sessions' && !projectPage ? shownPluginTab : null} />}
+          {panel === 'sessions' && order.length === 0 && !shownPluginTab && (
             <div className="no-session">
               {dormant.length > 0 && instance ? (
                 <>

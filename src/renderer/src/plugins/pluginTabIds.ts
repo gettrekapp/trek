@@ -64,3 +64,9 @@ export function withPluginTab(map: Readonly<Record<string, string>>, rowId: stri
   const { [rowId]: _old, ...rest } = map
   return id === null ? rest : { ...rest, [rowId]: id }
 }
+
+/** A plugin tab id's plugin and key (plugin ids hold no ':', keys may); null for one that isn't */
+export function splitPluginTabId(id: string): { pluginId: string; key: string } | null {
+  const at = id.indexOf(':')
+  return at > 0 && at < id.length - 1 ? { pluginId: id.slice(0, at), key: id.slice(at + 1) } : null
+}

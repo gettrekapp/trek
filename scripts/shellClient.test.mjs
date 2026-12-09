@@ -3,7 +3,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { sessionsInView } from '../src/renderer/src/v2/sessionSelect.ts'
-import { collectPluginTabs, shownPluginTabId, withPluginTab } from '../src/renderer/src/plugins/pluginTabIds.ts'
+import { collectPluginTabs, shownPluginTabId, splitPluginTabId, withPluginTab } from '../src/renderer/src/plugins/pluginTabIds.ts'
 
 const base = {
   serverWindow: { serverEntryId: 'box', projectId: 'p1' },
@@ -73,4 +73,12 @@ test('withPluginTab: sets or clears one row, the same object when nothing change
   assert.deepEqual(withPluginTab(two, 'w', null), { __global__: 'shell:g' }, "a session tab chosen in one row leaves the other's")
   assert.deepEqual(withPluginTab(two, 'w', 'shell:b'), { w: 'shell:b', __global__: 'shell:g' })
   assert.deepEqual(none, {}, 'never mutated')
+})
+
+test('splitPluginTabId: the plugin id up to the first colon, the key after it', () => {
+  assert.deepEqual(splitPluginTabId('shell:t1'), { pluginId: 'shell', key: 't1' })
+  assert.deepEqual(splitPluginTabId('shell:a:b'), { pluginId: 'shell', key: 'a:b' })
+  assert.equal(splitPluginTabId('shell'), null)
+  assert.equal(splitPluginTabId(':t1'), null)
+  assert.equal(splitPluginTabId('shell:'), null)
 })

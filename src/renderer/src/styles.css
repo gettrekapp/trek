@@ -2618,6 +2618,14 @@ body.resizing-col {
   flex: 0 0 auto;
 }
 
+/* A plugin tab's glyph (sessionTabs slot: a shell terminal's >_) */
+.plugin-tab-glyph {
+  flex: 0 0 auto;
+  font-family: var(--mono, ui-monospace, monospace);
+  font-size: 10px;
+  opacity: 0.7;
+}
+
 .skill-menu-item.session-type-menu-item {
   flex-direction: row;
   align-items: center;
