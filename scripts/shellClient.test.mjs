@@ -174,6 +174,26 @@ test('the client store reloads when the plugin may have changed (a reconnect); a
   assert.equal(store.get('a'), undefined)
 })
 
+test('watched again after nobody was (the plugin off in the project and back on), the store reloads; not on every subscribe', async () => {
+  const host = fakeClientHost([[term('a', 'w')], [term('a', 'w', { status: 'stopped', ptyId: undefined })]])
+  const store = createShellClientStore(host)
+  const off1 = store.subscribe(() => {})
+  const off2 = store.subscribe(() => {})
+  await store.ready()
+  assert.equal(host.requests.length, 1, 'the first subscribers ride the first list')
+  off1()
+  const off3 = store.subscribe(() => {})
+  await store.ready()
+  assert.equal(host.requests.length, 1, 'still watched: no reload')
+  off2()
+  off3()
+  assert.equal(store.get('a').status, 'running')
+  store.subscribe(() => {})
+  await store.ready()
+  assert.equal(host.requests.length, 2)
+  assert.equal(store.get('a').status, 'stopped', 'the stale record is replaced')
+})
+
 /** A host whose requests wait until the test resolves them, in any order */
 function manualHost() {
   const host = fakeClientHost([])

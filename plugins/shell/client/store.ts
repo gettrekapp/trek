@@ -1,5 +1,6 @@
 // A window's shell terminals (one store per plugin host): shell.list, reloaded on shell.changed and when the plugin's
-// state may have changed (a reconnect, the plugin turned on); tabs() per place, stable until the list changes.
+// state may have changed (a reconnect, the plugin turned on, watched again after nobody was); tabs() per place,
+// stable until the list changes.
 import type { ClientPluginHost, PluginTab } from '../../../src/shared/plugins/client.ts'
 import type { ShellChanged, ShellTerminal } from '../shared/terminals.ts'
 
@@ -25,6 +26,8 @@ export function createShellClientStore(host: HostPart): ShellClientStore {
   let list: ShellTerminal[] = []
   const tabsByPlace = new Map<string, readonly PluginTab[]>()
   const listeners = new Set<() => void>()
+  /** Every listener left (a window's rows stop watching while the plugin is off); the next subscribe reloads */
+  let unwatched = false
   const set = (next: ShellTerminal[]): void => {
     list = next
     tabsByPlace.clear()
@@ -75,9 +78,15 @@ export function createShellClientStore(host: HostPart): ShellClientStore {
       return tabs
     },
     subscribe: (listener) => {
+      // Watched again after nobody was (the plugin turned off in the project and back on: no event says so, and its
+      // shells were stopped meanwhile): the list may be stale.
+      if (unwatched) {
+        unwatched = false
+        void reload()
+      }
       listeners.add(listener)
       return () => {
-        listeners.delete(listener)
+        if (listeners.delete(listener) && listeners.size === 0) unwatched = true
       }
     },
     open: async (worktreeId) => {
