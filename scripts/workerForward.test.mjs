@@ -616,3 +616,8 @@ test('session.requestDecision (2c-1) is forwarded to a worker that has it; an ol
   assert.deepEqual([old.ok, old.error.code, old.error.message], [false, 'BAD_REQUEST', `${s.link.entry.name} needs an update to ask for decisions`])
   assert.deepEqual(classify('session.requestDecision', { projectId: 'hp', sessionId: 'ks', question: 'q' }, idx, byIndex), { kind: 'forward', workerId: 'k1' })
 })
+
+test('workflow.run (2c-1) naming a worker worktree is home\'s to answer, not refused', () => {
+  assert.equal(classify('workflow.run', { projectId: 'hp', workflowId: 'w', worktreeId: 'kw' }, idx, byIndex), undefined)
+  assert.deepEqual(classify('workflow.save', { projectId: 'hp', worktreeId: 'kw' }, idx, byIndex), { kind: 'refuse' }, 'other methods are still refused')
+})

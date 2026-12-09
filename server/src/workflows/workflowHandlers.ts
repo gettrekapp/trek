@@ -143,7 +143,9 @@ export const workflowHandlers: Record<string, Handler> = {
     const { engine: e } = engine(ctx)
     const projectId = requireString(p.projectId, 'projectId')
     const workflowId = requireString(p.workflowId, 'workflowId')
-    const project = ctx.projects.require(projectId)
+    ctx.projects.require(projectId)
+    // 2c-1: the subject may be a worker's row: found in the engine's combined view
+    const project = e.view(projectId)
     let subject: RunSubject | null = null
     if (p.worktreeId !== undefined && p.worktreeId !== null) {
       const worktreeId = requireString(p.worktreeId, 'worktreeId')

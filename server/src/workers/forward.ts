@@ -54,6 +54,12 @@ export function forwardTimeoutMs(method: string, params: Record<string, unknown>
 /** How long a forwarded call waits for home's mirror to reach the worker's response rev */
 export const REV_WAIT_MS = 10_000
 
+/**
+ * 2c-1: methods home answers even when they name a worker's worktree: a workflow run stays on home, and its steps
+ * reach the worker through the hub
+ */
+export const HOME_ANSWERED: ReadonlySet<string> = new Set(['workflow.run'])
+
 export type Route =
   | { kind: 'forward'; workerId: string }
   | { kind: 'pty'; workerId: string; ptyId: string }
@@ -75,6 +81,7 @@ export function classify(method: string, params: unknown, index: OwnershipIndex 
     return workerId ? { kind: 'pty', workerId, ptyId: decoded.ptyId } : { kind: 'missing' }
   }
   if (!index) return undefined
+  if (HOME_ANSWERED.has(method)) return undefined
   const owner =
     (typeof p.worktreeId === 'string' ? index.worktrees.get(p.worktreeId)?.workerId : undefined) ??
     (typeof p.sessionId === 'string' ? index.sessions.get(p.sessionId) : undefined)

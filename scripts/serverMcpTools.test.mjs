@@ -1529,14 +1529,14 @@ const ASK = {
 const NIGHTLY = { name: 'Nightly', nodes: [wfNode('t', 'trigger.schedule', { cron: '0 9 * * *', timeZone: 'UTC' }), wfNode('end', 'logic.end')], edges: [wfEdge('t', 'next', 'end')] }
 
 /** A tool caller over a real workflow engine on a fake env: no agents, no shell; a step's branch write is answered null */
-async function workflowSetup(t, opts = {}) {
+async function workflowSetup(t, { view, ...opts } = {}) {
   let clock = Date.UTC(2026, 11, 4, 9)
   const s = await toolSetup(t, {
     ...opts,
     workflows: ({ projects, history, dir }) => {
       const workflowRuns = new WorkflowRunStore(join(dir, 'workflow-runs'))
       const env = { now: () => (clock += 1000), call: async () => null, startSession: () => 's', sessionStatus: () => undefined, shell: async () => ({}) }
-      return { workflows: new WorkflowEngine({ projects, runs: workflowRuns, history, env }), workflowRuns }
+      return { workflows: new WorkflowEngine({ projects, runs: workflowRuns, history, env, ...(view ? { view: (pid) => view(pid, projects.require(pid)) } : {}) }), workflowRuns }
     }
   })
   /** Saves a workflow (on, no inputs, parallel unless given) through workflow.save; its id */
@@ -2349,4 +2349,11 @@ test('list_servers: workers from the merged view, with state, accepting, labels 
   const s = await toolSetup(t, { homeLabels: () => ({ detected: ['linux'], custom: [] }), mergedFrom: merged })
   const out = await s.call('list_servers', {})
   assert.deepEqual(out[1], { id: 'w1', name: 'B', state: 'offline', accepting: false, labels: { detected: ['macos'], custom: [] }, load: { runningAgents: 1, loadavg1: 0.5, cpus: 8 } })
+})
+
+test('run_workflow (2c-1): a worker worktree, by id or branch, starts a run on it', async (t) => {
+  const s = await workflowSetup(t, { mergedFrom: withWorkerSession, view: withWorkerSession })
+  const id = await s.save({ ...HAND })
+  const { runId } = await s.call('run_workflow', { workflow: id, worktreeId: 'feat/mac' })
+  assert.deepEqual(s.workflowRuns.get(s.projectId, runId).subject, { repositoryId: s.main.repoId, worktreeId: 'kw' })
 })

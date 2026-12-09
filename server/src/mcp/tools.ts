@@ -1810,7 +1810,7 @@ export function createToolCaller(deps: ToolDeps): (projectId: string) => ToolCal
         let worktreeId: string | undefined
         if (args.worktreeId !== undefined && args.worktreeId !== null) {
           if (typeof args.worktreeId !== 'string' || !args.worktreeId.trim()) throw bad('worktreeId must be a worktree id, path or branch')
-          worktreeId = resolveWorktree(project, args.worktreeId.trim()).worktree.id
+          worktreeId = resolveWorktree(deps.merged?.(projectId) ?? project, args.worktreeId.trim()).worktree.id
         }
         if (args.stepApproval !== undefined && args.stepApproval !== null && typeof args.stepApproval !== 'boolean') throw bad('stepApproval must be true or false')
         const { runId, status } = (await v2('workflow.run', {
