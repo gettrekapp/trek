@@ -181,3 +181,11 @@ test('boardFlowNodes: frames first (behind, dragged by the head), then notes; si
   assert.equal(boardFlowNodes(graph, false)[0].deletable, false)
   assert.deepEqual(boardFlowNodes({ nodes: [], edges: [] }, true), [])
 })
+
+test('runMarks (2c-1): a node\'s result line says where it ran, or that its worker is offline', () => {
+  const marks = runMarks({
+    snapshot: { inputs: [], nodes: graph.nodes, edges: graph.edges },
+    steps: [{ nodeId: 'ag', kind: 'action.startAgent', status: 'waiting', startedAt: 1, server: { id: 'wk1', name: 'mac-mini' }, offline: true }]
+  })
+  assert.equal(marks.result.get('ag'), 'mac-mini offline')
+})

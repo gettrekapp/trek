@@ -25,6 +25,7 @@ import {
   runInputsFrom,
   shownRunStatus,
   shownStepStatus,
+  stepServerText,
   startedByText,
   ticketScopeOf,
   ticketSearchFilter,
@@ -671,6 +672,8 @@ export interface StepSheet {
   times: string
   /** W5: "Read ticket at 09:12 · Read PR at 09:12"; null when the step read nothing */
   reads: string | null
+  /** 2c-1: "on mac-mini", "mac-mini offline", or '' on home */
+  server: string
   error: string | null
   inputs: StepField[]
   outputs: StepField[]
@@ -709,6 +712,7 @@ export function stepSheet(run: Pick<WorkflowRun, 'steps' | 'snapshot'> & Partial
     status: stepWords(status),
     times: s.endedAt !== undefined ? `${historyTime(s.startedAt)} – ${historyTime(s.endedAt)} · ${duration(s.startedAt, s.endedAt)}` : `Since ${historyTime(s.startedAt)}`,
     reads: readsText(s.reads, historyTime),
+    server: stepServerText(s),
     error: s.error ? s.error : null,
     inputs: fields(s.inputs),
     outputs: fields(s.outputs, s.kind === 'decide.request' ? REQUEST_ANSWER_OUTPUTS : NONE_HIDDEN),

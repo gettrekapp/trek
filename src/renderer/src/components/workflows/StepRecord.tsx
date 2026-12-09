@@ -188,6 +188,7 @@ export function StepRecord({ run, row: s, index, last, picked, reveal, first, on
             {s.findingsText ? ` · ${s.findingsText}` : ''}
             {s.fixed ? ` · ${s.fixed}` : ''}
           </span>
+          {s.server && <span className={`muted wf-step-server${s.server.endsWith(' offline') ? ' offline' : ''}`}>· {s.server}</span>}
         </summary>
         <div className="workflow-step-body">
           {(session !== null || agents.length > 0 || child !== null) && (

@@ -69,6 +69,7 @@ export function WorkflowStepSheet({ sheet, onClose, onOpenSession, onOpenRun }: 
               {sheet.times} · {sheet.nodeId}
             </Text>
             {sheet.reads ? <Text style={ui.muted}>{sheet.reads}</Text> : null}
+            {sheet.server !== '' ? <Text style={ui.muted}>{sheet.server}</Text> : null}
             {sheet.error ? (
               <Text style={ui.error} selectable>
                 {sheet.error}

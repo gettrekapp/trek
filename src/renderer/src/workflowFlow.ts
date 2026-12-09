@@ -8,6 +8,7 @@ import type { NodeGroup } from '../../shared/workflows/registry.ts'
 import { NODE_DEFS, isNodeKind, portsOf } from '../../shared/workflows/registry.ts'
 import { reachableSteps } from '../../shared/workflows/validate.ts'
 import { shownStepStatus } from '../../shared/workflows/runs.ts'
+import { stepServerText } from '../../shared/workflows/workerSteps.ts'
 import type { Graph } from './workflowGraph.ts'
 import { nodeSummary, type MissingRef } from './workflows.ts'
 
@@ -141,7 +142,8 @@ export function runMarks(run: Pick<WorkflowRun, 'snapshot' | 'steps'> & Partial<
   for (const [i, s] of run.steps.entries()) {
     status.set(s.nodeId, shownStepStatus(s, i === run.steps.length - 1 ? run.wait : undefined))
     runs.set(s.nodeId, (runs.get(s.nodeId) ?? 0) + 1)
-    const text = s.kind === 'decide.ask' ? decisionResult(s.outputs) : s.kind === 'decide.request' ? requestResult(s.outputs) : null
+    const own = s.kind === 'decide.ask' ? decisionResult(s.outputs) : s.kind === 'decide.request' ? requestResult(s.outputs) : null
+    const text = [own, stepServerText(s)].filter(Boolean).join(' · ') || null
     if (text !== null) result.set(s.nodeId, text)
     else result.delete(s.nodeId)
   }

@@ -70,7 +70,7 @@ test('stepRows: in the order they ran, labelled from the registry; values as tex
   }
   const rows = stepRows(run)
   assert.deepEqual(rows.map((r) => [r.nodeId, r.label, r.status]), [['trigger', 'Run by hand', 'succeeded'], ['build', 'Run command', 'failed'], ['agent', 'Start agent', 'running']], 'waiting on its own agent is running')
-  assert.deepEqual(rows[0], { nodeId: 'trigger', label: 'Run by hand', kind: 'trigger.manual', status: 'succeeded', startedAt: 1, endedAt: 1, port: 'next', inputs: [], outputs: [] })
+  assert.deepEqual(rows[0], { nodeId: 'trigger', label: 'Run by hand', kind: 'trigger.manual', status: 'succeeded', server: '', startedAt: 1, endedAt: 1, port: 'next', inputs: [], outputs: [] })
   assert.deepEqual(rows[1].outputs, [{ name: 'exitCode', text: '1', long: false }, { name: 'stdout', text: 'a\nb', long: true }, { name: 'stderr', text: '', long: true }])
   assert.equal(rows[1].error, 'exit code 1')
   assert.deepEqual(rows[2].inputs, [{ name: 'prompt', text: 'Fix it', long: false }, { name: 'wait', text: 'true', long: false }])
@@ -331,4 +331,11 @@ test("Run workflow links: a step's child run, a run's parent", () => {
   assert.equal(childRunOf({ kind: 'action.runWorkflow', inputs: { workflowId: 'w2' } }), null)
   assert.deepEqual(parentRunOf({ startedByRun: { runId: 'p1', nodeId: 'run1', workflowId: 'w1', workflowName: 'Triage' } }), { workflowId: 'w1', runId: 'p1', label: 'Open the Triage run that started it' })
   assert.equal(parentRunOf({}), null)
+})
+
+test('stepRows (2c-1): a step on a worker carries its server text', () => {
+  const run = { steps: [{ nodeId: 'ag', kind: 'action.startAgent', status: 'waiting', startedAt: 1, server: { id: 'wk1', name: 'mac-mini' }, offline: true }] }
+  assert.equal(stepRows(run)[0].server, 'mac-mini offline')
+  assert.equal(stepRows({ steps: [{ ...run.steps[0], offline: undefined }] })[0].server, 'on mac-mini')
+  assert.equal(stepRows({ steps: [{ ...run.steps[0], server: undefined, offline: undefined }] })[0].server, '')
 })

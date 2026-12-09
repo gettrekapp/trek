@@ -5,6 +5,7 @@ import type { DecisionRecord, RequestOption, RunStatus, RunSubject, StepRecord, 
 import { NODE_DEFS, isNodeKind, requestOptions } from '../../shared/workflows/registry.ts'
 import { mentionsJevFailure } from '../../shared/workflows/decide.ts'
 import { agentSessionsOf, shownStepStatus } from '../../shared/workflows/runs.ts'
+import { stepServerText } from '../../shared/workflows/workerSteps.ts'
 import { FINDING_STEPS, findingGroups, findingsAt, findingsCountText, fixedLabel, type FindingGroup } from '../../shared/workflows/findings.ts'
 import type { GitWorktreeInfo } from '../../shared/types'
 import { errorCode } from './v2/errors.ts'
@@ -84,6 +85,8 @@ export interface StepRow {
   /** Its node kind, as recorded */
   kind: string
   status: StepStatus
+  /** 2c-1: "on mac-mini", "mac-mini offline", or '' on home */
+  server: string
   startedAt: number
   endedAt?: number
   port?: string
@@ -145,6 +148,7 @@ export function stepRows(run: Pick<WorkflowRun, 'steps'> & Partial<Pick<Workflow
       kind: String(s.kind),
       // Waiting only on a decision or the main checkout; the run's wait belongs to its last step
       status: shownStepStatus(s, i === run.steps.length - 1 ? run.wait : undefined),
+      server: stepServerText(s),
       startedAt: s.startedAt,
       ...(s.endedAt !== undefined ? { endedAt: s.endedAt } : {}),
       ...(s.port ? { port: s.port } : {}),

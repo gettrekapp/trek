@@ -175,6 +175,8 @@ export function describeRun(project: Project, run: WorkflowRun) {
       ...(s.progress ? { progress: cutStrings(s.progress) } : {}),
       ...(s.error ? { error: cutText(s.error) } : {}),
       ...(s.sessionId ? { sessionId: s.sessionId } : {}),
+      ...(s.server ? { server: s.server.name } : {}),
+      ...(s.offline ? { offline: true } : {}),
       ...(s.answeredBy ? { answeredBy: { kind: s.answeredBy.kind, ...callerOf(s.answeredBy) } } : {}),
       ...(s.reads ? { reads: { ...(s.reads.ticket !== undefined ? { ticket: iso(s.reads.ticket) } : {}), ...(s.reads.pr !== undefined ? { pr: iso(s.reads.pr) } : {}) } } : {}),
       startedAt: iso(s.startedAt),

@@ -630,3 +630,11 @@ test('Run workflow: result text, the child run to open, and the parent run link'
   assert.deepEqual(runHeader(child, PROJECT, NOW).parent, { runId: 'p1', label: 'Open the Triage run' })
   assert.equal(runHeader(run, PROJECT, NOW).parent, null)
 })
+
+test('stepSheet (2c-1): the worker name or offline note', () => {
+  const step = { nodeId: 'ag', kind: 'action.startAgent', status: 'waiting', startedAt: 1, server: { id: 'wk1', name: 'mac-mini' } }
+  const sheet = (s) => stepSheet({ steps: [s], snapshot: { inputs: [], nodes: [], edges: [] } }, 0)
+  assert.equal(sheet(step).server, 'on mac-mini')
+  assert.equal(sheet({ ...step, offline: true }).server, 'mac-mini offline')
+  assert.equal(sheet({ ...step, server: undefined }).server, '')
+})

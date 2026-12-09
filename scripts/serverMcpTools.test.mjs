@@ -1661,6 +1661,13 @@ const storedRun = (projectId, id, steps, extra = {}) => ({
   status: 'succeeded', steps, startedAt: 1000, updatedAt: 2000, endedAt: 2000, ...extra
 })
 
+test('get_workflow_run (2c-1): a step on a worker says which, and that it is offline', async (t) => {
+  const s = await workflowSetup(t)
+  s.workflowRuns.save(storedRun(s.projectId, 'r9', [{ nodeId: 'a', kind: 'action.startAgent', status: 'waiting', sessionId: 'k1', server: { id: 'wk1', name: 'mac-mini' }, offline: true, startedAt: 1000 }], { status: 'waiting', endedAt: undefined }))
+  const out = await s.call('get_workflow_run', { runId: 'r9' })
+  assert.deepEqual([out.steps[0].server, out.steps[0].offline], ['mac-mini', true])
+})
+
 test('get_workflow_run: a step that read its ticket or PR says when, as ISO times (W5)', async (t) => {
   const s = await workflowSetup(t)
   const steps = [
