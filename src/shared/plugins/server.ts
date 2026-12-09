@@ -264,6 +264,37 @@ export interface WorktreeLifecycle {
   beforeRepoRemove?(ctx: PluginCallContext, repo: PluginRepo): Promise<string | null | undefined>
 }
 
+/** A plugin's pty (shell terminals): where and what it runs. Core picks the cwd: the worktree's path, or the Global cwd for null. */
+export interface PluginPtyStart {
+  /** null: the project's Global directory (its first repository's main checkout) */
+  worktreeId: string | null
+  /** An absolute path or a bare name on the server's PATH */
+  file: string
+  args: string[]
+  cols: number
+  rows: number
+  /** Added to the env core builds (the server's, without any TREK_* variable); TREK_* names here are dropped */
+  env?: Record<string, string>
+}
+
+/** How a plugin pty ended: its process exited by itself, or core (or the plugin) killed it */
+export type PluginPtyEnd = { exitCode: number } | { killed: true }
+
+/**
+ * Ptys a built-in plugin owns (shell terminals). They are no session's: no MCP tool, workflow, history,
+ * activity event or agent sees them. A client attaches with the ptyId through pty.attach.
+ * Core kills them when their worktree unloads, their repository or project goes, the Global directory
+ * changes, or the plugin is turned off in the project. `onEnd` is then called with `{ killed: true }`.
+ */
+export interface PluginTerminals {
+  /** Starts one; returns its ptyId. Throws as session.start would (CAPACITY, IN_USE, PATH_DENIED, NOT_FOUND, BAD_REQUEST); BAD_REQUEST where the plugin is off. Loads an unloaded worktree first. */
+  spawn(projectId: string, start: PluginPtyStart, onEnd: (end: PluginPtyEnd) => void): string
+  /** Kills one of this plugin's ptys (onEnd gets `{ killed: true }`); anything else is a no-op */
+  kill(ptyId: string): void
+  /** Whether it is one of this plugin's live ptys */
+  has(ptyId: string): boolean
+}
+
 export interface ServerPluginHost {
   readonly id: string
   /** A name its manifest lists in `secrets`; any other throws */

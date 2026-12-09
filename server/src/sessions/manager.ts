@@ -18,7 +18,7 @@ import type { TopicHub } from '../topicHub.ts'
 import { checkExpected, isRecord, requireBoolean, requireName, requireString } from '../validate.ts'
 import type { McpAccess } from '../mcp/access.ts'
 import { AgentUsageService } from './agentUsage.ts'
-import { agentLaunch, sessionEnv, sessionProcess } from './launch.ts'
+import { agentLaunch, plainShellEnv, sessionEnv, sessionProcess } from './launch.ts'
 import { MAX_COLS, MAX_PTY_WRITE, MAX_QUEUE_ENTRY, MAX_QUEUE_LENGTH, MAX_ROWS, MAX_SESSIONS_PER_PROJECT, checkQuestion, checkQueue, checkTitle } from './limits.ts'
 import { findSession, findWorktree, sessionList } from './locate.ts'
 import {
@@ -36,6 +36,7 @@ import { TerminalHost, type PtySpawner } from './terminalHost.ts'
 import { commandBinary, CommandProbe, platformCommandExists } from './agents.ts'
 import type { AgentUsageEntry, ServerAgents } from '../../../src/shared/protocolV2'
 import type { ActivityEvent, ActivitySessionType, SessionCause } from '../../../src/shared/plugins/activity.ts'
+import type { PluginPtyEnd, PluginPtyStart } from '../../../src/shared/plugins/server.ts'
 
 export const LOAD_COLS = 120
 export const LOAD_ROWS = 32
@@ -148,6 +149,19 @@ interface Owner {
   repoId?: string
 }
 
+/** A plugin's pty (shell terminals): no session's; core kills it with its worktree, repository, project or Global directory */
+export interface PluginPtyOwner {
+  pluginId: string
+  projectId: string
+  /** Unset for a Global one */
+  repoId?: string
+  /** null: Global */
+  worktreeId: string | null
+}
+interface PluginPty extends PluginPtyOwner {
+  onEnd: (end: PluginPtyEnd) => void
+}
+
 /** What a change did to one session, for the activity feed */
 interface SessionChange {
   projectId: string
@@ -214,6 +228,8 @@ export class SessionManager {
   private readonly schedule: NonNullable<SessionManagerDeps['schedule']>
   /** ptyId → the session it runs */
   private readonly owners = new Map<string, Owner>()
+  /** Plugin ptys by ptyId (shell terminals): never in `owners`, so no status, activity or session sees them */
+  private readonly pluginPtys = new Map<string, PluginPty>()
   /** sessionId → its pending session-id discovery (an agent with the discoverSessionId hook: Codex's) */
   private readonly pending = new Map<string, PendingDiscovery>()
   /** folder → its poll loop, while it has pending sessions */
@@ -737,6 +753,7 @@ export class SessionManager {
       this.stopDiscovery(session.id)
       this.killSession(session)
     }
+    this.killPluginPtys((p) => p.projectId === project.id && p.worktreeId === worktree.id)
     const changes: SessionChange[] = []
     this.deps.projects.apply(
       project.id,
@@ -788,6 +805,66 @@ export class SessionManager {
     }
     for (const c of changes) this.reportChange(c, 'other', 'dismissed')
     this.publishAttention()
+  }
+
+  /**
+   * Starts a plugin's pty (host.terminals.spawn): in the worktree (loaded first, as session.start does) or the
+   * Global directory, with plainShellEnv as its whole env. Counts against maxSessions. Returns its ptyId.
+   */
+  spawnPluginPty(pluginId: string, projectId: string, start: PluginPtyStart, onEnd: (end: PluginPtyEnd) => void): string {
+    this.assertRunning()
+    this.assertCapacity()
+    const project = this.deps.projects.require(projectId)
+    let cwd: string
+    let repoId: string | undefined
+    if (start.worktreeId === null) {
+      cwd = this.globalCwd(project)
+      this.deps.store.guard.check(cwd)
+      if (this.blocked.has(real(cwd))) throw codedError('IN_USE', `${cwd} is being removed`)
+    } else {
+      const worktree = this.usableWorktree(project, start.worktreeId)
+      repoId = findWorktree(project, worktree.id).repo.id
+      if (!worktree.loaded) {
+        this.loadWorktree({ projectId, worktreeId: worktree.id })
+        // Loading resumed the worktree's sessions, which may have taken the last slots
+        this.assertCapacity()
+      }
+      cwd = worktree.path
+    }
+    const ptyId = this.newId()
+    this.terminals.spawn(ptyId, {
+      file: start.file,
+      args: start.args,
+      cwd,
+      env: plainShellEnv(process.env, start.env ?? {}),
+      cols: start.cols,
+      rows: start.rows,
+      replaceEnv: true
+    })
+    this.pluginPtys.set(ptyId, { pluginId, projectId, repoId, worktreeId: start.worktreeId, onEnd })
+    return ptyId
+  }
+
+  /** Whether `ptyId` is this plugin's live pty */
+  hasPluginPty(pluginId: string, ptyId: string): boolean {
+    return this.pluginPtys.get(ptyId)?.pluginId === pluginId && this.terminals.has(ptyId)
+  }
+
+  /** Kills this plugin's pty; another's, or an unknown id, is left alone */
+  killPluginPty(pluginId: string, ptyId: string): void {
+    const pty = this.pluginPtys.get(ptyId)
+    if (pty?.pluginId !== pluginId) return
+    this.killPluginPtys((p) => p === pty)
+  }
+
+  /** Kills every plugin pty `match` picks; each one's onEnd hears `{ killed: true }` */
+  killPluginPtys(match: (p: PluginPtyOwner) => boolean): void {
+    for (const [ptyId, pty] of [...this.pluginPtys]) {
+      if (!match(pty)) continue
+      this.pluginPtys.delete(ptyId)
+      if (this.terminals.has(ptyId)) this.terminals.kill(ptyId)
+      endPluginPty(pty, { killed: true })
+    }
   }
 
   /** Server shutdown: kill every pty; their exits are ignored. */
@@ -842,6 +919,8 @@ export class SessionManager {
       this.dropActivity(owner.sessionId)
       if (this.terminals.has(ptyId)) this.terminals.kill(ptyId)
     }
+    // Plugin ptys as an owner would match: forgetProject by project, forgetRepo by repository, forgetGlobal (no repoId) the Global ones
+    this.killPluginPtys((p) => match({ projectId: p.projectId, sessionId: '', repoId: p.repoId }))
   }
 
   /**
@@ -1017,6 +1096,12 @@ export class SessionManager {
   }
 
   private onExit(ptyId: string, exitCode: number): void {
+    const plugin = this.pluginPtys.get(ptyId)
+    if (plugin) {
+      this.pluginPtys.delete(ptyId)
+      if (!this.stopped) endPluginPty(plugin, { exitCode })
+      return
+    }
     const owner = this.owners.get(ptyId)
     this.owners.delete(ptyId)
     if (!owner || this.stopped) return
@@ -1443,5 +1528,14 @@ export class SessionManager {
     } finally {
       if (current()) this.scheduleLoop(folder)
     }
+  }
+}
+
+/** A plugin's onEnd, which must never break core's exit handling */
+function endPluginPty(pty: PluginPty, end: PluginPtyEnd): void {
+  try {
+    pty.onEnd(end)
+  } catch (err) {
+    console.warn(`[plugin ${pty.pluginId}] its pty end handler failed`, err)
   }
 }

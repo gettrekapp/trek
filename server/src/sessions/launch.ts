@@ -130,3 +130,21 @@ export function sessionEnv(
     ...(platform === 'win32' ? { [NO_CWD_EXE_LOOKUP]: '1' } : {})
   }
 }
+
+/** A Trek-owned variable a plain shell must not inherit (any case: Windows env names are case-insensitive) */
+const TREK_VAR = /^TREK_/i
+
+/**
+ * A plugin pty's whole environment (shell terminals): the server's, without any TREK_* variable (no session id,
+ * no worktree, nothing that leads an agent run by hand to Trek's MCP) or ELECTRON_RUN_AS_NODE, plus `extra`
+ * (again without TREK_*), with TERM for xterm.
+ */
+export function plainShellEnv(base: Record<string, string | undefined>, extra: Record<string, string> = {}): Record<string, string> {
+  const env: Record<string, string> = {}
+  for (const [key, value] of [...Object.entries(base), ...Object.entries(extra)]) {
+    if (value === undefined || TREK_VAR.test(key) || key === 'ELECTRON_RUN_AS_NODE') continue
+    env[key] = value
+  }
+  env.TERM = 'xterm-256color'
+  return env
+}

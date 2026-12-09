@@ -104,6 +104,8 @@ export interface SpawnOptions {
   env: Record<string, string>
   cols: number
   rows: number
+  /** `env` is the whole environment, not added to the server's (a plugin pty's scrubbed env) */
+  replaceEnv?: boolean
 }
 
 export type PtySpawner = (opts: SpawnOptions) => PtyProcess
@@ -171,7 +173,7 @@ export const nodePtySpawner: PtySpawner = (opts) => {
     cwd: opts.cwd,
     cols: opts.cols,
     rows: opts.rows,
-    env: { ...process.env, ...opts.env } as Record<string, string>
+    env: (opts.replaceEnv ? opts.env : { ...process.env, ...opts.env }) as Record<string, string>
   })
   return {
     onData: (cb) => void proc.onData(cb),
