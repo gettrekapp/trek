@@ -1126,6 +1126,22 @@ function optionalExpectBranch(value: unknown): string | undefined {
   return branch
 }
 
+/**
+ * 2c-2b: a requested promote a worker ran (its main checkout): home's history says promoted on the row's branch, naming
+ * who asked (the worker's own line names home's link). Never throws.
+ */
+function recordForwardedPromote(ctx: V2Context, p: { projectId?: unknown; worktreeId?: unknown }, attribution: Attribution): void {
+  try {
+    const project = ctx.workers?.decorate(ctx.projects.require(p.projectId))
+    for (const repo of project?.repositories ?? []) {
+      const row = repo.worktrees.find((w) => w.id === p.worktreeId)
+      if (row) return recordHistory(ctx, project!.id, repo.id, row.branch, [{ kind: 'promoted' }], attribution)
+    }
+  } catch {
+    // The project or row is gone: nothing to record
+  }
+}
+
 export const promoteHandlers: Record<string, Handler> = {
   /**
    * `requestId` (promote_to_primary's request this promote answers): the request is bound to it,
@@ -1171,6 +1187,8 @@ export const promoteHandlers: Record<string, Handler> = {
       if (out.ok) {
         const result = out.result as PromoteResult
         binding.settle({ outcome: 'promoted', worktreeId: result.worktreeId })
+        // The worker's own history names home's link; home's names who asked for it
+        if (binding.attribution) recordForwardedPromote(ctx, p, binding.attribution)
         return result
       }
       binding.settle({ outcome: 'failed', error: out.error.message.slice(0, 2000) })

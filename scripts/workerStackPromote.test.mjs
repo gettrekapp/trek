@@ -3,7 +3,9 @@
 // named sessions
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { join } from 'node:path'
 import { dispatchV2 } from '../server/src/v2.ts'
+import { HistoryStore } from '../server/src/history/store.ts'
 import { setup as machineSetup, skip } from './machineHarness.mjs'
 import { git, setup as promoteSetup } from './promoteFixture.mjs'
 
@@ -243,4 +245,27 @@ test("a worker row's request stays bound: another window's promote and another w
   assert.equal(refusals.swapped.error?.code, 'BAD_REQUEST')
   assert.equal(answered.ok, true)
   assert.deepEqual(sent.map((x) => x.params.worktreeId), ['kw'], 'only the bound worktree is promoted, once')
+})
+
+test("M: an agent's request forwarded to a worker records promoted on home's history, naming the agent who asked", async (t) => {
+  const s = await promoteSetup(t)
+  s.ctx.history = new HistoryStore(join(s.dir, 'history'))
+  const workers = {
+    ...fakeWorkers([], { ok: true, result: { worktreeId: 'kmain', moved: [], notes: [] } }),
+    // The combined view: the worker's row kw on feat/mac in the same repository
+    decorate: (project) => ({
+      ...project,
+      repositories: project.repositories.map((r) => ({ ...r, worktrees: [...r.worktrees, { id: 'kw', name: 'feat/mac', path: '/mac/kw', branch: 'feat/mac', isMain: false, sessions: [], server: { id: 'wk1', name: 'mac-mini' } }] }))
+    })
+  }
+  const w = await windowOf(s, async (payload, window) => {
+    const claimed = await s.callAs(window, 'promote.claim', { projectId: s.projectId, requestId: payload.requestId })
+    await promoteAs(s, window, workers, { worktreeId: payload.worktreeId, requestId: payload.requestId, claimToken: claimed.result.claimToken })
+  })
+  const attribution = { actor: { kind: 'mcp', terminalId: 't1', sessionTitle: 'Claude' }, reason: 'ship it' }
+  const asked = await s.promoteRequests.ask(s.projectId, { worktreeId: 'kw', branch: 'feat/mac', server: { id: 'wk1', name: 'mac-mini' } }, undefined, attribution)
+  await w.handled()
+  assert.deepEqual(asked, { outcome: 'promoted', worktreeId: 'kmain' })
+  const events = s.ctx.history.list(s.projectId, s.repoId, 'feat/mac').events
+  assert.deepEqual(events.map((e) => [e.kind, e.actor, e.reason]), [['promoted', attribution.actor, 'ship it']])
 })

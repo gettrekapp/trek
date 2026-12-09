@@ -41,17 +41,17 @@ const until = async (fn, what) => {
  * Home's saved project: main1 (home's main checkout), wt1, wt2. The view adds the worker's rows: kmain (its main
  * checkout), kw, kw2. Stacks and main checkouts are faked per server: `m.state` by worktree, `m.mainOn` by server
  */
-function setup(workflows, { max = 1, workerMain = true } = {}) {
+function setup(workflows, { max = 1, workerMain = true, homeRows = [], workerRows: moreWorkerRows = [] } = {}) {
   const hub = new TopicHub()
   const project = {
     id: 'p1', name: 'Demo', globalSessions: [], workflows, settings: { maxRunningStacks: max },
-    repositories: [{ id: 'r1', name: 'app', path: '/repo', branchData: {}, worktrees: [row('main1', 'main', { path: '/repo', isMain: true }), row('wt1', 'x'), row('wt2', 'y')] }]
+    repositories: [{ id: 'r1', name: 'app', path: '/repo', branchData: {}, worktrees: [row('main1', 'main', { path: '/repo', isMain: true }), row('wt1', 'x'), row('wt2', 'y'), ...homeRows] }]
   }
   const projects = new ProjectState({ hub, store: { save() {}, remove() {} }, onSummariesChange() {} }, [project])
   // rows: false, connected but no snapshot yet (home just restarted): none of its rows are in the view
   const worker = { offline: false, gone: false, rows: true }
   const m = { state: {}, calls: [], mainOn: { home: 'main', wk1: 'main' }, demotes: [], usageServers: [] }
-  const workerRows = () => [...(workerMain ? [row('kmain', m.mainOn.wk1, { path: '/mac/app', isMain: true })] : []), row('kw', 'feat/mac'), row('kw2', 'feat/mac2')]
+  const workerRows = () => [...(workerMain ? [row('kmain', m.mainOn.wk1, { path: '/mac/app', isMain: true })] : []), row('kw', 'feat/mac'), row('kw2', 'feat/mac2'), ...moreWorkerRows]
     .map((w) => ({ ...w, server: MAC, ...(worker.offline ? { serverOffline: true } : {}) }))
   const view = (id) => {
     const p = structuredClone(projects.require(id))
@@ -549,4 +549,67 @@ test('a home restart loses the left run-end work (spec 4)', async () => {
   s.engine.onWorkerState('p1', 'wk1', false)
   await settle()
   assert.deepEqual(s.downs(), [])
+})
+
+/** The next demote finds the main checkout already off the branch (giveBack's 'moved') */
+const movedDemote = (s) => {
+  const gate = Promise.reject(Object.assign(new Error('moved'), { details: { reason: 'primaryMoved' } }))
+  gate.catch(() => {})
+  s.m.demoteGate = gate
+}
+const PROMOTE_RETURN = () => workflow([node('t', 'trigger.manual'), node('promote', 'action.promote'), ask(), node('back', 'action.returnFromPrimary'), node('end', 'logic.end')])
+
+test("Q: Return with nothing to return follows the branch only on the held worker, not to home's row on the same branch", async () => {
+  const s = setup([PROMOTE_RETURN()], { homeRows: [row('hm', 'feat/mac')] })
+  const id = s.start('kw')
+  await until(() => s.onAsk(id), 'promoted, on its ask')
+  movedDemote(s)
+  s.answer(id)
+  const run = await s.engine.settled('p1', id)
+  assert.equal(run.status, 'succeeded', run.error)
+  assert.deepEqual(run.subject, { repositoryId: 'r1', worktreeId: 'kw' }, "the worker's row, never home's hm")
+})
+
+test("Q: Return with nothing to return on home doesn't follow the branch to a worker's row", async () => {
+  const s = setup([PROMOTE_RETURN()], { workerRows: [row('kx', 'x')] })
+  const id = s.start('wt1')
+  await until(() => s.onAsk(id), 'promoted, on its ask')
+  // home's wt1 went into the main checkout (gone from home's rows); only the worker has a row on x
+  s.projects.apply('p1', (d) => { d.repositories[0].worktrees = d.repositories[0].worktrees.filter((w) => w.id !== 'wt1') })
+  movedDemote(s)
+  s.answer(id)
+  const run = await s.engine.settled('p1', id)
+  assert.equal(run.status, 'succeeded', run.error)
+  assert.equal(run.subject, null, "no home worktree on x: the worker's kx isn't followed")
+})
+
+test('R: after a home restart, a queue wait on an offline worker shows the offline note', async () => {
+  for (const [hold, kind] of [[HOLD_MAIN, 'primary'], [HOLD_STACK, 'stackSlot']]) {
+    const s = setup([hold()])
+    const a = s.start('kw')
+    await until(() => s.onAsk(a), 'run1 holds the main checkout or slot')
+    const b = s.start('kw2')
+    await until(() => s.inLine(b, kind), 'run2 in line')
+    assert.equal(s.run(b).steps.at(-1).offline, undefined)
+    s.worker.offline = true
+    s.restart()
+    await settle()
+    assert.ok(s.inLine(b, kind), kind)
+    assert.equal(s.run(b).steps.at(-1).offline, true, kind)
+  }
+})
+
+test('R: after a home restart, a queue wait on a worker that is gone fails as detached', async () => {
+  for (const [hold, kind] of [[HOLD_MAIN, 'primary'], [HOLD_STACK, 'stackSlot']]) {
+    const s = setup([hold()])
+    const a = s.start('kw')
+    await until(() => s.onAsk(a), 'run1 holds the main checkout or slot')
+    const b = s.start('kw2')
+    await until(() => s.inLine(b, kind), 'run2 in line')
+    s.worker.gone = true
+    s.restart()
+    const ended = await s.engine.settled('p1', b)
+    const step = kind === 'primary' ? 'promote' : 'stack'
+    assert.deepEqual([ended.status, ended.error], ['failed', `${step}: mac-mini is no longer attached to this project`], kind)
+  }
 })

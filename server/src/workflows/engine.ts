@@ -539,7 +539,7 @@ export class WorkflowEngine {
       const run = this.deps.runs.get(listed.projectId, listed.id)
       if (!run || !isActive(run) || this.moving.has(run.id) || this.armed.has(run.id)) continue
       try {
-        if (run.status === 'waiting' && run.wait) this.arm(run)
+        if (run.status === 'waiting' && run.wait) this.armRecovered(run)
         else if (run.status === 'waiting') this.interrupt(run)
         // W6b: not while a run of its key that ended still holds a main checkout (its return starts it); stack slots: nor
         // while one still lists stacks or stops them (their stop starts it)
@@ -937,7 +937,8 @@ export class WorkflowEngine {
     try {
       // 2c-2b: the combined view: the branch may be on a worker's row
       const repo = this.view(run.projectId).repositories.find((r) => r.id === held.repositoryId)
-      at = repo?.worktrees.find((w) => !w.isMain && !w.missing && w.branch === held.branch)
+      // on the held main checkout's own server only: another server's worktree on the same branch is another checkout
+      at = repo?.worktrees.find((w) => !w.isMain && !w.missing && w.branch === held.branch && w.server?.id === held.server?.id)
     } catch {
       // The project is gone: no worktree to follow
     }
@@ -1300,7 +1301,7 @@ export class WorkflowEngine {
         step.status = 'waiting'
         run.status = 'waiting'
         this.save(run)
-        return this.arm(run)
+        return this.armRecovered(run)
       }
       // Stack slots: a Start stack that was only looking (its stack.up never began) goes back in line where it was, as
       // Promote's; one whose stack.up began is interrupted below (its run's stacks are stopped then)
@@ -1312,12 +1313,26 @@ export class WorkflowEngine {
         step.status = 'waiting'
         run.status = 'waiting'
         this.save(run)
-        return this.arm(run)
+        return this.armRecovered(run)
       }
       if (node && NODE_DEFS[node.kind].sideEffects) return this.interrupt(run)
       run.steps.pop()
     }
     this.kick(run)
+  }
+
+  /**
+   * 2c-2b, recovery: arms a waiting run. A queue wait on a worker (Promote, Start stack) shows the offline note while the
+   * worker is offline (onWorkerState clears it once it is back); a worker that is gone fails it as detached
+   */
+  private armRecovered(run: WorkflowRun): void {
+    const wait = run.wait
+    if (isQueueWait(wait) && wait.server) {
+      const state = this.deps.env.workerState?.(run.projectId, wait.server)
+      if (state === 'gone') return this.resume(run, { kind: 'workerGone', name: run.steps.at(-1)?.server?.name ?? wait.server })
+      this.markOffline(run, state === 'offline')
+    }
+    this.arm(run)
   }
 
   /** A run left in a state recovery can't continue from: its last step is interrupted and the run fails */
@@ -1622,7 +1637,7 @@ export class WorkflowEngine {
         await this.checkOnce(key)
       } while (this.recheck.has(key) && !this.stopped)
     } catch (err) {
-      this.log(`[workflows] the queue ${key.replace('\n', '/')}: ${messageOf(err)}`)
+      this.log(`[workflows] the queue ${key.split('\n').join('/')}: ${messageOf(err)}`)
     } finally {
       this.checking.delete(key)
       this.recheck.delete(key)
