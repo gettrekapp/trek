@@ -5,7 +5,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createWorktreeTeardown, DIRTY_CHECK_TIMED_OUT } from '../src/renderer/src/worktreeTeardown.ts'
 
-const info = { path: '/r-feat', repoId: 'r1', isMain: false, branch: 'feat', dirty: true }
+const info = { worktreeId: 'w2', path: '/r-feat', repoId: 'r1', isMain: false, branch: 'feat', dirty: true }
 const coded = (code, message) => Object.assign(new Error(message), { code })
 
 function setup({ partWarnings = [], checkbox = { confirmed: true, checked: true }, items = (all) => ({ confirmed: true, teardown: all.map((i) => i.id) }) } = {}) {
@@ -41,10 +41,10 @@ const backendWith = ({ status, destroy, dirty } = {}) => {
     name: 'owner',
     calls,
     stacks: {
-      status: (loc) => (calls.push(['stack.status', loc.path]), answer(status, loc)),
-      destroy: (loc) => (calls.push(['stack.destroy', loc.path]), answer(destroy, loc))
+      status: (loc) => (calls.push(['stack.status', loc.worktreeId]), answer(status, loc)),
+      destroy: (loc) => (calls.push(['stack.destroy', loc.worktreeId]), answer(destroy, loc))
     },
-    git: { dirty: (loc) => (calls.push(['worktree.dirty', loc.path]), answer(dirty, loc)) }
+    git: { dirty: (loc) => (calls.push(['worktree.dirty', loc.worktreeId]), answer(dirty, loc)) }
   }
 }
 
@@ -52,7 +52,7 @@ test('confirm: a stack that has run is offered as the checkbox, asked of the bac
   const { teardown, ui } = setup()
   const owner = backendWith({ status: { available: true, created: true, slug: 'r-feat' } })
   assert.deepEqual(await teardown.confirm(info, { title: 'Delete Worktree' }, owner), { confirmed: true, stackName: 'r-feat' })
-  assert.deepEqual(owner.calls, [['stack.status', '/r-feat']])
+  assert.deepEqual(owner.calls, [['stack.status', 'w2']])
   assert.match(ui[0][1], /trek-r-feat/)
   // No stack, or a status that fails: the plain confirm.
   for (const status of [{ available: true, created: false, slug: 'r-feat' }, () => Promise.reject(coded('TOOL_ERROR', 'x'))]) {
@@ -67,8 +67,11 @@ test('confirm: a stack that has run is offered as the checkbox, asked of the bac
 
 test("destroyStack: a non-zero exit or a failure is shown with the server-side command; success shows nothing", async () => {
   const ok = setup()
-  await ok.teardown.destroyStack(info, 'r-feat', backendWith({ destroy: 0 }))
+  const okOwner = backendWith({ destroy: 0 })
+  await ok.teardown.destroyStack(info, 'r-feat', okOwner)
   assert.deepEqual(ok.ui, [])
+  // By the row's id, never its path: a worker's row at home's path has its own.
+  assert.deepEqual(okOwner.calls, [['stack.destroy', 'w2']])
   const exited = setup()
   await exited.teardown.destroyStack(info, 'r-feat', backendWith({ destroy: 2 }))
   assert.equal(exited.ui[0][1], 'Dev stack cleanup failed')
@@ -100,7 +103,9 @@ test("destroyPluginPart: through the backend doing the remove; each plugin's war
 
 test("isDirty: the server's answer; null or a failure falls back to the cached flag; a timeout stops the delete", async () => {
   const { teardown } = setup()
-  assert.equal(await teardown.isDirty({ ...info, dirty: true }, backendWith({ dirty: false })), false)
+  const asked = backendWith({ dirty: false })
+  assert.equal(await teardown.isDirty({ ...info, dirty: true }, asked), false)
+  assert.deepEqual(asked.calls, [['worktree.dirty', 'w2']])
   assert.equal(await teardown.isDirty({ ...info, dirty: false }, backendWith({ dirty: true })), true)
   assert.equal(await teardown.isDirty({ ...info, dirty: true }, backendWith({ dirty: null })), true)
   assert.equal(await teardown.isDirty({ ...info, dirty: undefined }, backendWith({ dirty: null })), false)

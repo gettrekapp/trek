@@ -74,34 +74,34 @@ const STACK_POLL_MS = 4000
  * (2c-2b: its worker is offline) it isn't asked, and the last status stays.
  */
 function useStackStatus(
-  path: string | undefined,
+  worktreeId: string | undefined,
   off: boolean,
   paused = false
 ): [StackStatus | null, () => void] {
   const [status, setStatus] = useState<StackStatus | null>(null)
 
   const refresh = useCallback(() => {
-    if (!path || off || paused) return
+    if (!worktreeId || off || paused) return
     getBackend()
-      .stacks.status({ path })
+      .stacks.status({ worktreeId })
       .then((next) =>
         setStatus((prev) => (prev && JSON.stringify(prev) === JSON.stringify(next) ? prev : next))
       )
       .catch(() => {
         // transient docker/fs error — keep the last status
       })
-  }, [path, off, paused])
+  }, [worktreeId, off, paused])
 
   useEffect(() => {
     setStatus(null)
-  }, [path, off])
+  }, [worktreeId, off])
 
   useEffect(() => {
-    if (!path || off || paused) return undefined
+    if (!worktreeId || off || paused) return undefined
     refresh()
     const interval = setInterval(refresh, STACK_POLL_MS)
     return () => clearInterval(interval)
-  }, [path, off, paused, refresh])
+  }, [worktreeId, off, paused, refresh])
 
   return [status, refresh]
 }
@@ -178,28 +178,30 @@ export function WorktreeDetail({
   const cutTitle = offline ? 'Server disconnected' : `Worker server ${info?.worker?.name ?? ''} is offline`
   const canMove = features.moveWorktree && moveTargets(appServers.servers, ownEntry).length > 0 && !onWorker
   const path = info?.path
+  // The row's id: every git and stack call names it (a worker's row at home's path has its own).
+  const worktreeId = info?.worktreeId
   // The stack runs on the server's machine (`features.stacks`, any server that has `stacks`). 2c-2b: a worker's row
   // runs its stack on the worker, when the worker can (workerStacks); while it is offline the last status stays.
   const stacksHere = features.stacks && workerCan(project, info?.worker, 'workerStacks')
   // 2c-2b: Promote and "Promote branch to worktree" on a worker's row need a worker that can (workerPromote)
   const promoteHere = workerCan(project, info?.worker, 'workerPromote')
-  const [stack, refreshStack] = useStackStatus(path, !stacksHere, workerDown)
+  const [stack, refreshStack] = useStackStatus(worktreeId, !stacksHere, workerDown)
   // What the Changes tab compares (5c-2): a server without `review` is asked without a source.
-  // Held with the worktree it was picked on, so a new selection never asks for the old source
-  // with the new path (the reset below lands a render later).
-  const [changesPick, setChangesPick] = useState<{ path: string | undefined; source: ChangesSource }>({ path, source: DEFAULT_SOURCE })
-  const changesSource = changesPick.path === path ? changesPick.source : DEFAULT_SOURCE
-  const setChangesSource = useCallback((source: ChangesSource) => setChangesPick({ path, source }), [path])
-  const changesState = useWorktreeChanges(path, cut, panel === 'changes', features.review ? changesSource : undefined)
+  // Held with the row it was picked on, so a new selection never asks for the old source
+  // with the new row (the reset below lands a render later).
+  const [changesPick, setChangesPick] = useState<{ worktreeId: string | undefined; source: ChangesSource }>({ worktreeId, source: DEFAULT_SOURCE })
+  const changesSource = changesPick.worktreeId === worktreeId ? changesPick.source : DEFAULT_SOURCE
+  const setChangesSource = useCallback((source: ChangesSource) => setChangesPick({ worktreeId, source }), [worktreeId])
+  const changesState = useWorktreeChanges(worktreeId, cut, panel === 'changes', features.review ? changesSource : undefined)
   useEffect(() => {
     // Selection changed: back to the sessions view, drop transient UI state.
     setPanel('sessions')
-    setChangesPick({ path, source: DEFAULT_SOURCE })
+    setChangesPick({ worktreeId, source: DEFAULT_SOURCE })
     setMenuOpen(false)
     setTagMenuOpen(false)
     setCustomTagMenuOpen(false)
     setEditingId(null)
-  }, [path])
+  }, [worktreeId])
 
   // The workflows list folds again whenever the menu closes.
   useEffect(() => {
@@ -381,7 +383,7 @@ export function WorktreeDetail({
     // The backend the call went to shows its failure (a server window's, as one line).
     const backend = getBackend()
     try {
-      const loc = { path: info.path }
+      const loc = info
       if (kind === 'pull') await backend.git.pull(loc, info.branch)
       else await backend.git.push(loc, info.branch)
     } catch (err) {
@@ -1166,10 +1168,11 @@ export function WorktreeDetail({
             </div>
           )}
           <ChangesPanel
-            key={info.path}
+            key={info.worktreeId}
             visible={panel === 'changes'}
             paused={offline}
             state={changesState}
+            worktreeId={info.worktreeId}
             path={info.path}
             source={changesSource}
             onSource={setChangesSource}
@@ -1189,7 +1192,7 @@ export function WorktreeDetail({
           {showStack && stack && (
             <StackPanel
               visible={panel === 'stack'}
-              worktreePath={info.path}
+              worktreeId={info.worktreeId}
               status={stack}
               onChanged={refreshStack}
               server={info.worker}

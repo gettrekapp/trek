@@ -35,7 +35,7 @@ import { TEARDOWN_REQUEST_TIMEOUT_MS, promoteTeardownFailure, teardownFailed, te
 import { ClientError } from '../../../shared/client/connection.ts'
 import { primaryWorktreeId } from '../../../shared/repositories.ts'
 import { hostKey } from '../../../shared/types.ts'
-import type { SessionTarget, WindowBackend } from '../backend'
+import type { RowRef, SessionTarget, WindowBackend } from '../backend'
 import type { TerminalMeta } from '../store'
 import type { EventPayloadsV2, MethodNameV2, MethodParamsV2, MethodResultsV2, TopicRev } from '../../../shared/protocolV2'
 import type { RevResult } from '../../../shared/client/connection'
@@ -267,8 +267,17 @@ export function createV2Backend(deps: V2BackendDeps): WindowBackend {
     if (!ref) throw new TargetError(`No worktree ${legacyId} in this project`)
     return ref.worktreeId
   }
+  /** The legacy instance id of a v2 id or of an instance id (a primary id is never a v2 id) */
+  const legacyOf = (id: string): string | undefined => (ids().worktrees[id] ? id : ids().legacyByWorktree[id])
+  /** The v2 worktree a row names, never looked up by path; refused here, nothing sent, when the projection doesn't know it */
+  const worktreeAt = (ref: RowRef): string => {
+    const legacyId = legacyOf(ref.worktreeId)
+    if (legacyId === undefined) throw new TargetError(`No worktree ${ref.worktreeId} in this project`)
+    return worktreeOf(legacyId)
+  }
+  // Until Tasks 4-5: the calls still named by path (review, PR notice, workflow run)
   const legacyIdAt = (path: string): string | undefined => ids().worktreeByPath[path]
-  const worktreeAt = (path: string): string => {
+  const worktreeAtPath = (path: string): string => {
     const legacyId = legacyIdAt(path)
     if (legacyId === undefined) throw new TargetError(`No worktree at ${path} in this project`)
     return worktreeOf(legacyId)
@@ -873,19 +882,19 @@ export function createV2Backend(deps: V2BackendDeps): WindowBackend {
       listWorktrees: async (repoId) => deps.state().hostWorktrees[`${repoId} ${hostKey()}`] ?? [],
       listBranches: (repoId) => request('repo.listBranches', { projectId, repoId }),
       // A source only when one is asked for: an older server's params are the same as before.
-      changes: async (loc, source) => request('worktree.changes', { projectId, worktreeId: worktreeAt(loc.path), ...(source ? { source } : {}) }),
-      diff: async (loc, source) => request('worktree.diff', { projectId, worktreeId: worktreeAt(loc.path), ...(source ? { source } : {}) }),
-      commits: async (loc) => request('worktree.commits', { projectId, worktreeId: worktreeAt(loc.path) }),
+      changes: async (loc, source) => request('worktree.changes', { projectId, worktreeId: worktreeAt(loc), ...(source ? { source } : {}) }),
+      diff: async (loc, source) => request('worktree.diff', { projectId, worktreeId: worktreeAt(loc), ...(source ? { source } : {}) }),
+      commits: async (loc) => request('worktree.commits', { projectId, worktreeId: worktreeAt(loc) }),
       pull: async (loc) => {
-        await request('worktree.pull', { projectId, worktreeId: worktreeAt(loc.path) })
+        await request('worktree.pull', { projectId, worktreeId: worktreeAt(loc) })
       },
       // Always with -u.
       push: async (loc) => {
-        await request('worktree.push', { projectId, worktreeId: worktreeAt(loc.path), setUpstream: true })
+        await request('worktree.push', { projectId, worktreeId: worktreeAt(loc), setUpstream: true })
       },
-      dirty: async (loc) => request('worktree.dirty', { projectId, worktreeId: worktreeAt(loc.path) }),
+      dirty: async (loc) => request('worktree.dirty', { projectId, worktreeId: worktreeAt(loc) }),
       discard: async (loc, paths) => {
-        await request('worktree.discard', { projectId, worktreeId: worktreeAt(loc.path), ...(paths ? { paths } : {}) })
+        await request('worktree.discard', { projectId, worktreeId: worktreeAt(loc), ...(paths ? { paths } : {}) })
       }
     },
     // Every path the server needs it finds itself, from the ids: a worktree by the store's path,
@@ -899,17 +908,17 @@ export function createV2Backend(deps: V2BackendDeps): WindowBackend {
       onLog: (listener) => deps.onEvent('docker.log', listener)
     },
     stacks: {
-      status: async (loc) => request('stack.status', { projectId, worktreeId: worktreeAt(loc.path) }),
+      status: async (loc) => request('stack.status', { projectId, worktreeId: worktreeAt(loc) }),
       up: async (loc, starter) => {
-        await request('stack.up', { projectId, worktreeId: worktreeAt(loc.path), starter })
+        await request('stack.up', { projectId, worktreeId: worktreeAt(loc), starter })
       },
-      down: async (loc) => request('stack.down', { projectId, worktreeId: worktreeAt(loc.path) }, { timeoutMs: SLOW_MS }),
-      destroy: async (loc) => request('stack.destroy', { projectId, worktreeId: worktreeAt(loc.path) }, { timeoutMs: SLOW_MS }),
-      log: async (loc, fileId, offset) => request('stack.log', { projectId, worktreeId: worktreeAt(loc.path), fileId, offset }),
+      down: async (loc) => request('stack.down', { projectId, worktreeId: worktreeAt(loc) }, { timeoutMs: SLOW_MS }),
+      destroy: async (loc) => request('stack.destroy', { projectId, worktreeId: worktreeAt(loc) }, { timeoutMs: SLOW_MS }),
+      log: async (loc, fileId, offset) => request('stack.log', { projectId, worktreeId: worktreeAt(loc), fileId, offset }),
       usage: async (server) => request('stack.usage', { projectId, ...(server ? { server } : {}) })
     },
     skills: {
-      list: async (loc) => request('skills.list', { projectId, worktreeId: worktreeAt(loc.path) })
+      list: async (loc) => request('skills.list', { projectId, worktreeId: worktreeAt(loc) })
     },
     agents: {
       models: async (provider) => (await request('agents.models', { projectId, provider })).models,
@@ -926,18 +935,18 @@ export function createV2Backend(deps: V2BackendDeps): WindowBackend {
     },
     // The draft is the worktree's `review` in the project topic: the patch is the answer.
     review: {
-      add: async (path, comment) => (await request('review.add', { projectId, worktreeId: worktreeAt(path), ...comment })).commentId,
+      add: async (path, comment) => (await request('review.add', { projectId, worktreeId: worktreeAtPath(path), ...comment })).commentId,
       edit: async (path, commentId, body, expected) => {
-        await request('review.edit', { projectId, worktreeId: worktreeAt(path), commentId, body, expected })
+        await request('review.edit', { projectId, worktreeId: worktreeAtPath(path), commentId, body, expected })
       },
       remove: async (path, commentId) => {
-        await request('review.remove', { projectId, worktreeId: worktreeAt(path), commentId })
+        await request('review.remove', { projectId, worktreeId: worktreeAtPath(path), commentId })
       },
       clear: async (path, revision) => {
-        await request('review.clear', { projectId, worktreeId: worktreeAt(path), revision })
+        await request('review.clear', { projectId, worktreeId: worktreeAtPath(path), revision })
       },
       send: async (path, terminalId, revision) => {
-        await request('review.send', { projectId, worktreeId: worktreeAt(path), sessionId: terminalId, revision })
+        await request('review.send', { projectId, worktreeId: worktreeAtPath(path), sessionId: terminalId, revision })
       }
     },
     branch: {
@@ -969,7 +978,7 @@ export function createV2Backend(deps: V2BackendDeps): WindowBackend {
         await request('branch.setPrWatch', { ...branchRef(repoId, branch), watch })
       },
       dismissPrNotice: async (path) => {
-        await request('prWatch.dismiss', { projectId, worktreeId: worktreeAt(path) })
+        await request('prWatch.dismiss', { projectId, worktreeId: worktreeAtPath(path) })
       }
     },
     pullRequests: {
@@ -1058,7 +1067,7 @@ export function createV2Backend(deps: V2BackendDeps): WindowBackend {
       run: async (workflowId, { worktreePath, inputs, trigger, stepApproval }) => {
         if (trigger) needTriggers()
         // The window's row → the server's worktree; a row the projection does not know is refused here, nothing sent.
-        const worktreeId = worktreePath ? worktreeAt(worktreePath) : null
+        const worktreeId = worktreePath ? worktreeAtPath(worktreePath) : null
         const { result, rev } = await requestWithRev('workflow.run', { projectId, workflowId, worktreeId, inputs, ...(trigger ? { trigger } : {}), ...(stepApproval !== undefined ? { stepApproval } : {}) })
         // The run's summary is then in the project, so Runs mode lists it at once.
         if (rev) await deps.whenProjected(() => true, rev)

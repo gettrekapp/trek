@@ -53,6 +53,12 @@ export type NewReviewComment = Omit<ReviewComment, 'id' | 'at'>
 export type { BackendFeatures, FeatureName } from './backendFeatures.ts'
 
 /**
+ * A worktree row by its id: a row's `worktreeId` (v2) or a legacy instance id (a primary id for home's main checkout).
+ * Any GitWorktreeInfo fits. Never a path: two servers' rows can share one (a worker's clone at home's path).
+ */
+export type RowRef = { worktreeId: string }
+
+/**
  * Where a new session goes: a worktree instance by id (the primary's stored path
  * can differ from git's resolved one), or a worktree by host and path, which may
  * not have an instance yet.
@@ -184,19 +190,19 @@ export interface WindowBackend {
     listWorktrees(repoId: string): Promise<GitWorktreeInfo[]>
     listBranches(repoId: string): Promise<string[]>
     /** `source` (feature `review`) defaults to the branch against its base */
-    changes(loc: WorktreeLocator, source?: ChangesSource): Promise<WorktreeChanges>
-    diff(loc: WorktreeLocator, source?: ChangesSource): Promise<Record<string, string>>
+    changes(loc: RowRef, source?: ChangesSource): Promise<WorktreeChanges>
+    diff(loc: RowRef, source?: ChangesSource): Promise<Record<string, string>>
     /** The newest 100 commits on the worktree's HEAD, newest first (feature `review`) */
-    commits(loc: WorktreeLocator): Promise<CommitInfo[]>
-    pull(loc: WorktreeLocator, branch: string): Promise<void>
-    push(loc: WorktreeLocator, branch: string): Promise<void>
+    commits(loc: RowRef): Promise<CommitInfo[]>
+    pull(loc: RowRef, branch: string): Promise<void>
+    push(loc: RowRef, branch: string): Promise<void>
     /** A fresh `git status` of the worktree on its server; null when git cannot read it */
-    dirty(loc: WorktreeLocator): Promise<boolean | null>
+    dirty(loc: RowRef): Promise<boolean | null>
     /**
      * Throws away uncommitted work (`worktree.discard`): `paths`' files back to HEAD and their
      * untracked ones deleted, or without `paths` every change and untracked file. Ignored files stay.
      */
-    discard(loc: WorktreeLocator, paths?: string[]): Promise<void>
+    discard(loc: RowRef, paths?: string[]): Promise<void>
   }
   /**
    * Docker on the project's server's machine (feature `docker`). Each rejects with the server's
@@ -210,13 +216,13 @@ export interface WindowBackend {
     /** The output of this window's compose runs; returns the unsubscribe */
     onLog(listener: (event: DockerLogEvent) => void): () => void
   }
-  /** The worktrees' dev stacks on the server's machine (feature `stacks`), by worktree path */
+  /** The worktrees' dev stacks on the server's machine (feature `stacks`), by row id */
   readonly stacks: {
-    status(loc: WorktreeLocator): Promise<StackStatus>
-    up(loc: WorktreeLocator, starter: boolean): Promise<void>
-    down(loc: WorktreeLocator): Promise<number>
-    destroy(loc: WorktreeLocator): Promise<number>
-    log(loc: WorktreeLocator, fileId: number, offset: number): Promise<StackLogChunk>
+    status(loc: RowRef): Promise<StackStatus>
+    up(loc: RowRef, starter: boolean): Promise<void>
+    down(loc: RowRef): Promise<number>
+    destroy(loc: RowRef): Promise<number>
+    log(loc: RowRef, fileId: number, offset: number): Promise<StackLogChunk>
     /**
      * The project's starting and running dev stacks and its limit (feature `stackLimit`).
      * 2c-2b: `server`, a worker id: that worker's stacks against the project's limit
@@ -225,7 +231,7 @@ export interface WindowBackend {
   }
   /** A worktree's Claude Code skills and commands, and the server user's (feature `skills`) */
   readonly skills: {
-    list(loc: WorktreeLocator): Promise<SkillInfo[]>
+    list(loc: RowRef): Promise<SkillInfo[]>
   }
   /** The agents' model lists, asked on the window's server (`agents.models`, capability `agentInfo`, plugins A2): an endpoint's (Local's) or the static list; and their usage there (`agents.usage`, feature `agentUsage`) */
   readonly agents: {

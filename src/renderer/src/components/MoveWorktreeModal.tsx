@@ -144,7 +144,7 @@ export function MoveWorktreeModal({ from, info, name, onClose }: Props): React.J
     let live = true
     setStackRead({ kind: 'loading' })
     getBackend()
-      .stacks.status({ path: info.path })
+      .stacks.status(info)
       .then(
         (status) => live && setStackRead({ kind: 'ok', status }),
         (err: unknown) => live && setStackRead({ kind: 'error', message: errorText(err) })
@@ -152,7 +152,7 @@ export function MoveWorktreeModal({ from, info, name, onClose }: Props): React.J
     return () => {
       live = false
     }
-  }, [features.stacks, info.path, stackTry])
+  }, [features.stacks, info.worktreeId, stackTry])
   const stack = stackRead.kind === 'ok' ? stackRead.status : null
   const stackUnknown = stackRead.kind !== 'ok'
   const stackName = stack?.available && stack.created ? stack.slug : undefined
@@ -166,7 +166,7 @@ export function MoveWorktreeModal({ from, info, name, onClose }: Props): React.J
     const backend = getBackend()
     if (stackName) {
       try {
-        const code = await backend.stacks.destroy({ path: info.path })
+        const code = await backend.stacks.destroy(info)
         if (code !== 0) warnings.push(`stack.sh destroy exited with code ${code}. Remove the leftover stack on the source's machine with TREK_STACK_NAME=${stackName} docker/stack/stack.sh destroy.`)
       } catch (err) {
         warnings.push(`The dev stack was not destroyed: ${errorText(err)}`)

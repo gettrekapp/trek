@@ -214,9 +214,9 @@ test("this machine's features: only the Local entry's server, once it says `loca
   assert.equal(backend.features.stacks, true)
 })
 
-test("docker and stacks go to the server by id: a worktree by the store's path, a repository by its id; the long ones with long timeouts", async () => {
+test("docker and stacks go to the server by id: a row by its worktree id (or a primary instance id), a repository by its id; the long ones with long timeouts", async () => {
   const { backend, calls, timeouts } = setup({ replies: { 'worktree.dirty': true } })
-  const feat = { path: '/r-feat' }
+  const feat = { worktreeId: 'w2' }
   await backend.docker.list()
   await backend.docker.container('restart', 'c1')
   await backend.docker.compose('r1', 'upBuild')
@@ -224,9 +224,9 @@ test("docker and stacks go to the server by id: a worktree by the store's path, 
   await backend.stacks.up(feat, true)
   await backend.stacks.usage()
   await backend.stacks.down(feat)
-  await backend.stacks.destroy({ path: '/r' })
+  await backend.stacks.destroy({ worktreeId: PRIMARY })
   await backend.stacks.log(feat, 7, 120)
-  assert.equal(await backend.git.dirty(feat), true)
+  assert.equal(await backend.git.dirty({ worktreeId: 'wm' }), true)
   const w = { projectId: 'p1', worktreeId: 'w2' }
   assert.deepEqual(calls, [
     ['docker.list', {}],
@@ -238,7 +238,7 @@ test("docker and stacks go to the server by id: a worktree by the store's path, 
     ['stack.down', w],
     ['stack.destroy', { projectId: 'p1', worktreeId: 'wm' }],
     ['stack.log', { ...w, fileId: 7, offset: 120 }],
-    ['worktree.dirty', w]
+    ['worktree.dirty', { projectId: 'p1', worktreeId: 'wm' }]
   ])
   const minutes = (ms) => ms / 60_000
   assert.deepEqual(timeouts.map(([m, ms]) => [m, minutes(ms)]), [
@@ -257,7 +257,7 @@ test("the Changes tab's source, commits and review go to the window's server by 
     'review.add': { commentId: 'c9' }
   }
   const { backend, calls } = setup({ replies })
-  const loc = { path: '/r-feat' }
+  const loc = { worktreeId: 'w2' }
   const commit = { kind: 'commit', sha: 'a'.repeat(40) }
   await backend.git.changes(loc)
   await backend.git.changes(loc, { kind: 'uncommitted' })
@@ -284,16 +284,41 @@ test("the Changes tab's source, commits and review go to the window's server by 
   ])
 })
 
-test('a worktree path the projection does not know is refused here, and nothing is sent', async () => {
+test('a worktree id the projection does not know is refused here, and nothing is sent', async () => {
   const { backend, calls } = setup()
-  await assert.rejects(backend.git.dirty({ path: '/elsewhere' }), (err) => err.code === 'NOT_FOUND')
-  await assert.rejects(backend.stacks.status({ path: '/elsewhere' }), (err) => err.code === 'NOT_FOUND')
+  await assert.rejects(backend.git.dirty({ worktreeId: 'elsewhere' }), (err) => err.code === 'NOT_FOUND')
+  await assert.rejects(backend.stacks.status({ worktreeId: 'elsewhere' }), (err) => err.code === 'NOT_FOUND')
+  // A path is never looked up as an id.
+  await assert.rejects(backend.git.discard({ worktreeId: '/r' }), (err) => err.code === 'NOT_FOUND')
   assert.deepEqual(calls, [])
+})
+
+test("same path: two rows at one path each get their own id on Discard, the stack calls and Changes", async () => {
+  const { backend, calls, idMap } = setup({ replies: { 'worktree.changes': { base: null, files: [] } } })
+  // A worker's main checkout at home's main checkout path (/r): its own instance and v2 id.
+  // The path map still names home's row there, and must not be used.
+  idMap.worktrees.km = { repoId: 'r1', worktreeId: 'km', worker: true }
+  idMap.legacyByWorktree.km = 'km'
+  assert.equal(idMap.worktreeByPath['/r'], PRIMARY)
+  await backend.git.discard({ worktreeId: 'km' }, ['a.txt'])
+  await backend.stacks.destroy({ worktreeId: 'km' })
+  await backend.stacks.down({ worktreeId: 'km' })
+  await backend.git.changes({ worktreeId: 'km' })
+  await backend.git.discard({ worktreeId: 'wm' })
+  await backend.git.discard({ worktreeId: PRIMARY }, ['b.txt'])
+  assert.deepEqual(calls.map(([m, p]) => [m, p.worktreeId, p.paths]), [
+    ['worktree.discard', 'km', ['a.txt']],
+    ['stack.destroy', 'km', undefined],
+    ['stack.down', 'km', undefined],
+    ['worktree.changes', 'km', undefined],
+    ['worktree.discard', 'wm', undefined],
+    ['worktree.discard', 'wm', ['b.txt']]
+  ])
 })
 
 test("skills go to the window's server", async () => {
   const { backend, calls } = setup({ replies: { 'skills.list': [{ name: 'review', source: 'project', kind: 'skill' }] } })
-  assert.deepEqual(await backend.skills.list({ path: '/r-feat' }), [{ name: 'review', source: 'project', kind: 'skill' }])
+  assert.deepEqual(await backend.skills.list({ worktreeId: 'w2' }), [{ name: 'review', source: 'project', kind: 'skill' }])
   assert.deepEqual(calls, [['skills.list', { projectId: 'p1', worktreeId: 'w2' }]])
 })
 
@@ -850,14 +875,14 @@ test('writeOrder sends the server-form order as it is, entries no row matches in
   await assert.rejects(idleBackend.worktrees.writeOrder(['r1 id:w2']))
 })
 
-test('git: rows come from the mirror; the rest address the worktree by path', async () => {
+test('git: rows come from the mirror; the rest address the row by its id', async () => {
   const { backend, calls } = setup({ replies: { 'repo.listBranches': ['main'], 'worktree.changes': { base: 'main', files: [] }, 'worktree.diff': {} } })
   assert.deepEqual(await backend.git.listWorktrees('r1'), [{ path: '/r', repoId: 'r1', isMain: true }])
   assert.deepEqual(await backend.git.listBranches('r1'), ['main'])
-  assert.deepEqual(await backend.git.changes({ path: '/r-feat' }), { base: 'main', files: [] })
-  await backend.git.diff({ path: '/r' })
-  await backend.git.pull({ path: '/r-feat' }, 'feat')
-  await backend.git.push({ path: '/r-feat' }, 'feat')
+  assert.deepEqual(await backend.git.changes({ worktreeId: 'w2' }), { base: 'main', files: [] })
+  await backend.git.diff({ worktreeId: PRIMARY })
+  await backend.git.pull({ worktreeId: 'w2' }, 'feat')
+  await backend.git.push({ worktreeId: 'w2' }, 'feat')
   assert.deepEqual(calls, [
     ['repo.listBranches', { projectId: 'p1', repoId: 'r1' }],
     ['worktree.changes', { projectId: 'p1', worktreeId: 'w2' }],
@@ -865,9 +890,9 @@ test('git: rows come from the mirror; the rest address the worktree by path', as
     ['worktree.pull', { projectId: 'p1', worktreeId: 'w2' }],
     ['worktree.push', { projectId: 'p1', worktreeId: 'w2', setUpstream: true }]
   ])
-  await assert.rejects(backend.git.changes({ path: '/gone' }), { code: 'NOT_FOUND' })
-  await assert.rejects(backend.git.pull({ path: '/gone' }, 'x'), { code: 'NOT_FOUND' })
-  await assert.rejects(backend.git.push({ path: '/gone' }, 'x'), { code: 'NOT_FOUND' })
+  await assert.rejects(backend.git.changes({ worktreeId: 'gone' }), { code: 'NOT_FOUND' })
+  await assert.rejects(backend.git.pull({ worktreeId: 'gone' }, 'x'), { code: 'NOT_FOUND' })
+  await assert.rejects(backend.git.push({ worktreeId: 'gone' }, 'x'), { code: 'NOT_FOUND' })
 })
 
 test('branch data: custom tags send the whole list; a note carries what it started from; empty clears', async () => {

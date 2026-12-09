@@ -7,7 +7,8 @@ import { useFeatures } from '../useFeatures'
 
 interface Props {
   visible: boolean
-  worktreePath: string
+  /** The row's worktree id: a worker's row at home's path has its own */
+  worktreeId: string
   status: StackStatus
   /** Re-read the stack status right away (after start/stop) */
   onChanged: () => void
@@ -20,7 +21,7 @@ const MAX_LOG = 200_000
 const USAGE_POLL_MS = 10_000
 
 /** The Stack tab: start/stop the worktree's docker/stack/stack.sh dev stack, on its server's machine. */
-export function StackPanel({ visible, worktreePath, status, onChanged, server }: Props): React.JSX.Element {
+export function StackPanel({ visible, worktreeId, status, onChanged, server }: Props): React.JSX.Element {
   const [starter, setStarter] = useState(false)
   const [pending, setPending] = useState<'start' | 'stop' | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -38,7 +39,7 @@ export function StackPanel({ visible, worktreePath, status, onChanged, server }:
     fileRef.current = { id: 0, offset: 0 }
     setLog('')
     setError(null)
-  }, [worktreePath])
+  }, [worktreeId])
 
   useEffect(() => {
     if (!visible) return undefined
@@ -46,7 +47,7 @@ export function StackPanel({ visible, worktreePath, status, onChanged, server }:
     const poll = async (): Promise<void> => {
       try {
         const { id, offset } = fileRef.current
-        const chunk = await getBackend().stacks.log({ path: worktreePath }, id, offset)
+        const chunk = await getBackend().stacks.log({ worktreeId }, id, offset)
         if (disposed || fileRef.current.id !== id) return
         fileRef.current = { id: chunk.fileId, offset: chunk.offset }
         if (chunk.fileId !== id) setLog(stripAnsi(chunk.text))
@@ -61,7 +62,7 @@ export function StackPanel({ visible, worktreePath, status, onChanged, server }:
       disposed = true
       clearInterval(interval)
     }
-  }, [visible, worktreePath])
+  }, [visible, worktreeId])
 
   // The project's running stacks against its limit (on a worker row: that worker's): read when the tab shows,
   // when the status changes (a start or stop) and every 10 s. A failed read keeps the last value.
@@ -94,7 +95,7 @@ export function StackPanel({ visible, worktreePath, status, onChanged, server }:
     setPending('start')
     setError(null)
     try {
-      await getBackend().stacks.up({ path: worktreePath }, starter)
+      await getBackend().stacks.up({ worktreeId }, starter)
       followRef.current = true
     } catch (err) {
       setError(String(err))
@@ -109,7 +110,7 @@ export function StackPanel({ visible, worktreePath, status, onChanged, server }:
     setError(null)
     onChanged()
     try {
-      const code = await getBackend().stacks.down({ path: worktreePath })
+      const code = await getBackend().stacks.down({ worktreeId })
       if (code !== 0) setError(`stack.sh down exited with code ${code} — see the output below`)
     } catch (err) {
       setError(String(err))

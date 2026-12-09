@@ -34,7 +34,7 @@ export interface ChangesState {
 
 /** What the hook stores: the state plus the worktree and source it belongs to. */
 interface OwnedState extends ChangesState {
-  path: string | undefined
+  worktreeId: string | undefined
   sourceKey: string
 }
 
@@ -49,7 +49,7 @@ const EMPTY: ChangesState = {
 const errorMessage = (err: unknown): string => (err instanceof Error ? err.message : String(err))
 
 /**
- * Polls the selected worktree's changes. While panelOpen, patches are fetched
+ * Polls the selected row's changes (by worktree id: a worker's row at home's path has its own). While panelOpen, patches are fetched
  * on every poll, since an edit can keep a file's counts; an identical result
  * changes no state. A failed fetch isn't retried until the summary changes or
  * the panel is reopened. Each poll waits for the last to finish, so a slow
@@ -57,14 +57,14 @@ const errorMessage = (err: unknown): string => (err instanceof Error ? err.messa
  * straight afterwards.
  */
 export function useWorktreeChanges(
-  path: string | undefined,
+  worktreeId: string | undefined,
   paused: boolean,
   panelOpen: boolean,
   /** What to compare (feature `review`, 5c-2); undefined asks without one, as before */
   source?: ChangesSource
 ): ChangesState {
   const key = source ? sourceKey(source) : ''
-  const [state, setState] = useState<OwnedState>({ ...EMPTY, path, sourceKey: key })
+  const [state, setState] = useState<OwnedState>({ ...EMPTY, worktreeId, sourceKey: key })
   // The effect re-runs on the key; this holds the source it stands for.
   const sourceRef = useRef(source)
   sourceRef.current = source
@@ -73,8 +73,8 @@ export function useWorktreeChanges(
   const wakeRef = useRef<(() => void) | null>(null)
 
   useEffect(() => {
-    setState({ ...EMPTY, path, sourceKey: key })
-    if (!path || paused) return undefined
+    setState({ ...EMPTY, worktreeId, sourceKey: key })
+    if (!worktreeId || paused) return undefined
     const asked = sourceRef.current
 
     let cancelled = false
@@ -105,7 +105,7 @@ export function useWorktreeChanges(
       try {
         let changes: WorktreeChanges
         try {
-          changes = await getBackend().git.changes({ path }, asked)
+          changes = await getBackend().git.changes({ worktreeId }, asked)
         } catch (err) {
           if (cancelled) return
           lastSummary = null
@@ -136,7 +136,7 @@ export function useWorktreeChanges(
         if (open && diffFailedFor !== summary) {
           if (diffsFor !== summary) update({ diffLoading: true })
           try {
-            const diffs = await getBackend().git.diff({ path }, asked)
+            const diffs = await getBackend().git.diff({ worktreeId }, asked)
             if (cancelled) return
             const json = JSON.stringify(diffs)
             const same = json === diffsJson
@@ -184,22 +184,22 @@ export function useWorktreeChanges(
       void poll()
     }
     const pollNow = (): void => void poll()
-    pollWakers.set(path, pollNow)
+    pollWakers.set(worktreeId, pollNow)
     void poll()
     return () => {
       cancelled = true
       wakeRef.current = null
-      if (pollWakers.get(path) === pollNow) pollWakers.delete(path)
+      if (pollWakers.get(worktreeId) === pollNow) pollWakers.delete(worktreeId)
       clearTimeout(timer)
     }
-  }, [path, paused, key])
+  }, [worktreeId, paused, key])
 
   useEffect(() => {
     if (panelOpen) wakeRef.current?.()
   }, [panelOpen])
 
   // The first render after switching worktree or source still holds the old one's state.
-  return state.path === path && state.sourceKey === key ? state : EMPTY
+  return state.worktreeId === worktreeId && state.sourceKey === key ? state : EMPTY
 }
 
 
@@ -511,8 +511,9 @@ const FileDiff = memo(function FileDiff({ file, patch, loading, unavailable, com
 })
 
 /** The source picker: the branch against its base, the uncommitted work, or one of the newest commits. */
-function SourcePicker({ path, source, onSource, base }: {
-  path: string
+function SourcePicker({ worktreeId, source, onSource, base }: {
+  /** The row's worktree id */
+  worktreeId: string
   source: ChangesSource
   onSource(source: ChangesSource): void
   base: string | null | undefined
@@ -524,8 +525,8 @@ function SourcePicker({ path, source, onSource, base }: {
   if (base) lastBase.current = base
   // A reply that comes after the panel closed, or for another worktree, is dropped.
   const alive = useRef(true)
-  const pathRef = useRef(path)
-  pathRef.current = path
+  const worktreeRef = useRef(worktreeId)
+  worktreeRef.current = worktreeId
   useEffect(() => {
     alive.current = true
     return () => {
@@ -533,10 +534,10 @@ function SourcePicker({ path, source, onSource, base }: {
     }
   }, [])
   const load = async (): Promise<CommitInfo[] | null> => {
-    const asked = path
-    const current = (): boolean => alive.current && pathRef.current === asked
+    const asked = worktreeId
+    const current = (): boolean => alive.current && worktreeRef.current === asked
     try {
-      const list = await getBackend().git.commits({ path: asked })
+      const list = await getBackend().git.commits({ worktreeId: asked })
       if (!current()) return null
       setCommits(list)
       setError(null)
@@ -550,7 +551,7 @@ function SourcePicker({ path, source, onSource, base }: {
     setCommits(null)
     if (source.kind === 'commit') void load()
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [path])
+  }, [worktreeId])
   const chosen = source.kind === 'commit' ? source.sha : ''
   const listed = commits ?? []
   // A commit picked before the list was re-read (or no longer among the newest) still shows.
@@ -761,6 +762,9 @@ interface Props {
   visible: boolean
   paused: boolean
   state: ChangesState
+  /** The row's worktree id: what every call names (a worker's row at home's path has its own) */
+  worktreeId: string
+  /** What the panel shows, and the review calls' target until they go by id */
   path: string
   source: ChangesSource
   onSource(source: ChangesSource): void
@@ -780,6 +784,7 @@ function sameProps(a: Props, b: Props): boolean {
     a.visible === b.visible &&
     a.paused === b.paused &&
     a.state === b.state &&
+    a.worktreeId === b.worktreeId &&
     a.path === b.path &&
     a.source === b.source &&
     a.onSource === b.onSource &&
@@ -796,6 +801,7 @@ export const ChangesPanel = memo(function ChangesPanel({
   visible,
   paused,
   state,
+  worktreeId,
   path,
   source,
   onSource,
@@ -824,7 +830,7 @@ export const ChangesPanel = memo(function ChangesPanel({
   const [discarding, setDiscarding] = useState(false)
   const [discardError, setDiscardError] = useState<string | null>(null)
   // A message is about this worktree's discard only.
-  useEffect(() => setDiscardError(null), [path])
+  useEffect(() => setDiscardError(null), [worktreeId])
 
   /**
    * Throws away the uncommitted work of `files`, the ones the user saw and confirmed (never
@@ -843,16 +849,16 @@ export const ChangesPanel = memo(function ChangesPanel({
         if (batches[batches.length - 1].length + names.length > MAX_REVIEW_COMMENTS) batches.push([])
         batches[batches.length - 1].push(...names)
       }
-      for (const paths of batches) if (paths.length > 0) await backend.git.discard({ path }, paths)
+      for (const paths of batches) if (paths.length > 0) await backend.git.discard({ worktreeId }, paths)
     } catch (err) {
       const title = files.length === 1 ? `Could not discard ${files[0].path}` : 'Could not discard the changes'
       const text = errorCode(err) === 'NOT_CONNECTED' ? 'the server may not have done it. Check the list before trying again.' : (backend.errors.inline(err) ?? errorMessage(err))
       setDiscardError(`${title}: ${text}`)
     } finally {
       setDiscarding(false)
-      pollWakers.get(path)?.()
+      pollWakers.get(worktreeId)?.()
     }
-  }, [path])
+  }, [worktreeId])
   const uncommittedFiles = useMemo(() => changes?.files.filter((f) => f.uncommitted) ?? [], [changes])
   const uncommittedCount = uncommittedFiles.length
 
@@ -984,7 +990,7 @@ export const ChangesPanel = memo(function ChangesPanel({
             <span>Changes</span>
             <span className="changes-header-end">
               {review.enabled ? (
-                <SourcePicker path={path} source={source} onSource={onSource} base={changes?.base} />
+                <SourcePicker worktreeId={worktreeId} source={source} onSource={onSource} base={changes?.base} />
               ) : (
                 <span className="muted">
                   {changes && (changes.base ? `compared to ${changes.base}` : 'comparing uncommitted changes only')}

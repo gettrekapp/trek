@@ -47,7 +47,7 @@ export function createWorktreeTeardown(deps: WorktreeTeardownDeps): WorktreeTear
     // `stillWanted` false once the stack's status is read: no dialog, not confirmed.
     // Old-server fallback (no worktreeTeardown): remove in a later release.
     confirm: async (info, prompt, backend, stillWanted) => {
-      const stack = await backend.stacks.status({ path: info.path }).catch(() => null)
+      const stack = await backend.stacks.status(info).catch(() => null)
       // Read again right before the dialog: an agent's request may have ended meanwhile.
       if (stillWanted && !stillWanted()) return { confirmed: false }
       const stackName = stack?.available && stack.created ? stack.slug : undefined
@@ -65,7 +65,7 @@ export function createWorktreeTeardown(deps: WorktreeTeardownDeps): WorktreeTear
     destroyStack: async (info, stackName, backend, action = 'delete') => {
       let failure: string | undefined
       try {
-        const code = await backend.stacks.destroy({ path: info.path })
+        const code = await backend.stacks.destroy(info)
         if (code !== 0) failure = `stack.sh destroy exited with code ${code}.`
       } catch (err) {
         failure = String(err)
@@ -90,7 +90,7 @@ export function createWorktreeTeardown(deps: WorktreeTeardownDeps): WorktreeTear
     // Old-server fallback (no worktreeTeardown): remove in a later release.
     isDirty: async (info, backend) => {
       try {
-        const dirty = await backend.git.dirty({ path: info.path })
+        const dirty = await backend.git.dirty(info)
         if (dirty !== null) return dirty
       } catch (err) {
         if ((err as { code?: unknown } | null)?.code === 'TIMEOUT') throw new Error(DIRTY_CHECK_TIMED_OUT)

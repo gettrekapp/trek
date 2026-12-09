@@ -56,7 +56,7 @@ export function SkillMenu({ worktree, terminalId }: Props): React.JSX.Element {
     // Fetched on every open so newly added skills show up without a restart; the window's server
     // reads the worktree's .claude and its user's ~/.claude on its disk.
     getBackend()
-      .skills.list({ path: worktree.path })
+      .skills.list({ worktreeId: worktree.id })
       .then(setSkills)
       .catch(() => setSkills([]))
   }
