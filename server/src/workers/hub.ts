@@ -526,11 +526,12 @@ export class WorkerHub {
     return this.route(method, params, WorkerHub.NO_SINK)
   }
 
-  /** 2c-1: whether a project's worker is linked and connected now */
+  /** 2c-1: whether a project's worker is linked and connected now (offline until its first snapshot: no rows yet) */
   workerState(projectId: string, workerId: string): 'online' | 'offline' | 'gone' {
     const link = this.link(projectId, workerId)
     if (!link) return 'gone'
-    return link.view().offline ? 'offline' : 'online'
+    const view = link.view()
+    return view.offline || view.project === null ? 'offline' : 'online'
   }
 
   /** A `pty.*` call for a worker pty, through its link's relay (`sink`: the calling connection). */

@@ -9,15 +9,20 @@ export type WorkerSessionEvent =
   | { type: 'session.status'; projectId: string; workerId: string; sessionId: string; worktreeId: string; from: string; to: string }
   | { type: 'session.decision'; projectId: string; workerId: string; sessionId: string; worktreeId: string; state: 'asked' | 'answered' | 'dismissed' }
   | { type: 'session.closed'; projectId: string; workerId: string; sessionId: string; worktreeId: string }
+  /** Its agent stopped without exiting (the worker's unload, suspend, or restart without resume dropped its pty): as home's own `session.stopped` */
+  | { type: 'session.stopped'; projectId: string; workerId: string; sessionId: string; worktreeId: string }
   | { type: 'worker.state'; projectId: string; workerId: string; offline: boolean }
 
 interface Seen {
   status: string
   decision: boolean
   worktreeId: string
+  /** An agent runs it: the raw mirrored session has a pty */
+  running: boolean
 }
 
 interface WorkerSeen {
+  /** Down, or not seen online with a snapshot yet (the engine heard nothing online from this worker) */
   offline: boolean
   /** The last snapshot's sessions while connected; undefined before the first snapshot */
   sessions: Map<string, Seen> | undefined
@@ -29,7 +34,7 @@ const BUSY = new Set(['working', 'attention'])
 function sessionsOf(project: Project): Map<string, Seen> {
   const out = new Map<string, Seen>()
   for (const repo of project.repositories) {
-    for (const w of repo.worktrees) for (const s of w.sessions) out.set(s.id, { status: s.status, decision: s.decision !== undefined, worktreeId: w.id })
+    for (const w of repo.worktrees) for (const s of w.sessions) out.set(s.id, { status: s.status, decision: s.decision !== undefined, worktreeId: w.id, running: s.ptyId !== undefined })
   }
   return out
 }
@@ -57,13 +62,15 @@ export class WorkerSessionWatch {
         continue
       }
       if (!v.project) {
-        workers.set(v.workerId, { offline: false, sessions: prev?.sessions })
+        // Connected, no snapshot yet (home just started, or a reconnect): not online for the engine until one arrives
+        workers.set(v.workerId, { offline: prev?.offline ?? true, sessions: prev?.sessions })
         continue
       }
       const now = sessionsOf(v.project)
       if (prev?.sessions) this.diff(projectId, v.workerId, prev.sessions, now)
       workers.set(v.workerId, { offline: false, sessions: now })
-      if (prev?.offline) this.emit({ type: 'worker.state', projectId, workerId: v.workerId, offline: false })
+      // Online with a snapshot: after offline, or first sight (harmless for runs not on this worker)
+      if (!prev || prev.offline) this.emit({ type: 'worker.state', projectId, workerId: v.workerId, offline: false })
     }
     // Detached (its link removed): each session it had is closed for home
     for (const [workerId, prev] of [...workers]) {
@@ -81,8 +88,10 @@ export class WorkerSessionWatch {
 
   private diff(projectId: string, workerId: string, before: Map<string, Seen>, after: Map<string, Seen>): void {
     for (const [sessionId, s] of after) {
-      const old = before.get(sessionId) ?? { status: 'idle', decision: false, worktreeId: s.worktreeId }
+      const old = before.get(sessionId) ?? { status: 'idle', decision: false, worktreeId: s.worktreeId, running: false }
       const base = { projectId, workerId, sessionId, worktreeId: s.worktreeId }
+      // Its pty went without an exit (the worker's stopRecord): stopped, before the status that came with it
+      if (old.running && !s.running && s.status !== 'exited') this.emit({ type: 'session.stopped', ...base })
       // As the manager's reportChange: the status first, then the decision
       if (old.status !== s.status) this.emit({ type: 'session.status', ...base, from: old.status, to: s.status })
       if (!old.decision && s.decision) this.emit({ type: 'session.decision', ...base, state: 'asked' })

@@ -589,6 +589,12 @@ test('workerState (2c-1): online, offline while the link is down, gone for no su
   assert.equal(s.workers.workerState(s.projectId, 'nope'), 'gone')
 })
 
+test('workerState (2c-1): offline while connected before the first snapshot (no worker rows yet)', () => {
+  const s = setup()
+  s.link.project = null
+  assert.equal(s.workers.workerState(s.projectId, s.workerId), 'offline')
+})
+
 test('the hub feeds its session watch on every change, and forgets a project silently', () => {
   const s = setup()
   const fed = []

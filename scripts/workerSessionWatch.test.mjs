@@ -11,10 +11,10 @@ const setup = () => {
   return { events, watch, take: () => events.splice(0) }
 }
 
-test('the first snapshot is the baseline: nothing emitted; a later status change is session.status from → to', () => {
+test('the first snapshot is the baseline: online, no session events; a later status change is session.status from → to', () => {
   const s = setup()
   s.watch.seen('p1', [view([{ id: 'ks', status: 'idle' }])])
-  assert.deepEqual(s.take(), [])
+  assert.deepEqual(s.take(), [{ type: 'worker.state', projectId: 'p1', workerId: 'wk1', offline: false }])
   s.watch.seen('p1', [view([{ id: 'ks', status: 'working' }])])
   assert.deepEqual(s.take(), [{ type: 'session.status', projectId: 'p1', workerId: 'wk1', sessionId: 'ks', worktreeId: 'kw', from: 'idle', to: 'working' }])
   s.watch.seen('p1', [view([{ id: 'ks', status: 'working' }])])
@@ -24,6 +24,7 @@ test('the first snapshot is the baseline: nothing emitted; a later status change
 test('a session new since the last snapshot starts from idle (as the manager starts one)', () => {
   const s = setup()
   s.watch.seen('p1', [view([])])
+  s.take()
   s.watch.seen('p1', [view([{ id: 'k1', status: 'working' }])])
   assert.deepEqual(s.take().map((e) => [e.type, e.from, e.to]), [['session.status', 'idle', 'working']])
 })
@@ -31,6 +32,7 @@ test('a session new since the last snapshot starts from idle (as the manager sta
 test('decisions: asked; cleared while busy is answered; cleared while not busy is dismissed; status comes first', () => {
   const s = setup()
   s.watch.seen('p1', [view([{ id: 'ks', status: 'done' }])])
+  s.take()
   s.watch.seen('p1', [view([{ id: 'ks', status: 'done', decision: { question: 'A or B?', at: 1 } }])])
   assert.deepEqual(s.take().map((e) => [e.type, e.state]), [['session.decision', 'asked']])
   s.watch.seen('p1', [view([{ id: 'ks', status: 'working' }])])
@@ -44,6 +46,7 @@ test('decisions: asked; cleared while busy is answered; cleared while not busy i
 test('a session gone from the snapshot is session.closed', () => {
   const s = setup()
   s.watch.seen('p1', [view([{ id: 'ks', status: 'working' }, { id: 'k2', status: 'idle' }])])
+  s.take()
   s.watch.seen('p1', [view([{ id: 'k2', status: 'idle' }])])
   assert.deepEqual(s.take(), [{ type: 'session.closed', projectId: 'p1', workerId: 'wk1', sessionId: 'ks', worktreeId: 'kw' }])
 })
@@ -51,6 +54,7 @@ test('a session gone from the snapshot is session.closed', () => {
 test('offline: worker.state offline once, nothing while down; reconnect diffs against the last snapshot, then online', () => {
   const s = setup()
   s.watch.seen('p1', [view([{ id: 'ks', status: 'working' }, { id: 'k2', status: 'working' }])])
+  s.take()
   s.watch.seen('p1', [view([{ id: 'ks', status: 'working' }], { offline: true })])
   s.watch.seen('p1', [view([], { offline: true })])
   assert.deepEqual(s.take(), [{ type: 'worker.state', projectId: 'p1', workerId: 'wk1', offline: true }])
@@ -61,18 +65,62 @@ test('offline: worker.state offline once, nothing while down; reconnect diffs ag
 test('no snapshot yet (project null) is no baseline; a worker gone from the views is session.closed for each of its sessions', () => {
   const s = setup()
   s.watch.seen('p1', [view([], { project: null })])
+  assert.deepEqual(s.take(), [], 'not online for the engine before a snapshot')
   s.watch.seen('p1', [view([{ id: 'ks', status: 'working' }])])
-  assert.deepEqual(s.take(), [], 'the first real snapshot is the baseline')
+  assert.deepEqual(s.take(), [{ type: 'worker.state', projectId: 'p1', workerId: 'wk1', offline: false }], 'the first real snapshot is the baseline')
   s.watch.seen('p1', [])
   assert.deepEqual(s.take().map((e) => [e.type, e.sessionId]), [['session.closed', 'ks']])
   s.watch.seen('p1', [view([{ id: 'ks', status: 'working' }])])
-  assert.deepEqual(s.take(), [], 'attached again: a new baseline')
+  assert.deepEqual(s.take(), [{ type: 'worker.state', projectId: 'p1', workerId: 'wk1', offline: false }], 'attached again: a new baseline')
 })
 
 test('forget drops a project silently (shutdown or delete: no closed events)', () => {
   const s = setup()
   s.watch.seen('p1', [view([{ id: 'ks', status: 'working' }])])
+  s.take()
   s.watch.forget('p1')
   s.watch.seen('p1', [])
   assert.deepEqual(s.take(), [])
+})
+
+test('a home restart: offline (connecting), then connected with no snapshot yet, then the snapshot: worker.state false', () => {
+  const s = setup()
+  s.watch.seen('p1', [view([], { offline: true, project: null })])
+  s.watch.seen('p1', [view([], { project: null })])
+  assert.deepEqual(s.take(), [], 'still no snapshot: nothing to say yet')
+  s.watch.seen('p1', [view([{ id: 'ks', status: 'done' }])])
+  assert.deepEqual(s.take(), [{ type: 'worker.state', projectId: 'p1', workerId: 'wk1', offline: false }], 'online once the snapshot is here; no baseline, no session events')
+})
+
+test('first sight with a snapshot (home just started, connected at once): worker.state false, no session events', () => {
+  const s = setup()
+  s.watch.seen('p1', [view([{ id: 'ks', status: 'working', ptyId: 'p1' }])])
+  assert.deepEqual(s.take(), [{ type: 'worker.state', projectId: 'p1', workerId: 'wk1', offline: false }])
+})
+
+test('a reconnect via connected-without-snapshot diffs the snapshot against the pre-offline baseline, then online', () => {
+  const s = setup()
+  s.watch.seen('p1', [view([{ id: 'ks', status: 'working' }])])
+  s.take()
+  s.watch.seen('p1', [view([{ id: 'ks', status: 'working' }], { offline: true })])
+  s.watch.seen('p1', [view([], { project: null })])
+  assert.deepEqual(s.take().map((e) => [e.type, e.offline]), [['worker.state', true]])
+  s.watch.seen('p1', [view([{ id: 'ks', status: 'done' }])])
+  assert.deepEqual(s.take().map((e) => [e.type, e.to ?? e.offline]), [['session.status', 'done'], ['worker.state', false]])
+})
+
+test('a pty dropped on the worker (unload, suspend, restart without resume) is session.stopped, before any status event', () => {
+  const s = setup()
+  s.watch.seen('p1', [view([{ id: 'ki', status: 'idle', ptyId: 'p1' }, { id: 'kb', status: 'working', ptyId: 'p2' }])])
+  s.take()
+  s.watch.seen('p1', [view([{ id: 'ki', status: 'idle' }, { id: 'kb', status: 'idle' }])])
+  assert.deepEqual(s.take().map((e) => [e.type, e.sessionId, e.to]), [['session.stopped', 'ki', undefined], ['session.stopped', 'kb', undefined], ['session.status', 'kb', 'idle']])
+})
+
+test('a pty dropped as the session exits is the exited status alone; a pty started is nothing', () => {
+  const s = setup()
+  s.watch.seen('p1', [view([{ id: 'ks', status: 'working', ptyId: 'p1' }, { id: 'k2', status: 'idle' }])])
+  s.take()
+  s.watch.seen('p1', [view([{ id: 'ks', status: 'exited' }, { id: 'k2', status: 'idle', ptyId: 'p3' }])])
+  assert.deepEqual(s.take().map((e) => [e.type, e.sessionId, e.to]), [['session.status', 'ks', 'exited']])
 })

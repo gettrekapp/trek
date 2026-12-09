@@ -221,6 +221,22 @@ test('a home restart while the worker is down keeps the wait (arm skips an offli
   assert.equal(stored.steps.at(-1).offline, true)
 })
 
+test('a re-arm once the worker is back clears the offline note a restart set (single session wait)', async () => {
+  let s
+  s = setup([waitOnWorker], { env: { startSession: (p) => startOnWorker(s)(p) } })
+  const id = s.engine.start('p1', 'w1', { subject: ON_WORKER, inputs: {}, by: 'user' }).id
+  await s.engine.settled('p1', id)
+  s.worker.offline = true
+  const engine = () => new WorkflowEngine({ projects: s.projects, runs: new WorkflowRunStore(s.runsDir), env: s.env, view: s.view, timers: { set: () => ({}), clear() {} } })
+  engine().recover()
+  assert.equal(new WorkflowRunStore(s.runsDir).get('p1', id).steps.at(-1).offline, true)
+  s.worker.offline = false
+  engine().recover()
+  const stored = new WorkflowRunStore(s.runsDir).get('p1', id)
+  assert.equal(stored.status, 'waiting', 'still idle: not settled')
+  assert.equal(stored.steps.at(-1).offline, undefined)
+})
+
 test('the step\'s own timeout still applies while the worker is offline', async () => {
   let s
   s = setup([waitOnWorker], { env: { startSession: (p) => startOnWorker(s)(p) } })

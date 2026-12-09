@@ -470,7 +470,7 @@ export function startServer(
     // the activity feed (plugins, the campsite and the decision recorder know home's own sessions only)
     workers?.setSessionWatch(new WorkerSessionWatch((e) => {
       if (e.type === 'session.status') workflows.onSessionStatus(e.projectId, e.sessionId, e.to)
-      else if (e.type === 'session.closed') workflows.onSessionStatus(e.projectId, e.sessionId, 'exited')
+      else if (e.type === 'session.closed' || e.type === 'session.stopped') workflows.onSessionStatus(e.projectId, e.sessionId, 'exited')
       else if (e.type === 'session.decision' && e.state !== 'asked') workflows.onSessionDecision(e.projectId, e.sessionId, e.state)
       else if (e.type === 'worker.state') workflows.onWorkerState(e.projectId, e.workerId, e.offline)
     }))

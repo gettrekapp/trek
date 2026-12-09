@@ -964,6 +964,7 @@ export class WorkflowEngine {
     if (wait.kind === 'session') {
       // 2c-1: a session on an offline worker keeps waiting (its step shows the note); onWorkerState checks again
       if (this.offlineWorkerOf(run.projectId, wait.sessionId)) return this.markOffline(run, true)
+      this.markOffline(run, false)
       const found = this.deps.env.sessionStatus(run.projectId, wait.sessionId)
       const status = found?.status
       // Gone, exited, or no agent runs it (stopped, or not resumed since a restart): it has ended, as
