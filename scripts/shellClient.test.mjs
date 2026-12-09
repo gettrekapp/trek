@@ -82,3 +82,120 @@ test('splitPluginTabId: the plugin id up to the first colon, the key after it', 
   assert.equal(splitPluginTabId(':t1'), null)
   assert.equal(splitPluginTabId('shell:'), null)
 })
+
+// The shell plugin's client store (plugins/shell/client/store.ts) against a fake host
+import { createShellClientStore } from '../plugins/shell/client/store.ts'
+
+function fakeClientHost(lists, overrides = {}) {
+  const listeners = { changed: [], plugin: [] }
+  const requests = []
+  return {
+    projectId: 'p',
+    requests,
+    request: async (method, params) => {
+      requests.push([method, params])
+      if (overrides[method]) return overrides[method](params)
+      if (method === 'list') return { terminals: lists.shift() ?? [] }
+      if (method === 'open') return { id: 'new', projectId: 'p', worktreeId: params.worktreeId, title: 'Terminal', status: 'running', ptyId: 'pty9', createdAt: 1 }
+      return null
+    },
+    onEvent: (event, l) => {
+      assert.equal(event, 'changed')
+      listeners.changed.push(l)
+      return () => {}
+    },
+    onChanged: (l) => {
+      listeners.plugin.push(l)
+      return () => {}
+    },
+    fire: () => listeners.changed.forEach((l) => l({ projectId: 'p' })),
+    reconnect: () => listeners.plugin.forEach((l) => l()),
+    showError: async () => {}
+  }
+}
+const term = (id, worktreeId, more = {}) => ({ id, projectId: 'p', worktreeId, title: id, status: 'running', ptyId: `pty-${id}`, createdAt: 1, ...more })
+
+test('the client store lists by place, reloads on shell.changed, opens with the project id', async () => {
+  const host = fakeClientHost([[term('a', 'w'), term('b', null)], [term('a', 'w')]])
+  const store = createShellClientStore(host)
+  let notified = 0
+  store.subscribe(() => notified++)
+  await store.ready()
+  assert.deepEqual(host.requests[0], ['list', { projectId: 'p' }])
+  assert.deepEqual(store.tabs('w').map((t) => t.key), ['a'])
+  assert.deepEqual(store.tabs(null).map((t) => t.key), ['b'])
+  host.fire()
+  await store.ready()
+  assert.deepEqual(store.tabs(null), [])
+  assert.ok(notified >= 2)
+  assert.equal(await store.open('w'), 'new')
+  assert.deepEqual(host.requests.find(([m]) => m === 'open'), ['open', { projectId: 'p', worktreeId: 'w' }])
+  assert.equal(store.get('new').ptyId, 'pty9', 'the opened terminal is known before the next list')
+})
+
+test('tabs: same array until something changes; exited ones are marked', async () => {
+  const host = fakeClientHost([[term('a', 'w', { status: 'exited', exitCode: 1, ptyId: undefined })]])
+  const store = createShellClientStore(host)
+  await store.ready()
+  const first = store.tabs('w')
+  assert.equal(store.tabs('w'), first)
+  assert.deepEqual(first, [{ key: 'a', title: 'a', glyph: '>_', exited: true }])
+})
+
+test('the client store reloads when the plugin may have changed (a reconnect); a failed list shows none', async () => {
+  let fail = false
+  const host = fakeClientHost([])
+  const lists = [[term('a', 'w')], [term('a', 'w'), term('c', 'w')]]
+  host.request = async (method, params) => {
+    host.requests.push([method, params])
+    if (fail) throw new Error('Terminals are turned off in this project')
+    return { terminals: lists.shift() ?? [] }
+  }
+  const store = createShellClientStore(host)
+  await store.ready()
+  assert.deepEqual(store.tabs('w').map((t) => t.key), ['a'])
+  host.reconnect()
+  await store.ready()
+  assert.deepEqual(store.tabs('w').map((t) => t.key), ['a', 'c'])
+  fail = true
+  host.fire()
+  await store.ready()
+  assert.deepEqual(store.tabs('w'), [])
+  assert.equal(store.get('a'), undefined)
+})
+
+test('start, rename and close send the project id and update the list at once', async () => {
+  const host = fakeClientHost([[term('a', 'w', { status: 'stopped', ptyId: undefined }), term('b', 'w')]], {
+    start: (p) => term(p.id, 'w', { ptyId: 'fresh' }),
+    rename: (p) => term(p.id, 'w', { title: p.title }),
+    close: () => ({ ok: true })
+  })
+  const store = createShellClientStore(host)
+  await store.ready()
+  const before = store.tabs('w')
+  await store.start('a')
+  assert.deepEqual(host.requests.at(-1), ['start', { projectId: 'p', id: 'a' }], 'no size: the attach sizes it')
+  assert.equal(store.get('a').status, 'running')
+  assert.equal(store.get('a').ptyId, 'fresh')
+  assert.notEqual(store.tabs('w'), before, 'a new array after a change')
+  await store.start('a', 80, 24)
+  assert.deepEqual(host.requests.at(-1), ['start', { projectId: 'p', id: 'a', cols: 80, rows: 24 }])
+  await store.rename('b', 'build')
+  assert.deepEqual(host.requests.at(-1), ['rename', { projectId: 'p', id: 'b', title: 'build' }])
+  assert.deepEqual(store.tabs('w').map((t) => t.title), ['a', 'build'])
+  await store.close('a')
+  assert.deepEqual(host.requests.at(-1), ['close', { projectId: 'p', id: 'a' }])
+  assert.deepEqual(store.tabs('w').map((t) => t.key), ['b'])
+})
+
+test('a rejected start leaves the terminal as it was and rejects', async () => {
+  const host = fakeClientHost([[term('a', 'w', { status: 'stopped', ptyId: undefined })]], {
+    start: () => {
+      throw new Error('spawn /bin/nope ENOENT')
+    }
+  })
+  const store = createShellClientStore(host)
+  await store.ready()
+  await assert.rejects(store.start('a'), /ENOENT/)
+  assert.equal(store.get('a').status, 'stopped')
+})

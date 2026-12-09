@@ -1,0 +1,35 @@
+/* The shell plugin's pane: core's terminal filling it, and the exited / failed-start bar over its foot */
+.shell-pane {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  flex-direction: column;
+  position: relative;
+}
+
+.shell-pane > .plugin-terminal {
+  flex: 1;
+  min-height: 0;
+}
+
+.shell-ended {
+  position: absolute;
+  left: 12px;
+  right: 12px;
+  bottom: 12px;
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  padding: 8px 12px;
+  border-radius: 6px;
+  background: var(--panel);
+  border: 1px solid var(--border-strong);
+  color: var(--text);
+  font-size: 12px;
+}
+
+.shell-ended-text {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}

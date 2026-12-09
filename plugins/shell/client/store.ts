@@ -1,0 +1,101 @@
+// A window's shell terminals (one store per plugin host): shell.list, reloaded on shell.changed and when the plugin's
+// state may have changed (a reconnect, the plugin turned on); tabs() per place, stable until the list changes.
+import type { ClientPluginHost, PluginTab } from '../../../src/shared/plugins/client.ts'
+import type { ShellChanged, ShellTerminal } from '../shared/terminals.ts'
+
+type HostPart = Pick<ClientPluginHost, 'projectId' | 'request' | 'onEvent' | 'onChanged'>
+
+export interface ShellClientStore {
+  /** Resolves once the latest reload is done */
+  ready(): Promise<void>
+  /** The same object until that terminal changes */
+  get(id: string): ShellTerminal | undefined
+  /** null: the Global panel's. The same array until the list changes. */
+  tabs(worktreeId: string | null): readonly PluginTab[]
+  subscribe(listener: () => void): () => void
+  /** shell.open; resolves with the new terminal's id */
+  open(worktreeId: string | null): Promise<string>
+  /** shell.start: a fresh shell for a stopped or exited terminal */
+  start(id: string, cols?: number, rows?: number): Promise<void>
+  close(id: string): Promise<void>
+  rename(id: string, title: string): Promise<void>
+}
+
+export function createShellClientStore(host: HostPart): ShellClientStore {
+  let list: ShellTerminal[] = []
+  const tabsByPlace = new Map<string, readonly PluginTab[]>()
+  const listeners = new Set<() => void>()
+  const set = (next: ShellTerminal[]): void => {
+    list = next
+    tabsByPlace.clear()
+    for (const l of listeners) l()
+  }
+  // Only the latest list applies: an older one that answers late would undo a later change.
+  let generation = 0
+  let pending: Promise<void> = Promise.resolve()
+  const reload = (): Promise<void> => {
+    const mine = ++generation
+    pending = host.request<{ terminals: ShellTerminal[] }>('list', { projectId: host.projectId }).then(
+      (r) => {
+        if (mine === generation) set(r.terminals)
+      },
+      // The plugin off in the project, or the window offline: no tabs
+      () => {
+        if (mine === generation) set([])
+      }
+    )
+    return pending
+  }
+  host.onEvent<ShellChanged>('changed', (data) => {
+    if (!data?.projectId || data.projectId === host.projectId) void reload()
+  })
+  host.onChanged(() => void reload())
+  void reload()
+
+  const params = (more: Record<string, unknown>): Record<string, unknown> => ({ projectId: host.projectId, ...more })
+  const replace = (next: ShellTerminal): void => set(list.map((t) => (t.id === next.id ? next : t)))
+  return {
+    ready: () => pending,
+    get: (id) => list.find((t) => t.id === id),
+    tabs: (worktreeId) => {
+      const key = worktreeId ?? ''
+      let tabs = tabsByPlace.get(key)
+      if (!tabs) {
+        tabs = list
+          .filter((t) => t.worktreeId === worktreeId)
+          .map((t) => ({ key: t.id, title: t.title, glyph: '>_', ...(t.status === 'exited' ? { exited: true } : {}) }))
+        tabsByPlace.set(key, tabs)
+      }
+      return tabs
+    },
+    subscribe: (listener) => {
+      listeners.add(listener)
+      return () => {
+        listeners.delete(listener)
+      }
+    },
+    open: async (worktreeId) => {
+      const opened = await host.request<ShellTerminal>('open', params({ worktreeId }))
+      set([...list.filter((t) => t.id !== opened.id), opened])
+      return opened.id
+    },
+    start: async (id, cols, rows) => {
+      replace(await host.request<ShellTerminal>('start', params({ id, ...(cols && rows ? { cols, rows } : {}) })))
+    },
+    close: async (id) => {
+      await host.request('close', params({ id }))
+      set(list.filter((t) => t.id !== id))
+    },
+    rename: async (id, title) => {
+      replace(await host.request<ShellTerminal>('rename', params({ id, title })))
+    }
+  }
+}
+
+const stores = new WeakMap<object, ShellClientStore>()
+/** The host's store, made on first use */
+export function shellStore(host: ClientPluginHost): ShellClientStore {
+  let store = stores.get(host)
+  if (!store) stores.set(host, (store = createShellClientStore(host)))
+  return store
+}
