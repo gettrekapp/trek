@@ -733,3 +733,67 @@ test('2c-2b: forward timeouts: stack stops 5 minutes, a promote or demote as a t
   assert.equal(forwardTimeoutMs('worktree.promote', { dryRun: true }), undefined)
   assert.equal(forwardTimeoutMs('worktree.demote', { dryRun: true }), undefined)
 })
+
+test('2c-2b: stack.status on a worker row is forwarded; stack.down gets the stop timeout; an older worker gets the update message', async () => {
+  const s = setup()
+  s.link.reply = async () => ({ result: { available: true, slug: 'feat', state: 'running', port: 4100 } })
+  assert.deepEqual(await s.route('stack.status', { worktreeId: 'kw' }), { ok: true, result: { available: true, slug: 'feat', state: 'running', port: 4100 } })
+  assert.deepEqual(s.link.calls.at(-1).params, { projectId: 'wp', worktreeId: 'kw' })
+  s.link.reply = async () => ({ result: 0 })
+  await s.route('stack.down', { worktreeId: 'kw' })
+  assert.equal(s.link.calls.at(-1).opts.timeoutMs, STACK_STOP_TIMEOUT_MS)
+  s.link.has = (cap) => cap !== 'workerStacks'
+  const before = s.link.calls.length
+  assert.deepEqual(await s.route('stack.up', { worktreeId: 'kw' }), {
+    ok: false, error: { code: 'BAD_REQUEST', message: `${s.link.entry.name} needs an update to run stacks`, details: { reason: 'worker' } }
+  })
+  assert.equal(s.link.calls.length, before, 'nothing sent')
+  s.link.has = (cap) => cap !== 'workerPromote'
+  assert.equal((await s.route('worktree.promote', { worktreeId: 'kw' })).error.message, `${s.link.entry.name} needs an update to promote`)
+  assert.equal((await s.route('worktree.demote', { repoId: s.homeRepoId, server: s.workerId })).error.message, `${s.link.entry.name} needs an update to promote`)
+  s.link.has = (cap) => cap !== 'worktreeExec'
+  assert.equal((await s.workers.routeInternal('worktree.primaryFree', { projectId: s.projectId, repoId: s.homeRepoId, server: s.workerId })).ok, true, 'primaryFree needs workerPromote, not worktreeExec')
+  assert.equal(s.link.calls.at(-1).method, 'worktree.primaryFree')
+})
+
+test("2c-2b: stack.usage {server} counts the worker's stacks against home's limit; unknown server NOT_FOUND; none is home's", async () => {
+  const s = setup()
+  s.projects.apply(s.projectId, (d) => { d.settings.maxRunningStacks = 2 })
+  s.link.reply = async (method) => ({ result: method === 'stack.usageInternal' ? { running: 1 } : null })
+  assert.deepEqual(await s.route('stack.usage', { server: s.workerId }), { ok: true, result: { running: 1, max: 2 } })
+  assert.deepEqual([s.link.calls.at(-1).method, s.link.calls.at(-1).params], ['stack.usageInternal', { projectId: 'wp' }])
+  s.projects.apply(s.projectId, (d) => { delete d.settings.maxRunningStacks })
+  assert.deepEqual(await s.route('stack.usage', { server: s.workerId }), { ok: true, result: { running: 1, max: null } })
+  assert.deepEqual((await s.route('stack.usage', { server: 'nope' })).error, { code: 'NOT_FOUND', message: 'no worker nope in this project' })
+  assert.equal(s.route('stack.usage', {}), undefined)
+  assert.equal(s.route('stack.usage', { server: 'home' }), undefined)
+  s.link.has = (cap) => cap !== 'workerStacks'
+  assert.equal((await s.route('stack.usage', { server: s.workerId })).error.message, `${s.link.entry.name} needs an update to run stacks`)
+})
+
+test('2c-2b: SERVER_ROUTED calls go to the named worker without `server`; the internal ones are refused for clients', async () => {
+  const s = setup()
+  s.link.reply = async () => ({ result: { free: true } })
+  assert.deepEqual(await s.workers.routeInternal('worktree.primaryFree', { projectId: s.projectId, repoId: s.homeRepoId, server: s.workerId }), { ok: true, result: { free: true } })
+  assert.deepEqual(s.link.calls.at(-1).params, { projectId: 'wp', repoId: 'wr' }, 'server stripped, ids rewritten')
+  s.link.reply = async () => ({ result: { running: 0 } })
+  assert.deepEqual(await s.workers.routeInternal('stack.usageInternal', { projectId: s.projectId, server: s.workerId }), { ok: true, result: { running: 0 } })
+  const before = s.link.calls.length
+  const refused = await s.route('worktree.primaryFree', { repoId: s.homeRepoId, server: s.workerId })
+  assert.equal(refused.error.code, 'UNAUTHORIZED')
+  assert.equal((await s.route('stack.usageInternal', { server: s.workerId })).error.code, 'UNAUTHORIZED')
+  assert.equal(s.link.calls.length, before, 'nothing sent')
+  s.link.reply = async () => ({ result: { worktreeId: 'kn', moved: [], notes: [] } })
+  const demoted = await s.route('worktree.demote', { repoId: s.homeRepoId, server: s.workerId, expectBranch: 'feat' })
+  assert.equal(demoted.ok, true, 'a client may demote a worker\'s main checkout')
+  assert.deepEqual(s.link.calls.at(-1), { method: 'worktree.demote', params: { projectId: 'wp', repoId: 'wr', expectBranch: 'feat' }, opts: { timeoutMs: TEARDOWN_REQUEST_TIMEOUT_MS } })
+  assert.equal(s.route('worktree.demote', { repoId: s.homeRepoId }), undefined, "no server: home's main checkout")
+  assert.equal(s.route('worktree.demote', { repoId: s.homeRepoId, server: 'home' }), undefined)
+  assert.equal((await s.route('worktree.demote', { repoId: s.homeRepoId, server: 'zz' })).error.code, 'NOT_FOUND')
+})
+
+test('2c-2b: worktree.promote with a requestId is answered by home (it binds the request), whichever row it names', () => {
+  const s = setup()
+  assert.equal(s.route('worktree.promote', { worktreeId: 'kw', requestId: 'r1' }), undefined)
+  assert.equal(s.link.calls.length, 0)
+})

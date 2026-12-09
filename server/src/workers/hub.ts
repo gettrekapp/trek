@@ -18,7 +18,7 @@ import type { ProjectState } from '../projects/state.ts'
 import type { SecretFile } from '../secrets.ts'
 import type { TerminalSink } from '../sessions/terminalHost.ts'
 import { isRecord } from '../validate.ts'
-import { INTERNAL_ONLY, REV_WAIT_MS, badServer, classify, forwardTimeoutMs, refusal, rewriteParams } from './forward.ts'
+import { INTERNAL_ONLY, REV_WAIT_MS, SERVER_ROUTED, WORKER_NEEDS, badServer, classify, classifyServer, forwardTimeoutMs, refusal, rewriteParams } from './forward.ts'
 import type { WorkerLink } from './link.ts'
 import { composeWithIndex, type OwnershipIndex } from './overlay.ts'
 import { pickServer, placeWithLabels, type LabelCandidate, type PlacementCandidate } from './placement.ts'
@@ -510,6 +510,23 @@ export class WorkerHub {
     const p = isRecord(params) ? params : {}
     const projectId = typeof p.projectId === 'string' ? p.projectId : undefined
     if (method === 'worktree.create') return projectId ? this.routeCreate(projectId, p) : undefined
+    // 2c-2b: a promote that answers an agent's request is home's: it binds the request, then forwards a plain promote
+    if (method === 'worktree.promote' && p.requestId !== undefined) return undefined
+    // 2c-2b: a worker's stack slots, counted there, against home's limit
+    if (method === 'stack.usage' && typeof p.server === 'string' && p.server !== 'home') {
+      return projectId ? this.stackUsageOf(projectId, p.server) : undefined
+    }
+    // 2c-2b: calls addressed to a server, not a worktree (worktree.demote, worktree.primaryFree, stack.usageInternal)
+    if (projectId && SERVER_ROUTED.has(method)) {
+      const target = classifyServer(method, p, this.workerIds(projectId))
+      if (!target) return undefined
+      if (target.kind === 'missing') return { ok: false, error: { code: 'NOT_FOUND', message: `no worker ${target.server} in this project` } }
+      if (!internal && INTERNAL_ONLY.has(method)) {
+        return { ok: false, error: { code: 'UNAUTHORIZED', message: `${method} on a worker is the home server's own (its workflow steps)` } }
+      }
+      const { server: _server, ...rest } = p
+      return this.forward(projectId, target.workerId, method, rest)
+    }
     const index = projectId ? this.indexes.get(projectId) : undefined
     // Home first: a worktree or session id of home's own is home's, whatever a worker has.
     if (index && projectId && this.homeOwns(projectId, p)) return undefined
@@ -535,6 +552,21 @@ export class WorkerHub {
   routeInternal(method: string, params: unknown): Promise<Outcome> | Outcome | undefined {
     if (method.startsWith('pty.')) return undefined
     return this.route(method, params, WorkerHub.NO_SINK, true)
+  }
+
+  /** 2c-2b: the project's saved worker ids (classifyServer's) */
+  private workerIds(projectId: string): string[] {
+    return (this.savedProject(projectId)?.workers ?? []).map((w) => w.id)
+  }
+
+  /** 2c-2b: stack.usage {server: <worker>}: the worker's own count (stack.usageInternal), home's saved limit */
+  private async stackUsageOf(projectId: string, workerId: string): Promise<Outcome> {
+    if (!this.workerIds(projectId).includes(workerId)) return { ok: false, error: { code: 'NOT_FOUND', message: `no worker ${workerId} in this project` } }
+    const out = await this.forward(projectId, workerId, 'stack.usageInternal', { projectId })
+    if (!out.ok) return out
+    const max = this.savedProject(projectId)?.settings.maxRunningStacks
+    const running = isRecord(out.result) && typeof out.result.running === 'number' ? out.result.running : 0
+    return { ok: true, result: { running, max: typeof max === 'number' ? max : null } }
   }
 
   /** 2c-1: whether a project's worker is linked and connected now (offline until its first snapshot: no rows yet) */
@@ -725,9 +757,10 @@ export class WorkerHub {
     if (method === 'session.requestDecision' && !link.has(CAPABILITY.sessionRequestDecision)) {
       return { ok: false, error: { code: 'BAD_REQUEST', message: `${link.view().name} needs an update to ask for decisions`, details: { reason: 'worker' } } }
     }
-    // 2c-2a: a worker from before worktree.exec can't run home's Run command steps
-    if (INTERNAL_ONLY.has(method) && !link.has(CAPABILITY.worktreeExec)) {
-      return { ok: false, error: { code: 'BAD_REQUEST', message: `${link.view().name} needs an update to run commands`, details: { reason: 'worker' } } }
+    // 2c-2a / 2c-2b: a worker from before the method's capability can't take it: say which one needs the update
+    const need = Object.hasOwn(WORKER_NEEDS, method) ? WORKER_NEEDS[method] : undefined
+    if (need && !link.has(need.capability)) {
+      return { ok: false, error: { code: 'BAD_REQUEST', message: `${link.view().name} needs an update to ${need.what}`, details: { reason: 'worker' } } }
     }
     // 2c-2a: a worker from before fromPrRef would ignore it and check out a plain branch
     if (method === 'worktree.create' && p.fromPrRef !== undefined && !link.has(CAPABILITY.prRefCreate)) {

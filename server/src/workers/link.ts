@@ -11,6 +11,7 @@ import { SINK_HIGH_WATER, type TerminalSink } from '../sessions/terminalHost.ts'
 import { isQueryReply } from '../sessions/status.ts'
 import { codedError } from '../errors.ts'
 import { pickWorkerSettings } from './settings.ts'
+import { WORKER_CLIENT_CAPS } from '../../../src/shared/workerRows.ts'
 import { publishedLoad } from './load.ts'
 
 export const LOAD_POLL_MS = 15_000
@@ -204,6 +205,9 @@ export class WorkerLink {
   }
 
   view(): WorkerView {
+    // 2c-2b: the worker capabilities clients gate on, from its last welcome (kept while offline, as its labels)
+    const caps = this.capabilities.filter((c) => WORKER_CLIENT_CAPS.includes(c))
+    const status = this.labels ? { ...this.status, labels: this.labels, ...(this.labelsReadOnly ? { labelsReadOnly: true } : {}) } : this.status
     return {
       workerId: this.entry.id,
       name: this.name,
@@ -211,7 +215,7 @@ export class WorkerLink {
       project: this.project,
       offline: this.status.state !== 'connected',
       repoMap: this.repoMap,
-      status: this.labels ? { ...this.status, labels: this.labels, ...(this.labelsReadOnly ? { labelsReadOnly: true } : {}) } : this.status
+      status: caps.length > 0 ? { ...status, capabilities: caps } : status
     }
   }
 

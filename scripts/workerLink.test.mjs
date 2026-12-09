@@ -1149,6 +1149,22 @@ test('labels: from the welcome, then each server.labelsChanged; kept while offli
   assert.deepEqual(link.view().status.labels, { detected: ['macos', 'arm64'], custom: [] }, 'the last labels stay')
 })
 
+test("2c-2b: the link's status carries the worker's client capabilities from its welcome, and keeps them while offline", async () => {
+  const { conn, link } = setup()
+  assert.equal(link.view().status.capabilities, undefined, 'absent before the first welcome')
+  await bindUp(conn, 'wp', { welcome: { ...WELCOME, capabilities: [...WELCOME.capabilities, 'workerStacks', 'workerPromote'] } })
+  assert.deepEqual(link.view().status.capabilities, ['workerStacks', 'workerPromote'], 'only the ones clients gate on')
+  conn.emitStatus('disconnected', 'socket closed')
+  assert.equal(link.view().status.state, 'offline')
+  assert.deepEqual(link.view().status.capabilities, ['workerStacks', 'workerPromote'], 'kept while offline')
+})
+
+test('2c-2b: an older worker (no client capabilities) has no capabilities in its status', async () => {
+  const { conn, link } = setup()
+  await bindUp(conn, 'wp', { welcome: WELCOME })
+  assert.equal(link.view().status.capabilities, undefined)
+})
+
 test('labels: a malformed event is ignored; an event changes nothing visible when equal', async () => {
   const { conn, link, changes } = setup()
   await bindUp(conn, 'wp', { welcome: { ...WELCOME, capabilities: ['worker', 'serverLabels'], labels: { detected: ['linux'], custom: [] } } })
