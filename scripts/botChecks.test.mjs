@@ -135,3 +135,16 @@ test('worktrees are told apart by id: two at one path, one moves, one goes', () 
   // An entry without an id still goes by its path
   assert.deepEqual(describeChanges(snap(), snap()), [])
 })
+
+test('SP9: a saved snapshot without ids matches a new one with ids by path (and the other way)', () => {
+  const old = snap({ worktrees: [{ path: '/a', branch: 'm', head: 'h1' }, { path: '/b', branch: 'f', head: 'h2' }] })
+  const now = snap({ worktrees: [{ id: 'wa', path: '/a', branch: 'm', head: 'h1' }, { id: 'wb', path: '/b', branch: 'f', head: 'h3' }] })
+  assert.deepEqual(describeChanges(old, now), ['worktree /b moved to f at h3'])
+  assert.deepEqual(describeChanges(now, old), ['worktree /b moved to f at h2'])
+  // One saved entry without an id matches only one of two rows at its path; the other is new
+  const twins = snap({ worktrees: [{ id: 'h', path: '/a', branch: 'm', head: 'h1' }, { id: 'k', path: '/a', branch: 'x', head: 'h9' }] })
+  assert.deepEqual(describeChanges(snap(), twins), ['new worktree /a on x'])
+  // Two entries with different ids at one path are still two worktrees
+  const moved = snap({ worktrees: [{ id: 'k', path: '/a', branch: 'm', head: 'h1' }] })
+  assert.deepEqual(describeChanges(snap({ worktrees: [{ id: 'h', path: '/a', branch: 'm', head: 'h1' }] }), moved), ['new worktree /a on m', 'worktree removed: /a'])
+})

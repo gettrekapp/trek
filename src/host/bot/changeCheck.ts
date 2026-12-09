@@ -10,20 +10,31 @@ export function describeChanges(prev: BotSnapshot | null, next: BotSnapshot): st
   if (!prev) return ['First look at this project: nothing has been recorded yet.']
   const changes: string[] = []
 
-  // By id when the entry has one: a worker's clone can sit at home's path.
-  const keyOf = (w: BotWorktreeSnapshot): string => (w.id !== undefined ? `id:${w.id}` : `path:${w.path}`)
-  const prevTrees = new Map(prev.worktrees.map((w) => [keyOf(w), w]))
-  const nextTrees = new Map(next.worktrees.map((w) => [keyOf(w), w]))
-  for (const [key, tree] of nextTrees) {
-    const old = prevTrees.get(key)
+  // By id when both entries have one: a worker's clone can sit at home's path. An entry without an id (a snapshot
+  // saved before ids) matches by path, one entry each, the same branch first (SP9).
+  const unmatched = new Set(prev.worktrees)
+  const pairs: [BotWorktreeSnapshot, BotWorktreeSnapshot | undefined][] = next.worktrees.map((w) => {
+    const old = w.id === undefined ? undefined : prev.worktrees.find((p) => p.id === w.id && unmatched.has(p))
+    if (old) unmatched.delete(old)
+    return [w, old]
+  })
+  for (const pair of pairs) {
+    const [w] = pair
+    if (pair[1]) continue
+    const candidates = [...unmatched].filter((p) => p.path === w.path && (p.id === undefined || w.id === undefined))
+    const old = candidates.find((p) => p.branch === w.branch) ?? candidates[0]
+    if (old) {
+      unmatched.delete(old)
+      pair[1] = old
+    }
+  }
+  for (const [tree, old] of pairs) {
     if (!old) changes.push(`new worktree ${oneLine(tree.path)} on ${tree.branch ?? 'no branch'}`)
     else if (old.head !== tree.head || old.branch !== tree.branch) {
       changes.push(`worktree ${oneLine(tree.path)} moved to ${tree.branch ?? 'no branch'} at ${tree.head ?? 'unknown'}`)
     }
   }
-  for (const [key, tree] of prevTrees) {
-    if (!nextTrees.has(key)) changes.push(`worktree removed: ${oneLine(tree.path)}`)
-  }
+  for (const tree of unmatched) changes.push(`worktree removed: ${oneLine(tree.path)}`)
 
   const prevSessions = new Map(prev.sessions.map((s) => [s.id, s]))
   const nextSessions = new Map(next.sessions.map((s) => [s.id, s]))
