@@ -1,6 +1,7 @@
 // Server-side domain model (protocol v2). The server is the only writer; clients
 // receive it as topic snapshots plus JSON patches (see ../sync/). Type-only, so
 // it is safe for `node --test`, the daemon and a React Native client.
+import type { ServerLabels } from '../serverLabels.ts'
 import type { LlmSelection } from '../providers/types.ts'
 import type { ChangesSource, EnvironmentSettings, ProjectFile } from '../types.ts'
 import type { PluginSettingValues } from '../plugins/manifest.ts'
@@ -152,6 +153,10 @@ export interface WorkerStatus {
   load?: ServerLoad
   /** Home repositories this worker has no clone of (no registered repo with the same origin) */
   unmatchedRepoIds?: string[]
+  /** Server labels (L): the worker's labels as it last said; kept while offline */
+  labels?: ServerLabels
+  /** The worker is older than server labels: its OS label comes from its welcome, and its tags can't be edited */
+  labelsReadOnly?: boolean
 }
 
 /** Which worker a worktree row lives on (absent: the home server itself). */

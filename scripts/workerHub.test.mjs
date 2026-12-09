@@ -536,7 +536,7 @@ test('one worker under two URLs: the second link goes incompatible and never bin
   conns[1].welcome('WORKER', 'box')
   await settle()
   assert.ok(!conns[1].calls.some((c) => c.method === 'worker.bind'), 'the duplicate never binds')
-  assert.deepEqual(s.snapshot().workerStatus[w2], { state: 'incompatible', message: 'already attached as box' })
+  assert.deepEqual(s.snapshot().workerStatus[w2], { state: 'incompatible', message: 'already attached as box', labels: { detected: [], custom: [] }, labelsReadOnly: true })
   // A different server under the second URL is fine.
   conns[1].welcome('OTHER', 'other')
   await settle()

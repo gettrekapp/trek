@@ -1,5 +1,6 @@
 // Worker servers: home's link to one worker for one home project (spec sections 1, 3, 5). It
 // binds the worker project, mirrors its topic, polls the worker's load, and relays ptys (Task 9).
+import { osLabelOf, type ServerLabels } from '../../../src/shared/serverLabels.ts'
 import { projectTopic } from '../../../src/shared/model/topics.ts'
 import type { Project, Repository, WorkerEntry, WorkerStatus } from '../../../src/shared/model/types'
 import { CAPABILITY, type BridgedToolWire, type WorkerToolCallEventWire } from '../../../src/shared/protocolV2.ts'
@@ -49,6 +50,18 @@ export interface LinkDeps {
 }
 
 const isPlainObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
+
+/** A `server.labelsChanged` payload's labels, or null */
+function labelsOf(payload: unknown): ServerLabels | null {
+  const labels = isPlainObject(payload) ? payload.labels : undefined
+  if (!isPlainObject(labels)) return null
+  const { detected, custom } = labels
+  if (!Array.isArray(detected) || !Array.isArray(custom) || ![...detected, ...custom].every((x) => typeof x === 'string')) return null
+  return { detected: [...detected] as string[], custom: [...custom] as string[] }
+}
+
+const sameLabels = (a: ServerLabels, b: ServerLabels): boolean =>
+  a.detected.join('\n') === b.detected.join('\n') && a.custom.join('\n') === b.custom.join('\n')
 
 /** A `worker.toolCall` payload with the wire shape, or null */
 function toolCallOf(payload: unknown): WorkerToolCallEventWire | null {
@@ -140,6 +153,9 @@ export class WorkerLink {
   private workerServerId: string | null = null
   /** The worker's last welcome listed `workerTools`: binds send home's tools */
   private workerTools = false
+  /** The worker's labels (server labels L), from its welcome and `server.labelsChanged`; null before the first welcome */
+  private labels: ServerLabels | null = null
+  private labelsReadOnly = false
   /** The worker's last snapshot or patch could not be read (workerProjectProblem) */
   private malformed = false
   /** Worker pty id → home's clients attached to it through this link */
@@ -183,7 +199,7 @@ export class WorkerLink {
       project: this.project,
       offline: this.status.state !== 'connected',
       repoMap: this.repoMap,
-      status: this.status
+      status: this.labels ? { ...this.status, labels: this.labels, ...(this.labelsReadOnly ? { labelsReadOnly: true } : {}) } : this.status
     }
   }
 
@@ -232,7 +248,13 @@ export class WorkerLink {
     if (this.closed) return
     if (event === 'pty.data' || event === 'pty.exit' || event === 'pty.resized') this.relayEvent(event, payload)
     else if (event === 'topic.ended') this.onTopicEnded(payload)
-    else if (event === 'worker.toolCall') {
+    else if (event === 'server.labelsChanged') {
+      const next = labelsOf(payload)
+      if (!next || (this.labels && sameLabels(this.labels, next))) return
+      this.labels = next
+      this.labelsReadOnly = false
+      this.deps.onChange()
+    } else if (event === 'worker.toolCall') {
       const call = toolCallOf(payload)
       if (call && this.workerProjectId !== null && call.projectId === this.workerProjectId) this.deps.onToolCall?.(call)
     }
@@ -396,6 +418,14 @@ export class WorkerLink {
     if (!w.capabilities.includes(CAPABILITY.worker)) return this.setIncompatible('this server is too old for worker servers')
     this.workerServerId = w.serverId
     this.workerTools = w.capabilities.includes(CAPABILITY.workerTools)
+    if (w.labels) {
+      this.labels = w.labels
+      this.labelsReadOnly = false
+    } else {
+      const os = osLabelOf(w.platform)
+      this.labels = { detected: os ? [os] : [], custom: [] }
+      this.labelsReadOnly = true
+    }
     const other = this.deps.duplicateOf?.(w.serverId)
     if (other !== undefined) return this.setIncompatible(`already attached as ${other}`)
     if (w.serverName && w.serverName !== this.name) {
