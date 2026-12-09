@@ -50,6 +50,7 @@
     "smoke:server-move": "npm run build && node scripts/server-move-smoke.mjs",
     "smoke:workers-ui": "npm run build && node scripts/workers-ui-smoke.mjs",
     "smoke:server-workers": "npm run build:server && node scripts/server-workers-smoke.mjs",
+    "smoke:server-workflows-workers": "npm run build:server && node scripts/server-workflows-workers-smoke.mjs",
     "smoke:server-promote": "npm run build && node scripts/server-promote-smoke.mjs",
     "smoke:server-web": "npm run build && node scripts/server-web-smoke.mjs",
     "smoke:server-update": "node scripts/server-update-smoke.mjs",
