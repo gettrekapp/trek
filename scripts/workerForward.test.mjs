@@ -7,7 +7,7 @@ import { ClientError } from '../src/shared/client/index.ts'
 import { ProjectState } from '../server/src/projects/state.ts'
 import { TopicHub } from '../server/src/topicHub.ts'
 import { responseRev } from '../server/src/v2.ts'
-import { CREATE_TIMEOUT_MS, EXEC_GRACE_MS, EXEC_MAX_MS, FORWARDED, GIT_SYNC_TIMEOUT_MS, INTERNAL_ONLY, REV_WAIT_MS, classify, createWithoutHub, forwardTimeoutMs, homeCreateAnswer, rewriteParams } from '../server/src/workers/forward.ts'
+import { CREATE_TIMEOUT_MS, EXEC_GRACE_MS, EXEC_MAX_MS, FORWARDED, GIT_SYNC_TIMEOUT_MS, INTERNAL_ONLY, REV_WAIT_MS, SERVER_ROUTED, STACK_STOP_TIMEOUT_MS, WORKER_NEEDS, classify, classifyServer, createWithoutHub, forwardTimeoutMs, homeCreateAnswer, rewriteParams } from '../server/src/workers/forward.ts'
 import { TEARDOWN_REQUEST_TIMEOUT_MS } from '../src/shared/teardown.ts'
 import { WorkerHub } from '../server/src/workers/hub.ts'
 import { fakeServer, fakeTimers } from './clientFakes.mjs'
@@ -36,8 +36,8 @@ test('forwarded methods by worktree, session or pty', () => {
   assert.ok(!FORWARDED.has('worktree.create'), 'worktree.create has its own path')
 })
 
-test('anything else naming a worker worktree is refused with reason worker', () => {
-  assert.deepEqual(classify('stack.up', { projectId: 'hp', worktreeId: 'kw' }, idx, byIndex), { kind: 'refuse' })
+test('anything else naming a worker worktree is refused with reason worker (2c-2b: stacks are forwarded now)', () => {
+  assert.deepEqual(classify('env.list', { projectId: 'hp', worktreeId: 'kw' }, idx, byIndex), { kind: 'refuse' })
   assert.deepEqual(classify('move.prepare', { projectId: 'hp', worktreeId: 'kw' }, idx, byIndex), { kind: 'refuse' })
   assert.deepEqual(classify('prWatch.watch', { projectId: 'hp', sessionId: 'ks' }, idx, byIndex), { kind: 'refuse' })
 })
@@ -225,9 +225,9 @@ test('an offline or unbound link answers NOT_CONNECTED', async () => {
   assert.equal(link.calls.length, 0)
 })
 
-test('other methods naming a worker worktree are refused with reason worker', () => {
+test('other methods naming a worker worktree are refused with reason worker (2c-2b: stacks are forwarded now)', () => {
   const { route, link } = setup()
-  assert.deepEqual(route('stack.up', { worktreeId: 'kw' }), { ok: false, error: { code: 'BAD_REQUEST', message: 'not available on worker servers yet: stack.up', details: { reason: 'worker' } } })
+  assert.deepEqual(route('move.prepare', { worktreeId: 'kw' }), { ok: false, error: { code: 'BAD_REQUEST', message: 'not available on worker servers yet: move.prepare', details: { reason: 'worker' } } })
   // A plugin method too: a shell terminal in a worker's worktree (shell terminals run on the home server only)
   assert.deepEqual(route('shell.open', { worktreeId: 'kw' }), { ok: false, error: { code: 'BAD_REQUEST', message: 'not available on worker servers yet: shell.open', details: { reason: 'worker' } } })
   assert.equal(link.calls.length, 0)
@@ -633,7 +633,7 @@ test('2c-2a: worktree.exec is forwarded for home\'s own callers with its timeout
   assert.equal(forwardTimeoutMs('worktree.exec', { timeoutMs: EXEC_MAX_MS * 2 }), EXEC_MAX_MS + EXEC_GRACE_MS, 'bounded by Run command\'s maximum')
   assert.equal(forwardTimeoutMs('worktree.exec', { timeoutMs: 'x' }), EXEC_MAX_MS + EXEC_GRACE_MS)
   assert.deepEqual(classify('worktree.execCancel', { projectId: 'hp', worktreeId: 'kw', callId: 'c' }, idx, byIndex), { kind: 'forward', workerId: 'k1' })
-  assert.deepEqual([...INTERNAL_ONLY].sort(), ['worktree.exec', 'worktree.execCancel'])
+  assert.deepEqual([...INTERNAL_ONLY].sort(), ['stack.usageInternal', 'worktree.exec', 'worktree.execCancel', 'worktree.primaryFree'], '2c-2b adds the two server-routed internal methods')
 })
 
 test("2c-2a: a client's worktree.exec naming a worker row is UNAUTHORIZED at home, and nothing is sent; a home row's is home's", async () => {
@@ -689,4 +689,47 @@ test("2c-2a: in a project with no workers (a worker's own project), fromPrRef fr
   const s = setup()
   s.workers.detach(s.projectId, s.workerId)
   assert.equal(s.route('worktree.create', { repoId: s.homeRepoId, branch: 'pr/3', createBranch: false, fromPrRef: { number: 3, ref: 'refs/pull/3/head' } }), undefined)
+})
+
+// ── 2c-2b ──
+
+test('2c-2b: stacks and worktree.promote are forwarded by their worktree', () => {
+  const index = { worktrees: new Map([['kw', { workerId: 'k1', repoId: 'wr', homeRepoId: 'hr' }]]), sessions: new Map() }
+  for (const method of ['stack.status', 'stack.up', 'stack.down', 'stack.destroy', 'stack.log', 'worktree.promote']) {
+    assert.deepEqual(classify(method, { projectId: 'p', worktreeId: 'kw' }, index, () => undefined), { kind: 'forward', workerId: 'k1' }, method)
+  }
+  assert.equal(FORWARDED.has('stack.usage'), false, 'stack.usage counts a project: the hub answers it')
+})
+
+test('2c-2b: SERVER_ROUTED methods go by `server`: home (absent too), a saved worker, or missing', () => {
+  assert.deepEqual([...SERVER_ROUTED].sort(), ['stack.usageInternal', 'worktree.demote', 'worktree.primaryFree'])
+  const ids = ['k1']
+  assert.equal(classifyServer('worktree.demote', { repoId: 'hr' }, ids), undefined)
+  assert.equal(classifyServer('worktree.demote', { repoId: 'hr', server: 'home' }, ids), undefined)
+  assert.equal(classifyServer('worktree.demote', { repoId: 'hr', server: 7 }, ids), undefined, "a non-string server: home's handler answers BAD_REQUEST")
+  assert.deepEqual(classifyServer('worktree.demote', { repoId: 'hr', server: 'k1' }, ids), { kind: 'forward', workerId: 'k1' })
+  assert.deepEqual(classifyServer('stack.usageInternal', { server: 'k1' }, ids), { kind: 'forward', workerId: 'k1' })
+  assert.deepEqual(classifyServer('worktree.primaryFree', { server: 'k9' }, ids), { kind: 'missing', server: 'k9' })
+  assert.equal(classifyServer('worktree.remove', { server: 'k1' }, ids), undefined, 'not a server-routed method')
+})
+
+test("2c-2b: the internal methods are INTERNAL_ONLY; WORKER_NEEDS names each one's capability and words", () => {
+  for (const m of ['worktree.exec', 'worktree.execCancel', 'stack.usageInternal', 'worktree.primaryFree']) assert.equal(INTERNAL_ONLY.has(m), true, m)
+  assert.equal(INTERNAL_ONLY.has('worktree.demote'), false, "a client's Promote branch to worktree on a worker row")
+  for (const m of ['stack.status', 'stack.up', 'stack.down', 'stack.destroy', 'stack.log', 'stack.usageInternal']) assert.deepEqual(WORKER_NEEDS[m], { capability: 'workerStacks', what: 'run stacks' }, m)
+  for (const m of ['worktree.promote', 'worktree.demote', 'worktree.primaryFree']) assert.deepEqual(WORKER_NEEDS[m], { capability: 'workerPromote', what: 'promote' }, m)
+  assert.deepEqual(WORKER_NEEDS['worktree.exec'], { capability: 'worktreeExec', what: 'run commands' })
+  assert.deepEqual(WORKER_NEEDS['worktree.execCancel'], { capability: 'worktreeExec', what: 'run commands' })
+})
+
+test('2c-2b: forward timeouts: stack stops 5 minutes, a promote or demote as a teardown request, their dry runs the default', () => {
+  assert.equal(STACK_STOP_TIMEOUT_MS, 5 * 60_000)
+  assert.equal(forwardTimeoutMs('stack.down', {}), STACK_STOP_TIMEOUT_MS)
+  assert.equal(forwardTimeoutMs('stack.destroy', {}), STACK_STOP_TIMEOUT_MS)
+  assert.equal(forwardTimeoutMs('stack.status', {}), undefined)
+  assert.equal(forwardTimeoutMs('stack.up', {}), undefined)
+  assert.equal(forwardTimeoutMs('worktree.promote', {}), TEARDOWN_REQUEST_TIMEOUT_MS)
+  assert.equal(forwardTimeoutMs('worktree.demote', {}), TEARDOWN_REQUEST_TIMEOUT_MS)
+  assert.equal(forwardTimeoutMs('worktree.promote', { dryRun: true }), undefined)
+  assert.equal(forwardTimeoutMs('worktree.demote', { dryRun: true }), undefined)
 })

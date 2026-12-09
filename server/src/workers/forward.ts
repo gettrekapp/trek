@@ -21,6 +21,13 @@ export const FORWARDED: ReadonlySet<string> = new Set([
   'worktree.dirty',
   'worktree.exec',
   'worktree.execCancel',
+  // 2c-2b: a worker's dev stacks and its promote run on the worker (workerStacks, workerPromote)
+  'worktree.promote',
+  'stack.status',
+  'stack.up',
+  'stack.down',
+  'stack.destroy',
+  'stack.log',
   'session.start',
   'session.restart',
   'session.close',
@@ -50,10 +57,52 @@ export const EXEC_MAX_MS = 120 * 60_000
 export const EXEC_GRACE_MS = 30_000
 
 /**
- * 2c-2a: forwarded only for home's own callers (WorkerHub.routeInternal: the workflow env's Run command). A client's
- * wire call naming a worker row is refused: home's link token would run any client's command on the worker
+ * 2c-2a / 2c-2b: forwarded only for home's own callers (WorkerHub.routeInternal): the workflow env's Run command, Start
+ * stack's slot count and Promote's main checkout check. A client's wire call naming a worker is refused: home's link
+ * token would run any client's command on the worker
  */
-export const INTERNAL_ONLY: ReadonlySet<string> = new Set(['worktree.exec', 'worktree.execCancel'])
+export const INTERNAL_ONLY: ReadonlySet<string> = new Set(['worktree.exec', 'worktree.execCancel', 'stack.usageInternal', 'worktree.primaryFree'])
+
+/** 2c-2b: routed by their `server` param (absent or 'home': home), not by a worktree */
+export const SERVER_ROUTED: ReadonlySet<string> = new Set(['worktree.demote', 'worktree.primaryFree', 'stack.usageInternal'])
+
+const RUN_COMMANDS = { capability: 'worktreeExec', what: 'run commands' } as const
+const RUN_STACKS = { capability: 'workerStacks', what: 'run stacks' } as const
+const PROMOTE = { capability: 'workerPromote', what: 'promote' } as const
+
+/** 2c-2b: the worker capability a forwarded method needs, and the words of "<name> needs an update to <what>" */
+export const WORKER_NEEDS: Readonly<Record<string, { capability: string; what: string }>> = {
+  'worktree.exec': RUN_COMMANDS,
+  'worktree.execCancel': RUN_COMMANDS,
+  'stack.status': RUN_STACKS,
+  'stack.up': RUN_STACKS,
+  'stack.down': RUN_STACKS,
+  'stack.destroy': RUN_STACKS,
+  'stack.log': RUN_STACKS,
+  'stack.usageInternal': RUN_STACKS,
+  'worktree.promote': PROMOTE,
+  'worktree.demote': PROMOTE,
+  'worktree.primaryFree': PROMOTE
+}
+
+/** 2c-2b: stack.sh down / destroy on a worker: it first waits up to a minute for a running `up` to exit */
+export const STACK_STOP_TIMEOUT_MS = 5 * 60_000
+
+/**
+ * 2c-2b: where a SERVER_ROUTED call goes: undefined (home: `server` absent or 'home', or not such a method; a
+ * non-string `server` too, so home's handler answers BAD_REQUEST through optionalHomeServer), a saved worker
+ * (`workerIds`, the project's entries), or `missing`
+ */
+export function classifyServer(
+  method: string,
+  params: Record<string, unknown>,
+  workerIds: readonly string[]
+): { kind: 'forward'; workerId: string } | { kind: 'missing'; server: string } | undefined {
+  if (!SERVER_ROUTED.has(method)) return undefined
+  const server = params.server
+  if (typeof server !== 'string' || server === 'home') return undefined
+  return workerIds.includes(server) ? { kind: 'forward', workerId: server } : { kind: 'missing', server }
+}
 
 /** 2c-2a: how long home waits for a worktree.exec: its own timeout (bounded by EXEC_MAX_MS) and EXEC_GRACE_MS */
 function execWaitMs(timeoutMs: unknown): number {
@@ -67,6 +116,9 @@ export function forwardTimeoutMs(method: string, params: Record<string, unknown>
   if (method === 'worktree.create') return CREATE_TIMEOUT_MS
   if (method === 'worktree.remove' && Array.isArray(params.teardown) && params.teardown.length > 0) return TEARDOWN_REQUEST_TIMEOUT_MS
   if (method === 'worktree.pull' || method === 'worktree.push') return GIT_SYNC_TIMEOUT_MS
+  // 2c-2b: a promote or demote on a worker may tear down and move sessions: as long as a client's own teardown request
+  if ((method === 'worktree.promote' || method === 'worktree.demote') && params.dryRun !== true) return TEARDOWN_REQUEST_TIMEOUT_MS
+  if (method === 'stack.down' || method === 'stack.destroy') return STACK_STOP_TIMEOUT_MS
   return undefined
 }
 
