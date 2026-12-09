@@ -1,8 +1,9 @@
 // The worktree list's tag filter, shared by the desktop sidebar's "Tag" menu
 // (src/renderer/src/components/Sidebar.tsx) and the phone's (apps/mobile/src/logic/worktreeFilter.ts).
 // Each picked tag (a workflow or custom tag id, or Untagged) is included or excluded: clicking a
-// tag in the menu cycles it none → include → exclude → none. A worktree shows when it matches
-// any included tag (every worktree when none is included) and no excluded one. Pure.
+// tag in the menu cycles it none → include → exclude → none, but a custom tag only toggles
+// none ↔ exclude. A worktree shows when it matches any included tag (every worktree when none is
+// included) and no excluded one. Pure.
 import type { WorktreeTag } from './types.ts'
 
 /** The filter's id for worktrees whose branch has no workflow tag. */
@@ -21,10 +22,14 @@ export function tagFilterMode(filter: TagFilter, id: string): TagFilterMode | un
   return filter.find((e) => e.id === id)?.mode
 }
 
-/** The filter after a click on `id`: none → include → exclude → none. */
-export function cycledTagFilter(filter: TagFilter, id: string): TagFilterEntry[] {
+/**
+ * The filter after a click on `id`: none → include → exclude → none, or with `excludeOnly` (a
+ * custom tag) none → exclude → none. An include an older filter left on such a tag clears.
+ */
+export function cycledTagFilter(filter: TagFilter, id: string, excludeOnly = false): TagFilterEntry[] {
   const mode = tagFilterMode(filter, id)
-  if (mode === undefined) return [...filter, { id, mode: 'include' }]
+  if (mode === undefined) return [...filter, { id, mode: excludeOnly ? 'exclude' : 'include' }]
+  if (excludeOnly) return filter.filter((e) => e.id !== id)
   if (mode === 'include') return filter.map((e) => (e.id === id ? { id, mode: 'exclude' } : e))
   return filter.filter((e) => e.id !== id)
 }
