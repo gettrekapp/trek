@@ -431,3 +431,14 @@ test("2c-2a: a PR event on a branch checked out on a worker starts the PR workfl
   assert.deepEqual([a.started.length, a.refused], [1, []])
   assert.deepEqual((await s.engine.settled('p1', a.started[0])).subject, { repositoryId: 'r1', worktreeId: 'kw' })
 })
+
+test("2c-2a: viewLookups.ticketEvent and projects: a ticket linked on a worker's branch lists the worker's row", async () => {
+  const s = setup([flow('review', TICKET(['In Review']))], { worker: true })
+  s.projects.apply('p1', (d) => { d.repositories[0].branchData['feat/mac'] = { ticket: 'ENG-9' } })
+  const event = s.lookups.ticketEvent({ projectId: 'p1', ticketId: 'ENG-9', from: 'Todo', to: 'In Review', byWorkflow: false })
+  assert.deepEqual(event.worktrees, [{ repoId: 'r1', worktreeId: 'kw' }])
+  const seen = s.lookups.projects(() => s.projects.all()).all()
+  assert.deepEqual(seen.map((p) => p.repositories[0].worktrees.map((w) => w.id)), [['wt1', 'wt2', 'kw']], "the ticket watch reads the worker's rows too")
+  const a = await s.router.fire(event)
+  assert.deepEqual((await s.engine.settled('p1', a.started[0])).subject, { repositoryId: 'r1', worktreeId: 'kw' })
+})

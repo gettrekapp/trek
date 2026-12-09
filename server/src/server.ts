@@ -498,14 +498,15 @@ export function startServer(
     const engine = workflows
     const router = workflowTriggers
     ticketWatch = createTicketWatch({
-      projects,
+      // 2c-2a: a ticket linked on a worker's branch is read and starts runs on the worker's row
+      projects: lookups.projects(() => projects.all()),
       plugins,
       listening: (projectId) => workflowsListening(projects.require(projectId).workflows ?? [], 'ticket'),
       listeners: (projectId) => ticketListeners(projects, projectId),
       onChange: (e) => {
         let event: ReturnType<typeof ticketTriggerEventOf>
         try {
-          event = ticketTriggerEventOf(e, projects.require(e.projectId))
+          event = lookups.ticketEvent(e)
         } catch {
           return // the project is gone
         }
