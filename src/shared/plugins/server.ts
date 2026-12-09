@@ -517,7 +517,9 @@ export interface PluginInstance {
   /**
    * Server labels (L): labels this machine has because of the plugin (the sim plugin: `ios-simulator`).
    * Run with the server's detection passes (at start and on `server.detectLabels`), 10 s at most; a
-   * throw adds nothing. Each label is `name` or `name:version`, lowercase; others are dropped.
+   * throw adds nothing. Each label is `name` or `name:version`, lowercase; others are dropped. A plugin
+   * installed while the server runs adds its labels at the next detection pass (`server.detectLabels`, the
+   * Re-detect button); no timer re-runs the pass.
    */
   labels?(): string[] | Promise<string[]>
   /**

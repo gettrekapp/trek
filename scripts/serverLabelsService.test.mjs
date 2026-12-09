@@ -76,12 +76,13 @@ test('tags on disk that are not valid labels are dropped from what is served', (
   assert.deepEqual(s.current().custom, ['ok'])
 })
 
-test('a detect that rejects warns, keeps the old labels, resolves, and the next pass can succeed', async (t) => {
+test('a detect that rejects warns, keeps the old labels, resolves, ends the first pass (ready), and the next pass can succeed', async (t) => {
   let runs = 0
   const warn = t.mock.method(console, 'warn', () => {})
   const s = new ServerLabelsService(store(t), { detect: async () => { if (++runs === 1) throw new Error('boom'); return ['linux'] } })
-  assert.deepEqual(await s.detect(), { detected: [], custom: [] })
   assert.equal(s.ready, false)
+  assert.deepEqual(await s.detect(), { detected: [], custom: [] })
+  assert.equal(s.ready, true)
   assert.match(String(warn.mock.calls[0].arguments[0]), /^\[labels\]/)
   assert.deepEqual(await s.detect(), { detected: ['linux'], custom: [] })
   assert.equal(s.ready, true)

@@ -57,6 +57,8 @@ export class ServerLabelsService {
       },
       (err) => {
         this.pass = null
+        // The pass ended: keep the old detected labels, but don't leave home out as "still detecting labels" forever.
+        this.ready = true
         console.warn(`[labels] detection failed: ${err instanceof Error ? err.message : String(err)}`)
         return this.current()
       }
