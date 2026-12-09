@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { BOT_DECISION_ID, GLOBAL_WORKTREE_ID, useAppStore } from '../store'
 import { focusInGlobalPanel, focusTerminal, tabCycleStep } from '../terminals'
-import { cycleTabs, drawerFlags, drawerTabs, isDrawerTab } from '../globalTabs'
+import { drawerFlags, drawerTabs, isDrawerTab } from '../globalTabs'
 import { getBackend } from '../backend'
 import { useAgentCatalog } from '../agents'
 import { AgentGlyph } from './AgentBits'
@@ -12,6 +12,7 @@ import { DecisionIcon } from './DecisionIcon'
 import { TerminalPane } from './TerminalPane'
 import { NewSessionMenu } from './NewSessionMenu'
 import { PluginTabButtons, PluginTabPanes, usePluginTabMenuItems, usePluginTabs, useShownPluginTab } from '../plugins/pluginTabs'
+import { cycleRowTabs, rowPluginTabs } from '../plugins/pluginTabIds.ts'
 import type { SessionType } from '../../../shared/types'
 
 // The key from when this was the Global Claude panel: a user's height survives the rename.
@@ -85,7 +86,7 @@ export function GlobalSessions({ readOnly = false }: Props): React.JSX.Element {
   const status = attention ? 'attention' : shownId ? terminals[shownId]?.status : undefined
   // The plugins' tabs beside the sessions (shell terminals); one shown is over the active session tab.
   const pluginTabs = usePluginTabs(null)
-  const shownPluginTab = useShownPluginTab(GLOBAL_WORKTREE_ID, pluginTabs)
+  const shownPluginTab = useShownPluginTab(GLOBAL_WORKTREE_ID, null, pluginTabs)
   const selectPluginTab = (id: string): void => {
     useAppStore.getState().setGlobalView('sessions')
     useAppStore.getState().setPluginTab(GLOBAL_WORKTREE_ID, id)
@@ -118,11 +119,17 @@ export function GlobalSessions({ readOnly = false }: Props): React.JSX.Element {
       // Within the drawer's tabs.
       const s = useAppStore.getState()
       if (s.globalView === 'bot') return
+      // The session tabs, then the plugins' (shell terminals); a plugin tab's pane takes the focus as it shows.
       const ids = drawerTabs(s.terminalOrder[GLOBAL_WORKTREE_ID] ?? [], s.terminals)
-      const id = cycleTabs(ids, s.activeTerminal[GLOBAL_WORKTREE_ID], step)
-      if (id === undefined) return
-      s.setActiveTerminal(GLOBAL_WORKTREE_ID, id)
-      focusTerminal(id)
+      const plugins = rowPluginTabs(GLOBAL_WORKTREE_ID)
+      const next = cycleRowTabs(ids, plugins.ids, s.activeTerminal[GLOBAL_WORKTREE_ID], plugins.shown, step)
+      if (!next) return
+      if ('plugin' in next) {
+        s.setPluginTab(GLOBAL_WORKTREE_ID, next.plugin)
+        return
+      }
+      s.setActiveTerminal(GLOBAL_WORKTREE_ID, next.session)
+      focusTerminal(next.session)
     }
     // Capture phase, so the focused xterm never sees the keystroke.
     window.addEventListener('keydown', onKeyDown, true)

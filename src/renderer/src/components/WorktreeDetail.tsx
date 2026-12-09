@@ -244,7 +244,7 @@ export function WorktreeDetail({
   const pluginTabPlace = rowId !== null && pluginWorktree?.id ? pluginWorktree.id : undefined
   const pluginTabs = usePluginTabs(pluginTabPlace)
   /** The plugin tab shown over the session tabs, if it still exists */
-  const shownPluginTab = useShownPluginTab(rowId, pluginTabs)
+  const shownPluginTab = useShownPluginTab(rowId, pluginTabPlace, pluginTabs)
   const pluginMenuItems = usePluginTabMenuItems(pluginTabPlace, (id) => {
     if (rowId === null) return
     setPanel('sessions')
@@ -962,6 +962,20 @@ export function WorktreeDetail({
               </div>
             )
           })}
+        {instance && order.length === 0 && pluginTabs.length > 0 && (
+          // No session tab to go back to from a plugin tab (a shell): this one shows the row's own state again,
+          // "No session yet" or the unloaded worktree's saved sessions and their Load button.
+          <div
+            className={`session-tab session-placeholder-tab ${panel === 'sessions' && !shownPluginTab ? 'active' : ''}`}
+            onClick={() => {
+              setPanel('sessions')
+              useAppStore.getState().setPluginTab(instance.id, null)
+            }}
+            title={dormant.length > 0 ? 'The saved sessions: load them here' : 'Start a session here'}
+          >
+            <span className="session-tab-title">{dormant.length > 0 ? `Saved sessions (${dormant.length})` : 'Sessions'}</span>
+          </div>
+        )}
         {instance && (
           <PluginTabButtons
             tabs={pluginTabs}

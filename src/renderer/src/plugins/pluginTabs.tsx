@@ -4,7 +4,16 @@ import { useEffect, useMemo, useReducer, useRef, useState } from 'react'
 import { useAppStore } from '../store'
 import { PluginScope, pluginEntriesNow, usePluginEntries, type PluginEntry } from './PluginHost'
 import { activeSlotEntries } from './slots.ts'
-import { collectPluginTabs, pluginTabId, shownPluginTabId, splitPluginTabId, type CollectedPluginTab } from './pluginTabIds.ts'
+import {
+  collectPluginTabs,
+  forgetRowPluginTabs,
+  pluginTabId,
+  setRowPluginTabs,
+  shownPluginTabId,
+  splitPluginTabId,
+  staleChoice,
+  type CollectedPluginTab
+} from './pluginTabIds.ts'
 
 export type ShownPluginTab = CollectedPluginTab<PluginEntry>
 
@@ -53,24 +62,34 @@ export function usePluginTabs(place: PluginTabPlace): ShownPluginTab[] {
 }
 
 /**
- * The plugin tab a row shows (the store's `pluginTab[rowId]` while that tab exists), or null. A chosen
- * tab the row showed and that went (closed, its plugin turned off) is cleared from the store, so the
- * row's session counts as in view again. One not listed yet (just opened) is left alone.
+ * The plugin tab a row shows (the store's `pluginTab[rowId]` while its tabs list it), or null. A choice
+ * missing from the row's list for the whole grace (closed, its plugin turned off, an open whose tab never
+ * came) is cleared, so the row's session counts as in view again; not while the list can't be trusted
+ * (the server offline, the worktree not mapped yet: `place` undefined). Publishes the row's tabs for
+ * ⌘W and ⌘{ / ⌘} (rowPluginTabs).
  */
-export function useShownPluginTab(rowId: string | null, tabs: readonly ShownPluginTab[]): string | null {
+export function useShownPluginTab(rowId: string | null, place: PluginTabPlace, tabs: readonly ShownPluginTab[]): string | null {
   const chosen = useAppStore((s) => (rowId === null ? undefined : s.pluginTab[rowId]))
+  const offline = useAppStore((s) => s.serverOffline)
   const shown = shownPluginTabId(tabs, chosen)
-  const seen = useRef<string | null>(null)
+  const listed = shown !== null
+  const paused = offline || place === undefined
+  const missingSince = useRef<number | null>(null)
+  const [recheck, bump] = useReducer((n: number) => n + 1, 0)
   useEffect(() => {
-    if (shown) {
-      seen.current = shown
-      return
-    }
-    if (rowId !== null && chosen && seen.current === chosen) {
-      seen.current = null
-      useAppStore.getState().setPluginTab(rowId, null)
-    }
-  }, [rowId, chosen, shown])
+    const verdict = staleChoice({ chosen, listed, paused, missingSince: missingSince.current, now: Date.now() })
+    missingSince.current = verdict.missingSince
+    if (verdict.clear && rowId !== null) useAppStore.getState().setPluginTab(rowId, null)
+    if (verdict.recheckInMs === null) return
+    const timer = setTimeout(bump, verdict.recheckInMs)
+    return () => clearTimeout(timer)
+  }, [rowId, chosen, listed, paused, recheck])
+  const ids = useMemo(() => tabs.map((t) => t.id), [tabs])
+  useEffect(() => {
+    if (rowId === null) return
+    setRowPluginTabs(rowId, ids, shown)
+    return () => forgetRowPluginTabs(rowId)
+  }, [rowId, ids, shown])
   return shown
 }
 
@@ -134,8 +153,15 @@ interface ButtonsProps {
 
 /** The plugin tabs' buttons: click selects, double-click renames, × (or a middle click) closes */
 export function PluginTabButtons({ tabs, shownId, offline, tabClass, onSelect }: ButtonsProps): React.JSX.Element {
-  const [editing, setEditing] = useState<string | null>(null)
+  const [editing, setEditingState] = useState<string | null>(null)
   const [draft, setDraft] = useState('')
+  // The edit in progress, read synchronously: Enter commits and ends it, so the blur that follows (the input
+  // unmounting) finds none and commits nothing a second time.
+  const editingRef = useRef<string | null>(null)
+  const setEditing = (id: string | null): void => {
+    editingRef.current = id
+    setEditingState(id)
+  }
   useEffect(() => {
     if (offline) setEditing(null)
   }, [offline])
@@ -147,6 +173,7 @@ export function PluginTabButtons({ tabs, shownId, offline, tabClass, onSelect }:
     }
   }
   const commit = (t: ShownPluginTab): void => {
+    if (editingRef.current !== t.id) return
     const title = draft.trim()
     if (title && title !== t.tab.title) call(t, 'rename', () => t.slot.rename(t.source.host, t.tab.key, title))
     setEditing(null)

@@ -1,9 +1,17 @@
 // Core's terminal for a plugin (shell terminals, host.components.Terminal): the same xterm, attach, resize and
 // reconnect as a session's pane, without the session's bar, queue or restart.
-import { useContext, useEffect, useRef } from 'react'
+import { useContext, useEffect, useRef, useSyncExternalStore } from 'react'
 import { PluginHostContext, type PluginTerminalProps } from '../../../shared/plugins/client.ts'
 import { useAppStore } from '../store'
-import { dropPluginTerminal, fitTerminal, focusTerminal, sendV2Size, showPluginTerminal } from '../terminals'
+import {
+  dropPluginTerminal,
+  fitTerminal,
+  focusTerminal,
+  pluginTerminalsGeneration,
+  sendV2Size,
+  showPluginTerminal,
+  subscribePluginTerminals
+} from '../terminals'
 
 export function PluginTerminal({ id, ptyId, visible }: PluginTerminalProps): React.JSX.Element {
   const host = useContext(PluginHostContext)
@@ -11,9 +19,12 @@ export function PluginTerminal({ id, ptyId, visible }: PluginTerminalProps): Rea
   const ref = useRef<HTMLDivElement>(null)
   const offline = useAppStore((s) => s.serverOffline)
 
+  // Bumped when the window drops its plugin terminals (its server went or changed): ask again.
+  const generation = useSyncExternalStore(subscribePluginTerminals, pluginTerminalsGeneration)
+
   useEffect(() => {
     showPluginTerminal(entryId, ptyId, ref.current)
-  }, [entryId, ptyId])
+  }, [entryId, ptyId, generation])
 
   // Unmounted (or another id): the xterm goes; the pty runs on in the server.
   useEffect(() => () => dropPluginTerminal(entryId), [entryId])
