@@ -84,13 +84,14 @@ Responses correlate by `id`:
 
 Error codes: `UNAUTHORIZED`, `BAD_REQUEST`, `NOT_FOUND`, `PATH_DENIED`, `GIT_ERROR`,
 `PTY_NOT_FOUND`, `INTERNAL`, `UNSUPPORTED_VERSION`, `CONFLICT`, `NOT_A_REPO`, `IN_USE`,
-`CAPACITY`, `CONGESTED` and `TOOL_ERROR`. `CAPACITY` means a server or project limit was reached
+`CAPACITY`, `CONGESTED`, `NO_MATCHING_SERVER` and `TOOL_ERROR`. `CAPACITY` means a server or project limit was reached
 (`maxSessions`, the session records of a project, or the waits of an MCP tool); it is
 retryable once something frees up. `TOOL_ERROR` means a docker, colima or stack.sh command on
 the server's machine failed (see [Docker, environments and stacks](#docker-environments-and-stacks)),
 or that `update.check` could not read or verify the release feed (see
 [Updating the server](#updating-the-server)). A home server answers `NOT_CONNECTED` for a call to a
 worker it cannot reach, and passes a worker call's `TIMEOUT` through (see [Worker servers](#worker-servers)).
+`NO_MATCHING_SERVER` means no server could take a `worktree.create` with `requires`; `details.missing` says what each lacks (see [Server labels](#server-labels)).
 An unknown method is `NOT_FOUND`.
 
 Every path is realpath-resolved and must fall under a configured repo root or
@@ -112,6 +113,7 @@ version, and the server closes a client with a version it does not support (`400
 ```
 
 `plugins` lists the server's plugins (see [Plugins](#plugins)); a server older than plugins sends none.
+`labels` (`{detected, custom}`, capability `serverLabels`) is the server's labels (see [Server labels](#server-labels)); a server older than server labels sends none.
 An installed plugin's entry (see [Installed plugins](#installed-plugins)) also carries `type`,
 `name`, `description`, `contract` and `sha256`; installed plugins come after the built-in ones.
 
@@ -174,6 +176,7 @@ new optional field needs no capability: its absence says enough.
 | `mcpTools` | `mcpTools.list`: the MCP tools a session can call, Trek's and the other servers' configured for Claude Code on the server's machine (see [MCP tools a session can call](#mcp-tools-a-session-can-call)) |
 | `worker` | Worker servers (see [Worker servers](#worker-servers)): `server.load`, `server.mintWorkerToken`, `worker.bind`, `project.attachWorker`, `project.detachWorker`, `project.reattachWorker`, `project.setWorker`, `worktree.create`'s `server`, `Project.workers`, `Project.workerStatus`, `Project.homeLoad` and `Worktree.server` rows. Home and the worker must both list it; home marks a worker without it `incompatible` |
 | `workerTools` | A worker's agents use home's MCP tools (worker servers 2a; see [Worker servers](#worker-servers), "Agents on a worker"): `worker.bind`'s `homeTools` and `homeInstructions`, the `worker.toolCall` event and `worker.toolResult`. Home sends `homeTools` only to a worker that lists it; without it the worker's agents keep the worker's own MCP |
+| `serverLabels` | Server labels (see [Server labels](#server-labels)): `welcome.labels`, `server.labels`, `server.setTags`, `server.detectLabels`, the `server.labelsChanged` event, `worktree.create`'s `requires` (and `NO_MATCHING_SERVER`), `project.setWorkerTags`, `project.detectWorkerLabels`, `WorkerStatus.labels` / `labelsReadOnly` and `Project.homeLabels`, and the MCP tool `list_servers`. A client without it sees no labels and sends no `requires` |
 | `pairing` | Phone pairing (see [Phone pairing](#phone-pairing)): `pairing.create`, and a `pairingCode` redeemed at `hello`. Every server; a phone reaches the local one only through its phone listener (`phoneAccess`) |
 | `update` | This server can update itself (see [Updating the server](#updating-the-server)): `update.status`, `update.check` and `update.apply`, and the `update.changed` event to every authenticated connection. Listed only by a release tarball install on macOS or Linux whose build has an update key; never by the local server (it is updated with the app). Decided when the server starts |
 | `pluginInstall` | The server takes `plugins.install` and `plugins.remove` from a client (see [Installed plugins](#installed-plugins)). Not listed when its config has `"plugins": {"remoteInstall": false}`; the local server lists it too. Read from the config as each welcome is sent |
@@ -246,13 +249,13 @@ server restarts. A server without this field simply leaves it out.
 
 | Group | Methods |
 |---|---|
-| Projects | `project.list`, `project.create`, `project.import`, `project.rename`, `project.delete`, `project.updateSettings`, `project.attachWorker`, `project.detachWorker`, `project.reattachWorker`, `project.setWorker` |
+| Projects | `project.list`, `project.create`, `project.import`, `project.rename`, `project.delete`, `project.updateSettings`, `project.attachWorker`, `project.detachWorker`, `project.reattachWorker`, `project.setWorker`, `project.setWorkerTags`, `project.detectWorkerLabels` |
 | Repositories | `repo.add`, `repo.remove`, `repo.update`, `repo.listBranches` |
 | Worktrees | `worktree.create`, `worktree.teardownPlan`, `worktree.remove`, `worktree.load`, `worktree.unload`, `worktree.pull`, `worktree.push`, `worktree.changes`, `worktree.diff`, `worktree.commits`, `worktree.dirty` |
 | Branch data | `branch.setTag`, `branch.setCustomTags`, `branch.setNote`, `branch.setTicket`, `branch.setPr`, `branch.setPrWatch`, `branch.setEnv` |
 | Sessions | `session.start`, `session.restart`, `session.close`, `session.rename`, `session.sendPrompt`, `session.enqueue`, `session.setQueue`, `session.dequeue`, `session.markComplete`, `session.seen`, `session.dismissDecision` |
 | Terminal stream | `pty.attach`, `pty.detach`, `pty.write`, `pty.resize` (see [Sessions](#sessions)) |
-| Server repo registry | `server.addRepo`, `server.removeRepo`, `server.listDirs`, `server.load`, `server.mintWorkerToken` |
+| Server repo registry | `server.addRepo`, `server.removeRepo`, `server.listDirs`, `server.load`, `server.mintWorkerToken`, `server.labels`, `server.setTags`, `server.detectLabels` |
 | Worker servers | `worker.bind`, `worker.toolResult` |
 | Agents | `server.agents`, `agents.models`, `agents.usage` |
 | Stopping (local server only) | `server.stop` |
@@ -2955,6 +2958,78 @@ same hidden project. A home whose serverId changes binds as a new home, and its 
 A clone registered on the worker after a bind is taken into the hidden project on the next bind (each reconnect,
 or a change to home's repositories or synced settings).
 
+### Server labels
+
+Capability `serverLabels`. Every server (home and workers) carries **labels**: what its machine has, found
+by the server (`detected`), and tags the user sets (`custom`). A `worktree.create` can `requires` labels, and
+home then places the worktree on a server that has them.
+
+**Syntax.** A label is `name` or `name:version`: lowercase, at most 64 characters; `name` is
+`[a-z0-9][a-z0-9._-]{0,47}`, `version` `[0-9a-z][0-9a-z._-]{0,31}`. A requirement is a label, or `name>=version`.
+A label meets a requirement when the names are equal and: for `name`, always; for `name:ver`, the label's
+version is `ver` or begins with `ver.` (whole parts: the label `macos:15.2` meets `macos:15`, not `macos:1`); for `name>=ver`, the label has a version and it is at least `ver`, compared part by part on `.`
+(both parts numeric: as numbers; else as strings; a missing part is 0). A label without a version never meets
+`name:ver` or `name>=ver`. `requires` is up to 16 strings (deduped); a bad one is `BAD_REQUEST`.
+
+**Detected labels.** Found by a detection pass at server start (not blocking it) and on `server.detectLabels`.
+Every probe runs at once with 10 s, a probe that fails or times out adds nothing and detection never fails. On
+POSIX a probe's command runs in the user's login shell (`$SHELL -ilc`), so it sees the PATH agents get; on
+Windows it runs directly. The result is deduped, in probe order.
+
+| Probe | Labels |
+|---|---|
+| OS | macOS: `macos`, `macos:<productVersion>`; Windows: `windows`, `windows:10` or `windows:11` (build 22000 and up), `windows-build:<build>`; Linux: `linux`, the `/etc/os-release` `ID` (`ubuntu`) and `<ID>:<VERSION_ID>`; any other platform: its name |
+| CPU | `process`'s arch (`arm64`, `x64`) |
+| Xcode (macOS) | `xcode`, `xcode:<version>` from `xcodebuild -version` |
+| Docker | `docker`, `docker:<version>` from `docker --version` |
+| Node | `node:<version>` from `node --version` |
+| Android SDK | `android-sdk` when `ANDROID_HOME`, `ANDROID_SDK_ROOT` or the platform's default SDK folder exists |
+
+A plugin adds labels with its server `labels()` hook, run in the same pass (10 s, a throw adds nothing, each
+label must be valid or is dropped with a warning). The sim plugin adds `ios-simulator` (macOS, `trek-sim` usable
+and an available iOS simulator runtime); the GitHub plugin adds `gh:<version>` (`gh`, without a version, when the
+version cannot be read), so core detection stays neutral to PR providers. A plugin installed while the server runs
+adds its labels at the next pass.
+
+**Custom tags.** `config.tags`: at most 32, each a valid label, saved in the server's config file and trimmed,
+lowercased and deduped by `server.setTags`; editing the file works too.
+
+**The server's own calls.** `server.labels {}` answers `{detected, custom}` (`detected` is `[]` until the first
+pass ends). `server.setTags {tags}` replaces the custom tags and answers the labels; a bad tag, a non-array or
+more than 32 is `BAD_REQUEST` naming it, and nothing is saved. `server.detectLabels {}` runs a pass (one shared
+while it is in flight) and answers the labels. `welcome.labels` carries them at connect. `server.labelsChanged
+{labels}` goes to every authenticated connection when the custom tags change (a call or the file) or a pass finds
+a different detected list. A pass that throws keeps the old detected labels and counts as ended.
+
+**Through home.** `project.setWorkerTags {projectId, workerId, tags}` and `project.detectWorkerLabels {projectId,
+workerId}` call the worker's `server.setTags` / `server.detectLabels` over home's link and answer its labels
+(the change reaches clients by the worker's `server.labelsChanged`). `NOT_FOUND` for a worker not in the project,
+`NOT_CONNECTED` when it is not connected (the worker's own errors, `BAD_REQUEST` for a bad tag, pass through). A
+worker older than server labels (its welcome has no `labels`) has only its OS label, taken from its `platform`
+(`macos`, `windows`, `linux`), and its tags cannot be edited here: `BAD_REQUEST` "Update <name> to edit its tags".
+
+**What clients see.** `WorkerStatus.labels` (`{detected, custom}`; kept while the worker is offline, absent before
+its first welcome) and `labelsReadOnly: true` for that older worker; `Project.homeLabels` is home's own. Both are
+runtime: published only while the project has workers, never saved. A client of home sees every server's labels
+in the project topic and by `server.labelsChanged` for home's own connection.
+
+**Placing by labels.** `worktree.create` takes `requires?: string[]` next to `server` (see
+[Worker servers](#worker-servers), "Placement"). A `requires` with no `server` is Auto, so a client that sends
+`requires` needs no `server`. The candidates are home and the project's workers; a server that cannot take the
+worktree whatever its labels is not eligible, with a reason: `still detecting labels` (home, until its first
+detection pass has ended; a failed pass also counts as ended), the worker's state (`offline`, `connecting`,
+`incompatible`), `needs re-attach` (`needs-auth`), `connecting` (not yet bound), `not accepting` (Auto only: with
+a named worker `accepting` does not matter), `no clone of this repository`. Among the eligible servers that meet
+every requirement the Auto rule picks (fewest `runningAgents`, then lowest `loadavg1 / cpus`; when none has a load
+yet, the first, home). A named `server` is the only candidate, even with a `path`; Auto with a `path` keeps home
+(the path is on home's machine). When none fits, the call is `NO_MATCHING_SERVER`, the message
+`no server has <requires> (<name>: no <x>, no <y>; <name>: <reason>)`, and `details.missing` maps each candidate
+server's id (`home` or a worker id) to the requirements it does not meet as written (`xcode>=27`), or to `[reason]`
+when it could not be checked at all. A `requires` placed at home answers `server: 'home'`, as an explicit `server`
+does. Once placed, the worker call is as without `requires` (it is not sent), so its errors (`NOT_CONNECTED`,
+`TIMEOUT`, `CONFLICT`, ...) pass through. A server with no worker links (no `serverId`) takes `requires` too:
+home is the only candidate, with the same errors and reasons.
+
 ## Promote to primary
 
 With the capability `promote` (phase 5e) a client can check a worktree's branch out in its
@@ -3733,6 +3808,7 @@ or `null`, and `watchingPullRequest` says the server watches the branch's pull r
 | `stop_stack` | `worktree` | the stack once `stack.sh down` exited 0; else `BAD_REQUEST` naming the code |
 | `read_stack_log` | `worktree`; `lines?` (default 100, 1 to 2000) | `{output}`: the last lines of the stack's log's last 64 KiB (a line cut at its start left out), colour codes removed |
 | `promote_to_primary` | `worktree`; `terminalId?` (named in the dialog; the session that hears the outcome in its queue if its call drops) | `{promoted: true, primary}` once a window confirmed and promoted (`{promoted: true, path}` if the main checkout can't be described; see [Promote to primary](#promote-to-primary)); a second call for the same worktree joins the first; `BAD_REQUEST` when the user declines, nobody answers in 15 minutes, or no window listens; `GIT_ERROR` when the promote failed (or no open window lists the worktree) |
+| `list_servers` | none | the servers the project's worktrees can run on: `[{id, name, state, accepting?, labels: {detected, custom}, load?}]`, home first (`id: 'home'`, `state: 'connected'`, no `accepting`), then each worker (`state` as `Project.workerStatus`, `accepting` as saved; `labels` empty until the worker has said). Read-only; reads the project as clients see it, with its workers' labels and load (see [Server labels](#server-labels)) |
 | `list_automations` | none | automation entries: `{id, name, prompt?, workflow?: {id, name, worktree?: {branch, repository?}, inputs?}, cron, timezone, enabled, llm?, nextRun?, missed?: {since, count}, runSession?: {terminalId, status}, history: [{at, trigger, outcome, workflowRunId?, error?}]}` (`prompt` for a prompt automation, `workflow` for one that runs a workflow: `name` null once the workflow is deleted, `repository` only when the project has several); times are ISO; `nextRun` is absent when disabled (or when a stored cron no longer parses); `history` is newest first, at most 20 |
 | `save_automation` | `automation?` (omit to create); `name?`, `prompt?`, `cron?` (all three needed to create, but `prompt` not with `workflow`); `timezone?` (create: the server machine's); `enabled?` (create: true); `llm?` (`null` = the Global agent); `workflow?` (a workflow id or name; `null`: a prompt automation again); `worktreeId?` (a worktree id, path or branch, kept as its repository and branch; `null`: none); `inputs?` (worktree and inputs absent keep the stored ones while the workflow stays the same) | the saved automation entry; an update changes only what is passed; through `automation.save`, with its checks |
 | `delete_automation` | `automation` | `{deleted: name}`; through `automation.delete`: its run tab stays, as a normal Global session |
