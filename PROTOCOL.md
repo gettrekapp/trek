@@ -2636,8 +2636,10 @@ the step with `NOT_CONNECTED`.
   the worker is offline. A run that ends while its worker is offline leaves the stack running (note "Dev stack of
   `<branch>` left running: `<name>` offline") or the branch in the worker's main checkout ("`<branch>` left in
   `<name>`'s main checkout: offline"). Home stops or returns it when the worker is back, with a second note. The list
-  is in home's memory: a home restart forgets it, and recovery adds it again while the worker is still offline. A
-  detach drops it with a note.
+  is in home's memory: a home restart loses it, and the stack keeps running or the branch stays in the worker's
+  main checkout until the user stops or returns it. While a stop or return is left for a worker, that worker's stack
+  slots or main checkout wait for it: a run in line goes after it. One that fails because the worker dropped again
+  stays left for its next return. A detach drops it with a note.
 - **Triggers** (2c-2a). The PR and ticket triggers read the combined view: a PR linked to a branch checked out on a
   worker, or a ticket linked on one, starts its runs on the worker's row (the PR watch polls it with home's provider;
   its prompts and notices stay on home's worktrees). A schedule's pinned worktree may be a worker's too. While that
