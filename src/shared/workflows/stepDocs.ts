@@ -116,8 +116,8 @@ export const STEP_DOCS: Record<NodeKind, NodeDoc> = {
       field('source', 'string', false, 'branch (absent too): a worktree already on the branch is used as it is, a local or remote branch is checked out, and only a branch that doesn\'t exist is created; pr: the pull request\'s branch is checked out (or its worktree used) and the PR is linked to it', ['branch', 'pr']),
       field('branch', 'template', false, 'source branch: the branch\'s name, e.g. "fix/{{ ticket.id }}"; required for it. A new worktree\'s folder is the branch\'s last part (feature/eng-3150-tester → eng-3150-tester), or <repository>-<branch> when that folder exists'),
       field('pr', 'template', false, 'source pr: a pull request link, or its number once the repository has a linked PR; required for it'),
-      field('server', 'string', false, 'Where a new worktree goes: home (absent too), auto (the least busy server that has every Needs label), or a worker\'s id (list_servers). A worker that is gone or offline fails the step when it runs. A pull request source is home only for now (Server must be home). steps.<id>.server is the id of the server the worktree is on (home for home)'),
-      field('requires', 'list of string', false, 'Needs labels: label requirements (list_servers shows each server\'s labels), e.g. ["macos", "xcode>=27"]; with server absent or home, auto places it. Not with a pull request source (home only for now). At most 16')
+      field('server', 'string', false, 'Where a new worktree goes: home (absent too), auto (the least busy server that has every Needs label), or a worker\'s id (list_servers). A worker that is gone or offline fails the step when it runs. steps.<id>.server is the id of the server the worktree is on (home for home)'),
+      field('requires', 'list of string', false, 'Needs labels: label requirements (list_servers shows each server\'s labels), e.g. ["macos", "xcode>=27"]; with server absent or home, auto places it. At most 16')
     ],
     example: { repositoryId: 'repo1', source: 'branch', branch: 'fix/{{ worktree.name }}-followup' }
   },

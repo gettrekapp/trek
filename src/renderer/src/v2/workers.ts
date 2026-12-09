@@ -103,6 +103,14 @@ export function pickedServer(choices: ServerChoice[], value: string): string {
   return choices.some((c) => c.value === value && !c.disabled) ? value : 'auto'
 }
 
+/**
+ * 2c-2a: worktree.create's target from the Add Worktree picker: `server` when the picker is shown (a project with
+ * workers, or labels typed), `requires` when labels are typed. Both the new-branch and the pull-request paths send it
+ */
+export function createTarget(choices: readonly ServerChoice[], picked: string, requires: readonly string[]): { server?: string; requires?: string[] } {
+  return { ...(choices.length > 0 ? { server: picked } : {}), ...(requires.length > 0 ? { requires: [...requires] } : {}) }
+}
+
 export interface RowServer {
   name: string
   offline: boolean

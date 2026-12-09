@@ -854,16 +854,23 @@ test('2c-1: a branch a worker row is on is used as it is; the step says where; a
   await assert.rejects(NODE_HANDLERS['action.createWorktree'].run(ctxOf(mk({ branch: 'n/1', server: 'auto', requires: ['xcode'] }), refused.env)), /no server has xcode/)
 })
 
-test('2c-1: a PR source on a worker, auto or Needs labels target is refused before anything runs', async () => {
+test('2c-2a: a PR source on a worker, auto or Needs labels target: resolved and linked on home, created where the target says', async () => {
   const listed = { ...project, workers: [{ id: 'wk1', url: 'ws://x', name: 'mac-mini', accepting: true }] }
-  for (const cfg of [{ server: 'wk1' }, { server: 'auto' }, { requires: ['macos'] }]) {
+  for (const [cfg, target] of [[{ server: 'wk1' }, { server: 'wk1' }], [{ server: 'auto' }, { server: 'auto' }], [{ requires: ['macos'] }, { server: 'auto', requires: ['macos'] }]]) {
     const { env, calls } = fakeEnv()
-    env.call = async (projectId, method, params) => { calls.push([method, params]); return null }
-    await assert.rejects(
-      NODE_HANDLERS['action.createWorktree'].run({ ...ctxOf(mk({ source: 'pr', pr: '7', ...cfg }), env), project: listed }),
-      /isn't available on worker servers yet \(set Server to Home\)/
-    )
-    assert.deepEqual(calls, [], 'pr.resolve is not called')
+    env.call = async (projectId, method, params) => {
+      calls.push([method, params])
+      if (method === 'pr.resolve') return { url: 'https://github.com/o/r/pull/7', number: 7, label: '#7', providerId: 'github', headBranch: 'feat/pr7' }
+      if (method === 'worktree.create') return { worktreeId: 'kw9', server: 'wk1' }
+      return null
+    }
+    const r = await NODE_HANDLERS['action.createWorktree'].run({ ...ctxOf(mk({ source: 'pr', pr: '7', ...cfg }), env), project: listed })
+    assert.deepEqual(calls, [
+      ['pr.resolve', { repoId: 'r1', input: '7' }],
+      ['worktree.create', { repoId: 'r1', branch: 'feat/pr7', createBranch: false, fromPr: 7, prUrl: 'https://github.com/o/r/pull/7', ...target, name: 'pr7' }],
+      ['branch.setPr', { repoId: 'r1', branch: 'feat/pr7', pr: 'https://github.com/o/r/pull/7' }]
+    ], JSON.stringify(cfg))
+    assert.deepEqual([r.outputs.server, r.server, r.inputs.used], ['wk1', { id: 'wk1', name: 'mac-mini' }, 'pr'])
   }
 })
 

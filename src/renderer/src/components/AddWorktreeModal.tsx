@@ -5,7 +5,7 @@ import { getBackend } from '../backend'
 import { errorText } from '../v2/errors'
 import { useFeatures } from '../useFeatures'
 import { useAppServerLinks } from '../useAppServerLinks'
-import { autoBlockedReasons, pickedServer, serverChoices } from '../v2/workers'
+import { autoBlockedReasons, createTarget, pickedServer, serverChoices } from '../v2/workers'
 import { usePrProviders, usePrProvidersKnown } from '../plugins/usePrProviders'
 import { parsePrWith } from '../../../shared/plugins/pullRequests.ts'
 import { useHomeLabels } from './settings/useHomeLabels'
@@ -104,8 +104,7 @@ export function AddWorktreeModal({ repoId, onClose }: Props): React.JSX.Element 
         branch,
         createBranch: !baseExisting,
         // What the picker offers now (the effect that resets the pick lands a render later)
-        ...(choices.length > 0 ? { server: fallback } : {}),
-        ...(requires.length > 0 ? { requires } : {})
+        ...createTarget(choices, fallback, requires)
       })
       await addInstance({ path })
     } catch (err) {
@@ -138,7 +137,8 @@ export function AddWorktreeModal({ repoId, onClose }: Props): React.JSX.Element 
         branch,
         createBranch: false,
         fromPr: pr.number,
-        ...(features.prResolve ? { prUrl: pr.url } : {})
+        ...(features.prResolve ? { prUrl: pr.url } : {}),
+        ...createTarget(choices, fallback, requires)
       })
       linkPr()
       await addInstance({ path })
@@ -234,7 +234,6 @@ export function AddWorktreeModal({ repoId, onClose }: Props): React.JSX.Element 
             )}
 
             <h3>From a pull request</h3>
-            {workerPicked && <p className="muted">A pull request&apos;s worktree is always created on {homeName}.</p>}
             {/* Only once the welcome is in: before it, no provider is known yet (as the phone). */}
             {providersKnown && providers.length === 0 ? (
               <p className="muted">No pull request provider is on in this project (Settings → Plugins).</p>
@@ -249,7 +248,7 @@ export function AddWorktreeModal({ repoId, onClose }: Props): React.JSX.Element 
                     if (e.key === 'Enter') void createFromPr()
                   }}
                 />
-                <button disabled={addingPr || !pr} onClick={() => void createFromPr()}>
+                <button disabled={addingPr || !pr || autoBlocked} onClick={() => void createFromPr()}>
                   {addingPr ? 'Adding…' : 'Add PR'}
                 </button>
               </div>

@@ -11,7 +11,7 @@ import { renderShellCommand, renderTemplate } from '../../../src/shared/workflow
 import { subjectWorktree } from './values.ts'
 import { workerRefusal } from '../../../src/shared/workflows/workerSteps.ts'
 import { resolveDecideProvider, type DecideAvailability } from '../../../src/shared/workflows/validate.ts'
-import { CREATE_WORKTREE_PR_HOME_ONLY, createWorktreeSource, decideKeys, idList, isObject, requestOptions, startAgentsRows, workFindingsSeverities } from '../../../src/shared/workflows/registry.ts'
+import { createWorktreeSource, decideKeys, idList, isObject, requestOptions, startAgentsRows, workFindingsSeverities } from '../../../src/shared/workflows/registry.ts'
 import { FINDING_STEPS, findingValues, findingsNote, findingsToWork } from '../../../src/shared/workflows/findings.ts'
 import { quickButtonOf, quickButtonText } from '../../../src/shared/workflows/quickButton.ts'
 import { agentSessionsOf } from '../../../src/shared/workflows/runs.ts'
@@ -1415,9 +1415,9 @@ export const NODE_HANDLERS: Record<NodeKind, NodeHandler> = {
         outputs: { worktreeId, branch, created, pr, server: at }, subject: { repositoryId, worktreeId }, ...(where ? { server: where } : {})
       })
       if (createWorktreeSource(c) === 'pr') {
-        if (server !== 'home') throw new StepError(CREATE_WORKTREE_PR_HOME_ONLY)
         const text = nonEmpty(renderTemplate(str(c.pr), ctx.values).trim(), 'Pull request')
         // 2c-1: pr.resolve and branch.setPr stay on home on any target: they are branch data, keyed by repository and branch
+        // 2c-2a: the create goes to the target; home's hub resolves the PR's ref for a worker (fromPrRef)
         const pr = (await ctx.env.call(ctx.project.id, 'pr.resolve', { repoId: repositoryId, input: text }, reason)) as { url: string; number: number; headBranch: string | null }
         const branch = pr.headBranch ?? `pr/${pr.number}`
         const found = onBranch(branch)

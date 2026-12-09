@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { loadLabel, workerStateText, serverChoices, pickedServer, rowServer, isWorkerRefusal, sessionReachable, workerCandidates, WORKER_REFUSAL_TEXT } from '../src/renderer/src/v2/workers.ts'
+import { loadLabel, workerStateText, serverChoices, pickedServer, createTarget, rowServer, isWorkerRefusal, sessionReachable, workerCandidates, WORKER_REFUSAL_TEXT } from '../src/renderer/src/v2/workers.ts'
 import { sameServerUrl } from '../src/shared/appServerRules.ts'
 import { errorText } from '../src/renderer/src/v2/errors.ts'
 
@@ -199,4 +199,12 @@ test('serverChoices: home labels not loaded yet are unknown, not missing', () =>
   assert.equal(c[0].disabled, false)
   const known = serverChoices({ homeLabels: { detected: ['linux'], custom: [] } }, 'r1', 'Home', ['xcode'])
   assert.equal(known[1].disabled, true)
+})
+
+test('2c-2a: createTarget: what both Add Worktree paths send (a new branch and a pull request)', () => {
+  const choices = [{ value: 'auto', label: 'Auto', detail: '', disabled: false }, { value: 'home', label: 'Home', detail: '', disabled: false }, { value: 'wk1', label: 'mac', detail: '', disabled: false }]
+  assert.deepEqual(createTarget([], 'auto', []), {}, 'no workers, no labels: an older request')
+  assert.deepEqual(createTarget(choices, 'wk1', []), { server: 'wk1' })
+  assert.deepEqual(createTarget(choices, 'auto', ['macos']), { server: 'auto', requires: ['macos'] })
+  assert.deepEqual(createTarget([], 'auto', ['macos']), { requires: ['macos'] })
 })

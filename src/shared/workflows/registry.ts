@@ -68,7 +68,6 @@ const AGENT_OUTPUT = T.object({ sessionId: T.string, status: SESSION_STATUS })
 
 /** W8: what Create worktree checks out: a branch by name (created when it doesn't exist) or a pull request's branch */
 export const CREATE_WORKTREE_SOURCES = ['branch', 'pr'] as const
-export const CREATE_WORKTREE_PR_HOME_ONLY = "Create worktree from a pull request isn't available on worker servers yet (set Server to Home)"
 export const createWorktreeSource = (c: Record<string, unknown>): 'branch' | 'pr' => (c.source === 'pr' ? 'pr' : 'branch')
 /** 2c-1: Create worktree's Server: home, auto or a worker's id (an unknown worker is the step's error when it runs) */
 const serverField = (c: Record<string, unknown>): WorkflowProblem[] => {
@@ -81,12 +80,6 @@ const requiresField = (c: Record<string, unknown>): WorkflowProblem[] => {
   if (c.requires === undefined) return []
   const r = parseRequires(c.requires)
   return r.error ? [problem('requires', `Needs labels: ${r.error}`)] : []
-}
-
-const prHomeOnly = (c: Record<string, unknown>): WorkflowProblem[] => {
-  const requires = Array.isArray(c.requires) && c.requires.length > 0
-  if (typeof c.server === 'string' && c.server !== '' && c.server !== 'home') return [problem('server', CREATE_WORKTREE_PR_HOME_ONLY)]
-  return requires ? [problem('requires', CREATE_WORKTREE_PR_HOME_ONLY)] : []
 }
 
 const none = (): Record<string, PropertyType> => ({})
@@ -515,9 +508,7 @@ export const NODE_DEFS: Record<NodeKind, NodeDef> = {
       ...oneOf(c, 'source', 'Source', CREATE_WORKTREE_SOURCES, true),
       ...(createWorktreeSource(c) === 'pr' ? required(c, 'pr', 'Pull request') : required(c, 'branch', 'Branch')),
       ...serverField(c),
-      ...requiresField(c),
-      // 2c-1: PR source is home only (the step refuses it on a worker, auto or with Needs labels)
-      ...(createWorktreeSource(c) === 'pr' ? prHomeOnly(c) : [])
+      ...requiresField(c)
     ],
     expressions: (c) => (createWorktreeSource(c) === 'pr' ? template(c, 'pr') : template(c, 'branch')),
     setsSubject: true
