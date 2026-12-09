@@ -3,7 +3,7 @@
 // Every tool acts on the calling session's project only, and changes state through
 // the v2 commands, run in process.
 import { randomUUID } from 'node:crypto'
-import type { BranchData, Project, Repository, ReviewComment, Session, SessionContext } from '../../../src/shared/model/types'
+import type { BranchData, Project, Repository, ReviewComment, Session, SessionContext, Worktree } from '../../../src/shared/model/types'
 import { keySequence } from '../../../src/shared/keys.ts'
 import { sanitizeAgentSelection, type AgentLookup } from '../../../src/shared/agents/selection.ts'
 import type { LlmSelection } from '../../../src/shared/providers/types.ts'
@@ -863,8 +863,13 @@ export interface ToolDeps {
   sleep?: (ms: number, signal?: AbortSignal) => Promise<void>
 }
 
+/** Where a tool call came from. `server`: the worker whose agent sent it over the bridge (worker servers 2a); absent for home's own agents. */
+export interface ToolOrigin {
+  server?: string
+}
+
 /** `signal` aborts when the client that made the call goes away. */
-export type ToolCall = (name: string, args: Record<string, unknown>, signal?: AbortSignal) => Promise<unknown>
+export type ToolCall = (name: string, args: Record<string, unknown>, signal?: AbortSignal, from?: ToolOrigin) => Promise<unknown>
 
 /** wait_for_sessions takes at most this many (distinct) sessions. */
 export const MAX_WAIT_IDS = 50
@@ -1038,9 +1043,17 @@ export function createToolCaller(deps: ToolDeps): (projectId: string) => ToolCal
       return outcome.result
     }
 
+    /**
+     * SP8: a worktree named by a tool's argument. A call bridged from a worker's agent resolves in the combined view,
+     * so a path that worker shares with home (its clone at home's path) names the worker's own row; home's agents
+     * resolve in `project` as before.
+     */
+    const find = (project: Project, ref: unknown, from: ToolOrigin | undefined): { repo: Repository; worktree: Worktree } =>
+      from?.server !== undefined ? resolveWorktree(viewOf(), ref, from.server) : resolveWorktree(project, ref)
+
     /** The worktree's repository and branch; a detached worktree has no branch data. */
-    const branchOf = (project: Project, ref: unknown): { repo: Repository; branch: string } => {
-      const { repo, worktree } = resolveWorktree(project, ref)
+    const branchOf = (project: Project, ref: unknown, from?: ToolOrigin): { repo: Repository; branch: string } => {
+      const { repo, worktree } = find(project, ref, from)
       if (!worktree.branch) throw bad('That worktree has no branch (detached HEAD)')
       return { repo, branch: worktree.branch }
     }
@@ -1315,8 +1328,8 @@ export function createToolCaller(deps: ToolDeps): (projectId: string) => ToolCal
      * get_stack, start_stack, stop_stack and read_stack_log, through the stack.* commands (their checks and the
      * allowlist). 2c-2b: a worker's row is resolved in the combined view and its calls go through the hub (`routed`)
      */
-    const stackTool = async (name: string, args: Record<string, unknown>): Promise<unknown> => {
-      const { worktree } = resolveWorktree(viewOf(), args.worktree)
+    const stackTool = async (name: string, args: Record<string, unknown>, from?: ToolOrigin): Promise<unknown> => {
+      const { worktree } = resolveWorktree(viewOf(), args.worktree, from?.server)
       // This server's own stacks need its stack service; a worker's are the worker's (the hub answers for it)
       if (!worktree.server && !deps.machine) throw bad('This Trek server does not run dev stacks')
       const ref = { worktreeId: worktree.id }
@@ -1362,7 +1375,7 @@ export function createToolCaller(deps: ToolDeps): (projectId: string) => ToolCal
       }
     }
 
-    const handlers: Record<string, (args: Record<string, unknown>, project: Project, signal?: AbortSignal) => unknown> = {
+    const handlers: Record<string, (args: Record<string, unknown>, project: Project, signal: AbortSignal | undefined, from: ToolOrigin | undefined) => unknown> = {
       list_worktrees: (_args, project) =>
         project.repositories.flatMap((repo) => repo.worktrees.map((w) => describeWorktree(project, repo, w))),
 
@@ -1385,23 +1398,23 @@ export function createToolCaller(deps: ToolDeps): (projectId: string) => ToolCal
         return describeById(worktreeId)
       },
 
-      load_worktree: async (args, project) => {
-        const { worktree } = resolveWorktree(project, args.worktree)
+      load_worktree: async (args, project, _signal, from) => {
+        const { worktree } = find(project, args.worktree, from)
         await v2('worktree.load', { worktreeId: worktree.id })
         return { loaded: true, sessions: describeById(worktree.id).sessions }
       },
 
-      unload_worktree: async (args, project) => {
-        const { worktree } = resolveWorktree(project, args.worktree)
+      unload_worktree: async (args, project, _signal, from) => {
+        const { worktree } = find(project, args.worktree, from)
         await v2('worktree.unload', { worktreeId: worktree.id })
         return { unloaded: true }
       },
 
-      remove_worktree: async (args, project) => {
+      remove_worktree: async (args, project, _signal, from) => {
         const by = attributionOf(args, deps.merged?.(projectId) ?? project)
         if (args.force !== undefined && typeof args.force !== 'boolean') throw bad('force must be a boolean')
         if (args.teardown !== undefined && typeof args.teardown !== 'boolean') throw bad('teardown must be a boolean')
-        const { worktree } = resolveWorktree(project, args.worktree)
+        const { worktree } = find(project, args.worktree, from)
         // The confirm's defaults (plugins E1), unless the caller said not to. The main checkout has
         // no plan: its removal keeps today's refusal. A loaded worktree is refused (as the removal
         // would refuse it) before its participants are asked.
@@ -1430,9 +1443,9 @@ export function createToolCaller(deps: ToolDeps): (projectId: string) => ToolCal
         return { removed: true, path: worktree.path, branch: worktree.branch ?? null, ...(tornDown.length > 0 ? { tornDown } : {}) }
       },
 
-      set_worktree_tag: async (args, project) => {
+      set_worktree_tag: async (args, project, _signal, from) => {
         const by = attributionOf(args, deps.merged?.(projectId) ?? project)
-        const { repo, branch } = branchOf(project, args.worktree)
+        const { repo, branch } = branchOf(project, args.worktree, from)
         const name = strArg(args.tag, 'tag')
         const tags = project.settings.worktreeTags ?? []
         const tag = name ? tags.find((t) => tagMatches(t, name)) : null
@@ -1441,9 +1454,9 @@ export function createToolCaller(deps: ToolDeps): (projectId: string) => ToolCal
         return { branch, tag: tag?.name ?? null }
       },
 
-      set_worktree_custom_tag: async (args, project) => {
+      set_worktree_custom_tag: async (args, project, _signal, from) => {
         const by = attributionOf(args, deps.merged?.(projectId) ?? project)
-        const { repo, branch } = branchOf(project, args.worktree)
+        const { repo, branch } = branchOf(project, args.worktree, from)
         const name = strArg(args.tag, 'tag')
         if (args.enabled !== undefined && typeof args.enabled !== 'boolean') throw bad('enabled must be a boolean')
         const tags = project.settings.customTags ?? []
@@ -1457,16 +1470,16 @@ export function createToolCaller(deps: ToolDeps): (projectId: string) => ToolCal
         return { branch, customTags: next.map((id) => tags.find((t) => t?.id === id)?.name ?? id) }
       },
 
-      set_worktree_note: async (args, project) => {
+      set_worktree_note: async (args, project, _signal, from) => {
         const by = attributionOf(args, deps.merged?.(projectId) ?? project)
-        const { repo, branch } = branchOf(project, args.worktree)
+        const { repo, branch } = branchOf(project, args.worktree, from)
         await v2('branch.setNote', { repoId: repo.id, branch, note: rawArg(args.note, 'note') ?? '' }, by)
         return { branch }
       },
 
-      set_worktree_ticket: async (args, project) => {
+      set_worktree_ticket: async (args, project, _signal, from) => {
         const by = attributionOf(args, deps.merged?.(projectId) ?? project)
-        const { repo, branch } = branchOf(project, args.worktree)
+        const { repo, branch } = branchOf(project, args.worktree, from)
         const input = refArg(args.ticket, 'ticket')
         if (!input) {
           await v2('branch.setTicket', { repoId: repo.id, branch, ticket: null }, by)
@@ -1482,9 +1495,9 @@ export function createToolCaller(deps: ToolDeps): (projectId: string) => ToolCal
         return { branch, ticket: parsed.ticketId, url: ticketView(providers, fresh, parsed.ticketId).url }
       },
 
-      set_worktree_pull_request: async (args, project) => {
+      set_worktree_pull_request: async (args, project, _signal, from) => {
         const by = attributionOf(args, deps.merged?.(projectId) ?? project)
-        const { repo, branch } = branchOf(project, args.worktree)
+        const { repo, branch } = branchOf(project, args.worktree, from)
         const input = refArg(args.pullRequest, 'pullRequest')
         const url = input ? pullRequestUrl(input, repo, deps.plugins?.prProviders(projectId) ?? []) : null
         await v2('branch.setPr', { repoId: repo.id, branch, pr: url }, by)
@@ -1494,8 +1507,8 @@ export function createToolCaller(deps: ToolDeps): (projectId: string) => ToolCal
       // Read-only (5c-2). Outdated is worked out against the comment's own source now: one
       // worktree.diff per source (its path checks and limits), at most MAX_OUTDATED_SOURCES of them,
       // each of only the files commented on in that source; a comment of a later source is null.
-      get_review_comments: async (args, project) => {
-        const { worktree } = resolveWorktree(project, args.worktree)
+      get_review_comments: async (args, project, _signal, from) => {
+        const { worktree } = find(project, args.worktree, from)
         const draft = worktree.review
         if (!draft || draft.comments.length === 0) return { worktree: worktree.id, revision: null, comments: [] }
         const sources = new Map<string, { source: ChangesSource; paths: Set<string> }>()
@@ -1523,8 +1536,8 @@ export function createToolCaller(deps: ToolDeps): (projectId: string) => ToolCal
         }
       },
 
-      add_review_comment: async (args, project) => {
-        const { worktree } = resolveWorktree(project, args.worktree)
+      add_review_comment: async (args, project, _signal, from) => {
+        const { worktree } = find(project, args.worktree, from)
         const path = rawArg(args.file, 'file')
         if (!path) throw bad('file is required')
         const side = args.side ?? 'new'
@@ -1555,8 +1568,8 @@ export function createToolCaller(deps: ToolDeps): (projectId: string) => ToolCal
         return { worktree: worktree.id, revision: draft.revision, comment: describeComment(added, false) }
       },
 
-      remove_review_comment: async (args, project) => {
-        const { worktree } = resolveWorktree(project, args.worktree)
+      remove_review_comment: async (args, project, _signal, from) => {
+        const { worktree } = find(project, args.worktree, from)
         const id = strArg(args.id, 'id')
         if (!id) throw bad('id is required')
         const comment = worktree.review?.comments.find((c) => c.id === id)
@@ -1566,18 +1579,18 @@ export function createToolCaller(deps: ToolDeps): (projectId: string) => ToolCal
         return { worktree: worktree.id, removed: id }
       },
 
-      watch_pull_request: async (args, project) => {
+      watch_pull_request: async (args, project, _signal, from) => {
         const by = attributionOf(args, deps.merged?.(projectId) ?? project)
-        const { repo, branch } = branchOf(project, args.worktree)
+        const { repo, branch } = branchOf(project, args.worktree, from)
         if (args.watch !== undefined && args.watch !== null && typeof args.watch !== 'boolean') throw bad('watch must be a boolean')
         const watch = args.watch !== false
         await v2('branch.setPrWatch', { repoId: repo.id, branch, watch }, by)
         return { branch, pullRequest: branchData(repo, branch).pr ?? null, watching: watch }
       },
 
-      get_pull_request: async (args, project) => {
-        const { repo, worktree } = resolveWorktree(project, args.worktree)
-        const { branch } = branchOf(project, args.worktree)
+      get_pull_request: async (args, project, _signal, from) => {
+        const { repo, worktree } = find(project, args.worktree, from)
+        const { branch } = branchOf(project, args.worktree, from)
         const data = branchData(repo, branch)
         if (!data.pr) throw bad(`${branch} has no linked pull request (set_worktree_pull_request links one)`)
         const providers = deps.plugins?.prProviders(project.id) ?? []
@@ -1606,8 +1619,8 @@ export function createToolCaller(deps: ToolDeps): (projectId: string) => ToolCal
         }
       },
 
-      get_worktree_history: async (args, project) => {
-        const { repo, branch } = branchOf(project, args.worktree)
+      get_worktree_history: async (args, project, _signal, from) => {
+        const { repo, branch } = branchOf(project, args.worktree, from)
         const limit = Math.min(Math.max(Math.floor(Number(args.limit)) || DEFAULT_HISTORY_TOOL_LIMIT, 1), HISTORY_PAGE_SIZE)
         const page = (await v2('history.list', { repoId: repo.id, branch, limit, ...(args.before !== undefined ? { before: args.before } : {}) })) as HistoryPage
         return {
@@ -1624,7 +1637,7 @@ export function createToolCaller(deps: ToolDeps): (projectId: string) => ToolCal
         }
       },
 
-      get_project_history: async (args, project) => {
+      get_project_history: async (args, project, _signal, from) => {
         // A level given as a string ("2") is read as its number; history.list refuses anything but 1, 2 or 3.
         const level = args.level === undefined ? DEFAULT_HISTORY_LEVEL : Number(args.level)
         const limit = Math.min(Math.max(Math.floor(Number(args.limit)) || DEFAULT_HISTORY_TOOL_LIMIT, 1), HISTORY_PAGE_SIZE)
@@ -1635,7 +1648,7 @@ export function createToolCaller(deps: ToolDeps): (projectId: string) => ToolCal
           ...(args.before !== undefined ? { before: args.before } : {})
         }
         if (args.worktree !== undefined) {
-          const { repo, branch } = branchOf(project, args.worktree)
+          const { repo, branch } = branchOf(project, args.worktree, from)
           Object.assign(params, { scope: 'feed', repoId: repo.id, branch })
         }
         const page = (await v2('history.list', params)) as HistoryPage
@@ -1659,9 +1672,9 @@ export function createToolCaller(deps: ToolDeps): (projectId: string) => ToolCal
       },
 
       // 5e: a window confirms and runs the promote; this waits for its answer.
-      promote_to_primary: async (args, project, signal) => {
+      promote_to_primary: async (args, project, signal, origin) => {
         // 2c-2b: a worker's row is promoted into that worker's own main checkout
-        const { repo, worktree } = resolveWorktree(viewOf(), args.worktree)
+        const { repo, worktree } = resolveWorktree(viewOf(), args.worktree, origin?.server)
         if (worktree.isMain) throw bad('That worktree is already the primary checkout')
         const mainPath = mainCheckoutOf(repo.worktrees, worktree.server?.id)?.path ?? (worktree.server ? worktree.serverRepoPath ?? repo.path : repo.path)
         if (!worktree.branch) throw bad(`${worktree.path} has no branch checked out (detached HEAD); it can't be promoted`)
@@ -1723,7 +1736,7 @@ export function createToolCaller(deps: ToolDeps): (projectId: string) => ToolCal
         return (project.automations ?? []).map((a) => describeAutomation(project, a, at))
       },
 
-      save_automation: async (args, project) => {
+      save_automation: async (args, project, _signal, from) => {
         const at = scheduler().now()
         const existing = args.automation === undefined || args.automation === null ? undefined : resolveAutomation(project, args.automation)
         // The workflow and worktree by id, name, path or branch; the worktree is kept as its repository and branch
@@ -1732,7 +1745,7 @@ export function createToolCaller(deps: ToolDeps): (projectId: string) => ToolCal
         if (args.worktreeId === null) worktree = null
         else if (args.worktreeId !== undefined) {
           if (typeof args.worktreeId !== 'string' || !args.worktreeId.trim()) throw bad('worktreeId must be a worktree id, path or branch')
-          const found = resolveWorktree(project, args.worktreeId.trim())
+          const found = find(project, args.worktreeId.trim(), from)
           if (!found.worktree.branch) throw bad('that worktree has no branch checked out')
           worktree = { repoId: found.repo.id, branch: found.worktree.branch }
         }
@@ -1839,7 +1852,7 @@ export function createToolCaller(deps: ToolDeps): (projectId: string) => ToolCal
 
       // workflow.run keeps the caller's session and reason as the run's startedBy; its own checks (disabled,
       // problems, inputs, worktree, concurrency) answer as they are
-      run_workflow: async (args, project) => {
+      run_workflow: async (args, project, _signal, from) => {
         workflowStore()
         const workflow = resolveWorkflow(project, args.workflow)
         const { by, context } = workflowCaller(args, project)
@@ -1849,7 +1862,7 @@ export function createToolCaller(deps: ToolDeps): (projectId: string) => ToolCal
         let worktreeId: string | undefined
         if (args.worktreeId !== undefined && args.worktreeId !== null) {
           if (typeof args.worktreeId !== 'string' || !args.worktreeId.trim()) throw bad('worktreeId must be a worktree id, path or branch')
-          worktreeId = resolveWorktree(deps.merged?.(projectId) ?? project, args.worktreeId.trim()).worktree.id
+          worktreeId = resolveWorktree(deps.merged?.(projectId) ?? project, args.worktreeId.trim(), from?.server).worktree.id
         }
         if (args.stepApproval !== undefined && args.stepApproval !== null && typeof args.stepApproval !== 'boolean') throw bad('stepApproval must be true or false')
         const { runId, status } = (await v2('workflow.run', {
@@ -2038,8 +2051,8 @@ export function createToolCaller(deps: ToolDeps): (projectId: string) => ToolCal
         return { focused: true, client: asked.client }
       },
 
-      start_session: async (args, project, signal) => {
-        const { worktree } = resolveWorktree(project, args.worktree)
+      start_session: async (args, project, signal, from) => {
+        const { worktree } = find(project, args.worktree, from)
         let sessionTypeId: string | undefined
         if (args.sessionType !== undefined && args.sessionType !== '') {
           const ref = text(args.sessionType)
@@ -2121,10 +2134,10 @@ export function createToolCaller(deps: ToolDeps): (projectId: string) => ToolCal
         return { recorded: true, id: recorded.id }
       },
 
-      get_stack: (args) => stackTool('get_stack', args),
-      start_stack: (args) => stackTool('start_stack', args),
-      stop_stack: (args) => stackTool('stop_stack', args),
-      read_stack_log: (args) => stackTool('read_stack_log', args),
+      get_stack: (args, _project, _signal, from) => stackTool('get_stack', args, from),
+      start_stack: (args, _project, _signal, from) => stackTool('start_stack', args, from),
+      stop_stack: (args, _project, _signal, from) => stackTool('stop_stack', args, from),
+      read_stack_log: (args, _project, _signal, from) => stackTool('read_stack_log', args, from),
 
       close_session: async (args) => {
         const { session } = targetIn(args.terminalId)
@@ -2258,11 +2271,11 @@ export function createToolCaller(deps: ToolDeps): (projectId: string) => ToolCal
       }
     }
 
-    return async (name, args, signal) => {
+    return async (name, args, signal, from) => {
       const handler = Object.hasOwn(handlers, name) ? handlers[name] : undefined
       if (!handler) throw bad(`Unknown tool: ${name}`)
       if (signal?.aborted) throw disconnected()
-      return handler(args ?? {}, deps.projects.require(projectId), signal)
+      return handler(args ?? {}, deps.projects.require(projectId), signal, from)
     }
   }
 }

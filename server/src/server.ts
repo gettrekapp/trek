@@ -1329,7 +1329,7 @@ export function startServer(
     }
     // Worker servers 2a: agents on this project's workers use home's tools (core + the project's plugins).
     // Without MCP (no access) none is set: workers get no tool list, and a call answers NOT_FOUND.
-    workers?.setToolRunner((projectId, tool, args, signal) => mcpContext(projectId, callerFor(projectId), plugins, trekTools).call(tool, args, signal))
+    workers?.setToolRunner((projectId, tool, args, signal, from) => mcpContext(projectId, callerFor(projectId), plugins, trekTools).call(tool, args, signal, from))
     workers?.setToolList((projectId) => {
       const context = mcpContext(projectId, callerFor(projectId), plugins, trekTools)
       return { tools: context.tools.map(({ name, description, inputSchema }) => ({ name, description, inputSchema })), instructions: context.instructions }

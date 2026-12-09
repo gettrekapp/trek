@@ -15,9 +15,9 @@ export function mcpContext(projectId: string, core: ToolCall, plugins: PluginReg
   return {
     instructions: extra ? `${MCP_INSTRUCTIONS} ${extra}` : MCP_INSTRUCTIONS,
     tools: [...tools, ...own.map((t) => t.definition)],
-    call: async (name, args, signal) => {
+    call: async (name, args, signal, from) => {
       const tool = own.find((t) => t.definition.name === name)
-      return tool ? tool.call(args, { projectId, signal }) : core(name, args, signal)
+      return tool ? tool.call(args, { projectId, signal }) : core(name, args, signal, from)
     }
   }
 }

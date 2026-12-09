@@ -822,6 +822,15 @@ test('a bridged tool call runs with the home project id and answers worker.toolR
   ])
 })
 
+test('a bridged tool call names its calling worker, so a shared path prefers that worker\'s row (SP8)', async () => {
+  const s = await bridged()
+  const froms = []
+  s.workers.setToolRunner(async (_pid, _tool, _args, _signal, from) => (froms.push(from), null))
+  s.tool('c1', 'set_worktree_note', { worktree: '/Users/me/app', note: 'n' })
+  await flush()
+  assert.deepEqual(froms, [{ server: s.workerId }])
+})
+
 test('a bridged call that throws answers its code (INTERNAL without one), its message cut to 4 KiB, no stack', async () => {
   const s = await bridged()
   s.workers.setToolRunner(async (_pid, tool) => {

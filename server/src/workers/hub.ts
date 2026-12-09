@@ -69,8 +69,11 @@ export interface HomeToolList {
   instructions: string
 }
 
-/** Runs one of home's MCP tools in a home project (server.ts: the project's mcpContext) */
-export type BridgedToolRunner = (homeProjectId: string, tool: string, args: Record<string, unknown>, signal: AbortSignal) => Promise<unknown>
+/**
+ * Runs one of home's MCP tools in a home project (server.ts: the project's mcpContext). `from.server`: the calling
+ * worker, so a path it shares with home names its own row (SP8).
+ */
+export type BridgedToolRunner = (homeProjectId: string, tool: string, args: Record<string, unknown>, signal: AbortSignal, from: { server: string }) => Promise<unknown>
 
 type BridgedAnswer = { result: unknown } | { error: { code: string; message: string } }
 
@@ -323,7 +326,7 @@ export class WorkerHub {
     this.inFlight.set(link, running + 1)
     let answer: BridgedAnswer
     try {
-      answer = bridgedResult(await run(projectId, call.tool, call.args, controller.signal))
+      answer = bridgedResult(await run(projectId, call.tool, call.args, controller.signal, { server: workerId }))
     } catch (err) {
       answer = { error: bridgedError(err) }
     } finally {

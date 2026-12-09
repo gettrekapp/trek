@@ -84,6 +84,20 @@ test("resolveWorktree: a path two rows share names home's row (a worker's clone 
   assert.equal(resolveWorktree(shared, '/r/b').worktree.id, 'kb', 'the only row there')
 })
 
+test('resolveWorktree (SP8): a shared path prefers the calling server\'s row, else home\'s, else the first', () => {
+  const shared = structuredClone(project)
+  shared.repositories[0].worktrees.push({ id: 'kb', name: 'B', path: '/r/b', branch: 'main', isMain: true, loaded: false, sessions: [], server: { id: 'wk', name: 'Box' } })
+  assert.equal(resolveWorktree(shared, '/r/b', 'wk').worktree.id, 'kb', "a bridged call from wk: wk's row")
+  assert.equal(resolveWorktree(shared, '/r/b').worktree.id, 'bm', "a home agent's call: home's row")
+  assert.equal(resolveWorktree(shared, '/r/b', 'other').worktree.id, 'bm', "a worker with no row there: home's")
+  // Two workers share the path and home has none: the caller's
+  shared.repositories[1].worktrees = []
+  shared.repositories[0].worktrees.push({ id: 'kc', name: 'C', path: '/r/b', branch: 'feat', isMain: false, loaded: false, sessions: [], server: { id: 'wk2', name: 'Pc' } })
+  assert.equal(resolveWorktree(shared, '/r/b', 'wk2').worktree.id, 'kc')
+  assert.equal(resolveWorktree(shared, '/r/b', 'wk').worktree.id, 'kb')
+  assert.equal(resolveWorktree(shared, '/r/b').worktree.id, 'kb', 'no caller: the first')
+})
+
 /** A fake pty: records writes, emits output, exits on demand (as in serverSessions.test.mjs). */
 function fakeSpawner() {
   const spawned = []
@@ -2466,6 +2480,25 @@ test('2c-2b: start_stack on a worker at its limit names the worker', async (t) =
   }
   const s = await toolSetup(t, { mergedFrom: withWorkerSession, route })
   await assert.rejects(s.call('start_stack', { worktree: 'feat/mac' }), (e) => e.code === 'BAD_REQUEST' && e.message === '1 of 1 dev stacks are running on mac-mini (its limit); stop one or wait')
+})
+
+/** SP8: the merged view with a worker's row at home's main checkout path (its clone at the same path), on feat/mac */
+const withWorkerAtHomePath = (pid, project) => ({
+  ...project,
+  workers: [{ id: 'wk1', url: 'ws://mac:1/', name: 'mac-mini', accepting: true }],
+  repositories: project.repositories.map((r, i) => (i > 0 ? r : { ...r, worktrees: [...r.worktrees, { id: 'kw', name: 'k', path: r.path, branch: 'feat/mac', isMain: false, loaded: false, sessions: [], server: { id: 'wk1', name: 'mac-mini' } }] }))
+})
+
+test("SP8: a bridged call from a worker's agent with a shared path acts on the worker's row; a home agent's on home's", async (t) => {
+  const s = await toolSetup(t, { mergedFrom: withWorkerAtHomePath })
+  // set_worktree_note: the worker's row's branch, not home's main
+  assert.deepEqual(await s.call('set_worktree_note', { worktree: s.a, note: 'mac' }, undefined, { server: 'wk1' }), { branch: 'feat/mac' })
+  assert.deepEqual(await s.call('set_worktree_note', { worktree: s.a, note: 'home' }), { branch: 'main' })
+  const data = s.projects.require(s.projectId).repositories[0].branchData
+  assert.deepEqual([data['feat/mac']?.note, data.main?.note], ['mac', 'home'])
+  // get_pull_request: the worker's row's branch
+  await assert.rejects(s.call('get_pull_request', { worktree: s.a }, undefined, { server: 'wk1' }), /^Error: feat\/mac has no linked pull request/)
+  await assert.rejects(s.call('get_pull_request', { worktree: s.a }), /^Error: main has no linked pull request/)
 })
 
 /** 2c-2b: the merged view with a worker's main checkout (on main, as home's) */
