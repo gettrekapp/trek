@@ -43,6 +43,8 @@ export const MOBILE_ENTRIES = [
   'src/shared/workflows/registry.ts',
   'src/shared/workflows/runs.ts',
   'src/shared/workflows/findings.ts',
+  // Worker servers 2c-1: a run step's worker, in words (stepServerText).
+  'src/shared/workflows/workerSteps.ts',
   // Tickets: the trackers' providers and manifests (plugins/, pure shared code) and core's generic tickets.
   'src/shared/plugins/manifest.ts',
   'src/shared/plugins/tickets.ts',
