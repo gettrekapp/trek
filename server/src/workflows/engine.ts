@@ -3,7 +3,7 @@
 // session events and timers resume it. One loop per run; runs are independent. Nothing a handler
 // or the store throws escapes: a step fails, or the run fails with an internal error.
 import type { Project } from '../../../src/shared/model/types'
-import type { Finding, FindingInput, NodeKind, PendingWorkflowDecision, RunBy, RunCaller, RunParent, RunPrimary, RunStack, RunSubject, RunTrigger, RunTriggerFields, StepRecord, WaitCondition, WorkflowNode, WorkflowRun, WorkflowRunSummary } from '../../../src/shared/model/workflows.ts'
+import type { Finding, FindingInput, NodeKind, PendingWorkflowDecision, RunBy, RunCaller, RunParent, RunPrimary, RunStack, RunSubject, RunTrigger, RunTriggerFields, StepRecord, StepServer, WaitCondition, WorkflowNode, WorkflowRun, WorkflowRunSummary } from '../../../src/shared/model/workflows.ts'
 import { MAX_RUN_CHAIN, MAX_RUN_FINDINGS, MAX_RUN_INPUT_TEXT, MAX_RUN_NOTE, MAX_RUN_NOTES, MAX_RUN_STEPS, MAX_TRIGGER_PROBLEM } from '../../../src/shared/model/workflows.ts'
 import { NODE_DEFS, portsOf, ticketScopeOf, triggerNeedsWorktree } from '../../../src/shared/workflows/registry.ts'
 import { validateWorkflow } from '../../../src/shared/workflows/validate.ts'
@@ -99,6 +99,14 @@ const realTimers: EngineTimers = {
   clear: (h) => clearTimeout(h as ReturnType<typeof setTimeout>)
 }
 
+/**
+ * 2c-2b: run-end work a worker was offline for (spec §4): tried once when it is back, dropped with a note when it is
+ * detached; in memory only (a home restart loses it)
+ */
+type PendingWork =
+  | { kind: 'stop'; runId: string; stack: RunStack & { server: StepServer } }
+  | { kind: 'return'; runId: string; held: RunPrimary & { server: StepServer }; workerSessions?: WorkflowRun['workerSessions'] }
+
 export class WorkflowEngine {
   private readonly deps: EngineDeps
   private readonly handlers: Record<NodeKind, NodeHandler>
@@ -146,6 +154,12 @@ export class WorkflowEngine {
   private readonly usage = new Map<string, StackUsage>()
   /** Run workflow: ended run id → its project, for runs whose waiting parents are woken once they are settled (their hold given back), not in end() */
   private readonly parentsDeferred = new Map<string, string>()
+  /** 2c-2b: `projectId\nworkerId` → the run-end stops and returns left for that worker while it was offline */
+  private readonly pending = new Map<string, PendingWork[]>()
+  /** 2c-2b: the pending work being done now (a detach meanwhile leaves its note to it) */
+  private readonly pendingActive = new Set<PendingWork>()
+  /** 2c-2b: `projectId\nworkerId` whose pending work is being done now */
+  private readonly pendingRunning = new Set<string>()
   private stopped = false
 
   constructor(deps: EngineDeps) {
@@ -605,6 +619,8 @@ export class WorkflowEngine {
     if (this.poll !== undefined) this.timers.clear(this.poll)
     this.poll = undefined
     for (const runId of [...this.stepping.keys()]) this.abortStep(runId)
+    // 2c-2b: in memory only (spec §4: a home restart loses it)
+    this.pending.clear()
   }
 
   /** The project was deleted (its runs go with it): steps still running are stopped and timers dropped */
@@ -1065,7 +1081,9 @@ export class WorkflowEngine {
         this.checkSessionWait(run)
       }
     }
-    for (const key of look) void this.checkKey(key)
+    // 2c-2b: a main checkout with a left return looks once the return is done (runPending), not before
+    for (const key of look) if (!this.returnPending(key)) void this.checkKey(key)
+    if (!offline) void this.runPending(projectId, workerId)
   }
 
   /** 2c-2b: a worker's rows changed (WorkerSessionWatch worker.rows): runs waiting for its main checkout look again */
@@ -1090,6 +1108,115 @@ export class WorkflowEngine {
       if (run.projectId !== projectId || run.status !== 'waiting' || !isQueueWait(wait) || wait.server !== workerId) continue
       const name = run.steps.at(-1)?.server?.name ?? workerId
       this.resume(run, { kind: 'workerGone', name })
+    }
+    // 2c-2b: its left run-end work can't be done any more (one being done now says itself how it went)
+    const key = `${projectId}\n${workerId}`
+    const left = (this.pending.get(key) ?? []).filter((w) => !this.pendingActive.has(w))
+    if (this.pendingRunning.has(key)) this.pending.set(key, (this.pending.get(key) ?? []).filter((w) => this.pendingActive.has(w)))
+    else this.pending.delete(key)
+    for (const work of left) {
+      const gone = (name: string): string => `${name} is no longer attached to this project`
+      this.noteOn(
+        projectId,
+        work.runId,
+        work.kind === 'stop'
+          ? `Couldn't stop the dev stack of ${work.stack.branch}: ${gone(work.stack.server.name)}`
+          : `Couldn't return ${work.held.branch} from ${work.held.server.name}'s main checkout: ${gone(work.held.server.name)}`
+      )
+    }
+  }
+
+  /** 2c-2b, tests: how much run-end work waits for the worker */
+  pendingOn(projectId: string, workerId: string): number {
+    return this.pending.get(`${projectId}\n${workerId}`)?.length ?? 0
+  }
+
+  private addPending(projectId: string, workerId: string, work: PendingWork): void {
+    const key = `${projectId}\n${workerId}`
+    this.pending.set(key, [...(this.pending.get(key) ?? []), work])
+  }
+
+  /**
+   * 2c-2b: whether `key` (a worker's main checkout) has a left return, waiting or being done: its line waits for it, so
+   * a Promote never goes in before the branch left there is given back
+   */
+  private returnPending(key: string): boolean {
+    const [projectId, repositoryId, server] = key.split('\n')
+    if (!server || server === 'home' || repositoryId === '#stacks') return false
+    return (this.pending.get(`${projectId}\n${server}`) ?? []).some((w) => w.kind === 'return' && w.held.repositoryId === repositoryId)
+  }
+
+  /** A note on the run, if it is still stored (a run deleted meanwhile: the work was still done) */
+  private noteOn(projectId: string, runId: string, note: string, edit?: (run: WorkflowRun) => void): void {
+    const run = this.deps.runs.get(projectId, runId)
+    if (!run) return
+    edit?.(run)
+    addRunNote(run, note)
+    this.save(run)
+  }
+
+  /**
+   * 2c-2b: the worker is back: its left stops and returns are tried now, once each, one at a time, each with its note.
+   * A worker that goes offline again meanwhile keeps the rest for its next return. Never rejects
+   */
+  private async runPending(projectId: string, workerId: string): Promise<void> {
+    const key = `${projectId}\n${workerId}`
+    if (this.stopped || this.pendingRunning.has(key)) return
+    this.pendingRunning.add(key)
+    try {
+      for (;;) {
+        const work = this.pending.get(key)?.[0]
+        if (!work || this.stopped || this.deps.env.workerState?.(projectId, workerId) !== 'online') return
+        this.pendingActive.add(work)
+        try {
+          await this.doPending(projectId, workerId, work)
+        } finally {
+          this.pendingActive.delete(work)
+          const rest = (this.pending.get(key) ?? []).filter((w) => w !== work)
+          if (rest.length) this.pending.set(key, rest)
+          else this.pending.delete(key)
+          void this.checkKey(work.kind === 'stop' ? stackKey(projectId, workerId) : primaryKey(projectId, work.held.repositoryId, workerId))
+        }
+      }
+    } catch (err) {
+      this.log(`[workflows] the run-end work left for worker ${workerId}: ${messageOf(err)}`)
+    } finally {
+      this.pendingRunning.delete(key)
+    }
+  }
+
+  /** 2c-2b: one left stop or return, with its note. Never rejects */
+  private async doPending(projectId: string, workerId: string, work: PendingWork): Promise<void> {
+    const stored = this.deps.runs.get(projectId, work.runId)
+    const reason = stored ? runReason(stored) : 'a workflow run ended'
+    try {
+      if (work.kind === 'stop') {
+        const { stack } = work
+        // A stack no longer up (stopped by hand meanwhile) is as good as stopped
+        const status = (await this.deps.env.call(projectId, 'stack.status', { worktreeId: stack.worktreeId }, reason).catch(() => null)) as StackStatus | null
+        const st = status && stackState(status)
+        const code = st && st !== 'starting' && st !== 'running' ? 0 : await this.deps.env.call(projectId, 'stack.down', { worktreeId: stack.worktreeId }, reason)
+        this.noteOn(projectId, work.runId, code === 0 ? `Stopped the dev stack of ${stack.branch} (${stack.server.name} is back)` : `Couldn't stop the dev stack of ${stack.branch}: stack.sh down exited with code ${String(code)}`)
+        return
+      }
+      const { held } = work
+      const where = `${held.server.name}'s main checkout`
+      const outcome = await giveBack(this.deps.env, { id: work.runId, projectId, ...(work.workerSessions ? { workerSessions: work.workerSessions } : {}) }, held, reason)
+      if (outcome.kind === 'returned') {
+        this.noteOn(projectId, work.runId, `Returned ${held.branch} from ${where} to ${outcome.path}`, (run) => {
+          const from = run.subject?.worktreeId
+          run.subject = { repositoryId: held.repositoryId, worktreeId: outcome.worktreeId }
+          this.followSubject(run, from)
+        })
+      } else if (outcome.kind === 'moved') {
+        this.noteOn(projectId, work.runId, nothingToReturn(held.branch, undefined))
+      } else {
+        this.noteOn(projectId, work.runId, `Couldn't return ${held.branch} from ${where}: ${outcome.message}`)
+      }
+    } catch (err) {
+      const what = work.kind === 'stop' ? `stop the dev stack of ${work.stack.branch}` : `return ${work.held.branch} from ${work.held.server.name}'s main checkout`
+      const message = (err as { code?: unknown } | null)?.code === 'NOT_FOUND' && work.kind === 'stop' ? 'its worktree is gone' : messageOf(err)
+      this.noteOn(projectId, work.runId, `Couldn't ${what}: ${message}`)
     }
   }
 
@@ -1215,6 +1342,8 @@ export class WorkflowEngine {
     if (this.stopped) return false
     const holder = this.taking.get(key)
     if (holder !== undefined) return holder === run.id
+    // 2c-2b: a worker's main checkout with a left return: that goes first (runPending looks again once it is done)
+    if (this.returnPending(key)) return false
     if (this.waitingFor(key).some((r) => r.id !== run.id && aheadOf(r, queuedAt, run.id))) return false
     this.taking.set(key, run.id)
     return true
@@ -1363,6 +1492,25 @@ export class WorkflowEngine {
   private autoReturn(ended: WorkflowRun): void {
     const held = ended.primary
     if (!held || this.stopped || this.returning.has(ended.id)) return
+    // 2c-2b: a worker's main checkout while the worker is offline: the branch stays there until it is back (runPending);
+    // one detached can't be given back
+    const state = held.server ? this.deps.env.workerState?.(ended.projectId, held.server.id) : undefined
+    if (held.server && (state === 'offline' || state === 'gone')) {
+      const where = `${held.server.name}'s main checkout`
+      if (state === 'offline') this.addPending(ended.projectId, held.server.id, { kind: 'return', runId: ended.id, held: { ...held, server: held.server }, ...(ended.workerSessions ? { workerSessions: ended.workerSessions } : {}) })
+      this.noteOn(
+        ended.projectId,
+        ended.id,
+        state === 'offline' ? `${held.branch} left in ${where}: offline` : `Couldn't return ${held.branch} from ${where}: ${held.server.name} is no longer attached to this project`,
+        (run) => {
+          delete run.primary
+        }
+      )
+      this.notify(ended)
+      this.startQueuedAfter(ended)
+      return
+    }
+    const where = held.server ? `${held.server.name}'s main checkout` : 'the main checkout'
     const work = (async () => {
       const mine = { id: ended.id, projectId: ended.projectId, ...(ended.workerSessions ? { workerSessions: ended.workerSessions } : {}) }
       const outcome = await giveBack(this.deps.env, mine, held, runReason(ended))
@@ -1373,7 +1521,7 @@ export class WorkflowEngine {
         const from = run.subject?.worktreeId
         run.subject = { repositoryId: held.repositoryId, worktreeId: outcome.worktreeId }
         this.followSubject(run, from)
-        addRunNote(run, `Returned ${held.branch} from the main checkout to ${outcome.path}`)
+        addRunNote(run, `Returned ${held.branch} from ${where} to ${outcome.path}`)
       } else if (outcome.kind === 'moved') {
         const at = this.dropHold(run, held)
         addRunNote(
@@ -1384,7 +1532,7 @@ export class WorkflowEngine {
         )
       } else {
         delete run.primary
-        addRunNote(run, `Couldn't return ${held.branch} from the main checkout: ${outcome.message}`)
+        addRunNote(run, `Couldn't return ${held.branch} from ${where}: ${outcome.message}`)
       }
       this.save(run)
     })()
@@ -1416,14 +1564,23 @@ export class WorkflowEngine {
     const work = (async () => {
       for (const s of stacks) {
         let note: string
-        try {
-          // A stack already stopping (stopped by hand meanwhile) is as good as stopped: stack.down would refuse it. A
-          // status look that fails leaves it to stack.down, whose failure is the note
-          const status = (await this.deps.env.call(ended.projectId, 'stack.status', { worktreeId: s.worktreeId }, reason).catch(() => null)) as StackStatus | null
-          const code = status && stackState(status) === 'stopping' ? 0 : await this.deps.env.call(ended.projectId, 'stack.down', { worktreeId: s.worktreeId }, reason)
-          note = code === 0 ? `Stopped the dev stack of ${s.branch}` : `Couldn't stop the dev stack of ${s.branch}: stack.sh down exited with code ${String(code)}`
-        } catch (err) {
-          note = (err as { code?: unknown } | null)?.code === 'NOT_FOUND' ? `Couldn't stop the dev stack of ${s.branch}: its worktree is gone` : `Couldn't stop the dev stack of ${s.branch}: ${messageOf(err)}`
+        // 2c-2b: a stack on a worker that is offline is left running until it is back (runPending); one detached can't be stopped
+        const state = s.server ? this.deps.env.workerState?.(ended.projectId, s.server.id) : undefined
+        if (s.server && state === 'offline') {
+          this.addPending(ended.projectId, s.server.id, { kind: 'stop', runId: ended.id, stack: { ...s, server: s.server } })
+          note = `Dev stack of ${s.branch} left running: ${s.server.name} offline`
+        } else if (s.server && state === 'gone') {
+          note = `Couldn't stop the dev stack of ${s.branch}: ${s.server.name} is no longer attached to this project`
+        } else {
+          try {
+            // A stack already stopping (stopped by hand meanwhile) is as good as stopped: stack.down would refuse it. A
+            // status look that fails leaves it to stack.down, whose failure is the note
+            const status = (await this.deps.env.call(ended.projectId, 'stack.status', { worktreeId: s.worktreeId }, reason).catch(() => null)) as StackStatus | null
+            const code = status && stackState(status) === 'stopping' ? 0 : await this.deps.env.call(ended.projectId, 'stack.down', { worktreeId: s.worktreeId }, reason)
+            note = code === 0 ? `Stopped the dev stack of ${s.branch}` : `Couldn't stop the dev stack of ${s.branch}: stack.sh down exited with code ${String(code)}`
+          } catch (err) {
+            note = (err as { code?: unknown } | null)?.code === 'NOT_FOUND' ? `Couldn't stop the dev stack of ${s.branch}: its worktree is gone` : `Couldn't stop the dev stack of ${s.branch}: ${messageOf(err)}`
+          }
         }
         // Re-read after each stop: the stored run may have changed meanwhile (an automatic return's note)
         const run = this.deps.runs.get(ended.projectId, ended.id)
@@ -1480,7 +1637,7 @@ export class WorkflowEngine {
     // Stack slots: a run whose own worktree's stack is already up needs no slot: it goes, outside the line
     const line = this.waitingFor(key)
     if (line[0]?.wait?.kind === 'stackSlot') await this.wakeStacksUp(key, line)
-    if (this.taking.has(key)) return
+    if (this.taking.has(key) || this.returnPending(key)) return
     const first = this.waitingFor(key)[0]
     const wait = first?.wait
     if (!first || !isQueueWait(wait)) return

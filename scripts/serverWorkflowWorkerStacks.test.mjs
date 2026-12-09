@@ -99,10 +99,13 @@ function setup(workflows, { max = 1, workerMain = true } = {}) {
       const w = view('p1').repositories[0].worktrees.find((x) => x.id === worktreeId)
       const server = w.server?.id ?? 'home'
       m.mainOn[server] = w.branch
+      m.order?.push(`promote ${w.branch}`)
       return { mainWorktreeId: server === 'home' ? 'main1' : 'kmain', branch: w.branch, moved: [], notes: [], ignoredCount: 0 }
     },
     demote: async (_p, _repo, branch, _reason, _signal, run, server) => {
       m.demotes.push({ branch, server: server?.id ?? 'home', started: run?.started ?? [] })
+      m.order?.push(`demote ${branch}`)
+      await m.demoteGate
       m.mainOn[server?.id ?? 'home'] = 'main'
       return { worktreeId: `${branch}-back`, path: `/${branch}-back`, moved: [], notes: [] }
     }
@@ -220,7 +223,7 @@ test("Promote on a worker row goes into that worker's main checkout; home's queu
   s.answer(a)
   const ended = await s.engine.settled('p1', a)
   assert.deepEqual(s.m.demotes[0], { branch: 'feat/mac', server: 'wk1', started: [] })
-  assert.deepEqual(ended.notes, ['Returned feat/mac from the main checkout to /feat/mac-back'])
+  assert.deepEqual(ended.notes, ["Returned feat/mac from mac-mini's main checkout to /feat/mac-back"])
   await until(() => s.onAsk(b), "run3 woken: the worker's main checkout is free again")
   assert.equal(s.m.mainOn.wk1, 'feat/mac2')
 })
@@ -422,4 +425,128 @@ test('recovery (O): a Start stack that was looking on a worker goes back in its 
   s.engine.onWorkerState('p1', 'wk1', false)
   await until(() => s.onAsk(a), 'started once the worker is back')
   assert.equal(s.m.state.kw, 'starting')
+})
+
+test("a run that ends while its worker is offline leaves the stack running, and stops it when the worker is back", async () => {
+  const s = setup([HOLD_STACK()])
+  const a = s.start('kw')
+  await until(() => s.onAsk(a), 'run1 on its ask')
+  s.worker.offline = true
+  s.engine.onWorkerState('p1', 'wk1', true)
+  s.answer(a, 'no')
+  const ended = await s.engine.settled('p1', a)
+  assert.deepEqual(ended.notes, ['Dev stack of feat/mac left running: mac-mini offline'])
+  assert.equal(ended.stacks, undefined)
+  assert.deepEqual(s.downs(), [], 'nothing sent to an offline worker')
+  assert.equal(s.engine.pendingOn('p1', 'wk1'), 1)
+  s.worker.offline = false
+  s.engine.onWorkerState('p1', 'wk1', false)
+  await until(() => s.downs().length === 1, 'stopped once the worker is back')
+  await until(() => s.run(a).notes.length === 2, 'the second note')
+  assert.deepEqual(s.run(a).notes, ['Dev stack of feat/mac left running: mac-mini offline', 'Stopped the dev stack of feat/mac (mac-mini is back)'])
+  assert.equal(s.engine.pendingOn('p1', 'wk1'), 0)
+  // Back again: nothing left to do, nothing sent twice
+  s.engine.onWorkerState('p1', 'wk1', false)
+  await settle()
+  assert.equal(s.downs().length, 1)
+})
+
+test("a run that ends while its worker is offline leaves the branch in the worker's main checkout, and returns it when the worker is back", async () => {
+  const s = setup([HOLD_MAIN()])
+  const a = s.start('kw')
+  await until(() => s.onAsk(a), 'run1 holds the main checkout')
+  s.worker.offline = true
+  s.answer(a)
+  const ended = await s.engine.settled('p1', a)
+  assert.deepEqual(ended.notes, ["feat/mac left in mac-mini's main checkout: offline"])
+  assert.equal(ended.primary, undefined)
+  assert.deepEqual(s.m.demotes, [])
+  s.worker.offline = false
+  s.engine.onWorkerState('p1', 'wk1', false)
+  await until(() => s.m.demotes.length === 1, 'returned once the worker is back')
+  await until(() => s.run(a).notes.length === 2, 'the second note')
+  assert.equal(s.run(a).notes[1], "Returned feat/mac from mac-mini's main checkout to /feat/mac-back")
+  assert.deepEqual(s.run(a).subject, { repositoryId: 'r1', worktreeId: 'feat/mac-back' })
+  assert.equal(s.engine.pendingOn('p1', 'wk1'), 0)
+})
+
+test("a left return goes before a Promote in line for the same worker's main checkout", async () => {
+  const s = setup([HOLD_MAIN()])
+  s.m.order = []
+  const a = s.start('kw')
+  await until(() => s.onAsk(a), 'run1 holds the main checkout')
+  const b = s.start('kw2')
+  await until(() => s.inLine(b, 'primary'), 'run2 in line')
+  s.worker.offline = true
+  s.engine.onWorkerState('p1', 'wk1', true)
+  s.answer(a)
+  await s.engine.settled('p1', a)
+  // Say the worker's main checkout looks free when it is back (its branch put back by hand, or a look that is wrong):
+  // run2 must still wait for run1's left return
+  s.m.mainOn.wk1 = 'main'
+  let open
+  s.m.demoteGate = new Promise((r) => { open = r })
+  s.worker.offline = false
+  s.engine.onWorkerState('p1', 'wk1', false)
+  await until(() => s.m.demotes.length === 1, 'the return started')
+  await s.tick(60_000) // the poll looks meanwhile
+  assert.ok(s.inLine(b, 'primary'), 'run2 waits while the return runs')
+  open()
+  await until(() => s.onAsk(b), 'run2 promotes after the return')
+  assert.deepEqual(s.m.order, ['promote feat/mac', 'demote feat/mac', 'promote feat/mac2'])
+})
+
+test('a worker detached before it came back: the left work is dropped with a note', async () => {
+  const s = setup([HOLD_STACK()])
+  const a = s.start('kw')
+  await until(() => s.onAsk(a), 'run1 on its ask')
+  s.worker.offline = true
+  s.answer(a, 'no')
+  await s.engine.settled('p1', a)
+  s.worker.gone = true
+  s.engine.onWorkerDetached('p1', 'wk1')
+  assert.equal(s.engine.pendingOn('p1', 'wk1'), 0)
+  assert.equal(s.run(a).notes.at(-1), "Couldn't stop the dev stack of feat/mac: mac-mini is no longer attached to this project")
+})
+
+test("a worker detached before it came back: a left return is dropped with a note", async () => {
+  const s = setup([HOLD_MAIN()])
+  const a = s.start('kw')
+  await until(() => s.onAsk(a), 'run1 holds the main checkout')
+  s.worker.offline = true
+  s.answer(a)
+  await s.engine.settled('p1', a)
+  s.worker.gone = true
+  s.engine.onWorkerDetached('p1', 'wk1')
+  assert.equal(s.engine.pendingOn('p1', 'wk1'), 0)
+  assert.equal(s.run(a).notes.at(-1), "Couldn't return feat/mac from mac-mini's main checkout: mac-mini is no longer attached to this project")
+  s.engine.onWorkerState('p1', 'wk1', false)
+  await settle()
+  assert.deepEqual(s.m.demotes, [])
+})
+
+test('a run that ends after its worker was detached: its stack and main checkout are noted, nothing is left waiting', async () => {
+  const s = setup([HOLD_MAIN()])
+  const a = s.start('kw')
+  await until(() => s.onAsk(a), 'run1 holds the main checkout')
+  s.worker.gone = true
+  s.answer(a)
+  const ended = await s.engine.settled('p1', a)
+  assert.deepEqual(ended.notes, ["Couldn't return feat/mac from mac-mini's main checkout: mac-mini is no longer attached to this project"])
+  assert.equal(s.engine.pendingOn('p1', 'wk1'), 0)
+})
+
+test('a home restart loses the left run-end work (spec 4)', async () => {
+  const s = setup([HOLD_STACK()])
+  const a = s.start('kw')
+  await until(() => s.onAsk(a), 'run1 on its ask')
+  s.worker.offline = true
+  s.answer(a, 'no')
+  await s.engine.settled('p1', a)
+  s.restart()
+  assert.equal(s.engine.pendingOn('p1', 'wk1'), 0)
+  s.worker.offline = false
+  s.engine.onWorkerState('p1', 'wk1', false)
+  await settle()
+  assert.deepEqual(s.downs(), [])
 })
