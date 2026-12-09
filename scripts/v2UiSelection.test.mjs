@@ -7,7 +7,6 @@ const PRIMARY = '__primary__:r1'
 const GLOBAL = '__global__'
 const ids = (more = {}) => ({
   worktrees: { [PRIMARY]: { repoId: 'r1', worktreeId: 'wm' }, w2: { repoId: 'r1', worktreeId: 'w2' } },
-  worktreeByPath: { '/r': PRIMARY, '/r-feat': 'w2' },
   sessions: {
     s1: { sessionId: 's1', repoId: 'r1', worktreeId: 'w2', ptyId: null },
     sm: { sessionId: 'sm', repoId: 'r1', worktreeId: 'wm', ptyId: null },
@@ -19,7 +18,7 @@ const ids = (more = {}) => ({
 })
 const state = (more = {}) => ({
   activeWorktreeId: 'w2',
-  selected: { path: '/r-feat' },
+  selected: { worktreeId: 'w2', path: '/r-feat' },
   projectPage: null,
   terminals: {
     s1: { worktreeId: 'w2' },
@@ -40,10 +39,10 @@ test('a linked worktree with an active tab', () => {
 })
 
 test('the main checkout: its legacy id maps to its v2 id', () => {
-  assert.deepEqual(selectionOf(state({ activeWorktreeId: PRIMARY, selected: { path: '/r' } }), ids()), { worktreeId: 'wm', sessionId: 'sm' })
+  assert.deepEqual(selectionOf(state({ activeWorktreeId: PRIMARY, selected: { worktreeId: 'wm', path: '/r' } }), ids()), { worktreeId: 'wm', sessionId: 'sm' })
 })
 
-test('a worktree with no tab reports the worktree alone; one selected by path only is found by its path', () => {
+test('a worktree with no tab reports the worktree alone; one selected by id only is found by its id', () => {
   assert.deepEqual(selectionOf(state({ activeTerminal: {} }), ids()), { worktreeId: 'w2', sessionId: null })
   assert.deepEqual(selectionOf(state({ activeWorktreeId: null }), ids()), { worktreeId: 'w2', sessionId: 's1' })
   // A stale active tab: another worktree's terminal is not this one's tab.
@@ -54,7 +53,7 @@ test('no selection, no id map, and a worktree the id map does not know', () => {
   const none = { worktreeId: null, sessionId: null }
   assert.deepEqual(selectionOf(state({ activeWorktreeId: null, selected: null }), ids()), none)
   assert.deepEqual(selectionOf(state(), null), none)
-  assert.deepEqual(selectionOf(state({ activeWorktreeId: 'gone', selected: { path: '/gone' }, activeTerminal: { gone: 's1' } }), ids()), none)
+  assert.deepEqual(selectionOf(state({ activeWorktreeId: 'gone', selected: { worktreeId: 'gone', path: '/gone' }, activeTerminal: { gone: 's1' } }), ids()), none)
 })
 
 test('a project page hides the worktree', () => {
@@ -111,5 +110,15 @@ test("a worker server's worktree is reported as nothing selected: home refuses u
   assert.deepEqual(selectionOf(state(), onWorker), { worktreeId: null, sessionId: null })
   assert.deepEqual(selectionOf(state({ activeTerminal: {} }), onWorker), { worktreeId: null, sessionId: null })
   // Home's own rows are reported as before.
-  assert.deepEqual(selectionOf(state({ activeWorktreeId: PRIMARY, selected: { path: '/r' } }), onWorker), { worktreeId: 'wm', sessionId: 'sm' })
+  assert.deepEqual(selectionOf(state({ activeWorktreeId: PRIMARY, selected: { worktreeId: 'wm', path: '/r' } }), onWorker), { worktreeId: 'wm', sessionId: 'sm' })
+})
+
+test("same path: a worker's main row and home's at one path report their own ids", () => {
+  const map = ids()
+  map.worktrees.km = { repoId: 'r1', worktreeId: 'km' }
+  map.legacyByWorktree.km = 'km'
+  map.sessions.sk = { sessionId: 'sk', repoId: 'r1', worktreeId: 'km', ptyId: null }
+  const s = (selected) => state({ activeWorktreeId: null, selected, terminals: { sk: { worktreeId: 'km' }, sm: { worktreeId: PRIMARY } }, activeTerminal: { km: 'sk', [PRIMARY]: 'sm' } })
+  assert.deepEqual(selectionOf(s({ worktreeId: 'km', path: '/r' }), map), { worktreeId: 'km', sessionId: 'sk' })
+  assert.deepEqual(selectionOf(s({ worktreeId: 'wm', path: '/r' }), map), { worktreeId: 'wm', sessionId: 'sm' })
 })

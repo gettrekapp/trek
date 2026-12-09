@@ -540,7 +540,7 @@ try {
   // A selection that names no row exactly falls back to the repository's main checkout: home's, never B's
   await win.evaluate(() => {
     const st = window.__store.getState()
-    window.__store.setState({ selected: { path: '/gone/nowhere', repoId: st.project.repositories[0].id }, activeWorktreeId: null, projectPage: null })
+    window.__store.setState({ selected: { worktreeId: 'gone', path: '/gone/nowhere', repoId: st.project.repositories[0].id }, activeWorktreeId: null, projectPage: null })
   })
   check("a selection of no row falls back to home's main checkout, not B's", await until(async () => (await detail.locator('.detail-path').textContent())?.trim(), A.repo, 10_000), A.repo)
   check('and highlights home\'s main row, not B\'s', [

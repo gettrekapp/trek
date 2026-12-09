@@ -8,7 +8,6 @@ import {
   type TerminalMeta
 } from './store'
 import { agentLabel } from './terminals'
-import { sameWorktree } from '../../shared/types'
 import { isMainOn } from '../../shared/workerRows.ts'
 import type { BuiltinContext, TerminalContext } from '../../shared/quickButtonTemplate.ts'
 import { currentTicketView } from './plugins/useTickets'
@@ -32,7 +31,7 @@ export function quickButtonContext(terminalId: string): BuiltinContext | null {
   const row = worktree
     ? isPrimaryWorktreeId(worktree.id)
       ? rows.find((r) => isMainOn(r))
-      : rows.find((r) => sameWorktree(r, worktree))
+      : rows.find((r) => r.worktreeId === worktree.id)
     : undefined
   const termContext = (t: TerminalMeta): TerminalContext => ({
     id: t.id,

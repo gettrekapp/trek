@@ -259,7 +259,7 @@ export function createV2Backend(deps: V2BackendDeps): WindowBackend {
   const streams = createStreamTracker()
   deps.onLeave(() => streams.closeAll())
   const { projectId, request, requestWithRev } = deps
-  const ids = (): V2IdMap => deps.ids() ?? { worktrees: {}, worktreeByPath: {}, sessions: {}, legacyByWorktree: {} }
+  const ids = (): V2IdMap => deps.ids() ?? { worktrees: {}, sessions: {}, legacyByWorktree: {} }
 
   /** The v2 worktree of a legacy instance id (a primary id for a main checkout). */
   const worktreeOf = (legacyId: string): string => {

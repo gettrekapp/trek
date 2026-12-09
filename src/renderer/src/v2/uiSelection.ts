@@ -9,7 +9,7 @@ import { consoleTab, isRunTab, type ConsoleState } from '../automationConsole.ts
 export interface SelectionState extends ConsoleState {
   activeWorktreeId: string | null
   /** The sidebar's row, by path: a worktree with no instance has no `activeWorktreeId` */
-  selected: { path: string } | null
+  selected: { worktreeId: string } | null
   /** A project page (Settings, Automations, All Notes) shown over the worktree detail */
   projectPage: unknown
   terminals: Readonly<Record<string, { worktreeId: string; status: string; context?: SessionContext } | undefined>>
@@ -46,8 +46,8 @@ export function selectionOf(s: SelectionState, ids: V2IdMap | null): UiSelection
   const run = consoleTab(s)
   if (run !== null && ids.sessions[run]) return { worktreeId: null, sessionId: run }
   if (s.projectPage) return { worktreeId: null, sessionId: null }
-  // The store's id (a main checkout's is `__primary__:<repoId>`), or the selected row's by its path.
-  const legacyId = s.activeWorktreeId ?? (s.selected ? ids.worktreeByPath[s.selected.path] : undefined)
+  // The store's instance id (a main checkout's is `__primary__:<repoId>`), or the selected row's by its worktree id.
+  const legacyId = s.activeWorktreeId ?? (s.selected ? ids.legacyByWorktree[s.selected.worktreeId] : undefined)
   const ref = legacyId === undefined ? undefined : ids.worktrees[legacyId]
   // A worker server's worktree: home refuses a report naming it (reason worker), and its MCP tools
   // can't reach it in phase 1, so agents are told nothing is selected rather than an older one.

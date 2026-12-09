@@ -2,7 +2,7 @@ import { create } from 'zustand'
 import { pathBaseName } from '../../shared/pathName'
 import { OFF_VIEW, type BotEvent, type BotView } from '../../shared/bot'
 import type { BotSettings } from '../../shared/types'
-import { hostKey, sameWorktree } from '../../shared/types'
+import { hostKey } from '../../shared/types'
 import type { LlmSelection } from '../../shared/providers/types'
 import type { ConnectionStatus } from '../../shared/client/connection.ts'
 import type { ServerAgents } from '../../shared/protocolV2'
@@ -20,7 +20,6 @@ import type {
   SessionType,
   TerminalQuickButton,
   TerminalStatus,
-  WorktreeLocator,
   WorktreeTag
 } from '../../shared/types'
 
@@ -28,7 +27,7 @@ import {
   allWorktrees,
   instanceForInfo,
   repoById,
-  repoOfLocator,
+  selectTarget,
   repoOfWorktreeId,
   repoWorktrees,
   selectedWorktreeInfo,
@@ -213,11 +212,8 @@ export interface AppState {
   setProjectLlmDefault: (llm: LlmSelection | undefined) => void
   setGlobalLlm: (llm: LlmSelection | undefined) => void
   setActiveWorktree: (id: string) => void
-  /**
-   * instanceId pins the selection to a known instance (e.g. the primary,
-   * whose stored path may differ from git's resolved worktree path).
-   */
-  selectWorktree: (loc: WorktreeLocator, instanceId?: string) => void
+  /** Selects a row by its worktree id, or an instance by its id (a primary id: home's main checkout); closes a project page */
+  selectWorktree: (id: string) => void
   setActiveTerminal: (worktreeId: string, terminalId: string) => void
   /** Shows a plugin tab (`<pluginId>:<key>`) in the row, over its session tab; null shows the session tab again */
   setPluginTab: (worktreeId: string, id: string | null) => void
@@ -375,29 +371,15 @@ export const useAppStore = create<AppState>((set) => ({
 
   setActiveWorktree: (id) =>
     set((state) => {
-      const instance = state.project
-        ? allWorktrees(state.project).find((w) => w.id === id)
-        : undefined
-      return {
-        activeWorktreeId: id,
-        selected: instance ? { path: instance.path } : state.selected,
-        projectPage: null
-      }
+      // A terminal's or an attention jump's instance id: the row it is, by id (never a path two servers' rows can share)
+      const next = state.project ? selectTarget(state.project, state.hostWorktrees, id) : null
+      return { activeWorktreeId: next?.activeWorktreeId ?? id, selected: next?.selected ?? state.selected, projectPage: null }
     }),
 
-  selectWorktree: (loc, instanceId) =>
+  selectWorktree: (id) =>
     set((state) => {
-      const instance = state.project
-        ? allWorktrees(state.project).find((w) =>
-            instanceId ? w.id === instanceId : sameWorktree(w, loc)
-          )
-        : undefined
-      const repo =
-        state.project &&
-        (instance
-          ? repoOfWorktreeId(state.project, instance.id)
-          : repoOfLocator(state.project, state.hostWorktrees, loc))
-      return { selected: { ...loc, repoId: repo?.id }, activeWorktreeId: instance?.id ?? null, projectPage: null }
+      const next = state.project ? selectTarget(state.project, state.hostWorktrees, id) : { selected: null, activeWorktreeId: null }
+      return { ...next, projectPage: null }
     }),
 
   setActiveTerminal: (worktreeId, terminalId) =>

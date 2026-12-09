@@ -293,7 +293,7 @@ function TaskDetail({
                   )}
                   {' · '}
                   {wt ? (
-                    <button className="link-button" onClick={() => useAppStore.getState().selectWorktree({ path: wt.path }, wt.id)}>
+                    <button className="link-button" onClick={() => useAppStore.getState().selectWorktree(wt.id)}>
                       Open worktree
                     </button>
                   ) : (
@@ -452,7 +452,7 @@ export function TasksPanel({ visible }: Props): React.JSX.Element {
           setStart(null)
           // The new worktree in the sidebar (it is the run's subject), then its run on the Workflows page
           const wt = windowWorktreeId ? useAppStore.getState().project?.repositories.flatMap((r) => r.worktrees).find((w) => w.id === windowWorktreeId) : undefined
-          if (wt) useAppStore.getState().selectWorktree({ path: wt.path }, wt.id)
+          if (wt) useAppStore.getState().selectWorktree(wt.id)
           useAppStore.getState().showWorkflow(workflowId, runId)
         } else {
           // The worktree stays: why the run did not start shows on the task, and its Started line opens the worktree

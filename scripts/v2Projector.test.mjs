@@ -394,16 +394,6 @@ test("v2WorktreeOrder: the Sidebar's id keys back to the id form; unknown and ol
   assert.deepEqual(v2WorktreeOrder(['id:w2-main', 'id:w-feat', 'id:nope', 'local /r/one', 'id:w-main'], ids), ['r2 id:w2-main', 'r1 id:w-feat', 'r1 id:w-main'])
 })
 
-test('paths lead to legacy worktree ids, the repository path included', () => {
-  const { ids } = projectV2(fixture())
-  assert.deepEqual(ids.worktreeByPath, {
-    '/r/one': '__primary__:r1',
-    '/r/one-feat': 'w-feat',
-    '/r/one-gone': 'w-gone',
-    '/r/two': '__primary__:r2'
-  })
-})
-
 test('an imported legacy file projects back to its own branch data and order', () => {
   let n = 0
   const file = {
@@ -434,16 +424,53 @@ test('an imported legacy file projects back to its own branch data and order', (
 
 test('reconcileView keeps a selection that still exists, with the same object', () => {
   const projection = projectV2(fixture())
-  const selected = { path: '/r/one-feat', repoId: 'r1' }
+  const selected = { worktreeId: 'w-feat', path: '/r/one-feat', repoId: 'r1' }
   const view = reconcileView({ activeWorktreeId: null, selected, activeTerminal: {} }, projection)
   assert.equal(view.selected, selected)
   assert.equal(view.activeWorktreeId, 'w-feat')
 })
 
-test('reconcileView stamps the repository and drops a server id', () => {
-  const view = reconcileView({ activeWorktreeId: null, selected: { path: '/r/two', serverId: 'x' }, activeTerminal: {} }, projectV2(fixture()))
-  assert.deepEqual(view.selected, { path: '/r/two', repoId: 'r2' })
+test("reconcileView: a primary instance id becomes home's main row id; the repository is stamped", () => {
+  const view = reconcileView({ activeWorktreeId: null, selected: { worktreeId: '__primary__:r2' }, activeTerminal: {} }, projectV2(fixture()))
+  assert.deepEqual(view.selected, { worktreeId: 'w2-main', path: '/r/two', repoId: 'r2' })
   assert.equal(view.activeWorktreeId, '__primary__:r2')
+})
+
+const workerMainAtHomePath = () => {
+  const p = fixture()
+  // Listed before home's main: a lookup by path would find the worker's row first.
+  p.repositories[0].worktrees.unshift({ id: 'k-main', name: 'one', path: '/r/one', branch: 'main', isMain: true, loaded: false, server: { id: 'w1', name: 'Server B' }, sessions: [] })
+  return p
+}
+
+test("reconcileView: a worker's main row at home's main path stays selected as the worker's", () => {
+  const selected = { worktreeId: 'k-main', path: '/r/one', repoId: 'r1' }
+  const view = reconcileView({ activeWorktreeId: 'k-main', selected, activeTerminal: {} }, projectV2(workerMainAtHomePath()))
+  assert.equal(view.selected, selected)
+  assert.equal(view.activeWorktreeId, 'k-main')
+})
+
+test("reconcileView: home's main checkout stays home's when a worker's main checkout has the same path", () => {
+  const selected = { worktreeId: 'w-main', path: '/r/one', repoId: 'r1' }
+  const view = reconcileView({ activeWorktreeId: '__primary__:r1', selected, activeTerminal: {} }, projectV2(workerMainAtHomePath()))
+  assert.equal(view.selected, selected)
+  assert.equal(view.activeWorktreeId, '__primary__:r1')
+  // Selected by its primary instance id: home's main row too.
+  const byPrimary = reconcileView({ activeWorktreeId: null, selected: { worktreeId: '__primary__:r1', repoId: 'r1' }, activeTerminal: {} }, projectV2(workerMainAtHomePath()))
+  assert.deepEqual(byPrimary.selected, { worktreeId: 'w-main', path: '/r/one', repoId: 'r1' })
+  assert.equal(byPrimary.activeWorktreeId, '__primary__:r1')
+})
+
+test("reconcileView: a gone id is found again by its path hint (a re-imported project), home's row first", () => {
+  const p = fixture()
+  p.repositories[0].worktrees.unshift({ id: 'k-feat', name: 'feat', path: '/r/one-feat', branch: 'feat-b', isMain: false, loaded: false, server: { id: 'w1', name: 'Server B' }, sessions: [] })
+  const view = reconcileView({ activeWorktreeId: 'old', selected: { worktreeId: 'old', path: '/r/one-feat', repoId: 'r1' }, activeTerminal: {} }, projectV2(p))
+  assert.deepEqual(view.selected, { worktreeId: 'w-feat', path: '/r/one-feat', repoId: 'r1' })
+  assert.equal(view.activeWorktreeId, 'w-feat')
+  // Home's main checkout, too, when a worker's main checkout shares its path.
+  const main = reconcileView({ activeWorktreeId: 'old', selected: { worktreeId: 'old', path: '/r/one', repoId: 'r1' }, activeTerminal: {} }, projectV2(workerMainAtHomePath()))
+  assert.deepEqual(main.selected, { worktreeId: 'w-main', path: '/r/one', repoId: 'r1' })
+  assert.equal(main.activeWorktreeId, '__primary__:r1')
 })
 
 test('reconcileView falls back to the first main checkout and fixes active tabs', () => {
@@ -451,23 +478,23 @@ test('reconcileView falls back to the first main checkout and fixes active tabs'
   const view = reconcileView(
     {
       activeWorktreeId: 'gone',
-      selected: { path: '/elsewhere' },
+      selected: { worktreeId: 'gone', path: '/elsewhere' },
       activeTerminal: { '__primary__:r1': 's2', __global__: 'closed', 'w-feat': 's4' }
     },
     projection
   )
-  assert.deepEqual(view.selected, { path: '/r/one', repoId: 'r1' })
+  assert.deepEqual(view.selected, { worktreeId: 'w-main', path: '/r/one', repoId: 'r1' })
   assert.equal(view.activeWorktreeId, '__primary__:r1')
   assert.deepEqual(view.activeTerminal, { '__primary__:r1': 's2', __global__: 'g2' })
 })
 
 test('reconcileView: a gone worktree falls back to its own repository main checkout (a promote, 5e)', () => {
-  const view = reconcileView({ activeWorktreeId: 'w-x', selected: { path: '/r/two-promoted', repoId: 'r2' }, activeTerminal: {} }, projectV2(fixture()))
-  assert.deepEqual(view.selected, { path: '/r/two', repoId: 'r2' })
+  const view = reconcileView({ activeWorktreeId: 'w-x', selected: { worktreeId: 'w-x', path: '/r/two-promoted', repoId: 'r2' }, activeTerminal: {} }, projectV2(fixture()))
+  assert.deepEqual(view.selected, { worktreeId: 'w2-main', path: '/r/two', repoId: 'r2' })
   assert.equal(view.activeWorktreeId, '__primary__:r2')
   // A repository that went too: the first one's.
-  const gone = reconcileView({ activeWorktreeId: 'w-x', selected: { path: '/r/nine-x', repoId: 'r9' }, activeTerminal: {} }, projectV2(fixture()))
-  assert.deepEqual(gone.selected, { path: '/r/one', repoId: 'r1' })
+  const gone = reconcileView({ activeWorktreeId: 'w-x', selected: { worktreeId: 'w-x', path: '/r/nine-x', repoId: 'r9' }, activeTerminal: {} }, projectV2(fixture()))
+  assert.deepEqual(gone.selected, { worktreeId: 'w-main', path: '/r/one', repoId: 'r1' })
 })
 
 test('ordering round-trips: the legacy path order comes back in the id form', () => {
@@ -547,8 +574,7 @@ test('a main checkout whose path differs from the repository path', () => {
   const p = fixture()
   p.repositories[1].worktrees[0].path = '/srv/two'
   const { slice, ids } = projectV2(p)
-  assert.equal(ids.worktreeByPath['/r/two'], '__primary__:r2')
-  assert.equal(ids.worktreeByPath['/srv/two'], '__primary__:r2')
+  assert.equal(ids.legacyByWorktree['w2-main'], '__primary__:r2')
   assert.deepEqual(slice.hostWorktrees['r2 local'], [{ worktreeId: 'w2-main', path: '/srv/two', repoId: 'r2', isMain: true }])
   assert.equal(slice.project.repositories[1].path, '/r/two')
 })
@@ -568,7 +594,7 @@ test('an exited session that still lists a pty, and a complete one with none, ar
 
 test('reconcileView with no selection picks the first main checkout', () => {
   const view = reconcileView({ activeWorktreeId: null, selected: null, activeTerminal: {} }, projectV2(fixture()))
-  assert.deepEqual(view.selected, { path: '/r/one', repoId: 'r1' })
+  assert.deepEqual(view.selected, { worktreeId: 'w-main', path: '/r/one', repoId: 'r1' })
   assert.equal(view.activeWorktreeId, '__primary__:r1')
   const empty = fixture()
   empty.repositories = []
@@ -790,10 +816,9 @@ test("2c-2b: a worker's main row keeps its own id, is an instance, and leaves ho
   const { slice, ids } = projectV2(workerMainFixture())
   const primary = primaryWorktreeId('r1')
   assert.equal(ids.worktrees[primary].worktreeId, 'w-main', "home's main is still the primary tab")
-  assert.equal(ids.worktreeByPath['/r/one'], primary)
+  assert.equal(ids.legacyByWorktree['w-main'], primary)
   assert.deepEqual(ids.worktrees['w-bmain'], { repoId: 'r1', worktreeId: 'w-bmain', worker: true })
   assert.equal(ids.legacyByWorktree['w-bmain'], 'w-bmain')
-  assert.equal(ids.worktreeByPath['/b/one'], 'w-bmain')
   const repo = slice.project.repositories.find((r) => r.id === 'r1')
   assert.equal(repo.worktrees.some((w) => w.id === 'w-bmain' && w.path === '/b/one'), true, 'an instance of its own')
   assert.equal((repo.primaryTerminals ?? []).some((t) => t.sessionId === 's8'), false, "its saved sessions are not the primary tab's")

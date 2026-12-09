@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useReducer, useRef, useState } from 'react'
-import { instanceForInfo, useAppStore } from '../store'
+import { useAppStore } from '../store'
 import type { GitWorktreeInfo } from '../../../shared/types'
 import { v2NoteDrafts } from '../v2/noteDrafts'
 import { useTicketViews } from '../plugins/useTickets'
@@ -156,11 +156,7 @@ export function AllNotesPanel({ visible, worktrees }: Props): React.JSX.Element 
     pane.back()
     setConfirming('gone')
   }
-  const show = (info: GitWorktreeInfo): void => {
-    const project = useAppStore.getState().project
-    const instance = project ? instanceForInfo(project, info) : undefined
-    useAppStore.getState().selectWorktree({ path: info.path }, instance?.id)
-  }
+  const show = (info: GitWorktreeInfo): void => useAppStore.getState().selectWorktree(info.worktreeId)
   const confirmDelete = (): void => {
     if (confirming === 'one' && selected) {
       removeNote(selected.repoId, selected.branch)

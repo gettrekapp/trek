@@ -66,11 +66,12 @@ export interface V2SessionRef {
 export interface V2IdMap {
   /** Legacy worktree instance id (a primary id for the main checkout) → v2 worktree */
   worktrees: Record<string, V2WorktreeRef>
-  /** Worktree path (and each repository's own path) → legacy worktree instance id */
-  worktreeByPath: Record<string, string>
   /** Legacy terminal id → v2 session. They are the same id: Session.id is stable. */
   sessions: Record<string, V2SessionRef>
-  /** v2 worktree id → legacy worktree instance id (differs only for a main checkout, `__primary__:<repoId>`) */
+  /**
+   * v2 worktree id → legacy worktree instance id (the row's `worktreeId` → its tab group; differs only for home's main
+   * checkout, `__primary__:<repoId>`)
+   */
   legacyByWorktree: Record<string, string>
   /**
    * The server's saved order (`legacyOrderKeys`'s `written`: path entries that named rows in the id form, the rest as
@@ -327,7 +328,7 @@ function pluginMaps(repo: V2Repository, envLegacy: boolean): Pick<Repository, 'p
 }
 
 export function projectV2(project: Project, options: ProjectionOptions = {}): V2Projection {
-  const ids: V2IdMap = { worktrees: {}, worktreeByPath: {}, sessions: {}, legacyByWorktree: {} }
+  const ids: V2IdMap = { worktrees: {}, sessions: {}, legacyByWorktree: {} }
   const hostWorktrees: Record<string, GitWorktreeInfo[]> = {}
   const terminals: Record<string, TerminalMeta> = {}
   const terminalOrder: Record<string, string[]> = {}
@@ -357,12 +358,10 @@ export function projectV2(project: Project, options: ProjectionOptions = {}): V2
     const rows: GitWorktreeInfo[] = []
     const instances: WorktreeInstance[] = []
     let primaryTerminals: PersistedTerminal[] | undefined
-    ids.worktreeByPath[repo.path] = primaryWorktreeId(repo.id)
     for (const worktree of repo.worktrees) {
       const legacyId = legacyWorktreeId(repo.id, worktree)
       ids.worktrees[legacyId] = { repoId: repo.id, worktreeId: worktree.id, ...(worktree.server ? { worker: true as const } : {}) }
       ids.legacyByWorktree[worktree.id] = legacyId
-      ids.worktreeByPath[worktree.path] = legacyId
       rows.push(gitRow(repo.id, worktree))
       // Legacy: a loaded worktree's live terminals are the truth; an unloaded one keeps a saved list.
       const saved = worktree.loaded ? [] : worktree.sessions.map(dormantTerminal)
@@ -504,8 +503,8 @@ export interface ViewState {
 }
 
 /**
- * Keeps the selection and each worktree's active tab where they still exist.
- * A gone selection falls back to its repository's main checkout (else the
+ * Keeps the selection (by worktree id) and each worktree's active tab where they still exist.
+ * A gone selection is found again by its path hint (home's row first), else falls back to its repository's main checkout (else the
  * first repository's), a gone
  * tab to the worktree's last one. The selection and
  * the active-tab map keep their objects when nothing about them changed, so
@@ -520,24 +519,43 @@ export function reconcileView(prev: ViewState, projection: Pick<V2Projection, 's
     activeTerminal[worktreeId] = kept !== undefined && order.includes(kept) ? kept : order[order.length - 1]
   }
   if (shallowEqual(prev.activeTerminal, activeTerminal)) activeTerminal = prev.activeTerminal
-  const selectedId = prev.selected ? ids.worktreeByPath[prev.selected.path] : undefined
-  if (prev.selected && selectedId !== undefined) {
-    const repoId = ids.worktrees[selectedId]?.repoId ?? prev.selected.repoId
-    const same = prev.selected.repoId === repoId
+  const rows = Object.values(slice.hostWorktrees).flat()
+  const sel = prev.selected
+  // The selection's id: a row's v2 id, or an instance id (a primary id before its row was known)
+  const legacyId = sel ? (ids.legacyByWorktree[sel.worktreeId] ?? (ids.worktrees[sel.worktreeId] ? sel.worktreeId : undefined)) : undefined
+  const ref = legacyId === undefined ? undefined : ids.worktrees[legacyId]
+  if (sel && legacyId !== undefined && ref) {
+    const row = rows.find((w) => w.worktreeId === ref.worktreeId)
+    const path = row ? row.path : sel.path
+    const next: SelectedWorktree = { worktreeId: ref.worktreeId, ...(path !== undefined ? { path } : {}), repoId: ref.repoId }
+    const same = sel.worktreeId === next.worktreeId && sel.repoId === next.repoId && sel.path === next.path
+    return { activeWorktreeId: legacyId, selected: same ? sel : next, activeTerminal }
+  }
+  // The id is gone: its path hint names the row again (a re-imported project), in the same repository, home's row when
+  // several share the path. It runs before the fallback below, so a worker row at a removed home row's path is picked,
+  // as the old path-keyed selection did.
+  const at = sel?.path !== undefined ? rows.filter((w) => w.path === sel.path && (sel.repoId === undefined || w.repoId === sel.repoId)) : []
+  const again = at.find((w) => !w.worker) ?? at[0]
+  const againLegacy = again ? ids.legacyByWorktree[again.worktreeId] : undefined
+  if (again && againLegacy !== undefined) {
     return {
-      activeWorktreeId: selectedId,
-      selected: same ? prev.selected : { path: prev.selected.path, ...(repoId ? { repoId } : {}) },
+      activeWorktreeId: againLegacy,
+      selected: { worktreeId: again.worktreeId, path: again.path, ...(again.repoId !== undefined ? { repoId: again.repoId } : {}) },
       activeTerminal
     }
   }
   // A gone worktree's own repository's main checkout first: after a promote that is the checkout
   // its branch is now on (in every window that had it selected; the others keep their selection).
-  const own = prev.selected?.repoId ? slice.project.repositories.find((r) => r.id === prev.selected!.repoId) : undefined
+  const own = sel?.repoId ? slice.project.repositories.find((r) => r.id === sel.repoId) : undefined
   const fallback = own ?? slice.project.repositories[0]
   if (!fallback) return { activeWorktreeId: null, selected: null, activeTerminal }
+  const primary = primaryWorktreeId(fallback.id)
+  const main = ids.worktrees[primary]
+  const mainRow = main ? rows.find((w) => w.worktreeId === main.worktreeId) : undefined
   return {
-    activeWorktreeId: primaryWorktreeId(fallback.id),
-    selected: { path: fallback.path, repoId: fallback.id },
+    activeWorktreeId: primary,
+    // No main row known yet: the primary instance id, which names home's main row once it is listed
+    selected: { worktreeId: main ? main.worktreeId : primary, path: mainRow?.path ?? fallback.path, repoId: fallback.id },
     activeTerminal
   }
 }

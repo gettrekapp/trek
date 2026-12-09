@@ -10,7 +10,6 @@ import { TEARDOWN_REQUEST_TIMEOUT_MS, defaultTeardown } from '../src/shared/tear
 const PRIMARY = '__primary__:r1'
 const ids = () => ({
   worktrees: { [PRIMARY]: { repoId: 'r1', worktreeId: 'wm' }, w2: { repoId: 'r1', worktreeId: 'w2' } },
-  worktreeByPath: { '/r': PRIMARY, '/r-feat': 'w2' },
   sessions: {},
   legacyByWorktree: { wm: PRIMARY, w2: 'w2' }
 })
@@ -301,10 +300,8 @@ test('a worktree id the projection does not know is refused here, and nothing is
 test("same path: two rows at one path each get their own id on Discard, the stack calls and Changes", async () => {
   const { backend, calls, idMap } = setup({ replies: { 'worktree.changes': { base: null, files: [] } } })
   // A worker's main checkout at home's main checkout path (/r): its own instance and v2 id.
-  // The path map still names home's row there, and must not be used.
   idMap.worktrees.km = { repoId: 'r1', worktreeId: 'km', worker: true }
   idMap.legacyByWorktree.km = 'km'
-  assert.equal(idMap.worktreeByPath['/r'], PRIMARY)
   await backend.git.discard({ worktreeId: 'km' }, ['a.txt'])
   await backend.stacks.destroy({ worktreeId: 'km' })
   await backend.stacks.down({ worktreeId: 'km' })
@@ -1509,7 +1506,7 @@ test("same path: unloadAll leaves out the offline worker's row and still unloads
 })
 
 // What the window shows: the linked worktree w2 with its tab s1.
-const showsFeat = { activeWorktreeId: 'w2', selected: { path: '/r-feat' }, terminals: { s1: { id: 's1', worktreeId: 'w2' } }, activeTerminal: { w2: 's1' } }
+const showsFeat = { activeWorktreeId: 'w2', selected: { worktreeId: 'w2', path: '/r-feat' }, terminals: { s1: { id: 's1', worktreeId: 'w2' } }, activeTerminal: { w2: 's1' } }
 const knowS1 = (idMap) => void (idMap.sessions.s1 = { sessionId: 's1', repoId: 'r1', worktreeId: 'w2', ptyId: null })
 const REPORT_FEAT = ['ui.report', { projectId: 'p1', worktreeId: 'w2', sessionId: 's1', active: true }]
 

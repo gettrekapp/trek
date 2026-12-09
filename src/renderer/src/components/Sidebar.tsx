@@ -13,7 +13,7 @@ import {
 import { useTicketViews } from '../plugins/useTickets'
 import { usePrProviders } from '../plugins/usePrProviders'
 import { prLabel } from '../../../shared/plugins/pullRequests.ts'
-import { isMainOn, mainTagText } from '../../../shared/workerRows.ts'
+import { mainTagText } from '../../../shared/workerRows.ts'
 import { NotificationsMenu } from './NotificationsMenu'
 import { toggleSidebar } from '../sidebarToggle'
 import { PluginSlot } from '../plugins/PluginHost'
@@ -51,7 +51,7 @@ import { WorktreeHoverCard, type HoverCardProps } from './WorktreeHoverCard'
 import { useWorktreeWorkflowRun } from './useWorktreeWorkflowRun'
 import { canRunWorkflowsOn, workflowsForWorktree } from '../workflows'
 import { offlineWorkerIds, rowServer, sessionReachable, shownStatus } from '../v2/workers'
-import { sameWorktree, worktreeKey } from '../../../shared/types'
+import { worktreeKey } from '../../../shared/types'
 import {
   UNTAGGED,
   cleanTagFilter,
@@ -414,11 +414,8 @@ export function Sidebar({ worktrees, onAdd }: Props): React.JSX.Element {
       : undefined
     // A watched PR's report (5c-1) flags the row until it is dismissed.
     const prNotice = repo.worktreePrNotices?.[info.worktreeId]
-    // A project page is open over the detail: its row is the one highlighted.
-    const isSelected =
-      !projectPage &&
-      ((selected && sameWorktree(info, selected)) ||
-        (isMainOn(info) && selected?.path === repo.path))
+    // A project page is open over the detail: its row is the one highlighted. By id: two servers' rows can share a path.
+    const isSelected = !projectPage && !!selected && selected.worktreeId === info.worktreeId
     // A worktree git no longer lists on the server: it can only be deleted (Notes for 3c-2 #9).
     const missing = !!info.prunable
     // Worker servers: the server badge on a worker's row (null on home's own rows)
@@ -483,7 +480,7 @@ export function Sidebar({ worktrees, onAdd }: Props): React.JSX.Element {
           dropOn(key, dropTarget?.key === key ? dropTarget.after : false)
         }}
         onDragEnd={endDrag}
-        onClick={() => selectWorktree({ path: info.path }, instance?.id)}
+        onClick={() => selectWorktree(info.worktreeId)}
         // Right-click: run a workflow on it, or a plugin's entries (a worktree with no branch, or one git no longer lists,
         // has nothing to run). 2c-1: a worker's row offers Run workflow only (plugins can't act on a worker's worktrees yet)
         onContextMenu={(e) => {

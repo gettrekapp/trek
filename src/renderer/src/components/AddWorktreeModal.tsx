@@ -85,12 +85,13 @@ export function AddWorktreeModal({ repoId, onClose }: Props): React.JSX.Element 
   /**
    * Opens the worktree with a first session. The server window's mirror
    * already lists the worktree (`create` waited for it), so it is selected
-   * (by path until selection goes by id) and started by the new row's id.
+   * and started by its id (the create result's): never by path, which another server's row may share.
    */
   const addInstance = async (info: { path: string; worktreeId?: string }) => {
-    useAppStore.getState().selectWorktree({ path: info.path })
-    // By the new row's id (the create result's): never by path, which another server's row may share
-    if (info.worktreeId !== undefined) await getBackend().sessions.start({ worktreeId: info.worktreeId })
+    if (info.worktreeId !== undefined) {
+      useAppStore.getState().selectWorktree(info.worktreeId)
+      await getBackend().sessions.start({ worktreeId: info.worktreeId })
+    }
     onClose()
   }
 

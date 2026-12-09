@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { getBackend } from '../backend'
-import { instanceForInfo, mergedWorktrees, tagStyle, useAppStore } from '../store'
+import { mergedWorktrees, tagStyle, useAppStore } from '../store'
 import { revealTerminal } from '../terminals'
 import { useFeatures } from '../useFeatures'
 import { actorLabel, describeParts, groupByDay, mergeHistory, subjectLabel } from '../../../shared/historyText'
@@ -177,9 +177,9 @@ export function HistoryPage({ visible }: Props): React.JSX.Element {
     const store = useAppStore.getState()
     if (target.kind === 'worktree') {
       const info = worktrees.find((w) => w.repoId === target.repoId && w.branch === target.branch)
-      if (!info || !store.project) return
+      if (!info) return
       // Selecting a worktree closes the page.
-      store.selectWorktree({ path: info.path }, instanceForInfo(store.project, info)?.id)
+      store.selectWorktree(info.worktreeId)
     } else if (target.kind === 'page') {
       store.toggleProjectPage(target.page)
     } else if (target.kind === 'workflow') {
