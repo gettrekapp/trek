@@ -9,7 +9,7 @@ import { nextTitle } from '../plugins/shell/shared/terminals.ts'
 import { shellCommand } from '../plugins/shell/server/command.ts'
 import { openShellStore } from '../plugins/shell/server/store.ts'
 import { createShellServer } from '../plugins/shell/server/index.ts'
-import { removeDir } from './testPlatform.mjs'
+import { posixOnly, removeDir } from './testPlatform.mjs'
 
 const tempDir = (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'trek-shell-'))
@@ -26,7 +26,7 @@ test('the store: skips saved entries without string ids', (t) => {
   assert.deepEqual(openShellStore(file, () => {}).list('p'), [])
 })
 
-test('the store: terminals.json is the owner\'s only (0600)', { skip: process.platform === 'win32' && 'POSIX modes' }, (t) => {
+test('the store: terminals.json is the owner\'s only (0600)', { skip: posixOnly('POSIX modes') }, (t) => {
   const file = join(tempDir(t), 'terminals.json')
   openShellStore(file, () => {}).put({ id: 't1', projectId: 'p', worktreeId: null, title: 'Terminal', status: 'stopped', createdAt: 1 })
   assert.equal(statSync(file).mode & 0o777, 0o600)
@@ -199,7 +199,7 @@ test('open checks cols and rows before it records anything', (t) => {
   assert.equal(s.ptys.size, 0)
 })
 
-test('a save that fails after the spawn kills the pty and keeps no record', { skip: process.platform === 'win32' && 'renaming over a directory retries for seconds there' }, (t) => {
+test('a save that fails after the spawn kills the pty and keeps no record', { skip: posixOnly('renaming over a directory retries for seconds on Windows') }, (t) => {
   const at = {}
   // terminals.json turned into a non-empty directory once the pty is up: the save that names the pty fails
   const s = fakeHost(t, {
