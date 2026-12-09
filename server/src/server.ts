@@ -333,6 +333,8 @@ export function startServer(
         secrets: createSecretFile(secretsPathFor(store.path)),
         homeLoad: () => serverLoad(projects.all()),
         homeLabels: () => labels.current(),
+        homeLabelsReady: () => labels.ready,
+        homeName: () => store.config.name ?? '',
         refreshAttention: () => sessions.refreshAttention(),
         newLink: (projectId, entry, index, token, hooks, noTokenMessage) =>
           new WorkerLink(entry, index, token, {
@@ -1127,7 +1129,7 @@ export function startServer(
       // (forwarded, or refused); undefined, synchronously, for home's own. Only wire calls route:
       // MCP tools and workflows dispatch without `workers`, so a worker id there is home's NOT_FOUND
       // (routing them is a later phase).
-      const routed = workers ? workers.route(frame.method, frame.params, terminal) : createWithoutHub(frame.method, frame.params)
+      const routed = workers ? workers.route(frame.method, frame.params, terminal) : createWithoutHub(frame.method, frame.params, labels.current(), labels.ready)
       const outcome = routed ?? dispatchV2(frame.method, frame.params, {
         store,
         hub,

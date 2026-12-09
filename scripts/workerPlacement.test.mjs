@@ -1,7 +1,8 @@
 // scripts/workerPlacement.test.mjs — the Auto rule and a server's own load.
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { pickServer } from '../server/src/workers/placement.ts'
+import { pickServer, placeWithLabels } from '../server/src/workers/placement.ts'
+import { parseRequires } from '../src/shared/serverLabels.ts'
 import { publishedLoad, runningAgents, serverLoad } from '../server/src/workers/load.ts'
 
 const c = (id, runningAgents, loadavg1, cpus = 4, ok = true) => ({ id, load: { runningAgents, loadavg1, cpus }, eligible: ok })
@@ -39,4 +40,27 @@ test('publishedLoad rounds the load average to 0.1, so small wobbles publish not
   assert.deepEqual(publishedLoad({ runningAgents: 0, loadavg1: null, cpus: 2 }), { runningAgents: 0, loadavg1: null, cpus: 2 })
   const l = serverLoad([], 'linux')
   assert.equal(Math.round(l.loadavg1 * 10) / 10, l.loadavg1, 'serverLoad answers it rounded')
+})
+
+// ── Server labels (L): placement by `requires` ──
+
+const req = (...r) => parseRequires(r).requires
+const cand = (id, name, labels, opts = {}) => ({ id, name, labels, load: { runningAgents: opts.agents ?? 0, loadavg1: 0, cpus: 4 }, eligible: true, ...opts })
+
+test('placeWithLabels: only matching candidates, then the least loaded', () => {
+  const out = placeWithLabels([cand('home', 'Home', ['linux']), cand('k1', 'Mac A', ['macos', 'xcode:27.2'], { agents: 3 }), cand('k2', 'Mac B', ['macos', 'xcode:27.0'], { agents: 1 })], req('macos', 'xcode>=27'))
+  assert.deepEqual(out, { id: 'k2' })
+})
+
+test('placeWithLabels: no match lists every server and why', () => {
+  const out = placeWithLabels(
+    [cand('home', 'Home', ['linux']), cand('k1', 'Mac A', ['macos'], { eligible: false, why: 'offline' }), cand('k2', 'Box', ['linux', 'docker'])],
+    req('macos', 'xcode>=27')
+  )
+  assert.equal(out.error, 'no server has macos, xcode>=27 (Home: no macos, no xcode>=27; Mac A: offline; Box: no macos, no xcode>=27)')
+  assert.deepEqual(out.missing, { home: ['macos', 'xcode>=27'], k1: ['offline'], k2: ['macos', 'xcode>=27'] })
+})
+
+test('placeWithLabels: a matching candidate with no load yet still counts', () => {
+  assert.deepEqual(placeWithLabels([cand('home', 'Home', ['linux']), { id: 'k1', name: 'Mac', labels: ['macos'], eligible: true }], req('macos')), { id: 'k1' })
 })

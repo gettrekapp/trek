@@ -8,7 +8,7 @@
 // the wire dispatch context gets `workers`: MCP tools, workflows and automations never see it.
 import { createHash } from 'node:crypto'
 import type { Project, ServerLoad, WorkerEntry } from '../../../src/shared/model/types'
-import type { ServerLabels } from '../../../src/shared/serverLabels.ts'
+import { allLabels, parseRequires, type Requirement, type ServerLabels } from '../../../src/shared/serverLabels.ts'
 import type { Timers } from '../../../src/shared/client/socket.ts'
 import { ClientError } from '../../../src/shared/client/index.ts'
 import type { BridgedToolWire, WireErrorCode, WorkerToolCallEventWire } from '../../../src/shared/protocolV2.ts'
@@ -20,7 +20,7 @@ import { isRecord } from '../validate.ts'
 import { REV_WAIT_MS, badServer, classify, forwardTimeoutMs, refusal, rewriteParams } from './forward.ts'
 import type { WorkerLink } from './link.ts'
 import { composeWithIndex, type OwnershipIndex } from './overlay.ts'
-import { pickServer, type PlacementCandidate } from './placement.ts'
+import { pickServer, placeWithLabels, type LabelCandidate, type PlacementCandidate } from './placement.ts'
 import { workerSettingsKey } from './settings.ts'
 import { publishedLoad } from './load.ts'
 import { encodePtyId } from './ptyIds.ts'
@@ -108,6 +108,10 @@ export interface HubDeps {
   homeLoad: () => ServerLoad
   /** Server labels (L): this server's own labels, published as `homeLabels` and used by `requires`; absent: none */
   homeLabels?: () => ServerLabels
+  /** Server labels (L): home's first detection pass has ended; until then `requires` leaves home out ('still detecting labels'). Absent: true */
+  homeLabelsReady?: () => boolean
+  /** This server's name, for NO_MATCHING_SERVER messages; absent or '': 'home' */
+  homeName?: () => string
   /** For the home load poll (default: real timers, unref'd) */
   timers?: Pick<Timers, 'setInterval' | 'clearInterval'>
   /** Called after a link change republished its project: home's attention topic reads decorated projects */
@@ -545,21 +549,38 @@ export class WorkerHub {
   }
 
   /**
-   * worktree.create in a project with workers (or naming a `server`): where it goes (Auto picks),
-   * one branch in one place, then forwarded or left to home (undefined).
+   * worktree.create in a project with workers, naming a `server` or with `requires`: where it goes
+   * (Auto picks; `requires` keeps only servers with those labels), one branch in one place, then
+   * forwarded or left to home (undefined).
    */
   private routeCreate(projectId: string, p: Record<string, unknown>): Promise<Outcome> | Outcome | undefined {
     const project = this.savedProject(projectId)
     if (!project) return undefined
     const bad = badServer(p)
     if (bad) return bad
+    let requires: Requirement[] | undefined
+    if (p.requires !== undefined) {
+      const parsed = parseRequires(p.requires)
+      if (parsed.error !== undefined) return { ok: false, error: { code: 'BAD_REQUEST', message: parsed.error } }
+      if (parsed.requires.length > 0) requires = parsed.requires
+    }
     const entries = project.workers ?? []
-    if (entries.length === 0 && (p.server === undefined || p.server === 'home')) return undefined
+    if (!requires && entries.length === 0 && (p.server === undefined || p.server === 'home')) return undefined
     const repoId = typeof p.repoId === 'string' ? p.repoId : undefined
-    let server = (p.server as string | undefined) ?? 'home'
-    // A path is on home's machine: Auto keeps it home.
-    if (server === 'auto') server = p.path !== undefined ? 'home' : this.pickFor(projectId, entries, repoId)
-    else if (server !== 'home' && !entries.some((w) => w.id === server)) return { ok: false, error: { code: 'NOT_FOUND', message: `no worker ${server} in this project` } }
+    // No server with `requires` is Auto.
+    let server = (p.server as string | undefined) ?? (requires ? 'auto' : 'home')
+    if (server !== 'auto' && server !== 'home' && !entries.some((w) => w.id === server)) return { ok: false, error: { code: 'NOT_FOUND', message: `no worker ${server} in this project` } }
+    if (requires) {
+      // A named server is the only candidate; Auto with a path keeps it home (a path is on home's machine).
+      const only = server !== 'auto' ? server : p.path !== undefined ? 'home' : undefined
+      const candidates = this.labelCandidates(projectId, entries, repoId, server === 'auto').filter((c) => only === undefined || c.id === only)
+      const placed = placeWithLabels(candidates, requires)
+      if (placed.error !== undefined) return { ok: false, error: { code: 'NO_MATCHING_SERVER', message: placed.error, details: { missing: placed.missing } } }
+      server = placed.id
+    } else if (server === 'auto') {
+      // A path is on home's machine: Auto keeps it home.
+      server = p.path !== undefined ? 'home' : this.pickFor(projectId, entries, repoId)
+    }
 
     // One branch, one place: a branch checked out on home or a connected worker is refused elsewhere.
     if (typeof p.branch === 'string' && repoId !== undefined && entries.length > 0) {
@@ -576,7 +597,8 @@ export class WorkerHub {
     if (link?.boundProjectId && view && !view.offline && !(repoId !== undefined && Object.hasOwn(view.repoMap, repoId))) {
       return { ok: false, error: { code: 'BAD_REQUEST', message: `${view.name} has no clone of this repository` } }
     }
-    const { server: _server, ...rest } = p
+    // `requires` was for placement here; the worker's own handler doesn't take it.
+    const { server: _server, requires: _requires, ...rest } = p
     return this.forward(projectId, server, 'worktree.create', rest, { server })
   }
 
@@ -593,6 +615,46 @@ export class WorkerHub {
       candidates.push({ id: entry.id, load: view.status.load, eligible })
     }
     return pickServer(candidates) ?? 'home'
+  }
+
+  /**
+   * `requires` candidates (server labels L): home, then every saved worker, each with its labels and,
+   * when it can't take the worktree whatever its labels, why. `auto`: a worker not accepting is left out.
+   */
+  private labelCandidates(projectId: string, entries: readonly WorkerEntry[], repoId: string | undefined, auto: boolean): LabelCandidate[] {
+    this.refreshHomeLoad()
+    const homeReady = this.deps.homeLabelsReady?.() ?? true
+    const out: LabelCandidate[] = [
+      {
+        id: 'home',
+        name: this.deps.homeName?.() || 'home',
+        labels: allLabels(this.deps.homeLabels?.()),
+        load: this.homeLoad,
+        eligible: homeReady,
+        ...(homeReady ? {} : { why: 'still detecting labels' })
+      }
+    ]
+    for (const entry of entries) {
+      const link = this.link(projectId, entry.id)
+      const view = link?.view()
+      const state = view?.status.state ?? 'connecting'
+      const why =
+        state !== 'connected'
+          ? state === 'needs-auth' ? 'needs re-attach' : state
+          : !link?.boundProjectId ? 'connecting'
+            : auto && !entry.accepting ? 'not accepting'
+              : repoId === undefined || !Object.hasOwn(view!.repoMap, repoId) ? 'no clone of this repository'
+                : undefined
+      out.push({
+        id: entry.id,
+        name: view?.name || entry.name || entry.id,
+        labels: allLabels(view?.status.labels),
+        load: view?.status.load,
+        eligible: why === undefined,
+        ...(why !== undefined ? { why } : {})
+      })
+    }
+    return out
   }
 
   /**

@@ -4,6 +4,8 @@ import type { Outcome } from '../errors.ts'
 import type { OwnershipIndex } from './overlay.ts'
 import { decodePtyId } from './ptyIds.ts'
 import { TEARDOWN_REQUEST_TIMEOUT_MS } from '../../../src/shared/teardown.ts'
+import { allLabels, parseRequires, type ServerLabels } from '../../../src/shared/serverLabels.ts'
+import { placeWithLabels } from './placement.ts'
 
 /** Forwarded when the worktree or session they name is a worker's (pty.* has its own relay). */
 export const FORWARDED: ReadonlySet<string> = new Set([
@@ -93,11 +95,14 @@ export function refusal(what: string): Outcome {
 
 /**
  * home answered a `worktree.create` that named a `server` itself (explicit 'home', or Auto
- * picking home): its result says so. Without `server` (an older client) it is unchanged.
+ * picking home), or had `requires` (Auto: server labels L): its result says so. Without either
+ * (an older client) it is unchanged.
  */
 export function homeCreateAnswer(method: string, params: unknown, routed: boolean, outcome: Outcome): Outcome {
   if (method !== 'worktree.create' || routed || !outcome.ok) return outcome
-  if (!params || typeof params !== 'object' || (params as { server?: unknown }).server === undefined) return outcome
+  if (!params || typeof params !== 'object') return outcome
+  const { server, requires } = params as { server?: unknown; requires?: unknown }
+  if (server === undefined && !(Array.isArray(requires) && requires.length > 0)) return outcome
   if (!outcome.result || typeof outcome.result !== 'object') return outcome
   return { ok: true, result: { ...(outcome.result as object), server: 'home' } }
 }
@@ -111,13 +116,21 @@ export function badServer(params: Record<string, unknown>): Outcome | undefined 
 
 /**
  * A server with no worker hub (no serverId) has no workers: a `worktree.create` naming one is
- * NOT_FOUND; 'auto' and 'home' are home's (undefined: dispatch as usual).
+ * NOT_FOUND; 'auto' and 'home' are home's (undefined: dispatch as usual). With `requires` (server
+ * labels L), home must have them (`labels`, this server's); before its first detection pass has
+ * ended (`labelsReady` false) it is left out as 'still detecting labels'.
  */
-export function createWithoutHub(method: string, params: unknown): Outcome | undefined {
+export function createWithoutHub(method: string, params: unknown, labels?: ServerLabels, labelsReady = true): Outcome | undefined {
   if (method !== 'worktree.create' || !params || typeof params !== 'object') return undefined
   const p = params as Record<string, unknown>
   const bad = badServer(p)
   if (bad) return bad
-  if (p.server === undefined || p.server === 'auto' || p.server === 'home') return undefined
-  return { ok: false, error: { code: 'NOT_FOUND', message: `no worker ${String(p.server)} in this project` } }
+  if (p.server !== undefined && p.server !== 'auto' && p.server !== 'home') return { ok: false, error: { code: 'NOT_FOUND', message: `no worker ${String(p.server)} in this project` } }
+  if (p.requires === undefined) return undefined
+  const parsed = parseRequires(p.requires)
+  if (parsed.error !== undefined) return { ok: false, error: { code: 'BAD_REQUEST', message: parsed.error } }
+  if (parsed.requires.length === 0) return undefined
+  const home = { id: 'home', name: 'home', labels: allLabels(labels), eligible: labelsReady, ...(labelsReady ? {} : { why: 'still detecting labels' }) }
+  const placed = placeWithLabels([home], parsed.requires)
+  return placed.error === undefined ? undefined : { ok: false, error: { code: 'NO_MATCHING_SERVER', message: placed.error, details: { missing: placed.missing } } }
 }

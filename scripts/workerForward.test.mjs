@@ -97,7 +97,14 @@ function workerProject(extra = []) {
  * A home project with one repository holding a home worktree `hw` on branch `hb` (session `hs`), and
  * one attached worker whose fake link is connected and bound to `wp`, its repo `wr` mapped.
  */
-function setup({ homeLoad = { runningAgents: 3, loadavg1: 0, cpus: 4 }, workerLoad = { runningAgents: 0, loadavg1: 0, cpus: 4 }, readHomeLoad = () => homeLoad } = {}) {
+function setup({
+  homeLoad = { runningAgents: 3, loadavg1: 0, cpus: 4 },
+  workerLoad = { runningAgents: 0, loadavg1: 0, cpus: 4 },
+  readHomeLoad = () => homeLoad,
+  homeLabels = { detected: ['linux'], custom: [] },
+  homeReady = true,
+  workerLabels = { detected: ['macos', 'xcode:27.2'], custom: [] }
+} = {}) {
   const hub = new TopicHub()
   let n = 0
   const projects = new ProjectState({ hub, store: { save() {}, remove() {} }, onSummariesChange() {}, newId: () => `id${++n}` })
@@ -112,7 +119,7 @@ function setup({ homeLoad = { runningAgents: 3, loadavg1: 0, cpus: 4 }, workerLo
       entry,
       index,
       serverId: null,
-      status: { state: 'connected', load: workerLoad },
+      status: { state: 'connected', load: workerLoad, labels: workerLabels },
       project: workerProject(),
       repoMap: { [homeRepoId]: 'wr' },
       boundProjectId: 'wp',
@@ -144,7 +151,7 @@ function setup({ homeLoad = { runningAgents: 3, loadavg1: 0, cpus: 4 }, workerLo
     made.push(link)
     return link
   }
-  const workers = new WorkerHub({ projects, secrets: memorySecrets(), newLink, homeLoad: readHomeLoad, refreshAttention() {}, timers: fakeTimers().timers })
+  const workers = new WorkerHub({ projects, secrets: memorySecrets(), newLink, homeLoad: readHomeLoad, homeLabels: () => homeLabels, homeLabelsReady: () => homeReady, homeName: () => 'Home box', refreshAttention() {}, timers: fakeTimers().timers })
   const workerId = workers.attach(projectId, 'ws://k1.example:7000', 'tok')
   const link = made[0]
   workers.changed(projectId)
@@ -460,4 +467,105 @@ test('forwarded calls get a timeout fit for what the worker does', async () => {
   link.reply = async () => ({ result: null })
   await route('worktree.remove', { worktreeId: 'kw', teardown: ['env:x'] })
   assert.deepEqual(link.calls[0].opts, { timeoutMs: TEARDOWN_REQUEST_TIMEOUT_MS })
+})
+
+// ── Server labels (L): worktree.create by `requires` ──
+
+test('requires: Auto goes to the worker that has the labels even when home is less busy; requires is not forwarded', async () => {
+  const { route, link, homeRepoId, workerId } = setup({ homeLoad: { runningAgents: 0, loadavg1: 0, cpus: 4 }, workerLoad: { runningAgents: 5, loadavg1: 0, cpus: 4 } })
+  link.reply = async () => ({ result: { worktreeId: 'nw' }, rev: { topic: 'project:wp', rev: 9 } })
+  const out = await route('worktree.create', { repoId: homeRepoId, branch: 'n', createBranch: true, requires: ['xcode>=27'] })
+  assert.deepEqual(out, { ok: true, result: { worktreeId: 'nw', server: workerId } })
+  assert.equal('requires' in link.calls[0].params, false)
+  assert.equal('server' in link.calls[0].params, false)
+})
+
+test('requires: home when only home matches (undefined: home dispatches)', () => {
+  const { route, homeRepoId } = setup({ homeLabels: { detected: ['linux', 'docker'], custom: [] } })
+  assert.equal(route('worktree.create', { repoId: homeRepoId, branch: 'n', createBranch: true, server: 'auto', requires: ['docker'] }), undefined)
+})
+
+test("requires: home's custom tags count", () => {
+  const { route, homeRepoId } = setup({ homeLabels: { detected: ['linux'], custom: ['gpu'] } })
+  assert.equal(route('worktree.create', { repoId: homeRepoId, branch: 'n', createBranch: true, requires: ['gpu'] }), undefined)
+})
+
+test('requires: nobody matches is NO_MATCHING_SERVER with the reasons', () => {
+  const { route, homeRepoId, workerId } = setup()
+  const out = route('worktree.create', { repoId: homeRepoId, branch: 'n', createBranch: true, requires: ['gpu'] })
+  assert.equal(out.ok, false)
+  assert.equal(out.error.code, 'NO_MATCHING_SERVER')
+  assert.match(out.error.message, /^no server has gpu \(Home box: no gpu; /)
+  assert.deepEqual(Object.keys(out.error.details.missing).sort(), ['home', workerId].sort())
+})
+
+test('requires: a worker that is not accepting, offline or lacks the repository is left out with why', () => {
+  const { route, homeRepoId, workerId, link, workers, projectId } = setup()
+  workers.setAccepting(projectId, workerId, false)
+  let out = route('worktree.create', { repoId: homeRepoId, branch: 'n', createBranch: true, requires: ['macos'] })
+  assert.deepEqual(out.error.details.missing[workerId], ['not accepting'])
+  workers.setAccepting(projectId, workerId, true)
+  link.repoMap = {}
+  out = route('worktree.create', { repoId: homeRepoId, branch: 'n', createBranch: true, requires: ['macos'] })
+  assert.deepEqual(out.error.details.missing[workerId], ['no clone of this repository'])
+  link.status = { state: 'offline', labels: link.status.labels }
+  out = route('worktree.create', { repoId: homeRepoId, branch: 'n', createBranch: true, requires: ['macos'] })
+  assert.deepEqual(out.error.details.missing[workerId], ['offline'])
+})
+
+test('requires: a named server that lacks them is refused; a bad requirement is BAD_REQUEST', () => {
+  const { route, homeRepoId, workerId } = setup()
+  assert.equal(route('worktree.create', { repoId: homeRepoId, branch: 'n', createBranch: true, server: workerId, requires: ['docker'] }).error.code, 'NO_MATCHING_SERVER')
+  assert.equal(route('worktree.create', { repoId: homeRepoId, branch: 'n', createBranch: true, server: 'home', requires: ['macos'] }).error.code, 'NO_MATCHING_SERVER')
+  assert.equal(route('worktree.create', { repoId: homeRepoId, branch: 'n', createBranch: true, requires: ['x>='] }).error.code, 'BAD_REQUEST')
+  assert.equal(route('worktree.create', { repoId: homeRepoId, branch: 'n', createBranch: true, requires: 'macos' }).error.code, 'BAD_REQUEST')
+})
+
+test('requires: a named worker that has them is forwarded there', async () => {
+  const { route, link, homeRepoId, workerId } = setup()
+  link.reply = async () => ({ result: { worktreeId: 'nw' }, rev: { topic: 'project:wp', rev: 9 } })
+  const out = await route('worktree.create', { repoId: homeRepoId, branch: 'n', createBranch: true, server: workerId, requires: ['macos'] })
+  assert.deepEqual(out, { ok: true, result: { worktreeId: 'nw', server: workerId } })
+  assert.equal('requires' in link.calls[0].params, false)
+})
+
+test('requires: home still detecting is left out with that reason', () => {
+  const { route, homeRepoId } = setup({ homeReady: false, homeLabels: { detected: [], custom: [] } })
+  const out = route('worktree.create', { repoId: homeRepoId, branch: 'n', createBranch: true, server: 'home', requires: ['linux'] })
+  assert.match(out.error.message, /still detecting labels/)
+})
+
+test('requires: an empty list is no requirement', () => {
+  const { route, homeRepoId } = setup()
+  assert.equal(route('worktree.create', { repoId: homeRepoId, branch: 'n', createBranch: true, requires: [] }), undefined)
+})
+
+test('requires: a path keeps it home, and home must match', () => {
+  const { route, homeRepoId } = setup()
+  assert.equal(route('worktree.create', { repoId: homeRepoId, branch: 'n', createBranch: true, path: '/nowhere/x', requires: ['linux'] }), undefined)
+  assert.equal(route('worktree.create', { repoId: homeRepoId, branch: 'n', createBranch: true, path: '/nowhere/x', requires: ['macos'] }).error.code, 'NO_MATCHING_SERVER')
+})
+
+test('requires with no workers: checked against home', () => {
+  const { route, homeRepoId, workers, projectId, workerId } = setup()
+  workers.detach(projectId, workerId)
+  assert.equal(route('worktree.create', { repoId: homeRepoId, branch: 'n', createBranch: true, requires: ['linux'] }), undefined)
+  const out = route('worktree.create', { repoId: homeRepoId, branch: 'n', createBranch: true, requires: ['macos'] })
+  assert.equal(out.error.code, 'NO_MATCHING_SERVER')
+  assert.deepEqual(Object.keys(out.error.details.missing), ['home'])
+})
+
+test('createWithoutHub checks requires against the labels it is given', () => {
+  const labels = { detected: ['linux'], custom: [] }
+  assert.equal(createWithoutHub('worktree.create', { requires: ['linux'] }, labels, true), undefined)
+  assert.equal(createWithoutHub('worktree.create', { requires: ['macos'] }, labels, true).error.code, 'NO_MATCHING_SERVER')
+  assert.equal(createWithoutHub('worktree.create', { requires: 'macos' }, labels, true).error.code, 'BAD_REQUEST')
+  assert.match(createWithoutHub('worktree.create', { requires: ['linux'] }, labels, false).error.message, /still detecting labels/)
+  assert.equal(createWithoutHub('worktree.create', { server: 'k9', requires: ['linux'] }, labels, true).error.code, 'NOT_FOUND')
+})
+
+test("homeCreateAnswer: a create with requires (Auto) that home answered says server 'home'", () => {
+  const ok = { ok: true, result: { worktreeId: 'w' } }
+  assert.deepEqual(homeCreateAnswer('worktree.create', { requires: ['linux'] }, false, ok), { ok: true, result: { worktreeId: 'w', server: 'home' } })
+  assert.deepEqual(homeCreateAnswer('worktree.create', { requires: [] }, false, ok), ok)
 })
