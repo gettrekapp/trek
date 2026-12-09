@@ -132,9 +132,13 @@ const BUILTIN_PLUGINS = [
   { id: 'linear', version: '1.0.0', defaultEnabled: true },
   { id: 'azure-devops', version: '1.0.0', defaultEnabled: true },
   { id: 'github', version: '1.0.0', defaultEnabled: true },
+  // Learn From (per-project knowledge): off until the user turns it on.
+  { id: 'learn', version: '1.0.0', defaultEnabled: false },
   // The iOS Simulator (registered before env): set up on macOS only; elsewhere it is listed unavailable, after the
   // ones set up, in registration order.
   ...(process.platform === 'darwin' ? [{ id: 'sim', version: '1.0.0', defaultEnabled: true }] : []),
+  // Shell terminals (plugin-owned ptys): off until the user turns them on.
+  { id: 'shell', version: '1.0.0', defaultEnabled: false },
   // Colima environments (plugins E2): registered everywhere, set up only on macOS and Linux.
   ...(process.platform === 'win32' ? [] : [{ id: 'env', version: '1.0.0', defaultEnabled: true }]),
   // TypeSafe (Workflows W2a): answers workflow Decide steps, set up on every platform.

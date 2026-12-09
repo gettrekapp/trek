@@ -5,7 +5,7 @@ import { execFile } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { arch as osArch, homedir as osHomedir, release as osRelease } from 'node:os'
-import { join } from 'node:path'
+import { posix, win32 } from 'node:path'
 import { hidden } from '../../../src/host/childOptions.ts'
 import { commandPath } from '../../../src/host/commandPath.ts'
 import { shellQuote } from '../../../src/shared/providers/shell.ts'
@@ -102,7 +102,8 @@ export async function probeNode(d: ProbeDeps): Promise<string[]> {
 
 export function probeAndroidSdk(d: Pick<ProbeDeps, 'env' | 'exists' | 'homedir' | 'platform'>): string[] {
   const fromEnv = [d.env.ANDROID_HOME, d.env.ANDROID_SDK_ROOT].filter((p): p is string => !!p)
-  const defaults = d.platform === 'darwin' ? [join(d.homedir, 'Library/Android/sdk')] : d.platform === 'linux' ? [join(d.homedir, 'Android/Sdk')] : d.platform === 'win32' ? [join(d.homedir, 'AppData/Local/Android/Sdk')] : []
+  // Joined by the probed platform's rules, not the host's: tests probe darwin and linux on Windows.
+  const defaults = d.platform === 'darwin' ? [posix.join(d.homedir, 'Library/Android/sdk')] : d.platform === 'linux' ? [posix.join(d.homedir, 'Android/Sdk')] : d.platform === 'win32' ? [win32.join(d.homedir, 'AppData/Local/Android/Sdk')] : []
   return [...fromEnv, ...defaults].some((p) => d.exists(p)) ? ['android-sdk'] : []
 }
 

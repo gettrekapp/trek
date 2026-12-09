@@ -369,7 +369,7 @@ try {
   const merged = 'Merged — no agent session to send it to'
   check('merged with no session: the notice says nothing was queued', await until(async () => (await feature()).prNotice?.text ?? null, merged), merged)
   check('the watch turned itself off; the PR stays linked', await branchData(), { pr: PR_URL })
-  check("the window has it, by the worktree's path", await until(() => win.evaluate((p) => window.__store.getState().project?.repositories[0].worktreePrNotices?.[p] ?? null, worktree), merged), merged)
+  check("the window has it, by the worktree's id", await until(() => win.evaluate((id) => window.__store.getState().project?.repositories[0].worktreePrNotices?.[id] ?? null, featureId), merged), merged)
   const mergedNote = { title: 'PR #12 changed', body: `prwatch · Remote\n${merged}` }
   check('main raises its OS notification', await until(async () => (await prNotes())[1] ?? null, mergedNote), mergedNote)
   // Its click selects the worktree, as the menu's entry does.
@@ -426,7 +426,8 @@ try {
   offWelcome()
   check('nor the SDK connection: no status change and no new welcome', [sdk.status, sdkStatus, sdkWelcomes], ['connected', [], 0])
   check('the open SDK connection heard integrations.changed once each way: off, then on', sdkChanges.filter((c) => 'prWatch' in c), [{ prWatch: false }, { prWatch: true }])
-  const ghLines = readFileSync(ghCalls, 'utf8').trim().split('\n')
+  // Server label detection asks `gh --version` (read-only) at start: not a call about the PR.
+  const ghLines = readFileSync(ghCalls, 'utf8').trim().split('\n').filter((l) => l !== '--version')
   check('every gh call, start to end, was the sign-in check or the watch’s query on the linked PR', [...new Set(ghLines)].sort(), ['auth status --hostname github.com', prQuery].sort())
 
   const held = await win.evaluate(() => [JSON.stringify(window.__store.getState()), document.documentElement.outerHTML].join('\n'))
