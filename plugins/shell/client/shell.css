@@ -1,10 +1,9 @@
-/* The shell plugin's pane: core's terminal filling it, and the exited / failed-start bar over its foot */
+/* The shell plugin's pane: core's terminal filling it, and the exited / failed-start bar over its foot. It fills
+   its positioned parent as a session's .terminal-pane does: the Global panel's .global-terminal is no flex box. */
 .shell-pane {
-  flex: 1;
-  min-height: 0;
-  min-width: 0;
+  position: absolute;
+  inset: 0;
   flex-direction: column;
-  position: relative;
 }
 
 .shell-pane > .plugin-terminal {
