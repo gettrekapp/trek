@@ -202,6 +202,20 @@ test('a forward that throws settles the request failed with its message', async 
   assert.equal(answered.ok, false)
 })
 
+test('a forward that throws synchronously still settles the request failed with its message', async (t) => {
+  const s = await promoteSetup(t)
+  const workers = { routeInternal() { throw new Error('the hub broke') } }
+  let answered
+  const w = await windowOf(s, async (payload, window) => {
+    await s.callAs(window, 'promote.claim', { projectId: s.projectId, requestId: payload.requestId })
+    answered = await promoteAs(s, window, workers, { worktreeId: payload.worktreeId, requestId: payload.requestId })
+  })
+  const asked = await s.promoteRequests.ask(s.projectId, { worktreeId: 'kw', branch: 'feat' })
+  await w.handled()
+  assert.deepEqual(asked, { outcome: 'failed', error: 'the hub broke' })
+  assert.equal(answered.ok, false)
+})
+
 test("a worker row's request stays bound: another window's promote and another worktree's id are refused, nothing is forwarded", async (t) => {
   const s = await promoteSetup(t)
   const sent = []

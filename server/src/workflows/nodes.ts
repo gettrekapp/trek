@@ -95,9 +95,10 @@ export interface WorkflowEnv {
   speak?(projectId: string, text: string, source: string, signal?: AbortSignal): Promise<{ played: boolean; windows: number; reason?: string }> | undefined
   /**
    * W6b: whether the repository's main checkout is free for a Promote step: on its default branch, with no uncommitted
-   * changes, and nothing changing or blocking it. Never rejects (false when it can't tell). Absent: Promote fails
+   * changes, and nothing changing or blocking it. Never rejects (false when it can't tell). Absent: Promote fails.
+   * 2c-2b: `server`, a worker id: that worker's main checkout (worktree.primaryFree through the hub)
    */
-  primaryFree?(projectId: string, repositoryId: string): Promise<boolean>
+  primaryFree?(projectId: string, repositoryId: string, server?: string): Promise<boolean>
   /**
    * W6b: promotes the worktree's branch into its repository's main checkout, unattended: as `worktree.promote`, with the
    * teardown items ticked by default, refusing a main checkout off its default branch and hidden changes; recorded as Trek
@@ -107,9 +108,11 @@ export interface WorkflowEnv {
   /**
    * W6b: moves the main checkout's branch back into a new worktree (`worktree.demote`), recorded as Trek with `reason`.
    * Rejects with details.reason `primaryMoved` when the main checkout isn't on `branch`. `run`: only the run's own
-   * sessions in the main checkout follow the branch (those in `moved`, and those it started); the others stay there
+   * sessions in the main checkout follow the branch (those in `moved`, and those it started); the others stay there.
+   * 2c-2b: `run.started`, the run's sessions on a worker (run.workerSessions: they carry no context there);
+   * `server`, the worker whose main checkout holds the branch
    */
-  demote?(projectId: string, repositoryId: string, branch: string, reason: string, signal?: AbortSignal, run?: { runId: string; moved: readonly string[] }): Promise<PrimaryDemoted>
+  demote?(projectId: string, repositoryId: string, branch: string, reason: string, signal?: AbortSignal, run?: { runId: string; moved: readonly string[]; started?: readonly string[] }, server?: StepServer): Promise<PrimaryDemoted>
   /** Ticket writes (W3b), through the ticket provider on in the project that owns the id; a failure rejects with the step error's text */
   tickets: {
     /** The status names a Set ticket status step can pick (`workflow.ticketStatuses`); never rejects for the provider */

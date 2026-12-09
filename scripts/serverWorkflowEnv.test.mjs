@@ -598,3 +598,53 @@ test("2c-2a: workerShell: home's own wait timing out also sends execCancel for t
   assert.deepEqual(sent.map(([m]) => m), ['worktree.exec', 'worktree.execCancel'])
   assert.deepEqual(sent[1][1], { projectId: 'p1', worktreeId: 'kw', callId: sent[0][1].callId })
 })
+
+// ---- 2c-2b: Promote and Return on a worker's main checkout ----
+
+const MAC_ROW = { name: 'k', isMain: false, loaded: true, sessions: [], server: { id: 'wk1', name: 'mac-mini' } }
+/** The combined view: home's rows plus the worker's main checkout `kmain`, its row `kw` and (after a return) `kn` */
+const macView = (ctx, extra = []) => (id) => ({
+  ...ctx.projects.require(id),
+  repositories: [{
+    ...project.repositories[0],
+    worktrees: [...project.repositories[0].worktrees,
+      { ...MAC_ROW, id: 'kmain', path: '/mac/app', branch: 'main', isMain: true },
+      { ...MAC_ROW, id: 'kw', path: '/mac/app-feat', branch: 'feat/mac' }, ...extra]
+  }]
+})
+
+test("2c-2b: primaryFree on a worker asks worktree.primaryFree through route; a refusal or no hub is 'not free'", async () => {
+  const { ctx } = fakes()
+  const sent = []
+  const env = createWorkflowEnv(ctx, { route: (method, params) => { sent.push([method, params]); return Promise.resolve({ ok: true, result: { free: true } }) } })
+  assert.equal(await env.primaryFree('p1', 'r1', 'wk1'), true)
+  assert.deepEqual(sent, [['worktree.primaryFree', { projectId: 'p1', repoId: 'r1', server: 'wk1' }]])
+  const refused = createWorkflowEnv(ctx, { route: () => Promise.resolve({ ok: false, error: { code: 'NOT_CONNECTED', message: 'x' } }) })
+  assert.equal(await refused.primaryFree('p1', 'r1', 'wk1'), false)
+  const rejected = createWorkflowEnv(ctx, { route: () => Promise.reject(new Error('boom')) })
+  assert.equal(await rejected.primaryFree('p1', 'r1', 'wk1'), false, 'a rejection is not free, never a throw')
+  assert.equal(await createWorkflowEnv(ctx).primaryFree('p1', 'r1', 'wk1'), false, 'no hub: home cannot tell')
+})
+
+test("2c-2b: promote on a worker row is worktree.promote {strict, teardown: 'default'} through route; the branch is the row's", async () => {
+  const { ctx } = fakes()
+  const sent = []
+  const route = (method, params) => { sent.push([method, params]); return Promise.resolve({ ok: true, result: { worktreeId: 'kmain', moved: ['ks'], notes: ['n'], ignoredCount: 2 } }) }
+  const env = createWorkflowEnv(ctx, { route, view: macView(ctx) })
+  assert.deepEqual(await env.promote('p1', 'kw', 'r'), { mainWorktreeId: 'kmain', branch: 'feat/mac', moved: ['ks'], notes: ['n'], ignoredCount: 2 })
+  assert.deepEqual(sent, [['worktree.promote', { projectId: 'p1', worktreeId: 'kw', strict: true, teardown: 'default' }]])
+  const refused = createWorkflowEnv(ctx, { route: () => Promise.resolve({ ok: false, error: { code: 'CONFLICT', message: 'not on main' } }), view: macView(ctx) })
+  await assert.rejects(refused.promote('p1', 'kw', 'r'), (err) => err.code === 'CONFLICT' && /not on main/.test(err.message))
+})
+
+test('2c-2b: demote on a worker is worktree.demote {server, expectBranch, carry} through route; the new path from the view', async () => {
+  const { ctx } = fakes()
+  const sent = []
+  const route = (method, params) => { sent.push([method, params]); return Promise.resolve({ ok: true, result: { worktreeId: 'kn', moved: ['ks'], notes: [] } }) }
+  const env = createWorkflowEnv(ctx, { route, view: macView(ctx, [{ ...MAC_ROW, id: 'kn', path: '/mac/app-feat-2', branch: 'feat/mac' }]) })
+  const out = await env.demote('p1', 'r1', 'feat/mac', 'r', undefined, { runId: 'run1', moved: ['ks'], started: ['k2'] }, { id: 'wk1', name: 'mac-mini' })
+  assert.deepEqual(out, { worktreeId: 'kn', path: '/mac/app-feat-2', moved: ['ks'], notes: [] })
+  assert.deepEqual(sent, [['worktree.demote', { projectId: 'p1', repoId: 'r1', server: 'wk1', expectBranch: 'feat/mac', carry: ['ks', 'k2'] }]])
+  const moved = createWorkflowEnv(ctx, { route: () => Promise.resolve({ ok: false, error: { code: 'CONFLICT', message: 'moved', details: { reason: 'primaryMoved' } } }), view: macView(ctx) })
+  await assert.rejects(moved.demote('p1', 'r1', 'feat/mac', 'r', undefined, undefined, { id: 'wk1', name: 'mac-mini' }), (err) => err.details?.reason === 'primaryMoved')
+})

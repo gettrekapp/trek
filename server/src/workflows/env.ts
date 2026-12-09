@@ -7,6 +7,7 @@ import { existsSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import type { Project, Session, Worktree } from '../../../src/shared/model/types.ts'
+import type { PromoteResult } from '../../../src/shared/promote.ts'
 import { MAX_SHELL_OUTPUT } from '../../../src/shared/model/workflows.ts'
 import { shellQuote } from '../../../src/shared/providers/shell.ts'
 import { JEV_NEEDS_KEY } from '../../../src/shared/workflows/decide.ts'
@@ -313,17 +314,40 @@ export function createWorkflowEnv(ctx: V2Context, options: WorkflowEnvOptions = 
       return speaker ? speaker.speak(projectId, text, source, signal) : undefined
     },
 
-    primaryFree: (projectId, repositoryId) => mainCheckoutFree(ctx, projectId, repositoryId),
+    // 2c-2b: a worker's main checkout is the worker's to say (through home's link); a look that can't be made is "not free"
+    primaryFree: async (projectId, repositoryId, server) => {
+      if (server === undefined) return mainCheckoutFree(ctx, projectId, repositoryId)
+      const routed = options.route?.('worktree.primaryFree', { projectId, repoId: repositoryId, server })
+      if (routed === undefined) return false
+      const out = await Promise.resolve(routed).catch(() => null)
+      return out?.ok === true && (out.result as { free?: unknown } | null)?.free === true
+    },
 
     async promote(projectId, worktreeId, reason, signal) {
       // The promote itself can't be stopped once it has started (it puts everything back or goes through)
       signal?.throwIfAborted()
+      // 2c-2b: a worker's row promotes into the worker's own main checkout, with the same unattended rules
+      const row = workerRowOf(view(projectId), worktreeId)
+      if (row) {
+        const r = (await outcomeOf('worktree.promote', { projectId, worktreeId, strict: true, teardown: 'default' }, reason)) as PromoteResult
+        return { mainWorktreeId: r.worktreeId, branch: row.branch ?? '', moved: r.moved, notes: r.notes, ignoredCount: r.ignoredCount ?? 0 }
+      }
       const r = await promoteToPrimary(ctx, { projectId, worktreeId }, { teardown: 'default', strict: true, attribution: { actor: { kind: 'trek' }, reason } })
       return { mainWorktreeId: r.result.worktreeId, branch: r.branch, moved: r.result.moved, notes: r.result.notes, ignoredCount: r.plan.ignoredCount }
     },
 
-    async demote(projectId, repositoryId, branch, reason, signal, run) {
+    async demote(projectId, repositoryId, branch, reason, signal, run, server) {
       signal?.throwIfAborted()
+      if (server) {
+        // 2c-2b: the worker demotes; only the run's sessions follow (those its Promote moved, those it started there)
+        const carry = run ? [...run.moved, ...(run.started ?? [])] : undefined
+        const r = (await outcomeOf('worktree.demote', {
+          projectId, repoId: repositoryId, server: server.id, expectBranch: branch, ...(carry ? { carry } : {})
+        }, reason)) as PromoteResult
+        // The hub's forward waits for the worker's rev, so the new row is in the combined view by now
+        const at = view(projectId).repositories.flatMap((x) => x.worktrees).find((w) => w.id === r.worktreeId)
+        return { worktreeId: r.worktreeId, path: at?.path ?? '', moved: r.moved, notes: r.notes }
+      }
       // Only the run's own sessions follow the branch: those its Promote moved, and those it started; the user's other
       // sessions in the main checkout stay there
       const carry = run

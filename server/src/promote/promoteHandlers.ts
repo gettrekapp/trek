@@ -1151,22 +1151,23 @@ export const promoteHandlers: Record<string, Handler> = {
     // 2c-2b: an agent's request for a worker's row (the hub leaves a promote with a requestId to home): the request is
     // bound here, to this worktreeId, and the worker promotes into its own main checkout. It gets a plain promote (no
     // requestId, no claimToken: those are home's), and its answer, success or failure, settles the request.
-    const routed = binding
-      ? ctx.workers?.routeInternal('worktree.promote', {
+    let out: Outcome | undefined
+    if (binding && ctx.workers) {
+      try {
+        // Inside the try: a routing call that throws at once settles the request too
+        const routed = ctx.workers.routeInternal('worktree.promote', {
           projectId: p.projectId,
           worktreeId: p.worktreeId,
           ...(p.teardown !== undefined ? { teardown } : {}),
           ...(strict ? { strict } : {})
         })
-      : undefined
-    if (binding && routed !== undefined) {
-      let out: Outcome
-      try {
-        out = await routed
+        out = routed === undefined ? undefined : await routed
       } catch (err) {
         binding.settle({ outcome: 'failed', error: (err as Error).message.slice(0, 2000) })
         throw err
       }
+    }
+    if (binding && out !== undefined) {
       if (out.ok) {
         const result = out.result as PromoteResult
         binding.settle({ outcome: 'promoted', worktreeId: result.worktreeId })
