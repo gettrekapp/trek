@@ -41,6 +41,11 @@ export interface EngineDeps {
   timers?: EngineTimers
   /** A project's pendingDecisions changed (the attention topic lists them); server.ts republishes attention */
   onDecisionsChange?: () => void
+  /**
+   * 2c-1: the project as the engine and its steps read it: home's rows plus worker rows (WorkerHub.decoratedFor).
+   * Absent: the saved project. Writes always go to `projects`
+   */
+  view?: (projectId: string) => Project
 }
 
 export interface StartRequest {
@@ -156,6 +161,12 @@ export class WorkflowEngine {
     return this.deps.env.now()
   }
 
+  /** 2c-1: the combined view (home + worker rows); NOT_FOUND for an unknown project, as projects.require */
+  view(projectId: string): Project {
+    const saved = this.deps.projects.require(projectId)
+    return this.deps.view ? this.deps.view(projectId) : saved
+  }
+
   /** Stack slots: the project's dev stacks as the queue last saw them, or undefined before any look */
   stackUsage(projectId: string): StackUsage | undefined {
     return this.usage.get(projectId)
@@ -167,8 +178,8 @@ export class WorkflowEngine {
    */
   start(projectId: string, workflowId: string, req: StartRequest): WorkflowRun {
     if (this.stopped) throw codedError('TOOL_ERROR', 'the workflow engine is stopped')
-    const project = this.deps.projects.require(projectId)
-    const w = findWorkflow(project.workflows ?? [], workflowId)
+    // Workflows live on home (the saved project); the subject may be a worker row (the view)
+    const w = findWorkflow(this.deps.projects.require(projectId).workflows ?? [], workflowId)
     const problems = validateWorkflow(w).filter((p) => p.severity === 'error')
     if (problems.length) throw bad(`the workflow has problems: ${problems[0].message}`)
     if (!w.enabled) throw bad('the workflow is disabled')
@@ -185,7 +196,7 @@ export class WorkflowEngine {
     }
     if (req.subject === null && triggerNeedsWorktree(trigger)) throw bad('choose a worktree')
     if (req.subject) {
-      const found = subjectWorktree(project, req.subject)
+      const found = subjectWorktree(this.view(projectId), req.subject)
       if (!found) throw codedError('NOT_FOUND', `No worktree with id "${req.subject.worktreeId}"`)
       // Its values (worktree.*) and the branch steps need a branch: a detached HEAD has none
       if (!found.worktree.branch) throw bad('the worktree has no branch checked out')
@@ -721,7 +732,7 @@ export class WorkflowEngine {
    * Stack slots: a running step may also claim a stack slot's turn and change the run's stacks; `woken`, a Start stack woken.
    */
   private contextFor(run: WorkflowRun, node: WorkflowNode, signal?: AbortSignal, remote: RemoteValues = {}, woken?: PrimaryTurn): NodeRunContext {
-    const project = this.deps.projects.require(run.projectId)
+    const project = this.view(run.projectId)
     return {
       project, run, node, values: runValues(project, run, remote), env: this.deps.env,
       ...(signal
@@ -745,7 +756,7 @@ export class WorkflowEngine {
    * the step ("the ticket changed while it was being read"); that read is neither cached nor recorded.
    */
   private async remoteFor(run: WorkflowRun, need: { ticket: boolean; pr: boolean }, step: StepRecord, signal: AbortSignal): Promise<RemoteValues> {
-    const linked = linkedOf(this.deps.projects.require(run.projectId), run.subject)
+    const linked = linkedOf(this.view(run.projectId), run.subject)
     const ticketId = need.ticket ? linked.ticket : null
     const prUrl = need.pr ? linked.pr : null
     if (!ticketId && !prUrl) return {}
@@ -764,7 +775,7 @@ export class WorkflowEngine {
       prUrl ? take(kept.pr, prUrl, (r) => r.pr(run.projectId, prUrl, signal)) : undefined
     ])
     // Relinked while it was read: that read is not used, cached or recorded, and the step fails
-    const now = linkedOf(this.deps.projects.require(run.projectId), run.subject)
+    const now = linkedOf(this.view(run.projectId), run.subject)
     const changed: string[] = []
     if (ticketId && now.ticket !== ticketId) changed.push('the ticket changed while it was being read')
     if (prUrl && now.pr !== prUrl) changed.push('the pull request changed while it was being read')
@@ -1508,7 +1519,7 @@ export class WorkflowEngine {
   /** Whether the run's subject worktree is still in its project (a gone project: no) */
   private worktreeExists(run: WorkflowRun): boolean {
     try {
-      return subjectWorktree(this.deps.projects.require(run.projectId), run.subject) !== undefined
+      return subjectWorktree(this.view(run.projectId), run.subject) !== undefined
     } catch {
       return false
     }
