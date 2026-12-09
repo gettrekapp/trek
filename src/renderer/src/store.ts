@@ -12,7 +12,6 @@ import { viaServerAll } from './projectSetters.ts'
 import { nextProjectPage, type ProjectPage } from './projectPage.ts'
 import { withPluginTab } from './plugins/pluginTabIds.ts'
 import { isPrimaryWorktreeId, primaryWorktreeId } from '../../shared/repositories'
-import { isMainOn } from '../../shared/workerRows.ts'
 import type {
   GitWorktreeInfo,
   PersistedTerminal,
@@ -21,12 +20,23 @@ import type {
   SessionType,
   TerminalQuickButton,
   TerminalStatus,
-  WorktreeInstance,
   WorktreeLocator,
   WorktreeTag
 } from '../../shared/types'
 
+import {
+  allWorktrees,
+  instanceForInfo,
+  repoById,
+  repoOfLocator,
+  repoOfWorktreeId,
+  repoWorktrees,
+  selectedWorktreeInfo,
+  type SelectedWorktree
+} from './worktreeSelection.ts'
+
 export { isPrimaryWorktreeId, primaryWorktreeId }
+export { allWorktrees, instanceForInfo, repoById, repoOfWorktreeId, repoWorktrees, selectedWorktreeInfo, type SelectedWorktree }
 
 /** Pseudo worktree id that owns the global (project-wide) Claude terminal. */
 /** Key of the bot's entry in `decisions`; it has no terminal of its own. */
@@ -39,29 +49,6 @@ export function baseName(p: string): string {
   return pathBaseName(p)
 }
 
-function primaryWorktree(repo: Repository): WorktreeInstance {
-  return { id: primaryWorktreeId(repo.id), name: baseName(repo.path), path: repo.path }
-}
-
-/** Primary tab first, then the added worktree instances. */
-export function repoWorktrees(repo: Repository): WorktreeInstance[] {
-  return [primaryWorktree(repo), ...repo.worktrees]
-}
-
-/** Every repository's worktrees, in section order. */
-export function allWorktrees(project: ProjectFile): WorktreeInstance[] {
-  return project.repositories.flatMap(repoWorktrees)
-}
-
-export function repoById(project: ProjectFile, repoId: string | undefined): Repository | undefined {
-  return project.repositories.find((r) => r.id === repoId)
-}
-
-/** The repository owning a worktree instance id (primary ids included). */
-export function repoOfWorktreeId(project: ProjectFile, worktreeId: string): Repository | undefined {
-  return project.repositories.find((r) => repoWorktrees(r).some((w) => w.id === worktreeId))
-}
-
 /**
  * The repository of a live row. Rows are stamped on read and dropped in the
  * same update that removes a repository, so a miss is a bug: throw rather than
@@ -71,36 +58,6 @@ export function repoOfInfo(project: ProjectFile, info: GitWorktreeInfo): Reposit
   const repo = repoById(project, info.repoId)
   if (!repo) throw new Error(`No repository for worktree ${info.path}`)
   return repo
-}
-
-/** The repository of a worktree that may have no instance yet. */
-function repoOfLocator(
-  project: ProjectFile,
-  hostWorktrees: Record<string, GitWorktreeInfo[]>,
-  loc: WorktreeLocator
-): Repository | undefined {
-  const instanceOwner = project.repositories.find((r) =>
-    repoWorktrees(r).some((w) => sameWorktree(w, loc))
-  )
-  if (instanceOwner) return instanceOwner
-  const info = Object.values(hostWorktrees)
-    .flat()
-    .find((w) => sameWorktree(w, loc))
-  return repoById(project, info?.repoId)
-}
-
-/** A live row's instance. Home's main checkout matches by isMain, not path: git
- * reports the resolved path, which can differ from the stored Repository.path.
- * A worker's main checkout (2c-2b) is matched by path, as its other rows are. */
-export function instanceForInfo(
-  project: ProjectFile,
-  info: GitWorktreeInfo
-): WorktreeInstance | undefined {
-  const repo = repoById(project, info.repoId)
-  if (!repo) return undefined
-  return isMainOn(info)
-    ? primaryWorktree(repo)
-    : repo.worktrees.find((w) => sameWorktree(w, info))
 }
 
 /** Every repository's linked tickets, for fetching their live state. */
@@ -135,9 +92,6 @@ export const repoHostKey = (repoId: string): string => `${repoId} ${hostKey()}`
 export function tagStyle(tag: WorktreeTag): React.CSSProperties {
   return { color: tag.color, background: `${tag.color}26` }
 }
-
-/** repoId is stamped on selection, so a row that later vanishes still has a repository. */
-export type SelectedWorktree = WorktreeLocator & { repoId?: string }
 
 export type GlobalView = 'sessions' | 'bot'
 
@@ -488,39 +442,6 @@ export function mergedWorktrees(
   hostWorktrees: Record<string, GitWorktreeInfo[]>
 ): GitWorktreeInfo[] {
   return project.repositories.flatMap((repo) => hostWorktrees[repoHostKey(repo.id)] ?? [])
-}
-
-/** The repository the selection belongs to, whether or not it has rows. */
-function selectedRepository(
-  project: ProjectFile,
-  selected: SelectedWorktree | null,
-  activeWorktreeId: string | null
-): Repository | undefined {
-  const active = activeWorktreeId ? repoOfWorktreeId(project, activeWorktreeId) : undefined
-  if (active) return active
-  if (!selected) return project.repositories[0]
-  return (
-    repoById(project, selected.repoId) ??
-    project.repositories.find((r) => repoWorktrees(r).some((w) => sameWorktree(w, selected)))
-  )
-}
-
-/**
- * The row to show for the selection. A selected primary holds the stored path,
- * which can differ from git's resolved one, so anything without a row of its own
- * falls back to its repository's main row. Never to another repository's: a tag
- * or note set there would land in the wrong place.
- */
-export function selectedWorktreeInfo(
-  project: ProjectFile,
-  worktrees: GitWorktreeInfo[],
-  selected: SelectedWorktree | null,
-  activeWorktreeId: string | null
-): GitWorktreeInfo | undefined {
-  const exact = selected ? worktrees.find((w) => sameWorktree(w, selected)) : undefined
-  if (exact) return exact
-  const repo = selectedRepository(project, selected, activeWorktreeId)
-  return repo && worktrees.find((w) => w.repoId === repo.id && isMainOn(w))
 }
 
 /**
