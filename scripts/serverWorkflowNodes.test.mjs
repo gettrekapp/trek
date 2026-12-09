@@ -746,9 +746,8 @@ const onWorker = { ...project, repositories: [{ ...project.repositories[0], work
 const workerSubject = { repositoryId: 'r1', worktreeId: 'kw' }
 const workerCtx = (node, env) => ({ ...ctxOf(node, env), project: onWorker, run: { ...ctxOf(node, env).run, subject: workerSubject } })
 
-test('2c-1: Run command, Start/Stop stack, Promote, Return fail on a worker worktree, naming it, and do nothing', async () => {
+test('2c-1: Start/Stop stack, Promote, Return fail on a worker worktree, naming it, and do nothing', async () => {
   const cases = [
-    ['action.shell', 'Run command', { command: 'echo hi' }],
     ['action.startStack', 'Start stack', {}],
     ['action.stopStack', 'Stop stack', {}],
     ['action.promote', 'Promote', {}],
@@ -759,6 +758,46 @@ test('2c-1: Run command, Start/Stop stack, Promote, Return fail on a worker work
     await assert.rejects(NODE_HANDLERS[kind].run(workerCtx({ id: 'x', kind, config }, env)), (err) => err instanceof StepError && err.message === `${label} isn't available on worker servers yet (mac-mini)`, kind)
     assert.deepEqual(calls, [], `${kind}: nothing ran`)
   }
+})
+
+const workerShellEnv = (answer) => {
+  const { env, calls } = fakeEnv()
+  env.workerState = () => 'online'
+  env.workerShell = async (p) => { calls.push(['workerShell', p]); if (answer instanceof Error) throw answer; return answer }
+  return { env, calls }
+}
+const shellNode = { id: 'sh', kind: 'action.shell', config: { command: 'pwd; echo {{ worktree.branch }}', timeoutMinutes: 3 } }
+
+test('2c-2a: Run command on a worker worktree runs there (workerShell), never on home; outputs and the step\'s server as on home', async () => {
+  const { env, calls } = workerShellEnv({ exitCode: 0, stdout: '/mac/k\nfeat/x\n', stderr: '', timedOut: false })
+  const r = await NODE_HANDLERS['action.shell'].run(workerCtx(shellNode, env))
+  assert.deepEqual(calls, [['workerShell', { projectId: 'p1', worktreeId: 'kw', workerName: 'mac-mini', command: 'pwd; echo "${TREK_WF_1}"', timeoutMs: 3 * 60_000, env: { TREK_WF_1: 'feat/x' } }]])
+  assert.deepEqual(r, { port: 'next', inputs: { command: 'pwd; echo "${TREK_WF_1}"' }, outputs: { exitCode: 0, stdout: '/mac/k\nfeat/x\n', stderr: '' }, server: { id: 'wk1', name: 'mac-mini' } })
+})
+
+test('2c-2a: Run command on a worker: exit code, timeout and stop fail as on home, outputs kept', async () => {
+  const fails = async (answer, message) => {
+    const { env } = workerShellEnv(answer)
+    await assert.rejects(NODE_HANDLERS['action.shell'].run(workerCtx(shellNode, env)), (err) => err instanceof StepError && err.message === message && err.outputs.exitCode === answer.exitCode)
+  }
+  await fails({ exitCode: 2, stdout: '', stderr: 'no', timedOut: false }, 'the command exited with 2')
+  await fails({ exitCode: 137, stdout: '', stderr: '', timedOut: true }, 'the command did not finish within 3 minutes')
+  await fails({ exitCode: 130, stdout: '', stderr: '', timedOut: false, stopped: true }, 'the command was stopped')
+})
+
+test('2c-2a: Run command on a worker that is offline sends nothing; one that drops mid-call fails with its message', async () => {
+  const down = workerShellEnv({ exitCode: 0, stdout: '', stderr: '', timedOut: false })
+  down.env.workerState = () => 'offline'
+  await assert.rejects(NODE_HANDLERS['action.shell'].run(workerCtx(shellNode, down.env)), (err) => err instanceof StepError && err.message === 'mac-mini is offline')
+  assert.deepEqual(down.calls, [])
+  const gone = workerShellEnv({ exitCode: 0, stdout: '', stderr: '', timedOut: false })
+  gone.env.workerState = () => 'gone'
+  await assert.rejects(NODE_HANDLERS['action.shell'].run(workerCtx(shellNode, gone.env)), /mac-mini is no longer attached to this project/)
+  const dropped = workerShellEnv(Object.assign(new Error('mac-mini went offline while the command ran'), { code: 'NOT_CONNECTED' }))
+  await assert.rejects(NODE_HANDLERS['action.shell'].run(workerCtx(shellNode, dropped.env)), (err) => err instanceof StepError && err.message === 'mac-mini went offline while the command ran')
+  const none = fakeEnv()
+  await assert.rejects(NODE_HANDLERS['action.shell'].run(workerCtx(shellNode, none.env)), /this server can't run commands on mac-mini/)
+  assert.equal(none.calls.some((c) => c[0] === 'shell'), false, 'never on home with the worker\'s path')
 })
 
 test('2c-1: Decide in agent mode fails on a worker worktree; with Jev it still works', async () => {

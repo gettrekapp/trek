@@ -71,7 +71,14 @@ export interface WorkflowEnv {
    * background is killed when `sh` exits (POSIX; on Windows only on timeout or stop), at the timeout, or when `signal` aborts (`stopped` then).
    * `stdin`: written to the command, then closed (absent: no stdin).
    */
-  shell(command: string, cwd: string, timeoutMs: number, env: Record<string, string>, signal?: AbortSignal, stdin?: string): Promise<{ exitCode: number; stdout: string; stderr: string; timedOut: boolean; stopped?: boolean }>
+  shell(command: string, cwd: string, timeoutMs: number, env: Record<string, string>, signal?: AbortSignal, stdin?: string): Promise<ShellOutcome>
+  /**
+   * 2c-2a: Run command on a worker's worktree: `worktree.exec` through the hub, with a fresh call id, answered as `shell`
+   * is. An abort of `signal` sends `worktree.execCancel` (the answer then says `stopped`). Rejects with the hub's or the
+   * worker's refusal; NOT_CONNECTED "<workerName> went offline while the command ran" when the worker drops mid-call.
+   * Absent: this server has no workers (the step fails)
+   */
+  workerShell?(p: { projectId: string; worktreeId: string; workerName: string; command: string; timeoutMs: number; env: Record<string, string>; signal?: AbortSignal; stdin?: string }): Promise<ShellOutcome>
   /** Decide steps' providers (W2a) */
   decide: {
     /** What the project's Decide steps can use now */
@@ -133,6 +140,9 @@ export interface WorkflowEnv {
    */
   sleep?(ms: number, signal?: AbortSignal): Promise<void>
 }
+
+/** What a command run by a step answers (`shell`, `workerShell`) */
+export type ShellOutcome = { exitCode: number; stdout: string; stderr: string; timedOut: boolean; stopped?: boolean }
 
 /** A worktree history line a step records (W3b) */
 export interface WorktreeEntry {
@@ -1342,6 +1352,22 @@ function workerNamed(ctx: NodeRunContext, id: string): StepServer | undefined {
   return { id, name: w?.name ?? id }
 }
 
+/**
+ * 2c-2a: Run command on a worker's worktree runs there (env.workerShell). A worker known to be down gets nothing sent;
+ * any failure of the call is the step's, with its message
+ */
+async function shellOnWorker(ctx: NodeRunContext, worktreeId: string, server: StepServer, command: string, timeoutMs: number, env: Record<string, string>): Promise<ShellOutcome> {
+  if (!ctx.env.workerShell) throw new StepError(`this server can't run commands on ${server.name}`)
+  const state = ctx.env.workerState?.(ctx.project.id, server.id)
+  if (state === 'offline') throw new StepError(`${server.name} is offline`)
+  if (state === 'gone') throw new StepError(`${server.name} is no longer attached to this project`)
+  try {
+    return await ctx.env.workerShell({ projectId: ctx.project.id, worktreeId, workerName: server.name, command, timeoutMs, env, ...(ctx.signal ? { signal: ctx.signal } : {}) })
+  } catch (err) {
+    throw new StepError(messageOf(err))
+  }
+}
+
 export const NODE_HANDLERS: Record<NodeKind, NodeHandler> = {
   'trigger.manual': { run: next },
   // W3a: an event trigger only starts the run; its event's fields are the run's trigger values
@@ -1481,18 +1507,21 @@ export const NODE_HANDLERS: Record<NodeKind, NodeHandler> = {
   // arguments, that is the author's choice: an integer variable (`declare -i`) or an interpreter argument (`sh -c`, `python -c`) or a command that hands them to another shell (`ssh host …`, `su -c`, `xargs sh -c`, `find -exec sh -c`) evaluates them.
   'action.shell': {
     run: async (ctx) => {
-      refuseOnWorker(ctx)
       const found = subjectWorktree(ctx.project, ctx.run.subject)
       if (!found) throw new StepError('this run has no worktree (or its worktree is gone)')
       // Values are passed as environment variables and only placed where the shell treats them as plain text; holes in contexts where the shell could evaluate them are refused (renderShellCommand)
       const { command, env } = renderShellCommand(str(ctx.node.config.command), ctx.values)
       const mins = minutes(ctx.node.config.timeoutMinutes, 10)
-      const r = await ctx.env.shell(command, found.worktree.path, mins * 60_000, env, ctx.signal)
+      // 2c-2a: a worker's worktree: the command runs on that worker, in its path there; rendered here, on home
+      const server = found.worktree.server
+      const r = server
+        ? await shellOnWorker(ctx, found.worktree.id, server, command, mins * 60_000, env)
+        : await ctx.env.shell(command, found.worktree.path, mins * 60_000, env, ctx.signal)
       const outputs = { exitCode: r.exitCode, stdout: r.stdout, stderr: r.stderr }
       if (r.stopped) throw new StepError('the command was stopped', outputs)
       if (r.timedOut) throw new StepError(`the command did not finish within ${mins} minutes`, outputs)
       if (r.exitCode !== 0) throw new StepError(`the command exited with ${r.exitCode}`, outputs)
-      return { port: 'next', inputs: { command }, outputs }
+      return { port: 'next', inputs: { command }, outputs, ...onWorktreeServer(found.worktree) }
     }
   },
   'action.setTag': {

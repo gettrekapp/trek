@@ -543,3 +543,45 @@ test('startSession (2c-1): a refusal from the worker throws its code (an offline
   const env = createWorkflowEnv(ctx, { route, view })
   await assert.rejects(env.startSession({ projectId: 'p1', worktreeId: 'kw', context: { kind: 'workflow', workflowId: 'w', runId: 'r', nodeId: 'n' }, reason: 'r' }), (err) => err.code === 'NOT_CONNECTED' && /mac-mini/.test(err.message))
 })
+
+const onMac = { projectId: 'p1', worktreeId: 'kw', workerName: 'mac-mini', command: 'pwd', timeoutMs: 60_000, env: { TREK_WF_1: 'x' } }
+
+test('2c-2a: workerShell sends worktree.exec through route with a fresh callId; an abort sends execCancel for it', async () => {
+  const sent = []
+  let answer
+  const route = (method, params) => {
+    sent.push([method, params])
+    if (method === 'worktree.execCancel') return Promise.resolve({ ok: true, result: null })
+    return new Promise((resolve) => { answer = resolve })
+  }
+  const env = createWorkflowEnv(fakes().ctx, { route })
+  const controller = new AbortController()
+  const running = env.workerShell({ ...onMac, signal: controller.signal })
+  const [method, params] = sent[0]
+  assert.equal(method, 'worktree.exec')
+  assert.match(params.callId, /^[0-9a-f-]{36}$/)
+  assert.deepEqual({ ...params, callId: 'id' }, { projectId: 'p1', worktreeId: 'kw', command: 'pwd', env: { TREK_WF_1: 'x' }, timeoutMs: 60_000, callId: 'id' })
+  controller.abort()
+  assert.deepEqual(sent[1], ['worktree.execCancel', { projectId: 'p1', worktreeId: 'kw', callId: params.callId }])
+  answer({ ok: true, result: { exitCode: 130, stdout: '', stderr: '', timedOut: false, stopped: true } })
+  assert.deepEqual(await running, { exitCode: 130, stdout: '', stderr: '', timedOut: false, stopped: true })
+  const again = createWorkflowEnv(fakes().ctx, { route })
+  void again.workerShell(onMac)
+  assert.notEqual(sent.at(-1)[1].callId, params.callId, 'each call has its own id')
+})
+
+test('2c-2a: workerShell: NOT_CONNECTED says the worker went offline; other refusals keep their code; a stop before it starts sends nothing', async () => {
+  const answering = (outcome) => createWorkflowEnv(fakes().ctx, { route: () => Promise.resolve(outcome) })
+  await assert.rejects(answering({ ok: false, error: { code: 'NOT_CONNECTED', message: 'the connection closed' } }).workerShell(onMac),
+    (err) => err.code === 'NOT_CONNECTED' && err.message === 'mac-mini went offline while the command ran')
+  await assert.rejects(answering({ ok: false, error: { code: 'BAD_REQUEST', message: 'mac-mini needs an update to run commands' } }).workerShell(onMac),
+    (err) => err.code === 'BAD_REQUEST' && err.message === 'mac-mini needs an update to run commands')
+  const ok = await answering({ ok: true, result: { exitCode: 0, stdout: 'hi', stderr: '', timedOut: false, stopped: false } }).workerShell(onMac)
+  assert.deepEqual(ok, { exitCode: 0, stdout: 'hi', stderr: '', timedOut: false })
+  let called = false
+  const stopped = createWorkflowEnv(fakes().ctx, { route: () => { called = true } })
+  const controller = new AbortController()
+  controller.abort()
+  assert.deepEqual(await stopped.workerShell({ ...onMac, signal: controller.signal }), { exitCode: 130, stdout: '', stderr: 'stopped before it started', timedOut: false, stopped: true })
+  assert.equal(called, false)
+})

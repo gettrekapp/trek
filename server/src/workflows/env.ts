@@ -2,6 +2,7 @@
 // the session manager with the server-only workflow context, tickets and pull request links (and,
 // W3b, a ticket's status and PR comments) through the project's plugins, and commands through a POSIX `sh -c` in the worktree.
 import { spawn } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
 import { existsSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
@@ -438,6 +439,32 @@ export function createWorkflowEnv(ctx: V2Context, options: WorkflowEnvOptions = 
     },
 
     shell,
+    async workerShell(p) {
+      const route = options.route
+      if (!route) throw codedError('NOT_FOUND', 'this server has no worker servers')
+      // As shellRunner does for a stop that came first: nothing runs
+      if (p.signal?.aborted) return { exitCode: 130, stdout: '', stderr: 'stopped before it started', timedOut: false, stopped: true }
+      const callId = randomUUID()
+      const ids = { projectId: p.projectId, worktreeId: p.worktreeId }
+      const routed = route('worktree.exec', { ...ids, command: p.command, env: p.env, timeoutMs: p.timeoutMs, callId, ...(p.stdin !== undefined ? { stdin: p.stdin } : {}) })
+      if (routed === undefined) throw codedError('NOT_FOUND', 'this worktree is not on a worker server')
+      // Fire and forget: the call's own answer says it stopped; a worker gone meanwhile ends the call with its link
+      const cancel = (): void => {
+        void Promise.resolve(route('worktree.execCancel', { ...ids, callId })).catch(() => {})
+      }
+      p.signal?.addEventListener('abort', cancel, { once: true })
+      try {
+        const out = await routed
+        if (!out.ok) {
+          if (out.error.code === 'NOT_CONNECTED') throw codedError('NOT_CONNECTED', `${p.workerName} went offline while the command ran`)
+          throw codedError(out.error.code, out.error.message, out.error.details)
+        }
+        const r = out.result as ShellResult
+        return { exitCode: r.exitCode, stdout: r.stdout, stderr: r.stderr, timedOut: r.timedOut, ...(r.stopped ? { stopped: true } : {}) }
+      } finally {
+        p.signal?.removeEventListener('abort', cancel)
+      }
+    },
     /** Kills the shell steps' commands still running (server shutdown) */
     stopAll: () => shell.stopAll()
   }
