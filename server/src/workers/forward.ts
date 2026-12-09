@@ -42,6 +42,10 @@ export const FORWARDED: ReadonlySet<string> = new Set([
 export const CREATE_TIMEOUT_MS = 7 * 60_000
 /** worktree.pull / worktree.push on a worker: the network, so longer than the SDK's minute */
 export const GIT_SYNC_TIMEOUT_MS = 3 * 60_000
+/** 2c-2a: the longest `worktree.exec` (Run command's own maximum, 120 minutes) */
+export const EXEC_MAX_MS = 120 * 60_000
+/** 2c-2a: home waits this much past a `worktree.exec`'s own timeout for the worker's answer */
+export const EXEC_GRACE_MS = 30_000
 
 /** The timeout of a call forwarded to a worker; undefined: the SDK's default (60 s). */
 export function forwardTimeoutMs(method: string, params: Record<string, unknown>): number | undefined {

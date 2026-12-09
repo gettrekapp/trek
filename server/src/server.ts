@@ -84,6 +84,7 @@ import { createWithoutHub, homeCreateAnswer } from './workers/forward.ts'
 import { WorkerLink } from './workers/link.ts'
 import { readOrigin } from './workers/bind.ts'
 import { ToolBridges, type BridgedContext } from './workers/toolBridge.ts'
+import { WorktreeExecs } from './workers/exec.ts'
 import { serverLoad } from './workers/load.ts'
 import { ServerConnection, globalSocketFactory } from '../../src/shared/client/index.ts'
 import { PushGrants } from './push/grants.ts'
@@ -374,6 +375,8 @@ export function startServer(
   // Worker servers 2a, worker side: a hidden worker project's agents use home's tools, each call
   // sent over the connection that bound the project. MCP tools never get it (they answer no bridge).
   const toolBridges = new ToolBridges()
+  // Worker servers 2c-2a, worker side: home's Run command steps' commands, by connection (worktree.exec)
+  const execs = new WorktreeExecs()
 
   // Workflows' event triggers (W3a): set below, once the engine exists. Declared before the PR watcher,
   // whose W3a hooks (quietTargets, onPrEvent) read it; undefined on a server that runs no workflows.
@@ -1174,6 +1177,7 @@ export function startServer(
         caller,
         sendEvent,
         toolBridges,
+        execs,
         labels,
         machine: options.machine,
         integrations: options.integrations ?? agentIntegrations(agents),
@@ -1243,6 +1247,8 @@ export function startServer(
       disconnectCaller?.()
       // Bridged tool calls waiting on this connection fail; its worker projects wait for a new bind.
       toolBridges.drop(caller)
+      // 2c-2a: commands home's link started over this connection stop with it
+      execs.drop(caller)
       localSockets.delete(ws)
       const tokenName = connectedTokens.get(ws)
       connectedTokens.delete(ws)
@@ -1353,6 +1359,7 @@ export function startServer(
     workflows?.stop()
     // Shell steps' commands end with the server, not after it
     workflowEnv?.stopAll()
+    execs.stopAll()
     promoteRequests.stop()
     pusher?.stop()
     workers?.closeAll()

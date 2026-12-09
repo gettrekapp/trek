@@ -42,6 +42,8 @@ import { bindHandlers } from './workers/bind.ts'
 import type { ToolBridges } from './workers/toolBridge.ts'
 import type { WorkerHub } from './workers/hub.ts'
 import { workerHandlers } from './workers/workerHandlers.ts'
+import { execHandlers } from './workers/execHandlers.ts'
+import type { WorktreeExecs } from './workers/exec.ts'
 import { labelHandlers } from './serverLabels/handlers.ts'
 import type { ServerLabelsService } from './serverLabels/service.ts'
 import { promoteHandlers } from './promote/promoteHandlers.ts'
@@ -161,6 +163,8 @@ export interface V2Context {
   workers?: WorkerHub
   /** Worker servers 2a, worker side: the bridges of hidden worker projects to home's MCP; without it a bind's `homeTools` are ignored */
   toolBridges?: ToolBridges
+  /** Worker servers 2c-2a, worker side: the commands home's Run command steps run here (`worktree.exec`); without it that is NOT_FOUND */
+  execs?: WorktreeExecs
   /** Server labels (L): this server's labels; without it `server.labels` and the like answer NOT_FOUND */
   labels?: ServerLabelsService
   /**
@@ -632,6 +636,7 @@ const handlers: Record<string, Handler> = {
   ...moveHandlers,
   ...bindHandlers,
   ...workerHandlers,
+  ...execHandlers,
   ...labelHandlers,
   ...promoteHandlers,
   ...uiHandlers,

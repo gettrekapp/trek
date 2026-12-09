@@ -270,6 +270,8 @@ export const CAPABILITY = {
   sessionRequestDecision: 'sessionRequestDecision',
   /** Worker servers 2c-1: workflows run on worker worktrees (Run workflow on worker rows, Create worktree's Server and Needs labels) */
   workerWorkflows: 'workerWorkflows',
+  /** Worker servers 2c-2a: `worktree.exec` / `worktree.execCancel`: home's Run command steps run in this worker's worktrees (home's link token only) */
+  worktreeExec: 'worktreeExec',
   /** This is the machine's own local server (`trek-server start --local`): it takes any path the user picks */
   local: 'local',
   /** `server.listDirs` lists the folders inside a path on the server's machine (Add repository's folder browser) */
@@ -635,6 +637,14 @@ export interface MethodParamsV2 {
   /** A fresh `git status --porcelain` of the worktree (the status poll's `dirty` may be up to 30 s old) */
   'worktree.dirty': WorktreeRef
   /**
+   * Worker servers 2c-2a (`worktreeExec`): runs `sh -c command` in a worker project's worktree with `env` (TREK_WF_<n> only)
+   * added to the server's environment, `stdin` written then closed, for at most `timeoutMs` (1 to 120 minutes). Only the
+   * home server's link token (UNAUTHORIZED otherwise). `callId` names the call for `worktree.execCancel`
+   */
+  'worktree.exec': WorktreeRef & { command: string; env: Record<string, string>; timeoutMs: number; stdin?: string; callId: string }
+  /** 2c-2a: stops a running `worktree.exec` of the same connection (an unknown or finished call is ignored) */
+  'worktree.execCancel': WorktreeRef & { callId: string }
+  /**
    * Throws away uncommitted work (ignored files stay). `paths` (at most 100, relative, literal;
    * a rename's old name too): those files go back to HEAD, staged and unstaged, and untracked ones
    * are deleted with the folders they leave empty. Without: every change against HEAD and every
@@ -987,6 +997,8 @@ export interface MethodResultsV2 {
   'worktree.diff': Record<string, string>
   /** null when git cannot read the worktree's status */
   'worktree.dirty': boolean | null
+  'worktree.exec': { exitCode: number; stdout: string; stderr: string; timedOut: boolean; stopped: boolean }
+  'worktree.execCancel': null
   'worktree.discard': null
   'worktree.promote': PromotePlan | PromoteResult
   'worktree.demote': PromotePlan | PromoteResult
