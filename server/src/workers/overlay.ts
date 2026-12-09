@@ -32,11 +32,13 @@ function overlaySession(s: Session, index: number, offline: boolean): Session {
 
 // Worker rows keep the worker's own path, prNotice, review and missing: clients must check `server`
 // before any machine-local action on `path`.
-function overlayRow(w: Worktree, view: WorkerView): Worktree {
+function overlayRow(w: Worktree, view: WorkerView, repoPath: string): Worktree {
   return {
     ...w,
     sessions: w.sessions.map((s) => overlaySession(s, view.index, view.offline)),
     server: { id: view.workerId, name: view.name },
+    // 2c-2a: the worker's clone, for [repo_path] (worker main checkouts are not in the view)
+    serverRepoPath: repoPath,
     ...(view.offline ? { serverOffline: true } : {})
   }
 }
@@ -160,7 +162,7 @@ export function composeWithIndex(project: Project, views: readonly WorkerView[],
         for (const w of workerRepo.worktrees) {
           if (w.isMain || !keep(w, v)) continue
           own(w, v, workerRepoId, repo.id)
-          extra.push(overlayRow(w, v))
+          extra.push(overlayRow(w, v, workerRepo.path))
         }
       }
       return extra.length === 0 ? repo : { ...repo, worktrees: [...repo.worktrees, ...extra] }

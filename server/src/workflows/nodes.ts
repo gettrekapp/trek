@@ -13,7 +13,7 @@ import { workerRefusal } from '../../../src/shared/workflows/workerSteps.ts'
 import { resolveDecideProvider, type DecideAvailability } from '../../../src/shared/workflows/validate.ts'
 import { createWorktreeSource, decideKeys, idList, isObject, requestOptions, startAgentsRows, workFindingsSeverities } from '../../../src/shared/workflows/registry.ts'
 import { FINDING_STEPS, findingValues, findingsNote, findingsToWork } from '../../../src/shared/workflows/findings.ts'
-import { quickButtonOf, quickButtonText } from '../../../src/shared/workflows/quickButton.ts'
+import { globalTabText, quickButtonOf, quickButtonText } from '../../../src/shared/workflows/quickButton.ts'
 import { agentSessionsOf } from '../../../src/shared/workflows/runs.ts'
 import { JEV_NEEDS_KEY, afterJevFailed, agentPrompt, agentRetryPrompt, decideStateOf, fromJev, jevQuestion, parseAgentReply, type DecideAnswer } from '../../../src/shared/workflows/decide.ts'
 import { DEFAULT_AGENT_ID } from '../../../src/shared/plugins/agents.ts'
@@ -758,12 +758,15 @@ const runQuickButton: NodeHandler = {
     if (where === 'new' && !found) throw new StepError("this run's worktree is gone")
     const inputs = Object.fromEntries(Object.entries(isObject(c.inputs) ? c.inputs : {}).map(([k, v]) => [k, renderTemplate(str(v), ctx.values)]))
     const agent = ctx.env.agentLabel?.(ctx.project.id, target ? { provider: target.provider } : { global: where === 'global', ...(c.llm !== undefined ? { llm: c.llm } : {}) }) ?? ''
-    const text = quickButtonText({
+    const filled = quickButtonText({
       project: ctx.project, text: button.text, inputs, subject,
       session: target ? { id: target.id, title: target.title, ...(target.agentSessionId ? { agentSessionId: target.agentSessionId } : {}), inWorktree: target.inWorktree } : null,
       agent, ticketUrl: (id) => ctx.env.ticketUrl?.(ctx.project.id, id) ?? null, now: new Date(ctx.env.now())
     })
-    if (text.trim() === '') throw new StepError(`the quick button ${button.label} has no text`)
+    // 2c-2a: a Global tab is home's: text about a worker's worktree says whose paths it has
+    const intoGlobal = target ? !target.inWorktree : where === 'global'
+    const text = intoGlobal && subject ? globalTabText(filled, subjectWorktree(ctx.project, subject)?.worktree) : filled
+    if (filled.trim() === '') throw new StepError(`the quick button ${button.label} has no text`)
     const record = { button: button.label, text, where, ...(agentKey !== undefined ? { agent: agentKey } : {}), ...(tab !== undefined ? { tab } : {}) }
     if (target) {
       await ctx.env.call(ctx.project.id, 'session.sendPrompt', { sessionId: target.id, text }, reasonOf(ctx))

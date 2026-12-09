@@ -201,6 +201,8 @@ export interface Worktree {
   server?: WorktreeServer
   /** Worker servers: the worker is not connected; the row is its last known state. */
   serverOffline?: boolean
+  /** Worker servers 2c-2a: on a worker's row, the path of that worker's clone of the repository (quick buttons' [repo_path]). Set by the home server. */
+  serverRepoPath?: string
 }
 
 /** A worktree's draft review: line comments on its diffs, sent to a session as one prompt (5c-2). */

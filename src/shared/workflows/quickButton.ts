@@ -69,6 +69,16 @@ function byBranch<K extends 'tag' | 'customTags' | 'ticket' | 'pr' | 'note'>(
   return out
 }
 
+/** 2c-2a: [repo_path] for a worktree: a worker row's clone path on that worker, else the repository's own */
+export function repoPathFor(repo: { path: string }, worktree: { server?: unknown; serverRepoPath?: string } | undefined): string {
+  return worktree?.server && worktree.serverRepoPath ? worktree.serverRepoPath : repo.path
+}
+
+/** 2c-2a: text a step sends into a Global tab (on home) about a worker's worktree says whose paths it has */
+export function globalTabText(text: string, worktree: { server?: { name: string } } | undefined): string {
+  return worktree?.server ? `(paths are on ${worktree.server.name})\n${text}` : text
+}
+
 export function quickButtonText(f: QuickButtonFill): string {
   const subject = f.subject
   const repo = subject ? f.project.repositories.find((r) => r.id === subject.repositoryId) : undefined
@@ -85,7 +95,7 @@ export function quickButtonText(f: QuickButtonFill): string {
       ? {
           repo: {
             name: repo.name,
-            path: repo.path,
+            path: repoPathFor(repo, worktree),
             branchTags: byBranch(data, 'tag'),
             branchCustomTags: byBranch(data, 'customTags'),
             branchTickets: byBranch(data, 'ticket'),

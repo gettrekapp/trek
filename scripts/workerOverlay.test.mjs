@@ -174,3 +174,10 @@ test('composeProject sets homeLabels when given; undefined: no key', () => {
   assert.deepEqual(composeProject(home(), [view()], undefined, labels).homeLabels, labels)
   assert.equal(Object.hasOwn(composeProject(home(), [view()], undefined, undefined), 'homeLabels'), false)
 })
+
+test("2c-2a: a worker row carries its worker's clone path (serverRepoPath); home's rows have none", () => {
+  const out = composeProject(home(), [{ workerId: 'k1', name: 'Box', index: 1, project: workerProject(), offline: false, repoMap: { hr: 'wr' }, status: { state: 'connected' } }], undefined, undefined)
+  const rows = out.repositories[0].worktrees
+  assert.equal(rows[2].serverRepoPath, '/k/r')
+  assert.equal('serverRepoPath' in rows[1], false)
+})

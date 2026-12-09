@@ -878,3 +878,16 @@ test('2c-1: worktree.server is the worker\'s name, or home', () => {
   assert.equal(runValues(project, baseRun).worktree.server, 'home')
   assert.equal(runValues(onWorker, { ...baseRun, subject: { repositoryId: 'r1', worktreeId: 'kw' } }).worktree.server, 'mac-mini')
 })
+
+test('2c-2a: Run quick button into a new Global tab for a worker worktree: its paths, with a line naming the worker; home as before', async () => {
+  const settings = { globalTerminalButtons: [{ id: 'gb1', label: 'Ask', text: 'Look at [repo_path] and [worktree_path]' }] }
+  const row = { ...onWorker.repositories[0].worktrees[0], serverRepoPath: '/mac/repo' }
+  const mac = { ...onWorker, settings, repositories: [{ ...onWorker.repositories[0], worktrees: [row] }] }
+  const q = { id: 'q', kind: 'action.quickButton', config: { buttonId: 'gb1', where: 'global' } }
+  const a = fakeEnv()
+  await NODE_HANDLERS['action.quickButton'].run({ ...workerCtx(q, a.env), project: mac })
+  assert.equal(a.calls.find((c) => c[0] === 'startSession')[1].prompt, '(paths are on mac-mini)\nLook at /mac/repo and /mac/k')
+  const b = fakeEnv()
+  await NODE_HANDLERS['action.quickButton'].run({ ...ctxOf(q, b.env), project: { ...project, settings } })
+  assert.equal(b.calls.find((c) => c[0] === 'startSession')[1].prompt, 'Look at /repo and /repo-x')
+})

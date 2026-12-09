@@ -147,7 +147,7 @@ test('references: a custom tag no longer in the project warns', () => {
 })
 
 // Task 2: a quick button's text, filled on the server as the desktop fills it.
-import { quickButtonListOf, quickButtonOf, quickButtonText } from '../src/shared/workflows/quickButton.ts'
+import { quickButtonListOf, quickButtonOf, quickButtonText, globalTabText, repoPathFor } from '../src/shared/workflows/quickButton.ts'
 
 const qbProject = {
   id: 'p1', name: 'Demo',
@@ -224,4 +224,17 @@ test('quickButtonText: a Global target tab fills the session builtins but not th
 test('quickButtonText: Global, no subject, no session', () => {
   const text = quickButtonText({ project: qbProject, text: 'Changes for [pr_number] in [project_name] [branch]', inputs: {}, subject: null, session: null, agent: 'Claude', ticketUrl: () => null, now: at })
   assert.equal(text, 'Changes for  in Demo ')
+})
+
+test("2c-2a: [repo_path] of a worker row is the worker's clone; repoPathFor; globalTabText names the worker", () => {
+  const row = { id: 'kw', name: 'mac', path: '/mac/w/eng-7', branch: 'eng-7', isMain: false, loaded: true, sessions: [], server: { id: 'wk1', name: 'mac-mini' }, serverRepoPath: '/mac/repo' }
+  const onMac = { ...qbProject, repositories: [{ ...qbProject.repositories[0], worktrees: [row] }] }
+  const text = quickButtonText({ project: onMac, text: '[repo_path] [worktree_path] [branch]', inputs: {}, subject: { repositoryId: 'r1', worktreeId: 'kw' }, session: null, agent: '', ticketUrl: () => null, now: at })
+  assert.equal(text, '/mac/repo /mac/w/eng-7 eng-7')
+  assert.equal(repoPathFor({ path: '/repo' }, undefined), '/repo')
+  assert.equal(repoPathFor({ path: '/repo' }, { server: { id: 'wk1' } }), '/repo', "a row without the clone path (an older home's): the repository's")
+  assert.equal(repoPathFor({ path: '/repo' }, row), '/mac/repo')
+  assert.equal(globalTabText('do it', row), '(paths are on mac-mini)\ndo it')
+  assert.equal(globalTabText('do it', { id: 'wt1' }), 'do it')
+  assert.equal(globalTabText('do it', undefined), 'do it')
 })
