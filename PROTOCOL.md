@@ -177,6 +177,8 @@ new optional field needs no capability: its absence says enough.
 | `worker` | Worker servers (see [Worker servers](#worker-servers)): `server.load`, `server.mintWorkerToken`, `worker.bind`, `project.attachWorker`, `project.detachWorker`, `project.reattachWorker`, `project.setWorker`, `worktree.create`'s `server`, `Project.workers`, `Project.workerStatus`, `Project.homeLoad` and `Worktree.server` rows. Home and the worker must both list it; home marks a worker without it `incompatible` |
 | `workerTools` | A worker's agents use home's MCP tools (worker servers 2a; see [Worker servers](#worker-servers), "Agents on a worker"): `worker.bind`'s `homeTools` and `homeInstructions`, the `worker.toolCall` event and `worker.toolResult`. Home sends `homeTools` only to a worker that lists it; without it the worker's agents keep the worker's own MCP |
 | `serverLabels` | Server labels (see [Server labels](#server-labels)): `welcome.labels`, `server.labels`, `server.setTags`, `server.detectLabels`, the `server.labelsChanged` event, `worktree.create`'s `requires` (and `NO_MATCHING_SERVER`), `project.setWorkerTags`, `project.detectWorkerLabels`, `WorkerStatus.labels` / `labelsReadOnly` and `Project.homeLabels`, and the MCP tool `list_servers`. A client without it sees no labels and sends no `requires` |
+| `sessionRequestDecision` | `session.requestDecision` (worker servers 2c-1; see [Sessions](#sessions), Decisions). Home forwards it to a worker for a worker session's `request_decision`; a worker without it answers `BAD_REQUEST` "`<name>` needs an update to ask for decisions" |
+| `workerWorkflows` | Workflows on worker worktrees (2c-1; see [Workflows](#workflows), "Worker worktrees"): `workflow.run` takes a worker's worktree, Create worktree's `server` and `requires`, `WorkflowRun.workerSessions`, `StepRecord.server` and `StepRecord.offline`; steps reach the worker through the hub |
 | `pairing` | Phone pairing (see [Phone pairing](#phone-pairing)): `pairing.create`, and a `pairingCode` redeemed at `hello`. Every server; a phone reaches the local one only through its phone listener (`phoneAccess`) |
 | `update` | This server can update itself (see [Updating the server](#updating-the-server)): `update.status`, `update.check` and `update.apply`, and the `update.changed` event to every authenticated connection. Listed only by a release tarball install on macOS or Linux whose build has an update key; never by the local server (it is updated with the app). Decided when the server starts |
 | `pluginInstall` | The server takes `plugins.install` and `plugins.remove` from a client (see [Installed plugins](#installed-plugins)). Not listed when its config has `"plugins": {"remoteInstall": false}`; the local server lists it too. Read from the config as each welcome is sent |
@@ -253,7 +255,7 @@ server restarts. A server without this field simply leaves it out.
 | Repositories | `repo.add`, `repo.remove`, `repo.update`, `repo.listBranches` |
 | Worktrees | `worktree.create`, `worktree.teardownPlan`, `worktree.remove`, `worktree.load`, `worktree.unload`, `worktree.pull`, `worktree.push`, `worktree.changes`, `worktree.diff`, `worktree.commits`, `worktree.dirty` |
 | Branch data | `branch.setTag`, `branch.setCustomTags`, `branch.setNote`, `branch.setTicket`, `branch.setPr`, `branch.setPrWatch`, `branch.setEnv` |
-| Sessions | `session.start`, `session.restart`, `session.close`, `session.rename`, `session.sendPrompt`, `session.enqueue`, `session.setQueue`, `session.dequeue`, `session.markComplete`, `session.seen`, `session.dismissDecision` |
+| Sessions | `session.start`, `session.restart`, `session.close`, `session.rename`, `session.sendPrompt`, `session.enqueue`, `session.setQueue`, `session.dequeue`, `session.markComplete`, `session.seen`, `session.dismissDecision`, `session.requestDecision` |
 | Terminal stream | `pty.attach`, `pty.detach`, `pty.write`, `pty.resize` (see [Sessions](#sessions)) |
 | Server repo registry | `server.addRepo`, `server.removeRepo`, `server.listDirs`, `server.load`, `server.mintWorkerToken`, `server.labels`, `server.setTags`, `server.detectLabels` |
 | Worker servers | `worker.bind`, `worker.toolResult` |
@@ -2570,6 +2572,35 @@ worktree (or with `where: global`) it is a Global session and shows in the Globa
 is still `BAD_REQUEST`. It is recorded in the project history as started by `trek`, with the reason
 `workflow <name> run <id>`.
 
+### Worker worktrees
+
+Capability `workerWorkflows` (worker servers 2c-1; see [Worker servers](#worker-servers)). A workflow run stays on
+home, and so do its saved data and history. Its lookups read the combined view (home's rows plus the workers'), and
+its calls go through the hub as a client's wire calls do (`routeInternal`): `session.*` and `worktree.create` with a
+`server` reach the worker, and the hub's placement rules and errors apply. A call that reaches an offline worker fails
+the step with `NOT_CONNECTED`.
+
+- **Starting a run.** `workflow.run` naming a worker's worktree is answered by home (`HOME_ANSWERED`, not forwarded).
+- **Sessions.** Start agent, Start agents (and their reuse), Work through findings and Run quick button start their
+  sessions on the worker when the worktree is its; the worker gets no `context`. Home keeps them in
+  `WorkflowRun.workerSessions` (`{[sessionId]: {nodeId, workerId, name}}`), saved with the run. `report_finding` and
+  the own-run guards (a run's session can't cancel or answer its own run) read it for a worker session, and
+  `request_decision` from one reaches the worker as `session.requestDecision`.
+- **`StepRecord.server`** (`{id, name}`) names the worker a step's session or new worktree is on. Absent on home.
+- **Waits.** A session wait follows the worker's sessions through home's mirror of them. While the worker is offline
+  the wait stays open, the step has `StepRecord.offline: true` and its time limit still applies. When the worker
+  reconnects the wait is checked again: a session that ended meanwhile, or is gone, counts as exited. A session that
+  was stopped counts as exited. Detaching the worker ends those waits as exited.
+- **Create worktree** has `server` and `requires` (a list of labels, see [Server labels](#server-labels)). Empty or
+  `home` means home; Needs labels with no server means `auto`; otherwise a worker's id. On a worker the step tries the
+  existing branch, then a new one (never a failure for a branch that exists). Source `pr` is refused unless the
+  target is home (`Create worktree from a pull request isn't available on worker servers yet (set Server to Home)`).
+  The `server` output is the id of the server it went to (`home` when home); `worktree.server` is the server's name.
+- **Home only for now.** On a worker's worktree these steps fail before they do anything, with `<step name> isn't
+  available on worker servers yet (<worker name>)`: Run command, Start stack, Stop stack, Promote, Return from
+  primary, and Decide in agent mode.
+- The PR and ticket triggers stay on home.
+
 ## Tasks
 
 With the capability `tasks`, a project holds a to-do list, `Project.tasks` (in list order, saved
@@ -2899,7 +2930,7 @@ session or pty they name is a worker's: `worktree.remove`, `worktree.teardownPla
 `worktree.unload`, `worktree.pull`, `worktree.push`, `worktree.changes`, `worktree.diff`, `worktree.commits`,
 `worktree.dirty`, `session.start`, `session.restart`, `session.close`, `session.rename`, `session.sendPrompt`,
 `session.enqueue`, `session.setQueue`, `session.dequeue`, `session.markComplete`, `session.seen`,
-`session.dismissDecision`, `review.add`, `review.edit`, `review.remove`, `review.clear`, `review.send`, and
+`session.dismissDecision`, `session.requestDecision`, `review.add`, `review.edit`, `review.remove`, `review.clear`, `review.send`, and
 the `pty.*` calls. After a forwarded call succeeds, home waits until its mirror of the worker has reached the
 worker's response rev and the overlay is republished, then answers with its own project rev (a client never
 sees a worker's rev). `session.start` and `session.restart` answer the new pty's id as home publishes it
@@ -2908,6 +2939,9 @@ worker answers `NOT_CONNECTED`. A forwarded call is recorded (worktree history, 
 home's token there, not in home's history (phase 2). Home's call to the worker times out after the SDK's 60 s,
 except `worktree.create` (7 minutes: it may fetch), `worktree.remove` with a `teardown` (10 minutes, as a
 client's own teardown request) and `worktree.pull` / `worktree.push` (3 minutes); a timeout answers `TIMEOUT`.
+
+`workflow.run` naming a worker's worktree is answered by home (`HOME_ANSWERED`). Home's own callers (workflow steps,
+the MCP tools `create_worktree` and `request_decision`) route through the hub the same way (`routeInternal`).
 
 Any other wire method naming a worker's worktree, session or pty (stacks, env, Docker, move, promote, PR watch,
 worktree history) answers `BAD_REQUEST` with `details.reason: 'worker'` ("not available on worker servers yet").
@@ -2940,7 +2974,7 @@ so a slow client of home is not throttled for (home's socket buffers it), and a 
 home's connection's.
 
 **Failures.** A worker that is unreachable keeps its rows with `serverOffline: true` and its sessions greyed;
-calls answer `NOT_CONNECTED`; home reconnects with the SDK's backoff. A refused token is `needs-auth` (the client
+calls answer `NOT_CONNECTED` (a workflow step whose call reaches it fails so, while a session wait on it stays open); home reconnects with the SDK's backoff. A refused token is `needs-auth` (the client
 offers to re-attach: it mints a new token and calls `project.reattachWorker`). A worker without `worker` or with a too-old protocol is
 `incompatible`. When a worker restarts, home resubscribes and replaces that worker's overlay (the worker's revs
 start again at 0; a pending rev wait fails with `NOT_CONNECTED`). If the worker's project ends (`topic.ended`),
@@ -3521,6 +3555,11 @@ every client:
 - when `worktree.unload` (or a repository removal, for Global sessions) ends the
   agent that asked, and with the session on `session.close`.
 
+`session.requestDecision {projectId, sessionId, question}` → `null` sets the decision as the MCP tool does,
+with the tool's `question` limits above. It is what home sends to a worker for a worker session's
+`request_decision` (forwarded, `FORWARDED`); a worker without the capability `sessionRequestDecision` answers
+`BAD_REQUEST` "`<name>` needs an update to ask for decisions".
+
 `session.seen` does not clear it, an agent that exits keeps it until one of
 the above, and `session.restart` keeps an open decision too (the restarted
 agent's first input clears it as usual). Decisions are runtime only, like
@@ -3766,14 +3805,14 @@ or `null`, and `watchingPullRequest` says the server watches the branch's pull r
 | Tool | Parameters | Result |
 |---|---|---|
 | `list_worktrees` | none | an array of worktree entries |
-| `create_worktree` | `branch`; `existingBranch?` (check out an existing branch; default false); `repo?` (name or id; required with several repositories) | the new worktree entry |
+| `create_worktree` | `branch`; `existingBranch?` (check out an existing branch; default false); `repo?` (name or id; required with several repositories); `server?` (`home`, `auto`, or a server's id or name from `list_servers`; unknown is `NOT_FOUND`); `requires?` (labels; see [Server labels](#server-labels)) | the new worktree entry |
 | `load_worktree` | `worktree` | `{loaded: true, sessions}` |
 | `unload_worktree` | `worktree` | `{unloaded: true}` |
 | `remove_worktree` | `worktree`; `force?` (true discards uncommitted and untracked changes; default false); `teardown?` (default true) | `{removed: true, path, branch, tornDown?}`, through `worktree.remove`: deletes the directory and git's record of it, keeps the branch. `BAD_REQUEST` for the primary checkout, `IN_USE` while it is loaded (unload it first), `GIT_ERROR` with `details.reason: 'dirty'` when it has changes and `force` is not true. First it tears down the items `worktree.teardownPlan` checks by default (see [Worktree teardown](#worktree-teardown)), listed in `tornDown` (the labels `worktree.remove` says it ran) when there were any; `teardown: false` tears nothing down (a failed teardown's message says so: "…; pass teardown: false to remove it without tearing down"). A participant the plan lists in `unplanned` (plugins E3) refuses it first with `TOOL_ERROR` ("couldn't check <ids> before removing; retry, or pass teardown: false …"), and nothing is removed |
 | `get_current_session` | `terminalId` | `{terminalId, title, status, llm, queue, decision, worktree}`, `worktree` being an entry (`null` for a Global session) |
 | `get_selected_worktree` | none | `{worktree, terminalId, client, at}`: what the project's most recently used client shows (its newest `ui.report`, see [What a client shows](#what-a-client-shows)). `worktree` is an entry, or `null` (none selected, the Global panel, or one that no longer exists): the worktree the shown session is in now while that session exists in one (a promote can move it before the client reports again), else the reported worktree; `terminalId` is the session shown, or `null` (none, or one that no longer exists); `client` is `desktop`, `web` or `phone`; `at` is the report's ISO time. `BAD_REQUEST` when no reporting client has the project open |
 | `focus_session` | `terminalId` (a worktree session's) | `{focused: true, client}`: the project's most recently used client was sent `ui.focus` for the session and its worktree. It was asked; nothing says the user saw it. The client selects the worktree and the tab only: it does not raise its window, give the terminal the keyboard focus or mark the session seen. `BAD_REQUEST` when no reporting client has the project open, and, with its own message naming the client's kind, when that client could not be sent the event (its connection is busy or closing) |
-| `request_decision` | `terminalId`, `question` (1 to 1000 characters once whitespace runs become one space and it is trimmed; no other control characters) | `{notified: true}`; sets the session's `decision` (see [Decisions](#sessions)) |
+| `request_decision` | `terminalId`, `question` (1 to 1000 characters once whitespace runs become one space and it is trimmed; no other control characters) | `{notified: true}`; sets the session's `decision` (see [Decisions](#sessions)); works from a worker's session too |
 | `report_finding` | `terminalId`, `severity` (`critical`, `important` or `minor`), `title` (1 to 200 characters once whitespace runs become one space and it is trimmed), `detail?` (at most 4000), `file?` (at most 500), `line?` (1 or more) | `{recorded: true, id}`; records the finding on the run that started the session (`workflowFindings`; see [Workflows](#workflows), "Findings", for its refusals); never the bot's (its policy denies it, even with an approval or a POLICY.json override) |
 | `start_session` | `worktree`; `sessionType?` (id or name, case-insensitive); `prompt?`; `provider?`, `model?`, `effort?` | `{terminalId, status}`; with a `prompt`, also `promptSent` (and `reason` when it is `false`) |
 | `close_session` | `terminalId` | `{closed: true}` |
