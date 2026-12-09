@@ -1,7 +1,7 @@
 // scripts/serverLabelsDetect.test.mjs — detection probes on canned output (no real commands run).
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { detectLabels, probeAndroidSdk, probeArch, probeDocker, probeGh, probeNode, probeOs, probeXcode } from '../server/src/serverLabels/detect.ts'
+import { detectLabels, probeAndroidSdk, probeArch, probeDocker, probeNode, probeOs, probeXcode } from '../server/src/serverLabels/detect.ts'
 
 const execOf = (answers) => async (cmd, args) => {
   const key = [cmd, ...args].join(' ')
@@ -44,15 +44,13 @@ test('Xcode: macOS only, first line of xcodebuild -version', async () => {
   assert.deepEqual(await probeXcode({ ...base, platform: 'darwin', exec: execOf({ 'xcodebuild -version': new Error('xcode-select: error: tool requires Xcode') }) }), [])
 })
 
-test('docker, node, gh versions', async () => {
+test('docker, node versions', async () => {
   const exec = execOf({
     'docker --version': 'Docker version 27.3.1, build ce12230\n',
-    'node --version': 'v22.11.0\n',
-    'gh --version': 'gh version 2.63.0 (2024-11-27)\nhttps://github.com/cli/cli/releases/tag/v2.63.0\n'
+    'node --version': 'v22.11.0\n'
   })
   assert.deepEqual(await probeDocker({ ...base, exec }), ['docker', 'docker:27.3.1'])
   assert.deepEqual(await probeNode({ ...base, exec }), ['node:22.11.0'])
-  assert.deepEqual(await probeGh({ ...base, exec }), ['gh:2.63.0'])
   assert.deepEqual(await probeDocker(base), [])
   assert.deepEqual(await probeDocker({ ...base, exec: execOf({ 'docker --version': 'something else' }) }), ['docker'], 'present but unparseable: name only')
 })
@@ -89,13 +87,11 @@ test('parsers find their line among startup-file noise', async () => {
     'sw_vers -productVersion': `${noise}26.1\n`,
     'xcodebuild -version': `${noise}Xcode 27.2\nBuild version 18C5045a\n`,
     'node --version': `${noise}v22.11.0\n`,
-    'gh --version': `${noise}gh version 2.63.0 (2024-11-27)\n`,
     'docker --version': `${noise}Docker version 27.3.1, build ce12230\n`
   })
   assert.deepEqual(await probeOs({ ...base, platform: 'darwin', exec }), ['macos', 'macos:26.1'])
   assert.deepEqual(await probeXcode({ ...base, platform: 'darwin', exec }), ['xcode', 'xcode:27.2'])
   assert.deepEqual(await probeNode({ ...base, exec }), ['node:22.11.0'])
-  assert.deepEqual(await probeGh({ ...base, exec }), ['gh:2.63.0'])
   assert.deepEqual(await probeDocker({ ...base, exec }), ['docker', 'docker:27.3.1'])
 })
 

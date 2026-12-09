@@ -100,11 +100,6 @@ export async function probeNode(d: ProbeDeps): Promise<string[]> {
   return out === null ? [] : found(d, 'node', lineMatch(out, /^v?(\d+\.[\d.]+)$/))
 }
 
-export async function probeGh(d: ProbeDeps): Promise<string[]> {
-  const out = await d.exec('gh', ['--version']).catch(() => null)
-  return out === null ? [] : found(d, 'gh', /gh version\s+([\d.]+)/.exec(out)?.[1])
-}
-
 export function probeAndroidSdk(d: Pick<ProbeDeps, 'env' | 'exists' | 'homedir' | 'platform'>): string[] {
   const fromEnv = [d.env.ANDROID_HOME, d.env.ANDROID_SDK_ROOT].filter((p): p is string => !!p)
   const defaults = d.platform === 'darwin' ? [join(d.homedir, 'Library/Android/sdk')] : d.platform === 'linux' ? [join(d.homedir, 'Android/Sdk')] : d.platform === 'win32' ? [join(d.homedir, 'AppData/Local/Android/Sdk')] : []
@@ -132,7 +127,6 @@ export async function detectLabels(d: DetectDeps): Promise<string[]> {
     safe('xcode', () => probeXcode(d)),
     safe('docker', () => probeDocker(d)),
     safe('node', () => probeNode(d)),
-    safe('gh', () => probeGh(d)),
     safe('android-sdk', () => probeAndroidSdk(d)),
     ...(d.plugins ?? []).map((p, i) =>
       safe(`plugin ${i}`, async () => {
