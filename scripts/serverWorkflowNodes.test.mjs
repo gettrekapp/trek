@@ -740,3 +740,33 @@ test('action.setTicketAssignee: no change records nothing; no ticket, no setAssi
   await assert.rejects(h.run(ctxOf(assignNode({ assignee: 'person', person: 'Grace' }), failing.env)), /^Error: ENG has no member named Grace$/)
   assert.deepEqual(failing.recorded, [])
 })
+
+// ——— 2c-1: a run whose worktree is a worker's row (WorkerHub.decoratedFor's view) ———
+const onWorker = { ...project, repositories: [{ ...project.repositories[0], worktrees: [{ id: 'kw', name: 'k', path: '/mac/k', branch: 'feat/mac', isMain: false, loaded: true, sessions: [], server: { id: 'wk1', name: 'mac-mini' } }] }] }
+const workerSubject = { repositoryId: 'r1', worktreeId: 'kw' }
+const workerCtx = (node, env) => ({ ...ctxOf(node, env), project: onWorker, run: { ...ctxOf(node, env).run, subject: workerSubject } })
+
+test('2c-1: Run command, Start/Stop stack, Promote, Return fail on a worker worktree, naming it, and do nothing', async () => {
+  const cases = [
+    ['action.shell', 'Run command', { command: 'echo hi' }],
+    ['action.startStack', 'Start stack', {}],
+    ['action.stopStack', 'Stop stack', {}],
+    ['action.promote', 'Promote', {}],
+    ['action.returnFromPrimary', 'Return from primary', {}]
+  ]
+  for (const [kind, label, config] of cases) {
+    const { env, calls } = fakeEnv()
+    await assert.rejects(NODE_HANDLERS[kind].run(workerCtx({ id: 'x', kind, config }, env)), (err) => err instanceof StepError && err.message === `${label} isn't available on worker servers yet (mac-mini)`, kind)
+    assert.deepEqual(calls, [], `${kind}: nothing ran`)
+  }
+})
+
+test('2c-1: Decide in agent mode fails on a worker worktree; with Jev it still works', async () => {
+  const agent = decideFake({ status: { jev: false, agents: ['claude'], defaultAgent: 'claude' } })
+  const ctx = { ...decideCtx(choice(), agent.env), project: onWorker, run: { ...decideCtx(choice(), agent.env).run, subject: workerSubject } }
+  await assert.rejects(NODE_HANDLERS['decide.ask'].run(ctx), (err) => err instanceof StepError && err.message === "Decide isn't available on worker servers yet (mac-mini)")
+  assert.deepEqual(agent.calls, [])
+  const jev = decideFake({ jev: [JEV_BUG] })
+  const ok = await NODE_HANDLERS['decide.ask'].run({ ...decideCtx(choice(), jev.env), project: onWorker, run: { ...decideCtx(choice(), jev.env).run, subject: workerSubject } })
+  assert.equal(ok.port, 'bug')
+})

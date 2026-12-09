@@ -9,6 +9,7 @@ import type { TicketAssigneeTarget } from '../../../src/shared/plugins/server.ts
 import { evalExpr } from '../../../src/shared/workflows/expr.ts'
 import { renderShellCommand, renderTemplate } from '../../../src/shared/workflows/template.ts'
 import { subjectWorktree } from './values.ts'
+import { workerRefusal } from '../../../src/shared/workflows/workerSteps.ts'
 import { resolveDecideProvider, type DecideAvailability } from '../../../src/shared/workflows/validate.ts'
 import { createWorktreeSource, decideKeys, idList, isObject, requestOptions, startAgentsRows, workFindingsSeverities } from '../../../src/shared/workflows/registry.ts'
 import { FINDING_STEPS, findingValues, findingsNote, findingsToWork } from '../../../src/shared/workflows/findings.ts'
@@ -925,8 +926,15 @@ const requestDecision: NodeHandler = {
  * waits (`primary`), and the engine runs it again, with `ctx.woken`, when it is first in line and the checkout is free.
  * Afterwards the run's subject is the main checkout and the run holds it (`primary`).
  */
+/** 2c-1: a step that can't run on a worker yet (2c-2) fails before it does anything, naming the worker */
+function refuseOnWorker(ctx: NodeRunContext): void {
+  const server = subjectWorktree(ctx.project, ctx.run.subject)?.worktree.server
+  if (server) throw new StepError(workerRefusal(ctx.node.kind, server.name))
+}
+
 const promoteStep: NodeHandler = {
   run: async (ctx) => {
+    refuseOnWorker(ctx)
     const found = subjectWorktree(ctx.project, ctx.run.subject)
     if (!found) throw new StepError("this run's worktree is gone")
     if (found.worktree.isMain) throw new StepError("this run's worktree is already the main checkout")
@@ -1010,6 +1018,7 @@ export function nothingToReturn(branch: string, at: { path: string } | undefined
  */
 const returnFromPrimary: NodeHandler = {
   run: async (ctx) => {
+    refuseOnWorker(ctx)
     const held = ctx.run.primary
     if (!held) throw new StepError("this run doesn't have the main checkout")
     ctx.signal?.throwIfAborted()
@@ -1081,6 +1090,7 @@ async function untilRunning(ctx: NodeRunContext, worktreeId: string, limit: numb
 
 /** Stack slots: the run's worktree and its branch (for the run's note), for the stack steps */
 function stackWorktree(ctx: NodeRunContext): { worktreeId: string; branch: string } {
+  refuseOnWorker(ctx)
   const found = subjectWorktree(ctx.project, ctx.run.subject)
   if (!found) throw new StepError("this run's worktree is gone")
   return { worktreeId: found.worktree.id, branch: found.worktree.branch ?? found.worktree.name }
@@ -1197,6 +1207,7 @@ async function decide(ctx: NodeRunContext): Promise<NodeResult> {
   }
 
   const askAgent = async (agentId: string, fellBack?: DecisionRecord['fellBack']): Promise<NodeResult> => {
+    refuseOnWorker(ctx)
     const record = (lowConfidence: boolean): DecisionRecord => ({ provider: 'agent', agent: agentId, ...(fellBack ? { fellBack } : {}), lowConfidence, state })
     // After Auto fell back, the step's error also says why Jev was not used
     const why = (message: string): string => (fellBack ? afterJevFailed(message, fellBack.error) : message)
@@ -1437,6 +1448,7 @@ export const NODE_HANDLERS: Record<NodeKind, NodeHandler> = {
   // arguments, that is the author's choice: an integer variable (`declare -i`) or an interpreter argument (`sh -c`, `python -c`) or a command that hands them to another shell (`ssh host …`, `su -c`, `xargs sh -c`, `find -exec sh -c`) evaluates them.
   'action.shell': {
     run: async (ctx) => {
+      refuseOnWorker(ctx)
       const found = subjectWorktree(ctx.project, ctx.run.subject)
       if (!found) throw new StepError('this run has no worktree (or its worktree is gone)')
       // Values are passed as environment variables and only placed where the shell treats them as plain text; holes in contexts where the shell could evaluate them are refused (renderShellCommand)
