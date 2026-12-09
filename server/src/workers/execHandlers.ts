@@ -4,7 +4,7 @@ import { isRecord, requireString } from '../validate.ts'
 import type { V2Context } from '../v2.ts'
 import { locate } from '../worktreeHandlers.ts'
 import { EXEC_MAX_MS } from './forward.ts'
-import { requireHomeLink } from './homeLink.ts'
+import { requireHomeLink, workerProject } from './homeLink.ts'
 
 const bad = (message: string): Error => codedError('BAD_REQUEST', message)
 
@@ -36,13 +36,6 @@ function callIdOf(value: unknown): string {
   const id = requireString(value, 'callId')
   if (id === '' || id.length > MAX_CALL_ID) throw bad(`callId must be 1 to ${MAX_CALL_ID} characters`)
   return id
-}
-
-/** A hidden worker project (`worker.bind`'s): home's link runs commands in those only */
-function workerProject(ctx: V2Context, projectId: unknown) {
-  const project = ctx.projects.require(projectId)
-  if (!project.workerOf) throw codedError('NOT_FOUND', `No worker project with id "${String(projectId)}"`)
-  return project
 }
 
 export const execHandlers = {

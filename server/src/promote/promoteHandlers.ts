@@ -52,6 +52,9 @@ import { assertNotRepository, findRegistered, repoIn } from '../projects/model.t
 import { realOrResolved as real } from '../repos.ts'
 import { isInside } from '../../../src/host/pathContainment.ts'
 import { requireString } from '../validate.ts'
+import { mainCheckoutOf } from '../../../src/shared/workerRows.ts'
+import { optionalHomeServer } from '../workers/forward.ts'
+import { requireHomeLink, workerProject } from '../workers/homeLink.ts'
 import type { V2Context } from '../v2.ts'
 import { checkBranchName, checkedOut, defaultWorktreePath, locate, present } from '../worktreeHandlers.ts'
 import { promoteChanging as changing } from './changing.ts'
@@ -97,9 +100,9 @@ function optionalDryRun(value: unknown): boolean {
   return value
 }
 
-/** The repository's main checkout row, present, the registered repository's own checkout. */
+/** The repository's main checkout row (this server's own: 2c-2b's mainCheckoutOf), present, the registered repository's own checkout. */
 function mainOf(ctx: V2Context, projectId: string, repo: Repository): Worktree {
-  const main = repo.worktrees.find((w) => w.isMain)
+  const main = mainCheckoutOf(repo.worktrees)
   if (!main) throw codedError('NOT_FOUND', `${repo.path} has no main checkout listed yet`)
   return present(ctx, { projectId, worktreeId: main.id }).worktree
 }
@@ -1056,8 +1059,8 @@ export async function mainCheckoutFree(ctx: V2Context, projectId: string, repoId
   try {
     const repo = repoIn(ctx.projects.require(projectId), repoId)
     if (changing.has(real(repo.path))) return false
-    const main = repo.worktrees.find((w) => w.isMain && !w.missing)
-    if (!main || ctx.sessions.isBlocked(main.path)) return false
+    const main = mainCheckoutOf(repo.worktrees)
+    if (!main || main.missing || ctx.sessions.isBlocked(main.path)) return false
     const want = await gitService.defaultBranch(repo.path)
     if (!want) return false
     const head = await gitService.headState(main.path)
@@ -1092,6 +1095,34 @@ function optionalClaimToken(value: unknown): string | undefined {
   return token
 }
 
+/** 2c-2b: `teardown` as a wire param: item ids, or 'default' (the items the plan ticks by default: a workflow's promote) */
+function wireTeardown(value: unknown): readonly string[] | 'default' {
+  return value === 'default' ? 'default' : optionalTeardown(value)
+}
+
+/** 2c-2b: worktree.demote's `carry`: the session ids that follow the branch (absent: every session that can) */
+function optionalCarry(value: unknown): ((s: Session) => boolean) | undefined {
+  if (value === undefined) return undefined
+  if (!Array.isArray(value) || value.length > 1000 || value.some((v) => typeof v !== 'string' || v.length === 0 || v.length > 200)) {
+    throw bad('carry must be an array of at most 1000 session ids')
+  }
+  const ids = new Set(value as string[])
+  return (s) => ids.has(s.id)
+}
+
+function optionalStrict(value: unknown): boolean {
+  if (value === undefined) return false
+  if (typeof value !== 'boolean') throw bad('strict must be a boolean')
+  return value
+}
+
+function optionalExpectBranch(value: unknown): string | undefined {
+  if (value === undefined) return undefined
+  const branch = requireString(value, 'expectBranch')
+  if (branch === '' || branch.length > 1000) throw bad('expectBranch must be 1 to 1000 characters')
+  return branch
+}
+
 export const promoteHandlers: Record<string, Handler> = {
   /**
    * `requestId` (promote_to_primary's request this promote answers): the request is bound to it,
@@ -1100,10 +1131,13 @@ export const promoteHandlers: Record<string, Handler> = {
   'worktree.promote': async (p, ctx): Promise<PromotePlan | PromoteResult> => {
     const dryRun = optionalDryRun(p.dryRun)
     const requestId = optionalRequestId(p.requestId)
-    const teardown = optionalTeardown(p.teardown)
+    // 2c-2b: 'default' (the items the plan ticks by default) and `strict` (as a workflow's Promote checks): what home's
+    // workflow sends a worker. Each only narrows the call or picks what a client could already name, so any caller may.
+    const teardown = wireTeardown(p.teardown)
+    const strict = optionalStrict(p.strict)
     // As move.finish's verifyOnly: a dry run tears nothing down, so ids with it are a client's mistake.
-    if (dryRun && teardown.length > 0) throw bad('teardown is not taken with dryRun, which changes nothing')
-    if (dryRun) return (await checkPromote(ctx, p)).plan
+    if (dryRun && (teardown === 'default' || teardown.length > 0)) throw bad('teardown is not taken with dryRun, which changes nothing')
+    if (dryRun) return (await checkPromote(ctx, p, true, strict)).plan
     let binding: PromoteBinding | undefined
     if (requestId !== undefined) {
       const projectId = requireString(p.projectId, 'projectId')
@@ -1112,9 +1146,10 @@ export const promoteHandlers: Record<string, Handler> = {
       binding = ctx.promoteRequests.bind(projectId, requestId, requireString(p.worktreeId, 'worktreeId'), ctx.subscriber, optionalClaimToken(p.claimToken))
     }
     try {
-      const { result } = await promoteToPrimary(ctx, p, { teardown, attribution: binding?.attribution })
+      const { result, plan } = await promoteToPrimary(ctx, p, { teardown, strict, attribution: binding?.attribution })
       binding?.settle({ outcome: 'promoted', worktreeId: result.worktreeId })
-      return result
+      // 2c-2b: what was deleted with the worktree, for a workflow's Promote on a worker (home notes it)
+      return { ...result, ignoredCount: plan.ignoredCount }
     } catch (err) {
       // A failure after the teardown: the agent hears what stays torn down, as the windows say it.
       binding?.settle({ outcome: 'failed', error: `${(err as Error).message}${teardownNote(err)}`.slice(0, 2000) })
@@ -1122,9 +1157,26 @@ export const promoteHandlers: Record<string, Handler> = {
     }
   },
 
+  // 2c-2b: `server` (home's hub forwards a worker's; reaching here, it must be this server's), `expectBranch` (CONFLICT
+  // primaryMoved when the main checkout isn't on it) and `carry` (the session ids that follow): a workflow's Return
   'worktree.demote': async (p, ctx): Promise<PromotePlan | PromoteResult> => {
-    if (optionalDryRun(p.dryRun)) return (await checkDemote(ctx, p)).plan
-    return (await demoteFromPrimary(ctx, p)).result
+    optionalHomeServer(p.server)
+    const expectBranch = optionalExpectBranch(p.expectBranch)
+    const carry = optionalCarry(p.carry)
+    if (optionalDryRun(p.dryRun)) return (await checkDemote(ctx, p, true, expectBranch)).plan
+    return (await demoteFromPrimary(ctx, p, { ...(expectBranch !== undefined ? { expectBranch } : {}), ...(carry ? { carry } : {}) })).result
+  },
+
+  /**
+   * 2c-2b: whether the main checkout is free for home's Promote step: home's link token only, in a worker project (on
+   * home, its hub routes a client's `server` and refuses the method itself: INTERNAL_ONLY)
+   */
+  'worktree.primaryFree': async (p, ctx): Promise<{ free: boolean }> => {
+    requireHomeLink(ctx, 'check the main checkout')
+    optionalHomeServer(p.server)
+    const project = workerProject(ctx, p.projectId)
+    const repoId = requireString(p.repoId, 'repoId')
+    return { free: await mainCheckoutFree(ctx, project.id, repoId) }
   },
 
   /** This connection can confirm promote_to_primary's requests for the project (`listen: false`: no longer). */

@@ -18,6 +18,8 @@ import { codedError } from '../errors.ts'
 import { assertNotTearingDown } from '../teardown/teardown.ts'
 import { SINK_HIGH_WATER, SINK_LOW_WATER } from '../sessions/terminalHost.ts'
 import { requireBoolean } from '../validate.ts'
+import { optionalHomeServer } from '../workers/forward.ts'
+import { requireHomeLink, workerProject } from '../workers/homeLink.ts'
 import type { V2Context } from '../v2.ts'
 import { checkedRepository, present } from '../worktreeHandlers.ts'
 import { requireComposeAction, requireContainerAction, requireContainerId, requireInt } from './args.ts'
@@ -101,6 +103,29 @@ const stackChanged = (ctx: V2Context, p: Record<string, unknown>): void => {
   if (typeof p.projectId === 'string') void ctx.workflows?.onStackChange(p.projectId)
 }
 
+/**
+ * Stack slots: the project's worktrees whose stack is starting or running on this server (one stack.status each; a
+ * worktree that fails its checks or has no stack.sh counts as none). 2c-2b: also a worker's count for home (usageInternal)
+ */
+export async function countRunning(ctx: V2Context, projectId: string): Promise<number> {
+  const project = ctx.projects.require(projectId)
+  const { stacks } = machine(ctx)
+  const ids = project.repositories.flatMap((r) => r.worktrees.filter((w) => !w.missing).map((w) => w.id))
+  const states = await Promise.all(
+    ids.map(async (worktreeId) => {
+      try {
+        const { worktree } = present(ctx, { projectId, worktreeId })
+        return stackState(await stacks.status(worktree.path))
+      } catch {
+        // Deliberate undercount: a worktree whose status can't be read (docker missing, failed checks) counts as no
+        // stack, so the limit is best effort.
+        return 'stopped' as const
+      }
+    })
+  )
+  return states.filter((x) => x === 'starting' || x === 'running').length
+}
+
 const allMachineHandlers: Record<string, Handler> = {
   'docker.list': () => viaTool(() => docker.listContainers()),
 
@@ -124,26 +149,21 @@ const allMachineHandlers: Record<string, Handler> = {
     return viaTool(() => machine(ctx).stacks.status(worktree.path))
   },
 
-  // Stack slots: the project's worktrees whose stack is starting or running (one stack.status each; a worktree that
-  // fails its checks or has no stack.sh counts as none) and its limit
+  // Stack slots: the project's starting and running stacks and its limit. 2c-2b: `server` names whose (home's hub
+  // answers a worker's; reaching here, it must be this server's)
   'stack.usage': async (p, ctx) => {
+    optionalHomeServer(p.server)
     const project = ctx.projects.require(p.projectId)
-    const { stacks } = machine(ctx)
-    const ids = project.repositories.flatMap((r) => r.worktrees.filter((w) => !w.missing).map((w) => w.id))
-    const states = await Promise.all(
-      ids.map(async (worktreeId) => {
-        try {
-          const { worktree } = present(ctx, { projectId: p.projectId, worktreeId })
-          return stackState(await stacks.status(worktree.path))
-        } catch {
-          // Deliberate undercount: a worktree whose status can't be read (docker missing, failed checks) counts as no
-          // stack, so the limit is best effort.
-          return 'stopped' as const
-        }
-      })
-    )
     const max = project.settings.maxRunningStacks
-    return { running: states.filter((x) => x === 'starting' || x === 'running').length, max: typeof max === 'number' ? max : null }
+    return { running: await countRunning(ctx, project.id), max: typeof max === 'number' ? max : null }
+  },
+
+  // 2c-2b: a worker's count for home's Start stack queue and stack panel (home compares it with its own project's
+  // limit). Home's link token only, in a worker project (worker.bind's): no other caller learns of it
+  'stack.usageInternal': async (p, ctx) => {
+    requireHomeLink(ctx, 'count dev stacks')
+    const project = workerProject(ctx, p.projectId)
+    return { running: await countRunning(ctx, project.id) }
   },
 
   // Stack slots: a stack started or stopped here (however it went) nudges the project's workflow runs waiting for a

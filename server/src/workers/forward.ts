@@ -1,6 +1,6 @@
 // Worker servers: which wire calls go to a worker (spec section 4), and how their params change.
 // Pure: WorkerHub.route looks up home's own state first and does the forwarding.
-import type { Outcome } from '../errors.ts'
+import { codedError, type Outcome } from '../errors.ts'
 import type { OwnershipIndex } from './overlay.ts'
 import { decodePtyId } from './ptyIds.ts'
 import { TEARDOWN_REQUEST_TIMEOUT_MS } from '../../../src/shared/teardown.ts'
@@ -139,6 +139,16 @@ const BAD_SERVER: Outcome = { ok: false, error: { code: 'BAD_REQUEST', message: 
 /** `worktree.create`'s `server` must be a string when given. */
 export function badServer(params: Record<string, unknown>): Outcome | undefined {
   return params.server !== undefined && typeof params.server !== 'string' ? BAD_SERVER : undefined
+}
+
+/**
+ * 2c-2b: a handler's `server` param (worktree.demote, worktree.primaryFree, stack.usage): absent and 'home' are this
+ * server; a worker id reaching a handler means no hub routed it (this server has no such worker): NOT_FOUND
+ */
+export function optionalHomeServer(value: unknown): void {
+  if (value === undefined || value === 'home') return
+  if (typeof value !== 'string') throw codedError('BAD_REQUEST', "server must be 'home' or a worker id")
+  throw codedError('NOT_FOUND', `no worker ${value} in this project`)
 }
 
 /**

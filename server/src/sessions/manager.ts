@@ -1,6 +1,7 @@
 // Agent sessions on the server. Session records live in the projects (through
 // ProjectState.apply); their ptys live in a TerminalHost. Every agent command
 // line is built here, never by a client.
+import { mainCheckoutOf } from '../../../src/shared/workerRows.ts'
 import { randomUUID } from 'node:crypto'
 import { isAbsolute } from 'node:path'
 import type { AttentionTopic } from '../../../src/shared/model/topics'
@@ -1113,7 +1114,7 @@ export class SessionManager {
   private globalCwd(project: Project): string {
     const first = project.repositories[0]
     if (!first) throw bad('the project has no repositories')
-    const main = first.worktrees.find((w) => w.isMain) ?? first.worktrees[0]
+    const main = mainCheckoutOf(first.worktrees) ?? first.worktrees[0]
     if (main?.missing) throw bad(`${main.path} no longer exists`)
     return main?.path ?? first.path
   }
