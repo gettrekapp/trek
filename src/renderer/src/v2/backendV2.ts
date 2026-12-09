@@ -651,10 +651,12 @@ export function createV2Backend(deps: V2BackendDeps): WindowBackend {
           return { outcome: 'failed', error }
         }
         if (asked && !asked.stillAsked()) return { outcome: 'declined' }
+        // 2c-2b: a worker's row is promoted into that worker's main checkout; the question says whose
+        const serverName = info.worker?.name ?? asked?.server?.name
         if (items) {
           // The server tears down in the promote itself; its binding of the request stops the claim's timer.
           const stillWanted = asked ? (): boolean => asked.stillAsked() : undefined
-          const { confirmed, teardown } = await deps.teardown.confirmPlan(promotePrompt(plan, { asked }), items, stillWanted, unplanned)
+          const { confirmed, teardown } = await deps.teardown.confirmPlan(promotePrompt(plan, { asked, ...(serverName ? { serverName } : {}) }), items, stillWanted, unplanned)
           if (!confirmed) {
             if (asked?.stillAsked()) await asked.answer({ outcome: 'declined' })
             return { outcome: 'declined' }
@@ -688,7 +690,7 @@ export function createV2Backend(deps: V2BackendDeps): WindowBackend {
         // Old-server fallback (no worktreeTeardown): remove in a later release.
         const machine = currentFeatures()
         const part = deps.teardown.pluginPart(info, backend)
-        const prompt = promotePrompt(plan, { ...(part ? { also: [part.notice] } : {}), asked })
+        const prompt = promotePrompt(plan, { ...(part ? { also: [part.notice] } : {}), asked, ...(serverName ? { serverName } : {}) })
         // Checked again right before the dialog shows (the stack's status is read first).
         const stillWanted = asked ? (): boolean => asked.stillAsked() : undefined
         const { confirmed, stackName } = machine.stacks
@@ -740,16 +742,18 @@ export function createV2Backend(deps: V2BackendDeps): WindowBackend {
           await deps.showError(DEMOTE_FAILED, 'This checkout is no longer in the project.')
           return
         }
+        // 2c-2b: a worker's main checkout is demoted on that worker
+        const server = info.worker ? { server: info.worker.id } : {}
         let plan: PromotePlan
         try {
-          plan = (await request('worktree.demote', { projectId, repoId, dryRun: true })) as PromotePlan
+          plan = (await request('worktree.demote', { projectId, repoId, ...server, dryRun: true })) as PromotePlan
         } catch (err) {
           await deps.showError(DEMOTE_FAILED, promoteErrorText(err))
           return
         }
         if (!(await deps.confirm(demotePrompt(plan)))) return
         try {
-          const result = (await request('worktree.demote', { projectId, repoId }, { timeoutMs: SLOW_MS })) as PromoteResult
+          const result = (await request('worktree.demote', { projectId, repoId, ...server }, { timeoutMs: SLOW_MS })) as PromoteResult
           const notes = resultNotes(result)
           if (notes) await deps.showError('Moved, with notes', notes)
         } catch (err) {
@@ -898,7 +902,7 @@ export function createV2Backend(deps: V2BackendDeps): WindowBackend {
       down: async (loc) => request('stack.down', { projectId, worktreeId: worktreeAt(loc.path) }, { timeoutMs: SLOW_MS }),
       destroy: async (loc) => request('stack.destroy', { projectId, worktreeId: worktreeAt(loc.path) }, { timeoutMs: SLOW_MS }),
       log: async (loc, fileId, offset) => request('stack.log', { projectId, worktreeId: worktreeAt(loc.path), fileId, offset }),
-      usage: async () => request('stack.usage', { projectId })
+      usage: async (server) => request('stack.usage', { projectId, ...(server ? { server } : {}) })
     },
     skills: {
       list: async (loc) => request('skills.list', { projectId, worktreeId: worktreeAt(loc.path) })

@@ -21,7 +21,8 @@ export interface HoverCardProps {
   prefix: string
   name: string
   path: string
-  isMain: boolean
+  /** mainTagText(): 'primary' on home's main checkout, 'main checkout · <name>' on a worker's (2c-2b), null on other rows */
+  mainTag: string | null
   missing: boolean
   /** Worker servers: rowServer()'s title ("On worker server B…") on a worker's row; absent on home's rows */
   server?: string
@@ -58,7 +59,7 @@ export function WorktreeHoverCard(props: HoverCardProps): React.JSX.Element {
         </div>
         <div className="wt-card-path">
           {props.path}
-          {props.isMain ? ' · primary checkout' : ''}
+          {props.mainTag ? ` · ${props.mainTag === 'primary' ? 'primary checkout' : props.mainTag}` : ''}
         </div>
       </div>
       {props.missing && <div className="wt-card-missing">Git no longer lists this worktree on the server. Delete it to drop it.</div>}

@@ -41,13 +41,15 @@ function mainIgnoredParts(plan: PromotePlan, demote: boolean): string[] {
 }
 
 /** The confirmation of a promote: what moves, what stays, what goes. */
-export function promotePrompt(plan: PromotePlan, options: { also?: readonly string[]; asked?: { from?: string; dialogId: string } } = {}): PromoteQuestion {
+export function promotePrompt(plan: PromotePlan, options: { also?: readonly string[]; asked?: { from?: string; dialogId: string }; serverName?: string } = {}): PromoteQuestion {
   const carried = plan.sessions.filter((s) => s.carried)
   const closed = plan.sessions.filter((s) => !s.carried)
   const parts: string[] = []
   if (options.asked) parts.push(`${options.asked.from ? `“${options.asked.from}”` : 'An agent'} asked for this (promote_to_primary).`)
+  // 2c-2b: a worker's row is promoted into that worker's own main checkout
+  const where = options.serverName ? `${options.serverName}'s main checkout` : 'the main checkout'
   parts.push(
-    `“${plan.branch}” will be checked out in the main checkout at ${plan.mainPath}` +
+    `“${plan.branch}” will be checked out in ${where} at ${plan.mainPath}` +
       (plan.mainBranch ? ` (now on ${plan.mainBranch})` : '') +
       `, then the worktree at ${plan.worktreePath} is deleted.`
   )

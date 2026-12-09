@@ -28,6 +28,8 @@ export interface PromoteAsked {
   from?: string
   /** The confirmation's id: it is closed (as if cancelled) once the request is settled or claimed elsewhere */
   dialogId: string
+  /** 2c-2b: the worktree is on this worker (the question says whose main checkout) */
+  server?: { id: string; name: string }
   /** False once the request ended or another window claimed it (this window's answer no longer counts) */
   stillAsked(): boolean
   /**
@@ -163,6 +165,7 @@ export function followPromoteRequests(deps: PromoteRequestDeps): PromoteFollower
       requestId: id,
       from: event.from,
       dialogId: promoteDialogId(id),
+      ...(event.server ? { server: event.server } : {}),
       stillAsked: () => !ended() || claimedHere.has(id),
       claim: async ({ silent = false } = {}) => {
         if (claimedHere.has(id)) return true

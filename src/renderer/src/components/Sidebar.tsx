@@ -621,7 +621,7 @@ export function Sidebar({ worktrees, onAdd }: Props): React.JSX.Element {
       prefix: m.prefix,
       name: m.name,
       path: info.path,
-      isMain: !!info.isMain,
+      mainTag: mainTagText(info),
       missing: m.missing,
       server: m.server?.title,
       tags: [...(m.tag ? [m.tag] : []), ...m.rowCustomTags],

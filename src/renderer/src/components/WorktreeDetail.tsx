@@ -48,6 +48,7 @@ import { DEFAULT_AGENT_ID } from '../../../shared/plugins/agents.ts'
 import { useAgentCatalog } from '../agents'
 import { AgentGlyph } from './AgentBits'
 import type { GitWorktreeInfo, Repository, StackStatus } from '../../../shared/types'
+import { workerCan } from '../../../shared/workerRows'
 
 interface Props {
   info: GitWorktreeInfo | undefined
@@ -68,15 +69,19 @@ type Panel =
 
 const STACK_POLL_MS = 4000
 
-/** Polls the worktree's docker/stack/stack.sh status on its server; null while `off` or unknown. */
+/**
+ * Polls the worktree's docker/stack/stack.sh status on its server; null while `off` or unknown. While `paused`
+ * (2c-2b: its worker is offline) it isn't asked, and the last status stays.
+ */
 function useStackStatus(
   path: string | undefined,
-  off: boolean
+  off: boolean,
+  paused = false
 ): [StackStatus | null, () => void] {
   const [status, setStatus] = useState<StackStatus | null>(null)
 
   const refresh = useCallback(() => {
-    if (!path || off) return
+    if (!path || off || paused) return
     getBackend()
       .stacks.status({ path })
       .then((next) =>
@@ -85,15 +90,18 @@ function useStackStatus(
       .catch(() => {
         // transient docker/fs error — keep the last status
       })
-  }, [path, off])
+  }, [path, off, paused])
 
   useEffect(() => {
     setStatus(null)
-    if (!path || off) return undefined
+  }, [path, off])
+
+  useEffect(() => {
+    if (!path || off || paused) return undefined
     refresh()
     const interval = setInterval(refresh, STACK_POLL_MS)
     return () => clearInterval(interval)
-  }, [path, off, refresh])
+  }, [path, off, paused, refresh])
 
   return [status, refresh]
 }
@@ -170,8 +178,12 @@ export function WorktreeDetail({
   const cutTitle = offline ? 'Server disconnected' : `Worker server ${info?.worker?.name ?? ''} is offline`
   const canMove = features.moveWorktree && moveTargets(appServers.servers, ownEntry).length > 0 && !onWorker
   const path = info?.path
-  // The stack runs on the server's machine (`features.stacks`, any server that has `stacks`); not on a worker's row.
-  const [stack, refreshStack] = useStackStatus(path, !features.stacks || onWorker)
+  // The stack runs on the server's machine (`features.stacks`, any server that has `stacks`). 2c-2b: a worker's row
+  // runs its stack on the worker, when the worker can (workerStacks); while it is offline the last status stays.
+  const stacksHere = features.stacks && workerCan(project, info?.worker, 'workerStacks')
+  // 2c-2b: Promote and "Promote branch to worktree" on a worker's row need a worker that can (workerPromote)
+  const promoteHere = workerCan(project, info?.worker, 'workerPromote')
+  const [stack, refreshStack] = useStackStatus(path, !stacksHere, workerDown)
   // What the Changes tab compares (5c-2): a server without `review` is asked without a source.
   // Held with the worktree it was picked on, so a new selection never asks for the old source
   // with the new path (the reset below lands a render later).
@@ -336,7 +348,7 @@ export function WorktreeDetail({
   // Notes are keyed to the live branch, so they follow it through promote/demote.
   const noteKey = info.branch ?? instance?.branch ?? instance?.name ?? baseName(info.path)
 
-  const showStack = features.stacks && !onWorker && !!stack?.available
+  const showStack = stacksHere && !!stack?.available
   const server = rowServer(info)
   // The Docker panel acts on the window's server's docker: not on a worker's main checkout (2c-2b)
   const showDocker = features.docker && info.isMain && !onWorker
@@ -421,7 +433,8 @@ export function WorktreeDetail({
           {showStack && (
             <button
               className={`panel-btn ${panel === 'stack' ? 'active' : ''}`}
-              title="This worktree's dev stack (docker/stack/stack.sh)"
+              title={workerDown ? cutTitle : "This worktree's dev stack (docker/stack/stack.sh)"}
+              disabled={workerDown}
               onClick={() => setPanel(panel === 'stack' ? 'sessions' : 'stack')}
             >
               Stack
@@ -852,35 +865,50 @@ export function WorktreeDetail({
               </div>
             )}
             {/* 5e: worktree.promote and worktree.demote, each one request on the server. */}
-            {features.promote && info.branch && info.isMain && !onWorker && (
+            {features.promote && info.branch && info.isMain && (
               <div
-                className={`detail-menu-item ${busy || offline ? 'disabled' : ''}`}
+                className={`detail-menu-item ${busy || cut || !promoteHere ? 'disabled' : ''}`}
                 onClick={() => {
-                  if (busy || offline) return
+                  if (busy || cut || !promoteHere) return
                   setMenuOpen(false)
                   void runAction(() => getBackend().worktrees.demote({ ...info, repoId: info.repoId ?? repo.id }))
                 }}
               >
                 <div
                   className="detail-menu-name"
-                  title={`Move ${info.branch} and its uncommitted work to its own worktree; the main checkout returns to the default branch`}
+                  title={
+                    workerDown
+                      ? cutTitle
+                      : promoteHere
+                        ? `Move ${info.branch} and its uncommitted work to its own worktree; ${info.worker ? `${info.worker.name}'s` : 'the'} main checkout returns to the default branch`
+                        : `${info.worker?.name ?? 'The worker'} needs an update to promote`
+                  }
                 >
                   Promote branch to worktree…
                 </div>
               </div>
             )}
-            {features.promote && info.branch && !info.isMain && !onWorker && (
+            {features.promote && info.branch && !info.isMain && (
               <div
-                className={`detail-menu-item ${busy || offline ? 'disabled' : ''}`}
+                className={`detail-menu-item ${busy || cut || !promoteHere ? 'disabled' : ''}`}
                 onClick={() => {
-                  if (busy || offline) return
+                  if (busy || cut || !promoteHere) return
                   setMenuOpen(false)
                   void runAction(async () => {
                     await getBackend().worktrees.promote(info, instance)
                   })
                 }}
               >
-                <div className="detail-menu-name" title={`Check out ${info.branch} in the main checkout, with its uncommitted work and sessions`}>
+                <div
+                  className="detail-menu-name"
+                  title={
+                    workerDown
+                      ? cutTitle
+                      : promoteHere
+                        ? `Check out ${info.branch} in ${info.worker ? `${info.worker.name}'s` : 'the'} main checkout, with its uncommitted work and sessions`
+                        : `${info.worker?.name ?? 'The worker'} needs an update to promote`
+                  }
+                >
                   Promote to primary…
                 </div>
               </div>
@@ -1164,6 +1192,7 @@ export function WorktreeDetail({
               worktreePath={info.path}
               status={stack}
               onChanged={refreshStack}
+              server={info.worker}
             />
           )}
         </div>

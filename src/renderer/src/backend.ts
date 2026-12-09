@@ -212,8 +212,11 @@ export interface WindowBackend {
     down(loc: WorktreeLocator): Promise<number>
     destroy(loc: WorktreeLocator): Promise<number>
     log(loc: WorktreeLocator, fileId: number, offset: number): Promise<StackLogChunk>
-    /** The project's starting and running dev stacks and its limit (feature `stackLimit`) */
-    usage(): Promise<StackUsage>
+    /**
+     * The project's starting and running dev stacks and its limit (feature `stackLimit`).
+     * 2c-2b: `server`, a worker id: that worker's stacks against the project's limit
+     */
+    usage(server?: string): Promise<StackUsage>
   }
   /** A worktree's Claude Code skills and commands, and the server user's (feature `skills`) */
   readonly skills: {

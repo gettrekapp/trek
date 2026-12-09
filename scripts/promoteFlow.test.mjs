@@ -242,3 +242,20 @@ test('followPromoteRequests: a refresh the server no longer accepts is logged; h
   assert.match(f.out.logs[0], /promote\.claim \(refresh\) for a was not accepted/)
   assert.ok(!f.out.claims.includes('b'))
 })
+
+test("2c-2b: the promote question names the worker's main checkout; home's says nothing new", () => {
+  const worker = promotePrompt(plan({ mainPath: '/k/r' }), { serverName: 'Server B' })
+  assert.match(worker.message + worker.detail, /checked out in Server B's main checkout at \/k\/r/)
+  const home = promotePrompt(plan())
+  assert.doesNotMatch(home.message + home.detail, /Server B|'s main checkout/)
+  assert.match(home.message + home.detail, /checked out in the main checkout at \/r/)
+})
+
+test("2c-2b: a promote request for a worker row carries its worker to the window's promote", async () => {
+  const seen = []
+  const f = follow({ run: async (event, asked) => { seen.push(asked.server); await asked.answer({ outcome: 'declined' }) } })
+  f.on.request[0]({ projectId: 'p', requestId: 'r', worktreeId: 'kw', branch: 'b', server: { id: 'w1', name: 'Server B' } })
+  f.ask('h')
+  await drain()
+  assert.deepEqual(seen, [{ id: 'w1', name: 'Server B' }, undefined])
+})

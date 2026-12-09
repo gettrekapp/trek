@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { loadLabel, workerStateText, serverChoices, pickedServer, createTarget, rowServer, isWorkerRefusal, sessionReachable, workerCandidates, WORKER_REFUSAL_TEXT } from '../src/renderer/src/v2/workers.ts'
 import { sameServerUrl } from '../src/shared/appServerRules.ts'
 import { errorText } from '../src/renderer/src/v2/errors.ts'
-import { mainTagText } from '../src/shared/workerRows.ts'
+import { mainTagText, workerCan } from '../src/shared/workerRows.ts'
 
 const load = (runningAgents, loadavg1, cpus = 8) => ({ runningAgents, loadavg1, cpus })
 
@@ -214,4 +214,11 @@ test("2c-2b: the sidebar's tag: primary on home's main, 'main checkout · <name>
   assert.equal(mainTagText({ path: '/r', isMain: true }), 'primary')
   assert.equal(mainTagText({ path: '/b', isMain: true, worker: { id: 'w1', name: 'Server B' } }), 'main checkout · Server B')
   assert.equal(mainTagText({ path: '/b-x', isMain: false, worker: { id: 'w1', name: 'Server B' } }), null)
+})
+
+test('2c-2b: a worker row offers its stack panel and Promote only when its worker can', () => {
+  const project = { workerStatus: { w1: { state: 'connected', capabilities: ['workerStacks', 'workerPromote'] }, w2: { state: 'connected' } } }
+  assert.equal(workerCan(project, { id: 'w1' }, 'workerStacks'), true)
+  assert.equal(workerCan(project, { id: 'w2' }, 'workerPromote'), false, 'an older worker: the item is disabled with "needs an update"')
+  assert.equal(workerCan(project, undefined, 'workerStacks'), true, "home's rows always")
 })

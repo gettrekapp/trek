@@ -11,6 +11,8 @@ interface Props {
   status: StackStatus
   /** Re-read the stack status right away (after start/stop) */
   onChanged: () => void
+  /** 2c-2b: the row's worker; its stack runs on that worker's machine and counts against its own slots */
+  server?: { id: string; name: string }
 }
 
 const LOG_POLL_MS = 1000
@@ -18,7 +20,7 @@ const MAX_LOG = 200_000
 const USAGE_POLL_MS = 10_000
 
 /** The Stack tab: start/stop the worktree's docker/stack/stack.sh dev stack, on its server's machine. */
-export function StackPanel({ visible, worktreePath, status, onChanged }: Props): React.JSX.Element {
+export function StackPanel({ visible, worktreePath, status, onChanged, server }: Props): React.JSX.Element {
   const [starter, setStarter] = useState(false)
   const [pending, setPending] = useState<'start' | 'stop' | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -61,14 +63,15 @@ export function StackPanel({ visible, worktreePath, status, onChanged }: Props):
     }
   }, [visible, worktreePath])
 
-  // The project's running stacks against its limit: read when the tab shows, when the status changes
-  // (a start or stop) and every 10 s. A failed read keeps the last value.
+  // The project's running stacks against its limit (on a worker row: that worker's): read when the tab shows,
+  // when the status changes (a start or stop) and every 10 s. A failed read keeps the last value.
+  const serverId = server?.id
   useEffect(() => {
     if (!visible || !stackLimitOn) return undefined
     let disposed = false
     const read = async (): Promise<void> => {
       try {
-        const next = await getBackend().stacks.usage()
+        const next = await getBackend().stacks.usage(serverId)
         if (!disposed) setUsage(next)
       } catch {
         // keep the last value; the next read retries
@@ -80,7 +83,7 @@ export function StackPanel({ visible, worktreePath, status, onChanged }: Props):
       disposed = true
       clearInterval(interval)
     }
-  }, [visible, stackLimitOn, status])
+  }, [visible, stackLimitOn, status, serverId])
 
   useEffect(() => {
     const el = logRef.current
@@ -133,7 +136,7 @@ export function StackPanel({ visible, worktreePath, status, onChanged }: Props):
               {status.containers > 0 &&
                 ` · ${status.containers} container${status.containers === 1 ? '' : 's'}`}
               {status.port ? ` · ports ${status.port}–${status.port + 5}` : ''}
-              {usage && usage.max !== null && ` · ${stackUsageText(usage)} in this project`}
+              {usage && usage.max !== null && ` · ${stackUsageText(usage)} ${server ? `on ${server.name}` : 'in this project'}`}
             </span>
           </div>
           <div className="docker-actions">
@@ -166,7 +169,7 @@ export function StackPanel({ visible, worktreePath, status, onChanged }: Props):
         {error && <div className="error">{error}</div>}
         {!active && usage && !stackSlotFree(usage) && (
           <p className="muted">
-            The project is at its dev stack limit: workflows wait and agents can&apos;t start one. Starting it here goes
+            {server ? `${server.name} is` : 'The project is'} at its dev stack limit: workflows wait and agents can&apos;t start one. Starting it here goes
             over the limit.
           </p>
         )}
@@ -177,6 +180,7 @@ export function StackPanel({ visible, worktreePath, status, onChanged }: Props):
                 {u.label} {u.url.replace('http://', '')}
               </a>
             ))}
+            {server && <span className="muted">opens on {server.name}</span>}
             <span className="muted">Logins admin / bill · password sample123</span>
           </div>
         )}
