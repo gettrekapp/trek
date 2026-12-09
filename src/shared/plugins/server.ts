@@ -285,6 +285,7 @@ export type PluginPtyEnd = { exitCode: number } | { killed: true }
  * activity event or agent sees them. A client attaches with the ptyId through pty.attach.
  * Core kills them when their worktree unloads, their repository or project goes, the Global directory
  * changes, or the plugin is turned off in the project. `onEnd` is then called with `{ killed: true }`.
+ * Server shutdown kills them too but calls no onEnd.
  */
 export interface PluginTerminals {
   /** Starts one; returns its ptyId. Throws as session.start would (CAPACITY, IN_USE, PATH_DENIED, NOT_FOUND, BAD_REQUEST); BAD_REQUEST where the plugin is off. Loads an unloaded worktree first. */

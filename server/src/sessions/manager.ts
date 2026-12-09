@@ -142,6 +142,13 @@ interface FolderLoop {
   job: ScheduledJob
 }
 
+/** Where a pty runs, as forget matches it: a session's or a plugin's */
+interface PtyPlace {
+  projectId: string
+  /** Unset for a Global one */
+  repoId?: string
+}
+
 interface Owner {
   projectId: string
   sessionId: string
@@ -813,17 +820,22 @@ export class SessionManager {
    */
   spawnPluginPty(pluginId: string, projectId: string, start: PluginPtyStart, onEnd: (end: PluginPtyEnd) => void): string {
     this.assertRunning()
+    const { cols, rows } = requireSize(start)
+    checkPluginCommand(start)
     this.assertCapacity()
     const project = this.deps.projects.require(projectId)
     let cwd: string
     let repoId: string | undefined
     if (start.worktreeId === null) {
+      // As a Global session: the first repository's main worktree, held to usableWorktree's rules
       cwd = this.globalCwd(project)
+      findRegistered(this.deps.store.config.repos, project.repositories[0]!.path)
       this.deps.store.guard.check(cwd)
       if (this.blocked.has(real(cwd))) throw codedError('IN_USE', `${cwd} is being removed`)
     } else {
       const worktree = this.usableWorktree(project, start.worktreeId)
       repoId = findWorktree(project, worktree.id).repo.id
+      // A spawn that throws after this leaves the worktree loaded, as session.start does
       if (!worktree.loaded) {
         this.loadWorktree({ projectId, worktreeId: worktree.id })
         // Loading resumed the worktree's sessions, which may have taken the last slots
@@ -836,9 +848,9 @@ export class SessionManager {
       file: start.file,
       args: start.args,
       cwd,
-      env: plainShellEnv(process.env, start.env ?? {}),
-      cols: start.cols,
-      rows: start.rows,
+      env: plainShellEnv(process.env, start.env ?? {}, this.deps.platform ?? process.platform),
+      cols,
+      rows,
       replaceEnv: true
     })
     this.pluginPtys.set(ptyId, { pluginId, projectId, repoId, worktreeId: start.worktreeId, onEnd })
@@ -908,8 +920,11 @@ export class SessionManager {
     if (this.terminals.count() >= max) throw codedError('CAPACITY', `the server is running its maximum of ${max} sessions`)
   }
 
-  /** Works from the manager's own maps, not the records, so it can run after the records are gone. */
-  private forget(match: (o: Owner) => boolean): void {
+  /**
+   * Works from the manager's own maps, not the records, so it can run after the records are gone. `match` sees only
+   * where a pty runs (project, repository; no repoId for Global), so it picks sessions and plugin ptys alike.
+   */
+  private forget(match: (o: PtyPlace) => boolean): void {
     for (const entry of [...this.pending.values()]) {
       if (match(entry)) this.stopDiscovery(entry.sessionId)
     }
@@ -919,8 +934,7 @@ export class SessionManager {
       this.dropActivity(owner.sessionId)
       if (this.terminals.has(ptyId)) this.terminals.kill(ptyId)
     }
-    // Plugin ptys as an owner would match: forgetProject by project, forgetRepo by repository, forgetGlobal (no repoId) the Global ones
-    this.killPluginPtys((p) => match({ projectId: p.projectId, sessionId: '', repoId: p.repoId }))
+    this.killPluginPtys(match)
   }
 
   /**
@@ -1528,6 +1542,15 @@ export class SessionManager {
     } finally {
       if (current()) this.scheduleLoop(folder)
     }
+  }
+}
+
+/** A plugin pty's file, args and env (BAD_REQUEST otherwise): a plugin's input is checked as a client's is */
+function checkPluginCommand(start: PluginPtyStart): void {
+  if (typeof start.file !== 'string' || start.file.length === 0) throw bad('file must be a non-empty string')
+  if (!Array.isArray(start.args) || !start.args.every((a) => typeof a === 'string')) throw bad('args must be an array of strings')
+  if (start.env !== undefined) {
+    if (!isRecord(start.env) || !Object.values(start.env).every((v) => typeof v === 'string')) throw bad('env must map names to strings')
   }
 }
 
