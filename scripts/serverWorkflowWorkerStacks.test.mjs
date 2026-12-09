@@ -41,7 +41,7 @@ const until = async (fn, what) => {
  * Home's saved project: main1 (home's main checkout), wt1, wt2. The view adds the worker's rows: kmain (its main
  * checkout), kw, kw2. Stacks and main checkouts are faked per server: `m.state` by worktree, `m.mainOn` by server
  */
-function setup(workflows, { max = 1, workerMain = true, homeRows = [], workerRows: moreWorkerRows = [], workerRepoPath = '/mac/app' } = {}) {
+function setup(workflows, { max = 1, workerMain = true, homeRows = [], workerRows: moreWorkerRows = [], workerRepoPath = '/mac/app', workerMainPath = '/mac/app' } = {}) {
   const hub = new TopicHub()
   const project = {
     id: 'p1', name: 'Demo', globalSessions: [], workflows, settings: { maxRunningStacks: max },
@@ -51,7 +51,7 @@ function setup(workflows, { max = 1, workerMain = true, homeRows = [], workerRow
   // rows: false, connected but no snapshot yet (home just restarted): none of its rows are in the view
   const worker = { offline: false, gone: false, rows: true }
   const m = { state: {}, calls: [], mainOn: { home: 'main', wk1: 'main' }, demotes: [], usageServers: [] }
-  const workerRows = () => [...(workerMain ? [row('kmain', m.mainOn.wk1, { path: '/mac/app', isMain: true })] : []), row('kw', 'feat/mac'), row('kw2', 'feat/mac2'), ...moreWorkerRows]
+  const workerRows = () => [...(workerMain ? [row('kmain', m.mainOn.wk1, { path: workerMainPath, isMain: true })] : []), row('kw', 'feat/mac'), row('kw2', 'feat/mac2'), ...moreWorkerRows]
     .map((w) => ({ ...w, server: MAC, serverRepoPath: workerRepoPath, ...(worker.offline ? { serverOffline: true } : {}) }))
   const view = (id) => {
     const p = structuredClone(projects.require(id))
@@ -694,12 +694,14 @@ test('R: after a home restart, a queue wait on a worker that is gone fails as de
   }
 })
 
-test("Promote on a worker row whose worker's clone is at home's clone path says so (home can't show that main checkout)", async () => {
-  // The worker's rows carry its clone's path: here the same as home's (a second Mac with the same folder layout), so the
-  // overlay left its main checkout row out
-  const s = setup([HOLD_MAIN()], { workerMain: false, workerRepoPath: '/repo' })
-  const run = await s.engine.settled('p1', s.start('kw'))
-  assert.deepEqual([run.status, run.error], ['failed', "promote: mac-mini's main checkout is at the same path as home's clone (/repo), so home can't show it"])
+test("Promote on a worker row whose worker's clone is at home's clone path promotes on the worker's main checkout", async () => {
+  // A second Mac with the same folder layout: the worker's main checkout row is at /repo, as home's is
+  const s = setup([HOLD_MAIN()], { workerRepoPath: '/repo', workerMainPath: '/repo' })
+  const run = s.start('kw')
+  await until(() => s.onAsk(run), 'promoted, on its ask')
+  assert.equal(s.m.mainOn.wk1, 'feat/mac')
+  assert.equal(s.m.mainOn.home, 'main', "home's main checkout untouched")
+  assert.deepEqual(s.run(run).primary.mainWorktreeId, 'kmain')
 })
 
 test("a brand-new Start stack doesn't adopt a stack whose left stop is being done; it starts it again after", async () => {

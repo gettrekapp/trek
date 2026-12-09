@@ -968,14 +968,7 @@ const promoteStep: NodeHandler = {
     const problem = ctx.woken ? undefined : workerProblem(ctx.env, ctx.project.id, server)
     if (problem) throw new StepError(problem)
     const main = mainCheckoutOf(found.repo.worktrees, server?.id)
-    if (!main) {
-      // 2c-2b: a worker clone at home's clone path (a second Mac with the same folder layout): the overlay leaves its main
-      // checkout row out, since clients key rows by path (PROTOCOL.md Known gaps)
-      if (server && found.worktree.serverRepoPath === found.repo.path) {
-        throw new StepError(`${server.name}'s main checkout is at the same path as home's clone (${found.repo.path}), so home can't show it`)
-      }
-      throw new StepError(server ? `${server.name}'s main checkout is missing` : "the repository's main checkout is missing")
-    }
+    if (!main) throw new StepError(server ? `${server.name}'s main checkout is missing` : "the repository's main checkout is missing")
     const repositoryId = found.repo.id
     const at = server ? { server } : {}
     // Its place in line is the step's own start, so recovery can rebuild the wait from the step record

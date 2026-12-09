@@ -37,7 +37,7 @@ function overlayRow(w: Worktree, view: WorkerView, repoPath: string): Worktree {
     ...w,
     sessions: w.sessions.map((s) => overlaySession(s, view.index, view.offline)),
     server: { id: view.workerId, name: view.name },
-    // 2c-2a: the worker's clone, for [repo_path] (worker main checkouts are not in the view)
+    // 2c-2a: the worker's clone, for [repo_path]; it may be the same path as home's clone
     serverRepoPath: repoPath,
     ...(view.offline ? { serverOffline: true } : {})
   }
@@ -62,19 +62,6 @@ function homeIds(project: Project): Set<string> {
     }
   }
   return ids
-}
-
-/**
- * Home's repository and worktree paths: a worker row on one is left out (clients key rows by path,
- * so two rows on one path would be confused).
- */
-function homePaths(project: Project): Set<string> {
-  const paths = new Set<string>()
-  for (const r of project.repositories) {
-    paths.add(r.path)
-    for (const w of r.worktrees) paths.add(w.path)
-  }
-  return paths
 }
 
 export interface WorktreeOwner {
@@ -106,12 +93,11 @@ export function composeWithIndex(project: Project, views: readonly WorkerView[],
   const index: OwnershipIndex = { worktrees: new Map(), sessions: new Map() }
   if (!project.workers || project.workers.length === 0) return { project, index }
   const taken = homeIds(project)
-  const takenPaths = homePaths(project)
-  /** Worker row ids and paths already shown, first worker wins */
+  /** Worker row ids already shown, first worker wins */
   const shown = new Set<string>()
-  const shownPaths = new Set<string>()
   /** Session ids two workers report */
   const ambiguous = new Set<string>()
+  // Rows go by id (clients too, since the same-path follow-up): a worker row may share a path with home's or another's
   const keep = (w: Worktree, v: WorkerView): boolean => {
     const clash = taken.has(w.id)
       ? `worktree ${w.id} has the id of one of home's`
@@ -119,17 +105,12 @@ export function composeWithIndex(project: Project, views: readonly WorkerView[],
         ? `a session of worktree ${w.id} has the id of one of home's`
         : shown.has(w.id)
           ? `worktree ${w.id} is another worker's id too`
-          : takenPaths.has(w.path)
-            ? `worktree ${w.id} is at ${w.path}, one of home's paths`
-            : shownPaths.has(w.path)
-              ? `worktree ${w.id} is at ${w.path}, another worker's row's path`
-              : null
+          : null
     if (clash) {
       warnOnce(`${v.workerId}:${w.id}`, `worker ${v.name}: ${clash}; its row is left out`)
       return false
     }
     shown.add(w.id)
-    shownPaths.add(w.path)
     return true
   }
   const own = (w: Worktree, v: WorkerView, repoId: string, homeRepoId: string): void => {

@@ -130,7 +130,7 @@ test("composeProject drops a worker row whose id, or a session id in it, is one 
   assert.equal(idx.sessions.has('hg'), false, "nor one with a home Global session's id")
 })
 
-test("composeProject drops a worker row whose path is one of home's worktree or repository paths, or another worker row's", () => {
+test("composeProject keeps worker rows at home's worktree or repository paths, or at another worker row's: rows go by id", () => {
   const h = home()
   const k1 = workerProject()
   k1.repositories[0].worktrees.push(wt('k1h', 'same-as-home', { path: '/w/feat-a' }), wt('k1r', 'same-as-repo', { path: '/h/r' }), wt('k1s', 'shared', { path: '/shared' }))
@@ -141,8 +141,10 @@ test("composeProject drops a worker row whose path is one of home's worktree or 
     { workerId: 'k1', name: 'Box', index: 1, project: k1, offline: false, repoMap: { hr: 'wr' }, status: { state: 'connected' } },
     { workerId: 'k2', name: 'Two', index: 2, project: k2, offline: false, repoMap: { hr: 'wr' }, status: { state: 'connected' } }
   ]
-  const rows = composeProject(h, views, undefined, undefined).repositories[0].worktrees
-  assert.deepEqual(rows.map((r) => `${r.id}@${r.server?.id ?? 'home'}`), ['hmain@home', 'h1@home', 'kmain@k1', 'k1w@k1', 'k1s@k1', 'k2w@k2'])
+  const { project, index } = composeWithIndex(h, views, undefined, undefined)
+  const rows = project.repositories[0].worktrees
+  assert.deepEqual(rows.map((r) => `${r.id}@${r.server?.id ?? 'home'}`), ['hmain@home', 'h1@home', 'kmain@k1', 'k1w@k1', 'k1h@k1', 'k1r@k1', 'k1s@k1', 'k2s@k2', 'k2w@k2'])
+  assert.deepEqual(['k1h', 'k1r', 'k1s', 'k2s'].map((id) => index.worktrees.get(id)?.workerId), ['k1', 'k1', 'k1', 'k2'])
 })
 
 test('a session id two workers both report is in the index for neither', () => {
@@ -198,15 +200,21 @@ test("2c-2b: a worker's main checkout is a row of its own: server, serverRepoPat
   assert.equal(rows.find((w) => w.id === 'hmain').path, '/w/main')
 })
 
-test("2c-2b: a worker whose clone is at home's clone path: its main checkout row is left out, its other rows show with that serverRepoPath", () => {
-  // A second Mac with the same user name and folder layout: clients key rows by path (the desktop's worktreeByPath,
-  // selection, order keys), so the worker's main checkout can't share home's path. Its Promote step says why (nodes.ts)
+test("same path: a worker whose clone is at home's clone path shows its main checkout and its rows, all indexed", () => {
+  // A second Mac with the same user name and folder layout
   const k = workerProject()
   k.repositories[0].path = '/h/r'
   k.repositories[0].worktrees[0].path = '/h/r'
+  k.repositories[0].worktrees[1].path = '/w/feat-a' // the same path as home's h1
   const { project, index } = composeWithIndex(home(), [{ workerId: 'k1', name: 'Box', index: 1, project: k, offline: false, repoMap: { hr: 'wr' }, status: { state: 'connected' } }], undefined, undefined)
   const rows = project.repositories[0].worktrees
-  assert.deepEqual(rows.map((w) => `${w.id}@${w.server?.id ?? 'home'}`), ['hmain@home', 'h1@home', 'k1w@k1'])
-  assert.equal(rows.find((w) => w.id === 'k1w').serverRepoPath, '/h/r', 'what the Promote step compares with home\'s clone path')
-  assert.equal(index.worktrees.has('kmain'), false)
+  assert.deepEqual(rows.map((w) => `${w.id}@${w.server?.id ?? 'home'}:${w.path}`), ['hmain@home:/w/main', 'h1@home:/w/feat-a', 'kmain@k1:/h/r', 'k1w@k1:/w/feat-a'])
+  assert.equal(rows.find((w) => w.id === 'kmain').serverRepoPath, '/h/r')
+  assert.deepEqual(index.worktrees.get('kmain'), { workerId: 'k1', repoId: 'wr', homeRepoId: 'hr' })
+  assert.equal(index.worktrees.get('k1w')?.workerId, 'k1')
+  // Id clashes are still refused
+  const clash = workerProject()
+  clash.repositories[0].worktrees[1].id = 'h1'
+  const again = composeWithIndex(home(), [{ workerId: 'k1', name: 'Box', index: 1, project: clash, offline: false, repoMap: { hr: 'wr' }, status: { state: 'connected' } }], undefined, undefined)
+  assert.deepEqual(again.project.repositories[0].worktrees.map((w) => `${w.id}@${w.server?.id ?? 'home'}`), ['hmain@home', 'h1@home', 'kmain@k1'])
 })
