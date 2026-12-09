@@ -264,6 +264,7 @@ export function Sidebar({ worktrees, onAdd }: Props): React.JSX.Element {
   const query = filter.trim().toLowerCase()
   const tags = project.worktreeTags ?? []
   const customTags = project.customTags ?? []
+  const customTagIds = customTags.map((t) => t.id)
   // Filters on since-deleted tags are dropped.
   const tagFilter = cleanTagFilter(tagFilterValue, [...tags, ...customTags])
   const filterLabel = tagFilterLabel(tagFilter, [...tags, ...customTags])
@@ -303,17 +304,17 @@ export function Sidebar({ worktrees, onAdd }: Props): React.JSX.Element {
     .filter((w) => {
       if (tagFilter.length === 0) return true
       const custom = (w.branch && repoOfInfo(project, w).branchCustomTags?.[w.branch]) || []
-      if (matchesTagFilter(tagFilter, tagOf(w), custom)) return true
+      if (matchesTagFilter(tagFilter, tagOf(w), custom, customTagIds)) return true
       // A search still finds a row the tag filter hides: it shows greyed out, and still selects.
       if (!query) return false
       tagHidden.add(worktreeKey(w))
       return true
     })
 
-  // A click cycles a tag: not picked → included (✓) → excluded (✕) → not picked. A custom tag
-  // (excludeOnly) only toggles not picked ↔ excluded.
-  const cycleTagFilter = (id: string, excludeOnly: boolean): void => setTagFilter(cycledTagFilter(tagFilter, id, excludeOnly))
-  const tagFilterItem = (id: string, label: React.ReactNode, excludeOnly = false): React.JSX.Element => {
+  // A click cycles a tag: not picked → included (✓) → excluded (✕) → not picked. An included
+  // custom tag is required; included workflow tags (and Untagged) are alternatives.
+  const cycleTagFilter = (id: string): void => setTagFilter(cycledTagFilter(tagFilter, id))
+  const tagFilterItem = (id: string, label: React.ReactNode): React.JSX.Element => {
     const mode = tagFilterMode(tagFilter, id)
     return (
       <div
@@ -324,11 +325,9 @@ export function Sidebar({ worktrees, onAdd }: Props): React.JSX.Element {
             ? 'Included — click to exclude'
             : mode === 'exclude'
               ? 'Excluded — click to clear'
-              : excludeOnly
-                ? 'Click to exclude'
-                : 'Click to include; click again to exclude'
+              : 'Click to include; click again to exclude'
         }
-        onClick={() => cycleTagFilter(id, excludeOnly)}
+        onClick={() => cycleTagFilter(id)}
       >
         {label}
         {mode === 'include' && <span className="tag-check">✓</span>}
@@ -897,8 +896,7 @@ export function Sidebar({ worktrees, onAdd }: Props): React.JSX.Element {
                     <>
                       <span className="tag-dot" style={{ color: t.color }} />
                       {t.name}
-                    </>,
-                    true
+                    </>
                   )
                 )}
                 <div className="detail-menu-divider" />

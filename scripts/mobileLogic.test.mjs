@@ -3205,6 +3205,33 @@ test('tag filter: a worktree matches any included tag and no excluded one', () =
   assert.equal(matchesTagFilter(settings, repo, wt('c'), [...inc(UNTAGGED), ...exc('fe')]), true)
 })
 
+test('tag filter: an included custom tag is required, included workflow tags are alternatives', () => {
+  const settings = {
+    worktreeTags: [{ id: 'wip', name: 'WIP', color: '#111' }, { id: 'rev', name: 'Review', color: '#333' }],
+    customTags: [{ id: 'fe', name: 'frontend', color: '#222' }, { id: 'be', name: 'backend', color: '#444' }]
+  }
+  const repo = {
+    branchData: {
+      a: { tag: 'wip', customTags: ['fe'] },
+      b: { tag: 'rev', customTags: ['fe', 'be'] },
+      c: { tag: 'wip' },
+      d: { customTags: ['be'] }
+    }
+  }
+  const wt = (branch) => ({ branch })
+  const inc = (...ids) => ids.map((id) => ({ id, mode: 'include' }))
+  const exc = (...ids) => ids.map((id) => ({ id, mode: 'exclude' }))
+  assert.equal(matchesTagFilter(settings, repo, wt('a'), inc('fe', 'be')), false, 'needs both custom tags')
+  assert.equal(matchesTagFilter(settings, repo, wt('b'), inc('fe', 'be')), true)
+  assert.equal(matchesTagFilter(settings, repo, wt('c'), inc('wip', 'fe')), false, 'a workflow tag does not stand in for a required custom tag')
+  assert.equal(matchesTagFilter(settings, repo, wt('a'), inc('wip', 'fe')), true)
+  assert.equal(matchesTagFilter(settings, repo, wt('b'), inc('wip', 'rev', 'fe')), true, 'any workflow tag, every custom tag')
+  assert.equal(matchesTagFilter(settings, repo, wt('d'), inc('wip', 'rev', 'be')), false, 'still needs one of the workflow tags')
+  assert.equal(matchesTagFilter(settings, repo, wt('d'), inc(UNTAGGED, 'be')), true)
+  assert.equal(matchesTagFilter(settings, repo, wt('b'), [...inc('fe'), ...exc('be')]), false, 'excluded wins')
+  assert.equal(matchesTagFilter(settings, repo, wt('a'), [...inc('fe'), ...exc('be')]), true)
+})
+
 test('tag filter: ids of deleted tags drop out, a tap cycles none → include → exclude → none, and the label', () => {
   const settings = {
     worktreeTags: [{ id: 'wip', name: 'WIP', color: '#111' }],
@@ -3215,9 +3242,6 @@ test('tag filter: ids of deleted tags drop out, a tap cycles none → include �
   assert.deepEqual(cycledTagFilter([e('wip')], 'fe'), [e('wip'), e('fe')], 'none → include')
   assert.deepEqual(cycledTagFilter([e('wip'), e('fe')], 'wip'), [e('wip', 'exclude'), e('fe')], 'include → exclude, in place')
   assert.deepEqual(cycledTagFilter([e('wip', 'exclude'), e('fe')], 'wip'), [e('fe')], 'exclude → none')
-  assert.deepEqual(cycledTagFilter([e('wip')], 'c1', true), [e('wip'), e('c1', 'exclude')], 'exclude-only: none → exclude')
-  assert.deepEqual(cycledTagFilter([e('c1', 'exclude'), e('wip')], 'c1', true), [e('wip')], 'exclude-only: exclude → none')
-  assert.deepEqual(cycledTagFilter([e('c1')], 'c1', true), [], 'exclude-only: an old include clears')
   assert.equal(tagFilterMode([e('wip', 'exclude')], 'wip'), 'exclude')
   assert.equal(tagFilterMode([e('wip')], 'fe'), undefined)
   assert.deepEqual(tagFilterLabel(settings, []), { text: 'Tag: All', colors: [] })
