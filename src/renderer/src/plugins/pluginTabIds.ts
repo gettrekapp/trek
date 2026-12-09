@@ -65,6 +65,20 @@ export function withPluginTab(map: Readonly<Record<string, string>>, rowId: stri
   return id === null ? rest : { ...rest, [rowId]: id }
 }
 
+/**
+ * The store's `pluginTab` after the user closed plugin tab `closedId` in row `rowId`: the row's choice goes at
+ * once when it was that tab (its session shows and counts as in view now, not after the grace); else unchanged.
+ */
+export function withPluginTabClosed(map: Readonly<Record<string, string>>, rowId: string, closedId: string): Record<string, string> {
+  return Object.hasOwn(map, rowId) && map[rowId] === closedId ? withPluginTab(map, rowId, null) : (map as Record<string, string>)
+}
+
+/** A row's plugin tab ids as one string, stable across renders while they don't change (a memo or effect key) */
+export const pluginTabIdsKey = (ids: readonly string[]): string => ids.join('\u0000')
+
+/** pluginTabIdsKey's ids back */
+export const pluginTabIdsFromKey = (key: string): string[] => (key === '' ? [] : key.split('\u0000'))
+
 /** A plugin tab id's plugin and key (plugin ids hold no ':', keys may); null for one that isn't */
 export function splitPluginTabId(id: string): { pluginId: string; key: string } | null {
   const at = id.indexOf(':')

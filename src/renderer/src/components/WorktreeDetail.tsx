@@ -978,6 +978,7 @@ export function WorktreeDetail({
         )}
         {instance && (
           <PluginTabButtons
+            rowId={rowId}
             tabs={pluginTabs}
             shownId={panel === 'sessions' ? shownPluginTab : null}
             offline={offline}

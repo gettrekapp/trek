@@ -8,10 +8,13 @@ import {
   collectPluginTabs,
   forgetRowPluginTabs,
   pluginTabId,
+  pluginTabIdsFromKey,
+  pluginTabIdsKey,
   setRowPluginTabs,
   shownPluginTabId,
   splitPluginTabId,
   staleChoice,
+  withPluginTabClosed,
   type CollectedPluginTab
 } from './pluginTabIds.ts'
 
@@ -84,26 +87,35 @@ export function useShownPluginTab(rowId: string | null, place: PluginTabPlace, t
     const timer = setTimeout(bump, verdict.recheckInMs)
     return () => clearTimeout(timer)
   }, [rowId, chosen, listed, paused, recheck])
-  const ids = useMemo(() => tabs.map((t) => t.id), [tabs])
+  // `tabs` is a new array each render: key on the ids themselves, so the row is published only when they change.
+  const idsKey = pluginTabIdsKey(tabs.map((t) => t.id))
   useEffect(() => {
     if (rowId === null) return
-    setRowPluginTabs(rowId, ids, shown)
+    setRowPluginTabs(rowId, pluginTabIdsFromKey(idsKey), shown)
     return () => forgetRowPluginTabs(rowId)
-  }, [rowId, ids, shown])
+  }, [rowId, idsKey, shown])
   return shown
 }
 
+/** The user closed plugin tab `id` in row `rowId`: when the row showed it, its session shows and counts as in view at once */
+function clearClosedChoice(rowId: string | null, id: string): void {
+  if (rowId === null) return
+  useAppStore.setState((state) => ({ pluginTab: withPluginTabClosed(state.pluginTab, rowId, id) }))
+}
+
 /**
- * Closes a plugin tab by its id, outside React (⌘W on a row whose plugin tab is shown). False when no
- * active plugin owns it: nothing happens then, the row's session is never closed in its place.
+ * Closes a plugin tab by its id, outside React (⌘W on a row whose plugin tab is shown), and drops it as row
+ * `rowId`'s choice. False when no active plugin owns it: nothing happens then, the row's session is never
+ * closed in its place.
  */
-export function closePluginTab(id: string): boolean {
+export function closePluginTab(id: string, rowId: string | null = null): boolean {
   const parts = splitPluginTabId(id)
   if (!parts) return false
   const entry = activeSlotEntries(pluginEntriesNow(), 'sessionTabs').find((e) => e.plugin.manifest.id === parts.pluginId)
   if (!entry) return false
   try {
     entry.plugin.slots!.sessionTabs!.close(entry.host, parts.key)
+    clearClosedChoice(rowId, id)
   } catch (err) {
     console.error(`[plugin ${parts.pluginId}] its close failed`, err)
   }
@@ -143,6 +155,8 @@ export function usePluginTabMenuItems(place: PluginTabPlace, onOpened: (id: stri
 }
 
 interface ButtonsProps {
+  /** The store's row id (an instance's, or GLOBAL_WORKTREE_ID); null: none */
+  rowId: string | null
   tabs: readonly ShownPluginTab[]
   shownId: string | null
   offline: boolean
@@ -152,7 +166,7 @@ interface ButtonsProps {
 }
 
 /** The plugin tabs' buttons: click selects, double-click renames, × (or a middle click) closes */
-export function PluginTabButtons({ tabs, shownId, offline, tabClass, onSelect }: ButtonsProps): React.JSX.Element {
+export function PluginTabButtons({ rowId, tabs, shownId, offline, tabClass, onSelect }: ButtonsProps): React.JSX.Element {
   const [editing, setEditingState] = useState<string | null>(null)
   const [draft, setDraft] = useState('')
   // The edit in progress, read synchronously: Enter commits and ends it, so the blur that follows (the input
@@ -165,11 +179,13 @@ export function PluginTabButtons({ tabs, shownId, offline, tabClass, onSelect }:
   useEffect(() => {
     if (offline) setEditing(null)
   }, [offline])
-  const call = (t: ShownPluginTab, what: string, run: () => void): void => {
+  const call = (t: ShownPluginTab, what: string, run: () => void): boolean => {
     try {
       run()
+      return true
     } catch (err) {
       console.error(`[plugin ${t.source.plugin.manifest.id}] its ${what} failed`, err)
+      return false
     }
   }
   const commit = (t: ShownPluginTab): void => {
@@ -179,7 +195,7 @@ export function PluginTabButtons({ tabs, shownId, offline, tabClass, onSelect }:
     setEditing(null)
   }
   const close = (t: ShownPluginTab): void => {
-    if (!offline) call(t, 'close', () => t.slot.close(t.source.host, t.tab.key))
+    if (!offline && call(t, 'close', () => t.slot.close(t.source.host, t.tab.key))) clearClosedChoice(rowId, t.id)
   }
   return (
     <>

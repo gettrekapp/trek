@@ -50,7 +50,7 @@ export default function App(): React.JSX.Element {
         if (focusInGlobalPanel()) {
           // A plugin's tab (a shell) shown over the sessions: it closes, never the session under it.
           const plugin = state.globalView !== 'bot' ? rowPluginTabs(GLOBAL_WORKTREE_ID).shown : null
-          if (plugin && closePluginTab(plugin)) return
+          if (plugin && closePluginTab(plugin, GLOBAL_WORKTREE_ID)) return
           // On the Bot tab the active session is hidden, so there is no tab here to close;
           // nor when the active tab is a run tab (the drawer doesn't show those).
           const id = state.globalView !== 'bot' ? state.activeTerminal[GLOBAL_WORKTREE_ID] : undefined
@@ -61,7 +61,7 @@ export default function App(): React.JSX.Element {
           if (id) void getBackend().sessions.close(id)
         } else if (state.activeWorktreeId) {
           const plugin = rowPluginTabs(state.activeWorktreeId).shown
-          if (plugin && closePluginTab(plugin)) return
+          if (plugin && closePluginTab(plugin, state.activeWorktreeId)) return
           const id = state.activeTerminal[state.activeWorktreeId]
           if (id) void getBackend().sessions.close(id)
         }

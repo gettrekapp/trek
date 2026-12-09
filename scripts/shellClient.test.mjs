@@ -3,7 +3,15 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { sessionsInView } from '../src/renderer/src/v2/sessionSelect.ts'
-import { collectPluginTabs, shownPluginTabId, splitPluginTabId, withPluginTab } from '../src/renderer/src/plugins/pluginTabIds.ts'
+import {
+  collectPluginTabs,
+  pluginTabIdsFromKey,
+  pluginTabIdsKey,
+  shownPluginTabId,
+  splitPluginTabId,
+  withPluginTab,
+  withPluginTabClosed
+} from '../src/renderer/src/plugins/pluginTabIds.ts'
 
 const base = {
   serverWindow: { serverEntryId: 'box', projectId: 'p1' },
@@ -292,4 +300,19 @@ test('a rejected start leaves the terminal as it was and rejects', async () => {
   await store.ready()
   await assert.rejects(store.start('a'), /ENOENT/)
   assert.equal(store.get('a').status, 'stopped')
+})
+
+test('withPluginTabClosed: clears the row only when it showed the closed tab', () => {
+  const map = { w: 'shell:a', __global__: 'shell:g' }
+  assert.deepEqual(withPluginTabClosed(map, 'w', 'shell:a'), { __global__: 'shell:g' }, 'the shown tab closed: the session shows at once')
+  assert.equal(withPluginTabClosed(map, 'w', 'shell:b'), map, 'another tab closed: the choice stays, same object')
+  assert.equal(withPluginTabClosed(map, 'x', 'shell:a'), map, 'a row with no choice: unchanged')
+  assert.equal(withPluginTabClosed({}, 'w', 'shell:a').w, undefined)
+})
+
+test('pluginTabIdsKey: equal for equal ids, round-trips, keys may hold ":"', () => {
+  assert.equal(pluginTabIdsKey(['shell:a', 'shell:b']), pluginTabIdsKey(['shell:a', 'shell:b']))
+  assert.notEqual(pluginTabIdsKey(['shell:a', 'shell:b']), pluginTabIdsKey(['shell:b', 'shell:a']))
+  assert.deepEqual(pluginTabIdsFromKey(pluginTabIdsKey([])), [])
+  assert.deepEqual(pluginTabIdsFromKey(pluginTabIdsKey(['shell:a:b', 'x:y'])), ['shell:a:b', 'x:y'])
 })

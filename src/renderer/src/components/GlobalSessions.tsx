@@ -250,6 +250,7 @@ export function GlobalSessions({ readOnly = false }: Props): React.JSX.Element {
             )
           })}
           <PluginTabButtons
+            rowId={GLOBAL_WORKTREE_ID}
             tabs={pluginTabs}
             shownId={view !== 'bot' ? shownPluginTab : null}
             offline={offline}
