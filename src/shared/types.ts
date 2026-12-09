@@ -404,6 +404,8 @@ export interface ProjectFile {
   azureDevOpsBaseUrl?: string
   /** Linear workspace slug (linear.app/<slug>/...) — turns issue identifiers into links (the linear plugin's project setting) */
   linearWorkspace?: string
+  /** The shell a shell terminal runs instead of the server user's default (the shell plugin's project setting) */
+  shellPath?: string
   /** Workflow tags offered for worktrees, in order (undefined = DEFAULT_WORKTREE_TAGS) */
   worktreeTags?: WorktreeTag[]
   /** Custom tags, any number of which can be toggled on per branch */

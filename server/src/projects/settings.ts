@@ -22,9 +22,9 @@ const KIND_TEXT: Record<Kind, string> = {
 /**
  * ProjectSettings keys a built-in plugin owns (plugin system phase 2): declared in its manifest's
  * `projectSettings` and checked by it, not in the table below. The claude plugin's three (plugins
- * A1) keep the names core gave them, so files and the wire are unchanged.
+ * A1) keep the names core gave them, so files and the wire are unchanged. shellPath: the shell plugin's.
  */
-export const PLUGIN_OWNED_SETTINGS = ['azureDevOpsBaseUrl', 'linearWorkspace', 'claudeCommand', 'claudeArgs', 'claudePermissionMode'] as const
+export const PLUGIN_OWNED_SETTINGS = ['azureDevOpsBaseUrl', 'linearWorkspace', 'shellPath', 'claudeCommand', 'claudeArgs', 'claudePermissionMode'] as const
 type PluginOwnedSetting = (typeof PLUGIN_OWNED_SETTINGS)[number]
 
 /** Every core ProjectSettings key; the Record type makes the compiler flag a missing one. */
