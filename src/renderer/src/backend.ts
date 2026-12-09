@@ -413,7 +413,7 @@ export interface WindowBackend {
     welcome(): PluginWelcome | undefined
     /** `timeoutMs`: a long one's (plugins E3) */
     request(method: string, params: Record<string, unknown>, options?: { timeoutMs?: number }): Promise<unknown>
-    /** The server's worktree id of the window's row at `path` (plugins E3); undefined when it lists none there */
+    /** The server's worktree id of the window's row at `path` (plugins E3): home's when several rows share it; undefined when none is there. The window's own code goes by the row's `worktreeId`. */
     worktreeId(path: string): string | undefined
     /** The server's events of one name on the window's connection; returns the unsubscribe */
     onEvent(event: string, listener: (payload: unknown) => void): () => void

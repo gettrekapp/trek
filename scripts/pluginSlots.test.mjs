@@ -53,8 +53,6 @@ test('overlayDimmed: never while nothing fills the overlay (disabled)', () => {
   assert.equal(overlayDimmed({ typing: true, scrolledUp: false, enabled: true }), true)
 })
 
-const ids = { '/r': 'wm', '/r-feat': 'w2' }
-const worktreeId = (path) => ids[path]
 const project = {
   repositories: [
     {
@@ -67,13 +65,13 @@ const project = {
 }
 const rows = {
   'r1 local': [
-    { path: '/r', repoId: 'r1', branch: 'main', isMain: true },
-    { path: '/r-feat', repoId: 'r1', branch: 'feat', isMain: false, prunable: true }
+    { worktreeId: 'wm', path: '/r', repoId: 'r1', branch: 'main', isMain: true },
+    { worktreeId: 'w2', path: '/r-feat', repoId: 'r1', branch: 'feat', isMain: false, prunable: true }
   ]
 }
 
 test("pluginReposOf: each repository with this plugin's settings only, and its rows as worktrees with the server's ids", () => {
-  assert.deepEqual(pluginReposOf(project, rows, 'env', worktreeId), [
+  assert.deepEqual(pluginReposOf(project, rows, 'env'), [
     {
       id: 'r1', name: 'app', path: '/r', settings: { enabled: true }, branchSettings: { feat: { env: 'A=1' } },
       worktrees: [
@@ -83,14 +81,19 @@ test("pluginReposOf: each repository with this plugin's settings only, and its r
     },
     { id: 'r2', name: 'api', path: '/s', settings: {}, branchSettings: {}, worktrees: [] }
   ])
-  assert.deepEqual(pluginReposOf(null, rows, 'env', worktreeId), [])
-  // A row the window has not mapped yet, on a detached HEAD.
-  assert.deepEqual(pluginWorktreeOf({ path: '/x', isMain: false }, worktreeId), { id: '', repoId: '', path: '/x', isMain: false, missing: false })
+  assert.deepEqual(pluginReposOf(null, rows, 'env'), [])
+  // A detached HEAD: no branch; the row's own id
+  assert.deepEqual(pluginWorktreeOf({ worktreeId: 'wx', path: '/x', isMain: false }), { id: 'wx', repoId: '', path: '/x', isMain: false, missing: false })
+  // Same path: two rows at /r keep their own ids
+  assert.deepEqual(
+    [pluginWorktreeOf({ worktreeId: 'wm', path: '/r', isMain: true }).id, pluginWorktreeOf({ worktreeId: 'km', path: '/r', isMain: true, worker: { id: 'wk', name: 'B' } }).id],
+    ['wm', 'km']
+  )
 })
 
 test('cachedRepos: the same array until the project, the rows or the backend change', () => {
   let state = { project, hostWorktrees: rows, backend: 'b1' }
-  const repos = cachedRepos(() => state, worktreeId)
+  const repos = cachedRepos(() => state)
   const first = repos('env')
   assert.equal(repos('env'), first)
   assert.notEqual(repos('other'), first, 'one per plugin')
@@ -192,9 +195,9 @@ test('runDot: busy anywhere is attention, else running anywhere, else exited', (
 
 test("pluginWorktreeOf / pluginReposOf: the branch's linked ticket as ticketId", () => {
   const tickets = { feat: 'TOW-7' }
-  assert.equal(pluginWorktreeOf({ path: '/r-feat', repoId: 'r1', branch: 'feat', isMain: false }, worktreeId, tickets).ticketId, 'TOW-7')
-  assert.equal('ticketId' in pluginWorktreeOf({ path: '/r', repoId: 'r1', branch: 'main', isMain: true }, worktreeId, tickets), false)
-  assert.equal('ticketId' in pluginWorktreeOf({ path: '/x', isMain: false }, worktreeId, tickets), false, 'detached: none')
+  assert.equal(pluginWorktreeOf({ worktreeId: 'w2', path: '/r-feat', repoId: 'r1', branch: 'feat', isMain: false }, tickets).ticketId, 'TOW-7')
+  assert.equal('ticketId' in pluginWorktreeOf({ worktreeId: 'wm', path: '/r', repoId: 'r1', branch: 'main', isMain: true }, tickets), false)
+  assert.equal('ticketId' in pluginWorktreeOf({ worktreeId: 'wx', path: '/x', isMain: false }, tickets), false, 'detached: none')
   const withTickets = { repositories: [{ ...project.repositories[0], branchTickets: tickets }] }
-  assert.deepEqual(pluginReposOf(withTickets, rows, 'env', worktreeId)[0].worktrees.map((w) => w.ticketId), [undefined, 'TOW-7'])
+  assert.deepEqual(pluginReposOf(withTickets, rows, 'env')[0].worktrees.map((w) => w.ticketId), [undefined, 'TOW-7'])
 })

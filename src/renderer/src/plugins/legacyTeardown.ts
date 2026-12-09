@@ -12,16 +12,16 @@ import { pluginWorktreeOf } from './projectView'
 
 export type { LegacyPart, LegacyRead } from './legacyParts'
 
-const worktreeOf = (info: GitWorktreeInfo, backend: WindowBackend) => pluginWorktreeOf(info, (path) => backend.plugins.worktreeId(path))
+const worktreeOf = (info: GitWorktreeInfo) => pluginWorktreeOf(info)
 
 /** Each active plugin's known part of the worktree now (one that can't tell yet adds nothing). */
 export function legacyParts(info: GitWorktreeInfo, backend: WindowBackend = getBackend()): LegacyPart[] {
-  return readLegacyParts(pluginEntriesNow(backend), worktreeOf(info, backend)).parts
+  return readLegacyParts(pluginEntriesNow(backend), worktreeOf(info)).parts
 }
 
 /** Tears those parts down, in plugin order; the warnings to show (none when every one went). */
 export function runLegacyParts(info: GitWorktreeInfo, backend: WindowBackend = getBackend()): Promise<string[]> {
-  return runLegacyPartsOf(pluginEntriesNow(backend), worktreeOf(info, backend))
+  return runLegacyPartsOf(pluginEntriesNow(backend), worktreeOf(info))
 }
 
 /** The first active plugin's reason the repository can't leave its project now, or null. */
@@ -33,6 +33,6 @@ export function legacyRepoBlock(repo: Repository, backend: WindowBackend = getBa
 export function useLegacyParts(info: GitWorktreeInfo): LegacyRead {
   const entries = usePluginEntries()
   const subscribe = useMemo(() => (listener: () => void) => subscribeLegacy(entries, listener), [entries])
-  const key = useSyncExternalStore(subscribe, () => JSON.stringify(readLegacyParts(entries, worktreeOf(info, getBackend()))))
+  const key = useSyncExternalStore(subscribe, () => JSON.stringify(readLegacyParts(entries, worktreeOf(info))))
   return useMemo(() => JSON.parse(key) as LegacyRead, [key])
 }

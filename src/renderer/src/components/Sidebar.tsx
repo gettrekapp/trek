@@ -194,10 +194,10 @@ export function Sidebar({ worktrees, onAdd }: Props): React.JSX.Element {
   const hoverSlots = useSlotEntries('hoverRow').length > 0
   // The plugins that add entries to a row's right-click menu (learn plugin): the menu opens for them without workflows too.
   const menuPlugins = useSlotEntries('worktreeMenu')
-  const asPluginWorktree = (info: GitWorktreeInfo) => pluginWorktreeOf(info, (path) => getBackend().plugins.worktreeId(path))
+  const asPluginWorktree = (info: GitWorktreeInfo) => pluginWorktreeOf(info)
   // A row's plugin tabs (shell terminals): a worktree whose only ptys are shells can be unloaded too
   const pluginTabsOf = usePluginTabsOf()
-  const hasPluginTabs = (info: GitWorktreeInfo): boolean => !info.worker && pluginTabsOf(getBackend().plugins.worktreeId(info.path)).length > 0
+  const hasPluginTabs = (info: GitWorktreeInfo): boolean => !info.worker && pluginTabsOf(info.worktreeId).length > 0
   const projectPage = useAppStore((s) => s.projectPage)
   const toggleProjectPage = useAppStore((s) => s.toggleProjectPage)
   const automationCount = project.automations?.length ?? 0

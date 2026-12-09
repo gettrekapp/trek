@@ -10,16 +10,15 @@ const NONE: Readonly<PluginSettingValues> = Object.freeze({})
 const ownValues = (map: Readonly<Record<string, PluginSettingValues>> | undefined, pluginId: string): PluginSettingValues | undefined =>
   map && Object.hasOwn(map, pluginId) ? map[pluginId] : undefined
 
-/** A row of the window as a plugin's worktree; `worktreeId` maps its path to the server's id. */
+/** A row of the window as a plugin's worktree: its id is the row's (the server's worktree id) */
 export function pluginWorktreeOf(
   info: GitWorktreeInfo,
-  worktreeId: (path: string) => string | undefined,
   /** The repository's tickets by branch, for the row's `ticketId` */
   tickets?: Readonly<Record<string, string>>
 ): PluginWorktree {
   const ticketId = info.branch && tickets && Object.hasOwn(tickets, info.branch) ? tickets[info.branch] : undefined
   return {
-    id: worktreeId(info.path) ?? '',
+    id: info.worktreeId,
     repoId: info.repoId ?? '',
     path: info.path,
     ...(info.branch ? { branch: info.branch } : {}),
@@ -33,8 +32,7 @@ export function pluginWorktreeOf(
 export function pluginReposOf(
   project: ProjectFile | null,
   hostWorktrees: Readonly<Record<string, GitWorktreeInfo[]>>,
-  pluginId: string,
-  worktreeId: (path: string) => string | undefined
+  pluginId: string
 ): PluginRepo[] {
   if (!project) return []
   return project.repositories.map((repo) => {
@@ -49,7 +47,7 @@ export function pluginReposOf(
       path: repo.path,
       settings: ownValues(repo.pluginSettings, pluginId) ?? NONE,
       branchSettings,
-      worktrees: (hostWorktrees[`${repo.id} ${hostKey()}`] ?? []).map((info) => pluginWorktreeOf(info, worktreeId, repo.branchTickets))
+      worktrees: (hostWorktrees[`${repo.id} ${hostKey()}`] ?? []).map((info) => pluginWorktreeOf(info, repo.branchTickets))
     }
   })
 }
@@ -57,7 +55,7 @@ export function pluginReposOf(
 export interface ReposSource {
   project: ProjectFile | null
   hostWorktrees: Readonly<Record<string, GitWorktreeInfo[]>>
-  /** The window's backend: another one maps the paths to other ids */
+  /** The window's backend (another window's rows are other ids) */
   backend: unknown
 }
 
@@ -65,13 +63,13 @@ export interface ReposSource {
  * pluginReposOf per plugin, made again only when the project, the rows or the backend change: the
  * same array otherwise, so useSyncExternalStore can hand it to React as a stable snapshot.
  */
-export function cachedRepos(read: () => ReposSource, worktreeId: (path: string) => string | undefined): (pluginId: string) => readonly PluginRepo[] {
+export function cachedRepos(read: () => ReposSource): (pluginId: string) => readonly PluginRepo[] {
   const cache = new Map<string, ReposSource & { repos: PluginRepo[] }>()
   return (pluginId) => {
     const now = read()
     const hit = cache.get(pluginId)
     if (hit && hit.project === now.project && hit.hostWorktrees === now.hostWorktrees && hit.backend === now.backend) return hit.repos
-    const repos = pluginReposOf(now.project, now.hostWorktrees, pluginId, worktreeId)
+    const repos = pluginReposOf(now.project, now.hostWorktrees, pluginId)
     cache.set(pluginId, { ...now, repos })
     return repos
   }

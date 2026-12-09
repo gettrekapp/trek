@@ -354,7 +354,14 @@ test("an empty window's agents.models rejects", async () => {
 test("the plugins' channel: the project, the welcome's plugins and capabilities, untyped <id>.* requests and events", async () => {
   let plugins
   let caps
-  const { backend, calls, listeners, timeouts } = setup({ replies: { 'voice.settings': { hasKey: false } }, capabilities: () => caps, welcomePlugins: () => plugins })
+  const hostWorktrees = {
+    'r1 local': [
+      { worktreeId: 'wm', path: '/r', repoId: 'r1', isMain: true },
+      { worktreeId: 'k2', path: '/r-feat', repoId: 'r1', isMain: false, worker: { id: 'wk', name: 'B' } },
+      { worktreeId: 'w2', path: '/r-feat', repoId: 'r1', isMain: false }
+    ]
+  }
+  const { backend, calls, listeners, timeouts } = setup({ state: { hostWorktrees }, replies: { 'voice.settings': { hasKey: false } }, capabilities: () => caps, welcomePlugins: () => plugins })
   assert.equal(backend.plugins.projectId, 'p1')
   assert.equal(backend.plugins.welcome(), undefined, 'before the welcome')
   caps = ['mcp', 'voice']
@@ -371,7 +378,8 @@ test("the plugins' channel: the project, the welcome's plugins and capabilities,
   // A long one's timeout (plugins E3: an environment's first boot), and a worktree's server id by its path.
   await backend.plugins.request('env.up', { worktreeId: 'w2' }, { timeoutMs: 1_800_000 })
   assert.deepEqual(timeouts.at(-1), ['env.up', 1_800_000])
-  assert.equal(backend.plugins.worktreeId('/r-feat'), 'w2')
+  assert.equal(backend.plugins.worktreeId('/r-feat'), 'w2', "home's row when a worker's shares the path")
+  assert.equal(backend.plugins.worktreeId('/r'), 'wm')
   assert.equal(backend.plugins.worktreeId('/nowhere'), undefined)
   assert.deepEqual(heard, ['hi'])
 })

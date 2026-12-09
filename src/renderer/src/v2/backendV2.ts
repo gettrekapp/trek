@@ -275,8 +275,6 @@ export function createV2Backend(deps: V2BackendDeps): WindowBackend {
     if (legacyId === undefined) throw new TargetError(`No worktree ${ref.worktreeId} in this project`)
     return worktreeOf(legacyId)
   }
-  // Until Task 6: plugins.worktreeId still names a row by path
-  const legacyIdAt = (path: string): string | undefined => ids().worktreeByPath[path]
   const session = (terminalId: string): { projectId: string; sessionId: string } => ({ projectId, sessionId: terminalId })
 
   const report = (title: string, err: unknown): void => {
@@ -1183,9 +1181,15 @@ export function createV2Backend(deps: V2BackendDeps): WindowBackend {
       },
       request: (method, params, options) =>
         (deps.request as unknown as (m: string, p: Record<string, unknown>, o?: { timeoutMs?: number }) => Promise<unknown>)(method, params, options),
+      // D4: the plugins' channel still names a row by path. Home's row when several share it (a worker's clone at home's
+      // path), as MCP does; a repository's stored path names its main checkout's row.
       worktreeId: (path) => {
-        const legacyId = legacyIdAt(path)
-        return legacyId === undefined ? undefined : ids().worktrees[legacyId]?.worktreeId
+        const rows = Object.values(deps.state().hostWorktrees).flat()
+        const at = rows.filter((w) => w.path === path)
+        const found = at.find((w) => !w.worker) ?? at[0]
+        if (found) return found.worktreeId
+        const repo = deps.state().project?.repositories.find((r) => r.path === path)
+        return repo ? rows.find((w) => w.repoId === repo.id && w.isMain && !w.worker)?.worktreeId : undefined
       },
       onEvent: (event, listener) => (deps.onEvent as unknown as (e: string, l: (payload: unknown) => void) => () => void)(event, listener),
       onConnected: (listener) => deps.onConnected(listener),

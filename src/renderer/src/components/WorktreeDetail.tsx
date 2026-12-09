@@ -249,15 +249,11 @@ export function WorktreeDetail({
       // A worker's row: no plugin panels, chips or side column (env plugins and the simulator act
       // on this machine or home's, not the worker's).
       info && !onWorker
-        ? pluginWorktreeOf(
-            info,
-            (path) => getBackend().plugins.worktreeId(path),
-            project.repositories.find((r) => r.id === info.repoId)?.branchTickets
-          )
+        ? pluginWorktreeOf(info, project.repositories.find((r) => r.id === info.repoId)?.branchTickets)
         : undefined,
-    // The project's patches map the paths to the server's ids (and change the branches' tickets).
+    // The rows carry the server's ids; the project's patches change the branches' tickets.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [info?.path, info?.repoId, info?.branch, info?.isMain, info?.prunable, onWorker, project]
+    [info?.worktreeId, info?.path, info?.repoId, info?.branch, info?.isMain, info?.prunable, onWorker, project]
   )
   const pluginPanels = usePluginPanels(pluginWorktree)
   // The plugins' entries in the ⋯ menu (learn plugin).

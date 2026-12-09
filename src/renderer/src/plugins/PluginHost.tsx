@@ -70,13 +70,10 @@ function windowSessions(): SessionsSource {
 }
 
 /** The window's repositories as each plugin sees them (plugins E3): the same array while nothing changed. */
-const windowRepos = cachedRepos(
-  () => {
-    const state = useAppStore.getState()
-    return { project: state.project, hostWorktrees: state.hostWorktrees, backend: getBackend() }
-  },
-  (path) => getBackend().plugins.worktreeId(path)
-)
+const windowRepos = cachedRepos(() => {
+  const state = useAppStore.getState()
+  return { project: state.project, hostWorktrees: state.hostWorktrees, backend: getBackend() }
+})
 
 /** The window's project's values of each plugin's project settings (plugins A2) */
 const windowProjectSettings = cachedProjectSettings(() => useAppStore.getState().project)

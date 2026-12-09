@@ -77,7 +77,7 @@ test("a server window's Start right after typing uses the variables still pendin
   o.setPluginBranchSettings('env', 'r1', 'feat', { env: 'NEW=2' }, 'Colima environments')
   const reposOf = (project) => {
     const { slice } = projectV2(project)
-    return pluginReposOf(slice.project, slice.hostWorktrees, 'env', () => undefined)
+    return pluginReposOf(slice.project, slice.hostWorktrees, 'env')
   }
   assert.deepEqual(envStartArgs(reposOf(writer.overlay(mirror))[0], 'feat', 'compose.yml').envVars, { NEW: '2' })
   assert.deepEqual(envStartArgs(reposOf(mirror)[0], 'feat', 'compose.yml').envVars, { OLD: '1' }, 'without the overlay: the old ones')
@@ -111,7 +111,7 @@ test("the Env panel's clear, end to end: withBranchVars's `env: ''` over a .env 
   const writer = createSettingsWriter({ project: () => mirror, changed: () => {}, askConflict: async () => 'reload', reload: () => {}, reportEdit: () => {} })
   const o = v2SettingsOverrides(writer, requests, () => mirror)
   const { slice } = projectV2(mirror)
-  const [shown] = pluginReposOf(slice.project, slice.hostWorktrees, 'env', () => undefined)
+  const [shown] = pluginReposOf(slice.project, slice.hostWorktrees, 'env')
   assert.equal(branchVars(shown, 'feat'), big, 'the panel shows the old text')
   o.setPluginBranchSettings('env', 'r1', 'feat', withBranchVars(shown, 'feat', ''), 'Colima environments')
   assert.deepEqual(calls, [['setBranchEnv', 'r1', 'feat', null, big]])
