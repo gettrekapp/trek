@@ -1338,7 +1338,11 @@ export function createToolCaller(deps: ToolDeps): (projectId: string) => ToolCal
 
     /**
      * get_stack, start_stack, stop_stack and read_stack_log, through the stack.* commands (their checks and the
-     * allowlist). 2c-2b: a worker's row is resolved in the combined view and its calls go through the hub (`routed`)
+     * allowlist). 2c-2b: a worker's row is resolved in the combined view and its calls go through the hub (`routed`).
+     * `from` (the calling worker of a bridged call, SP8) is always undefined today: the stack tools are machine-local,
+     * so the bridge guard (workers/bridgeGuard.ts) refuses them from workers ("is not available on worker servers yet")
+     * and only home's own agents get here. It is passed through so a shared path prefers the caller's row once stack
+     * tools are allowed from workers.
      */
     const stackTool = async (name: string, args: Record<string, unknown>, from?: ToolOrigin): Promise<unknown> => {
       const { worktree } = resolveWorktree(viewOf(), args.worktree, from?.server)
