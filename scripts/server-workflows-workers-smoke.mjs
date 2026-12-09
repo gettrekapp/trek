@@ -13,8 +13,12 @@
 // folder, and a pull request's worktree checked out on the worker from a ref home resolved. Then the offline path: a run
 // waiting on a worker session, the worker stopped (the step says offline, the run still waits), the worker started
 // again (its session gone): the wait resolves as exited. 2c-2a: a PR event (home's stub gh, signed in, polled every
-// second) on the worker's row while the worker is offline is held, and starts its run when the worker is back. Last,
-// MCP create_worktree with server by name.
+// second) on the worker's row while the worker is offline is held, and starts its run when the worker is back. Then MCP
+// create_worktree with server by name. 2c-2b: each server has a fake docker on its PATH, its own stack registry, and the
+// repo a fake docker/stack/stack.sh; Start stack on worker rows with maxRunningStacks 1 per server (a run in the worker's
+// line while home's slot is free), the run-end stop, Promote / Return and the automatic return on the worker's main
+// checkout, worktree.primaryFree and stack.usageInternal refused for clients, and runs that end while the worker is
+// stopped: the stop and the return are done when it is back.
 //
 // Prints SERVER WORKFLOWS WORKERS SMOKE PASS (n checks) or SERVER WORKFLOWS WORKERS SMOKE FAIL and exits 0 or 1.
 import './smokeGh.mjs'
@@ -30,7 +34,7 @@ import { realPath } from '../src/host/pathContainment.ts'
 import { killIfOurs } from './smokeTeardown.mjs'
 import { homeEnv } from './smokeShell.mjs'
 
-const WATCHDOG_MS = 240_000
+const WATCHDOG_MS = 480_000
 const DAEMON_READY_MS = 15_000
 
 const checks = []
@@ -125,9 +129,40 @@ const pr12 = (lint) => {
 }
 pr12('running')
 const prPolls = () => (existsSync(ghCalls) ? readFileSync(ghCalls, 'utf8').split('\n').filter((l) => l.startsWith('api graphql')).length : 0)
-H.env = { TREK_SERVER_GH: ghStub, TREK_SERVER_PR_POLL_MS: '1000' }
+H.env = { ...H.env, TREK_SERVER_GH: ghStub, TREK_SERVER_PR_POLL_MS: '1000' }
+// 2c-2b: a fake docker per server (first on its PATH): `ps -q --filter label=…=trek-<slug>` lists one container while
+// <its docker state>/trek-<slug> exists. stack.sh (committed below) writes that file and the registry entry on `up`.
+// Nothing runs a real docker
+for (const s of [H, W]) {
+  s.bin = join(work, `${s.name}-bin`)
+  s.dockerState = join(work, `${s.name}-docker`)
+  s.registry = join(work, `${s.name}-stacks`)
+  for (const d of [s.bin, s.dockerState, s.registry]) mkdirSync(d, { recursive: true })
+  writeFileSync(join(s.bin, 'docker'), `#!/bin/sh
+if [ "$1" = ps ]; then
+  for a in "$@"; do case "$a" in label=*) name="\${a##*=}" ;; esac; done
+  [ -n "$name" ] && [ -f '${s.dockerState}'/"$name" ] && echo c1
+fi
+exit 0
+`, { mode: 0o755 })
+  s.env = { ...s.env, PATH: `${s.bin}:${process.env.PATH}`, TREK_STACK_REGISTRY: s.registry, TREK_SMOKE_DOCKER_STATE: s.dockerState }
+}
 git('init', '-q', '-b', 'main', H.repo)
 writeFileSync(join(H.repo, 'README'), 'one\n')
+// 2c-2b: stack.sh on main, so both clones and every worktree have it. The stack service runs it with bash, the worktree
+// as its cwd and the server's env: up registers the worktree on port 4100 and "starts" a container (the fake docker's
+// state file); down and destroy remove it
+mkdirSync(join(H.repo, 'docker', 'stack'), { recursive: true })
+writeFileSync(join(H.repo, 'docker', 'stack', 'stack.sh'), `#!/bin/sh
+# pwd -P: the stack service compares the registry's path with the worktree's physical path (/private/var on macOS)
+ws="$(pwd -P)"
+name="trek-$(basename "$ws")"
+case "$1" in
+  up) printf 'path=%s\\nport=4100\\n' "$ws" > "$TREK_STACK_REGISTRY/$name"; touch "$TREK_SMOKE_DOCKER_STATE/$name"; echo up ;;
+  down|destroy) rm -f "$TREK_SMOKE_DOCKER_STATE/$name"; echo down ;;
+esac
+exit 0
+`, { mode: 0o755 })
 git('-C', H.repo, 'add', '.')
 git('-C', H.repo, 'commit', '-q', '-m', 'init')
 git('-C', H.repo, 'remote', 'add', 'origin', origin)
@@ -283,7 +318,8 @@ try {
   check('attached: connected', await until(() => statusOf()?.state, 'connected'), 'connected')
   check("the worker's labels reach home", await until(() => statusOf()?.labels?.detected?.includes('xcode') ?? false, true, 5000), true)
   // Home writes a project's MCP file for its agents when one first starts: a session on home's main checkout, closed again
-  const homeMain = homeTopic.get().repositories[0].worktrees.find((w) => w.isMain)
+  // 2c-2b: the worker's main checkout is a row too
+  const homeMain = homeTopic.get().repositories[0].worktrees.find((w) => w.isMain && !w.server)
   const homeSession = await home.sdk.request('session.start', { projectId, worktreeId: homeMain.id, cols: 80, rows: 24, title: 'home agent' })
   check("home wrote the project's MCP file", await until(() => mcpAccess(H, projectId) !== null, true, 5000), true)
   await home.sdk.request('session.close', { projectId, sessionId: homeSession.sessionId })
@@ -443,6 +479,104 @@ try {
   check('create_worktree server: "worker" (any case) lands on the worker', [made.isError, await until(() => rowOf('mcp/mac')?.server?.id, workerId, 30_000)], [false, workerId])
   const none = await callTool(homeMcp, 'create_worktree', { branch: 'mcp/x', server: 'pc' })
   check('create_worktree server: an unknown name is NOT_FOUND', [none.isError, none.text.includes('no server named pc')], [true, true])
+
+  // ---- 7. 2c-2b: the worker's main checkout, its stacks and its promote -------------------
+  check('2c-2b: the worker has workerStacks and workerPromote', ['workerStacks', 'workerPromote'].map((c) => worker.sdk.welcome.capabilities.includes(c)), [true, true])
+  check("2c-2b: home's status says what the worker can do", await until(() => statusOf()?.capabilities ?? [], ['workerStacks', 'workerPromote'], 5000), ['workerStacks', 'workerPromote'])
+  const workerMain = () => homeTopic.get()?.repositories[0].worktrees.find((w) => w.isMain && w.server?.id === workerId)
+  const homeMainRow = () => homeTopic.get()?.repositories[0].worktrees.find((w) => w.isMain && !w.server)
+  check("2c-2b: the worker's main checkout is a row, on the worker", [workerMain()?.path, workerMain()?.server?.name], [W.repo, 'Worker'])
+
+  // Request decision's ports are its option keys: `ask` goes on by ok and ends by no; every other node goes on by next
+  const flow = (nodes) => [
+    ...nodes.slice(0, -1).map((n, i) => edge(n.id, n.kind === 'decide.request' ? 'ok' : 'next', nodes[i + 1].id)),
+    ...nodes.filter((n) => n.kind === 'decide.request').map((n) => edge(n.id, 'no', nodes.at(-1).id))
+  ]
+  const ask = (question) => node('ask', 'decide.request', { question, options: [{ key: 'ok', label: 'OK' }, { key: 'no', label: 'No' }] })
+  /** Answers a run's waiting Request decision `ask` (workflowRun.answer takes the waiting step's index) */
+  const answer = async (id, key = 'ok') => {
+    const r = await runOf(id)
+    await home.sdk.request('workflowRun.answer', { projectId, runId: id, nodeId: 'ask', step: r.steps.findLastIndex((x) => x.status === 'waiting'), key })
+  }
+  const notesOf = async (id) => (await runOf(id)).notes ?? []
+  const startOn = async (workflowId, worktreeId) => (await home.sdk.request('workflow.run', { projectId, workflowId, inputs: {}, worktreeId })).runId
+  const stacksUp = () => [readdirSync(W.dockerState).length, readdirSync(H.dockerState).length]
+
+  // Stacks: limit 1 per server. Run A holds a stack on wf/mac; run B on mcp/mac waits in the worker's line while run C on
+  // home's main checkout starts at once; answering A stops its stack and B starts
+  await home.sdk.request('project.updateSettings', { projectId, settings: { maxRunningStacks: 1 } })
+  const holdNodes = [node('t', 'trigger.manual'), node('stack', 'action.startStack', { waitUntilRunning: true, runningTimeoutMinutes: 1 }), ask('Done?'), node('end', 'logic.end')]
+  const holdStack = await save('Hold a stack', holdNodes, flow(holdNodes))
+  const a = await startOn(holdStack, rowOf('wf/mac').id)
+  check('Start stack on the worker: running, the run waits on its decision', await until(async () => (await runOf(a)).wait?.kind, 'decision', 30_000), 'decision')
+  const aStack = await stepOf(a, 'stack')
+  check("…its step says the worker and the URL is the worker's as reported", [aStack.server?.id, aStack.outputs?.state, aStack.outputs?.appUrl?.includes(':4100')], [workerId, 'running', true])
+  check("…the stack runs on the worker's machine, not home's", stacksUp(), [1, 0])
+  const status = await home.sdk.request('stack.status', { projectId, worktreeId: rowOf('wf/mac').id })
+  check("stack.status through home is the worker's, URL untouched", [status.available, status.port], [true, 4100])
+  check("stack.usage {server} counts the worker's stacks", await home.sdk.request('stack.usage', { projectId, server: workerId }), { running: 1, max: 1 })
+  check("stack.usage (home) counts home's", await home.sdk.request('stack.usage', { projectId }), { running: 0, max: 1 })
+  const b = await startOn(holdStack, rowOf('mcp/mac').id)
+  check("run B waits in the worker's line", await until(async () => { const r = await runOf(b); return [r.wait?.kind, r.wait?.server] }, ['stackSlot', workerId], 15_000), ['stackSlot', workerId])
+  const c = await startOn(holdStack, homeMainRow().id)
+  check("run C on home starts at once: home's slot is free", await until(async () => (await runOf(c)).wait?.kind, 'decision', 30_000), 'decision')
+  check('…its stack on home, B still in line', [stacksUp(), (await runOf(b)).wait?.kind], [[1, 1], 'stackSlot'])
+  await answer(a)
+  check('A ends and its stack stops on the worker', await until(() => notesOf(a), ['Stopped the dev stack of wf/mac'], 30_000), ['Stopped the dev stack of wf/mac'])
+  check('B wakes and starts its stack', await until(async () => (await runOf(b)).wait?.kind, 'decision', 30_000), 'decision')
+  check("…B's stack is on the worker", [(await stepOf(b, 'stack')).server?.id, stacksUp()], [workerId, [1, 1]])
+  for (const id of [b, c]) await answer(id)
+  check('every stack stopped at its run end', await until(stacksUp, [0, 0], 30_000), [0, 0])
+  check('…each run says so', [await until(() => notesOf(b), ['Stopped the dev stack of mcp/mac'], 10_000), await until(() => notesOf(c), ['Stopped the dev stack of main'], 10_000)], [['Stopped the dev stack of mcp/mac'], ['Stopped the dev stack of main']])
+
+  // Promote + Request decision + Return on the worker's main checkout
+  const promoteNodes = [node('t', 'trigger.manual'), node('promote', 'action.promote'), ask('Return?'), node('back', 'action.returnFromPrimary'), node('end', 'logic.end')]
+  const promoteFlow = await save('Promote on mac', promoteNodes, flow(promoteNodes))
+  const p = await startOn(promoteFlow, rowOf('mcp/mac').id)
+  check("Promote: mcp/mac is in the worker's main checkout", await until(() => workerMain()?.branch, 'mcp/mac', 30_000), 'mcp/mac')
+  check("…the worker's clone is on mcp/mac", git('-C', W.repo, 'rev-parse', '--abbrev-ref', 'HEAD').trim(), 'mcp/mac')
+  check("…the run holds the worker's main checkout; home's is untouched", [(await runOf(p)).primary?.server?.id, (await stepOf(p, 'promote'))?.server?.id, homeMainRow()?.branch], [workerId, workerId, 'main'])
+  check('…the run waits on its decision', await until(async () => (await runOf(p)).wait?.kind, 'decision', 15_000), 'decision')
+  await answer(p)
+  check("Return: the worker's main checkout is back on main, the branch in a worktree on the worker", await until(async () => [(await runOf(p)).status, workerMain()?.branch, rowOf('mcp/mac')?.server?.id, rowOf('mcp/mac')?.isMain ?? false], ['succeeded', 'main', workerId, false], 30_000), ['succeeded', 'main', workerId, false])
+  check("…the worker's clone is on main again", git('-C', W.repo, 'rev-parse', '--abbrev-ref', 'HEAD').trim(), 'main')
+
+  // Automatic return: a run that ends holding the worker's main checkout gives it back
+  const autoNodes = [node('t', 'trigger.manual'), node('promote', 'action.promote'), node('end', 'logic.end')]
+  const autoFlow = await save('Promote and end', autoNodes, flow(autoNodes))
+  const q = await startOn(autoFlow, rowOf('mcp/mac').id)
+  check("the run-end return gives the worker's main checkout back", await until(async () => [(await runOf(q)).status, workerMain()?.branch, (await notesOf(q)).some((n) => n.startsWith("Returned mcp/mac from Worker's main checkout"))], ['succeeded', 'main', true], 30_000), ['succeeded', 'main', true])
+  check('…mcp/mac is a worktree on the worker again', [rowOf('mcp/mac')?.server?.id, rowOf('mcp/mac')?.isMain ?? false], [workerId, false])
+
+  // The internal methods are home's own: refused for a client, through home and on the worker with its own token
+  const refused = async (call) => call.then(() => 'ok', (e) => e?.code ?? String(e))
+  // The worker's hidden project, from its MCP file as read in section 3
+  const workerProjectId = access.projectId
+  check('worktree.primaryFree from a client through home is UNAUTHORIZED', await refused(home.sdk.request('worktree.primaryFree', { projectId, repoId, server: workerId })), 'UNAUTHORIZED')
+  check('stack.usageInternal from a client through home is UNAUTHORIZED', await refused(home.sdk.request('stack.usageInternal', { projectId })), 'UNAUTHORIZED')
+  check("worktree.primaryFree on the worker with the worker's own token is UNAUTHORIZED", await refused(worker.sdk.request('worktree.primaryFree', { projectId: workerProjectId, repoId: 'app' })), 'UNAUTHORIZED')
+  check("stack.usageInternal on the worker with the worker's own token is UNAUTHORIZED", await refused(worker.sdk.request('stack.usageInternal', { projectId: workerProjectId })), 'UNAUTHORIZED')
+
+  // ---- 7b. 2c-2b: runs that end while the worker is stopped: the stop and the return wait for it ---------
+  // D holds a stack on wf/mac, E holds the worker's main checkout (mcp/mac); both answered while the worker is down
+  const heldNodes = [node('t', 'trigger.manual'), node('promote', 'action.promote'), ask('Done?'), node('end', 'logic.end')]
+  const holdPrimary = await save('Hold the main checkout', heldNodes, flow(heldNodes))
+  const d = await startOn(holdStack, rowOf('wf/mac').id)
+  check('D: its stack runs on the worker', await until(async () => [(await runOf(d)).wait?.kind, stacksUp()], ['decision', [1, 0]], 30_000), ['decision', [1, 0]])
+  const e = await startOn(holdPrimary, rowOf('mcp/mac').id)
+  check("E: mcp/mac in the worker's main checkout", await until(async () => [(await runOf(e)).wait?.kind, workerMain()?.branch], ['decision', 'mcp/mac'], 30_000), ['decision', 'mcp/mac'])
+  await stopDaemon(W)
+  check('worker stopped: home sees it offline', await until(() => statusOf()?.state, 'offline', 10_000), 'offline')
+  await answer(d)
+  await answer(e)
+  check('D ends; its stack is left running, with a note', await until(async () => [(await runOf(d)).status, await notesOf(d)], ['succeeded', ['Dev stack of wf/mac left running: Worker offline']], 15_000), ['succeeded', ['Dev stack of wf/mac left running: Worker offline']])
+  check("E ends; mcp/mac is left in the worker's main checkout, with a note", await until(async () => [(await runOf(e)).status, await notesOf(e)], ['succeeded', ["mcp/mac left in Worker's main checkout: offline"]], 15_000), ['succeeded', ["mcp/mac left in Worker's main checkout: offline"]])
+  check("…the worker's stack and clone are as they were", [stacksUp(), git('-C', W.repo, 'rev-parse', '--abbrev-ref', 'HEAD').trim()], [[1, 0], 'mcp/mac'])
+  await startDaemon(W)
+  check('worker back: connected', await until(() => statusOf()?.state, 'connected', 20_000), 'connected')
+  check("worker back: D's stack is stopped", await until(async () => [stacksUp(), (await notesOf(d)).at(-1)], [[0, 0], 'Stopped the dev stack of wf/mac (Worker is back)'], 30_000), [[0, 0], 'Stopped the dev stack of wf/mac (Worker is back)'])
+  check("worker back: E's branch is returned", await until(async () => [workerMain()?.branch, ((await notesOf(e)).at(-1) ?? '').startsWith("Returned mcp/mac from Worker's main checkout to ")], ['main', true], 30_000), ['main', true])
+  check('…mcp/mac is a worktree on the worker again, its clone on main', [rowOf('mcp/mac')?.server?.id, rowOf('mcp/mac')?.isMain ?? false, git('-C', W.repo, 'rev-parse', '--abbrev-ref', 'HEAD').trim()], [workerId, false, 'main'])
   exitCode = 0
 } catch (err) {
   console.error(err)
