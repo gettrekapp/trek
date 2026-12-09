@@ -37,7 +37,10 @@ export function describeWorktree(project: Project, repo: Repository, w: Worktree
   }
 }
 
-/** A worktree by id, then path, then branch or name; a branch/name in several repositories is ambiguous. */
+/**
+ * A worktree by id, then path, then branch or name; a branch/name in several repositories is ambiguous, unless exactly
+ * one of the matches is home's own (no `server`): then that one (2c-2b).
+ */
 export function resolveWorktree(project: Project, ref: unknown): { repo: Repository; worktree: Worktree } {
   if (typeof ref !== 'string' || ref.trim() === '') throw codedError('BAD_REQUEST', 'worktree is required')
   const all = project.repositories.flatMap((repo) => repo.worktrees.map((worktree) => ({ repo, worktree })))
@@ -49,6 +52,9 @@ export function resolveWorktree(project: Project, ref: unknown): { repo: Reposit
   }
   const named = all.filter((x) => x.worktree.branch === ref || x.worktree.name === ref)
   if (named.length === 1) return named[0]
+  // 2c-2b: a worker's main checkout is also on the default branch: home's own row wins when it is the only one
+  const home = named.filter((x) => !x.worktree.server)
+  if (home.length === 1) return home[0]
   if (named.length > 1) {
     throw codedError('BAD_REQUEST', `"${ref}" matches several worktrees; pass a path: ${named.map((x) => `${x.repo.name}: ${x.worktree.path}`).join(', ')}`)
   }

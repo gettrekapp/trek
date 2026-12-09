@@ -56,6 +56,7 @@ import { checkSource } from '../review/draft.ts'
 import type { ChangesSource } from '../../../src/shared/types'
 import type { ServerLabels } from '../../../src/shared/serverLabels.ts'
 import { homeCreateAnswer } from '../workers/forward.ts'
+import { mainCheckoutOf } from '../../../src/shared/workerRows.ts'
 
 /** The most distinct sources get_review_comments diffs to say which comments are outdated. */
 const MAX_OUTDATED_SOURCES = 5
@@ -1310,12 +1311,17 @@ export function createToolCaller(deps: ToolDeps): (projectId: string) => ToolCal
       logins: 'admin or bill, password sample123'
     })
 
-    /** get_stack, start_stack, stop_stack and read_stack_log, through the stack.* commands (their checks and the allowlist). */
-    const stackTool = async (name: string, args: Record<string, unknown>, project: Project): Promise<unknown> => {
-      const { worktree } = resolveWorktree(project, args.worktree)
-      if (!deps.machine) throw bad('This Trek server does not run dev stacks')
+    /**
+     * get_stack, start_stack, stop_stack and read_stack_log, through the stack.* commands (their checks and the
+     * allowlist). 2c-2b: a worker's row is resolved in the combined view and its calls go through the hub (`routed`)
+     */
+    const stackTool = async (name: string, args: Record<string, unknown>): Promise<unknown> => {
+      const { worktree } = resolveWorktree(viewOf(), args.worktree)
+      // This server's own stacks need its stack service; a worker's are the worker's (the hub answers for it)
+      if (!worktree.server && !deps.machine) throw bad('This Trek server does not run dev stacks')
       const ref = { worktreeId: worktree.id }
-      const status = (await v2('stack.status', ref)) as StackStatus
+      const call = (method: string, params: Record<string, unknown>): Promise<unknown> => routed(method, params)
+      const status = (await call('stack.status', ref)) as StackStatus
       if (!status.available) {
         if (name === 'get_stack') return { available: false }
         throw bad('That worktree has no docker/stack/stack.sh')
@@ -1327,15 +1333,16 @@ export function createToolCaller(deps: ToolDeps): (projectId: string) => ToolCal
           if (state !== 'stopped') throw bad(`The stack is already ${state}`)
           // Stack slots: at the project's limit an agent is refused (a workflow's Start stack waits in line instead).
           // Best effort: two agents' calls can pass this check together, while workflows take turns.
-          const usage = (await v2('stack.usage', {})) as StackUsage
-          if (!stackSlotFree(usage)) throw bad(`${usage.running} of ${usage.max} dev stacks are running in this project (its limit); stop one or wait`)
-          await v2('stack.up', { ...ref, starter: args.starter === true })
-          return describeStack((await v2('stack.status', ref)) as StackStatus)
+          const usage = (await call('stack.usage', worktree.server ? { server: worktree.server.id } : {})) as StackUsage
+          const where = worktree.server ? `on ${worktree.server.name}` : 'in this project'
+          if (!stackSlotFree(usage)) throw bad(`${usage.running} of ${usage.max} dev stacks are running ${where} (its limit); stop one or wait`)
+          await call('stack.up', { ...ref, starter: args.starter === true })
+          return describeStack((await call('stack.status', ref)) as StackStatus)
         }
         case 'stop_stack': {
-          const code = await v2('stack.down', ref)
+          const code = await call('stack.down', ref)
           if (code !== 0) throw bad(`stack.sh down exited with code ${String(code)} — see read_stack_log`)
-          return describeStack((await v2('stack.status', ref)) as StackStatus)
+          return describeStack((await call('stack.status', ref)) as StackStatus)
         }
         case 'read_stack_log': {
           if (args.lines !== undefined && typeof args.lines !== 'number') throw bad('lines must be a number')
@@ -1343,7 +1350,7 @@ export function createToolCaller(deps: ToolDeps): (projectId: string) => ToolCal
           const requested = Number(args.lines)
           const lines = requested ? Math.floor(Math.min(Math.max(requested, 1), 2000)) : 100
           // fileId 0 names no log: the answer is the current log's last 64 KiB (offset is its size).
-          const { text, offset } = (await v2('stack.log', { ...ref, fileId: 0, offset: 0 })) as { text: string; offset: number }
+          const { text, offset } = (await call('stack.log', { ...ref, fileId: 0, offset: 0 })) as { text: string; offset: number }
           // The log ends in a newline, which ends the last line rather than starting an empty one.
           let all = stripAnsi(text).replace(/\n+$/, '').split('\n')
           // A log longer than what was read starts mid-line: leave that piece out.
@@ -1653,9 +1660,10 @@ export function createToolCaller(deps: ToolDeps): (projectId: string) => ToolCal
 
       // 5e: a window confirms and runs the promote; this waits for its answer.
       promote_to_primary: async (args, project, signal) => {
-        const { repo, worktree } = resolveWorktree(project, args.worktree)
+        // 2c-2b: a worker's row is promoted into that worker's own main checkout
+        const { repo, worktree } = resolveWorktree(viewOf(), args.worktree)
         if (worktree.isMain) throw bad('That worktree is already the primary checkout')
-        const mainPath = repo.worktrees.find((w) => w.isMain)?.path ?? repo.path
+        const mainPath = mainCheckoutOf(repo.worktrees, worktree.server?.id)?.path ?? (worktree.server ? worktree.serverRepoPath ?? repo.path : repo.path)
         if (!worktree.branch) throw bad(`${worktree.path} has no branch checked out (detached HEAD); it can't be promoted`)
         const by = attributionOf(args, deps.merged?.(projectId) ?? project)
         // The asking session is only looked up in this project (for the dialog's text, and the
@@ -1665,7 +1673,8 @@ export function createToolCaller(deps: ToolDeps): (projectId: string) => ToolCal
         const nobody = 'No Trek window has this project open to confirm the promote, so nothing was changed. Ask the user to open the project, or to promote it themselves.'
         if (!deps.promoteRequests) throw codedError('BAD_REQUEST', nobody)
         const branch = worktree.branch
-        const answer = await deps.promoteRequests.ask(projectId, { worktreeId: worktree.id, branch, ...(from ? { from } : {}) }, signal, by)
+        const server = worktree.server ? { id: worktree.server.id, name: worktree.server.name } : undefined
+        const answer = await deps.promoteRequests.ask(projectId, { worktreeId: worktree.id, branch, ...(from ? { from } : {}), ...(server ? { server } : {}) }, signal, by)
         // The promote went through: describing the main checkout must never turn it into an error.
         const primaryOf = (worktreeId: string): ReturnType<typeof describeById> | undefined => {
           try {
@@ -2112,10 +2121,10 @@ export function createToolCaller(deps: ToolDeps): (projectId: string) => ToolCal
         return { recorded: true, id: recorded.id }
       },
 
-      get_stack: (args, project) => stackTool('get_stack', args, project),
-      start_stack: (args, project) => stackTool('start_stack', args, project),
-      stop_stack: (args, project) => stackTool('stop_stack', args, project),
-      read_stack_log: (args, project) => stackTool('read_stack_log', args, project),
+      get_stack: (args) => stackTool('get_stack', args),
+      start_stack: (args) => stackTool('start_stack', args),
+      stop_stack: (args) => stackTool('stop_stack', args),
+      read_stack_log: (args) => stackTool('read_stack_log', args),
 
       close_session: async (args) => {
         const { session } = targetIn(args.terminalId)

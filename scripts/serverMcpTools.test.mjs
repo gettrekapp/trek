@@ -2418,3 +2418,63 @@ test('create_worktree (2c-1): placed on home (the hub leaves it to home\'s dispa
   const plain = await s.call('create_worktree', { branch: 'feat/plain' })
   assert.equal('server' in plain, false, 'no server asked: unchanged')
 })
+
+test('2c-2b: the stack tools on a worker row go through the hub; start_stack counts the worker\'s slots', async (t) => {
+  const sent = []
+  const state = { up: false }
+  const route = (method, params) => {
+    if (params.worktreeId !== 'kw' && method !== 'stack.usage') return undefined
+    if (method === 'stack.usage' && params.server !== 'wk1') return undefined
+    sent.push([method, params])
+    const status = { available: true, slug: 'k', port: 4100, containers: state.up ? 1 : 0, upRunning: state.up, stopping: false, hasAdmin: false, created: true }
+    if (method === 'stack.status') return Promise.resolve({ ok: true, result: status })
+    if (method === 'stack.usage') return Promise.resolve({ ok: true, result: { running: 0, max: 1 } })
+    if (method === 'stack.up') { state.up = true; return Promise.resolve({ ok: true, result: null }) }
+    if (method === 'stack.down') { state.up = false; return Promise.resolve({ ok: true, result: 0 }) }
+    if (method === 'stack.log') return Promise.resolve({ ok: true, result: { text: 'one\ntwo\n', offset: 8 } })
+    return Promise.resolve({ ok: true, result: null })
+  }
+  // No machine dep: a worker's stacks are the worker's
+  const s = await toolSetup(t, { mergedFrom: withWorkerSession, route })
+  assert.equal((await s.call('get_stack', { worktree: 'feat/mac' })).state, 'stopped')
+  const up = await s.call('start_stack', { worktree: 'feat/mac' })
+  assert.equal(up.state, 'running')
+  assert.deepEqual(sent.map(([m]) => m), ['stack.status', 'stack.status', 'stack.usage', 'stack.up', 'stack.status'])
+  assert.deepEqual(sent.find(([m]) => m === 'stack.usage')[1], { projectId: s.projectId, server: 'wk1' })
+  assert.equal((await s.call('stop_stack', { worktree: 'feat/mac' })).state, 'stopped')
+  assert.equal((await s.call('read_stack_log', { worktree: 'kw' })).output, 'one\ntwo')
+  // A home row with no stack service is still refused
+  await assert.rejects(s.call('get_stack', { worktree: 'main' }), /does not run dev stacks/)
+})
+
+test('2c-2b: start_stack on a worker at its limit names the worker', async (t) => {
+  const route = (method, params) => {
+    if (params.worktreeId !== 'kw' && method !== 'stack.usage') return undefined
+    if (method === 'stack.status') return Promise.resolve({ ok: true, result: { available: true, slug: 'k', port: 4100, containers: 0, upRunning: false, stopping: false, hasAdmin: false, created: true } })
+    if (method === 'stack.usage') return Promise.resolve({ ok: true, result: { running: 1, max: 1 } })
+    return Promise.resolve({ ok: true, result: null })
+  }
+  const s = await toolSetup(t, { mergedFrom: withWorkerSession, route })
+  await assert.rejects(s.call('start_stack', { worktree: 'feat/mac' }), (e) => e.code === 'BAD_REQUEST' && e.message === '1 of 1 dev stacks are running on mac-mini (its limit); stop one or wait')
+})
+
+/** 2c-2b: the merged view with a worker's main checkout (on main, as home's) */
+const withWorkerMain = (pid, project) => ({
+  ...project,
+  workers: [{ id: 'wk1', url: 'ws://mac:1/', name: 'mac-mini', accepting: true }],
+  repositories: project.repositories.map((r, i) => (i > 0 ? r : { ...r, worktrees: [...r.worktrees, { id: 'kmain', name: 'a', path: '/mac/a', branch: 'main', isMain: true, loaded: false, sessions: [], server: { id: 'wk1', name: 'mac-mini' } }] }))
+})
+
+test('resolveWorktree (2c-2b): a branch or name on home and on workers is home\'s row; only workers\' rows stay ambiguous', async (t) => {
+  const s = await workflowSetup(t, { mergedFrom: withWorkerMain })
+  const view = withWorkerMain(s.projectId, s.projects.require(s.projectId))
+  assert.equal(resolveWorktree(view, 'main').worktree.id, s.main.worktree)
+  assert.equal(resolveWorktree(view, 'kmain').worktree.id, 'kmain', 'by id: the worker\'s')
+  assert.equal(resolveWorktree(view, '/mac/a').worktree.id, 'kmain', 'by path: the worker\'s')
+  const tidy = await s.save(HAND)
+  const ran = await s.call('run_workflow', { workflow: tidy, worktreeId: 'main' })
+  assert.equal((await s.workflows.settled(s.projectId, ran.runId)).subject.worktreeId, s.main.worktree)
+  // Two workers' rows (none home's) are still ambiguous
+  const twoWorkers = { ...view, repositories: view.repositories.map((r) => ({ ...r, worktrees: [...r.worktrees, { id: 'k2', name: 'k', path: '/pc/k', branch: 'feat/x', isMain: false, loaded: false, sessions: [], server: { id: 'wk2', name: 'pc' } }, { id: 'k3', name: 'k3', path: '/mac/k3', branch: 'feat/x', isMain: false, loaded: false, sessions: [], server: { id: 'wk1', name: 'mac-mini' } }] })) }
+  assert.throws(() => resolveWorktree(twoWorkers, 'feat/x'), (e) => e.code === 'BAD_REQUEST' && /matches several worktrees/.test(e.message))
+})

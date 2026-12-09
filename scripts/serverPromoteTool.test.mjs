@@ -343,3 +343,25 @@ test('M5: the queued outcome caps the claimant\'s free-form error at 500 charact
   const queued = s.repo().worktrees.find((w) => w.id === s.worktreeId).sessions.find((x) => x.id === CLAUDE_ID).queue.at(-1)
   assert.match(queued, /^The promote you asked for \(promote_to_primary\) failed: x{500}$/)
 })
+
+test('2c-2b: promote_to_primary for a worker row asks the windows, naming the worker', async (t) => {
+  const s = await setup(t)
+  const merged = (pid) => {
+    const p = s.projects.require(pid)
+    return { ...p, repositories: p.repositories.map((r, i) => (i > 0 ? r : { ...r, worktrees: [...r.worktrees,
+      { id: 'kmain', name: 'app', path: '/mac/app', branch: 'main', isMain: true, loaded: false, sessions: [], server: { id: 'wk1', name: 'mac-mini' } },
+      { id: 'kw', name: 'k', path: '/mac/app-k', branch: 'feat/mac', isMain: false, loaded: true, sessions: [], server: { id: 'wk1', name: 'mac-mini' } }] })) }
+  }
+  const tools = createToolCaller({ store: s.ctx.store, hub: s.hub, projects: s.projects, poller: s.poller, sessions: s.sessions, promoteRequests: s.promoteRequests, merged })(s.projectId)
+  const w = await windowOf(s, async (payload, window) => {
+    await s.callAs(window, 'promote.answer', { projectId: s.projectId, requestId: payload.requestId, outcome: 'declined' })
+  })
+  await assert.rejects(tools('promote_to_primary', { worktree: 'feat/mac' }), /declined/)
+  const asked = w.events.find(([e]) => e === 'promote.request')[1]
+  assert.deepEqual([asked.worktreeId, asked.branch, asked.server], ['kw', 'feat/mac', { id: 'wk1', name: 'mac-mini' }])
+  await assert.rejects(tools('promote_to_primary', { worktree: '/mac/app' }), /already the primary/, "the worker's main checkout is a main checkout")
+  // A home worktree's request names no server
+  await assert.rejects(tools('promote_to_primary', { worktree: 'feat' }), /declined/)
+  const home = w.events.filter(([e]) => e === 'promote.request')[1][1]
+  assert.deepEqual([home.branch, 'server' in home], ['feat', false])
+})
