@@ -1,8 +1,8 @@
 // The worktree list's tag filter (the project screen and the tablet sidebar), as the desktop
 // sidebar's "Tag" menu (src/renderer/src/components/Sidebar.tsx); the rules live in
 // src/shared/tagFilter.ts: each picked tag (workflow, custom, or Untagged) is included or
-// excluded, a tap cycles it none → include → exclude → none (a custom tag none ↔ exclude), and a worktree shows when it matches
-// any included tag (every one when none is included) and no excluded one. Pure.
+// excluded, a tap cycles it none → include → exclude → none, and a worktree shows when it has one
+// of the included workflow tags (or Untagged), every included custom tag, and no excluded one. Pure.
 import {
   DEFAULT_WORKTREE_TAGS,
   UNTAGGED,
@@ -43,7 +43,7 @@ export function matchesTagFilter(settings: Tags, repo: Pick<Repository, 'branchD
   const data = branch !== undefined && Object.hasOwn(repo.branchData, branch) ? repo.branchData[branch] : undefined
   const tag = data?.tag && workflow.some((t) => t.id === data.tag) ? data.tag : undefined
   const customs = (data?.customTags ?? []).filter((id) => custom.some((t) => t.id === id))
-  return matchesShared(filter, tag, customs)
+  return matchesShared(filter, tag, customs, custom.map((t) => t.id))
 }
 
 /** The filter without tags the project no longer has (Untagged always stays). */
