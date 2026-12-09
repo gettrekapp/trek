@@ -33,8 +33,7 @@ export function useSubjectLabel(): (subject: WorkflowRunSummary['subject']) => s
   const project = useAppStore((s) => s.project)
   const hostWorktrees = useAppStore((s) => s.hostWorktrees)
   const worktrees = project ? mergedWorktrees(project, hostWorktrees) : []
-  const idOf = (path: string): string | undefined => getBackend().plugins.worktreeId(path)
-  return (subject) => subjectLabel(subject, subjectWorktree(subject, worktrees, idOf))
+  return (subject) => subjectLabel(subject, subjectWorktree(subject, worktrees))
 }
 
 /** The workflow's runs, newest first: fetched while the page shows, and again when one of its runs starts, changes state or ends */

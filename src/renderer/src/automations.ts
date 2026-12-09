@@ -281,8 +281,12 @@ export function automationBranchChoices(
 ): AutomationBranchChoice[] {
   const several = repositories.length > 1
   const repoName = (id: string): string | undefined => repositories.find((r) => r.id === id)?.name
-  const choices = runWorktreeChoices(worktrees, repositories).flatMap((c) => {
-    const w = worktrees.find((x) => x.path === c.path)
+  // A branch, not a row: the label without a worker's server (runWorktreeChoices names it), so home's and a worker's checkout read the same
+  const choices = runWorktreeChoices(
+    worktrees.map((w) => (w.worker ? { ...w, worker: undefined } : w)),
+    repositories
+  ).flatMap((c) => {
+    const w = worktrees.find((x) => x.worktreeId === c.worktreeId)
     return w?.repoId && w.branch ? [{ key: branchKey({ repoId: w.repoId, branch: w.branch }), repoId: w.repoId, branch: w.branch, label: c.label }] : []
   })
   const unique = choices.filter((c, i) => choices.findIndex((x) => x.key === c.key) === i)

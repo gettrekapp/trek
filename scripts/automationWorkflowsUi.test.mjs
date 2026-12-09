@@ -31,16 +31,22 @@ test('automationRunGoing: its newest workflow run is among the active runs', () 
 test('automationBranchChoices: checked-out branches once each, repository named when several; a saved branch not checked out is kept', () => {
   const repos = [{ id: 'r1', name: 'app' }, { id: 'r2', name: 'web' }]
   const worktrees = [
-    { path: '/app', repoId: 'r1', branch: 'main', isMain: true },
-    { path: '/app-f', repoId: 'r1', branch: 'feature', isMain: false },
-    { path: '/web', repoId: 'r2', branch: 'main', isMain: true },
-    { path: '/gone', repoId: 'r1', branch: 'old', isMain: false, prunable: true },
-    { path: '/detached', repoId: 'r1', isMain: false }
+    { worktreeId: 'app', path: '/app', repoId: 'r1', branch: 'main', isMain: true },
+    { worktreeId: 'app-f', path: '/app-f', repoId: 'r1', branch: 'feature', isMain: false },
+    { worktreeId: 'web', path: '/web', repoId: 'r2', branch: 'main', isMain: true },
+    { worktreeId: 'gone', path: '/gone', repoId: 'r1', branch: 'old', isMain: false, prunable: true },
+    { worktreeId: 'det', path: '/detached', repoId: 'r1', isMain: false }
   ]
   const choices = automationBranchChoices(worktrees, repos, { repoId: 'r1', branch: 'later' })
   assert.deepEqual(choices.map((c) => c.label), ['app · main', 'app · feature', 'web · main', 'app · later (not checked out)'])
   assert.equal(choices[0].key, branchKey({ repoId: 'r1', branch: 'main' }))
   assert.deepEqual(automationBranchChoices(worktrees.slice(0, 2), repos.slice(0, 1)).map((c) => c.label), ['main', 'feature'])
+  // A worker's main checkout on the same branch (at home's path too) is one branch choice, labeled without its server
+  const same = [
+    { worktreeId: 'km', path: '/app', repoId: 'r1', branch: 'main', isMain: true, worker: { id: 'wk', name: 'Box' } },
+    { worktreeId: 'app', path: '/app', repoId: 'r1', branch: 'main', isMain: true }
+  ]
+  assert.deepEqual(automationBranchChoices(same, repos.slice(0, 1)).map((c) => c.label), ['main'])
 })
 
 test('runNowError: only a busy run tab reads as the previous run still working', () => {

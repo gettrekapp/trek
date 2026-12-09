@@ -275,13 +275,8 @@ export function createV2Backend(deps: V2BackendDeps): WindowBackend {
     if (legacyId === undefined) throw new TargetError(`No worktree ${ref.worktreeId} in this project`)
     return worktreeOf(legacyId)
   }
-  // Until Tasks 5-6: the calls still named by path (workflow run, plugins.worktreeId)
+  // Until Task 6: plugins.worktreeId still names a row by path
   const legacyIdAt = (path: string): string | undefined => ids().worktreeByPath[path]
-  const worktreeAtPath = (path: string): string => {
-    const legacyId = legacyIdAt(path)
-    if (legacyId === undefined) throw new TargetError(`No worktree at ${path} in this project`)
-    return worktreeOf(legacyId)
-  }
   const session = (terminalId: string): { projectId: string; sessionId: string } => ({ projectId, sessionId: terminalId })
 
   const report = (title: string, err: unknown): void => {
@@ -1064,10 +1059,10 @@ export function createV2Backend(deps: V2BackendDeps): WindowBackend {
         const { rev } = await requestWithRev('workflow.delete', { projectId, workflowId })
         if (rev) await deps.whenProjected(() => true, rev)
       },
-      run: async (workflowId, { worktreePath, inputs, trigger, stepApproval }) => {
+      run: async (workflowId, { worktreeId: row, inputs, trigger, stepApproval }) => {
         if (trigger) needTriggers()
         // The window's row → the server's worktree; a row the projection does not know is refused here, nothing sent.
-        const worktreeId = worktreePath ? worktreeAtPath(worktreePath) : null
+        const worktreeId = row ? worktreeAt({ worktreeId: row }) : null
         const { result, rev } = await requestWithRev('workflow.run', { projectId, workflowId, worktreeId, inputs, ...(trigger ? { trigger } : {}), ...(stepApproval !== undefined ? { stepApproval } : {}) })
         // The run's summary is then in the project, so Runs mode lists it at once.
         if (rev) await deps.whenProjected(() => true, rev)

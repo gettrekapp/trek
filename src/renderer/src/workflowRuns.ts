@@ -62,9 +62,9 @@ export function runsListKey(workflowId: string, lastRun: WorkflowRunSummary | un
   return JSON.stringify([lastRun ? `${lastRun.id}:${lastRun.status}` : null, mine])
 }
 
-/** The window's row of the run's subject; `idOf` gives a row's server worktree id (backend.plugins.worktreeId) */
-export function subjectWorktree(subject: RunSubject | null, worktrees: readonly GitWorktreeInfo[], idOf: (path: string) => string | undefined): GitWorktreeInfo | undefined {
-  return subject ? worktrees.find((w) => idOf(w.path) === subject.worktreeId) : undefined
+/** The window's row of the run's subject, by its worktree id */
+export function subjectWorktree(subject: RunSubject | null, worktrees: readonly GitWorktreeInfo[]): GitWorktreeInfo | undefined {
+  return subject ? worktrees.find((w) => w.worktreeId === subject.worktreeId) : undefined
 }
 
 export function subjectLabel(subject: RunSubject | null, worktree: GitWorktreeInfo | undefined): string {

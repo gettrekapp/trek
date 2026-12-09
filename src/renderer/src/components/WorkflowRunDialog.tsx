@@ -3,7 +3,7 @@ import type { Task } from '../../../shared/model/types'
 import type { PrTriggerEvent, Workflow } from '../../../shared/model/workflows'
 import { checkTestTrigger, sampleTrigger } from '../../../shared/workflows/validate'
 import { ticketScopeOf, ticketSearchFilter } from '../../../shared/workflows/registry'
-import { mergedWorktrees, useAppStore } from '../store'
+import { mergedWorktrees, selectedWorktreeInfo, useAppStore } from '../store'
 import { getBackend } from '../backend'
 import { useFeatures } from '../useFeatures'
 import { localTimeZone } from '../workflowGraph'
@@ -14,7 +14,7 @@ import {
   SAMPLE_TASK_ID,
   initialRunForm,
   initialWorktree,
-  pinnedWorktreePath,
+  pinnedWorktree,
   prEventsOf,
   runBlocked,
   runErrorText,
@@ -36,8 +36,8 @@ import {
 
 interface Props {
   workflow: Workflow
-  /** The worktree row to start on (from that worktree's "…" menu) */
-  worktreePath?: string
+  /** The row to start on (from that worktree's menu), by worktree id */
+  worktreeId?: string
   /** A start from a worktree's menu that failed: shown until the next try */
   initialError?: string
   onClose: () => void
@@ -73,7 +73,7 @@ function testErrorField(text: string | null): TestField | null {
  * declared inputs as typed fields. An event trigger (W3a) runs with a test event: its fields prefilled with sample
  * values, recorded on the run as a test. Once the run has started, the Workflows page shows it in Runs mode.
  */
-export function WorkflowRunDialog({ workflow, worktreePath, initialError, onClose }: Props): React.JSX.Element {
+export function WorkflowRunDialog({ workflow, worktreeId, initialError, onClose }: Props): React.JSX.Element {
   const project = useAppStore((s) => s.project)
   const hostWorktrees = useAppStore((s) => s.hostWorktrees)
   const offline = useAppStore((s) => s.serverOffline)
@@ -84,7 +84,11 @@ export function WorkflowRunDialog({ workflow, worktreePath, initialError, onClos
   const mode = runSubjectMode(trigger)
   /** An event trigger: the run needs a test event */
   const eventTrigger = trigger && trigger.kind !== 'trigger.manual' ? trigger : undefined
-  const [path, setPath] = useState(() => initialWorktree(choices, worktreePath, useAppStore.getState().selected?.path))
+  const [rowId, setRowId] = useState(() => {
+    const s = useAppStore.getState()
+    const selected = project ? selectedWorktreeInfo(project, worktrees, s.selected, s.activeWorktreeId)?.worktreeId : undefined
+    return initialWorktree(choices, worktreeId, selected)
+  })
   const [form, setForm] = useState<RunForm>(() => initialRunForm(workflow.inputs))
   const [testForm, setTestForm] = useState<TestEventForm>(() => {
     const now = Date.now()
@@ -96,10 +100,10 @@ export function WorkflowRunDialog({ workflow, worktreePath, initialError, onClos
   const [busy, setBusy] = useState(false)
   const [stepApproval, setStepApproval] = useState(workflow.settings.stepApproval === true)
   const blocked = runBlocked(workflow)
-  const pinnedPath = mode.kind === 'pinned' ? pinnedWorktreePath(worktrees, mode) : undefined
-  const subjectPath = mode.kind === 'pick' ? path : (pinnedPath ?? '')
-  const subjectBranch = worktrees.find((w) => w.path === subjectPath)?.branch ?? ''
-  const noWorktree = mode.kind === 'pick' ? path === '' && !mode.allowNone : mode.kind === 'pinned' && pinnedPath === undefined
+  const pinned = mode.kind === 'pinned' ? pinnedWorktree(worktrees, mode) : undefined
+  const subjectId = mode.kind === 'pick' ? rowId : (pinned?.worktreeId ?? '')
+  const subjectBranch = worktrees.find((w) => w.worktreeId === subjectId)?.branch ?? ''
+  const noWorktree = mode.kind === 'pick' ? rowId === '' && !mode.allowNone : mode.kind === 'pinned' && pinned === undefined
   // Such a server never has an event trigger (or a ticket one, without workflowTicketTrigger, or W7c an any-ticket one,
   // without workflowExtras); if one shows anyway, it can't take a test event
   const unsupported =
@@ -183,7 +187,7 @@ export function WorkflowRunDialog({ workflow, worktreePath, initialError, onClos
     const backend = getBackend()
     try {
       const { runId } = await backend.workflows.run(workflow.id, {
-        worktreePath: subjectPath || null,
+        worktreeId: subjectId || null,
         inputs,
         ...(testEvent ? { trigger: testEvent } : {}),
         ...(features.workflowStepApproval ? { stepApproval } : {})
@@ -219,9 +223,9 @@ export function WorkflowRunDialog({ workflow, worktreePath, initialError, onClos
         {mode.kind === 'pick' && (
           <label className="workflow-run-field">
             <span>Worktree</span>
-            <select value={path} autoFocus onChange={(e) => setPath(e.target.value)}>
+            <select value={rowId} autoFocus onChange={(e) => setRowId(e.target.value)}>
               {choices.map((c) => (
-                <option key={c.path} value={c.path}>
+                <option key={c.worktreeId} value={c.worktreeId}>
                   {c.label}
                 </option>
               ))}
@@ -233,7 +237,7 @@ export function WorkflowRunDialog({ workflow, worktreePath, initialError, onClos
         {mode.kind === 'pinned' && (
           <div className="workflow-run-field">
             <span>Worktree</span>
-            {pinnedPath ? (
+            {pinned ? (
               <span className="workflow-run-pinned">
                 {mode.branch} <span className="muted">(its schedule&apos;s)</span>
               </span>

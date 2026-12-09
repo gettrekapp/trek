@@ -823,7 +823,7 @@ export function WorktreeDetail({
                         onClick={() => {
                           if (offline) return
                           setMenuOpen(false)
-                          pickWorkflow(w, info.path)
+                          pickWorkflow(w, info.worktreeId)
                         }}
                       >
                         <div className="detail-menu-name">{w.name}</div>

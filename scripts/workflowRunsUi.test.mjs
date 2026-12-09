@@ -48,14 +48,13 @@ test('runsListKey: a run starting, changing state or ending; not every step', ()
   assert.equal(runsListKey('w', s('r0', 'succeeded'), [s('r1', 'running'), s('x', 'running', 1, 'other')]), base, "another workflow's run")
 })
 
-test('subjectWorktree and subjectLabel: the row whose server id is the subject', () => {
-  const rows = [{ path: '/r', branch: 'main', isMain: true }, { path: '/r-feat', branch: 'feat', isMain: false }]
-  const idOf = (p) => ({ '/r': 'wm', '/r-feat': 'w2' })[p]
-  const subject = { repositoryId: 'r1', worktreeId: 'w2' }
-  const found = subjectWorktree(subject, rows, idOf)
-  assert.equal(found?.path, '/r-feat')
-  assert.equal(subjectLabel(subject, found), 'feat')
-  assert.equal(subjectWorktree(null, rows, idOf), undefined)
+test('subjectWorktree and subjectLabel: the row whose worktree id is the subject', () => {
+  const rows = [{ worktreeId: 'wm', path: '/r', branch: 'main', isMain: true }, { worktreeId: 'w2', path: '/r-feat', branch: 'feat', isMain: false }, { worktreeId: 'k2', path: '/r-feat', branch: 'feat-b', isMain: false, worker: { id: 'wk', name: 'B' } }]
+  const subject = { repositoryId: 'r1', worktreeId: 'k2' }
+  const found = subjectWorktree(subject, rows)
+  assert.equal(found?.branch, 'feat-b', "the worker's row, not home's at the same path")
+  assert.equal(subjectLabel(subject, found), 'feat-b')
+  assert.equal(subjectWorktree(null, rows), undefined)
   assert.equal(subjectLabel(null, undefined), 'No worktree')
   assert.equal(subjectLabel({ repositoryId: 'r1', worktreeId: 'gone' }, undefined), 'A worktree no longer here')
 })

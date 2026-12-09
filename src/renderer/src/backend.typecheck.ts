@@ -65,13 +65,13 @@ export function checks(backend: WindowBackend): void {
   // An agent's models come back as the server lists them (plugins A2).
   assertType<Returns<typeof backend.agents.models, Promise<AgentModel[]>>>()
   assertType<Returns<typeof backend.agents.usage, Promise<AgentUsageEntry[]>>>()
-  // Workflows: every call returns a promise; a run names the window's row by path (null: none); a save may name the version it replaces.
+  // Workflows: every call returns a promise; a run names the window's row by its worktree id (null: none); a save may name the version it replaces.
   const { workflows } = backend
   assertType<Returns<typeof workflows.save, Promise<{ id: string; version: number; problems: WorkflowProblem[] }>>>()
   assertType<Equal<NonNullable<Parameters<typeof workflows.save>[1]>['expectedVersion'], number | undefined>>()
   assertType<Returns<typeof workflows.remove, Promise<void>>>()
   assertType<Returns<typeof workflows.run, Promise<{ runId: string; status: RunStatus }>>>()
-  assertType<Equal<Parameters<typeof workflows.run>[1]['worktreePath'], string | null | undefined>>()
+  assertType<Equal<Parameters<typeof workflows.run>[1]['worktreeId'], string | null | undefined>>()
   assertType<Returns<typeof workflows.runs.list, Promise<WorkflowRunSummary[]>>>()
   assertType<Returns<typeof workflows.runs.get, Promise<WorkflowRun>>>()
   assertType<Returns<typeof workflows.runs.cancel, Promise<void>>>()

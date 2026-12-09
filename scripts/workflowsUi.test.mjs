@@ -51,7 +51,7 @@ import {
   worktreeRunAction,
   SAMPLE_TASK_ID,
   nextRunText,
-  pinnedWorktreePath,
+  pinnedWorktree,
   runSubjectMode,
   scheduleTimeZone,
   slotFromText,
@@ -295,27 +295,36 @@ test('runInputsFrom: real JSON types, empty not sent, required and type errors i
   assert.equal(typeof runInputsFrom({ title: 'x', count: '3' }, defs).inputs.count, 'number')
 })
 
-test('runWorktreeChoices: branches only, main first in each repository, the repository named when there are several', () => {
+test('runWorktreeChoices: branches only, main first in each repository, the repository named when there are several; a worker row says its server', () => {
   const wts = [
-    { path: '/r-b', repoId: 'r1', branch: 'b', isMain: false },
-    { path: '/r', repoId: 'r1', branch: 'main', isMain: true },
-    { path: '/r-x', repoId: 'r1', isMain: false },
-    { path: '/r-gone', repoId: 'r1', branch: 'gone', isMain: false, prunable: true },
-    { path: '/s-a', repoId: 'r2', branch: 'a', isMain: false }
+    { worktreeId: 'b', path: '/r-b', repoId: 'r1', branch: 'b', isMain: false },
+    { worktreeId: 'm', path: '/r', repoId: 'r1', branch: 'main', isMain: true },
+    { worktreeId: 'x', path: '/r-x', repoId: 'r1', isMain: false },
+    { worktreeId: 'g', path: '/r-gone', repoId: 'r1', branch: 'gone', isMain: false, prunable: true },
+    { worktreeId: 'a', path: '/s-a', repoId: 'r2', branch: 'a', isMain: false }
   ]
   assert.deepEqual(runWorktreeChoices(wts, [{ id: 'r1', name: 'app' }]).map((c) => c.label), ['main', 'b', 'a'])
   assert.deepEqual(runWorktreeChoices(wts, [{ id: 'r1', name: 'app' }, { id: 'r2', name: 'site' }]), [
-    { path: '/r', label: 'app · main' },
-    { path: '/r-b', label: 'app · b' },
-    { path: '/s-a', label: 'site · a' }
+    { worktreeId: 'm', path: '/r', label: 'app · main' },
+    { worktreeId: 'b', path: '/r-b', label: 'app · b' },
+    { worktreeId: 'a', path: '/s-a', label: 'site · a' }
+  ])
+  // Same path: a worker's main checkout at home's path is a choice of its own, labeled with its server
+  const same = [
+    { worktreeId: 'hm', path: '/r', repoId: 'r1', branch: 'main', isMain: true },
+    { worktreeId: 'km', path: '/r', repoId: 'r1', branch: 'main', isMain: true, worker: { id: 'wk', name: 'Box' } }
+  ]
+  assert.deepEqual(runWorktreeChoices(same, [{ id: 'r1', name: 'app' }]), [
+    { worktreeId: 'hm', path: '/r', label: 'main' },
+    { worktreeId: 'km', path: '/r', label: 'main · Box' }
   ])
 })
 
-test('initialWorktree: the asked row, else the selected one, else the first; none without choices', () => {
-  const choices = [{ path: '/r', label: 'main' }, { path: '/r-b', label: 'b' }]
-  assert.equal(initialWorktree(choices, '/r-b', '/r'), '/r-b')
-  assert.equal(initialWorktree(choices, undefined, '/r-b'), '/r-b')
-  assert.equal(initialWorktree(choices, '/nowhere', undefined), '/r')
+test('initialWorktree: the asked row, else the selected one, else the first; none without choices (by worktree id)', () => {
+  const choices = [{ worktreeId: 'hm', path: '/r', label: 'main' }, { worktreeId: 'km', path: '/r', label: 'main · Box' }]
+  assert.equal(initialWorktree(choices, 'km', 'hm'), 'km')
+  assert.equal(initialWorktree(choices, undefined, 'km'), 'km')
+  assert.equal(initialWorktree(choices, 'nowhere', undefined), 'hm')
   assert.equal(initialWorktree([], undefined, undefined), '')
 })
 
@@ -551,7 +560,7 @@ test('nextRunText and triggerProblemText: a schedule\'s next slot in its own tim
   assert.equal(triggerProblemText({ at, text: 'x' }, 'Mars/Base'), "Last event didn't start a run (2026-01-05 09:00 UTC): x", 'a zone this computer lacks: UTC, marked')
 })
 
-test('runSubjectMode and pinnedWorktreePath: what the Run dialog asks for, per trigger', () => {
+test('runSubjectMode and pinnedWorktree: what the Run dialog asks for, per trigger', () => {
   const t = (kind, config = {}) => ({ id: 'trigger', kind, position: { x: 0, y: 0 }, config })
   assert.deepEqual(runSubjectMode(t('trigger.manual')), { kind: 'pick', allowNone: false })
   assert.deepEqual(runSubjectMode(t('trigger.manual', { allowNoWorktree: true })), { kind: 'pick', allowNone: true })
@@ -562,13 +571,16 @@ test('runSubjectMode and pinnedWorktreePath: what the Run dialog asks for, per t
   assert.deepEqual(runSubjectMode(t('trigger.schedule', { cron: '0 9 * * *', timeZone: 'UTC', worktree: { repoId: 'r1', branch: 'main' } })), { kind: 'pinned', repoId: 'r1', branch: 'main' })
   assert.deepEqual(runSubjectMode(undefined), { kind: 'pick', allowNone: false })
   const rows = [
-    { path: '/r', repoId: 'r1', branch: 'main', isMain: true },
-    { path: '/s', repoId: 'r2', branch: 'main', isMain: true },
-    { path: '/r-old', repoId: 'r1', branch: 'old', isMain: false, prunable: true }
+    { worktreeId: 'r', path: '/r', repoId: 'r1', branch: 'main', isMain: true },
+    { worktreeId: 's', path: '/s', repoId: 'r2', branch: 'main', isMain: true },
+    { worktreeId: 'ks', path: '/s', repoId: 'r2', branch: 'main', isMain: true, worker: { id: 'wk', name: 'Box' } },
+    { worktreeId: 'old', path: '/r-old', repoId: 'r1', branch: 'old', isMain: false, prunable: true }
   ]
-  assert.equal(pinnedWorktreePath(rows, { repoId: 'r2', branch: 'main' }), '/s')
-  assert.equal(pinnedWorktreePath(rows, { repoId: 'r1', branch: 'old' }), undefined, 'a gone worktree')
-  assert.equal(pinnedWorktreePath(rows, { repoId: 'r1', branch: 'nope' }), undefined)
+  assert.equal(pinnedWorktree(rows, { repoId: 'r2', branch: 'main' })?.worktreeId, 's', "home's row when a worker's main checkout is on the branch too")
+  assert.equal(pinnedWorktree([rows[2], rows[1]], { repoId: 'r2', branch: 'main' })?.worktreeId, 's', "home's row even when listed after the worker's")
+  assert.equal(pinnedWorktree(rows.slice(2), { repoId: 'r2', branch: 'main' })?.worktreeId, 'ks')
+  assert.equal(pinnedWorktree(rows, { repoId: 'r1', branch: 'old' }), undefined, 'a gone worktree')
+  assert.equal(pinnedWorktree(rows, { repoId: 'r1', branch: 'nope' }), undefined)
 })
 
 test('slotText / slotFromText: a datetime-local value in this computer\'s time, to the minute', () => {

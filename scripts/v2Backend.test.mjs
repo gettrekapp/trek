@@ -1101,7 +1101,7 @@ test('dismissDecision sends session.dismissDecision where the server has decisio
 // ---- Promote to primary and its reverse (5e) ----
 
 const PLAN = {
-  branch: 'feat', mainPath: '/r', worktreePath: '/r-feat', mainBranch: 'main', dirty: true, loaded: false, otherLoaded: false,
+  branch: 'feat', mainPath: '/r', worktreeId: 'w2', mainBranch: 'main', dirty: true, loaded: false, otherLoaded: false,
   sessions: [{ title: 'Claude 1', provider: 'claude', carried: true }], reviewComments: 0, reviewCarried: false,
   ignored: [], ignoredCount: 0, hiddenChanges: [], hiddenChangesCount: 0
 }
@@ -1194,7 +1194,7 @@ test('worktrees.promote: a failed promote after the teardown says the stack is g
 })
 
 test('worktrees.demote: the plan, the confirm, worktree.demote', async () => {
-  const replies = { 'worktree.demote': (p) => (p.dryRun ? { ...PLAN, worktreePath: '/r-feat' } : { worktreeId: 'w9', moved: [], notes: [] }) }
+  const replies = { 'worktree.demote': (p) => (p.dryRun ? { ...PLAN, worktreeId: 'w2' } : { worktreeId: 'w9', moved: [], notes: [] }) }
   const { backend, calls, ui } = setup({ replies, confirms: [true], capabilities: ['promote'] })
   await backend.worktrees.demote({ worktreeId: 'wm', path: '/r', repoId: 'r1', branch: 'feat', isMain: true })
   assert.deepEqual(calls, [
@@ -1619,9 +1619,9 @@ test('workflows: save, delete and run wait for the rev they report; a run names 
   assert.deepEqual(await backend.workflows.save(draft), { id: 'wf1', version: 1, problems: [] })
   await backend.workflows.save({ ...draft, id: 'wf1' }, { expectedVersion: 1 })
   await backend.workflows.remove('wf1')
-  assert.deepEqual(await backend.workflows.run('wf1', { worktreePath: '/r-feat', inputs: { n: 2 } }), { runId: 'run1', status: 'running' })
-  await backend.workflows.run('wf1', { worktreePath: '/r', inputs: {} })
-  await backend.workflows.run('wf1', { worktreePath: null, inputs: {} })
+  assert.deepEqual(await backend.workflows.run('wf1', { worktreeId: 'w2', inputs: { n: 2 } }), { runId: 'run1', status: 'running' })
+  await backend.workflows.run('wf1', { worktreeId: 'wm', inputs: {} })
+  await backend.workflows.run('wf1', { worktreeId: null, inputs: {} })
   assert.deepEqual(await backend.workflows.runs.list('wf1', 50), [{ id: 'run1' }])
   await backend.workflows.runs.list()
   assert.deepEqual(await backend.workflows.runs.get('run1'), { id: 'run1', steps: [] })
@@ -1650,7 +1650,7 @@ test('workflows: a run on a row the projection does not know is refused here; a 
       'workflow.save': new CodedError('CONFLICT', 'it changed')
     }
   })
-  await assert.rejects(backend.workflows.run('wf1', { worktreePath: '/elsewhere', inputs: {} }), (err) => err.code === 'NOT_FOUND')
+  await assert.rejects(backend.workflows.run('wf1', { worktreeId: 'nope', inputs: {} }), (err) => err.code === 'NOT_FOUND')
   await assert.rejects(backend.workflows.remove('wf1'), (err) => err.code === 'CONFLICT')
   const draft = { id: 'wf1', name: 'Ship', enabled: true, inputs: [], nodes: [], edges: [], settings: { concurrency: 'skip' } }
   await assert.rejects(backend.workflows.save(draft, { expectedVersion: 3 }), (err) => err.code === 'CONFLICT')
@@ -1679,8 +1679,8 @@ test('workflow triggers (W3a): a run carries its test event; resolveMissed waits
     capabilities: ['mcp', 'workflows', 'workflowTriggers']
   })
   const event = { event: 'checksFailed', checks: ['build'], comments: 0 }
-  assert.deepEqual(await backend.workflows.run('wf1', { worktreePath: '/r-feat', inputs: {}, trigger: event }), { runId: 'run2', status: 'running' })
-  await backend.workflows.run('wf1', { worktreePath: null, inputs: {} })
+  assert.deepEqual(await backend.workflows.run('wf1', { worktreeId: 'w2', inputs: {}, trigger: event }), { runId: 'run2', status: 'running' })
+  await backend.workflows.run('wf1', { worktreeId: null, inputs: {} })
   assert.equal(await backend.workflows.resolveMissed('wf1', 'runOnce'), undefined)
   await backend.workflows.resolveMissed('wf1', 'skip')
   assert.deepEqual(await backend.tasks.start('t1', 'r1', 'wf2'), { windowWorktreeId: 'w2', branch: 'feat', runId: 'run3', linkWarnings: ['node_modules: missing'] })
@@ -1714,12 +1714,12 @@ test('workflow triggers (W3a): a server without workflowTriggers is sent no test
     state: { terminals: { s1: { id: 's1', worktreeId: 'w2' } } }
   })
   const old = (err) => err.code === 'BAD_REQUEST' && /workflow triggers/.test(err.message)
-  await assert.rejects(backend.workflows.run('wf1', { worktreePath: null, inputs: {}, trigger: { slot: 0 } }), old)
+  await assert.rejects(backend.workflows.run('wf1', { worktreeId: null, inputs: {}, trigger: { slot: 0 } }), old)
   await assert.rejects(backend.workflows.resolveMissed('wf1', 'skip'), old)
   await assert.rejects(backend.tasks.start('t1', 'r1', 'wf2'), old)
   assert.deepEqual(calls, [], 'an older server would ignore the test event and workflowId: nothing is sent')
   // Without them, as before
-  await backend.workflows.run('wf1', { worktreePath: null, inputs: {} })
+  await backend.workflows.run('wf1', { worktreeId: null, inputs: {} })
   assert.deepEqual(await backend.tasks.start('t1', 'r1'), { sessionId: 's1', windowWorktreeId: 'w2' })
   assert.equal(calls.length, 2)
 })

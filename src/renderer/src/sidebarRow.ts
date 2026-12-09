@@ -191,7 +191,7 @@ export function rowMatchesQuery(query: string, fields: (string | undefined)[]): 
   return !q || fields.some((f) => !!f && f.toLowerCase().includes(q))
 }
 
-/** The workflow decisions (W2b) waiting on a worktree, by its server id (backend.plugins.worktreeId), oldest first */
+/** The workflow decisions (W2b) waiting on a worktree, by its worktree id (the row's), oldest first */
 export function rowWorkflowDecisions(pending: readonly PendingWorkflowDecision[] | undefined, worktreeId: string | undefined): PendingWorkflowDecision[] {
   if (!pending || worktreeId === undefined) return []
   return pending.filter((d) => d.worktreeId === worktreeId).sort((a, b) => a.since - b.since)
@@ -210,7 +210,7 @@ export interface CardWorkflowRun {
 
 const CARD_RUN_WORDS: Partial<Record<RunStatus, string>> = { queued: 'Queued', running: 'Running', waiting: 'Waiting' }
 
-/** The active workflow runs (Project.workflowRuns) on a worktree, by its server id, oldest first, for the hover card */
+/** The active workflow runs (Project.workflowRuns) on a worktree, by its worktree id (the row's), oldest first, for the hover card */
 export function rowWorkflowRuns(
   runs: readonly WorkflowRunSummary[] | undefined,
   workflows: readonly { id: string; name: string }[] | undefined,

@@ -425,7 +425,7 @@ export function Sidebar({ worktrees, onAdd }: Props): React.JSX.Element {
     const server = rowServer(info)
     // What takes over the second line: the row says why it wants the user, not that it does.
     // Only look the row's server id up when some run waits at all
-    const rowWorkflow = pendingCount > 0 ? rowWorkflowDecisions(pendingDecisions, getBackend().plugins.worktreeId(info.path)) : []
+    const rowWorkflow = pendingCount > 0 ? rowWorkflowDecisions(pendingDecisions, info.worktreeId) : []
     const reason = rowReason({
       missing,
       questions: rowDecisions.map((d) => d.question),
@@ -645,7 +645,7 @@ export function Sidebar({ worktrees, onAdd }: Props): React.JSX.Element {
       worktree: asPluginWorktree(info),
       pluginRows: hoverSlots && !info.worker,
       questions: m.rowDecisions.map((d) => d.question).filter((q): q is string => !!q),
-      workflowRuns: features.workflows ? rowWorkflowRuns(project.workflowRuns, project.workflows, getBackend().plugins.worktreeId(info.path)) : [],
+      workflowRuns: features.workflows ? rowWorkflowRuns(project.workflowRuns, project.workflows, info.worktreeId) : [],
       sessions: [
         ...(m.order ?? []).flatMap((id) => {
           const meta = terminals[id]
@@ -1066,7 +1066,7 @@ export function Sidebar({ worktrees, onAdd }: Props): React.JSX.Element {
                         onClick={() => {
                           if (offline) return
                           setRowMenu(null)
-                          pickWorkflow(w, rowMenu.info.path)
+                          pickWorkflow(w, rowMenu.info.worktreeId)
                         }}
                       >
                         {w.name}

@@ -459,12 +459,16 @@ export function syncRowIds(ids: readonly string[], count: number, fresh: () => s
 export { initialRunForm, runFormFrom, runInputsFrom, type RunForm } from '../../shared/workflows/runs.ts'
 
 export interface WorktreeChoice {
-  /** The window's row (backend.workflows.run takes it) */
+  /** The row's worktree id (backend.workflows.run takes it) */
+  worktreeId: string
   path: string
   label: string
 }
 
-/** The worktrees a run can go on: those with a branch checked out (the server refuses the rest), by repository, main first, then branch; the repository named when there are several */
+/**
+ * The worktrees a run can go on: those with a branch checked out (the server refuses the rest), by repository, main first, then branch;
+ * the repository named when there are several; a worker row's label names its server (a worker's main checkout is on the default branch too)
+ */
 export function runWorktreeChoices(worktrees: readonly GitWorktreeInfo[], repositories: readonly { id: string; name: string }[]): WorktreeChoice[] {
   const several = repositories.length > 1
   const repoIndex = (id: string | undefined): number => {
@@ -476,14 +480,15 @@ export function runWorktreeChoices(worktrees: readonly GitWorktreeInfo[], reposi
     .sort((a, b) => repoIndex(a.repoId) - repoIndex(b.repoId) || (a.isMain === b.isMain ? (a.branch ?? '').localeCompare(b.branch ?? '') : a.isMain ? -1 : 1))
     .map((w) => {
       const repo = repositories.find((r) => r.id === w.repoId)?.name
-      return { path: w.path, label: several && repo ? `${repo} · ${w.branch}` : (w.branch as string) }
+      const base = several && repo ? `${repo} · ${w.branch}` : (w.branch as string)
+      return { worktreeId: w.worktreeId, path: w.path, label: w.worker ? `${base} · ${w.worker.name}` : base }
     })
 }
 
-/** The worktree the dialog starts on: the asked one, else the window's selected one, else the first; '' (none) without choices */
+/** The row the dialog starts on, by worktree id: the asked one, else the window's selected one, else the first; '' (none) without choices */
 export function initialWorktree(choices: readonly WorktreeChoice[], asked: string | undefined, selected: string | undefined): string {
-  for (const p of [asked, selected]) if (p && choices.some((c) => c.path === p)) return p
-  return choices[0]?.path ?? ''
+  for (const id of [asked, selected]) if (id && choices.some((c) => c.worktreeId === id)) return id
+  return choices[0]?.worktreeId ?? ''
 }
 
 // ---- Event triggers (W3a) --------------------------------------------------------------------------
@@ -798,8 +803,9 @@ export function runSubjectMode(trigger: WorkflowNode | undefined): RunSubjectMod
 }
 
 /** The window's row of a schedule's pinned worktree; undefined while it isn't checked out (or is gone) */
-export function pinnedWorktreePath(worktrees: readonly GitWorktreeInfo[], pin: { repoId: string; branch: string }): string | undefined {
-  return worktrees.find((w) => w.repoId === pin.repoId && w.branch === pin.branch && !w.prunable)?.path
+export function pinnedWorktree(worktrees: readonly GitWorktreeInfo[], pin: { repoId: string; branch: string }): GitWorktreeInfo | undefined {
+  const rows = worktrees.filter((w) => w.repoId === pin.repoId && w.branch === pin.branch && !w.prunable)
+  return rows.find((w) => !w.worker) ?? rows[0]
 }
 
 /** The sample task's id in a test event (sampleTrigger's) */
