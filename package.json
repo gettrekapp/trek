@@ -35,6 +35,7 @@
     "smoke:server-integrations": "npm run build && node scripts/server-integrations-smoke.mjs",
     "smoke:server-automations": "npm run build && node scripts/server-automations-smoke.mjs",
     "smoke:server-tasks": "npm run build && node scripts/server-tasks-smoke.mjs",
+    "smoke:shell": "npm run build && node scripts/shell-smoke.mjs",
     "smoke:server-workflows": "npm run build && node scripts/server-workflows-smoke.mjs",
     "smoke:server-workflows-decide": "npm run build && node scripts/server-workflows-decide-smoke.mjs",
     "smoke:server-workflows-request": "npm run build && node scripts/server-workflows-request-smoke.mjs",
