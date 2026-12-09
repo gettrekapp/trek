@@ -2,6 +2,7 @@ import type { PluginSettingValues, ProjectPluginSettings } from './plugins/manif
 import type { RawProjectFile } from './migration'
 import type { LlmSelection } from './providers/types'
 import type { ConnectionStatus } from './client/connection'
+import type { ServerLabels } from './serverLabels'
 import type { Automation, ReviewDraft, ServerLoad, Task, WorkerEntry, WorkerStatus, WorktreeServer } from './model/types'
 import type { PendingWorkflowDecision, Workflow, WorkflowRunSummary } from './model/workflows'
 import type { UpdateStatus } from './protocolV2.ts'
@@ -458,6 +459,8 @@ export interface ProjectFile {
   workerStatus?: Record<string, WorkerStatus>
   /** Worker servers (runtime, from home's topic): the home server's own load */
   homeLoad?: ServerLoad
+  /** Server labels (L, runtime, from home's topic): the home server's labels; absent until the topic has them */
+  homeLabels?: ServerLabels
 }
 
 export interface GlobalSession {

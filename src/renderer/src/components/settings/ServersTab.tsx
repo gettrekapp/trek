@@ -4,6 +4,8 @@ import { getBackend } from '../../backend'
 import { errorText } from '../../v2/errors'
 import { canAttachWorkers, loadLabel, workerStateText } from '../../v2/workers'
 import { useAppServerLinks } from '../../useAppServerLinks'
+import { ServerLabelsEditor } from './ServerLabelsEditor'
+import { useHomeLabels } from './useHomeLabels'
 import { AddWorkerModal, type AddWorkerMode } from '../AddWorkerModal'
 import type { WorkerEntry, WorkerStatus } from '../../../../shared/model/types.ts'
 
@@ -22,6 +24,7 @@ export function ServersTab(): React.JSX.Element {
   const homeLoad = useAppStore((s) => s.project?.homeLoad)
   const repositories = useAppStore((s) => s.project?.repositories) ?? []
   const ownEntry = useAppStore((s) => s.serverWindow?.serverEntryId ?? '')
+  const home = useHomeLabels()
   const appServers = useAppServerLinks()
   const ownLink = appServers.servers?.find((s) => s.id === ownEntry)
   const homeName = ownLink?.serverName || ownLink?.name || 'This server'
@@ -65,12 +68,20 @@ export function ServersTab(): React.JSX.Element {
       <h3>Worker servers</h3>
       <p className="settings-desc">
         Worker servers run this project&apos;s worktrees on other machines. Each needs its own clone of the repositories;
-        this window keeps one connection, to {homeName}.
+        this window keeps one connection, to {homeName}. Labels say what each server has; Add worktree can ask for a
+        server with given labels.
       </p>
       <div className="worker-row">
         <div className="settings-label">
           <span className="settings-name">{homeName} (home)</span>
           {homeLoadText && <span className="settings-desc">{homeLoadText}</span>}
+          <ServerLabelsEditor
+            labels={home.labels}
+            editable
+            setTags={(tags) => getBackend().servers.setTags('home', tags)}
+            detect={() => getBackend().servers.detect('home')}
+            onChanged={(l) => home.refresh(l)}
+          />
         </div>
       </div>
       {workers.length === 0 && <p className="settings-desc">No worker servers yet.</p>}
@@ -88,6 +99,13 @@ export function ServersTab(): React.JSX.Element {
                 {[workerStateText(status), load].filter((s) => s !== '').join(' · ')}
               </span>
               {unmatched.length > 0 && <span className="settings-desc settings-warn">No clone of: {unmatched.join(', ')}</span>}
+              <ServerLabelsEditor
+                labels={status?.labels}
+                editable={status?.state === 'connected' && status.labelsReadOnly !== true}
+                note={status?.labelsReadOnly ? `Update ${w.name} to edit its tags` : `Tags belong to ${w.name} and show in every project it works for`}
+                setTags={(tags) => getBackend().servers.setTags(w.id, tags)}
+                detect={() => getBackend().servers.detect(w.id)}
+              />
               <label className="worker-accepting">
                 <input
                   type="checkbox"

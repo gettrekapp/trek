@@ -4467,6 +4467,68 @@ input.plugin-switch:checked {
   flex: 0 0 auto;
 }
 
+/* Server labels (L): chips under a server in Settings → Servers */
+.server-labels {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 6px;
+}
+
+.server-label-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+
+.server-label-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 12px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-lighter);
+  color: var(--text);
+}
+
+.server-label-chip.detected {
+  color: var(--text-muted);
+  background: transparent;
+}
+
+.server-label-chip button {
+  border: 0;
+  background: none;
+  color: inherit;
+  cursor: pointer;
+  padding: 0;
+  line-height: 1;
+}
+
+.server-label-chip.add {
+  cursor: pointer;
+  border-style: dashed;
+  color: var(--text-muted);
+}
+
+.server-label-input {
+  font-size: 12px;
+  padding: 1px 8px;
+  border-radius: 999px;
+  width: 160px;
+  color: var(--text);
+  background: var(--bg-darker);
+  border: 1px solid var(--border-strong);
+}
+
+.server-label-chips .btn {
+  padding: 1px 8px;
+  font-size: 12px;
+}
+
 .worker-candidates {
   display: flex;
   flex-direction: column;
