@@ -5,7 +5,7 @@ import { spawn } from 'node:child_process'
 import { existsSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
-import type { Session } from '../../../src/shared/model/types.ts'
+import type { Project, Session, Worktree } from '../../../src/shared/model/types.ts'
 import { MAX_SHELL_OUTPUT } from '../../../src/shared/model/workflows.ts'
 import { shellQuote } from '../../../src/shared/providers/shell.ts'
 import { JEV_NEEDS_KEY } from '../../../src/shared/workflows/decide.ts'
@@ -13,7 +13,7 @@ import { commandPath } from '../../../src/host/commandPath.ts'
 import { hidden } from '../../../src/host/childOptions.ts'
 import { killTree, killTreeSync } from '../../../src/host/processTree.ts'
 import { parseTicketInput, pullRequestUrl } from '../branchLinks.ts'
-import { codedError } from '../errors.ts'
+import { codedError, type Outcome } from '../errors.ts'
 import type { AgentRegistry } from '../agents/registry.ts'
 import { change, recordHistory } from '../history/record.ts'
 import { recordSessionStarted } from '../history/sessionRecorder.ts'
@@ -25,6 +25,7 @@ import { decideAvailability } from './decideStatus.ts'
 import { commentOnPr, readPr, readTicket, setTicketAssignee, setTicketStatus, ticketLinkOf, ticketStatuses } from './ticketWrites.ts'
 import { realSleep, type WorkflowEnv } from './nodes.ts'
 import { branchState } from '../worktreeHandlers.ts'
+import { homeCreateAnswer } from '../workers/forward.ts'
 
 type Shell = WorkflowEnv['shell']
 type ShellResult = Awaited<ReturnType<Shell>>
@@ -208,6 +209,21 @@ export interface WorkflowEnvOptions {
    * null when it changed nothing.
    */
   onTicketWrite?: (projectId: string, ticketId: string, status: string) => { done(status: string | null): void } | void
+  /** 2c-1: WorkerHub.routeInternal (or createWithoutHub's checks): a call for a worker is answered there; undefined is home's */
+  route?: (method: string, params: unknown) => Promise<Outcome> | Outcome | undefined
+  /** 2c-1: the combined view (home + worker rows); absent: the saved project */
+  view?: (projectId: string) => Project
+  /** 2c-1: WorkerHub.workerState */
+  workerState?: (projectId: string, workerId: string) => 'online' | 'offline' | 'gone'
+}
+
+/** 2c-1: a worktree of the combined view that a worker owns (it carries `server`) */
+function workerRowOf(project: Project, worktreeId: string): Worktree | undefined {
+  for (const repo of project.repositories) {
+    const w = repo.worktrees.find((x) => x.id === worktreeId)
+    if (w) return w.server ? w : undefined
+  }
+  return undefined
 }
 
 /** `ctx`: the server's tool-call context (mcp/tools.ts toolContext): no subscriber, no terminal */
@@ -216,6 +232,15 @@ export function createWorkflowEnv(ctx: V2Context, options: WorkflowEnvOptions = 
   const shell = options.shell ?? shellRunner()
   const agents = (): AgentRegistry | undefined => options.agents ?? (ctx.sessions as { agentRegistry?: AgentRegistry } | undefined)?.agentRegistry
   const agentCommand = options.agentCommand ?? ((command: string) => loginCommand(command))
+  const view = (projectId: string): Project => (options.view ? options.view(projectId) : ctx.projects.require(projectId))
+  /** A call for a worker goes through the hub (`route`); home's is dispatched here. A refusal throws its code */
+  const outcomeOf = async (method: string, params: Record<string, unknown>, reason: string): Promise<unknown> => {
+    const routed = options.route?.(method, params)
+    const outcome = homeCreateAnswer(method, params, routed !== undefined,
+      await (routed ?? dispatch(method, params, { ...ctx, attribution: { actor: { kind: 'trek' }, reason } })))
+    if (!outcome.ok) throw codedError(outcome.error.code, outcome.error.message, outcome.error.details)
+    return outcome.result
+  }
   return {
     now: options.now ?? Date.now,
 
@@ -223,27 +248,32 @@ export function createWorkflowEnv(ctx: V2Context, options: WorkflowEnvOptions = 
     sleep: realSleep,
 
     async call(projectId, method, params, reason) {
-      const outcome = await dispatch(method, { ...params, projectId }, { ...ctx, attribution: { actor: { kind: 'trek' }, reason } })
-      if (!outcome.ok) throw codedError(outcome.error.code, outcome.error.message, outcome.error.details)
-      return outcome.result
+      return outcomeOf(method, { ...params, projectId }, reason)
     },
+
+    ...(options.workerState ? { workerState: options.workerState } : {}),
 
     async branchState(projectId, repositoryId, branch) {
       return branchState(repoIn(ctx.projects.require(projectId), repositoryId).path, branch)
     },
 
     startSession(p) {
+      const row = p.worktreeId === null ? undefined : workerRowOf(view(p.projectId), p.worktreeId)
+      const fields = {
+        projectId: p.projectId, worktreeId: p.worktreeId,
+        ...(p.title !== undefined ? { title: p.title } : {}), ...(p.prompt !== undefined ? { initialMessage: p.prompt } : {}),
+        ...(p.llm !== undefined ? { llm: p.llm } : {}), ...(p.sessionTypeId !== undefined ? { sessionTypeId: p.sessionTypeId } : {}),
+        cols: SESSION_COLS, rows: SESSION_ROWS
+      }
+      // 2c-1: a worker's worktree: a forwarded session.start, with no context (the worker refuses one; home's run keeps
+      // the session in run.workerSessions). The worker records the start in its own history
+      if (row?.server) {
+        const server = { id: row.server.id, name: row.server.name }
+        return outcomeOf('session.start', fields, p.reason).then((r) => ({ sessionId: (r as { sessionId: string }).sessionId, server }))
+      }
       // The server's own path: a client's session.start can't set a context. An absent title or first message is the
       // session type's name or initialMessage (W6a), as the manager falls back
-      const { sessionId } = ctx.sessions.start(
-        {
-          projectId: p.projectId, worktreeId: p.worktreeId,
-          ...(p.title !== undefined ? { title: p.title } : {}), ...(p.prompt !== undefined ? { initialMessage: p.prompt } : {}),
-          ...(p.llm !== undefined ? { llm: p.llm } : {}), ...(p.sessionTypeId !== undefined ? { sessionTypeId: p.sessionTypeId } : {}),
-          cols: SESSION_COLS, rows: SESSION_ROWS
-        },
-        { context: p.context }
-      )
+      const { sessionId } = ctx.sessions.start(fields, { context: p.context })
       recordSessionStarted({ history: ctx.history, attribution: { actor: { kind: 'trek' }, reason: p.reason } }, () => ctx.projects.require(p.projectId), sessionId)
       return sessionId
     },
@@ -252,7 +282,7 @@ export function createWorkflowEnv(ctx: V2Context, options: WorkflowEnvOptions = 
       const statusOf = (s: { status: string; ptyId?: string; decision?: unknown }) => ({ status: s.status, running: s.ptyId !== undefined, decision: s.decision !== undefined })
       let project
       try {
-        project = ctx.projects.require(projectId)
+        project = view(projectId)
       } catch {
         return undefined
       }

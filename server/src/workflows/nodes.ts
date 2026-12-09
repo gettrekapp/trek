@@ -3,7 +3,7 @@
 // with `outputs` keeps them on the step (a command's exit code and output).
 import type { Project } from '../../../src/shared/model/types'
 import type { HistoryValue } from '../../../src/shared/model/history.ts'
-import type { DecisionRecord, NodeKind, QuickButtonWhere, RunPrimary, RunStack, RunSubject, StepRecord, TicketStatuses, WaitCondition, WorkflowNode, WorkflowRun } from '../../../src/shared/model/workflows.ts'
+import type { DecisionRecord, NodeKind, QuickButtonWhere, RunPrimary, RunStack, RunSubject, StepRecord, StepServer, TicketStatuses, WaitCondition, WorkflowNode, WorkflowRun } from '../../../src/shared/model/workflows.ts'
 import { DECIDE_DEFAULT_THRESHOLD, MAX_PR_COMMENT, MAX_TICKET_ASSIGNEE, PR_COMMENT_HISTORY_CHARS } from '../../../src/shared/model/workflows.ts'
 import type { TicketAssigneeTarget } from '../../../src/shared/plugins/server.ts'
 import { evalExpr } from '../../../src/shared/workflows/expr.ts'
@@ -24,6 +24,12 @@ import { findingsReaders, type PrRemote, type TicketRead } from '../../../src/sh
 import { stackSlotFree, stackState, stackUrls, type StackUsage } from '../../../src/shared/stacks.ts'
 import type { StackStatus } from '../../../src/shared/types'
 
+/** 2c-1: a session a step started; `server` when it runs on a worker */
+export interface StartedSession {
+  sessionId: string
+  server?: StepServer
+}
+
 /** The failure of a step that needs a read on a server whose env has none */
 export const CANT_READ = "this server can't read tickets or pull requests"
 
@@ -34,9 +40,13 @@ export interface WorkflowEnv {
   branchState(projectId: string, repositoryId: string, branch: string): Promise<'local' | 'remote' | 'none'>
   /**
    * Starts the session (its agent running); `reason` is the run's, for the project history. W6a: `sessionTypeId` starts it as
-   * that session type; an absent title or prompt is the type's name or first message (no type: the place's default title, no message)
+   * that session type; an absent title or prompt is the type's name or first message (no type: the place's default title, no message).
+   * 2c-1: on a worker's worktree, a forwarded session.start, answered with the session's id and its worker. Test fakes may return the
+   * id alone; startPrepared normalizes
    */
-  startSession(p: { projectId: string; worktreeId: string | null; title?: string; prompt?: string; llm?: unknown; sessionTypeId?: string; context: { kind: 'workflow'; workflowId: string; runId: string; nodeId: string }; reason: string }): string
+  startSession(p: { projectId: string; worktreeId: string | null; title?: string; prompt?: string; llm?: unknown; sessionTypeId?: string; context: { kind: 'workflow'; workflowId: string; runId: string; nodeId: string }; reason: string }): string | StartedSession | Promise<string | StartedSession>
+  /** 2c-1: whether a worker is linked and connected (absent: no workers, every server is home) */
+  workerState?(projectId: string, workerId: string): 'online' | 'offline' | 'gone'
   /** W6a: a ticket's browser link through the project's trackers, or null (a quick button's [ticket_url]); absent: none */
   ticketUrl?(projectId: string, ticketId: string): string | null
   /**

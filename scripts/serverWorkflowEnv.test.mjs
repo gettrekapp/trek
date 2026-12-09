@@ -497,3 +497,39 @@ for (const loginShell of ['/bin/bash', '/bin/sh', '/bin/zsh']) test(`a stopped l
     if (pid !== undefined && alive(pid)) process.kill(pid, 'SIGKILL')
   }
 })
+
+test('call (2c-1): the hub answers first (a worker\'s call), home\'s dispatch otherwise; worktree.create on home says server home', async () => {
+  const seen = []
+  const route = (method, params) => {
+    seen.push(['route', method, params.projectId])
+    return params.sessionId === 'ks' ? Promise.resolve({ ok: true, result: { onWorker: true } }) : undefined
+  }
+  const dispatch = (method) => { seen.push(['dispatch', method]); return { ok: true, result: method === 'worktree.create' ? { worktreeId: 'wt9' } : null } }
+  const env = createWorkflowEnv(fakes().ctx, { dispatch, route })
+  assert.deepEqual(await env.call('p1', 'session.close', { sessionId: 'ks' }, 'r'), { onWorker: true })
+  assert.deepEqual(await env.call('p1', 'session.close', { sessionId: 's1' }, 'r'), null)
+  assert.deepEqual(await env.call('p1', 'worktree.create', { repoId: 'r1', branch: 'b', createBranch: true, server: 'home' }, 'r'), { worktreeId: 'wt9', server: 'home' }, 'homeCreateAnswer: a create naming a server says where it landed')
+  assert.deepEqual(seen.slice(0, 3), [['route', 'session.close', 'p1'], ['route', 'session.close', 'p1'], ['dispatch', 'session.close']])
+})
+
+test('startSession (2c-1): on a worker row it is session.start through the hub, with no context and no home history', async () => {
+  const { ctx, starts, records } = fakes()
+  const view = (id) => ({ ...ctx.projects.require(id), repositories: [{ ...project.repositories[0], worktrees: [...project.repositories[0].worktrees, { id: 'kw', name: 'k', path: '/mac/k', branch: 'feat/mac', isMain: false, loaded: true, sessions: [{ id: 'ks', status: 'working', ptyId: 'w1:p9' }], server: { id: 'wk1', name: 'mac-mini' } }] }] })
+  const routed = []
+  const route = (method, params) => { routed.push([method, params]); return Promise.resolve({ ok: true, result: { sessionId: 'ks', ptyId: 'w1:p9' } }) }
+  const env = createWorkflowEnv(ctx, { route, view })
+  const context = { kind: 'workflow', workflowId: 'w1', runId: 'run1', nodeId: 'a' }
+  const started = await env.startSession({ projectId: 'p1', worktreeId: 'kw', title: 'Ship · a', prompt: 'do it', llm: { provider: 'claude' }, context, reason: 'r' })
+  assert.deepEqual(started, { sessionId: 'ks', server: { id: 'wk1', name: 'mac-mini' } })
+  assert.deepEqual(routed, [['session.start', { projectId: 'p1', worktreeId: 'kw', title: 'Ship · a', initialMessage: 'do it', llm: { provider: 'claude' }, cols: 120, rows: 32 }]])
+  assert.deepEqual([starts.length, records.length], [0, 0])
+  assert.deepEqual(env.sessionStatus('p1', 'ks'), { status: 'working', running: true, decision: false }, 'sessionStatus reads the view')
+})
+
+test('startSession (2c-1): a refusal from the worker throws its code (an offline worker: NOT_CONNECTED)', async () => {
+  const { ctx } = fakes()
+  const view = (id) => ({ ...ctx.projects.require(id), repositories: [{ ...project.repositories[0], worktrees: [{ id: 'kw', name: 'k', path: '/k', branch: 'b', isMain: false, loaded: true, sessions: [], server: { id: 'wk1', name: 'mac-mini' }, serverOffline: true }] }] })
+  const route = () => ({ ok: false, error: { code: 'NOT_CONNECTED', message: 'worker mac-mini is not connected' } })
+  const env = createWorkflowEnv(ctx, { route, view })
+  await assert.rejects(env.startSession({ projectId: 'p1', worktreeId: 'kw', context: { kind: 'workflow', workflowId: 'w', runId: 'r', nodeId: 'n' }, reason: 'r' }), (err) => err.code === 'NOT_CONNECTED' && /mac-mini/.test(err.message))
+})
