@@ -1165,3 +1165,19 @@ test('labels: an older worker gets its OS from welcome.platform and is read-only
   assert.deepEqual(link.view().status.labels, { detected: ['windows'], custom: [] })
   assert.equal(link.view().status.labelsReadOnly, true)
 })
+
+test('labels: a welcome and an event are filtered to valid labels and capped', async () => {
+  const { conn, link } = setup()
+  const many = Array.from({ length: 200 }, (_, i) => `l${i}`)
+  await bindUp(conn, 'wp', { welcome: { ...WELCOME, capabilities: ['worker', 'serverLabels'], labels: { detected: ['macos', 'BAD LABEL', ...many], custom: ['gpu', 'no good!', ...many] } } })
+  let l = link.view().status.labels
+  assert.equal(l.detected.length, 128)
+  assert.equal(l.detected[0], 'macos')
+  assert.ok(!l.detected.includes('BAD LABEL'))
+  assert.equal(l.custom.length, 32)
+  assert.deepEqual(l.custom.slice(0, 2), ['gpu', 'l0'])
+  conn.emitEvent('server.labelsChanged', { labels: { detected: ['x y', 'linux'], custom: many } })
+  l = link.view().status.labels
+  assert.deepEqual(l.detected, ['linux'])
+  assert.equal(l.custom.length, 32)
+})

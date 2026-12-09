@@ -1,6 +1,6 @@
 // Worker servers: home's link to one worker for one home project (spec sections 1, 3, 5). It
 // binds the worker project, mirrors its topic, polls the worker's load, and relays ptys (Task 9).
-import { osLabelOf, type ServerLabels } from '../../../src/shared/serverLabels.ts'
+import { isLabel, MAX_TAGS, osLabelOf, type ServerLabels } from '../../../src/shared/serverLabels.ts'
 import { projectTopic } from '../../../src/shared/model/topics.ts'
 import type { Project, Repository, WorkerEntry, WorkerStatus } from '../../../src/shared/model/types'
 import { CAPABILITY, type BridgedToolWire, type WorkerToolCallEventWire } from '../../../src/shared/protocolV2.ts'
@@ -51,13 +51,18 @@ export interface LinkDeps {
 
 const isPlainObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
 
+/** A worker's labels are untrusted: valid labels only, capped. */
+function sanitizeLabels(l: ServerLabels): ServerLabels {
+  return { detected: l.detected.filter(isLabel).slice(0, 128), custom: l.custom.filter(isLabel).slice(0, MAX_TAGS) }
+}
+
 /** A `server.labelsChanged` payload's labels, or null */
 function labelsOf(payload: unknown): ServerLabels | null {
   const labels = isPlainObject(payload) ? payload.labels : undefined
   if (!isPlainObject(labels)) return null
   const { detected, custom } = labels
   if (!Array.isArray(detected) || !Array.isArray(custom) || ![...detected, ...custom].every((x) => typeof x === 'string')) return null
-  return { detected: [...detected] as string[], custom: [...custom] as string[] }
+  return sanitizeLabels({ detected: detected as string[], custom: custom as string[] })
 }
 
 const sameLabels = (a: ServerLabels, b: ServerLabels): boolean =>
@@ -419,7 +424,7 @@ export class WorkerLink {
     this.workerServerId = w.serverId
     this.workerTools = w.capabilities.includes(CAPABILITY.workerTools)
     if (w.labels) {
-      this.labels = w.labels
+      this.labels = sanitizeLabels(w.labels)
       this.labelsReadOnly = false
     } else {
       const os = osLabelOf(w.platform)

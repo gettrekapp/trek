@@ -2987,7 +2987,7 @@ Windows it runs directly. The result is deduped, in probe order.
 
 A plugin adds labels with its server `labels()` hook, run in the same pass (10 s, a throw adds nothing, each
 label must be valid or is dropped with a warning). The sim plugin adds `ios-simulator` (macOS, `trek-sim` usable
-and an available iOS simulator runtime); the GitHub plugin adds `gh:<version>` (`gh`, without a version, when the
+and an available iOS simulator runtime); the GitHub plugin adds `gh` and `gh:<version>` (just `gh` when the
 version cannot be read), so core detection stays neutral to PR providers. A plugin installed while the server runs
 adds its labels at the next pass.
 

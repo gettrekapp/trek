@@ -192,3 +192,11 @@ test('autoBlockedReasons: greyed servers, then matching workers Auto skips (neve
     'Box: no macos'
   ])
 })
+
+test('serverChoices: home labels not loaded yet are unknown, not missing', () => {
+  const c = serverChoices({}, 'r1', 'Home', ['xcode'])
+  assert.equal(c[1].disabled, false)
+  assert.equal(c[0].disabled, false)
+  const known = serverChoices({ homeLabels: { detected: ['linux'], custom: [] } }, 'r1', 'Home', ['xcode'])
+  assert.equal(known[1].disabled, true)
+})

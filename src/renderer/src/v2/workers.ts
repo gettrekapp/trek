@@ -54,7 +54,8 @@ export function serverChoices(project: WorkersProject, repoId: string, homeName:
     const m = missing(allLabels(labels), reqs)
     return m.length ? m.map((x) => `no ${x}`).join(', ') : null
   }
-  const homeLacks = lacks(project.homeLabels)
+  // Home's labels not loaded yet: unknown, not missing (the server decides)
+  const homeLacks = project.homeLabels === undefined ? null : lacks(project.homeLabels)
   const choices: ServerChoice[] = [
     { value: 'auto', label: 'Auto', detail: reqs.length ? `a server with ${reqs.map((r) => r.text).join(', ')}` : 'the least busy server', disabled: false },
     { value: 'home', label: homeName, detail: homeLacks ?? loadLabel(project.homeLoad), disabled: homeLacks !== null }

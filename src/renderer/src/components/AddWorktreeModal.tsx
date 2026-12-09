@@ -171,7 +171,7 @@ export function AddWorktreeModal({ repoId, onClose }: Props): React.JSX.Element 
                 </select>
               </label>
             )}
-            {features.serverLabels && (fallback === 'auto' || !hasWorkers) && (
+            {features.serverLabels && (fallback === 'auto' || !hasWorkers || requires.length > 0) && (
               <div className="create-requires">
                 <span className="settings-desc">Needs labels</span>
                 {requires.map((r) => (
