@@ -2501,6 +2501,28 @@ test("SP8: a bridged call from a worker's agent with a shared path acts on the w
   await assert.rejects(s.call('get_pull_request', { worktree: s.a }), /^Error: main has no linked pull request/)
 })
 
+test("F2: a worker's agent's load_worktree, unload_worktree, start_session or remove_worktree on a worker row is refused up front; home's row still works", async (t) => {
+  const s = await toolSetup(t, { mergedFrom: withWorkerAtHomePath })
+  const sent = []
+  const calls = []
+  for (const [tool, args] of [['load_worktree', {}], ['unload_worktree', {}], ['start_session', {}], ['remove_worktree', { force: true }]]) {
+    for (const worktree of [s.a, 'feat/mac', 'kw']) {
+      calls.push(tool)
+      await assert.rejects(s.call(tool, { worktree, ...args }, undefined, { server: 'wk1' }), (e) => {
+        sent.push([tool, e.code, e.details?.reason])
+        return e.message === `${tool} isn't available for worktrees on worker servers from an agent yet`
+      }, `${tool} ${worktree}`)
+    }
+  }
+  assert.deepEqual(sent, calls.map((tool) => [tool, 'BAD_REQUEST', 'worker']))
+  // Nothing ran: no session started, home's main checkout still unloaded
+  assert.equal(s.spawned.length, 0)
+  // A bad argument is still refused as before, and a home row named by a worker's agent works
+  await assert.rejects(s.call('remove_worktree', { worktree: 'feat/mac', force: 'x' }, undefined, { server: 'wk1' }), /force must be a boolean/)
+  const home = await s.call('create_worktree', { branch: 'feat/home' })
+  assert.deepEqual(await s.call('load_worktree', { worktree: home.branch }, undefined, { server: 'wk1' }), { loaded: true, sessions: [] })
+})
+
 /** 2c-2b: the merged view with a worker's main checkout (on main, as home's) */
 const withWorkerMain = (pid, project) => ({
   ...project,

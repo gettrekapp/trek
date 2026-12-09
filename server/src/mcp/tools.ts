@@ -1051,6 +1051,18 @@ export function createToolCaller(deps: ToolDeps): (projectId: string) => ToolCal
     const find = (project: Project, ref: unknown, from: ToolOrigin | undefined): { repo: Repository; worktree: Worktree } =>
       from?.server !== undefined ? resolveWorktree(viewOf(), ref, from.server) : resolveWorktree(project, ref)
 
+    /**
+     * F2: `find` for the tools that act on home's own rows only (they call home's handlers, never a worker's): a call
+     * bridged from a worker's agent that names a worker row is refused before anything runs, not answered NOT_FOUND or IN_USE.
+     */
+    const findHomeRow = (tool: string, project: Project, ref: unknown, from: ToolOrigin | undefined): { repo: Repository; worktree: Worktree } => {
+      const found = find(project, ref, from)
+      if (found.worktree.server !== undefined) {
+        throw codedError('BAD_REQUEST', `${tool} isn't available for worktrees on worker servers from an agent yet`, { reason: 'worker' })
+      }
+      return found
+    }
+
     /** The worktree's repository and branch; a detached worktree has no branch data. */
     const branchOf = (project: Project, ref: unknown, from?: ToolOrigin): { repo: Repository; branch: string } => {
       const { repo, worktree } = find(project, ref, from)
@@ -1399,13 +1411,13 @@ export function createToolCaller(deps: ToolDeps): (projectId: string) => ToolCal
       },
 
       load_worktree: async (args, project, _signal, from) => {
-        const { worktree } = find(project, args.worktree, from)
+        const { worktree } = findHomeRow('load_worktree', project, args.worktree, from)
         await v2('worktree.load', { worktreeId: worktree.id })
         return { loaded: true, sessions: describeById(worktree.id).sessions }
       },
 
       unload_worktree: async (args, project, _signal, from) => {
-        const { worktree } = find(project, args.worktree, from)
+        const { worktree } = findHomeRow('unload_worktree', project, args.worktree, from)
         await v2('worktree.unload', { worktreeId: worktree.id })
         return { unloaded: true }
       },
@@ -1414,7 +1426,7 @@ export function createToolCaller(deps: ToolDeps): (projectId: string) => ToolCal
         const by = attributionOf(args, deps.merged?.(projectId) ?? project)
         if (args.force !== undefined && typeof args.force !== 'boolean') throw bad('force must be a boolean')
         if (args.teardown !== undefined && typeof args.teardown !== 'boolean') throw bad('teardown must be a boolean')
-        const { worktree } = find(project, args.worktree, from)
+        const { worktree } = findHomeRow('remove_worktree', project, args.worktree, from)
         // The confirm's defaults (plugins E1), unless the caller said not to. The main checkout has
         // no plan: its removal keeps today's refusal. A loaded worktree is refused (as the removal
         // would refuse it) before its participants are asked.
@@ -2052,7 +2064,7 @@ export function createToolCaller(deps: ToolDeps): (projectId: string) => ToolCal
       },
 
       start_session: async (args, project, signal, from) => {
-        const { worktree } = find(project, args.worktree, from)
+        const { worktree } = findHomeRow('start_session', project, args.worktree, from)
         let sessionTypeId: string | undefined
         if (args.sessionType !== undefined && args.sessionType !== '') {
           const ref = text(args.sessionType)
