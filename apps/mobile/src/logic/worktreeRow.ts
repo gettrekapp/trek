@@ -1,7 +1,8 @@
 // A worktree's row on the project screen, as on the desktop's sidebar: one mark for its sessions,
 // its git marks, and a second line that is its branch's tag, ticket and pull request — or, when
 // the row wants the user, the reason. Pure.
-import type { Session, Worktree } from '../shared.ts'
+import { allLabels } from '../shared.ts'
+import type { Project, Session, Worktree } from '../shared.ts'
 import { noticeLine } from './prWatch.ts'
 
 /** The row's one mark: the most pressing of its sessions' states. 'none' has no loaded session. */
@@ -60,10 +61,13 @@ export function rowReason(worktree: Pick<Worktree, 'missing' | 'prNotice'> & { s
   return null
 }
 
-/** The worker server a row lives on (⛰ name) and whether it is offline; null for the server's own rows. */
-export function rowServer(worktree: Pick<Worktree, 'server' | 'serverOffline'>): { name: string; offline: boolean } | null {
+/** The worker server a row lives on (⛰ name), whether it is offline, and its labels; null for the server's own rows. */
+export function rowServer(
+  worktree: Pick<Worktree, 'server' | 'serverOffline'>,
+  project?: Pick<Project, 'workerStatus'> | null
+): { name: string; offline: boolean; labels: string[] } | null {
   if (!worktree.server) return null
-  return { name: worktree.server.name, offline: worktree.serverOffline === true }
+  return { name: worktree.server.name, offline: worktree.serverOffline === true, labels: allLabels(project?.workerStatus?.[worktree.server.id]?.labels) }
 }
 
 /** What a screen reader says for the row: its name, server, state, git marks and second line. */

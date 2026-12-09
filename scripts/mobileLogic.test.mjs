@@ -3359,8 +3359,8 @@ test('pluginOn (plugins A1b): a plugin the server lists as required is on whatev
 
 test('rowServer: a worker row names its server, offline marked; home rows none', () => {
   assert.equal(rowServer({}), null)
-  assert.deepEqual(rowServer({ server: { id: 'w1', name: 'Server B' } }), { name: 'Server B', offline: false })
-  assert.deepEqual(rowServer({ server: { id: 'w1', name: 'Server B' }, serverOffline: true }), { name: 'Server B', offline: true })
+  assert.deepEqual(rowServer({ server: { id: 'w1', name: 'Server B' } }), { name: 'Server B', offline: false, labels: [] })
+  assert.deepEqual(rowServer({ server: { id: 'w1', name: 'Server B' }, serverOffline: true }), { name: 'Server B', offline: true, labels: [] })
 })
 
 test('rowLabel says the server', () => {
@@ -3389,4 +3389,11 @@ test('review: Send to… says when the worker server is offline', () => {
   assert.equal(noTargetsText(true, 'Server B'), 'Server B is offline: send the review when the worker server is back')
   assert.equal(noTargetsText(false, 'Server B'), 'Server B is offline: send the review when the worker server is back')
   assert.equal(noTargetsText(true, undefined), 'Start a session in this worktree to send the review to')
+})
+
+test('rowServer: with the project, the worker row lists its labels', () => {
+  const project = { workerStatus: { k1: { state: 'connected', labels: { detected: ['macos', 'xcode:27.2'], custom: ['gpu'] } } } }
+  assert.deepEqual(rowServer({ server: { id: 'k1', name: 'Mac' } }, project), { name: 'Mac', offline: false, labels: ['macos', 'xcode:27.2', 'gpu'] })
+  assert.deepEqual(rowServer({ server: { id: 'k2', name: 'Box' }, serverOffline: true }, project), { name: 'Box', offline: true, labels: [] })
+  assert.equal(rowServer({}, project), null)
 })

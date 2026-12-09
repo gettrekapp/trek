@@ -374,7 +374,7 @@ export default function WorktreeScreen(): React.JSX.Element {
   const off = busy || !server
   // Worker servers: promote is not available on a worker's worktree (the home server refuses it).
   const canPromote = server?.connection.welcome?.capabilities.includes(CAPABILITY.promote) === true && !worktree?.server
-  const srv = worktree ? rowServer(worktree) : null
+  const srv = worktree ? rowServer(worktree, project) : null
   const listRow = ({ pressed }: { pressed: boolean }) => [ui.listRow, { alignItems: 'baseline' as const }, pressed ? { backgroundColor: colors.panel } : null]
 
   // The Branch details' boxes stay above the keyboard, and one tap on Save works with it up.
@@ -396,7 +396,12 @@ export default function WorktreeScreen(): React.JSX.Element {
               ))}
             </Text>
           ) : null}
-          {srv ? <Text style={ui.muted}>⛰ On worker server {srv.name}{srv.offline ? ', which is offline' : ''}</Text> : null}
+          {srv ? (
+            <Text style={ui.muted}>
+              ⛰ On worker server {srv.name}{srv.offline ? ', which is offline' : ''}
+              {srv.labels.length ? ` · ${srv.labels.join(', ')}` : ''}
+            </Text>
+          ) : null}
           {blocked ? <Text style={ui.warn}>{blocked}</Text> : null}
           {error ? <Text style={ui.error}>{error}</Text> : null}
           {/* Keyed by the notice: what was said about one (a failed Open or Dismiss) is not said about the next. */}

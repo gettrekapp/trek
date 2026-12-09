@@ -20,6 +20,7 @@ export const MOBILE_ENTRIES = [
   'src/shared/model/workflows.ts',
   'src/shared/protocolV2.ts',
   'src/shared/types.ts',
+  'src/shared/serverLabels.ts',
   'src/shared/promote.ts',
   'src/shared/promoteText.ts',
   // Worktree teardown (plugins E1): the server's plan, what the phone sends and says.
