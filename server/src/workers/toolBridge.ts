@@ -5,9 +5,13 @@ import { randomUUID } from 'node:crypto'
 import { codedError } from '../errors.ts'
 import type { WireErrorCode } from '../../../src/shared/protocolV2'
 import type { BridgedToolWire } from '../../../src/shared/protocolV2.ts'
+import { PROMOTE_ANSWER_TIMEOUT_MS } from '../../../src/shared/promote.ts'
 
-/** wait_for_sessions waits up to 600 s; the answer then still has to cross the link. */
-export const BRIDGE_CALL_MS = 660_000
+/**
+ * The longest tool wait (promote_to_primary waits up to 15 min for a window's answer;
+ * wait_for_sessions up to 600 s) plus a minute: the answer then still has to cross the link.
+ */
+export const BRIDGE_CALL_MS = Math.max(600_000, PROMOTE_ANSWER_TIMEOUT_MS) + 60_000
 /** The agent's own abort (not a wire code: it never crosses the link) */
 function aborted(): Error {
   const err = new Error('the agent went away')
@@ -22,6 +26,15 @@ const MAX_DROPPED = 10_000
 
 function notConnected(): Error {
   return codedError('NOT_CONNECTED', 'the home server is not connected: its tools are not available now')
+}
+
+/** A bridged project's MCP before home has bound it since this server started */
+const WAITING_FOR_HOME: BridgedContext = {
+  instructions: "This project's tools come from its home Trek server, and the home server is not connected: its tools are not available now. Try again later.",
+  tools: [],
+  // An agent that listed home's tools before this server restarted still calls them: "not connected", not "unknown tool".
+  call: () => Promise.reject(notConnected()),
+  callsUnlisted: true
 }
 
 export interface BridgeConnection {
@@ -51,6 +64,8 @@ export interface BridgedContext {
   instructions: string
   tools: readonly BridgedToolWire[]
   call(name: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<unknown>
+  /** Calls for tools it does not list still go to `call` (only while waiting for home) */
+  callsUnlisted?: boolean
 }
 
 /** worker.bind's `homeTools`, checked; throws BAD_REQUEST. */
@@ -113,9 +128,15 @@ export class ToolBridges {
     return this.bindings.has(projectId)
   }
 
-  context(projectId: string): BridgedContext | undefined {
+  /**
+   * The project's bridged MCP; undefined: the agents use this server's own. `bridged` (the saved
+   * `workerOf.bridged`): its last bind carried home's tools. With no binding in memory (this server
+   * restarted and home has not bound again) it lists no tools and every call is NOT_CONNECTED, so
+   * the agents never fall back to this server's tools (create_worktree here, not through home).
+   */
+  context(projectId: string, options: { bridged?: boolean } = {}): BridgedContext | undefined {
     const b = this.bindings.get(projectId)
-    if (!b) return undefined
+    if (!b) return options.bridged ? WAITING_FOR_HOME : undefined
     return { instructions: b.instructions, tools: b.tools, call: (name, args, signal) => this.call(projectId, name, args, signal) }
   }
 

@@ -13,6 +13,7 @@ import { saveConfig } from '../server/src/config.ts'
 import { ConfigStore } from '../server/src/configStore.ts'
 import { GitPoller } from '../server/src/git/poller.ts'
 import { ProjectState } from '../server/src/projects/state.ts'
+import { ProjectStore } from '../server/src/projects/store.ts'
 import { TopicHub } from '../server/src/topicHub.ts'
 import { dispatchV2 } from '../server/src/v2.ts'
 import { attentionEntries } from '../server/src/sessions/status.ts'
@@ -411,6 +412,38 @@ test('a re-bind without homeTools removes the bridge', async (t) => {
   assert.equal(again.ok, true, JSON.stringify(again))
   assert.equal(again.result.projectId, out.result.projectId)
   assert.equal(toolBridges.has(out.result.projectId), false)
+})
+
+test('worker.bind saves workerOf.bridged with homeTools (kept through a save and load); a bind without them clears it', async (t) => {
+  const base = await setup(t)
+  const { ctx } = withBridges(base.ctx)
+  const args = { homeServerId: 'S', homeProjectId: 'HP', homeProjectName: 'Home', repos: [{ repoId: 'hr', origin: base.originUrl }] }
+  const out = await dispatchV2('worker.bind', { ...args, homeTools: HOME_TOOLS }, ctx)
+  const projectId = out.result.projectId
+  assert.deepEqual(ctx.projects.require(projectId).workerOf, { serverId: 'S', projectId: 'HP', bridged: true })
+  // Saved to disk and read back (a restart): the flag stays.
+  const files = new ProjectStore(join(base.dir, 'projects'), { debounceMs: 0 })
+  files.save(ctx.projects.require(projectId))
+  files.flush()
+  assert.deepEqual(new ProjectStore(join(base.dir, 'projects')).loadAll()[0].workerOf, { serverId: 'S', projectId: 'HP', bridged: true })
+  files.close()
+  const again = await dispatchV2('worker.bind', args, ctx)
+  assert.equal(again.ok, true, JSON.stringify(again))
+  assert.deepEqual(ctx.projects.require(projectId).workerOf, { serverId: 'S', projectId: 'HP' })
+})
+
+test('after a restart (no binding in memory) a project bound with homeTools serves no tools and calls say home is not connected', async () => {
+  const fresh = new ToolBridges()
+  assert.equal(fresh.context('P'), undefined, 'never bridged: the worker\'s own MCP')
+  assert.equal(fresh.context('P', { bridged: false }), undefined)
+  const waiting = fresh.context('P', { bridged: true })
+  assert.deepEqual(waiting.tools, [])
+  assert.equal(waiting.callsUnlisted, true, 'a call for a tool listed before the restart is "not connected", not unknown')
+  assert.match(waiting.instructions, /home server is not connected/)
+  await assert.rejects(waiting.call('create_worktree', {}), (e) => e.code === 'NOT_CONNECTED' && e.message === 'the home server is not connected: its tools are not available now')
+  // Home binds again: its tools.
+  fresh.bind('P', { caller: 'c', send: () => true }, HOME_TOOLS, 'hi')
+  assert.deepEqual(fresh.context('P', { bridged: true }).tools, HOME_TOOLS)
 })
 
 test('project.delete forgets a worker project\'s bridge', async (t) => {

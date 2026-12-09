@@ -127,6 +127,12 @@ export const bindHandlers = {
     }
     // Worker servers 2a: this project's agents use home's tools, over the connection that bound it.
     // An older home sends no tool list: the agents keep this server's own MCP.
+    // Saved, so after this server restarts its agents wait for home's tools instead of using this server's.
+    ctx.projects.apply(projectId, (d) => {
+      if (!d.workerOf) return
+      const { bridged: _was, ...rest } = d.workerOf
+      d.workerOf = homeTools ? { ...rest, bridged: true } : rest
+    })
     const { toolBridges, caller, sendEvent } = ctx
     if (homeTools && toolBridges && caller && sendEvent) {
       const instructions = typeof p.homeInstructions === 'string' ? p.homeInstructions.slice(0, MAX_INSTRUCTIONS) : ''

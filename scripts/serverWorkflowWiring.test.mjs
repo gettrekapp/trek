@@ -474,6 +474,19 @@ test("worker servers 2a: a bound worker project's MCP endpoint lists and calls h
   assert.fail('the call never failed')
 })
 
+test('worker servers 2a: after a restart a project last bound with home\'s tools lists none and its calls say home is not connected', async (t) => {
+  // Saved by a bind that carried homeTools (workerOf.bridged); this server has just started: no binding yet.
+  const s = await server(t, { project: { ...PROJECT, workerOf: { serverId: 'S', projectId: 'HP', bridged: true } }, mcp: true })
+  const mcp = await mcpClient(s.trek)
+  assert.deepEqual((await mcp.rpc('tools/list', {})).result.tools, [])
+  assert.deepEqual(await mcp.call('create_worktree', { branch: 'x' }), { error: 'the home server is not connected: its tools are not available now' })
+  // Home binds again: its tools.
+  const homeTools = [{ name: 'list_tasks', description: "home's tasks", inputSchema: { type: 'object', properties: {} } }]
+  const bound = await s.request('worker.bind', { homeServerId: 'S', homeProjectId: 'HP', homeProjectName: 'Home', repos: [{ repoId: 'h', origin: null }], homeTools })
+  assert.equal(bound.ok, true, JSON.stringify(bound))
+  assert.deepEqual((await mcp.rpc('tools/list', {})).result.tools.map((tool) => tool.name), ['list_tasks'])
+})
+
 test('worker servers 2a: an agent on a worker calls a tool and home runs it in the home project', async (t) => {
   // The worker's hidden project for home's `hp`, already bound once (a reused bind needs no git).
   const worker = await server(t, { project: { ...PROJECT, workerOf: { serverId: 'HOME', projectId: 'hp' } }, mcp: true, serverId: 'WORKER' })

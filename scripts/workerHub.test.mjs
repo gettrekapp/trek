@@ -949,6 +949,24 @@ test('a link going offline on a live connection (a failed re-bind) answers its i
   assert.equal(s.results().length, 2, 'the late results are not sent')
 })
 
+test('a new bridged call while the link is offline on a live connection answers NOT_CONNECTED without running', async () => {
+  const s = await bridged()
+  s.link.conn.status = 'connected'
+  let runs = 0
+  s.workers.setToolRunner(async () => (runs++, { ok: 1 }))
+  s.link.status = { state: 'offline', message: 'worker.bind failed' }
+  s.link.hooks.onChange()
+  s.tool('late', 'list_worktrees')
+  await flush()
+  assert.equal(runs, 0)
+  assert.deepEqual(s.results(), [{ projectId: 'wp', callId: 'late', error: { code: 'NOT_CONNECTED', message: 'the home server lost this worker; try again' } }])
+  s.link.status = { state: 'connected' }
+  s.link.hooks.onChange()
+  s.tool('back', 'list_worktrees')
+  await flush()
+  assert.equal(runs, 1, 'connected again: calls run')
+})
+
 test('calls aborted by an offline link but still running keep their capacity until they end', async () => {
   const s = await bridged()
   const waits = []
@@ -978,10 +996,29 @@ test("a worker session with the id of one of home's sessions is not the worker's
     d.globalSessions = [...d.globalSessions, { id: 'ks', title: 'home', llm: { provider: 'claude' }, status: 'idle', queue: [] }]
   })
   assert.equal(s.workers.index(s.projectId).sessions.has('ks'), false)
-  s.tool('x', 'send_keys', { terminalId: 'ks', keys: 'y' })
+  s.tool('x', 'get_current_session', { terminalId: 'ks' })
   await flush()
   assert.equal(runs, 0)
   assert.equal(s.results()[0].error.code, 'FORBIDDEN')
+})
+
+test("a worker agent's send_prompt and read_terminal on one of home's sessions run on home (terminalId is their target)", async () => {
+  const s = await bridged()
+  const runs = []
+  s.workers.setToolRunner(async (pid, tool, args) => (runs.push({ pid, tool, args }), { ok: tool }))
+  s.projects.apply(s.projectId, (d) => {
+    d.globalSessions = [...d.globalSessions, { id: 'home-s', title: 'home', llm: { provider: 'claude' }, status: 'idle', queue: [] }]
+  })
+  s.tool('p', 'send_prompt', { terminalId: 'home-s', text: 'hi' })
+  s.tool('r', 'read_terminal', { terminalId: 'home-s' })
+  s.tool('i', 'get_current_session', { terminalId: 'home-s' })
+  await flush()
+  assert.deepEqual(runs, [
+    { pid: s.projectId, tool: 'send_prompt', args: { terminalId: 'home-s', text: 'hi' } },
+    { pid: s.projectId, tool: 'read_terminal', args: { terminalId: 'home-s' } }
+  ])
+  const by = Object.fromEntries(s.results().map((r) => [r.callId, r.result ?? r.error.code]))
+  assert.deepEqual(by, { p: { ok: 'send_prompt' }, r: { ok: 'read_terminal' }, i: 'FORBIDDEN' }, 'an identity tool still refuses a home session')
 })
 
 test('the tool list sent to workers leaves out machine-local tools', async () => {
@@ -1029,6 +1066,29 @@ test("binds get home's tool list; a change to it rebinds the project's links onc
   })
   await Promise.resolve()
   assert.equal(s.link.rebinds, before + 1)
+})
+
+test("a change to a home tool's description or input schema rebinds the project's links once", async () => {
+  const s = await bridged()
+  await Promise.resolve()
+  let tool = { name: 'a', description: 'd1', inputSchema: { type: 'object' } }
+  s.workers.setToolList(() => ({ tools: [tool], instructions: 'I' }))
+  const touch = async () => {
+    s.projects.apply(s.projectId, (d) => {
+      d.name = `${d.name}x`
+    })
+    await Promise.resolve()
+  }
+  await touch()
+  const before = s.link.rebinds
+  tool = { ...tool, description: 'd2' }
+  await touch()
+  assert.equal(s.link.rebinds, before + 1, 'a description change')
+  tool = { ...tool, inputSchema: { type: 'object', properties: { x: { type: 'string' } } } }
+  await touch()
+  assert.equal(s.link.rebinds, before + 2, 'a schema change')
+  await touch()
+  assert.equal(s.link.rebinds, before + 2, 'no change')
 })
 
 test('homeTools is undefined without a tool list (MCP off)', async () => {

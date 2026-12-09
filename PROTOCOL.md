@@ -2830,19 +2830,31 @@ the answer is `null`, and an unknown worker is `NOT_FOUND`.
 project was bound by a home that sent `homeTools` (and `homeInstructions`), the worker answers `initialize` with
 `homeInstructions` and `tools/list` with `homeTools`, and each `tools/call` becomes a
 `worker.toolCall {projectId, callId, tool, args}` event on the connection that bound the project. Home runs it on
-the home project as the session the agent names in `terminalId` (only a session of that worker's rows as home
-publishes them; one of home's own, another worker's, one two workers both report, or one home has not seen yet is
-`FORBIDDEN`), and answers `worker.toolResult {projectId, callId, result | error: {code, message}}` (answer `null`),
+the home project. Where `terminalId` is the caller (`$TREK_TERMINAL_ID`: `get_current_session`, `request_decision`,
+`report_finding`, the attribution `terminalId` of the worktree, review, automation and workflow tools, the plugins'
+tools, and any other tool's),
+home runs it as that session, which must be one of that worker's rows as home publishes them (one of home's own,
+another worker's, one two workers both report, or one home has not seen yet is `FORBIDDEN`). Where `terminalId` is
+the session the tool acts on (`send_prompt`, `enqueue_prompt`, `remove_queued_prompt`, `send_keys`, `read_terminal`,
+`close_session`, `rename_session`, `mark_session_complete`, `restart_session`, `focus_session`), it is not checked:
+a worker's agents act on home's sessions as home's own agents do (a worker's session is `NOT_FOUND` until 2b); these
+tools record no attribution from it. Home answers `worker.toolResult {projectId, callId, result | error: {code, message}}` (answer `null`),
 accepted only from the binding connection for an open call; one with neither `result` nor `error` is a `null` result
 (JSON drops `result: undefined`), and one with both is `BAD_REQUEST`. Machine-local tools (`sim_*`, `get_stack`,
 `start_stack`, `stop_stack`, `read_stack_log`) answer "not available on worker servers yet". A call waits at most
-660 s (the longest tool wait, 600 s, plus a margin); a dropped binding connection fails open calls with
+16 minutes (the longest tool wait, `promote_to_primary`'s 15 minutes for a window's answer, plus a minute); a dropped binding connection fails open calls with
 `NOT_CONNECTED`, and later calls answer "the home server is not connected" (also when the connection closed while
-the bind was still running, or a call could not be sent on it). A re-bind without `homeTools` removes the bridge (the
-agents get the worker's own MCP back), and so does deleting the worker project; either fails its open calls with
+the bind was still running, or a call could not be sent on it). A bind with `homeTools` also saves `workerOf.bridged: true` on the worker
+project: after the worker restarts, until home binds again, its `tools/list` is empty and every `tools/call` (a tool
+listed before the restart too) answers `NOT_CONNECTED` "the home server is not connected", never the worker's own
+tools. A re-bind without `homeTools` removes the bridge and the flag (the
+agents get the worker's own MCP back), and deleting the worker project removes the bridge; either fails its open calls with
 `NOT_FOUND` ("the project was removed"). Home sends `homeTools` only to a worker
 whose welcome lists `workerTools`, and leaves the machine-local tools out of them. Home answers a call it had
-running when the worker went offline on a still-open connection (a failed re-bind, say) with `NOT_CONNECTED` at once.
+running when the worker went offline on a still-open connection (a failed re-bind, say) with `NOT_CONNECTED` at once,
+and a new call that comes while it is offline the same way ("the home server lost this worker; try again"). Home
+binds again whenever its tool list for the project changes (a tool added or removed, or a description, input schema
+or the instructions changed).
 Trust: a call without `terminalId` runs unattributed on the home project, like any home agent's, so an attached
 worker's agents can do what home's agents can (start sessions, run workflows): attach only workers you trust as much
 as home. After 2a, tools naming a worker's worktree or session still answer `NOT_FOUND` (2b).
@@ -2860,7 +2872,7 @@ sessions) is not taken: home keeps its last good rows and shows the worker `offl
 good one comes.
 Note, tags, custom tags, ticket and PR link for a worker worktree's branch live in home's branch data. A
 branch checked out anywhere in the project (home or any connected worker) is refused on another server with
-`CONFLICT`; home's main checkout counts, so a worker cannot take the branch home's main checkout is on. On the worker, the project made by `worker.bind` has `workerOf: {serverId, projectId}`: it is
+`CONFLICT`; home's main checkout counts, so a worker cannot take the branch home's main checkout is on. On the worker, the project made by `worker.bind` has `workerOf: {serverId, projectId, bridged?}`: it is
 left out of that server's `project.list`, its `server` topic project list and its `attention` topic.
 
 **Placement.** `server.load` answers `{runningAgents, loadavg1, cpus}` (`loadavg1` is `null` on Windows, else rounded to 0.1).

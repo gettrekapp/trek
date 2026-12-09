@@ -21,8 +21,10 @@
 //     the Claude config file the worker writes for its hidden project, <data>/mcp/<id>.json; home's
 //     the same way), initialize has home's instructions, tools/list is home's by names,
 //     list_worktrees lists home's rows, get_current_session finds the worker session with server.name,
-//     start_stack is not offered, a home session's terminalId is FORBIDDEN; home stopped: "home server is
-//     not connected" within 5 s; home restarted on its port and data: the call works within 30 s;
+//     start_stack is not offered, a home session's terminalId is FORBIDDEN for get_current_session (the
+//     caller) but read_terminal on it (its target) works; the hidden project is saved with
+//     workerOf.bridged; home stopped: "home server is not connected" within 5 s; home restarted on its
+//     port and data: the call works within 30 s;
 //   - the worker stopped: the row turns serverOffline, its session has no ptyId, workerStatus
 //     offline, worktree.dirty NOT_CONNECTED; restarted: connected again, the row back;
 //   - session.close and worktree.remove through home; project.detachWorker clears workers.
@@ -371,6 +373,17 @@ try {
   check("start_stack is home's but not offered to the worker's agents", [homeTools.includes('start_stack'), workerTools.includes('start_stack')], [true, false])
   const forbidden = await callTool(workerMcp, 'get_current_session', { terminalId: mainSession.sessionId })
   check("get_current_session with a home session's id from the worker is FORBIDDEN", [forbidden.isError, forbidden.text.includes("one of the home server's own sessions")], [true, true])
+  // A tool whose terminalId is its target acts on home's sessions as home's own agents do.
+  const readHome = await until(async () => {
+    const r = await callTool(workerMcp, 'read_terminal', { terminalId: mainSession.sessionId })
+    return [r.isError, !r.isError && JSON.parse(r.text).output.includes(BANNER)]
+  }, [false, true], 5000)
+  check("read_terminal on home's session from the worker reads it (its banner)", readHome, [false, true])
+  const workerSaved = () => {
+    const file = join(W.data, 'projects', `${workerMcp.projectId}.json`)
+    return existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')).project.workerOf?.bridged === true : false
+  }
+  check("the worker's hidden project is saved with workerOf.bridged (a restart waits for home's tools)", await until(workerSaved, true, 5000), true)
 
   // Home goes away: the worker's bridge answers at once; home back: the link rebinds within 30 s.
   await stopDaemon(H)

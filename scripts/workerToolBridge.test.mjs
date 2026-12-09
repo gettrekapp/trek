@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { ToolBridges, BRIDGE_CALL_MS, checkHomeTools } from '../server/src/workers/toolBridge.ts'
+import { PROMOTE_ANSWER_TIMEOUT_MS } from '../src/shared/promote.ts'
 
 const tools = [{ name: 'list_tasks', description: 'd', inputSchema: { type: 'object' } }]
 const setup = (opts = {}) => {
@@ -135,6 +136,8 @@ test('checkHomeTools: a list of at most 300 named tools, 1 MiB of JSON in all', 
   assert.throws(() => checkHomeTools([{ name: 't', description: 'x'.repeat(1024 * 1024), inputSchema: {} }]), /1 MiB/)
 })
 
-test('BRIDGE_CALL_MS covers the longest tool wait (600 s) plus a margin', () => {
-  assert.ok(BRIDGE_CALL_MS >= 660_000)
+test('BRIDGE_CALL_MS covers the longest tool wait (promote_to_primary, 15 min; wait_for_sessions, 600 s) plus a minute', () => {
+  assert.equal(PROMOTE_ANSWER_TIMEOUT_MS, 15 * 60_000)
+  assert.equal(BRIDGE_CALL_MS, Math.max(600_000, PROMOTE_ANSWER_TIMEOUT_MS) + 60_000)
+  assert.equal(BRIDGE_CALL_MS, 960_000)
 })

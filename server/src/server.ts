@@ -1235,7 +1235,7 @@ export function startServer(
       } catch {
         return undefined
       }
-      return workerOf ? toolBridges.context(projectId) : undefined
+      return workerOf ? toolBridges.context(projectId, { bridged: workerOf.bridged === true }) : undefined
     }
     // Worker servers 2a: agents on this project's workers use home's tools (core + the project's plugins).
     // Without MCP (no access) none is set: workers get no tool list, and a call answers NOT_FOUND.

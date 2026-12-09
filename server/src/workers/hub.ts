@@ -6,6 +6,7 @@
 // in home's 0600 secrets file. `project.attachWorker` makes home connect out to whatever URL the
 // caller gives, with that token; any signed-in client can already do as much on this machine. Only
 // the wire dispatch context gets `workers`: MCP tools, workflows and automations never see it.
+import { createHash } from 'node:crypto'
 import type { Project, ServerLoad, WorkerEntry } from '../../../src/shared/model/types'
 import type { Timers } from '../../../src/shared/client/socket.ts'
 import { ClientError } from '../../../src/shared/client/index.ts'
@@ -23,6 +24,9 @@ import { workerSettingsKey } from './settings.ts'
 import { publishedLoad } from './load.ts'
 import { encodePtyId } from './ptyIds.ts'
 import { bridgedCallProblem, isMachineLocalTool } from './bridgeGuard.ts'
+
+/** A bridged call's answer while its worker's link is offline on a live socket */
+const LOST_WORKER = { code: 'NOT_CONNECTED', message: 'the home server lost this worker; try again' } as const
 
 /** The connection a relayed worker pty's output goes to (the pty relay, Task 9) */
 export type PtyRelaySink = TerminalSink
@@ -245,7 +249,8 @@ export class WorkerHub {
     const project = this.savedProject(projectId)
     if (!project?.workers?.length) return
     const tools = this.toolList?.(projectId)
-    const toolKey = tools ? `${tools.tools.map((t) => t.name).join(',')}\n${tools.instructions}` : ''
+    // The whole list as sent (names, descriptions, input schemas) and the instructions, hashed: any change rebinds.
+    const toolKey = tools ? createHash('sha256').update(JSON.stringify(tools)).digest('hex') : ''
     const key = `${workerSettingsKey(project.settings)}\n${project.repositories.map((r) => `${r.id}:${r.path}`).join('\n')}\n${toolKey}`
     const was = this.settingsKeys.get(projectId)
     this.settingsKeys.set(projectId, key)
@@ -279,6 +284,8 @@ export class WorkerHub {
    * arguments and results are never logged (they may hold secrets).
    */
   private async runBridged(projectId: string, workerId: string, link: WorkerLink, call: WorkerToolCallEventWire): Promise<void> {
+    // Offline on a socket that is still up (a failed re-bind, say): no new calls until it is connected again.
+    if (link.view().offline) return this.answerBridged(projectId, workerId, link, call, { error: LOST_WORKER })
     const running = this.inFlight.get(link) ?? 0
     if (running >= MAX_BRIDGED_CALLS) {
       return this.answerBridged(projectId, workerId, link, call, { error: { code: 'CAPACITY', message: `home runs at most ${MAX_BRIDGED_CALLS} tool calls at once for a worker server` } })
@@ -328,7 +335,7 @@ export class WorkerHub {
   /**
    * The link stopped or went offline: its running bridged calls are aborted. Offline on a socket
    * that is still up (a failed bind or re-bind, a snapshot home cannot read, incompatible,
-   * needs-auth) answers each NOT_CONNECTED now: the worker would otherwise wait out its 660 s.
+   * needs-auth) answers each NOT_CONNECTED now: the worker would otherwise wait out its BRIDGE_CALL_MS (16 min).
    * A stopped link, or a dropped socket, answers nothing (the worker fails them itself).
    */
   private abortBridged(projectId: string, workerId: string, link: WorkerLink): void {
@@ -338,7 +345,7 @@ export class WorkerHub {
     const answer = link.conn.status === 'connected'
     for (const [controller, call] of calls) {
       controller.abort()
-      if (answer) this.answerBridged(projectId, workerId, link, call, { error: { code: 'NOT_CONNECTED', message: 'the home server lost this worker; try again' } })
+      if (answer) this.answerBridged(projectId, workerId, link, call, { error: LOST_WORKER })
     }
   }
 
