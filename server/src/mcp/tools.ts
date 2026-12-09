@@ -11,7 +11,7 @@ import { ticketView } from '../../../src/shared/tickets.ts'
 import { parseTicketInput, pullRequestUrl } from '../branchLinks.ts'
 import type { SessionType } from '../../../src/shared/types'
 import type { ConfigStore } from '../configStore'
-import { codedError } from '../errors.ts'
+import { codedError, type Outcome } from '../errors.ts'
 import type { GitPoller } from '../git/poller.ts'
 import type { ProjectState } from '../projects/state.ts'
 import { checkTitle, MAX_PTY_WRITE, MAX_TITLE_LENGTH, MAX_QUEUE_ENTRY, MAX_SESSION_TYPES } from '../sessions/limits.ts'
@@ -810,6 +810,11 @@ export interface ToolDeps {
    * history attribution look there. Without it, the saved project.
    */
   merged?: (projectId: string) => Project
+  /**
+   * Worker servers 2c-1: a call routed as a wire call is (WorkerHub.routeInternal): a worker's worktree or session
+   * goes to that worker; undefined for home's own, which the tools dispatch themselves. Without it, home's only.
+   */
+  route?: (method: string, params: unknown) => Promise<Outcome> | Outcome | undefined
   /** Server labels (L): this server's own labels, for list_servers; without it home is listed with none */
   homeLabels?: () => ServerLabels
   /** The worktree history: what the tools change is recorded as theirs */

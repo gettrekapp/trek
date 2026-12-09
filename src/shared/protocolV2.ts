@@ -266,6 +266,10 @@ export const CAPABILITY = {
   workerTools: 'workerTools',
   /** Server labels (L): `welcome.labels`, `server.labels` / `server.setTags` / `server.detectLabels`, the `server.labelsChanged` event, `worktree.create`'s `requires`, `project.setWorkerTags` / `project.detectWorkerLabels`, `WorkerStatus.labels`, `Project.homeLabels` */
   serverLabels: 'serverLabels',
+  /** Worker servers 2c-1: `session.requestDecision` (a session's decision set by a client; home asks it of a worker for its MCP tool) */
+  sessionRequestDecision: 'sessionRequestDecision',
+  /** Worker servers 2c-1: workflows run on worker worktrees (Run workflow on worker rows, Create worktree's Server and Needs labels) */
+  workerWorkflows: 'workerWorkflows',
   /** This is the machine's own local server (`trek-server start --local`): it takes any path the user picks */
   local: 'local',
   /** `server.listDirs` lists the folders inside a path on the server's machine (Add repository's folder browser) */

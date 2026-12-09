@@ -526,6 +526,16 @@ test('startSession (2c-1): on a worker row it is session.start through the hub, 
   assert.deepEqual(env.sessionStatus('p1', 'ks'), { status: 'working', running: true, decision: false }, 'sessionStatus reads the view')
 })
 
+test('startSession (2c-1): a worker answer without a string sessionId throws INTERNAL', async () => {
+  const { ctx } = fakes()
+  const view = (id) => ({ ...ctx.projects.require(id), repositories: [{ ...project.repositories[0], worktrees: [{ id: 'kw', name: 'k', path: '/k', branch: 'b', isMain: false, loaded: true, sessions: [], server: { id: 'wk1', name: 'mac-mini' } }] }] })
+  for (const result of [{ ptyId: 'w1:p9' }, { sessionId: 7 }, null]) {
+    const env = createWorkflowEnv(ctx, { route: () => Promise.resolve({ ok: true, result }), view })
+    await assert.rejects(env.startSession({ projectId: 'p1', worktreeId: 'kw', context: { kind: 'workflow', workflowId: 'w', runId: 'r', nodeId: 'n' }, reason: 'r' }),
+      (err) => err.code === 'INTERNAL' && err.message === 'the worker did not answer with a session id', JSON.stringify(result))
+  }
+})
+
 test('startSession (2c-1): a refusal from the worker throws its code (an offline worker: NOT_CONNECTED)', async () => {
   const { ctx } = fakes()
   const view = (id) => ({ ...ctx.projects.require(id), repositories: [{ ...project.repositories[0], worktrees: [{ id: 'kw', name: 'k', path: '/k', branch: 'b', isMain: false, loaded: true, sessions: [], server: { id: 'wk1', name: 'mac-mini' }, serverOffline: true }] }] })

@@ -269,7 +269,11 @@ export function createWorkflowEnv(ctx: V2Context, options: WorkflowEnvOptions = 
       // the session in run.workerSessions). The worker records the start in its own history
       if (row?.server) {
         const server = { id: row.server.id, name: row.server.name }
-        return outcomeOf('session.start', fields, p.reason).then((r) => ({ sessionId: (r as { sessionId: string }).sessionId, server }))
+        return outcomeOf('session.start', fields, p.reason).then((r) => {
+          const sessionId = (r as { sessionId?: unknown } | null)?.sessionId
+          if (typeof sessionId !== 'string') throw codedError('INTERNAL', 'the worker did not answer with a session id')
+          return { sessionId, server }
+        })
       }
       // The server's own path: a client's session.start can't set a context. An absent title or first message is the
       // session type's name or initialMessage (W6a), as the manager falls back

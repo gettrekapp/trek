@@ -361,13 +361,13 @@ function sessionOfStep(ctx: NodeRunContext, from: string, agent = ''): { session
 }
 
 /** A session of the project, in a worktree (`at`: its repository and worktree) or the Global panel (`at` null) */
-function findSession(project: Project, sessionId: string): { session: Project['globalSessions'][number]; at: RunSubject | null } | undefined {
+function findSession(project: Project, sessionId: string): { session: Project['globalSessions'][number]; at: RunSubject | null; worktree?: Project['repositories'][number]['worktrees'][number] } | undefined {
   const global = project.globalSessions.find((s) => s.id === sessionId)
   if (global) return { session: global, at: null }
   for (const repo of project.repositories) {
     for (const w of repo.worktrees) {
       const session = w.sessions.find((s) => s.id === sessionId)
-      if (session) return { session, at: { repositoryId: repo.id, worktreeId: w.id } }
+      if (session) return { session, at: { repositoryId: repo.id, worktreeId: w.id }, worktree: w }
     }
   }
   return undefined
@@ -709,6 +709,8 @@ const runQuickButton: NodeHandler = {
     // tab (not the run's, which a later Create worktree may have moved), else the run's while it is there
     let subject: RunSubject | null = found ? (ctx.run.subject ?? null) : null
     let target: { id: string; title: string; agentSessionId?: string; inWorktree: boolean; provider: string } | null = null
+    // 2c-1: the worktree row of an earlier step's tab, for the step's `server` when it is a worker's
+    let targetRow: { server?: StepServer } | undefined
     // W7a: the agent of a Start agents step whose tab it runs in (recorded)
     let agentKey: string | undefined
     if (where === 'step') {
@@ -720,6 +722,7 @@ const runQuickButton: NodeHandler = {
       const session = findSession(ctx.project, sessionId)
       if (!session) throw new StepError(`step ${from}'s session is gone`)
       if (session.at) subject = session.at
+      targetRow = session.worktree
       target = {
         id: sessionId, title: session.session.title, ...(session.session.agentSessionId ? { agentSessionId: session.session.agentSessionId } : {}),
         inWorktree: session.at !== null, provider: session.session.llm.provider
@@ -753,7 +756,7 @@ const runQuickButton: NodeHandler = {
     const record = { button: button.label, text, where, ...(agentKey !== undefined ? { agent: agentKey } : {}), ...(tab !== undefined ? { tab } : {}) }
     if (target) {
       await ctx.env.call(ctx.project.id, 'session.sendPrompt', { sessionId: target.id, text }, reasonOf(ctx))
-      return sessionStep(ctx, target.id, record, true)
+      return { ...sessionStep(ctx, target.id, record, true), ...onWorktreeServer(targetRow) }
     }
     // An empty title (or one rendering empty) is the button's label
     const title = (str(c.title) ? oneLineTitle(renderTemplate(str(c.title), ctx.values)) : '') || oneLineTitle(button.label)

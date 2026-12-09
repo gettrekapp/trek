@@ -71,6 +71,7 @@ import { PromoteRequests } from './promote/requests.ts'
 import { UiSelections } from './ui/selections.ts'
 import { ToolCatalog, agentMcpServers } from './mcp/toolCatalog.ts'
 import type { UiClientKind } from '../../src/shared/ui.ts'
+import type { Project } from '../../src/shared/model/types.ts'
 import { LoginLimiter, parseCookies, sameOrigin, SESSION_COOKIE, WebSessions } from './web/auth.ts'
 import { createWebHandler } from './web/http.ts'
 import { sweepEvery, WebSocketSignIns } from './web/sockets.ts'
@@ -78,6 +79,7 @@ import type { WebBundle } from './web/bundle'
 import { moveTransfers, sweepStaleMoveDirs } from './move/transfers.ts'
 import { createSecretFile, secretsPathFor } from './secrets.ts'
 import { WorkerHub } from './workers/hub.ts'
+import { WorkerSessionWatch } from './workers/sessionWatch.ts'
 import { createWithoutHub, homeCreateAnswer } from './workers/forward.ts'
 import { WorkerLink } from './workers/link.ts'
 import { readOrigin } from './workers/bind.ts'
@@ -360,6 +362,15 @@ export function startServer(
       })
   // Home's attention lists its workers' sessions too (under the home project).
   if (workers) sessions.setAttentionProjects(() => workers.decoratedAll())
+  // 2c-1: the project as workflows and MCP tools read it: home's rows plus its workers' rows
+  const combined = (projectId: string): Project => {
+    const saved = projects.require(projectId)
+    return workers ? workers.decoratedFor(saved) : saved
+  }
+  // 2c-1: a server-side call (workflow steps, MCP tools) routed as a wire call is, with no pty relay: a worker's
+  // goes to it (forwarded, or refused); undefined for home's own
+  const routeInternal = (method: string, params: unknown): Promise<Outcome> | Outcome | undefined =>
+    workers ? workers.routeInternal(method, params) : createWithoutHub(method, params, labels.current(), labels.ready)
   // Worker servers 2a, worker side: a hidden worker project's agents use home's tools, each call
   // sent over the connection that bound the project. MCP tools never get it (they answer no bridge).
   const toolBridges = new ToolBridges()
@@ -415,12 +426,22 @@ export function startServer(
     ? createWorkflowEnv(
         // W6b: Promote and Return save their recovery files where worktree.promote's go
         { ...toolContext({ store, hub, projects, poller, sessions, machine: options.machine, prWatch, plugins, history, automations, activity, workflowRuns }), promoteRecoveryDir: options.promoteRecoveryDir },
-        { now: options.automations?.now, agents, onTicketWrite: (projectId, ticketId, status) => ticketWatch?.noteWrite(projectId, ticketId, status) }
+        {
+          now: options.automations?.now,
+          agents,
+          onTicketWrite: (projectId, ticketId, status) => ticketWatch?.noteWrite(projectId, ticketId, status),
+          // 2c-1: steps on a worker's worktree go to it; lookups read the combined view; waits ask if a worker is up
+          route: routeInternal,
+          view: combined,
+          ...(workers ? { workerState: (projectId: string, workerId: string) => workers.workerState(projectId, workerId) } : {})
+        }
       )
     : undefined
   const workflows = workflowRuns && workflowEnv
     ? new WorkflowEngine({
         projects,
+        // 2c-1: a run's subject and lookups may be a worker's row
+        view: combined,
         runs: workflowRuns,
         history,
         env: workflowEnv,
@@ -445,6 +466,14 @@ export function startServer(
       // Stack slots: a worktree that went took its stack's slot with it: runs waiting for a slot look again
       if (e.kind === 'worktree.removed') void workflows.onStackChange(e.projectId)
     })
+    // 2c-1: a worker's sessions, from its mirrored snapshots (WorkerSessionWatch): the engine alone hears them, never
+    // the activity feed (plugins, the campsite and the decision recorder know home's own sessions only)
+    workers?.setSessionWatch(new WorkerSessionWatch((e) => {
+      if (e.type === 'session.status') workflows.onSessionStatus(e.projectId, e.sessionId, e.to)
+      else if (e.type === 'session.closed') workflows.onSessionStatus(e.projectId, e.sessionId, 'exited')
+      else if (e.type === 'session.decision' && e.state !== 'asked') workflows.onSessionDecision(e.projectId, e.sessionId, e.state)
+      else if (e.type === 'worker.state') workflows.onWorkerState(e.projectId, e.workerId, e.offline)
+    }))
   }
   // Workflows' event triggers (W3a): the schedule, the PR watch and task.start start runs through it
   if (workflows) {
@@ -1134,9 +1163,8 @@ export function startServer(
       const id = frame.id
       webSignIns?.used(ws, Date.now())
       // Worker servers: a call naming a worker's worktree, session or pty is answered by the hub
-      // (forwarded, or refused); undefined, synchronously, for home's own. Only wire calls route:
-      // MCP tools and workflows dispatch without `workers`, so a worker id there is home's NOT_FOUND
-      // (routing them is a later phase).
+      // (forwarded, or refused); undefined, synchronously, for home's own. Workflow steps route through
+      // routeInternal (above), the same path without a pty relay; MCP tools get it as ToolDeps.route.
       const routed = workers ? workers.route(frame.method, frame.params, terminal) : createWithoutHub(frame.method, frame.params, labels.current(), labels.ready)
       const outcome = routed ?? dispatchV2(frame.method, frame.params, {
         store,
@@ -1257,7 +1285,7 @@ export function startServer(
     shutdown: (reason, detail) => shutdown(reason, detail)
   }
   if (access) {
-    const caller = createToolCaller({ store, hub, projects, poller, sessions, machine: options.machine, prWatch, promoteRequests, plugins, history, automations, workflows, workflowRuns, selections, activity, homeLabels: () => labels.current(), merged: (pid) => (workers ? workers.decoratedFor(projects.require(pid)) : projects.require(pid)) })
+    const caller = createToolCaller({ store, hub, projects, poller, sessions, machine: options.machine, prWatch, promoteRequests, plugins, history, automations, workflows, workflowRuns, selections, activity, homeLabels: () => labels.current(), merged: combined, route: routeInternal })
     const callerFor = (projectId: string): ToolCall => {
       let call = callers.get(projectId)
       if (!call) callers.set(projectId, (call = caller(projectId)))

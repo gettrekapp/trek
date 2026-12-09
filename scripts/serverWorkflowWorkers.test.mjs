@@ -129,6 +129,18 @@ test('Start agents on a worker row records every session it started', async () =
   assert.deepEqual(run.steps.find((x) => x.nodeId === 'team').server, MAC)
 })
 
+test("Run quick button into a worker session's tab (where: step): the step says the worker it ran on", async () => {
+  const w = line([node('t', 'trigger.manual'), node('ag', 'action.startAgent', { prompt: 'go' }), node('q', 'action.quickButton', { buttonId: 'qb1', where: 'step', from: 'ag' }), node('end', 'logic.end')])
+  let s
+  s = setup([w], { env: { startSession: (p) => startOnWorker(s)(p).then((r) => { s.worker.sessions.at(-1).llm = { provider: 'claude' }; return r }) } })
+  s.projects.require('p1').settings.terminalButtons = [{ id: 'qb1', label: 'Plan', text: 'Plan [branch]' }]
+  const run = await s.engine.settled('p1', s.engine.start('p1', 'w1', { subject: ON_WORKER, inputs: {}, by: 'user' }).id)
+  assert.equal(run.status, 'succeeded', run.error)
+  assert.deepEqual(s.calls.find((c) => c[0] === 'session.sendPrompt'), ['session.sendPrompt', { sessionId: 'k1', text: 'Plan feat/mac' }])
+  const step = run.steps.find((x) => x.nodeId === 'q')
+  assert.deepEqual([step.sessionId, step.server], ['k1', MAC])
+})
+
 const waitOnWorker = line([node('t', 'trigger.manual'), node('ag', 'action.startAgent', { prompt: 'go', wait: true, timeoutMinutes: 30 }), node('end', 'logic.end')])
 const setSession = (s, patch) => { const x = s.worker.sessions.find((k) => k.id === 'k1'); Object.assign(x, patch); for (const key of Object.keys(patch)) if (patch[key] === undefined) delete x[key] }
 
