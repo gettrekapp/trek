@@ -197,3 +197,16 @@ test("2c-2b: a worker's main checkout is a row of its own: server, serverRepoPat
   assert.equal(rows.filter((w) => w.isMain && !w.server).length, 1, "home's own main checkout is still the one without a server")
   assert.equal(rows.find((w) => w.id === 'hmain').path, '/w/main')
 })
+
+test("2c-2b: a worker whose clone is at home's clone path: its main checkout row is left out, its other rows show with that serverRepoPath", () => {
+  // A second Mac with the same user name and folder layout: clients key rows by path (the desktop's worktreeByPath,
+  // selection, order keys), so the worker's main checkout can't share home's path. Its Promote step says why (nodes.ts)
+  const k = workerProject()
+  k.repositories[0].path = '/h/r'
+  k.repositories[0].worktrees[0].path = '/h/r'
+  const { project, index } = composeWithIndex(home(), [{ workerId: 'k1', name: 'Box', index: 1, project: k, offline: false, repoMap: { hr: 'wr' }, status: { state: 'connected' } }], undefined, undefined)
+  const rows = project.repositories[0].worktrees
+  assert.deepEqual(rows.map((w) => `${w.id}@${w.server?.id ?? 'home'}`), ['hmain@home', 'h1@home', 'k1w@k1'])
+  assert.equal(rows.find((w) => w.id === 'k1w').serverRepoPath, '/h/r', 'what the Promote step compares with home\'s clone path')
+  assert.equal(index.worktrees.has('kmain'), false)
+})

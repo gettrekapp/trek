@@ -1140,6 +1140,16 @@ export class WorkflowEngine {
   }
 
   /**
+   * 2c-2b: a run-end call to a worker failed because the worker dropped during it (NOT_CONNECTED, and not detached): the
+   * work is left for its return. A worker already back meanwhile does it now (runPending checks it is online)
+   */
+  private leaveForReturn(projectId: string, workerId: string, code: unknown): boolean {
+    if (code !== 'NOT_CONNECTED' || this.deps.env.workerState?.(projectId, workerId) === 'gone') return false
+    queueMicrotask(() => void this.runPending(projectId, workerId))
+    return true
+  }
+
+  /**
    * 2c-2b: whether `key`, a worker's main checkout or stack slots, has left run-end work, waiting or being done: a
    * return for that main checkout, or a stop of one of the worker's stacks. Its line waits for it, so a Promote never
    * goes in before the branch left there is given back, and a Start stack never adopts (or counts a slot by) a stack
@@ -1428,7 +1438,9 @@ export class WorkflowEngine {
         void this.checkKey(key(server))
       },
       // 2c-2b: Start stack polling a stack on a worker that is offline (the loop's copy: the run is running)
-      offline: (on) => this.markOffline(run, on)
+      offline: (on) => this.markOffline(run, on),
+      stopLeft: (worktreeId, server) =>
+        server !== undefined && (this.pending.get(`${run.projectId}\n${server}`) ?? []).some((w) => w.kind === 'stop' && w.stack.worktreeId === worktreeId)
     }
   }
 
@@ -1566,6 +1578,11 @@ export class WorkflowEngine {
             ? `the promote of ${held.branch} didn't go through; nothing to return (the server stopped during it)`
             : nothingToReturn(held.branch, at)
         )
+      } else if (held.server && this.leaveForReturn(ended.projectId, held.server.id, outcome.code)) {
+        // 2c-2b: the worker dropped during the return: the branch stays there until it is back, as when it was offline
+        delete run.primary
+        this.addPending(ended.projectId, held.server.id, { kind: 'return', runId: ended.id, held: { ...held, server: held.server }, ...(ended.workerSessions ? { workerSessions: ended.workerSessions } : {}) })
+        addRunNote(run, `${held.branch} left in ${where}: offline`)
       } else {
         delete run.primary
         addRunNote(run, `Couldn't return ${held.branch} from ${where}: ${outcome.message}`)
@@ -1615,7 +1632,14 @@ export class WorkflowEngine {
             const code = status && stackState(status) === 'stopping' ? 0 : await this.deps.env.call(ended.projectId, 'stack.down', { worktreeId: s.worktreeId }, reason)
             note = code === 0 ? `Stopped the dev stack of ${s.branch}` : `Couldn't stop the dev stack of ${s.branch}: stack.sh down exited with code ${String(code)}`
           } catch (err) {
-            note = (err as { code?: unknown } | null)?.code === 'NOT_FOUND' ? `Couldn't stop the dev stack of ${s.branch}: its worktree is gone` : `Couldn't stop the dev stack of ${s.branch}: ${messageOf(err)}`
+            const code = (err as { code?: unknown } | null)?.code
+            if (s.server && this.leaveForReturn(ended.projectId, s.server.id, code)) {
+              // 2c-2b: the worker dropped during the stop: left running until it is back, as when it was offline
+              this.addPending(ended.projectId, s.server.id, { kind: 'stop', runId: ended.id, stack: { ...s, server: s.server } })
+              note = `Dev stack of ${s.branch} left running: ${s.server.name} offline`
+            } else {
+              note = code === 'NOT_FOUND' ? `Couldn't stop the dev stack of ${s.branch}: its worktree is gone` : `Couldn't stop the dev stack of ${s.branch}: ${messageOf(err)}`
+            }
           }
         }
         // Re-read after each stop: the stored run may have changed meanwhile (an automatic return's note)

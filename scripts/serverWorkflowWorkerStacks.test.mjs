@@ -41,7 +41,7 @@ const until = async (fn, what) => {
  * Home's saved project: main1 (home's main checkout), wt1, wt2. The view adds the worker's rows: kmain (its main
  * checkout), kw, kw2. Stacks and main checkouts are faked per server: `m.state` by worktree, `m.mainOn` by server
  */
-function setup(workflows, { max = 1, workerMain = true, homeRows = [], workerRows: moreWorkerRows = [] } = {}) {
+function setup(workflows, { max = 1, workerMain = true, homeRows = [], workerRows: moreWorkerRows = [], workerRepoPath = '/mac/app' } = {}) {
   const hub = new TopicHub()
   const project = {
     id: 'p1', name: 'Demo', globalSessions: [], workflows, settings: { maxRunningStacks: max },
@@ -52,7 +52,7 @@ function setup(workflows, { max = 1, workerMain = true, homeRows = [], workerRow
   const worker = { offline: false, gone: false, rows: true }
   const m = { state: {}, calls: [], mainOn: { home: 'main', wk1: 'main' }, demotes: [], usageServers: [] }
   const workerRows = () => [...(workerMain ? [row('kmain', m.mainOn.wk1, { path: '/mac/app', isMain: true })] : []), row('kw', 'feat/mac'), row('kw2', 'feat/mac2'), ...moreWorkerRows]
-    .map((w) => ({ ...w, server: MAC, ...(worker.offline ? { serverOffline: true } : {}) }))
+    .map((w) => ({ ...w, server: MAC, serverRepoPath: workerRepoPath, ...(worker.offline ? { serverOffline: true } : {}) }))
   const view = (id) => {
     const p = structuredClone(projects.require(id))
     if (!worker.gone && worker.rows) p.repositories[0].worktrees.push(...workerRows())
@@ -692,4 +692,77 @@ test('R: after a home restart, a queue wait on a worker that is gone fails as de
     const step = kind === 'primary' ? 'promote' : 'stack'
     assert.deepEqual([ended.status, ended.error], ['failed', `${step}: mac-mini is no longer attached to this project`], kind)
   }
+})
+
+test("Promote on a worker row whose worker's clone is at home's clone path says so (home can't show that main checkout)", async () => {
+  // The worker's rows carry its clone's path: here the same as home's (a second Mac with the same folder layout), so the
+  // overlay left its main checkout row out
+  const s = setup([HOLD_MAIN()], { workerMain: false, workerRepoPath: '/repo' })
+  const run = await s.engine.settled('p1', s.start('kw'))
+  assert.deepEqual([run.status, run.error], ['failed', "promote: mac-mini's main checkout is at the same path as home's clone (/repo), so home can't show it"])
+})
+
+test("a brand-new Start stack doesn't adopt a stack whose left stop is being done; it starts it again after", async () => {
+  const s = setup([HOLD_STACK()])
+  const a = s.start('kw')
+  await until(() => s.onAsk(a), 'run1 on its ask')
+  s.worker.offline = true
+  s.engine.onWorkerState('p1', 'wk1', true)
+  s.answer(a, 'no')
+  await s.engine.settled('p1', a)
+  assert.equal(s.engine.pendingOn('p1', 'wk1'), 1)
+  let open
+  s.m.downGate = new Promise((r) => { open = r })
+  s.worker.offline = false
+  s.engine.onWorkerState('p1', 'wk1', false)
+  await until(() => s.downs().length === 1, 'the left stop started')
+  const b = s.start('kw')
+  await until(() => s.inLine(b, 'stackSlot'), 'run2 waits in line')
+  open()
+  await until(() => s.onAsk(b), 'run2 has its stack')
+  assert.equal(s.m.state.kw, 'starting', 'kw is up for run2')
+  assert.deepEqual(s.run(b).stacks?.map((x) => x.worktreeId), ['kw'], 'run2 recorded the stack it started')
+})
+
+/** Awaited by the fake's call: the worker drops while it runs (NOT_CONNECTED), not before */
+const dropsMidCall = (s) => ({
+  then(_resolve, reject) {
+    s.worker.offline = true
+    reject(Object.assign(new Error('mac-mini went offline while the command ran'), { code: 'NOT_CONNECTED' }))
+  }
+})
+
+test('a worker that drops during the run-end stop: the stop is left for it, and done when it is back', async () => {
+  const s = setup([HOLD_STACK()])
+  const a = s.start('kw')
+  await until(() => s.onAsk(a), 'run1 on its ask')
+  s.m.downGate = dropsMidCall(s)
+  s.answer(a, 'no')
+  const ended = await s.engine.settled('p1', a)
+  assert.deepEqual(ended.notes, ['Dev stack of feat/mac left running: mac-mini offline'])
+  assert.equal(s.engine.pendingOn('p1', 'wk1'), 1)
+  s.m.downGate = undefined
+  s.worker.offline = false
+  s.engine.onWorkerState('p1', 'wk1', true)
+  s.engine.onWorkerState('p1', 'wk1', false)
+  await until(() => s.engine.pendingOn('p1', 'wk1') === 0, 'stopped once it is back')
+  assert.equal(s.run(a).notes.at(-1), 'Stopped the dev stack of feat/mac (mac-mini is back)')
+})
+
+test("a worker that drops during the run-end return: the branch is left in its main checkout, and returned when it is back", async () => {
+  const s = setup([HOLD_MAIN()])
+  const a = s.start('kw')
+  await until(() => s.onAsk(a), 'run1 holds the main checkout')
+  s.m.demoteGate = dropsMidCall(s)
+  s.answer(a)
+  const ended = await s.engine.settled('p1', a)
+  assert.deepEqual(ended.notes, ["feat/mac left in mac-mini's main checkout: offline"])
+  assert.equal(ended.primary, undefined)
+  assert.equal(s.engine.pendingOn('p1', 'wk1'), 1)
+  s.m.demoteGate = undefined
+  s.worker.offline = false
+  s.engine.onWorkerState('p1', 'wk1', true)
+  s.engine.onWorkerState('p1', 'wk1', false)
+  await until(() => s.engine.pendingOn('p1', 'wk1') === 0, 'returned once it is back')
+  assert.equal(s.run(a).notes.at(-1), "Returned feat/mac from mac-mini's main checkout to /feat/mac-back")
 })

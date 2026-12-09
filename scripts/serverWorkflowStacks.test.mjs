@@ -37,7 +37,7 @@ function fakeStacks() {
 }
 /** A StackSlots that records what the handler asked */
 function fakeSlots(claims = true) {
-  const s = { log: [], claim: (q) => (s.log.push(['claim', q]), claims), record: (x) => s.log.push(['record', x.worktreeId]), release: () => s.log.push(['release']), forget: (id) => s.log.push(['forget', id]), starting: () => s.log.push(['starting']) }
+  const s = { log: [], claim: (q) => (s.log.push(['claim', q]), claims), record: (x) => s.log.push(['record', x.worktreeId]), release: () => s.log.push(['release']), forget: (id) => s.log.push(['forget', id]), starting: () => s.log.push(['starting']), stopLeft: () => false }
   return s
 }
 const ctxFor = (m, config = {}, extra = {}) => ({

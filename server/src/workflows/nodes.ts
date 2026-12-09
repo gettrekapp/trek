@@ -283,6 +283,11 @@ export interface StackSlots {
   forget(worktreeId: string, server?: string): void
   /** 2c-2b: Start stack polls a stack on a worker that is offline now (on) or back (off): the step's offline note */
   offline(on: boolean): void
+  /**
+   * 2c-2b: a run-end stop of this worktree's stack is left for `server` (waiting for it, or being done now): Start stack
+   * waits in line as for a stack still stopping, so it never adopts the stack that stop takes down (runPending wakes it)
+   */
+  stopLeft(worktreeId: string, server?: string): boolean
 }
 
 export interface NodeRunContext {
@@ -963,7 +968,14 @@ const promoteStep: NodeHandler = {
     const problem = ctx.woken ? undefined : workerProblem(ctx.env, ctx.project.id, server)
     if (problem) throw new StepError(problem)
     const main = mainCheckoutOf(found.repo.worktrees, server?.id)
-    if (!main) throw new StepError(server ? `${server.name}'s main checkout is missing` : "the repository's main checkout is missing")
+    if (!main) {
+      // 2c-2b: a worker clone at home's clone path (a second Mac with the same folder layout): the overlay leaves its main
+      // checkout row out, since clients key rows by path (PROTOCOL.md Known gaps)
+      if (server && found.worktree.serverRepoPath === found.repo.path) {
+        throw new StepError(`${server.name}'s main checkout is at the same path as home's clone (${found.repo.path}), so home can't show it`)
+      }
+      throw new StepError(server ? `${server.name}'s main checkout is missing` : "the repository's main checkout is missing")
+    }
     const repositoryId = found.repo.id
     const at = server ? { server } : {}
     // Its place in line is the step's own start, so recovery can rebuild the wait from the step record
@@ -1164,7 +1176,8 @@ const startStack: NodeHandler = {
     const at = server ? { server } : {}
     const status = await stackStatusOf(ctx, worktreeId)
     if (!status.available) throw new StepError('the worktree has no docker/stack/stack.sh')
-    const state = stackState(status)
+    // 2c-2b: a stack whose left run-end stop isn't done yet is as good as stopping (it is about to be taken down)
+    const state = ctx.stacks?.stopLeft(worktreeId, server?.id) ? 'stopping' : stackState(status)
     const starter = c.starter === true
     const inputs = { worktreeId, starter }
     // A stack still stopping starts once it has stopped
