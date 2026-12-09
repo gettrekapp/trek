@@ -363,6 +363,13 @@ export interface ServerPluginHost {
    * iOS Simulator S4); BAD_REQUEST without one, NOT_FOUND when there is none
    */
   session(projectId: string, terminalId: unknown): { sessionId: string; global: boolean; worktreeId: string | null }
+  /**
+   * Ptys this plugin owns (shell terminals; PluginTerminals). Undefined on a server without sessions. The registry is
+   * built only from BUILTIN_SERVER_PLUGINS, so only a built-in plugin ever has it.
+   */
+  readonly terminals?: PluginTerminals
+  /** The project's values of this plugin's manifest `projectSettings` keys that hold a string; NOT_FOUND for a project that is not there */
+  projectSettings(projectId: string): PluginSettingValues
   /** The project's name (campsite part 3b); NOT_FOUND for a project that is not there */
   projectName(projectId: string): string
   /** The project's worktrees, every repository's, in order (plugins E1); NOT_FOUND for a project that is not there */

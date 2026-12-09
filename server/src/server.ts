@@ -234,7 +234,9 @@ export function startServer(
         paths: pluginPathChecks({ projects, store, poller }),
         siblingDataDirs: options.plugins.siblingDataDirs,
         importFrom: options.plugins.importFrom,
-        activity
+        activity,
+        // The session manager is made below; host.terminals reads it only once a plugin handles a request.
+        terminals: () => sessions
       })
     : undefined
   // The agents this server can launch (plugins A1): those its set-up plugins offer; none without plugins.

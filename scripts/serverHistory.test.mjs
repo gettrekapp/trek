@@ -131,7 +131,7 @@ async function setup(t) {
   const sessions = { forgetProject() {}, forgetRepo() {}, forgetGlobal() {}, refreshAttention() {}, blockPath: () => () => {} }
   const prWatch = { available: () => true, availableFor: () => true, pollSoon() {}, forget() {} }
   // The github plugin's PR provider (its gh never called here): a watch needs a provider that owns the link.
-  const plugins = { prProviders: () => [createGithubPrProvider(async () => '')] }
+  const plugins = { prProviders: () => [createGithubPrProvider(async () => '')], settingsChanged: () => {} }
   const ctx = { store, hub, subscriber: { send() {} }, projects, poller, sessions, terminal: { send() {}, bufferedAmount: () => 0 }, history, prWatch, plugins }
   const call = async (method, params, extra = {}) => {
     const outcome = await dispatchV2(method, params, { ...ctx, ...extra })

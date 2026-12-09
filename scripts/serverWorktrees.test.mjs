@@ -49,7 +49,7 @@ async function setup(t, { prProviders, activity } = {}) {
   const blocked = []
   const sessions = { blockPath: (path) => { blocked.push(path); return () => { blocked.push(`unblock ${path}`) } }, refreshAttention }
   // The project's PR providers (plugins P3): the github one by default, over a gh that is never run.
-  const plugins = { prProviders: () => prProviders ?? [createGithubPrProvider(async () => { throw new Error('no gh in these tests') })] }
+  const plugins = { prProviders: () => prProviders ?? [createGithubPrProvider(async () => { throw new Error('no gh in these tests') })], settingsChanged: () => {} }
   const call = (method, params) => dispatchV2(method, params, { store, hub, subscriber, projects, poller, sessions, plugins, activity })
   const created = await call('project.create', { name: 'P', repositories: [{ path: a }] })
   const projectId = created.result.projectId

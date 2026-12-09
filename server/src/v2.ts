@@ -357,6 +357,8 @@ const handlers: Record<string, Handler> = {
       d.repositories = pruned.repositories
       removed = pruned.removed
     })
+    // A plugin turned off here: its ptys (shell terminals) end now.
+    ctx.plugins?.settingsChanged(p.projectId as string)
     for (const r of removed) {
       recordHistory(ctx, p.projectId as string, r.repoId, r.branch, [
         ...(r.tag ? [change('status', tagValue(oldTags, r.tag))] : []),

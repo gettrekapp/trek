@@ -18,7 +18,21 @@ import {
   type PluginSettingValues
 } from '../../../src/shared/plugins/manifest.ts'
 import { agentProblem, type AgentProvider } from '../../../src/shared/plugins/agents.ts'
-import type { PluginHandler, PluginInstance, PluginStreamHandler, PluginMcpTool, PluginWorktree, PrServerProvider, ServerPlugin, ServerPluginHost, Speaker, TicketWriter, WorktreeLifecycle } from '../../../src/shared/plugins/server.ts'
+import type {
+  PluginHandler,
+  PluginInstance,
+  PluginPtyEnd,
+  PluginPtyStart,
+  PluginStreamHandler,
+  PluginMcpTool,
+  PluginWorktree,
+  PrServerProvider,
+  ServerPlugin,
+  ServerPluginHost,
+  Speaker,
+  TicketWriter,
+  WorktreeLifecycle
+} from '../../../src/shared/plugins/server.ts'
 import type { TicketProvider } from '../../../src/shared/plugins/tickets.ts'
 import type { DecisionProvider } from '../../../src/shared/plugins/decisions.ts'
 import type { ActivityEvent } from '../../../src/shared/plugins/activity.ts'
@@ -30,6 +44,7 @@ import { keySlot, testEndpoint } from '../integrations/integrations.ts'
 import type { ProjectState } from '../projects/state.ts'
 import { createSecretFile } from '../secrets.ts'
 import { findSession } from '../sessions/locate.ts'
+import type { PluginPtyOwner } from '../sessions/manager.ts'
 import { commandFromEnv, runCommand, spawnCommand, SPAWN_KILL_GRACE_MS } from './run.ts'
 import { realOrResolved } from '../repos.ts'
 import { pluginRepo, pluginWorktree, pluginWorktreeIn } from './worktrees.ts'
@@ -103,6 +118,16 @@ export interface PluginRegistryOptions {
   importFrom?: string
   /** Core's activity feed (campsite part 2): what host.onActivity hears */
   activity?: { subscribe(listener: (event: ActivityEvent) => void): () => void }
+  /** The plugin ptys' backend (shell terminals), read when a plugin uses host.terminals: the SessionManager is made after the registry */
+  terminals?: () => PluginTerminalBackend | undefined
+}
+
+/** What the registry's host.terminals runs on (the SessionManager's plugin ptys, shell terminals) */
+export interface PluginTerminalBackend {
+  spawnPluginPty(pluginId: string, projectId: string, start: PluginPtyStart, onEnd: (end: PluginPtyEnd) => void): string
+  killPluginPty(pluginId: string, ptyId: string): void
+  hasPluginPty(pluginId: string, ptyId: string): boolean
+  killPluginPtys(match: (p: PluginPtyOwner) => boolean): void
 }
 
 /** A plugin's worktree lifecycle, with the id its items are namespaced by (plugins E1). */
@@ -161,6 +186,8 @@ export interface PluginRegistry {
   /** A connection's sender for host.emitTo, under its caller id (plugins E1); returns the disconnect */
   connect(caller: string, send: (event: string, payload: unknown) => void): () => void
   enabled(projectId: string, id: string): boolean
+  /** A project's settings changed (project.updateSettings): ptys of the plugins now off there are killed */
+  settingsChanged(projectId: string): void
   /** The MCP tools of the plugins on in the project */
   tools(projectId: string): PluginMcpTool[]
   /** Their MCP instructions, joined (empty when none) */
@@ -420,6 +447,27 @@ export function createPluginRegistry(options: PluginRegistryOptions): PluginRegi
         const found = findSession(options.projects.require(projectId), terminalId)
         return { sessionId: found.session.id, global: !found.worktree, worktreeId: found.worktree?.id ?? null }
       },
+      terminals: options.terminals
+        ? {
+            spawn: (projectId, start, onEnd) => {
+              if (!enabled(projectId, manifest.id)) throw codedError('BAD_REQUEST', `${manifest.name} is turned off in this project`)
+              const backend = options.terminals!()
+              if (!backend) throw codedError('BAD_REQUEST', 'this server runs no terminals')
+              return backend.spawnPluginPty(manifest.id, projectId, start, onEnd)
+            },
+            kill: (ptyId) => options.terminals!()?.killPluginPty(manifest.id, ptyId),
+            has: (ptyId) => options.terminals!()?.hasPluginPty(manifest.id, ptyId) ?? false
+          }
+        : undefined,
+      projectSettings: (projectId) => {
+        const settings = options.projects.require(projectId).settings as Record<string, unknown>
+        const out: PluginSettingValues = {}
+        for (const key of Object.keys(manifest.projectSettings ?? {})) {
+          const value = settings[key]
+          if (typeof value === 'string') out[key] = value
+        }
+        return out
+      },
       projectName: (projectId) => options.projects.require(projectId).name,
       worktrees: (projectId) => options.projects.require(projectId).repositories.flatMap((r) => r.worktrees.map((w) => pluginWorktree(r, w))),
       worktree: (projectId, worktreeId) => {
@@ -661,6 +709,13 @@ export function createPluginRegistry(options: PluginRegistryOptions): PluginRegi
       }
     },
     enabled,
+    settingsChanged: (projectId) => {
+      const backend = options.terminals?.()
+      if (!backend) return
+      for (const id of entries.keys()) {
+        if (!enabled(projectId, id)) backend.killPluginPtys((p) => p.pluginId === id && p.projectId === projectId)
+      }
+    },
     connect: (caller, send) => {
       callers.set(caller, send)
       return () => {
