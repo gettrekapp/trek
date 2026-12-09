@@ -274,6 +274,16 @@ export const CAPABILITY = {
   worktreeExec: 'worktreeExec',
   /** Worker servers 2c-2a: `worktree.create {fromPrRef}`: a pull request's worktree on this worker, from the ref home resolved */
   prRefCreate: 'prRefCreate',
+  /**
+   * Worker servers 2c-2b: this worker runs its worktrees' dev stacks for home (`stack.*` forwarded by worktree,
+   * `stack.usageInternal` from home's link token only)
+   */
+  workerStacks: 'workerStacks',
+  /**
+   * Worker servers 2c-2b: this worker promotes into, and returns from, its own main checkout for home (`worktree.promote`
+   * forwarded, `worktree.demote {server}`, `worktree.primaryFree` from home's link token only)
+   */
+  workerPromote: 'workerPromote',
   /** This is the machine's own local server (`trek-server start --local`): it takes any path the user picks */
   local: 'local',
   /** `server.listDirs` lists the folders inside a path on the server's machine (Add repository's folder browser) */
@@ -672,14 +682,27 @@ export interface MethodParamsV2 {
     dryRun?: boolean
     requestId?: string
     claimToken?: string
-    /** Ids from `worktree.teardownPlan {op: 'promote'}`, run before the promote (`worktreeTeardown`); BAD_REQUEST with `dryRun` */
-    teardown?: string[]
+    /**
+     * Ids from `worktree.teardownPlan {op: 'promote'}`, run before the promote (`worktreeTeardown`); BAD_REQUEST with
+     * `dryRun`. 2c-2b: `'default'`, the items the plan ticks by default (a workflow's unattended promote)
+     */
+    teardown?: string[] | 'default'
+    /** 2c-2b: also refuse a main checkout off its default branch, and hidden changes in the worktree (a workflow's promote) */
+    strict?: boolean
   }
   /**
    * 5e ("Promote branch to worktree"): the main checkout's branch, and its uncommitted work, into a
    * new worktree at the default path; the main checkout goes back to the default branch.
+   * 2c-2b: `server` (absent: home) names whose main checkout; `expectBranch` refuses (CONFLICT, details.reason
+   * `primaryMoved`) a main checkout not on it; `carry` (session ids, at most 1000): only those sessions follow the branch
    */
-  'worktree.demote': RepoRef & { dryRun?: boolean }
+  'worktree.demote': RepoRef & { dryRun?: boolean; server?: string; expectBranch?: string; carry?: string[] }
+  /**
+   * Worker servers 2c-2b (`workerPromote`): whether the repository's main checkout is free for a workflow's Promote (on
+   * its default branch, clean, nothing changing or blocking it). Home's link token only on a worker; INTERNAL_ONLY at
+   * home's hub (`server` names the worker)
+   */
+  'worktree.primaryFree': RepoRef & { server?: string }
   /**
    * 5e: a window declines a `promote.request` (while nobody claimed it), or its claimant says it
    * failed before its promote could start (a teardown). `promoted` is refused (BAD_REQUEST): the
@@ -882,8 +905,13 @@ export interface MethodParamsV2 {
   'stack.destroy': WorktreeRef
   /** The stack's log from `offset` of the file `fileId` names, or its last 64 KiB when that file is gone */
   'stack.log': WorktreeRef & { fileId: number; offset: number }
-  /** The project's starting and running dev stacks and its limit */
-  'stack.usage': ProjectRef
+  /** The project's starting and running dev stacks and its limit. 2c-2b: `server` (absent: home), whose stacks are counted */
+  'stack.usage': ProjectRef & { server?: string }
+  /**
+   * Worker servers 2c-2b (`workerStacks`): this server's starting and running stacks in the project (a worker's hidden
+   * project). Home's link token only; INTERNAL_ONLY at home's hub
+   */
+  'stack.usageInternal': ProjectRef
 
 
   // Skills (capability `skills`)
@@ -1010,6 +1038,7 @@ export interface MethodResultsV2 {
   'worktree.discard': null
   'worktree.promote': PromotePlan | PromoteResult
   'worktree.demote': PromotePlan | PromoteResult
+  'worktree.primaryFree': { free: boolean }
   'promote.answer': { accepted: boolean }
   'promote.listen': null
   'ui.report': null
@@ -1119,6 +1148,7 @@ export interface MethodResultsV2 {
   'stack.destroy': number
   'stack.log': StackLogChunk
   'stack.usage': StackUsage
+  'stack.usageInternal': { running: number }
   'skills.list': SkillInfo[]
   'move.prepare': MovePlan
   'move.export': MoveExport & { fingerprint: string }

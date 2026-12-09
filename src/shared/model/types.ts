@@ -157,6 +157,11 @@ export interface WorkerStatus {
   labels?: ServerLabels
   /** The worker is older than server labels: its OS label comes from its welcome, and its tags can't be edited */
   labelsReadOnly?: boolean
+  /**
+   * Worker servers 2c-2b: the worker capabilities clients gate on (workerRows.ts WORKER_CLIENT_CAPS: workerStacks,
+   * workerPromote), from its last welcome; kept while offline. Absent before its first welcome
+   */
+  capabilities?: string[]
 }
 
 /** Which worker a worktree row lives on (absent: the home server itself). */

@@ -366,6 +366,8 @@ export interface RunStack {
   /** For the run's note */
   branch: string
   at: number
+  /** Worker servers 2c-2b: the worker it is on (absent: home) */
+  server?: StepServer
 }
 
 /** W6b: the main checkout a run holds, from its Promote until its Return (or the automatic return when it ends) */
@@ -387,6 +389,8 @@ export interface RunPrimary {
    * stopped meanwhile gives the branch back on recovery if the promote went through
    */
   promoting?: true
+  /** Worker servers 2c-2b: the worker it is on (absent: home) */
+  server?: StepServer
 }
 
 export type WaitCondition =
@@ -448,6 +452,8 @@ export type WaitCondition =
       queuedAt: number
       timeoutAt: number
       position?: number
+      /** Worker servers 2c-2b: the worker whose main checkout this waits for, its id; absent: home */
+      server?: string
     }
   /**
    * Start stack: until the project has a free dev stack slot (stack.usage under settings.maxRunningStacks) and this run is
@@ -461,6 +467,8 @@ export type WaitCondition =
       position?: number
       running?: number
       max?: number | null
+      /** Worker servers 2c-2b: the worker whose stack slots this waits for, its id; absent: home */
+      server?: string
     }
 
 export type StepStatus = 'running' | 'waiting' | 'succeeded' | 'failed' | 'interrupted' | 'cancelled'

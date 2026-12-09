@@ -109,6 +109,8 @@ export interface PromoteResult {
   recoveryFile?: string
   /** Promote: the main checkout's previous branch, moved out to a worktree with its sessions (the plan's `outgoing`) */
   promotedOut?: { worktreeId: string; branch: string; path: string; moved: string[] }
+  /** Promote (2c-2b): the ignored files and folders deleted with the worktree (a workflow's Promote notes them) */
+  ignoredCount?: number
 }
 
 /** `promote.request`: an agent's promote_to_primary asks the project's windows to confirm. */
@@ -119,6 +121,8 @@ export interface PromoteRequestEvent {
   branch: string
   /** The session that asked (its title), if the call came from one */
   from?: string
+  /** Worker servers 2c-2b: the worktree is on this worker; the confirmation says "on <name>" */
+  server?: { id: string; name: string }
 }
 
 /**
