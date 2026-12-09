@@ -2637,9 +2637,17 @@ the step with `NOT_CONNECTED`.
   `<branch>` left running: `<name>` offline") or the branch in the worker's main checkout ("`<branch>` left in
   `<name>`'s main checkout: offline"). Home stops or returns it when the worker is back, with a second note. The list
   is in home's memory: a home restart loses it, and the stack keeps running or the branch stays in the worker's
-  main checkout until the user stops or returns it. While a stop or return is left for a worker, that worker's stack
-  slots or main checkout wait for it: a run in line goes after it. One that fails because the worker dropped again
-  stays left for its next return. A detach drops it with a note.
+  main checkout until the user stops or returns it. A worker that drops during the run-end stop or return
+  (`NOT_CONNECTED`, not detached) leaves it the same way, with the same note. While a stop or return is left for a
+  worker, that worker's stack slots or main checkout wait for it: a run in line goes after it, and a Start stack on
+  the worktree whose stop is left waits in line (as for a stack still stopping) rather than take the stack that stop
+  takes down. One that fails because the worker dropped again stays left for its next return. A detach drops it
+  with a note.
+  **Known gap:** a worker whose clone is at the same path as home's (a second machine with the same user name and
+  folder layout) has no main checkout row: clients key rows by path (the desktop's selection, row order and
+  path-to-row map), so the overlay leaves out any worker row on one of home's paths. Promote on such a worker fails
+  with "`<name>`'s main checkout is at the same path as home's clone (`<path>`), so home can't show it", and that
+  main checkout has no Stack panel or Return item. Clone the repository at another path on the worker.
 - **Triggers** (2c-2a). The PR and ticket triggers read the combined view: a PR linked to a branch checked out on a
   worker, or a ticket linked on one, starts its runs on the worker's row (the PR watch polls it with home's provider;
   its prompts and notices stay on home's worktrees). A schedule's pinned worktree may be a worker's too. While that
@@ -3003,9 +3011,10 @@ this project"). `worktree.primaryFree` and `stack.usageInternal` are home's own 
 <worker>}` is answered by home's hub: the worker's `stack.usageInternal` count with home's `maxRunningStacks`.
 `worktree.promote` with a `requestId` is always answered by home (it binds the request, then forwards a plain
 promote). A worker that lacks the capability a forwarded method needs (`workerStacks`, `workerPromote`) answers
-`BAD_REQUEST` "`<name>` needs an update to run stacks / promote" (`details.reason: 'worker'`). The link's own side
-accepts `worktree.demote`, `worktree.primaryFree` and `stack.usageInternal` from home's link token only where
-stated, and `stack.usageInternal` and `worktree.primaryFree` act only in a worker project.
+`BAD_REQUEST` "`<name>` needs an update to run stacks / promote" (`details.reason: 'worker'`). On the worker,
+`worktree.primaryFree` and `stack.usageInternal` are accepted from home's link token only (`UNAUTHORIZED` for any
+other token) and act only in a worker project; `worktree.demote` is an ordinary method there, which any token may
+call, as on any server.
 
 `workflow.run` naming a worker's worktree is answered by home (`HOME_ANSWERED`). Home's own callers (workflow steps,
 the MCP tools `create_worktree` and `request_decision`) route through the hub the same way (`routeInternal`).
