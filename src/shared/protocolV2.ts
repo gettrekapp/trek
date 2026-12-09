@@ -3,6 +3,8 @@
 // domain commands and subscribe to topics (snapshot + JSON patches). See PROTOCOL.md. This file is
 // the single source of truth for frame shapes. (Protocol v1, the per-call git and pty methods of
 // the file windows, was retired in phase 4e: a v1 hello is refused with UPGRADE_CLIENT.)
+import type { ServerLabels } from './serverLabels.ts'
+export type { ServerLabels } from './serverLabels.ts'
 import type { MoveBranchData, MoveCandidate, MoveExport, MoveHistoryChunk, MovePlan, MoveReceived, MoveSession } from './move.ts'
 import type {
   AttentionTopic,
@@ -94,6 +96,8 @@ export type WireErrorCode =
   | 'NOT_CONNECTED'
   /** Worker servers: home's call to the worker timed out (the SDK's own code, passed through) */
   | 'TIMEOUT'
+  /** `worktree.create`'s `requires` (server labels L): no server that could take it has those labels; `details.missing` says what each lacks */
+  | 'NO_MATCHING_SERVER'
 
 export interface WireError {
   code: WireErrorCode
@@ -122,6 +126,8 @@ export interface WireErrorDetails {
    * down; those stay torn down though the operation was not done. Absent when nothing was (plugins E1).
    */
   tornDown?: string[]
+  /** NO_MATCHING_SERVER (server labels L): per server id ('home' or a worker id), the requirements it doesn't meet, or [why] when it couldn't be checked ('offline') */
+  missing?: Record<string, string[]>
 }
 
 /** One folder in a `server.listDirs` listing. */
@@ -258,6 +264,8 @@ export const CAPABILITY = {
   worker: 'worker',
   /** Worker servers 2a: agents on this worker reach home's MCP over home's link (`worker.toolCall` / `worker.toolResult`) */
   workerTools: 'workerTools',
+  /** Server labels (L): `welcome.labels`, `server.labels` / `server.setTags` / `server.detectLabels`, the `server.labelsChanged` event, `worktree.create`'s `requires`, `project.setWorkerTags` / `project.detectWorkerLabels`, `WorkerStatus.labels`, `Project.homeLabels` */
+  serverLabels: 'serverLabels',
   /** This is the machine's own local server (`trek-server start --local`): it takes any path the user picks */
   local: 'local',
   /** `server.listDirs` lists the folders inside a path on the server's machine (Add repository's folder browser) */
@@ -501,6 +509,8 @@ export interface WelcomeFrameV2 {
   platform?: string
   /** On Windows: its build number (see WindowsPtyInfo) */
   windowsBuild?: number
+  /** Server labels (L): this server's detected labels and custom tags; absent from older servers */
+  labels?: ServerLabels
   /**
    * The server's plugins (plugin system phase 1), on or off per project in its `plugins` setting;
    * absent from a server older than plugins. A plugin's methods and events are `<id>.*`.
@@ -593,6 +603,8 @@ export interface MethodParamsV2 {
     prUrl?: string
     /** Worker servers (`worker`): where to create it; absent is 'home' */
     server?: 'auto' | 'home' | string
+    /** Server labels (L): labels the server must have (`name`, `name:ver`, `name>=ver`, up to 16); with no `server` this is Auto */
+    requires?: string[]
   }
   /** What would be torn down first (plugins E1, `worktreeTeardown`): every participant's items, ids `<participant>:<item>` */
   'worktree.teardownPlan': WorktreeRef & { op: WorktreeOp }
@@ -809,6 +821,11 @@ export interface MethodParamsV2 {
   'project.setWorker': ProjectRef & { workerId: string; accepting: boolean }
   'project.reattachWorker': ProjectRef & { workerId: string; token: string }
   'server.load': Record<string, never>
+  'server.labels': Record<string, never>
+  'server.setTags': { tags: string[] }
+  'server.detectLabels': Record<string, never>
+  'project.setWorkerTags': ProjectRef & { workerId: string; tags: string[] }
+  'project.detectWorkerLabels': ProjectRef & { workerId: string }
   'server.mintWorkerToken': { homeServerId: string; homeName: string }
   /** `settings`: home's project settings a worker's sessions start with (WorkerSettings); absent from an older home: none change */
   'worker.bind': { homeServerId: string; homeProjectId: string; homeProjectName: string; repos: { repoId: string; origin: string | null }[]; settings?: WorkerSettings; homeTools?: BridgedToolWire[]; homeInstructions?: string }
@@ -1053,6 +1070,11 @@ export interface MethodResultsV2 {
   'project.setWorker': null
   'project.reattachWorker': null
   'server.load': ServerLoad
+  'server.labels': ServerLabels
+  'server.setTags': ServerLabels
+  'server.detectLabels': ServerLabels
+  'project.setWorkerTags': ServerLabels
+  'project.detectWorkerLabels': ServerLabels
   'server.mintWorkerToken': { token: string; name: string }
   'worker.bind': { projectId: string; repos: { homeRepoId: string; repoId: string | null }[] }
   'worker.toolResult': null
@@ -1141,6 +1163,8 @@ export interface EventPayloadsV2 {
   'plugins.changed': PluginsChangedEvent
   /** The welcome's `plugins` as it is now, before the `plugins.changed` of each installed plugin added, replaced or removed. To every authenticated connection. */
   'plugins.list': { plugins: PluginPresence[] }
+  /** Server labels (L): this server's labels changed (a tag edit, the config file, a detection pass). To every authenticated connection. */
+  'server.labelsChanged': { labels: ServerLabels }
   /** 5e: promote_to_primary asks the project's listening windows to confirm (`promote.claim` / `promote.answer`) */
   'promote.request': PromoteRequestEvent
   /** 5e: the request ended, or another window claimed it (`claimed`): close its dialog (the claimant carries on) */

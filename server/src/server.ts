@@ -45,6 +45,8 @@ import { projectTopic } from '../../src/shared/model/topics.ts'
 import { TICKET_SEARCH_FAILED } from '../../src/shared/model/workflows.ts'
 import { legacyCapabilitiesOf, type PluginPresence } from '../../src/shared/plugins/manifest.ts'
 import { createPluginRegistry, type PluginRegistry } from './plugins/registry.ts'
+import { ServerLabelsService } from './serverLabels/service.ts'
+import { detectLabels, realProbeDeps } from './serverLabels/detect.ts'
 import { createSessionAccess } from './plugins/sessionAccess.ts'
 import { createAgentRegistry, type AgentRegistry } from './agents/registry.ts'
 import { DEFAULT_AGENT_ID } from '../../src/shared/plugins/agents.ts'
@@ -187,6 +189,11 @@ export interface ServerOptions {
    * `project.attachWorker` and the like answer NOT_FOUND. For tests and `trek-server selfcheck`.
    */
   workers?: false
+  /**
+   * Server labels (L): true runs the real detection probes (main.ts). A function stands in for a
+   * pass (tests, smokes). Absent: no probes run and detected stays [] (custom tags still work).
+   */
+  detectLabels?: true | (() => Promise<string[]>)
 }
 
 export interface ProjectsSetup {
@@ -263,6 +270,16 @@ export function startServer(
         sessionAccess
       })
     : undefined
+  // Server labels (L): detected in memory (a pass now, not blocking start), custom tags in the config.
+  const labels = new ServerLabelsService(store, {
+    detect:
+      typeof options.detectLabels === 'function'
+        ? options.detectLabels
+        : options.detectLabels === true
+          ? () => detectLabels(realProbeDeps(plugins?.labelProviders() ?? [], (m) => console.warn(m)))
+          : async () => []
+  })
+  void labels.detect()
   // The agents this server can launch (plugins A1): those its set-up plugins offer; none without plugins.
   const agents: AgentRegistry = createAgentRegistry({
     agents: plugins?.agentProviders() ?? [],
@@ -593,6 +610,10 @@ export function startServer(
     for (const ws of authed.keys()) sendFrame(ws, { type: 'event', event: 'plugins.changed', payload: { id: manifest.id } })
     const legacy = legacyCapabilitiesOf(manifest)
     if (legacy.length > 0) integrationsChanged(Object.fromEntries(legacy.map((c) => [c, true])) as IntegrationsChangedEvent)
+  })
+  // Server labels (L): a tag edit, the config file edited or a detection pass that found something new.
+  labels.onChange((current) => {
+    for (const ws of authed.keys()) sendFrame(ws, { type: 'event', event: 'server.labelsChanged', payload: { labels: current } })
   })
   // An installed plugin added, replaced or removed, here or by `trek-server plugin` on this machine:
   // the list (a welcome is sent once), then each one's plugins.changed.
@@ -1083,6 +1104,7 @@ export function startServer(
           serverName: store.config.name ?? '',
           capabilities: welcomeCapabilities(trek.mcp !== undefined, options.local === true, prWatch?.available() === true, plugins?.legacyCapabilities(), undefined, updateService !== undefined, installedPlugins !== undefined && remoteInstall(), phoneAccess !== undefined, plugins !== undefined && plugins.allPrProviders().length > 0),
           ...platformInfo,
+          labels: labels.current(),
           ...(plugins ? { plugins: pluginPresence() } : {}),
           ...(paired ? { pairedToken: paired.token, pairedTokenName: paired.name } : {})
         })
@@ -1116,6 +1138,7 @@ export function startServer(
         caller,
         sendEvent,
         toolBridges,
+        labels,
         machine: options.machine,
         integrations: options.integrations ?? agentIntegrations(agents),
         integrationsChanged,

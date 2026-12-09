@@ -12,6 +12,7 @@ import {
   type TopicRev
 } from '../protocolV2.ts'
 import { parsePluginPresence, type PluginPresence } from '../plugins/manifest.ts'
+import type { ServerLabels } from '../serverLabels.ts'
 import { OPEN, realTimers, type SocketFactory, type SocketLike, type Timers } from './socket.ts'
 
 export type ConnectionStatus =
@@ -43,6 +44,8 @@ export interface WelcomeInfo {
   windowsBuild?: number
   /** The server's plugins (plugin system phase 1); undefined from a server older than plugins */
   plugins?: PluginPresence[]
+  /** Server labels (L): its detected labels and custom tags; undefined from an older server */
+  labels?: ServerLabels
 }
 
 export interface ServerEvent {
@@ -149,6 +152,13 @@ interface IncomingFrame {
   platform?: unknown
   windowsBuild?: unknown
   plugins?: unknown
+  labels?: unknown
+}
+
+function isLabelsShape(v: unknown): v is ServerLabels {
+  if (!v || typeof v !== 'object') return false
+  const { detected, custom } = v as Record<string, unknown>
+  return Array.isArray(detected) && Array.isArray(custom) && [...detected, ...custom].every((x) => typeof x === 'string')
 }
 
 export class ServerConnection {
@@ -339,7 +349,8 @@ export class ServerConnection {
         daemonVersion: String(frame.daemonVersion ?? ''),
         capabilities: Array.isArray(frame.capabilities) ? frame.capabilities.map(String) : [],
         ...(typeof frame.platform === 'string' ? { platform: frame.platform } : {}),
-        ...(typeof frame.windowsBuild === 'number' ? { windowsBuild: frame.windowsBuild } : {})
+        ...(typeof frame.windowsBuild === 'number' ? { windowsBuild: frame.windowsBuild } : {}),
+        ...(isLabelsShape(frame.labels) ? { labels: { detected: [...frame.labels.detected], custom: [...frame.labels.custom] } } : {})
       }
       const plugins = parsePluginPresence(frame.plugins)
       if (plugins) welcome.plugins = plugins

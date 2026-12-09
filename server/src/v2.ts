@@ -42,6 +42,8 @@ import { bindHandlers } from './workers/bind.ts'
 import type { ToolBridges } from './workers/toolBridge.ts'
 import type { WorkerHub } from './workers/hub.ts'
 import { workerHandlers } from './workers/workerHandlers.ts'
+import { labelHandlers } from './serverLabels/handlers.ts'
+import type { ServerLabelsService } from './serverLabels/service.ts'
 import { promoteHandlers } from './promote/promoteHandlers.ts'
 import { uiHandlers } from './ui/uiHandlers.ts'
 import type { UiSelections } from './ui/selections.ts'
@@ -159,6 +161,8 @@ export interface V2Context {
   workers?: WorkerHub
   /** Worker servers 2a, worker side: the bridges of hidden worker projects to home's MCP; without it a bind's `homeTools` are ignored */
   toolBridges?: ToolBridges
+  /** Server labels (L): this server's labels; without it `server.labels` and the like answer NOT_FOUND */
+  labels?: ServerLabelsService
   /**
    * This connection, as a receiver of any event, never dropped (unlike `events`): a bridged tool call
    * (`worker.toolCall`) goes to home through it. Absent for a call from no connection (an MCP tool).
@@ -626,6 +630,7 @@ const handlers: Record<string, Handler> = {
   ...moveHandlers,
   ...bindHandlers,
   ...workerHandlers,
+  ...labelHandlers,
   ...promoteHandlers,
   ...uiHandlers,
   ...historyHandlers,

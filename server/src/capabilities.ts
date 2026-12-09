@@ -55,6 +55,7 @@ import { CAPABILITY } from '../../src/shared/protocolV2.ts'
  * down itself, as the client chooses. `agentInfo` (plugins A1b): `server.agents`' per-agent facts
  * and `agents.models`. `listDirs`: `server.listDirs`, the folders inside a path (Add repository's folder browser). `agentUsage` (AI usage page): `agents.usage`. `worker` (worker servers): `server.load`, `server.mintWorkerToken`, `worker.bind`, `project.attachWorker` / `detachWorker` / `reattachWorker` / `setWorker`, `worktree.create`'s `server`, and `Worktree.server` rows. `workerTools` (worker servers 2a): `worker.bind`'s
  * `homeTools` / `homeInstructions`, the `worker.toolCall` event and `worker.toolResult`: a worker's agents use home's MCP tools.
+ * `serverLabels` (server labels L): see CAPABILITY.serverLabels.
  */
 export const STATIC_CAPABILITIES: readonly string[] = [
   CAPABILITY.topicEnd,
@@ -100,7 +101,8 @@ export const STATIC_CAPABILITIES: readonly string[] = [
   CAPABILITY.listDirs,
   CAPABILITY.agentUsage,
   CAPABILITY.worker,
-  CAPABILITY.workerTools
+  CAPABILITY.workerTools,
+  CAPABILITY.serverLabels
 ]
 
 /**

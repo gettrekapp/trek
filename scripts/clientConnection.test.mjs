@@ -36,6 +36,21 @@ test('the welcome carries the server\'s OS when it says (a Windows server: its b
   assert.equal(conn.welcome.windowsBuild, 22631)
 })
 
+test("the welcome's labels (server labels L): kept when well formed, dropped when not; absent from an older server", () => {
+  const welcomeWith = (extra) => {
+    const { server, conn } = setup()
+    conn.connect()
+    const sock = server.last()
+    sock.open()
+    sock.welcome(extra)
+    return conn.welcome
+  }
+  assert.deepEqual(welcomeWith({ labels: { detected: ['macos:26.1', 'arm64'], custom: ['gpu'] } }).labels, { detected: ['macos:26.1', 'arm64'], custom: ['gpu'] })
+  assert.equal('labels' in welcomeWith({ labels: { detected: [1], custom: [] } }), false)
+  assert.equal('labels' in welcomeWith({ labels: { detected: [] } }), false)
+  assert.equal('labels' in welcomeWith({}), false)
+})
+
 test("the welcome's plugins (plugin system phase 1): kept when listed, bad entries dropped; absent from an older server", () => {
   const { server, conn } = setup()
   conn.connect()

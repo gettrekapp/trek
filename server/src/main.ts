@@ -350,6 +350,7 @@ const server = startServer(
     historyDir: resolve(serverDataDir, 'history'),
     workflowRunsDir: resolve(serverDataDir, 'workflow-runs'),
     local: local !== undefined,
+    detectLabels: true,
     machine: createMachine(serverDataDir),
     prWatch: {
       // The smokes' knob: the time between polls, and between sign-in checks.
