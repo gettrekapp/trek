@@ -8,7 +8,7 @@ import type { Project, Repository, Worktree } from '../../src/shared/model/types
 import { codedError } from './errors.ts'
 import { assertNotRepository, findRegistered, repoIn } from './projects/model.ts'
 import { realOrResolved as real } from './repos.ts'
-import { requireAbsolutePath, requireBoolean, requireBranch, requireString } from './validate.ts'
+import { isRecord, requireAbsolutePath, requireBoolean, requireBranch, requireString } from './validate.ts'
 import type { V2Context } from './v2.ts'
 import { checkPath, checkSource } from './review/draft.ts'
 import { MAX_REVIEW_COMMENTS } from '../../src/shared/review.ts'
@@ -19,6 +19,8 @@ import { isInside } from '../../src/host/pathContainment.ts'
 import { prOwner, safeParse } from '../../src/shared/plugins/pullRequests.ts'
 import { holdWorktree, optionalTeardown, planTeardownReport, requireOp, runTeardown, withTornDown } from './teardown/teardown.ts'
 import { participantsFor } from './teardown/participants.ts'
+import { requireHomeLink } from './workers/homeLink.ts'
+import type { PrServerProvider } from '../../src/shared/plugins/server.ts'
 
 type Handler = (params: any, ctx: V2Context) => unknown
 
@@ -215,6 +217,51 @@ function checkDiffPaths(value: unknown): string[] | undefined {
   return value.map((v, i) => checkPath(v, `paths[${i}]`))
 }
 
+/**
+ * The ref to fetch for pull request `fromPr`: from prUrl's owner, else the project's only provider. Home's own
+ * `worktree.create {fromPr}` uses it, and the hub (2c-2a) before it forwards a worker's `fromPrRef`
+ */
+export function pullRequestRef(providers: readonly PrServerProvider[], fromPr: unknown, prUrl: unknown): { number: number; ref: string } {
+  if (!Number.isInteger(fromPr) || (fromPr as number) < 1) throw bad('fromPr must be a positive integer')
+  const number = fromPr as number
+  const url = prUrl === undefined ? undefined : requireString(prUrl, 'prUrl')
+  const provider = url !== undefined ? prOwner(providers, url) : providers.length === 1 ? providers[0] : undefined
+  if (!provider) {
+    throw bad(url !== undefined ? `no pull request provider is on for ${url} in this project` : 'no single pull request provider is on in this project: pass prUrl')
+  }
+  if (url !== undefined) {
+    const parsed = safeParse(provider, url)
+    if (parsed?.number !== number) throw bad(`prUrl is ${parsed ? `pull request ${parsed.label}` : 'not a pull request link its provider reads'}, not #${number}`)
+  }
+  try {
+    const ref = provider.fetchRef(number)
+    gitService.assertPullRequestRef(ref)
+    return { number, ref }
+  } catch (err) {
+    throw codedError('TOOL_ERROR', `pull request provider ${provider.id} gave no usable ref for #${number}: ${(err as Error).message}`)
+  }
+}
+
+/**
+ * 2c-2a: a worker checks out a PR from the ref home resolved (`fromPrRef`): home's link only, a worker project only,
+ * the ref checked as a provider's would be. No provider is needed here
+ */
+function givenPrRef(p: Record<string, unknown>, ctx: V2Context, createBranch: boolean): { number: number; ref: string } {
+  requireHomeLink(ctx, 'check out pull requests')
+  if (p.fromPr !== undefined) throw bad('pass fromPr or fromPrRef, not both')
+  const r = p.fromPrRef
+  if (!isRecord(r) || !Number.isInteger(r.number) || (r.number as number) < 1 || typeof r.ref !== 'string') {
+    throw bad('fromPrRef must be {number, ref} with a positive number')
+  }
+  try {
+    gitService.assertPullRequestRef(r.ref)
+  } catch (err) {
+    throw bad(`fromPrRef.ref: ${(err as Error).message}`)
+  }
+  if (createBranch) throw bad('fromPrRef checks out the PR head into an existing or fetched branch; createBranch must be false')
+  return { number: r.number as number, ref: r.ref }
+}
+
 export const worktreeHandlers: Record<string, Handler> = {
   'worktree.create': async (p, ctx) => {
     const branch = requireBranch(p.branch)
@@ -227,27 +274,18 @@ export const worktreeHandlers: Record<string, Handler> = {
       if (createBranch) throw bad('fromPr checks out the PR head into an existing or fetched branch; createBranch must be false')
       fromPr = p.fromPr
     }
+    // 2c-2a: home's hub resolved the PR's ref (its providers); checked before the project is read
+    const given = p.fromPrRef !== undefined ? givenPrRef(p, ctx, createBranch) : undefined
     const project = ctx.projects.require(p.projectId)
+    if (given && !project.workerOf) throw bad('fromPrRef is for a worker project')
     const repo = repoIn(project, p.repoId)
     let prRef: string | undefined
-    if (fromPr !== undefined) {
+    if (given) {
+      fromPr = given.number
+      prRef = given.ref
+    } else if (fromPr !== undefined) {
       // The ref to fetch is the PR's provider's: prUrl's owner, else the project's only one.
-      const providers = ctx.plugins?.prProviders(project.id) ?? []
-      const prUrl = p.prUrl === undefined ? undefined : requireString(p.prUrl, 'prUrl')
-      const provider = prUrl !== undefined ? prOwner(providers, prUrl) : providers.length === 1 ? providers[0] : undefined
-      if (!provider) {
-        throw bad(prUrl !== undefined ? `no pull request provider is on for ${prUrl} in this project` : 'no single pull request provider is on in this project: pass prUrl')
-      }
-      if (prUrl !== undefined) {
-        const parsed = safeParse(provider, prUrl)
-        if (parsed?.number !== fromPr) throw bad(`prUrl is ${parsed ? `pull request ${parsed.label}` : 'not a pull request link its provider reads'}, not #${fromPr}`)
-      }
-      try {
-        prRef = provider.fetchRef(fromPr)
-        gitService.assertPullRequestRef(prRef)
-      } catch (err) {
-        throw codedError('TOOL_ERROR', `pull request provider ${provider.id} gave no usable ref for #${fromPr}: ${(err as Error).message}`)
-      }
+      prRef = pullRequestRef(ctx.plugins?.prProviders(project.id) ?? [], fromPr, p.prUrl).ref
     }
     findRegistered(ctx.store.config.repos, repo.path)
     const requested = p.path !== undefined ? requireAbsolutePath(p.path, 'path') : name !== undefined ? namedWorktreePath(repo.path, branch, name) : defaultWorktreePath(repo.path, branch)

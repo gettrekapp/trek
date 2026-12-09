@@ -20,6 +20,7 @@ import { attentionEntries } from '../server/src/sessions/status.ts'
 import { workerTokenName } from '../server/src/workers/bind.ts'
 import { callerIsHomeLink, isHomeLinkToken, requireHomeLink } from '../server/src/workers/homeLink.ts'
 import { ToolBridges } from '../server/src/workers/toolBridge.ts'
+import { pullRequestRef } from '../server/src/worktreeHandlers.ts'
 import { removeDir } from './testPlatform.mjs'
 import { SessionManager } from '../server/src/sessions/manager.ts'
 import { builtinAgents } from './agentsHarness.mjs'
@@ -478,4 +479,43 @@ test('2c-2a: a token minted before 2c-2a (the mint name shape, no mark) is the h
   for (const name of ['laptop', 'default', 'worker-x', 'worker-x-0123abc', 'worker-x-0123abcdz', 'xworker-a-0123abcd']) {
     assert.equal(isHomeLinkToken({ name, hash: 'h', createdAt: 'x' }), false, name)
   }
+})
+
+test("2c-2a: worktree.create {fromPrRef} from home's link checks the PR head out with plain git; anything else is refused", async (t) => {
+  const { ctx, dir, originUrl, poller, repoPath } = await setup(t)
+  const other = join(dir, 'other')
+  git('clone', '-q', originUrl, other)
+  git('-C', other, 'checkout', '-q', '-b', 'contrib')
+  git('-C', other, 'commit', '--allow-empty', '-q', '-m', 'the PR head')
+  git('-C', other, 'push', '-q', 'origin', 'contrib:refs/pull/7/head')
+  const head = git('-C', other, 'rev-parse', 'HEAD').trim()
+  const minted = await dispatchV2('server.mintWorkerToken', { homeServerId: 'S', homeName: 'Home' }, ctx)
+  const bound = await dispatchV2('worker.bind', { homeServerId: 'S', homeProjectId: 'HP', homeProjectName: 'Home', repos: [{ repoId: 'hr1', origin: originUrl }] }, ctx)
+  await poller.refresh(repoPath)
+  const ids = { projectId: bound.result.projectId, repoId: bound.result.repos[0].repoId }
+  const home = { ...ctx, tokenName: minted.result.name }
+  const create = (p, c = home) => dispatchV2('worktree.create', { ...ids, branch: 'pr/7', createBranch: false, fromPrRef: { number: 7, ref: 'refs/pull/7/head' }, ...p }, c)
+  const other1 = await create({}, { ...ctx, tokenName: 'laptop' })
+  assert.deepEqual([other1.ok, other1.error.code, other1.error.message], [false, 'UNAUTHORIZED', 'only the home server this worker is attached to can check out pull requests here'])
+  assert.equal((await create({ fromPrRef: { number: 7, ref: 'refs/pull/7/head:refs/heads/main' } })).error.code, 'BAD_REQUEST', 'a refspec')
+  assert.equal((await create({ fromPrRef: { number: 7, ref: 'refs/../x' } })).error.code, 'BAD_REQUEST')
+  assert.equal((await create({ fromPrRef: { number: 0, ref: 'refs/pull/7/head' } })).error.code, 'BAD_REQUEST')
+  assert.equal((await create({ fromPrRef: 'refs/pull/7/head' })).error.code, 'BAD_REQUEST')
+  assert.equal((await create({ fromPr: 7 })).error.message, 'pass fromPr or fromPrRef, not both')
+  assert.equal((await create({ createBranch: true })).error.code, 'BAD_REQUEST')
+  const out = await create({})
+  assert.equal(out.ok, true, JSON.stringify(out))
+  const created = ctx.projects.require(ids.projectId).repositories[0].worktrees.find((w) => !w.isMain)
+  assert.deepEqual([git('-C', created.path, 'rev-parse', '--abbrev-ref', 'HEAD').trim(), git('-C', created.path, 'rev-parse', 'HEAD').trim()], ['pr/7', head])
+})
+
+test('2c-2a: pullRequestRef: the ref of prUrl\'s owner, else the only provider; a mismatch or no provider is BAD_REQUEST', () => {
+  const ex = { id: 'example', owns: (u) => u.startsWith('https://code.example/'), parse: (u) => (u.startsWith('https://code.example/') ? { url: u, number: Number(u.split('/').pop()), label: `!${u.split('/').pop()}` } : null), fetchRef: (n) => `refs/example/${n}` }
+  assert.deepEqual(pullRequestRef([ex], 5, 'https://code.example/app/pr/5'), { number: 5, ref: 'refs/example/5' })
+  assert.deepEqual(pullRequestRef([ex], 5, undefined), { number: 5, ref: 'refs/example/5' })
+  const code = (fn) => { try { fn(); return 'none' } catch (err) { return `${err.code}: ${err.message}` } }
+  assert.equal(code(() => pullRequestRef([ex], 6, 'https://code.example/app/pr/5')), 'BAD_REQUEST: prUrl is pull request !5, not #6')
+  assert.equal(code(() => pullRequestRef([], 5, undefined)), 'BAD_REQUEST: no single pull request provider is on in this project: pass prUrl')
+  assert.equal(code(() => pullRequestRef([ex], 0, undefined)), 'BAD_REQUEST: fromPr must be a positive integer')
+  assert.match(code(() => pullRequestRef([{ ...ex, fetchRef: () => 'refs/x:refs/heads/main' }], 5, undefined)), /^TOOL_ERROR: pull request provider example gave no usable ref for #5/)
 })

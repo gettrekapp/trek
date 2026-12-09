@@ -272,6 +272,8 @@ export const CAPABILITY = {
   workerWorkflows: 'workerWorkflows',
   /** Worker servers 2c-2a: `worktree.exec` / `worktree.execCancel`: home's Run command steps run in this worker's worktrees (home's link token only) */
   worktreeExec: 'worktreeExec',
+  /** Worker servers 2c-2a: `worktree.create {fromPrRef}`: a pull request's worktree on this worker, from the ref home resolved */
+  prRefCreate: 'prRefCreate',
   /** This is the machine's own local server (`trek-server start --local`): it takes any path the user picks */
   local: 'local',
   /** `server.listDirs` lists the folders inside a path on the server's machine (Add repository's folder browser) */
@@ -607,6 +609,12 @@ export interface MethodParamsV2 {
     fromPr?: number
     /** The PR's link: its provider names the ref `fromPr` fetches (`prResolve`) */
     prUrl?: string
+    /**
+     * Worker servers 2c-2a (`prRefCreate`): on a worker, the pull request home resolved: its number and the ref to fetch
+     * from origin (home's provider's `fetchRef`). Only the home server's link token (UNAUTHORIZED otherwise); not with `fromPr`.
+     * A client never sends it: home's hub turns `fromPr` into it for a worker target
+     */
+    fromPrRef?: { number: number; ref: string }
     /** Worker servers (`worker`): where to create it; absent is 'home' */
     server?: 'auto' | 'home' | string
     /** Server labels (L): labels the server must have (`name`, `name:ver`, `name>=ver`, up to 16); with no `server` this is Auto */
