@@ -122,6 +122,11 @@ export interface PluginRegistryOptions {
   activity?: { subscribe(listener: (event: ActivityEvent) => void): () => void }
   /** The plugin ptys' backend (shell terminals), read when a plugin uses host.terminals: the SessionManager is made after the registry */
   terminals?: () => PluginTerminalBackend | undefined
+  /**
+   * Worker servers: the name of the worker that hosts the project's worktree, undefined for home's own (or an
+   * unknown id). Plugin ptys run on the home server only, so host.terminals.spawn refuses a worker's worktree.
+   */
+  workerOf?: (projectId: string, worktreeId: string) => string | undefined
   /** Plugins' session access (learn plugin): unset in tests and on servers without sessions */
   sessionAccess?: SessionAccess
 }
@@ -461,6 +466,10 @@ export function createPluginRegistry(options: PluginRegistryOptions): PluginRegi
         ? {
             spawn: (projectId, start, onEnd) => {
               if (!enabled(projectId, manifest.id)) throw codedError('BAD_REQUEST', `${manifest.name} is turned off in this project`)
+              const worker = start.worktreeId === null ? undefined : options.workerOf?.(projectId, start.worktreeId)
+              if (worker !== undefined) {
+                throw codedError('BAD_REQUEST', `${manifest.name} run on the home server only — this worktree is on ${worker}`, { reason: 'worker' })
+              }
               const backend = options.terminals!()
               if (!backend) throw codedError('BAD_REQUEST', 'this server runs no terminals')
               return backend.spawnPluginPty(manifest.id, projectId, start, onEnd)

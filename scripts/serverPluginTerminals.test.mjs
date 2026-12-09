@@ -25,7 +25,7 @@ function fakeBackend() {
   }
 }
 
-function setup(t, settings = {}) {
+function setup(t, settings = {}, more = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'trek-plugin-terms-'))
   t.after(() => removeDir(dir))
   const projects = { p1: { id: 'p1', settings, globalSessions: [], repositories: [] } }
@@ -41,7 +41,8 @@ function setup(t, settings = {}) {
     coreToolNames: [],
     env: {},
     warn: () => {},
-    terminals: () => backend
+    terminals: () => backend,
+    ...more
   })
   t.after(() => registry.dispose())
   return { host, backend, registry, projects }
@@ -98,4 +99,15 @@ test('without a terminals backend host.terminals is undefined', (t) => {
   })
   t.after(() => registry.dispose())
   assert.equal(host.terminals, undefined)
+})
+
+test("host.terminals refuses a worker server's worktree: plugin ptys run on the home server only", (t) => {
+  const s = setup(t, { plugins: { shellish: { enabled: true } } }, { workerOf: (projectId, worktreeId) => (projectId === 'p1' && worktreeId === 'kw' ? 'mini' : undefined) })
+  const start = (worktreeId) => ({ worktreeId, file: 'sh', args: [], cols: 80, rows: 24 })
+  assert.throws(() => s.host.terminals.spawn('p1', start('kw'), () => {}), (e) => e.code === 'BAD_REQUEST' && e.message === 'shellish run on the home server only — this worktree is on mini' && e.details?.reason === 'worker')
+  assert.deepEqual(s.backend.calls, [], 'nothing spawned')
+  // Home's own worktree and the Global directory spawn as before
+  s.host.terminals.spawn('p1', start('hw'), () => {})
+  s.host.terminals.spawn('p1', start(null), () => {})
+  assert.deepEqual(s.backend.calls, [['spawn', 'shellish', 'p1', 'hw'], ['spawn', 'shellish', 'p1', null]])
 })
