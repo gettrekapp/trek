@@ -15,14 +15,16 @@ type Returns<F extends (...args: never[]) => unknown, R> = Equal<ReturnType<F>, 
 export function checks(backend: WindowBackend): void {
   assertType<Equal<WindowBackend['kind'], 'idle' | 'v2'>>()
   assertType<Equal<WindowBackend['features'], BackendFeatures>>()
-  // A session goes to a known instance, or to a worktree by host and path.
-  const byInstance: SessionTarget = { worktreeId: 'w1' }
-  const byPath: SessionTarget = { path: '/r/one-feat' }
+  // A session goes to a row or an instance by its id (a v2 id or a legacy instance id); never by path.
+  const byInstance: SessionTarget = { worktreeId: '__primary__:r1' }
+  const byRow: SessionTarget = { worktreeId: 'w1' }
   // Not found is null, for both kinds of start.
   assertType<Returns<typeof backend.sessions.start, Promise<string | null>>>()
   assertType<Returns<typeof backend.sessions.startGlobal, Promise<string | null>>>()
   void backend.sessions.start(byInstance)
-  void backend.sessions.start(byPath)
+  void backend.sessions.start(byRow)
+  // @ts-expect-error a path is not a session target any more (two servers' rows can share one)
+  void backend.sessions.start({ path: '/r/one-feat' })
   // Every mutator returns a promise, so a v2 backend can reject with the server's error.
   const { sessions, worktrees, branch } = backend
   assertType<Returns<typeof sessions.close, Promise<void>>>()

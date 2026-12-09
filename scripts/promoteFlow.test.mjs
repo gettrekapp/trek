@@ -63,14 +63,15 @@ test('promoteErrorText: IN_USE, a locked worktree, a checkout not put back (the 
   assert.equal(resultNotes({ notes: ['n /d/y.patch'], recoveryFile: '/d/y.patch' }), 'n /d/y.patch')
 })
 
-test('markPromoting: a worktree is busy until each mark is released', () => {
-  const a = markPromoting('/w')
-  const b = markPromoting('/w')
+test('markPromoting: a row, by its worktree id, is busy until each mark is released', () => {
+  const a = markPromoting('w2')
+  const b = markPromoting('w2')
   a()
   a()
-  assert.equal(isPromoting('/w'), true)
+  assert.equal(isPromoting('w2'), true)
+  assert.equal(isPromoting('km'), false, 'another row at the same path is not busy')
   b()
-  assert.equal(isPromoting('/w'), false)
+  assert.equal(isPromoting('w2'), false)
 })
 
 /** A follower over fakes: `ask` sends a request, `settle` a settled event; `run` is the test's. */

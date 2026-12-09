@@ -72,22 +72,25 @@ const busyChanged = (): void => {
   for (const l of [...busyListeners]) l()
 }
 
-/** Marks the worktree at `path` busy (Delete, Move and Promote disabled); returns the release. */
-export function markPromoting(path: string): () => void {
-  promoting.set(path, (promoting.get(path) ?? 0) + 1)
+/**
+ * Marks the row with this worktree id busy (Delete, Move and Promote disabled); returns the release. By id, never by
+ * path: a worker's row can share home's path.
+ */
+export function markPromoting(worktreeId: string): () => void {
+  promoting.set(worktreeId, (promoting.get(worktreeId) ?? 0) + 1)
   busyChanged()
   let released = false
   return () => {
     if (released) return
     released = true
-    const n = (promoting.get(path) ?? 1) - 1
-    if (n <= 0) promoting.delete(path)
-    else promoting.set(path, n)
+    const n = (promoting.get(worktreeId) ?? 1) - 1
+    if (n <= 0) promoting.delete(worktreeId)
+    else promoting.set(worktreeId, n)
     busyChanged()
   }
 }
 
-export const isPromoting = (path: string): boolean => promoting.has(path)
+export const isPromoting = (worktreeId: string): boolean => promoting.has(worktreeId)
 
 export function subscribePromoting(listener: () => void): () => void {
   busyListeners.add(listener)

@@ -85,11 +85,12 @@ export function AddWorktreeModal({ repoId, onClose }: Props): React.JSX.Element 
   /**
    * Opens the worktree with a first session. The server window's mirror
    * already lists the worktree (`create` waited for it), so it is selected
-   * and started by path.
+   * (by path until selection goes by id) and started by the new row's id.
    */
-  const addInstance = async (info: { path: string }) => {
+  const addInstance = async (info: { path: string; worktreeId?: string }) => {
     useAppStore.getState().selectWorktree({ path: info.path })
-    await getBackend().sessions.start({ path: info.path })
+    // By the new row's id (the create result's): never by path, which another server's row may share
+    if (info.worktreeId !== undefined) await getBackend().sessions.start({ worktreeId: info.worktreeId })
     onClose()
   }
 
@@ -100,14 +101,14 @@ export function AddWorktreeModal({ repoId, onClose }: Props): React.JSX.Element 
     setCreating(true)
     setError(null)
     try {
-      const { path } = await getBackend().worktrees.create({
+      const { path, worktreeId } = await getBackend().worktrees.create({
         repoId,
         branch,
         createBranch: !baseExisting,
         // What the picker offers now (the effect that resets the pick lands a render later)
         ...createTarget(choices, fallback, requires)
       })
-      await addInstance({ path })
+      await addInstance({ path, worktreeId })
     } catch (err) {
       setError(errorText(err))
       setCreating(false)
@@ -134,7 +135,7 @@ export function AddWorktreeModal({ repoId, onClose }: Props): React.JSX.Element 
         onClose()
         return
       }
-      const { path } = await getBackend().worktrees.create({
+      const { path, worktreeId } = await getBackend().worktrees.create({
         repoId,
         branch,
         createBranch: false,
@@ -143,7 +144,7 @@ export function AddWorktreeModal({ repoId, onClose }: Props): React.JSX.Element 
         ...createTarget(choices, fallback, requires)
       })
       linkPr()
-      await addInstance({ path })
+      await addInstance({ path, worktreeId })
     } catch (err) {
       setError(errorText(err))
       setAddingPr(false)

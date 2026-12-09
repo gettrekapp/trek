@@ -146,7 +146,7 @@ export function WorktreeDetail({
   const [menuBusy, setBusy] = useState(false)
   // A promote runs on this worktree in this window (an agent's request included, 5e): its
   // Delete, Move and Promote are disabled until it is done.
-  const promoting = useSyncExternalStore(subscribePromoting, () => (info ? isPromoting(info.path) : false))
+  const promoting = useSyncExternalStore(subscribePromoting, () => (info ? isPromoting(info.worktreeId) : false))
   const busy = menuBusy || promoting
   const [syncBusy, setSyncBusy] = useState<'pull' | 'push' | null>(null)
   const [showTicket, setShowTicket] = useState(false)
@@ -685,7 +685,7 @@ export function WorktreeDetail({
             aria-label="Dismiss pull request notice"
             disabled={offline}
             onClick={() => {
-              if (!offline) void getBackend().branch.dismissPrNotice(info.path).catch((err: unknown) => getBackend().errors.report('Could not dismiss the notice', err))
+              if (!offline) void getBackend().branch.dismissPrNotice(info.worktreeId).catch((err: unknown) => getBackend().errors.report('Could not dismiss the notice', err))
             }}
           >
             Dismiss
@@ -915,12 +915,12 @@ export function WorktreeDetail({
                 </div>
               </div>
             )}
-            {canMove && !info.isMain && info.branch && getBackend().worktrees.moveRef(info.path) && (
+            {canMove && !info.isMain && info.branch && getBackend().worktrees.moveRef(info.worktreeId) && (
               <div
                 className={`detail-menu-item ${busy || offline ? 'disabled' : ''}`}
                 onClick={() => {
                   if (busy || offline || !info.branch) return
-                  const from = getBackend().worktrees.moveRef(info.path)
+                  const from = getBackend().worktrees.moveRef(info.worktreeId)
                   setMenuOpen(false)
                   if (from) setMoving({ from, info, name: info.branch })
                 }}
@@ -1067,7 +1067,7 @@ export function WorktreeDetail({
           extraItems={cut || missing ? undefined : pluginMenuItems}
           onStart={(sessionType, llm) => {
             setPanel('sessions')
-            void getBackend().sessions.start({ path: info.path }, sessionType, llm)
+            void getBackend().sessions.start({ worktreeId: info.worktreeId }, sessionType, llm)
           }}
         />
         <div className="session-row-spacer" />
@@ -1156,9 +1156,7 @@ export function WorktreeDetail({
                     disabled={cut || missing}
                     title={workerDown ? cutTitle : undefined}
                     onClick={() =>
-                      void getBackend().sessions.start(
-                        instance ? { worktreeId: instance.id } : { path: info.path }
-                      )
+                      void getBackend().sessions.start({ worktreeId: instance?.id ?? info.worktreeId })
                     }
                   >
                     Start session
@@ -1173,7 +1171,6 @@ export function WorktreeDetail({
             paused={offline}
             state={changesState}
             worktreeId={info.worktreeId}
-            path={info.path}
             source={changesSource}
             onSource={setChangesSource}
             review={{

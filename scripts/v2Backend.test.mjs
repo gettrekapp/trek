@@ -3,6 +3,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createV2Backend, tornDownNote, V2_START_SIZE } from '../src/renderer/src/v2/backendV2.ts'
 import { idleBackend } from '../src/renderer/src/backend.ts'
+import { isPromoting } from '../src/renderer/src/v2/promoteFlow.ts'
 import { PROMPT_NOT_CONFIRMED, withPromptText } from '../src/renderer/src/v2/errors.ts'
 import { TEARDOWN_REQUEST_TIMEOUT_MS, defaultTeardown } from '../src/shared/teardown.ts'
 
@@ -40,13 +41,15 @@ function setup({ replies = {}, state = {}, confirms = [], capabilities = ['mcp']
   const listeners = {}
   // The backend each teardown step was handed (the remove's own, never another window's).
   const owners = []
+  // The row each window-side teardown step was handed, by its worktree id
+  const torn = []
   const st = {
     project: { name: 'p', version: 3, repositories: [repo()], globalSessions: [] },
     terminals: {},
     terminalOrder: {},
     terminalQueues: {},
     loadedWorktrees: {},
-    hostWorktrees: { 'r1 local': [{ path: '/r', repoId: 'r1', isMain: true }] },
+    hostWorktrees: { 'r1 local': [{ worktreeId: 'wm', path: '/r', repoId: 'r1', isMain: true }] },
     activeWorktreeId: null,
     selected: null,
     projectPage: null,
@@ -148,10 +151,12 @@ function setup({ replies = {}, state = {}, confirms = [], capabilities = ['mcp']
       },
       destroyStack: async (info, name, owner) => {
         owners.push(owner)
+        torn.push(['stack', info.worktreeId])
         calls.push(['stack.sh destroy', info.path, name])
       },
       destroyPluginPart: async (info, owner) => {
         owners.push(owner)
+        torn.push(['part', info.worktreeId])
         calls.push(['colima delete', info.path])
       },
       isDirty: async (info, owner) => {
@@ -171,7 +176,7 @@ function setup({ replies = {}, state = {}, confirms = [], capabilities = ['mcp']
     },
     left
   })
-  return { backend, calls, ui, st, reports, waits, timeouts, listeners, owners, closed, connected, leaveHooks, logs, idMap, stateListeners, focusListeners, selects }
+  return { backend, calls, ui, st, torn, reports, waits, timeouts, listeners, owners, closed, connected, leaveHooks, logs, idMap, stateListeners, focusListeners, selects }
 }
 
 test('features follow the welcome capabilities, with a stable object', () => {
@@ -264,11 +269,11 @@ test("the Changes tab's source, commits and review go to the window's server by 
   await backend.git.diff(loc, commit)
   assert.equal((await backend.git.commits(loc)).length, 1)
   const comment = { source: commit, path: 'a.txt', side: 'new', line: 2, lineText: 'x', body: 'Why?' }
-  assert.equal(await backend.review.add('/r-feat', comment), 'c9')
-  await backend.review.edit('/r-feat', 'c9', 'Why not?', 'Why?')
-  await backend.review.remove('/r-feat', 'c9')
-  await backend.review.clear('/r-feat', 7)
-  await backend.review.send('/r-feat', 's1', 8)
+  assert.equal(await backend.review.add('w2', comment), 'c9')
+  await backend.review.edit('w2', 'c9', 'Why not?', 'Why?')
+  await backend.review.remove('w2', 'c9')
+  await backend.review.clear('w2', 7)
+  await backend.review.send('w2', 's1', 8)
   const ref = { projectId: 'p1', worktreeId: 'w2' }
   assert.deepEqual(calls, [
     // No source: the params an older server already takes.
@@ -380,7 +385,7 @@ test("the logs come from the window's connection, by event name, until unsubscri
   assert.deepEqual([listeners['docker.log'], docker], [[], ['pulling']])
 })
 
-test('start by instance id or by path sends session.start with the v2 worktree, a size, the type and agent', async () => {
+test('start by instance id or by row id sends session.start with the v2 worktree, a size, the type and agent', async () => {
   const projectedAfter = [(st) => (st.terminals.s9 = { id: 's9', worktreeId: 'w2', title: 't', sessionId: 's9', status: 'idle' })]
   const { backend, calls, ui } = setup({ replies: { 'session.start': { sessionId: 's9', ptyId: 'p9' } }, projectedAfter })
   const llm = { provider: 'codex' }
@@ -388,14 +393,17 @@ test('start by instance id or by path sends session.start with the v2 worktree, 
   assert.deepEqual(calls[0], ['session.start', { projectId: 'p1', worktreeId: 'w2', sessionTypeId: 'review', llm, ...V2_START_SIZE }])
   // The new tab becomes the worktree's active one once the patch shows it.
   assert.deepEqual(ui, [['active', 'w2', 's9']])
-  await backend.sessions.start({ path: '/r' })
+  await backend.sessions.start({ worktreeId: PRIMARY })
   assert.deepEqual(calls[1], ['session.start', { projectId: 'p1', worktreeId: 'wm', ...V2_START_SIZE }])
+  // A row's v2 id and the primary instance id name one row.
+  await backend.sessions.start({ worktreeId: 'wm' })
+  assert.deepEqual(calls[2], calls[1])
 })
 
 test('start for an unknown target resolves null and sends nothing', async () => {
   const { backend, calls } = setup()
   assert.equal(await backend.sessions.start({ worktreeId: 'nope' }), null)
-  assert.equal(await backend.sessions.start({ path: '/elsewhere' }), null)
+  assert.equal(await backend.sessions.start({ worktreeId: 'elsewhere' }), null)
   assert.deepEqual(calls, [])
 })
 
@@ -539,8 +547,8 @@ test('unloadAll skips stale ids, and one refusal does not stop the rest', async 
 test('unloadAll leaves out a worktree on an offline worker server (home cannot reach it)', async () => {
   const hostWorktrees = {
     'r1 local': [
-      { path: '/r', repoId: 'r1', isMain: true },
-      { path: '/r-feat', repoId: 'r1', isMain: false, worker: { id: 'wk', name: 'B' }, workerOffline: true }
+      { worktreeId: 'wm', path: '/r', repoId: 'r1', isMain: true },
+      { worktreeId: 'w2', path: '/r-feat', repoId: 'r1', isMain: false, worker: { id: 'wk', name: 'B' }, workerOffline: true }
     ]
   }
   const { backend, calls } = setup({ state: { hostWorktrees, loadedWorktrees: { [PRIMARY]: true, w2: true } } })
@@ -594,7 +602,7 @@ test('create rejects with the server error, or when the worktree never shows up'
   await assert.rejects(late.backend.worktrees.create({ repoId: 'r1', branch: 'x', createBranch: true }), /has not shown up here yet/)
 })
 
-const feat = { path: '/r-feat', repoId: 'r1', isMain: false, branch: 'feat' }
+const feat = { worktreeId: 'w2', path: '/r-feat', repoId: 'r1', isMain: false, branch: 'feat' }
 
 test('remove: declined sends nothing', async () => {
   const { backend, calls, ui } = setup({ confirms: [false] })
@@ -606,7 +614,7 @@ test('remove: declined sends nothing', async () => {
 
 test('remove: an id no longer in the project is shown, and nothing is sent', async () => {
   const { backend, calls, ui } = setup()
-  await backend.worktrees.remove({ ...feat, path: '/gone' }, undefined)
+  await backend.worktrees.remove({ ...feat, worktreeId: 'gone' }, undefined)
   await backend.worktrees.remove(feat, { id: 'stale', name: 'x', path: '/r-feat' })
   const shown = ['error', 'Could not delete worktree', 'This worktree is no longer in the project.']
   assert.deepEqual(ui, [shown, shown])
@@ -877,7 +885,7 @@ test('writeOrder sends the server-form order as it is, entries no row matches in
 
 test('git: rows come from the mirror; the rest address the row by its id', async () => {
   const { backend, calls } = setup({ replies: { 'repo.listBranches': ['main'], 'worktree.changes': { base: 'main', files: [] }, 'worktree.diff': {} } })
-  assert.deepEqual(await backend.git.listWorktrees('r1'), [{ path: '/r', repoId: 'r1', isMain: true }])
+  assert.deepEqual(await backend.git.listWorktrees('r1'), [{ worktreeId: 'wm', path: '/r', repoId: 'r1', isMain: true }])
   assert.deepEqual(await backend.git.listBranches('r1'), ['main'])
   assert.deepEqual(await backend.git.changes({ worktreeId: 'w2' }), { base: 'main', files: [] })
   await backend.git.diff({ worktreeId: PRIMARY })
@@ -1097,7 +1105,7 @@ const PLAN = {
   sessions: [{ title: 'Claude 1', provider: 'claude', carried: true }], reviewComments: 0, reviewCarried: false,
   ignored: [], ignoredCount: 0, hiddenChanges: [], hiddenChangesCount: 0
 }
-const FEAT = { path: '/r-feat', repoId: 'r1', branch: 'feat', isMain: false }
+const FEAT = { worktreeId: 'w2', path: '/r-feat', repoId: 'r1', branch: 'feat', isMain: false }
 
 test('worktrees.promote: the plan, the confirm, the stack and VM, then worktree.promote (slow)', async () => {
   const replies = { 'worktree.promote': (p) => (p.dryRun ? PLAN : { worktreeId: 'wm', moved: ['s1'], notes: [] }) }
@@ -1188,7 +1196,7 @@ test('worktrees.promote: a failed promote after the teardown says the stack is g
 test('worktrees.demote: the plan, the confirm, worktree.demote', async () => {
   const replies = { 'worktree.demote': (p) => (p.dryRun ? { ...PLAN, worktreePath: '/r-feat' } : { worktreeId: 'w9', moved: [], notes: [] }) }
   const { backend, calls, ui } = setup({ replies, confirms: [true], capabilities: ['promote'] })
-  await backend.worktrees.demote({ path: '/r', repoId: 'r1', branch: 'feat', isMain: true })
+  await backend.worktrees.demote({ worktreeId: 'wm', path: '/r', repoId: 'r1', branch: 'feat', isMain: true })
   assert.deepEqual(calls, [
     ['worktree.demote', { projectId: 'p1', repoId: 'r1', dryRun: true }],
     ['worktree.demote', { projectId: 'p1', repoId: 'r1' }]
@@ -1199,7 +1207,7 @@ test('worktrees.demote: the plan, the confirm, worktree.demote', async () => {
 const tick = async (n = 30) => {
   for (let i = 0; i < n; i++) await new Promise((r) => setImmediate(r))
 }
-const withFeat = { hostWorktrees: { 'r1 local': [{ path: '/r', repoId: 'r1', isMain: true }, FEAT] } }
+const withFeat = { hostWorktrees: { 'r1 local': [{ worktreeId: 'wm', path: '/r', repoId: 'r1', isMain: true }, FEAT] } }
 
 test('worktrees.promote: notes and the recovery file are shown; IN_USE and a checkout not put back say so', async () => {
   const noted = setup({ replies: { 'worktree.promote': (p) => (p.dryRun ? PLAN : { worktreeId: 'wm', moved: [], notes: ['could not be fully removed'], recoveryFile: '/d/promote-recovery/app-feat-1.patch' }) }, confirms: [true], capabilities: ['promote'] })
@@ -1221,7 +1229,7 @@ test('worktrees.promote: notes and the recovery file are shown; IN_USE and a che
 test('worktrees.demote: a result on the main checkout with a note is shown', async () => {
   const replies = { 'worktree.demote': (p) => (p.dryRun ? PLAN : { worktreeId: 'wm', moved: [], notes: ['the worktrees could not be re-read; the sessions stay in the main checkout'] }) }
   const { backend, ui } = setup({ replies, confirms: [true], capabilities: ['promote'] })
-  await backend.worktrees.demote({ path: '/r', repoId: 'r1', branch: 'feat', isMain: true })
+  await backend.worktrees.demote({ worktreeId: 'wm', path: '/r', repoId: 'r1', branch: 'feat', isMain: true })
   assert.deepEqual(ui.find((u) => u[0] === 'error').slice(0, 2), ['error', 'Moved, with notes'])
 })
 
@@ -1378,6 +1386,99 @@ test('promote_to_primary: a request that ended during the teardown says so plain
     ui.find((u) => u[0] === 'error')[2],
     "The agent's request ended while the dev stack/VM was being torn down; nothing was promoted. Use Promote to primary… to finish."
   )
+})
+
+// ---- Same path: a worker's rows at home's paths (km at /r, kf at /r-feat) ----
+
+const WORKER_MAIN = { worktreeId: 'km', path: '/r', repoId: 'r1', isMain: true, branch: 'main', worker: { id: 'wk', name: 'B' } }
+const WORKER_FEAT = { worktreeId: 'kf', path: '/r-feat', repoId: 'r1', isMain: false, branch: 'feat-b', worker: { id: 'wk', name: 'B' } }
+const samePath = (rows = [WORKER_MAIN, WORKER_FEAT]) => ({ hostWorktrees: { 'r1 local': [{ worktreeId: 'wm', path: '/r', repoId: 'r1', isMain: true }, FEAT, ...rows] } })
+/** The worker's rows in the id map; the path map (until Task 8) still names home's rows only */
+const knowWorker = (idMap) => {
+  for (const id of ['km', 'kf']) {
+    idMap.worktrees[id] = { repoId: 'r1', worktreeId: id, worker: true }
+    idMap.legacyByWorktree[id] = id
+  }
+}
+
+test("same path: move, notice, review, start, remove and promote on a worker's row at home's path name the worker's row, not home's", async () => {
+  const promotingSeen = []
+  const replies = {
+    'prWatch.dismiss': {},
+    'review.add': { commentId: 'c1' },
+    'session.start': { sessionId: 's9', ptyId: 'p9' },
+    'worktree.teardownPlan': { items: [] },
+    'worktree.remove': {},
+    'worktree.promote': (p) => {
+      if (p.dryRun) return { ...PLAN, branch: 'feat-b' }
+      promotingSeen.push([isPromoting('kf'), isPromoting('w2'), isPromoting('/r-feat')])
+      return { worktreeId: 'km', moved: [], notes: [] }
+    }
+  }
+  const { backend, calls, idMap } = setup({ replies, state: samePath(), confirms: [true, true], capabilities: ['mcp', 'promote', 'worktreeTeardown'] })
+  knowWorker(idMap)
+  assert.deepEqual(backend.worktrees.moveRef('kf'), { projectId: 'p1', worktreeId: 'kf' })
+  assert.deepEqual(backend.worktrees.moveRef('w2'), { projectId: 'p1', worktreeId: 'w2' })
+  assert.equal(backend.worktrees.moveRef('/r-feat'), null, 'a path is not an id')
+  await backend.branch.dismissPrNotice('kf')
+  await backend.review.add('kf', { source: { kind: 'uncommitted' }, path: 'a', side: 'new', line: 1, lineText: 'x', body: 'b' })
+  await backend.sessions.start({ worktreeId: 'km' })
+  await backend.worktrees.remove(WORKER_FEAT, undefined)
+  assert.deepEqual(await backend.worktrees.promote(WORKER_FEAT, undefined), { outcome: 'promoted', worktreeId: 'km' })
+  const sent = calls.map(([m, p]) => [m, p.worktreeId])
+  assert.deepEqual(sent, [
+    ['prWatch.dismiss', 'kf'],
+    ['review.add', 'kf'],
+    ['session.start', 'km'],
+    ['worktree.teardownPlan', 'kf'],
+    ['worktree.remove', 'kf'],
+    ['worktree.promote', 'kf'],
+    ['worktree.teardownPlan', 'kf'],
+    ['worktree.promote', 'kf']
+  ])
+  // The promote marks the worker's row busy, by id: home's row at the same path is not.
+  assert.deepEqual(promotingSeen, [[true, false, false]])
+  assert.equal(isPromoting('kf'), false, 'released after')
+})
+
+test("same path: home's row at a path a worker's row shares still names home's row", async () => {
+  const replies = { 'worktree.teardownPlan': { items: [] }, 'worktree.remove': {}, 'prWatch.dismiss': {} }
+  const { backend, calls, idMap } = setup({ replies, state: samePath(), confirms: [true], capabilities: ['mcp', 'worktreeTeardown'] })
+  knowWorker(idMap)
+  await backend.branch.dismissPrNotice('w2')
+  await backend.worktrees.remove(FEAT, undefined)
+  assert.deepEqual(calls.map(([m, p]) => [m, p.worktreeId]), [['prWatch.dismiss', 'w2'], ['worktree.teardownPlan', 'w2'], ['worktree.remove', 'w2']])
+})
+
+test("same path: an agent's promote request for the worker's row promotes that row, not home's at its path", async () => {
+  const replies = { 'worktree.promote': (p) => (p.dryRun ? PLAN : { worktreeId: 'km', moved: [], notes: [] }), 'promote.claim': { accepted: true }, 'worktree.teardownPlan': { items: [] } }
+  const { backend, calls, idMap, listeners } = setup({ replies, confirms: [true], capabilities: ['promote', 'worktreeTeardown'], state: samePath() })
+  knowWorker(idMap)
+  backend.worktrees.followPromoteRequests()
+  listeners['promote.request'][0]({ projectId: 'p1', requestId: 'r1', worktreeId: 'kf', branch: 'feat-b' })
+  await tick()
+  const promotes = calls.filter(([m]) => m === 'worktree.promote' || m === 'worktree.teardownPlan').map(([m, p]) => [m, p.worktreeId])
+  assert.deepEqual(promotes, [['worktree.promote', 'kf'], ['worktree.teardownPlan', 'kf'], ['worktree.promote', 'kf']])
+  assert.ok(!calls.some(([m]) => m === 'promote.answer'), 'found here: not answered unknown-worktree')
+})
+
+test("same path: on a server without worktreeTeardown, an agent's request for the worker's row tears down and promotes that row, not home's", async () => {
+  const replies = { 'worktree.promote': (p) => (p.dryRun ? PLAN : { worktreeId: 'km', moved: [], notes: [] }), 'promote.claim': { accepted: true } }
+  const { backend, calls, idMap, listeners, torn } = setup({ replies, confirms: [true], capabilities: ['promote', 'stacks', 'env'], machine: { stack: 'feat-b', env: 'trek-feat-b' }, state: samePath() })
+  knowWorker(idMap)
+  backend.worktrees.followPromoteRequests()
+  listeners['promote.request'][0]({ projectId: 'p1', requestId: 'r1', worktreeId: 'kf', branch: 'feat-b' })
+  await tick()
+  assert.deepEqual(torn, [['stack', 'kf'], ['part', 'kf']])
+  assert.deepEqual(calls.filter(([m]) => m === 'worktree.promote').map(([, p]) => p.worktreeId), ['kf', 'kf'])
+})
+
+test("same path: unloadAll leaves out the offline worker's row and still unloads home's row at the same path", async () => {
+  const state = { ...samePath([{ ...WORKER_FEAT, workerOffline: true }]), loadedWorktrees: { w2: true, kf: true } }
+  const { backend, calls, idMap } = setup({ state })
+  knowWorker(idMap)
+  await backend.worktrees.unloadAll()
+  assert.deepEqual(calls.map(([, p]) => p.worktreeId), ['w2'])
 })
 
 // What the window shows: the linked worktree w2 with its tab s1.

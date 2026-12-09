@@ -268,7 +268,7 @@ interface ReviewState {
 
 const ReviewStateContext = createContext<ReviewState>({ editor: null, busy: false })
 
-/** The panel's review callbacks: one object while the panel's path and online state stay the same. */
+/** The panel's review callbacks: one object while the panel's worktree id and online state stay the same. */
 interface ReviewActions {
   open(editor: Editor, text: string): void
   /** Cancels the editor; focus goes back to its line's `+` or its comment's Edit */
@@ -764,8 +764,6 @@ interface Props {
   state: ChangesState
   /** The row's worktree id: what every call names (a worker's row at home's path has its own) */
   worktreeId: string
-  /** What the panel shows, and the review calls' target until they go by id */
-  path: string
   source: ChangesSource
   onSource(source: ChangesSource): void
   review: ReviewProps
@@ -785,7 +783,6 @@ function sameProps(a: Props, b: Props): boolean {
     a.paused === b.paused &&
     a.state === b.state &&
     a.worktreeId === b.worktreeId &&
-    a.path === b.path &&
     a.source === b.source &&
     a.onSource === b.onSource &&
     ra.enabled === rb.enabled &&
@@ -802,7 +799,6 @@ export const ChangesPanel = memo(function ChangesPanel({
   paused,
   state,
   worktreeId,
-  path,
   source,
   onSource,
   review
@@ -934,21 +930,21 @@ export const ChangesPanel = memo(function ChangesPanel({
         ? await run(
             'Could not add the comment',
             async () => {
-              await getBackend().review.add(path, { source: e.source, path: e.path, side: e.side, line: e.line, lineText: e.lineText, body: text })
+              await getBackend().review.add(worktreeId, { source: e.source, path: e.path, side: e.side, line: e.line, lineText: e.lineText, body: text })
             },
             ADD_NOT_CONFIRMED
           )
-        : await run('Could not save the comment', () => getBackend().review.edit(path, e.commentId, text, e.startedFrom))
+        : await run('Could not save the comment', () => getBackend().review.edit(worktreeId, e.commentId, text, e.startedFrom))
     if (done && editorRef.current === e) {
       setEditor(null)
       restoreFocus(e)
     }
     return done
-  }, [run, path, restoreFocus])
+  }, [run, worktreeId, restoreFocus])
 
   const remove = useCallback((comment: ReviewComment): void => {
-    void run('Could not delete the comment', () => getBackend().review.remove(path, comment.id))
-  }, [run, path])
+    void run('Could not delete the comment', () => getBackend().review.remove(worktreeId, comment.id))
+  }, [run, worktreeId])
 
   const claimFocus = useCallback((): boolean => {
     if (focusNext.current) {
@@ -960,7 +956,7 @@ export const ChangesPanel = memo(function ChangesPanel({
   }, [])
 
   const canWrite = review.enabled && !review.offline
-  // One object while the path and online state stay the same, so the memoised file diffs and rows
+  // One object while the worktree id and online state stay the same, so the memoised file diffs and rows
   // don't re-render on a save, a delete or an opened editor (those change ReviewStateContext; typing
   // changes only EditorTextContext).
   const actions = useMemo<ReviewActions>(
@@ -1022,11 +1018,11 @@ export const ChangesPanel = memo(function ChangesPanel({
               error={reviewError}
               onSend={(target) => {
                 if (!draft) return
-                void run(`Could not send the review to ${target.title}`, () => getBackend().review.send(path, target.terminalId, draft.revision), SEND_NOT_CONFIRMED)
+                void run(`Could not send the review to ${target.title}`, () => getBackend().review.send(worktreeId, target.terminalId, draft.revision), SEND_NOT_CONFIRMED)
               }}
               onDiscard={() => {
                 if (!draft) return
-                void run('Could not discard the review', () => getBackend().review.clear(path, draft.revision))
+                void run('Could not discard the review', () => getBackend().review.clear(worktreeId, draft.revision))
               }}
             />
           )}

@@ -43,8 +43,9 @@ export default function App(): React.JSX.Element {
         if (!state.project || !state.selected || state.serverOffline) return
         const worktrees = mergedWorktrees(state.project, state.hostWorktrees)
         const selected = selectedWorktreeInfo(state.project, worktrees, state.selected, state.activeWorktreeId)
-        if (selected?.prunable || selected?.workerOffline) return
-        void getBackend().sessions.start(state.selected)
+        if (!selected || selected.prunable || selected.workerOffline) return
+        // By the row's id: a worker's row can share home's path
+        void getBackend().sessions.start({ worktreeId: selected.worktreeId })
       }),
       window.api.onMenu('close-tab', () => {
         const state = useAppStore.getState()

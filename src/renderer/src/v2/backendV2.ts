@@ -275,7 +275,7 @@ export function createV2Backend(deps: V2BackendDeps): WindowBackend {
     if (legacyId === undefined) throw new TargetError(`No worktree ${ref.worktreeId} in this project`)
     return worktreeOf(legacyId)
   }
-  // Until Tasks 4-5: the calls still named by path (review, PR notice, workflow run)
+  // Until Tasks 5-6: the calls still named by path (workflow run, plugins.worktreeId)
   const legacyIdAt = (path: string): string | undefined => ids().worktreeByPath[path]
   const worktreeAtPath = (path: string): string => {
     const legacyId = legacyIdAt(path)
@@ -432,7 +432,7 @@ export function createV2Backend(deps: V2BackendDeps): WindowBackend {
     sessions: {
       start: (target: SessionTarget, sessionType, llm) =>
         reported('Could not start the session', null, async () => {
-          const legacyId = 'worktreeId' in target ? target.worktreeId : legacyIdAt(target.path)
+          const legacyId = legacyOf(target.worktreeId)
           const ref = legacyId === undefined ? undefined : ids().worktrees[legacyId]
           if (!ref) return null
           const started = await requestWithRev('session.start', {
@@ -508,9 +508,9 @@ export function createV2Backend(deps: V2BackendDeps): WindowBackend {
         }),
       // Each one on its own: one refusal doesn't keep the rest loaded. The first is reported.
       unloadAll: async () => {
-        const { worktrees: map, worktreeByPath } = ids()
-        // Not a worktree on an offline worker server: home can't reach it.
-        const down = offlineWorkerIds(Object.values(deps.state().hostWorktrees).flat(), (row) => worktreeByPath[row.path])
+        const { worktrees: map, legacyByWorktree } = ids()
+        // Not a worktree on an offline worker server: home can't reach it (by the row's id: home's row can share its path).
+        const down = offlineWorkerIds(Object.values(deps.state().hostWorktrees).flat(), (row) => legacyByWorktree[row.worktreeId])
         const targets = Object.keys(deps.state().loadedWorktrees).flatMap((legacyId) =>
           map[legacyId] && !down.has(legacyId) ? [map[legacyId].worktreeId] : []
         )
@@ -544,7 +544,7 @@ export function createV2Backend(deps: V2BackendDeps): WindowBackend {
       // (if ticked, with `stacks`) and the plugins' parts (the Colima VM) on the
       // server's machine, after the unload and before git's removal (4c's order).
       remove: async (info, instance) => {
-        const legacyId = instance?.id ?? legacyIdAt(info.path)
+        const legacyId = instance?.id ?? legacyOf(info.worktreeId)
         const ref = legacyId === undefined ? undefined : ids().worktrees[legacyId]
         if (!ref || legacyId === undefined) {
           await deps.showError(REMOVE_FAILED, 'This worktree is no longer in the project.')
@@ -630,7 +630,7 @@ export function createV2Backend(deps: V2BackendDeps): WindowBackend {
       // anything is torn down), the stack and the VM (they need the worktree's files), then the
       // promote itself in one request, which settles an agent's request on the server.
       promote: async (info, instance, asked) => {
-        const legacyId = instance?.id ?? legacyIdAt(info.path)
+        const legacyId = instance?.id ?? legacyOf(info.worktreeId)
         const ref = legacyId === undefined ? undefined : ids().worktrees[legacyId]
         const failed = async (err: unknown, note = ''): Promise<PromoteOutcome> => {
           const error = promoteErrorText(err) + note
@@ -671,7 +671,7 @@ export function createV2Backend(deps: V2BackendDeps): WindowBackend {
             return { outcome: 'declined' }
           }
           if (asked && !(await asked.claim())) return { outcome: 'declined' }
-          const release = markPromoting(info.path)
+          const release = markPromoting(info.worktreeId)
           try {
             const claimToken = asked?.claimToken()
             const params = {
@@ -712,7 +712,7 @@ export function createV2Backend(deps: V2BackendDeps): WindowBackend {
         }
         // The claim first: the first window to confirm runs it; the others' dialogs close.
         if (asked && !(await asked.claim())) return { outcome: 'declined' }
-        const release = markPromoting(info.path)
+        const release = markPromoting(info.worktreeId)
         // The claim is refreshed while the teardown runs (and taken back after a reconnect).
         const stopHolding = asked?.holdClaim() ?? ((): void => {})
         try {
@@ -790,8 +790,8 @@ export function createV2Backend(deps: V2BackendDeps): WindowBackend {
             }),
           run: async (event, asked) => {
             const legacyId = ids().legacyByWorktree[event.worktreeId]
-            const path = legacyId === undefined ? undefined : instancePath(legacyId)
-            const info = path === undefined ? undefined : Object.values(deps.state().hostWorktrees).flat().find((w) => w.path === path)
+            // By id: a worker's row at home's path is another row (same path)
+            const info = legacyId === undefined ? undefined : Object.values(deps.state().hostWorktrees).flat().find((w) => w.worktreeId === event.worktreeId)
             // A window that can't find it says so, silently: another one answers (or, when none
             // lists it, the server ends the request).
             if (!info || legacyId === undefined) {
@@ -860,8 +860,8 @@ export function createV2Backend(deps: V2BackendDeps): WindowBackend {
           for (const off of offs) off()
         })
       },
-      moveRef: (path) => {
-        const legacyId = legacyIdAt(path)
+      moveRef: (worktreeId) => {
+        const legacyId = legacyOf(worktreeId)
         const ref = legacyId === undefined ? undefined : ids().worktrees[legacyId]
         return ref ? { projectId, worktreeId: ref.worktreeId } : null
       },
@@ -935,18 +935,18 @@ export function createV2Backend(deps: V2BackendDeps): WindowBackend {
     },
     // The draft is the worktree's `review` in the project topic: the patch is the answer.
     review: {
-      add: async (path, comment) => (await request('review.add', { projectId, worktreeId: worktreeAtPath(path), ...comment })).commentId,
-      edit: async (path, commentId, body, expected) => {
-        await request('review.edit', { projectId, worktreeId: worktreeAtPath(path), commentId, body, expected })
+      add: async (worktreeId, comment) => (await request('review.add', { projectId, worktreeId: worktreeAt({ worktreeId }), ...comment })).commentId,
+      edit: async (worktreeId, commentId, body, expected) => {
+        await request('review.edit', { projectId, worktreeId: worktreeAt({ worktreeId }), commentId, body, expected })
       },
-      remove: async (path, commentId) => {
-        await request('review.remove', { projectId, worktreeId: worktreeAtPath(path), commentId })
+      remove: async (worktreeId, commentId) => {
+        await request('review.remove', { projectId, worktreeId: worktreeAt({ worktreeId }), commentId })
       },
-      clear: async (path, revision) => {
-        await request('review.clear', { projectId, worktreeId: worktreeAtPath(path), revision })
+      clear: async (worktreeId, revision) => {
+        await request('review.clear', { projectId, worktreeId: worktreeAt({ worktreeId }), revision })
       },
-      send: async (path, terminalId, revision) => {
-        await request('review.send', { projectId, worktreeId: worktreeAtPath(path), sessionId: terminalId, revision })
+      send: async (worktreeId, terminalId, revision) => {
+        await request('review.send', { projectId, worktreeId: worktreeAt({ worktreeId }), sessionId: terminalId, revision })
       }
     },
     branch: {
@@ -977,8 +977,8 @@ export function createV2Backend(deps: V2BackendDeps): WindowBackend {
       setPrWatch: async (repoId, branch, watch) => {
         await request('branch.setPrWatch', { ...branchRef(repoId, branch), watch })
       },
-      dismissPrNotice: async (path) => {
-        await request('prWatch.dismiss', { projectId, worktreeId: worktreeAtPath(path) })
+      dismissPrNotice: async (worktreeId) => {
+        await request('prWatch.dismiss', { projectId, worktreeId: worktreeAt({ worktreeId }) })
       }
     },
     pullRequests: {

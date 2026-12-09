@@ -1,6 +1,6 @@
 // What a window does to its project, behind one seam: a server window (3c-2) sends each action
 // to its trek-server. Every method speaks the store's ids (terminal ids, worktree instance ids,
-// WorktreeLocator); the v2 backend maps them to v2 with the projector's V2IdMap. An empty window
+// a row's worktree id); the v2 backend maps them to v2 with the projector's V2IdMap. An empty window
 // has the idle backend, which has no features and does nothing.
 //
 // Terminal streams are not here: a server window attaches to its server's PtyStream directly
@@ -33,8 +33,7 @@ import type {
   StackLogChunk,
   StackStatus,
   WorktreeChanges,
-  WorktreeInstance,
-  WorktreeLocator
+  WorktreeInstance
 } from '../../shared/types'
 import type { StackUsage } from '../../shared/stacks'
 import type { PluginWelcome } from './plugins/presence'
@@ -59,11 +58,10 @@ export type { BackendFeatures, FeatureName } from './backendFeatures.ts'
 export type RowRef = { worktreeId: string }
 
 /**
- * Where a new session goes: a worktree instance by id (the primary's stored path
- * can differ from git's resolved one), or a worktree by host and path, which may
- * not have an instance yet.
+ * Where a new session goes: a row by its worktree id, or a worktree instance by its id (a primary id for home's main
+ * checkout). Never by path (RowRef).
  */
-export type SessionTarget = { worktreeId: string } | WorktreeLocator
+export type SessionTarget = RowRef
 
 export interface CreateWorktreeRequest {
   repoId: string
@@ -161,8 +159,8 @@ export interface WindowBackend {
      * a migrated order, which keeps the entries no row matches now (a worker that hasn't connected yet)
      */
     writeOrder(order: string[]): Promise<void>
-    /** The v2 worktree at this path, for a move to another server (feature `moveWorktree`); null if it isn't one */
-    moveRef(path: string): { projectId: string; worktreeId: string } | null
+    /** The v2 worktree of the row with this id, for a move to another server (feature `moveWorktree`); null if it isn't one */
+    moveRef(worktreeId: string): { projectId: string; worktreeId: string } | null
     /**
      * Promote to primary (feature `promote`, 5e): the server's plan, the confirmation (with the
      * dev stack's checkbox, as Delete), the teardown, then `worktree.promote`. Reports its own
@@ -250,19 +248,19 @@ export interface WindowBackend {
     detect(serverId: string): Promise<ServerLabels>
   }
   /**
-   * The Changes tab's draft review of the worktree at `path` (feature `review`, 5c-2). The draft
+   * The Changes tab's draft review of the row with this worktree id (feature `review`, 5c-2). The draft
    * itself arrives in the store (`worktreeReviews`) with the server's patch; these only ask.
    */
   readonly review: {
     /** Resolves the new comment's id */
-    add(path: string, comment: NewReviewComment): Promise<string>
+    add(worktreeId: string, comment: NewReviewComment): Promise<string>
     /** `expected`: the body the edit started from */
-    edit(path: string, commentId: string, body: string, expected: string): Promise<void>
-    remove(path: string, commentId: string): Promise<void>
+    edit(worktreeId: string, commentId: string, body: string, expected: string): Promise<void>
+    remove(worktreeId: string, commentId: string): Promise<void>
     /** `revision`: the draft as shown */
-    clear(path: string, revision: number): Promise<void>
+    clear(worktreeId: string, revision: number): Promise<void>
     /** Queues the draft on the session as one prompt and clears it; `revision`: the draft as shown */
-    send(path: string, terminalId: string, revision: number): Promise<void>
+    send(worktreeId: string, terminalId: string, revision: number): Promise<void>
   }
   /** Branch data; null or an empty text clears the value */
   readonly branch: {
@@ -277,8 +275,8 @@ export interface WindowBackend {
     setPullRequest(repoId: string, branch: string, url: string | null): Promise<void>
     /** The server watches the branch's linked PR (5c-1, `features.prWatch`) */
     setPrWatch(repoId: string, branch: string, watch: boolean): Promise<void>
-    /** Clears the pull request notice of the worktree at `path` */
-    dismissPrNotice(path: string): Promise<void>
+    /** Clears the pull request notice of the row with this worktree id */
+    dismissPrNotice(worktreeId: string): Promise<void>
   }
   readonly pullRequests: {
     /** A link or number through the server's PR providers, with its head branch (`features.prResolve`) */
