@@ -17,6 +17,8 @@ import { resolveDecideProvider } from '../../../shared/workflows/validate'
 import { useAgentCatalog } from '../agents'
 import { mergedWorktrees, useAppStore } from '../store'
 import { useFeatures } from '../useFeatures'
+import { createWorktreeServerOptions, showServerFields } from '../v2/workflowServerField'
+import { NeedsLabelsInput } from './NeedsLabelsInput'
 import type { Graph } from '../workflowGraph'
 import {
   KIND_LINES,
@@ -249,6 +251,9 @@ function KindFields({ node, draft, scope, disabled, set }: KindProps): React.JSX
   const c = node.config
   const repositories = useAppStore((s) => s.project?.repositories)
   const features = useFeatures()
+  const workers = useAppStore((s) => s.project?.workers)
+  const workerStatus = useAppStore((s) => s.project?.workerStatus)
+  const homeLabels = useAppStore((s) => s.project?.homeLabels)
   const tags = useAppStore((s) => s.project?.worktreeTags) ?? DEFAULT_WORKTREE_TAGS
   const kind: NodeKind = node.kind
   switch (kind) {
@@ -298,6 +303,35 @@ function KindFields({ node, draft, scope, disabled, set }: KindProps): React.JSX
               </select>
             </label>
           )}
+          {(() => {
+            const show = showServerFields(features, { workers }, c)
+            const requires = Array.isArray(c.requires) ? (c.requires as string[]) : []
+            return (
+              <>
+                {show.server && (
+                  <label className="wf-field">
+                    <span className="wf-field-label">Server</span>
+                    <select value={text(c.server) === 'home' ? '' : text(c.server)} disabled={disabled} onChange={(e) => set({ server: e.target.value === '' ? undefined : e.target.value }, 'server')}>
+                      {createWorktreeServerOptions({ workers, workerStatus }, text(c.server)).map((o) => (
+                        <option key={o.value} value={o.value}>
+                          {o.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                )}
+                {show.requires && (
+                  <NeedsLabelsInput
+                    value={requires}
+                    disabled={disabled}
+                    onChange={(next) => set({ requires: next.length > 0 ? next : undefined }, 'requires')}
+                    servers={[homeLabels, ...Object.values(workerStatus ?? {}).map((st) => st.labels)]}
+                    listId={`wf-needs-labels-${node.id}`}
+                  />
+                )}
+              </>
+            )
+          })()}
           {c.source === 'pr' ? (
             <ExpressionField label="Pull request" kind="template" value={text(c.pr)} scope={scope} disabled={disabled} onChange={(v) => set({ pr: v }, 'pr')} placeholder="{{ pr.url }} or 12" />
           ) : (

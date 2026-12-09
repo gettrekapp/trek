@@ -9,7 +9,7 @@ import { autoBlockedReasons, pickedServer, serverChoices } from '../v2/workers'
 import { usePrProviders, usePrProvidersKnown } from '../plugins/usePrProviders'
 import { parsePrWith } from '../../../shared/plugins/pullRequests.ts'
 import { useHomeLabels } from './settings/useHomeLabels'
-import { requirementsProblem, suggestLabels } from '../v2/serverLabelsUi'
+import { NeedsLabelsInput } from './NeedsLabelsInput'
 
 interface Props {
   repoId: string
@@ -48,7 +48,6 @@ export function AddWorktreeModal({ repoId, onClose }: Props): React.JSX.Element 
   const [typedRequires, setRequires] = useState<string[]>([])
   // An older server has no labels (and would ignore `requires`): no Needs labels field, nothing sent.
   const requires = features.serverLabels ? typedRequires : []
-  const [reqInput, setReqInput] = useState('')
   const hasWorkers = (project.workers ?? []).length > 0
   const choices = serverChoices(projectWithLabels, repoId, homeName, requires)
   const [server, setServer] = useState('auto')
@@ -172,45 +171,12 @@ export function AddWorktreeModal({ repoId, onClose }: Props): React.JSX.Element 
               </label>
             )}
             {features.serverLabels && (fallback === 'auto' || !hasWorkers || requires.length > 0) && (
-              <div className="create-requires">
-                <span className="settings-desc">Needs labels</span>
-                {requires.map((r) => (
-                  <span key={r} className="server-label-chip custom">
-                    {r}
-                    <button type="button" aria-label={`Remove ${r}`} onClick={() => setRequires(requires.filter((x) => x !== r))}>
-                      ×
-                    </button>
-                  </span>
-                ))}
-                <input
-                  className="server-label-input"
-                  list="needs-labels-suggestions"
-                  value={reqInput}
-                  placeholder="e.g. macos, xcode>=27"
-                  aria-label="Needs labels"
-                  onChange={(e) => setReqInput(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key !== 'Enter' || reqInput.trim() === '') return
-                    e.preventDefault()
-                    const next = [...requires, reqInput.trim().toLowerCase()]
-                    if (requirementsProblem(next) === null) {
-                      setRequires([...new Set(next)])
-                      setReqInput('')
-                    }
-                  }}
-                />
-                <datalist id="needs-labels-suggestions">
-                  {suggestLabels(
-                    [projectWithLabels.homeLabels, ...Object.values(project.workerStatus ?? {}).map((st) => st.labels)],
-                    requires
-                  ).map((sg) => (
-                    <option key={sg} value={sg} />
-                  ))}
-                </datalist>
-                {reqInput.trim() !== '' && requirementsProblem([reqInput.trim()]) && (
-                  <span className="settings-desc settings-warn">{requirementsProblem([reqInput.trim()])}</span>
-                )}
-              </div>
+              <NeedsLabelsInput
+                value={requires}
+                onChange={setRequires}
+                servers={[projectWithLabels.homeLabels, ...Object.values(project.workerStatus ?? {}).map((st) => st.labels)]}
+                listId="needs-labels-suggestions"
+              />
             )}
             {autoBlocked && (
               <p className="settings-warn">
