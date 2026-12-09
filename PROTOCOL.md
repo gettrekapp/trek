@@ -463,7 +463,11 @@ the one change the mirror doesn't show, a plugin-only value, is one `repo.update
 made from it. No server sets it yet.
 
 `repo.remove` refuses to remove a project's last repository (`BAD_REQUEST`) and
-drops that repository's `worktreeOrder` entries. On a server with
+drops that repository's `worktreeOrder` entries. `settings.worktreeOrder` entries are `<repoId> id:<worktreeId>`
+(written by clients since the same-path follow-up) or legacy `<repoId> <path>`. A client reads both: a path entry
+names the row at that path, home's when several share it. It writes the id form, and a desktop window writes a list
+with path entries back once in that form. `worktree.remove`, a move's cleanup and a promote drop a worktree's entries
+in both forms. On a server with
 `worktreeTeardown` it is also refused (`BAD_REQUEST`, with the reason) while a
 teardown participant says so: the `env` plugin's (on in the project or not, plugins E3), while a Colima VM of one of its
 worktrees runs. `repo.listBranches` fails with
@@ -2643,11 +2647,6 @@ the step with `NOT_CONNECTED`.
   the worktree whose stop is left waits in line (as for a stack still stopping) rather than take the stack that stop
   takes down. One that fails because the worker dropped again stays left for its next return. A detach drops it
   with a note.
-  **Known gap:** a worker whose clone is at the same path as home's (a second machine with the same user name and
-  folder layout) has no main checkout row: clients key rows by path (the desktop's selection, row order and
-  path-to-row map), so the overlay leaves out any worker row on one of home's paths. Promote on such a worker fails
-  with "`<name>`'s main checkout is at the same path as home's clone (`<path>`), so home can't show it", and that
-  main checkout has no Stack panel or Return item. Clone the repository at another path on the worker.
 - **Triggers** (2c-2a). The PR and ticket triggers read the combined view: a PR linked to a branch checked out on a
   worker, or a ticket linked on one, starts its runs on the worker's row (the PR watch polls it with home's provider;
   its prompts and notices stay on home's worktrees). A schedule's pinned worktree may be a worker's too. While that
@@ -2925,7 +2924,8 @@ the answer is `null`, and an unknown worker is `NOT_FOUND`.
 project was bound by a home that sent `homeTools` (and `homeInstructions`), the worker answers `initialize` with
 `homeInstructions` and `tools/list` with `homeTools`, and each `tools/call` becomes a
 `worker.toolCall {projectId, callId, tool, args}` event on the connection that bound the project. Home runs it on
-the home project. Where `terminalId` is the caller (`$TREK_TERMINAL_ID`: `get_current_session`, `request_decision`,
+the home project. A `worktree` argument in such a call resolves in the combined view, and a path that worker shares
+with home or another worker names that worker's own row. Where `terminalId` is the caller (`$TREK_TERMINAL_ID`: `get_current_session`, `request_decision`,
 `report_finding`, the attribution `terminalId` of the worktree, review, automation and workflow tools, the plugins'
 tools, and any other tool's),
 home runs it as that session, which must be one of that worker's rows as home publishes them (one of home's own,
@@ -2957,12 +2957,14 @@ as home. After 2a, tools naming a worker's worktree or session still answer `NOT
 **Model.** `Project.workers` (saved on home): `[{id, url, name, accepting}]`. Published only while
 `workers` is non-empty: `Project.workerStatus[workerId]` = `{state, message?, load?, unmatchedRepoIds?}`
 (`state`: `connecting`, `connected`, `offline`, `needs-auth`, `incompatible`) and `Project.homeLoad`
-(`{runningAgents, loadavg1, cpus}`). A worker's worktrees (main checkouts excluded) are appended to the
+(`{runningAgents, loadavg1, cpus}`). A worker's worktrees, its main checkout included (2c-2b), are appended to the
 matching home repository's `worktrees[]` with `server: {id, name}`, and `serverOffline: true` while the
 worker is not connected (its last known rows). Worker worktree and session ids are kept as they are; a worker
 row whose id, or a session id in it, is one of home's, or whose id another worker's row already has, is left
-out (and logged). So is a worker row whose `path` is one of home's repository or worktree paths, or another
-worker's row's (clients key rows by path). A worker project home cannot read (not the expected shape, or over 5000 worktrees or 5000
+out (and logged): the overlay refuses only id clashes. A worker row may share its `path` with one of home's rows or
+another worker's (a worker's clone at home's path, on a machine with the same folder layout): clients tell rows apart
+by id, never by path. An MCP tool given such a path takes the calling server's row (a call an agent on that worker
+sent through the bridge), otherwise home's. A worker project home cannot read (not the expected shape, or over 5000 worktrees or 5000
 sessions) is not taken: home keeps its last good rows and shows the worker `offline` with a message until a
 good one comes.
 Note, tags, custom tags, ticket and PR link for a worker worktree's branch live in home's branch data. A
@@ -2970,7 +2972,7 @@ branch checked out anywhere in the project (home or any connected worker) is ref
 `CONFLICT`; home's main checkout counts, so a worker cannot take the branch home's main checkout is on. On the worker, the project made by `worker.bind` has `workerOf: {serverId, projectId, bridged?}`: it is
 left out of that server's `project.list`, its `server` topic project list and its `attention` topic.
 
-**Main checkout rows (2c-2b).** A worker's main checkout is a row of the overlay too (`isMain: true`, with `server`): clients label it "main checkout · `<name>`" and use it for that worker's Stack panel and Promote. Home's own main checkout is the only `isMain` row without `server`; "the main checkout" of a repository is per server. A branch on home and on a worker (a worker's main checkout is on its default branch too) names home's row when a client or an MCP tool resolves it by branch or name.
+**Main checkout rows (2c-2b).** A worker's main checkout is a row of the overlay too (`isMain: true`, with `server`): clients label it "main checkout · `<name>`" and use it for that worker's Stack panel and Promote. Home's own main checkout is the only `isMain` row without `server`; "the main checkout" of a repository is per server. A branch on home and on a worker (a worker's main checkout is on its default branch too) names home's row when a client or an MCP tool resolves it by branch or name. A worker's main checkout may be at the same path as home's: it is still its own row.
 
 **Placement.** `server.load` answers `{runningAgents, loadavg1, cpus}` (`loadavg1` is `null` on Windows, else rounded to 0.1).
 Home polls each connected worker every 15 s and reads its own load in process. `worktree.create` takes
