@@ -123,3 +123,110 @@ test('worktree.demote: expectBranch refuses a main checkout on another branch (p
   assert.deepEqual(s.repo().worktrees.find((w) => w.isMain).sessions.map((x) => x.id).sort(), [...before].sort())
   assert.equal(git(s.app, 'branch', '--show-current').trim(), 'main')
 })
+
+/**
+ * A window on the project's topic that listens for promote requests and hands each one to `onRequest`; `handled()`
+ * waits for those (the request settles before the window's own promote call has its answer)
+ */
+async function windowOf(s, onRequest) {
+  const events = []
+  const handling = []
+  const window = {
+    send() {},
+    event(event, payload) {
+      events.push([event, payload])
+      if (event === 'promote.request') handling.push(new Promise((resolve) => setImmediate(resolve)).then(() => onRequest(payload, window)))
+      return true
+    }
+  }
+  s.hub.subscribe(`project:${s.projectId}`, window)
+  assert.equal((await s.callAs(window, 'promote.listen', { projectId: s.projectId })).ok, true)
+  return { window, events, handled: () => Promise.all(handling) }
+}
+
+/** A hub stand-in: rows whose id starts with `kw` are a worker's; `answer` (or what it returns, if a function) is its outcome */
+const fakeWorkers = (sent, answer) => ({
+  routeInternal(method, params) {
+    if (!String(params.worktreeId).startsWith('kw')) return undefined
+    sent.push({ method, params })
+    return typeof answer === 'function' ? answer() : answer
+  }
+})
+
+/** worktree.promote {requestId} from `window`, with the fake hub */
+const promoteAs = (s, window, workers, params) => dispatchV2('worktree.promote', { projectId: s.projectId, ...params }, { ...s.ctx, subscriber: window, workers })
+
+test("worktree.promote {requestId} for a worker's row: home binds, forwards a plain promote, settles with the worker's answer", async (t) => {
+  const s = await promoteSetup(t)
+  const sent = []
+  const workers = fakeWorkers(sent, { ok: true, result: { worktreeId: 'kmain', moved: [], notes: [] } })
+  let answered
+  const w = await windowOf(s, async (payload, window) => {
+    const claimed = await s.callAs(window, 'promote.claim', { projectId: s.projectId, requestId: payload.requestId })
+    answered = await promoteAs(s, window, workers, { worktreeId: payload.worktreeId, requestId: payload.requestId, claimToken: claimed.result.claimToken, teardown: ['x'] })
+  })
+  const asked = await s.promoteRequests.ask(s.projectId, { worktreeId: 'kw', branch: 'feat', server: { id: 'wk1', name: 'mac-mini' } })
+  await w.handled()
+  assert.deepEqual(asked, { outcome: 'promoted', worktreeId: 'kmain' })
+  assert.equal(answered.ok, true, JSON.stringify(answered.error))
+  assert.equal(answered.result.worktreeId, 'kmain')
+  assert.deepEqual(sent, [{ method: 'worktree.promote', params: { projectId: s.projectId, worktreeId: 'kw', teardown: ['x'] } }], 'no requestId or claimToken sent')
+  assert.deepEqual(w.events.find(([e]) => e === 'promote.request')[1].server, { id: 'wk1', name: 'mac-mini' }, 'the event names the worker')
+})
+
+test("a worker's refusal settles the request failed and answers the refusal", async (t) => {
+  const s = await promoteSetup(t)
+  const workers = fakeWorkers([], { ok: false, error: { code: 'CONFLICT', message: 'the main checkout has changes' } })
+  let answered
+  const w = await windowOf(s, async (payload, window) => {
+    const claimed = await s.callAs(window, 'promote.claim', { projectId: s.projectId, requestId: payload.requestId })
+    answered = await promoteAs(s, window, workers, { worktreeId: payload.worktreeId, requestId: payload.requestId, claimToken: claimed.result.claimToken })
+  })
+  const asked = await s.promoteRequests.ask(s.projectId, { worktreeId: 'kw', branch: 'feat' })
+  await w.handled()
+  assert.deepEqual(asked, { outcome: 'failed', error: 'the main checkout has changes' })
+  assert.deepEqual([answered.error?.code, answered.error?.message], ['CONFLICT', 'the main checkout has changes'])
+})
+
+test('a forward that throws settles the request failed with its message', async (t) => {
+  const s = await promoteSetup(t)
+  const workers = fakeWorkers([], () => Promise.reject(new Error('the link dropped')))
+  let answered
+  const w = await windowOf(s, async (payload, window) => {
+    await s.callAs(window, 'promote.claim', { projectId: s.projectId, requestId: payload.requestId })
+    answered = await promoteAs(s, window, workers, { worktreeId: payload.worktreeId, requestId: payload.requestId })
+  })
+  const asked = await s.promoteRequests.ask(s.projectId, { worktreeId: 'kw', branch: 'feat' })
+  await w.handled()
+  assert.deepEqual(asked, { outcome: 'failed', error: 'the link dropped' })
+  assert.equal(answered.ok, false)
+})
+
+test("a worker row's request stays bound: another window's promote and another worktree's id are refused, nothing is forwarded", async (t) => {
+  const s = await promoteSetup(t)
+  const sent = []
+  const workers = fakeWorkers(sent, { ok: true, result: { worktreeId: 'kmain', moved: [], notes: [] } })
+  // Another window of the project: it hears the request but does not claim it
+  const other = { send() {}, event: () => true }
+  s.hub.subscribe(`project:${s.projectId}`, other)
+  assert.equal((await s.callAs(other, 'promote.listen', { projectId: s.projectId })).ok, true)
+  const refusals = {}
+  let answered
+  const w = await windowOf(s, async (payload, window) => {
+    const claimed = await s.callAs(window, 'promote.claim', { projectId: s.projectId, requestId: payload.requestId })
+    assert.equal(claimed.result.accepted, true)
+    refusals.otherClaim = await s.callAs(other, 'promote.claim', { projectId: s.projectId, requestId: payload.requestId })
+    refusals.otherPromote = await promoteAs(s, other, workers, { worktreeId: payload.worktreeId, requestId: payload.requestId })
+    refusals.swapped = await promoteAs(s, window, workers, { worktreeId: 'kw2', requestId: payload.requestId, claimToken: claimed.result.claimToken })
+    assert.deepEqual(sent, [], 'nothing forwarded before the real promote')
+    answered = await promoteAs(s, window, workers, { worktreeId: payload.worktreeId, requestId: payload.requestId, claimToken: claimed.result.claimToken })
+  })
+  const asked = await s.promoteRequests.ask(s.projectId, { worktreeId: 'kw', branch: 'feat' })
+  await w.handled()
+  assert.deepEqual(asked, { outcome: 'promoted', worktreeId: 'kmain' })
+  assert.equal(refusals.otherClaim.result.accepted, false)
+  assert.equal(refusals.otherPromote.error?.code, 'CONFLICT')
+  assert.equal(refusals.swapped.error?.code, 'BAD_REQUEST')
+  assert.equal(answered.ok, true)
+  assert.deepEqual(sent.map((x) => x.params.worktreeId), ['kw'], 'only the bound worktree is promoted, once')
+})

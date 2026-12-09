@@ -46,7 +46,7 @@ import {
 } from '../../../src/shared/promote.ts'
 import type { AgentRegistry } from '../agents/registry.ts'
 import { DEFAULT_AGENT_ID } from '../../../src/shared/plugins/agents.ts'
-import { codedError } from '../errors.ts'
+import { codedError, type Outcome } from '../errors.ts'
 import { BY_TREK, recordHistory, tagValue, type Attribution } from '../history/record.ts'
 import { assertNotRepository, findRegistered, repoIn } from '../projects/model.ts'
 import { realOrResolved as real } from '../repos.ts'
@@ -1147,6 +1147,33 @@ export const promoteHandlers: Record<string, Handler> = {
       ctx.projects.require(projectId)
       if (!ctx.promoteRequests) throw codedError('NOT_FOUND', 'No such promote request')
       binding = ctx.promoteRequests.bind(projectId, requestId, requireString(p.worktreeId, 'worktreeId'), ctx.subscriber, optionalClaimToken(p.claimToken))
+    }
+    // 2c-2b: an agent's request for a worker's row (the hub leaves a promote with a requestId to home): the request is
+    // bound here, to this worktreeId, and the worker promotes into its own main checkout. It gets a plain promote (no
+    // requestId, no claimToken: those are home's), and its answer, success or failure, settles the request.
+    const routed = binding
+      ? ctx.workers?.routeInternal('worktree.promote', {
+          projectId: p.projectId,
+          worktreeId: p.worktreeId,
+          ...(p.teardown !== undefined ? { teardown } : {}),
+          ...(strict ? { strict } : {})
+        })
+      : undefined
+    if (binding && routed !== undefined) {
+      let out: Outcome
+      try {
+        out = await routed
+      } catch (err) {
+        binding.settle({ outcome: 'failed', error: (err as Error).message.slice(0, 2000) })
+        throw err
+      }
+      if (out.ok) {
+        const result = out.result as PromoteResult
+        binding.settle({ outcome: 'promoted', worktreeId: result.worktreeId })
+        return result
+      }
+      binding.settle({ outcome: 'failed', error: out.error.message.slice(0, 2000) })
+      throw codedError(out.error.code, out.error.message, out.error.details)
     }
     try {
       const { result, plan } = await promoteToPrimary(ctx, p, { teardown, strict, attribution: binding?.attribution })
