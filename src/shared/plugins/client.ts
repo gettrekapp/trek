@@ -230,6 +230,36 @@ export interface LegacyTeardownSlot {
   subscribe(listener: () => void): () => void
 }
 
+/** A plugin's tab in a worktree's or the Global panel's tab row (shell terminals) */
+export interface PluginTab {
+  /** Unique among this plugin's tabs */
+  key: string
+  title: string
+  /** One or two characters before the title */
+  glyph?: string
+  /** Drawn like an exited session's tab */
+  exited?: boolean
+}
+
+/** Tabs beside the agent sessions (shell terminals), and an item in the + ▾ menu that opens one */
+export interface SessionTabsSlot {
+  /** The + ▾ menu's item */
+  menuItem: { label: string; description: string }
+  /** Opens a tab there (null: the Global panel); resolves with its key, which core selects. A rejection is shown in an error dialog. */
+  open(host: ClientPluginHost, worktreeId: string | null): Promise<string>
+  /**
+   * Its tabs there now (null: the Global panel), in order; the same array until they change. Called
+   * while the window renders: no hooks, no requests. One that throws is logged and shows no tabs.
+   */
+  tabs(host: ClientPluginHost, worktreeId: string | null): readonly PluginTab[]
+  /** Calls `listener` when tabs() may answer differently; returns the unsubscribe */
+  subscribe(host: ClientPluginHost, listener: () => void): () => void
+  rename(host: ClientPluginHost, key: string, title: string): void
+  close(host: ClientPluginHost, key: string): void
+  /** The tab's pane: mounted while the tab exists, `visible` while it is the one shown */
+  Pane: FC<{ tabKey: string; visible: boolean }>
+}
+
 export interface ClientPlugin {
   manifest: PluginManifest
   /** A ticket tracker (phase 2): the window's ticket chips and link dialog go through it where the plugin is on */
@@ -275,6 +305,8 @@ export interface ClientPlugin {
     hoverRow?: FC<WorktreeSlotProps>
     /** A Settings tab, before Plugins, for the repository chosen there (plugins E3): core shows `title` and the repository picker */
     repoSettings?: { title: string; Component: FC<{ repo: PluginRepo }> }
+    /** Tabs in the worktree and Global tab rows and a + ▾ item that opens one (shell terminals) */
+    sessionTabs?: SessionTabsSlot
   }
   /** The old-server fallback's teardown (plugins E3; LegacyTeardownSlot) */
   legacyTeardown?: LegacyTeardownSlot

@@ -82,6 +82,8 @@ export interface ViewState extends ConsoleState {
   activeWorktreeId: string | null
   globalPanelOpen: boolean
   globalView: string
+  /** The plugin tab shown over a row's session tab (shell terminals), by worktree id: that row's session is not in view */
+  pluginTab?: Readonly<Record<string, string | undefined>>
   /** The Workflows page's run open on screen (RunDetail in WorkflowRunArea's side panel); absent or null: none */
   workflowRunInView?: string | null
 }
@@ -89,15 +91,17 @@ export interface ViewState extends ConsoleState {
 /**
  * The sessions a server window shows (as terminals.ts's isTerminalInView, less
  * the focus, which main checks): the selected worktree's active tab, the
- * Global panel's while it is open on its sessions, the Automations page's run console, and the
- * Workflows page's open run (as `run:<id>`). An empty window reports none.
+ * Global panel's while it is open on its sessions (neither while a plugin tab is shown over it), the
+ * Automations page's run console, and the Workflows page's open run (as `run:<id>`). An empty window
+ * reports none.
  */
 export function sessionsInView(s: ViewState): string[] {
   if (!s.serverWindow) return []
   const out: string[] = []
-  const tab = s.activeWorktreeId ? s.activeTerminal[s.activeWorktreeId] : undefined
+  const tab = s.activeWorktreeId && !s.pluginTab?.[s.activeWorktreeId] ? s.activeTerminal[s.activeWorktreeId] : undefined
   if (tab && s.terminals[tab]?.worktreeId === s.activeWorktreeId) out.push(tab)
-  const global = s.globalPanelOpen && s.globalView !== 'bot' ? s.activeTerminal[V2_GLOBAL_WORKTREE_ID] : undefined
+  const global =
+    s.globalPanelOpen && s.globalView !== 'bot' && !s.pluginTab?.[V2_GLOBAL_WORKTREE_ID] ? s.activeTerminal[V2_GLOBAL_WORKTREE_ID] : undefined
   // Only a tab the drawer shows: the active one may be a run tab while the drawer has no other.
   if (global && s.terminals[global] && !isRunTab(s.terminals[global])) out.push(global)
   const run = consoleTab(s)

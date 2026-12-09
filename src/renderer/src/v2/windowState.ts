@@ -12,6 +12,7 @@ export const EMPTY: Partial<AppState> = {
   terminals: {},
   terminalOrder: {},
   activeTerminal: {},
+  pluginTab: {},
   loadedWorktrees: {},
   hostWorktrees: {},
   terminalQueues: {},

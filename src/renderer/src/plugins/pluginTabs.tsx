@@ -1,0 +1,208 @@
+// Plugins' tabs in a worktree's or the Global panel's row (sessionTabs slot, shell terminals): which there are, their
+// buttons (select, rename, close), their panes and the + ▾ menu's items. pluginTabIds.ts decides; this renders.
+import { useEffect, useMemo, useReducer, useRef, useState } from 'react'
+import { useAppStore } from '../store'
+import { PluginScope, usePluginEntries, type PluginEntry } from './PluginHost'
+import { activeSlotEntries } from './slots.ts'
+import { collectPluginTabs, pluginTabId, shownPluginTabId, type CollectedPluginTab } from './pluginTabIds.ts'
+
+export type ShownPluginTab = CollectedPluginTab<PluginEntry>
+
+/** Where a row's plugin tabs are: the server's worktree id, null for the Global panel; undefined for none (not mapped yet) */
+export type PluginTabPlace = string | null | undefined
+
+/** What failed already: the window renders often, so each failure is logged once */
+const warned = new Set<string>()
+const logOnce = (message: string, err: unknown): void => {
+  if (warned.has(message)) return
+  warned.add(message)
+  console.error(message, err)
+}
+
+/** The active plugins that fill the slot, the same array while they don't change */
+function useTabEntries(): PluginEntry[] {
+  const all = usePluginEntries()
+  return useMemo(() => activeSlotEntries(all, 'sessionTabs'), [all])
+}
+
+/** The active plugins' tabs for a row, kept current */
+export function usePluginTabs(place: PluginTabPlace): ShownPluginTab[] {
+  const entries = useTabEntries()
+  const [, bump] = useReducer((n: number) => n + 1, 0)
+  useEffect(() => {
+    const offs: (() => void)[] = []
+    for (const e of entries) {
+      try {
+        const off = e.plugin.slots!.sessionTabs!.subscribe(e.host, bump)
+        if (typeof off === 'function') offs.push(off)
+      } catch (err) {
+        console.error(`[plugin ${e.plugin.manifest.id}] its tabs subscription failed`, err)
+      }
+    }
+    return () =>
+      offs.forEach((off) => {
+        try {
+          off()
+        } catch (err) {
+          console.error('[plugin] a tabs unsubscribe failed', err)
+        }
+      })
+  }, [entries])
+  if (place === undefined) return []
+  return collectPluginTabs(entries, place, logOnce)
+}
+
+/**
+ * The plugin tab a row shows (the store's `pluginTab[rowId]` while that tab exists), or null. A chosen
+ * tab the row showed and that went (closed, its plugin turned off) is cleared from the store, so the
+ * row's session counts as in view again. One not listed yet (just opened) is left alone.
+ */
+export function useShownPluginTab(rowId: string | null, tabs: readonly ShownPluginTab[]): string | null {
+  const chosen = useAppStore((s) => (rowId === null ? undefined : s.pluginTab[rowId]))
+  const shown = shownPluginTabId(tabs, chosen)
+  const seen = useRef<string | null>(null)
+  useEffect(() => {
+    if (shown) {
+      seen.current = shown
+      return
+    }
+    if (rowId !== null && chosen && seen.current === chosen) {
+      seen.current = null
+      useAppStore.getState().setPluginTab(rowId, null)
+    }
+  }, [rowId, chosen, shown])
+  return shown
+}
+
+export interface PluginTabMenuItem {
+  key: string
+  label: string
+  description: string
+  onPick: () => void
+}
+
+/** The + ▾ menu's items for the active plugins' tabs; `onOpened` gets the new tab's id (`<pluginId>:<key>`) */
+export function usePluginTabMenuItems(place: PluginTabPlace, onOpened: (id: string) => void): PluginTabMenuItem[] {
+  const entries = useTabEntries()
+  if (place === undefined) return []
+  return entries.map((entry) => {
+    const slot = entry.plugin.slots!.sessionTabs!
+    const pluginId = entry.plugin.manifest.id
+    const label = String(slot.menuItem?.label ?? pluginId)
+    return {
+      key: pluginId,
+      label,
+      description: String(slot.menuItem?.description ?? ''),
+      onPick: () => {
+        // A throw before its promise counts as a rejection.
+        Promise.resolve()
+          .then(() => slot.open(entry.host, place))
+          .then(
+            (key) => onOpened(pluginTabId(pluginId, key)),
+            (err: unknown) => void entry.host.showError(`Could not open ${label}`, err instanceof Error ? err.message : String(err))
+          )
+      }
+    }
+  })
+}
+
+interface ButtonsProps {
+  tabs: readonly ShownPluginTab[]
+  shownId: string | null
+  offline: boolean
+  /** The row's tab class: 'session-tab' or 'global-tab' */
+  tabClass: 'session-tab' | 'global-tab'
+  onSelect: (id: string) => void
+}
+
+/** The plugin tabs' buttons: click selects, double-click renames, × (or a middle click) closes */
+export function PluginTabButtons({ tabs, shownId, offline, tabClass, onSelect }: ButtonsProps): React.JSX.Element {
+  const [editing, setEditing] = useState<string | null>(null)
+  const [draft, setDraft] = useState('')
+  useEffect(() => {
+    if (offline) setEditing(null)
+  }, [offline])
+  const call = (t: ShownPluginTab, what: string, run: () => void): void => {
+    try {
+      run()
+    } catch (err) {
+      console.error(`[plugin ${t.source.plugin.manifest.id}] its ${what} failed`, err)
+    }
+  }
+  const commit = (t: ShownPluginTab): void => {
+    const title = draft.trim()
+    if (title && title !== t.tab.title) call(t, 'rename', () => t.slot.rename(t.source.host, t.tab.key, title))
+    setEditing(null)
+  }
+  const close = (t: ShownPluginTab): void => {
+    if (!offline) call(t, 'close', () => t.slot.close(t.source.host, t.tab.key))
+  }
+  return (
+    <>
+      {tabs.map((t) => (
+        <div
+          key={t.id}
+          className={`${tabClass} plugin-tab ${t.id === shownId ? 'active' : ''} ${t.tab.exited ? 'status-exited' : ''}`}
+          data-plugin-tab={t.id}
+          onClick={() => onSelect(t.id)}
+          onDoubleClick={() => {
+            if (offline) return
+            setEditing(t.id)
+            setDraft(t.tab.title)
+          }}
+          onMouseDown={(e) => {
+            if (e.button === 1) e.preventDefault()
+          }}
+          onAuxClick={(e) => {
+            if (e.button === 1) close(t)
+          }}
+          title="Double-click to rename"
+        >
+          {t.tab.glyph && <span className="plugin-tab-glyph">{t.tab.glyph}</span>}
+          {editing === t.id ? (
+            <input
+              className="tab-title-input"
+              value={draft}
+              autoFocus
+              onChange={(e) => setDraft(e.target.value)}
+              onBlur={() => commit(t)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') commit(t)
+                if (e.key === 'Escape') setEditing(null)
+              }}
+              onMouseDown={(e) => e.stopPropagation()}
+            />
+          ) : (
+            <span className={tabClass === 'global-tab' ? 'global-tab-title' : 'session-tab-title'}>{t.tab.title}</span>
+          )}
+          <span
+            className={`session-tab-close ${offline ? 'disabled' : ''}`}
+            title={offline ? 'Server disconnected' : 'Close'}
+            onClick={(e) => {
+              e.stopPropagation()
+              close(t)
+            }}
+          >
+            ×
+          </span>
+        </div>
+      ))}
+    </>
+  )
+}
+
+/** The plugin tabs' panes, each in its plugin's scope (a pane that throws hides itself, not the row) */
+export function PluginTabPanes({ tabs, shownId }: { tabs: readonly ShownPluginTab[]; shownId: string | null }): React.JSX.Element {
+  return (
+    <>
+      {tabs.map((t) => {
+        const Pane = t.slot.Pane
+        return (
+          <PluginScope key={`${t.source.key}:${t.tab.key}`} entry={t.source}>
+            <Pane tabKey={t.tab.key} visible={t.id === shownId} />
+          </PluginScope>
+        )
+      })}
+    </>
+  )
+}
