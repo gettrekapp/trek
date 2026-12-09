@@ -585,3 +585,16 @@ test('2c-2a: workerShell: NOT_CONNECTED says the worker went offline; other refu
   assert.deepEqual(await stopped.workerShell({ ...onMac, signal: controller.signal }), { exitCode: 130, stdout: '', stderr: 'stopped before it started', timedOut: false, stopped: true })
   assert.equal(called, false)
 })
+
+test("2c-2a: workerShell: home's own wait timing out also sends execCancel for the call, and the step fails TIMEOUT", async () => {
+  const sent = []
+  const route = (method, params) => {
+    sent.push([method, params])
+    if (method === 'worktree.execCancel') return Promise.reject(new Error('ignored'))
+    return Promise.resolve({ ok: false, error: { code: 'TIMEOUT', message: 'request timed out' } })
+  }
+  const env = createWorkflowEnv(fakes().ctx, { route })
+  await assert.rejects(env.workerShell(onMac), (err) => err.code === 'TIMEOUT')
+  assert.deepEqual(sent.map(([m]) => m), ['worktree.exec', 'worktree.execCancel'])
+  assert.deepEqual(sent[1][1], { projectId: 'p1', worktreeId: 'kw', callId: sent[0][1].callId })
+})

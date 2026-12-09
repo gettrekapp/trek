@@ -114,6 +114,11 @@ export interface HubDeps {
   homeLabelsReady?: () => boolean
   /** This server's name, for NO_MATCHING_SERVER messages; absent or '': 'home' */
   homeName?: () => string
+  /**
+   * 2c-2a: the ref of pull request `fromPr` by home's PR providers (worktreeHandlers' pullRequestRef: prUrl's owner, else
+   * the only one); throws the handler's BAD_REQUEST / TOOL_ERROR. Absent: a worker target with fromPr is refused
+   */
+  prRef?: (projectId: string, fromPr: unknown, prUrl: unknown) => { number: number; ref: string }
   /** For the home load poll (default: real timers, unref'd) */
   timers?: Pick<Timers, 'setInterval' | 'clearInterval'>
   /** Called after a link change republished its project: home's attention topic reads decorated projects */
@@ -602,6 +607,9 @@ export class WorkerHub {
     }
     const entries = project.workers ?? []
     if (!requires && entries.length === 0 && (p.server === undefined || p.server === 'home')) return undefined
+    // 2c-2a: the worker trusts fromPrRef from home's link: no client names its own ref. A project with no workers (a
+    // worker's own, taking home's forwarded create) leaves it to the handler, which checks the home-link token.
+    if (p.fromPrRef !== undefined) return { ok: false, error: { code: 'BAD_REQUEST', message: "fromPrRef is the home server's own: pass fromPr" } }
     const repoId = typeof p.repoId === 'string' ? p.repoId : undefined
     // No server with `requires` is Auto.
     let server = (p.server as string | undefined) ?? (requires ? 'auto' : 'home')
@@ -626,16 +634,26 @@ export class WorkerHub {
     }
     // Home: dispatched as usual; server.ts adds `server: 'home'` to the answer when `server` was given.
     if (server === 'home') return undefined
-    if (p.fromPr !== undefined) return refusal('fromPr')
     if (p.path !== undefined) return refusal('path')
     const link = this.link(projectId, server)
     const view = link?.view()
     if (link?.boundProjectId && view && !view.offline && !(repoId !== undefined && Object.hasOwn(view.repoMap, repoId))) {
       return { ok: false, error: { code: 'BAD_REQUEST', message: `${view.name} has no clone of this repository` } }
     }
-    // `requires` was for placement here; the worker's own handler doesn't take it.
-    const { server: _server, requires: _requires, ...rest } = p
-    return this.forward(projectId, server, 'worktree.create', rest, { server })
+    // 2c-2a: a PR on a worker: home's provider names the ref (the worker needs no provider or sign-in); its branch is the call's
+    let pr: { fromPrRef: { number: number; ref: string } } | undefined
+    if (p.fromPr !== undefined) {
+      if (!this.deps.prRef) return refusal('fromPr')
+      try {
+        pr = { fromPrRef: this.deps.prRef(projectId, p.fromPr, p.prUrl) }
+      } catch (err) {
+        const code = (err as { code?: unknown }).code
+        return { ok: false, error: { code: (typeof code === 'string' ? code : 'BAD_REQUEST') as WireErrorCode, message: err instanceof Error ? err.message : String(err) } }
+      }
+    }
+    // `requires` was for placement here; the worker's own handler doesn't take it, nor fromPr/prUrl (home resolved them).
+    const { server: _server, requires: _requires, fromPr: _fromPr, prUrl: _prUrl, ...rest } = p
+    return this.forward(projectId, server, 'worktree.create', pr ? { ...rest, ...pr } : rest, { server })
   }
 
   /** Auto: home and the connected, accepting (as saved) workers holding the repository; home on a tie or when none qualifies. */
@@ -710,6 +728,10 @@ export class WorkerHub {
     // 2c-2a: a worker from before worktree.exec can't run home's Run command steps
     if (INTERNAL_ONLY.has(method) && !link.has(CAPABILITY.worktreeExec)) {
       return { ok: false, error: { code: 'BAD_REQUEST', message: `${link.view().name} needs an update to run commands`, details: { reason: 'worker' } } }
+    }
+    // 2c-2a: a worker from before fromPrRef would ignore it and check out a plain branch
+    if (method === 'worktree.create' && p.fromPrRef !== undefined && !link.has(CAPABILITY.prRefCreate)) {
+      return { ok: false, error: { code: 'BAD_REQUEST', message: `${link.view().name} needs an update to check out pull requests`, details: { reason: 'worker' } } }
     }
     try {
       const params = rewriteParams(p, link.boundProjectId, link.view().repoMap)

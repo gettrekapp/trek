@@ -457,6 +457,8 @@ export function createWorkflowEnv(ctx: V2Context, options: WorkflowEnvOptions = 
         const out = await routed
         if (!out.ok) {
           if (out.error.code === 'NOT_CONNECTED') throw codedError('NOT_CONNECTED', `${p.workerName} went offline while the command ran`)
+          // Home stopped waiting (timeoutMs + grace): the command may still run there, so stop it too
+          if (out.error.code === 'TIMEOUT') cancel()
           throw codedError(out.error.code, out.error.message, out.error.details)
         }
         const r = out.result as ShellResult

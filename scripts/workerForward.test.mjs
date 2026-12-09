@@ -103,7 +103,8 @@ function setup({
   readHomeLoad = () => homeLoad,
   homeLabels = { detected: ['linux'], custom: [] },
   homeReady = true,
-  workerLabels = { detected: ['macos', 'xcode:27.2'], custom: [] }
+  workerLabels = { detected: ['macos', 'xcode:27.2'], custom: [] },
+  prRef = (projectId, fromPr) => ({ number: fromPr, ref: `refs/pull/${fromPr}/head` })
 } = {}) {
   const hub = new TopicHub()
   let n = 0
@@ -152,7 +153,7 @@ function setup({
     made.push(link)
     return link
   }
-  const workers = new WorkerHub({ projects, secrets: memorySecrets(), newLink, homeLoad: readHomeLoad, homeLabels: () => homeLabels, homeLabelsReady: () => homeReady, homeName: () => 'Home box', refreshAttention() {}, timers: fakeTimers().timers })
+  const workers = new WorkerHub({ projects, secrets: memorySecrets(), newLink, homeLoad: readHomeLoad, homeLabels: () => homeLabels, homeLabelsReady: () => homeReady, homeName: () => 'Home box', refreshAttention() {}, timers: fakeTimers().timers, ...(prRef ? { prRef } : {}) })
   const workerId = workers.attach(projectId, 'ws://k1.example:7000', 'tok')
   const link = made[0]
   workers.changed(projectId)
@@ -354,12 +355,8 @@ test('worktree.create on a worker for a branch already there is the worker\'s ow
   assert.equal(outcome.error.message, 'feat is already checked out')
 })
 
-test('worktree.create refusals: fromPr on a worker, an unknown worker, a worker without the repo, a bad server', () => {
+test('worktree.create refusals: an unknown worker, a worker without the repo, a bad server', () => {
   const { route, homeRepoId, workerId, link } = setup()
-  assert.deepEqual(route('worktree.create', { repoId: homeRepoId, branch: 'pr/3', createBranch: false, fromPr: 3, server: workerId }), {
-    ok: false,
-    error: { code: 'BAD_REQUEST', message: 'not available on worker servers yet: fromPr', details: { reason: 'worker' } }
-  })
   assert.equal(route('worktree.create', { repoId: homeRepoId, branch: 'x', createBranch: true, server: 'nope' }).error.code, 'NOT_FOUND')
   assert.equal(route('worktree.create', { repoId: homeRepoId, branch: 'x', createBranch: true, server: 7 }).error.code, 'BAD_REQUEST')
   link.repoMap = {}
@@ -661,4 +658,35 @@ test('2c-2a: an older worker (no worktreeExec) answers the update message; a wor
   s.link.reply = async () => { throw new ClientError('NOT_CONNECTED', 'the connection closed') }
   const lost = await s.workers.routeInternal('worktree.exec', execParams(s))
   assert.deepEqual([lost.ok, lost.error.code], [false, 'NOT_CONNECTED'])
+})
+
+test('2c-2a: fromPr on a worker target: home resolves the ref and forwards fromPrRef with the call\'s branch', async () => {
+  const asked = []
+  const s = setup({ prRef: (projectId, fromPr, prUrl) => { asked.push([projectId, fromPr, prUrl]); return { number: fromPr, ref: `refs/pull/${fromPr}/head` } } })
+  s.link.reply = async () => ({ result: { worktreeId: 'k9' } })
+  const out = await s.route('worktree.create', { repoId: s.homeRepoId, branch: 'feat/pr3', createBranch: false, fromPr: 3, prUrl: 'https://github.com/o/r/pull/3', server: s.workerId, name: 'pr3' })
+  assert.deepEqual(out, { ok: true, result: { worktreeId: 'k9', server: s.workerId } })
+  assert.deepEqual(asked, [[s.projectId, 3, 'https://github.com/o/r/pull/3']])
+  assert.deepEqual(s.link.calls.at(-1).params, { projectId: 'wp', repoId: 'wr', branch: 'feat/pr3', createBranch: false, name: 'pr3', fromPrRef: { number: 3, ref: 'refs/pull/3/head' } })
+})
+
+test("2c-2a: home's PR resolution failing, an older worker, or a client's own fromPrRef: refused, nothing sent", async () => {
+  const failing = setup({ prRef: () => { throw Object.assign(new Error('no single pull request provider is on in this project: pass prUrl'), { code: 'BAD_REQUEST' }) } })
+  const create = (s, extra) => s.route('worktree.create', { repoId: s.homeRepoId, branch: 'pr/3', createBranch: false, server: s.workerId, ...extra })
+  assert.deepEqual(await create(failing, { fromPr: 3 }), { ok: false, error: { code: 'BAD_REQUEST', message: 'no single pull request provider is on in this project: pass prUrl' } })
+  const old = setup()
+  old.link.has = (cap) => cap !== 'prRefCreate'
+  assert.deepEqual(await create(old, { fromPr: 3 }), { ok: false, error: { code: 'BAD_REQUEST', message: `${old.link.entry.name} needs an update to check out pull requests`, details: { reason: 'worker' } } })
+  const sneaky = setup()
+  assert.deepEqual(await create(sneaky, { fromPrRef: { number: 3, ref: 'refs/pull/3/head' } }), { ok: false, error: { code: 'BAD_REQUEST', message: "fromPrRef is the home server's own: pass fromPr" } })
+  assert.deepEqual(await sneaky.route('worktree.create', { repoId: sneaky.homeRepoId, branch: 'x', createBranch: false, fromPrRef: { number: 3, ref: 'r' } }), { ok: false, error: { code: 'BAD_REQUEST', message: "fromPrRef is the home server's own: pass fromPr" } }, 'home target too')
+  const none = setup({ prRef: null })
+  assert.deepEqual((await create(none, { fromPr: 3 })).error.message, 'not available on worker servers yet: fromPr')
+  for (const s of [failing, old, sneaky, none]) assert.equal(s.link.calls.filter((c) => c.method === 'worktree.create').length, 0)
+})
+
+test("2c-2a: in a project with no workers (a worker's own project), fromPrRef from home's link is left to the handler", () => {
+  const s = setup()
+  s.workers.detach(s.projectId, s.workerId)
+  assert.equal(s.route('worktree.create', { repoId: s.homeRepoId, branch: 'pr/3', createBranch: false, fromPrRef: { number: 3, ref: 'refs/pull/3/head' } }), undefined)
 })

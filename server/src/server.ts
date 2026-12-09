@@ -79,6 +79,7 @@ import type { WebBundle } from './web/bundle'
 import { moveTransfers, sweepStaleMoveDirs } from './move/transfers.ts'
 import { createSecretFile, secretsPathFor } from './secrets.ts'
 import { WorkerHub } from './workers/hub.ts'
+import { pullRequestRef } from './worktreeHandlers.ts'
 import { routeWorkerEvent, WorkerSessionWatch } from './workers/sessionWatch.ts'
 import { createWithoutHub, homeCreateAnswer } from './workers/forward.ts'
 import { WorkerLink } from './workers/link.ts'
@@ -346,6 +347,8 @@ export function startServer(
         homeLabels: () => labels.current(),
         homeLabelsReady: () => labels.ready,
         homeName: () => store.config.name ?? '',
+        // 2c-2a: a PR's worktree on a worker: home's providers resolve the ref
+        prRef: (projectId, fromPr, prUrl) => pullRequestRef(plugins?.prProviders(projectId) ?? [], fromPr, prUrl),
         refreshAttention: () => sessions.refreshAttention(),
         newLink: (projectId, entry, index, token, hooks, noTokenMessage) =>
           new WorkerLink(entry, index, token, {
