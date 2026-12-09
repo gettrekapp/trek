@@ -9,6 +9,7 @@ import {
 import { minGapOk, nextSlot, parseCron, validTimeZone, type CronSpec } from '../cron.ts'
 import { T, TICKET_READ_OUTPUTS, ticketScopeOf } from './properties.ts'
 import { FINDINGS_TYPE } from './findings.ts'
+import { parseRequires } from '../serverLabels.ts'
 
 export { ticketScopeOf } from './properties.ts'
 
@@ -68,6 +69,18 @@ const AGENT_OUTPUT = T.object({ sessionId: T.string, status: SESSION_STATUS })
 /** W8: what Create worktree checks out: a branch by name (created when it doesn't exist) or a pull request's branch */
 export const CREATE_WORKTREE_SOURCES = ['branch', 'pr'] as const
 export const createWorktreeSource = (c: Record<string, unknown>): 'branch' | 'pr' => (c.source === 'pr' ? 'pr' : 'branch')
+/** 2c-1: Create worktree's Server: home, auto or a worker's id (an unknown worker is the step's error when it runs) */
+const serverField = (c: Record<string, unknown>): WorkflowProblem[] => {
+  const v = c.server
+  if (v === undefined || v === '') return []
+  return typeof v === 'string' && v.length <= 64 ? [] : [problem('server', 'Server must be home, auto or a worker')]
+}
+/** 2c-1: Create worktree's Needs labels, as worktree.create's requires */
+const requiresField = (c: Record<string, unknown>): WorkflowProblem[] => {
+  if (c.requires === undefined) return []
+  const r = parseRequires(c.requires)
+  return r.error ? [problem('requires', `Needs labels: ${r.error}`)] : []
+}
 
 const none = (): Record<string, PropertyType> => ({})
 const next = (): string[] => ['next']
@@ -487,12 +500,15 @@ export const NODE_DEFS: Record<NodeKind, NodeDef> = {
     expressions: noExpr, needsWorktree: false, sideEffects: false, waits: () => true
   },
   // W8: source 'branch' (absent too) uses the branch when it exists, else creates it; 'pr' checks out a pull request's branch
+  // 2c-1: server (home, auto or a worker's id) and requires (Needs labels) say where a new worktree goes; outputs.server is its server's id
   'action.createWorktree': action('action.createWorktree', 'Create worktree', {
-    outputs: () => ({ worktreeId: T.string, branch: T.string, created: T.boolean, pr: T.nullable(T.string) }),
+    outputs: () => ({ worktreeId: T.string, branch: T.string, created: T.boolean, pr: T.nullable(T.string), server: T.string }),
     check: (c) => [
       ...required(c, 'repositoryId', 'Repository'),
       ...oneOf(c, 'source', 'Source', CREATE_WORKTREE_SOURCES, true),
-      ...(createWorktreeSource(c) === 'pr' ? required(c, 'pr', 'Pull request') : required(c, 'branch', 'Branch'))
+      ...(createWorktreeSource(c) === 'pr' ? required(c, 'pr', 'Pull request') : required(c, 'branch', 'Branch')),
+      ...serverField(c),
+      ...requiresField(c)
     ],
     expressions: (c) => (createWorktreeSource(c) === 'pr' ? template(c, 'pr') : template(c, 'branch')),
     setsSubject: true

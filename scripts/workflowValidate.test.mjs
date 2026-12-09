@@ -809,3 +809,18 @@ test('Set ticket assignee: a write on the worktree; who is me, nobody or a perso
   assert.deepEqual(messages(w('{{ inputs.who }}')), [])
   assert.deepEqual(messages(w('{{ inputs.nope }}')), ['error:assign1:unknown property inputs.nope'])
 })
+
+test('2c-1: Create worktree\'s server and requires are checked; server has a server output', () => {
+  const check = (c) => NODE_DEFS['action.createWorktree'].check({ repositoryId: 'r1', branch: 'b', ...c }).map((p) => [p.field, p.message])
+  assert.deepEqual(check({}), [])
+  assert.deepEqual(check({ server: '' }), [])
+  assert.deepEqual(check({ server: 'home' }), [])
+  assert.deepEqual(check({ server: 'auto', requires: ['xcode>=27', 'macos'] }), [])
+  assert.deepEqual(check({ server: 'wk-1234' }), [], 'a worker id: an unknown one is reported when the step runs')
+  assert.deepEqual(check({ server: 7 }), [['server', 'Server must be home, auto or a worker']])
+  assert.deepEqual(check({ server: 'x'.repeat(65) }), [['server', 'Server must be home, auto or a worker']])
+  assert.deepEqual(check({ requires: 'xcode' }), [['requires', 'Needs labels: requires must be an array of strings']])
+  assert.deepEqual(check({ requires: ['Not Valid'] }), [['requires', 'Needs labels: "Not Valid" is not a valid requirement (name, name:version or name>=version)']])
+  assert.deepEqual(check({ requires: Array.from({ length: 17 }, (_, i) => `l${i}`) }), [['requires', 'Needs labels: at most 16 requirements']])
+  assert.deepEqual(Object.keys(NODE_DEFS['action.createWorktree'].outputs({})), ['worktreeId', 'branch', 'created', 'pr', 'server'])
+})

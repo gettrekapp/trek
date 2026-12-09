@@ -26,7 +26,7 @@ test('W8: Create worktree checks its source', () => {
 
 test('W8: Create worktree outputs and the templates it renders', () => {
   const def = NODE_DEFS['action.createWorktree']
-  assert.deepEqual(Object.keys(def.outputs({})), ['worktreeId', 'branch', 'created', 'pr'])
+  assert.deepEqual(Object.keys(def.outputs({})), ['worktreeId', 'branch', 'created', 'pr', 'server'])
   assert.deepEqual(def.expressions({ source: 'pr', pr: '{{ inputs.pr }}', branch: 'ignored' }), [{ field: 'pr', kind: 'template', text: '{{ inputs.pr }}' }])
   assert.deepEqual(def.expressions({ branch: 'fix/{{ ticket.id }}' }), [{ field: 'branch', kind: 'template', text: 'fix/{{ ticket.id }}' }])
 })

@@ -1333,6 +1333,13 @@ const closeSessions: NodeHandler = {
   }
 }
 
+/** 2c-1: a server id from worktree.create's answer as a step's server (the project's workers list names it); home: undefined */
+function workerNamed(ctx: NodeRunContext, id: string): StepServer | undefined {
+  if (id === 'home') return undefined
+  const w = (ctx.project.workers ?? []).find((x) => x.id === id)
+  return { id, name: w?.name ?? id }
+}
+
 export const NODE_HANDLERS: Record<NodeKind, NodeHandler> = {
   'trigger.manual': { run: next },
   // W3a: an event trigger only starts the run; its event's fields are the run's trigger values
@@ -1354,7 +1361,11 @@ export const NODE_HANDLERS: Record<NodeKind, NodeHandler> = {
     run: async (ctx) => {
       const c = ctx.node.config
       const repositoryId = str(c.repositoryId)
-      // A repository gone from the project: worktree.create says so
+      // 2c-1: where a new worktree goes. Empty is home (saved steps unchanged); Needs labels with no server (or home) is auto
+      const requires = Array.isArray(c.requires) && c.requires.length > 0 ? (c.requires as string[]) : undefined
+      const server = str(c.server) === '' || str(c.server) === 'home' ? (requires ? 'auto' : 'home') : str(c.server)
+      const target = server === 'home' ? {} : { server, ...(requires ? { requires } : {}) }
+      // A repository gone from the project: worktree.create says so. 2c-1: the combined view, so worker rows count too
       const worktrees = ctx.project.repositories.find((r) => r.id === repositoryId)?.worktrees ?? []
       const onBranch = (branch: string) => worktrees.find((w) => !w.missing && w.branch === branch)
       // git still has the branch checked out in a worktree Trek marks missing: worktree.create would fail with git's raw message
@@ -1363,31 +1374,50 @@ export const NODE_HANDLERS: Record<NodeKind, NodeHandler> = {
         if (gone) throw new StepError(`${branch} is checked out in a worktree that is missing (${gone.path}): restore it or remove it in Trek first`)
       }
       const reason = reasonOf(ctx)
-      // The folder is named for the branch's last part (feature/eng-3150-tester → eng-3150-tester)
-      const create = async (params: { branch: string } & Record<string, unknown>): Promise<string> =>
-        ((await ctx.env.call(ctx.project.id, 'worktree.create', { repoId: repositoryId, ...params, name: worktreeFolderName(params.branch) }, reason)) as { worktreeId: string }).worktreeId
-      const done = (worktreeId: string, branch: string, created: boolean, used: string, pr: string | null, input: Record<string, unknown>): NodeResult => ({
-        port: 'next', inputs: { repositoryId, ...input, used }, outputs: { worktreeId, branch, created, pr }, subject: { repositoryId, worktreeId }
+      // The folder is named for the branch's last part (feature/eng-3150-tester → eng-3150-tester). 2c-1: the answer's server
+      // is the id of the server it went to ('home' when absent)
+      const create = async (params: { branch: string } & Record<string, unknown>): Promise<{ worktreeId: string; server: string }> => {
+        const r = (await ctx.env.call(ctx.project.id, 'worktree.create', { repoId: repositoryId, ...params, ...target, name: worktreeFolderName(params.branch) }, reason)) as { worktreeId: string; server?: string }
+        return { worktreeId: r.worktreeId, server: r.server ?? 'home' }
+      }
+      const done = (worktreeId: string, branch: string, created: boolean, used: string, pr: string | null, input: Record<string, unknown>, at: string, where: StepServer | undefined): NodeResult => ({
+        port: 'next', inputs: { repositoryId, ...input, used, ...(server !== 'home' ? { server } : {}) },
+        outputs: { worktreeId, branch, created, pr, server: at }, subject: { repositoryId, worktreeId }, ...(where ? { server: where } : {})
       })
       if (createWorktreeSource(c) === 'pr') {
         const text = nonEmpty(renderTemplate(str(c.pr), ctx.values).trim(), 'Pull request')
+        // 2c-1: pr.resolve and branch.setPr stay on home on any target: they are branch data, keyed by repository and branch
         const pr = (await ctx.env.call(ctx.project.id, 'pr.resolve', { repoId: repositoryId, input: text }, reason)) as { url: string; number: number; headBranch: string | null }
         const branch = pr.headBranch ?? `pr/${pr.number}`
         const found = onBranch(branch)
         if (!found) checkMissing(branch)
-        const worktreeId = found ? found.id : await create({ branch, createBranch: false, fromPr: pr.number, prUrl: pr.url })
+        const made = found ? { worktreeId: found.id, server: found.server?.id ?? 'home' } : await create({ branch, createBranch: false, fromPr: pr.number, prUrl: pr.url })
         // If linking fails (or the server stops) after the worktree was made, the run fails without making it the subject;
         // a re-run reuses it (created false)
         await ctx.env.call(ctx.project.id, 'branch.setPr', { repoId: repositoryId, branch, pr: pr.url }, reason)
-        return done(worktreeId, branch, !found, found ? 'worktree' : 'pr', pr.url, { pr: text })
+        return done(made.worktreeId, branch, !found, found ? 'worktree' : 'pr', pr.url, { pr: text }, made.server, found ? onWorktreeServer(found).server : workerNamed(ctx, made.server))
       }
       const branch = nonEmpty(renderTemplate(str(c.branch), ctx.values).trim(), 'Branch')
       const found = onBranch(branch)
-      if (found) return done(found.id, branch, false, 'worktree', null, { branch })
+      if (found) return done(found.id, branch, false, 'worktree', null, { branch }, found.server?.id ?? 'home', onWorktreeServer(found).server)
       checkMissing(branch)
+      if (server !== 'home') {
+        // 2c-1: the owning server knows the branch (worktree.create fetches there); home's git is not asked. The existing
+        // branch first, then a new one when that server has no such branch
+        let made: { worktreeId: string; server: string }
+        let used = 'existing'
+        try {
+          made = await create({ branch, createBranch: false })
+        } catch (err) {
+          if ((err as { code?: string }).code !== 'GIT_ERROR' || !/no branch named /.test(messageOf(err))) throw err
+          made = await create({ branch, createBranch: true })
+          used = 'new'
+        }
+        return done(made.worktreeId, branch, true, used, null, { branch }, made.server, workerNamed(ctx, made.server))
+      }
       const state = await ctx.env.branchState(ctx.project.id, repositoryId, branch)
-      const worktreeId = await create({ branch, createBranch: state === 'none' })
-      return done(worktreeId, branch, true, state === 'none' ? 'new' : state, null, { branch })
+      const made = await create({ branch, createBranch: state === 'none' })
+      return done(made.worktreeId, branch, true, state === 'none' ? 'new' : state, null, { branch }, made.server, workerNamed(ctx, made.server))
     }
   },
   'action.startAgent': {

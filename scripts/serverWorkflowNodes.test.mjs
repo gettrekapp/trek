@@ -15,7 +15,7 @@ const baseRun = { subject: { repositoryId: 'r1', worktreeId: 'wt1' }, inputs: { 
 
 test('runValues: subject, inputs, trigger and step outputs', () => {
   const v = runValues(project, baseRun)
-  assert.deepEqual(v.worktree, { id: 'wt1', name: 'feat-x', branch: 'feat/x', path: '/repo-x', tag: 'review', customTags: ['urgent'], note: 'hi' })
+  assert.deepEqual(v.worktree, { id: 'wt1', name: 'feat-x', branch: 'feat/x', path: '/repo-x', server: 'home', tag: 'review', customTags: ['urgent'], note: 'hi' })
   assert.deepEqual(v.ticket, { id: 'TOW-1' })
   assert.deepEqual(v.pr, { url: 'https://github.com/o/r/pull/3', watched: true })
   assert.deepEqual(v.inputs, { env: 'dev' })
@@ -125,14 +125,14 @@ test('action.createWorktree: a new branch is created and becomes the subject', a
   const { env, calls } = fakeEnv()
   const r = await NODE_HANDLERS['action.createWorktree'].run(ctxOf(mk({ branch: 'wf/{{ inputs.env }}' }), env))
   assert.deepEqual(calls.map((c) => c.slice(0, 2)), [['branchState', 'r1'], ['worktree.create', { repoId: 'r1', branch: 'wf/dev', createBranch: true, name: 'dev' }]])
-  assert.deepEqual([r.subject, r.outputs, r.inputs.used], [{ repositoryId: 'r1', worktreeId: 'wt9' }, { worktreeId: 'wt9', branch: 'wf/dev', created: true, pr: null }, 'new'])
+  assert.deepEqual([r.subject, r.outputs, r.inputs.used], [{ repositoryId: 'r1', worktreeId: 'wt9' }, { worktreeId: 'wt9', branch: 'wf/dev', created: true, pr: null, server: 'home' }, 'new'])
 })
 
 test('action.createWorktree (W8): a branch a worktree is on is used as it is: nothing created', async () => {
   const { env, calls } = fakeEnv()
   const r = await NODE_HANDLERS['action.createWorktree'].run(ctxOf(mk({ branch: 'feat/x' }), env))
   assert.deepEqual(calls, [])
-  assert.deepEqual([r.subject, r.outputs, r.inputs.used], [{ repositoryId: 'r1', worktreeId: 'wt1' }, { worktreeId: 'wt1', branch: 'feat/x', created: false, pr: null }, 'worktree'])
+  assert.deepEqual([r.subject, r.outputs, r.inputs.used], [{ repositoryId: 'r1', worktreeId: 'wt1' }, { worktreeId: 'wt1', branch: 'feat/x', created: false, pr: null, server: 'home' }, 'worktree'])
 })
 
 test('action.createWorktree (W8): a local or remote branch with no worktree is checked out, never created', async () => {
@@ -152,7 +152,7 @@ test('action.createWorktree (W8): a pull request: its head branch, fetched, then
     ['worktree.create', { repoId: 'r1', branch: 'feat/pr7', createBranch: false, fromPr: 7, prUrl: 'https://github.com/o/r/pull/7', name: 'pr7' }],
     ['branch.setPr', { repoId: 'r1', branch: 'feat/pr7', pr: 'https://github.com/o/r/pull/7' }]
   ])
-  assert.deepEqual([r.subject, r.outputs, r.inputs.used], [{ repositoryId: 'r1', worktreeId: 'wt9' }, { worktreeId: 'wt9', branch: 'feat/pr7', created: true, pr: 'https://github.com/o/r/pull/7' }, 'pr'])
+  assert.deepEqual([r.subject, r.outputs, r.inputs.used], [{ repositoryId: 'r1', worktreeId: 'wt9' }, { worktreeId: 'wt9', branch: 'feat/pr7', created: true, pr: 'https://github.com/o/r/pull/7', server: 'home' }, 'pr'])
 })
 
 test('action.createWorktree (W8): a PR with no usable head branch goes to pr/<n>; one already checked out is reused and linked', async () => {
@@ -769,4 +769,67 @@ test('2c-1: Decide in agent mode fails on a worker worktree; with Jev it still w
   const jev = decideFake({ jev: [JEV_BUG] })
   const ok = await NODE_HANDLERS['decide.ask'].run({ ...decideCtx(choice(), jev.env), project: onWorker, run: { ...decideCtx(choice(), jev.env).run, subject: workerSubject } })
   assert.equal(ok.port, 'bug')
+})
+
+test('2c-1: Create worktree on a worker: no home git, the existing branch first, then a new one; outputs say where', async () => {
+  const { env, calls } = fakeEnv()
+  env.call = async (projectId, method, params, reason) => {
+    calls.push([method, params, reason])
+    if (method === 'worktree.create' && params.createBranch === false) throw Object.assign(new Error('no branch named "wf/dev"'), { code: 'GIT_ERROR' })
+    if (method === 'worktree.create') return { worktreeId: 'kw9', server: 'wk1' }
+    return null
+  }
+  const r = await NODE_HANDLERS['action.createWorktree'].run(ctxOf(mk({ branch: 'wf/{{ inputs.env }}', server: 'auto', requires: ['xcode'] }), env))
+  assert.deepEqual(calls.map((c) => c.slice(0, 2)), [
+    ['worktree.create', { repoId: 'r1', branch: 'wf/dev', createBranch: false, server: 'auto', requires: ['xcode'], name: 'dev' }],
+    ['worktree.create', { repoId: 'r1', branch: 'wf/dev', createBranch: true, server: 'auto', requires: ['xcode'], name: 'dev' }]
+  ])
+  assert.deepEqual([r.outputs, r.inputs.used, r.server], [{ worktreeId: 'kw9', branch: 'wf/dev', created: true, pr: null, server: 'wk1' }, 'new', { id: 'wk1', name: 'wk1' }], 'a worker the project does not list is named by its id')
+})
+
+test('2c-1: an existing branch on a worker is checked out there; Needs labels with Server empty means auto', async () => {
+  const { env, calls } = fakeEnv()
+  env.call = async (projectId, method, params) => { calls.push([method, params]); return { worktreeId: 'kw9', server: 'wk1' } }
+  const r = await NODE_HANDLERS['action.createWorktree'].run(ctxOf(mk({ branch: 'fix/old', requires: ['macos'] }), env))
+  assert.deepEqual(calls, [['worktree.create', { repoId: 'r1', branch: 'fix/old', createBranch: false, server: 'auto', requires: ['macos'], name: 'old' }]])
+  assert.deepEqual([r.outputs.server, r.inputs.used], ['wk1', 'existing'])
+})
+
+test('2c-1: Server empty or home is home (saved steps unchanged); its output server is home', async () => {
+  for (const server of [undefined, '', 'home']) {
+    const { env, calls } = fakeEnv()
+    const r = await NODE_HANDLERS['action.createWorktree'].run(ctxOf(mk({ branch: 'wf/x', ...(server !== undefined ? { server } : {}) }), env))
+    assert.deepEqual(calls.map((c) => c.slice(0, 2)), [['branchState', 'r1'], ['worktree.create', { repoId: 'r1', branch: 'wf/x', createBranch: true, name: 'x' }]], String(server))
+    assert.deepEqual([r.outputs.server, r.server, 'server' in r.inputs], ['home', undefined, false], String(server))
+  }
+})
+
+test('2c-1: a branch a worker row is on is used as it is; the step says where; a placement error fails with its message', async () => {
+  const { env, calls } = fakeEnv()
+  const r = await NODE_HANDLERS['action.createWorktree'].run(workerCtx(mk({ branch: 'feat/mac' }), env))
+  assert.deepEqual(calls, [])
+  assert.deepEqual([r.subject, r.outputs.server, r.server], [{ repositoryId: 'r1', worktreeId: 'kw' }, 'wk1', { id: 'wk1', name: 'mac-mini' }])
+  const refused = fakeEnv()
+  refused.env.call = async () => { throw Object.assign(new Error('no server has xcode'), { code: 'NO_MATCHING_SERVER' }) }
+  await assert.rejects(NODE_HANDLERS['action.createWorktree'].run(ctxOf(mk({ branch: 'n/1', server: 'auto', requires: ['xcode'] }), refused.env)), /no server has xcode/)
+})
+
+test('2c-1: a worker the project lists is named; a PR on a worker target links on home', async () => {
+  const listed = { ...project, workers: [{ id: 'wk1', url: 'ws://x', name: 'mac-mini', accepting: true }] }
+  const { env, calls } = fakeEnv()
+  env.call = async (projectId, method, params) => {
+    calls.push([method, params])
+    if (method === 'pr.resolve') return { url: 'https://github.com/o/r/pull/7', number: 7, label: '#7', providerId: 'github', headBranch: 'feat/pr7' }
+    if (method === 'worktree.create') return { worktreeId: 'kw9', server: 'wk1' }
+    return null
+  }
+  const r = await NODE_HANDLERS['action.createWorktree'].run({ ...ctxOf(mk({ source: 'pr', pr: '7', server: 'wk1' }), env), project: listed })
+  assert.deepEqual(calls.map((c) => c[0]), ['pr.resolve', 'worktree.create', 'branch.setPr'])
+  assert.deepEqual(calls[1][1], { repoId: 'r1', branch: 'feat/pr7', createBranch: false, fromPr: 7, prUrl: 'https://github.com/o/r/pull/7', server: 'wk1', name: 'pr7' })
+  assert.deepEqual([r.outputs.server, r.server, r.inputs.server], ['wk1', { id: 'wk1', name: 'mac-mini' }, 'wk1'])
+})
+
+test('2c-1: worktree.server is the worker\'s name, or home', () => {
+  assert.equal(runValues(project, baseRun).worktree.server, 'home')
+  assert.equal(runValues(onWorker, { ...baseRun, subject: { repositoryId: 'r1', worktreeId: 'kw' } }).worktree.server, 'mac-mini')
 })

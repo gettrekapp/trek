@@ -61,7 +61,7 @@ export function runValues(project: Project, run: Pick<WorkflowRun, 'subject' | '
   const { trigger, task } = triggerValues(run.trigger)
   return {
     worktree: found && branch
-      ? { id: found.worktree.id, name: found.worktree.name, branch, path: found.worktree.path, tag: data?.tag ?? null, customTags: data?.customTags ?? [], note: data?.note ?? null }
+      ? { id: found.worktree.id, name: found.worktree.name, branch, path: found.worktree.path, server: found.worktree.server?.name ?? 'home', tag: data?.tag ?? null, customTags: data?.customTags ?? [], note: data?.note ?? null }
       : null,
     ticket: data?.ticket ? { ...(remote.ticket?.id === data.ticket ? remote.ticket.details : {}), id: data.ticket } : null,
     pr: data?.pr ? { ...(remote.pr?.url === data.pr ? remote.pr.details : {}), url: data.pr, watched: data.prWatch !== undefined } : null,

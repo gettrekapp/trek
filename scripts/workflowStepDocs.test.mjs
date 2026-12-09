@@ -113,3 +113,10 @@ test('session reuse: Start agent and Start agents document reuse and reusePrompt
   // The example names agent1, the Start agent step the minimal workflow has before it
   assert.deepEqual(close.example, { from: ['agent1'] })
 })
+
+test('2c-1: the Create worktree docs name server and requires, and the scope names worktree.server', () => {
+  const doc = STEP_DOCS['action.createWorktree']
+  assert.deepEqual(doc.fields.map((f) => f.name).slice(-2), ['server', 'requires'])
+  assert.match(STEP_RULES.scope, /worktree\.\* \(id, name, branch, path, server,/)
+  assert.match(STEP_RULES.workers, /Run command, Decide \(agent\), Start stack, Stop stack, Promote and Return from primary fail/)
+})

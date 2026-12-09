@@ -29,7 +29,7 @@ export function fieldOf(t: PropertyType, name: string): PropertyType | undefined
 }
 
 export const WORKTREE_TYPE = T.object({
-  id: T.string, name: T.string, branch: T.string, path: T.string,
+  id: T.string, name: T.string, branch: T.string, path: T.string, server: T.string,
   tag: T.nullable(T.string), customTags: T.list(T.string), note: T.nullable(T.string)
 })
 /** Read ticket: one attached pull request */
