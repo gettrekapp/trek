@@ -808,6 +808,8 @@ export interface MethodParamsV2 {
   'session.seen': SessionRef
   /** Clears the session's open decision (the user dismissed it) for everyone */
   'session.dismissDecision': SessionRef
+  /** 2c-1: flags the session as waiting on a decision (as the request_decision MCP tool does); home sends it to a worker */
+  'session.requestDecision': SessionRef & { question: string }
   // Terminal stream
   'pty.attach': { ptyId: string }
   'pty.detach': { ptyId: string }
@@ -1061,6 +1063,7 @@ export interface MethodResultsV2 {
   'session.markComplete': null
   'session.seen': null
   'session.dismissDecision': null
+  'session.requestDecision': null
   'pty.attach': PtyInfo
   'pty.detach': null
   'pty.write': null

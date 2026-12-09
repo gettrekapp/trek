@@ -145,6 +145,7 @@ function setup({
       view() {
         return { workerId: entry.id, name: entry.name, index, project: link.project, offline: link.status.state !== 'connected', repoMap: link.repoMap, status: link.status }
       },
+      has: () => true,
       close() {},
       setToken() {}
     }
@@ -602,4 +603,16 @@ test('the hub feeds its session watch on every change, and forgets a project sil
   s.workers.changed(s.projectId)
   s.workers.forgetProject(s.projectId)
   assert.deepEqual(fed, [[s.projectId, [s.workerId]], ['forget', s.projectId]])
+})
+
+test('session.requestDecision (2c-1) is forwarded to a worker that has it; an older worker gets the update message', async () => {
+  const s = setup()
+  s.link.has = (cap) => cap === 'sessionRequestDecision'
+  const out = await s.route('session.requestDecision', { sessionId: 'ks', question: 'A or B?' })
+  assert.equal(out.ok, true)
+  assert.deepEqual([s.link.calls.at(-1).method, s.link.calls.at(-1).params.question], ['session.requestDecision', 'A or B?'])
+  s.link.has = () => false
+  const old = await s.route('session.requestDecision', { sessionId: 'ks', question: 'A or B?' })
+  assert.deepEqual([old.ok, old.error.code, old.error.message], [false, 'BAD_REQUEST', `${s.link.entry.name} needs an update to ask for decisions`])
+  assert.deepEqual(classify('session.requestDecision', { projectId: 'hp', sessionId: 'ks', question: 'q' }, idx, byIndex), { kind: 'forward', workerId: 'k1' })
 })

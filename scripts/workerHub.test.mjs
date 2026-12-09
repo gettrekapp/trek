@@ -64,6 +64,7 @@ function fakeFactory({ changeOnCreate = false } = {}) {
         }
       },
       mirror: {},
+      has: () => true,
       view() {
         return { workerId: entry.id, name: link.name, index, project: link.project, offline: link.status.state !== 'connected', repoMap: link.repoMap, status: link.status }
       },

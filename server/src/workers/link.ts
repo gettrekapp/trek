@@ -158,6 +158,8 @@ export class WorkerLink {
   private workerServerId: string | null = null
   /** The worker's last welcome listed `workerTools`: binds send home's tools */
   private workerTools = false
+  /** The worker's welcome capabilities (2c-1: what home may forward to it) */
+  private capabilities: readonly string[] = []
   /** The worker's labels (server labels L), from its welcome and `server.labelsChanged`; null before the first welcome */
   private labels: ServerLabels | null = null
   private labelsReadOnly = false
@@ -194,6 +196,11 @@ export class WorkerLink {
   /** The worker's project id, once bound */
   get boundProjectId(): string | null {
     return this.workerProjectId
+  }
+
+  /** 2c-1: the worker's welcome said it has this capability (false before its first welcome) */
+  has(capability: string): boolean {
+    return this.capabilities.includes(capability)
   }
 
   view(): WorkerView {
@@ -423,6 +430,7 @@ export class WorkerLink {
     if (!w.capabilities.includes(CAPABILITY.worker)) return this.setIncompatible('this server is too old for worker servers')
     this.workerServerId = w.serverId
     this.workerTools = w.capabilities.includes(CAPABILITY.workerTools)
+    this.capabilities = [...w.capabilities]
     if (w.labels) {
       this.labels = sanitizeLabels(w.labels)
       this.labelsReadOnly = false

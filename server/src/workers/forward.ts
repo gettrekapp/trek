@@ -30,6 +30,7 @@ export const FORWARDED: ReadonlySet<string> = new Set([
   'session.markComplete',
   'session.seen',
   'session.dismissDecision',
+  'session.requestDecision',
   'review.add',
   'review.edit',
   'review.remove',

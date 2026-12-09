@@ -11,6 +11,7 @@ import type { Project, ServerLoad, WorkerEntry } from '../../../src/shared/model
 import { allLabels, parseRequires, type Requirement, type ServerLabels } from '../../../src/shared/serverLabels.ts'
 import type { Timers } from '../../../src/shared/client/socket.ts'
 import { ClientError } from '../../../src/shared/client/index.ts'
+import { CAPABILITY } from '../../../src/shared/protocolV2.ts'
 import type { BridgedToolWire, WireErrorCode, WorkerToolCallEventWire } from '../../../src/shared/protocolV2.ts'
 import { codedError, isPassthroughCode, type Outcome } from '../errors.ts'
 import type { ProjectState } from '../projects/state.ts'
@@ -696,6 +697,10 @@ export class WorkerHub {
     const link = this.link(projectId, workerId)
     if (!link || link.view().offline || !link.boundProjectId) {
       return { ok: false, error: { code: 'NOT_CONNECTED', message: `worker ${link?.view().name ?? workerId} is not connected` } }
+    }
+    // 2c-1: a worker from before session.requestDecision can't take it: say which one needs the update
+    if (method === 'session.requestDecision' && !link.has(CAPABILITY.sessionRequestDecision)) {
+      return { ok: false, error: { code: 'BAD_REQUEST', message: `${link.view().name} needs an update to ask for decisions`, details: { reason: 'worker' } } }
     }
     try {
       const params = rewriteParams(p, link.boundProjectId, link.view().repoMap)

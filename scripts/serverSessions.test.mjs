@@ -1397,6 +1397,17 @@ test('sendPrompt and tool keys answer a decision; seen does not; dismissDecision
   assert.doesNotThrow(() => s.sessions.dismissDecision({ projectId: s.projectId, sessionId }), 'dismissing nothing is fine')
 })
 
+test("session.requestDecision (2c-1): a client sets the session's decision as the MCP tool does; a bad question is refused", async (t) => {
+  const s = setup(t)
+  const { call } = v2(s)
+  const { sessionId } = s.sessions.start({ projectId: s.projectId, worktreeId: 'wx', ...size })
+  const ok = await call('session.requestDecision', { projectId: s.projectId, sessionId, question: 'A or B?' })
+  assert.deepEqual(ok, { ok: true, result: null })
+  assert.equal(decisionOf(s)?.question, 'A or B?')
+  const bad = await call('session.requestDecision', { projectId: s.projectId, sessionId, question: 'x\u0007' })
+  assert.equal(bad.error.code, 'BAD_REQUEST')
+})
+
 test('decisions: exit and session.restart keep one, unload and forgetGlobal clear them; bad questions and ids are refused', async (t) => {
   const s = setup(t)
   const one = s.sessions.start({ projectId: s.projectId, worktreeId: 'wx', ...size })

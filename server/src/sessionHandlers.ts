@@ -45,6 +45,7 @@ export const sessionHandlers: Record<string, Handler> = {
   'session.markComplete': (p, ctx) => ctx.sessions.markComplete(p),
   'session.seen': (p, ctx) => ctx.sessions.seen(p),
   'session.dismissDecision': (p, ctx) => ctx.sessions.dismissDecision(p),
+  'session.requestDecision': (p, ctx) => ctx.sessions.requestDecision(p),
 
   'server.agents': (p, ctx) => ctx.sessions.agents(p),
   'agents.models': (p, ctx) => ctx.sessions.agentModels(p),
